@@ -19,7 +19,6 @@ func TestApproachCloseoutParsedIntoFields(t *testing.T) {
 		ff := newFleetFixture(t)
 		ctx := ff.t.Context()
 		draft := ff.draft()
-		draft.Weight = domain.WeightLight
 		d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 		check(t, ff.svc.Sweep(ctx))
 		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
@@ -48,7 +47,6 @@ func TestApproachCloseoutParsedIntoFields(t *testing.T) {
 		ff := newFleetFixture(t)
 		ctx := ff.t.Context()
 		draft := ff.draft()
-		draft.Weight = domain.WeightLight
 		d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 		check(t, ff.svc.Sweep(ctx))
 		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
@@ -77,7 +75,6 @@ func TestApproachCloseoutParsedIntoFields(t *testing.T) {
 		ff := newFleetFixture(t)
 		ctx := ff.t.Context()
 		draft := ff.draft()
-		draft.Weight = domain.WeightLight
 		d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 		check(t, ff.svc.Sweep(ctx))
 		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
@@ -106,7 +103,6 @@ func TestDeliveryChangeSummaryGroupsByComponent(t *testing.T) {
 	ff.svc.(*service).cfg.CAS = blob
 	ctx := ff.t.Context()
 	draft := ff.repoDraft()
-	draft.Weight = domain.WeightLight
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))
 	worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
@@ -204,7 +200,6 @@ func TestDeliveryChangeSummaryPatchWithheld(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := ff.t.Context()
 	draft := ff.draft()
-	draft.Weight = domain.WeightLight
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))
 	worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)

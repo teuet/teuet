@@ -12,7 +12,7 @@ func TestCheckFailOnBaseValidate(t *testing.T) {
 		{name: "probe without fail_on_base is unchanged", check: Check{Kind: CheckProbe, Spec: "go test ./...", Required: true}},
 		{name: "human with fail_on_base is rejected", check: Check{Kind: CheckHuman, Spec: "review", FailOnBase: true}, wantErr: true},
 		{name: "mutation with fail_on_base is rejected", check: Check{Kind: CheckMutation, Spec: `{"command":"go test","assertion":"x"}`, FailOnBase: true}, wantErr: true},
-		{name: "spot_check with fail_on_base is rejected", check: Check{Kind: CheckSpotCheck, Spec: "review", FailOnBase: true}, wantErr: true},
+		{name: "removed kind is rejected", check: Check{Kind: "spot_check", Spec: "review"}, wantErr: true},
 		{name: "human without fail_on_base is unchanged", check: Check{Kind: CheckHuman, Spec: "review"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

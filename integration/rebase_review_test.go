@@ -26,7 +26,7 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 			f.heartbeat(node.ID, nil)
 			tier := domain.ComplexityM
 			d, err := f.l0.CreateDossier(t.Context(), owner, domain.DossierDraft{
-				KRID: f.kr(), Owner: owner.ID, Weight: domain.WeightStandard, ComplexityTier: &tier,
+				KRID: f.kr(), Owner: owner.ID, ComplexityTier: &tier,
 				Intent: domain.IntentDraft{Goal: "Review the delivery", Acceptance: []domain.Check{
 					{ID: "probe", Kind: domain.CheckProbe, Spec: "true", Required: true},
 				}},

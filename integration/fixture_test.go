@@ -92,7 +92,7 @@ func decodeJSON[T any](t *testing.T, raw []byte) T {
 }
 
 func (f *ledger) draft(goal string) domain.DossierDraft {
-	return domain.DossierDraft{KRID: f.kr, Owner: owner.ID, Weight: domain.WeightStandard, Intent: domain.IntentDraft{Goal: goal}}
+	return domain.DossierDraft{KRID: f.kr, Owner: owner.ID, Intent: domain.IntentDraft{Goal: goal}}
 }
 
 func (f *ledger) create(draft domain.DossierDraft) domain.Dossier {

@@ -12,6 +12,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The item page, the board and `teuet dossier show` say how an item without a merge
   ended: done after review, published with its version, or done. They called it landed.
 - Tables in a rendered report keep words and inline code whole and scroll in their own box.
+- **Breaking:** the weight of an item and its confirmation by a daily sample are
+  removed. Every item is reviewed the same way, including one claimed from
+  unclaimed work. `--weight`, `weight` in an item draft and the check kind
+  `spot_check` are refused; leave the weight out and use kind `human`. Items no
+  longer carry `weight` in JSON output, and `confirmed_by_basis` no longer lists
+  `spot_check`. The policy threshold `spot_check_rate` is gone; an older pack that
+  carries it still loads and imports. Existing rows need no migration: a stored
+  light item is treated as an ordinary one, so an open one now needs a review.
+  The sampling of relayed verdicts is unchanged.
 - A changed `repo_roots` in `node.json` applies without a restart, and the node reports
   its repositories to the server. **Breaking:** the list in `repo_roots` replaces the one
   from `--repo` at registration, and the server refuses the report of an older node, so

@@ -140,7 +140,7 @@ func TestTwoBranchesPublishIndependently(t *testing.T) {
 	}
 	start := func(id domain.ID, branch string) publication {
 		draft := ff.draft()
-		draft.Weight, draft.RepoTargets = domain.WeightLight, []domain.RepoTarget{{RepoID: "repo-1"}}
+		draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
 		d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 		if branch != "main" {
 			check(t, ff.bindItem(d, "refs/heads/"+branch))
@@ -148,7 +148,7 @@ func TestTwoBranchesPublishIndependently(t *testing.T) {
 		commit := artifact(domain.ArtifactCommit, "delivery for "+branch)
 		d = ff.dossier(d.ID)
 		d.State, d.Delivery = domain.DossierDelivered, &domain.Delivery{ArtifactSHA256: commit.SHA256, IntentRev: d.Intent.Rev, DeliveredAt: ff.clock.at}
-		put(&ff.db.tx.dossiers, d.ID, d)
+		d = ff.smallDelivery(d)
 		delivered := processorEvent(ff.ids, domain.EventDossierStateChanged, domain.EntityDossier, d.ID, &d.ID, ff.clock.at)
 		delivered.Detail.ReasonCode, delivered.Detail.ArtifactHashes = "run_receipt", []domain.Hash{commit.SHA256}
 		check(t, ff.db.tx.AppendEvent(ctx, delivered))
@@ -331,7 +331,7 @@ func submittedItem(t *testing.T, repo domain.Repository, content domain.Artifact
 	ctx := t.Context()
 	ff.db.tx.repositories = []domain.Repository{repo}
 	draft := ff.draft()
-	draft.Weight, draft.RepoTargets = domain.WeightLight, []domain.RepoTarget{{RepoID: repo.ID}}
+	draft.RepoTargets = []domain.RepoTarget{{RepoID: repo.ID}}
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	d.State, d.Delivery = domain.DossierDelivered, &domain.Delivery{ArtifactSHA256: content.SHA256, IntentRev: d.Intent.Rev, DeliveredAt: ff.clock.at}
 	put(&ff.db.tx.dossiers, d.ID, d)
@@ -502,7 +502,7 @@ type externalEdit struct {
 }
 
 func newExternalEdit(t *testing.T) *externalEdit {
-	ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 	const target = "example.invalid/alice/project:main"
 	ff.db.tx.repositories[0].Targets = []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: "fake=" + target}}
 	x := &externalEdit{fleetFixture: ff, d: d}

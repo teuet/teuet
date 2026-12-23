@@ -206,7 +206,7 @@ func verifierProgressLedger(t *testing.T, run domain.Run, clock domain.Clock) (s
 	failure := domain.FailureVerificationDefect
 	d := domain.Dossier{
 		ID: *run.DossierID, KRID: kr.ID, Rev: 1, State: domain.DossierRunning, WaitingOn: domain.WaitNone,
-		Owner: owner.ID, CreatedBy: owner, Weight: domain.WeightStandard, CreatedAt: baseTime, LastEventAt: baseTime,
+		Owner: owner.ID, CreatedBy: owner, CreatedAt: baseTime, LastEventAt: baseTime,
 		Intent: domain.Intent{Rev: 1, SHA256: domain.Hash(strings.Repeat("b", 64)), IntentDraft: domain.IntentDraft{Goal: "Verify output"}},
 		Attempts: []domain.Attempt{
 			{AttemptNo: 1, IntentRev: 1, FailureClass: &failure},

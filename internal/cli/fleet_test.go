@@ -1099,7 +1099,6 @@ func TestDossierShow(t *testing.T) {
 			Rev:                  5,
 			State:                domain.DossierConfirmed,
 			WaitingOn:            domain.WaitNone,
-			Weight:               domain.WeightStandard,
 			MinModelTier:         &tier,
 			RequiredCapabilities: []string{"gpu"},
 			Intent:               domain.Intent{Rev: 2, SHA256: artHash, IntentDraft: domain.IntentDraft{Goal: "Deliver M1 edge"}},

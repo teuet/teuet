@@ -13,7 +13,6 @@ import (
 )
 
 func (s *service) CreateObservedDossier(ctx context.Context, tx store.Tx, actor domain.Principal, draft domain.DossierDraft, at time.Time) (domain.Dossier, error) {
-	draft.Weight = domain.WeightLight
 	c := command{s: s, ctx: ctx, tx: tx, actor: actor, at: utc(at)}
 	return c.createDossier(draft)
 }
@@ -78,13 +77,6 @@ func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, refs
 	if d.State == domain.DossierDelivered && d.Delivery != nil &&
 		d.Delivery.IntentRev == d.Intent.Rev && d.Delivery.ArtifactSHA256 == hash {
 		return d, nil
-	}
-	if c.s.cfg.Dispatch != nil && (reason == "run_receipt" || reason == dispatch.ExternalCommitCode) && d.Weight == domain.WeightLight {
-		var err error
-		d, err = c.upgradeWeight(d, "irreversible_side_effect")
-		if err != nil {
-			return d, err
-		}
 	}
 	next := d
 	next.State = domain.DossierDelivered

@@ -171,7 +171,7 @@ func (f *baselineFixture) deliverRun(errorMessage string) domain.ID {
 		f.t.Fatalf("create key result: %v", err)
 	}
 	dossier, err := f.svc.CreateDossier(ctx, f.owner, domain.DossierDraft{
-		KRID: kr.ID, Owner: f.owner.ID, Weight: domain.WeightStandard, Intent: domain.IntentDraft{Goal: "baseline delivery"},
+		KRID: kr.ID, Owner: f.owner.ID, Intent: domain.IntentDraft{Goal: "baseline delivery"},
 	})
 	if err != nil {
 		f.t.Fatalf("create dossier: %v", err)

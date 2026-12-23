@@ -158,6 +158,7 @@ func (r *ledgerReader) FormerHandles(ctx context.Context) ([]domain.FormerHandle
 	}, "SELECT handle, kind, entity_id, parent_id, ordinal FROM former_handles ORDER BY handle")
 }
 
+// The weight was removed: every row is written as standard, and an older light one reads the same.
 const dossierFields = `kr_id, owner, rev, intent_rev, intent_goal, intent_title, acceptance_json, intent_sha256,
 	weight, complexity_tier, task_type, tags_json, repo_targets_json, state, waiting_on, attempts_json, rework_count,
 	policy_pack_ver, tokens_cap, cost_cap, wall_cap, min_model_tier, required_capabilities_json,
@@ -175,7 +176,7 @@ func scanDossier(row scanner) (domain.Dossier, error) {
 	var delivered *time.Time
 
 	err := row.Scan(&d.ID, &d.KRID, &d.Owner, &d.Rev, &d.Intent.Rev, &d.Intent.Goal, &d.Intent.Title,
-		jsonColumn{value: &d.Intent.Acceptance}, &d.Intent.SHA256, &d.Weight, &d.ComplexityTier,
+		jsonColumn{value: &d.Intent.Acceptance}, &d.Intent.SHA256, new(string), &d.ComplexityTier,
 		textColumn(&d.TaskType), jsonColumn{value: &d.Tags},
 		jsonColumn{value: &d.RepoTargets}, &d.State, &d.WaitingOn, jsonColumn{value: &d.Attempts}, &d.ReworkCount,
 		&d.PolicyPackVer, &d.Budget.TokensCap, &d.Budget.CostCap, &d.Budget.WallCap,

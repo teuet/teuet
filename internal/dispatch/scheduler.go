@@ -286,13 +286,6 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		if UnsupportedReview(*dossierPtr, role) {
 			return EnqueueResult{Cause: MultiRepoReviewUnsupported}, nil
 		}
-		if dossierPtr.Weight == domain.WeightLight && !isSample {
-			return EnqueueResult{
-				Queued:     false,
-				WaitReason: domain.WaitNone,
-				Cause:      "light dossier schedules no reviewer",
-			}, nil
-		}
 		delivered, err := hasDeliveryArtifact(ctx, tx, *dossierPtr)
 		if err != nil {
 			return EnqueueResult{}, err
@@ -2132,7 +2125,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		fmt.Fprintf(&b, "Run: %s | Shard: %s\n", run.ID, run.ShardKey)
 		return b.String(), nil
 	}
-	fmt.Fprintf(&b, "Dossier: %s (intent rev %d, weight %s)\n", d.ID, d.Intent.Rev, d.Weight)
+	fmt.Fprintf(&b, "Dossier: %s (intent rev %d)\n", d.ID, d.Intent.Rev)
 	if !rebaseOnly {
 		fmt.Fprintf(&b, "Goal: %s\n", d.Intent.Goal)
 	}

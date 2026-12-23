@@ -45,9 +45,8 @@ func (e evidenceIndex) at(kind domain.EventKind, id domain.ID, at time.Time, c *
 
 func confirmationCohorts(dossiers []domain.Dossier, evidence evidenceIndex, report *Report) (confirmed, mature, defects cohort) {
 	report.ConfirmedByBasis = map[domain.ConfirmBasis]int{
-		domain.ConfirmProbe:     0,
-		domain.ConfirmHuman:     0,
-		domain.ConfirmSpotCheck: 0,
+		domain.ConfirmProbe: 0,
+		domain.ConfirmHuman: 0,
 	}
 	matureWindow := report.Window
 	if !matureWindow.From.IsZero() {

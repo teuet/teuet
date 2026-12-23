@@ -29,7 +29,7 @@ func testDossier(id, kr string) domain.Dossier {
 			},
 			Rev: 2, SHA256: intentHash,
 		},
-		Weight: domain.WeightStandard, State: domain.DossierOpen, WaitingOn: domain.WaitNone,
+		State: domain.DossierOpen, WaitingOn: domain.WaitNone,
 		PolicyPackVer: coordinatorPolicy,
 		CreatedBy:     domain.Principal{ID: "human-1", Kind: domain.PrincipalHuman},
 		CreatedAt:     epoch, LastEventAt: epoch,

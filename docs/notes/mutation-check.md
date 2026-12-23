@@ -10,10 +10,10 @@ A mutation check closes that gap. It reverts the fix, keeps the new or changed t
 
 ## 2. Where it plugs in
 
-- Add one value to the existing `kind` enum of an acceptance Check (SPEC §2.1): `probe`, `human`, `spot_check`, plus `mutation`. The Check uses `{id, kind, spec, required}` with `fail_on_base` false. `spec` is JSON with a Go test `command` and the exact diagnostic `assertion`.
+- Add one value to the existing `kind` enum of an acceptance Check (SPEC §2.1): `probe`, `human`, plus `mutation`. The Check uses `{id, kind, spec, required}` with `fail_on_base` false. `spec` is JSON with a Go test `command` and the exact diagnostic `assertion`.
 - Implement it inside the Verifier plugin role (SPEC §12.1, "Acceptance checks and deterministic mutation checks"). Like any probe, it runs in a sandbox and returns a receipt through the §12.2 contract. The kernel stays the sole writer: the plugin reports pass or fail, and the kernel records the result and applies T4 (all required checks pass).
 - It is not a new plugin kind or a new core object. AGENTS.md says fewer concepts beat more features: the Check contract already means "run something, get a verdict", and a revert-and-retest is that with a different spec. A new object would add a lifecycle, a table and a state for no gain.
-- Ordering: it runs against the delivered commit after the normal probes and before merge coordination (SPEC §4.9). It touches only a scratch checkout, never `fleet/*` or protected refs, and it makes no push, merge or deploy. It is therefore not an external side effect under §4.10. It needs no `op_id`, it is never counted as an irreversible action, and it must not trigger the §4.4 auto-upgrade.
+- Ordering: it runs against the delivered commit after the normal probes and before merge coordination (SPEC §4.9). It touches only a scratch checkout, never `fleet/*` or protected refs, and it makes no push, merge or deploy. It is therefore not an external side effect under §4.10. It needs no `op_id`, it is never counted as an irreversible action.
 
 ## 3. Cost
 
@@ -23,7 +23,7 @@ Per mutation check, expect about two extra runs of the targeted tests (one rever
 
 - Default off. No dossier gets a `mutation` check unless one is added to its acceptance list explicitly.
 - Opt-in comes from the brief author. For example, a `bugfix` tag can suggest one, since a bugfix has a clear before and after. A human can also request it.
-- Weight does not turn it on. `light` dossiers (review off, SPEC §4.4) never get it implicitly. `standard` dossiers may add it as one more acceptance check, not as a second review round, so the one-round limit holds.
+- It is one more acceptance check, not a second review round, so the one-round limit holds (SPEC §4.4).
 - It is a normal Check, so `required` decides whether it blocks T4. The suggested default is `required: false` (advisory) until its false-positive rate has been observed. This follows "weight is observed, not legislated": add it where it has earned its cost, and do not mandate it.
 - No new mandatory gate and no new config knob. Presence in the acceptance list is the only switch.
 

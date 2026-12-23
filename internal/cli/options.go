@@ -334,7 +334,6 @@ type dossierOptions struct {
 	goal         *string
 	title        *string
 	acceptance   *[]domain.Check
-	weight       *string
 	complexity   **domain.ComplexityTier
 	taskType     *string
 	tags         *[]string
@@ -348,13 +347,10 @@ type dossierOptions struct {
 	capabilities *[]string
 }
 
-func dossierFlags(p *options, allowWeight bool) dossierOptions {
-	var weight *string
-	if allowWeight {
-		weight = p.String("weight", string(domain.WeightStandard), "review weight (light or standard)")
-	}
+func dossierFlags(p *options, add bool) dossierOptions {
 	noRepo := new(bool) // a claim always has the repository of its commit
-	if allowWeight {
+	if add {
+		p.Func("weight", "removed", func(string) error { return errors.New(domain.WeightRemoved) })
 		noRepo = p.Bool("no-repo", false, "the item has no outside target: it delivers files and ends with its review and checks")
 	}
 	return dossierOptions{
@@ -362,7 +358,6 @@ func dossierFlags(p *options, allowWeight bool) dossierOptions {
 		goal:       p.String("goal", "", "goal (required for a new dossier)"),
 		title:      p.String("title", "", "short title, at most 80 characters (optional; derived from the goal when empty)"),
 		acceptance: checks(p),
-		weight:     weight,
 		complexity: optional(p, "complexity", "complexity tier (S, M, or L)", nonempty[domain.ComplexityTier]),
 		taskType:   p.String("task-type", "", "task type for routing and canary stratification"),
 		tags:       repeated(p, "tag", "repo/stack tag for routing and anti-patterns (repeatable)", nonempty[string]),
@@ -398,10 +393,6 @@ func (d dossierOptions) validate() error {
 }
 
 func (d dossierOptions) draft(owner domain.ID) domain.DossierDraft {
-	weight := domain.WeightLight
-	if d.weight != nil {
-		weight = domain.Weight(*d.weight)
-	}
 	var caps []string
 	if d.capabilities != nil && len(*d.capabilities) > 0 {
 		caps = *d.capabilities
@@ -416,8 +407,8 @@ func (d dossierOptions) draft(owner domain.ID) domain.DossierDraft {
 	}
 	return domain.DossierDraft{
 		KRID: domain.ID(*d.kr), Owner: owner,
-		Intent: domain.IntentDraft{Goal: *d.goal, Title: strings.TrimSpace(*d.title), Acceptance: *d.acceptance},
-		Weight: weight, ComplexityTier: *d.complexity, TaskType: strings.TrimSpace(*d.taskType), Tags: tags,
+		Intent:         domain.IntentDraft{Goal: *d.goal, Title: strings.TrimSpace(*d.title), Acceptance: *d.acceptance},
+		ComplexityTier: *d.complexity, TaskType: strings.TrimSpace(*d.taskType), Tags: tags,
 		DependsOn: *d.dependsOn, RepoTargets: targets,
 		Budget:       domain.Budget{TokensCap: *d.tokens, CostCap: *d.cost, WallCap: *d.wall},
 		MinModelTier: *d.minModelTier, RequiredCapabilities: caps,

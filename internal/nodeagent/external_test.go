@@ -204,7 +204,7 @@ func (x *externalDrill) pass(a *agent, d time.Duration) {
 func (x *externalDrill) create(goal string, checks ...domain.Check) domain.Dossier {
 	x.t.Helper()
 	d, err := x.l0.CreateDossier(x.ctx, x.owner, domain.DossierDraft{
-		KRID: x.kr.ID, Owner: x.owner.ID, Weight: domain.WeightStandard,
+		KRID: x.kr.ID, Owner: x.owner.ID,
 		Intent:      domain.IntentDraft{Goal: goal, Acceptance: checks},
 		RepoTargets: []domain.RepoTarget{{RepoID: x.repo.ID, PathsHint: []string{"docs/guide.md"}}}, // needs no probe
 	})

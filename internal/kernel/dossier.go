@@ -58,7 +58,7 @@ func makeIntent(draft domain.IntentDraft, rev domain.Revision, targets []domain.
 			if item.FailOnBase && !oneRepository {
 				return domain.Intent{}, invalid("fail_on_base checks require a single repository")
 			}
-		case domain.CheckHuman, domain.CheckSpotCheck:
+		case domain.CheckHuman:
 		case domain.CheckMutation:
 			if !oneRepository {
 				return domain.Intent{}, invalid("mutation checks require a single repository")
@@ -249,11 +249,8 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	if err := c.requireOpenKR(draft.KRID); err != nil {
 		return domain.Dossier{}, err
 	}
-	if draft.Weight == "" {
-		draft.Weight = domain.WeightStandard
-	}
-	if draft.Weight != domain.WeightLight && draft.Weight != domain.WeightStandard {
-		return domain.Dossier{}, invalid("unknown dossier weight")
+	if draft.Weight != "" {
+		return domain.Dossier{}, invalid(domain.WeightRemoved)
 	}
 	if draft.ComplexityTier != nil {
 		switch *draft.ComplexityTier {
@@ -321,7 +318,7 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	d := domain.Dossier{
 		Handle: domain.NewHandle(kr.Handle.Handle, "W", ordinal),
 		ID:     c.s.ids.NewID(), KRID: draft.KRID, Owner: draft.Owner, Rev: 1, Intent: intent,
-		Weight: draft.Weight, ComplexityTier: draft.ComplexityTier, DependsOn: domain.OrderedIDs(draft.DependsOn),
+		ComplexityTier: draft.ComplexityTier, DependsOn: domain.OrderedIDs(draft.DependsOn),
 		RepoTargets: targets, State: domain.DossierOpen, Attempts: []domain.Attempt{},
 		PolicyPackVer: c.s.cfg.PolicyPackVer, Budget: draft.Budget,
 		TaskType: strings.TrimSpace(draft.TaskType), Tags: draft.Tags,
@@ -464,7 +461,7 @@ func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
 	if (d.State == domain.DossierDelivered || parkedWait != domain.WaitNone) &&
 		!isFleetWait(d.WaitingOn) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev &&
 		slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
-			return check.Required && (check.Kind == domain.CheckHuman || check.Kind == domain.CheckSpotCheck)
+			return check.Required && !check.Kind.IsCommand()
 		}) {
 		// A pending human decision is acceptance evidence the owner still owes; it holds confirmation only.
 		res, err := c.acceptance(d)
@@ -527,7 +524,6 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 		{"kr_id", before.KRID, after.KRID},
 		{"handle", before.Handle.Handle, after.Handle.Handle},
 		{"waiting_on", before.WaitingOn, after.WaitingOn},
-		{"weight", before.Weight, after.Weight},
 		{"depends_on", append([]domain.ID{}, before.DependsOn...), append([]domain.ID{}, after.DependsOn...)},
 		{"repo_targets", append([]domain.RepoTarget{}, before.RepoTargets...), append([]domain.RepoTarget{}, after.RepoTargets...)},
 		{"intent", before.Intent, after.Intent},

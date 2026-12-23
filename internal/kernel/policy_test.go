@@ -209,20 +209,13 @@ func TestBreakerDoesNotHoldUnrelatedMerge(t *testing.T) {
 func setupGreenMerge(t *testing.T, ff *fleetFixture, authPrefs string) (domain.Dossier, CheckSideEffectRequest) {
 	t.Helper()
 	d := unwrap(ff.svc.CreateDossier(t.Context(), owner, ff.repoDraft()))(t)
-	checkID := domain.ID("check-1")
-	d.Intent.Acceptance = []domain.Check{{ID: checkID, Kind: domain.CheckProbe, Required: true, Spec: "go test ./..."}}
 	artifact := domain.Hash(strings.Repeat("e", 64))
 	d.Delivery = &domain.Delivery{ArtifactSHA256: artifact, IntentRev: d.Intent.Rev, DeliveredAt: ff.clock.at}
-	d.State, d.Weight = domain.DossierDelivered, domain.WeightLight
-	put(&ff.db.tx.dossiers, d.ID, d)
+	d.State = domain.DossierDelivered
 	delivery := processorEvent(ff.ids, domain.EventDossierStateChanged, domain.EntityDossier, d.ID, &d.ID, ff.clock.at)
 	delivery.Detail.ReasonCode, delivery.Detail.ArtifactHashes = "run_receipt", []domain.Hash{artifact}
 	check(t, ff.db.tx.AppendEvent(t.Context(), delivery))
-	ff.db.tx.probes = append(ff.db.tx.probes, domain.ProbeResult{
-		ID: "probe-1", DossierID: d.ID, IntentRev: d.Intent.Rev, DeliverySHA256: artifact,
-		CheckID: checkID, RunID: "run-1", Result: domain.VerificationPass, RecordedAt: ff.clock.at,
-	})
-	check(t, ff.db.tx.AppendEvent(t.Context(), processorEvent(ff.ids, domain.EventProbeRecorded, domain.EntityProbe, "probe-1", &d.ID, ff.clock.at)))
+	d = ff.smallDelivery(d)
 	if authPrefs != "" {
 		put(&ff.db.tx.members, d.Owner, domain.TeamMember{ID: d.Owner, AuthorizationPrefs: json.RawMessage(authPrefs)})
 	}
@@ -415,7 +408,7 @@ func TestStandardMergeAuthorizationRequiresApprovedReview(t *testing.T) {
 		{name: "open P1", severity: domain.SeverityP1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+			ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 			ctx := t.Context()
 			if !tc.noPreference {
 				put(&ff.db.tx.members, d.Owner, domain.TeamMember{ID: d.Owner, AuthorizationPrefs: json.RawMessage(`{"protected_merge":"auto_when_green"}`)})

@@ -35,7 +35,7 @@ func insertConfirmedDossier(t *testing.T, db store.Database, id domain.ID, confi
 		ID: id, KRID: "kr-prior", Owner: actor.ID, Rev: 1,
 		Intent: domain.Intent{Rev: 1, IntentDraft: domain.IntentDraft{Goal: "Deliver " + string(id)},
 			SHA256: domain.Hash(strings.Repeat("a", 64))},
-		Weight: domain.WeightLight, State: domain.DossierConfirmed, WaitingOn: domain.WaitNone,
+		State: domain.DossierConfirmed, WaitingOn: domain.WaitNone,
 		PolicyPackVer: "phase0-v1",
 		Delivery:      &domain.Delivery{ArtifactSHA256: artifactSHA, IntentRev: 1, DeliveredAt: confirmedAt},
 		ConfirmedAt:   &confirmedAt, ConfirmBasis: &basis,

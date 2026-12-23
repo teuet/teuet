@@ -581,7 +581,7 @@ func TestReadmeFreshDossierWaitingOn(t *testing.T) {
 }
 
 // TestReadmeTryItReviewPromiseMatches covers requirement 5: the Try-it walkthrough must not
-// promise a review round for a --weight standard dossier when the delivery is small enough
+// promise a review round for a dossier when the delivery is small enough
 // (complexity-S, ≤ dispatch.SmallDeliveryMaxChangedLines changed lines) to skip the reviewer.
 func TestReadmeTryItReviewPromiseMatches(t *testing.T) {
 	readme := readRepoFile(t, "README.md")

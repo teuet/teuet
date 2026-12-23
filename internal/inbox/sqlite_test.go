@@ -273,7 +273,7 @@ func (f *ledgerFix) addDossier(id domain.ID, state domain.DossierState, hash *do
 		ID: id, KRID: "kr-1", Owner: "human-1", Rev: 1,
 		Intent: domain.Intent{Rev: 1, IntentDraft: domain.IntentDraft{Goal: "Deliver the example"},
 			SHA256: domain.Hash(strings.Repeat("a", 64))},
-		Weight: domain.WeightLight, State: state, WaitingOn: domain.WaitNone, PolicyPackVer: "phase0-v1",
+		State: state, WaitingOn: domain.WaitNone, PolicyPackVer: "phase0-v1",
 		CreatedBy: f.actor, CreatedAt: f.at, LastEventAt: f.at,
 	}
 	if hash != nil {

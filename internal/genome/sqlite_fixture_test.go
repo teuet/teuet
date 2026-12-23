@@ -78,7 +78,7 @@ func genomeDossier(id, krID domain.ID, created time.Time) domain.Dossier {
 	return domain.Dossier{
 		ID: id, KRID: krID, Owner: humanActor.ID, Rev: 1,
 		Intent: domain.Intent{Rev: 1, IntentDraft: domain.IntentDraft{Goal: "Confirm work"}, SHA256: domain.Hash(strings.Repeat("b", 64))},
-		Weight: domain.WeightLight, State: domain.DossierOpen, WaitingOn: domain.WaitNone, PolicyPackVer: "policy-v1",
+		State:  domain.DossierOpen, WaitingOn: domain.WaitNone, PolicyPackVer: "policy-v1",
 		CreatedBy: humanActor, CreatedAt: created, LastEventAt: created,
 	}
 }

@@ -133,7 +133,7 @@ func TestM1AcceptanceFailureWithoutBaseTierPool(t *testing.T) {
 			check(t, err)
 			complexityS := domain.ComplexityS
 			d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{
-				KRID: f.kr(), Owner: owner.ID, Weight: domain.WeightStandard,
+				KRID: f.kr(), Owner: owner.ID,
 				Intent:         domain.IntentDraft{Goal: "Retry after failed acceptance"},
 				ComplexityTier: &complexityS,
 			})
@@ -230,7 +230,7 @@ func TestM1MultiRepoDelivery(t *testing.T) {
 		Spec: "test -f " + string(a.ID) + "/delivery.txt && test -f " + string(b.ID) + "/delivery.txt"}
 	tier := domain.ComplexityS
 	d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{
-		KRID: f.kr(), Owner: owner.ID, Weight: domain.WeightStandard, ComplexityTier: &tier,
+		KRID: f.kr(), Owner: owner.ID, ComplexityTier: &tier,
 		Intent:      domain.IntentDraft{Goal: "Deliver across two repositories", Acceptance: []domain.Check{probe}},
 		RepoTargets: []domain.RepoTarget{{RepoID: b.ID}, {RepoID: a.ID}},
 	})
@@ -324,7 +324,7 @@ func TestM1DeliveryProcesses(t *testing.T) {
 		// reviewed delivery path end to end; the complexity-S reviewer skip (dossier goal)
 		// has its own dedicated kernel-level coverage.
 		"dossier", "add", "--kr", string(kr), "--goal", "Write the delivery file",
-		"--weight", "standard", "--check", checkJSON, "--repo-target", targetJSON, "--complexity", "M",
+		"--check", checkJSON, "--repo-target", targetJSON, "--complexity", "M",
 	))
 	p.authorizeMerge(dossierID, "refs/heads/main")
 	p.runJSON("node", "register", "--id", "node-proc", "--runtime", "fake", "--repo", string(repo))

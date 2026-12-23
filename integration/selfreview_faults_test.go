@@ -518,12 +518,12 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	// runs. Complexity S keeps the workers at the low base tier.
 	d1 := decodeID(t, p.runJSON(
 		"dossier", "add", "--kr", string(kr), "--goal", "Primary scoped feature",
-		"--weight", "standard", "--tag", "service", "--check", probeCheck, "--repo-target", targetJSON, "--complexity", "S",
+		"--tag", "service", "--check", probeCheck, "--repo-target", targetJSON, "--complexity", "S",
 	))
 	// d2 is code too, so it owes a passing probe as well as the human sign-off.
 	humanCheck := `{"id":"human-1","kind":"human","spec":"human signoff","required":true}`
 	d2 := decodeID(t, p.runJSON(
-		"dossier", "add", "--kr", string(kr), "--goal", "Audited scoped feature", "--weight", "standard", "--tag", "service",
+		"dossier", "add", "--kr", string(kr), "--goal", "Audited scoped feature", "--tag", "service",
 		"--check", probeCheck, "--check", humanCheck, "--repo-target", targetJSON, "--depends-on", string(d1), "--complexity", "S",
 	))
 	p.authorizeMerge(d1, "refs/heads/main")
@@ -709,7 +709,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	replayed := decodeJSON[domain.Proposal](t, p.runJSON("proposal", "replay", string(propID)))
 	equal(t, "replayed proposal state", replayed.State, domain.ProposalShadowing)
 	p.runJSON("dossier", "add", "--kr", string(kr), "--goal", "Live scoped feature",
-		"--weight", "standard", "--tag", "service", "--repo-target", targetJSON, "--complexity", "S")
+		"--tag", "service", "--repo-target", targetJSON, "--complexity", "S")
 	baseline := p.startNode("node-exec", "fake", "pool-exec", fixtureModels(domain.TierLow), []string{
 		"TEUET_FAKE_REMAINING_UNITS=20", "TEUET_FAKE_CAPACITY_UNITS=20", "TEUET_FAKE_COST=0", "TEUET_FAKE_MODE=noop",
 	}, repo, g, "--once")

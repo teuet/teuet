@@ -398,6 +398,25 @@ func newFleetFixture(t *testing.T) *fleetFixture {
 	return ff
 }
 
+// smallDelivery stores the delivered d as a change small enough to need no reviewer, with its check passed.
+func (ff *fleetFixture) smallDelivery(d domain.Dossier) domain.Dossier {
+	ff.t.Helper()
+	d.ComplexityTier = ptr(domain.ComplexityS)
+	d.Intent.Acceptance = append(d.Intent.Acceptance, domain.Check{ID: "check-1", Kind: domain.CheckProbe, Required: true, Spec: "go test ./..."})
+	put(&ff.db.tx.dossiers, d.ID, d)
+	done := processorEvent(ff.ids, domain.EventRunCompleted, domain.EntityRun, "worker", &d.ID, ff.clock.at)
+	done.Detail.ArtifactHashes = []domain.Hash{d.Delivery.ArtifactSHA256}
+	done.Detail.Changes = []domain.FieldChange{{Field: dispatch.FileStatsField, After: json.RawMessage(`[{"path":"a.go","added":1}]`)}}
+	check(ff.t, ff.db.tx.AppendEvent(ff.t.Context(), done))
+	probe := domain.ProbeResult{
+		ID: ff.ids.NewID(), DossierID: d.ID, IntentRev: d.Intent.Rev, DeliverySHA256: d.Delivery.ArtifactSHA256,
+		CheckID: "check-1", RunID: "run-1", Result: domain.VerificationPass, RecordedAt: ff.clock.at,
+	}
+	ff.db.tx.probes = append(ff.db.tx.probes, probe)
+	check(ff.t, ff.db.tx.AppendEvent(ff.t.Context(), processorEvent(ff.ids, domain.EventProbeRecorded, domain.EntityProbe, probe.ID, &d.ID, ff.clock.at)))
+	return d
+}
+
 // repoDraft is a draft for an item that delivers commits to repo-1.
 func (ff *fleetFixture) repoDraft() domain.DossierDraft {
 	ff.t.Helper()
@@ -745,12 +764,11 @@ func TestReceiptExpiresBeforeReclaim(t *testing.T) {
 }
 
 func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
-	setupMerge := func(t *testing.T, weight domain.Weight, batchRun bool) (*fleetFixture, domain.Dossier, domain.Run, CheckSideEffectRequest) {
+	setupMerge := func(t *testing.T, batchRun bool) (*fleetFixture, domain.Dossier, domain.Run, CheckSideEffectRequest) {
 		t.Helper()
 		ff := newFleetFixture(t)
 		ctx := t.Context()
 		draft := ff.repoDraft()
-		draft.Weight = weight
 		d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 		// Deliver via worker run so dossier is delivered.
 		check(t, ff.svc.Sweep(ctx))
@@ -759,7 +777,15 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		req.Cost = ptr(1.0)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 		d = ff.dossier(d.ID)
-		d.Weight = weight // delivery made a light item standard; these guards start after the review
+		reviewer := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t).Run
+		equal(t, "reviewer role", reviewer.Role, domain.RunReviewer)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+			RunID: reviewer.ID, LeaseEpoch: reviewer.LeaseEpoch, Outcome: domain.RunSucceeded,
+			Artifacts: []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")},
+			Review:    &ReviewDisposition{ArtifactSHA256: d.Delivery.ArtifactSHA256, Decision: domain.DecisionApprove},
+			Cost:      ptr(0.49), CostBasis: ptr(domain.BasisMeasured),
+		}))(t)
+		d = ff.dossier(d.ID)
 		// Merge is reversible, so only a declared key decision (a required human check) holds it.
 		d.Intent.Acceptance = append(d.Intent.Acceptance, domain.Check{ID: "human", Kind: domain.CheckHuman, Spec: "Approve the merge", Required: true})
 		ff.db.tx.dossiers[d.ID] = d
@@ -794,7 +820,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	}
 
 	t.Run("invalid merge target does not open authorization asks", func(t *testing.T) {
-		ff, d, _, req := setupMerge(t, domain.WeightLight, true)
+		ff, d, _, req := setupMerge(t, true)
 		ctx := t.Context()
 		ff.db.tx.repositories = []domain.Repository{{ID: "repo-1", Root: t.TempDir()}}
 		for _, target := range []string{"refs/heads/unconfigured", "refs/heads/fleet/worker"} {
@@ -918,7 +944,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		// One gate guards a local and an external publication.
 		for _, publishTo := range []string{"", "fake=example.invalid/alice/project:main"} {
 			t.Run(tc.name+" "+publishTo, func(t *testing.T) {
-				ff, d, run, req := setupMerge(t, domain.WeightLight, false)
+				ff, d, run, req := setupMerge(t, false)
 				if publishTo != "" {
 					ff.db.tx.repositories = []domain.Repository{{ID: "repo-1", Targets: []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: publishTo}}}}
 					req.Target = "example.invalid/alice/project:main"
@@ -942,7 +968,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	}
 
 	t.Run("a bound repository refuses its local branch and several repositories", func(t *testing.T) {
-		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
+		ff, d, _, req := setupMerge(t, false)
 		ctx := t.Context()
 		const external = "example.invalid/alice/project:main"
 		ff.db.tx.repositories = []domain.Repository{{ID: "repo-1", Targets: []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: "fake=" + external}}}, {ID: "repo-2"}}
@@ -953,7 +979,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		equal(t, "local branch refused", refused("refs/heads/main"), true)
 		equal(t, "external target refused", refused(external), false)
 		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}, {RepoID: "repo-2"}}
-		ff.db.tx.dossiers[d.ID] = d
+		ff.smallDelivery(d)
 		for _, target := range []string{external, "repo-1:refs/heads/main", "repo-1:" + external} {
 			equal(t, "several repositories refuse "+target, refused(target), true)
 		}
@@ -962,16 +988,8 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	// Cost is observed, never a fence (SPEC §10.1): recorded spend past the dossier
 	// cost cap and the team rolling cap does not block an authorized merge.
 	t.Run("approved merge proceeds with spend past every dollar cap", func(t *testing.T) {
-		ff, d, _, req := setupMerge(t, domain.WeightStandard, false)
+		ff, d, _, req := setupMerge(t, false)
 		ctx := t.Context()
-		reviewer := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t).Run
-		equal(t, "reviewer role", reviewer.Role, domain.RunReviewer)
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-			RunID: reviewer.ID, LeaseEpoch: reviewer.LeaseEpoch, Outcome: domain.RunSucceeded,
-			Artifacts: []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")},
-			Review:    &ReviewDisposition{ArtifactSHA256: d.Delivery.ArtifactSHA256, Decision: domain.DecisionApprove},
-			Cost:      ptr(0.49), CostBasis: ptr(domain.BasisMeasured),
-		}))(t)
 		d = ff.dossier(d.ID)
 		d.Budget.CostCap = ptr(0.10)
 		ff.db.tx.dossiers[d.ID] = d
@@ -990,16 +1008,16 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	})
 
 	t.Run("a required human check does not hold the reversible merge", func(t *testing.T) {
-		ff, _, _, req := setupMerge(t, domain.WeightLight, false)
+		ff, _, _, req := setupMerge(t, false)
 		res := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, req))(t)
 		equal(t, "merge lands; the human verdict gates confirmation", res.Allowed, true)
 	})
 
 	t.Run("detail uncertainty proceeds, direction uncertainty holds and stays held", func(t *testing.T) {
-		ff, _, _, req := setupMerge(t, domain.WeightLight, false)
+		ff, _, _, req := setupMerge(t, false)
 		req.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDetailNaming}
 		equal(t, "accepted detail class", unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, req))(t).Allowed, true)
-		ff, _, _, req = setupMerge(t, domain.WeightLight, false)
+		ff, _, _, req = setupMerge(t, false)
 		req.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDetailNaming, domain.UncertaintyDirectionScope}
 		equal(t, "direction class holds", unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, req))(t).Reason, authorizationRequired)
 		req.Uncertainties = nil
@@ -1011,7 +1029,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	})
 
 	t.Run("merge requires operation authorization regardless of client flag", func(t *testing.T) {
-		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
+		ff, d, _, req := setupMerge(t, false)
 		req.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDirectionIntent}
 		ctx := t.Context()
 		ask := unwrap(ff.svc.OpenAsk(ctx, owner, AskRequest{
@@ -1025,7 +1043,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	})
 
 	t.Run("merge authorization uses options and recovers verdict-only answers", func(t *testing.T) {
-		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
+		ff, d, _, req := setupMerge(t, false)
 		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
 		ff.db.tx.dossiers[d.ID] = d
 		ff.db.tx.repositories = []domain.Repository{{ID: "repo-1"}}
@@ -1052,7 +1070,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), wantCommand) {
 			t.Fatalf("verdict on authorization Ask = %v, want invalid with %q", err, wantCommand)
 		}
-		equal(t, "invalid verdict writes nothing", len(unwrap(ff.db.tx.Verdicts(ctx, d.ID))(t)), 0)
+		equal(t, "invalid verdict writes nothing beside the review", len(unwrap(ff.db.tx.Verdicts(ctx, d.ID))(t)), 1)
 		equal(t, "ask remains open", asks()[0].State, domain.AskOpen)
 
 		// Seed the answer stored by the old verdict path.
@@ -1083,7 +1101,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	})
 
 	t.Run("timed-out merge authorization can be replaced", func(t *testing.T) {
-		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
+		ff, d, _, req := setupMerge(t, false)
 		req.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDirectionIntent}
 		ctx := t.Context()
 		deadline := ff.clock.at.Add(time.Second)
@@ -1106,7 +1124,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	})
 
 	t.Run("stale check preserves the granted operation", func(t *testing.T) {
-		ff, _, run, req := setupMerge(t, domain.WeightLight, false)
+		ff, _, run, req := setupMerge(t, false)
 		ctx := t.Context()
 		first := unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
 		equal(t, "human grants fence", first.Allowed, true)
@@ -1122,7 +1140,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	})
 
 	t.Run("T5 prevents a leased merge from publishing rejected delivery", func(t *testing.T) {
-		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
+		ff, d, _, req := setupMerge(t, false)
 		ctx := t.Context()
 		unwrap(ff.svc.RecordVerdict(ctx, owner, verdict(d, "reject-merge", domain.DecisionReject)))(t)
 		equal(t, "T5 moved to running", ff.dossier(d.ID).State, domain.DossierRunning)
@@ -1131,7 +1149,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	})
 
 	t.Run("new dependency holds an existing merge lease", func(t *testing.T) {
-		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
+		ff, d, _, req := setupMerge(t, false)
 		ctx := t.Context()
 		waiting := unwrap(ff.svc.SetDependencies(ctx, owner, d.ID, d.Rev, []domain.ID{"upstream"}))(t)
 		equal(t, "delivery decision takes precedence", waiting.WaitingOn, domain.WaitHuman)
@@ -1140,7 +1158,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	})
 
 	t.Run("fault drill stale-epoch side-effect block", func(t *testing.T) {
-		ff, d, mergeRun, req := setupMerge(t, domain.WeightLight, true)
+		ff, d, mergeRun, req := setupMerge(t, true)
 		ctx := t.Context()
 		// First check passes.
 		first := unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
@@ -1166,7 +1184,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 
 	// Fault drill (M1 §297): Multi-steer contest blocks CheckSideEffect, then resolution permits retry on same OpID.
 	t.Run("fault drill multi-steer contest hold and release", func(t *testing.T) {
-		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
+		ff, d, _, req := setupMerge(t, false)
 		ctx := t.Context()
 		ff.db.tx.conflicts = append(ff.db.tx.conflicts, domain.SteerConflict{
 			ID: "contest-1", DossierID: d.ID, Owner: owner.ID, OpenedAt: ff.clock.at,
@@ -1183,9 +1201,9 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		equal(t, "state requested", allowed.SideEffect.State, domain.SideEffectRequested)
 	})
 
-	// Irreversible authorization Ask allows check AND auto-upgrades light dossier to standard (SPEC §4.4).
-	t.Run("irreversible authorized upgrades light dossier", func(t *testing.T) {
-		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
+	// An answered irreversible authorization Ask allows the check (SPEC §4.4).
+	t.Run("irreversible authorized", func(t *testing.T) {
+		ff, d, _, req := setupMerge(t, false)
 		ctx := t.Context()
 		req.Action, req.Target = domain.ActionDeploy, "release"
 		req.OpID = domain.SideEffectOpID(d.ID, d.Intent.Rev, req.Action, req.Target)
@@ -1200,12 +1218,11 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 
 		res := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
 		equal(t, "authorized irreversible allowed", res.Allowed, true)
-		equal(t, "light dossier auto-upgraded", ff.dossier(d.ID).Weight, domain.WeightStandard)
 	})
 
 	// Outcome unknown opens irreversible_risk Ask, blocks further irreversible checks, and resolves cleanly.
 	t.Run("record outcome_unknown and resolve", func(t *testing.T) {
-		ff, d, mergeRun, req := setupMerge(t, domain.WeightLight, false)
+		ff, d, mergeRun, req := setupMerge(t, false)
 		ctx := t.Context()
 		unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
 
@@ -1253,7 +1270,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	// N5: answering the irreversible_risk Ask directly must resolve the side effect too
 	// (same path as `side-effect resolve`), not just record the answer and leave retry stuck.
 	t.Run("answering the irreversible_risk ask resolves the side effect and allows retry", func(t *testing.T) {
-		ff, d, mergeRun, req := setupMerge(t, domain.WeightLight, false)
+		ff, d, mergeRun, req := setupMerge(t, false)
 		ctx := t.Context()
 		unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
 		unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
@@ -1278,7 +1295,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	// main branch) is a clean, readable rejection — not a raw error that nodeagent's
 	// PushFastForward would otherwise have to guess is a lost receipt.
 	t.Run("M1 unresolved merge target is a readable rejection, not a raw error", func(t *testing.T) {
-		ff, d, mergeRun, req := setupMerge(t, domain.WeightLight, true)
+		ff, d, mergeRun, req := setupMerge(t, true)
 		req.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDirectionIntent}
 		ctx := t.Context()
 		root := t.TempDir()
@@ -1317,7 +1334,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	// must not be misclassified as outcome_unknown (which would force a needless human Ask
 	// and starve every subsequent retry, since the same confirmed-absent result recurs).
 	t.Run("publish authorizes by repo identity without reading the checkout", func(t *testing.T) {
-		ff, d, mergeRun, req := setupMerge(t, domain.WeightLight, true)
+		ff, d, mergeRun, req := setupMerge(t, true)
 		req.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDirectionIntent}
 		ctx := t.Context()
 		// The merging node is remote: its checkout path does not exist on L0. L0 must
@@ -1346,7 +1363,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	})
 
 	t.Run("unreachable publication repository leaves orphaned grant unknown", func(t *testing.T) {
-		ff, d, run, req := setupMerge(t, domain.WeightLight, true)
+		ff, d, run, req := setupMerge(t, true)
 		ctx := t.Context()
 		root, unrelated := t.TempDir(), t.TempDir()
 		mustGit(t, root, "init", "-q", "--initial-branch=main")
@@ -1685,7 +1702,6 @@ func TestApplyCoordinatorDecisionAndShardRelease(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 	draft := ff.draft()
-	draft.Weight = domain.WeightLight
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 
 	// Create a leased coordinator run holding a shard lock.
@@ -1742,9 +1758,8 @@ func TestApplyCoordinatorDecisionAndShardRelease(t *testing.T) {
 	d = ff.dossier(d.ID)
 	equal(t, "rework incremented", d.ReworkCount, 1)
 	equal(t, "approach updated", d.Approach, "Patch v1")
-	equal(t, "still light after 1st failure", d.Weight, domain.WeightLight)
 
-	// Second failure of same class auto-upgrades light -> standard (SPEC §4.4).
+	// The second failure consumes rework budget too.
 	res2 := unwrap(ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
 		RunID: coordRun.ID, LeaseEpoch: 1,
 		Decision: domain.CoordinatorDecision{
@@ -1755,7 +1770,6 @@ func TestApplyCoordinatorDecisionAndShardRelease(t *testing.T) {
 	equal(t, "second decision applied", res2.Applied, true)
 	d = ff.dossier(d.ID)
 	equal(t, "rework count 2", d.ReworkCount, 2)
-	equal(t, "weight auto-upgraded to standard", d.Weight, domain.WeightStandard)
 
 	// escalate_intent does NOT consume rework budget and sets WaitL3.
 	res3 := unwrap(ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
@@ -1787,7 +1801,6 @@ func TestRetainedDeliveryConfirmsOnReactivate(t *testing.T) {
 		ff := newFleetFixture(t)
 		ctx := t.Context()
 		draft := ff.draft()
-		draft.Weight = domain.WeightLight
 		d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 		check(t, ff.svc.Sweep(ctx))
 		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
@@ -2065,7 +2078,6 @@ func failMerges(t *testing.T, messages []string, class string) (*fleetFixture, d
 	// real scheduler, which is what retried the dogfood storm.
 	ff.db.tx.repositories = []domain.Repository{{ID: "repo-1"}}
 	draft := ff.draft()
-	draft.Weight = domain.WeightStandard
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	if len(d.RepoTargets) != 1 || d.RepoTargets[0].RepoID != "repo-1" {
 		t.Fatalf("expected the sole repository, got %+v", d.RepoTargets)
@@ -2458,21 +2470,17 @@ func TestCoalescePreservesCoordWakeEpoch(t *testing.T) {
 func TestDeliverySchedulesFollowupRuns(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
-		weight           domain.Weight
 		observed         bool
 		observationFirst bool
 	}{
-		{"receipt", domain.WeightStandard, false, false},
-		{"observed after receipt", domain.WeightStandard, true, false},
-		{"observed before receipt", domain.WeightStandard, true, true},
-		{"receipt light", domain.WeightLight, false, false},
-		{"observed light", domain.WeightLight, true, false},
+		{"receipt", false, false},
+		{"observed after receipt", true, false},
+		{"observed before receipt", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff := newFleetFixture(t)
 			ctx := t.Context()
 			draft := ff.repoDraft()
-			draft.Weight = tc.weight
 			draft.Intent.Acceptance = []domain.Check{{
 				ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true,
 			}}
@@ -2506,10 +2514,6 @@ func TestDeliverySchedulesFollowupRuns(t *testing.T) {
 			runs := roles()
 			equal(t, "one verifier beside the review", runs[domain.RunVerifier], 1)
 			equal(t, "merge waits for review and checks", runs[domain.RunMerge], 0)
-			if tc.observed && tc.weight == domain.WeightLight {
-				equal(t, "light observed delivery skips review", runs[domain.RunReviewer], 0)
-				return
-			}
 			equal(t, "one reviewer before merge", runs[domain.RunReviewer], 1)
 
 			review := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)

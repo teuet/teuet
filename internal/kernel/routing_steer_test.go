@@ -10,7 +10,7 @@ import (
 // A routing-only steer keeps the intent revision, the delivery and its evidence, and moves a
 // leased review off the excluded runtime.
 func TestRoutingSteerKeepsTheDelivery(t *testing.T) {
-	ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 	node := ff.node
 	node.Runtimes = append(node.Runtimes, "other")
 	put(&ff.db.tx.nodes, node.ID, node)
@@ -76,7 +76,7 @@ func TestRoutingSteerKeepsTheDelivery(t *testing.T) {
 // lowest-effort request, leaves queued runs alone, and keeps the intent revision and
 // delivery.
 func TestRoutingSteerReplacesRunsBelowMinTier(t *testing.T) {
-	ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 	unwrap(ff.svc.ReportProbe(t.Context(), ff.nodeAct, ReportProbeRequest{
 		PoolID: "strong-pool", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"fake-strong"}, AllowedRepos: []domain.ID{"repo-1"},
 		ModelCapabilities: []domain.ModelCapability{{Name: "fake-strong", Tier: domain.TierStrong}},

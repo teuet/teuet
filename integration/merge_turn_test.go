@@ -113,7 +113,7 @@ func TestShared(t *testing.T) {
 	// Bring all six items to delivered, reviewed, verified, authorized, with queued merge runs.
 	for i := range specs {
 		d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{
-			KRID: f.kr(), Owner: owner.ID, Weight: domain.WeightStandard,
+			KRID: f.kr(), Owner: owner.ID,
 			Intent: domain.IntentDraft{
 				Goal:       "Land " + specs[i].name,
 				Acceptance: []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Spec: "true", Required: true}},

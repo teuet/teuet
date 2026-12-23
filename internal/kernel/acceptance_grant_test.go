@@ -46,25 +46,23 @@ func TestGrantedSupervisorClosesHumanCheck(t *testing.T) {
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
 	ctx := t.Context()
 
-	t.Run("acceptance grant satisfies human and spot_check checks", func(t *testing.T) {
-		for _, kind := range []domain.CheckKind{domain.CheckHuman, domain.CheckSpotCheck} {
-			f := newFixture(t)
-			grant := unwrap(f.svc.CreateGrant(ctx, alice, CreateGrantRequest{
-				GranteeID: aliceL3.ID, Scope: "acceptance",
-			}))(t)
-			d := deliverWithDraft(f, domain.DossierDraft{
-				Owner: alice.ID,
-				Intent: domain.IntentDraft{
-					Goal:       "Check " + string(kind),
-					Acceptance: []domain.Check{{ID: "h1", Kind: kind, Spec: "owner sign-off", Required: true}},
-				},
-			})
-			unwrap(f.svc.RecordVerdict(ctx, aliceL3, delegatedApprove(d, "approve-"+string(kind), grant.ID)))(t)
-			got := f.dossier(d.ID)
-			equal(t, "confirmed state", got.State, domain.DossierConfirmed)
-			if got.ConfirmBasis == nil || *got.ConfirmBasis != domain.ConfirmHuman {
-				t.Fatalf("confirm basis = %v, want human", got.ConfirmBasis)
-			}
+	t.Run("acceptance grant satisfies human checks", func(t *testing.T) {
+		f := newFixture(t)
+		grant := unwrap(f.svc.CreateGrant(ctx, alice, CreateGrantRequest{
+			GranteeID: aliceL3.ID, Scope: "acceptance",
+		}))(t)
+		d := deliverWithDraft(f, domain.DossierDraft{
+			Owner: alice.ID,
+			Intent: domain.IntentDraft{
+				Goal:       "Check human",
+				Acceptance: []domain.Check{{ID: "h1", Kind: domain.CheckHuman, Spec: "owner sign-off", Required: true}},
+			},
+		})
+		unwrap(f.svc.RecordVerdict(ctx, aliceL3, delegatedApprove(d, "approve-human", grant.ID)))(t)
+		got := f.dossier(d.ID)
+		equal(t, "confirmed state", got.State, domain.DossierConfirmed)
+		if got.ConfirmBasis == nil || *got.ConfirmBasis != domain.ConfirmHuman {
+			t.Fatalf("confirm basis = %v, want human", got.ConfirmBasis)
 		}
 	})
 

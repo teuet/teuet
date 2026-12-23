@@ -17,7 +17,7 @@ func TestT0NoHumanGate(t *testing.T) {
 	f.setCap(1000)
 
 	// The T=0 envelope: every detail class acceptable, a generous irreversible budget, and
-	// (below) no required human or spot_check acceptance check.
+	// (below) no required human acceptance check.
 	_, err := f.promotePolicy(genome.PromotePolicyRequest{
 		Layer: domain.LayerPolicy, LadderRung: domain.LadderAntiPattern,
 		SkipJustification: "T=0 drill widens the envelope to full delegation",

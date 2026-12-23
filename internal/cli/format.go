@@ -389,9 +389,6 @@ func formatDossier(d domain.Dossier, now time.Time) string {
 	if d.Owner != "" {
 		meta = append(meta, "Owner: "+string(d.Owner))
 	}
-	if d.Weight != "" {
-		meta = append(meta, "Weight: "+string(d.Weight))
-	}
 	if d.ComplexityTier != nil {
 		meta = append(meta, "Complexity: "+string(*d.ComplexityTier))
 	}

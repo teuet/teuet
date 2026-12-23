@@ -81,7 +81,7 @@ func TestDetailChangeFieldAndViewerWithholdsPatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, err := svc.CreateDossier(ctx, owner, domain.DossierDraft{
-		KRID: kr.ID, Owner: owner.ID, Weight: domain.WeightLight, RepoTargets: []domain.RepoTarget{{RepoID: "repo-1"}},
+		KRID: kr.ID, Owner: owner.ID, RepoTargets: []domain.RepoTarget{{RepoID: "repo-1"}},
 		Intent: domain.IntentDraft{Goal: "Expose delivery change summary"},
 	})
 	if err != nil {

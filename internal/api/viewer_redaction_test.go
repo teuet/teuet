@@ -99,7 +99,7 @@ func newViewerRedactionFixture(t *testing.T) *viewerRedactionFixture {
 	}
 	goal := fmt.Sprintf("Note: [alice] [bob] malice bobby. Migrate the workload off %s (%s) before the freeze", plantedHost, plantedIP)
 	dossier, err := svc.CreateDossier(ctx, owner, domain.DossierDraft{
-		KRID: kr.ID, Owner: owner.ID, Weight: domain.WeightStandard, Intent: domain.IntentDraft{Goal: goal},
+		KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: goal},
 	})
 	if err != nil {
 		t.Fatalf("create dossier: %v", err)

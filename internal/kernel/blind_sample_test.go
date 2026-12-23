@@ -88,9 +88,9 @@ func (f sampleFixture) pull() PullLeaseResult {
 	return unwrap(f.svc.PullLease(f.t.Context(), f.node, PullLeaseRequest{NodeID: f.node.ID}))(f.t)
 }
 
-func (f sampleFixture) confirmed(id domain.ID, at time.Time, weight domain.Weight, repos ...domain.RepoTarget) domain.Dossier {
+func (f sampleFixture) confirmed(id domain.ID, at time.Time, repos ...domain.RepoTarget) domain.Dossier {
 	f.t.Helper()
-	d := domain.Dossier{ID: id, KRID: f.kr, Owner: owner.ID, Rev: 1, Weight: weight, State: domain.DossierConfirmed,
+	d := domain.Dossier{ID: id, KRID: f.kr, Owner: owner.ID, Rev: 1, State: domain.DossierConfirmed,
 		WaitingOn: domain.WaitNone, ConfirmedAt: &at, ConfirmBasis: ptr(domain.ConfirmHuman),
 		CreatedAt: at, LastEventAt: at, CreatedBy: owner, RepoTargets: repos,
 		Intent: domain.Intent{Rev: 1, SHA256: domain.SHA256Hex([]byte(id)), IntentDraft: domain.IntentDraft{
@@ -174,20 +174,18 @@ func (f sampleFixture) review(c command, d domain.Dossier, decision domain.Decis
 func TestBlindSampleIsReviewed(t *testing.T) {
 	for _, tc := range []struct {
 		name                                     string
-		weight                                   domain.Weight
 		third, rebased, wrong, thirdRepoExcluded bool
 	}{
-		{"light item with two vendors", domain.WeightLight, false, false, false, false},
-		{"direct approval with two vendors", domain.WeightStandard, false, false, false, false},
-		{"wrong after a rebase by another vendor", domain.WeightStandard, true, true, true, false},
-		{"direct approval with three vendors", domain.WeightStandard, true, false, false, false},
-		{"third vendor cannot access the repository", domain.WeightStandard, false, false, false, true},
+		{"direct approval with two vendors", false, false, false, false},
+		{"wrong after a rebase by another vendor", true, true, true, false},
+		{"direct approval with three vendors", true, false, false, false},
+		{"third vendor cannot access the repository", false, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			f := newSampleFixture(t)
 			target := domain.RepoTarget{RepoID: "repo-1"}
-			d := f.confirmed("alice-item", sampleWeek, tc.weight, target)
+			d := f.confirmed("alice-item", sampleWeek, target)
 			f.pool("bob-pool", "bob", 10)
 			if tc.rebased {
 				f.pool("rebase-pool", "rebase-vendor", 10)
@@ -198,23 +196,19 @@ func TestBlindSampleIsReviewed(t *testing.T) {
 			}
 			f.write(func(c command) {
 				d = f.delivery(c, d, "alice delivery", "pool-strong", "", "original patch", false)
-				if tc.weight != domain.WeightLight {
-					f.review(c, d, domain.DecisionApprove)
-				}
+				f.review(c, d, domain.DecisionApprove)
 				if tc.rebased {
 					d = f.delivery(c, d, "rebased delivery", "rebase-pool", "merge_conflict", "original patch", false)
 				}
 			})
-			if tc.weight != domain.WeightLight {
-				check(t, f.db.View(ctx, func(r store.Reader) error {
-					review := unwrap(dispatch.DeliveryReview(ctx, r, d))(t)
-					equal(t, "recorded approval clears the delivery", len(review.Approvers), 1)
-					return nil
-				}))
-			}
+			check(t, f.db.View(ctx, func(r store.Reader) error {
+				review := unwrap(dispatch.DeliveryReview(ctx, r, d))(t)
+				equal(t, "recorded approval clears the delivery", len(review.Approvers), 1)
+				return nil
+			}))
 
 			// Keep a multi-repository draw open from an earlier week in the same fleet.
-			multi := f.confirmed("bob-item", sampleWeek.AddDate(0, 0, -7), domain.WeightStandard, target, domain.RepoTarget{RepoID: "repo-2"})
+			multi := f.confirmed("bob-item", sampleWeek.AddDate(0, 0, -7), target, domain.RepoTarget{RepoID: "repo-2"})
 			f.write(func(c command) {
 				f.delivery(c, multi, "multi-repository delivery", "pool-strong", "", "original patch", false)
 			})
@@ -434,7 +428,7 @@ func TestBlindSampleIsReviewed(t *testing.T) {
 	}
 	t.Run("workers across revisions leave no eligible vendor after a replaced rebase", func(t *testing.T) {
 		f := newSampleFixture(t)
-		d := f.confirmed("alice-item", sampleWeek, domain.WeightLight, domain.RepoTarget{RepoID: "repo-1"})
+		d := f.confirmed("alice-item", sampleWeek, domain.RepoTarget{RepoID: "repo-1"})
 		f.clock.at = sampleWeek.AddDate(0, 0, 7)
 		f.pool("pool-strong", "alice", 10)
 		f.pool("bob-pool", "bob", 10)
@@ -477,7 +471,7 @@ func (f sampleFixture) finding(c command, d domain.Dossier, run domain.Run, note
 func TestBlindSampleBriefHidesHistory(t *testing.T) {
 	f := newSampleFixture(t)
 	f.pool("bob-pool", "bob", 10)
-	d := f.confirmed("alice-item", sampleWeek, domain.WeightStandard, domain.RepoTarget{RepoID: "repo-1"})
+	d := f.confirmed("alice-item", sampleWeek, domain.RepoTarget{RepoID: "repo-1"})
 	const (
 		attempt   = "Earlier approach rewritten by alice"
 		note      = "Bob's note about the old implementation"
@@ -529,7 +523,7 @@ func TestBlindSampleBriefHidesHistory(t *testing.T) {
 func TestBlindSamplePopulation(t *testing.T) {
 	draw := func(reverse bool) []domain.ID {
 		f := newSampleFixture(t)
-		first := f.confirmed("flagged", sampleWeek, domain.WeightStandard)
+		first := f.confirmed("flagged", sampleWeek)
 		auditor := insertEndedRun(t, f.db, f.ids, domain.RunAuditor, first, sampleWeek, nil, nil)
 		f.write(func(c command) { f.finding(c, first, auditor, "Existing finding") })
 		// Reverse insertion order and vary confirmation days while keeping item IDs fixed.
@@ -538,9 +532,9 @@ func TestBlindSamplePopulation(t *testing.T) {
 			if reverse {
 				id, day = 38-i, 6-day
 			}
-			f.confirmed(domain.ID(fmt.Sprintf("item-%02d", id)), sampleWeek.AddDate(0, 0, day), domain.WeightStandard)
+			f.confirmed(domain.ID(fmt.Sprintf("item-%02d", id)), sampleWeek.AddDate(0, 0, day))
 		}
-		f.confirmed("this-week", sampleWeek.AddDate(0, 0, 7), domain.WeightStandard)
+		f.confirmed("this-week", sampleWeek.AddDate(0, 0, 7))
 		f.sweep()
 		equal(t, "current week not drawn", len(f.sampleRows()), 0)
 		f.clock.at = sampleWeek.AddDate(0, 0, 7)
@@ -555,7 +549,7 @@ func TestBlindSamplePopulation(t *testing.T) {
 		}
 		// With no competing items, the only eligible item has a finding.
 		f = newSampleFixture(t)
-		d := f.confirmed("flagged-only", sampleWeek.AddDate(0, 0, 6), domain.WeightStandard)
+		d := f.confirmed("flagged-only", sampleWeek.AddDate(0, 0, 6))
 		auditor = insertEndedRun(t, f.db, f.ids, domain.RunAuditor, d, sampleWeek, nil, nil)
 		f.write(func(c command) { f.finding(c, d, auditor, "Existing finding") })
 		f.clock.at = sampleWeek.AddDate(0, 0, 7)

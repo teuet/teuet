@@ -162,7 +162,6 @@ type VerifierScript struct {
 // Forbidden-zone thresholds (visibility, audit triggers, budgets, metric definitions) MUST NOT appear here.
 type PolicyThresholds struct {
 	AutoParkDays              int     `json:"auto_park_days,omitempty"`
-	SpotCheckRate             float64 `json:"spot_check_rate,omitempty"`
 	L2WakesPerDossierRev      int     `json:"l2_wakes_per_dossier_rev,omitempty"`
 	L2ContextCapTokens        int     `json:"l2_context_cap_tokens,omitempty"`
 	CapabilityHalfLifeDays    float64 `json:"capability_half_life_days,omitempty"`

@@ -334,8 +334,7 @@ func TestStaticRoutingAndCapabilityEscalation(t *testing.T) {
 			d.PolicyPackVer = tc.policyPackVer
 			d.State = tc.state
 			if tc.role == domain.RunMerge {
-				d.Weight = domain.WeightLight
-				d.Delivery = &domain.Delivery{IntentRev: d.Intent.Rev, ArtifactSHA256: hashHex("delivery")}
+				d = tx.smallDelivery(d, now)
 			}
 			tx.dossiers[d.ID] = d
 			if tc.models != nil || tc.caps != nil {
@@ -458,7 +457,7 @@ func TestPullLeaseBriefAndCapacityPacedFailover(t *testing.T) {
 		t.Fatalf("LeaseExpiresAt = %v, want %v", p1.Run.LeaseExpiresAt, now.Add(LeaseTTL))
 	}
 	wantBrief := `Policy: phase1-v1 | Router: phase1-static | Role: worker
-Dossier: dos-1 (intent rev 1, weight standard)
+Dossier: dos-1 (intent rev 1)
 Goal: Implement fast-path scheduler
 Approach: use deterministic slice sorting
 Repo targets:
@@ -568,9 +567,7 @@ func TestClassifyKernelFailure(t *testing.T) {
 		tx, d, node, _ := seedBasicFixture(now)
 		node.Capabilities = append(node.Capabilities, "git")
 		tx.nodes[node.ID] = node
-		d.State, d.Weight = domain.DossierDelivered, domain.WeightLight
-		d.Delivery = &domain.Delivery{IntentRev: d.Intent.Rev, ArtifactSHA256: hashHex("delivery")}
-		tx.dossiers[d.ID] = d
+		d = tx.smallDelivery(d, now)
 		s := New(&seqIDs{prefix: "merge"})
 		failed := domain.RunFailed
 		first := domain.Run{ID: "first-merge", DossierID: &d.ID, NodeID: node.ID, Role: domain.RunMerge, IntentRev: d.Intent.Rev, EndedAt: &now, Outcome: &failed}
@@ -704,9 +701,7 @@ func TestClassifyKernelFailure(t *testing.T) {
 		tx, d, node, _ := seedBasicFixture(now)
 		node.Capabilities = append(node.Capabilities, "git")
 		tx.nodes[node.ID] = node
-		d.State = domain.DossierDelivered
-		d.Delivery = &domain.Delivery{IntentRev: d.Intent.Rev, ArtifactSHA256: hashHex("delivery")}
-		tx.dossiers[d.ID] = d
+		d = tx.smallDelivery(d, now)
 		s := New(&seqIDs{prefix: "scope"})
 		reason := "mint merge credentials: credential scope rejected: repository and action are required"
 		req := KernelFailureRequest{
@@ -753,9 +748,7 @@ func TestClassifyKernelFailure(t *testing.T) {
 			pool2.ID = "pool-b"
 			pool2.NodeID = node2.ID
 			tx.pools[pool2.ID] = pool2
-			d.State, d.Weight = domain.DossierDelivered, domain.WeightLight
-			d.Delivery = &domain.Delivery{IntentRev: d.Intent.Rev, ArtifactSHA256: hashHex("delivery")}
-			tx.dossiers[d.ID] = d
+			d = tx.smallDelivery(d, now)
 			policy := tx.policies["team"]
 			policy.DailyCapUSD = 10000
 			tx.policies["team"] = policy
@@ -825,23 +818,6 @@ func TestDeterministicZeroCostRunsNeverPoisonTheTierMedian(t *testing.T) {
 func TestReviewScheduling(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-
-	t.Run("light dossier schedules no reviewer", func(t *testing.T) {
-		tx, d, _, p := seedBasicFixture(now)
-		d.Weight = domain.WeightLight
-		d.State = domain.DossierDelivered
-		d.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("commit-1"), IntentRev: 1, DeliveredAt: now}
-		tx.dossiers[d.ID] = d
-
-		s := New(&seqIDs{prefix: "rl"})
-		res, err := s.Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunReviewer, Pools: []domain.PoolSnapshot{p}, Now: now})
-		if err != nil {
-			t.Fatalf("Enqueue error: %v", err)
-		}
-		if res.Queued {
-			t.Fatalf("light dossier must not schedule reviewer")
-		}
-	})
 
 	t.Run("standard dossier prefers cross_vendor and enforces max 1 review round", func(t *testing.T) {
 		tx, d, node, poolCodex := seedBasicFixture(now)
@@ -948,9 +924,7 @@ func TestReviewScheduling(t *testing.T) {
 
 	t.Run("blocking P0/P1 verdict with scenario blocks merge; non-blocking does not", func(t *testing.T) {
 		tx, d, _, pool := seedBasicFixture(now)
-		d.State, d.Weight = domain.DossierDelivered, domain.WeightLight
-		d.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("commit-1"), IntentRev: 1, DeliveredAt: now}
-		tx.dossiers[d.ID] = d
+		d = tx.smallDelivery(d, now)
 
 		sevP1 := domain.SeverityP1
 		// Non-blocking P1 (empty ProductionScenario) should NOT block merge.
@@ -966,9 +940,7 @@ func TestReviewScheduling(t *testing.T) {
 
 		// Now add a real blocking P1 with ProductionScenario on a fresh tx.
 		tx2, d2, _, pool2 := seedBasicFixture(now)
-		d2.State, d2.Weight = domain.DossierDelivered, domain.WeightLight
-		d2.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("commit-2"), IntentRev: 1, DeliveredAt: now}
-		tx2.dossiers[d2.ID] = d2
+		d2 = tx2.smallDelivery(d2, now)
 		tx2.verdicts = append(tx2.verdicts, domain.Verdict{
 			ID: "v-2", ArtifactSHA256: d2.Delivery.ArtifactSHA256, DossierID: d2.ID, IntentRev: 1,
 			Provenance: domain.VerdictAgent, Decision: domain.DecisionReject, Severity: &sevP1, Reason: "race on lease",

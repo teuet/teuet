@@ -259,7 +259,7 @@ func rejectedConflictingMerge(t *testing.T, caps []domain.ModelCapability) (kern
 	}
 
 	d, err := l0.CreateDossier(ctx, owner, domain.DossierDraft{
-		KRID: kr.ID, Owner: owner.ID, Weight: domain.WeightStandard,
+		KRID: kr.ID, Owner: owner.ID,
 		Intent:      domain.IntentDraft{Goal: "Deliver a conflicting change"},
 		RepoTargets: []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"conflict.txt"}}},
 	})
@@ -520,7 +520,7 @@ func TestTiersDerivedFromScores(t *testing.T) {
 				floor = &tt.floor
 			}
 			d, err := l0.CreateDossier(ctx, owner, domain.DossierDraft{
-				KRID: original.KRID, Owner: owner.ID, Weight: domain.WeightLight,
+				KRID: original.KRID, Owner: owner.ID,
 				Intent:         domain.IntentDraft{Goal: "Check " + string(tt.floor) + " routing"},
 				ComplexityTier: &size, MinModelTier: floor,
 				RepoTargets: []domain.RepoTarget{{RepoID: original.RepoTargets[0].RepoID, PathsHint: []string{string(tt.floor) + ".txt"}}},

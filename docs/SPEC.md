@@ -99,8 +99,7 @@ Exactly five core objects exist. Adding a sixth REQUIRES removing one (§15).
 | `owner` | principal (human) | Resolves contested steers (§7.1). When an L3 with a registered token owner creates a dossier, L0 sets `owner` to that human regardless of the requested owner; an L3 without a registered token owner keeps the requested owner. Delegated approvals also cover older dossiers whose `owner` is the grant's grantee. |
 | `rev` | int | Monotonic; incremented by every state-mutating change. Target of `base_rev` CAS. |
 | `intent` | object | `{intent_rev:int, goal:text, acceptance:[]Check, sha256}`. A change creates a new `intent_rev` and hash; no approval is required. |
-| `acceptance[].Check` | object | `{id, kind:enum{probe,mutation,human,spot_check}, spec, required:bool, fail_on_base:bool}`. `mutation` is opt-in, requires exactly one repository and a parseable spec, and a required mutation passes like a probe. A required `spot_check` needs batch approval (§3.4) or human approval of the individual delivery. Optional spot-check criteria guide reviewers of sampled deliveries. `fail_on_base` is valid only on a `probe` check of an item with exactly one repository; the verifier runs the probe on both the dossier's base commit and the delivery, passing only when base fails and delivery passes — a base that already passes fails verification with a reason, and a base commit the verifier cannot obtain is inconclusive, never pass. Absent, it defaults to `false` and the probe checks only the delivery (§4.11). |
-| `weight` | enum{light, standard} | Attribute, not a state (§4.4). Default `standard` when omitted. |
+| `acceptance[].Check` | object | `{id, kind:enum{probe,mutation,human}, spec, required:bool, fail_on_base:bool}`. `mutation` is opt-in, requires exactly one repository and a parseable spec, and a required mutation passes like a probe. The kind `spot_check` was removed and is refused; an older list that carries one is still shown, and a required one needs human approval. `fail_on_base` is valid only on a `probe` check of an item with exactly one repository; the verifier runs the probe on both the dossier's base commit and the delivery, passing only when base fails and delivery passes — a base that already passes fails verification with a reason, and a base commit the verifier cannot obtain is inconclusive, never pass. Absent, it defaults to `false` and the probe checks only the delivery (§4.11). |
 | `complexity_tier` | enum{S, M, L}? | L0 stores the creator's tier when supplied and derives it otherwise (Appendix A). Routing (§4.3) and predictability (§13.2) use it. Older dossiers may lack a tier. |
 | `task_type` | string? | Routing context (§4.3). `requirement` and `design` mark an item filed so another item can depend on its plan/design note (§14.1); no other value is structured. |
 | `tags` | []string | Routing context (§4.3). |
@@ -119,7 +118,7 @@ Exactly five core objects exist. Adding a sixth REQUIRES removing one (§15).
 | `park_reason` | {kind, text, reactivate_when?}? | Required when `state=parked`. |
 | `delivery` | {artifact_sha256, intent_rev, delivered_at}? | Set at T3. |
 | `confirmed_at` | ts? | Set at T4. |
-| `confirm_basis` | enum{probe, human, spot_check}? | T4 records `probe` for verifier evidence alone, `human` for individual human approval, or `spot_check` for batch approval (§3.4). |
+| `confirm_basis` | enum{probe, human}? | T4 records `probe` for verifier evidence alone and `human` for human approval (§3.4). |
 | `created_by`, `created_at`, `last_event_at` | | `last_event_at` drives auto-park. |
 
 A timed park reports `time` with the park reason and UTC reactivation instant. A park with kind `external` names an outstanding external check in its reason text. An unresolved dependency reference identifies an outside dependency and still blocks readiness. External checks and outside dependencies report `external`. A known dependency, quota, or decision hold takes precedence and the wait view carries the outside cause in `secondary_detail`.
@@ -189,7 +188,7 @@ Provenance kinds:
 |---|---|---|
 | `human` | Human token, via the dashboard or the CLI | — |
 | `human-relayed` | L3 token | `source_msg_id` checked by `teuet watch --verify-message` before the write is accepted (§7.5, §12.1), and verbatim `quote`. The notifier does not verify messages. |
-| `l3-delegated` | L3 token | `grant_ref` to a human-authored authorization grant covering the decision, repository, and item. Scope `verdict` or `verdict:<decision>` records a delegated verdict that never closes an item. Scope `acceptance` or `acceptance except <name>,<name>` lets an `l3-delegated` approve satisfy required `human` and `spot_check` checks and close merged items, excluding listed task types or tags. |
+| `l3-delegated` | L3 token | `grant_ref` to a human-authored authorization grant covering the decision, repository, and item. Scope `verdict` or `verdict:<decision>` records a delegated verdict that never closes an item. Scope `acceptance` or `acceptance except <name>,<name>` lets an `l3-delegated` approve satisfy required `human` checks and close merged items, excluding listed task types or tags. |
 
 Authorization grants are created and revoked only by a human; only a human can widen authority, and repository limits, expiry, and revocation apply to every scope. An `acceptance except <name>,<name>` grant rejects an empty or malformed exclusion list at creation. Whatever a grant says, items classified as `irreversible` by `DeriveRisk` (task types `deploy`, `migration`, `release`, `publish`, `purchase`, or an irreversible side effect) and `authorization` or `irreversible_risk` Asks always stay with the human. A delegated acceptance approval is recorded with `provenance=l3-delegated` and no `human_intervention` mark, names the L3 principal and grant in the item view and confirmation evidence, appears in the daily delegated-verdict digest, and remains deniable by the owner within 7 days (§7.5). The same grant conditions let the L3 close a post-merge regression Ask with `no_action` or `file_fix_forward`, or answer a `rework_cap` Ask with `retry` at most twice per goal revision (§4.5).
 | `agent` | Run token | Reviewer, auditor, or verifier output. |
@@ -213,7 +212,7 @@ Invariant **V1**: only a human token can produce `provenance=human`. **V2**: a v
 
 Invariant **Q1**: authorization and irreversible actions are never executed by timeout.
 
-Callers of `OpenAsk` (humans, L3s, and runs) may not open an Ask with a kernel-reserved `root_cause_key` prefix (`relayed_spot_check:`, `delivery_spot_check:`, `consolidate_intent_revision:`, `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:`, `fix_forward_no_new_test:`, `platform_refused:`, `post_merge_regression:`, `outcome_unknown:`, `credential_invalid:`, `upgrade_available:`, `upgrade_rollback:`, `l3_attention:`, `merge_scope_rejected:`, `merge_retry_limit:`, `l2_unavailable:`); only L0 opens those Asks. The two exceptions are `human_context_escalation:` and `side_effect_authorization:`, which callers may open subject to escalation and authorization validation.
+Callers of `OpenAsk` (humans, L3s, and runs) may not open an Ask with a kernel-reserved `root_cause_key` prefix (`relayed_spot_check:`, `consolidate_intent_revision:`, `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:`, `fix_forward_no_new_test:`, `platform_refused:`, `post_merge_regression:`, `outcome_unknown:`, `credential_invalid:`, `upgrade_available:`, `upgrade_rollback:`, `l3_attention:`, `merge_scope_rejected:`, `merge_retry_limit:`, `l2_unavailable:`); only L0 opens those Asks. The two exceptions are `human_context_escalation:` and `side_effect_authorization:`, which callers may open subject to escalation and authorization validation.
 
 ### 2.6 Relations
 - O 1—n KR 1—n Dossier; Dossier n—n Dossier via `depends_on`.
@@ -276,7 +275,7 @@ Progress and status are L0-computed read-model fields, never stored, derived fre
 | T1 | — | open | Dossier created (L3 decomposition, human, or claimed unclaimed work) | Valid KR; DAG acyclic; `policy_pack_ver` pinned. |
 | T2 | open | running | Kernel dispatch | All `depends_on` are `confirmed`; the dossier's token and wall-time caps have headroom (§10.1); at least one eligible node/runtime (§4.3); KR/shard not paused. |
 | T3 | running | delivered | Delivery observed | A `commit` or `bundle` recorded by a run with a valid lease epoch, an observed `commit` that is claimed, or content changed on an external system (§4.10). A stale epoch is rejected. An item with a checkout takes only commits, one without (no target, or an external place, §4.10) only bundles: L0 rebuilds the manifest from the receipt's `bundle_files`, and refuses a different hash, a file missing from the receipt's artifacts, and a bundle already delivered on this `intent_rev`, whose old evidence would count again. An observed commit does not deliver an item without a repository. |
-| T4 | delivered | confirmed | Acceptance satisfied | Required `probe` and `mutation` checks pass on the current `intent_rev` (verifier evidence). A required `human` or `spot_check` check, or a delivery with no required check, needs a `human` or `human-relayed` approve on the delivery artifact, or an `l3-delegated` approve under a valid `acceptance` grant covering the item (not excluded, not `irreversible`, and with no open `authorization` or `irreversible_risk` Ask). Eligible deliveries without required `human` checks may use batch approval (§3.4). An `l3-delegated` approve under `verdict` or `verdict:<decision>` does not confirm. |
+| T4 | delivered | confirmed | Acceptance satisfied | Required `probe` and `mutation` checks pass on the current `intent_rev` (verifier evidence). A required `human` check, or a delivery with no required check, needs a `human` or `human-relayed` approve on the delivery artifact, or an `l3-delegated` approve under a valid `acceptance` grant covering the item (not excluded, not `irreversible`, and with no open `authorization` or `irreversible_risk` Ask). An `l3-delegated` approve under `verdict` or `verdict:<decision>` does not confirm. |
 | T5 | delivered | running | Acceptance failed | Before the merge, a required `probe` or `mutation` fails a second time on the delivery (the first failure only queues one more verification) or a scoped regression (§4.11); a `human` / `human-relayed` / `l3-delegated` reject; or an agent `P0`/`P1` reject with `production_scenario` (§4.4). Enters rework (§4.5, which also covers failures and rejects after the merge). An inconclusive probe stays `delivered` and wakes L2 (§4.2). |
 | T6 | open, running, delivered | parked | Park steer; Ask timeout with `park`; auto-park (§3.3); environment circuit breaker (§4.5) | `park_reason` recorded. Active leases revoked (epoch++). |
 | T7 | parked | open | `reactivate` steer, or `reactivate_when` condition met | Re-enters dispatch evaluation. |
@@ -290,12 +289,10 @@ Additional rules:
 ### 3.3 Auto-park
 The kernel MUST transition a non-terminal dossier to `parked` when no event has been recorded on it for `auto_park_days` (default **7 days**), with `park_reason.kind=inactivity`. Heartbeats do not count as events. A dossier whose `waiting_on=deps` is exempt while at least one upstream dependency is itself active (not parked or cancelled); waiting on healthy upstream work is not inactivity. A dossier waiting on an open Ask is governed by the Ask deadline, not by auto-park.
 
-### 3.4 Light-dossier spot-check confirmation
-After each 24 h UTC delivery window closes, the maintenance sweep groups eligible delivered `light` dossiers by KR and window. Eligible deliveries have no `probe` or `mutation` check and no required `human` check. They must be ready for T4, including any required publication. Deliveries that become ready later can form a subsequent batch for their window. A `human` or `human-relayed` approval of an individual delivery remains available.
+### 3.4 Confirmation evidence
+Each delivery is confirmed on its own evidence under T4. `confirm_basis` is `probe` when the required command checks are enough and `human` when the item needed a human approval. There is no confirmation by batch or by sample.
 
-The kernel samples `ceil(batch size × spot_check_rate)` distinct deliveries, with a minimum of one. It uses the highest rate pinned by any member of the batch (default **0.2**). Each sampled dossier's owner receives a `field_acceptance` Ask. An inbox option or a verdict citing the Ask records a solicited human approval or rejection of the sampled artifact. The kernel confirms the current batch members with `confirm_basis=spot_check` after all samples approve and T4 guards pass.
-
-A rejection sends the sampled delivery through T5. The kernel withdraws outstanding Asks for the round and samples the remaining current deliveries afresh at double the rate, capped at **1.0**. If a sampled delivery changes or its Ask expires or is withdrawn, the sweep samples the remaining current deliveries at the same rate. Each round records its delivery snapshots and sample Asks in `spotcheck.batch_sampled`. The batch confirmation records `spotcheck.batch_confirmed` in the same transaction as T4.
+Every item follows the same rules, including one created by claiming unclaimed work. A request that names a `weight` is refused with a sentence that says it was removed. The ledger column of that name stays: every row is written as `standard`, and an older `light` row is read as an ordinary item. A policy pack that still carries `spot_check_rate` loads, and the value has no effect.
 
 ---
 
@@ -383,8 +380,7 @@ Owners may supply a `source` and `date` (YYYY-MM-DD). Node doctor shows each eff
 After `min_runs_for_auto_routing` (default 30) per context bucket (complexity, task type, repo tags, role), `router_state` scores arms by first-attempt acceptance penalized by normalized cost. Capability posteriors decay with a 14-day half-life and exploration defaults to 5% (bounded to 5–10%). The draw is seeded by the run ID and scored at the run's queue time, so every node that asks for a run sees the same one.
 
 ### 4.4 Review policy
-- `light` dossiers: review **off** by default. `standard` dossiers: one review round by default. Review is skipped for complexity S with a required command check and recorded file stats showing at most 200 changed lines. A resumed single-repository worker measures the complete delivery against the target commit resolved before execution. If the target cannot be resolved, the receipt contains no patch, file stats, or patch identity for that range.
-- A human chooses `weight` at creation (default `standard`; a dossier created by claiming unclaimed work is `light`). The kernel auto-upgrades `light` to `standard`, and never auto-downgrades, when an irreversible side effect is authorized, when a repository delivery is recorded from a run receipt, or when the same failure class occurs a second time. There is no later command that sets weight. Spanning several repositories is **not** by itself a trigger; cross-repository ordering is handled by the DAG and merge coordination (§4.9).
+- Every delivery gets one review round by default. Review is skipped for complexity S with a required command check and recorded file stats showing at most 200 changed lines. A resumed single-repository worker measures the complete delivery against the target commit resolved before execution. If the target cannot be resolved, the receipt contains no patch, file stats, or patch identity for that range.
 - Maximum **1** review round per attempt.
 - Reviewers support single-repository deliveries. Multi-repository reviewer leases and successful receipts are refused. When review is required, the dossier exposes `multi_repository_review_unsupported`; verification and the documented review exemptions remain available.
 - The reviewer must end its output with an explicit disposition line, `Review-Disposition: approve` or `Review-Disposition: request_changes`, after its review evidence. Repeated disposition lines are valid when they all agree and the last non-empty line is one of them. When a rejection repeats, its reason is the text between the last two disposition lines. The node checks out the pinned delivery commits, checks changed-file citations when available, and sends the typed disposition for the pinned delivery artifact in the lease receipt, with a redacted reason for `request_changes` and no reason for `approve`. The node redacts the full reason before limiting it to 4,000 characters, ending at the last line break that fits or clipping at 4,000 characters if the first line is longer. L0 records the decision as a run-scoped verdict in the same transaction as the successful receipt, with a link to that receipt’s review transcript or review artifact. L0 redacts a supplied rejection reason and carries it in the dossier’s Approach for rework. L2 includes every outstanding finding with its file and line directly in the next worker brief. Older receipts without a typed disposition cannot clear required review.
@@ -393,7 +389,7 @@ After `min_runs_for_auto_routing` (default 30) per context bucket (complexity, t
 
 ### 4.5 Iteration decision rules
 
-A recorded approval that leaves the item open returns `open_reason`: the first thing acceptance still owes (the review, a named required check, the human check, or the merge), or the item's state and what it waits on when it is not delivered. A replayed approval returns the `open_reason` that holds at that moment, or empty if the item is confirmed, the approval was for an earlier delivery or goal revision, or it answered a spot check round.
+A recorded approval that leaves the item open returns `open_reason`: the first thing acceptance still owes (the review, a named required check, the human check, or the merge), or the item's state and what it waits on when it is not delivered. A replayed approval returns the `open_reason` that holds at that moment, or empty if the item is confirmed or the approval was for an earlier delivery or goal revision.
 
 | Situation | Decided by | Action | Consumes rework budget |
 |---|---|---|---|
@@ -471,7 +467,7 @@ Changing the taxonomy is a metric-definition change (forbidden zone, §6.10).
 
 ### 4.8 Unclaimed work
 - An observer that sees a commit not bound to any dossier MUST create an unclaimed-work item. Sessions are not collected (§13.3).
-- Items can be claimed into an existing dossier or converted into a new `light` dossier in one action.
+- Items can be claimed into an existing dossier or converted into a new dossier in one action.
 - Unclaimed items expire after `unclaimed_ttl` (default **7 days**); expiry is counted in the bypass metric (§13.3).
 
 ### 4.9 Merge coordination and multi-repo
@@ -943,7 +939,7 @@ A missing fact is `unavailable` with a reason (K7). It is never treated as favor
 1. **(a) Key decision.** A key direction or content decision that depends on context only a human holds, where the expected value of the human's information exceeds the cost of waiting. Details, implementation choices, and anything verifiable by evidence are never a key decision.
 2. **(b) Abstain.** The damage floor cannot bound exposure (below).
 
-A required `human` or `spot_check` acceptance check is a declared key decision: it gates the dossier's confirmation on the recorded human verdict (§7.2). It MUST NOT by itself hold a reversible or staged-reversible side effect (a merge, for example) — authorizing an irreversible action and accepting a human verdict are distinct questions, and the policy function's `(a)` case only ever holds the latter when `pending_assumptions` names an unaccepted uncertainty class. The non-blocking 7-day owner verdict-denial window (§7.5) is unchanged and does not hold anything.
+A required `human` acceptance check is a declared key decision: it gates the dossier's confirmation on the recorded human verdict (§7.2). It MUST NOT by itself hold a reversible or staged-reversible side effect (a merge, for example) — authorizing an irreversible action and accepting a human verdict are distinct questions, and the policy function's `(a)` case only ever holds the latter when `pending_assumptions` names an unaccepted uncertainty class. The non-blocking 7-day owner verdict-denial window (§7.5) is unchanged and does not hold anything.
 
 **Recovery before escalation.** A failed check, probe, or run triggers autonomous recovery first: the existing iteration, routing, and L2 paths (§4.2, §4.5). A failure MUST NOT by itself produce an Ask or a hold. Only a failure that leaves case (a) or (b) true does.
 
@@ -1112,11 +1108,11 @@ All metrics carry `metric_def_ver`. Definitions are forbidden-zone (§6.10).
 
 | Metric | Formula |
 |---|---|
-| **Active corrections per confirmed dossier** | `count(active corrections in W) / count(dossiers confirmed in W)`. An *active correction* is a `human` or `human-relayed` state-mutating steer, or a `reject`/`modify` verdict on agent output, with `unsolicited=true`, i.e. not answering an Ask, a spot-check request (§3.4), or a blind-sample request (§5.6). Denied relayed entries are excluded. |
+| **Active corrections per confirmed dossier** | `count(active corrections in W) / count(dossiers confirmed in W)`. An *active correction* is a `human` or `human-relayed` state-mutating steer, or a `reject`/`modify` verdict on agent output, with `unsolicited=true`, i.e. not answering an Ask or a blind-sample request (§5.6). Denied relayed entries are excluded. |
 | **Post-confirmation defect rate** | `count(mature confirmed dossiers with ≥1 defect.reported in [confirmed_at, confirmed_at+D)) / count(mature confirmed dossiers)`. D default **30 days**. Mature means `confirmed_at` is in `[W.from−D, W.to−D)` and `confirmed_at+D` is at or before `asOf`. |
 | **Cost per confirmed dossier** | Settled measured cost of non-shadow runs whose end falls in W, divided by dossiers confirmed in W. Cost counts only when it is finite, non-negative, and `measured`. A run whose lifetime overlaps W and is not settled that way makes the reading unavailable, never zero. Shadow runs are excluded here and counted in meta-overhead share (§13.3). Per-dossier attributable cost is reported alongside. Execution roles are worker, reviewer, verifier, and merge. Meta roles are coordinator, auditor, and proposer. |
 
-Only `confirmed` dossiers appear in rate denominators. Reports split confirmations by `confirm_basis` (`probe` / `human` / `spot_check`). Each dossier confirmed through §3.4 contributes one `spot_check` confirmation, including unsampled members of an approved batch.
+Only `confirmed` dossiers appear in rate denominators. Reports split confirmations by `confirm_basis` (`probe` / `human`).
 
 ### 13.2 Diagnostic metrics
 - **Predictability:** per complexity tier (S, M, L), the median and p95 of `actual / expected` for wall time and tokens. Expected is the historical median of confirmed dossiers in that tier whose confirmation is before `W.to`. Confirmed dossiers inside W are the sample. Shadow runs are excluded. A missing wall time or token total is unavailable. The creation audit records `complexity_basis` (`declared` or `derived`); the tier value is the dossier field.
@@ -1208,10 +1204,9 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 ## 16. Open questions
 1. Complexity-tier calibration from live predictability and routing data (Appendix A).
 2. Calibration of initial defaults (auto-park days, hot-shard threshold, L2 context cap, rule expiry) once real telemetry exists.
-3. Should spot-check batch size and starting rate adapt to observed defect rates (§3.4)?
-4. Scope of the optional headless L3 beyond non-irreversible escalations.
-5. When, if ever, to stabilize the visualization data contract as an external protocol. The internal contract is version 4. Sharing outside the team uses the separate allowlisted snapshot (§14.3).
-6. Per-vendor terms governing `team_pool` quota sharing.
+3. Scope of the optional headless L3 beyond non-irreversible escalations.
+4. When, if ever, to stabilize the visualization data contract as an external protocol. The internal contract is version 4. Sharing outside the team uses the separate allowlisted snapshot (§14.3).
+5. Per-vendor terms governing `team_pool` quota sharing.
 
 ---
 
@@ -1222,7 +1217,6 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Name | Default | Rationale | Who |
 |---|---|---|---|
 | `auto_park_days` | 7 d (exempt while waiting on an active upstream or an open Ask) | Prevent zombie dossiers | Pol |
-| `spot_check_rate` / batch window | 0.2 / 24 h UTC, minimum one sample. A reject doubles the rate for the remaining batch, up to 1.0 | Light work stays light without trusting claims | Pol |
 | `l2_coalesce_window` | 60 s | Batch wakes | Op |
 | `l2_wakes_per_dossier_rev` | 2 | Matches rework limit; then escalate | Pol |
 | `l2_context_cap` | 64k tokens (16k–128k) | Memory lives in the ledger; scoped input, split instead of truncate | Pol |
@@ -1235,7 +1229,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | `router_rollback_trigger` | >2× baseline, 7 d, n≥10 | Catch delayed regressions | Pol |
 | Start tier / escalation | Per role (§4.3) | Avoid top-tier by default | — (fixed in code) |
 | `review_rounds_max` | 1 | Review loops are costly | Pol |
-| Review default | off (light), on (standard) | Proportionality | Pol |
+| Review default | on | Every delivery is reviewed (§4.4) | Pol |
 | `other_vendor_wait_minutes` | 30 (absent or 0); -1 waits without end | How long a review or audit waits for another vendor than the author's (§4.3), set with `teuet autonomy set` | H |
 | Blocking severities | P0, P1 with production scenario | Prevent nitpick loops | Pol |
 | `rework_escalation_threshold` | 2, also the fixed failure limit for merge retries (§4.9) | Converge or escalate | Pol |
@@ -1282,7 +1276,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Metric window W / defect window D | 28 d / 30 d | Stable reporting | H |
 | Min sample for ratios | 10 | No small-n count rates (§13.4) | H |
 
-These defaults are compile-time constants, with no operator flag and no `policy_pack` field: `l2_coalesce_window`, `l2_model`, the hot-shard limits, `unclaimed_ttl`, `merge_batch_size`, one active experiment per layer (and no execution-plus-audit co-evolution), shadow cold start, the steer rate limit, the ping-pong trigger, the relayed deny window, failover backoff, the quota wait window and overdue grace, the lease TTL, the start tier and its escalation, the light/standard review default, and which severities block. Heartbeat interval, probe interval, dead-man grace, and the initial canary share are operator flags that default to the table.
+These defaults are compile-time constants, with no operator flag and no `policy_pack` field: `l2_coalesce_window`, `l2_model`, the hot-shard limits, `unclaimed_ttl`, `merge_batch_size`, one active experiment per layer (and no execution-plus-audit co-evolution), shadow cold start, the steer rate limit, the ping-pong trigger, the relayed deny window, failover backoff, the quota wait window and overdue grace, the lease TTL, the start tier and its escalation, the review default, and which severities block. Heartbeat interval, probe interval, dead-man grace, and the initial canary share are operator flags that default to the table.
 
 ### Calibration
 
@@ -1307,7 +1301,7 @@ These are the audit events the kernel writes. A name marked below is not emitted
 | Family | Events |
 |---|---|
 | Planning | `okr.entered`, `okr.priority_set`, `okr.emergency_set`, `okr.alias_set`, `okr.edited`, `okr.closed`, `okr.reopened`, `okr.moved`, `dossier.created`, `dossier.moved`, `dossier.dependency_changed`, `dossier.budget_raised`, `dossier.intent_revised` |
-| Lifecycle | `dossier.state_changed`, `dossier.waiting_changed`, `dossier.auto_parked`, `dossier.steered`, `dossier.activity_recorded`, `dossier.weight_upgraded`, `spotcheck.batch_sampled`, `spotcheck.batch_confirmed` |
+| Lifecycle | `dossier.state_changed`, `dossier.waiting_changed`, `dossier.auto_parked`, `dossier.steered`, `dossier.activity_recorded` |
 | Steer | `steer.applied`, `steer.rejected_stale`, `steer.override_notified`, `steer.contested`, `steer.dissent_recorded`, `steer.rate_limited`, `steer.resolved` |
 | Execution | `run.queued`, `run.started`, `run.leased`, `run.receipt`, `run.completed`, `run.revoked`, `run.lease_lost`, `run.failover`, `attempt.recorded`, `rework.decided` |
 | L2 / L3 | `l2.wake_requested`, `l2.woken`, `l2.decision`, `l2.budget_exhausted` (per dossier; historical shard events remain readable), `l3.escalated`. `l3.brief_generated` is not emitted; the brief is a read (`l3 brief`, `GET /api/v1/l3/brief`). |

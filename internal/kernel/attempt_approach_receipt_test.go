@@ -14,7 +14,6 @@ func TestAttemptApproachRecordedFromWorkerReceipt(t *testing.T) {
 		ff := newFleetFixture(t)
 		ctx := ff.t.Context()
 		draft := ff.draft()
-		draft.Weight = domain.WeightLight
 		draft.Intent.Acceptance = []domain.Check{{ID: "suite", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}}
 		d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 		check(t, ff.svc.Sweep(ctx))
@@ -41,7 +40,6 @@ func TestAttemptApproachRecordedFromWorkerReceipt(t *testing.T) {
 		ff := newFleetFixture(t)
 		ctx := ff.t.Context()
 		draft := ff.draft()
-		draft.Weight = domain.WeightLight
 		draft.Intent.Acceptance = []domain.Check{{ID: "suite", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}}
 		d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 		check(t, ff.svc.Sweep(ctx))

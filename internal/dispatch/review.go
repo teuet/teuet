@@ -50,10 +50,7 @@ type DeliveryReviewStatus struct {
 
 // DeliveryReview reads the current delivery's review and lease evidence together.
 func DeliveryReview(ctx context.Context, tx store.Reader, d domain.Dossier) (DeliveryReviewStatus, error) {
-	if d.Delivery == nil {
-		return DeliveryReviewStatus{Cleared: d.Weight != domain.WeightStandard}, nil
-	}
-	if d.Delivery.IntentRev != d.Intent.Rev {
+	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
 		return DeliveryReviewStatus{}, nil
 	}
 	runs, err := tx.Runs(ctx, &d.ID)
@@ -82,7 +79,7 @@ func DeliveryReview(ctx context.Context, tx store.Reader, d domain.Dossier) (Del
 	if len(result.Approvers) == 0 && len(d.RepoTargets) == 1 {
 		result.Approvers = f.retainedApprovers(history, current)
 	}
-	result.Cleared = (len(result.Approvers) > 0 && !UnsupportedReview(d, domain.RunReviewer)) || result.Small || d.Weight != domain.WeightStandard
+	result.Cleared = (len(result.Approvers) > 0 && !UnsupportedReview(d, domain.RunReviewer)) || result.Small
 	return result, err
 }
 

@@ -166,7 +166,7 @@ func openCostLedger(t *testing.T, asOf, start, end time.Time) store.Database {
 		ID: dossierID, KRID: "kr-1", Owner: actor.ID, Rev: 1,
 		Intent: domain.Intent{Rev: 1, IntentDraft: domain.IntentDraft{Goal: "Deliver the example"},
 			SHA256: domain.Hash(strings.Repeat("a", 64))},
-		Weight: domain.WeightLight, State: domain.DossierConfirmed, WaitingOn: domain.WaitNone,
+		State: domain.DossierConfirmed, WaitingOn: domain.WaitNone,
 		PolicyPackVer: "phase0-v1",
 		Delivery:      &domain.Delivery{ArtifactSHA256: deliverySHA, IntentRev: 1, DeliveredAt: end},
 		ConfirmedAt:   &end, ConfirmBasis: &basis,

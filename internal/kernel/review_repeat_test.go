@@ -35,7 +35,7 @@ func TestReviewWithoutConclusionIsRepeatedOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+			ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 			ff.svc.(*service).cfg.Coord = coord.New(ff.ids)
 			first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
@@ -104,7 +104,7 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 	failReviewRound := func(t *testing.T, wait domain.WaitingOn, humanCheck bool) (*fleetFixture, domain.Dossier, domain.Artifact) {
 		t.Helper()
 		ctx := t.Context()
-		ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 		svc := ff.svc.(*service)
 		svc.cfg.Coord = coord.New(ff.ids)
 		svc.cfg.VerifyMessage = func(context.Context, domain.ID, string, string, time.Time) (bool, error) {
@@ -240,7 +240,7 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 
 	t.Run("explicit rejection keeps blocking", func(t *testing.T) {
 		ctx := t.Context()
-		ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 		ff.svc.(*service).cfg.Coord = coord.New(ff.ids)
 		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
@@ -301,7 +301,7 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 
 	t.Run("active worker run after explicit rejection reports conflict", func(t *testing.T) {
 		ctx := t.Context()
-		ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 		ff.svc.(*service).cfg.Coord = coord.New(ff.ids)
 		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
@@ -409,7 +409,7 @@ func TestRelayedApprovalIsBoundToDelivery(t *testing.T) {
 
 	newBoundFixture := func(t *testing.T) (*fleetFixture, domain.Dossier, domain.Artifact) {
 		t.Helper()
-		ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 		svc := ff.svc.(*service)
 		svc.cfg.Coord = coord.New(ff.ids)
 		svc.cfg.VerifyMessage = func(context.Context, domain.ID, string, string, time.Time) (bool, error) {
@@ -532,7 +532,7 @@ func TestRelayedApprovalIsBoundToDelivery(t *testing.T) {
 		draft2 := ff.draft()
 		draft2.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
 		tier := domain.ComplexityM
-		draft2.ComplexityTier, draft2.Weight = &tier, domain.WeightStandard
+		draft2.ComplexityTier = &tier
 		draft2.Intent.Acceptance = []domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}}
 		d2 := unwrap(ff.svc.CreateDossier(ctx, alice, draft2))(t)
 		check(t, ff.svc.Sweep(ctx))
@@ -584,7 +584,7 @@ func TestUpgradedLedgerKeepsDeliveredItems(t *testing.T) {
 	var delivered []domain.Dossier
 	var reviews []domain.Run
 	for _, human := range []bool{false, true} {
-		draft := domain.DossierDraft{KRID: kr.ID, Owner: alice.ID, Weight: domain.WeightStandard,
+		draft := domain.DossierDraft{KRID: kr.ID, Owner: alice.ID,
 			Intent: domain.IntentDraft{Goal: "Deliver the fixture"}}
 		if human {
 			draft.Intent.Acceptance = []domain.Check{{ID: "human", Kind: domain.CheckHuman, Spec: "Approve the result", Required: true}}

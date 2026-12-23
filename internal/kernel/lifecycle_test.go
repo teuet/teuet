@@ -52,7 +52,6 @@ func TestPlanningAndIntentValidation(t *testing.T) {
 		{"empty KR", func(d *domain.DossierDraft) { d.KRID = "" }, ErrInvalid},
 		{"unknown KR", func(d *domain.DossierDraft) { d.KRID = "missing" }, store.ErrNotFound},
 		{"empty goal", func(d *domain.DossierDraft) { d.Intent.Goal = " " }, ErrInvalid},
-		{"unknown weight", func(d *domain.DossierDraft) { d.Weight = "heavy" }, ErrInvalid},
 		{"unknown complexity", func(d *domain.DossierDraft) { d.ComplexityTier = ptr(domain.ComplexityTier("XL")) }, ErrInvalid},
 		{"duplicate check", func(d *domain.DossierDraft) {
 			c := domain.Check{ID: "probe", Kind: domain.CheckProbe, Spec: "Run the fixture"}
@@ -124,14 +123,14 @@ func TestCorrectiveSteerLimitAsksAuthorToConsolidate(t *testing.T) {
 	f.clock.at = f.clock.at.Add(steer.CorrectionWindow)
 	intent := domain.IntentDraft{
 		Goal:       "Deliver the consolidated fixture",
-		Acceptance: []domain.Check{{ID: "sample", Kind: domain.CheckSpotCheck, Spec: "Inspect the output", Required: true}},
+		Acceptance: []domain.Check{{ID: "sample", Kind: domain.CheckHuman, Spec: "Inspect the output", Required: true}},
 	}
 	revised := unwrap(s.ApplySteer(ctx, author, steer.Request{
 		DossierID: d.ID, BaseRev: &got.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
 		Payload: domain.SteerPayload{Intent: &intent},
 	}))(t)
 	equal(t, "consolidated intent applies after window", revised.Outcome, steer.Applied)
-	equal(t, "required spot check can be steered", f.dossier(d.ID).Intent.Acceptance[0], intent.Acceptance[0])
+	equal(t, "required check can be steered", f.dossier(d.ID).Intent.Acceptance[0], intent.Acceptance[0])
 }
 
 func TestRepoTargetDefaultsOnlyWhenUnambiguous(t *testing.T) {

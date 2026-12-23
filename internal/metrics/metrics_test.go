@@ -36,7 +36,7 @@ func TestReportEmpty(t *testing.T) {
 	if report.ContractVersion != domain.ReadContractVersion || report.MetricDefVer != 1 || len(report.Measurements) != 11 {
 		t.Fatalf("unexpected report metadata: %+v", report)
 	}
-	if len(report.RepoIDs) != 0 || report.Repositories == nil || len(report.Repositories) != 0 || len(report.ConfirmedByBasis) != 3 {
+	if len(report.RepoIDs) != 0 || report.Repositories == nil || len(report.Repositories) != 0 || len(report.ConfirmedByBasis) != 2 {
 		t.Fatalf("unexpected source scope or basis split: %+v", report)
 	}
 	for _, n := range report.ConfirmedByBasis {
@@ -128,8 +128,8 @@ func TestCorrectionsAndInterventions(t *testing.T) {
 				{ID: "delivered", State: domain.DossierDelivered},
 			}}
 			var names, confirms []domain.ID
-			bases := []domain.ConfirmBasis{domain.ConfirmHuman, domain.ConfirmProbe, domain.ConfirmSpotCheck}
-			wantByBasis := map[domain.ConfirmBasis]int{domain.ConfirmHuman: 0, domain.ConfirmProbe: 0, domain.ConfirmSpotCheck: 0}
+			bases := []domain.ConfirmBasis{domain.ConfirmHuman, domain.ConfirmProbe}
+			wantByBasis := map[domain.ConfirmBasis]int{domain.ConfirmHuman: 0, domain.ConfirmProbe: 0}
 			for i := range tc.denominator {
 				id := domain.ID(fmt.Sprintf("d%02d", i))
 				at := now.Add(-day)

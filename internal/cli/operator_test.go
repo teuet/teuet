@@ -284,12 +284,11 @@ func (f fakeReporter) Efficiency(context.Context, domain.TimeRange) (domain.Effi
 func TestOperatorRouting(t *testing.T) {
 	newDraft := domain.DossierDraft{
 		KRID: "kr-1", Owner: testActor.ID, Intent: domain.IntentDraft{Goal: "Ship", Acceptance: []domain.Check{}},
-		Weight: domain.WeightLight, DependsOn: []domain.ID{},
+		DependsOn: []domain.ID{},
 	}
 	noRepoDraft := newDraft
 	noRepoDraft.RepoTargets = []domain.RepoTarget{}
 	draft := newDraft
-	draft.Weight = domain.WeightStandard
 	draft.Intent.Acceptance = []domain.Check{{ID: "c1", Kind: domain.CheckHuman, Spec: "inspected", Required: true}}
 	draft.DependsOn = []domain.ID{"d-0"}
 	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"src"}}}
@@ -318,8 +317,8 @@ func TestOperatorRouting(t *testing.T) {
 			work.ClaimRequest{ItemID: "u-1", DossierID: ptr(domain.ID("d-1")), BaseRev: ptr(domain.Revision(9))}}},
 		{args: "claim --item u-1 --dossier d-1 --base-rev 9 --json", want: []any{"claim", testActor,
 			work.ClaimRequest{ItemID: "u-1", DossierID: ptr(domain.ID("d-1")), BaseRev: ptr(domain.Revision(9))}}},
-		{args: "dossier add --kr kr-1 --goal Ship --weight light --no-repo", want: []any{"dossier add", testActor, noRepoDraft}},
-		{args: "dossier add --kr kr-1 --goal Ship --weight light", want: []any{"dossier add", testActor, newDraft}},
+		{args: "dossier add --kr kr-1 --goal Ship --no-repo", want: []any{"dossier add", testActor, noRepoDraft}},
+		{args: "dossier add --kr kr-1 --goal Ship", want: []any{"dossier add", testActor, newDraft}},
 		{args: "claim --item u-1 --kr kr-1 --goal Ship", want: []any{"claim", testActor, work.ClaimRequest{ItemID: "u-1", NewDossier: &newDraft}}},
 		{args: "steer --dossier d-1 --scope info --note Update", want: []any{"steer", testActor,
 			steer.Request{DossierID: "d-1", Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Overrides: []domain.ID{}, Payload: domain.SteerPayload{Note: ptr("Update")}}}},
@@ -1006,7 +1005,7 @@ func TestRepoAddRetroFlagsAndClaimRefRouting(t *testing.T) {
 		t.Fatalf("claim ref text = %q", res.text)
 	}
 
-	// Claim by ref into a new light dossier with short --repo and --kr IDs.
+	// Claim by ref into a new dossier with short --repo and --kr IDs.
 	parsed, err = parseOperator([]string{"claim", "--ref", "refs/heads/feat", "--repo", "5555eeee", "--kr", "2222bbbb", "--goal", "Batch claim"})
 	if err != nil {
 		t.Fatal(err)
@@ -1197,5 +1196,12 @@ func TestSteerCapabilityNeedsGoalScope(t *testing.T) {
 				t.Fatalf("required_capabilities = %v, want %v", request.Payload.RequiredCapabilities, tc.want)
 			}
 		})
+	}
+}
+
+func TestWeightFlagIsRefused(t *testing.T) {
+	_, err := parseOperator(strings.Fields("dossier add --kr kr-1 --goal Ship --weight standard"))
+	if err == nil || !strings.Contains(err.Error(), domain.WeightRemoved) {
+		t.Fatalf("--weight = %v, want %q", err, domain.WeightRemoved)
 	}
 }

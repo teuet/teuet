@@ -12,7 +12,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-func reviewFixture(t *testing.T, tier domain.ComplexityTier, weight domain.Weight, lines int) (*fleetFixture, domain.Dossier, domain.Artifact) {
+func reviewFixture(t *testing.T, tier domain.ComplexityTier, lines int) (*fleetFixture, domain.Dossier, domain.Artifact) {
 	ff := newFleetFixture(t)
 	ff.db.tx.repositories = append(ff.db.tx.repositories, domain.Repository{ID: "repo-1"})
 	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
@@ -22,7 +22,7 @@ func reviewFixture(t *testing.T, tier domain.ComplexityTier, weight domain.Weigh
 	}))(t)
 	draft := ff.draft()
 	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
-	draft.ComplexityTier, draft.Weight = &tier, weight
+	draft.ComplexityTier = &tier
 	draft.Intent.Acceptance = []domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}}
 	d := unwrap(ff.svc.CreateDossier(t.Context(), owner, draft))(t)
 	check(t, ff.svc.Sweep(t.Context()))
@@ -33,14 +33,7 @@ func reviewFixture(t *testing.T, tier domain.ComplexityTier, weight domain.Weigh
 	if lines > 0 {
 		req.FileStats = []domain.FileStat{{Path: "pkg/example.go", Added: lines}}
 	}
-	if weight == domain.WeightLight {
-		// Observed deliveries keep their original weight under SPEC 4.4.
-		req.Artifacts, req.DeliverySHA256 = nil, nil
-		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
-		ff.claimObservedCommit(d, commit)
-	} else {
-		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
-	}
+	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
 	return ff, ff.dossier(d.ID), commit
 }
 
@@ -74,7 +67,7 @@ func dispositionReceipt(t *testing.T, run domain.Run, hash domain.Hash, decision
 }
 
 func TestReviewRejectionReasonReachesRework(t *testing.T) {
-	ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 	ctx := t.Context()
 	ff.svc.(*service).cfg.Coord = coord.New(ff.ids)
 	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
@@ -127,7 +120,7 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 		{name: "stale artifact", decision: domain.DecisionApprove, staleArtifact: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+			ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 			review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 			completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
@@ -171,7 +164,7 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 			name = "contradicted"
 		}
 		t.Run(name+" after "+stage, func(t *testing.T) {
-			ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+			ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 			review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 			if stage != "enqueue" {
@@ -246,7 +239,7 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 	}
 
 	t.Run("blocking finding after enqueue", func(t *testing.T) {
-		ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 		review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		req := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionApprove)
 		req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
@@ -270,17 +263,15 @@ func TestApprovedAndExemptDeliveryPublication(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		tier   domain.ComplexityTier
-		weight domain.Weight
 		lines  int
 		review bool
 	}{
-		{"approved", domain.ComplexityM, domain.WeightStandard, 250, true},
-		{"missing stats requires review", domain.ComplexityS, domain.WeightStandard, 0, true},
-		{"small", domain.ComplexityS, domain.WeightStandard, 200, false},
-		{"light", domain.ComplexityM, domain.WeightLight, 0, false},
+		{"approved", domain.ComplexityM, 250, true},
+		{"missing stats requires review", domain.ComplexityS, 0, true},
+		{"small", domain.ComplexityS, 200, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ff, d, commit := reviewFixture(t, tc.tier, tc.weight, tc.lines)
+			ff, d, commit := reviewFixture(t, tc.tier, tc.lines)
 			if tc.review {
 				review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 				req := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionApprove)
@@ -343,7 +334,7 @@ func reviewPublicationRequest(d domain.Dossier, run PullLeaseResult, hash domain
 }
 
 func TestSameIntentReplacementNeedsFreshReview(t *testing.T) {
-	ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 	completeReviewProbe(t, ff, *probe.Run, commit.SHA256)

@@ -62,7 +62,7 @@ func (f *fixture) dossier() domain.Dossier {
 	f.write(func(tx sqliteTx) error {
 		var err error
 		d, err = f.lifecycle.CreateObservedDossier(f.t.Context(), tx, testHuman, domain.DossierDraft{
-			KRID: "kr", Owner: testHuman.ID, Weight: domain.WeightStandard, Intent: domain.IntentDraft{Goal: "Example goal"},
+			KRID: "kr", Owner: testHuman.ID, Intent: domain.IntentDraft{Goal: "Example goal"},
 		}, domain.UTC(f.clock.Now()))
 		return err
 	})
@@ -364,7 +364,7 @@ func TestClaimNewDossier(t *testing.T) {
 			f.ingest(repo, f.clock.Now(), nil, commitWithOID(strings.Repeat("a", 40)))
 			item := f.unclaimed()[0]
 			draft := domain.DossierDraft{
-				KRID: "kr", Owner: testHuman.ID, Weight: domain.WeightStandard, DependsOn: tc.deps,
+				KRID: "kr", Owner: testHuman.ID, DependsOn: tc.deps,
 				Intent: domain.IntentDraft{Goal: "Example claim"},
 			}
 			req := ClaimRequest{ItemID: item.ID, NewDossier: &draft}
@@ -374,7 +374,7 @@ func TestClaimNewDossier(t *testing.T) {
 				t.Fatal(err)
 			}
 			d := result.Dossier
-			if d.Weight != domain.WeightLight || d.KRID != draft.KRID || d.Owner != draft.Owner || d.CreatedBy != testHuman ||
+			if d.KRID != draft.KRID || d.Owner != draft.Owner || d.CreatedBy != testHuman ||
 				d.State != tc.state || d.Rev != tc.rev || d.Intent.Rev != 1 || d.PolicyPackVer != "phase0-v1" ||
 				result.Item.ClaimedDossierID == nil || *result.Item.ClaimedDossierID != d.ID {
 				t.Fatalf("new claim = %+v", result)
@@ -672,7 +672,7 @@ func TestClaimTypedRequestIdentityAndReplayKey(t *testing.T) {
 		t.Fatalf("unclaimed items = %+v", items)
 	}
 	draft := domain.DossierDraft{
-		KRID: "kr", Owner: testHuman.ID, Weight: domain.WeightLight,
+		KRID: "kr", Owner: testHuman.ID,
 		Intent: domain.IntentDraft{Goal: "Claim with typed key"},
 	}
 	req := ClaimRequest{ItemID: items[0].ID, NewDossier: &draft, IdempotencyKey: "claim-key-1"}
@@ -868,9 +868,9 @@ func TestClaimRefAtomicExistingAndNewDossier(t *testing.T) {
 		return nil
 	})
 
-	// Claim all open items on sideRef into a new light dossier atomically.
+	// Claim all open items on sideRef into a new dossier atomically.
 	draft := domain.DossierDraft{
-		KRID: "kr", Owner: testHuman.ID, Weight: domain.WeightStandard,
+		KRID: "kr", Owner: testHuman.ID,
 		Intent: domain.IntentDraft{Goal: "Claim feature branch"},
 	}
 	var res ClaimRefResult
@@ -884,8 +884,8 @@ func TestClaimRefAtomicExistingAndNewDossier(t *testing.T) {
 	if res.Ref != sideRef || len(res.Items) != 2 {
 		t.Fatalf("ClaimRef result = %+v, want 2 items on %s", res, sideRef)
 	}
-	if res.Dossier.Weight != domain.WeightLight || res.Dossier.State != domain.DossierDelivered {
-		t.Fatalf("ClaimRef dossier = %+v, want light delivered", res.Dossier)
+	if res.Dossier.State != domain.DossierDelivered {
+		t.Fatalf("ClaimRef dossier = %+v, want delivered", res.Dossier)
 	}
 	// Only the mainRef item remains open.
 	var open []domain.UnclaimedWork

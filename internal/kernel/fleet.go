@@ -1363,11 +1363,6 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 	if counts {
 		next.ReworkCount++
 	}
-	upgraded := false
-	if next.Weight == domain.WeightLight && countFailureClass(next.Attempts, fc) >= 2 {
-		next.Weight = domain.WeightStandard
-		upgraded = true
-	}
 
 	detail := domain.EventDetail{ReasonCode: string(decision.Decision), RelatedIDs: []domain.ID{run.ID}}
 	var saved domain.Dossier
@@ -1432,13 +1427,6 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 	reworkEv.Detail.ReasonCode = string(decision.Decision)
 	if err := tx.AppendEvent(ctx, reworkEv); err != nil {
 		return domain.Dossier{}, nil, err
-	}
-	if upgraded {
-		upEv := cmd.event(domain.EventDossierWeightUpgraded, domain.EntityDossier, saved.ID, &saved.ID)
-		upEv.Detail.ReasonCode = "repeated_failure_class"
-		if err := tx.AppendEvent(ctx, upEv); err != nil {
-			return domain.Dossier{}, nil, err
-		}
 	}
 	return saved, &attempt, nil
 }
@@ -1517,16 +1505,6 @@ func (c inboxEffects) EscalateAskTimeout(ctx context.Context, tx store.Tx, ask d
 }
 
 // --- Shared fleet persistence helpers ---
-
-func countFailureClass(attempts []domain.Attempt, fc domain.FailureClass) int {
-	n := 0
-	for _, a := range attempts {
-		if a.FailureClass != nil && *a.FailureClass == fc {
-			n++
-		}
-	}
-	return n
-}
 
 func (c command) currentPools() ([]domain.PoolSnapshot, error) {
 	pools, err := c.activeNodePools()
@@ -1629,15 +1607,6 @@ func (c command) finishCoordinator(run domain.Run, reason string) error {
 	return nil
 }
 
-func (c command) upgradeWeight(d domain.Dossier, reason string) (domain.Dossier, error) {
-	if d.Weight == domain.WeightStandard {
-		return d, nil
-	}
-	next := d
-	next.Weight = domain.WeightStandard
-	return c.save(d, next, domain.EventDossierWeightUpgraded, domain.EventDetail{ReasonCode: reason})
-}
-
 func (c command) appendAttempt(d domain.Dossier, attempt domain.Attempt, reason string) (domain.Dossier, error) {
 	if attempt.AttemptNo <= 0 {
 		attempt.AttemptNo = len(d.Attempts) + 1
@@ -1671,22 +1640,10 @@ func (c command) appendAttempt(d domain.Dossier, attempt domain.Attempt, reason 
 	if attempt.CountsAgainstBudget {
 		next.ReworkCount++
 	}
-	upgraded := false
-	if next.Weight == domain.WeightLight && attempt.FailureClass != nil && countFailureClass(next.Attempts, *attempt.FailureClass) >= 2 {
-		next.Weight = domain.WeightStandard
-		upgraded = true
-	}
 	detail := domain.EventDetail{ReasonCode: reason, RelatedIDs: slices.Clone(attempt.RunIDs), ArtifactHashes: slices.Clone(attempt.ArtifactHashes)}
 	saved, err := c.save(d, next, domain.EventAttemptRecorded, detail)
 	if err != nil {
 		return domain.Dossier{}, err
-	}
-	if upgraded {
-		upEv := c.event(domain.EventDossierWeightUpgraded, domain.EntityDossier, saved.ID, &saved.ID)
-		upEv.Detail.ReasonCode = "repeated_failure_class"
-		if err := c.tx.AppendEvent(c.ctx, upEv); err != nil {
-			return domain.Dossier{}, err
-		}
 	}
 	return saved, nil
 }

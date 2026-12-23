@@ -93,7 +93,7 @@ func makeDossier(id domain.ID) domain.Dossier {
 		ID: id, KRID: "kr-1", Owner: testActor.ID, Rev: 1,
 		Intent: domain.Intent{Rev: 1, IntentDraft: domain.IntentDraft{Goal: "Deliver example", Acceptance: []domain.Check{}},
 			SHA256: domain.Hash(strings.Repeat("a", 64))},
-		Weight: domain.WeightLight, DependsOn: []domain.ID{}, RepoTargets: []domain.RepoTarget{},
+		DependsOn: []domain.ID{}, RepoTargets: []domain.RepoTarget{},
 		State: domain.DossierOpen, WaitingOn: domain.WaitNone, Attempts: []domain.Attempt{}, PolicyPackVer: "phase0-v1",
 		CreatedBy: testActor, CreatedAt: testTime, LastEventAt: testTime,
 	}

@@ -109,14 +109,6 @@ const (
 	WaitExternal WaitingOn = "external"
 )
 
-// Weight selects the review policy (SPEC §2.1, §4.4).
-type Weight string
-
-const (
-	WeightLight    Weight = "light"
-	WeightStandard Weight = "standard"
-)
-
 // ComplexityTier is the coarse task size used for routing and metrics (SPEC §2.1, §13.2).
 type ComplexityTier string
 
@@ -130,10 +122,9 @@ const (
 type CheckKind string
 
 const (
-	CheckProbe     CheckKind = "probe"
-	CheckMutation  CheckKind = "mutation"
-	CheckHuman     CheckKind = "human"
-	CheckSpotCheck CheckKind = "spot_check"
+	CheckProbe    CheckKind = "probe"
+	CheckMutation CheckKind = "mutation"
+	CheckHuman    CheckKind = "human"
 )
 
 // IsCommand reports whether the verifier runs this kind of check.
@@ -158,6 +149,9 @@ type Check struct {
 
 // Validate reports whether the check's fields are mutually consistent (SPEC §2.1).
 func (c Check) Validate() error {
+	if c.Kind == "spot_check" {
+		return fmt.Errorf("acceptance check %q: the kind spot_check was removed; use kind human", c.ID)
+	}
 	if c.FailOnBase && c.Kind != CheckProbe {
 		return fmt.Errorf("fail_on_base is only valid for probe checks, not kind %q", c.Kind)
 	}
@@ -295,9 +289,8 @@ type ParkReason struct {
 type ConfirmBasis string
 
 const (
-	ConfirmProbe     ConfirmBasis = "probe"
-	ConfirmHuman     ConfirmBasis = "human"
-	ConfirmSpotCheck ConfirmBasis = "spot_check"
+	ConfirmProbe ConfirmBasis = "probe"
+	ConfirmHuman ConfirmBasis = "human"
 )
 
 // Delivery identifies the evidence evaluated against the current intent (SPEC §3.2).
@@ -307,15 +300,19 @@ type Delivery struct {
 	DeliveredAt    time.Time `json:"delivered_at"`
 }
 
+// WeightRemoved answers a request that names a weight.
+const WeightRemoved = "the weight of an item was removed: every item is reviewed the same way; leave it out"
+
 // DossierDraft supplies the business fields accepted by T1 (SPEC §2.1, §3.2, §10.3).
 //
 // Tagged snake_case like every other wire type; internal/webui's claim form
 // (static/views/now.js) posts a matching snake_case object to the live claim endpoint.
 type DossierDraft struct {
-	KRID           ID              `json:"kr_id"`
-	Owner          ID              `json:"owner"`
-	Intent         IntentDraft     `json:"intent"`
-	Weight         Weight          `json:"weight"`
+	KRID   ID          `json:"kr_id"`
+	Owner  ID          `json:"owner"`
+	Intent IntentDraft `json:"intent"`
+	// Weight was removed. L0 refuses a draft that names one (WeightRemoved).
+	Weight         string          `json:"weight,omitempty"`
 	ComplexityTier *ComplexityTier `json:"complexity_tier,omitempty"`
 	TaskType       string          `json:"task_type,omitempty"`
 	Tags           []string        `json:"tags,omitempty"`
@@ -335,7 +332,6 @@ type Dossier struct {
 	Owner                ID              `json:"owner"`
 	Rev                  Revision        `json:"rev"`
 	Intent               Intent          `json:"intent"`
-	Weight               Weight          `json:"weight"`
 	ComplexityTier       *ComplexityTier `json:"complexity_tier,omitempty"`
 	TaskType             string          `json:"task_type,omitempty"`
 	Tags                 []string        `json:"tags,omitempty"`

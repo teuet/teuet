@@ -147,13 +147,6 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 			return CheckSideEffectResult{Allowed: false, SideEffect: se, Reason: rejectReason}, nil
 		}
 
-		// SPEC §4.4: auto-upgrade light dossier to standard when it requires an irreversible action.
-		if reversibilityOf(req.Action, req.Target) == domain.Irreversible && d.Weight == domain.WeightLight {
-			if _, err := c.upgradeWeight(d, "irreversible_side_effect"); err != nil {
-				return CheckSideEffectResult{}, err
-			}
-		}
-
 		se, err := c.persistSideEffectCheck(existing, d, run, req, fenced, "", "", decision)
 		if err != nil {
 			return CheckSideEffectResult{}, err

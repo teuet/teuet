@@ -11,14 +11,13 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// twoProbeDossier creates a weight-light dossier with two required probe checks ("targeted" and
+// twoProbeDossier creates a dossier with two required probe checks ("targeted" and
 // "suite") and delivers a worker commit, so the dossier carries exactly one attempt (inconclusive:
 // no probe results exist yet) anchored to the delivered commit's artifacts.
 func twoProbeDossier(t *testing.T, ff *fleetFixture) (domain.Dossier, domain.Artifact) {
 	t.Helper()
 	ctx := ff.t.Context()
 	draft := ff.draft()
-	draft.Weight = domain.WeightLight
 	draft.Intent.Acceptance = []domain.Check{
 		{ID: "targeted", Kind: domain.CheckProbe, Spec: "go test ./internal/kernel -run Targeted", Required: true},
 		{ID: "suite", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true},

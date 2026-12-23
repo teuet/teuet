@@ -516,7 +516,7 @@ func TestRelativeTime(t *testing.T) {
 func testLocalDossierShow(t *testing.T) {
 	d := domain.Dossier{
 		ID: "id-dossier-000012345678", KRID: "id-kr-00000000aabbccdd", Owner: "alice", Rev: 4,
-		State: domain.DossierDelivered, WaitingOn: domain.WaitHuman, Weight: domain.WeightStandard,
+		State: domain.DossierDelivered, WaitingOn: domain.WaitHuman,
 		ComplexityTier: ptr(domain.ComplexityM), Priority: ptr(2),
 		Intent: domain.Intent{
 			Rev: 2,

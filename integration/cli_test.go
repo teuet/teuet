@@ -563,7 +563,6 @@ func TestCLIReleaseGate(t *testing.T) {
 	equal(t, "CLI existing claim delivery", firstClaim.Dossier.State, domain.DossierDelivered)
 	args = append(slices.Clone(offlineItem.ClaimArgs), "--kr", string(kr.ID), "--goal", "Claim the offline change")
 	secondClaim := cliJSON[work.ClaimResult](f, args...)
-	equal(t, "CLI new claim weight", secondClaim.Dossier.Weight, domain.WeightLight)
 	equal(t, "CLI new claim delivery", secondClaim.Dossier.State, domain.DossierDelivered)
 	afterClaims := cliJSON[cliNow](f, "now")
 	equal(t, "only pre-registration history remains", len(readValue(t, "unclaimed", afterClaims.Unclaimed)), 1)
@@ -699,10 +698,9 @@ func TestPolishRetroWindowUnclaimedGroupingAndClaimRef(t *testing.T) {
 		}
 	}
 
-	// Atomically claim all 7 open unclaimed items on refs/heads/feat into a new light dossier.
+	// Atomically claim all 7 open unclaimed items on refs/heads/feat into a new dossier.
 	claimed := cliJSON[work.ClaimRefResult](f, "claim", "--ref", "refs/heads/feat", "--kr", string(kr.ID), "--goal", "Claim whole feature branch")
 	equal(t, "claimed item count", len(claimed.Items), 7)
-	equal(t, "claimed dossier weight", claimed.Dossier.Weight, domain.WeightLight)
 	equal(t, "claimed dossier state", claimed.Dossier.State, domain.DossierDelivered)
 
 	afterClaim := cliJSON[cliNow](f, "now")

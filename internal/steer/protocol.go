@@ -122,11 +122,6 @@ func validateIntent(intent domain.IntentDraft) error {
 			return fmt.Errorf("acceptance checks require distinct IDs and a specification")
 		}
 		ids[check.ID] = true
-		switch check.Kind {
-		case domain.CheckHuman, domain.CheckProbe, domain.CheckMutation, domain.CheckSpotCheck:
-		default:
-			return fmt.Errorf("unknown acceptance check kind %q", check.Kind)
-		}
 	}
 	return nil
 }

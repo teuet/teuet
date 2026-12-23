@@ -14,7 +14,6 @@ func TestEnvironmentInconclusiveProbeRetriesNotEscalates(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 	draft := ff.draft()
-	draft.Weight = domain.WeightLight
 	draft.Intent.Acceptance = []domain.Check{{ID: "check", Kind: domain.CheckProbe, Spec: "go build ./...", Required: true}}
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))

@@ -22,7 +22,6 @@ import (
 // Genome routing, ladder, cooldown, rollback, and cold-start defaults (SPEC §4.3, §6.7–§6.11, Appendix A).
 const (
 	DefaultExplorationShare  = 0.05
-	DefaultSpotCheckRate     = 0.2
 	MinExplorationShare      = 0.05
 	MaxExplorationShare      = 0.10
 	CapabilityHalfLife       = 14 * 24 * time.Hour
@@ -567,7 +566,6 @@ func defaultPolicyPackPayload() domain.PolicyPackPayload {
 		VerifierScripts: []domain.VerifierScript{},
 		Thresholds: domain.PolicyThresholds{
 			AutoParkDays:              7,
-			SpotCheckRate:             DefaultSpotCheckRate,
 			L2WakesPerDossierRev:      2,
 			L2ContextCapTokens:        64000,
 			CapabilityHalfLifeDays:    capabilityHalfLifeDays,

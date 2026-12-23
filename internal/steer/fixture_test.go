@@ -62,7 +62,7 @@ func newFixture(t *testing.T, state domain.DossierState) *fixture {
 	dossier := domain.Dossier{
 		ID: dossierID, KRID: kr.ID, Owner: owner.ID, Rev: 1,
 		Intent: domain.Intent{Rev: 1, IntentDraft: domain.IntentDraft{Goal: "initial goal"}, SHA256: artifactHash},
-		Weight: domain.WeightLight, State: state, WaitingOn: domain.WaitNone, PolicyPackVer: fixturePolicy,
+		State:  state, WaitingOn: domain.WaitNone, PolicyPackVer: fixturePolicy,
 		CreatedBy: owner, CreatedAt: testEpoch, LastEventAt: testEpoch,
 	}
 	if state == domain.DossierParked {
