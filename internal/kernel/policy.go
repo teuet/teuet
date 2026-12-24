@@ -130,7 +130,7 @@ func (c command) fleetExposure(window time.Duration, self domain.Hash) (domain.I
 
 // escapedDefect says in plain words why the breaker holds d's effect next, or "" when it does not. It
 // holds when a defect inside the window (all time when window is not positive) names a dossier that
-// already ran an effect of this class, that effect changed a file that next changes too, and
+// already ran an effect of this class, both share a file (a merge) or other work (sharedWork), and
 // d's own required probe checks have not all passed on the merged tree. The latest such defect is
 // named. The breaker is derived from the ledger as of c.at on every check and writes no policy.
 func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window time.Duration) (string, error) {
@@ -172,18 +172,21 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 			if se.Action != next.Action || se.State != domain.SideEffectCommitted || se.UpdatedAt.After(c.at) {
 				continue
 			}
-			landed, err := c.changedFiles(named, se, publishedDelivery(deliveries, se.RunID))
-			if err != nil {
-				return "", err
+			shared := sharedWork(named, d)
+			if next.Action == domain.ActionMerge {
+				landed, err := c.changedFiles(named, se, publishedDelivery(deliveries, se.RunID))
+				if err != nil {
+					return "", err
+				}
+				shared = sharedFile(landed, waiting)
 			}
-			file := sharedFile(landed, waiting)
-			if file == "" {
+			if shared == "" {
 				continue
 			}
 			if cleared, err := c.probesAllPassed(d); err != nil || cleared {
 				return "", err
 			}
-			return defectHold(named, row, file, next.Action, window), nil
+			return defectHold(named, row, shared, next.Action, window), nil
 		}
 	}
 	return "", nil
@@ -191,7 +194,7 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 
 // defectHold names the defect, how long it holds and what a person can do, worded to follow "waits
 // for". A held effect has an open question, which the end of the window does not answer.
-func defectHold(named domain.Dossier, row domain.AuditRow, file string, action domain.SideEffectAction, window time.Duration) string {
+func defectHold(named domain.Dossier, row domain.AuditRow, shared string, action domain.SideEffectAction, window time.Duration) string {
 	const minute = "2006-01-02 15:04 UTC"
 	reason := strings.ReplaceAll(row.Detail.ReasonCode, "_", " ")
 	for _, ch := range row.Detail.Changes {
@@ -207,7 +210,7 @@ func defectHold(named domain.Dossier, row domain.AuditRow, file string, action d
 		until = fmt.Sprintf(" New ones are held until %s; this one waits for the answer after that too.", row.At.Add(window).UTC().Format(minute))
 	}
 	return fmt.Sprintf("a person to approve this %s, because item %s %q, which shares %s with this one, had a defect found at %s%s.%s Approve or deny it in the open question of this item.",
-		action, named.Handle.Handle, named.DisplayTitle(), file, row.At.UTC().Format(minute), reason, until)
+		action, named.Handle.Handle, named.DisplayTitle(), shared, row.At.UTC().Format(minute), reason, until)
 }
 
 // releaseOwnDefectHold ends the hold of a merge that only d's own defect caused. Such holds come
@@ -271,8 +274,24 @@ func (c command) changedFiles(d domain.Dossier, se domain.SideEffect, delivery d
 	return []domain.RepoTarget{target}, err
 }
 
+// sharedWork names what relates two items for an effect other than a merge, or "". Such an effect
+// need not change a file, so the key result or a repository without paths_hint relates them too.
+func sharedWork(defect, candidate domain.Dossier) string {
+	if defect.KRID != "" && defect.KRID == candidate.KRID {
+		return "the key result"
+	}
+	for _, a := range defect.RepoTargets {
+		for _, b := range candidate.RepoTargets {
+			if a.RepoID == b.RepoID && (len(a.PathsHint) == 0 || len(b.PathsHint) == 0) {
+				return "the repository"
+			}
+		}
+	}
+	return sharedFile(defect.RepoTargets, candidate.RepoTargets)
+}
+
 // sharedFile names a file that both sides change in the same repository, or "". Only this confines
-// the breaker: a side without files shares none.
+// the breaker for a merge: a side without files shares none.
 func sharedFile(defect, candidate []domain.RepoTarget) string {
 	for _, a := range defect {
 		for _, b := range candidate {

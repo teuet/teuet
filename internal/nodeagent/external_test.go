@@ -187,6 +187,7 @@ func (x *externalDrill) restart(id domain.ID, casRoot string) *agent {
 		Runtimes: []RuntimeSpec{{Name: "fake", PoolID: "pool-" + id}}}, client, nil, nil, nil,
 		merge.NewRunner(NewLocalGit(client), NewFence(client)), nil, x.clock).(*agent)
 	a.runtimes["fake"] = &fakeRuntime{}
+	delete(a.failed, "fake") // its first check passed
 	return a
 }
 

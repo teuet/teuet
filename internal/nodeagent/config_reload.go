@@ -331,9 +331,11 @@ func (a *agent) reloadConfig(ctx context.Context, data []byte, next NodeConfig) 
 	}
 	var schedule []func()
 	for _, spec := range needQualify {
+		release := a.guardPool(spec.PoolID)
 		qualifyCtx, cancel := context.WithTimeout(ctx, qualifyTimeout)
 		retryAt, err := a.qualifyAdapter(qualifyCtx, spec, staged[spec.Name])
 		cancel()
+		release()
 		if err != nil {
 			delete(staged, spec.Name)
 			schedule = append(schedule, func() { a.scheduleRequalify(spec, retryAt, err) })
@@ -346,7 +348,9 @@ func (a *agent) reloadConfig(ctx context.Context, data []byte, next NodeConfig) 
 	// Report initial probes for newly qualified runtimes before exposing their adapters to runs.
 	for _, spec := range needQualify {
 		if rt := staged[spec.Name]; rt != nil && a.client != nil && spec.PoolID != "" && !oldSpecs[spec.Name].fullyReserved() {
+			release := a.guardPool(spec.PoolID)
 			_, _ = a.probeSpec(ctx, spec, rt, true, nil)
+			release()
 		}
 	}
 

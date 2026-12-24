@@ -105,9 +105,13 @@ func TestFoldedAttemptsCarryTheirRuns(t *testing.T) {
 	child = f.dossier(child.ID)
 
 	parent := f.create()
-	parent = f.deliver(parent)
-
 	unwrap(f.svc.FoldDossier(ctx, owner, child.ID, child.Rev, parent.ID))(t)
+	// The parent itself has not started, and its row on the board says so.
+	work := stageOnBoard(t, f.svc, parent.ID, domain.StageWork)
+	if work.Attempts != 0 || work.Status != domain.PipelinePending || work.RunID != "" || work.Worker != nil {
+		t.Fatalf("work stage of the parent = %+v, want nothing of the folded run", work)
+	}
+	parent = f.deliver(parent)
 
 	view := unwrap(f.svc.DossierView(ctx, parent.ID))(t)
 	inRuns := func(id domain.ID) bool {

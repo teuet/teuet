@@ -605,7 +605,8 @@ type PipelineStep struct {
 	WaitingSeconds *float64       `json:"waiting_seconds,omitempty"`
 	SkipReason     string         `json:"skip_reason,omitempty"`
 	ReviewDecision Decision       `json:"review_decision,omitempty"`
-	// ReviewReason holds the findings of a design review verdict when any.
+	// ReviewReason holds the findings of a design review verdict when any. On the Review stage it is
+	// the code that says why a small delivery needs a review.
 	ReviewReason string `json:"review_reason,omitempty"`
 	// DesignBy names who asked for a design step ("supervisor" or "worker").
 	DesignBy string `json:"design_by,omitempty"`

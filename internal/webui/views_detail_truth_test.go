@@ -138,11 +138,14 @@ func TestReviewSkipReasonAndHistoryReasonCode(t *testing.T) {
 	revProven["skip_reason"] = "small_delivery_skips_reviewer"
 	revLanded := step("review", "skipped", 0)
 	revLanded["skip_reason"] = "landed_before_stage"
+	revRequired := step("review", "pending", 1)
+	revRequired["review_reason"] = "small_delivery_no_fail_on_base"
 	f.boardOverride = f.board()
 	kr := f.boardOverride["lanes"].([]any)[0].(map[string]any)["key_results"].([]any)[0].(map[string]any)
 	kr["rows"] = []any{
 		cellOf("d-w9", "O4.KR1.W1", "Small item proven by check", "confirmed", "confirm", "passed", false, revProven),
 		cellOf("d-w10", "O4.KR1.W2", "Item landed before review", "confirmed", "confirm", "passed", false, revLanded),
+		cellOf("d-w11", "O4.KR1.W3", "Small item without a proof", "delivered", "review", "pending", false, revRequired),
 	}
 	f.auditOverride = []map[string]any{
 		{
@@ -170,4 +173,8 @@ func TestReviewSkipReasonAndHistoryReasonCode(t *testing.T) {
 
 	p.open("O4.KR1.W2", "review")
 	p.eq("landed-before-stage text", `document.querySelector('[data-stage="review"] .ip-meta').textContent`, "skipped (landed before this stage)")
+
+	p.open("O4.KR1.W3", "review")
+	p.Wait(t, `document.querySelector('[data-stage="review"] .ip-meta').textContent`)
+	p.eq("reason of a required review", `document.querySelector('[data-stage="review"] .ip-meta').textContent`, "Not reached yet. · review required: no fail_on_base check")
 }

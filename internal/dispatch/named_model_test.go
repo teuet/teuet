@@ -218,3 +218,44 @@ func TestPreferredRuntimeWaitsForItsFirstCheck(t *testing.T) {
 		t.Fatalf("after the check = %+v, want agy", res)
 	}
 }
+
+// A pool can still be open from the process before a restart. Its runtime takes no work on the
+// node until the first check there ends, and a runtime that passed takes work at once.
+func TestUncheckedRuntimeTakesNoWork(t *testing.T) {
+	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name           string
+		need, checking []string
+		want           string
+	}{
+		{name: "unchecked", need: []string{"agy"}, checking: []string{"agy"}},
+		{name: "checked", need: []string{"agy"}, want: "agy"},
+		{name: "other runtime passed", checking: []string{"agy"}, want: "claude"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, d, node, pool := seedBasicFixture(now)
+			node.Runtimes = []string{"agy", "claude"}
+			for _, runtime := range node.Runtimes {
+				pool.ID, pool.Runtime, pool.ModelCapabilities = domain.ID("pool-"+runtime), runtime, nil
+				tx.pools[pool.ID] = pool
+			}
+			d.RequiredCapabilities = tc.need
+			tx.nodes[node.ID], tx.dossiers[d.ID] = node, d
+			sched := New(&seqIDs{prefix: "uc"})
+			if enq, err := sched.Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now}); err != nil || !enq.Queued {
+				t.Fatalf("Enqueue: %+v err=%v", enq, err)
+			}
+			res, err := sched.Pull(t.Context(), tx, PullRequest{NodeID: node.ID, Now: now, Capacity: &domain.NodeCapacity{More: 1, Checking: tc.checking}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if res.Leased {
+				got = res.Run.Runtime
+			}
+			if got != tc.want {
+				t.Fatalf("leased on %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

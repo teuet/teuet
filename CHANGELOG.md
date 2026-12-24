@@ -14,6 +14,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **An internal server error can be explained.** Each call that ends with status 500 leaves one line in the server's log with method, route pattern and redacted cause.
 - A hosted supervisor is woken once after every compaction, whoever started it, and `context_remind_tokens` in `host_l3` reminds it to compact at a number of tokens.
+### Fixed
+
+- The Review stage shows the decision on the current delivery and why a small one needs a review, folded attempts no longer pose as the item's own, a runtime gets no model run before its first check passes, readings of one account reach L0 in order, and a defect again holds deployments and other effects of related work.
 
 ## [0.4.0] - 2026-12-24
 

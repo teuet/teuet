@@ -225,6 +225,7 @@ type failedRuntime struct {
 type poolProbeWake struct {
 	resetAt time.Time
 	ch      chan struct{}
+	busy    chan struct{} // held by guardPool
 }
 
 // New constructs a pull-only node agent over injected client, plugin host, keystore, worktree, merge, and verifier ports (SPEC §4.1, §12.2).
@@ -388,6 +389,7 @@ func (a *agent) reportStartDeclaration(ctx context.Context) {
 }
 
 func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
+	defer a.guardPool(spec.PoolID)()
 	return a.unlessReserved(ctx, spec.Name, func() error { return a.startQualified(ctx, spec) })
 }
 
@@ -600,6 +602,7 @@ func (a *agent) requalifyFailed(ctx context.Context) error {
 // (SPEC §8.1, §12.2). One deadline (probeTimeout) covers start, probe, and any login
 // attempt; reporting uses its own short deadline (probeReportTimeout).
 func (a *agent) probePool(ctx context.Context, spec RuntimeSpec) error {
+	defer a.guardPool(spec.PoolID)()
 	return a.unlessReserved(ctx, spec.Name, func() error { return a.probeQualified(ctx, spec) })
 }
 
@@ -763,10 +766,20 @@ func (a *agent) poolProbeWakeLocked(poolID domain.ID) *poolProbeWake {
 	}
 	w := a.probeWakes[poolID]
 	if w == nil {
-		w = &poolProbeWake{ch: make(chan struct{}, 1)}
+		w = &poolProbeWake{ch: make(chan struct{}, 1), busy: make(chan struct{}, 1)}
 		a.probeWakes[poolID] = w
 	}
 	return w
+}
+
+// guardPool lets one qualification or probe at a time ask about a pool, until its report ended.
+// Otherwise an older reading could reach L0 last and stand.
+func (a *agent) guardPool(poolID domain.ID) (release func()) {
+	a.mu.Lock()
+	busy := a.poolProbeWakeLocked(poolID).busy
+	a.mu.Unlock()
+	busy <- struct{}{}
+	return func() { <-busy }
 }
 
 func (a *agent) poolProbeWake(poolID domain.ID) <-chan struct{} {

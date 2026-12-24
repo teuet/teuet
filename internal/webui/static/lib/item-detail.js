@@ -136,14 +136,9 @@ function checkPhrase(c) {
 const agentVerdicts = (view) => (view?.verdicts || []).filter((v) => v.provenance === "agent");
 const humanVerdicts = (view) => (view?.verdicts || []).filter((v) => v.provenance !== "agent");
 
-// workRunCount is the single count of this dossier's worker runs that the Build summary, its stage body and
-// its ×N retry badge all read (goal item 4): the pipeline step's own L0-computed attempts tally when a board
-// cell is at hand, else the view's own worker runs — never two independently filtered counts that can drift
-// apart and read as disagreeing ("3 runs" next to "×2").
-function workRunCount(view, cell) {
-  const step = (cell?.pipeline || []).find((p) => p.stage === "work");
-  return step?.attempts ?? (view?.runs || []).filter((r) => r.role === "worker").length;
-}
+// workRunCount is the single count of this dossier's own worker runs that the Build summary, its stage body
+// and its ×N retry badge all read. The runs of folded items are in the Attempts table only.
+const workRunCount = (view) => (view?.runs || []).filter((r) => r.role === "worker").length;
 
 // latestSideEffect picks the side effect the merge stage's one-line summary names: the committed one when
 // there is one (a retried merge's earlier fence_rejected attempt must never outrank the push that actually
@@ -181,10 +176,12 @@ function summaryText(view, stage, cell) {
   const status = step?.status || "pending";
   if (status === "skipped") return step.skip_reason ? t(`detail.skip.${step.skip_reason}`) : word(status);
   if (step?.other_vendor_than) return t("wait.otherVendor", { vendor: step.other_vendor_than });
+  // Why L0 requires the review of a small delivery stands beside whatever the stage says.
+  const why = stage === "review" && step?.review_reason ? ` · ${t(`detail.review.${step.review_reason}`)}` : "";
   // A stage the pipeline has not reached yet carries no result to report; a stage whose run failed states why
   // it failed, not whatever zero-evidence phrasing its own case below would otherwise print (goal item 3).
-  if (status === "pending") return t("detail.notReached");
-  if (status === "failed" && stage in STAGE_ROLE && !step?.review_decision) return stageFailureReason(view, stage);
+  if (status === "pending") return t("detail.notReached") + why;
+  if (status === "failed" && stage in STAGE_ROLE && !step?.review_decision) return stageFailureReason(view, stage) + why;
   const last = (list) => list[list.length - 1];
   switch (stage) {
     case "work": {
@@ -193,11 +190,11 @@ function summaryText(view, stage, cell) {
         // How often the item was delivered and its goal revised (L0-derived; replaces the old rework number).
         return view.deliveries > 1 || view.goal_revisions > 0 ? `${text} · ${t("detail.history", { d: view.deliveries, r: view.goal_revisions })}` : text;
       }
-      const n = workRunCount(view, cell);
+      const n = workRunCount(view);
       return t(n === 1 ? "detail.runs.one" : "detail.runs", { n });
     }
     case "verify": { const p = latestProbes(view); return p.length ? t("detail.probes", { p: p.filter((x) => x.result === "pass").length, n: p.length }) : t("detail.probes.unavailable"); }
-    case "review": return last(agentVerdicts(view))?.repair ? t("detail.review.repaired") : step?.review_decision || word(status);
+    case "review": return (last(agentVerdicts(view))?.repair ? t("detail.review.repaired") : step?.review_decision || word(status)) + why;
     case "audit": {
       const f = view.findings || [];
       return f.length ? `${t(f.length === 1 ? "detail.findings.one" : "detail.findings.n", { n: f.length })}, ${[...new Set(f.map((x) => x.state))].join("/")}` : t("detail.findings.none");
@@ -228,7 +225,8 @@ function workRun(step, view) {
 function workMeta(step, view) {
   const w = step?.worker;
   const run = workRun(step, view);
-  return [w?.model || run?.model, w?.effort || run?.effort, w?.node_id ? t("detail.node", { id: String(w.node_id).slice(-4) }) : null, step?.attempts > 1 ? `×${step.attempts}` : null].filter(Boolean).join(" · ");
+  const n = workRunCount(view);
+  return [w?.model || run?.model, w?.effort || run?.effort, w?.node_id ? t("detail.node", { id: String(w.node_id).slice(-4) }) : null, n > 1 ? `×${n}` : null].filter(Boolean).join(" · ");
 }
 
 const runLabel = (r) => (r ? [r.model, r.effort, r.node_id ? t("detail.node", { id: String(r.node_id).slice(-4) }) : null].filter(Boolean).join(" · ") : "");

@@ -69,7 +69,6 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, 
 	if err != nil {
 		return w, err
 	}
-	mergeFoldedFacts(w.dossiers, w.facts)
 	w.released, err = releasedDependencies(ctx, r, w.dossiers)
 	if err != nil {
 		return w, err
