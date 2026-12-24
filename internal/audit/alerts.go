@@ -3,7 +3,9 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -80,6 +82,112 @@ func CountDetectorAlerts(open []domain.Alert) int {
 	return len(keys)
 }
 
+// addressAlerts gives each person an alert of their own. One without an addressee goes to the
+// owners of its items, each with their own items, and without an owner to the people of the space.
+func addressAlerts(ctx context.Context, r store.Reader, existing, alerts []domain.Alert) ([]domain.Alert, error) {
+	byCause := map[alertKey]map[domain.ID]domain.Alert{}
+	add := func(alert domain.Alert, to domain.ID, items []domain.ID) {
+		key := detectorKey(alert)
+		if byCause[key] == nil {
+			byCause[key] = map[domain.ID]domain.Alert{}
+		}
+		alert.Addressee, alert.DossierIDs = to, slices.Concat(byCause[key][to].DossierIDs, items)
+		byCause[key][to] = alert
+	}
+	for _, alert := range alerts {
+		if alert.Addressee != "" {
+			add(alert, alert.Addressee, alert.DossierIDs)
+			continue
+		}
+		owned := map[domain.ID][]domain.ID{}
+		for _, id := range alert.DossierIDs {
+			d, err := r.Dossier(ctx, id)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
+			if d.Owner != "" {
+				owned[d.Owner] = append(owned[d.Owner], id)
+			}
+		}
+		for owner, items := range owned {
+			add(alert, owner, items)
+		}
+		if len(owned) == 0 {
+			people, err := spacePeople(ctx, r)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range people {
+				add(alert, id, alert.DossierIDs)
+			}
+		}
+	}
+	var out []domain.Alert
+	for _, key := range slices.SortedFunc(maps.Keys(byCause), compareAlertKey) {
+		out = append(out, separateRoots(existing, byCause[key])...)
+	}
+	return out, nil
+}
+
+// separateRoots keeps the root cause of the alerts of one cause for one person: whose open alert
+// has it, else the first without an open alert. The key of every other ends with its addressee.
+func separateRoots(existing []domain.Alert, byPerson map[domain.ID]domain.Alert) []domain.Alert {
+	people := slices.Sorted(maps.Keys(byPerson))
+	open := func(id domain.ID, root string) bool {
+		return slices.ContainsFunc(existing, func(a domain.Alert) bool {
+			return a.Kind == byPerson[id].Kind && a.RootCauseKey == root && a.Addressee == id
+		})
+	}
+	first := slices.IndexFunc(people, func(id domain.ID) bool { return open(id, byPerson[id].RootCauseKey) })
+	if first < 0 {
+		first = slices.IndexFunc(people, func(id domain.ID) bool { return !open(id, personRoot(byPerson[id])) })
+	}
+	out := make([]domain.Alert, len(people))
+	for i, id := range people {
+		out[i] = byPerson[id]
+		if i != first {
+			out[i].RootCauseKey = personRoot(out[i])
+		}
+	}
+	return out
+}
+
+// personRoot is the root cause key of an alert that several people have.
+func personRoot(a domain.Alert) string { return a.RootCauseKey + ":" + string(a.Addressee) }
+
+// spacePeople lists the members of the space, or without a team the owners of its nodes and items.
+func spacePeople(ctx context.Context, r store.Reader) ([]domain.ID, error) {
+	members, err := r.TeamMembers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ids []domain.ID
+	for _, m := range members {
+		ids = append(ids, m.ID)
+	}
+	if len(ids) == 0 {
+		nodes, err := r.Nodes(ctx)
+		if err != nil {
+			return nil, err
+		}
+		dossiers, err := r.Dossiers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range nodes {
+			ids = append(ids, n.Owner)
+		}
+		for _, d := range dossiers {
+			ids = append(ids, d.Owner)
+		}
+	}
+	ids = slices.DeleteFunc(domain.OrderedIDs(ids), func(id domain.ID) bool { return id == "" || id == domain.L0ActorID })
+	if len(ids) == 0 {
+		ids = []domain.ID{fallbackAddressee}
+	}
+	return ids, nil
+}
+
 func findOpenAlert(open []domain.Alert, desired domain.Alert) domain.Alert {
 	key := detectorKey(desired)
 	var match domain.Alert
@@ -104,6 +212,14 @@ func ObserveAlert(ctx context.Context, tx store.Tx, ids domain.IDGenerator, acto
 	alerts, err := tx.Alerts(ctx, &open)
 	if err != nil {
 		return domain.Alert{}, false, err
+	}
+	if next.Kind == domain.AlertFailover || next.Kind == domain.AlertRuleComparison {
+		// Several people may have one of the same cause.
+		if slices.ContainsFunc(alerts, func(a domain.Alert) bool {
+			return a.Kind == next.Kind && (a.RootCauseKey == personRoot(next) || a.RootCauseKey == next.RootCauseKey && a.Addressee != next.Addressee)
+		}) {
+			next.RootCauseKey = personRoot(next)
+		}
 	}
 	current := findOpenAlert(alerts, next)
 	if current.ID != "" {
@@ -189,11 +305,7 @@ func (e *engine) writeAlert(ctx context.Context, tx store.Tx, actor domain.Princ
 
 // ReconcileAlerts gives every alert of one kind the deduplication and lifecycle of detector alerts.
 func ReconcileAlerts(ctx context.Context, tx store.Tx, ids domain.IDGenerator, kind domain.AlertKind, alerts []domain.Alert, at time.Time) error {
-	desired := make(map[alertKey]domain.Alert, len(alerts))
-	for _, alert := range alerts {
-		desired[detectorKey(alert)] = alert
-	}
-	_, err := (&engine{ids: ids}).reconcileAlerts(ctx, tx, desired, func(alert domain.Alert) bool {
+	_, err := (&engine{ids: ids}).reconcileAlerts(ctx, tx, alerts, func(alert domain.Alert) bool {
 		return alert.Kind == kind
 	}, at)
 	return err

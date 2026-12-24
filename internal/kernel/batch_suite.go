@@ -1,9 +1,11 @@
 package kernel
 
 import (
-	"context"
+	"cmp"
 	"errors"
 	"fmt"
+	"maps"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -14,132 +16,230 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// BatchSuitePolicy bounds how often the node runs the full suite on main's head
-// instead of once per merge (SPEC §4, requirement 3: verification that scales).
+// BatchSuitePolicy bounds how often the full suite runs on the head of a branch instead of once
+// per merge (SPEC §4.11).
 type BatchSuitePolicy struct {
-	// MergeThreshold triggers a batch-suite run once this many merges have landed
-	// since the last one.
+	// MergeThreshold triggers a run once this many merges have landed since the last one.
 	MergeThreshold int
-	// IdleWindow triggers a batch-suite run once this long has passed since the
-	// last merge, provided at least one merge is still unverified by a batch run.
+	// IdleWindow triggers a run once this long has passed since the last merge without one.
 	IdleWindow time.Duration
 }
 
-// DefaultBatchSuitePolicy is the policy absent an override: 5 merges, or 15 minutes
-// idle with at least one merge pending (SPEC §4, requirement 3).
+// DefaultBatchSuitePolicy is 5 merges, or 15 minutes after the last merge.
 var DefaultBatchSuitePolicy = BatchSuitePolicy{MergeThreshold: 5, IdleWindow: 15 * time.Minute}
 
-// batchSuiteState is the node's own soft counters for the batch-suite decision: not
-// ledger truth (K3 governs dossier mutations, not this throttle), restart-safe by
-// degrading to the idle trigger, same class as service.retentionHour.
-type batchSuiteState struct {
-	mergesSinceLast int
-	lastMergeAt     time.Time
-}
-
-// BatchSuiteDue reports whether a batch-suite run is due: the merge threshold has
-// been reached, or at least one merge has landed and the idle window has elapsed
-// since the last one (SPEC §4, requirement 3).
-func BatchSuiteDue(state batchSuiteState, now time.Time, policy BatchSuitePolicy) bool {
-	if state.mergesSinceLast <= 0 {
+// BatchSuiteDue reports whether merges, the times of those since the last run, make another one due.
+func BatchSuiteDue(merges []time.Time, now time.Time, policy BatchSuitePolicy) bool {
+	if len(merges) == 0 {
 		return false
 	}
-	if policy.MergeThreshold > 0 && state.mergesSinceLast >= policy.MergeThreshold {
-		return true
+	return len(merges) >= policy.MergeThreshold || !now.Before(slices.MaxFunc(merges, time.Time.Compare).Add(policy.IdleWindow))
+}
+
+// branchMerges returns the merges that landed on each branch of each repository, oldest first.
+func (c command) branchMerges() (map[domain.RepoBranch][]domain.SideEffect, error) {
+	effects, err := c.tx.SideEffects(c.ctx, nil)
+	if err != nil {
+		return nil, err
 	}
-	return policy.IdleWindow > 0 && !now.Before(state.lastMergeAt.Add(policy.IdleWindow))
+	repos, err := c.tx.Repositories(c.ctx)
+	if err != nil {
+		return nil, err
+	}
+	dossiers, err := c.tx.Dossiers(c.ctx)
+	if err != nil {
+		return nil, err
+	}
+	targets := make(map[domain.ID][]domain.RepoTarget, len(dossiers))
+	for _, d := range dossiers {
+		targets[d.ID] = d.RepoTargets
+	}
+	merges := map[domain.RepoBranch][]domain.SideEffect{}
+	for _, se := range effects {
+		if se.Action != domain.ActionMerge || se.State != domain.SideEffectCommitted {
+			continue
+		}
+		repo, ref, ok := effectBranch(repos, targets[se.DossierID], se)
+		if ok && !repo.Lacks(ref) {
+			key := domain.RepoBranch{RepoID: repo.ID, Branch: ref}
+			merges[key] = append(merges[key], se)
+		}
+	}
+	for _, landed := range merges {
+		slices.SortFunc(landed, func(a, b domain.SideEffect) int {
+			return cmp.Or(a.UpdatedAt.Compare(b.UpdatedAt), cmp.Compare(a.OpID, b.OpID))
+		})
+	}
+	return merges, nil
 }
 
-// recordMergeCompletion bumps this node's batch-suite counters after a merge
-// publishes successfully. It is called outside any store transaction (K3 does not
-// apply: this is a throttle, never ledger state), so a crash between a merge
-// publishing and this call only delays the next batch-suite run, it never loses one
-// permanently -- the idle trigger still fires once the next merge lands.
-func (s *service) recordMergeCompletion(now time.Time) {
-	s.batchSuiteMu.Lock()
-	defer s.batchSuiteMu.Unlock()
-	s.batchSuite.mergesSinceLast++
-	s.batchSuite.lastMergeAt = now
+// effectBranch returns the repository and branch a merge landed on, for the targets of its item.
+func effectBranch(repos []domain.Repository, targets []domain.RepoTarget, se domain.SideEffect) (domain.Repository, string, bool) {
+	target, _, _ := strings.Cut(se.Target, "@")
+	id, ref, named := strings.Cut(target, ":")
+	named = named && strings.HasPrefix(ref, "refs/heads/")
+	for _, repo := range repos {
+		if named && repo.ID == domain.ID(id) {
+			return repo, ref, true
+		}
+		if named || !slices.ContainsFunc(targets, func(t domain.RepoTarget) bool { return t.RepoID == repo.ID }) {
+			continue
+		}
+		if entry, external := repo.ExternalTarget(se.Target); external {
+			return repo, entry.Branch, entry.Branch != ""
+		}
+		if len(targets) == 1 && strings.HasPrefix(target, "refs/heads/") {
+			return repo, target, true
+		}
+	}
+	return domain.Repository{}, "", false
 }
 
-// resetBatchSuiteCounters clears the counters once a batch-suite run has been
-// dispatched for the current batch, so the same batch does not re-trigger another
-// one while its run is still outstanding.
-func (s *service) resetBatchSuiteCounters() {
-	s.batchSuiteMu.Lock()
-	defer s.batchSuiteMu.Unlock()
-	s.batchSuite = batchSuiteState{}
-}
-
-func (s *service) batchSuiteSnapshot() batchSuiteState {
-	s.batchSuiteMu.Lock()
-	defer s.batchSuiteMu.Unlock()
-	return s.batchSuite
-}
-
-// sweepBatchSuite enqueues one batch-suite run (an ordinary verifier run targeting
-// main instead of a dossier delivery -- no new run kind) once BatchSuiteDue reports
-// the batch is due, and resets the counters so the same batch does not re-trigger a
-// second one while this run is outstanding (SPEC §4, requirement 3).
+// sweepBatchSuite enqueues a verifier run without an item for each branch whose merges since its
+// last run make one due (SPEC §4.11). Both are read from the ledger, so a restart changes nothing.
 func (c command) sweepBatchSuite() error {
 	if c.s.cfg.Dispatch == nil {
 		return nil
 	}
-	if !BatchSuiteDue(c.s.batchSuiteSnapshot(), c.at, DefaultBatchSuitePolicy) {
-		return nil
-	}
-	runs, err := c.tx.Runs(c.ctx, nil)
-	if err != nil {
-		return err
-	}
-	for _, r := range runs {
-		if r.DossierID == nil && r.Role == domain.RunVerifier && r.EndedAt == nil {
-			return nil // a batch-suite run is already outstanding
-		}
-	}
-	// The batch suite runs the team's verifier scripts; with none there is nothing to
-	// run, and an empty-check verifier run would only fail on the node.
+	// Without verifier scripts there is nothing to run.
 	_, policy, err := genome.ReadPolicyPack(c.ctx, c.tx, "")
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
 	if len(policy.VerifierScripts) == 0 {
-		c.s.resetBatchSuiteCounters()
 		return nil
+	}
+	merges, err := c.branchMerges()
+	if err != nil || len(merges) == 0 {
+		return err
+	}
+	runs, err := c.tx.Runs(c.ctx, nil)
+	if err != nil {
+		return err
+	}
+	open, last := map[domain.RepoBranch]bool{}, map[domain.RepoBranch]time.Time{}
+	for _, run := range runs {
+		branch := run.BatchSuite()
+		switch {
+		case run.EndedAt == nil:
+			open[branch] = true
+		case *run.Outcome == domain.RunLeaseLost || *run.Outcome == domain.RunCancelled:
+			// It tested nothing, so its merges are still due.
+		case run.QueuedAt.After(last[branch]):
+			last[branch] = run.QueuedAt
+		}
 	}
 	pools, err := c.currentPools()
 	if err != nil {
 		return err
 	}
-	if _, err := c.s.cfg.Dispatch.Enqueue(c.ctx, c.tx, dispatch.EnqueueRequest{
-		Role: domain.RunVerifier, Pools: pools, Now: c.at,
-		Provenance: domain.RunFromScheduled, TriggerKind: "batch_suite",
-	}); err != nil {
-		return err
+	branches := slices.SortedFunc(maps.Keys(merges), func(a, b domain.RepoBranch) int {
+		return cmp.Or(cmp.Compare(a.RepoID, b.RepoID), cmp.Compare(a.Branch, b.Branch))
+	})
+	for _, branch := range branches {
+		var since []time.Time
+		for _, se := range merges[branch] {
+			if se.UpdatedAt.After(last[branch]) {
+				since = append(since, se.UpdatedAt)
+			}
+		}
+		if open[branch] || !BatchSuiteDue(since, c.at, DefaultBatchSuitePolicy) {
+			continue
+		}
+		if _, err := c.s.cfg.Dispatch.Enqueue(c.ctx, c.tx, dispatch.EnqueueRequest{
+			Role: domain.RunVerifier, Pools: pools, Now: c.at,
+			Provenance: domain.RunFromScheduled, TriggerKind: domain.BatchSuiteKind(branch),
+		}); err != nil {
+			return err
+		}
 	}
-	c.s.resetBatchSuiteCounters()
 	return nil
 }
 
-// notifyBatchSuiteResult pushes a secondary-channel notice when a batch-suite run's
-// probes show a failing check (SPEC §4, requirement 3: main never stays red
-// silently). A batch-suite run is not tied to any one dossier, so there is no owner
-// to address an inbox Ask or alert to; the team-wide notifier is the channel that
-// fits without inventing one. A green result (or no notifier configured) stays quiet.
-func (s *service) notifyBatchSuiteResult(ctx context.Context, probes []ProbeEvidence) {
-	if s.cfg.Notifier == nil {
-		return
-	}
+// failedChecksField names the run.completed change that lists the checks a batch run did not pass.
+const failedChecksField = "failed_checks"
+
+func failedChecks(probes []ProbeEvidence) []string {
 	var failed []string
 	for _, p := range probes {
 		if p.Result != domain.VerificationPass {
 			failed = append(failed, string(p.CheckID))
 		}
 	}
-	if len(failed) == 0 {
-		return
-	}
 	slices.Sort(failed)
-	text := fmt.Sprintf("batch suite is red on main: %s failed", strings.Join(failed, ", "))
-	_, _, _ = s.cfg.Notifier(ctx, domain.InboxP1, text)
+	return failed
+}
+
+// maxNamedMerges bounds the merges a red batch run names.
+const maxNamedMerges = 20
+
+// notifyBatchSuiteResult tells the team's notifier which checks failed on which branch, and the
+// merges since its last green run. A green result stays quiet.
+func (c command) notifyBatchSuiteResult(run domain.Run, probes []ProbeEvidence) error {
+	failed := failedChecks(probes)
+	branch := run.BatchSuite()
+	if c.s.cfg.Notifier == nil || len(failed) == 0 || branch.RepoID == "" {
+		return nil
+	}
+	repo, err := c.tx.Repository(c.ctx, branch.RepoID)
+	if err != nil {
+		return err
+	}
+	green, err := c.lastGreenBatch(branch)
+	if err != nil {
+		return err
+	}
+	merges, err := c.branchMerges()
+	if err != nil {
+		return err
+	}
+	var named []string
+	for _, se := range slices.Backward(merges[branch]) {
+		if !se.UpdatedAt.After(green) {
+			break
+		}
+		d, err := c.tx.Dossier(c.ctx, se.DossierID)
+		if err != nil {
+			return err
+		}
+		name := cmp.Or(d.Handle.Handle, string(d.ID))
+		if domain.ValidOID(se.ResultRef) {
+			name += " (" + se.ResultRef[:12] + ")"
+		}
+		named = append(named, name)
+	}
+	if more := len(named) - maxNamedMerges; more > 0 {
+		named = append(named[:maxNamedMerges], fmt.Sprintf("%d older", more))
+	}
+	head := branch.Branch
+	if oid := probes[0].TestedCommit; domain.ValidOID(oid) {
+		head += " at " + oid[:12]
+	}
+	_, _, _ = c.s.cfg.Notifier(c.ctx, domain.InboxP1, fmt.Sprintf("batch suite is red on %s (%s) %s: %s failed; merges since its last green run: %s",
+		path.Base(repo.Root), repo.ID, head, strings.Join(failed, ", "), cmp.Or(strings.Join(named, ", "), "none")))
+	return nil
+}
+
+// lastGreenBatch returns when the last batch run of branch that passed was leased, or zero.
+func (c command) lastGreenBatch(branch domain.RepoBranch) (time.Time, error) {
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRunCompleted}})
+	if err != nil {
+		return time.Time{}, err
+	}
+	red := map[domain.ID]bool{}
+	for _, row := range rows {
+		red[row.EntityID] = slices.ContainsFunc(row.Detail.Changes, func(ch domain.FieldChange) bool { return ch.Field == failedChecksField })
+	}
+	runs, err := c.tx.Runs(c.ctx, nil)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var green time.Time
+	for _, run := range runs {
+		if run.BatchSuite() == branch && run.Outcome != nil && *run.Outcome == domain.RunSucceeded && !red[run.ID] &&
+			run.LeasedAt != nil && run.LeasedAt.After(green) {
+			green = *run.LeasedAt
+		}
+	}
+	return green, nil
 }

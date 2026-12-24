@@ -177,15 +177,15 @@ func ScopedVerifyCheck(ctx context.Context, worktree, baseOID string) (*domain.C
 	}, nil
 }
 
-// scopedVerifyBase returns the merge base of protectedTip and HEAD for a pre-merge
+// scopedVerifyBase returns the merge base of protectedTip and head for a pre-merge
 // scoped check (SPEC §4.11, requirement 1). Using the merge base keeps changes made
 // on main since the delivery's fork point out of scope and out of base comparisons.
 // When there is no merge base, it returns empty so the scoped check has no base.
-func scopedVerifyBase(ctx context.Context, worktree, protectedTip string) (string, error) {
-	if worktree == "" || !domain.ValidOID(protectedTip) {
+func scopedVerifyBase(ctx context.Context, worktree, protectedTip, head string) (string, error) {
+	if worktree == "" || protectedTip == "" {
 		return "", nil
 	}
-	out, err := merge.RunGit(ctx, worktree, "merge-base", protectedTip, "HEAD")
+	out, err := merge.RunGit(ctx, worktree, "merge-base", "--end-of-options", protectedTip, head)
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 1 {

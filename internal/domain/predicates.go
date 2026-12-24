@@ -177,6 +177,26 @@ func (r Run) RuleReview() ID {
 	return ID(rule)
 }
 
+// RepoBranch is one branch, a full ref, of one repository.
+type RepoBranch struct {
+	RepoID ID
+	Branch string
+}
+
+// BatchSuiteKind is the trigger kind of the verifier run that tests a branch after a batch of
+// merges (SPEC §4.11).
+func BatchSuiteKind(b RepoBranch) string { return "batch_suite:" + string(b.RepoID) + ":" + b.Branch }
+
+// BatchSuite returns the branch a batch run tests, or the zero value for any other run.
+func (r Run) BatchSuite() RepoBranch {
+	rest, ok := strings.CutPrefix(r.TriggerKind, "batch_suite:")
+	id, ref, named := strings.Cut(rest, ":")
+	if !ok || !named || r.Role != RunVerifier || r.DossierID != nil {
+		return RepoBranch{}
+	}
+	return RepoBranch{RepoID: ID(id), Branch: ref}
+}
+
 // SelfContained reports a run that gets only its brief: no checkout and no item budget.
 func (r Run) SelfContained() bool { return MetaRole(r.Role) || r.RuleReview() != "" }
 

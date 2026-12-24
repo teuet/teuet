@@ -2587,6 +2587,8 @@ type verifyBriefPayload struct {
 	Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 	BaseRef        string                    `json:"base_ref,omitempty"`
 	ScopedBase     string                    `json:"scoped_base,omitempty"`
+	// BaseRefs names the protected branch of each repository in Deliveries.
+	BaseRefs map[domain.ID]string `json:"base_refs,omitempty"`
 	// MainHead runs the checks on the head of BaseRef, or main, instead of the merged commit (SPEC §4.5).
 	MainHead bool `json:"main_head,omitempty"`
 }
@@ -2600,9 +2602,8 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		return environmentFailure("verifier plugin is not configured")
 	}
 	roots := a.repoRoots()
-	// The batch-suite run (SPEC §4, requirement 3) is the one dossierless verifier run:
-	// the full suite against main's head, not any dossier's delivery. Every other
-	// verifier run must name its dossier.
+	// The batch run (SPEC §4.11) is the one dossierless verifier run: the full suite on the
+	// head of the branch its brief names. Every other verifier run must name its dossier.
 	batchSuite := run.DossierID == nil && run.ShadowProposalID == nil
 	if run.DossierID == nil && !batchSuite {
 		return environmentFailure("verifier run lacks dossier id")
@@ -2620,7 +2621,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	if payload.Check != nil && !slices.ContainsFunc(checks, func(c domain.Check) bool { return c.ID == payload.Check.ID }) {
 		checks = append([]domain.Check{*payload.Check}, checks...)
 	}
-	if len(checks) == 0 {
+	if len(checks) == 0 && len(payload.Deliveries) < 2 { // several repositories are looked at without a check too
 		return environmentFailure("verifier brief contains no acceptance checks")
 	}
 	// Keep probe order within each kind and run mutation after required probes.
@@ -2636,6 +2637,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	})
 
 	var baseOID, protectedTipOID, testedCommit, unavailable string
+	baseTips := map[domain.ID]string{} // the protected branch of each repository of an unmerged delivery over several
 	worktreePath := cmp.Or(payload.Worktree, run.WorktreePath)
 	commits := payload.Published
 	if len(commits) == 0 && len(payload.Deliveries) > 1 {
@@ -2654,8 +2656,8 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			return environmentFailure("prepare verifier workspace: %v", err)
 		}
 		defer os.RemoveAll(root)
-		if worktreePath, err = a.checkoutMainHead(ctx, payload, claims, roots, sharedTargets, root); err != nil {
-			return environmentFailure("checkout main for batch suite: %v", err)
+		if worktreePath, testedCommit, err = a.checkoutMainContaining(ctx, payload, "", claims, roots, sharedTargets, root); err != nil {
+			return environmentFailure("check out the branch for the batch suite: %v", err)
 		}
 	} else if payload.BundleSHA256 != "" {
 		if payload.BundleSHA256 != payload.DeliverySHA256 {
@@ -2695,7 +2697,8 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			if !domain.ValidOID(commits[id]) || roots[id] == "" {
 				return environmentFailure("verifier lacks the published commit for repository %q", id)
 			}
-			if _, err := fetchSharedForVerify(ctx, id, roots[id], sharedTargets, "", payload.Published[id]); err != nil {
+			tip, err := fetchSharedForVerify(ctx, id, roots[id], sharedTargets, "", payload.Published[id])
+			if err != nil {
 				if errors.Is(err, merge.ErrEnvironment) {
 					return environmentFailure("fetch shared branch for repository %q: %v", id, err)
 				}
@@ -2704,6 +2707,9 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			}
 			if err := checkoutPublished(ctx, roots[id], filepath.Join(root, domain.FleetPathSegment(string(id))), commits[id]); err != nil {
 				return environmentFailure("checkout published repository %q: %v", id, err)
+			}
+			if len(payload.Published) == 0 {
+				baseTips[id] = cmp.Or(tip, payload.BaseRefs[id])
 			}
 		}
 		if unavailable == "" {
@@ -2791,7 +2797,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	scopedBaseOID := cmp.Or(payload.ScopedBase, baseOID)
 	if len(payload.Published) == 0 {
 		var err error
-		scopedBaseOID, err = scopedVerifyBase(ctx, worktreePath, protectedTipOID)
+		scopedBaseOID, err = scopedVerifyBase(ctx, worktreePath, protectedTipOID, "HEAD")
 		if err != nil {
 			return environmentFailure("resolve scoped verify base: %v", err)
 		}
@@ -2885,36 +2891,74 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		}
 	}
 
-	slices.Sort(brokenOnBase)
-	brokenOnBase = slices.Compact(brokenOnBase)
-	brokenOnBase = brokenOnBase[:min(len(brokenOnBase), domain.MaxPackagesBrokenOnBase)]
-	return kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: artifacts, Probes: probes, PackagesBrokenOnBase: brokenOnBase, WorktreePath: worktreePath}
+	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: artifacts, Probes: probes, WorktreePath: worktreePath,
+		PackagesBrokenOnBase: brokenPackages(brokenOnBase, domain.MaxPackagesBrokenOnBase)}
+	if unavailable == "" {
+		a.findBrokenBases(ctx, plugin.VerifyRequest{
+			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: dossierID, IntentRev: run.IntentRev,
+			DeliverySHA256: payload.DeliverySHA256, Worktree: worktreePath, Env: a.cpuEnv(),
+			OnOutput: func() { a.touchLastEvent(run.ID, run.LeaseEpoch, a.now()) },
+		}, baseTips, &receipt)
+	}
+	return receipt
 }
 
-// checkoutMainHead clones the batch-suite repository into a scratch directory under
-// root, detached at the head of main (the brief's base ref when it names one), and
-// returns the checkout's path. The repository is the brief's, or the node's only one.
-func (a *agent) checkoutMainHead(ctx context.Context, payload verifyBriefPayload, claims []domain.PathClaim, roots map[domain.ID]string, sharedTargets map[domain.ID]string, root string) (string, error) {
-	path, _, err := a.checkoutMainContaining(ctx, payload, "", claims, roots, sharedTargets, root)
-	return path, err
+// findBrokenBases runs the scoped check in each repository of a delivery over several and reports
+// the packages that also fail on that repository's base. It never judges the item, since one
+// repository of a change may not build without what the others publish: what cannot be checked is
+// left out (SPEC §4.11).
+func (a *agent) findBrokenBases(ctx context.Context, req plugin.VerifyRequest, tips map[domain.ID]string, receipt *kernel.RunReceipt) {
+	root, room := req.Worktree, domain.MaxPackagesBrokenOnBase
+	for _, id := range slices.Sorted(maps.Keys(tips)) {
+		req.Worktree = filepath.Join(root, domain.FleetPathSegment(string(id)))
+		head, err := merge.RunGit(ctx, req.Worktree, "rev-parse", "HEAD")
+		if err != nil {
+			continue
+		}
+		// The checkout has no refs of the protected branch, so its repository compares them.
+		req.BaseOID, err = scopedVerifyBase(ctx, a.repoRoots()[id], tips[id], strings.TrimSpace(head))
+		if err != nil {
+			continue
+		}
+		check, err := ScopedVerifyCheck(ctx, req.Worktree, req.BaseOID)
+		if err != nil || check == nil {
+			continue
+		}
+		req.Check = *check
+		res, err := a.verifier.Verify(ctx, req)
+		if err != nil {
+			continue
+		}
+		broken := brokenPackages(res.BrokenOnBase, room)
+		if len(broken) == 0 {
+			continue
+		}
+		room -= len(broken)
+		if receipt.RepoPackagesBrokenOnBase == nil {
+			receipt.RepoPackagesBrokenOnBase = map[domain.ID][]string{}
+		}
+		receipt.RepoPackagesBrokenOnBase[id] = broken
+		for _, art := range res.Evidence {
+			if !slices.ContainsFunc(receipt.Artifacts, func(b domain.Artifact) bool { return b.SHA256 == art.SHA256 }) {
+				receipt.Artifacts = append(receipt.Artifacts, art)
+			}
+		}
+	}
 }
 
-// checkoutMainContaining is checkoutMainHead that also returns the head it checked out and,
-// when merged is not empty, requires merged to be an ancestor of that head.
+// brokenPackages sorts packages for the receipt and keeps at most limit.
+func brokenPackages(packages []string, limit int) []string {
+	packages = slices.Compact(slices.Sorted(slices.Values(packages)))
+	return packages[:min(len(packages), limit)]
+}
+
+// checkoutMainContaining clones the repository of the brief into a scratch directory under root,
+// detached at the head of its base ref, or main, and returns the checkout's path and that head.
+// With MainHead it requires merged to be an ancestor of the head.
 func (a *agent) checkoutMainContaining(ctx context.Context, payload verifyBriefPayload, merged string, claims []domain.PathClaim, roots map[domain.ID]string, sharedTargets map[domain.ID]string, root string) (string, string, error) {
 	repoID, repoRoot := payload.RepoID, roots[payload.RepoID]
 	if repoID == "" {
 		repoID, repoRoot = resolveRepo(roots, claims, nil)
-	}
-	// The batch suite belongs to no item, so nothing else can name its repository.
-	if repoID == "" {
-		checkouts := maps.Clone(roots)
-		maps.DeleteFunc(checkouts, func(_ domain.ID, root string) bool { return root == "" })
-		if len(checkouts) == 1 {
-			for id, root := range checkouts {
-				repoID, repoRoot = id, root
-			}
-		}
 	}
 	if repoRoot == "" {
 		return "", "", fmt.Errorf("repository %q is not configured on node %s", repoID, a.cfg.NodeID)

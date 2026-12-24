@@ -261,6 +261,17 @@ func missingRepos(candidates []armCandidate, targets []domain.RepoTarget) []miss
 	return out
 }
 
+// servingNodes returns the nodes that may take run: a batch run needs one with its repository.
+func servingNodes(nodes []domain.Node, run domain.Run) []domain.Node {
+	branch := run.BatchSuite()
+	if branch.RepoID == "" {
+		return nodes
+	}
+	return slices.DeleteFunc(slices.Clone(nodes), func(n domain.Node) bool {
+		return !allowsRepos(n.Repos, []domain.RepoTarget{{RepoID: branch.RepoID}})
+	})
+}
+
 func allowsRepos(allowed []domain.ID, targets []domain.RepoTarget) bool {
 	return slices.Contains(allowed, "*") || !slices.ContainsFunc(targets, func(t domain.RepoTarget) bool {
 		return !slices.Contains(allowed, t.RepoID)

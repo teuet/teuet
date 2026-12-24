@@ -62,13 +62,14 @@ func TestDeadlineObjectiveAlertLifecycle(t *testing.T) {
 	equal(t, "local due soon", ownedProgress.Objective.Deadline.DueSoon, true)
 	check(t, svc.Sweep(ctx))
 	alerts := overdueAlerts(t, reader)
-	equal(t, "one alert before local midnight", len(alerts), 1)
-	equal(t, "operator fallback", alerts[string(unowned.ID)].Addressee, "operator")
+	equal(t, "one alert for each person before local midnight", len(alerts), 2)
+	equal(t, "without an owner, first person", alerts[string(unowned.ID)].Addressee, "alice")
+	equal(t, "without an owner, second person", alerts[string(unowned.ID)+":bob"].Addressee, "bob")
 
 	clock.at = clock.at.Add(7 * time.Hour)
 	check(t, svc.Sweep(ctx))
 	alerts = overdueAlerts(t, reader)
-	equal(t, "two alerts after local midnight", len(alerts), 2)
+	equal(t, "alerts after local midnight", len(alerts), 3)
 	equal(t, "owned alert", alerts[string(owned.ID)].Addressee, "alice")
 	now := unwrap(svc.Now(ctx))(t)
 	equal(t, "due entries", len(now.Deadlines), 2)
@@ -78,7 +79,7 @@ func TestDeadlineObjectiveAlertLifecycle(t *testing.T) {
 	}
 	check(t, svc.EditObjective(ctx, deadlineAlice, unowned.ID, "", domain.GoalFields{DueOn: ptr("2030-03-12"), Reason: "New date"}))
 	check(t, svc.Sweep(ctx))
-	equal(t, "moving date resolves alert", overdueAlerts(t, reader)[string(unowned.ID)].ID, "")
+	equal(t, "moving date leaves only the owned alert", len(overdueAlerts(t, reader)), 1)
 	check(t, svc.EditObjective(ctx, deadlineAlice, unowned.ID, "", domain.GoalFields{DueOn: ptr("2030-03-10"), Reason: "Restore date"}))
 	check(t, svc.Sweep(ctx))
 	original := overdueAlerts(t, reader)[string(unowned.ID)]
@@ -86,12 +87,13 @@ func TestDeadlineObjectiveAlertLifecycle(t *testing.T) {
 		check(t, svc.EditObjective(ctx, deadlineAlice, unowned.ID, "", domain.GoalFields{Owner: &next, Reason: "Change responsibility"}))
 		check(t, svc.Sweep(ctx))
 		alerts = overdueAlerts(t, reader)
-		assigned := next
-		if assigned == "" {
-			assigned = "operator"
+		assigned, other := next, ""
+		if next == "" { // bob keeps his, alice gets one again
+			assigned, other = "bob", "alice"
 		}
 		equal(t, "reassigned alert", alerts[string(unowned.ID)].Addressee, assigned)
 		equal(t, "same alert", alerts[string(unowned.ID)].ID, original.ID)
+		equal(t, "alert of the other person", string(alerts[string(unowned.ID)+":alice"].Addressee), other)
 	}
 	check(t, svc.SetObjectiveClosed(ctx, deadlineAlice, unowned.ID, true))
 	check(t, svc.Sweep(ctx))
@@ -112,7 +114,7 @@ func TestDeadlineKeyResultOwnersAndInheritance(t *testing.T) {
 	}{
 		{"set", ptr(domain.ID("bob")), true, "bob"},
 		{"derived", nil, true, "alice"},
-		{"unowned", nil, false, "operator"},
+		{"unowned", nil, false, "alice"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kr := unwrap(svc.CreateKeyResult(ctx, deadlineAlice, o.ID, tc.name, domain.GoalFields{Owner: tc.owner, DueOn: ptr("2030-03-09"), TargetValue: ptr("10")}))(t)
@@ -159,6 +161,38 @@ func TestDeadlineKeyResultOwnersAndInheritance(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDeadlineKeyResultReachesEveryItemOwner covers an overdue result without a set owner.
+func TestDeadlineKeyResultReachesEveryItemOwner(t *testing.T) {
+	svc, reader, _ := deadlineLedger(t)
+	ctx := t.Context()
+	o := unwrap(svc.CreateObjective(ctx, deadlineAlice, "Objective", 1))(t)
+	kr := unwrap(svc.CreateKeyResult(ctx, deadlineAlice, o.ID, "Result", domain.GoalFields{DueOn: ptr("2030-03-09"), TargetValue: ptr("10")}))(t)
+	items := map[domain.ID]domain.ID{}
+	for _, id := range []domain.ID{"alice", "bob"} {
+		items[id] = unwrap(svc.CreateDossier(ctx, domain.Principal{Kind: domain.PrincipalHuman, ID: id},
+			domain.DossierDraft{KRID: kr.ID, Owner: id, Intent: domain.IntentDraft{Goal: "Deliver"}, RepoTargets: []domain.RepoTarget{}}))(t).ID
+	}
+	check(t, svc.Sweep(ctx))
+	check(t, svc.Sweep(ctx))
+	alerts := overdueAlerts(t, reader)
+	equal(t, "one alert for each owner", len(alerts), 2)
+	for _, alert := range alerts {
+		if !slices.Equal(alert.DossierIDs, []domain.ID{items[alert.Addressee]}) || !strings.Contains(alert.Message, "2 open items") {
+			t.Fatalf("alert = %+v, want the item of its addressee", alert)
+		}
+	}
+	check(t, svc.EditKeyResult(ctx, deadlineAlice, kr.ID, "", domain.GoalFields{Owner: ptr(domain.ID("bob")), Reason: "One owner"}))
+	check(t, svc.Sweep(ctx))
+	alerts = overdueAlerts(t, reader)
+	equal(t, "alerts with a set owner", len(alerts), 1)
+	for _, alert := range alerts {
+		equal(t, "set owner", alert.Addressee, "bob")
+		equal(t, "items of a set owner", len(alert.DossierIDs), 2)
+	}
+	check(t, svc.EditKeyResult(ctx, deadlineAlice, kr.ID, "", domain.GoalFields{DueOn: ptr("2030-03-13"), Reason: "New date"}))
+	equal(t, "alerts after the date moved", len(overdueAlerts(t, reader)), 0)
 }
 
 func TestDeadlineValueAuthorityAndAudit(t *testing.T) {

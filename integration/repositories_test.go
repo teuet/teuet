@@ -26,6 +26,7 @@ type severalRuntime struct {
 	plugin.Runtime
 	t       *testing.T
 	text    map[domain.ID]string // what the worker writes for each repository
+	file    string               // where it writes it, else delivery.txt
 	verdict string               // what the reviewer answers
 	reviews []plugin.StartRequest
 	works   []plugin.StartRequest // one for each repository of a round
@@ -62,9 +63,9 @@ func (r *severalRuntime) Start(ctx context.Context, req plugin.StartRequest, emi
 			if !strings.Contains(req.Prompt, "only the changes for repository "+string(id)+".") {
 				continue
 			}
-			g := gitRepo{t: r.t, root: req.CWD}
-			check(r.t, os.WriteFile(filepath.Join(req.CWD, "delivery.txt"), []byte(text), 0o600))
-			g.run("add", "delivery.txt")
+			g, file := gitRepo{t: r.t, root: req.CWD}, cmp.Or(r.file, "delivery.txt")
+			check(r.t, os.WriteFile(filepath.Join(req.CWD, file), []byte(text), 0o600))
+			g.run("add", file)
 			if g.run("status", "--porcelain") != "" {
 				g.run("commit", "--quiet", "-m", "deliver the item")
 			}
@@ -98,7 +99,8 @@ type severalFixture struct {
 	agent  nodeagent.Agent
 }
 
-func newSeveralFixture(t *testing.T) *severalFixture {
+// newSeveralFixture opens the item with acceptance, or with one probe that looks at both repositories.
+func newSeveralFixture(t *testing.T, acceptance ...domain.Check) *severalFixture {
 	f := &severalFixture{fleet: newFleet(t), a: newGitRepo(t), b: newGitRepo(t)}
 	f.setCap(1000)
 	f.a.commit("alice base")
@@ -107,13 +109,16 @@ func newSeveralFixture(t *testing.T) *severalFixture {
 	f.second, f.first = f.registerRepo(f.b).ID, f.registerRepo(f.a).ID
 	node := f.registerNode("node-both", []domain.ID{f.first, f.second})
 	f.reportProbe(node.ID, "pool-both", 50, true, "", nil)
+	if len(acceptance) == 0 {
+		acceptance = []domain.Check{{
+			ID: "both", Kind: domain.CheckProbe, Required: true,
+			Spec: "test -f " + string(f.first) + "/delivery.txt && test -f " + string(f.second) + "/delivery.txt",
+		}}
+	}
 	tier := domain.ComplexityM
 	d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{
 		KRID: f.kr(), Owner: owner.ID, ComplexityTier: &tier,
-		Intent: domain.IntentDraft{Goal: "Deliver across two repositories", Acceptance: []domain.Check{{
-			ID: "both", Kind: domain.CheckProbe, Required: true,
-			Spec: "test -f " + string(f.first) + "/delivery.txt && test -f " + string(f.second) + "/delivery.txt",
-		}}},
+		Intent:      domain.IntentDraft{Goal: "Deliver across two repositories", Acceptance: acceptance},
 		RepoTargets: []domain.RepoTarget{{RepoID: f.first}, {RepoID: f.second}},
 	})
 	check(t, err)
@@ -268,4 +273,49 @@ func TestReviewSeveralRepositories(t *testing.T) {
 		f.until("confirmation", func() bool { return f.d.State == domain.DossierConfirmed })
 		equal(t, "the new manifest got its own review", len(f.rt.reviews), 2)
 	})
+}
+
+// TestBrokenBaseWithoutCommandCheck follows an item that only a person accepts from the scheduler
+// to the node: its repositories are looked at before the merge, and the broken base is reported.
+func TestBrokenBaseWithoutCommandCheck(t *testing.T) {
+	t.Parallel()
+	f := newSeveralFixture(t, domain.Check{ID: "owner", Kind: domain.CheckHuman, Required: true, Spec: "The owner accepts both"})
+	for name, text := range map[string]string{
+		"go.mod":    "module example.invalid/alice\n\ngo 1.21\n",
+		"p_test.go": "package p\n\nimport \"testing\"\n\nfunc TestBroken(t *testing.T) { t.Fatal(\"broken\") }\n",
+	} {
+		check(t, os.WriteFile(filepath.Join(f.a.root, name), []byte(text), 0o600))
+		f.a.run("add", name)
+	}
+	f.a.run("commit", "--quiet", "-m", "broken base")
+	mainA := f.a.run("rev-parse", "main")
+	f.rt.file = "p.go"
+	f.rt.text = map[domain.ID]string{f.first: "package p\n", f.second: "package p\n"}
+	f.rt.verdict = "1-checkout/p.go:1 and 2-checkout/p.go:1 are right.\nReview-Disposition: approve"
+	verifiers := func() (runs []domain.Run) {
+		for _, run := range f.runs(f.d.ID) {
+			if run.Role == domain.RunVerifier {
+				runs = append(runs, run)
+			}
+		}
+		return runs
+	}
+	merged := func(g gitRepo) bool { return g.run("ls-tree", "--name-only", "main", "p.go") != "" }
+	f.until("ended verifier run or merge", func() bool {
+		return merged(f.a) || slices.ContainsFunc(verifiers(), func(run domain.Run) bool { return run.EndedAt != nil })
+	})
+	equal(t, "not merged before the verifier", f.a.run("rev-parse", "main"), mainA)
+	f.until("merge of both", func() bool { return merged(f.a) && merged(f.b) })
+	equal(t, "verifier runs", len(verifiers()), 1)
+	var broken []string
+	for _, ev := range f.audit() {
+		for _, change := range ev.Detail.Changes {
+			if change.Field == domain.RepoPackagesBrokenOnBaseField {
+				broken = append(broken, string(change.After))
+			}
+		}
+	}
+	if want := []string{`{"` + string(f.first) + `":["example.invalid/alice"]}`}; !slices.Equal(broken, want) {
+		t.Fatalf("packages broken on base = %v, want %v", broken, want)
+	}
 }

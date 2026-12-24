@@ -50,11 +50,6 @@ type service struct {
 	// headline memoizes the team headline cost for effRecomputeInterval (see teamHeadlineCost).
 	headline   *headlineMemo
 	headlineMu sync.Mutex
-	// batchSuiteMu guards batchSuite, this node's own in-process counters for when a
-	// batch-suite run on main is due (SPEC §4, requirement 3): a throttle, not ledger
-	// truth, same class as retentionHour above.
-	batchSuiteMu sync.Mutex
-	batchSuite   batchSuiteState
 	// processGone holds each node's latest answer whether the process of a leased run is gone
 	// (SPEC §4.5). It is lost with L0, which then waits for the next heartbeat.
 	processGoneMu sync.Mutex

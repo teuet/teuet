@@ -48,9 +48,7 @@ func sameShadowScope(a, b *domain.ID) bool {
 }
 
 func isSystemScopedRole(role domain.RunRole) bool {
-	// RunVerifier joins this set only for the batch-suite run (SPEC §4, requirement
-	// 3): the full suite on main's head once per batch of merges, not tied to any one
-	// dossier's delivery -- an existing verifier run kind, not a new one.
+	// RunVerifier joins this set only for the batch run of a branch (SPEC §4.11).
 	return role == domain.RunProposer || role == domain.RunAuditor || role == domain.RunVerifier
 }
 
@@ -280,7 +278,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 			return EnqueueResult{}, err
 		}
 		for _, existing := range allRuns {
-			if existing.DossierID == nil && existing.Role == role && existing.RuleReview() == asRun.RuleReview() && existing.EndedAt == nil && !replaces(existing.ID) {
+			if existing.DossierID == nil && existing.Role == role && existing.RuleReview() == asRun.RuleReview() && existing.BatchSuite() == asRun.BatchSuite() && existing.EndedAt == nil && !replaces(existing.ID) {
 				return EnqueueResult{
 					Queued:     false,
 					WaitReason: domain.WaitNone,
@@ -450,7 +448,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 			return EnqueueResult{WaitReason: domain.WaitL3, Cause: PlatformRefused}, nil
 		}
 	}
-	filtered := filterArms(nodes, pools, dossierPtr, role, raised, budget.capReached(dossierVal, role, isShadow || isSample), countInFlight(active), now, exclude, nil)
+	filtered := filterArms(servingNodes(nodes, asRun), pools, dossierPtr, role, raised, budget.capReached(dossierVal, role, isShadow || isSample), countInFlight(active), now, exclude, nil)
 	if len(filtered.survivors) == 0 && !((isSample || asRun.RuleReview() != "") && filtered.waitReason == domain.WaitQuota) {
 		cause := filtered.cause
 		if len(filtered.missing) > 0 {
@@ -965,7 +963,7 @@ queue:
 		if err != nil {
 			return PullResult{}, err
 		}
-		filtered := filterArms(fleetNodes, runPools, dossierPtr, run.Role, raised, "", inFlightByPool, now, exclude, returning)
+		filtered := filterArms(servingNodes(fleetNodes, run), runPools, dossierPtr, run.Role, raised, "", inFlightByPool, now, exclude, returning)
 		if pinned != nil {
 			filtered.survivors = slices.DeleteFunc(filtered.survivors, func(c armCandidate) bool { return c.node.ID != pinned.NodeID })
 		}
@@ -2145,19 +2143,13 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 // a review result.
 func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run) ([]domain.ID, map[domain.ID]string, map[domain.ID]domain.Hash, map[domain.ID]string, []domain.Hash, error) {
 	if d == nil {
-		if run.Role == domain.RunVerifier && run.ShadowProposalID == nil {
-			shared := map[domain.ID]string{}
-			if repos, err := tx.Repositories(ctx); err == nil {
-				for _, repo := range repos {
-					if entry, err := repo.Target("refs/heads/main"); err == nil {
-						if _, _, ok := entry.SharedGit(); ok {
-							shared[repo.ID] = entry.PublishTo
-						}
-					}
+		if branch := run.BatchSuite(); branch.RepoID != "" {
+			// An unknown repository fails this run on the node; an error here would stop its leases.
+			if repo, err := tx.Repository(ctx, branch.RepoID); err == nil {
+				entry, _ := repo.Target(branch.Branch)
+				if _, _, ok := entry.SharedGit(); ok {
+					return nil, nil, nil, map[domain.ID]string{repo.ID: entry.PublishTo}, nil, nil
 				}
-			}
-			if len(shared) > 0 {
-				return nil, nil, nil, shared, nil, nil
 			}
 		}
 		return nil, nil, nil, nil, nil, nil
@@ -2483,6 +2475,8 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 			BaseRef        string                    `json:"base_ref,omitempty"`
 			ScopedBase     string                    `json:"scoped_base,omitempty"`
+			// BaseRefs names the protected branch of each repository in Deliveries.
+			BaseRefs map[domain.ID]string `json:"base_refs,omitempty"`
 			// MainHead tells the node to run a repeated post-merge check on the head of BaseRef.
 			MainHead bool `json:"main_head,omitempty"`
 		}
@@ -2509,9 +2503,14 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 					if err != nil {
 						return "", err
 					}
-					verifier.Deliveries = map[domain.ID]domain.Hash{}
-					for _, repo := range repos {
-						verifier.Deliveries[repo.RepoID] = repo.CommitSHA256
+					verifier.Deliveries, verifier.BaseRefs = map[domain.ID]domain.Hash{}, map[domain.ID]string{}
+					for _, delivered := range repos {
+						verifier.Deliveries[delivered.RepoID] = delivered.CommitSHA256
+						repo, err := tx.Repository(ctx, delivered.RepoID)
+						if err != nil {
+							return "", err
+						}
+						verifier.BaseRefs[repo.ID], _ = ItemBranch(repo, *d) // without one the node finds no base
 					}
 				}
 			}
@@ -2559,9 +2558,10 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				verifier.Checks = d.Intent.Acceptance
 			}
 		} else {
-			// Batch-suite run (SPEC §4, requirement 3): no dossier, no delivery to check
-			// out -- it runs the team's own verifier scripts against the node's checkout
-			// of main instead. sweepBatchSuite never enqueues one when there are none.
+			// A batch run (SPEC §4.11) has no delivery: it runs the team's verifier scripts on
+			// the head of its branch. sweepBatchSuite never enqueues one when there are none.
+			branch := run.BatchSuite()
+			verifier.RepoID, verifier.BaseRef = branch.RepoID, branch.Branch
 			_, policy, err := genome.ReadPolicyPack(ctx, tx, "")
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return "", err

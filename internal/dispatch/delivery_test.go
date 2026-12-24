@@ -30,6 +30,15 @@ func TestRequiredProbeGatesMerge(t *testing.T) {
 	if ok, err := MutationAllowsMerge(context.Background(), newFakeTx(), d2); err != nil || ok {
 		t.Fatalf("multi-repo merge without probe evidence: allows=%v err=%v", ok, err)
 	}
+	d.Intent.Acceptance = []domain.Check{{ID: "owner", Kind: domain.CheckHuman, Required: true}}
+	d2.Intent.Acceptance = d.Intent.Acceptance
+	if VerifierBeforeMerge(d) || !VerifierBeforeMerge(d2) {
+		t.Fatal("without a command check only several repositories need the verifier")
+	}
+	if ok, err := MutationAllowsMerge(context.Background(), newFakeTx(), d2); err != nil || ok {
+		t.Fatalf("several repositories without a verifier run: allows=%v err=%v", ok, err)
+	}
+	d.Intent.Acceptance = []domain.Check{{ID: "c1", Kind: domain.CheckProbe, Spec: "true", Required: true}}
 
 	ctx := context.Background()
 	record := func(result domain.VerificationResult) *fakeTx {

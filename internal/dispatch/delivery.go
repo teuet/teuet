@@ -13,11 +13,15 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// VerifierBeforeMerge reports whether command checks (required probes, any
-// mutation) gate the merge, for any number of repositories. The kernel and the
-// scheduler both use this one predicate.
+// VerifierBeforeMerge reports whether a verifier run gates the merge: for command checks
+// (required probes, any mutation), and always for several repositories, whose bases it looks at
+// (SPEC §4.11). The kernel and the scheduler both use this one predicate.
 func VerifierBeforeMerge(d domain.Dossier) bool {
-	return d.HasMerge() && (d.Intent.HasRequiredCommandCheck() || d.Intent.HasMutationCheck())
+	return d.HasMerge() && (len(d.RepoTargets) > 1 || hasGatingCheck(d))
+}
+
+func hasGatingCheck(d domain.Dossier) bool {
+	return d.Intent.HasRequiredCommandCheck() || d.Intent.HasMutationCheck()
 }
 
 // MutationAllowsMerge applies the pre-publication checks to the current delivery.
@@ -26,6 +30,9 @@ func VerifierBeforeMerge(d domain.Dossier) bool {
 func MutationAllowsMerge(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
 	if !VerifierBeforeMerge(d) {
 		return true, nil
+	}
+	if !hasGatingCheck(d) {
+		return verifierSucceeded(ctx, tx, d)
 	}
 	results, err := latestCommandResults(ctx, tx, d, nil)
 	if err != nil {
@@ -48,6 +55,19 @@ func MutationAllowsMerge(ctx context.Context, tx store.Reader, d domain.Dossier)
 		return false, err
 	}
 	return checksAllowMerge(d, prevResults), nil
+}
+
+// verifierSucceeded reports whether a verifier run completed on the current delivery.
+func verifierSucceeded(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
+	matches, err := DeliveryRuns(ctx, tx, d)
+	if err != nil {
+		return false, err
+	}
+	runs, err := tx.Runs(ctx, &d.ID)
+	return slices.ContainsFunc(runs, func(run domain.Run) bool {
+		return run.Role == domain.RunVerifier && run.ShadowProposalID == nil && matches[run.ID] &&
+			run.Outcome != nil && *run.Outcome == domain.RunSucceeded
+	}), err
 }
 
 func checksAllowMerge(d domain.Dossier, results map[domain.ID]domain.VerificationResult) bool {

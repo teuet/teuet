@@ -136,25 +136,28 @@ type RunReceipt struct {
 	Probes      []ProbeEvidence
 	// PackagesBrokenOnBase is a verifier's sorted list of at most MaxPackagesBrokenOnBase
 	// packages its scoped check skipped because they also fail on the base commit.
-	PackagesBrokenOnBase   []string          `json:"packages_broken_on_base,omitempty"`
-	Approach               string            // worker's one-paragraph approach mapping the change to each numbered requirement (domain.AttemptApproachNotReported when absent)
-	UsageScope             domain.UsageScope `json:"usage_scope,omitempty"`
-	Tokens                 *int64
-	TokensBeforeFirstWrite *int64 `json:"tokens_before_first_write,omitempty"`
-	ContextTokens          *int64 `json:"context_tokens,omitempty"` // what the session holds at its end (SPEC §8.7)
-	Cost                   *float64
-	CostBasis              *domain.Basis
-	SessionID              string
-	WorktreePath           string
-	ChangedPaths           []string
-	FileStats              []domain.FileStat         `json:"file_stats,omitempty"`
-	PatchIdentity          domain.Hash               `json:"patch_identity,omitempty"`
-	RepoPatchIdentities    map[domain.ID]domain.Hash `json:"repo_patch_identities,omitempty"`
-	PatchWithheld          string                    `json:"patch_withheld,omitempty"`
-	ErrorClass             string
-	ErrorMessage           string
-	Shortcuts              map[domain.Shortcut]string `json:",omitempty"` // Run.Shortcuts
-	RetryAt                *time.Time
+	PackagesBrokenOnBase []string `json:"packages_broken_on_base,omitempty"`
+	// RepoPackagesBrokenOnBase is that list for each repository of an item with several, at most
+	// MaxPackagesBrokenOnBase packages together.
+	RepoPackagesBrokenOnBase map[domain.ID][]string `json:"repo_packages_broken_on_base,omitempty"`
+	Approach                 string                 // worker's one-paragraph approach mapping the change to each numbered requirement (domain.AttemptApproachNotReported when absent)
+	UsageScope               domain.UsageScope      `json:"usage_scope,omitempty"`
+	Tokens                   *int64
+	TokensBeforeFirstWrite   *int64 `json:"tokens_before_first_write,omitempty"`
+	ContextTokens            *int64 `json:"context_tokens,omitempty"` // what the session holds at its end (SPEC §8.7)
+	Cost                     *float64
+	CostBasis                *domain.Basis
+	SessionID                string
+	WorktreePath             string
+	ChangedPaths             []string
+	FileStats                []domain.FileStat         `json:"file_stats,omitempty"`
+	PatchIdentity            domain.Hash               `json:"patch_identity,omitempty"`
+	RepoPatchIdentities      map[domain.ID]domain.Hash `json:"repo_patch_identities,omitempty"`
+	PatchWithheld            string                    `json:"patch_withheld,omitempty"`
+	ErrorClass               string
+	ErrorMessage             string
+	Shortcuts                map[domain.Shortcut]string `json:",omitempty"` // Run.Shortcuts
+	RetryAt                  *time.Time
 	// InstructionSurfaceDigest is the adapter's own report (plugin.Handshake) of the digest
 	// of the node owner's user-level instructions, memory, skills, hooks, and MCP config it
 	// would load outside the project (dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). Empty means the

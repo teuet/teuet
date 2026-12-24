@@ -195,10 +195,9 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		}
 	}
 
-	desired := make(map[alertKey]domain.Alert)
-	addSpec := func(s domain.Alert) {
-		desired[detectorKey(s)] = s
-	}
+	// An alert without an addressee goes to the owners of its items (addressAlerts).
+	var desired []domain.Alert
+	addSpec := func(s domain.Alert) { desired = append(desired, s) }
 
 	orderedDossiers := slices.Clone(dossiers)
 	slices.SortFunc(orderedDossiers, func(a, b domain.Dossier) int { return cmp.Compare(a.ID, b.ID) })
@@ -305,8 +304,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 				if unrunnable[cause] == nil {
 					unrunnable[cause] = make(map[domain.ID][]domain.ID)
 				}
-				owner := normalizeAddressee(d.Owner)
-				unrunnable[cause][owner] = append(unrunnable[cause][owner], d.ID)
+				unrunnable[cause][d.Owner] = append(unrunnable[cause][d.Owner], d.ID)
 			}
 		}
 
@@ -328,19 +326,9 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		}
 	}
 
-	// Keep each recipient's affected dossiers in their own inbox item.
+	// Each owner gets their own items with their own count.
 	for cause, byOwner := range unrunnable {
-		owners := make([]domain.ID, 0, len(byOwner))
-		for owner := range byOwner {
-			owners = append(owners, owner)
-		}
-		slices.Sort(owners)
-		for i, owner := range owners {
-			root := "ready_unrunnable:" + cause
-			if i > 0 {
-				root += ":" + string(owner)
-			}
-			ids := byOwner[owner]
+		for owner, ids := range byOwner {
 			message := fmt.Sprintf("Ready dossiers unrunnable due to %s (%d affected)", cause, len(ids))
 			switch cause {
 			case "model_tier":
@@ -349,7 +337,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 				message = fmt.Sprintf("The quota is used up and no reset time is known (%d affected)", len(ids))
 			}
 			addSpec(domain.Alert{
-				Kind: domain.AlertReadyUnrunnable, RootCauseKey: root, Addressee: owner, Tier: domain.InboxP1,
+				Kind: domain.AlertReadyUnrunnable, RootCauseKey: "ready_unrunnable:" + cause, Addressee: owner, Tier: domain.InboxP1,
 				Message:    message,
 				DossierIDs: ids,
 			})
@@ -402,7 +390,6 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 	// 8. dispatch_stall (SPEC §5.1).
 	stalledByRole := make(map[string][]domain.ID)
 	stalledCount := make(map[string]int)
-	stalledOwners := make(map[string][]domain.ID)
 	for _, r := range runs {
 		if r.LeaseEpoch == 0 && r.EndedAt == nil && !r.SampleReview() && at.Sub(r.QueuedAt) >= DispatchStallAfter {
 			if providerWait[r.ID] {
@@ -413,9 +400,6 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 			stalledCount[role]++
 			if r.DossierID != nil {
 				stalledByRole[role] = append(stalledByRole[role], *r.DossierID)
-				if d, ok := dossierByID[*r.DossierID]; ok && d.Owner != "" {
-					stalledOwners[role] = append(stalledOwners[role], d.Owner)
-				}
 			}
 		}
 	}
@@ -426,15 +410,9 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 	slices.Sort(stalledRoles)
 	for _, role := range stalledRoles {
 		ids := domain.OrderedIDs(stalledByRole[role])
-		owners := domain.OrderedIDs(stalledOwners[role])
-		var addr domain.ID
-		if len(owners) > 0 {
-			addr = owners[0]
-		}
 		addSpec(domain.Alert{
 			Kind:         domain.AlertDispatchStall,
 			RootCauseKey: "dispatch_stall:" + role,
-			Addressee:    addr,
 			Tier:         domain.InboxP1,
 			Message:      fmt.Sprintf("Queued %s runs waiting >=%s without a lease (%d run(s))", role, DispatchStallAfter, stalledCount[role]),
 			DossierIDs:   ids,
@@ -445,7 +423,6 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 	// An accepted retry window on the assigned pool can explain the silence.
 	silentRunsByPool := make(map[domain.ID][]domain.ID)
 	silentDossiersByPool := make(map[domain.ID][]domain.ID)
-	silentOwnersByPool := make(map[domain.ID][]domain.ID)
 	for _, r := range runs {
 		if !Silent(r, pools, at) {
 			continue
@@ -454,9 +431,6 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		silentRunsByPool[poolID] = append(silentRunsByPool[poolID], r.ID)
 		if r.DossierID != nil {
 			silentDossiersByPool[poolID] = append(silentDossiersByPool[poolID], *r.DossierID)
-			if d, ok := dossierByID[*r.DossierID]; ok && d.Owner != "" {
-				silentOwnersByPool[poolID] = append(silentOwnersByPool[poolID], d.Owner)
-			}
 		}
 	}
 	silentPools := make([]domain.ID, 0, len(silentRunsByPool))
@@ -466,15 +440,9 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 	slices.Sort(silentPools)
 	for _, poolID := range silentPools {
 		runIDs := domain.OrderedIDs(silentRunsByPool[poolID])
-		owners := domain.OrderedIDs(silentOwnersByPool[poolID])
-		var addr domain.ID
-		if len(owners) > 0 {
-			addr = owners[0]
-		}
 		addSpec(domain.Alert{
 			Kind:         domain.AlertRunSilent,
 			RootCauseKey: "run_silent:" + string(poolID),
-			Addressee:    addr,
 			Tier:         domain.InboxP1,
 			Message: fmt.Sprintf("Run(s) %s on pool %s heartbeating with no runtime event for >=%s",
 				domain.JoinIDs(runIDs), poolID, RunSilentAfter),
@@ -646,41 +614,42 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 
 // baseBrokenAlerts builds one alert per repository from the receipts that reported packages
 // broken on the base: it names every package reported within BaseBrokenWindow and goes to the
-// owner of the item whose receipt came last.
+// owners of the items that reported them.
 func baseBrokenAlerts(receipts []domain.AuditRow, dossierByID map[domain.ID]domain.Dossier, at time.Time) []domain.Alert {
 	type report struct {
 		packages map[string]bool
-		owner    domain.ID
-		latest   domain.AuditRow
 		dossiers []domain.ID
 	}
 	byRepo := make(map[domain.ID]*report)
 	for _, row := range receipts {
-		var packages []string
-		for _, change := range row.Detail.Changes {
-			if change.Field == domain.PackagesBrokenOnBaseField {
-				_ = json.Unmarshal(change.After, &packages)
-			}
-		}
-		if len(packages) == 0 || row.DossierID == nil || at.Sub(row.At) >= BaseBrokenWindow {
+		if row.DossierID == nil || at.Sub(row.At) >= BaseBrokenWindow {
 			continue
 		}
 		d := dossierByID[*row.DossierID]
-		if len(d.RepoTargets) != 1 || d.Owner == "" {
-			continue
+		broken := map[domain.ID][]string{}
+		for _, change := range row.Detail.Changes {
+			switch {
+			case change.Field == domain.RepoPackagesBrokenOnBaseField:
+				_ = json.Unmarshal(change.After, &broken)
+			case change.Field == domain.PackagesBrokenOnBaseField && len(d.RepoTargets) == 1:
+				var packages []string
+				_ = json.Unmarshal(change.After, &packages)
+				broken[d.RepoTargets[0].RepoID] = packages
+			}
 		}
-		repo := d.RepoTargets[0].RepoID
-		r := byRepo[repo]
-		if r == nil {
-			r = &report{packages: map[string]bool{}}
-			byRepo[repo] = r
-		}
-		for _, p := range packages {
-			r.packages[p] = true
-		}
-		r.dossiers = append(r.dossiers, d.ID)
-		if r.latest.EventID == "" || row.At.After(r.latest.At) || (row.At.Equal(r.latest.At) && row.EventID > r.latest.EventID) {
-			r.latest, r.owner = row, d.Owner
+		for repo, packages := range broken {
+			if len(packages) == 0 {
+				continue
+			}
+			r := byRepo[repo]
+			if r == nil {
+				r = &report{packages: map[string]bool{}}
+				byRepo[repo] = r
+			}
+			for _, p := range packages {
+				r.packages[p] = true
+			}
+			r.dossiers = append(r.dossiers, d.ID)
 		}
 	}
 	var alerts []domain.Alert
@@ -688,7 +657,7 @@ func baseBrokenAlerts(receipts []domain.AuditRow, dossierByID map[domain.ID]doma
 		r := byRepo[repo]
 		alerts = append(alerts, domain.Alert{
 			Kind: domain.AlertBaseBroken, RootCauseKey: "base_broken:" + string(repo),
-			Addressee: r.owner, Tier: domain.InboxFYI, DossierIDs: domain.OrderedIDs(r.dossiers),
+			Tier: domain.InboxFYI, DossierIDs: domain.OrderedIDs(r.dossiers),
 			Message: fmt.Sprintf("Packages failing on the base of repository %s, skipped by scoped verify in the last %s: %s",
 				repo, BaseBrokenWindow, strings.Join(slices.Sorted(maps.Keys(r.packages)), ", ")),
 		})
@@ -696,7 +665,7 @@ func baseBrokenAlerts(receipts []domain.AuditRow, dossierByID map[domain.ID]doma
 	return alerts
 }
 
-func (e *engine) reconcileAlerts(ctx context.Context, tx store.Tx, desired map[alertKey]domain.Alert, manages func(domain.Alert) bool, at time.Time) (DetectorResult, error) {
+func (e *engine) reconcileAlerts(ctx context.Context, tx store.Tx, desired []domain.Alert, manages func(domain.Alert) bool, at time.Time) (DetectorResult, error) {
 	open := domain.AlertOpen
 	existing, err := tx.Alerts(ctx, &open)
 	if err != nil {
@@ -706,17 +675,11 @@ func (e *engine) reconcileAlerts(ctx context.Context, tx store.Tx, desired map[a
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.RootCauseKey, b.RootCauseKey), cmp.Compare(a.ID, b.ID))
 	})
 	result := DetectorResult{Opened: []domain.Alert{}, Resolved: []domain.Alert{}}
-	keys := make([]alertKey, 0, len(desired))
-	for key := range desired {
-		keys = append(keys, key)
+	if desired, err = addressAlerts(ctx, tx, existing, desired); err != nil {
+		return DetectorResult{}, err
 	}
-	slices.SortFunc(keys, compareAlertKey)
-	kept := make(map[domain.ID]bool, len(keys))
-	for _, key := range keys {
-		next := desired[key]
-		if next.Kind == domain.AlertReadyUnrunnable {
-			next.RootCauseKey = readyAlertRoot(existing, next)
-		}
+	kept := make(map[domain.ID]bool, len(desired))
+	for _, next := range desired {
 		current := findOpenAlert(existing, next)
 		if next.Kind == domain.AlertCredentialInvalid {
 			next.DossierIDs = current.DossierIDs
@@ -741,29 +704,6 @@ func (e *engine) reconcileAlerts(ctx context.Context, tx store.Tx, desired map[a
 		result.Resolved = append(result.Resolved, resolved)
 	}
 	return result, nil
-}
-
-// Retain the original cause key for its recipient across changes in membership.
-func readyAlertRoot(existing []domain.Alert, next domain.Alert) string {
-	const prefix = "ready_unrunnable:"
-	cause, _, _ := strings.Cut(strings.TrimPrefix(next.RootCauseKey, prefix), ":")
-	base := prefix + cause
-	qualified := base + ":" + string(next.Addressee)
-	for _, alert := range existing {
-		if alert.Kind != next.Kind {
-			continue
-		}
-		switch alert.RootCauseKey {
-		case qualified:
-			return qualified
-		case base:
-			if alert.Addressee == next.Addressee {
-				return base
-			}
-			return qualified
-		}
-	}
-	return next.RootCauseKey
 }
 
 func compareAlertKey(a, b alertKey) int {

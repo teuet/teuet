@@ -562,7 +562,11 @@ const (
 // verifier receipt reported as failing on the base commit (SPEC §4.11, requirement 1).
 const PackagesBrokenOnBaseField = "packages_broken_on_base"
 
-// MaxPackagesBrokenOnBase bounds that list.
+// RepoPackagesBrokenOnBaseField names the same change of an item with several repositories, with
+// a list for each repository.
+const RepoPackagesBrokenOnBaseField = "repo_packages_broken_on_base"
+
+// MaxPackagesBrokenOnBase bounds the packages of one receipt.
 const MaxPackagesBrokenOnBase = 20
 
 // TestedCommitField names the audit change that records the commit a probe result was run on

@@ -233,7 +233,7 @@ A handle replaced by a move stays in `former_handles` and keeps resolving; its o
 
 Goals accept an optional member `owner` and calendar `due_on`; KRs also single-line `target_value` and `current_value` (up to 120 characters). Changing or clearing a set owner or date requires a reason. Items keep only their own date and otherwise inherit that of the KR.
 
-L0 marks a date through three calendar days ahead as due soon and one before today as overdue, in the effective owner's time zone (else UTC); a set KR owner wins over the one derived from its open items. Closed goals and finished items have no due status. One overdue alert per ID stays open until the date moves, the item ends or the goal closes; items that inherit rely on the KR's alert, which counts them. An alert without an owner goes to `operator`.
+L0 marks a date through three calendar days ahead as due soon and one before today as overdue, in the effective owner's time zone (else UTC); a set KR owner wins over the one derived from its open items. Closed goals and finished items have no due status. One overdue alert per ID stays open until the date moves, the item ends or the goal closes; items that inherit rely on the KR's alert, which counts them. The alert of a KR without a set owner goes to every owner of its open items, and one without any owner to the people of the space (§5.1).
 
 #### 2.6.2 Display state (KRState and ObjectiveStatus)
 Computed by L0 on every read, never stored (K4). First match wins.
@@ -612,9 +612,12 @@ Every external side effect (push, merge, deploy, publish, delete, message on beh
 1. **Scoped verify.** A pre-merge verifier run adds one `go test` probe for the packages of the delivery's changed `.go` files and every package of the module that depends on one of them, tests included. A package left without Go files is not named; one that still imports it is, and fails. Its base is the merge base of delivery and protected tip; `fail_on_base` checks use the protected tip. Without a changed Go file, a package left to test, a module at the root or a merge base it adds nothing; for a bundle the node unpacks the files and runs the item's own checks there. It is reported as `scoped-go-test`, the one undeclared check ID L0 accepts, with `pass` or `fail`.
    - The node runs failing packages once more on the delivery, then those that fail again on the base. A package fails twice when one test failed in both runs, or when a run failed without naming a test. Runs that share no failed test make it unstable: it is listed and does not fail the check, so a real error that shows in a different test each time is missed, which is accepted.
    - A package that fails twice and passes on the base, or is new, is a regression and reworks the item without a re-run. One that also fails on the base is skipped and listed. Every other result is evidence only.
-   - The receipt lists at most 20 packages that fail on the base. They never change the item's result; they feed the `base_broken` alert (§5.1), except for items with several repositories.
+   - The receipt lists at most 20 packages that fail on the base. They never change the item's result; they feed the `base_broken` alert (§5.1).
+   - For an item with several repositories the node runs this check before the merge in each of them, against that repository's merge base, only to list such packages by repository, at most 20 together. Such an item therefore merges only after a verifier run completed on its delivery, also when it has no command check. A regression is not reported, because one repository of a change may not build without the others. A repository without a base, or where the check cannot run, is left out, and packages without a repository are dropped.
 2. **Probe result reuse.** A `pass` of a plain probe is reused, on the node that ran it, for the same Git tree and check text; the receipt records `reused_from`. Not for `mutation`, `fail_on_base`, the scoped probe or a bundle. A script outside the repository is still reused for the same tree and command.
-3. **Batch suite.** After **5** merges since the last batch run, or when one is unverified and **15 min** passed since the last merge, L0 schedules the policy pack's `verifier_scripts` (§6.1) once against main's head, as a `verifier` run tied to no item. Without scripts none is scheduled. A failure is reported to the team's notifier and is never an item's probe result.
+3. **Batch suite.** L0 counts merges for each repository and branch. After **5** merges there since its last batch run, or when one is unverified and **15 min** passed since the last merge, L0 schedules the policy pack's `verifier_scripts` (§6.1) once against the head of that branch, as a `verifier` run tied to no item. The run names repository and branch and goes to a node with that repository; while none is online it stays due. Each branch has at most one open run. Without scripts none is scheduled.
+   - What is due is read from the committed merges and the batch runs in the ledger. A run that was cancelled or lost its lease does not count.
+   - A failure is reported to the team's notifier with the repository, the branch, the failed checks and the merges since the last green run there (the newest 20). It is never an item's probe result.
 4. **Capacity.** Verifiers use a separate machine limit of `max(1, cores/8)` unless `verifier_concurrency` is positive (§9.3). Merges need neither model nor verifier capacity. Reviews share the model total.
 
 Worker and verifier runs append `-trimpath` to `GOFLAGS`; mutation tests override it with `-trimpath=false`.
@@ -625,7 +628,7 @@ Worker and verifier runs append `-trimpath` to `GOFLAGS`; mutation tests overrid
 
 ### 5.1 Detector catalog (kernel, deterministic, zero tokens, real time)
 
-Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when the condition ends.
+Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when the condition ends. One about items of several people opens for each owner with their own items. One without an owner opens for each person of the space: its members, or without a team the owners of its nodes and items.
 
 | Detector | Condition (default) |
 |---|---|
@@ -642,7 +645,7 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 | `node_lost` | `node.lost` for 10 min, not draining. P1 to the node's owner |
 | `node_flapping` | `node.lost` 3 or more times within 1 h. P1 to the node's owner |
 | `node_duplicate` | A superseded instance of a node ID still heartbeats, not draining, beside a live current one more than 5 min after the first change (§8.1). P0 to the node's owner; ends once one instance has been alone for a full lease TTL |
-| `base_broken` | Receipts of the last 24 h named packages that also fail on the base (§4.11). One per repository, FYI to the owner of the latest item that reported it |
+| `base_broken` | Receipts of the last 24 h named packages that also fail on the base (§4.11). One per repository, FYI to the owners of the items that reported it |
 | `token_waste` | Hourly over 24 h, one alert per cause and owner; holds no run and wakes nobody on updates. See below |
 
 `token_waste` names the item (largest three), round, tokens and likely cause, and counts runs without a number. Its causes:

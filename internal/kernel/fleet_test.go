@@ -994,6 +994,14 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		equal(t, "external target refused", refused(external), false)
 		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}, {RepoID: "repo-2"}}
 		put(&ff.db.tx.dossiers, d.ID, d)
+		permit := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
+		equal(t, "several repositories without a verifier run", permit.Reason, "delivery_checks_not_cleared")
+		verifier := ff.insertVerifierRun(d)
+		verifier.EndedAt, verifier.Outcome = &ff.clock.at, ptr(domain.RunSucceeded)
+		put(&ff.db.tx.runs, verifier.ID, verifier)
+		leased := processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, verifier.ID, &d.ID, ff.clock.at)
+		leased.Detail.ArtifactHashes = []domain.Hash{d.Delivery.ArtifactSHA256}
+		check(t, ff.db.tx.AppendEvent(ctx, leased))
 		equal(t, "external target of the first of several refused", refused(external), false)
 		for _, target := range []string{"repo-1:refs/heads/main", "repo-1:" + external} {
 			equal(t, "several repositories refuse "+target, refused(target), true)
