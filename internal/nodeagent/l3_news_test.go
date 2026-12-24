@@ -44,11 +44,17 @@ func (h *newsHost) start(stateDir string) {
 	sup.cfg.StateDir = stateDir
 	sup.cfg.FormatL3News = func(res domain.WaitInboxResult) string {
 		var b strings.Builder
+		for _, line := range res.Status {
+			fmt.Fprintf(&b, "  %s: %s %s\n", line.Title, line.Why, line.Question)
+		}
 		for _, line := range res.Summary {
 			fmt.Fprintf(&b, "  %s\n", line)
 		}
 		for _, n := range res.Notices {
 			fmt.Fprintf(&b, "  %s %s: %s\n", n.Kind, n.Handle, n.Text)
+		}
+		if len(res.Open) > 0 {
+			fmt.Fprintf(&b, "  open: %d\n", len(res.Open))
 		}
 		return b.String()
 	}
@@ -144,6 +150,107 @@ func TestBusyHostedSessionGetsAllNewsTogether(t *testing.T) {
 	h.status = claudeIdle
 	h.ticks(2 * time.Minute)
 	h.woken([]string{"First", "Second landed", "Third"})
+}
+
+func alertLine(item domain.ID, text string) domain.StatusLine {
+	return domain.StatusLine{DossierID: item, Title: "Item " + string(item), Why: "alert", Question: text}
+}
+
+func (h *newsHost) lacks(texts ...string) {
+	h.t.Helper()
+	for _, text := range texts {
+		if strings.Contains(strings.Join(h.wakes, "\n"), text) {
+			h.t.Fatalf("wakes = %q, want no %q", h.wakes, text)
+		}
+	}
+}
+
+func TestCollectedNewsStatesEachThingOnce(t *testing.T) {
+	h := newNewsHost(t)
+	h.status = "busy"
+	a, b, c := alertLine("a", "slow"), alertLine("b", "failed 3 times"), alertLine("c", "answered meanwhile")
+	later := alertLine("b", "failed 4 times")
+	word := domain.WaitNotice{Kind: "word", Handle: "say-1", Text: "Hold"}
+	h.events = append(h.events,
+		domain.WaitInboxResult{Count: 3, Status: []domain.StatusLine{b, c}, Open: []domain.StatusLine{a, b, c},
+			Notices: []domain.WaitNotice{word}, Summary: []string{"One landed", "Two landed"}},
+		domain.WaitInboxResult{Count: 2, Open: []domain.StatusLine{a, later},
+			Notices: []domain.WaitNotice{word}, Summary: []string{"Two landed", "Three landed"}})
+	h.ticks(5 * time.Minute)
+	h.status = claudeIdle
+	h.ticks(time.Minute)
+	h.lacks("failed 3 times", "answered meanwhile")
+	h.woken([]string{"word say-1: Hold", "Item a: alert slow", "Item b: alert failed 4 times", "Item c: settled",
+		"One landed", "Two landed", "Three landed"})
+}
+
+func TestOpenDecisionComesAgainOnlyWhenItChanged(t *testing.T) {
+	h := newNewsHost(t)
+	a, b := alertLine("a", "slow"), alertLine("b", "failed 3 times")
+	wake := func(event string, open ...domain.StatusLine) {
+		h.events = append(h.events, domain.WaitInboxResult{Count: 1, Summary: []string{event}, Open: open})
+		h.ticks(time.Minute)
+	}
+	wake("One landed", a, b)
+	h.woken([]string{"One landed", "Item a", "Item b"})
+
+	h.start(h.cfg.StateDir) // what was shown outlives the host
+	b.Since = b.Since.Add(time.Hour)
+	wake("Two landed", a, b)
+	h.lacks("Item", "One landed")
+	h.woken([]string{"Two landed", "open: 2"})
+
+	b.Question = "failed 4 times"
+	wake("Three landed", a, b)
+	h.lacks("Item a")
+	h.woken([]string{"Three landed", "Item b: alert failed 4 times"})
+
+	wake("Four landed", b)
+	h.lacks("Item")
+	h.woken([]string{"Four landed"})
+	wake("Five landed", a, b) // it was gone and is open again
+	h.lacks("Item b")
+	h.woken([]string{"Five landed", "Item a"})
+
+	// An event of an item is told although its decision stays the same.
+	h.events = append(h.events, domain.WaitInboxResult{Count: 1, Status: []domain.StatusLine{a}, Open: []domain.StatusLine{a, b}})
+	h.ticks(time.Minute)
+	h.lacks("Item b")
+	h.woken([]string{"Item a: alert slow"})
+}
+
+func TestRemarkDoesNotRepeatAnUnchangedQuestion(t *testing.T) {
+	h := newNewsHost(t)
+	question := domain.StatusLine{
+		DossierID: "item-a", Ref: "ask-a", Group: domain.StatusNeedsYou,
+		Title: "Item A", Why: "ask", Question: "Which route should we take?",
+	}
+	h.events = append(h.events, domain.WaitInboxResult{
+		Count: 1, Status: []domain.StatusLine{question}, Open: []domain.StatusLine{question},
+	})
+	h.ticks(time.Minute)
+	h.woken([]string{question.Question})
+
+	remark := domain.WaitNotice{Kind: "remark", DossierID: question.DossierID, Handle: "item-a", Text: "The prototype is ready for a walkthrough."}
+	h.events = append(h.events, domain.WaitInboxResult{
+		Count: 1, Status: []domain.StatusLine{question}, Open: []domain.StatusLine{question}, Notices: []domain.WaitNotice{remark},
+	})
+	h.ticks(time.Minute)
+	h.lacks(question.Question)
+	h.woken([]string{remark.Text, "open: 1"})
+}
+
+func TestOpenDecisionThatWasCutComesAgain(t *testing.T) {
+	h := newNewsHost(t)
+	var open []domain.StatusLine
+	for i := range 70 {
+		open = append(open, alertLine(domain.ID(fmt.Sprintf("%02d", i)), "slow"))
+	}
+	for _, want := range [][]string{{"landed", "Item 00:", "Item 56:"}, {"landed", "Item 57:", "Item 69:"}} {
+		h.events = append(h.events, domain.WaitInboxResult{Count: 1, Summary: []string{"landed"}, Open: open})
+		h.ticks(time.Minute)
+		h.woken(want)
+	}
 }
 
 func TestFailedNewsWakeIsTriedAgain(t *testing.T) {
@@ -244,19 +351,21 @@ func TestNewsMessageLimits(t *testing.T) {
 	for i := range 100 {
 		lines = append(lines, fmt.Sprintf("  line %d.", i))
 	}
-	got := strings.Split(newsMessage(l3NewsHeader, lines), "\n")
-	if len(got) != l3NewsMaxLines || !strings.Contains(got[59], "42 more lines") || got[58] != "  line 57." {
+	text, kept := newsMessage(l3NewsHeader, lines)
+	got := strings.Split(text, "\n")
+	if len(got) != l3NewsMaxLines || kept != 58 || !strings.Contains(got[59], "42 more lines") || got[58] != "  line 57." {
 		t.Fatalf("%d lines, end %q", len(got), got[len(got)-2:])
 	}
-	if got := strings.Split(newsMessage(l3NewsHeader, lines[:59]), "\n"); len(got) != 60 || got[59] != "  line 58." {
+	text, kept = newsMessage(l3NewsHeader, lines[:59])
+	if got := strings.Split(text, "\n"); len(got) != 60 || kept != 59 || got[59] != "  line 58." {
 		t.Fatalf("59 lines are cut: %q", got[len(got)-1])
 	}
-	long := newsMessage(l3NewsHeader, []string{strings.Repeat("ü", 20_000), "next"})
+	long, _ := newsMessage(l3NewsHeader, []string{strings.Repeat("ü", 20_000), "next"})
 	if len(long) > l3NewsMaxBytes+100 || !strings.Contains(long, "…") {
 		t.Fatalf("long line gives %d bytes", len(long))
 	}
 	secret := "AKIA" + strings.Repeat("A", 16)
-	if strings.Contains(newsMessage(l3NewsHeader, []string{"key " + secret}), secret) {
+	if text, _ := newsMessage(l3NewsHeader, []string{"key " + secret}); strings.Contains(text, secret) {
 		t.Fatal("the message carries a secret")
 	}
 }

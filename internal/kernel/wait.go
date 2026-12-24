@@ -103,6 +103,7 @@ func (s *service) WaitInbox(ctx context.Context, actor domain.Principal, req Wai
 		}
 		if chk.result.Count > 0 {
 			s.explain(ctx, chk.result.Status)
+			s.explain(ctx, chk.result.Open)
 			return chk.result, nil
 		}
 		cursor = chk.pendingCursor
@@ -555,8 +556,8 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 			if err != nil {
 				return waitCheck{}, err
 			}
-			summary, cutoff := buildWaitSummary(wc, summaryRows, w, nil, nil)
-			result.Summary = summary
+			summary, cutoff := buildWaitSummary(wc, summaryRows, nil)
+			result.Summary, result.Open = summary, openDecisions(wc, w)
 			result.Count = len(result.Summary)
 			if cutoff > cursor && cutoff < result.Cursor {
 				result.Cursor = cutoff
@@ -818,6 +819,7 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 	if err != nil {
 		return err
 	}
+	result.Open = openDecisions(wc, w)
 	delete(woke, "")
 	inStatus := map[domain.ID]bool{}
 	for _, line := range statusLines(w) {
@@ -862,7 +864,7 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 	}
 	slices.Sort(extra)
 	if len(summaryRows) > 0 || len(extra) > 0 {
-		summary, cutoff := buildWaitSummary(wc, summaryRows, w, inStatus, extra)
+		summary, cutoff := buildWaitSummary(wc, summaryRows, extra)
 		if cutoff > startCursor && cutoff < result.Cursor {
 			result.Cursor = cutoff
 			result.HasMore = true
@@ -873,11 +875,11 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 }
 
 // buildWaitSummary computes at most 40 lines from ledger records (no model): what L2 and the rules
-// settled by cause, changes of runtime, what closed, and what is still open and needs a decision.
+// settled by cause, changes of runtime and what closed.
 // Detached and unfiled closings are placed ahead of ordinary closings so bulk closings never crowd
 // them out; if even detached closings exceed the remaining cap, cutoffCursor is set just before the
 // first undelivered detached closing so the caller receives it on the next poll.
-func buildWaitSummary(wc waitContext, rows []domain.OutboxRow, w workFacts, alreadyShown map[domain.ID]bool, extra []string) ([]string, int64) {
+func buildWaitSummary(wc waitContext, rows []domain.OutboxRow, extra []string) ([]string, int64) {
 	type causeGroup struct {
 		count int
 		items []string
@@ -995,26 +997,8 @@ func buildWaitSummary(wc waitContext, rows []domain.OutboxRow, w workFacts, alre
 	}
 	rest = append(rest, runtimeLines...)
 
-	// What is still open and needs a decision.
-	var openDecision []string
-	for _, sl := range statusLines(w) {
-		if sl.Group != domain.StatusNeedsYou && sl.Group != domain.StatusStopped {
-			continue
-		}
-		if sl.DossierID != "" {
-			if alreadyShown[sl.DossierID] {
-				continue
-			}
-			if d, ok := wc.byID[sl.DossierID]; ok && d.Owner != wc.owner && !wc.awaited[d.ID] {
-				continue
-			}
-		}
-		reason := cmp.Or(sl.Question, sl.Reason, sl.Why)
-		openDecision = append(openDecision, fmt.Sprintf("needs decision: %s [%s] — %s", sl.Title, shortWaitID(cmp.Or(sl.DossierID, sl.Ref)), reason))
-	}
-	// Put detached/unfiled closings first so bulk closings or open decisions never crowd them out,
+	// Put detached/unfiled closings first so bulk closings never crowd them out,
 	// and cap the cursor before any undelivered detached closing when the 40-line cap is exceeded.
-	rest = append(rest, openDecision...)
 	rest = append(rest, closedLines...)
 
 	total := len(extra) + len(detachedClosed) + len(rest)
@@ -1043,6 +1027,17 @@ func buildWaitSummary(wc waitContext, rows []domain.OutboxRow, w workFacts, alre
 	lines = append(lines, rest...)
 	lines = append(lines, extra[extraBudget:]...)
 	return capSummaryLines(lines), cutoff
+}
+
+// openDecisions are the status lines of what is open and needs a decision of the owner's side.
+func openDecisions(wc waitContext, w workFacts) []domain.StatusLine {
+	return slices.DeleteFunc(statusLines(w), func(l domain.StatusLine) bool {
+		if l.Group != domain.StatusNeedsYou && l.Group != domain.StatusStopped {
+			return true
+		}
+		d, ok := wc.byID[l.DossierID]
+		return ok && d.Owner != wc.owner && !wc.awaited[d.ID]
+	})
 }
 
 func capSummaryLines(lines []string) []string {

@@ -941,4 +941,5 @@ type WaitInboxResult struct {
 	Dossier         *Dossier       `json:"dossier,omitempty"`
 	Status          []StatusLine   `json:"status,omitempty"`  // the lines of the status for what matched
 	Summary         []string       `json:"summary,omitempty"` // at most 40 lines computed by L0
+	Open            []StatusLine   `json:"open,omitempty"`    // all that is open and needs a decision, also what Status has
 }

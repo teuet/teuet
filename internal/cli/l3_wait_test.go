@@ -199,8 +199,10 @@ func TestFormatWaitResultSummaryAndEfficiencyActions(t *testing.T) {
 	text := formatWaitResult(domain.WaitInboxResult{
 		Owner: "alice", Cursor: 12, Count: 2,
 		Summary: []string{"settled (merge_conflict (replayed)): 1 — Add login [12345678]", "closed: Ad-hoc script [87654321] — confirmed"},
+		Status:  []domain.StatusLine{{DossierID: "item-one", Title: "One", Why: "parked"}},
+		Open:    []domain.StatusLine{{DossierID: "item-one", Title: "One", Why: "parked"}, {Ref: "alert-two", Title: "Two", Why: "alert"}},
 	})
-	for _, want := range []string{"Summary (2):", "settled (merge_conflict (replayed))", "closed: Ad-hoc script"} {
+	for _, want := range []string{"Summary (2):", "One [item-one]  parked", "not repeated here: 1; `teuet status`", "settled (merge_conflict (replayed))", "closed: Ad-hoc script"} {
 		if !bytes.Contains([]byte(text), []byte(want)) {
 			t.Fatalf("formatWaitResult missing %q:\n%s", want, text)
 		}

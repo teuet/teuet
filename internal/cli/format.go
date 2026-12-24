@@ -168,7 +168,7 @@ func formatPeople(people []domain.PersonStatus, asOf time.Time) string {
 
 var statusWhys = map[string]string{
 	"ask": "asks", "conflict": "contested steers", "alert": "alert", "finding": "audit finding", "decision": "waits for a decision",
-	"parked": "parked", "quota_reserved": "reserved completely", "quota_paused": "paused", "quota_unknown": "unknown",
+	"parked": "parked", "settled": "needs no decision any more", "quota_reserved": "reserved completely", "quota_paused": "paused", "quota_unknown": "unknown",
 }
 
 var statusNexts = map[string]string{
