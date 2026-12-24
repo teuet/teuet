@@ -21,6 +21,8 @@ const (
 	l3UnknownIdleDelay = 2 * time.Minute
 	// l3OpenWordDelay is how long a session is idle before an open word is said once more.
 	l3OpenWordDelay = 10 * time.Minute
+	// l3SettleTimeout bounds asking L0 what is still open before news is sent.
+	l3SettleTimeout = 15 * time.Second
 	l3NewsMaxLines  = 60
 	l3NewsMaxBytes  = 12 << 10 // tmux refuses a command above 16 KiB
 	l3NewsHeader    = "News for you, kept by your host until you were idle. Act on it, then end your turn:"
@@ -42,7 +44,8 @@ type l3News struct {
 
 func (n *l3News) untold() bool { return len(n.Notices)+len(n.Status)+len(n.Lines) > 0 }
 
-// add merges a later answer, so that each thing is there once, in its latest state.
+// add merges a later answer, so that each thing is there once, in its latest state. A decision
+// that is no longer open is left out.
 func (n *l3News) add(result domain.WaitInboxResult) {
 	n.Notices = appendNew(n.Notices, result.Notices)
 	n.Lines = appendNew(n.Lines, result.Summary)
@@ -54,7 +57,7 @@ func (n *l3News) add(result domain.WaitInboxResult) {
 		if now := lineOf(result.Open, line); now != nil {
 			line = *now
 		} else if lineOf(n.Open, line) != nil {
-			line = domain.StatusLine{DossierID: line.DossierID, Ref: line.Ref, Title: line.Title, Why: "settled", Since: line.Since}
+			continue
 		}
 		status = append(status, line)
 	}
@@ -209,8 +212,41 @@ func (h *hostL3Supervisor) newsLines(result domain.WaitInboxResult) []string {
 	return strings.Split(text, "\n")
 }
 
-// tellNews sends what is kept as one message, or an open word once more. A working session is
-// left alone, and so is one that the host sent a message in this tick or that may be compacting.
+// toSupervisor reports whether n is a word to the supervisor and not news of an item.
+func toSupervisor(n domain.WaitNotice) bool { return n.DossierID == "" && n.Handle != "" }
+
+// settle returns what is kept without the words closed and the decisions made since it came.
+// What L0 does not answer for stays as it is.
+func (h *hostL3Supervisor) settle(ctx context.Context) (l3News, error) {
+	ctx, cancel := context.WithTimeout(ctx, l3SettleTimeout)
+	defer cancel()
+	news := *h.news
+	var wordsErr, statusErr error
+	if slices.ContainsFunc(news.Notices, toSupervisor) {
+		var open []domain.WaitNotice
+		if open, wordsErr = h.openWords(ctx); wordsErr == nil {
+			news.Notices = slices.DeleteFunc(slices.Clone(news.Notices), func(n domain.WaitNotice) bool {
+				return toSupervisor(n) && !slices.ContainsFunc(open, func(w domain.WaitNotice) bool { return w.Handle == n.Handle })
+			})
+		}
+	}
+	if len(news.Open) > 0 {
+		var lines, open []domain.StatusLine
+		if lines, statusErr = h.statusLines(ctx); statusErr == nil {
+			for _, was := range news.Open {
+				if now := lineOf(lines, was); now != nil && (now.Group == domain.StatusNeedsYou || now.Group == domain.StatusStopped) {
+					open = append(open, *now)
+				}
+			}
+			news.add(domain.WaitInboxResult{Open: open})
+		}
+	}
+	return news, errors.Join(wordsErr, statusErr)
+}
+
+// tellNews sends what is kept and not settled as one message, or an open word once more. A
+// working session is left alone, and so is one that the host sent a message in this tick or
+// that may be compacting.
 func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 	now := h.now()
 	if !h.news.untold() && len(h.news.Told) == 0 || !now.After(h.quietUntil) {
@@ -241,40 +277,45 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 	if !idle {
 		return nil
 	}
+	news, settleErr := h.settle(ctx)
 	// A remark carries its own news. Count its item's question if the session already saw it.
-	status := slices.DeleteFunc(slices.Clone(h.news.Status), func(line domain.StatusLine) bool {
-		open := lineOf(h.news.Open, line)
+	status := slices.DeleteFunc(slices.Clone(news.Status), func(line domain.StatusLine) bool {
+		open := lineOf(news.Open, line)
 		text := decisionText(line)
-		if open == nil || h.news.Shown[line.Key()] != text || decisionText(*open) != text {
+		if open == nil || news.Shown[line.Key()] != text || decisionText(*open) != text {
 			return false
 		}
-		return slices.ContainsFunc(h.news.Notices, func(n domain.WaitNotice) bool {
+		return slices.ContainsFunc(news.Notices, func(n domain.WaitNotice) bool {
 			return n.Kind == "remark" && n.DossierID == line.DossierID
 		})
 	})
 	// The limit cuts from the end: what persons said comes first, and the decisions, which can
 	// come again, last.
-	lines := append(h.newsLines(domain.WaitInboxResult{Notices: h.news.Notices}),
-		h.newsLines(domain.WaitInboxResult{AsOf: now, Status: status, Summary: h.news.Lines})...)
+	lines := append(h.newsLines(domain.WaitInboxResult{Notices: news.Notices}),
+		h.newsLines(domain.WaitInboxResult{AsOf: now, Status: status, Summary: news.Lines})...)
 	eventLines := len(lines)
 	shown := map[domain.ID]string{}
 	var others, changed []domain.StatusLine
-	for _, open := range h.news.Open {
+	for _, open := range news.Open {
 		if lineOf(status, open) != nil {
 			shown[open.Key()] = decisionText(open)
 			continue
 		}
 		others = append(others, open)
-		if text := h.news.Shown[open.Key()]; text == decisionText(open) {
+		if text := news.Shown[open.Key()]; text == decisionText(open) {
 			shown[open.Key()] = text
 		} else {
 			changed = append(changed, open)
 		}
 	}
 	lines = append(lines, h.newsLines(domain.WaitInboxResult{AsOf: now, Status: changed, Open: others})...)
-	message, kept := newsMessage(l3NewsHeader, lines)
-	if err := h.sendWake(ctx, message); err != nil {
-		return err
+	kept := 0
+	if news.untold() {
+		var message string
+		message, kept = newsMessage(l3NewsHeader, lines)
+		if err := h.sendWake(ctx, message); err != nil {
+			return errors.Join(settleErr, err)
+		}
 	}
 	if kept < eventLines { // some of the lines about items were cut
 		for _, line := range status {
@@ -284,30 +325,39 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 	for _, open := range changed[:min(len(changed), max(0, kept-eventLines))] {
 		shown[open.Key()] = decisionText(open)
 	}
-	told := slices.Clone(h.news.Told)
-	for _, n := range h.news.Notices {
-		if n.DossierID == "" && n.Handle != "" { // a word to the supervisor
+	told := slices.Clone(news.Told)
+	for _, n := range news.Notices {
+		if toSupervisor(n) {
 			told = append(told, n.Handle)
 		}
 	}
-	h.news = &l3News{Cursor: h.news.Cursor, Told: told, Shown: shown}
-	return h.saveNews(*h.news)
+	h.news = &l3News{Cursor: news.Cursor, Told: told, Shown: shown}
+	return errors.Join(settleErr, h.saveNews(*h.news))
 }
 
-// repeatOpenWords says the told words once more that are neither closed nor named in the
-// journal. After that only the brief lists them.
-func (h *hostL3Supervisor) repeatOpenWords(ctx context.Context) error {
+// openWords reads from the brief what was said to the supervisor and is not closed.
+func (h *hostL3Supervisor) openWords(ctx context.Context) ([]domain.WaitNotice, error) {
 	text, err := h.brief(ctx)
 	if err != nil {
-		return fmt.Errorf("render l3 brief: %w", err)
+		return nil, fmt.Errorf("render l3 brief: %w", err)
 	}
 	var brief struct {
 		Words []domain.WaitNotice `json:"words"`
 	}
 	if err := json.Unmarshal([]byte(text), &brief); err != nil {
-		return fmt.Errorf("read l3 brief: %w", err)
+		return nil, fmt.Errorf("read l3 brief: %w", err)
 	}
-	open := slices.DeleteFunc(brief.Words, func(w domain.WaitNotice) bool { return !slices.Contains(h.news.Told, w.Handle) })
+	return brief.Words, nil
+}
+
+// repeatOpenWords says the told words once more that are neither closed nor named in the
+// journal. After that only the brief lists them.
+func (h *hostL3Supervisor) repeatOpenWords(ctx context.Context) error {
+	open, err := h.openWords(ctx)
+	if err != nil {
+		return err
+	}
+	open = slices.DeleteFunc(open, func(w domain.WaitNotice) bool { return !slices.Contains(h.news.Told, w.Handle) })
 	if len(open) > 0 {
 		journal, err := h.journal(ctx)
 		if err != nil {

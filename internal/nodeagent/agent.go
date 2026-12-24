@@ -303,13 +303,14 @@ func New(
 		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, l3.brief, l3.journal, nil)
 		a.hostL3.probe = claudeContextProbe(*cfg.HostL3, a.hostL3.observeUsage)
 		a.hostL3.waitNews = l3.wait
+		a.hostL3.statusLines = l3.statusLines
 		a.hostL3.sessionStatus = func(ctx context.Context) string { return claudeSessionStatus(ctx, cfg.HostL3.Member) }
 		a.hostL3.proof = rand.Text() + rand.Text()
 	}
 	return a
 }
 
-// l3CLI runs this node's own `teuet l3` commands for the hosted member (SPEC §8.3) rather than
+// l3CLI runs this node's own `teuet` commands for the hosted member (SPEC §8.3) rather than
 // duplicating them here. The process may use another home than its environment selects, so
 // target names the home and the server, and L0 refuses a wait for anybody but the member.
 type l3CLI struct {
@@ -329,7 +330,7 @@ func ownProgram() string {
 }
 
 func (l l3CLI) run(ctx context.Context, args ...string) ([]byte, error) {
-	args = slices.Concat(l.target, []string{"l3"}, args, []string{"--json", "--owner", string(l.member)})
+	args = slices.Concat(l.target, args)
 	out, err := exec.CommandContext(ctx, l.program, args...).Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		err = fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
@@ -337,9 +338,14 @@ func (l l3CLI) run(ctx context.Context, args ...string) ([]byte, error) {
 	return out, err
 }
 
+// runL3 runs a `teuet l3` command for the member.
+func (l l3CLI) runL3(ctx context.Context, args ...string) ([]byte, error) {
+	return l.run(ctx, slices.Concat([]string{"l3"}, args, []string{"--json", "--owner", string(l.member)})...)
+}
+
 // brief returns the JSON that the brief file of the hosted session holds.
 func (l l3CLI) brief(ctx context.Context) (string, error) {
-	out, err := l.run(ctx, "brief")
+	out, err := l.runL3(ctx, "brief")
 	return string(out), err
 }
 
@@ -347,7 +353,7 @@ func (l l3CLI) brief(ctx context.Context) (string, error) {
 // never saved one has an empty journal at version 0.
 func (l l3CLI) journal(ctx context.Context) (domain.L3Journal, error) {
 	var journal domain.L3Journal
-	out, err := l.run(ctx, "journal", "show")
+	out, err := l.runL3(ctx, "journal", "show")
 	if err != nil {
 		if strings.Contains(err.Error(), "(current version is 0)") {
 			err = nil
@@ -357,10 +363,25 @@ func (l l3CLI) journal(ctx context.Context) (domain.L3Journal, error) {
 	return journal, json.Unmarshal(out, &journal)
 }
 
+// statusLines returns the lines of `teuet status`.
+func (l l3CLI) statusLines(ctx context.Context) ([]domain.StatusLine, error) {
+	var view struct {
+		Status []domain.StatusLine `json:"status"`
+	}
+	out, err := l.run(ctx, "status", "--json")
+	if err == nil {
+		err = json.Unmarshal(out, &view)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("teuet status: %w", err)
+	}
+	return view.Status, nil
+}
+
 // wait runs one `teuet l3 wait` after cursor. Its own time limit is no error.
 func (l l3CLI) wait(ctx context.Context, cursor int64) (domain.WaitInboxResult, error) {
 	var result domain.WaitInboxResult
-	out, err := l.run(ctx, "wait", "--after", strconv.FormatInt(cursor, 10))
+	out, err := l.runL3(ctx, "wait", "--after", strconv.FormatInt(cursor, 10))
 	if json.Unmarshal(out, &result) == nil && result.TimedOut {
 		return result, nil
 	}

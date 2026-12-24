@@ -1,6 +1,7 @@
 package nodeagent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,7 @@ type newsHost struct {
 	journal string
 	status  string
 	wakeErr error
+	askErr  error // of what the host asks L0 before it sends
 	wakes   []string
 }
 
@@ -60,7 +62,13 @@ func (h *newsHost) start(stateDir string) {
 	}
 	sup.brief = func(context.Context) (string, error) {
 		data, err := json.Marshal(domain.L3Brief{Cursor: int64(100 + len(h.events)), Words: h.open})
-		return string(data), err
+		return string(data), cmp.Or(h.askErr, err)
+	}
+	sup.statusLines = func(context.Context) ([]domain.StatusLine, error) {
+		if len(h.events) == 0 {
+			return nil, h.askErr
+		}
+		return h.events[len(h.events)-1].Open, h.askErr
 	}
 	sup.sessionStatus = func(context.Context) string { return h.status }
 	sup.waitNews = func(_ context.Context, cursor int64) (domain.WaitInboxResult, error) {
@@ -153,7 +161,7 @@ func TestBusyHostedSessionGetsAllNewsTogether(t *testing.T) {
 }
 
 func alertLine(item domain.ID, text string) domain.StatusLine {
-	return domain.StatusLine{DossierID: item, Title: "Item " + string(item), Why: "alert", Question: text}
+	return domain.StatusLine{DossierID: item, Group: domain.StatusNeedsYou, Title: "Item " + string(item), Why: "alert", Question: text}
 }
 
 func (h *newsHost) lacks(texts ...string) {
@@ -171,6 +179,7 @@ func TestCollectedNewsStatesEachThingOnce(t *testing.T) {
 	a, b, c := alertLine("a", "slow"), alertLine("b", "failed 3 times"), alertLine("c", "answered meanwhile")
 	later := alertLine("b", "failed 4 times")
 	word := domain.WaitNotice{Kind: "word", Handle: "say-1", Text: "Hold"}
+	h.open = []domain.WaitNotice{word}
 	h.events = append(h.events,
 		domain.WaitInboxResult{Count: 3, Status: []domain.StatusLine{b, c}, Open: []domain.StatusLine{a, b, c},
 			Notices: []domain.WaitNotice{word}, Summary: []string{"One landed", "Two landed"}},
@@ -179,9 +188,50 @@ func TestCollectedNewsStatesEachThingOnce(t *testing.T) {
 	h.ticks(5 * time.Minute)
 	h.status = claudeIdle
 	h.ticks(time.Minute)
-	h.lacks("failed 3 times", "answered meanwhile")
-	h.woken([]string{"word say-1: Hold", "Item a: alert slow", "Item b: alert failed 4 times", "Item c: settled",
+	h.lacks("failed 3 times", "Item c")
+	h.woken([]string{"word say-1: Hold", "Item a: alert slow", "Item b: alert failed 4 times",
 		"One landed", "Two landed", "Three landed"})
+}
+
+// TestSettledNewsIsNotSent covers what the supervisor deals with in the turn that the news waits for.
+func TestSettledNewsIsNotSent(t *testing.T) {
+	a, b := alertLine("a", "slow"), alertLine("b", "failed")
+	unreachable := errors.New("no answer")
+	for _, tc := range []struct {
+		name  string
+		words []string // still open after the turn
+		lines []domain.StatusLine
+		err   error
+		want  [][]string
+		lacks []string
+	}{
+		{"all settled", nil, nil, nil, nil, nil},
+		{"one word open", []string{"say-2"}, nil, nil, [][]string{{"word say-2: Second"}}, []string{"say-1", "Item"}},
+		{"one question open", nil, []domain.StatusLine{b}, nil, [][]string{{"Item b: alert failed"}}, []string{"say-", "Item a"}},
+		{"question goes on by itself", nil, []domain.StatusLine{{DossierID: "a", Group: domain.StatusRunning, Title: "Item a", Why: "running"}}, nil, nil, nil},
+		{"L0 unreachable", nil, nil, unreachable, [][]string{{"say-1: First", "say-2: Second", "Item a: alert slow", "Item b: alert failed"}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newNewsHost(t)
+			h.status = "busy"
+			h.say("say-1", "First")
+			h.say("say-2", "Second")
+			lines := []domain.StatusLine{a, b}
+			h.events = append(h.events, domain.WaitInboxResult{Count: 2, Status: lines, Open: lines})
+			h.ticks(5 * time.Minute)
+
+			h.open = slices.DeleteFunc(h.open, func(w domain.WaitNotice) bool { return !slices.Contains(tc.words, w.Handle) })
+			h.statusLines = func(context.Context) ([]domain.StatusLine, error) { return tc.lines, tc.err }
+			h.askErr, h.status = tc.err, claudeIdle
+			if err := h.tick(); !errors.Is(err, tc.err) {
+				t.Fatalf("tick: %v", err)
+			}
+			h.lacks(tc.lacks...)
+			h.woken(tc.want...)
+			h.ticks(5 * time.Minute)
+			h.woken()
+		})
+	}
 }
 
 func TestOpenDecisionComesAgainOnlyWhenItChanged(t *testing.T) {
@@ -401,6 +451,20 @@ echo refused >&2; exit 1`)
 	}
 	if _, err := l3.wait(t.Context(), 9); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("failed wait: %v", err)
+	}
+}
+
+func TestHostReadsTheStatusOfTheLedger(t *testing.T) {
+	program := fakeTeuet(t, `[ "$*" = "--home /host status --json" ] && echo '{"status":[{"group":"stopped","dossier_id":"a"}]}' && exit 0
+echo refused >&2; exit 1`)
+	l3 := l3CLI{program: program, target: []string{"--home", "/host"}, member: "alice"}
+	lines, err := l3.statusLines(t.Context())
+	if err != nil || len(lines) != 1 || lines[0].Key() != "a" || lines[0].Group != domain.StatusStopped {
+		t.Fatalf("status = %+v, %v", lines, err)
+	}
+	l3.target = nil
+	if _, err := l3.statusLines(t.Context()); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("failed status: %v", err)
 	}
 }
 
