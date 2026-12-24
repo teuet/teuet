@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -34,8 +33,17 @@ func TestMain(m *testing.M) {
 	}
 }
 
-// hostForTest is a host whose program file changes before it asks for the brief.
+// hostForTest is a host whose program file changes while it runs, before it asks for the brief.
 func hostForTest(change string) int {
+	stateDir, err := os.MkdirTemp("", "teuet-host-*")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer os.RemoveAll(stateDir)
+	a := New(Config{CLITarget: []string{"--home", "/host"}, StateDir: stateDir, Stderr: os.Stderr,
+		NodeConfig: NodeConfig{HostL3: &HostL3Spec{Member: "alice", Runtime: "claude"}}},
+		&fakeKernelClient{}, nil, nil, nil, nil, nil).(*agent)
 	exe, err := os.Executable()
 	if err == nil && change != "kept" {
 		err = os.Remove(exe)
@@ -45,8 +53,6 @@ func hostForTest(change string) int {
 	}
 	if err == nil {
 		var brief string
-		a := New(Config{CLITarget: []string{"--home", "/host"}, NodeConfig: NodeConfig{HostL3: &HostL3Spec{Member: "alice", Runtime: "claude"}}},
-			&fakeKernelClient{}, nil, nil, nil, nil, nil).(*agent)
 		brief, err = a.hostL3.brief(context.Background())
 		fmt.Print(brief)
 	}
@@ -57,6 +63,8 @@ func hostForTest(change string) int {
 	return 0
 }
 
+// TestHostRunsItsOwnProgram is also the probe that CI runs on macOS, where the host has no
+// link to its running program and keeps a copy.
 func TestHostRunsItsOwnProgram(t *testing.T) {
 	t.Setenv("PATH", filepath.Dir(fakeTeuet(t, "exit 64"))+string(filepath.ListSeparator)+os.Getenv("PATH"))
 	self, err := os.Executable()
@@ -65,12 +73,9 @@ func TestHostRunsItsOwnProgram(t *testing.T) {
 	}
 	for _, change := range []string{"kept", "replaced", "removed"} {
 		t.Run(change, func(t *testing.T) {
-			if change != "kept" && runtime.GOOS != "linux" {
-				t.Skip("only Linux reaches the program of a changed file")
-			}
 			program := filepath.Join(t.TempDir(), "teuet-host")
-			if out, err := exec.Command("cp", self, program).CombinedOutput(); err != nil {
-				t.Fatalf("%v: %s", err, out)
+			if err := copyFile(self, program); err != nil {
+				t.Fatal(err)
 			}
 			out, err := exec.CommandContext(t.Context(), program, "host", change).CombinedOutput()
 			if err != nil || string(out) != ownProgramBrief {

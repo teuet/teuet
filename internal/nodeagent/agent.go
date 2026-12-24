@@ -296,7 +296,7 @@ func New(
 	}
 	a.initConfigWatch()
 	if cfg.HostL3 != nil {
-		l3 := l3CLI{program: ownProgram(), target: cfg.CLITarget, member: cfg.HostL3.Member}
+		l3 := l3CLI{program: ownProgram(cfg), target: cfg.CLITarget, member: cfg.HostL3.Member}
 		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, l3.brief, l3.journal, nil)
 		a.hostL3.probe = claudeContextProbe(*cfg.HostL3, a.hostL3.observeUsage)
 		a.hostL3.waitNews = l3.wait
@@ -316,14 +316,25 @@ type l3CLI struct {
 	member  domain.ID
 }
 
-// ownProgram names the program that this process runs, whatever PATH holds. The link of the
-// Linux kernel still reaches it after an upgrade replaced or removed the file.
-func ownProgram() string {
+// ownProgram names the program that this process runs, whatever PATH holds, also after an
+// upgrade replaced or removed its file. The link of the Linux kernel still reaches it then;
+// elsewhere the host keeps a copy from its start.
+func ownProgram(cfg Config) string {
 	if runtime.GOOS == "linux" {
 		return "/proc/self/exe"
 	}
-	exe, _ := os.Executable() // without a path the first command fails and says so
-	return exe
+	exe, err := os.Executable()
+	kept := filepath.Join(cfg.StateDir, "l3-program-"+string(cfg.HostL3.Member))
+	if err == nil {
+		err = copyFile(exe, kept)
+	}
+	if err != nil {
+		if cfg.Stderr != nil {
+			fmt.Fprintf(cfg.Stderr, "keep a copy of the host's program: %v\n", err)
+		}
+		return exe // it works until the file changes
+	}
+	return kept
 }
 
 func (l l3CLI) run(ctx context.Context, args ...string) ([]byte, error) {

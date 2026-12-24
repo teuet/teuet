@@ -931,6 +931,7 @@ L0 tracks the hosted instance apart from the worker, and neither refreshes or di
 
 **Hosted L3.** `teuet node run --host-l3` keeps one L3 session alive for `member` from `host_l3` in `node.json` (§9.3), in a tmux window `teuet-l3-<member>` (a plain child process without tmux; names with `.` or `:` are refused). The process takes no worker leases, qualifies no runtimes and never replaces the binary.
 - `wake_command`, `context_policy` and `context_window` apply on the next heartbeat; `model`, `effort`, `extra_args`, `resume_args` and `dir` on the next launch. Another `member` or `runtime` needs a restart of the host.
+- The host runs its own program for its `teuet` commands, whatever the PATH holds and also after an upgrade replaced or removed the file. Outside Linux it keeps a copy for this in the node state directory, made at each start.
 - The first prompt is fixed: it names the files of the brief and of the optional local `l3-guidance-<member>.md`, and asks to read them and the project's `AGENTS.md`, to check live state, authority and holds before dispatching, and to end the turn when nothing is left to do. The host wakes the session.
 - A brief that cannot be rendered does not keep the session down: its file holds the reason (`brief_unavailable`), and the host tries again on every tick and tells the session. Only a rotation waits for it.
 - Why no session is up, or that it has no brief, is reported as `problem`: one redacted line of at most 300 characters, shown by `teuet l3 status` to the member and as a warning by `teuet status`.
