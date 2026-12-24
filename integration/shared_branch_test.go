@@ -216,7 +216,7 @@ func (x *sharedGitFixture) runRecoveryOn(node domain.Node, checkout string) {
 	runCtx, cancel := context.WithCancel(x.f.ctx())
 	defer cancel()
 	client := &resolveCancelClient{
-		kernelClient: kernelClient{f: x.f, node: nodePrincipal(node.ID)},
+		kernelClient: kernelClient{f: x.f, node: nodePrincipal(node.ID), beats: true},
 		onResolve:    cancel,
 		maxEmpty:     3,
 	}
@@ -467,7 +467,7 @@ func TestSharedBranchLostAnswerRecoveredByOtherNode(t *testing.T) {
 			runCtx, cancel := context.WithCancel(x.f.ctx())
 			defer cancel()
 			clientB := &resolveCancelClient{
-				kernelClient: kernelClient{f: x.f, node: nodePrincipal(x.nodeB.ID)},
+				kernelClient: kernelClient{f: x.f, node: nodePrincipal(x.nodeB.ID), beats: true},
 				onResolve:    cancel,
 			}
 			agB := nodeagent.New(nodeagent.Config{

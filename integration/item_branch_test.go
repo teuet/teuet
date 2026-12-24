@@ -230,7 +230,7 @@ func landReleaseItems(t *testing.T, scanBeforeReport bool) {
 		{"main.md", "", "", "main"},
 		{"bound.md", "", "release/2", "release/2"},
 	}
-	node := kernelClient{f: f.fleet, node: nodePrincipal(f.publisher.ID)}
+	node := kernelClient{f: f.fleet, node: nodePrincipal(f.publisher.ID), beats: true}
 	var items []domain.Dossier
 	var commits []domain.Artifact
 	// submit creates the next items up to end, all before the first of them starts, and opens
