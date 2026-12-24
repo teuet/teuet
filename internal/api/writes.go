@@ -213,21 +213,21 @@ func (rt router) writes() {
 func (s *Server) applySteer(w http.ResponseWriter, r *http.Request, auth domain.AuthenticatedPrincipal) {
 	req, err := readJSON[steer.Request](w, r)
 	if err != nil {
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
 	if err := bindID(&req.DossierID, domain.ID(r.PathValue("id"))); err != nil {
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
 	if role(auth) == headless && (req.Scope == domain.SteerCancel || req.OnBehalfOf != nil || req.SourceMsgID != "") {
-		writeError(w, errForbidden)
+		writeError(w, r, errForbidden)
 		return
 	}
 	call := optionalCommand(s.cfg.Service, steerCommand.ApplySteer)
 	result, err := call(r.Context(), auth.Principal, req)
 	if err != nil {
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
 	var failure *rpcError
@@ -237,15 +237,15 @@ func (s *Server) applySteer(w http.ResponseWriter, r *http.Request, auth domain.
 	case steer.RateLimited:
 		failure = &rpcError{http.StatusTooManyRequests, "rate_limited", result.RateLimitMessage()}
 	default:
-		writeJSON(w, http.StatusOK, result)
+		writeJSON(w, r, http.StatusOK, result)
 		return
 	}
 	data, err := json.Marshal(result)
 	if err != nil {
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, failure.status, rpcEnvelope{Error: failure.message, Code: failure.code, Result: data})
+	writeJSON(w, r, failure.status, rpcEnvelope{Error: failure.message, Code: failure.code, Result: data})
 }
 
 func (s *Server) recordVerdict(r *http.Request, auth domain.AuthenticatedPrincipal, req kernel.VerdictRequest) (domain.Verdict, error) {

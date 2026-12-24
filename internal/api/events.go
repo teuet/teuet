@@ -119,7 +119,7 @@ func (rt router) stream(w http.ResponseWriter, r *http.Request, auth domain.Auth
 	}
 	cursor, err := eventCursor(rawCursor)
 	if err != nil {
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
 	ctx, release, ok := rt.acquireStream(r.Context(), auth)
@@ -133,13 +133,13 @@ func (rt router) stream(w http.ResponseWriter, r *http.Request, auth domain.Auth
 	// Close the race between route authentication and registering the stream.
 	if auth.TokenID != "" {
 		if _, err := rt.authenticate(r); err != nil {
-			writeError(w, err)
+			writeError(w, r, err)
 			return
 		}
 	}
 	rows, err := rt.cfg.Service.Outbox(ctx, cursor, eventBatch)
 	if err != nil {
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")

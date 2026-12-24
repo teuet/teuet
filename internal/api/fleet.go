@@ -166,17 +166,17 @@ func (s *Server) casObject(w http.ResponseWriter, r *http.Request) {
 	expires, err := strconv.ParseInt(q.Get("expires"), 10, 64)
 	if len(s.cfg.SigningSecret) == 0 || !domain.ValidDigest(hash) || err != nil ||
 		q.Get("sig") == "" || !cas.VerifyLocalSignature(s.cfg.SigningSecret, r.Method, hash, expires, q.Get("sig"), s.now()) {
-		writeError(w, errForbidden)
+		writeError(w, r, errForbidden)
 		return
 	}
 	if s.cfg.CAS == nil {
-		writeError(w, errUnavailable)
+		writeError(w, r, errUnavailable)
 		return
 	}
 	if r.Method == http.MethodGet {
 		body, err := s.cfg.CAS.Get(r.Context(), hash)
 		if err != nil {
-			writeError(w, err)
+			writeError(w, r, err)
 			return
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")
@@ -184,7 +184,7 @@ func (s *Server) casObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.ContentLength > maxLocalUpload {
-		writeError(w, errTooLarge)
+		writeError(w, r, errTooLarge)
 		return
 	}
 	body := http.MaxBytesReader(w, r.Body, maxLocalUpload)
@@ -192,20 +192,20 @@ func (s *Server) casObject(w http.ResponseWriter, r *http.Request) {
 	data, err := io.ReadAll(body)
 	if err != nil {
 		if _, ok := err.(*http.MaxBytesError); ok {
-			writeError(w, errTooLarge)
+			writeError(w, r, errTooLarge)
 		} else {
-			writeError(w, errBadRequest)
+			writeError(w, r, errBadRequest)
 		}
 		return
 	}
 	if err := s.cfg.CAS.PutRaw(r.Context(), hash, data); err != nil {
 		if errors.Is(err, cas.ErrSecretBlocked) {
 			if auditErr := s.cfg.Service.RecordArtifactScanBlocked(r.Context(), hash); auditErr != nil {
-				writeError(w, auditErr)
+				writeError(w, r, auditErr)
 				return
 			}
 		}
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -214,7 +214,7 @@ func (s *Server) casObject(w http.ResponseWriter, r *http.Request) {
 func (s *Server) nodeArtifact(w http.ResponseWriter, r *http.Request, auth domain.AuthenticatedPrincipal) {
 	content, err := s.cfg.Service.NodeArtifact(r.Context(), auth.Principal, domain.Hash(r.PathValue("sha256")))
 	if err != nil {
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -224,12 +224,12 @@ func (s *Server) nodeArtifact(w http.ResponseWriter, r *http.Request, auth domai
 func (s *Server) artifact(w http.ResponseWriter, r *http.Request, _ domain.AuthenticatedPrincipal) {
 	hash := domain.Hash(r.PathValue("sha256"))
 	if !domain.ValidDigest(hash) {
-		writeError(w, cas.ErrInvalidRef)
+		writeError(w, r, cas.ErrInvalidRef)
 		return
 	}
 	artifact, body, err := s.cfg.Service.ArtifactContent(r.Context(), hash)
 	if err != nil {
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")

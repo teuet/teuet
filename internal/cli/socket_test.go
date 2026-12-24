@@ -2,7 +2,10 @@ package cli
 
 import (
 	"io"
+	"log"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -48,5 +51,21 @@ func TestSocketResponseDoesNotEscapeHTML(t *testing.T) {
 	}
 	if !strings.Contains(out, "fix a<b && c") {
 		t.Fatalf("socket response missing literal text: %q", out)
+	}
+}
+
+func TestSocketLogsAResultItCannotEncode(t *testing.T) {
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /command", func(w http.ResponseWriter, r *http.Request) {
+		writeResult(w, r, http.StatusOK, response{}, make(chan int), "could not encode command result")
+	})
+	res := httptest.NewRecorder()
+	mux.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/command", nil))
+	if res.Code != http.StatusInternalServerError || strings.Count(logged.String(), "\n") != 1 ||
+		!strings.Contains(logged.String(), "api: POST /command failed: ") {
+		t.Fatalf("status = %d, log = %q, want 500 and one line", res.Code, logged.String())
 	}
 }

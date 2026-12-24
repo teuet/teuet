@@ -154,7 +154,7 @@ func serveRPC[Req, Result any](w http.ResponseWriter, r *http.Request, principal
 		writeRPCError(w, err)
 		return
 	}
-	writeResult(w, http.StatusOK, response{}, result, "could not encode response")
+	writeResult(w, r, http.StatusOK, response{}, result, "could not encode response")
 }
 
 func (s *operator) handleDeadman(w http.ResponseWriter, r *http.Request) {

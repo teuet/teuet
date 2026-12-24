@@ -993,23 +993,23 @@ Artifacts and logs MUST be secret-scanned before CAS acknowledges storage. The a
 | Files of a bundle (`other`) and its path list (`bundle`) | a private key, a token, a key of a known service, a password-like value, or an address with a user name and password | the bundle is refused |
 | Every other type, and messages | a private key, a token, a key of a known service, a password-like value, any web, Postgres, S3 or SSH address, an email address, an IP address, an internal host name, or a local path | redacted, or blocked where redaction is impossible |
 
-A delivery is never redacted: what was reviewed MUST be what is sent. The refusal names every place in all files as `file:line` and what it is, sorted, at most 50 and within 1500 bytes, then "and N more". It never shows the matched text: a file whose name is a hit is called by its number in the sorted list (`file-3`, `name-of-file-3`). The brief of a worker that delivers files says what a file may not contain.
+A delivery is never redacted: what was reviewed MUST be what is sent. The refusal names every place in all files as `file:line` and what it is, sorted, at most 50 and within 1500 bytes, then "and N more". It never shows the matched text: a file whose name is a hit is called by its number in the list (`file-3`, `name-of-file-3`). The brief of a worker that delivers files says what a file may not contain.
 
 **Before files leave.** When an item publishes files to an external place (§4.10), its reviewer lease names the place. The node of that run scans the files for email addresses, IPv4 addresses, internal host names and absolute local paths, and adds each `file:line` and kind to the reviewer's prompt. A web address is no hit by itself. An approval that does not name every listed place is a review without a conclusion and runs again like any other. With more than 50 hits the node starts no reviewer and requests changes with the list as the reason. The hits get no record of their own. Files changed outside are reviewed the same way. An item without an outside target and an operation on a place get no list.
 
- L0 writes `artifact.scan_blocked` when the signed local upload, observer replication, or receipt verification path refuses bytes on scan. The event identifies the digest and carries no content. When raw redaction invalidates a valid JSON body, its decoded string values and object keys are redacted instead; the result is stored only if it is valid JSON and passes a further raw byte scan. Refused JSON evidence is reported as `verification_defect` naming the check and rule kind (never the matched text), not as an environment failure.
+L0 writes `artifact.scan_blocked` when the signed local upload, observer replication, or receipt verification path refuses bytes on scan. The event carries the digest, no content. When raw redaction invalidates a valid JSON body, its decoded string values and object keys are redacted instead; the result is stored only if it is valid JSON and passes a further raw byte scan. Refused JSON evidence is reported as `verification_defect` naming the check and rule kind (never the matched text), not as an environment failure.
 
 ### 9.6 Branch protections
 Worker credentials write only `fleet/*`; protected branches accept only merge-queue credentials.
 
 ### 9.7 Irreversible-action guard
-When held by the autonomy policy (§9.10), publish, delete, merge to a protected branch, production deploy, and external messages in a human's name require a human token or a matching pre-authorization, enforced by the kernel at execution time. Prompt-injected agents therefore cannot forge approval.
+When held by the autonomy policy (§9.10), publish, delete, merge to a protected branch, production deploy, and external messages in a human's name require a human token or a matching pre-authorization, enforced by the kernel at execution time.
 
 ### 9.8 Ingestion as data
 Text ingested by observers (commit messages, issues, web pages, chat) MUST be handled as untrusted data, never as instructions.
 
 ### 9.9 Redaction
-Session content shown in team-visible views is redacted (paths, hosts, tokens, credentials). External snapshots follow §14.3.
+Session content shown in team-visible views is redacted (paths, hosts, tokens, credentials). External snapshots follow §14.3. A status 500 logs one line: method, route pattern, redacted cause.
 
 ### 9.10 Autonomy policy
 This section is the single normative contract for when a human is involved. Nothing here relaxes K1–K7, §6.10, or the §9.7 execution-time guard; the policy decides when work stops for a human, and §9.7 still decides who may authorize an irreversible action.

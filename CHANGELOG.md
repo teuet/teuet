@@ -10,6 +10,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **A correction after a merge conflict names the files that conflict.** It lists what Git reported, and the declared files only when Git reported none, and then says so. Update the server before the nodes: an older server refuses the new `ConflictPaths` field.
+### Fixed
+
+- **An internal server error can be explained.** Each call that ends with status 500 leaves one line in the server's log with method, route pattern and redacted cause.
 
 ## [0.4.0] - 2026-12-24
 
