@@ -77,6 +77,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A correction of a goal keeps what it does not name: title, checks, dependencies, repositories and their paths. `teuet steer` takes `--check`, `--title`, `--depends-on` and `--repo-target` without `--goal`, `none` clears a list, and the answer lists the checks added, removed and kept by a rule.
 - A named runtime is respected in the first half minute of a node: `teuet do --runtime` waits for its check, `teuet route <item> <runtime> --now` ends other runs, and `<runtime>/<model>` never reaches the account of another vendor.
 - A reopened item can land the repair of its own defect.
+- For 24 hours after a defect, only merges that change a file which the defective item landed ask a person, no longer every merge of its key result or repository.
 - Deliveries of an item, also earlier ones, no longer count as unclaimed work or in the bypass metrics.
 - The history of an item counts deliveries from external systems.
 - Unknown repositories and dependencies are refused by name when an item is created or its goal changes.

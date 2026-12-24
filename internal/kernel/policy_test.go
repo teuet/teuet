@@ -14,6 +14,7 @@ import (
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -112,6 +113,9 @@ func TestCircuitBreakerHoldsDefectClassTransiently(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 	d, defect := ff.create(), ff.create()
+	d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/a"}}}
+	defect.RepoTargets = d.RepoTargets
+	put(&ff.db.tx.dossiers, defect.ID, defect)
 	put(&ff.db.tx.sideEffects, "op-merge", domain.SideEffect{
 		OpID: "op-merge", DossierID: defect.ID, Action: domain.ActionMerge, State: domain.SideEffectCommitted, RequestedAt: ff.clock.at,
 	})
@@ -153,28 +157,143 @@ func mergeDisposition(t *testing.T, ff *fleetFixture, ctx context.Context, d dom
 	return unwrap(c.policyDisposition(d, CheckSideEffectRequest{OpID: domain.Hash("op-next-" + d.ID), Action: domain.ActionMerge}))(t).Disposition
 }
 
-// TestBreakerHoldsOnlyOverlappingPaths requirement: the breaker holds a merge only when its dossier
-// shares a repository path (or the same KR) with the dossier the defect named; an unrelated path never trips it.
-func TestBreakerHoldsOnlyOverlappingPaths(t *testing.T) {
+// recordDelivery makes commit the delivery of d, with the files that its run recorded.
+func recordDelivery(t *testing.T, ff *fleetFixture, d domain.Dossier, commit domain.Hash, field, files string, more ...domain.FieldChange) domain.Dossier {
+	t.Helper()
+	d.Delivery = &domain.Delivery{ArtifactSHA256: commit, IntentRev: d.Intent.Rev, DeliveredAt: ff.clock.at}
+	put(&ff.db.tx.dossiers, d.ID, d)
+	done := processorEvent(ff.ids, domain.EventRunCompleted, domain.EntityRun, ff.ids.NewID(), &d.ID, ff.clock.at)
+	done.Detail.ArtifactHashes = []domain.Hash{commit}
+	done.Detail.Changes = append(more, domain.FieldChange{Field: field, After: json.RawMessage(files)})
+	check(t, ff.db.tx.AppendEvent(t.Context(), done))
+	return d
+}
+
+// landDelivery records that the current delivery of d landed on target through a merge run of its own.
+func landDelivery(t *testing.T, ff *fleetFixture, d domain.Dossier, target string) {
+	t.Helper()
+	run := ff.ids.NewID()
+	leased := processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, run, &d.ID, ff.clock.at)
+	leased.Detail.ArtifactHashes = []domain.Hash{d.Delivery.ArtifactSHA256}
+	check(t, ff.db.tx.AppendEvent(t.Context(), leased))
+	op := domain.Hash("op-" + run)
+	put(&ff.db.tx.sideEffects, op, domain.SideEffect{OpID: op, DossierID: d.ID, RunID: run, IntentRev: d.Intent.Rev,
+		Action: domain.ActionMerge, Target: target, State: domain.SideEffectCommitted, RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at})
+}
+
+func defectEvent(t *testing.T, ff *fleetFixture, d domain.Dossier) {
+	t.Helper()
+	runCmd(t, ff, func(c command) error {
+		return c.tx.AppendEvent(c.ctx, c.event(domain.EventDefectReported, domain.EntityDossier, d.ID, &d.ID))
+	})
+}
+
+// TestBreakerHoldsOnlyTheSameFiles: both items are of one key result and one repository. Only a
+// file that both change holds the merge; paths_hint counts where no files are recorded.
+func TestBreakerHoldsOnlyTheSameFiles(t *testing.T) {
+	const main = "refs/heads/main"
+	for _, tc := range []struct {
+		name                 string
+		landedHint, landed   string // hint, then recorded files as JSON; empty when there are none
+		waitingHint, waiting string
+		shared               string // the file the hold names, empty when the merge proceeds
+	}{
+		{"other files under the same hint", "pkg/a", `["pkg/a/x.go"]`, "pkg/a", `["pkg/a/y.go"]`, ""},
+		{"the same file under other hints", "pkg/a", `["pkg/b/x.go","z.go"]`, "pkg/c", `["a.go","pkg/b/x.go"]`, "pkg/b/x.go"},
+		{"no hints, other files", "", `["x.go"]`, "", `["y.go"]`, ""},
+		{"a hinted directory covers a changed file", "pkg/a/", "", "", `["pkg/a/b/x.go"]`, "pkg/a/b/x.go"},
+		{"a changed file under the waiting hint", "", `["pkg/a/x.go"]`, "pkg/a", "", "pkg/a/x.go"},
+		{"a name that only begins the same", "pkg/a", "", "", `["pkg/ab/x.go"]`, ""},
+		{"the landed side is unknown", "", "", "pkg/a", `["pkg/a/x.go"]`, ""},
+		{"the waiting side is unknown", "pkg/a", `["pkg/a/x.go"]`, "", "", ""},
+		{"the same hint alone", "pkg/a", "", "pkg/a", "", "pkg/a"},
+		{"a hint of the whole repository", ".", "", "", `["x.go"]`, "x.go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ff := newFleetFixture(t)
+			item := func(hint, files string, commit domain.Hash) domain.Dossier {
+				d := ff.create()
+				d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
+				if hint != "" {
+					d.RepoTargets[0].PathsHint = []string{hint}
+				}
+				if files == "" {
+					d.Delivery = &domain.Delivery{ArtifactSHA256: commit, IntentRev: d.Intent.Rev}
+					put(&ff.db.tx.dossiers, d.ID, d)
+					return d
+				}
+				return recordDelivery(t, ff, d, commit, dispatch.ChangedPathsField, files)
+			}
+			defect := item(tc.landedHint, tc.landed, "commit-1")
+			landDelivery(t, ff, defect, main)
+			defectEvent(t, ff, defect)
+			got := mergeDisposition(t, ff, t.Context(), item(tc.waitingHint, tc.waiting, "commit-2"))
+			equal(t, "held", got.Kind == domain.DispositionHold, tc.shared != "")
+			if tc.shared != "" && !strings.Contains(got.HeldPredicate, "which shares "+tc.shared+" with this one") {
+				t.Errorf("%q does not name %s", got.HeldPredicate, tc.shared)
+			}
+		})
+	}
+}
+
+// TestBreakerComparesWhatLanded: the repair of a reopened item is not on the target yet, so its
+// files hold nothing, while those of every landed round do. Committed files win over leftovers.
+func TestBreakerComparesWhatLanded(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
-
 	defect := ff.create()
-	defect.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/a"}}}
-	put(&ff.db.tx.dossiers, defect.ID, defect)
-	reportDefect(t, ff, ctx, defect)
+	defect.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"first.go", "leftover.go", "repair.go", "second.go"}}}
+	defect = recordDelivery(t, ff, defect, "commit-1", dispatch.FileStatsField, `[{"path":"first.go","added":1}]`,
+		domain.FieldChange{Field: dispatch.ChangedPathsField, After: json.RawMessage(`["first.go","leftover.go"]`)})
+	landDelivery(t, ff, defect, "refs/heads/main")
+	defect = recordDelivery(t, ff, defect, "commit-2", dispatch.ChangedPathsField, `["second.go"]`)
+	landDelivery(t, ff, defect, "refs/heads/main")
+	defectEvent(t, ff, defect)
+	recordDelivery(t, ff, defect, "commit-3", dispatch.ChangedPathsField, `["repair.go"]`)
 
-	overlapping := ff.create()
-	overlapping.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/a"}}}
-	put(&ff.db.tx.dossiers, overlapping.ID, overlapping)
+	for file, want := range map[string]domain.DispositionKind{
+		"first.go": domain.DispositionHold, "second.go": domain.DispositionHold,
+		"repair.go": domain.DispositionProceed, "leftover.go": domain.DispositionProceed,
+	} {
+		d := ff.create()
+		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
+		d = recordDelivery(t, ff, d, domain.Hash("commit-"+file), dispatch.ChangedPathsField, `["`+file+`"]`)
+		equal(t, file, mergeDisposition(t, ff, ctx, d).Kind, want)
+	}
+}
 
-	unrelated := ff.create()
-	unrelated.KRID = "kr-unrelated"
-	unrelated.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/b"}}}
-	put(&ff.db.tx.dossiers, unrelated.ID, unrelated)
+// TestBreakerKeepsRepositoriesApart lands an item over two repositories, whose last round kept the
+// commit of the first. The same path counts only in the repository where it changed.
+func TestBreakerKeepsRepositoriesApart(t *testing.T) {
+	ff := newFleetFixture(t)
+	defect, waiting := ff.create(), ff.create()
+	ff.db.tx.repositories = []domain.Repository{{ID: "repo-1", Root: "/srv/app"}, {ID: "repo-2", Root: "/srv/web"}}
+	defect.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}, {RepoID: "repo-2"}}
+	round := func(files, second string) {
+		manifest, repos := manifestOf(artifact(domain.ArtifactCommit, "one"), artifact(domain.ArtifactCommit, second))
+		defect = recordDelivery(t, ff, defect, manifest.SHA256, dispatch.FileStatsField, files,
+			domain.FieldChange{Field: dispatch.RepoDeliveriesField, After: unwrap(json.Marshal(repos))(t)})
+	}
+	round(`[{"path":"1-app/one.go"},{"path":"2-web/old.go"}]`, "two")
+	round(`[{"path":"2-web/two.go"}]`, "two again")
+	for _, repo := range []domain.ID{"repo-1", "repo-2"} {
+		landDelivery(t, ff, defect, merge.RepositoryTarget(repo, "refs/heads/main"))
+	}
+	defectEvent(t, ff, defect)
 
-	equal(t, "overlapping repository path holds", mergeDisposition(t, ff, ctx, overlapping).Kind, domain.DispositionHold)
-	equal(t, "disjoint repository path proceeds", mergeDisposition(t, ff, ctx, unrelated).Kind, domain.DispositionProceed)
+	for _, tc := range []struct {
+		repo domain.ID
+		file string
+		want domain.DispositionKind
+	}{
+		{"repo-1", "one.go", domain.DispositionHold}, {"repo-2", "two.go", domain.DispositionHold},
+		{"repo-2", "one.go", domain.DispositionProceed}, {"repo-1", "two.go", domain.DispositionProceed},
+		{"repo-2", "old.go", domain.DispositionProceed},
+	} {
+		waiting.RepoTargets = []domain.RepoTarget{{RepoID: tc.repo}}
+		d := recordDelivery(t, ff, waiting, domain.Hash("commit-"+string(tc.repo)+tc.file), dispatch.ChangedPathsField, `["`+tc.file+`"]`)
+		equal(t, string(tc.repo)+" "+tc.file, mergeDisposition(t, ff, t.Context(), d).Kind, tc.want)
+	}
 }
 
 // TestBreakerDoesNotHoldUnrelatedMerge requirement: a merge whose required acceptance probes all

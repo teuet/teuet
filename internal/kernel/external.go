@@ -111,12 +111,7 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range rows {
-			outside := row.Detail.ReasonCode == dispatch.ExternalCommitCode && row.Detail.RelatedIDs[0] == se.RunID
-			if (row.EntityID == se.RunID || outside) && len(row.Detail.ArtifactHashes) == 1 {
-				change.DeliverySHA256 = row.Detail.ArtifactHashes[0]
-			}
-		}
+		change.DeliverySHA256 = publishedDelivery(rows, se.RunID)
 		published := d
 		published.Delivery = &domain.Delivery{ArtifactSHA256: change.DeliverySHA256}
 		own, manifest, err := publishedEntry(ctx, r, published, se)
@@ -137,6 +132,18 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 		out = append(out, change)
 	}
 	return out, nil
+}
+
+// publishedDelivery returns the delivery that a merge run published: the one its lease names, or
+// what the external system made of it. rows are the leases and state changes of the item.
+func publishedDelivery(rows []domain.AuditRow, runID domain.ID) (delivery domain.Hash) {
+	for _, row := range rows {
+		outside := row.Detail.ReasonCode == dispatch.ExternalCommitCode && row.Detail.RelatedIDs[0] == runID
+		if (row.EntityID == runID || outside) && len(row.Detail.ArtifactHashes) == 1 {
+			delivery = row.Detail.ArtifactHashes[0]
+		}
+	}
+	return delivery
 }
 
 // publishedEntry returns the entry of d's delivery that se publishes, and the whole manifest when

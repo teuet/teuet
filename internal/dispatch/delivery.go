@@ -753,6 +753,57 @@ func DeliveredPaths(ctx context.Context, tx store.Reader, d domain.Dossier) ([]s
 	return paths, json.Unmarshal(raw, &paths)
 }
 
+// EntryFiles returns the files that the commit of entry changed, relative to its repository, or nil
+// when no run recorded them. A round that kept the commit names no files of it, an earlier one does.
+func EntryFiles(ctx context.Context, tx store.Reader, d domain.Dossier, entry domain.RepositoryDelivery) ([]string, error) {
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventRunCompleted}})
+	if err != nil {
+		return nil, err
+	}
+	dirs, err := repoDirs(ctx, tx, d)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range slices.Backward(rows) {
+		hashes := row.Detail.ArtifactHashes
+		if len(hashes) == 0 || !slices.Contains(hashes, entry.CommitSHA256) &&
+			!slices.Contains(manifestFromHistory([]domain.AuditRow{row}, hashes[0]), entry) {
+			continue
+		}
+		var paths []string
+		var stats []domain.FileStat
+		for _, change := range row.Detail.Changes {
+			switch change.Field {
+			case ChangedPathsField:
+				err = json.Unmarshal(change.After, &paths)
+			case FileStatsField:
+				err = json.Unmarshal(change.After, &stats)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		if len(stats) > 0 { // the changed paths can also name files that were left uncommitted
+			paths = nil
+			for _, stat := range stats {
+				paths = append(paths, stat.Path)
+			}
+		}
+		var files []string
+		for _, p := range paths {
+			if dirs == nil {
+				files = append(files, p)
+			} else if file, ok := strings.CutPrefix(p, dirs[entry.RepoID]+"/"); ok {
+				files = append(files, file)
+			}
+		}
+		if len(files) > 0 {
+			return files, nil
+		}
+	}
+	return nil, nil
+}
+
 // DeliveryRuns identifies work leased for the current delivery. Old lease rows
 // use their position after the delivery event when they have no artifact hash.
 func DeliveryRuns(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.ID]bool, error) {

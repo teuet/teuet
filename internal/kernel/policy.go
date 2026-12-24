@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/store"
@@ -127,18 +128,26 @@ func (c command) fleetExposure(window time.Duration, self domain.Hash) (domain.I
 	return counter, nil
 }
 
-// escapedDefect says in plain words why the breaker holds d's effect, or "" when it does not. It
+// escapedDefect says in plain words why the breaker holds d's effect next, or "" when it does not. It
 // holds when a defect inside the window (all time when window is not positive) names a dossier that
-// already ran an effect of this class, the named dossier overlaps d's repository paths or KR, and
+// already ran an effect of this class, that effect changed a file that next changes too, and
 // d's own required probe checks have not all passed on the merged tree. The latest such defect is
 // named. The breaker is derived from the ledger as of c.at on every check and writes no policy.
-func (c command) escapedDefect(d domain.Dossier, action domain.SideEffectAction, window time.Duration) (string, error) {
+func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window time.Duration) (string, error) {
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDefectReported, domain.EventDossierReopened}})
 	if err != nil {
 		return "", err
 	}
+	var delivery domain.Hash
+	if d.Delivery != nil {
+		delivery = d.Delivery.ArtifactSHA256
+	}
+	waiting, err := c.changedFiles(d, next, delivery)
+	if err != nil {
+		return "", err
+	}
 	seen := map[domain.ID]bool{}
-	if action == domain.ActionMerge {
+	if next.Action == domain.ActionMerge {
 		// The repair of d's own defect: a merge gets here only after its review and required checks.
 		seen[d.ID] = true
 	}
@@ -151,20 +160,30 @@ func (c command) escapedDefect(d domain.Dossier, action domain.SideEffectAction,
 		if err != nil {
 			return "", err
 		}
-		if !overlaps(named, d) {
-			continue
-		}
 		effects, err := c.tx.SideEffects(c.ctx, row.DossierID)
 		if err != nil {
 			return "", err
 		}
-		if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-			return se.Action == action && se.State == domain.SideEffectCommitted && !se.UpdatedAt.After(c.at)
-		}) {
+		deliveries, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: row.DossierID, Kinds: []domain.EventKind{domain.EventRunLeased, domain.EventDossierStateChanged}})
+		if err != nil {
+			return "", err
+		}
+		for _, se := range effects {
+			if se.Action != next.Action || se.State != domain.SideEffectCommitted || se.UpdatedAt.After(c.at) {
+				continue
+			}
+			landed, err := c.changedFiles(named, se, publishedDelivery(deliveries, se.RunID))
+			if err != nil {
+				return "", err
+			}
+			file := sharedFile(landed, waiting)
+			if file == "" {
+				continue
+			}
 			if cleared, err := c.probesAllPassed(d); err != nil || cleared {
 				return "", err
 			}
-			return defectHold(named, row, action, window), nil
+			return defectHold(named, row, file, next.Action, window), nil
 		}
 	}
 	return "", nil
@@ -172,7 +191,7 @@ func (c command) escapedDefect(d domain.Dossier, action domain.SideEffectAction,
 
 // defectHold names the defect, how long it holds and what a person can do, worded to follow "waits
 // for". A held effect has an open question, which the end of the window does not answer.
-func defectHold(named domain.Dossier, row domain.AuditRow, action domain.SideEffectAction, window time.Duration) string {
+func defectHold(named domain.Dossier, row domain.AuditRow, file string, action domain.SideEffectAction, window time.Duration) string {
 	const minute = "2006-01-02 15:04 UTC"
 	reason := strings.ReplaceAll(row.Detail.ReasonCode, "_", " ")
 	for _, ch := range row.Detail.Changes {
@@ -187,8 +206,8 @@ func defectHold(named domain.Dossier, row domain.AuditRow, action domain.SideEff
 	if window > 0 {
 		until = fmt.Sprintf(" New ones are held until %s; this one waits for the answer after that too.", row.At.Add(window).UTC().Format(minute))
 	}
-	return fmt.Sprintf("a person to approve this %s, because item %s %q, which shares files or the key result with this one, had a defect found at %s%s.%s Approve or deny it in the open question of this item.",
-		action, named.Handle.Handle, named.DisplayTitle(), row.At.UTC().Format(minute), reason, until)
+	return fmt.Sprintf("a person to approve this %s, because item %s %q, which shares %s with this one, had a defect found at %s%s.%s Approve or deny it in the open question of this item.",
+		action, named.Handle.Handle, named.DisplayTitle(), file, row.At.UTC().Format(minute), reason, until)
 }
 
 // releaseOwnDefectHold ends the hold of a merge that only d's own defect caused. Such holds come
@@ -215,7 +234,7 @@ func (c command) releaseOwnDefectHold(d domain.Dossier, se domain.SideEffect) (b
 	}
 	then := c
 	then.at = se.UpdatedAt
-	defect, err := then.escapedDefect(d, se.Action, time.Duration(ap.Params.BreakerClearSeconds)*time.Second)
+	defect, err := then.escapedDefect(d, se, time.Duration(ap.Params.BreakerClearSeconds)*time.Second)
 	if err != nil || defect != "" {
 		return false, err
 	}
@@ -226,29 +245,46 @@ func (c command) releaseOwnDefectHold(d domain.Dossier, se domain.SideEffect) (b
 	return true, c.withdrawEffectAsks(se, sideEffectAuthorizationPrefix)
 }
 
-// overlaps reports whether the defect's dossier and the dossier under check share a repository (with
-// overlapping path hints, or either side untargeted meaning the whole repository) or a Key Result.
-// A breaker scoped by neither relation would hold every unrelated merge; this is what confines it.
-func overlaps(defect, candidate domain.Dossier) bool {
-	if defect.KRID != "" && defect.KRID == candidate.KRID {
-		return true
+// changedFiles narrows the targets of d to what se publishes of delivery: its repository, with the
+// files recorded for the commit in place of paths_hint. What is not recorded keeps the hint.
+func (c command) changedFiles(d domain.Dossier, se domain.SideEffect, delivery domain.Hash) ([]domain.RepoTarget, error) {
+	if delivery == "" {
+		return d.RepoTargets, nil
 	}
-	for _, a := range defect.RepoTargets {
-		for _, b := range candidate.RepoTargets {
+	d.Delivery = &domain.Delivery{ArtifactSHA256: delivery}
+	entry, manifest, err := publishedEntry(c.ctx, c.tx, d, se)
+	if err != nil {
+		return nil, err
+	}
+	if len(manifest) == 0 && len(d.RepoTargets) == 1 {
+		entry.RepoID = d.RepoTargets[0].RepoID
+	}
+	i := slices.IndexFunc(d.RepoTargets, func(t domain.RepoTarget) bool { return t.RepoID == entry.RepoID })
+	if i < 0 {
+		return d.RepoTargets, nil
+	}
+	target := d.RepoTargets[i]
+	files, err := dispatch.EntryFiles(c.ctx, c.tx, d, entry)
+	if len(files) > 0 {
+		target.PathsHint = files
+	}
+	return []domain.RepoTarget{target}, err
+}
+
+// sharedFile names a file that both sides change in the same repository, or "". Only this confines
+// the breaker: a side without files shares none.
+func sharedFile(defect, candidate []domain.RepoTarget) string {
+	for _, a := range defect {
+		for _, b := range candidate {
 			if a.RepoID != b.RepoID {
 				continue
 			}
-			if len(a.PathsHint) == 0 || len(b.PathsHint) == 0 {
-				return true
-			}
-			for _, p := range a.PathsHint {
-				if slices.Contains(b.PathsHint, p) {
-					return true
-				}
+			if file := dispatch.SharedPath(a.PathsHint, b.PathsHint); file != "" {
+				return file
 			}
 		}
 	}
-	return false
+	return ""
 }
 
 // probesAllPassed reports whether every required probe check on d's current intent has a passing
@@ -299,7 +335,7 @@ func (c command) policyDisposition(d domain.Dossier, req CheckSideEffectRequest)
 	if err != nil {
 		return domain.DecisionLog{}, err
 	}
-	defect, err := c.escapedDefect(d, req.Action, time.Duration(ap.Params.BreakerClearSeconds)*time.Second)
+	defect, err := c.escapedDefect(d, domain.SideEffect{DossierID: d.ID, IntentRev: d.Intent.Rev, Action: req.Action, Target: req.Target}, time.Duration(ap.Params.BreakerClearSeconds)*time.Second)
 	if err != nil {
 		return domain.DecisionLog{}, err
 	}

@@ -533,7 +533,7 @@ func TestBreakerSparesTheRepairOfItsOwnDefect(t *testing.T) {
 	equal(t, "one question", len(asks), 1)
 	for _, text := range []string{wait.Detail.Token, asks[0].Question} {
 		for _, want := range []string{
-			"a person to approve this merge", d.Handle.Handle, "empty input crashes",
+			"a person to approve this merge", d.Handle.Handle, "which shares pkg/a with this one", "empty input crashes",
 			"found at 2030-06-01 10:00 UTC", "until 2030-06-02 10:00 UTC", "open question",
 		} {
 			if !strings.Contains(text, want) {
@@ -573,6 +573,7 @@ func TestUpgradeReleasesHoldOfOwnDefect(t *testing.T) {
 			ff.db.tx.genomes[domain.TrackPolicyPack] = pack
 			row := ff.dossier(d.ID)
 			row.Intent.Acceptance = nil
+			row.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/a"}}}
 			put(&ff.db.tx.dossiers, d.ID, row)
 			d = unwrap(ff.svc.ReopenDossier(ctx, owner, ReopenRequest{DossierID: d.ID, Reason: "empty input crashes", Evidence: []string{"pkg/a/calc.go:42"}}))(t)
 			worker := pullRole(t, ff, domain.RunWorker)
