@@ -468,6 +468,13 @@ func (c command) noteUpstream(d domain.Dossier, change string) error {
 			changeDetail = "new_date (" + due + ")"
 		}
 	}
+	changer, err := c.l3TokenOwner("")
+	if err != nil {
+		return err
+	}
+	if changer != "" {
+		changeDetail += bySupervisorOf(changer)
+	}
 	detail := fmt.Sprintf("%s (%s): %s", d.DisplayTitle(), d.ID, changeDetail)
 	var switches map[domain.ID]domain.AuditRow
 	var configured *bool
@@ -527,6 +534,12 @@ func (c command) noteUpstream(d domain.Dossier, change string) error {
 	return nil
 }
 
+// bySupervisorOf ends the detail of an upstream change that the supervisor of owner made. L2 checks
+// it like any other, but that supervisor knows it already and is not told.
+func bySupervisorOf(owner domain.ID) string {
+	return " by the supervisor of " + string(owner)
+}
+
 func (c command) recordBudgetEscalation(dossierID domain.ID, reason string) error {
 	budgetEv := c.event(domain.EventL2BudgetExhausted, domain.EntityDossier, dossierID, &dossierID)
 	budgetEv.Detail.ReasonCode = reason
@@ -577,6 +590,9 @@ func (c command) emitUpstreamAlerts(items []upstreamAlertItem) error {
 }
 
 func (c command) emitUpstreamAlert(owner, upstreamID domain.ID, items []upstreamAlertItem) error {
+	items = slices.DeleteFunc(items, func(item upstreamAlertItem) bool { // each has one detail here
+		return strings.HasSuffix(item.details[0], bySupervisorOf(owner))
+	})
 	if len(items) == 0 || owner == "" {
 		return nil
 	}

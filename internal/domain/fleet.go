@@ -714,6 +714,7 @@ const (
 	WakeClosedFindings    WakeCause = "closed_findings"
 	WakeL2Transfer        WakeCause = "l2_transfer"
 	WakeItemStopped       WakeCause = "item_stopped"
+	WakeRefusedTwice      WakeCause = "refused_twice"
 	WakeAwaited           WakeCause = "awaited"
 	WakeKRClosed          WakeCause = "kr_closed"
 	WakeHumanWord         WakeCause = "human_word"
@@ -746,8 +747,9 @@ var WakeRules = map[WakeCause]WakeRule{
 	WakeL3Request:         {"", 0, "l2", "the supervisor asks for it"},
 	WakeL2Transfer:        {"", 0, "l3", "L2 transfers an item or spends its wake limit"},
 	WakeItemStopped:       {"", 0, "l3", "an item stops or is parked"},
-	WakeAwaited:           {"", 0, "l3", "an item marked with teuet await reaches a result"},
-	WakeKRClosed:          {"", 0, "l3", "all items of a key result are closed"},
+	WakeRefusedTwice:      {"", 0, "l3", "a delivery is refused for the second time in a goal revision"},
+	WakeAwaited:           {"", 0, "l3", "an item marked with teuet await is closed, together with other news within a minute"},
+	WakeKRClosed:          {"", 0, "l3", "all items of a key result are closed, together with other news within a minute"},
 	WakeHumanWord:         {"", 0, "l3", "a person writes a note, steer, verdict, or answer"},
 	WakeInbox:             {"", 0, "l3", "an alert, finding, question, remark, or transfer addressed to the supervisor"},
 	WakeItemClosed:        {"include title and result in the next summary", 0, "summary", "with the next wake or after 30 minutes"},

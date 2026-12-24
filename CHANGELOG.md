@@ -17,6 +17,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - The Review stage shows the decision on the current delivery and why a small one needs a review, folded attempts no longer pose as the item's own, a runtime gets no model run before its first check passes, readings of one account reach L0 in order, and a defect again holds deployments and other effects of related work.
+### Changed
+
+- `teuet l3 wait` returns news that only informs together, 60 seconds after the first, and at once when an item is refused a second time; awaited items no longer wake it when delivered but once only a person is left to decide, which is also when an item now shows as waiting for a person, nor do a supervisor's own changes as "Upstream changed".
 
 ## [0.4.0] - 2026-12-24
 

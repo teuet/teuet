@@ -16,9 +16,11 @@ import (
 )
 
 // waitOutboxBatch bounds outbox rows per page; summaryInterval and summaryMaxLines bound the
-// L0-computed supervisor summary (SPEC §4.2, §7.4, §11.2).
+// L0-computed supervisor summary; gatherWindow is how long news that only informs waits for more
+// (SPEC §4.2, §7.4, §11.2).
 const (
 	waitOutboxBatch = 500
+	gatherWindow    = time.Minute
 	summaryInterval = 30 * time.Minute
 	summaryMaxLines = 40
 )
@@ -61,14 +63,15 @@ type waitCheck struct {
 	result        domain.WaitInboxResult
 	scanCursor    int64
 	pendingCursor int64
-	summaryDueAt  time.Time
+	dueAt         time.Time // when what is held back is returned, zero if nothing is
 }
 
 // WaitInbox is a read, not a command (K1, K2, K4): it adds no object and makes no decision. It
-// long-polls the outbox cursor and returns at once only for the causes in domain.WakeRules whose
-// Who is "l3" (or any event of a goal with L2 off, or any state change of req.DossierID). Routine
-// work goes into one summary delivered with the next wake or after 30 minutes when there is
-// something to say. On TimedOut, Cursor never advances past unreported summary events.
+// long-polls the outbox cursor and returns only for the causes in domain.WakeRules whose Who is
+// "l3" (or any event of a goal with L2 off, or any state change of req.DossierID): at once, or
+// gatherWindow after the first when all of it only informs. Routine work goes into one summary
+// delivered with the next wake or after 30 minutes when there is something to say. On TimedOut,
+// Cursor never advances past unreported events.
 func (s *service) WaitInbox(ctx context.Context, actor domain.Principal, req WaitInboxRequest) (domain.WaitInboxResult, error) {
 	if !authenticated(actor) || !canPlan(actor) {
 		return domain.WaitInboxResult{}, ErrForbidden
@@ -105,8 +108,8 @@ func (s *service) WaitInbox(ctx context.Context, actor domain.Principal, req Wai
 		}
 		cursor = chk.pendingCursor
 		waitCtx, cancel := ctx, func() {}
-		if !chk.summaryDueAt.IsZero() {
-			remaining := chk.summaryDueAt.Sub(utc(s.clock.Now()))
+		if !chk.dueAt.IsZero() {
+			remaining := chk.dueAt.Sub(utc(s.clock.Now()))
 			if remaining <= 0 {
 				continue
 			}
@@ -341,8 +344,20 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 	inboxChanged := map[domain.ID]bool{}
 	var pressingLoaded bool
 	var pressingGroups []domain.InboxGroup
-	var pressingIDs map[domain.ID]bool
-	noteInboxCandidate := func(id domain.ID) error {
+	var pressingIDs map[domain.ID]bool // whether it must return at once
+	urgent := false
+	scan := cursor
+	pendingCursor := cursor // before the first event held back
+	var informedAt, firstSummaryAt time.Time
+	hold := func(since *time.Time, prev int64, ev domain.AuditRow) {
+		if informedAt.IsZero() && firstSummaryAt.IsZero() {
+			pendingCursor = prev
+		}
+		if since.IsZero() {
+			*since = utc(ev.At)
+		}
+	}
+	noteInboxCandidate := func(prev int64, ev domain.AuditRow) error {
 		if !pressingLoaded {
 			groups, err := s.inboxGroups(ctx, r, at)
 			if err != nil {
@@ -359,15 +374,17 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 					pressingIDs[a.ID] = true
 				}
 				for _, al := range g.Alerts {
-					pressingIDs[al.ID] = true
+					pressingIDs[al.ID] = al.Kind != domain.AlertUpstreamChanged
 				}
 				for _, f := range g.Findings {
-					pressingIDs[f.ID] = true
+					pressingIDs[f.ID] = f.Severity == domain.SeverityP0
 				}
 			}
 		}
-		if pressingIDs[id] {
-			inboxChanged[id] = true
+		if atOnce, ok := pressingIDs[ev.EntityID]; ok {
+			inboxChanged[ev.EntityID] = true
+			urgent = urgent || atOnce
+			hold(&informedAt, prev, ev)
 		}
 		return nil
 	}
@@ -377,10 +394,6 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 	var summaryRows []domain.OutboxRow
 	var noticeRefs []waitNoticeRef
 	dossierChanged := false
-	scan := cursor
-	pendingCursor := cursor
-	sawSummary := false
-	var firstSummaryAt time.Time
 	hasMore := false
 
 	for {
@@ -402,20 +415,20 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 			if dossierID != "" && eventDossierID(ev) == dossierID {
 				if _, ok := wc.byID[dossierID]; ok {
 					if _, changed := changeString(ev, "state"); changed || ev.Kind == domain.EventDossierStateChanged || ev.Kind == domain.EventDossierAutoParked {
-						dossierChanged = true
+						dossierChanged, urgent = true, true
 					}
 				}
 			}
 			switch ev.EntityKind {
 			case domain.EntityAsk:
 				if ev.Kind == domain.EventAskOpened && domain.WakeRules[domain.WakeInbox].Who == "l3" {
-					if err := noteInboxCandidate(ev.EntityID); err != nil {
+					if err := noteInboxCandidate(prev, ev); err != nil {
 						return waitCheck{}, err
 					}
 				}
 			case domain.EntityAlert, domain.EntityFinding:
 				if domain.WakeRules[domain.WakeInbox].Who == "l3" {
-					if err := noteInboxCandidate(ev.EntityID); err != nil {
+					if err := noteInboxCandidate(prev, ev); err != nil {
 						return waitCheck{}, err
 					}
 				}
@@ -427,11 +440,13 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 				}
 				if w := wordNotice(ev); wordIndex(open, w.Handle) >= 0 {
 					noticeRefs = append(noticeRefs, waitNoticeRef{kind: w.Kind, handle: w.Handle, author: w.Author, text: w.Text, at: w.At})
+					urgent = true
 				}
 				continue
 			}
 			if ref, ok := waitNotice(ev); ok && wc.byID[ref.dossierID].Owner == owner && domain.WakeRules[domain.WakeInbox].Who == "l3" {
 				noticeRefs = append(noticeRefs, ref)
+				urgent = true
 				continue
 			}
 			if ref, ok, err := workRequestNotice(ctx, r, owner, ev); err != nil {
@@ -439,18 +454,23 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 			} else if ok {
 				ref.handle = wc.byID[ref.dossierID].Handle.Handle
 				noticeRefs = append(noticeRefs, ref)
+				urgent = true
 				continue
 			}
 			did := eventDossierID(ev)
 			if did == "" {
 				if wc.l2OffGoalEvent(ev) {
 					wokeGoals[ev.EntityID] = ev
+					urgent = true
 				}
 				continue
 			}
 			d, ok := wc.byID[did]
 			if !ok {
 				continue
+			}
+			if detail, _ := changeString(ev, "detail"); ev.Kind == domain.EventRuleApplied && strings.HasSuffix(detail, bySupervisorOf(owner)) {
+				continue // its own upstream change
 			}
 			detached := slices.Contains(d.Tags, domain.TagDetached)
 			mine := d.Owner == owner || wc.awaited[d.ID] || ((!filed(d) || detached) && wc.isCreator(d))
@@ -464,13 +484,26 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 						wokeDossiers[d.ID] = domain.WakeKRClosed
 					}
 					wokeKRs[d.KRID] = true
+					hold(&informedAt, prev, ev)
 				}
 				continue
 			}
 			cause, settled := classifyWaitEvent(ev, d, wc.awaited[d.ID], krClosed)
+			if cause == "" && refusal(ev) {
+				if n, err := refusals(ctx, r, ev); err != nil {
+					return waitCheck{}, err
+				} else if n == 2 {
+					cause = domain.WakeRefusedTwice
+				}
+			}
 			rule := domain.WakeRules[cause]
 			switch {
 			case rule.Who == "l3" || off:
+				if cause == domain.WakeAwaited || cause == domain.WakeKRClosed || cause == domain.WakeItemClosed {
+					hold(&informedAt, prev, ev)
+				} else {
+					urgent = true
+				}
 				if _, seen := wokeDossiers[d.ID]; !seen {
 					wokeDossiers[d.ID] = cause
 				}
@@ -478,21 +511,17 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 					wokeKRs[d.KRID] = true
 				}
 			case rule.Who == "summary" || settled:
-				if !sawSummary {
-					sawSummary = true
-					pendingCursor = prev
-					firstSummaryAt = utc(ev.At)
-				}
+				hold(&firstSummaryAt, prev, ev)
 				summaryRows = append(summaryRows, row)
 			}
 		}
-		if !sawSummary {
+		if informedAt.IsZero() && firstSummaryAt.IsZero() {
 			pendingCursor = scan
 		}
 		if !batchMore {
 			break
 		}
-		if len(inboxChanged) > 0 || len(noticeRefs) > 0 || dossierChanged || len(wokeDossiers) > 0 || len(wokeGoals) > 0 {
+		if urgent {
 			hasMore = true
 			break
 		}
@@ -502,7 +531,18 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 		ContractVersion: domain.ReadContractVersion, AsOf: at, Owner: owner,
 		Cursor: scan, HasMore: hasMore,
 	}
-	if len(inboxChanged) > 0 || len(noticeRefs) > 0 || dossierChanged || len(wokeDossiers) > 0 || len(wokeGoals) > 0 {
+	due := func(since time.Time, wait time.Duration) bool {
+		return !since.IsZero() && !at.Before(since.Add(wait))
+	}
+	summaryDue := due(firstSummaryAt, summaryInterval)
+	if !informedAt.IsZero() && !urgent && !summaryDue && !due(informedAt, gatherWindow) {
+		dueAt := informedAt.Add(gatherWindow)
+		if summaryAt := firstSummaryAt.Add(summaryInterval); !firstSummaryAt.IsZero() && summaryAt.Before(dueAt) {
+			dueAt = summaryAt
+		}
+		return waitCheck{result: result, scanCursor: scan, pendingCursor: pendingCursor, dueAt: dueAt}, nil
+	}
+	if urgent || !informedAt.IsZero() {
 		if err := s.matchWaitInbox(ctx, r, wc, pressingGroups, inboxChanged, noticeRefs, dossierID, dossierChanged, wokeDossiers, wokeKRs, wokeGoals, summaryRows, cursor, &result); err != nil {
 			return waitCheck{}, err
 		}
@@ -511,8 +551,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 		}
 	}
 	if len(summaryRows) > 0 {
-		dueAt := firstSummaryAt.Add(summaryInterval)
-		if !at.Before(dueAt) {
+		if summaryDue {
 			w, err := s.readWork(ctx, r, at)
 			if err != nil {
 				return waitCheck{}, err
@@ -526,7 +565,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 			}
 			return waitCheck{result: result, scanCursor: result.Cursor, pendingCursor: result.Cursor}, nil
 		}
-		return waitCheck{result: result, scanCursor: scan, pendingCursor: pendingCursor, summaryDueAt: dueAt}, nil
+		return waitCheck{result: result, scanCursor: scan, pendingCursor: pendingCursor, dueAt: firstSummaryAt.Add(summaryInterval)}, nil
 	}
 	return waitCheck{result: result, scanCursor: scan, pendingCursor: scan}, nil
 }
@@ -559,6 +598,27 @@ func hasRoutingChange(ev domain.AuditRow) bool {
 	})
 }
 
+// refusal reports whether ev sends a delivery back because it was not accepted.
+func refusal(ev domain.AuditRow) bool {
+	return ev.Kind == domain.EventDossierStateChanged && ev.Detail.ReasonCode == "acceptance_failed" && ev.DossierRev != nil
+}
+
+// refusals counts the refused deliveries of the goal revision up to and including ev.
+func refusals(ctx context.Context, r store.Reader, ev domain.AuditRow) (int, error) {
+	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: ev.DossierID, ThroughRev: ev.DossierRev,
+		Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventIntentRevised, domain.EventDossierReopened}})
+	n := 0
+	for _, row := range rows {
+		if row.Kind != domain.EventDossierStateChanged {
+			n = 0
+		}
+		if refusal(row) {
+			n++
+		}
+	}
+	return n, err
+}
+
 func isL2RouteSteer(ev domain.AuditRow) bool {
 	return ev.Kind == domain.EventDossierSteered && ev.Actor.Kind == domain.PrincipalRun && ev.Detail.ReasonCode == string(domain.CoordRoute)
 }
@@ -572,8 +632,6 @@ func classifyWaitEvent(ev domain.AuditRow, d domain.Dossier, isAwaited, krClosed
 			return "", false // the coalesced upstream alert wakes the owner (§4.2)
 		}
 		return domain.WakeL2Transfer, false
-	case domain.EventDossierAutoParked:
-		return domain.WakeItemStopped, false
 	case domain.EventL2Decision:
 		switch domain.CoordinatorAction(ev.Detail.ReasonCode) {
 		case domain.CoordEscalateIntent:
@@ -597,22 +655,24 @@ func classifyWaitEvent(ev domain.AuditRow, d domain.Dossier, isAwaited, krClosed
 	case domain.EventRunFailover:
 		return domain.WakeRuntimeChanged, true
 	}
+	after, _ := changeString(ev, "waiting_on")
+	waitsOn := domain.WaitingOn(after)
 	if after, ok := changeString(ev, "state"); ok {
 		st := domain.DossierState(after)
-		if isAwaited && (st == domain.DossierDelivered || domain.TerminalState(st) || st == domain.DossierParked) {
-			return domain.WakeAwaited, false
-		}
-		if st == domain.DossierParked {
+		if st == domain.DossierParked && waitsOn != domain.WaitTime { // parked until a time, it goes on by itself
 			return domain.WakeItemStopped, false
 		}
 		if domain.TerminalState(st) {
+			if isAwaited {
+				return domain.WakeAwaited, false
+			}
 			if krClosed {
 				return domain.WakeKRClosed, false
 			}
 			return domain.WakeItemClosed, true
 		}
 	}
-	if after, ok := changeString(ev, "waiting_on"); ok && domain.WaitingOn(after) == domain.WaitL3 {
+	if waitsOn == domain.WaitL3 || isAwaited && waitsOn == domain.WaitHuman {
 		return domain.WakeItemStopped, false
 	}
 	if ev.Actor.Kind == domain.PrincipalHuman {

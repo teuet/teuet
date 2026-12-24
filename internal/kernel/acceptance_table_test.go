@@ -140,7 +140,7 @@ func TestAcceptanceTable(t *testing.T) {
 		{"merged commit delivered again", redeliveredFixture("post-merge-work"), nil, running, l3, "human", running, l3, open, "", ""},
 		{"reject with one of two targets merged", postMergeFixture, secondTarget, delivered, none, "reject", running, none, open, "acceptance_failed", ""},
 		{"merged review repeats for human", unreviewedFixture, humanCheck, running, l3, "human", delivered, none, closed, "review_reopened", confirmed},
-		{"merged review repeats for verdict grant", unreviewedFixture, humanCheck, running, l3, "verdict", delivered, domain.WaitHuman, closed, "review_reopened", delivered},
+		{"merged review repeats for verdict grant", unreviewedFixture, humanCheck, running, l3, "verdict", delivered, none, closed, "review_reopened", delivered},
 		{"human waives a failed check of merged rework", postMergeFixture, failedCheck, running, l3, "human", confirmed, none, closed, "merged_rework_accepted", ""},
 		{"delegate leaves merged rework with checks owed", postMergeFixture, humanCheck, running, l3, "acceptance", delivered, none, closed, "merged_rework_accepted", confirmed},
 		{"human waives a failed check on L2 too", postMergeFixture, failedCheck, running, l2, "human", confirmed, none, closed, "merged_rework_accepted", ""},
@@ -186,6 +186,7 @@ func TestAcceptanceTable(t *testing.T) {
 			if tc.final != "" {
 				ff.finishChecks(commit)
 				equal(t, "state after the owed checks pass", ff.dossier(d.ID).State, tc.final)
+				equal(t, "then waits for a person", ff.dossier(d.ID).WaitingOn == domain.WaitHuman, tc.final == delivered)
 			}
 		})
 	}
