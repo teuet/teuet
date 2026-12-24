@@ -87,7 +87,7 @@ func sameRevision(a, b *domain.Revision) bool {
 	return *a == *b
 }
 
-func execAffected(ctx context.Context, tx *sql.Tx, query string, args ...any) (int64, error) {
+func execAffected(ctx context.Context, tx ledgerSQL, query string, args ...any) (int64, error) {
 	result, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return 0, err

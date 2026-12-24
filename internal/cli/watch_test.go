@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/observer"
@@ -173,9 +174,10 @@ func (k *scanKernel) Ingest(ctx context.Context, scan observer.Scan) error {
 
 type scanGit struct {
 	observer.Observer
-	mu      sync.Mutex
-	tip     string
-	badRepo domain.ID
+	mu       sync.Mutex
+	tip      string
+	badRepo  domain.ID
+	artifact domain.Artifact
 }
 
 func (g *scanGit) Discover(_ context.Context, path string) (string, error) { return path, nil }
@@ -188,7 +190,7 @@ func (g *scanGit) Scan(_ context.Context, repo domain.Repository) (observer.Scan
 	}
 	result := observer.Scan{RepoID: repo.ID, BaseRev: repo.Rev, Tips: []domain.GitTip{{Ref: "HEAD", OID: g.tip}}}
 	if len(repo.RefTips) == 0 || repo.RefTips[0].OID != g.tip {
-		result.Commits = []observer.Commit{{OID: g.tip}}
+		result.Commits = []observer.Commit{{OID: g.tip, Artifact: g.artifact}}
 	}
 	return result, nil
 }
@@ -396,6 +398,29 @@ func TestNoWatcher(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ledgerName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("client created a ledger: %v", err)
+	}
+}
+
+// Without the copy in S3 the ledger would name a commit that no other machine can read.
+func TestScanCopiesCommitsToS3BeforeIntake(t *testing.T) {
+	content, digest := cas.Envelope(domain.ArtifactCommit, 1, []byte("commit-1\n"))
+	k := &scanKernel{repos: []domain.Repository{{ID: "repo", Rev: 1}}, ingests: make(chan observer.Scan, 1)}
+	bucket, err := cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}) // stands in for S3: only the interface matters
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &operator{l0: k, git: &scanGit{tip: "commit-1", artifact: domain.Artifact{SHA256: digest}}, casRoot: t.TempDir(), s3: bucket}
+	s.scan(t.Context(), io.Discard)
+	if len(k.ingests) != 0 {
+		t.Fatal("a commit that was not copied reached the ledger")
+	}
+	if err := os.WriteFile(filepath.Join(s.casRoot, string(digest)), content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.scan(t.Context(), io.Discard)
+	receive(t, k.ingests)
+	if got, err := bucket.Get(t.Context(), digest); err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("copied commit = %q, %v", got, err)
 	}
 }
 

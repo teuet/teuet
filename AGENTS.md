@@ -26,9 +26,9 @@ A change that breaks one of these is rejected, however good its code is. Reviewe
 
 - `docs/SPEC.md` is normative for behavior; `docs/DESIGN.md` for intent; `docs/ROADMAP.md` for what is done and what comes next. Design rationale for individual features lives in `docs/notes/`.
 - In fleet runs, workers run gofmt and run by name only new or edited tests or those directly covering changed lines. Required checks handle vet, whole packages and reverse dependencies after delivery. Workers fix failures in-session. Reviewers run at most one test to prove a finding if no check ran it on that commit.
-- Otherwise build with `go build ./...` and run `make check` for gofmt, vet, and tests (with the local Go install: `make check GO="$HOME/.local/go/bin/go"`). Run `make test-race` before any release.
-- Keep dependencies lean: Go standard library plus `modernc.org/sqlite` only.
-- Migrations are append-only from the baseline: `0001_baseline.sql` in `internal/store/migrations` is the current schema, squashed once from the original incremental history; never edit a shipped file, including the baseline; name new files `YYYYMMDDHHMM_<what>.sql` (the minute written).
+- Otherwise build with `go build ./...` and run `make check` for gofmt, vet, and tests (with the local Go install: `make check GO="$HOME/.local/go/bin/go"`). Postgres tests run when `TEUET_PG_URL` is set; run them, and `-race`, before any release.
+- Keep dependencies lean: Go standard library plus `modernc.org/sqlite` and `github.com/jackc/pgx/v5` only.
+- Migrations are append-only from the baseline: `0001_baseline.sql` in `internal/store/migrations` is squashed once from the original incremental history, and the baseline in `internal/store/pgmigrations` holds the SQLite schema of its version; never edit a shipped file, including the baselines; name new files `YYYYMMDDHHMM_<what>.sql` (the minute written) and write each in both directories, with the same tables and columns.
 - Use English in repository files. Keep secrets and personal or company information out of code, fixtures, logs, and commits.
 - Keep changes scoped to the assigned task. Do not commit unless told. Process notes (plans, change notes, reviews) do not belong in the repository; the roadmap and the git history are the record.
 - Keep integrations outside the deterministic core. Use the contracts in [docs/EXTENSIONS.md](docs/EXTENSIONS.md). Before 1.0, reject version mismatches explicitly and document breaking changes per [docs/RELEASE.md](docs/RELEASE.md). Update consumers, fixtures and pins together.

@@ -63,6 +63,8 @@ ends it at once and touches no other token.
   Resolve an optional `link` against a trusted origin. Map the optional `recipient`
   member ID to an account in your integration. Each copy names its own recipient.
   For requests without a recipient, use your configured private destination.
+  A node runs the same command as `deadman_notifier`, without arguments, to report
+  that the server is gone (§8.2). It must then work without the server.
   Emit a notifier handshake like the runtime example with
   kind `notifier`, then `{"accepted":true}` or `{"accepted":false,"reason":"offline"}`.
   A bare result works too. A parsed result takes precedence over exit status.
@@ -93,7 +95,7 @@ ends it at once and touches no other token.
   `contract_version: 6` on versioned views. Send only declared fields; a refused
   body is answered with the field and what was expected, never its value. Durations
   are whole nanoseconds. Check status and `error`/`code` on failure. Some node
-  POSTs wrap success in `result`.
+  and deadman POSTs wrap success in `result`.
 - **Events.** Page `GET /api/v1/events?after=0&limit=100` or subscribe to
   `GET /api/v1/events/stream`. SSE `id` is the decimal cursor, `event` the kind,
   and `data` the JSON row with `cursor` and `event`. Deduplicate by `event.event_id`.
@@ -144,7 +146,8 @@ failure for an unsupported contract version.
 
 ### Notifier
 
-The configured service account invokes the notifier. The child owns its private
+The configured service account invokes the notifier: that of the server, or for
+`deadman_notifier` that of the node. The child owns its private
 destination credential. Here the child declines delivery because its destination
 is offline. The handshake is optional.
 

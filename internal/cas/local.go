@@ -174,6 +174,12 @@ func (s *localStore) PresignDownload(ctx context.Context, digest domain.Hash, tt
 	return s.presign(ctx, http.MethodGet, digest, ttl)
 }
 
+// IsLocal reports whether a store serves signed downloads through L0.
+func IsLocal(store Store) bool {
+	_, ok := store.(*localStore)
+	return ok
+}
+
 func (s *localStore) presign(ctx context.Context, method string, digest domain.Hash, ttl time.Duration) (PresignedURL, error) {
 	if err := ctx.Err(); err != nil {
 		return PresignedURL{}, err

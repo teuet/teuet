@@ -89,6 +89,14 @@ func viewCalibrationLedger(ctx context.Context, home string, read func(store.Rea
 	if err := requireLedgerHome(home); err != nil {
 		return err
 	}
+	if dsn := os.Getenv("TEUET_PG"); dsn != "" {
+		db, err := store.OpenPostgresReadOnly(ctx, dsn)
+		if err != nil {
+			return fmt.Errorf("open Postgres ledger: %w", redactedError(err))
+		}
+		defer db.Close()
+		return db.View(ctx, read)
+	}
 	path := filepath.Join(home, ledgerName)
 	if err := checkPrivateFile(path, os.O_RDONLY); err != nil {
 		return err

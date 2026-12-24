@@ -57,7 +57,7 @@ func (rt router) reads() {
 			if auth.Principal.Kind == domain.PrincipalViewer {
 				view.Change.PatchRef = ""
 				view.Change.PatchURL = ""
-			} else if view.Change.PatchRef != "" && rt.cfg.CAS != nil {
+			} else if view.Change.PatchRef != "" && cas.IsLocal(rt.cfg.CAS) {
 				if signed, err := rt.cfg.CAS.PresignDownload(r.Context(), view.Change.PatchRef, cas.DefaultPresignTTL); err == nil {
 					view.Change.PatchURL = signed.URL
 				}

@@ -19,6 +19,7 @@
 
 - Go 1.27.5 (`go.mod`)
 - git 2.30 or newer
+- Postgres 16 or newer, optional, for a standby server
 
 ## Engineering principle
 
@@ -141,7 +142,7 @@ name still has to be one the vendor CLI accepts.
 
 ## Team mode quickstart
 
-Team mode runs one L0 server with an authenticated HTTP listener; other machines join over HTTP as pull-only nodes. The ledger is a SQLite file in the home of the server, so nothing else has to run. For a containerized server exposed to remote collaborators (tunnel, edge auth, the two push models), see [docs/DEPLOY.md](docs/DEPLOY.md). Flags below match `teuet <cmd> --help`.
+Team mode runs one L0 server with an authenticated HTTP listener; other machines join over HTTP as pull-only nodes. The ledger is a SQLite file in the home of the server, so nothing else has to run; `--pg` keeps it in Postgres instead, for a standby server and read replicas. For a containerized server exposed to remote collaborators (tunnel, edge auth, the two push models), see [docs/DEPLOY.md](docs/DEPLOY.md). Flags below match `teuet <cmd> --help`.
 
 On the server machine:
 
@@ -150,7 +151,7 @@ On the server machine:
 #    After the quickstart on this machine, set TEUET_HOME to a new directory first
 teuet init --owner lead
 
-# 2. Start L0 with an HTTP listener.
+# 2. Start L0 with an HTTP listener (--pg DSN, or TEUET_PG, only for Postgres).
 #    The same address serves the API and the web UI. Put TLS in front of it for anything beyond a trusted network.
 teuet serve --listen 0.0.0.0:8080 --cas-url http://server.example.com:8080
 
@@ -175,7 +176,9 @@ checks that the machine is ready. See [Setup](docs/SETUP.md).
 
 The server stores all artifacts in the `cas` directory of its own home.
 `--cas-url` in step 2 is the address of that L0 server as the other machines
-reach it: their nodes upload artifacts there over HTTP.
+reach it: their nodes upload artifacts there over HTTP. To keep artifacts in an
+S3-compatible store instead, give `--cas-url s3://BUCKET[/PREFIX]`; see
+[Deployment](docs/DEPLOY.md#artifacts-in-s3).
 
 Open `http://server.example.com:8080/` in a browser and paste the human token from step 5 into the sign-in dialog. It becomes an HttpOnly session cookie. `teuet team` shows the same Team projection from the CLI.
 
@@ -208,7 +211,7 @@ teuet show <dossier>
 | Audit | `finding ack\|act\|dismiss` decides a finding; `blind-sample review` records the weekly sample; `defect report` records a post-confirmation defect; `eval add` adds an evaluation case for `proposal replay`; `efficiency` reads audit and cost health. [SPEC §5](docs/SPEC.md), [§13](docs/SPEC.md), [§14.1](docs/SPEC.md). |
 | Self-improvement | `rules` lists the rules and their comparisons; `rule add\|again\|keep\|drop\|rollback` manages them; `proposal show\|replay\|approve\|reject` advances a harness change; `genome export\|import` shares a `policy_pack` and `genome rollback` rolls back `router_state` or `policy_pack`; `evolution` reads that history; `calibrate` reports whether a default is binding. [SPEC §6](docs/SPEC.md), [Appendix A](docs/SPEC.md). |
 | Team | `steer` directs a dossier; `say` sends an informational note to a dossier's active or next run; `verdict` and `verdict deny` record or deny a judgement; `grant add\|revoke` manages L3 pre-authorization; `l3 brief` is the continuity summary; `l3 journal set\|show` writes or reads the rotation journal; `l3 attention` records a hosted L3's pending-attention signal; `member set\|list` edits profiles; `goals` reads the objective tree and who waits on whom. [SPEC §2.4](docs/SPEC.md), [§2.7](docs/SPEC.md), [§7](docs/SPEC.md), [§9.2](docs/SPEC.md), [§9.7](docs/SPEC.md), [§14.1](docs/SPEC.md). |
-| Recovery | `budget set` records the team's daily spend reference in the JSON of `teuet status` (cost never gates dispatch); `dossier fold` folds a cancelled or superseded dossier into its parent; `objective renumber` compacts Objective handles; `okr prune` lists or removes orphaned Objective/KR records; `side-effect resolve` records an irreversible outcome; `node retire` removes a node. [SPEC §2.6](docs/SPEC.md), [§4.10](docs/SPEC.md), [§8](docs/SPEC.md), [§10.1](docs/SPEC.md). |
+| Recovery | `budget set` records the team's daily spend reference in the JSON of `teuet status` (cost never gates dispatch); `dossier fold` folds a cancelled or superseded dossier into its parent; `objective renumber` compacts Objective handles; `okr prune` lists or removes orphaned Objective/KR records; `deadman` watches the server from another machine and reports an outage; `side-effect resolve` records an irreversible outcome; `node retire` removes a node. [SPEC §2.6](docs/SPEC.md), [§4.10](docs/SPEC.md), [§8](docs/SPEC.md), [§10.1](docs/SPEC.md). |
 
 Fields that show up on `teuet show`, `teuet status`, and `teuet metrics`:
 

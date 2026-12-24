@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -28,6 +29,7 @@ import (
 type operator struct {
 	l0                operatorLedger
 	casRoot           string
+	s3                cas.Store // set when artifacts live in S3; scanned commits are copied there from casRoot
 	git               observer.Observer
 	metrics           metrics.Reporter
 	actor             domain.Principal

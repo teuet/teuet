@@ -16,6 +16,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/nodeagent"
+	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -26,6 +27,7 @@ Commands:
   init --owner ID           Create the local ledger
   watch|serve               Run L0 with a Unix socket and optional authenticated HTTP
   join                     Join a team on this machine
+  node join --bind-im CMD   Join and set the command that reports server outages
   home                     List project spaces and their repositories
   calibrate                 Report whether a default is binding over a lookback window (--window, --propose)
   budget set                Set the team spend reference (cost never gates)
@@ -37,6 +39,7 @@ Commands:
   node service              Install, remove, or check a per-user background service running node run (--host-l3 for a separate hosted-L3 service)
   publisher check COMMAND   Check a publisher against the contract (--target, --form, --publish, --repository)
   mcp                       Serve the stdio MCP protocol so a desktop or IDE agent can act as a node
+  deadman                   Watch the server from another machine and report an outage once (--interval, --notifier)
   ledger backup --to DIR    Snapshot the local ledger (--keep N for retention)
   ledger verify DIR         Verify a ledger backup directory's newest snapshot
   objective add|priority    Create or rank an Objective
@@ -145,6 +148,9 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 		rootMode = outputText
 	}
 	args = root.Args()
+	if len(args) > 1 && args[0] == "node" && args[1] == "join" {
+		args = args[1:]
+	}
 	if len(args) == 0 || args[0] == "help" {
 		fmt.Fprint(stdout, usage)
 		return 0
@@ -261,6 +267,35 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 			return printError(stderr, errors.New("--json and --text do not apply to mcp"), 2)
 		}
 		run = func(home string) error { return runMCP(ctx, home, resolve, os.Stdin, stdout) }
+	case args[0] == "deadman":
+		cfg, err := parseDeadmanArgs(args[1:])
+		if err != nil {
+			return optionResult(err, stdout, stderr)
+		}
+		targetFlags = targetFlags.withOverrides(cfg.Target)
+		subMode = cfg.Output
+		runOut = func(home string, jsonOut bool) error {
+			target, err := resolve(home, domain.PrincipalNode)
+			if err != nil {
+				return err
+			}
+			client, err := dial(target.ClientConfig)
+			if err != nil {
+				return err
+			}
+			if cfg.NotifierCmd == "" {
+				settings, err := readNodeConfig(home)
+				if err != nil {
+					return err
+				}
+				cfg.NotifierCmd = settings.DeadmanNotifier
+			}
+			d := &deadman{api: client, notifier: plugin.NewCommandNotifier(cfg.NotifierCmd, cfg.NotifierArgs...), clock: wallClock{},
+				statePath: filepath.Join(home, deadmanStateFile), wait: cfg.MaxUnreachable}
+			return d.run(ctx, cfg.Interval, func(res deadmanResult) error {
+				return writeOperationOutput(stdout, opResult{data: res, text: formatDeadmanResult(res)}, jsonOut)
+			})
+		}
 	case args[0] == "l3" && len(args) > 1 && slices.Contains([]string{"switch", "pause", "status", "renew"}, args[1]):
 		action := args[1]
 		req, mode, err := parseL3Control(action, args[2:])

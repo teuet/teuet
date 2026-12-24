@@ -909,6 +909,10 @@ func TestHealthNamesModeAndLeader(t *testing.T) {
 			t.Errorf("demo=%v health = %s, want %s", demo, rec.Body, want)
 		}
 	}
+	standby := newTestServer(t, Config{Service: newTestKernel(), IsLeader: func() bool { return false }}).Handler(TransportHTTP)
+	if rec := hit(standby, "GET", "/healthz", "", ""); !strings.Contains(rec.Body.String(), `"mode":"team","is_leader":false`) {
+		t.Errorf("standby health = %s", rec.Body)
+	}
 }
 
 func TestSteerChecksAbsentKeepAndEmptyClear(t *testing.T) {

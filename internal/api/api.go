@@ -24,7 +24,7 @@ const (
 	// TransportUnix serves a private 0600 Unix socket inside a 0700 home directory; requests without
 	// an Authorization header fall back to Config.LocalOwner.
 	TransportUnix TransportKind = "unix"
-	// TransportHTTP serves a network HTTP/HTTPS listener; every API/node endpoint requires
+	// TransportHTTP serves a network HTTP/HTTPS listener; every API/node/deadman endpoint requires
 	// an authenticated Bearer token or HttpOnly session cookie (never an implicit owner fallback).
 	TransportHTTP TransportKind = "http"
 )
@@ -58,10 +58,11 @@ type PresignCASRequest struct {
 type Config struct {
 	Service       kernel.Service
 	SSELimit      int                // maximum concurrent event streams per credential; zero uses the default
-	CAS           cas.Store          // optional artifact store for signed uploads, verification, and artifact reads
+	CAS           cas.Store          // optional CAS backend (local or S3) for presign, verification, and artifact reads
 	CASRoot       string             // optional local CAS root fallback for Phase 1–2 receipt verification
 	LocalOwner    *domain.Principal  // fallback human principal used ONLY on TransportUnix when no Bearer header is sent
 	Outbox        store.OutboxStream // optional live outbox stream driving GET /api/v1/events/stream SSE
+	IsLeader      func() bool        // set for servers that share a Postgres ledger: whether this one leads
 	PublicURL     string             // optional public/listen HTTP(S) base URL for invite join links
 	LocalCommand  http.Handler       // optional legacy /command handler for local CLI socket compatibility
 	WebUI         http.Handler       // optional embedded no-build SPA handler mounted at /

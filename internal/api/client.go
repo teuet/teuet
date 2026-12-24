@@ -439,7 +439,7 @@ func (c *Client) Join(ctx context.Context, req kernel.JoinRequest) (kernel.JoinR
 	return send[kernel.JoinResult](ctx, c, "/api/v1/join", req)
 }
 
-// --- NodeAgent RPCs (SPEC §8.1–§8.3, §9.2, §11.3) ---
+// --- NodeAgent & Deadman RPCs (SPEC §8.1–§8.3, §9.2, §11.3) ---
 
 func (c *Client) PullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
 	res, err := send[leaseResponse](ctx, c, "/node/pull-lease", req)
@@ -532,6 +532,14 @@ func (c *Client) RecordShadowResult(ctx context.Context, req kernel.RecordShadow
 
 func (c *Client) PresignCASUpload(ctx context.Context, sha256 domain.Hash, size int64) (cas.PresignedURL, error) {
 	return send[cas.PresignedURL](ctx, c, "/api/v1/cas/presign", PresignCASRequest{SHA256: sha256, Size: size})
+}
+
+func (c *Client) Digests(ctx context.Context, kind string) ([]domain.Digest, error) {
+	return send[[]domain.Digest](ctx, c, "/deadman/digests", digestsRequest{Kind: kind})
+}
+
+func (c *Client) RecordDeadmanAlert(ctx context.Context, req kernel.DeadmanAlertRequest) (domain.Alert, error) {
+	return send[domain.Alert](ctx, c, "/deadman/alert", req)
 }
 
 func (c *Client) NotifierStatus(ctx context.Context) (domain.NotifierStatus, error) {
@@ -691,6 +699,24 @@ func readRPCError(res *http.Response, result any) error {
 		return fmt.Errorf("%s: %w", message, cause)
 	}
 	return &rpcError{status: res.StatusCode, code: envelope.Code, message: message}
+}
+
+// Answered reports whether the server itself replied, also when it refused the call. A failure of
+// the server and the error page of a proxy in front of it are no answer.
+func Answered(err error) bool {
+	if err == nil {
+		return true
+	}
+	var failure *rpcError
+	if errors.As(err, &failure) {
+		return failure.code != "" && failure.status < http.StatusInternalServerError
+	}
+	for _, entry := range rpcErrors {
+		if errors.Is(err, entry.cause) {
+			return entry.status < http.StatusInternalServerError
+		}
+	}
+	return false
 }
 
 type reportedError struct {

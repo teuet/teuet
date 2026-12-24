@@ -28,6 +28,8 @@ Use the joined desktop node as the verifier for this drill. Keep its
 repository checkout and local CAS available when restarting the node.
 With remote clients, set the server's
 `--cas-url` to a [base URL the desktop can reach](../../DEPLOY.md#31-the-l0-container).
+If the server keeps its artifacts [in S3](../../DEPLOY.md#artifacts-in-s3), the
+desktop must reach the S3 endpoint.
 
 Install teuet and a runtime adapter using the [setup guide](../../SETUP.md).
 

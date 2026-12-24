@@ -4,6 +4,7 @@ package inbox
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -13,6 +14,7 @@ import (
 // Inbox digest and Ask deadline defaults (SPEC §7.4, §8.2, Appendix A).
 const (
 	P1DigestInterval     = 4 * time.Hour
+	DigestOverdue        = 25 * time.Hour // a day and one hour without a delivered daily digest
 	AuthDeadline         = 24 * time.Hour
 	IrreversibleDeadline = 24 * time.Hour
 	TradeoffDeadline     = 48 * time.Hour
@@ -72,4 +74,11 @@ type Router interface {
 // Time and IDs are supplied by the caller. Aggregate does not mint IDs.
 func New(ids domain.IDGenerator) Router {
 	return &router{ids: ids}
+}
+
+// DigestDelivered reports whether a daily digest reached somebody that at the time at was not yet overdue (SPEC §8.2).
+func DigestDelivered(digests []domain.Digest, at time.Time) bool {
+	return slices.ContainsFunc(digests, func(d domain.Digest) bool {
+		return d.Kind == DigestDaily && d.Delivered && d.SentAt.Add(DigestOverdue).After(at)
+	})
 }

@@ -8,8 +8,9 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func TestTokenReportStagesAndWaste(t *testing.T) {
-	open := reopenableLedger(t)
+func TestTokenReportStagesAndWaste(t *testing.T) { onBothStores(t, testTokenReportStagesAndWaste) }
+
+func testTokenReportStagesAndWaste(t *testing.T, open func() *ledgerDB) {
 	db := open()
 	ctx := t.Context()
 	d := makeDossier("example")
@@ -109,8 +110,9 @@ func TestTokenReportStagesAndWaste(t *testing.T) {
 	equal(t, *cancelled.WaitingSeconds, 3.0)
 }
 
-func TestTokenReportAvailability(t *testing.T) {
-	open := reopenableLedger(t)
+func TestTokenReportAvailability(t *testing.T) { onBothStores(t, testTokenReportAvailability) }
+
+func testTokenReportAvailability(t *testing.T, open func() *ledgerDB) {
 	db := open()
 	ctx := t.Context()
 	d := makeDossier("alice-item")
@@ -171,7 +173,10 @@ func TestTokenReportAvailability(t *testing.T) {
 }
 
 func TestTokenReportFurtherRoundsAndFirstWrite(t *testing.T) {
-	open := reopenableLedger(t)
+	onBothStores(t, testTokenReportFurtherRoundsAndFirstWrite)
+}
+
+func testTokenReportFurtherRoundsAndFirstWrite(t *testing.T, open func() *ledgerDB) {
 	db := open()
 	ctx := t.Context()
 	d := makeDossier("alice-rounds")

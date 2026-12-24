@@ -10,7 +10,10 @@ import (
 // TestBlindSampleWronglyJudgedAndReopenRoundTrip verifies migration 202612232310 and dossier reopen
 // state transitions.
 func TestBlindSampleWronglyJudgedAndReopenRoundTrip(t *testing.T) {
-	open := reopenableLedger(t)
+	onBothStores(t, testBlindSampleWronglyJudgedAndReopenRoundTrip)
+}
+
+func testBlindSampleWronglyJudgedAndReopenRoundTrip(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
 	db := open()
 	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)

@@ -518,7 +518,7 @@ func (c command) sweepDigests() error {
 			return err
 		}
 	}
-	return nil
+	return c.endDeadmanAlerts()
 }
 
 func (c command) digestAddressees() ([]domain.ID, error) {

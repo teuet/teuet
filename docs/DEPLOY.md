@@ -36,8 +36,12 @@ and "Try it without a real model".
 
 ## 2. Team, single-host
 
-One L0 server, several nodes dialing in over HTTP. Still one process
-with a SQLite ledger: no other service has to run.
+One L0 server, several nodes dialing in over HTTP. Still one process with a
+SQLite ledger: no other service has to run. Postgres (`--pg DSN` or `TEUET_PG`)
+is optional; it adds a standby server and read replicas. Add it when you want
+a standby, not before, and give it an empty database: nothing moves a ledger
+from SQLite to Postgres, or from a Postgres ledger of an older version. What
+several servers must share is in [SPEC §11.1](SPEC.md#111-topologies).
 
 ```sh
 teuet init --owner bob
@@ -84,14 +88,38 @@ docker run -d --name teuet-l0 --restart unless-stopped \
 Nothing else shares its volume, so a compromise of the container cannot reach
 anything else on the host.
 
-**Set `--cas-url` for remote nodes.** Artifacts live in the `cas` directory of
-the L0 home (here on the `teuet-data` volume). A node uploads its run artifacts
+**Set `--cas-url` for remote nodes.** By default artifacts live in the `cas`
+directory of the L0 home (here on the `teuet-data` volume). A node uploads its run artifacts
 to the server through a short-lived signed URL that the L0 mints. Without
 `--cas-url`, that URL defaults to the `--listen` address, which a remote node
 cannot reach, so every run fails at receipt upload with `presigned CAS PUT request failed`. Set
 it to the **public** base URL the nodes dial (the same host as below); the CAS
 path lives under `/api`, so it rides the same bypass and is authenticated by the
 URL's own signature, not an edge session.
+
+#### Artifacts in S3
+
+When artifacts outgrow one disk, keep them in a bucket of an S3-compatible store.
+Give the bucket in `--cas-url` in place of the server's address:
+
+```sh
+export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=…
+teuet serve --listen 0.0.0.0:8080 --cas-url s3://team-artifacts/teuet \
+  --s3-endpoint https://s3.eu-west-1.amazonaws.com --s3-region eu-west-1
+```
+
+- `--s3-endpoint` is required. `--s3-region` defaults to `us-east-1`. Add
+  `--s3-path-style` for a store that does not serve buckets as host names.
+- The credentials need to read, write and delete objects under the prefix. They
+  stay on the server; `--s3-access-key-id` and `--s3-secret-access-key` override
+  the environment, but other users of the host can see them in the process list.
+- Nodes upload straight to the store through short-lived signed URLs, so every
+  node must reach the endpoint. They read through the server's API.
+- Invitation links minted on the server name its `--listen` address. Mint them
+  with `teuet --server https://fleet.example.com --token-file FILE token mint --invite …`
+  to name the public address.
+- Existing artifacts are not moved. Before switching a server that has some,
+  copy the files of its `cas` directory to the prefix under the same names.
 
 ### 3.2 Exposing it without a bypassable origin
 
@@ -284,6 +312,7 @@ per-model routing control. For example, a node joined as `alice` at
 | `upgrade_policy` | `notify` (default), `auto` or `pinned <version>` | next upgrade check |
 | `isolate_user_config` | `true` runs agents with project-only settings | next run |
 | `repo_roots` | absolute path of the checkout for each repository ID, `""` for an external place | next heartbeat |
+| `deadman_notifier` | local command, without arguments, that reports an outage of the server; see below | restart |
 | `host_l3` | the [supervisor session](L3.md#hosted) that `teuet node run --host-l3` keeps alive | see there |
 
 `teuet node run` reads `node.json` at startup and checks it on every heartbeat.
@@ -302,6 +331,17 @@ node reports its repositories to the server at startup and after each change.
 This list replaces the one given by `--repo` when the node was registered. An ID
 the server does not know is refused by name and tried again on every heartbeat.
 Whose work the node takes does not change.
+
+**Hear that the server is gone.** A stopped server cannot tell anybody. Pick one
+machine other than the server's, set `"deadman_notifier": "/path/to/command"` in its
+`node.json` and restart the node, or run `teuet node join --bind-im /path/to/command`.
+The command follows the [notifier contract](EXTENSIONS.md#notifier); teuet ships
+none. When the server has not answered for 15 minutes, the node runs it once for that
+outage. It does the same when the server runs but cannot send messages or has
+delivered no daily digest for 25 hours. Without a node, `teuet deadman --interval 1m
+--notifier /path/to/command` does the same. To try the command, run `teuet deadman
+--max-unreachable 0` with `--server` set to an address where nothing answers and
+`--token-file` to a file with any token, from a `--home` of its own.
 
 Set `reserve` in a runtime declaration (for example, `"reserve": 10`) to leave that percentage of the account quota available for use outside the fleet; `100` keeps the fleet off the account completely: the node starts, qualifies and probes nothing for this runtime until you lower the value.
 Each model can be a name or an object with routing attributes. Nodes that share
@@ -376,7 +416,9 @@ ExecStart=/usr/local/bin/teuet --home /var/lib/teuet ledger backup --to /var/bac
 `teuet ledger verify /var/backups/teuet` checks the newest backup's integrity,
 its manifest digest against the actual snapshot bytes, and its audit-chain
 invariants, and reports its age — run it after the backup job, or on its own
-timer, as a health check.
+timer, as a health check. A Postgres ledger (`TEUET_PG` set) prints that
+backup and verification are the database's own job and exits 0; back it up
+with your usual Postgres tooling instead.
 
 ## 7. Public read-only demo
 

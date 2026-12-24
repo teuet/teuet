@@ -777,11 +777,11 @@ Each records who, when and why. What a person set, only that person changes. Wha
 
 | Tier | Contents | Delivery |
 |---|---|---|
-| P0 | P0 findings; irreversible-risk Asks due before the next digest; `credential_invalid` | Immediate push, also in quiet hours; a copy to the deputy outside the deputy's own quiet hours |
+| P0 | P0 findings; irreversible-risk Asks due before the next digest; the alert about a missing daily digest (§8.2); `credential_invalid` | Immediate push, also in quiet hours; a copy to the deputy outside the deputy's own quiet hours |
 | P1 | Other Asks, findings and detector alerts; digests | Digest every **4 h** in the addressee's `timezone`. A batch due in quiet hours folds into the first one after them |
 | FYI | Everything else | Dashboard only; those opened in quiet hours join that same first digest |
 
-Delivery runs the notifier command (§12.1); each request names the `recipient` member and omits it for shared or role addressees. Without a notifier L0 creates no digests or pushes but still records everything, and `teuet node doctor` says so. An unsent digest is retried only within its own period.
+Delivery runs the notifier command (§12.1); each request names the `recipient` member and omits it for shared or role addressees. Without a notifier L0 creates no digests or pushes but still records everything, and `teuet node doctor` says so. An unsent digest is retried only within its own period. That the server itself is gone, a watcher on another machine reports (§8.2).
 
 **Timeouts.** Default deadlines: authorization 24 h, irreversible_risk 24 h, product_tradeoff 48 h, field_acceptance 72 h; then `timeout_default` applies (§2.5). Irreversible actions are **never** auto-approved.
 
@@ -915,8 +915,23 @@ A pool that its node's heartbeat no longer declares is retired (`pool_retired`):
 - The worker starts in an empty workspace. Only its subdirectory `output`, named in the prompt and `TEUET_OUTPUT_DIR`, is delivered, as a `bundle` (§2.3); on rework the earlier bundle is unpacked there first. An empty directory, the hash of the earlier delivery, or a refused bundle fails the run with class `failure` and the reason.
 - The reviewer starts in a fresh directory with the bundle's files, without write permission, and must cite a path of the bundle.
 
-### 8.2 Daily digest
+### 8.2 Daily digest and dead-man watcher
 When a notifier is configured, the kernel sends a daily digest, also when nothing happened.
+
+A stopped server cannot report itself, so a watcher on **another machine** does. It runs in the worker process of a node whose `node.json` sets `deadman_notifier` (§9.3), once a minute, or as `teuet deadman [--interval D]`, which takes the same command unless `--notifier` names one. It reports through that local command alone (§12.1), as P0 without a recipient:
+
+| Fault | Present when |
+|---|---|
+| `server` | The server does not answer: no connection, no reply within 30 s, a 5xx status, or a reply that is not teuet's. A refusal is an answer |
+| `notify_channel` | The server answers, but has no notifier or its last **3** P0 pushes failed |
+| `daily_digest` | The server answers and its notifier works, but no daily digest sent in the last **25 h** was delivered |
+
+- **Once.** A fault that lasts for `--max-unreachable` (default and in a node **15 min**) is reported once, however long it goes on. Its end is not reported; after it a new fault counts anew. A report that the command does not accept is tried again at the next check while the fault lasts.
+- **Memory.** Faults and what was reported stand in `<home>/deadman-state.json`, never in the ledger, so a restart of the watcher reports nothing twice. What happened while no watcher ran is unknown to it.
+- **After an outage** the two other faults have to last the full time again, so a digest that fell due meanwhile can still be sent.
+- **In the ledger.** With `daily_digest` the watcher also records a P0 alert `deadman`, one per day, which ends when a daily digest is delivered.
+
+Every machine that sets the command reports for itself. `teuet node doctor` says when a machine has none, what then goes unreported and how to set one.
 
 ### 8.3 Leases and fencing epochs
 The supervisor's lease, session and journal stand in §7.8.
@@ -995,6 +1010,7 @@ A node declares `{accept_from: [principals|team], repos: [...], runtimes: [...],
 | `runtimes`, `repo_roots` | Worker process | In the background: new runtimes qualify before taking work, removed ones retire their pools |
 | `upgrade_policy` | Both | At the next check |
 | `isolate_user_config` | Worker process | At the next run |
+| `deadman_notifier` (a command without arguments, §8.2) | Worker process | After a restart |
 | `host_l3` | `node run --host-l3` (§7.8), which takes no other work | §7.8 |
 
 The node checks the file on every heartbeat, but not while it drains, and reports nothing about it once replaced. An invalid file or a change that needs a restart changes nothing; when a runtime's program does not start, only the run limits apply; a runtime that starts but fails its check is accepted and retried. The reason is logged once and reported on the heartbeat until repaired.
@@ -1113,11 +1129,24 @@ Cost never downgrades a run's model tier; the floors are in §4.3.
 ### 11.1 Topologies
 One L0 process serves one project space, for one person or a team. It runs the sweeps and is the only writer of the ledger, a SQLite file in its home that also holds the audit log. The command line on the same machine uses a Unix socket. A team adds an HTTP listener (`--listen`) for nodes and other people.
 
+**Postgres (optional).** `--pg DSN` (`TEUET_PG`) keeps the ledger in Postgres 16 or later instead; behavior is the same, and SQLite stays the default. Several servers can then share one ledger, each with its own home:
+- Every server answers requests and may write. A write takes one lock on the database first, so writes never overlap and cursors follow the commit order.
+- One of them leads, by an advisory lock its database session holds, and only it runs the sweeps and the Git observer. When it stops or loses the session, another takes over within seconds. `GET /healthz` reports `mode: "team"` and `is_leader`.
+- They need the same artifacts (one S3 bucket, or a shared mount of the `cas` directory; §11.3), the same `--signing-secret-file`, and the registered repositories at the same paths.
+- `--pg-replica DSN` (`TEUET_PG_REPLICA`) serves views and metrics from a read replica, which may lag; decisions always read the primary.
+
 ### 11.2 Outbox notifications
-Every mutation writes an outbox row in its transaction (K3) and wakes the waiting readers; polling covers a missed wakeup. Delivery is at-least-once; consumers deduplicate by event id. SSE streams resume from a `Last-Event-ID` cursor. An hourly sweep prunes outbox rows older than **30 days**, never audit history; a consumer with a pruned cursor continues at the oldest retained row.
+Every mutation writes an outbox row in its transaction (K3) and wakes the waiting readers, with Postgres on every server (`NOTIFY`); polling covers a missed wakeup. Delivery is at-least-once; consumers deduplicate by event id. SSE streams resume from a `Last-Event-ID` cursor. An hourly sweep prunes outbox rows older than **30 days**, never audit history; a consumer with a pruned cursor continues at the oldest retained row.
 
 ### 11.3 CAS
-Objects are keyed by SHA-256 in the `cas` directory of the L0 home; the ledger stores hashes and metadata. Another machine uploads to the server (`--cas-url`) through a short-lived signed URL and reads through the authenticated API.
+Objects are keyed by SHA-256; the ledger stores hashes and metadata. `teuet serve --cas-url` chooses where they live, and any other address is refused:
+
+| `--cas-url` | Objects live in | Another machine uploads to |
+|---|---|---|
+| None, or the server's HTTP(S) address | The `cas` directory of the L0 home | The server |
+| `s3://BUCKET[/PREFIX]` | A bucket of the S3-compatible store at `--s3-endpoint` | The store |
+
+Uploads use a short-lived signed URL; reads go through the authenticated API. The S3 credentials stay in the L0 process. Commits that L0 scans itself are copied to the bucket before the ledger records them.
 
 | Artifact | Expires |
 |---|---|
@@ -1125,7 +1154,7 @@ Objects are keyed by SHA-256 in the `cas` directory of the L0 home; the ledger s
 | Referenced by a verdict or a confirmed item | **365 days** after each such item became terminal, or after the last acknowledgment if later |
 | Other, or an upload never recorded | Not by this schedule |
 
-The longest period wins for a shared digest. A reference from an unfinished item, an open Ask, or a genome or proposal evidence set keeps it. The sweep records `artifact.expiry_requested`, rechecks under the ledger's writer lock, deletes the file, records `artifact.expired`, and retries failures. Metadata, links and audit history stay.
+The longest period wins for a shared digest. A reference from an unfinished item, an open Ask, or a genome or proposal evidence set keeps it. The sweep records `artifact.expiry_requested`, rechecks under the ledger's writer lock, deletes the object, records `artifact.expired`, and retries failures. Metadata, links and audit history stay.
 
 ### 11.4 No sharding
 The state store MUST NOT be sharded by default: write volume is small, and one database preserves DAG transactions across KRs. No message broker, cache cluster or external workflow engine is required.
@@ -1138,8 +1167,12 @@ L2 mutual exclusion is per `shard_key` (§4.2). Coordinator runs have no dossier
 
 `teuet ledger verify DIR` opens the newest backup strictly read-only, runs `PRAGMA integrity_check`, compares the digest, and checks that outbox cursors form a gapless, increasing tail and each item's revisions are contiguous from 1. A backup older than **26 h**, or none, is a stale or unavailable reading (K7), never an alert.
 
+With `TEUET_PG` set, both commands say that backup and verification are the job of the database, and exit 0.
+
 ### 11.7 Schema baseline
 `internal/store/migrations/0001_baseline.sql` is the baseline schema in one file. Shipped files, the baseline included, are never edited (`AGENTS.md`); new ones are named `YYYYMMDDHHMM_<what>.sql` (the minute written).
+
+`internal/store/pgmigrations` starts with a baseline of its own, which holds the SQLite schema up to the migration of the same version. Every later migration MUST exist in both directories under the same name and leave the same tables and columns. A Postgres ledger older than that baseline is refused at startup and needs a new database; nothing converts it.
 
 ---
 
@@ -1151,11 +1184,11 @@ L2 mutual exclusion is per `shard_key` (§4.2). Coordinator runs have no dossier
 |---|---|---|
 | Runtime adapter | Start and resume an agent CLI; report session id, token usage and quota errors | Claude Code, Codex CLI, Grok CLI, Agy CLI; `fake` is a test double |
 | Observer | Git scanning | In-process. The handshake accepts kind `observer`; an out-of-process observer, CI, deploy and production probes, and session-log parsing are not yet implemented |
-| Notifier | Push inbox tiers and digests | A local command; IM and email are not built in. Checking `source_msg_id` is a separate command (`--verify-message`) |
+| Notifier | Push inbox tiers, digests and the reports of the dead-man watcher (§8.2) | A local command; IM and email are not built in. Checking `source_msg_id` is a separate command (`--verify-message`) |
 | Publisher | Hand finished work to an external system and read back its state (§12.3) | A local command; `plugins/publisher/fake` is a test double |
 | Verifier | Acceptance checks and deterministic mutation checks | A local command. Merges are run by the node, not by a plugin |
 
-The artifact store is built in, not a plugin.
+The artifact stores (directory, S3) are built in, not plugins.
 
 ### 12.2 Process model and contract outline
 - **Transport.** Runtime adapters run out of process and speak JSON lines on stdio. HTTP is not a plugin transport. Errors map to `{quota, auth, environment, failure, refused}`.
@@ -1373,6 +1406,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Relayed deny window | 7 d | — |
 | Relayed spot-check / weight | 10% / 0.5 | — |
 | Probe interval | 10 min | Op |
+| Dead-man wait / digest overdue | 15 min (`--max-unreachable`) / 25 h (§8.2) | Op / — |
 | Heartbeat / lease TTL | 30 s (`--heartbeat-interval`) / 120 s | Op / — |
 | Quota wait window / overdue grace | 30 min / 5 min (§8.5) | — |
 | Retry of a closed pool without a known reset | random, at most 4 s (§8.5) | — |
@@ -1422,5 +1456,5 @@ The audit events the kernel writes. An event states a fact once and does not rep
 | Evolution | `router.updated`, `router.rolled_back`, `proposal.created`, `proposal.stage_changed`, `proposal.expired`, `policy.promoted`, `policy.rolled_back`, `rule.repeated`, `shadow.recorded`, `forbidden_zone.blocked` |
 | Cost | `budget.set` |
 | Team | `token.issued`, `token.revoked`, `member.updated`, `member.joined`, `grant.created`, `grant.revoked` |
-| Reliability & nodes | `node.registered`, `node.retired`, `node.declaration_changed`, `node.lost`, `node.recovered`, `probe.result`, `pool.probe_recorded`, `pool.available`, `pool.unavailable`, `pool.circuit_opened`, `pool.circuit_closed` |
+| Reliability & nodes | `node.registered`, `node.retired`, `node.declaration_changed`, `node.lost`, `node.recovered`, `probe.result`, `pool.probe_recorded`, `pool.available`, `pool.unavailable`, `pool.circuit_opened`, `pool.circuit_closed`, `deadman.alert` |
 | Observation | `repository.registered`, `repository.ref_bound`, `repository.scanned`, `observation.recorded`, `defect.reported` |

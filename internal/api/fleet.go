@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,10 @@ type loginChallengeCommand interface {
 
 type sideEffectCommand interface {
 	CheckSideEffect(context.Context, domain.Principal, kernel.CheckSideEffectRequest) (kernel.CheckSideEffectResult, error)
+}
+
+type digestsRequest struct {
+	Kind string `json:"kind"`
 }
 
 func (rt router) fleet() {
@@ -92,6 +97,14 @@ func (rt router) fleet() {
 			}
 		}
 		return terminal, nil
+	})
+	post(rt, "POST /deadman/digests", human|node, func(r *http.Request, _ domain.AuthenticatedPrincipal, req digestsRequest) ([]domain.Digest, error) {
+		rows, err := svc.Digests(r.Context(), req.Kind)
+		return list(rows), err
+	})
+	post(rt, "POST /deadman/alert", human|node, func(r *http.Request, auth domain.AuthenticatedPrincipal, req kernel.DeadmanAlertRequest) (domain.Alert, error) {
+		req.Addressee = cmp.Or(req.Addressee, auth.Owner, auth.Principal.ID)
+		return svc.RecordDeadmanAlert(r.Context(), auth.Principal, req)
 	})
 	post(rt, "POST /deadman/notifier-status", human|node, func(r *http.Request, _ domain.AuthenticatedPrincipal, _ struct{}) (domain.NotifierStatus, error) {
 		return svc.NotifierStatus(r.Context())

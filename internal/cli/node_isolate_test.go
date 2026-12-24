@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -69,14 +70,15 @@ func TestDoctorWarnsSharedPoolWithoutIsolation(t *testing.T) {
 		{"personal", "own_only", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checks := doctorForNode(t, tc.isolate, fmt.Sprintf(`"quota_sharing":%q`, tc.sharing))
+			checks := slices.DeleteFunc(doctorForNode(t, tc.isolate, fmt.Sprintf(`"quota_sharing":%q`, tc.sharing)),
+				func(check doctorCheck) bool { return !strings.HasPrefix(check.Name, "personal config") })
 			var out bytes.Buffer
 			if err := writeDoctorOutput(&out, checks, false); err != nil {
 				t.Fatal(err)
 			}
 			for _, want := range []string{"warn", "AGENTS.md", "isolate_user_config"} {
 				if strings.Contains(out.String(), want) != tc.warn {
-					t.Errorf("doctor output contains %q, want %t: %s", want, tc.warn, &out)
+					t.Errorf("isolation check contains %q, want %t: %s", want, tc.warn, &out)
 				}
 			}
 		})

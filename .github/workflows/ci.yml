@@ -111,3 +111,32 @@ jobs:
         with:
           name: teuet-binaries
           path: dist/
+
+  postgres:
+    name: postgres integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: teuet
+          POSTGRES_PASSWORD: teuet
+          POSTGRES_DB: teuet
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U teuet"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: test (with postgres)
+        # These packages hold the tests that skip when TEUET_PG_URL is unset.
+        env:
+          TEUET_PG_URL: postgres://teuet:teuet@127.0.0.1:5432/teuet?sslmode=disable
+        run: go test ./internal/store ./integration

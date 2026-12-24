@@ -2,7 +2,6 @@ package store
 
 import (
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -118,8 +117,12 @@ func makeProposal(id domain.ID, dossierID domain.ID, now time.Time) domain.Propo
 }
 
 func TestAuditEvolutionMissingRecordsAndEmptyLists(t *testing.T) {
+	onBothStores(t, testAuditEvolutionMissingRecordsAndEmptyLists)
+}
+
+func testAuditEvolutionMissingRecordsAndEmptyLists(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, ":memory:")
+	db := open()
 	missingID := domain.ID("missing")
 	draft := domain.ProposalDraft
 
@@ -181,7 +184,10 @@ func TestAuditEvolutionMissingRecordsAndEmptyLists(t *testing.T) {
 }
 
 func TestAuditEvolutionRecordRoundTripsAndReopen(t *testing.T) {
-	open := reopenableLedger(t)
+	onBothStores(t, testAuditEvolutionRecordRoundTripsAndReopen)
+}
+
+func testAuditEvolutionRecordRoundTripsAndReopen(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
 	ids := &seqIDs{prefix: "ev-m2"}
 	db := open()
@@ -469,9 +475,13 @@ func TestAuditEvolutionRecordRoundTripsAndReopen(t *testing.T) {
 }
 
 func TestAuditFindingLifecycleDedupeAndConstraints(t *testing.T) {
+	onBothStores(t, testAuditFindingLifecycleDedupeAndConstraints)
+}
+
+func testAuditFindingLifecycleDedupeAndConstraints(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
 	ids := &seqIDs{prefix: "ev-af"}
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "findings.sqlite"))
+	db := open()
 	now := testTime
 	later := now.Add(time.Hour)
 	d1, _, _, _, _, auditorRun := seedAuditEvolution(t, db, now)
@@ -566,9 +576,13 @@ func TestAuditFindingLifecycleDedupeAndConstraints(t *testing.T) {
 }
 
 func TestBlindSamplesAndEvalCasesConstraints(t *testing.T) {
+	onBothStores(t, testBlindSamplesAndEvalCasesConstraints)
+}
+
+func testBlindSamplesAndEvalCasesConstraints(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
 	ids := &seqIDs{prefix: "ev-be"}
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "samples.sqlite"))
+	db := open()
 	now := testTime
 	later := now.Add(time.Hour)
 	d1, d2, _, _, _, _ := seedAuditEvolution(t, db, now)
@@ -647,11 +661,14 @@ func TestBlindSamplesAndEvalCasesConstraints(t *testing.T) {
 }
 
 func TestGenomeVersionsSingleActiveAndConcurrency(t *testing.T) {
+	onBothStores(t, testGenomeVersionsSingleActiveAndConcurrency)
+}
+
+func testGenomeVersionsSingleActiveAndConcurrency(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
 	ids := &seqIDs{prefix: "ev-gv"}
-	path := filepath.Join(t.TempDir(), "genome.sqlite")
-	db := openTestLedger(t, path)
-	other := openTestLedger(t, path)
+	db := open()
+	other := open()
 	now := testTime
 
 	gv := func(track domain.GenomeTrack, ver int64, label, hashCh string, active bool) domain.GenomeVersion {
@@ -709,9 +726,7 @@ func TestGenomeVersionsSingleActiveAndConcurrency(t *testing.T) {
 	}
 
 	// Injected outbox failure rolls back deactivation so policy-v2 remains active.
-	_, err = db.db.ExecContext(ctx, `CREATE TRIGGER fail_gv_outbox BEFORE INSERT ON outbox WHEN new.event_id = 'ev-gv-fail'
-		BEGIN SELECT RAISE(ABORT, 'injected outbox failure'); END`)
-	must(t, err)
+	repair := failWrite(t, db, "outbox", "ev-gv-fail")
 	rollbackCandidate := gv(domain.TrackPolicyPack, 4, "policy-v4-rollback", "6", true)
 	err = db.Update(ctx, func(tx Tx) error {
 		if err := tx.InsertGenomeVersion(ctx, rollbackCandidate, event("ev-gv-fail", domain.EventPolicyPromoted, domain.EntityGenome, domain.ID(rollbackCandidate.Label))); err == nil {
@@ -722,8 +737,7 @@ func TestGenomeVersionsSingleActiveAndConcurrency(t *testing.T) {
 	if err == nil {
 		t.Fatal("genome insert committed after outbox trigger failure")
 	}
-	_, err = db.db.ExecContext(ctx, "DROP TRIGGER fail_gv_outbox")
-	must(t, err)
+	repair()
 	equal(t, len(readEvents(t, db)), eventsBefore)
 
 	must(t, db.View(ctx, func(r Reader) error {
@@ -751,10 +765,12 @@ func TestGenomeVersionsSingleActiveAndConcurrency(t *testing.T) {
 	equal(t, activeAfterRace.Active, true)
 }
 
-func TestProposalsAndShadows(t *testing.T) {
+func TestProposalsAndShadows(t *testing.T) { onBothStores(t, testProposalsAndShadows) }
+
+func testProposalsAndShadows(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
 	ids := &seqIDs{prefix: "ev-pe"}
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "evolution.sqlite"))
+	db := open()
 	now := testTime
 	later := now.Add(time.Hour)
 	d1, _, _, _, workerRun, auditorRun := seedAuditEvolution(t, db, now)

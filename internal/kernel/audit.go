@@ -307,7 +307,7 @@ func (s *service) Findings(ctx context.Context, dossierID *domain.ID) ([]domain.
 	if dossierID != nil && !hasText(string(*dossierID)) {
 		return nil, invalid("findings filter requires a non-empty dossier ID")
 	}
-	return read(ctx, s.db, func(r store.Reader) ([]domain.AuditFinding, error) {
+	return read(ctx, s.cfg.ReadDB, func(r store.Reader) ([]domain.AuditFinding, error) {
 		rows, err := r.AuditFindings(ctx, dossierID)
 		return domain.NonNilSlice(rows), err
 	})

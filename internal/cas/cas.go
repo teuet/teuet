@@ -1,5 +1,5 @@
 // Package cas implements content-addressed artifact storage with secret scanning in a
-// directory of the L0 server, and signed URLs by which remote nodes reach it over HTTP
+// directory of the L0 server or in an S3 bucket, and signed URLs by which remote nodes reach it
 // (SPEC §2.3, §9.5, §11.1, §11.3, §12.2).
 package cas
 
@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"time"
 
@@ -62,6 +63,19 @@ type LocalConfig struct {
 	BaseURL       string // optional HTTP base URL (e.g. "http://127.0.0.1:8080") for signed upload URLs
 	SigningSecret []byte // HMAC-SHA256 secret used when BaseURL is set
 	Clock         domain.Clock
+}
+
+// S3Config configures a bucket of an S3-compatible store, reached with AWS Signature V4 (SPEC §11.1, §11.3).
+type S3Config struct {
+	Endpoint        string // e.g. "https://s3.us-east-1.amazonaws.com" or "http://127.0.0.1:9000"
+	Bucket          string
+	Prefix          string
+	Region          string
+	AccessKeyID     string
+	SecretAccessKey string
+	UsePathStyle    bool
+	HTTPClient      *http.Client
+	Clock           domain.Clock
 }
 
 // Envelope builds the canonical framed CAS content "<type>\x00<schema_ver>\x00<body>" and its lowercase SHA-256 digest (SPEC §2.3).

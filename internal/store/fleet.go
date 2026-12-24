@@ -3,7 +3,6 @@ package store
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"fmt"
 	"strings"
 	"time"
@@ -52,7 +51,7 @@ func (s *ledgerDB) recordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat,
 	if hb.Build != "" {
 		buildChangedAt = &at
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
+	return s.write(ctx, func(tx ledgerSQL) error {
 		// instance_changed_at, superseded_instance, and superseded_since let the node_duplicate
 		// detector (SPEC §5.1, kernel.Heartbeat) tell a real duplicate (the instance it
 		// superseded heartbeats again while this one is still live, past the overlap grace) from

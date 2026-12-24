@@ -1984,6 +1984,77 @@ func TestSweepOrderNodeDropAndDigests(t *testing.T) {
 		_, err := ff.svc.Digests(ctx, "invalid")
 		equal(t, "unknown digest kind invalid", errors.Is(err, ErrInvalid), true)
 	})
+
+	// 5. A missing digest is one alert, which ends when a digest gets through again.
+	t.Run("deadman alert", func(t *testing.T) {
+		ff := newFleetFixture(t)
+		ctx := t.Context()
+		unwrap(ff.svc.UpsertMember(ctx, owner, UpsertMemberRequest{
+			MemberID: owner.ID, Timezone: "UTC", DeputyID: ptr(domain.ID("bob")),
+		}))(t)
+		var pushed []string
+		ff.svc.(*service).cfg.Notifier = func(ctx context.Context, tier domain.InboxTier, message string) (bool, string, error) {
+			pushed = append(pushed, fmt.Sprintf("%s %s %s", inbox.Recipient(ctx), tier, message))
+			return true, "", nil
+		}
+		openAlerts := func() (n int) {
+			open := domain.AlertOpen
+			for _, a := range unwrap(ff.db.tx.Alerts(ctx, &open))(t) {
+				if a.Kind == domain.AlertDeadman {
+					n++
+				}
+			}
+			return n
+		}
+		req := DeadmanAlertRequest{PeriodKey: "2030-06-02", Addressee: owner.ID, Message: "no digest"}
+		first := unwrap(ff.svc.RecordDeadmanAlert(ctx, owner, req))(t)
+		equal(t, "same period, same alert", unwrap(ff.svc.RecordDeadmanAlert(ctx, owner, req))(t).ID, first.ID)
+		equal(t, "tier", first.Tier, domain.InboxP0)
+		wantPushes := []string{
+			string(owner.ID) + " P0 no digest",
+			"bob P0 no digest (deputy copy for " + string(owner.ID) + ")",
+		}
+		if !slices.Equal(pushed, wantPushes) {
+			t.Fatalf("immediate pushes = %q, want %q", pushed, wantPushes)
+		}
+		equal(t, "open", openAlerts(), 1)
+		_, err := ff.svc.RecordDeadmanAlert(ctx, domain.Principal{ID: "alice", Kind: domain.PrincipalL3}, req)
+		equal(t, "refused to a supervisor", errors.Is(err, ErrForbidden), true)
+		check(t, ff.svc.Sweep(ctx))
+		check(t, ff.svc.Sweep(ctx))
+		equal(t, "open after a delivered digest", openAlerts(), 0)
+	})
+}
+
+func TestNotifierStatusCountsFailedAskPushes(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	d := ff.create()
+	accepted := false
+	ff.svc.(*service).cfg.Notifier = func(context.Context, domain.InboxTier, string) (bool, string, error) {
+		if accepted {
+			return true, "", nil
+		}
+		return false, "offline", nil
+	}
+	req := AskRequest{
+		Kind: domain.AskIrreversibleRisk, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
+		Question: "Proceed with the release?", Tier: domain.InboxP0,
+		Deadline: ptr(ff.clock.at.Add(30 * time.Minute)),
+	}
+	for i := range 3 {
+		req.RootCauseKey = fmt.Sprintf("release-risk-%d", i)
+		unwrap(ff.svc.OpenAsk(ctx, owner, req))(t)
+	}
+	status := unwrap(ff.svc.NotifierStatus(ctx))(t)
+	equal(t, "configured", status.Configured, true)
+	equal(t, "consecutive failures", status.ConsecutiveFailures, 3)
+
+	accepted = true
+	req.RootCauseKey = "next-release-risk"
+	unwrap(ff.svc.OpenAsk(ctx, owner, req))(t)
+	status = unwrap(ff.svc.NotifierStatus(ctx))(t)
+	equal(t, "consecutive failures after delivery", status.ConsecutiveFailures, 0)
 }
 
 func TestQuotaReadingNeedsAllClosedPools(t *testing.T) {

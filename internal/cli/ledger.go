@@ -59,6 +59,17 @@ func ledgerCLI(ctx context.Context, args []string, selectDir func() (string, err
 	}
 }
 
+// postgresBackupIsExternal reports (and, if so, prints) that a Postgres ledger is not teuet's
+// backup job: Postgres has its own dump/replica tooling, and `VACUUM INTO` is SQLite-only (SPEC
+// §11.1, §11.6).
+func postgresBackupIsExternal(stdout io.Writer) bool {
+	if os.Getenv("TEUET_PG") == "" {
+		return false
+	}
+	fmt.Fprintln(stdout, "Postgres ledger: backup and verification are the database's own job; teuet does nothing.")
+	return true
+}
+
 func ledgerBackupCLI(ctx context.Context, args []string, selectDir func() (string, error), mode outputMode, stdout, stderr io.Writer) int {
 	p := newOperatorOptions("ledger backup")
 	to := p.String("to", "", "destination directory for the snapshot (required)")
@@ -79,6 +90,9 @@ func ledgerBackupCLI(ctx context.Context, args []string, selectDir func() (strin
 	dir, err := selectDir()
 	if err != nil {
 		return printError(stderr, err, 1)
+	}
+	if postgresBackupIsExternal(stdout) {
+		return 0
 	}
 	result, err := runLedgerBackup(ctx, dir, *to, *keep, wallClock{})
 	if err != nil {
@@ -305,6 +319,9 @@ func ledgerVerifyCLI(ctx context.Context, args []string, mode outputMode, stdout
 	jsonOut, err := wantJSON(mode, p.outputMode(), stdout)
 	if err != nil {
 		return printError(stderr, err, 2)
+	}
+	if postgresBackupIsExternal(stdout) {
+		return 0
 	}
 	result, err := runLedgerVerify(ctx, p.positionals[0], wallClock{})
 	if err != nil {

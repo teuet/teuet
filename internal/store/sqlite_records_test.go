@@ -10,8 +10,9 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func TestRecordRoundTrips(t *testing.T) {
-	open := reopenableLedger(t)
+func TestRecordRoundTrips(t *testing.T) { onBothStores(t, testRecordRoundTrips) }
+
+func testRecordRoundTrips(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
 	db := open()
 	earlier := testTime.Add(-time.Hour)
@@ -293,9 +294,11 @@ func checkValue[T, Arg any](t *testing.T, want T, query func(context.Context, Ar
 	equal(t, got, want)
 }
 
-func TestObjectiveOrdinalsPersist(t *testing.T) {
+func TestObjectiveOrdinalsPersist(t *testing.T) { onBothStores(t, testObjectiveOrdinalsPersist) }
+
+func testObjectiveOrdinalsPersist(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, t.TempDir()+"/ledger.sqlite")
+	db := open()
 	must(t, db.Update(ctx, func(tx Tx) error {
 		for i, id := range []domain.ID{"o-a", "o-b"} {
 			n, err := tx.NextOrdinal(ctx, domain.EntityObjective, "")
@@ -318,13 +321,17 @@ func TestObjectiveOrdinalsPersist(t *testing.T) {
 
 // The columns of the removed aliases and emergency flag keep what an older version stored.
 func TestUpdatesKeepRemovedGoalColumns(t *testing.T) {
+	onBothStores(t, testUpdatesKeepRemovedGoalColumns)
+}
+
+func testUpdatesKeepRemovedGoalColumns(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, t.TempDir()+"/ledger.sqlite")
+	db := open()
 	o := domain.Objective{ID: "o-a", Title: "t", Handle: domain.NewHandle("", "O", 1), CreatedBy: testActor, CreatedAt: testTime}
 	must(t, db.Update(ctx, func(tx Tx) error {
 		return tx.InsertObjective(ctx, o, event("ev-new", domain.EventOKREntered, domain.EntityObjective, o.ID))
 	}))
-	_, err := db.db.ExecContext(ctx, "UPDATE objectives SET alias = 'old-name', emergency = 1")
+	_, err := db.db.ExecContext(ctx, "UPDATE objectives SET alias = 'old-name', emergency = TRUE")
 	must(t, err)
 	o.Title = "renamed"
 	must(t, db.Update(ctx, func(tx Tx) error {

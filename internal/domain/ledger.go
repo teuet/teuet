@@ -485,6 +485,7 @@ const (
 	EventPoolCircuitClosed      EventKind = "pool.circuit_closed"
 	EventPoolUnavailable        EventKind = "pool.unavailable"
 	EventPoolAvailable          EventKind = "pool.available"
+	EventDeadmanAlert           EventKind = "deadman.alert"
 
 	// Self-review and evolution events (SPEC Appendix B, §5, §6).
 	EventDetectorAlert       EventKind = "detector.alert"

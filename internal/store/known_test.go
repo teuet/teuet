@@ -1,15 +1,16 @@
 package store
 
 import (
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func TestKnownStoreRoundTrip(t *testing.T) {
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "known.db"))
+func TestKnownStoreRoundTrip(t *testing.T) { onBothStores(t, testKnownStoreRoundTrip) }
+
+func testKnownStoreRoundTrip(t *testing.T, open func() *ledgerDB) {
+	db := open()
 	ctx := t.Context()
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 

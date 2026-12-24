@@ -31,6 +31,19 @@ type OutboxStream interface {
 	Wait(ctx context.Context, afterCursor int64) error
 }
 
+// Elector lets one of several servers on the same database lead (SPEC §11.1). Only a Postgres ledger has it.
+type Elector interface {
+	// TryAcquire returns nil without an error while another server leads.
+	TryAcquire(ctx context.Context) (LeaderLease, error)
+}
+
+// LeaderLease is the time one server leads. It ends when the server releases it or loses its session.
+type LeaderLease interface {
+	// Lost is closed when the lease has ended.
+	Lost() <-chan struct{}
+	Release()
+}
+
 // Store grants snapshot reads and atomic writes. A callback error or context cancellation rolls
 // back an update. The callback runs once, with one writer reserved before its first read (SPEC §1.3 K1–K3).
 // RecordHeartbeat persists node liveness, extends active lease expiries, and advances each

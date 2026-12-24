@@ -3,7 +3,6 @@ package store
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"fmt"
 	"time"
 
@@ -87,12 +86,12 @@ func (r *ledgerReader) L3Heartbeats(ctx context.Context) ([]domain.L3Heartbeat, 
 }
 
 func (s *ledgerDB) RecordL3Heartbeat(ctx context.Context, member domain.ID, at time.Time) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
+	return s.write(ctx, func(tx ledgerSQL) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO l3_heartbeats (principal_id, owner, last_seen_at)
-			VALUES (?1, ?1, ?2)
+			VALUES (?, ?, ?)
 			ON CONFLICT(principal_id) DO UPDATE SET owner = excluded.owner,
 				last_seen_at = max(l3_heartbeats.last_seen_at, excluded.last_seen_at)`,
-			member, at.UnixMicro())
+			member, member, at.UnixMicro())
 		if err != nil {
 			return fmt.Errorf("record l3 heartbeat %q: %w", member, err)
 		}

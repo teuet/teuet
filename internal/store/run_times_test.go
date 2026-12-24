@@ -67,7 +67,7 @@ func TestMigrationRunTimesAndOldRows(t *testing.T) {
 	tx, err = raw.BeginTx(ctx, nil)
 	must(t, err)
 	defer tx.Rollback()
-	writer := &ledgerTx{ledgerReader: ledgerReader{tx: tx}}
+	writer := &ledgerTx{ledgerReader: ledgerReader{tx: ledgerSQL{Tx: tx}}}
 	for _, lease := range []struct {
 		eventID, runID, actorID domain.ID
 		wait                    time.Duration
@@ -89,7 +89,7 @@ func TestMigrationRunTimesAndOldRows(t *testing.T) {
 	// Upgrade the populated ledger.
 	tx, err = raw.BeginTx(ctx, nil)
 	must(t, err)
-	_, err = applyMigrations(ctx, tx, migrations, "migrations")
+	_, err = applyMigrations(ctx, ledgerSQL{Tx: tx}, migrations, "migrations")
 	must(t, err)
 	must(t, tx.Commit())
 
@@ -97,7 +97,7 @@ func TestMigrationRunTimesAndOldRows(t *testing.T) {
 	tx, err = raw.BeginTx(ctx, nil)
 	must(t, err)
 	defer tx.Rollback()
-	r := &ledgerReader{tx: tx}
+	r := &ledgerReader{tx: ledgerSQL{Tx: tx}}
 	runs, err := r.Runs(ctx, nil)
 	must(t, err)
 	byID := map[domain.ID]domain.Run{}
@@ -138,7 +138,10 @@ func TestMigrationRunTimesAndOldRows(t *testing.T) {
 }
 
 func TestTokenReportStageWorkingAndWaiting(t *testing.T) {
-	open := reopenableLedger(t)
+	onBothStores(t, testTokenReportStageWorkingAndWaiting)
+}
+
+func testTokenReportStageWorkingAndWaiting(t *testing.T, open func() *ledgerDB) {
 	db := open()
 	ctx := t.Context()
 	d := makeDossier("alice-stage-times")
