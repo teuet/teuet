@@ -84,11 +84,11 @@ docker run -d --name teuet-l0 --restart unless-stopped \
 Nothing else shares its volume, so a compromise of the container cannot reach
 anything else on the host.
 
-**Set `--cas-url` for remote nodes using local CAS.** In team mode a node uploads
-its run artifacts straight to the L0's content store through a short-lived
-pre-signed URL that the L0 mints. Without `--cas-url`, that URL defaults to the
-`--listen` address (`http://0.0.0.0:8080`), which a remote node cannot reach, so
-every run fails at receipt upload with `presigned CAS PUT request failed`. Set
+**Set `--cas-url` for remote nodes.** Artifacts live in the `cas` directory of
+the L0 home (here on the `teuet-data` volume). A node uploads its run artifacts
+to the server through a short-lived signed URL that the L0 mints. Without
+`--cas-url`, that URL defaults to the `--listen` address, which a remote node
+cannot reach, so every run fails at receipt upload with `presigned CAS PUT request failed`. Set
 it to the **public** base URL the nodes dial (the same host as below); the CAS
 path lives under `/api`, so it rides the same bypass and is authenticated by the
 URL's own signature, not an edge session.

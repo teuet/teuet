@@ -2,9 +2,7 @@ package integration
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,92 +10,16 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/teuet/teuet/internal/api"
-	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
 )
-
-// The CAS package tests the signature itself. This mock checks that the node
-// uses the query-signed object endpoint and sends exactly the addressed bytes.
-type fixtureS3 struct {
-	mu      sync.Mutex
-	objects map[domain.Hash][]byte
-}
-
-func (s *fixtureS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	digest, ok := strings.CutPrefix(r.URL.Path, "/m3-fixtures/objects/")
-	if !ok || len(digest) != 64 || !domain.ValidOID(digest) {
-		http.NotFound(w, r)
-		return
-	}
-	hash := domain.Hash(digest)
-	if r.Method == http.MethodPut {
-		q := r.URL.Query()
-		signed := q.Get("X-Amz-Signature")
-		if q.Get("X-Amz-Algorithm") != "AWS4-HMAC-SHA256" ||
-			!strings.HasPrefix(q.Get("X-Amz-Credential"), "fixture-access/") ||
-			len(signed) != 64 || !domain.ValidOID(signed) || r.Header.Get("Authorization") != "" {
-			http.Error(w, "expected a SigV4 query-signed upload", http.StatusForbidden)
-			return
-		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-		if err != nil || fmt.Sprintf("%x", sha256.Sum256(body)) != digest {
-			http.Error(w, "object does not match its address", http.StatusBadRequest)
-			return
-		}
-		if _, status := cas.ScanContent(domain.ArtifactLog, body); status != domain.ScanClean {
-			http.Error(w, "object contains an unredacted secret", http.StatusBadRequest)
-			return
-		}
-		s.mu.Lock()
-		s.objects[hash] = body
-		s.mu.Unlock()
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	body := s.object(hash)
-	if body == nil {
-		http.NotFound(w, r)
-		return
-	}
-	switch r.Method {
-	case http.MethodHead, http.MethodGet:
-		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-		if r.Method == http.MethodGet {
-			_, _ = w.Write(body)
-		}
-	default:
-		w.WriteHeader(http.StatusMethodNotAllowed)
-	}
-}
-
-func (s *fixtureS3) object(hash domain.Hash) []byte {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.objects[hash]
-}
-
-func newFixtureS3(t *testing.T) (*fixtureS3, cas.Store) {
-	t.Helper()
-	s3 := &fixtureS3{objects: make(map[domain.Hash][]byte)}
-	s3Server := httptest.NewServer(s3)
-	t.Cleanup(s3Server.Close)
-	objects, err := cas.NewS3(cas.S3Config{
-		Endpoint: s3Server.URL, Bucket: "m3-fixtures", Prefix: "objects", Region: "us-east-1",
-		AccessKeyID: "fixture-access", SecretAccessKey: "fixture-signing-key", UsePathStyle: true, Clock: &clock{at: fleetStart},
-	})
-	check(t, err)
-	return s3, objects
-}
 
 func writeJoinInput(t *testing.T, input string) string {
 	t.Helper()
@@ -108,8 +30,8 @@ func writeJoinInput(t *testing.T, input string) string {
 
 func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
 	t.Parallel()
-	s3, objects := newFixtureS3(t)
-	f := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{CAS: objects})
+	server := newArtifactServer(t)
+	f := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{CAS: server.objects})
 	g := newGitRepo(t)
 	g.commit("Remote node starting point")
 	repo := f.registerRepo(g)
@@ -118,8 +40,8 @@ func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
 	const nodeID domain.ID = "joined-node"
 	invite := issueTeamToken(t, f.l0, owner, member, inviteRaw, domain.TokenScope{InviteOnly: true})
 	issueTeamToken(t, f.l0, owner, owner.ID, ownerRaw, domain.TokenScope{})
-	server := teamServer(t, api.Config{Service: f.l0, CAS: objects, Clock: f.clock})
-	issuer := teamClient(t, server, ownerRaw)
+	server.serve(t, f.l0, f.clock)
+	issuer := teamClient(t, server.Server, ownerRaw)
 	before, err := issuer.EvolutionView(f.ctx())
 	check(t, err)
 
@@ -144,13 +66,13 @@ func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
 	equal(t, "inherited router", joined.ActiveRouter.Label, before.ActiveRouter.Label)
 	equal(t, "inherited policy", joined.ActivePolicy.Label, before.ActivePolicy.Label)
 	creds := assertJoinedCredentials(t, f, p, joinedJSON, joined, invite)
-	_, err = teamClient(t, server, inviteRaw).Join(f.ctx(), kernel.JoinRequest{MemberID: member})
+	_, err = teamClient(t, server.Server, inviteRaw).Join(f.ctx(), kernel.JoinRequest{MemberID: member})
 	expectError(t, err, kernel.ErrForbidden)
-	human := teamClient(t, server, creds[domain.PrincipalHuman])
+	human := teamClient(t, server.Server, creds[domain.PrincipalHuman])
 	me, err := human.Me(f.ctx())
 	check(t, err)
 	equal(t, "joined human authenticates", me.Auth.Principal.ID, member)
-	l3 := teamClient(t, server, creds[domain.PrincipalL3])
+	l3 := teamClient(t, server.Server, creds[domain.PrincipalL3])
 	me, err = l3.Me(f.ctx())
 	check(t, err)
 	equal(t, "joined L3 authenticates", me.Auth.Principal, joined.L3Token.Principal)
@@ -225,12 +147,12 @@ func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
 		}
 	}
 	for _, art := range final.Artifacts {
-		body := s3.object(art.SHA256)
-		if len(body) == 0 {
-			t.Fatalf("ledger artifact %s has no direct S3 upload", art.SHA256)
+		body, err := server.objects.Get(f.ctx(), art.SHA256)
+		if err != nil {
+			t.Fatalf("ledger artifact %s was not uploaded to the server: %v", art.SHA256, err)
 		}
 		if bytes.Contains(body, []byte(probeSecret)) {
-			t.Fatal("object store received an unredacted fixture secret")
+			t.Fatal("server stored an unredacted fixture secret")
 		}
 		if art.SecretScan == domain.ScanRedacted && bytes.Contains(body, []byte("fixture probe: Authorization: [REDACTED]")) {
 			redacted = true

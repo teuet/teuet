@@ -173,6 +173,10 @@ the invitation link at the hidden prompt. The command configures the agent
 CLIs, protects the registered checkout, starts the background service, and
 checks that the machine is ready. See [Setup](docs/SETUP.md).
 
+The server stores all artifacts in the `cas` directory of its own home.
+`--cas-url` in step 2 is the address of that L0 server as the other machines
+reach it: their nodes upload artifacts there over HTTP.
+
 Open `http://server.example.com:8080/` in a browser and paste the human token from step 5 into the sign-in dialog. It becomes an HttpOnly session cookie. `teuet team` shows the same Team projection from the CLI.
 
 ## Operating a dossier

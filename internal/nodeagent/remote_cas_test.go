@@ -104,8 +104,8 @@ func TestRemoteWorkerUploadsDeliveryBeforeReceipt(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		hash := fmt.Sprintf("%x", sha256.Sum256(body))
-		if err != nil || r.Method != http.MethodPut || r.URL.Path != "/bucket/"+hash ||
-			r.ContentLength != int64(len(body)) || r.Header.Get("X-Test-Signed") != "fixture" || r.Header.Get("Authorization") != "" {
+		if err != nil || r.Method != http.MethodPut || r.URL.Path != "/api/v1/cas/objects/"+hash ||
+			r.ContentLength != int64(len(body)) || r.Header.Get("Authorization") != "" {
 			t.Errorf("invalid object PUT: %s %s, size %d, error %v", r.Method, r.URL.Path, r.ContentLength, err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -128,8 +128,7 @@ func TestRemoteWorkerUploadsDeliveryBeforeReceipt(t *testing.T) {
 		if err != nil || info.Size() != size {
 			t.Fatalf("presign %s for size %d: %v", hash, size, err)
 		}
-		return cas.PresignedURL{Method: http.MethodPut, URL: server.URL + "/bucket/" + string(hash),
-			Headers: map[string]string{"X-Test-Signed": "fixture"}}, nil
+		return cas.PresignedURL{Method: http.MethodPut, URL: server.URL + "/api/v1/cas/objects/" + string(hash)}, nil
 	})
 	var commits int
 	runtime := &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {

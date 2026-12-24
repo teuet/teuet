@@ -1097,7 +1097,7 @@ Cost never downgrades a run's model tier. Role tier floors, including `min_model
 
 ### 11.1 Topologies
 
-One L0 process serves one project space, for one person or a team. It runs the sweeps and is the only writer of the ledger, a SQLite file in its home that also holds the audit log. The command line on the same machine uses a Unix socket. A team adds an HTTP listener (`--listen`), through which nodes and other people connect. The CAS is a local directory or an S3-compatible bucket.
+One L0 process serves one project space, for one person or a team. It runs the sweeps and is the only writer of the ledger, a SQLite file in its home that also holds the audit log. The command line on the same machine uses a Unix socket. A team adds an HTTP listener (`--listen`), through which nodes and other people connect. The CAS is a directory in the same home, which nodes reach over the server's HTTP address.
 
 ### 11.2 Outbox notifications
 Every mutation writes an outbox row in its transaction (K3) and wakes the waiting readers; polling covers a missed wakeup. Delivery is at-least-once; consumers deduplicate by event id. SSE streams resume from a `Last-Event-ID` cursor.
@@ -1105,11 +1105,11 @@ Every mutation writes an outbox row in its transaction (K3) and wakes the waitin
 The hourly retention sweep prunes the oldest outbox rows, up to the first event recorded in the last **30 days**. Audit history is never pruned. A consumer that resumes from a pruned cursor continues at the oldest retained row.
 
 ### 11.3 CAS
-CAS objects are keyed by SHA-256. Nodes upload via pre-signed URLs, and the ledger stores hashes and metadata.
+CAS objects are keyed by SHA-256. They live in the `cas` directory of the L0 home. A node on another machine uploads to the server's HTTP address (`--cas-url`) through a short-lived signed URL and reads through the authenticated API. The ledger stores hashes and metadata.
 
 The L0 maintenance sweep expires recorded logs **30 days** after their last acknowledgment. An artifact referenced by a verdict or confirmed dossier is eligible **365 days** after each qualifying dossier becomes terminal, measured from the last acknowledgment if it is later. The longest applicable period wins for shared digests. References from any nonterminal dossier (including parked work), open Ask, or genome or proposal evidence set keep a digest live. Other artifacts and uploads that have never been recorded are outside this schedule.
 
-The sweep commits `artifact.expiry_requested`, rechecks eligibility while holding the ledger writer lock, and deletes the local file or the current S3 object. It then records `artifact.expired`. Failed or uncertain deletions are retried. Artifact metadata, links, and audit history remain available after expiry.
+The sweep commits `artifact.expiry_requested`, rechecks eligibility while holding the ledger writer lock, and deletes the file. It then records `artifact.expired`. Failed or uncertain deletions are retried. Artifact metadata, links, and audit history remain available after expiry.
 
 ### 11.4 No sharding
 The state store MUST NOT be sharded by default: write volume at hundreds of concurrent runs is small, and a single database preserves cross-KR DAG transactions. Work queues are partitioned logically by dossier key; physical sharding is considered only after a measured write hotspot. No message broker, cache cluster, or external workflow engine is required.
@@ -1153,7 +1153,7 @@ A missing or stale backup (no good snapshot newer than **26 h**) is a reading wi
 - A runtime is routable only after the qualification probe passes: workspace write, compound shell command, git commit, receipt delivery (start succeeds, no runtime error, exit 0), a captured session id, and an unchanged ledger sentinel (K1). At `teuet node run` startup, the node sends its first heartbeat with its configured runtimes before qualifying them, and merge and verifier runs may start at once. A runtime takes model runs once its own check passes; one that fails leaves later heartbeats and is retried on the same schedule, and a node where none qualifies exits with the error. A node retries a runtime that failed qualification at its pool's retry time when one is known, otherwise after 10 min, doubling on consecutive failures. It never waits longer than 2 h.
 - Runtime receipts use `{run_id?, lease_epoch?, op_id?, artifacts[], usage?}`. A verifier returns evidence artifacts, which the kernel records. A notifier returns accepted or a reason.
 - The node tees a runtime adapter's streamed events — output text, tool-call summaries, and errors — into a node-local buffer capped at about 256 KiB, keeping the tail. On receipt, including a failed, wall-exceeded, or cost-capped run, it uploads the buffer through the ordinary CAS path as a `log` artifact (§2.3, §9.5, §11.3) and lists it in the receipt's `artifacts[]`; after a scan block (§9.5) the receipt still settles. The 30-day log retention (§11.3) applies, and the Detail pane and L3 brief link it.
-- The artifact stores (filesystem, S3) are built in, not plugins.
+- The artifact store is built in, not a plugin.
 
 ### 12.3 Extension contracts
 

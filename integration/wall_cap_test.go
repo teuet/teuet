@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 )
@@ -16,8 +15,8 @@ import (
 // TestWallCapOverHTTP creates an item with a wall cap over HTTP and lets a joined node process work
 // on it: the node reads the lease, and the cap stops a run that would not end by itself.
 func TestWallCapOverHTTP(t *testing.T) {
-	_, objects := newFixtureS3(t)
-	f := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{CAS: objects})
+	server := newArtifactServer(t)
+	f := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{CAS: server.objects})
 	g := newGitRepo(t)
 	g.commit("Starting point")
 	repo := f.registerRepo(g)
@@ -30,7 +29,7 @@ func TestWallCapOverHTTP(t *testing.T) {
 
 	const member, nodeID domain.ID = "alice", "node-alice"
 	issueTeamToken(t, f.l0, owner, member, "invite-fixture", domain.TokenScope{InviteOnly: true})
-	server := teamServer(t, api.Config{Service: f.l0, CAS: objects, Clock: f.clock})
+	server.serve(t, f.l0, f.clock)
 	bin, err := buildTeuet()
 	check(t, err)
 	p := &cliFixture{t: t, bin: bin, home: filepath.Join(t.TempDir(), "home")}

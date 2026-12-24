@@ -184,12 +184,6 @@ func putPresigned(ctx context.Context, presigner CASPresigner, client *http.Clie
 	if err != nil || req.URL.Host == "" || req.URL.User != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
 		return errors.New("presigner returned an invalid HTTP upload URL")
 	}
-	for name, value := range signed.Headers {
-		req.Header.Set(name, value)
-	}
-	if host := req.Header.Get("Host"); host != "" {
-		req.Host = host
-	}
 	if client == nil {
 		client = http.DefaultClient
 	}

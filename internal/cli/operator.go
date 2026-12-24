@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -28,7 +27,6 @@ import (
 
 type operator struct {
 	l0                operatorLedger
-	artifactStore     cas.Store
 	casRoot           string
 	git               observer.Observer
 	metrics           metrics.Reporter
