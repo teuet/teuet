@@ -503,6 +503,13 @@ const (
 		"to find definitions, call sites, and usages before editing."
 )
 
+// checkKindRule says which kind of check a requirement gets. Ledgers created earlier hold
+// formerCheckKindRule in their coordinator template, which reads as the present rule.
+const (
+	checkKindRule       = "a probe for all that a command can check, and kind human only when the owner asked to judge the item"
+	formerCheckKindRule = "a probe, or kind human for docs or visuals"
+)
+
 // defaultReviewFindingQualityLens is the one seeded review lens encoding the finding-quality
 // standard for the independent reviewer: every finding names a trigger, a mechanism, and an
 // observable effect; the risky behavior is reproduced with the smallest test before it is
@@ -547,7 +554,7 @@ func defaultPolicyPackPayload() domain.PolicyPackPayload {
 			domain.RunReviewer: defaultReviewerDirective,
 			domain.RunCoordinator: "Decide from scoped dossier evidence, and escalate_intent when unsure. " +
 				"When a worker stopped because the goal contradicts itself, the repository rules, or the existing schema, use escalate_intent to escalate to the supervisor with the worker's reason instead of ordering the same work again. " +
-				"Every numbered requirement in an intent needs its own required check: a probe, or kind human for docs or visuals; a check already passing on main is a guard, not fail-on-base. " +
+				"Every numbered requirement in an intent needs its own required check: " + checkKindRule + "; a check already passing on main is a guard, not fail-on-base. " +
 				"For external CLI or API requirements, include a real captured output sample in the intent; workers must not invent interfaces. " +
 				"Batch related fixes in the same files into one item. " +
 				"Choose tiers honestly: mid by default, low for S or mechanical rebase, high or strong only for genuinely hard design. " +

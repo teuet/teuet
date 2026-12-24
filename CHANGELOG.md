@@ -30,6 +30,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **What the supervisor spent on an item.** `teuet show` sets a hosted supervisor's tokens beside those of the workers, `teuet status` notes an item where they pass 30 percent, and one alert per item says so. Tokens without a ground stay "not assigned" in `teuet efficiency`.
+### Fixed
+
+- The guidance every supervisor gets asks for a human check only when the owner asked to judge the item, no longer for every document or visual.
 
 ### Fixed
 

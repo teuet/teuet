@@ -760,6 +760,9 @@ func decodePolicyPack(gv domain.GenomeVersion, err error) (domain.GenomeVersion,
 			payload.BriefTemplates[role] = defaultPolicyPackPayload().BriefTemplates[role]
 		}
 	}
+	if text, ok := payload.BriefTemplates[domain.RunCoordinator]; ok {
+		payload.BriefTemplates[domain.RunCoordinator] = strings.Replace(text, formerCheckKindRule, checkKindRule, 1)
+	}
 	return gv, payload, nil
 }
 
