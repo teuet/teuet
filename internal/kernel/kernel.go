@@ -163,7 +163,7 @@ type RunReceipt struct {
 }
 
 // VerdictRequest anchors a judgment to a known artifact in the current intent. It may
-// answer an open Ask or resolve a steer conflict if authorized (SPEC §2.4, §7.2, §13.1).
+// answer an open Ask or resolve a steer conflict if authorized (SPEC §2.4, §7.1, §13.1).
 type VerdictRequest struct {
 	DossierID          domain.ID
 	IntentRev          domain.Revision

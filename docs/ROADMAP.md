@@ -26,7 +26,7 @@ one operation there ([SPEC §4.9](SPEC.md#49-merge-coordination-and-multi-repo),
 target, served by a [publisher](EXTENSIONS.md#publisher) or merged locally. An item names the
 branch it lands on, and one item can change several repositories, which are reviewed together and
 published one after another. A review can
-wait without end for a reviewer of another vendor ([SPEC §4.3](SPEC.md#43-routing)).
+wait without end for a reviewer of another vendor ([SPEC §4.3](SPEC.md#43-how-an-item-gets-its-agent)).
 
 ## Shipped in v0.4.0
 

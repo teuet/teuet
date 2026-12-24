@@ -72,7 +72,7 @@ const (
 	TokenWasteMinSample = 5
 	// RunSilentAfterDefault is the Appendix A default for run_silent (SPEC §5.1, §8.3):
 	// unlike the other detector thresholds above (visibility-only, human forbidden
-	// zone), it is an operator flag, so it is a var (RunSilentAfter), not a const.
+	// zone), it is held in a var (RunSilentAfter), which no operator flag sets yet.
 	RunSilentAfterDefault = 20 * time.Minute
 	FindingCooldown       = 4 * time.Hour
 	PerL3DailyNonP0Cap    = 10
@@ -82,9 +82,8 @@ const (
 	BlindSampleRate       = 0.05
 )
 
-// RunSilentAfter is the run_silent detector threshold (SPEC §5.1, Appendix A, operator flag):
-// an operator may lower or raise it from RunSilentAfterDefault before serving; L0 never changes
-// it itself (SPEC K2).
+// RunSilentAfter is the run_silent detector threshold (SPEC §5.1, Appendix A).
+// No operator flag sets it, and L0 never changes it itself (SPEC K2).
 var RunSilentAfter = RunSilentAfterDefault
 
 // HostedL3Present reports whether a member's hosted_l3_heartbeats row counts as that member's

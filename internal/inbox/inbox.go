@@ -1,5 +1,5 @@
 // Package inbox aggregates Asks, steer disputes,
-// and operational alerts, plus safe Ask timeout sweeps and daily/P1 digests (SPEC §2.5, §7.1–§7.2, §7.4, §8.2).
+// and operational alerts, plus safe Ask timeout sweeps and daily/P1 digests (SPEC §2.5, §7.1, §7.4, §8.2).
 package inbox
 
 import (
