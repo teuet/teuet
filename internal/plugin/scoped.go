@@ -129,7 +129,7 @@ func (v *commandVerifier) judgeScoped(ctx context.Context, req VerifyRequest, en
 	modulePath := strings.TrimSpace(module.Stdout)
 	for _, pkg := range repeated {
 		var base RunCommandResult // a package new in the delivery counts as passing
-		if existsOnBase(scratch, modulePath, pkg) {
+		if PackageExists(scratch, modulePath, pkg) {
 			base, _ = req.runCommand(ctx, scratch, env, goTestCommand(pkg))
 		}
 		switch {
@@ -158,13 +158,13 @@ func JudgeScoped(ctx context.Context, worktree, baseOID, spec string, env []stri
 	return e.Regressions, true
 }
 
-// existsOnBase reports whether the package's directory holds Go files in the base checkout.
-// A package outside the module path is assumed to exist.
-func existsOnBase(base, modulePath, pkg string) bool {
+// PackageExists reports whether the package's directory holds Go files in the checkout of
+// its module at root. A package outside the module path is assumed to exist.
+func PackageExists(root, modulePath, pkg string) bool {
 	rel, ok := strings.CutPrefix(pkg, modulePath)
 	if !ok {
 		return true
 	}
-	files, _ := filepath.Glob(filepath.Join(base, strings.TrimPrefix(rel, "/"), "*.go"))
+	files, _ := filepath.Glob(filepath.Join(root, strings.TrimPrefix(rel, "/"), "*.go"))
 	return len(files) > 0
 }

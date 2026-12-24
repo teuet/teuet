@@ -68,7 +68,7 @@ func newScopedFixture(t *testing.T, base, delivery map[string]string) scopedFixt
 	baseOID := gitIn(t, dir, "rev-parse", "HEAD")
 	writeFiles(t, dir, delivery)
 	gitIn(t, dir, "add", "-A")
-	gitIn(t, dir, "commit", "-q", "-m", "delivery")
+	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "delivery")
 	casRoot := t.TempDir()
 	return scopedFixture{worktree: dir, base: baseOID, casRoot: casRoot, verifier: plugin.NewCommandVerifier(casRoot)}
 }
@@ -139,6 +139,58 @@ func TestScopedFailureWithoutRegressionIsNotReported(t *testing.T) {
 		}
 		if ev := f.evidence(t, res); !strings.Contains(ev, `"skipped_broken_base":["example.invalid/scoped/a"]`) {
 			t.Fatalf("evidence does not record the skipped package:\n%s", ev)
+		}
+	})
+}
+
+// A removed package is not tested itself; what used it is, and a forgotten import fails.
+func TestScopedCheckOfRemovedPackage(t *testing.T) {
+	const module = "example.invalid/scoped/"
+	importing := func(name, dep string) string {
+		return "package " + name + "\n\nimport _ \"" + module + dep + "\"\n"
+	}
+	remove := func(t *testing.T, base, delivery map[string]string) scopedFixture {
+		t.Helper()
+		base["gone/gone.go"] = "package gone\n"
+		base["gone/gone_test.go"] = pkgFile(passingTest, "gone")
+		f := newScopedFixture(t, base, delivery)
+		gitIn(t, f.worktree, "rm", "-q", "-r", "gone")
+		gitIn(t, f.worktree, "commit", "-q", "--amend", "--allow-empty", "-m", "delivery")
+		return f
+	}
+	base := func() map[string]string {
+		return map[string]string{
+			"user/user.go": importing("user", "gone"), "user/user_test.go": pkgFile(passingTest, "user"),
+			"top/top.go": importing("top", "user"), "top/top_test.go": pkgFile(passingTest, "top"),
+			"other/other.go": "package other\n",
+		}
+	}
+
+	t.Run("import dropped", func(t *testing.T) {
+		f := remove(t, base(), map[string]string{"user/user.go": "package user\n"})
+		check, err := ScopedVerifyCheck(t.Context(), f.worktree, f.base)
+		if err != nil || check == nil || check.Spec != "go test "+module+"top "+module+"user" {
+			t.Fatalf("ScopedVerifyCheck = %+v, %v, want top and user only", check, err)
+		}
+		if res := f.verify(t); res.Result != domain.VerificationPass {
+			t.Fatalf("result = %v, want pass:\n%s", res.Result, f.evidence(t, res))
+		}
+	})
+	t.Run("import forgotten", func(t *testing.T) {
+		files := base()
+		files["intest/intest.go"] = "package intest\n"
+		files["intest/intest_test.go"] = importing("intest", "gone")
+		f := remove(t, files, nil)
+		res := f.verify(t)
+		want := `"regressions":["` + module + `intest","` + module + `top","` + module + `user"]`
+		if ev := f.evidence(t, res); !res.Regression || !strings.Contains(ev, want) {
+			t.Fatalf("regression = %v, want %s:\n%s", res.Regression, want, ev)
+		}
+	})
+	t.Run("nothing left to test", func(t *testing.T) {
+		f := remove(t, map[string]string{"other/other.go": "package other\n"}, nil)
+		if check, err := ScopedVerifyCheck(t.Context(), f.worktree, f.base); err != nil || check != nil {
+			t.Fatalf("ScopedVerifyCheck = %+v, %v, want no check", check, err)
 		}
 	})
 }

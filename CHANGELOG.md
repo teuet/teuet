@@ -22,6 +22,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - The ledger grows more slowly: an audit event holds only the attempts that are new or have changed, only the title of a retitled item, and the hash instead of the text of an auditor's, coordinator's or proposer's brief; renewing a hosted supervisor's lease writes no event. Existing events stay as they are and are still read.
+- A delivery that removes a whole Go package is no longer sent back because the scoped check names that package; one that still imports it is tested and fails.
 - **`continue` on a question about review comments always brings one rework.** The author reads the reviewer's reason for each comment asked about and the reason given with the answer; an answer that can no longer be carried out is refused and says why, and a resumed author no longer gets the text of the comments.
 - The host of a supervisor runs its own program and not the `teuet` on the PATH, starts the session also when its brief cannot be rendered, and `teuet l3 status` and `teuet status` say why a session is not up or has no brief. Update the server before the nodes: an older server refuses the new `problem` field.
 - An item that others were folded into no longer shows what their workers reported as its own change; their reports stay in the list of attempts.

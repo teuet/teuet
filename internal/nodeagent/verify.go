@@ -26,8 +26,10 @@ import (
 // run to the packages the change could actually affect.
 //
 // changedFiles are repository-relative paths (forward slashes); non-Go files are
-// ignored. A delivery that touches no Go file returns no packages, so the caller
-// falls back to the dossier's own required probes alone.
+// ignored. A package left without Go files is not returned, but what still depends on it
+// is; a package that dropped its import has a changed file itself. A delivery that touches
+// no Go file, or leaves nothing to test, returns no packages, so the caller falls back to
+// the dossier's own required probes alone.
 func ScopedTestPackages(ctx context.Context, moduleDir string, changedFiles []string) ([]string, error) {
 	modulePath, err := readModulePath(moduleDir)
 	if err != nil {
@@ -43,7 +45,9 @@ func ScopedTestPackages(ctx context.Context, moduleDir string, changedFiles []st
 	}
 	scope := make(map[string]bool, len(changed))
 	for pkg := range changed {
-		scope[pkg] = true
+		if plugin.PackageExists(moduleDir, modulePath, pkg) {
+			scope[pkg] = true
+		}
 	}
 	for _, pkg := range all {
 		if scope[pkg] {
@@ -106,8 +110,10 @@ func readModulePath(moduleDir string) (string, error) {
 	return "", fmt.Errorf("go.mod in %s has no module directive", moduleDir)
 }
 
+// goList runs go list with -e: a package that does not load, such as one importing a
+// removed package, is still listed, so go test reports it instead of the scoping failing.
 func goList(ctx context.Context, dir string, args ...string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "go", append([]string{"list"}, args...)...)
+	cmd := exec.CommandContext(ctx, "go", append([]string{"list", "-e"}, args...)...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
@@ -143,7 +149,7 @@ func changedFiles(ctx context.Context, dir, from, to string) ([]string, error) {
 // touched and their reverse dependencies (SPEC §4, requirement 1), computed from the
 // files changed between baseOID and the worktree's current HEAD. It returns nil when
 // there is no base to diff against, the worktree is not a Go module, or the delivery
-// touched no Go file -- the caller then runs only its own required probes, same as
+// touched no Go file or left no package to test -- the caller then runs only its own required probes, same as
 // before this existed.
 func ScopedVerifyCheck(ctx context.Context, worktree, baseOID string) (*domain.Check, error) {
 	if worktree == "" || !domain.ValidOID(baseOID) {
