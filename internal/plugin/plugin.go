@@ -328,8 +328,10 @@ type VerifyRequest struct {
 	IntentRev      domain.Revision `json:"intent_rev"`
 	DeliverySHA256 domain.Hash     `json:"delivery_sha256"`
 	Check          domain.Check    `json:"check"`
-	Worktree       string          `json:"worktree"`
-	BaseOID        string          `json:"base_oid,omitempty"`
+	// ReuseScoped says that the item declares the scoped check, so a pass of it may be reused.
+	ReuseScoped bool   `json:"reuse_scoped,omitempty"`
+	Worktree    string `json:"worktree"`
+	BaseOID     string `json:"base_oid,omitempty"`
 	// Commit names what Worktree has checked out, for the evidence only.
 	Commit string `json:"commit,omitempty"`
 	// Bundle says that Worktree holds an unpacked bundle, not a Git checkout.
@@ -349,7 +351,7 @@ type VerifyResult struct {
 	Evidence []domain.Artifact         `json:"evidence"`
 	// ReusedFrom is the evidence artifact hash of a prior probe run this result reuses
 	// instead of re-running the command (SPEC §4, requirement 2: verification that
-	// scales). Set only when the check's (tree, command) pair matched a cached result;
+	// scales). Set only when a recorded pass on the same tree covers the check;
 	// empty means the command actually ran this time.
 	ReusedFrom domain.Hash `json:"reused_from,omitempty"`
 	// Regression is set only on the scoped go test check: a package failed twice on the

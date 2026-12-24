@@ -6,6 +6,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- An item that declares `scoped-go-test` beside other checks gets its affected Go packages tested on the merged code too, before a merge onto a newer main; and a pass of that check is reused on the same node for the same Git tree when it tested every package that is due now.
 - When the command of a check, a worker, a reviewer, a merge or a publisher returns, and when a run ends, everything it started ends too, also in a process group of its own, and a node that was killed does so at its next start. On systems other than Linux only the process group ends. Programs that somebody else runs in a worktree are no longer stopped.
 - **Breaking: you are asked only where you have to choose.** What had "acknowledge" as its only answer is now an alert that goes away with its cause: a sign-in, a session that waits on a prompt, the configuration or upgrade of a node, a stopped merge, and an external change that nobody wants any more. An item with a stopped merge waits for its supervisor until the goal changes; acknowledging no longer hides that. `teuet ask open` refuses a question with "acknowledge" as its only option, and `POST /node/report-login-challenge` returns an alert. Questions that are still open can be answered as before.
 - A runtime added to a running node gets work only once the node can run it. Until then runs of an item that names it were started and cancelled over and over, and `teuet show` listed them, one without runtime and machine.

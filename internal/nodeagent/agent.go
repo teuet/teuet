@@ -2851,6 +2851,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			IntentRev:      run.IntentRev,
 			DeliverySHA256: payload.DeliverySHA256,
 			Check:          check,
+			ReuseScoped:    declaredScope,
 			Worktree:       worktreePath,
 			Bundle:         payload.BundleSHA256 != "",
 			BaseOID:        checkBaseOID,
@@ -3123,6 +3124,12 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 
 	candidate := batch.Candidates[0]
 	candidate.TargetRef = batch.TargetRef
+	ctx = context.WithValue(ctx, scopedPassKey{}, func(ctx context.Context, dir, spec string, result plugin.RunCommandResult) {
+		plugin.RecordScopedPass(ctx, a.cfg.CASRoot, plugin.VerifyRequest{
+			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: candidate.DossierID, IntentRev: run.IntentRev,
+			DeliverySHA256: payload.DeliverySHA256, Worktree: dir, Check: domain.Check{Spec: spec},
+		}, result)
+	})
 	res, execErr := a.mergeRunner.Execute(ctx, repoRoot, run.ID, run.LeaseEpoch, batch.RepoID, candidate)
 	a.stopServingUnprotected(ctx, payload.RepoID, repoRoot, execErr)
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}

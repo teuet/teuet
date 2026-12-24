@@ -11,20 +11,27 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 )
 
+type scopedPassKey struct{}
+
 // testCombined tests a delivery replayed onto a tip that moved past its base (SPEC §4.9): with
-// the command checks of the item, or without one with go test in a Go module. A repository
-// with neither is not tested, and the landing says so.
+// the command checks of the item, and with go test in a Go module when the item declares the
+// scoped check or has no other. A repository with neither is not tested, and the landing says so.
 func testCombined(ctx context.Context, repoRoot, tempRef, tip, commit string, checks []domain.Check) error {
-	checks = slices.DeleteFunc(slices.Clone(checks), func(check domain.Check) bool {
+	commands := slices.DeleteFunc(slices.Clone(checks), func(check domain.Check) bool {
 		return check.ID == domain.ScopedCheckID && check.Spec == domain.ScopedCheckSpec
 	})
-	if len(checks) > 0 {
-		return testChecks(ctx, repoRoot, tempRef, tip, checks)
+	if len(commands) > 0 {
+		err := testChecks(ctx, repoRoot, tempRef, tip, commands)
+		if err != nil || len(commands) == len(checks) {
+			return err
+		}
 	}
 	if _, err := merge.RunGit(ctx, repoRoot, "cat-file", "-e", tempRef+":go.mod"); err == nil {
-		return testGoPackages(ctx, repoRoot, tempRef, tip, commit)
+		return testGoPackages(ctx, repoRoot, tempRef, tip, commit, len(commands) < len(checks))
 	}
-	merge.Tested(ctx).Skipped = "no Go module and no command check of the item"
+	if len(commands) == 0 {
+		merge.Tested(ctx).Skipped = "no Go module and no command check of the item"
+	}
 	return nil
 }
 
@@ -74,7 +81,7 @@ func testChecks(ctx context.Context, repoRoot, tempRef, tip string, checks []dom
 // verifier run (plugin.JudgeScoped): only a package that fails twice here in the same test,
 // or without naming one, and passes on the tip rejects the delivery, with
 // *merge.CombinedFailure. A delivery or tip without Go changes runs nothing.
-func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string) error {
+func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, declared bool) error {
 	base, err := merge.RunGit(ctx, repoRoot, "merge-base", tip, commit)
 	if err != nil {
 		return fmt.Errorf("%w: merge base of delivery and tip: %w", merge.ErrEnvironment, err)
@@ -137,6 +144,9 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string) 
 		return ctx.Err()
 	}
 	if res.ExitCode == 0 && err == nil {
+		if record, ok := ctx.Value(scopedPassKey{}).(func(context.Context, string, string, plugin.RunCommandResult)); declared && ok {
+			record(ctx, scratch, spec, res)
+		}
 		tested.Tip = tip
 		return nil
 	}
