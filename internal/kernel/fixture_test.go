@@ -843,6 +843,15 @@ func (tx *testTx) UpsertHostedL3Lease(ctx context.Context, expectedEpoch int64, 
 	return tx.AppendEvent(ctx, ev)
 }
 
+func (tx *testTx) RenewHostedL3Lease(_ context.Context, lease domain.HostedL3Lease) error {
+	if cur, ok := tx.hostedL3Leases[lease.MemberID]; !ok || cur.Epoch != lease.Epoch {
+		tx.err = store.ErrConflict
+		return tx.err
+	}
+	put(&tx.hostedL3Leases, lease.MemberID, lease)
+	return nil
+}
+
 func (tx *testTx) LatestL3Journal(_ context.Context, memberID domain.ID) (domain.L3Journal, error) {
 	versions := tx.l3Journals[memberID]
 	if len(versions) == 0 {

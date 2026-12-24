@@ -181,15 +181,18 @@ func (c command) saveL3(prior, next domain.HostedL3Lease) (domain.HostedL3Lease,
 	if next.ProofHash != "" {
 		next.ExpiresAt = c.at.Add(dispatch.LeaseTTL)
 	}
-	ev := c.event(domain.EventHostL3Leased, domain.EntityHostL3Lease, next.MemberID, nil)
-	if prior.Epoch != next.Epoch {
-		var err error
-		ev.Detail.Changes, err = fieldChange(nil, "lease", prior, next)
-		if err != nil {
-			return domain.HostedL3Lease{}, err
+	var err error
+	if prior.Epoch == next.Epoch && next.Mode == domain.L3Hosted {
+		err = c.tx.RenewHostedL3Lease(c.ctx, next)
+	} else {
+		ev := c.event(domain.EventHostL3Leased, domain.EntityHostL3Lease, next.MemberID, nil)
+		if prior.Epoch != next.Epoch {
+			if ev.Detail.Changes, err = fieldChange(nil, "lease", prior, next); err != nil {
+				return domain.HostedL3Lease{}, err
+			}
 		}
+		err = c.tx.UpsertHostedL3Lease(c.ctx, prior.Epoch, next, ev)
 	}
-	err := c.tx.UpsertHostedL3Lease(c.ctx, prior.Epoch, next, ev)
 	next.ProofHash, next.Instance = "", ""
 	return next, err
 }

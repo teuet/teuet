@@ -34,8 +34,13 @@ type ruleTestFixture struct {
 
 func newRuleFixture(t *testing.T) *ruleTestFixture {
 	t.Helper()
+	return newRuleFixtureAt(t, ":memory:")
+}
+
+func newRuleFixtureAt(t *testing.T, path string) *ruleTestFixture {
+	t.Helper()
 	ctx := t.Context()
-	db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
+	db := unwrap(store.OpenSQLite(ctx, path))(t)
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 5, 1, 9, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}

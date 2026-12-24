@@ -616,6 +616,12 @@ func (t *ledgerTx) UpsertHostedL3Lease(ctx context.Context, expectedEpoch int64,
 	})
 }
 
+func (t *ledgerTx) RenewHostedL3Lease(ctx context.Context, d domain.HostedL3Lease) error {
+	_, err := t.requireChange(ctx, "UPDATE hosted_l3_leases SET expires_at = ?, updated_at = ? WHERE member_id = ? AND epoch = ?",
+		d.ExpiresAt.UnixMicro(), d.UpdatedAt.UnixMicro(), d.MemberID, d.Epoch)
+	return t.poison(err)
+}
+
 func (t *ledgerTx) UpsertBudgetPolicy(ctx context.Context, d domain.BudgetPolicy, e domain.AuditRow) error {
 	return t.change(ctx, e, domain.EntityBudget, domain.ID(d.Scope), nil, func() (bool, error) {
 		return t.upsert(ctx, "budget_policies", budgetPolicyColumns, budgetPolicyValues(d))

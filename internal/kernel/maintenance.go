@@ -366,7 +366,7 @@ func (c command) sweepCoalesce() error {
 	if err := coord.CancelStrandedRuns(c.ctx, c.tx, c.s.ids, c.at); err != nil {
 		return err
 	}
-	if _, err := c.s.cfg.Coord.CloseWindow(c.ctx, c.tx, "", c.at); err != nil {
+	if _, err := c.s.cfg.Coord.CloseWindow(c.ctx, c.tx, c.s.cfg.CAS, "", c.at); err != nil {
 		return err
 	}
 	if c.s.cfg.Dispatch != nil {

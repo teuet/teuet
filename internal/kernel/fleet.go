@@ -615,6 +615,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			Pools:    pools,
 			Now:      c.at,
 			Capacity: req.Capacity, Instance: req.Instance, Retired: retired,
+			CAS: s.cfg.CAS,
 		})
 		if err != nil {
 			return PullLeaseResult{}, err
@@ -2361,7 +2362,7 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 			return dispatch.EnqueueResult{WaitReason: domain.WaitHuman, Cause: "operation waits for a person"}, err
 		}
 	}
-	req.Now = c.at
+	req.Now, req.CAS = c.at, c.s.cfg.CAS
 	res, err := c.s.cfg.Dispatch.Enqueue(c.ctx, c.tx, req)
 	if err != nil || dp == nil || req.ShadowProposalID != nil || req.Role == domain.RunAuditor {
 		return res, err

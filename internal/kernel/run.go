@@ -475,6 +475,18 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 				if err := c.openPoolCircuitForError(saved.PoolID, req.ErrorClass, req.RetryAt, d); err != nil {
 					return domain.Run{}, err
 				}
+				if saved.Role == domain.RunAuditor && req.Outcome == domain.RunFailed &&
+					saved.IntentRev == d.Intent.Rev && s.cfg.Dispatch != nil {
+					pools, err := c.currentPools()
+					if err != nil {
+						return domain.Run{}, err
+					}
+					if _, err := s.cfg.Dispatch.ClassifyKernelFailure(ctx, c.tx, dispatch.KernelFailureRequest{
+						Run: saved, Dossier: d, ErrorClass: req.ErrorClass, Pools: pools, Now: c.at,
+					}); err != nil {
+						return domain.Run{}, err
+					}
+				}
 			}
 			return saved, nil
 		}

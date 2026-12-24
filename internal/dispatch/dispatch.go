@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"time"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/store"
@@ -60,6 +61,8 @@ type EnqueueRequest struct {
 	TriggerKind      string
 	Trigger          *TriggerEvidence
 	BriefOverride    string
+	CAS              cas.Store   // keeps the brief of a self-contained run; nil leaves it on the event
+	keptBrief        domain.Hash // the brief of the run that this one replaces
 	// LowestEffort asks the scheduler for the lowest effort the chosen model's runtime
 	// declares, instead of the role's usual tier-floor default: a mechanical rework (e.g.
 	// a merge-conflict rebase) is cheaper to run than the original attempt it is patching.
@@ -105,6 +108,7 @@ type PullRequest struct {
 	Capacity *domain.NodeCapacity
 	Instance string
 	Retired  map[domain.ID]*time.Time
+	CAS      cas.Store // holds the briefs of self-contained runs
 }
 
 // PullResult returns the granted lease, deterministic default brief, and soft path claims (SPEC §4.1, §4.9, §8.3).

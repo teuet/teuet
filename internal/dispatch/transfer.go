@@ -252,7 +252,7 @@ func buildResumeDelta(ctx context.Context, tx store.Reader, d domain.Dossier, pr
 	if design.ReadyForCode() && prev.ID == design.WorkerRunID {
 		return DesignContinueDelta(d.Intent.Rev, design.Verdict.Decision, design.Verdict.Reason), nil
 	}
-	queued, _, err := queuedBrief(ctx, tx, run)
+	queued, _, _, err := queuedBrief(ctx, tx, run)
 	if err != nil {
 		return "", err
 	}

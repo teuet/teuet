@@ -6,6 +6,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -89,7 +90,7 @@ type Lifecycle interface {
 // Passing an empty shardKey to CloseWindow evaluates all shards whose coalesce window has elapsed.
 type Waker interface {
 	NoteTrigger(ctx context.Context, tx store.Tx, req TriggerRequest) (NoteResult, error)
-	CloseWindow(ctx context.Context, tx store.Tx, shardKey string, now time.Time) (CloseWindowResult, error)
+	CloseWindow(ctx context.Context, tx store.Tx, objects cas.Store, shardKey string, now time.Time) (CloseWindowResult, error)
 	ApplyDecision(ctx context.Context, tx store.Tx, lifecycle Lifecycle, run domain.Run, decision domain.CoordinatorDecision, now time.Time) (ApplyResult, error)
 }
 

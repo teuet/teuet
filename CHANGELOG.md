@@ -19,6 +19,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking:** artifacts live only in the `cas` directory of the L0 server, and nodes on other machines reach them at its HTTP address (`--cas-url`). The S3 store, the `--s3-*` options of `teuet serve` and its use of `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` are gone; an existing local directory needs no change.
 ### Fixed
 
+- The ledger grows more slowly: an audit event holds only the attempts that are new or have changed, only the title of a retitled item, and the hash instead of the text of an auditor's, coordinator's or proposer's brief; renewing a hosted supervisor's lease writes no event. Existing events stay as they are and are still read.
 - **`continue` on a question about review comments always brings one rework.** The author reads the reviewer's reason for each comment asked about and the reason given with the answer; an answer that can no longer be carried out is refused and says why, and a resumed author no longer gets the text of the comments.
 - The host of a supervisor runs its own program and not the `teuet` on the PATH, starts the session also when its brief cannot be rendered, and `teuet l3 status` and `teuet status` say why a session is not up or has no brief. Update the server before the nodes: an older server refuses the new `problem` field.
 - An item that others were folded into no longer shows what their workers reported as its own change; their reports stay in the list of attempts.

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -94,7 +95,7 @@ func wakeBudgetSpent(ctx context.Context, tx store.Tx, dossier domain.Dossier, c
 	}), err
 }
 
-func (w waker) CloseWindow(ctx context.Context, tx store.Tx, shardKey string, now time.Time) (CloseWindowResult, error) {
+func (w waker) CloseWindow(ctx context.Context, tx store.Tx, objects cas.Store, shardKey string, now time.Time) (CloseWindowResult, error) {
 	if err := ctx.Err(); err != nil {
 		return CloseWindowResult{}, err
 	}
@@ -109,12 +110,12 @@ func (w waker) CloseWindow(ctx context.Context, tx store.Tx, shardKey string, no
 		return CloseWindowResult{}, err
 	}
 	if shardKey != "" {
-		return w.closeOne(ctx, tx, shardKey, at)
+		return w.closeOne(ctx, tx, objects, shardKey, at)
 	}
-	return w.closeReady(ctx, tx, at)
+	return w.closeReady(ctx, tx, objects, at)
 }
 
-func (w waker) closeReady(ctx context.Context, tx store.Tx, now time.Time) (CloseWindowResult, error) {
+func (w waker) closeReady(ctx context.Context, tx store.Tx, objects cas.Store, now time.Time) (CloseWindowResult, error) {
 	pending, err := loadTriggers(ctx, tx, "", true)
 	if err != nil {
 		return CloseWindowResult{}, err
@@ -126,7 +127,7 @@ func (w waker) closeReady(ctx context.Context, tx store.Tx, now time.Time) (Clos
 
 	var result, deferred CloseWindowResult
 	for _, key := range slices.Sorted(maps.Keys(keys)) {
-		one, err := w.closeOne(ctx, tx, key, now)
+		one, err := w.closeOne(ctx, tx, objects, key, now)
 		if err != nil {
 			return CloseWindowResult{}, err
 		}
@@ -154,7 +155,7 @@ func (w waker) closeReady(ctx context.Context, tx store.Tx, now time.Time) (Clos
 	return result, nil
 }
 
-func (w waker) closeOne(ctx context.Context, tx store.Tx, shardKey string, now time.Time) (CloseWindowResult, error) {
+func (w waker) closeOne(ctx context.Context, tx store.Tx, objects cas.Store, shardKey string, now time.Time) (CloseWindowResult, error) {
 	result := CloseWindowResult{ShardKey: shardKey}
 	// A closed key result or objective never gets a run; its triggers stay pending.
 	if closed, err := ShardClosed(ctx, tx, shardKey); err != nil || closed {
@@ -206,7 +207,7 @@ func (w waker) closeOne(ctx context.Context, tx store.Tx, shardKey string, now t
 	for i := range packs {
 		pack := &packs[i]
 		pack.ShardEpoch, pack.FromCursor, pack.ThroughCursor = epoch, from, through
-		run, err := w.enqueuePack(ctx, tx, pack, now)
+		run, err := w.enqueuePack(ctx, tx, objects, pack, now)
 		if err != nil {
 			return CloseWindowResult{}, err
 		}
@@ -231,7 +232,7 @@ func (w waker) closeOne(ctx context.Context, tx store.Tx, shardKey string, now t
 	return result, nil
 }
 
-func (w waker) enqueuePack(ctx context.Context, tx store.Tx, pack *ContextPack, now time.Time) (domain.Run, error) {
+func (w waker) enqueuePack(ctx context.Context, tx store.Tx, objects cas.Store, pack *ContextPack, now time.Time) (domain.Run, error) {
 	tier := string(domain.BaseTier(nil, domain.RunCoordinator, false))
 	provenance := domain.RunFromScheduled
 	run := domain.Run{
@@ -244,11 +245,9 @@ func (w waker) enqueuePack(ctx context.Context, tx store.Tx, pack *ContextPack, 
 	if err != nil {
 		return domain.Run{}, err
 	}
-	brief, err := json.Marshal(string(raw))
-	if err != nil {
+	if err := KeepBrief(ctx, tx, objects, w.ids, &queued, string(raw)); err != nil {
 		return domain.Run{}, err
 	}
-	queued.Detail.Changes = []domain.FieldChange{{Field: "brief", After: brief}}
 	if err := tx.InsertRun(ctx, run, queued); err != nil {
 		return domain.Run{}, err
 	}

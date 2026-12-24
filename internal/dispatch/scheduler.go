@@ -556,7 +556,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		}
 		detail.Changes = append(detail.Changes, domain.FieldChange{Field: TriggerField, After: raw})
 	}
-	if req.BriefOverride != "" {
+	if req.BriefOverride != "" && !run.SelfContained() {
 		raw, err := json.Marshal(req.BriefOverride)
 		if err != nil {
 			return EnqueueResult{}, err
@@ -582,6 +582,13 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		Actor:      kernelPrincipal,
 		At:         now,
 		Detail:     detail,
+	}
+	if req.keptBrief != "" {
+		ev.Detail.ArtifactHashes = []domain.Hash{req.keptBrief}
+	} else if req.BriefOverride != "" && run.SelfContained() {
+		if err := coord.KeepBrief(ctx, tx, req.CAS, s.ids, &ev, req.BriefOverride); err != nil {
+			return EnqueueResult{}, err
+		}
 	}
 	if err := tx.InsertRun(ctx, run, ev); err != nil {
 		return EnqueueResult{}, err
@@ -1014,6 +1021,18 @@ queue:
 			inFlightByPool[selected.pool.ID]++
 			continue
 		}
+		var selfContained string
+		if run.SelfContained() {
+			var kept domain.Hash
+			if selfContained, _, kept, err = queuedBrief(ctx, tx, run); err != nil {
+				return PullResult{}, err
+			}
+			if kept != "" {
+				if selfContained, err = coord.KeptBrief(ctx, req.CAS, kept); err != nil {
+					continue // without its brief this run waits, and the others go on
+				}
+			}
+		}
 		tx := grant
 		expires := now.Add(LeaseTTL)
 		leased := run
@@ -1214,7 +1233,12 @@ queue:
 				return PullResult{}, err
 			}
 		}
-		brief, err := s.renderLeaseBrief(ctx, tx, dossierPtr, leased, baseRefs, publishedTargets, reviewChangedPaths)
+		var brief string
+		if selfContained != "" {
+			brief, err = selfContainedBrief(ctx, tx, dossierPtr, leased, selfContained)
+		} else {
+			brief, err = s.renderLeaseBrief(ctx, tx, dossierPtr, leased, baseRefs, publishedTargets, reviewChangedPaths)
+		}
 		if err != nil {
 			return PullResult{}, err
 		}
@@ -1511,7 +1535,7 @@ func (s *scheduler) requeueAfterLeaseLoss(
 	if lost.Provenance != nil && *lost.Provenance != "" {
 		prov = *lost.Provenance
 	}
-	brief, lowest, err := queuedBrief(ctx, tx, lost)
+	brief, lowest, _, err := queuedBrief(ctx, tx, lost)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -1559,7 +1583,7 @@ func tierFlag(ctx context.Context, tx store.Reader, d *domain.Dossier, run domai
 	if run.Role != domain.RunWorker || run.LowestEffort || run.Provenance == nil || *run.Provenance != domain.RunFromRework {
 		return run.LowestEffort, nil
 	}
-	_, lowest, err := queuedBrief(ctx, tx, run)
+	_, lowest, _, err := queuedBrief(ctx, tx, run)
 	return lowest, err
 }
 
@@ -2074,7 +2098,7 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 		if req.Run.Provenance != nil && *req.Run.Provenance != "" {
 			prov = *req.Run.Provenance
 		}
-		brief, lowest, err := queuedBrief(ctx, tx, req.Run)
+		brief, lowest, kept, err := queuedBrief(ctx, tx, req.Run)
 		if err != nil {
 			return KernelFailureResult{}, err
 		}
@@ -2084,11 +2108,12 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 			FailoverFrom:  &req.Run.ID,
 			Provenance:    prov,
 			BriefOverride: brief,
+			keptBrief:     kept,
 			LowestEffort:  lowest,
 			Pools:         pools,
 			Now:           now,
 		}
-		if req.Run.CommentReview() {
+		if req.Run.CommentReview() || req.Run.Role == domain.RunAuditor {
 			next.TriggerKind = req.Run.TriggerKind
 		}
 		priorEnd := &runEnd{kind: domain.EventRunCompleted, reasonCode: strings.ToLower(strings.TrimSpace(req.ErrorClass))}
@@ -2420,6 +2445,20 @@ func ForReviewer(m domain.Steer) bool {
 	return m.Payload.Note != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(*m.Payload.Note)), "for the reviewer")
 }
 
+// selfContainedBrief adds to the queued brief of a self-contained run what holds at its lease.
+func selfContainedBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, queued string) (string, error) {
+	switch run.Role {
+	case domain.RunAuditor:
+		return gateQueuedAuditBrief(ctx, tx, run, d, queued)
+	case domain.RunCoordinator:
+		return withCoordinatorContext(ctx, tx, queued)
+	case domain.RunReviewer:
+		_, known, err := loadSpaceContext(ctx, tx, run.Role)
+		return known + queued, err
+	}
+	return queued, nil
+}
+
 func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, published map[domain.ID]string, reviewChangedPaths []string) (string, error) {
 	var knownText string
 	if run.Role == domain.RunWorker || run.Role == domain.RunReviewer {
@@ -2546,23 +2585,13 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 
 	var queued string
 	var lowest bool
-	if run.SelfContained() ||
-		run.Role == domain.RunWorker && run.ShadowProposalID == nil {
+	if run.Role == domain.RunWorker && run.ShadowProposalID == nil {
 		var err error
-		if queued, lowest, err = queuedBrief(ctx, tx, run); err != nil {
+		if queued, lowest, _, err = queuedBrief(ctx, tx, run); err != nil {
 			return "", err
 		}
 	}
 	rebaseOnly := rebaseOnly(run, queued, lowest)
-	if queued != "" && run.SelfContained() {
-		if run.Role == domain.RunAuditor {
-			return gateQueuedAuditBrief(ctx, tx, run, d, queued)
-		}
-		if run.Role == domain.RunCoordinator {
-			return withCoordinatorContext(ctx, tx, queued)
-		}
-		return knownText + queued, nil
-	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Policy: %s | Router: %s | Role: %s\n", run.PolicyPackVer, run.RouterStateVer, run.Role)
@@ -3204,27 +3233,31 @@ func latestStoppedRepoCommits(ctx context.Context, tx store.Reader, d domain.Dos
 // queuedBrief returns the brief the enqueuing decision attached to the run, if any, and
 // whether that decision asked for the lowest effort. Both live only on the queued event,
 // so this is what keeps a rebase-only rework rebase-only once the run is read back from
-// the store (domain.Run.LowestEffort is not a runs column).
-func queuedBrief(ctx context.Context, tx store.Reader, run domain.Run) (brief string, lowest bool, err error) {
+// the store (domain.Run.LowestEffort is not a runs column). Of a self-contained run it is the
+// hash that coord.KeepBrief left; events from before that hold the text.
+func queuedBrief(ctx context.Context, tx store.Reader, run domain.Run) (brief string, lowest bool, kept domain.Hash, err error) {
 	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: run.DossierID, Kinds: []domain.EventKind{domain.EventRunQueued, domain.EventRunFailover}})
 	if err != nil {
-		return "", false, err
+		return "", false, "", err
 	}
 	for _, row := range rows {
 		if row.EntityID != run.ID {
 			continue
+		}
+		if len(row.Detail.ArtifactHashes) > 0 {
+			kept = row.Detail.ArtifactHashes[0]
 		}
 		lowest = lowest || queuedLowestEffort(row)
 		for _, change := range row.Detail.Changes {
 			switch {
 			case change.Field == "brief" && brief == "":
 				if err := json.Unmarshal(change.After, &brief); err != nil {
-					return "", false, err
+					return "", false, "", err
 				}
 			}
 		}
 	}
-	return brief, lowest || run.LowestEffort, nil
+	return brief, lowest || run.LowestEffort, kept, nil
 }
 
 // rebaseOnly reports a mechanical rebase: lowest effort, with the rebase steps as its queued

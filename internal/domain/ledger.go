@@ -464,7 +464,7 @@ const (
 	EventPathReleased             EventKind = "path_claim.released"
 	EventShardLocked              EventKind = "shard.locked"
 	EventShardReleased            EventKind = "shard.released"
-	// EventHostL3Leased records a grant or renewal of the hosted-L3 lease (SPEC §8.3): same epoch-fenced CAS pattern as shard.locked.
+	// EventHostL3Leased records a new lease epoch or a manual renewal (SPEC §8.3): same epoch-fenced CAS pattern as shard.locked.
 	EventHostL3Leased EventKind = "host_l3.leased"
 	// EventL3JournalSet records a member's L3 storing a new versioned journal artifact (SPEC
 	// §8.3, requirement 1).

@@ -57,7 +57,7 @@ Every action is attributed to a concrete **principal** (a human, an L3 session, 
 ### 1.3 Kernel invariants
 - **K1 — Single writer.** All state mutations go through the kernel. No other component writes state tables.
 - **K2 — Determinism.** The kernel MUST NOT call a model. Every kernel decision is reproducible from stored state and configuration.
-- **K3 — Transactional audit.** Each state mutation, its audit row, and its outbox row MUST commit in the same transaction.
+- **K3 — Transactional audit.** Each state mutation, its audit row, and its outbox row MUST commit in the same transaction. The renewal of a member's hosted L3 lease within its epoch (§8.3) has no audit row: the lease row says it.
 - **K4 — State is computed once.** Dashboards, CLI, and plugins MUST NOT derive object state; they read kernel-computed state.
 - **K5 — No secrets.** The kernel MUST NOT store vendor or repository secrets (§9.1).
 - **K6 — Stale writes are rejected.** Any receipt or mutation carrying a stale lease epoch or stale `base_rev` MUST be rejected (§7.1, §8.3).
@@ -895,7 +895,7 @@ When a notifier is configured, the kernel sends a daily digest. If it is not del
 **Retiring a node.** Its human owner may do so at any time; the team owner (`teuet init --owner`) only when it is lost or never sent a heartbeat. It gets no new leases, those in flight end normally, and then its token is revoked. It stays in history, audit and metrics; Now and Team show it with `--all`.
 
 **Member L3 selection.** One durable `hosted_l3_leases` row per member holds mode (`manual`, `hosted`, `paused`), runtime (an opaque name), epoch, hosting node and instance, proof digest and expiry. Without a row the epoch is 0 and ordinary planning works.
-- Every switch or pause compares the required expected epoch and advances it once, also for the same runtime or node. A manual switch grants a **120 s** lease at once; a hosted one waits for a host's pull; a pause keeps the runtime and clears the writer. Manual and paused modes block all hosts. The selection survives expiry and restart. Each transition, grant and renewal is audited as `host_l3.leased`.
+- Every switch or pause compares the required expected epoch and advances it once, also for the same runtime or node. A manual switch grants a **120 s** lease at once; a hosted one waits for a host's pull; a pause keeps the runtime and clears the writer. Manual and paused modes block all hosts. The selection survives expiry and restart. Each transition, grant and manual renewal is audited as `host_l3.leased`; a hosted renewal within the epoch only moves the times of the row.
 - `teuet l3 status` (`GET /api/v1/l3/status`) shows a member's human or L3 only their own selection and, as `problem`, what the host reports. It never supplies a proof or renews.
 - Only the human owner, without a session header, changes their own selection:
 
@@ -1400,7 +1400,10 @@ L0 sums these points at creation: 0–1 is S, 2–3 is M, 4 or more is L.
 
 ## Appendix B: Event catalog
 
-The audit events the kernel writes.
+The audit events the kernel writes. An event states a fact once and does not repeat what another event or an artifact holds:
+- The change `attempts` holds in `after` only the attempts that are new or have changed, and no `before`; the item holds the whole list. `dossier.retitled` holds the title and not the intent.
+- `run.queued` of an auditor, coordinator, proposer or rule review names its brief by hash in `artifact_hashes`. The brief is an artifact of type `log`, and a run that replaces this one names the same. The event holds the text itself when there is no artifact store, the store fails or the secret scan would change the text. While the artifact cannot be read, the run stays queued and other runs are leased.
+- Older events hold whole lists, intents and briefs. They stay as they are and are still read.
 
 | Family | Events |
 |---|---|

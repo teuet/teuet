@@ -83,7 +83,7 @@ func leaseReference(ctx context.Context, tx store.Reader, d *domain.Dossier, run
 		}
 		return renderReference(ctx, tx, items, run.Role)
 	case d != nil && (run.Role == domain.RunWorker || run.Role == domain.RunReviewer):
-		queued, lowest, err := queuedBrief(ctx, tx, run)
+		queued, lowest, _, err := queuedBrief(ctx, tx, run)
 		if err != nil || rebaseOnly(run, queued, lowest) {
 			return Reference{}, err
 		}
