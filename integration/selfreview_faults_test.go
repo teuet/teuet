@@ -462,17 +462,16 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	probe2 := `{"id":"probe-1","kind":"probe","spec":"test $(git rev-list --count HEAD) -ge 3","required":true,"fail_on_base":true}`
 	humanCheck := `{"id":"human-1","kind":"human","spec":"human signoff","required":true}`
 
-	// Create d1 and d2 via teuet do --detach while only exec-node (model low) is online so exec-node
-	// deterministically runs both workers at baseline $10/run without stealing node-audit's mid-tier
-	// auditor/proposer runs. Complexity S with fail_on_base keeps the workers at the low base tier.
+	// Both items name the runtime of node-exec for their workers. node-audit could take one too when
+	// node-exec is still being checked or has no room, but its script answers a worker with findings.
 	d1 := doEventItem(t, p.runJSON(
 		"do", "--detach", "--kr", string(kr), "--goal", "Primary scoped feature",
-		"--tag", "service", "--check", probe1, "--repo-target", targetJSON, "--complexity", "S",
+		"--tag", "service", "--check", probe1, "--repo-target", targetJSON, "--complexity", "S", "--capability", "fake",
 	), "created").ID
 	// d2 is code too, so it owes a passing probe as well as the human sign-off.
 	d2 := doEventItem(t, p.runJSON(
 		"do", "--detach", "--kr", string(kr), "--goal", "Audited scoped feature", "--tag", "service",
-		"--check", probe2, "--check", humanCheck, "--repo-target", targetJSON, "--depends-on", string(d1), "--complexity", "S",
+		"--check", probe2, "--check", humanCheck, "--repo-target", targetJSON, "--depends-on", string(d1), "--complexity", "S", "--capability", "fake",
 	), "created").ID
 	p.authorizeMerge(d1, "refs/heads/main")
 
@@ -501,20 +500,20 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	auditScript := filepath.Join(p.home, "audit.sh")
 	check(t, os.WriteFile(auditScript, []byte("case \"$TEUET_RUN_ROLE\" in\nreviewer)\n  printf 'Reviewed delivery.txt:1.\\nReview-Disposition: approve\\n'\n  ;;\n*)\n  cat \"$TEUET_FAKE_AUDIT_OUTPUT_FILE\"\n  ;;\nesac\n"), 0o700))
 
-	execNode := p.startNode("node-exec", "fake", "pool-exec", fixtureModels(domain.TierLow), []string{
-		"TEUET_FAKE_REMAINING_UNITS=20", "TEUET_FAKE_CAPACITY_UNITS=20", "TEUET_FAKE_COST=10.0",
-	}, repo, g)
-	p.poll("node-exec online", func() bool {
-		nodes := cliJSON[cliNow](p, "status").Nodes
-		return nodes.Value != nil && *nodes.Value == 1
-	})
+	// node-audit comes first, so every run has it free for d1 while node-exec still starts.
 	auditNode := auditHome.startNode("node-audit", "fake-audit", "pool-audit", fixtureModels(domain.TierMid), []string{
 		"TEUET_FAKE_REMAINING_UNITS=20", "TEUET_FAKE_CAPACITY_UNITS=20", "TEUET_FAKE_COST=20.0",
 		"TEUET_FAKE_SCRIPT=" + auditScript,
 		"TEUET_FAKE_AUDIT_OUTPUT_FILE=" + outputFile,
 	}, repo, g)
-	// Only exec-node has the delivery in its store, so d2 must be merged before audit-node can lease.
-	p.poll("d1 confirmed and d2 merged on exec-node", func() bool {
+	p.poll("node-audit online", func() bool {
+		nodes := cliJSON[cliNow](p, "status").Nodes
+		return nodes.Value != nil && *nodes.Value == 1
+	})
+	execNode := p.startNode("node-exec", "fake", "pool-exec", fixtureModels(domain.TierLow), []string{
+		"TEUET_FAKE_REMAINING_UNITS=20", "TEUET_FAKE_CAPACITY_UNITS=20", "TEUET_FAKE_COST=10.0",
+	}, repo, g)
+	p.poll("d1 confirmed and d2 merged", func() bool {
 		d2View := p.showFleetDossier(d2)
 		merged := false
 		for _, r := range d2View.Runs {
