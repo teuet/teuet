@@ -627,6 +627,7 @@ const (
 	AlertCredentialInvalid AlertKind = "credential_invalid"
 	AlertBudgetWarning     AlertKind = "budget_warning"
 	AlertFailover          AlertKind = "failover"
+	AlertDeadman           AlertKind = "deadman"
 	AlertDispatchStall     AlertKind = "dispatch_stall"
 	AlertReadyUnrunnable   AlertKind = "ready_unrunnable"
 	AlertIdleWait          AlertKind = "idle_wait"

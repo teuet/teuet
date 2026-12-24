@@ -333,8 +333,8 @@ func TestJoinStagesHashOnlyCredentialsAndPersistsTarget(t *testing.T) {
 		return []nodeagent.DiscoveredRuntime{{Spec: candidates[0], Qualified: true}, {Spec: candidates[1]}}, nil
 	}
 	var stdout, stderr bytes.Buffer
-	args := []string{"--home", home, "join", server, "--no-service", "--token-file", joinTokenFile(t, invite), "--member", "member-1", "--node", "node-1",
-		"--runtime", "qualified=fake", "--runtime", "unqualified=fake", "--repo", "repo-1=" + home, "--bind-l3", "--json"}
+	args := []string{"--home", home, "node", "join", server, "--no-service", "--token-file", joinTokenFile(t, invite), "--member", "member-1", "--node", "node-1",
+		"--runtime", "qualified=fake", "--runtime", "unqualified=fake", "--repo", "repo-1=" + home, "--bind-l3", "--bind-im", "notifier", "--json"}
 	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
 		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
 	}
@@ -342,7 +342,7 @@ func TestJoinStagesHashOnlyCredentialsAndPersistsTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("profile=%+v err=%v", profile, err)
 	}
-	// A profile that the removed --bind-im wrote still works.
+	// A profile with the notifier that joins up to 0.4 wrote stays readable.
 	profile.Notifier = "notifier"
 	raw, err := json.Marshal(profile)
 	if err != nil {
@@ -355,7 +355,7 @@ func TestJoinStagesHashOnlyCredentialsAndPersistsTarget(t *testing.T) {
 		t.Fatalf("older profile=%+v err=%v", got, err)
 	}
 	settings, err := readNodeConfig(home)
-	if err != nil || settings.RepoRoots["repo-1"] != home || len(settings.Runtimes) != 1 {
+	if err != nil || settings.RepoRoots["repo-1"] != home || len(settings.Runtimes) != 1 || settings.DeadmanNotifier != "notifier" {
 		t.Fatalf("settings=%+v err=%v", settings, err)
 	}
 	for kind, hash := range map[domain.PrincipalKind]domain.Hash{

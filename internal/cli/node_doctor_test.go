@@ -344,6 +344,33 @@ func TestDoctorReportsLearnedRouting(t *testing.T) {
 	}
 }
 
+func TestNodeDoctorChecksOutageReport(t *testing.T) {
+	for _, tc := range []struct {
+		file string
+		ok   bool
+		want []string
+	}{
+		{file: `{}`, ok: true, want: []string{" warn ", "no notify command is set", "tells nobody when the server stops", `"deadman_notifier": "/path/to/command"`, "node.json"}},
+		{file: `{"deadman_notifier":"sh"}`, ok: true, want: []string{" ok ", "reported once", "/sh"}},
+		{file: `{"deadman_notifier":"/no/such/command"}`, want: []string{" fail ", "/no/such/command", "nobody is told"}},
+	} {
+		home, cfg := nodeConfigFixture(t, tc.file)
+		checks, err := runNodeDoctor(t.Context(), home, nodeDoctorConfig{nodeRunConfig: cfg}, configNodeDeps(&configHost{}, &configNodeClient{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := findDoctorCheck(t, checks, "server outage")
+		if check.OK != tc.ok {
+			t.Errorf("%s: %+v", tc.file, check)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(check.line(), want) {
+				t.Errorf("%s: %q misses %q", tc.file, check.line(), want)
+			}
+		}
+	}
+}
+
 func TestNodeDoctorNotesUnconfiguredNotifier(t *testing.T) {
 	run := func(t *testing.T, configured bool) (int, string) {
 		t.Helper()
@@ -392,7 +419,7 @@ func TestNodeDoctorNotesUnconfiguredNotifier(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("doctor exited %d, want 0:\n%s", code, out)
 		}
-		if strings.Contains(out, "no notify command") {
+		if strings.Contains(out, "no notify command is set up") {
 			t.Fatalf("unexpected notifier note when configured:\n%s", out)
 		}
 	})

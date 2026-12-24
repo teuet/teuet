@@ -308,6 +308,7 @@ per-model routing control. For example, a node joined as `alice` at
 | `upgrade_policy` | `notify` (default), `auto` or `pinned <version>` | next upgrade check |
 | `isolate_user_config` | `true` runs agents with project-only settings | next run |
 | `repo_roots` | absolute path of the checkout for each repository ID, `""` for an external place | next heartbeat |
+| `deadman_notifier` | local command, without arguments, that reports an outage of the server; see below | restart |
 | `host_l3` | the [supervisor session](L3.md#hosted) that `teuet node run --host-l3` keeps alive | see there |
 
 `teuet node run` reads `node.json` at startup and checks it on every heartbeat.
@@ -326,6 +327,17 @@ node reports its repositories to the server at startup and after each change.
 This list replaces the one given by `--repo` when the node was registered. An ID
 the server does not know is refused by name and tried again on every heartbeat.
 Whose work the node takes does not change.
+
+**Hear that the server is gone.** A stopped server cannot tell anybody. Pick one
+machine other than the server's, set `"deadman_notifier": "/path/to/command"` in its
+`node.json` and restart the node, or run `teuet node join --bind-im /path/to/command`.
+The command follows the [notifier contract](EXTENSIONS.md#notifier); teuet ships
+none. When the server has not answered for 15 minutes, the node runs it once for that
+outage. It does the same when the server runs but cannot send messages or has
+delivered no daily digest for 25 hours. Without a node, `teuet deadman --interval 1m
+--notifier /path/to/command` does the same. To try the command, run `teuet deadman
+--max-unreachable 0` with `--server` set to an address where nothing answers and
+`--token-file` to a file with any token, from a `--home` of its own.
 
 Set `reserve` in a runtime declaration (for example, `"reserve": 10`) to leave that percentage of the account quota available for use outside the fleet; `100` keeps the fleet off the account completely: the node starts, qualifies and probes nothing for this runtime until you lower the value.
 Each model can be a name or an object with routing attributes. Nodes that share

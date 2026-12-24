@@ -308,6 +308,16 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 	if err != nil {
 		return err
 	}
+	if cfg.DeadmanNotifier != "" && !cfg.Once {
+		// It starts before anything that needs the server, which may already be gone.
+		server, err := api.NewClient(target.ClientConfig)
+		if err != nil {
+			return err
+		}
+		watchCtx, stop := context.WithCancel(ctx)
+		defer stop()
+		go watchServer(watchCtx, home, cfg.DeadmanNotifier, server, stderr)
+	}
 	// One authenticated GET serves both the doctor's server-reachability/repo-registration
 	// checks (logged as warnings, never blocking) and the registered-repository validation below.
 	registered, regErr := client.RepositoryIDs(ctx)

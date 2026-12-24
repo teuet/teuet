@@ -200,7 +200,7 @@ Acceptance relies on verifier evidence and human verdicts over worker self-repor
 
 ### Reliability and Idempotency
 
-The broker probes provider pools, while the kernel expires leases and sends a daily digest. Reclaiming an expired lease increments a monotonic `lease_epoch` fencing token checked not only at the kernel ledger but also by the node merge runner. External releases carry stable idempotency keys, and lost receipts require querying external state before retrying. (See SPEC §8.)
+The broker probes provider pools, while the kernel expires leases and sends a daily digest. A node on another machine watches the server itself and reports once when it is gone. Reclaiming an expired lease increments a monotonic `lease_epoch` fencing token checked not only at the kernel ledger but also by the node merge runner. External releases carry stable idempotency keys, and lost receipts require querying external state before retrying. (See SPEC §8.)
 
 ### Security Baseline
 

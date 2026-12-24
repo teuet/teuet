@@ -210,6 +210,7 @@ type operatorLedger interface {
 }
 
 type commandClient interface {
+	deadmanAPI
 	Me(ctx context.Context) (api.AuthMeResponse, error)
 	Now(ctx context.Context) (domain.NowView, error)
 	NowAll(ctx context.Context) (domain.NowView, error)

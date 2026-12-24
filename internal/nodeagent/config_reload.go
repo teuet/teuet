@@ -39,10 +39,10 @@ type NodeConfig struct {
 	// owner's global instructions, memory, skills, hooks, and MCP servers are excluded, while
 	// credentials and tools stay available (SPEC §12.2).
 	IsolateUserConfig bool `json:"isolate_user_config,omitzero"`
+	// DeadmanNotifier is the command the worker process runs to report that the server is gone (SPEC §8.2).
+	DeadmanNotifier string `json:"deadman_notifier,omitzero"`
 	// HostL3 is the L3 session `node run --host-l3` keeps alive (SPEC §7.8).
 	HostL3 *HostL3Spec `json:"host_l3,omitzero"`
-	// DeadmanNotifier was removed. It is read only to refuse the file with a message that says so.
-	DeadmanNotifier string `json:"deadman_notifier,omitzero"`
 }
 
 // ParseRuntimeSpec decodes one runtime declaration from JSON or name[:pool_id]=command [args...].
@@ -87,9 +87,6 @@ func ParseNodeConfig(data []byte) (NodeConfig, error) {
 }
 
 func (c NodeConfig) validate() error {
-	if c.DeadmanNotifier != "" {
-		return errors.New("deadman_notifier was removed, together with teuet deadman; delete it from this file")
-	}
 	seen := make(map[string]bool, len(c.Runtimes))
 	for _, spec := range c.Runtimes {
 		if seen[spec.Name] {
@@ -123,7 +120,7 @@ func (c NodeConfig) validate() error {
 }
 
 // ForProcess keeps the part of the file one process uses. The process that hosts a supervisor
-// takes no worker leases and leaves runtimes and upgrading to the workers. It
+// takes no worker leases and leaves runtimes, upgrading and the dead-man watcher to the workers. It
 // keeps the policy so that it does not report an upgrade the workers would not.
 func (c NodeConfig) ForProcess(hosting bool) (NodeConfig, error) {
 	if !hosting {
@@ -138,6 +135,9 @@ func (c NodeConfig) ForProcess(hosting bool) (NodeConfig, error) {
 
 // needsRestart names a changed setting that a running process cannot apply (SPEC §9.3).
 func (c NodeConfig) needsRestart(next NodeConfig) error {
+	if c.DeadmanNotifier != next.DeadmanNotifier {
+		return errors.New("a changed deadman_notifier needs a restart")
+	}
 	if c.HostL3 != nil && (c.HostL3.Member != next.HostL3.Member || c.HostL3.Runtime != next.HostL3.Runtime) {
 		return errors.New("a changed member or runtime in host_l3 needs a restart")
 	}

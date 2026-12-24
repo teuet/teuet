@@ -168,7 +168,8 @@ type ActiveRun struct {
 }
 
 // NotifierStatus reports whether L0 has a secondary push channel configured and how many of its
-// most recent P0 pushes failed in a row (SPEC §7.4, §1.3 K7); `teuet node doctor` reads it.
+// most recent P0 pushes failed in a row (SPEC §7.4, §1.3 K7); `teuet node doctor` and the
+// dead-man watcher read it.
 type NotifierStatus struct {
 	Configured          bool `json:"configured"`
 	ConsecutiveFailures int  `json:"consecutive_failures"`

@@ -17,6 +17,7 @@ import (
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -1216,6 +1217,65 @@ func (s *service) applyCoordinatorDecision(ctx context.Context, actor domain.Pri
 			Attempt:       res.Attempt,
 		}, nil
 	})
+}
+
+func (s *service) RecordDeadmanAlert(ctx context.Context, actor domain.Principal, req DeadmanAlertRequest) (domain.Alert, error) {
+	if actor.Kind != domain.PrincipalHuman && actor.Kind != domain.PrincipalNode {
+		return domain.Alert{}, ErrForbidden
+	}
+	period, message := strings.TrimSpace(req.PeriodKey), strings.TrimSpace(req.Message)
+	if period == "" || message == "" || !hasText(string(req.Addressee)) || req.Addressee == l0.ID {
+		return domain.Alert{}, invalid("deadman alert requires a period key, a message and a human addressee")
+	}
+	return write(ctx, s, actor, func(c command) (domain.Alert, error) {
+		rootKey := "deadman:" + period
+		open := domain.AlertOpen
+		alerts, err := c.tx.Alerts(ctx, &open)
+		if err != nil {
+			return domain.Alert{}, err
+		}
+		for _, a := range alerts {
+			if a.Kind == domain.AlertDeadman && a.RootCauseKey == rootKey {
+				return a, nil
+			}
+		}
+		alert := domain.Alert{
+			ID: s.ids.NewID(), Kind: domain.AlertDeadman, RootCauseKey: rootKey, Addressee: req.Addressee,
+			Tier: domain.InboxP0, Message: message, DossierIDs: []domain.ID{}, State: domain.AlertOpen, OpenedAt: c.at,
+		}
+		ev := c.event(domain.EventDeadmanAlert, domain.EntityAlert, alert.ID, nil)
+		ev.Detail.ReasonCode = period
+		if err := c.tx.InsertAlert(ctx, alert, ev); err != nil {
+			return domain.Alert{}, err
+		}
+		return alert, c.queueAlertPush(alert)
+	})
+}
+
+// endDeadmanAlerts resolves the alerts about a missing daily digest once one was delivered.
+func (c command) endDeadmanAlerts() error {
+	open := domain.AlertOpen
+	alerts, err := c.tx.Alerts(c.ctx, &open)
+	if err != nil {
+		return err
+	}
+	alerts = slices.DeleteFunc(alerts, func(a domain.Alert) bool { return a.Kind != domain.AlertDeadman })
+	if len(alerts) == 0 {
+		return nil
+	}
+	digests, err := c.tx.Digests(c.ctx, inbox.DigestDaily)
+	if err != nil {
+		return err
+	}
+	for _, a := range alerts {
+		if !inbox.DigestDelivered(digests, a.OpenedAt) {
+			continue
+		}
+		if err := audit.ResolveAlert(c.ctx, c.tx, c.s.ids, c.actor, a, c.at, "condition_cleared"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // --- Lifecycle adapters for coord and inbox processors ---

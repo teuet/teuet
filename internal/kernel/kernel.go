@@ -549,6 +549,13 @@ type ApplyCoordinatorDecisionResult struct {
 	Attempt       *domain.Attempt
 }
 
+// DeadmanAlertRequest records that a watcher on another machine missed the daily digest (SPEC §8.2).
+type DeadmanAlertRequest struct {
+	PeriodKey string
+	Addressee domain.ID
+	Message   string
+}
+
 // SubmitAuditFindingsRequest submits structured findings from a leased cross-vendor auditor run (SPEC §5.2–§5.4).
 type SubmitAuditFindingsRequest struct {
 	RunID      domain.ID
@@ -788,6 +795,7 @@ type Commands interface {
 	RecordSideEffect(context.Context, domain.Principal, RecordSideEffectRequest) (domain.SideEffect, error)
 	ResolveSideEffect(context.Context, domain.Principal, ResolveSideEffectRequest) (domain.SideEffect, error)
 	ApplyCoordinatorDecision(context.Context, domain.Principal, ApplyCoordinatorDecisionRequest) (ApplyCoordinatorDecisionResult, error)
+	RecordDeadmanAlert(context.Context, domain.Principal, DeadmanAlertRequest) (domain.Alert, error)
 
 	// Self-review and evolution commands (SPEC §5, §6).
 	SubmitAuditFindings(context.Context, domain.Principal, SubmitAuditFindingsRequest) ([]domain.AuditFinding, error)

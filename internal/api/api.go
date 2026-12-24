@@ -24,7 +24,7 @@ const (
 	// TransportUnix serves a private 0600 Unix socket inside a 0700 home directory; requests without
 	// an Authorization header fall back to Config.LocalOwner.
 	TransportUnix TransportKind = "unix"
-	// TransportHTTP serves a network HTTP/HTTPS listener; every API/node endpoint requires
+	// TransportHTTP serves a network HTTP/HTTPS listener; every API/node/deadman endpoint requires
 	// an authenticated Bearer token or HttpOnly session cookie (never an implicit owner fallback).
 	TransportHTTP TransportKind = "http"
 )

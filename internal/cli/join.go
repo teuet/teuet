@@ -32,6 +32,7 @@ type joinConfig struct {
 	profile      remoteProfile
 	runtimes     []nodeagent.RuntimeSpec
 	repoRoots    map[domain.ID]string
+	bindIM       string
 	request      kernel.JoinRequest
 	linkFile     string
 	noService    bool
@@ -71,6 +72,7 @@ func parseJoinArgs(args []string) (joinConfig, error) {
 	quota := p.String("quota-sharing", string(domain.QuotaOwnOnly), "own_only or team_pool")
 	hooks := p.Bool("install-hooks", false, "install Git protection hooks for mapped checkouts")
 	bindL3 := p.Bool("bind-l3", false, "use the joined L3 credential for l3 brief")
+	bindIM := p.String("bind-im", "", "command this machine runs to report that the server is gone (deadman_notifier in node.json)")
 	if err := p.parse(args); err != nil {
 		return joinConfig{}, err
 	}
@@ -117,7 +119,7 @@ func parseJoinArgs(args []string) (joinConfig, error) {
 		profile: remoteProfile{
 			Server: server, MemberID: id, NodeID: reg.ID, BindL3: *bindL3,
 		},
-		runtimes: *runtimes, repoRoots: roots,
+		runtimes: *runtimes, repoRoots: roots, bindIM: strings.TrimSpace(*bindIM),
 		request: kernel.JoinRequest{
 			MemberID: id, Timezone: *timezone, DeputyID: *deputy,
 			Node: &kernel.RegisterNodeRequest{ID: reg.ID, Owner: id, AcceptFrom: reg.AcceptFrom,
@@ -367,6 +369,7 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 		settings.RepoRoots = make(map[domain.ID]string)
 	}
 	maps.Copy(settings.RepoRoots, cfg.repoRoots)
+	settings.DeadmanNotifier = cmp.Or(cfg.bindIM, settings.DeadmanNotifier)
 	if err := saveJoinSettings(home, settings); err != nil {
 		return err
 	}

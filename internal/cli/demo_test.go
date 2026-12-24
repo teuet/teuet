@@ -29,7 +29,7 @@ import (
 var demoWriteRoutes = []string{
 	"/api/v1/objectives", "/api/v1/key-results", "/api/v1/dossiers", "/api/v1/verdicts",
 	"/api/v1/asks", "/api/v1/tokens", "/api/v1/members/profile", "/api/v1/grants",
-	"/node/heartbeat", "/node/pull-lease", "/node/receipt",
+	"/node/heartbeat", "/node/pull-lease", "/node/receipt", "/deadman/alert",
 }
 
 // TestDemoModeNeverWritesTheLedger pins requirement 1 (SPEC §14.4): `teuet serve --demo` opens

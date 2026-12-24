@@ -277,6 +277,24 @@ func checkServerNotifier(ctx context.Context, client nodeagent.KernelClient) (do
 	}, true
 }
 
+// checkOutageReport says whether this machine tells anybody that the server is gone (SPEC §8.2).
+func checkOutageReport(command string) doctorCheck {
+	check := doctorCheck{Name: "server outage", OK: true}
+	if command == "" {
+		check.Warning = true
+		check.Detail = "no notify command is set on this machine, so it tells nobody when the server stops, cannot send messages or misses its daily digest"
+		check.Hint = fmt.Sprintf(`on one machine other than the server's, set "deadman_notifier": "/path/to/command" in %s and restart the node`, nodeagent.NodeConfigName)
+		return check
+	}
+	path, err := resolveExecutable(command)
+	if err != nil {
+		return doctorCheck{Name: check.Name, Detail: fmt.Sprintf("cannot run %q, so nobody is told when the server stops", command),
+			Hint: "set deadman_notifier in " + nodeagent.NodeConfigName + " to an executable command and restart the node"}
+	}
+	check.Detail = "reported once with " + path
+	return check
+}
+
 // logDoctorWarnings runs the same checks `teuet node doctor` reports and logs one
 // line per warning or failed check, without blocking `node run` (SPEC §9.3): a joining machine
 // should see its environment traps, not be refused work over them.
@@ -323,7 +341,7 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 			return nil, err
 		}
 	}
-	checks := nodeDoctorChecks(ctx, cfg, registered, regErr, true)
+	checks := append(nodeDoctorChecks(ctx, cfg, registered, regErr, true), checkOutageReport(cfg.DeadmanNotifier))
 	if regErr == nil {
 		if note, ok := checkServerNotifier(ctx, client); ok {
 			checks = append(checks, note)

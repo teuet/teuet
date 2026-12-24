@@ -112,6 +112,7 @@ func TestAggregateAlertKinds(t *testing.T) {
 	}{
 		{domain.AlertCredentialInvalid, domain.InboxP1, "credential_invalid:pool-1", domain.InboxP0},
 		{domain.AlertBudgetStop, domain.InboxFYI, "budget:100:team", domain.InboxP0},
+		{domain.AlertDeadman, domain.InboxFYI, "deadman:2030-06-02", domain.InboxP0},
 		{domain.AlertBudgetWarning, "", "budget:70:team", domain.InboxP1},
 		{domain.AlertFailover, "", "failover:pool-1", domain.InboxP1},
 		{domain.AlertDispatchStall, "", "dispatch_stall:codex", domain.InboxP1},

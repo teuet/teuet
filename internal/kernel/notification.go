@@ -122,19 +122,23 @@ func (s *service) flushNotifications(ctx context.Context) {
 		}
 	}
 	for _, row := range state.rows {
-		if row.Kind != domain.EventInboxPushRequested || accepted[row.EventID] || failed[row.EventID] == digestPeriodExpired {
+		if row.Kind != domain.EventInboxPushRequested || accepted[row.EventID] {
 			continue
 		}
-		if row.EntityKind == domain.EntityDigest && state.expired[row.EntityID] {
+		digest := row.EntityKind == domain.EntityDigest
+		if digest && failed[row.EventID] == digestPeriodExpired {
+			continue
+		}
+		if digest && state.expired[row.EntityID] {
 			_ = s.acknowledgePush(ctx, row, false, digestPeriodExpired)
 			continue
 		}
 		delivery, cancel := context.WithTimeout(ctx, 5*time.Second)
 		ok, reason := inbox.SendPush(delivery, s.cfg.Notifier, row)
 		cancel()
-		if ok || (row.EntityKind == domain.EntityDigest && failed[row.EventID] != reason) {
+		if ok || ((digest || row.Detail.ReasonCode == string(domain.InboxP0)) && failed[row.EventID] != reason) {
 			// The originating command has committed. A failed acknowledgement leaves
-			// the same delivery ID pending for the next sweep within its period.
+			// the same delivery ID pending for retry.
 			_ = s.acknowledgePush(ctx, row, ok, reason)
 		}
 	}
