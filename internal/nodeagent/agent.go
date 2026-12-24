@@ -1320,12 +1320,16 @@ func transientNetworkError(err error) bool {
 // acquireAdapter gives a run an adapter process of its own. An adapter runs one
 // operation at a time, so while another run holds the qualified adapter this
 // run starts another process of the same qualified command, closed when it ends.
+// A kept adapter whose process ended with a cancelled run is replaced by a new process.
 func (a *agent) acquireAdapter(ctx context.Context, name string, qualified plugin.Runtime, spec RuntimeSpec) (plugin.Runtime, func(), error) {
 	a.mu.Lock()
-	if qualified != nil && a.runtimes[name] == qualified && a.inUse[qualified] == 0 {
-		if a.inUse == nil {
-			a.inUse = make(map[plugin.Runtime]int)
-		}
+	kept := qualified != nil && a.runtimes[name] == qualified && a.inUse[qualified] == 0
+	c, ok := qualified.(interface{ Closed() bool })
+	closed := kept && ok && c.Closed()
+	if a.inUse == nil {
+		a.inUse = make(map[plugin.Runtime]int)
+	}
+	if kept && !closed {
 		a.inUse[qualified] = 1
 		a.mu.Unlock()
 		return qualified, func() { a.releaseQualifiedAdapter(qualified) }, nil
@@ -1334,6 +1338,16 @@ func (a *agent) acquireAdapter(ctx context.Context, name string, qualified plugi
 	rt, err := a.host.StartRuntime(ctx, spec.Command, spec.Args...)
 	if err != nil {
 		return nil, nil, err
+	}
+	if closed {
+		a.mu.Lock()
+		if a.runtimes[name] == qualified {
+			a.runtimes[name] = rt
+			a.inUse[rt] = 1
+			a.mu.Unlock()
+			return rt, func() { a.releaseQualifiedAdapter(rt) }, nil
+		}
+		a.mu.Unlock()
 	}
 	return rt, func() { _ = rt.Close() }, nil
 }

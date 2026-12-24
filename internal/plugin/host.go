@@ -272,6 +272,16 @@ func (r *hostRuntime) Close() error {
 	return nil
 }
 
+// Closed reports that the process has ended for good, for example because it did not answer a cancel.
+func (r *hostRuntime) Closed() bool {
+	select {
+	case <-r.closed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Pgid reports the adapter leader's own pid, which detachedCommand's Setpgid also makes
 // its process group ID. It is unknown once the process has exited.
 func (r *hostRuntime) Pgid() (int, bool) {
