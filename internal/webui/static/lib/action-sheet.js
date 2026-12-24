@@ -1,5 +1,5 @@
-// The held confirm sheet: only hold-weight actions (irreversible or high-risk approve, cancel) open it; every other
-// action is optimistic (lib/optimistic.js). It is a bottom sheet on a phone, the shell modal on a wide screen. Its weight comes from L0 facts the view already carries (reversibility/risk, Ask kind), never from
+// The confirm sheet is used for hold-weight actions and Ask answers that need a confirmation form.
+// It is a bottom sheet on a phone, the shell modal on a wide screen. Its weight comes from L0 facts the view already carries (reversibility/risk, Ask kind), never from
 // the client; a fact that is unavailable takes the heaviest weight (K7). Between tap and projection it shows only its
 // own pending marker, labelled as this device's, never fleet state (K4).
 
@@ -208,18 +208,22 @@ export function openActionSheet(ctx, spec) {
 
 const handleOf = (c) => c?.handle || c?.dossier_id || "";
 
+export const isCommentContinuation = (ask, option) =>
+  option === "continue" && /^publication_comments:[^:]+:(review|owner):/.test(ask.root_cause_key);
+
 export function openAskSheet(ctx, ask, option, settled) {
   const weight = askWeight(ask, option);
+  const recordReason = isCommentContinuation(ask, option);
   return openActionSheet(ctx, {
     key: `ask:${ask.id}:${option}`,
     label: t("action.answerAs", { option }),
     title: t("action.sheet.askTitle", { option }),
     facts: [[t("action.fact.question"), ask.question || ask.id], [t("action.fact.kind"), ask.kind || t("common.unavailable")]],
     weight,
-    reasonRecorded: false,
+    reasonRecorded: recordReason,
     confirm: t("action.answerAs", { option }),
     tone: weight === "hold" ? "btn-danger" : "btn-primary",
-    build: () => act.askAnswerRequest({ askId: ask.id, option }),
+    build: (reason) => act.askAnswerRequest({ askId: ask.id, option, reason: recordReason ? reason : undefined }),
     settled,
   });
 }

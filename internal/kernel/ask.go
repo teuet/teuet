@@ -496,6 +496,11 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 		if ask.State == domain.AskAnswered && sameOptional(option, ask.AnswerOption) && sameOptional(req.VerdictID, ask.AnswerVerdict) {
 			return ask, nil
 		}
+		if strings.HasPrefix(ask.RootCauseKey, commentAsk) && slices.Contains([]string{"continue", "ask owner", "park"}, req.Option) {
+			if err := c.requireCommentTarget(ask); err != nil {
+				return domain.Ask{}, err
+			}
+		}
 		if ask.State != domain.AskOpen || !c.at.Before(ask.Deadline) || c.at.Before(ask.OpenedAt) {
 			return domain.Ask{}, store.ErrConflict
 		}
@@ -541,7 +546,7 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 		}
 		// The Ask is closed first: dispatch queues no run while a blocking Ask is open.
 		if option != nil {
-			if err := c.applyAnswer(ask, *option); err != nil {
+			if err := c.applyAnswer(ask, *option, req.Reason); err != nil {
 				return domain.Ask{}, err
 			}
 		}
@@ -777,7 +782,7 @@ func (c command) answeringGrant(ask domain.Ask) (domain.ID, error) {
 
 // applyAnswer applies what an answered hold, operation or post-merge regression Ask means for
 // its item (SPEC §4.5, §4.10). Every other Ask only records its answer.
-func (c command) applyAnswer(ask domain.Ask, option string) error {
+func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
 	_, _, probeID, regression := parsePostMergeRegressionKey(ask.RootCauseKey)
 	external := strings.HasPrefix(ask.RootCauseKey, domain.ExternalChangeAskPrefix)
 	comments := strings.HasPrefix(ask.RootCauseKey, commentAsk)
@@ -790,7 +795,7 @@ func (c command) applyAnswer(ask domain.Ask, option string) error {
 	switch {
 	case err != nil || (!regression && domain.TerminalState(d.State)):
 	case comments:
-		return c.answerCommentAsk(d, ask, option)
+		return c.answerCommentAsk(d, ask, option, reason)
 	case stopped:
 		if d.Operation() != "" && d.State != domain.DossierParked {
 			_, err = c.park(d, domain.ParkReason{Kind: domain.ParkSteer, Text: "The owner stopped the operation on " + d.Operation()}, domain.EventDetail{ReasonCode: "ask_answered:" + option})
@@ -801,7 +806,7 @@ func (c command) applyAnswer(ask domain.Ask, option string) error {
 	case regression && d.State == domain.DossierParked:
 		// L2 stopped the item. The answer settles the check, so it continues.
 		if _, err = c.reactivate(d, domain.EventDetail{ReasonCode: "ask_answered:" + option}); err == nil {
-			err = c.applyAnswer(ask, option)
+			err = c.applyAnswer(ask, option, reason)
 		}
 	case regression && option == postMergeRerunOption:
 		// No disposition: a pass confirms the item, another failure opens a new Ask.
