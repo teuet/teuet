@@ -1234,6 +1234,39 @@ func TestSteerCapabilityNeedsGoalScope(t *testing.T) {
 	}
 }
 
+func TestRouteChangesCaps(t *testing.T) {
+	for _, tc := range []struct {
+		args, err, text string
+		tokens          *int64
+		wall            *time.Duration
+	}{
+		{args: "--tokens-cap 2000 --wall-cap 3h", text: "Budget: tokens=2000, wall=3h0m0s", tokens: ptr(int64(2000)), wall: ptr(3 * time.Hour)},
+		{args: "--wall-cap none", text: "Budget: no caps", wall: ptr(time.Duration(0))},
+		{args: "--tokens-cap 0", err: "greater than 0"},
+		{args: "--wall-cap -1h", err: "greater than 0"},
+	} {
+		op, err := parseOperator(strings.Fields("route d-1 " + tc.args))
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%s: %v, want %q", tc.args, err, tc.err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		l0 := &routes{steerResult: steer.Result{Outcome: steer.Applied}}
+		out, err := op.run(t.Context(), &operator{l0: l0, actor: testActor}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := l0.invoked[len(l0.invoked)-1].(steer.Request).Payload
+		if !reflect.DeepEqual(payload, domain.SteerPayload{TokensCap: tc.tokens, WallCap: tc.wall}) || !strings.Contains(out.text, tc.text) {
+			t.Errorf("%s: payload %+v, text %q", tc.args, payload, out.text)
+		}
+	}
+}
+
 func TestWeightFlagIsRefused(t *testing.T) {
 	var out bytes.Buffer
 	code := Run(t.Context(), strings.Fields("do --kr kr-1 --weight standard Ship"), nil, &out, &out)

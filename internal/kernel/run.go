@@ -96,18 +96,18 @@ func accountedCost(runs []domain.Run) (total float64, basis domain.Basis) {
 	return total, basis
 }
 
-// budgetBlocked reports whether the dossier's execution runs have exhausted its own token
-// or wall-time cap (SPEC §10.1). Cost is observed only and never blocks.
-func (c command) budgetBlocked(d domain.Dossier) (bool, error) {
+// budgetBlocked names the token or wall-time cap that the dossier's execution runs have
+// exhausted, or "" (SPEC §10.1). Cost is observed only and never blocks.
+func (c command) budgetBlocked(d domain.Dossier) (string, error) {
 	if d.Budget.TokensCap == nil && d.Budget.WallCap == nil {
-		return false, nil
+		return "", nil
 	}
 	runs, err := c.tx.Runs(c.ctx, &d.ID)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	facts := dispatch.NewBudgetFacts([]domain.Dossier{d}, runs, c.at, "")
-	return facts.Dossier(d).CapReached(d.Budget) != "", nil
+	return facts.Dossier(d).CapReached(d.Budget), nil
 }
 
 func deliveryClass(kind domain.ArtifactType) bool {

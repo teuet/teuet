@@ -239,12 +239,14 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 			return "dependencies_unconfirmed", "", nil
 		}
 	}
-	stopped, err := c.budgetStopped(d)
-	if err != nil {
-		return "", "", err
-	}
-	if stopped {
-		return "dossier_cap_reached", "", nil
+	if run.Role != domain.RunMerge { // a merge or publication uses no model, so no cap holds it
+		stopped, err := c.budgetStopped(d)
+		if err != nil {
+			return "", "", err
+		}
+		if stopped {
+			return "dossier_cap_reached", "", nil
+		}
 	}
 	if req.Action == domain.ActionMerge {
 		review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)

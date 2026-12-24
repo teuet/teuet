@@ -68,9 +68,10 @@ func (b BudgetFacts) reservation(d domain.Dossier, role domain.RunRole, tier dom
 }
 
 // capReached names the dossier cap that holds a candidate run back, or "" when it may
-// dispatch. Meta and shadow runs are not the dossier's execution and are never held.
+// dispatch. Meta and shadow runs are not the dossier's execution, and verifier and merge
+// runs use no model: none of them is ever held.
 func (b BudgetFacts) capReached(d domain.Dossier, role domain.RunRole, shadow bool) string {
-	if domain.MetaRole(role) || shadow {
+	if domain.MetaRole(role) || isDeterministicRole(role) || shadow {
 		return ""
 	}
 	return b.Dossier(d).CapReached(d.Budget)

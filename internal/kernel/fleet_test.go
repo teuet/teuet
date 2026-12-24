@@ -846,6 +846,13 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		equal(t, "invalid targets opened no asks", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
 	})
 
+	workerDeploys := func(ff *fleetFixture, run domain.Run, req *CheckSideEffectRequest) {
+		run.Role = domain.RunWorker
+		ff.db.tx.runs[run.ID] = run
+		req.Action, req.Target, req.Publish = domain.ActionDeploy, "release", nil
+		req.OpID = domain.SideEffectOpID(req.DossierID, req.IntentRev, req.Action, req.Target)
+	}
+
 	// Table-driven guard rejections.
 	for _, tc := range []struct {
 		name    string
@@ -911,7 +918,8 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		},
 		{
 			name: "budget stopped when the dossier token cap is spent",
-			prepare: func(ff *fleetFixture, d domain.Dossier, _ domain.Run, _ *CheckSideEffectRequest) {
+			prepare: func(ff *fleetFixture, d domain.Dossier, run domain.Run, req *CheckSideEffectRequest) {
+				workerDeploys(ff, run, req) // a cap never holds a merge
 				d.Budget.TokensCap = ptr(int64(0))
 				ff.db.tx.dossiers[d.ID] = d
 			},
@@ -919,7 +927,8 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		},
 		{
 			name: "budget stopped when the dossier wall-time cap is spent",
-			prepare: func(ff *fleetFixture, d domain.Dossier, _ domain.Run, _ *CheckSideEffectRequest) {
+			prepare: func(ff *fleetFixture, d domain.Dossier, run domain.Run, req *CheckSideEffectRequest) {
+				workerDeploys(ff, run, req) // a cap never holds a merge
 				d.Budget.WallCap = ptr(time.Duration(0))
 				ff.db.tx.dossiers[d.ID] = d
 			},

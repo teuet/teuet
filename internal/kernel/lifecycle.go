@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -297,6 +298,9 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 		(actor.Kind != domain.PrincipalL3 || req.OnBehalfOf == nil || !memberID(*req.OnBehalfOf) || !hasText(req.SourceMsgID)) {
 		return steer.Result{}, ErrForbidden
 	}
+	if (req.Payload.TokensCap != nil || req.Payload.WallCap != nil) && actor.Kind != domain.PrincipalHuman {
+		return steer.Result{}, fmt.Errorf("%w: only the owner, a person, changes a cap", ErrForbidden)
+	}
 	token := req.ActionToken
 	req.ActionToken = ""
 	asked := req
@@ -522,6 +526,10 @@ func (c *steerEffects) planSteer(d domain.Dossier, event domain.Steer) (*correct
 				return nil, err
 			}
 		}
+		plan.next.Budget = event.Payload.BudgetAfter(d.Budget)
+		if err := checkDossierBudget(plan.next.Budget); err != nil {
+			return nil, err
+		}
 		if len(plan.changes) == 0 && c.now && steer.KeepsIntent(event) &&
 			(event.Payload.RequiredCapabilities != nil || event.Payload.MinModelTier != nil) {
 			// The same routing with --now still ends the runs it forbids, and is recorded.
@@ -532,7 +540,7 @@ func (c *steerEffects) planSteer(d domain.Dossier, event domain.Steer) (*correct
 			plan.changes = []domain.FieldChange{{Field: "required_capabilities", Before: same, After: same}}
 		}
 		c.checks = checkChanges(d.Intent.Acceptance, intent.Acceptance, event.Payload.Intent)
-		if len(plan.changes) == 0 && intent.SHA256 == d.Intent.SHA256 &&
+		if len(plan.changes) == 0 && intent.SHA256 == d.Intent.SHA256 && reflect.DeepEqual(plan.next.Budget, d.Budget) &&
 			domain.EqualRepoTargets(targets, d.RepoTargets) && slices.Equal(plan.next.DependsOn, d.DependsOn) {
 			plan.reaffirm = true
 			c.plan = plan

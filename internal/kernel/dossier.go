@@ -741,12 +741,18 @@ func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
 	if kr.Paused {
 		return domain.WaitL3, nil
 	}
-	if d.State == domain.DossierOpen || d.State == domain.DossierRunning {
-		blocked, err := c.budgetBlocked(d)
+	if d.State == domain.DossierOpen || d.State == domain.DossierRunning || d.State == domain.DossierDelivered && !isFleetWait(d.WaitingOn) {
+		reached, err := c.budgetBlocked(d)
 		if err != nil {
 			return "", err
 		}
-		if blocked {
+		held := reached != ""
+		if held && d.State == domain.DossierDelivered {
+			if held, err = c.reviewToStart(d); err != nil {
+				return "", err
+			}
+		}
+		if held {
 			return domain.WaitBudget, nil
 		}
 	}
@@ -789,6 +795,22 @@ func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
 	return depWait, nil
 }
 
+// reviewToStart reports whether the delivery still owes a review that no node has taken.
+func (c command) reviewToStart(d domain.Dossier) (bool, error) {
+	review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
+	if err != nil || review.Cleared || review.Failed || review.SmallPending {
+		return false, err
+	}
+	if slices.ContainsFunc(review.Runs, func(r domain.Run) bool {
+		return r.EndedAt == nil && r.LeaseEpoch > 0 && r.IntentRev == d.Intent.Rev && r.ShadowProposalID == nil &&
+			(r.Role == domain.RunReviewer || r.Role == domain.RunWorker)
+	}) {
+		return false, nil
+	}
+	trial, err := dispatch.OnTrial(c.ctx, c.tx, d)
+	return trial == nil, err
+}
+
 func isFleetWait(w domain.WaitingOn) bool {
 	return w == domain.WaitNode || w == domain.WaitQuota || w == domain.WaitL2 || w == domain.WaitL3
 }
@@ -810,6 +832,8 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 		// An outside wait is secondary to an existing quota or escalation hold.
 	case after.State == domain.DossierParked && wait == domain.WaitNone:
 		after.WaitingOn = domain.WaitNone
+	case wait == domain.WaitBudget && after.State == domain.DossierDelivered && before.State != after.State:
+		after.WaitingOn = domain.WaitNone // queueing the review sets the wait and names the cap
 	case wait != domain.WaitNone:
 		after.WaitingOn = wait
 	case after.WaitingOn != before.WaitingOn:
@@ -820,6 +844,11 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 		after.WaitingOn = before.WaitingOn
 	default:
 		after.WaitingOn = domain.WaitNone
+	}
+	if kind == domain.EventDossierWaitingChanged && detail.ReasonCode == "" && after.WaitingOn == domain.WaitBudget {
+		if detail.ReasonCode, err = c.budgetBlocked(after); err != nil {
+			return domain.Dossier{}, err
+		}
 	}
 	fields := []struct {
 		name          string

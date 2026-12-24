@@ -114,7 +114,7 @@ Exactly five core objects exist. Adding a sixth REQUIRES removing one (§15).
 | `approach` | text? | Current hypothesis. A redesign or patch brief replaces it (§4.5). |
 | `priority` | int? | Dossier steer priority (non-negative; lower numbers come first within the Objective, §7.3). Distinct from Objective priority. |
 | `policy_pack_ver` | version | **Pinned at creation** (§6.6). |
-| `budget` | {tokens_cap, cost_cap, wall_cap} | Dossier caps (§10.1): an exhausted `tokens_cap` or `wall_cap` holds new runs, so L0 refuses one that is not greater than 0 at creation; `cost_cap` is an observed reference only. |
+| `budget` | {tokens_cap, cost_cap, wall_cap} | Dossier caps (§10.1): an exhausted `tokens_cap` or `wall_cap` holds new model runs. L0 refuses one that is not above 0; `cost_cap` is an observed reference only. |
 | `park_reason` | {kind, text, reactivate_when?}? | Required when `state=parked`. |
 | `delivery` | {artifact_sha256, intent_rev, delivered_at}? | Set at T3. |
 | `confirmed_at` | ts? | Set at T4. |
@@ -259,13 +259,13 @@ Progress and status are L0-computed read-model fields, never stored, derived fre
 | `kind` | enum{append_only, state_mutating} | |
 | `scope` | enum{info, goal_acceptance, approach, priority, park, cancel, reactivate} | `info` ⇔ `append_only`; all others are `state_mutating`. |
 | `base_rev` | int | REQUIRED for `state_mutating`. `teuet steer` and `teuet route` read the current revision when none is given. |
-| `payload` | object | Scope-selected; see §2.1. A `goal_acceptance` payload names what changes: `intent` (`goal`, `title`, `acceptance`), `repo_targets`, `depends_on`, `required_capabilities`, `min_model_tier` (`none` clears it). L0 keeps what it omits, also the `paths_hint` of a repository that stays; an empty list clears (`none` on the command line), but checks of active rules stay (§6.5). The result, also of a replay, lists the checks added, removed and kept by a rule; a clear that would change nothing is refused and names those kept. With only a title or routing, L0 keeps the intent revision, delivery, and evidence. Unknown dependencies and cycles are refused. A change to the goal text clears the approach in the same revision. A `priority` payload sets `priority` (§2.1) for queued runs from the next pull on. An `info` payload carries a `note`. `decision` marks it as a decision; `replaces` names the one, on any item, that it makes invalid (`teuet say <item> --decision "<text>" [--replaces <decision>]`). `teuet decisions [--kr <key result>]` lists the valid ones, redacted, with author and date. |
+| `payload` | object | Scope-selected; see §2.1. A `goal_acceptance` payload names what changes: `intent` (`goal`, `title`, `acceptance`), `repo_targets`, `depends_on`, `required_capabilities`, `min_model_tier` (`none` clears it), `tokens_cap`, `wall_cap` (0 removes one; only the owner, a person). L0 keeps what it omits, also a kept repository's `paths_hint`; an empty list clears (`none` on the command line), but checks of active rules stay (§6.5). The result, also of a replay, lists the checks added, removed and kept by a rule; a clear that would change nothing is refused and names those kept. A title, routing or cap alone keeps the intent revision, delivery, and evidence. Unknown dependencies and cycles are refused. A change to the goal text clears the approach in the same revision. A `priority` payload sets `priority` (§2.1) for queued runs from the next pull on. An `info` payload carries a `note`. `decision` marks it as a decision; `replaces` names the one, on any item, that it makes invalid (`teuet say <item> --decision "<text>" [--replaces <decision>]`). `teuet decisions [--kr <key result>]` lists the valid ones, redacted, with author and date. |
 | `unsolicited` | bool | Computed by the kernel. Default true. False only when the steer cites an open Ask addressed to the author, inside that Ask's window, whose dossiers include this one. Feeds *active correction* (§13.1). |
 | `live?` | bool | `info`-only, never on a decision: `teuet say <item> <text>` reaches `target_run_id`, the active worker run, if its adapter declares `inject` (§12.2), else the next worker brief. A run that fails or is lost leaves it unread. L0 never reviews or merges past an unread message: it ends those runs and continues the worker session. A text that starts with `For the reviewer` waits for a reviewer that has not started. Once the delivery is landing or landed, `say` is refused and names `teuet reopen`. `delivered_at` and replies are unaudited. |
 
-`teuet route <item> [<entry>...] [--tier <tier>|none]` uses the same payload. The supplied entries replace the list. It retries once after a stale response if routing is unchanged, and reports the old and current routing.
+`teuet route <item> [<entry>...] [--tier <tier>|none] [--tokens-cap <n>|none] [--wall-cap <d>|none]` uses the same payload. Entries replace the list. It retries once when stale if routing is unchanged, and reports old and current routing.
 
-Routing changes replace incompatible queued bindings immediately. Unbound queued runs use the new routing at lease time. Leased runs finish the round by default and their deliveries count on the current intent revision. A goal revision replaces outdated queued work and immediately ends outdated reviews. A leased worker can finish its round, and its receipt settles the run without delivering on the new revision. The next worker continues as in §8.7, with the changes between intent revisions in its brief. Use `--now` with `teuet route` or `teuet steer` to end affected leased runs immediately. Both report ended and continuing runs. Platform refusal, account failure, cancel, and park still end affected work immediately.
+Routing changes replace incompatible queued bindings at once. Unbound queued runs use the new routing at lease time. Leased runs finish the round by default and their deliveries count. A goal revision replaces outdated queued work and immediately ends outdated reviews. A leased worker can finish its round, and its receipt settles the run without delivering on the new revision. The next worker continues as in §8.7, its brief naming the changes. Use `--now` with `teuet route` or `teuet steer` to end affected leased runs at once. Both report ended and continuing runs. Platform refusal, account failure, cancel, and park still end affected work at once.
 
 ---
 
@@ -408,7 +408,7 @@ A recorded approval that leaves the item open returns `open_reason`: the first t
 | Acceptance failure, rework attempts `< 2` | L2 (wake) or human/L3 (approach steer) | `patch` (same approach) or `redesign` | Yes |
 | Acceptance failure, rework attempts `>= 2` | Kernel | Escalate to L3 (`waiting_on=l3`, reason `rework_cap`): revise intent, split, or accept gap. No further L2 wake. | No |
 | Ambiguous intent at any point | L2 | `escalate_intent` to L3 / human | No |
-| Dossier token or wall-time cap reached | Kernel | Hold new runs (`waiting_on=budget`); never park (§10.1) | No |
+| Dossier token or wall-time cap reached | Kernel | Hold model runs (`waiting_on=budget`); never park (§10.1) | No |
 
 **Rework limit per goal revision.** The limit counts the recorded attempts of the current goal revision that count against the budget. A new goal revision starts a fresh count. Later rejections at the limit go to the L3 and add no counted attempt. The item page and `teuet show` state instead how often the item was delivered and how many goal revisions it had ("delivered 5 times, 3 goal revisions"). A delivery is a run receipt or an observed commit that delivers; a mechanical rebase of an approved delivery (the delivery after a merge-conflict rework of a delivery that cleared review) does not count as another delivery.
 
@@ -504,7 +504,7 @@ Changing the taxonomy is a metric-definition change (forbidden zone, §6.10).
 ### 4.10 Side-effect fencing and idempotency
 Every external side effect (push, merge, deploy, publish, delete, message send on behalf of a human) MUST carry `{dossier_id, run_id, lease_epoch, op_id}` where `op_id = sha256(dossier_id, intent_rev, action, target)` is stable across retries.
 1. **Fence:** immediately before acting, the caller MUST present the epoch and fresh nonce issued with its lease, and the kernel MUST reject a mismatch as stale ownership. The kernel MUST store only the nonce hash on the lease and operation grant, and MUST check the nonce echoed in the side-effect receipt against that grant. For a protected merge, the final fence request carries the candidate commit (`Publish.NewOID`) and leased publication target (`Publish.PublishTo`): in the same transaction L0 compares `Publish.PublishTo` against the current registration, refuses a mismatch without pushing (so the merge is leased again with the current target), and records the candidate commit and granted target before the push.
-2. **Final check** for irreversible actions (§9.7): dossier not parked/cancelled, shard not paused, authorization valid, the dossier's token/wall caps not exhausted.
+2. **Final check** for irreversible actions (§9.7): dossier not parked/cancelled, shard not paused, authorization valid, token/wall caps not exhausted, except for a merge run.
 3. **Idempotency:** the external system SHOULD receive `op_id` as its idempotency key.
 4. **Outcome unknown:** if a receipt is lost, the successor MUST first query the target before acting again (for a shared Git branch, any node serving the repository fetches the recorded remote — never pushing — even if the registration changed or was removed, and the commit landed only if that branch contains it; for a local branch the node of the run reads the mark the merge left). The node also names the commit when a person answered only that the merge landed. When the owner of a merge is lost before its final fence request was granted, L0 records `fence_rejected` and the merge runs again without an Ask. If the outcome cannot be determined, the action is suspended, the run outcome is `outcome_unknown`, and an `irreversible_risk` Ask is opened. Blind retry is forbidden.
 
@@ -1081,7 +1081,7 @@ Runaway protection relies only on bounds that are not dollars:
 
 | Bound | Action |
 |---|---|
-| Dossier `tokens_cap` / `wall_cap` | No new run while either is exhausted (`wall_cap` counts working time only): the dossier waits on `budget` (not parked) and its side effects are fenced (§4.10). The `budget` detector warns at 70 / 85 / 100% (§5.1). Finished work without reported tokens cannot establish headroom under a token cap |
+| Dossier `tokens_cap` / `wall_cap` | No new model run while either is exhausted (`wall_cap` counts working time only): the dossier waits on `budget`. Checks, merges and publications go on (§4.10). The `budget` detector warns at 70 / 85 / 100% (§5.1). Finished work without reported tokens cannot establish headroom under a token cap |
 | Rework cap | Escalate to L3 at 2 rework attempts of the current goal revision (§4.5) |
 | Environment circuit breaker | Park with a backoff reactivation after 3 consecutive `environment` failures (§4.5) |
 | Merge retry limit | Stop retrying and ask the owner (§4.9) |
@@ -1368,7 +1368,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Heartbeat / lease TTL | 30 s (`--heartbeat-interval`) / 120 s lease TTL, a fixed kernel default | Op |
 | Quota wait window / overdue grace | 30 min / 5 min (§8.5) | Op |
 | Failover backoff | full jitter, base 2 s, cap 5 min | Op |
-| Budget thresholds | Dossier token/wall caps warn at 70 / 85 / 100% and hold new runs at 100%. Cost has no thresholds: it is observe-only and never gates dispatch (§10.1) | H |
+| Budget thresholds | Dossier token/wall caps warn at 70 / 85 / 100% and hold model runs at 100%. Cost has no thresholds: it is observe-only and never gates dispatch (§10.1) | H |
 | Run / dossier cost reference | 3× / 5× tier median (n≥10), reported by `teuet calibrate` only | H |
 | Team cap | none (optional reference level for views) | H |
 | CAS retention | 30 d for logs; 365 d after terminal for verdict and confirmed-dossier evidence, subject to reference holds (§11.3) | Op |
