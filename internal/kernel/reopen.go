@@ -328,7 +328,7 @@ func (c command) advanceLandedRound(d, next domain.Dossier, runID domain.ID, bri
 	next.State = domain.DossierRunning
 	next.WaitingOn = domain.WaitNone
 
-	detail := domain.EventDetail{ReasonCode: "post_merge_rework", RelatedIDs: []domain.ID{runID}}
+	detail := domain.EventDetail{ReasonCode: domain.PostMergeReworkCode, RelatedIDs: []domain.ID{runID}}
 	if detail.Changes, err = fieldChange[any](detail.Changes, "reason", nil, reason); err != nil {
 		return domain.Dossier{}, err
 	}

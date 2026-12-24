@@ -3021,7 +3021,7 @@ func openRoundFinding(ctx context.Context, tx store.Reader, d domain.Dossier) (r
 func latestRoundFinding(rows []domain.AuditRow) roundFinding {
 	for _, row := range slices.Backward(rows) {
 		if row.Kind != domain.EventDossierReopened &&
-			(row.Kind != domain.EventIntentRevised || row.Detail.ReasonCode != "post_merge_rework") {
+			(row.Kind != domain.EventIntentRevised || row.Detail.ReasonCode != domain.PostMergeReworkCode) {
 			continue
 		}
 		finding := roundFinding{

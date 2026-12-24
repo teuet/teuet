@@ -12,7 +12,7 @@ import (
 )
 
 // A delivery whose merge is rejected as a content conflict goes back to a worker with the
-// new base and its paths; the second conflict on one intent revision wakes L2.
+// new base and its paths. Repeated conflicts alone do not open a loop alert.
 func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
@@ -80,6 +80,12 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 	equal(t, "second conflict does not stop", d.WaitingOn, domain.WaitNone)
 	equal(t, "no wake on second conflict", len(unwrap(ff.db.tx.WakeTriggers(ctx, "", true))(t)), 0)
 	equal(t, "no question on second conflict", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
+	check(t, ff.svc.Sweep(ctx))
+	for _, alert := range unwrap(ff.db.tx.Alerts(ctx, nil))(t) {
+		if alert.Kind == domain.AlertLoop {
+			t.Fatalf("replay conflicts opened a loop alert: %s", alert.Message)
+		}
+	}
 
 	conflict(2)
 	equal(t, "third conflict hits general rework limit", reworkRuns(), 2)

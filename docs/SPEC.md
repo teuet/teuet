@@ -634,7 +634,7 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 | Detector | Condition (default) |
 |---|---|
 | `idle_wait` | An item waits on `l2` for 2 h or `l3` for 8 h without an event (not while its coordinator run is in a provider retry window, §8.5). On `human`: past an Ask's deadline, or without an open Ask unless a delivered item awaits approval. Also a delivered item that waits on nothing, without a run or an open Ask, for 60 min |
-| `loop` | Same `failure_class` on two consecutive attempts, unless a current worker or verifier has a live lease with recent progress (§8.3); also the fourth delivery under one goal revision and the sixth of the item, once each. It stops nothing |
+| `loop` | Same `failure_class` on two consecutive attempts, neither recorded for a merge conflict, unless a current worker or verifier has a live lease with recent progress (§8.3); also the third delivery under one goal revision, and the fifth of the item, that follows a failed check or a rejection of the one before (T5, or a check that failed after the merge), once each. One after a merge conflict, a moved base, an interruption or a reopening does not count. The alert states how many followed a rejection and how many a failed check. It stops nothing |
 | `budget` | A token or wall-time cap crosses 70 / 85 / 100% (§10.1). Cost is never alerted |
 | `credential_invalid` | Probe failure on a credential pool (§8.1) |
 | `ready_unrunnable` | Ready for 15 min without an eligible node or runtime, unless waiting for a known quota reset; it MUST name the cause |

@@ -42,6 +42,12 @@ func preMergeFixture(t *testing.T, targets ...domain.RepoTarget) (*fleetFixture,
 	return ff, ff.dossier(d.ID), commit
 }
 
+// returnedAfter tallies why deliveries were sent back when another one follows rows.
+func returnedAfter(rows []domain.AuditRow) domain.Returns {
+	return domain.TallyDeliveries(append(rows, domain.AuditRow{Kind: domain.EventDossierStateChanged,
+		Detail: domain.EventDetail{ReasonCode: "run_receipt", ArtifactHashes: []domain.Hash{"next"}}})).Returned
+}
+
 func (ff *fleetFixture) leasePreMergeVerifier() PullLeaseResult {
 	ff.t.Helper()
 	lease := unwrap(ff.svc.PullLease(ff.t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(ff.t)
@@ -155,6 +161,7 @@ func TestPreMergeProbeFlakeRerunsOnceBeforeRework(t *testing.T) {
 		if failedEvent == nil {
 			t.Fatalf("expected an acceptance_failed event, got %+v", rows)
 		}
+		equal(t, "a delivery now follows a failed check", returnedAfter(rows), domain.Returns{Checks: 1})
 
 		probes := unwrap(ff.db.tx.ProbeResults(ctx, d.ID))(t)
 		probeIDs := make(map[domain.ID]bool)

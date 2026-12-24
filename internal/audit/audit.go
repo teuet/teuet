@@ -32,12 +32,13 @@ const (
 	// (dossier goal: a delivered dossier with no queued work and no hold must always be requeued
 	// or alerted).
 	IdleDeliveredAfter = 60 * time.Minute
-	// LoopRevisionDeliveries and LoopItemDeliveries are the delivery counts at which the loop
-	// alert fires: the fourth under one goal revision, the sixth of the item (SPEC §5.1).
-	LoopRevisionDeliveries = 4
-	LoopItemDeliveries     = 6
-	ReadyUnrunnableAfter   = 15 * time.Minute
-	DispatchStallAfter     = 15 * time.Minute
+	// LoopRevisionReturns and LoopItemReturns are how many deliveries must follow a failed check
+	// or a rejection of the one before for the loop alert: under one goal revision, and of the
+	// item (SPEC §5.1).
+	LoopRevisionReturns  = 3
+	LoopItemReturns      = 5
+	ReadyUnrunnableAfter = 15 * time.Minute
+	DispatchStallAfter   = 15 * time.Minute
 	// L3AbsentAfter is the l3_absent detector threshold and the Team view's L3 presence staleness
 	// bound (SPEC §5.1, §7.6, §8.3 K7): how long a supervisor may go unseen
 	// before its member counts as idle, and (with open P0/P1 work waiting) absent.

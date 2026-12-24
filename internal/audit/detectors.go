@@ -178,15 +178,23 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		}
 	}
 
-	deliveryRows, err := tx.Audit(ctx, store.AuditFilter{
-		Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventIntentRevised, domain.EventDossierReopened, domain.EventReworkDecided},
+	loopRows, err := tx.Audit(ctx, store.AuditFilter{
+		Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventIntentRevised, domain.EventDossierReopened, domain.EventAttemptRecorded},
 	})
 	if err != nil {
-		return DetectorResult{}, fmt.Errorf("audit: read deliveries: %w", err)
+		return DetectorResult{}, fmt.Errorf("audit: read loop history: %w", err)
 	}
 	rowsByDossier := make(map[domain.ID][]domain.AuditRow)
-	for _, row := range deliveryRows {
-		if row.DossierID != nil {
+	conflictsByDossier := make(map[domain.ID][]domain.AuditRow)
+	for _, row := range loopRows {
+		if row.DossierID == nil {
+			continue
+		}
+		if row.Kind == domain.EventAttemptRecorded {
+			if row.Detail.ReasonCode == string(domain.WakeMergeConflict) {
+				conflictsByDossier[*row.DossierID] = append(conflictsByDossier[*row.DossierID], row)
+			}
+		} else {
 			rowsByDossier[*row.DossierID] = append(rowsByDossier[*row.DossierID], row)
 		}
 	}
@@ -226,7 +234,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 			}
 
 			// 2. loop (SPEC §5.1). Reassess prior failures once build progress stops.
-			if fc, ok := checkLoop(d); ok && !progressingBuild[d.ID] {
+			if fc, ok := checkLoop(d, conflictsByDossier[d.ID]); ok && !progressingBuild[d.ID] {
 				addSpec(domain.Alert{
 					Kind:         domain.AlertLoop,
 					RootCauseKey: fmt.Sprintf("loop:%s:%s", fc, d.ID),
@@ -237,25 +245,26 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 				})
 			}
 
-			// 2b. loop by repeated deliveries (SPEC §5.1): the fourth delivery under one goal
-			// revision, or the sixth of the item. It goes to the owner like the loop above.
+			// 2b. loop by repeated returns (SPEC §5.1). It goes to the owner like the loop above.
 			tally := domain.TallyDeliveries(rowsByDossier[d.ID])
 			for _, rep := range []struct {
-				key  string
-				hit  bool
-				what string
+				key     string
+				returns domain.Returns
+				limit   int
+				scope   string
 			}{
-				{fmt.Sprintf("loop:revision-%d:%s", d.Intent.Rev, d.ID), tally.InRevision >= LoopRevisionDeliveries, "its goal revision"},
-				{"loop:deliveries:" + string(d.ID), tally.Deliveries >= LoopItemDeliveries, "the item"},
+				{fmt.Sprintf("loop:revision-%d:%s", d.Intent.Rev, d.ID), tally.RevisionReturns, LoopRevisionReturns, "under its goal revision"},
+				{"loop:deliveries:" + string(d.ID), tally.Returned, LoopItemReturns, "in all"},
 			} {
-				if rep.hit {
+				if rep.returns.Total() >= rep.limit {
 					addSpec(domain.Alert{
 						Kind:         domain.AlertLoop,
 						RootCauseKey: rep.key,
 						Addressee:    d.Owner,
 						Tier:         domain.InboxP1,
-						Message:      fmt.Sprintf("Dossier %s was delivered %d times (%d under %s)", d.ID, tally.Deliveries, tally.InRevision, rep.what),
-						DossierIDs:   []domain.ID{d.ID},
+						Message: fmt.Sprintf("Dossier %s was sent back and delivered again %d times %s (rejections: %d, failed checks: %d)",
+							d.ID, rep.returns.Total(), rep.scope, rep.returns.Rejections, rep.returns.Checks),
+						DossierIDs: []domain.ID{d.ID},
 					})
 				}
 			}
@@ -730,7 +739,7 @@ func checkIdleWait(d domain.Dossier, openAsks []domain.Ask, hasActiveRun, coordi
 	return "", false
 }
 
-func checkLoop(d domain.Dossier) (domain.FailureClass, bool) {
+func checkLoop(d domain.Dossier, conflicts []domain.AuditRow) (domain.FailureClass, bool) {
 	if len(d.Attempts) < 2 {
 		return "", false
 	}
@@ -738,13 +747,25 @@ func checkLoop(d domain.Dossier) (domain.FailureClass, bool) {
 	slices.SortStableFunc(attempts, func(a, b domain.Attempt) int { return cmp.Compare(a.AttemptNo, b.AttemptNo) })
 	prev := attempts[len(attempts)-2]
 	last := attempts[len(attempts)-1]
-	if prev.FailureClass == nil || last.FailureClass == nil {
+	if prev.FailureClass == nil || last.FailureClass == nil || *prev.FailureClass != *last.FailureClass {
 		return "", false
 	}
-	if *prev.FailureClass == *last.FailureClass {
-		return *last.FailureClass, true
+	for _, row := range conflicts {
+		for _, change := range row.Detail.Changes {
+			if change.Field != "attempts" {
+				continue
+			}
+			var recorded []domain.Attempt
+			if json.Unmarshal(change.After, &recorded) == nil && len(recorded) > 0 {
+				// The conflict appends one attempt. Its audit row can also contain the earlier attempts.
+				n := recorded[len(recorded)-1].AttemptNo
+				if n == prev.AttemptNo || n == last.AttemptNo {
+					return "", false
+				}
+			}
+		}
 	}
-	return "", false
+	return *last.FailureClass, true
 }
 
 // budgetBand maps a token/wall cap ratio to its visibility band. The 100% band is still a
