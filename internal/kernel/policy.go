@@ -18,8 +18,8 @@ import (
 // defect in plain words.
 const breakerPredicate = "no further defect reported within the breaker window, or a human authorizes the effect"
 
-// defectHoldPrefix starts what defectHold says, and no other held predicate.
-const defectHoldPrefix = "a person to approve this "
+// defectHoldMark stands in what defectHold says, and in no other held predicate.
+const defectHoldMark = " had a defect found at "
 
 // policy is the single autonomy evaluator (SPEC §9.10). It is pure: it reads only recorded facts
 // and the autonomy policy, makes no model call, and defaults to Proceed. It holds only for
@@ -135,7 +135,8 @@ func (c command) fleetExposure(window time.Duration, self domain.Hash) (domain.I
 // holds when a defect inside the window (all time when window is not positive) names a dossier that
 // was not closed since and already ran an effect of this class, both share code (a merge) or other work (sharedWork), and
 // d's own required probe checks have not all passed since, for a merge on the delivery replayed on a
-// branch that contains the faulty code. The latest such defect is named. The breaker is derived from the ledger as of c.at on every check and writes no policy.
+// branch that contains the faulty code. A defect is repaired once the item that its report, or a later
+// one with the same evidence, names as the repair is closed. The latest such defect is named. The breaker is derived from the ledger as of c.at on every check and writes no policy.
 func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window time.Duration) (string, error) {
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDefectReported, domain.EventDossierReopened}})
 	if err != nil {
@@ -149,13 +150,24 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 	if err != nil {
 		return "", err
 	}
-	seen := map[domain.ID]bool{}
+	seen, repaired := map[domain.ID]bool{}, map[string]bool{}
 	if next.Action == domain.ActionMerge {
 		// The repair of d's own defect: a merge gets here only after its review and required checks.
 		seen[d.ID] = true
 	}
 	for _, row := range slices.Backward(rows) {
-		if row.DossierID == nil || seen[*row.DossierID] || row.At.After(c.at) || (window > 0 && row.At.Before(c.at.Add(-window))) {
+		if row.DossierID == nil {
+			continue
+		}
+		fault := fmt.Sprint(*row.DossierID, row.Detail.ArtifactHashes)
+		if repair := defectRepair(row); repair != "" && !repaired[fault] {
+			item, err := c.tx.Dossier(c.ctx, repair)
+			if err != nil {
+				return "", err
+			}
+			repaired[fault] = item.State == domain.DossierConfirmed
+		}
+		if repaired[fault] || seen[*row.DossierID] || row.At.After(c.at) || (window > 0 && row.At.Before(c.at.Add(-window))) {
 			continue
 		}
 		seen[*row.DossierID] = true
@@ -196,15 +208,49 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 			if err != nil || cleared {
 				return "", err
 			}
-			return defectHold(named, row, shared, next.Action, window), nil
+			return defectHold(named, row, shared, next.Action, next.Action == domain.ActionMerge && provableMerge(d), window), nil
 		}
 	}
 	return "", nil
 }
 
-// defectHold names the defect, how long it holds and what a person can do, worded to follow "waits
-// for". A held effect has an open question, which the end of the window does not answer (defectHoldOver).
-func defectHold(named domain.Dossier, row domain.AuditRow, shared string, action domain.SideEffectAction, window time.Duration) string {
+// defectRepair is the item that the report of a defect names as its repair, or "".
+func defectRepair(row domain.AuditRow) domain.ID {
+	if row.Kind != domain.EventDefectReported || row.Detail.ReasonCode != "" || len(row.Detail.RelatedIDs) == 0 {
+		return ""
+	}
+	return row.Detail.RelatedIDs[0]
+}
+
+// provableMerge reports whether the required checks of d can pass on the merged tree before the merge:
+// only a delivery to one repository is replayed for them.
+func provableMerge(d domain.Dossier) bool {
+	return len(d.RepoTargets) == 1 && len(requiredProbes(d)) > 0
+}
+
+// defectHoldProof says of a merge held for a defect whether its checks still have to run on the merged
+// tree (proving), and whether a person has to be asked: they failed there or cannot run. When they
+// passed without naming that tree (an old node, a replay conflict), another run would say the same.
+func (c command) defectHoldProof(d domain.Dossier, se domain.SideEffect) (proving, ask bool, err error) {
+	if !provableMerge(d) {
+		return false, true, nil
+	}
+	checked, err := c.probesPassedSince(d, se.UpdatedAt, false)
+	if err != nil || checked {
+		return false, true, err
+	}
+	results, err := c.tx.ProbeResults(c.ctx, d.ID)
+	required := requiredProbes(d)
+	failed := slices.ContainsFunc(results, func(p domain.ProbeResult) bool {
+		return p.Result == domain.VerificationFail && p.RecordedAt.After(se.UpdatedAt) && p.IntentRev == d.Intent.Rev &&
+			p.DeliverySHA256 == d.Delivery.ArtifactSHA256 && slices.Contains(required, p.CheckID)
+	})
+	return true, failed || d.WaitingOn == domain.WaitNode, err
+}
+
+// defectHold names what the effect waits for, the defect and how long it holds, worded to follow
+// "waits for". The end of the window does not release a held effect (defectHoldOver).
+func defectHold(named domain.Dossier, row domain.AuditRow, shared string, action domain.SideEffectAction, provable bool, window time.Duration) string {
 	const minute = "2006-01-02 15:04 UTC"
 	reason := strings.ReplaceAll(row.Detail.ReasonCode, "_", " ")
 	for _, ch := range row.Detail.Changes {
@@ -219,21 +265,27 @@ func defectHold(named domain.Dossier, row domain.AuditRow, shared string, action
 	if window > 0 {
 		until = fmt.Sprintf(" New ones are held until %s, this one also after that.", row.At.Add(window).UTC().Format(minute))
 	}
-	return fmt.Sprintf(defectHoldPrefix+"%s, because item %s %q, which shares %s with this one, had a defect found at %s%s.%s It goes on by itself when that item is closed again or the required checks of this one have passed on the merged tree. Approve or deny it in the open question of this item.",
-		action, named.Handle.Handle, named.DisplayTitle(), shared, row.At.UTC().Format(minute), reason, until)
+	waits, answer := fmt.Sprintf("a person to approve this %s", action), " Approve or deny it in the open question of this item."
+	if provable {
+		waits, answer = "the required checks of this merge on the merged tree", ""
+	}
+	return fmt.Sprintf("%s, because item %s %q, which shares %s with this one,"+defectHoldMark+"%s%s.%s It goes on by itself when that item is closed again, the item that a defect report names as the repair is closed, or the required checks of this one have passed on the merged tree.%s",
+		waits, named.Handle.Handle, named.DisplayTitle(), shared, row.At.UTC().Format(minute), reason, until, answer)
 }
 
 // defectHoldOver reports whether se, held for a defect, is held no longer: the item with the defect
-// was closed again, the required probes of d have passed, or it was d's own defect that an earlier
-// release did not spare. The breaker is asked as of the hold, so neither the end of a window nor a
-// defect found later changes the answer. held is false for another hold and once a person has answered.
+// was closed again or the defect repaired in another item, the required probes of d have passed, or it
+// was d's own defect that an earlier release did not spare. The breaker is asked as of the hold, so
+// neither the end of a window nor a defect found later changes the answer. held is false for another
+// hold and once a person has answered this one.
 func (c command) defectHoldOver(d domain.Dossier, se domain.SideEffect) (held, over bool, err error) {
-	if se.HeldPredicate != breakerPredicate && !strings.HasPrefix(se.HeldPredicate, defectHoldPrefix) {
+	if se.HeldPredicate != breakerPredicate && !strings.Contains(se.HeldPredicate, defectHoldMark) {
 		return false, false, nil
 	}
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
 	if err != nil || slices.ContainsFunc(asks, func(ask domain.Ask) bool {
-		return isSideEffectAuthorizationAsk(ask, d.Owner, se.OpID) && ask.State == domain.AskAnswered
+		return isSideEffectAuthorizationAsk(ask, d.Owner, se.OpID) && ask.State == domain.AskAnswered &&
+			ask.ClosedAt != nil && !ask.ClosedAt.Before(se.UpdatedAt)
 	}) {
 		return false, false, err
 	}

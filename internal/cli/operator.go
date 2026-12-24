@@ -445,13 +445,18 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 	case "defect report":
 		id := p.text("dossier", "confirmed dossier ID")
 		evidence := optional(p, "evidence", "evidence SHA-256", nonempty[domain.Hash])
+		repair := optional(p, "repaired-by", "item that repairs the defect; once it is closed the defect holds no merge", nonempty[domain.ID])
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
 			dossierID, err := resolveID(ctx, s, domain.EntityDossier, domain.ID(*id))
 			if err != nil {
 				return opResult{}, err
 			}
+			repairedBy, err := resolveOptID(ctx, s, domain.EntityDossier, *repair)
+			if err != nil {
+				return opResult{}, err
+			}
 			if err := s.l0.ReportDefect(ctx, s.actor, kernel.DefectReport{
-				DossierID: dossierID, EvidenceSHA256: *evidence,
+				DossierID: dossierID, EvidenceSHA256: *evidence, RepairedBy: repairedBy,
 			}); err != nil {
 				return opResult{}, err
 			}

@@ -38,17 +38,27 @@ func (s *service) ReportDefect(ctx context.Context, actor domain.Principal, req 
 			}
 			hashes = []domain.Hash{*req.EvidenceSHA256}
 		}
+		var repair []domain.ID
+		if req.RepairedBy != nil {
+			if *req.RepairedBy == d.ID {
+				return invalid("a defect repaired in its own item needs a reopening")
+			}
+			if _, err := c.tx.Dossier(ctx, *req.RepairedBy); err != nil {
+				return err
+			}
+			repair = []domain.ID{*req.RepairedBy}
+		}
 		rows, err := c.tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDefectReported}})
 		if err != nil {
 			return err
 		}
 		for _, row := range rows {
-			if row.Actor == actor && slices.Equal(row.Detail.ArtifactHashes, hashes) && len(row.Detail.RelatedIDs) == 0 {
+			if row.Actor == actor && slices.Equal(row.Detail.ArtifactHashes, hashes) && slices.Equal(row.Detail.RelatedIDs, repair) {
 				return nil
 			}
 		}
 		ev := c.event(domain.EventDefectReported, domain.EntityDossier, d.ID, &d.ID)
-		ev.Detail.ArtifactHashes = hashes
+		ev.Detail.ArtifactHashes, ev.Detail.RelatedIDs = hashes, repair
 		if err := c.tx.AppendEvent(ctx, ev); err != nil {
 			return err
 		}

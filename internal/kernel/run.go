@@ -889,12 +889,15 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if err != nil {
 			return domain.Run{}, err
 		}
+		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		held := slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+			return se.RunID == run.ID && awaitingSideEffectAuthorization(se, d)
+		})
 		switch {
 		case conflict:
-			effects, err := c.tx.SideEffects(c.ctx, &d.ID)
-			if err != nil {
-				return domain.Run{}, err
-			}
 			idx := slices.IndexFunc(effects, func(se domain.SideEffect) bool { return se.RunID == run.ID })
 			if idx < 0 {
 				break
@@ -902,6 +905,8 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			if d, err = c.reworkMergeConflict(d, effects[idx], nil); err != nil {
 				return domain.Run{}, err
 			}
+		case held:
+			// It goes on with its release (reconcileDelivery), also while no question is open.
 		case hold:
 			// The backoff has not elapsed; the maintenance sweep's reconcileDelivery
 			// pass requeues the merge once it has, the same path a speculative rejection
@@ -1577,20 +1582,24 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 		return d, err
 	}
 	// A merge held for a defect goes on once its own checks pass on the merged tree, so they run there
-	// now, beside the question. When they passed without naming that tree (an old node, a replay
-	// conflict), another run would say the same: the merge waits. So does one of several repositories.
+	// now. A person is asked only when they failed or cannot run.
 	proving := false
 	for _, se := range effects {
 		released, held, err := c.releaseDefectHold(d, se)
 		if err != nil {
 			return d, err
 		}
-		if held && review.Matches[se.RunID] && len(d.RepoTargets) == 1 && len(requiredProbes(d)) > 0 {
-			checked, err := c.probesPassedSince(d, se.UpdatedAt, false)
+		if held && review.Matches[se.RunID] {
+			unproven, ask, err := c.defectHoldProof(d, se)
 			if err != nil {
 				return d, err
 			}
-			proving = proving || !checked
+			proving = proving || unproven
+			if ask {
+				if d, err = c.askForHeldMerge(d, se); err != nil {
+					return d, err
+				}
+			}
 		}
 		if released {
 			if d, err = c.tx.Dossier(c.ctx, d.ID); err != nil {

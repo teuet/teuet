@@ -210,6 +210,7 @@ type AskAnswer struct {
 type DefectReport struct {
 	DossierID      domain.ID
 	EvidenceSHA256 *domain.Hash
+	RepairedBy     *domain.ID // the item that repairs the defect; its closing ends the holds (SPEC §9.10)
 }
 
 // ReopenRequest returns a confirmed item to running on a new intent revision (SPEC §3.2).

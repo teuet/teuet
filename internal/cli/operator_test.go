@@ -798,10 +798,10 @@ func TestShortIDResolutionAndAmbiguity(t *testing.T) {
 		},
 		{
 			name: "defect report short dossier",
-			args: []string{"defect", "report", "--dossier", "3333cccc"},
+			args: []string{"defect", "report", "--dossier", "3333cccc", "--repaired-by", "3333cccc"},
 			check: func(t *testing.T, invoked []any) {
 				req := invoked[2].(kernel.DefectReport)
-				if req.DossierID != d1Full {
+				if req.DossierID != d1Full || req.RepairedBy == nil || *req.RepairedBy != d1Full {
 					t.Fatalf("defect req = %+v", req)
 				}
 			},

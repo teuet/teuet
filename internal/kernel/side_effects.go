@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -139,7 +140,9 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 			if err != nil {
 				return CheckSideEffectResult{}, err
 			}
-			if rejectReason == authorizationRequired && req.Action != domain.ActionPush {
+			// Nobody is asked while the checks on the merged tree can still release the merge (reconcileDelivery).
+			proving := req.Action == domain.ActionMerge && strings.Contains(held, defectHoldMark) && provableMerge(d)
+			if rejectReason == authorizationRequired && req.Action != domain.ActionPush && !proving {
 				question := mergeQuestion(req.Target, held)
 				if req.Action == domain.ActionDeploy {
 					question = operationQuestion(d, req.Target)
@@ -376,6 +379,24 @@ func mergeQuestion(target, held string) string {
 		question += " It waits for " + held
 	}
 	return question
+}
+
+// askForHeldMerge opens the question about a merge held for a defect, unless it was put already.
+func (c command) askForHeldMerge(d domain.Dossier, se domain.SideEffect) (domain.Dossier, error) {
+	asks, err := c.tx.Asks(c.ctx, &d.ID)
+	if err != nil || slices.ContainsFunc(asks, func(ask domain.Ask) bool {
+		return isSideEffectAuthorizationAsk(ask, d.Owner, se.OpID) && (ask.State == domain.AskOpen || ask.State == domain.AskTimedOut)
+	}) {
+		return d, err
+	}
+	question := mergeQuestion(se.Target, se.HeldPredicate)
+	if provableMerge(d) {
+		question += " These checks failed or cannot run."
+	}
+	if err := c.openAuthorizationAsk(d, se.OpID, question); err != nil {
+		return d, err
+	}
+	return c.tx.Dossier(c.ctx, d.ID)
 }
 
 func operationQuestion(d domain.Dossier, place string) string {
