@@ -413,7 +413,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 		})
 	}
 
-	// 10. l3_absent (SPEC §5.1, §7.6, §8.3 K7): an addressee who has ever had an L3 token
+	// 10. l3_absent (SPEC §5.1, §7.6, §7.8 K7): an addressee who has ever had an L3 token
 	// issued, whose L3 has not authenticated a call for >=L3AbsentAfter, while
 	// they have an open P0/P1 Ask addressed to them: their L3 is not picking up work.
 	// A live hosted_l3_heartbeats row (HostedL3Present) counts as present

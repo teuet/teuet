@@ -86,7 +86,7 @@ func TestMergeConflictReworkBriefIsRebaseOnlyAtLowEffort(t *testing.T) {
 	}
 }
 
-// TestL3BriefJSONIncludesJournal covers SPEC §8.3's requirement 1: the JSON brief a hosted L3
+// TestL3BriefJSONIncludesJournal covers SPEC §7.8's requirement 1: the JSON brief a hosted L3
 // receives as its brief file carries the latest journal, so a rotated session reads its journal
 // from the same file it reads its brief from.
 func TestL3BriefJSONIncludesJournal(t *testing.T) {
@@ -122,7 +122,7 @@ func TestL3BriefJSONIncludesJournal(t *testing.T) {
 	}
 }
 
-// TestL3BriefJSONWithin10KBLiveShape covers SPEC §8.3's requirement 2: on a ledger shaped like
+// TestL3BriefJSONWithin10KBLiveShape covers SPEC §7.8's requirement 2: on a ledger shaped like
 // the live one (many objectives and Key Results, many dossiers under one Key Result, a long
 // open-finding list, and a journal), the JSON brief stays within 10 KB and still carries the
 // journal. Key Results carry counts, not dossier id lists; findings carry count plus top five.

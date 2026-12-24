@@ -194,7 +194,7 @@ that serves the repository, and give a branch of the repository the target
 `<name>=<target>` (see [Setup](SETUP.md)). A branch sends commits. A place
 without a checkout, registered with `teuet repo add --external`, sends files.
 `target` in a request is the external target of the item's branch or place. How
-teuet uses the replies is in [SPEC §4.10](SPEC.md).
+teuet uses the replies is in [SPEC §12.4](SPEC.md).
 
 | Request | Fields |
 |---|---|

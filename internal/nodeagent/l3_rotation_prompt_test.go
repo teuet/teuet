@@ -8,7 +8,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// TestRotatedSessionGetsFixedFirstPrompt covers SPEC §8.3's requirement 5: a rotated session's
+// TestRotatedSessionGetsFixedFirstPrompt covers SPEC §7.8's requirement 5: a rotated session's
 // first prompt is fixed text, distinct from a first-ever start's, instructing it to read its
 // brief and journal, re-check live state and authority, and end its turn when idle — the
 // same ritual regardless of which member or runtime is rotating.

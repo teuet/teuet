@@ -20,8 +20,8 @@ const (
 	AboutAuthorization    AskTopic = "side_effect_authorization" // whether a held effect may go on
 	AboutHumanContext     AskTopic = "human_context_escalation"  // what only a person knows about a held effect
 	AboutUnknownOutcome   AskTopic = "outcome_unknown"
-	AboutExternalChange   AskTopic = "external_change"      // SPEC §4.10
-	AboutExternalComments AskTopic = "publication_comments" // quotes text from outside (SPEC §4.10)
+	AboutExternalChange   AskTopic = "external_change"      // SPEC §12.4
+	AboutExternalComments AskTopic = "publication_comments" // quotes text from outside (SPEC §12.4)
 	AboutWorkRequest      AskTopic = "work_request"         // SPEC §7.1
 	AboutWorkBack         AskTopic = "work_request_back"    // a landed item did not meet what was needed
 

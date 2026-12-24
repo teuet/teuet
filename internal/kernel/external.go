@@ -19,7 +19,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// ExternalChange is one open external change a node has to ask its publisher about (SPEC §4.10).
+// ExternalChange is one open external change a node has to ask its publisher about (SPEC §12.4).
 type ExternalChange struct {
 	Answers        *[]domain.CommentAnswer `json:",omitempty"`
 	OpID           domain.Hash

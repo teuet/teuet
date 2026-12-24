@@ -42,7 +42,7 @@ printf '%s\n' "$@" > "$TMUX_TEST_LOG"
 	}
 }
 
-// TestHostedL3IdleDetectionRealTmux exercises isTeuetWaitRunning (SPEC §8.3,
+// TestHostedL3IdleDetectionRealTmux exercises isTeuetWaitRunning (SPEC §7.8,
 // requirement 7) against a real tmux server on a private socket, never an injected double: a
 // pane runs a fake `teuet l3 wait` that blocks exactly the way the real CLI does (reading
 // nothing further until told to), and the real pane-state reader must report the session idle

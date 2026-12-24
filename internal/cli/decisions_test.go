@@ -103,7 +103,7 @@ func TestDecisionsCLILocalAndRemote(t *testing.T) {
 		t.Fatalf("remote decisions --kr O1.KR1 = %q", remoteKR1)
 	}
 
-	// Words to a supervisor need no item (SPEC §8.3).
+	// Words to a supervisor need no item (SPEC §7.8).
 	runAs(remote, bob, "say", "--to", "alice", "Please land the schema first")
 	if brief := runAs(svc, alice, "l3", "brief").text; !strings.Contains(brief, "request say-1 from bob: Please land the schema first") {
 		t.Fatalf("brief does not list the request:\n%s", brief)

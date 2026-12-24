@@ -26,7 +26,7 @@ An implementation conforms if it implements the five core objects (§2), the dos
 | Layer | Who / what | Model calls | Responsibility |
 |---|---|---|---|
 | **Human** | A team member | — | Enters Objectives and Key Results, sets priority, answers Asks, issues verdicts and corrections. |
-| **L3 supervisor** | Each human's *own* agent session, or one hosted for a member on a node (§8.3) | Yes | Decomposes KRs into items; handles escalations and audit summaries; relays the human's verdicts. |
+| **L3 supervisor** | Each human's *own* agent session, or one hosted for a member on a node (§7.8) | Yes | Decomposes KRs into items; handles escalations and audit summaries; relays the human's verdicts. |
 | **L2 coordinator** | Stateless wake function keyed by an O/KR shard | Yes, budgeted | Rework routing, ambiguity, coordination between items. Off the fast path. |
 | **L1 worker / reviewer** | One run in one sandbox | Yes | Workers produce artifacts, reviewers judge them. |
 | **L0 kernel** | Deterministic service | **Never** | Sole state writer: objects, scheduling, leases, budgets, ownership, inbox, detectors, genome distribution. |
@@ -57,7 +57,7 @@ Every action is attributed to a concrete **principal** (a human, an L3 session, 
 ### 1.3 Kernel invariants
 - **K1 — Single writer.** All state mutations go through the kernel. No other component writes state tables.
 - **K2 — Determinism.** The kernel MUST NOT call a model. Every kernel decision is reproducible from stored state and configuration.
-- **K3 — Transactional audit.** Each state mutation, its audit row, and its outbox row MUST commit in the same transaction. The renewal of a member's hosted L3 lease within its epoch (§8.3) has no audit row: the lease row says it.
+- **K3 — Transactional audit.** Each state mutation, its audit row, and its outbox row MUST commit in the same transaction. The renewal of a member's hosted L3 lease within its epoch (§7.8) has no audit row: the lease row says it.
 - **K4 — State is computed once.** Dashboards, CLI, and plugins MUST NOT derive object state; they read kernel-computed state.
 - **K5 — No secrets.** The kernel MUST NOT store vendor or repository secrets (§9.1).
 - **K6 — Stale writes are rejected.** Any receipt or mutation carrying a stale lease epoch or stale `base_rev` MUST be rejected (§7.1, §8.3).
@@ -288,9 +288,9 @@ Board lanes sort `in_progress`, `idle`, `next`, `done`.
 |---|---|---|---|---|
 | T1 | — | open | Item created | Valid KR; DAG acyclic; `policy_pack_ver` pinned. |
 | T2 | open | running | Kernel dispatch | No dependency holds the start; token and wall-time caps have headroom (§10.1); an eligible node and runtime (§4.3); KR not paused. |
-| T3 | running | delivered | A `commit` or `bundle` from a run with a valid lease epoch, an observed `commit` on a bound branch (§4.7), or changed content on an external system (§4.10) | An item with a checkout takes only commits, one without only bundles. L0 rebuilds the bundle from the receipt and refuses another hash, a missing file, and a bundle already delivered on this `intent_rev`; one that was approved, never rejected and since replaced is accepted again and reviewed anew. |
+| T3 | running | delivered | A `commit` or `bundle` from a run with a valid lease epoch, an observed `commit` on a bound branch (§4.7), or changed content on an external system (§12.4) | An item with a checkout takes only commits, one without only bundles. L0 rebuilds the bundle from the receipt and refuses another hash, a missing file, and a bundle already delivered on this `intent_rev`; one that was approved, never rejected and since replaced is accepted again and reviewed anew. |
 | T4 | delivered | confirmed | Acceptance satisfied | See below. |
-| T5 | delivered | running | Acceptance failed | Before the merge: a required `probe` or `mutation` fails a second time on the delivery (the first failure queues one more verification), or a scoped regression (§4.11); a `human`, `human-relayed` or `l3-delegated` reject; a review that rejects (§4.4). Enters rework (§4.5, also for failures after the merge). An inconclusive probe stays `delivered` and wakes L2. |
+| T5 | delivered | running | Acceptance failed | Before the merge: a required `probe` or `mutation` fails a second time on the delivery (the first failure queues one more verification), or a scoped regression (§4.11); a `human`, `human-relayed` or `l3-delegated` reject; a review that rejects (§4.4). Enters rework (§4.5, also for failures after the merge). An inconclusive probe stays `delivered` and runs again after a backoff, on another node if there is one; after three in a row the item waits on node. |
 | T6 | open, running, delivered | parked | Park steer; Ask timeout with `park`; auto-park (§3.3); `environment_failure` (§4.2) | `park_reason` recorded; active leases revoked. |
 | T7 | parked | open | `reactivate` steer, or `reactivate_when` met | Dispatch evaluates it again. |
 | T8 | open, running, delivered, parked | cancelled | `cancel` steer, or `cancel` answered on a hold Ask (§4.5) | Active leases revoked. |
@@ -324,103 +324,99 @@ Each delivery is confirmed on its own evidence under T4, never by batch or by sa
 2. L0 enqueues a run; a node pulls its lease with runtime and model (§4.3), executes in a sandbox, uploads artifacts to CAS and submits a receipt.
 3. A deterministic verifier or merge run (§4.9) re-checks the lease epoch, delivers (T3) and runs the acceptance probes (T4).
 
-No L2 wake occurs on the fast path, and dispatch MUST NOT require an L2 brief: L0 renders the brief from the `policy_pack` template and the intent.
+Dispatch MUST NOT require L2: L0 renders the brief from the `policy_pack` template and the intent.
 
 | Part of the brief | For | Content and limit |
 |---|---|---|
-| Earlier rounds | A worker with prior rounds or questions, not a mechanical rebase | 2 KiB, oldest cut first, never the last rejection or answer: the latest two rounds (runtime and model, rejection reasons, failed checks, closing lines, a failing actor's lesson as a hypothesis), older ones in one line, the item's questions |
-| Failed checks | Worker, except for a mechanical rebase; coordinator | Of each check whose last result on the present delivery is a failure, or whose receipt opened the worker’s post-merge round: the commit, and the failed tests with their messages or, without any, the end of the output. About 2 KiB each, recorded with the receipt; never the output of passed tests |
+| Earlier rounds | Worker | 2 KiB, oldest cut first, never the last rejection or answer: the latest two rounds (runtime and model, rejection reasons, failed checks, closing lines, a failing actor's lesson as a hypothesis), older ones in one line, the item's questions |
+| Failed checks | Worker, coordinator | Checks whose last result on this delivery is a failure, or whose receipt opened the post-merge round: commit and failed tests with messages, else the end of the output. About 2 KiB each, recorded with the receipt; never output of passed tests |
 | Learned rules, claims, §1.4 entries; path hints | Worker | 1 KiB each; 0.25 KiB. A cut names the command that shows the rest |
-| Reference | Worker, reviewer, coordinator; not a mechanical rebase | Direct upstream items and the valid decisions of the item, its upstream and its KR, with title, owner, state, goal, delivery and conclusion. At most 16 KiB (worker 3.5, one item 4) |
-| Recall | Worker, in the reference | 0.5 KiB of what `teuet recall <file\|symbol\|word>...` finds for the item's files: matches in the Decision, Risk and Learned of all items, by relevance and age, with how many later items changed the file. Reopened or wrongly judged items come last and say so. The command also searches the §1.4 page |
+| Reference | Worker, reviewer, coordinator | Direct upstream items and the valid decisions of the item, its upstream and its KR, with title, owner, state, goal, delivery and conclusion. At most 16 KiB (worker 3.5, one item 4) |
+| Recall | Worker, in the reference | 0.5 KiB of `teuet recall <file\|symbol\|word>...` for the item's files: matches in Decision, Risk and Learned of all items, by relevance and age, with how many later items changed the file; reopened or wrongly judged items last and marked. The command also searches the §1.4 page |
 | Upstream files | Worker, reviewer | Unpacked read-only outside every worktree; the brief names the place or says why not |
 
-Earlier rounds and the reference are marked, redacted blocks and no instruction; the finding to settle stands apart as one. A round closes with Changed, Decision, Evidence, Risk and up to five `Learned` facts with their place. One that only replayed, solved a conflict or ran checks replaces no earlier Decision or Learned.
+A mechanical rebase gets no earlier rounds, failed checks or reference. Earlier rounds and reference are marked, redacted and no instruction; the finding to settle stands apart as one. A round closes with Changed, Decision, Evidence, Risk and up to five `Learned` facts with their place. One that only replayed, solved a conflict or ran checks replaces no earlier Decision or Learned.
 
 ### 4.2 L2 wake protocol
-`domain.WakeRules` is the one table of cause, rule, number of tries and who is woken. L0 applies a rule in the transaction of the event, without a model. Tries count per goal revision, for a check or delivery review per delivery, for the environment in a row.
+`domain.WakeRules` is the one table of cause, rule, tries and who is woken. L0 applies a rule in the transaction of the event, without a model. Tries count per goal revision, for a check or delivery review per delivery, for the environment in a row.
 
-| Cause | What L0 does by itself | Wakes |
+| Cause | What L0 does by itself | Then wakes |
 |---|---|---|
 | `worker_stopped` | Checks the commit left behind, or resumes once (§4.5) | **L2** on the second stop or a gone node |
-| `run_silent` | Ends and requeues a gone process (§8.4), once the node's heartbeat says whether it is gone | **L2** if the process lives |
-| `merge_conflict` | Back to its worker with the conflicting files, twice (§4.9) | **L3** after that (`rework_cap`, §4.5) |
-| `post_merge_failure` | Repeats the check once (§4.5) | **L2** if that fails too, before the owner is asked |
-| `upstream_changed` | Records `new_goal`, `new_date`, `held`, `cancelled`, `rework`, `post_merge_failure` or `reopened` on unfinished direct dependents, and `reopened` on confirmed ones too | **L2**, one wake per upstream item, to record no impact or alert the owner without stopping work; not for a change by the dependents' own L3 |
-| `closed_findings` | Collects the open findings of closed items by KR | **L2** once per batch (§5.3) |
-| `check_failed` before the merge, `review_unfinished` | Repeats it once | The next row follows for a check or delivery review. A second failed design review in the goal revision holds on **L3** and opens an **owner** Ask |
-| `acceptance_failure`, `review_block` | Queues the rework L2 decides, twice | **L2**, and **L3** after that (`rework_cap`, §4.5) |
-| `combined_failure`, also a closed change (§4.10) | Back to its worker, twice | Holds on **L3** (§4.5) |
-| `merge_failure` | Queues the merge again once (§4.9) | Holds on **L3** (§4.5) |
-| `environment_failure` (including a reported launch failure) | Retries twice. A lease loss can still reroute from the third failure | **Owner**, by a `loop` alert when parked on the third failure without a reroute. The loop detector (§5.1) can alert earlier |
-| `no_session` (worker lease lost before session or usage) | Retries up to four times, switching pools from the third failure, with backoff on ordinary enqueues | **Owner**, by a `loop` alert when no eligible reroute is available from the third failure or on the fifth consecutive loss; parks with a backoff |
-| `inconclusive`, `coordination`, `l3_request` | Nothing | **L2** on every event |
+| `run_silent` | Ends and requeues a run whose process the node reports gone (§8.4) | **L2** if the process lives |
+| `merge_conflict` | Back to its worker with the conflicting files, twice | **L3** (`rework_cap`) |
+| `post_merge_failure` | Repeats the check once | **L2**, before the owner is asked (§4.5) |
+| `upstream_changed` | Records `new_goal`, `new_date`, `held`, `cancelled`, `rework`, `post_merge_failure` or `reopened` on unfinished direct dependents, `reopened` on confirmed ones too | **L2** for each unfinished dependent; without L2 or its budget, one alert per upstream item to the **owner**, not for a change by their own L3. Work goes on |
+| `closed_findings` | Collects them by KR | **L2** once per batch (§5.3) |
+| `check_failed` before the merge, `review_unfinished` | Repeats it once | As the next row. A second failed design review in the goal revision holds on **L3** with an **owner** Ask |
+| `acceptance_failure`, `review_block` | Queues the rework L2 decides, twice | **L2**; after that **L3** (`rework_cap`) |
+| `combined_failure`, also a closed change (§12.4) | Back to its worker, twice | Holds on **L3** (§4.5) |
+| `merge_failure` | Queues the merge again once | Holds on **L3** (§4.5) |
+| `environment_failure`, also a failed launch | Retries twice; a lost lease can still reroute from the third failure | **Owner**, by a `loop` alert, when parked on the third failure without a reroute, or earlier by §5.1 |
+| `no_session` (worker lease lost before session or usage) | Retries up to four times, switching pools from the third failure, with backoff | **Owner**, by a `loop` alert, without an eligible reroute from the third failure or on the fifth in a row; parks with a backoff |
 | `l2_transfer`, `item_stopped`, `refused_twice`, `awaited`, `kr_closed`, `human_word`, `inbox` | Nothing | **L3** (§7.4) |
-| `item_closed`, `runtime_changed` | Collects into the supervisor summary | **Summary** (next wake or 30 min) |
+| `item_closed`, `runtime_changed` | Collects | **Summary** (§7.4) |
 
-Each run or delivery counts once per cause as `rule.applied`. An end that a person or supervisor caused triggers no rule; platform refusals, quota, login and environment failures have their own (§4.5, §8.5).
+Each run or delivery counts once per cause as `rule.applied`. An end that a person or supervisor caused triggers no rule; platform refusals, quota and login have their own (§4.5, §8.5). `inconclusive`, `coordination` and `l3_request` stand in the table, but no event wakes L2 for them yet.
 
 **Protocol**
-1. L0 adds the trigger to the shard's pending set and opens a coalescing window (default **60 s**).
-2. When it closes, L0 takes the shard lock and enqueues one `coordinator` run on the **triggered items only**: intents, attempt summaries, failed checks (§4.1), steers (decisions come in the reference), the last 10 actions with reasons, and the reference (§4.1). An input over the context cap is split, never truncated; a single larger item is sent whole.
-3. L2 rebuilds its context **only** from that input and returns one decision for each item: `{dossier_id, base_rev, decision, brief, failure_class?, hypothesis?}` and the fields the decision names.
+1. L0 adds the trigger to the shard's pending set and opens a coalescing window.
+2. When it closes, L0 takes the shard lock and enqueues one `coordinator` run on the **triggered items only**: intents, attempt summaries, failed checks, steers, the last 10 actions with reasons, and the reference (§4.1). Input over the context cap is split, never truncated; a single larger item is sent whole.
+3. L2 rebuilds its context **only** from that input and returns for each item `{dossier_id, base_rev, decision, brief, failure_class?, hypothesis?}` and the fields the decision names.
 4. The lock is released. Triggers that arrived meanwhile open a new window.
 
-**Decisions.** `patch`, `redesign` and `stop` are rework decisions (§4.5); the first two replace a leased worker, which goes on by §8.7, and a delivery before the decision ends the wake. The others need a reason and count no attempt. `no_action` records that `upstream_changed` does not affect the item, or carries the answers to `closed_findings`.
+**Decisions.** `patch` (same approach), `redesign` and `stop` are rework decisions; the first two replace a leased worker, which goes on by §8.7, and a delivery before the decision ends the wake. The others consume no rework budget and need a reason, except `escalate_intent`. `no_action` says that `upstream_changed` does not matter here, or carries the answers to `closed_findings`; `close_as_right` see §3.2.
 
 | Decision | Effect | L0 refuses it |
 |---|---|---|
-| `say`, `restart` | Adds a line to the running worker; ends it and starts it again | Without a leased worker |
+| `say`, `restart` | Adds a line to the running worker; ends and restarts it | Without a leased worker |
 | `route` | Another `runtime` or `tier` | When a person set the route, against an entry or exclusion others set, below their tier |
 | `order` | Replaces what the item waits for (`after`, `at_merge`) | Outside the KR, or when the order came with the item |
 | `limit` | Caps the worker runs of the KR, never of a runtime | Without a number |
-| `close_check` | Repeats a check that failed after the merge, because `commit` on main repairs it; a pass closes the question | Without an active acceptance grant of the owner (§7.5) |
+| `close_check` | Repeats a check that failed after the merge, because `commit` on main repairs it; a pass closes the question | Without an active acceptance grant of the owner (§2.4) |
 | `escalate_intent` | Leaves the item to L3 with the analysis | — |
 
-L0 also refuses what §7.3 keeps from a coordinator, and any point on which a person, or an L3 after a decision of L2, had the last word in this goal revision. A refused decision changes nothing and becomes `escalate_intent` with both reasons. L2 cannot change a goal or its acceptance, nor create an item. Each decision is an `l2.decision` with cause and reason.
+L0 also refuses what §7.3 keeps from L2, and any point on which a person, or an L3 after a decision of L2, had the last word in this goal revision. A refused decision changes nothing and becomes `escalate_intent` with both reasons. L2 cannot change a goal or its acceptance, nor create an item. Each decision is an `l2.decision` with cause and reason.
 
-`teuet l2 off|on <objective, key result or item>` sends events past L2 to L3 (for `upstream_changed`, alerts the owner), also those already waiting. L2 is on by default, a narrower `on` does not lift a wider `off`, and what a person switched only that person switches back.
+`teuet l2 off|on <objective, key result or item>` sends events past L2 to L3 (`upstream_changed`: to the owner), also those already waiting. L2 is on by default, a narrower `on` does not lift a wider `off`, and what a person switched only that person switches back.
 
-A trigger is dropped when its item closes (one about findings: reopens) or, for a failed check, review or run, on a goal revision. For a closed KR or Objective L0 queues no coordinator run; triggers wait.
+A trigger is dropped when its item closes (one about findings: reopens) or, for a failed check, review or run, on a goal revision. For a closed KR or Objective no coordinator run is queued; triggers wait.
 
-**Budgets (hard).** Per `intent_rev` an item gets 2 wakes for the same cause and 8 in all, counted anew after a `retry`; then L3 gets it with the last analysis. Context is capped at 64k tokens per wake.
+**Budgets (hard).** Appendix A caps the wakes per item and the context per wake. When the wakes are spent, L3 gets the item with the last analysis; a `retry` counts them anew.
 
-**Hot shards.** When a shard has more than `hot_shard_active_dossiers` (default **15**) unfinished items, the kernel MUST split it into `KR:<id>#<n>` or `O:<id>#<n>` by hashing the item ID into `ceil(active/15)` buckets. They merge when the shard stays under 5 such items for 24 h.
+**Hot shards.** The kernel MUST split a shard with more unfinished items than Appendix A allows into `KR:<id>#<n>` or `O:<id>#<n>`, by hashing the item ID into `ceil(active/limit)` buckets, and merges them again below its lower limit.
 
 ### 4.3 How an item gets its agent
 
-L0 considers ready items in order across the whole fleet and counts live leases and each earlier choice against machine capacity, quota, reserve and limits. A waiting item consumes nothing. Only a lease records a choice. The same facts and time give the same choices. A person may target a specific run for acceptance.
+L0 considers ready items in order across the fleet and counts live leases and each earlier choice against machine capacity, quota, reserve and limits. Only a lease records a choice; a waiting item consumes nothing. A person may target a specific run for acceptance.
 
-| Step | Rule, in order |
+| Step | Rule |
 |---|---|
-| Next run | Objective priority, coordinators, item priority, items put first (§7.3), merge, verifier, reviewer, item audit and continued workers, rechecks of closed items (§5.6), first workers, the rest, queue time, run ID. The weekly blind draw comes last |
+| Next run, in order | Objective priority, coordinators, item priority, items put first (§7.3), merge, verifier, reviewer, item audit and continued workers, rechecks of closed items (§5.6), first workers, the rest, queue time, run ID. The weekly blind draw comes last |
 | Eligibility | Item state, open Ask, dependencies for this role, paused KR, data policy, node acceptance (§9.3), capabilities, named runtime or model, exclusions, quota (§8.5), limits (§7.3), token and wall caps, tier floor |
-| Continuity | Keep the runtime, model and effort of `resume_run_id` when eligible and available at the requested strength, subject to the vendor rule |
-| Ranking | Other vendor for reviews and audits, nearest tier, work tag, predecessor node, then its runtime (§8.7), avoid failed pool then failed node. Below `min_runs_for_auto_routing` lower cost then higher tier if all have a cost, otherwise nearest tier. Then health, more tag matches, exploration, score, remaining units, pool, node, model |
-| Start | The first eligible choice with room. Skip full machines. A better account that returns soon (§8.5) can hold this run. Continue with later items |
+| Continuity | Runtime, model and effort of `resume_run_id` when eligible and available at the requested strength, subject to the vendor rule |
+| Ranking, in order | Other vendor than the author's for reviews and audits, nearest tier, work tag, predecessor node, then its runtime (§8.7), avoid failed pool then failed node. Below `min_runs_for_auto_routing` lower cost then higher tier if all have a cost, otherwise nearest tier. Then health, more tag matches, exploration, score, remaining units, pool, node, model |
+| Start | The first eligible choice with room, skipping full machines. A better account that returns soon (§8.5) can hold this run. Later items go on |
 
-The decision that grants leases also explains each wait on the item and in Now: the account and its known return, an alternative agent, machine memory, a limit and its setter, or no machine online. An open Ask takes precedence.
+The same decision explains each wait on the item and in Now: the account and its known return, an alternative agent, machine memory, a limit and its setter, or no machine online. An open Ask takes precedence.
 
-**Vendor rule.** Reviews and audits prefer a vendor other than the author's. A pool's `vendor` defaults to its runtime name; the author is the earliest succeeding worker of the delivery hash, judged by its pool, or by its runtime name if the pool is gone. An unknown author restricts nothing.
-- While another vendor is eligible, the author's waits `other_vendor_wait_minutes` of the autonomy policy (missing or 0: 30 minutes, also fixed for sample reviews). With **-1** only a different declared vendor qualifies, even if none is registered; other negative values are invalid. `teuet autonomy set --other-vendor-wait` changes it, also for queued runs.
+**Vendor rule.** A pool's `vendor` defaults to its runtime name. The author is the first run that linked the delivery hash (a worker, or a reviewer with its repair), judged by its pool, or by its runtime name if the pool is gone. An unknown author restricts nothing.
+- While another vendor is eligible, the author's waits `other_vendor_wait_minutes` (missing or 0: the default, which is fixed for sample reviews). With **-1** only a different declared vendor qualifies, even if none is registered; other negative values are invalid. `teuet autonomy set --other-vendor-wait` changes it, also for queued runs.
 - A held review shows `waiting_on=node` and the author's vendor; a held audit leaves the item free. A review by the author's vendor is `session_only`, shown as "same vendor as the author".
 
 **Named runtimes and models** (`required_capabilities`). An unknown runtime is refused with the existing names.
+- `runtime`: workers use only its pools; other roles ignore it.
+- `runtime/model`: the name goes unchanged to any eligible pool of the runtime, listed or not, and wins over the tier and `min_model_tier`. An unlisted model shows tier and cost as unavailable (K7).
+- `prefer:` only ranks, once the runtime's first check on a node ended; `teuet do --runtime` writes it for a bare runtime.
+- `not:` keeps every worker, reviewer, auditor and shadow off that runtime or model (not its vendor). A coordinator takes only pools that none of its items exclude; a proposer omits such items.
 
-| Entry | Effect |
-|---|---|
-| `runtime` | Workers use only that runtime's pools; other roles ignore it |
-| `runtime/model` | The name goes unchanged to any eligible pool of the runtime, listed or not, and wins over the tier and `min_model_tier`. An unlisted model shows tier and cost as unavailable (K7) |
-| `prefer:` | Only ranks, once the runtime's first check on a node ended; `teuet do --runtime` writes it for a bare runtime |
-| `not:` | Keeps every worker, reviewer, auditor and shadow off that runtime or model (not its vendor). A coordinator takes only pools that none of its items exclude; a proposer omits such items |
+A pool whose quota is read for one model family refuses another by name with a working alternative. A model the vendor refuses (`unknown_model`) holds the item with an `unknown_model:` Ask to whoever named it, with the vendor's words, until the routing changes, without retry or L2. A runtime whose vendor's platform refused the item in a role (§8.5) is avoided for that role across goal revisions, except for coordinators.
 
-A pool whose quota is read for one model family refuses another family by name with a working alternative. A model that the vendor refuses (`unknown_model`) holds the item with an `unknown_model:` Ask to whoever named it, with the vendor's words, until the routing changes, without a retry or an L2 wake. A runtime of a vendor whose platform refused the item in a role (`refused`, §8.5) is avoided for that role across goal revisions, except for coordinators, which the wake budget bounds.
+**Runs without a model.** Verifier and merge runs use no pool and record no routing observation. Any live node that passes data policy, node acceptance and capabilities takes them, also while its pools are out of quota.
 
-**Runs without a model.** Verifier and merge runs use no pool. Any live node that passes data policy, node acceptance and capabilities takes them, also while its pools are out of quota.
+**What a lease names.** Only the item's repositories with a checkout; for an item without one, reviewer and verifier get the bundle hash and its paths. A node reads an artifact from its own store, then once from `GET /node/artifacts/{sha256}`, and checks the hash. L0 allows that only while the node holds a live lease on an item linked to it, or on a direct dependent of the item that delivered it in a bundle. An artifact its store does not take goes to the ledger's; failure of both is an `environment` failure.
 
-**What a lease names.** Only the repositories of the item that have a checkout. For an item without one, reviewer and verifier get the bundle hash and its paths. A node reads an artifact from its own store first, then once from `GET /node/artifacts/{sha256}`, which L0 allows only while the node holds a live lease on an item linked to it or on a direct dependent of the item that delivered it in a bundle; the node checks the hash. An artifact its own store does not take goes to the ledger's the same way; failure of both is an `environment` failure.
-
-**Tiers.** A runtime spec takes an optional `vendor`, a `reserve` percentage (0 to below 100, default 0), and models by name or with `name`, `tier` (default mid), `efforts`, `tags` and `cost`. An effort has a `score` or a hand-set `tier` (neither: low) and an optional `cost` (default: its model's). The node derives scored tiers from the runtime's increasing `tier_lines` (low, mid, high, strong), drops efforts below low, and gives the model its highest remaining tier; a model left without efforts is low and does only `rebase` work. Owners may add `source` and `date`; Node doctor and Attention flag dominated profiles, missing costs and declarations over 30 days old.
+**Tiers.** A runtime spec takes an optional `vendor`, a `reserve` percentage (0 to 100, default 0, §8.5), and models by name or with `name`, `tier` (default mid), `efforts`, `tags` and `cost`. An effort has a `score` or hand-set `tier` (neither: low) and an optional `cost` (default: its model's). The node derives scored tiers from the runtime's increasing `tier_lines` (low, mid, high, strong), drops efforts below low, and gives the model its highest remaining tier; one left without efforts is low and does only `rebase` work. Owners may add `source` and `date`. Node doctor shows dominated profiles, Attention does not; both show missing costs and declarations over 30 days old.
 
 | Run | Target tier |
 |---|---|
@@ -428,74 +424,62 @@ A pool whose quota is read for one model family refuses another family by name w
 | Reviewer | Mid; high when `DeriveRisk` says `irreversible`, or when a delivery that a reviewer approved on this goal later failed a required, scoped, combined or post-merge check |
 | Coordinator, auditor, proposer | Mid |
 
-If no profile meets the target, the highest available tier at or above the floor is used; without one the item waits on node with `filter_model_tier` and the offered models. Within the tier, models that match the work tags come first; mechanical rebases add the tag `rebase` and alone use `rebase`-only models.
+If no profile meets the target, the highest available tier at or above the floor is used; without one the item waits on node with `filter_model_tier` and the offered models. Mechanical rebases add the work tag `rebase` and alone use `rebase`-only models.
 
-**Comparison of workers.** Attention shows L3 at most one pair of worker profiles with at least 20 counted revisions each, where the cheaper one has an equal or higher first-pass rate at the same complexity tier, or overall when both are of one runtime and the dearer used more than half of its tokens in 7 days. It changes no dispatch.
+**Comparison of workers.** Attention shows L3 at most one pair of worker profiles with at least 20 counted revisions each, where the cheaper one has an equal or higher first-pass rate at the same complexity tier, or overall when both are of one runtime and the dearer used more than half of its tokens in 7 days. Dispatch ignores it.
 
-**Learned routing.** With `learned_routing` (§9.10, off when absent) on, a bucket (complexity, task type, repo tags, role) that reaches `min_runs_for_auto_routing` ranks by first-attempt acceptance less normalized cost, seeded by run ID. A verifier or merge run has no model to choose and records no observation. While off, observations are recorded, no version is published or rolled back, and the static order holds.
+**Learned routing.** With `learned_routing` (§9.10) on, a bucket (complexity, task type, repo tags, role) that reaches `min_runs_for_auto_routing` ranks by first-attempt acceptance less normalized cost, seeded by run ID. While off, observations are recorded, no version is published or rolled back, and the static order holds.
 
 ### 4.4 Review policy
 Every delivery gets at most one review round: one reviewer run judges the whole delivery.
 
-- **When none is needed.** Only a complexity S delivery in one repository, with at most 200 recorded changed lines and a required `fail_on_base` check that failed on the base and passed on the delivery. The review waits while that check is pending; once it passed on the base, or was missing or inconclusive, only an approval clears the delivery, not a later pass. L0 notes the reason on the Review stage.
-- **Several repositories.** The workspace holds one clone each, named `<position in repo_targets>-<repository name>`, detached at the delivered commit, without a remote, with its merge target ref. Paths in the brief and in findings start with the directory; missing paths or stats of one repository make those of the delivery unavailable. The verdict is bound to the hash of the manifest (§4.9). The run needs a node and pool that serve every repository.
-- **Design step.** With `--design-first`, or when a worker's first run of a goal revision ends with a `design` artifact, no commit, an untouched repository and `Design-Review: request`, a design-only pass runs that counts no attempt. L0 queues one review of the artifact under the vendor rule, without human approval. On `approve` or `request_changes` the worker writes the code with the design and the findings, without a second design review; on `goal_wrong` L0 holds the item on L3 with an `escalate_intent:` Ask. The code review gets the design and notes unreasoned departures.
+- **None is needed** only for a complexity S delivery in one repository, with at most 200 recorded changed lines and a required `fail_on_base` check that failed on the base and passed on the delivery. The review waits while that check is pending; once it passed on the base, or was missing or inconclusive, only an approval clears the delivery. The Review stage shows the reason.
+- **Several repositories.** The workspace holds one clone each, named `<position in repo_targets>-<repository name>`, detached at the delivered commit, without a remote, with its merge target ref. Paths in brief and findings start with it; missing paths or stats of one make those of the delivery unavailable. The verdict is bound to the hash of the manifest (§4.9). Node and pool must serve every repository.
+- **Design step.** With `--design-first`, or when a worker's first run of a goal revision ends with a `design` artifact, no commit, an untouched repository and `Design-Review: request`, a design-only pass runs that counts no attempt. One review of the artifact follows, under the vendor rule and without human approval. On `approve` or `request_changes` the worker writes the code with the design and the findings, without a second design review; `goal_wrong` holds the item on L3 with an `escalate_intent:` Ask. The code review gets the design and notes unreasoned departures.
 - **Findings** state facts and no grade: `reach` (`ordinary` when documented use meets it in the first days without special timing, scale, configuration or a person's own mistake, else `unusual`), `effect` (`goal_unmet`, `fails`, `data_or_security`, `other`), `fix_lines` (without tests), `location` and `scenario`. They are about the delivered content, including a file or result the goal asks for; what concerns only the worker's report, process or length is `other`.
 - **L0 decides**, whatever disposition is stated: an `ordinary` finding whose effect is not `other` blocks. A review with a blocking finding is a `reject`, any other an `approve`. Only blocking findings reach the rework; the verdict keeps all. A reviewer's other verdicts through the API are remarks, except `modify`, which blocks.
-- **No conclusion.** Without all facts, or with changes requested and no finding, the node asks once in the same session; then the run is an `environment` failure. A finished run without a conclusion queues another review, a second one for the same delivery triggers rework, as a denied or conflicting verdict does at once.
-- **Repair by the reviewer.** When the blocking findings together have at most 50 `fix_lines`, the reviewer repairs them, and the node folds the repair into the delivery's last commit with a trailer that names the model. L0 takes it as the next delivery if it changes at most 50 lines outside tests and, for a blocking `fails` or `data_or_security`, adds to a test. It lands when the required checks pass, without another review, and the item says that no second vendor has seen these lines; otherwise the author gets the findings. No repair for an item with several repositories, without a check before the merge or that cannot be undone, nor in a design, sample, rule or comment review.
+- **No conclusion.** Without all facts, or with changes requested and no finding, the node asks once in the same session; then the run is an `environment` failure. A finished run without a conclusion is `review_unfinished` (§4.2); a denied or conflicting verdict triggers rework at once.
+- **Repair by the reviewer.** Blocking findings of together at most 50 `fix_lines` the reviewer repairs, and the node folds the repair into the delivery's last commit with a trailer that names the model. L0 takes it as the next delivery if it changes at most 50 lines outside tests and, for a blocking `fails` or `data_or_security`, adds to a test. It lands when the required checks pass, without another review, and the item says that no second vendor has seen these lines; otherwise the author gets the findings. No repair for an item with several repositories, without a check before the merge or that cannot be undone, nor in a design, sample, rule or comment review.
 - **Later rounds.** A goal revision gets one full review, in a new session; later rounds go on in it when they can (§8.7). Their brief holds only the objections to the last reviewed delivery, asks for each whether it is settled, and names what changed since. One not settled is stated again and blocks.
 - **Brief.** It holds what the owner or their L3 said after the goal; where the words differ the later ones stand, for the worker too. It never holds the author's closing lines or defence, nor recalled conclusions.
-- **Form.** An adapter with structured output returns `disposition`, `findings` and `conclusion`. Others write one line `Finding: <reach> | <effect> | <fix_lines> | <location> | <scenario>` each and end with `Review-Disposition: approve` or `request_changes`, as reviews of designs (also `goal_wrong`), samples, rules and comments always do. Conflicting markers give no approval, and a receipt without a typed disposition clears no review. The node checks out the pinned delivery, checks the cited files and redacts. L0 records the verdict in the transaction of the receipt.
+- **Form.** An adapter with structured output returns `disposition`, `findings` and `conclusion`. Others write one line `Finding: <reach> | <effect> | <fix_lines> | <location> | <scenario>` each and end with `Review-Disposition: approve` or `request_changes`, as reviews of designs (also `goal_wrong`), samples, rules and comments always do. Conflicting markers give no approval, a receipt without a typed disposition clears no review. The node checks out the pinned delivery, checks the cited files and redacts. L0 records the verdict in the transaction of the receipt.
 - **What it clears.** Enqueue, merge lease, publication permit and confirmation require a current, undenied approval of that delivery, or its repair, by the successful live reviewer. A cleared delivery replayed on a newer base stays cleared when the patch of its own commits is identical apart from line positions and migration numbers; missing proof requires a new review. If its required pre-merge checks had passed, the replay is tested once, on the merged result.
 
 ### 4.5 Iteration decision rules
+**Rework.** After a failed acceptance L2 decides `patch` or `redesign`, or a person or L3 does by an approach steer; ambiguous intent it escalates. Attempts that consume budget (§4.6) form one count for `acceptance_failure`, `review_block` and `merge_conflict`. At its limit (§4.2) L3 revises the intent, splits the item or accepts the gap. After an environment or quota failure, a lost lease, a timeout or a cancellation L0 dispatches the same brief again, on another node or pool. A reached token or wall cap holds the item (§10.1) and never parks it. Views state how often the item was delivered and how many goal revisions it had; a mechanical rebase of a delivery that cleared review is not another delivery.
 
-| Situation | Decided by | Action | Consumes rework budget |
-|---|---|---|---|
-| Failure class `environment` or `quota` | Kernel | Re-dispatch on another node or pool, same brief | No |
-| Lease lost, timeout, cancellation | Kernel | Reclaim and re-dispatch (§8.4) | No |
-| Acceptance failure | L2, or human/L3 by an approach steer | `patch` (same approach) or `redesign` | Yes |
-| The same at the rework limit | Kernel | `waiting_on=l3` (`rework_cap`): revise intent, split, or accept the gap | No |
-| Ambiguous intent | L2 | `escalate_intent` to L3 / human | No |
-| Token or wall-time cap reached | Kernel | Hold model runs (`waiting_on=budget`); never park (§10.1) | No |
+**Delivered or not.** A worker run has delivered when its final `HEAD` differs from the worktree's base, from the latest recorded delivery and from any replayed earlier one. A clean exit without that fails with class `failure` and the last 1500 bytes of the final answer. L2 is told to escalate when the worker stopped because the goal contradicts itself, repository rules or the schema.
 
-**Rework limit.** One count of budget-consuming attempts serves `acceptance_failure`, `review_block` and `merge_conflict` (§4.2). Views state how often the item was delivered and how many goal revisions it had. A mechanical rebase of a delivery that cleared review is not another delivery.
+**Merged.** An item is merged when its repository target carries the current delivery through a committed merge of a run leased for that delivery at its intent revision; with several targets, when each landed in this goal revision (§4.9). An item without a delivery or target is never merged, and an earlier merged delivery proves nothing about a later one, even of the same commit.
 
-**Delivered or not.** A worker run has delivered when its final `HEAD` differs from the worktree's base, from the latest recorded delivery and from any replayed earlier one. A clean exit without that fails with class `failure`, and the last 1500 bytes of the final answer go with it. L2 escalates the intent when the worker stopped because the goal contradicts itself, repository rules or the schema.
+**Hold Asks.** Every L3 hold but that of a stopped merge tells the owner why through one `product_tradeoff` Ask with the root cause `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:` or `platform_refused:` (`unknown_model:` see §4.3). `retry` starts one more attempt on the current approach, or for a delivered item what it still owes, and resets the wake budget; `cancel`, where offered, cancels the item. Whatever else ends the hold withdraws all its hold Asks in the same transaction. A merge that is not tried again holds its item on L3 until the goal changes, and a notice (§7.4) says why. Without a pool for L2 an `l2_unavailable:` Ask with `retry` blocks the item until it is answered.
 
-**Merged.** An item is merged when each of its repository targets carries its current delivery through a committed merge of a run leased for that delivery at its intent revision. An item without a delivery or a target is never merged, and an earlier delivery that merged proves nothing about a later one, even of the same commit.
+**Who answers.** Only the addressed human, except that the owner's L3 may answer work requests (§7.1) and:
 
-**Hold Asks.** Every L3 hold but that of a stopped merge tells the owner why through one `product_tradeoff` Ask of the item, with the root cause `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:` or `platform_refused:` (for `unknown_model:` see §4.3). `retry` runs one more attempt on the current approach and resets the wake budget (§4.2); `cancel` cancels the item. Whatever else ends the hold (goal steer, approval, confirmation, cancellation) withdraws all its hold Asks in the same transaction. A merge that is not tried again holds its item on L3 until the goal changes, and a notice (§7.4) says why. Without a pool for L2 an `l2_unavailable:` Ask with `retry` blocks the item until it is answered.
-
-**Who answers.** Only the addressed human answers an Ask, except that the owner's L3 may give these answers and those to work requests (§7.1). An answer under a grant needs `--reason`, is audited with the grant and stands in the daily digest, without a `human_intervention` mark.
-
-| Ask | Answer by the L3 | Needs |
+| Ask | Answer | Needs |
 |---|---|---|
-| Post-merge regression | `rerun_check` | Nothing more |
+| Post-merge regression | `rerun_check` | — |
 | Post-merge regression | `no_action` | An `acceptance` grant that would confirm the item |
 | `rework_cap:`, `platform_refused:` | `retry` | The same grant |
-| `escalate_intent:`, `l2_wake_budget_exhausted:` | `retry` | Nothing more |
-| Comments of a publication (§4.10) that went to the L3 | Any but `park` | Nothing more |
+| `escalate_intent:`, `l2_wake_budget_exhausted:` | `retry` | — |
+| Comments of a publication (§12.4), but the owner's | Any but `park` | — |
 
-All `retry` answers of the L3 share a limit of two per goal revision. With `teuet ask answer --to-owner --reason` the L3 passes a question that is with the supervisor (§7.4) on to the owner with all answers intact.
+An answer under a grant needs `--reason`, is audited with the grant and stands in the daily digest, without a `human_intervention` mark. All `retry` answers of the L3 share a limit of two per goal revision. With `teuet ask answer --to-owner --reason` the L3 passes on a question that is with the supervisor (§7.4), all answers intact.
 
-**Platform refusals.** When a second vendor refuses an item in one role, or no other can take it, L0 holds the item with a `platform_refused:` Ask that names the vendors. Nobody rewrites the content to get past a refusal. Only `retry` lifts the avoidance (§4.3). A refused audit or shadow run holds nothing.
+**Platform refusals.** When a second vendor refuses an item in one role, or no other can take it, a `platform_refused:` Ask that names the vendors holds the item. Nobody rewrites the content to get past a refusal. Only `retry` lifts the avoidance (§4.3). A refused audit or shadow run holds nothing.
 
 **Stopped worker.** A worker run that fails with class `failure` stopped without a delivery receipt.
-- A new commit on its branch becomes the delivery on trial: only its required command checks run, no reviewer. If they pass, the delivery takes the usual path. A first failure sends the item back to `running`, without charge, and one more run goes on (§8.7) with the failing checks and the worker's last message.
+- A new commit on its branch becomes the delivery on trial: its checks run, no reviewer. If they pass, the delivery takes the usual path. A first failure, also a scoped regression, sends the item back to `running`, without charge, and one more run goes on (§8.7) with the failing checks and the worker's last message.
 - Without a commit that run is queued at once. When no node can take it, it stays owed; an empty start never replaces it.
 - These runs are leased to the worker's node only. When that is lost, retired, no longer eligible or cannot run the checks (three inconclusive rounds), a new run starts on any node with the last message in its brief, and L2 is woken. A session that cannot be resumed is no second stop.
-- The commit rule covers items with one repository. An operation on an outside place (§4.10) goes to L2 or the owner instead.
+- The commit rule covers items with one repository. An operation (§4.10) goes to L2 or the owner instead.
 
-**Post-merge regression.** A required probe that fails on a merged delivery is run once more, without charge. If it fails again the merge stands, and:
-- a `confirmed` item is reopened (§3.2); on a `delivered` one L0 wakes L2 once per delivery;
-- `patch` and `redesign` take the next round in the same item, in a new intent revision with the regression as its finding when the delivery landed completely; the failure stays on record until a new delivery or authorized acceptance;
-- when L2 escalates, stops (which parks the item), has no budget left or is unavailable, L0 opens one Ask to the owner per check, delivery and failing receipt, with `rerun_check` (runs every failed check of the item) and `no_action` (records a disposition). It holds other roles, never the verifier run that can answer it.
+**Post-merge regression.** A required probe that fails on a merged delivery is repeated once, without charge. If it fails again the merge stands, and a `confirmed` item is reopened (§3.2).
+- `patch` and `redesign` take the next round in the same item, in a new intent revision with the regression as its finding when the delivery landed completely; the failure stays on record until a new delivery or authorized acceptance.
+- When L2 escalates, stops (which parks the item), has no budget left or is unavailable, L0 opens one Ask to the owner per check, delivery and failing receipt, with `rerun_check` (runs every failed check of the item) and `no_action` (records a disposition). It holds other roles, never the verifier run that can answer it.
+- The first run after the merge tests the merged commit. Each repetition tests the head of the item's branch, which must contain it, else the result is `inconclusive`; an item with several repositories keeps the merged commit. On main `fail_on_base` runs no base leg. The evidence names the tested commit (`tested=`). A pass confirms the item by the usual rules and withdraws that check's regression Asks.
 
-The first run after the merge tests the merged commit. Each repetition tests the head of the item's branch, which must contain the merged commit, else the result is `inconclusive`; an item with several repositories keeps the merged commit. On main `fail_on_base` runs no base leg. The tested commit stands in the evidence (`tested=`). A pass confirms the item by the usual rules and withdraws the regression Asks of that check.
-
-**One evaluation.** Every verdict, finding decision, Ask answer, receipt and sweep first records what happened and then evaluates the item once, from ledger facts alone. The first matching row applies; after "continue" the delivered rows follow. *Full approval* is by the human, relayed, or delegated under an `acceptance` grant; *any approval* adds one under a `verdict` grant. *Now* means recorded in the same transaction. A decision on a delivered item also queues the work the delivery still owes.
+**One evaluation.** A verdict, dismissed finding, receipt, sweep, or answer that releases a hold or settles a check is recorded first; then L0 evaluates the item once, from ledger facts alone. The first matching row applies; after "continue" the delivered rows follow. *Full approval* is by the human, relayed, or delegated under an `acceptance` grant; *any approval* adds one under a `verdict` grant. *Now* means recorded in the same transaction. A decision on a delivered item also queues what the delivery still owes.
 
 | State | Facts | Next step |
 |---|---|---|
@@ -504,76 +488,75 @@ The first run after the merge tests the merged commit. Each repetition tests the
 | running | any approval now; waiting on L2 or L3; the review round ended without a conclusion and without a rejection; no worker leased since the delivery; no failed check before the merge | return to `delivered`, queue one fresh review (`review_reopened`) |
 | running | merged; review cleared; human or relayed approval now | end its runs and confirm (`merged_rework_accepted`): the human waives the checks still open |
 | running | merged; review cleared; a check failed twice after the merge; no full approval now | nothing: L2 sent it to rework |
-| running | merged; review cleared; nothing failed; delegated full approval now, or the merge run has reported and no Ask blocks | end its runs, return to `delivered`, continue (`merged_rework_accepted` or `post_merge_invariant_repair`) |
+| running | merged; review cleared; no rejection and no failed check before the merge; delegated full approval now, or the merge run has reported and no Ask blocks | end its runs, return to `delivered`, continue (`merged_rework_accepted` or `post_merge_invariant_repair`) |
 | running | otherwise | nothing: the rework goes on |
 | delivered | waiting on L3; full approval now, or an audit finding of the item dismissed now | release the hold, continue (`l3_accepted`) |
-| delivered | rejected, review blocked, a check failed twice before the merge, or a scoped regression (§4.11) | rework, waking L2 or at the rework limit escalating to L3 |
 | delivered | the commit of a stopped worker failed a check | the worker goes on (§8.7) |
+| delivered | rejected, review blocked, a check failed twice before the merge, or a scoped regression (§4.11) | rework, waking L2 or at the rework limit escalating to L3 |
 | delivered | a check failed once | queue one more verifier, continue |
 | delivered | a check failed twice after the merge, no disposition | wake L2 once per delivery; when it left the failure open, open the regression Ask, stay |
 | delivered | a review, check or human decision is owed, the delivery is not published, a dependency is open, or the KR is paused | stay |
 | delivered | nothing owed | confirm |
 
-An item that returns to `delivered` this way keeps its `rework_count`, and all its wakes end, claimed ones too. On a delivered item an approval waives no check and does not release a wait on L2. A dismissed finding confirms nothing and leaves the hold Ask open.
+An item that returns to `delivered` this way keeps its `rework_count`, and all its wakes end, claimed ones too. On a delivered item an approval waives no check and releases no wait on L2. A dismissed finding confirms nothing and leaves the hold Ask open.
 
-**Approvals that leave the item open** return `open_reason`: the first thing acceptance still owes, or the item's state and wait. A replay returns the reason that holds then, or none when the item is confirmed or the approval was for an earlier delivery or goal revision. One human message may approve several items, and may be relayed again with a new idempotency key while intent revision and delivery are unchanged; it is refused as a conflict when either is not current or the message already backed an approval of that item for another one.
+**Approvals that leave the item open** return `open_reason`: the first thing acceptance still owes, or the item's state and wait. A replay returns the reason that holds then, or none when the item is confirmed or the approval was for an earlier delivery or goal revision. One human message may approve several items, and may be relayed again with a new idempotency key while intent revision and delivery are current; otherwise, or when it already backed an approval of that item for another one, it is refused as a conflict.
 
 ### 4.6 Attempt history and failure taxonomy
 
-`Attempt` fields: `attempt_no`, `intent_rev`, `approach`, `run_ids`, `artifact_hashes`, `verification {result ∈ {pass, fail, inconclusive}, evidence_refs}`, `failure_class?`, `root_cause_ref?` (artifact hash or event id), `learned_hypothesis?`, `counts_against_budget`, `router_state_ver`, `policy_pack_ver`, `decided_by` (kernel / L2 run id / L3).
+`Attempt` fields: `attempt_no`, `intent_rev`, `approach`, `run_ids`, `artifact_hashes`, `verification {result ∈ {pass, fail, inconclusive}, evidence_refs}`, `failure_class?`, `root_cause_ref?` (artifact hash or event id), `learned_hypothesis?`, `counts_against_budget`, `router_state_ver`, `policy_pack_ver`, `decided_by` (kernel, L2 run id, or who steered).
 
-The taxonomy is fixed, with at most 8 classes; changing it is a metric-definition change (forbidden zone, §6.10). An unrecognized class counts as `other`.
+The taxonomy is fixed (forbidden zone, §6.10). These classes consume rework budget:
+- `intent_unclear`: goal or acceptance ambiguous
+- `wrong_approach`: method could not satisfy acceptance
+- `capability`: model or runtime insufficient
+- `verification_defect`: probe or check itself wrong
+- `dependency`: upstream not as assumed
+- `other`: fallback, also for an unrecognized class; frequent use is itself a signal
 
-| Class | Meaning | Budget |
-|---|---|---|
-| `intent_unclear` | Goal or acceptance ambiguous | Yes |
-| `wrong_approach` | Method could not satisfy acceptance | Yes |
-| `capability` | Model/runtime insufficient | Yes |
-| `verification_defect` | Probe or check itself wrong | Yes |
-| `dependency` | Upstream not as assumed | Yes |
-| `environment` | Infra, network, sandbox | No |
-| `quota` | 402/429/auth exhaustion | No |
-| `other` | Fallback; frequent use is itself a signal | Yes |
+These do not: `environment` (infra, network, sandbox) and `quota` (402, 429, auth exhaustion).
 
 ### 4.7 Observation
-- The observer that ships is in-process Git scanning; the others of §12.1 are not yet implemented. A scan that is a repository's first, records a commit, moves a tip or suspends a binding writes `repository.scanned`; an unchanged one only refreshes the scan freshness (§14.2).
-- `teuet repo bind` gives a branch to an item for work done by hand: new commits on it become the item's delivery. A branch has one binding, and L0 MUST refuse to take it from an open item. A commit on a branch with a publisher (§4.10) is never delivered by the scan, nor one for an item without a repository.
+- An in-process Git scan observes repositories. One that is a repository's first, records a commit, moves a tip or suspends a binding writes `repository.scanned`; an unchanged one only refreshes the freshness (§14.2).
+- `teuet repo bind` gives a branch to an item for work done by hand: new commits on it become the item's delivery. A branch has one binding, and L0 MUST refuse to take it from an open item. The scan never delivers a commit on a branch with a publisher (§4.10) or for an item without a repository.
 - Acceptance uses verifier evidence and human verdicts (T4), not the worker's self-report.
 
 ### 4.8 Commits outside an item
-A commit that no binding gives to an item is an observation without a link, and nothing turns it into a delivery later. It still tells L0 where the branch stands and counts in the linkage rate (§13.3). `teuet repo add` counts the last **7 days** of history there (`--since` sets another window, `--all` counts everything); older commits are the baseline. Sessions are not collected.
+A commit that no binding gives to an item is an observation without a link and never becomes a delivery. It tells L0 where the branch stands and counts in the linkage rate (§13.3). `teuet repo add` counts the last **7 days** of history there (`--since` sets another window, `--all` counts everything); older commits are the baseline. Sessions are not collected.
 
 ### 4.9 Merge coordination and multi-repo
-- **Runs.** The merge queue is **not** part of the kernel: a node runs a deterministic `merge` run, one candidate for one repository per call, and at most one per repository is leased at a time (for an external publication until submitted). Path claims are recorded but block no lease, and a rework claim does not inherit those of an earlier merge. An item without a target has no merge: review and checks start at once after the delivery, and a merge for it is refused.
+- **Runs.** A node, not the kernel, merges: a deterministic `merge` run takes one candidate for one repository, and at most one per repository is leased at a time (for an external publication until submitted). Path claims are recorded but block no lease, and a rework claim does not inherit those of an earlier merge. An item without a target has no merge: review and checks start at once after the delivery, and a merge for it is refused.
 - **Order.** Several repositories are published one at a time, in `repo_targets` order, each to the target of its own branch; a later one is refused (`earlier_repository_not_landed`) until the earlier ones landed.
 - **Landed is final.** With several repositories, one that landed stays landed for the goal revision.
-  - A delivery is a manifest with one entry for each repository. A later one repeats the entry of each landed repository; L0 MUST refuse a manifest that changes it. The worker gets only the other repositories, from their earlier commits, and may leave some of them unchanged, but not all. The target of a landed one cannot change while the item is open.
+  - A delivery is a manifest with one entry for each repository. A later one repeats the entry of each landed repository; L0 MUST refuse a manifest that changes it. The worker gets only the other repositories, from their earlier commits, and may leave some, but not all, unchanged. The target of a landed one cannot change while the item is open.
   - Once every repository landed, a rejection queues no worker: the item waits for a new goal or an approval that accepts what landed.
   - Some can have landed and others not, also after a cancel. When each part has to stand alone, use one item for each repository, tied by dependencies.
   - The item view lists each repository as `not_started`, `submitted`, `landed`, `closed` or `outcome_unknown`.
-- **Failed merges.** Pending authorizations, stale bases, target changes, speculative rejections and replay conflicts do not count; a stale base or target change is queued again, a replay conflict goes back to the worker under the rework limit.
+- **Failed merges.** Pending authorizations, stale bases, target changes, speculative rejections and replay conflicts do not count as `merge_failure`; a stale base or target change is queued again.
 - **Publication** MUST fast-forward only the registered branch (one refspec, `--no-follow-tags`, `--recurse-submodules=no`, never `--force`) and MUST NOT create a merge or wrapper commit. A delivery that does not descend from the tip is replayed onto it, keeping each commit's author and full message and dropping merge commits. A replay conflict is never resolved automatically.
 - **Shared Git branch** (`git=<URL>#<branch>`).
   - Every worker, check and merge worktree starts from a fresh fetch of it, without any prompt; a failed fetch, or a `pushInsteadOf` that splits fetch and push, is an environment failure. The local branch of that name is fast-forwarded when clean and never decides what lands.
   - After a refused push the node fetches the tip. A tip that contains the candidate means landed; a moved tip is a stale base; an unmoved one (rights, protection, hook) is not landed and holds the item at once, with the remote's text in the alert.
-  - Checks after the merge read the target recorded with the merge, never the present registration, and run only if the fetched tip contains the recorded commit; otherwise they are inconclusive.
-- **Combined test.** A replayed delivery is tested before it is published: on the replayed tree, with the item's required `probe` checks that are not `fail_on_base`. Without such a check, or when the item changes several repositories, a Go module is tested with `go test` for the affected packages (§4.11); any other repository skips the test and the reason of the merge says so. Nothing runs when the delivery descends from the tip. The Go default also runs nothing when the delivery and the commits on main since the merge base affect no common package. When main moves meanwhile, the test repeats, the Go default only if the new commits affect a common package; after a bounded number of rebuilds the merge is a stale base. A regression against the protected tip, judged as in §4.11, rejects the delivery as `combined_failure`; a test that cannot run is an environment failure. The brief of the rework (§4.2) names the tip and the failed tests or checks. It is ordinary work, not a mechanical rebase.
+  - Checks after the merge read the target recorded with the merge, never the present registration, and are inconclusive unless the fetched tip contains the recorded commit.
+- **Combined test.** A replayed delivery is tested on the replayed tree before it is published, with the item's required `probe` checks that are not `fail_on_base`. Without such a check, or when the item changes several repositories, a Go module is tested with `go test` for the affected packages (§4.11); any other repository skips the test, and the reason of the merge says so.
+  - Nothing runs when the delivery descends from the tip; nor the Go default when the delivery and the commits on main since the merge base affect no common package. When main moves meanwhile, the test repeats, the Go default only if the new commits affect a common package; after a bounded number of rebuilds the merge is a stale base.
+  - A regression against the protected tip, judged as in §4.11, rejects the delivery as `combined_failure`; a test that cannot run is an environment failure. The rework's brief names the tip and the failed tests or checks. It is ordinary work, not a mechanical rebase.
 
 ### 4.10 Side-effect fencing and idempotency
 Every external side effect (push, merge, deploy, publish, delete, message on behalf of a human) MUST carry `{dossier_id, run_id, lease_epoch, op_id}` where `op_id = sha256(dossier_id, intent_rev, action, target)` is stable across retries.
-1. **Fence:** immediately before acting, the caller MUST present the epoch and fresh nonce issued with its lease, and the kernel MUST reject a mismatch as stale ownership. The kernel MUST store only the nonce hash, and MUST check the nonce echoed in the receipt against the grant. For a protected merge the request also carries the candidate commit and the leased target: L0 refuses a target that is no longer registered, so the merge is leased again, and records both before the push.
+1. **Fence:** immediately before acting, the caller MUST present the epoch and fresh nonce issued with its lease, and the kernel MUST reject a mismatch as stale ownership. The kernel MUST store only the nonce hash, and MUST check the nonce echoed in the receipt against the grant. For a protected merge the request also carries the candidate commit and the leased target; L0 records both before the push and refuses a target that is no longer registered, so the merge is leased again.
 2. **Final check** for irreversible actions (§9.7): item not parked, cancelled or confirmed, shard not paused, authorization valid, token and wall caps not exhausted (except for a merge run).
 3. **Idempotency:** the external system SHOULD receive `op_id` as its idempotency key.
 4. **Outcome unknown:** if a receipt is lost, the successor MUST query the target before acting again; blind retry is forbidden. For a shared Git branch any node with the repository fetches the recorded remote, also after the registration changed, and the commit landed only if the branch contains it; for a local branch the run's node reads the mark the merge left. When a person answers only that a merge landed, the node adds the commit. A merge whose owner is lost before the fence was granted is `fence_rejected` and runs again without an Ask. An outcome that cannot be determined suspends the action, ends the run as `outcome_unknown` and opens an `irreversible_risk` Ask.
 
-**Held effects.** A held `merge` or `deploy` opens an `authorization` Ask to the item's owner, a merge that its own checks can release only when they fail or cannot run (§9.10). When the policy (§9.10) would hold a `publish`, `delete` or `message`, L0 MUST refuse the check as invalid, without recording a side effect. Before this rule is lifted for one of them, it MUST open that Ask too.
+**Held effects.** A held `merge` or `deploy` opens an `authorization` Ask to the item's owner, a merge that its checks can release only by §9.10. When the policy would hold a `publish`, `delete` or `message`, L0 MUST refuse the check as invalid, without recording a side effect. Before this rule is lifted for one of them, it MUST open that Ask too.
 
 **Operations.** An item whose only target is an external place without a publisher is one operation on that place, with `action = deploy` and the place as `target`, so each goal revision allows one. The worker's run is the operation, its `bundle` is the evidence, and there is no merge or shadow run.
 - **Authorization.** L0 evaluates the policy before a worker is queued. When it holds, the `authorization` Ask names the item and the place. `deny` parks the item, a resumed item is asked again, and a new goal revision withdraws the old question.
 - **Permission.** Right before the runtime starts, the node MUST take the permission with the epoch and nonce of its lease; refused, the run is an `environment` failure and the runtime is not started.
-- **Committed.** A successful run records the operation as `committed` with the hash of its bundle, in the transaction of the receipt. L0 MUST refuse a bundle from a run that took no permission, unless the operation is already committed. A committed operation counts as delivered to its target.
+- **Committed.** A successful run records the operation as `committed` with the hash of its bundle, in the transaction of the receipt, and it counts as delivered to its target. L0 MUST refuse a bundle from a run that took no permission, unless the operation is already committed.
 - **Unknown.** After the permission, any other end leaves the operation `outcome_unknown` and opens its Ask; no worker is queued until a person answers. `resolved_not_applied` lets a new worker carry it out, `resolved_committed` lets one supply only the evidence, `park` parks the item and the question returns with it.
-- **Rework** corrects the evidence under the same operation; the brief says that the operation must not be repeated. L0 cannot stop a worker from acting twice within its run or against its brief: an accepted risk.
+- **Rework** corrects the evidence under the same operation; the brief says that it must not be repeated. L0 cannot stop a worker from acting twice within its run or against its brief: an accepted risk.
 - **View.** `operation` names the place and `not_started`, `authorization_required`, `requested`, `committed` or `outcome_unknown`.
 
 **Publication targets.** A repository has a list of targets, at most one per branch (`teuet repo add --target "<branch>:<form>"`). Only a human may set or change them. `--target` replaces the whole list, `none` clears it.
@@ -582,46 +565,22 @@ Every external side effect (push, merge, deploy, publish, delete, message on beh
 |---|---|
 | `local` | By a merge in the node's checkout |
 | `git=<URL>#<branch>` | To a shared Git branch (§4.9) with the node user's Git configuration and credentials; a URL with a password or token is refused |
-| `<publisher>=<external target>` | Through a publisher (§12.3), for external review |
+| `<publisher>=<external target>` | Through a publisher, for external review (§12.4) |
 
-- An item's branch is that of its repository target (§2.1), else its binding (§4.7), else `refs/heads/main`. With an empty list every branch merges locally and nothing is pushed; when two or more active nodes serve such a repository, the CLI warns once with the command that registers a target.
+- An item's branch is that of its repository target (§2.1), else its binding (§4.7), else `refs/heads/main`. With an empty list every branch merges locally and nothing is pushed; when several nodes that are not retired serve such a repository, the CLI warns with the command that registers a target.
 - **The list is complete.** L0 MUST refuse a branch missing from a non-empty list, and never merges it locally instead: when an item is created for it or bound to it, when a target an open item uses is removed, and at the fence. L0 also MUST refuse the local branch and any other target for a branch with a publisher (`invalid_merge_target`).
 - An external target may not contain `refs/heads/`, and no two targets share one. A target cannot change while an external change made under it is open, nor can that item be bound to another branch.
 - **External place.** `teuet repo add --external <name>` registers a repository without a checkout: root `external:<name>`, no Git refs, at most one target with an empty branch. Nothing scans it, a node serves it when `repo_roots` maps its ID to `""`, and L0 MUST refuse a Git merge into it. It cannot be one of several repositories of an item.
-
-**Publishing through a publisher.** The rules apply to one repository of the item at a time (§4.9), each publication with its own `op_id` and at most one open external change per item.
-- **Submitted.** The merge run sends the delivery in its commit form (§12.3), records `submitted` with the external reference, and ends. The item waits on `external` without a lease, without idle alerts and without auto-park; a decision a person owes is shown first. After `auto_park_days` L0 asks the owner once to keep waiting, park or cancel.
-- **Asking.** Heartbeat replies list the open changes a node answers for: the node that published, or any with the repository once that one is lost or retired. It asks at the time the publisher named, else every 5 minutes. L0 MUST refuse a report of another node or run, and an answer that changes nothing writes nothing.
-- **Only a compared commit confirms.** The node MUST compare what landed with the delivery before it reports `committed`. It is the same when the delivery contains what landed before it and has the landed tree, or when replaying the delivery onto what landed before gives the landed tree with the same changed lines (squash or merge commit) or the same tree at every step (rebase). The replay leaves out merge commits; when it conflicts, a three-way merge takes its place for a squash or merge commit, and a conflict there counts as changed. The node then fast-forwards the local branch, and acceptance runs on the landed commit. A result for one run never confirms a later delivery.
-- **Files.** An item for an external place delivers a `bundle`; its merge run is the publication, a stage shown as "Publish". The node unpacks the approved bundle read-only and publishes it. A publish that reports `committed` counts as `submitted` until a query does so and the hash of `observe_path` equals the delivery. Content that cannot be stored as a bundle (an empty directory, over the limits, a secret) is `external_content_mismatch`: the item goes back to a worker with the version and the reason, and counts like a closed change.
-- **Changed outside.** Other content in the external system, landed or in an open change (`submitted` with an `observed_commit`), becomes a new delivery under the same goal revision. The node stores it like a worker's, with the same limits and secret scan, and L0 checks it like a receipt (T3). Its origin is `external_commit`.
-  - Earlier verdicts and check results stop counting, runs on the earlier content end, and a review, always required, and the checks are queued. It has no author: no vendor is avoided, no worker scored.
-  - It is not published again. Once it landed, the item is confirmed when review and checks pass, for files after one more comparison; an open change goes on waiting with the new content as the expected one. A review that asks for changes sends the item to a worker.
-  - Only the change of the current delivery can set a delivery, and the same content again changes nothing. A parked or open item takes the content once it resumes; the owner of a parked one is told. With several repositories only that repository's entry is replaced, and the new manifest gets one review before the next repository starts.
-- **Closed.** A closed change (`external_closed`) asks a worker for a corrected delivery and quotes the reason as information from outside. Nothing is published before a new delivery.
-- **Operation ID.** A corrected delivery updates the open change under the same `op_id`. After a change closed, or landed for an item with one repository, the target becomes `<target>@<artifact>`, a new change.
-- **Unwanted.** The node withdraws the change of an item that is cancelled, confirmed, parked or on another intent revision. A new goal is published only after the old change is closed. When it cannot be withdrawn, an alert tells the owner to close it. If it lands anyway, an alert says so for 48 h, and the item does not move.
-- **Unknown.** A publish without a readable answer is followed by one query. An unknown fate, five failed calls in a row, or a cause on the node is `outcome_unknown`; the Ask names the cause and its repair, and a later definite answer closes it. A person who resolves it as committed does not settle it: the operation returns to `submitted` (`said_committed`), and only the node's comparison confirms. When no node can ask, the item keeps waiting and its wait says so.
-
-**Comments.** A publisher that opted in reports unresolved comments on queries. L0 records each once per operation, ID and text hash, scans it for secrets, and marks truncation at 4 KiB per text and 50 comments per reply.
-- Once the item waits on its published delivery and two consecutive queries found nothing new, L0 queues one reviewer for the unresolved, unjudged comments, also outdated ones. A close or landing ends that review.
-- The brief marks the comments as untrusted external data. The reviewer gives one `Comment-Decision: <key> | <decision> | <reason>` for each: `adopt`, `decline` (refused for a comment of the item's owner), `resolved` or `ask`; `decline` and `resolved` cite code, a check result or the goal. Without a valid decision for each the review is unfinished. The existing approval stands meanwhile.
-- An adopted batch requests one correction of the same change, from the reviewer's words only. An `ask` opens one question to the item's L3, or to the owner for the owner's comment or without an L3; the L3 passes goal, money and irreversible decisions on to the owner. Rework waits for it.
-- `continue` brings exactly one rework, whoever answers and whether or not a comment was adopted: the worker gets the correction if there is one, the reviewer's reason for each comment asked about, and the reason of the answer. `keep current delivery` brings none. L0 refuses `continue`, `ask owner` and `park` with the cause when the goal revision changed, the change was merged or closed, or the item is no longer live, and `continue` also when the judged delivery is not the current one.
-- The worker never receives the text of a comment; a review whose correction or `ask` reason quotes one is unfinished. A comment, and the `member` it names, is never an approval and changes no goal, check, target, permission or budget.
-- Comments that arrive during a review, correction or open Ask wait for its end. A judged comment is not judged again.
-- After three comment reviews per goal revision L0 opens one Ask for each further batch: continue (one review), ignore (only record until the next goal revision) or park.
-
-**Accepted risks.** A worker that still holds a repository while its open change lands has its delivery refused; the next worker gets the others. A commit added in front of a rebased delivery is not claimed; the checks run on the result. That a commit is on the external branch is the publisher's word. An edit at an external place after the last comparison is not noticed. After `external_content_mismatch` the same files are not accepted again for the same goal. A commit added outside between a worker's correction and its publication is replaced. Other external commits reach the local branch only with the next landed delivery.
 
 ### 4.11 Verification that scales
 1. **Scoped verify.** A pre-merge verifier run adds one `go test` probe for the packages of the delivery's changed `.go` files and every package of the module that depends on one of them, tests included. A package left without Go files is not named; one that still imports it is, and fails. Its base is the merge base of delivery and protected tip; `fail_on_base` checks use the protected tip. Without a changed Go file, a package left to test, a module at the root or a merge base it adds nothing; for a bundle the node unpacks the files and runs the item's own checks there. It is reported as `scoped-go-test`, the one undeclared check ID L0 accepts, with `pass` or `fail`.
    - The node runs failing packages once more on the delivery, then those that fail again on the base. A package fails twice when one test failed in both runs, or when a run failed without naming a test. Runs that share no failed test make it unstable: it is listed and does not fail the check, so a real error that shows in a different test each time is missed, which is accepted.
    - A package that fails twice and passes on the base, or is new, is a regression and reworks the item without a re-run. One that also fails on the base is skipped and listed. Every other result is evidence only.
-   - The receipt lists at most 20 packages that fail on the base. They never change the item's result; they feed the `base_broken` alert (§5.1).
-   - For an item with several repositories the node runs this check before the merge in each of them, against that repository's merge base, only to list such packages by repository, at most 20 together. Such an item therefore merges only after a verifier run completed on its delivery, also when it has no command check. A regression is not reported, because one repository of a change may not build without the others. A repository without a base, or where the check cannot run, is left out, and packages without a repository are dropped.
-2. **Probe result reuse.** A `pass` of a plain probe is reused, on the node that ran it, for the same Git tree and check text; the receipt records `reused_from`. Not for `mutation`, `fail_on_base`, the scoped probe or a bundle. A script outside the repository is still reused for the same tree and command.
-3. **Batch suite.** L0 counts merges for each repository and branch. After **5** merges there since its last batch run, or when one is unverified and **15 min** passed since the last merge, L0 schedules the policy pack's `verifier_scripts` (§6.1) once against the head of that branch, as a `verifier` run tied to no item. The run names repository and branch and goes to a node with that repository; while none is online it stays due. Each branch has at most one open run. Without scripts none is scheduled.
+   - An item may declare `scoped-go-test` itself, as `teuet do` does by default in a Go module. Then every failure is a regression, also of an unstable package or one broken on the base; nothing to test is a pass, and a missing merge base an `environment` failure.
+   - The receipt lists at most 20 packages that fail on the base. They feed the `base_broken` alert (§5.1) and never change the result of an undeclared check.
+   - With several repositories the node runs this check before the merge in each, against its merge base, only to list such packages by repository, at most 20 together; a regression is not reported, because one repository may not build without the others. Such an item therefore merges only after a verifier run completed on its delivery, also without a command check. A repository without a base, or where the check cannot run, is left out, and packages without a repository are dropped.
+2. **Probe result reuse.** A `pass` of a plain probe is reused, on the node that ran it, for the same Git tree and check text, even if the text calls a script outside the repository; the receipt records `reused_from`. Not for `mutation`, `fail_on_base`, the scoped probe or a bundle.
+3. **Batch suite.** L0 counts merges for each repository and branch. After **5** since its last batch run, or when one is unverified and the last is **15 min** old, L0 schedules the policy pack's `verifier_scripts` (§6.1), if any, once against the head of that branch, as a `verifier` run tied to no item. It names repository and branch and goes to a node with that repository; while none is online it stays due. Each branch has at most one open run.
    - What is due is read from the committed merges and the batch runs in the ledger. A run that was cancelled or lost its lease does not count.
    - A failure is reported to the team's notifier with the repository, the branch, the failed checks and the merges since the last green run there (the newest 20). It is never an item's probe result.
 4. **Capacity.** Verifiers use a separate machine limit of `max(1, cores/8)` unless `verifier_concurrency` is positive (§9.3). Merges need neither model nor verifier capacity. Reviews share the model total.
@@ -655,7 +614,7 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 `token_waste` names the item (largest three), round, tokens and likely cause, and counts runs without a number. Its causes:
 - repeated rounds (`cause` rejected, conflict or failed_check), repeated reviews and rounds without a result take over 15% of a person's tokens, given 5 finished rounds;
 - an item closed since the rule started took over 5 times the median of its work type and tier (at least 5 measured), or a worker reports over 30 000 tokens before its first write; neither for items delivered without a repeat;
-- the supervisor tokens assigned to an item (§8.3) pass 30% of its workers', once per item.
+- the supervisor tokens assigned to an item (§7.8) pass 30% of its workers', once per item.
 
 ### 5.2 Auditor
 - An auditor is a run that only reads, preferably on another vendor than the work it audits.
@@ -726,7 +685,7 @@ Verdicts (relayed ones weighted, §7.5), overturned AI decisions, active correct
 Offline replay and paired shadow runs are optional evidence and decide neither comparison nor approval.
 
 ### 6.5 Comparing changes
-A rule, anti-pattern or lens in the active `policy_pack` carries its author, reason, version and state (`active`, `comparing`, `pending_approval`). A rule names its readers: `worker`, `reviewer`, `coordinator`, `supervisor`, each with at most **15** rules, compared ones included. Rules for supervisors stand in the L3 brief (§8.3), which never carries a compared text. Halves are compared only for changes no person asked for and for two wordings of a person's rule.
+A rule, anti-pattern or lens in the active `policy_pack` carries its author, reason, version and state (`active`, `comparing`, `pending_approval`). A rule names its readers: `worker`, `reviewer`, `coordinator`, `supervisor`, each with at most **15** rules, compared ones included. Rules for supervisors stand in the L3 brief (§7.8), which never carries a compared text. Halves are compared only for changes no person asked for and for two wordings of a person's rule.
 
 - **Rule of a person.** `teuet rule add "<text>" --for <readers>`, by a person or by a supervisor with a verified relayed message (§7.5), applies to every new item and brief at once and never expires. Only that person's command or verified message (for reviewers' rules see below) removes, replaces or rewrites it or removes its checks; a rollback keeps it. New words keep its ID and repetitions.
 - **Rule of a supervisor.** `--why <items>` starts a comparison, `--all` applies it to all new items, `teuet rule keep|drop <id>` decides. A compared `--replace` needs the same readers, one at a time per rule; keeping it removes the original.
@@ -830,14 +789,14 @@ Delivery runs the notifier command (§12.1); each request names the `recipient` 
 
 | When | What |
 |---|---|
-| At once | An L2 transfer; an item stopped or refused twice per goal revision; an item marked with `teuet await` that needs a person; a person's word; a pressing Ask, alert or P0 finding for the caller; a remark or transfer on their item; words to the supervisor (§8.3); the answer or expiry of their work request; any other event of a goal with L2 off; any state change of `--dossier <D>` |
+| At once | An L2 transfer; an item stopped or refused twice per goal revision; an item marked with `teuet await` that needs a person; a person's word; a pressing Ask, alert or P0 finding for the caller; a remark or transfer on their item; words to the supervisor (§7.8); the answer or expiry of their work request; any other event of a goal with L2 off; any state change of `--dossier <D>` |
 | 60 s after the first, or with the above | Closed awaited items, KRs with all items closed, `upstream_changed` alerts, other pressing findings |
 | With the next wake or after 30 minutes | One summary of at most 40 lines: ordinary closings, settlements by L2 or a rule, runtime changes |
 
 - An update of a standing alert is no event unless its kind or addressee changes or it becomes more urgent; every upstream change is one.
 - An answer holds the status lines (§14.1) of what woke it and all that wait for the member, one notice for each remark, transfer, word and answer, and the next cursor. `events` names the items among them with news that no Ask, alert, finding or notice of the answer tells, except a stop, a transfer or a wait: the status shows those while they stand. The line of a group of audit findings keeps its `root` while any of them is open. `--timeout` exits with a distinct status (never 0, 1 or 2) and does not move the cursor past unreported events.
 - A token revoked during the wait gets 403 and nothing else.
-- It is for a session that nobody hosts; the host of a hosted L3 keeps this wait itself (§8.3).
+- It is for a session that nobody hosts; the host of a hosted L3 keeps this wait itself (§7.8).
 
 ### 7.5 Relayed verdict verification and daily deny
 - **What a supervisor relays.** `human-relayed` verdicts, relayed goal writes (§2.6.1), rules of a person (§6.5) and a person's space-page entries (§1.4) MUST carry `on_behalf_of`, `source_msg_id` and `quote`; relayed steers MUST carry `source_msg_id`. One message may back several writes.
@@ -868,41 +827,9 @@ Delivery runs the notifier command (§12.1); each request names the `recipient` 
 
 Repeating it repairs incomplete steps with the existing profile or the credentials staged before the request.
 
----
+### 7.8 The supervisor's session
 
-## 8. Reliability
-
-### 8.1 Probes
-The broker probes each credential pool every **10 min**, each on its own loop. A probe (§12.2) is a read-only health and quota read in an adapter process of its own and never starts a model turn. Credential failures open the pool's circuit and raise `credential_invalid`; quota failures (`quota`, `429`, `RESOURCE_EXHAUSTED`) open it for failover (§8.5); `environment` and `failure` do not. After an `auth` failure of a probe or run the node first tries the adapter's optional `login`. Probe reports carry each pool's declared `vendor`, `models` and `model_capabilities`.
-
-A pool that its node's heartbeat no longer declares is retired (`pool_retired`): not routed, circuit and readings cleared. Only a heartbeat ends the retirement. The returning pool is available with a probe stored since, else unavailable as `awaiting_probe` until the next report; the same holds after `runtime_not_served`.
-
-**Rolling restart order.** Start the new process first with the same node ID, home and repositories, then send `SIGTERM` to the old one, which drains while the new one claims work. Both count against the same machine total, and neither reaps processes, worktrees or directories of a live run of the other (§9.11). A draining node requests no further lease, but finishes the run that an earlier request still grants. Runs in flight 75 minutes after the drain began are cancelled; a second `SIGTERM` or `SIGINT` cancels them at once.
-
-**Items without a repository.** A run uses only a repository its item names; the batch suite (§4.11) is the exception. For an item that names none, also an operation (§4.10):
-- The worker starts in an empty workspace of the run. Only its subdirectory `output`, named by the first sentence of the prompt and `TEUET_OUTPUT_DIR`, is delivered, as a `bundle` (§2.3); on rework the earlier bundle is unpacked there first. An empty directory, the hash of the earlier delivery, or a refused bundle fails the run with class `failure` and the reason.
-- The reviewer starts in a fresh directory with the files of the bundle, without write permission. Its review must cite a path of the bundle.
-
-### 8.2 Daily digest
-When a notifier is configured, the kernel sends a daily digest, also when nothing happened.
-
-### 8.3 Leases and fencing epochs
-
-**Leases.**
-- Lease record: `{run_id, node_id, lease_epoch, lease_nonce_hash, expires_at, last_event_at, session_id}`. Nodes heartbeat every **30 s**; lease TTL is **120 s**. A node without a heartbeat for one TTL is `node.lost` (reason `drained` or `heartbeat_expired`) and leases nothing; a fresh heartbeat brings `node.recovered`. Heartbeats are not audit events and write no outbox row.
-- Heartbeats and lease requests report active and additional model and verifier runs and what limits the machine. Once machines report capacity, a registration alone cannot take work.
-- `last_event_at` starts at the grant and advances with adapter events or verifier output, on the kernel's clock. It feeds `run_silent` and `loop` (§5.1). A worker run without an adapter event for 20 min after a Progress event is ended by its node with class `environment` and a message that starts with `run_silent`.
-- `session_id` is reported on the first heartbeat after the node has seen it and never overwritten, so it survives a crash before any receipt (§8.7).
-- A heartbeat carries `instance`, random per `node run` process, and `draining`. A draining heartbeat of a superseded instance renews only its own leases. `node_duplicate` (§5.1) uses them.
-- A node that cannot read the answer to its lease request reports the field and what was expected, never the value, on its heartbeats until it has read one.
-
-**Receipts and revocation.**
-- Every receipt carries `lease_epoch` and artifact hashes; the kernel MUST reject one whose epoch is not current. When L0 refuses a receipt as invalid, the node ends the run at once with a failed receipt of class `failure` that carries the reason and the measured usage.
-- Goal or approach change, cancel, park and reclaim increment the epoch. The node learns of it on its live-message poll and cancels the run without a failure or alert; check commands get SIGTERM as a process group, then SIGKILL. A merge can be stopped up to publication; an authorized publication that has begun is neither interrupted nor its report.
-
-**Retiring a node.** Its human owner may do so at any time; the team owner (`teuet init --owner`) only when it is lost or never sent a heartbeat. It gets no new leases, those in flight end normally, and then its token is revoked. It stays in history, audit and metrics; Now and Team show it with `--all`.
-
-**Member L3 selection.** One durable `hosted_l3_leases` row per member holds mode (`manual`, `hosted`, `paused`), runtime (an opaque name), epoch, hosting node and instance, proof digest and expiry. Without a row the epoch is 0 and ordinary planning works.
+**Selection.** One durable `hosted_l3_leases` row per member holds mode (`manual`, `hosted`, `paused`), runtime (an opaque name), epoch, hosting node and instance, proof digest and expiry. Without a row the epoch is 0 and ordinary planning works.
 - Every switch or pause compares the required expected epoch and advances it once, also for the same runtime or node. A manual switch grants a **120 s** lease at once; a hosted one waits for a host's pull; a pause keeps the runtime and clears the writer. Manual and paused modes block all hosts. The selection survives expiry and restart. Each transition, grant and manual renewal is audited as `host_l3.leased`; a hosted renewal within the epoch only moves the times of the row.
 - `teuet l3 status` (`GET /api/v1/l3/status`) shows a member's human or L3 only their own selection and, as `problem`, what the host reports. It never supplies a proof or renews.
 - Only the human owner, without a session header, changes their own selection:
@@ -943,9 +870,9 @@ L0 tracks the hosted instance apart from the worker, and neither refreshes or di
 - The host runs its own program for its `teuet` commands, whatever the PATH holds and also after an upgrade replaced or removed the file. Outside Linux it keeps a copy for this in the node state directory, made at each start.
 - The first prompt is fixed: it names the files of the brief and of the optional local `l3-guidance-<member>.md`, and asks to read them and the project's `AGENTS.md`, to check live state, authority and holds before dispatching, and to end the turn when nothing is left to do. The host wakes the session.
 - A brief that cannot be rendered does not keep the session down: its file holds the reason (`brief_unavailable`), and the host tries again on every tick and tells the session. Only a rotation waits for it.
-- Why no session is up, or that it has no brief, is reported as `problem`: one redacted line of at most 300 characters, shown by `teuet l3 status` to the member and as a warning by `teuet status`.
+- Why no session is up, or that it has no brief, is reported as `problem`: one redacted line of at most 300 characters, also a warning in `teuet status`.
 - An exited session is restarted with the latest brief and, if set, `resume_args` instead of `extra_args`, also on the first launch of a restarted host; when that launch exits before it is stable, the next uses `extra_args` once. Stable means seen alive **10 min** after launch. Earlier exits back off from 5 min, doubling to 60 min; three in a row raise a P0 to the member (`hosted_l3_failed`).
-- A human may attach to the window and type; the kernel does not mediate that. Fleet shows node, uptime, restarts and last wake of each hosted L3.
+- A human may attach to the window and type; the kernel does not mediate that. Fleet shows node, uptime and restarts of each hosted L3, and when the supervisor was last seen.
 
 **News.** While the session is up the host keeps `teuet l3 wait` (§7.4) open for the member, with its own home and server. Cursor and untold news are in one private file, written before the next wait; without it the wait starts at the brief's `cursor`.
 - Right before it sends, the host asks L0 what is still open (`teuet l3 brief`, `teuet status`) and leaves out closed words and decisions that are no longer open. What else happened to the item of such a decision stays, with its state of now, and so do the audit findings left in a group. Without other news it sends nothing. What L0 does not answer for goes as it is.
@@ -955,7 +882,7 @@ L0 tracks the hosted instance apart from the worker, and neither refreshes or di
 
 **Words to a supervisor.** `teuet say --to <member> "<text>"`, by a person or another member's supervisor, needs no item. L0 refuses a secret, redacts the text and records it with author, time and a handle `say-<n>`. Words of anybody but the member are a `request`, never an order. Every brief lists them in full until `teuet say --close <handle> "<where it went>"`.
 
-**Journal and brief.** `teuet l3 journal set --expected-version <version> [--ready]` stores stdin (up to 256 KiB) as the next append-only version in `l3_journals`. Use `--expected-version 0` for the first save. `--ready` marks it fit for compaction and rotation, and is refused while an open handle is not named in it. `teuet l3 brief` holds the open words (never cut), the rules for supervisors (§6.5), the latest journal (body capped at 4000 bytes), the space page (§1.4) and others' recent changes to it, the first 5 status lines that wait for the member and their total (§14.1), other kernel summaries (top 5 per list), and the outbox `cursor` it was read at; the target is **10 KiB** of JSON, for which the intent guidance gives way first, then others' changes, then the last of those lines.
+**Journal and brief.** `teuet l3 journal set --expected-version <version> [--ready]` stores stdin (up to 256 KiB) as the next append-only version in `l3_journals`; the first save expects 0. `--ready` marks it fit for compaction and rotation, and is refused while an open handle is not named in it. `teuet l3 brief` holds the open words (never cut), the rules for supervisors (§6.5), the latest journal (body capped at 4000 bytes), the space page (§1.4) and others' recent changes to it, the first 5 status lines that wait for the member and their total (§14.1), other kernel summaries (top 5 per list), and the outbox `cursor` it was read at. The target is **10 KiB** of JSON, for which the intent guidance gives way first, then others' changes, then the last of those lines.
 
 **Context management.** The host applies `context_policy` on its own clock. Thresholds on context left: soft at **35%**, or at `context_remind_tokens` in use when that comes first; hard at **12%**. Both need a known window (K7). A session that nobody hosts can apply them itself.
 
@@ -973,23 +900,58 @@ L0 tracks the hosted instance apart from the worker, and neither refreshes or di
 
 **Attention signal.** A permission or input prompt can stall a hosted session. The runtime's hook calls `teuet l3 attention --kind awaiting_approval|awaiting_input`; adapters without hooks may classify the last lines of the pane. The host forwards it and never answers the prompt. After **5 min** a notice (§7.4) tells the member, with the `teuet node attach` command.
 
-**Node upgrades.** L0 advertises a target version in heartbeat responses. `upgrade_policy` is `notify` (default: an attention item), `auto`, or `pinned <version>`. `teuet node upgrade --to <version>` and auto verify the release's checksum, run the candidate's `node doctor`, then swap the binary and keep the previous one; a failure leaves the installation untouched. A manual upgrade overrides the policy and needs a restart in the order of §8.1. Auto starts the new process, drains the old one only after a heartbeat of the new one within one lease TTL, and otherwise restores the binary and keeps the old process; a notice names the failure until the node runs the target version or leaves `auto`. `--rollback` restores the previous binary.
+---
 
-**Node service.** `teuet node service install|uninstall|status [--host-l3]` manages a per-user service that runs `teuet node run` for the joined profile: a systemd `--user` unit on Linux and WSL, a LaunchAgent on macOS; on native Windows it prints the WSL instruction. It records the resolved home and the PATH at install time. `--host-l3` is a second, independent service. The stop signal goes to the node process only, and the stop limit of 80 minutes exceeds the drain limit (§8.1). Install rewrites and restarts; both commands are idempotent. On Linux, WSL and macOS, `status` prints the service name, its state and the command to follow its logs.
+## 8. Reliability
+
+### 8.1 Probes
+The broker probes each credential pool on a loop of its own. A probe (§12.2) is a read-only health and quota read in its own adapter process and never starts a model turn. Credential failures open the pool's circuit and raise `credential_invalid`; quota failures (`quota`, `429`, `RESOURCE_EXHAUSTED`) open it for failover (§8.5); `environment` and `failure` do not. After an `auth` failure of a probe or run the node first tries the adapter's optional `login`. Probe reports carry each pool's declared `vendor`, `models` and `model_capabilities`.
+
+A pool that its node's heartbeat no longer declares is retired (`pool_retired`): not routed, circuit and readings cleared, until a heartbeat declares it again. It returns with a probe stored since, else as unavailable (`awaiting_probe`) until the next report. A pool that was only `runtime_not_served` returns with its last probe.
+
+**Rolling restart order.** Start the new process first with the same node ID, home and repositories, then send `SIGTERM` to the old one, which drains while the new one claims work. Both count against the same machine total, and neither reaps processes, worktrees or directories of a live run of the other (§9.11). A draining node requests no further lease, but finishes the run that an earlier request still grants. Runs in flight 75 minutes after the drain began are cancelled; a second `SIGTERM` or `SIGINT` cancels them at once.
+
+**Items without a repository.** A run uses only a repository its item names, except the batch suite (§4.11). For an item that names none, also an operation (§4.10):
+- The worker starts in an empty workspace. Only its subdirectory `output`, named in the prompt and `TEUET_OUTPUT_DIR`, is delivered, as a `bundle` (§2.3); on rework the earlier bundle is unpacked there first. An empty directory, the hash of the earlier delivery, or a refused bundle fails the run with class `failure` and the reason.
+- The reviewer starts in a fresh directory with the bundle's files, without write permission, and must cite a path of the bundle.
+
+### 8.2 Daily digest
+When a notifier is configured, the kernel sends a daily digest, also when nothing happened.
+
+### 8.3 Leases and fencing epochs
+The supervisor's lease, session and journal stand in §7.8.
+
+**Leases.** Appendix A gives heartbeat interval and lease TTL.
+- Lease record: `{run_id, node_id, lease_epoch, lease_nonce_hash, expires_at, last_event_at, session_id}`. A node without a heartbeat for one TTL is `node.lost` (reason `drained` or `heartbeat_expired`) and leases nothing; a fresh heartbeat brings `node.recovered`. Heartbeats are not audit events and write no outbox row.
+- Heartbeats and lease requests report active and additional model and verifier runs and what limits the machine. Once machines report capacity, a registration alone cannot take work.
+- `last_event_at` starts at the grant and advances with adapter events or verifier output, on the kernel's clock. It feeds `run_silent` and `loop` (§5.1). A worker run without an adapter event for 20 min after a Progress event is ended by its node with class `environment` and a message that starts with `run_silent`.
+- `session_id` comes with the first heartbeat after the node has seen it and is never overwritten, so it survives a crash before any receipt (§8.7).
+- A heartbeat carries `instance`, random per `node run` process, and `draining`; `node_duplicate` (§5.1) uses them. A draining heartbeat of a superseded instance renews only its own leases.
+- A node that cannot read the answer to its lease request reports the field and what was expected, never the value, on its heartbeats until it has read one.
+
+**Receipts and revocation.**
+- Every receipt carries `lease_epoch` and artifact hashes; the kernel MUST reject one whose epoch is not current. When L0 refuses a receipt as invalid, the node ends the run at once with a failed receipt of class `failure` that carries the reason and the measured usage.
+- Cancel, park, reclaim, and a goal or approach change for the runs it ends (§2.7), increment the epoch. The node learns of it on its live-message poll and cancels the run without a failure or alert; check commands get SIGTERM as a process group, then SIGKILL. A merge can be stopped up to publication; an authorized publication that has begun is neither interrupted nor its report.
+
+**Retiring a node.** Its human owner may do so at any time; the team owner (`teuet init --owner`) only when it is lost or never sent a heartbeat. It gets no new leases, those in flight end normally, and then its token is revoked. It stays in history, audit and metrics; Now and Team show it with `--all`.
+
+**Node upgrades.** L0 advertises a target version in heartbeat responses. `upgrade_policy` is `notify` (default: an attention item), `auto`, or `pinned <version>`. `teuet node upgrade --to <version>` and auto verify the release's checksum, run the candidate's `node doctor`, then swap the binary and keep the previous one, which `--rollback` restores; a failure leaves the installation untouched. A manual upgrade overrides the policy and needs a restart in the order of §8.1. Auto starts the new process, drains the old one only after a heartbeat of the new one within one lease TTL, and otherwise restores the binary and keeps the old process; a notice names the failure until the node runs the target version or leaves `auto`.
+
+**Node service.** `teuet node service install|uninstall|status [--host-l3]` manages a per-user service that runs `teuet node run` for the joined profile: a systemd `--user` unit on Linux and WSL, a LaunchAgent on macOS; on native Windows it prints the WSL instruction. It records the resolved home and the PATH at install time. `--host-l3` is a second, independent service. The stop signal goes to the node process only, and the stop limit of 80 minutes exceeds the drain limit (§8.1). Install rewrites and restarts; both commands are idempotent. Elsewhere than on Windows `status` prints the service name, its state and the command to follow its logs.
 
 ### 8.4 Orphan reclaim
-On lease expiry the kernel increments the epoch, marks the run `lease_lost`, and re-queues the work (class `environment`, no rework charge). The old run is stopped (§8.3) and its side effects are fenced (§4.10).
+On lease expiry the kernel increments the epoch, marks the run `lease_lost`, and re-queues the work (class `environment`). The old run is stopped (§8.3) and its side effects are fenced (§4.10).
 
 ### 8.5 Failover herd control
-- **Circuit.** One breaker per credential pool, opened once per incident. Before the vendor's `retry_at` a successful probe closes it only with a measured positive quota. The pool is probed once right after a known reset. Without a reset time it is retried with full-jitter exponential backoff (base **2 s**, cap **5 min**).
-- **Failover.** Queued work moves to qualified fallback pools up to each pool's remaining quota. Such runs set `failover_from`, and the switch makes one aggregated inbox item.
+- **Circuit.** One breaker per credential pool, opened once per incident. Before the vendor's `retry_at` a successful probe closes it only with a measured positive quota. The pool is probed once right after a known reset. Without one it is retried after a random delay of at most 4 s, drawn once per incident.
+- **Failover.** Queued work goes to qualified pools up to each pool's remaining quota. A pool closed for quota makes one aggregated inbox item.
 - **Reserve.** The node subtracts the runtime's `reserve` percentage from the measured remaining quota, clamped at zero, and shows the actual reading beside it. Zero is exhausted for new work; running work continues. With **100** the fleet uses nothing of the account: the node neither qualifies nor probes nor calls the vendor, and work that can only go there waits for quota. The runtime stays on the heartbeat, and its pool closes without a failover alert and resolves an open one. A lower value takes effect at the next heartbeat.
 - **Two processes of a node.** A draining process reports no pool once another took over, but a quota or login failure of a run it still executes closes the pool. Without a successor it keeps reporting its pools.
-- **Returns soon.** A pool closed for quota whose known reset is at most **30 min** away and not more than **5 min** past, and whose circuit opened less than **35 min** ago. A queued run waits for it only if it ranks ahead of the next available agent (§4.3), and shows the reset time. A run whose item names a runtime keeps waiting for it.
-- **Refused by the platform.** A run stopped for safety reasons ends with error class `refused`. The attempt counts as `environment` but charges no rework, raises no tier, does not count toward the circuit breaker (§4.5), leaves the pool open, and is not started again in a new session.
+- **Returns soon.** A pool closed for quota whose known reset lies within the wait window and overdue grace of Appendix A, and whose circuit opened less than **35 min** ago. A queued run waits for it only if it ranks ahead of the next available agent (§4.3), and shows the reset time. A run whose item names a runtime keeps waiting for it.
+- **Refused by the platform.** A run stopped for safety reasons ends with error class `refused`. The attempt counts as `environment` but raises no tier, does not count toward the tries of `environment_failure` (§4.2), leaves the pool open, and is not started again in a new session.
 
 ### 8.6 Outcome-unknown handling
-See §4.10. An item with an `outcome_unknown` action MUST NOT take further irreversible actions until resolved.
+An item with an `outcome_unknown` action (§4.10) MUST NOT take further irreversible actions until resolved.
 
 ### 8.7 Going on in the last session
 The next round of the same role on the same item goes on in the session of its last round when runtime and model are the same, the session holds at most 200,000 tokens (the context of its last step), stopped less than an hour ago, and did not end by silence or a platform refusal. Otherwise, also when the size is unknown, a new session starts in the same directory with the story of the item. L0 decides at the lease. A session belongs to its directory: with several repositories, to that of the first one still open.
@@ -1033,7 +995,7 @@ A node declares `{accept_from: [principals|team], repos: [...], runtimes: [...],
 | `runtimes`, `repo_roots` | Worker process | In the background: new runtimes qualify before taking work, removed ones retire their pools |
 | `upgrade_policy` | Both | At the next check |
 | `isolate_user_config` | Worker process | At the next run |
-| `host_l3` | `node run --host-l3` (§8.3), which takes no other work | §8.3 |
+| `host_l3` | `node run --host-l3` (§7.8), which takes no other work | §7.8 |
 
 The node checks the file on every heartbeat, but not while it drains, and reports nothing about it once replaced. An invalid file or a change that needs a restart changes nothing; when a runtime's program does not start, only the run limits apply; a runtime that starts but fails its check is accepted and retried. The reason is logged once and reported on the heartbeat until repaired.
 
@@ -1056,7 +1018,7 @@ Artifacts and logs MUST be secret-scanned before CAS acknowledges storage. The a
 
 A delivery is never redacted: what was reviewed MUST be what is sent. The refusal names every place as `file:line` and kind, at most 50 and within 1500 bytes, and never the matched text; a file whose name is a hit is called by its number. The worker's brief says what a file may not contain.
 
-**Before files leave.** For an item that publishes files to an external place (§4.10), the reviewer's node scans them for email addresses, IPv4 addresses, internal host names and absolute local paths and adds each `file:line` and kind to the prompt. An approval that does not name every listed place is a review without a conclusion. With more than 50 hits no reviewer starts, and the list is the reason for requested changes.
+**Before files leave.** For an item that publishes files to an external place (§12.4), the reviewer's node scans them for email addresses, IPv4 addresses, internal host names and absolute local paths and adds each `file:line` and kind to the prompt. An approval that does not name every listed place is a review without a conclusion. With more than 50 hits no reviewer starts, and the list is the reason for requested changes.
 
 L0 records `artifact.scan_blocked` with the digest and no content when bytes are refused. A JSON body that raw redaction would break has its values and keys redacted instead and is stored only if it then passes the scan; refused JSON evidence is a `verification_defect` that names the check and rule kind.
 
@@ -1099,8 +1061,6 @@ A required `human` check gates the confirmation (T4). It MUST NOT by itself hold
 The hold names the defect and the end of the window. L0 lets a held effect go on, and withdraws its Ask if there is one, when the named item is closed again, the defect is repaired, or the required probes of the held item have passed, for a merge on the merged tree; the end of the window alone does not release it. For that the verifier runs on the delivery replayed on the head of its branch, and the result names that commit; a pass on the worker's own commit does not count. While these checks are queued, running or repeated after an inconclusive round, the merge shows that it waits for them and nobody is asked. The Ask opens when one of them fails, beside its one repetition, or when they cannot run: after three inconclusive rounds, or without a node for them. Every other held effect has its Ask from the start. If main moves after the pass, the combined test (§4.9) covers the move. A delivery that conflicts with the head, and an item over several repositories, have no such result: they have an Ask and wait for the named item, the repair or the answer.
 
 **Human input** is asynchronous and append-only through steers (§2.7) and invalidates only the work it affects (K6). Silence is never authorization: a timeout (§7.4) never releases a held effect.
-
-**Operations** (§4.10) are evaluated twice: before a worker is queued, and when the node takes the permission.
 
 **Member-delegated merge authorization.** With `authorization_prefs` `{"protected_merge":"auto_when_green"}` (`teuet member set`), L0 authorizes a held protected merge of that member's item without an Ask if every required probe passed on the current delivery and no open P0 or P1 finding names the item. The decision log carries the preference.
 
@@ -1226,12 +1186,38 @@ Before teuet 1.0 any release may break a contract, with a note in the release no
 - `query {op, op_id, target, external_ref?}`: Reads its state, found from `op_id` and `target` without an `external_ref`. Has `repository` for a commit, or `observe_path`, an empty directory of the node, for files.
 - `withdraw {op, op_id, target, external_ref}` (optional): Closes it while open; `repository` or `observe_path` as for a query. The reply `rejected`, or `committed` for a commit, is final; after any other a `query` follows.
 - A reply is `{state, external_ref, observed_commit, result_ref, reason, retry_after_seconds}` with state `submitted`, `committed`, `rejected` or `unknown` (a change whose fate cannot be determined). A call that learned nothing replies `{error: {class, message}, retry_after_seconds}` with class `transient`, `auth` or `invalid`, which is never a state.
-- `committed` requires `result_ref`, the version at the target, and for a commit `observed_commit`. `submitted` may carry `observed_commit`, the commit the open change holds now. The publisher has fetched every `observed_commit` into `repository`; for `committed` files a query has written what the target holds into `observe_path`. The node compares (§4.10).
+- `committed` requires `result_ref`, the version at the target, and for a commit `observed_commit`. `submitted` may carry `observed_commit`, the commit the open change holds now. The publisher has fetched every `observed_commit` into `repository`; for `committed` files a query has written what the target holds into `observe_path`. The node compares (§12.4).
 - The same `op_id` with the same content takes effect once; with other content it updates the same change.
 - The publisher holds its own credentials, receives none from teuet and never prints them; `reason` is untrusted text.
 - With the `comments` capability, query replies (then up to 512 KiB) may add `comments` with `{id, author, member?, text, version, path?, line?, url?}` for unresolved comments of trusted people only; `member` is the author's teuet member ID, and `version` (`current` or `outdated`) is for display. Later requests include `answers` as `{id, decision, reason}`. Publishers deduplicate replies by ID and never report their own.
 
 Nodes MUST NOT open Asks. A scoped run is a separate principal. Tool discovery never grants permission.
+
+### 12.4 Publishing through a publisher
+These rules apply to one repository of the item at a time (§4.9), each publication with its own `op_id` (§4.10) and at most one open external change per item.
+- **Submitted.** The merge run sends the delivery in its commit form, records `submitted` with the external reference, and ends. The item waits on `external` without a lease, without idle alerts and without auto-park; a decision a person owes is shown first. After `auto_park_days` L0 asks the owner once to keep waiting, park or cancel.
+- **Asking.** Heartbeat replies list the open changes a node answers for: the node that published, or any with the repository once that one is lost or retired. It asks at the time the publisher named, else every 5 minutes. L0 MUST refuse a report of another node or run, and an answer that changes nothing writes nothing.
+- **Only a compared commit confirms.** The node MUST compare what landed with the delivery before it reports `committed`. It is the same when the delivery contains what landed before it and has the landed tree, or when replaying the delivery onto what landed before gives the landed tree with the same changed lines (squash or merge commit) or the same tree at every step (rebase). The replay leaves out merge commits; when it conflicts, a three-way merge takes its place for a squash or merge commit, and a conflict there counts as changed. The node then fast-forwards the local branch, and acceptance runs on the landed commit. A result for one run never confirms a later delivery.
+- **Files.** An item for an external place delivers a `bundle`; its merge run is the publication, a stage shown as "Publish". The node unpacks the approved bundle read-only and publishes it. A publish that reports `committed` counts as `submitted` until a query does so and the hash of `observe_path` equals the delivery. Content that cannot be stored as a bundle (an empty directory, over the limits, a secret) is `external_content_mismatch`: the item goes back to a worker with the version and the reason, and counts like a closed change.
+- **Changed outside.** Other content in the external system, landed or in an open change (`submitted` with an `observed_commit`), becomes a new delivery under the same goal revision. The node stores it like a worker's, with the same limits and secret scan, and L0 checks it like a receipt (T3). Its origin is `external_commit`.
+  - Earlier verdicts and check results stop counting, runs on the earlier content end, and a review, always required, and the checks are queued. It has no author: no vendor is avoided, no worker scored.
+  - It is not published again. Once it landed, the item is confirmed when review and checks pass, for files after one more comparison; an open change goes on waiting with the new content as the expected one. A review that asks for changes sends the item to a worker.
+  - Only the change of the current delivery can set a delivery, and the same content again changes nothing. A parked or open item takes the content once it resumes; the owner of a parked one is told when it landed. With several repositories only that repository's entry is replaced, and the new manifest gets one review before the next repository starts.
+- **Closed.** A closed change (`external_closed`) asks a worker for a corrected delivery and quotes the reason as information from outside. Nothing is published before a new delivery.
+- **Operation ID.** A corrected delivery updates the open change under the same `op_id`. After a change closed, or landed for an item with one repository, the target becomes `<target>@<artifact>`, a new change.
+- **Unwanted.** The node withdraws the change of an item that is cancelled, confirmed, parked or on another intent revision. A new goal is published only after the old change is closed. When it cannot be withdrawn, an alert tells the owner to close it. If it lands anyway, an alert says so for 48 h, and the item does not move.
+- **Unknown.** A publish without a readable answer is followed by one query. An unknown fate, five failed calls in a row, or a cause on the node is `outcome_unknown`; the Ask names the cause and its repair, and a later definite answer closes it. A person who resolves it as committed does not settle it: the operation returns to `submitted` (`said_committed`), and only the node's comparison confirms. When no node can ask, the item keeps waiting and its wait says so.
+
+**Comments.** L0 records each unresolved comment a query reports once per operation, ID and text hash, scans it for secrets, and marks truncation at 4 KiB per text and 50 comments per reply.
+- Once the item waits on its published delivery and two consecutive queries found nothing new, L0 queues one reviewer for the unresolved, unjudged comments, also outdated ones. A close or landing ends that review.
+- The brief marks the comments as untrusted external data. The reviewer gives one `Comment-Decision: <key> | <decision> | <reason>` for each: `adopt`, `decline` (refused for a comment of the item's owner), `resolved` or `ask`; `decline` and `resolved` cite code, a check result or the goal. Without a valid decision for each the review is unfinished. The existing approval stands meanwhile.
+- An adopted batch requests one correction of the same change, from the reviewer's words only. An `ask` opens one question to the owner, which their L3 may answer (§4.5) unless it is about the owner's own comment; goal, money and irreversible decisions the L3 passes on (`ask owner`). Rework waits for it.
+- `continue` brings exactly one rework, whoever answers and whether or not a comment was adopted: the worker gets the correction if there is one, the reviewer's reason for each comment asked about, and the reason of the answer. `keep current delivery` brings none. L0 refuses `continue`, `ask owner` and `park` with the cause when the goal revision changed, the change was merged or closed, or the item is no longer live, and `continue` also when the judged delivery is not the current one.
+- The worker never receives the text of a comment; a review whose correction or `ask` reason quotes one is unfinished. A comment, and the `member` it names, is never an approval and changes no goal, check, target, permission or budget.
+- Comments that arrive during a review, correction or open Ask wait for its end. A judged comment is not judged again.
+- After three comment reviews per goal revision L0 opens one Ask for each further batch: continue (one review), ignore (only record until the next goal revision) or park.
+
+**Accepted risks.** A worker that still holds a repository while its open change lands has its delivery refused; the next worker gets the others. A commit added in front of a rebased delivery is not claimed; the checks run on the result. That a commit is on the external branch is the publisher's word. An edit at an external place after the last comparison is not noticed. After `external_content_mismatch` the same files are not accepted again for the same goal. A commit added outside between a worker's correction and its publication is replaced. Other external commits reach the local branch only with the next landed delivery.
 
 ---
 
@@ -1383,7 +1369,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Probe interval | 10 min | Op |
 | Heartbeat / lease TTL | 30 s (`--heartbeat-interval`) / 120 s | Op / — |
 | Quota wait window / overdue grace | 30 min / 5 min (§8.5) | — |
-| Failover backoff | full jitter, base 2 s, cap 5 min | — |
+| Retry of a closed pool without a known reset | random, at most 4 s (§8.5) | — |
 | Budget thresholds | 70 / 85 / 100% of token and wall caps (§10.1) | H |
 | Run / dossier cost reference | 3× / 5× tier median (n≥10), reported by `teuet calibrate` only | H |
 | Team cap | none (optional reference level for views) | H |

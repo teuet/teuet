@@ -34,7 +34,7 @@ func findAlert(opened []domain.Alert, kind domain.AlertKind, addressee domain.ID
 	return domain.Alert{}, false
 }
 
-// TestL3AbsentAlertsOwnerWhenWorkWaits shows the l3_absent detector (SPEC §5.1, §7.6, §8.3 K7):
+// TestL3AbsentAlertsOwnerWhenWorkWaits shows the l3_absent detector (SPEC §5.1, §7.6, §7.8 K7):
 // an L3 last seen audit.L3AbsentAfter or more ago, with an open P1 Ask addressed to its owner,
 // raises l3_absent to the owning human. With no open items, nothing is raised.
 func TestL3AbsentAlertsOwnerWhenWorkWaits(t *testing.T) {
@@ -84,7 +84,7 @@ func TestL3AbsentAlertsOwnerWhenWorkWaits(t *testing.T) {
 	}
 }
 
-// TestL3AbsentQuietWhileHostedL3SessionLive shows the l3_absent detector (SPEC §5.1, §8.3): a
+// TestL3AbsentQuietWhileHostedL3SessionLive shows the l3_absent detector (SPEC §5.1, §7.8): a
 // hosted L3 session authenticates with the member's human token, not a distinct L3 principal
 // token, so it never advances l3_heartbeats. A live hosted_l3_heartbeats row (seen recently, no
 // unavailable reason, session started) must still count as the member's L3 being present, so no

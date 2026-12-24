@@ -11,7 +11,7 @@ import (
 )
 
 // hostL3Fixture is a minimal fixture for the hosted-L3 lease, restart/backoff,
-// and repeated-failure P0 behaviors (SPEC §8.3).
+// and repeated-failure P0 behaviors (SPEC §7.8).
 type hostL3Fixture struct {
 	*fixture
 }

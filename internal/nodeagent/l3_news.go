@@ -32,7 +32,7 @@ const (
 )
 
 // l3News is what the host keeps for its session across restarts, in one file so that the
-// cursor and the news before it cannot disagree (SPEC §8.3).
+// cursor and the news before it cannot disagree (SPEC §7.8).
 type l3News struct {
 	Cursor  int64                `json:"cursor"`
 	Since   time.Time            `json:"since,omitzero"` // when the oldest untold news arrived

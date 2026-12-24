@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestL3BriefWithin10KBWithJournal covers SPEC §8.3's requirement 2: `l3 brief` folds in the
+// TestL3BriefWithin10KBWithJournal covers SPEC §7.8's requirement 2: `l3 brief` folds in the
 // owner's latest journal and stays within its 10 KB rendered cap even when the underlying
 // lists and the journal's own content are both large enough to blow past it unbounded.
 func TestL3BriefWithin10KBWithJournal(t *testing.T) {
@@ -37,7 +37,7 @@ func TestL3BriefWithin10KBWithJournal(t *testing.T) {
 	equal(t, "objectives still capped at the brief's own top limit", len(brief.Objectives), l3BriefTopLimit)
 }
 
-// TestL3BriefJournalShowsStaleness covers SPEC §8.3's requirement 3: a brief built after a
+// TestL3BriefJournalShowsStaleness covers SPEC §7.8's requirement 3: a brief built after a
 // hard rotation (an unready or long-stale journal) still carries the journal, with its Ready
 // flag and age available for a reader or a freshly rotated session to see the staleness.
 func TestL3BriefJournalShowsStaleness(t *testing.T) {

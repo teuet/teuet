@@ -13,12 +13,12 @@ import (
 
 // HostL3BackoffBase and HostL3BackoffCap bound the delay a node waits between consecutive
 // failed resume attempts on a hosted L3 session before trying again: doubling each failure
-// and capped, the same convention dispatch's sessionlessBackoff uses (SPEC §8.3, requirement 3).
+// and capped, the same convention dispatch's sessionlessBackoff uses (SPEC §7.8, requirement 3).
 const (
 	HostL3BackoffBase = 5 * time.Minute
 	HostL3BackoffCap  = 60 * time.Minute
 	// HostL3RestartP0Threshold is how many consecutive failed restarts raise a P0 to the
-	// human instead of backing off again (SPEC §8.3, requirement 3).
+	// human instead of backing off again (SPEC §7.8, requirement 3).
 	HostL3RestartP0Threshold = 3
 )
 
@@ -319,7 +319,7 @@ func (s *service) RequestHostL3(ctx context.Context, actor domain.Principal, req
 }
 
 // applyHostedL3Report folds one node heartbeat's hosted-L3 facts into the member's stored
-// HostedL3Heartbeat and reports whether its restarts failed too often (SPEC §8.3; K2: now, nodeID,
+// HostedL3Heartbeat and reports whether its restarts failed too often (SPEC §7.8; K2: now, nodeID,
 // prior, and report are the only inputs). A report confirming the session alive (no exit, no failed restart) clears
 // the restart streak; a failed restart attempt advances the counter and computes the next
 // backoff deadline via HostL3Backoff; reaching HostL3RestartP0Threshold consecutive

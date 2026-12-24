@@ -16,7 +16,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 )
 
-// maxJournalBytes bounds `teuet l3 journal set`'s stdin content (SPEC §8.3,
+// maxJournalBytes bounds `teuet l3 journal set`'s stdin content (SPEC §7.8,
 // requirement 1): generous for a status/todos/decisions/lessons writeup, small enough that a
 // runaway redirect never silently reads an unbounded stream.
 const maxJournalBytes = 256 * 1024

@@ -485,7 +485,7 @@ func PublicationTarget(ctx context.Context, tx store.Reader, d domain.Dossier, r
 	return ref, nil
 }
 
-// externalTarget keeps the operation of an external change until the change ends (SPEC §4.10).
+// externalTarget keeps the operation of an external change until the change ends (SPEC §12.4).
 func externalTarget(ctx context.Context, tx store.Reader, d domain.Dossier, entry domain.PublicationTarget) (string, error) {
 	target := entry.External()
 	effects, err := tx.SideEffects(ctx, &d.ID)
@@ -858,7 +858,7 @@ func deliveryRunMatches(rows []domain.AuditRow, artifact domain.Hash, pinned boo
 }
 
 // ExternalCommitCode marks a delivery whose content was changed on the external system (SPEC
-// §4.10). Its event relates the merge run that published the change, then the operation.
+// §12.4). Its event relates the merge run that published the change, then the operation.
 const ExternalCommitCode = "external_commit"
 
 // DeliveryEvent reports whether row made its one artifact the delivery of the item.

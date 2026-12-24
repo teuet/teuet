@@ -195,7 +195,7 @@ type agent struct {
 	// `teuet node runs`/`teuet node attach`; nil disables it (attach.go).
 	activeRuns *activeRunRegistry
 
-	// hostL3 keeps cfg.HostL3's session alive, when set (SPEC §8.3); see
+	// hostL3 keeps cfg.HostL3's session alive, when set (SPEC §7.8); see
 	// host_l3.go. nil when the node is not hosting an L3 for anyone.
 	hostL3 *hostL3Supervisor
 
@@ -307,7 +307,7 @@ func New(
 	return a
 }
 
-// l3CLI runs this node's own `teuet` commands for the hosted member (SPEC §8.3) rather than
+// l3CLI runs this node's own `teuet` commands for the hosted member (SPEC §7.8) rather than
 // duplicating them here. The process may use another home than its environment selects, so
 // target names the home and the server, and L0 refuses a wait for anybody but the member.
 type l3CLI struct {

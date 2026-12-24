@@ -132,7 +132,7 @@ func TestNodeConfigFile(t *testing.T) {
 	})
 }
 
-// TestHostAppliesLiveSettings changes host_l3 beside a live session (SPEC §8.3). The context settings
+// TestHostAppliesLiveSettings changes host_l3 beside a live session (SPEC §7.8). The context settings
 // apply at once, the launch settings when the session next starts, and another identity is refused.
 func TestHostAppliesLiveSettings(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "tmux")

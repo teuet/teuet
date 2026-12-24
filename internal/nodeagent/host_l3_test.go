@@ -29,7 +29,7 @@ func newTestHostL3Supervisor(t *testing.T, probe hostL3ContextProbe) *hostL3Supe
 	return newTestHostL3SupervisorWithClock(t, &movingClock{at: baseTime}, probe, nil, "rotate")
 }
 
-// TestHostedL3RotatesFreshAtLowContextWhenIdle covers SPEC §8.3's requirement 3's hard
+// TestHostedL3RotatesFreshAtLowContextWhenIdle covers SPEC §7.8's requirement 3's hard
 // threshold: 10% context left while idle in `l3 wait` ends the session and starts a fresh one
 // — a Start, not a Resume — whose rendered prompt carries the brief, immediately and
 // regardless of journal readiness or rotation interval.
@@ -66,7 +66,7 @@ func TestHostedL3RotatesFreshAtLowContextWhenIdle(t *testing.T) {
 	}
 }
 
-// TestHostedL3NoRotationMidTurnOrUnknownWindow covers SPEC §8.3's requirement 3's
+// TestHostedL3NoRotationMidTurnOrUnknownWindow covers SPEC §7.8's requirement 3's
 // guard rails: 10% context left (below even the hard threshold) never rotates a session that
 // is mid-turn (not idle), and an unknown context window never rotates on a guess, however low
 // the reported usage looks.
@@ -264,7 +264,7 @@ func TestHostedSoftActionRechecksIdleAfterJournalRead(t *testing.T) {
 	}
 }
 
-// TestJournalWithoutTheCodeDoesNotAllowCompaction covers SPEC §8.3: a journal stored by chance
+// TestJournalWithoutTheCodeDoesNotAllowCompaction covers SPEC §7.8: a journal stored by chance
 // after the reminder says nothing about whether the reminder was read.
 func TestJournalWithoutTheCodeDoesNotAllowCompaction(t *testing.T) {
 	clock := &movingClock{at: baseTime}
@@ -307,7 +307,7 @@ func TestJournalWithoutTheCodeDoesNotAllowCompaction(t *testing.T) {
 	tick() // The journal still holds only the old code.
 }
 
-// TestCompactionByTheRuntimeIsFollowedByTheBrief covers SPEC §8.3: a runtime that compacts before
+// TestCompactionByTheRuntimeIsFollowedByTheBrief covers SPEC §7.8: a runtime that compacts before
 // the reminder was read still gets the brief, which lists what was said to the supervisor.
 func TestCompactionByTheRuntimeIsFollowedByTheBrief(t *testing.T) {
 	clock := &movingClock{at: baseTime}
@@ -376,7 +376,7 @@ func TestBusySessionIsPreparedAtSoftThreshold(t *testing.T) {
 	tick()
 }
 
-// TestHardRotationUsesLatestJournal covers SPEC §8.3's requirement 3's hard threshold: it
+// TestHardRotationUsesLatestJournal covers SPEC §7.8's requirement 3's hard threshold: it
 // rotates at the very next idle tick even though the latest journal was never marked ready
 // (or none was ever set).
 func TestHardRotationUsesLatestJournal(t *testing.T) {
@@ -1331,7 +1331,7 @@ func TestCompactWithoutNewTurnRemindsOnce(t *testing.T) {
 	tick()
 }
 
-// TestEveryCompactionIsFollowedByTheWakeOnce covers SPEC §8.3 with a transcript in which the session
+// TestEveryCompactionIsFollowedByTheWakeOnce covers SPEC §7.8 with a transcript in which the session
 // compacts by itself, far from any threshold and also without a declared window.
 func TestEveryCompactionIsFollowedByTheWakeOnce(t *testing.T) {
 	for _, window := range []int{0, 1_000_000} {

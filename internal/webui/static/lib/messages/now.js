@@ -66,7 +66,7 @@ export const messages = {
   "fleet.repos.scanned": { en: " · scanned", zh: " · 已扫描" },
   "fleet.repos.suspended": { en: "{n} suspended binding", zh: "{n} 个暂停的绑定" },
   "fleet.repos.suspended.other": { en: "{n} suspended bindings", zh: "{n} 个暂停的绑定" },
-  // L3 presence (SPEC §7.6, §8.3, K7), one compact row per member: the three basis/stale states
+  // L3 presence (SPEC §7.6, §7.8, K7), one compact row per member: the three basis/stale states
   // (active/idle/not connected) said once each, never a duplicated title+badge. The newest inbox
   // item addressed to that L3 ("last item for L3") is separate information, shown only when known
   // and only while it still helps explain the presence word -- not connected or idle -- never

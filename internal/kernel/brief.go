@@ -22,20 +22,20 @@ import (
 const briefLimit = 20
 
 // l3BriefTopLimit is the per-list cap buildBrief applies for `L3Brief`, its only caller (SPEC
-// §8.3, requirement 2): count plus top 5, not a fuller list, so the brief
+// §7.8, requirement 2): count plus top 5, not a fuller list, so the brief
 // stays within its own, much smaller rendered-size cap (l3BriefRenderedCap) — distinct from
 // briefLimit, which a different, unrelated read (GoalsView, via goalsKRDossierCap) still uses
 // at its original size.
 const l3BriefTopLimit = 5
 
 // l3BriefRenderedCap is the maximum size, in bytes of its JSON rendering, `L3Brief` enforces
-// on its own output (SPEC §8.3, requirement 2): the adapter's first prompt
+// on its own output (SPEC §7.8, requirement 2): the adapter's first prompt
 // points a fresh session at this file, so it must stay small next to the model's context
 // window, unlike the 20-row brief-building helpers' shared cap other callers still rely on.
 const l3BriefRenderedCap = 10 * 1024
 
 // l3BriefJournalBodyCap bounds the latest journal artifact's body, in bytes, as folded into the
-// brief (SPEC §8.3, requirement 1-2): the full, untruncated journal stays available from
+// brief (SPEC §7.8, requirement 1-2): the full, untruncated journal stays available from
 // `teuet l3 journal show`; only the brief's own copy is capped so one long journal can never
 // alone blow the brief past l3BriefRenderedCap. Bytes, not runes: a CJK rune is three bytes.
 const l3BriefJournalBodyCap = 4000
@@ -151,7 +151,7 @@ func (s *service) L3Brief(ctx context.Context, actor domain.Principal, owner dom
 	})
 }
 
-// enforceL3BriefRenderedCap is `L3Brief`'s backstop (SPEC §8.3, requirement 2): drop
+// enforceL3BriefRenderedCap is `L3Brief`'s backstop (SPEC §7.8, requirement 2): drop
 // intent_guidance first, then reduce or drop recent_known_changes (marking
 // known_changes_truncated), then the last lines of what waits. The words said to the supervisor, the rules, the journal and the space-context page itself are never cut.
 func enforceL3BriefRenderedCap(brief *domain.L3Brief) {
@@ -174,7 +174,7 @@ func enforceL3BriefRenderedCap(brief *domain.L3Brief) {
 }
 
 // briefObjective projects one objective into the brief: Key Results carry their dossier
-// counts, never their dossier id lists (SPEC §8.3, requirement 2).
+// counts, never their dossier id lists (SPEC §7.8, requirement 2).
 func briefObjective(o domain.ObjectiveProgress, limit int) domain.BriefObjective {
 	out := domain.BriefObjective{
 		ID: o.Objective.ID, Title: briefText(o.Objective.Title), Status: o.Status,
@@ -193,7 +193,7 @@ func briefObjective(o domain.ObjectiveProgress, limit int) domain.BriefObjective
 
 // buildBrief assembles the L3 brief's kernel facts, capping every list at limit (count plus
 // top `limit`, never a fuller list) so its only caller, L3Brief, stays within its own
-// rendered-size cap (SPEC §8.3, requirement 2).
+// rendered-size cap (SPEC §7.8, requirement 2).
 func (s *service) buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Time, limit int) (domain.L3Brief, error) {
 	brief := domain.L3Brief{ContractVersion: domain.ReadContractVersion, AsOf: at, Owner: owner}
 	var err error

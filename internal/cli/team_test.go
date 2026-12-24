@@ -189,7 +189,7 @@ func TestTeamCommandsUseAuthenticatedTarget(t *testing.T) {
 }
 
 // withStdin temporarily replaces os.Stdin with content's bytes for the duration of the test,
-// so `teuet l3 journal set`'s `< file` redirect (SPEC §8.3, requirement 1)
+// so `teuet l3 journal set`'s `< file` redirect (SPEC §7.8, requirement 1)
 // can be exercised in-process.
 func withStdin(t *testing.T, content string) {
 	t.Helper()

@@ -32,7 +32,7 @@ var (
 	ErrForbidden = errors.New("kernel command forbidden")
 	// ErrStaleEpoch means a receipt used a noncurrent fencing epoch (SPEC §8.3).
 	ErrStaleEpoch = errors.New("stale lease epoch")
-	// ErrHostL3LeaseHeld means the selection or active lease prevents this pull (SPEC §8.3).
+	// ErrHostL3LeaseHeld means the selection or active lease prevents this pull (SPEC §7.8).
 	ErrHostL3LeaseHeld = errors.New("L3 selection or active lease prevents hosting")
 	// ErrUnreadable means a node could not decode the answer of the server (SPEC §8.3).
 	ErrUnreadable = errors.New("cannot read the answer of the server")
@@ -370,7 +370,7 @@ type L3SwitchRequest struct {
 	ProofHash     domain.Hash `json:"proof_hash,omitempty"`
 }
 
-// L3JournalRequest is `teuet l3 journal set`'s argument (SPEC §8.3, requirement
+// L3JournalRequest is `teuet l3 journal set`'s argument (SPEC §7.8, requirement
 // 1): the acting L3's own journal content for its own successor session (status vs goals,
 // ordered todos, decisions/owner directions, lessons — the author's own structure, stored
 // as-is) and whether it is ready to rotate onto. Owner is the member it is filed under; empty
@@ -415,7 +415,7 @@ type HeartbeatRequest struct {
 	// Hosting requests registration before the first pull.
 	Hosting bool
 	// HostedL3 is a node's per-heartbeat liveness fact for the member's L3 session it is
-	// currently hosting (SPEC §8.3, requirement 2-3): nil when this node is
+	// currently hosting (SPEC §7.8, requirement 2-3): nil when this node is
 	// not hosting anyone right now. The restart counter, backoff deadline, and the P0 after
 	// repeated failures live only on the lease/heartbeat records this updates (no new
 	// top-level entity).
@@ -436,7 +436,7 @@ type HeartbeatResult struct {
 	L3Epoch       int64
 	TargetVersion string
 	Instance      string `json:"instance,omitempty"`
-	// External lists the open external changes this node has to ask about (SPEC §4.10).
+	// External lists the open external changes this node has to ask about (SPEC §12.4).
 	External []ExternalChange `json:"external,omitempty"`
 }
 
@@ -523,7 +523,7 @@ type ResolveSideEffectRequest struct {
 	ResultRef string
 	Reason    string
 	// ObservedArtifact is the commit or the bundle an external change holds instead of the delivery
-	// (SPEC §4.10). For a bundle ObservedFiles are its stored files and BundleFiles is its list. For
+	// (SPEC §12.4). For a bundle ObservedFiles are its stored files and BundleFiles is its list. For
 	// an item over several repositories it is the new manifest, ObservedFiles is the commit and
 	// RepoDeliveries are the entries.
 	ObservedArtifact *domain.Artifact            `json:"observed_artifact,omitempty"`
@@ -768,11 +768,11 @@ type Commands interface {
 	ReportLoginChallenge(context.Context, domain.Principal, ReportLoginChallengeRequest) (domain.Alert, error)
 	PullLease(context.Context, domain.Principal, PullLeaseRequest) (PullLeaseResult, error)
 	// RequestHostL3 grants or refuses the epoch-fenced hosted-L3 lease a node needs before
-	// starting `teuet node run --host-l3` for a member (SPEC §8.3, requirement 2).
+	// starting `teuet node run --host-l3` for a member (SPEC §7.8, requirement 2).
 	RequestHostL3(context.Context, domain.Principal, HostL3Request) (domain.HostedL3Lease, error)
 	SwitchL3(context.Context, domain.Principal, L3SwitchRequest) (domain.HostedL3Lease, error)
 	RenewL3(context.Context, domain.Principal) (domain.HostedL3Lease, error)
-	// L3JournalSet stores the next version of a member's journal artifact (SPEC §8.3,
+	// L3JournalSet stores the next version of a member's journal artifact (SPEC §7.8,
 	// requirement 1): K1 (L0 is the sole writer) and K3 (one transaction with its audit and
 	// outbox row).
 	L3JournalSet(context.Context, domain.Principal, L3JournalRequest) (domain.L3Journal, error)
@@ -834,7 +834,7 @@ type Queries interface {
 	Decisions(context.Context, *domain.ID) ([]domain.RecordedDecision, error)
 	L3Brief(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.L3Brief, error)
 	L3Status(context.Context, domain.Principal) (domain.HostedL3Lease, error)
-	// L3JournalShow returns a member's latest stored journal artifact (SPEC §8.3,
+	// L3JournalShow returns a member's latest stored journal artifact (SPEC §7.8,
 	// requirement 1), or ErrNotFound when none has ever been set.
 	L3JournalShow(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.L3Journal, error)
 	// KnownShow returns the space's current "what holds now" page.

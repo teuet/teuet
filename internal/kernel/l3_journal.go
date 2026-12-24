@@ -10,7 +10,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// L3JournalSet stores the next version of a member's journal artifact (SPEC §8.3, requirement
+// L3JournalSet stores the next version of a member's journal artifact (SPEC §7.8, requirement
 // 1): status vs goals, ordered todos, decisions/owner directions, and lessons, carried as the
 // author's own structured text. Versions are append-only (K1, K3): the write
 // compares the expected version with the current one and commits the successor, its audit
@@ -59,7 +59,7 @@ func (c command) setL3Journal(owner domain.ID, req L3JournalRequest) (domain.L3J
 }
 
 // L3JournalShow returns a member's latest stored journal artifact, or ErrNotFound when none
-// has ever been set (SPEC §8.3, requirement 1). The hosting node calls this
+// has ever been set (SPEC §7.8, requirement 1). The hosting node calls this
 // to check readiness before completing a soft rotation (requirement 3).
 func (s *service) L3JournalShow(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.L3Journal, error) {
 	if !authenticated(actor) || !canPlan(actor) {

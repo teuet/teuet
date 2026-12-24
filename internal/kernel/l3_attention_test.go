@@ -9,7 +9,7 @@ import (
 )
 
 // A hosted session that waits on a prompt for five minutes is told to its member, who alone can
-// answer it, once and until the session goes on, exits or is not heard of (SPEC §8.3).
+// answer it, once and until the session goes on, exits or is not heard of (SPEC §7.8).
 func TestHostedL3PromptIsToldUntilItIsOver(t *testing.T) {
 	for name, end := range map[string]func(*hostL3Fixture, domain.ID){
 		"active again": func(f *hostL3Fixture, node domain.ID) {

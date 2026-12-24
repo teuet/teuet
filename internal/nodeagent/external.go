@@ -84,7 +84,7 @@ func (a *agent) publisherDelivery(ctx context.Context, batch mergeBatchInput, ro
 }
 
 // publishExternal hands the reviewed delivery to the publisher under the fence of a merge run
-// and records the reply. It never waits for people (SPEC §4.10).
+// and records the reply. It never waits for people (SPEC §12.4).
 func (a *agent) publishExternal(ctx context.Context, run domain.Run, batch mergeBatchInput, root string) kernel.RunReceipt {
 	scratch, err := os.MkdirTemp(merge.TempDir(ctx), "teuet-publish-*")
 	if err != nil {
@@ -401,7 +401,7 @@ func containLanded(ctx context.Context, root, ref, landed string, opID domain.Ha
 
 // sameContent reports whether landed carries exactly the reviewed delivery, replayed onto what
 // landed before it by the same replay as a local merge, or merged with it when that replay
-// conflicts (SPEC §4.10).
+// conflicts (SPEC §12.4).
 func sameContent(ctx context.Context, root, landed, delivery string) (bool, error) {
 	if landed == delivery {
 		return true, nil

@@ -102,7 +102,7 @@ func TestFleetRunStageNoOrphanSeparator(t *testing.T) {
 }
 
 // TestFleetL3SectionListsMembers: the L3 section lists one row per team member once /views/team has
-// loaded, naming presence and, when hosted, the hosting node and uptime (SPEC §8.3).
+// loaded, naming presence and, when hosted, the hosting node and uptime (SPEC §7.8).
 func TestFleetL3SectionListsMembers(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)

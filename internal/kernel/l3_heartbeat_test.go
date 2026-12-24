@@ -10,7 +10,7 @@ import (
 // TestL3LastSeenUpdatesOnAuthenticatedCall shows an authenticated L3-token API call — any one,
 // including `l3 wait` (which goes through the same AuthenticateToken path) — advances the
 // principal's last_seen_at in the unaudited heartbeat table, with no audit row (SPEC §7.6,
-// §8.3, K1).
+// §7.8, K1).
 func TestL3LastSeenUpdatesOnAuthenticatedCall(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
@@ -61,7 +61,7 @@ func TestL3LastSeenUpdatesOnAuthenticatedCall(t *testing.T) {
 }
 
 // TestTeamViewL3PresenceCountsHostedSession shows the Team view's L3 presence (SPEC §7.6,
-// §8.3): a hosted L3 session authenticates with the member's human token, not a distinct L3
+// §7.8): a hosted L3 session authenticates with the member's human token, not a distinct L3
 // principal token, so it never advances l3_heartbeats. A live hosted_l3_heartbeats row (seen
 // recently, no unavailable reason, session started) must still read as present, not
 // "never_seen", so the portal agrees with the l3_absent detector.

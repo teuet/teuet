@@ -40,7 +40,7 @@ const (
 	ReadyUnrunnableAfter = 15 * time.Minute
 	DispatchStallAfter   = 15 * time.Minute
 	// L3AbsentAfter is the l3_absent detector threshold and the Team view's L3 presence staleness
-	// bound (SPEC §5.1, §7.6, §8.3 K7): how long a supervisor may go unseen
+	// bound (SPEC §5.1, §7.6, §7.8 K7): how long a supervisor may go unseen
 	// before its member counts as idle, and (with open P0/P1 work waiting) absent.
 	L3AbsentAfter         = 2 * time.Hour
 	AuditRandomSampleRate = 0.05
@@ -86,7 +86,7 @@ var RunSilentAfter = RunSilentAfterDefault
 
 // HostedL3Present reports whether a member's hosted_l3_heartbeats row counts as that member's
 // L3 being present, for both the l3_absent detector and the Team view's L3 presence (SPEC
-// §5.1, §7.6, §8.3): seen within L3AbsentAfter, with no unavailable reason recorded (a crashed
+// §5.1, §7.6, §7.8): seen within L3AbsentAfter, with no unavailable reason recorded (a crashed
 // or not-yet-resumed session reports one), and the session actually started.
 func HostedL3Present(hb domain.HostedL3Heartbeat, at time.Time) bool {
 	return hb.Unavailable == "" && !hb.StartedAt.IsZero() && at.Sub(hb.LastSeenAt) < L3AbsentAfter

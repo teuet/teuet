@@ -14,7 +14,7 @@ import (
 )
 
 // HostL3AttentionAfter is how long a hosted L3 session waits on a prompt before its member is told
-// (SPEC §8.3, attention signal).
+// (SPEC §7.8, attention signal).
 const HostL3AttentionAfter = 5 * time.Minute
 
 // landedNoticeFor is how long an unwanted landing is shown: nothing in the ledger ends it.

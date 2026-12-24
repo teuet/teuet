@@ -39,7 +39,7 @@ type NodeConfig struct {
 	// owner's global instructions, memory, skills, hooks, and MCP servers are excluded, while
 	// credentials and tools stay available (SPEC §12.2).
 	IsolateUserConfig bool `json:"isolate_user_config,omitzero"`
-	// HostL3 is the L3 session `node run --host-l3` keeps alive (SPEC §8.3).
+	// HostL3 is the L3 session `node run --host-l3` keeps alive (SPEC §7.8).
 	HostL3 *HostL3Spec `json:"host_l3,omitzero"`
 	// DeadmanNotifier was removed. It is read only to refuse the file with a message that says so.
 	DeadmanNotifier string `json:"deadman_notifier,omitzero"`

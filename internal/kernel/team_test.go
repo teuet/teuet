@@ -340,7 +340,7 @@ func TestKernelRelaySteerUsesConfiguredVerifier(t *testing.T) {
 	equal(t, "relayed append-only steer", applied.Outcome, steer.Applied)
 }
 
-// TestL3BriefReportsTruncation covers SPEC §8.3, requirement 2: the brief's lists are capped
+// TestL3BriefReportsTruncation covers SPEC §7.8, requirement 2: the brief's lists are capped
 // at l3BriefTopLimit (count plus top 5), not the fuller briefLimit other reads share.
 func TestL3BriefReportsTruncation(t *testing.T) {
 	f := newFixture(t)

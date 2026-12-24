@@ -38,7 +38,7 @@ func parseL3AttentionArgs(args []string) (l3AttentionConfig, error) {
 // runL3Attention records a hosted L3 attention signal from a runtime notification hook
 // (`teuet l3 attention --kind awaiting_approval|awaiting_input`) into the node-local state
 // directory so the hosting node forwards it to L0 on its next heartbeat without ever
-// answering the prompt (SPEC §8.3).
+// answering the prompt (SPEC §7.8).
 func runL3Attention(home string, cfg l3AttentionConfig, stdout io.Writer) error {
 	member := cfg.Member
 	if member == "" {
