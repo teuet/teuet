@@ -369,7 +369,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			return domain.DossierView{}, err
 		}
 		attempts := append(folded, slices.Clone(d.Attempts)...)
-		change, err := deriveDossierChange(d, attempts, artifacts, links, rows)
+		change, err := deriveDossierChange(d, artifacts, links, rows)
 		if err != nil {
 			return domain.DossierView{}, err
 		}
@@ -459,7 +459,6 @@ const ChangedOutside = "Changed on the external system"
 
 func deriveDossierChange(
 	d domain.Dossier,
-	attempts []domain.Attempt,
 	artifacts []domain.Artifact,
 	links []domain.ArtifactLink,
 	rows []domain.AuditRow,
@@ -468,7 +467,7 @@ func deriveDossierChange(
 		// The summary, files and patch on record describe the worker's delivery, not this one.
 		return &domain.ChangeSummary{Closeout: &domain.ApproachCloseout{Changed: ChangedOutside}}, nil
 	}
-	closeout := dispatch.Conclude(slices.DeleteFunc(slices.Clone(attempts), func(a domain.Attempt) bool {
+	closeout := dispatch.Conclude(slices.DeleteFunc(slices.Clone(d.Attempts), func(a domain.Attempt) bool {
 		return a.IntentRev != d.Intent.Rev
 	}), rows)
 

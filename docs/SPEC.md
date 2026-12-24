@@ -1224,7 +1224,7 @@ Only `confirmed` dossiers appear in rate denominators. Reports split confirmatio
 |---|---|---|
 | **Status** | What needs me, what stopped and why, what runs, what waits for what, quota left | Inbox, board pipeline, waits, evidence of failed checks, broker pool status |
 | **Goals & dependencies** | How far from each goal; who waits on whom | O/KR tree, `depends_on` DAG, critical path, wait chains, O-priority |
-| **Dossier** | What happened and why | Intent revision diffs, attempts with failure classes, run timeline, artifacts and verdicts with provenance, findings, cost |
+| **Dossier** | Item history | Intent diffs, runs, artifacts, sourced verdicts, findings, cost. Change summary uses own attempts. Attempts include folded history. |
 | **Team** | What each person and L3 did in whose name | Steers, delegated and relayed verdicts, relayed goal changes, deny and take-back actions |
 | **Efficiency** | Is it saving human effort without hurting quality | §13 primary, diagnostic, weight metrics |
 | **Evolution** | Why the harness changed and whether it helped | `router_state` trajectory, `policy_pack` versions, replay/shadow reports, promotions/rollbacks, rules (§6.5), deletion candidates |

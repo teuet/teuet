@@ -17,6 +17,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking:** artifacts live only in the `cas` directory of the L0 server, and nodes on other machines reach them at its HTTP address (`--cas-url`). The S3 store, the `--s3-*` options of `teuet serve` and its use of `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` are gone; an existing local directory needs no change.
 ### Fixed
 
+- An item that others were folded into no longer shows what their workers reported as its own change; their reports stay in the list of attempts.
 - With `isolate_user_config`, a Codex session can be resumed: a repair, a follow-up question or a returned worker continues where it stopped.
 - **A correction after a merge conflict names the files that conflict.** It lists what Git reported, and the declared files only when Git reported none, and then says so. Update the server before the nodes: an older server refuses the new `ConflictPaths` field.
 ### Fixed

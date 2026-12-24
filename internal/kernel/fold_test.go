@@ -20,6 +20,7 @@ func TestFoldMovesRetryUnderParent(t *testing.T) {
 	// Seed the attempt the earlier (local, non-fleet) run would have recorded: the fold itself,
 	// not how an attempt gets recorded, is what this test covers.
 	child.Attempts = []domain.Attempt{{AttemptNo: 1, IntentRev: child.Intent.Rev,
+		Approach:     "Approach:\nChanged: the retry of the child",
 		Verification: domain.Verification{Result: domain.VerificationPass, EvidenceRefs: []string{}}}}
 	f.db.tx.dossiers[child.ID] = child
 	f.steer(child, domain.SteerCancel, domain.SteerPayload{})
@@ -59,6 +60,9 @@ func TestFoldMovesRetryUnderParent(t *testing.T) {
 		}
 		if view.Attempts[0].FoldedFrom != child.Handle.Handle {
 			t.Fatalf("folded attempt folded_from = %q, want %q", view.Attempts[0].FoldedFrom, child.Handle.Handle)
+		}
+		if view.Change != nil {
+			t.Fatalf("change of the parent = %+v, want nothing the child reported", view.Change)
 		}
 	})
 
