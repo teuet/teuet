@@ -186,7 +186,7 @@ func (c command) refuseUnreadable(d domain.Dossier) error {
 	}
 	if closed {
 		return invalid(fmt.Sprintf("the item is closed: its delivery has landed or is landing now, so no run would read this message. "+
-			"Once it is confirmed, use `teuet reopen %s --reason <text>`", d.ID))
+			"Once it is confirmed, use `teuet reopen %s --reason <text> --evidence <file:line>`", d.ID))
 	}
 	return nil
 }

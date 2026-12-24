@@ -1,7 +1,11 @@
 package cli
 
 import (
+	"bytes"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -23,5 +27,22 @@ func TestDoChecksKeepTheDefaultBesideACheckOfARule(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("checks = %v, want %v", got, tc.want)
 		}
+	}
+}
+
+// Without a commit no run could start, so do says so before it creates an item or protects a branch.
+func TestDoAsksForAFirstCommit(t *testing.T) {
+	root, home := t.TempDir(), filepath.Join(t.TempDir(), "home")
+	if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	t.Chdir(root)
+	var stdout, stderr bytes.Buffer
+	code := Run(t.Context(), []string{"--home", home, "do", "Add a file"}, nil, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "Make a first commit") {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, &stdout, &stderr)
+	}
+	if hooks, _ := filepath.Glob(filepath.Join(root, ".git", "hooks", "reference-transaction")); len(hooks) != 0 {
+		t.Fatal("the branches are protected before the first commit")
 	}
 }

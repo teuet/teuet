@@ -74,6 +74,11 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 		return printError(stderr, err, 1)
 	}
 	root, gitErr := observer.NewGit("").Discover(ctx, cwd)
+	if root != "" && !*resume && !*draft.noRepo && len(*draft.targets) == 0 {
+		if _, err := merge.RunGit(ctx, root, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
+			return printError(stderr, errors.New("this repository has no commit to start from. Make a first commit, then run teuet do again"), 1)
+		}
+	}
 	home, err := doHome(ctx, base, *space, flags.server, root)
 	if err != nil {
 		return printError(stderr, err, 1)
