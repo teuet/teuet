@@ -580,7 +580,7 @@ Worker and verifier runs append `-trimpath` to `GOFLAGS`. Mutation tests overrid
 | `node_flapping` | A node has gone `node.lost` 3 or more times within 1 h, for any reason (§8.3). Root cause `node_flapping:<node>`; P1 to the node's owner |
 | `base_broken` | A verifier receipt of an item with one repository reported packages that also fail on the base commit within the last 24 h (§4.11). One alert per repository, root cause `base_broken:<repository id>`, FYI to the owner of the latest item that reported it; the message names the packages reported in the last 24 h. Not repeated while open; resolves once no receipt reported such a package for 24 h |
 | `node_duplicate` | A superseded instance of a node ID still sends a non-draining heartbeat while the current one is live (within one lease TTL of its last heartbeat) more than 5 min after the first instance change of the overlap (§8.1, §8.3). One instance replacing another, draining or not, by itself raises nothing. Root cause `node_duplicate:<node>`; P0 to the node's owner. Resolves on its own, reason `single_instance`, once one instance has heartbeated alone for a full lease TTL |
-| `token_waste` | Hourly, one alert per cause and owner; holds no run. Over 24 h: repeated rounds (`cause` rejected, conflict or failed_check), repeated reviews and rounds without a result take over 15 % of a person's tokens, given 5 finished rounds; items closed since the rule's `detector.started` took over 5 times the median of their work type and tier (at least 5 measured); a worker reports over 30 000 tokens before its first write. The last two skip items delivered without a repeat. It names item (largest three), round, tokens and likely cause, counts runs without a number, keeps its first text, updates its items without a wake and ends with the condition |
+| `token_waste` | Hourly, one alert per cause and owner; holds no run. Over 24 h: repeated rounds (`cause` rejected, conflict or failed_check), repeated reviews and rounds without a result take over 15 % of a person's tokens, given 5 finished rounds; items closed since the rule's `detector.started` took over 5 times the median of their work type and tier (at least 5 measured); a worker reports over 30 000 tokens before its first write (these two skip items delivered without a repeat); a supervisor's assigned tokens (§8.3) pass 30 % of its workers' on an item, once per item. It names item (largest three), round, tokens and likely cause, counts runs without a number, keeps its first text, updates its items without a wake and ends with the condition |
 
 Detector alerts are routed through the inbox (§7.4) with root-cause aggregation.
 
@@ -900,14 +900,13 @@ A separate host service omits `Runtimes` and `pool_ids` (or sends null) and send
     - **`off`** reports context without sending wakes or rotating. Crash restarts still apply.
   - **Context-left reporting.** The host walks the tmux pane's process tree to find a Claude session registration in `~/.claude/sessions/<pid>.json`, regardless of the configured runtime name. The registration's `procStart` must match the live process's start time. The registration's `sessionId` must match exactly one transcript at `~/.claude/projects/*/<sessionId>.jsonl`. The host compares the transcript's latest usage with the optional positive `context_window` in tokens. A Claude `compact_boundary` supersedes earlier usage. Its positive `compactMetadata.postTokens` supplies the token count until a later `message.usage` appears. A missing or nonpositive count is reported as `compacted_usage_unavailable`. Without a declared window the host reports `context_window_undeclared`. An unavailable reading is reported with its reason and prevents compaction and rotation. A failed wake, also without a tmux session, is logged and repeated at the next heartbeat; only delivery marks a crossing as woken. The hosted L3 status carries the reading or the reason.
   - **Hosted usage reporting.** The same transcript scan reports cumulative session tokens and
-    optional parts, deduplicating assistant message IDs and retaining usage across compaction.
-    L0 records an increase against the member and transcript session ID in
-    `hosted_l3.token_usage` at most hourly, with a final reading at session end when available.
-    After losing its lease, an active node may send final usage for its owner under a positive
-    epoch no newer than the current lease epoch. L0 applies only the final usage, leaving the
-    lease, hosted instance, hosted heartbeat, alerts and asks unchanged.
-    The audit event retains the cumulative high-water reading so a resumed or repeated
-    session report cannot recount earlier tokens. Transcript reads that fail carry a reason.
+    optional parts, deduplicated by assistant message ID and kept across compaction.
+    L0 records an increase by member and transcript session ID in `hosted_l3.token_usage` hourly, at
+    session end and once a command or `teuet show` with the L3 token or session proof names an item.
+    Tokens since the prior heartbeat go to the only item named, else to none.
+    After losing its lease, an active node may send its owner's final usage under a positive
+    epoch up to the current one, for no item. The event keeps the cumulative high-water
+    reading, so nothing is recounted. Transcript reads that fail carry a reason.
   - **Fixed first prompt.** On first start, restart and rotation the host sends a fixed opening message with paths to the brief (`teuet l3 brief --json`) and optional local `l3-guidance-<member>.md` (kept on the node, outside the ledger). Read the brief (journal first on rotation), any guide and project `AGENTS.md`, check live state, authority and holds before dispatching, and resume `teuet l3 wait` when idle. Rotation is an orderly lease event under the same epoch, never a crash or restart failure.
 - **Attention signal.** A hosted L3 session runs with its member's normal permissions and no one attached, so a permission or input prompt can stall it. The runtime adapter contract carries an optional `attention` signal (`awaiting_approval` | `awaiting_input`): for `claude`, the session's own notification hook calls `teuet l3 attention --kind awaiting_approval|awaiting_input` to record the signal node-locally; adapters without hooks may classify only the recent lines of the pane tail. The hosting node forwards the signal to L0 on its heartbeat and never answers the prompt. After **5 min** still waiting, L0 opens one P1 `authorization` Ask to the member, root cause `l3_attention:<member>`, with a Fleet deep link (`#/fleet`) and the `teuet node attach` command. The Ask closes as `answered` when the session reports activity again.
 
@@ -1247,7 +1246,7 @@ A `confirmed` or `cancelled` cell is terminal: no step reads `waiting_human`, `r
 
 L0 names how a confirmed item ended in `outcome` of the item view and of its board cell: `reviewed` (no outside target), `published` (files at an external place, with `version` at the target when it is known), `operated` (an operation on a place) or `merged`. Clients only translate it, and only a merge reads as landed there.
 
-L0 computes one list of status lines. `teuet status`, `teuet show`, `l3 wait` and the Work page show it (K4). Groups come in the order needs you, stopped, running, waiting, quota, and within a group the longest standing line first. Each live item has one line: title, ID, why it stands there, since when, and what comes next. An Ask or P0/P1 alert or finding moves its one item to "needs you", and has a line of its own when it names no item or several. An Ask that is with the supervisor (§7.4) keeps its line and says so. A waiting item names the titles it waits for and their states. Without `--all` the command prints at most 60 lines and counts the rest; `--since` keeps the lines that changed. The reason of a stop comes from the evidence of the current goal revision: the failed tests with the first lines of the error, the first P0/P1 finding of the review, or what the run said last. It is redacted (§9.9) and has at most 300 characters. When the evidence cannot be read, the line says so (K7).
+L0 computes the status lines of `teuet status`, `teuet show`, `l3 wait` and the Work page (K4). Groups come in the order needs you, stopped, running, waiting, quota, and within a group the longest standing line first. Each live item has one line: title, ID, why it stands there, since when, and what comes next. An Ask or P0/P1 alert or finding moves its one item to "needs you", or has its own line when it names none or several; too many supervisor tokens (§5.1) are only a note. An Ask that is with the supervisor (§7.4) keeps its line and says so. A waiting item names what it waits for and its state. Without `--all` at most 60 lines are printed and the rest counted; `--since` keeps the lines that changed. The reason of a stop comes from the evidence of the current goal revision: the failed tests with the first lines of the error, the first P0/P1 finding of the review, or what the run said last. It is redacted (§9.9), at most 300 characters; the line says when evidence cannot be read (K7).
 
 L0 computes one line per member for `teuet status --people` and the Work People view (beside goal order): running items, who waits on whom, next due date, critical path, and "at risk" when an item is past due or depends on an unreleased item due later or past due. Team omits per-member work counts and in-flight items. Without a spend cap, budget is unavailable (`no cap`).
 
@@ -1257,23 +1256,22 @@ The Efficiency view also carries `model_use` for the selected window: one row pe
 
 **Token and time use.** The Efficiency view and `teuet efficiency` group runs by first
 writing, rework, review, model checks, audit, recheck (§5.6), coordination, supervisor, and other,
-reporting tokens, share, working time, and waiting time per stage. A worker run is rework
+with tokens, share, working and waiting time. A worker run is rework
 when queued after its intent revision's first delivery or recorded as rework after rejection;
 a goal revision starts a new delivery history. Stage shares cover all recorded tokens in the
-window, including hosted supervisor sessions. A stage sums each part when every run with a
+window, including hosted supervisor sessions and their part without an item. A stage sums each part when every run with a
 token total reports it; unavailable supervisor readings keep their reason. Failed, cancelled,
 and lost runs take precedence over rejected deliveries in wasted tokens. The ten largest
-runs show turns, input per turn, working time, and waiting time; a run never leased has no
+runs show turns, input per turn, working and waiting time; a run never leased has no
 working time. Each check records its duration and any `go test` package durations from its
 output, and `teuet efficiency` lists the window's slowest checks and packages with their share.
 
-For items confirmed in the window, token statistics use all their runs ended before the
-window closes, including runs from earlier revisions. Items with recorded usage contribute
+Token statistics of items confirmed in the window use all their runs ended before it
+closes, also of earlier revisions. Items with recorded usage contribute
 to the count, mean, median, and mean of the highest tenth (rounded up). The daily digest
-begins with one line for its addressee: median tokens and count of items closed in seven
-days, and the 24 h share of `token_waste` (§5.1), each or "no data" with the reason.
+begins with one line for its addressee: median tokens and count of items closed in 7 days, the 24 h share of `token_waste` (§5.1), each or "no data" with the reason.
 
-Every `MetricReading` in the Efficiency view carries `Prior`: the same metric over the window of equal length that ends where this one begins. It is unavailable with a reason when that window has no samples or this one has no fixed length.
+Every `MetricReading` in the Efficiency view carries `Prior`: the same metric over the equally long window before this one, unavailable with a reason when that has no samples or this one has no fixed length.
 
 ### 14.2 White-box rules
 - K4 and K7 apply: missing data renders as "unavailable" with a reason.
@@ -1342,7 +1340,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Failure classes | 8 fixed | H |
 | `unclaimed_ttl` | 7 d | Op |
 | Supervisor-first Ask window | 4 h | — (fixed in code) |
-| Detector thresholds | idle 2 h (L2) / 8 h (L3); delivered-unconfirmed 72 h; ready-unrunnable 15 min; dispatch stall 15 min; `l3_absent` 2 h; `token_waste` 15 %, 5 times, 30 000 tokens | H (visibility) |
+| Detector thresholds | idle 2 h (L2) / 8 h (L3); delivered-unconfirmed 72 h; ready-unrunnable 15 min; dispatch stall 15 min; `l3_absent` 2 h; `token_waste` 15 %, 5 times, 30 000 tokens, 30 % | H (visibility) |
 | `run_silent_after` | 20 min | Op |
 | Audit triggers | 2nd rework, delivered, 50% of a token/wall cap, 5%/day random | H |
 | Finding cooldown | 4 h per (dossier, category) | H |
@@ -1404,7 +1402,7 @@ These are the audit events the kernel writes. A name marked below is not emitted
 | Lifecycle | `dossier.state_changed`, `dossier.waiting_changed`, `dossier.auto_parked`, `dossier.steered`, `dossier.activity_recorded` |
 | Steer | `steer.applied`, `steer.rejected_stale`, `steer.override_notified`, `steer.rate_limited` |
 | Execution | `run.queued`, `run.started`, `run.leased`, `run.receipt`, `run.completed`, `run.revoked`, `run.lease_lost`, `run.failover`, `attempt.recorded`, `rework.decided`, `rule.applied` (§4.2) |
-| L2 / L3 | `l2.wake_requested`, `l2.woken`, `l2.decision`, `l2.switched`, `l2.budget_exhausted` (per dossier; historical shard events remain readable), `l3.escalated`, `l3.brief_generated` (once per policy version a supervisor's own brief carried), `supervisor.told`, `supervisor.word_closed` |
+| L2 / L3 | `l2.wake_requested`, `l2.woken`, `l2.decision`, `l2.switched`, `l2.budget_exhausted` (per dossier; historical shard events remain readable), `l3.escalated`, `l3.brief_generated` (once per policy version a supervisor's own brief carried), `supervisor.told`, `supervisor.word_closed`, `supervisor.read_item` (`teuet show`) |
 | Artifacts & verdicts | `artifact.recorded`, `artifact.linked`, `artifact.scan_blocked`, `artifact.expiry_requested`, `artifact.expired`, `verdict.recorded`, `verdict.rejected_provenance`, `verdict.denied` |
 | Asks & inbox | `ask.opened`, `ask.answered`, `ask.timed_out`, `ask.withdrawn`, `inbox.aggregated`, `inbox.pushed`, `inbox.push_requested`, `inbox.push_failed`, `digest.sent`, `digest.relayed_sent` |
 | Side effects | `side_effect.requested`, `side_effect.fence_rejected`, `side_effect.committed`, `side_effect.submitted`, `side_effect.outcome_unknown`, `path_claim.claimed`, `path_claim.released`, `shard.locked`, `shard.released`, `host_l3.leased`, `alert.opened`, `alert.resolved`. |

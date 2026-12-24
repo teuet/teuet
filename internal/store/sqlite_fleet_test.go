@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1369,6 +1370,7 @@ func TestFleetBudgetPolicyUpsertAndHumanOnlyGuard(t *testing.T) {
 // A hosted L3 heartbeat with no restart scheduled stores its zero times as NULL; reading
 // it back must not fail (it once broke the whole Team view).
 func TestHostedL3HeartbeatWithZeroTimesReadsBack(t *testing.T) {
+	usage := []domain.HostedUsageReading{{HostedTokenUsage: domain.HostedTokenUsage{Session: "example", Tokens: new(int64(7))}, At: testTime}}
 	db := openTestLedger(t, filepath.Join(t.TempDir(), "ledger.sqlite"))
 	ctx := t.Context()
 	must(t, db.Update(ctx, func(tx Tx) error {
@@ -1378,13 +1380,14 @@ func TestHostedL3HeartbeatWithZeroTimesReadsBack(t *testing.T) {
 		if !ok {
 			t.Fatal("hosted liveness must be writable inside the ledger transaction")
 		}
-		return writer.RecordHostedL3Heartbeat(ctx, domain.HostedL3Heartbeat{MemberID: "m1", NodeID: "n1", Epoch: 1, LastSeenAt: testTime})
+		return writer.RecordHostedL3Heartbeat(ctx, domain.HostedL3Heartbeat{MemberID: "m1", NodeID: "n1", Epoch: 1, LastSeenAt: testTime, Usage: usage})
 	}))
 	must(t, db.View(ctx, func(r Reader) error {
 		hbs, err := r.HostedL3Heartbeats(ctx)
 		must(t, err)
 		equal(t, len(hbs), 1)
 		equal(t, hbs[0].NextRestartAt.IsZero(), true)
+		equal(t, reflect.DeepEqual(hbs[0].Usage, usage), true)
 		return nil
 	}))
 }

@@ -182,6 +182,7 @@ type operatorLedger interface {
 	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
 	SetFirst(ctx context.Context, actor domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
 	AwaitDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID) (domain.Dossier, error)
+	RecordItemRead(ctx context.Context, actor domain.Principal, dossierID domain.ID) error
 	SetRunLimit(ctx context.Context, actor domain.Principal, scope domain.ID, most *int, set domain.Setting) error
 	SwitchL2(ctx context.Context, actor domain.Principal, scope domain.ID, on bool, set domain.Setting) error
 	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
@@ -262,6 +263,7 @@ type commandClient interface {
 	SetDependencies(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
 	SetFirst(ctx context.Context, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
 	AwaitDossier(ctx context.Context, dossierID domain.ID) (domain.Dossier, error)
+	RecordItemRead(ctx context.Context, dossierID domain.ID) error
 	SetRunLimit(ctx context.Context, scope domain.ID, most *int, set domain.Setting) error
 	SwitchL2(ctx context.Context, scope domain.ID, on bool, set domain.Setting) error
 	RetitleDossier(ctx context.Context, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
@@ -392,6 +394,10 @@ func (r remoteLedger) AwaitDossier(ctx context.Context, _ domain.Principal, doss
 	return r.commandClient.AwaitDossier(ctx, dossierID)
 }
 
+func (r remoteLedger) RecordItemRead(ctx context.Context, _ domain.Principal, dossierID domain.ID) error {
+	return r.commandClient.RecordItemRead(ctx, dossierID)
+}
+
 func (r remoteLedger) SwitchL2(ctx context.Context, _ domain.Principal, scope domain.ID, on bool, set domain.Setting) error {
 	return r.commandClient.SwitchL2(ctx, scope, on, set)
 }
@@ -520,7 +526,7 @@ func runRemoteOperator(ctx context.Context, target clientTarget, parsed parsedOp
 	if err != nil {
 		return err
 	}
-	s := &operator{l0: remoteLedger{client}, actor: me.Auth.Principal, clock: wallClock{}}
+	s := &operator{l0: remoteLedger{client}, actor: me.Auth.Principal, supervised: target.L3Session != "", clock: wallClock{}}
 	res, err := parsed.run(ctx, s, "")
 	if err != nil {
 		return err

@@ -362,3 +362,13 @@ func TestStatusPeopleUnattachedWorkRequest(t *testing.T) {
 		t.Errorf("bob waits = for:%v by:%v, want for:[] by:[alice]", byID["bob"].WaitsFor, byID["bob"].WaitedBy)
 	}
 }
+
+func TestStatusKeepsTheLineOfAnItemWithASupervisorAlert(t *testing.T) {
+	f := newStatusFixture(t)
+	f.item("alpha", domain.DossierOpen, domain.WaitNode)
+	put(&f.db.tx.alerts, "alert-1", domain.Alert{ID: "alert-1", Kind: domain.AlertTokenWaste, RootCauseKey: "token_waste:supervisor:alpha",
+		Addressee: owner.ID, Tier: domain.InboxP1, State: domain.AlertOpen, Message: "Too much", DossierIDs: []domain.ID{"alpha"}, OpenedAt: f.clock.at})
+	lines := unwrap(f.svc.Now(t.Context()))(t).Status
+	equal(t, "lines", len(lines), 1)
+	equal(t, "group", lines[0].Group, domain.StatusWaiting)
+}

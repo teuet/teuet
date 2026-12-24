@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/api"
+	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -130,4 +133,59 @@ func TestL3SessionDefaultsFromEnvironment(t *testing.T) {
 			t.Fatalf("renew failed or exposed %s's proof", name)
 		}
 	}
+}
+
+// A session under a joined profile uses the person's credential; its proof still names the supervisor.
+func TestShowUnderAJoinedProfileNamesTheItem(t *testing.T) {
+	ctx, home := t.Context(), t.TempDir()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := store.OpenSQLite(ctx, filepath.Join(home, ledgerName))
+	check(err)
+	defer db.Close()
+	svc := kernel.New(db, fixedClock{}, localIDs{testActor.ID}, kernel.Config{}, nil, nil)
+	const token = "fixture-human"
+	_, err = svc.IssueToken(ctx, testActor, kernel.IssueTokenRequest{Principal: testActor, Owner: testActor.ID, TokenHash: api.TokenHash(token)})
+	check(err)
+	o, err := svc.CreateObjective(ctx, testActor, "objective", 1)
+	check(err)
+	kr, err := svc.CreateKeyResult(ctx, testActor, o.ID, "result")
+	check(err)
+	d, err := svc.CreateDossier(ctx, testActor, domain.DossierDraft{KRID: kr.ID, Owner: testActor.ID, Intent: domain.IntentDraft{Goal: "Ship"}})
+	check(err)
+	server, err := api.NewServer(api.Config{Service: svc})
+	check(err)
+	ts := httptest.NewServer(server.Handler(api.TransportHTTP))
+	defer ts.Close()
+	profile, err := json.Marshal(remoteProfile{Server: ts.URL, MemberID: testActor.ID, NodeID: "node", TokenDir: "join-example"})
+	check(err)
+	check(writePrivateLine(filepath.Join(home, remoteName), string(profile)))
+	check(os.Mkdir(filepath.Join(home, "join-example"), 0o700))
+	check(writePrivateLine(joinedTokenPath(home, "join-example", domain.PrincipalHuman), token))
+	run := func(args ...string) {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		if code := Run(ctx, append([]string{"--home", home}, args...), nil, &out, &stderr); code != 0 {
+			t.Fatalf("%v: exit %d: %s", args, code, stderr.String())
+		}
+	}
+	reads := func(want int) {
+		t.Helper()
+		rows, err := svc.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventSupervisorReadItem}})
+		check(err)
+		if len(rows) != want || want > 0 && (!rows[0].Detail.BySupervisor || !slices.Equal(rows[0].Detail.RelatedIDs, []domain.ID{d.ID})) {
+			t.Fatalf("recorded reads: %+v, want %d", rows, want)
+		}
+	}
+	session := filepath.Join(home, "session")
+	run("l3", "switch", "--new-session", session, "--runtime", "alpha", "--expected-epoch", "0")
+	run("show", string(d.ID))
+	reads(0)
+	t.Setenv("TEUET_L3_SESSION", session)
+	run("show", string(d.ID))
+	reads(1)
 }

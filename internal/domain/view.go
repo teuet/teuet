@@ -303,6 +303,7 @@ type DossierView struct {
 	// Actions lists what L0, L2 and the planners last did about the item, and why.
 	Actions  []ItemAction     `json:"actions,omitempty"`
 	Findings []AuditFinding   `json:"findings"`
+	Tokens   ItemTokens       `json:"tokens"`
 	Cost     Reading[float64] `json:"cost"`
 	Change   *ChangeSummary   `json:"change,omitempty"`
 	Evidence Evidence         `json:"evidence"`

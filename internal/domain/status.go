@@ -45,6 +45,7 @@ type StatusLine struct {
 	WaitsFor          []StatusBlocker `json:"waits_for,omitempty"`
 	Left              string          `json:"left,omitempty"` // quota left, as a percentage or in units
 	Stale             bool            `json:"stale,omitempty"`
+	Tokens            *ItemTokens     `json:"tokens,omitempty"` // set when the supervisor spent too much on the item
 	Since             time.Time       `json:"since"`
 	// Next is a pipeline stage or answer, approve, decide, look, acknowledge, coordinate,
 	// reactivate, resume, start, retry, reset.

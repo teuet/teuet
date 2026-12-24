@@ -356,6 +356,10 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 				return domain.DossierView{}, err
 			}
 		}
+		usage, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventHostedTokenUsage}})
+		if err != nil {
+			return domain.DossierView{}, err
+		}
 		folded, foldedRuns, err := foldedAttempts(ctx, r, d.ID)
 		if err != nil {
 			return domain.DossierView{}, err
@@ -394,6 +398,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			ReopenedCount:   tally.Reopened,
 			Runs:            domain.NonNilSlice(runs),
 			FoldedRuns:      foldedRuns,
+			Tokens:          domain.TokensByItem([]domain.Dossier{d}, runs, usage)[d.ID],
 			Artifacts:       artifacts,
 			ArtifactLinks:   domain.NonNilSlice(links),
 			ProbeResults:    domain.NonNilSlice(probes),

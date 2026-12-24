@@ -1,6 +1,9 @@
 package kernel
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -8,13 +11,15 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-func (c command) recordHostedUsage(report domain.HostedL3Report) error {
+// recordHostedUsage records increases. seen holds the readings of the prior heartbeat; the result those of this one.
+// Tokens between two of them belong to an item when the supervisor named exactly that item in between.
+func (c command) recordHostedUsage(report domain.HostedL3Report, seen []domain.HostedUsageReading) ([]domain.HostedUsageReading, error) {
 	if len(report.Usage) == 0 {
-		return nil
+		return nil, nil
 	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventHostedTokenUsage}, EntityID: &report.MemberID})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	latest := map[string]domain.AuditRow{}
 	for _, row := range rows {
@@ -22,6 +27,15 @@ func (c command) recordHostedUsage(report domain.HostedL3Report) error {
 			latest[usage.Session] = row
 		}
 	}
+	record := func(usage domain.HostedTokenUsage, item domain.ID) error {
+		increase := hostedIncrease(latest[usage.Session].Detail.HostedTokenUsage, &usage)
+		increase.Item = item
+		ev := c.event(domain.EventHostedTokenUsage, domain.EntityMember, report.MemberID, nil)
+		ev.Detail.HostedTokenUsage, ev.Detail.TokenIncrease = &usage, &increase
+		latest[usage.Session] = ev
+		return c.tx.AppendEvent(c.ctx, ev)
+	}
+	var readings []domain.HostedUsageReading
 	for _, usage := range report.Usage {
 		if usage.Turns != nil || usage.Session == "" || len(usage.Session) > 96 ||
 			strings.ContainsFunc(usage.Session, func(r rune) bool {
@@ -30,46 +44,125 @@ func (c command) recordHostedUsage(report domain.HostedL3Report) error {
 			!usage.TokenParts.Valid() || usage.Tokens != nil && *usage.Tokens < 0 {
 			continue
 		}
-		prior := latest[usage.Session]
-		if !usage.Final && c.at.Sub(prior.At) < time.Hour {
-			continue
-		}
+		var named []domain.ID
 		if usage.Tokens != nil {
 			usage.Unavailable = ""
+			reading := domain.HostedUsageReading{HostedTokenUsage: usage, At: c.at}
+			if i := slices.IndexFunc(seen, func(r domain.HostedUsageReading) bool { return r.Session == usage.Session }); i >= 0 {
+				last := seen[i]
+				if *usage.Tokens <= *last.Tokens {
+					reading.HostedTokenUsage = last.HostedTokenUsage
+				} else if named, err = c.supervisedItems(report.MemberID, last.At); err != nil {
+					return nil, err
+				}
+				old := latest[usage.Session].Detail.HostedTokenUsage
+				if len(named) > 0 && old != nil && old.Tokens != nil && *last.Tokens > *old.Tokens {
+					// What was reported before the item was named is not the item's.
+					if err := record(last.HostedTokenUsage, ""); err != nil {
+						return nil, err
+					}
+				}
+			}
+			readings = append(readings, reading)
 		}
+		prior := latest[usage.Session]
 		old := prior.Detail.HostedTokenUsage
-		increase := domain.HostedTokenUsage{Session: usage.Session}
+		if !usage.Final && len(named) == 0 && c.at.Sub(prior.At) < time.Hour {
+			continue
+		}
 		if usage.Tokens == nil {
 			switch usage.Unavailable {
 			case "transcript_unavailable", "session_registration_unavailable", "pane_process_unavailable":
 			default:
 				continue
 			}
-			if old != nil {
-				if old.Unavailable == usage.Unavailable && (!usage.Final || old.Final) {
-					continue
-				}
-				usage.Tokens, usage.TokenParts = old.Tokens, old.TokenParts
-			}
-		} else if old == nil || old.Tokens == nil {
-			increase.Tokens, increase.TokenParts = usage.Tokens, usage.TokenParts
-		} else {
-			if *usage.Tokens <= *old.Tokens {
+			if old != nil && old.Unavailable == usage.Unavailable && (!usage.Final || old.Final) {
 				continue
 			}
-			increase.Tokens = new(*usage.Tokens - *old.Tokens)
-			increase.Input = tokenIncrease(&usage.Input, old.Input)
-			increase.CacheRead = tokenIncrease(&usage.CacheRead, old.CacheRead)
-			increase.Output = tokenIncrease(&usage.Output, old.Output)
+		} else if old != nil && old.Tokens != nil && *usage.Tokens <= *old.Tokens {
+			continue
 		}
-		ev := c.event(domain.EventHostedTokenUsage, domain.EntityMember, report.MemberID, nil)
-		ev.Detail.HostedTokenUsage, ev.Detail.TokenIncrease = &usage, &increase
-		if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
+		var item domain.ID
+		if len(named) == 1 {
+			item = named[0]
+		}
+		if err := record(usage, item); err != nil {
+			return nil, err
+		}
+	}
+	return readings, nil
+}
+
+// hostedIncrease is what usage adds to old. A reading without tokens keeps the old ones.
+func hostedIncrease(old, usage *domain.HostedTokenUsage) domain.HostedTokenUsage {
+	increase := domain.HostedTokenUsage{Session: usage.Session}
+	switch {
+	case usage.Tokens == nil:
+		if old != nil {
+			usage.Tokens, usage.TokenParts = old.Tokens, old.TokenParts
+		}
+	case old == nil || old.Tokens == nil:
+		increase.Tokens, increase.TokenParts = usage.Tokens, usage.TokenParts
+	default:
+		increase.Tokens = new(*usage.Tokens - *old.Tokens)
+		increase.Input = tokenIncrease(&usage.Input, old.Input)
+		increase.CacheRead = tokenIncrease(&usage.CacheRead, old.CacheRead)
+		increase.Output = tokenIncrease(&usage.Output, old.Output)
+	}
+	return increase
+}
+
+// RecordItemRead notes that a supervisor read an item, which names it like a command does. The event
+// belongs to the member and not to the item, so it wakes nobody.
+func (s *service) RecordItemRead(ctx context.Context, actor domain.Principal, id domain.ID) error {
+	err := s.update(ctx, actor, func(c command) error {
+		if c.actor.Kind != domain.PrincipalL3 && (c.planner == nil || c.planner.ProofHash == "") {
+			return ErrForbidden
+		}
+		d, err := c.tx.Dossier(c.ctx, id)
+		if err != nil {
 			return err
 		}
-		latest[usage.Session] = ev
+		member, err := c.l3TokenOwner(c.actor.ID)
+		if err != nil {
+			return err
+		}
+		ev := c.event(domain.EventSupervisorReadItem, domain.EntityMember, member, nil)
+		ev.Detail.RelatedIDs = []domain.ID{d.ID}
+		return c.tx.AppendEvent(c.ctx, ev)
+	})
+	if errors.Is(err, ErrStaleEpoch) {
+		return nil // a replaced supervisor may still read, but its reading is no ground
 	}
-	return nil
+	return err
+}
+
+// supervisedItems lists the items that the member's supervisor named since from.
+func (c command) supervisedItems(member domain.ID, from time.Time) ([]domain.ID, error) {
+	tokens, err := c.tx.Tokens(c.ctx, &member)
+	if err != nil {
+		return nil, err
+	}
+	supervisor := map[domain.Principal]bool{}
+	for _, tok := range tokens {
+		supervisor[tok.Principal] = tok.Principal.Kind == domain.PrincipalL3
+	}
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Window: domain.TimeRange{From: from}})
+	if err != nil {
+		return nil, err
+	}
+	var items []domain.ID
+	for _, row := range rows {
+		if !supervisor[row.Actor] && !(row.Detail.BySupervisor && row.Actor.ID == member) {
+			continue
+		}
+		if row.Kind == domain.EventSupervisorReadItem {
+			items = append(items, row.Detail.RelatedIDs...)
+		} else if id := eventDossierID(row); id != "" {
+			items = append(items, id)
+		}
+	}
+	return domain.OrderedIDs(items), nil
 }
 
 func tokenIncrease(current **int64, previous *int64) *int64 {

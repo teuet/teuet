@@ -373,6 +373,14 @@ type HostedL3Heartbeat struct {
 	// ContextUnavailableReason names why ContextLeftPct is nil (e.g. "transcript_unavailable",
 	// "unknown_context_window"), empty whenever a percentage is available (SPEC §8.3, requirement 4).
 	ContextUnavailableReason string `json:"context_unavailable_reason,omitempty"`
+	// Usage holds the last token reading of each reported session, the start of the next increase.
+	Usage []HostedUsageReading `json:"usage,omitempty"`
+}
+
+// HostedUsageReading is a measured token reading and when L0 last got it.
+type HostedUsageReading struct {
+	HostedTokenUsage
+	At time.Time `json:"at"`
 }
 
 // HostedL3Report is a node's per-heartbeat fact about the member's L3 session it is
@@ -403,6 +411,8 @@ type HostedTokenUsage struct {
 	Tokens      *int64 `json:"tokens,omitempty"`
 	Final       bool   `json:"final,omitempty"`
 	Unavailable string `json:"unavailable,omitempty"`
+	// Item is set by L0 on a recorded increase whose ground is one item (SPEC §8.3).
+	Item ID `json:"item,omitempty"`
 }
 
 type HostedL3Report struct {

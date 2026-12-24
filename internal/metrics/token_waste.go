@@ -257,6 +257,34 @@ func (w TokenWaste) Alerts(since time.Time) []domain.Alert {
 	return alerts
 }
 
+// SupervisorTokensRoot begins the root cause of the alert about one item's supervisor.
+const SupervisorTokensRoot = TokenWasteRoot + "supervisor:"
+
+// SupervisorAlerts returns one condition for each item, live or closed within the window, on
+// which the supervisor spent too much beside the workers.
+func (w TokenWaste) SupervisorAlerts(usage []domain.AuditRow) []domain.Alert {
+	var dossiers []domain.Dossier
+	var runs []domain.Run
+	for _, item := range w.items {
+		dossiers = append(dossiers, item.Dossier)
+		for _, r := range item.runs {
+			runs = append(runs, r.Run)
+		}
+	}
+	tokens := domain.TokensByItem(dossiers, runs, usage)
+	var alerts []domain.Alert
+	for _, d := range dossiers {
+		if !tokens[d.ID].Over || domain.TerminalState(d.State) && !w.recent(&d.LastEventAt, audit.TokenWasteWindow) {
+			continue
+		}
+		alerts = append(alerts, domain.Alert{Kind: domain.AlertTokenWaste, RootCauseKey: SupervisorTokensRoot + string(d.ID),
+			Addressee: d.Owner, Tier: domain.InboxP1, DossierIDs: []domain.ID{d.ID},
+			Message: fmt.Sprintf("The supervisor spent over %d%% of the workers' tokens on %s: %s; likely cause: work that belongs to a worker",
+				domain.SupervisorTokenPercent, cmp.Or(d.Handle.Handle, string(d.ID)), tokens[d.ID])})
+	}
+	return alerts
+}
+
 func tokenKind(d domain.Dossier) string {
 	kind := d.TaskType + "/"
 	if d.ComplexityTier != nil {

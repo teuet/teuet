@@ -23,6 +23,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **A worker starts with less context.** Each block of its brief has its own limit, and a cut names the command that shows the rest; the last rejection, the newest answer and what was said after the goal always stay. With `isolate_user_config`, Claude runs no longer load the connectors of the owner's account.
+### Added
+
+- **What the supervisor spent on an item.** `teuet show` sets a hosted supervisor's tokens beside those of the workers, `teuet status` notes an item where they pass 30 percent, and one alert per item says so. Tokens without a ground stay "not assigned" in `teuet efficiency`.
 
 ## [0.4.0] - 2026-12-24
 

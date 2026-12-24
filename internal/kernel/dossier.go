@@ -892,6 +892,7 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 	}
 	ev := c.event(kind, domain.EntityDossier, after.ID, &after.ID)
 	ev.DossierRev = &after.Rev
+	detail.BySupervisor = ev.Detail.BySupervisor
 	ev.Detail = detail
 	if err := c.tx.UpdateDossier(c.ctx, before.Rev, after, ev); err != nil {
 		return domain.Dossier{}, err

@@ -1,6 +1,9 @@
 package kernel
 
 import (
+	"errors"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,11 +18,12 @@ func TestHostedTokenUsageAcrossRestart(t *testing.T) {
 		t.Helper()
 		_, err := write(t.Context(), f.svc.(*service), l0, func(c command) (struct{}, error) {
 			c.at = at.Add(time.Duration(minutes) * time.Minute)
-			return struct{}{}, c.recordHostedUsage(domain.HostedL3Report{
+			_, err := c.recordHostedUsage(domain.HostedL3Report{
 				MemberID: domain.ID(member), Usage: []domain.HostedTokenUsage{
 					{Session: session, Tokens: &tokens, Final: final, TokenParts: domain.TokenParts{Input: new(tokens), Output: new(int64(0)), CacheRead: new(int64(0))}},
 				},
-			})
+			}, nil)
+			return struct{}{}, err
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -78,7 +82,201 @@ func TestHeartbeatRecordsOnlyFinalUsageAfterHostedTakeover(t *testing.T) {
 	equal(t, "old host's final increase", *rows[1].Detail.TokenIncrease.Tokens, int64(40))
 	equal(t, "recorded member", rows[1].EntityID, alice.ID)
 	equal(t, "lease", f.db.tx.hostedL3Leases[alice.ID], leaseBefore)
-	equal(t, "hosted heartbeat", f.db.tx.hostedL3Heartbeats[alice.ID], before)
+	equal(t, "hosted heartbeat unchanged", reflect.DeepEqual(f.db.tx.hostedL3Heartbeats[alice.ID], before), true)
 	equal(t, "old host binding", f.db.tx.heartbeats[old.NodeID].HostSeenAt, oldHB.HostSeenAt)
 	equal(t, "new host binding", f.db.tx.heartbeats[replacement.NodeID].HostSeenAt, newHB.HostSeenAt)
+}
+
+func TestSupervisorTokensOfAnItem(t *testing.T) {
+	f, ctx := newFixture(t), t.Context()
+	supervisor := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	routeTestSupervisor(t, f, supervisor, owner.ID)
+	a, b := f.create(), f.create()
+	step := func(d time.Duration) { f.clock.at = f.clock.at.Add(d) }
+	var total int64
+	var seen []domain.HostedUsageReading
+	report := func(tokens int64) {
+		t.Helper()
+		step(time.Minute)
+		total += tokens
+		seen = unwrap(write(ctx, f.svc.(*service), l0, func(c command) ([]domain.HostedUsageReading, error) {
+			return c.recordHostedUsage(domain.HostedL3Report{MemberID: owner.ID,
+				Usage: []domain.HostedTokenUsage{{Session: "example", Tokens: new(total)}}}, seen)
+		}))(t)
+		step(time.Minute)
+	}
+	names := func(actor domain.Principal, items ...domain.Dossier) {
+		t.Helper()
+		for _, d := range items {
+			_, err := write(ctx, f.svc.(*service), actor, func(c command) (struct{}, error) {
+				return struct{}{}, c.tx.AppendEvent(c.ctx, c.event(domain.EventDossierSteered, domain.EntityDossier, d.ID, &d.ID))
+			})
+			check(t, err)
+		}
+	}
+	spent := func(d domain.Dossier) domain.ItemTokens {
+		t.Helper()
+		return unwrap(f.svc.DossierView(ctx, d.ID))(t).Tokens
+	}
+	work := func(tokens *int64) {
+		t.Helper()
+		id, at := f.ids.NewID(), f.clock.at
+		put(&f.db.tx.runs, id, domain.Run{ID: id, DossierID: &a.ID, Role: domain.RunWorker, IntentRev: 1, LeaseEpoch: 1, NodeID: "node",
+			QueuedAt: at, LeasedAt: &at, EndedAt: &at, Outcome: new(domain.RunSucceeded), Tokens: tokens})
+	}
+	noted := func() bool {
+		t.Helper()
+		for _, line := range unwrap(f.svc.Now(ctx))(t).Status {
+			if line.DossierID == a.ID {
+				return line.Tokens != nil
+			}
+		}
+		t.Fatal("no status line for the item")
+		return false
+	}
+	alerts := func() (open, all int) {
+		t.Helper()
+		step(time.Hour)
+		check(t, f.svc.Sweep(ctx))
+		for _, alert := range unwrap(f.db.tx.Alerts(ctx, nil))(t) {
+			if strings.HasPrefix(alert.RootCauseKey, "token_waste:supervisor:") {
+				equal(t, "item of the alert", alert.DossierIDs[0], a.ID)
+				all++
+				if alert.State == domain.AlertOpen {
+					open++
+				}
+			}
+		}
+		return open, all
+	}
+
+	names(supervisor, a)
+	report(1000) // the first reading of a session has no start
+	names(owner, a)
+	report(1) // named by a person only
+	names(supervisor, a, a)
+	report(300)
+	names(supervisor, a, b)
+	report(50) // two items: no ground for either
+	equal(t, "tokens of the item", spent(a), domain.ItemTokens{Supervisor: 300})
+	equal(t, "tokens of the other item", spent(b), domain.ItemTokens{})
+	equal(t, "note before a round ended", noted(), false)
+
+	work(new(int64(1000)))
+	equal(t, "exactly 30 percent", spent(a).Over, false)
+	names(supervisor, a)
+	report(1)
+	equal(t, "over 30 percent", spent(a), domain.ItemTokens{Workers: 1000, Supervisor: 301, Over: true})
+	equal(t, "note on the line", noted(), true)
+	open, all := alerts()
+	equal(t, "open alerts", open, 1)
+	equal(t, "alerts", all, 1)
+
+	work(new(int64(1000)))
+	work(nil)
+	equal(t, "a round without a number", spent(a), domain.ItemTokens{Workers: 2000, WorkersMissing: 1, Supervisor: 301})
+	open, _ = alerts()
+	equal(t, "open alerts below the limit", open, 0)
+	names(supervisor, a)
+	report(1000)
+	equal(t, "note again", noted(), true)
+	open, all = alerts()
+	equal(t, "no second alert", open, 0)
+	equal(t, "alerts in total", all, 1)
+}
+
+func TestSupervisorTokensAcrossAnUnmeasuredReading(t *testing.T) {
+	f, ctx := newFixture(t), t.Context()
+	supervisor := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	routeTestSupervisor(t, f, supervisor, owner.ID)
+	d := f.create()
+	var seen []domain.HostedUsageReading
+	report := func(usage domain.HostedTokenUsage) {
+		t.Helper()
+		f.clock.at = f.clock.at.Add(2 * time.Hour)
+		usage.Session = "example"
+		seen = unwrap(write(ctx, f.svc.(*service), l0, func(c command) ([]domain.HostedUsageReading, error) {
+			return c.recordHostedUsage(domain.HostedL3Report{MemberID: owner.ID, Usage: []domain.HostedTokenUsage{usage}}, seen)
+		}))(t)
+	}
+	report(domain.HostedTokenUsage{Tokens: new(int64(100))})
+	report(domain.HostedTokenUsage{Unavailable: "transcript_unavailable"})
+	f.clock.at = f.clock.at.Add(time.Minute)
+	_, err := write(ctx, f.svc.(*service), supervisor, func(c command) (struct{}, error) {
+		return struct{}{}, c.tx.AppendEvent(c.ctx, c.event(domain.EventDossierSteered, domain.EntityDossier, d.ID, &d.ID))
+	})
+	check(t, err)
+	report(domain.HostedTokenUsage{Tokens: new(int64(500))})
+	equal(t, "no ground over a gap", unwrap(f.svc.DossierView(ctx, d.ID))(t).Tokens.Supervisor, int64(0))
+}
+
+func TestSupervisorTokensBetweenHeartbeats(t *testing.T) {
+	f := &hostL3Fixture{newFixture(t)}
+	supervisor := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	routeTestSupervisor(t, f.fixture, supervisor, owner.ID)
+	a, b := f.create(), f.create()
+	node := f.registerNode("node")
+	lease := unwrap(f.requestHostL3(node.ID, owner.ID))(t)
+	proof := domain.SHA256Hex([]byte(node.ID)) // see requestHostL3
+	ctx := WithL3Session(t.Context(), lease.Epoch, proof)
+	report := func(total int64) {
+		t.Helper()
+		f.clock.at = f.clock.at.Add(10 * time.Second)
+		check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{MemberID: owner.ID, Epoch: lease.Epoch, SessionID: "session",
+			Usage: []domain.HostedTokenUsage{{Session: "example", Tokens: &total}}}))
+		f.clock.at = f.clock.at.Add(10 * time.Second)
+	}
+	spent := func(what string, d domain.Dossier, want int64) {
+		t.Helper()
+		equal(t, what, unwrap(f.svc.DossierView(ctx, d.ID))(t).Tokens.Supervisor, want)
+	}
+	retitle := func(d domain.Dossier) {
+		t.Helper()
+		unwrap(f.svc.RetitleDossier(ctx, supervisor, d.ID, "Another title"))(t)
+	}
+
+	report(100)
+	report(500) // skipped as an event, yet it bounds the next interval
+	retitle(a)
+	report(510)
+	spent("only what followed the reported usage", a, 10)
+
+	check(t, f.svc.RecordItemRead(ctx, supervisor, a.ID))
+	report(530)
+	spent("after a read", a, 30)
+	check(t, f.svc.RecordItemRead(ctx, supervisor, a.ID))
+	retitle(b)
+	report(600)
+	spent("a read and a command on another item", a, 30)
+	spent("the other item", b, 0)
+	var recorded int64
+	for _, row := range unwrap(f.db.tx.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventHostedTokenUsage}}))(t) {
+		recorded += *row.Detail.TokenIncrease.Tokens
+	}
+	equal(t, "every token is recorded once", recorded, int64(600))
+
+	reads := func() int {
+		return len(unwrap(f.db.tx.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventSupervisorReadItem}}))(t))
+	}
+	equal(t, "reads", reads(), 2)
+	check(t, f.svc.RecordItemRead(WithL3Session(t.Context(), lease.Epoch+1, proof), supervisor, a.ID))
+	equal(t, "a replaced supervisor's read is no ground", reads(), 2)
+	if err := f.svc.RecordItemRead(t.Context(), owner, a.ID); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("a person's read: %v", err)
+	}
+
+	check(t, f.svc.RecordItemRead(ctx, supervisor, a.ID))
+	report(600)
+	report(700)
+	spent("a read before an unchanged reading", a, 30)
+
+	// The host's session proof names the supervisor also when the command uses the person's credential.
+	check(t, f.svc.RecordItemRead(ctx, owner, a.ID))
+	report(705)
+	spent("a read with the person's credential", a, 35)
+	check(t, f.svc.RecordItemRead(ctx, owner, a.ID))
+	unwrap(f.svc.RetitleDossier(ctx, owner, b.ID, "One more title"))(t)
+	report(800)
+	spent("a read, then a command on another item", a, 35)
+	spent("the other item after both", b, 0)
 }

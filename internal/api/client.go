@@ -301,6 +301,11 @@ func (c *Client) AwaitDossier(ctx context.Context, dossierID domain.ID) (domain.
 	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", dossierID, "/await"), struct{}{})
 }
 
+func (c *Client) RecordItemRead(ctx context.Context, dossierID domain.ID) error {
+	_, err := send[success](ctx, c, idPath("/api/v1/dossiers/", dossierID, "/read"), struct{}{})
+	return err
+}
+
 func (c *Client) SetRunLimit(ctx context.Context, scope domain.ID, most *int, set domain.Setting) error {
 	return c.json(ctx, http.MethodPost, "/api/v1/limits", nil, limitRequest{Scope: scope, Max: most, settingRequest: settingRequest{set.Reason, set.Pin}}, nil)
 }

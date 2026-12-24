@@ -122,6 +122,8 @@ func (f *testKernel) DossierView(_ context.Context, id domain.ID) (domain.Dossie
 	return domain.DossierView{ContractVersion: domain.ReadContractVersion, Dossier: domain.Dossier{ID: id, Rev: f.rev}}, nil
 }
 
+func (f *testKernel) RecordItemRead(context.Context, domain.Principal, domain.ID) error { return nil }
+
 func (f *testKernel) ExternalSnapshot(context.Context, kernel.SnapshotRequest) (domain.ExternalSnapshot, error) {
 	return domain.ExternalSnapshot{SnapshotVersion: domain.SnapshotVersion}, nil
 }
@@ -306,6 +308,9 @@ func TestCredentialMatrix(t *testing.T) {
 		{"node cannot read views", "node-secret", "GET", "/api/v1/views/now", "", 403},
 		{"l3 reads", "l3-secret", "GET", "/api/v1/views/now", "", 200},
 		{"headless reads", "headless-secret", "GET", "/api/v1/views/now", "", 200},
+		{"l3 records what it read", "l3-secret", "POST", "/api/v1/dossiers/dossier-1/read", "{}", 200},
+		{"L0 checks the session of a human read", "human-secret", "POST", "/api/v1/dossiers/dossier-1/read", "{}", 200},
+		{"node read is refused", "node-secret", "POST", "/api/v1/dossiers/dossier-1/read", "{}", 403},
 		{"human snapshot", "human-secret", "GET", "/api/v1/snapshot", "", 200},
 		{"l3 snapshot", "l3-secret", "GET", "/api/v1/snapshot", "", 403},
 		{"invite withheld from API", "invite-secret", "GET", "/api/v1/auth/me", "", 403},

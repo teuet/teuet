@@ -215,6 +215,9 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 	if l.Stale {
 		why += " [stale]"
 	}
+	if l.Tokens != nil {
+		why += fmt.Sprintf(" [supervisor over %d%% of the workers' tokens: %s]", domain.SupervisorTokenPercent, l.Tokens)
+	}
 	id := shortID(cmp.Or(l.DossierID, l.Ref))
 	if l.Group == domain.StatusQuota {
 		id = nodeDisplayID(l.Ref)
@@ -500,6 +503,7 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		fmt.Fprintf(&b, "  Also waits: %s\n", also)
 	}
 
+	fmt.Fprintf(&b, "  Tokens:     %s\n", view.Tokens)
 	if view.Cost.Value != nil {
 		fmt.Fprintf(&b, "  Cost:       $%.2f", *view.Cost.Value)
 		if view.Cost.Basis != nil {

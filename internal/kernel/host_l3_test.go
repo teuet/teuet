@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -286,7 +287,7 @@ func TestHostedReportRollsBackWithAlert(t *testing.T) {
 	if err := f.heartbeatHostL3(node.ID, report); err == nil {
 		t.Fatal("expected alert failure")
 	}
-	equal(t, "heartbeat after rollback", f.db.tx.hostedL3Heartbeats[owner.ID], prior)
+	equal(t, "heartbeat unchanged after rollback", reflect.DeepEqual(f.db.tx.hostedL3Heartbeats[owner.ID], prior), true)
 	equal(t, "audit after rollback", len(f.db.tx.events), before)
 	equal(t, "alerts after rollback", len(f.db.tx.alerts), 0)
 }

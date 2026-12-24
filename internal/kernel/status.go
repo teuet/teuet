@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -53,6 +54,7 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, 
 		domain.EventDossierCreated, domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,
 		domain.EventDossierAutoParked, domain.EventDossierSteered, domain.EventDependencyChanged, domain.EventDossierFirstSet,
 		domain.EventIntentRevised, domain.EventRunCompleted, domain.EventAskOpened,
+		domain.EventHostedTokenUsage,
 	)}); err != nil {
 		return w, err
 	}
@@ -95,10 +97,14 @@ func statusLines(w workFacts) []domain.StatusLine {
 		waits[wait.DossierID] = wait
 	}
 	messages := runMessages(w.rows)
+	tokens := domain.TokensByItem(w.dossiers, w.runs, w.rows)
 	var lines []*domain.StatusLine
 	items := map[domain.ID]*domain.StatusLine{}
 	add := func(d domain.Dossier) *domain.StatusLine {
 		line := &domain.StatusLine{DossierID: d.ID, Handle: d.Handle.Handle, Title: title(d), Since: d.LastEventAt}
+		if t := tokens[d.ID]; t.Over {
+			line.Tokens = &t
+		}
 		items[d.ID] = line
 		lines = append(lines, line)
 		return line
@@ -154,6 +160,9 @@ func statusLines(w workFacts) []domain.StatusLine {
 			ask(a)
 		}
 		for _, a := range g.Alerts {
+			if strings.HasPrefix(a.RootCauseKey, metrics.SupervisorTokensRoot) {
+				continue // the item's line carries it as a note
+			}
 			entry(a.ID, "alert", "look", cmp.Or(a.Message, string(a.Kind)), a.OpenedAt, a.DossierIDs...)
 		}
 		if n := len(g.Findings); n > 0 && g.Findings[0].PassedOn() {

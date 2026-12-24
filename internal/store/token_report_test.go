@@ -64,6 +64,10 @@ func TestTokenReportStagesAndWaste(t *testing.T) {
 			e.At = at
 			e.Detail.TokenIncrease = &domain.HostedTokenUsage{Session: "example-session", Tokens: new(int64(5))}
 			must(t, tx.AppendEvent(ctx, e))
+			e = event("hosted-item", domain.EventHostedTokenUsage, domain.EntityMember, "bob")
+			e.At = at
+			e.Detail.TokenIncrease = &domain.HostedTokenUsage{Session: "example-session", Tokens: new(int64(7)), Item: d.ID}
+			must(t, tx.AppendEvent(ctx, e))
 			d.Rev++
 			d.State, d.ConfirmBasis, d.ConfirmedAt, d.LastEventAt = domain.DossierConfirmed, new(domain.ConfirmHuman), &at, at
 			d.Delivery = &domain.Delivery{ArtifactSHA256: hash, IntentRev: 1, DeliveredAt: at}
@@ -80,7 +84,8 @@ func TestTokenReportStagesAndWaste(t *testing.T) {
 				share += *group.Share
 			}
 		}
-		equal(t, total, int64(140))
+		equal(t, total, int64(147))
+		equal(t, *report.SupervisorNotAssigned, int64(5))
 		equal(t, *report.Total, total)
 		equal(t, report.Confirmed.Count, 1)
 		equal(t, *report.Confirmed.Mean, 135.0)
