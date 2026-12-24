@@ -1,0 +1,25 @@
+name: macOS
+
+# Apart from CI, so that a missing macOS machine does not make CI red. The release workflow
+# calls it and publishes nothing unless it passes.
+on:
+  push:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-host-program:
+    # Only macOS shows that a running host still reaches its program after the file changed.
+    name: host program on macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: program file replaced or removed while the host runs
+        run: go test -count=1 -v -run '^TestHostRunsItsOwnProgram$' ./internal/nodeagent
