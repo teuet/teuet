@@ -281,23 +281,27 @@ func commitMigrationRenames(ctx context.Context, repoRoot, headOID string, renam
 	if err != nil {
 		return "", fmt.Errorf("merge: read %s for migration renumber: %w", headOID, err)
 	}
-	// Replace headOID with a commit over the renamed tree, keeping its parent(s), author,
-	// committer, and message exactly as the delivery wrote them: the rename is folded into
-	// the delivery's own commit, not landed as the merge step's own commit on top of it.
-	args := []string{"commit-tree", strings.TrimSpace(tree)}
+	commit, err := commitWithTree(ctx, repoRoot, strings.TrimSpace(tree), meta)
+	if err != nil {
+		return "", fmt.Errorf("merge: commit migration renumber: %w", err)
+	}
+	return commit, nil
+}
+
+// commitWithTree writes a commit over tree with the parents, author, committer and message of
+// meta, so a change is folded into the delivery's own commit and not landed on top of it.
+func commitWithTree(ctx context.Context, repoRoot, tree string, meta commitMetadata) (string, error) {
+	args := []string{"commit-tree", tree}
 	for _, parent := range meta.parents {
 		args = append(args, "-p", parent)
 	}
 	args = append(args, "-m", meta.message)
-	commitEnv := []string{
+	env := []string{
 		"GIT_AUTHOR_NAME=" + meta.authorName, "GIT_AUTHOR_EMAIL=" + meta.authorEmail, "GIT_AUTHOR_DATE=" + meta.authorDate,
 		"GIT_COMMITTER_NAME=" + meta.committerName, "GIT_COMMITTER_EMAIL=" + meta.committerEmail, "GIT_COMMITTER_DATE=" + meta.committerDate,
 	}
-	commit, err := merge.RunGitEnv(ctx, repoRoot, commitEnv, args...)
-	if err != nil {
-		return "", fmt.Errorf("merge: commit migration renumber: %w", err)
-	}
-	return strings.TrimSpace(commit), nil
+	commit, err := merge.RunGitEnv(ctx, repoRoot, env, args...)
+	return strings.TrimSpace(commit), err
 }
 
 // commitMetadata is headOID's parent list, author, committer, and full raw message

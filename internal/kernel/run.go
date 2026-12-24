@@ -143,7 +143,7 @@ type receiptEvidence struct {
 	fileStats   []domain.FileStat
 	fingerprint domain.Hash
 	stopped     domain.Hash // the commit of a worker that ended without a delivery
-	// repairRefusal is why L0 did not take the reviewer's own commit, empty when it did.
+	// repairRefusal is why L0 did not take the reviewer's repair, empty when it did.
 	repairRefusal string
 }
 

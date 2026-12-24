@@ -143,10 +143,11 @@ func (a *agent) changedSince(ctx context.Context, clone string, r reviewCheckout
 const repairPrompt = "Your review is recorded. Now repair what blocks yourself, in this worktree, as one new commit on top of HEAD.\n" +
 	"Change only what the findings below name, at most %d changed lines outside tests. " +
 	"For each one that is a wrong behaviour add a test, and see it fail before your change and pass after it. " +
-	"Follow the instructions of the repository, also for the commit message. Do not amend, push or change branches. " +
+	"Follow the instructions of the repository. The commit is folded into the one of the author, whose message stays. Do not amend, push or change branches. " +
 	"If it needs more than that, commit nothing: the author then gets the findings.\n%s"
 
-// takeRepair makes the one commit a reviewer put on top of the delivery the delivery of its receipt.
+// takeRepair folds the one commit a reviewer put on top of the delivery into the delivery's last
+// commit, and makes that the delivery of its receipt.
 // L0 decides whether the commit counts (SPEC §4.4).
 func (a *agent) takeRepair(ctx context.Context, run domain.Run, clone string, r reviewCheckout, receipt *kernel.RunReceipt) error {
 	manager, ok := a.worktrees.(*gitWorktreeManager)
@@ -160,18 +161,23 @@ func (a *agent) takeRepair(ctx context.Context, run domain.Run, clone string, r 
 	if parents != r.oid {
 		return errors.New("the reviewer left no single commit on top of the delivery")
 	}
-	committer, err := gitLine(ctx, clone, "log", "-1", "--format=%cn%n%ce")
+	tree, err := gitLine(ctx, clone, "rev-parse", "HEAD^{tree}")
 	if err != nil {
 		return err
 	}
-	name, email, _ := strings.Cut(committer, "\n")
-	// --only leaves out what is staged but was not committed.
-	if _, err := merge.RunGit(ctx, clone, "-c", "core.hooksPath="+os.DevNull, "-c", "committer.name="+name, "-c", "committer.email="+email, "commit", "--amend", "--only", "--no-edit", "--no-verify",
-		"--no-gpg-sign", "--cleanup=verbatim", "--author="+run.ModelName()+" <teuet@example.invalid>"); err != nil {
+	meta, err := readCommitMetadata(ctx, clone, r.oid)
+	if err != nil {
 		return err
 	}
-	tip, err := gitLine(ctx, clone, "rev-parse", "HEAD")
+	if meta.message, err = merge.RunGitInput(ctx, clone, strings.NewReader(meta.message+"\n"), "interpret-trailers", "--no-divider",
+		"--where=end", "--if-exists=addIfDifferent", "--if-missing=add", "--trailer", "Co-Authored-By: "+run.ModelName()+" <teuet@example.invalid>"); err != nil {
+		return err
+	}
+	tip, err := commitWithTree(ctx, clone, tree, meta)
 	if err != nil {
+		return err
+	}
+	if _, err := merge.RunGit(ctx, clone, "update-ref", "--no-deref", "HEAD", tip); err != nil {
 		return err
 	}
 	changed, err := merge.RunGit(ctx, clone, "diff", "--numstat", "-z", "--no-renames", r.oid+".."+tip, "--")

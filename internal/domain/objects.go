@@ -288,7 +288,7 @@ type Verdict struct {
 	ProductionScenario string    `json:"production_scenario,omitempty"`
 	// Findings are what a review of a delivery found, those that block and those only noted.
 	Findings []ReviewFinding `json:"findings,omitempty"`
-	// Repair is set when L0 took the reviewer's own commit as the next delivery.
+	// Repair is set when L0 took the reviewer's repair as the next delivery.
 	Repair         *ReviewerRepair   `json:"repair,omitempty"`
 	Provenance     VerdictProvenance `json:"provenance"`
 	Principal      Principal         `json:"principal"`
