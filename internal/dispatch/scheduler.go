@@ -2575,7 +2575,12 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		return b.String(), nil
 	}
 	fmt.Fprintf(&b, "Dossier: %s (intent rev %d)\n", d.ID, d.Intent.Rev)
+	var goal goalText
 	if tx != nil && !rebaseOnly && (run.Role == domain.RunWorker || run.Role == domain.RunReviewer) {
+		var err error
+		if goal, err = lastGoal(ctx, tx, d.ID); err != nil {
+			return "", err
+		}
 		finding, err := openRoundFinding(ctx, tx, *d)
 		if err != nil {
 			return "", err
@@ -2584,6 +2589,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			fmt.Fprintf(&b, "%s%s\n", findingHead, finding.reason)
 			if len(finding.evidence) > 0 {
 				fmt.Fprintf(&b, "Reopen evidence: %s\n", strings.Join(finding.evidence, ", "))
+			}
+			if finding.said && finding.rev >= goal.rev {
+				b.WriteString("It was said after the goal. Where the two differ, the finding is right.\n")
 			}
 			b.WriteString(findingTail)
 			if run.Role == domain.RunWorker && run.ShadowProposalID == nil {
@@ -2607,14 +2615,20 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			fmt.Fprintf(&b, "Approach: %s\n", d.Approach)
 		}
 	}
-	var notes []string
-	if tx != nil && run.Role != domain.RunReviewer && !rebaseOnly {
+	var later, notes []string
+	if tx != nil && !rebaseOnly && !run.SampleReview() {
 		var err error
-		if notes, err = infoNotes(ctx, tx, d.ID); err != nil {
+		if later, notes, err = infoNotes(ctx, tx, d.ID, goal.at, run.Role); err != nil {
 			return "", err
 		}
 	}
-	if len(notes) > 0 {
+	if len(later) > 0 {
+		b.WriteString(laterWordsHead)
+		for _, note := range later {
+			fmt.Fprintf(&b, "- %s\n", note)
+		}
+	}
+	if len(notes) > 0 && run.Role != domain.RunReviewer {
 		b.WriteString("Info notes (newest first):\n")
 		for _, note := range notes {
 			fmt.Fprintf(&b, "- %s\n", note)
@@ -2869,30 +2883,66 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	return b.String(), nil
 }
 
-// infoNotesCap bounds how many info-scope steer notes ride along in a lease brief: enough for a
+// infoNotesCap bounds how many other info-scope steer notes ride along in a lease brief: enough for a
 // worker or reviewer to see recent context, not so many that a chatty thread bloats every brief
 // the dossier ever renders again.
 const infoNotesCap = 5
 
-// infoNotes returns the dossier's info-scope steer notes, newest first and capped, so a lease
-// brief carries context a plain append-only note recorded (SPEC §2.7) instead of silently
-// dropping it (renderLeaseBrief otherwise never reads info steers at all).
-func infoNotes(ctx context.Context, tx store.Reader, id domain.ID) ([]string, error) {
+// laterWordsHead lets words said after the goal was written win over it, for the author and the reviewer alike.
+const laterWordsHead = "Said after the goal was written, newest first. Where these words differ from the goal, they stand:\n"
+
+// infoNotes returns the dossier's info-scope steer notes, newest first: all that a person
+// or a supervisor said after goalAt, when the goal was written, and the others, capped.
+// Only a reviewer gets those addressed to it (SPEC §2.7).
+func infoNotes(ctx context.Context, tx store.Reader, id domain.ID, goalAt time.Time, role domain.RunRole) (later, older []string, err error) {
 	steers, err := tx.Steers(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var notes []string
-	for i := len(steers) - 1; i >= 0 && len(notes) < infoNotesCap; i-- {
+	for i := len(steers) - 1; i >= 0; i-- {
 		s := steers[i]
-		if s.Scope != domain.SteerInfo || s.Payload.Note == nil || s.Payload.Decision || s.Payload.Remark {
+		if s.Scope != domain.SteerInfo || s.Payload.Note == nil || s.Payload.Decision || s.Payload.Remark ||
+			role != domain.RunReviewer && ForReviewer(s) {
 			continue
 		}
-		if note := strings.TrimSpace(*s.Payload.Note); note != "" {
-			notes = append(notes, note)
+		note := strings.TrimSpace(*s.Payload.Note)
+		switch {
+		case note == "":
+		case s.CreatedAt.After(goalAt) && (s.Author.Kind == domain.PrincipalHuman || s.Author.Kind == domain.PrincipalL3):
+			later = append(later, note)
+		case len(older) < infoNotesCap:
+			older = append(older, note)
 		}
 	}
-	return notes, nil
+	return later, older, nil
+}
+
+// goalText says since when, and since which intent revision, an item has its present goal.
+type goalText struct {
+	at  time.Time
+	rev domain.Revision
+}
+
+// lastGoal finds the last change of the goal itself: other checks or repositories make a new
+// revision, but do not make the goal newer than what was said about it.
+func lastGoal(ctx context.Context, tx store.Reader, id domain.ID) (goalText, error) {
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{
+		domain.EventDossierCreated, domain.EventIntentRevised, domain.EventDossierReopened}})
+	if err != nil {
+		return goalText{}, err
+	}
+	for _, row := range slices.Backward(rows) {
+		for _, ch := range row.Detail.Changes {
+			var before, after domain.Intent
+			if ch.Field != "intent" || json.Unmarshal(ch.After, &after) != nil {
+				continue
+			}
+			if len(ch.Before) == 0 || json.Unmarshal(ch.Before, &before) != nil || before.Goal != after.Goal {
+				return goalText{row.At, after.Rev}, nil
+			}
+		}
+	}
+	return goalText{}, nil
 }
 
 // roundFinding is what the latest reopened or repeated round of an item has to settle.
@@ -2901,6 +2951,7 @@ type roundFinding struct {
 	evidence []string
 	rev      domain.Revision // the intent revision that opened the round
 	reopened bool            // a confirmed item was reopened, not a landed one repeated
+	said     bool            // by a person or a supervisor, not by a check or an audit
 }
 
 // openRoundFinding returns the finding of the latest round, or none once a delivery of that round
@@ -2930,7 +2981,10 @@ func latestRoundFinding(rows []domain.AuditRow) roundFinding {
 			(row.Kind != domain.EventIntentRevised || row.Detail.ReasonCode != "post_merge_rework") {
 			continue
 		}
-		finding := roundFinding{reopened: row.Kind == domain.EventDossierReopened}
+		finding := roundFinding{
+			reopened: row.Kind == domain.EventDossierReopened,
+			said:     row.Actor.Kind == domain.PrincipalHuman || row.Actor.Kind == domain.PrincipalL3,
+		}
 		for _, ch := range row.Detail.Changes {
 			switch ch.Field {
 			case "intent":

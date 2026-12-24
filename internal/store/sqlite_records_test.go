@@ -217,7 +217,7 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 		checkValue(t, []domain.Ask{ask}, r.Asks, ctx, nil)
 		checkValue(t, []domain.Ask{ask}, r.Asks, ctx, &z.ID)
 		checkValue(t, []domain.Ask{}, r.Asks, ctx, ptr(domain.ID("missing")))
-		checkValue(t, []domain.Steer{challenge, info}, r.Steers, ctx, d.ID)
+		checkValue(t, []domain.Steer{info, challenge}, r.Steers, ctx, d.ID)
 		checkValue(t, repo, r.Repository, ctx, repo.ID)
 		repositories, err := r.Repositories(ctx)
 		must(t, err)
