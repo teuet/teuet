@@ -15,7 +15,7 @@ func TestL3LastSeenUpdatesOnAuthenticatedCall(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 
-	l3 := domain.Principal{ID: "l3-principal", Kind: domain.PrincipalL3}
+	l3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 	hash := domain.SHA256Hex([]byte("l3 credential"))
 	unwrap(f.svc.IssueToken(ctx, owner, IssueTokenRequest{
 		Principal: l3, Owner: owner.ID, TokenHash: hash,
@@ -34,7 +34,6 @@ func TestL3LastSeenUpdatesOnAuthenticatedCall(t *testing.T) {
 	if !ok {
 		t.Fatal("AuthenticateToken did not record an l3 heartbeat")
 	}
-	equal(t, "l3 heartbeat owner", hb.Owner, owner.ID)
 	if want := utc(f.clock.at); !hb.LastSeenAt.Equal(want) {
 		t.Fatalf("l3 heartbeat last_seen_at = %v, want %v", hb.LastSeenAt, want)
 	}

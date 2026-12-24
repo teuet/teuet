@@ -12,37 +12,14 @@ import (
 )
 
 // mayChangeItem reports whether c.actor may change an item owned by owner (SPEC §7.1).
-// Allowed: the owner; the supervisor whose active token belongs to that owner;
+// Allowed: the owner and their supervisor, which has the same ID;
 // L2 (a coordinator run, within its existing shard/lease limits) and L0.
-func (c command) mayChangeItem(owner domain.ID) (bool, error) {
-	if c.actor == l0 || c.actor.Kind == domain.PrincipalRun {
-		return true, nil
-	}
-	if c.actor.Kind == domain.PrincipalHuman {
-		return c.actor.ID == owner, nil
-	}
-	if c.actor.Kind == domain.PrincipalL3 {
-		tokens, err := c.tx.Tokens(c.ctx, &owner)
-		if err != nil {
-			return false, err
-		}
-		for _, tok := range tokens {
-			if tok.Principal == c.actor && tok.Owner == owner &&
-				credentialActive(tok.CreatedAt, tok.ExpiresAt, tok.RevokedAt, c.at) {
-				return true, nil
-			}
-		}
-		return false, nil
-	}
-	return false, nil
+func (c command) mayChangeItem(owner domain.ID) bool {
+	return c.actor == l0 || c.actor.Kind == domain.PrincipalRun || canPlan(c.actor) && c.actor.ID == owner
 }
 
 func (c command) requireMayChangeItem(owner domain.ID) error {
-	ok, err := c.mayChangeItem(owner)
-	if err != nil {
-		return err
-	}
-	if !ok {
+	if !c.mayChangeItem(owner) {
 		return fmt.Errorf("%w: owned by %s; ask them with `teuet ask request --to %s --goal \"...\"`", ErrForbidden, owner, owner)
 	}
 	return nil

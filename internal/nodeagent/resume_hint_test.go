@@ -92,7 +92,7 @@ func checkResumedDelivery(t *testing.T, baseRef string, priorLines, wantLines in
 	ag := New(Config{
 		NodeID: "node-1", CASRoot: t.TempDir(), RepoRoots: map[domain.ID]string{"repo-1": repo},
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-	}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+	}, client, host, wm, nil, nil, fixedClock{baseTime})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
@@ -169,7 +169,7 @@ func runResumeHint(t *testing.T, repo string, wm WorktreeManager, work func(plug
 	ag := New(Config{
 		NodeID: "node-1", CASRoot: t.TempDir(), RepoRoots: map[domain.ID]string{"repo-1": repo},
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-	}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+	}, client, host, wm, nil, nil, fixedClock{baseTime})
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +301,7 @@ func TestResumeHintFallsBackToFreshSessionOffNode(t *testing.T) {
 			ag := New(Config{
 				NodeID: "node-1", RepoRoots: map[domain.ID]string{"repo-1": repo},
 				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-			}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+			}, client, host, wm, nil, nil, fixedClock{baseTime})
 
 			if err := ag.Qualify(t.Context()); err != nil {
 				t.Fatal(err)
@@ -392,7 +392,7 @@ func TestFailedResumeStartsFresh(t *testing.T) {
 			ag := New(Config{
 				NodeID: "node-1", RepoRoots: map[domain.ID]string{"repo-1": repo},
 				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-			}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+			}, client, host, wm, nil, nil, fixedClock{baseTime})
 			if err := ag.Qualify(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -467,7 +467,7 @@ func TestResumeHintPromptWithReusedWorktree(t *testing.T) {
 			ag := New(Config{
 				NodeID: "node-1", RepoRoots: map[domain.ID]string{"repo-1": repo},
 				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-			}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+			}, client, host, wm, nil, nil, fixedClock{baseTime})
 			if err := ag.Qualify(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -578,7 +578,7 @@ func TestResumedRunDeliversEarlierCommit(t *testing.T) {
 		ag := New(Config{
 			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+		}, client, host, wm, nil, nil, fixedClock{baseTime})
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -636,7 +636,7 @@ func TestResumedRunDeliversEarlierCommit(t *testing.T) {
 		ag := New(Config{
 			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+		}, client, host, wm, nil, nil, fixedClock{baseTime})
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -694,7 +694,7 @@ func TestResumedRunDeliversEarlierCommit(t *testing.T) {
 		ag := New(Config{
 			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+		}, client, host, wm, nil, nil, fixedClock{baseTime})
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -733,7 +733,7 @@ func TestResumedRunDeliversEarlierCommit(t *testing.T) {
 		ag := New(Config{
 			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+		}, client, host, wm, nil, nil, fixedClock{baseTime})
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -801,7 +801,7 @@ func TestResumePromptCarriesHistoryOnceAndCorrectionOnce(t *testing.T) {
 			ag := New(Config{
 				NodeID: "node-1", RepoRoots: map[domain.ID]string{"repo-1": repo},
 				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-			}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+			}, client, host, wm, nil, nil, fixedClock{baseTime})
 			if err := ag.Qualify(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -974,7 +974,7 @@ func TestKnownResumePromptDeliveredToRuntime(t *testing.T) {
 	ag := New(Config{
 		NodeID: "node-1", CASRoot: t.TempDir(), RepoRoots: map[domain.ID]string{regRepo.ID: repo},
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-	}, client, host, &fakeKeystore{}, wm, nil, nil, clock)
+	}, client, host, wm, nil, nil, clock)
 	if err := ag.Qualify(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1188,7 +1188,7 @@ func TestReopenedWorkerStartsFreshOnAdvancedTarget(t *testing.T) {
 	ag := New(Config{
 		NodeID: "node-1", CASRoot: t.TempDir(), RepoRoots: map[domain.ID]string{repoID: repo},
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-	}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{clk.at})
+	}, client, host, wm, nil, nil, fixedClock{clk.at})
 	if err := ag.Qualify(ctx); err != nil {
 		t.Fatal(err)
 	}

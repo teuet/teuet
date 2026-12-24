@@ -215,10 +215,6 @@ func (c *Client) WaitInbox(ctx context.Context, req kernel.WaitInboxRequest) (do
 	return getVersionedView[domain.WaitInboxResult](ctx, c, "/api/v1/l3/wait", q)
 }
 
-func (c *Client) ExternalSnapshot(ctx context.Context, req kernel.SnapshotRequest) (domain.ExternalSnapshot, error) {
-	return getVersionedView[domain.ExternalSnapshot](ctx, c, "/api/v1/snapshot", windowQuery(req.Window))
-}
-
 func (c *Client) ArtifactContent(ctx context.Context, sha256 domain.Hash) ([]byte, error) {
 	return c.content(ctx, idPath("/api/v1/artifacts/", sha256, ""))
 }
@@ -269,14 +265,6 @@ func (c *Client) CreateObjective(ctx context.Context, title string, priority int
 
 func (c *Client) SetObjectivePriority(ctx context.Context, objectiveID domain.ID, priority int, relay ...domain.MessageRelay) error {
 	return c.json(ctx, http.MethodPost, idPath("/api/v1/objectives/", objectiveID, "/priority"), nil, priorityRequest{MessageRelay: domain.FirstRelay(relay), Priority: priority}, nil)
-}
-
-func (c *Client) SetObjectiveEmergency(ctx context.Context, objectiveID domain.ID, emergency bool) error {
-	return c.json(ctx, http.MethodPost, idPath("/api/v1/objectives/", objectiveID, "/emergency"), nil, emergencyRequest{Emergency: emergency}, nil)
-}
-
-func (c *Client) SetAlias(ctx context.Context, kind domain.EntityKind, id domain.ID, alias string) error {
-	return c.json(ctx, http.MethodPost, "/api/v1/aliases", nil, aliasRequest{Kind: kind, ID: id, Alias: alias}, nil)
 }
 
 func (c *Client) CreateKeyResult(ctx context.Context, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error) {
@@ -407,10 +395,6 @@ func (c *Client) AddEvalCase(ctx context.Context, req kernel.AddEvalCaseRequest)
 	return send[domain.EvalCase](ctx, c, "/api/v1/eval-cases", req)
 }
 
-func (c *Client) EvaluateAuditColdStart(ctx context.Context, req kernel.EvaluateColdStartRequest) (domain.ColdStartEvalReport, error) {
-	return send[domain.ColdStartEvalReport](ctx, c, "/api/v1/audit/cold-start", req)
-}
-
 func (c *Client) IssueToken(ctx context.Context, req kernel.IssueTokenRequest) (domain.PrincipalToken, error) {
 	return send[domain.PrincipalToken](ctx, c, "/api/v1/tokens", req)
 }
@@ -455,7 +439,7 @@ func (c *Client) Join(ctx context.Context, req kernel.JoinRequest) (kernel.JoinR
 	return send[kernel.JoinResult](ctx, c, "/api/v1/join", req)
 }
 
-// --- NodeAgent & Deadman RPCs (SPEC §8.1–§8.3, §9.2, §11.3) ---
+// --- NodeAgent RPCs (SPEC §8.1–§8.3, §9.2, §11.3) ---
 
 func (c *Client) PullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
 	res, err := send[leaseResponse](ctx, c, "/node/pull-lease", req)
@@ -548,14 +532,6 @@ func (c *Client) RecordShadowResult(ctx context.Context, req kernel.RecordShadow
 
 func (c *Client) PresignCASUpload(ctx context.Context, sha256 domain.Hash, size int64) (cas.PresignedURL, error) {
 	return send[cas.PresignedURL](ctx, c, "/api/v1/cas/presign", PresignCASRequest{SHA256: sha256, Size: size})
-}
-
-func (c *Client) Digests(ctx context.Context, kind string) ([]domain.Digest, error) {
-	return send[[]domain.Digest](ctx, c, "/deadman/digests", digestsRequest{Kind: kind})
-}
-
-func (c *Client) RecordDeadmanAlert(ctx context.Context, req kernel.DeadmanAlertRequest) (domain.Alert, error) {
-	return send[domain.Alert](ctx, c, "/deadman/alert", req)
 }
 
 func (c *Client) NotifierStatus(ctx context.Context) (domain.NotifierStatus, error) {

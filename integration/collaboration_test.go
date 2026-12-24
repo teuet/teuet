@@ -34,8 +34,8 @@ func TestM3HTTPMultiL3ConflictAndRelay(t *testing.T) {
 	const humanRaw, aRaw, bRaw = "m3-conflict-human", "m3-conflict-l3-a", "m3-conflict-l3-b"
 	issueTeamToken(t, f.l0, owner, owner.ID, humanRaw, domain.TokenScope{})
 	rawTokens := []string{aRaw, bRaw}
-	for i, id := range []domain.ID{"l3-a", "l3-b"} {
-		issueTeamToken(t, f.l0, domain.Principal{ID: id, Kind: domain.PrincipalL3}, owner.ID, rawTokens[i], domain.TokenScope{})
+	for _, raw := range rawTokens {
+		issueTeamToken(t, f.l0, domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}, owner.ID, raw, domain.TokenScope{})
 	}
 	server := teamServer(t, api.Config{Service: f.l0, Clock: f.clock})
 	human := teamClient(t, server, humanRaw)

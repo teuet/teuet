@@ -31,15 +31,7 @@ func formatGoalsView(view domain.GoalsView, now time.Time) string {
 	} else {
 		fmt.Fprintf(&b, "\nObjectives (%d)\n", len(view.Objectives))
 		for _, op := range view.Objectives {
-			// Emergency is the human-only P0 marker: it always dispatches ahead of every
-			// ranked Objective, regardless of that Objective's own Priority rank (SPEC
-			// §7.3). A non-emergency Objective at Priority 0 still just shows its rank,
-			// so "P0" in this list means emergency and nothing else.
-			rank := fmt.Sprintf("[%d]", op.Objective.Priority)
-			if op.Objective.Emergency {
-				rank = "[P0]"
-			}
-			fmt.Fprintf(&b, "  %s %s  %s  (%s)%s%s\n", rank, shortID(op.Objective.ID), op.Objective.Title, op.Status,
+			fmt.Fprintf(&b, "  [%d] %s  %s  (%s)%s%s\n", op.Objective.Priority, shortID(op.Objective.ID), op.Objective.Title, op.Status,
 				goalValue("owner", string(op.Objective.Owner)), deadlineText(op.Objective.Deadline))
 			for _, kr := range op.KeyResults {
 				paused := pick(kr.KeyResult.Paused, " (paused)", "")
@@ -230,12 +222,6 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 	fmt.Fprintf(&b, "  wrong_share:             %s\n", formatWrongShare(ah.WrongShare))
 	fmt.Fprintf(&b, "  dismissals:              l3_provisional=%d, human_verbatim=%d; undecided findings=%d\n",
 		ah.L3ProvisionalDismissals, ah.HumanVerbatimDismissals, ah.UndecidedFindings)
-	if ah.ColdStartEval != nil {
-		cs := ah.ColdStartEval
-		fmt.Fprintf(&b, "  cold_start_eval:         %s %s (held_out=%d, precision=%s, catch_rate=%s)\n",
-			cs.PolicyPackVer, pick(cs.Passed, "passed", "failed"), cs.HeldOutCount,
-			formatReadingFloat(cs.Precision, "%.2f"), formatReadingFloat(cs.CatchRate, "%.2f"))
-	}
 
 	if view.TokenReport != nil {
 		writeTokenReport(&b, *view.TokenReport)
@@ -431,7 +417,7 @@ func writeGenomeHistoryLine(b *strings.Builder, gv domain.GenomeVersion, asOf ti
 		rb = fmt.Sprintf("  rolled_back_from=v%d", *gv.RolledBackFrom)
 	}
 	fmt.Fprintf(b, "  v%d  %s  sha=%s  by=%s%s%s  %s\n",
-		gv.Version, gv.Label, shortHash(gv.SHA256), gv.CreatedBy.ID, active, rb, relativeTime(gv.CreatedAt, asOf))
+		gv.Version, gv.Label, shortHash(gv.SHA256), gv.CreatedBy, active, rb, relativeTime(gv.CreatedAt, asOf))
 }
 
 func formatProposal(p domain.Proposal, now time.Time) string {

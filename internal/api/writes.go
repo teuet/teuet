@@ -21,16 +21,6 @@ type priorityRequest struct {
 	Priority int `json:"priority"`
 }
 
-type emergencyRequest struct {
-	Emergency bool `json:"emergency"`
-}
-
-type aliasRequest struct {
-	Kind  domain.EntityKind `json:"kind"`
-	ID    domain.ID         `json:"id"`
-	Alias string            `json:"alias"`
-}
-
 type keyResultRequest struct {
 	domain.GoalFields
 	ObjectiveID domain.ID `json:"objective_id"`
@@ -117,14 +107,6 @@ func (rt router) writes() {
 		err := svc.SetObjectivePriority(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Priority, req.MessageRelay)
 		return success{OK: err == nil}, err
 	})
-	post(rt, "POST /api/v1/objectives/{id}/emergency", human, func(r *http.Request, auth domain.AuthenticatedPrincipal, req emergencyRequest) (success, error) {
-		err := svc.SetObjectiveEmergency(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Emergency)
-		return success{OK: err == nil}, err
-	})
-	post(rt, "POST /api/v1/aliases", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req aliasRequest) (success, error) {
-		err := svc.SetAlias(r.Context(), auth.Principal, req.Kind, req.ID, req.Alias)
-		return success{OK: err == nil}, err
-	})
 	command(rt, "POST /api/v1/key-results", planners, func(ctx context.Context, actor domain.Principal, req keyResultRequest) (domain.KeyResult, error) {
 		return svc.CreateKeyResult(ctx, actor, req.ObjectiveID, req.Title, req.GoalFields)
 	}, nil)
@@ -139,7 +121,7 @@ func (rt router) writes() {
 	post(rt, "POST /api/v1/dossiers/{id}/await", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, _ struct{}) (domain.Dossier, error) {
 		return svc.AwaitDossier(r.Context(), auth.Principal, domain.ID(r.PathValue("id")))
 	})
-	post(rt, "POST /api/v1/dossiers/{id}/read", planners|headless, func(r *http.Request, auth domain.AuthenticatedPrincipal, _ struct{}) (success, error) {
+	post(rt, "POST /api/v1/dossiers/{id}/read", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, _ struct{}) (success, error) {
 		err := svc.RecordItemRead(r.Context(), auth.Principal, domain.ID(r.PathValue("id")))
 		return success{OK: err == nil}, err
 	})
@@ -158,15 +140,15 @@ func (rt router) writes() {
 		func(req *kernel.ReopenRequest) *domain.ID { return &req.DossierID })
 	command(rt, "POST /api/v1/dossiers/{id}/close-as-right", planners, optionalCommand(svc, closeAsRightCommand.CloseAsRight),
 		func(req *kernel.CloseAsRightRequest) *domain.ID { return &req.DossierID })
-	rt.handle("POST /api/v1/dossiers/{id}/steer", viewers, rt.applySteer)
+	rt.handle("POST /api/v1/dossiers/{id}/steer", planners, rt.applySteer)
 	post(rt, "POST /api/v1/verdicts", planners|run, rt.recordVerdict)
 	command(rt, "POST /api/v1/verdicts/{id}/deny", human, svc.DenyVerdict,
 		func(req *kernel.DenyVerdictRequest) *domain.ID { return &req.VerdictID })
-	post(rt, "POST /api/v1/asks", viewers|run, rt.openAsk)
+	post(rt, "POST /api/v1/asks", planners|run, rt.openAsk)
 	command(rt, "POST /api/v1/asks/{id}/answer", planners, svc.AnswerAsk,
 		func(req *kernel.AskAnswer) *domain.ID { return &req.AskID })
 	action(rt, "POST /api/v1/asks/{id}/withdraw", optionalCommand(svc, withdrawCommand.WithdrawAsk))
-	post(rt, "POST /api/v1/findings/{id}/decide", viewers, rt.decideFinding)
+	post(rt, "POST /api/v1/findings/{id}/decide", planners, rt.decideFinding)
 	command(rt, "POST /api/v1/proposals/{id}/approve", planners, func(ctx context.Context, actor domain.Principal, req kernel.ApproveProposalRequest) (proposalApproval, error) {
 		proposal, version, err := svc.ApproveProposal(ctx, actor, req)
 		return proposalApproval{Proposal: proposal, Version: version}, err
@@ -195,7 +177,6 @@ func (rt router) writes() {
 	command(rt, "POST /api/v1/budget", human, optionalCommand(svc, capCommand.SetRollingCap), nil)
 	command(rt, "POST /api/v1/nodes/retire", human, acknowledge(svc.RetireNode), nil)
 	command(rt, "POST /api/v1/eval-cases", human, svc.AddEvalCase, nil)
-	command(rt, "POST /api/v1/audit/cold-start", human, svc.EvaluateAuditColdStart, nil)
 	command(rt, "POST /api/v1/l3/journal", planners, svc.L3JournalSet, nil)
 	command(rt, "POST /api/v1/l3/say", planners, svc.SayToSupervisor, nil)
 	command(rt, "POST /api/v1/known", planners, svc.KnownMutate, nil)
@@ -215,10 +196,6 @@ func (s *Server) applySteer(w http.ResponseWriter, r *http.Request, auth domain.
 	}
 	if err := bindID(&req.DossierID, domain.ID(r.PathValue("id"))); err != nil {
 		writeError(w, r, err)
-		return
-	}
-	if role(auth) == headless && (req.Scope == domain.SteerCancel || req.OnBehalfOf != nil || req.SourceMsgID != "") {
-		writeError(w, r, errForbidden)
 		return
 	}
 	call := optionalCommand(s.cfg.Service, steerCommand.ApplySteer)
@@ -264,15 +241,8 @@ func (s *Server) recordVerdict(r *http.Request, auth domain.AuthenticatedPrincip
 }
 
 func (s *Server) openAsk(r *http.Request, auth domain.AuthenticatedPrincipal, req kernel.AskRequest) (domain.Ask, error) {
-	switch role(auth) {
-	case run:
-		if len(req.DossierIDs) != 1 || req.DossierIDs[0] != *auth.Scope.DossierID {
-			return domain.Ask{}, errForbidden
-		}
-	case headless:
-		if req.Kind == domain.AskIrreversibleRisk || req.Kind == domain.AskAuthorization {
-			return domain.Ask{}, errForbidden
-		}
+	if role(auth) == run && (len(req.DossierIDs) != 1 || req.DossierIDs[0] != *auth.Scope.DossierID) {
+		return domain.Ask{}, errForbidden
 	}
 	return s.cfg.Service.OpenAsk(r.Context(), auth.Principal, req)
 }
@@ -280,9 +250,6 @@ func (s *Server) openAsk(r *http.Request, auth domain.AuthenticatedPrincipal, re
 func (s *Server) decideFinding(r *http.Request, auth domain.AuthenticatedPrincipal, req kernel.DecideFindingRequest) (domain.AuditFinding, error) {
 	if err := bindID(&req.FindingID, domain.ID(r.PathValue("id"))); err != nil {
 		return domain.AuditFinding{}, err
-	}
-	if role(auth) == headless && (req.ScheduleRework || (req.Action != domain.FindingAcknowledged && req.Action != domain.FindingDismissed)) {
-		return domain.AuditFinding{}, errForbidden
 	}
 	return s.cfg.Service.DecideFinding(r.Context(), auth.Principal, req)
 }

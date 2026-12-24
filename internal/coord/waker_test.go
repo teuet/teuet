@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -48,6 +49,8 @@ type harness struct {
 	db  *ledger
 	ids *seqIDs
 	w   Waker
+
+	objects cas.Store // nil leaves briefs on the queued event
 }
 
 func newHarness(t *testing.T) *harness {
@@ -131,10 +134,38 @@ func (h *harness) close(shard string, at time.Time) CloseWindowResult {
 	var result CloseWindowResult
 	h.do(func(tx *ledgerTx) error {
 		var err error
-		result, err = h.w.CloseWindow(h.ctx(), tx, shard, at)
+		result, err = h.w.CloseWindow(h.ctx(), tx, h.objects, shard, at)
 		return err
 	})
 	return result
+}
+
+func TestCoordinatorBriefIsKeptAsAnArtifact(t *testing.T) {
+	h := newHarness(t)
+	objects, err := cas.NewLocal(cas.LocalConfig{Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.objects = objects
+	d := testDossier("item", "kr-1")
+	h.save(d)
+	h.note(d.ID, domain.WakeCoordination, "look", epoch)
+	closed := h.close("KR:kr-1", epoch.Add(CoalesceWindow))
+	for _, ev := range h.events() {
+		if ev.Kind != domain.EventRunQueued {
+			continue
+		}
+		brief, err := KeptBrief(h.ctx(), objects, ev.Detail.ArtifactHashes[0])
+		var pack ContextPack
+		if err != nil || len(ev.Detail.Changes) != 0 || json.Unmarshal([]byte(brief), &pack) != nil ||
+			len(pack.Triggered) != 1 || pack.Triggered[0].Dossier.ID != d.ID || ev.EntityID != closed.QueuedRuns[0].ID {
+			t.Fatalf("queued event = %+v, brief %q, %v", ev, brief, err)
+		}
+		detail, _ := json.Marshal(ev.Detail)
+		t.Logf("run.queued: %d bytes beside a brief of %d", len(detail), len(brief))
+		return
+	}
+	t.Fatal("no run was queued")
 }
 
 func (h *harness) decide(life Lifecycle, run domain.Run, decision domain.CoordinatorDecision, at time.Time) ApplyResult {
@@ -1279,7 +1310,7 @@ func TestInvalidWakeAndDecision(t *testing.T) {
 		t.Fatalf("finished run err = %v", err)
 	}
 	err = h.db.transact(h.ctx(), func(tx *ledgerTx) error {
-		_, err := h.w.CloseWindow(canceled, tx, "KR:kr-1", epoch)
+		_, err := h.w.CloseWindow(canceled, tx, nil, "KR:kr-1", epoch)
 		return err
 	})
 	if !errors.Is(err, context.Canceled) {

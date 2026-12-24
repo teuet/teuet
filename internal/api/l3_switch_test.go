@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -20,7 +22,7 @@ func TestL3SessionHTTP(t *testing.T) {
 	ctx := t.Context()
 	const token, bob = "planner-fixture", "bob-fixture"
 	for raw, req := range map[string]kernel.IssueTokenRequest{
-		token: {Owner: f.owner.ID, Principal: domain.Principal{Kind: domain.PrincipalL3, ID: "planner"}},
+		token: {Owner: f.owner.ID, Principal: domain.Principal{Kind: domain.PrincipalL3, ID: f.owner.ID}},
 		bob:   {Owner: "bob", Principal: domain.Principal{Kind: domain.PrincipalHuman, ID: "bob"}},
 	} {
 		req.TokenHash = TokenHash(raw)
@@ -219,8 +221,8 @@ func TestDueDateAndWaitOwnershipHTTP(t *testing.T) {
 	ctx := t.Context()
 	alice := f.owner
 	bob := domain.Principal{Kind: domain.PrincipalHuman, ID: "bob"}
-	aliceSup := domain.Principal{Kind: domain.PrincipalL3, ID: "alice-l3"}
-	bobSup := domain.Principal{Kind: domain.PrincipalL3, ID: "bob-l3"}
+	aliceSup := domain.Principal{Kind: domain.PrincipalL3, ID: "alice"}
+	bobSup := domain.Principal{Kind: domain.PrincipalL3, ID: "bob"}
 
 	for _, m := range []domain.ID{alice.ID, bob.ID} {
 		if _, err := f.svc.UpsertMember(ctx, alice, kernel.UpsertMemberRequest{MemberID: m, Timezone: "UTC"}); err != nil {
@@ -319,5 +321,67 @@ func TestDueDateAndWaitOwnershipHTTP(t *testing.T) {
 	var transferWait domain.WaitInboxResult
 	if err := json.Unmarshal(res.Body.Bytes(), &transferWait); err != nil || len(transferWait.Notices) != 1 || transferWait.Notices[0].Text != "moving to bob" {
 		t.Fatalf("bob-l3 transfer wait = %+v, err = %v", transferWait, err)
+	}
+}
+
+// startedWait runs onStart once a wait is past the authentication of the route.
+type startedWait struct {
+	kernel.Service
+	onStart func()
+}
+
+func (s startedWait) WaitInbox(ctx context.Context, actor domain.Principal, req kernel.WaitInboxRequest) (domain.WaitInboxResult, error) {
+	s.onStart()
+	return s.Service.WaitInbox(ctx, actor, req)
+}
+
+func TestWaitGivesNothingToATokenRevokedMeanwhile(t *testing.T) {
+	f := newBaselineFixture(t)
+	ctx := t.Context()
+	// Two tokens of one supervisor: the refusal goes by the token, not by the member.
+	tokens := map[string]domain.ID{"active-l3-tok": "", "revoked-l3-tok": ""}
+	for raw := range tokens {
+		token, err := f.svc.IssueToken(ctx, f.owner, kernel.IssueTokenRequest{
+			Owner: f.owner.ID, Principal: domain.Principal{Kind: domain.PrincipalL3, ID: f.owner.ID}, TokenHash: TokenHash(raw),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens[raw] = token.ID
+	}
+	obj, err := f.svc.CreateObjective(ctx, f.owner, "Ship the wait", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, err := f.svc.CreateKeyResult(ctx, f.owner, obj.ID, "Refuse revoked tokens")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := f.svc.CreateDossier(ctx, f.owner, domain.DossierDraft{
+		KRID: kr.ID, Owner: f.owner.ID, Intent: domain.IntentDraft{Goal: "Check the wait"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const remark = "content of the wait"
+	if _, err := f.svc.ApplySteer(ctx, domain.Principal{Kind: domain.PrincipalHuman, ID: "bob"}, steer.Request{
+		DossierID: d.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Payload: domain.SteerPayload{Note: new(remark)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(raw string, onStart func()) *httptest.ResponseRecorder {
+		h := newTestServer(t, Config{Service: startedWait{f.svc, onStart}}).Handler(TransportHTTP)
+		return hit(h, "GET", "/api/v1/l3/wait?timeout=5", raw, "")
+	}
+	revoke := func() {
+		if err := f.svc.RevokeToken(ctx, f.owner, tokens["revoked-l3-tok"]); err != nil {
+			t.Error(err)
+		}
+	}
+	if res := wait("revoked-l3-tok", revoke); res.Code != 403 || strings.Contains(res.Body.String(), remark) {
+		t.Fatalf("token revoked during the wait: %d %s, want 403 without content", res.Code, res.Body.String())
+	}
+	if res := wait("active-l3-tok", func() {}); res.Code != 200 || !strings.Contains(res.Body.String(), remark) {
+		t.Fatalf("active token: %d %s, want the remark", res.Code, res.Body.String())
 	}
 }

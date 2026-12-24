@@ -64,8 +64,6 @@ func parseJoinArgs(args []string) (joinConfig, error) {
 	timezone := p.String("timezone", "UTC", "IANA time zone")
 	deputy := optional(p, "deputy", "deputy member ID", nonempty[domain.ID])
 	nodeID := p.String("node", "", "node ID (generated when omitted)")
-	l3ID := p.String("l3", "", "L3 principal ID (defaults to <member>-l3)")
-	headless := p.Bool("headless-l3", false, "restrict the generated L3 token to offline continuity")
 	runtimes := repeated(p, "runtime", "runtime adapter as JSON or name=command (repeatable)", parseRuntimeSpec)
 	repos := repeated(p, "repo", "accessible repository ID or repo_id=/local/checkout (repeatable)", parseJoinRepo)
 	accept := repeated(p, "accept-from", "accepted principal or team (repeatable, defaults to member)", nonempty[domain.ID])
@@ -73,7 +71,6 @@ func parseJoinArgs(args []string) (joinConfig, error) {
 	quota := p.String("quota-sharing", string(domain.QuotaOwnOnly), "own_only or team_pool")
 	hooks := p.Bool("install-hooks", false, "install Git protection hooks for mapped checkouts")
 	bindL3 := p.Bool("bind-l3", false, "use the joined L3 credential for l3 brief")
-	bindIM := p.String("bind-im", "", "local notifier executable for the deadman command")
 	if err := p.parse(args); err != nil {
 		return joinConfig{}, err
 	}
@@ -118,12 +115,11 @@ func parseJoinArgs(args []string) (joinConfig, error) {
 	}
 	return joinConfig{
 		profile: remoteProfile{
-			Server: server, MemberID: id, NodeID: reg.ID, BindL3: *bindL3, Notifier: strings.TrimSpace(*bindIM),
+			Server: server, MemberID: id, NodeID: reg.ID, BindL3: *bindL3,
 		},
 		runtimes: *runtimes, repoRoots: roots,
 		request: kernel.JoinRequest{
 			MemberID: id, Timezone: *timezone, DeputyID: *deputy,
-			L3PrincipalID: cmp.Or(domain.ID(strings.TrimSpace(*l3ID)), id+"-l3"), HeadlessL3: *headless,
 			Node: &kernel.RegisterNodeRequest{ID: reg.ID, Owner: id, AcceptFrom: reg.AcceptFrom,
 				Repos: domain.OrderedIDs(reg.Repos), Capabilities: reg.Capabilities, QuotaSharing: reg.QuotaSharing},
 		},
@@ -306,9 +302,6 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 		}
 		token, cfg.profile.Server, cfg.profile.MemberID = secret, server, domain.ID(member)
 		cfg.request.MemberID, cfg.request.Node.Owner = cfg.profile.MemberID, cfg.profile.MemberID
-		if cfg.request.L3PrincipalID == "-l3" {
-			cfg.request.L3PrincipalID = cfg.profile.MemberID + "-l3"
-		}
 		if slices.Equal(cfg.request.Node.AcceptFrom, []domain.ID{""}) {
 			cfg.request.Node.AcceptFrom = []domain.ID{cfg.profile.MemberID}
 		}

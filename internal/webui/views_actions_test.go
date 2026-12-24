@@ -79,7 +79,7 @@ func TestNewActionsRouteToTheirScopes(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		`scope === "cancel" ? "hold"`, `scope === "priority" ? { label`, `openFindingSheet`, `action === "dismissed" ? "reason" : "tap"`,
+		`scope === "cancel" ? "hold"`, `scope === "priority" ? { label`,
 	} {
 		if !strings.Contains(sheet, want) {
 			t.Errorf("lib/action-sheet.js lacks %q", want)

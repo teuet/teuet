@@ -8,11 +8,11 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// queueKey orders queued runs, field by field and lowest first (SPEC §4.3). Objective and
-// item priorities are nonnegative, so -1 sorts ahead of every stored one.
+// queueKey orders queued runs, field by field and lowest first (SPEC §4.3). Item
+// priorities are nonnegative, so -1 sorts ahead of every stored one.
 type queueKey struct {
 	sample    int       // 1 for a review of the weekly blind draw, which follows all other queued work
-	objective int       // -1 for an emergency Objective, MaxInt without one
+	objective int       // MaxInt without one
 	item      int       // -1 for a coordinator run, MaxInt without an item priority
 	firstBy   int       // 0 a person put the item first, 1 an agent did, 2 nobody
 	firstAt   time.Time // the latest comes first

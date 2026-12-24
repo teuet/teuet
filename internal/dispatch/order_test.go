@@ -44,7 +44,6 @@ func TestQueueOrder(t *testing.T) {
 		name         string
 		first, later entry
 	}{
-		{"emergency Objective", entryOf(domain.RunWorker, -1, newer), entryOf(domain.RunCoordinator, 0, older)},
 		{"Objective priority before coordinator", entryOf(domain.RunWorker, 0, newer), entryOf(domain.RunCoordinator, 1, older)},
 		{"Objective priority before item priority", entryOf(domain.RunWorker, 1, newer), entryOf(domain.RunWorker, 2, older, priority(0))},
 		{"no Objective last", entryOf(domain.RunWorker, 9, newer), entryOf(domain.RunReviewer, math.MaxInt, older)},
@@ -81,7 +80,7 @@ func TestQueueOrder(t *testing.T) {
 		pool.RemainingUnits = intReading(100)
 		tx.pools[pool.ID] = pool
 		tx.objectives["obj-1"] = domain.Objective{ID: "obj-1", Priority: 1}
-		tx.objectives["obj-0"] = domain.Objective{ID: "obj-0", Priority: 7, Emergency: true}
+		tx.objectives["obj-0"] = domain.Objective{ID: "obj-0", Priority: 0}
 		tx.krs["kr-0"] = domain.KeyResult{ID: "kr-0", ObjectiveID: "obj-0"}
 		tx.proposals[shadow] = domain.Proposal{ID: shadow, State: domain.ProposalDraft, ExpiresAt: now.Add(time.Hour)}
 		add := func(id domain.ID, mutate func(*domain.Dossier, *domain.Run)) {
@@ -100,7 +99,7 @@ func TestQueueOrder(t *testing.T) {
 			tx.runs[prev.ID] = prev
 		})
 		add("d-priority", func(d *domain.Dossier, _ *domain.Run) { d.Priority = new(3) })
-		add("e-emergency", func(d *domain.Dossier, _ *domain.Run) { d.KRID = "kr-0" })
+		add("e-first-objective", func(d *domain.Dossier, _ *domain.Run) { d.KRID = "kr-0" })
 		tx.runs["f-coordinator"] = domain.Run{ID: "f-coordinator", Role: domain.RunCoordinator, ShardKey: "KR:kr-1#2", QueuedAt: now}
 		tx.runs["g-split-objective"] = domain.Run{ID: "g-split-objective", Role: domain.RunCoordinator, ShardKey: "O:obj-1#2", QueuedAt: now}
 
@@ -123,7 +122,7 @@ func TestQueueOrder(t *testing.T) {
 		for range 3 {
 			pull()
 		}
-		want := []domain.ID{"e-emergency", "f-coordinator", "g-split-objective", "d-priority", "a-first", "c-continued", "b-shadow"}
+		want := []domain.ID{"e-first-objective", "f-coordinator", "g-split-objective", "d-priority", "a-first", "c-continued", "b-shadow"}
 		if !slices.Equal(got, want) {
 			t.Fatalf("order = %v, want %v", got, want)
 		}

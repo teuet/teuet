@@ -86,7 +86,7 @@ func TestStoppedCommitContinuesOnAnyNode(t *testing.T) {
 						Name: "codex", PoolID: domain.ID("pool-" + string(id)), Command: fake,
 						ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}},
 					}},
-				}, kernelClient{f: f, node: nodePrincipal(id)}, &stoppedTestHost{runtime: rt}, nil,
+				}, kernelClient{f: f, node: nodePrincipal(id)}, &stoppedTestHost{runtime: rt},
 					nodeagent.NewGitWorktreeManager(t.TempDir()), nil, nil, f.clock)
 				check(t, ag.Qualify(f.ctx()))
 				return ag
@@ -225,7 +225,7 @@ func TestStoppedCommitMultiRepoContinuesOnAnyNode(t *testing.T) {
 				Name: "codex", PoolID: domain.ID("pool-" + string(id)), Command: fake,
 				ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}},
 			}},
-		}, kernelClient{f: f, node: nodePrincipal(id)}, &stoppedTestHost{runtime: rt}, nil,
+		}, kernelClient{f: f, node: nodePrincipal(id)}, &stoppedTestHost{runtime: rt},
 			nodeagent.NewGitWorktreeManager(t.TempDir()), nil, nil, f.clock)
 		check(t, ag.Qualify(f.ctx()))
 		return ag
@@ -354,7 +354,7 @@ func TestStoppedCommitAfterPartialPublication(t *testing.T) {
 				Name: "codex", PoolID: domain.ID("pool-" + string(id)), Command: fake,
 				ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}},
 			}},
-		}, kernelClient{f: f, node: nodePrincipal(id)}, &stoppedTestHost{runtime: rt}, nil,
+		}, kernelClient{f: f, node: nodePrincipal(id)}, &stoppedTestHost{runtime: rt},
 			nodeagent.NewGitWorktreeManager(t.TempDir()), runner, nil, f.clock)
 		check(t, ag.Qualify(f.ctx()))
 		return ag
@@ -491,7 +491,7 @@ func TestStoppedCommitWithSecretWithholdsBundleFromCAS(t *testing.T) {
 			Name: "codex", PoolID: "pool-alice", Command: fake,
 			ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}},
 		}},
-	}, kernelClient{f: f, node: nodePrincipal(alice)}, &stoppedTestHost{runtime: aliceRT}, nil,
+	}, kernelClient{f: f, node: nodePrincipal(alice)}, &stoppedTestHost{runtime: aliceRT},
 		nodeagent.NewGitWorktreeManager(t.TempDir()), nil, nil, f.clock)
 	check(t, aliceAg.Qualify(f.ctx()))
 

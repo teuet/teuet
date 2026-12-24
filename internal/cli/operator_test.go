@@ -66,11 +66,6 @@ func (r *routes) SetObjectivePriority(_ context.Context, p domain.Principal, id 
 	return nil
 }
 
-func (r *routes) SetObjectiveEmergency(_ context.Context, p domain.Principal, id domain.ID, emergency bool) error {
-	r.record("objective emergency", p, id, emergency)
-	return nil
-}
-
 func (r *routes) SetDependencies(_ context.Context, p domain.Principal, id domain.ID, base domain.Revision, order domain.Order) (domain.Dossier, error) {
 	r.record("order", p, id, base, order)
 	return domain.Dossier{ID: id}, nil
@@ -962,14 +957,14 @@ type goalsRoutes struct {
 
 func (g goalsRoutes) GoalsView(context.Context) (domain.GoalsView, error) { return g.view, nil }
 
-func TestResolveHandleAndAlias(t *testing.T) {
-	kr := domain.KeyResult{ID: "id-kr-aaaa1111", Handle: domain.Handle{Handle: "O1.KR2", Alias: "core"}}
+func TestResolveHandle(t *testing.T) {
+	kr := domain.KeyResult{ID: "id-kr-aaaa1111", Handle: domain.Handle{Handle: "O1.KR2"}}
 	view := domain.GoalsView{
 		Objectives: []domain.ObjectiveProgress{{
 			Objective:  domain.Objective{ID: "id-obj-bbbb2222", Handle: domain.Handle{Handle: "O1"}},
 			KeyResults: []domain.KRProgress{{KeyResult: kr}},
 		}},
-		DAG: []domain.DAGNode{{DossierID: "id-dos-cccc3333", Handle: "O1.KR2.W3", Alias: "login-flow"}},
+		DAG: []domain.DAGNode{{DossierID: "id-dos-cccc3333", Handle: "O1.KR2.W3"}},
 	}
 	s := &operator{l0: goalsRoutes{&routes{}, view}}
 	for _, tc := range []struct {
@@ -979,9 +974,7 @@ func TestResolveHandleAndAlias(t *testing.T) {
 	}{
 		{domain.EntityDossier, "O1.KR2.W3", "id-dos-cccc3333"},
 		{domain.EntityDossier, "o1.kr2.w3", "id-dos-cccc3333"},
-		{domain.EntityDossier, "login-flow", "id-dos-cccc3333"},
 		{domain.EntityKeyResult, "O1.KR2", "id-kr-aaaa1111"},
-		{domain.EntityKeyResult, "core", "id-kr-aaaa1111"},
 		{domain.EntityObjective, "O1", "id-obj-bbbb2222"},
 		{domain.EntityDossier, "id-dos-cccc3333", "id-dos-cccc3333"},
 		{domain.EntityDossier, "unknown-name", "unknown-name"},

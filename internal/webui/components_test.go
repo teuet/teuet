@@ -18,7 +18,7 @@ const probeHTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><l
 
 // The probe renders the shared instrument vocabulary from the real components.js, styles.css and live.js.
 const probeJS = `
-import { renderWorkRow, renderKpi, renderEvidenceInset, renderFactStrip, renderLiveDot, renderBasisPill } from "/lib/components.js";
+import { renderWorkRow, renderKpi, renderEvidenceInset, renderFactStrip, renderBasisPill } from "/lib/components.js";
 import { sync } from "/lib/live.js";
 const build = (summary) => {
   const root = document.createElement("main");
@@ -28,7 +28,6 @@ const build = (summary) => {
       detail: renderEvidenceInset({ run: "r1", cost: { usd: 1.5 } }, "evidence") }),
     renderKpi("confirmed", "12"),
     renderFactStrip([{ label: "runs", value: "3" }]),
-    renderLiveDot("live"),
     renderBasisPill("unavailable", "no_heartbeat"),
   );
   return root;
@@ -62,7 +61,7 @@ func TestInstrumentComponentsHeadless(t *testing.T) {
 	count := func(sel string) string {
 		return browser.EvalString(t, `String(document.querySelectorAll('`+sel+`').length)`)
 	}
-	for _, sel := range []string{`.work-row > .work-row-head .state-rail`, `.work-row .handle`, `.work-row .pill[data-status]`, `.work-row [aria-expanded="false"]`, `.fact-strip .fact`, `.pulse-dot[data-live]`, `.pill-unavail`} {
+	for _, sel := range []string{`.work-row > .work-row-head .state-rail`, `.work-row .handle`, `.work-row .pill[data-status]`, `.work-row [aria-expanded="false"]`, `.fact-strip .fact`, `.pill-unavail`} {
 		if count(sel) != "1" {
 			t.Errorf("%s: want exactly 1 match", sel)
 		}

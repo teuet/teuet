@@ -1,46 +1,14 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
-
-// resolveL3Owner resolves the member an L3-scoped read or write is for: the explicit owner
-// when given, else the acting human directly, or — for an L3/headless-L3 principal — the
-// member its current token names (SPEC §7.6, §8.3). `l3 brief` and `l3
-// journal` share this so every L3-scoped call agrees on whose record it is.
-func resolveL3Owner(ctx context.Context, r store.Reader, actor domain.Principal, owner domain.ID, at time.Time) (domain.ID, error) {
-	if owner != "" {
-		return owner, nil
-	}
-	owner = actor.ID
-	if actor.Kind != domain.PrincipalL3 {
-		return owner, nil
-	}
-	tokens, err := r.Tokens(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	for _, token := range tokens {
-		if token.Principal != actor {
-			continue
-		}
-		if credentialActive(token.CreatedAt, token.ExpiresAt, token.RevokedAt, at) {
-			return token.Owner, nil
-		}
-		// A known principal cannot fall back to its own ID after revocation.
-		owner = ""
-	}
-	if owner == "" {
-		return "", ErrForbidden
-	}
-	return owner, nil
-}
 
 // L3JournalSet stores the next version of a member's journal artifact (SPEC §8.3, requirement
 // 1): status vs goals, ordered todos, decisions/owner directions, and lessons, carried as the
@@ -97,18 +65,14 @@ func (s *service) L3JournalShow(ctx context.Context, actor domain.Principal, own
 	if !authenticated(actor) || !canPlan(actor) {
 		return domain.L3Journal{}, ErrForbidden
 	}
-	at := utc(s.clock.Now())
+	owner = cmp.Or(owner, actor.ID)
+	if owner == domain.KnownMemberID {
+		return domain.L3Journal{}, ErrForbidden
+	}
 	return read(ctx, s.db, func(r store.Reader) (domain.L3Journal, error) {
-		resolved, err := resolveL3Owner(ctx, r, actor, owner, at)
-		if err != nil {
-			return domain.L3Journal{}, err
-		}
-		if resolved == domain.KnownMemberID {
-			return domain.L3Journal{}, ErrForbidden
-		}
-		journal, err := r.LatestL3Journal(ctx, resolved)
+		journal, err := r.LatestL3Journal(ctx, owner)
 		if errors.Is(err, store.ErrNotFound) {
-			return domain.L3Journal{}, fmt.Errorf("%w: no journal for %s (current version is 0)", err, resolved)
+			return domain.L3Journal{}, fmt.Errorf("%w: no journal for %s (current version is 0)", err, owner)
 		}
 		return journal, err
 	})

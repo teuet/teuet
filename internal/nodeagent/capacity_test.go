@@ -176,7 +176,7 @@ func TestAutomaticConcurrencyMemoryPoolAndCPUCap(t *testing.T) {
 				RepoRoots: map[domain.ID]string{"repo": repo},
 			},
 			Machine: getMachine,
-		}, client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
+		}, client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -223,7 +223,7 @@ func TestAutomaticConcurrencyMemoryPoolAndCPUCap(t *testing.T) {
 			NodeID:     "node-alice",
 			NodeConfig: NodeConfig{Runtimes: []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice", Reserve: &reserve}}},
 			Machine:    func() Machine { return Machine{Cores: 8, CPUSet: 8, MemoryTotal: 16 * gib, MemoryAvailable: 12 * gib} },
-		}, client, nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+		}, client, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
 		cap, _ := ag.capacity()
 		if cap.Allowed || cap.Limit != LimitPool {
 			t.Fatalf("runCapacity with 100%% reserve = %+v, want LimitPool", cap)
@@ -239,7 +239,7 @@ func TestAutomaticConcurrencyMemoryPoolAndCPUCap(t *testing.T) {
 				c := int(cpus.Load())
 				return Machine{Cores: 32, CPUSet: c, MemoryTotal: 64 * gib, MemoryAvailable: 48 * gib}
 			},
-		}, &fakeKernelClient{}, nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+		}, &fakeKernelClient{}, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
 
 		// Few active runs (1): 16 / 1 = 16.
 		ag.mu.Lock()
@@ -301,7 +301,7 @@ func TestAutomaticConcurrencyMemoryPoolAndCPUCap(t *testing.T) {
 				RepoRoots:   map[domain.ID]string{"repo": repo},
 			},
 			Machine: func() Machine { return Machine{Cores: 8, CPUSet: 8, MemoryTotal: 32 * gib, MemoryAvailable: 24 * gib} },
-		}, client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
+		}, client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -342,7 +342,7 @@ func TestAutomaticConcurrencyMemoryPoolAndCPUCap(t *testing.T) {
 		ag := New(Config{
 			NodeID: "node-alice", HeartbeatInterval: 5 * time.Millisecond, PollInterval: 5 * time.Millisecond,
 			NodeConfig: NodeConfig{HostL3: &HostL3Spec{Member: "alice", Runtime: "claude"}},
-		}, client, nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+		}, client, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
 		ag.hostL3.brief, ag.hostL3.journal = nil, nil
 		ag.hostL3.aliveOverride = func() bool { return true }
 
@@ -395,7 +395,7 @@ func TestHeartbeatsContinueWhileRunsActive(t *testing.T) {
 			NodeID: "node-alice", HeartbeatInterval: 10 * time.Second, PollInterval: time.Second,
 			NodeConfig: NodeConfig{Concurrency: 2, Runtimes: []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}}},
 			Machine:    func() Machine { return Machine{Cores: 2, CPUSet: 2, MemoryTotal: 16 * gib, MemoryAvailable: 12 * gib} },
-		}, client, host, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime})
+		}, client, host, nil, nil, nil, fixedClock{baseTime})
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -454,7 +454,7 @@ func aliceNode(t *testing.T, cfg Config, client KernelClient, rt *fakeRuntime) *
 	}
 	rt.probeResp = plugin.ProbeResponse{OK: true}
 	host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd-alice": rt}, qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd-alice": {Passed: true}}}
-	ag := New(cfg, client, host, &fakeKeystore{}, nil, nil, nil, nil).(*agent)
+	ag := New(cfg, client, host, nil, nil, nil, nil).(*agent)
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}

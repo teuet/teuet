@@ -142,7 +142,7 @@ func (f *auditFixture) insertRun(r domain.Run) {
 
 func ptr[T any](v T) *T { return &v }
 
-func TestRunDetectorsAllEightAndAutoResolve(t *testing.T) {
+func TestRunDetectorsAndAutoResolve(t *testing.T) {
 	f := newAuditFixture(t)
 	now := baseTime.Add(6 * 24 * time.Hour)
 
@@ -168,33 +168,36 @@ func TestRunDetectorsAllEightAndAutoResolve(t *testing.T) {
 		Cost: ptr(8.6), QueuedAt: now.Add(-time.Hour), EndedAt: ptr(now.Add(-30 * time.Minute)),
 	})
 
-	// 3. delivered_unconfirmed (>72h)
+	// 3. Alerts of two removed detectors, still open in an older ledger.
 	f.insertDossier(domain.Dossier{
 		ID: "d-delivered", State: domain.DossierDelivered, WaitingOn: domain.WaitHuman,
 		CreatedAt: baseTime, LastEventAt: now.Add(-80 * time.Hour),
 	})
-	// 4. zombie (>5d inactive with WaitNone) + exempt zombie (WaitDeps with active upstream dep must NOT alert)
-	f.insertDossier(domain.Dossier{
-		ID: "d-zombie", State: domain.DossierOpen, WaitingOn: domain.WaitNone,
-		CreatedAt: baseTime, LastEventAt: now.Add(-5*24*time.Hour - time.Hour),
+	removed := []domain.AlertKind{domain.AlertDeliveredUnconfirmed, domain.AlertZombie}
+	f.update(func(tx store.Tx) error {
+		for _, kind := range removed {
+			row := domain.Alert{
+				ID: domain.ID("old-" + kind), Kind: kind, RootCauseKey: string(kind) + ":d-delivered", Addressee: human.ID,
+				Tier: domain.InboxFYI, Message: "old", DossierIDs: []domain.ID{"d-delivered"}, State: domain.AlertOpen, OpenedAt: baseTime,
+			}
+			if err := tx.InsertAlert(t.Context(), row, f.ev(domain.EventAlertOpened, domain.EntityAlert, row.ID, nil, baseTime)); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
-	f.insertDossier(domain.Dossier{
-		ID: "d-zombie-exempt", State: domain.DossierOpen, WaitingOn: domain.WaitDeps,
-		DependsOn: []domain.ID{"d-budget"},
-		CreatedAt: baseTime, LastEventAt: now.Add(-6 * 24 * time.Hour),
-	})
-	// 5. ready_unrunnable (open, WaitNone, >15m, no eligible pool)
+	// 4. ready_unrunnable (open, WaitNone, >15m, no eligible pool)
 	f.insertDossier(domain.Dossier{
 		ID: "d-unrunnable", State: domain.DossierOpen, WaitingOn: domain.WaitNone,
 		CreatedAt: now.Add(-30 * time.Minute), LastEventAt: now.Add(-30 * time.Minute),
 	})
-	// 6. dispatch_stall (queued >15m: LeaseEpoch == 0, EndedAt == nil)
+	// 5. dispatch_stall (queued >15m: LeaseEpoch == 0, EndedAt == nil)
 	f.insertRun(domain.Run{
 		ID: "r-stall", DossierID: ptr(domain.ID("d-budget")), Role: domain.RunReviewer,
 		LeaseEpoch: 0, QueuedAt: now.Add(-20 * time.Minute),
 	})
 
-	// 7. credential_invalid pool (ProbeOK == false)
+	// 6. credential_invalid pool (ProbeOK == false)
 	pools := []domain.PoolSnapshot{{
 		ID: "pool-1", NodeID: "node-1", Runtime: "codex", Circuit: domain.CircuitOpen,
 		ProbeOK: ptr(false), LastProbeAt: ptr(now), UpdatedAt: now,
@@ -220,20 +223,22 @@ func TestRunDetectorsAllEightAndAutoResolve(t *testing.T) {
 	gotKinds := make(map[domain.AlertKind]bool)
 	for _, a := range res.Opened {
 		gotKinds[a.Kind] = true
-		if a.Kind == domain.AlertZombie && slices.Contains(a.DossierIDs, "d-zombie-exempt") {
-			t.Fatalf("WaitDeps dossier with active upstream must be exempt from zombie detector: %+v", a)
-		}
 		if a.Kind == domain.AlertReadyUnrunnable && strings.TrimSpace(a.Message) == "" {
 			t.Fatalf("ready_unrunnable alert must report a concrete cause: %+v", a)
 		}
 	}
 	for _, want := range []domain.AlertKind{
 		domain.AlertIdleWait, domain.AlertLoop, domain.AlertBudgetWarning,
-		domain.AlertDeliveredUnconfirmed, domain.AlertZombie, domain.AlertCredentialInvalid,
+		domain.AlertCredentialInvalid,
 		domain.AlertReadyUnrunnable, domain.AlertDispatchStall,
 	} {
 		if !gotKinds[want] {
 			t.Errorf("missing detector alert %q; opened=%+v", want, res.Opened)
+		}
+	}
+	for _, kind := range removed {
+		if gotKinds[kind] || !slices.ContainsFunc(res.Resolved, func(a domain.Alert) bool { return a.Kind == kind }) {
+			t.Errorf("an old %s alert must be resolved and not opened again; opened=%+v resolved=%+v", kind, res.Opened, res.Resolved)
 		}
 	}
 
@@ -518,7 +523,7 @@ func TestAuditDoesNotFileApproachReportParperwork(t *testing.T) {
 	})
 }
 
-func TestBlindSamplesAndColdStartEval(t *testing.T) {
+func TestBlindSamples(t *testing.T) {
 	f := newAuditFixture(t)
 	// The flagged item participates in the draw; the clean item is confirmed the following week.
 	f.insertDossier(domain.Dossier{ID: "d-flagged", State: domain.DossierConfirmed, ConfirmedAt: ptr(baseTime)})
@@ -558,54 +563,6 @@ func TestBlindSamplesAndColdStartEval(t *testing.T) {
 		return nil
 	})
 
-	// Cold-start time-split evaluation: 1 train (< SplitAt), 5 held-out (>= SplitAt).
-	splitAt := baseTime.Add(24 * time.Hour)
-	f.update(func(tx store.Tx) error {
-		cases := []domain.EvalCase{
-			{ID: "ec-train", DossierID: "d-clean", Source: domain.EvalSourceCorrection, Category: domain.EvalCategoryOverBuilding, ExpectedFinding: true, Description: "train", RecordedAt: splitAt.Add(-time.Hour), CuratedBy: human, CreatedAt: baseTime},
-			{ID: "ec-1", DossierID: "d-clean", Source: domain.EvalSourceCorrection, Category: domain.EvalCategoryOverBuilding, ExpectedFinding: true, Description: "h1", RecordedAt: splitAt, CuratedBy: human, CreatedAt: baseTime},
-			{ID: "ec-2", DossierID: "d-clean", Source: domain.EvalSourceCorrection, Category: domain.EvalCategoryOverBuilding, ExpectedFinding: true, Description: "h2", RecordedAt: splitAt.Add(time.Hour), CuratedBy: human, CreatedAt: baseTime},
-			{ID: "ec-3", DossierID: "d-clean", Source: domain.EvalSourceCorrection, Category: domain.EvalCategoryOverBuilding, ExpectedFinding: true, Description: "h3", RecordedAt: splitAt.Add(2 * time.Hour), CuratedBy: human, CreatedAt: baseTime},
-			{ID: "ec-4", DossierID: "d-clean", Source: domain.EvalSourceCorrection, Category: domain.EvalCategoryOverBuilding, ExpectedFinding: true, Description: "h4", RecordedAt: splitAt.Add(3 * time.Hour), CuratedBy: human, CreatedAt: baseTime},
-			{ID: "ec-neg", DossierID: "d-clean", Source: domain.EvalSourceBlindSample, Category: domain.EvalCategoryOverBuilding, ExpectedFinding: false, Description: "neg", RecordedAt: splitAt.Add(4 * time.Hour), CuratedBy: human, CreatedAt: baseTime},
-		}
-		for _, ec := range cases {
-			dID := ec.DossierID
-			if err := tx.InsertEvalCase(t.Context(), ec, f.ev(domain.EventEvalCaseRecorded, domain.EntityEvalCase, ec.ID, &dID, baseTime)); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-
-	if err := f.db.View(t.Context(), func(r store.Reader) error {
-		// 3 TP, 1 FP -> precision 0.75 < 0.80 -> fail
-		failRep, err := f.eng.EvaluateColdStart(t.Context(), r, audit.ColdStartEvalRequest{
-			SplitAt: splitAt,
-			PredictedFindings: map[domain.ID]domain.AuditCategory{
-				"ec-1": domain.AuditOverBuilding, "ec-2": domain.AuditOverBuilding,
-				"ec-3": domain.AuditOverBuilding, "ec-neg": domain.AuditOverBuilding,
-			},
-		}, splitAt.Add(5*time.Hour))
-		if err != nil || failRep.Passed || failRep.TrainCount != 1 || failRep.HeldOutCount != 5 {
-			return fmt.Errorf("expected failed cold-start report, got %+v err=%v", failRep, err)
-		}
-		// 4 TP, 1 FP -> precision 0.80 >= 0.80 -> pass
-		passRep, err := f.eng.EvaluateColdStart(t.Context(), r, audit.ColdStartEvalRequest{
-			SplitAt: splitAt,
-			PredictedFindings: map[domain.ID]domain.AuditCategory{
-				"ec-1": domain.AuditOverBuilding, "ec-2": domain.AuditOverBuilding,
-				"ec-3": domain.AuditOverBuilding, "ec-4": domain.AuditOverBuilding,
-				"ec-neg": domain.AuditOverBuilding,
-			},
-		}, splitAt.Add(5*time.Hour))
-		if err != nil || !passRep.Passed || passRep.Precision.Value == nil || *passRep.Precision.Value < 0.80 {
-			return fmt.Errorf("expected passed cold-start report, got %+v err=%v", passRep, err)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestBudgetAlertReusesLegacyIdentityThroughStopAndRecovery(t *testing.T) {

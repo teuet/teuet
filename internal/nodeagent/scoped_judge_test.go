@@ -1,6 +1,7 @@
 package nodeagent
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -68,7 +69,7 @@ func newScopedFixture(t *testing.T, base, delivery map[string]string) scopedFixt
 	baseOID := gitIn(t, dir, "rev-parse", "HEAD")
 	writeFiles(t, dir, delivery)
 	gitIn(t, dir, "add", "-A")
-	gitIn(t, dir, "commit", "-q", "-m", "delivery")
+	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "delivery")
 	casRoot := t.TempDir()
 	return scopedFixture{worktree: dir, base: baseOID, casRoot: casRoot, verifier: plugin.NewCommandVerifier(casRoot)}
 }
@@ -139,6 +140,58 @@ func TestScopedFailureWithoutRegressionIsNotReported(t *testing.T) {
 		}
 		if ev := f.evidence(t, res); !strings.Contains(ev, `"skipped_broken_base":["example.invalid/scoped/a"]`) {
 			t.Fatalf("evidence does not record the skipped package:\n%s", ev)
+		}
+	})
+}
+
+// A removed package is not tested itself; what used it is, and a forgotten import fails.
+func TestScopedCheckOfRemovedPackage(t *testing.T) {
+	const module = "example.invalid/scoped/"
+	importing := func(name, dep string) string {
+		return "package " + name + "\n\nimport _ \"" + module + dep + "\"\n"
+	}
+	remove := func(t *testing.T, base, delivery map[string]string) scopedFixture {
+		t.Helper()
+		base["gone/gone.go"] = "package gone\n"
+		base["gone/gone_test.go"] = pkgFile(passingTest, "gone")
+		f := newScopedFixture(t, base, delivery)
+		gitIn(t, f.worktree, "rm", "-q", "-r", "gone")
+		gitIn(t, f.worktree, "commit", "-q", "--amend", "--allow-empty", "-m", "delivery")
+		return f
+	}
+	base := func() map[string]string {
+		return map[string]string{
+			"user/user.go": importing("user", "gone"), "user/user_test.go": pkgFile(passingTest, "user"),
+			"top/top.go": importing("top", "user"), "top/top_test.go": pkgFile(passingTest, "top"),
+			"other/other.go": "package other\n",
+		}
+	}
+
+	t.Run("import dropped", func(t *testing.T) {
+		f := remove(t, base(), map[string]string{"user/user.go": "package user\n"})
+		check, err := ScopedVerifyCheck(t.Context(), f.worktree, f.base)
+		if err != nil || check == nil || check.Spec != "go test "+module+"top "+module+"user" {
+			t.Fatalf("ScopedVerifyCheck = %+v, %v, want top and user only", check, err)
+		}
+		if res := f.verify(t); res.Result != domain.VerificationPass {
+			t.Fatalf("result = %v, want pass:\n%s", res.Result, f.evidence(t, res))
+		}
+	})
+	t.Run("import forgotten", func(t *testing.T) {
+		files := base()
+		files["intest/intest.go"] = "package intest\n"
+		files["intest/intest_test.go"] = importing("intest", "gone")
+		f := remove(t, files, nil)
+		res := f.verify(t)
+		want := `"regressions":["` + module + `intest","` + module + `top","` + module + `user"]`
+		if ev := f.evidence(t, res); !res.Regression || !strings.Contains(ev, want) {
+			t.Fatalf("regression = %v, want %s:\n%s", res.Regression, want, ev)
+		}
+	})
+	t.Run("nothing left to test", func(t *testing.T) {
+		f := remove(t, map[string]string{"other/other.go": "package other\n"}, nil)
+		if check, err := ScopedVerifyCheck(t.Context(), f.worktree, f.base); err != nil || check != nil {
+			t.Fatalf("ScopedVerifyCheck = %+v, %v, want no check", check, err)
 		}
 	})
 }
@@ -283,7 +336,7 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 		NodeID:    "node-1",
 		RepoRoots: map[domain.ID]string{"repo-1": repo},
 		CASRoot:   casRoot,
-	}, &fakeKernelClient{}, nil, nil, NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(casRoot), fixedClock{baseTime}).(*agent)
+	}, &fakeKernelClient{}, nil, NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(casRoot), fixedClock{baseTime}).(*agent)
 
 	defaultChecks := []domain.Check{{ID: "ok", Kind: domain.CheckProbe, Spec: "true", Required: true}}
 	runVerify := func(runID, dossierID domain.ID, commitOID, baseRef string, checks []domain.Check) kernel.RunReceipt {
@@ -432,4 +485,48 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 			t.Fatalf("scoped probe PackageDurations = %v, want example.invalid/alice/clean", scoped.PackageDurations)
 		}
 	})
+}
+
+// TestScopedCheckLooksAtEachRepository delivers over three repositories: one package that fails on
+// its base, a new failure in another repository, which is not reported, and a repository without a base.
+func TestScopedCheckLooksAtEachRepository(t *testing.T) {
+	casRoot := t.TempDir()
+	payload := verifyBriefPayload{
+		Deliveries: map[domain.ID]domain.Hash{}, BaseRefs: map[domain.ID]string{"repo-3": "refs/heads/absent"},
+		Checks: []domain.Check{{ID: "ok", Kind: domain.CheckProbe, Spec: "true", Required: true}},
+	}
+	roots := map[domain.ID]string{}
+	for id, onBase := range map[domain.ID]string{"repo-1": failingTest, "repo-2": passingTest, "repo-3": failingTest} {
+		repo := t.TempDir()
+		module := "example.invalid/" + string(id)
+		writeFiles(t, repo, map[string]string{
+			goModule: "module " + module + "\n\ngo 1.21\n", "p/p.go": "package p\n", "p/p_test.go": pkgFile(onBase, "p"),
+		})
+		gitIn(t, repo, "init", "-q", "-b", "main")
+		gitIn(t, repo, "add", "-A")
+		gitIn(t, repo, "commit", "-q", "-m", "base")
+		gitIn(t, repo, "checkout", "-q", "-b", "delivery")
+		writeFiles(t, repo, map[string]string{"p/p.go": "package p\n\nconst P = 1\n", "p/p_test.go": pkgFile(failingTest, "p")})
+		gitIn(t, repo, "add", "-A")
+		gitIn(t, repo, "commit", "-q", "-m", "delivery")
+		payload.Deliveries[id] = storeCommitEnvelope(t, casRoot, gitIn(t, repo, "rev-parse", "HEAD"))
+		payload.BaseRefs[id] = cmp.Or(payload.BaseRefs[id], "refs/heads/main")
+		gitIn(t, repo, "checkout", "-q", "main")
+		roots[id] = repo
+	}
+	brief, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag := New(Config{NodeID: "node-1", RepoRoots: roots, CASRoot: casRoot}, &fakeKernelClient{}, nil,
+		NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(casRoot), fixedClock{baseTime}).(*agent)
+	run := domain.Run{ID: "run-1", Role: domain.RunVerifier, DossierID: ptr(domain.ID("d-1")), IntentRev: 1, LeaseEpoch: 1}
+	receipt := ag.executeVerifierRun(t.Context(), run, string(brief), nil)
+	if receipt.Outcome != domain.RunSucceeded || len(receipt.Probes) != 1 || receipt.Probes[0].Result != domain.VerificationPass {
+		t.Fatalf("receipt = %+v, want only the item's own check", receipt)
+	}
+	got := receipt.RepoPackagesBrokenOnBase
+	if len(got) != 1 || !slices.Equal(got["repo-1"], []string{"example.invalid/repo-1/p"}) {
+		t.Fatalf("packages broken on base = %v, want those of repo-1 only", got)
+	}
 }

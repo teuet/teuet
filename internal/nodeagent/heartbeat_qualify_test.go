@@ -160,7 +160,7 @@ func TestHeartbeatBeforeQualification(t *testing.T) {
 			NodeID: "node-alice", Concurrency: 1, Stderr: io.Discard,
 			HeartbeatInterval: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond,
 			Runtimes: []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}},
-		}, client, host, &fakeKeystore{}, nil, nil, verifier, fixedClock{baseTime})
+		}, client, host, nil, nil, verifier, fixedClock{baseTime})
 
 		claimCtx, cancelClaim := context.WithCancel(t.Context())
 		runCtx, cancelRun := context.WithCancel(t.Context())
@@ -239,7 +239,7 @@ func TestHeartbeatBeforeQualification(t *testing.T) {
 			NodeID: "node-bob", Concurrency: 1,
 			HeartbeatInterval: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond,
 			Runtimes: []RuntimeSpec{{Name: "bob", Command: "cmd-bob", PoolID: "pool-bob"}},
-		}, client, host, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime})
+		}, client, host, nil, nil, nil, fixedClock{baseTime})
 
 		claimCtx, cancelClaim := context.WithCancel(t.Context())
 		runCtx, cancelRun := context.WithCancel(t.Context())
@@ -325,7 +325,7 @@ func TestHeartbeatBeforeQualification(t *testing.T) {
 				{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"},
 				{Name: "bob", Command: "cmd-bob", PoolID: "pool-bob"},
 			},
-		}, client, host, &fakeKeystore{}, nil, nil, nil, clock).(*agent)
+		}, client, host, nil, nil, nil, clock).(*agent)
 
 		claimCtx, cancelClaim := context.WithCancel(t.Context())
 		runCtx, cancelRun := context.WithCancel(t.Context())
@@ -443,7 +443,7 @@ func TestRollingRestartHeartbeatBeforeQualification(t *testing.T) {
 		NodeID: nodeActor.ID, StateDir: stateDir, CASRoot: casDir,
 		Concurrency: 1, HeartbeatInterval: 20 * time.Millisecond, PollInterval: 5 * time.Millisecond,
 		Runtimes: []RuntimeSpec{spec}, RepoRoots: map[domain.ID]string{repo.ID: repoDir},
-	}, client, oldHost, &fakeKeystore{}, NewGitWorktreeManager(wtDir), nil, nil, clock).(*agent)
+	}, client, oldHost, NewGitWorktreeManager(wtDir), nil, nil, clock).(*agent)
 	check(oldAg.Qualify(ctx))
 
 	oldClaimCtx, cancelOldClaim := context.WithCancel(ctx)
@@ -469,7 +469,7 @@ func TestRollingRestartHeartbeatBeforeQualification(t *testing.T) {
 		NodeID: nodeActor.ID, StateDir: stateDir, CASRoot: casDir,
 		Concurrency: 1, HeartbeatInterval: 20 * time.Millisecond, PollInterval: 5 * time.Millisecond,
 		Runtimes: []RuntimeSpec{spec}, RepoRoots: map[domain.ID]string{repo.ID: repoDir},
-	}, client, newHost, &fakeKeystore{}, NewGitWorktreeManager(wtDir), nil, nil, clock).(*agent)
+	}, client, newHost, NewGitWorktreeManager(wtDir), nil, nil, clock).(*agent)
 
 	newClaimCtx, cancelNewClaim := context.WithCancel(ctx)
 	newRunCtx, cancelNewRun := context.WithCancel(ctx)
@@ -548,7 +548,7 @@ func TestFirstCheckEndsWithItsReport(t *testing.T) {
 			"cmd-alice": {probeResp: plugin.ProbeResponse{OK: true}}, "cmd-bob": {probeResp: plugin.ProbeResponse{OK: true}},
 		},
 		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd-alice": {Passed: true}, "cmd-bob": {FailureReason: "no session"}},
-	}, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime}).(*agent)
+	}, nil, nil, nil, fixedClock{baseTime}).(*agent)
 	client.agent = ag
 	_ = ag.Qualify(t.Context()) // bob fails on purpose
 	if len(client.atReport) != 2 || !slices.Equal(client.atReport[0], []string{"alice", "bob"}) || !slices.Equal(client.atReport[1], []string{"bob"}) {

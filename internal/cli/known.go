@@ -132,7 +132,7 @@ func formatKnownHistory(versions []domain.KnownVersion) string {
 	}
 	var b strings.Builder
 	for _, v := range versions {
-		line := fmt.Sprintf("v%d %s %s: %s", v.Version, v.At.UTC().Format(time.RFC3339), v.Author.ID, v.Diff)
+		line := fmt.Sprintf("v%d %s %s: %s", v.Version, v.At.UTC().Format(time.RFC3339), v.Author, v.Diff)
 		if v.Reason != "" {
 			line += " (reason: " + v.Reason + ")"
 		}

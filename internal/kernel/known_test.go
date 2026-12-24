@@ -52,8 +52,8 @@ func openKnownSQLite(t *testing.T) (store.Store, Service, *manualClock, *[]pushe
 		}
 	}
 	for _, tok := range []IssueTokenRequest{
-		{Principal: domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}, Owner: alice.ID, TokenHash: domain.SHA256Hex([]byte("alice-l3-tok"))},
-		{Principal: domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}, Owner: bob.ID, TokenHash: domain.SHA256Hex([]byte("bob-l3-tok"))},
+		{Principal: domain.Principal{ID: "alice", Kind: domain.PrincipalL3}, Owner: alice.ID, TokenHash: domain.SHA256Hex([]byte("alice-l3-tok"))},
+		{Principal: domain.Principal{ID: "bob", Kind: domain.PrincipalL3}, Owner: bob.ID, TokenHash: domain.SHA256Hex([]byte("bob-l3-tok"))},
 	} {
 		issuer := domain.Principal{ID: tok.Owner, Kind: domain.PrincipalHuman}
 		if _, err := svc.IssueToken(t.Context(), issuer, tok); err != nil {
@@ -173,8 +173,8 @@ func TestKnownPersonVerificationAndSupervisorRemoval(t *testing.T) {
 	_, svc, _, pushed := openKnownSQLite(t)
 	s := svc.(*service)
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
-	bobL3 := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
+	bobL3 := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
 
 	// 1. Unverified person entry by supervisor is refused when no verifier is set.
 	_, err := svc.KnownMutate(ctx, aliceL3, KnownMutationRequest{
@@ -257,7 +257,7 @@ func TestKnownPersonVerificationAndSupervisorRemoval(t *testing.T) {
 	if brief.Known == nil || brief.Known.Version != 3 {
 		t.Fatalf("brief.Known = %+v, want v3", brief.Known)
 	}
-	if len(brief.RecentKnownChanges) == 0 || brief.RecentKnownChanges[0].Author.ID != "bob-l3" ||
+	if len(brief.RecentKnownChanges) == 0 || brief.RecentKnownChanges[0].Author.ID != "bob" ||
 		!strings.Contains(brief.RecentKnownChanges[0].Reason, "API v1 freeze ended") {
 		t.Fatalf("brief.RecentKnownChanges = %+v, want bob-l3 removal with reason", brief.RecentKnownChanges)
 	}
@@ -269,7 +269,7 @@ func TestKnownPersonVerificationAndSupervisorRemoval(t *testing.T) {
 	}
 	found := false
 	for _, d := range team.Decisions.Items {
-		if d.Kind == "known" && d.Actor == "bob-l3" && len(d.Items) > 0 && strings.Contains(d.Items[0].Text, "API v1 freeze ended") {
+		if d.Kind == "known" && d.Actor == "bob (supervisor)" && len(d.Items) > 0 && strings.Contains(d.Items[0].Text, "API v1 freeze ended") {
 			found = true
 			break
 		}
@@ -391,7 +391,7 @@ func TestKnownReplaceAttributionVerification(t *testing.T) {
 	_, svc, _, pushed := openKnownSQLite(t)
 	s := svc.(*service)
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	bobL3 := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
+	bobL3 := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
 
 	// Alice adds an entry in her own name.
 	page, err := svc.KnownMutate(ctx, alice, KnownMutationRequest{
@@ -425,7 +425,7 @@ func TestKnownReplaceAttributionVerification(t *testing.T) {
 		t.Fatalf("supervisor replace: page=%+v err=%v", page, err)
 	}
 	got := page.Entries[0]
-	if got.ID != "k2" || got.Source != domain.KnownSourceSupervisor || got.Whose != "bob-l3" || got.SourceMsgID != "" || got.Quote != "" {
+	if got.ID != "k2" || got.Source != domain.KnownSourceSupervisor || got.Whose != "bob" || got.SourceMsgID != "" || got.Quote != "" {
 		t.Fatalf("supervisor replace entry = %+v, want k2 supervisor by bob-l3 with no old evidence", got)
 	}
 	if len(*pushed) != 1 || !strings.Contains((*pushed)[0].text, "release done") {
@@ -467,8 +467,8 @@ func TestKnownPushIdentityAndWithoutNotifier(t *testing.T) {
 
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
-	bobL3 := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
+	bobL3 := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
 
 	// Alice adds k1 and k2; Bob adds k3.
 	if _, err := svc.KnownMutate(ctx, alice, KnownMutationRequest{Action: "add", ExpectedVersion: ptr(0), Text: "Alice rule 1"}); err != nil {

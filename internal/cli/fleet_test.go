@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/api"
-	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -28,23 +27,6 @@ import (
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/work"
 )
-
-type deadmanCommandFake struct {
-	commandClient
-	deadmanAPI
-}
-
-func (c deadmanCommandFake) Digests(ctx context.Context, kind string) ([]domain.Digest, error) {
-	return c.deadmanAPI.Digests(ctx, kind)
-}
-
-func (c deadmanCommandFake) RecordDeadmanAlert(ctx context.Context, req kernel.DeadmanAlertRequest) (domain.Alert, error) {
-	return c.deadmanAPI.RecordDeadmanAlert(ctx, req)
-}
-
-func (c deadmanCommandFake) NotifierStatus(ctx context.Context) (domain.NotifierStatus, error) {
-	return c.deadmanAPI.NotifierStatus(ctx)
-}
 
 type fleetKernelStub struct {
 	nowValue domain.NowView
@@ -59,8 +41,6 @@ type fleetKernelStub struct {
 	receiptErr       error
 	checkErr         error
 	checkResult      kernel.CheckSideEffectResult
-	digests          []domain.Digest
-	deadmanAlerts    []kernel.DeadmanAlertRequest
 	heartbeats       []kernel.HeartbeatRequest
 	probes           []kernel.ReportProbeRequest
 	syncs            []kernel.SyncNodeDeclarationRequest
@@ -220,35 +200,6 @@ func (f *fleetKernelStub) ApplyCoordinatorDecision(_ context.Context, actor doma
 	f.principals = append(f.principals, actor)
 	f.coordDecisions = append(f.coordDecisions, req)
 	return kernel.ApplyCoordinatorDecisionResult{Applied: true, CurrentRev: req.Decision.BaseRev + 1}, nil
-}
-
-func (f *fleetKernelStub) Digests(_ context.Context, kind string) ([]domain.Digest, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []domain.Digest
-	for _, d := range f.digests {
-		if kind == "" || d.Kind == kind {
-			out = append(out, d)
-		}
-	}
-	return out, nil
-}
-
-func (f *fleetKernelStub) RecordDeadmanAlert(_ context.Context, actor domain.Principal, req kernel.DeadmanAlertRequest) (domain.Alert, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.principals = append(f.principals, actor)
-	f.deadmanAlerts = append(f.deadmanAlerts, req)
-	return domain.Alert{
-		ID:           "id-alert-0000dead0001",
-		Kind:         domain.AlertDeadman,
-		RootCauseKey: "deadman:" + req.PeriodKey,
-		Addressee:    req.Addressee,
-		Tier:         domain.InboxP0,
-		Message:      req.Message,
-		State:        domain.AlertOpen,
-		OpenedAt:     testTime,
-	}, nil
 }
 
 func (f *fleetKernelStub) DossierView(_ context.Context, _ domain.ID) (domain.DossierView, error) {
@@ -658,16 +609,6 @@ func (h stubPluginHost) QualifyRuntime(context.Context, plugin.Runtime, plugin.P
 	return plugin.ProbeSuiteResult{Passed: true, WorkspaceWrite: true, CompoundCommand: true, GitCommit: true, ReceiptDelivery: true, SessionCaptured: true}, nil
 }
 
-type stubKeystore struct{}
-
-func (stubKeystore) Mint(_ context.Context, poolID domain.ID, _ broker.Scope, now time.Time) (broker.Handle, error) {
-	return broker.Handle{ID: "h-1", PoolID: poolID, ExpiresAt: now.Add(time.Hour)}, nil
-}
-func (stubKeystore) EnvForHandle(context.Context, domain.ID) (map[string]string, error) {
-	return map[string]string{"FAKE_HANDLE": "h-1"}, nil
-}
-func (stubKeystore) Revoke(context.Context, domain.ID) error { return nil }
-
 type stubMergeRunner struct{}
 
 func (stubMergeRunner) Execute(context.Context, string, domain.ID, int64, domain.ID, merge.Candidate) (merge.RunResult, error) {
@@ -712,7 +653,6 @@ func TestNodeRunEndToEndOverSocket(t *testing.T) {
 				{Exit: &plugin.ExitEvent{Code: 0}},
 			}}}
 		},
-		newKeystore:  func(domain.IDGenerator) broker.Keystore { return stubKeystore{} },
 		newWorktrees: func(string) nodeagent.WorktreeManager { return nil },
 		newMerge:     func(nodeagent.KernelClient) merge.Runner { return stubMergeRunner{} },
 		newVerifier:  func(string) plugin.Verifier { return stubVerifier{} },
@@ -748,7 +688,6 @@ func TestNodeRunRejectsUnregisteredRepoID(t *testing.T) {
 			return newSocketKernelClient(filepath.Dir(cfg.UnixSocket), cfg.Token), nil
 		},
 		newHost:      func() plugin.Host { return stubPluginHost{rt: &stubPluginRT{}} },
-		newKeystore:  func(domain.IDGenerator) broker.Keystore { return stubKeystore{} },
 		newWorktrees: func(string) nodeagent.WorktreeManager { return nil },
 		newMerge:     func(nodeagent.KernelClient) merge.Runner { return stubMergeRunner{} },
 		newVerifier:  func(string) plugin.Verifier { return stubVerifier{} },
@@ -798,7 +737,6 @@ func TestNodeRunRepoAcceptsShortID(t *testing.T) {
 				{Exit: &plugin.ExitEvent{Code: 0}},
 			}}}
 		},
-		newKeystore:  func(domain.IDGenerator) broker.Keystore { return stubKeystore{} },
 		newWorktrees: func(string) nodeagent.WorktreeManager { return nil },
 		newMerge:     func(nodeagent.KernelClient) merge.Runner { return stubMergeRunner{} },
 		newVerifier:  func(string) plugin.Verifier { return stubVerifier{} },
@@ -834,100 +772,9 @@ func TestNodeRunWithRepoAgainstOldWatcher(t *testing.T) {
 	}
 }
 
-type fakeNotifier struct {
-	calls []plugin.NotifyRequest
-	res   plugin.NotifyResult
-	err   error
-}
-
-func (n *fakeNotifier) Notify(_ context.Context, req plugin.NotifyRequest) (plugin.NotifyResult, error) {
-	n.calls = append(n.calls, req)
-	return n.res, n.err
-}
-
 type stubClock struct{ at time.Time }
 
 func (c stubClock) Now() time.Time { return c.at }
-
-func TestDeadmanCheckAndAlertOverSocket(t *testing.T) {
-	home := t.TempDir()
-	k := newFleetKernelStub()
-	startTestWatcher(t, home, &operator{l0: k, git: &scanGit{tip: "tip"}, actor: testActor, clock: fixedClock{}}, nil)
-
-	client := newDeadmanClient(home)
-	cfg := deadmanConfig{Schedule: "00:00", Grace: time.Hour, Period: "2026-01-02"}
-
-	// 1. Before deadline with no digest: pending, no alert, no notifier call.
-	notifier := &fakeNotifier{res: plugin.NotifyResult{Accepted: true}}
-	res, err := checkDeadman(t.Context(), client, notifier, stubClock{time.Date(2026, 1, 2, 0, 30, 0, 0, time.UTC)}, cfg)
-	if err != nil || res.Status != "pending" || len(notifier.calls) != 0 || len(k.deadmanAlerts) != 0 {
-		t.Fatalf("pending check = (%+v, %v), notifier=%d, alerts=%d", res, err, len(notifier.calls), len(k.deadmanAlerts))
-	}
-
-	// 2. Past deadline with no digest: fires secondary notifier (P0) and posts deadman.alert through kernel API.
-	res, err = checkDeadman(t.Context(), client, notifier, stubClock{time.Date(2026, 1, 2, 1, 5, 0, 0, time.UTC)}, cfg)
-	if err != nil || res.Status != "alerted" || !res.NotifierSent || res.AlertID == nil {
-		t.Fatalf("alerted check = (%+v, %v)", res, err)
-	}
-	if len(notifier.calls) != 1 || notifier.calls[0].Tier != domain.InboxP0 || !strings.Contains(notifier.calls[0].Text, "2026-01-02") {
-		t.Fatalf("notifier calls = %+v", notifier.calls)
-	}
-	if len(k.deadmanAlerts) != 1 || k.deadmanAlerts[0].PeriodKey != "2026-01-02" || k.deadmanAlerts[0].Addressee != testActor.ID {
-		t.Fatalf("deadman alerts = %+v", k.deadmanAlerts)
-	}
-	if text := formatDeadmanResult(res); !strings.Contains(text, "deadman alerted") || !strings.Contains(text, "notifier=delivered") {
-		t.Fatalf("formatDeadmanResult = %q", text)
-	}
-
-	// 3. Past deadline without secondary notifier configured: records notifier_unconfigured (K7) and still posts alert.
-	resNoNotif, err := checkDeadman(t.Context(), client, nil, stubClock{time.Date(2026, 1, 2, 1, 5, 0, 0, time.UTC)}, cfg)
-	if err != nil || resNoNotif.Status != "alerted" || resNoNotif.NotifierReason != "notifier_unconfigured" {
-		t.Fatalf("no-notifier check = (%+v, %v)", resNoNotif, err)
-	}
-
-	// 4. A durable digest row with a failed delivery still requires the secondary notifier.
-	k.mu.Lock()
-	k.digests = []domain.Digest{{ID: "id-dig-000011112222", Kind: "daily", Addressee: testActor.ID,
-		PeriodKey: "2026-01-02", SentAt: testTime, Unavailable: "notifier_failed"}}
-	k.mu.Unlock()
-	resFailed, err := checkDeadman(t.Context(), client, notifier, stubClock{time.Date(2026, 1, 2, 2, 0, 0, 0, time.UTC)}, cfg)
-	if err != nil || resFailed.Status != "alerted" || !resFailed.NotifierSent {
-		t.Fatalf("failed delivery check = (%+v, %v)", resFailed, err)
-	}
-	k.mu.Lock()
-	k.digests[0].Delivered = true
-	k.digests[0].Unavailable = ""
-	k.mu.Unlock()
-	notifier.calls = nil
-	resOK, err := checkDeadman(t.Context(), client, notifier, stubClock{time.Date(2026, 1, 2, 2, 0, 0, 0, time.UTC)}, cfg)
-	if err != nil || resOK.Status != "ok" || !resOK.DigestFound || len(notifier.calls) != 0 {
-		t.Fatalf("ok check = (%+v, %v)", resOK, err)
-	}
-	if text := formatDeadmanResult(resOK); !strings.Contains(text, "deadman ok: daily digest 11112222 observed for 2026-01-02") {
-		t.Fatalf("ok text = %q", text)
-	}
-
-	// 5. Unreachable watcher past deadline still fires secondary notifier!
-	deadHome := t.TempDir()
-	notifier.calls = nil
-	resDown, err := checkDeadman(t.Context(), newDeadmanClient(deadHome), notifier, stubClock{time.Date(2026, 1, 2, 2, 0, 0, 0, time.UTC)}, cfg)
-	if err == nil || resDown.Status != "alerted" || resDown.WatcherReachable || !resDown.NotifierSent || len(notifier.calls) != 1 {
-		t.Fatalf("watcher-down check = (%+v, %v), notifier=%+v", resDown, err, notifier.calls)
-	}
-
-	// 6. CLI invocation `teuet deadman --period 2026-01-02 --json` against live watcher.
-	var stdout, stderr bytes.Buffer
-	dial := func(cfg api.ClientConfig) (commandClient, error) {
-		return deadmanCommandFake{deadmanAPI: newDeadmanClient(filepath.Dir(cfg.UnixSocket))}, nil
-	}
-	if status := runCLI(t.Context(), []string{"--home", home, "deadman", "--period", "2026-01-02", "--json"}, &stdout, &stderr, dial, watchDeps{}, nil); status != 0 {
-		t.Fatalf("deadman CLI status=%d stderr=%q", status, &stderr)
-	}
-	var cliRes deadmanResult
-	if err := json.Unmarshal(stdout.Bytes(), &cliRes); err != nil || cliRes.Status != "ok" || !cliRes.DigestFound {
-		t.Fatalf("deadman CLI json = %+v, err=%v", cliRes, err)
-	}
-}
 
 func TestFleetNow(t *testing.T) {
 	poolID := domain.ID("id-pool-0000aaaa1111")
@@ -1141,7 +988,6 @@ func TestNewCommandsHelpAndParseErrors(t *testing.T) {
 	for _, args := range []string{
 		"budget --help", "budget set --help",
 		"node --help", "node register --help", "node run --help",
-		"deadman --help",
 	} {
 		t.Run("help "+args, func(t *testing.T) {
 			var out bytes.Buffer
@@ -1160,10 +1006,6 @@ func TestNewCommandsHelpAndParseErrors(t *testing.T) {
 		"node run --node n-1 --runtime badspec",
 		"node run --node n-1 --repo badrepo",
 		"--json node run --node n-1",
-		"deadman --schedule 25:00",
-		"deadman --grace -1m",
-		"deadman --period not-a-date",
-		"deadman --notifier-arg foo",
 		"watch --notifier-arg foo",
 		"do --kr k-1 --min-model-tier ultra G",
 	} {

@@ -13,11 +13,15 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// VerifierBeforeMerge reports whether command checks (required probes, any
-// mutation) gate the merge, for any number of repositories. The kernel and the
-// scheduler both use this one predicate.
+// VerifierBeforeMerge reports whether a verifier run gates the merge: for command checks
+// (required probes, any mutation), and always for several repositories, whose bases it looks at
+// (SPEC §4.11). The kernel and the scheduler both use this one predicate.
 func VerifierBeforeMerge(d domain.Dossier) bool {
-	return d.HasMerge() && (d.Intent.HasRequiredCommandCheck() || d.Intent.HasMutationCheck())
+	return d.HasMerge() && (len(d.RepoTargets) > 1 || hasGatingCheck(d))
+}
+
+func hasGatingCheck(d domain.Dossier) bool {
+	return d.Intent.HasRequiredCommandCheck() || d.Intent.HasMutationCheck()
 }
 
 // MutationAllowsMerge applies the pre-publication checks to the current delivery.
@@ -26,6 +30,9 @@ func VerifierBeforeMerge(d domain.Dossier) bool {
 func MutationAllowsMerge(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
 	if !VerifierBeforeMerge(d) {
 		return true, nil
+	}
+	if !hasGatingCheck(d) {
+		return verifierSucceeded(ctx, tx, d)
 	}
 	results, err := latestCommandResults(ctx, tx, d, nil)
 	if err != nil {
@@ -48,6 +55,19 @@ func MutationAllowsMerge(ctx context.Context, tx store.Reader, d domain.Dossier)
 		return false, err
 	}
 	return checksAllowMerge(d, prevResults), nil
+}
+
+// verifierSucceeded reports whether a verifier run completed on the current delivery.
+func verifierSucceeded(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
+	matches, err := DeliveryRuns(ctx, tx, d)
+	if err != nil {
+		return false, err
+	}
+	runs, err := tx.Runs(ctx, &d.ID)
+	return slices.ContainsFunc(runs, func(run domain.Run) bool {
+		return run.Role == domain.RunVerifier && run.ShadowProposalID == nil && matches[run.ID] &&
+			run.Outcome != nil && *run.Outcome == domain.RunSucceeded
+	}), err
 }
 
 func checksAllowMerge(d domain.Dossier, results map[domain.ID]domain.VerificationResult) bool {
@@ -730,16 +750,6 @@ const ChangedPathsField = "changed_paths"
 
 // FileStatsField names the run_completed change that records per-file numstat for a delivery.
 const FileStatsField = "file_stats"
-
-// DeliveredFileStats returns the per-file numstat recorded for the current delivery, or nil when absent.
-func DeliveredFileStats(ctx context.Context, tx store.Reader, d domain.Dossier) ([]domain.FileStat, error) {
-	raw, err := deliveryChange(ctx, tx, d, FileStatsField)
-	if raw == nil || err != nil {
-		return nil, err
-	}
-	var stats []domain.FileStat
-	return stats, json.Unmarshal(raw, &stats)
-}
 
 // DeliveredPaths returns the paths the current delivery changed, or nil when unknown. The
 // scheduler uses this to narrow a queued merge run's path claim to what it actually changed;

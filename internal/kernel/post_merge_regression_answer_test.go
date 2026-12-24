@@ -165,8 +165,8 @@ func TestPostMergeRegressionCanBeRerun(t *testing.T) {
 	t.Run("owner L3 may only rerun", func(t *testing.T) {
 		ff, d, _, ask := regressedPostMergeFixture(t)
 		ctx := ff.t.Context()
-		aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
-		bobL3 := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
+		aliceL3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
+		bobL3 := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
 		put(&ff.db.tx.tokens, "tok-alice", domain.PrincipalToken{ID: "tok-alice", Principal: aliceL3, Owner: owner.ID, CreatedAt: ff.clock.at})
 		put(&ff.db.tx.tokens, "tok-bob", domain.PrincipalToken{ID: "tok-bob", Principal: bobL3, Owner: "bob", CreatedAt: ff.clock.at})
 		other := domain.Ask{

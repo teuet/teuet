@@ -1,7 +1,7 @@
-// Package audit implements fleet self-review: the ten L0 deterministic detectors,
+// Package audit implements fleet self-review: the L0 deterministic detectors,
 // event-driven cross-vendor auditor trigger selection and context packing, finding lifecycle
-// with dedupe/cooldown/quotas/anti-oscillation, weekly blind sampling, and cold-start
-// time-split evaluation (SPEC §1.4, §5.1–§5.7, §10.2).
+// with dedupe/cooldown/quotas/anti-oscillation, and weekly blind sampling
+// (SPEC §1.4, §5.1–§5.6, §10.2).
 // It never calls a model (SPEC §1.3 K2); auditor runs execute out of process via plugin.Runtime.
 package audit
 
@@ -31,17 +31,15 @@ const (
 	// merge whose rejection goes unrequeued (or any other dropped follow-up) never idles forever
 	// (dossier goal: a delivered dossier with no queued work and no hold must always be requeued
 	// or alerted).
-	IdleDeliveredAfter        = 60 * time.Minute
-	DeliveredUnconfirmedAfter = 72 * time.Hour
+	IdleDeliveredAfter = 60 * time.Minute
 	// LoopRevisionDeliveries and LoopItemDeliveries are the delivery counts at which the loop
 	// alert fires: the fourth under one goal revision, the sixth of the item (SPEC §5.1).
 	LoopRevisionDeliveries = 4
 	LoopItemDeliveries     = 6
-	ZombieLeadTime         = 48 * time.Hour // 2 days before auto_park_days (default 7d).
 	ReadyUnrunnableAfter   = 15 * time.Minute
 	DispatchStallAfter     = 15 * time.Minute
 	// L3AbsentAfter is the l3_absent detector threshold and the Team view's L3 presence staleness
-	// bound (SPEC §5.1, §7.6, §8.3 K7): how long an L3 (or headless L3) principal may go unseen
+	// bound (SPEC §5.1, §7.6, §8.3 K7): how long a supervisor may go unseen
 	// before its member counts as idle, and (with open P0/P1 work waiting) absent.
 	L3AbsentAfter         = 2 * time.Hour
 	AuditRandomSampleRate = 0.05
@@ -72,33 +70,28 @@ const (
 	TokenWasteMinSample = 5
 	// RunSilentAfterDefault is the Appendix A default for run_silent (SPEC §5.1, §8.3):
 	// unlike the other detector thresholds above (visibility-only, human forbidden
-	// zone), it is an operator flag, so it is a var (RunSilentAfter), not a const.
+	// zone), it is held in a var (RunSilentAfter), which no operator flag sets yet.
 	RunSilentAfterDefault = 20 * time.Minute
 	FindingCooldown       = 4 * time.Hour
 	PerL3DailyNonP0Cap    = 10
 	PerShardHourlyCap     = 3
 	HitWindow             = 24 * time.Hour
-	PrecisionTarget       = 0.80
 	BlindSampleRate       = 0.05
 )
 
-// RunSilentAfter is the run_silent detector threshold (SPEC §5.1, Appendix A, operator flag):
-// an operator may lower or raise it from RunSilentAfterDefault before serving; L0 never changes
-// it itself (SPEC K2).
+// RunSilentAfter is the run_silent detector threshold (SPEC §5.1, Appendix A).
+// No operator flag sets it, and L0 never changes it itself (SPEC K2).
 var RunSilentAfter = RunSilentAfterDefault
 
 // HostedL3Present reports whether a member's hosted_l3_heartbeats row counts as that member's
 // L3 being present, for both the l3_absent detector and the Team view's L3 presence (SPEC
 // §5.1, §7.6, §8.3): seen within L3AbsentAfter, with no unavailable reason recorded (a crashed
-// or not-yet-resumed session reports one), and the session actually started. A human L3 and
-// its hosted L3 both authenticate with the same human token, so only this heartbeat — not
-// l3_heartbeats, which l3.go only ever writes for a PrincipalL3 token — carries a hosted
-// session's liveness.
+// or not-yet-resumed session reports one), and the session actually started.
 func HostedL3Present(hb domain.HostedL3Heartbeat, at time.Time) bool {
 	return hb.Unavailable == "" && !hb.StartedAt.IsZero() && at.Sub(hb.LastSeenAt) < L3AbsentAfter
 }
 
-// L3Presence combines interactive and hosted sessions by member.
+// L3Presence combines the calls of a member's supervisor with the reports of its host.
 type L3Presence struct {
 	LastSeen     time.Time
 	HostedBefore bool
@@ -115,11 +108,7 @@ func (p L3Presence) Absent(at, waitingSince time.Time) bool {
 func MemberL3Presence(interactive []domain.L3Heartbeat, hosted []domain.HostedL3Heartbeat, at time.Time) map[domain.ID]L3Presence {
 	presence := make(map[domain.ID]L3Presence)
 	for _, hb := range interactive {
-		p := presence[hb.Owner]
-		if hb.LastSeenAt.After(p.LastSeen) {
-			p.LastSeen = hb.LastSeenAt
-			presence[hb.Owner] = p
-		}
+		presence[hb.MemberID] = L3Presence{LastSeen: hb.LastSeenAt}
 	}
 	for _, hb := range hosted {
 		p := presence[hb.MemberID]
@@ -225,19 +214,10 @@ type BlindSampleReview struct {
 	OpenFinding bool
 }
 
-// ColdStartEvalRequest supplies out-of-process auditor predictions over human-curated eval_cases
-// for deterministic time-split scoring before live auditor activation (SPEC §1.3 K2, §5.7).
-type ColdStartEvalRequest struct {
-	PolicyPackVer     string
-	Category          domain.AuditCategory
-	SplitAt           time.Time
-	PredictedFindings map[domain.ID]domain.AuditCategory
-}
-
 // Engine executes all deterministic L0 audit operations within kernel-owned transactions (SPEC §1.3 K1–K3, §5).
 type Engine interface {
-	// RunDetectors evaluates all ten SPEC §5.1 detectors (idle_wait, loop, budget, delivered_unconfirmed,
-	// zombie, credential_invalid, ready_unrunnable, dispatch_stall, run_silent, l3_absent), opening
+	// RunDetectors evaluates the SPEC §5.1 detectors (idle_wait, loop, budget, credential_invalid,
+	// ready_unrunnable, dispatch_stall, run_silent, l3_absent), opening
 	// root-cause-keyed alerts and auto-resolving cleared alerts.
 	RunDetectors(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time, awaitingApproval func(domain.Dossier, []domain.Ask) (bool, error)) (DetectorResult, error)
 	// SelectTriggers evaluates SPEC §5.2 triggers in priority order under the 8% audit cap (§10.2)
@@ -254,8 +234,6 @@ type Engine interface {
 	SampleAtClose(ctx context.Context, tx store.Tx, d domain.Dossier, now time.Time) error
 	// ReviewBlindSample records human or cross-vendor review of a blind sample (SPEC §5.6).
 	ReviewBlindSample(ctx context.Context, tx store.Tx, actor domain.Principal, rev BlindSampleReview, now time.Time) (domain.BlindSample, error)
-	// EvaluateColdStart scores auditor predictions against held-out eval_cases on/after SplitAt (SPEC §5.7).
-	EvaluateColdStart(ctx context.Context, r store.Reader, req ColdStartEvalRequest, now time.Time) (domain.ColdStartEvalReport, error)
 }
 
 type engine struct {

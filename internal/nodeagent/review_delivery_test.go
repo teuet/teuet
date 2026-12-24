@@ -191,7 +191,7 @@ func TestReviewerStructuredAndLongReview(t *testing.T) {
 			NodeID: "node", CASRoot: casRoot,
 			RepoRoots: map[domain.ID]string{"repo": repo},
 			Runtimes:  []RuntimeSpec{{Name: "fake", Command: "cmd"}},
-		}, client, host, nil, wm, nil, nil, fixedClock{baseTime})
+		}, client, host, wm, nil, nil, fixedClock{baseTime})
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatalf("Qualify: %v", err)
 		}
@@ -317,7 +317,7 @@ func assertReviewerReceipt(t *testing.T, output string, decision domain.Decision
 	} else {
 		run.WorktreePath = workerWT.Path
 	}
-	ag := New(cfg, client, host, nil, wm, nil, nil, fixedClock{baseTime})
+	ag := New(cfg, client, host, wm, nil, nil, fixedClock{baseTime})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatalf("Qualify: %v", err)
@@ -398,7 +398,7 @@ func TestReviewWithoutChangedFileCitationFails(t *testing.T) {
 	ag := New(Config{
 		NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
-	}, client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
+	}, client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatalf("Qualify: %v", err)
@@ -444,7 +444,7 @@ func TestReviewSayingNoDeliveryIsEnvironmentFailure(t *testing.T) {
 	ag := New(Config{
 		NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
-	}, client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
+	}, client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatalf("Qualify: %v", err)
@@ -602,7 +602,7 @@ func TestReviewerSeesMergeTarget(t *testing.T) {
 	ag := New(Config{
 		NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo},
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
-	}, client, host, nil, wm, nil, nil, fixedClock{baseTime})
+	}, client, host, wm, nil, nil, fixedClock{baseTime})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatalf("Qualify: %v", err)
@@ -645,7 +645,7 @@ func TestReviewerSeesMergeTarget(t *testing.T) {
 		agMissing := New(Config{
 			NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo},
 			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
-		}, clientMissing, host, nil, wm, nil, nil, fixedClock{baseTime})
+		}, clientMissing, host, wm, nil, nil, fixedClock{baseTime})
 		if err := agMissing.Qualify(t.Context()); err != nil {
 			t.Fatalf("Qualify: %v", err)
 		}
@@ -694,7 +694,7 @@ func TestRuleReviewRunsWithItsBriefOnly(t *testing.T) {
 	run := domain.Run{ID: "rule-review", Role: domain.RunReviewer, TriggerKind: domain.RuleReviewKind("rule-1"), Runtime: "fake", LeaseEpoch: 1}
 	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "Judge the rule."}}}
 	cfg := Config{NodeID: "node", CASRoot: t.TempDir(), Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}}}
-	ag := New(cfg, client, host, nil, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
+	ag := New(cfg, client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -773,7 +773,7 @@ func TestReviewStatesItsFacts(t *testing.T) {
 			ag := New(Config{
 				NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
-			}, client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
+			}, client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
 			if err := ag.Qualify(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -821,7 +821,7 @@ func TestSecondReviewSeesWhatChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	earlier := pull.DeliverySHA256s["repo-1"]
-	ag := New(Config{NodeID: "node", CASRoot: casRoot}, &fakeKernelClient{}, &fakeHost{}, nil, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
+	ag := New(Config{NodeID: "node", CASRoot: casRoot}, &fakeKernelClient{}, &fakeHost{}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
 	pull.ReviewArtifact, pull.DeliverySHA256s = repaired.SHA256, map[domain.ID]domain.Hash{"repo-1": repaired.SHA256}
 	for i, tc := range []struct {
 		reviewed domain.Hash
@@ -900,7 +900,7 @@ func TestReviewWithoutItsSessionStartsNew(t *testing.T) {
 			ag := New(Config{
 				NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
-			}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+			}, client, host, wm, nil, nil, fixedClock{baseTime})
 			if err := ag.Qualify(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -1003,7 +1003,7 @@ func TestReviewerRepairsInItsSession(t *testing.T) {
 			ag := New(Config{
 				NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
-			}, client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
+			}, client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
 			if err := ag.Qualify(t.Context()); err != nil {
 				t.Fatal(err)
 			}

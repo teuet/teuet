@@ -83,7 +83,7 @@ func leaseReference(ctx context.Context, tx store.Reader, d *domain.Dossier, run
 		}
 		return renderReference(ctx, tx, items, run.Role)
 	case d != nil && (run.Role == domain.RunWorker || run.Role == domain.RunReviewer):
-		queued, lowest, err := queuedBrief(ctx, tx, run)
+		queued, lowest, _, err := queuedBrief(ctx, tx, run)
 		if err != nil || rebaseOnly(run, queued, lowest) {
 			return Reference{}, err
 		}
@@ -251,7 +251,7 @@ func referenceDecisions(ctx context.Context, tx store.Reader, rank map[domain.ID
 	var b strings.Builder
 	b.WriteString("Decisions:\n")
 	for _, s := range valid {
-		fmt.Fprintf(&b, "- %s %s %s on %s: %s\n", s.ID, s.CreatedAt.UTC().Format("2006-01-02"), s.Author.ID, s.DossierID, quoted(*s.Payload.Note))
+		fmt.Fprintf(&b, "- %s %s %s on %s: %s\n", s.ID, s.CreatedAt.UTC().Format("2006-01-02"), s.Author, s.DossierID, quoted(*s.Payload.Note))
 	}
 	return cut(b.String(), limit, " [cut; run: teuet decisions]\n"), nil
 }

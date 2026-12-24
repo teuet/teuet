@@ -2,6 +2,7 @@ package nodeagent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -61,7 +62,7 @@ func TestPrepareUploadRejectsUnsafeStaging(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		content string
-		draft   bool
+		kind    domain.ArtifactType
 		mutate  func(*domain.Artifact)
 		want    error
 	}{
@@ -69,14 +70,15 @@ func TestPrepareUploadRejectsUnsafeStaging(t *testing.T) {
 		{name: "wrong size", mutate: func(a *domain.Artifact) { a.Size++ }, want: cas.ErrDigestMismatch},
 		{name: "false redaction", mutate: func(a *domain.Artifact) { a.SecretScan = domain.ScanRedacted }, want: cas.ErrInvalidRef},
 		{name: "changed digest", content: "original", want: cas.ErrDigestMismatch},
-		{name: "immutable credential", content: "Bearer sample-token", want: cas.ErrSecretBlocked},
-		{name: "private key header", content: "-----BEGIN PRIVATE KEY-----", draft: true, want: cas.ErrSecretBlocked},
-		{name: "redaction breaks JSON", content: `{"stdout":"password=sample-password"}`, draft: true, want: cas.ErrSecretBlocked},
+		{name: "immutable credential", content: "Bearer sample-token", kind: domain.ArtifactCommit, want: cas.ErrSecretBlocked},
+		{name: "private key header", content: "-----BEGIN PRIVATE KEY-----", want: cas.ErrSecretBlocked},
+		{name: "redaction breaks JSON", content: `{"stdout":"password=sample-password"}`, want: cas.ErrSecretBlocked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			content, _ := cas.Envelope(domain.ArtifactLog, 1, []byte(tc.content))
-			art := stageTestArtifact(t, root, domain.ArtifactLog, content)
+			kind := cmp.Or(tc.kind, domain.ArtifactLog)
+			content, _ := cas.Envelope(kind, 1, []byte(tc.content))
+			art := stageTestArtifact(t, root, kind, content)
 			if tc.mutate != nil {
 				tc.mutate(&art)
 			}
@@ -86,7 +88,7 @@ func TestPrepareUploadRejectsUnsafeStaging(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, _, err := prepareUpload(t.Context(), nil, root, art, testCASScan, tc.draft); !errors.Is(err, tc.want) {
+			if _, _, err := prepareUpload(t.Context(), &nodeStore{}, root, art, testCASScan); !errors.Is(err, tc.want) {
 				t.Fatalf("prepareUpload = %v, want %v", err, tc.want)
 			}
 		})
@@ -140,7 +142,7 @@ func TestRemoteWorkerUploadsDeliveryBeforeReceipt(t *testing.T) {
 		runtimes: map[string]*fakeRuntime{"fake": runtime}, qualifyRes: map[string]plugin.ProbeSuiteResult{"fake": {Passed: true}},
 	}
 	ag := New(Config{NodeID: "node", CASRoot: casRoot, RepoRoots: repos, Runtimes: []RuntimeSpec{{Name: "fake", Command: "fake"}}},
-		&uploadKernelClient{client, presigner}, host, nil, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
+		&uploadKernelClient{client, presigner}, host, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
 	ag.scanContent = testCASScan
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
@@ -196,7 +198,7 @@ func TestRemoteVerifierReceiptUsesUploadedEvidence(t *testing.T) {
 			run := domain.Run{ID: "verifier", Role: domain.RunVerifier, DossierID: ptr(domain.ID("dossier")), LeaseEpoch: 2}
 			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: `{"checks":[{"id":"probe"}]}`}}}
 			ag := New(Config{NodeID: "node", CASRoot: root, CASPresigner: presigner, HTTPClient: server.Client()},
-				&uploadKernelClient{fakeKernelClient: client}, nil, nil, nil, nil, verifier, fixedClock{baseTime}).(*agent)
+				&uploadKernelClient{fakeKernelClient: client}, nil, nil, nil, verifier, fixedClock{baseTime}).(*agent)
 			ag.scanContent = testCASScan
 			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil || len(client.receipts) != 1 {
 				t.Fatalf("RunOnce = %v, %v, receipts = %+v", worked, err, client.receipts)
@@ -292,7 +294,7 @@ func TestWithheldEvidenceIsNotEnvironment(t *testing.T) {
 			NodeID: nodeActor.ID, CASRoot: casRoot,
 			RepoRoots: map[domain.ID]string{repo.ID: repoDir},
 			Runtimes:  []RuntimeSpec{{Name: "fake", Command: "fake", PoolID: "pool-alice", Models: []string{"m-1"}}},
-		}, direct, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, clk)
+		}, direct, host, NewGitWorktreeManager(t.TempDir()), nil, nil, clk)
 		if err := workerAg.Qualify(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -324,7 +326,7 @@ func TestWithheldEvidenceIsNotEnvironment(t *testing.T) {
 		verifierAg := New(Config{
 			NodeID: nodeActor.ID, CASRoot: casRoot, CASPresigner: presigner,
 			RepoRoots: map[domain.ID]string{repo.ID: repoDir},
-		}, uploadClient, nil, nil, NewGitWorktreeManager(t.TempDir()), nil, verifier, clk)
+		}, uploadClient, nil, NewGitWorktreeManager(t.TempDir()), nil, verifier, clk)
 
 		if worked, err := verifierAg.RunOnce(ctx); !worked || err != nil {
 			t.Fatalf("verifier RunOnce = %v, %v", worked, err)

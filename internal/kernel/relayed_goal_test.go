@@ -18,7 +18,7 @@ func TestKernelRelayedGoalsLifecycleAndRevert(t *testing.T) {
 
 	alice := owner // id "alice"
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 	unwrap(f.svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: alice.ID}))(t)
 	unwrap(f.svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: bob.ID}))(t)
 	unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
@@ -77,56 +77,6 @@ func TestKernelRelayedGoalsLifecycleAndRevert(t *testing.T) {
 	}); !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "the check did not confirm that this person wrote the quoted message") {
 		t.Fatalf("unmatched quote: got %v, want ErrForbidden naming unconfirmed message", err)
 	}
-
-	// 4. Emergency stays human-only: setting/clearing, and any relayed goal write on or under an
-	// emergency Objective while the flag is still set.
-	if err := f.svc.SetObjectiveEmergency(ctx, aliceL3, f.kr.ObjectiveID, true); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("supervisor emergency: got %v, want ErrForbidden", err)
-	}
-	emObj := unwrap(f.svc.CreateObjective(ctx, alice, "Emergency objective", 1))(t)
-	emKR := unwrap(f.svc.CreateKeyResult(ctx, alice, emObj.ID, "Emergency KR", domain.GoalFields{Owner: &alice.ID}))(t)
-	check(t, f.svc.SetObjectiveEmergency(ctx, alice, emObj.ID, true))
-
-	// Every relayed write on the emergency Objective or its KR is refused while Emergency is set.
-	if err := f.svc.EditObjective(ctx, aliceL3, emObj.ID, "Renamed", fields); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("relayed edit emergency objective: got %v, want ErrForbidden", err)
-	}
-	if err := f.svc.SetObjectivePriority(ctx, aliceL3, emObj.ID, 9, relay); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("relayed priority emergency objective: got %v, want ErrForbidden", err)
-	}
-	if err := f.svc.SetObjectiveClosed(ctx, aliceL3, emObj.ID, true, relay); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("relayed close emergency objective: got %v, want ErrForbidden", err)
-	}
-	if _, err := f.svc.CreateKeyResult(ctx, aliceL3, emObj.ID, "Added under emergency", fields); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("relayed add kr under emergency objective: got %v, want ErrForbidden", err)
-	}
-	if err := f.svc.EditKeyResult(ctx, aliceL3, emKR.ID, "Renamed KR", fields); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("relayed edit kr under emergency objective: got %v, want ErrForbidden", err)
-	}
-	if err := f.svc.SetKeyResultClosed(ctx, aliceL3, emKR.ID, true, relay); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("relayed close kr under emergency objective: got %v, want ErrForbidden", err)
-	}
-	normalObj := unwrap(f.svc.CreateObjective(ctx, alice, "Normal target", 4))(t)
-	normalKR := unwrap(f.svc.CreateKeyResult(ctx, alice, normalObj.ID, "Normal KR"))(t)
-	if err := f.svc.MoveKeyResult(ctx, aliceL3, emKR.ID, normalObj.ID, relay); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("relayed move kr out of emergency objective: got %v, want ErrForbidden", err)
-	}
-	if err := f.svc.MoveKeyResult(ctx, aliceL3, normalKR.ID, emObj.ID, relay); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("relayed move kr into emergency objective: got %v, want ErrForbidden", err)
-	}
-	// Progress on current_value under an emergency Objective stays allowed without a quote.
-	emProgress := "50%"
-	check(t, f.svc.EditKeyResult(ctx, aliceL3, emKR.ID, "", domain.GoalFields{CurrentValue: &emProgress}))
-	// Nothing else changed on emObj; alice herself can still edit, close, and reopen it.
-	gotEmObj := unwrap(read(ctx, f.db, func(r store.Reader) (domain.Objective, error) { return r.Objective(ctx, emObj.ID) }))(t)
-	equal(t, "emergency title unchanged", gotEmObj.Title, "Emergency objective")
-	equal(t, "emergency priority unchanged", gotEmObj.Priority, 1)
-	check(t, f.svc.EditObjective(ctx, alice, emObj.ID, "Emergency objective v2"))
-	check(t, f.svc.SetObjectiveClosed(ctx, alice, emObj.ID, true))
-	if err := f.svc.SetObjectiveClosed(ctx, aliceL3, emObj.ID, false, relay); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("relayed reopen emergency objective: got %v, want ErrForbidden", err)
-	}
-	check(t, f.svc.SetObjectiveClosed(ctx, alice, emObj.ID, false))
 
 	// 5. Person as today (without relay) works; human with relay is refused.
 	humanObj := unwrap(f.svc.CreateObjective(ctx, alice, "Direct human objective", 3))(t)
@@ -259,7 +209,7 @@ func TestKernelRelayedGoalSupersededAndMoveDestinationAndOpenWork(t *testing.T) 
 
 	alice := owner
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 	unwrap(f.svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: alice.ID}))(t)
 	unwrap(f.svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: bob.ID}))(t)
 	unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
@@ -419,43 +369,4 @@ func TestKernelRelayedGoalSupersededAndMoveDestinationAndOpenWork(t *testing.T) 
 	check(t, f.svc.RevertRelayedGoal(ctx, alice, evSameCloseKR))
 	gotClosedKR = unwrap(read(ctx, f.db, func(r store.Reader) (domain.KeyResult, error) { return r.KeyResult(ctx, closedKR.ID) }))(t)
 	equal(t, "taking back same-state close keeps kr closed", gotClosedKR.Closed, true)
-
-	// 12. Goal aliases stay with the person; supervisors can still alias work items.
-	emObj := unwrap(f.svc.CreateObjective(ctx, alice, "Emergency alias", 1))(t)
-	check(t, f.svc.SetObjectiveEmergency(ctx, alice, emObj.ID, true))
-	for _, tc := range []struct {
-		name string
-		kind domain.EntityKind
-		id   domain.ID
-	}{
-		{"objective", domain.EntityObjective, sameObj.ID},
-		{"kr", domain.EntityKeyResult, sameKR.ID},
-		{"emergency objective", domain.EntityObjective, emObj.ID},
-	} {
-		err := f.svc.SetAlias(ctx, aliceL3, tc.kind, tc.id, "sup-alias")
-		if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "goal alias stays with the person") {
-			t.Fatalf("supervisor alias on %s: got %v, want ErrForbidden naming goal alias", tc.name, err)
-		}
-	}
-	check(t, f.svc.SetAlias(ctx, aliceL3, domain.EntityDossier, sameWork.ID, "work-alias"))
-	check(t, f.svc.SetAlias(ctx, alice, domain.EntityObjective, sameObj.ID, "obj-alias"))
-	check(t, f.svc.SetAlias(ctx, alice, domain.EntityKeyResult, sameKR.ID, "kr-alias"))
-	check(t, f.svc.SetAlias(ctx, alice, domain.EntityObjective, emObj.ID, "em-alias"))
-	check(t, f.svc.SetAlias(ctx, alice, domain.EntityDossier, sameWork.ID, "work-alias-2"))
-
-	// 13. Explicitly saving an existing goal alias records a later write and blocks take-back.
-	evTitleObj := capture(func(c context.Context) error {
-		return f.svc.EditObjective(c, aliceL3, sameObj.ID, "Same obj renamed", domain.GoalFields{MessageRelay: relay})
-	})
-	check(t, f.svc.SetAlias(ctx, alice, domain.EntityObjective, sameObj.ID, "obj-alias"))
-	if err := f.svc.RevertRelayedGoal(ctx, alice, evTitleObj); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "teuet objective edit ") {
-		t.Fatalf("revert objective after same-alias save: got %v, want ErrInvalid naming edit command", err)
-	}
-	evTitleKR := capture(func(c context.Context) error {
-		return f.svc.EditKeyResult(c, aliceL3, sameKR.ID, "Same KR renamed", domain.GoalFields{MessageRelay: relay})
-	})
-	check(t, f.svc.SetAlias(ctx, alice, domain.EntityKeyResult, sameKR.ID, "kr-alias"))
-	if err := f.svc.RevertRelayedGoal(ctx, alice, evTitleKR); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "teuet kr edit ") {
-		t.Fatalf("revert kr after same-alias save: got %v, want ErrInvalid naming edit command", err)
-	}
 }

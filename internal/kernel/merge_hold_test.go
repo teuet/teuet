@@ -12,7 +12,7 @@ import (
 // followed the text is not left waiting for a person. Other questions keep their hold.
 func TestGoalRevisionReleasesMergeRetryHold(t *testing.T) {
 	failures := []string{"scratch disk unavailable", "worktree metadata unavailable"}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 
 	revise := func(t *testing.T, ff *fleetFixture, d domain.Dossier) {
 		t.Helper()

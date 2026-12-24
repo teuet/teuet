@@ -468,12 +468,8 @@ func (c command) noteUpstream(d domain.Dossier, change string) error {
 			changeDetail = "new_date (" + due + ")"
 		}
 	}
-	changer, err := c.l3TokenOwner("")
-	if err != nil {
-		return err
-	}
-	if changer != "" {
-		changeDetail += bySupervisorOf(changer)
+	if c.actor.Kind == domain.PrincipalL3 {
+		changeDetail += bySupervisorOf(c.actor.ID)
 	}
 	detail := fmt.Sprintf("%s (%s): %s", d.DisplayTitle(), d.ID, changeDetail)
 	var switches map[domain.ID]domain.AuditRow

@@ -79,7 +79,7 @@
   <!-- Band 1 Nodes -->
   <div class="node l0" style="left:26px;top:92px;width:158px;height:72px;">
     <b>Active Health Probes</b>
-    <span>Cheap live API probes in broker + dead-man checks by the kernel</span>
+    <span>Cheap live API probes in broker + a daily digest by the kernel</span>
   </div>
   <div class="node l0" style="left:228px;top:92px;width:164px;height:72px;">
     <b>Monotonic lease_epoch</b>
@@ -101,7 +101,7 @@
   <!-- Band 2 Security Rows -->
   <div class="srow l0" style="left:24px;top:276px;width:394px;height:56px;">
     <b>1. No Long-Lived Secrets in the Kernel</b>
-    Secrets stay on the owning node; broker mints short-lived <code>repo × action</code> handles
+    Secrets stay on the owning node; runs use the owner's own logins
   </div>
   <div class="srow l1" style="left:24px;top:340px;width:394px;height:56px;">
     <b>2. Sandbox &amp; Branch Isolation</b>

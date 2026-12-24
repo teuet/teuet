@@ -110,7 +110,7 @@ func (c command) reconcileRuleReviews() error {
 		}
 		res, err := c.s.cfg.Dispatch.Enqueue(c.ctx, c.tx, dispatch.EnqueueRequest{
 			Role: domain.RunReviewer, Provenance: domain.RunFromScheduled, Pools: pools, Now: c.at,
-			TriggerKind: domain.RuleReviewKind(rule.ID), BriefOverride: brief,
+			TriggerKind: domain.RuleReviewKind(rule.ID), BriefOverride: brief, CAS: c.s.cfg.CAS,
 		})
 		if err != nil {
 			return err

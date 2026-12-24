@@ -27,7 +27,7 @@ review.
    hold:
    - No vendor or repository secrets in the ledger or in committed fixtures;
      runtime credentials are node-local or brokered at execution time (K5).
-   - Redaction is applied to every snapshot or payload shared outside the fleet.
+   - Redaction is applied to every payload shared outside the fleet.
    - The protected-reference hook rejects ordinary direct writes. Check upstream branch protection separately.
 
 3. **Update the changelog.** In `CHANGELOG.md`, create `## [X.Y.Z] - YYYY-MM-DD`

@@ -153,7 +153,7 @@ func TestRuntimePromptHistoryAndCorrectionOnce(t *testing.T) {
 					{Name: "claude", Command: "claude", PoolID: "pool-claude", ModelCapabilities: []domain.ModelCapability{{Name: "sonnet-4", Tier: domain.TierMid}}},
 					{Name: "codex", Command: "codex", PoolID: "pool-codex", ModelCapabilities: []domain.ModelCapability{{Name: "gpt-5", Tier: domain.TierMid}}},
 				},
-			}, kernelClient{f: f, node: nodePrincipal(node.ID)}, rt, nil,
+			}, kernelClient{f: f, node: nodePrincipal(node.ID)}, rt,
 				nodeagent.NewGitWorktreeManager(t.TempDir()), f.runner(node.ID), plugin.NewCommandVerifier(cas), f.clock)
 			check(t, ag.Qualify(t.Context()))
 

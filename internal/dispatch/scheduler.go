@@ -48,9 +48,7 @@ func sameShadowScope(a, b *domain.ID) bool {
 }
 
 func isSystemScopedRole(role domain.RunRole) bool {
-	// RunVerifier joins this set only for the batch-suite run (SPEC §4, requirement
-	// 3): the full suite on main's head once per batch of merges, not tied to any one
-	// dossier's delivery -- an existing verifier run kind, not a new one.
+	// RunVerifier joins this set only for the batch run of a branch (SPEC §4.11).
 	return role == domain.RunProposer || role == domain.RunAuditor || role == domain.RunVerifier
 }
 
@@ -280,7 +278,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 			return EnqueueResult{}, err
 		}
 		for _, existing := range allRuns {
-			if existing.DossierID == nil && existing.Role == role && existing.RuleReview() == asRun.RuleReview() && existing.EndedAt == nil && !replaces(existing.ID) {
+			if existing.DossierID == nil && existing.Role == role && existing.RuleReview() == asRun.RuleReview() && existing.BatchSuite() == asRun.BatchSuite() && existing.EndedAt == nil && !replaces(existing.ID) {
 				return EnqueueResult{
 					Queued:     false,
 					WaitReason: domain.WaitNone,
@@ -450,7 +448,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 			return EnqueueResult{WaitReason: domain.WaitL3, Cause: PlatformRefused}, nil
 		}
 	}
-	filtered := filterArms(nodes, pools, dossierPtr, role, raised, budget.capReached(dossierVal, role, isShadow || isSample), countInFlight(active), now, exclude, nil)
+	filtered := filterArms(servingNodes(nodes, asRun), pools, dossierPtr, role, raised, budget.capReached(dossierVal, role, isShadow || isSample), countInFlight(active), now, exclude, nil)
 	if len(filtered.survivors) == 0 && !((isSample || asRun.RuleReview() != "") && filtered.waitReason == domain.WaitQuota) {
 		cause := filtered.cause
 		if len(filtered.missing) > 0 {
@@ -556,7 +554,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		}
 		detail.Changes = append(detail.Changes, domain.FieldChange{Field: TriggerField, After: raw})
 	}
-	if req.BriefOverride != "" {
+	if req.BriefOverride != "" && !run.SelfContained() {
 		raw, err := json.Marshal(req.BriefOverride)
 		if err != nil {
 			return EnqueueResult{}, err
@@ -582,6 +580,13 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		Actor:      kernelPrincipal,
 		At:         now,
 		Detail:     detail,
+	}
+	if req.keptBrief != "" {
+		ev.Detail.ArtifactHashes = []domain.Hash{req.keptBrief}
+	} else if req.BriefOverride != "" && run.SelfContained() {
+		if err := coord.KeepBrief(ctx, tx, req.CAS, s.ids, &ev, req.BriefOverride); err != nil {
+			return EnqueueResult{}, err
+		}
 	}
 	if err := tx.InsertRun(ctx, run, ev); err != nil {
 		return EnqueueResult{}, err
@@ -645,9 +650,6 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 	objPriority := make(map[domain.ID]int, len(objectives))
 	for _, o := range objectives {
 		objPriority[o.ID] = o.Priority
-		if o.Emergency {
-			objPriority[o.ID] = -1 // P0 outranks every ranked Objective (priorities are nonnegative)
-		}
 	}
 
 	krs, err := tx.KeyResults(ctx)
@@ -958,7 +960,7 @@ queue:
 		if err != nil {
 			return PullResult{}, err
 		}
-		filtered := filterArms(fleetNodes, runPools, dossierPtr, run.Role, raised, "", inFlightByPool, now, exclude, returning)
+		filtered := filterArms(servingNodes(fleetNodes, run), runPools, dossierPtr, run.Role, raised, "", inFlightByPool, now, exclude, returning)
 		if pinned != nil {
 			filtered.survivors = slices.DeleteFunc(filtered.survivors, func(c armCandidate) bool { return c.node.ID != pinned.NodeID })
 		}
@@ -1013,6 +1015,18 @@ queue:
 			}
 			inFlightByPool[selected.pool.ID]++
 			continue
+		}
+		var selfContained string
+		if run.SelfContained() {
+			var kept domain.Hash
+			if selfContained, _, kept, err = queuedBrief(ctx, tx, run); err != nil {
+				return PullResult{}, err
+			}
+			if kept != "" {
+				if selfContained, err = coord.KeptBrief(ctx, req.CAS, kept); err != nil {
+					continue // without its brief this run waits, and the others go on
+				}
+			}
 		}
 		tx := grant
 		expires := now.Add(LeaseTTL)
@@ -1214,7 +1228,12 @@ queue:
 				return PullResult{}, err
 			}
 		}
-		brief, err := s.renderLeaseBrief(ctx, tx, dossierPtr, leased, baseRefs, publishedTargets, reviewChangedPaths)
+		var brief string
+		if selfContained != "" {
+			brief, err = selfContainedBrief(ctx, tx, dossierPtr, leased, selfContained)
+		} else {
+			brief, err = s.renderLeaseBrief(ctx, tx, dossierPtr, leased, baseRefs, publishedTargets, reviewChangedPaths)
+		}
 		if err != nil {
 			return PullResult{}, err
 		}
@@ -1511,7 +1530,7 @@ func (s *scheduler) requeueAfterLeaseLoss(
 	if lost.Provenance != nil && *lost.Provenance != "" {
 		prov = *lost.Provenance
 	}
-	brief, lowest, err := queuedBrief(ctx, tx, lost)
+	brief, lowest, _, err := queuedBrief(ctx, tx, lost)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -1559,7 +1578,7 @@ func tierFlag(ctx context.Context, tx store.Reader, d *domain.Dossier, run domai
 	if run.Role != domain.RunWorker || run.LowestEffort || run.Provenance == nil || *run.Provenance != domain.RunFromRework {
 		return run.LowestEffort, nil
 	}
-	_, lowest, err := queuedBrief(ctx, tx, run)
+	_, lowest, _, err := queuedBrief(ctx, tx, run)
 	return lowest, err
 }
 
@@ -1755,7 +1774,7 @@ func sessionlessBackoff(n int) time.Duration {
 	return d
 }
 
-// ScopeRejectedText reports a broker validateScope failure carried in a receipt.
+// ScopeRejectedText reports a credential scope failure in a receipt of an earlier version.
 // The scope is a fixed configuration (repository and action are required); it is
 // not an expired credential and not a quota miss.
 func ScopeRejectedText(text string) bool {
@@ -2074,7 +2093,7 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 		if req.Run.Provenance != nil && *req.Run.Provenance != "" {
 			prov = *req.Run.Provenance
 		}
-		brief, lowest, err := queuedBrief(ctx, tx, req.Run)
+		brief, lowest, kept, err := queuedBrief(ctx, tx, req.Run)
 		if err != nil {
 			return KernelFailureResult{}, err
 		}
@@ -2084,11 +2103,12 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 			FailoverFrom:  &req.Run.ID,
 			Provenance:    prov,
 			BriefOverride: brief,
+			keptBrief:     kept,
 			LowestEffort:  lowest,
 			Pools:         pools,
 			Now:           now,
 		}
-		if req.Run.CommentReview() {
+		if req.Run.CommentReview() || req.Run.Role == domain.RunAuditor {
 			next.TriggerKind = req.Run.TriggerKind
 		}
 		priorEnd := &runEnd{kind: domain.EventRunCompleted, reasonCode: strings.ToLower(strings.TrimSpace(req.ErrorClass))}
@@ -2120,19 +2140,13 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 // a review result.
 func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run) ([]domain.ID, map[domain.ID]string, map[domain.ID]domain.Hash, map[domain.ID]string, []domain.Hash, error) {
 	if d == nil {
-		if run.Role == domain.RunVerifier && run.ShadowProposalID == nil {
-			shared := map[domain.ID]string{}
-			if repos, err := tx.Repositories(ctx); err == nil {
-				for _, repo := range repos {
-					if entry, err := repo.Target("refs/heads/main"); err == nil {
-						if _, _, ok := entry.SharedGit(); ok {
-							shared[repo.ID] = entry.PublishTo
-						}
-					}
+		if branch := run.BatchSuite(); branch.RepoID != "" {
+			// An unknown repository fails this run on the node; an error here would stop its leases.
+			if repo, err := tx.Repository(ctx, branch.RepoID); err == nil {
+				entry, _ := repo.Target(branch.Branch)
+				if _, _, ok := entry.SharedGit(); ok {
+					return nil, nil, nil, map[domain.ID]string{repo.ID: entry.PublishTo}, nil, nil
 				}
-			}
-			if len(shared) > 0 {
-				return nil, nil, nil, shared, nil, nil
 			}
 		}
 		return nil, nil, nil, nil, nil, nil
@@ -2420,6 +2434,20 @@ func ForReviewer(m domain.Steer) bool {
 	return m.Payload.Note != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(*m.Payload.Note)), "for the reviewer")
 }
 
+// selfContainedBrief adds to the queued brief of a self-contained run what holds at its lease.
+func selfContainedBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, queued string) (string, error) {
+	switch run.Role {
+	case domain.RunAuditor:
+		return resolveQueuedAuditBrief(ctx, tx, run, d, queued)
+	case domain.RunCoordinator:
+		return withCoordinatorContext(ctx, tx, queued)
+	case domain.RunReviewer:
+		_, known, err := loadSpaceContext(ctx, tx, run.Role)
+		return known + queued, err
+	}
+	return queued, nil
+}
+
 func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, published map[domain.ID]string, reviewChangedPaths []string) (string, error) {
 	var knownText string
 	if run.Role == domain.RunWorker || run.Role == domain.RunReviewer {
@@ -2444,6 +2472,8 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 			BaseRef        string                    `json:"base_ref,omitempty"`
 			ScopedBase     string                    `json:"scoped_base,omitempty"`
+			// BaseRefs names the protected branch of each repository in Deliveries.
+			BaseRefs map[domain.ID]string `json:"base_refs,omitempty"`
 			// MainHead tells the node to run a repeated post-merge check on the head of BaseRef.
 			MainHead bool `json:"main_head,omitempty"`
 		}
@@ -2470,9 +2500,14 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 					if err != nil {
 						return "", err
 					}
-					verifier.Deliveries = map[domain.ID]domain.Hash{}
-					for _, repo := range repos {
-						verifier.Deliveries[repo.RepoID] = repo.CommitSHA256
+					verifier.Deliveries, verifier.BaseRefs = map[domain.ID]domain.Hash{}, map[domain.ID]string{}
+					for _, delivered := range repos {
+						verifier.Deliveries[delivered.RepoID] = delivered.CommitSHA256
+						repo, err := tx.Repository(ctx, delivered.RepoID)
+						if err != nil {
+							return "", err
+						}
+						verifier.BaseRefs[repo.ID], _ = ItemBranch(repo, *d) // without one the node finds no base
 					}
 				}
 			}
@@ -2520,9 +2555,10 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				verifier.Checks = d.Intent.Acceptance
 			}
 		} else {
-			// Batch-suite run (SPEC §4, requirement 3): no dossier, no delivery to check
-			// out -- it runs the team's own verifier scripts against the node's checkout
-			// of main instead. sweepBatchSuite never enqueues one when there are none.
+			// A batch run (SPEC §4.11) has no delivery: it runs the team's verifier scripts on
+			// the head of its branch. sweepBatchSuite never enqueues one when there are none.
+			branch := run.BatchSuite()
+			verifier.RepoID, verifier.BaseRef = branch.RepoID, branch.Branch
 			_, policy, err := genome.ReadPolicyPack(ctx, tx, "")
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return "", err
@@ -2546,23 +2582,13 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 
 	var queued string
 	var lowest bool
-	if run.SelfContained() ||
-		run.Role == domain.RunWorker && run.ShadowProposalID == nil {
+	if run.Role == domain.RunWorker && run.ShadowProposalID == nil {
 		var err error
-		if queued, lowest, err = queuedBrief(ctx, tx, run); err != nil {
+		if queued, lowest, _, err = queuedBrief(ctx, tx, run); err != nil {
 			return "", err
 		}
 	}
 	rebaseOnly := rebaseOnly(run, queued, lowest)
-	if queued != "" && run.SelfContained() {
-		if run.Role == domain.RunAuditor {
-			return gateQueuedAuditBrief(ctx, tx, run, d, queued)
-		}
-		if run.Role == domain.RunCoordinator {
-			return withCoordinatorContext(ctx, tx, queued)
-		}
-		return knownText + queued, nil
-	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Policy: %s | Router: %s | Role: %s\n", run.PolicyPackVer, run.RouterStateVer, run.Role)
@@ -2799,18 +2825,8 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		if bc.Omitted > 0 {
 			fmt.Fprintf(&b, "%d more learned rules apply; run: teuet rules\n", bc.Omitted)
 		}
-		if run.Role == domain.RunAuditor {
-			lenses, err := genome.LiveAuditLenses(ctx, tx, genome.AuditLensContents(bc.Lenses))
-			if err != nil {
-				return "", err
-			}
-			for _, lens := range lenses {
-				fmt.Fprintf(&b, "Lens %s: %s\n", lens.Name, lens.Prompt)
-			}
-		} else {
-			for _, lens := range bc.Lenses {
-				fmt.Fprintf(&b, "Lens %s: %s\n", lens.Name, lens.Prompt)
-			}
+		for _, lens := range bc.Lenses {
+			fmt.Fprintf(&b, "Lens %s: %s\n", lens.Name, lens.Prompt)
 		}
 		if len(bc.VerifierScripts) > 0 {
 			b.WriteString("Verifier scripts:\n")
@@ -3204,27 +3220,31 @@ func latestStoppedRepoCommits(ctx context.Context, tx store.Reader, d domain.Dos
 // queuedBrief returns the brief the enqueuing decision attached to the run, if any, and
 // whether that decision asked for the lowest effort. Both live only on the queued event,
 // so this is what keeps a rebase-only rework rebase-only once the run is read back from
-// the store (domain.Run.LowestEffort is not a runs column).
-func queuedBrief(ctx context.Context, tx store.Reader, run domain.Run) (brief string, lowest bool, err error) {
+// the store (domain.Run.LowestEffort is not a runs column). Of a self-contained run it is the
+// hash that coord.KeepBrief left; events from before that hold the text.
+func queuedBrief(ctx context.Context, tx store.Reader, run domain.Run) (brief string, lowest bool, kept domain.Hash, err error) {
 	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: run.DossierID, Kinds: []domain.EventKind{domain.EventRunQueued, domain.EventRunFailover}})
 	if err != nil {
-		return "", false, err
+		return "", false, "", err
 	}
 	for _, row := range rows {
 		if row.EntityID != run.ID {
 			continue
+		}
+		if len(row.Detail.ArtifactHashes) > 0 {
+			kept = row.Detail.ArtifactHashes[0]
 		}
 		lowest = lowest || queuedLowestEffort(row)
 		for _, change := range row.Detail.Changes {
 			switch {
 			case change.Field == "brief" && brief == "":
 				if err := json.Unmarshal(change.After, &brief); err != nil {
-					return "", false, err
+					return "", false, "", err
 				}
 			}
 		}
 	}
-	return brief, lowest || run.LowestEffort, nil
+	return brief, lowest || run.LowestEffort, kept, nil
 }
 
 // rebaseOnly reports a mechanical rebase: lowest effort, with the rebase steps as its queued
@@ -3462,9 +3482,9 @@ func withCoordinatorContext(ctx context.Context, r store.Reader, brief string) (
 	return string(out), err
 }
 
-// Resolve audit lenses from the item's pinned pack and half (or non-comparing active lenses
-// when the audit has no single item) and keep only lenses with a passing evaluation.
-func gateQueuedAuditBrief(ctx context.Context, r store.Reader, run domain.Run, d *domain.Dossier, brief string) (string, error) {
+// resolveQueuedAuditBrief fills in the audit lenses of the item's pinned pack and half, or the
+// non-comparing active lenses when the audit has no single item.
+func resolveQueuedAuditBrief(ctx context.Context, r store.Reader, run domain.Run, d *domain.Dossier, brief string) (string, error) {
 	var pack map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(brief), &pack); err != nil {
 		return "", err
@@ -3492,14 +3512,7 @@ func gateQueuedAuditBrief(ctx context.Context, r store.Reader, run domain.Run, d
 	} else {
 		return "", err
 	}
-	live, err := genome.LiveAuditLenses(ctx, r, lenses)
-	if err != nil {
-		return "", err
-	}
-	if live == nil {
-		live = []genome.AuditLensBrief{}
-	}
-	pack["audit_lenses"], err = json.Marshal(live)
+	pack["audit_lenses"], err = json.Marshal(domain.NonNilSlice(lenses))
 	if err != nil {
 		return "", err
 	}

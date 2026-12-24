@@ -136,25 +136,28 @@ type RunReceipt struct {
 	Probes      []ProbeEvidence
 	// PackagesBrokenOnBase is a verifier's sorted list of at most MaxPackagesBrokenOnBase
 	// packages its scoped check skipped because they also fail on the base commit.
-	PackagesBrokenOnBase   []string          `json:"packages_broken_on_base,omitempty"`
-	Approach               string            // worker's one-paragraph approach mapping the change to each numbered requirement (domain.AttemptApproachNotReported when absent)
-	UsageScope             domain.UsageScope `json:"usage_scope,omitempty"`
-	Tokens                 *int64
-	TokensBeforeFirstWrite *int64 `json:"tokens_before_first_write,omitempty"`
-	ContextTokens          *int64 `json:"context_tokens,omitempty"` // what the session holds at its end (SPEC §8.7)
-	Cost                   *float64
-	CostBasis              *domain.Basis
-	SessionID              string
-	WorktreePath           string
-	ChangedPaths           []string
-	FileStats              []domain.FileStat         `json:"file_stats,omitempty"`
-	PatchIdentity          domain.Hash               `json:"patch_identity,omitempty"`
-	RepoPatchIdentities    map[domain.ID]domain.Hash `json:"repo_patch_identities,omitempty"`
-	PatchWithheld          string                    `json:"patch_withheld,omitempty"`
-	ErrorClass             string
-	ErrorMessage           string
-	Shortcuts              map[domain.Shortcut]string `json:",omitempty"` // Run.Shortcuts
-	RetryAt                *time.Time
+	PackagesBrokenOnBase []string `json:"packages_broken_on_base,omitempty"`
+	// RepoPackagesBrokenOnBase is that list for each repository of an item with several, at most
+	// MaxPackagesBrokenOnBase packages together.
+	RepoPackagesBrokenOnBase map[domain.ID][]string `json:"repo_packages_broken_on_base,omitempty"`
+	Approach                 string                 // worker's one-paragraph approach mapping the change to each numbered requirement (domain.AttemptApproachNotReported when absent)
+	UsageScope               domain.UsageScope      `json:"usage_scope,omitempty"`
+	Tokens                   *int64
+	TokensBeforeFirstWrite   *int64 `json:"tokens_before_first_write,omitempty"`
+	ContextTokens            *int64 `json:"context_tokens,omitempty"` // what the session holds at its end (SPEC §8.7)
+	Cost                     *float64
+	CostBasis                *domain.Basis
+	SessionID                string
+	WorktreePath             string
+	ChangedPaths             []string
+	FileStats                []domain.FileStat         `json:"file_stats,omitempty"`
+	PatchIdentity            domain.Hash               `json:"patch_identity,omitempty"`
+	RepoPatchIdentities      map[domain.ID]domain.Hash `json:"repo_patch_identities,omitempty"`
+	PatchWithheld            string                    `json:"patch_withheld,omitempty"`
+	ErrorClass               string
+	ErrorMessage             string
+	Shortcuts                map[domain.Shortcut]string `json:",omitempty"` // Run.Shortcuts
+	RetryAt                  *time.Time
 	// InstructionSurfaceDigest is the adapter's own report (plugin.Handshake) of the digest
 	// of the node owner's user-level instructions, memory, skills, hooks, and MCP config it
 	// would load outside the project (dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). Empty means the
@@ -163,7 +166,7 @@ type RunReceipt struct {
 }
 
 // VerdictRequest anchors a judgment to a known artifact in the current intent. It may
-// answer an open Ask or resolve a steer conflict if authorized (SPEC §2.4, §7.2, §13.1).
+// answer an open Ask or resolve a steer conflict if authorized (SPEC §2.4, §7.1, §13.1).
 type VerdictRequest struct {
 	DossierID          domain.ID
 	IntentRev          domain.Revision
@@ -377,8 +380,7 @@ type L3SwitchRequest struct {
 // 1): the acting L3's own journal content for its own successor session (status vs goals,
 // ordered todos, decisions/owner directions, lessons — the author's own structure, stored
 // as-is) and whether it is ready to rotate onto. Owner is the member it is filed under; empty
-// resolves the same way L3Brief's does (the acting human, or the member an L3/headless-L3
-// principal's current token names).
+// means the actor's own member.
 type L3JournalRequest struct {
 	Owner           domain.ID
 	Content         string
@@ -553,13 +555,6 @@ type ApplyCoordinatorDecisionResult struct {
 	Attempt       *domain.Attempt
 }
 
-// DeadmanAlertRequest posts a missed-digest alarm from the independent dead-man process (SPEC §8.2).
-type DeadmanAlertRequest struct {
-	PeriodKey string
-	Addressee domain.ID
-	Message   string
-}
-
 // SubmitAuditFindingsRequest submits structured findings from a leased cross-vendor auditor run (SPEC §5.2–§5.4).
 type SubmitAuditFindingsRequest struct {
 	RunID      domain.ID
@@ -600,14 +595,6 @@ type AddEvalCaseRequest struct {
 	Description     string
 	PatternTags     []string
 	RecordedAt      time.Time
-}
-
-// EvaluateColdStartRequest scores auditor predictions against held-out eval_cases using a time-based split (SPEC §5.7).
-type EvaluateColdStartRequest struct {
-	PolicyPackVer     string
-	LensID            domain.ID
-	SplitAt           time.Time
-	PredictedFindings map[domain.ID]domain.AuditCategory
 }
 
 // SubmitProposalRequest submits a candidate evolution proposal from a leased proposer run or a human (SPEC §6.3, §6.9–§6.10).
@@ -665,18 +652,16 @@ type IssueTokenRequest struct {
 	ExpiresAt *time.Time        `json:"expires_at,omitempty"`
 }
 
-// UpsertMemberRequest creates or updates a teammate's timezone, deputy, headless L3 posture,
-// and personal notification/authorization preferences (SPEC §6.1, §7.6–§7.7).
+// UpsertMemberRequest creates or updates a teammate's timezone, deputy, and personal notification/authorization preferences (SPEC §6.1, §7.6–§7.7).
 type UpsertMemberRequest struct {
 	MemberID           domain.ID       `json:"member_id"`
 	Timezone           string          `json:"timezone"`
 	DeputyID           *domain.ID      `json:"deputy_id,omitempty"`
-	HeadlessL3         bool            `json:"headless_l3"`
 	NotificationPrefs  json.RawMessage `json:"notification_prefs,omitempty"`
 	AuthorizationPrefs json.RawMessage `json:"authorization_prefs,omitempty"`
 }
 
-// CreateGrantRequest creates a human-authored pre-authorization grant for an L3 principal (SPEC §2.4, §9.7).
+// CreateGrantRequest creates a human-authored pre-authorization grant for a member's supervisor (SPEC §2.4, §9.7).
 type CreateGrantRequest struct {
 	GranteeID domain.ID   `json:"grantee_id"`
 	Scope     string      `json:"scope"`
@@ -698,8 +683,6 @@ type JoinRequest struct {
 	DeputyID       *domain.ID           `json:"deputy_id,omitempty"`
 	HumanTokenHash domain.Hash          `json:"human_token_hash"`
 	L3TokenHash    *domain.Hash         `json:"l3_token_hash,omitempty"`
-	L3PrincipalID  domain.ID            `json:"l3_principal_id,omitempty"`
-	HeadlessL3     bool                 `json:"headless_l3,omitempty"`
 	Node           *RegisterNodeRequest `json:"node,omitempty"`
 }
 
@@ -738,18 +721,11 @@ const (
 // teamPageSize is the fixed page length every TeamView history list caps to (SPEC §14.1).
 const teamPageSize = 50
 
-// SnapshotRequest configures an allowlisted, redacted external snapshot export (SPEC §14.3).
-type SnapshotRequest struct {
-	Window domain.TimeRange `json:"window"`
-}
-
 // Commands is the sole mutation entry point. Principals come from trusted in-process
 // authentication rather than command data. Ingest and Sweep are internal L0 calls (SPEC §1.3 K1, §9.2).
 type Commands interface {
 	CreateObjective(ctx context.Context, actor domain.Principal, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error)
 	SetObjectivePriority(ctx context.Context, actor domain.Principal, objectiveID domain.ID, priority int, relay ...domain.MessageRelay) error
-	SetObjectiveEmergency(ctx context.Context, actor domain.Principal, objectiveID domain.ID, emergency bool) error
-	SetAlias(ctx context.Context, actor domain.Principal, kind domain.EntityKind, id domain.ID, alias string) error
 	CreateKeyResult(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error)
 	EditObjective(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) error
 	SetObjectiveClosed(ctx context.Context, actor domain.Principal, objectiveID domain.ID, closed bool, relay ...domain.MessageRelay) error
@@ -818,14 +794,12 @@ type Commands interface {
 	RecordSideEffect(context.Context, domain.Principal, RecordSideEffectRequest) (domain.SideEffect, error)
 	ResolveSideEffect(context.Context, domain.Principal, ResolveSideEffectRequest) (domain.SideEffect, error)
 	ApplyCoordinatorDecision(context.Context, domain.Principal, ApplyCoordinatorDecisionRequest) (ApplyCoordinatorDecisionResult, error)
-	RecordDeadmanAlert(context.Context, domain.Principal, DeadmanAlertRequest) (domain.Alert, error)
 
 	// Self-review and evolution commands (SPEC §5, §6).
 	SubmitAuditFindings(context.Context, domain.Principal, SubmitAuditFindingsRequest) ([]domain.AuditFinding, error)
 	DecideFinding(context.Context, domain.Principal, DecideFindingRequest) (domain.AuditFinding, error)
 	ReviewBlindSample(context.Context, domain.Principal, ReviewBlindSampleRequest) (domain.BlindSample, error)
 	AddEvalCase(context.Context, domain.Principal, AddEvalCaseRequest) (domain.EvalCase, error)
-	EvaluateAuditColdStart(context.Context, domain.Principal, EvaluateColdStartRequest) (domain.ColdStartEvalReport, error)
 	SubmitProposal(context.Context, domain.Principal, SubmitProposalRequest) (domain.Proposal, error)
 	RunProposalReplay(ctx context.Context, actor domain.Principal, proposalID domain.ID) (domain.Proposal, error)
 	RecordShadowResult(context.Context, domain.Principal, RecordShadowResultRequest) (domain.ShadowObservation, error)
@@ -875,9 +849,7 @@ type Queries interface {
 	// KnownHistory lists every version of the space's "what holds now" page.
 	KnownHistory(context.Context) ([]domain.KnownVersion, error)
 	WaitInbox(ctx context.Context, actor domain.Principal, req WaitInboxRequest) (domain.WaitInboxResult, error)
-	MineView(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.MineView, error)
 	AttentionView(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.AttentionView, error)
-	ExternalSnapshot(context.Context, SnapshotRequest) (domain.ExternalSnapshot, error)
 	ArtifactContent(ctx context.Context, sha256 domain.Hash) (domain.Artifact, []byte, error)
 	// NodeArtifact returns the stored bytes of an artifact linked to an item the node holds a live lease on.
 	NodeArtifact(ctx context.Context, actor domain.Principal, sha256 domain.Hash) ([]byte, error)

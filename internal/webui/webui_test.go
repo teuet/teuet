@@ -55,7 +55,7 @@ func TestWebShellStaticFS(t *testing.T) {
 	assertExports("lib/api.js", []string{
 		"getHealth", "getMe", "loginSession", "logoutSession",
 		"getNow", "getGoals", "getDossier", "getTeam", "getEfficiency", "getEvolution",
-		"getAudit", "getArtifact", "exportSnapshot",
+		"getAudit", "getArtifact",
 		"connectEventStream",
 	})
 	// The portal is read-only: the API client must not export any decision/mutation endpoint.

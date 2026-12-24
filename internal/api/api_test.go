@@ -58,8 +58,6 @@ func newTestKernel() *testKernel {
 	principal := func(id domain.ID, kind domain.PrincipalKind) domain.AuthenticatedPrincipal {
 		return domain.AuthenticatedPrincipal{Principal: domain.Principal{ID: id, Kind: kind}, Owner: ownerID}
 	}
-	headlessAuth := principal("headless", domain.PrincipalL3)
-	headlessAuth.Scope.HeadlessL3 = true
 	runAuth := principal(runID, domain.PrincipalRun)
 	runAuth.Scope = domain.TokenScope{RunID: ptr(runID), DossierID: ptr(dossierID), LeaseEpoch: ptr(int64(4))}
 	inviteAuth := principal("invite:one", domain.PrincipalHuman)
@@ -68,14 +66,13 @@ func newTestKernel() *testKernel {
 	return &testKernel{
 		rev: 1,
 		auth: map[domain.Hash]domain.AuthenticatedPrincipal{
-			TokenHash("human-secret"):    principal(ownerID, domain.PrincipalHuman),
-			TokenHash("l3-secret"):       principal("l3-1", domain.PrincipalL3),
-			TokenHash("l3-other"):        principal("l3-2", domain.PrincipalL3),
-			TokenHash("headless-secret"): headlessAuth,
-			TokenHash("run-secret"):      runAuth,
-			TokenHash("node-secret"):     principal(nodeID, domain.PrincipalNode),
-			TokenHash("invite-secret"):   inviteAuth,
-			TokenHash("viewer-secret"):   principal("viewer-1", domain.PrincipalViewer),
+			TokenHash("human-secret"):  principal(ownerID, domain.PrincipalHuman),
+			TokenHash("l3-secret"):     principal("l3-1", domain.PrincipalL3),
+			TokenHash("l3-other"):      principal("l3-2", domain.PrincipalL3),
+			TokenHash("run-secret"):    runAuth,
+			TokenHash("node-secret"):   principal(nodeID, domain.PrincipalNode),
+			TokenHash("invite-secret"): inviteAuth,
+			TokenHash("viewer-secret"): principal("viewer-1", domain.PrincipalViewer),
 		},
 	}
 }
@@ -123,10 +120,6 @@ func (f *testKernel) DossierView(_ context.Context, id domain.ID) (domain.Dossie
 }
 
 func (f *testKernel) RecordItemRead(context.Context, domain.Principal, domain.ID) error { return nil }
-
-func (f *testKernel) ExternalSnapshot(context.Context, kernel.SnapshotRequest) (domain.ExternalSnapshot, error) {
-	return domain.ExternalSnapshot{SnapshotVersion: domain.SnapshotVersion}, nil
-}
 
 func (f *testKernel) AnswerAsk(_ context.Context, actor domain.Principal, req kernel.AskAnswer) (domain.Ask, error) {
 	if actor.Kind == domain.PrincipalL3 && req.Option != "rerun_check" {
@@ -307,18 +300,11 @@ func TestCredentialMatrix(t *testing.T) {
 		{"unknown token", "nope", "GET", "/api/v1/views/now", "", 401},
 		{"node cannot read views", "node-secret", "GET", "/api/v1/views/now", "", 403},
 		{"l3 reads", "l3-secret", "GET", "/api/v1/views/now", "", 200},
-		{"headless reads", "headless-secret", "GET", "/api/v1/views/now", "", 200},
 		{"l3 records what it read", "l3-secret", "POST", "/api/v1/dossiers/dossier-1/read", "{}", 200},
 		{"L0 checks the session of a human read", "human-secret", "POST", "/api/v1/dossiers/dossier-1/read", "{}", 200},
 		{"node read is refused", "node-secret", "POST", "/api/v1/dossiers/dossier-1/read", "{}", 403},
-		{"human snapshot", "human-secret", "GET", "/api/v1/snapshot", "", 200},
-		{"l3 snapshot", "l3-secret", "GET", "/api/v1/snapshot", "", 403},
 		{"invite withheld from API", "invite-secret", "GET", "/api/v1/auth/me", "", 403},
 		{"invite bound to member", "invite-secret", "POST", "/api/v1/join", `{"member_id":"other"}`, 403},
-		{"headless cannot create KR", "headless-secret", "POST", "/api/v1/key-results", "{}", 403},
-		{"headless appends", "headless-secret", "POST", "/api/v1/dossiers/dossier-1/steer", `{"kind":"append_only","scope":"info"}`, 200},
-		{"headless cannot cancel", "headless-secret", "POST", "/api/v1/dossiers/dossier-1/steer", `{"scope":"cancel"}`, 403},
-		{"headless cannot relay verdict", "headless-secret", "POST", "/api/v1/verdicts", `{"provenance":"human-relayed"}`, 403},
 		{"l3 cannot write a human verdict", "l3-secret", "POST", "/api/v1/verdicts", `{"provenance":"human"}`, 403},
 		{"l3 can relay verdict", "l3-secret", "POST", "/api/v1/verdicts", `{"provenance":"human-relayed"}`, 200},
 		{"l3 cannot answer Ask", "l3-secret", "POST", "/api/v1/asks/one/answer", `{"option":"yes"}`, 403},

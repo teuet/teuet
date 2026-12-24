@@ -228,15 +228,15 @@ func TestSecurityBaselineNoPlaintextTokensInLedger(t *testing.T) {
 		t.Fatalf("issue invite token: %v", err)
 	}
 
-	// Join: the invite mints a human, headless-L3 and node token for the new teammate.
+	// Join: the invite mints a human, L3 and node token for the new teammate.
 	humanRaw, humanHash, _ := GenerateToken()
 	l3Raw, l3Hash, _ := GenerateToken()
 	nodeRaw, nodeHash, _ := GenerateToken()
 	inviteActor := domain.Principal{ID: invite.ID, Kind: domain.PrincipalHuman}
 	if _, err := f.svc.Join(ctx, inviteActor, kernel.JoinRequest{
 		MemberID: "teammate-1", Timezone: "UTC", HumanTokenHash: humanHash,
-		L3PrincipalID: "l3-teammate", L3TokenHash: &l3Hash, HeadlessL3: true,
-		Node: &kernel.RegisterNodeRequest{ID: "teammate-node", TokenHash: nodeHash, Runtimes: []string{"local"}},
+		L3TokenHash: &l3Hash,
+		Node:        &kernel.RegisterNodeRequest{ID: "teammate-node", TokenHash: nodeHash, Runtimes: []string{"local"}},
 	}); err != nil {
 		t.Fatalf("join: %v", err)
 	}

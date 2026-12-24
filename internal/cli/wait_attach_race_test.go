@@ -200,7 +200,7 @@ func TestL3WaitTimesOutDuringRead(t *testing.T) {
 	svc := kernel.New(db, fixedClock{}, localIDs{owner.ID}, kernel.Config{}, nil, nil)
 	ctx, cancel := context.WithDeadline(t.Context(), time.Unix(0, 0))
 	defer cancel()
-	for _, who := range []domain.Principal{owner, {Kind: domain.PrincipalL3, ID: "alice-l3"}} {
+	for _, who := range []domain.Principal{owner, {Kind: domain.PrincipalL3, ID: "alice"}} {
 		result, err := svc.WaitInbox(ctx, who, kernel.WaitInboxRequest{Cursor: 7})
 		if err != nil || !result.TimedOut || result.Cursor != 7 {
 			t.Errorf("wait of %s = %+v, %v; want timed out at cursor 7", who.Kind, result, err)

@@ -305,8 +305,11 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 			}
 		}
 	}
-	if len(req.PackagesBrokenOnBase) > domain.MaxPackagesBrokenOnBase ||
-		(len(req.PackagesBrokenOnBase) > 0 && run.Role != domain.RunVerifier) {
+	broken := len(req.PackagesBrokenOnBase)
+	for _, packages := range req.RepoPackagesBrokenOnBase {
+		broken += len(packages)
+	}
+	if broken > domain.MaxPackagesBrokenOnBase || (broken > 0 && run.Role != domain.RunVerifier) {
 		return receiptEvidence{}, invalid("packages broken on base need a verifier receipt of at most 20 packages")
 	}
 	if len(req.Probes) > 0 && (run.Role != domain.RunVerifier || req.Outcome != domain.RunSucceeded) {
@@ -458,7 +461,9 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 				return saved, err
 			}
 			if batchSuite {
-				c.s.notifyBatchSuiteResult(ctx, req.Probes)
+				if err := c.notifyBatchSuiteResult(saved, req.Probes); err != nil {
+					return domain.Run{}, err
+				}
 			}
 			if dossierless {
 				return saved, c.recordRuleReview(saved, req)
@@ -474,6 +479,18 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			if c.s.fleetMode() && (req.ErrorClass == "quota" || req.ErrorClass == "auth") && saved.PoolID != "" {
 				if err := c.openPoolCircuitForError(saved.PoolID, req.ErrorClass, req.RetryAt, d); err != nil {
 					return domain.Run{}, err
+				}
+				if saved.Role == domain.RunAuditor && req.Outcome == domain.RunFailed &&
+					saved.IntentRev == d.Intent.Rev && s.cfg.Dispatch != nil {
+					pools, err := c.currentPools()
+					if err != nil {
+						return domain.Run{}, err
+					}
+					if _, err := s.cfg.Dispatch.ClassifyKernelFailure(ctx, c.tx, dispatch.KernelFailureRequest{
+						Run: saved, Dossier: d, ErrorClass: req.ErrorClass, Pools: pools, Now: c.at,
+					}); err != nil {
+						return domain.Run{}, err
+					}
 				}
 			}
 			return saved, nil
@@ -736,7 +753,12 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 	}
 	if len(d.RepoTargets) != 1 {
-		req.PackagesBrokenOnBase = nil // an item with several repositories records nothing
+		req.PackagesBrokenOnBase = nil // nothing says which of several repositories they belong to
+	}
+	for id := range req.RepoPackagesBrokenOnBase {
+		if !slices.ContainsFunc(d.RepoTargets, func(t domain.RepoTarget) bool { return t.RepoID == id }) {
+			return domain.Run{}, invalid(fmt.Sprintf("packages broken on base name repository %q, which the item does not change", id))
+		}
 	}
 	run, err = c.settleReceipt(run, req, evidence)
 	if err != nil {
@@ -1012,10 +1034,6 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			}
 		}
 		if run.Role == domain.RunMerge {
-			// Counts toward the batch-suite trigger (SPEC §4, requirement 3): a soft,
-			// in-process throttle, not a ledger mutation, so it is bumped outside the
-			// transaction's own K3 guarantees.
-			c.s.recordMergeCompletion(c.at)
 			if d.State == domain.DossierDelivered {
 				released, err := dispatch.DependencyReleased(c.ctx, c.tx, d)
 				if err != nil {
@@ -1162,7 +1180,7 @@ func (c command) completeIsolatedRun(run domain.Run, req RunReceipt, evidence re
 			return domain.Run{}, err
 		}
 	}
-	req.PackagesBrokenOnBase = nil // a run without an item has no repository to blame
+	req.PackagesBrokenOnBase, req.RepoPackagesBrokenOnBase = nil, nil // no current item to report for
 	run, err := c.settleReceipt(run, req, evidence)
 	if err != nil {
 		return domain.Run{}, err
@@ -1245,6 +1263,14 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 	if len(req.PackagesBrokenOnBase) > 0 {
 		raw, _ := json.Marshal(req.PackagesBrokenOnBase)
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.PackagesBrokenOnBaseField, After: raw})
+	}
+	if len(req.RepoPackagesBrokenOnBase) > 0 {
+		raw, _ := json.Marshal(req.RepoPackagesBrokenOnBase)
+		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.RepoPackagesBrokenOnBaseField, After: raw})
+	}
+	if failed := failedChecks(req.Probes); len(failed) > 0 && run.BatchSuite().RepoID != "" {
+		raw, _ := json.Marshal(failed)
+		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: failedChecksField, After: raw})
 	}
 	if len(req.RepoDeliveries) > 0 {
 		raw, err := json.Marshal(req.RepoDeliveries)

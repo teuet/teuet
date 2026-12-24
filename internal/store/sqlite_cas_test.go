@@ -97,7 +97,7 @@ func TestReadOnlyLedgerRefusesWrites(t *testing.T) {
 		return nil
 	}), ErrReadOnly)
 	equal(t, db.RecordHeartbeat(ctx, domain.NodeHeartbeat{NodeID: "node", LastSeenAt: testTime}, testTime, nil), ErrReadOnly)
-	equal(t, db.RecordL3Heartbeat(ctx, "l3-1", testActor.ID, testTime), ErrReadOnly)
+	equal(t, db.RecordL3Heartbeat(ctx, testActor.ID, testTime), ErrReadOnly)
 }
 
 func TestConcurrentCASAndAuditDelta(t *testing.T) {

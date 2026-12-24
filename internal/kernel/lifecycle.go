@@ -324,11 +324,7 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 		}
 		strangerRemark := false
 		if req.Scope == domain.SteerInfo && !req.Payload.Decision && req.Payload.Replaces == nil {
-			allowed, err := c.mayChangeItem(d.Owner)
-			if err != nil {
-				return steer.Result{}, err
-			}
-			if !allowed {
+			if !c.mayChangeItem(d.Owner) {
 				strangerRemark = true
 				req.Live = false
 				req.TargetRunID = nil
@@ -364,7 +360,7 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 				if result.Steer.Payload.Note != nil {
 					note = *result.Steer.Payload.Note
 				}
-				msg := fmt.Sprintf("Remark on %s from %s: %s", d.Handle.Handle, actor.ID, note)
+				msg := fmt.Sprintf("Remark on %s from %s: %s", d.Handle.Handle, actor, note)
 				if err := c.notifyMember(d.Owner, domain.EntitySteer, result.Steer.ID, &d.ID, msg); err != nil {
 					return steer.Result{}, err
 				}

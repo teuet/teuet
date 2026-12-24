@@ -21,7 +21,7 @@ func TestOwnersSupervisorReportsDefectOnClosedItem(t *testing.T) {
 	const own, other = "alice-l3-token", "bob-l3-token"
 	issue := func(owner domain.Principal, raw string) domain.PrincipalToken {
 		token, err := f.svc.IssueToken(ctx, owner, kernel.IssueTokenRequest{
-			Owner: owner.ID, Principal: domain.Principal{ID: owner.ID + "-l3", Kind: domain.PrincipalL3}, TokenHash: TokenHash(raw),
+			Owner: owner.ID, Principal: domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}, TokenHash: TokenHash(raw),
 		})
 		if err != nil {
 			t.Fatal(err)

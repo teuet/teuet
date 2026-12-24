@@ -1310,7 +1310,7 @@ func TestReplacementKeepsBriefAndEffort(t *testing.T) {
 		if rep.LowestEffort != wantLowest {
 			t.Fatalf("replacement LowestEffort = %v, want %v", rep.LowestEffort, wantLowest)
 		}
-		brief, lowest, err := queuedBrief(ctx, tx, *rep)
+		brief, lowest, _, err := queuedBrief(ctx, tx, *rep)
 		if err != nil {
 			t.Fatalf("queuedBrief error: %v", err)
 		}

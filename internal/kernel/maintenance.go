@@ -366,7 +366,7 @@ func (c command) sweepCoalesce() error {
 	if err := coord.CancelStrandedRuns(c.ctx, c.tx, c.s.ids, c.at); err != nil {
 		return err
 	}
-	if _, err := c.s.cfg.Coord.CloseWindow(c.ctx, c.tx, "", c.at); err != nil {
+	if _, err := c.s.cfg.Coord.CloseWindow(c.ctx, c.tx, c.s.cfg.CAS, "", c.at); err != nil {
 		return err
 	}
 	if c.s.cfg.Dispatch != nil {
@@ -460,7 +460,7 @@ func (c command) sweepTimeouts() error {
 	return c.sweepWorkRequestReminders()
 }
 
-// sweepDigests emits each addressee's daily dead-man digest and, unless their configured quiet
+// sweepDigests emits each addressee's daily digest and, unless their configured quiet
 // hours (notification_prefs.quiet) are active right now in their own local time, their current
 // P1 batch digest. Both period keys are computed in the member's Timezone, not UTC (SPEC §7.4,
 // §8.2, §7.6-§7.7): the daily digest lands at local morning, and P1 batches are 4h local. A P1
@@ -485,7 +485,7 @@ func (c command) sweepDigests() error {
 	}
 	fleet := len(addressees) == 0
 	if fleet {
-		// Always record a daily dead-man digest, including on an empty ledger.
+		// Always record a daily digest, including on an empty ledger.
 		addressees = []domain.ID{"fleet"}
 	}
 	tokenWaste := sync.OnceValues(c.tokenWaste)

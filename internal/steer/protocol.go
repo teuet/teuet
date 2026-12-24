@@ -241,14 +241,14 @@ func inCorrectionWindow(at, now time.Time) bool {
 
 const interruptedReason = "interrupted"
 
-func correctionLimit(ctx context.Context, tx store.Tx, dossierID domain.ID, candidate domain.Steer) (time.Time, bool, error) {
+func correctionLimit(ctx context.Context, tx store.Tx, dossierID domain.ID, candidate domain.Steer, byMember func(domain.Principal) domain.Principal) (time.Time, bool, error) {
 	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &dossierID, Kinds: []domain.EventKind{domain.EventSteerApplied}})
 	if err != nil {
 		return time.Time{}, false, err
 	}
 	var times []time.Time
 	for _, row := range rows {
-		if row.Actor.ID == candidate.Author.ID && row.Detail.ReasonCode == interruptedReason &&
+		if byMember(row.Actor) == byMember(candidate.Author) && row.Detail.ReasonCode == interruptedReason &&
 			inCorrectionWindow(row.At, candidate.CreatedAt) {
 			times = append(times, row.At)
 		}
@@ -269,7 +269,7 @@ func samePosition(first, second domain.Steer) bool {
 		(a == domain.SteerReactivate && b == domain.SteerPark)
 }
 
-func previousPosition(history []domain.Steer, dossier domain.Dossier, candidate domain.Steer) *domain.Steer {
+func previousPosition(history []domain.Steer, dossier domain.Dossier, candidate domain.Steer, byMember func(domain.Principal) domain.Principal) *domain.Steer {
 	var previous *domain.Steer
 	for i := range history {
 		prior := &history[i]
@@ -278,7 +278,7 @@ func previousPosition(history []domain.Steer, dossier domain.Dossier, candidate 
 			previous = prior
 		}
 	}
-	if previous != nil && previous.Author.ID != candidate.Author.ID && replacesPosition(*previous, candidate, dossier) {
+	if previous != nil && byMember(previous.Author) != byMember(candidate.Author) && replacesPosition(*previous, candidate, dossier) {
 		return previous
 	}
 	return nil

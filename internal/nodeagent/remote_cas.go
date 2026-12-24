@@ -17,19 +17,6 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 )
 
-// UploadArtifactToPresignedURL verifies and uploads the exact, already-addressed CAS bytes (SPEC §4.1, §9.5, §11.3).
-// An artifact that still needs redaction must be given a new content address before upload.
-func UploadArtifactToPresignedURL(ctx context.Context, presigner CASPresigner, httpClient *http.Client, casRoot string, artifact domain.Artifact) error {
-	if presigner == nil {
-		return errors.New("CAS presigner is required")
-	}
-	artifact, content, err := prepareUpload(ctx, nil, casRoot, artifact, cas.ScanContent, false)
-	if err != nil {
-		return err
-	}
-	return putPresigned(ctx, presigner, httpClient, artifact, content)
-}
-
 type evidenceWithheldError struct {
 	checkID  domain.ID
 	ruleKind string
@@ -59,7 +46,7 @@ func (a *agent) uploadReceiptArtifacts(ctx context.Context, receipt *kernel.RunR
 	}
 	readdressed := make(map[domain.Hash]domain.Hash)
 	for i, draft := range receipt.Artifacts {
-		artifact, content, err := prepareUpload(ctx, &a.store, a.cfg.CASRoot, draft, a.scanContent, true)
+		artifact, content, err := prepareUpload(ctx, &a.store, a.cfg.CASRoot, draft, a.scanContent)
 		if err != nil {
 			var withheld *evidenceWithheldError
 			if errors.As(err, &withheld) {
@@ -92,7 +79,7 @@ func (a *agent) uploadReceiptArtifacts(ctx context.Context, receipt *kernel.RunR
 }
 
 func prepareUpload(ctx context.Context, store *nodeStore, root string, artifact domain.Artifact,
-	scan func(domain.ArtifactType, []byte) ([]byte, domain.SecretScan), draft bool,
+	scan func(domain.ArtifactType, []byte) ([]byte, domain.SecretScan),
 ) (domain.Artifact, []byte, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.Artifact{}, nil, err
@@ -102,7 +89,7 @@ func prepareUpload(ctx context.Context, store *nodeStore, root string, artifact 
 		return domain.Artifact{}, nil, err
 	}
 	// Commit artifacts also include the legacy multi-repo manifest whose hash the kernel checks.
-	canReaddress := draft && artifact.Type != domain.ArtifactCommit
+	canReaddress := artifact.Type != domain.ArtifactCommit
 	body := content
 	if canReaddress {
 		prefix, _ := cas.Envelope(artifact.Type, artifact.SchemaVer, nil)

@@ -114,7 +114,7 @@ var teamDecisionAuditKinds = []domain.EventKind{
 	domain.EventVerdictRecorded, domain.EventVerdictDenied, domain.EventMemberUpdated, domain.EventMemberJoined,
 	domain.EventFindingActed, domain.EventFindingDismissed, domain.EventOKREntered, domain.EventOKREdited,
 	domain.EventOKRPrioritySet, domain.EventOKRClosed, domain.EventOKRReopened, domain.EventOKRMoved,
-	domain.EventOKREmergencySet, domain.EventAliasSet, domain.EventDossierMoved, domain.EventDossierTransferred,
+	domain.EventDossierMoved, domain.EventDossierTransferred,
 	domain.EventL3JournalSet,
 }
 
@@ -285,7 +285,7 @@ func (s *service) TeamView(ctx context.Context, filter TeamFilter) (domain.TeamV
 			return view, err
 		}
 
-		view.Members, err = teamMembers(ctx, r, dossiers, tokens, l3Heartbeats, hostedL3Leases, hostedL3Heartbeats, view.Nodes, filter.MemberID, at)
+		view.Members, err = teamMembers(ctx, r, dossiers, l3Heartbeats, hostedL3Leases, hostedL3Heartbeats, view.Nodes, filter.MemberID, at)
 		if err != nil {
 			return view, err
 		}
@@ -468,7 +468,7 @@ func filterRelayedRows(ctx context.Context, r store.Reader, all []domain.Verdict
 	return out, nil
 }
 
-func teamMembers(ctx context.Context, r store.Reader, dossiers []domain.Dossier, tokens []domain.PrincipalToken,
+func teamMembers(ctx context.Context, r store.Reader, dossiers []domain.Dossier,
 	l3Heartbeats []domain.L3Heartbeat, hostedL3Leases []domain.HostedL3Lease, hostedL3Heartbeats []domain.HostedL3Heartbeat,
 	nodes []domain.NodeStatus, filter *domain.ID, at time.Time) ([]domain.TeamMemberStatus, error) {
 	members, err := r.TeamMembers(ctx)
@@ -479,15 +479,6 @@ func teamMembers(ctx context.Context, r store.Reader, dossiers []domain.Dossier,
 	for _, node := range nodes {
 		if node.Healthy {
 			online[node.Owner]++
-		}
-	}
-	active := make(map[domain.ID]map[domain.ID]bool)
-	for _, tok := range tokens {
-		if tok.Principal.Kind == domain.PrincipalL3 && credentialActive(tok.CreatedAt, tok.ExpiresAt, tok.RevokedAt, at) {
-			if active[tok.Owner] == nil {
-				active[tok.Owner] = make(map[domain.ID]bool)
-			}
-			active[tok.Owner][tok.Principal.ID] = true
 		}
 	}
 	presence := audit.MemberL3Presence(l3Heartbeats, hostedL3Heartbeats, at)
@@ -513,9 +504,7 @@ func teamMembers(ctx context.Context, r store.Reader, dossiers []domain.Dossier,
 			continue
 		}
 		member.NotificationPrefs, member.AuthorizationPrefs = nil, nil
-		status := domain.TeamMemberStatus{
-			Member: member, OnlineNodes: online[member.ID], ActiveL3Count: len(active[member.ID]),
-		}
+		status := domain.TeamMemberStatus{Member: member, OnlineNodes: online[member.ID]}
 		if last := lastActivity[member.ID]; !last.IsZero() {
 			status.LastActivityAt = &last
 		}
@@ -729,7 +718,7 @@ func teamDecisions(ctx context.Context, r store.Reader, rows []domain.AuditRow, 
 					text = row.Detail.ReasonCode
 				}
 			}
-			add(row.EventID, row.Actor.ID, "known", row.At, domain.TeamDecisionItem{Text: redact(text)}, row.EventID)
+			add(row.EventID, domain.ID(row.Actor.String()), "known", row.At, domain.TeamDecisionItem{Text: redact(text)}, row.EventID)
 			continue
 		}
 		if row.Actor.Kind != domain.PrincipalHuman || !metrics.InWindow(row.At, window) {

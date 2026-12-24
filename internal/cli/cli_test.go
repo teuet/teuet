@@ -36,13 +36,11 @@ func TestUsageListsEveryOperatorCommand(t *testing.T) {
 		"node runs",
 		"node attach",
 		"publisher check",
-		"deadman",
 		"ledger backup",
 		"ledger verify",
-		"objective add|priority|emergency",
+		"objective add|priority",
 		"objective renumber",
 		"okr prune",
-		"alias set",
 		"kr add",
 		"dossier show",
 		"dossier retitle",
@@ -60,7 +58,6 @@ func TestUsageListsEveryOperatorCommand(t *testing.T) {
 		"finding ack|act|dismiss",
 		"blind-sample review",
 		"eval add",
-		"eval cold-start",
 		"proposal show|replay|approve|reject",
 		"rules",
 		"rule add|again|keep|drop|rollback",
@@ -82,7 +79,6 @@ func TestUsageListsEveryOperatorCommand(t *testing.T) {
 		"l3 journal set|show",
 		"l3 attention",
 		"l3 wait",
-		"snapshot export",
 	}
 	for _, name := range commands {
 		if !strings.Contains(usage, name) {

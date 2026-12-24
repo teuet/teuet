@@ -111,7 +111,7 @@ func TestCapHoldsReviewOfOpenChange(t *testing.T) {
 func TestOnlyThePersonOwningAnItemChangesItsCaps(t *testing.T) {
 	ff := newFleetFixture(t)
 	d := ff.create()
-	sup := domain.Principal{ID: "owner-l3", Kind: domain.PrincipalL3}
+	sup := domain.Principal{ID: "owner", Kind: domain.PrincipalL3}
 	unwrap(ff.svc.IssueToken(t.Context(), owner, IssueTokenRequest{Owner: owner.ID, Principal: sup, TokenHash: domain.SHA256Hex([]byte("owner-l3"))}))(t)
 	raise := domain.SteerPayload{TokensCap: ptr(int64(10)), WallCap: ptr(time.Hour)}
 	for _, actor := range []domain.Principal{

@@ -9,7 +9,7 @@ select an executable.
 ## Model capability declarations
 
 Each entry of `runtimes` in a node's `node.json` accepts names and capability objects in `models`.
-Plain names default to mid tier. See [the routing specification](../../docs/SPEC.md#43-routing).
+Plain names default to mid tier. See [the routing specification](../../docs/SPEC.md#43-how-an-item-gets-its-agent).
 
 ```json
 {

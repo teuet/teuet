@@ -299,6 +299,14 @@ func (l *ledgerTx) InsertRun(ctx context.Context, run domain.Run, event domain.A
 	return l.writeAudit(ctx, event)
 }
 
+func (l *ledgerTx) Artifact(context.Context, domain.Hash) (domain.Artifact, error) {
+	return domain.Artifact{}, store.ErrNotFound
+}
+
+func (l *ledgerTx) InsertArtifact(ctx context.Context, _ domain.Artifact, event domain.AuditRow) error {
+	return l.writeAudit(ctx, event)
+}
+
 func (l *ledgerTx) AppendEvent(ctx context.Context, event domain.AuditRow) error {
 	return l.writeAudit(ctx, event)
 }

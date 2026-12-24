@@ -27,7 +27,7 @@ func TestWorkKnownEntriesDesktopPhoneAndI18n(t *testing.T) {
 			},
 			{
 				ID: "k2", Text: "Staging DB resets nightly at 02:00 UTC",
-				Source: domain.KnownSourceSupervisor, Whose: "bob-l3", Date: "2026-12-23",
+				Source: domain.KnownSourceSupervisor, Whose: "bob", Date: "2026-12-23",
 				DossierID: &dosID,
 			},
 		},
@@ -43,7 +43,7 @@ func TestWorkKnownEntriesDesktopPhoneAndI18n(t *testing.T) {
 	page.Navigate(t, h.srv.URL+"/#/work")
 	page.WaitSelector(t, `.known-strip:not([hidden]) .known-item`)
 	enText := page.EvalString(t, `document.querySelector('.known-strip').innerText`)
-	for _, want := range []string{"WHAT HOLDS NOW", "v2", "k1", "Freeze billing schema until release cut", "said by alice", "k2", "concluded by bob-l3"} {
+	for _, want := range []string{"WHAT HOLDS NOW", "v2", "k1", "Freeze billing schema until release cut", "said by alice", "k2", "concluded by supervisor bob"} {
 		if !strings.Contains(strings.ToUpper(enText), strings.ToUpper(want)) {
 			t.Errorf("desktop EN known block missing %q:\n%s", want, enText)
 		}
@@ -56,7 +56,7 @@ func TestWorkKnownEntriesDesktopPhoneAndI18n(t *testing.T) {
 	page.Eval(t, `document.getElementById('btn-lang').click()`)
 	page.Wait(t, `document.querySelector('.known-title')?.textContent === '当前共识'`)
 	zhText := page.EvalString(t, `document.querySelector('.known-strip').innerText`)
-	for _, want := range []string{"当前共识", "由 alice 提出", "由 bob-l3 总结"} {
+	for _, want := range []string{"当前共识", "由 alice 提出", "由主管 bob 总结"} {
 		if !strings.Contains(zhText, want) {
 			t.Errorf("ZH known block missing %q:\n%s", want, zhText)
 		}
@@ -78,12 +78,12 @@ func TestActivityKnownShowsWhoWhatWhyDesktopAndPhone(t *testing.T) {
 	var view atomic.Pointer[domain.TeamView]
 	view.Store(feedView(
 		domain.TeamDecision{
-			ID: "ev-known-1", Actor: "bob-l3", Kind: "known", At: feedAt.Add(-5 * time.Minute),
+			ID: "ev-known-1", Actor: "bob (supervisor)", Kind: "known", At: feedAt.Add(-5 * time.Minute),
 			EventIDs: []domain.ID{"ev-known-1"}, Total: 1,
 			Items: []domain.TeamDecisionItem{{Text: "removed k1: Freeze billing schema — Release finished"}},
 		},
 		domain.TeamDecision{
-			ID: "ev-known-bulk", Actor: "bob-l3", Kind: "known", At: feedAt.Add(-20 * time.Minute),
+			ID: "ev-known-bulk", Actor: "bob (supervisor)", Kind: "known", At: feedAt.Add(-20 * time.Minute),
 			EventIDs: []domain.ID{"ev-known-2", "ev-known-3"}, Total: 2,
 			Items: []domain.TeamDecisionItem{
 				{Text: "added k2: Staging DB resets nightly"},
@@ -108,7 +108,7 @@ func TestActivityKnownShowsWhoWhatWhyDesktopAndPhone(t *testing.T) {
 		page.WaitSelector(t, `.feed-entry .feed-title-wrap`)
 		text := page.EvalString(t, `document.querySelector('.feed').innerText`)
 		for _, want := range []string{
-			"bob-l3",
+			"bob (supervisor)",
 			"Freeze billing schema",
 			"Release finished",
 			"Staging DB resets nightly",

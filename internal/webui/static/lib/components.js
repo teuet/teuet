@@ -188,18 +188,6 @@ export function dossierLink(ctx, id, label, cls = "link mono") {
   return a;
 }
 
-// One tone per dossier state, shared by pills and the work tree: running and confirmed differ.
-export function stateTone(state) {
-  switch (state) {
-    case "confirmed": return "ok";
-    case "running": return "l0";
-    case "delivered": return "rsi";
-    case "parked": return "warn";
-    case "cancelled": return "danger";
-    default: return "muted";
-  }
-}
-
 // A reason that enumerates many ids ("... unavailable for a, b, c, d") collapses to a count; the full list stays in the tooltip.
 const ID_LIST = /^(.*?\bunavailable for )(.+)$/s;
 function reasonText(reason) {
@@ -451,30 +439,6 @@ export function renderEmptyState(title, detail) {
 // the decision is made through the L3 channel (CLI/API with L3 credentials), so no control is shown.
 export function renderAwaitingHuman() {
   return renderStatusPill(t("common.awaitingHuman"), "warn");
-}
-
-// At-a-glance counts: [{ key, label, n, tone }] as one row of stat tiles; a zero count carries no tone.
-export function renderKpiRow(items, attr) {
-  return el(
-    "div",
-    { class: "grid-3", role: "status", dataset: { summary: attr } },
-    items.map((it) => renderKpi(it.label, String(it.n), { key: it.key, tone: it.n > 0 ? it.tone : undefined })),
-  );
-}
-
-// A group with one summary line, open by default; the reader may collapse it.
-export function renderFold(summary, ...content) {
-  return el("details", { class: "fold", open: true }, el("summary", {}, summary), el("div", { class: "fold-body stack" }, content));
-}
-
-// One quiet secondary line for metadata (handle, times, evidence); falsy parts are skipped.
-export function renderMetaLine(...parts) {
-  return el("div", { class: "meta-line" }, parts.filter(Boolean));
-}
-
-// A pulse dot for connection / liveness: state is live | reconnecting | polling | error (the shell's pulse classes).
-export function renderLiveDot(state = "live", label) {
-  return el("span", { class: `pulse-dot pulse-${state}`, dataset: { live: state }, role: label ? "img" : undefined, "aria-label": label, title: label });
 }
 
 // A readout: label over a tabular lining value. A Node value (e.g. renderUnavailable) passes through; plain values are text,

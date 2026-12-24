@@ -1,5 +1,5 @@
 // Package inbox aggregates Asks, steer disputes,
-// and operational alerts, plus safe Ask timeout sweeps and daily/P1 digests (SPEC §2.5, §7.1–§7.2, §7.4, §8.2).
+// and operational alerts, plus safe Ask timeout sweeps and daily/P1 digests (SPEC §2.5, §7.1, §7.4, §8.2).
 package inbox
 
 import (
@@ -10,16 +10,15 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// Inbox digest, dead-man grace, and Ask deadline defaults (SPEC §7.4, §8.2, Appendix A).
+// Inbox digest and Ask deadline defaults (SPEC §7.4, §8.2, Appendix A).
 const (
 	P1DigestInterval     = 4 * time.Hour
-	DeadmanGrace         = 1 * time.Hour
 	AuthDeadline         = 24 * time.Hour
 	IrreversibleDeadline = 24 * time.Hour
 	TradeoffDeadline     = 48 * time.Hour
 	AcceptanceDeadline   = 72 * time.Hour
 
-	// DigestDaily and DigestP1Batch are the ledger kinds for dead-man and batched digests.
+	// DigestDaily and DigestP1Batch are the ledger kinds for daily and batched digests.
 	DigestDaily   = "daily"
 	DigestP1Batch = "p1_batch"
 )
@@ -41,7 +40,7 @@ type TimeoutResult struct {
 // When nil, L0 creates no digest and queues no push-only message.
 type NotifyFunc func(ctx context.Context, tier domain.InboxTier, text string) (accepted bool, unavailableReason string, err error)
 
-// DigestRequest asks the router to emit a daily dead-man or P1 batched digest for PeriodKey (SPEC §7.4, §8.2).
+// DigestRequest asks the router to emit a daily or P1 batched digest for PeriodKey (SPEC §7.4, §8.2).
 type DigestRequest struct {
 	Kind      string
 	Addressee domain.ID

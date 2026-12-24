@@ -46,7 +46,7 @@ func TestReceiptCarriesPackagesBrokenOnBase(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			pull := verifierRunPull(t, "v-alice")
-			ag := New(Config{NodeID: "node-1"}, &fakeKernelClient{}, nil, nil, nil, nil, brokenBaseVerifier{tc.reported}, fixedClock{baseTime}).(*agent)
+			ag := New(Config{NodeID: "node-1"}, &fakeKernelClient{}, nil, nil, nil, brokenBaseVerifier{tc.reported}, fixedClock{baseTime}).(*agent)
 			receipt := ag.executeVerifierRun(t.Context(), *pull.Run, pull.Brief, nil)
 			if receipt.Outcome != domain.RunSucceeded || !slices.Equal(receipt.PackagesBrokenOnBase, tc.want) {
 				t.Fatalf("outcome %v packages %v, want %v", receipt.Outcome, receipt.PackagesBrokenOnBase, tc.want)

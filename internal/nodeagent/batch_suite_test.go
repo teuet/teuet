@@ -32,7 +32,7 @@ func (v *headRecordingVerifier) Verify(ctx context.Context, req plugin.VerifyReq
 }
 
 // TestBatchSuiteVerifierRunChecksOutMainHead is the regression for the batch suite
-// never running (SPEC §4, requirement 3): sweepBatchSuite enqueues a dossierless
+// never running (SPEC §4.11): sweepBatchSuite enqueues a dossierless
 // verifier run whose brief carries only the team's verifier scripts, and the node
 // used to end every one as an environment failure "verifier run lacks dossier id".
 // The node must run the checks on a scratch checkout of main's head (not the repo's
@@ -40,6 +40,7 @@ func (v *headRecordingVerifier) Verify(ctx context.Context, req plugin.VerifyReq
 func TestBatchSuiteVerifierRunChecksOutMainHead(t *testing.T) {
 	ctx := context.Background()
 	repo, _ := initTestRepo(t)
+	other, _ := initTestRepo(t)
 	if err := os.WriteFile(filepath.Join(repo, "merged.txt"), []byte("merged\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +59,7 @@ func TestBatchSuiteVerifierRunChecksOutMainHead(t *testing.T) {
 	}
 	// The exact brief renderLeaseBrief sends for a batch-suite run.
 	brief, err := json.Marshal(map[string]any{
+		"repo_id": "repo-1", "base_ref": "refs/heads/main",
 		"checks": []domain.Check{{ID: "full-suite", Kind: domain.CheckProbe, Required: true, Spec: "go test ./..."}},
 	})
 	if err != nil {
@@ -72,8 +74,8 @@ func TestBatchSuiteVerifierRunChecksOutMainHead(t *testing.T) {
 				Brief:  string(brief),
 			}}}
 			ver := &headRecordingVerifier{result: want}
-			ag := New(Config{NodeID: "node-1", RepoRoots: map[domain.ID]string{"repo-1": repo}},
-				client, nil, nil, nil, nil, ver, fixedClock{time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)})
+			ag := New(Config{NodeID: "node-1", RepoRoots: map[domain.ID]string{"repo-0": other, "repo-1": repo}},
+				client, nil, nil, nil, ver, fixedClock{time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)})
 			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
 				t.Fatalf("RunOnce = (%v, %v)", worked, err)
 			}
@@ -84,7 +86,7 @@ func TestBatchSuiteVerifierRunChecksOutMainHead(t *testing.T) {
 			if got.Outcome != domain.RunSucceeded || got.ErrorClass != "" {
 				t.Fatalf("batch-suite receipt = %s/%s %q, want a completed verifier", got.Outcome, got.ErrorClass, got.ErrorMessage)
 			}
-			if len(got.Probes) != 1 || got.Probes[0].CheckID != "full-suite" || got.Probes[0].Result != want {
+			if len(got.Probes) != 1 || got.Probes[0].CheckID != "full-suite" || got.Probes[0].Result != want || got.Probes[0].TestedCommit != strings.TrimSpace(mainOID) {
 				t.Fatalf("probes = %+v, want full-suite=%s", got.Probes, want)
 			}
 			if len(ver.heads) != 1 || ver.heads[0] != strings.TrimSpace(mainOID) {
@@ -101,7 +103,7 @@ func TestBatchSuiteVerifierRunChecksOutMainHead(t *testing.T) {
 		}}}
 		ver := &headRecordingVerifier{result: domain.VerificationPass}
 		ag := New(Config{NodeID: "node-1", RepoRoots: map[domain.ID]string{"repo-1": repo}},
-			client, nil, nil, nil, nil, ver, fixedClock{time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)})
+			client, nil, nil, nil, ver, fixedClock{time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)})
 		if _, err := ag.RunOnce(t.Context()); err != nil {
 			t.Fatal(err)
 		}

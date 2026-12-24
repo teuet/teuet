@@ -60,7 +60,7 @@ The core data model is intentionally bounded at **5 objects** and **6 dossier st
 - **Auditor:** A read-only process reviewer, from another vendor when one is available, that surfaces semantic process drift without commanding execution directly.
 - **Harness genome:** Versioned orchestration configuration split into **2 tracks**—fast-updating `router_state` (routing weights, decaying model capability scores, reviewer calibration) and slow-updating `policy_pack` (brief templates, review and audit lenses, rules, thresholds).
 - **Delivered vs. confirmed & parked:** `delivered` records observable output such as a merged commit or bundle of files. `confirmed` records acceptance through checks or human approval (SPEC §3.4). Only `confirmed` counts toward delivery metrics. `parked` suspends stalled or deferred dossiers and retains their history.
-- **Inbox, node, and broker:** The **inbox** is a human's single root-cause-grouped decision queue; a **node** is the background program that runs agents on someone's machine, starts what L0 decided, and chooses nothing; the **broker** isolates model-vendor and repository credentials, minting scoped short-lived handles and managing provider failover.
+- **Inbox, node, and broker:** The **inbox** is a human's single root-cause-grouped decision queue; a **node** is the background program that runs agents on someone's machine, starts what L0 decided, and chooses nothing; the **broker** probes the credential pools and manages provider failover.
 
 ## 5. Architecture
 
@@ -78,7 +78,7 @@ Figure 1 anchors the entire design in six numbered zones (`[1]`–`[6]`). Every 
 | `[2]` | **Execution Nodes** | Run sandboxed L1 workers, reviewers, and deterministic verifier/merge runs; re-verify lease epochs before side effects. |
 | `[3]` | **L0 Kernel** | One deterministic process that enforces core invariants, fast-path dispatch, lease epochs, budget breakers, conflict checks, detectors, and genome distribution; holds no long-lived vendor or repository secrets. |
 | `[3]` | **State Store & CAS** | A SQLite ledger plus an artifact directory on the L0 server, which nodes reach over its HTTP address. |
-| `[3]` | **Credential Broker** | Isolates model-vendor and repository keys; issues scoped short-lived handles; runs active liveness probes and capacity-paced failover across provider pools. |
+| `[3]` | **Broker** | Runs active liveness probes and capacity-paced failover across provider pools. |
 | `[3]` | **5 Plugin Kinds** | Runtime adapters (Claude Code, Codex CLI, Grok CLI, Agy CLI) run out of process and speak JSON lines on stdio. The observer is in-process Git scanning. The notifier, the verifier, and the publisher, which hands finished work to an external system, are local commands. |
 | `[4]`–`[6]` | **Auditor, RSI & Views** | Read-only consumers of the ledger and its event stream handling semantic process audit, offline replay and policy proposals, and the web UI, whose few human writes go through L0. |
 
@@ -110,7 +110,7 @@ State changes, the audit log, and outbound notifications commit in one transacti
 ![Figure 5: Two-layer audit loop with L0 deterministic detectors, cross-vendor LLM auditor, and human-correction calibration](figures/05-audit-loop.png)
 *Figure 5: Detectors catch what can be computed. A model audits only what needs judgment.*
 
-Self-review separates mechanical faults from semantic judgment across two layers. **L0 deterministic detectors** run continuously without model calls to flag idle timeouts, repeat failure loops, budget overruns, unconfirmed deliveries, stale dossiers, invalid credentials, and ready work with no eligible node. Above them, an **LLM auditor**, from another vendor when one is available, evaluates process semantics—not code syntax—looking for intent drift, over-engineering, and misplaced priority. The kernel's audit queries read directly from the SQLite ledger. Semantic audits trigger on key events (repeated rework, delivery, budget thresholds) plus random sampling.
+Self-review separates mechanical faults from semantic judgment across two layers. **L0 deterministic detectors** run continuously without model calls to flag idle timeouts, repeat failure loops, budget overruns, invalid credentials, and ready work with no eligible node. Above them, an **LLM auditor**, from another vendor when one is available, evaluates process semantics—not code syntax—looking for intent drift, over-engineering, and misplaced priority. The kernel's audit queries read directly from the SQLite ledger. Semantic audits trigger on key events (repeated rework, delivery, budget thresholds) plus random sampling.
 
 The auditor never steers L1 or L2 directly. Findings attach to dossiers and pass through deduplication, cooldowns, and caps. The next review of an open item says whether each holds; L2 decides those of closed items in batches and leaves L3 only what it is unsure about. P0 findings interrupt the human inbox directly. Audit-triggered rework carries provenance so the same evidence cannot re-trigger an audit cycle.
 
@@ -164,7 +164,7 @@ Each member's L3 works on that member's machine and quota. Sharing quota or runn
 
 Only an item's owner, their own supervisor, L2, and L0 rules may change an item. State-mutating steers use optimistic concurrency (`base_rev` compare-and-swap); stale writes are rejected with the intervening diff. Remarks from others stay on the item without entering run briefs or reaching running workers, and notify the owner's supervisor (or the owner when there is none).
 
-Before irreversible side effects run, L0 executes a final constraint re-check (for example, blocking a release if the shard was just paused). Where members share capacity, human-set Objective priority decides who goes first. Each member configures a timezone, a deputy, and optionally a restricted headless L3 for offline continuity.
+Before irreversible side effects run, L0 executes a final constraint re-check (for example, blocking a release if the shard was just paused). Where members share capacity, human-set Objective priority decides who goes first. Each member configures a timezone and a deputy.
 
 A member's L3 can be hosted, so that it keeps working when the terminal is closed. They can attach and type into it anytime (SPEC §8.3).
 
@@ -200,11 +200,11 @@ Acceptance relies on verifier evidence and human verdicts over worker self-repor
 
 ### Reliability and Idempotency
 
-The broker probes provider pools, while the kernel runs dead-man sweeps. Reclaiming an expired lease increments a monotonic `lease_epoch` fencing token checked not only at the kernel ledger but also by the node merge runner. External releases carry stable idempotency keys, and lost receipts require querying external state before retrying. (See SPEC §8.)
+The broker probes provider pools, while the kernel expires leases and sends a daily digest. Reclaiming an expired lease increments a monotonic `lease_epoch` fencing token checked not only at the kernel ledger but also by the node merge runner. External releases carry stable idempotency keys, and lost receipts require querying external state before retrying. (See SPEC §8.)
 
 ### Security Baseline
 
-The kernel holds no long-lived vendor or repository secrets. The broker mints short-lived `repo × action` handles, and runtimes may use the node owner's credentials. Workers execute in worktrees limited to `fleet/*` branches while only the merge queue writes `main`. Observer inputs are treated strictly as untrusted data, and held irreversible actions require kernel-verified authorization (SPEC §9.10). CAS scans artifacts for secrets before storage, shared views redact sensitive transcripts, and nodes explicitly declare which people and repositories they accept. (See SPEC §9.)
+The kernel holds no long-lived vendor or repository secrets. Runtimes and merges use the node owner's own logins, which stay on the node. Workers execute in worktrees limited to `fleet/*` branches while only the merge queue writes `main`. Observer inputs are treated strictly as untrusted data, and held irreversible actions require kernel-verified authorization (SPEC §9.10). CAS scans artifacts for secrets before storage, shared views redact sensitive transcripts, and nodes explicitly declare which people and repositories they accept. (See SPEC §9.)
 
 ### Cost Control and Scaling
 

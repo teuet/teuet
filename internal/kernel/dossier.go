@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -294,22 +295,6 @@ func (s *service) CreateDossier(ctx context.Context, actor domain.Principal, dra
 	})
 }
 
-func (c command) l3TokenOwner(fallback domain.ID) (domain.ID, error) {
-	if c.actor.Kind != domain.PrincipalL3 {
-		return fallback, nil
-	}
-	tokens, err := c.tx.Tokens(c.ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	for _, token := range tokens {
-		if token.Principal == c.actor {
-			return token.Owner, nil
-		}
-	}
-	return fallback, nil
-}
-
 func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error) {
 	if draft.Priority < 0 {
 		return domain.Dossier{}, invalid("priority must be nonnegative")
@@ -321,11 +306,7 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 		return domain.Dossier{}, err
 	}
 	if c.actor.Kind == domain.PrincipalL3 {
-		owner, err := c.l3TokenOwner(draft.Owner)
-		if err != nil {
-			return domain.Dossier{}, err
-		}
-		draft.Owner = owner
+		draft.Owner = c.actor.ID
 	}
 	if strings.TrimSpace(string(draft.Owner)) == "" || draft.Owner == l0.ID {
 		return domain.Dossier{}, invalid("dossier requires a human owner")
@@ -532,8 +513,17 @@ func (c command) setting(held *domain.Setting, kr domain.ID, set domain.Setting)
 			return nil, ErrForbidden
 		}
 	}
+	if held != nil {
+		byMember, err := store.ByMember(c.ctx, c.tx)
+		if err != nil {
+			return nil, err
+		}
+		author := *held
+		author.By = byMember(held.By)
+		held = &author
+	}
 	if !held.Yields(c.actor) {
-		return nil, invalid(fmt.Sprintf("%s set this at %s and it stays: %s", held.By.ID, held.At.Format(time.RFC3339), cmp.Or(held.Reason, "no reason given")))
+		return nil, invalid(fmt.Sprintf("%s set this at %s and it stays: %s", held.By, held.At.Format(time.RFC3339), cmp.Or(held.Reason, "no reason given")))
 	}
 	reason, _ := domain.RedactText(strings.TrimSpace(set.Reason))
 	return &domain.Setting{By: c.actor, At: c.at, Reason: reason, Pin: set.Pin}, nil
@@ -849,10 +839,15 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 			return domain.Dossier{}, err
 		}
 	}
-	fields := []struct {
+	type field struct {
 		name          string
 		before, after any
-	}{
+	}
+	intent := field{"intent", before.Intent, after.Intent}
+	if kind == domain.EventDossierRetitled {
+		intent = field{"title", before.Intent.Title, after.Intent.Title}
+	}
+	fields := []field{
 		{"state", before.State, after.State},
 		{"owner", before.Owner, after.Owner},
 		{"due_on", before.DueOn, after.DueOn},
@@ -864,7 +859,7 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 		{"order", before.Order, after.Order},
 		{"first", before.First, after.First},
 		{"repo_targets", append([]domain.RepoTarget{}, before.RepoTargets...), append([]domain.RepoTarget{}, after.RepoTargets...)},
-		{"intent", before.Intent, after.Intent},
+		intent,
 		{"approach", before.Approach, after.Approach},
 		{"priority", before.Priority, after.Priority},
 		{"budget", before.Budget, after.Budget},
@@ -872,7 +867,7 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 		{"delivery", before.Delivery, after.Delivery},
 		{"confirmed_at", before.ConfirmedAt, after.ConfirmedAt},
 		{"confirm_basis", before.ConfirmBasis, after.ConfirmBasis},
-		{"attempts", append([]domain.Attempt{}, before.Attempts...), append([]domain.Attempt{}, after.Attempts...)},
+		{"attempts", nil, changedAttempts(before.Attempts, after.Attempts)},
 		{"rework_count", before.ReworkCount, after.ReworkCount},
 		{"policy_pack_ver", before.PolicyPackVer, after.PolicyPackVer},
 		{"folded_into", before.FoldedInto, after.FoldedInto},
@@ -911,6 +906,18 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 		return after, c.noteUpstream(after, change)
 	}
 	return after, nil
+}
+
+// changedAttempts returns the attempts of after that are new or differ from before. The earlier text
+// of a changed attempt stands in the event that recorded it.
+func changedAttempts(before, after []domain.Attempt) []domain.Attempt {
+	var out []domain.Attempt
+	for _, a := range after {
+		if !slices.ContainsFunc(before, func(b domain.Attempt) bool { return reflect.DeepEqual(a, b) }) {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 func transitionAllowed(from, to domain.DossierState) bool {

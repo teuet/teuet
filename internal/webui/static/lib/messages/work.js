@@ -125,7 +125,7 @@ export const messages = {
   "work.now.lastDone": { en: "last {handle} {when} · {outcome}", zh: "最近 {handle}，{when} · {outcome}" },
   "work.known.heading": { en: "What holds now", zh: "当前共识" },
   "work.known.saidBy": { en: "said by {who}", zh: "由 {who} 提出" },
-  "work.known.concludedBy": { en: "concluded by {who}", zh: "由 {who} 总结" },
+  "work.known.concludedBy": { en: "concluded by supervisor {who}", zh: "由主管 {who} 总结" },
   "work.known.item": { en: "item {id}", zh: "工作项 {id}" },
   "work.known.msg": { en: "msg {id}", zh: "消息 {id}" },
   "work.known.msgQuote": { en: "msg {id}: “{quote}”", zh: "消息 {id}：“{quote}”" },

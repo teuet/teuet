@@ -371,14 +371,12 @@ const (
 type EventKind string
 
 const (
-	EventOKREntered      EventKind = "okr.entered"
-	EventOKRPrioritySet  EventKind = "okr.priority_set"
-	EventOKREmergencySet EventKind = "okr.emergency_set"
-	EventAliasSet        EventKind = "okr.alias_set"
-	EventOKREdited       EventKind = "okr.edited"
-	EventOKRClosed       EventKind = "okr.closed"
-	EventOKRReopened     EventKind = "okr.reopened"
-	EventOKRMoved        EventKind = "okr.moved"
+	EventOKREntered     EventKind = "okr.entered"
+	EventOKRPrioritySet EventKind = "okr.priority_set"
+	EventOKREdited      EventKind = "okr.edited"
+	EventOKRClosed      EventKind = "okr.closed"
+	EventOKRReopened    EventKind = "okr.reopened"
+	EventOKRMoved       EventKind = "okr.moved"
 	// EventOKRPruned records `teuet okr prune` removing a closed Objective or Key Result no
 	// dossier has ever referenced; Changes carries its handle and title (SPEC §2.6).
 	EventOKRPruned             EventKind = "okr.pruned"
@@ -464,7 +462,7 @@ const (
 	EventPathReleased             EventKind = "path_claim.released"
 	EventShardLocked              EventKind = "shard.locked"
 	EventShardReleased            EventKind = "shard.released"
-	// EventHostL3Leased records a grant or renewal of the hosted-L3 lease (SPEC §8.3): same epoch-fenced CAS pattern as shard.locked.
+	// EventHostL3Leased records a new lease epoch or a manual renewal (SPEC §8.3): same epoch-fenced CAS pattern as shard.locked.
 	EventHostL3Leased EventKind = "host_l3.leased"
 	// EventL3JournalSet records a member's L3 storing a new versioned journal artifact (SPEC
 	// §8.3, requirement 1).
@@ -487,7 +485,6 @@ const (
 	EventPoolCircuitClosed      EventKind = "pool.circuit_closed"
 	EventPoolUnavailable        EventKind = "pool.unavailable"
 	EventPoolAvailable          EventKind = "pool.available"
-	EventDeadmanAlert           EventKind = "deadman.alert"
 
 	// Self-review and evolution events (SPEC Appendix B, §5, §6).
 	EventDetectorAlert       EventKind = "detector.alert"
@@ -507,7 +504,6 @@ const (
 	EventBlindSampleSelected  EventKind = "blindsample.selected"
 	EventBlindSampleReviewed  EventKind = "blindsample.reviewed"
 	EventEvalCaseRecorded     EventKind = "eval_case.recorded"
-	EventAuditLensEvaluated   EventKind = "audit.lens_evaluated"
 	EventRouterUpdated        EventKind = "router.updated"
 	EventRouterRolledBack     EventKind = "router.rolled_back"
 	EventProposalCreated      EventKind = "proposal.created"
@@ -519,7 +515,7 @@ const (
 	EventShadowRecorded       EventKind = "shadow.recorded"
 	EventForbiddenZoneBlocked EventKind = "forbidden_zone.blocked"
 
-	// Team, relayed verification, and external snapshot events (SPEC Appendix B, §7.5–§7.7, §9.2, §14.3).
+	// Team and relayed verification events (SPEC Appendix B, §7.5–§7.7, §9.2).
 	EventVerdictRejectedProvenance EventKind = "verdict.rejected_provenance"
 	EventVerdictDenied             EventKind = "verdict.denied"
 	EventDigestRelayedSent         EventKind = "digest.relayed_sent"
@@ -562,7 +558,11 @@ const (
 // verifier receipt reported as failing on the base commit (SPEC §4.11, requirement 1).
 const PackagesBrokenOnBaseField = "packages_broken_on_base"
 
-// MaxPackagesBrokenOnBase bounds that list.
+// RepoPackagesBrokenOnBaseField names the same change of an item with several repositories, with
+// a list for each repository.
+const RepoPackagesBrokenOnBaseField = "repo_packages_broken_on_base"
+
+// MaxPackagesBrokenOnBase bounds the packages of one receipt.
 const MaxPackagesBrokenOnBase = 20
 
 // TestedCommitField names the audit change that records the commit a probe result was run on

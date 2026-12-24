@@ -159,7 +159,7 @@ func TestProbeRunsWhileRuntimeIsBusy(t *testing.T) {
 		ProbeInterval:     5 * time.Millisecond,
 		PollInterval:      5 * time.Millisecond,
 		Runtimes:          []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}},
-	}, client, host, nil, nil, nil, nil, fixedClock{baseTime})
+	}, client, host, nil, nil, nil, fixedClock{baseTime})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
@@ -270,7 +270,7 @@ func TestSlowProbeDoesNotDelayOtherPools(t *testing.T) {
 			{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"},
 			{Name: "bob", Command: "cmd-bob", PoolID: "pool-bob"},
 		},
-	}, client, host, nil, nil, nil, nil, fixedClock{baseTime})
+	}, client, host, nil, nil, nil, fixedClock{baseTime})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
@@ -350,7 +350,7 @@ func TestPeriodicProbeDeadlines(t *testing.T) {
 		ag := New(Config{
 			NodeID:   "node-alice",
 			Runtimes: []RuntimeSpec{spec},
-		}, client, host, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+		}, client, host, nil, nil, nil, fixedClock{baseTime}).(*agent)
 
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
@@ -411,7 +411,7 @@ func TestPeriodicProbeDeadlines(t *testing.T) {
 			ProbeInterval:     5 * time.Millisecond,
 			PollInterval:      time.Hour,
 			Runtimes:          []RuntimeSpec{{Name: "bob", Command: "cmd-bob", PoolID: "pool-bob"}},
-		}, client, host, nil, nil, nil, nil, fixedClock{baseTime})
+		}, client, host, nil, nil, nil, fixedClock{baseTime})
 
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
@@ -465,7 +465,7 @@ func TestQualificationAndProbeTakeTurns(t *testing.T) {
 					return client.fakeKernelClient.ReportProbe(ctx, req)
 				}
 				spec := RuntimeSpec{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}
-				ag := New(Config{NodeID: "node-alice", Runtimes: []RuntimeSpec{spec}}, client, host, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+				ag := New(Config{NodeID: "node-alice", Runtimes: []RuntimeSpec{spec}}, client, host, nil, nil, nil, fixedClock{baseTime}).(*agent)
 				if err := ag.qualifyOne(t.Context(), spec); err != nil {
 					t.Fatal(err)
 				}

@@ -101,7 +101,7 @@ func TestBearerWritesStillNeedL3Session(t *testing.T) {
 	f := newBaselineFixture(t)
 	const bob = "bob-l3-token-fixture"
 	if _, err := f.svc.IssueToken(t.Context(), f.owner, kernel.IssueTokenRequest{
-		Owner: f.owner.ID, Principal: domain.Principal{ID: "bob", Kind: domain.PrincipalL3}, TokenHash: TokenHash(bob),
+		Owner: f.owner.ID, Principal: domain.Principal{ID: f.owner.ID, Kind: domain.PrincipalL3}, TokenHash: TokenHash(bob),
 	}); err != nil {
 		t.Fatal(err)
 	}

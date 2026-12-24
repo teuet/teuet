@@ -86,15 +86,6 @@ const arr = (v) => (Array.isArray(v) ? v : []);
 const missing = (name) => ({ name, reading: { unavailable: t('efficiency.audit.missing') } });
 const dash = '—';
 
-// One reference per dossier: its handle (mono link) first, short id as the fallback.
-function dossierRef(ctx, handles, id) {
-  const node = handles.get(id);
-  return el('span', { class: 'row wrap' },
-    dossierLink(ctx, id, node?.handle || shortID(id)),
-    node?.alias ? el('span', { class: 'muted mono' }, node.alias) : null,
-  );
-}
-
 const dossierChips = (ids, ctx, handles) =>
   el('span', { class: 'row wrap', 'data-named-dossiers': 'true' },
     ...ids.map((id) => dossierLink(ctx, id, handles.get(id)?.handle || shortID(id))));
@@ -362,7 +353,7 @@ export async function loadGoals() {
     goalsOnce = api.getGoals().then((goals) => ({
       history_since: goals?.history_since, as_of: goals?.as_of,
       // DAG nodes carry Title, not the full Goal text, off the wire (live-budget requirement 2).
-      handles: Object.fromEntries(arr(goals?.dag).map((n) => [n.dossier_id, { handle: n.handle, alias: n.alias, title: n.title, objective_id: n.objective_id }])),
+      handles: Object.fromEntries(arr(goals?.dag).map((n) => [n.dossier_id, { handle: n.handle, title: n.title, objective_id: n.objective_id }])),
       objectives: arr(goals?.objectives).map((o) => ({ id: o.objective.id, handle: o.objective.handle, title: o.objective.title })),
     })).catch(() => { goalsOnce = null; return { handles: {}, objectives: [] }; });
   }
@@ -570,7 +561,7 @@ function wrongShareBlock(w, ctx, handles) {
     el('p', { class: 'muted small' }, t('efficiency.wrong.note')));
 }
 
-// Secondary audit health behind the quality group: finding density, blind-sample misses, dismissals, cold-start eval.
+// Secondary audit health behind the quality group: finding density, blind-sample misses, dismissals.
 function auditDetails(ah, asOf, ctx, handles, days, anyPrior) {
   if (!ah) return section('audit-health', t('efficiency.audit.detail'), t('efficiency.audit.sub'), renderUnavailable(t('efficiency.audit.unavailable')));
   const f100 = ah.findings_per_100_dossiers;
@@ -584,40 +575,10 @@ function auditDetails(ah, asOf, ctx, handles, days, anyPrior) {
     ]),
     wrongShareBlock(ah.wrong_share, ctx, handles),
   ];
-  const cs = ah.cold_start_eval;
-  if (cs) {
-    const row = renderWorkRow({
-      key: 'cold-start',
-      handle: cs.policy_pack_ver || null,
-      status: cs.passed ? 'passed' : 'failed',
-      summary: t('efficiency.audit.coldStart'),
-      meta: [
-        el('span', {}, `${t('efficiency.audit.precision')} `, renderReading(cs.precision, fmtPct)),
-        el('span', {}, `${t('efficiency.audit.catchRate')} `, renderReading(cs.catch_rate, fmtPct)),
-        cs.reason ? el('span', {}, cs.reason) : null,
-      ],
-      detail: renderEvidenceInset({
-        policy_pack_ver: cs.policy_pack_ver,
-        train: cs.train_count,
-        held_out: cs.held_out_count,
-        true_positives: cs.true_positives,
-        false_positives: cs.false_positives,
-        false_negatives: cs.false_negatives,
-      }, t('efficiency.inset.coldStart')),
-    });
-    row.dataset.coldStartEval = 'true';
-    kids.push(row);
-  }
   return section('audit-health', t('efficiency.audit.detail'), t('efficiency.audit.sub'), el('div', { class: 'stack-sm', 'data-key': 'rows' }, ...kids));
 }
 
 const fmtRatioX = (v) => `${fmtNum(v, 2)}×`;
-
-function listSection(name, title, sub, rows, emptyKey) {
-  return section(name, title, sub, rows.length === 0
-    ? renderEmptyState(t(emptyKey))
-    : el('div', { class: 'stack-sm', 'data-key': 'rows' }, ...rows));
-}
 
 // Per tier: samples, expected working time and tokens, and how far the p95 overruns them.
 function predictabilitySection(rows, ctx, handles) {

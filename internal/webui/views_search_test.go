@@ -74,7 +74,7 @@ func TestPhoneTopbarHasSearch(t *testing.T) {
 }
 
 // TestSearchFindsWorkItemsByTitleAndHandle pins the owner report that typing a work item's own title into the
-// palette ("Truncated lists") answered "No matching command": the palette resolved a typed handle/alias/id by
+// palette ("Truncated lists") answered "No matching command": the palette resolved a typed handle/id by
 // exact match only, never searched the board by title at all. Search must find a work item by its title (a
 // fuzzy match, not an exact one) and by its handle alike.
 func TestSearchFindsWorkItemsByTitleAndHandle(t *testing.T) {

@@ -290,15 +290,15 @@ func (s *testStore) recordHeartbeat(_ context.Context, nodeID domain.ID, build, 
 	return nil
 }
 
-func (s *testStore) RecordL3Heartbeat(_ context.Context, principalID, owner domain.ID, at time.Time) error {
+func (s *testStore) RecordL3Heartbeat(_ context.Context, member domain.ID, at time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	hb := s.tx.l3heartbeats[principalID]
+	hb := s.tx.l3heartbeats[member]
 	if hb.LastSeenAt.After(at) {
 		at = hb.LastSeenAt
 	}
-	hb.PrincipalID, hb.Owner, hb.LastSeenAt = principalID, owner, at
-	put(&s.tx.l3heartbeats, principalID, hb)
+	hb.MemberID, hb.LastSeenAt = member, at
+	put(&s.tx.l3heartbeats, member, hb)
 	return nil
 }
 
@@ -620,12 +620,6 @@ func (tx *testTx) SetObjectivePriority(ctx context.Context, id domain.ID, priori
 	return tx.InsertObjective(ctx, row, ev)
 }
 
-func (tx *testTx) SetObjectiveEmergency(ctx context.Context, id domain.ID, emergency bool, ev domain.AuditRow) error {
-	row := tx.objectives[id]
-	row.Emergency = emergency
-	return tx.InsertObjective(ctx, row, ev)
-}
-
 func (tx *testTx) InsertKeyResult(ctx context.Context, row domain.KeyResult, ev domain.AuditRow) error {
 	put(&tx.krs, row.ID, row)
 	return tx.AppendEvent(ctx, ev)
@@ -733,10 +727,6 @@ func (tx *testTx) NodeHeartbeats(context.Context) ([]domain.NodeHeartbeat, error
 	return ordered(tx.heartbeats), nil
 }
 
-func (tx *testTx) L3Heartbeat(_ context.Context, principalID domain.ID) (domain.L3Heartbeat, error) {
-	return get(tx.l3heartbeats, principalID)
-}
-
 func (tx *testTx) L3Heartbeats(context.Context) ([]domain.L3Heartbeat, error) {
 	return ordered(tx.l3heartbeats), nil
 }
@@ -841,6 +831,15 @@ func (tx *testTx) UpsertHostedL3Lease(ctx context.Context, expectedEpoch int64, 
 	}
 	put(&tx.hostedL3Leases, lease.MemberID, lease)
 	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) RenewHostedL3Lease(_ context.Context, lease domain.HostedL3Lease) error {
+	if cur, ok := tx.hostedL3Leases[lease.MemberID]; !ok || cur.Epoch != lease.Epoch {
+		tx.err = store.ErrConflict
+		return tx.err
+	}
+	put(&tx.hostedL3Leases, lease.MemberID, lease)
+	return nil
 }
 
 func (tx *testTx) LatestL3Journal(_ context.Context, memberID domain.ID) (domain.L3Journal, error) {
@@ -1100,7 +1099,6 @@ func (tx *testTx) SetObjective(ctx context.Context, row domain.Objective, ev dom
 			}
 			tx.former = append(tx.former, domain.FormerHandle{Handle: kr.Handle.Handle, Kind: domain.EntityKeyResult, ID: krID, ParentID: row.ID, Ordinal: kr.Ordinal})
 			kr.Handle = domain.NewHandle(row.Handle.Handle, "KR", kr.Ordinal)
-			kr.Handle.Alias = kr.Alias
 			tx.krs[krID] = kr
 			for dID, d := range tx.dossiers {
 				if d.KRID != krID {
@@ -1108,7 +1106,6 @@ func (tx *testTx) SetObjective(ctx context.Context, row domain.Objective, ev dom
 				}
 				tx.former = append(tx.former, domain.FormerHandle{Handle: d.Handle.Handle, Kind: domain.EntityDossier, ID: dID, ParentID: krID, Ordinal: d.Ordinal})
 				d.Handle = domain.NewHandle(kr.Handle.Handle, "W", d.Ordinal)
-				d.Handle.Alias = d.Alias
 				tx.dossiers[dID] = d
 			}
 		}
@@ -1125,7 +1122,6 @@ func (tx *testTx) SetKeyResult(ctx context.Context, row domain.KeyResult, ev dom
 			if d.KRID == row.ID {
 				tx.former = append(tx.former, domain.FormerHandle{Handle: d.Handle.Handle, Kind: domain.EntityDossier, ID: id, ParentID: row.ID, Ordinal: d.Ordinal})
 				d.Handle = domain.NewHandle(row.Handle.Handle, "W", d.Ordinal)
-				d.Handle.Alias = d.Alias
 				tx.dossiers[id] = d
 			}
 		}
@@ -1150,24 +1146,6 @@ func (tx *testTx) RememberHandle(_ context.Context, h domain.FormerHandle) error
 
 func (tx *testTx) FormerHandles(context.Context) ([]domain.FormerHandle, error) {
 	return slices.Clone(tx.former), nil
-}
-
-func (tx *testTx) SetAlias(ctx context.Context, kind domain.EntityKind, id domain.ID, alias string, ev domain.AuditRow) error {
-	switch kind {
-	case domain.EntityObjective:
-		row := tx.objectives[id]
-		row.Alias = alias
-		put(&tx.objectives, id, row)
-	case domain.EntityKeyResult:
-		row := tx.krs[id]
-		row.Alias = alias
-		put(&tx.krs, id, row)
-	case domain.EntityDossier:
-		row := tx.dossiers[id]
-		row.Alias = alias
-		put(&tx.dossiers, id, row)
-	}
-	return tx.AppendEvent(ctx, ev)
 }
 
 // The narrow SQLite planning fixture starts with no managed members.

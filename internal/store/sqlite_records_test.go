@@ -293,7 +293,7 @@ func checkValue[T, Arg any](t *testing.T, want T, query func(context.Context, Ar
 	equal(t, got, want)
 }
 
-func TestOrdinalsAndAliasPersist(t *testing.T) {
+func TestObjectiveOrdinalsPersist(t *testing.T) {
 	ctx := t.Context()
 	db := openTestLedger(t, t.TempDir()+"/ledger.sqlite")
 	must(t, db.Update(ctx, func(tx Tx) error {
@@ -305,13 +305,35 @@ func TestOrdinalsAndAliasPersist(t *testing.T) {
 			o := domain.Objective{ID: id, Title: "t", Handle: domain.NewHandle("", "O", n), CreatedBy: testActor, CreatedAt: testTime}
 			must(t, tx.InsertObjective(ctx, o, event("ev-"+id, domain.EventOKREntered, domain.EntityObjective, id)))
 		}
-		return tx.SetAlias(ctx, domain.EntityObjective, "o-b", "second", event("ev-alias", domain.EventAliasSet, domain.EntityObjective, "o-b"))
+		return nil
 	}))
 	must(t, db.View(ctx, func(r Reader) error {
 		o, err := r.Objective(ctx, "o-b")
-		if err != nil || o.Handle.Handle != "O2" || o.Alias != "second" {
+		if err != nil || o.Handle.Handle != "O2" {
 			t.Fatalf("objective = %+v, %v", o, err)
 		}
 		return nil
 	}))
+}
+
+// The columns of the removed aliases and emergency flag keep what an older version stored.
+func TestUpdatesKeepRemovedGoalColumns(t *testing.T) {
+	ctx := t.Context()
+	db := openTestLedger(t, t.TempDir()+"/ledger.sqlite")
+	o := domain.Objective{ID: "o-a", Title: "t", Handle: domain.NewHandle("", "O", 1), CreatedBy: testActor, CreatedAt: testTime}
+	must(t, db.Update(ctx, func(tx Tx) error {
+		return tx.InsertObjective(ctx, o, event("ev-new", domain.EventOKREntered, domain.EntityObjective, o.ID))
+	}))
+	_, err := db.db.ExecContext(ctx, "UPDATE objectives SET alias = 'old-name', emergency = 1")
+	must(t, err)
+	o.Title = "renamed"
+	must(t, db.Update(ctx, func(tx Tx) error {
+		return tx.SetObjective(ctx, o, event("ev-edit", domain.EventOKREdited, domain.EntityObjective, o.ID))
+	}))
+	var title, alias string
+	var emergency bool
+	must(t, db.db.QueryRowContext(ctx, "SELECT title, alias, emergency FROM objectives").Scan(&title, &alias, &emergency))
+	if title != "renamed" || alias != "old-name" || !emergency {
+		t.Fatalf("after an edit: title %q, alias %q, emergency %t", title, alias, emergency)
+	}
 }

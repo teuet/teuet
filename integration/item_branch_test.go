@@ -64,7 +64,7 @@ func branchFixtureWithL3(t *testing.T, withL3 bool, targets ...domain.Publicatio
 	f.reportProbe(f.node.ID, "pool-alice", 50, true, "", nil)
 	if withL3 {
 		const raw = "supervisor-fixture"
-		issueTeamToken(t, f.l0, domain.Principal{ID: "l3-bob", Kind: domain.PrincipalL3}, owner.ID, raw, domain.TokenScope{})
+		issueTeamToken(t, f.l0, domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}, owner.ID, raw, domain.TokenScope{})
 		f.supervisor = teamClient(t, teamServer(t, api.Config{Service: f.l0, Clock: f.clock}), raw)
 	}
 	return f
@@ -175,7 +175,7 @@ func (f *branchFixture) runNode(client nodeagent.KernelClient, state domain.Side
 	agent := nodeagent.New(nodeagent.Config{
 		NodeID: f.publisher.ID, CASRoot: f.cas, RepoRoots: map[domain.ID]string{f.repo.ID: f.g.root},
 		Concurrency: 1, HeartbeatInterval: 100 * time.Millisecond, PollInterval: 20 * time.Millisecond,
-	}, client, nil, nil, nodeagent.NewGitWorktreeManager(f.t.TempDir()), f.runner(f.publisher.ID), nil, f.clock)
+	}, client, nil, nodeagent.NewGitWorktreeManager(f.t.TempDir()), f.runner(f.publisher.ID), nil, f.clock)
 	ctx, stop := context.WithCancel(f.ctx())
 	done := make(chan error, 1)
 	go func() { done <- agent.Run(ctx, f.ctx()) }()

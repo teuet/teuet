@@ -310,7 +310,7 @@ func waitLines(res domain.WaitInboxResult) string {
 func formatNotices(notices []domain.WaitNotice) string {
 	var b strings.Builder
 	for _, n := range notices {
-		fmt.Fprintf(&b, "  %s %s from %s: %s\n", n.Kind, cmp.Or(n.Handle, shortID(n.DossierID)), n.Author.ID, n.Text)
+		fmt.Fprintf(&b, "  %s %s from %s: %s\n", n.Kind, cmp.Or(n.Handle, shortID(n.DossierID)), n.Author, n.Text)
 	}
 	return b.String()
 }

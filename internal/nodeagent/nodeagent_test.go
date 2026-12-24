@@ -19,7 +19,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -351,37 +350,6 @@ func (h *fakeHost) QualifyRuntime(ctx context.Context, rt plugin.Runtime, req pl
 	return plugin.ProbeSuiteResult{Passed: true}, nil
 }
 
-type fakeKeystore struct {
-	mu      sync.Mutex
-	minted  []broker.Scope
-	revoked []domain.ID
-	seq     int
-}
-
-func (k *fakeKeystore) Mint(_ context.Context, poolID domain.ID, scope broker.Scope, now time.Time) (broker.Handle, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.seq++
-	k.minted = append(k.minted, scope)
-	return broker.Handle{
-		ID:        domain.ID("handle-" + string(poolID) + "-" + scope.Action),
-		PoolID:    poolID,
-		EnvVar:    "TEUET_CRED_HANDLE",
-		ExpiresAt: now.Add(time.Hour),
-	}, nil
-}
-
-func (k *fakeKeystore) EnvForHandle(_ context.Context, handleID domain.ID) (map[string]string, error) {
-	return map[string]string{"TEUET_CRED_HANDLE": string(handleID)}, nil
-}
-
-func (k *fakeKeystore) Revoke(_ context.Context, handleID domain.ID) error {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.revoked = append(k.revoked, handleID)
-	return nil
-}
-
 type fakeWorktrees struct {
 	prepared []struct {
 		repoRoot string
@@ -459,7 +427,6 @@ func TestQualifyRuntimeAndProbes(t *testing.T) {
 		},
 	}
 	client := &fakeKernelClient{}
-	ks := &fakeKeystore{}
 	ag := New(Config{
 		NodeID: "node-1",
 		Runtimes: []RuntimeSpec{
@@ -467,7 +434,7 @@ func TestQualifyRuntimeAndProbes(t *testing.T) {
 			{Name: "fake-bad", Command: "cmd-bad", PoolID: "pool-b", Models: []string{"m2"}},
 		},
 		RepoRoots: map[domain.ID]string{"repo-b": "/b", "repo-a": "/a"},
-	}, client, host, ks, nil, nil, nil, fixedClock{baseTime})
+	}, client, host, nil, nil, nil, fixedClock{baseTime})
 
 	err := ag.Qualify(t.Context())
 	if !errors.Is(err, plugin.ErrProbeFailed) {
@@ -499,19 +466,9 @@ func TestQualifyRuntimeAndProbes(t *testing.T) {
 	if badProbe.PoolID != "pool-b" || badProbe.OK {
 		t.Fatalf("unexpected bad probe report = %+v", badProbe)
 	}
-	// Qualification and probe reporting, for both runtimes, revoked their minted handles.
-	if len(ks.revoked) != 4 {
-		t.Fatalf("revoked handles = %v, want 4 (qualify good, probe good, qualify bad, probe bad)", ks.revoked)
-	}
 	// At least one runtime qualified, so a caller like `node run` should not abort.
 	if qualified := ag.QualifiedRuntimes(); !reflect.DeepEqual(qualified, []string{"fake-good"}) {
 		t.Fatalf("QualifiedRuntimes() = %v, want [fake-good]", qualified)
-	}
-
-	for _, scope := range ks.minted {
-		if scope.RepoID != "repo-a" || scope.Action != "probe" {
-			t.Fatalf("probe scope = %+v, want the first configured repository", scope)
-		}
 	}
 
 	// Pulling a run targeting the unqualified runtime returns it to the queue without
@@ -550,7 +507,7 @@ func TestAuthFailureTriesNonInteractiveLoginFirst(t *testing.T) {
 	ag := New(Config{
 		NodeID:   "node-1",
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-a", Models: []string{"m1"}}},
-	}, client, host, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime})
+	}, client, host, nil, nil, nil, fixedClock{baseTime})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatalf("Qualify = %v, want nil (login recovers before the kernel ever sees the failure)", err)
@@ -585,7 +542,7 @@ func TestAuthFailureReportsDeviceLoginChallengeWhenLoginCannotComplete(t *testin
 	ag := New(Config{
 		NodeID:   "node-1",
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-a", Models: []string{"m1"}}},
-	}, client, host, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime})
+	}, client, host, nil, nil, nil, fixedClock{baseTime})
 
 	_ = ag.Qualify(t.Context())
 	if len(rt.loginReqs) != 1 {
@@ -616,7 +573,7 @@ func TestQualifyBoundsWedgedAdapter(t *testing.T) {
 	ag := New(Config{
 		NodeID:   "node-1",
 		Runtimes: []RuntimeSpec{{Name: "wedged", Command: "cmd-wedged", PoolID: "pool-a", Models: []string{"m1"}}},
-	}, &fakeKernelClient{}, host, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime})
+	}, &fakeKernelClient{}, host, nil, nil, nil, fixedClock{baseTime})
 
 	done := make(chan error, 1)
 	go func() { done <- ag.Qualify(context.Background()) }()
@@ -676,7 +633,7 @@ func TestNodeRunStartsWithQualifiedSubset(t *testing.T) {
 			{Name: "fake-good", Command: "cmd-good", PoolID: "pool-a"},
 			{Name: "fake-bad", Command: "cmd-bad", PoolID: "pool-b"},
 		},
-	}, client, host, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime})
+	}, client, host, nil, nil, nil, fixedClock{baseTime})
 
 	// Qualify reports the failure (a caller logs it) but does not itself abort anything;
 	// `teuet node run` only aborts when QualifiedRuntimes is empty, which it is not here.
@@ -751,7 +708,7 @@ func TestFailedRuntimeRequalifiesAndRejoins(t *testing.T) {
 			{Name: "fake-good", Command: "cmd-good", PoolID: "pool-a"},
 			{Name: "fake-bad", Command: "cmd-bad", PoolID: "pool-b", Models: []string{"family-a"}},
 		},
-	}, client, host, &fakeKeystore{}, nil, nil, nil, clock)
+	}, client, host, nil, nil, nil, clock)
 
 	if err := ag.Qualify(t.Context()); err == nil {
 		t.Fatal("Qualify want a reported failure for fake-bad")
@@ -847,7 +804,7 @@ func TestQuotaRetryDoesNotWaitForDistantReset(t *testing.T) {
 			clock := &mutableClock{at: baseTime}
 			client := retryAtClient{&fakeKernelClient{}, baseTime.Add(tc.reset)}
 			a := New(Config{NodeID: "node-1", Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-a"}}},
-				client, host, &fakeKeystore{}, nil, nil, nil, clock).(*agent)
+				client, host, nil, nil, nil, clock).(*agent)
 			if err := a.Qualify(t.Context()); err == nil {
 				t.Fatal("Qualify succeeded, want a quota failure")
 			}
@@ -877,7 +834,6 @@ func TestRunOnceWorkerReviewerCoordinator(t *testing.T) {
 		execErr        error
 		wantReadOnly   bool
 		wantExtraWrite []string
-		wantBranchGlob string
 		wantOutcome    domain.RunOutcome
 		wantErrClass   string
 		wantRetryAt    *time.Time
@@ -900,7 +856,6 @@ func TestRunOnceWorkerReviewerCoordinator(t *testing.T) {
 				{Exit: &plugin.ExitEvent{Code: 0}},
 			},
 			wantExtraWrite: []string{"/repo/.git"},
-			wantBranchGlob: "fleet/d-1/run-1",
 			wantOutcome:    domain.RunSucceeded,
 			wantSession:    "sess-123",
 			wantTokens:     ptr(int64(1500)),
@@ -919,7 +874,6 @@ func TestRunOnceWorkerReviewerCoordinator(t *testing.T) {
 			baseRefs:       map[domain.ID]string{"repo-1": "refs/heads/release"},
 			events:         []plugin.Event{{Exit: &plugin.ExitEvent{Code: 0}}},
 			wantExtraWrite: []string{"/repo/.git"},
-			wantBranchGlob: "fleet/d-1/run-1",
 			wantOutcome:    domain.RunSucceeded,
 			wantBaseRef:    "refs/heads/release",
 		},
@@ -932,7 +886,6 @@ func TestRunOnceWorkerReviewerCoordinator(t *testing.T) {
 			brief:          "continue",
 			events:         []plugin.Event{{Exit: &plugin.ExitEvent{Code: 0}}},
 			wantExtraWrite: []string{"/repo/.git"},
-			wantBranchGlob: "fleet/d-1/run-1",
 			wantOutcome:    domain.RunSucceeded,
 		},
 		{
@@ -946,7 +899,6 @@ func TestRunOnceWorkerReviewerCoordinator(t *testing.T) {
 				{Error: &plugin.RuntimeError{Class: plugin.ErrorQuota, Message: "usage limit, try again at later", RetryAt: &retryAt}},
 			},
 			wantExtraWrite: []string{"/repo/.git"},
-			wantBranchGlob: "fleet/d-1/run-1",
 			wantOutcome:    domain.RunFailed,
 			wantErrClass:   "quota",
 			wantRetryAt:    &retryAt,
@@ -1007,7 +959,6 @@ func TestRunOnceWorkerReviewerCoordinator(t *testing.T) {
 					PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
 				}},
 			}
-			ks := &fakeKeystore{}
 			wt := &fakeWorktrees{
 				result:       Worktree{Path: "/wt/d-1/run-1", CommonGitDir: "/repo/.git", Branch: "fleet/d-1/run-1"},
 				changedPaths: []string{"a.go", "b.go"},
@@ -1022,7 +973,7 @@ func TestRunOnceWorkerReviewerCoordinator(t *testing.T) {
 				Runtimes:  []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
 				RepoRoots: map[domain.ID]string{"repo-1": repoRoot},
 				CASRoot:   casRoot,
-			}, client, host, ks, wt, nil, nil, fixedClock{baseTime})
+			}, client, host, wt, nil, nil, fixedClock{baseTime})
 
 			if err := ag.Qualify(t.Context()); err != nil {
 				t.Fatal(err)
@@ -1061,11 +1012,6 @@ func TestRunOnceWorkerReviewerCoordinator(t *testing.T) {
 			if tc.run.Role != domain.RunCoordinator && wt.prepared[0].baseRef != tc.wantBaseRef {
 				t.Fatalf("worktree prepare baseRef = %q, want %q", wt.prepared[0].baseRef, tc.wantBaseRef)
 			}
-			lastScope := ks.minted[len(ks.minted)-1]
-			if lastScope.BranchGlob != tc.wantBranchGlob {
-				t.Fatalf("minted scope = %+v, want BranchGlob=%q", lastScope, tc.wantBranchGlob)
-			}
-
 			if len(client.receipts) != 1 {
 				t.Fatalf("receipts = %d, want 1", len(client.receipts))
 			}
@@ -1120,7 +1066,7 @@ func TestRunOnceVerifierAndMerge(t *testing.T) {
 			},
 		},
 	}
-	ag := New(Config{NodeID: "node-1"}, client, nil, nil, nil, nil, ver, fixedClock{baseTime})
+	ag := New(Config{NodeID: "node-1"}, client, nil, nil, nil, ver, fixedClock{baseTime})
 	worked, err := ag.RunOnce(t.Context())
 	if !worked || err != nil {
 		t.Fatalf("verifier RunOnce = (%v, %v)", worked, err)
@@ -1199,12 +1145,11 @@ func TestRunOnceVerifierAndMerge(t *testing.T) {
 					Brief:      string(batchJSON),
 				}},
 			}
-			ks := &fakeKeystore{}
 			runner := &fakeMergeRunner{res: tc.res, err: tc.err}
 			mAgent := New(Config{
 				NodeID:    "node-1",
 				RepoRoots: map[domain.ID]string{"repo-1": "/repo/one"},
-			}, mClient, nil, ks, nil, runner, nil, fixedClock{baseTime})
+			}, mClient, nil, nil, runner, nil, fixedClock{baseTime})
 			worked, err := mAgent.RunOnce(t.Context())
 			if !worked || err != nil {
 				t.Fatalf("merge RunOnce = (%v, %v)", worked, err)
@@ -1216,7 +1161,7 @@ func TestRunOnceVerifierAndMerge(t *testing.T) {
 				t.Fatalf("merge receipt ErrorClass = %q, want %q", mClient.receipts[0].ErrorClass, tc.wantErrorClass)
 			}
 			if tc.repoID != "" {
-				if runner.repoRoot != "" || len(ks.minted) != 0 {
+				if runner.repoRoot != "" {
 					t.Fatal("merge ran without its declared repository")
 				}
 				return
@@ -1227,9 +1172,6 @@ func TestRunOnceVerifierAndMerge(t *testing.T) {
 			}
 			if runner.leaseNonce != "lease-nonce" {
 				t.Fatal("merge runner did not receive the lease nonce")
-			}
-			if len(ks.minted) != 0 {
-				t.Fatalf("a merge run needs no credential, minted %+v", ks.minted)
 			}
 		})
 	}
@@ -1264,7 +1206,7 @@ func TestAgentRunHeartbeatAndProbeLoop(t *testing.T) {
 		ProbeInterval:     25 * time.Millisecond,
 		PollInterval:      15 * time.Millisecond,
 		Runtimes:          []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-	}, client, host, nil, nil, nil, nil, fixedClock{baseTime})
+	}, client, host, nil, nil, nil, fixedClock{baseTime})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
@@ -1350,7 +1292,7 @@ func TestRunUntilLeasedPollsBeforeALeaseAppears(t *testing.T) {
 			CASRef: "cas:sha256:" + string(evSHA), Size: 42, RetentionClass: "evidence", SecretScan: domain.ScanClean,
 		}}},
 	}}
-	ag := New(Config{NodeID: "node-1", PollInterval: 5 * time.Millisecond}, client, nil, nil, nil, nil, ver, fixedClock{baseTime})
+	ag := New(Config{NodeID: "node-1", PollInterval: 5 * time.Millisecond}, client, nil, nil, nil, ver, fixedClock{baseTime})
 
 	worked, err := ag.RunUntilLeased(t.Context(), time.Second, nil)
 	if err != nil || !worked {
@@ -1367,7 +1309,7 @@ func TestRunUntilLeasedPollsBeforeALeaseAppears(t *testing.T) {
 // #5: a bounded wait with nothing ever queued must report no-op, not hang or error.
 func TestRunUntilLeasedReportsNoRunWithinBound(t *testing.T) {
 	client := &fakeKernelClient{}
-	ag := New(Config{NodeID: "node-1", PollInterval: 5 * time.Millisecond}, client, nil, nil, nil, nil, nil, fixedClock{baseTime})
+	ag := New(Config{NodeID: "node-1", PollInterval: 5 * time.Millisecond}, client, nil, nil, nil, nil, fixedClock{baseTime})
 
 	worked, err := ag.RunUntilLeased(t.Context(), 30*time.Millisecond, nil)
 	if err != nil || worked {
@@ -1412,9 +1354,6 @@ func TestWorkerDeliveryReceipt(t *testing.T) {
 	rt := &fakeRuntime{
 		probeResp: plugin.ProbeResponse{OK: true},
 		startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
-			if req.Env["TEUET_TEST_CREDENTIAL"] != "test-fixture" {
-				t.Fatal("worker did not receive scoped credentials")
-			}
 			if err := os.WriteFile(filepath.Join(req.CWD, "delivery.txt"), []byte("fixture\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -1432,18 +1371,11 @@ func TestWorkerDeliveryReceipt(t *testing.T) {
 	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
 		Leased: true, Run: &run, PathClaims: []domain.PathClaim{{RepoID: "repo"}},
 	}}}
-	keystore := broker.NewLocalKeystore(&testIDs{})
 	clock := fixedClock{baseTime}
-	if err := broker.SetKeystoreClock(keystore, clock); err != nil {
-		t.Fatal(err)
-	}
-	if err := broker.InstallPool(keystore, "pool", "TEUET_TEST_CREDENTIAL", "test-fixture"); err != nil {
-		t.Fatal(err)
-	}
 	ag := New(Config{
 		NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo},
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool"}},
-	}, client, host, keystore, NewGitWorktreeManager(t.TempDir()), nil, nil, clock)
+	}, client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, clock)
 
 	if err := ag.Qualify(t.Context()); err != nil || len(client.probes) != 1 || !client.probes[0].OK {
 		t.Fatalf("qualified probe = %+v, %v", client.probes, err)
@@ -1503,15 +1435,11 @@ func TestWorkerRunWithNoNewCommitFails(t *testing.T) {
 	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
 		Leased: true, Run: &run, PathClaims: []domain.PathClaim{{RepoID: "repo"}},
 	}}}
-	keystore := broker.NewLocalKeystore(&testIDs{})
 	clock := fixedClock{baseTime}
-	if err := broker.SetKeystoreClock(keystore, clock); err != nil {
-		t.Fatal(err)
-	}
 	ag := New(Config{
 		NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo},
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool"}},
-	}, client, host, keystore, NewGitWorktreeManager(t.TempDir()), nil, nil, clock)
+	}, client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, clock)
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatalf("Qualify: %v", err)
@@ -1554,15 +1482,11 @@ func TestRunWithoutCommitReportsTheReason(t *testing.T) {
 		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
 			Leased: true, Run: &run, PathClaims: []domain.PathClaim{{RepoID: "repo"}},
 		}}}
-		keystore := broker.NewLocalKeystore(&testIDs{})
 		clock := fixedClock{baseTime}
-		if err := broker.SetKeystoreClock(keystore, clock); err != nil {
-			t.Fatal(err)
-		}
 		ag := New(Config{
 			NodeID: "node", CASRoot: t.TempDir(), RepoRoots: map[domain.ID]string{"repo": repo},
 			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool"}},
-		}, client, host, keystore, NewGitWorktreeManager(t.TempDir()), nil, nil, clock)
+		}, client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, clock)
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatalf("Qualify: %v", err)
 		}
@@ -1651,7 +1575,7 @@ func TestVerifierChecksTheDeliveredCommit(t *testing.T) {
 	run := domain.Run{ID: "verifier", Role: domain.RunVerifier, DossierID: ptr(domain.ID("dossier")), IntentRev: 1, LeaseEpoch: 1}
 	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: string(brief)}}}
 	agent := New(Config{NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo}},
-		client, nil, nil, wm, nil, plugin.NewCommandVerifier(casRoot), fixedClock{baseTime})
+		client, nil, wm, nil, plugin.NewCommandVerifier(casRoot), fixedClock{baseTime})
 	if worked, err := agent.RunOnce(t.Context()); !worked || err != nil {
 		t.Fatalf("verifier RunOnce = (%t, %v)", worked, err)
 	}
@@ -1902,7 +1826,7 @@ func TestRunOnceResolvesRepoFromStructuredLease(t *testing.T) {
 			ag := New(Config{
 				NodeID: "node-1", Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
 				RepoRoots: map[domain.ID]string{"repo-a": "/a", "repo-b": "/b"},
-			}, &fakeKernelClient{pulls: []kernel.PullLeaseResult{tc.pull}}, host, &fakeKeystore{}, wt, nil, nil, fixedClock{baseTime})
+			}, &fakeKernelClient{pulls: []kernel.PullLeaseResult{tc.pull}}, host, wt, nil, nil, fixedClock{baseTime})
 			if err := ag.Qualify(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -1927,7 +1851,7 @@ func TestRunOnceResolvesRepoFromStructuredLease(t *testing.T) {
 // current drain state, which flips once Draining is observed true.
 func TestSendHeartbeatReportsInstanceAndDrainState(t *testing.T) {
 	client := &fakeKernelClient{}
-	ag := New(Config{NodeID: "node-1"}, client, &fakeHost{}, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime})
+	ag := New(Config{NodeID: "node-1"}, client, &fakeHost{}, nil, nil, nil, fixedClock{baseTime})
 	a := ag.(*agent)
 
 	if err := a.sendHeartbeat(t.Context()); err != nil {
@@ -1978,7 +1902,7 @@ func TestVerifierRunsFullSuiteOnce(t *testing.T) {
 		}},
 	}
 	ver := &fakeVerifier{results: map[domain.ID]plugin.VerifyResult{"suite": {Result: domain.VerificationPass}}}
-	ag := New(Config{NodeID: "node-1"}, client, nil, nil, nil, nil, ver, fixedClock{time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)})
+	ag := New(Config{NodeID: "node-1"}, client, nil, nil, nil, ver, fixedClock{time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)})
 	if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
 		t.Fatalf("verifier RunOnce = (%v, %v)", worked, err)
 	}

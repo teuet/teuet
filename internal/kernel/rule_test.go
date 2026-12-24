@@ -34,8 +34,13 @@ type ruleTestFixture struct {
 
 func newRuleFixture(t *testing.T) *ruleTestFixture {
 	t.Helper()
+	return newRuleFixtureAt(t, ":memory:")
+}
+
+func newRuleFixtureAt(t *testing.T, path string) *ruleTestFixture {
+	t.Helper()
 	ctx := t.Context()
-	db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
+	db := unwrap(store.OpenSQLite(ctx, path))(t)
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 5, 1, 9, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
@@ -45,7 +50,7 @@ func newRuleFixture(t *testing.T) *ruleTestFixture {
 		clock: clock,
 		ids:   ids,
 		owner: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman},
-		l3:    domain.Principal{ID: "bob", Kind: domain.PrincipalL3},
+		l3:    domain.Principal{ID: "alice", Kind: domain.PrincipalL3},
 		node:  domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode},
 	}
 	notify := inbox.NotifyFunc(func(_ context.Context, _ domain.InboxTier, text string) (bool, string, error) {
@@ -947,24 +952,6 @@ func TestRulesAuditLensComparisonRespectsPinAndHalf(t *testing.T) {
 	}
 	prop := f.submitAutoProposal("Add scope audit lens", domain.PolicyDiff{UpsertLenses: []domain.Lens{lens}}, domain.LayerAudit, domain.LadderProbe, failures)
 	equal(t, "audit lens proposal promoted into comparison", prop.State, domain.ProposalPromoted)
-
-	// Pass the lens evaluation check so LiveAuditLenses allows it.
-	trainCase := unwrap(f.svc.AddEvalCase(ctx, f.owner, AddEvalCaseRequest{
-		DossierID: failures[0], Source: domain.EvalSourceCorrection, Category: domain.EvalCategoryOverBuilding,
-		ExpectedFinding: true, Description: "train case", RecordedAt: f.clock.at.Add(-48 * time.Hour),
-	}))(t)
-	heldCase := unwrap(f.svc.AddEvalCase(ctx, f.owner, AddEvalCaseRequest{
-		DossierID: failures[1], Source: domain.EvalSourceCorrection, Category: domain.EvalCategoryOverBuilding,
-		ExpectedFinding: true, Description: "held-out case", RecordedAt: f.clock.at.Add(-time.Hour),
-	}))(t)
-	_ = trainCase
-	evalReport := unwrap(f.svc.EvaluateAuditColdStart(ctx, f.owner, EvaluateColdStartRequest{
-		LensID:            lensID,
-		PolicyPackVer:     "policy-v2",
-		SplitAt:           f.clock.at.Add(-24 * time.Hour),
-		PredictedFindings: map[domain.ID]domain.AuditCategory{heldCase.ID: domain.AuditOverBuilding},
-	}))(t)
-	equal(t, "lens cold-start eval passed", evalReport.Passed, true)
 
 	// Create treatment and control items pinned to policy-v2.
 	var itemTreat, itemCtrl domain.Dossier

@@ -507,7 +507,6 @@ export function rowsOf(kr) {
   return rows;
 }
 export const cancelledRowsOf = (kr) => (kr.rows || []).filter((c) => c.state === "cancelled");
-export const lanesRows = (lane) => (lane.key_results || []).flatMap(rowsOf);
 
 // patchKR brings blk to kr. rows, when given, is the prefix of rowsOf(kr) the current load budget has
 // reached so far (R2): fewer than rowsOf(kr).length means the rest trail behind a few skeleton placeholders

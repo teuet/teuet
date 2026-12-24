@@ -67,8 +67,8 @@ func TestWebShellControlSystem(t *testing.T) {
 // (pub-d-cancel.png): the page behind the sign-in dialog is a real page with its own Sign in
 // button, so Cancel never leaves it blank; the dialog's copy is plain, not kernel jargon
 // ("Authenticate with L0 Kernel", "Principal Bearer Token", "HttpOnly SameSite=Strict"); a bad
-// token shows a friendly error, never the raw API text; and Refresh/Export Snapshot, which both
-// act on data nobody is signed in to read, do not show at all.
+// token shows a friendly error, never the raw API text; and Refresh, which acts
+// on data nobody is signed in to read, does not show at all.
 func TestSignedOutPageOffersSignIn(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
@@ -101,8 +101,8 @@ func TestSignedOutPageOffersSignIn(t *testing.T) {
 
 	// Data actions are hidden entirely while signed out, not merely disabled.
 	b.Eval(t, `document.getElementById("account-menu").open = true`)
-	if got := b.EvalString(t, `String(document.getElementById("btn-refresh").hidden) + " " + String(document.getElementById("btn-export-snapshot").hidden)`); got != "true true" {
-		t.Errorf("Refresh/Export hidden while signed out = %q, want \"true true\"", got)
+	if got := b.EvalString(t, `String(document.getElementById("btn-refresh").hidden)`); got != "true" {
+		t.Errorf("Refresh hidden while signed out = %q, want \"true\"", got)
 	}
 
 	// Reopen from the page's own Sign in button and submit a bad token: the error is friendly,

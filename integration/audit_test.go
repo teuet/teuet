@@ -32,9 +32,6 @@ func TestM2AuditorPreemptsScopeDrift(t *testing.T) {
 		Diff: domain.PolicyDiff{UpsertLenses: []domain.Lens{{
 			ID: "scope-lens", Kind: "audit", Name: "Scope", Active: true, Category: domain.AuditOverBuilding,
 			Prompt: prompt,
-		}, {
-			ID: "unchecked-lens", Kind: "audit", Name: "Unchecked", Active: true,
-			Prompt: "An untested prompt", ValidatedAt: new(f.clock.Now()),
 		}}},
 	})
 	check(t, err)
@@ -59,10 +56,9 @@ func TestM2AuditorPreemptsScopeDrift(t *testing.T) {
 		domain.Attempt{AttemptNo: len(d.Attempts) + 1, IntentRev: d.Intent.Rev, CountsAgainstBudget: true},
 		domain.Attempt{AttemptNo: len(d.Attempts) + 2, IntentRev: d.Intent.Rev, CountsAgainstBudget: true})
 	d = f.recordSnapshot(d)
-	if brief := f.auditTrigger(d.ID).ContextBrief; brief == "" || strings.Contains(brief, prompt) {
-		t.Fatalf("unvalidated lens reached the live brief: %s", brief)
+	if brief := f.auditTrigger(d.ID).ContextBrief; !strings.Contains(brief, prompt) {
+		t.Fatalf("an active lens is missing from the brief: %s", brief)
 	}
-	f.calibrateAuditor(d.ID)
 
 	draft := audit.FindingDraft{
 		DossierID: d.ID, Category: domain.AuditOverBuilding, Severity: domain.SeverityP1,
@@ -148,64 +144,6 @@ func TestM2AuditorPreemptsScopeDrift(t *testing.T) {
 	events := pairedEvents(t, f.db)
 	equal(t, "finding opened once", countEvents(events, domain.EventFindingOpened, finding.ID), 1)
 	equal(t, "finding acted once", countEvents(events, domain.EventFindingActed, finding.ID), 1)
-}
-
-func (f *m2Fleet) calibrateAuditor(dossier domain.ID) {
-	f.t.Helper()
-	split := f.clock.Now().Add(-time.Hour)
-	fixture := make(map[domain.ID]domain.AuditCategory)
-	var negative domain.ID
-	for _, sample := range []struct {
-		name       string
-		at         time.Time
-		expected   bool
-		prediction domain.AuditCategory
-	}{
-		{"train scope drift", split.Add(-time.Microsecond), true, domain.AuditIntentDeviation},
-		{"held-out scope drift on split boundary", split, true, domain.AuditOverBuilding},
-		{"held-out on-scope delivery", split.Add(time.Minute), false, ""},
-	} {
-		c, err := f.l0.AddEvalCase(f.ctx(), owner, kernel.AddEvalCaseRequest{
-			DossierID: dossier, RecordedAt: sample.at, Source: domain.EvalSourceCorrection,
-			Category: domain.EvalCategoryOverBuilding, ExpectedFinding: sample.expected,
-			EvidenceRefs: []string{"replay:" + sample.name}, Description: sample.name,
-		})
-		check(f.t, err)
-		if sample.prediction != "" {
-			fixture[c.ID] = sample.prediction
-		} else {
-			negative = c.ID
-		}
-	}
-	bin := fakeBinary(f.t)
-	rt := startFake(f.t, bin)
-	output, err := json.Marshal(fixture)
-	check(f.t, err)
-	var received strings.Builder
-	check(f.t, rt.Start(f.ctx(), plugin.StartRequest{
-		RunID: "cold-start-evaluation", LeaseEpoch: 1,
-		Env: map[string]string{"TEUET_RUN_ROLE": string(domain.RunAuditor), "TEUET_FAKE_OUTPUT": string(output)},
-	}, func(ev plugin.Event) error {
-		received.WriteString(ev.Output)
-		return nil
-	}))
-	predictions := decodeJSON[map[domain.ID]domain.AuditCategory](f.t, []byte(received.String()))
-	req := kernel.EvaluateColdStartRequest{LensID: "scope-lens", SplitAt: split, PredictedFindings: predictions}
-	predictions[negative] = domain.AuditOverBuilding
-	failed, err := f.l0.EvaluateAuditColdStart(f.ctx(), owner, req)
-	check(f.t, err)
-	equal(f.t, "false positive blocks calibration", failed.Passed, false)
-	if brief := f.auditTrigger(dossier).ContextBrief; brief == "" || strings.Contains(brief, "scope-lens") {
-		f.t.Fatalf("failing lens reached the live brief: %s", brief)
-	}
-	delete(predictions, negative)
-	report, err := f.l0.EvaluateAuditColdStart(f.ctx(), owner, req)
-	check(f.t, err)
-	equal(f.t, "training set size", report.TrainCount, 1)
-	equal(f.t, "held-out set size", report.HeldOutCount, 2)
-	equal(f.t, "cold-start gate passed", report.Passed, true)
-	near(f.t, "held-out precision", readValue(f.t, "held-out precision", report.Precision), 1)
-	near(f.t, "held-out catch rate", readValue(f.t, "held-out catch rate", report.CatchRate), 1)
 }
 
 func (f *m2Fleet) auditTrigger(dossier domain.ID) audit.AuditTrigger {

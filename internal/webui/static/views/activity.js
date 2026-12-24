@@ -1,7 +1,7 @@
 // Activity: reverse-chronological feed (grouped by day, filterable, live-patched) plus Decisions.
 import * as api from '../lib/api.js';
 import { getTeam } from '../lib/api.js';
-import { shortID, fmtTime, fmtRelative, zoneAbbr } from '../lib/format.js';
+import { isHuman, shortID, fmtTime, fmtRelative, zoneAbbr } from '../lib/format.js';
 import { sync } from '../lib/live.js';
 import { t } from '../lib/i18n.js';
 import { cached, setPrincipal } from '../lib/swr.js';
@@ -20,8 +20,6 @@ const SECTIONS = ['feed', 'decisions'];
 const MERGE_WINDOW_MS = 60 * 60 * 1000; // a burst folds same-item lines within this window, same day
 const LANDED_KINDS = new Set(['landed', 'approve_landed']);
 const GOAL_KINDS = new Set(['goal_acceptance']);
-const GOAL_GLYPH_KINDS = new Set(['goal_acceptance', 'approach']);
-const FINDING_KINDS = new Set(['finding_acted', 'finding_dismissed']);
 // approve_landed reads and glyphs exactly as "landed" (never a second verb for one outcome); "approved" alone
 // stays its own verb for a verdict that did not land.
 const VERB_ALIAS = { approve_landed: 'landed' };
@@ -537,7 +535,7 @@ function extras(st) {
 function applyFeed(fs, data) {
   const animate = fs.painted;
   fs.data = data;
-  fs.principal = fs.ctx?.me?.auth?.principal?.id || '';
+  fs.principal = isHuman(fs.ctx?.me) ? fs.ctx.me.auth.principal.id : '';
   fs.titles = new Map(data.titles);
   fs.page.removeAttribute('data-updating');
   fs.page.querySelector('[data-region="error"]')?.remove();

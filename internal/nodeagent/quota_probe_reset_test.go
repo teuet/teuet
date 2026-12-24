@@ -134,7 +134,7 @@ func TestProbeRunsAtTheResetTime(t *testing.T) {
 				ProbeInterval: 10 * time.Minute,
 				RepoRoots:     map[domain.ID]string{"repo-1": t.TempDir()},
 				Runtimes:      []RuntimeSpec{spec},
-			}, client, host, nil, &fakeWorktrees{result: Worktree{Path: t.TempDir()}}, nil, nil, clock).(*agent)
+			}, client, host, &fakeWorktrees{result: Worktree{Path: t.TempDir()}}, nil, nil, clock).(*agent)
 			ag.runtimes[spec.Name] = rt
 
 			ctx, cancel := context.WithCancel(t.Context())
@@ -231,7 +231,7 @@ func TestProbeRunsAtTheResetTime(t *testing.T) {
 				NodeID:        "node-bob",
 				ProbeInterval: 10 * time.Minute,
 				Runtimes:      []RuntimeSpec{spec},
-			}, client, host, nil, nil, nil, nil, clock).(*agent)
+			}, client, host, nil, nil, nil, clock).(*agent)
 			ag.runtimes[spec.Name] = rt
 
 			ctx, cancel := context.WithCancel(t.Context())
@@ -303,7 +303,7 @@ func TestProbeRunsAtTheResetTime(t *testing.T) {
 			ag := New(Config{
 				NodeID:        "node-alice",
 				ProbeInterval: 10 * time.Minute,
-			}, client, host, nil, nil, nil, nil, clock).(*agent)
+			}, client, host, nil, nil, nil, clock).(*agent)
 
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan struct{})

@@ -11,7 +11,7 @@ import (
 // §14.4): GET /api/v1/auth/me, GET /api/v1/views/*, the SSE stream, both health routes,
 // and the login/logout pair that establishes and clears its session cookie so it can
 // use the SPA without ever sending its Bearer token again. Everything else (every
-// write, CAS objects/artifact contents, audit/snapshot export, node/run/admin
+// write, CAS objects/artifact contents, audit export, node/run/admin
 // routes) is denied by the absence of the demo bit from its permitted set.
 var viewerAllowed = map[string]bool{
 	"GET /api/v1/auth/me":          true,

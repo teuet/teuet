@@ -536,11 +536,7 @@ func (s *service) RepeatRule(ctx context.Context, actor domain.Principal, req Re
 		switch {
 		case req.DossierID == nil && out.Rule.Kind == "rule" && out.Rule.Rule.ReadBy(domain.ReaderSupervisor):
 			roles = []domain.RunRole{domain.ReaderSupervisor}
-			member, err := resolveL3Owner(ctx, c.tx, actor, "", c.at)
-			if err != nil {
-				return out, err
-			}
-			if version, err = lastRulesRead(ctx, c.tx, member); err != nil {
+			if version, err = lastRulesRead(ctx, c.tx, actor.ID); err != nil {
 				return out, err
 			}
 		case req.DossierID == nil:

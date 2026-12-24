@@ -283,7 +283,7 @@ func TestPublicationComments(t *testing.T) {
 				t.Fatal("worker queued before the answer")
 			}
 		}
-		x.answer(domain.Principal{ID: "l3-bob", Kind: domain.PrincipalL3}, "continue")
+		x.answer(domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}, "continue")
 		worker := x.lease(domain.RunWorker)
 		if !strings.Contains(worker.Brief, "Clarify the opening paragraph.") || strings.Contains(worker.Brief, alice.Text) {
 			t.Fatalf("unexpected correction prompt: %s", worker.Brief)
@@ -296,7 +296,7 @@ func TestPublicationComments(t *testing.T) {
 		decisions map[string]string
 	}{
 		{"one comment asked about", owner, map[string]string{"a": "ask"}},
-		{"answered by the supervisor", domain.Principal{ID: "l3-bob", Kind: domain.PrincipalL3}, map[string]string{"a": "ask"}},
+		{"answered by the supervisor", domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}, map[string]string{"a": "ask"}},
 		{"adopted and asked about", owner, map[string]string{"a": "ask", "b": "adopt"}},
 	} {
 		t.Run("continue reworks once: "+tc.name, func(t *testing.T) {
@@ -404,7 +404,7 @@ func TestPublicationComments(t *testing.T) {
 			if ask.State == domain.AskOpen {
 				equal(t, "question goes to the owner", strings.Contains(ask.RootCauseKey, ":owner:"), true)
 				equal(t, "options", strings.Join(ask.Options, ","), "continue,keep current delivery,park")
-				_, err := x.l0.AnswerAsk(x.ctx(), domain.Principal{ID: "l3-bob", Kind: domain.PrincipalL3}, kernel.AskAnswer{AskID: ask.ID, Option: "continue"})
+				_, err := x.l0.AnswerAsk(x.ctx(), domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}, kernel.AskAnswer{AskID: ask.ID, Option: "continue"})
 				equal(t, "the supervisor cannot answer", errors.Is(err, kernel.ErrForbidden), true)
 			}
 		}
@@ -514,7 +514,7 @@ func TestPublicationComments(t *testing.T) {
 			}
 		}
 	})
-	for _, actor := range []domain.Principal{{ID: "l3-bob", Kind: domain.PrincipalL3}, owner} {
+	for _, actor := range []domain.Principal{{ID: owner.ID, Kind: domain.PrincipalL3}, owner} {
 		t.Run("contradictory comments answered by "+string(actor.Kind), func(t *testing.T) {
 			x := newCommentDrill(t, true, actor.Kind == domain.PrincipalL3)
 			x.batch(alice, bob)

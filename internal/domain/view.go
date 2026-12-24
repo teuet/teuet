@@ -164,9 +164,7 @@ type ActiveRun struct {
 }
 
 // NotifierStatus reports whether L0 has a secondary push channel configured and how many of its
-// most recent P0 pushes failed in a row (SPEC §7.4, §1.3 K7). A node-local dead-man check asks
-// for this instead of keeping its own copy of the notifier's health, so a silent primary channel
-// is caught the same way an unreachable L0 API is.
+// most recent P0 pushes failed in a row (SPEC §7.4, §1.3 K7); `teuet node doctor` reads it.
 type NotifierStatus struct {
 	Configured          bool `json:"configured"`
 	ConsecutiveFailures int  `json:"consecutive_failures"`
@@ -399,7 +397,6 @@ type DAGNode struct {
 	Deadline       *Deadline       `json:"deadline,omitempty"`
 	DossierID      ID              `json:"dossier_id"`
 	Handle         string          `json:"handle"`
-	Alias          string          `json:"alias,omitempty"`
 	KRID           ID              `json:"kr_id"`
 	ObjectiveID    ID              `json:"objective_id"`
 	Goal           string          `json:"-"`
@@ -463,7 +460,6 @@ type BoardCell struct {
 	DossierID      ID              `json:"dossier_id"`
 	Handle         string          `json:"handle"`
 	Label          string          `json:"label"`
-	Alias          string          `json:"alias,omitempty"`
 	Goal           string          `json:"-"`
 	State          DossierState    `json:"state"`
 	WaitingOn      WaitingOn       `json:"waiting_on"`
@@ -709,15 +705,14 @@ type WrongShare struct {
 
 // AuditHealthReading ALWAYS pairs precision with catch rate, finding density, and the blind-sample wrong share (SPEC §5.3, §5.5–§5.7, §13.2).
 type AuditHealthReading struct {
-	Precision               MetricReading        `json:"precision"`
-	CatchRate               MetricReading        `json:"catch_rate"`
-	FindingsPer100Dossiers  Reading[float64]     `json:"findings_per_100_dossiers"`
-	BlindSampleMissRate     MetricReading        `json:"blind_sample_miss_rate"`
-	WrongShare              WrongShare           `json:"wrong_share"`
-	L3ProvisionalDismissals int                  `json:"l3_provisional_dismissals"`
-	HumanVerbatimDismissals int                  `json:"human_verbatim_dismissals"`
-	UndecidedFindings       int                  `json:"undecided_findings"`
-	ColdStartEval           *ColdStartEvalReport `json:"cold_start_eval,omitempty"`
+	Precision               MetricReading    `json:"precision"`
+	CatchRate               MetricReading    `json:"catch_rate"`
+	FindingsPer100Dossiers  Reading[float64] `json:"findings_per_100_dossiers"`
+	BlindSampleMissRate     MetricReading    `json:"blind_sample_miss_rate"`
+	WrongShare              WrongShare       `json:"wrong_share"`
+	L3ProvisionalDismissals int              `json:"l3_provisional_dismissals"`
+	HumanVerbatimDismissals int              `json:"human_verbatim_dismissals"`
+	UndecidedFindings       int              `json:"undecided_findings"`
 }
 
 // MetaOverheadTotals carries the two raw dollar sums meta_overhead_share's headline value is
@@ -880,35 +875,6 @@ type ReclaimReceipt struct {
 	Restore       string       `json:"restore"`
 	QuarantinedAt time.Time    `json:"quarantined_at"`
 	GraceUntil    time.Time    `json:"grace_until"`
-}
-
-// MineRow is one dossier on the operator's personal landing: the Goals-node facts a row needs plus why it is listed.
-// Deadline is set only when an open Ask addressed to the operator names this dossier; Since is the Ask open time
-// or the dossier's last event, so urgency and age are L0 facts (K4).
-type MineRow struct {
-	DossierID ID           `json:"dossier_id"`
-	Handle    string       `json:"handle"`
-	Alias     string       `json:"alias,omitempty"`
-	Goal      string       `json:"goal"`
-	Title     string       `json:"title"`
-	State     DossierState `json:"state"`
-	WaitingOn WaitingOn    `json:"waiting_on"`
-	AskID     *ID          `json:"ask_id,omitempty"`
-	Deadline  *time.Time   `json:"deadline,omitempty"`
-	Since     time.Time    `json:"since"`
-	Owner     ID           `json:"owner,omitempty"`
-}
-
-// MineView is the per-operator Dossier landing: dossiers waiting on this operator, most urgent first, and the
-// non-terminal dossiers the operator owns. Both lists are derived and ordered by L0 (SPEC §14.1).
-type MineView struct {
-	ContractVersion int       `json:"contract_version"`
-	AsOf            time.Time `json:"as_of"`
-	Owner           ID        `json:"owner"`
-	AwaitingYou     []MineRow `json:"awaiting_you"`
-	YourActive      []MineRow `json:"your_active"`
-	// RecentlyDelivered lists the fleet's last delivered or confirmed dossiers (Since = that time), newest first.
-	RecentlyDelivered []MineRow `json:"recently_delivered"`
 }
 
 // WaitNotice is a remark, a transfer or words to the supervisor delivered to the owner's side by WaitInbox (SPEC §7.4).

@@ -26,7 +26,7 @@ func (s *service) EditObjective(ctx context.Context, actor domain.Principal, id 
 			return err
 		}
 	}
-	_, err := goalMutation(ctx, s, actor, patch.MessageRelay, false, domain.EntityObjective, id, nil, func(c command) (struct{}, error) {
+	_, err := goalMutation(ctx, s, actor, patch.MessageRelay, false, func(c command) (struct{}, error) {
 		if id == unfiledObjective {
 			return struct{}{}, invalid("Unfiled is maintained by the project space")
 		}
@@ -44,7 +44,7 @@ func (s *service) EditObjective(ctx context.Context, actor domain.Principal, id 
 }
 
 func (s *service) SetObjectiveClosed(ctx context.Context, actor domain.Principal, id domain.ID, closed bool, relay ...domain.MessageRelay) error {
-	_, err := goalMutation(ctx, s, actor, domain.FirstRelay(relay), false, domain.EntityObjective, id, nil, func(c command) (struct{}, error) {
+	_, err := goalMutation(ctx, s, actor, domain.FirstRelay(relay), false, func(c command) (struct{}, error) {
 		if id == unfiledObjective {
 			return struct{}{}, invalid("Unfiled is maintained by the project space")
 		}
@@ -86,7 +86,7 @@ func (s *service) EditKeyResult(ctx context.Context, actor domain.Principal, id 
 		}
 	}
 	ownerL3 := title == "" && patch.Owner == nil && patch.DueOn == nil && patch.TargetValue == nil
-	_, err := goalMutation(ctx, s, actor, patch.MessageRelay, ownerL3, domain.EntityKeyResult, id, nil, func(c command) (struct{}, error) {
+	_, err := goalMutation(ctx, s, actor, patch.MessageRelay, ownerL3, func(c command) (struct{}, error) {
 		if id == domain.UnfiledKR {
 			return struct{}{}, invalid("Unfiled is maintained by the project space")
 		}
@@ -108,7 +108,7 @@ func (s *service) EditKeyResult(ctx context.Context, actor domain.Principal, id 
 // ones). ClosedAt records when; it is cleared on reopen. Achieved Key Results stay visible
 // everywhere, never hidden.
 func (s *service) SetKeyResultClosed(ctx context.Context, actor domain.Principal, id domain.ID, closed bool, relay ...domain.MessageRelay) error {
-	_, err := goalMutation(ctx, s, actor, domain.FirstRelay(relay), false, domain.EntityKeyResult, id, nil, func(c command) (struct{}, error) {
+	_, err := goalMutation(ctx, s, actor, domain.FirstRelay(relay), false, func(c command) (struct{}, error) {
 		if id == domain.UnfiledKR {
 			return struct{}{}, invalid("Unfiled is maintained by the project space")
 		}
@@ -143,7 +143,7 @@ func (s *service) SetKeyResultClosed(ctx context.Context, actor domain.Principal
 
 // MoveKeyResult reparents a KR under another open Objective; its dossiers' handles follow.
 func (s *service) MoveKeyResult(ctx context.Context, actor domain.Principal, id, objectiveID domain.ID, relay ...domain.MessageRelay) error {
-	_, err := goalMutation(ctx, s, actor, domain.FirstRelay(relay), false, domain.EntityKeyResult, id, []domain.ID{objectiveID}, func(c command) (struct{}, error) {
+	_, err := goalMutation(ctx, s, actor, domain.FirstRelay(relay), false, func(c command) (struct{}, error) {
 		if id == domain.UnfiledKR || objectiveID == unfiledObjective {
 			return struct{}{}, invalid("Unfiled is maintained by the project space")
 		}
@@ -164,7 +164,6 @@ func (s *service) MoveKeyResult(ctx context.Context, actor domain.Principal, id,
 		}
 		return struct{}{}, c.setKeyResult(kr, domain.EventOKRMoved, func(kr *domain.KeyResult) {
 			kr.ObjectiveID, kr.Handle = objectiveID, domain.NewHandle(target.Handle.Handle, "KR", n)
-			kr.Handle.Alias = kr.Alias
 		})
 	})
 	return err
@@ -210,7 +209,6 @@ func (s *service) MoveDossier(ctx context.Context, actor domain.Principal, id do
 		next := d
 		next.KRID, next.Ordinal = krID, n
 		next.Handle = domain.NewHandle(kr.Handle.Handle, "W", n)
-		next.Handle.Alias = d.Alias
 		next, err = c.save(d, next, domain.EventDossierMoved, domain.EventDetail{RelatedIDs: []domain.ID{d.KRID, krID}})
 		if err != nil {
 			return domain.Dossier{}, err
@@ -273,10 +271,9 @@ func (c command) renumber(objs []domain.Objective, marker string) error {
 
 // goalMutation authorizes a goal add or edit: a person acts directly (with no relay fields), while
 // a supervisor acts only for the person it works for with a verified message (SPEC §7.5), except
-// when reporting only a Key Result's current value. Relayed writes on an emergency Objective (or
-// Key Results under/moving into one) are refused inside the same transaction.
+// when reporting only a Key Result's current value.
 func goalMutation[T any](ctx context.Context, s *service, actor domain.Principal, relay domain.MessageRelay, allowUnrelayedL3 bool,
-	targetKind domain.EntityKind, targetID domain.ID, extraObjIDs []domain.ID, apply func(command) (T, error),
+	apply func(command) (T, error),
 ) (T, error) {
 	var zero T
 	if !canPlan(actor) {
@@ -304,42 +301,8 @@ func goalMutation[T any](ctx context.Context, s *service, actor domain.Principal
 		}
 		r := relay
 		c.relay = &r
-		if !allowUnrelayedL3 {
-			if err := c.requireNotEmergency(targetKind, targetID, extraObjIDs...); err != nil {
-				return zero, err
-			}
-		}
 		return apply(c)
 	})
-}
-
-func (c command) requireNotEmergency(kind domain.EntityKind, id domain.ID, extraObjIDs ...domain.ID) error {
-	var objIDs []domain.ID
-	switch kind {
-	case domain.EntityObjective:
-		if id != "" {
-			objIDs = append(objIDs, id)
-		}
-	case domain.EntityKeyResult:
-		if id != "" {
-			kr, err := c.tx.KeyResult(c.ctx, id)
-			if err != nil {
-				return err
-			}
-			objIDs = append(objIDs, kr.ObjectiveID)
-		}
-	}
-	objIDs = append(objIDs, extraObjIDs...)
-	for _, oid := range objIDs {
-		o, err := c.tx.Objective(c.ctx, oid)
-		if err != nil {
-			return err
-		}
-		if o.Emergency {
-			return fmt.Errorf("%w: emergency objective stays with the person", ErrForbidden)
-		}
-	}
-	return nil
 }
 
 func (c command) openDestinationObjective(objectiveID domain.ID, reopenHint bool) (domain.Objective, error) {
@@ -361,7 +324,6 @@ const relayedGoalRevertedReason = "relayed_goal_reverted"
 var relayedGoalKinds = []domain.EventKind{
 	domain.EventOKREntered, domain.EventOKREdited, domain.EventOKRPrioritySet,
 	domain.EventOKRClosed, domain.EventOKRReopened, domain.EventOKRMoved,
-	domain.EventOKREmergencySet, domain.EventAliasSet,
 }
 
 // RevertRelayedGoal takes back the exact relayed goal audit event id a supervisor made in actor's
@@ -561,7 +523,6 @@ func (c command) revertRelayedGoal(orig domain.AuditRow, later []domain.AuditRow
 				return err
 			}
 			next.ObjectiveID, next.Handle = beforeObj, domain.NewHandle(target.Handle.Handle, "KR", n)
-			next.Handle.Alias = kr.Alias
 		}
 	}
 	ev := c.event(kind, domain.EntityKeyResult, kr.ID, nil)

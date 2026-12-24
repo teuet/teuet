@@ -234,8 +234,8 @@ moving the ref, like any other failed merge.
 Each join saves a profile in `remote.json` in the selected home. Its
 `token_dir` names the private subdirectory containing `human.token`,
 `l3.token`, and `node.token`. Use `human.token` in the owner terminal
-and give the supervisor the absolute path to `l3.token`. Its default
-principal is `<member>-l3`. The node selects `node.token` from the profile.
+and give the supervisor the absolute path to `l3.token`. Its principal
+is the member with the kind `l3`. The node selects `node.token` from the profile.
 Use explicit token paths for the supervisor's CLI calls. Keep the human
 credential and access to the server's local socket private to the operator.
 For isolated operation, run automation under a separate OS account and
@@ -284,7 +284,6 @@ per-model routing control. For example, a node joined as `alice` at
 | `upgrade_policy` | `notify` (default), `auto` or `pinned <version>` | next upgrade check |
 | `isolate_user_config` | `true` runs agents with project-only settings | next run |
 | `repo_roots` | absolute path of the checkout for each repository ID, `""` for an external place | next heartbeat |
-| `deadman_notifier` | local command that is alerted when the server goes quiet | restart |
 | `host_l3` | the [supervisor session](L3.md#hosted) that `teuet node run --host-l3` keeps alive | see there |
 
 `teuet node run` reads `node.json` at startup and checks it on every heartbeat.

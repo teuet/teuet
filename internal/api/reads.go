@@ -34,7 +34,7 @@ func (rt router) reads() {
 	readView(rt, "GET /api/v1/views/goals", svc.GoalsView)
 	readView(rt, "GET /api/v1/views/board", svc.BoardView)
 	readView(rt, "GET /api/v1/views/evolution", svc.EvolutionView)
-	query(rt, "GET /api/v1/rules", viewers, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.RuleSummary, error) {
+	query(rt, "GET /api/v1/rules", planners, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.RuleSummary, error) {
 		return svc.Rules(r.Context())
 	})
 	query(rt, "GET /api/v1/views/dossiers/{id}", viewerReads, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.DossierView, error) {
@@ -53,9 +53,6 @@ func (rt router) reads() {
 			}
 		}
 		return view, nil
-	})
-	query(rt, "GET /api/v1/views/mine", viewerReads, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.MineView, error) {
-		return svc.MineView(r.Context(), auth.Principal, auth.Owner)
 	})
 	query(rt, "GET /api/v1/views/attention", viewerReads, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.AttentionView, error) {
 		return svc.AttentionView(r.Context(), auth.Principal, auth.Owner)
@@ -97,24 +94,24 @@ func (rt router) reads() {
 		}
 		return svc.ViewEvidence(r.Context(), scope, window)
 	})
-	query(rt, "GET /api/v1/l3/brief", viewers, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.L3Brief, error) {
+	query(rt, "GET /api/v1/l3/brief", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.L3Brief, error) {
 		owner := domain.ID(r.URL.Query().Get("owner"))
 		if owner == "" {
 			owner = auth.Owner
 		}
 		return svc.L3Brief(r.Context(), auth.Principal, owner)
 	})
-	query(rt, "GET /api/v1/l3/journal", viewers, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.L3Journal, error) {
+	query(rt, "GET /api/v1/l3/journal", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.L3Journal, error) {
 		owner := domain.ID(r.URL.Query().Get("owner"))
 		if owner == "" {
 			owner = auth.Owner
 		}
 		return svc.L3JournalShow(r.Context(), auth.Principal, owner)
 	})
-	query(rt, "GET /api/v1/known", viewers, func(r *http.Request, _ domain.AuthenticatedPrincipal) (domain.KnownPage, error) {
+	query(rt, "GET /api/v1/known", planners, func(r *http.Request, _ domain.AuthenticatedPrincipal) (domain.KnownPage, error) {
 		return svc.KnownShow(r.Context())
 	})
-	query(rt, "GET /api/v1/recall", viewers, func(r *http.Request, _ domain.AuthenticatedPrincipal) (string, error) {
+	query(rt, "GET /api/v1/recall", planners, func(r *http.Request, _ domain.AuthenticatedPrincipal) (string, error) {
 		q := r.URL.Query()
 		limit, err := strconv.Atoi(q.Get("limit"))
 		if err != nil {
@@ -122,10 +119,10 @@ func (rt router) reads() {
 		}
 		return svc.Recall(r.Context(), q["word"], limit)
 	})
-	query(rt, "GET /api/v1/known/history", viewers, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.KnownVersion, error) {
+	query(rt, "GET /api/v1/known/history", planners, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.KnownVersion, error) {
 		return svc.KnownHistory(r.Context())
 	})
-	query(rt, "GET /api/v1/l3/wait", viewers, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.WaitInboxResult, error) {
+	query(rt, "GET /api/v1/l3/wait", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.WaitInboxResult, error) {
 		q := r.URL.Query()
 		cursor, err := eventCursor(q.Get("after"))
 		if err != nil {
@@ -145,24 +142,25 @@ func (rt router) reads() {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
-		return svc.WaitInbox(ctx, auth.Principal, kernel.WaitInboxRequest{
+		result, err := svc.WaitInbox(ctx, auth.Principal, kernel.WaitInboxRequest{
 			Owner: owner, Cursor: cursor, DossierID: domain.ID(q.Get("dossier")),
 		})
-	})
-	query(rt, "GET /api/v1/snapshot", human, func(r *http.Request, _ domain.AuthenticatedPrincipal) (domain.ExternalSnapshot, error) {
-		window, err := readWindow(r.URL.Query())
 		if err != nil {
-			return domain.ExternalSnapshot{}, err
+			return domain.WaitInboxResult{}, err
 		}
-		return svc.ExternalSnapshot(r.Context(), kernel.SnapshotRequest{Window: window})
+		// The token may have been revoked during the wait.
+		if _, err := rt.authenticate(r); err != nil {
+			return domain.WaitInboxResult{}, err
+		}
+		return result, nil
 	})
-	query(rt, "GET /api/v1/actions/{token}", viewers, func(r *http.Request, auth domain.AuthenticatedPrincipal) (kernel.ActionResult, error) {
+	query(rt, "GET /api/v1/actions/{token}", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal) (kernel.ActionResult, error) {
 		return svc.ActionResult(r.Context(), auth.Principal, r.PathValue("token"))
 	})
-	query(rt, "GET /api/v1/events", viewers, rt.outbox)
+	query(rt, "GET /api/v1/events", planners, rt.outbox)
 	rt.handle("GET /api/v1/events/stream", viewerReads, rt.stream)
-	query(rt, "GET /api/v1/audit", viewers, rt.audit)
-	rt.handle("GET /api/v1/artifacts/{sha256}", viewers, rt.artifact)
+	query(rt, "GET /api/v1/audit", planners, rt.audit)
+	rt.handle("GET /api/v1/artifacts/{sha256}", planners, rt.artifact)
 	query(rt, "GET /api/v1/tokens", human, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.PrincipalToken, error) {
 		rows, err := svc.Tokens(r.Context(), queryID(r.URL.Query(), "owner"))
 		return list(rows), err

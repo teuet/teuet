@@ -711,33 +711,11 @@ func validateSharedGitTarget(t domain.PublicationTarget) error {
 }
 
 func mergeSideEffectRepo(ctx context.Context, r store.Reader, repos []domain.Repository, se domain.SideEffect) (domain.Repository, string, bool) {
-	stripDelivery := func(ref string) string {
-		base, _, _ := strings.Cut(ref, "@")
-		return base
-	}
-	if id, suffix, ok := strings.Cut(se.Target, ":"); ok && strings.HasPrefix(suffix, "refs/heads/") {
-		ref := stripDelivery(suffix)
-		for _, repo := range repos {
-			if repo.ID == domain.ID(id) {
-				return repo, ref, true
-			}
-		}
-		return domain.Repository{}, "", false
-	}
-	if !strings.HasPrefix(se.Target, "refs/heads/") {
-		return domain.Repository{}, "", false
-	}
-	ref := stripDelivery(se.Target)
 	d, err := r.Dossier(ctx, se.DossierID)
-	if err != nil || len(d.RepoTargets) != 1 {
+	if err != nil || merge.IsExternal(se) {
 		return domain.Repository{}, "", false
 	}
-	for _, repo := range repos {
-		if repo.ID == d.RepoTargets[0].RepoID {
-			return repo, ref, true
-		}
-	}
-	return domain.Repository{}, "", false
+	return effectBranch(repos, d.RepoTargets, se)
 }
 
 func sharedGitRepo(ctx context.Context, r store.Reader, repos []domain.Repository, se domain.SideEffect) (domain.Repository, domain.PublicationTarget, bool) {

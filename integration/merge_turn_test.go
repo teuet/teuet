@@ -182,7 +182,7 @@ func TestShared(t *testing.T) {
 		RepoRoots: map[domain.ID]string{repo.ID: g.root},
 		// Every merge outlasts this, as one on a slow machine outlasts the default interval.
 		HeartbeatInterval: time.Millisecond,
-	}, client, nil, nil, nodeagent.NewGitWorktreeManager(t.TempDir()), runner, plugin.NewCommandVerifier(cas), f.clock)
+	}, client, nil, nodeagent.NewGitWorktreeManager(t.TempDir()), runner, plugin.NewCommandVerifier(cas), f.clock)
 
 	// Drain all six queued merge runs through the real node merge path.
 	for i := 0; i < len(specs); i++ {

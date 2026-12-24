@@ -8,7 +8,7 @@ import { cached } from "./swr.js";
 import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
-import { el, oneLine, renderInlineCode, askRoutingText } from "./components.js";
+import { el, oneLine, principal, renderInlineCode, askRoutingText } from "./components.js";
 import { t } from "./i18n.js";
 import { fmtDurationSec, fmtRelative, fmtUSD, shortHash } from "./format.js";
 import { actionBar } from "./action-bar.js";
@@ -429,7 +429,7 @@ function stageBody(ctx, item, stage, cell) {
     rows = [
       ...humanVerdicts(view).slice().sort(byNewest).map((v) => el("div", { class: "ip-row ip-verdict", dataset: { decision: v.decision } },
         tone(v.decision, v.decision === "approve" ? "ok" : "warn"), el("span", { class: "muted small mono" }, v.created_at ? fmtRelative(v.created_at, view.as_of) : ""),
-        el("span", {}, v.principal?.id || ""), el("span", {}, oneLine(v.reason || "", 100)))),
+        el("span", {}, v.principal ? principal(v.principal) : ""), el("span", {}, oneLine(v.reason || "", 100)))),
       ...(view.asks || []).filter((a) => a.state === "open").map((a) => row(tone(a.supervisor_since ? t("inbox.withSupervisor") : t("detail.needsYou"), a.supervisor_since ? "muted" : "warn"),
         el("span", { style: { overflowWrap: "anywhere" } }, oneLine(a.question, 110),
           askRoutingText(a) && el("span", { class: "muted small" }, " · ", askRoutingText(a))))),
@@ -649,7 +649,7 @@ function historyRow(e) {
   return el("div", { class: "ip-row ip-history-row", dataset: { event: e.event_id } },
     el("span", { class: "muted small mono", title: e.at }, e.at ? fmtRelative(e.at) : ""),
     el("span", { class: "ip-history-kind" }, String(e.kind || "").replace(/_/g, " ")),
-    el("span", { class: "muted small" }, e.actor?.id || ""),
+    el("span", { class: "muted small" }, e.actor ? principal(e.actor) : ""),
     parts.length ? el("span", { class: "ip-history-changes muted small" }, parts.join(" · ")) : null);
 }
 

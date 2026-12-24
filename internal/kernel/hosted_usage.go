@@ -123,11 +123,7 @@ func (s *service) RecordItemRead(ctx context.Context, actor domain.Principal, id
 		if err != nil {
 			return err
 		}
-		member, err := c.l3TokenOwner(c.actor.ID)
-		if err != nil {
-			return err
-		}
-		ev := c.event(domain.EventSupervisorReadItem, domain.EntityMember, member, nil)
+		ev := c.event(domain.EventSupervisorReadItem, domain.EntityMember, c.actor.ID, nil)
 		ev.Detail.RelatedIDs = []domain.ID{d.ID}
 		return c.tx.AppendEvent(c.ctx, ev)
 	})
@@ -139,21 +135,18 @@ func (s *service) RecordItemRead(ctx context.Context, actor domain.Principal, id
 
 // supervisedItems lists the items that the member's supervisor named since from.
 func (c command) supervisedItems(member domain.ID, from time.Time) ([]domain.ID, error) {
-	tokens, err := c.tx.Tokens(c.ctx, &member)
+	byMember, err := store.ByMember(c.ctx, c.tx)
 	if err != nil {
 		return nil, err
 	}
-	supervisor := map[domain.Principal]bool{}
-	for _, tok := range tokens {
-		supervisor[tok.Principal] = tok.Principal.Kind == domain.PrincipalL3
-	}
+	supervisor := domain.Principal{ID: member, Kind: domain.PrincipalL3}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Window: domain.TimeRange{From: from}})
 	if err != nil {
 		return nil, err
 	}
 	var items []domain.ID
 	for _, row := range rows {
-		if !supervisor[row.Actor] && !(row.Detail.BySupervisor && row.Actor.ID == member) {
+		if byMember(row.Actor) != supervisor && !(row.Detail.BySupervisor && row.Actor.ID == member) {
 			continue
 		}
 		if row.Kind == domain.EventSupervisorReadItem {

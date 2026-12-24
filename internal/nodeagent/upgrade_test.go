@@ -172,7 +172,7 @@ func TestAutoUpgradeReplacesOwnProcess(t *testing.T) {
 	a := New(Config{
 		NodeID: "bob", Version: "v0.1.0", UpgradePolicy: UpgradePolicy{Mode: UpgradeModeAuto},
 		Upgrader: u, PollInterval: time.Millisecond,
-	}, client, nil, nil, nil, nil, nil, nil)
+	}, client, nil, nil, nil, nil, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	if err := a.Run(ctx, ctx); !errors.Is(err, ErrUpgraded) {
@@ -250,7 +250,7 @@ func TestUpgradeKeepsOldProcessWhenNewOneFails(t *testing.T) {
 		Upgrader:      u,
 		PollInterval:  time.Millisecond,
 		Runtimes:      []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-alice"}},
-	}, client, host, &fakeKeystore{}, nil, nil, nil, clock).(*agent)
+	}, client, host, nil, nil, nil, clock).(*agent)
 	if err := a.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func TestFailedUpgradeKeepsRunningNode(t *testing.T) {
 			}
 			client := &upgradeHeartbeatClient{}
 			client.heartbeatResult.TargetVersion = upgradeVersion
-			a := New(Config{NodeID: "bob", Version: "v0.1.0", UpgradePolicy: UpgradePolicy{Mode: UpgradeModeAuto}, Upgrader: u}, client, nil, nil, nil, nil, nil, nil).(*agent)
+			a := New(Config{NodeID: "bob", Version: "v0.1.0", UpgradePolicy: UpgradePolicy{Mode: UpgradeModeAuto}, Upgrader: u}, client, nil, nil, nil, nil, nil).(*agent)
 			a.targetVersion = upgradeVersion
 			a.checkUpgrade(t.Context())
 			client.inFlight = func() { a.checkUpgrade(t.Context()) }

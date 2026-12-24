@@ -126,7 +126,7 @@ func (c command) refuseOverruled(d domain.Dossier, filter store.AuditFilter, abo
 			decided = true
 		case domain.PrincipalHuman, domain.PrincipalL3:
 			if !row.At.Before(since) && (decided || row.Actor.Kind == domain.PrincipalHuman) {
-				return invalid(fmt.Sprintf("%s decided this at %s for the present goal", row.Actor.ID, row.At.Format(time.RFC3339)))
+				return invalid(fmt.Sprintf("%s decided this at %s for the present goal", row.Actor, row.At.Format(time.RFC3339)))
 			}
 		}
 	}
@@ -287,7 +287,7 @@ func (c command) ownerGrant(d domain.Dossier) (domain.ID, error) {
 		return "", err
 	}
 	for _, grant := range grants {
-		if ok, err := c.grantAccepts(grant, grant.GranteeID, d, c.at); err != nil || ok {
+		if ok, err := c.grantAccepts(grant, domain.Principal{ID: grant.GranteeID, Kind: domain.PrincipalL3}, d, c.at); err != nil || ok {
 			return grant.ID, err
 		}
 	}

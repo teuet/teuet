@@ -96,7 +96,7 @@ type Sandbox struct {
 	Network       bool     `json:"network"`
 }
 
-// StartRequest carries structured stdin-JSON parameters and broker-minted env for Start/Resume (SPEC §9.1, §12.2).
+// StartRequest carries structured stdin-JSON parameters and env for Start/Resume (SPEC §9.1, §12.2).
 type StartRequest struct {
 	RunID        domain.ID         `json:"run_id"`
 	LeaseEpoch   int64             `json:"lease_epoch"`
@@ -365,7 +365,7 @@ type Verifier interface {
 	Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error)
 }
 
-// NotifyRequest sends an inbox notification or dead-man alert to a secondary channel (SPEC §7.4, §8.2, §12.1).
+// NotifyRequest sends an inbox notification to a secondary channel (SPEC §7.4, §8.2, §12.1).
 type NotifyRequest struct {
 	DeliveryID domain.ID        `json:"delivery_id,omitempty"`
 	Link       string           `json:"link,omitempty"`      // portal hash route of the pushed item; append to the portal URL
@@ -380,7 +380,7 @@ type NotifyResult struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
-// Notifier delivers P0 alerts, digests, and dead-man alarms to a secondary channel (SPEC §7.4, §8.2, §12.1).
+// Notifier delivers P0 alerts and digests to a secondary channel (SPEC §7.4, §8.2, §12.1).
 type Notifier interface {
 	Notify(ctx context.Context, req NotifyRequest) (NotifyResult, error)
 }

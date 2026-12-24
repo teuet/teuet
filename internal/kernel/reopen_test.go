@@ -53,12 +53,12 @@ func TestReopenAuthorizationAndValidation(t *testing.T) {
 	ctx := t.Context()
 
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
-	bobL3 := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
+	bobL3 := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
 	workerRun := domain.Principal{ID: "run-worker", Kind: domain.PrincipalRun}
 	nodeAct := ff.nodeAct
 
 	// Register alice's supervisor (alice-l3) and bob's supervisor (bob-l3).
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 	routeTestSupervisor(t, ff.fixture, aliceL3, owner.ID)
 	routeTestSupervisor(t, ff.fixture, bobL3, bob.ID)
 

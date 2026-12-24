@@ -129,18 +129,14 @@ func (s *service) L3Brief(ctx context.Context, actor domain.Principal, owner dom
 	at := utc(s.clock.Now())
 	unread := false
 	brief, err := read(ctx, s.db, func(r store.Reader) (domain.L3Brief, error) {
-		own, err := resolveL3Owner(ctx, r, actor, "", at)
-		if err != nil {
-			return domain.L3Brief{}, err
-		}
-		owner := cmp.Or(owner, own)
+		owner := cmp.Or(owner, actor.ID)
 		brief, err := buildBrief(ctx, r, owner, at, l3BriefTopLimit)
 		if err != nil {
 			return domain.L3Brief{}, err
 		}
 		enforceL3BriefRenderedCap(&brief)
 		last, err := lastRulesRead(ctx, r, owner)
-		unread = owner == own && brief.ActivePolicyVer != last
+		unread = owner == actor.ID && brief.ActivePolicyVer != last
 		return brief, err
 	})
 	if err != nil || !unread {
@@ -349,7 +345,7 @@ func buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Ti
 	default:
 		body, truncated := capBytes(journal.Content, l3BriefJournalBodyCap)
 		brief.Journal = &domain.L3JournalBrief{
-			Version: journal.Version, Ready: journal.Ready, Author: journal.CreatedBy.ID,
+			Version: journal.Version, Ready: journal.Ready, Author: domain.ID(journal.CreatedBy.String()),
 			At: journal.CreatedAt, Body: body, Truncated: truncated,
 		}
 	}
@@ -363,15 +359,15 @@ func buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Ti
 	if knownRows, err := r.RecentL3Journals(ctx, domain.KnownMemberID, limit*4); err != nil {
 		return brief, err
 	} else if len(knownRows) > 0 {
+		byMember, err := store.ByMember(ctx, r)
+		if err != nil {
+			return brief, err
+		}
 		for _, j := range knownRows {
 			if len(brief.RecentKnownChanges) >= limit {
 				break
 			}
-			authorOwner, err := resolveL3Owner(ctx, r, j.CreatedBy, "", at)
-			if err != nil {
-				authorOwner = j.CreatedBy.ID
-			}
-			if authorOwner == owner {
+			if byMember(j.CreatedBy).ID == owner {
 				continue
 			}
 			snap, err := domain.DecodeKnownSnapshot(j.Content)

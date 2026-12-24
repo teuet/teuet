@@ -244,7 +244,7 @@ func TestNodeInjectsLiveMessageIntoSupportingRuntime(t *testing.T) {
 	ag := New(Config{
 		NodeID:   "node-1",
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-a"}},
-	}, client, host, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime})
+	}, client, host, nil, nil, nil, fixedClock{baseTime})
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatalf("Qualify: %v", err)
 	}
@@ -297,7 +297,7 @@ func TestLiveMessageSkipsRuntimeWithoutInjectCapability(t *testing.T) {
 	ag := New(Config{
 		NodeID:   "node-1",
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-a"}},
-	}, client, host, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime})
+	}, client, host, nil, nil, nil, fixedClock{baseTime})
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatalf("Qualify: %v", err)
 	}

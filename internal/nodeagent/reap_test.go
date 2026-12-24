@@ -27,7 +27,7 @@ func runWithHandler(t *testing.T, handler func(plugin.StartRequest)) {
 		return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
 	}}
 	host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd": rt}, qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}}}
-	ag := New(Config{NodeID: "node", StateDir: state, Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool"}}, RepoRoots: map[domain.ID]string{"repo": repo}}, client, host, &fakeKeystore{}, NewGitWorktreeManager(base), nil, nil, fixedClock{baseTime})
+	ag := New(Config{NodeID: "node", StateDir: state, Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool"}}, RepoRoots: map[domain.ID]string{"repo": repo}}, client, host, NewGitWorktreeManager(base), nil, nil, fixedClock{baseTime})
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestReaperRemovesRunTmpdir(t *testing.T) {
 	}
 
 	client := terminalClient{&fakeKernelClient{}, map[domain.ID]bool{"d-done": true}}
-	ag := New(Config{NodeID: "node"}, client, nil, nil, wm, nil, nil, fixedClock{baseTime}).(*agent)
+	ag := New(Config{NodeID: "node"}, client, nil, wm, nil, nil, fixedClock{baseTime}).(*agent)
 	if err := ag.reclaimWorktrees(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestRootReportCachedWithinTTL(t *testing.T) {
 	}
 
 	clock := &stepClock{at: baseTime}
-	ag := New(Config{NodeID: "node", StateDir: stateDir}, nil, nil, nil, nil, nil, nil, clock).(*agent)
+	ag := New(Config{NodeID: "node", StateDir: stateDir}, nil, nil, nil, nil, nil, clock).(*agent)
 
 	first := ag.rootReport()
 	if first.Bytes[runs] != 5 {

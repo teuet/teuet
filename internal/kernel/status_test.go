@@ -232,7 +232,7 @@ func TestWaitReturnsStatusLines(t *testing.T) {
 // its line, and the wait of the supervisor returns that line.
 func TestStatusShowsAnAskWithTheSupervisor(t *testing.T) {
 	f := newFixture(t)
-	routeTestSupervisor(t, f, aliceL3, aliceOwner.ID)
+	routeTestSupervisor(t, f, aliceSupervisor, aliceOwner.ID)
 	d := routeTestItem(t, f, "")
 	cursor := int64(len(f.db.tx.events))
 	a := routeTestAsk(t, f, d, domain.ReworkCapAskPrefix, domain.InboxP1)
@@ -244,7 +244,7 @@ func TestStatusShowsAnAskWithTheSupervisor(t *testing.T) {
 	if line.Group != domain.StatusNeedsYou || line.Ref != a.ID || line.DossierID != d.ID || line.SupervisorSince == nil {
 		t.Errorf("line = %+v, want the Ask with the supervisor", line)
 	}
-	res := unwrap(f.svc.WaitInbox(t.Context(), aliceL3, WaitInboxRequest{Owner: aliceOwner.ID, Cursor: cursor}))(t)
+	res := unwrap(f.svc.WaitInbox(t.Context(), aliceSupervisor, WaitInboxRequest{Owner: aliceOwner.ID, Cursor: cursor}))(t)
 	if !reflect.DeepEqual(res.Status, view.Status) {
 		t.Errorf("wait lines = %+v, want %+v", res.Status, view.Status)
 	}

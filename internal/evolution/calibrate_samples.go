@@ -203,7 +203,7 @@ func calibrationCoordination(triggers []domain.WakeTrigger, w domain.TimeRange) 
 }
 
 func calibrationExecution(dossiers []domain.Dossier, runs []domain.Run, w domain.TimeRange) (
-	reworks calibrationSamples, reviews, delivery []float64, costs map[domain.ComplexityTier][]float64,
+	reworks calibrationSamples, reviews []float64, costs map[domain.ComplexityTier][]float64,
 ) {
 	byID := make(map[domain.ID]domain.Dossier, len(dossiers))
 	for _, d := range dossiers {
@@ -249,11 +249,8 @@ func calibrationExecution(dossiers []domain.Dossier, runs []domain.Run, w domain
 			}
 			reviews = append(reviews, float64(count))
 		}
-		if d.Delivery != nil && !d.Delivery.DeliveredAt.IsZero() && !d.ConfirmedAt.Before(d.Delivery.DeliveredAt) {
-			delivery = append(delivery, d.ConfirmedAt.Sub(d.Delivery.DeliveredAt).Hours())
-		}
 	}
-	return reworks, reviews, delivery, costs
+	return reworks, reviews, costs
 }
 
 func calibrationRuleGaps(versions []domain.GenomeVersion, w domain.TimeRange) ([]float64, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/audit"
@@ -166,7 +167,12 @@ func (c command) sweepDeadlines(dossiers []domain.Dossier) error {
 		if len(items) == 1 {
 			noun = "item"
 		}
-		add(kr.ID, effectiveKROwner(kr, items), kr.Deadline, fmt.Sprintf("%s (%d open %s)", kr.Handle.Handle, len(items), noun), nil)
+		ids := make([]domain.ID, len(items))
+		for i, d := range items {
+			ids[i] = d.ID
+		}
+		// Without a set owner the alert goes to every owner of an open item (SPEC §5.1).
+		add(kr.ID, kr.Owner, kr.Deadline, fmt.Sprintf("%s (%d open %s)", kr.Handle.Handle, len(items), noun), ids)
 	}
 	for _, d := range dossiers {
 		if d.DueOn != "" {
@@ -186,8 +192,10 @@ func (c command) resolveDeadline(id domain.ID, oldDate string) error {
 		return err
 	}
 	for _, alert := range alerts {
-		if alert.Kind == domain.AlertOverdue && alert.RootCauseKey == string(id) {
-			return audit.ResolveAlert(c.ctx, c.tx, c.s.ids, c.actor, alert, c.at, "condition_cleared")
+		if alert.Kind == domain.AlertOverdue && strings.HasPrefix(alert.RootCauseKey+":", string(id)+":") {
+			if err := audit.ResolveAlert(c.ctx, c.tx, c.s.ids, c.actor, alert, c.at, "condition_cleared"); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

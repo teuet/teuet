@@ -27,25 +27,23 @@ type access uint8
 const (
 	human access = 1 << iota
 	l3
-	headless
 	run
 	node
 	invite
 	// demo is the read-only viewer principal's sole bit (SPEC §9.2, §14.4): it is
-	// never included in viewers/planners/authenticated, so it must be added
+	// never included in planners/authenticated, so it must be added
 	// explicitly to a route's permitted set to let a viewer reach it. That is the
 	// allowlist: every route that doesn't mention viewerReads denies a viewer by
 	// construction, including one added later without remembering this rule.
 	demo
 
-	authenticated = human | l3 | headless | run | node
-	viewers       = human | l3 | headless
+	authenticated = human | l3 | run | node
 	planners      = human | l3
-	// viewerReads is viewers' bit set plus demo: the handful of read routes a demo
+	// viewerReads is planners' bit set plus demo: the handful of read routes a demo
 	// viewer may call (SPEC §14.4). Routes that must stay closed to a viewer (writes,
-	// CAS/artifact content, audit/snapshot export, node/run/admin routes) keep using
-	// viewers/planners/authenticated unchanged.
-	viewerReads = viewers | demo
+	// CAS/artifact content, audit export, node/run/admin routes) keep using
+	// planners/authenticated unchanged.
+	viewerReads = planners | demo
 )
 
 // routeRecord pins one mux registration for the security baseline test, which walks every
@@ -121,9 +119,6 @@ func role(auth domain.AuthenticatedPrincipal) access {
 	case domain.PrincipalHuman:
 		return human
 	case domain.PrincipalL3:
-		if auth.Scope.HeadlessL3 {
-			return headless
-		}
 		return l3
 	case domain.PrincipalRun:
 		s := auth.Scope

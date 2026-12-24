@@ -43,7 +43,7 @@ func passProbe(f *fixture, d domain.Dossier) {
 
 func TestGrantedSupervisorClosesHumanCheck(t *testing.T) {
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
 	ctx := t.Context()
 
@@ -265,7 +265,7 @@ func TestGrantedSupervisorClosesHumanCheck(t *testing.T) {
 
 func TestIrreversibleItemsStayWithOwner(t *testing.T) {
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 	ctx := t.Context()
 
 	t.Run("every irreversible task type stays with owner", func(t *testing.T) {
@@ -340,7 +340,7 @@ func TestIrreversibleItemsStayWithOwner(t *testing.T) {
 
 func TestDelegatedApprovalIsRecordedAsSupervisor(t *testing.T) {
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 	ctx := t.Context()
 
 	f := newFixture(t)
@@ -420,7 +420,7 @@ func TestDelegatedApprovalIsRecordedAsSupervisor(t *testing.T) {
 func TestItemCreatedByL3BelongsToItsHuman(t *testing.T) {
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 	unregisteredL3 := domain.Principal{ID: "unregistered-l3", Kind: domain.PrincipalL3}
 	ctx := t.Context()
 
@@ -466,8 +466,8 @@ func TestItemCreatedByL3BelongsToItsHuman(t *testing.T) {
 func TestAcceptanceGrantCoversItemsOwnedByItsGrantee(t *testing.T) {
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
-	bobL3 := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
+	bobL3 := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
 	ctx := t.Context()
 
 	f := newFixture(t)

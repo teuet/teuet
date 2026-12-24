@@ -216,15 +216,22 @@ func TestNotifierGatedDigestsAndPushes(t *testing.T) {
 			DossierIDs: []domain.ID{d.ID}, Question: "Ship release?", Options: []string{"yes", "no"},
 			TimeoutDefault: domain.TimeoutPark,
 		}))(t)
-		alert := unwrap(svc.RecordDeadmanAlert(ctx, owner, DeadmanAlertRequest{
-			PeriodKey: "2030-06-01", Addressee: "alice", Message: "deadman check",
-		}))(t)
+		alert := domain.Alert{
+			ID: "alert-p0", Kind: domain.AlertFailover, RootCauseKey: "failover:pool-1", Addressee: "alice",
+			Tier: domain.InboxP0, Message: "pool down", State: domain.AlertOpen, OpenedAt: clock.at,
+		}
 		auditorRun := domain.Run{
 			ID: "run-auditor-1", DossierID: &d.ID, IntentRev: d.Intent.Rev, Role: domain.RunAuditor,
 			Runtime: "fake", Model: ptr("test"), PoolID: "pool-1", LeaseEpoch: 1,
 			NodeID: "node-1", RouterStateVer: "router-v1", PolicyPackVer: "p", QueuedAt: clock.at,
 		}
 		check(t, db.Update(ctx, func(tx store.Tx) error {
+			if err := tx.InsertAlert(ctx, alert, domain.AuditRow{
+				EventID: "ev-alert-p0", Kind: domain.EventAlertOpened, EntityKind: domain.EntityAlert,
+				EntityID: alert.ID, Actor: l0, At: clock.at,
+			}); err != nil {
+				return err
+			}
 			return tx.InsertRun(ctx, auditorRun, domain.AuditRow{
 				EventID: "ev-auditor-1", Kind: domain.EventRunStarted, EntityKind: domain.EntityRun,
 				EntityID: auditorRun.ID, DossierID: &d.ID, Actor: l0, At: clock.at,

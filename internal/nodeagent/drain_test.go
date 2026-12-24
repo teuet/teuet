@@ -59,7 +59,7 @@ func TestNodeDrainFinishesInFlightRunAndStopsClaiming(t *testing.T) {
 	ag := New(Config{
 		NodeID: "node-1", Concurrency: 1, HeartbeatInterval: 5 * time.Millisecond, PollInterval: 5 * time.Millisecond,
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
-	}, client, host, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime})
+	}, client, host, nil, nil, nil, fixedClock{baseTime})
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestDrainFinishesRunningCheckAndLeavesWaitingOne(t *testing.T) {
 		gate := newPerRunGate("v-alice", "v-bob")
 		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{gatedVerifierPull(t, "v-alice"), gatedVerifierPull(t, "v-bob")}}
 		ag := New(Config{NodeID: "node-alice", Concurrency: 1, VerifierConcurrency: 1},
-			client, nil, nil, nil, nil, &gatedVerifier{gate: gate}, wallClock{})
+			client, nil, nil, nil, &gatedVerifier{gate: gate}, wallClock{})
 		claimCtx, drain := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- ag.Run(claimCtx, t.Context()) }()
@@ -269,7 +269,7 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 		NodeID: nodeActor.ID, StateDir: stateDir, CASRoot: casDir,
 		Concurrency: 1, HeartbeatInterval: 10 * time.Millisecond, PollInterval: 5 * time.Millisecond,
 		Runtimes: []RuntimeSpec{spec}, RepoRoots: map[domain.ID]string{repo.ID: repoDir},
-	}, client, oldHost, &fakeKeystore{}, NewGitWorktreeManager(wtDir), nil, nil, clock).(*agent)
+	}, client, oldHost, NewGitWorktreeManager(wtDir), nil, nil, clock).(*agent)
 	check(oldAg.Qualify(ctx))
 	check(svc.Sweep(ctx))
 
@@ -320,7 +320,7 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 		NodeID: nodeActor.ID, StateDir: stateDir, CASRoot: casDir,
 		Concurrency: 2, HeartbeatInterval: 20 * time.Millisecond, PollInterval: 5 * time.Millisecond,
 		Runtimes: []RuntimeSpec{spec}, RepoRoots: map[domain.ID]string{repo.ID: repoDir},
-	}, client, newHost, &fakeKeystore{}, NewGitWorktreeManager(wtDir), nil, nil, clock).(*agent)
+	}, client, newHost, NewGitWorktreeManager(wtDir), nil, nil, clock).(*agent)
 	check(newAg.Qualify(ctx))
 
 	// Start the new process FIRST, then immediately send drain (SIGTERM) to the old one.
@@ -503,7 +503,7 @@ func testDrainingNodeReportsNoPool(t *testing.T, ledger string) {
 		ag := New(Config{
 			NodeID: node.ID, NodeConfig: config, ConfigFile: path, StateDir: t.TempDir(), CASRoot: t.TempDir(), Stderr: io.Discard,
 			HeartbeatInterval: 15 * time.Second, PollInterval: time.Second, ProbeInterval: time.Minute, DrainTimeout: time.Hour,
-		}, client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, clock).(*agent)
+		}, client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, clock).(*agent)
 		check(ag.Qualify(ctx))
 		return ag, client
 	}
@@ -581,7 +581,7 @@ func TestDrainKeepsTheLeaseOfAPullOnItsWay(t *testing.T) {
 	run := domain.Run{ID: "run-1", Role: domain.RunMerge, LeaseEpoch: 1}
 	claimCtx, drain := context.WithCancel(t.Context())
 	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run}}}
-	ag := New(Config{NodeID: "node-1"}, drainDuringPull{client, drain}, nil, nil, nil, nil, nil, wallClock{})
+	ag := New(Config{NodeID: "node-1"}, drainDuringPull{client, drain}, nil, nil, nil, nil, wallClock{})
 	if err := ag.Run(claimCtx, t.Context()); err != nil {
 		t.Fatal(err)
 	}

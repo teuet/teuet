@@ -656,13 +656,6 @@ func indexBucketArms(arms []domain.RouterArmState, bucket string) (map[armKey]do
 	return byKey, totalRuns, hasWeights
 }
 
-// ContextBucket exposes the routing bucket key for one dossier/role context so other packages
-// (the scorecard, SPEC evaluation requirement 3) can group measurements the same way routing
-// does, without duplicating this derivation.
-func ContextBucket(d domain.Dossier, role domain.RunRole) string {
-	return contextBucket(d, role)
-}
-
 func contextBucket(d domain.Dossier, role domain.RunRole) string {
 	tier := "-"
 	if d.ComplexityTier != nil && strings.TrimSpace(string(*d.ComplexityTier)) != "" {

@@ -8,7 +8,6 @@ import (
 )
 
 // Objective is a human-entered planning record; lower ranks have higher priority (SPEC §1.2, §7.3).
-// Emergency is a human-only P0 marker: its work is dispatched ahead of every ranked Objective (SPEC §7.3).
 type Objective struct {
 	Owner     ID        `json:"owner,omitempty"`
 	DueOn     string    `json:"due_on,omitempty"`
@@ -16,7 +15,6 @@ type Objective struct {
 	ID        ID        `json:"id"`
 	Title     string    `json:"title"`
 	Priority  int       `json:"priority"`
-	Emergency bool      `json:"emergency"`
 	Closed    bool      `json:"closed,omitempty"`
 	CreatedBy Principal `json:"created_by"`
 	CreatedAt time.Time `json:"created_at"`

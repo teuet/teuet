@@ -39,7 +39,6 @@ func TestMCPToolsMatchEffectiveRightsPerKind(t *testing.T) {
 	}{
 		{"human", domain.PrincipalHuman, domain.TokenScope{}, []string{"progress", "attention", "dispatch", "steer", "answer", "findings", "node_health"}},
 		{"l3", domain.PrincipalL3, domain.TokenScope{}, []string{"progress", "attention", "dispatch", "steer", "answer", "findings", "node_health"}},
-		{"headless", domain.PrincipalL3, domain.TokenScope{HeadlessL3: true}, []string{"progress", "attention", "steer", "findings", "node_health"}},
 		{"viewer", domain.PrincipalViewer, domain.TokenScope{}, []string{"progress", "attention", "node_health"}},
 		{"node", domain.PrincipalNode, domain.TokenScope{}, []string{"next_item", "heartbeat", "submit"}},
 		{"run", domain.PrincipalRun, domain.TokenScope{RunID: ptr(runID), DossierID: ptr(dossierID), LeaseEpoch: ptr(int64(1))}, []string{"submit"}},

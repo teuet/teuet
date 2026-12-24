@@ -17,21 +17,19 @@ files, the fakes and every path under `internal/` or `plugins/` named here are i
 
 **Run only extensions you trust.** The token of an extension is not limited to a
 repository, an operation or its own items. **It can change the priority or the goal of items of other
-members and cancel them.** Adding `--headless-l3` when minting takes away creating
-items and cancelling, but the token can still change goals and priorities. Use it for
-an extension that only reads and writes notes.
+members and cancel them.**
 
 An extension that writes to teuet gets its own member and an L3 token of that
 member. A person makes both on the team server:
 
 ```sh
 teuet member set --member tracker --timezone UTC
-teuet token mint --kind l3 --member tracker --principal tracker-ext --label "tracker extension"
+teuet token mint --kind l3 --member tracker --label "tracker extension"
 ```
 
 The token is printed once. Keep it in a private file and pass it with `--server`
-and `--token-file`, or as a bearer token over HTTP. Use one member and one
-principal for each extension.
+and `--token-file`, or as a bearer token over HTTP. Use one member
+for each extension.
 
 **What it can do.** The token can read, create items under an existing key result,
 write notes and steer. It cannot create objectives or key results, mint or list
@@ -95,7 +93,7 @@ ends it at once and touches no other token.
   `contract_version: 5` on versioned views. Send only declared fields; a refused
   body is answered with the field and what was expected, never its value. Durations
   are whole nanoseconds. Check status and `error`/`code` on failure. Some node
-  and deadman POSTs wrap success in `result`.
+  POSTs wrap success in `result`.
 - **Events.** Page `GET /api/v1/events?after=0&limit=100` or subscribe to
   `GET /api/v1/events/stream`. SSE `id` is the decimal cursor, `event` the kind,
   and `data` the JSON row with `cursor` and `event`. Deduplicate by `event.event_id`.
@@ -372,13 +370,13 @@ Alice uses a human bearer credential to read her attention view at
 
 ### Events watch
 
-A human, L3 or headless credential can page the event rows. The same row shape
+A human or L3 credential can page the event rows. The same row shape
 appears in SSE data. The HTTP path carries the version marker. Paging without
 credentials on TCP fails.
 
 ```json
 {
-  "authority": "human, L3 or headless bearer credential",
+  "authority": "human or L3 bearer credential",
   "route": "GET /api/v1/events?after=0",
   "reply": [{"cursor":1,"event":{"event_id":"ev-1","kind":"dossier.created","entity_kind":"dossier","entity_id":"d1","actor":{"id":"alice","kind":"human"},"at":"2026-01-01T00:00:00Z","detail":{}}}],
   "failure": {"status":401,"code":"unauthorized"}
@@ -387,7 +385,7 @@ credentials on TCP fails.
 
 ### Operator and node MCP
 
-A human, L3 or headless credential selects operator tools. A joined node bearer
+A human or L3 credential selects operator tools. A joined node bearer
 credential selects node tools. Both sessions get the same initialization reply.
 An unknown method receives a JSON-RPC error.
 

@@ -615,6 +615,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			Pools:    pools,
 			Now:      c.at,
 			Capacity: req.Capacity, Instance: req.Instance, Retired: retired,
+			CAS: s.cfg.CAS,
 		})
 		if err != nil {
 			return PullLeaseResult{}, err
@@ -1325,52 +1326,6 @@ func (s *service) applyCoordinatorDecision(ctx context.Context, actor domain.Pri
 			EscalatedToL3: res.EscalatedToL3,
 			Attempt:       res.Attempt,
 		}, nil
-	})
-}
-
-func (s *service) RecordDeadmanAlert(ctx context.Context, actor domain.Principal, req DeadmanAlertRequest) (domain.Alert, error) {
-	if actor != l0 && actor.Kind != domain.PrincipalHuman && actor.Kind != domain.PrincipalNode {
-		return domain.Alert{}, ErrForbidden
-	}
-	if !hasText(req.PeriodKey) {
-		return domain.Alert{}, invalid("deadman alert requires a period key")
-	}
-	if !hasText(string(req.Addressee)) || req.Addressee == l0.ID {
-		return domain.Alert{}, invalid("deadman alert requires a human addressee")
-	}
-	msg := strings.TrimSpace(req.Message)
-	if msg == "" {
-		msg = fmt.Sprintf("Daily dead-man digest was not observed for period %s", req.PeriodKey)
-	}
-	return write(ctx, s, actor, func(c command) (domain.Alert, error) {
-		rootKey := "deadman:" + strings.TrimSpace(req.PeriodKey)
-		open := domain.AlertOpen
-		alerts, err := c.tx.Alerts(ctx, &open)
-		if err != nil {
-			return domain.Alert{}, err
-		}
-		for _, a := range alerts {
-			if a.Kind == domain.AlertDeadman && a.RootCauseKey == rootKey {
-				return a, nil
-			}
-		}
-		alert := domain.Alert{
-			ID:           s.ids.NewID(),
-			Kind:         domain.AlertDeadman,
-			RootCauseKey: rootKey,
-			Addressee:    req.Addressee,
-			Tier:         domain.InboxP0,
-			Message:      msg,
-			DossierIDs:   []domain.ID{},
-			State:        domain.AlertOpen,
-			OpenedAt:     c.at,
-		}
-		ev := c.event(domain.EventDeadmanAlert, domain.EntityAlert, alert.ID, nil)
-		ev.Detail.ReasonCode = strings.TrimSpace(req.PeriodKey)
-		if err := c.tx.InsertAlert(ctx, alert, ev); err != nil {
-			return domain.Alert{}, err
-		}
-		return alert, nil
 	})
 }
 
@@ -2198,22 +2153,6 @@ func (c command) matchesNamedRoute(d domain.Dossier, run domain.Run) bool {
 	return true
 }
 
-func (c command) principalOwner(actor domain.Principal) domain.ID {
-	if actor.Kind == domain.PrincipalHuman && actor.ID != "" {
-		return actor.ID
-	}
-	if actor.Kind == domain.PrincipalL3 {
-		if tokens, err := c.tx.Tokens(c.ctx, nil); err == nil {
-			for _, t := range tokens {
-				if t.Principal.ID == actor.ID && t.Owner != "" {
-					return t.Owner
-				}
-			}
-		}
-	}
-	return ""
-}
-
 func (c command) modelNamer(d domain.Dossier, runtime, model string) domain.ID {
 	actor := d.CreatedBy
 	if rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierSteered, domain.EventIntentRevised}}); err == nil {
@@ -2232,8 +2171,8 @@ func (c command) modelNamer(d domain.Dossier, runtime, model string) domain.ID {
 		}
 	}
 found:
-	if id := c.principalOwner(actor); id != "" {
-		return id
+	if byMember, err := store.ByMember(c.ctx, c.tx); err == nil && canPlan(actor) {
+		return byMember(actor).ID
 	}
 	return d.Owner
 }
@@ -2361,7 +2300,7 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 			return dispatch.EnqueueResult{WaitReason: domain.WaitHuman, Cause: "operation waits for a person"}, err
 		}
 	}
-	req.Now = c.at
+	req.Now, req.CAS = c.at, c.s.cfg.CAS
 	res, err := c.s.cfg.Dispatch.Enqueue(c.ctx, c.tx, req)
 	if err != nil || dp == nil || req.ShadowProposalID != nil || req.Role == domain.RunAuditor {
 		return res, err

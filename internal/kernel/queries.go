@@ -1330,7 +1330,7 @@ func (s *service) ViewEvidence(ctx context.Context, scope string, window domain.
 func (s *service) goalsEvidence(ctx context.Context) (domain.Evidence, error) {
 	return read(ctx, s.db, func(r store.Reader) (domain.Evidence, error) {
 		rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
-			domain.EventOKREntered, domain.EventOKRPrioritySet, domain.EventOKREmergencySet, domain.EventAliasSet,
+			domain.EventOKREntered, domain.EventOKRPrioritySet,
 			domain.EventOKREdited, domain.EventOKRClosed, domain.EventOKRReopened, domain.EventOKRMoved, domain.EventDossierMoved,
 			domain.EventDossierCreated, domain.EventDependencyChanged,
 			domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,

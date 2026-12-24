@@ -11,7 +11,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-var aliceL3 = domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+var aliceL3 = domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 
 // l3RegressionFixture opens a post-merge regression Ask on an item whose owner has an L3
 // holding one grant with the given scope and repositories (none when scope is empty).

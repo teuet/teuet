@@ -104,7 +104,6 @@ type agent struct {
 	cfg         Config
 	client      KernelClient
 	host        plugin.Host
-	keystore    broker.Keystore
 	worktrees   WorktreeManager
 	mergeRunner merge.Runner
 	verifier    plugin.Verifier
@@ -229,12 +228,11 @@ type poolProbeWake struct {
 	busy    chan struct{} // held by guardPool
 }
 
-// New constructs a pull-only node agent over injected client, plugin host, keystore, worktree, merge, and verifier ports (SPEC §4.1, §12.2).
+// New constructs a pull-only node agent over injected client, plugin host, worktree, merge, and verifier ports (SPEC §4.1, §12.2).
 func New(
 	cfg Config,
 	client KernelClient,
 	host plugin.Host,
-	keystore broker.Keystore,
 	worktrees WorktreeManager,
 	mergeRunner merge.Runner,
 	verifier plugin.Verifier,
@@ -274,7 +272,6 @@ func New(
 		cfg:                cfg,
 		client:             client,
 		host:               host,
-		keystore:           keystore,
 		worktrees:          worktrees,
 		mergeRunner:        mergeRunner,
 		verifier:           verifier,
@@ -299,17 +296,18 @@ func New(
 	}
 	a.initConfigWatch()
 	if cfg.HostL3 != nil {
-		l3 := l3CLI{program: ownProgram(), target: cfg.CLITarget, member: cfg.HostL3.Member}
+		l3 := l3CLI{program: ownProgram(cfg), target: cfg.CLITarget, member: cfg.HostL3.Member}
 		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, l3.brief, l3.journal, nil)
 		a.hostL3.probe = claudeContextProbe(*cfg.HostL3, a.hostL3.observeUsage)
 		a.hostL3.waitNews = l3.wait
+		a.hostL3.statusLines = l3.statusLines
 		a.hostL3.sessionStatus = func(ctx context.Context) string { return claudeSessionStatus(ctx, cfg.HostL3.Member) }
 		a.hostL3.proof = rand.Text() + rand.Text()
 	}
 	return a
 }
 
-// l3CLI runs this node's own `teuet l3` commands for the hosted member (SPEC §8.3) rather than
+// l3CLI runs this node's own `teuet` commands for the hosted member (SPEC §8.3) rather than
 // duplicating them here. The process may use another home than its environment selects, so
 // target names the home and the server, and L0 refuses a wait for anybody but the member.
 type l3CLI struct {
@@ -318,18 +316,29 @@ type l3CLI struct {
 	member  domain.ID
 }
 
-// ownProgram names the program that this process runs, whatever PATH holds. The link of the
-// Linux kernel still reaches it after an upgrade replaced or removed the file.
-func ownProgram() string {
+// ownProgram names the program that this process runs, whatever PATH holds, also after an
+// upgrade replaced or removed its file. The link of the Linux kernel still reaches it then;
+// elsewhere the host keeps a copy from its start.
+func ownProgram(cfg Config) string {
 	if runtime.GOOS == "linux" {
 		return "/proc/self/exe"
 	}
-	exe, _ := os.Executable() // without a path the first command fails and says so
-	return exe
+	exe, err := os.Executable()
+	kept := filepath.Join(cfg.StateDir, "l3-program-"+string(cfg.HostL3.Member))
+	if err == nil {
+		err = copyFile(exe, kept)
+	}
+	if err != nil {
+		if cfg.Stderr != nil {
+			fmt.Fprintf(cfg.Stderr, "keep a copy of the host's program: %v\n", err)
+		}
+		return exe // it works until the file changes
+	}
+	return kept
 }
 
 func (l l3CLI) run(ctx context.Context, args ...string) ([]byte, error) {
-	args = slices.Concat(l.target, []string{"l3"}, args, []string{"--json", "--owner", string(l.member)})
+	args = slices.Concat(l.target, args)
 	out, err := exec.CommandContext(ctx, l.program, args...).Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		err = fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
@@ -337,9 +346,14 @@ func (l l3CLI) run(ctx context.Context, args ...string) ([]byte, error) {
 	return out, err
 }
 
+// runL3 runs a `teuet l3` command for the member.
+func (l l3CLI) runL3(ctx context.Context, args ...string) ([]byte, error) {
+	return l.run(ctx, slices.Concat([]string{"l3"}, args, []string{"--json", "--owner", string(l.member)})...)
+}
+
 // brief returns the JSON that the brief file of the hosted session holds.
 func (l l3CLI) brief(ctx context.Context) (string, error) {
-	out, err := l.run(ctx, "brief")
+	out, err := l.runL3(ctx, "brief")
 	return string(out), err
 }
 
@@ -347,7 +361,7 @@ func (l l3CLI) brief(ctx context.Context) (string, error) {
 // never saved one has an empty journal at version 0.
 func (l l3CLI) journal(ctx context.Context) (domain.L3Journal, error) {
 	var journal domain.L3Journal
-	out, err := l.run(ctx, "journal", "show")
+	out, err := l.runL3(ctx, "journal", "show")
 	if err != nil {
 		if strings.Contains(err.Error(), "(current version is 0)") {
 			err = nil
@@ -357,10 +371,25 @@ func (l l3CLI) journal(ctx context.Context) (domain.L3Journal, error) {
 	return journal, json.Unmarshal(out, &journal)
 }
 
+// statusLines returns the lines of `teuet status`.
+func (l l3CLI) statusLines(ctx context.Context) ([]domain.StatusLine, error) {
+	var view struct {
+		Status []domain.StatusLine `json:"status"`
+	}
+	out, err := l.run(ctx, "status", "--json")
+	if err == nil {
+		err = json.Unmarshal(out, &view)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("teuet status: %w", err)
+	}
+	return view.Status, nil
+}
+
 // wait runs one `teuet l3 wait` after cursor. Its own time limit is no error.
 func (l l3CLI) wait(ctx context.Context, cursor int64) (domain.WaitInboxResult, error) {
 	var result domain.WaitInboxResult
-	out, err := l.run(ctx, "wait", "--after", strconv.FormatInt(cursor, 10))
+	out, err := l.runL3(ctx, "wait", "--after", strconv.FormatInt(cursor, 10))
 	if json.Unmarshal(out, &result) == nil && result.TimedOut {
 		return result, nil
 	}
@@ -532,13 +561,7 @@ func (a *agent) startQualified(ctx context.Context, spec RuntimeSpec) error {
 // qualifyAdapter runs the qualification probe suite on a started adapter. On a failure it
 // reports the failed pool, closes the adapter and returns the pool's circuit retry time, if any.
 func (a *agent) qualifyAdapter(ctx context.Context, spec RuntimeSpec, rt plugin.Runtime) (*time.Time, error) {
-	env, revoke, err := a.mintProbeEnv(ctx, spec.PoolID)
-	if err != nil {
-		_ = rt.Close()
-		return nil, fmt.Errorf("mint probe credentials: %w", err)
-	}
-	result, err := qualifyRuntime(ctx, a.host, rt, spec.probeRequest(env))
-	revoke()
+	result, err := qualifyRuntime(ctx, a.host, rt, spec.probeRequest())
 	if err == nil {
 		return nil, nil
 	}
@@ -686,27 +709,18 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 	if failure != nil && failure.Class == plugin.ErrorQuota {
 		resp = plugin.ProbeResponse{Error: failure, RemainingPercent: new(0.0), ResetsAt: failure.RetryAt}
 	} else if rt != nil {
-		env, revoke, err := a.mintProbeEnv(probeCtx, spec.PoolID)
-		if err != nil {
-			if probeCtx.Err() == nil {
-				return nil, fmt.Errorf("mint probe credentials for pool %s: %w", spec.PoolID, err)
+		probe := spec.probeRequest()
+		resp, probeErr = rt.Probe(probeCtx, probe)
+		if probeErr == nil && !resp.OK && resp.Error != nil && resp.Error.Class == plugin.ErrorAuth {
+			// SPEC §8.1: before the kernel ever sees this auth failure, try the adapter's
+			// own non-interactive login. If it recovers on its own, re-probe and report
+			// that instead, so no device-login Ask is ever opened.
+			if a.recoverAuthFailure(probeCtx, rt, nil, spec.PoolID) {
+				resp, probeErr = rt.Probe(probeCtx, probe)
 			}
+		}
+		if probeCtx.Err() != nil {
 			probeErr = probeCtx.Err()
-		} else {
-			defer revoke()
-			probe := spec.probeRequest(env)
-			resp, probeErr = rt.Probe(probeCtx, probe)
-			if probeErr == nil && !resp.OK && resp.Error != nil && resp.Error.Class == plugin.ErrorAuth {
-				// SPEC §8.1: before the kernel ever sees this auth failure, try the adapter's
-				// own non-interactive login. If it recovers on its own, re-probe and report
-				// that instead, so no device-login Ask is ever opened.
-				if a.recoverAuthFailure(probeCtx, rt, env, spec.PoolID) {
-					resp, probeErr = rt.Probe(probeCtx, probe)
-				}
-			}
-			if probeCtx.Err() != nil {
-				probeErr = probeCtx.Err()
-			}
 		}
 	} else {
 		probeErr = errors.New("adapter unavailable")
@@ -1051,41 +1065,6 @@ func (a *agent) stopServingUnprotected(ctx context.Context, id domain.ID, root s
 	if err := a.reportDeclaration(ctx); err != nil {
 		a.recordConfigError(nil, false, err)
 	}
-}
-
-func (a *agent) mintProbeEnv(ctx context.Context, poolID domain.ID) (map[string]string, func(), error) {
-	repos := a.allowedRepos()
-	if len(repos) == 0 {
-		// A repo-less probe can use the adapter's own authentication.
-		return a.mintEnv(ctx, "", broker.Scope{})
-	}
-	return a.mintEnv(ctx, poolID, broker.Scope{RepoID: repos[0], Action: "probe"})
-}
-
-func (a *agent) mintEnv(ctx context.Context, poolID domain.ID, scope broker.Scope) (map[string]string, func(), error) {
-	noop := func() {}
-	if a.keystore == nil || poolID == "" {
-		return map[string]string{}, noop, nil
-	}
-	handle, err := a.keystore.Mint(ctx, poolID, scope, a.clock.Now().UTC())
-	if errors.Is(err, broker.ErrUnknownPool) {
-		// No material registered for this pool on this node: the adapter uses its own authentication.
-		return map[string]string{}, noop, nil
-	}
-	if err != nil {
-		return nil, noop, err
-	}
-	revoke := func() {
-		_ = a.keystore.Revoke(context.WithoutCancel(ctx), handle.ID)
-	}
-	env, err := a.keystore.EnvForHandle(ctx, handle.ID)
-	if err != nil {
-		revoke()
-		return nil, noop, err
-	}
-	copied := make(map[string]string, len(env))
-	maps.Copy(copied, env)
-	return copied, revoke, nil
 }
 
 // RunOnce pulls and executes at most one leased run (SPEC §4.1).
@@ -1787,26 +1766,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 
 	poolID := cmp.Or(run.PoolID, spec.PoolID)
-	scope := broker.Scope{RepoID: repoID, Action: string(run.Role)}
-	if isShadow {
-		scope.Action = "shadow"
-	} else if run.Role == domain.RunWorker {
-		scope.BranchGlob = cmp.Or(wt.Branch, "fleet/*")
-	}
-	// A run with no repository does not guess one: minting for any configured repository
-	// would authorize the wrong one. An empty pool skips the broker (mintEnv).
-	mintPool := poolID
-	if scope.RepoID == "" {
-		mintPool = ""
-	}
-	env, revoke, err := a.mintEnv(ctx, mintPool, scope)
-	if err != nil {
-		return credentialFailure("run", err)
-	}
-	defer revoke()
-
-	env["TMPDIR"] = tmpDir
-	env["GOTMPDIR"] = tmpDir
+	env := map[string]string{"TMPDIR": tmpDir, "GOTMPDIR": tmpDir}
 	maps.Copy(env, a.cpuEnv())
 	setDefaultEnv(env, "GIT_TERMINAL_PROMPT", "0")
 	a.mu.Lock()
@@ -2638,6 +2598,8 @@ type verifyBriefPayload struct {
 	Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 	BaseRef        string                    `json:"base_ref,omitempty"`
 	ScopedBase     string                    `json:"scoped_base,omitempty"`
+	// BaseRefs names the protected branch of each repository in Deliveries.
+	BaseRefs map[domain.ID]string `json:"base_refs,omitempty"`
 	// MainHead runs the checks on the head of BaseRef, or main, instead of the merged commit (SPEC §4.5).
 	MainHead bool `json:"main_head,omitempty"`
 }
@@ -2651,9 +2613,8 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		return environmentFailure("verifier plugin is not configured")
 	}
 	roots := a.repoRoots()
-	// The batch-suite run (SPEC §4, requirement 3) is the one dossierless verifier run:
-	// the full suite against main's head, not any dossier's delivery. Every other
-	// verifier run must name its dossier.
+	// The batch run (SPEC §4.11) is the one dossierless verifier run: the full suite on the
+	// head of the branch its brief names. Every other verifier run must name its dossier.
 	batchSuite := run.DossierID == nil && run.ShadowProposalID == nil
 	if run.DossierID == nil && !batchSuite {
 		return environmentFailure("verifier run lacks dossier id")
@@ -2671,7 +2632,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	if payload.Check != nil && !slices.ContainsFunc(checks, func(c domain.Check) bool { return c.ID == payload.Check.ID }) {
 		checks = append([]domain.Check{*payload.Check}, checks...)
 	}
-	if len(checks) == 0 {
+	if len(checks) == 0 && len(payload.Deliveries) < 2 { // several repositories are looked at without a check too
 		return environmentFailure("verifier brief contains no acceptance checks")
 	}
 	// Keep probe order within each kind and run mutation after required probes.
@@ -2687,6 +2648,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	})
 
 	var baseOID, protectedTipOID, testedCommit, unavailable string
+	baseTips := map[domain.ID]string{} // the protected branch of each repository of an unmerged delivery over several
 	worktreePath := cmp.Or(payload.Worktree, run.WorktreePath)
 	commits := payload.Published
 	if len(commits) == 0 && len(payload.Deliveries) > 1 {
@@ -2705,8 +2667,8 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			return environmentFailure("prepare verifier workspace: %v", err)
 		}
 		defer os.RemoveAll(root)
-		if worktreePath, err = a.checkoutMainHead(ctx, payload, claims, roots, sharedTargets, root); err != nil {
-			return environmentFailure("checkout main for batch suite: %v", err)
+		if worktreePath, testedCommit, err = a.checkoutMainContaining(ctx, payload, "", claims, roots, sharedTargets, root); err != nil {
+			return environmentFailure("check out the branch for the batch suite: %v", err)
 		}
 	} else if payload.BundleSHA256 != "" {
 		if payload.BundleSHA256 != payload.DeliverySHA256 {
@@ -2746,7 +2708,8 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			if !domain.ValidOID(commits[id]) || roots[id] == "" {
 				return environmentFailure("verifier lacks the published commit for repository %q", id)
 			}
-			if _, err := fetchSharedForVerify(ctx, id, roots[id], sharedTargets, "", payload.Published[id]); err != nil {
+			tip, err := fetchSharedForVerify(ctx, id, roots[id], sharedTargets, "", payload.Published[id])
+			if err != nil {
 				if errors.Is(err, merge.ErrEnvironment) {
 					return environmentFailure("fetch shared branch for repository %q: %v", id, err)
 				}
@@ -2755,6 +2718,9 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			}
 			if err := checkoutPublished(ctx, roots[id], filepath.Join(root, domain.FleetPathSegment(string(id))), commits[id]); err != nil {
 				return environmentFailure("checkout published repository %q: %v", id, err)
+			}
+			if len(payload.Published) == 0 {
+				baseTips[id] = cmp.Or(tip, payload.BaseRefs[id])
 			}
 		}
 		if unavailable == "" {
@@ -2842,7 +2808,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	scopedBaseOID := cmp.Or(payload.ScopedBase, baseOID)
 	if len(payload.Published) == 0 {
 		var err error
-		scopedBaseOID, err = scopedVerifyBase(ctx, worktreePath, protectedTipOID)
+		scopedBaseOID, err = scopedVerifyBase(ctx, worktreePath, protectedTipOID, "HEAD")
 		if err != nil {
 			return environmentFailure("resolve scoped verify base: %v", err)
 		}
@@ -2936,36 +2902,74 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		}
 	}
 
-	slices.Sort(brokenOnBase)
-	brokenOnBase = slices.Compact(brokenOnBase)
-	brokenOnBase = brokenOnBase[:min(len(brokenOnBase), domain.MaxPackagesBrokenOnBase)]
-	return kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: artifacts, Probes: probes, PackagesBrokenOnBase: brokenOnBase, WorktreePath: worktreePath}
+	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: artifacts, Probes: probes, WorktreePath: worktreePath,
+		PackagesBrokenOnBase: brokenPackages(brokenOnBase, domain.MaxPackagesBrokenOnBase)}
+	if unavailable == "" {
+		a.findBrokenBases(ctx, plugin.VerifyRequest{
+			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: dossierID, IntentRev: run.IntentRev,
+			DeliverySHA256: payload.DeliverySHA256, Worktree: worktreePath, Env: a.cpuEnv(),
+			OnOutput: func() { a.touchLastEvent(run.ID, run.LeaseEpoch, a.now()) },
+		}, baseTips, &receipt)
+	}
+	return receipt
 }
 
-// checkoutMainHead clones the batch-suite repository into a scratch directory under
-// root, detached at the head of main (the brief's base ref when it names one), and
-// returns the checkout's path. The repository is the brief's, or the node's only one.
-func (a *agent) checkoutMainHead(ctx context.Context, payload verifyBriefPayload, claims []domain.PathClaim, roots map[domain.ID]string, sharedTargets map[domain.ID]string, root string) (string, error) {
-	path, _, err := a.checkoutMainContaining(ctx, payload, "", claims, roots, sharedTargets, root)
-	return path, err
+// findBrokenBases runs the scoped check in each repository of a delivery over several and reports
+// the packages that also fail on that repository's base. It never judges the item, since one
+// repository of a change may not build without what the others publish: what cannot be checked is
+// left out (SPEC §4.11).
+func (a *agent) findBrokenBases(ctx context.Context, req plugin.VerifyRequest, tips map[domain.ID]string, receipt *kernel.RunReceipt) {
+	root, room := req.Worktree, domain.MaxPackagesBrokenOnBase
+	for _, id := range slices.Sorted(maps.Keys(tips)) {
+		req.Worktree = filepath.Join(root, domain.FleetPathSegment(string(id)))
+		head, err := merge.RunGit(ctx, req.Worktree, "rev-parse", "HEAD")
+		if err != nil {
+			continue
+		}
+		// The checkout has no refs of the protected branch, so its repository compares them.
+		req.BaseOID, err = scopedVerifyBase(ctx, a.repoRoots()[id], tips[id], strings.TrimSpace(head))
+		if err != nil {
+			continue
+		}
+		check, err := ScopedVerifyCheck(ctx, req.Worktree, req.BaseOID)
+		if err != nil || check == nil {
+			continue
+		}
+		req.Check = *check
+		res, err := a.verifier.Verify(ctx, req)
+		if err != nil {
+			continue
+		}
+		broken := brokenPackages(res.BrokenOnBase, room)
+		if len(broken) == 0 {
+			continue
+		}
+		room -= len(broken)
+		if receipt.RepoPackagesBrokenOnBase == nil {
+			receipt.RepoPackagesBrokenOnBase = map[domain.ID][]string{}
+		}
+		receipt.RepoPackagesBrokenOnBase[id] = broken
+		for _, art := range res.Evidence {
+			if !slices.ContainsFunc(receipt.Artifacts, func(b domain.Artifact) bool { return b.SHA256 == art.SHA256 }) {
+				receipt.Artifacts = append(receipt.Artifacts, art)
+			}
+		}
+	}
 }
 
-// checkoutMainContaining is checkoutMainHead that also returns the head it checked out and,
-// when merged is not empty, requires merged to be an ancestor of that head.
+// brokenPackages sorts packages for the receipt and keeps at most limit.
+func brokenPackages(packages []string, limit int) []string {
+	packages = slices.Compact(slices.Sorted(slices.Values(packages)))
+	return packages[:min(len(packages), limit)]
+}
+
+// checkoutMainContaining clones the repository of the brief into a scratch directory under root,
+// detached at the head of its base ref, or main, and returns the checkout's path and that head.
+// With MainHead it requires merged to be an ancestor of the head.
 func (a *agent) checkoutMainContaining(ctx context.Context, payload verifyBriefPayload, merged string, claims []domain.PathClaim, roots map[domain.ID]string, sharedTargets map[domain.ID]string, root string) (string, string, error) {
 	repoID, repoRoot := payload.RepoID, roots[payload.RepoID]
 	if repoID == "" {
 		repoID, repoRoot = resolveRepo(roots, claims, nil)
-	}
-	// The batch suite belongs to no item, so nothing else can name its repository.
-	if repoID == "" {
-		checkouts := maps.Clone(roots)
-		maps.DeleteFunc(checkouts, func(_ domain.ID, root string) bool { return root == "" })
-		if len(checkouts) == 1 {
-			for id, root := range checkouts {
-				repoID, repoRoot = id, root
-			}
-		}
 	}
 	if repoRoot == "" {
 		return "", "", fmt.Errorf("repository %q is not configured on node %s", repoID, a.cfg.NodeID)
@@ -3163,17 +3167,6 @@ func refusedRuntime(runtime string, nodeID domain.ID) kernel.RunReceipt {
 		Outcome:      domain.RunCancelled,
 		ErrorMessage: fmt.Sprintf("runtime %q is not qualified on node %s; returning to queue", runtime, nodeID),
 	}
-}
-
-func credentialFailure(action string, err error) kernel.RunReceipt {
-	// A broker scope rejection is a fixed configuration error (empty repository
-	// or action). It is not an expired credential, so it must not open the pool
-	// circuit or be retried as quota.
-	class := plugin.ErrorAuth
-	if errors.Is(err, broker.ErrScopeRejected) {
-		class = plugin.ErrorEnvironment
-	}
-	return kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: string(class), ErrorMessage: fmt.Sprintf("mint %s credentials: %v", action, err)}
 }
 
 func failReceipt(receipt *kernel.RunReceipt, class plugin.ErrorClass, format string, args ...any) {

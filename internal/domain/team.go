@@ -14,16 +14,12 @@ const DigestRelayedDaily = "relayed_daily"
 // RelayedDenyWindow is the period within which a human may deny a relayed or delegated verdict (SPEC §7.5, Appendix A).
 const RelayedDenyWindow = 7 * 24 * time.Hour
 
-// SnapshotVersion identifies the allowlisted, redacted external export schema (SPEC §14.3).
-const SnapshotVersion = 1
-
-// TokenScope constrains a PrincipalToken when bound to one run lease, a restricted headless L3,
+// TokenScope constrains a PrincipalToken when bound to one run lease
 // or a single-use onboarding invite (SPEC §7.6–§7.7, §9.2).
 type TokenScope struct {
 	DossierID  *ID    `json:"dossier_id,omitempty"`
 	RunID      *ID    `json:"run_id,omitempty"`
 	LeaseEpoch *int64 `json:"lease_epoch,omitempty"`
-	HeadlessL3 bool   `json:"headless_l3,omitempty"`
 	InviteOnly bool   `json:"invite_only,omitempty"`
 }
 
@@ -65,7 +61,6 @@ type TeamMember struct {
 	ID                 ID              `json:"id"`
 	Timezone           string          `json:"timezone"`
 	DeputyID           *ID             `json:"deputy_id,omitempty"`
-	HeadlessL3         bool            `json:"headless_l3"`
 	NotificationPrefs  json.RawMessage `json:"notification_prefs,omitempty"`
 	AuthorizationPrefs json.RawMessage `json:"authorization_prefs,omitempty"`
 	JoinedAt           time.Time       `json:"joined_at"`
@@ -157,12 +152,10 @@ func AcceptanceGrantExcludes(excluded []string, d Dossier) bool {
 // LastActivityAt is the latest LastEventAt among the member's items, nil when the member owns none.
 // L3LastSeen is the member's L3 presence (SPEC §7.6, §8.3, §1.3 K7): Value set and not Stale means present;
 // Value set and Stale (older than audit.L3AbsentAfter) means idle, with its own age; Unavailable set means
-// this member's L3 has never authenticated a call. It aggregates every L3 and headless-L3 principal the
-// member owns, so a covering headless L3 keeps the member present even while their own L3 session is down.
+// this member's L3 has never authenticated a call.
 type TeamMemberStatus struct {
 	Member         TeamMember         `json:"member"`
 	OnlineNodes    int                `json:"online_nodes"`
-	ActiveL3Count  int                `json:"active_l3_count"`
 	LastActivityAt *time.Time         `json:"last_activity_at,omitempty"`
 	L3LastSeen     Reading[time.Time] `json:"l3_last_seen"`
 	// HostedL3 is this member's teuet-hosted L3 session, nil when nobody is hosting one for
@@ -410,57 +403,4 @@ type L3JournalBrief struct {
 	At        time.Time `json:"at"`
 	Body      string    `json:"body"`
 	Truncated bool      `json:"truncated,omitempty"`
-}
-
-// SnapshotKeyResult is an allowlisted Key Result progress summary inside ExternalSnapshot (SPEC §14.3).
-type SnapshotKeyResult struct {
-	ID             ID               `json:"id"`
-	Title          string           `json:"title"`
-	TotalDossiers  int              `json:"total_dossiers"`
-	ConfirmedCount int              `json:"confirmed_count"`
-	ConfirmedRatio Reading[float64] `json:"confirmed_ratio"`
-}
-
-// SnapshotObjective is an allowlisted Objective summary inside ExternalSnapshot (SPEC §14.3).
-type SnapshotObjective struct {
-	ID         ID                  `json:"id"`
-	Title      string              `json:"title"`
-	Priority   int                 `json:"priority"`
-	KeyResults []SnapshotKeyResult `json:"key_results"`
-}
-
-// SnapshotDossierSummary is an allowlisted dossier status row inside ExternalSnapshot (SPEC §14.3).
-type SnapshotDossierSummary struct {
-	ID             ID              `json:"id"`
-	KRID           ID              `json:"kr_id"`
-	State          DossierState    `json:"state"`
-	WaitingOn      WaitingOn       `json:"waiting_on"`
-	ComplexityTier *ComplexityTier `json:"complexity_tier,omitempty"`
-	PolicyPackVer  string          `json:"policy_pack_ver"`
-	ReworkCount    int             `json:"rework_count"`
-}
-
-// ExternalSnapshot is the strictly allowlisted, redacted static export for sharing outside the team
-// (SPEC §9.9, §14.3). It intentionally excludes filesystem paths, hostnames, tokens, credentials,
-// quotes, raw transcripts, and personal profiles.
-type ExternalSnapshot struct {
-	SnapshotVersion  int                      `json:"snapshot_version"`
-	ContractVersion  int                      `json:"contract_version"`
-	MetricDefVer     int                      `json:"metric_def_ver"`
-	GeneratedAt      time.Time                `json:"generated_at"`
-	RedactionsMade   int                      `json:"redactions_made"`
-	Window           TimeRange                `json:"window"`
-	ConfirmedByBasis map[ConfirmBasis]int     `json:"confirmed_by_basis"`
-	Objectives       []SnapshotObjective      `json:"objectives"`
-	Dossiers         []SnapshotDossierSummary `json:"dossiers"`
-	Primary          []MetricReading          `json:"primary"`
-	Diagnostic       []MetricReading          `json:"diagnostic"`
-	Weight           []MetricReading          `json:"weight"`
-	AuditHealth      AuditHealthReading       `json:"audit_health"`
-	ActiveRouterVer  string                   `json:"active_router_ver,omitempty"`
-	ActivePolicyVer  string                   `json:"active_policy_ver,omitempty"`
-	ActiveRuleCount  int                      `json:"active_rule_count"`
-	NodeHealth       Reading[int]             `json:"node_health"`
-	Quota            Reading[float64]         `json:"quota"`
-	Budget           Reading[float64]         `json:"budget_remaining_usd"`
 }

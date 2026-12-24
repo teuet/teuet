@@ -36,7 +36,7 @@ func TestHeartbeatRestoresRepositoryHooks(t *testing.T) {
 	var log bytes.Buffer
 	const id = "repo-alice"
 	a := New(Config{NodeID: "node-alice", RepoRoots: map[domain.ID]string{id: alice}, Stderr: &log},
-		&fakeKernelClient{}, &fakeHost{}, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime}).(*agent)
+		&fakeKernelClient{}, &fakeHost{}, nil, nil, nil, fixedClock{baseTime}).(*agent)
 	heartbeat := func() {
 		t.Helper()
 		if err := a.sendHeartbeat(t.Context()); err != nil {

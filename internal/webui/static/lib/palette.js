@@ -70,11 +70,11 @@ function remember(id) {
 // --- Commands ---
 
 // boardTargets flattens the Work board (cached under the same key work.js reads) into one list of Objectives,
-// Key Results and items, so a typed handle, alias or id only offers "Open" when it names a real node (K4: the
+// Key Results and items, so a typed handle or id only offers "Open" when it names a real node (K4: the
 // palette renders what L0 already computed, it resolves nothing of its own).
 function boardTargets(view) {
   const out = [];
-  const add = (kind, h) => h && out.push({ kind, id: h.id || h.dossier_id, handle: h.handle, alias: h.alias, title: h.title });
+  const add = (kind, h) => h && out.push({ kind, id: h.id || h.dossier_id, handle: h.handle, title: h.title });
   for (const lane of [...(view?.lanes || []), ...(view?.archived || [])]) {
     add("objective", lane.objective);
     for (const kr of lane.key_results || []) {
@@ -94,7 +94,7 @@ function targetCommand(x, go) {
   return {
     id: `open:${x.id || x.handle}`,
     label: x.title || x.handle,
-    hint: x.handle || x.alias || "",
+    hint: x.handle || "",
     run: () => go(`#/work/${encodeURIComponent(x.handle)}`),
   };
 }
@@ -145,13 +145,13 @@ export function createPalette(env) {
   let shown = [];
   let active = 0;
   let returnFocus = null;
-  let targets = []; // the Work board flattened, for resolving a typed handle/alias/id into an "Open" command
+  let targets = []; // the Work board flattened, for resolving a typed handle/id into an "Open" command
 
   const isOpen = () => box !== null;
 
   // matches scores the current level's commands by fuzzy(label + hint); at the root level, with a query typed,
   // it also searches the board itself — every Objective, Key Result and work item, by title and by handle alike
-  // (not only an exact handle/alias/id match) — so typing a title like "Truncated lists" finds that work item
+  // (not only an exact handle/id match) — so typing a title like "Truncated lists" finds that work item
   // the same way typing its handle does. Only at the root, and only once something is typed: the base command
   // list stays short and board-free when the palette first opens.
   function matches() {

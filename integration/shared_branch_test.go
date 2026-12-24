@@ -96,7 +96,7 @@ func (x *sharedGitFixture) newAgent(node domain.Node, checkout string, client no
 		CASRoot:   x.cas,
 		RepoRoots: map[domain.ID]string{x.repo.ID: checkout},
 		StateDir:  x.t.TempDir(),
-	}, client, nil, nil, nodeagent.NewGitWorktreeManager(x.t.TempDir()),
+	}, client, nil, nodeagent.NewGitWorktreeManager(x.t.TempDir()),
 		merge.NewRunner(nodeagent.NewLocalGit(client), nodeagent.NewFence(client)),
 		plugin.NewCommandVerifier(x.cas), x.f.clock)
 }
@@ -227,7 +227,7 @@ func (x *sharedGitFixture) runRecoveryOn(node domain.Node, checkout string) {
 		StateDir:          x.t.TempDir(),
 		HeartbeatInterval: 10 * time.Millisecond,
 		PollInterval:      time.Hour,
-	}, client, nil, nil, nodeagent.NewGitWorktreeManager(x.t.TempDir()),
+	}, client, nil, nodeagent.NewGitWorktreeManager(x.t.TempDir()),
 		merge.NewRunner(nodeagent.NewLocalGit(client), nodeagent.NewFence(client)),
 		plugin.NewCommandVerifier(x.cas), x.f.clock)
 	if err := ag.Run(runCtx, runCtx); err != nil && !errors.Is(err, context.Canceled) {
@@ -477,7 +477,7 @@ func TestSharedBranchLostAnswerRecoveredByOtherNode(t *testing.T) {
 				StateDir:          t.TempDir(),
 				HeartbeatInterval: 10 * time.Millisecond,
 				PollInterval:      time.Hour,
-			}, clientB, nil, nil, nodeagent.NewGitWorktreeManager(t.TempDir()),
+			}, clientB, nil, nodeagent.NewGitWorktreeManager(t.TempDir()),
 				merge.NewRunner(nodeagent.NewLocalGit(clientB), nodeagent.NewFence(clientB)),
 				plugin.NewCommandVerifier(x.cas), x.f.clock)
 			if err := agB.Run(runCtx, runCtx); err != nil && !errors.Is(err, context.Canceled) {
@@ -688,7 +688,7 @@ func TestSharedBranchRegistrationGuardsAndNoRegistrationDefault(t *testing.T) {
 	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 
 	// 1. Supervisor (L3) tries to register a shared target -> ErrForbidden.
-	l3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	l3 := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 	_, err := x.f.l0.RegisterRepositoryWithOptions(x.f.ctx(), l3, work.RegisterRequest{
 		Root:    x.alice,
 		Targets: []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: "git=" + x.bare + "#main"}},
@@ -724,7 +724,7 @@ func TestSharedBranchRegistrationGuardsAndNoRegistrationDefault(t *testing.T) {
 	hTok, l3Tok, nTok := tokenHash("h-bob"), tokenHash("l3-bob"), tokenHash("n-bob")
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
 	joined, err := x.f.l0.Join(x.f.ctx(), bob, kernel.JoinRequest{
-		MemberID: "bob", Timezone: "UTC", HumanTokenHash: hTok, L3PrincipalID: "bob-l3", L3TokenHash: &l3Tok,
+		MemberID: "bob", Timezone: "UTC", HumanTokenHash: hTok, L3TokenHash: &l3Tok,
 		Node: &kernel.RegisterNodeRequest{ID: "node-bob-2", Owner: "bob", TokenHash: nTok, AcceptFrom: []domain.ID{"bob"}, Repos: []domain.ID{x.repo.ID}},
 	})
 	check(t, err)
@@ -876,7 +876,7 @@ func TestSharedBranchSeveralRepositoriesInOneItem(t *testing.T) {
 		NodeID: nodeA.ID, CASRoot: cas,
 		RepoRoots: map[domain.ID]string{repo1.ID: alice1, repo2.ID: alice2},
 		StateDir:  t.TempDir(),
-	}, clientA, nil, nil, nodeagent.NewGitWorktreeManager(t.TempDir()),
+	}, clientA, nil, nodeagent.NewGitWorktreeManager(t.TempDir()),
 		merge.NewRunner(nodeagent.NewLocalGit(clientA), nodeagent.NewFence(clientA)),
 		plugin.NewCommandVerifier(cas), f.clock)
 
@@ -899,7 +899,7 @@ func TestSharedBranchSeveralRepositoriesInOneItem(t *testing.T) {
 		NodeID: nodeB.ID, CASRoot: cas,
 		RepoRoots: map[domain.ID]string{repo1.ID: bob1, repo2.ID: bob2},
 		StateDir:  t.TempDir(),
-	}, clientB, nil, nil, nodeagent.NewGitWorktreeManager(t.TempDir()),
+	}, clientB, nil, nodeagent.NewGitWorktreeManager(t.TempDir()),
 		merge.NewRunner(nodeagent.NewLocalGit(clientB), nodeagent.NewFence(clientB)),
 		plugin.NewCommandVerifier(cas), f.clock)
 	_, err = agB.RunOnce(f.ctx())
@@ -1404,7 +1404,7 @@ func TestSharedBranchRewrittenBeforeVerifyNotConfirmed(t *testing.T) {
 			NodeID: nodeA.ID, CASRoot: casRoot,
 			RepoRoots: map[domain.ID]string{repo1.ID: alice1, repo2.ID: alice2},
 			StateDir:  t.TempDir(),
-		}, clientA, nil, nil, nodeagent.NewGitWorktreeManager(t.TempDir()),
+		}, clientA, nil, nodeagent.NewGitWorktreeManager(t.TempDir()),
 			merge.NewRunner(nodeagent.NewLocalGit(clientA), nodeagent.NewFence(clientA)),
 			plugin.NewCommandVerifier(casRoot), f.clock)
 		worked, err := agA.RunOnce(f.ctx())
@@ -1431,7 +1431,7 @@ func TestSharedBranchRewrittenBeforeVerifyNotConfirmed(t *testing.T) {
 			NodeID: nodeB.ID, CASRoot: casRoot,
 			RepoRoots: map[domain.ID]string{repo1.ID: bob1, repo2.ID: bob2},
 			StateDir:  t.TempDir(),
-		}, clientB, nil, nil, nodeagent.NewGitWorktreeManager(t.TempDir()),
+		}, clientB, nil, nodeagent.NewGitWorktreeManager(t.TempDir()),
 			merge.NewRunner(nodeagent.NewLocalGit(clientB), nodeagent.NewFence(clientB)),
 			plugin.NewCommandVerifier(casRoot), f.clock)
 		worked, err = agB.RunOnce(f.ctx())

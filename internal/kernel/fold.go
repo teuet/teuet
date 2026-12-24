@@ -13,7 +13,7 @@ import (
 // human/L3 only): history otherwise keeps a separate row for every cancel-and-re-file retry of
 // the same goal. child must be terminal (cancelled, or confirmed when it was superseded by
 // parent) and share parent's Key Result. One transaction (K3): the child's folded_into is
-// recorded, its handle is remembered as an alias that resolves to parent (SPEC §2.6; the same
+// recorded, its handle is remembered as a former handle that resolves to parent (SPEC §2.6; the same
 // mechanism a move uses to keep a replaced handle resolving), and the audit row is written
 // against the child. The child's runs, attempts, and artifacts are untouched in the ledger;
 // DossierView and the board read them as the parent's earlier attempts.

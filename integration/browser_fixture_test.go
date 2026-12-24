@@ -80,24 +80,22 @@ func seedBrowserLedger(t *testing.T) browserLedger {
 	})
 	check(t, err)
 
-	l3a := domain.Principal{ID: "web-l3-a", Kind: domain.PrincipalL3}
-	l3b := domain.Principal{ID: "web-l3-b", Kind: domain.PrincipalL3}
+	l3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 	issueTeamToken(t, f.l0, owner, owner.ID, webToken, domain.TokenScope{})
-	issueTeamToken(t, f.l0, l3a, owner.ID, "fixture-web-l3-a", domain.TokenScope{})
-	issueTeamToken(t, f.l0, l3b, owner.ID, "fixture-web-l3-b", domain.TokenScope{})
+	issueTeamToken(t, f.l0, l3, owner.ID, "fixture-web-l3", domain.TokenScope{})
 	_, err = f.l0.UpsertMember(f.ctx(), owner, kernel.UpsertMemberRequest{MemberID: owner.ID, Timezone: "UTC"})
 	check(t, err)
 
-	_, err = f.l0.RecordVerdict(f.ctx(), l3a, relayedRejection(d, "browser-relayed"))
+	_, err = f.l0.RecordVerdict(f.ctx(), l3, relayedRejection(d, "browser-relayed"))
 	check(t, err)
 	grant, err := f.l0.CreateGrant(f.ctx(), owner, kernel.CreateGrantRequest{
-		GranteeID: l3b.ID, Scope: "verdict:reject", Repos: []domain.ID{repo.ID},
+		GranteeID: l3.ID, Scope: "verdict:reject", Repos: []domain.ID{repo.ID},
 	})
 	check(t, err)
 	delegatedReq := relayedRejection(d, "browser-delegated")
 	delegatedReq.Provenance, delegatedReq.GrantRef = domain.VerdictL3Delegated, string(grant.ID)
 	delegatedReq.OnBehalfOf, delegatedReq.SourceMsgID, delegatedReq.Quote = nil, "", ""
-	delegated, err := f.l0.RecordVerdict(f.ctx(), l3b, delegatedReq)
+	delegated, err := f.l0.RecordVerdict(f.ctx(), l3, delegatedReq)
 	check(t, err)
 	_, err = f.l0.DenyVerdict(f.ctx(), owner, kernel.DenyVerdictRequest{VerdictID: delegated.ID, Reason: "Superseded fixture judgment"})
 	check(t, err)

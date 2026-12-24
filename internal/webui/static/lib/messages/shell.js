@@ -1,4 +1,4 @@
-// Application shell: top bar, tab bar, health banner, auth, evidence drawer, snapshot export, toasts.
+// Application shell: top bar, tab bar, health banner, auth, evidence drawer, toasts.
 // Short domain tokens (SSE, CAS, L0/L3, K4/K7, SPEC refs, teuet) stay canonical English in both languages.
 
 export const messages = {
@@ -18,19 +18,13 @@ export const messages = {
   "shell.view.activity": { en: "Activity", zh: "动态" },
   "shell.view.fleet": { en: "Fleet", zh: "机群" },
   "shell.view.insights": { en: "Insights", zh: "洞察" },
-  "shell.view.goals": { en: "Goals & Dependencies", zh: "目标与依赖" },
-  "shell.view.board": { en: "Board", zh: "看板" },
-  "shell.view.dossier": { en: "Item", zh: "档案" },
-  "shell.view.team": { en: "Team", zh: "团队" },
   "shell.view.efficiency": { en: "Efficiency", zh: "效率" },
   "shell.view.evolution": { en: "Evolution", zh: "演进" },
   "shell.view.feed": { en: "Feed", zh: "动态" },
   "shell.view.decisions": { en: "Decisions", zh: "决定" },
-  "shell.exportSnapshot": { en: "Export Snapshot", zh: "导出快照" },
   "shell.lang": { en: "中文", zh: "English" },
   "shell.langTitle": { en: "Switch language", zh: "切换语言" },
   "shell.connecting": { en: "Connecting…", zh: "连接中…" },
-  "shell.asOf": { en: "As of {time}", zh: "截至 {time}" },
   "shell.refresh": { en: "Refresh", zh: "刷新" },
   "shell.refreshTitle": { en: "Refresh active view", zh: "刷新当前视图" },
   "shell.drawerCloseLabel": { en: "Close evidence drawer", zh: "关闭证据抽屉" },
@@ -61,10 +55,6 @@ export const messages = {
   "shell.sse.unauthorized": { en: "Sign in required", zh: "需要登录" },
   "shell.sse.polling": { en: "Polling", zh: "轮询中" },
   "shell.healthUnreachable": { en: "health endpoint unreachable", zh: "健康检查端点不可达" },
-  "shell.leader": { en: "Leader", zh: "主节点" },
-  "shell.standby": { en: "Standby", zh: "备用" },
-  "shell.replicaHealthy": { en: "Replica healthy", zh: "副本健康" },
-  "shell.degraded": { en: "Degraded", zh: "降级" },
 
   // Auth bar and login modal
   "shell.unauthenticated": { en: "Unauthenticated", zh: "未认证" },
@@ -130,12 +120,5 @@ export const messages = {
   "shell.noRowsDetail": { en: "The ledger returned zero rows for the referenced event IDs.", zh: "账本未返回所引用事件 ID 的任何行。" },
   "shell.auditUnavailable": { en: "audit endpoint unavailable", zh: "审计端点不可用" },
 
-  // Snapshot export
-  "shell.exportedOne": { en: "External snapshot exported ({n} redaction applied)", zh: "外部快照已导出（应用了 {n} 处脱敏）" },
-  "shell.exportedMany": { en: "External snapshot exported ({n} redactions applied)", zh: "外部快照已导出（应用了 {n} 处脱敏）" },
-  "shell.exportNeedsHuman": { en: "Sign in as a human principal to export external snapshots", zh: "请以人类主体登录以导出外部快照" },
-  "shell.exportNeedsAuth": { en: "Snapshot export requires human authentication.", zh: "导出快照需要人类认证。" },
-  "shell.exportForbidden": { en: "Snapshot export requires human authority", zh: "导出快照需要人类权限" },
-  "shell.exportFailed": { en: "Snapshot export failed: {error}", zh: "快照导出失败：{error}" },
   "shell.unknownError": { en: "unknown error", zh: "未知错误" },
 };

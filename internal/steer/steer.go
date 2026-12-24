@@ -179,7 +179,11 @@ func (p *processor) Apply(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 	if err != nil {
 		return Result{}, err
 	}
-	previous := previousPosition(history, dossier, steer)
+	byMember, err := store.ByMember(ctx, tx)
+	if err != nil {
+		return Result{}, err
+	}
+	previous := previousPosition(history, dossier, steer, byMember)
 	interrupts := false
 	if isCorrective(steer) {
 		interrupts, err = lifecycle.Interrupts(ctx, tx, dossier, steer)
@@ -187,7 +191,7 @@ func (p *processor) Apply(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 			return Result{}, err
 		}
 		if interrupts {
-			retryAt, limited, err := correctionLimit(ctx, tx, dossier.ID, steer)
+			retryAt, limited, err := correctionLimit(ctx, tx, dossier.ID, steer, byMember)
 			if err != nil {
 				return Result{}, err
 			}

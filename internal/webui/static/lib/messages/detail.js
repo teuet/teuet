@@ -1,10 +1,8 @@
 // Item detail panel and optimistic action messages (en/zh).
 
 export const messages = {
-  "detail.panel": { en: "Item detail", zh: "条目详情" },
   "detail.close": { en: "Close", zh: "关闭" },
   "detail.expand": { en: "Full width", zh: "全宽" },
-  "detail.collapse": { en: "Side panel", zh: "侧栏" },
   "detail.grabber": { en: "Drag down to close", zh: "下拉关闭" },
   "detail.prev": { en: "Previous item", zh: "上一项" },
   "detail.next": { en: "Next item", zh: "下一项" },
@@ -43,8 +41,6 @@ export const messages = {
   "detail.change.title": { en: "What it did", zh: "做了什么" },
   "detail.change.external": { en: "Changed on the external system", zh: "在外部系统上发生了变更" },
   "detail.change.decision": { en: "Decision", zh: "决策" },
-  "detail.change.risk": { en: "Risk", zh: "风险" },
-  "detail.change.evidence": { en: "Evidence", zh: "证据" },
   "detail.change.viewDiff": { en: "View changes", zh: "查看改动" },
   "detail.change.hideDiff": { en: "Hide changes", zh: "收起改动" },
   "detail.change.readDesign": { en: "Read the design", zh: "阅读设计" },
@@ -147,8 +143,6 @@ export const messages = {
   "detail.artifacts.run": { en: "run {n}", zh: "第 {n} 次运行" },
   "detail.artifacts.download": { en: "Download", zh: "下载" },
   "detail.artifacts.more": { en: "{n} more artifacts", zh: "{n} 个更多产物" },
-  "detail.audit.runs.none": { en: "No auditor runs recorded.", zh: "暂无审计运行记录。" },
-  "detail.history.title": { en: "History", zh: "历史" },
   "detail.history.count": { en: "History ({n})", zh: "历史（{n}）" },
   "detail.history.loading": { en: "Loading history…", zh: "加载历史中…" },
   "detail.history.unavailable": { en: "History could not be loaded.", zh: "无法加载历史。" },

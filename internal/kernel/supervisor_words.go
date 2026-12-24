@@ -81,7 +81,7 @@ func (c command) sayWord(member domain.ID, text string) (domain.WaitNotice, erro
 	if err != nil || hasSupervisor || c.actor.ID == member {
 		return word, err
 	}
-	return word, c.notifyMember(member, domain.EntityMember, member+":"+domain.ID(word.Handle), nil, fmt.Sprintf("%s said to your supervisor (%s): %s", c.actor.ID, word.Handle, text))
+	return word, c.notifyMember(member, domain.EntityMember, member+":"+domain.ID(word.Handle), nil, fmt.Sprintf("%s said to your supervisor (%s): %s", c.actor, word.Handle, text))
 }
 
 func (c command) closeWord(member domain.ID, handle, text string) (domain.WaitNotice, error) {
@@ -152,7 +152,7 @@ func (c command) requireDestinations(member domain.ID, journal string) error {
 	var missing []string
 	for _, w := range open {
 		if !JournalNames(journal, w.Handle) {
-			missing = append(missing, fmt.Sprintf("%s from %s: %s", w.Handle, w.Author.ID, clipKnownText(w.Text, knownChangeFieldCap)))
+			missing = append(missing, fmt.Sprintf("%s from %s: %s", w.Handle, w.Author, clipKnownText(w.Text, knownChangeFieldCap)))
 		}
 	}
 	if len(missing) == 0 {

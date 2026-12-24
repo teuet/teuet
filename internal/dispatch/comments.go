@@ -16,7 +16,7 @@ type CommentBatch struct {
 
 func ReviewComments(ctx context.Context, r store.Reader, run domain.Run) (CommentBatch, error) {
 	var batch CommentBatch
-	raw, _, err := queuedBrief(ctx, r, run)
+	raw, _, _, err := queuedBrief(ctx, r, run)
 	if err == nil {
 		err = json.Unmarshal([]byte(raw), &batch)
 	}

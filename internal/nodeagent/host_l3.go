@@ -199,6 +199,7 @@ type hostL3Supervisor struct {
 	probe          hostL3ContextProbe
 	attentionProbe hostL3AttentionProbe
 	journal        func(ctx context.Context) (domain.L3Journal, error)
+	statusLines    func(ctx context.Context) ([]domain.StatusLine, error)                  // what `teuet status` shows now
 	waitNews       func(ctx context.Context, cursor int64) (domain.WaitInboxResult, error) // nil keeps no wait
 	sessionStatus  func(ctx context.Context) string                                        // "" when unknown
 

@@ -56,13 +56,11 @@ func newPlannerFixture(t *testing.T) *plannerFixture {
 	f := &plannerFixture{t: t, path: filepath.Join(t.TempDir(), "ledger.db"), at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	f.restart()
 	t.Cleanup(func() { f.Close() })
-	for _, p := range []domain.Principal{alice, {ID: "bob", Kind: domain.PrincipalHuman}, {ID: "planner", Kind: domain.PrincipalL3}} {
-		member := p.ID
-		if p.Kind == domain.PrincipalL3 {
-			member = alice.ID
-		}
-		issuer := domain.Principal{ID: member, Kind: domain.PrincipalHuman}
-		require(f.svc.IssueToken(t.Context(), issuer, kernel.IssueTokenRequest{Principal: p, Owner: member, TokenHash: api.TokenHash(string(p.ID))}))(t)
+	for raw, p := range map[string]domain.Principal{
+		"alice": alice, "bob": {ID: "bob", Kind: domain.PrincipalHuman}, "planner": {ID: alice.ID, Kind: domain.PrincipalL3},
+	} {
+		issuer := domain.Principal{ID: p.ID, Kind: domain.PrincipalHuman}
+		require(f.svc.IssueToken(t.Context(), issuer, kernel.IssueTokenRequest{Principal: p, Owner: p.ID, TokenHash: api.TokenHash(raw)}))(t)
 	}
 	return f
 }
@@ -319,7 +317,6 @@ func TestStalePlannerCannotWrite(t *testing.T) {
 			post("key-results/"+string(kr.ID)+"/edit", map[string]string{"title": "change"})
 			post("key-results/"+string(kr.ID)+"/closed", map[string]bool{"closed": true})
 			post("key-results/"+string(kr.ID)+"/move", map[string]any{"objective_id": other.ID})
-			post("aliases", map[string]any{"kind": domain.EntityKeyResult, "id": kr.ID, "alias": "change"})
 		}
 		post("dossiers", draft)
 		post("dossiers/"+string(d.ID)+"/steer", steer.Request{DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel})
@@ -389,11 +386,9 @@ func TestPersonChangesGoalsBesideHostedSupervisor(t *testing.T) {
 			kr := require(f.svc.CreateKeyResult(ctx, alice, o.ID, "Result"))(t)
 			ok(f.svc.EditObjective(ctx, alice, o.ID, "Ship it"))
 			ok(f.svc.SetObjectivePriority(ctx, alice, o.ID, 3))
-			ok(f.svc.SetObjectiveEmergency(ctx, alice, o.ID, true))
 			ok(f.svc.RenumberObjectives(ctx, alice))
 			ok(f.svc.EditKeyResult(ctx, alice, kr.ID, "Better result"))
 			ok(f.svc.MoveKeyResult(ctx, alice, kr.ID, other.ID))
-			ok(f.svc.SetAlias(ctx, alice, domain.EntityKeyResult, kr.ID, "result"))
 			for _, closed := range []bool{true, false} {
 				ok(f.svc.SetObjectiveClosed(ctx, alice, o.ID, closed))
 				ok(f.svc.SetKeyResultClosed(ctx, alice, kr.ID, closed))
@@ -401,8 +396,8 @@ func TestPersonChangesGoalsBesideHostedSupervisor(t *testing.T) {
 			require(f.svc.OKRPrune(ctx, alice, true))(t)
 			ok(f.View(ctx, func(r store.Reader) error {
 				gotO, gotKR := require(r.Objective(ctx, o.ID))(t), require(r.KeyResult(ctx, kr.ID))(t)
-				if gotO.Title != "Ship it" || gotO.Priority != 3 || !gotO.Emergency || gotO.Closed ||
-					gotKR.Title != "Better result" || gotKR.ObjectiveID != other.ID || gotKR.Alias != "result" || gotKR.Closed {
+				if gotO.Title != "Ship it" || gotO.Priority != 3 || gotO.Closed ||
+					gotKR.Title != "Better result" || gotKR.ObjectiveID != other.ID || gotKR.Closed {
 					t.Fatalf("goals after edits: %+v %+v", gotO, gotKR)
 				}
 				return nil

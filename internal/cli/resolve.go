@@ -84,8 +84,7 @@ func matchID(kind domain.EntityKind, raw domain.ID, candidates []domain.ID) (dom
 	}
 }
 
-// resolveHandle maps a handle (O1.KR2.W3) or alias to its raw ID. Handles are case-insensitive;
-// aliases are lowercase. ok is false when raw names neither.
+// resolveHandle maps a handle (O1.KR2.W3) to its raw ID, ignoring case. ok is false when raw is none.
 func resolveHandle(ctx context.Context, s *operator, kind domain.EntityKind, raw domain.ID) (domain.ID, bool, error) {
 	if raw == "" || strings.HasPrefix(string(raw), generatedIDPrefix) {
 		return raw, false, nil
@@ -96,7 +95,7 @@ func resolveHandle(ctx context.Context, s *operator, kind domain.EntityKind, raw
 	}
 	want := strings.ToLower(string(raw))
 	match := func(id domain.ID, h domain.Handle) (domain.ID, bool) {
-		return id, strings.ToLower(h.Handle) == want || (h.Alias != "" && h.Alias == want)
+		return id, strings.ToLower(h.Handle) == want
 	}
 	for _, h := range view.FormerHandles {
 		if h.Kind == kind && strings.ToLower(h.Handle) == want {
@@ -119,7 +118,7 @@ func resolveHandle(ctx context.Context, s *operator, kind domain.EntityKind, raw
 	}
 	if kind == domain.EntityDossier {
 		for _, n := range view.DAG {
-			if id, ok := match(n.DossierID, domain.Handle{Handle: n.Handle, Alias: n.Alias}); ok {
+			if id, ok := match(n.DossierID, domain.Handle{Handle: n.Handle}); ok {
 				return id, true, nil
 			}
 		}

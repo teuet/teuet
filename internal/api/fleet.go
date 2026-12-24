@@ -31,10 +31,6 @@ type sideEffectCommand interface {
 	CheckSideEffect(context.Context, domain.Principal, kernel.CheckSideEffectRequest) (kernel.CheckSideEffectResult, error)
 }
 
-type digestsRequest struct {
-	Kind string `json:"kind"`
-}
-
 func (rt router) fleet() {
 	svc := rt.cfg.Service
 	nodeCommand(rt, "POST /node/pull-lease", func(ctx context.Context, actor domain.Principal, req kernel.PullLeaseRequest) (leaseResponse, error) {
@@ -97,21 +93,8 @@ func (rt router) fleet() {
 		}
 		return terminal, nil
 	})
-	post(rt, "POST /deadman/digests", human|node, func(r *http.Request, _ domain.AuthenticatedPrincipal, req digestsRequest) ([]domain.Digest, error) {
-		rows, err := svc.Digests(r.Context(), req.Kind)
-		return list(rows), err
-	})
 	post(rt, "POST /deadman/notifier-status", human|node, func(r *http.Request, _ domain.AuthenticatedPrincipal, _ struct{}) (domain.NotifierStatus, error) {
 		return svc.NotifierStatus(r.Context())
-	})
-	post(rt, "POST /deadman/alert", human|node, func(r *http.Request, auth domain.AuthenticatedPrincipal, req kernel.DeadmanAlertRequest) (domain.Alert, error) {
-		if req.Addressee == "" {
-			req.Addressee = auth.Owner
-			if req.Addressee == "" {
-				req.Addressee = auth.Principal.ID
-			}
-		}
-		return svc.RecordDeadmanAlert(r.Context(), auth.Principal, req)
 	})
 	post(rt, "POST /api/v1/cas/presign", node|run, rt.presign)
 }

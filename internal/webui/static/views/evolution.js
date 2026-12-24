@@ -441,14 +441,15 @@ function renderRulesSection(rules, asOf, ctx) {
     el('tbody', {}, ...rules.map((row) => {
       const r = row.rule;
       const person = r.relay?.on_behalf_of;
+      const relayed = !(r.author?.kind === 'human' && r.author.id === person);
       const mayVeto = r.state !== 'stopped' && me?.kind === 'human' && (!person || person === me.id);
       return el('tr', { 'data-key': `rule:${r.id}`, 'data-rule-id': r.id, 'data-deletion-candidate': r.deletion_candidate ? 'true' : 'false' },
         el('td', { class: 'mono' }, shortID(r.id)),
         el('td', {}, r.text || '—'),
         el('td', {}, r.role || (row.kind === 'rule' ? '—' : humanToken('evolution.kind', row.kind))),
         el('td', {},
-          person ? el('strong', {}, person) : null, person && r.author?.id !== person ? ` ${t('evolution.via')} ` : null,
-          r.author?.id !== person ? principal(r.author) : null, ' · ',
+          person ? el('strong', {}, person) : null, person && relayed ? ` ${t('evolution.via')} ` : null,
+          relayed ? principal(r.author) : null, ' · ',
           el('span', { class: 'muted', title: fmtTime(r.added_at) }, fmtRelative(r.added_at, asOf)),
           r.relay?.quote ? el('div', { class: 'small muted' }, `“${r.relay.quote}”`) : null),
         el('td', {}, row.times_said ? t('evolution.said', {

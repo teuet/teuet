@@ -1,5 +1,5 @@
 // White-box Web SPA shell: hash router, SSE live refresh, account menu, Needs-you badge, health banner,
-// slide-over EvidenceDrawer (audit rows + CAS artifacts), modal/toast helpers, and external snapshot export (SPEC §14).
+// slide-over EvidenceDrawer (audit rows + CAS artifacts), and modal/toast helpers (SPEC §14).
 
 import * as api from "./lib/api.js";
 import { fmtTime, setSnapshotTime, isHuman, shortHash, shortID } from "./lib/format.js";
@@ -64,7 +64,6 @@ function bindDOM() {
     accountMenu: document.getElementById("account-menu"),
     btnTheme: document.getElementById("btn-theme"),
     btnLang: document.getElementById("btn-lang"),
-    btnExport: document.getElementById("btn-export-snapshot"),
     btnRefresh: document.getElementById("btn-refresh"),
     btnSearch: document.getElementById("btn-search"),
     accountDisc: document.getElementById("account-disc"),
@@ -227,7 +226,7 @@ function principalInfo(me) {
   const id = p.id || me?.auth?.owner || "";
   const kind = String(p.kind || "").toLowerCase();
   if (!id && !kind) return null;
-  return { id, kind, headless: Boolean(me?.auth?.scope?.headless_l3) };
+  return { id, kind };
 }
 
 // Give the longer demo notice its own row so it can wrap on phones.
@@ -248,16 +247,14 @@ function renderViewerNotice() {
 }
 
 function renderAuthBar() {
-  applyExportGate();
   renderViewerNotice();
   if (!dom?.authBar) return;
   dom.authBar.textContent = "";
   const info = principalInfo(state.me);
   if (dom.accountDisc) dom.accountDisc.textContent = info?.id ? info.id[0].toUpperCase() : "?";
-  // Refresh and Export Snapshot both act on data nobody is signed in to read; signed out, there is
-  // nothing for either to do, so neither shows at all rather than sitting there disabled or erroring.
+  // Refresh acts on data nobody is signed in to read; signed out, it does not show at all rather than
+  // sitting there disabled or erroring.
   if (dom.btnRefresh) dom.btnRefresh.hidden = !info;
-  if (dom.btnExport) dom.btnExport.hidden = !info;
   if (!info) {
     dom.authBar.append(
       el("span", { class: "small muted" }, t("shell.unauthenticated")),
@@ -266,7 +263,7 @@ function renderAuthBar() {
     return;
   }
   const kindClass = info.kind === "human" ? "pill pill-ok" : info.kind === "l3" ? "pill pill-relayed" : "pill pill-l0";
-  const kindLabel = info.headless ? "headless-l3" : (info.kind || "principal");
+  const kindLabel = info.kind || "principal";
   dom.authBar.append(
     el(
       "span",
@@ -778,49 +775,6 @@ function openArtifact(sha256, title) {
   });
 }
 
-// --- External Snapshot Export (SPEC §14.3) ---
-
-async function handleExportSnapshot() {
-  if (!dom?.btnExport) return;
-  dom.btnExport.disabled = true;
-  try {
-    const snap = await api.exportSnapshot();
-    const json = JSON.stringify(snap, null, 2);
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    const blob = new Blob([json], { type: "application/json;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `teuet-snapshot-${stamp}Z.json`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-
-    const redactions = snap?.redactions_made ?? 0;
-    toast(t(redactions === 1 ? "shell.exportedOne" : "shell.exportedMany", { n: redactions }), "ok");
-  } catch (err) {
-    if (err?.status === 401) {
-      toast(t("shell.exportNeedsHuman"), "warn");
-      openLoginModal(t("shell.exportNeedsAuth"));
-    } else if (err?.status === 403) {
-      toast(t("shell.exportForbidden"), "danger");
-    } else {
-      toast(t("shell.exportFailed", { error: err?.message || t("shell.unknownError") }), "danger");
-    }
-  } finally {
-    applyExportGate();
-  }
-}
-
-// applyExportGate disables Export Snapshot with an explanatory title unless the principal is human.
-function applyExportGate() {
-  if (!dom?.btnExport) return;
-  const human = isHuman(state.me);
-  dom.btnExport.disabled = !human;
-  dom.btnExport.title = human ? "" : t("shell.exportNeedsHuman");
-}
-
 // --- SSE Live Refresh & Polling Fallback ---
 
 function stopSSE() {
@@ -1180,7 +1134,6 @@ export async function start() {
     renderActiveRoute();
   });
   dom.btnLang?.addEventListener("click", () => setLang(getLang() === "en" ? "zh" : "en"));
-  dom.btnExport?.addEventListener("click", handleExportSnapshot);
   dom.btnTheme?.addEventListener("click", () => keys.announce(toggleTheme()));
   dom.btnRefresh?.addEventListener("click", () => {
     refreshHealth();

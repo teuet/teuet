@@ -145,12 +145,6 @@ func parseTeamOperator(name string, p *options, args []string, input io.Reader) 
 			h, err := s.l0.L3JournalShow(ctx, s.actor, id)
 			return opResult{data: h, text: formatL3Journal(h)}, err
 		})
-	case "snapshot export":
-		validate, window := windowFlags(p)
-		return p.build(args, validate, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			result, err := s.l0.ExternalSnapshot(ctx, kernel.SnapshotRequest{Window: *window})
-			return opResult{data: result}, err
-		})
 	default:
 		return parsedOp{}, errors.New("unknown operator command; see teuet --help")
 	}
@@ -180,7 +174,6 @@ func memberSetOperation(p *options, args []string) (parsedOp, error) {
 	id := p.text("member", "team member ID")
 	timezone := p.text("timezone", "IANA time zone")
 	deputy := optional(p, "deputy", "deputy member ID", nonempty[domain.ID])
-	headless := p.Bool("headless-l3", false, "enable restricted offline L3 continuity")
 	authPrefs := optional(p, "authorization-prefs", `authorization preferences as a JSON object, e.g. {"protected_merge":"auto_when_green"}`, jsonObject)
 	return p.build(args, func() error {
 		if _, err := time.LoadLocation(*timezone); err != nil {
@@ -201,7 +194,7 @@ func memberSetOperation(p *options, args []string) (parsedOp, error) {
 			prefs = **authPrefs
 		}
 		result, err := s.l0.UpsertMember(ctx, s.actor, kernel.UpsertMemberRequest{
-			MemberID: member, Timezone: *timezone, DeputyID: deputyID, HeadlessL3: *headless,
+			MemberID: member, Timezone: *timezone, DeputyID: deputyID,
 			AuthorizationPrefs: prefs,
 		})
 		return opResult{data: result, text: formatMember(result) + "\n"}, err
@@ -209,7 +202,7 @@ func memberSetOperation(p *options, args []string) (parsedOp, error) {
 }
 
 func grantAddOperation(p *options, args []string) (parsedOp, error) {
-	grantee := p.text("grantee", "L3 principal ID")
+	grantee := p.text("grantee", "member whose supervisor gets the grant")
 	scope := p.text("scope", "authorization scope")
 	repos := repeated(p, "repo", "repository ID in scope (repeatable)", nonempty[domain.ID])
 	expires := optional(p, "expires-at", "grant expiry in RFC3339", date)
@@ -236,7 +229,6 @@ func parseTokenMint(args []string) (tokenMintConfig, error) {
 	id := p.String("principal", "", "principal ID (defaults to member or current principal)")
 	kind := p.String("kind", "human", "token principal kind: human, l3, node, run, or viewer")
 	invite := p.Bool("invite", false, "mint a single-use join invite")
-	headless := p.Bool("headless-l3", false, "restrict an L3 token to offline continuity")
 	dossier := optional(p, "dossier", "run token dossier ID", nonempty[domain.ID])
 	run := optional(p, "run", "run token run ID", nonempty[domain.ID])
 	epoch := optional(p, "lease-epoch", "run token fencing epoch", positiveInt64)
@@ -248,7 +240,7 @@ func parseTokenMint(args []string) (tokenMintConfig, error) {
 	req := kernel.IssueTokenRequest{
 		Principal: domain.Principal{Kind: domain.PrincipalKind(*kind), ID: domain.ID(strings.TrimSpace(*id))},
 		Owner:     domain.ID(strings.TrimSpace(*member)), Label: *label, ExpiresAt: *expires,
-		Scope: domain.TokenScope{InviteOnly: *invite, HeadlessL3: *headless, DossierID: *dossier, RunID: *run, LeaseEpoch: *epoch},
+		Scope: domain.TokenScope{InviteOnly: *invite, DossierID: *dossier, RunID: *run, LeaseEpoch: *epoch},
 	}
 	switch req.Principal.Kind {
 	case domain.PrincipalHuman, domain.PrincipalL3, domain.PrincipalNode, domain.PrincipalRun, domain.PrincipalViewer:
@@ -258,14 +250,12 @@ func parseTokenMint(args []string) (tokenMintConfig, error) {
 	switch {
 	case *invite && (req.Principal.Kind != domain.PrincipalHuman || req.Owner == ""):
 		return tokenMintConfig{}, errors.New("--invite requires a human token and --member")
-	case *headless && req.Principal.Kind != domain.PrincipalL3:
-		return tokenMintConfig{}, errors.New("--headless-l3 requires --kind l3")
 	case req.Principal.Kind == domain.PrincipalRun && (*dossier == nil || *run == nil || *epoch == nil):
 		return tokenMintConfig{}, errors.New("--kind run requires --dossier, --run, and --lease-epoch")
 	case req.Principal.Kind != domain.PrincipalRun && (*dossier != nil || *run != nil || *epoch != nil):
 		return tokenMintConfig{}, errors.New("run scope options require --kind run")
-	case (req.Principal.Kind == domain.PrincipalL3 || req.Principal.Kind == domain.PrincipalNode) && req.Principal.ID == "":
-		return tokenMintConfig{}, errors.New("--kind l3 and --kind node require --principal")
+	case req.Principal.Kind == domain.PrincipalNode && req.Principal.ID == "":
+		return tokenMintConfig{}, errors.New("--kind node requires --principal")
 	}
 	return tokenMintConfig{req, p.outputMode()}, nil
 }
@@ -343,27 +333,24 @@ func formatMember(m domain.TeamMember) string {
 	if m.DeputyID != nil {
 		text += " deputy=" + string(*m.DeputyID)
 	}
-	if m.HeadlessL3 {
-		text += " headless L3"
-	}
 	return text
 }
 
 func formatTeam(v domain.TeamView) string {
 	text := fmt.Sprintf("Team as of %s\n", v.AsOf.UTC().Format(time.RFC3339))
 	text += formatRows("Members", v.Members, func(m domain.TeamMemberStatus) string {
-		return fmt.Sprintf("%s · %d online nodes, %d active L3s", formatMember(m.Member), m.OnlineNodes, m.ActiveL3Count)
+		return fmt.Sprintf("%s · %d online nodes", formatMember(m.Member), m.OnlineNodes)
 	})
 	text += formatRows("Nodes", v.Nodes, formatTeamNode)
 	formatSteer := func(s domain.TeamSteerRow) string {
-		return fmt.Sprintf("%s %s on %s (%s): %s", shortID(s.ID), s.Author.ID, shortID(s.DossierID), s.Disposition, s.Summary)
+		return fmt.Sprintf("%s %s on %s (%s): %s", shortID(s.ID), s.Author, shortID(s.DossierID), s.Disposition, s.Summary)
 	}
 	text += formatPage("Steers", v.Steers, formatSteer)
 	return text + formatPage("Relayed and delegated verdicts", v.RelayedVerdicts, formatTeamVerdict)
 }
 
 func formatTeamVerdict(v domain.TeamVerdictRow) string {
-	text := fmt.Sprintf("%s %s on %s (%s by %s)", shortID(v.ID), v.Decision, shortID(v.DossierID), v.Provenance, v.Principal.ID)
+	text := fmt.Sprintf("%s %s on %s (%s by %s)", shortID(v.ID), v.Decision, shortID(v.DossierID), v.Provenance, v.Principal)
 	if v.OnBehalfOf != nil {
 		text += " for " + string(*v.OnBehalfOf)
 	}
@@ -377,7 +364,7 @@ func formatTeamVerdict(v domain.TeamVerdictRow) string {
 
 func formatL3Journal(h domain.L3Journal) string {
 	return fmt.Sprintf("l3 journal v%d for %s (ready=%v, by %s at %s)\n\n%s\n",
-		h.Version, h.MemberID, h.Ready, h.CreatedBy.ID, h.CreatedAt.UTC().Format(time.RFC3339), h.Content)
+		h.Version, h.MemberID, h.Ready, h.CreatedBy, h.CreatedAt.UTC().Format(time.RFC3339), h.Content)
 }
 
 func formatBrief(b domain.L3Brief) string {
@@ -395,7 +382,7 @@ func formatBrief(b domain.L3Brief) string {
 	}
 	if len(b.RecentKnownChanges) > 0 {
 		text += formatRows("Recent space context changes", b.RecentKnownChanges, func(c domain.KnownChange) string {
-			line := fmt.Sprintf("v%d by %s: %s", c.Version, c.Author.ID, c.What)
+			line := fmt.Sprintf("v%d by %s: %s", c.Version, c.Author, c.What)
 			if c.Reason != "" {
 				line += " (reason: " + c.Reason + ")"
 			}

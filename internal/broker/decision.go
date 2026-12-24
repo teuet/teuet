@@ -319,8 +319,3 @@ func Degraded(pool domain.PoolSnapshot) bool {
 func ProviderWait(pool domain.PoolSnapshot, now time.Time) bool {
 	return pool.RetryAt != nil && now.Before(*pool.RetryAt) && CircuitBlocked(pool, now)
 }
-
-// CapacityWaitText is the one rendering of a provider-capacity wait.
-func CapacityWaitText(until time.Time) string {
-	return "waiting on provider capacity (until " + domain.UTC(until).Format(time.RFC3339) + ")"
-}
