@@ -433,6 +433,46 @@ func (f doFixture) view(t *testing.T, g gitRepo, id domain.ID) doView {
 	return decodeJSON[doView](t, f.run(t, g, "dossier", "show", string(id)))
 }
 
+func (v doView) placedWorkers() []domain.Run {
+	var workers []domain.Run
+	for _, run := range v.Runs {
+		if run.Role == domain.RunWorker && run.LeasedAt != nil {
+			workers = append(workers, run.Run)
+		}
+	}
+	return workers
+}
+
+func (f doFixture) checkWorkerModel(t *testing.T, g gitRepo, item domain.ID, node domain.ID) {
+	t.Helper()
+	workers := f.view(t, g, item).placedWorkers()
+	if len(workers) == 0 {
+		t.Fatalf("item %s has no leased worker", item)
+	}
+	for _, run := range workers {
+		model := ""
+		if run.Model != nil {
+			model = *run.Model
+		}
+		if run.NodeID != node || run.Runtime != "codex" || model != "gpt-99" {
+			t.Fatalf("worker %s ran on %s %s/%q, want %s codex/gpt-99", run.ID, run.NodeID, run.Runtime, model, node)
+		}
+	}
+}
+
+func TestDoPlacedWorkers(t *testing.T) {
+	view := decodeJSON[doView](t, []byte(`{"runs":[
+		{"id":"cancelled","role":"worker","outcome":"cancelled"},
+		{"id":"first","role":"worker","leased_at":"2025-01-01T00:00:00Z"},
+		{"id":"second","role":"worker","leased_at":"2025-01-01T00:01:00Z"},
+		{"id":"review","role":"reviewer","leased_at":"2025-01-01T00:02:00Z"}
+	]}`))
+	workers := view.placedWorkers()
+	if len(workers) != 2 || workers[0].ID != "first" || workers[1].ID != "second" {
+		t.Fatalf("placed workers = %+v, want first and second", workers)
+	}
+}
+
 func (f doFixture) watcher(t *testing.T) *cliFixture {
 	t.Helper()
 	homes, err := filepath.Glob(filepath.Join(f.home, ".teuet", "projects", "*", "ledger.sqlite"))
@@ -708,7 +748,9 @@ func TestDoLocalBackgroundService(t *testing.T) {
 	followed := doEventItem(t, f.run(t, g, "do", "Follow the background service"), "result")
 	view := f.view(t, g, followed.ID)
 	for _, run := range view.Runs {
-		equal(t, "work belongs to the background service", run.NodeID, domain.ID(nodeID))
+		if run.Role == domain.RunWorker || run.LeasedAt != nil { // closing cancels an audit nobody took yet
+			equal(t, "work belongs to the background service", run.NodeID, domain.ID(nodeID))
+		}
 	}
 	equal(t, "same background instance", doOnlineInstance(t, p, client, nodeID, ""), instance)
 }
@@ -794,7 +836,9 @@ func TestDoJoinedBackgroundServiceAndRemoteFollow(t *testing.T) {
 		view, err := client.DossierView(t.Context(), item.ID)
 		check(t, err)
 		for _, run := range view.Runs {
-			equal(t, "runs stay on the background machine", run.NodeID, nodeID)
+			if run.Role == domain.RunWorker || run.LeasedAt != nil { // closing cancels an audit nobody took yet
+				equal(t, "runs stay on the background machine", run.NodeID, nodeID)
+			}
 		}
 		equal(t, "joined background instance stays in charge", doOnlineInstance(t, poll, client, nodeID, ""), instance)
 	}
@@ -814,11 +858,8 @@ func TestDoNamesModelOnFreshCheckout(t *testing.T) {
 		t.Fatalf("unknown runtime answer: %s", out)
 	}
 	item := doEventItem(t, f.run(t, g, "do", "--runtime", "codex/gpt-99", "Write the delivery file"), "result")
-	for _, run := range f.view(t, g, item.ID).Runs {
-		if run.Role == domain.RunWorker && (run.Runtime != "codex" || run.Model == nil || *run.Model != "gpt-99") {
-			t.Fatalf("worker ran on %s/%v, want codex/gpt-99", run.Runtime, run.Model)
-		}
-	}
+	equal(t, "closed", item.State, domain.DossierConfirmed)
+	f.checkWorkerModel(t, g, item.ID, "this-machine")
 }
 
 // A worker that serves the repository without the named runtime does not hide the installed one.
@@ -859,11 +900,7 @@ func TestDoNamesModelBesideWorkerWithoutItsRuntime(t *testing.T) {
 			}
 			item := doEventItem(t, f.run(t, g, "do", "--runtime", "codex/gpt-99", "Write the delivery file"), "result")
 			equal(t, "closed", item.State, domain.DossierConfirmed)
-			for _, run := range f.view(t, g, item.ID).Runs {
-				if run.Role == domain.RunWorker && (run.NodeID != tc.serves || run.Runtime != "codex" || run.Model == nil || *run.Model != "gpt-99") {
-					t.Fatalf("worker ran on %s %s/%v, want %s codex/gpt-99", run.NodeID, run.Runtime, run.Model, tc.serves)
-				}
-			}
+			f.checkWorkerModel(t, g, item.ID, tc.serves)
 		})
 	}
 }

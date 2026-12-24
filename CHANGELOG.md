@@ -6,6 +6,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- A runtime added to a running node gets work only once the node can run it. Until then runs of an item that names it were started and cancelled over and over, and `teuet show` listed them, one without runtime and machine.
 - The brief of a coordinator and of the next worker says what failed in a failed check: the failed tests with their messages, or the end of the output, and the commit. Nodes that are not upgraded yet leave out the commit.
 - **Breaking: features that nobody used are gone.** No stored row is dropped.
   - The dead-man watcher: `teuet deadman`, `deadman_notifier`, `teuet join --bind-im`, `POST /deadman/digests` and `POST /deadman/alert`. Before you update the server, delete `deadman_notifier` from every `node.json` and upgrade the node, or only restart it where an entry below asks for the server first: an older node that still runs with it takes the missing answer for an outage and pages, and an upgraded one does not start and says why. The daily digest stays.

@@ -175,7 +175,7 @@ type agent struct {
 	startConfig      NodeConfig // node.json at startup, the base for needsRestart
 	reloadMu         sync.Mutex
 	reloads          sync.WaitGroup
-	joiningPools     []domain.ID                 // pools a reload is about to add, guarded by mu
+	joining          []RuntimeSpec               // runtimes of the file a reload is applying, guarded by mu
 	hookChecks       map[domain.ID]chan struct{} // guarded by mu
 	lastConfigBytes  []byte
 	lastConfigExists bool
@@ -608,12 +608,18 @@ func (a *agent) scheduleRequalify(spec RuntimeSpec, retryAt *time.Time, cause er
 }
 
 // uncheckedRuntimesLocked names the configured runtimes that have not finished
-// their first qualification check yet.
+// their first qualification check yet, also those a reload is about to add: their pool opens
+// before a run can use it.
 func (a *agent) uncheckedRuntimesLocked() []string {
 	var names []string
 	for name, fr := range a.failed {
 		if fr.backoff == 0 {
 			names = append(names, name)
+		}
+	}
+	for _, spec := range a.joining {
+		if _, configured := a.specs[spec.Name]; !configured {
+			names = append(names, spec.Name)
 		}
 	}
 	slices.Sort(names)
@@ -3580,15 +3586,14 @@ func (a *agent) qualifiedRuntimes() []string {
 func (a *agent) heartbeatRuntimes() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	names := make([]string, 0, len(a.specs))
+	names := append([]string{}, a.uncheckedRuntimesLocked()...)
 	for name, spec := range a.specs {
-		fr := a.failed[name]
-		if a.runtimes[name] != nil || fr != nil && fr.backoff == 0 || spec.fullyReserved() {
+		if a.runtimes[name] != nil || spec.fullyReserved() {
 			names = append(names, name)
 		}
 	}
 	slices.Sort(names)
-	return names
+	return slices.Compact(names)
 }
 
 // QualifiedRuntimes reports the runtime names this node can actually execute right
@@ -3643,9 +3648,9 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		}
 	}
 	// L0 retires a pool that is missing here and forgets its probe.
-	for _, id := range a.joiningPools {
-		if !slices.Contains(poolIDs, id) {
-			poolIDs = append(poolIDs, id)
+	for _, spec := range a.joining {
+		if spec.PoolID != "" && !slices.Contains(poolIDs, spec.PoolID) {
+			poolIDs = append(poolIDs, spec.PoolID)
 		}
 	}
 	hosting := a.cfg.HostL3 != nil
