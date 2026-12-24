@@ -26,6 +26,7 @@ func planningValue[T any](t *testing.T, value T, err error) T {
 }
 
 func TestWorkPlanningFields(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
 	db = planningValue(t, db, err)

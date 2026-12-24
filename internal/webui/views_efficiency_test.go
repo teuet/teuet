@@ -144,6 +144,7 @@ func TestInsightsRangeShowsDataSince(t *testing.T) {
 }
 
 func TestInsightsRendersModelUse(t *testing.T) {
+	t.Parallel()
 	chrome := cdp.RequireChromium(t)
 	srv := insightsServer(t, func(int) domain.EfficiencyView {
 		view := liveShapedEfficiency(newGovMockState().efficiency)
@@ -238,6 +239,7 @@ func TestInsightsRendersModelUse(t *testing.T) {
 }
 
 func TestEfficiencyTokenReportBilingual(t *testing.T) {
+	t.Parallel()
 	browser := cdp.Start(t, t.Context(), cdp.RequireChromium(t))
 	tally := domain.TokenTally{
 		Tokens:      new(int64(2468)),

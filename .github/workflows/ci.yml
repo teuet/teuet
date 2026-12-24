@@ -52,9 +52,15 @@ jobs:
           go test -count=1 ./internal/merge/... ./internal/nodeagent/... ./internal/cli/...
           go test -count=1 ./integration/...
 
-  test-race:
-    name: test -race
+  test-race-part:
+    # Each test runs in exactly one part; scripts/test-part.sh checks that before it runs. The
+    # list only sets how many parts there are: each job takes its number from its position.
+    name: test -race part ${{ matrix.part }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -62,7 +68,18 @@ jobs:
           go-version-file: go.mod
           check-latest: true
       - name: test -race
-        run: go test -race -timeout 20m ./... # the kernel package alone comes close to the default of 10 minutes
+        run: make test-race PART=$(( ${{ strategy.job-index }} + 1 ))/${{ strategy.job-total }}
+
+  test-race:
+    # The one result of all parts, under the name that branch protection may require. It always
+    # runs, because a skipped job would count as passed.
+    name: test -race
+    needs: test-race-part
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: every part passed
+        run: test "${{ needs.test-race-part.result }}" = success
 
   t0-invariant:
     # Anti-drag guard: an all-auto T=0 envelope must finish an objective with zero human touch.

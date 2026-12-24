@@ -241,6 +241,7 @@ func (x *sharedGitFixture) runRecoveryOn(node domain.Node, checkout string) {
 //   - post-merge verification running on the OTHER machine than the merge, with checks
 //     that require the landed files.
 func TestSharedBranchTwoNodesLinearAndCrossNodeVerify(t *testing.T) {
+	t.Parallel()
 	x := newSharedGitFixture(t, true)
 	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 
@@ -347,6 +348,7 @@ func TestSharedBranchTwoNodesLinearAndCrossNodeVerify(t *testing.T) {
 
 // TestSharedBranchHandPushBetweenFetchAndPush covers somebody pushing by hand between fetch and push.
 func TestSharedBranchHandPushBetweenFetchAndPush(t *testing.T) {
+	t.Parallel()
 	x := newSharedGitFixture(t, true)
 	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 	d, _ := x.deliverItem("Alice feature", x.nodeA, x.alice, base, "alice.txt", "alice\n")
@@ -388,6 +390,7 @@ func TestSharedBranchHandPushBetweenFetchAndPush(t *testing.T) {
 
 // TestSharedBranchConflictReworksWithoutMovingRemote covers a conflict on the shared branch.
 func TestSharedBranchConflictReworksWithoutMovingRemote(t *testing.T) {
+	t.Parallel()
 	x := newSharedGitFixture(t, true)
 	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 
@@ -415,6 +418,7 @@ func TestSharedBranchConflictReworksWithoutMovingRemote(t *testing.T) {
 // TestSharedBranchLostAnswerRecoveredByOtherNode covers lost push answer when the commit
 // did land and when it did not land, resolved by another node without pushing twice.
 func TestSharedBranchLostAnswerRecoveredByOtherNode(t *testing.T) {
+	t.Parallel()
 	for _, landed := range []bool{true, false} {
 		name := "not_landed"
 		if landed {
@@ -500,6 +504,7 @@ func TestSharedBranchLostAnswerRecoveredByOtherNode(t *testing.T) {
 
 // TestSharedBranchRemoteUnreachableAtStartAndAtPush covers unreachable remote at fetch and at push.
 func TestSharedBranchRemoteUnreachableAtStartAndAtPush(t *testing.T) {
+	t.Parallel()
 	t.Run("at start", func(t *testing.T) {
 		x := newSharedGitFixture(t, true)
 		base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
@@ -604,6 +609,7 @@ func TestSharedBranchRemoteUnreachableAtStartAndAtPush(t *testing.T) {
 
 // TestSharedBranchRefusedPushGoesToSupervisorWithoutRetry covers a remote hook refusal.
 func TestSharedBranchRefusedPushGoesToSupervisorWithoutRetry(t *testing.T) {
+	t.Parallel()
 	x := newSharedGitFixture(t, true)
 	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 	d, _ := x.deliverItem("Alice change", x.nodeA, x.alice, base, "alice.txt", "alice\n")
@@ -647,6 +653,7 @@ func TestSharedBranchRefusedPushGoesToSupervisorWithoutRetry(t *testing.T) {
 
 // TestSharedBranchLocalMainWithOwnCommitsNeverDecidesWhatLands covers a diverged local main.
 func TestSharedBranchLocalMainWithOwnCommitsNeverDecidesWhatLands(t *testing.T) {
+	t.Parallel()
 	x := newSharedGitFixture(t, true)
 	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 
@@ -676,6 +683,7 @@ func TestSharedBranchLocalMainWithOwnCommitsNeverDecidesWhatLands(t *testing.T) 
 // - no registration changes nothing and pushes nothing;
 // - the warning on a second node/member and its end on --target main:local.
 func TestSharedBranchRegistrationGuardsAndNoRegistrationDefault(t *testing.T) {
+	t.Parallel()
 	x := newSharedGitFixture(t, false)
 	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 
@@ -749,6 +757,7 @@ func TestSharedBranchRegistrationGuardsAndNoRegistrationDefault(t *testing.T) {
 
 // TestSharedBranchSeveralRepositoriesInOneItem covers one item landing across two shared-Git repositories.
 func TestSharedBranchSeveralRepositoriesInOneItem(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	f.setCap(1000)
 	dir := t.TempDir()
@@ -932,6 +941,7 @@ func (c *dropRecordClient) RecordSideEffect(ctx context.Context, req kernel.Reco
 // changing the registered target to local, another URL, or another branch before the final
 // fence prevents pushing under the old lease and leases a new merge with the current target.
 func TestSharedBranchTargetChangedBeforeFinalFence(t *testing.T) {
+	t.Parallel()
 	t.Run("to_local", func(t *testing.T) {
 		x := newSharedGitFixture(t, true)
 		base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
@@ -1050,6 +1060,7 @@ func TestSharedBranchTargetChangedBeforeFinalFence(t *testing.T) {
 // TestSharedBranchRecoveryAsksRecordedRemoteAfterRegistrationChanged covers Defect 2 recovery:
 // after a lost answer, replacing or removing the registration still asks the recorded remote.
 func TestSharedBranchRecoveryAsksRecordedRemoteAfterRegistrationChanged(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		landOnOld      bool
@@ -1161,6 +1172,7 @@ func TestSharedBranchPushIgnoresFollowTags(t *testing.T) {
 // Git reports [remote rejected] cannot lock ref; the node must treat it as stale, replay,
 // and land both changes on one linear line.
 func TestSharedBranchReceiveLockRaceReplays(t *testing.T) {
+	t.Parallel()
 	x := newSharedGitFixture(t, true)
 	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 	d, _ := x.deliverItemWithCheck("Alice change", x.nodeA, x.alice, base, "alice.txt", "alice\n", "test -f alice.txt")
@@ -1217,6 +1229,7 @@ func TestSharedBranchReceiveLockRaceReplays(t *testing.T) {
 // rewriting the shared branch before Bob verifies while Bob still has the old commit must not
 // confirm the item, for both single-repository and multi-repository items.
 func TestSharedBranchRewrittenBeforeVerifyNotConfirmed(t *testing.T) {
+	t.Parallel()
 	readProbeEvidence := func(t *testing.T, casRoot string, f *fleet, dossierID domain.ID) (domain.VerificationResult, string) {
 		t.Helper()
 		var probes []domain.ProbeResult
@@ -1504,6 +1517,7 @@ func TestSharedBranchDuplicateBranchRefused(t *testing.T) {
 // post-merge verification reads the target recorded with the merge operation rather than
 // the repository's current registration.
 func TestSharedBranchPostMergeVerifyUsesRecordedTargetNotCurrentRegistration(t *testing.T) {
+	t.Parallel()
 	t.Run("shared_landed_then_changed_to_other_remote", func(t *testing.T) {
 		x := newSharedGitFixture(t, true)
 		base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")

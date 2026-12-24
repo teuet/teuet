@@ -106,6 +106,7 @@ var (
 // skeleton within 100ms, motion primitives live in their owners with durations from tokens, and with reduced motion at 1440px and
 // 390px no transform animation is running on any destination after a live update.
 func TestPortalNeverShowsLoadingTextAndHonoursReducedMotion(t *testing.T) {
+	t.Parallel()
 	for name, src := range staticFiles(t) {
 		for _, banned := range []string{"Loading view", "Loading white-box"} {
 			if strings.Contains(src, banned) {

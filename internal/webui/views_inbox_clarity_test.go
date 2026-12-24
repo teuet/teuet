@@ -109,6 +109,7 @@ func TestInboxModelTierInChinese(t *testing.T) {
 }
 
 func TestSupervisorAskInBothViews(t *testing.T) {
+	t.Parallel()
 	for _, lang := range []string{"en", "zh"} {
 		for _, width := range []int{1280, 390} {
 			t.Run(fmt.Sprintf("%s/%d", lang, width), func(t *testing.T) {
