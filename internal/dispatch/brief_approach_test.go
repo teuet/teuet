@@ -44,8 +44,7 @@ func TestWorkerBriefAsksForApproachSection(t *testing.T) {
 // id-SOFERM3UCBDYVIVHH33P2MVHRO): briefs never told a worker how to stay lean, so a session
 // routinely read all of docs/SPEC.md (~98KB) and reran the whole test suite before its first
 // -run. Every worker brief must carry a short fixed note telling it to grep docs/SPEC.md and
-// docs/DESIGN.md for the sections it needs, run the named tests with -run before the full
-// suite, and pipe long output through tail; other roles never see it.
+// docs/DESIGN.md for the sections it needs and pipe long output through tail; other roles never see it.
 func TestWorkerBriefCarriesLeanReadingNote(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
@@ -56,7 +55,7 @@ func TestWorkerBriefCarriesLeanReadingNote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("renderLeaseBrief: %v", err)
 	}
-	for _, want := range []string{"docs/SPEC.md", "docs/DESIGN.md", "grep", "-run", "tail"} {
+	for _, want := range []string{"docs/SPEC.md", "docs/DESIGN.md", "grep", "tail"} {
 		if !strings.Contains(workerBrief, want) {
 			t.Fatalf("worker brief = %q, want it to contain %q", workerBrief, want)
 		}

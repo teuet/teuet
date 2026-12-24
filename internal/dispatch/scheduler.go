@@ -2354,11 +2354,10 @@ func reviewedCommits(ctx context.Context, tx store.Reader, d domain.Dossier, bas
 }
 
 // leanReadingNote is a fixed section every worker brief carries so a worker session does not
-// burn its budget reading whole reference files or the full test suite before it has to,
-// delegates heavy reading, runs independent commands together, and ends rounds cleanly.
+// burn its budget reading whole reference files, delegates heavy reading, runs independent
+// commands together, and ends rounds cleanly.
 const leanReadingNote = "Stay lean: read docs/SPEC.md and docs/DESIGN.md by grepping for the " +
-	"sections you need, never load either whole. Run the named tests first with -run, then the " +
-	"full suite once. Pipe long command output through tail. " +
+	"sections you need, never load either whole. Pipe long command output through tail. " +
 	"Give heavy reading to your own subagents, which bring back conclusions, and send commands " +
 	"that do not depend on each other at once. " +
 	"End a round at a natural point (understood, plan settled, written) and write there what the " +

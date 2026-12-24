@@ -8,9 +8,8 @@ import (
 )
 
 // TestDefaultWorkerBriefCarriesMethodDirective pins the slow-genome worker method directive
-// (self-verify before claiming delivery, pin and report the exact commit SHA, drive required
-// checks/probes green for that SHA via smallest root-cause fix + regression test, never bypass
-// a required check) plus a node-side mention of symbol-navigation/code-graph tooling, all as
+// (self-verify before claiming delivery, pin and report the exact commit SHA, repair a failed
+// check with the smallest root-cause fix + regression test, never bypass a required check) plus a node-side mention of symbol-navigation/code-graph tooling, all as
 // seeded policy_pack brief-template data (no new object, no new kernel code path).
 func TestDefaultWorkerBriefCarriesMethodDirective(t *testing.T) {
 	tmpl := defaultPolicyPackPayload().BriefTemplates[domain.RunWorker]
@@ -65,17 +64,16 @@ func TestDefaultPolicyPackHasReviewFindingQualityLens(t *testing.T) {
 	}
 }
 
-// TestWorkerBriefSaysNarrowTestsFullSuiteInVerifier pins the worker's test scope: only the
-// changed packages and their direct dependents, the full suite left to the verifier, and the
-// node's CPU cap stated so workers do not override it.
-func TestWorkerBriefSaysNarrowTestsFullSuiteInVerifier(t *testing.T) {
+// TestWorkerBriefLeavesWholePackagesToTheChecks pins the worker's test scope: by name, only the
+// tests of its own change, whole packages left to the required checks, and the node's CPU cap
+// stated so workers do not override it.
+func TestWorkerBriefLeavesWholePackagesToTheChecks(t *testing.T) {
 	tmpl := defaultPolicyPackPayload().BriefTemplates[domain.RunWorker]
 	lower := strings.ToLower(tmpl)
 	for _, want := range []string{
-		"test narrowly",
-		"direct dependents",
-		"full suite",
-		"verifier",
+		"narrow tests",
+		"by name only the tests you wrote or changed",
+		"leave whole packages and their dependents, even as a check's command, to the required checks",
 		"gomaxprocs",
 		"goflags=-p",
 		"do not override",

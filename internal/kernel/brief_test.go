@@ -79,7 +79,7 @@ func TestMergeConflictReworkBriefIsRebaseOnlyAtLowEffort(t *testing.T) {
 	}
 	// The brief must be short and self-contained so a small model can follow it without
 	// re-deriving the change: rebase, resolve keeping both sides' intent, test, commit.
-	for _, step := range []string{"Rebase or cherry-pick", "keeping both sides' intent", "Run the named acceptance checks", "Commit the result"} {
+	for _, step := range []string{"Rebase or cherry-pick", "keeping both sides' intent", "Run by name only the tests that cover the lines you resolved", "Commit the result"} {
 		if !strings.Contains(reworkReq.BriefOverride, step) {
 			t.Fatalf("rework brief %q missing self-contained step %q", reworkReq.BriefOverride, step)
 		}
