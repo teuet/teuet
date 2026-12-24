@@ -14,30 +14,31 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/broker"
-	"github.com/teuet/teuet/internal/coord"
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/genome"
-	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
+
+var fakePublisherDir string
 
 const externalProject = "example.invalid/alice/project:main"
 
 // fakePublisherBin builds the fake once as teuet-publisher-fake, next to teuet-publisher-keep,
 // which is the fake without the withdraw operation, and teuet-publisher-drop, which deletes a
-// withdrawn change.
+// withdrawn change. TestMain removes their directory.
 var fakePublisherBin = sync.OnceValues(func() (string, error) {
 	dir, err := os.MkdirTemp("", "teuet-publisher-*")
 	if err != nil {
 		return "", err
 	}
+	fakePublisherDir = dir
 	fake := filepath.Join(dir, "teuet-publisher-fake")
 	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", fake, "../../plugins/publisher/fake").CombinedOutput(); err != nil {
 		return "", errors.New(string(out))
@@ -120,9 +121,8 @@ func newLedgerDrill(t *testing.T) *externalDrill {
 	x.ok(err)
 	t.Cleanup(func() { _ = x.db.Close() })
 	ids := &testIDs{}
-	gm := genome.New(ids)
 	x.l0 = kernel.New(x.db, x.clock, ids, kernel.Config{
-		Dispatch: dispatch.NewWithGenome(ids, gm), Genome: gm, Broker: broker.New(ids), Inbox: inbox.New(ids), Coord: coord.New(ids),
+		Audit: testutil.QuietAudit{Engine: audit.New(ids)},
 	}, steer.New(ids), work.New(ids))
 	obj, err := x.l0.CreateObjective(x.ctx, x.owner, "Publish outside", 1)
 	x.ok(err)
@@ -257,7 +257,7 @@ func (x *externalDrill) deliver(commit string) domain.Artifact {
 func (x *externalDrill) merge() (domain.Run, kernel.RunReceipt) {
 	x.t.Helper()
 	lease := x.pull(domain.RunMerge)
-	receipt := x.node.executeMergeRun(WithLeaseNonce(x.ctx, lease.LeaseNonce), *lease.Run, lease.Brief)
+	receipt := x.node.executeRun(x.ctx, *lease.Run, lease)
 	x.finish(lease.Run, receipt)
 	return *lease.Run, receipt
 }
@@ -719,7 +719,7 @@ func TestExternalNodeDiesAfterPublish(t *testing.T) {
 	client := x.node.client.(*kernelForwardingClient)
 	client.recordErr = errors.New("node died")
 	lease := x.pull(domain.RunMerge)
-	x.node.executeMergeRun(WithLeaseNonce(x.ctx, lease.LeaseNonce), *lease.Run, lease.Brief)
+	x.node.executeRun(x.ctx, *lease.Run, lease)
 	client.recordErr = nil
 
 	x.node = x.restart("node-1", x.node.cfg.CASRoot)
@@ -1190,7 +1190,7 @@ func TestExternalGateAndBinding(t *testing.T) {
 	if err := rebind(""); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("unbinding while publishing = %v, want a conflict", err)
 	}
-	x.finish(lease.Run, x.node.executeMergeRun(WithLeaseNonce(x.ctx, lease.LeaseNonce), *lease.Run, lease.Brief))
+	x.finish(lease.Run, x.node.executeRun(x.ctx, *lease.Run, lease))
 	x.expect(d, domain.DossierDelivered, domain.WaitExternal, domain.SideEffectSubmitted)
 	if err := rebind("fake=example.invalid/bob/project:main"); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("rebinding while submitted = %v, want a conflict", err)

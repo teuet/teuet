@@ -52,6 +52,10 @@ func PendingOIDFrom(ctx context.Context) string {
 	return oid
 }
 
+// sshOptions keep SSH from asking, and from staying behind as the shared connection of other
+// runs: the processes of a run are stopped when it ends.
+const sshOptions = " -o BatchMode=yes -o ControlMaster=no"
+
 func sshBatchCommand(ctx context.Context, root string) string {
 	if cmd := strings.TrimSpace(os.Getenv("GIT_SSH_COMMAND")); cmd != "" {
 		return insertSSHBatchMode(cmd)
@@ -62,9 +66,9 @@ func sshBatchCommand(ctx context.Context, root string) string {
 		}
 	}
 	if sshBin := strings.TrimSpace(os.Getenv("GIT_SSH")); sshBin != "" {
-		return hookQuote(sshBin) + " -o BatchMode=yes"
+		return hookQuote(sshBin) + sshOptions
 	}
-	return "ssh -o BatchMode=yes"
+	return "ssh" + sshOptions
 }
 
 // insertSSHBatchMode places "-o BatchMode=yes" directly after the SSH program word,
@@ -108,9 +112,9 @@ func insertSSHBatchMode(cmd string) string {
 			continue
 		}
 		if i >= len(cmd) {
-			return cmd + " -o BatchMode=yes"
+			return cmd + sshOptions
 		}
-		return cmd[:i] + " -o BatchMode=yes" + cmd[i:]
+		return cmd[:i] + sshOptions + cmd[i:]
 	}
 }
 

@@ -9,7 +9,6 @@ import (
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
@@ -101,8 +100,7 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 			reload := func() {
 				check(t, f.db.Close())
 				f.db = openTestLedger(t, f.path)
-				gm := genome.New(f.ids)
-				f.configure(kernel.Config{Dispatch: dispatch.NewWithGenome(f.ids, gm), Genome: gm})
+				f.configure(kernel.Config{})
 			}
 
 			f.sweep()

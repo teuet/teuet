@@ -372,7 +372,7 @@ func TestRefusedReceiptPreservesSessionUsageScope(t *testing.T) {
 
 	clock := fixedClock{baseTime}
 	ids := &atomicIDs{}
-	svc := kernel.New(db, clock, ids, kernel.NewFleetConfig(db, clock, ids, nil, 0), nil, work.New(ids))
+	svc := kernel.New(db, clock, ids, kernel.Config{}, nil, work.New(ids))
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	nodeAct := domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode}
 

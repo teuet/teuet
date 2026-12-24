@@ -66,8 +66,7 @@ func newViewerRedactionFixture(t *testing.T) *viewerRedactionFixture {
 	clock := testClock(func() time.Time { return testTime })
 	notifier := func(context.Context, domain.InboxTier, string) (bool, string, error) { return true, "", nil }
 	cfg := kernel.Config{
-		LocalExecutor: &kernel.LocalExecutor{NodeID: "viewer-node", Runtime: "local", CostCap: 20},
-		Audit:         audit.New(ids), Notifier: notifier,
+		Notifier: notifier,
 	}
 	svc := kernel.New(db, clock, ids, cfg, steer.New(ids), work.New(ids))
 

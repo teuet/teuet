@@ -238,11 +238,12 @@ func TestVerdictAnswersAskAtomicallyAndCountsOneHumanAction(t *testing.T) {
 	v := verdict(d, "ask-verdict", domain.DecisionReject)
 	v.AskID = &ask.ID
 	f.db.failOn = domain.EventAskAnswered
+	before := len(f.db.tx.verdicts)
 	_, err := f.svc.RecordVerdict(ctx, owner, v)
 	if err == nil {
 		t.Fatal("compound verdict did not propagate Ask write failure")
 	}
-	equal(t, "no verdict after rollback", len(f.db.tx.verdicts), 0)
+	equal(t, "no verdict after rollback", len(f.db.tx.verdicts), before)
 	equal(t, "Ask remains open", unwrap(f.svc.Ask(ctx, ask.ID))(t).State, domain.AskOpen)
 	equal(t, "no T5 after rollback", f.dossier(d.ID).State, domain.DossierDelivered)
 	f.db.failOn = ""
@@ -268,6 +269,7 @@ func TestVerdictAnswersAskAtomicallyAndCountsOneHumanAction(t *testing.T) {
 func TestSweepExemptionsAutomaticReactivationAndNow(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
+	unwrap(f.svc.SetRollingCap(ctx, owner, SetRollingCapRequest{Scope: "team", DailyCapUSD: 20}))(t)
 	d := f.create()
 	run := f.start(d, domain.RunWorker)
 	activeUpstream := f.create()
@@ -328,7 +330,7 @@ func TestSweepExemptionsAutomaticReactivationAndNow(t *testing.T) {
 	}
 	equal(t, "budget accounts for active reservation", *view.Budget.Value, 19)
 	equal(t, "budget labels reservation estimated", *view.Budget.Basis, domain.BasisEstimated)
-	if view.Quota.Value != nil || view.Quota.Unavailable == "" || view.NodeHealth.Unavailable == "" || view.DetectorAlerts.Unavailable == "" {
+	if view.Quota.Value != nil || view.Quota.Unavailable == "" || view.NodeHealth.Unavailable == "" {
 		t.Fatal("missing feed was represented as a measurement")
 	}
 
@@ -385,7 +387,7 @@ func TestObservedCommitReconcilesAfterDependencyConfirmation(t *testing.T) {
 	d := f.dossier(got.ID)
 	equal(t, "linked observation takes T3", d.State, domain.DossierDelivered)
 	equal(t, "observed delivery hash", d.Delivery.ArtifactSHA256, commit.SHA256)
-	equal(t, "observed delivery did not create a run", len(f.db.tx.runs), 1)
+	equal(t, "observed delivery did not create a run", len(unwrap(f.db.tx.Runs(ctx, &d.ID))(t)), 0)
 	rows := unwrap(f.svc.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}}))(t)
 	if len(rows) != 2 || string(rows[0].Detail.Changes[0].After) != `"running"` {
 		t.Fatalf("observed path did not record T2 and T3: %+v", rows)

@@ -41,6 +41,7 @@ type verifyEvidenceEnvelope struct {
 	DossierID      domain.ID                 `json:"dossier_id"`
 	IntentRev      domain.Revision           `json:"intent_rev"`
 	DeliverySHA256 domain.Hash               `json:"delivery_sha256"`
+	Commit         string                    `json:"commit,omitempty"`
 	CheckID        domain.ID                 `json:"check_id"`
 	CheckSpec      string                    `json:"check_spec"`
 	Result         domain.VerificationResult `json:"result"`
@@ -88,7 +89,7 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	env := MergeEnv(nil, extra)
 	evidence := verifyEvidenceEnvelope{
 		RunID: req.RunID, LeaseEpoch: req.LeaseEpoch, DossierID: req.DossierID,
-		IntentRev: req.IntentRev, DeliverySHA256: req.DeliverySHA256,
+		IntentRev: req.IntentRev, DeliverySHA256: req.DeliverySHA256, Commit: req.Commit,
 		CheckID: req.Check.ID, CheckSpec: req.Check.Spec,
 	}
 	if err := req.Check.Validate(); err != nil {
@@ -357,7 +358,7 @@ func (v *commandVerifier) verifyMutation(ctx context.Context, req VerifyRequest,
 		e.Reason = "delivery has no non-test changes to revert"
 		return domain.VerificationFail, e
 	}
-	root, err := os.MkdirTemp("", "teuet-mutation-*")
+	root, err := os.MkdirTemp(merge.TempDir(ctx), "teuet-mutation-*")
 	if err != nil {
 		return unavailable(domain.FailureEnvironment, "create mutation workspace: "+err.Error())
 	}
@@ -598,7 +599,7 @@ const failOnBaseTimeout = 5 * time.Minute
 // checkoutBase adds a detached scratch worktree of req.BaseOID beside req.Worktree and
 // returns its path and a cleanup that removes it.
 func checkoutBase(ctx context.Context, req VerifyRequest) (string, func(), error) {
-	root, err := os.MkdirTemp("", "teuet-failonbase-*")
+	root, err := os.MkdirTemp(merge.TempDir(ctx), "teuet-failonbase-*")
 	if err != nil {
 		return "", nil, fmt.Errorf("create fail_on_base workspace: %w", err)
 	}

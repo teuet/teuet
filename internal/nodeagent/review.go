@@ -218,3 +218,56 @@ func worktreeOwner(run domain.Run) domain.ID {
 	}
 	return run.ID
 }
+
+// commitWithTree writes a commit over tree with the parents, author, committer and message of
+// meta, so a change is folded into the delivery's own commit and not landed on top of it.
+func commitWithTree(ctx context.Context, repoRoot, tree string, meta commitMetadata) (string, error) {
+	args := []string{"commit-tree", tree}
+	for _, parent := range meta.parents {
+		args = append(args, "-p", parent)
+	}
+	args = append(args, "-m", meta.message)
+	env := []string{
+		"GIT_AUTHOR_NAME=" + meta.authorName, "GIT_AUTHOR_EMAIL=" + meta.authorEmail, "GIT_AUTHOR_DATE=" + meta.authorDate,
+		"GIT_COMMITTER_NAME=" + meta.committerName, "GIT_COMMITTER_EMAIL=" + meta.committerEmail, "GIT_COMMITTER_DATE=" + meta.committerDate,
+	}
+	commit, err := merge.RunGitEnv(ctx, repoRoot, env, args...)
+	return strings.TrimSpace(commit), err
+}
+
+// commitMetadata is a commit's parent list, author, committer, and full raw message
+// (subject and body, trailers included), read so a replacement commit over another
+// tree can reuse every field byte for byte except the tree itself.
+type commitMetadata struct {
+	parents                             []string
+	authorName, authorEmail, authorDate string
+	committerName, committerEmail       string
+	committerDate                       string
+	message                             string
+}
+
+// readCommitMetadata reads commit's parents, author, committer, and message in one call,
+// splitting on a control byte Git never emits in these fields (NUL cannot be used: it
+// would terminate the argv string before exec ever sees it) and keeping the message
+// last since it is the only field that may itself contain newlines.
+func readCommitMetadata(ctx context.Context, repoRoot, commit string) (commitMetadata, error) {
+	const sep = "\x01"
+	format := strings.Join([]string{"%P", "%an", "%ae", "%aI", "%cn", "%ce", "%cI", "%B"}, sep)
+	out, err := merge.RunGit(ctx, repoRoot, "log", "-1", "--format="+format, commit)
+	if err != nil {
+		return commitMetadata{}, err
+	}
+	fields := strings.SplitN(out, sep, 8)
+	if len(fields) != 8 {
+		return commitMetadata{}, fmt.Errorf("unexpected commit metadata for %s", commit)
+	}
+	meta := commitMetadata{
+		authorName: fields[1], authorEmail: fields[2], authorDate: fields[3],
+		committerName: fields[4], committerEmail: fields[5], committerDate: fields[6],
+		message: strings.TrimSuffix(fields[7], "\n"),
+	}
+	if p := strings.TrimSpace(fields[0]); p != "" {
+		meta.parents = strings.Fields(p)
+	}
+	return meta, nil
+}

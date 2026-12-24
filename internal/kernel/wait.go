@@ -320,7 +320,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 	}
 	noteInboxCandidate := func(prev int64, ev domain.AuditRow) error {
 		if !pressingLoaded {
-			groups, err := s.inboxGroups(ctx, r, at)
+			groups, err := s.cfg.Inbox.Aggregate(ctx, r, at)
 			if err != nil {
 				return err
 			}
@@ -350,6 +350,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 		return nil
 	}
 	wokeDossiers := map[domain.ID]domain.WakeCause{}
+	var events []domain.ID // items with news of their own
 	wokeKRs := map[domain.ID]bool{}
 	wokeGoals := map[domain.ID]domain.AuditRow{}
 	var summaryRows []domain.OutboxRow
@@ -468,6 +469,9 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 				if _, seen := wokeDossiers[d.ID]; !seen {
 					wokeDossiers[d.ID] = cause
 				}
+				if ownNews(ev, cause) && !slices.Contains(events, d.ID) {
+					events = append(events, d.ID)
+				}
 				if closedKRHere || (cause == domain.WakeKRClosed && d.KRID != "") {
 					wokeKRs[d.KRID] = true
 				}
@@ -490,7 +494,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 
 	result := domain.WaitInboxResult{
 		ContractVersion: domain.ReadContractVersion, AsOf: at, Owner: owner,
-		Cursor: scan, HasMore: hasMore,
+		Cursor: scan, HasMore: hasMore, Events: events,
 	}
 	due := func(since time.Time, wait time.Duration) bool {
 		return !since.IsZero() && !at.Before(since.Add(wait))
@@ -529,6 +533,15 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 		return waitCheck{result: result, scanCursor: scan, pendingCursor: pendingCursor, dueAt: firstSummaryAt.Add(summaryInterval)}, nil
 	}
 	return waitCheck{result: result, scanCursor: scan, pendingCursor: scan}, nil
+}
+
+// ownNews reports whether ev, which woke for its item, stays news once nothing about the item needs
+// a decision. A stop, a transfer, a wait and what the inbox shows do not: the status has them for
+// as long as they stand.
+func ownNews(ev domain.AuditRow, cause domain.WakeCause) bool {
+	return cause != domain.WakeItemStopped && cause != domain.WakeL2Transfer &&
+		ev.Kind != domain.EventAskOpened && ev.Kind != domain.EventDossierWaitingChanged &&
+		ev.EntityKind != domain.EntityAlert && ev.EntityKind != domain.EntityFinding
 }
 
 // repeatsAlert reports whether ev only updates an alert that stands already, such as its count or
@@ -791,6 +804,7 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 			}
 		}
 	}
+	result.Events = slices.DeleteFunc(result.Events, func(id domain.ID) bool { return !inStatus[id] })
 	// Terminal or non-status woke items (awaited closing, KR all closed, human word on closed item)
 	// get a concise line in Summary so the wake always explains itself.
 	var extra []string

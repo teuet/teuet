@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -75,8 +76,8 @@ func (a *grokAdapter) run(ctx context.Context, req plugin.StartRequest, sessionF
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// CreateTemp uses mode 0600 and defaults to the system temporary directory.
-	f, err := os.CreateTemp(a.promptDir, "teuet-grok-prompt-*.txt")
+	// CreateTemp uses mode 0600.
+	f, err := os.CreateTemp(cmp.Or(a.promptDir, req.Env["TMPDIR"]), "teuet-grok-prompt-*.txt")
 	if err == nil {
 		defer os.Remove(f.Name())
 		_, writeErr := f.WriteString(req.Prompt)

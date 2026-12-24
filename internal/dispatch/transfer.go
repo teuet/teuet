@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
@@ -267,7 +268,7 @@ func buildResumeDelta(ctx context.Context, tx store.Reader, d domain.Dossier, pr
 	} else if asks != "" {
 		parts = append(parts, asks)
 	}
-	if checks, err := failingChecksDelta(ctx, tx, d); err != nil {
+	if checks, err := workerFailedChecks(ctx, tx, d); err != nil {
 		return "", err
 	} else if checks != "" {
 		parts = append(parts, checks)
@@ -279,6 +280,18 @@ func buildResumeDelta(ctx context.Context, tx store.Reader, d domain.Dossier, pr
 		parts = append(parts, "Continue where the previous run stopped and commit the result.")
 	}
 	return strings.Join(parts, "\n"), nil
+}
+
+// A post-merge failure can open a new revision before the worker reads the receipt.
+func workerFailedChecks(ctx context.Context, tx store.Reader, d domain.Dossier) (string, error) {
+	if d.Delivery == nil || d.Delivery.IntentRev == d.Intent.Rev {
+		return coord.FailedChecks(ctx, tx, d)
+	}
+	finding, err := openRoundFinding(ctx, tx, d)
+	if err != nil || finding.said || len(finding.evidence) == 0 {
+		return "", err
+	}
+	return coord.FailedChecks(ctx, tx, d, finding.evidence...)
 }
 
 func intentDelta(d domain.Dossier, prevRev domain.Revision, rows []domain.AuditRow) string {
@@ -328,28 +341,6 @@ func answeredAsksDelta(ctx context.Context, tx store.Reader, dossierID domain.ID
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("Answered question (%s): %s", ask.Question, *ask.AnswerOption))
-	}
-	return strings.Join(lines, "\n"), nil
-}
-
-func failingChecksDelta(ctx context.Context, tx store.Reader, d domain.Dossier) (string, error) {
-	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
-		return "", nil
-	}
-	probes, err := tx.ProbeResults(ctx, d.ID)
-	if err != nil {
-		return "", err
-	}
-	var lines []string
-	for _, p := range probes {
-		if p.DeliverySHA256 != d.Delivery.ArtifactSHA256 || p.IntentRev != d.Intent.Rev || p.Result != domain.VerificationFail {
-			continue
-		}
-		spec := "the tests of the affected packages"
-		if i := slices.IndexFunc(d.Intent.Acceptance, func(c domain.Check) bool { return c.ID == p.CheckID }); i >= 0 {
-			spec = d.Intent.Acceptance[i].Spec
-		}
-		lines = append(lines, fmt.Sprintf("Failed check %s: %s", p.CheckID, spec))
 	}
 	return strings.Join(lines, "\n"), nil
 }

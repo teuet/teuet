@@ -328,6 +328,7 @@ No L2 wake occurs on the fast path, and dispatch MUST NOT require an L2 brief: L
 | Part of the brief | For | Content and limit |
 |---|---|---|
 | Earlier rounds | A worker with prior rounds or questions, not a mechanical rebase | 2 KiB, oldest cut first, never the last rejection or answer: the latest two rounds (runtime and model, rejection reasons, failed checks, closing lines, a failing actor's lesson as a hypothesis), older ones in one line, the item's questions |
+| Failed checks | Worker, except for a mechanical rebase; coordinator | Of each check whose last result on the present delivery is a failure, or whose receipt opened the worker’s post-merge round: the commit, and the failed tests with their messages or, without any, the end of the output. About 2 KiB each, recorded with the receipt; never the output of passed tests |
 | Learned rules, claims, §1.4 entries; path hints | Worker | 1 KiB each; 0.25 KiB. A cut names the command that shows the rest |
 | Reference | Worker, reviewer, coordinator; not a mechanical rebase | Direct upstream items and the valid decisions of the item, its upstream and its KR, with title, owner, state, goal, delivery and conclusion. At most 16 KiB (worker 3.5, one item 4) |
 | Recall | Worker, in the reference | 0.5 KiB of what `teuet recall <file\|symbol\|word>...` finds for the item's files: matches in the Decision, Risk and Learned of all items, by relevance and age, with how many later items changed the file. Reopened or wrongly judged items come last and say so. The command also searches the §1.4 page |
@@ -354,7 +355,7 @@ Each run or delivery counts once per cause as `rule.applied`. An end that a pers
 
 **Protocol**
 1. L0 adds the trigger to the shard's pending set and opens a coalescing window (default **60 s**).
-2. When it closes, L0 takes the shard lock and enqueues one `coordinator` run on the **triggered items only**: intents, attempt summaries, steers (decisions come in the reference), the last 10 actions with reasons, and the reference (§4.1). An input over the context cap is split, never truncated; a single larger item is sent whole.
+2. When it closes, L0 takes the shard lock and enqueues one `coordinator` run on the **triggered items only**: intents, attempt summaries, failed checks (§4.1), steers (decisions come in the reference), the last 10 actions with reasons, and the reference (§4.1). An input over the context cap is split, never truncated; a single larger item is sent whole.
 3. L2 rebuilds its context **only** from that input and returns one decision for each item: `{dossier_id, base_rev, decision, brief, failure_class?, hypothesis?}` and the fields the decision names.
 4. The lock is released. Triggers that arrived meanwhile open a new window.
 
@@ -424,7 +425,7 @@ If no profile meets the target, the highest available tier at or above the floor
 
 **Comparison of workers.** Attention shows L3 at most one pair of worker profiles with at least 20 counted revisions each, where the cheaper one has an equal or higher first-pass rate at the same complexity tier, or overall when both are of one runtime and the dearer used more than half of its tokens in 7 days. It changes no dispatch.
 
-**Learned routing.** With `learned_routing` (§9.10, off when absent) on, a bucket (complexity, task type, repo tags, role) that reaches `min_runs_for_auto_routing` ranks by first-attempt acceptance less normalized cost, seeded by run ID. While off, observations are recorded, no version is published or rolled back, and the static order holds.
+**Learned routing.** With `learned_routing` (§9.10, off when absent) on, a bucket (complexity, task type, repo tags, role) that reaches `min_runs_for_auto_routing` ranks by first-attempt acceptance less normalized cost, seeded by run ID. A verifier or merge run has no model to choose and records no observation. While off, observations are recorded, no version is published or rolled back, and the static order holds.
 
 ### 4.4 Review policy
 Every delivery gets at most one review round: one reviewer run judges the whole delivery.
@@ -551,7 +552,7 @@ A commit that no binding gives to an item is an observation without a link, and 
   - Every worker, check and merge worktree starts from a fresh fetch of it, without any prompt; a failed fetch, or a `pushInsteadOf` that splits fetch and push, is an environment failure. The local branch of that name is fast-forwarded when clean and never decides what lands.
   - After a refused push the node fetches the tip. A tip that contains the candidate means landed; a moved tip is a stale base; an unmoved one (rights, protection, hook) is not landed, opens an Ask to the supervisor with the remote's text, and is not retried until something changed.
   - Checks after the merge read the target recorded with the merge, never the present registration, and run only if the fetched tip contains the recorded commit; otherwise they are inconclusive.
-- **Combined test.** A replayed delivery is tested before it is published: `go test` for its affected packages (§4.11) on the replayed tree. Nothing runs when the delivery descends from the tip, the root has no `go.mod`, or the delivery and the commits on main since the merge base affect no common package. When main moves meanwhile, the test repeats only if the new commits affect a common package; after a bounded number of rebuilds the merge is a stale base. A regression against the protected tip, judged as in §4.11, rejects the delivery as `combined_failure`; a test that cannot run is an environment failure. L0 sends the item back to its worker at most twice per goal revision, then holds it. The brief names the tip, packages and tests. It is ordinary work, not a mechanical rebase.
+- **Combined test.** A replayed delivery is tested before it is published: on the replayed tree, with the item's required `probe` checks that are not `fail_on_base`. Without such a check, or when the item changes several repositories, a Go module is tested with `go test` for the affected packages (§4.11); any other repository skips the test and the reason of the merge says so. Nothing runs when the delivery descends from the tip. The Go default also runs nothing when the delivery and the commits on main since the merge base affect no common package. When main moves meanwhile, the test repeats, the Go default only if the new commits affect a common package; after a bounded number of rebuilds the merge is a stale base. A regression against the protected tip, judged as in §4.11, rejects the delivery as `combined_failure`; a test that cannot run is an environment failure. L0 sends the item back to its worker at most twice per goal revision, then holds it. The brief names the tip and the failed tests or checks. It is ordinary work, not a mechanical rebase.
 
 ### 4.10 Side-effect fencing and idempotency
 Every external side effect (push, merge, deploy, publish, delete, message on behalf of a human) MUST carry `{dossier_id, run_id, lease_epoch, op_id}` where `op_id = sha256(dossier_id, intent_rev, action, target)` is stable across retries.
@@ -827,7 +828,7 @@ Delivery runs the notifier command (§12.1); each request names the `recipient` 
 | With the next wake or after 30 minutes | One summary of at most 40 lines: ordinary closings, settlements by L2 or a rule, runtime changes |
 
 - An update of a standing alert is no event unless its kind or addressee changes or it becomes more urgent; every upstream change is one.
-- An answer holds the status lines (§14.1), also of all open decisions, one notice for each remark, transfer, word and answer, and the next cursor. `--timeout` exits with a distinct status (never 0, 1 or 2) and does not move the cursor past unreported events.
+- An answer holds the status lines (§14.1), also of all open decisions, one notice for each remark, transfer, word and answer, and the next cursor. `events` names the items among them with news that no Ask, alert, finding or notice of the answer tells, except a stop, a transfer or a wait: the status shows those while they stand. The line of a group of audit findings keeps its `root` while any of them is open. `--timeout` exits with a distinct status (never 0, 1 or 2) and does not move the cursor past unreported events.
 - A token revoked during the wait gets 403 and nothing else.
 - It is for a session that nobody hosts; the host of a hosted L3 keeps this wait itself (§8.3).
 
@@ -940,7 +941,7 @@ L0 tracks the hosted instance apart from the worker, and neither refreshes or di
 - A human may attach to the window and type; the kernel does not mediate that. Fleet shows node, uptime, restarts and last wake of each hosted L3.
 
 **News.** While the session is up the host keeps `teuet l3 wait` (§7.4) open for the member, with its own home and server. Cursor and untold news are in one private file, written before the next wait; without it the wait starts at the brief's `cursor`.
-- Right before it sends, the host asks L0 what is still open (`teuet l3 brief`, `teuet status`) and leaves out closed words and decisions that are no longer open. Without other news it sends nothing. What L0 does not answer for goes as it is.
+- Right before it sends, the host asks L0 what is still open (`teuet l3 brief`, `teuet status`) and leaves out closed words and decisions that are no longer open. What else happened to the item of such a decision stays, with its state of now, and so do the audit findings left in a group. Without other news it sends nothing. What L0 does not answer for goes as it is.
 - On each tick with an idle session all news goes as one message: what persons said first, redacted, at most 60 lines and 12 KiB, the rest counted. Each thing is said once, in its latest state; an open decision or alert is named when an event woke for it or its text is new or changed, else counted. What was cut comes next time.
 - *Idle*: the registered `status` is `"idle"`, or there is none and `teuet l3 wait` runs in the pane. When nothing tells the status, the host sends **2 min** after the news, the launch or the last wake, not while an approval prompt is open. Nothing is sent with another wake, nor for 2 min after `/compact` unless its end was seen.
 - A failed wake is repeated, a delivered one is not, except when the host dies before it records the delivery. Words to the supervisor that are neither closed nor named in the journal after **10 min** idle are said once more.
@@ -1100,8 +1101,12 @@ A required `human` check gates the confirmation (T4). It MUST NOT by itself hold
 - A new policy version takes effect only through promotion (§6.7) or a human edit.
 - Every disposition, `proceed` included, MUST be logged in the same transaction as its effect (K3) with the `policy_version`, the effect-facts and, for `hold`, the reason and held-predicate.
 
-### 9.11 Orphan adapter process reaping
+### 9.11 Orphan adapter process reaping and temporary directories
 Each node keeps a 0600 registry file with one row per run in an adapter: `{run_id, lease_epoch, pgid, pid, pid_start_time}`. At `node run` startup, before claiming any lease, it sends SIGTERM and after 10 s SIGKILL to each process group that still exists, whose leader has the recorded start time and whose node process is gone. Any other row is dropped without a signal: a node touches only processes it recorded, and L0 never kills anything (K1). On Linux the leader also gets `Pdeathsig = SIGKILL`, which does not reach its grandchildren.
+
+**Temporary directory of a run.** Each run of any role gets one 0700 directory `teuet-<role>-<n>` below the node's `TMPDIR`. When Unix sockets need a shorter path, the node uses a link in `/tmp` and removes it with the directory. Its subdirectory `tmp` is `TMPDIR` and `GOTMPDIR` for every process of the run, and what the node writes for the run is there too; Codex with `isolate_user_config` gets a subdirectory of it. `<n>` is the lowest free number, because Go keeps a cached test result only for the `TMPDIR` it saw. Caches stay where they are.
+- When the run ends, however it ends, the node stops the processes that work in the directory or have their `TMPDIR` there (on Linux) and removes it, before it sends the receipt. The next round of a session gets a new one.
+- `active-runs.json` (§9.12) names the directory. At startup, after the adapters above, the node removes those of runs whose node process is gone. It removes only a directory whose `owner` file, beside `tmp`, names that run, follows no link, and leaves everything else alone. A node without a state directory removes none at startup.
 
 ### 9.12 Run attach
 `teuet node runs` lists the runs active on this node, from a 0600 `active-runs.json`. `teuet node attach <run>` follows the run's stream, a node-local 0600 append-only file that is removed with the run's worktree; it refuses a run that is not active here. It never writes to the adapter's stdin: each line typed goes through `teuet say` (§2.7) to the run's item, and one that starts with `?` is a question. Several people may attach at once. `--tmux` opens a window `teuet:<run>`, with `--all` one for each active run.

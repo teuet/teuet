@@ -488,7 +488,7 @@ func TestSetAutonomyIsHumanRatified(t *testing.T) {
 	db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
 	t.Cleanup(func() { check(t, db.Close()) })
 	ids := &sequentialIDs{}
-	svc := New(db, &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, ids, Config{Genome: genome.New(ids)}, nil, nil)
+	svc := New(db, &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, ids, Config{}, nil, nil)
 	read := func() domain.AutonomyPolicy {
 		var ap domain.AutonomyPolicy
 		check(t, db.View(ctx, func(r store.Reader) (err error) { _, ap, err = genome.ReadAutonomyPolicy(ctx, r, ""); return }))

@@ -20,7 +20,7 @@ func TestAutonomySetsVendorWait(t *testing.T) {
 	}
 	defer db.Close()
 	ids := localIDs{testActor.ID}
-	svc := kernel.New(db, fixedClock{}, ids, kernel.NewFleetConfig(db, fixedClock{}, ids, nil, 0), nil, nil)
+	svc := kernel.New(db, fixedClock{}, ids, kernel.Config{}, nil, nil)
 	run := func(actor domain.Principal, args ...string) (string, error) {
 		parsed, err := parseOperator(append([]string{"autonomy"}, args...))
 		if err != nil {
@@ -128,7 +128,7 @@ func TestAutonomyInterleavedEditsPreserveLearnedRouting(t *testing.T) {
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
 	ids := localIDs{alice.ID}
-	svc := kernel.New(db, fixedClock{}, ids, kernel.NewFleetConfig(db, fixedClock{}, ids, nil, 0), nil, nil)
+	svc := kernel.New(db, fixedClock{}, ids, kernel.Config{}, nil, nil)
 	run := func(l0 operatorLedger, actor domain.Principal, args ...string) (string, error) {
 		parsed, err := parseOperator(append([]string{"autonomy"}, args...))
 		if err != nil {

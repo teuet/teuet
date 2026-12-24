@@ -353,7 +353,7 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 			t.Fatal(err)
 		}
 		run := domain.Run{ID: runID, Role: domain.RunVerifier, DossierID: ptr(dossierID), IntentRev: 1, LeaseEpoch: 1}
-		return ag.executeVerifierRun(t.Context(), run, string(brief), nil)
+		return ag.executeRun(t.Context(), run, kernel.PullLeaseResult{Brief: string(brief)})
 	}
 
 	t.Run("failure repaired on main is not a regression and main-only package is out of scope", func(t *testing.T) {
@@ -521,9 +521,18 @@ func TestScopedCheckLooksAtEachRepository(t *testing.T) {
 	ag := New(Config{NodeID: "node-1", RepoRoots: roots, CASRoot: casRoot}, &fakeKernelClient{}, nil,
 		NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(casRoot), fixedClock{baseTime}).(*agent)
 	run := domain.Run{ID: "run-1", Role: domain.RunVerifier, DossierID: ptr(domain.ID("d-1")), IntentRev: 1, LeaseEpoch: 1}
-	receipt := ag.executeVerifierRun(t.Context(), run, string(brief), nil)
+	receipt := ag.executeRun(t.Context(), run, kernel.PullLeaseResult{Brief: string(brief)})
 	if receipt.Outcome != domain.RunSucceeded || len(receipt.Probes) != 1 || receipt.Probes[0].Result != domain.VerificationPass {
 		t.Fatalf("receipt = %+v, want only the item's own check", receipt)
+	}
+	evidence, err := os.ReadFile(filepath.Join(casRoot, string(receipt.Probes[0].EvidenceSHA256)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, root := range roots {
+		if want := gitIn(t, root, "rev-parse", "delivery") + " in " + string(id); !strings.Contains(string(evidence), want) {
+			t.Errorf("evidence lacks the commit %q: %s", want, evidence)
+		}
 	}
 	got := receipt.RepoPackagesBrokenOnBase
 	if len(got) != 1 || !slices.Equal(got["repo-1"], []string{"example.invalid/repo-1/p"}) {

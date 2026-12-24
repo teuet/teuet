@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/teuet/teuet/internal/merge"
 )
 
 const defaultCancelGrace = 300 * time.Millisecond
@@ -42,6 +44,12 @@ type hostRuntime struct {
 	closeOnce sync.Once
 }
 
+// IsProcessRuntime reports whether the host launched the runtime as a subprocess.
+func IsProcessRuntime(rt Runtime) bool {
+	_, ok := rt.(*hostRuntime)
+	return ok
+}
+
 func (h *host) StartRuntime(ctx context.Context, command string, args ...string) (Runtime, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -49,7 +57,7 @@ func (h *host) StartRuntime(ctx context.Context, command string, args ...string)
 	if strings.TrimSpace(command) == "" {
 		return nil, errors.New("runtime command is required")
 	}
-	cmd := detachedCommand("", MergeEnv(nil, nil), command, args...)
+	cmd := detachedCommand("", append(MergeEnv(nil, nil), merge.TempEnv(ctx)...), command, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("runtime stdin pipe: %w", err)

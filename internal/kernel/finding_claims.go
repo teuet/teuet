@@ -29,7 +29,7 @@ func (c command) decideFinding(f domain.AuditFinding, action domain.FindingState
 // answerClaims records what a reviewer found about the open findings of d and returns those that
 // hold, for the changes it requests. An approval leaves a finding that holds open.
 func (c command) answerClaims(d domain.Dossier, run domain.Run, r ReviewDisposition) (string, error) {
-	if len(r.FindingAnswers) == 0 || c.s.cfg.Audit == nil {
+	if len(r.FindingAnswers) == 0 {
 		return "", nil
 	}
 	c.actor = domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}
@@ -132,9 +132,6 @@ func wokenFinding(tr domain.WakeTrigger) domain.ID {
 // sweepClosedFindings wakes L2 once for a batch of open findings on the closed items of one key
 // result, or passes the batch to the supervisor where L2 cannot take it (SPEC §5.3).
 func (c command) sweepClosedFindings() error {
-	if c.s.cfg.Audit == nil {
-		return nil
-	}
 	findings, err := c.tx.AuditFindings(c.ctx, nil)
 	if err != nil {
 		return err
@@ -262,7 +259,7 @@ func (c command) l2TakesFindings() (func(domain.Dossier) (bool, error), error) {
 		return nil, err
 	}
 	return func(d domain.Dossier) (bool, error) {
-		if !configured || c.s.cfg.Coord == nil || c.s.cfg.Dispatch == nil || d.KRID == "" {
+		if !configured || d.KRID == "" {
 			return false, nil
 		}
 		if closed, err := coord.ShardClosed(c.ctx, c.tx, "KR:"+string(d.KRID)); err != nil || closed {

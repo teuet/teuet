@@ -61,11 +61,9 @@ func (s *service) Sweep(ctx context.Context) error {
 	var expiry []domain.Hash
 	retention := int64(-1)
 	err := s.update(ctx, l0, func(c command) error {
-		if s.fleetMode() {
-			for _, step := range []func() error{c.sweepExpiry, c.sweepProbes, c.sweepUnleasable, c.sweepStoppedCommits, c.sweepCoalesce, c.sweepPostMergeInvariant, c.sweepBatchSuite} {
-				if err := step(); err != nil {
-					return err
-				}
+		for _, step := range []func() error{c.sweepExpiry, c.sweepProbes, c.sweepUnleasable, c.sweepStoppedCommits, c.sweepCoalesce, c.sweepPostMergeInvariant, c.sweepBatchSuite} {
+			if err := step(); err != nil {
+				return err
 			}
 		}
 
@@ -118,16 +116,14 @@ func (s *service) Sweep(ctx context.Context) error {
 			return err
 		}
 
-		if s.fleetMode() {
-			if err := c.sweepDigests(); err != nil {
-				return err
-			}
-			if err := c.sweepNodeHolds(); err != nil {
-				return err
-			}
-			if err := c.sweepEnqueue(); err != nil {
-				return err
-			}
+		if err := c.sweepDigests(); err != nil {
+			return err
+		}
+		if err := c.sweepNodeHolds(); err != nil {
+			return err
+		}
+		if err := c.sweepEnqueue(); err != nil {
+			return err
 		}
 		if err := c.revokeDrainedNodeTokens(""); err != nil {
 			return err
@@ -174,48 +170,46 @@ func (c command) sweepExpiry() error {
 			}
 		}
 	}
-	if c.s.cfg.Dispatch != nil {
-		pools, err := c.currentPools()
-		if err != nil {
-			return err
+	pools, err := c.currentPools()
+	if err != nil {
+		return err
+	}
+	if err := c.sweepSilentRuns(pools); err != nil {
+		return err
+	}
+	expiries, err := c.s.cfg.Dispatch.HeartbeatExpiry(c.ctx, c.tx, pools, c.at)
+	if err != nil {
+		return err
+	}
+	for _, exp := range expiries {
+		if exp.LostRun.Role == domain.RunCoordinator && exp.LostRun.ShardKey != "" {
+			if err := c.finishCoordinator(exp.LostRun, "lease_lost"); err != nil {
+				return err
+			}
 		}
-		if err := c.sweepSilentRuns(pools); err != nil {
-			return err
-		}
-		expiries, err := c.s.cfg.Dispatch.HeartbeatExpiry(c.ctx, c.tx, pools, c.at)
-		if err != nil {
-			return err
-		}
-		for _, exp := range expiries {
-			if exp.LostRun.Role == domain.RunCoordinator && exp.LostRun.ShardKey != "" {
-				if err := c.finishCoordinator(exp.LostRun, "lease_lost"); err != nil {
+		if exp.LostRun.DossierID != nil && exp.LostRun.ShadowProposalID == nil && exp.LostRun.Role != domain.RunAuditor && !exp.LostRun.SampleReview() {
+			d, err := c.tx.Dossier(c.ctx, *exp.LostRun.DossierID)
+			if err != nil {
+				return err
+			}
+			if exp.OpenPoolID != nil {
+				if err := c.markPoolUnavailable(*exp.OpenPoolID, domain.PoolUnavailableRepeatedLeaseLoss, d.ID); err != nil {
 					return err
 				}
 			}
-			if exp.LostRun.DossierID != nil && exp.LostRun.ShadowProposalID == nil && exp.LostRun.Role != domain.RunAuditor && !exp.LostRun.SampleReview() {
-				d, err := c.tx.Dossier(c.ctx, *exp.LostRun.DossierID)
-				if err != nil {
+			attempt := exp.Attempt
+			attempt.CountsAgainstBudget = false
+			if attempt.FailureClass == nil {
+				fc := domain.FailureEnvironment
+				attempt.FailureClass = &fc
+			}
+			saved, err := c.appendAttempt(d, attempt, "lease_lost")
+			if err != nil {
+				return err
+			}
+			if exp.LeaseLossStop != "" {
+				if err := c.stopForEnvironment(saved, exp.LeaseLossStop); err != nil {
 					return err
-				}
-				if exp.OpenPoolID != nil {
-					if err := c.markPoolUnavailable(*exp.OpenPoolID, domain.PoolUnavailableRepeatedLeaseLoss, d.ID); err != nil {
-						return err
-					}
-				}
-				attempt := exp.Attempt
-				attempt.CountsAgainstBudget = false
-				if attempt.FailureClass == nil {
-					fc := domain.FailureEnvironment
-					attempt.FailureClass = &fc
-				}
-				saved, err := c.appendAttempt(d, attempt, "lease_lost")
-				if err != nil {
-					return err
-				}
-				if exp.LeaseLossStop != "" {
-					if err := c.stopForEnvironment(saved, exp.LeaseLossStop); err != nil {
-						return err
-					}
 				}
 			}
 		}
@@ -227,9 +221,6 @@ func (c command) sweepExpiry() error {
 // the kernel's first act on start, so runs left stuck before a restart are repaired the same
 // way; the dispatch_stall alert is derived from queued runs and clears once they leave the queue.
 func (c command) sweepUnleasable() error {
-	if c.s.cfg.Dispatch == nil {
-		return nil
-	}
 	pools, err := c.currentPools()
 	if err != nil {
 		return err
@@ -304,9 +295,6 @@ func (c command) sweepLostNodes() error {
 }
 
 func (c command) sweepProbes() error {
-	if c.s.cfg.Broker == nil {
-		return nil
-	}
 	pools, err := c.tx.Pools(c.ctx, nil)
 	if err != nil {
 		return err
@@ -360,19 +348,13 @@ func poolSnapshotChanged(a, b domain.PoolSnapshot) bool {
 }
 
 func (c command) sweepCoalesce() error {
-	if c.s.cfg.Coord == nil {
-		return nil
-	}
 	if err := coord.CancelStrandedRuns(c.ctx, c.tx, c.s.ids, c.at); err != nil {
 		return err
 	}
 	if _, err := c.s.cfg.Coord.CloseWindow(c.ctx, c.tx, c.s.cfg.CAS, "", c.at); err != nil {
 		return err
 	}
-	if c.s.cfg.Dispatch != nil {
-		return c.escalateBlockedWakes()
-	}
-	return nil
+	return c.escalateBlockedWakes()
 }
 
 // escalateBlockedWakes cancels queued coordinator wakes no pool can ever serve and
@@ -437,21 +419,13 @@ func (c command) sweepPostMergeInvariant() error {
 	return nil
 }
 
-func (s *service) inboxRouter() inbox.Router {
-	if s.cfg.Inbox != nil {
-		return s.cfg.Inbox
-	}
-	return inbox.New(s.ids)
-}
-
 func (c command) sweepTimeouts() error {
-	result, err := c.s.inboxRouter().Timeouts(c.ctx, c.tx, inboxEffects{command: c}, c.at)
+	result, err := c.s.cfg.Inbox.Timeouts(c.ctx, c.tx, inboxEffects{command: c}, c.at)
 	if err != nil {
 		return err
 	}
 	for _, ask := range result.TimedOut {
-		// Local timeout processing also records activity on affected dossiers.
-		if c.s.cfg.Inbox == nil || domain.WorkRequestAsk(ask) {
+		if domain.WorkRequestAsk(ask) {
 			if err := c.refreshAskDossiers(ask, ""); err != nil {
 				return err
 			}
@@ -468,7 +442,7 @@ func (c command) sweepTimeouts() error {
 // is open at send time and groups by root cause, it folds unchanged into the first batch sent
 // after quiet ends, deduplicated, and still sends exactly once per period key.
 func (c command) sweepDigests() error {
-	if c.s.cfg.Inbox == nil || c.s.cfg.Notifier == nil {
+	if c.s.cfg.Notifier == nil {
 		return nil
 	}
 	asks, err := c.tx.Asks(c.ctx, nil)
@@ -579,9 +553,6 @@ func (c command) digestAddressees() ([]domain.ID, error) {
 }
 
 func (c command) sweepEnqueue() error {
-	if c.s.cfg.Dispatch == nil {
-		return nil
-	}
 	dossiers, err := c.tx.Dossiers(c.ctx)
 	if err != nil {
 		return err
@@ -657,13 +628,9 @@ func (c command) sweepEnqueue() error {
 }
 
 func (c command) parkInactive(dossiers []domain.Dossier) error {
-	var policy audit.InactivityPolicy
-	if c.s.cfg.Genome != nil || c.s.cfg.Audit != nil {
-		var err error
-		policy, err = audit.LoadInactivityPolicy(c.ctx, c.tx, dossiers)
-		if err != nil {
-			return err
-		}
+	policy, err := audit.LoadInactivityPolicy(c.ctx, c.tx, dossiers)
+	if err != nil {
+		return err
 	}
 	byID := make(map[domain.ID]domain.Dossier, len(dossiers))
 	for _, d := range dossiers {
@@ -709,15 +676,13 @@ func (c command) parkInactive(dossiers []domain.Dossier) error {
 }
 
 func (c command) sweepProposalExpiry() error {
-	if c.s.cfg.Evolution != nil {
-		expired, err := c.s.cfg.Evolution.ExpireProposals(c.ctx, c.tx, c.at)
-		if err != nil {
+	expired, err := c.s.cfg.Evolution.ExpireProposals(c.ctx, c.tx, c.at)
+	if err != nil {
+		return err
+	}
+	for _, p := range expired {
+		if err := c.resolveRuleComparisonAlerts(p.ID); err != nil {
 			return err
-		}
-		for _, p := range expired {
-			if err := c.resolveRuleComparisonAlerts(p.ID); err != nil {
-				return err
-			}
 		}
 	}
 	return nil

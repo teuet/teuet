@@ -11,11 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/coord"
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/steer"
@@ -204,12 +201,7 @@ func TestCoordinatorCloseAsRightEndToEnd(t *testing.T) {
 
 	ids := &seqIDs{}
 	clk := &testClock{at: time.Date(2030, 6, 1, 10, 0, 0, 0, time.UTC)}
-	svc := kernel.New(db, clk, ids, kernel.Config{
-		Broker:   broker.New(ids),
-		Dispatch: dispatch.New(ids),
-		Coord:    coord.New(ids),
-		Inbox:    inbox.New(ids),
-	}, steer.New(ids), work.New(ids))
+	svc := kernel.New(db, clk, ids, kernel.Config{}, steer.New(ids), work.New(ids))
 
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	nodeAct := domain.Principal{ID: "node-1", Kind: domain.PrincipalNode}

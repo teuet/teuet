@@ -56,10 +56,14 @@ func (w waker) loadUnits(ctx context.Context, tx store.Tx, pending []domain.Wake
 		if err != nil {
 			return nil, fmt.Errorf("coord: load actions %s: %w", id, err)
 		}
+		failed, err := FailedChecks(ctx, tx, dossier)
+		if err != nil {
+			return nil, err
+		}
 		triggers := append([]domain.WakeTrigger(nil), grouped[id]...)
 		sortTriggers(triggers)
 		units = append(units, unit{
-			ctx:      DossierContext{Dossier: dossier, OpenSteers: steers, LastActions: domain.ItemActions(rows)},
+			ctx:      DossierContext{Dossier: dossier, OpenSteers: steers, LastActions: domain.ItemActions(rows), FailedChecks: failed},
 			triggers: triggers,
 		})
 	}

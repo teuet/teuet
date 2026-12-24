@@ -31,7 +31,7 @@ func newL3HoldFixture(t *testing.T) l3HoldFixture {
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), steer.New(ids), nil)
+	svc := New(db, clock, ids, Config{}, steer.New(ids), nil)
 
 	node := unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
 		ID: "node", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("fixture-node-token")), Runtimes: []string{"test"},

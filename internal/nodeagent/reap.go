@@ -1,11 +1,13 @@
 package nodeagent
 
 import (
-	"fmt"
+	"errors"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -105,60 +107,100 @@ const (
 	signalKill
 )
 
-// runTmpdirOwnerFile is written inside a run's temporary directory and holds the run's
-// sanitized id, so a sweep removes only directories this run created.
-const runTmpdirOwnerFile = "owner"
-
-// maxTmpdirSocketPath is the longest TMPDIR-plus-socket path the run environment may
-// produce: unix socket paths are capped at 108 bytes (sun_path), and a run's tools
-// bind sockets with names up to socketNameLen bytes inside TMPDIR.
+// A run's directory holds the record of its owner and, beside it, the directory the run sees as
+// TMPDIR. So a run that empties or removes its TMPDIR neither loses the record nor frees the name.
 const (
-	maxTmpdirSocketPath = 100
+	runOwnerName = "owner"
+	runTempName  = "tmp"
+)
+
+// Unix socket paths have at most 103 bytes on macOS and 107 on Linux, and a run's tools bind sockets
+// with names up to socketNameLen bytes inside TMPDIR.
+const (
+	maxTmpdirSocketPath = 103
 	socketNameLen       = 40
 )
 
-// runTmpdir is the short, per-run TMPDIR for the sanitized run id. It lives outside the
-// long worktree and state paths so unix socket paths fit (see maxTmpdirSocketPath).
-func runTmpdir(id string) string {
-	if len(id) > 8 {
-		id = id[:8]
+func shortRunDir(dir string) string {
+	if len(filepath.Join(dir, runTempName))+1+socketNameLen <= maxTmpdirSocketPath {
+		return dir
 	}
-	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
-		return filepath.Join(xdg, "teuet", id)
-	}
-	return filepath.Join("/tmp", "teuet-run-"+id)
+	return "/tmp/t-" + string(domain.SHA256Hex([]byte(dir)))[:16]
 }
 
-// prepareRunTmpdir creates the run's 0700 TMPDIR and records the run as its owner.
-func prepareRunTmpdir(id string) (string, error) {
-	dir := runTmpdir(id)
-	if len(dir)+1+socketNameLen > maxTmpdirSocketPath {
-		return "", fmt.Errorf("run tmpdir %q is too long for unix sockets", dir)
-	}
-	removeRunTmpdir(id) // a leftover of an earlier attempt at this same run
-	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+// makeRunDir makes a 0700 directory below the node's TMPDIR, reusing the lowest free number.
+// Go caches a test result with the TMPDIR it saw, so checks must see few different ones.
+func makeRunDir(run domain.Run) (string, error) {
+	base, err := filepath.Abs(os.TempDir())
+	if err != nil {
 		return "", err
 	}
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		return "", err
+	name := "teuet-" + string(run.Role) + "-"
+	for n := 1; ; n++ {
+		dir := filepath.Join(base, name+strconv.Itoa(n))
+		err := os.Mkdir(dir, 0o700)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		err = os.WriteFile(filepath.Join(dir, runOwnerName), []byte(run.ID), 0o600)
+		if err == nil {
+			err = os.Mkdir(filepath.Join(dir, runTempName), 0o700)
+		}
+		if short := shortRunDir(dir); err == nil && short != dir {
+			err = os.Symlink(dir, short)
+		}
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			return "", err
+		}
+		return dir, nil
 	}
-	if err := os.WriteFile(filepath.Join(dir, runTmpdirOwnerFile), []byte(id), 0o600); err != nil {
-		_ = os.RemoveAll(dir)
-		return "", err
-	}
-	return dir, nil
 }
 
-// removeRunTmpdir stops the processes still using the run's TMPDIR and removes it. A
-// directory whose owner record names another run is left alone.
-func removeRunTmpdir(id string) {
-	dir := runTmpdir(id)
-	owner, err := os.ReadFile(filepath.Join(dir, runTmpdirOwnerFile))
-	if err != nil || string(owner) != id {
+// removeRunDir stops the processes that still use the directory of a run and removes it. It
+// leaves alone what is no directory or does not name the run as its owner.
+func removeRunDir(dir string, runID domain.ID) {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
 		return
 	}
-	killRootProcesses(dir)
+	owner, err := os.ReadFile(filepath.Join(dir, runOwnerName))
+	if err != nil || string(owner) != string(runID) {
+		return
+	}
+	roots, short := []string{dir}, shortRunDir(dir)
+	if target, _ := os.Readlink(short); short != dir && target == dir {
+		roots = append(roots, short)
+	}
+	// A signal takes a moment, and a process just being started is not found yet: look again until
+	// none is left. Only then may the name become free for another run.
+	for range 100 {
+		if left, _ := rootProcesses(roots); len(left) == 0 {
+			break
+		}
+		killRootProcesses(roots...)
+		time.Sleep(reapPollInterval)
+	}
+	if len(roots) == 2 {
+		_ = os.Remove(short)
+	}
 	if err := removeTree(dir); err != nil {
-		log.Printf("nodeagent: remove run tmpdir %s: %v", dir, err)
+		log.Printf("nodeagent: remove the directory %s of run %s: %v", dir, runID, err)
+	}
+}
+
+// reapLeftovers clears, before the first lease, what a killed process of this node left: its
+// adapters, then the directories of its runs (SPEC §9.11).
+func (a *agent) reapLeftovers() {
+	_ = reapOrphans(a.registry)
+	rows, _ := a.activeRuns.load()
+	for _, row := range rows {
+		if !activeRunAlive(row) {
+			removeRunDir(row.TempDir, row.RunID)
+			_ = a.activeRuns.forget(row.RunID)
+		}
 	}
 }

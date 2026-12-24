@@ -20,6 +20,7 @@ import (
 	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
+	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/observer"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/steer"
@@ -156,7 +157,7 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
 	clock, ids := wallClock{}, localIDs{owner}
-	kcfg := buildKernelConfig(db, clock, ids, commandNotifier(cfg.notifier, cfg.notifierArgs), cfg.interval)
+	kcfg := buildKernelConfig(commandNotifier(cfg.notifier, cfg.notifierArgs), cfg.interval)
 	kcfg.LocalOwner = owner
 	kcfg.VerifyMessage = commandMessageVerifier(cfg.verifyMessage, cfg.verifyArgs)
 	// L0 advertises a target version in its heartbeat response (SPEC requirement 1), never
@@ -202,7 +203,7 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 		casRoot:           casRoot,
 		git:               observer.NewGit(casRoot),
 		protectRepository: merge.ProtectRepository,
-		metrics:           kcfg.Metrics,
+		metrics:           metrics.New(db, clock, cfg.interval),
 		actor:             domain.Principal{ID: owner, Kind: domain.PrincipalHuman},
 		clock:             clock,
 		ids:               ids,
@@ -259,8 +260,8 @@ func watchSigningSecret(home, path string) ([]byte, error) {
 	return []byte(secret), err
 }
 
-func buildKernelConfig(db store.Store, clock domain.Clock, ids domain.IDGenerator, notify inbox.NotifyFunc, scanInterval time.Duration) kernel.Config {
-	cfg := kernel.NewFleetConfig(db, clock, ids, notify, scanInterval)
+func buildKernelConfig(notify inbox.NotifyFunc, scanInterval time.Duration) kernel.Config {
+	cfg := kernel.Config{Notifier: notify, ScanInterval: scanInterval}
 	// Proposer signals build over hours; reading the whole audit log every sweep held the
 	// ledger's write lock long enough to time out merges on a large ledger.
 	if scanInterval == 0 || scanInterval >= time.Second {

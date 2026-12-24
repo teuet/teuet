@@ -197,12 +197,12 @@ func TestBoundCommitWaitsForDependencies(t *testing.T) {
 	f := newLedger(t)
 	g := newGitRepo(t)
 	anchor := g.commit("Anchor")
-	repo := f.register(g)
-	f.ingest(repo.ID)
-	// A worker's delivery to the sole repository is code: it confirms on a passing probe.
+	// Without a repository there is nothing to merge: the prerequisite confirms on a passing probe.
 	pre := f.draft("Complete the prerequisite")
 	pre.Intent.Acceptance = []domain.Check{{ID: "sample-check", Kind: domain.CheckProbe, Required: true, Spec: "Validate the prerequisite"}}
 	prerequisite := f.create(pre)
+	repo := f.register(g)
+	f.ingest(repo.ID)
 	draft := f.draft("Deliver by hand while dependencies are pending")
 	draft.DependsOn = []domain.ID{prerequisite.ID}
 	d := f.create(draft)

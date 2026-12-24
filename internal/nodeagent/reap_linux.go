@@ -39,7 +39,19 @@ func processStartTime(pid int) (uint64, bool) {
 	return v, true
 }
 
-// rootProcesses reads kernel-resolved cwd and exe links, including unlinked paths.
+// tempDirOf returns the TMPDIR a process was started with, or "".
+func tempDirOf(pid string) string {
+	env, _ := os.ReadFile("/proc/" + pid + "/environ")
+	for entry := range strings.SplitSeq(string(env), "\x00") {
+		if dir, ok := strings.CutPrefix(entry, "TMPDIR="); ok {
+			return dir
+		}
+	}
+	return ""
+}
+
+// rootProcesses finds the processes that run in one of roots, were started from it or have their
+// TMPDIR there. It reads kernel-resolved cwd and exe links, including unlinked paths.
 func rootProcesses(roots []string) ([]RootProcess, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -51,9 +63,10 @@ func rootProcesses(roots []string) ([]RootProcess, error) {
 		if err != nil || pid == os.Getpid() {
 			continue
 		}
-		for _, link := range []string{"cwd", "exe"} {
-			path, err := os.Readlink("/proc/" + e.Name() + "/" + link)
-			if err != nil {
+		cwd, _ := os.Readlink("/proc/" + e.Name() + "/cwd")
+		exe, _ := os.Readlink("/proc/" + e.Name() + "/exe")
+		for _, path := range []string{cwd, exe, tempDirOf(e.Name())} {
+			if path == "" {
 				continue
 			}
 			path = strings.TrimSuffix(path, " (deleted)")

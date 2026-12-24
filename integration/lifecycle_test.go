@@ -56,7 +56,21 @@ func (f *ledger) deliver(d domain.Dossier, label string) domain.Dossier {
 	if out.Delivery == nil || out.Delivery.ArtifactSHA256 != artifacts[0].SHA256 || out.Delivery.IntentRev != out.Intent.Rev {
 		f.t.Fatalf("delivery is not anchored to current intent: %+v", out)
 	}
-	return out
+	return f.review(out)
+}
+
+// review approves the delivery of d as its reviewer.
+func (f *ledger) review(d domain.Dossier) domain.Dossier {
+	f.t.Helper()
+	run := f.start(d, domain.RunReviewer)
+	cost, basis := 0.0, domain.BasisMeasured
+	_, err := f.l0.RecordReceipt(f.t.Context(), runActor(run), kernel.RunReceipt{
+		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded, Cost: &cost, CostBasis: &basis,
+		Artifacts: []domain.Artifact{fixtureArtifact(domain.ArtifactLog, "result.txt:1 read")},
+		Review:    &kernel.ReviewDisposition{ArtifactSHA256: d.Delivery.ArtifactSHA256, Decision: domain.DecisionApprove},
+	})
+	check(f.t, err)
+	return f.dossier(d.ID)
 }
 
 func approval(d domain.Dossier, key string) kernel.VerdictRequest {
@@ -359,6 +373,9 @@ func openAsk(f *ledger, d domain.Dossier, deadline time.Time) domain.Ask {
 func TestNowAndAutoPark(t *testing.T) {
 	f := newLedger(t)
 	ctx := t.Context()
+	limit, err := f.l0.SetRollingCap(ctx, owner, kernel.SetRollingCapRequest{Scope: "team", DailyCapUSD: 20})
+	check(t, err)
+	equal(t, "daily reference", limit.DailyCapUSD, 20.0)
 	equal(t, "measured budget before any reservations", readValue(t, "budget", f.now().Budget), 20.0)
 	normal := f.create(f.draft("An idle local run"))
 	activeRun := f.start(normal, domain.RunWorker)
@@ -397,7 +414,7 @@ func TestNowAndAutoPark(t *testing.T) {
 	}) {
 		t.Fatalf("Now is missing the dependency wait and its evidence: %+v", waits)
 	}
-	unavailable(t, "detector alerts", v.DetectorAlerts)
+	equal(t, "detector alerts", readValue(t, "detector alerts", v.DetectorAlerts), 0)
 	unavailable(t, "node health", v.NodeHealth)
 	unavailable(t, "quota", v.Quota)
 	if v.Budget.Value == nil || *v.Budget.Value != 19 || v.Budget.Unavailable != "" || v.Budget.Freshness == nil ||

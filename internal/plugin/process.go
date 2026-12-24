@@ -7,7 +7,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"time"
+
+	"github.com/teuet/teuet/internal/merge"
 )
 
 type boundedBuffer struct {
@@ -121,7 +124,7 @@ func runDetachedCommand(ctx context.Context, dir string, env []string, stdinByte
 	if maxOutputBytes <= 0 {
 		maxOutputBytes = 4 << 20
 	}
-	cmd := detachedCommand(dir, env, name, args...)
+	cmd := detachedCommand(dir, slices.Concat(env, merge.TempEnv(ctx)), name, args...)
 	stdout, stderr := boundedBuffer{limit: maxOutputBytes, onOutput: onOutput}, boundedBuffer{limit: maxOutputBytes, onOutput: onOutput}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(stdinBytes), &stdout, &stderr
 	p, err := startProcess(cmd)
@@ -139,7 +142,7 @@ func ExchangeDetachedCommand(ctx context.Context, dir string, env []string, exch
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	cmd := detachedCommand(dir, env, name, args...)
+	cmd := detachedCommand(dir, slices.Concat(env, merge.TempEnv(ctx)), name, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -179,7 +182,7 @@ func StreamDetachedCommand(ctx context.Context, dir string, env []string, stdinB
 	if err := ctx.Err(); err != nil {
 		return "", -1, err
 	}
-	cmd := detachedCommand(dir, env, name, args...)
+	cmd := detachedCommand(dir, slices.Concat(env, merge.TempEnv(ctx)), name, args...)
 	buf := boundedBuffer{limit: 1 << 20}
 	cmd.Stdin, cmd.Stderr = bytes.NewReader(stdinBytes), &buf
 	p, stdout, err := startWithOutput(cmd)

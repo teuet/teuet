@@ -40,8 +40,10 @@ func TestIsolateUserConfigPassesProjectOnlyArgs(t *testing.T) {
 		t.Fatalf("CODEX_HOME without isolate_user_config = %q, want %q", got, realHome)
 	}
 
+	runTemp := t.TempDir()
 	isolatedEnv, cleanup, err := codexRunEnv(plugin.StartRequest{Env: map[string]string{
 		"CODEX_HOME":                    realHome,
+		"TMPDIR":                        runTemp,
 		runtimecli.IsolateUserConfigEnv: "1",
 	}})
 	if err != nil {
@@ -51,6 +53,11 @@ func TestIsolateUserConfigPassesProjectOnlyArgs(t *testing.T) {
 	privateHome := envValue(isolatedEnv, "CODEX_HOME")
 	if privateHome == "" || privateHome == realHome {
 		t.Fatalf("CODEX_HOME with isolate_user_config = %q, want a private directory distinct from %q", privateHome, realHome)
+	}
+	// Codex refuses a home below its TMPDIR, and both must go with the run.
+	temp := envValue(isolatedEnv, "TMPDIR")
+	if filepath.Dir(privateHome) != runTemp || filepath.Dir(temp) != runTemp || temp == privateHome {
+		t.Fatalf("CODEX_HOME %q and TMPDIR %q, want two directories in %q", privateHome, temp, runTemp)
 	}
 	got, err := os.ReadFile(filepath.Join(privateHome, "auth.json"))
 	if err != nil || string(got) != `{"token":"secret"}` {

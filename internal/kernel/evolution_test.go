@@ -16,7 +16,7 @@ func TestProposalSubmissionFencesBeforeBootstrap(t *testing.T) {
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
+	svc := New(db, clock, ids, Config{}, nil, nil)
 	run := domain.Run{
 		ID: ids.NewID(), Role: domain.RunProposer, NodeID: "node", Runtime: "fake",
 		LeaseEpoch: 2, LeaseExpiresAt: new(clock.at.Add(time.Minute)), QueuedAt: clock.at,

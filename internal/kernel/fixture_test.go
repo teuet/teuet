@@ -73,7 +73,7 @@ func newFixture(t *testing.T) *fixture {
 	clock := &manualClock{at: time.Date(2030, 1, 15, 12, 0, 0, 123456789, time.FixedZone("fixture", 3600))}
 	ids := &sequentialIDs{}
 	db := &testStore{}
-	svc := New(db, clock, ids, Config{LocalExecutor: &LocalExecutor{NodeID: "node", Runtime: "local", CostCap: 20}},
+	svc := New(db, clock, ids, Config{},
 		testSteer{ids: ids}, nil)
 	ctx := t.Context()
 	o := unwrap(svc.CreateObjective(ctx, owner, "Objective", 2))(t)
@@ -140,9 +140,46 @@ func workReceipt(t *testing.T, d domain.Dossier, run domain.Run, content string)
 	return receipt(run, artifact(domain.ArtifactCommit, content))
 }
 
+// deliver delivers d and approves the delivery as its reviewer.
 func (f *fixture) deliver(d domain.Dossier) domain.Dossier {
 	f.t.Helper()
-	return DeliverForTest(f.t, f.backingStore(), f.svc, d, f.clock.at)
+	return f.review(DeliverForTest(f.t, f.backingStore(), f.svc, d, f.clock.at))
+}
+
+func (f *fixture) review(d domain.Dossier) domain.Dossier {
+	f.t.Helper()
+	return ReviewForTest(f.t, f.backingStore(), f.svc, d, f.clock.at)
+}
+
+// online registers a machine that serves repos, with a model that suits every role.
+func (f *fixture) online(repos ...domain.ID) {
+	f.t.Helper()
+	node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}
+	unwrap(f.svc.RegisterNode(f.t.Context(), owner, RegisterNodeRequest{
+		ID: node.ID, Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("node")), AcceptFrom: []domain.ID{owner.ID}, Runtimes: []string{"fake"}, Repos: repos,
+	}))(f.t)
+	unwrap(f.svc.ReportProbe(f.t.Context(), node, ReportProbeRequest{
+		PoolID: "pool", NodeID: node.ID, Runtime: "fake", Models: []string{"strong"}, OK: true,
+		ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierHigh}}, AllowedRepos: repos,
+	}))(f.t)
+}
+
+// settle runs one sweep, which reads anew what the item waits on.
+func (f *fixture) settle(d domain.Dossier) domain.Dossier {
+	f.t.Helper()
+	check(f.t, f.svc.Sweep(f.t.Context()))
+	return f.dossier(d.ID)
+}
+
+// ReviewForTest records the approval of a reviewer run on the delivery of d.
+func ReviewForTest(t *testing.T, db store.Store, svc Service, d domain.Dossier, at time.Time) domain.Dossier {
+	t.Helper()
+	ctx := t.Context()
+	run := testutil.SeedRun(t, db, d, domain.RunReviewer, "node", at)
+	req := approveReceipt(run, domain.Artifact{SHA256: d.Delivery.ArtifactSHA256})
+	req.Cost, req.CostBasis = ptr(0.0), ptr(domain.BasisMeasured)
+	unwrap(svc.RecordReceipt(ctx, actorFor(run), req))(t)
+	return unwrap(svc.Dossier(ctx, d.ID))(t)
 }
 
 func DeliverForTest(t *testing.T, db store.Store, svc Service, d domain.Dossier, at time.Time) domain.Dossier {
@@ -358,8 +395,10 @@ func (tx *testTx) TokenReport(context.Context, domain.TimeRange) (domain.TokenRe
 }
 
 type testTx struct {
-	proposals []domain.Proposal
 	store.Tx
+	proposals          []domain.Proposal
+	blindSamples       []domain.BlindSample
+	evalCases          []domain.EvalCase
 	objectives         map[domain.ID]domain.Objective
 	krs                map[domain.ID]domain.KeyResult
 	dossiers           map[domain.ID]domain.Dossier

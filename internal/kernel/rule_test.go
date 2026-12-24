@@ -57,7 +57,7 @@ func newRuleFixtureAt(t *testing.T, path string) *ruleTestFixture {
 		f.pushed = append(f.pushed, text)
 		return true, "", nil
 	})
-	cfg := NewFleetConfig(db, clock, ids, notify, 0)
+	cfg := Config{Notifier: notify}
 	f.svc = New(db, clock, ids, cfg, steer.New(ids), nil)
 
 	unwrap(f.svc.RegisterNode(ctx, f.owner, RegisterNodeRequest{

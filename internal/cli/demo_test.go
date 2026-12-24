@@ -49,7 +49,7 @@ func TestDemoModeNeverWritesTheLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids := localIDs{testActor.ID}
-	seedSvc := kernel.New(seedDB, fixedClock{}, ids, kernel.NewFleetConfig(seedDB, fixedClock{}, ids, nil, 0), steer.New(ids), work.New(ids))
+	seedSvc := kernel.New(seedDB, fixedClock{}, ids, kernel.Config{}, steer.New(ids), work.New(ids))
 	obj, err := seedSvc.CreateObjective(t.Context(), testActor, "Objective", 1)
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +184,7 @@ func TestDemoViewsUseSnapshotClock(t *testing.T) {
 	at := domain.UTC(time.Now().Add(-30 * time.Minute))
 	clock, ids := &stubClock{at.Add(-time.Hour)}, localIDs{testActor.ID}
 	service := func(c domain.Clock) kernel.Service {
-		return kernel.New(db, c, ids, kernel.NewFleetConfig(db, c, ids, nil, 0), nil, nil)
+		return kernel.New(db, c, ids, kernel.Config{}, nil, nil)
 	}
 	seed := service(clock)
 	node, err := seed.RegisterNode(ctx, testActor, kernel.RegisterNodeRequest{TokenHash: api.TokenHash("demo-node")})

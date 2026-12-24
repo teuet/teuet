@@ -9,16 +9,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/broker"
-	"github.com/teuet/teuet/internal/coord"
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -862,7 +861,7 @@ func TestKnownResumePromptDeliveredToRuntime(t *testing.T) {
 	clock := &drillClock{at: baseTime}
 	ids := &testIDs{}
 	sched := dispatch.New(ids)
-	svc := kernel.New(db, clock, ids, kernel.Config{LocalOwner: "alice", Dispatch: sched}, nil, work.New(ids))
+	svc := kernel.New(db, clock, ids, kernel.Config{LocalOwner: "alice", Dispatch: sched, Audit: testutil.QuietAudit{Engine: audit.New(ids)}}, nil, work.New(ids))
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	nodePrincipal := domain.Principal{ID: "node-1", Kind: domain.PrincipalNode}
 	if _, err := svc.UpsertMember(ctx, alice, kernel.UpsertMemberRequest{MemberID: "alice", Timezone: "UTC"}); err != nil {
@@ -1049,9 +1048,7 @@ func TestReopenedWorkerStartsFreshOnAdvancedTarget(t *testing.T) {
 
 	ids := &seqIDs{}
 	clk := &testClock{at: baseTime}
-	svc := kernel.New(db, clk, ids, kernel.Config{
-		Broker: broker.New(ids), Dispatch: dispatch.New(ids), Coord: coord.New(ids), Inbox: inbox.New(ids),
-	}, steer.New(ids), work.New(ids))
+	svc := kernel.New(db, clk, ids, kernel.Config{Audit: testutil.QuietAudit{Engine: audit.New(ids)}}, steer.New(ids), work.New(ids))
 
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	nodeAct := domain.Principal{ID: "node-1", Kind: domain.PrincipalNode}

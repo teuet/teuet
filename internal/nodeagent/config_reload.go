@@ -218,12 +218,12 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 	}
 	reload := func() {
 		defer a.reloadMu.Unlock()
-		defer a.setJoiningPools(nil)
+		defer a.setJoining(nil)
 		a.reloadConfig(ctx, data, next)
 	}
-	// A joining pool is probed before the reload switches to it. This heartbeat already names it:
-	// L0 may receive it after that probe.
-	a.setJoiningPools(next.Runtimes)
+	// A joining pool is probed before the reload switches to it. This heartbeat already names it and
+	// its runtime: L0 may receive it after that probe.
+	a.setJoining(next.Runtimes)
 	if a.hostL3 != nil {
 		reload() // qualifies nothing, and no tick may read the session's settings meanwhile
 		return
@@ -231,15 +231,10 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 	a.reloads.Go(reload)
 }
 
-func (a *agent) setJoiningPools(specs []RuntimeSpec) {
+func (a *agent) setJoining(specs []RuntimeSpec) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.joiningPools = nil
-	for _, spec := range specs {
-		if spec.PoolID != "" {
-			a.joiningPools = append(a.joiningPools, spec.PoolID)
-		}
-	}
+	a.joining = specs
 }
 
 // readConfig returns the part of ConfigFile this process uses. data is nil if it cannot be read.

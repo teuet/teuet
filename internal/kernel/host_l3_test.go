@@ -10,7 +10,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// hostL3Fixture is a minimal fleet-mode fixture for the hosted-L3 lease, restart/backoff,
+// hostL3Fixture is a minimal fixture for the hosted-L3 lease, restart/backoff,
 // and repeated-failure P0 behaviors (SPEC §8.3).
 type hostL3Fixture struct {
 	*fixture

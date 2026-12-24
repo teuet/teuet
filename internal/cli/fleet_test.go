@@ -538,7 +538,7 @@ func TestNotFoundErrorsNameEntity(t *testing.T) {
 		}
 		defer db.Close()
 		ids := localIDs{testActor.ID}
-		svc := kernel.New(db, fixedClock{}, ids, kernel.NewFleetConfig(db, fixedClock{}, ids, nil, 0), steer.New(ids), work.New(ids))
+		svc := kernel.New(db, fixedClock{}, ids, kernel.Config{}, steer.New(ids), work.New(ids))
 		startTestWatcher(t, home, &operator{l0: svc, git: &scanGit{tip: "tip"}, actor: testActor, clock: fixedClock{}}, nil)
 
 		var stdout, stderr bytes.Buffer

@@ -202,8 +202,6 @@ func TestNotifierGatedDigestsAndPushes(t *testing.T) {
 		ids := &sequentialIDs{}
 		svc := New(db, clock, ids, Config{
 			LocalOwner: owner.ID,
-			Inbox:      inbox.New(ids),
-			Audit:      audit.New(ids),
 		}, steer.New(ids), nil)
 		unwrap(svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: "alice", Timezone: "UTC"}))(t)
 		o := unwrap(svc.CreateObjective(ctx, owner, "Objective", 1))(t)
@@ -342,7 +340,7 @@ func TestNotifierGatedDigestsAndPushes(t *testing.T) {
 		clock := &manualClock{at: time.Date(2030, 6, 1, 9, 0, 0, 0, time.UTC)}
 		ids := &sequentialIDs{}
 		newSvc := func(notify inbox.NotifyFunc) Service {
-			return New(db, clock, ids, NewFleetConfig(db, clock, ids, notify, time.Minute), nil, nil)
+			return New(db, clock, ids, Config{Notifier: notify, ScanInterval: time.Minute}, nil, nil)
 		}
 
 		reject := func(_ context.Context, _ domain.InboxTier, _ string) (bool, string, error) {

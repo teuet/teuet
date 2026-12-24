@@ -221,7 +221,7 @@ func TestEmptyFleetRefusesUnknownRuntimeOnCreateAndRoute(t *testing.T) {
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), steer.New(ids), nil)
+	svc := New(db, clock, ids, Config{}, steer.New(ids), nil)
 	obj := unwrap(svc.CreateObjective(ctx, owner, "Empty fleet", 1))(t)
 	kr := unwrap(svc.CreateKeyResult(ctx, owner, obj.ID, "Meet acceptance"))(t)
 

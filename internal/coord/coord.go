@@ -44,6 +44,8 @@ type DossierContext struct {
 	Dossier     domain.Dossier
 	OpenSteers  []domain.Steer
 	LastActions []domain.ItemAction
+	// FailedChecks says what failed in the checks of the present delivery.
+	FailedChecks string `json:",omitempty"`
 }
 
 // ContextPack is one hard-capped stateless L2 input scoped to triggered dossiers only (SPEC §1.4, §4.2).

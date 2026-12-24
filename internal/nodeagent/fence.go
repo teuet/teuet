@@ -158,14 +158,6 @@ func (g *localMergeGit) ApplyCandidate(ctx context.Context, repoRoot, tempRef st
 			return "", fmt.Errorf("%w: replay candidate %s onto %s: %w", merge.ErrEnvironment, candidate.DossierID, candidate.TargetRef, err)
 		}
 	}
-	// A migration the delivery adds may collide with one already on the tip (baseOID):
-	// parallel deliveries branched from the same prior tip can pick the same next
-	// version number. Renumber the delivery's own files mechanically before publish,
-	// rather than leaving the collision for a human reviewer to catch.
-	newOID, err = renumberCollidingMigrations(ctx, repoRoot, baseOID, newOID)
-	if err != nil {
-		return "", err
-	}
 	if _, err := merge.RunGit(ctx, repoRoot, "update-ref", tempRef, newOID, baseOID); err != nil {
 		return "", err
 	}
@@ -176,7 +168,7 @@ func (g *localMergeGit) ApplyCandidate(ctx context.Context, repoRoot, tempRef st
 // returns its path and a function that removes it. Removal is not cancelled with ctx: the
 // directory is ours until remove returns, including when worktree add never registered it.
 func scratchWorktree(ctx context.Context, repoRoot, oid string) (string, func() error, error) {
-	scratch, err := os.MkdirTemp("", "teuet-replay-*")
+	scratch, err := os.MkdirTemp(merge.TempDir(ctx), "teuet-replay-*")
 	if err != nil {
 		return "", nil, fmt.Errorf("create scratch worktree directory: %w", err)
 	}
@@ -325,7 +317,7 @@ func (g *localMergeGit) VerifyTempRef(ctx context.Context, repoRoot, tempRef, ti
 	if _, notAncestor := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", tip, commit); notAncestor == nil {
 		return nil
 	}
-	return g.testCombined(ctx, repoRoot, tempRef, tip, commit)
+	return testCombined(ctx, repoRoot, tempRef, tip, commit, candidate.Checks)
 }
 
 func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, targetRef string, opID domain.Hash) (string, error) {

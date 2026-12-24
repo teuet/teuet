@@ -154,7 +154,7 @@ func (h commentLedger) reported() (pending map[domain.ID]domain.PublicationComme
 
 func (c command) queueCommentReview(d domain.Dossier, se domain.SideEffect, h commentLedger) error {
 	pending, _ := h.reported()
-	if c.s.cfg.Dispatch == nil || !externalWanted(d, se) || d.State != domain.DossierDelivered ||
+	if !externalWanted(d, se) || d.State != domain.DossierDelivered ||
 		d.Delivery == nil || d.WaitingOn != domain.WaitExternal || len(pending) == 0 || h.Report.Quiet < 2 {
 		return nil
 	}

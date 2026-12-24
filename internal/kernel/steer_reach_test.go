@@ -6,10 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 // newSteerReachFixture builds a full kernel+dispatch wiring on a real sqlite ledger, with a
@@ -22,11 +24,7 @@ func newSteerReachFixture(t *testing.T, at time.Time) (Service, store.Database, 
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: at}
 	ids := &sequentialIDs{}
-	// No Audit processor: these tests only care about the worker lease path, and a deterministic
-	// random_sample audit trigger landing on the fixture dossier would otherwise steal the lease
-	// this fixture expects to go to a worker.
-	cfg := NewFleetConfig(db, clock, ids, nil, 0)
-	cfg.Audit = nil
+	cfg := Config{Audit: testutil.QuietAudit{Engine: audit.New(ids)}}
 	svc := New(db, clock, ids, cfg, steer.New(ids), nil)
 
 	o := unwrap(svc.CreateObjective(ctx, owner, "Ship the fixture", 1))(t)

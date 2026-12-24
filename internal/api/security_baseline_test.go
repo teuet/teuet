@@ -143,7 +143,7 @@ func newBaselineFixture(t *testing.T) *baselineFixture {
 		return domain.ID(fmt.Sprintf("baseline-%04d", seq))
 	})
 	clock := testClock(func() time.Time { return testTime })
-	cfg := kernel.Config{LocalExecutor: &kernel.LocalExecutor{NodeID: "baseline-node", Runtime: "local", CostCap: 20}}
+	cfg := kernel.Config{}
 	svc := kernel.New(db, clock, ids, cfg, steer.New(ids), work.New(ids))
 
 	owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}

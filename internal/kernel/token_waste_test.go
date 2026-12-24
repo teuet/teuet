@@ -23,7 +23,7 @@ func TestTokenWasteAlertLifecycle(t *testing.T) {
 		pushes = append(pushes, text)
 		return true, "", nil
 	}
-	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, notify, time.Minute), nil, nil)
+	svc := New(db, clock, ids, Config{Notifier: notify, ScanInterval: time.Minute}, nil, nil)
 	kr := unwrap(svc.CreateKeyResult(ctx, owner, unwrap(svc.CreateObjective(ctx, owner, "Objective", 1))(t).ID, "Result"))(t)
 	items := map[domain.ID]domain.Dossier{}
 	run := func(member domain.ID, cause domain.RunCause) {
@@ -133,7 +133,7 @@ func TestTokenWasteLeavesOutItemsClosedBeforeTheRule(t *testing.T) {
 	closeItem(domain.RunCauseRejected, 1000)
 	closeItem(domain.RunCauseRejected, 1000)
 	equal(t, "alerts of the first sweep", len(closedItems()), 0)
-	fleet := New(f.db, f.clock, f.ids, NewFleetConfig(f.db, f.clock, f.ids, nil, time.Minute), nil, nil).(*service)
+	fleet := New(f.db, f.clock, f.ids, Config{ScanInterval: time.Minute}, nil, nil).(*service)
 	latest := func() int64 {
 		return unwrap(read(ctx, f.db, func(r store.Reader) (int64, error) { return r.LatestOutboxCursor(ctx) }))(t)
 	}

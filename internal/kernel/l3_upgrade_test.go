@@ -81,7 +81,7 @@ func standaloneHostUpgrade(t *testing.T, start time.Duration) {
 	for range 5 {
 		tick()
 	}
-	fleet := kernel.New(f, f, f, kernel.NewFleetConfig(f, f, f, nil, 0), nil, nil)
+	fleet := kernel.New(f, f, f, kernel.Config{}, nil, nil)
 	if err := fleet.Sweep(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -95,7 +95,7 @@ func TestReserveExhaustsAndRecovers(t *testing.T) {
 	check(err)
 	t.Cleanup(func() { _ = db.Close() })
 	clock, ids := &fixedClock{baseTime}, &testIDs{}
-	svc := kernel.New(db, clock, ids, kernel.NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
+	svc := kernel.New(db, clock, ids, kernel.Config{}, nil, nil)
 	owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	node := domain.Principal{ID: "node-1", Kind: domain.PrincipalNode}
 	_, err = svc.RegisterNode(ctx, owner, kernel.RegisterNodeRequest{

@@ -262,7 +262,7 @@ func buildDemoGeneration(ctx context.Context, path string, id demoFileID, secret
 		return nil, fmt.Errorf("read demo snapshot time: %w", err)
 	}
 	ids := localIDs{}
-	svc := kernel.New(db, clock, ids, kernel.NewFleetConfig(db, clock, ids, nil, 0), steer.New(ids), work.New(ids))
+	svc := kernel.New(db, clock, ids, kernel.Config{}, steer.New(ids), work.New(ids))
 	apiCfg := api.Config{
 		SSELimit: sseLimit,
 		Service:  svc, WebUI: deps.webUI(), SigningSecret: secret, DemoAsOf: clock.Now(),

@@ -339,6 +339,32 @@ func TestClosedFindingsWithoutL2(t *testing.T) {
 	})
 }
 
+// TestLineOfClosedFindingsKeepsItsRoot: the line goes by its first finding, and by the item once
+// all are on one, but stays the same line until the last is settled.
+func TestLineOfClosedFindingsKeepsItsRoot(t *testing.T) {
+	f := newClaimsFixture(t)
+	first, second := f.closedItem(domain.DossierConfirmed, 5), f.closedItem(domain.DossierConfirmed, 5)
+	check(t, f.svc.SwitchL2(f.ctx, owner, f.d.KRID, false, domain.Setting{Reason: "alice decides"}))
+	f.pass(time.Minute)
+	line := func() domain.StatusLine {
+		t.Helper()
+		lines := unwrap(f.svc.Now(f.ctx))(t).Status
+		i := slices.IndexFunc(lines, func(l domain.StatusLine) bool { return l.Root != "" })
+		if i < 0 {
+			t.Fatalf("no line of the findings: %+v", lines)
+		}
+		return lines[i]
+	}
+	before := line()
+	for _, finding := range f.findings(first.ID) {
+		unwrap(f.svc.DecideFinding(f.ctx, supervisor, DecideFindingRequest{FindingID: finding.ID, Action: domain.FindingDismissed, Reason: "alice keeps it"}))(t)
+	}
+	after := line()
+	equal(t, "goes by the item left", after.DossierID, second.ID)
+	equal(t, "under another key", before.Key() != after.Key(), true)
+	equal(t, "still the same line", before.Same(after), true)
+}
+
 func TestFindingsDoNotExpire(t *testing.T) {
 	f := newClaimsFixture(t)
 	f.write(t, func(c command) error {

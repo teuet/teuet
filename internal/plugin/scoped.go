@@ -74,7 +74,8 @@ func goTestCommand(pkgs ...string) string {
 	return "go test -count=1 " + strings.Join(pkgs, " ")
 }
 
-func unrunnable(code int) bool { return code == 126 || code == 127 || code < 0 }
+// Unrunnable reports whether an exit code says that the command itself could not run.
+func Unrunnable(code int) bool { return code == 126 || code == 127 || code < 0 }
 
 // judgeScoped decides whether a failed scoped check holds a regression: a package that
 // fails again on a second delivery run, in the same test or without naming one, and passes
@@ -95,7 +96,7 @@ func (v *commandVerifier) judgeScoped(ctx context.Context, req VerifyRequest, en
 	if err != nil {
 		e.Rerun.Error = err.Error()
 	}
-	if ctx.Err() != nil || unrunnable(rerun.ExitCode) {
+	if ctx.Err() != nil || Unrunnable(rerun.ExitCode) {
 		e.Reason = "the second run could not complete"
 		return e, false
 	}
@@ -133,7 +134,7 @@ func (v *commandVerifier) judgeScoped(ctx context.Context, req VerifyRequest, en
 			base, _ = req.runCommand(ctx, scratch, env, goTestCommand(pkg))
 		}
 		switch {
-		case ctx.Err() != nil || unrunnable(base.ExitCode):
+		case ctx.Err() != nil || Unrunnable(base.ExitCode):
 			// The base could not be run for this package: evidence only.
 		case base.ExitCode != 0:
 			e.SkippedBrokenBase = append(e.SkippedBrokenBase, pkg)
@@ -150,7 +151,7 @@ func (v *commandVerifier) judgeScoped(ctx context.Context, req VerifyRequest, en
 // outside the verifier judges failures the same way. runnable is false when the command
 // could not run at all.
 func JudgeScoped(ctx context.Context, worktree, baseOID, spec string, env []string, first RunCommandResult) (regressions []string, runnable bool) {
-	if unrunnable(first.ExitCode) {
+	if Unrunnable(first.ExitCode) {
 		return nil, false
 	}
 	req := VerifyRequest{Worktree: worktree, BaseOID: baseOID, Check: domain.Check{Spec: spec}}

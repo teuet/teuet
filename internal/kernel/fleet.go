@@ -21,10 +21,6 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-func (s *service) fleetMode() bool {
-	return s.cfg.Broker != nil || s.cfg.Dispatch != nil || s.cfg.Coord != nil || s.cfg.Inbox != nil
-}
-
 func cloneFloatPtr(v *float64) *float64 {
 	if v == nil {
 		return nil
@@ -592,9 +588,6 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 	}
 	if !hasText(string(req.NodeID)) {
 		return PullLeaseResult{}, invalid("lease pull requires a node ID")
-	}
-	if s.cfg.Dispatch == nil {
-		return PullLeaseResult{}, invalid("fleet dispatch scheduler is unavailable")
 	}
 	var designArtifact domain.Hash
 	result, err := write(ctx, s, actor, func(c command) (PullLeaseResult, error) {
@@ -1265,9 +1258,6 @@ func (s *service) ApplyCoordinatorDecision(ctx context.Context, actor domain.Pri
 	if req.Decision.FailureClass != "" && !req.Decision.FailureClass.Valid() {
 		return ApplyCoordinatorDecisionResult{}, invalid("unknown failure class")
 	}
-	if s.cfg.Coord == nil {
-		return ApplyCoordinatorDecisionResult{}, invalid("coordinator processor is unavailable")
-	}
 	result, err := s.applyCoordinatorDecision(ctx, actor, req)
 	var refused l2Refusal
 	if !errors.As(err, &refused) {
@@ -1626,9 +1616,7 @@ func (c command) currentPools() ([]domain.PoolSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.s.cfg.Broker != nil {
-		pools = c.s.cfg.Broker.Snapshot(pools, c.at)
-	}
+	pools = c.s.cfg.Broker.Snapshot(pools, c.at)
 	return pools, nil
 }
 
@@ -1904,16 +1892,13 @@ func (c command) refreshAttemptVerifications(d domain.Dossier, probes []domain.P
 }
 
 func (c command) noteWakeTrigger(d domain.Dossier, cause domain.WakeCause, detail string) error {
-	if c.s.cfg.Coord == nil {
-		return nil
-	}
 	// SPEC §4.5: once rework_count has reached the cap, the next acceptance
 	// failure is a kernel escalation. It must run before the missing-pool
 	// path, which would otherwise open an L2-unavailable Ask instead.
 	if (cause == domain.WakeAcceptanceFailure || cause == domain.WakeReviewBlock) && domain.ReworkAttempts(d) >= dispatch.ReworkEscalationThreshold {
 		return c.escalateReworkCap(d, detail)
 	}
-	if c.s.cfg.Dispatch != nil && !domain.TerminalState(d.State) && d.State != domain.DossierParked {
+	if !domain.TerminalState(d.State) && d.State != domain.DossierParked {
 		switches, err := c.l2Switches()
 		if err != nil {
 			return err
@@ -2281,9 +2266,6 @@ func (c command) tryEnqueue(d domain.Dossier, role domain.RunRole, failoverFrom 
 // enqueueRun asks dispatch to queue one run and applies the wait-state consequence to
 // the dossier. A nil dossier marks a system-scoped run (proposer).
 func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (dispatch.EnqueueResult, error) {
-	if c.s.cfg.Dispatch == nil {
-		return dispatch.EnqueueResult{}, nil
-	}
 	if req.Cause == "" {
 		cause, err := c.inferRunCause(dp, req)
 		if err != nil {

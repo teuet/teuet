@@ -6,15 +6,13 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/audit"
-	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
 
-// nodeAlertsFixture is a minimal fleet-mode fixture (Broker set so fleetMode() is true, Audit set
-// so Sweep runs the detector catalog) for the node heartbeat instance/draining and node_lost/
-// node_flapping/node_duplicate behaviors (dossier id-RQEXXBEOJ45EZJ3NTX2OD34RLK).
+// nodeAlertsFixture is a minimal fixture for the node heartbeat instance/draining and
+// node_lost/node_flapping/node_duplicate behaviors.
 type nodeAlertsFixture struct {
 	*fixture
 	ids *sequentialIDs
@@ -25,10 +23,7 @@ func newNodeAlertsFixture(t *testing.T) *nodeAlertsFixture {
 	clock := &manualClock{at: time.Date(2030, 6, 1, 10, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
 	db := &testStore{}
-	svc := New(db, clock, ids, Config{
-		Broker: broker.New(ids),
-		Audit:  audit.New(ids),
-	}, testSteer{ids: ids}, nil)
+	svc := New(db, clock, ids, Config{}, testSteer{ids: ids}, nil)
 	return &nodeAlertsFixture{fixture: &fixture{t: t, db: db, clock: clock, svc: svc}, ids: ids}
 }
 
@@ -457,7 +452,7 @@ func TestDrainingInstanceOnlyRenewsItsLeases(t *testing.T) {
 
 	clock := &manualClock{at: time.Date(2030, 6, 1, 10, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
+	svc := New(db, clock, ids, Config{}, nil, nil)
 
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	nodeActor := domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode}

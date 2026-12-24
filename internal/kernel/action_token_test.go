@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
@@ -28,7 +27,7 @@ func newActionFleet(t *testing.T) *actionFleet {
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, Config{Audit: audit.New(ids)}, steer.New(ids), nil)
+	svc := New(db, clock, ids, Config{}, steer.New(ids), nil)
 	o := unwrap(svc.CreateObjective(ctx, owner, "Objective", 1))(t)
 	kr := unwrap(svc.CreateKeyResult(ctx, owner, o.ID, "Result"))(t)
 	d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Deliver"}}))(t)

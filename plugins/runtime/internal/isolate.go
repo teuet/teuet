@@ -48,15 +48,15 @@ func CodexHome(env map[string]string) string {
 	return filepath.Join(home, ".codex")
 }
 
-// IsolatedCodexHome creates a private, project-only CODEX_HOME directory carrying a copy of
-// realHome's auth.json, so isolate_user_config excludes the node owner's AGENTS.md,
+// IsolatedCodexHome creates a private, project-only CODEX_HOME directory in tempDir (the system's
+// own when empty) carrying a copy of realHome's auth.json, so isolate_user_config excludes the node owner's AGENTS.md,
 // config.toml, prompts, and skills without losing credentials ("don't cripple the worker";
 // dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). realHome missing an auth.json (not yet
 // authenticated) is not an error: the private home is simply unauthenticated too. Its
 // sessions directory outlives it under realHome, so a later call can resume sessionID. The
 // returned cleanup removes the private directory; call it once the command using it exits.
-func IsolatedCodexHome(realHome, sessionID string) (home string, cleanup func(), err error) {
-	dir, err := os.MkdirTemp("", "teuet-codex-isolated-*")
+func IsolatedCodexHome(tempDir, realHome, sessionID string) (home string, cleanup func(), err error) {
+	dir, err := os.MkdirTemp(tempDir, "teuet-codex-isolated-*")
 	if err != nil {
 		return "", func() {}, err
 	}

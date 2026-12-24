@@ -83,9 +83,6 @@ func (c command) ruleRow(kind domain.EntityKind, entity, dossier domain.ID, ev r
 }
 
 func (c command) wakeForRule(d domain.Dossier, ev ruleEvent) (domain.Dossier, error) {
-	if c.s.cfg.Coord == nil {
-		return d, nil
-	}
 	if err := c.noteWakeTrigger(d, ev.cause, ev.detail); err != nil {
 		return d, err
 	}
@@ -103,7 +100,7 @@ func (c command) wakeForRule(d domain.Dossier, ev ruleEvent) (domain.Dossier, er
 // stoppedCommit returns the commit a stopped worker reported, if the item can take it.
 func (c command) stoppedCommit(d domain.Dossier, evidence receiptEvidence) (domain.Hash, error) {
 	ready, err := c.readyForDelivery(d)
-	if err != nil || !ready || len(d.RepoTargets) != 1 || c.s.cfg.Dispatch == nil {
+	if err != nil || !ready || len(d.RepoTargets) != 1 {
 		return "", err
 	}
 	for _, hash := range evidence.hashes {
@@ -160,42 +157,26 @@ func (c command) continueStopped(d domain.Dossier, stopped domain.Run, here bool
 	if err != nil {
 		return d, err
 	}
-	finding := ev.detail
 	cause := domain.RunCauseInterrupted
 	if here && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
-		probes, err := c.tx.ProbeResults(c.ctx, d.ID)
+		// The brief of the run says what failed.
+		failed, err := coord.FailedChecks(c.ctx, c.tx, d)
 		if err != nil {
 			return d, err
 		}
-		if failed := failingChecks(d, probes); failed != "" {
-			finding += failed
+		if failed != "" {
 			cause = domain.RunCauseFailedCheck
 		}
 	}
 	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: domain.RunFromScheduled, Pools: pools}
 	if !design.AwaitingDesign() {
 		// A design-only run starts again with the full design brief (SPEC §8.7).
-		req.BriefOverride = finding + "\nContinue where that run stopped and commit the result."
+		req.BriefOverride = ev.detail + "\nContinue where that run stopped and commit the result."
 	}
 	if _, err := c.enqueueRun(&d, req); err != nil {
 		return d, err
 	}
 	return c.tx.Dossier(c.ctx, d.ID)
-}
-
-func failingChecks(d domain.Dossier, probes []domain.ProbeResult) string {
-	var out strings.Builder
-	for _, p := range probes {
-		if p.DeliverySHA256 != d.Delivery.ArtifactSHA256 || p.IntentRev != d.Intent.Rev || p.Result != domain.VerificationFail {
-			continue
-		}
-		spec := "the tests of the affected packages"
-		if i := slices.IndexFunc(d.Intent.Acceptance, func(check domain.Check) bool { return check.ID == p.CheckID }); i >= 0 {
-			spec = d.Intent.Acceptance[i].Spec
-		}
-		fmt.Fprintf(&out, "\nThe commit it left fails check %s: %s", p.CheckID, spec)
-	}
-	return out.String()
 }
 
 // leaveTrial sends a stopped worker's commit back to work: its checks failed, or no node can run
@@ -234,9 +215,6 @@ func (c command) leaveTrial(d domain.Dossier, stopped domain.Run, failed bool) (
 // sweepStoppedCommits ends the wait for a node that is gone or no longer eligible while it alone
 // has the commit a queued run needs (SPEC §4.5).
 func (c command) sweepStoppedCommits() error {
-	if c.s.cfg.Dispatch == nil {
-		return nil
-	}
 	runs, err := c.tx.ActiveRuns(c.ctx)
 	if err != nil {
 		return err
@@ -378,7 +356,7 @@ func (c command) wakeForRegressions(d domain.Dossier, regressions []postMergeReg
 			"Failed twice on the merged delivery: required check " + strings.Join(checks, ", ")}, nil); err != nil {
 			return d, err
 		}
-		notified = !wasHandled && c.s.cfg.Coord != nil
+		notified = !wasHandled
 	}
 	if d.WaitingOn != domain.WaitL2 {
 		var opened bool
@@ -474,10 +452,8 @@ func (c command) noteUpstream(d domain.Dossier, change string) error {
 	detail := fmt.Sprintf("%s (%s): %s", d.DisplayTitle(), d.ID, changeDetail)
 	var switches map[domain.ID]domain.AuditRow
 	var configured *bool
-	if c.s.cfg.Coord != nil {
-		if switches, err = c.l2Switches(); err != nil {
-			return err
-		}
+	if switches, err = c.l2Switches(); err != nil {
+		return err
 	}
 	byOwner := make(map[domain.ID][]upstreamAlertItem)
 	for _, dependent := range dossiers {
@@ -487,7 +463,7 @@ func (c command) noteUpstream(d domain.Dossier, change string) error {
 		if err := c.recordRule(dependent.ID, ruleEvent{cause: domain.WakeUpstreamChanged, subject: d.ID, detail: detail}, change); err != nil {
 			return err
 		}
-		if c.s.cfg.Coord == nil || dependent.State == domain.DossierConfirmed {
+		if dependent.State == domain.DossierConfirmed {
 			continue
 		}
 		off, err := c.l2OffFor(dependent, switches)
@@ -495,7 +471,7 @@ func (c command) noteUpstream(d domain.Dossier, change string) error {
 			return err
 		}
 		poolOK := true
-		if off == "" && c.s.cfg.Dispatch != nil {
+		if off == "" {
 			if configured == nil {
 				ok, err := c.coordinatorPoolConfigured()
 				if err != nil {

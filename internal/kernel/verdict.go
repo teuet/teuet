@@ -403,11 +403,7 @@ type postMergeRegression struct {
 func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	var review dispatch.DeliveryReviewStatus
 	var err error
-	if c.s.cfg.Dispatch != nil {
-		review, err = dispatch.DeliveryReview(c.ctx, c.tx, d)
-	} else {
-		review.Verdicts, err = c.tx.Verdicts(c.ctx, d.ID)
-	}
+	review, err = dispatch.DeliveryReview(c.ctx, c.tx, d)
 	if err != nil {
 		return acceptanceDecision{}, err
 	}
@@ -448,14 +444,12 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	}
 	var publishedRuns map[domain.ID]bool
 	samePublishedTree := false
-	if c.s.cfg.Dispatch != nil {
-		publishedRuns, samePublishedTree, err = publishedProbeBasis(c.ctx, c.tx, d)
-		if err != nil {
-			return acceptanceDecision{}, err
-		}
-		if review.RetainedFrom != "" {
-			samePublishedTree = false
-		}
+	publishedRuns, samePublishedTree, err = publishedProbeBasis(c.ctx, c.tx, d)
+	if err != nil {
+		return acceptanceDecision{}, err
+	}
+	if review.RetainedFrom != "" {
+		samePublishedTree = false
 	}
 	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
 	if err != nil {
@@ -553,7 +547,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			result.missing = what
 		}
 	}
-	if c.s.cfg.Dispatch != nil && !review.Cleared {
+	if !review.Cleared {
 		miss("the review")
 	}
 	var required, needHuman, pending, command bool
@@ -848,16 +842,14 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 		if err != nil {
 			return domain.Dossier{}, err
 		}
-		if c.s.fleetMode() && c.s.cfg.Coord != nil {
-			switch {
-			case result.blockingReview:
-				if err := c.noteWakeTrigger(saved, domain.WakeReviewBlock, "review round ended without publication approval"); err != nil {
-					return domain.Dossier{}, err
-				}
-			case result.probeFailed:
-				if err := c.noteWakeTrigger(saved, domain.WakeAcceptanceFailure, "required acceptance probe failed"); err != nil {
-					return domain.Dossier{}, err
-				}
+		switch {
+		case result.blockingReview:
+			if err := c.noteWakeTrigger(saved, domain.WakeReviewBlock, "review round ended without publication approval"); err != nil {
+				return domain.Dossier{}, err
+			}
+		case result.probeFailed:
+			if err := c.noteWakeTrigger(saved, domain.WakeAcceptanceFailure, "required acceptance probe failed"); err != nil {
+				return domain.Dossier{}, err
 			}
 		}
 		return saved, nil
@@ -1017,34 +1009,30 @@ func (c command) syncWait(d domain.Dossier) (domain.Dossier, error) {
 
 func (c command) confirmationReady(d domain.Dossier, basis domain.ConfirmBasis) (bool, error) {
 	var review dispatch.DeliveryReviewStatus
-	if c.s.cfg.Dispatch != nil {
-		var err error
-		review, err = dispatch.DeliveryReview(c.ctx, c.tx, d)
-		if err != nil {
-			return false, err
-		}
+	var err error
+	review, err = dispatch.DeliveryReview(c.ctx, c.tx, d)
+	if err != nil {
+		return false, err
 	}
 	return c.confirmationReadyWithReview(d, basis, review)
 }
 
 func (c command) confirmationReadyWithReview(d domain.Dossier, basis domain.ConfirmBasis, review dispatch.DeliveryReviewStatus) (bool, error) {
-	if c.s.cfg.Dispatch != nil {
-		if review.Failed {
+	if review.Failed {
+		return false, nil
+	}
+	published, err := dispatch.DeliveryPublished(c.ctx, c.tx, d, review)
+	if err != nil {
+		return false, err
+	}
+	if !review.Cleared || !published {
+		// A human's own delivery is confirmed by their approval, whatever repository the dossier targets.
+		if basis != domain.ConfirmHuman {
 			return false, nil
 		}
-		published, err := dispatch.DeliveryPublished(c.ctx, c.tx, d, review)
-		if err != nil {
+		own, err := c.ownDelivery(d)
+		if err != nil || !own {
 			return false, err
-		}
-		if !review.Cleared || !published {
-			// A human's own delivery is confirmed by their approval, whatever repository the dossier targets.
-			if basis != domain.ConfirmHuman {
-				return false, nil
-			}
-			own, err := c.ownDelivery(d)
-			if err != nil || !own {
-				return false, err
-			}
 		}
 	}
 	return c.unblocked(d, d.DependsOn)

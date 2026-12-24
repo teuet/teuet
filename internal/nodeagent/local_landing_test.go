@@ -23,7 +23,7 @@ func TestLocalLandingIsReadBack(t *testing.T) {
 		client := x.node.client.(*kernelForwardingClient)
 		client.recordErr = errors.New("node died")
 		lease := x.pull(domain.RunMerge)
-		x.node.executeMergeRun(WithLeaseNonce(x.ctx, lease.LeaseNonce), *lease.Run, lease.Brief)
+		x.node.executeRun(x.ctx, *lease.Run, lease)
 		client.recordErr = nil
 		x.clock.at = x.clock.at.Add(dispatch.LeaseTTL + time.Second)
 		x.ok(x.node.sendHeartbeat(x.ctx))

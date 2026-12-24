@@ -42,7 +42,7 @@ func (f *fixture) approve(d domain.Dossier) {
 // authorizes the effect itself (SPEC §9.7, §9.10), so a T=0 envelope stays zero-touch.
 func TestRiskIrreversibleConfirmsOnProbeWithoutHuman(t *testing.T) {
 	f := newFixture(t)
-	d := riskDelivered(t, f, f.riskDraft("Roll out", "deploy", nil, true))
+	d := f.review(riskDelivered(t, f, f.riskDraft("Roll out", "deploy", nil, true)))
 	f.probePass(d)
 	d = f.dossier(d.ID)
 	equal(t, "probe confirms", d.State, domain.DossierConfirmed)
@@ -68,7 +68,7 @@ func TestRiskStagedReversibleMergeIsNotIrreversible(t *testing.T) {
 
 func TestRiskIrreversibleCannotConfirmOnHumanAlone(t *testing.T) {
 	f := newFixture(t)
-	d := riskDelivered(t, f, f.riskDraft("Migrate data", "migration", nil, false))
+	d := f.review(riskDelivered(t, f, f.riskDraft("Migrate data", "migration", nil, false)))
 	f.approve(d)
 	equal(t, "human without probe", f.dossier(d.ID).State, domain.DossierDelivered)
 }
@@ -77,7 +77,7 @@ func TestRiskDocsOnlyIsNotOverGated(t *testing.T) {
 	f := newFixture(t)
 	docs := []domain.RepoTarget{{RepoID: "r", PathsHint: []string{"docs/a.md"}}}
 	equal(t, "class", domain.DeriveRisk(domain.Dossier{RepoTargets: docs}, false).Class, domain.RiskDocsMechanical)
-	d := riskDelivered(t, f, f.riskDraft("Fix typo", "", nil, false))
+	d := f.review(riskDelivered(t, f, f.riskDraft("Fix typo", "", nil, false)))
 	equal(t, "docs risk on view", unwrap(f.svc.DossierView(t.Context(), d.ID))(t).Risk.Class, domain.RiskDocsMechanical)
 	f.approve(d)
 	equal(t, "docs confirms on human approval", f.dossier(d.ID).State, domain.DossierConfirmed)
@@ -121,6 +121,7 @@ func TestApprovalConfirmsFilesWithoutCheck(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.db.tx.repositories = []domain.Repository{{ID: "repo-1", Root: tc.root, Rev: 1}}
+			f.online("repo-1")
 			if tc.confirmed || tc.taskType != "" {
 				f.db.tx.repositories[0].Targets = []domain.PublicationTarget{{PublishTo: "fake=example.invalid/alice/notes"}}
 			}
@@ -131,7 +132,14 @@ func TestApprovalConfirmsFilesWithoutCheck(t *testing.T) {
 				req = bundleReceipt(t, worker, "Dear bob")
 			}
 			unwrap(f.svc.RecordReceipt(t.Context(), actorFor(worker), req))(t)
-			v := unwrap(f.svc.RecordVerdict(t.Context(), owner, verdict(f.dossier(d.ID), "approve", domain.DecisionApprove)))(t)
+			d = f.review(f.dossier(d.ID))
+			merge := f.start(d, domain.RunMerge)
+			target := "example.invalid/alice/notes"
+			op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target)
+			put(&f.db.tx.sideEffects, op, domain.SideEffect{OpID: op, DossierID: d.ID, RunID: merge.ID, IntentRev: d.Intent.Rev,
+				Action: domain.ActionMerge, Target: target, State: domain.SideEffectCommitted, ResultRef: strings.Repeat("a", 40)})
+			unwrap(f.svc.RecordReceipt(t.Context(), actorFor(merge), RunReceipt{RunID: merge.ID, LeaseEpoch: merge.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
+			v := unwrap(f.svc.RecordVerdict(t.Context(), owner, verdict(d, "approve", domain.DecisionApprove)))(t)
 			d = f.dossier(d.ID)
 			if tc.confirmed {
 				equal(t, "state", d.State, domain.DossierConfirmed)
@@ -139,6 +147,7 @@ func TestApprovalConfirmsFilesWithoutCheck(t *testing.T) {
 				equal(t, "open reason", v.OpenReason, "")
 				return
 			}
+			d = f.settle(d)
 			equal(t, "state", d.State, domain.DossierDelivered)
 			equal(t, "wait", d.WaitingOn, domain.WaitHuman)
 			command := fmt.Sprintf(`teuet steer %s --scope goal_acceptance --check '{"id":"check-1","kind":"probe"`, d.ID)

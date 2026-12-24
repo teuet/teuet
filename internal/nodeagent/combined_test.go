@@ -18,6 +18,7 @@ import (
 // how many times the node ran go test.
 type combinedModule struct {
 	repo, marker string
+	checks       []domain.Check
 }
 
 func newCombinedModule(t *testing.T) combinedModule {
@@ -89,7 +90,7 @@ func (m combinedModule) land(t *testing.T, name, oid string, wrap func(merge.Git
 		git = wrap(git)
 	}
 	candidate := merge.Candidate{
-		DossierID: domain.ID(name), RunID: "worker", IntentRev: 1, Branch: "fleet/" + name, CommitOID: oid, TargetRef: "refs/heads/main",
+		DossierID: domain.ID(name), RunID: "worker", IntentRev: 1, Branch: "fleet/" + name, CommitOID: oid, TargetRef: "refs/heads/main", Checks: m.checks,
 	}
 	res, err := merge.NewRunner(git, NewFence(client)).Execute(t.Context(), m.repo, "merge-1", 1, "", candidate)
 	if err != nil {
@@ -177,11 +178,70 @@ func TestReplayWithoutOverlapRunsNoTest(t *testing.T) {
 		deliver(t, repo, "fleet/alice", "main", "b/c.go", "package b\n", "B <b@example.invalid>")
 		testGit(t, repo, "checkout", "main")
 		testGit(t, repo, "merge", "--ff-only", "fleet/alice")
-		res, _ := combinedModule{repo: repo}.land(t, "bob", oid, nil)
+		res, client := combinedModule{repo: repo}.land(t, "bob", oid, nil)
 		if res.State != domain.SideEffectCommitted {
 			t.Fatalf("result = %+v, want a plain replay", res)
 		}
+		if last := client.recordSideEffect[len(client.recordSideEffect)-1]; !strings.Contains(last.Reason, "combined test skipped: no Go module") {
+			t.Fatalf("reason = %q, want it to say that nothing was tested", last.Reason)
+		}
 	})
+}
+
+func TestReplayWithScopedGoMarkerUsesGoDefault(t *testing.T) {
+	m := newCombinedModule(t)
+	m.checks = []domain.Check{{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Required: true, Spec: domain.ScopedCheckSpec}}
+	b := m.branch(t, "bob", "add test", map[string]string{"b/extra_test.go": "package b\n\nimport \"testing\"\n\nfunc TestExtra(t *testing.T) {}\n"})
+	m.commit(t, "touch a", map[string]string{"a/a.go": "package a\n\nfunc Limit() int { return 5 + 5 }\n"})
+
+	res, _ := m.land(t, "bob", b, nil)
+	if runs := m.runs(t); res.State != domain.SideEffectCommitted || runs != 1 {
+		t.Fatalf("state %s, go test runs %d; want a committed replay tested once", res.State, runs)
+	}
+}
+
+// A command check of the item takes the place of go test in a Go module, also when neither side
+// changes a Go file.
+func TestCheckOfTheItemReplacesTheGoDefault(t *testing.T) {
+	m := newCombinedModule(t)
+	m.checks = []domain.Check{{ID: "config", Kind: domain.CheckProbe, Required: true, Spec: "! { test -e alice.conf && test -e bob.conf; }"}}
+	b := m.branch(t, "bob", "add bob", map[string]string{"bob.conf": "bob\n"})
+	m.commit(t, "add alice", map[string]string{"alice.conf": "alice\n"})
+	res, client := m.land(t, "bob", b, nil)
+	last := client.recordSideEffect[len(client.recordSideEffect)-1]
+	if _, failures, ok := merge.ParseCombinedFailure(last.Reason); res.State != domain.SideEffectFenceRejected || !ok || !strings.Contains(failures, "config: ") {
+		t.Fatalf("state %s, reason %q; want a rejection that names the check", res.State, last.Reason)
+	}
+	if m.runs(t) != 0 {
+		t.Fatalf("go test ran %d times beside the check", m.runs(t))
+	}
+}
+
+// The command checks of the item judge the replayed delivery: a check that fails there and
+// passes on the tip rejects it, one that fails on the tip as well does not.
+func TestReplayIsTestedWithTheChecksOfTheItem(t *testing.T) {
+	for _, tc := range []struct {
+		name, spec string
+		want       domain.SideEffectState
+	}{
+		{"passes", "test -e alice.txt && test -e bob.txt", domain.SideEffectCommitted},
+		{"fails only together", "! { test -e alice.txt && test -e bob.txt; }", domain.SideEffectFenceRejected},
+		{"fails on the tip too", "test ! -e alice.txt", domain.SideEffectCommitted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := combinedModule{repo: testRepository(t), checks: []domain.Check{{ID: "fits", Kind: domain.CheckProbe, Required: true, Spec: tc.spec}}}
+			b := m.branch(t, "bob", "add bob", map[string]string{"bob.txt": "bob\n"})
+			a := m.commit(t, "add alice", map[string]string{"alice.txt": "alice\n"})
+			res, client := m.land(t, "bob", b, nil)
+			last := client.recordSideEffect[len(client.recordSideEffect)-1]
+			if res.State != tc.want || strings.Contains(last.Reason, "skipped") {
+				t.Fatalf("state %s, reason %q; want %s after a test", res.State, last.Reason, tc.want)
+			}
+			if tip, failures, ok := merge.ParseCombinedFailure(last.Reason); ok != (tc.want == domain.SideEffectFenceRejected) || ok && (tip != a || !strings.Contains(failures, "fits: ")) {
+				t.Fatalf("reason = %q, want the tip and the failed check only for a rejection", last.Reason)
+			}
+		})
+	}
 }
 
 // movingGit advances main right after a passing VerifyTempRef, as if another item merged

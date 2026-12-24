@@ -27,7 +27,7 @@ func TestExtensionsOnExistingLedger(t *testing.T) {
 	}
 	db, err := store.OpenSQLite(ctx, path)
 	check(err)
-	kcfg := kernel.NewFleetConfig(db, clock, ids, nil, 0)
+	kcfg := kernel.Config{}
 	svc := kernel.New(db, clock, ids, kcfg, nil, nil)
 	obj, err := svc.CreateObjective(ctx, alice, "Plan", 1)
 	check(err)
@@ -67,7 +67,7 @@ func TestExtensionsOnExistingLedger(t *testing.T) {
 	db, err = store.OpenSQLite(ctx, path)
 	check(err)
 	defer db.Close()
-	kcfg = kernel.NewFleetConfig(db, clock, ids, nil, 0)
+	kcfg = kernel.Config{}
 	svc = kernel.New(db, clock, ids, kcfg, nil, nil)
 	t.Run("no extension configured", func(t *testing.T) {
 		if after := readOutput(t, svc); after != before {

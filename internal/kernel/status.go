@@ -14,7 +14,6 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/metrics"
-	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -82,7 +81,7 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) 
 	if w.members, err = r.TeamMembers(ctx); err != nil {
 		return w, err
 	}
-	w.groups, err = s.inboxGroups(ctx, ownerInboxReader{r, w.asks}, asOf)
+	w.groups, err = s.cfg.Inbox.Aggregate(ctx, ownerInboxReader{r, w.asks}, asOf)
 	return w, err
 }
 
@@ -167,7 +166,8 @@ func statusLines(w workFacts) []domain.StatusLine {
 		}
 		if n := len(g.Findings); n > 0 && g.Findings[0].PassedOn() {
 			since := slices.MinFunc(g.Findings, func(a, b domain.AuditFinding) int { return a.CreatedAt.Compare(b.CreatedAt) }).CreatedAt
-			entry(g.Findings[0].ID, "finding", "decide", fmt.Sprintf("Audit findings on closed items that need a decision: %d", n), since, g.DossierIDs...)
+			line := entry(g.Findings[0].ID, "finding", "decide", fmt.Sprintf("Audit findings on closed items that need a decision: %d", n), since, g.DossierIDs...)
+			line.Root = string(g.Addressee) + ":" + g.RootCauseKey
 			continue
 		}
 		for _, f := range g.Findings {
@@ -412,86 +412,6 @@ func (s *service) explain(ctx context.Context, lines []domain.StatusLine) {
 		}
 		line.Reason = domain.Clip(line.Reason+": "+text.(string), domain.ReasonMax)
 	}
-}
-
-type checkOutput struct {
-	ExitCode int    `json:"exit_code"`
-	Stdout   string `json:"stdout"`
-	Stderr   string `json:"stderr"`
-	Error    string `json:"error"`
-}
-
-// failureText reads the evidence of a failed check: the failed Go tests with the first lines of
-// the first one's error, else why the check was judged a failure, else the first lines it printed.
-func failureText(evidence []byte) string {
-	var e struct {
-		checkOutput
-		Mutation   *struct{ Reason string }
-		FailOnBase *struct {
-			Delivery *checkOutput
-			Reason   string
-		} `json:"fail_on_base"`
-	}
-	if json.Unmarshal(evidence, &e) != nil {
-		return firstLines(strings.Split(string(evidence), "\n"))
-	}
-	out, judged := e.checkOutput, ""
-	if e.Mutation != nil {
-		judged = e.Mutation.Reason
-	}
-	if e.FailOnBase != nil {
-		judged = e.FailOnBase.Reason
-		if e.FailOnBase.Delivery != nil {
-			out = *e.FailOnBase.Delivery
-		}
-	}
-	return cmp.Or(testFailures(out.Stdout+"\n"+out.Stderr), judged, out.Error,
-		firstLines(strings.Split(out.Stderr+"\n"+out.Stdout, "\n")), fmt.Sprintf("exit code %d", out.ExitCode))
-}
-
-const namedTests = 5
-
-func testFailures(output string) string {
-	byPackage := plugin.FailingTests(output)
-	var names []string
-	for _, pkg := range slices.Sorted(maps.Keys(byPackage)) {
-		names = append(names, byPackage[pkg]...)
-	}
-	if len(names) == 0 {
-		return ""
-	}
-	text := strings.Join(names[:min(len(names), namedTests)], ", ")
-	if len(names) > namedTests {
-		text += fmt.Sprintf(" (+%d)", len(names)-namedTests)
-	}
-	// `go test` indents the error below the result line, and above it with -v.
-	lines := strings.Split(output, "\n")
-	at := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "--- FAIL: ") })
-	from, to := at, at+1
-	for from > 0 && strings.HasPrefix(lines[from-1], "    ") {
-		from--
-	}
-	for to < len(lines) && (strings.HasPrefix(lines[to], "    ") || strings.HasPrefix(lines[to], "panic: ")) {
-		to++
-	}
-	if detail := firstLines(append(slices.Clone(lines[at+1:to]), lines[from:at]...)); detail != "" {
-		text += ": " + detail
-	}
-	return text
-}
-
-// firstLines joins the first three lines that say more than how a test run is structured.
-func firstLines(lines []string) string {
-	var kept []string
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" || len(kept) == 3 || strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "=== ") ||
-			strings.HasPrefix(line, "ok ") || strings.HasPrefix(line, "ok\t") || strings.HasPrefix(line, "FAIL") {
-			continue
-		}
-		kept = append(kept, line)
-	}
-	return strings.Join(kept, " ")
 }
 
 // quotaLines says how much each pool has left.

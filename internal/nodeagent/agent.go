@@ -175,7 +175,7 @@ type agent struct {
 	startConfig      NodeConfig // node.json at startup, the base for needsRestart
 	reloadMu         sync.Mutex
 	reloads          sync.WaitGroup
-	joiningPools     []domain.ID                 // pools a reload is about to add, guarded by mu
+	joining          []RuntimeSpec               // runtimes of the file a reload is applying, guarded by mu
 	hookChecks       map[domain.ID]chan struct{} // guarded by mu
 	lastConfigBytes  []byte
 	lastConfigExists bool
@@ -608,12 +608,18 @@ func (a *agent) scheduleRequalify(spec RuntimeSpec, retryAt *time.Time, cause er
 }
 
 // uncheckedRuntimesLocked names the configured runtimes that have not finished
-// their first qualification check yet.
+// their first qualification check yet, also those a reload is about to add: their pool opens
+// before a run can use it.
 func (a *agent) uncheckedRuntimesLocked() []string {
 	var names []string
 	for name, fr := range a.failed {
 		if fr.backoff == 0 {
 			names = append(names, name)
+		}
+	}
+	for _, spec := range a.joining {
+		if _, configured := a.specs[spec.Name]; !configured {
+			names = append(names, spec.Name)
 		}
 	}
 	slices.Sort(names)
@@ -1080,7 +1086,7 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 	// process group a prior incarnation of this node left running is this node's own
 	// responsibility, and it must not start claiming work while one might still be
 	// running unsupervised.
-	a.reapOnce.Do(func() { _ = reapOrphans(a.registry) })
+	a.reapOnce.Do(a.reapLeftovers)
 	capacity, room := a.capacity()
 	pull, err := a.pullLease(ctx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Target: target, Capacity: room})
 	if err != nil {
@@ -1144,28 +1150,11 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 	a.activeRuntimes[run.ID] = active
 	a.mu.Unlock()
 	defer a.trackLease(run)()
-	defer a.recordActiveRun(run)()
 
 	stopHB := a.maybeStartRunHeartbeat(ctx)
 	defer stopHB()
 
-	var receipt kernel.RunReceipt
-	switch run.Role {
-	case domain.RunWorker, domain.RunReviewer, domain.RunCoordinator, domain.RunAuditor, domain.RunProposer:
-		if run.Role == domain.RunWorker {
-			receipt = a.executeWorkerRun(runCtx, run, pull)
-		} else {
-			receipt = a.executeRuntimeRun(runCtx, run, pull, a.repoRoots())
-		}
-	case domain.RunVerifier:
-		receipt = a.executeVerifierWithTargets(runCtx, run, pull.Brief, pull.PathClaims, pull.SharedTargets)
-		setZeroCost(&receipt)
-	case domain.RunMerge:
-		receipt = a.executeMergeRun(WithLeaseNonce(runCtx, pull.LeaseNonce), run, pull.Brief)
-		setZeroCost(&receipt)
-	default:
-		receipt = environmentFailure("unsupported run role %q", run.Role)
-	}
+	receipt := a.executeRun(runCtx, run, pull)
 	// A live-message response can arrive while the receipt is being prepared or sent.
 	a.mu.Lock()
 	delete(a.activeRuntimes, run.ID)
@@ -1219,6 +1208,34 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 		receipt.InstructionSurfaceDigest = a.runtimeInstructionSurfaceDigest(run.Runtime)
 	}
 	return receipt, nil
+}
+
+// executeRun does the work of a run of any role in a temporary directory of its own, which is
+// gone with everything in it when executeRun returns (SPEC §9.11).
+func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) (receipt kernel.RunReceipt) {
+	dir, err := makeRunDir(run)
+	if err != nil {
+		receipt = environmentFailure("prepare the temporary directory of the run: %v", err)
+		setZeroCost(&receipt)
+		return receipt
+	}
+	defer a.recordActiveRun(run, dir)()
+	defer removeRunDir(dir, run.ID)
+	ctx = merge.WithTempDir(ctx, filepath.Join(shortRunDir(dir), runTempName))
+	switch run.Role {
+	case domain.RunWorker:
+		return a.executeWorkerRun(ctx, run, pull)
+	case domain.RunReviewer, domain.RunCoordinator, domain.RunAuditor, domain.RunProposer:
+		return a.executeRuntimeRun(ctx, run, pull, a.repoRoots())
+	case domain.RunVerifier:
+		receipt = a.executeVerifierWithTargets(ctx, run, pull.Brief, pull.PathClaims, pull.SharedTargets)
+	case domain.RunMerge:
+		receipt = a.executeMergeRun(WithLeaseNonce(ctx, pull.LeaseNonce), run, pull.Brief)
+	default:
+		return environmentFailure("unsupported run role %q", run.Role)
+	}
+	setZeroCost(&receipt)
+	return receipt
 }
 
 // Keep the session and transcript. Any commit stays in the worktree for resume.
@@ -1353,13 +1370,10 @@ func transientNetworkError(err error) bool {
 		strings.Contains(msg, "broken pipe")
 }
 
-// acquireAdapter gives a run an adapter process of its own. An adapter runs one
-// operation at a time, so while another run holds the qualified adapter this
-// run starts another process of the same qualified command, closed when it ends.
-// A kept adapter whose process ended with a cancelled run is replaced by a new process.
+// acquireAdapter launches a subprocess with the run's environment and closes it when the run ends.
 func (a *agent) acquireAdapter(ctx context.Context, name string, qualified plugin.Runtime, spec RuntimeSpec) (plugin.Runtime, func(), error) {
 	a.mu.Lock()
-	kept := qualified != nil && a.runtimes[name] == qualified && a.inUse[qualified] == 0
+	kept := !plugin.IsProcessRuntime(qualified) && qualified != nil && a.runtimes[name] == qualified && a.inUse[qualified] == 0
 	c, ok := qualified.(interface{ Closed() bool })
 	closed := kept && ok && c.Closed()
 	if a.inUse == nil {
@@ -1455,7 +1469,7 @@ func (a *agent) recordAdapterRun(rt plugin.Runtime, run domain.Run) func() {
 // every run whenever the registry is enabled, since it exists purely for display and
 // does not depend on process introspection. The returned func removes the row again;
 // call it once the run has ended so attach and `node runs` can tell.
-func (a *agent) recordActiveRun(run domain.Run) func() {
+func (a *agent) recordActiveRun(run domain.Run, tempDir string) func() {
 	if a.activeRuns == nil {
 		return func() {}
 	}
@@ -1471,7 +1485,7 @@ func (a *agent) recordActiveRun(run domain.Run) func() {
 	}
 	row := ActiveRun{
 		RunID: run.ID, DossierID: dossierID, Role: string(run.Role), Runtime: run.Runtime, LeasedAt: leasedAt,
-		NodePID: nodePID, NodeStartTime: nodeStart,
+		NodePID: nodePID, NodeStartTime: nodeStart, TempDir: tempDir,
 	}
 	if err := a.activeRuns.record(row); err != nil {
 		return func() {}
@@ -1591,11 +1605,10 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		// "short and hard-capped", auditor "bounded to the triggering dossier and its direct
 		// dependencies", proposer "bounded to the signal cluster"). None of them get a repo
 		// checkout, so none can explore the repository looking for context the brief omitted.
-		dir, err := os.MkdirTemp("", "teuet-meta-*")
+		dir, err := os.MkdirTemp(merge.TempDir(ctx), "teuet-meta-*")
 		if err != nil {
 			return environmentFailure("prepare %s workspace: %v", run.Role, err)
 		}
-		defer os.RemoveAll(dir)
 		wt.Path = dir
 	} else if bundled {
 		var dir string
@@ -1718,23 +1731,14 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	stream, _ := openRunStream(a.cfg.StateDir, run.ID)
 	defer stream.Close()
 
-	// Run-local scratch is removed after descendants have been stopped. It sits at a
-	// short path so unix sockets created under TMPDIR fit sun_path (see runTmpdir).
-	runID := domain.FleetPathSegment(string(run.ID))
-	tmpDir, err := prepareRunTmpdir(runID)
-	if err != nil {
-		return environmentFailure("prepare run tmpdir: %v", err)
-	}
-	defer removeRunTmpdir(runID)
-	cleanupRoots := []string{tmpDir}
+	tmpDir := merge.TempDir(ctx)
 	if manager, ok := a.worktrees.(*gitWorktreeManager); ok && manager.baseDir != "" {
 		base, _ := filepath.Abs(manager.baseDir)
 		path, _ := filepath.Abs(wt.Path)
 		if wt.Path != "" && pathWithinDir(path, base) {
-			cleanupRoots = append(cleanupRoots, path)
+			defer killRootProcesses(path)
 		}
 	}
-	defer killRootProcesses(cleanupRoots...)
 	if hash := pull.ReviewedSHA256s[""]; hash != "" {
 		prompt += a.earlierBundle(ctx, hash, tmpDir)
 	}
@@ -2389,7 +2393,7 @@ func (a *agent) applyCommitFromBundles(ctx context.Context, wtPath, baseOID, com
 		if !ok || !bytes.Contains(raw, marker) {
 			continue
 		}
-		tmp, err := os.CreateTemp("", "teuet-patch-*.mbox")
+		tmp, err := os.CreateTemp(merge.TempDir(ctx), "teuet-patch-*.mbox")
 		if err != nil {
 			continue
 		}
@@ -2401,7 +2405,6 @@ func (a *agent) applyCommitFromBundles(ctx context.Context, wtPath, baseOID, com
 				"-c", "user.name=teuet", "-c", "user.email=teuet@example.invalid",
 				"-c", "commit.gpgsign=false", "am", "--3way", tmpPath)
 			if amErr == nil {
-				_ = os.Remove(tmpPath)
 				if head, err := merge.RunGit(ctx, wtPath, "rev-parse", "--verify", "HEAD"); err == nil {
 					if head = strings.TrimSpace(head); head != "" && head != baseOID {
 						return head
@@ -2412,7 +2415,6 @@ func (a *agent) applyCommitFromBundles(ctx context.Context, wtPath, baseOID, com
 			_, _ = merge.RunGit(ctx, wtPath, "am", "--abort")
 			_, _ = merge.RunGit(ctx, wtPath, "reset", "--hard", baseOID)
 		}
-		_ = os.Remove(tmpPath)
 	}
 	return ""
 }
@@ -2604,10 +2606,6 @@ type verifyBriefPayload struct {
 	MainHead bool `json:"main_head,omitempty"`
 }
 
-func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim) kernel.RunReceipt {
-	return a.executeVerifierWithTargets(ctx, run, brief, claims, nil)
-}
-
 func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim, sharedTargets map[domain.ID]string) kernel.RunReceipt {
 	if a.verifier == nil {
 		return environmentFailure("verifier plugin is not configured")
@@ -2647,7 +2645,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		return 0
 	})
 
-	var baseOID, protectedTipOID, testedCommit, unavailable string
+	var baseOID, protectedTipOID, testedCommit, checkedOut, unavailable string
 	baseTips := map[domain.ID]string{} // the protected branch of each repository of an unmerged delivery over several
 	worktreePath := cmp.Or(payload.Worktree, run.WorktreePath)
 	commits := payload.Published
@@ -2661,12 +2659,12 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			commits[id] = oid
 		}
 	}
+	root := filepath.Join(merge.TempDir(ctx), "checkout")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		return environmentFailure("prepare verifier workspace: %v", err)
+	}
 	if batchSuite {
-		root, err := os.MkdirTemp("", "teuet-verify-*")
-		if err != nil {
-			return environmentFailure("prepare verifier workspace: %v", err)
-		}
-		defer os.RemoveAll(root)
+		var err error
 		if worktreePath, testedCommit, err = a.checkoutMainContaining(ctx, payload, "", claims, roots, sharedTargets, root); err != nil {
 			return environmentFailure("check out the branch for the batch suite: %v", err)
 		}
@@ -2674,24 +2672,15 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		if payload.BundleSHA256 != payload.DeliverySHA256 {
 			return environmentFailure("verifier bundle differs from its delivery")
 		}
-		root, err := os.MkdirTemp("", "teuet-verify-*")
-		if err != nil {
-			return environmentFailure("prepare verifier workspace: %v", err)
-		}
-		defer os.RemoveAll(root)
 		if _, err := a.unpackBundle(ctx, payload.BundleSHA256, root); err != nil {
 			return environmentFailure("unpack verifier bundle: %v", err)
 		}
 		worktreePath = root
 	} else if payload.MainHead && len(commits) == 1 {
-		root, err := os.MkdirTemp("", "teuet-verify-*")
-		if err != nil {
-			return environmentFailure("prepare verifier workspace: %v", err)
-		}
-		defer os.RemoveAll(root)
 		// A head that cannot be resolved, or that does not contain the merged commit, proves
 		// nothing about the item: the checks report inconclusive without running. A fetch failure
 		// is an environment failure, never an old state.
+		var err error
 		if worktreePath, testedCommit, err = a.checkoutMainContaining(ctx, payload, commits[payload.RepoID], claims, roots, sharedTargets, root); err != nil {
 			if errors.Is(err, merge.ErrEnvironment) {
 				return environmentFailure("%v", err)
@@ -2699,11 +2688,6 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			unavailable = err.Error()
 		}
 	} else if len(commits) > 1 {
-		root, err := os.MkdirTemp("", "teuet-verify-*")
-		if err != nil {
-			return environmentFailure("prepare verifier workspace: %v", err)
-		}
-		defer os.RemoveAll(root)
 		for _, id := range slices.Sorted(maps.Keys(commits)) {
 			if !domain.ValidOID(commits[id]) || roots[id] == "" {
 				return environmentFailure("verifier lacks the published commit for repository %q", id)
@@ -2725,6 +2709,9 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		}
 		if unavailable == "" {
 			worktreePath = root
+			for _, id := range slices.Sorted(maps.Keys(commits)) {
+				checkedOut += fmt.Sprintf("%s in %s ", commits[id], id)
+			}
 		}
 	} else if payload.CommitSHA256 != "" {
 		repoRoot := roots[payload.RepoID]
@@ -2780,6 +2767,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			if _, err := merge.RunGit(ctx, worktreePath, "checkout", "--detach", oid, "--"); err != nil {
 				return environmentFailure("checkout verifier delivery: %v", err)
 			}
+			checkedOut = oid
 		}
 	} else if worktreePath == "" && a.worktrees != nil {
 		if repoID, repoRoot := resolveRepo(roots, claims, []domain.ID{payload.RepoID}); repoRoot != "" {
@@ -2857,6 +2845,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			Worktree:       worktreePath,
 			Bundle:         payload.BundleSHA256 != "",
 			BaseOID:        checkBaseOID,
+			Commit:         strings.TrimSpace(cmp.Or(testedCommit, checkedOut)),
 			Env:            a.cpuEnv(),
 			Unavailable:    unavailable,
 			OnOutput: func() {
@@ -3597,15 +3586,14 @@ func (a *agent) qualifiedRuntimes() []string {
 func (a *agent) heartbeatRuntimes() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	names := make([]string, 0, len(a.specs))
+	names := append([]string{}, a.uncheckedRuntimesLocked()...)
 	for name, spec := range a.specs {
-		fr := a.failed[name]
-		if a.runtimes[name] != nil || fr != nil && fr.backoff == 0 || spec.fullyReserved() {
+		if a.runtimes[name] != nil || spec.fullyReserved() {
 			names = append(names, name)
 		}
 	}
 	slices.Sort(names)
-	return names
+	return slices.Compact(names)
 }
 
 // QualifiedRuntimes reports the runtime names this node can actually execute right
@@ -3660,9 +3648,9 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		}
 	}
 	// L0 retires a pool that is missing here and forgets its probe.
-	for _, id := range a.joiningPools {
-		if !slices.Contains(poolIDs, id) {
-			poolIDs = append(poolIDs, id)
+	for _, spec := range a.joining {
+		if spec.PoolID != "" && !slices.Contains(poolIDs, spec.PoolID) {
+			poolIDs = append(poolIDs, spec.PoolID)
 		}
 	}
 	hosting := a.cfg.HostL3 != nil
@@ -4143,7 +4131,7 @@ func (a *agent) wakePoll() {
 }
 
 func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGroup) {
-	a.reapOnce.Do(func() { _ = reapOrphans(a.registry) })
+	a.reapOnce.Do(a.reapLeftovers)
 	backoff := time.Second
 	for claimCtx.Err() == nil {
 		_, room := a.capacity()
@@ -4226,7 +4214,6 @@ func (a *agent) reclaimWorktrees(ctx context.Context) error {
 	for _, id := range terminal {
 		for _, runID := range m.reclaim(id, busy) {
 			_ = removeRunStream(a.cfg.StateDir, runID)
-			removeRunTmpdir(string(runID))
 		}
 	}
 	return nil

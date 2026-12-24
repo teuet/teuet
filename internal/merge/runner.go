@@ -21,15 +21,20 @@ type runner struct {
 
 type publicationKey struct{}
 
-// testedKey carries, through one Execute call, the protected tip the candidate last passed
-// the combined test on, so a rebuild after main moved retests only what the move affects.
+// CombinedTest is what one landing knows about the combined test. Tip is the protected tip the
+// candidate last passed it on, so a rebuild after main moved retests only what the move affects;
+// Skipped says why a replayed candidate was not tested.
+type CombinedTest struct{ Tip, Skipped string }
+
 type testedKey struct{}
 
-// Tested returns the tip the candidate was last tested against in this landing, or nil
-// outside one. The Git adapter reads and sets it.
-func Tested(ctx context.Context) *string {
-	p, _ := ctx.Value(testedKey{}).(*string)
-	return p
+// Tested returns the state of the combined test in this landing, which the Git adapter reads
+// and sets; outside a landing it is empty.
+func Tested(ctx context.Context) *CombinedTest {
+	if p, ok := ctx.Value(testedKey{}).(*CombinedTest); ok {
+		return p
+	}
+	return &CombinedTest{}
 }
 
 // Publication returns the operation token attached to a protected Git update by the runner.
@@ -121,7 +126,7 @@ func (r *runner) Execute(ctx context.Context, repoRoot string, mergeRunID domain
 		return acc, err
 	}
 
-	ctx = context.WithValue(ctx, testedKey{}, new(string))
+	ctx = context.WithValue(ctx, testedKey{}, &CombinedTest{})
 	rebased := false
 	conflictRetried := false
 	for attempt := 0; ; attempt++ {
@@ -219,7 +224,11 @@ func (r *runner) attemptLand(ctx context.Context, repoRoot string, req FenceChec
 			return false, false, errEmptyPush
 		}
 		acc.State, acc.PublishedOID = domain.SideEffectCommitted, published
-		return false, false, r.record(ctx, req, domain.SideEffectCommitted, published, "fast-forward published")
+		reason := "fast-forward published"
+		if skipped := Tested(ctx).Skipped; skipped != "" {
+			reason += "; combined test skipped: " + skipped
+		}
+		return false, false, r.record(ctx, req, domain.SideEffectCommitted, published, reason)
 	}
 
 	if errors.Is(pushErr, ErrStaleBase) && attempt < maxAutoRebase {
@@ -425,8 +434,6 @@ func notAppliedReason(err error) string {
 		return ReasonRemoteRefused
 	case errors.Is(err, ErrRefTransactionRejected):
 		return ReasonRefTransactionRejected
-	case errors.Is(err, ErrMigrationKindsRegression):
-		return ReasonMigrationKindsRegression
 	case errors.Is(err, ErrPushRejected):
 		return "push_rejected"
 	}

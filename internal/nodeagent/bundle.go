@@ -337,7 +337,10 @@ func (a *agent) stageReference(ctx context.Context, ref dispatch.Reference, dir 
 	text := ref.Text
 	for _, id := range slices.Sorted(maps.Keys(ref.Files)) {
 		dst := filepath.Join(dir, "upstream", domain.FleetPathSegment(string(id)))
-		err := os.MkdirAll(dst, 0o700)
+		err := removeTree(dst) // of the run's part for another repository
+		if err == nil {
+			err = os.MkdirAll(dst, 0o700)
+		}
 		if err == nil {
 			_, err = a.unpackBundle(ctx, ref.Files[id], dst)
 		}

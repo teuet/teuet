@@ -2842,6 +2842,15 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	}
 
 	if run.Role == domain.RunWorker && !shadow {
+		if tx != nil && !rebaseOnly {
+			failed, err := workerFailedChecks(ctx, tx, *d)
+			if err != nil {
+				return "", err
+			}
+			if failed != "" && !strings.Contains(run.ResumeBriefDelta, failed) {
+				b.WriteString(failed + "\n")
+			}
+		}
 		if queued != "" && !deltaCarries(run.ResumeBriefDelta, queued) {
 			fmt.Fprintf(&b, "Rework: %s\n", queued)
 		}
@@ -3526,6 +3535,14 @@ type leaseMergeBatch struct {
 	PublishTo      string      `json:"publish_to,omitempty"`
 }
 
+// combinedChecks returns the required probes of d that can judge a replayed delivery against the
+// tip; one that has to fail on the base says nothing there.
+func combinedChecks(d domain.Dossier) []domain.Check {
+	return slices.DeleteFunc(slices.Clone(d.Intent.Acceptance), func(check domain.Check) bool {
+		return !check.Required || check.Kind != domain.CheckProbe || check.FailOnBase || strings.TrimSpace(check.Spec) == ""
+	})
+}
+
 func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (any, error) {
 	if d == nil {
 		return leaseMergeBatch{Batch: merge.Batch{TargetRef: "refs/heads/main"}}, nil
@@ -3556,6 +3573,9 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 			if t.RepoID == repoID {
 				candidate.PreserveDirtyCheckout = t.PreserveDirtyCheckout
 			}
+		}
+		if len(d.RepoTargets) <= 1 { // a check of several repositories does not run in one of them
+			candidate.Checks = combinedChecks(*d)
 		}
 		target, err := PublicationTarget(ctx, tx, *d, repo, ref)
 		if err != nil {

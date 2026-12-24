@@ -86,11 +86,10 @@ func (a *agent) publisherDelivery(ctx context.Context, batch mergeBatchInput, ro
 // publishExternal hands the reviewed delivery to the publisher under the fence of a merge run
 // and records the reply. It never waits for people (SPEC §4.10).
 func (a *agent) publishExternal(ctx context.Context, run domain.Run, batch mergeBatchInput, root string) kernel.RunReceipt {
-	scratch, err := os.MkdirTemp("", "teuet-publish-*")
+	scratch, err := os.MkdirTemp(merge.TempDir(ctx), "teuet-publish-*")
 	if err != nil {
 		return environmentFailure("prepare publication: %v", err)
 	}
-	defer removeTree(scratch)
 	observe := filepath.Join(scratch, "observed")
 	req := merge.FenceRequest(run.ID, run.LeaseEpoch, batch.Candidates[0])
 	publisher, call, lookErr := publisherFor(batch.PublishTo, batch.TargetRef, root, observe, req.OpID)

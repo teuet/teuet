@@ -134,5 +134,28 @@ func localGitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd 
 			strings.HasPrefix(entry, "TEUET_HOOK_")
 	})
 	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(cmd.Env, TempEnv(ctx)...)
 	return cmd
+}
+
+type tempDirKey struct{}
+
+// WithTempDir makes dir the temporary directory of the work done with ctx (SPEC §9.11).
+func WithTempDir(ctx context.Context, dir string) context.Context {
+	return context.WithValue(ctx, tempDirKey{}, dir)
+}
+
+// TempDir returns the directory set by WithTempDir, or "", which means the system's own.
+func TempDir(ctx context.Context) string {
+	dir, _ := ctx.Value(tempDirKey{}).(string)
+	return dir
+}
+
+// TempEnv is the environment that shows TempDir to a command, or nothing without one.
+func TempEnv(ctx context.Context) []string {
+	dir := TempDir(ctx)
+	if dir == "" {
+		return nil
+	}
+	return []string{"TMPDIR=" + dir, "GOTMPDIR=" + dir}
 }

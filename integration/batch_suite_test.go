@@ -10,9 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -31,8 +29,7 @@ type batchFixture struct {
 
 // restart starts a new L0 on the same ledger.
 func (f *batchFixture) restart() {
-	gm := genome.New(f.ids)
-	f.configure(kernel.Config{Dispatch: dispatch.NewWithGenome(f.ids, gm), Genome: gm,
+	f.configure(kernel.Config{
 		Notifier: inbox.NotifyFunc(func(_ context.Context, _ domain.InboxTier, text string) (bool, string, error) {
 			if strings.HasPrefix(text, "batch suite") {
 				f.told = append(f.told, text)

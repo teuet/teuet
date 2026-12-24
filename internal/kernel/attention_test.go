@@ -49,11 +49,12 @@ func TestAttentionRemindsIncompleteModelCosts(t *testing.T) {
 
 func TestAttentionListsEachHumanWaitOnceInStableOrder(t *testing.T) {
 	f := newFixture(t)
+	f.online()
 	ctx := t.Context()
 	humanCheck := func() domain.Dossier {
 		draft := f.draft()
 		draft.Intent.Acceptance = []domain.Check{{ID: "human", Kind: domain.CheckHuman, Spec: "Approve", Required: true}}
-		return f.deliver(unwrap(f.svc.CreateDossier(ctx, owner, draft))(t))
+		return f.settle(f.deliver(unwrap(f.svc.CreateDossier(ctx, owner, draft))(t)))
 	}
 	first, second := humanCheck(), humanCheck()
 	f.create() // running work waits on nobody

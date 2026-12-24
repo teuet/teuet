@@ -9,7 +9,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// wakeFixture is the plain fixture with the real coordinator wired in.
+// wakeFixture is the plain fixture with its coordinator at hand.
 type wakeFixture struct {
 	*fixture
 	coord coord.Waker
@@ -18,10 +18,8 @@ type wakeFixture struct {
 func newWakeFixture(t *testing.T) *wakeFixture {
 	t.Helper()
 	f := newFixture(t)
-	w := coord.New(f.ids)
-	f.svc = New(f.db, f.clock, f.ids, Config{Coord: w, LocalExecutor: &LocalExecutor{NodeID: "node", Runtime: "local", CostCap: 20}},
-		testSteer{ids: f.ids}, nil)
-	return &wakeFixture{f, w}
+	f.online()
+	return &wakeFixture{f, f.svc.(*service).cfg.Coord}
 }
 
 func (f *wakeFixture) update(fn func(ctx context.Context, tx store.Tx) error) {
@@ -52,6 +50,7 @@ func (f *wakeFixture) staleWake(d domain.Dossier, shard string) {
 func (f *wakeFixture) sweep() {
 	f.t.Helper()
 	f.clock.at = f.clock.at.Add(coord.CoalesceWindow)
+	unwrap(f.svc.Heartbeat(f.t.Context(), domain.Principal{ID: "node", Kind: domain.PrincipalNode}, HeartbeatRequest{NodeID: "node"}))(f.t)
 	check(f.t, f.svc.Sweep(f.t.Context()))
 }
 

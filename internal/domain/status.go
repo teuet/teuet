@@ -28,8 +28,11 @@ type StatusLine struct {
 	Group     StatusGroup `json:"group"`
 	DossierID ID          `json:"dossier_id,omitempty"`
 	Ref       ID          `json:"ref,omitempty"` // the Ask, conflict, alert, finding or pool
-	Handle    string      `json:"handle,omitempty"`
-	Title     string      `json:"title"`
+	// Root names the group of audit findings the line stands for. It stays when Ref and DossierID
+	// change with the findings that are left.
+	Root   string `json:"root,omitempty"`
+	Handle string `json:"handle,omitempty"`
+	Title  string `json:"title"`
 	// Why is ask, conflict, alert, finding, decision, failed, parked, running, waiting, or
 	// quota_left, quota_units, quota_reserved, quota_paused, quota_unknown.
 	Why      string        `json:"why"`
@@ -58,6 +61,11 @@ type StatusLine struct {
 
 // Key names what the line is about: its item, or what stands there without one.
 func (l StatusLine) Key() ID { return cmp.Or(l.DossierID, l.Ref) }
+
+// Same reports whether both lines are about the same thing, at different times.
+func (l StatusLine) Same(other StatusLine) bool {
+	return l.Key() == other.Key() || l.Root != "" && l.Root == other.Root
+}
 
 // StatusBlocker is an item that another one waits for. State is empty when the ledger does not know it.
 type StatusBlocker struct {

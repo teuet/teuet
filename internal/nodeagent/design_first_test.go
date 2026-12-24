@@ -35,7 +35,7 @@ func TestWorkerDesignRequestSucceedsWithoutCommit(t *testing.T) {
 		RepoIDs: []domain.ID{"repo-1"}, BaseRefs: map[domain.ID]string{"repo-1": "HEAD"},
 		PathClaims: []domain.PathClaim{{RepoID: "repo-1", DossierID: dossierID, RunID: run.ID}},
 	}
-	receipt := a.executeWorkerRun(t.Context(), run, pull)
+	receipt := a.executeRun(t.Context(), run, pull)
 	if receipt.Outcome != domain.RunSucceeded {
 		t.Fatalf("outcome = %s (%s), want succeeded", receipt.Outcome, receipt.ErrorMessage)
 	}
@@ -78,7 +78,7 @@ func TestWorkerDesignRequestRejectsDirtyRepo(t *testing.T) {
 		RepoIDs: []domain.ID{"repo-1"}, BaseRefs: map[domain.ID]string{"repo-1": "HEAD"},
 		PathClaims: []domain.PathClaim{{RepoID: "repo-1", DossierID: dossierID, RunID: run.ID}},
 	}
-	receipt := a.executeWorkerRun(t.Context(), run, pull)
+	receipt := a.executeRun(t.Context(), run, pull)
 	if receipt.Outcome != domain.RunFailed || !strings.Contains(receipt.ErrorMessage, "touched the repository") {
 		t.Fatalf("got outcome=%s msg=%q, want failure for dirty repo", receipt.Outcome, receipt.ErrorMessage)
 	}
@@ -111,7 +111,7 @@ func TestWorkerDesignRunRejectsCommit(t *testing.T) {
 		RepoIDs: []domain.ID{"repo-1"}, BaseRefs: map[domain.ID]string{"repo-1": "HEAD"},
 		PathClaims: []domain.PathClaim{{RepoID: "repo-1", DossierID: dossierID, RunID: run.ID}},
 	}
-	receipt := a.executeWorkerRun(t.Context(), run, pull)
+	receipt := a.executeRun(t.Context(), run, pull)
 	if receipt.Outcome != domain.RunFailed || !strings.Contains(receipt.ErrorMessage, "touched the repository") {
 		t.Fatalf("got outcome=%s msg=%q, want failure for commit during design run", receipt.Outcome, receipt.ErrorMessage)
 	}
@@ -171,7 +171,7 @@ func TestMultiRepoWorkerOwnDesignAndSessionContinuation(t *testing.T) {
 			{RepoID: "repo-2", DossierID: dossierID, RunID: designRun.ID},
 		},
 	}
-	rcpt1 := a.executeWorkerRun(t.Context(), designRun, designPull)
+	rcpt1 := a.executeRun(t.Context(), designRun, designPull)
 	if rcpt1.Outcome != domain.RunSucceeded {
 		t.Fatalf("multi-repo design outcome = %s (%s), want succeeded", rcpt1.Outcome, rcpt1.ErrorMessage)
 	}
@@ -199,7 +199,7 @@ func TestMultiRepoWorkerOwnDesignAndSessionContinuation(t *testing.T) {
 		{RepoID: "repo-1", DossierID: dossierID, RunID: codeRun.ID},
 		{RepoID: "repo-2", DossierID: dossierID, RunID: codeRun.ID},
 	}
-	rcpt2 := a.executeWorkerRun(t.Context(), codeRun, codePull)
+	rcpt2 := a.executeRun(t.Context(), codeRun, codePull)
 	if rcpt2.Outcome != domain.RunSucceeded {
 		t.Fatalf("multi-repo code continuation outcome = %s (%s), want succeeded", rcpt2.Outcome, rcpt2.ErrorMessage)
 	}
@@ -230,7 +230,7 @@ func TestMultiRepoWorkerOwnDesignAndSessionContinuation(t *testing.T) {
 			pull.DeliverySHA256s[rd.RepoID] = rd.CommitSHA256
 		}
 		pull.Transfer.WorktreeRunIDs = []domain.ID{prevID, codeRun.ID, designRun.ID}
-		receipt := a.executeWorkerRun(t.Context(), run, pull)
+		receipt := a.executeRun(t.Context(), run, pull)
 		if receipt.Outcome != domain.RunSucceeded {
 			t.Fatalf("%s: outcome = %s (%s), want succeeded", id, receipt.Outcome, receipt.ErrorMessage)
 		}
@@ -284,7 +284,7 @@ func TestDesignReviewDispositions(t *testing.T) {
 				ReviewArtifact: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 				RepoIDs:        []domain.ID{"repo-1"}, BaseRefs: map[domain.ID]string{"repo-1": "HEAD"},
 			}
-			receipt := a.executeRuntimeRun(t.Context(), run, pull, a.repoRoots())
+			receipt := a.executeRun(t.Context(), run, pull)
 			if receipt.Outcome != domain.RunSucceeded {
 				t.Fatalf("outcome = %s (%s), want succeeded", receipt.Outcome, receipt.ErrorMessage)
 			}

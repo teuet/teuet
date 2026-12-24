@@ -683,8 +683,12 @@ func TestLeasesRenewWhileAReloadQualifies(t *testing.T) {
 					t.Fatalf("%d heartbeats, want at least %d", len(beats), want)
 				}
 				last := beats[len(beats)-1]
-				if len(last.Leases) != 2 || !strings.HasPrefix(last.Capacity.Reason, "automatic (") || !slices.Equal(last.Runtimes, []string{"alice"}) {
+				if len(last.Leases) != 2 || !strings.HasPrefix(last.Capacity.Reason, "automatic (") || !slices.Equal(last.Runtimes, []string{"alice", "bob"}) {
 					t.Fatalf("while bob qualifies: %d leases, limit %q, runtimes %v", len(last.Leases), last.Capacity.Reason, last.Runtimes)
+				}
+				// The pool of bob opens before the switch. Until then no run may start on it.
+				if !slices.Equal(last.Capacity.Checking, []string{"bob"}) {
+					t.Fatalf("while bob qualifies: checking %v, want bob", last.Capacity.Checking)
 				}
 				// L0 retires a pool that a heartbeat leaves out, and its first probe comes before the switch.
 				if !slices.Equal(last.PoolIDs, []domain.ID{"pool-alice", "pool-bob"}) {
@@ -696,8 +700,8 @@ func TestLeasesRenewWhileAReloadQualifies(t *testing.T) {
 				close(host.release)
 				time.Sleep(20 * time.Second)
 				synctest.Wait()
-				if last := client.lastHeartbeat(); !slices.Equal(last.Runtimes, []string{"alice", "bob"}) || len(last.Leases) != 2 {
-					t.Fatalf("after the qualification: runtimes %v, %d leases", last.Runtimes, len(last.Leases))
+				if last := client.lastHeartbeat(); !slices.Equal(last.Runtimes, []string{"alice", "bob"}) || len(last.Capacity.Checking) != 0 || len(last.Leases) != 2 {
+					t.Fatalf("after the qualification: runtimes %v, checking %v, %d leases", last.Runtimes, last.Capacity.Checking, len(last.Leases))
 				}
 			})
 		})

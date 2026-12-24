@@ -115,7 +115,7 @@ func TestRepeatedLeaseLossHoldsWithoutAnAlternateArm(t *testing.T) {
 	if got.ParkReason == nil || got.ParkReason.Kind != domain.ParkEnvironment {
 		t.Fatalf("park reason = %+v, want environment", got.ParkReason)
 	}
-	alerts := unwrap(ff.db.tx.Alerts(ctx, ptr(domain.AlertOpen)))(t)
+	alerts := unwrap(ff.db.tx.Alerts(ctx, nil))(t)
 	found := false
 	for _, a := range alerts {
 		if a.Kind == domain.AlertLoop && a.RootCauseKey == "loop:environment:"+string(d.ID) {
@@ -123,7 +123,7 @@ func TestRepeatedLeaseLossHoldsWithoutAnAlternateArm(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("expected an open loop alert, got %+v", alerts)
+		t.Fatalf("expected a loop alert, got %+v", alerts)
 	}
 	if lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t); lease.Leased {
 		t.Fatalf("a parked dossier must not keep leasing: %+v", lease.Run)

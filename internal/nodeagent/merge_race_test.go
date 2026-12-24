@@ -11,17 +11,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/teuet/teuet/internal/broker"
-	"github.com/teuet/teuet/internal/coord"
-	"github.com/teuet/teuet/internal/dispatch"
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/genome"
-	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/observer"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -213,10 +210,8 @@ func rejectedConflictingMerge(t *testing.T, caps []domain.ModelCapability) (kern
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	ids := &testIDs{}
-	gm := genome.New(ids)
 	cfg := kernel.Config{
-		Dispatch: dispatch.NewWithGenome(ids, gm), Genome: gm,
-		Broker: broker.New(ids), Coord: coord.New(ids), Inbox: inbox.New(ids),
+		Audit: testutil.QuietAudit{Engine: audit.New(ids)},
 	}
 	l0 := kernel.New(db, fixedClock{baseTime}, ids, cfg, steer.New(ids), work.New(ids))
 

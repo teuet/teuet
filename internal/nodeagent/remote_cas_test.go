@@ -233,7 +233,7 @@ func TestWithheldEvidenceIsNotEnvironment(t *testing.T) {
 
 		clk := fixedClock{baseTime}
 		ids := &atomicIDs{}
-		svc := kernel.New(db, clk, ids, kernel.NewFleetConfig(db, clk, ids, nil, 0), nil, work.New(ids))
+		svc := kernel.New(db, clk, ids, kernel.Config{}, nil, work.New(ids))
 
 		alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 		nodeActor := domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode}
