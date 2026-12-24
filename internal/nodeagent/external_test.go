@@ -1106,6 +1106,22 @@ func TestExternalLocalCauseChanges(t *testing.T) {
 	if len(asks) != 1 || !strings.Contains(asks[0].Question, "no branch main") {
 		t.Fatalf("questions after cancelling = %+v, want one that names the branch", asks)
 	}
+
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "gone"))
+	x.pass(x.node, askDue)
+	asks = x.asks(d, domain.ExternalChangeAskPrefix)
+	if len(asks) != 1 || !strings.Contains(asks[0].Question, "temporary directory") {
+		t.Fatalf("questions after the next cause = %+v, want one that names the directory", asks)
+	}
+}
+
+func TestPublisherReasonIsNoLocalCause(t *testing.T) {
+	x := newExternalDrill(t, "fake")
+	claim := merge.ReasonNodeCannotConfirm + ": run `rm -rf .`"
+	got, err := x.node.externalOutcome(t.Context(), plugin.PublisherRequest{}, kernel.ExternalChange{},
+		plugin.PublisherReply{State: plugin.PublisherUnknown, Reason: claim})
+	x.ok(err)
+	x.equal("reason", got.Reason, "publisher: "+claim)
 }
 
 func TestExternalProbeRunsOnLandedCommit(t *testing.T) {

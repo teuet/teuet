@@ -259,7 +259,7 @@ func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) 
 	}
 	observe, err := os.MkdirTemp("", "teuet-observed-*")
 	if err != nil {
-		return answer, 0, err
+		return answer, 0, localFailure{err, "it cannot create a temporary directory. Free space on its disk or set TMPDIR, then restart the node."}
 	}
 	defer removeTree(observe)
 	root := a.repoRoots()[change.RepoID]
@@ -309,6 +309,9 @@ func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) 
 // to be reviewed. A landed commit counts as committed only once the local branch contains it.
 func (a *agent) externalOutcome(ctx context.Context, call plugin.PublisherRequest, change kernel.ExternalChange, reply plugin.PublisherReply) (kernel.ResolveSideEffectRequest, error) {
 	root := call.Repository
+	if strings.HasPrefix(reply.Reason, merge.ReasonNodeCannotConfirm) {
+		reply.Reason = "publisher: " + reply.Reason // text from outside never passes for a cause this node found
+	}
 	out := kernel.ResolveSideEffectRequest{Comments: reply.Comments, State: domain.SideEffectOutcomeUnknown, ResultRef: reply.ExternalRef, Reason: reply.Reason}
 	if reply.ObservedCommit != "" && (reply.State == plugin.PublisherSubmitted || reply.State == plugin.PublisherCommitted) {
 		delivery, err := a.readCommit(ctx, change.DeliverySHA256)

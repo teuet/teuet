@@ -269,6 +269,11 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 	landedUnwanted := change.Withdraw && (req.State == domain.SideEffectCommitted || strings.HasPrefix(req.Reason, merge.ReasonContentMismatch))
 	cause, local := nodeCause(req.Reason)
 	if change.Withdraw && local {
+		if before, _ := nodeCause(se.Reason); before != cause {
+			if err := c.withdrawEffectAsks(se, domain.ExternalChangeAskPrefix+string(se.OpID)+":confirm"); err != nil {
+				return domain.SideEffect{}, err
+			}
+		}
 		if err := c.askExternal(d, se, "confirm", cause, "acknowledge"); err != nil {
 			return domain.SideEffect{}, err
 		}
