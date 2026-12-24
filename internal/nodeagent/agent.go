@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -298,7 +299,7 @@ func New(
 	}
 	a.initConfigWatch()
 	if cfg.HostL3 != nil {
-		l3 := l3CLI{target: cfg.CLITarget, member: cfg.HostL3.Member}
+		l3 := l3CLI{program: ownProgram(), target: cfg.CLITarget, member: cfg.HostL3.Member}
 		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, l3.brief, l3.journal, nil)
 		a.hostL3.probe = claudeContextProbe(*cfg.HostL3, a.hostL3.observeUsage)
 		a.hostL3.waitNews = l3.wait
@@ -312,13 +313,24 @@ func New(
 // duplicating them here. The process may use another home than its environment selects, so
 // target names the home and the server, and L0 refuses a wait for anybody but the member.
 type l3CLI struct {
-	target []string
-	member domain.ID
+	program string
+	target  []string
+	member  domain.ID
+}
+
+// ownProgram names the program that this process runs, whatever PATH holds. The link of the
+// Linux kernel still reaches it after an upgrade replaced or removed the file.
+func ownProgram() string {
+	if runtime.GOOS == "linux" {
+		return "/proc/self/exe"
+	}
+	exe, _ := os.Executable() // without a path the first command fails and says so
+	return exe
 }
 
 func (l l3CLI) run(ctx context.Context, args ...string) ([]byte, error) {
 	args = slices.Concat(l.target, []string{"l3"}, args, []string{"--json", "--owner", string(l.member)})
-	out, err := exec.CommandContext(ctx, "teuet", args...).Output()
+	out, err := exec.CommandContext(ctx, l.program, args...).Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		err = fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
 	}

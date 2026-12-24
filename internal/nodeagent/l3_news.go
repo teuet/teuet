@@ -1,6 +1,7 @@
 package nodeagent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -95,12 +96,30 @@ func (h *hostL3Supervisor) tendNews(ctx context.Context) error {
 	if h.waitNews == nil {
 		return nil
 	}
+	briefErr := h.mendBrief(ctx)
 	if h.news == nil {
 		if err := h.loadNews(); err != nil {
-			return err
+			return cmp.Or(briefErr, err) // without a brief there is no cursor to start from
 		}
 	}
-	return errors.Join(h.gatherNews(ctx), h.tellNews(ctx))
+	return errors.Join(briefErr, h.gatherNews(ctx), h.tellNews(ctx))
+}
+
+// mendBrief fetches the brief that the session came up without and tells it so with the news.
+func (h *hostL3Supervisor) mendBrief(ctx context.Context) error {
+	if h.briefError == "" {
+		return nil
+	}
+	_, err := h.writeBrief(ctx)
+	if err == nil && h.news == nil {
+		err = h.loadNews()
+	}
+	if err == nil {
+		err = h.keepNews(domain.WaitInboxResult{Cursor: h.news.Cursor,
+			Summary: []string{"The brief is now available. Read the brief file named in your startup prompt, including its journal."}})
+	}
+	h.briefError = problemText(err)
+	return err
 }
 
 func (h *hostL3Supervisor) newsPath() string {

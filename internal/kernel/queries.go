@@ -664,6 +664,11 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 		if view.Warnings, err = unregisteredSharedRepoWarnings(ctx, r, nil); err != nil {
 			return view, err
 		}
+		supervisors, err := supervisorWarnings(ctx, r, asOf)
+		if err != nil {
+			return view, err
+		}
+		view.Warnings = append(view.Warnings, supervisors...)
 		return view, nil
 	})
 	s.explain(ctx, view.Status)

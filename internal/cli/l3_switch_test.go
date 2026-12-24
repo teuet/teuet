@@ -189,3 +189,20 @@ func TestShowUnderAJoinedProfileNamesTheItem(t *testing.T) {
 	run("show", string(d.ID))
 	reads(1)
 }
+
+func TestL3StatusSaysTheProblem(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(domain.HostedL3Lease{MemberID: "alice", Mode: domain.L3Hosted, Problem: "no session is up: exit status 64"})
+	}))
+	defer ts.Close()
+	home := t.TempDir()
+	file := filepath.Join(home, "token")
+	if err := writePrivateLine(file, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	code := Run(t.Context(), []string{"--home", home, "--server", ts.URL, "--token-file", file, "l3", "status", "--text"}, nil, &out, &stderr)
+	if code != 0 || !strings.HasSuffix(out.String(), "\nproblem: no session is up: exit status 64\n") {
+		t.Fatalf("exit %d: %s%s", code, out.String(), stderr.String())
+	}
+}

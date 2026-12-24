@@ -14,21 +14,16 @@ import (
 // TestHostedL3BriefFileHasJournal covers SPEC §8.3's requirements 1 and 3: the brief file a
 // hosted L3 starts from is the node's `teuet l3 brief --json` output, within 10 KB and carrying
 // the journal, and the rotated session's first prompt tells it to read that journal section
-// first. A stand-in `teuet` on PATH answers the two renderings the node can ask for: JSON for
+// first. A stand-in program answers the two renderings the node can ask for: JSON for
 // `--json`, text otherwise.
 func TestHostedL3BriefFileHasJournal(t *testing.T) {
-	bin := t.TempDir()
 	const jsonBrief = `{"contract_version":1,"owner":"alice","journal":{"version":2,"ready":true,"author":"alice","at":"2030-01-15T12:00:00Z","body":"status, todos, decisions"}}`
-	script := "#!/bin/sh\nif [ \"$*\" = \"l3 brief --json --owner alice\" ]; then printf '%s' '" + jsonBrief + "'; else printf 'L3 brief for alice\\nJournal v2 (ready=true)\\n'; fi\n"
-	if err := os.WriteFile(filepath.Join(bin, "teuet"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	program := fakeTeuet(t, "if [ \"$*\" = \"l3 brief --json --owner alice\" ]; then printf '%s' '"+jsonBrief+"'; else printf 'L3 brief for alice\\nJournal v2 (ready=true)\\n'; fi")
 
 	stateDir := t.TempDir()
 	spec := HostL3Spec{Member: domain.ID("alice"), Runtime: "claude"}
 	sup := newHostL3Supervisor(Config{NodeID: domain.ID("node-a"), StateDir: stateDir}, spec, &fakeKernelClient{},
-		fixedClock{at: baseTime}, l3CLI{member: spec.Member}.brief, nil, nil)
+		fixedClock{at: baseTime}, l3CLI{program: program, member: spec.Member}.brief, nil, nil)
 	var cmdline string
 	sup.launchOverride = func(_ context.Context, c string) error { cmdline = c; return nil }
 

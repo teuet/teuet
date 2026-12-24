@@ -406,13 +406,8 @@ func TestHostedCompactWaitsForFreshJournal(t *testing.T) {
 	pct, idle := 35.0, true
 	sup := newTestHostL3SupervisorWithClock(t, clock,
 		func(context.Context) (*float64, bool, string) { return &pct, idle, "" },
-		l3CLI{member: "alice"}.journal, "")
+		l3CLI{program: fakeTeuet(t, `[ "$*" = "l3 journal show --json --owner alice" ] && printf '%s' "$TEUET_TEST_JOURNAL"`), member: "alice"}.journal, "")
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "teuet"), []byte(`#!/bin/sh
-[ "$*" = "l3 journal show --json --owner alice" ] && printf '%s' "$TEUET_TEST_JOURNAL"
-`), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	log := filepath.Join(dir, "tmux.log")
 	script := `#!/bin/sh
 printf '%s\n' "$*" >> "$TMUX_TEST_LOG"
@@ -765,8 +760,12 @@ func TestHostedL3StartErrorIsLogged(t *testing.T) {
 		if briefErr != nil {
 			return "", briefErr
 		}
-		return "BRIEF", nil
+		return `{"cursor":1}`, nil
 	}
+	ag.hostL3.waitNews = func(context.Context, int64) (domain.WaitInboxResult, error) {
+		return domain.WaitInboxResult{Cursor: 1, TimedOut: true}, nil
+	}
+	ag.hostL3.cfg.FormatL3News = func(res domain.WaitInboxResult) string { return strings.Join(res.Summary, "\n") }
 	ag.hostL3.launchOverride = func(context.Context, string) error { return launchErr }
 	ag.hostL3.aliveOverride = func() bool { return launchErr == nil }
 
@@ -782,28 +781,28 @@ func TestHostedL3StartErrorIsLogged(t *testing.T) {
 		t.Fatalf("stderr after 2 lease refusals = %q, want 1 line mentioning %q", stderr.String(), kernel.ErrHostL3LeaseHeld)
 	}
 
-	// 2. Lease succeeds, brief render fails twice -> logged once more.
+	// 2. Lease succeeds, tmux/launch fails twice -> logged once more.
 	client.hostL3Err = nil
-	briefErr = errors.New("brief command failed")
-	_ = ag.sendHeartbeat(t.Context())
-	_ = ag.sendHeartbeat(t.Context())
-	lines = nonEmptyLines(stderr.String())
-	if len(lines) != 2 || !strings.Contains(lines[1], "brief command failed") {
-		t.Fatalf("stderr after 2 brief failures = %q, want 2 lines with brief error second", stderr.String())
-	}
-
-	// 3. Brief succeeds, tmux/launch fails twice -> logged once more.
-	briefErr = nil
 	launchErr = errors.New("tmux exited 1")
 	_ = ag.sendHeartbeat(t.Context())
 	_ = ag.sendHeartbeat(t.Context())
 	lines = nonEmptyLines(stderr.String())
-	if len(lines) != 3 || !strings.Contains(lines[2], "tmux exited 1") {
-		t.Fatalf("stderr after 2 launch failures = %q, want 3 lines with launch error third", stderr.String())
+	if len(lines) != 2 || !strings.Contains(lines[1], "tmux exited 1") {
+		t.Fatalf("stderr after 2 launch failures = %q, want 2 lines with launch error second", stderr.String())
 	}
 
-	// 4. Launch succeeds (clears remembered error), then lease fails again -> logged again.
-	launchErr = nil
+	// 3. The session starts without its brief, which fails again twice -> logged once more.
+	launchErr, briefErr = nil, errors.New("brief command failed")
+	for range 3 {
+		_ = ag.sendHeartbeat(t.Context())
+	}
+	lines = nonEmptyLines(stderr.String())
+	if len(lines) != 3 || !strings.Contains(lines[2], "brief command failed") {
+		t.Fatalf("stderr after 3 brief failures = %q, want 3 lines with brief error third", stderr.String())
+	}
+
+	// 4. The brief succeeds (clears remembered error), then lease fails again -> logged again.
+	briefErr = nil
 	_ = ag.sendHeartbeat(t.Context())
 	client.hostL3Err = kernel.ErrHostL3LeaseHeld
 	_ = ag.sendHeartbeat(t.Context())

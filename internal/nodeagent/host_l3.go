@@ -1,8 +1,10 @@
 package nodeagent
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -226,6 +228,8 @@ type hostL3Supervisor struct {
 	cmd           *exec.Cmd
 	lastCmdline   string
 	lastErr       string
+	startError    string // Why no session is up.
+	briefError    string // Why the session came up without its brief.
 
 	contextCode   string // What a ready journal brings back to show that the reminder was read.
 	softPrepared  bool
@@ -415,28 +419,64 @@ func (h *hostL3Supervisor) briefPath() string {
 }
 
 func (h *hostL3Supervisor) writeBrief(ctx context.Context) (string, error) {
-	brief := ""
+	brief, briefPath := "", h.briefPath()
 	if h.brief != nil {
 		b, err := h.brief(ctx)
 		if err != nil {
-			return "", fmt.Errorf("render l3 brief: %w", err)
+			return briefPath, fmt.Errorf("render l3 brief: %w", err)
 		}
 		brief = b
 	}
-	briefPath := h.briefPath()
 	if err := os.MkdirAll(h.cfg.StateDir, 0o700); err != nil {
-		return "", fmt.Errorf("write l3 brief: %w", err)
+		return briefPath, fmt.Errorf("write l3 brief: %w", err)
 	}
 	if err := os.WriteFile(briefPath, []byte(brief), 0o600); err != nil {
-		return "", fmt.Errorf("write l3 brief: %w", err)
+		return briefPath, fmt.Errorf("write l3 brief: %w", err)
 	}
 	return briefPath, nil
 }
 
-func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error) {
-	briefPath, err := h.writeBrief(ctx)
+// writeMissingBrief leaves the reason in the place of the brief, where the session looks first.
+func (h *hostL3Supervisor) writeMissingBrief() error {
+	data, err := json.Marshal(map[string]string{
+		"brief_unavailable": h.briefError,
+		"next":              "Ask for the brief yourself with `teuet l3 brief --json`. The host tries again and tells you when this file holds it.",
+	})
 	if err != nil {
 		return err
+	}
+	return writePrivateFile(h.briefPath(), data)
+}
+
+// problemText is err as one short line without secrets, "" for none.
+func problemText(err error) string {
+	if err == nil {
+		return ""
+	}
+	text, _ := domain.RedactText(err.Error())
+	return domain.Clip(strings.Join(strings.Fields(text), " "), domain.ReasonMax)
+}
+
+func (h *hostL3Supervisor) problem() string {
+	switch {
+	case h.startError != "":
+		return "no session is up: " + h.startError
+	case h.briefError != "":
+		return "the session has no brief: " + h.briefError
+	}
+	return ""
+}
+
+func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error) {
+	briefPath, err := h.writeBrief(ctx)
+	if err != nil && rotating {
+		return err // the session that is up knows more than a new one without a brief
+	}
+	defer func() { h.startError = problemText(err) }()
+	if h.briefError = problemText(err); err != nil {
+		if err := h.writeMissingBrief(); err != nil {
+			return fmt.Errorf("write l3 brief: %w", err)
+		}
 	}
 	if err := h.stopSession(); err != nil {
 		return err
@@ -783,6 +823,7 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 		}
 	}
 	err = errors.Join(err, h.stopSession())
+	h.startError = cmp.Or(problemText(err), "the session ended soon after it was started")
 	h.restartCount++
 	h.nextRestartAt = h.now().Add(kernel.HostL3Backoff(h.restartCount))
 	return true, false, false, err
@@ -814,5 +855,6 @@ func (h *hostL3Supervisor) report(restartAttempted, restartOK, rotated bool) dom
 		Usage: usage, MemberID: h.spec.Member, Epoch: epoch, SessionID: sessionID, Exited: recovering || !h.alive(),
 		RestartAttempted: restartAttempted, RestartOK: restartOK, Rotated: rotated && !recovering,
 		AttentionKind: attention, ContextLeftPct: pct, ContextUnavailableReason: reason,
+		Problem: h.problem(),
 	}
 }

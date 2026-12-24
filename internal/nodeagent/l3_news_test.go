@@ -295,8 +295,8 @@ func TestOpenWordIsSaidOnceMore(t *testing.T) {
 		{"closed", func(h *newsHost) { h.open = nil }, nil},
 		{"in the journal", func(h *newsHost) { h.journal = "Release: see say-1." }, nil},
 		{"no journal yet", func(h *newsHost) {
-			fakeTeuet(h.t, `echo "teuet: not found: no journal for alice (current version is 0)" >&2; exit 1`)
-			h.hostL3Supervisor.journal = l3CLI{member: "alice"}.journal
+			program := fakeTeuet(h.t, `echo "teuet: not found: no journal for alice (current version is 0)" >&2; exit 1`)
+			h.hostL3Supervisor.journal = l3CLI{program: program, member: "alice"}.journal
 		}, [][]string{{"word say-1: Hold", "still open"}}},
 		{"another in the journal", func(h *newsHost) { h.journal = "see say-10" }, [][]string{{"say-1: Hold"}}},
 	} {
@@ -370,23 +370,23 @@ func TestNewsMessageLimits(t *testing.T) {
 	}
 }
 
-// fakeTeuet puts a shell script in the place of the teuet on PATH.
-func fakeTeuet(t *testing.T, script string) {
+// fakeTeuet returns the path of a shell script that stands in for the program of the host.
+func fakeTeuet(t *testing.T, script string) string {
 	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "teuet"), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+	path := filepath.Join(t.TempDir(), "teuet")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	return path
 }
 
 // TestHostRunsTheWaitOfTheLedger covers the command line and both ways the wait ends.
 func TestHostRunsTheWaitOfTheLedger(t *testing.T) {
-	fakeTeuet(t, `
+	program := fakeTeuet(t, `
 [ "$*" = "--home /host l3 wait --after 7 --json --owner alice" ] && echo '{"cursor":8,"count":1}' && exit 0
 [ "$*" = "--home /host l3 wait --after 8 --json --owner alice" ] && echo '{"cursor":9,"timed_out":true}' && exit 3
 echo refused >&2; exit 1`)
-	l3 := l3CLI{target: []string{"--home", "/host"}, member: "alice"}
+	l3 := l3CLI{program: program, target: []string{"--home", "/host"}, member: "alice"}
 	var cursors []int64
 	for cursor := int64(7); cursor < 9; {
 		res, err := l3.wait(t.Context(), cursor)
@@ -405,8 +405,8 @@ echo refused >&2; exit 1`)
 }
 
 func TestHostReportsAnUnreadableJournal(t *testing.T) {
-	fakeTeuet(t, "echo refused >&2; exit 1")
-	if _, err := (l3CLI{member: "alice"}).journal(t.Context()); err == nil || !strings.Contains(err.Error(), "refused") {
+	program := fakeTeuet(t, "echo refused >&2; exit 1")
+	if _, err := (l3CLI{program: program, member: "alice"}).journal(t.Context()); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("journal: %v", err)
 	}
 }

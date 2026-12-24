@@ -93,14 +93,55 @@ func (s *service) L3Status(ctx context.Context, actor domain.Principal) (domain.
 		return domain.HostedL3Lease{}, ErrForbidden
 	}
 	return read(ctx, s.db, func(r store.Reader) (domain.HostedL3Lease, error) {
-		member, err := resolveL3Owner(ctx, r, actor, "", utc(s.clock.Now()))
+		at := utc(s.clock.Now())
+		member, err := resolveL3Owner(ctx, r, actor, "", at)
 		if err != nil {
 			return domain.HostedL3Lease{}, err
 		}
 		lease, err := l3Lease(ctx, r, member)
+		if err != nil {
+			return lease, err
+		}
 		lease.ProofHash, lease.Instance = "", ""
+		hb, err := r.HostedL3Heartbeat(ctx, member)
+		if errors.Is(err, store.ErrNotFound) {
+			return lease, nil
+		}
+		lease.Problem = hostedL3Problem(lease, hb, at)
 		return lease, err
 	})
+}
+
+// hostedL3Problem is what the host reports as long as it holds the lease.
+func hostedL3Problem(lease domain.HostedL3Lease, hb domain.HostedL3Heartbeat, at time.Time) string {
+	if lease.Mode != domain.L3Hosted || lease.Epoch != hb.Epoch || !at.Before(lease.ExpiresAt) {
+		return ""
+	}
+	return hb.Problem
+}
+
+// supervisorWarnings names each hosted supervisor that is not up or came up without its brief.
+func supervisorWarnings(ctx context.Context, r store.Reader, at time.Time) ([]string, error) {
+	leases, err := r.HostedL3Leases(ctx)
+	if err != nil {
+		return nil, err
+	}
+	heartbeats, err := r.HostedL3Heartbeats(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var warnings []string
+	for _, lease := range leases {
+		for _, hb := range heartbeats {
+			if hb.MemberID != lease.MemberID {
+				continue
+			}
+			if problem := hostedL3Problem(lease, hb, at); problem != "" {
+				warnings = append(warnings, fmt.Sprintf("supervisor of %s on node %s: %s", lease.MemberID, lease.NodeID, problem))
+			}
+		}
+	}
+	return warnings, nil
 }
 
 func (s *service) SwitchL3(ctx context.Context, actor domain.Principal, req L3SwitchRequest) (domain.HostedL3Lease, error) {
@@ -303,6 +344,7 @@ func applyHostedL3Report(prior domain.HostedL3Heartbeat, nodeID domain.ID, repor
 	hb.MemberID, hb.NodeID, hb.Epoch = report.MemberID, nodeID, report.Epoch
 	hb.LastSeenAt = now
 	hb.ContextLeftPct, hb.ContextUnavailableReason = report.ContextLeftPct, report.ContextUnavailableReason
+	hb.Problem = report.Problem
 	if report.SessionID != "" {
 		hb.SessionID = report.SessionID
 	}

@@ -369,13 +369,13 @@ func (r *ledgerReader) HostedL3Leases(ctx context.Context) ([]domain.HostedL3Lea
 	return readList(ctx, r.tx, scanHostedL3Lease, "SELECT "+hostedL3LeaseColumns+" FROM hosted_l3_leases ORDER BY member_id")
 }
 
-const hostedL3HeartbeatColumns = "member_id, node_id, epoch, session_id, started_at, last_seen_at, restart_count, next_restart_at, unavailable, attention_kind, attention_since, last_rotated_at, context_left_pct, context_unavailable_reason, usage_json"
+const hostedL3HeartbeatColumns = "member_id, node_id, epoch, session_id, started_at, last_seen_at, restart_count, next_restart_at, unavailable, attention_kind, attention_since, last_rotated_at, context_left_pct, context_unavailable_reason, usage_json, problem"
 
 func scanHostedL3Heartbeat(row scanner) (domain.HostedL3Heartbeat, error) {
 	var d domain.HostedL3Heartbeat
 	err := row.Scan(&d.MemberID, &d.NodeID, &d.Epoch, &d.SessionID, timestampColumn{&d.StartedAt}, timestampColumn{&d.LastSeenAt},
 		&d.RestartCount, timestampColumn{&d.NextRestartAt}, &d.Unavailable, &d.AttentionKind, timestampColumn{&d.AttentionSince},
-		timestampColumn{&d.LastRotatedAt}, &d.ContextLeftPct, &d.ContextUnavailableReason, jsonColumn{value: &d.Usage, nullable: true})
+		timestampColumn{&d.LastRotatedAt}, &d.ContextLeftPct, &d.ContextUnavailableReason, jsonColumn{value: &d.Usage, nullable: true}, &d.Problem)
 	return d, err
 }
 
@@ -401,7 +401,7 @@ func (t *ledgerTx) RecordHostedL3Heartbeat(ctx context.Context, hb domain.Hosted
 	_, err := t.upsert(ctx, "hosted_l3_heartbeats", hostedL3HeartbeatColumns, []any{
 		hb.MemberID, hb.NodeID, hb.Epoch, hb.SessionID, nullableMicro(hb.StartedAt), hb.LastSeenAt.UnixMicro(),
 		hb.RestartCount, nullableMicro(hb.NextRestartAt), hb.Unavailable, hb.AttentionKind, nullableMicro(hb.AttentionSince),
-		nullableMicro(hb.LastRotatedAt), hb.ContextLeftPct, hb.ContextUnavailableReason, jsonColumn{value: hb.Usage, nullable: true},
+		nullableMicro(hb.LastRotatedAt), hb.ContextLeftPct, hb.ContextUnavailableReason, jsonColumn{value: hb.Usage, nullable: true}, hb.Problem,
 	})
 	return t.poison(err)
 }

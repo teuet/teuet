@@ -1368,7 +1368,7 @@ func TestHostedL3HeartbeatWithZeroTimesReadsBack(t *testing.T) {
 		if !ok {
 			t.Fatal("hosted liveness must be writable inside the ledger transaction")
 		}
-		return writer.RecordHostedL3Heartbeat(ctx, domain.HostedL3Heartbeat{MemberID: "m1", NodeID: "n1", Epoch: 1, LastSeenAt: testTime, Usage: usage})
+		return writer.RecordHostedL3Heartbeat(ctx, domain.HostedL3Heartbeat{MemberID: "m1", NodeID: "n1", Epoch: 1, LastSeenAt: testTime, Usage: usage, Problem: "no session"})
 	}))
 	must(t, db.View(ctx, func(r Reader) error {
 		hbs, err := r.HostedL3Heartbeats(ctx)
@@ -1376,6 +1376,7 @@ func TestHostedL3HeartbeatWithZeroTimesReadsBack(t *testing.T) {
 		equal(t, len(hbs), 1)
 		equal(t, hbs[0].NextRestartAt.IsZero(), true)
 		equal(t, reflect.DeepEqual(hbs[0].Usage, usage), true)
+		equal(t, hbs[0].Problem, "no session")
 		return nil
 	}))
 }
