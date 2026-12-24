@@ -204,7 +204,7 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 	})
 	workers := make(map[domain.ID]*domain.BoardWorker, len(active))
 	for _, run := range active {
-		if run.DossierID == nil || run.ShadowOfRunID != nil || workers[*run.DossierID] != nil {
+		if run.DossierID == nil || run.Kind == domain.KindShadow || workers[*run.DossierID] != nil {
 			continue
 		}
 		workers[*run.DossierID] = &domain.BoardWorker{

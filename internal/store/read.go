@@ -253,7 +253,7 @@ func scanRun(row scanner) (domain.Run, error) {
 			d.SessionUsage = &su
 		}
 	}
-	return d, err
+	return d.Classified(), err
 }
 
 func (r *ledgerReader) Run(ctx context.Context, id domain.ID) (domain.Run, error) {

@@ -113,7 +113,7 @@ func (s *service) RecordShadowResult(ctx context.Context, actor domain.Principal
 		if err != nil {
 			return domain.ShadowObservation{}, err
 		}
-		if run.ShadowProposalID == nil {
+		if run.Kind != domain.KindShadow {
 			return domain.ShadowObservation{}, invalid("run is not a paired shadow run")
 		}
 		if err := c.requireLiveSubmission(run, req.LeaseEpoch, "shadow"); err != nil {
@@ -139,7 +139,7 @@ func (s *service) RecordShadowResult(ctx context.Context, actor domain.Principal
 			return domain.ShadowObservation{}, err
 		}
 		if baseline.DossierID == nil || *baseline.DossierID != obs.DossierID ||
-			baseline.Role != run.Role || baseline.ShadowProposalID != nil ||
+			baseline.Role != run.Role || baseline.Kind == domain.KindShadow ||
 			baseline.IntentRev != run.IntentRev || baseline.EndedAt == nil {
 			return domain.ShadowObservation{}, invalid("shadow baseline must be a completed run of the same role and intent")
 		}
@@ -910,13 +910,8 @@ func (c command) resolveRuleComparisonAlerts(ruleID domain.ID) error {
 }
 
 func validProposalState(state domain.ProposalState) bool {
-	switch state {
-	case domain.ProposalDraft, domain.ProposalAwaitingApproval, domain.ProposalPromoted,
-		domain.ProposalRejected, domain.ProposalExpired, domain.ProposalRolledBack:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains([]domain.ProposalState{domain.ProposalDraft, domain.ProposalAwaitingApproval,
+		domain.ProposalPromoted, domain.ProposalRejected, domain.ProposalExpired}, state)
 }
 
 func (s *service) Proposals(ctx context.Context, state *domain.ProposalState) ([]domain.Proposal, error) {
@@ -1113,7 +1108,7 @@ func (c command) normalizedRunCost(d domain.Dossier, run domain.Run) float64 {
 }
 
 func (c command) observeReceipt(d domain.Dossier, run domain.Run, errClass string) error {
-	if run.ShadowProposalID != nil || run.SampleReview() || run.DossierID == nil {
+	if run.Kind.In(domain.KindShadow, domain.KindSample) || run.DossierID == nil {
 		return nil
 	}
 	// No model is chosen for a verifier or merge run, and a proposer run is not routed.
@@ -1181,7 +1176,7 @@ func (c command) observeAcceptance(d domain.Dossier, passed bool) error {
 	var worker domain.Run
 	for _, run := range runs {
 		if !matches[run.ID] || (deliveredBy != "" && run.ID != deliveredBy) ||
-			run.Role != domain.RunWorker || run.ShadowProposalID != nil || run.IntentRev != d.Intent.Rev ||
+			run.Role != domain.RunWorker || run.Kind == domain.KindShadow || run.IntentRev != d.Intent.Rev ||
 			run.EndedAt == nil || run.Outcome == nil || *run.Outcome != domain.RunSucceeded {
 			continue
 		}

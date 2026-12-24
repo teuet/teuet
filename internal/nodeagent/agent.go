@@ -1108,7 +1108,7 @@ var ErrInterrupted = errors.New("interrupted by the person running teuet do")
 const interruptedReceiptTimeout = 5 * time.Second
 
 func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult) error {
-	receipt, err := a.runLeasedRun(ctx, *pull.Run, pull)
+	receipt, err := a.runLeasedRun(ctx, pull.Run.Classified(), pull)
 	if errors.Is(err, errRunEnded) {
 		// Only a model run carries usage; a verifier or merge has nothing to report.
 		if model := pull.Run.Role != domain.RunVerifier && pull.Run.Role != domain.RunMerge; model && receipt.RunID != "" &&
@@ -1550,7 +1550,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	if rt == nil {
 		return refusedRuntime(run.Runtime, a.cfg.NodeID)
 	}
-	isShadow := run.ShadowProposalID != nil && *run.ShadowProposalID != ""
+	isShadow := run.Kind == domain.KindShadow
 	liveReview := run.Role == domain.RunReviewer && !isShadow
 	readOnly := run.Role != domain.RunWorker || isShadow
 	prompt := brief
@@ -1835,7 +1835,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 	// Only the review of a delivery is judged by the facts of its findings. The review of a design,
 	// blind samples, rules and comments end with the disposition their brief asks for.
-	judged := liveReview && !pull.DesignReview && !run.CommentReview() && !run.SampleReview() && run.RuleReview() == ""
+	judged := liveReview && run.Kind == domain.KindItem && !pull.DesignReview && !run.CommentReview()
 	if judged && slices.Contains(rt.Handshake().Capabilities, plugin.CapabilityStructuredOutput) {
 		startReq.OutputSchema = reviewOutputSchema
 	}
@@ -2181,7 +2181,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 					stream.writeLine(note)
 				}
 			}
-			if review != nil && (pull.ReviewArtifact != "" || run.RuleReview() != "") {
+			if review != nil && (pull.ReviewArtifact != "" || run.Kind == domain.KindRuleReview) {
 				review.ArtifactSHA256 = pull.ReviewArtifact
 				receipt.Review = review
 				if run.CommentReview() {
@@ -2615,7 +2615,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	roots := a.repoRoots()
 	// The batch run (SPEC §4.11) is the one dossierless verifier run: the full suite on the
 	// head of the branch its brief names. Every other verifier run must name its dossier.
-	batchSuite := run.DossierID == nil && run.ShadowProposalID == nil
+	batchSuite := run.Kind == domain.KindBatchSuite
 	if run.DossierID == nil && !batchSuite {
 		return environmentFailure("verifier run lacks dossier id")
 	}

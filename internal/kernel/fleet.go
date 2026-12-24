@@ -619,7 +619,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 		run := pulled.Run
 		designArtifact = pulled.DesignArtifact
 		// Transition ready dossier open -> running on first worker lease grant (T2).
-		if run.DossierID != nil && run.ShadowProposalID == nil && !run.SampleReview() {
+		if run.DossierID != nil && !run.Kind.In(domain.KindShadow, domain.KindSample) {
 			d, err := c.tx.Dossier(ctx, *run.DossierID)
 			if err != nil {
 				return PullLeaseResult{}, err
@@ -1388,7 +1388,7 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 	}
 	runIDs := []domain.ID{}
 	for _, r := range runs {
-		if r.IntentRev == d.Intent.Rev && r.Role == domain.RunWorker && r.ShadowProposalID == nil {
+		if r.IntentRev == d.Intent.Rev && r.Role == domain.RunWorker && r.Kind != domain.KindShadow {
 			runIDs = append(runIDs, r.ID)
 		}
 	}
@@ -1456,7 +1456,7 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 			// Woken for a silent run: the decision replaces the worker that is still leased, also one
 			// that finishes its round on an earlier goal.
 			if i := slices.IndexFunc(runs, func(r domain.Run) bool {
-				return r.Role == domain.RunWorker && r.ShadowProposalID == nil && r.EndedAt == nil
+				return r.Role == domain.RunWorker && r.Kind != domain.KindShadow && r.EndedAt == nil
 			}); i >= 0 {
 				active := &runs[i]
 				if err := cmd.revokeRun(*active, "coordinator_"+string(decision.Decision)); err != nil {
@@ -2266,6 +2266,7 @@ func (c command) tryEnqueue(d domain.Dossier, role domain.RunRole, failoverFrom 
 // enqueueRun asks dispatch to queue one run and applies the wait-state consequence to
 // the dossier. A nil dossier marks a system-scoped run (proposer).
 func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (dispatch.EnqueueResult, error) {
+	req.Kind = req.AsRun().Kind
 	if req.Cause == "" {
 		cause, err := c.inferRunCause(dp, req)
 		if err != nil {
@@ -2275,7 +2276,7 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 	}
 
 	if dp != nil && dp.Operation() != "" && req.Role == domain.RunWorker {
-		if req.ShadowProposalID != nil {
+		if req.Kind == domain.KindShadow {
 			return dispatch.EnqueueResult{Cause: "an operation has no shadow run"}, nil
 		}
 		if held, err := c.holdOperation(*dp); held || err != nil {
@@ -2284,7 +2285,7 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 	}
 	req.Now, req.CAS = c.at, c.s.cfg.CAS
 	res, err := c.s.cfg.Dispatch.Enqueue(c.ctx, c.tx, req)
-	if err != nil || dp == nil || req.ShadowProposalID != nil || req.Role == domain.RunAuditor {
+	if err != nil || dp == nil || req.Kind.In(domain.KindShadow, domain.KindAudit) {
 		return res, err
 	}
 	d := *dp
@@ -2312,7 +2313,7 @@ func (c command) inferRunCause(dp *domain.Dossier, req dispatch.EnqueueRequest) 
 	if req.FailoverFrom != nil {
 		return domain.RunCauseInterrupted, nil
 	}
-	if dp == nil || req.Role != domain.RunWorker || req.ShadowProposalID != nil {
+	if dp == nil || req.Role != domain.RunWorker || req.Kind != domain.KindItem {
 		return domain.RunCauseFirst, nil
 	}
 	runs, err := c.tx.Runs(c.ctx, &dp.ID)
@@ -2322,7 +2323,7 @@ func (c command) inferRunCause(dp *domain.Dossier, req dispatch.EnqueueRequest) 
 	var last *domain.Run
 	for i := range runs {
 		r := &runs[i]
-		if r.Role != domain.RunWorker || r.ShadowProposalID != nil {
+		if r.Role != domain.RunWorker || r.Kind == domain.KindShadow {
 			continue
 		}
 		if last == nil || r.QueuedAt.After(last.QueuedAt) || (r.QueuedAt.Equal(last.QueuedAt) && r.ID > last.ID) {

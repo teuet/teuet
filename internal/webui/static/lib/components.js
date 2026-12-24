@@ -88,7 +88,6 @@ const STATUS_TONES = {
   dismissed: "muted",
   withdrawn: "muted",
   stopped: "muted",
-  rolled_back: "warn",
   rejected: "danger",
   reject: "danger",
   failed: "danger",

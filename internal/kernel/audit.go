@@ -344,7 +344,7 @@ func (c command) revokeQueuedSampleReview(id domain.ID, reason string) error {
 		return err
 	}
 	for _, run := range runs {
-		if run.SampleReview() && run.EndedAt == nil && run.LeaseEpoch == 0 {
+		if run.Kind == domain.KindSample && run.EndedAt == nil && run.LeaseEpoch == 0 {
 			if err := c.revokeRun(run, reason); err != nil {
 				return err
 			}
@@ -370,7 +370,7 @@ func (c command) sweepBlindSamples() error {
 	}
 	live := make(map[domain.ID]bool)
 	for _, r := range active {
-		if r.SampleReview() && r.DossierID != nil {
+		if r.Kind == domain.KindSample && r.DossierID != nil {
 			live[*r.DossierID] = true
 		}
 	}

@@ -275,7 +275,7 @@ func (c command) enqueueWorker(d domain.Dossier, pools []domain.PoolSnapshot) er
 		if err != nil {
 			return err
 		}
-		runs = slices.DeleteFunc(runs, func(run domain.Run) bool { return run.Role != domain.RunWorker || run.ShadowProposalID != nil })
+		runs = slices.DeleteFunc(runs, func(run domain.Run) bool { return run.Role != domain.RunWorker || run.Kind == domain.KindShadow })
 		slices.SortStableFunc(runs, func(a, b domain.Run) int { return a.QueuedAt.Compare(b.QueuedAt) })
 		if last := lastRun(runs); last != nil && handled[last.ID] == ruleResumed {
 			_, err := c.continueStopped(d, *last, true)
@@ -305,7 +305,7 @@ func (c command) sweepSilentRuns(pools []domain.PoolSnapshot) error {
 		return err
 	}
 	for _, run := range runs {
-		if run.Role != domain.RunWorker || run.DossierID == nil || run.ShadowProposalID != nil || !audit.Silent(run, pools, c.at) {
+		if run.Role != domain.RunWorker || run.Kind != domain.KindItem || !audit.Silent(run, pools, c.at) {
 			continue
 		}
 		c.s.processGoneMu.Lock()

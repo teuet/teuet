@@ -55,6 +55,7 @@ func SeedRun(t testing.TB, db store.Store, d domain.Dossier, role domain.RunRole
 			ID:             domain.ID(fmt.Sprintf("fixture-run-%06d", n)),
 			DossierID:      &cur.ID,
 			Role:           role,
+			Kind:           domain.KindItem,
 			Runtime:        "local",
 			NodeID:         nodeID,
 			LeaseEpoch:     1,

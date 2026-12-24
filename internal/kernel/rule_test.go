@@ -723,7 +723,7 @@ func TestRulesAutoProposalEmptyRoleBlockedFromReviewerBriefs(t *testing.T) {
 	f.clock.at = f.clock.at.AddDate(0, 0, 7)
 	probe("third")
 	sampleLease := pull(domain.RunReviewer)
-	equal(t, "sampled review", sampleLease.Run.SampleReview(), true)
+	equal(t, "sampled review", sampleLease.Run.Kind == domain.KindSample, true)
 	if strings.Contains(sampleLease.Brief, autoRuleText) {
 		t.Fatalf("unapproved empty-role rule reached sampled reviewer brief:\n%s", sampleLease.Brief)
 	}

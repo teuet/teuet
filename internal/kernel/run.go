@@ -75,7 +75,7 @@ func validCost(cost float64) bool {
 func accountedCost(runs []domain.Run) (total float64, basis domain.Basis) {
 	basis = domain.BasisMeasured
 	for _, run := range runs {
-		if run.ShadowProposalID != nil {
+		if run.Kind == domain.KindShadow {
 			continue
 		}
 		if run.Cost == nil {
@@ -286,12 +286,12 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 	if err := validateBundle(req, evidence); err != nil {
 		return receiptEvidence{}, err
 	}
-	if req.PatchIdentity != "" && (req.DeliverySHA256 == nil || run.ShadowProposalID != nil ||
+	if req.PatchIdentity != "" && (req.DeliverySHA256 == nil || run.Kind == domain.KindShadow ||
 		!domain.ValidDigest(req.PatchIdentity) || evidence.artifacts[*req.DeliverySHA256].Type != domain.ArtifactCommit) {
 		return receiptEvidence{}, invalid("patch identity requires a worker commit or delivery manifest")
 	}
 	if len(req.RepoPatchIdentities) > 0 {
-		if req.DeliverySHA256 == nil || run.ShadowProposalID != nil || len(req.RepoDeliveries) == 0 {
+		if req.DeliverySHA256 == nil || run.Kind == domain.KindShadow || len(req.RepoDeliveries) == 0 {
 			return receiptEvidence{}, invalid("repository patch identities require a multi-repository delivery")
 		}
 		for repoID, patch := range req.RepoPatchIdentities {
@@ -409,17 +409,17 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			return run, matchReceiptFingerprint(completion, evidence.fingerprint)
 		}
 		var d domain.Dossier
-		dossierless := run.DossierID == nil || run.ShadowProposalID != nil
-		isolated := dossierless || run.Role == domain.RunAuditor || run.SampleReview()
+		dossierless := run.DossierID == nil || run.Kind == domain.KindShadow
+		isolated := dossierless || run.Kind.In(domain.KindAudit, domain.KindSample)
 		// batchSuite is the one dossierless run that does carry probes: the full suite
 		// against main, with no dossier delivery to tie them to (SPEC §4, requirement 3).
-		batchSuite := run.DossierID == nil && run.ShadowProposalID == nil && run.Role == domain.RunVerifier
+		batchSuite := run.Kind == domain.KindBatchSuite
 		if dossierless {
-			if run.DossierID == nil && run.Role != domain.RunCoordinator && run.Role != domain.RunMerge && run.Role != domain.RunProposer && run.RuleReview() == "" && !batchSuite {
+			if run.DossierID == nil && run.Role != domain.RunCoordinator && run.Role != domain.RunMerge && run.Role != domain.RunProposer && run.Kind != domain.KindRuleReview && !batchSuite {
 				return domain.Run{}, invalid("local run lacks a dossier")
 			}
 			if !batchSuite && (len(req.Probes) > 0 || evidence.delivery != nil ||
-				(run.ShadowProposalID != nil && (len(evidence.hashes) > 0 || len(evidence.paths) > 0 || len(evidence.fileStats) > 0 || req.PatchWithheld != ""))) {
+				(run.Kind == domain.KindShadow && (len(evidence.hashes) > 0 || len(evidence.paths) > 0 || len(evidence.fileStats) > 0 || req.PatchWithheld != ""))) {
 				return domain.Run{}, invalid("isolated run cannot carry dossier delivery, probes or live changes")
 			}
 			if batchSuite && evidence.delivery != nil {
@@ -463,7 +463,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			if dossierless {
 				return saved, c.recordRuleReview(saved, req)
 			}
-			if saved.SampleReview() {
+			if saved.Kind == domain.KindSample {
 				if err := c.recordSampleReview(saved, req); err != nil {
 					return domain.Run{}, err
 				}
@@ -518,7 +518,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			if !ready || (d.State != domain.DossierRunning && d.State != domain.DossierDelivered) {
 				return domain.Run{}, invalid("dossier cannot accept delivery")
 			}
-			if run.ShadowProposalID == nil {
+			if run.Kind != domain.KindShadow {
 				design, err := dispatch.DesignState(ctx, c.tx, d)
 				if err != nil {
 					return domain.Run{}, err
@@ -1224,7 +1224,7 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		raw, _ := json.Marshal(shortcuts)
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ReceiptShortcutsField, After: raw})
 	}
-	if run.DossierID == nil || run.Role == domain.RunAuditor || run.SampleReview() {
+	if run.DossierID == nil || run.Kind.In(domain.KindAudit, domain.KindSample) {
 		ev.Detail.ArtifactHashes = evidence.hashes
 	} else if evidence.delivery != nil {
 		ev.Detail.ArtifactHashes = []domain.Hash{*evidence.delivery}
@@ -1268,7 +1268,7 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		raw, _ := json.Marshal(req.RepoPackagesBrokenOnBase)
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.RepoPackagesBrokenOnBaseField, After: raw})
 	}
-	if failed := failedChecks(req.Probes); len(failed) > 0 && run.BatchSuite().RepoID != "" {
+	if failed := failedChecks(req.Probes); len(failed) > 0 && run.Kind == domain.KindBatchSuite {
 		raw, _ := json.Marshal(failed)
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: failedChecksField, After: raw})
 	}
@@ -1624,7 +1624,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	}
 	active := make(map[domain.RunRole]bool)
 	for _, run := range runs {
-		if run.ShadowProposalID != nil || run.IntentRev != d.Intent.Rev {
+		if run.Kind == domain.KindShadow || run.IntentRev != d.Intent.Rev {
 			continue
 		}
 		active[run.Role] = active[run.Role] || run.EndedAt == nil
@@ -1790,7 +1790,7 @@ func (c command) scheduleProbeRetry(d domain.Dossier) error {
 // probesRunning reports whether a verifier of the present goal is queued or running.
 func probesRunning(runs []domain.Run, d domain.Dossier) bool {
 	return slices.ContainsFunc(runs, func(run domain.Run) bool {
-		return run.Role == domain.RunVerifier && run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil && run.EndedAt == nil
+		return run.Role == domain.RunVerifier && run.IntentRev == d.Intent.Rev && run.Kind != domain.KindShadow && run.EndedAt == nil
 	})
 }
 
@@ -1831,7 +1831,7 @@ func (c command) inconclusiveVerifiers(d domain.Dossier) (map[domain.ID]time.Tim
 func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclusive map[domain.ID]time.Time) (hold bool, failoverFrom *domain.ID, err error) {
 	var verifiers []domain.Run
 	for _, run := range runs {
-		if run.Role == domain.RunVerifier && run.ShadowProposalID == nil && run.IntentRev == d.Intent.Rev && run.EndedAt != nil {
+		if run.Role == domain.RunVerifier && run.Kind != domain.KindShadow && run.IntentRev == d.Intent.Rev && run.EndedAt != nil {
 			verifiers = append(verifiers, run)
 		}
 	}
@@ -1885,7 +1885,7 @@ func (c command) revocableRuns(id domain.ID, reason string, skip func(domain.Run
 	seen := make(map[domain.ID]bool)
 	var out []domain.Run
 	add := func(run domain.Run) {
-		if run.EndedAt != nil || skip(run) || seen[run.ID] || (preserveShadow && run.ShadowProposalID != nil) {
+		if run.EndedAt != nil || skip(run) || seen[run.ID] || (preserveShadow && run.Kind == domain.KindShadow) {
 			return
 		}
 		seen[run.ID] = true

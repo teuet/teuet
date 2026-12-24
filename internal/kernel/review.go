@@ -153,7 +153,7 @@ func (c command) retryOrEscalateDesignReview(d domain.Dossier) error {
 	}
 	failed := 0
 	for _, r := range runs {
-		if r.Role == domain.RunReviewer && r.IntentRev == d.Intent.Rev && r.ShadowProposalID == nil &&
+		if r.Role == domain.RunReviewer && r.IntentRev == d.Intent.Rev && r.Kind != domain.KindShadow &&
 			r.Outcome != nil && *r.Outcome == domain.RunFailed && (r.ErrorClass == "" || r.ErrorClass == "failure") {
 			failed++
 		}

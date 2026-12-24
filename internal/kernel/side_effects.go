@@ -74,7 +74,7 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 		if err != nil {
 			return CheckSideEffectResult{}, err
 		}
-		if run.ShadowProposalID != nil || run.Role == domain.RunAuditor || run.Role == domain.RunProposer {
+		if run.Kind.In(domain.KindShadow, domain.KindAudit) || run.Role == domain.RunProposer {
 			ev := c.event(domain.EventSideEffectFenceRejected, domain.EntitySideEffect, domain.ID(req.OpID), &req.DossierID)
 			ev.Detail.RelatedIDs = []domain.ID{req.RunID}
 			ev.Detail.ReasonCode = "read_only_run"
@@ -538,7 +538,7 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 		if err != nil {
 			return domain.SideEffect{}, err
 		}
-		if run.ShadowProposalID != nil || run.Role == domain.RunAuditor || run.Role == domain.RunProposer {
+		if run.Kind.In(domain.KindShadow, domain.KindAudit) || run.Role == domain.RunProposer {
 			return domain.SideEffect{}, ErrForbidden
 		}
 		if !ownsLease(run, req.LeaseEpoch, req.LeaseNonce) {

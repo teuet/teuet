@@ -121,7 +121,7 @@ func (c command) continueUnread(d domain.Dossier) (domain.Dossier, error) {
 	}
 	// A reviewer that ended without success has left its messages to the next one.
 	reviewerAhead := !review.Cleared && !slices.ContainsFunc(review.Runs, func(run domain.Run) bool {
-		return run.Role == domain.RunReviewer && run.ShadowProposalID == nil && review.Matches[run.ID] &&
+		return run.Role == domain.RunReviewer && run.Kind != domain.KindShadow && review.Matches[run.ID] &&
 			(run.Outcome == nil || *run.Outcome == domain.RunSucceeded)
 	})
 	if reviewerAhead && !slices.ContainsFunc(pending, func(m domain.Steer) bool { return !dispatch.ForReviewer(m) }) {
@@ -134,7 +134,7 @@ func (c command) continueUnread(d domain.Dossier) (domain.Dossier, error) {
 	if landing, err := c.landing(d); err != nil || landing {
 		return d, err
 	}
-	if err := c.revokeRunsWhere(d.ID, unreadMessage, func(run domain.Run) bool { return run.ShadowProposalID != nil }); err != nil {
+	if err := c.revokeRunsWhere(d.ID, unreadMessage, func(run domain.Run) bool { return run.Kind == domain.KindShadow }); err != nil {
 		return d, err
 	}
 	if err := c.withdrawMergeAsks(d.ID); err != nil {
@@ -555,7 +555,7 @@ func (c *steerEffects) planSteer(d domain.Dossier, event domain.Steer) (*correct
 		}
 		plan.revokeReason = "intent_revised"
 		plan.revokeRuns, err = c.revocableRuns(d.ID, plan.revokeReason, func(r domain.Run) bool {
-			return !c.now && r.LeaseEpoch > 0 && r.Role == domain.RunWorker && r.ShadowProposalID == nil
+			return !c.now && r.LeaseEpoch > 0 && r.Role == domain.RunWorker && r.Kind != domain.KindShadow
 		})
 		if err != nil {
 			return nil, err
@@ -647,7 +647,7 @@ func (c *steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.
 	}
 	if saved.Intent.Rev != d.Intent.Rev && dispatch.WorkerStateReady(saved) && len(c.ended) > 0 && len(c.continuing) == 0 {
 		for _, run := range before {
-			if run.Role == domain.RunWorker && run.ShadowProposalID == nil && slices.Contains(c.ended, run.ID) {
+			if run.Role == domain.RunWorker && run.Kind != domain.KindShadow && slices.Contains(c.ended, run.ID) {
 				if _, err := c.tryEnqueue(saved, domain.RunWorker, nil, domain.RunFromSteer, nil); err != nil {
 					return domain.Dossier{}, err
 				}
@@ -863,7 +863,7 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 func activeWorkerRun(runs []domain.Run, intentRev domain.Revision) *domain.Run {
 	for i := range runs {
 		run := runs[i]
-		if run.Role == domain.RunWorker && run.EndedAt == nil && run.IntentRev == intentRev && run.ShadowProposalID == nil {
+		if run.Role == domain.RunWorker && run.EndedAt == nil && run.IntentRev == intentRev && run.Kind != domain.KindShadow {
 			return &runs[i]
 		}
 	}

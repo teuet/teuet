@@ -118,7 +118,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 	coordinatorProviderWait := make(map[domain.ID]bool)
 	shardProviderWait := make(map[domain.ID]bool)
 	for i, r := range runs {
-		if r.EndedAt != nil || r.ShadowProposalID != nil || r.Role == domain.RunAuditor {
+		if r.EndedAt != nil || r.Kind.In(domain.KindShadow, domain.KindAudit) {
 			continue
 		}
 		coordinatorWait := r.Role == domain.RunCoordinator &&
@@ -361,7 +361,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 	stalledByRole := make(map[string][]domain.ID)
 	stalledCount := make(map[string]int)
 	for _, r := range runs {
-		if r.LeaseEpoch == 0 && r.EndedAt == nil && !r.SampleReview() && at.Sub(r.QueuedAt) >= DispatchStallAfter {
+		if r.LeaseEpoch == 0 && r.EndedAt == nil && r.Kind != domain.KindSample && at.Sub(r.QueuedAt) >= DispatchStallAfter {
 			if providerWait[r.ID] {
 				continue // idle is not stalled: the run waits on provider capacity
 			}

@@ -157,7 +157,7 @@ func TestFleetRecordRoundTripsAndReopen(t *testing.T) {
 		ReservedCost:   0.40,
 		QueuedAt:       now,
 		Provenance:     ptr(domain.RunFromScheduled),
-	}
+	}.Classified()
 	leasedRun := domain.Run{
 		ID:                   "run-02",
 		DossierID:            &d1.ID,
@@ -178,7 +178,7 @@ func TestFleetRecordRoundTripsAndReopen(t *testing.T) {
 		IntentRev:            1,
 		ReservedCost:         0.25,
 		QueuedAt:             now,
-	}
+	}.Classified()
 	coordRun := domain.Run{
 		ID:             "run-03",
 		Role:           domain.RunCoordinator,
@@ -194,7 +194,7 @@ func TestFleetRecordRoundTripsAndReopen(t *testing.T) {
 		IntentRev:      0,
 		ReservedCost:   0.50,
 		QueuedAt:       now,
-	}
+	}.Classified()
 	mergeRun := domain.Run{
 		ID:             "run-04",
 		Role:           domain.RunMerge,
@@ -208,7 +208,7 @@ func TestFleetRecordRoundTripsAndReopen(t *testing.T) {
 		IntentRev:      0,
 		ReservedCost:   0,
 		QueuedAt:       now,
-	}
+	}.Classified()
 
 	claim1 := domain.PathClaim{
 		ID: "claim-a", RepoID: repo.ID, DossierID: d1.ID, RunID: leasedRun.ID,
@@ -426,7 +426,7 @@ func TestFleetRecordHeartbeatNonAuditAndLeaseExtension(t *testing.T) {
 		ID: "run-queued", DossierID: &d1.ID, Role: domain.RunWorker, Runtime: "codex",
 		NodeID: "", LeaseEpoch: 0,
 		RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", IntentRev: 1, ReservedCost: 0.2, QueuedAt: t0,
-	}
+	}.Classified()
 
 	must(t, db.Update(ctx, func(tx Tx) error {
 		must(t, tx.InsertNode(ctx, node2, event("ev-n2", domain.EventNodeRegistered, domain.EntityNode, node2.ID)))
@@ -608,7 +608,7 @@ func TestFleetLeaseGrantOutboxRollbackAndStaleEpochs(t *testing.T) {
 		Model: ptr("model-mid"), ModelTier: ptr(string(domain.TierMid)),
 		NodeID: "", LeaseEpoch: 0,
 		RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", IntentRev: 1, ReservedCost: 0.5, QueuedAt: t0,
-	}
+	}.Classified()
 	must(t, db.Update(ctx, func(tx Tx) error {
 		return tx.InsertRun(ctx, queued, event("ev-queued", domain.EventRunQueued, domain.EntityRun, queued.ID))
 	}))

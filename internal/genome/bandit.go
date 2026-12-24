@@ -849,7 +849,7 @@ func AuthorPool(ctx context.Context, r store.Reader, d domain.Dossier, role doma
 			}
 			// A worker that stopped after its commit reports it with a failed run (SPEC §4.5), and a
 			// reviewer links the commit of its own repair (SPEC §4.4).
-			if run.Role != domain.RunWorker && run.Role != domain.RunReviewer || run.ShadowProposalID != nil || run.Runtime == "" ||
+			if run.Role != domain.RunWorker && run.Role != domain.RunReviewer || run.Kind == domain.KindShadow || run.Runtime == "" ||
 				run.Outcome == nil || *run.Outcome != domain.RunSucceeded && *run.Outcome != domain.RunFailed {
 				continue
 			}
@@ -878,7 +878,7 @@ func latestWorkerRun(runs []domain.Run, intentRev *domain.Revision) (domain.Run,
 	var best *domain.Run
 	for i := range runs {
 		r := &runs[i]
-		if r.Role != domain.RunWorker || r.ShadowProposalID != nil || r.Runtime == "" ||
+		if r.Role != domain.RunWorker || r.Kind == domain.KindShadow || r.Runtime == "" ||
 			(intentRev != nil && r.IntentRev != *intentRev) {
 			continue
 		}
@@ -1042,7 +1042,7 @@ func sortRouterPayload(p *domain.RouterStatePayload) {
 }
 
 func isCompletedLiveRun(r domain.Run) bool {
-	if r.ShadowProposalID != nil || r.EndedAt == nil || r.Outcome == nil {
+	if r.Kind == domain.KindShadow || r.EndedAt == nil || r.Outcome == nil {
 		return false
 	}
 	return *r.Outcome == domain.RunSucceeded || *r.Outcome == domain.RunFailed

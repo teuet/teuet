@@ -191,7 +191,7 @@ func itemResults(ctx context.Context, r store.Reader, dossiers []domain.Dossier)
 	firstAccepted := make(map[domain.ID]domain.Run) // the run behind the first acceptance
 	tokens := make(map[domain.ID]*int64)
 	for _, run := range runs {
-		if run.DossierID == nil || run.ShadowProposalID != nil || run.ShadowOfRunID != nil || run.SampleReview() {
+		if run.DossierID == nil || run.Kind.In(domain.KindShadow, domain.KindSample) {
 			continue
 		}
 		id := *run.DossierID

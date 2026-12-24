@@ -132,8 +132,9 @@ Invariants: **D1** an item belongs to exactly one KR. **D2** unregistered reposi
 
 | Field | Type | Notes |
 |---|---|---|
-| `id`, `dossier_id?` | | `dossier_id` is null only for system-scoped runs (auditor sampling, proposer). |
+| `id`, `dossier_id?` | | `dossier_id` is null for coordinators, proposers, audits of a random sample, reviews of a rule (§6.5) and batch suites (§4.11). |
 | `role` | enum{worker, reviewer, coordinator, auditor, proposer, verifier, merge} | `verifier` and `merge` use no model. |
+| `kind` | enum{item, shadow, audit, sample, rule_review, batch_suite, fleet} | Not stored: set from role, item, proposal and trigger when the run is created, read or received. `item` works on its item, `shadow` tries out a proposal (§6.4), `sample` is a blind review (§5.6), `fleet` is any other run without an item. |
 | `runtime`, `model`, `model_tier`, `pool_id` | | Chosen at the lease (§4.3); none before it, and none ever for `verifier` and `merge`. |
 | `node_id`, `lease_epoch` | ref, int | §8.3. |
 | `router_state_ver`, `policy_pack_ver`, `known_version`, `intent_rev` | | What the run was actually given: genome (§6.6), space page (§1.4, 0 when empty), goal revision. |

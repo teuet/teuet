@@ -73,7 +73,7 @@ func DesignState(ctx context.Context, r store.Reader, d domain.Dossier) (DesignS
 	var firstWorker *domain.Run
 	for i := range runs {
 		rn := &runs[i]
-		if rn.Role != domain.RunWorker || rn.IntentRev != d.Intent.Rev || rn.ShadowProposalID != nil {
+		if rn.Role != domain.RunWorker || rn.IntentRev != d.Intent.Rev || rn.Kind == domain.KindShadow {
 			continue
 		}
 		if rn.EndedAt != nil {

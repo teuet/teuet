@@ -46,13 +46,13 @@ func newQueueKey(run domain.Run, d domain.Dossier, objective int, started, weekl
 		key.sample = 1
 	}
 	switch {
-	case run.ShadowProposalID != nil:
-	case run.SampleReview():
+	case run.Kind == domain.KindShadow:
+	case run.Kind == domain.KindSample:
 		key.rank = 1
 	case run.Role == domain.RunMerge, run.Role == domain.RunVerifier, run.Role == domain.RunReviewer,
-		run.DossierID != nil && (run.Role == domain.RunAuditor || run.Role == domain.RunWorker && started):
+		run.Role == domain.RunAuditor && run.DossierID != nil, run.Role == domain.RunWorker && started:
 		key.rank = 0
-	case run.DossierID != nil && run.Role == domain.RunWorker:
+	case run.Role == domain.RunWorker:
 		key.rank = 2
 	}
 	return key

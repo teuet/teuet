@@ -117,7 +117,7 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 		}
 	}
 	for _, run := range runs {
-		if f := facts[ptrID(run.DossierID)]; f != nil && run.ShadowOfRunID == nil {
+		if f := facts[ptrID(run.DossierID)]; f != nil && run.Kind != domain.KindShadow {
 			f.runs = append(f.runs, run)
 		}
 	}
@@ -410,7 +410,7 @@ func enrichDesignStep(d domain.Dossier, f *dossierFacts, dlinks []domain.Artifac
 	var firstWorker *domain.Run
 	for i := range f.runs {
 		rn := &f.runs[i]
-		if rn.Role == domain.RunWorker && rn.IntentRev == d.Intent.Rev && rn.ShadowProposalID == nil {
+		if rn.Role == domain.RunWorker && rn.IntentRev == d.Intent.Rev && rn.Kind != domain.KindShadow {
 			if firstWorker == nil || rn.QueuedAt.Before(firstWorker.QueuedAt) || (rn.QueuedAt.Equal(firstWorker.QueuedAt) && rn.ID < firstWorker.ID) {
 				firstWorker = rn
 			}

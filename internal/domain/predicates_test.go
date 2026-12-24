@@ -365,3 +365,31 @@ func TestPhase2DomainHelpers(t *testing.T) {
 		}
 	}
 }
+
+func TestRunKind(t *testing.T) {
+	item, sample := new(ID("item")), string(TriggerRandomSample)
+	for _, tc := range []struct {
+		name string
+		run  Run
+		want RunKind
+	}{
+		{"worker", Run{Role: RunWorker, DossierID: item}, KindItem},
+		{"reviewer", Run{Role: RunReviewer, DossierID: item}, KindItem},
+		{"comment review", Run{Role: RunReviewer, DossierID: item, TriggerKind: string(TriggerDelivered)}, KindItem},
+		{"verifier", Run{Role: RunVerifier, DossierID: item}, KindItem},
+		{"merge", Run{Role: RunMerge, DossierID: item}, KindItem},
+		{"shadow", Run{Role: RunWorker, DossierID: item, ShadowProposalID: new(ID("proposal"))}, KindShadow},
+		{"item audit", Run{Role: RunAuditor, DossierID: item}, KindAudit},
+		{"drawn audit", Run{Role: RunAuditor, DossierID: item, TriggerKind: sample}, KindAudit},
+		{"audit without item", Run{Role: RunAuditor}, KindAudit},
+		{"blind sample", Run{Role: RunReviewer, DossierID: item, TriggerKind: sample}, KindSample},
+		{"rule review", Run{Role: RunReviewer, TriggerKind: RuleReviewKind("rule")}, KindRuleReview},
+		{"batch suite", Run{Role: RunVerifier, TriggerKind: BatchSuiteKind(RepoBranch{"repo", "refs/heads/main"})}, KindBatchSuite},
+		{"coordinator", Run{Role: RunCoordinator}, KindFleet},
+		{"proposer", Run{Role: RunProposer}, KindFleet},
+	} {
+		if got := tc.run.Classified().Kind; got != tc.want {
+			t.Errorf("%s: kind %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

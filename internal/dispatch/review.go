@@ -116,7 +116,7 @@ func collectReviewFacts(d domain.Dossier, runs []domain.Run, history []domain.Au
 		verdicts: make(map[domain.Hash][]domain.Verdict),
 	}
 	for _, run := range runs {
-		if run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil && !run.SampleReview() {
+		if run.IntentRev == d.Intent.Rev && !run.Kind.In(domain.KindShadow, domain.KindSample) {
 			f.runs[run.ID] = run
 		}
 	}
@@ -301,7 +301,7 @@ func reviewerRaised(ctx context.Context, tx store.Reader, d domain.Dossier, runs
 	}
 	reviewerRuns := make(map[domain.ID]bool)
 	for _, run := range runs {
-		if run.Role == domain.RunReviewer && run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil && !run.SampleReview() {
+		if run.Role == domain.RunReviewer && run.IntentRev == d.Intent.Rev && !run.Kind.In(domain.KindShadow, domain.KindSample) {
 			reviewerRuns[run.ID] = true
 		}
 	}

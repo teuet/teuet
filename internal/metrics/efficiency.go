@@ -220,7 +220,7 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 func TierPredictability(dossiers []domain.Dossier, runs []domain.Run, window domain.TimeRange, asOf time.Time) []domain.TierPredictability {
 	runsByDossier := make(map[domain.ID][]domain.Run)
 	for _, run := range runs {
-		if run.DossierID == nil || run.ShadowProposalID != nil || run.SampleReview() {
+		if run.DossierID == nil || run.Kind.In(domain.KindShadow, domain.KindSample) {
 			continue
 		}
 		runsByDossier[*run.DossierID] = append(runsByDossier[*run.DossierID], run)

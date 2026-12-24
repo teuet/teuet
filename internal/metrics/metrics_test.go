@@ -270,7 +270,11 @@ func (r *reader) Asks(context.Context, *domain.ID) ([]domain.Ask, error) {
 }
 
 func (r *reader) Runs(context.Context, *domain.ID) ([]domain.Run, error) {
-	return r.runs, r.readError("runs")
+	runs := slices.Clone(r.runs)
+	for i := range runs {
+		runs[i] = runs[i].Classified()
+	}
+	return runs, r.readError("runs")
 }
 
 func (r *reader) Repositories(context.Context) ([]domain.Repository, error) {

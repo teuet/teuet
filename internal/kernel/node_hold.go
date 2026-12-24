@@ -46,7 +46,7 @@ func (c command) releaseNodeHold(d domain.Dossier, force bool) (domain.Dossier, 
 	}
 	var last *domain.Run
 	for i, run := range runs {
-		if run.Role != domain.RunVerifier || run.ShadowProposalID != nil || run.IntentRev != d.Intent.Rev {
+		if run.Role != domain.RunVerifier || run.Kind == domain.KindShadow || run.IntentRev != d.Intent.Rev {
 			continue
 		}
 		if run.EndedAt == nil {

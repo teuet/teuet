@@ -166,7 +166,7 @@ func TestWorkerHistoryThirdRoundAndReviewerIsolation(t *testing.T) {
 	}
 
 	// Blind-sample review stays clean: neither objections nor author's words.
-	sampleBrief, err := (&scheduler{}).renderLeaseBrief(ctx, tx, &d, domain.Run{Role: domain.RunReviewer, TriggerKind: string(domain.TriggerRandomSample)}, nil, nil, nil)
+	sampleBrief, err := (&scheduler{}).renderLeaseBrief(ctx, tx, &d, domain.Run{Role: domain.RunReviewer, TriggerKind: string(domain.TriggerRandomSample)}.Classified(), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("renderLeaseBrief(sample): %v", err)
 	}

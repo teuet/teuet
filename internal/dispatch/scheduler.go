@@ -28,29 +28,7 @@ type scheduler struct {
 	genome genome.Router
 }
 
-func normalizeIDPtr(id *domain.ID) *domain.ID {
-	if id == nil || *id == "" {
-		return nil
-	}
-	v := *id
-	return &v
-}
-
-func sameShadowScope(a, b *domain.ID) bool {
-	na, nb := normalizeIDPtr(a), normalizeIDPtr(b)
-	if na == nil && nb == nil {
-		return true
-	}
-	if na == nil || nb == nil {
-		return false
-	}
-	return *na == *nb
-}
-
-func isSystemScopedRole(role domain.RunRole) bool {
-	// RunVerifier joins this set only for the batch run of a branch (SPEC §4.11).
-	return role == domain.RunProposer || role == domain.RunAuditor || role == domain.RunVerifier
-}
+func sameID(a, b *domain.ID) bool { return a == b || a != nil && b != nil && *a == *b }
 
 func roleEligibleForState(role domain.RunRole, state domain.DossierState) bool {
 	switch role {
@@ -259,11 +237,9 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		return EnqueueResult{}, fmt.Errorf("dispatch: unknown run role %q", role)
 	}
 
-	shadowProposalID := normalizeIDPtr(req.ShadowProposalID)
-	shadowOfRunID := normalizeIDPtr(req.ShadowOfRunID)
-	isShadow := shadowProposalID != nil
-	asRun := domain.Run{Role: role, TriggerKind: req.TriggerKind}
-	isSample := asRun.SampleReview()
+	asRun := req.AsRun()
+	kind := asRun.Kind
+	beside := kind.In(domain.KindShadow, domain.KindSample) // not one of the item's own runs
 
 	replaces := func(id domain.ID) bool { return req.FailoverFrom != nil && *req.FailoverFrom == id }
 
@@ -272,7 +248,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	var dossierRuns []domain.Run
 	var kr domain.KeyResult
 
-	if req.DossierID == "" && (isSystemScopedRole(role) || asRun.RuleReview() != "") && !isShadow {
+	if req.DossierID == "" && (kind.In(domain.KindAudit, domain.KindRuleReview, domain.KindBatchSuite) || kind == domain.KindFleet && role == domain.RunProposer) {
 		allRuns, err := tx.Runs(ctx, nil)
 		if err != nil {
 			return EnqueueResult{}, err
@@ -295,7 +271,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		if err != nil {
 			return EnqueueResult{}, err
 		}
-		if wait, cause, err := itemHold(ctx, tx, d, kr, role, isShadow || isSample); err != nil || cause != "" {
+		if wait, cause, err := itemHold(ctx, tx, d, kr, role, beside); err != nil || cause != "" {
 			return EnqueueResult{WaitReason: wait, Cause: cause}, err
 		}
 
@@ -305,7 +281,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		}
 		for _, existing := range dossierRuns {
 			if existing.EndedAt == nil && existing.Role == role && existing.IntentRev == d.Intent.Rev &&
-				!replaces(existing.ID) && sameShadowScope(existing.ShadowProposalID, shadowProposalID) {
+				!replaces(existing.ID) && sameID(existing.ShadowProposalID, req.ShadowProposalID) {
 				return EnqueueResult{
 					Queued:     false,
 					WaitReason: domain.WaitNone,
@@ -330,7 +306,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		dossierPtr = &dossierVal
 	}
 
-	if role == domain.RunWorker && dossierPtr != nil && !isShadow {
+	if role == domain.RunWorker && kind == domain.KindItem {
 		design, err := DesignState(ctx, tx, *dossierPtr)
 		if err != nil {
 			return EnqueueResult{}, err
@@ -360,7 +336,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 					Cause:      "delivery artifact required before review",
 				}, nil
 			}
-			if isSample {
+			if kind == domain.KindSample {
 				if now.Before(sampleReviewAfter(dossierRuns, dossierPtr.Intent.Rev, kr)) {
 					return EnqueueResult{Cause: "sample review retry backoff"}, nil
 				}
@@ -372,7 +348,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 					return EnqueueResult{Cause: "confirmed delivery has no review checkout"}, nil
 				}
 			}
-			if !isShadow && !isSample && req.TriggerKind != string(domain.TriggerDelivered) {
+			if !beside && req.TriggerKind != string(domain.TriggerDelivered) {
 				review, err := DeliveryReview(ctx, tx, *dossierPtr)
 				if err != nil {
 					return EnqueueResult{}, err
@@ -384,7 +360,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		}
 	}
 
-	if role == domain.RunMerge && dossierPtr != nil && req.ShadowProposalID == nil {
+	if role == domain.RunMerge && kind == domain.KindItem {
 		review, err := DeliveryReview(ctx, tx, *dossierPtr)
 		if err != nil {
 			return EnqueueResult{}, err
@@ -415,7 +391,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		}
 	}
 
-	if isSample {
+	if kind == domain.KindSample {
 		if pools, err = sampleReviewPools(ctx, tx, dossierRuns, pools); err != nil {
 			return EnqueueResult{}, err
 		}
@@ -448,8 +424,8 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 			return EnqueueResult{WaitReason: domain.WaitL3, Cause: PlatformRefused}, nil
 		}
 	}
-	filtered := filterArms(servingNodes(nodes, asRun), pools, dossierPtr, role, raised, budget.capReached(dossierVal, role, isShadow || isSample), countInFlight(active), now, exclude, nil)
-	if len(filtered.survivors) == 0 && !((isSample || asRun.RuleReview() != "") && filtered.waitReason == domain.WaitQuota) {
+	filtered := filterArms(servingNodes(nodes, asRun), pools, dossierPtr, role, raised, budget.capReached(dossierVal, role, beside), countInFlight(active), now, exclude, nil)
+	if len(filtered.survivors) == 0 && !(kind.In(domain.KindSample, domain.KindRuleReview) && filtered.waitReason == domain.WaitQuota) {
 		cause := filtered.cause
 		if len(filtered.missing) > 0 {
 			if cause, err = repoWait(ctx, tx, filtered.missing); err != nil {
@@ -469,8 +445,8 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	}
 
 	policyVer := ""
-	if isShadow {
-		policyVer = "proposal:" + string(*shadowProposalID)
+	if kind == domain.KindShadow {
+		policyVer = "proposal:" + string(*req.ShadowProposalID)
 	} else if dossierPtr != nil && dossierPtr.PolicyPackVer != "" {
 		policyVer = dossierPtr.PolicyPackVer
 	} else if s.genome != nil {
@@ -489,16 +465,8 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	}
 
 	triggerKind := strings.TrimSpace(req.TriggerKind)
-	if isShadow && triggerKind == "" {
+	if kind == domain.KindShadow && triggerKind == "" {
 		triggerKind = "shadow"
-	}
-
-	var dossierIDPtr *domain.ID
-	var intentRev domain.Revision
-	if dossierPtr != nil {
-		id := dossierPtr.ID
-		dossierIDPtr = &id
-		intentRev = dossierPtr.Intent.Rev
 	}
 
 	cause := req.Cause
@@ -511,7 +479,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	}
 
 	var resumeNode, resumeRun domain.ID
-	if (role == domain.RunWorker || role == domain.RunReviewer && !isSample) && !isShadow && dossierPtr != nil {
+	if kind == domain.KindItem && (role == domain.RunWorker || role == domain.RunReviewer) {
 		prev, err := predecessor(ctx, tx, dossierVal, role, dossierRuns, priorEnd)
 		if err != nil {
 			return EnqueueResult{}, err
@@ -527,19 +495,20 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	}
 	run := domain.Run{
 		ID:               s.ids.NewID(),
-		DossierID:        dossierIDPtr,
+		DossierID:        asRun.DossierID,
 		Role:             role,
+		Kind:             kind,
 		Cause:            cause,
 		LowestEffort:     req.LowestEffort,
 		RouterStateVer:   RouterStateVer,
 		PolicyPackVer:    policyVer,
-		IntentRev:        intentRev,
+		IntentRev:        dossierVal.Intent.Rev,
 		ReservedCost:     budget.reservation(dossierVal, role, reservedTier),
 		QueuedAt:         now,
 		FailoverFrom:     req.FailoverFrom,
 		Provenance:       &prov,
-		ShadowProposalID: shadowProposalID,
-		ShadowOfRunID:    shadowOfRunID,
+		ShadowProposalID: req.ShadowProposalID,
+		ShadowOfRunID:    req.ShadowOfRunID,
 		TriggerKind:      triggerKind,
 		ResumeNodeID:     resumeNode,
 		ResumeRunID:      resumeRun,
@@ -576,7 +545,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		Kind:       eventKind,
 		EntityKind: domain.EntityRun,
 		EntityID:   run.ID,
-		DossierID:  dossierIDPtr,
+		DossierID:  asRun.DossierID,
 		Actor:      kernelPrincipal,
 		At:         now,
 		Detail:     detail,
@@ -631,7 +600,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 	inFlightByPool := countInFlight(allRuns)
 	var queued []domain.Run
 	for _, r := range allRuns {
-		if t := req.Target; t != nil && (r.Role != t.Role || r.ShadowProposalID != nil ||
+		if t := req.Target; t != nil && (r.Role != t.Role || r.Kind == domain.KindShadow ||
 			r.DossierID == nil || *r.DossierID != t.DossierID || r.IntentRev != t.IntentRev) {
 			continue
 		}
@@ -674,7 +643,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 
 	// A sampled item is confirmed, so it is not among them.
 	for _, r := range allRuns {
-		if r.SampleReview() && r.DossierID != nil {
+		if r.Kind == domain.KindSample && r.DossierID != nil {
 			d, err := tx.Dossier(ctx, *r.DossierID)
 			if err != nil {
 				return PullResult{}, err
@@ -683,7 +652,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		}
 	}
 	weekly := func(r domain.Run) bool {
-		return r.SampleReview() && r.DossierID != nil && krByID[dossierByID[*r.DossierID].KRID].Recheck == ""
+		return r.Kind == domain.KindSample && r.DossierID != nil && krByID[dossierByID[*r.DossierID].KRID].Recheck == ""
 	}
 
 	allClaims, err := tx.PathClaims(ctx, nil)
@@ -717,13 +686,13 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		if r.DossierID != nil {
 			d = dossierByID[*r.DossierID]
 			kind, scope = "KR", string(d.KRID)
-			if r.Role == domain.RunWorker && r.ShadowProposalID == nil {
+			if r.Role == domain.RunWorker && r.Kind != domain.KindShadow {
 				runs, err := loadDossierRuns(*r.DossierID)
 				if err != nil {
 					return PullResult{}, err
 				}
 				started = slices.ContainsFunc(runs, func(prev domain.Run) bool {
-					return prev.Role == domain.RunWorker && prev.ShadowProposalID == nil && prev.LeaseEpoch > 0
+					return prev.Role == domain.RunWorker && prev.Kind != domain.KindShadow && prev.LeaseEpoch > 0
 				})
 			}
 		}
@@ -787,7 +756,7 @@ queue:
 		var publicationComplete bool
 		if run.DossierID != nil {
 			d, ok := dossierByID[*run.DossierID]
-			if !ok && (run.ShadowProposalID != nil || run.Role == domain.RunVerifier) {
+			if !ok && (run.Kind == domain.KindShadow || run.Role == domain.RunVerifier) {
 				// A shadow run (SPEC §6.3) and a post-merge
 				// verifier on a confirmed item (SPEC §3.2) target dossiers outside the live
 				// set above; fetch them directly by id and let itemHold enforce eligibility.
@@ -807,7 +776,7 @@ queue:
 			if d.Intent.Rev != run.IntentRev {
 				continue
 			}
-			if _, cause, err := itemHold(ctx, tx, d, krByID[d.KRID], run.Role, run.ShadowProposalID != nil || run.SampleReview()); err != nil {
+			if _, cause, err := itemHold(ctx, tx, d, krByID[d.KRID], run.Role, run.Kind.In(domain.KindShadow, domain.KindSample)); err != nil {
 				return PullResult{}, err
 			} else if cause != "" {
 				continue
@@ -833,7 +802,7 @@ queue:
 					return PullResult{}, err
 				}
 				reviewed := review.Cleared
-				if grant != nil && !reviewed && !review.SmallPending && run.ShadowProposalID == nil && pinned == nil && d.State != domain.DossierConfirmed {
+				if grant != nil && !reviewed && !review.SmallPending && run.Kind != domain.KindShadow && pinned == nil && d.State != domain.DossierConfirmed {
 					// Safety net: a queued verifier or merge stranded on
 					// an unreviewed delivery -- most often a rework the kernel's own queueing
 					// missed -- must not wait on a reviewer run that nothing ever queues. Queue
@@ -883,7 +852,7 @@ queue:
 					}
 				}
 			}
-			if run.ShadowProposalID != nil {
+			if run.Kind == domain.KindShadow {
 				p, err := tx.Proposal(ctx, *run.ShadowProposalID)
 				if err != nil {
 					return PullResult{}, err
@@ -893,7 +862,7 @@ queue:
 				}
 			}
 			// At most one merge run per repository is leased at a time (SPEC §4.9).
-			if run.ShadowProposalID == nil && run.Role == domain.RunMerge {
+			if run.Kind != domain.KindShadow && run.Role == domain.RunMerge {
 				for _, target := range d.RepoTargets {
 					if owner := merging[target.RepoID]; owner != "" {
 						if waits != nil {
@@ -903,7 +872,7 @@ queue:
 					}
 				}
 			}
-			if run.SampleReview() {
+			if run.Kind == domain.KindSample {
 				// At most one review of the weekly draw holds a live lease (SPEC §5.6).
 				if weekly(run) && sampleBusy {
 					continue
@@ -932,7 +901,6 @@ queue:
 		if dossierPtr != nil {
 			dossier = *dossierPtr
 		}
-		isShadow := run.ShadowProposalID != nil
 		raised, err := tierFlag(ctx, tx, dossierPtr, run, dossierRunsCache[dossier.ID])
 		if err != nil {
 			return PullResult{}, err
@@ -952,7 +920,7 @@ queue:
 				}
 				budget = NewBudgetFacts([]domain.Dossier{dossier}, dossierRuns, now, run.ID)
 			}
-			if budget.capReached(dossier, run.Role, isShadow || run.SampleReview()) != "" {
+			if budget.capReached(dossier, run.Role, run.Kind.In(domain.KindShadow, domain.KindSample)) != "" {
 				continue
 			}
 		}
@@ -1008,7 +976,7 @@ queue:
 		if selected.node.ID != req.NodeID || grant == nil {
 			used.start(run.Role, selected.node.ID, dossier.KRID, selected.pool.Runtime)
 			sampleBusy = sampleBusy || weekly(run)
-			if run.Role == domain.RunMerge && run.ShadowProposalID == nil {
+			if run.Role == domain.RunMerge && run.Kind != domain.KindShadow {
 				for _, target := range dossier.RepoTargets {
 					merging[target.RepoID] = dossier.ID
 				}
@@ -1066,8 +1034,8 @@ queue:
 				return PullResult{}, err
 			}
 		}
-		if leased.Role == domain.RunReviewer && leased.RuleReview() == "" || leased.Role == domain.RunAuditor {
-			if leased.SampleReview() || selected.otherVendor {
+		if leased.Role == domain.RunReviewer && leased.Kind != domain.KindRuleReview || leased.Role == domain.RunAuditor {
+			if leased.Kind == domain.KindSample || selected.otherVendor {
 				leased.ReviewerIndependence = domain.ReviewerCrossVendor
 			} else {
 				leased.ReviewerIndependence = domain.ReviewerSessionOnly
@@ -1102,15 +1070,15 @@ queue:
 			leaseEv.Detail.RelatedIDs = []domain.ID{leased.PoolID}
 		}
 		var design DesignStatus
-		if dossierPtr != nil && leased.ShadowProposalID == nil && !leased.SampleReview() &&
+		if leased.Kind == domain.KindItem &&
 			(leased.Role == domain.RunWorker || leased.Role == domain.RunReviewer) {
 			design, err = DesignState(ctx, tx, *dossierPtr)
 			if err != nil {
 				return PullResult{}, err
 			}
 		}
-		isDesignReview := leased.Role == domain.RunReviewer && !leased.SampleReview() && !leased.CommentReview() && design.AwaitingReview()
-		isDesignRun := leased.Role == domain.RunWorker && leased.ShadowProposalID == nil && design.AwaitingDesign()
+		isDesignReview := leased.Role == domain.RunReviewer && !leased.CommentReview() && design.AwaitingReview()
+		isDesignRun := leased.Role == domain.RunWorker && design.AwaitingDesign()
 		if isDesignReview {
 			leaseEv.Detail.ArtifactHashes = []domain.Hash{design.Artifact}
 		} else if dossierPtr != nil && dossierPtr.Delivery != nil &&
@@ -1136,8 +1104,8 @@ queue:
 			}
 		}
 		var liveNotes string
-		if dossierPtr != nil && leased.ShadowProposalID == nil && (leased.Role == domain.RunWorker ||
-			leased.Role == domain.RunReviewer && !leased.SampleReview() && !leased.CommentReview()) {
+		if leased.Kind == domain.KindItem && (leased.Role == domain.RunWorker ||
+			leased.Role == domain.RunReviewer && !leased.CommentReview()) {
 			liveNotes, err = takePendingLiveMessages(ctx, tx, dossierPtr.ID, leased.Role, now)
 			if err != nil {
 				return PullResult{}, err
@@ -1151,7 +1119,7 @@ queue:
 		}
 
 		var claims []domain.PathClaim
-		if dossierPtr != nil && leased.ShadowProposalID == nil && (leased.Role == domain.RunWorker || leased.Role == domain.RunMerge) {
+		if leased.Kind == domain.KindItem && (leased.Role == domain.RunWorker || leased.Role == domain.RunMerge) {
 			if leased.Role == domain.RunMerge && len(dossierPtr.RepoTargets) == 1 {
 				if changed, err = DeliveredPaths(ctx, tx, *dossierPtr); err != nil {
 					return PullResult{}, err
@@ -1197,7 +1165,7 @@ queue:
 			return PullResult{}, err
 		}
 		var deliveryPatchIdentities map[domain.ID]domain.Hash
-		if dossierPtr != nil && leased.Role == domain.RunWorker && leased.ShadowProposalID == nil &&
+		if leased.Role == domain.RunWorker && leased.Kind == domain.KindItem &&
 			len(repoIDs) > 1 && dossierPtr.Delivery != nil && dossierPtr.Delivery.IntentRev == dossierPtr.Intent.Rev {
 			if deliveryPatchIdentities, err = DeliveredRepoPatchIdentities(ctx, tx, *dossierPtr); err != nil {
 				return PullResult{}, err
@@ -1220,7 +1188,7 @@ queue:
 		}
 		var reviewed map[domain.ID]domain.Hash
 		mayRepair := false
-		if dossierPtr != nil && leased.Role == domain.RunReviewer && !isDesignReview && !leased.SampleReview() && !leased.CommentReview() {
+		if dossierPtr != nil && leased.Role == domain.RunReviewer && !isDesignReview && leased.Kind != domain.KindSample && !leased.CommentReview() {
 			if reviewed, err = reviewedCommits(ctx, tx, *dossierPtr, leased, repoIDs); err != nil {
 				return PullResult{}, err
 			}
@@ -1448,7 +1416,7 @@ func (s *scheduler) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []do
 		var requeued *domain.Run
 		var openPoolID *domain.ID
 		var leaseLossStop string
-		if lost.DossierID != nil && lost.ShadowProposalID == nil && lost.Role != domain.RunAuditor && !lost.SampleReview() {
+		if lost.Kind == domain.KindItem {
 			d, err := tx.Dossier(ctx, *lost.DossierID)
 			if err != nil {
 				return nil, err
@@ -1618,7 +1586,7 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 	inFlight := countInFlight(active)
 	var out []Unleasable
 	for _, run := range active {
-		if !isQueued(run) || run.ShadowProposalID != nil || run.SampleReview() || run.Role == domain.RunCoordinator {
+		if !isQueued(run) || run.Kind.In(domain.KindShadow, domain.KindSample) || run.Role == domain.RunCoordinator {
 			continue
 		}
 		var dossier *domain.Dossier
@@ -1829,8 +1797,8 @@ func SpeculativeMergeBackoff(n int) time.Duration {
 func SpeculativeMergeRejectionStreak(ctx context.Context, tx store.Reader, d domain.Dossier, runs []domain.Run) (streak int, lastAt time.Time, err error) {
 	mergeRuns := make(map[domain.ID]bool)
 	for _, run := range runs {
-		if run.Role == domain.RunMerge && run.DossierID != nil && *run.DossierID == d.ID &&
-			run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil {
+		if run.Role == domain.RunMerge && run.Kind == domain.KindItem && *run.DossierID == d.ID &&
+			run.IntentRev == d.Intent.Rev {
 			mergeRuns[run.ID] = true
 		}
 	}
@@ -1881,8 +1849,8 @@ func SpeculativeMergeRequeueBackoff(ctx context.Context, tx store.Reader, d doma
 func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier, runs []domain.Run) (string, error) {
 	failed := make(map[domain.ID]domain.AuditRow)
 	for _, run := range runs {
-		if run.Role == domain.RunMerge && run.DossierID != nil && *run.DossierID == d.ID &&
-			run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil &&
+		if run.Role == domain.RunMerge && run.Kind == domain.KindItem && *run.DossierID == d.ID &&
+			run.IntentRev == d.Intent.Rev &&
 			run.Outcome != nil && *run.Outcome == domain.RunFailed {
 			failed[run.ID] = domain.AuditRow{}
 		}
@@ -2158,7 +2126,7 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 	for _, t := range d.RepoTargets {
 		ids = append(ids, t.RepoID)
 	}
-	delivers := run.Role == domain.RunWorker && run.ShadowProposalID == nil && len(ids) > 1
+	delivers := run.Role == domain.RunWorker && run.Kind != domain.KindShadow && len(ids) > 1
 	if !delivers { // the manifest of a worker names the repositories in publication order
 		slices.Sort(ids)
 	}
@@ -2170,8 +2138,8 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 			}
 		}
 	}
-	if run.ShadowProposalID != nil || run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
-		if run.Role == domain.RunVerifier && run.ShadowProposalID == nil {
+	if run.Kind == domain.KindShadow || run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
+		if run.Role == domain.RunVerifier && run.Kind != domain.KindShadow {
 			var publishedEffects map[domain.ID]domain.SideEffect
 			if matches, err := DeliveryRuns(ctx, tx, *d); err == nil {
 				publishedEffects, _ = PublishedSideEffects(ctx, tx, *d, matches)
@@ -2296,7 +2264,7 @@ func reviewCheckoutNote(ctx context.Context, tx store.Reader, d domain.Dossier, 
 
 // openTargets lists the repositories a run may change: for a worker those that have not landed.
 func openTargets(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) ([]domain.RepoTarget, error) {
-	if run.Role != domain.RunWorker || run.ShadowProposalID != nil || tx == nil {
+	if run.Role != domain.RunWorker || run.Kind == domain.KindShadow || tx == nil {
 		return d.RepoTargets, nil
 	}
 	landed, err := Landed(ctx, tx, d)
@@ -2456,7 +2424,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			return "", err
 		}
 	}
-	if run.SampleReview() && d != nil {
+	if run.Kind == domain.KindSample && d != nil {
 		return s.sampleReviewBrief(ctx, tx, *d, run, baseRefs, reviewChangedPaths, knownText)
 	}
 	var payload any
@@ -2593,7 +2561,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 
 	var queued string
 	var lowest bool
-	if run.Role == domain.RunWorker && run.ShadowProposalID == nil {
+	if run.Role == domain.RunWorker && run.Kind != domain.KindShadow {
 		var err error
 		if queued, lowest, _, err = queuedBrief(ctx, tx, run); err != nil {
 			return "", err
@@ -2630,7 +2598,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				b.WriteString("It was said after the goal. Where the two differ, the finding is right.\n")
 			}
 			b.WriteString(findingTail)
-			if run.Role == domain.RunWorker && run.ShadowProposalID == nil {
+			if run.Role == domain.RunWorker && run.Kind != domain.KindShadow {
 				b.WriteString("Where one can be written, add a check that fails before your change and passes after it.\n")
 				if finding.reopened {
 					b.WriteString("If you find with evidence that the prior result was already right, make no change and report the evidence so L2 or the supervisor can close the item as it was.\n")
@@ -2652,7 +2620,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		}
 	}
 	var later, notes []string
-	if tx != nil && !rebaseOnly && !run.SampleReview() {
+	if tx != nil && !rebaseOnly && run.Kind != domain.KindSample {
 		var err error
 		if later, notes, err = infoNotes(ctx, tx, d.ID, goal.at, run.Role); err != nil {
 			return "", err
@@ -2698,12 +2666,12 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			b.WriteString("The other repositories of this item have landed and cannot change.\n")
 		}
 	}
-	shadow := run.ShadowProposalID != nil
+	shadow := run.Kind == domain.KindShadow
 	for _, id := range slices.Sorted(maps.Keys(baseRefs)) {
 		fmt.Fprintf(&b, "Merge target %s: %s\n", id, baseRefs[id])
 	}
 	var design DesignStatus
-	if d != nil && !shadow && !run.SampleReview() && (run.Role == domain.RunWorker || run.Role == domain.RunReviewer) {
+	if d != nil && !shadow && run.Kind != domain.KindSample && (run.Role == domain.RunWorker || run.Role == domain.RunReviewer) {
 		var derr error
 		design, derr = DesignState(ctx, tx, *d)
 		if derr != nil {
@@ -3066,7 +3034,7 @@ const lowestEffortField = "lowest_effort"
 // from it: non-shadow worker, same intent revision, and either a bundle or an unmerged
 // commit of a single repository.
 func workerDeliveryArtifact(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) (domain.Hash, []domain.Hash, error) {
-	if run.Role != domain.RunWorker || run.ShadowProposalID != nil || len(d.RepoTargets) > 1 {
+	if run.Role != domain.RunWorker || run.Kind == domain.KindShadow || len(d.RepoTargets) > 1 {
 		return "", nil, nil
 	}
 	if d.Bundled() {
@@ -3101,7 +3069,7 @@ func stoppedWorkerRuns(ctx context.Context, tx store.Reader, d domain.Dossier) (
 	}
 	var stopped []domain.Run
 	for _, r := range runs {
-		if r.Role == domain.RunWorker && r.ShadowProposalID == nil && r.IntentRev == d.Intent.Rev &&
+		if r.Role == domain.RunWorker && r.Kind != domain.KindShadow && r.IntentRev == d.Intent.Rev &&
 			r.Outcome != nil && *r.Outcome == domain.RunFailed && r.EndedAt != nil &&
 			(after.IsZero() || r.EndedAt.After(after)) {
 			stopped = append(stopped, r)
@@ -3271,7 +3239,7 @@ func queuedBrief(ctx context.Context, tx store.Reader, run domain.Run) (brief st
 // brief. It gets those steps plus the targets and acceptance checks they name, not the full
 // worker brief: goal, prior attempts and role instructions would invite a fresh attempt.
 func rebaseOnly(run domain.Run, queued string, lowest bool) bool {
-	return run.Role == domain.RunWorker && run.ShadowProposalID == nil && lowest && queued != ""
+	return run.Role == domain.RunWorker && run.Kind != domain.KindShadow && lowest && queued != ""
 }
 
 func queuedLowestEffort(row domain.AuditRow) bool {
@@ -3652,7 +3620,7 @@ func succeededWorkerID(ctx context.Context, tx store.Reader, d *domain.Dossier) 
 	}
 	var best domain.Run
 	for _, run := range runs {
-		if run.Role != domain.RunWorker || run.ShadowProposalID != nil || run.Outcome == nil || *run.Outcome != domain.RunSucceeded || run.IntentRev != d.Intent.Rev {
+		if run.Role != domain.RunWorker || run.Kind == domain.KindShadow || run.Outcome == nil || *run.Outcome != domain.RunSucceeded || run.IntentRev != d.Intent.Rev {
 			continue
 		}
 		if best.ID == "" || run.QueuedAt.After(best.QueuedAt) || (run.QueuedAt.Equal(best.QueuedAt) && run.ID > best.ID) {

@@ -54,7 +54,6 @@ const (
 	ProposalPromoted         ProposalState = "promoted"
 	ProposalRejected         ProposalState = "rejected"
 	ProposalExpired          ProposalState = "expired"
-	ProposalRolledBack       ProposalState = "rolled_back"
 )
 
 type RuleState string

@@ -318,7 +318,7 @@ func (c command) authorizeAgentVerdict(d domain.Dossier, hash domain.Hash, ownAr
 	if err != nil {
 		return err
 	}
-	if r.DossierID == nil || *r.DossierID != d.ID || r.IntentRev != d.Intent.Rev || r.ShadowProposalID != nil || r.CommentReview() ||
+	if r.DossierID == nil || *r.DossierID != d.ID || r.IntentRev != d.Intent.Rev || r.Kind == domain.KindShadow || r.CommentReview() ||
 		(r.Role != domain.RunReviewer && r.Role != domain.RunVerifier) ||
 		(r.Outcome != nil && *r.Outcome != domain.RunSucceeded) || d.State == domain.DossierParked {
 		return ErrForbidden
@@ -527,7 +527,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		samePublishedTreeSkip: samePublishedTree,
 	}
 	result.workerSince = slices.ContainsFunc(review.Runs, func(run domain.Run) bool {
-		return run.Role == domain.RunWorker && run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil && review.Matches[run.ID]
+		return run.Role == domain.RunWorker && run.IntentRev == d.Intent.Rev && run.Kind != domain.KindShadow && review.Matches[run.ID]
 	})
 	if human.Decision == domain.DecisionReject {
 		result.failed = true

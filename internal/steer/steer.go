@@ -268,7 +268,7 @@ func activeWorkerRunID(ctx context.Context, tx store.Tx, dossierID domain.ID) (*
 	}
 	for i := range runs {
 		run := &runs[i]
-		if run.Role == domain.RunWorker && run.EndedAt == nil && run.ShadowProposalID == nil {
+		if run.Role == domain.RunWorker && run.EndedAt == nil && run.Kind != domain.KindShadow {
 			id := run.ID
 			return &id, nil
 		}

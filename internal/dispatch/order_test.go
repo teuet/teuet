@@ -30,6 +30,7 @@ func TestQueueOrder(t *testing.T) {
 		for _, m := range mutate {
 			m(&e)
 		}
+		e.run = e.run.Classified()
 		return e
 	}
 	priority := func(p int) func(*entry) { return func(e *entry) { e.priority = &p } }
