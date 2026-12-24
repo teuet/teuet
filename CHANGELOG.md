@@ -7,6 +7,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - A repair by the reviewer lands inside the author's last commit, with a `Co-Authored-By` trailer for the model that made it, and no longer as a commit of its own.
+- A returned worker and a second review go on in their last session when runtime and model are the same, it holds at most 200,000 tokens and stopped less than an hour ago; otherwise a new one starts. Update the server before the nodes: an older server refuses the new `context_tokens` field.
 - `teuet status` says how many repairs by the reviewer and continued sessions of the last 24 hours failed, and `teuet show` names the cause at the run. Update the server before the nodes: an older server refuses the new `Shortcuts` field.
 - `teuet defect report` on a closed item accepts the supervisor of its owner, and refuses the supervisor of anybody else.
 - A worker runs by name only the tests of its own change and leaves whole packages to the required checks. A space whose worker or reviewer instruction was never edited gets the new text with the server update.

@@ -251,6 +251,7 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 	stderr, exitCode, err := plugin.StreamDetachedCommand(ctx, runtimecli.WorkDir(req), env, nil, func(raw []byte) error {
 		if tokens, fileWrite := agyStepAccount(raw); tokens != nil {
 			stepTokens += *tokens
+			usage.Context = tokens
 			sawStepTokens = true
 		} else if fileWrite && !sawFileWrite {
 			sawFileWrite = true

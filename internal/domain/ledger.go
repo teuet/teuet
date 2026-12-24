@@ -584,6 +584,8 @@ const (
 	RunSilentPrefix                 = "run_silent"
 	ReceiptErrorMessageField        = "error_message"
 	ReceiptShortcutsField           = "shortcuts" // Run.Shortcuts
+	ReceiptContextField             = "context_tokens"
+	InterruptedUsageCode            = "interrupted_usage" // the late receipt of a run that had ended
 	SideEffectAuthorizationRequired = "authorization_required"
 )
 

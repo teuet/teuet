@@ -137,8 +137,11 @@ func (a *agent) changedSince(ctx context.Context, clone string, r reviewCheckout
 	case oid == r.oid:
 		return "nothing"
 	}
-	return "git diff " + oid + " HEAD"
+	return "git diff " + oid + " " + r.oid
 }
+
+const continuedReview = "This is the session of your last review of this item. Its directory has the same path, clean, at the present delivery. " +
+	"Do not read again what you know. Judge what you have not judged yet; of the rest check only what you found and what changed since.\n\n"
 
 const repairPrompt = "Your review is recorded. Now repair what blocks yourself, in this worktree, as one new commit on top of HEAD.\n" +
 	"Change only what the findings below name, at most %d changed lines outside tests. " +

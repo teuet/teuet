@@ -397,10 +397,10 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 	var totals runtimecli.CumulativeUsage
 	var assistantParts, resultParts domain.TokenParts
 	var turns *int64
-	var beforeFirstWrite *int64
+	var beforeFirstWrite, sessionContext *int64
 	var sawFileWrite bool
 	sendUsage := func() error {
-		usage := plugin.Usage{BeforeFirstWrite: beforeFirstWrite}
+		usage := plugin.Usage{BeforeFirstWrite: beforeFirstWrite, Context: sessionContext}
 		if hasResultTokens {
 			tokens := resultTokens
 			usage.Tokens, usage.TokenParts = &tokens, resultParts
@@ -441,6 +441,9 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 				}
 				if row.Message.Usage != nil {
 					u := runtimecli.ReportedUsage(*row.Message.Usage)
+					if row.ParentToolUseID == "" {
+						sessionContext = u.Tokens
+					}
 					if hasAssistant {
 						assistantParts = assistantParts.Add(u.TokenParts)
 					} else {

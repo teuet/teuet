@@ -242,7 +242,11 @@ func TestResumeAndQuotaAtLease(t *testing.T) {
 	resume := func(f *choiceFleet, node domain.ID, runtime string) {
 		f.queue("run-1", func(d *domain.Dossier, run *domain.Run) {
 			f.ended("run-0", d.ID, node, runtime)
-			run.SessionID, run.ResumeNodeID, run.ResumeRunID = "session", node, "run-0"
+			prior := f.tx.runs["run-0"]
+			prior.SessionID, prior.Model = "session", new("claude-mid")
+			f.tx.runs["run-0"] = prior
+			f.tx.endsWith(prior, 1000)
+			run.ResumeNodeID, run.ResumeRunID = node, "run-0"
 		})
 	}
 	t.Run("session stays on its node", func(t *testing.T) {

@@ -828,7 +828,7 @@ func TestSecondReviewSeesWhatChanged(t *testing.T) {
 		want     string
 	}{
 		{"", ""},
-		{earlier, "the repository: git diff " + oid + " HEAD\n"},
+		{earlier, "the repository: git diff " + oid + " " + testGit(t, repo, "rev-parse", "HEAD") + "\n"},
 		{repaired.SHA256, "the repository: nothing\n"},
 		{missing.SHA256, "is not on this machine\n"},
 	} {
@@ -860,6 +860,63 @@ func TestSecondReviewSeesWhatChanged(t *testing.T) {
 	})
 	if !strings.Contains(prompt, "What changed since the earlier review") {
 		t.Fatalf("prompt = %s", prompt)
+	}
+}
+
+// TestReviewWithoutItsSessionStartsNew: a session that is lost, or whose directory is, gives way to a
+// new one with the brief alone, and a lost one is counted.
+func TestReviewWithoutItsSessionStartsNew(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kept bool // the directory of the earlier review
+	}{{"session lost", true}, {"directory lost", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true}}
+			rt.startHandler = func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				if req.SessionID != "" {
+					return emit(plugin.Event{Error: &plugin.RuntimeError{Class: plugin.ErrorEnvironment, Message: "no such session"}})
+				}
+				if left, err := os.ReadDir(req.CWD); err != nil || slices.ContainsFunc(left, func(f os.DirEntry) bool { return f.Name() == "left-behind.txt" }) {
+					t.Errorf("directory = %v, %v; want it clean", left, err)
+				}
+				return emit(plugin.Event{Output: "example.go:1 is right.\nReview-Disposition: approve"})
+			}
+			host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd": rt}, qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}}}
+			run := domain.Run{ID: "rev-2", DossierID: ptr(domain.ID("d-1")), Role: domain.RunReviewer, Runtime: "fake", LeaseEpoch: 1,
+				SessionID: "alice-session", ResumeNodeID: "node", ResumeRunID: "rev-1"}
+			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "review the delivery", ChangedPaths: []string{"example.go"}}}}
+			repo, casRoot, oid := reviewCheckoutFixture(t, &client.pulls[0])
+			wm, dir := NewGitWorktreeManager(t.TempDir()), ""
+			if tc.kept {
+				earlier, err := wm.Prepare(t.Context(), repo, "d-1", "rev-1", true, oid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dir = earlier.Path
+				if err := os.WriteFile(filepath.Join(dir, "left-behind.txt"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ag := New(Config{
+				NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
+			}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+			if err := ag.Qualify(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+				t.Fatalf("RunOnce = (%v, %v)", worked, err)
+			}
+			if len(rt.resumeReqs) > 0 != tc.kept || len(rt.startReqs) != 1 || tc.kept && (rt.resumeReqs[0].CWD != dir || rt.startReqs[0].CWD != dir) {
+				t.Fatalf("resumes = %+v, starts = %+v, want directory %q", rt.resumeReqs, rt.startReqs, dir)
+			}
+			if prompt := rt.startReqs[0].Prompt; !strings.HasPrefix(prompt, "review the delivery") || strings.Contains(prompt, "Transfer note") {
+				t.Fatalf("prompt = %s", prompt)
+			}
+			if cause, tried := client.receipts[0].Shortcuts[domain.ShortcutResume]; tried != tc.kept || tried && cause != "no such session" {
+				t.Fatalf("resume tried %v, cause %q", tried, cause)
+			}
+		})
 	}
 }
 

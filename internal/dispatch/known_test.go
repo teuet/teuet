@@ -161,6 +161,7 @@ func TestKnownResumeCarriesUpdatedOrClearedContext(t *testing.T) {
 	ended1 := now.Add(time.Minute)
 	run1.EndedAt = &ended1
 	tx.runs[run1.ID] = run1
+	tx.endsWith(run1, 1000)
 
 	// Alice updates page to v2, then worker resumes (v1 -> v2).
 	putKnownVersion(tx, 2, "Resume migrations with rollback note", now.Add(time.Minute))
@@ -191,6 +192,7 @@ func TestKnownResumeCarriesUpdatedOrClearedContext(t *testing.T) {
 	ended2 := now.Add(3 * time.Minute)
 	run2.EndedAt = &ended2
 	tx.runs[run2.ID] = run2
+	tx.endsWith(run2, 1000)
 	enq3, err := sched.Enqueue(ctx, tx, EnqueueRequest{
 		DossierID: dossier.ID, Role: domain.RunWorker, Pools: pools, Now: now.Add(4 * time.Minute),
 	})

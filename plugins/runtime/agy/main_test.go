@@ -708,6 +708,10 @@ func TestAgyContinuedSessionAndBeforeFirstWrite(t *testing.T) {
 	if *u2.Input != 19318 || *u2.Output != 49 || *u2.CacheRead != 14691 || *u2.Turns != 2 {
 		t.Fatalf("turn2 cumulative usage = %+v", u2)
 	}
+	// What the session holds is the last step alone, with its cached input.
+	if u1.Context == nil || *u1.Context != 16912 || u2.Context == nil || *u2.Context != 2431+24+14691 {
+		t.Fatalf("context = %v, %v", u1.Context, u2.Context)
+	}
 
 	// Verify BeforeFirstWrite is captured when a file-writing tool follows step_update usage.
 	withWrite := `{"event":"step_update","step_update":{"conversation_id":"00000000-0000-4000-8000-000000000002","step_index":1,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":500,"output_tokens":50,"cache_read_tokens":0,"total_tokens":550}}}

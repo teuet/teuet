@@ -319,7 +319,7 @@ func TestUpstreamReferenceReachesEachModelOnce(t *testing.T) {
 			f.until("coordinator", seen(domain.RunCoordinator, false))
 			workers := f.rt.work
 			f.until("rework", func() bool { return f.rt.work > workers })
-			if repositories == 1 { // a run over several repositories never resumes
+			if repositories == 1 { // one is enough: every part of a run gets the reference in the same way
 				d := f.dossier(f.child.ID)
 				_, err := f.l0.ApplySteer(f.ctx(), principalBob, goalRequest(d, domain.IntentDraft{Goal: "Build the client in order", Acceptance: d.Intent.Acceptance}))
 				check(t, err)
@@ -330,11 +330,7 @@ func TestUpstreamReferenceReachesEachModelOnce(t *testing.T) {
 				if !lease.Leased || lease.Run == nil || lease.Run.Role != domain.RunWorker {
 					t.Fatal("expected worker lease after goal steer")
 				}
-				_, err = f.l0.Heartbeat(f.ctx(), nodePrincipal("node"), kernel.HeartbeatRequest{
-					NodeID: "node",
-					Leases: []domain.LeaseHeartbeat{{RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, SessionID: "session-interrupted"}},
-				})
-				check(t, err)
+				f.receipt("node", *lease.Run, kernel.RunReceipt{Outcome: domain.RunCancelled, SessionID: "session-interrupted", ContextTokens: new(int64(1000))})
 				d = f.dossier(f.child.ID)
 				rev := goalRequest(d, domain.IntentDraft{Goal: "Build the client in strict order", Acceptance: d.Intent.Acceptance})
 				rev.Now = true

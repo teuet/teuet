@@ -61,6 +61,10 @@ func TestIsolateUserConfigPassesProjectOnlyArgs(t *testing.T) {
 // TestIsolatedCallResumesSession runs two calls with isolate_user_config on: the second
 // continues the session of the first, and neither sees the owner's settings or sessions.
 func TestIsolatedCallResumesSession(t *testing.T) {
+	sessionFile, err := filepath.Abs("testdata/session.jsonl") // the token_count rows of a real session
+	if err != nil {
+		t.Fatal(err)
+	}
 	userHome := t.TempDir()
 	realHome := filepath.Join(userHome, ".codex")
 	for _, name := range []string{".agents/skills/own/SKILL.md", ".codex/AGENTS.md", ".codex/config.toml",
@@ -80,7 +84,7 @@ if grep -rqs personal "$CODEX_HOME/" "$HOME/"; then echo "personal files are vis
 case "$*" in *"shell_environment_policy.set.HOME=\"$OWNER_HOME\""*) ;; *) echo "commands lost the owner's home" >&2; exit 1 ;; esac
 case "$*" in
 *"resume thr-1 -") [ -f "$day/rollout-2-thr-1.jsonl" ] || { echo "no rollout found for thread id thr-1" >&2; exit 1; } ;;
-*) mkdir -p "$day" && echo '{}' > "$day/rollout-2-thr-1.jsonl" ;;
+*) mkdir -p "$day" && cp "$SESSION_FILE" "$day/rollout-2-thr-1.jsonl" ;;
 esac
 echo '{"type":"thread.started","thread_id":"thr-1"}'
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
@@ -89,14 +93,25 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 	req := plugin.StartRequest{RunID: "r1", CWD: t.TempDir(), Env: map[string]string{
 		"HOME":                          userHome,
 		"OWNER_HOME":                    userHome,
+		"SESSION_FILE":                  sessionFile,
 		"CODEX_HOME":                    realHome,
 		runtimecli.IsolateUserConfigEnv: "1",
 	}}
 	call := func(run func(context.Context, plugin.StartRequest, func(plugin.Event) error) error) {
 		t.Helper()
+		var holds *int64
+		defer func() {
+			// The last step of the captured session, not the 38491 tokens of all steps.
+			if holds == nil || *holds != 13022 {
+				t.Errorf("session holds %v tokens, want 13022", holds)
+			}
+		}()
 		if err := run(context.Background(), req, func(ev plugin.Event) error {
 			if ev.SessionID != "" {
 				req.SessionID = ev.SessionID
+			}
+			if ev.Usage != nil {
+				holds = ev.Usage.Context
 			}
 			if ev.Error != nil {
 				t.Errorf("error event: %+v", ev.Error)

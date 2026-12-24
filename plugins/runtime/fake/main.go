@@ -314,6 +314,13 @@ func (a *fakeAdapter) execute(ctx context.Context, req plugin.StartRequest, isRe
 		}
 	}
 
+	// Like a vendor that reports each step, so that an interrupted run states its size too.
+	if !fakeNoUsage(req.Env) {
+		if err := emit(plugin.Event{Usage: &plugin.Usage{Context: new(int64(100))}}); err != nil {
+			return err
+		}
+	}
+
 	workDir := strings.TrimSpace(req.CWD)
 	if workDir == "" {
 		workDir = strings.TrimSpace(req.Sandbox.Worktree)
@@ -550,9 +557,13 @@ func emitFakeOutput(env map[string]string, emit func(plugin.Event) error) (bool,
 	return false, nil
 }
 
-func emitFakeUsage(env map[string]string, emit func(plugin.Event) error) error {
+func fakeNoUsage(env map[string]string) bool {
 	noUsage := strings.ToLower(fakeOpt(env, "TEUET_FAKE_NO_USAGE"))
-	if noUsage == "1" || noUsage == "true" {
+	return noUsage == "1" || noUsage == "true"
+}
+
+func emitFakeUsage(env map[string]string, emit func(plugin.Event) error) error {
+	if fakeNoUsage(env) {
 		return nil
 	}
 	tokens := int64(100)
@@ -561,7 +572,7 @@ func emitFakeUsage(env map[string]string, emit func(plugin.Event) error) error {
 			tokens = n
 		}
 	}
-	usage := &plugin.Usage{Tokens: &tokens}
+	usage := &plugin.Usage{Tokens: &tokens, Context: new(int64(100))}
 	if raw := fakeOpt(env, "TEUET_FAKE_COST"); raw != "" {
 		if c, err := strconv.ParseFloat(raw, 64); err == nil && c >= 0 {
 			basis := domain.BasisMeasured

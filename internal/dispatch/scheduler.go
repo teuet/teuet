@@ -512,13 +512,14 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		}
 	}
 
-	var resumeSession, resumeDelta string
 	var resumeNode, resumeRun domain.ID
-	if role == domain.RunWorker && !isShadow && dossierPtr != nil {
-		var err error
-		resumeSession, resumeNode, resumeRun, resumeDelta, err = workerContinuation(ctx, tx, dossierVal, dossierRuns, req, priorEnd)
+	if (role == domain.RunWorker || role == domain.RunReviewer && !isSample) && !isShadow && dossierPtr != nil {
+		prev, err := predecessor(ctx, tx, dossierVal, role, dossierRuns, priorEnd)
 		if err != nil {
 			return EnqueueResult{}, err
+		}
+		if prev != nil {
+			resumeNode, resumeRun = prev.NodeID, prev.ID
 		}
 	}
 
@@ -532,7 +533,6 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		Role:             role,
 		Cause:            cause,
 		LowestEffort:     req.LowestEffort,
-		SessionID:        resumeSession,
 		RouterStateVer:   RouterStateVer,
 		PolicyPackVer:    policyVer,
 		IntentRev:        intentRev,
@@ -545,7 +545,6 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		TriggerKind:      triggerKind,
 		ResumeNodeID:     resumeNode,
 		ResumeRunID:      resumeRun,
-		ResumeBriefDelta: resumeDelta,
 	}
 
 	eventKind := domain.EventRunQueued
@@ -1048,20 +1047,9 @@ queue:
 			}
 			leased.Effort = selected.effort
 		}
-		// A session belongs to the runtime and model that made it (SPEC §8.7). The node,
-		// predecessor run and delta stay, so the node reuses the worktree and starts a new session.
-		if leased.ResumeRunID != "" && (resumed.Runtime != leased.Runtime ||
-			modelName(resumed.Model) != "" && modelName(leased.Model) != "" && modelName(resumed.Model) != modelName(leased.Model)) {
-			leased.SessionID = ""
-		}
-		if leased.SessionID != "" && leased.DossierID != nil {
-			// Nor is a session continued that the platform refused, also after a person's retry.
-			refused, err := refusedRuns(ctx, tx, *leased.DossierID, leased.Role, false)
-			if err != nil {
+		if leased.ResumeRunID != "" {
+			if err := continueSession(ctx, tx, dossier, resumed, &leased, now); err != nil {
 				return PullResult{}, err
-			}
-			if slices.ContainsFunc(refused, func(r domain.Run) bool { return r.ID == leased.ResumeRunID }) {
-				leased.SessionID = ""
 			}
 		}
 		if leased.Role == domain.RunReviewer && leased.RuleReview() == "" || leased.Role == domain.RunAuditor {
@@ -1140,12 +1128,8 @@ queue:
 			if err != nil {
 				return PullResult{}, err
 			}
-			if liveNotes != "" && leased.SessionID != "" {
-				if leased.ResumeBriefDelta != "" {
-					leased.ResumeBriefDelta = liveNotes + "\n\n" + leased.ResumeBriefDelta
-				} else {
-					leased.ResumeBriefDelta = liveNotes
-				}
+			if liveNotes != "" && leased.ResumeBriefDelta != "" {
+				leased.ResumeBriefDelta = liveNotes + "\n\n" + leased.ResumeBriefDelta
 			}
 		}
 		if err := tx.UpdateRun(ctx, 0, leased, leaseEv); err != nil {
@@ -1223,7 +1207,7 @@ queue:
 		var reviewed map[domain.ID]domain.Hash
 		mayRepair := false
 		if dossierPtr != nil && leased.Role == domain.RunReviewer && !isDesignReview && !leased.SampleReview() && !leased.CommentReview() {
-			if reviewed, err = reviewedCommits(ctx, tx, *dossierPtr, repoIDs); err != nil {
+			if reviewed, err = reviewedCommits(ctx, tx, *dossierPtr, leased, repoIDs); err != nil {
 				return PullResult{}, err
 			}
 			if mayRepair, err = MayRepair(ctx, tx, *dossierPtr); err != nil {
@@ -1255,7 +1239,7 @@ queue:
 			commitBundles = append(commitBundles, singleBundles...)
 		}
 		var transfer Transfer
-		if dossierPtr != nil && leased.Role == domain.RunWorker && leased.ShadowProposalID == nil && leased.ResumeRunID != "" {
+		if dossierPtr != nil && leased.ResumeRunID != "" {
 			runs, err := loadDossierRuns(dossierPtr.ID)
 			if err != nil {
 				return PullResult{}, err
@@ -2337,12 +2321,28 @@ func reviewerDeliveryCommits(ctx context.Context, tx store.Reader, d domain.Doss
 	return out, nil
 }
 
-// reviewedCommits resolves the delivery that was reviewed before and sent back like
-// reviewerDeliveryCommits does the present one, or nil when this is the first review.
-func reviewedCommits(ctx context.Context, tx store.Reader, d domain.Dossier, bases []domain.ID) (map[domain.ID]domain.Hash, error) {
+// reviewedCommits resolves the delivery that was reviewed before and sent back, or the one that a
+// continued session saw last, like reviewerDeliveryCommits does the present one. It is nil when this
+// is the first review.
+func reviewedCommits(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run, bases []domain.ID) (map[domain.ID]domain.Hash, error) {
 	earlier, _, err := objections(ctx, tx, d)
-	if err != nil || earlier == "" {
+	if err != nil {
 		return nil, err
+	}
+	if run.SessionID != "" {
+		rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID})
+		if err != nil {
+			return nil, err
+		}
+		seen := leasedDelivery(run.ResumeRunID, rows)
+		if artifact, err := tx.Artifact(ctx, seen); err == nil && artifact.Type != domain.ArtifactDesign {
+			earlier = seen
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+	}
+	if earlier == "" {
+		return nil, nil
 	}
 	if d.Bundled() {
 		return map[domain.ID]domain.Hash{"": earlier}, nil
@@ -3248,9 +3248,9 @@ func RefusedAskKey(id domain.ID, role domain.RunRole) string {
 	return domain.PlatformRefusedAskPrefix + string(role) + ":" + string(id)
 }
 
-// refusedRuns lists the runs of an item in a role that ended in a platform refusal, whatever
-// the goal revision. With sinceRetry it starts after the last retry answered for that role.
-func refusedRuns(ctx context.Context, r store.Reader, id domain.ID, role domain.RunRole, sinceRetry bool) ([]domain.Run, error) {
+// refusedRuns lists the runs of an item in a role that ended in a platform refusal since the last
+// retry answered for that role, whatever the goal revision.
+func refusedRuns(ctx context.Context, r store.Reader, id domain.ID, role domain.RunRole) ([]domain.Run, error) {
 	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{domain.EventRunCompleted, domain.EventAskAnswered}})
 	if err != nil {
 		return nil, err
@@ -3266,7 +3266,7 @@ func refusedRuns(ctx context.Context, r store.Reader, id domain.ID, role domain.
 			if run.Role == role {
 				out = append(out, run)
 			}
-		case row.Kind == domain.EventAskAnswered && sinceRetry && len(out) > 0:
+		case row.Kind == domain.EventAskAnswered && len(out) > 0:
 			ask, err := r.Ask(ctx, row.EntityID)
 			if err != nil {
 				return nil, err
@@ -3282,7 +3282,7 @@ func refusedRuns(ctx context.Context, r store.Reader, id domain.ID, role domain.
 // RefusedVendors names the vendors whose platform refused the item in this role since the last
 // retry of its question (SPEC §4.3).
 func RefusedVendors(ctx context.Context, r store.Reader, id domain.ID, role domain.RunRole) ([]string, error) {
-	runs, err := refusedRuns(ctx, r, id, role, true)
+	runs, err := refusedRuns(ctx, r, id, role)
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,6 +28,7 @@ type severalRuntime struct {
 	text    map[domain.ID]string // what the worker writes for each repository
 	verdict string               // what the reviewer answers
 	reviews []plugin.StartRequest
+	works   []plugin.StartRequest // one for each repository of a round
 }
 
 func (r *severalRuntime) StartRuntime(context.Context, string, ...string) (plugin.Runtime, error) {
@@ -53,6 +55,9 @@ func (r *severalRuntime) Start(ctx context.Context, req plugin.StartRequest, emi
 	output := "done"
 	switch domain.RunRole(req.Env["TEUET_RUN_ROLE"]) {
 	case domain.RunWorker:
+		r.works = append(r.works, req)
+		check(r.t, emit(plugin.Event{SessionID: cmp.Or(req.SessionID, fmt.Sprintf("work-session-%d", len(r.works)))}))
+		check(r.t, emit(plugin.Event{Usage: &plugin.Usage{Context: new(int64(1000))}}))
 		for id, text := range r.text {
 			if !strings.Contains(req.Prompt, "only the changes for repository "+string(id)+".") {
 				continue
@@ -66,6 +71,8 @@ func (r *severalRuntime) Start(ctx context.Context, req plugin.StartRequest, emi
 		}
 	case domain.RunReviewer:
 		r.reviews = append(r.reviews, req)
+		check(r.t, emit(plugin.Event{SessionID: "review-session"}))
+		check(r.t, emit(plugin.Event{Usage: &plugin.Usage{Context: new(int64(1000))}}))
 		output = r.verdict
 	case domain.RunCoordinator:
 		var brief struct {
@@ -200,6 +207,12 @@ func TestReviewSeveralRepositories(t *testing.T) {
 		equal(t, "nothing merged before the approval", f.a.run("rev-parse", "main"), mainA)
 		f.until("confirmation", func() bool { return f.d.State == domain.DossierConfirmed })
 		equal(t, "reviews", len(f.rt.reviews), 2)
+		equal(t, "parts of both rounds", len(f.rt.works), 4)
+		equal(t, "session of the first part after the rejection", f.rt.works[2].SessionID, "work-session-1")
+		equal(t, "directory of the first part after the rejection", f.rt.works[2].CWD, f.rt.works[0].CWD)
+		equal(t, "session of the second part after the rejection", f.rt.works[3].SessionID, "")
+		equal(t, "session of the second review", f.rt.reviews[1].SessionID, "review-session")
+		equal(t, "directory of the second review", f.rt.reviews[1].CWD, f.rt.reviews[0].CWD)
 		for _, want := range []string{
 			"the text is wrong (2-checkout/delivery.txt:1; ordinary, goal_unmet, fix_lines 1) Is it settled?\n",
 			"\n- 1-checkout: nothing\n", "\n- 2-checkout: git diff ",

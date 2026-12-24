@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -381,6 +382,22 @@ func parseCodexQuota(result json.RawMessage, resp *plugin.ProbeResponse) bool {
 	return resp.RemainingPercent != nil
 }
 
+// codexContext reads what the session holds from the last step in its file: the stream reports only
+// the sum of all steps. It is nil when the file names no step.
+func codexContext(path string) *int64 {
+	const field = `"last_token_usage":` // in the text of a message its quotes are escaped
+	session, _ := os.ReadFile(path)
+	i := bytes.LastIndex(session, []byte(field))
+	if i < 0 {
+		return nil
+	}
+	var last struct {
+		Total *int64 `json:"total_tokens"`
+	}
+	_ = json.NewDecoder(bytes.NewReader(session[i+len(field):])).Decode(&last)
+	return last.Total
+}
+
 func (a *codexAdapter) Start(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
 	args := buildCodexStartArgs(req)
 	return a.run(ctx, req, args, emit)
@@ -427,7 +444,8 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 	emit = progress.Emit
 
 	var (
-		sessionEmitted bool
+		threadID       string
+		sessionContext *int64
 		totalTokens    int64
 		hasTokens      bool
 		totalCost      float64
@@ -449,7 +467,7 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 	var beforeFirstWrite *int64
 	var sawFileWrite bool
 	sendUsage := func() error {
-		usage := plugin.Usage{TokenParts: parts, BeforeFirstWrite: beforeFirstWrite}
+		usage := plugin.Usage{TokenParts: parts, BeforeFirstWrite: beforeFirstWrite, Context: sessionContext}
 		if hasTokens {
 			tokens := totalTokens
 			usage.Tokens = &tokens
@@ -474,9 +492,9 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 				return err
 			}
 		}
-		if !sessionEmitted {
+		if threadID == "" {
 			if tid := extractCodexThreadID(line); tid != "" {
-				sessionEmitted = true
+				threadID = tid
 				if err := emit(plugin.Event{SessionID: tid}); err != nil {
 					return err
 				}
@@ -531,6 +549,7 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 		return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 127}})
 	}
 
+	sessionContext = codexContext(runtimecli.CodexSessionFile(req.Env, threadID))
 	if err := sendUsage(); err != nil {
 		return err
 	}

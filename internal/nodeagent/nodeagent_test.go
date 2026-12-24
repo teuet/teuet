@@ -875,7 +875,6 @@ func TestRunOnceWorkerReviewerCoordinator(t *testing.T) {
 		brief          string
 		events         []plugin.Event
 		execErr        error
-		wantResume     bool
 		wantReadOnly   bool
 		wantExtraWrite []string
 		wantBranchGlob string
@@ -925,18 +924,16 @@ func TestRunOnceWorkerReviewerCoordinator(t *testing.T) {
 			wantBaseRef:    "refs/heads/release",
 		},
 		{
-			name: "worker resume uses Resume with existing session id and omits missing usage (K7)",
+			name: "a session without the directory it ran in starts new, and missing usage stays out (K7)",
 			run: domain.Run{
 				ID: "run-2", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker,
 				Runtime: "fake", SessionID: "sess-existing", PoolID: "pool-1", LeaseEpoch: 4,
 			},
 			brief:          "continue",
 			events:         []plugin.Event{{Exit: &plugin.ExitEvent{Code: 0}}},
-			wantResume:     true,
 			wantExtraWrite: []string{"/repo/.git"},
 			wantBranchGlob: "fleet/d-1/run-1",
 			wantOutcome:    domain.RunSucceeded,
-			wantSession:    "sess-existing",
 		},
 		{
 			name: "worker quota error carries error class and retry_at",
@@ -979,7 +976,6 @@ func TestRunOnceWorkerReviewerCoordinator(t *testing.T) {
 				{Exit: &plugin.ExitEvent{Code: 0}},
 			},
 			wantReadOnly: true,
-			wantResume:   false,
 			wantOutcome:  domain.RunSucceeded,
 			wantSession:  "fresh-l2",
 		},
@@ -1036,17 +1032,10 @@ func TestRunOnceWorkerReviewerCoordinator(t *testing.T) {
 				t.Fatalf("RunOnce = (%v, %v)", worked, err)
 			}
 			var gotReq plugin.StartRequest
-			if tc.wantResume {
-				if len(rt.resumeReqs) != 1 || len(rt.startReqs) != 0 {
-					t.Fatalf("expected Resume, got start=%d resume=%d", len(rt.startReqs), len(rt.resumeReqs))
-				}
-				gotReq = rt.resumeReqs[0]
-			} else {
-				if len(rt.startReqs) != 1 || len(rt.resumeReqs) != 0 {
-					t.Fatalf("expected Start, got start=%d resume=%d", len(rt.startReqs), len(rt.resumeReqs))
-				}
-				gotReq = rt.startReqs[0]
+			if len(rt.startReqs) != 1 || len(rt.resumeReqs) != 0 {
+				t.Fatalf("expected Start, got start=%d resume=%d", len(rt.startReqs), len(rt.resumeReqs))
 			}
+			gotReq = rt.startReqs[0]
 			if gotReq.Sandbox.Network {
 				t.Fatal("worker/reviewer/coordinator sandbox network must be false")
 			}

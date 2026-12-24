@@ -47,7 +47,9 @@ func (r *historyPromptRuntime) run(req plugin.StartRequest, emit func(plugin.Eve
 	case domain.RunWorker:
 		r.work++
 		check(r.t, emit(plugin.Event{SessionID: fmt.Sprintf("sess-%d", r.work)}))
-		if r.work == 2 && r.onSecondRun != nil {
+		if r.onSecondRun == nil {
+			check(r.t, emit(plugin.Event{Usage: &plugin.Usage{Context: new(int64(1000))}}))
+		} else if r.work == 2 {
 			// Simulate an approach steer arriving while the worker is active so L0 calls
 			// resumeWorkerWithApproach with a live predecessor session.
 			r.onSecondRun()
@@ -79,7 +81,7 @@ func TestRuntimePromptHistoryAndCorrectionOnce(t *testing.T) {
 		wantResumes int
 		wantStarts  int
 	}{
-		{"successful resume keeps history once and correction once", false, 1, 2},
+		{"successful resume keeps history once and correction once", false, 1, 1},
 		{"fresh start after vendor failover keeps history once and correction once", true, 0, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -116,24 +118,24 @@ func TestRuntimePromptHistoryAndCorrectionOnce(t *testing.T) {
 			check(t, err)
 
 			rt := &historyPromptRuntime{severalRuntime: severalRuntime{t: t}}
-			rt.onSecondRun = func() {
-				for _, run := range f.runs(d.ID) {
-					if run.Role == domain.RunWorker && run.EndedAt == nil {
-						_, err := f.l0.Heartbeat(f.ctx(), nodePrincipal(node.ID), kernel.HeartbeatRequest{
-							NodeID: node.ID,
-							Leases: []domain.LeaseHeartbeat{{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, SessionID: "sess-2"}},
-						})
-						check(t, err)
+			if tc.failover {
+				rt.onSecondRun = func() {
+					for _, run := range f.runs(d.ID) {
+						if run.Role == domain.RunWorker && run.EndedAt == nil {
+							_, err := f.l0.Heartbeat(f.ctx(), nodePrincipal(node.ID), kernel.HeartbeatRequest{
+								NodeID: node.ID,
+								Leases: []domain.LeaseHeartbeat{{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, SessionID: "sess-2"}},
+							})
+							check(t, err)
+						}
 					}
-				}
-				cur := f.dossier(d.ID)
-				corr := correction
-				_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{
-					DossierID: d.ID, BaseRev: &cur.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
-					Payload: domain.SteerPayload{Approach: &corr},
-				})
-				check(t, err)
-				if tc.failover {
+					cur := f.dossier(d.ID)
+					corr := correction
+					_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{
+						DossierID: d.ID, BaseRev: &cur.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
+						Payload: domain.SteerPayload{Approach: &corr},
+					})
+					check(t, err)
 					cur = f.dossier(d.ID)
 					caps := []string{"codex/gpt-5"}
 					_, err = f.l0.ApplySteer(f.ctx(), owner, steer.Request{
@@ -166,10 +168,13 @@ func TestRuntimePromptHistoryAndCorrectionOnce(t *testing.T) {
 			}
 			equal(t, "round 1 starts", len(rt.starts), 1)
 
-			// Start Round 2; during Round 2, onSecondRun applies the approach steer (and optional
-			// vendor failover), queuing Round 3 with BriefOverride + ResumeBriefDelta.
+			// Round 2 goes on in the session of round 1, or onSecondRun steers it to another vendor, whose
+			// round 3 starts new.
 			cur := f.dossier(d.ID)
-			initRework := "Retry with cleaner parser"
+			initRework := correction
+			if tc.failover {
+				initRework = "Retry with cleaner parser"
+			}
 			_, err = f.l0.ApplySteer(f.ctx(), owner, steer.Request{
 				DossierID: d.ID, BaseRev: &cur.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
 				Payload: domain.SteerPayload{Approach: &initRework},
@@ -182,7 +187,7 @@ func TestRuntimePromptHistoryAndCorrectionOnce(t *testing.T) {
 				if err != nil && !strings.Contains(err.Error(), "stale lease") {
 					check(t, err)
 				}
-				if len(rt.starts)+len(rt.resumes) >= 3 || (!worked && err == nil) {
+				if len(rt.starts)+len(rt.resumes) == tc.wantStarts+tc.wantResumes || (!worked && err == nil) {
 					break
 				}
 			}

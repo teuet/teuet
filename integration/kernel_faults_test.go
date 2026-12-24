@@ -211,7 +211,7 @@ func TestM1QuotaFailover(t *testing.T) {
 		finished := f.receipt(node.ID, run, kernel.RunReceipt{
 			Outcome: domain.RunFailed, ErrorClass: string(plugin.ErrorQuota),
 			ErrorMessage: adapterErr.Message, RetryAt: &retry,
-			SessionID: fmt.Sprintf("sess-quota-%d", i+1),
+			SessionID: fmt.Sprintf("sess-quota-%d", i+1), ContextTokens: new(int64(1000)),
 		})
 		equal(t, "quota outcome", mustOutcome(t, finished), domain.RunFailed)
 	}

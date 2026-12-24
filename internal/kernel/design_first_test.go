@@ -102,7 +102,7 @@ func TestDesignFirstApprovalAndCodeReview(t *testing.T) {
 	designArt := putCASArtifact(t, objects, domain.ArtifactDesign, designText)
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: w1.Run.ID, LeaseEpoch: w1.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		SessionID: "sess-alice-1", Artifacts: []domain.Artifact{designArt},
+		SessionID: "sess-alice-1", ContextTokens: ptr(int64(1000)), Artifacts: []domain.Artifact{designArt},
 	}))(t)
 
 	d = ff.dossier(d.ID)
@@ -219,7 +219,7 @@ func TestDesignFirstRequestedChangesAndNoLoop(t *testing.T) {
 	designArt := putCASArtifact(t, objects, domain.ArtifactDesign, "Initial design by alice.")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: w1.Run.ID, LeaseEpoch: w1.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		SessionID: "sess-1", Artifacts: []domain.Artifact{designArt},
+		SessionID: "sess-1", ContextTokens: ptr(int64(1000)), Artifacts: []domain.Artifact{designArt},
 	}))(t)
 
 	rev := pullReviewFixtureRole(t, ff, domain.RunReviewer)

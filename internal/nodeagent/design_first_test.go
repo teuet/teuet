@@ -134,6 +134,9 @@ func TestMultiRepoWorkerOwnDesignAndSessionContinuation(t *testing.T) {
 				}
 				return emit(plugin.Event{Output: "Approach: coordinate repo-1 and repo-2.\n" + dispatch.DesignReviewRequestLine})
 			}
+			if phase == "rework" && req.SessionID != "" {
+				return emit(plugin.Event{SessionID: req.SessionID, Output: "Nothing to repair in repo-1."})
+			}
 			if req.SessionID != "" {
 				if err := os.WriteFile(filepath.Join(req.CWD, "repo1.txt"), []byte("change1"), 0o644); err != nil {
 					t.Errorf("write repo1: %v", err)
@@ -142,7 +145,7 @@ func TestMultiRepoWorkerOwnDesignAndSessionContinuation(t *testing.T) {
 				gitIn(t, req.CWD, "commit", "-m", "repo1 change")
 				return emit(plugin.Event{SessionID: req.SessionID, Output: "Done repo-1."})
 			}
-			if err := os.WriteFile(filepath.Join(req.CWD, "repo2.txt"), []byte("change2"), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(req.CWD, "repo2.txt"), []byte("change2 "+phase), 0o644); err != nil {
 				t.Errorf("write repo2: %v", err)
 			}
 			gitIn(t, req.CWD, "add", "repo2.txt")
@@ -214,6 +217,38 @@ func TestMultiRepoWorkerOwnDesignAndSessionContinuation(t *testing.T) {
 	}
 	if len(rt.startReqs) != 2 || rt.startReqs[1].SessionID != "" || !strings.Contains(rt.startReqs[1].Prompt, "repository repo-2") {
 		t.Fatalf("expected repo-2 to start fresh with repo scope note, got %+v", rt.startReqs)
+	}
+
+	// next is the round after prev, with the commits of its delivery and the given repositories open.
+	next := func(id domain.ID, prevID domain.ID, prev kernel.RunReceipt, open ...domain.PathClaim) kernel.RunReceipt {
+		t.Helper()
+		run := codeRun
+		run.ID, run.ResumeRunID, run.SessionID, run.WorktreePath = id, prevID, prev.SessionID, prev.WorktreePath
+		pull := codePull
+		pull.Run, pull.PathClaims, pull.DeliverySHA256s = &run, open, map[domain.ID]domain.Hash{}
+		for _, rd := range prev.RepoDeliveries {
+			pull.DeliverySHA256s[rd.RepoID] = rd.CommitSHA256
+		}
+		pull.Transfer.WorktreeRunIDs = []domain.ID{prevID, codeRun.ID, designRun.ID}
+		receipt := a.executeWorkerRun(t.Context(), run, pull)
+		if receipt.Outcome != domain.RunSucceeded {
+			t.Fatalf("%s: outcome = %s (%s), want succeeded", id, receipt.Outcome, receipt.ErrorMessage)
+		}
+		return receipt
+	}
+
+	// A rejection of repo-2 only: repo-1 goes on, repeats its commit and keeps its session.
+	phase = "rework"
+	rcpt3 := next("r-multi-rework", codeRun.ID, rcpt2, codePull.PathClaims...)
+	if len(rt.resumeReqs) != 2 || rt.resumeReqs[1].SessionID != "sess-multi" || rcpt3.SessionID != "sess-multi" {
+		t.Fatalf("rework: resumes %+v, receipt session %q, want sess-multi", rt.resumeReqs, rcpt3.SessionID)
+	}
+
+	// repo-1 has landed, so repo-2 is the first part now. The session is of another directory.
+	phase = "landed"
+	next("r-multi-landed", "r-multi-rework", rcpt3, codePull.PathClaims[1])
+	if len(rt.resumeReqs) != 2 || rt.startReqs[len(rt.startReqs)-1].CWD != rt.startReqs[1].CWD {
+		t.Fatalf("after the landing: resumes %+v, starts %+v, want a new session in the directory of repo-2", rt.resumeReqs, rt.startReqs)
 	}
 }
 
