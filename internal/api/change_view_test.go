@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +30,15 @@ import (
 // for viewer principals, patch_ref/patch_url and patch/doc contents are withheld while
 // areas, counts, and closeout remain readable.
 func TestDetailChangeFieldAndViewerWithholdsPatch(t *testing.T) {
+	testDetailChangeFieldAndViewerWithholdsPatch(t, false)
+}
+
+func TestS3PatchReadsThroughArtifactAPI(t *testing.T) {
+	testDetailChangeFieldAndViewerWithholdsPatch(t, true)
+}
+
+func testDetailChangeFieldAndViewerWithholdsPatch(t *testing.T, useS3 bool) {
+	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
 	db, err := store.OpenSQLite(ctx, filepath.Join(dir, "ledger.sqlite"))
@@ -38,14 +50,44 @@ func TestDetailChangeFieldAndViewerWithholdsPatch(t *testing.T) {
 	signingSecret := []byte("test-signing-secret-for-change-view")
 	clock := testClock(func() time.Time { return testTime })
 
-	blob, err := cas.NewLocal(cas.LocalConfig{
-		Root:          filepath.Join(dir, "cas"),
-		BaseURL:       "http://127.0.0.1",
-		SigningSecret: signingSecret,
-		Clock:         clock,
-	})
+	var blob cas.Store
+	if useS3 {
+		var objects sync.Map
+		endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodPut:
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					http.Error(w, "read object", http.StatusBadRequest)
+					return
+				}
+				objects.Store(r.URL.Path, body)
+			case http.MethodGet:
+				body, ok := objects.Load(r.URL.Path)
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = w.Write(body.([]byte))
+			default:
+				w.WriteHeader(http.StatusMethodNotAllowed)
+			}
+		}))
+		t.Cleanup(endpoint.Close)
+		blob, err = cas.NewS3(cas.S3Config{
+			Endpoint: endpoint.URL, Bucket: "artifacts", UsePathStyle: true,
+			AccessKeyID: "fixture-access", SecretAccessKey: "fixture-signing-key", Clock: clock,
+		})
+	} else {
+		blob, err = cas.NewLocal(cas.LocalConfig{
+			Root:          filepath.Join(dir, "cas"),
+			BaseURL:       "http://127.0.0.1",
+			SigningSecret: signingSecret,
+			Clock:         clock,
+		})
+	}
 	if err != nil {
-		t.Fatalf("new local cas: %v", err)
+		t.Fatalf("new CAS: %v", err)
 	}
 
 	seq := 0
@@ -166,18 +208,23 @@ func TestDetailChangeFieldAndViewerWithholdsPatch(t *testing.T) {
 	if humanView.Change.PatchRef != patchArt.SHA256 {
 		t.Fatalf("human Change.PatchRef = %q, want %q", humanView.Change.PatchRef, patchArt.SHA256)
 	}
-	if !strings.Contains(humanView.Change.PatchURL, "/api/v1/cas/objects/"+string(patchArt.SHA256)+"?") {
-		t.Fatalf("human Change.PatchURL = %q, want signed /api/v1/cas/objects URL", humanView.Change.PatchURL)
-	}
-
-	// Human can fetch the patch via the signed CAS URL directly!
-	signedPath := strings.TrimPrefix(humanView.Change.PatchURL, "http://127.0.0.1")
-	casRes := hit(handler, "GET", signedPath, "", "")
-	if casRes.Code != http.StatusOK {
-		t.Fatalf("signed CAS GET %s = %d: %s", signedPath, casRes.Code, casRes.Body)
-	}
-	if !bytes.Contains(casRes.Body.Bytes(), []byte(patchContent)) {
-		t.Fatalf("signed CAS GET body did not contain patch content: %q", casRes.Body.String())
+	if useS3 {
+		// An empty URL makes the UI fetch the patch by digest through the authenticated API.
+		if humanView.Change.PatchURL != "" {
+			t.Fatalf("S3 Change.PatchURL = %q, want empty", humanView.Change.PatchURL)
+		}
+	} else {
+		if !strings.Contains(humanView.Change.PatchURL, "/api/v1/cas/objects/"+string(patchArt.SHA256)+"?") {
+			t.Fatalf("human Change.PatchURL = %q, want signed /api/v1/cas/objects URL", humanView.Change.PatchURL)
+		}
+		signedPath := strings.TrimPrefix(humanView.Change.PatchURL, "http://127.0.0.1")
+		casRes := hit(handler, "GET", signedPath, "", "")
+		if casRes.Code != http.StatusOK {
+			t.Fatalf("signed CAS GET %s = %d: %s", signedPath, casRes.Code, casRes.Body)
+		}
+		if !bytes.Contains(casRes.Body.Bytes(), []byte(patchContent)) {
+			t.Fatalf("signed CAS GET body did not contain patch content: %q", casRes.Body.String())
+		}
 	}
 
 	// Human can also fetch patch and design doc via /api/v1/artifacts/{sha256}.

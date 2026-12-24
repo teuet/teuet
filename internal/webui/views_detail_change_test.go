@@ -310,7 +310,6 @@ func TestDetailDiffOnDemandAndHiddenForViewer(t *testing.T) {
 		},
 		"docs_changed": []string{"docs/design.md"},
 		"patch_ref":    changePatchHash,
-		"patch_url":    "/api/v1/cas/objects/" + changePatchHash + "?exp=9999999999&sig=ok",
 		"totals":       map[string]any{"files": 3, "added": 123, "deleted": 1},
 	}
 

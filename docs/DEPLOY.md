@@ -84,14 +84,38 @@ docker run -d --name teuet-l0 --restart unless-stopped \
 Nothing else shares its volume, so a compromise of the container cannot reach
 anything else on the host.
 
-**Set `--cas-url` for remote nodes.** Artifacts live in the `cas` directory of
-the L0 home (here on the `teuet-data` volume). A node uploads its run artifacts
+**Set `--cas-url` for remote nodes.** By default artifacts live in the `cas`
+directory of the L0 home (here on the `teuet-data` volume). A node uploads its run artifacts
 to the server through a short-lived signed URL that the L0 mints. Without
 `--cas-url`, that URL defaults to the `--listen` address, which a remote node
 cannot reach, so every run fails at receipt upload with `presigned CAS PUT request failed`. Set
 it to the **public** base URL the nodes dial (the same host as below); the CAS
 path lives under `/api`, so it rides the same bypass and is authenticated by the
 URL's own signature, not an edge session.
+
+#### Artifacts in S3
+
+When artifacts outgrow one disk, keep them in a bucket of an S3-compatible store.
+Give the bucket in `--cas-url` in place of the server's address:
+
+```sh
+export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=…
+teuet serve --listen 0.0.0.0:8080 --cas-url s3://team-artifacts/teuet \
+  --s3-endpoint https://s3.eu-west-1.amazonaws.com --s3-region eu-west-1
+```
+
+- `--s3-endpoint` is required. `--s3-region` defaults to `us-east-1`. Add
+  `--s3-path-style` for a store that does not serve buckets as host names.
+- The credentials need to read, write and delete objects under the prefix. They
+  stay on the server; `--s3-access-key-id` and `--s3-secret-access-key` override
+  the environment, but other users of the host can see them in the process list.
+- Nodes upload straight to the store through short-lived signed URLs, so every
+  node must reach the endpoint. They read through the server's API.
+- Invitation links minted on the server name its `--listen` address. Mint them
+  with `teuet --server https://fleet.example.com --token-file FILE token mint --invite …`
+  to name the public address.
+- Existing artifacts are not moved. Before switching a server that has some,
+  copy the files of its `cas` directory to the prefix under the same names.
 
 ### 3.2 Exposing it without a bypassable origin
 

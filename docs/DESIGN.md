@@ -77,13 +77,13 @@ Figure 1 anchors the entire design in six numbered zones (`[1]`–`[6]`). Every 
 | `[2]` | **L1 Workers and Reviewers** | Do and review the work. |
 | `[2]` | **Execution Nodes** | Run sandboxed L1 workers, reviewers, and deterministic verifier/merge runs; re-verify lease epochs before side effects. |
 | `[3]` | **L0 Kernel** | One deterministic process that enforces core invariants, fast-path dispatch, lease epochs, budget breakers, conflict checks, detectors, and genome distribution; holds no long-lived vendor or repository secrets. |
-| `[3]` | **State Store & CAS** | A SQLite ledger plus an artifact directory on the L0 server, which nodes reach over its HTTP address. |
+| `[3]` | **State Store & CAS** | A SQLite ledger plus an artifact store: a directory on the L0 server, which nodes reach over its HTTP address, or an S3 bucket. |
 | `[3]` | **Broker** | Runs active liveness probes and capacity-paced failover across provider pools. |
 | `[3]` | **5 Plugin Kinds** | Runtime adapters (Claude Code, Codex CLI, Grok CLI, Agy CLI) run out of process and speak JSON lines on stdio. The observer is in-process Git scanning. The notifier, the verifier, and the publisher, which hands finished work to an external system, are local commands. |
 | `[4]`–`[6]` | **Auditor, RSI & Views** | Read-only consumers of the ledger and its event stream handling semantic process audit, offline replay and policy proposals, and the web UI, whose few human writes go through L0. |
 
 ![Figure 2: Deployment topology across solo and team shapes, multi-runtime nodes with background requalification, CAS, and optional read-only demo server](figures/02-deployment-topology.png)
-*Figure 2: One process with a SQLite ledger serves one developer or, with an HTTP listener, a team; a read-only demo server is optional.*
+*Figure 2: One process with a SQLite ledger serves one developer or, with an HTTP listener, a team; an S3 artifact store and a read-only demo server are optional.*
 
 ## 6. Life of a Dossier
 

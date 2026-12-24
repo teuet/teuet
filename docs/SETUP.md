@@ -61,11 +61,11 @@ the line about the repository too: outside a checkout, or without a matching
 Items land on the local `main` of the machine that merges them until the server
 registers a shared Git branch for the repository; see [Deployment](DEPLOY.md).
 
-Artifacts are stored on the team server, in the `cas` directory of its home.
-Your node uploads them over HTTP through short-lived signed URLs at the address
-the server's owner set with `teuet serve --cas-url`, and reads them through the
-server's API. Your machine must be able to reach that address; you set nothing
-for it yourself.
+Artifacts are stored on the team server, in the `cas` directory of its home, or
+in an S3 store. The server's owner chooses with `teuet serve --cas-url`. Your
+node uploads them over HTTP through short-lived signed URLs at the server's
+address or the S3 endpoint, and reads them through the server's API. Your machine
+must be able to reach that address; you set nothing for it yourself.
 
 See [Deployment](DEPLOY.md#4-onboard-a-node-you-or-a-teammate) for operating
 the background service and running multiple profiles.

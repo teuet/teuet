@@ -1117,7 +1117,14 @@ One L0 process serves one project space, for one person or a team. It runs the s
 Every mutation writes an outbox row in its transaction (K3) and wakes the waiting readers; polling covers a missed wakeup. Delivery is at-least-once; consumers deduplicate by event id. SSE streams resume from a `Last-Event-ID` cursor. An hourly sweep prunes outbox rows older than **30 days**, never audit history; a consumer with a pruned cursor continues at the oldest retained row.
 
 ### 11.3 CAS
-Objects are keyed by SHA-256 in the `cas` directory of the L0 home; the ledger stores hashes and metadata. Another machine uploads to the server (`--cas-url`) through a short-lived signed URL and reads through the authenticated API.
+Objects are keyed by SHA-256; the ledger stores hashes and metadata. `teuet serve --cas-url` chooses where they live, and any other address is refused:
+
+| `--cas-url` | Objects live in | Another machine uploads to |
+|---|---|---|
+| None, or the server's HTTP(S) address | The `cas` directory of the L0 home | The server |
+| `s3://BUCKET[/PREFIX]` | A bucket of the S3-compatible store at `--s3-endpoint` | The store |
+
+Uploads use a short-lived signed URL; reads go through the authenticated API. The S3 credentials stay in the L0 process. Commits that L0 scans itself are copied to the bucket before the ledger records them.
 
 | Artifact | Expires |
 |---|---|
@@ -1125,7 +1132,7 @@ Objects are keyed by SHA-256 in the `cas` directory of the L0 home; the ledger s
 | Referenced by a verdict or a confirmed item | **365 days** after each such item became terminal, or after the last acknowledgment if later |
 | Other, or an upload never recorded | Not by this schedule |
 
-The longest period wins for a shared digest. A reference from an unfinished item, an open Ask, or a genome or proposal evidence set keeps it. The sweep records `artifact.expiry_requested`, rechecks under the ledger's writer lock, deletes the file, records `artifact.expired`, and retries failures. Metadata, links and audit history stay.
+The longest period wins for a shared digest. A reference from an unfinished item, an open Ask, or a genome or proposal evidence set keeps it. The sweep records `artifact.expiry_requested`, rechecks under the ledger's writer lock, deletes the object, records `artifact.expired`, and retries failures. Metadata, links and audit history stay.
 
 ### 11.4 No sharding
 The state store MUST NOT be sharded by default: write volume is small, and one database preserves DAG transactions across KRs. No message broker, cache cluster or external workflow engine is required.
@@ -1155,7 +1162,7 @@ L2 mutual exclusion is per `shard_key` (§4.2). Coordinator runs have no dossier
 | Publisher | Hand finished work to an external system and read back its state (§12.3) | A local command; `plugins/publisher/fake` is a test double |
 | Verifier | Acceptance checks and deterministic mutation checks | A local command. Merges are run by the node, not by a plugin |
 
-The artifact store is built in, not a plugin.
+The artifact stores (directory, S3) are built in, not plugins.
 
 ### 12.2 Process model and contract outline
 - **Transport.** Runtime adapters run out of process and speak JSON lines on stdio. HTTP is not a plugin transport. Errors map to `{quota, auth, environment, failure, refused}`.

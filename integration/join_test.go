@@ -2,7 +2,9 @@ package integration
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,16 +12,91 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/teuet/teuet/internal/api"
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
 )
+
+// The CAS package tests the signature itself. This mock checks that the node
+// uses the query-signed object endpoint and sends exactly the addressed bytes.
+type fixtureS3 struct {
+	mu      sync.Mutex
+	objects map[domain.Hash][]byte
+}
+
+func (s *fixtureS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	digest, ok := strings.CutPrefix(r.URL.Path, "/m3-fixtures/objects/")
+	if !ok || len(digest) != 64 || !domain.ValidOID(digest) {
+		http.NotFound(w, r)
+		return
+	}
+	hash := domain.Hash(digest)
+	if r.Method == http.MethodPut {
+		q := r.URL.Query()
+		signed := q.Get("X-Amz-Signature")
+		if q.Get("X-Amz-Algorithm") != "AWS4-HMAC-SHA256" ||
+			!strings.HasPrefix(q.Get("X-Amz-Credential"), "fixture-access/") ||
+			len(signed) != 64 || !domain.ValidOID(signed) || r.Header.Get("Authorization") != "" {
+			http.Error(w, "expected a SigV4 query-signed upload", http.StatusForbidden)
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil || fmt.Sprintf("%x", sha256.Sum256(body)) != digest {
+			http.Error(w, "object does not match its address", http.StatusBadRequest)
+			return
+		}
+		if _, status := cas.ScanContent(domain.ArtifactLog, body); status != domain.ScanClean {
+			http.Error(w, "object contains an unredacted secret", http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		s.objects[hash] = body
+		s.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	body := s.object(hash)
+	if body == nil {
+		http.NotFound(w, r)
+		return
+	}
+	switch r.Method {
+	case http.MethodHead, http.MethodGet:
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(body)
+		}
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *fixtureS3) object(hash domain.Hash) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.objects[hash]
+}
+
+func newFixtureS3(t *testing.T) cas.Store {
+	t.Helper()
+	s3Server := httptest.NewServer(&fixtureS3{objects: make(map[domain.Hash][]byte)})
+	t.Cleanup(s3Server.Close)
+	objects, err := cas.NewS3(cas.S3Config{
+		Endpoint: s3Server.URL, Bucket: "m3-fixtures", Prefix: "objects", Region: "us-east-1",
+		AccessKeyID: "fixture-access", SecretAccessKey: "fixture-signing-key", UsePathStyle: true, Clock: &clock{at: fleetStart},
+	})
+	check(t, err)
+	return objects
+}
 
 func writeJoinInput(t *testing.T, input string) string {
 	t.Helper()
@@ -30,7 +107,18 @@ func writeJoinInput(t *testing.T, input string) string {
 
 func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
 	t.Parallel()
+	testJoinRemoteNode(t, newArtifactServer(t))
+}
+
+func TestJoinRemoteNodeUploadsToS3(t *testing.T) {
+	t.Parallel()
 	server := newArtifactServer(t)
+	server.objects = newFixtureS3(t)
+	testJoinRemoteNode(t, server)
+}
+
+func testJoinRemoteNode(t *testing.T, server *artifactServer) {
+	t.Helper()
 	f := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{CAS: server.objects})
 	g := newGitRepo(t)
 	g.commit("Remote node starting point")
@@ -149,10 +237,10 @@ func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
 	for _, art := range final.Artifacts {
 		body, err := server.objects.Get(f.ctx(), art.SHA256)
 		if err != nil {
-			t.Fatalf("ledger artifact %s was not uploaded to the server: %v", art.SHA256, err)
+			t.Fatalf("ledger artifact %s was not uploaded: %v", art.SHA256, err)
 		}
 		if bytes.Contains(body, []byte(probeSecret)) {
-			t.Fatal("server stored an unredacted fixture secret")
+			t.Fatal("the store holds an unredacted fixture secret")
 		}
 		if art.SecretScan == domain.ScanRedacted && bytes.Contains(body, []byte("fixture probe: Authorization: [REDACTED]")) {
 			redacted = true
