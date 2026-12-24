@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"path/filepath"
 	"testing"
 	"time"
@@ -9,8 +8,8 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func verifyKnownStoreRoundTrip(t *testing.T, db Store) {
-	t.Helper()
+func TestKnownStoreRoundTrip(t *testing.T) {
+	db := openTestLedger(t, filepath.Join(t.TempDir(), "known.db"))
 	ctx := t.Context()
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 
@@ -74,17 +73,4 @@ func verifyKnownStoreRoundTrip(t *testing.T, db Store) {
 		}
 		return nil
 	}))
-}
-
-func TestKnownStoreSQLite(t *testing.T) {
-	db, err := OpenSQLite(context.Background(), filepath.Join(t.TempDir(), "known.db"))
-	must(t, err)
-	t.Cleanup(func() { must(t, db.Close()) })
-	verifyKnownStoreRoundTrip(t, db)
-}
-
-func TestKnownStorePostgres(t *testing.T) {
-	cfg := testPostgresConfig(t)
-	db := openTestPostgres(t, cfg)
-	verifyKnownStoreRoundTrip(t, db)
 }

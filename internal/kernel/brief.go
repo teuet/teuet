@@ -128,7 +128,7 @@ func (s *service) L3Brief(ctx context.Context, actor domain.Principal, owner dom
 	}
 	at := utc(s.clock.Now())
 	unread := false
-	brief, err := read(ctx, s.viewDB(), func(r store.Reader) (domain.L3Brief, error) {
+	brief, err := read(ctx, s.db, func(r store.Reader) (domain.L3Brief, error) {
 		own, err := resolveL3Owner(ctx, r, actor, "", at)
 		if err != nil {
 			return domain.L3Brief{}, err

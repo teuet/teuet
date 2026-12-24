@@ -20,7 +20,6 @@ import (
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
-	"github.com/teuet/teuet/internal/work"
 )
 
 // Client is the unified authenticated HTTP client over either a remote URL or a local Unix socket.
@@ -345,10 +344,6 @@ func (c *Client) AnswerAsk(ctx context.Context, req kernel.AskAnswer) (domain.As
 
 func (c *Client) WithdrawAsk(ctx context.Context, askID domain.ID) (domain.Ask, error) {
 	return send[domain.Ask](ctx, c, idPath("/api/v1/asks/", askID, "/withdraw"), nil)
-}
-
-func (c *Client) Claim(ctx context.Context, req work.ClaimRequest) (work.ClaimResult, error) {
-	return send[work.ClaimResult](ctx, c, idPath("/api/v1/unclaimed/", req.ItemID, "/claim"), req)
 }
 
 func (c *Client) DecideFinding(ctx context.Context, req kernel.DecideFindingRequest) (domain.AuditFinding, error) {

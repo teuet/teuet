@@ -197,7 +197,7 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 		ConfirmedByBasis: report.ConfirmedByBasis, ReopenedCount: reopened, Repositories: report.Repositories,
 		Primary:            rows("primary", ActiveCorrections, ReportedDefectRate, CostPerConfirmed),
 		Diagnostic:         rows("diagnostic", AskResponseMedian, AskResponseP95, HumanInterventions, AIOverturnRate),
-		Weight:             rows("weight", MetaOverheadShare, LinkageRate, BackfillRate, ExpiredRate, ActiveGlobalRuleCount, CoreObjectCount),
+		Weight:             rows("weight", MetaOverheadShare, LinkageRate, ActiveGlobalRuleCount, CoreObjectCount),
 		Predictability:     TierPredictability(dossiers, runs, window, asOf),
 		DossierCosts:       dossierCosts(dossiers, runs, window, asOf),
 		ModelUse:           ModelUse(dossiers, runs, passes, window, asOf),

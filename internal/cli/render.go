@@ -107,23 +107,6 @@ func encodeRun(run domain.Run, asOf time.Time) runJSON {
 	}
 }
 
-type unclaimedItemJSON struct {
-	domain.UnclaimedItem
-	ObservedAt time.Time        `json:"observed_at,omitzero"`
-	Evidence   *domain.Evidence `json:"evidence,omitempty"`
-	ClaimArgs  []string         `json:"claim_args"`
-}
-
-func encodeUnclaimed(source domain.Reading[[]domain.UnclaimedItem]) domain.Reading[[]unclaimedItemJSON] {
-	return mapReading(source, func(item domain.UnclaimedItem) unclaimedItemJSON {
-		var evidence *domain.Evidence
-		if len(item.Evidence.EventIDs)+len(item.Evidence.ArtifactHashes) != 0 {
-			evidence = &item.Evidence
-		}
-		return unclaimedItemJSON{item, item.ObservedAt, evidence, []string{"claim", "--item", string(item.ID)}}
-	})
-}
-
 type waitJSON struct {
 	domain.DossierWait
 	ParkReasonUnavailable string `json:"park_reason_unavailable,omitempty"`
@@ -131,9 +114,8 @@ type waitJSON struct {
 
 type nowJSON struct {
 	domain.NowView
-	Waiting        domain.Reading[[]waitJSON]          `json:"waiting"`
-	ActiveRuns     domain.Reading[[]runJSON]           `json:"active_runs"`
-	UnclaimedItems domain.Reading[[]unclaimedItemJSON] `json:"unclaimed"`
+	Waiting    domain.Reading[[]waitJSON] `json:"waiting"`
+	ActiveRuns domain.Reading[[]runJSON]  `json:"active_runs"`
 }
 
 func encodeNow(view domain.NowView) nowJSON {
@@ -152,8 +134,7 @@ func encodeNow(view domain.NowView) nowJSON {
 			}
 			return row
 		}),
-		ActiveRuns:     mapReading(view.ActiveRuns, func(run domain.ActiveRun) runJSON { return encodeRun(run.Run, view.AsOf) }),
-		UnclaimedItems: encodeUnclaimed(view.Unclaimed),
+		ActiveRuns: mapReading(view.ActiveRuns, func(run domain.ActiveRun) runJSON { return encodeRun(run.Run, view.AsOf) }),
 	}
 }
 
@@ -225,7 +206,7 @@ func renderMetrics(ctx context.Context, s *operator, window domain.TimeRange) (m
 		From: report.Window.From, To: report.Window.To, RepoIDs: domain.NonNilSlice(report.RepoIDs),
 		RepoFreshness:           metricRepoFreshness(ctx, s.local(), report),
 		SessionScope:            domain.Unavailable[int]("no node session source is registered yet", report.AsOf),
-		GitScope:                "Registered local repositories. Work producing neither a commit nor a session is outside the observation scope; pre-registration baseline commits older than a repository's retro-registration window are excluded from bypass denominators.",
+		GitScope:                "Registered local repositories. Work producing neither a commit nor a session is outside the observation scope; pre-registration baseline commits older than a repository's retro-registration window are excluded from the linkage rate.",
 		BaselineExcluded:        report.BaselineExcluded,
 		BaselineExclusionReason: report.BaselineExclusionReason,
 		DefectSource:            "ledger-reported defects",

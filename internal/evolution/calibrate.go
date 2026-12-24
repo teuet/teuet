@@ -207,7 +207,7 @@ func Calibrate(ctx context.Context, r store.Reader, lookback time.Duration, now 
 
 	inactivity, waits, stalls, shardPeaks := calibrationActivity(events, dossiers, asks, w)
 	reworks, reviews, delivery, costs := calibrationExecution(dossiers, runs, w)
-	claims, defects := calibrationFollowup(events, dossiers, w)
+	defects := calibrationFollowup(events, dossiers, w)
 	ruleGaps, err := calibrationRuleGaps(versions, w)
 	if err != nil {
 		return Calibration{}, err
@@ -229,7 +229,6 @@ func Calibrate(ctx context.Context, r store.Reader, lookback time.Duration, now 
 	coalesced, revisionWakes := calibrationCoordination(triggers, w)
 	c.parameter("l2_coalesce_window", "seconds", calibrationOp, coalesced)
 	c.parameter("l2_wakes_per_dossier_rev", "wakes", calibrationPolicy, revisionWakes)
-	c.parameter("unclaimed_ttl", "days", calibrationOp, claims)
 	c.parameter("defect_maturity_window", "days", calibrationHuman, defects)
 	for _, row := range []struct {
 		name    string

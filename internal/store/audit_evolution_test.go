@@ -181,10 +181,7 @@ func TestAuditEvolutionMissingRecordsAndEmptyLists(t *testing.T) {
 }
 
 func TestAuditEvolutionRecordRoundTripsAndReopen(t *testing.T) {
-	testLedgerDialects(t, testAuditEvolutionRecordRoundTripsAndReopen)
-}
-
-func testAuditEvolutionRecordRoundTripsAndReopen(t *testing.T, open func() TeamDatabase) {
+	open := reopenableLedger(t)
 	ctx := t.Context()
 	ids := &seqIDs{prefix: "ev-m2"}
 	db := open()

@@ -16,7 +16,6 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
-	"github.com/teuet/teuet/internal/work"
 )
 
 const remoteName = "remote.json"
@@ -192,7 +191,6 @@ type operatorLedger interface {
 	OpenAsk(ctx context.Context, actor domain.Principal, req kernel.AskRequest) (domain.Ask, error)
 	AnswerAsk(ctx context.Context, actor domain.Principal, req kernel.AskAnswer) (domain.Ask, error)
 	WithdrawAsk(ctx context.Context, actor domain.Principal, askID domain.ID) (domain.Ask, error)
-	Claim(ctx context.Context, actor domain.Principal, req work.ClaimRequest) (work.ClaimResult, error)
 	DecideFinding(ctx context.Context, actor domain.Principal, req kernel.DecideFindingRequest) (domain.AuditFinding, error)
 	ApproveProposal(ctx context.Context, actor domain.Principal, req kernel.ApproveProposalRequest) (domain.Proposal, domain.GenomeVersion, error)
 	RejectProposal(ctx context.Context, actor domain.Principal, req kernel.RejectProposalRequest) (domain.Proposal, error)
@@ -273,7 +271,6 @@ type commandClient interface {
 	OpenAsk(ctx context.Context, req kernel.AskRequest) (domain.Ask, error)
 	AnswerAsk(ctx context.Context, req kernel.AskAnswer) (domain.Ask, error)
 	WithdrawAsk(ctx context.Context, askID domain.ID) (domain.Ask, error)
-	Claim(ctx context.Context, req work.ClaimRequest) (work.ClaimResult, error)
 	DecideFinding(ctx context.Context, req kernel.DecideFindingRequest) (domain.AuditFinding, error)
 	SubmitProposal(ctx context.Context, req kernel.SubmitProposalRequest) (domain.Proposal, error)
 	ApproveProposal(ctx context.Context, req kernel.ApproveProposalRequest) (domain.Proposal, domain.GenomeVersion, error)
@@ -432,10 +429,6 @@ func (r remoteLedger) AnswerAsk(ctx context.Context, _ domain.Principal, req ker
 
 func (r remoteLedger) WithdrawAsk(ctx context.Context, _ domain.Principal, askID domain.ID) (domain.Ask, error) {
 	return r.commandClient.WithdrawAsk(ctx, askID)
-}
-
-func (r remoteLedger) Claim(ctx context.Context, _ domain.Principal, req work.ClaimRequest) (work.ClaimResult, error) {
-	return r.commandClient.Claim(ctx, req)
 }
 
 func (r remoteLedger) DecideFinding(ctx context.Context, _ domain.Principal, req kernel.DecideFindingRequest) (domain.AuditFinding, error) {

@@ -43,9 +43,6 @@ func NewServer(cfg Config) (*Server, error) {
 		}
 		cfg.LocalOwner = &owner
 	}
-	if cfg.Mode == "" {
-		cfg.Mode = "solo"
-	}
 	cfg.SigningSecret = append([]byte(nil), cfg.SigningSecret...)
 	sessionKey := cfg.SigningSecret
 	if len(sessionKey) == 0 {
@@ -167,16 +164,12 @@ func (s *Server) now() time.Time {
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	leader := s.cfg.Mode == "solo"
-	if s.cfg.IsLeader != nil {
-		leader = s.cfg.IsLeader()
-	}
-	asOf := s.now()
+	mode, asOf := "solo", s.now()
 	if s.cfg.Demo {
-		asOf = s.cfg.DemoAsOf
+		mode, asOf = "demo", s.cfg.DemoAsOf
 	}
 	writeJSON(w, r, http.StatusOK, HealthStatus{
-		OK: true, Mode: s.cfg.Mode, IsLeader: leader,
+		OK: true, Mode: mode, IsLeader: !s.cfg.Demo,
 		AcceptanceTarget: !s.cfg.Demo,
 		ContractVersion:  domain.ReadContractVersion, AsOf: asOf, Build: webui.AssetsVersion(),
 	})

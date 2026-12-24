@@ -19,7 +19,6 @@
 
 - Go 1.27.5 (`go.mod`)
 - git 2.30 or newer
-- Postgres, optional, for team mode
 
 ## Engineering principle
 
@@ -142,7 +141,7 @@ name still has to be one the vendor CLI accepts.
 
 ## Team mode quickstart
 
-Team mode runs one L0 server with an authenticated HTTP listener; other machines join over HTTP as pull-only nodes. A single server runs on SQLite — `--pg` adds Postgres for leader election and read replicas (high availability), not required otherwise. For a containerized server exposed to remote collaborators (tunnel, edge auth, the two push models), see [docs/DEPLOY.md](docs/DEPLOY.md). Flags below match `teuet <cmd> --help`.
+Team mode runs one L0 server with an authenticated HTTP listener; other machines join over HTTP as pull-only nodes. The ledger is a SQLite file in the home of the server, so nothing else has to run. For a containerized server exposed to remote collaborators (tunnel, edge auth, the two push models), see [docs/DEPLOY.md](docs/DEPLOY.md). Flags below match `teuet <cmd> --help`.
 
 On the server machine:
 
@@ -151,8 +150,7 @@ On the server machine:
 #    After the quickstart on this machine, set TEUET_HOME to a new directory first
 teuet init --owner lead
 
-# 2. Start L0 with an HTTP listener (SQLite is enough; --pg DSN, or TEUET_PG, only adds
-#    Postgres for leader election and read replicas, for high availability)
+# 2. Start L0 with an HTTP listener.
 #    The same address serves the API and the web UI. Put TLS in front of it for anything beyond a trusted network.
 teuet serve --listen 0.0.0.0:8080 --cas-url http://server.example.com:8080
 
@@ -174,6 +172,10 @@ On the second machine, run `teuet join` from the team's checkout and paste
 the invitation link at the hidden prompt. The command configures the agent
 CLIs, protects the registered checkout, starts the background service, and
 checks that the machine is ready. See [Setup](docs/SETUP.md).
+
+The server stores all artifacts in the `cas` directory of its own home.
+`--cas-url` in step 2 is the address of that L0 server as the other machines
+reach it: their nodes upload artifacts there over HTTP.
 
 Open `http://server.example.com:8080/` in a browser and paste the human token from step 5 into the sign-in dialog. It becomes an HttpOnly session cookie. `teuet team` shows the same Team projection from the CLI.
 
@@ -217,7 +219,7 @@ Fields that show up on `teuet show`, `teuet status`, and `teuet metrics`:
 - Cold start is the period before automatic change: auditor lenses are scored on held-out history first. Learned routing only records until `teuet autonomy set --learned-routing on`. Until a complexity tier has 10 measured samples, run cost estimates use fixed tier defaults ([SPEC §5.7](docs/SPEC.md), [§6.11](docs/SPEC.md), [§10.1](docs/SPEC.md)).
 - `quota_sharing` is a node declaration, `own_only` (the default) or `team_pool` ([SPEC §9.3](docs/SPEC.md)).
 - A pull-only node pulls leases from L0 and does not accept pushed work. `teuet join` registers one ([SPEC §7.7](docs/SPEC.md), [§11.1](docs/SPEC.md)).
-- Metric names from `teuet metrics`: `active_corrections_per_confirmed`, `human_interventions_per_confirmed`, `post_confirmation_defect_rate`, `ask_response_median_seconds`, `ask_response_p95_seconds`, `linkage_rate`, `backfill_rate`, `expired_unclaimed_rate`, `cost_per_confirmed_dossier`, `meta_overhead_share`, and `core_object_count` ([SPEC §13](docs/SPEC.md)).
+- Metric names from `teuet metrics`: `active_corrections_per_confirmed`, `human_interventions_per_confirmed`, `post_confirmation_defect_rate`, `ask_response_median_seconds`, `ask_response_p95_seconds`, `linkage_rate`, `cost_per_confirmed_dossier`, `meta_overhead_share`, and `core_object_count` ([SPEC §13](docs/SPEC.md)).
 - `teuet efficiency` reports audit and cost health instead, under its own names: `ai_decision_overturn_rate` and `active_global_rule_count` by the same names, plus audit health rows labeled `precision`, `catch_rate`, `findings_per_100`, and `wrong_share` (the share of reviewed confirmed items that a reviewer of another vendor judges wrong, with its 95 percent interval).
 
 ## Documents

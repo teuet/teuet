@@ -40,13 +40,13 @@ func loadKnownPage(ctx context.Context, r store.Reader) (domain.KnownPage, error
 }
 
 func (s *service) KnownShow(ctx context.Context) (domain.KnownPage, error) {
-	return read(ctx, s.viewDB(), func(r store.Reader) (domain.KnownPage, error) {
+	return read(ctx, s.db, func(r store.Reader) (domain.KnownPage, error) {
 		return loadKnownPage(ctx, r)
 	})
 }
 
 func (s *service) KnownHistory(ctx context.Context) ([]domain.KnownVersion, error) {
-	return read(ctx, s.viewDB(), func(r store.Reader) ([]domain.KnownVersion, error) {
+	return read(ctx, s.db, func(r store.Reader) ([]domain.KnownVersion, error) {
 		rows, err := r.L3Journals(ctx, domain.KnownMemberID)
 		if err != nil {
 			return nil, err

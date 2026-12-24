@@ -52,11 +52,56 @@ func TestSQLiteWriterWaitsForActiveUpdate(t *testing.T) {
 	must(t, db.Update(ctx, func(Tx) error { return nil }))
 }
 
-func TestConcurrentCASAndAuditDelta(t *testing.T) {
-	testLedgerDialects(t, testConcurrentCASAndAuditDelta)
+func TestCursorOrderAcrossHandles(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	open := reopenableLedger(t)
+	first, second := open(), open()
+	write := func(tx Tx, id domain.ID) error {
+		return tx.AppendEvent(ctx, event(id, "test.cursor", domain.EntityDossier, "example"))
+	}
+	entered, result := make(chan struct{}), make(chan error, 1)
+	must(t, first.Update(ctx, func(tx Tx) error {
+		must(t, write(tx, "first"))
+		go func() {
+			result <- second.Update(ctx, func(tx Tx) error {
+				close(entered)
+				return write(tx, "second")
+			})
+		}()
+		select {
+		case <-entered:
+			t.Fatal("two handles held the writer at once")
+		case <-time.After(50 * time.Millisecond):
+		}
+		equal(t, len(readEvents(t, second)), 0)
+		return nil
+	}))
+	must(t, waitTestResult(t, result))
+	events := readEvents(t, first)
+	equal(t, len(events), 2)
+	equal(t, events[0].Event.EventID, domain.ID("first"))
+	equal(t, events[1].Event.EventID, domain.ID("second"))
 }
 
-func testConcurrentCASAndAuditDelta(t *testing.T, open func() TeamDatabase) {
+func TestReadOnlyLedgerRefusesWrites(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "ledger.sqlite")
+	insertDossiers(t, openTestLedger(t, path), makeDossier("d1"))
+	db, err := OpenSQLiteReadOnly(ctx, path)
+	must(t, err)
+	defer db.Close()
+	equal(t, readDossier(t, db, "d1"), makeDossier("d1"))
+	equal(t, db.Update(ctx, func(Tx) error {
+		t.Fatal("read-only store invoked a writer")
+		return nil
+	}), ErrReadOnly)
+	equal(t, db.RecordHeartbeat(ctx, domain.NodeHeartbeat{NodeID: "node", LastSeenAt: testTime}, testTime, nil), ErrReadOnly)
+	equal(t, db.RecordL3Heartbeat(ctx, "l3-1", testActor.ID, testTime), ErrReadOnly)
+}
+
+func TestConcurrentCASAndAuditDelta(t *testing.T) {
+	open := reopenableLedger(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	db := open()

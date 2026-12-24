@@ -959,7 +959,6 @@ func TestFleetNow(t *testing.T) {
 		}}),
 		Waiting:      measured([]domain.DossierWait{}),
 		ActiveRuns:   measured([]domain.ActiveRun{}),
-		Unclaimed:    measured([]domain.UnclaimedItem{}),
 		Repositories: measured([]domain.RepositoryStatus{}),
 		Nodes: measured([]domain.NodeStatus{{
 			ID:            nodeID,

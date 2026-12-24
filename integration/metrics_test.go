@@ -53,7 +53,7 @@ func TestMetricCohorts(t *testing.T) {
 	check(t, err)
 	for _, name := range []metrics.Name{
 		metrics.ActiveCorrections, metrics.ReportedDefectRate, metrics.HumanInterventions,
-		metrics.AskResponseMedian, metrics.AskResponseP95, metrics.LinkageRate, metrics.BackfillRate, metrics.ExpiredRate,
+		metrics.AskResponseMedian, metrics.AskResponseP95, metrics.LinkageRate,
 	} {
 		m := metric(t, empty, name)
 		unavailable(t, string(name), m.Reading)

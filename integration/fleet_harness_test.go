@@ -326,6 +326,10 @@ func (f *fleet) approveReview(node domain.ID, run domain.Run, artifact domain.Ha
 type kernelClient struct {
 	f    *fleet
 	node domain.Principal
+	// beats lets the agent's own heartbeats reach L0, for a node driven by Run. RunOnce sends
+	// them by the wall clock, so only a run on a slow machine lasts long enough for one, and it
+	// changes which node and pool L0 leases to. Such a test sends its own with fleet.heartbeat.
+	beats bool
 }
 
 func (c kernelClient) PullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
@@ -335,6 +339,9 @@ func (c kernelClient) RequestHostL3(ctx context.Context, req kernel.HostL3Reques
 	return c.f.l0.RequestHostL3(ctx, c.node, req)
 }
 func (c kernelClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
+	if !c.beats {
+		return kernel.HeartbeatResult{}, nil
+	}
 	return c.f.l0.Heartbeat(ctx, c.node, req)
 }
 func (c kernelClient) LiveMessages(ctx context.Context, req kernel.LiveMessagesRequest) (kernel.LiveMessagesResult, error) {

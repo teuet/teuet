@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -13,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/teuet/teuet/internal/api"
@@ -51,11 +49,9 @@ type watchConfig struct {
 	interval          time.Duration
 	notifier          string
 	notifierArgs      []string
-	postgres, replica string
 	listen, casURL    string
 	signingSecretFile string
 	sseLimit          int
-	s3                cas.S3Config
 	// demo and the turnstile fields configure `teuet serve --demo` (SPEC §14.4): a strictly
 	// read-only server over a periodically refreshed copy of a ledger file.
 	demo                              bool
@@ -74,18 +70,9 @@ func parseWatchArgs(name string, args []string) (watchConfig, error) {
 	notifierArgs := repeated(p, "notifier-arg", "argument passed to --notifier (repeatable)", nonempty[string])
 	p.StringVar(&cfg.verifyMessage, "verify-message", "", "optional executable that verifies relayed message provenance")
 	verifyArgs := repeated(p, "verify-message-arg", "argument passed to --verify-message (repeatable)", nonempty[string])
-	p.StringVar(&cfg.postgres, "pg", "", "Postgres primary DSN (TEUET_PG, otherwise local SQLite)")
-	p.StringVar(&cfg.replica, "pg-replica", "", "read-only Postgres replica DSN (TEUET_PG_REPLICA)")
 	p.StringVar(&cfg.listen, "listen", "", "optional TCP address for the authenticated API and web UI")
-	p.StringVar(&cfg.casURL, "cas-url", "", "public HTTP(S) base URL for signed local CAS transfers")
-	p.StringVar(&cfg.signingSecretFile, "signing-secret-file", "", "private shared secret file for HTTP replicas")
-	p.StringVar(&cfg.s3.Endpoint, "s3-endpoint", "", "S3-compatible endpoint")
-	p.StringVar(&cfg.s3.Bucket, "s3-bucket", "", "S3 bucket (enables S3 CAS)")
-	p.StringVar(&cfg.s3.Prefix, "s3-prefix", "", "optional key prefix in the S3 bucket")
-	p.StringVar(&cfg.s3.Region, "s3-region", "us-east-1", "S3 signing region")
-	p.BoolVar(&cfg.s3.UsePathStyle, "s3-path-style", false, "address the S3 bucket by path")
-	p.StringVar(&cfg.s3.AccessKeyID, "s3-access-key-id", "", "S3 access key ID (AWS_ACCESS_KEY_ID)")
-	p.StringVar(&cfg.s3.SecretAccessKey, "s3-secret-access-key", "", "S3 secret access key (AWS_SECRET_ACCESS_KEY)")
+	p.StringVar(&cfg.casURL, "cas-url", "", "HTTP(S) base URL at which nodes reach this server's artifacts")
+	p.StringVar(&cfg.signingSecretFile, "signing-secret-file", "", "private file with the signing secret (default signing.secret in the ledger home)")
 	p.BoolVar(&cfg.demo, "demo", false, "serve a strictly read-only public demo over a ledger file copy")
 	p.StringVar(&cfg.turnstileSecretFile, "turnstile-secret-file", "", "Cloudflare Turnstile secret key file, gating --demo entry")
 	p.StringVar(&cfg.turnstileKey, "turnstile-site-key", "", "Cloudflare Turnstile site key, published to the --demo web UI")
@@ -94,10 +81,6 @@ func parseWatchArgs(name string, args []string) (watchConfig, error) {
 		return watchConfig{}, err
 	}
 	cfg.notifierArgs, cfg.verifyArgs = *notifierArgs, *verifyArgs
-	cfg.postgres = cmp.Or(cfg.postgres, os.Getenv("TEUET_PG"))
-	cfg.replica = cmp.Or(cfg.replica, os.Getenv("TEUET_PG_REPLICA"))
-	cfg.s3.AccessKeyID = cmp.Or(cfg.s3.AccessKeyID, os.Getenv("AWS_ACCESS_KEY_ID"))
-	cfg.s3.SecretAccessKey = cmp.Or(cfg.s3.SecretAccessKey, os.Getenv("AWS_SECRET_ACCESS_KEY"))
 	switch {
 	case cfg.sseLimit <= 0:
 		return watchConfig{}, errors.New("--sse-limit must be positive")
@@ -107,16 +90,10 @@ func parseWatchArgs(name string, args []string) (watchConfig, error) {
 		return watchConfig{}, errors.New("--notifier-arg requires --notifier")
 	case len(cfg.verifyArgs) > 0 && strings.TrimSpace(cfg.verifyMessage) == "":
 		return watchConfig{}, errors.New("--verify-message-arg requires --verify-message")
-	case cfg.replica != "" && cfg.postgres == "":
-		return watchConfig{}, errors.New("--pg-replica requires --pg")
-	case cfg.casURL != "" && (cfg.listen == "" || cfg.s3.Bucket != ""):
-		return watchConfig{}, errors.New("--cas-url requires --listen with local CAS")
-	case cfg.s3.Bucket == "" && (cfg.s3.Endpoint != "" || cfg.s3.Prefix != "" || cfg.s3.UsePathStyle):
-		return watchConfig{}, errors.New("S3 options require --s3-bucket")
+	case cfg.casURL != "" && cfg.listen == "":
+		return watchConfig{}, errors.New("--cas-url requires --listen")
 	case cfg.demo && cfg.listen == "":
 		return watchConfig{}, errors.New("--demo requires --listen")
-	case cfg.demo && cfg.postgres != "":
-		return watchConfig{}, errors.New("--demo serves a local read-only ledger file copy; it does not take --pg")
 	case (cfg.turnstileKey != "") != (cfg.turnstileSecretFile != ""):
 		return watchConfig{}, errors.New("--turnstile-site-key and --turnstile-secret-file must be set together")
 	case cfg.turnstileKey != "" && !cfg.demo:
@@ -124,7 +101,7 @@ func parseWatchArgs(name string, args []string) (watchConfig, error) {
 	}
 	if cfg.casURL != "" {
 		if err := validateServerURL(cfg.casURL); err != nil {
-			return watchConfig{}, fmt.Errorf("--cas-url: %w", err)
+			return watchConfig{}, fmt.Errorf("--cas-url: artifacts live in the directory of this server; give the HTTP(S) address at which nodes reach it: %w", err)
 		}
 	}
 	return cfg, nil
@@ -133,20 +110,17 @@ func parseWatchArgs(name string, args []string) (watchConfig, error) {
 type watchDeps struct {
 	sqlite         func(context.Context, string) (store.Database, error)
 	sqliteReadOnly func(context.Context, string) (store.Database, error)
-	postgres       func(context.Context, store.PostgresConfig) (store.TeamDatabase, error)
 	localCAS       func(cas.LocalConfig) (cas.Store, error)
-	s3CAS          func(cas.S3Config) (cas.Store, error)
 	handler        func(api.Config) (func(api.TransportKind) http.Handler, error)
 	webUI          func() http.Handler
-	leader         func(context.Context, kernel.Service, kernel.LeaderConfig) error
 	listen         func(network, address string) (net.Listener, error) // demoServe's TCP listener, overridable for tests
 	demoRefresh    time.Duration                                       // demoServe's ledger-replacement check interval, overridable for tests
 }
 
 func defaultWatchDeps() watchDeps {
 	return watchDeps{
-		sqlite: store.OpenSQLite, sqliteReadOnly: store.OpenSQLiteReadOnly, postgres: store.OpenPostgres,
-		localCAS: cas.NewLocal, s3CAS: cas.NewS3, webUI: webui.Handler, leader: kernel.RunLeaderLoop,
+		sqlite: store.OpenSQLite, sqliteReadOnly: store.OpenSQLiteReadOnly,
+		localCAS: cas.NewLocal, webUI: webui.Handler,
 		listen: net.Listen, demoRefresh: demoRefreshInterval,
 		handler: func(cfg api.Config) (func(api.TransportKind) http.Handler, error) {
 			server, err := api.NewServer(cfg)
@@ -172,7 +146,11 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 	if err != nil {
 		return err
 	}
-	db, err := cfg.openLedger(ctx, home, deps)
+	path := filepath.Join(home, ledgerName)
+	if err := checkPrivateFile(path, os.O_RDONLY); err != nil {
+		return err
+	}
+	db, err := deps.sqlite(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -188,14 +166,6 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 		kcfg.BuildVersion = Version
 	}
 	kcfg.TargetVersion = cfg.targetVersion
-	if cfg.replica != "" {
-		replica, err := deps.postgres(ctx, store.PostgresConfig{DSN: cfg.replica, ReadOnly: true})
-		if err != nil {
-			return fmt.Errorf("open Postgres replica: %w", redactedError(err))
-		}
-		defer func() { err = errors.Join(err, replica.Close()) }()
-		kcfg.ReadDB = replica
-	}
 	kcfg.WriterLock = lock
 
 	casRoot := filepath.Join(home, casName)
@@ -223,14 +193,7 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 			localCASURL = "http://" + net.JoinHostPort(host, fmt.Sprint(addr.Port))
 		}
 	}
-	var apiCASRoot string
-	if cfg.s3.Bucket == "" {
-		kcfg.CAS, err = deps.localCAS(cas.LocalConfig{Root: casRoot, BaseURL: strings.TrimRight(localCASURL, "/"), SigningSecret: secret, Clock: clock})
-		apiCASRoot = casRoot
-	} else {
-		cfg.s3.Clock = clock
-		kcfg.CAS, err = deps.s3CAS(cfg.s3)
-	}
+	kcfg.CAS, err = deps.localCAS(cas.LocalConfig{Root: casRoot, BaseURL: strings.TrimRight(localCASURL, "/"), SigningSecret: secret, Clock: clock})
 	if err != nil {
 		return fmt.Errorf("open CAS: %w", redactedError(err))
 	}
@@ -244,27 +207,18 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 		clock:             clock,
 		ids:               ids,
 	}
-	if cfg.s3.Bucket != "" {
-		s.artifactStore = kcfg.CAS
-	}
 	unix, err := listenLocked(home)
 	if err != nil {
 		return err
 	}
 	defer unix.Close()
 
-	var leader atomic.Bool
-	team := cfg.postgres != ""
-	leader.Store(!team)
 	apiCfg := api.Config{
 		SSELimit: cfg.sseLimit,
-		Service:  s.local(), CAS: kcfg.CAS, CASRoot: apiCASRoot, LocalOwner: &s.actor,
-		Outbox: db, IsLeader: leader.Load, Mode: "solo", PublicURL: strings.TrimRight(localCASURL, "/"),
+		Service:  s.local(), CAS: kcfg.CAS, CASRoot: casRoot, LocalOwner: &s.actor,
+		Outbox: db, PublicURL: strings.TrimRight(localCASURL, "/"),
 		LocalCommand: http.HandlerFunc(s.handleCommand),
 		WebUI:        deps.webUI(), SigningSecret: secret, Clock: clock,
-	}
-	if team {
-		apiCfg.Mode = "team"
 	}
 	handler, err := deps.handler(apiCfg)
 	if err != nil {
@@ -279,58 +233,11 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 	defer ticker.Stop()
 	soon := s.requestScan()
 	maintain := func(ctx context.Context) error {
-		s.maintain(ctx, ticker.C, soon, stderr, nil)
+		s.maintain(ctx, ticker.C, soon, stderr)
 		return nil
-	}
-	if team {
-		maintain = func(ctx context.Context) error {
-			ctx, cancel := context.WithCancel(ctx)
-			defer cancel()
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				s.maintain(ctx, ticker.C, soon, stderr, leader.Load)
-			}()
-			err := deps.leader(ctx, s.local(), kernel.LeaderConfig{
-				Elector: db, SweepInterval: cfg.interval,
-				OnLeaderChange: func(active bool) {
-					leader.Store(active)
-					if active {
-						s.scanSoon()
-					}
-				},
-				OnSweepError: func(error) { reportSweepError(stderr) },
-			})
-			cancel()
-			<-done
-			return err
-		}
 	}
 	announceWatch(stderr, home, listeners)
 	return serve(ctx, listeners, maintain)
-}
-
-func (cfg watchConfig) openLedger(ctx context.Context, home string, deps watchDeps) (store.TeamDatabase, error) {
-	if cfg.postgres != "" {
-		db, err := deps.postgres(ctx, store.PostgresConfig{DSN: cfg.postgres})
-		if err != nil {
-			return nil, fmt.Errorf("open Postgres primary: %w", redactedError(err))
-		}
-		return db, nil
-	}
-	path := filepath.Join(home, ledgerName)
-	if err := checkPrivateFile(path, os.O_RDONLY); err != nil {
-		return nil, err
-	}
-	db, err := deps.sqlite(ctx, path)
-	if err != nil {
-		return nil, err
-	}
-	teamDB, ok := db.(store.TeamDatabase)
-	if !ok {
-		return nil, errors.Join(errors.New("SQLite ledger does not support outbox streaming"), db.Close())
-	}
-	return teamDB, nil
 }
 
 func watchSigningSecret(home, path string) ([]byte, error) {
@@ -486,16 +393,14 @@ func (s *operator) requestScan() <-chan struct{} {
 	return soon
 }
 
-func (s *operator) maintain(ctx context.Context, ticks <-chan time.Time, soon <-chan struct{}, stderr io.Writer, isLeader func() bool) {
+func (s *operator) maintain(ctx context.Context, ticks <-chan time.Time, soon <-chan struct{}, stderr io.Writer) {
 	cycle := func(sweep bool) {
-		if isLeader == nil && sweep {
+		if sweep {
 			if err := s.local().Sweep(ctx); err != nil && ctx.Err() == nil {
 				reportSweepError(stderr)
 			}
 		}
-		if isLeader == nil || isLeader() {
-			s.scan(ctx, stderr)
-		}
+		s.scan(ctx, stderr)
 	}
 	cycle(true)
 	for ctx.Err() == nil {
@@ -534,9 +439,6 @@ func (s *operator) scan(ctx context.Context, stderr io.Writer) {
 			continue
 		}
 		scan, err := s.git.Scan(ctx, repo)
-		if err == nil && s.artifactStore != nil {
-			err = s.replicateEvidence(ctx, scan)
-		}
 		if err != nil {
 			if ctx.Err() == nil {
 				fmt.Fprintf(stderr, "teuet watch: Git scan failed for repository %q; will retry\n", repo.ID)
@@ -547,26 +449,6 @@ func (s *operator) scan(ctx context.Context, stderr io.Writer) {
 			fmt.Fprintf(stderr, "teuet watch: intake failed for repository %q; will retry\n", repo.ID)
 		}
 	}
-}
-
-func (s *operator) replicateEvidence(ctx context.Context, scan observer.Scan) error {
-	for _, commit := range scan.Commits {
-		digest := commit.Artifact.SHA256
-		if err := validateTokenHash(digest); err != nil {
-			return err
-		}
-		data, err := os.ReadFile(filepath.Join(s.casRoot, string(digest)))
-		if err != nil {
-			return err
-		}
-		if err := s.artifactStore.PutRaw(ctx, digest, data); err != nil {
-			if errors.Is(err, cas.ErrSecretBlocked) {
-				return errors.Join(err, s.local().RecordArtifactScanBlocked(ctx, digest))
-			}
-			return err
-		}
-	}
-	return nil
 }
 
 // announceWatch confirms a successful start: what is watched and where it listens.

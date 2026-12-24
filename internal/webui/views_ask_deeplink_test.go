@@ -17,6 +17,7 @@ import (
 )
 
 const askTarget = "ask-review"
+const continueReason = "Keep the check and revise the explanation."
 
 func askDeepLinkBrowsers(t *testing.T, signedOut bool, check func(*testing.T, *cdp.Page, string, *atomic.Int32)) {
 	t.Helper()
@@ -63,7 +64,8 @@ func askDeepLinkBrowsers(t *testing.T, signedOut bool, check func(*testing.T, *c
 						if !answered.Load() {
 							alice.Asks = append(alice.Asks, domain.Ask{
 								ID: askTarget, Addressee: "alice", State: domain.AskOpen, Kind: domain.AskProductTradeoff,
-								Question: "Ship this revision?", Options: []string{"Ship", "Wait"},
+								RootCauseKey: domain.PublicationCommentsAskPrefix + "1:review:run-1:op-1",
+								Question:     "Ship this revision?", Options: []string{"Ship", "Wait", "continue"},
 							})
 						}
 						bob := domain.InboxGroup{Addressee: "bob", Asks: []domain.Ask{{
@@ -77,9 +79,10 @@ func askDeepLinkBrowsers(t *testing.T, signedOut bool, check func(*testing.T, *c
 						}
 						writeTestJSON(w, 200, rows)
 					case "/api/v1/asks/" + askTarget + "/answer":
-						var body struct{ Option string }
-						if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&body) != nil || body.Option != "Wait" {
-							http.Error(w, "expected a confirmed Wait answer", http.StatusBadRequest)
+						var body struct{ Option, Reason string }
+						if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&body) != nil ||
+							(body.Option != "Wait" && (body.Option != "continue" || body.Reason != continueReason)) {
+							http.Error(w, "expected a confirmed answer and the reason for continue", http.StatusBadRequest)
 							return
 						}
 						answered.Store(true)
@@ -146,6 +149,23 @@ func TestAskDeepLinkRequiresExplicitConfirm(t *testing.T) {
 		requireAskWrites(t, writes, 0)
 		page.Click(t, linkedAsk+` [data-option="Wait"]`)
 		page.Click(t, `[data-confirm]:not([hidden])`)
+		page.Wait(t, `document.querySelector('[data-ask-status]')?.textContent === 'This question was already answered'`)
+		requireAskWrites(t, writes, 1)
+	})
+}
+
+func TestAskDeepLinkSendsCommentContinueReason(t *testing.T) {
+	t.Parallel()
+	askDeepLinkBrowsers(t, false, func(t *testing.T, page *cdp.Page, link string, writes *atomic.Int32) {
+		page.Navigate(t, link+askTarget)
+		waitForLinkedAsk(t, page)
+		page.Click(t, linkedAsk+` [data-option="continue"]`)
+		page.SetInput(t, `[data-action-reason]`, continueReason)
+		page.Click(t, `[data-confirm]:not([hidden])`)
+		page.Wait(t, `document.querySelector('[data-ask-status], [data-sheet-status][data-phase="refused"]')`)
+		if failure := page.EvalString(t, `document.querySelector('[data-sheet-status][data-phase="refused"]')?.textContent || ""`); failure != "" {
+			t.Fatal(failure)
+		}
 		page.Wait(t, `document.querySelector('[data-ask-status]')?.textContent === 'This question was already answered'`)
 		requireAskWrites(t, writes, 1)
 	})

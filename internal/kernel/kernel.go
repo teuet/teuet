@@ -71,7 +71,6 @@ type Config struct {
 	Metrics   metrics.Reporter
 	// Team services.
 	LocalOwner    domain.ID         // owner of the local ledger home, including before team registration
-	ReadDB        store.Store       // optional read-replica store for views/metrics (SPEC §11.1); defaults to primary db
 	CAS           cas.Store         // optional CAS store for artifact verification and redacted drill-down reads (SPEC §11.3)
 	VerifyMessage VerifyMessageFunc // optional command verifier for human-relayed writes (SPEC §7.5); the CLI wires --verify-message, not the notifier
 }
@@ -744,15 +743,6 @@ type SnapshotRequest struct {
 	Window domain.TimeRange `json:"window"`
 }
 
-// LeaderConfig configures advisory-lock leader election for sweeps and dead-man digests across kernel replicas (SPEC §8.2, §11.1).
-type LeaderConfig struct {
-	Elector        store.Elector
-	SweepInterval  time.Duration
-	RetryInterval  time.Duration
-	OnLeaderChange func(isLeader bool)
-	OnSweepError   func(error)
-}
-
 // Commands is the sole mutation entry point. Principals come from trusted in-process
 // authentication rather than command data. Ingest and Sweep are internal L0 calls (SPEC §1.3 K1, §9.2).
 type Commands interface {
@@ -794,8 +784,6 @@ type Commands interface {
 	RegisterRepositoryWithOptions(ctx context.Context, actor domain.Principal, req work.RegisterRequest) (domain.Repository, error)
 	BindRef(context.Context, domain.Principal, work.BindRequest) (domain.Repository, error)
 	Ingest(context.Context, observer.Scan) error
-	Claim(context.Context, domain.Principal, work.ClaimRequest) (work.ClaimResult, error)
-	ClaimRef(context.Context, domain.Principal, work.ClaimRefRequest) (work.ClaimRefResult, error)
 	ReportDefect(context.Context, domain.Principal, DefectReport) error
 	ReopenDossier(context.Context, domain.Principal, ReopenRequest) (domain.Dossier, error)
 	CloseAsRight(context.Context, domain.Principal, CloseAsRightRequest) (domain.Dossier, error)

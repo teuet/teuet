@@ -26,21 +26,6 @@ func TestDossierAddRefusesCapsThatAdmitNoRun(t *testing.T) {
 	}
 }
 
-// TestLandedCommitIsNotUnclaimed: the merge commit of teuet is no work a person has to claim.
-func TestLandedCommitIsNotUnclaimed(t *testing.T) {
-	at := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
-	landed := strings.Repeat("a", 40)
-	items := []domain.UnclaimedWork{
-		{ID: "merge", ObservationID: "merge-seen", ExpiresAt: at.Add(time.Hour)},
-		{ID: "alice", ObservationID: "alice-seen", ExpiresAt: at.Add(time.Hour)},
-	}
-	observations := []domain.Observation{{ID: "merge-seen", GitOID: landed}, {ID: "alice-seen", GitOID: strings.Repeat("b", 40)}}
-	got := unclaimedItems(items, observations, nil, nil, func(obs domain.Observation) bool { return obs.GitOID == landed }, at)
-	if len(got) != 1 || got[0].ID != "alice" {
-		t.Fatalf("unclaimed = %+v, want the commit of alice only", got)
-	}
-}
-
 func TestDossierAddRejectsUncheckedRequirements(t *testing.T) {
 	f := newFixture(t)
 	d := f.create()

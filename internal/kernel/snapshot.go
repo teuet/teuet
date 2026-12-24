@@ -26,7 +26,7 @@ func (s *service) ExternalSnapshot(ctx context.Context, req SnapshotRequest) (do
 	if !req.Window.To.IsZero() && req.Window.To.Before(req.Window.From) {
 		return domain.ExternalSnapshot{}, invalid("snapshot window starts after it ends")
 	}
-	return read(ctx, s.viewDB(), func(r store.Reader) (domain.ExternalSnapshot, error) {
+	return read(ctx, s.db, func(r store.Reader) (domain.ExternalSnapshot, error) {
 		reporter := metrics.New(snapshotStore{reader: r}, s.clock, s.cfg.ScanInterval)
 		efficiency, err := reporter.Efficiency(ctx, req.Window)
 		if err != nil {

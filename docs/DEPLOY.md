@@ -36,14 +36,12 @@ and "Try it without a real model".
 
 ## 2. Team, single-host
 
-One L0 server, several nodes dialing in over HTTP. Still one process, so **no
-Postgres is required** — SQLite is enough. Postgres (`--pg`) only adds leader
-election and read replicas for high availability; add it when you want a
-standby L0, not before.
+One L0 server, several nodes dialing in over HTTP. Still one process
+with a SQLite ledger: no other service has to run.
 
 ```sh
 teuet init --owner bob
-teuet serve --listen 0.0.0.0:8080 --interval 5s --cas-url https://fleet.example.com   # add --pg DSN only for HA
+teuet serve --listen 0.0.0.0:8080 --interval 5s --cas-url https://fleet.example.com
 # In another terminal:
 teuet --json repo add --path /path/to/a/checkout   # save the full id for repo_roots
 teuet token mint --invite --member alice           # single-use join invite
@@ -86,11 +84,11 @@ docker run -d --name teuet-l0 --restart unless-stopped \
 Nothing else shares its volume, so a compromise of the container cannot reach
 anything else on the host.
 
-**Set `--cas-url` for remote nodes using local CAS.** In team mode a node uploads
-its run artifacts straight to the L0's content store through a short-lived
-pre-signed URL that the L0 mints. Without `--cas-url`, that URL defaults to the
-`--listen` address (`http://0.0.0.0:8080`), which a remote node cannot reach, so
-every run fails at receipt upload with `presigned CAS PUT request failed`. Set
+**Set `--cas-url` for remote nodes.** Artifacts live in the `cas` directory of
+the L0 home (here on the `teuet-data` volume). A node uploads its run artifacts
+to the server through a short-lived signed URL that the L0 mints. Without
+`--cas-url`, that URL defaults to the `--listen` address, which a remote node
+cannot reach, so every run fails at receipt upload with `presigned CAS PUT request failed`. Set
 it to the **public** base URL the nodes dial (the same host as below); the CAS
 path lives under `/api`, so it rides the same bypass and is authenticated by the
 URL's own signature, not an edge session.
@@ -379,9 +377,7 @@ ExecStart=/usr/local/bin/teuet --home /var/lib/teuet ledger backup --to /var/bac
 `teuet ledger verify /var/backups/teuet` checks the newest backup's integrity,
 its manifest digest against the actual snapshot bytes, and its audit-chain
 invariants, and reports its age — run it after the backup job, or on its own
-timer, as a health check. A Postgres ledger (`TEUET_PG` set) prints that
-backup and verification are the database's own job and exits 0; back it up
-with your usual Postgres tooling instead.
+timer, as a health check.
 
 ## 7. Public read-only demo
 

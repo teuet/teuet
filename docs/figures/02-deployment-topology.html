@@ -49,7 +49,7 @@
 </head>
 <body>
 <main id="canvas">
-  <h1>Stateless Kernel, Multi-Runtime Nodes, Direct CAS &amp; Read-Only Demo</h1>
+  <h1>One Kernel, Multi-Runtime Nodes, Direct CAS &amp; Read-Only Demo</h1>
   <p class="sub"><em class="bc">Overview ▸ [2][3][6]</em>Control plane and data plane stay decoupled; one codebase covers solo, team, and demo shapes</p>
   <div class="mm" aria-label="Overview locator mini-map">
     <div class="mm-c">1 Human/L3</div><div class="mm-c">4 Audit</div>
@@ -102,8 +102,8 @@
 
   <!-- Core side -->
   <div class="node l0" style="left:304px;top:90px;width:154px;height:86px;">
-    <b>L0 Kernel ×N</b>
-    <span>Stateless · Deterministic · Leader sweeps · In-process Git observer · No secrets</span>
+    <b>L0 Kernel</b>
+    <span>One process · Deterministic · Runs the sweeps · In-process Git observer · No secrets</span>
   </div>
   <div class="node l0" style="left:304px;top:186px;width:154px;height:68px;">
     <b>Credential Broker</b>
@@ -111,11 +111,11 @@
   </div>
   <div class="node viz db" style="left:304px;top:264px;width:154px;height:96px;">
     <b>Artifact Store (CAS)</b>
-    <span>SHA-256 content-addressed · Local or S3 · Direct upload · Secret scan</span>
+    <span>SHA-256 content-addressed · Server directory · HTTP upload · Secret scan</span>
   </div>
   <div class="node viz db" style="left:484px;top:198px;width:118px;height:162px;">
     <b>State Store</b>
-    <span>+ Read Replicas<br>• Current state<br>• Audit log (ACID)<br>• Event outbox<br>• Lease locks</span>
+    <span>One SQLite file<br>• Current state<br>• Audit log (ACID)<br>• Event outbox<br>• Lease locks</span>
   </div>
   <div class="note" style="left:484px;top:148px;width:122px;">Outbox + cursor catch-up drives live stream; no extra MQ</div>
 
@@ -145,13 +145,13 @@
       <em class="chip no">✕ DB sharding</em><em class="chip no">✕ External MQ</em>
       <em class="chip no">✕ Extra cache</em><em class="chip no">✕ Workflow engine</em>
     </div>
-    <span style="margin-top:8px;">Single-primary relational storage preserves ACID cross-KR DAG transactions without extra distributed state</span>
+    <span style="margin-top:8px;">One SQLite file preserves ACID cross-KR DAG transactions without extra distributed state</span>
   </div>
   <div class="node l0" style="left:546px;top:406px;width:257px;height:158px;">
     <b>One Codebase, Two Shapes</b>
-    <div class="mode"><i>Solo mode</i>Single process + SQLite + local CAS; zero external services</div>
-    <div class="mode"><i>Team mode</i>Stateless kernel replicas + Postgres primary/replicas + S3 CAS</div>
-    <span style="margin-top:6px;">UI, auditor, and RSI read replicas; optional demo serves a read-only copy</span>
+    <div class="mode"><i>Solo mode</i>One process + SQLite ledger + local CAS; no other service</div>
+    <div class="mode"><i>Team mode</i>The same process + HTTP listener, where nodes upload artifacts</div>
+    <span style="margin-top:6px;">UI, auditor, and RSI only read; optional demo serves a read-only copy</span>
   </div>
 
   <!-- Edge Labels -->

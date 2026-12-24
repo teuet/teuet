@@ -11,10 +11,7 @@ import (
 )
 
 func TestRecordRoundTrips(t *testing.T) {
-	testLedgerDialects(t, testRecordRoundTrips)
-}
-
-func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
+	open := reopenableLedger(t)
 	ctx := t.Context()
 	db := open()
 	earlier := testTime.Add(-time.Hour)
@@ -63,7 +60,6 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 	repo := domain.Repository{ID: "repo-b", Root: "/example/repository", Rev: 1, Targets: []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: "fake=example.invalid/alice"}}, RegisteredAt: earlier,
 		RefTips: []domain.GitTip{}, Bindings: []domain.RefBinding{}}
 	obs := domain.Observation{ID: "obs-b", RepoID: repo.ID, Ref: "refs/heads/example", GitOID: oid, ArtifactSHA256: artifact.SHA256, ObservedAt: testTime}
-	unclaimed := domain.UnclaimedWork{ID: "unclaimed-b", ObservationID: obs.ID, State: domain.UnclaimedOpen, ExpiresAt: later}
 	link := domain.ArtifactLink{ID: "link-b", ArtifactSHA256: artifact.SHA256, DossierID: d.ID,
 		IntentRev: d.Intent.Rev, ObservationID: &obs.ID, LinkedAt: testTime}
 	runLink := domain.ArtifactLink{ID: "link-a", ArtifactSHA256: artifact.SHA256, DossierID: d.ID,
@@ -100,7 +96,6 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 		must(t, tx.InsertArtifact(ctx, artifact, event("artifact-create", domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(hash))))
 		must(t, tx.InsertRepository(ctx, repo, event("repo-create", domain.EventRepoRegistered, domain.EntityRepository, repo.ID)))
 		must(t, tx.InsertObservation(ctx, obs, event("obs-create", domain.EventObservationRecorded, domain.EntityObservation, obs.ID)))
-		must(t, tx.InsertUnclaimed(ctx, unclaimed, event("item-create", domain.EventUnclaimedDetected, domain.EntityUnclaimed, unclaimed.ID)))
 		must(t, tx.InsertArtifactLink(ctx, link, event("link-b-create", domain.EventArtifactLinked, domain.EntityLink, link.ID)))
 		must(t, tx.InsertArtifactLink(ctx, runLink, event("link-a-create", domain.EventArtifactLinked, domain.EntityLink, runLink.ID)))
 		must(t, tx.InsertProbeResult(ctx, probe, event("probe-create", domain.EventProbeRecorded, domain.EntityProbe, probe.ID)))
@@ -146,8 +141,6 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 	replayedRepo.ID = "new-repo-id"
 	replayedLink := link
 	replayedLink.ID = "new-link-id"
-	replayedItem := unclaimed
-	replayedItem.ID = "new-item-id"
 	replayedProbe := probe
 	replayedProbe.ID = "new-probe-id"
 	wrongArtifact := artifact
@@ -171,9 +164,6 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 		}},
 		{"one link per observation", func(tx Tx) error {
 			return tx.InsertArtifactLink(ctx, replayedLink, event("link-duplicate", domain.EventArtifactLinked, domain.EntityLink, replayedLink.ID))
-		}},
-		{"one unclaimed item per observation", func(tx Tx) error {
-			return tx.InsertUnclaimed(ctx, replayedItem, event("item-duplicate", domain.EventUnclaimedDetected, domain.EntityUnclaimed, replayedItem.ID))
 		}},
 		{"one probe result per run, delivery, and check", func(tx Tx) error {
 			return tx.InsertProbeResult(ctx, replayedProbe, event("probe-duplicate", domain.EventProbeRecorded, domain.EntityProbe, replayedProbe.ID))
@@ -229,9 +219,6 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 		checkValue(t, []domain.Observation{obs}, r.Observations, ctx, nil)
 		checkValue(t, []domain.Observation{obs}, r.Observations, ctx, &repo.ID)
 		checkValue(t, []domain.Observation{}, r.Observations, ctx, ptr(domain.ID("missing")))
-		checkValue(t, unclaimed, r.UnclaimedItem, ctx, unclaimed.ID)
-		checkValue(t, []domain.UnclaimedWork{unclaimed}, r.Unclaimed, ctx, nil)
-		checkValue(t, []domain.UnclaimedWork{unclaimed}, r.Unclaimed, ctx, &unclaimed.State)
 		return nil
 	}))
 
@@ -246,9 +233,6 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 		Ref: repo.RefTips[0].Ref, DossierID: d.ID, IntentRev: d.Intent.Rev, BoundAt: unrounded,
 		SuspendedAt: &unrounded, SuspendReason: "binding_anchor_unreachable",
 	}}
-	claimDigest := domain.Hash(strings.Repeat("d", 64))
-	unclaimed.State, unclaimed.ClaimedDossierID, unclaimed.ResolvedAt = domain.UnclaimedClaimed, &d.ID, &testTime
-	unclaimed.ClaimRequest = &domain.ClaimRequestID{Actor: testActor, IdempotencyKey: "claim-key-1", RequestSHA256: claimDigest}
 	o.Priority = 3
 	d.Rev++
 	d.LastEventAt, d.ConfirmedAt, d.ConfirmBasis = later, &later, ptr(domain.ConfirmProbe)
@@ -261,7 +245,6 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 		must(t, tx.UpdateRun(ctx, 2, run, event("run-complete", domain.EventRunCompleted, domain.EntityRun, run.ID)))
 		must(t, tx.UpdateAsk(ctx, domain.AskOpen, ask, event("ask-answer", domain.EventAskAnswered, domain.EntityAsk, ask.ID)))
 		must(t, tx.UpdateRepository(ctx, 1, repo, event("repo-scan", domain.EventRepoScanned, domain.EntityRepository, repo.ID)))
-		must(t, tx.ResolveUnclaimed(ctx, unclaimed, event("item-claim", domain.EventUnclaimedClaimed, domain.EntityUnclaimed, unclaimed.ID)))
 		return tx.UpdateDossier(ctx, 1, d, dossierEvent("d-confirm", domain.EventDossierStateChanged, d))
 	}))
 	repo.Bindings[0].BoundAt = testTime
@@ -272,14 +255,6 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 		checkValue(t, ask, r.Ask, ctx, ask.ID)
 		checkValue(t, []domain.Ask{}, r.Asks, ctx, &z.ID)
 		checkValue(t, repo, r.Repository, ctx, repo.ID)
-		checkValue(t, unclaimed, r.UnclaimedItem, ctx, unclaimed.ID)
-		gotByKey, err := r.UnclaimedByClaimKey(ctx, testActor.ID, "claim-key-1")
-		must(t, err)
-		equal(t, gotByKey, unclaimed)
-		if _, err := r.UnclaimedByClaimKey(ctx, testActor.ID, "missing-key"); !errors.Is(err, ErrNotFound) {
-			t.Fatalf("missing claim key returned %v", err)
-		}
-		checkValue(t, []domain.UnclaimedWork{}, r.Unclaimed, ctx, ptr(domain.UnclaimedOpen))
 		checkValue(t, obs, r.Observation, ctx, obs.ID)
 		checkValue(t, artifact, r.Artifact, ctx, hash)
 		checkValue(t, d, r.Dossier, ctx, d.ID)
@@ -287,7 +262,7 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 	}))
 
 	final := readEvents(t, db)
-	equal(t, len(final), 26)
+	equal(t, len(final), 24)
 	for _, tc := range []struct {
 		name  string
 		write func(Tx) error
@@ -300,22 +275,6 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 		}},
 		{"repository revision", func(tx Tx) error {
 			return tx.UpdateRepository(ctx, 1, repo, event("scan-stale", domain.EventRepoScanned, domain.EntityRepository, repo.ID))
-		}},
-		{"claim state", func(tx Tx) error {
-			return tx.ResolveUnclaimed(ctx, unclaimed, event("claim-stale", domain.EventUnclaimedClaimed, domain.EntityUnclaimed, unclaimed.ID))
-		}},
-		{"duplicate claim idempotency key", func(tx Tx) error {
-			obs2 := domain.Observation{ID: "obs-c", RepoID: repo.ID, Ref: "refs/heads/other", GitOID: strings.Repeat("e", 40), ArtifactSHA256: artifact.SHA256, ObservedAt: testTime}
-			if err := tx.InsertObservation(ctx, obs2, event("obs-c-create", domain.EventObservationRecorded, domain.EntityObservation, obs2.ID)); err != nil {
-				return err
-			}
-			item2 := domain.UnclaimedWork{ID: "unclaimed-c", ObservationID: obs2.ID, State: domain.UnclaimedOpen, ExpiresAt: later}
-			if err := tx.InsertUnclaimed(ctx, item2, event("item-c-create", domain.EventUnclaimedDetected, domain.EntityUnclaimed, item2.ID)); err != nil {
-				return err
-			}
-			item2.State, item2.ClaimedDossierID, item2.ResolvedAt = domain.UnclaimedClaimed, &d.ID, &testTime
-			item2.ClaimRequest = unclaimed.ClaimRequest
-			return tx.ResolveUnclaimed(ctx, item2, event("item-c-claim", domain.EventUnclaimedClaimed, domain.EntityUnclaimed, item2.ID))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

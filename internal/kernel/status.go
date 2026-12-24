@@ -35,7 +35,7 @@ type workFacts struct {
 	members  []domain.TeamMember
 }
 
-func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, kinds ...domain.EventKind) (w workFacts, err error) {
+func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) (w workFacts, err error) {
 	w.asOf = asOf
 	if w.dossiers, err = r.Dossiers(ctx); err != nil {
 		return w, err
@@ -50,12 +50,12 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, 
 	if err = routeAsks(ctx, r, w.asks, asOf); err != nil {
 		return w, err
 	}
-	if w.rows, err = r.Audit(ctx, store.AuditFilter{Kinds: append(kinds,
+	if w.rows, err = r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
 		domain.EventDossierCreated, domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,
 		domain.EventDossierAutoParked, domain.EventDossierSteered, domain.EventDependencyChanged, domain.EventDossierFirstSet,
 		domain.EventIntentRevised, domain.EventRunCompleted, domain.EventAskOpened,
 		domain.EventHostedTokenUsage,
-	)}); err != nil {
+	}}); err != nil {
 		return w, err
 	}
 	if w.goals, err = loadGoals(ctx, r, w.dossiers, nil, asOf); err != nil {

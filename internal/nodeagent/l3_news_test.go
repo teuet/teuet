@@ -44,11 +44,17 @@ func (h *newsHost) start(stateDir string) {
 	sup.cfg.StateDir = stateDir
 	sup.cfg.FormatL3News = func(res domain.WaitInboxResult) string {
 		var b strings.Builder
+		for _, line := range res.Status {
+			fmt.Fprintf(&b, "  %s: %s %s\n", line.Title, line.Why, line.Question)
+		}
 		for _, line := range res.Summary {
 			fmt.Fprintf(&b, "  %s\n", line)
 		}
 		for _, n := range res.Notices {
 			fmt.Fprintf(&b, "  %s %s: %s\n", n.Kind, n.Handle, n.Text)
+		}
+		if len(res.Open) > 0 {
+			fmt.Fprintf(&b, "  open: %d\n", len(res.Open))
 		}
 		return b.String()
 	}
@@ -146,6 +152,107 @@ func TestBusyHostedSessionGetsAllNewsTogether(t *testing.T) {
 	h.woken([]string{"First", "Second landed", "Third"})
 }
 
+func alertLine(item domain.ID, text string) domain.StatusLine {
+	return domain.StatusLine{DossierID: item, Title: "Item " + string(item), Why: "alert", Question: text}
+}
+
+func (h *newsHost) lacks(texts ...string) {
+	h.t.Helper()
+	for _, text := range texts {
+		if strings.Contains(strings.Join(h.wakes, "\n"), text) {
+			h.t.Fatalf("wakes = %q, want no %q", h.wakes, text)
+		}
+	}
+}
+
+func TestCollectedNewsStatesEachThingOnce(t *testing.T) {
+	h := newNewsHost(t)
+	h.status = "busy"
+	a, b, c := alertLine("a", "slow"), alertLine("b", "failed 3 times"), alertLine("c", "answered meanwhile")
+	later := alertLine("b", "failed 4 times")
+	word := domain.WaitNotice{Kind: "word", Handle: "say-1", Text: "Hold"}
+	h.events = append(h.events,
+		domain.WaitInboxResult{Count: 3, Status: []domain.StatusLine{b, c}, Open: []domain.StatusLine{a, b, c},
+			Notices: []domain.WaitNotice{word}, Summary: []string{"One landed", "Two landed"}},
+		domain.WaitInboxResult{Count: 2, Open: []domain.StatusLine{a, later},
+			Notices: []domain.WaitNotice{word}, Summary: []string{"Two landed", "Three landed"}})
+	h.ticks(5 * time.Minute)
+	h.status = claudeIdle
+	h.ticks(time.Minute)
+	h.lacks("failed 3 times", "answered meanwhile")
+	h.woken([]string{"word say-1: Hold", "Item a: alert slow", "Item b: alert failed 4 times", "Item c: settled",
+		"One landed", "Two landed", "Three landed"})
+}
+
+func TestOpenDecisionComesAgainOnlyWhenItChanged(t *testing.T) {
+	h := newNewsHost(t)
+	a, b := alertLine("a", "slow"), alertLine("b", "failed 3 times")
+	wake := func(event string, open ...domain.StatusLine) {
+		h.events = append(h.events, domain.WaitInboxResult{Count: 1, Summary: []string{event}, Open: open})
+		h.ticks(time.Minute)
+	}
+	wake("One landed", a, b)
+	h.woken([]string{"One landed", "Item a", "Item b"})
+
+	h.start(h.cfg.StateDir) // what was shown outlives the host
+	b.Since = b.Since.Add(time.Hour)
+	wake("Two landed", a, b)
+	h.lacks("Item", "One landed")
+	h.woken([]string{"Two landed", "open: 2"})
+
+	b.Question = "failed 4 times"
+	wake("Three landed", a, b)
+	h.lacks("Item a")
+	h.woken([]string{"Three landed", "Item b: alert failed 4 times"})
+
+	wake("Four landed", b)
+	h.lacks("Item")
+	h.woken([]string{"Four landed"})
+	wake("Five landed", a, b) // it was gone and is open again
+	h.lacks("Item b")
+	h.woken([]string{"Five landed", "Item a"})
+
+	// An event of an item is told although its decision stays the same.
+	h.events = append(h.events, domain.WaitInboxResult{Count: 1, Status: []domain.StatusLine{a}, Open: []domain.StatusLine{a, b}})
+	h.ticks(time.Minute)
+	h.lacks("Item b")
+	h.woken([]string{"Item a: alert slow"})
+}
+
+func TestRemarkDoesNotRepeatAnUnchangedQuestion(t *testing.T) {
+	h := newNewsHost(t)
+	question := domain.StatusLine{
+		DossierID: "item-a", Ref: "ask-a", Group: domain.StatusNeedsYou,
+		Title: "Item A", Why: "ask", Question: "Which route should we take?",
+	}
+	h.events = append(h.events, domain.WaitInboxResult{
+		Count: 1, Status: []domain.StatusLine{question}, Open: []domain.StatusLine{question},
+	})
+	h.ticks(time.Minute)
+	h.woken([]string{question.Question})
+
+	remark := domain.WaitNotice{Kind: "remark", DossierID: question.DossierID, Handle: "item-a", Text: "The prototype is ready for a walkthrough."}
+	h.events = append(h.events, domain.WaitInboxResult{
+		Count: 1, Status: []domain.StatusLine{question}, Open: []domain.StatusLine{question}, Notices: []domain.WaitNotice{remark},
+	})
+	h.ticks(time.Minute)
+	h.lacks(question.Question)
+	h.woken([]string{remark.Text, "open: 1"})
+}
+
+func TestOpenDecisionThatWasCutComesAgain(t *testing.T) {
+	h := newNewsHost(t)
+	var open []domain.StatusLine
+	for i := range 70 {
+		open = append(open, alertLine(domain.ID(fmt.Sprintf("%02d", i)), "slow"))
+	}
+	for _, want := range [][]string{{"landed", "Item 00:", "Item 56:"}, {"landed", "Item 57:", "Item 69:"}} {
+		h.events = append(h.events, domain.WaitInboxResult{Count: 1, Summary: []string{"landed"}, Open: open})
+		h.ticks(time.Minute)
+		h.woken(want)
+	}
+}
+
 func TestFailedNewsWakeIsTriedAgain(t *testing.T) {
 	h := newNewsHost(t)
 	h.wakeErr = errors.New("no session")
@@ -188,8 +295,8 @@ func TestOpenWordIsSaidOnceMore(t *testing.T) {
 		{"closed", func(h *newsHost) { h.open = nil }, nil},
 		{"in the journal", func(h *newsHost) { h.journal = "Release: see say-1." }, nil},
 		{"no journal yet", func(h *newsHost) {
-			fakeTeuet(h.t, `echo "teuet: not found: no journal for alice (current version is 0)" >&2; exit 1`)
-			h.hostL3Supervisor.journal = l3CLI{member: "alice"}.journal
+			program := fakeTeuet(h.t, `echo "teuet: not found: no journal for alice (current version is 0)" >&2; exit 1`)
+			h.hostL3Supervisor.journal = l3CLI{program: program, member: "alice"}.journal
 		}, [][]string{{"word say-1: Hold", "still open"}}},
 		{"another in the journal", func(h *newsHost) { h.journal = "see say-10" }, [][]string{{"say-1: Hold"}}},
 	} {
@@ -244,40 +351,42 @@ func TestNewsMessageLimits(t *testing.T) {
 	for i := range 100 {
 		lines = append(lines, fmt.Sprintf("  line %d.", i))
 	}
-	got := strings.Split(newsMessage(l3NewsHeader, lines), "\n")
-	if len(got) != l3NewsMaxLines || !strings.Contains(got[59], "42 more lines") || got[58] != "  line 57." {
+	text, kept := newsMessage(l3NewsHeader, lines)
+	got := strings.Split(text, "\n")
+	if len(got) != l3NewsMaxLines || kept != 58 || !strings.Contains(got[59], "42 more lines") || got[58] != "  line 57." {
 		t.Fatalf("%d lines, end %q", len(got), got[len(got)-2:])
 	}
-	if got := strings.Split(newsMessage(l3NewsHeader, lines[:59]), "\n"); len(got) != 60 || got[59] != "  line 58." {
+	text, kept = newsMessage(l3NewsHeader, lines[:59])
+	if got := strings.Split(text, "\n"); len(got) != 60 || kept != 59 || got[59] != "  line 58." {
 		t.Fatalf("59 lines are cut: %q", got[len(got)-1])
 	}
-	long := newsMessage(l3NewsHeader, []string{strings.Repeat("ü", 20_000), "next"})
+	long, _ := newsMessage(l3NewsHeader, []string{strings.Repeat("ü", 20_000), "next"})
 	if len(long) > l3NewsMaxBytes+100 || !strings.Contains(long, "…") {
 		t.Fatalf("long line gives %d bytes", len(long))
 	}
 	secret := "AKIA" + strings.Repeat("A", 16)
-	if strings.Contains(newsMessage(l3NewsHeader, []string{"key " + secret}), secret) {
+	if text, _ := newsMessage(l3NewsHeader, []string{"key " + secret}); strings.Contains(text, secret) {
 		t.Fatal("the message carries a secret")
 	}
 }
 
-// fakeTeuet puts a shell script in the place of the teuet on PATH.
-func fakeTeuet(t *testing.T, script string) {
+// fakeTeuet returns the path of a shell script that stands in for the program of the host.
+func fakeTeuet(t *testing.T, script string) string {
 	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "teuet"), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+	path := filepath.Join(t.TempDir(), "teuet")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	return path
 }
 
 // TestHostRunsTheWaitOfTheLedger covers the command line and both ways the wait ends.
 func TestHostRunsTheWaitOfTheLedger(t *testing.T) {
-	fakeTeuet(t, `
+	program := fakeTeuet(t, `
 [ "$*" = "--home /host l3 wait --after 7 --json --owner alice" ] && echo '{"cursor":8,"count":1}' && exit 0
 [ "$*" = "--home /host l3 wait --after 8 --json --owner alice" ] && echo '{"cursor":9,"timed_out":true}' && exit 3
 echo refused >&2; exit 1`)
-	l3 := l3CLI{target: []string{"--home", "/host"}, member: "alice"}
+	l3 := l3CLI{program: program, target: []string{"--home", "/host"}, member: "alice"}
 	var cursors []int64
 	for cursor := int64(7); cursor < 9; {
 		res, err := l3.wait(t.Context(), cursor)
@@ -296,8 +405,8 @@ echo refused >&2; exit 1`)
 }
 
 func TestHostReportsAnUnreadableJournal(t *testing.T) {
-	fakeTeuet(t, "echo refused >&2; exit 1")
-	if _, err := (l3CLI{member: "alice"}).journal(t.Context()); err == nil || !strings.Contains(err.Error(), "refused") {
+	program := fakeTeuet(t, "echo refused >&2; exit 1")
+	if _, err := (l3CLI{program: program, member: "alice"}).journal(t.Context()); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("journal: %v", err)
 	}
 }

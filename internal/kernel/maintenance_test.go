@@ -1,7 +1,6 @@
 package kernel
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -11,7 +10,6 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
-	"github.com/teuet/teuet/internal/work"
 )
 
 func askRequest(d domain.Dossier) AskRequest {
@@ -286,7 +284,6 @@ func TestSweepExemptionsAutomaticReactivationAndNow(t *testing.T) {
 
 	start := utc(f.clock.at)
 	oid := "abcdef1234567890abcdef1234567890abcdef12"
-	hash := domain.Hash("1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef")
 	suspendedAt := start.Add(-time.Minute)
 	f.db.tx.repositories = []domain.Repository{
 		{ID: "registered"},
@@ -299,33 +296,10 @@ func TestSweepExemptionsAutomaticReactivationAndNow(t *testing.T) {
 			},
 		},
 	}
-	f.db.tx.observations = []domain.Observation{
-		{ID: "obs-claimable", RepoID: "scanned", Ref: "refs/heads/feature", GitOID: oid, ArtifactSHA256: hash, ObservedAt: start},
-	}
-	f.db.tx.unclaimed = []domain.UnclaimedWork{
-		{ID: "claimable", ObservationID: "obs-claimable", State: domain.UnclaimedOpen, ExpiresAt: start.Add(time.Hour)},
-		{ID: "due", ObservationID: "obs-due", State: domain.UnclaimedOpen, ExpiresAt: start},
-	}
-	f.db.tx.events = append(f.db.tx.events,
-		domain.AuditRow{EventID: "ev-obs", Kind: domain.EventObservationRecorded, EntityKind: domain.EntityObservation, EntityID: "obs-claimable", At: start},
-		domain.AuditRow{EventID: "ev-unclaimed", Kind: domain.EventUnclaimedDetected, EntityKind: domain.EntityUnclaimed, EntityID: "claimable", At: start},
-	)
 	view := unwrap(f.svc.Now(ctx))(t)
 	equal(t, "contract", view.ContractVersion, domain.ReadContractVersion)
 	equal(t, "snapshot time", view.AsOf, start)
 	equal(t, "active run", (*view.ActiveRuns.Value)[0].ID, run.ID)
-	equal(t, "claimable item only", len(*view.Unclaimed.Value), 1)
-	claimable := (*view.Unclaimed.Value)[0]
-	equal(t, "claimable repo", claimable.RepoID, domain.ID("scanned"))
-	equal(t, "claimable ref", claimable.Ref, "refs/heads/feature")
-	equal(t, "claimable git oid", claimable.GitOID, oid)
-	equal(t, "claimable short oid", claimable.ShortOID, domain.ShortGitOID(oid))
-	equal(t, "claimable artifact hash", claimable.ArtifactSHA256, hash)
-	equal(t, "claimable observed at", claimable.ObservedAt, start)
-	if !slices.Equal(claimable.Evidence.EventIDs, []domain.ID{"ev-obs", "ev-unclaimed"}) ||
-		!slices.Equal(claimable.Evidence.ArtifactHashes, []domain.Hash{hash}) {
-		t.Fatalf("claimable evidence = %+v", claimable.Evidence)
-	}
 	equal(t, "one Ask group", len(*view.Inbox.Value), 1)
 	waitIndex := slices.IndexFunc(*view.Waiting.Value, func(item domain.DossierWait) bool { return item.DossierID == waiting.ID })
 	if waitIndex < 0 || len((*view.Waiting.Value)[waitIndex].Evidence.EventIDs) == 0 {
@@ -393,35 +367,19 @@ func TestNowReturnsMeasuredEmptyAndUnavailableBudget(t *testing.T) {
 	equal(t, "no configured budget", v.Budget.Value == nil && v.Budget.Unavailable != "", true)
 }
 
-func TestObservedClaimReconcilesAfterDependencyConfirmation(t *testing.T) {
+func TestObservedCommitReconcilesAfterDependencyConfirmation(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	dep := f.create()
-	svc := f.svc.(*service)
 	commit := artifact(domain.ArtifactCommit, "commit envelope")
-	svc.intake = testIntake{claim: func(ctx context.Context, tx store.Tx, lifecycle work.Lifecycle, actor domain.Principal, req work.ClaimRequest, at time.Time) (work.ClaimResult, error) {
-		d, err := lifecycle.CreateObservedDossier(ctx, tx, actor, *req.NewDossier, at)
-		if err != nil {
-			return work.ClaimResult{}, err
-		}
-		c := command{s: svc, ctx: ctx, tx: tx, actor: actor, at: at}
-		if err := tx.InsertArtifact(ctx, commit, c.event(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(commit.SHA256), nil)); err != nil {
-			return work.ClaimResult{}, err
-		}
-		link := domain.ArtifactLink{ID: svc.ids.NewID(), DossierID: d.ID, ArtifactSHA256: commit.SHA256,
-			IntentRev: d.Intent.Rev, ObservationID: ptr(domain.ID("observation")), LinkedAt: at}
-		if err := tx.InsertArtifactLink(ctx, link, c.event(domain.EventArtifactLinked, domain.EntityLink, link.ID, &d.ID)); err != nil {
-			return work.ClaimResult{}, err
-		}
-		return work.ClaimResult{Dossier: d}, lifecycle.TryDeliverObserved(ctx, tx, actor, link, at)
-	}}
-	f.db.tx.observations = []domain.Observation{{ID: "observation", RepoID: "repo-1", Ref: "refs/heads/alice"}}
 	f.db.tx.repositories = []domain.Repository{{ID: "repo-1"}}
 	draft := f.draft(dep.ID)
 	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
-	got := unwrap(f.svc.Claim(ctx, owner, work.ClaimRequest{ItemID: "work", NewDossier: &draft}))(t).Dossier
-	equal(t, "blocked claim remains open", got.State, domain.DossierOpen)
-	equal(t, "blocked claim wait", got.WaitingOn, domain.WaitDeps)
+	got := unwrap(f.svc.CreateDossier(ctx, owner, draft))(t)
+	f.observeCommit(got, commit)
+	got = f.dossier(got.ID)
+	equal(t, "blocked item remains open", got.State, domain.DossierOpen)
+	equal(t, "blocked item wait", got.WaitingOn, domain.WaitDeps)
 	dep = f.deliver(dep)
 	unwrap(f.svc.RecordVerdict(ctx, owner, verdict(dep, "approve-dependency", domain.DecisionApprove)))(t)
 	d := f.dossier(got.ID)
@@ -558,7 +516,7 @@ func TestMetaRunOnTerminalDossierCancelled(t *testing.T) {
 }
 
 // TestStartupRepairClearsStuckRuns: runs left stuck before the fix shipped are repaired by the
-// first sweep a freshly started kernel runs as leader.
+// first sweep a freshly started kernel runs.
 func TestStartupRepairClearsStuckRuns(t *testing.T) {
 	ff := newFleetFixture(t) // the pre-fix scheduler never repairs anything
 	ff.probeModels(domain.ModelCapability{Name: "fake-model", Tier: domain.TierMid, Tags: []string{"rebase"}})

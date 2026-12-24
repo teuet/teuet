@@ -13,7 +13,6 @@ import (
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
-	"github.com/teuet/teuet/internal/work"
 )
 
 var owner = domain.Principal{ID: "owner", Kind: domain.PrincipalHuman}
@@ -192,18 +191,22 @@ func (p testSteer) Apply(ctx context.Context, tx store.Tx, lifecycle steer.Lifec
 	return steer.Result{Outcome: steer.Applied, CurrentRev: d.Rev, Steer: &e}, err
 }
 
-type testIntake struct {
-	work.Processor
-	claim  func(context.Context, store.Tx, work.Lifecycle, domain.Principal, work.ClaimRequest, time.Time) (work.ClaimResult, error)
-	expire func(context.Context, store.Tx, time.Time) error
-}
-
-func (p testIntake) Claim(ctx context.Context, tx store.Tx, lifecycle work.Lifecycle, actor domain.Principal, req work.ClaimRequest, at time.Time) (work.ClaimResult, error) {
-	return p.claim(ctx, tx, lifecycle, actor, req, at)
-}
-
-func (p testIntake) Expire(ctx context.Context, tx store.Tx, at time.Time) error {
-	return p.expire(ctx, tx, at)
+// observeCommit links commit to d as the scan of a bound branch does.
+func (f *fixture) observeCommit(d domain.Dossier, commit domain.Artifact) {
+	f.t.Helper()
+	svc := f.svc.(*service)
+	f.db.tx.observations = []domain.Observation{{ID: "observation", RepoID: "repo-1", Ref: "refs/heads/alice"}}
+	check(f.t, svc.update(f.t.Context(), l0, func(c command) error {
+		if err := c.tx.InsertArtifact(c.ctx, commit, c.event(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(commit.SHA256), nil)); err != nil {
+			return err
+		}
+		link := domain.ArtifactLink{ID: svc.ids.NewID(), DossierID: d.ID, ArtifactSHA256: commit.SHA256,
+			IntentRev: d.Intent.Rev, ObservationID: ptr(domain.ID("observation")), LinkedAt: c.at}
+		if err := c.tx.InsertArtifactLink(c.ctx, link, c.event(domain.EventArtifactLinked, domain.EntityLink, link.ID, &d.ID)); err != nil {
+			return err
+		}
+		return svc.TryDeliverObserved(c.ctx, c.tx, l0, link, c.at)
+	}))
 }
 
 type testStore struct {
@@ -368,7 +371,6 @@ type testTx struct {
 	verdicts           []domain.Verdict
 	repositories       []domain.Repository
 	observations       []domain.Observation
-	unclaimed          []domain.UnclaimedWork
 	nodes              map[domain.ID]domain.Node
 	tokens             map[domain.ID]domain.PrincipalToken
 	members            map[domain.ID]domain.TeamMember
@@ -558,12 +560,6 @@ func (tx *testTx) Observations(_ context.Context, repo *domain.ID) ([]domain.Obs
 	}), nil
 }
 
-func (tx *testTx) Unclaimed(_ context.Context, state *domain.UnclaimedState) ([]domain.UnclaimedWork, error) {
-	return slices.DeleteFunc(slices.Clone(tx.unclaimed), func(item domain.UnclaimedWork) bool {
-		return state != nil && item.State != *state
-	}), nil
-}
-
 func (tx *testTx) Audit(_ context.Context, f store.AuditFilter) ([]domain.AuditRow, error) {
 	if slices.Contains(f.Kinds, domain.EventNodeRetired) {
 		tx.auditCalls++
@@ -590,7 +586,7 @@ func (tx *testTx) Outbox(_ context.Context, after int64, limit int) ([]domain.Ou
 	return out, nil
 }
 
-// PruneOutbox keeps the in-memory outbox, as a Postgres ledger does.
+// PruneOutbox keeps the whole in-memory outbox.
 func (tx *testTx) PruneOutbox(context.Context, time.Time) error { return nil }
 
 // LatestCursor mirrors Outbox's cursor numbering: the fixture's outbox never prunes, so the

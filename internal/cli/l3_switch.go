@@ -73,7 +73,11 @@ func l3Control(ctx context.Context, target clientTarget, action string, req l3Op
 	if err != nil {
 		return opResult{}, err
 	}
-	return opResult{data: lease, text: fmt.Sprintf("member=%s epoch=%d mode=%s runtime=%s node=%s expires=%s\n", lease.MemberID, lease.Epoch, lease.Mode, lease.Runtime, lease.NodeID, lease.ExpiresAt.UTC().Format(time.RFC3339))}, nil
+	text := fmt.Sprintf("member=%s epoch=%d mode=%s runtime=%s node=%s expires=%s\n", lease.MemberID, lease.Epoch, lease.Mode, lease.Runtime, lease.NodeID, lease.ExpiresAt.UTC().Format(time.RFC3339))
+	if lease.Problem != "" {
+		text += "problem: " + lease.Problem + "\n"
+	}
+	return opResult{data: lease, text: text}, nil
 }
 
 // Never replace a file that another process may still be using.

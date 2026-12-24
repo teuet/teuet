@@ -308,8 +308,8 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 		if err != nil {
 			return fmt.Errorf("check acceptance target support: %w", err)
 		}
-		if !status.OK || !status.IsLeader || !status.AcceptanceTarget {
-			return errors.New("no active leader supporting acceptance targets")
+		if !status.OK || !status.AcceptanceTarget {
+			return errors.New("the server does not support acceptance targets")
 		}
 	}
 	client, err := deps.newClient(target.ClientConfig)

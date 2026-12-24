@@ -226,6 +226,7 @@ func (c command) judgeComments(d domain.Dossier, run domain.Run, r ReviewDisposi
 	}
 	seen := map[domain.ID]bool{}
 	adopt, ask, askOwner := false, false, false
+	var forAuthor []string // what may reach the author, so it must not quote a comment
 	ev := c.event(commentEvent, domain.EntityRun, run.ID, &d.ID)
 	ev.Detail.ArtifactHashes = []domain.Hash{batch.Delivery}
 	for _, answer := range r.CommentAnswers {
@@ -249,14 +250,20 @@ func (c command) judgeComments(d domain.Dossier, run domain.Run, r ReviewDisposi
 			return false, nil
 		}
 		answer.Reason, _ = capBytes(redact(answer.Reason), 4096)
+		if answer.Decision == "ask" {
+			forAuthor = append(forAuthor, answer.Reason)
+		}
 		ev.Detail.Changes = append(ev.Detail.Changes, commentField("judgment", answer))
 	}
 	if adopt != (r.Decision == domain.DecisionReject) || adopt && !hasText(r.Correction) {
 		return false, nil
 	}
 	correction, _ := capBytes(redact(r.Correction), 4096)
+	if adopt {
+		forAuthor = append(forAuthor, correction)
+	}
 	for _, comment := range batch.Comments {
-		if adopt && hasText(comment.Text) && strings.Contains(correction, comment.Text) {
+		if hasText(comment.Text) && slices.ContainsFunc(forAuthor, func(text string) bool { return strings.Contains(text, comment.Text) }) {
 			return false, nil
 		}
 	}
@@ -292,19 +299,45 @@ func commentReference(d domain.Dossier, delivery domain.Hash, probes []domain.Pr
 
 var commentFileReference = regexp.MustCompile(`\b[\w./-]+:[1-9][0-9]*\b`)
 
-func (c command) answerCommentAsk(d domain.Dossier, ask domain.Ask, option string) error {
-	parts := strings.Split(ask.RootCauseKey, ":")
-	if len(parts) != 5 || parts[1] != fmt.Sprint(d.Intent.Rev) {
-		return nil
-	}
-	se, err := c.tx.SideEffect(c.ctx, domain.Hash(parts[4]))
-	if err != nil || se.State != domain.SideEffectSubmitted || !externalWanted(d, se) {
+// requireCommentTarget refuses an answer that can no longer be carried out, and says why.
+func (c command) requireCommentTarget(ask domain.Ask) error {
+	d, err := c.tx.Dossier(c.ctx, ask.DossierIDs[0])
+	if err != nil {
 		return err
 	}
+	parts := strings.Split(ask.RootCauseKey, ":")
+	se, err := c.tx.SideEffect(c.ctx, domain.Hash(parts[4]))
+	if err != nil {
+		return err
+	}
+	var why string
+	switch {
+	case se.State == domain.SideEffectCommitted:
+		why = "the external change was merged"
+	case se.State == domain.SideEffectFenceRejected:
+		why = "the external change was closed"
+	case parts[1] != fmt.Sprint(d.Intent.Rev):
+		why = "the goal changed after the question was asked"
+	case !externalWanted(d, se):
+		why = "the item is " + string(d.State)
+	case se.State != domain.SideEffectSubmitted:
+		why = "the external change is " + string(se.State)
+	default:
+		return nil
+	}
+	return fmt.Errorf("%w: the answer can no longer be carried out: %s", store.ErrConflict, why)
+}
+
+func (c command) answerCommentAsk(d domain.Dossier, ask domain.Ask, option, reason string) (err error) {
+	parts := strings.Split(ask.RootCauseKey, ":")
 	switch {
 	case option == "park":
 		_, err = c.park(d, domain.ParkReason{Kind: domain.ParkSteer, Text: "Parked after external comments"}, domain.EventDetail{ReasonCode: "ask_answered:park"})
 	case parts[2] == "limit" && option == "continue":
+		se, er := c.tx.SideEffect(c.ctx, domain.Hash(parts[4]))
+		if er != nil {
+			return er
+		}
 		history, er := commentHistory(c.ctx, c.tx, d.ID, se.OpID)
 		if er != nil {
 			return er
@@ -313,29 +346,65 @@ func (c command) answerCommentAsk(d domain.Dossier, ask domain.Ask, option strin
 		err = c.queueCommentReview(d, se, history)
 	case option == "ask owner":
 		err = c.openHoldAsk(d, strings.Replace(ask.RootCauseKey, ":review:", ":owner:", 1), ask.Question, "continue", "keep current delivery", "park")
-	case parts[2] != "limit" && option == "continue":
-		rows, er := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{commentEvent}})
-		if er != nil {
-			return er
-		}
-		for _, row := range rows {
-			if row.EntityID != domain.ID(parts[3]) || d.Delivery == nil || !slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256) {
-				continue
-			}
-			for _, field := range row.Detail.Changes {
-				var correction string
-				if field.Field == "correction" && json.Unmarshal(field.After, &correction) == nil && hasText(correction) {
-					return c.reworkComments(d, correction)
-				}
-			}
-		}
+	case option == "continue":
+		return c.continueComments(d, domain.ID(parts[3]), reason)
 	}
 	return err
 }
 
-func (c command) reworkComments(d domain.Dossier, correction string) error {
-	correction, _ = capBytes(redact(correction), 4096)
-	rejection := domain.Verdict{Provenance: domain.VerdictAgent, Reason: correction}
+// continueComments sends the item back once, with what the review run wrote about the comments
+// it adopted or asked about and the reason of the answer, never with the comments themselves.
+func (c command) continueComments(d domain.Dossier, run domain.ID, reason string) error {
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{commentEvent}})
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(rows, func(row domain.AuditRow) bool { return row.EntityID == run })
+	if i < 0 || d.State != domain.DossierDelivered || d.Delivery == nil || !slices.Contains(rows[i].Detail.ArtifactHashes, d.Delivery.ArtifactSHA256) {
+		return fmt.Errorf("%w: the answer can no longer be carried out: the delivery the comments were judged on is not the current one", store.ErrConflict)
+	}
+	var correction string
+	var parts []string
+	for _, field := range rows[i].Detail.Changes {
+		var answer domain.CommentAnswer
+		switch field.Field {
+		case "correction":
+			err = json.Unmarshal(field.After, &correction)
+		case "judgment":
+			if err = json.Unmarshal(field.After, &answer); answer.Decision == "ask" {
+				parts = append(parts, "The reviewer asked about a comment: "+answer.Reason)
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if correction != "" {
+		parts = slices.Insert(parts, 0, correction)
+	}
+	answer := "The question about the comments was answered with continue."
+	if hasText(reason) {
+		reason = redact(strings.TrimSpace(reason))
+		review, err := c.tx.Run(c.ctx, run)
+		if err != nil {
+			return err
+		}
+		batch, err := dispatch.ReviewComments(c.ctx, c.tx, review)
+		if err != nil {
+			return err
+		}
+		for _, comment := range batch.Comments {
+			if quote := strings.TrimSpace(comment.Text); quote != "" && strings.Contains(reason, quote) {
+				return invalid("give the reason in your own words without quoting the external comment")
+			}
+		}
+		answer += " The answer decides where it differs from the lines above: " + reason
+	}
+	return c.reworkComments(d, strings.Join(append(parts, answer), "\n"))
+}
+
+func (c command) reworkComments(d domain.Dossier, request string) error {
+	rejection := domain.Verdict{Provenance: domain.VerdictAgent, Reason: request}
 	d, err := c.applyAcceptance(d, acceptanceDecision{failed: true, rejection: &rejection})
 	if err != nil {
 		return err
@@ -370,7 +439,8 @@ func (c command) finishCommentReview(d domain.Dossier, run domain.Run, req RunRe
 	}
 	if req.Outcome == domain.RunSucceeded && req.Review != nil && req.Review.Decision == domain.DecisionReject &&
 		!slices.ContainsFunc(req.Review.CommentAnswers, func(a domain.CommentAnswer) bool { return a.Decision == "ask" }) {
-		return c.reworkComments(d, req.Review.Correction)
+		correction, _ := capBytes(redact(req.Review.Correction), 4096)
+		return c.reworkComments(d, correction)
 	}
 	return nil
 }

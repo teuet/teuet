@@ -321,6 +321,8 @@ type HostedL3Lease struct {
 	Epoch     int64     `json:"epoch"`
 	ExpiresAt time.Time `json:"expires_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// Problem is what the live host reports in HostedL3Heartbeat. Only the status sets it.
+	Problem string `json:"problem,omitempty"`
 }
 
 // L3AttentionKind names why a hosted L3 session is paused waiting for a human (SPEC §8.3, attention signal). Only two kinds exist: a permission/tool approval prompt or a
@@ -373,6 +375,8 @@ type HostedL3Heartbeat struct {
 	// ContextUnavailableReason names why ContextLeftPct is nil (e.g. "transcript_unavailable",
 	// "unknown_context_window"), empty whenever a percentage is available (SPEC §8.3, requirement 4).
 	ContextUnavailableReason string `json:"context_unavailable_reason,omitempty"`
+	// Problem is why no session is up, or came up without its brief, in the words of its host.
+	Problem string `json:"problem,omitempty"`
 	// Usage holds the last token reading of each reported session, the start of the next increase.
 	Usage []HostedUsageReading `json:"usage,omitempty"`
 }
@@ -430,6 +434,8 @@ type HostedL3Report struct {
 	// requirement 4; K7).
 	ContextLeftPct           *float64 `json:"context_left_pct,omitempty"`
 	ContextUnavailableReason string   `json:"context_unavailable_reason,omitempty"`
+	// Problem is why no session is up, or came up without its brief; empty once repaired.
+	Problem string `json:"problem,omitempty"`
 }
 
 // L3Journal is one versioned journal artifact a member's L3 records for its own successor

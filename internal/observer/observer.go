@@ -10,7 +10,7 @@ import (
 // Commit is an observed Git object and its scan-accepted, content-addressed envelope.
 // Ref names a local ref that reaches the commit. A fleet ref is used only if no
 // ordinary branch or detached primary HEAD reaches the commit.
-// CandidateRefs contains sorted registered refs whose post-binding ranges contain the commit (SPEC §4.7–§4.8).
+// CandidateRefs contains sorted registered refs whose post-binding ranges contain the commit (SPEC §4.7).
 // Baseline marks a pre-registration commit whose committer timestamp precedes Repository.RetroSince
 // on the repository's initial scan.
 type Commit struct {
@@ -22,7 +22,7 @@ type Commit struct {
 }
 
 // BindingAncestry reports the observer's ancestry check for one configured RefBinding
-// in the scanned repository revision (SPEC §4.7–§4.8).
+// in the scanned repository revision (SPEC §4.7).
 type BindingAncestry struct {
 	Ref              string
 	BaseOID          string

@@ -33,7 +33,7 @@ func (s *service) OKRPrune(ctx context.Context, actor domain.Principal, apply bo
 		return domain.OKRPruneReport{}, ErrForbidden
 	}
 	if !apply {
-		return read(ctx, s.viewDB(), func(r store.Reader) (domain.OKRPruneReport, error) {
+		return read(ctx, s.db, func(r store.Reader) (domain.OKRPruneReport, error) {
 			plan, err := okrPrunePlan(ctx, r)
 			if err != nil {
 				return domain.OKRPruneReport{}, err

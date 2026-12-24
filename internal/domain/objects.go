@@ -215,7 +215,7 @@ type Artifact struct {
 	SecretScan     SecretScan   `json:"secret_scan"`
 }
 
-// ArtifactLink attaches immutable evidence to a dossier and intent, optionally through a run (SPEC §2.3, §4.8).
+// ArtifactLink attaches immutable evidence to a dossier and intent, optionally through a run (SPEC §2.3, §4.7).
 type ArtifactLink struct {
 	ID             ID        `json:"id"`
 	ArtifactSHA256 Hash      `json:"artifact_sha256"`

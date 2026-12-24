@@ -8,7 +8,6 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/steer"
-	"github.com/teuet/teuet/internal/work"
 )
 
 type objectiveRequest struct {
@@ -92,10 +91,6 @@ type withdrawCommand interface {
 	WithdrawAsk(context.Context, domain.Principal, domain.ID) (domain.Ask, error)
 }
 
-type claimCommand interface {
-	Claim(context.Context, domain.Principal, work.ClaimRequest) (work.ClaimResult, error)
-}
-
 type defectCommand interface {
 	ReportDefect(context.Context, domain.Principal, kernel.DefectReport) error
 }
@@ -171,8 +166,6 @@ func (rt router) writes() {
 	command(rt, "POST /api/v1/asks/{id}/answer", planners, svc.AnswerAsk,
 		func(req *kernel.AskAnswer) *domain.ID { return &req.AskID })
 	action(rt, "POST /api/v1/asks/{id}/withdraw", optionalCommand(svc, withdrawCommand.WithdrawAsk))
-	command(rt, "POST /api/v1/unclaimed/{id}/claim", planners, optionalCommand(svc, claimCommand.Claim),
-		func(req *work.ClaimRequest) *domain.ID { return &req.ItemID })
 	post(rt, "POST /api/v1/findings/{id}/decide", viewers, rt.decideFinding)
 	command(rt, "POST /api/v1/proposals/{id}/approve", planners, func(ctx context.Context, actor domain.Principal, req kernel.ApproveProposalRequest) (proposalApproval, error) {
 		proposal, version, err := svc.ApproveProposal(ctx, actor, req)

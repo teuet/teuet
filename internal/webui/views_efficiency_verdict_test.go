@@ -12,15 +12,15 @@ import (
 	"github.com/teuet/teuet/internal/testutil/cdp"
 )
 
-const bypassReason = "no in-window Git observations in bypass cohort"
+const observationReason = "no Git observations in this window"
 
 // liveShapedEfficiency mirrors a live payload: a healthy autonomy number, an over-cap
-// meta-overhead share, an unavailable defect rate and three bypass metrics sharing one reason.
+// meta-overhead share, an unavailable defect rate and an unavailable linkage rate.
 func liveShapedEfficiency(base domain.EfficiencyView) domain.EfficiencyView {
 	now := base.AsOf
 	measured, estimated := domain.BasisMeasured, domain.BasisEstimated
-	noBypass := func(name string) domain.MetricReading {
-		return domain.MetricReading{Name: name, Category: "weight", Reading: domain.Unavailable[float64](bypassReason, now), Evidence: domain.EmptyEvidence()}
+	noObservations := func(name string) domain.MetricReading {
+		return domain.MetricReading{Name: name, Category: "weight", Reading: domain.Unavailable[float64](observationReason, now), Evidence: domain.EmptyEvidence()}
 	}
 	base.Primary = []domain.MetricReading{
 		{Name: "post_confirmation_defect_rate", Category: "primary", Reading: domain.Unavailable[float64]("no mature confirmations for ledger-reported defects", now), Evidence: domain.EmptyEvidence()},
@@ -31,7 +31,7 @@ func liveShapedEfficiency(base domain.EfficiencyView) domain.EfficiencyView {
 	}
 	base.Weight = []domain.MetricReading{
 		{Name: "meta_overhead_share", Category: "weight", Reading: domain.Reading[float64]{Value: ptrFloat(0.443), Basis: &measured, Freshness: &now}, SampleSize: 30, Evidence: domain.EmptyEvidence()},
-		noBypass("linkage_rate"), noBypass("backfill_rate"), noBypass("expired_unclaimed_rate"),
+		noObservations("linkage_rate"),
 	}
 	return base
 }
@@ -96,12 +96,12 @@ func TestEfficiencyVerdictStripAndCollapse(t *testing.T) {
 		t.Fatalf("collapsed unavailable line = %s, want 1", got)
 	}
 	group := js(`return document.querySelector('[data-section="theme-throughput"] [data-key="unavailable"]').innerText`)
-	for _, want := range []string{"Auto-linkage rate", "Backfill (claimed) rate", "Expired unclaimed rate", bypassReason} {
+	for _, want := range []string{"Auto-linkage rate", observationReason} {
 		if !strings.Contains(group, want) {
 			t.Errorf("collapsed line missing %q: %s", want, group)
 		}
 	}
-	if n := strings.Count(js(`return document.querySelector('[data-section="theme-throughput"]').innerText`), bypassReason); n != 1 {
+	if n := strings.Count(js(`return document.querySelector('[data-section="theme-throughput"]').innerText`), observationReason); n != 1 {
 		t.Errorf("shared reason rendered %d times in its group, want 1", n)
 	}
 

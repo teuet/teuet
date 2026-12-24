@@ -8,12 +8,9 @@ import (
 )
 
 // TestBlindSampleWronglyJudgedAndReopenRoundTrip verifies migration 202612232310 and dossier reopen
-// state transitions across both SQLite and Postgres dialects.
+// state transitions.
 func TestBlindSampleWronglyJudgedAndReopenRoundTrip(t *testing.T) {
-	testLedgerDialects(t, testBlindSampleWronglyJudgedAndReopenRoundTrip)
-}
-
-func testBlindSampleWronglyJudgedAndReopenRoundTrip(t *testing.T, open func() TeamDatabase) {
+	open := reopenableLedger(t)
 	ctx := t.Context()
 	db := open()
 	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
@@ -98,7 +95,7 @@ func testBlindSampleWronglyJudgedAndReopenRoundTrip(t *testing.T, open func() Te
 		return tx.UpdateBlindSample(ctx, domain.BlindSampleMissedDrift, wrongly, bsEv)
 	}))
 
-	// Reopen database handle to verify durability across restart on both SQLite and Postgres.
+	// Reopen database handle to verify durability across restart.
 	reopenedDB := open()
 	must(t, reopenedDB.View(ctx, func(r Reader) error {
 		gotD, err := r.Dossier(ctx, d.ID)

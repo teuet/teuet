@@ -61,6 +61,12 @@ the line about the repository too: outside a checkout, or without a matching
 Items land on the local `main` of the machine that merges them until the server
 registers a shared Git branch for the repository; see [Deployment](DEPLOY.md).
 
+Artifacts are stored on the team server, in the `cas` directory of its home.
+Your node uploads them over HTTP through short-lived signed URLs at the address
+the server's owner set with `teuet serve --cas-url`, and reads them through the
+server's API. Your machine must be able to reach that address; you set nothing
+for it yourself.
+
 See [Deployment](DEPLOY.md#4-onboard-a-node-you-or-a-teammate) for operating
 the background service and running multiple profiles.
 
@@ -102,7 +108,7 @@ Follow the steps in the [changelog](../CHANGELOG.md#upgrade-from-v030).
 
 The [changelog](../CHANGELOG.md) lists what breaks.
 
-1. Back up the ledger on the team server, for Postgres with `pg_dump`:
+1. Back up the ledger on the team server:
 
    ```sh
    teuet ledger backup --to /path/to/backups
@@ -397,7 +403,7 @@ one branch, and an item keeps its branch. `--target none` returns every branch t
 A target stays as it is while an external change made under it is open.
 
 `teuet repo bind` is for commits you make by hand on a branch without a publisher.
-On a branch with one, claim them with `teuet claim --ref refs/heads/<branch>`.
+On a branch with one, a commit made by hand belongs to no item: let an item deliver the change.
 
 An item can change several repositories, which land in the order you name them:
 

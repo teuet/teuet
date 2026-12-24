@@ -21,7 +21,7 @@ func (s *service) MineView(ctx context.Context, actor domain.Principal, owner do
 		owner = actor.ID
 	}
 	at := utc(s.clock.Now())
-	return read(ctx, s.viewDB(), func(r store.Reader) (domain.MineView, error) {
+	return read(ctx, s.db, func(r store.Reader) (domain.MineView, error) {
 		dossiers, err := r.Dossiers(ctx)
 		if err != nil {
 			return domain.MineView{}, err

@@ -247,7 +247,7 @@ func (s *service) TeamView(ctx context.Context, filter TeamFilter) (domain.TeamV
 	if err != nil {
 		return domain.TeamView{}, err
 	}
-	return read(ctx, s.viewDB(), func(r store.Reader) (domain.TeamView, error) {
+	return read(ctx, s.db, func(r store.Reader) (domain.TeamView, error) {
 		view := domain.TeamView{
 			ContractVersion: domain.ReadContractVersion, AsOf: at, Evidence: domain.EmptyEvidence(),
 			CostPerConfirmedItem: cost, CostWindowDays: costDays, CostWindowAllHistory: costAllHistory,

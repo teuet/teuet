@@ -11,7 +11,7 @@ import (
 	"github.com/teuet/teuet/internal/metrics"
 )
 
-// metricReasonCases are the K7 "unavailable" reason codes internal/metrics' bypass cohort and
+// metricReasonCases are the K7 "unavailable" reason codes internal/metrics' linkage rate and
 // per-tier predictability emit via metrics.ReasonCode, each with representative parameters. They
 // replaced English prose baked straight into Reading.Unavailable (final review #8: stable codes
 // plus parameters in the view payload, translated by the web UI, instead of raw English rendered
@@ -44,7 +44,7 @@ func repoFile(t *testing.T, rel string) string {
 }
 
 // TestMetricReasonsAreCodes pins final review #8: internal/metrics' K7 unavailable reasons for the
-// bypass cohort and per-tier predictability round-trip through metrics.ReasonCode/DecodeReasonCode
+// linkage rate and per-tier predictability round-trip through metrics.ReasonCode/DecodeReasonCode
 // as a stable code plus parameters, and the two call sites no longer build the reason by
 // formatting an English sentence directly.
 func TestMetricReasonsAreCodes(t *testing.T) {
@@ -77,10 +77,10 @@ func TestMetricReasonsAreCodes(t *testing.T) {
 		t.Fatalf("DecodeReasonCode of free text reported ok, want false (legacy reasons stay free text)")
 	}
 
-	for _, rel := range []string{"internal/metrics/bypass.go", "internal/metrics/efficiency.go"} {
+	for _, rel := range []string{"internal/metrics/linkage.go", "internal/metrics/efficiency.go"} {
 		src := repoFile(t, rel)
 		for _, banned := range []string{
-			"no in-window Git observations in bypass cohort",
+			"no Git observations that count in this window",
 			"no in-window %s measurements for tier",
 			"no historical %s measurements for tier",
 			"expected %s median is zero",

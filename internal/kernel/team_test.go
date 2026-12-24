@@ -296,12 +296,9 @@ func TestKernelCASVerificationAndRedactedContent(t *testing.T) {
 	wantTeamError(t, err, cas.ErrDigestMismatch)
 }
 
-func TestKernelSnapshotUsesReplicaAndOmitsInternalEvidence(t *testing.T) {
+func TestKernelSnapshotOmitsInternalEvidence(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
-	primary := newFixture(t)
-	s := primary.svc.(*service)
-	s.cfg.ReadDB = f.db
 	obj := unwrap(f.svc.CreateObjective(ctx, owner, "Release from /srv/project on build.internal", 5))(t)
 	kr := unwrap(f.svc.CreateKeyResult(ctx, owner, obj.ID, "Check with admin@example.test"))(t)
 	d := f.deliver(f.create())
@@ -313,14 +310,14 @@ func TestKernelSnapshotUsesReplicaAndOmitsInternalEvidence(t *testing.T) {
 	f.db.tx.genomes = map[domain.GenomeTrack]domain.GenomeVersion{
 		domain.TrackPolicyPack: {Label: "policy-v4", PayloadJSON: `{"global_rules":[{"id":"sensitive-rule"}]}`},
 	}
-	team := unwrap(primary.svc.TeamView(ctx, TeamFilter{DossierID: &d.ID}))(t)
-	equal(t, "replica steer", team.Steers.Items[0].Summary, "internal transcript [REDACTED_PATH]")
-	goals := unwrap(primary.svc.GoalsView(ctx))(t)
-	hasReplicaKR := slices.ContainsFunc(goals.Objectives, func(o domain.ObjectiveProgress) bool {
+	team := unwrap(f.svc.TeamView(ctx, TeamFilter{DossierID: &d.ID}))(t)
+	equal(t, "team view steer", team.Steers.Items[0].Summary, "internal transcript [REDACTED_PATH]")
+	goals := unwrap(f.svc.GoalsView(ctx))(t)
+	hasKR := slices.ContainsFunc(goals.Objectives, func(o domain.ObjectiveProgress) bool {
 		return o.Objective.ID == obj.ID && o.KeyResults[0].KeyResult.ID == kr.ID
 	})
-	equal(t, "replica KR", hasReplicaKR, true)
-	out := unwrap(primary.svc.ExternalSnapshot(ctx, SnapshotRequest{}))(t)
+	equal(t, "goals view KR", hasKR, true)
+	out := unwrap(f.svc.ExternalSnapshot(ctx, SnapshotRequest{}))(t)
 	equal(t, "snapshot version", out.SnapshotVersion, domain.SnapshotVersion)
 	equal(t, "redactions", out.RedactionsMade, 3)
 	equal(t, "public rule count", out.ActiveRuleCount, 1)
@@ -330,8 +327,6 @@ func TestKernelSnapshotUsesReplicaAndOmitsInternalEvidence(t *testing.T) {
 			t.Fatalf("external snapshot disclosed %q", forbidden)
 		}
 	}
-	_, err := primary.svc.Dossier(ctx, d.ID)
-	wantTeamError(t, err, store.ErrNotFound)
 }
 
 func TestKernelRelaySteerUsesConfiguredVerifier(t *testing.T) {

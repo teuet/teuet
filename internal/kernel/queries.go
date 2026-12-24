@@ -56,7 +56,7 @@ func (s *service) Digests(ctx context.Context, kind string) ([]domain.Digest, er
 }
 
 func (s *service) Audit(ctx context.Context, filter store.AuditFilter) ([]domain.AuditRow, error) {
-	return read(ctx, s.viewDB(), func(r store.Reader) ([]domain.AuditRow, error) { return r.Audit(ctx, filter) })
+	return read(ctx, s.db, func(r store.Reader) ([]domain.AuditRow, error) { return r.Audit(ctx, filter) })
 }
 
 // NotifierStatus reports the secondary push channel's configuration and recent health exactly as
@@ -64,7 +64,7 @@ func (s *service) Audit(ctx context.Context, filter store.AuditFilter) ([]domain
 // consecutive failures replay the same inbox.push_requested/pushed/push_failed audit trail
 // flushNotifications already writes, so there is no separate notifier-health row to keep in sync.
 func (s *service) NotifierStatus(ctx context.Context) (domain.NotifierStatus, error) {
-	rows, err := read(ctx, s.viewDB(), func(r store.Reader) ([]domain.AuditRow, error) {
+	rows, err := read(ctx, s.db, func(r store.Reader) ([]domain.AuditRow, error) {
 		return r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
 			domain.EventInboxPushRequested, domain.EventInboxPushed, domain.EventInboxPushFailed,
 		}})
@@ -112,7 +112,7 @@ func consecutiveP0PushFailures(rows []domain.AuditRow) int {
 }
 
 func (s *service) Decisions(ctx context.Context, keyResultID *domain.ID) ([]domain.RecordedDecision, error) {
-	return read(ctx, s.viewDB(), func(r store.Reader) ([]domain.RecordedDecision, error) {
+	return read(ctx, s.db, func(r store.Reader) ([]domain.RecordedDecision, error) {
 		dossiers, err := r.Dossiers(ctx)
 		if err != nil {
 			return nil, err
@@ -146,7 +146,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 	if !hasText(string(id)) {
 		return domain.DossierView{}, invalid("dossier view requires a dossier ID")
 	}
-	return read(ctx, s.viewDB(), func(r store.Reader) (domain.DossierView, error) {
+	return read(ctx, s.db, func(r store.Reader) (domain.DossierView, error) {
 		asOf := utc(s.clock.Now())
 		d, err := r.Dossier(ctx, id)
 		if err != nil {
@@ -369,7 +369,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			return domain.DossierView{}, err
 		}
 		attempts := append(folded, slices.Clone(d.Attempts)...)
-		change, err := deriveDossierChange(d, attempts, artifacts, links, rows)
+		change, err := deriveDossierChange(d, artifacts, links, rows)
 		if err != nil {
 			return domain.DossierView{}, err
 		}
@@ -428,7 +428,7 @@ func (s *service) Recall(ctx context.Context, words []string, limit int) (string
 	if limit <= 0 {
 		return "", invalid("recall limit must be a positive number of bytes")
 	}
-	return read(ctx, s.viewDB(), func(r store.Reader) (string, error) {
+	return read(ctx, s.db, func(r store.Reader) (string, error) {
 		return dispatch.Recall(ctx, r, words, limit)
 	})
 }
@@ -459,7 +459,6 @@ const ChangedOutside = "Changed on the external system"
 
 func deriveDossierChange(
 	d domain.Dossier,
-	attempts []domain.Attempt,
 	artifacts []domain.Artifact,
 	links []domain.ArtifactLink,
 	rows []domain.AuditRow,
@@ -468,7 +467,7 @@ func deriveDossierChange(
 		// The summary, files and patch on record describe the worker's delivery, not this one.
 		return &domain.ChangeSummary{Closeout: &domain.ApproachCloseout{Changed: ChangedOutside}}, nil
 	}
-	closeout := dispatch.Conclude(slices.DeleteFunc(slices.Clone(attempts), func(a domain.Attempt) bool {
+	closeout := dispatch.Conclude(slices.DeleteFunc(slices.Clone(d.Attempts), func(a domain.Attempt) bool {
 		return a.IntentRev != d.Intent.Rev
 	}), rows)
 
@@ -601,18 +600,9 @@ func (s *service) NowAll(ctx context.Context) (domain.NowView, error) {
 }
 
 func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error) {
-	view, err := read(ctx, s.viewDB(), func(r store.Reader) (domain.NowView, error) {
+	view, err := read(ctx, s.db, func(r store.Reader) (domain.NowView, error) {
 		asOf := utc(s.clock.Now())
-		w, err := s.readWork(ctx, r, asOf, domain.EventObservationRecorded, domain.EventUnclaimedDetected)
-		if err != nil {
-			return domain.NowView{}, err
-		}
-		open := domain.UnclaimedOpen
-		items, err := r.Unclaimed(ctx, &open)
-		if err != nil {
-			return domain.NowView{}, err
-		}
-		observations, err := r.Observations(ctx, nil)
+		w, err := s.readWork(ctx, r, asOf)
 		if err != nil {
 			return domain.NowView{}, err
 		}
@@ -621,7 +611,6 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 			return domain.NowView{}, err
 		}
 		active := describeRuns(activeRuns(w.runs), w.goals.DAG)
-		unclaimed := unclaimedItems(items, observations, repos, w.rows, metrics.DeliveredCommits(w.effects, w.rows), asOf)
 		status := make([]domain.RepositoryStatus, 0, len(repos))
 		for _, repo := range repos {
 			status = append(status, repo.ScanStatus(asOf, s.cfg.ScanInterval))
@@ -636,7 +625,6 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 			Deadlines:       dueEntries(w.goals),
 			Waiting:         domain.Measured(w.waits, asOf),
 			ActiveRuns:      domain.Measured(active, asOf),
-			Unclaimed:       domain.Measured(unclaimed, asOf),
 			Repositories:    domain.Measured(status, asOf),
 			DetectorAlerts:  domain.Unavailable[int]("phase_2_detector_catalog", asOf),
 		}
@@ -676,6 +664,11 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 		if view.Warnings, err = unregisteredSharedRepoWarnings(ctx, r, nil); err != nil {
 			return view, err
 		}
+		supervisors, err := supervisorWarnings(ctx, r, asOf)
+		if err != nil {
+			return view, err
+		}
+		view.Warnings = append(view.Warnings, supervisors...)
 		return view, nil
 	})
 	s.explain(ctx, view.Status)
@@ -885,66 +878,6 @@ func (s *service) buildFleetBudgetReading(ctx context.Context, r store.Reader, r
 		return budget, true, nil
 	}
 	return domain.Unavailable[float64]("no cap", asOf), false, nil
-}
-
-func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observation, repos []domain.Repository, rows []domain.AuditRow, delivered func(domain.Observation) bool, asOf time.Time) []domain.UnclaimedItem {
-	obsByID := make(map[domain.ID]domain.Observation, len(observations))
-	for _, obs := range observations {
-		obsByID[obs.ID] = obs
-	}
-	repoTips := make(map[domain.ID][]domain.GitTip, len(repos))
-	for _, repo := range repos {
-		repoTips[repo.ID] = repo.RefTips
-	}
-	unclaimedEvents := make(map[domain.ID][]domain.ID)
-	obsEvents := make(map[domain.ID][]domain.ID)
-	for _, ev := range rows {
-		switch ev.EntityKind {
-		case domain.EntityUnclaimed:
-			if ev.Kind == domain.EventUnclaimedDetected {
-				unclaimedEvents[ev.EntityID] = append(unclaimedEvents[ev.EntityID], ev.EventID)
-			}
-		case domain.EntityObservation:
-			if ev.Kind == domain.EventObservationRecorded {
-				obsEvents[ev.EntityID] = append(obsEvents[ev.EntityID], ev.EventID)
-			}
-		}
-	}
-
-	out := []domain.UnclaimedItem{}
-	for _, item := range items {
-		if !asOf.Before(item.ExpiresAt) || delivered(obsByID[item.ObservationID]) {
-			continue
-		}
-		evidence := domain.EmptyEvidence()
-		evidence.EventIDs = append(evidence.EventIDs, obsEvents[item.ObservationID]...)
-		evidence.EventIDs = append(evidence.EventIDs, unclaimedEvents[item.ID]...)
-		evidence.EventIDs = domain.OrderedIDs(evidence.EventIDs)
-		entry := domain.UnclaimedItem{
-			ID:            item.ID,
-			ObservationID: item.ObservationID,
-			State:         item.State,
-			ExpiresAt:     item.ExpiresAt,
-			Evidence:      evidence,
-		}
-		if obs, ok := obsByID[item.ObservationID]; ok {
-			ref := obs.Ref
-			if ref == "" && obs.GitOID != "" {
-				ref = domain.TipRefForOID(repoTips[obs.RepoID], obs.GitOID)
-			}
-			entry.RepoID = obs.RepoID
-			entry.Ref = ref
-			entry.GitOID = obs.GitOID
-			entry.ShortOID = domain.ShortGitOID(obs.GitOID)
-			entry.ArtifactSHA256 = obs.ArtifactSHA256
-			entry.ObservedAt = obs.ObservedAt
-			if obs.ArtifactSHA256 != "" {
-				entry.Evidence.ArtifactHashes = []domain.Hash{obs.ArtifactSHA256}
-			}
-		}
-		out = append(out, entry)
-	}
-	return out
 }
 
 // acceptanceReview is the wait of a delivered item that nothing more specific holds.
@@ -1256,8 +1189,8 @@ func (s *service) cachedEfficiencyView(ctx context.Context, window domain.TimeRa
 		}
 	}
 	reporter := s.cfg.Metrics
-	if reporter == nil || s.cfg.ReadDB != nil {
-		reporter = metrics.New(s.viewDB(), s.clock, s.cfg.ScanInterval)
+	if reporter == nil {
+		reporter = metrics.New(s.db, s.clock, s.cfg.ScanInterval)
 	}
 	view, err := reporter.Efficiency(ctx, window)
 	if err != nil {
@@ -1282,7 +1215,7 @@ func (s *service) cachedEfficiencyView(ctx context.Context, window domain.TimeRa
 }
 
 func (s *service) loadEfficiencyProfiles(ctx context.Context, view *domain.EfficiencyView) error {
-	return s.viewDB().View(ctx, func(r store.Reader) error {
+	return s.db.View(ctx, func(r store.Reader) error {
 		runs, err := r.Runs(ctx, nil)
 		if err != nil {
 			return err
@@ -1324,7 +1257,7 @@ func indexDossiers(dossiers []domain.Dossier) map[domain.ID]domain.Dossier {
 }
 
 func (s *service) latestCursor(ctx context.Context) (int64, error) {
-	return read(ctx, s.viewDB(), func(r store.Reader) (int64, error) { return r.LatestCursor(ctx) })
+	return read(ctx, s.db, func(r store.Reader) (int64, error) { return r.LatestCursor(ctx) })
 }
 
 func (s *service) EfficiencyView(ctx context.Context, window domain.TimeRange) (domain.EfficiencyView, error) {
@@ -1395,7 +1328,7 @@ func (s *service) ViewEvidence(ctx context.Context, scope string, window domain.
 // summarizes it away, so a caller that needs the actual ids behind GoalsView's Evidence can ask
 // for just them instead of re-fetching the whole (already-summarized) view.
 func (s *service) goalsEvidence(ctx context.Context) (domain.Evidence, error) {
-	return read(ctx, s.viewDB(), func(r store.Reader) (domain.Evidence, error) {
+	return read(ctx, s.db, func(r store.Reader) (domain.Evidence, error) {
 		rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
 			domain.EventOKREntered, domain.EventOKRPrioritySet, domain.EventOKREmergencySet, domain.EventAliasSet,
 			domain.EventOKREdited, domain.EventOKRClosed, domain.EventOKRReopened, domain.EventOKRMoved, domain.EventDossierMoved,

@@ -161,7 +161,6 @@ func liveNowView(now time.Time) domain.NowView {
 		AsOf:            now,
 		Inbox:           domain.Measured([]domain.InboxGroup{}, now),
 		Waiting:         domain.Measured([]domain.DossierWait{}, now),
-		Unclaimed:       domain.Measured([]domain.UnclaimedItem{}, now),
 		Repositories:    domain.Measured([]domain.RepositoryStatus{}, now),
 		DetectorAlerts:  domain.Measured(0, now),
 		NodeHealth:      domain.Measured(nodes, now),

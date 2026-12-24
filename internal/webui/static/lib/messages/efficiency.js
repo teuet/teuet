@@ -10,8 +10,6 @@ export const messages = {
   "efficiency.metric.ai_decision_overturn_rate": { en: "AI decision overturn rate", zh: "AI 决策推翻率" },
   "efficiency.metric.meta_overhead_share": { en: "Meta-overhead share", zh: "额外开销占比" },
   "efficiency.metric.linkage_rate": { en: "Auto-linkage rate", zh: "自动关联率" },
-  "efficiency.metric.backfill_rate": { en: "Backfill (claimed) rate", zh: "回填（认领）率" },
-  "efficiency.metric.expired_unclaimed_rate": { en: "Expired unclaimed rate", zh: "过期未认领率" },
   "efficiency.metric.active_global_rule_count": { en: "Active global rules (cap ≤15)", zh: "活跃全局规则（上限 ≤15）" },
   "efficiency.metric.core_object_count": { en: "Core object count (cap ≤5)", zh: "核心对象数（上限 ≤5）" },
   "efficiency.metric.audit_precision": { en: "Audit precision", zh: "审计精确率" },
@@ -52,7 +50,7 @@ export const messages = {
   "efficiency.theme.quality": { en: "Quality", zh: "质量" },
   "efficiency.theme.quality.sub": { en: "Defects after confirmation and the audit pair, always reported together.", zh: "确认后缺陷，以及始终成对报告的审计指标。" },
   "efficiency.theme.throughput": { en: "Throughput & observation", zh: "吞吐与观测" },
-  "efficiency.theme.throughput.sub": { en: "Linkage, backfill and expiry of observed work.", zh: "观测工作的关联、回填与过期。" },
+  "efficiency.theme.throughput.sub": { en: "Share of observed commits that belong to an item.", zh: "观测到的提交中属于工作项的占比。" },
   "efficiency.theme.cost": { en: "Cost & weight", zh: "成本与体量" },
   "efficiency.theme.cost.sub": { en: "Spend per confirmed item, meta overhead (cap 15%) and structural weight. Green is within target, red over the cap; metrics without a target stay neutral.", zh: "每个已确认工作项的花费、meta 开销（上限 15%）与结构体量。绿色在目标内，红色超出上限；未定义目标的指标保持中性。" },
   "efficiency.drill.title": { en: "Drill-down", zh: "明细" },
@@ -81,10 +79,7 @@ export const messages = {
   "efficiency.diag.title": { en: "Diagnostic Metrics", zh: "诊断指标" },
   "efficiency.diag.sub": { en: "AI decision overturn rate, Ask response times, and human interventions", zh: "AI 决策推翻率、Ask 响应时间与人工介入" },
   "efficiency.diag.empty": { en: "No diagnostic metrics reported.", zh: "暂无诊断指标。" },
-  "efficiency.weight.title": { en: "Weight & Bypass Metrics", zh: "体量与旁路指标" },
-  "efficiency.weight.sub": { en: "Meta-overhead share, observation linkage/backfill/expiry, and structural weight", zh: "额外开销占比、观测关联/回填/过期，以及结构体量" },
-  "efficiency.weight.empty": { en: "No weight metrics reported.", zh: "暂无体量指标。" },
-  "efficiency.weight.scope": { en: "Observation scope: bypass rates cover registered Git repositories and sessions on registered nodes. Work producing neither commits nor sessions is out of scope.", zh: "观测范围：旁路率覆盖已注册的 Git 仓库和已注册节点上的会话。既不产生提交也不产生会话的工作不在范围内。" },
+  "efficiency.weight.scope": { en: "Observation scope: the linkage rate covers commits in registered Git repositories. Work that produces no commit is out of scope.", zh: "观测范围：关联率覆盖已注册 Git 仓库中的提交。不产生提交的工作不在范围内。" },
   "efficiency.audit.title": { en: "Audit health (always paired)", zh: "审计健康度（始终成对呈现）" },
   "efficiency.audit.sub": { en: "Precision and catch rate are always reported together with finding density and the blind-sample wrong share", zh: "精确率与查出率始终与发现密度和盲样误判占比一并呈现" },
   "efficiency.wrong.title": { en: "Confirmed items judged wrong in review", zh: "复核判定有误的已确认工作项" },
@@ -230,17 +225,17 @@ export const messages = {
   "efficiency.inset.coldStart": { en: "Cold-start eval record", zh: "冷启动评估记录" },
   "efficiency.inset.tier": { en: "Tier record", zh: "层级记录" },
   "efficiency.inset.cost": { en: "Cost record", zh: "成本记录" },
-  // Bypass/tier K7 "unavailable" reasons (internal/metrics bypass.go, efficiency.go): stable
+  // Linkage/tier K7 "unavailable" reasons (internal/metrics linkage.go, efficiency.go): stable
   // codes with parameters, translated here instead of showing the server's English sentence
   // verbatim in zh mode (humanToken in lib/components.js decodes the code and fills these in).
   "reason.no_window_observations": { en: "no Git observations in this window", zh: "本窗口内没有 Git 观测记录" },
   "reason.no_window_observations_baseline_excluded": {
-    en: "no in-window Git observations in bypass cohort ({excluded} pre-registration baseline commit(s) excluded)",
-    zh: "旁路分组在本窗口内没有 Git 观测记录（已排除 {excluded} 个预注册基线提交）",
+    en: "no Git observations that count in this window ({excluded} pre-registration baseline commit(s) excluded)",
+    zh: "本窗口内没有计入的 Git 观测记录（已排除 {excluded} 个预注册基线提交）",
   },
   "reason.no_window_observations_fleet_excluded": {
-    en: "no in-window Git observations in bypass cohort (unlinked fleet-only commits excluded)",
-    zh: "旁路分组在本窗口内没有 Git 观测记录（已排除未关联的纯机群提交）",
+    en: "no Git observations that count in this window (unlinked fleet-only commits excluded)",
+    zh: "本窗口内没有计入的 Git 观测记录（已排除未关联的纯机群提交）",
   },
   "reason.no_historical_tier_measurements_working_time": { en: "no historical working-time measurements for tier", zh: "该层级没有历史工作时长测量值" },
   "reason.no_historical_tier_measurements_token": { en: "no historical token measurements for tier", zh: "该层级没有历史 token 测量值" },

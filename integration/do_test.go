@@ -248,7 +248,7 @@ func TestDoRemoteDetach(t *testing.T) {
 	repo := fleet.registerRepo(g)
 	const token = "fixture-do-token"
 	issueTeamToken(t, fleet.l0, owner, owner.ID, token, domain.TokenScope{})
-	server, err := api.NewServer(api.Config{Mode: "team", Service: fleet.l0, Clock: fleet.clock})
+	server, err := api.NewServer(api.Config{Service: fleet.l0, Clock: fleet.clock})
 	check(t, err)
 	remote := httptest.NewServer(server.Handler(api.TransportHTTP))
 	defer remote.Close()
@@ -714,15 +714,15 @@ func TestDoJoinedBackgroundServiceAndRemoteFollow(t *testing.T) {
 	t.Parallel()
 	g := newGitRepo(t)
 	g.commit("base")
-	_, objects := newFixtureS3(t)
-	fleet := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{CAS: objects})
+	server := newArtifactServer(t)
+	fleet := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{CAS: server.objects})
 	repo := fleet.registerRepo(g)
 	const invite, token = "fixture-do-invite", "fixture-do-operator"
 	const nodeID domain.ID = "bob"
 	inviteToken := issueTeamToken(t, fleet.l0, owner, "alice", invite, domain.TokenScope{InviteOnly: true})
 	issueTeamToken(t, fleet.l0, owner, owner.ID, token, domain.TokenScope{})
-	server := teamServer(t, api.Config{Service: fleet.l0, CAS: objects, Clock: fleet.clock})
-	client := teamClient(t, server, token)
+	server.serve(t, fleet.l0, fleet.clock)
+	client := teamClient(t, server.Server, token)
 	f := newDoFixture(t)
 	runtime := fakeRuntimeJSON(t, "codex", "bob-pool", fixtureModels(domain.TierMid))
 	joinRaw := f.run(t, g, "join", server.URL, "--no-service", "--bind-l3", "--token-file", writeJoinInput(t, invite),
@@ -869,12 +869,12 @@ func TestDoNamesModelOfRuntimeInstalledAfterJoining(t *testing.T) {
 	t.Parallel()
 	g := newGitRepo(t)
 	g.commit("base")
-	_, objects := newFixtureS3(t)
-	fleet := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{CAS: objects})
+	server := newArtifactServer(t)
+	fleet := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{CAS: server.objects})
 	repo := fleet.registerRepo(g)
 	const invite = "fixture-do-invite"
 	issueTeamToken(t, fleet.l0, owner, "alice", invite, domain.TokenScope{InviteOnly: true})
-	server := teamServer(t, api.Config{Service: fleet.l0, CAS: objects, Clock: fleet.clock})
+	server.serve(t, fleet.l0, fleet.clock)
 	f := newDoFixture(t)
 	f.run(t, g, "join", server.URL, "--no-service", "--bind-l3", "--token-file", writeJoinInput(t, invite), "--member", "alice", "--node", "bob",
 		"--runtime", fakeRuntimeJSON(t, "codex", "bob-pool", fixtureModels(domain.TierMid)), "--repo", string(repo.ID)+"="+g.root)

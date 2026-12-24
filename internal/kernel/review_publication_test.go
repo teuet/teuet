@@ -343,7 +343,7 @@ func TestSameIntentReplacementNeedsFreshReview(t *testing.T) {
 	lease := pullReviewFixtureRole(t, ff, domain.RunMerge)
 
 	next := artifact(domain.ArtifactCommit, "replacement delivery")
-	ff.claimObservedCommit(ff.dossier(d.ID), next)
+	ff.observeCommit(ff.dossier(d.ID), next)
 	current := ff.dossier(d.ID)
 	equal(t, "same intent", current.Intent.Rev, d.Intent.Rev)
 	equal(t, "replacement artifact", current.Delivery.ArtifactSHA256, next.SHA256)

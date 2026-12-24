@@ -46,7 +46,7 @@ func TestNewLedgerEqualsMigratedOne(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := sqliteSchema(t, db.(*sqliteDB).db); len(want) == 0 || !slices.Equal(got, want) {
+		if got := sqliteSchema(t, db.(*ledgerDB).db); len(want) == 0 || !slices.Equal(got, want) {
 			t.Fatalf("%s: schema differs from the migrated one:\n%q\nwant\n%q", path, got, want)
 		}
 		if err := db.Close(); err != nil {
@@ -64,7 +64,7 @@ func TestNewLedgerCreatedTwiceAtOnce(t *testing.T) {
 		wg.Go(func() {
 			db, err := OpenSQLite(context.Background(), path)
 			if err == nil {
-				_, err = db.(*sqliteDB).db.Exec("CREATE TABLE IF NOT EXISTS kept (n INTEGER); INSERT INTO kept VALUES (1)")
+				_, err = db.(*ledgerDB).db.Exec("CREATE TABLE IF NOT EXISTS kept (n INTEGER); INSERT INTO kept VALUES (1)")
 				_ = db.Close()
 			}
 			errs[i] = err
@@ -82,7 +82,7 @@ func TestNewLedgerCreatedTwiceAtOnce(t *testing.T) {
 	}
 	defer db.Close()
 	var n int
-	if err := db.(*sqliteDB).db.QueryRow("SELECT count(*) FROM kept").Scan(&n); err != nil {
+	if err := db.(*ledgerDB).db.QueryRow("SELECT count(*) FROM kept").Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != len(errs) {
@@ -107,7 +107,7 @@ func TestNewLedgerIgnoresLogOfDeletedOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := old.(*sqliteDB).db.Exec("CREATE TABLE old (n INTEGER)"); err != nil {
+	if _, err := old.(*ledgerDB).db.Exec("CREATE TABLE old (n INTEGER)"); err != nil {
 		t.Fatal(err)
 	}
 	log, err := os.ReadFile(path + "-wal")
@@ -129,7 +129,7 @@ func TestNewLedgerIgnoresLogOfDeletedOne(t *testing.T) {
 	}
 	defer db.Close()
 	var n int
-	if err := db.(*sqliteDB).db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name = 'old'").Scan(&n); err != nil {
+	if err := db.(*ledgerDB).db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name = 'old'").Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {

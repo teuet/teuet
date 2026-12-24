@@ -137,7 +137,7 @@ func (x *severalDrill) start() (stop func()) {
 	x.t.Helper()
 	x.advance(10 * time.Minute) // past the wait between two questions to the publisher
 	x.reportProbe(x.node, "pool-1", 99, true, "", nil)
-	client := kernelClient{f: x.fleet, node: nodePrincipal(x.node)}
+	client := kernelClient{f: x.fleet, node: nodePrincipal(x.node), beats: true}
 	agent := nodeagent.New(nodeagent.Config{
 		NodeID: x.node, CASRoot: x.cas, HeartbeatInterval: 100 * time.Millisecond, PollInterval: 10 * time.Millisecond,
 		RepoRoots: map[domain.ID]string{x.repos[0].ID: x.git[0].root, x.repos[1].ID: x.git[1].root},

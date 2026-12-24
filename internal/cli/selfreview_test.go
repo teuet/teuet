@@ -833,7 +833,6 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 			LeaseEpoch: 1, QueuedAt: testTime.Add(-time.Minute), PolicyPackVer: "policy-v2",
 			ShadowProposalID: ptr(shdProp), TriggerKind: "shadow",
 		}}}),
-		Unclaimed:      measured([]domain.UnclaimedItem{}),
 		Repositories:   measured([]domain.RepositoryStatus{}),
 		Nodes:          measured([]domain.NodeStatus{}),
 		Pools:          measured([]domain.PoolSnapshot{}),

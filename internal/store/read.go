@@ -13,14 +13,14 @@ import (
 )
 
 type ledgerReader struct {
-	tx ledgerSQL
+	tx *sql.Tx
 }
 
 type scanner interface {
 	Scan(...any) error
 }
 
-func readOne[T any](ctx context.Context, tx ledgerSQL, scan func(scanner) (T, error), query string, args ...any) (T, error) {
+func readOne[T any](ctx context.Context, tx *sql.Tx, scan func(scanner) (T, error), query string, args ...any) (T, error) {
 	record, err := scan(tx.QueryRowContext(ctx, query, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return record, ErrNotFound
@@ -28,7 +28,7 @@ func readOne[T any](ctx context.Context, tx ledgerSQL, scan func(scanner) (T, er
 	return record, err
 }
 
-func readList[T any](ctx context.Context, tx ledgerSQL, scan func(scanner) (T, error), query string, args ...any) ([]T, error) {
+func readList[T any](ctx context.Context, tx *sql.Tx, scan func(scanner) (T, error), query string, args ...any) ([]T, error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -47,7 +47,7 @@ func readList[T any](ctx context.Context, tx ledgerSQL, scan func(scanner) (T, e
 }
 
 // readFilteredList handles the lists with a single optional predicate.
-func readFilteredList[T, F any](ctx context.Context, tx ledgerSQL, scan func(scanner) (T, error),
+func readFilteredList[T, F any](ctx context.Context, tx *sql.Tx, scan func(scanner) (T, error),
 	query, predicate, order string, filter *F) ([]T, error) {
 	if filter != nil {
 		return readList(ctx, tx, scan, query+" WHERE "+predicate+" ORDER BY "+order, *filter)
@@ -215,16 +215,16 @@ func scanDossier(row scanner) (domain.Dossier, error) {
 }
 
 func (r *ledgerReader) Dossier(ctx context.Context, id domain.ID) (domain.Dossier, error) {
-	return readOne(ctx, r.tx, scanDossier, r.tx.withMembers("dossiers", dossierColumns, dependencies, mergeDependencies)+" WHERE id = ?", id)
+	return readOne(ctx, r.tx, scanDossier, withMembers("dossiers", dossierColumns, dependencies, mergeDependencies)+" WHERE id = ?", id)
 }
 
 func (r *ledgerReader) Dossiers(ctx context.Context) ([]domain.Dossier, error) {
-	return readList(ctx, r.tx, scanDossier, r.tx.withMembers("dossiers", dossierColumns, dependencies, mergeDependencies)+" ORDER BY id")
+	return readList(ctx, r.tx, scanDossier, withMembers("dossiers", dossierColumns, dependencies, mergeDependencies)+" ORDER BY id")
 }
 
 func (r *ledgerReader) ActiveDossiers(ctx context.Context) ([]domain.Dossier, error) {
 	return readList(ctx, r.tx, scanDossier,
-		r.tx.withMembers("dossiers", dossierColumns, dependencies, mergeDependencies)+" WHERE state NOT IN ('confirmed', 'cancelled') ORDER BY id")
+		withMembers("dossiers", dossierColumns, dependencies, mergeDependencies)+" WHERE state NOT IN ('confirmed', 'cancelled') ORDER BY id")
 }
 
 const runColumns = `id, dossier_id, role, runtime, model, model_tier, effort, node_id, lease_epoch,
@@ -348,11 +348,11 @@ func scanAsk(row scanner) (domain.Ask, error) {
 }
 
 func (r *ledgerReader) Ask(ctx context.Context, id domain.ID) (domain.Ask, error) {
-	return readOne(ctx, r.tx, scanAsk, r.tx.withMembers("asks", askColumns, askMembers)+" WHERE id = ?", id)
+	return readOne(ctx, r.tx, scanAsk, withMembers("asks", askColumns, askMembers)+" WHERE id = ?", id)
 }
 
 func (r *ledgerReader) Asks(ctx context.Context, dossier *domain.ID) ([]domain.Ask, error) {
-	return readFilteredList(ctx, r.tx, scanAsk, r.tx.withMembers("asks", askColumns, askMembers),
+	return readFilteredList(ctx, r.tx, scanAsk, withMembers("asks", askColumns, askMembers),
 		"id IN (SELECT ask_id FROM ask_dossiers WHERE dossier_id = ?)", "id", dossier)
 }
 
@@ -417,37 +417,6 @@ func (r *ledgerReader) Observations(ctx context.Context, repo *domain.ID) ([]dom
 	return readFilteredList(ctx, r.tx, scanObservation, "SELECT "+observationColumns+" FROM observations", "repo_id = ?", "id", repo)
 }
 
-const unclaimedColumns = `id, observation_id, state, expires_at, claimed_dossier_id, resolved_at,
-	claim_actor_id, claim_actor_kind, claim_idempotency_key, claim_request_sha256`
-
-func scanUnclaimed(row scanner) (domain.UnclaimedWork, error) {
-	var d domain.UnclaimedWork
-	var actorID *domain.ID
-	var req domain.ClaimRequestID
-	err := row.Scan(&d.ID, &d.ObservationID, &d.State, timestampColumn{&d.ExpiresAt}, &d.ClaimedDossierID, timestampColumn{&d.ResolvedAt},
-		&actorID, textColumn(&req.Actor.Kind), textColumn(&req.IdempotencyKey), textColumn(&req.RequestSHA256))
-	if actorID != nil {
-		req.Actor.ID = *actorID
-	}
-	if actorID != nil || req != (domain.ClaimRequestID{}) {
-		d.ClaimRequest = &req
-	}
-	return d, err
-}
-
-func (r *ledgerReader) UnclaimedItem(ctx context.Context, id domain.ID) (domain.UnclaimedWork, error) {
-	return readOne(ctx, r.tx, scanUnclaimed, "SELECT "+unclaimedColumns+" FROM unclaimed_work WHERE id = ?", id)
-}
-
-func (r *ledgerReader) UnclaimedByClaimKey(ctx context.Context, actor domain.ID, key string) (domain.UnclaimedWork, error) {
-	return readOne(ctx, r.tx, scanUnclaimed,
-		"SELECT "+unclaimedColumns+" FROM unclaimed_work WHERE claim_actor_id = ? AND claim_idempotency_key = ?", actor, key)
-}
-
-func (r *ledgerReader) Unclaimed(ctx context.Context, state *domain.UnclaimedState) ([]domain.UnclaimedWork, error) {
-	return readFilteredList(ctx, r.tx, scanUnclaimed, "SELECT "+unclaimedColumns+" FROM unclaimed_work", "state = ?", "id", state)
-}
-
 const auditColumns = "event_id, kind, entity_kind, entity_id, dossier_id, dossier_rev, actor_id, actor_kind, at, detail_json"
 
 func auditDestinations(d *domain.AuditRow) []any {
@@ -471,18 +440,11 @@ func auditBound(value time.Time) int64 {
 }
 
 // auditQuery builds the Audit() SQL and its args. It is also used directly by tests that pin
-// the query plan to the kind and dossier_id+kind indexes (store/migrations 0027, store/pgmigrations
-// 0021): a fresh node_retired or delivery-run audit read runs on every lease pull and sweep, so a
-// full table scan here is the kernel's dominant cost on a 66k-row ledger.
-func auditQuery(tx ledgerSQL, filter AuditFilter) (string, []any) {
-	// Audit rows read in commit order. SQLite keeps it in the append-only table's rowid,
-	// so history outlives pruned outbox rows (SPEC §11.2); time-partitioned Postgres
-	// takes it from the outbox cursor.
-	from, order := " FROM audit_events", "audit_events.rowid"
-	if tx.dialect == postgresDialect {
-		from, order = tx.auditJoin(), "cursor"
-	}
-	query := "SELECT audit_events." + auditColumns + from + " WHERE TRUE"
+// the query plan to the kind and dossier_id+kind indexes (store/migrations 0027): a
+// fresh node_retired or delivery-run audit read runs on every lease pull and sweep, so a full
+// table scan here is the kernel's dominant cost on a 66k-row ledger.
+func auditQuery(filter AuditFilter) (string, []any) {
+	query := "SELECT " + auditColumns + " FROM audit_events WHERE TRUE"
 	var args []any
 	if !filter.Window.From.IsZero() {
 		query += " AND at >= ?"
@@ -514,11 +476,13 @@ func auditQuery(tx ledgerSQL, filter AuditFilter) (string, []any) {
 		query += " AND dossier_rev <= ?"
 		args = append(args, *filter.ThroughRev)
 	}
-	return query + " ORDER BY " + order, args
+	// Audit rows read in commit order. The append-only table's rowid keeps it, so history
+	// outlives pruned outbox rows (SPEC §11.2).
+	return query + " ORDER BY rowid", args
 }
 
 func (r *ledgerReader) Audit(ctx context.Context, filter AuditFilter) ([]domain.AuditRow, error) {
-	query, args := auditQuery(r.tx, filter)
+	query, args := auditQuery(filter)
 	return readList(ctx, r.tx, scanAudit, query, args...)
 }
 
@@ -532,7 +496,7 @@ func (r *ledgerReader) Outbox(ctx context.Context, after int64, limit int) ([]do
 	if limit <= 0 {
 		return nil, errors.New("outbox limit must be positive")
 	}
-	return readList(ctx, r.tx, scanOutbox, "SELECT cursor, audit_events."+auditColumns+r.tx.auditJoin()+
+	return readList(ctx, r.tx, scanOutbox, "SELECT cursor, audit_events."+auditColumns+" FROM outbox JOIN audit_events USING (event_id)"+
 		" WHERE cursor > ? ORDER BY cursor LIMIT ?", after, limit)
 }
 
@@ -548,10 +512,6 @@ func (r *ledgerReader) LatestCursor(ctx context.Context) (int64, error) {
 
 // ActionEntry finds the first event a principal wrote under an operator action token.
 func (r *ledgerReader) ActionEntry(ctx context.Context, principal domain.ID, token string) (domain.AuditRow, error) {
-	from, order, token_ := " FROM audit_events", "audit_events.rowid", "json_extract(detail_json, '$.action.token')"
-	if r.tx.dialect == postgresDialect {
-		from, order, token_ = r.tx.auditJoin(), "cursor", "(detail_json::jsonb->'action'->>'token')"
-	}
-	return readOne(ctx, r.tx, scanAudit, "SELECT audit_events."+auditColumns+from+
-		" WHERE actor_id = ? AND "+token_+" = ? ORDER BY "+order+" LIMIT 1", principal, token)
+	return readOne(ctx, r.tx, scanAudit, "SELECT "+auditColumns+" FROM audit_events"+
+		" WHERE actor_id = ? AND json_extract(detail_json, '$.action.token') = ? ORDER BY rowid LIMIT 1", principal, token)
 }

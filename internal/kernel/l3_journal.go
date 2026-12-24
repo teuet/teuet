@@ -98,7 +98,7 @@ func (s *service) L3JournalShow(ctx context.Context, actor domain.Principal, own
 		return domain.L3Journal{}, ErrForbidden
 	}
 	at := utc(s.clock.Now())
-	return read(ctx, s.viewDB(), func(r store.Reader) (domain.L3Journal, error) {
+	return read(ctx, s.db, func(r store.Reader) (domain.L3Journal, error) {
 		resolved, err := resolveL3Owner(ctx, r, actor, owner, at)
 		if err != nil {
 			return domain.L3Journal{}, err

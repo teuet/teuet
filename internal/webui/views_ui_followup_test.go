@@ -56,7 +56,6 @@ func liveShapedFleet() domain.NowView {
 		ContractVersion: domain.ReadContractVersion, AsOf: at,
 		Inbox: domain.Measured([]domain.InboxGroup{}, at), Waiting: domain.Measured([]domain.DossierWait{}, at),
 		ActiveRuns:   domain.Measured([]domain.ActiveRun{}, at),
-		Unclaimed:    domain.Measured([]domain.UnclaimedItem{}, at),
 		Repositories: domain.Measured([]domain.RepositoryStatus{}, at),
 		Nodes: domain.Measured([]domain.NodeStatus{
 			{ID: "node-1", Owner: "alice", Runtimes: []string{"claude", "agy", "codex"}, LastHeartbeat: domain.Measured(at.Add(-3*time.Second), at), Healthy: true,

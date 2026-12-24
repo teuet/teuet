@@ -210,7 +210,7 @@ async function queue(ctx, item, name, opts) {
   return job.done;
 }
 
-function hold(ctx, sheet, item, name, opts) {
+function confirmInSheet(ctx, sheet, item, name, opts) {
   return new Promise((resolve) => {
     const end = (v) => { obs.disconnect(); resolve(v); };
     const shown = name === "answer" ? sheet.openAskSheet(ctx, opts.ask, opts.option, () => end("sent")) : sheet.openBarAction(ctx, item, item.view, name, () => end("sent"));
@@ -232,7 +232,9 @@ export async function act(ctx, item, name, opts = {}) {
   const view = item.view || (await import("./item-detail.js").then((m) => m.prefetchItem(ctx, item.handle)));
   item = { ...item, view, state: view.dossier?.state || item.state };
   const weight = weightOf(sheet, name, view, opts);
-  if (weight === "hold") return hold(ctx, sheet, item, name, opts);
+  if (weight === "hold" || (name === "answer" && sheet.isCommentContinuation(opts.ask, opts.option))) {
+    return confirmInSheet(ctx, sheet, item, name, opts);
+  }
   if (needsInput(name, weight, opts)) {
     if (!document.querySelector(`[data-action-bar="${esc(item.dossier_id)}"]`)) await import("./item-detail.js").then((m) => m.openItem(ctx, item.handle));
     const input = await askInput(ctx, item, name);

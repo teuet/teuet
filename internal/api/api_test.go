@@ -446,7 +446,7 @@ func TestSessionAndInvite(t *testing.T) {
 		name, method, path, origin, value string
 		status                            int
 	}{
-		{"shared key across replicas", "GET", "/api/v1/auth/me", "", cookie.Value, 200},
+		{"shared key across servers", "GET", "/api/v1/auth/me", "", cookie.Value, 200},
 		{"cookie session reads health", "GET", "/api/v1/health", "", cookie.Value, 200},
 		{"cookie session reads views", "GET", "/api/v1/views/now", "", cookie.Value, 200},
 		{"tampered session", "GET", "/api/v1/auth/me", "", cookie.Value + "x", 401},
@@ -912,6 +912,15 @@ func TestHealthCarriesBuildID(t *testing.T) {
 		rec := hit(handler, "GET", path, "human-secret", "")
 		if err := json.Unmarshal(rec.Body.Bytes(), &h); err != nil || h.Build != webui.AssetsVersion() || h.Build == "dev" {
 			t.Errorf("%s build = %q err=%v body=%s", path, h.Build, err, rec.Body)
+		}
+	}
+}
+
+func TestHealthNamesModeAndLeader(t *testing.T) {
+	for demo, want := range map[bool]string{false: `"mode":"solo","is_leader":true`, true: `"mode":"demo","is_leader":false`} {
+		handler := newTestServer(t, Config{Service: newTestKernel(), Demo: demo}).Handler(TransportHTTP)
+		if rec := hit(handler, "GET", "/healthz", "", ""); !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("demo=%v health = %s, want %s", demo, rec.Body, want)
 		}
 	}
 }

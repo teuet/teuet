@@ -3,41 +3,22 @@ package store
 import (
 	"context"
 	"math"
-	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// Keep ranking and grouping on the ledger side. Both backends store audit detail as JSON text.
-func (r *ledgerReader) tokenFacts() string {
-	path := func(column, fields string) string {
-		if r.tx.dialect == postgresDialect {
-			return "(" + column + "::jsonb #>> '{" + strings.ReplaceAll(fields, ".", ",") + "}')"
-		}
-		fields = strings.NewReplacer(".0", "[0]").Replace(fields)
-		return "json_extract(" + column + ", '$." + fields + "')"
-	}
-	audit, sequence, changes, change := "audit_events", "audit_events.rowid", "json_each(a.detail_json, '$.changes')", "ch.value"
-	if r.tx.dialect == postgresDialect {
-		audit, sequence = "(SELECT audit_events.*, cursor"+r.tx.auditJoin()+") AS audit_events", "cursor"
-		changes, change = "jsonb_array_elements(a.detail_json::jsonb->'changes')", "ch.value"
-	}
-	return strings.NewReplacer(
-		"@audit", audit, "@sequence", sequence, "@changes", changes,
-		"@reason", path("a.detail_json", "reason_code"), "@source", path("a.detail_json", "related_ids.0"),
-		"@hash", path("a.detail_json", "artifact_hashes.0"), "@field", path(change, "field"),
-		"@rev", path(change, "after.intent_rev"),
-	).Replace(`WITH
+// Keep ranking and grouping on the ledger side.
+const tokenFacts = `WITH
  events AS (
-  SELECT audit_events.*, @sequence AS seq FROM @audit
+  SELECT *, rowid AS seq FROM audit_events
   WHERE kind IN ('dossier.state_changed','run.queued','run.failover','hosted_l3.token_usage')
  ),
  deliveries AS (
-  SELECT a.dossier_id, CAST(@rev AS BIGINT) AS intent_rev, a.at, a.seq, @hash AS hash,
-   CASE WHEN @reason = 'run_receipt' THEN @source END AS run_id
-  FROM events a CROSS JOIN @changes ch
-  WHERE a.kind = 'dossier.state_changed' AND @field = 'delivery'
-    AND @reason IN ('run_receipt','observed_commit','external_commit')
+  SELECT a.dossier_id, CAST(json_extract(ch.value, '$.after.intent_rev') AS BIGINT) AS intent_rev, a.at, a.seq, json_extract(a.detail_json, '$.artifact_hashes[0]') AS hash,
+   CASE WHEN json_extract(a.detail_json, '$.reason_code') = 'run_receipt' THEN json_extract(a.detail_json, '$.related_ids[0]') END AS run_id
+  FROM events a CROSS JOIN json_each(a.detail_json, '$.changes') ch
+  WHERE a.kind = 'dossier.state_changed' AND json_extract(ch.value, '$.field') = 'delivery'
+    AND json_extract(a.detail_json, '$.reason_code') IN ('run_receipt','observed_commit','external_commit')
  ),
  ranked_deliveries AS (
   SELECT deliveries.*, LEAD(at) OVER (PARTITION BY dossier_id, intent_rev ORDER BY seq) AS next_at
@@ -78,8 +59,7 @@ func (r *ledgerReader) tokenFacts() string {
   FROM runs r LEFT JOIN run_times t ON t.entity_id=r.id
   LEFT JOIN first_deliveries d ON d.dossier_id=r.dossier_id AND d.intent_rev=r.intent_rev
   LEFT JOIN rejected_deliveries rejected ON rejected.run_id=r.id
- )`)
-}
+ )`
 
 func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (view domain.TokenReport, err error) {
 	from, to := int64(math.MinInt64), int64(math.MaxInt64)
@@ -89,8 +69,7 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
 	if !w.To.IsZero() {
 		to = auditBound(w.To)
 	}
-	facts := r.tokenFacts()
-	confirmed := facts + `, cohort AS (
+	confirmed := tokenFacts + `, cohort AS (
   SELECT f.dossier_id,f.stage, SUM(f.tokens) AS tokens
   FROM facts f JOIN dossiers d ON d.id=f.dossier_id
   WHERE d.confirmed_at >= ? AND d.confirmed_at < ? AND f.ended_at < ?
@@ -110,19 +89,15 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
 	if err != nil {
 		return view, err
 	}
-	hosted := func(object, field string) string {
-		if r.tx.dialect == postgresDialect {
-			return "(detail_json::jsonb #>> '{" + object + "," + field + "}')"
-		}
-		return "json_extract(detail_json, '$." + object + "." + field + "')"
-	}
-	hostedNumber := func(field string) string { return "CAST(" + hosted("token_increase", field) + " AS BIGINT)" }
-	window := facts + `, usage AS (
+	window := tokenFacts + `, usage AS (
   SELECT stage,waste,cause,id,tokens,input_tokens,cache_read_tokens,output_tokens,CAST(NULL AS TEXT) AS unavailable,working_seconds,waiting_seconds
   FROM facts WHERE COALESCE(ended_at,queued_at) >= ? AND COALESCE(ended_at,queued_at) < ?
-  UNION ALL SELECT 'supervisor', NULL, CASE WHEN ` + hosted("token_increase", "item") + ` IS NULL THEN 'not_assigned' END, entity_id || ':' || ` + hosted("token_increase", "session") + ", " +
-		hostedNumber("tokens") + ", " + hostedNumber("input") + ", " + hostedNumber("cache_read") + ", " + hostedNumber("output") + ", " +
-		hosted("hosted_token_usage", "unavailable") + ", NULL, NULL FROM events WHERE kind='hosted_l3.token_usage' AND at >= ? AND at < ?)"
+  UNION ALL SELECT 'supervisor', NULL, CASE WHEN json_extract(detail_json, '$.token_increase.item') IS NULL THEN 'not_assigned' END,
+   entity_id || ':' || json_extract(detail_json, '$.token_increase.session'),
+   CAST(json_extract(detail_json, '$.token_increase.tokens') AS BIGINT), CAST(json_extract(detail_json, '$.token_increase.input') AS BIGINT),
+   CAST(json_extract(detail_json, '$.token_increase.cache_read') AS BIGINT), CAST(json_extract(detail_json, '$.token_increase.output') AS BIGINT),
+   json_extract(detail_json, '$.hosted_token_usage.unavailable'), NULL, NULL
+  FROM events WHERE kind='hosted_l3.token_usage' AND at >= ? AND at < ?)`
 	groups, err := readList(ctx, r.tx, scanTokenGroup, window+`
  SELECT stage, COUNT(DISTINCT id), SUM(tokens),
   CASE WHEN COUNT(input_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(input_tokens) FILTER (WHERE tokens IS NOT NULL) END,
@@ -168,7 +143,7 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
 	for _, name := range []string{"failed", "cancelled", "lease_lost", "rejected"} {
 		view.Waste = append(view.Waste, tokenGroup(byName, name))
 	}
-	view.Expensive, err = readList(ctx, r.tx, scanExpensiveRun, facts+`
+	view.Expensive, err = readList(ctx, r.tx, scanExpensiveRun, tokenFacts+`
  SELECT id,COALESCE(dossier_id,''),stage,COALESCE(model,''),tokens,input_tokens,cache_read_tokens,output_tokens,turns,tokens_before_first_write,
   working_seconds, waiting_seconds
  FROM facts WHERE ended_at >= ? AND ended_at < ? AND tokens IS NOT NULL

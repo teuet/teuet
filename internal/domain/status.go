@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"cmp"
+	"time"
+)
 
 // StatusGroup says what a line of the status asks of its reader (SPEC §14.1).
 type StatusGroup string
@@ -52,6 +55,9 @@ type StatusLine struct {
 	Next  string     `json:"next,omitempty"`
 	Until *time.Time `json:"until,omitempty"` // when Next happens by itself
 }
+
+// Key names what the line is about: its item, or what stands there without one.
+func (l StatusLine) Key() ID { return cmp.Or(l.DossierID, l.Ref) }
 
 // StatusBlocker is an item that another one waits for. State is empty when the ledger does not know it.
 type StatusBlocker struct {

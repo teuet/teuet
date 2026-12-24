@@ -15,7 +15,7 @@ var (
 	ErrNotFound = errors.New("record not found")
 	// ErrConflict means a unique key or expected current revision/state did not match.
 	ErrConflict = errors.New("ledger write conflict")
-	// ErrReadOnly means a write transaction was attempted on a read-only replica store (SPEC §11.1).
+	// ErrReadOnly means a write transaction was attempted on a ledger opened read-only (SPEC §14.4).
 	ErrReadOnly = errors.New("ledger connection is read-only")
 )
 
@@ -25,45 +25,10 @@ func StaleRevision(dossier domain.ID, current domain.Revision) error {
 	return fmt.Errorf("%w: base revision is stale; dossier is now at rev %d (re-read with `teuet dossier show %s`)", ErrConflict, current, dossier)
 }
 
-// DefaultLeaderLockKey is the deterministic Postgres advisory-lock key for L0 sweep leadership (SPEC §11.1).
-const DefaultLeaderLockKey int64 = 0x74657565744c3001 // "teuetL0\x01"
-
-// DefaultNotifyChannel is the Postgres LISTEN/NOTIFY channel fired on outbox inserts (SPEC §11.1–§11.2).
-const DefaultNotifyChannel = "teuet_outbox"
-
-// LeaderLease represents an active database advisory-lock leadership term across stateless kernel replicas (SPEC §11.1, §8.2).
-// Lost is closed if the underlying DB session drops or leadership is released.
-type LeaderLease interface {
-	Lost() <-chan struct{}
-	Release(ctx context.Context) error
-}
-
-// Elector acquires mutually exclusive sweep and dead-man leadership via a session-scoped DB advisory lock (SPEC §11.1).
-type Elector interface {
-	TryAcquire(ctx context.Context) (LeaderLease, bool, error)
-}
-
 // OutboxStream delivers live outbox wakeups paired with durable cursor catch-up via Reader.Outbox (SPEC §11.1–§11.2).
 type OutboxStream interface {
 	// Wait blocks until an outbox event with cursor > afterCursor is available or ctx is cancelled.
 	Wait(ctx context.Context, afterCursor int64) error
-}
-
-// TeamDatabase extends Database with leader election and live outbox notifications (SPEC §11.1–§11.2).
-// Both Postgres (team mode) and SQLite (single-user default) satisfy this contract so upper layers share one code path.
-type TeamDatabase interface {
-	Database
-	Elector
-	OutboxStream
-}
-
-// PostgresConfig configures a Postgres team ledger or read-only replica connection (SPEC §11.1).
-type PostgresConfig struct {
-	DSN           string
-	MaxOpenConns  int
-	LeaderLockKey int64
-	NotifyChannel string
-	ReadOnly      bool
 }
 
 // Store grants snapshot reads and atomic writes. A callback error or context cancellation rolls
@@ -84,6 +49,7 @@ type Store interface {
 // Database is an open ledger and its resource lifetime (SPEC §11.1).
 type Database interface {
 	Store
+	OutboxStream
 	Close() error
 }
 
@@ -135,9 +101,6 @@ type Reader interface {
 	Observation(context.Context, domain.ID) (domain.Observation, error)
 	ObservationByKey(context.Context, domain.ID, string) (domain.Observation, error)
 	Observations(context.Context, *domain.ID) ([]domain.Observation, error)
-	UnclaimedItem(context.Context, domain.ID) (domain.UnclaimedWork, error)
-	UnclaimedByClaimKey(context.Context, domain.ID, string) (domain.UnclaimedWork, error)
-	Unclaimed(context.Context, *domain.UnclaimedState) ([]domain.UnclaimedWork, error)
 	Audit(context.Context, AuditFilter) ([]domain.AuditRow, error)
 	// ActionEntry is the first event the principal wrote under an action token, or ErrNotFound.
 	ActionEntry(ctx context.Context, principal domain.ID, token string) (domain.AuditRow, error)
@@ -232,8 +195,8 @@ type Reader interface {
 // epoch or state in their predicates. TouchDossier only advances last_event_at.
 // TouchRepository only advances last_scan_at; like a heartbeat, scan freshness has no pair (SPEC §4.7).
 // AppendEvent writes a pair for protocol decisions without changing a current-state record.
-// PruneOutbox deletes the SQLite outbox rows before the first event at or after horizon and
-// keeps their audit rows; a Postgres outbox, which holds revision uniqueness, is kept (SPEC §11.2).
+// PruneOutbox deletes the outbox rows before the first event at or after horizon and keeps their
+// audit rows (SPEC §11.2).
 type Tx interface {
 	Reader
 	InsertObjective(context.Context, domain.Objective, domain.AuditRow) error
@@ -277,8 +240,6 @@ type Tx interface {
 	UpdateRepository(context.Context, domain.Revision, domain.Repository, domain.AuditRow) error
 	TouchRepository(ctx context.Context, id domain.ID, scannedAt time.Time) error
 	InsertObservation(context.Context, domain.Observation, domain.AuditRow) error
-	InsertUnclaimed(context.Context, domain.UnclaimedWork, domain.AuditRow) error
-	ResolveUnclaimed(context.Context, domain.UnclaimedWork, domain.AuditRow) error
 	AppendEvent(context.Context, domain.AuditRow) error
 	PruneOutbox(ctx context.Context, horizon time.Time) error
 

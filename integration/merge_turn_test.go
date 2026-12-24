@@ -162,8 +162,11 @@ func TestShared(t *testing.T) {
 	client := &turnCheckingClient{
 		kernelClient: baseClient,
 		onCheckSideEffect: func(ctx context.Context) {
+			// Make the peer the only candidate for new leases while the first
+			// node's merge claim is active. Zero capacity leaves only merges eligible.
 			res, err := f.l0.PullLease(ctx, nodePrincipal(peer.ID), kernel.PullLeaseRequest{
-				NodeID: peer.ID,
+				NodeID:   peer.ID,
+				Capacity: &domain.NodeCapacity{},
 			})
 			check(t, err)
 			if res.Leased {
@@ -177,6 +180,8 @@ func TestShared(t *testing.T) {
 		NodeID:    node.ID,
 		CASRoot:   cas,
 		RepoRoots: map[domain.ID]string{repo.ID: g.root},
+		// Every merge outlasts this, as one on a slow machine outlasts the default interval.
+		HeartbeatInterval: time.Millisecond,
 	}, client, nil, nil, nodeagent.NewGitWorktreeManager(t.TempDir()), runner, plugin.NewCommandVerifier(cas), f.clock)
 
 	// Drain all six queued merge runs through the real node merge path.

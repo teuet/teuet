@@ -122,8 +122,8 @@ teuet --server "$TEUET_SERVER" --token-file "$TEUET_HUMAN_TOKEN_FILE" dossier sh
    Send `POST /api/v1/cas/presign` with JSON fields `sha256` and `size`.
    Authenticate the request with the joined node's `node.token` as a bearer
    credential. It is in the same directory as `human.token`. Upload the
-   exact bytes from the local digest file with the returned `method`,
-   `url`, and headers. Keep the local file for verification.
+   exact bytes from the local digest file with the returned `method`
+   and `url`. Keep the local file for verification.
    The signed URL authorizes this upload. Wait for a successful response
    before submitting.
 3. Call `submit` with `RunID`, `LeaseEpoch`, `Outcome: "succeeded"`, and

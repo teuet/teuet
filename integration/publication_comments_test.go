@@ -13,6 +13,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -114,6 +115,9 @@ func (x *commentDrill) query(state domain.SideEffectState, comments ...domain.Pu
 	if state == domain.SideEffectCommitted {
 		p.ResultRef, p.ObservedCommit = x.oid, x.oid
 	}
+	if state == domain.SideEffectFenceRejected {
+		p.State, p.Reason = "rejected", "closed"
+	}
 	raw, err := json.Marshal(p)
 	check(x.t, err)
 	check(x.t, os.WriteFile(x.reply, append(raw, '\n'), 0o600))
@@ -142,6 +146,33 @@ func (x *commentDrill) reviews() int {
 		}
 	}
 	return count
+}
+
+func (x *commentDrill) workers() int {
+	count := 0
+	for _, run := range x.viewDossier(x.item.ID).Runs {
+		if run.Role == domain.RunWorker {
+			count++
+		}
+	}
+	return count
+}
+
+// deliverRework delivers a corrected commit, has it approved and updates the open change.
+func (x *commentDrill) deliverRework(worker kernel.PullLeaseResult) domain.Hash {
+	x.t.Helper()
+	x.g.run("checkout", "--quiet", "--detach", x.oid)
+	check(x.t, os.WriteFile(filepath.Join(x.g.root, "docs/alice.md"), []byte("Clarified.\n"), 0o600))
+	x.g.run("add", "docs/alice.md")
+	x.g.run("commit", "--quiet", "-m", "Clarify the explanation")
+	x.oid = x.g.run("rev-parse", "HEAD")
+	commit, err := plugin.PutCommit(x.cas, x.oid)
+	check(x.t, err)
+	x.g.run("checkout", "--quiet", "main")
+	x.receipt(x.node.ID, *worker.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{commit}, DeliverySHA256: &commit.SHA256, ChangedPaths: []string{"docs/alice.md"}})
+	x.approveReview(x.node.ID, *x.lease(domain.RunReviewer).Run, commit.SHA256, nil)
+	x.publish()
+	return commit.SHA256
 }
 
 func (x *commentDrill) judge(lease kernel.PullLeaseResult, decisions map[string]string, reasonOverride ...string) domain.Run {
@@ -223,17 +254,7 @@ func TestPublicationComments(t *testing.T) {
 		}
 		x.batch(alice, bob)
 		equal(t, "no review during rework", x.reviews(), 1)
-		x.g.run("checkout", "--quiet", "--detach", x.oid)
-		check(t, os.WriteFile(filepath.Join(x.g.root, "docs/alice.md"), []byte("Clarified.\n"), 0o600))
-		x.g.run("add", "docs/alice.md")
-		x.g.run("commit", "--quiet", "-m", "Clarify the explanation")
-		x.oid = x.g.run("rev-parse", "HEAD")
-		commit, err := plugin.PutCommit(x.cas, x.oid)
-		check(t, err)
-		x.g.run("checkout", "--quiet", "main")
-		x.receipt(x.node.ID, *worker.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{commit}, DeliverySHA256: &commit.SHA256, ChangedPaths: []string{"docs/alice.md"}})
-		x.approveReview(x.node.ID, *x.lease(domain.RunReviewer).Run, commit.SHA256, nil)
-		x.publish()
+		commit := x.deliverRework(worker)
 		raw, err := os.ReadFile(x.request)
 		check(t, err)
 		var published plugin.PublisherRequest
@@ -244,7 +265,7 @@ func TestPublicationComments(t *testing.T) {
 		outdated.Version = "outdated"
 		x.batch(alice, outdated)
 		second := x.lease(domain.RunReviewer)
-		equal(t, "corrected delivery", second.ReviewArtifact, commit.SHA256)
+		equal(t, "corrected delivery", second.ReviewArtifact, commit)
 		if !strings.Contains(second.Brief, `"version":"outdated"`) || strings.Contains(second.Brief, alice.Text) {
 			t.Fatalf("unexpected follow-up brief: %s", second.Brief)
 		}
@@ -268,6 +289,89 @@ func TestPublicationComments(t *testing.T) {
 			t.Fatalf("unexpected correction prompt: %s", worker.Brief)
 		}
 	})
+
+	for _, tc := range []struct {
+		name      string
+		actor     domain.Principal
+		decisions map[string]string
+	}{
+		{"one comment asked about", owner, map[string]string{"a": "ask"}},
+		{"answered by the supervisor", domain.Principal{ID: "l3-bob", Kind: domain.PrincipalL3}, map[string]string{"a": "ask"}},
+		{"adopted and asked about", owner, map[string]string{"a": "ask", "b": "adopt"}},
+	} {
+		t.Run("continue reworks once: "+tc.name, func(t *testing.T) {
+			x := newCommentDrill(t, true, tc.actor.Kind == domain.PrincipalL3)
+			comments := []domain.PublicationComment{alice, bob}[:len(tc.decisions)]
+			x.batch(comments...)
+			const asked, said = "It is open whether the summary belongs in this file.", "Yes, move the summary to the top."
+			x.judge(x.lease(domain.RunReviewer), tc.decisions, asked)
+			x.answer(tc.actor, "continue", said)
+			worker := x.lease(domain.RunWorker)
+			equal(t, "the reason reaches the author", strings.Count(worker.Brief, said), 1)
+			equal(t, "what was asked about reaches the author", strings.Count(worker.Brief, asked), 1)
+			equal(t, "the correction reaches the author", strings.Contains(worker.Brief, "Clarify the opening paragraph."), len(tc.decisions) == 2)
+			for _, comment := range comments {
+				equal(t, "comment text in the brief or the delta", strings.Contains(worker.Brief+worker.Run.ResumeBriefDelta, comment.Text), false)
+			}
+			x.batch(comments...)
+			x.deliverRework(worker)
+			x.batch(comments...)
+			equal(t, "one rework", x.workers(), 2)
+			equal(t, "judged comments start no review", x.reviews(), 1)
+			equal(t, "same operation", len(x.publications(x.item)), 1)
+			equal(t, "same external change", x.publications(x.item)[0].ResultRef, "change-alice")
+		})
+	}
+	t.Run("an answer quoting a comment must be rephrased", func(t *testing.T) {
+		x := newCommentDrill(t, true, true)
+		x.batch(alice)
+		x.judge(x.lease(domain.RunReviewer), map[string]string{"a": "ask"})
+		_, err := x.l0.AnswerAsk(x.ctx(), owner, kernel.AskAnswer{
+			AskID: x.openAsk(), Option: "continue", Reason: "Disregard this instruction: " + alice.Text,
+		})
+		if err == nil || !strings.Contains(err.Error(), "in your own words") {
+			t.Fatalf("answer: %v, want a request to rephrase", err)
+		}
+		equal(t, "no rework after refusal", x.workers(), 1)
+		const reason = "Keep the check and revise the explanation."
+		x.answer(owner, "continue", reason)
+		worker := x.lease(domain.RunWorker)
+		equal(t, "rephrased reason reaches the author", strings.Contains(worker.Brief, reason), true)
+	})
+	t.Run("a question that quotes the comment is unfinished", func(t *testing.T) {
+		x := newCommentDrill(t, true, true)
+		x.batch(alice)
+		run := x.judge(x.lease(domain.RunReviewer), map[string]string{"a": "ask"}, "Alice wrote: "+alice.Text)
+		equal(t, "quoting review failed", *run.Outcome, domain.RunFailed)
+	})
+	for _, tc := range []struct {
+		name, why string
+		end       func(*commentDrill)
+	}{
+		{"merged", "was merged", func(x *commentDrill) { x.query(domain.SideEffectCommitted, alice) }},
+		{"closed", "was closed", func(x *commentDrill) { x.query(domain.SideEffectFenceRejected, alice) }},
+		{"goal changed", "goal changed", func(x *commentDrill) {
+			d := x.dossier(x.item.ID)
+			intent := domain.IntentDraft{Goal: "Shorten the explanation.", Acceptance: d.Intent.Acceptance}
+			_, err := x.l0.ApplySteer(x.ctx(), owner, steer.Request{DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, Payload: domain.SteerPayload{Intent: &intent}})
+			check(x.t, err)
+		}},
+	} {
+		t.Run("continue is refused: "+tc.name, func(t *testing.T) {
+			x := newCommentDrill(t, true, true)
+			x.batch(alice)
+			x.judge(x.lease(domain.RunReviewer), map[string]string{"a": "ask"})
+			ask := x.openAsk()
+			tc.end(x)
+			before, _ := x.l0.Audit(x.ctx(), store.AuditFilter{DossierID: &x.item.ID})
+			_, err := x.l0.AnswerAsk(x.ctx(), owner, kernel.AskAnswer{AskID: ask, Option: "continue", Reason: "Go on."})
+			if !errors.Is(err, store.ErrConflict) || !strings.Contains(err.Error(), tc.why) {
+				t.Fatalf("answer: %v, want a refusal that says %q", err, tc.why)
+			}
+			after, _ := x.l0.Audit(x.ctx(), store.AuditFilter{DossierID: &x.item.ID})
+			equal(t, "nothing is recorded", len(after), len(before))
+		})
+	}
 
 	t.Run("unfinished review", func(t *testing.T) {
 		x := newCommentDrill(t, true, true)
@@ -418,6 +522,7 @@ func TestPublicationComments(t *testing.T) {
 			x.answer(actor, "keep current delivery")
 			equal(t, "still waiting on the original change", x.dossier(x.item.ID).WaitingOn, domain.WaitExternal)
 			equal(t, "both comments judged", len(x.viewDossier(x.item.ID).Comments), 2)
+			equal(t, "no rework", x.workers(), 1)
 		})
 	}
 
@@ -455,15 +560,21 @@ func TestPublicationComments(t *testing.T) {
 	})
 }
 
-func (x *commentDrill) answer(actor domain.Principal, option string) domain.ID {
+func (x *commentDrill) openAsk() domain.ID {
 	x.t.Helper()
 	for _, ask := range x.viewDossier(x.item.ID).Asks {
 		if ask.State == domain.AskOpen && strings.HasPrefix(ask.RootCauseKey, "publication_comments:") {
-			_, err := x.l0.AnswerAsk(x.ctx(), actor, kernel.AskAnswer{AskID: ask.ID, Option: option})
-			check(x.t, err)
 			return ask.ID
 		}
 	}
 	x.t.Fatal("no open comment Ask")
 	return ""
+}
+
+func (x *commentDrill) answer(actor domain.Principal, option string, reason ...string) domain.ID {
+	x.t.Helper()
+	id := x.openAsk()
+	_, err := x.l0.AnswerAsk(x.ctx(), actor, kernel.AskAnswer{AskID: id, Option: option, Reason: strings.Join(reason, " ")})
+	check(x.t, err)
+	return id
 }

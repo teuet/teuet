@@ -251,17 +251,7 @@ func (p processor) ingestCommit(ctx context.Context, tx store.Tx, lifecycle Life
 	if dossier != nil {
 		return true, p.link(ctx, tx, lifecycle, *dossier, observation, actor, now)
 	}
-	if baseline || fleetOnly {
-		return true, nil
-	}
-
-	item := domain.UnclaimedWork{
-		ID: p.ids.NewID(), ObservationID: observation.ID, State: domain.UnclaimedOpen, ExpiresAt: now.Add(UnclaimedTTL),
-	}
-	event = p.event(actor, now, domain.EventUnclaimedDetected, domain.EntityUnclaimed, item.ID)
-	event.Detail.RelatedIDs = []domain.ID{observation.ID}
-	event.Detail.ArtifactHashes = []domain.Hash{artifact.SHA256}
-	return true, tx.InsertUnclaimed(ctx, item, event)
+	return true, nil
 }
 
 func eligibleDossier(ctx context.Context, tx store.Tx, bindings map[string]domain.RefBinding, commit observer.Commit) (*domain.Dossier, error) {

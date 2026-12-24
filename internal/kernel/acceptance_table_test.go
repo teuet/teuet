@@ -297,7 +297,7 @@ func TestApprovalKeepsReworkedDelivery(t *testing.T) {
 			check(t, ff.svc.Sweep(ctx))
 			commit := artifact(domain.ArtifactCommit, "alice-work")
 			if observed {
-				ff.claimObservedCommit(d, commit)
+				ff.observeCommit(d, commit)
 				run := pullReviewFixtureRole(t, ff, domain.RunWorker).Run
 				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
 			} else {

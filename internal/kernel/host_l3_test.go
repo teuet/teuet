@@ -291,3 +291,32 @@ func TestHostedReportRollsBackWithAlert(t *testing.T) {
 	equal(t, "audit after rollback", len(f.db.tx.events), before)
 	equal(t, "alerts after rollback", len(f.db.tx.alerts), 0)
 }
+
+// TestStatusSaysWhatIsWrongWithTheSupervisor: the words of the host stand in both statuses until
+// it reports the repair or loses the lease.
+func TestStatusSaysWhatIsWrongWithTheSupervisor(t *testing.T) {
+	f := newHostL3Fixture(t)
+	node := f.registerNode("node-a")
+	lease := unwrap(f.requestHostL3(node.ID, owner.ID))(t)
+	shown := func(want string) {
+		t.Helper()
+		equal(t, "l3 status", unwrap(f.svc.L3Status(t.Context(), owner))(t).Problem, want)
+		warnings := unwrap(f.svc.Now(t.Context()))(t).Warnings
+		if want == "" {
+			equal(t, "warnings", len(warnings), 0)
+		} else if len(warnings) != 1 || warnings[0] != "supervisor of "+string(owner.ID)+" on node node-a: "+want {
+			t.Fatalf("warnings = %q", warnings)
+		}
+	}
+	report := domain.HostedL3Report{MemberID: owner.ID, Epoch: lease.Epoch, Problem: "the session has no brief: exit status 64"}
+	shown("")
+	check(t, f.heartbeatHostL3(node.ID, report))
+	shown(report.Problem)
+	repaired := report
+	repaired.Problem = ""
+	check(t, f.heartbeatHostL3(node.ID, repaired))
+	shown("")
+	check(t, f.heartbeatHostL3(node.ID, report))
+	f.clock.at = f.clock.at.Add(time.Hour)
+	shown("")
+}

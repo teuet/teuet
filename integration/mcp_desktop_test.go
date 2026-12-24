@@ -44,25 +44,12 @@ func newDesktop(t *testing.T) desktopFixture {
 	guide, err := os.ReadFile("../docs/skills/teuet-setup/SKILL.md")
 	check(t, err)
 	root := t.TempDir()
-	casRoot := filepath.Join(root, "server-objects")
-	server := httptest.NewUnstartedServer(nil)
-	t.Cleanup(server.Close)
-	signingKey := []byte("desktop-fixture-signing-key")
-	objects, err := cas.NewLocal(cas.LocalConfig{
-		Root: casRoot, BaseURL: "http://" + server.Listener.Addr().String(),
-		SigningSecret: signingKey, Clock: &clock{at: fleetStart},
-	})
-	check(t, err)
-	f := newM2FleetWithConfig(t, root, kernel.Config{CAS: objects})
+	server := newArtifactServer(t)
+	f := newM2FleetWithConfig(t, root, kernel.Config{CAS: server.objects})
 	g := newGitRepo(t)
 	g.commit("Starting point")
 	repo := f.registerRepo(g)
-	signingServer, err := api.NewServer(api.Config{
-		Mode: "team", Service: f.l0, Clock: f.clock, CAS: objects, SigningSecret: signingKey,
-	})
-	check(t, err)
-	server.Config.Handler = signingServer.Handler(api.TransportHTTP)
-	server.Start()
+	server.serve(t, f.l0, f.clock)
 
 	bin, err := buildTeuet()
 	check(t, err)
@@ -80,8 +67,6 @@ func newDesktop(t *testing.T) desktopFixture {
 	t.Setenv("LC_ALL", "C")
 	t.Setenv("HOME", root)
 	t.Setenv("TEUET_HOME", home)
-	t.Setenv("TEUET_PG", "")
-	t.Setenv("TEUET_PG_REPLICA", "")
 	t.Setenv("TEUET_SERVER", server.URL)
 	t.Setenv("TEUET_MEMBER", "alice")
 	t.Setenv("TEUET_INVITE_FILE", invite)
@@ -89,8 +74,8 @@ func newDesktop(t *testing.T) desktopFixture {
 	t.Setenv("TEUET_REPO", string(repo.ID)+"="+g.root)
 	return desktopFixture{
 		fleet: f.fleet, cli: &cliFixture{t: t, bin: bin, home: home},
-		git: g, repo: repo, server: server, root: root, invite: invite,
-		desktopCAS: filepath.Join(home, "cas"), objects: objects,
+		git: g, repo: repo, server: server.Server, root: root, invite: invite,
+		desktopCAS: filepath.Join(home, "cas"), objects: server.objects,
 		guide: string(guide),
 	}
 }

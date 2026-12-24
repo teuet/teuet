@@ -73,7 +73,6 @@ func fourPoolGapsFixture() domain.NowView {
 		Inbox:        domain.Measured([]domain.InboxGroup{}, at),
 		Waiting:      domain.Measured([]domain.DossierWait{}, at),
 		ActiveRuns:   domain.Measured([]domain.ActiveRun{}, at),
-		Unclaimed:    domain.Measured([]domain.UnclaimedItem{}, at),
 		Repositories: domain.Measured([]domain.RepositoryStatus{}, at),
 		Nodes: domain.Measured([]domain.NodeStatus{
 			{ID: "node-1", Owner: "alice", Runtimes: []string{"claude"}, LastHeartbeat: domain.Measured(at.Add(-5*time.Second), at), Healthy: true},
@@ -130,7 +129,6 @@ func offlineCollapseFixture() domain.NowView {
 		Inbox:        domain.Measured([]domain.InboxGroup{}, at),
 		Waiting:      domain.Measured([]domain.DossierWait{}, at),
 		ActiveRuns:   domain.Measured([]domain.ActiveRun{}, at),
-		Unclaimed:    domain.Measured([]domain.UnclaimedItem{}, at),
 		Repositories: domain.Measured([]domain.RepositoryStatus{}, at),
 		Nodes: domain.Measured([]domain.NodeStatus{
 			mkOffline("node-a", domain.Measured(at.Add(-3*24*time.Hour), at)),
@@ -246,7 +244,6 @@ func nodeQuotaStaleFixture() domain.NowView {
 		Inbox:        domain.Measured([]domain.InboxGroup{}, at),
 		Waiting:      domain.Measured([]domain.DossierWait{}, at),
 		ActiveRuns:   domain.Measured([]domain.ActiveRun{}, at),
-		Unclaimed:    domain.Measured([]domain.UnclaimedItem{}, at),
 		Repositories: domain.Measured([]domain.RepositoryStatus{}, at),
 		Nodes: domain.Measured([]domain.NodeStatus{
 			{ID: "node-1", Owner: "alice", Runtimes: []string{"claude"}, LastHeartbeat: domain.Measured(at.Add(-5*time.Second), at), Healthy: true},

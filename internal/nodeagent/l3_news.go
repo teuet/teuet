@@ -1,6 +1,7 @@
 package nodeagent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,14 +30,61 @@ const (
 // l3News is what the host keeps for its session across restarts, in one file so that the
 // cursor and the news before it cannot disagree (SPEC §8.3).
 type l3News struct {
-	Cursor  int64               `json:"cursor"`
-	Since   time.Time           `json:"since,omitzero"` // when the oldest untold news arrived
-	Notices []domain.WaitNotice `json:"notices,omitempty"`
-	Lines   []string            `json:"lines,omitempty"`
-	Told    []string            `json:"told,omitempty"` // handles of words told once
+	Cursor  int64                `json:"cursor"`
+	Since   time.Time            `json:"since,omitzero"` // when the oldest untold news arrived
+	Notices []domain.WaitNotice  `json:"notices,omitempty"`
+	Status  []domain.StatusLine  `json:"status,omitempty"` // what woke, one line for each item
+	Lines   []string             `json:"lines,omitempty"`  // of the summaries
+	Open    []domain.StatusLine  `json:"open,omitempty"`   // the open decisions of the last answer
+	Told    []string             `json:"told,omitempty"`   // handles of words told once
+	Shown   map[domain.ID]string `json:"shown,omitempty"`  // open decisions as the session last saw them
 }
 
-func (n *l3News) untold() bool { return len(n.Notices)+len(n.Lines) > 0 }
+func (n *l3News) untold() bool { return len(n.Notices)+len(n.Status)+len(n.Lines) > 0 }
+
+// add merges a later answer, so that each thing is there once, in its latest state.
+func (n *l3News) add(result domain.WaitInboxResult) {
+	n.Notices = appendNew(n.Notices, result.Notices)
+	n.Lines = appendNew(n.Lines, result.Summary)
+	var status []domain.StatusLine
+	for _, line := range n.Status {
+		if lineOf(result.Status, line) != nil {
+			continue
+		}
+		if now := lineOf(result.Open, line); now != nil {
+			line = *now
+		} else if lineOf(n.Open, line) != nil {
+			line = domain.StatusLine{DossierID: line.DossierID, Ref: line.Ref, Title: line.Title, Why: "settled", Since: line.Since}
+		}
+		status = append(status, line)
+	}
+	n.Status, n.Open = append(status, result.Status...), result.Open
+}
+
+// appendNew returns a new slice of old and those of more that it lacks.
+func appendNew[T comparable](old, more []T) []T {
+	out := slices.Clone(old)
+	for _, v := range more {
+		if !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func lineOf(lines []domain.StatusLine, of domain.StatusLine) *domain.StatusLine {
+	if i := slices.IndexFunc(lines, func(l domain.StatusLine) bool { return l.Key() == of.Key() }); i >= 0 {
+		return &lines[i]
+	}
+	return nil
+}
+
+// decisionText is what makes an open decision another one when it changes. Times and token
+// counts do not.
+func decisionText(l domain.StatusLine) string {
+	return fmt.Sprintf("%q", []string{string(l.Ref), l.Title, l.Why, string(l.Stage), l.Question, fmt.Sprint(l.More),
+		fmt.Sprint(l.SupervisorSince != nil), l.OwnerReason, l.Reason, l.ReasonUnavailable, l.Next})
+}
 
 type l3WaitAnswer struct {
 	result domain.WaitInboxResult
@@ -48,12 +96,30 @@ func (h *hostL3Supervisor) tendNews(ctx context.Context) error {
 	if h.waitNews == nil {
 		return nil
 	}
+	briefErr := h.mendBrief(ctx)
 	if h.news == nil {
 		if err := h.loadNews(); err != nil {
-			return err
+			return cmp.Or(briefErr, err) // without a brief there is no cursor to start from
 		}
 	}
-	return errors.Join(h.gatherNews(ctx), h.tellNews(ctx))
+	return errors.Join(briefErr, h.gatherNews(ctx), h.tellNews(ctx))
+}
+
+// mendBrief fetches the brief that the session came up without and tells it so with the news.
+func (h *hostL3Supervisor) mendBrief(ctx context.Context) error {
+	if h.briefError == "" {
+		return nil
+	}
+	_, err := h.writeBrief(ctx)
+	if err == nil && h.news == nil {
+		err = h.loadNews()
+	}
+	if err == nil {
+		err = h.keepNews(domain.WaitInboxResult{Cursor: h.news.Cursor,
+			Summary: []string{"The brief is now available. Read the brief file named in your startup prompt, including its journal."}})
+	}
+	h.briefError = problemText(err)
+	return err
 }
 
 func (h *hostL3Supervisor) newsPath() string {
@@ -120,9 +186,7 @@ func (h *hostL3Supervisor) keepNews(result domain.WaitInboxResult) error {
 	next := *h.news
 	next.Cursor = result.Cursor
 	if !result.TimedOut {
-		next.Notices = append(slices.Clone(next.Notices), result.Notices...)
-		result.Notices = nil
-		next.Lines = append(slices.Clone(next.Lines), h.newsLines(result)...)
+		next.add(result)
 		if !h.news.untold() {
 			next.Since = h.now()
 		}
@@ -152,8 +216,8 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 	if !h.news.untold() && len(h.news.Told) == 0 || !now.After(h.quietUntil) {
 		return nil
 	}
-	status := h.sessionStatus(ctx)
-	idle := status == claudeIdle
+	session := h.sessionStatus(ctx)
+	idle := session == claudeIdle
 	if !idle {
 		h.idleSince = time.Time{}
 	} else if h.idleSince.IsZero() {
@@ -165,7 +229,7 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 		}
 		return h.repeatOpenWords(ctx)
 	}
-	if status == "" { // unknown
+	if session == "" { // unknown
 		since := h.news.Since
 		for _, at := range []time.Time{h.startedAt, h.quietUntil} {
 			if at.After(since) {
@@ -177,10 +241,48 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 	if !idle {
 		return nil
 	}
-	// What persons said comes first, so that the limit never cuts it before the rest.
-	lines := append(h.newsLines(domain.WaitInboxResult{Notices: h.news.Notices}), h.news.Lines...)
-	if err := h.sendWake(ctx, newsMessage(l3NewsHeader, lines)); err != nil {
+	// A remark carries its own news. Count its item's question if the session already saw it.
+	status := slices.DeleteFunc(slices.Clone(h.news.Status), func(line domain.StatusLine) bool {
+		open := lineOf(h.news.Open, line)
+		text := decisionText(line)
+		if open == nil || h.news.Shown[line.Key()] != text || decisionText(*open) != text {
+			return false
+		}
+		return slices.ContainsFunc(h.news.Notices, func(n domain.WaitNotice) bool {
+			return n.Kind == "remark" && n.DossierID == line.DossierID
+		})
+	})
+	// The limit cuts from the end: what persons said comes first, and the decisions, which can
+	// come again, last.
+	lines := append(h.newsLines(domain.WaitInboxResult{Notices: h.news.Notices}),
+		h.newsLines(domain.WaitInboxResult{AsOf: now, Status: status, Summary: h.news.Lines})...)
+	eventLines := len(lines)
+	shown := map[domain.ID]string{}
+	var others, changed []domain.StatusLine
+	for _, open := range h.news.Open {
+		if lineOf(status, open) != nil {
+			shown[open.Key()] = decisionText(open)
+			continue
+		}
+		others = append(others, open)
+		if text := h.news.Shown[open.Key()]; text == decisionText(open) {
+			shown[open.Key()] = text
+		} else {
+			changed = append(changed, open)
+		}
+	}
+	lines = append(lines, h.newsLines(domain.WaitInboxResult{AsOf: now, Status: changed, Open: others})...)
+	message, kept := newsMessage(l3NewsHeader, lines)
+	if err := h.sendWake(ctx, message); err != nil {
 		return err
+	}
+	if kept < eventLines { // some of the lines about items were cut
+		for _, line := range status {
+			delete(shown, line.Key())
+		}
+	}
+	for _, open := range changed[:min(len(changed), max(0, kept-eventLines))] {
+		shown[open.Key()] = decisionText(open)
 	}
 	told := slices.Clone(h.news.Told)
 	for _, n := range h.news.Notices {
@@ -188,7 +290,7 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 			told = append(told, n.Handle)
 		}
 	}
-	h.news = &l3News{Cursor: h.news.Cursor, Told: told}
+	h.news = &l3News{Cursor: h.news.Cursor, Told: told, Shown: shown}
 	return h.saveNews(*h.news)
 }
 
@@ -214,16 +316,18 @@ func (h *hostL3Supervisor) repeatOpenWords(ctx context.Context) error {
 		open = slices.DeleteFunc(open, func(w domain.WaitNotice) bool { return kernel.JournalNames(journal.Content, w.Handle) })
 	}
 	if len(open) > 0 {
-		if err := h.sendWake(ctx, newsMessage(l3OpenWordAgain, h.newsLines(domain.WaitInboxResult{Notices: open}))); err != nil {
+		message, _ := newsMessage(l3OpenWordAgain, h.newsLines(domain.WaitInboxResult{Notices: open}))
+		if err := h.sendWake(ctx, message); err != nil {
 			return err
 		}
 	}
-	h.news = &l3News{Cursor: h.news.Cursor}
+	h.news = &l3News{Cursor: h.news.Cursor, Shown: h.news.Shown}
 	return h.saveNews(*h.news)
 }
 
-// newsMessage puts lines under header, without secrets and within the limits of a message.
-func newsMessage(header string, lines []string) string {
+// newsMessage puts lines under header, without secrets and within the limits of a message, and
+// returns how many of them it has.
+func newsMessage(header string, lines []string) (string, int) {
 	text, _ := domain.RedactText(strings.Join(lines, "\n"))
 	lines = strings.Split(text, "\n")
 	kept, size := []string{header}, len(header)
@@ -232,12 +336,12 @@ func newsMessage(header string, lines []string) string {
 		room := l3NewsMaxBytes - size
 		if rest > 1 && len(kept) == l3NewsMaxLines-1 || room < len(line) && i > 0 {
 			kept = append(kept, fmt.Sprintf("  %d more lines; see `teuet status` and `teuet l3 brief`", rest))
-			break
+			return strings.Join(kept, "\n"), i
 		}
 		if room < len(line) {
 			line = domain.Clip(line, room/4) // a rune has at most four bytes
 		}
 		kept, size = append(kept, line), size+len(line)+1
 	}
-	return strings.Join(kept, "\n")
+	return strings.Join(kept, "\n"), len(lines)
 }

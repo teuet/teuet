@@ -438,18 +438,6 @@ func TestJoinTextOutputIsClean(t *testing.T) {
 
 }
 
-func TestWatchHelpDoesNotPrintCredentialDefaults(t *testing.T) {
-	t.Setenv("TEUET_PG", "postgres-test-secret")
-	t.Setenv("TEUET_PG_REPLICA", "postgres-replica-test-secret")
-	t.Setenv("AWS_ACCESS_KEY_ID", "access-test-secret")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "s3-test-secret")
-	var stdout bytes.Buffer
-	if code := Run(t.Context(), []string{"serve", "--help"}, nil, &stdout, io.Discard); code != 0 ||
-		!strings.Contains(stdout.String(), "AWS_SECRET_ACCESS_KEY") || strings.Contains(stdout.String(), "-test-secret") {
-		t.Fatalf("unexpected serve help: %s", &stdout)
-	}
-}
-
 func TestMessageVerifierRequiresPositiveReply(t *testing.T) {
 	ctx := t.Context()
 	db, err := store.OpenSQLite(ctx, filepath.Join(newTestLedgerHome(t), ledgerName))
@@ -545,135 +533,108 @@ exit 2`
 	}
 }
 
+func TestServeRefusesUnknownOptions(t *testing.T) {
+	for _, option := range []string{"--pg", "--no-such-option"} {
+		var stderr bytes.Buffer
+		code := Run(t.Context(), []string{"serve", option, "value"}, nil, io.Discard, &stderr)
+		if want := "flag provided but not defined: " + option; code != 2 || !strings.Contains(stderr.String(), want) {
+			t.Errorf("serve %s: exit %d, stderr %q, want %q", option, code, &stderr, want)
+		}
+	}
+}
+
+func TestCASURLRefusesObjectStorage(t *testing.T) {
+	_, err := parseWatchArgs("serve", []string{"--listen", "127.0.0.1:0", "--cas-url", "s3://artifacts"})
+	if err == nil || !strings.Contains(err.Error(), "give the HTTP(S) address at which nodes reach it") {
+		t.Fatalf("S3 address: %v", err)
+	}
+}
+
 type watchCASFake struct{ cas.Store }
 
 func TestWatchComposition(t *testing.T) {
-	for _, mode := range []string{"solo", "team"} {
-		t.Run(mode, func(t *testing.T) {
-			team := mode == "team"
-			home := t.TempDir()
-			if err := initialize(t.Context(), home, testActor.ID, store.OpenSQLite); err != nil {
-				t.Fatal(err)
+	home := t.TempDir()
+	if err := initialize(t.Context(), home, testActor.ID, store.OpenSQLite); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--listen", "127.0.0.1:0", "--interval", "1h"}
+	cfg, err := parseWatchArgs("serve", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	casStore := &watchCASFake{}
+	var serverCfg api.Config
+	keys := make(chan api.TransportKind, 2)
+	tcpAddress := make(chan string, 1)
+	deps := watchDeps{
+		sqlite: store.OpenSQLite,
+		localCAS: func(cfg cas.LocalConfig) (cas.Store, error) {
+			tcpAddress <- cfg.BaseURL
+			if len(cfg.SigningSecret) < 32 || cfg.Root != filepath.Join(home, casName) {
+				return nil, errors.New("invalid local CAS configuration")
 			}
-			args := []string{"--listen", "127.0.0.1:0", "--interval", "1h"}
-			if team {
-				args = append(args, "--pg", "primary", "--pg-replica", "replica", "--s3-bucket", "artifacts", "--s3-path-style")
-			}
-			t.Setenv("TEUET_PG", "")
-			t.Setenv("TEUET_PG_REPLICA", "")
-			cfg, err := parseWatchArgs("serve", args)
-			if err != nil {
-				t.Fatal(err)
-			}
-			casStore := &watchCASFake{}
-			var postgres []store.PostgresConfig
-			var serverCfg api.Config
-			keys := make(chan api.TransportKind, 2)
-			started := make(chan kernel.LeaderConfig, 1)
-			tcpAddress := make(chan string, 1)
-			deps := watchDeps{
-				sqlite: store.OpenSQLite,
-				postgres: func(ctx context.Context, cfg store.PostgresConfig) (store.TeamDatabase, error) {
-					postgres = append(postgres, cfg)
-					db, err := store.OpenSQLite(ctx, filepath.Join(home, cfg.DSN+".sqlite"))
-					if err != nil {
-						return nil, err
-					}
-					return db.(store.TeamDatabase), nil
-				},
-				localCAS: func(cfg cas.LocalConfig) (cas.Store, error) {
-					tcpAddress <- cfg.BaseURL
-					if len(cfg.SigningSecret) < 32 || cfg.Root != filepath.Join(home, casName) {
-						return nil, errors.New("invalid local CAS configuration")
-					}
-					return casStore, nil
-				},
-				s3CAS: func(cfg cas.S3Config) (cas.Store, error) {
-					if cfg.Bucket != "artifacts" || !cfg.UsePathStyle || cfg.Clock == nil {
-						return nil, errors.New("invalid S3 configuration")
-					}
-					return casStore, nil
-				},
-				webUI: func() http.Handler {
-					return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "web fixture") })
-				},
-				handler: func(cfg api.Config) (func(api.TransportKind) http.Handler, error) {
-					serverCfg = cfg
-					return func(kind api.TransportKind) http.Handler {
-						keys <- kind
-						mux := http.NewServeMux()
-						if kind == api.TransportUnix {
-							mux.Handle("/command", cfg.LocalCommand)
-						}
-						mux.Handle("/", cfg.WebUI)
-						return mux
-					}, nil
-				},
-				leader: func(ctx context.Context, _ kernel.Service, cfg kernel.LeaderConfig) error {
-					started <- cfg
-					<-ctx.Done()
-					cfg.OnLeaderChange(false)
-					return nil
-				},
-			}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			done := make(chan error, 1)
-			go func() { done <- watch(ctx, home, cfg, io.Discard, deps) }()
-			select {
-			case err := <-done:
-				t.Fatalf("watch exited at startup: %v", err)
-			case key := <-keys:
-				if key != api.TransportUnix || receive(t, keys) != api.TransportHTTP {
-					t.Fatal("both listeners must use the same API configuration")
+			return casStore, nil
+		},
+		webUI: func() http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "web fixture") })
+		},
+		handler: func(cfg api.Config) (func(api.TransportKind) http.Handler, error) {
+			serverCfg = cfg
+			return func(kind api.TransportKind) http.Handler {
+				keys <- kind
+				mux := http.NewServeMux()
+				if kind == api.TransportUnix {
+					mux.Handle("/command", cfg.LocalCommand)
 				}
-			case <-time.After(30 * time.Second):
-				t.Fatal("watch did not start")
-			}
-			if serverCfg.Mode != mode || serverCfg.LocalOwner.ID != testActor.ID || serverCfg.Outbox == nil ||
-				serverCfg.CAS != casStore || serverCfg.Service == nil || serverCfg.IsLeader() == team {
-				t.Fatalf("unexpected API configuration: %+v", serverCfg)
-			}
-			if team {
-				leader := receive(t, started)
-				if len(postgres) != 2 || postgres[0].ReadOnly || !postgres[1].ReadOnly ||
-					leader.Elector == nil || leader.SweepInterval != time.Hour || serverCfg.CASRoot != "" {
-					t.Fatal("team watcher omitted primary, replica, advisory leadership, or S3 CAS")
-				}
-				leader.OnLeaderChange(true)
-				if !serverCfg.IsLeader() {
-					t.Fatal("leadership not reported by API config")
-				}
-			} else {
-				client := &http.Client{Timeout: 5 * time.Second}
-				res, err := client.Get(receive(t, tcpAddress))
-				if err != nil {
-					t.Fatal(err)
-				}
-				payload, err := io.ReadAll(res.Body)
-				res.Body.Close()
-				if err != nil || string(payload) != "web fixture" {
-					t.Fatalf("TCP handler body=%q err=%v", payload, err)
-				}
-			}
-			unix := &http.Client{Transport: unixTransport(home), Timeout: 5 * time.Second}
-			defer unix.CloseIdleConnections()
-			res, err := unix.Post("http://teuet/command", "application/json", strings.NewReader(`{"args":["events"],"directory":"/work"}`))
-			if err != nil {
-				t.Fatal(err)
-			}
-			res.Body.Close()
-			if res.StatusCode != http.StatusOK {
-				t.Fatalf("legacy command returned %s", res.Status)
-			}
-			cancel()
-			if err := receive(t, done); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := net.Dial("unix", filepath.Join(home, socketName)); err == nil {
-				t.Fatal("watcher left the Unix listener open")
-			}
-		})
+				mux.Handle("/", cfg.WebUI)
+				return mux
+			}, nil
+		},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- watch(ctx, home, cfg, io.Discard, deps) }()
+	select {
+	case err := <-done:
+		t.Fatalf("watch exited at startup: %v", err)
+	case key := <-keys:
+		if key != api.TransportUnix || receive(t, keys) != api.TransportHTTP {
+			t.Fatal("both listeners must use the same API configuration")
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("watch did not start")
+	}
+	if serverCfg.LocalOwner.ID != testActor.ID || serverCfg.Outbox == nil || serverCfg.CAS != casStore ||
+		serverCfg.Service == nil || serverCfg.CASRoot != filepath.Join(home, casName) {
+		t.Fatalf("unexpected API configuration: %+v", serverCfg)
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	res, err := client.Get(receive(t, tcpAddress))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil || string(payload) != "web fixture" {
+		t.Fatalf("TCP handler body=%q err=%v", payload, err)
+	}
+	unix := &http.Client{Transport: unixTransport(home), Timeout: 5 * time.Second}
+	defer unix.CloseIdleConnections()
+	res, err = unix.Post("http://teuet/command", "application/json", strings.NewReader(`{"args":["events"],"directory":"/work"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("legacy command returned %s", res.Status)
+	}
+	cancel()
+	if err := receive(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := net.Dial("unix", filepath.Join(home, socketName)); err == nil {
+		t.Fatal("watcher left the Unix listener open")
 	}
 }
 

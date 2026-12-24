@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"time"
@@ -47,12 +48,11 @@ func (s *ledgerDB) RecordObserverHeartbeat(ctx context.Context, nodeID domain.ID
 
 func (s *ledgerDB) recordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool) error {
 	nodeID, at := hb.NodeID, hb.LastSeenAt
-	// Bound as a bare parameter so it takes the column type; Postgres types a CASE over parameters as text.
 	var buildChangedAt *time.Time
 	if hb.Build != "" {
 		buildChangedAt = &at
 	}
-	return s.heartbeat(ctx, func(tx ledgerSQL) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
 		// instance_changed_at, superseded_instance, and superseded_since let the node_duplicate
 		// detector (SPEC §5.1, kernel.Heartbeat) tell a real duplicate (the instance it
 		// superseded heartbeats again while this one is still live, past the overlap grace) from
@@ -60,14 +60,13 @@ func (s *ledgerDB) recordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat,
 		// SupersededSince clears to NULL on a draining transfer; SupersededSince stays fixed
 		// while the same two instances alternate, while InstanceChangedAt moves whenever
 		// Instance changes so single-instance resolution still waits a full lease TTL. Both are
-		// pure functions of the stored row and this heartbeat's own (instance, draining, at),
-		// computed here the same deterministic way on every dialect.
+		// pure functions of the stored row and this heartbeat's own (instance, draining, at).
 		// version and upgrade_policy (SPEC requirement 1-3) are plain last-reported facts, like
 		// instance: an empty report (an older node) leaves the stored value untouched rather
 		// than clearing it.
 		affected, err := execAffected(ctx, tx, `INSERT INTO node_heartbeats (node_id, last_seen_at, build, build_changed_at, instance, draining, instance_changed_at, superseded_instance, superseded_since, version, upgrade_policy, capacity)
 			SELECT id, ?, ?, ?, ?, ?, ?, '', NULL, ?, ?, ? FROM nodes WHERE id = ?
-			ON CONFLICT(node_id) DO UPDATE SET last_seen_at = `+tx.scalarMax()+`(node_heartbeats.last_seen_at, excluded.last_seen_at),
+			ON CONFLICT(node_id) DO UPDATE SET last_seen_at = max(node_heartbeats.last_seen_at, excluded.last_seen_at),
 				build = CASE WHEN excluded.build = '' THEN node_heartbeats.build ELSE excluded.build END,
 				build_changed_at = CASE WHEN excluded.build <> '' AND excluded.build <> node_heartbeats.build
 					THEN excluded.last_seen_at ELSE node_heartbeats.build_changed_at END,
@@ -102,7 +101,7 @@ func (s *ledgerDB) recordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat,
 				continue
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE runs
-				SET lease_expires_at = `+tx.scalarMax()+`(lease_expires_at, ?)
+				SET lease_expires_at = max(lease_expires_at, ?)
 				WHERE id = ? AND node_id = ? AND lease_epoch = ? AND ended_at IS NULL AND lease_expires_at > ?`,
 				expiresMicros, lease.RunID, nodeID, lease.LeaseEpoch, at.UnixMicro()); err != nil {
 				return fmt.Errorf("extend run lease %q: %w", lease.RunID, err)
@@ -117,7 +116,7 @@ func (s *ledgerDB) recordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat,
 			}
 			eventMicros := lease.LastEventAt.UnixMicro()
 			if _, err := tx.ExecContext(ctx, `UPDATE runs
-				SET last_event_at = COALESCE(`+tx.scalarMax()+`(last_event_at, ?), ?)
+				SET last_event_at = COALESCE(max(last_event_at, ?), ?)
 				WHERE id = ? AND node_id = ? AND lease_epoch = ? AND ended_at IS NULL`,
 				eventMicros, eventMicros, lease.RunID, nodeID, lease.LeaseEpoch); err != nil {
 				return fmt.Errorf("record run last event %q: %w", lease.RunID, err)
@@ -285,11 +284,11 @@ func alertValues(d domain.Alert) []any {
 }
 
 func (r *ledgerReader) Alert(ctx context.Context, id domain.ID) (domain.Alert, error) {
-	return readOne(ctx, r.tx, scanAlert, r.tx.withMembers("alerts", alertColumns, alertMembers)+" WHERE id = ?", id)
+	return readOne(ctx, r.tx, scanAlert, withMembers("alerts", alertColumns, alertMembers)+" WHERE id = ?", id)
 }
 
 func (r *ledgerReader) Alerts(ctx context.Context, state *domain.AlertState) ([]domain.Alert, error) {
-	return readFilteredList(ctx, r.tx, scanAlert, r.tx.withMembers("alerts", alertColumns, alertMembers), "state = ?", "id", state)
+	return readFilteredList(ctx, r.tx, scanAlert, withMembers("alerts", alertColumns, alertMembers), "state = ?", "id", state)
 }
 
 const digestColumns = "id, kind, addressee, period_key, item_count, delivered, unavailable, sent_at"
@@ -370,13 +369,13 @@ func (r *ledgerReader) HostedL3Leases(ctx context.Context) ([]domain.HostedL3Lea
 	return readList(ctx, r.tx, scanHostedL3Lease, "SELECT "+hostedL3LeaseColumns+" FROM hosted_l3_leases ORDER BY member_id")
 }
 
-const hostedL3HeartbeatColumns = "member_id, node_id, epoch, session_id, started_at, last_seen_at, restart_count, next_restart_at, unavailable, attention_kind, attention_since, last_rotated_at, context_left_pct, context_unavailable_reason, usage_json"
+const hostedL3HeartbeatColumns = "member_id, node_id, epoch, session_id, started_at, last_seen_at, restart_count, next_restart_at, unavailable, attention_kind, attention_since, last_rotated_at, context_left_pct, context_unavailable_reason, usage_json, problem"
 
 func scanHostedL3Heartbeat(row scanner) (domain.HostedL3Heartbeat, error) {
 	var d domain.HostedL3Heartbeat
 	err := row.Scan(&d.MemberID, &d.NodeID, &d.Epoch, &d.SessionID, timestampColumn{&d.StartedAt}, timestampColumn{&d.LastSeenAt},
 		&d.RestartCount, timestampColumn{&d.NextRestartAt}, &d.Unavailable, &d.AttentionKind, timestampColumn{&d.AttentionSince},
-		timestampColumn{&d.LastRotatedAt}, &d.ContextLeftPct, &d.ContextUnavailableReason, jsonColumn{value: &d.Usage, nullable: true})
+		timestampColumn{&d.LastRotatedAt}, &d.ContextLeftPct, &d.ContextUnavailableReason, jsonColumn{value: &d.Usage, nullable: true}, &d.Problem)
 	return d, err
 }
 
@@ -402,7 +401,7 @@ func (t *ledgerTx) RecordHostedL3Heartbeat(ctx context.Context, hb domain.Hosted
 	_, err := t.upsert(ctx, "hosted_l3_heartbeats", hostedL3HeartbeatColumns, []any{
 		hb.MemberID, hb.NodeID, hb.Epoch, hb.SessionID, nullableMicro(hb.StartedAt), hb.LastSeenAt.UnixMicro(),
 		hb.RestartCount, nullableMicro(hb.NextRestartAt), hb.Unavailable, hb.AttentionKind, nullableMicro(hb.AttentionSince),
-		nullableMicro(hb.LastRotatedAt), hb.ContextLeftPct, hb.ContextUnavailableReason, jsonColumn{value: hb.Usage, nullable: true},
+		nullableMicro(hb.LastRotatedAt), hb.ContextLeftPct, hb.ContextUnavailableReason, jsonColumn{value: hb.Usage, nullable: true}, hb.Problem,
 	})
 	return t.poison(err)
 }

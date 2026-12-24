@@ -76,14 +76,14 @@ Figure 1 anchors the entire design in six numbered zones (`[1]`–`[6]`). Every 
 | `[2]` | **L2 Coordinators** | Answer events, sharded by O/KR, within a fixed number of attempts and a hard budget. |
 | `[2]` | **L1 Workers and Reviewers** | Do and review the work. |
 | `[2]` | **Execution Nodes** | Run sandboxed L1 workers, reviewers, and deterministic verifier/merge runs; re-verify lease epochs before side effects. |
-| `[3]` | **L0 Kernel** | Deterministic replicas that enforce core invariants, fast-path dispatch, lease epochs, budget breakers, conflict checks, detectors, and genome distribution; hold no long-lived vendor or repository secrets. |
-| `[3]` | **State Store & CAS** | Single-primary relational storage (SQLite for solo mode, SQLite or Postgres with optional read replicas for team mode) plus local or object storage receiving direct node uploads. |
+| `[3]` | **L0 Kernel** | One deterministic process that enforces core invariants, fast-path dispatch, lease epochs, budget breakers, conflict checks, detectors, and genome distribution; holds no long-lived vendor or repository secrets. |
+| `[3]` | **State Store & CAS** | A SQLite ledger plus an artifact directory on the L0 server, which nodes reach over its HTTP address. |
 | `[3]` | **Credential Broker** | Isolates model-vendor and repository keys; issues scoped short-lived handles; runs active liveness probes and capacity-paced failover across provider pools. |
 | `[3]` | **5 Plugin Kinds** | Runtime adapters (Claude Code, Codex CLI, Grok CLI, Agy CLI) run out of process and speak JSON lines on stdio. The observer is in-process Git scanning. The notifier, the verifier, and the publisher, which hands finished work to an external system, are local commands. |
-| `[4]`–`[6]` | **Auditor, RSI & Views** | Read-only consumers of replicas and event streams handling semantic process audit, offline replay and policy proposals, and the web UI, whose few human writes go through L0. |
+| `[4]`–`[6]` | **Auditor, RSI & Views** | Read-only consumers of the ledger and its event stream handling semantic process audit, offline replay and policy proposals, and the web UI, whose few human writes go through L0. |
 
 ![Figure 2: Deployment topology across solo and team shapes, multi-runtime nodes with background requalification, CAS, and optional read-only demo server](figures/02-deployment-topology.png)
-*Figure 2: One codebase runs as a single local process for one developer and grows to kernel replicas, read replicas, shared CAS, and an optional read-only demo server for a team.*
+*Figure 2: One process with a SQLite ledger serves one developer or, with an HTTP listener, a team; a read-only demo server is optional.*
 
 ## 6. Life of a Dossier
 
@@ -103,14 +103,14 @@ State changes, the audit log, and outbound notifications commit in one transacti
 
 **On demand:** There is one way to start an agent: a dossier. An L3 and a person use the same command, `teuet do "<goal>"`, with the same checks and review. It can start without a key result and be filed under one later.
 
-**Observation:** Hosted runs are bound by their lease and environment, and the in-process Git observer surfaces unbound commits for claiming or expiry. (See SPEC §4.)
+**Observation:** Hosted runs are bound by their lease and environment, and the in-process Git observer records the commits of registered repositories. A commit outside every dossier is recorded and nothing more: work starts from a dossier. (See SPEC §4.)
 
 ## 7. Self-Review (Audit Loop)
 
 ![Figure 5: Two-layer audit loop with L0 deterministic detectors, cross-vendor LLM auditor, and human-correction calibration](figures/05-audit-loop.png)
 *Figure 5: Detectors catch what can be computed. A model audits only what needs judgment.*
 
-Self-review separates mechanical faults from semantic judgment across two layers. **L0 deterministic detectors** run continuously without model calls to flag idle timeouts, repeat failure loops, budget overruns, unconfirmed deliveries, stale dossiers, invalid credentials, and ready work with no eligible node. Above them, an **LLM auditor**, from another vendor when one is available, reads replicas to evaluate process semantics—not code syntax—looking for intent drift, over-engineering, and misplaced priority. Semantic audits trigger on key events (repeated rework, delivery, budget thresholds) plus random sampling.
+Self-review separates mechanical faults from semantic judgment across two layers. **L0 deterministic detectors** run continuously without model calls to flag idle timeouts, repeat failure loops, budget overruns, unconfirmed deliveries, stale dossiers, invalid credentials, and ready work with no eligible node. Above them, an **LLM auditor**, from another vendor when one is available, evaluates process semantics—not code syntax—looking for intent drift, over-engineering, and misplaced priority. The kernel's audit queries read directly from the SQLite ledger. Semantic audits trigger on key events (repeated rework, delivery, budget thresholds) plus random sampling.
 
 The auditor never steers L1 or L2 directly. Findings attach to dossiers and pass through deduplication, cooldowns, and caps. The next review of an open item says whether each holds; L2 decides those of closed items in batches and leaves L3 only what it is unsure about. P0 findings interrupt the human inbox directly. Audit-triggered rework carries provenance so the same evidence cannot re-trigger an audit cycle.
 
@@ -200,7 +200,7 @@ Acceptance relies on verifier evidence and human verdicts over worker self-repor
 
 ### Reliability and Idempotency
 
-The broker probes provider pools, while a leader-elected kernel replica runs dead-man sweeps. Reclaiming an expired lease increments a monotonic `lease_epoch` fencing token checked not only at the kernel ledger but also by the node merge runner. External releases carry stable idempotency keys, and lost receipts require querying external state before retrying. (See SPEC §8.)
+The broker probes provider pools, while the kernel runs dead-man sweeps. Reclaiming an expired lease increments a monotonic `lease_epoch` fencing token checked not only at the kernel ledger but also by the node merge runner. External releases carry stable idempotency keys, and lost receipts require querying external state before retrying. (See SPEC §8.)
 
 ### Security Baseline
 
@@ -218,16 +218,16 @@ Cost is observed, never a gate. Every node runs on its operator's own subscripti
 |---|---|---|
 | **Primary** | Active corrections per confirmed dossier; post-confirmation escaped defect rate; total cost per confirmed dossier | Jointly verify reduced human intervention, preserved quality, and unit economics |
 | **Diagnostic** | Predictability (actual vs. expected duration/tokens by complexity tier); AI override rate; paired audit precision & catch rate; Ask wall-clock latency; total human intervention count | Pinpoint where friction, misrouting, or audit noise originates |
-| **Weight** | Meta overhead share of spend; bypass rate (tracked vs. retroactively claimed vs. expired unclaimed work); active global rule count; core object count | Detect process bloat early—rising bypass rates signal the harness is becoming too heavy |
+| **Weight** | Meta overhead share of spend; linkage rate (observed commits that belong to a dossier); active global rule count; core object count | Detect process bloat early—a falling linkage rate signals the harness is becoming too heavy |
 | **Control** | Results of rule comparisons | Isolate the net value of harness changes |
 
 Three statistical rules apply across all reports: missing data is shown as unavailable and excluded from ratios rather than coerced to zero; buckets below a minimum sample size report raw fractions and named dossiers instead of percentages; and metric definitions are versioned, and only a human changes them.
 
 ## 14. Design Decisions
 
-**1. Single-primary relational state store**
+**1. One SQLite state store**
 - *Alternatives:* Git files and commits as a ledger; sharded databases.
-- *Why:* Concurrent leasing, live event streams, and optimistic updates become fragile in Git, while single-primary relational storage preserves ACID cross-KR DAG transactions without premature sharding overhead.
+- *Why:* Concurrent leasing, live event streams, and optimistic updates become fragile in Git, while one relational database preserves ACID cross-KR DAG transactions without premature sharding overhead.
 
 **2. Transactional outbox and relational leasing over external middleware**
 - *Alternatives:* Separate message brokers, caches, and durable workflow engines.

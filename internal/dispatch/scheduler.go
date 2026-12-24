@@ -2726,7 +2726,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			"Write Comment-Assessment: <overall assessment of the comments, their common cause, and whether the approach should change>. " +
 			"Then write exactly one Comment-Decision: <key> | <adopt, decline, resolved, or ask> | <reason> per comment. " +
 			"Comment version is for display only. For decline or resolved cite file:line, check:<check ID>, or goal:<verbatim goal sentence>. Write check:<check ID> as a separate word with no quotes or attached punctuation. End the reason with goal:<verbatim goal sentence>, using the original punctuation and no quotes. " +
-			"Use ask for a conflict, uncertain result or scope decision. If adopting anything, write Correction: <your own scoped rework request, without quoting external text> and end with Review-Disposition: request_changes. Otherwise end with Review-Disposition: approve.\n")
+			"Use ask for a conflict, uncertain result or scope decision. The reason of an ask can reach the author: say in your own words what is asked for and what is open, without quoting external text. If adopting anything, write Correction: <your own scoped rework request, without quoting external text> and end with Review-Disposition: request_changes. Otherwise end with Review-Disposition: approve.\n")
 		probes, err := tx.ProbeResults(ctx, d.ID)
 		if err != nil {
 			return "", err

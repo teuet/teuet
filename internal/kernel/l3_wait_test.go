@@ -326,10 +326,13 @@ func TestL3WaitSummaryContentsAndRestartCursor(t *testing.T) {
 		t.Fatalf("expected summary after restart + 30m, got TimedOut")
 	}
 	joined := strings.Join(res.Summary, "\n")
-	for _, want := range []string{"settled (merge_conflict (replayed)): 1", "settled (coordination (l2 patch)): 1", "runtime:", "closed: Ad-hoc script", "needs decision:"} {
+	for _, want := range []string{"settled (merge_conflict (replayed)): 1", "settled (coordination (l2 patch)): 1", "runtime:", "closed: Ad-hoc script"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("summary missing %q:\n%s", want, joined)
 		}
+	}
+	if !slices.ContainsFunc(res.Open, func(l domain.StatusLine) bool { return l.DossierID == openNeedsDecision.ID && l.Why == "ask" }) {
+		t.Fatalf("the open question is missing: %+v", res.Open)
 	}
 }
 

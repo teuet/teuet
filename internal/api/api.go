@@ -30,6 +30,7 @@ const (
 )
 
 // HealthStatus is returned by GET /healthz and GET /api/v1/health (SPEC §11.1, §14.2).
+// A node up to 0.4.0 takes acceptance targets only from a server that reports is_leader.
 type HealthStatus struct {
 	AcceptanceTarget bool      `json:"acceptance_target,omitempty"`
 	OK               bool      `json:"ok"`
@@ -57,12 +58,10 @@ type PresignCASRequest struct {
 type Config struct {
 	Service       kernel.Service
 	SSELimit      int                // maximum concurrent event streams per credential; zero uses the default
-	CAS           cas.Store          // optional CAS backend (local or S3) for presign, verification, and artifact reads
+	CAS           cas.Store          // optional artifact store for signed uploads, verification, and artifact reads
 	CASRoot       string             // optional local CAS root fallback for Phase 1–2 receipt verification
 	LocalOwner    *domain.Principal  // fallback human principal used ONLY on TransportUnix when no Bearer header is sent
 	Outbox        store.OutboxStream // optional live outbox stream driving GET /api/v1/events/stream SSE
-	IsLeader      func() bool        // optional leadership reporter for GET /api/v1/health
-	Mode          string             // "solo" or "team"
 	PublicURL     string             // optional public/listen HTTP(S) base URL for invite join links
 	LocalCommand  http.Handler       // optional legacy /command handler for local CLI socket compatibility
 	WebUI         http.Handler       // optional embedded no-build SPA handler mounted at /

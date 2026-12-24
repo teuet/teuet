@@ -265,7 +265,7 @@ func buildDemoGeneration(ctx context.Context, path string, id demoFileID, secret
 	svc := kernel.New(db, clock, ids, kernel.NewFleetConfig(db, clock, ids, nil, 0), steer.New(ids), work.New(ids))
 	apiCfg := api.Config{
 		SSELimit: sseLimit,
-		Service:  svc, Mode: "demo", WebUI: deps.webUI(), SigningSecret: secret, DemoAsOf: clock.Now(),
+		Service:  svc, WebUI: deps.webUI(), SigningSecret: secret, DemoAsOf: clock.Now(),
 		Demo: true, TurnstileSiteKey: siteKey, TurnstileVerify: turnstileVerify,
 	}
 	handler, err := deps.handler(apiCfg)

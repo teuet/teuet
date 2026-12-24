@@ -1,5 +1,5 @@
-// Package cas implements content-addressed artifact storage with secret scanning and
-// pre-signed upload/download URLs for local filesystem and S3-compatible object storage
+// Package cas implements content-addressed artifact storage with secret scanning in a
+// directory of the L0 server, and signed URLs by which remote nodes reach it over HTTP
 // (SPEC §2.3, §9.5, §11.1, §11.3, §12.2).
 package cas
 
@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"time"
 
@@ -39,13 +38,12 @@ const (
 
 // PresignedURL is a short-lived direct upload or download URL issued to a node or client (SPEC §4.1, §11.3).
 type PresignedURL struct {
-	Method    string            `json:"method"`
-	URL       string            `json:"url"`
-	Headers   map[string]string `json:"headers,omitempty"`
-	ExpiresAt time.Time         `json:"expires_at"`
+	Method    string    `json:"method"`
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// Store is the built-in CAS backend boundary shared by solo local storage and team S3-compatible storage (SPEC §11.3, §12.2).
+// Store is the content-addressed store that L0 and nodes use (SPEC §11.3).
 type Store interface {
 	Put(ctx context.Context, artifactType domain.ArtifactType, schemaVer int, retentionClass string, body []byte) (domain.Artifact, error)
 	PutRaw(ctx context.Context, expected domain.Hash, content []byte) error
@@ -58,25 +56,12 @@ type Store interface {
 	PresignDownload(ctx context.Context, digest domain.Hash, ttl time.Duration) (PresignedURL, error)
 }
 
-// LocalConfig configures the single-user or local-HTTP filesystem CAS backend (SPEC §11.1, §11.3).
+// LocalConfig configures the directory store and the HTTP address at which nodes reach it (SPEC §11.1, §11.3).
 type LocalConfig struct {
 	Root          string
 	BaseURL       string // optional HTTP base URL (e.g. "http://127.0.0.1:8080") for signed upload URLs
 	SigningSecret []byte // HMAC-SHA256 secret used when BaseURL is set
 	Clock         domain.Clock
-}
-
-// S3Config configures an S3-compatible object storage CAS backend using AWS Signature V4 (SPEC §11.1, §11.3).
-type S3Config struct {
-	Endpoint        string // e.g. "https://s3.us-east-1.amazonaws.com" or "http://127.0.0.1:9000"
-	Bucket          string
-	Prefix          string
-	Region          string
-	AccessKeyID     string
-	SecretAccessKey string
-	UsePathStyle    bool
-	HTTPClient      *http.Client
-	Clock           domain.Clock
 }
 
 // Envelope builds the canonical framed CAS content "<type>\x00<schema_ver>\x00<body>" and its lowercase SHA-256 digest (SPEC §2.3).

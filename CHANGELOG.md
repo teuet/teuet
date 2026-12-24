@@ -6,6 +6,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Breaking: teuet no longer collects commits made outside it for somebody to claim.** `teuet claim`, `teuet unclaimed`, `POST /api/v1/unclaimed/{id}/claim`, `unclaimed` in the status view, the `unclaimed.*` events, the `unclaimed_ttl` row of `teuet calibrate` and the metrics `backfill_rate` and `expired_unclaimed_rate` are gone. Start work from an item with `teuet do`; for commits by hand, give the item its branch first with `teuet repo bind`. Repositories are scanned as before, `linkage_rate` stays, and existing rows stay in the ledger.
 - A repair by the reviewer lands inside the author's last commit, with a `Co-Authored-By` trailer for the model that made it, and no longer as a commit of its own.
 - A returned worker and a second review go on in their last session when runtime and model are the same, it holds at most 200,000 tokens and stopped less than an hour ago; otherwise a new one starts. Update the server before the nodes: an older server refuses the new `context_tokens` field.
 - `teuet status` says how many repairs by the reviewer and continued sessions of the last 24 hours failed, and `teuet show` names the cause at the run. Update the server before the nodes: an older server refuses the new `Shortcuts` field.
@@ -13,8 +14,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A worker runs by name only the tests of its own change and leaves whole packages to the required checks. A space whose worker or reviewer instruction was never edited gets the new text with the server update.
 - A review no longer sends work back for the worker's report or for a wish about process or length: such a finding is recorded and does not block. A space whose reviewer instruction was never edited gets the new text with the server update.
 - The host of a supervisor waits for its news itself and wakes the session once it is idle, with everything that came in one message; the session no longer runs `teuet l3 wait`, which stays for one that nobody hosts and no longer returns when an alert that stands already only changes its count. Update the server before the hosts: the first wait starts at the new `cursor` of the brief.
+- The message that wakes a hosted supervisor states each thing once, and names an open decision only when it is new or has changed; the others are counted in one line. `teuet l3 wait` counts them too and lists them under `open` with `--json`. Update the server before the hosts.
+- **Breaking: the ledger is always SQLite.** Postgres support is gone, with `--pg`, `--pg-replica`, `TEUET_PG`, `TEUET_PG_REPLICA`, leader election and read replicas. The last version with Postgres is 0.4.0. Nothing changes for a SQLite ledger.
+- **Breaking:** artifacts live only in the `cas` directory of the L0 server, and nodes on other machines reach them at its HTTP address (`--cas-url`). The S3 store, the `--s3-*` options of `teuet serve` and its use of `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` are gone; an existing local directory needs no change.
 ### Fixed
 
+- **`continue` on a question about review comments always brings one rework.** The author reads the reviewer's reason for each comment asked about and the reason given with the answer; an answer that can no longer be carried out is refused and says why, and a resumed author no longer gets the text of the comments.
+- The host of a supervisor runs its own program and not the `teuet` on the PATH, starts the session also when its brief cannot be rendered, and `teuet l3 status` and `teuet status` say why a session is not up or has no brief. Update the server before the nodes: an older server refuses the new `problem` field.
+- An item that others were folded into no longer shows what their workers reported as its own change; their reports stay in the list of attempts.
 - With `isolate_user_config`, a Codex session can be resumed: a repair, a follow-up question or a returned worker continues where it stopped.
 - **A correction after a merge conflict names the files that conflict.** It lists what Git reported, and the declared files only when Git reported none, and then says so. Update the server before the nodes: an older server refuses the new `ConflictPaths` field.
 ### Fixed

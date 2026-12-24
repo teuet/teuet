@@ -351,9 +351,6 @@ type Delivery struct {
 const WeightRemoved = "the weight of an item was removed: every item is reviewed the same way; leave it out"
 
 // DossierDraft supplies the business fields accepted by T1 (SPEC §2.1, §3.2, §10.3).
-//
-// Tagged snake_case like every other wire type; internal/webui's claim form
-// (static/views/now.js) posts a matching snake_case object to the live claim endpoint.
 type DossierDraft struct {
 	Priority int         `json:"priority,omitempty"`
 	DueOn    string      `json:"due_on,omitempty"`

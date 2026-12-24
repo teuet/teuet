@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -278,7 +279,7 @@ func formatWaitResult(res domain.WaitInboxResult) string {
 	return b.String()
 }
 
-// waitLines says what happened, one line for each.
+// waitLines says what happened, one line for each, and counts the open decisions it does not name.
 func waitLines(res domain.WaitInboxResult) string {
 	var b strings.Builder
 	for _, line := range res.Status {
@@ -293,6 +294,15 @@ func waitLines(res domain.WaitInboxResult) string {
 		for _, line := range res.Summary {
 			fmt.Fprintf(&b, "  %s\n", line)
 		}
+	}
+	others := 0
+	for _, open := range res.Open {
+		if !slices.ContainsFunc(res.Status, func(l domain.StatusLine) bool { return l.Key() == open.Key() }) {
+			others++
+		}
+	}
+	if others > 0 {
+		fmt.Fprintf(&b, "  other open decisions, not repeated here: %d; `teuet status` lists them\n", others)
 	}
 	return b.String()
 }

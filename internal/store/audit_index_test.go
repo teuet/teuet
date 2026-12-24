@@ -13,7 +13,7 @@ import (
 func auditPlan(t *testing.T, filter AuditFilter) string {
 	t.Helper()
 	ledger := openTestLedger(t, filepath.Join(t.TempDir(), "audit-plan.sqlite"))
-	query, args := auditQuery(ledgerSQL{dialect: sqliteDialect}, filter)
+	query, args := auditQuery(filter)
 	rows, err := ledger.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
 	must(t, err)
 	defer rows.Close()
