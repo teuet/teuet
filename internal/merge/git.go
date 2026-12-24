@@ -134,7 +134,7 @@ func localGitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd 
 			strings.HasPrefix(entry, "TEUET_HOOK_")
 	})
 	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
-	cmd.Env = append(cmd.Env, TempEnv(ctx)...)
+	cmd.Env = append(cmd.Env, CommandEnv(ctx)...)
 	return cmd
 }
 
@@ -151,11 +151,23 @@ func TempDir(ctx context.Context) string {
 	return dir
 }
 
-// TempEnv is the environment that shows TempDir to a command, or nothing without one.
-func TempEnv(ctx context.Context) []string {
-	dir := TempDir(ctx)
-	if dir == "" {
-		return nil
+type markKey struct{}
+
+// WithMark gives every command started with ctx the environment entry that marks the processes of
+// a run (SPEC §9.11).
+func WithMark(ctx context.Context, entry string) context.Context {
+	return context.WithValue(ctx, markKey{}, entry)
+}
+
+// CommandEnv is what a command of the run of ctx gets in its environment: TempDir and the mark.
+// It is empty outside a run.
+func CommandEnv(ctx context.Context) []string {
+	var env []string
+	if dir := TempDir(ctx); dir != "" {
+		env = append(env, "TMPDIR="+dir, "GOTMPDIR="+dir)
 	}
-	return []string{"TMPDIR=" + dir, "GOTMPDIR=" + dir}
+	if entry, _ := ctx.Value(markKey{}).(string); entry != "" {
+		env = append(env, entry)
+	}
+	return env
 }

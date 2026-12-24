@@ -26,7 +26,9 @@ type ActiveRun struct {
 	LeasedAt      time.Time `json:"leased_at"`
 	NodePID       int       `json:"node_pid,omitempty"`
 	NodeStartTime uint64    `json:"node_start_time,omitempty"`
-	TempDir       string    `json:"temp_dir,omitempty"` // removed at the next start when the node was killed
+	// When the node was killed, its next start ends the processes with Mark and removes TempDir.
+	TempDir string `json:"temp_dir,omitempty"`
+	Mark    string `json:"mark,omitempty"`
 }
 
 func activeRunAlive(r ActiveRun) bool {

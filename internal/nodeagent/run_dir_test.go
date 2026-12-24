@@ -48,11 +48,11 @@ func besideRuns(t *testing.T) string {
 }
 
 // writer starts a process that is no child of the run's group, works elsewhere and writes to temp
-// until it is stopped.
-func writer(t *testing.T, temp string) *exec.Cmd {
+// until it is stopped. mark is its environment entry of the run.
+func writer(t *testing.T, temp, mark string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command("sh", "-c", `while :; do mkdir -p "$TMPDIR/again"; echo x > "$TMPDIR/again/$$"; done`)
-	cmd.Dir, cmd.Env = "/", append(os.Environ(), "TMPDIR="+temp)
+	cmd.Dir, cmd.Env = "/", append(os.Environ(), "TMPDIR="+temp, mark)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -66,6 +66,11 @@ func writer(t *testing.T, temp string) *exec.Cmd {
 		}
 	}
 	return cmd
+}
+
+// markOf returns the environment entry that marks the processes of a run.
+func markOf(req plugin.StartRequest) string {
+	return "TEUET_PROCESS_MARK=" + req.Env["TEUET_PROCESS_MARK"]
 }
 
 // TestRunDirGoesWithTheRun: a run that fails, or is cancelled with a process still writing, leaves
@@ -94,7 +99,7 @@ func TestRunDirGoesWithTheRun(t *testing.T) {
 					t.Error(err)
 				}
 				if name == "cancelled" {
-					writer(t, temp)
+					writer(t, temp, markOf(req))
 					cancel()
 				}
 				return end
@@ -150,13 +155,16 @@ func TestNodeStartRemovesRunDirs(t *testing.T) {
 	keep, state := besideRuns(t), t.TempDir()
 	reg := newActiveRunRegistry(state)
 	start, _ := processStartTime(os.Getpid())
+	marks := make(map[domain.ID]string)
 	add := func(id domain.ID, nodeStart uint64) string {
 		dir, err := makeRunDir(domain.Run{ID: id, Role: domain.RunVerifier})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.RemoveAll(dir) })
-		if err := reg.record(ActiveRun{RunID: id, NodePID: os.Getpid(), NodeStartTime: nodeStart, TempDir: dir}); err != nil {
+		entry, mark := plugin.NewMark(os.Environ())
+		marks[id] = entry
+		if err := reg.record(ActiveRun{RunID: id, NodePID: os.Getpid(), NodeStartTime: nodeStart, TempDir: dir, Mark: mark}); err != nil {
 			t.Fatal(err)
 		}
 		return dir
@@ -172,11 +180,18 @@ func TestNodeStartRemovesRunDirs(t *testing.T) {
 	if err := reg.record(ActiveRun{RunID: "run-live-link", NodePID: os.Getpid(), NodeStartTime: start + 1, TempDir: link}); err != nil {
 		t.Fatal(err)
 	}
-	writer(t, filepath.Join(dead, runTempName))
+	left := writer(t, filepath.Join(dead, runTempName), marks["run-dead"])
+	kept := writer(t, filepath.Join(live, runTempName), marks["run-live"])
 
 	a := New(Config{NodeID: "node", StateDir: state}, &fakeKernelClient{}, nil, nil, nil, nil, fixedClock{baseTime})
 	if _, err := a.RunOnce(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := processStartTime(left.Process.Pid); ok {
+		t.Error("a process of the dead node's run still runs")
+	}
+	if _, ok := processStartTime(kept.Process.Pid); !ok {
+		t.Error("a process of the live node's run was ended")
 	}
 	if exists(dead) {
 		t.Error("the directory of the dead node's run is still there")

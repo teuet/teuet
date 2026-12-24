@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
@@ -34,22 +33,27 @@ func runWithHandler(t *testing.T, handler func(plugin.StartRequest)) {
 	}
 }
 
-func TestRunEndKillsSetsidChildUnderWorktree(t *testing.T) {
-	var child *exec.Cmd
+// TestRunEndEndsOnlyItsProcesses: a process of the run in a session of its own ends with the run. One
+// that somebody else started in the worktree goes on.
+func TestRunEndEndsOnlyItsProcesses(t *testing.T) {
+	var own, other *exec.Cmd
 	runWithHandler(t, func(req plugin.StartRequest) {
-		child = exec.Command("setsid", "sleep", "600")
-		child.Dir = req.CWD
-		if err := child.Start(); err != nil {
-			t.Fatal(err)
+		start := func(env ...string) *exec.Cmd {
+			cmd := exec.Command("setsid", "sleep", "600")
+			cmd.Dir, cmd.Env = req.CWD, append(os.Environ(), env...)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+			return cmd
 		}
-		t.Cleanup(func() { _ = child.Process.Kill() })
+		own, other = start(markOf(req)), start()
 	})
-	done := make(chan error, 1)
-	go func() { done <- child.Wait() }()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("detached child survived run")
+	if _, ok := processStartTime(own.Process.Pid); ok {
+		t.Error("a process of the run still runs")
+	}
+	if _, ok := processStartTime(other.Process.Pid); !ok {
+		t.Error("a process that the run did not start was ended")
 	}
 }
 
@@ -74,20 +78,6 @@ func TestDoctorReportsStrayProcessesAndRootBytes(t *testing.T) {
 		}
 	}
 	t.Fatalf("missing process: %+v", report)
-}
-
-func TestCleanupNeverTouchesProcessesOutsideRoots(t *testing.T) {
-	root := t.TempDir()
-	child := exec.Command("sleep", "600")
-	child.Dir = t.TempDir()
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
-	killRootProcesses(root)
-	if err := child.Process.Signal(syscall.Signal(0)); err != nil {
-		t.Fatalf("outside process killed: %v", err)
-	}
 }
 
 // TestRootReportCachedWithinTTL covers the heartbeat's root-report cache (SPEC §9.11):
