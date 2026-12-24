@@ -38,7 +38,7 @@ func newM2Fleet(t *testing.T, root string) *m2Fleet {
 
 func newM2FleetWithConfig(t *testing.T, root string, cfg kernel.Config) *m2Fleet {
 	t.Helper()
-	f := &m2Fleet{fleet: openFleet(t, root, "m2")}
+	f := &m2Fleet{fleet: openFleet(t, root)}
 	rt, err := plugin.NewHost().StartRuntime(f.ctx(), fakeBinary(t))
 	check(t, err)
 	f.instructionDigest = rt.Handshake().InstructionSurfaceDigest

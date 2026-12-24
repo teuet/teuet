@@ -85,7 +85,7 @@ func newPostgresReplica(t *testing.T, pg store.PostgresConfig, name string, at t
 	db, err := store.OpenPostgres(t.Context(), pg)
 	check(t, err)
 	t.Cleanup(func() { check(t, db.Close()) })
-	ids := &ids{prefix: name}
+	ids := newIDs(t)
 	clock := &clock{at: at}
 	svc := kernel.New(db, clock, ids, kernel.Config{
 		Inbox: inbox.New(ids),

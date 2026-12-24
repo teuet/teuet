@@ -486,7 +486,7 @@ func TestDoInterruptAndTerminalClose(t *testing.T) {
 			}
 			var stopped domain.Run
 			for _, run := range before.Runs {
-				if run.Outcome != nil {
+				if run.Role == domain.RunWorker && run.Outcome != nil {
 					stopped = run.Run
 				}
 			}
@@ -508,7 +508,7 @@ func TestDoInterruptAndTerminalClose(t *testing.T) {
 			check(t, err)
 			var last domain.Run
 			for _, run := range active.Runs {
-				if run.Outcome == nil && run.LeaseEpoch > 0 {
+				if run.Role == domain.RunWorker && run.Outcome == nil && run.LeaseEpoch > 0 {
 					last = run
 				}
 			}
@@ -736,7 +736,7 @@ func TestDoJoinedBackgroundServiceAndRemoteFollow(t *testing.T) {
 	check(t, err)
 	var stopped domain.Run
 	for _, run := range before.Runs {
-		if run.Outcome != nil {
+		if run.Role == domain.RunWorker && run.Outcome != nil {
 			stopped = run
 		}
 	}

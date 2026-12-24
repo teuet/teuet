@@ -376,7 +376,7 @@ func (f *cliFixture) seedRun() domain.Run {
 	check(t, err)
 	defer func() { check(t, db.Close()) }()
 	c := &clock{at: time.Now().UTC().Truncate(time.Microsecond)}
-	l0 := service(db, c, &ids{prefix: "local-fixture"})
+	l0 := service(db, c, newIDs(t))
 	o, err := l0.CreateObjective(ctx, owner, "Validate the local run view", 1)
 	check(t, err)
 	kr, err := l0.CreateKeyResult(ctx, owner, o.ID, "Surface a trusted local run")

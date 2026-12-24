@@ -91,7 +91,10 @@ func TestM2Detectors(t *testing.T) {
 				Model: new("mid"), ModelTier: new(string(domain.TierMid)), Provenance: new(domain.RunFromScheduled),
 			})
 			f.advance(15 * time.Minute)
-			return func() { equal(f.t, "stalled run leased", mustPull(f.t, f.fleet, "stall-node").ID, run.ID) }
+			return func() {
+				leased, _ := f.pullRole("stall-node", domain.RunWorker) // the daily audit sample may come first
+				equal(f.t, "stalled run leased", leased.ID, run.ID)
+			}
 		}},
 	} {
 		t.Run(string(tc.kind), func(t *testing.T) {

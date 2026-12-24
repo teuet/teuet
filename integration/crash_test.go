@@ -56,7 +56,7 @@ func TestCrashRecovery(t *testing.T) {
 		db, err := store.OpenSQLite(ctx, os.Getenv("TEUET_TEST_CRASH_DB"))
 		check(t, err)
 		defer db.Close()
-		svc := service(parkBarrier{Store: db, beforeCommit: phase == "before"}, &clock{at: epoch.Add(time.Second)}, &ids{prefix: "child"})
+		svc := service(parkBarrier{Store: db, beforeCommit: phase == "before"}, &clock{at: epoch.Add(time.Second)}, newIDs(t))
 		d, err := svc.Dossier(ctx, domain.ID(os.Getenv("TEUET_TEST_CRASH_DOSSIER")))
 		check(t, err)
 		_, err = park(ctx, svc, d)
@@ -95,7 +95,7 @@ func TestCrashRecovery(t *testing.T) {
 			recovered, err := store.OpenSQLite(t.Context(), f.path)
 			check(t, err)
 			t.Cleanup(func() { check(t, recovered.Close()) })
-			svc := service(recovered, f.time, &ids{prefix: "reopened"})
+			svc := service(recovered, f.time, newIDs(t))
 			current, err := svc.Dossier(t.Context(), d.ID)
 			check(t, err)
 			equal(t, "recovered state", current.State, tc.state)
@@ -150,7 +150,7 @@ func TestDeterministicParkDecision(t *testing.T) {
 		audit   []domain.AuditRow
 	}
 	execute := func() snapshot {
-		f := newLedger(t)
+		f := newLedgerWithIDs(t, &ids{prefix: "yyy"}) // both executions replay one ID sequence
 		d := f.create(f.draft("Check deterministic lifecycle behavior"))
 		f.time.at = epoch.Add(time.Minute)
 		result, err := park(t.Context(), f.l0, d)

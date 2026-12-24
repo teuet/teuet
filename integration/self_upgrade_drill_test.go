@@ -49,7 +49,7 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 		check(t, err)
 		check(t, os.Symlink(path, filepath.Join(toolDir, name)))
 	}
-	fleet := openFleet(t, t.TempDir(), "upgrade")
+	fleet := openFleet(t, t.TempDir())
 	fleet.configure(kernel.Config{TargetVersion: newVersion})
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	const invite = "fixture-invite"

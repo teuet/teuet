@@ -46,7 +46,7 @@ type fleet struct {
 
 func newFleet(t *testing.T) *fleet {
 	t.Helper()
-	f := openFleet(t, t.TempDir(), "m1")
+	f := openFleet(t, t.TempDir())
 	gm := genome.New(f.ids)
 	f.configure(kernel.Config{Dispatch: dispatch.NewWithGenome(f.ids, gm), Genome: gm})
 	ctx := t.Context()
@@ -57,11 +57,11 @@ func newFleet(t *testing.T) *fleet {
 	return f
 }
 
-func openFleet(t *testing.T, root, prefix string) *fleet {
+func openFleet(t *testing.T, root string) *fleet {
 	t.Helper()
 	path := filepath.Join(root, "ledger.sqlite")
 	db := openTestLedger(t, path)
-	id := &ids{prefix: prefix}
+	id := newIDs(t)
 	return &fleet{t: t, db: db, path: path, clock: &clock{at: fleetStart}, ids: id, broker: broker.New(id), nonces: make(map[domain.ID]string)}
 }
 
