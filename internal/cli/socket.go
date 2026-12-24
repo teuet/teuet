@@ -100,7 +100,7 @@ func (s *operator) handleCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status, rejection := steerStatus(res)
-	writeResult(w, status, response{Text: res.text, Error: rejection}, res.data, "could not encode command result")
+	writeResult(w, r, status, response{Text: res.text, Error: rejection}, res.data, "could not encode command result")
 }
 
 func steerStatus(res opResult) (int, string) {
@@ -115,9 +115,10 @@ func steerStatus(res opResult) (int, string) {
 	return http.StatusOK, ""
 }
 
-func writeResult(w http.ResponseWriter, status int, message response, result any, onError string) {
+func writeResult(w http.ResponseWriter, r *http.Request, status int, message response, result any, onError string) {
 	data, err := encodeNoEscape(result)
 	if err != nil {
+		api.LogFailure(r, err)
 		writeResponse(w, http.StatusInternalServerError, response{Error: onError})
 		return
 	}

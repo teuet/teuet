@@ -25,6 +25,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}
 	var tokens int64
 	var tokenParts domain.TokenParts
+	var shortcuts map[domain.Shortcut]string // of the first part, the only one that continues a session
 	var cost float64
 	basis := domain.BasisMeasured
 	tokensKnown, costKnown := true, true
@@ -69,7 +70,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		one.PathClaims = []domain.PathClaim{claim}
 		part := a.executeRuntimeRun(ctx, partRun, one, roots)
 		if i == 0 {
-			tokenParts = part.TokenParts
+			tokenParts, shortcuts = part.TokenParts, part.Shortcuts
 		} else {
 			tokenParts = tokenParts.Add(part.TokenParts)
 		}
@@ -153,7 +154,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	if !changed {
 		failReceipt(&receipt, plugin.ErrorFailure, "%s", noCommitMessage)
 	}
-	receipt.TokenParts = tokenParts
+	receipt.TokenParts, receipt.Shortcuts = tokenParts, shortcuts
 	if tokensKnown {
 		receipt.Tokens = &tokens
 	}

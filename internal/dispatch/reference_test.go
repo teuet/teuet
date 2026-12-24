@@ -48,7 +48,7 @@ func TestReferenceLimits(t *testing.T) {
 				}
 				text = strings.Replace(text, FilesMark(id), strings.Repeat("p", referencePathCap), 1)
 			}
-			if len(text) > referenceCap || !utf8.ValidString(text) {
+			if len(text) > workerReferenceCap || !utf8.ValidString(text) {
 				t.Errorf("the block has %d bytes, valid %t", len(text), utf8.ValidString(text))
 			}
 			for item := range strings.SplitSeq(text, "\nItem ") {

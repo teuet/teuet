@@ -144,6 +144,10 @@ func (rt router) writes() {
 	post(rt, "POST /api/v1/dossiers/{id}/await", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, _ struct{}) (domain.Dossier, error) {
 		return svc.AwaitDossier(r.Context(), auth.Principal, domain.ID(r.PathValue("id")))
 	})
+	post(rt, "POST /api/v1/dossiers/{id}/read", planners|headless, func(r *http.Request, auth domain.AuthenticatedPrincipal, _ struct{}) (success, error) {
+		err := svc.RecordItemRead(r.Context(), auth.Principal, domain.ID(r.PathValue("id")))
+		return success{OK: err == nil}, err
+	})
 	post(rt, "POST /api/v1/limits", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req limitRequest) (success, error) {
 		err := svc.SetRunLimit(r.Context(), auth.Principal, req.Scope, req.Max, req.setting())
 		return success{OK: err == nil}, err
@@ -194,7 +198,7 @@ func (rt router) writes() {
 	command(rt, "POST /api/v1/rules/{id}/again", planners, svc.RepeatRule,
 		func(req *kernel.RepeatRuleRequest) *domain.ID { return &req.RuleID })
 	command(rt, "POST /api/v1/autonomy", human, svc.SetAutonomy, nil)
-	command(rt, "POST /api/v1/defects", human, optionalAction(svc, defectCommand.ReportDefect), nil)
+	command(rt, "POST /api/v1/defects", planners, optionalAction(svc, defectCommand.ReportDefect), nil)
 	command(rt, "POST /api/v1/budget", human, optionalCommand(svc, capCommand.SetRollingCap), nil)
 	command(rt, "POST /api/v1/nodes/retire", human, acknowledge(svc.RetireNode), nil)
 	command(rt, "POST /api/v1/eval-cases", human, svc.AddEvalCase, nil)
@@ -213,21 +217,21 @@ func (rt router) writes() {
 func (s *Server) applySteer(w http.ResponseWriter, r *http.Request, auth domain.AuthenticatedPrincipal) {
 	req, err := readJSON[steer.Request](w, r)
 	if err != nil {
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
 	if err := bindID(&req.DossierID, domain.ID(r.PathValue("id"))); err != nil {
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
 	if role(auth) == headless && (req.Scope == domain.SteerCancel || req.OnBehalfOf != nil || req.SourceMsgID != "") {
-		writeError(w, errForbidden)
+		writeError(w, r, errForbidden)
 		return
 	}
 	call := optionalCommand(s.cfg.Service, steerCommand.ApplySteer)
 	result, err := call(r.Context(), auth.Principal, req)
 	if err != nil {
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
 	var failure *rpcError
@@ -237,15 +241,15 @@ func (s *Server) applySteer(w http.ResponseWriter, r *http.Request, auth domain.
 	case steer.RateLimited:
 		failure = &rpcError{http.StatusTooManyRequests, "rate_limited", result.RateLimitMessage()}
 	default:
-		writeJSON(w, http.StatusOK, result)
+		writeJSON(w, r, http.StatusOK, result)
 		return
 	}
 	data, err := json.Marshal(result)
 	if err != nil {
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, failure.status, rpcEnvelope{Error: failure.message, Code: failure.code, Result: data})
+	writeJSON(w, r, failure.status, rpcEnvelope{Error: failure.message, Code: failure.code, Result: data})
 }
 
 func (s *Server) recordVerdict(r *http.Request, auth domain.AuthenticatedPrincipal, req kernel.VerdictRequest) (domain.Verdict, error) {

@@ -97,6 +97,16 @@ const ReasonForbiddenCommitMessage = "forbidden_commit_message"
 // ReasonRebaseConflict identifies a confirmed replay conflict.
 const ReasonRebaseConflict = "rebase_conflict"
 
+// MaxConflictPaths is how many conflicting files a correction names. A node reports at most
+// one more, which tells L0 that the list goes on.
+const MaxConflictPaths = 50
+
+// TextConflict is the ErrTextConflict that carries the files Git left unmerged.
+type TextConflict struct{ Paths []string }
+
+func (e *TextConflict) Error() string { return ErrTextConflict.Error() }
+func (e *TextConflict) Unwrap() error { return ErrTextConflict }
+
 // ReasonCombinedFailure is the stable ledger reason of a candidate whose replayed tree fails
 // tests that pass on the candidate alone and on the protected tip (SPEC §4.9). The reason
 // continues with the tested tip and the failures, see CombinedFailure.Reason.
@@ -215,7 +225,7 @@ type FenceCheckResult struct {
 // Fence is the kernel fencing client invoked before any protected-ref update and after completion or timeout (SPEC §4.10, §8.6).
 type Fence interface {
 	Check(ctx context.Context, req FenceCheckRequest) (FenceCheckResult, error)
-	RecordOutcome(ctx context.Context, opID domain.Hash, runID domain.ID, leaseEpoch int64, state domain.SideEffectState, resultRef, reason string) error
+	RecordOutcome(ctx context.Context, opID domain.Hash, runID domain.ID, leaseEpoch int64, state domain.SideEffectState, resultRef, reason string, conflictPaths ...string) error
 }
 
 // RunResult is what happened to the candidate of one merge (SPEC §4.9–§4.10).

@@ -577,3 +577,42 @@ func TestStandardMergeAuthorizationRequiresApprovedReview(t *testing.T) {
 		})
 	}
 }
+
+// TestBreakerHoldsOtherEffectsOfRelatedWork: a deployment changes no file to compare, so after a
+// defect the key result or a repository without paths_hint still relates it to the defective item.
+func TestBreakerHoldsOtherEffectsOfRelatedWork(t *testing.T) {
+	target := func(repo domain.ID, hints ...string) []domain.RepoTarget {
+		return []domain.RepoTarget{{RepoID: repo, PathsHint: hints}}
+	}
+	for _, tc := range []struct {
+		name            string
+		sameKR          bool
+		landed, waiting []domain.RepoTarget
+		shared          string // empty when the deployment proceeds
+	}{
+		{"the same key result", true, nil, nil, "the key result"},
+		{"a repository without a hint", false, target("repo-1"), target("repo-1", "pkg/a"), "the repository"},
+		{"the same hint", false, target("repo-1", "pkg/a"), target("repo-1", "pkg/a"), "pkg/a"},
+		{"other hints", false, target("repo-1", "pkg/a"), target("repo-1", "pkg/b"), ""},
+		{"another repository", false, target("repo-1"), target("repo-2"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ff := newFleetFixture(t)
+			defect, d := ff.create(), ff.create()
+			defect.RepoTargets, d.RepoTargets = tc.landed, tc.waiting
+			if !tc.sameKR {
+				d.KRID = "kr-other"
+			}
+			put(&ff.db.tx.dossiers, defect.ID, defect)
+			put(&ff.db.tx.sideEffects, "op-deploy", domain.SideEffect{OpID: "op-deploy", DossierID: defect.ID,
+				Action: domain.ActionDeploy, Target: "place", State: domain.SideEffectCommitted, RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at})
+			defectEvent(t, ff, defect)
+			c := command{s: ff.svc.(*service), ctx: t.Context(), tx: &ff.db.tx, actor: l0, at: ff.clock.at}
+			got := unwrap(c.escapedDefect(d, domain.SideEffect{DossierID: d.ID, Action: domain.ActionDeploy, Target: "place"}, time.Hour))(t)
+			equal(t, "held", got != "", tc.shared != "")
+			if !strings.Contains(got, tc.shared) {
+				t.Errorf("%q does not name %s", got, tc.shared)
+			}
+		})
+	}
+}

@@ -58,6 +58,61 @@ func TestIsolateUserConfigPassesProjectOnlyArgs(t *testing.T) {
 	}
 }
 
+// TestIsolatedCallResumesSession runs two calls with isolate_user_config on: the second
+// continues the session of the first, and neither sees the owner's settings or sessions.
+func TestIsolatedCallResumesSession(t *testing.T) {
+	userHome := t.TempDir()
+	realHome := filepath.Join(userHome, ".codex")
+	for _, name := range []string{".agents/skills/own/SKILL.md", ".codex/AGENTS.md", ".codex/config.toml",
+		".codex/sessions/2026/01/01/rollout-1-thr-personal.jsonl"} {
+		path := filepath.Join(userHome, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("personal"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := writeScript(t, t.TempDir(), "codex", `#!/bin/sh
+cat > /dev/null
+day="$CODEX_HOME/sessions/2026/01/02"
+if grep -rqs personal "$CODEX_HOME/" "$HOME/"; then echo "personal files are visible" >&2; exit 1; fi
+case "$*" in *"shell_environment_policy.set.HOME=\"$OWNER_HOME\""*) ;; *) echo "commands lost the owner's home" >&2; exit 1 ;; esac
+case "$*" in
+*"resume thr-1 -") [ -f "$day/rollout-2-thr-1.jsonl" ] || { echo "no rollout found for thread id thr-1" >&2; exit 1; } ;;
+*) mkdir -p "$day" && echo '{}' > "$day/rollout-2-thr-1.jsonl" ;;
+esac
+echo '{"type":"thread.started","thread_id":"thr-1"}'
+echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
+`)
+	adapter := &codexAdapter{binary: bin}
+	req := plugin.StartRequest{RunID: "r1", CWD: t.TempDir(), Env: map[string]string{
+		"HOME":                          userHome,
+		"OWNER_HOME":                    userHome,
+		"CODEX_HOME":                    realHome,
+		runtimecli.IsolateUserConfigEnv: "1",
+	}}
+	call := func(run func(context.Context, plugin.StartRequest, func(plugin.Event) error) error) {
+		t.Helper()
+		if err := run(context.Background(), req, func(ev plugin.Event) error {
+			if ev.SessionID != "" {
+				req.SessionID = ev.SessionID
+			}
+			if ev.Error != nil {
+				t.Errorf("error event: %+v", ev.Error)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call(adapter.Start)
+	call(adapter.Resume)
+	if req.SessionID != "thr-1" {
+		t.Fatalf("session = %q, want thr-1", req.SessionID)
+	}
+}
+
 func envValue(env []string, key string) string {
 	for _, entry := range env {
 		if name, value, ok := strings.Cut(entry, "="); ok && name == key {

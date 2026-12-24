@@ -1073,7 +1073,7 @@ queue:
 		}
 		var spaceContext string
 		if leased.Role == domain.RunWorker || leased.Role == domain.RunReviewer || leased.Role == domain.RunCoordinator {
-			knownVer, knownText, err := loadSpaceContext(ctx, tx)
+			knownVer, knownText, err := loadSpaceContext(ctx, tx, leased.Role)
 			if err != nil {
 				return PullResult{}, err
 			}
@@ -2425,7 +2425,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	var knownText string
 	if run.Role == domain.RunWorker || run.Role == domain.RunReviewer {
 		var err error
-		if _, knownText, err = loadSpaceContext(ctx, tx); err != nil {
+		if _, knownText, err = loadSpaceContext(ctx, tx, run.Role); err != nil {
 			return "", err
 		}
 	}
@@ -2651,7 +2651,11 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			if len(hints) == 0 {
 				fmt.Fprintf(&b, "- %s: (whole repository)\n", t.RepoID)
 			} else {
-				fmt.Fprintf(&b, "- %s: %s\n", t.RepoID, strings.Join(hints, ", "))
+				paths := strings.Join(hints, ", ")
+				if run.Role == domain.RunWorker {
+					paths = cut(paths, workerPathsCap, fmt.Sprintf(" [cut; run: teuet dossier show %s]", d.ID))
+				}
+				fmt.Fprintf(&b, "- %s: %s\n", t.RepoID, paths)
 			}
 		}
 		if len(open) < len(d.RepoTargets) {
@@ -2765,7 +2769,11 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	}
 	review := run.Role == domain.RunReviewer && !run.CommentReview() && !isDesignReview
 	if review || run.Role == domain.RunWorker && !shadow && !rebaseOnly {
-		claims, err := renderClaims(ctx, tx, *d)
+		claimsCap := referenceCap
+		if !review {
+			claimsCap = workerClaimsCap
+		}
+		claims, err := renderClaims(ctx, tx, *d, claimsCap)
 		if err != nil {
 			return "", err
 		}
@@ -2788,6 +2796,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		}
 		for _, rule := range bc.GlobalRules {
 			fmt.Fprintf(&b, "Rule: %s\n", rule.Text)
+		}
+		if bc.Omitted > 0 {
+			fmt.Fprintf(&b, "%d more learned rules apply; run: teuet rules\n", bc.Omitted)
 		}
 		if run.Role == domain.RunAuditor {
 			lenses, err := genome.LiveAuditLenses(ctx, tx, genome.AuditLensContents(bc.Lenses))
@@ -2916,6 +2927,9 @@ func infoNotes(ctx context.Context, tx store.Reader, id domain.ID, goalAt time.T
 		case s.CreatedAt.After(goalAt) && (s.Author.Kind == domain.PrincipalHuman || s.Author.Kind == domain.PrincipalL3):
 			later = append(later, note)
 		case len(older) < infoNotesCap:
+			if s.Live { // the view of an item lists only these
+				note = cut(note, workerNoteCap, fmt.Sprintf(" [cut; run: teuet dossier show --json %s]", id))
+			}
 			older = append(older, note)
 		}
 	}
@@ -3372,7 +3386,8 @@ func triggeredExclusions(ctx context.Context, r store.Reader, run domain.Run, po
 	return slices.Compact(out), nil
 }
 
-func loadSpaceContext(ctx context.Context, r store.Reader) (int, string, error) {
+// loadSpaceContext renders the page of what is known. A worker gets its newest entries that fit.
+func loadSpaceContext(ctx context.Context, r store.Reader, role domain.RunRole) (int, string, error) {
 	if r == nil {
 		return 0, "", nil
 	}
@@ -3387,7 +3402,15 @@ func loadSpaceContext(ctx context.Context, r store.Reader) (int, string, error) 
 	if err != nil {
 		return 0, "", err
 	}
-	return page.Version, domain.RenderKnown(page), nil
+	text, omitted := domain.RenderKnown(page), 0
+	for role == domain.RunWorker && len(text) > workerKnownCap && len(page.Entries) > 1 {
+		page.Entries, omitted = page.Entries[1:], omitted+1
+		text = domain.RenderKnown(page)
+	}
+	if omitted > 0 {
+		text += fmt.Sprintf("%d older entries hold too; run: teuet known\n", omitted)
+	}
+	return page.Version, text, nil
 }
 
 // A queued coordinator pack is stored before its lease; the active coordinator template and

@@ -514,3 +514,92 @@ func TestSmallSReasonPerDeliveryAndReviewStage(t *testing.T) {
 		equal(t, "landed-before-stage review skip reason", r2.SkipReason, "landed_before_stage")
 	})
 }
+
+func stageOnBoard(t *testing.T, svc Service, id domain.ID, stage domain.PipelineStage) domain.PipelineStep {
+	t.Helper()
+	for _, lane := range unwrap(svc.BoardView(t.Context()))(t).Lanes {
+		for _, kr := range lane.KeyResults {
+			for _, cell := range kr.Rows {
+				for _, st := range cell.Pipeline {
+					if cell.DossierID == id && st.Stage == stage {
+						return st
+					}
+				}
+			}
+		}
+	}
+	t.Fatalf("no %s stage for %s", stage, id)
+	return domain.PipelineStep{}
+}
+
+// TestReviewStageShowsTheEffectiveDecision replays the receipts of a small delivery whose proof is
+// lost when its verifier runs again: the skip turns into a review, whose approval is then shown.
+func TestReviewStageShowsTheEffectiveDecision(t *testing.T) {
+	ctx := t.Context()
+	ff, d, commit := setupSmallS(t, []domain.Check{
+		{ID: "plain", Kind: domain.CheckProbe, Spec: "go vet ./...", Required: true},
+		{ID: "proves", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true, FailOnBase: true},
+	}, 12)
+	pull := func(role domain.RunRole) domain.Run {
+		t.Helper()
+		for range 4 {
+			res := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+			if res.Run != nil && res.Run.Role == role {
+				return *res.Run
+			}
+			ff.clock.at = ff.clock.at.Add(environmentRetryBackoff[0])
+			check(t, ff.svc.Sweep(ctx))
+		}
+		t.Fatalf("no %s to lease", role)
+		return domain.Run{}
+	}
+	verified := func(run domain.Run, name string, plain, proves domain.VerificationResult) {
+		t.Helper()
+		log := artifact(domain.ArtifactLog, name)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{log},
+			Probes: []ProbeEvidence{
+				{DeliverySHA256: commit.SHA256, CheckID: "plain", EvidenceSHA256: log.SHA256, Result: plain},
+				{DeliverySHA256: commit.SHA256, CheckID: "proves", EvidenceSHA256: log.SHA256, Result: proves},
+			},
+		}))(t)
+	}
+	verified(pull(domain.RunVerifier), "first", domain.VerificationInconclusive, domain.VerificationPass)
+	st := stageOnBoard(t, ff.svc, d.ID, domain.StageReview)
+	equal(t, "status after the proof", st.Status, domain.PipelineSkipped)
+	equal(t, "skip reason after the proof", st.SkipReason, dispatch.ReasonSmallDeliverySkipsReviewer)
+
+	verified(pull(domain.RunVerifier), "second", domain.VerificationPass, domain.VerificationInconclusive)
+	st = stageOnBoard(t, ff.svc, d.ID, domain.StageReview)
+	equal(t, "status without the proof", st.Status, domain.PipelinePending)
+	equal(t, "reason of the review", st.ReviewReason, dispatch.ReasonSmallDeliveryFailOnBaseUnproven)
+
+	approve := dispositionReceipt(t, pull(domain.RunReviewer), commit.SHA256, domain.DecisionApprove)
+	approve.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "review")}
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, approve))(t)
+	st = stageOnBoard(t, ff.svc, d.ID, domain.StageReview)
+	equal(t, "status after the approval", st.Status, domain.PipelinePassed)
+	equal(t, "decision", st.ReviewDecision, domain.DecisionApprove)
+
+	ff, d, _ = setupSmallS(t, []domain.Check{{ID: "c1", Kind: domain.CheckProbe, Spec: "true", Required: true}}, 5)
+	equal(t, "reason of a review required from the start", stageOnBoard(t, ff.svc, d.ID, domain.StageReview).ReviewReason, dispatch.ReasonSmallDeliveryNoFailOnBase)
+}
+
+func TestReviewStageIsAboutTheCurrentDelivery(t *testing.T) {
+	verdict := func(hash domain.Hash, decision domain.Decision) []domain.Verdict {
+		return []domain.Verdict{{ArtifactSHA256: hash, Decision: decision, Provenance: domain.VerdictAgent}}
+	}
+	queued := []domain.Run{{ID: "review-2", Role: domain.RunReviewer}}
+	for _, tc := range []struct {
+		name  string
+		facts dossierFacts
+		want  domain.PipelineStatus
+	}{
+		{"rejected", dossierFacts{delivery: "new", verdicts: verdict("new", domain.DecisionReject)}, domain.PipelineFailed},
+		{"the rejection was of an earlier delivery", dossierFacts{delivery: "new", verdicts: verdict("old", domain.DecisionReject)}, domain.PipelinePending},
+		{"an approval kept through a rebase", dossierFacts{delivery: "new", verdicts: verdict("old", domain.DecisionApprove)}, domain.PipelinePassed},
+		{"a new review is queued", dossierFacts{delivery: "new", verdicts: verdict("old", domain.DecisionApprove), runs: queued}, domain.PipelinePending},
+	} {
+		equal(t, tc.name, reviewStep(&tc.facts).Status, tc.want)
+	}
+}

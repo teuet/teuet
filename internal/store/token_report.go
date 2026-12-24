@@ -120,7 +120,7 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
 	window := facts + `, usage AS (
   SELECT stage,waste,cause,id,tokens,input_tokens,cache_read_tokens,output_tokens,CAST(NULL AS TEXT) AS unavailable,working_seconds,waiting_seconds
   FROM facts WHERE COALESCE(ended_at,queued_at) >= ? AND COALESCE(ended_at,queued_at) < ?
-  UNION ALL SELECT 'supervisor', NULL, NULL, entity_id || ':' || ` + hosted("token_increase", "session") + ", " +
+  UNION ALL SELECT 'supervisor', NULL, CASE WHEN ` + hosted("token_increase", "item") + ` IS NULL THEN 'not_assigned' END, entity_id || ':' || ` + hosted("token_increase", "session") + ", " +
 		hostedNumber("tokens") + ", " + hostedNumber("input") + ", " + hostedNumber("cache_read") + ", " + hostedNumber("output") + ", " +
 		hosted("hosted_token_usage", "unavailable") + ", NULL, NULL FROM events WHERE kind='hosted_l3.token_usage' AND at >= ? AND at < ?)"
 	groups, err := readList(ctx, r.tx, scanTokenGroup, window+`
@@ -133,7 +133,7 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
  FROM usage GROUP BY stage
  UNION ALL SELECT waste,COUNT(*),SUM(tokens),NULL,NULL,NULL,'',NULL,NULL FROM usage WHERE waste IS NOT NULL GROUP BY waste
  UNION ALL SELECT 'cause:' || cause,COUNT(*),SUM(tokens),NULL,NULL,NULL,'',NULL,NULL FROM usage
-  WHERE cause IN ('rejected','conflict','failed_check','goal_changed','interrupted') GROUP BY cause`, to, from, to, from, to)
+  WHERE cause IN ('rejected','conflict','failed_check','goal_changed','interrupted','not_assigned') GROUP BY cause`, to, from, to, from, to)
 	if err != nil {
 		return view, err
 	}
@@ -164,6 +164,7 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
 		}
 		view.FurtherRounds = append(view.FurtherRounds, group)
 	}
+	view.SupervisorNotAssigned = byName["cause:not_assigned"].Tokens
 	for _, name := range []string{"failed", "cancelled", "lease_lost", "rejected"} {
 		view.Waste = append(view.Waste, tokenGroup(byName, name))
 	}

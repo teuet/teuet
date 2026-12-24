@@ -186,19 +186,18 @@ func TestNodeServiceKeepsHome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("filepath.Abs: %v", err)
 	}
-	spec, err := buildServiceSpec(nodeServiceConfig{}, "/opt/teuet/teuet", "/usr/bin", relHome)
-	if err != nil {
-		t.Fatalf("buildServiceSpec relative: %v", err)
-	}
-	unit := renderSystemdUnit(spec)
-	wantExec := "ExecStart=/opt/teuet/teuet --home " + wantAbs + " node run"
-	if !containsLine(unit, wantExec) {
-		t.Errorf("relative home unit missing %q; got:\n%s", wantExec, unit)
-	}
-	plist := renderLaunchdPlist(spec)
-	wantArgs := "\t\t<string>/opt/teuet/teuet</string>\n\t\t<string>--home</string>\n\t\t<string>" + wantAbs + "</string>\n\t\t<string>node</string>\n\t\t<string>run</string>\n"
-	if !containsLine(plist, wantArgs) {
-		t.Errorf("relative home plist missing %q; got:\n%s", wantArgs, plist)
+	for _, hostL3 := range []bool{false, true} {
+		spec, err := buildServiceSpec(nodeServiceConfig{HostL3: hostL3}, "/opt/teuet/teuet", "/usr/bin", relHome)
+		if err != nil {
+			t.Fatalf("buildServiceSpec relative: %v", err)
+		}
+		unit, plist := renderSystemdUnit(spec), renderLaunchdPlist(spec)
+		if want := "ExecStart=/opt/teuet/teuet --home " + wantAbs + " node run"; !containsLine(unit, want) {
+			t.Errorf("relative home unit missing %q; got:\n%s", want, unit)
+		}
+		if want := "\t\t<string>--home</string>\n\t\t<string>" + wantAbs + "</string>\n"; !containsLine(plist, want) {
+			t.Errorf("relative home plist missing %q; got:\n%s", want, plist)
+		}
 	}
 }
 

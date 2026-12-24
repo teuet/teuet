@@ -373,6 +373,14 @@ type HostedL3Heartbeat struct {
 	// ContextUnavailableReason names why ContextLeftPct is nil (e.g. "transcript_unavailable",
 	// "unknown_context_window"), empty whenever a percentage is available (SPEC §8.3, requirement 4).
 	ContextUnavailableReason string `json:"context_unavailable_reason,omitempty"`
+	// Usage holds the last token reading of each reported session, the start of the next increase.
+	Usage []HostedUsageReading `json:"usage,omitempty"`
+}
+
+// HostedUsageReading is a measured token reading and when L0 last got it.
+type HostedUsageReading struct {
+	HostedTokenUsage
+	At time.Time `json:"at"`
 }
 
 // HostedL3Report is a node's per-heartbeat fact about the member's L3 session it is
@@ -403,6 +411,8 @@ type HostedTokenUsage struct {
 	Tokens      *int64 `json:"tokens,omitempty"`
 	Final       bool   `json:"final,omitempty"`
 	Unavailable string `json:"unavailable,omitempty"`
+	// Item is set by L0 on a recorded increase whose ground is one item (SPEC §8.3).
+	Item ID `json:"item,omitempty"`
 }
 
 type HostedL3Report struct {
@@ -714,6 +724,7 @@ const (
 	WakeClosedFindings    WakeCause = "closed_findings"
 	WakeL2Transfer        WakeCause = "l2_transfer"
 	WakeItemStopped       WakeCause = "item_stopped"
+	WakeRefusedTwice      WakeCause = "refused_twice"
 	WakeAwaited           WakeCause = "awaited"
 	WakeKRClosed          WakeCause = "kr_closed"
 	WakeHumanWord         WakeCause = "human_word"
@@ -746,8 +757,9 @@ var WakeRules = map[WakeCause]WakeRule{
 	WakeL3Request:         {"", 0, "l2", "the supervisor asks for it"},
 	WakeL2Transfer:        {"", 0, "l3", "L2 transfers an item or spends its wake limit"},
 	WakeItemStopped:       {"", 0, "l3", "an item stops or is parked"},
-	WakeAwaited:           {"", 0, "l3", "an item marked with teuet await reaches a result"},
-	WakeKRClosed:          {"", 0, "l3", "all items of a key result are closed"},
+	WakeRefusedTwice:      {"", 0, "l3", "a delivery is refused for the second time in a goal revision"},
+	WakeAwaited:           {"", 0, "l3", "an item marked with teuet await is closed, together with other news within a minute"},
+	WakeKRClosed:          {"", 0, "l3", "all items of a key result are closed, together with other news within a minute"},
 	WakeHumanWord:         {"", 0, "l3", "a person writes a note, steer, verdict, or answer"},
 	WakeInbox:             {"", 0, "l3", "an alert, finding, question, remark, or transfer addressed to the supervisor"},
 	WakeItemClosed:        {"include title and result in the next summary", 0, "summary", "with the next wake or after 30 minutes"},

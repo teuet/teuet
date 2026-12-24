@@ -231,7 +231,7 @@ func TestContextLeftFromRealSessionTranscript(t *testing.T) {
 	}
 }
 
-const compactBoundaryFixture = `{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"manual","preTokens":840687,"postTokens":17628}}` + "\n"
+const compactBoundaryFixture = `{"type":"system","subtype":"compact_boundary","uuid":"first","compactMetadata":{"trigger":"manual","preTokens":840687,"postTokens":17628}}` + "\n"
 
 func TestCompactBoundaryReplacesStaleUsage(t *testing.T) {
 	const stale = `{"message":{"usage":{"input_tokens":840687}}}` + "\n"
@@ -331,7 +331,7 @@ func TestClaudeTokenUsageAcrossCompaction(t *testing.T) {
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	contextTokens, reason, usage := readClaudeTranscript(path)
+	contextTokens, reason, _, usage := readClaudeTranscript(path)
 	if contextTokens != 5 || reason != "" || usage.Tokens == nil || *usage.Tokens != 19 ||
 		*usage.Input != 6 || *usage.CacheRead != 10 || *usage.Output != 3 {
 		t.Fatalf("context %d (%s), usage %+v", contextTokens, reason, usage)
@@ -341,7 +341,7 @@ func TestClaudeTokenUsageAcrossCompaction(t *testing.T) {
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, usage = readClaudeTranscript(path)
+	_, _, _, usage = readClaudeTranscript(path)
 	if usage.Tokens == nil || *usage.Tokens != 28 || *usage.Input != 13 || *usage.CacheRead != 10 || *usage.Output != 5 {
 		t.Fatalf("usage after resume %+v", usage)
 	}

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -79,10 +80,10 @@ func clientIP(r *http.Request) string {
 // load against a non-demo server never logs a 404; demoConfigResponse.Demo carries the answer.
 func (s *Server) demoConfig(w http.ResponseWriter, r *http.Request) {
 	if !s.cfg.Demo {
-		writeJSON(w, http.StatusOK, demoConfigResponse{})
+		writeJSON(w, r, http.StatusOK, demoConfigResponse{})
 		return
 	}
-	writeJSON(w, http.StatusOK, demoConfigResponse{Demo: true, SiteKey: s.cfg.TurnstileSiteKey})
+	writeJSON(w, r, http.StatusOK, demoConfigResponse{Demo: true, SiteKey: s.cfg.TurnstileSiteKey})
 }
 
 // demoEntry serves POST /api/v1/auth/demo: anonymous entry into the read-only demo (SPEC §14.4).
@@ -95,27 +96,27 @@ func (s *Server) demoEntry(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientIP(r)
 	if !s.demoLimiter.allow(ip, s.now()) {
-		writeError(w, errDemoRateLimit)
+		writeError(w, r, errDemoRateLimit)
 		return
 	}
 	if s.cfg.TurnstileSiteKey != "" {
 		req, err := readJSON[demoEntryRequest](w, r)
 		if err != nil {
-			writeError(w, err)
+			writeError(w, r, err)
 			return
 		}
 		if s.cfg.TurnstileVerify == nil {
-			writeError(w, errInternal)
+			writeError(w, r, errors.New("demo entry has no Turnstile verifier"))
 			return
 		}
 		ok, err := s.cfg.TurnstileVerify(r.Context(), req.TurnstileToken, ip)
 		if err != nil || !ok {
-			writeError(w, errForbidden)
+			writeError(w, r, errForbidden)
 			return
 		}
 	}
 	s.setDemoSession(w, r)
-	writeJSON(w, http.StatusOK, AuthMeResponse{Auth: domain.AuthenticatedPrincipal{Principal: demoViewer, Owner: demoViewer.ID}})
+	writeJSON(w, r, http.StatusOK, AuthMeResponse{Auth: domain.AuthenticatedPrincipal{Principal: demoViewer, Owner: demoViewer.ID}})
 }
 
 const turnstileVerifyURL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"

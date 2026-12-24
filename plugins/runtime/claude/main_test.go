@@ -119,6 +119,24 @@ func TestIsolateUserConfigPassesProjectOnlyArgs(t *testing.T) {
 	}
 }
 
+// The connectors of the owner's account come from no setting source, so an environment switch keeps
+// them out of an isolated run, and only out of that.
+func TestIsolateUserConfigLeavesOutAccountConnectors(t *testing.T) {
+	t.Setenv("ENABLE_CLAUDEAI_MCP_SERVERS", "")
+	dir := t.TempDir()
+	seen := filepath.Join(dir, "seen")
+	bin := writeScript(t, dir, "claude", "#!/bin/sh\ncat >/dev/null\nprintf '%s' \"$ENABLE_CLAUDEAI_MCP_SERVERS\" > \""+seen+"\"\n")
+	for isolate, want := range map[string]string{"1": "false", "": ""} {
+		req := plugin.StartRequest{CWD: dir, Env: map[string]string{runtimecli.IsolateUserConfigEnv: isolate}}
+		if err := (&claudeAdapter{binary: bin}).Start(t.Context(), req, func(plugin.Event) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(seen); err != nil || string(got) != want {
+			t.Errorf("isolate %q: connectors switch = %q, %v; want %q", isolate, got, err, want)
+		}
+	}
+}
+
 func TestClaudeProbeAndExecution(t *testing.T) {
 	dir := t.TempDir()
 	fixedNow := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)

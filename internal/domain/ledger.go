@@ -561,6 +561,8 @@ const (
 	// and where they went (SPEC §8.3). ReasonCode is the handle, the change "text" the words.
 	EventSupervisorTold       EventKind = "supervisor.told"
 	EventSupervisorWordClosed EventKind = "supervisor.word_closed"
+	// EventSupervisorReadItem records that a supervisor ran `teuet show` on the item in RelatedIDs.
+	EventSupervisorReadItem EventKind = "supervisor.read_item"
 
 	EventTokenIssued   EventKind = "token.issued"
 	EventTokenRevoked  EventKind = "token.revoked"
@@ -581,6 +583,7 @@ const (
 	// RunSilentPrefix starts the receipt message of a worker run the node ended for silence (SPEC §8.3).
 	RunSilentPrefix                 = "run_silent"
 	ReceiptErrorMessageField        = "error_message"
+	ReceiptShortcutsField           = "shortcuts" // Run.Shortcuts
 	SideEffectAuthorizationRequired = "authorization_required"
 )
 
@@ -609,6 +612,7 @@ type EventDetail struct {
 	ArtifactHashes    []Hash             `json:"artifact_hashes,omitempty"`
 	ActiveCorrection  bool               `json:"active_correction,omitempty"`
 	HumanIntervention bool               `json:"human_intervention,omitempty"`
+	BySupervisor      bool               `json:"by_supervisor,omitempty"` // a person's credential with a proven supervisor session
 	ReasonCode        string             `json:"reason_code,omitempty"`
 	AuditCategory     AuditCategory      `json:"audit_category,omitempty"`
 	BlindSampleID     *ID                `json:"blind_sample_id,omitempty"`

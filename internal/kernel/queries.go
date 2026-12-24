@@ -291,11 +291,15 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 				runs[i].ReviewerIndependence = ""
 			}
 			for _, change := range completion.Changes {
-				if change.Field == domain.ReceiptErrorMessageField {
-					if err := json.Unmarshal(change.After, &runs[i].ErrorMessage); err != nil {
-						return domain.DossierView{}, err
-					}
-					break
+				var err error
+				switch change.Field {
+				case domain.ReceiptErrorMessageField:
+					err = json.Unmarshal(change.After, &runs[i].ErrorMessage)
+				case domain.ReceiptShortcutsField:
+					err = json.Unmarshal(change.After, &runs[i].Shortcuts)
+				}
+				if err != nil {
+					return domain.DossierView{}, err
 				}
 			}
 		}
@@ -356,6 +360,10 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 				return domain.DossierView{}, err
 			}
 		}
+		usage, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventHostedTokenUsage}})
+		if err != nil {
+			return domain.DossierView{}, err
+		}
 		folded, foldedRuns, err := foldedAttempts(ctx, r, d.ID)
 		if err != nil {
 			return domain.DossierView{}, err
@@ -394,6 +402,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			ReopenedCount:   tally.Reopened,
 			Runs:            domain.NonNilSlice(runs),
 			FoldedRuns:      foldedRuns,
+			Tokens:          domain.TokensByItem([]domain.Dossier{d}, runs, usage)[d.ID],
 			Artifacts:       artifacts,
 			ArtifactLinks:   domain.NonNilSlice(links),
 			ProbeResults:    domain.NonNilSlice(probes),
@@ -623,6 +632,7 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 			AsOf:            asOf,
 			Status:          statusLines(w),
 			People:          peopleLines(w),
+			Shortcuts:       shortcutCounts(w.rows, asOf.Add(-24*time.Hour)),
 			Deadlines:       dueEntries(w.goals),
 			Waiting:         domain.Measured(w.waits, asOf),
 			ActiveRuns:      domain.Measured(active, asOf),

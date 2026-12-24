@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 
@@ -70,7 +71,7 @@ var rpcErrors = []struct {
 	{store.ErrReadOnly, "unavailable", http.StatusServiceUnavailable},
 }
 
-func writeError(w http.ResponseWriter, err error) {
+func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var failure *rpcError
 	if !errors.As(err, &failure) {
 		failure = errInternal
@@ -81,7 +82,18 @@ func writeError(w http.ResponseWriter, err error) {
 			}
 		}
 	}
-	writeJSON(w, failure.status, rpcEnvelope{Error: failure.message, Code: failure.code})
+	if failure.status == http.StatusInternalServerError {
+		LogFailure(r, err)
+	}
+	writeJSON(w, r, failure.status, rpcEnvelope{Error: failure.message, Code: failure.code})
+}
+
+// LogFailure records why a call ends with status 500. The caller does not learn the cause, so this
+// line is the only trace. It names the route pattern, because a raw URL can carry a signature.
+func LogFailure(r *http.Request, err error) {
+	_, route, _ := strings.Cut(r.Pattern, " ")
+	cause, _ := domain.RedactText(err.Error())
+	log.Printf("api: %s %s failed: %q", r.Method, route, cause)
 }
 
 // failCall answers a failed call. A stopping server cancels its open calls: it drops the connection,
@@ -90,12 +102,13 @@ func failCall(w http.ResponseWriter, r *http.Request, err error) {
 	if r.Context().Err() != nil {
 		panic(http.ErrAbortHandler)
 	}
-	writeError(w, err)
+	writeError(w, r, err)
 }
 
-func writeJSON(w http.ResponseWriter, status int, value any) {
+func writeJSON(w http.ResponseWriter, r *http.Request, status int, value any) {
 	body, err := json.Marshal(value)
 	if err != nil {
+		LogFailure(r, err)
 		status = http.StatusInternalServerError
 		body = []byte(`{"error":"could not encode response","code":"internal"}`)
 	}
@@ -138,7 +151,7 @@ func query[T any](rt router, pattern string, permitted access, read func(*http.R
 			failCall(w, r, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, result)
+		writeJSON(w, r, http.StatusOK, result)
 	})
 }
 
@@ -152,7 +165,7 @@ func post[Req, T any](rt router, pattern string, permitted access, call func(*ht
 	rt.handle(pattern, permitted, func(w http.ResponseWriter, r *http.Request, auth domain.AuthenticatedPrincipal) {
 		req, err := readJSON[Req](w, r)
 		if err != nil {
-			writeError(w, err)
+			writeError(w, r, err)
 			return
 		}
 		var evID domain.ID
@@ -167,13 +180,13 @@ func post[Req, T any](rt router, pattern string, permitted access, call func(*ht
 		if legacyRPC(r.URL.Path) {
 			data, err := json.Marshal(result)
 			if err != nil {
-				writeError(w, err)
+				writeError(w, r, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, rpcEnvelope{Result: data})
+			writeJSON(w, r, http.StatusOK, rpcEnvelope{Result: data})
 			return
 		}
-		writeJSON(w, http.StatusOK, result)
+		writeJSON(w, r, http.StatusOK, result)
 	})
 }
 

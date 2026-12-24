@@ -76,7 +76,7 @@ func formatStatus(lines []domain.StatusLine, warnings []string, asOf time.Time, 
 	for _, w := range warnings {
 		fmt.Fprintf(&b, "warning: %s\n", w)
 	}
-	room := statusItemLines
+	room := max(0, statusItemLines-len(warnings))
 	if nodes != nil {
 		for _, n := range *nodes {
 			if n.RunLimit != "" {
@@ -111,6 +111,16 @@ func formatStatus(lines []domain.StatusLine, warnings []string, asOf time.Time, 
 		b.WriteString("Nothing to show\n")
 	}
 	return b.String()
+}
+
+// shortcutsText is one warning about the shortcuts of the last 24 hours, or none when none failed.
+func shortcutsText(counts map[domain.Shortcut]domain.ShortcutCount) []string {
+	if len(counts) == 0 {
+		return nil
+	}
+	repair, resume := counts[domain.ShortcutRepair], counts[domain.ShortcutResume]
+	return []string{fmt.Sprintf("failed in the last 24 hours: %d of %d repairs by the reviewer, %d of %d continued sessions; `teuet show <item>` has the causes",
+		repair.Failed, repair.Tried, resume.Failed, resume.Tried)}
 }
 
 var riskWords = map[string]string{
@@ -214,6 +224,9 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 	}
 	if l.Stale {
 		why += " [stale]"
+	}
+	if l.Tokens != nil {
+		why += fmt.Sprintf(" [supervisor over %d%% of the workers' tokens: %s]", domain.SupervisorTokenPercent, l.Tokens)
 	}
 	id := shortID(cmp.Or(l.DossierID, l.Ref))
 	if l.Group == domain.StatusQuota {
@@ -500,6 +513,7 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		fmt.Fprintf(&b, "  Also waits: %s\n", also)
 	}
 
+	fmt.Fprintf(&b, "  Tokens:     %s\n", view.Tokens)
 	if view.Cost.Value != nil {
 		fmt.Fprintf(&b, "  Cost:       $%.2f", *view.Cost.Value)
 		if view.Cost.Basis != nil {
@@ -562,6 +576,11 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		}
 		if r.ErrorMessage != "" {
 			fmt.Fprintf(&b, "  error_message=%q", r.ErrorMessage)
+		}
+		for _, s := range domain.Shortcuts {
+			if cause := r.Shortcuts[s]; cause != "" {
+				fmt.Fprintf(&b, "  %s_failed=%q", s, cause)
+			}
 		}
 		b.WriteByte('\n')
 	})

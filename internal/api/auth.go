@@ -77,7 +77,7 @@ func (rt router) handle(pattern string, permitted access, handler func(http.Resp
 		if err != nil {
 			if errors.Is(err, kernel.ErrForbidden) || errors.Is(err, store.ErrNotFound) {
 				w.Header().Set("WWW-Authenticate", "Bearer")
-				writeError(w, errUnauthorized)
+				writeError(w, r, errUnauthorized)
 				return
 			}
 			failCall(w, r, err)
@@ -85,13 +85,13 @@ func (rt router) handle(pattern string, permitted access, handler func(http.Resp
 		}
 		actorRole := role(auth)
 		if permitted&actorRole == 0 {
-			writeError(w, errForbidden)
+			writeError(w, r, errForbidden)
 			return
 		}
 		if values := r.Header.Values(L3SessionHeader); len(values) > 0 {
 			epoch, hash, err := parseL3Session(values[0])
 			if len(values) != 1 || err != nil {
-				writeError(w, errBadRequest)
+				writeError(w, r, errBadRequest)
 				return
 			}
 			r = r.WithContext(kernel.WithL3Session(r.Context(), epoch, hash))
@@ -275,15 +275,15 @@ func (rt router) authenticateDemo(r *http.Request) (domain.AuthenticatedPrincipa
 func (s *Server) login(w http.ResponseWriter, r *http.Request, auth domain.AuthenticatedPrincipal) {
 	hash, ok := bearer(r)
 	if !ok {
-		writeError(w, errUnauthorized)
+		writeError(w, r, errUnauthorized)
 		return
 	}
 	if !sameOrigin(r) {
-		writeError(w, errForbidden)
+		writeError(w, r, errForbidden)
 		return
 	}
 	s.setSession(w, r, hash)
-	writeJSON(w, http.StatusOK, AuthMeResponse{Auth: auth})
+	writeJSON(w, r, http.StatusOK, AuthMeResponse{Auth: auth})
 }
 
 // setSession issues a browser session cookie for the token digest, valid for sessionTTL from now.
@@ -310,7 +310,7 @@ func (s *Server) slideSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if !sameOrigin(r) {
-		writeError(w, errForbidden)
+		writeError(w, r, errForbidden)
 		return
 	}
 	cookie := browserCookie(r)
@@ -342,7 +342,7 @@ func sameOrigin(r *http.Request) bool {
 func (s *Server) me(w http.ResponseWriter, r *http.Request, auth domain.AuthenticatedPrincipal) {
 	members, err := s.cfg.Service.Members(r.Context())
 	if err != nil {
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
 	result := AuthMeResponse{Auth: auth, PublicURL: s.cfg.PublicURL}
@@ -352,5 +352,5 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request, auth domain.Authenti
 			break
 		}
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, r, http.StatusOK, result)
 }

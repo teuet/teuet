@@ -205,7 +205,7 @@ func (f claimsFixture) supervisorLine() string {
 
 func (f claimsFixture) wait(cursor int64) domain.WaitInboxResult {
 	f.t.Helper()
-	return unwrap(f.svc.WaitInbox(f.ctx, supervisor, WaitInboxRequest{Cursor: cursor}))(f.t)
+	return f.waitInboxCheck(owner.ID, cursor)
 }
 
 func TestClosedFindingsWakeL2InBatches(t *testing.T) {

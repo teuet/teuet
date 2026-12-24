@@ -66,6 +66,7 @@ type runJSON struct {
 	Outcome              *domain.RunOutcome          `json:"outcome,omitempty"`
 	ErrorClass           string                      `json:"error_class,omitempty"`
 	ErrorMessage         string                      `json:"error_message,omitempty"`
+	Shortcuts            map[domain.Shortcut]string  `json:"shortcuts,omitempty"`
 	Runtime              string                      `json:"runtime"`
 	Model                *string                     `json:"model,omitempty"`
 	ModelTier            *string                     `json:"model_tier,omitempty"`
@@ -94,7 +95,7 @@ func encodeRun(run domain.Run, asOf time.Time) runJSON {
 		ID: run.ID, DossierID: run.DossierID, Role: run.Role, NodeID: run.NodeID,
 		LeaseEpoch: run.LeaseEpoch, LeaseExpiresAt: run.LeaseExpiresAt,
 		QueuedAt: run.QueuedAt, LeasedAt: run.LeasedAt, EndedAt: run.EndedAt, Outcome: run.Outcome,
-		ErrorClass: run.ErrorClass, ErrorMessage: run.ErrorMessage,
+		ErrorClass: run.ErrorClass, ErrorMessage: run.ErrorMessage, Shortcuts: run.Shortcuts,
 		Runtime: run.Runtime, Model: run.Model, ModelTier: run.ModelTier,
 		PoolID: run.PoolID, SessionID: run.SessionID, ShardKey: run.ShardKey,
 		WorktreePath: run.WorktreePath, ReviewerIndependence: run.ReviewerIndependence,

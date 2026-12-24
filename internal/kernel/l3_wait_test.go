@@ -160,9 +160,10 @@ func TestL3WaitFiveWakeReasons(t *testing.T) {
 		unwrap(f.svc.AwaitDossier(ctx, owner, d.ID))(t)
 		cursor := waitCursor(t, f)
 		closeAsSystem(t, f, d)
+		f.clock.at = f.clock.at.Add(gatherWindow)
 		res := unwrap(f.svc.WaitInbox(ctx, owner, WaitInboxRequest{Cursor: cursor}))(t)
 		if res.TimedOut || res.Count == 0 {
-			t.Fatalf("expected immediate wake for awaited item result, got %+v", res)
+			t.Fatalf("expected a wake within a minute for awaited item result, got %+v", res)
 		}
 	})
 
@@ -176,6 +177,7 @@ func TestL3WaitFiveWakeReasons(t *testing.T) {
 			t.Fatalf("closing 1 of 2 items should not wake, got %+v", res)
 		}
 		closeAsSystem(t, f, d2)
+		f.clock.at = f.clock.at.Add(gatherWindow)
 		res := unwrap(f.svc.WaitInbox(ctx, owner, WaitInboxRequest{Cursor: cursor}))(t)
 		if res.TimedOut || res.Count == 0 {
 			t.Fatalf("closing last item of KR should wake, got %+v", res)
@@ -340,9 +342,10 @@ func TestL3WaitL2OffWakesImmediately(t *testing.T) {
 	cursor := waitCursor(t, f)
 
 	closeAsSystem(t, f, d)
+	f.clock.at = f.clock.at.Add(gatherWindow)
 	res := unwrap(f.svc.WaitInbox(ctx, owner, WaitInboxRequest{Cursor: cursor}))(t)
 	if res.TimedOut || res.Count == 0 {
-		t.Fatalf("expected immediate wake when L2 is off for the goal, got %+v", res)
+		t.Fatalf("expected a wake within a minute when L2 is off for the goal, got %+v", res)
 	}
 
 	// Creating an item under an L2-off goal also wakes immediately.
@@ -402,6 +405,7 @@ func TestL2OffOnUnfiledKeyResultWakesItsItemsOwnerOnly(t *testing.T) {
 		t.Fatalf("another member's unfiled item woke the caller: %+v", res)
 	}
 	closeAsSystem(t, f, mine)
+	f.clock.at = f.clock.at.Add(gatherWindow)
 	res := unwrap(f.svc.WaitInbox(t.Context(), owner, WaitInboxRequest{Cursor: cursor}))(t)
 	if res.TimedOut || !strings.Contains(strings.Join(res.Summary, "\n"), "Mine") {
 		t.Fatalf("L2 off on the unfiled key result did not wake the item's owner: %+v", res)
@@ -482,6 +486,7 @@ func TestL3WaitKRCompletionOtherOwnerAndAwaited(t *testing.T) {
 		cursor := waitCursor(t, f)
 
 		closeAsSystem(t, f, bobItem)
+		f.clock.at = f.clock.at.Add(gatherWindow)
 		res := unwrap(f.svc.WaitInbox(ctx, owner, WaitInboxRequest{Cursor: cursor}))(t)
 		if res.TimedOut || res.Count == 0 {
 			t.Fatalf("expected alice to wake when bob closed the last item in alice's KR, got %+v", res)
@@ -498,6 +503,7 @@ func TestL3WaitKRCompletionOtherOwnerAndAwaited(t *testing.T) {
 		cursor := waitCursor(t, f)
 
 		closeAsSystem(t, f, d)
+		f.clock.at = f.clock.at.Add(gatherWindow)
 		res := unwrap(f.svc.WaitInbox(ctx, owner, WaitInboxRequest{Cursor: cursor}))(t)
 		if res.TimedOut || res.Count == 0 {
 			t.Fatalf("expected wake when awaited final item closed, got %+v", res)
@@ -910,4 +916,174 @@ func TestL3WaitSummaryDeduplicatesL2RouteDecision(t *testing.T) {
 			t.Fatalf("expected page 2 L2 route steer to be deduplicated with no summary, got %+v", res2)
 		}
 	})
+}
+
+func TestL3WaitGathersNewsThatOnlyInforms(t *testing.T) {
+	ctx := t.Context()
+	f := newFixture(t)
+	f.create() // keeps the key result open
+	var items []domain.Dossier
+	for range 3 {
+		d := f.create()
+		unwrap(f.svc.AwaitDossier(ctx, owner, d.ID))(t)
+		items = append(items, d)
+	}
+	asked := f.create()
+	cursor := waitCursor(t, f)
+
+	for _, d := range items {
+		closeAsSystem(t, f, d)
+		f.clock.at = f.clock.at.Add(gatherWindow / 4)
+		equal(t, "held back", waitCheckNow(t, f.svc, owner.ID, cursor).Count, 0)
+		equal(t, "cursor stays before what is held back", waitNoWake(t, f.svc, owner, cursor).Cursor, cursor)
+	}
+	atOnce := f.clock.at
+	f.clock.at = atOnce.Add(gatherWindow / 4) // a minute after the first
+	together := unwrap(f.svc.WaitInbox(ctx, owner, WaitInboxRequest{Cursor: cursor}))(t)
+	equal(t, "three endings in one wake", together.Count, 3)
+	equal(t, "nothing left", waitCheckNow(t, f.svc, owner.ID, together.Cursor).Count, 0)
+
+	f.clock.at = atOnce
+	unwrap(f.svc.OpenAsk(ctx, owner, askRequest(asked)))(t)
+	question := unwrap(f.svc.WaitInbox(ctx, owner, WaitInboxRequest{Cursor: cursor}))(t)
+	equal(t, "question returns at once", len(question.Asks), 1)
+	equal(t, "with the gathered endings", question.Count, 4)
+}
+
+func TestL3WaitGathersFindingsButNoDanger(t *testing.T) {
+	var worker domain.ID
+	finding := func(severity domain.Severity) func(command, domain.Dossier) error {
+		return func(c command, d domain.Dossier) error {
+			run, err := c.tx.Run(c.ctx, worker)
+			if err != nil {
+				return err
+			}
+			refs := []string{"blind_sample:file.go"} // goes to the supervisor at any severity
+			hash := domain.EvidenceSetHash(refs)
+			v := domain.AuditFinding{
+				ID: "finding", DossierID: d.ID, AuditorRunID: run.ID, State: domain.FindingOpen,
+				Category: domain.AuditOverBuilding, Severity: severity, Addressee: owner.ID,
+				ShardKey: "dossier:" + string(d.ID), PolicyPackVer: run.PolicyPackVer,
+				EvidenceRefs: refs, EvidenceHash: hash, DedupeKey: domain.FindingDedupeKey(d.ID, domain.AuditOverBuilding, hash),
+				RecommendedAction: "Remove it", CreatedAt: c.at,
+			}
+			return c.tx.InsertAuditFinding(c.ctx, v, c.event(domain.EventFindingOpened, domain.EntityFinding, v.ID, &d.ID))
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		held bool
+		add  func(c command, d domain.Dossier) error
+	}{
+		{"finding", true, finding(domain.SeverityP1)},
+		{"urgent finding", false, finding(domain.SeverityP0)},
+		{"upstream change", true, func(c command, d domain.Dossier) error {
+			return c.emitUpstreamAlert(owner.ID, "upstream", []upstreamAlertItem{{dossier: d, details: []string{"Item (upstream): held"}}})
+		}},
+		{"danger", false, func(c command, d domain.Dossier) error {
+			_, err := c.upsertOperationalAlert(domain.AlertLoop, "loop:"+string(d.ID), owner.ID, domain.InboxP1, "repeated failures", []domain.ID{d.ID}, nil)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newL2Fixture(t)
+			worker = f.lease().ID
+			cursor := f.outboxCursor()
+			f.write(t, func(c command) error { return tc.add(c, f.d) })
+			equal(t, "held back", waitCheckNow(t, f.svc, owner.ID, cursor).Count == 0, tc.held)
+			equal(t, "count after a minute", f.waitInboxCheck(owner.ID, cursor).Count, 1)
+		})
+	}
+}
+
+func TestL3WaitAwaitedItemThatGoesOn(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		event func(f *fixture, d domain.Dossier)
+		want  int
+	}{
+		{"delivered", func(f *fixture, d domain.Dossier) { f.deliver(d) }, 0},
+		{"parked until a time", func(f *fixture, d domain.Dossier) {
+			at := f.clock.at.Add(time.Hour)
+			f.system(func(c command) error {
+				_, err := c.park(d, domain.ParkReason{Kind: domain.ParkEnvironment, Text: "retry", ReactivateWhen: &at}, domain.EventDetail{})
+				return err
+			})
+		}, 0},
+		{"parked", func(f *fixture, d domain.Dossier) {
+			f.system(func(c command) error {
+				_, err := c.park(d, domain.ParkReason{Kind: domain.ParkSteer, Text: "stop"}, domain.EventDetail{})
+				return err
+			})
+		}, 1},
+		{"needs a person", func(f *fixture, d domain.Dossier) {
+			f.system(func(c command) error { _, err := c.setWaiting(d, domain.WaitHuman, "decision"); return err })
+		}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			draft := f.draft()
+			draft.Intent.Acceptance = []domain.Check{{ID: "check", Kind: domain.CheckProbe, Spec: "go build ./...", Required: true}}
+			d := unwrap(f.svc.CreateDossier(t.Context(), owner, draft))(t)
+			unwrap(f.svc.AwaitDossier(t.Context(), owner, d.ID))(t)
+			cursor := waitCursor(t, f)
+			tc.event(f, d)
+			equal(t, "count", waitCheckNow(t, f.svc, owner.ID, cursor).Count, tc.want)
+		})
+	}
+}
+
+func TestL3WaitAwaitedItemNeedsAPersonOnlyAfterItsChecks(t *testing.T) {
+	f := newFixture(t)
+	draft := f.draft()
+	draft.Intent.Acceptance = []domain.Check{
+		{ID: "check", Kind: domain.CheckProbe, Spec: "go build ./...", Required: true},
+		{ID: "look", Kind: domain.CheckHuman, Spec: "Look at it", Required: true},
+	}
+	d := unwrap(f.svc.CreateDossier(t.Context(), owner, draft))(t)
+	unwrap(f.svc.AwaitDossier(t.Context(), owner, d.ID))(t)
+	cursor := waitCursor(t, f)
+	d = f.deliver(d)
+	equal(t, "wakes while a check is owed", waitCheckNow(t, f.svc, owner.ID, cursor).Count, 0)
+	f.probePass(d)
+	equal(t, "waits on", f.dossier(d.ID).WaitingOn, domain.WaitHuman)
+	equal(t, "wakes once only a person is left", waitCheckNow(t, f.svc, owner.ID, cursor).Count, 1)
+}
+
+func TestL3WaitSecondRefusalReturnsAtOnce(t *testing.T) {
+	f := newFixture(t)
+	d := f.create()
+	refuse := func() int {
+		t.Helper()
+		d = f.deliver(f.dossier(d.ID))
+		cursor := waitCursor(t, f)
+		f.system(func(c command) error {
+			next := d
+			next.State = domain.DossierRunning
+			_, err := c.save(d, next, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "acceptance_failed"})
+			return err
+		})
+		return waitCheckNow(t, f.svc, owner.ID, cursor).Count
+	}
+	equal(t, "first refusal", refuse(), 0)
+	equal(t, "second refusal", refuse(), 1)
+	d = f.dossier(d.ID)
+	f.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Another goal"}})
+	equal(t, "first refusal of a new goal", refuse(), 0)
+}
+
+// system runs one command of L0.
+func (f *fixture) system(run func(c command) error) {
+	f.t.Helper()
+	check(f.t, f.svc.(*service).update(f.t.Context(), l0, run))
+}
+
+// waitCheckNow is what WaitInbox would return to who without waiting.
+func waitCheckNow(t *testing.T, svc Service, who domain.ID, cursor int64) domain.WaitInboxResult {
+	t.Helper()
+	s := svc.(*service)
+	return unwrap(read(t.Context(), s.db, func(r store.Reader) (domain.WaitInboxResult, error) {
+		chk, err := s.checkWaitInbox(t.Context(), r, who, cursor, "")
+		return chk.result, err
+	}))(t)
 }

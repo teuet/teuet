@@ -23,6 +23,11 @@ func (s *service) ReportDefect(ctx context.Context, actor domain.Principal, req 
 		if err != nil {
 			return err
 		}
+		if actor.Kind == domain.PrincipalL3 {
+			if err := c.requireMayChangeItem(d.Owner); err != nil {
+				return err
+			}
+		}
 		if d.State != domain.DossierConfirmed {
 			return invalid("defect reports require a confirmed dossier")
 		}

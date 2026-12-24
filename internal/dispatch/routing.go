@@ -734,6 +734,8 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 			}
 		case known && (c.More <= 0 || u.busy["node/"+id] >= c.Active+c.More):
 			reason = fmt.Sprintf("waiting for %s on %s (%s/%s)", cmp.Or(c.Reason, "capacity"), id, a.pool.Runtime, modelName(a.model))
+		case slices.Contains(c.Checking, a.pool.Runtime): // its pool can still be open from before a restart
+			reason = "waiting for the first check of " + a.pool.Runtime
 		default:
 			if wait.WaitingOn == domain.WaitQuota {
 				wait.Detail.Token += fmt.Sprintf(" (alternative %s/%s on %s)", a.pool.Runtime, modelName(a.model), id)

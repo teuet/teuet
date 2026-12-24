@@ -82,7 +82,7 @@ func TestOldLightRowIsAnOrdinaryItem(t *testing.T) {
 	var weight string
 	check(t, raw.QueryRowContext(ctx, "SELECT weight FROM dossiers").Scan(&weight))
 	equal(t, "written weight", weight, "standard")
-	equal(t, "old check waits for a human", d.WaitingOn, domain.WaitHuman)
+	equal(t, "no human is asked before the review", d.WaitingOn, domain.WaitNone)
 	approved := unwrap(svc.RecordVerdict(ctx, owner, verdict(d, "approve", domain.DecisionApprove)))(t)
 	equal(t, "review is owed as for any item", approved.OpenReason, "waiting for the review")
 

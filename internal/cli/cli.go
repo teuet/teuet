@@ -56,7 +56,7 @@ Commands:
   order <later>             Start or merge an item after others landed (--after ID, --at merge, --after none)
   limit <KR|runtime|node/ID> <n>  Cap simultaneous runs (0 holds new ones, none removes)
   first <item>              Put an item before the others of its rank
-  await <item>              Wake l3 wait at once when this item reaches a result
+  await <item>              Wake l3 wait when this item closes, stops or needs a decision
   l2 off|on <scope>         Send the events of an item, KR or objective past L2 to the supervisor, or back
   steer                     Submit a dossier steer
   route ITEM [ENTRY...]     Change item routing (--tier TIER, --now)

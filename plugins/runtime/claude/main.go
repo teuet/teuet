@@ -365,6 +365,11 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 	bin := a.resolveBinary(req.Env)
 	workDir := runtimecli.WorkDir(req)
 	env := plugin.MergeEnv(nil, req.Env)
+	if runtimecli.IsolateUserConfig(req.Env) {
+		// No setting source covers the connectors of the owner's account. They would join after the
+		// start, and every later step would pay for their tools.
+		env = runtimecli.SetEnv(env, "ENABLE_CLAUDEAI_MCP_SERVERS", "false")
+	}
 
 	// Assign mode emits the assigned session ID up front.
 	if err := emit(plugin.Event{SessionID: sessionID}); err != nil {

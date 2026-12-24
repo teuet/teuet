@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -229,6 +230,7 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 	gitIn(t, repo, "add", "-A")
 	gitIn(t, repo, "commit", "-q", "-m", "base")
 	baseOID := gitIn(t, repo, "rev-parse", "HEAD")
+	gitIn(t, repo, "branch", "release")
 
 	// Delivery 1 branches from the older base and touches broken (which already fails on base).
 	gitIn(t, repo, "checkout", "-q", "-b", "alice-delivery", baseOID)
@@ -385,6 +387,24 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 		_, ev := scopedEvidenceForReceipt(t, casRoot, receipt)
 		if !strings.Contains(ev, `"regressions":["example.invalid/alice/broken"]`) {
 			t.Fatalf("evidence missing broken regression:\n%s", ev)
+		}
+	})
+
+	t.Run("the item's own protected branch is the base, not main", func(t *testing.T) {
+		// The release branch keeps the state before the repair, so the marker exists on main only.
+		checks := []domain.Check{{ID: "fob", Kind: domain.CheckProbe, Spec: "test -f repaired.marker", Required: true, FailOnBase: true}}
+		// Release never had the repair, so there the delivery repeats what is on the branch and breaks nothing.
+		for ref, want := range map[string]map[domain.ID]domain.VerificationResult{
+			"refs/heads/release": {"fob": domain.VerificationPass, domain.ScopedCheckID: domain.VerificationPass},
+			"refs/heads/main":    {"fob": domain.VerificationFail, domain.ScopedCheckID: domain.VerificationFail},
+		} {
+			got := map[domain.ID]domain.VerificationResult{}
+			for _, p := range runVerify(domain.ID("run-"+filepath.Base(ref)), "d-bob", deliveryFixForwardOID, ref, checks).Probes {
+				got[p.CheckID] = p.Result
+			}
+			if !maps.Equal(got, want) {
+				t.Fatalf("%s: results = %v, want %v", ref, got, want)
+			}
 		}
 	})
 

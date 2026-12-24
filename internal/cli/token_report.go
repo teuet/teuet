@@ -39,6 +39,9 @@ func writeTokenReport(b *strings.Builder, report domain.TokenReport) {
 		fmt.Fprintf(table, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name(g.Name), g.Runs, total, tokens(g.Input), tokens(g.CacheRead), tokens(g.Output), formatReadingPercent(domain.Reading[float64]{Value: g.Share}), seconds(g.WorkingSeconds), seconds(g.WaitingSeconds))
 	}
 	_ = table.Flush()
+	if n := report.SupervisorNotAssigned; n != nil {
+		fmt.Fprintf(b, "Supervisor tokens not assigned to an item: %d\n", *n)
+	}
 	c := report.Confirmed
 	fmt.Fprintf(b, "\nTokens per confirmed item (n=%d)  Mean %s  Median %s  Top tenth mean %s\n", c.Count, number(c.Mean), number(c.Median), number(c.TopTenthMean))
 	if len(report.FurtherRounds) > 0 {

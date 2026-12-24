@@ -18,6 +18,9 @@ Use `--space NAME` to select an existing project space, and `teuet home` to list
 local space names and repositories. Give several quoted goals to create several
 items. Use `--check 'COMMAND'` to supply a check. When no check command is
 configured, review decides acceptance. A Go module defaults to scoped tests.
+An item closes by itself once its checks pass. When you or your supervisor want
+to read the delivery first, add a check of kind `human`; see
+[Let a person decide on a delivery](#let-a-person-decide-on-a-delivery).
 
 Use `--detach` to create an item for a background service without following it.
 Use `teuet do --continue ITEM` to follow it again. `teuet say ITEM "message"`
@@ -150,6 +153,9 @@ same for a service and for a node started by a script.
 
 ## Use teuet from your agent
 See [Run an L3 supervisor](L3.md) for hosted and standalone supervision.
+A hosted supervisor is asked to compact when 35 percent of its context is left.
+For a large `context_window`, set `context_remind_tokens` beside it in `host_l3`
+to ask earlier, at that number of tokens; 250000 is a good value.
 
 A desktop or IDE agent (Claude Code, Codex, Antigravity, or any MCP client)
 can act as this node directly, instead of `teuet node run` polling in the
@@ -264,6 +270,12 @@ confirmation: the reviewed delivery is merged or published first, then the item 
 does not take back what was published. When a person has to agree before anything is
 visible, use a [publisher](EXTENSIONS.md#publisher) whose external system asks for that
 approval itself. While a hosted L3 is on duty, approve or reject on the web page.
+
+`--check` replaces the default checks, so name the command check of code beside the
+`human` one. Your supervisor can settle the check after reading the delivery: with
+`teuet verdict` and your relayed message, or without asking you under a grant
+(`teuet grant add --grantee <L3 principal> --scope acceptance`). For an item that has
+already closed, use `teuet reopen`.
 
 ## Configure notification and message checks
 

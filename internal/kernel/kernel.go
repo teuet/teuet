@@ -153,6 +153,7 @@ type RunReceipt struct {
 	PatchWithheld          string                    `json:"patch_withheld,omitempty"`
 	ErrorClass             string
 	ErrorMessage           string
+	Shortcuts              map[domain.Shortcut]string `json:",omitempty"` // Run.Shortcuts
 	RetryAt                *time.Time
 	// InstructionSurfaceDigest is the adapter's own report (plugin.Handshake) of the digest
 	// of the node owner's user-level instructions, memory, skills, hooks, and MCP config it
@@ -512,6 +513,8 @@ type RecordSideEffectRequest struct {
 	// already confirmed must never wait out a race that was never there). Ignored for every
 	// other Reason.
 	Conflict bool
+	// ConflictPaths are the files Git reported as conflicting, untrusted text from the repository.
+	ConflictPaths []string `json:",omitempty"`
 }
 
 // ResolveSideEffectRequest resolves an outcome_unknown side effect after querying external state by OpID (SPEC §4.10, §8.6).
@@ -774,6 +777,7 @@ type Commands interface {
 	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
 	SetFirst(ctx context.Context, actor domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
 	AwaitDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID) (domain.Dossier, error)
+	RecordItemRead(ctx context.Context, actor domain.Principal, dossierID domain.ID) error
 	SetRunLimit(ctx context.Context, actor domain.Principal, scope domain.ID, most *int, set domain.Setting) error
 	SwitchL2(ctx context.Context, actor domain.Principal, scope domain.ID, on bool, set domain.Setting) error
 	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)

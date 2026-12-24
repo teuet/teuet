@@ -52,21 +52,55 @@ func CodexHome(env map[string]string) string {
 // realHome's auth.json, so isolate_user_config excludes the node owner's AGENTS.md,
 // config.toml, prompts, and skills without losing credentials ("don't cripple the worker";
 // dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). realHome missing an auth.json (not yet
-// authenticated) is not an error: the private home is simply unauthenticated too. The
+// authenticated) is not an error: the private home is simply unauthenticated too. Its
+// sessions directory outlives it under realHome, so a later call can resume sessionID. The
 // returned cleanup removes the private directory; call it once the command using it exits.
-func IsolatedCodexHome(realHome string) (home string, cleanup func(), err error) {
+func IsolatedCodexHome(realHome, sessionID string) (home string, cleanup func(), err error) {
 	dir, err := os.MkdirTemp("", "teuet-codex-isolated-*")
 	if err != nil {
 		return "", func() {}, err
 	}
 	cleanup = func() { _ = os.RemoveAll(dir) }
-	if realHome != "" {
-		if err := copyFile(filepath.Join(realHome, "auth.json"), filepath.Join(dir, "auth.json")); err != nil && !os.IsNotExist(err) {
-			cleanup()
-			return "", func() {}, err
+	if realHome == "" {
+		return dir, cleanup, nil
+	}
+	if err := copyFile(filepath.Join(realHome, "auth.json"), filepath.Join(dir, "auth.json")); err != nil && !os.IsNotExist(err) {
+		cleanup()
+		return "", func() {}, err
+	}
+	sessions, err := codexSessions(realHome, sessionID)
+	if err == nil {
+		err = os.Symlink(sessions, filepath.Join(dir, "sessions"))
+	}
+	if err != nil {
+		cleanup()
+		return "", func() {}, err
+	}
+	return dir, func() {
+		_ = os.RemoveAll(dir)
+		_ = os.Remove(sessions) // succeeds only when codex saved no session
+	}, nil
+}
+
+// codexSessions returns the directory under realHome that holds sessionID, or a new one. Each
+// session has its own: codex indexes every session it finds into a new home, which takes half
+// a minute for a few thousand, so the owner's whole sessions directory must not be linked.
+func codexSessions(realHome, sessionID string) (string, error) {
+	store := filepath.Join(realHome, "teuet-sessions")
+	if sessionID = strings.TrimSpace(sessionID); sessionID != "" {
+		// codex writes <year>/<month>/<day>/rollout-<time>-<session id>.jsonl.
+		found, err := filepath.Glob(filepath.Join(store, "*", "*", "*", "*", "rollout-*"+sessionID+"*"))
+		if err != nil {
+			return "", err
+		}
+		if len(found) > 0 {
+			return filepath.Join(found[0], "..", "..", "..", ".."), nil
 		}
 	}
-	return dir, cleanup, nil
+	if err := os.MkdirAll(store, 0o700); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(store, "")
 }
 
 func copyFile(src, dst string) error {

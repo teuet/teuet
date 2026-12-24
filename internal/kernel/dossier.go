@@ -759,13 +759,12 @@ func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
 	approvalOwed := false
 	if (d.State == domain.DossierDelivered || parkedWait != domain.WaitNone) &&
 		!isFleetWait(d.WaitingOn) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
-		// A pending human decision is acceptance evidence the owner still owes; it holds confirmation
-		// only. So does a missing command check, which only a person can add.
+		// A missing command check holds confirmation until a person adds it.
 		res, err := c.acceptance(d)
 		if err != nil {
 			return "", err
 		}
-		if res.pendingHumanCheck(d) || res.missing == missingCommandCheck {
+		if res.missing == missingCommandCheck {
 			return domain.WaitHuman, nil
 		}
 		approvalOwed = res.missing == missingApproval
@@ -893,6 +892,7 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 	}
 	ev := c.event(kind, domain.EntityDossier, after.ID, &after.ID)
 	ev.DossierRev = &after.Rev
+	detail.BySupervisor = ev.Detail.BySupervisor
 	ev.Detail = detail
 	if err := c.tx.UpdateDossier(c.ctx, before.Rev, after, ev); err != nil {
 		return domain.Dossier{}, err

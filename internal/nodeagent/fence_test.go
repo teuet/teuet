@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -207,6 +208,45 @@ func TestPublishIsLinearAndKeepsAuthorship(t *testing.T) {
 			t.Fatalf("conflicting replay left a worktree:\n%s", got)
 		}
 	})
+}
+
+// A rejected replay reports exactly the files Git left unmerged, by their real names, and at
+// most one more than a correction shows.
+func TestConflictingReplayReportsGitPaths(t *testing.T) {
+	root := testRepository(t)
+	base := testGit(t, root, "rev-parse", "HEAD")
+	commit := func(branch, content string, files ...string) string {
+		t.Helper()
+		testGit(t, root, "checkout", "-B", branch, base)
+		for _, file := range files {
+			writeFile(t, root, file, content)
+		}
+		testGit(t, root, "add", ".")
+		testGit(t, root, "commit", "-m", "write "+branch)
+		return testGit(t, root, "rev-parse", "HEAD")
+	}
+	var many []string
+	for i := range merge.MaxConflictPaths + 5 {
+		many = append(many, fmt.Sprintf("many-%03d.txt", i))
+	}
+	for _, tc := range []struct{ conflicting, want []string }{
+		{[]string{"a.txt", "b ä.txt"}, []string{"a.txt", "b ä.txt"}},
+		{many, many[:merge.MaxConflictPaths+1]},
+	} {
+		commit("main", "main\n", tc.conflicting...)
+		tip := commit("fleet/work", "work\n", append([]string{"clean.txt"}, tc.conflicting...)...)
+		testGit(t, root, "checkout", "main")
+		client := &fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}}
+		if _, err := merge.NewRunner(NewLocalGit(client), NewFence(client)).Execute(t.Context(), root, "merge", 1, "", merge.Candidate{
+			DossierID: "work", RunID: "worker", IntentRev: 1, Branch: "fleet/work", CommitOID: tip, TargetRef: "refs/heads/main",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rec := client.recordSideEffect[len(client.recordSideEffect)-1]
+		if rec.Reason != merge.ReasonRebaseConflict || !slices.Equal(rec.ConflictPaths, tc.want) {
+			t.Fatalf("recorded %s with %q, want %q", rec.Reason, rec.ConflictPaths, tc.want)
+		}
+	}
 }
 
 // deliver commits content as author, on a new branch from start or on the current

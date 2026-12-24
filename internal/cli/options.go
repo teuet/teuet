@@ -331,7 +331,7 @@ func commandCheck(command string) domain.Check {
 }
 
 func checks(p *options) *[]domain.Check {
-	return repeated(p, "check", `command or acceptance check as JSON {"id":"…","kind":"human","spec":"…","required":true} (repeatable)`, func(raw string) (domain.Check, error) {
+	return repeated(p, "check", `command or acceptance check as JSON {"id":"…","kind":"human","spec":"…","required":true} (repeatable); an item closes by itself when its checks pass, a required human check keeps it open until somebody approves`, func(raw string) (domain.Check, error) {
 		if command := strings.TrimSpace(raw); command != "" && !strings.HasPrefix(command, "{") {
 			return commandCheck(command), nil
 		}

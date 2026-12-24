@@ -179,7 +179,9 @@ func (r *runner) attemptLand(ctx context.Context, repoRoot string, req FenceChec
 			if rebased || (conflictRetried && errors.Is(err, ErrApplyFailed)) {
 				reason = ReasonRebaseConflict
 			}
-			return false, false, r.recordNotApplied(ctx, repoRoot, req, c.TargetRef, reason)
+			conflict := &TextConflict{}
+			errors.As(err, &conflict)
+			return false, false, r.recordNotApplied(ctx, repoRoot, req, c.TargetRef, reason, conflict.Paths...)
 		}
 		return false, false, r.failNotApplied(ctx, repoRoot, req, c.TargetRef, err)
 	}
@@ -397,9 +399,9 @@ func (r *runner) buildTemp(ctx context.Context, repoRoot string, c Candidate) (s
 
 // recordNotApplied releases the grant as fence_rejected with the observed target tip as
 // evidence (empty when the tip cannot be read; nothing was updated either way).
-func (r *runner) recordNotApplied(ctx context.Context, repoRoot string, req FenceCheckRequest, target, reason string) error {
+func (r *runner) recordNotApplied(ctx context.Context, repoRoot string, req FenceCheckRequest, target, reason string, conflictPaths ...string) error {
 	tip, _ := r.git.FetchRef(ctx, repoRoot, target)
-	return r.record(ctx, req, domain.SideEffectFenceRejected, tip, reason)
+	return r.record(ctx, req, domain.SideEffectFenceRejected, tip, reason, conflictPaths...)
 }
 
 // failNotApplied records a failure found before any ref update and returns cause.
@@ -431,8 +433,8 @@ func notAppliedReason(err error) string {
 	return "merge_not_applied"
 }
 
-func (r *runner) record(ctx context.Context, req FenceCheckRequest, state domain.SideEffectState, resultRef, reason string) error {
-	return r.fence.RecordOutcome(ctx, req.OpID, req.RunID, req.LeaseEpoch, state, resultRef, reason)
+func (r *runner) record(ctx context.Context, req FenceCheckRequest, state domain.SideEffectState, resultRef, reason string, conflictPaths ...string) error {
+	return r.fence.RecordOutcome(ctx, req.OpID, req.RunID, req.LeaseEpoch, state, resultRef, reason, conflictPaths...)
 }
 
 func (r *runner) deleteTemp(ctx context.Context, repoRoot, temp string) {

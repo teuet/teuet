@@ -296,7 +296,7 @@ func TestJournalWithoutTheCodeDoesNotAllowCompaction(t *testing.T) {
 	journal.Ready = true
 	tick("/compact")
 
-	pct = 80
+	pct, sup.boundary = 80, "first"
 	tick(fmt.Sprintf(compactRecoveryMessage, sup.briefPath()))
 	pct = 30
 	if sup.contextCode == code {
@@ -327,7 +327,7 @@ func TestCompactionByTheRuntimeIsFollowedByTheBrief(t *testing.T) {
 	if _, _, _, err := sup.tick(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	pct, fail = 80, true
+	pct, fail, sup.boundary = 80, true, "first"
 	if _, _, _, err := sup.tick(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("failed wake: %v", err)
 	}
@@ -513,14 +513,14 @@ func TestHostedCompactRemindsOnceAfterRecovery(t *testing.T) {
 				}
 				messages = nil
 			}
-			for range 2 {
+			for _, boundary := range []string{"first", "second"} {
 				pct = tc.pct
 				tick(sup.prepareMessage())
 				journal.Content, journal.Ready = sup.contextCode, true
 				tick("/compact")
 				pct = 35
 				tick()
-				pct, idle = 36, false
+				pct, idle, sup.boundary = 36, false, boundary
 				tick(fmt.Sprintf(compactRecoveryMessage, sup.briefPath()))
 				idle = true
 				tick()
@@ -931,7 +931,7 @@ func TestHostedLeaseLossRetriesFinalUsage(t *testing.T) {
 	epoch := h.leaseEpoch
 	path := filepath.Join(t.TempDir(), "alice.jsonl")
 	writeContextFixture(t, path, []byte(`{"message":{"usage":{"input_tokens":9}}}`), 0o600)
-	h.observeUsage(path, domain.HostedTokenUsage{Session: "alice"})
+	h.observeUsage(path, "", domain.HostedTokenUsage{Session: "alice"})
 	client.hostL3Err = kernel.ErrStaleEpoch
 	client.heartbeatErr = context.DeadlineExceeded
 	failed := beat(context.DeadlineExceeded)
@@ -1288,8 +1288,11 @@ func TestCompactWithoutNewTurnRemindsOnce(t *testing.T) {
 	clock := &movingClock{at: baseTime}
 	idle := true
 	journal := domain.L3Journal{Ready: true}
-	sup := newTestHostL3SupervisorWithClock(t, clock, func(context.Context) (*float64, bool, string) {
-		pct, reason := claudeContextLeftPct(path, 900_000)
+	var sup *hostL3Supervisor
+	sup = newTestHostL3SupervisorWithClock(t, clock, func(context.Context) (*float64, bool, string) {
+		tokens, reason, boundary, _ := readClaudeTranscript(path)
+		sup.boundary = boundary
+		pct, reason := contextLeftPct(tokens, reason, 900_000)
 		return pct, idle, reason
 	}, func(context.Context) (domain.L3Journal, error) { return journal, nil }, HostL3ContextCompact)
 	sup.softPrepared, journal.Content = true, sup.contextCode
@@ -1326,6 +1329,112 @@ func TestCompactWithoutNewTurnRemindsOnce(t *testing.T) {
 	tick()
 	idle = true
 	tick()
+}
+
+// TestEveryCompactionIsFollowedByTheWakeOnce covers SPEC §8.3 with a transcript in which the session
+// compacts by itself, far from any threshold and also without a declared window.
+func TestEveryCompactionIsFollowedByTheWakeOnce(t *testing.T) {
+	for _, window := range []int{0, 1_000_000} {
+		t.Run(fmt.Sprint(window), func(t *testing.T) {
+			pid := os.Getpid()
+			root := hostedContextFixture(t, pid)
+			registerClaudeSession(t, root, "/srv/alice", "alice", pid)
+			path := filepath.Join(root, "projects", "-srv-alice", "alice.jsonl")
+			transcript := `{"message":{"usage":{"input_tokens":100000}}}` + "\n"
+			writeContextFixture(t, path, []byte(transcript), 0o600)
+
+			var messages []string
+			host := func(stateDir string) *hostL3Supervisor {
+				sup := newTestHostL3SupervisorWithClock(t, &movingClock{at: baseTime}, nil, nil, HostL3ContextCompact)
+				if stateDir != "" {
+					sup.cfg.StateDir = stateDir
+				}
+				sup.spec.ContextWindow = window
+				sup.probe = claudeContextProbe(sup.spec, sup.observeUsage)
+				sup.brief = func(context.Context) (string, error) { return `{"words":["unread at the compaction"]}`, nil }
+				sup.wakeOverride = func(_ context.Context, message string) error {
+					messages = append(messages, message)
+					return nil
+				}
+				return sup
+			}
+			sup := host("")
+			tick := func(want ...string) {
+				t.Helper()
+				if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated {
+					t.Fatalf("tick: rotated=%t, err=%v", rotated, err)
+				}
+				if !slices.Equal(messages, want) {
+					t.Fatalf("messages = %q, want %q", messages, want)
+				}
+				messages = nil
+			}
+			wake := fmt.Sprintf(compactRecoveryMessage, sup.briefPath())
+			compact := func(boundary string) {
+				transcript += strings.Replace(compactBoundaryFixture, `"first"`, `"`+boundary+`"`, 1)
+				writeContextFixture(t, path, []byte(transcript), 0o600)
+			}
+
+			tick()
+			compact("first")
+			tick(wake)
+			tick()
+			if brief, err := os.ReadFile(sup.briefPath()); err != nil || !strings.Contains(string(brief), "unread at the compaction") {
+				t.Fatalf("brief after the compaction = %q, %v", brief, err)
+			}
+			sup = host(sup.cfg.StateDir)
+			tick() // A restarted host does not repeat it.
+			compact("second")
+			sup = host(sup.cfg.StateDir)
+			tick(wake) // A compaction the last host did not see.
+			tick()
+			compact("third")
+			sup.spec.ContextPolicy = HostL3ContextOff
+			tick()
+		})
+	}
+}
+
+func TestTokenLineRemindsOnce(t *testing.T) {
+	const window = 1_000_000
+	tokens, idle := 249_999, false
+	journal := domain.L3Journal{}
+	sup := newTestHostL3SupervisorWithClock(t, &movingClock{at: baseTime},
+		func(context.Context) (*float64, bool, string) {
+			pct, reason := contextLeftPct(tokens, "", window)
+			return pct, idle, reason
+		}, func(context.Context) (domain.L3Journal, error) { return journal, nil }, HostL3ContextCompact)
+	sup.spec.ContextWindow, sup.spec.ContextRemindTokens = window, 250_000
+	var messages []string
+	sup.wakeOverride = func(_ context.Context, message string) error {
+		messages = append(messages, message)
+		return nil
+	}
+	tick := func(at int, want ...string) {
+		t.Helper()
+		tokens = at
+		if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated {
+			t.Fatalf("tick: rotated=%t, err=%v", rotated, err)
+		}
+		if !slices.Equal(messages, want) {
+			t.Fatalf("messages at %d tokens = %q, want %q", at, messages, want)
+		}
+		messages = nil
+	}
+	tick(249_999)
+	tick(250_000, sup.prepareMessage())
+	idle = true
+	tick(300_000) // Nothing is done before the supervisor answers.
+	tick(650_000) // The later line belongs to the same crossing.
+	journal = domain.L3Journal{Version: 1, Ready: true, Content: sup.contextCode}
+	tick(650_000, "/compact")
+	tick(20_000)
+	tick(250_000, sup.prepareMessage())
+
+	tick(20_000)
+	sup.spec.ContextRemindTokens = 900_000
+	tick(649_999)
+	tick(650_000, sup.prepareMessage()) // The soft threshold comes first.
 }
 
 func TestHostedSessionWithoutTranscriptNeedsInput(t *testing.T) {
@@ -1389,10 +1498,10 @@ func TestHostedCompactRecoveryRefreshesBriefFileAndRetriesOnError(t *testing.T) 
 	messages = nil
 
 	// Page changes between /compact and recovery. First recovery tick fails to render the brief:
-	// must return an error, send no wake, and leave compactReminder armed for retry.
+	// must return an error, send no wake, and leave the compaction untold for the retry.
 	briefText = `{"known":{"version":2,"entries":[{"id":"k2","text":"New rollout rule"}]}}`
 	briefErr = errors.New("l0 temporarily unreachable")
-	pct, idle = 60.0, false
+	pct, idle, sup.boundary = 60.0, false, "first"
 	if _, _, rotated, err := sup.tick(t.Context()); err == nil || rotated {
 		t.Fatalf("failed brief render tick: rotated=%t err=%v, want error", rotated, err)
 	}

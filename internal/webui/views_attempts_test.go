@@ -121,11 +121,39 @@ func TestDetailShowsAttemptsIncludingFolded(t *testing.T) {
 	}
 }
 
+// TestBuildKeepsOwnEarlierAttempt: beside two folded attempts, Build counts and lists the item's own two.
+func TestBuildKeepsOwnEarlierAttempt(t *testing.T) {
+	t.Parallel()
+	f := &attemptsFixture{}
+	srv := startAttemptsServer(t, f.board, func(id string) map[string]any {
+		v := f.view(id)
+		runs := v["runs"].([]any)
+		v["runs"], v["folded_runs"] = runs[2:], runs[:2]
+		return v
+	})
+	chromeBin := cdp.RequireChromium(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	b := cdp.Start(t, ctx, chromeBin)
+	b.Navigate(t, srv.URL+"/h.html#/work/O6.KR1.W4?stage=work")
+	b.Wait(t, `document.querySelector('[data-stage="work"] .ip-stage-body details')`)
+	head := b.EvalString(t, `document.querySelector('[data-stage="work"] .ip-meta').textContent`)
+	if !strings.Contains(head, "×2") || !strings.Contains(head, "2 runs") {
+		t.Errorf("Build head = %q, want the item's own 2 runs", head)
+	}
+	if got := b.EvalString(t, `document.querySelector('[data-stage="work"] .ip-stage-body').textContent`); !strings.Contains(got, "1 earlier attempt") {
+		t.Errorf("Build body = %q, want the item's own earlier attempt", got)
+	}
+	if got := b.EvalString(t, `String(document.querySelectorAll('[data-section="attempts"] [data-attempt]').length)`); got != "4" {
+		t.Errorf("rows in Attempts = %s, want all 4", got)
+	}
+}
+
 type foldedOnlyFixture struct{ attemptsFixture }
 
 func (f *foldedOnlyFixture) board() map[string]any {
 	rows := []any{cellOf("d-a1", "O6.KR1.W4", "Item with folded retries only", "open", "work", "pending", false,
-		map[string]any{"stage": "work", "status": "pending", "attempts": 0}, step("verify", "pending", 0), step("review", "pending", 0), step("audit", "pending", 0), step("merge", "pending", 0), step("confirm", "pending", 0))}
+		map[string]any{"stage": "work", "status": "pending", "attempts": 2}, step("verify", "pending", 0), step("review", "pending", 0), step("audit", "pending", 0), step("merge", "pending", 0), step("confirm", "pending", 0))}
 	return map[string]any{"contract_version": 1, "lanes": []any{map[string]any{"objective": map[string]any{"id": "o6", "title": "O6"}, "key_results": []any{map[string]any{"rows": rows}}}}}
 }
 
@@ -165,7 +193,7 @@ func TestDetailFoldedRunsStayOutOfBuild(t *testing.T) {
 		}
 	}
 	build := b.EvalString(t, `document.querySelector('[data-stage="work"]').textContent`)
-	if strings.Contains(build, "sonnet") || strings.Contains(build, "ago") {
-		t.Errorf("Build stage = %q, must show neither model nor time from folded runs", build)
+	if strings.Contains(build, "sonnet") || strings.Contains(build, "ago") || strings.Contains(build, "×2") {
+		t.Errorf("Build stage = %q, must show neither model, time nor count from folded runs", build)
 	}
 }

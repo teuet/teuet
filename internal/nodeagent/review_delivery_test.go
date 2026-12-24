@@ -3,6 +3,7 @@ package nodeagent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -713,6 +714,7 @@ func TestReviewStatesItsFacts(t *testing.T) {
 		first      string
 		second     string // the answer to the question for facts, when one is expected
 		structured bool
+		lost       string          // why the session cannot be continued for the question
 		want       domain.Decision // empty: the review has no conclusion
 	}{
 		{name: "changes requested for an unusual finding", first: unusual + request, want: domain.DecisionApprove},
@@ -726,6 +728,7 @@ func TestReviewStatesItsFacts(t *testing.T) {
 		{name: "never answered", first: graded + request, second: graded + request},
 		{name: "never answered and no file named", first: "It is wrong." + request, second: "It is wrong." + request},
 		{name: "answered without a disposition", first: graded + request, second: "I have nothing to add."},
+		{name: "the session is lost", first: graded + request, second: ordinary + request, lost: "unknown session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rt := &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true}}
@@ -737,6 +740,9 @@ func TestReviewStatesItsFacts(t *testing.T) {
 					t.Errorf("output schema = %s", req.OutputSchema)
 				}
 				answer := tc.first
+				if req.SessionID != "" && tc.lost != "" {
+					return errors.New(tc.lost)
+				}
 				if req.SessionID != "" {
 					answer = tc.second
 				} else if err := emit(plugin.Event{SessionID: "alice-session"}); err != nil {
@@ -776,6 +782,9 @@ func TestReviewStatesItsFacts(t *testing.T) {
 				t.Fatalf("question = %+v", rt.resumeReqs[0])
 			}
 			receipt := client.receipts[0]
+			if cause, tried := receipt.Shortcuts[domain.ShortcutResume]; tried != (asked == 1) || cause != tc.lost {
+				t.Errorf("resume tried %v, cause %q, want %v and %q", tried, cause, asked == 1, tc.lost)
+			}
 			if tc.want == "" {
 				if receipt.Review != nil || receipt.Outcome != domain.RunFailed || receipt.ErrorClass != string(plugin.ErrorEnvironment) {
 					t.Fatalf("receipt = %+v, want no conclusion", receipt)
@@ -866,16 +875,19 @@ func TestReviewerRepairsInItsSession(t *testing.T) {
 		work             func(*testing.T, string)
 		fails            bool // the reviewer is lost during the repair
 		repaired         bool
+		cause            string
+		lost             string // why the session cannot be continued for the repair
 	}{
 		{name: "one commit", lines: "50", asked: true, work: commit("keep alice's note"), repaired: true},
 		{name: "too many lines", lines: "51"},
 		{name: "not allowed by L0", lines: "2", forbidden: true},
-		{name: "nothing committed", lines: "2", asked: true, work: func(*testing.T, string) {}},
+		{name: "nothing committed", lines: "2", asked: true, work: func(*testing.T, string) {}, cause: "the reviewer left no single commit on top of the delivery"},
 		{name: "two commits", lines: "2", asked: true, work: func(t *testing.T, dir string) {
 			commit("one")(t, dir)
 			testGit(t, dir, "commit", "--allow-empty", "-m", "two")
-		}},
-		{name: "lost after the commit", lines: "2", asked: true, work: commit("half"), fails: true},
+		}, cause: "the reviewer left no single commit on top of the delivery"},
+		{name: "lost after the commit", lines: "2", asked: true, work: commit("half"), fails: true, cause: "no quota left"},
+		{name: "the session is lost", lines: "2", asked: true, cause: "thread/resume failed", lost: "thread/resume failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rt := &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true}}
@@ -889,8 +901,14 @@ func TestReviewerRepairsInItsSession(t *testing.T) {
 				if !strings.Contains(req.Prompt, "at most 50 changed lines") || !strings.Contains(req.Prompt, "alice gets an error") {
 					t.Errorf("prompt = %s", req.Prompt)
 				}
+				if tc.lost != "" {
+					return emit(plugin.Event{Error: &plugin.RuntimeError{Class: plugin.ErrorEnvironment, Message: tc.lost}})
+				}
 				tc.work(t, req.CWD)
 				if tc.fails {
+					if err := emit(plugin.Event{Progress: "committed"}); err != nil {
+						return err
+					}
 					return emit(plugin.Event{Error: &plugin.RuntimeError{Class: plugin.ErrorQuota, Message: "no quota left"}})
 				}
 				return emit(plugin.Event{Output: "done"})
@@ -914,6 +932,12 @@ func TestReviewerRepairsInItsSession(t *testing.T) {
 			receipt := client.receipts[0]
 			if len(rt.resumeReqs) > 0 != tc.asked || receipt.Outcome != domain.RunSucceeded || receipt.Review == nil || receipt.Review.Decision != domain.DecisionReject {
 				t.Fatalf("asked %d times, receipt = %+v, review = %+v", len(rt.resumeReqs), receipt, receipt.Review)
+			}
+			if cause, tried := receipt.Shortcuts[domain.ShortcutRepair]; tried != tc.asked || cause != tc.cause {
+				t.Errorf("repair tried %v, cause %q, want %v and %q", tried, cause, tc.asked, tc.cause)
+			}
+			if cause, tried := receipt.Shortcuts[domain.ShortcutResume]; tried != tc.asked || cause != tc.lost {
+				t.Errorf("resume tried %v, cause %q, want %v and %q", tried, cause, tc.asked, tc.lost)
 			}
 			branch := testGit(t, repo, "for-each-ref", "--format=%(objectname)", "refs/heads/fleet/d-1/rev-1")
 			if !tc.repaired {

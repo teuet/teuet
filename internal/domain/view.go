@@ -238,6 +238,8 @@ type NowView struct {
 	Coverage []CoverageGap `json:"coverage"`
 	// Warnings lists operator-visible configuration warnings (e.g. a repository served by several nodes without a shared target).
 	Warnings []string `json:"warnings,omitempty"`
+	// Shortcuts counts the last 24 hours; empty when none failed.
+	Shortcuts map[Shortcut]ShortcutCount `json:"shortcuts,omitempty"`
 }
 
 // CoverageGap names one reading that is unavailable (Reason set) or measured but Stale (SPEC §1.3 K7).
@@ -303,6 +305,7 @@ type DossierView struct {
 	// Actions lists what L0, L2 and the planners last did about the item, and why.
 	Actions  []ItemAction     `json:"actions,omitempty"`
 	Findings []AuditFinding   `json:"findings"`
+	Tokens   ItemTokens       `json:"tokens"`
 	Cost     Reading[float64] `json:"cost"`
 	Change   *ChangeSummary   `json:"change,omitempty"`
 	Evidence Evidence         `json:"evidence"`
@@ -605,7 +608,8 @@ type PipelineStep struct {
 	WaitingSeconds *float64       `json:"waiting_seconds,omitempty"`
 	SkipReason     string         `json:"skip_reason,omitempty"`
 	ReviewDecision Decision       `json:"review_decision,omitempty"`
-	// ReviewReason holds the findings of a design review verdict when any.
+	// ReviewReason holds the findings of a design review verdict when any. On the Review stage it is
+	// the code that says why a small delivery needs a review.
 	ReviewReason string `json:"review_reason,omitempty"`
 	// DesignBy names who asked for a design step ("supervisor" or "worker").
 	DesignBy string `json:"design_by,omitempty"`

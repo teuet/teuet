@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -669,7 +670,7 @@ func TestHostedReportFence(t *testing.T) {
 					if hb.SessionID != "late" || hb.RestartCount != 3 || len(alerts) != 1 || alerts[0].Kind != domain.AlertHostedL3Failed {
 						t.Fatal("valid third failure did not update liveness and raise P0")
 					}
-				} else if hb != prior || len(alerts) != 0 || require(r.LatestCursor(ctx))(t) != cursor {
+				} else if !reflect.DeepEqual(hb, prior) || len(alerts) != 0 || require(r.LatestCursor(ctx))(t) != cursor {
 					t.Fatal("stale report changed liveness or emitted an event")
 				}
 				if scenario == "switch" && (hb.SessionID != "next" || hb.Epoch != host.Epoch || hb.RestartCount != 0) {

@@ -348,17 +348,18 @@ func TestFailedResumeStartsFresh(t *testing.T) {
 		wantStarts    int
 		wantOutcome   domain.RunOutcome
 		wantClass     string
+		wantCause     string
 	}{
-		{"new start succeeds", failSilently, finish, 1, domain.RunSucceeded, ""},
-		{"new start fails too", failSilently, failSilently, 1, domain.RunFailed, string(plugin.ErrorEnvironment)},
+		{"new start succeeds", failSilently, finish, 1, domain.RunSucceeded, "", "unknown session"},
+		{"new start fails too", failSilently, failSilently, 1, domain.RunFailed, string(plugin.ErrorEnvironment), "unknown session"},
 		{"resume failed after progress", func(emit func(plugin.Event) error) error {
 			_ = emit(plugin.Event{Progress: "working"})
 			return errors.New("lost")
-		}, finish, 0, domain.RunFailed, string(plugin.ErrorEnvironment)},
-		{"resume refused", refuse, finish, 0, domain.RunFailed, string(plugin.ErrorRefused)},
-		{"new start refused", failSilently, refuse, 1, domain.RunFailed, string(plugin.ErrorRefused)},
-		{"resume unknown model", unknownModel, finish, 0, domain.RunFailed, string(plugin.ErrorUnknownModel)},
-		{"new start unknown model", failSilently, unknownModel, 1, domain.RunFailed, string(plugin.ErrorUnknownModel)},
+		}, finish, 0, domain.RunFailed, string(plugin.ErrorEnvironment), ""},
+		{"resume refused", refuse, finish, 0, domain.RunFailed, string(plugin.ErrorRefused), "the platform stopped the run"},
+		{"new start refused", failSilently, refuse, 1, domain.RunFailed, string(plugin.ErrorRefused), "unknown session"},
+		{"resume unknown model", unknownModel, finish, 0, domain.RunFailed, string(plugin.ErrorUnknownModel), "model not found: gpt-99"},
+		{"new start unknown model", failSilently, unknownModel, 1, domain.RunFailed, string(plugin.ErrorUnknownModel), "unknown session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := testRepository(t)
@@ -416,6 +417,9 @@ func TestFailedResumeStartsFresh(t *testing.T) {
 			}
 			if r := client.receipts[0]; r.Outcome != tc.wantOutcome || r.ErrorClass != tc.wantClass {
 				t.Fatalf("receipt = %+v, want outcome %v class %q", r, tc.wantOutcome, tc.wantClass)
+			}
+			if cause, tried := client.receipts[0].Shortcuts[domain.ShortcutResume]; !tried || cause != tc.wantCause {
+				t.Errorf("resume tried %v, cause %q, want %q", tried, cause, tc.wantCause)
 			}
 		})
 	}

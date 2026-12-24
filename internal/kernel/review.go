@@ -18,7 +18,7 @@ var errReviewFacts = errors.New(domain.ReviewFactsMissing)
 // keeps the delivery in evidence only when it accepts the reviewer's own repair.
 func (c command) recordReviewDisposition(d domain.Dossier, run domain.Run, r ReviewDisposition, evidence *receiptEvidence) (recorded bool, isDesign bool, err error) {
 	repaired := evidence.delivery
-	evidence.delivery = nil
+	evidence.delivery, evidence.repairRefusal = nil, "the review itself does not count"
 	design, derr := dispatch.DesignState(c.ctx, c.tx, d)
 	if derr != nil {
 		return false, false, derr
@@ -85,12 +85,18 @@ func (c command) recordReviewDisposition(d domain.Dossier, run domain.Run, r Rev
 			return false, false, err
 		}
 		v.Reason = strings.TrimSpace(v.Reason + held)
-		if repaired != nil && v.Decision == domain.DecisionReject && domain.RepairAccepted(v.Findings, r.Repair) {
+		if repaired != nil {
 			may, err := dispatch.MayRepair(c.ctx, c.tx, d)
 			if err != nil {
 				return false, false, err
 			}
-			if may {
+			evidence.repairRefusal = domain.RepairRefusal(v.Findings, r.Repair)
+			switch {
+			case v.Decision != domain.DecisionReject:
+				evidence.repairRefusal = "nothing in the review blocks the delivery"
+			case !may:
+				evidence.repairRefusal = "the item allows no repair by the reviewer"
+			case evidence.repairRefusal == "":
 				evidence.delivery = repaired
 				v.Repair = &domain.ReviewerRepair{DeliverySHA256: *repaired, Model: run.ModelName(), Files: r.Repair}
 			}

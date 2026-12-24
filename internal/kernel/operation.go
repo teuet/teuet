@@ -85,7 +85,7 @@ func (c command) settleOperation(d domain.Dossier, run domain.Run, req RunReceip
 	if delivered {
 		state, ref, reason = domain.SideEffectCommitted, string(*req.DeliverySHA256), "evidence_delivered"
 	}
-	_, err = c.saveSideEffectOutcome(effects[i], state, ref, reason, false)
+	_, err = c.saveSideEffectOutcome(effects[i], state, ref, reason, false, nil)
 	return !delivered, err
 }
 

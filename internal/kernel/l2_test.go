@@ -441,13 +441,13 @@ func (f *l2Fixture) outboxCursor() int64 {
 	return rows[len(rows)-1].Cursor
 }
 
+// waitInboxCheck is what a wait returns once the news up to now is gathered.
 func (f *l2Fixture) waitInboxCheck(who domain.ID, cursor int64) domain.WaitInboxResult {
 	f.t.Helper()
-	svc := f.svc.(*service)
-	return unwrap(read(f.ctx, svc.db, func(r store.Reader) (domain.WaitInboxResult, error) {
-		chk, err := svc.checkWaitInbox(f.ctx, r, who, cursor, "")
-		return chk.result, err
-	}))(f.t)
+	clock := f.svc.(*service).clock.(*manualClock)
+	defer func(at time.Time) { clock.at = at }(clock.at)
+	clock.at = clock.at.Add(gatherWindow)
+	return waitCheckNow(f.t, f.svc, who, cursor)
 }
 
 func (f *l2Fixture) advanceAndLeaseCoord() domain.Run {
@@ -600,6 +600,44 @@ func TestUpstreamChangedWakesL2AndSupervisor(t *testing.T) {
 	equal(t, "d1 still running", unwrap(f.svc.Dossier(f.ctx, d1.ID))(t).State, domain.DossierRunning)
 }
 
+func TestOwnUpstreamChangeStaysWithItsSupervisor(t *testing.T) {
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	for _, l2 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("l2 %t", l2), func(t *testing.T) {
+			f := newL2Fixture(t)
+			var dependents []domain.Dossier
+			for _, who := range []domain.Principal{owner, bob} {
+				dependents = append(dependents, unwrap(f.svc.CreateDossier(f.ctx, who, domain.DossierDraft{
+					KRID: f.d.KRID, Owner: who.ID, DependsOn: []domain.ID{f.d.ID},
+					Intent: domain.IntentDraft{Title: "Item of " + string(who.ID), Goal: "Dependent goal"},
+				}))(t))
+			}
+			if !l2 {
+				check(t, f.svc.SwitchL2(f.ctx, owner, f.objective(), false, domain.Setting{Reason: "manual"}))
+			}
+			cursor := f.outboxCursor()
+			f.steer(supervisor, domain.SteerCancel, domain.SteerPayload{})
+			if l2 {
+				run := f.advanceAndLeaseCoord()
+				for _, d := range dependents { // L2 checks both
+					res := unwrap(f.svc.ApplyCoordinatorDecision(f.ctx, f.nodeActor, ApplyCoordinatorDecisionRequest{
+						RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Decision: domain.CoordinatorDecision{
+							DossierID: d.ID, BaseRev: unwrap(f.svc.Dossier(f.ctx, d.ID))(t).Rev, Decision: domain.CoordEscalateIntent, Brief: "affected"},
+					}))(t)
+					equal(t, "refused", res.Refused, "")
+				}
+				unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
+			}
+			own := f.waitInboxCheck(owner.ID, cursor)
+			equal(t, "own change", len(own.Alerts), 0)
+			equal(t, "own change wakes for the dependent", slices.ContainsFunc(own.Status, func(line domain.StatusLine) bool {
+				return line.DossierID == dependents[0].ID
+			}), false)
+			equal(t, "change of another", len(f.waitInboxCheck(bob.ID, cursor).Alerts), 1)
+		})
+	}
+}
+
 func TestUpstreamChangedRefusesInterruptingActions(t *testing.T) {
 	for _, action := range []domain.CoordinatorAction{domain.CoordStop, domain.CoordPatch, domain.CoordRedesign} {
 		t.Run(string(action), func(t *testing.T) {
@@ -748,7 +786,7 @@ func TestUpstreamChangedL2OffAndSwitchOff(t *testing.T) {
 				equal(t, "refused", res.Refused, "")
 				unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{RunID: cRun.ID, LeaseEpoch: cRun.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
 				if pollBetween && i == 0 {
-					first := unwrap(f.svc.WaitInbox(f.ctx, owner, WaitInboxRequest{Cursor: cursor}))(t)
+					first := f.waitInboxCheck(owner.ID, cursor)
 					equal(t, "first receipt wakes", first.Count, 1)
 					equal(t, "first affected item", strings.Contains(first.Alerts[0].Message, target.DisplayTitle()), true)
 					cursor = first.Cursor

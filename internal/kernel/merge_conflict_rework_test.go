@@ -68,7 +68,7 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 	equal(t, "dossier back with a worker", d.State, domain.DossierRunning)
 	equal(t, "worker not waiting", d.WaitingOn, domain.WaitNone)
 	brief := briefs[len(briefs)-1]
-	for _, want := range []string{"cherry-pick", "onto " + base, "internal/kernel/board.go", "keeping both sides' intent"} {
+	for _, want := range []string{"cherry-pick", "onto " + base, `Git reported no conflicting file; the item declared "internal/kernel/board.go"`, "keeping both sides' intent"} {
 		if !strings.Contains(brief, want) {
 			t.Fatalf("brief %q lacks %q", brief, want)
 		}

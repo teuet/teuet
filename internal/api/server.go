@@ -104,7 +104,7 @@ func (s *Server) routes(transport TransportKind) router {
 	if transport == TransportUnix && s.cfg.LocalCommand != nil && s.cfg.LocalOwner != nil {
 		routes.handle("POST /command", human, func(w http.ResponseWriter, r *http.Request, auth domain.AuthenticatedPrincipal) {
 			if auth.Principal != *s.cfg.LocalOwner {
-				writeError(w, errForbidden)
+				writeError(w, r, errForbidden)
 				return
 			}
 			s.cfg.LocalCommand.ServeHTTP(w, r)
@@ -166,7 +166,7 @@ func (s *Server) now() time.Time {
 	return time.Now().UTC()
 }
 
-func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	leader := s.cfg.Mode == "solo"
 	if s.cfg.IsLeader != nil {
 		leader = s.cfg.IsLeader()
@@ -175,7 +175,7 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	if s.cfg.Demo {
 		asOf = s.cfg.DemoAsOf
 	}
-	writeJSON(w, http.StatusOK, HealthStatus{
+	writeJSON(w, r, http.StatusOK, HealthStatus{
 		OK: true, Mode: s.cfg.Mode, IsLeader: leader,
 		AcceptanceTarget: !s.cfg.Demo,
 		ContractVersion:  domain.ReadContractVersion, AsOf: asOf, Build: webui.AssetsVersion(),

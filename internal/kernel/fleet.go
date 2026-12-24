@@ -1022,7 +1022,8 @@ func (c command) recordHostedL3Report(req HeartbeatRequest, node domain.NodeHear
 	}
 	if !live {
 		c.actor = l0
-		return c.recordHostedUsage(report)
+		_, err := c.recordHostedUsage(report, nil)
+		return err
 	}
 	if report.AttentionKind != "" && !report.AttentionKind.Valid() {
 		return invalid("unknown hosted L3 attention kind")
@@ -1039,9 +1040,6 @@ func (c command) recordHostedL3Report(req HeartbeatRequest, node domain.NodeHear
 		prior = domain.HostedL3Heartbeat{}
 	}
 	hb, outcome := applyHostedL3Report(prior, req.NodeID, report, later(c.at, prior.LastSeenAt))
-	if err := c.tx.RecordHostedL3Heartbeat(c.ctx, hb); err != nil {
-		return err
-	}
 	if outcome.raiseP0 {
 		_, err := c.upsertOperationalAlert(domain.AlertHostedL3Failed, "hosted_l3_failed:"+string(report.MemberID),
 			report.MemberID, domain.InboxP0,
@@ -1052,7 +1050,10 @@ func (c command) recordHostedL3Report(req HeartbeatRequest, node domain.NodeHear
 		}
 	}
 	c.actor = l0
-	if err := c.recordHostedUsage(report); err != nil {
+	if hb.Usage, err = c.recordHostedUsage(report, prior.Usage); err != nil {
+		return err
+	}
+	if err := c.tx.RecordHostedL3Heartbeat(c.ctx, hb); err != nil {
 		return err
 	}
 	if outcome.openAttentionAsk {

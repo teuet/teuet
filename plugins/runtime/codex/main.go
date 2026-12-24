@@ -102,6 +102,11 @@ func appendCodexArgs(args []string, req plugin.StartRequest) []string {
 	// rejects every approval request non-interactively, so a thread saved with on-request
 	// approvals fails its first write. Runs are headless by construction: never ask.
 	args = append(args, "-c", `approval_policy="never"`)
+	// codexRunEnv hides the owner's home from codex; the commands the worker runs still need it
+	// for git, ssh and tool caches.
+	if home := cmp.Or(req.Env["HOME"], os.Getenv("HOME")); home != "" && runtimecli.IsolateUserConfig(req.Env) {
+		args = append(args, "-c", fmt.Sprintf(`shell_environment_policy.set.HOME=%q`, home))
+	}
 	// Node-managed worktrees are not necessarily trusted git repos/dirs from
 	// Codex's point of view; without this the live probe and real runs can
 	// fail with "Not inside a trusted directory" outside a recognized repo.
@@ -123,9 +128,10 @@ func codexInstructionSurfaceRoots(base string) []string {
 	}
 }
 
-// codexRunEnv builds the merged process env for one codex invocation, isolating CODEX_HOME
-// to a private, project-only directory that still carries the real auth file when the node
-// asked for isolate_user_config (SPEC §9.3, §12.2; dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN).
+// codexRunEnv builds the merged process env for one codex invocation. When the node asked for
+// isolate_user_config, CODEX_HOME is a private, project-only directory that still carries the
+// real auth file, and so is HOME, because codex also loads skills from $HOME/.agents (SPEC
+// §9.3, §12.2; dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN).
 // Isolation off returns env unchanged and a no-op cleanup; the caller always calls cleanup
 // once the command using env has exited.
 func codexRunEnv(req plugin.StartRequest) (env []string, cleanup func(), err error) {
@@ -134,11 +140,12 @@ func codexRunEnv(req plugin.StartRequest) (env []string, cleanup func(), err err
 	if !runtimecli.IsolateUserConfig(req.Env) {
 		return env, cleanup, nil
 	}
-	home, cleanupHome, err := runtimecli.IsolatedCodexHome(runtimecli.CodexHome(req.Env))
+	home, cleanupHome, err := runtimecli.IsolatedCodexHome(runtimecli.CodexHome(req.Env), req.SessionID)
 	if err != nil {
 		return env, cleanup, err
 	}
-	return runtimecli.SetEnv(env, "CODEX_HOME", home), cleanupHome, nil
+	env = runtimecli.SetEnv(env, "CODEX_HOME", home)
+	return runtimecli.SetEnv(env, "HOME", home), cleanupHome, nil
 }
 
 func (a *codexAdapter) Probe(ctx context.Context, req plugin.ProbeRequest) (plugin.ProbeResponse, error) {

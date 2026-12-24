@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -435,4 +436,59 @@ func TestPeriodicProbeDeadlines(t *testing.T) {
 		}
 		host.assertAllSpawnedClosed(t)
 	})
+}
+
+// TestQualificationAndProbeTakeTurns: whichever asks about a pool first also reports first, in
+// either order, so an older reading never reaches L0 last.
+func TestQualificationAndProbeTakeTurns(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		first, second func(*agent, context.Context, RuntimeSpec) error
+	}{
+		{"qualification first", (*agent).qualifyOne, (*agent).probePool},
+		{"probe first", (*agent).probePool, (*agent).qualifyOne},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				host := &probeTestHost{start: func(context.Context, string, int) (plugin.Runtime, error) {
+					return &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true}}, nil
+				}}
+				hold := false
+				reporting, release := make(chan struct{}), make(chan struct{})
+				client := &probeTestClient{fakeKernelClient: &fakeKernelClient{}}
+				client.onProbe = func(ctx context.Context, req kernel.ReportProbeRequest) (domain.PoolSnapshot, error) {
+					if hold {
+						hold = false
+						close(reporting)
+						<-release
+					}
+					return client.fakeKernelClient.ReportProbe(ctx, req)
+				}
+				spec := RuntimeSpec{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}
+				ag := New(Config{NodeID: "node-alice", Runtimes: []RuntimeSpec{spec}}, client, host, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+				if err := ag.qualifyOne(t.Context(), spec); err != nil {
+					t.Fatal(err)
+				}
+
+				hold = true
+				done := make(chan error, 2)
+				go func() { done <- tc.first(ag, t.Context(), spec) }()
+				<-reporting
+				go func() { done <- tc.second(ag, t.Context(), spec) }()
+				synctest.Wait()
+				host.mu.Lock()
+				starts := host.starts["cmd-alice"]
+				host.mu.Unlock()
+				if starts != 2 {
+					t.Errorf("adapter starts while the first report is open = %d, want 2", starts)
+				}
+				close(release)
+				for range 2 {
+					if err := <-done; err != nil {
+						t.Error(err)
+					}
+				}
+			})
+		})
+	}
 }

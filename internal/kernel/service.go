@@ -172,6 +172,8 @@ func (c command) event(kind domain.EventKind, entity domain.EntityKind, id domai
 		EventID: c.s.ids.NewID(), Kind: kind, EntityKind: entity, EntityID: id,
 		DossierID: dossier, Actor: c.actor, At: c.at,
 	}
+	// Only a proven session leaves a proof digest on the planner lease.
+	ev.Detail.BySupervisor = c.actor.Kind == domain.PrincipalHuman && c.planner != nil && c.planner.ProofHash != ""
 	if c.relay != nil && (entity == domain.EntityObjective || entity == domain.EntityKeyResult) {
 		relay := *c.relay
 		ev.Detail.Relay = &relay

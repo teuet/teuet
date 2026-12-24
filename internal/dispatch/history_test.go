@@ -211,7 +211,7 @@ func TestWorkerHistoryLimitsAndOldestCut(t *testing.T) {
 		}
 	}
 
-	// Exceed 16 KiB: must cut at the oldest end and name `teuet dossier show <id>`.
+	// Exceed the limit: must cut at the oldest end and name `teuet dossier show <id>`.
 	d.Attempts = nil
 	big := strings.Repeat("x", 900)
 	for i := 1; i <= 80; i++ {
@@ -238,8 +238,8 @@ func TestWorkerHistoryLimitsAndOldestCut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("renderWorkerHistory(bounded): %v", err)
 	}
-	if len(bounded) > referenceCap {
-		t.Fatalf("history len = %d, want <= %d", len(bounded), referenceCap)
+	if len(bounded) > workerHistoryCap {
+		t.Fatalf("history len = %d, want <= %d", len(bounded), workerHistoryCap)
 	}
 	if !strings.Contains(bounded, "teuet dossier show "+string(d.ID)) {
 		t.Fatalf("bounded history missing command note:\n%s", bounded)
@@ -257,8 +257,8 @@ func TestWorkerBriefKeepsNewestAnswerWhenHistoryIsCut(t *testing.T) {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	tx, d, _, _ := seedBasicFixture(now)
 
-	// The two full rounds alone exceed 16 KiB.
-	detail := strings.Repeat("recorded ", 1024)
+	// The two full rounds alone exceed the limit.
+	detail := strings.Repeat("recorded ", 150)
 	for i := 1; i <= 2; i++ {
 		id := domain.ID(fmt.Sprintf("run-%d", i))
 		tx.runs[id] = domain.Run{
@@ -283,8 +283,8 @@ func TestWorkerBriefKeepsNewestAnswerWhenHistoryIsCut(t *testing.T) {
 		t.Fatalf("renderLeaseBrief(worker): %v", err)
 	}
 	history := ExtractWorkerHistory(brief)
-	if len(history) > 16*1024 {
-		t.Fatalf("history is %d bytes, want at most 16 KiB", len(history))
+	if len(history) > workerHistoryCap {
+		t.Fatalf("history is %d bytes, want at most %d", len(history), workerHistoryCap)
 	}
 	if !strings.Contains(history, "Older history omitted; run: teuet dossier show "+string(d.ID)) {
 		t.Fatal("worker brief history is missing the cutoff notice")
@@ -532,12 +532,12 @@ func TestWorkerHistoryAndObjectionsCutByAgeNotID(t *testing.T) {
 
 	// Large old questions with lexicographically late IDs (z-*) must be cut before the latest two rounds.
 	big := strings.Repeat("q", 5000)
-	for i := 1; i <= 5; i++ {
+	for i := 1; i <= 9; i++ {
 		id := domain.ID(fmt.Sprintf("ask-z%d", i))
 		tx.asks[id] = domain.Ask{
 			ID: id, Kind: domain.AskProductTradeoff, Addressee: "alice", DossierIDs: []domain.ID{d.ID},
 			Question: fmt.Sprintf("old-question-%d %s", i, big), State: domain.AskOpen,
-			OpenedAt: now.Add(-time.Duration(6-i) * time.Hour),
+			OpenedAt: now.Add(-time.Duration(10-i) * time.Hour),
 		}
 	}
 	for i := 1; i <= 3; i++ {
@@ -559,8 +559,8 @@ func TestWorkerHistoryAndObjectionsCutByAgeNotID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("renderWorkerHistory: %v", err)
 	}
-	if len(hist) > referenceCap {
-		t.Fatalf("history len = %d, want <= %d", len(hist), referenceCap)
+	if len(hist) > workerHistoryCap {
+		t.Fatalf("history len = %d, want <= %d", len(hist), workerHistoryCap)
 	}
 	for _, want := range []string{"Round #2 ", "Round #3 ", "Changed: round-2 work.", "Changed: round-3 work.", "teuet dossier show " + string(d.ID)} {
 		if !strings.Contains(hist, want) {

@@ -43,6 +43,7 @@ func (u claudeUsage) parts() (int64, domain.TokenParts) {
 type claudeTranscriptEntry struct {
 	Type            string `json:"type"`
 	Subtype         string `json:"subtype"`
+	UUID            string `json:"uuid"`
 	CompactMetadata struct {
 		PostTokens int `json:"postTokens"`
 	} `json:"compactMetadata"`
@@ -78,18 +79,18 @@ func claudeSession(root string, pids []int) (claudeSessionRegistration, bool) {
 	return claudeSessionRegistration{}, false
 }
 
-// lastClaudeContextTokens reads the latest usage or compaction boundary.
+// readClaudeTranscript reads the context tokens after the latest usage or compaction, the ID of the
+// latest compaction boundary, and the usage of the whole session.
 // Unparseable lines are skipped because the transcript may be mid-write.
-func readClaudeTranscript(path string) (int, string, domain.HostedTokenUsage) {
+func readClaudeTranscript(path string) (tokens int, reason, boundary string, usage domain.HostedTokenUsage) {
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, "transcript_unavailable", domain.HostedTokenUsage{Unavailable: "transcript_unavailable"}
+		return 0, "transcript_unavailable", "", domain.HostedTokenUsage{Unavailable: "transcript_unavailable"}
 	}
 	defer f.Close()
-	var tokens int
 	var anonymous []claudeUsage
 	messages := map[string]claudeUsage{}
-	reason := "transcript_unavailable"
+	reason = "transcript_unavailable"
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	for scanner.Scan() {
@@ -99,7 +100,7 @@ func readClaudeTranscript(path string) (int, string, domain.HostedTokenUsage) {
 		}
 		switch {
 		case entry.Type == "system" && entry.Subtype == "compact_boundary":
-			tokens, reason = entry.CompactMetadata.PostTokens, ""
+			tokens, reason, boundary = entry.CompactMetadata.PostTokens, "", entry.UUID
 			if tokens <= 0 {
 				reason = "compacted_usage_unavailable"
 			}
@@ -113,7 +114,6 @@ func readClaudeTranscript(path string) (int, string, domain.HostedTokenUsage) {
 			}
 		}
 	}
-	usage := domain.HostedTokenUsage{}
 	add := func(u claudeUsage) {
 		total, parts := u.parts()
 		if usage.Tokens == nil {
@@ -130,16 +130,16 @@ func readClaudeTranscript(path string) (int, string, domain.HostedTokenUsage) {
 		add(u)
 	}
 	if scanner.Err() != nil {
-		return 0, "transcript_unavailable", domain.HostedTokenUsage{Unavailable: "transcript_unavailable"}
+		return 0, "transcript_unavailable", "", domain.HostedTokenUsage{Unavailable: "transcript_unavailable"}
 	}
 	if usage.Tokens == nil {
 		usage.Unavailable = "transcript_unavailable"
 	}
-	return tokens, reason, usage
+	return tokens, reason, boundary, usage
 }
 
 func claudeContextLeftPct(path string, window int) (*float64, string) {
-	tokens, reason, _ := readClaudeTranscript(path)
+	tokens, reason, _, _ := readClaudeTranscript(path)
 	return contextLeftPct(tokens, reason, window)
 }
 
@@ -239,14 +239,14 @@ func runsL3Wait(pid int) bool {
 
 // claudeContextProbe uses process registrations to identify the hosted session,
 // including when its runtime command is a launcher.
-func claudeContextProbe(spec HostL3Spec, observe ...func(string, domain.HostedTokenUsage)) hostL3ContextProbe {
+func claudeContextProbe(spec HostL3Spec, observe ...func(path, boundary string, usage domain.HostedTokenUsage)) hostL3ContextProbe {
 	return func(ctx context.Context) (*float64, bool, string) {
 		if spec.ContextWindow <= 0 && len(observe) == 0 {
 			return nil, false, "context_window_undeclared"
 		}
 		unavailable := func(session, reason string) (*float64, bool, string) {
 			for _, report := range observe {
-				report("", domain.HostedTokenUsage{Session: session, Unavailable: reason})
+				report("", "", domain.HostedTokenUsage{Session: session, Unavailable: reason})
 			}
 			if spec.ContextWindow <= 0 {
 				reason = "context_window_undeclared"
@@ -271,10 +271,10 @@ func claudeContextProbe(spec HostL3Spec, observe ...func(string, domain.HostedTo
 		if err != nil || len(matches) != 1 {
 			return unavailable(session.SessionID, "transcript_unavailable")
 		}
-		tokens, reason, usage := readClaudeTranscript(matches[0])
+		tokens, reason, boundary, usage := readClaudeTranscript(matches[0])
 		usage.Session = session.SessionID
 		for _, report := range observe {
-			report(matches[0], usage)
+			report(matches[0], boundary, usage)
 		}
 		if spec.ContextWindow <= 0 {
 			return nil, false, "context_window_undeclared"

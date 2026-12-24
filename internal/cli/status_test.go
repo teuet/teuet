@@ -100,6 +100,26 @@ func TestShowCarriesTheStatusLine(t *testing.T) {
 	}
 }
 
+// TestShortcutsThatFailedAreShown: the status has one line for both, and only after a failure; the
+// item names the cause at its run.
+func TestShortcutsThatFailedAreShown(t *testing.T) {
+	k := newFleetKernelStub()
+	k.nowValue = domain.NowView{AsOf: testTime, Status: []domain.StatusLine{}, Shortcuts: map[domain.Shortcut]domain.ShortcutCount{domain.ShortcutRepair: {Failed: 7, Tried: 7}}}
+	k.dossierViewValue = domain.DossierView{AsOf: testTime, Dossier: domain.Dossier{ID: "d-1", Rev: 1}, Runs: []domain.Run{
+		{ID: "run-1", Shortcuts: map[domain.Shortcut]string{domain.ShortcutRepair: "thread/resume failed", domain.ShortcutResume: ""}}}}
+	home := t.TempDir()
+	startCommandSocket(t, home, &operator{l0: k, actor: testActor, clock: fixedClock{}})
+	if text := runRenderCommand(t, home, "status", "--text"); !strings.Contains(text, "warning: failed in the last 24 hours: 7 of 7 repairs by the reviewer, 0 of 0 continued sessions;") {
+		t.Errorf("status = %s", text)
+	}
+	if text := runRenderCommand(t, home, "show", "d-1", "--text"); !strings.Contains(text, `  repair_failed="thread/resume failed"`) || strings.Contains(text, "resume_failed") {
+		t.Errorf("show = %s", text)
+	}
+	if got := shortcutsText(nil); got != nil {
+		t.Errorf("status without failures = %q", got)
+	}
+}
+
 type oldServer struct{ operatorLedger }
 
 func (oldServer) Now(context.Context) (domain.NowView, error) { return domain.NowView{}, nil }
@@ -141,6 +161,9 @@ func TestStatusFitsTheScreen(t *testing.T) {
 	text := runRenderCommand(t, home, "status", "--text")
 	if n := strings.Count(text, "\n"); n > 60 {
 		t.Errorf("status takes %d lines, want at most 60:\n%s", n, text)
+	}
+	if n := strings.Count(formatStatus(lines, []string{"alice"}, testTime, false, nil), "\n"); n > 60 {
+		t.Errorf("status with a warning takes %d lines, want at most 60", n)
 	}
 	for _, want := range []string{"Needs you (10)", "Stopped (10)", "Running (200)", "… 184 more, `teuet status --all`", "Waiting (30)", "… 30 more", "… 12 more"} {
 		if !strings.Contains(text, want) {
@@ -191,5 +214,28 @@ func TestStatusPeople(t *testing.T) {
 	var data domain.NowView
 	if err := json.Unmarshal([]byte(runRenderCommand(t, home, "status", "--people", "--json")), &data); err != nil || len(data.People) != 3 {
 		t.Errorf("status --people --json = %+v, %v", data.People, err)
+	}
+}
+
+func TestSupervisorTokensText(t *testing.T) {
+	over := domain.ItemTokens{Workers: 1000, WorkersMissing: 1, Supervisor: 400, Over: true}
+	const both = "workers 1000 (1 rounds without a number), supervisor 400 (40%)"
+	line := domain.StatusLine{Group: domain.StatusRunning, Title: "Login", Why: "running", Stage: domain.StageWork, Since: testTime}
+	if got := statusText(line, testTime); strings.Contains(got, "supervisor") {
+		t.Errorf("line without a note: %s", got)
+	}
+	line.Tokens = &over
+	if got := statusText(line, testTime); !strings.Contains(got, "[supervisor over 30% of the workers' tokens: "+both+"]") {
+		t.Errorf("line: %s", got)
+	}
+	for want, tokens := range map[string]domain.ItemTokens{both: over, "workers 5, supervisor none assigned": {Workers: 5}} {
+		if got := formatDossierView(encodeDossier(domain.DossierView{Tokens: tokens}), testTime); !strings.Contains(got, "Tokens:     "+want+"\n") {
+			t.Errorf("show lacks %q: %s", want, got)
+		}
+	}
+	var b strings.Builder
+	writeTokenReport(&b, domain.TokenReport{SupervisorNotAssigned: new(int64(50))})
+	if !strings.Contains(b.String(), "Supervisor tokens not assigned to an item: 50\n") {
+		t.Errorf("efficiency: %s", b.String())
 	}
 }

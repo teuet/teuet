@@ -1,6 +1,9 @@
 package domain
 
-import "math"
+import (
+	"fmt"
+	"math"
+)
 
 // UsageScope states whether a runtime adapter's usage numbers are for one run or the whole session.
 type UsageScope string
@@ -120,4 +123,64 @@ type TokenReport struct {
 	Waste         []TokenGroup       `json:"waste"`
 	Confirmed     ConfirmedTokenCost `json:"confirmed"`
 	Expensive     []ExpensiveRun     `json:"expensive"`
+	// SupervisorNotAssigned is the part of the supervisor stage that no item is the ground for.
+	SupervisorNotAssigned *int64 `json:"supervisor_not_assigned,omitempty"`
+}
+
+// SupervisorTokenPercent is how much of its workers' tokens a supervisor may spend on an item.
+const SupervisorTokenPercent = 30
+
+// ItemTokens sets what a supervisor spent on an item beside what its workers spent.
+type ItemTokens struct {
+	Workers        int64 `json:"workers"`
+	WorkersMissing int   `json:"workers_missing,omitempty"` // finished rounds without a number
+	Supervisor     int64 `json:"supervisor"`
+	Over           bool  `json:"over,omitempty"` // the supervisor is over SupervisorTokenPercent
+}
+
+// TokensByItem adds up the finished worker rounds and the assigned hosted_l3.token_usage events.
+func TokensByItem(dossiers []Dossier, runs []Run, events []AuditRow) map[ID]ItemTokens {
+	items := make(map[ID]ItemTokens, len(dossiers))
+	for _, r := range runs {
+		if r.DossierID == nil || r.Role != RunWorker || r.LeasedAt == nil || r.EndedAt == nil || r.ShadowProposalID != nil {
+			continue
+		}
+		t := items[*r.DossierID]
+		if r.Tokens != nil {
+			t.Workers += *r.Tokens
+		} else {
+			t.WorkersMissing++
+		}
+		items[*r.DossierID] = t
+	}
+	for _, ev := range events {
+		if up := ev.Detail.TokenIncrease; ev.Kind == EventHostedTokenUsage && up != nil && up.Item != "" && up.Tokens != nil {
+			t := items[up.Item]
+			t.Supervisor += *up.Tokens
+			items[up.Item] = t
+		}
+	}
+	for _, d := range dossiers {
+		t := items[d.ID]
+		// Before the first round ends there is nothing to compare with, unless the item was delivered without one.
+		comparable := t.Workers > 0 || t.WorkersMissing == 0 && (d.Delivery != nil || d.State == DossierConfirmed)
+		t.Over = comparable && t.Supervisor*100 > t.Workers*SupervisorTokenPercent
+		items[d.ID] = t
+	}
+	return items
+}
+
+func (t ItemTokens) String() string {
+	text := fmt.Sprintf("workers %d", t.Workers)
+	if t.WorkersMissing > 0 {
+		text += fmt.Sprintf(" (%d rounds without a number)", t.WorkersMissing)
+	}
+	if t.Supervisor == 0 {
+		return text + ", supervisor none assigned"
+	}
+	text += fmt.Sprintf(", supervisor %d", t.Supervisor)
+	if t.Workers > 0 {
+		text += fmt.Sprintf(" (%.0f%%)", 100*float64(t.Supervisor)/float64(t.Workers))
+	}
+	return text
 }

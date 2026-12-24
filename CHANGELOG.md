@@ -6,6 +6,29 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- `teuet status` says how many repairs by the reviewer and continued sessions of the last 24 hours failed, and `teuet show` names the cause at the run. Update the server before the nodes: an older server refuses the new `Shortcuts` field.
+- `teuet defect report` on a closed item accepts the supervisor of its owner, and refuses the supervisor of anybody else.
+### Fixed
+
+- With `isolate_user_config`, a Codex session can be resumed: a repair, a follow-up question or a returned worker continues where it stopped.
+- **A correction after a merge conflict names the files that conflict.** It lists what Git reported, and the declared files only when Git reported none, and then says so. Update the server before the nodes: an older server refuses the new `ConflictPaths` field.
+### Fixed
+
+- **An internal server error can be explained.** Each call that ends with status 500 leaves one line in the server's log with method, route pattern and redacted cause.
+- A hosted supervisor is woken once after every compaction, whoever started it, and `context_remind_tokens` in `host_l3` reminds it to compact at a number of tokens.
+### Fixed
+
+- The Review stage shows the decision on the current delivery and why a small one needs a review, folded attempts no longer pose as the item's own, a runtime gets no model run before its first check passes, readings of one account reach L0 in order, and a defect again holds deployments and other effects of related work.
+### Changed
+
+- `teuet l3 wait` returns news that only informs together, 60 seconds after the first, and at once when an item is refused a second time; awaited items no longer wake it when delivered but once only a person is left to decide, which is also when an item now shows as waiting for a person, nor do a supervisor's own changes as "Upstream changed".
+### Changed
+
+- **A worker starts with less context.** Each block of its brief has its own limit, and a cut names the command that shows the rest; the last rejection, the newest answer and what was said after the goal always stay. With `isolate_user_config`, Claude runs no longer load the connectors of the owner's account.
+### Added
+
+- **What the supervisor spent on an item.** `teuet show` sets a hosted supervisor's tokens beside those of the workers, `teuet status` notes an item where they pass 30 percent, and one alert per item says so. Tokens without a ground stay "not assigned" in `teuet efficiency`.
+
 ## [0.4.0] - 2026-12-24
 
 ### Added

@@ -63,18 +63,18 @@ func TestRepairLimits(t *testing.T) {
 		name  string
 		found ReviewFinding
 		files []FileStat
-		want  bool
+		want  string
 	}{
-		{"50 lines and a test", fails, []FileStat{{Path: "note.go", Added: 30, Deleted: 20}, test}, true},
-		{"51 lines", fails, []FileStat{{Path: "note.go", Added: 30, Deleted: 21}, test}, false},
-		{"a behaviour without a test", fails, []FileStat{{Path: "note.go", Added: 1}}, false},
-		{"a deleted test proves nothing", fails, []FileStat{{Path: "note.go", Added: 1}, {Path: "note_test.go", Deleted: 3}}, false},
-		{"a part of the goal without a test", goal, []FileStat{{Path: "docs/note.md", Added: 1}}, true},
-		{"a binary file", goal, []FileStat{{Path: "note.png", Binary: true}}, false},
-		{"nothing changed", goal, nil, false},
+		{"50 lines and a test", fails, []FileStat{{Path: "note.go", Added: 30, Deleted: 20}, test}, ""},
+		{"51 lines", fails, []FileStat{{Path: "note.go", Added: 30, Deleted: 21}, test}, "the repair changes more than 50 lines outside tests"},
+		{"a behaviour without a test", fails, []FileStat{{Path: "note.go", Added: 1}}, "the repair adds no test for a wrong behaviour"},
+		{"a deleted test proves nothing", fails, []FileStat{{Path: "note.go", Added: 1}, {Path: "note_test.go", Deleted: 3}}, "the repair adds no test for a wrong behaviour"},
+		{"a part of the goal without a test", goal, []FileStat{{Path: "docs/note.md", Added: 1}}, ""},
+		{"a binary file", goal, []FileStat{{Path: "note.png", Binary: true}}, "the repair changes a binary file"},
+		{"nothing changed", goal, nil, "the repair changes nothing"},
 	} {
-		if got := RepairAccepted([]ReviewFinding{tc.found}, tc.files); got != tc.want {
-			t.Errorf("%s: accepted = %t", tc.name, got)
+		if got := RepairRefusal([]ReviewFinding{tc.found}, tc.files); got != tc.want {
+			t.Errorf("%s: refusal = %q", tc.name, got)
 		}
 	}
 }

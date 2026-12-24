@@ -281,7 +281,19 @@ func TestHeartbeatBeforeQualification(t *testing.T) {
 	})
 
 	t.Run("mixed runtimes keep running and retry failed", func(t *testing.T) {
-		goodRT := &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true}}
+		workerStarted := make(chan domain.ID, 1)
+		goodRT := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				workerStarted <- req.RunID
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			},
+		}
+		workerRun := domain.Run{
+			ID: "run-worker-alice", DossierID: ptr(domain.ID("d-alice")),
+			Role: domain.RunWorker, Runtime: "alice", PoolID: "pool-alice",
+			WorktreePath: t.TempDir(), LeaseEpoch: 1,
+		}
 		badRT := &fakeRuntime{probeResp: plugin.ProbeResponse{
 			OK:    false,
 			Error: &plugin.RuntimeError{Class: plugin.ErrorQuota, Message: "RESOURCE_EXHAUSTED"},
@@ -302,6 +314,7 @@ func TestHeartbeatBeforeQualification(t *testing.T) {
 		}
 		client := &queuedRoleClient{
 			fakeKernelClient: &fakeKernelClient{},
+			queue:            []kernel.PullLeaseResult{{Leased: true, Run: &workerRun, RepoIDs: []domain.ID{"repo"}, Brief: "worker brief"}},
 			heartbeatCh:      make(chan kernel.HeartbeatRequest, 16),
 		}
 		clock := &mutableClock{at: baseTime}
@@ -325,6 +338,13 @@ func TestHeartbeatBeforeQualification(t *testing.T) {
 			t.Fatalf("first heartbeat runtimes = %v, want [alice bob]", hb.Runtimes)
 		}
 		waitChan(t, qualifyStarted, "bob qualification start")
+		// Alice passed and takes model work while bob's check is still blocked.
+		if id := waitChan(t, workerStarted, "alice run start"); id != workerRun.ID {
+			t.Fatalf("started run = %s, want %s", id, workerRun.ID)
+		}
+		if got := ag.QualifiedRuntimes(); !slices.Equal(got, []string{"alice"}) {
+			t.Fatalf("QualifiedRuntimes() while bob is checked = %v, want [alice]", got)
+		}
 		close(releaseQualify)
 
 		// Wait until a heartbeat arrives omitting bob (only alice remains).

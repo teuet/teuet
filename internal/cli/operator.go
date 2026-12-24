@@ -33,6 +33,7 @@ type operator struct {
 	git               observer.Observer
 	metrics           metrics.Reporter
 	actor             domain.Principal
+	supervised        bool // the command carries a supervisor's session proof
 	clock             domain.Clock
 	ids               domain.IDGenerator
 	currentBranch     func(context.Context, string) (string, error)
@@ -280,6 +281,11 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			view, err := s.l0.DossierView(ctx, id)
 			if err != nil {
 				return opResult{}, notFound(domain.EntityDossier, id, err)
+			}
+			if s.supervised || s.actor.Kind == domain.PrincipalL3 {
+				if err := s.l0.RecordItemRead(ctx, s.actor, id); err != nil {
+					return opResult{}, err
+				}
 			}
 			data := encodeDossier(view)
 			if name == "dossier show" { // JSON only; `teuet show` is for reading
@@ -557,7 +563,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 				from := (*since).from(view.AsOf)
 				view.Status = slices.DeleteFunc(slices.Clone(view.Status), func(l domain.StatusLine) bool { return l.Since.Before(from) })
 			}
-			return opResult{data: encodeNow(view), text: formatStatus(view.Status, view.Warnings, view.AsOf, *all, view.Nodes.Value)}, nil
+			return opResult{data: encodeNow(view), text: formatStatus(view.Status, append(shortcutsText(view.Shortcuts), view.Warnings...), view.AsOf, *all, view.Nodes.Value)}, nil
 		}
 	case "goals":
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {

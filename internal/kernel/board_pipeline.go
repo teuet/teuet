@@ -14,23 +14,24 @@ import (
 
 // dossierFacts is what one dossier's pipeline is derived from: its runs and the records each stage leaves behind.
 type dossierFacts struct {
-	runs             []domain.Run
-	probes           []domain.ProbeResult
-	currentProbes    []domain.ProbeResult // non-nil when verification is bound to a landed delivery
-	verdicts         []domain.Verdict
-	effects          []domain.SideEffect
-	findings         []domain.AuditFinding
-	confirmedAt      *time.Time
-	noMerge          bool   // an item without a merge run has no merge stage
-	mergeName        string // domain.Dossier.MergeName
-	outcome          *domain.Outcome
-	probed           bool // the intent declares probe checks, so a verify stage applies
-	requirement      noteFacts
-	design           noteFacts
-	reviewNot        string            // the author's vendor while the queued review waits for another one
-	reviewSkipReason string            // current delivery's check-proven review skip reason, if any
-	auditNot         string            // the same for the queued audit
-	defects          []domain.AuditRow // defect.reported events; a confirmed dossier is never reopened, so every one postdates landing
+	runs          []domain.Run
+	probes        []domain.ProbeResult
+	currentProbes []domain.ProbeResult // non-nil when verification is bound to a landed delivery
+	verdicts      []domain.Verdict
+	effects       []domain.SideEffect
+	findings      []domain.AuditFinding
+	confirmedAt   *time.Time
+	noMerge       bool   // an item without a merge run has no merge stage
+	mergeName     string // domain.Dossier.MergeName
+	outcome       *domain.Outcome
+	probed        bool // the intent declares probe checks, so a verify stage applies
+	requirement   noteFacts
+	design        noteFacts
+	reviewNot     string            // the author's vendor while the queued review waits for another one
+	delivery      domain.Hash       // the delivery on the current intent, if any
+	reviewReason  string            // why that delivery, if small, skips or needs review (dispatch.ReasonSmallDelivery*)
+	auditNot      string            // the same for the queued audit
+	defects       []domain.AuditRow // defect.reported events; a confirmed dossier is never reopened, so every one postdates landing
 }
 
 // itemOutcome names how a confirmed item ended, or is nil before that.
@@ -68,26 +69,6 @@ type noteFacts struct {
 }
 
 func (n noteFacts) empty() bool { return len(n.hashes) == 0 && n.from == "" && n.by == "" }
-
-// mergeFoldedFacts folds a child's runs, probes, verdicts, side effects, and findings into its
-// parent's facts (SPEC §2.6): a folded dossier never renders its own row, so its evidence counts
-// as the parent's earlier attempts instead — the pipeline's rerun counters (SPEC §14.1) include it.
-func mergeFoldedFacts(dossiers []domain.Dossier, facts map[domain.ID]*dossierFacts) {
-	for _, d := range dossiers {
-		if d.FoldedInto == nil {
-			continue
-		}
-		child, parent := facts[d.ID], facts[*d.FoldedInto]
-		if child == nil || parent == nil {
-			continue
-		}
-		parent.runs = append(parent.runs, child.runs...)
-		parent.probes = append(parent.probes, child.probes...)
-		parent.verdicts = append(parent.verdicts, child.verdicts...)
-		parent.effects = append(parent.effects, child.effects...)
-		parent.findings = append(parent.findings, child.findings...)
-	}
-}
 
 func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier, runs []domain.Run) (map[domain.ID]*dossierFacts, error) {
 	byID := make(map[domain.ID]domain.Dossier, len(dossiers))
@@ -171,11 +152,10 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 
 func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []domain.Dossier, facts map[domain.ID]*dossierFacts, effects []domain.SideEffect) error {
 	reader := pipelineProbeReader{history: make(map[domain.ID][]domain.AuditRow)}
-	deliveryHash := make(map[domain.ID]domain.Hash)
 	needsPublication := false
 	for _, d := range dossiers {
 		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
-			deliveryHash[d.ID] = d.Delivery.ArtifactSHA256
+			facts[d.ID].delivery = d.Delivery.ArtifactSHA256
 		}
 		if d.State != domain.DossierConfirmed || d.Delivery == nil {
 			continue
@@ -223,12 +203,10 @@ func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []doma
 				f.defects = append(f.defects, row)
 			}
 		case domain.EventDossierTouched:
-			if row.Detail.ReasonCode == dispatch.ReasonSmallDeliverySkipsReviewer {
-				if art := deliveryHash[id]; art != "" && slices.Contains(row.Detail.ArtifactHashes, art) {
-					if f := facts[id]; f != nil {
-						f.reviewSkipReason = row.Detail.ReasonCode
-					}
-				}
+			// The latest note counts: a skip can turn into a review of the same delivery.
+			if f := facts[id]; f != nil && f.delivery != "" && strings.HasPrefix(row.Detail.ReasonCode, "small_delivery_") &&
+				slices.Contains(row.Detail.ArtifactHashes, f.delivery) {
+				f.reviewReason = row.Detail.ReasonCode
 			}
 		default:
 			if history, ok := reader.history[id]; ok {
@@ -696,13 +674,23 @@ func reviewStep(f *dossierFacts) domain.PipelineStep {
 	runs := roleRuns(f, domain.RunReviewer)
 	vs := verdictsBy(f, false)
 	st := step(domain.StageReview, domain.PipelinePending, max(len(runs), len(vs)), lastRun(runs))
+	last := lastRun(runs)
+	queued := last != nil && last.EndedAt == nil && f.confirmedAt == nil
+	// A rejection speaks for the delivery it judged only, an approval also for one that retains it.
+	vs = slices.DeleteFunc(vs, func(v domain.Verdict) bool {
+		return f.delivery != "" && v.ArtifactSHA256 != f.delivery && v.Decision != domain.DecisionApprove && v.Repair == nil
+	})
+	if f.reviewReason != dispatch.ReasonSmallDeliverySkipsReviewer {
+		st.ReviewReason = f.reviewReason
+	}
 	switch {
 	case anyActive(runs):
 		st.Status = domain.PipelineRunning
 	case f.reviewNot != "": // earlier verdicts do not speak for the review that waits
 		st.OtherVendorThan = f.reviewNot
-	case f.reviewSkipReason != "":
-		st.Status, st.SkipReason = domain.PipelineSkipped, f.reviewSkipReason
+	case f.reviewReason == dispatch.ReasonSmallDeliverySkipsReviewer:
+		st.Status, st.SkipReason = domain.PipelineSkipped, f.reviewReason
+	case queued: // nor for the review that is queued
 	case len(vs) > 0:
 		v := vs[len(vs)-1]
 		st.ReviewDecision = v.Decision

@@ -1505,3 +1505,31 @@ func TestSteerBaseRevision(t *testing.T) {
 		}
 	}
 }
+
+type itemReads struct {
+	*routes
+	read []domain.ID
+}
+
+func (r *itemReads) RecordItemRead(_ context.Context, _ domain.Principal, id domain.ID) error {
+	r.read = append(r.read, id)
+	return nil
+}
+
+func (r *itemReads) Now(context.Context) (domain.NowView, error) { return domain.NowView{}, nil }
+
+func TestShowRecordsWhatASupervisorRead(t *testing.T) {
+	for kind, want := range map[domain.PrincipalKind]int{domain.PrincipalL3: 1, domain.PrincipalHuman: 0} {
+		reads := &itemReads{routes: &routes{}}
+		parsed, err := parseOperator([]string{"show", "id-example"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := parsed.run(t.Context(), &operator{l0: reads, actor: domain.Principal{ID: "alice", Kind: kind}, clock: fixedClock{}}, ""); err != nil {
+			t.Fatal(err)
+		}
+		if len(reads.read) != want {
+			t.Fatalf("%s: recorded %v", kind, reads.read)
+		}
+	}
+}

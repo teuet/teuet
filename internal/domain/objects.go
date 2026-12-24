@@ -95,19 +95,21 @@ type Run struct {
 	SessionUsage             *SessionUsage `json:"-"`
 	ReservedCost             float64       `json:"reserved_cost"`
 	// Cost is observed only and never limits a run (SPEC §10.1).
-	Cost             *float64       `json:"cost,omitempty"`
-	CostBasis        *Basis         `json:"cost_basis,omitempty"`
-	QueuedAt         time.Time      `json:"queued_at"`
-	LeasedAt         *time.Time     `json:"leased_at,omitempty"`
-	EndedAt          *time.Time     `json:"ended_at,omitempty"`
-	Outcome          *RunOutcome    `json:"outcome,omitempty"`
-	ErrorClass       string         `json:"error_class,omitempty"`
-	ErrorMessage     string         `json:"error_message,omitempty"`
-	FailoverFrom     *ID            `json:"failover_from,omitempty"`
-	Provenance       *RunProvenance `json:"provenance,omitempty"`
-	ShadowProposalID *ID            `json:"shadow_proposal_id,omitempty"`
-	ShadowOfRunID    *ID            `json:"shadow_of_run_id,omitempty"`
-	TriggerKind      string         `json:"trigger_kind,omitempty"`
+	Cost         *float64    `json:"cost,omitempty"`
+	CostBasis    *Basis      `json:"cost_basis,omitempty"`
+	QueuedAt     time.Time   `json:"queued_at"`
+	LeasedAt     *time.Time  `json:"leased_at,omitempty"`
+	EndedAt      *time.Time  `json:"ended_at,omitempty"`
+	Outcome      *RunOutcome `json:"outcome,omitempty"`
+	ErrorClass   string      `json:"error_class,omitempty"`
+	ErrorMessage string      `json:"error_message,omitempty"`
+	// Shortcuts holds the ways to save tokens this run tried, each with why it failed, empty when it worked.
+	Shortcuts        map[Shortcut]string `json:"shortcuts,omitempty"`
+	FailoverFrom     *ID                 `json:"failover_from,omitempty"`
+	Provenance       *RunProvenance      `json:"provenance,omitempty"`
+	ShadowProposalID *ID                 `json:"shadow_proposal_id,omitempty"`
+	ShadowOfRunID    *ID                 `json:"shadow_of_run_id,omitempty"`
+	TriggerKind      string              `json:"trigger_kind,omitempty"`
 	// ResumeNodeID and ResumeRunID carry a resume hint L0 copies from the predecessor run
 	// when it creates the next worker run for the same dossier on a steer, rework, or
 	// wall/lease-loss provenance: SessionID above is prefilled with the predecessor's
@@ -120,6 +122,23 @@ type Run struct {
 	// ResumeBriefDelta is the steer text or rework finding plus the new intent revision: the
 	// prompt a resumed run sends instead of the full brief (empty when there is no hint).
 	ResumeBriefDelta string `json:"resume_brief_delta,omitempty"`
+}
+
+// Shortcut is a way to save tokens whose failure does not fail the run.
+type Shortcut string
+
+const (
+	ShortcutRepair Shortcut = "repair" // the reviewer repairs what it found (SPEC §4.4)
+	ShortcutResume Shortcut = "resume" // the runtime continues an earlier session (SPEC §8.7)
+)
+
+// Shortcuts is the order in which every surface shows them.
+var Shortcuts = []Shortcut{ShortcutRepair, ShortcutResume}
+
+// ShortcutCount says how often a shortcut was tried, and how often in vain.
+type ShortcutCount struct {
+	Failed int `json:"failed"`
+	Tried  int `json:"tried"`
 }
 
 // ModelName is the model that did the work of r, or its runtime when no model is recorded.
