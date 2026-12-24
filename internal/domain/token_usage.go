@@ -142,7 +142,7 @@ type ItemTokens struct {
 func TokensByItem(dossiers []Dossier, runs []Run, events []AuditRow) map[ID]ItemTokens {
 	items := make(map[ID]ItemTokens, len(dossiers))
 	for _, r := range runs {
-		if r.DossierID == nil || r.Role != RunWorker || r.LeasedAt == nil || r.EndedAt == nil || r.ShadowProposalID != nil {
+		if r.Role != RunWorker || r.Kind != KindItem || r.LeasedAt == nil || r.EndedAt == nil {
 			continue
 		}
 		t := items[*r.DossierID]

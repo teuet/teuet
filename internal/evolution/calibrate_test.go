@@ -259,7 +259,7 @@ func TestCalibrationEscalatedReworkRecommendsRaise(t *testing.T) {
 		confirmed := at.Add(3 * time.Hour)
 		count := 0
 		if i == 1 || i == n-1 || i == n {
-			count = dispatch.ReworkEscalationThreshold
+			count = domain.WakeRules[domain.WakeAcceptanceFailure].Times
 		}
 		f.insertDossier(domain.Dossier{
 			ID: id, State: domain.DossierConfirmed, ReworkCount: count,
@@ -272,7 +272,7 @@ func TestCalibrationEscalatedReworkRecommendsRaise(t *testing.T) {
 			ctx := t.Context()
 			hit := f.ev(domain.EventAttemptRecorded, domain.EntityDossier, id, &id, at.Add(time.Hour))
 			hit.Detail.Changes = []domain.FieldChange{{
-				Field: "rework_count", Before: []byte("1"), After: []byte(fmt.Sprintf("%d", dispatch.ReworkEscalationThreshold)),
+				Field: "rework_count", Before: []byte("1"), After: []byte(fmt.Sprintf("%d", domain.WakeRules[domain.WakeAcceptanceFailure].Times)),
 			}}
 			escalated := f.ev(domain.EventL3Escalated, domain.EntityDossier, id, &id, at.Add(90*time.Minute))
 			steer := f.ev(domain.EventDossierSteered, domain.EntityDossier, id, &id, at.Add(2*time.Hour))
@@ -288,7 +288,7 @@ func TestCalibrationEscalatedReworkRecommendsRaise(t *testing.T) {
 		})
 	}
 	p := calibrationRow(t, calibrateAt(t, f, day1.Add(12*time.Hour)), "rework_escalation_threshold")
-	if p.Recommendation == nil || *p.Recommendation != float64(dispatch.ReworkEscalationThreshold+1) || !strings.Contains(p.Rationale, "Raise") {
+	if p.Recommendation == nil || *p.Recommendation != float64(domain.WakeRules[domain.WakeAcceptanceFailure].Times+1) || !strings.Contains(p.Rationale, "Raise") {
 		t.Fatalf("escalated rework did not raise the cap: recommendation=%v rationale=%q",
 			pointerValue(p.Recommendation), p.Rationale)
 	}

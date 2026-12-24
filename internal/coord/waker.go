@@ -236,7 +236,7 @@ func (w waker) enqueuePack(ctx context.Context, tx store.Tx, objects cas.Store, 
 	tier := string(domain.BaseTier(nil, domain.RunCoordinator, false))
 	provenance := domain.RunFromScheduled
 	run := domain.Run{
-		ID: w.ids.NewID(), Role: domain.RunCoordinator, Cause: domain.RunCauseFirst, ModelTier: &tier, ShardKey: pack.ShardKey,
+		ID: w.ids.NewID(), Role: domain.RunCoordinator, Kind: domain.KindFleet, Cause: domain.RunCauseFirst, ModelTier: &tier, ShardKey: pack.ShardKey,
 		RouterStateVer: coordinatorRouter, PolicyPackVer: coordinatorPolicy, Provenance: &provenance, QueuedAt: now,
 	}
 	queued := w.event(now, domain.EventRunQueued, domain.EntityRun, run.ID)

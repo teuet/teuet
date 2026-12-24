@@ -29,6 +29,9 @@ const (
 	// delivery merged.
 	PostMergeRegressionAskPrefix = "post_merge_regression:"
 
+	// SideEffectAuthorizationAskPrefix keys the question whether a held effect may go on.
+	SideEffectAuthorizationAskPrefix = "side_effect_authorization:"
+
 	// ExternalChangeAskPrefix keys what L0 tells the owner about an external change (SPEC §4.10).
 	ExternalChangeAskPrefix = "external_change:"
 
@@ -83,11 +86,11 @@ func hasAnyPrefix(ask Ask, prefixes ...string) bool {
 }
 
 // AskBlocksRun reports whether ask keeps a run of role from starting on d. A post-merge
-// regression Ask asks about a finished merge, so it must not hold the verifier that can answer
-// it; it holds every other role as before.
+// regression Ask asks about a finished merge, and a held merge goes on when its checks pass, so
+// neither holds the verifier that can answer it; both hold every other role.
 func AskBlocksRun(ask Ask, role RunRole, d Dossier) bool {
 	if role == RunVerifier && d.State == DossierDelivered &&
-		strings.HasPrefix(ask.RootCauseKey, PostMergeRegressionAskPrefix) {
+		hasAnyPrefix(ask, PostMergeRegressionAskPrefix, SideEffectAuthorizationAskPrefix) {
 		return false
 	}
 	return AskBlocksWork(ask)

@@ -59,7 +59,7 @@ func lastLeased(runs []domain.Run, role domain.RunRole) *domain.Run {
 	var last *domain.Run
 	for i := range runs {
 		r := runs[i]
-		if r.Role != role || r.ShadowProposalID != nil || r.SampleReview() || r.NodeID == "" {
+		if r.Role != role || r.Kind.In(domain.KindShadow, domain.KindSample) || r.NodeID == "" {
 			continue
 		}
 		if last == nil || r.QueuedAt.After(last.QueuedAt) || (r.QueuedAt.Equal(last.QueuedAt) && r.ID > last.ID) {

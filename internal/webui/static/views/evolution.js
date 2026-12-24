@@ -290,7 +290,7 @@ function proposalsSection(proposals, blockers, asOf) {
   const sec = el('section', { class: 'section stack-sm', 'data-section': 'proposed' });
   sec.appendChild(renderSectionHeader(t('evolution.funnelTitle'), { subtitle: t('evolution.funnelSubtitle') }));
 
-  const inFlight = proposals.filter((p) => !['promoted', 'rejected', 'expired', 'rolled_back'].includes(p.state));
+  const inFlight = proposals.filter((p) => !['promoted', 'rejected', 'expired'].includes(p.state));
   if (inFlight.length === 0) {
     sec.appendChild(el('p', { class: 'small muted', 'data-key': 'no-proposals' }, t('evolution.noProposalsInFlight')));
     return sec;

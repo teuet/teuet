@@ -46,6 +46,21 @@ type fakeDispatch struct {
 	pullFn    func(context.Context, store.Tx, dispatch.PullRequest) (dispatch.PullResult, error)
 }
 
+func TestEnqueuePassesAssignedRunKind(t *testing.T) {
+	f := newFleetFixture(t)
+	d := unwrap(f.svc.CreateDossier(t.Context(), owner, f.draft()))(t)
+	f.dispatch.enqueueFn = func(_ context.Context, _ store.Tx, req dispatch.EnqueueRequest) (dispatch.EnqueueResult, error) {
+		if got := req.Kind; got != domain.KindItem {
+			t.Fatalf("dispatch request has kind %v, want %q", got, domain.KindItem)
+		}
+		return dispatch.EnqueueResult{Queued: true}, nil
+	}
+	c := command{s: f.svc.(*service), ctx: t.Context(), tx: &f.db.tx, actor: l0, at: f.clock.at}
+	if queued, err := c.tryEnqueue(d, domain.RunWorker, nil, domain.RunFromScheduled, nil); err != nil || !queued {
+		t.Fatalf("worker enqueue = %v, %v", queued, err)
+	}
+}
+
 func processorEvent(ids domain.IDGenerator, kind domain.EventKind, entity domain.EntityKind, id domain.ID, dossierID *domain.ID, at time.Time) domain.AuditRow {
 	return domain.AuditRow{
 		EventID: ids.NewID(), Kind: kind, EntityKind: entity, EntityID: id, DossierID: dossierID, Actor: l0, At: at,
@@ -2357,8 +2372,8 @@ func TestReworkCapEscalatesAcceptanceFailure(t *testing.T) {
 		rework int
 		wait   domain.WaitingOn
 	}{
-		{name: "under cap wakes L2", rework: dispatch.ReworkEscalationThreshold - 1, wait: domain.WaitL2},
-		{name: "at cap escalates to L3", rework: dispatch.ReworkEscalationThreshold, wait: domain.WaitL3},
+		{name: "under cap wakes L2", rework: domain.WakeRules[domain.WakeAcceptanceFailure].Times - 1, wait: domain.WaitL2},
+		{name: "at cap escalates to L3", rework: domain.WakeRules[domain.WakeAcceptanceFailure].Times, wait: domain.WaitL3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff := newFleetFixture(t)

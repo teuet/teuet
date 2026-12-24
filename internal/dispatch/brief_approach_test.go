@@ -85,7 +85,7 @@ func TestReviewBriefsAskForTheRealPath(t *testing.T) {
 		run  domain.Run
 	}{
 		{"reviewer", domain.Run{Role: domain.RunReviewer}},
-		{"sample_reviewer", domain.Run{Role: domain.RunReviewer, TriggerKind: string(domain.TriggerRandomSample)}},
+		{"sample_reviewer", domain.Run{Role: domain.RunReviewer, TriggerKind: string(domain.TriggerRandomSample)}.Classified()},
 	}
 	for _, tc := range reviewRuns {
 		brief, err := (&scheduler{}).renderLeaseBrief(ctx, tx, &d, tc.run, nil, nil, nil)
@@ -212,7 +212,7 @@ func TestBriefsCarryOpenFindingsAsClaims(t *testing.T) {
 	}{
 		{domain.Run{Role: domain.RunWorker}, 1, 0},
 		{domain.Run{Role: domain.RunReviewer}, 1, 1},
-		{domain.Run{Role: domain.RunReviewer, TriggerKind: string(domain.TriggerRandomSample)}, 0, 0},
+		{domain.Run{Role: domain.RunReviewer, TriggerKind: string(domain.TriggerRandomSample)}.Classified(), 0, 0},
 		{domain.Run{Role: domain.RunAuditor}, 0, 0},
 	} {
 		brief, err := (&scheduler{}).renderLeaseBrief(t.Context(), tx, &d, tc.run, nil, nil, nil)

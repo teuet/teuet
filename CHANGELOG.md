@@ -7,6 +7,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - A runtime added to a running node gets work only once the node can run it. Until then runs of an item that names it were started and cancelled over and over, and `teuet show` listed them, one without runtime and machine.
+- A finding about a closed item reopens it only when it names a fault of the product; a wish for one more check, a report or a record is noted on the item. A merge is held after a fault only when both items changed the same code, not the change log or documents, and goes on by itself once the item with the fault is closed again or its own required checks have passed on the merged tree. Update the server and the nodes, in any order; until its node is updated, a held merge waits for the item or a person.
 - The brief of a coordinator and of the next worker says what failed in a failed check: the failed tests with their messages, or the end of the output, and the commit. Nodes that are not upgraded yet leave out the commit.
 - **Breaking: features that nobody used are gone.** No stored row is dropped.
   - The dead-man watcher: `teuet deadman`, `deadman_notifier`, `teuet join --bind-im`, `POST /deadman/digests` and `POST /deadman/alert`. Before you update the server, delete `deadman_notifier` from every `node.json` and upgrade the node, or only restart it where an entry below asks for the server first: an older node that still runs with it takes the missing answer for an outage and pages, and an upgraded one does not start and says why. The daily digest stays.
@@ -34,6 +35,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking:** artifacts live only in the `cas` directory of the L0 server, and nodes on other machines reach them at its HTTP address (`--cas-url`). The S3 store, the `--s3-*` options of `teuet serve` and its use of `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` are gone; an existing local directory needs no change.
 ### Fixed
 
+- The alert about an item that is delivered again and again counts only deliveries after a failed check or a rejection, no longer those after a merge conflict, a moved base, an interruption or a reopening, and says how often each reason sent the item back.
 - The ledger grows more slowly: an audit event holds only the attempts that are new or have changed, only the title of a retitled item, and the hash instead of the text of an auditor's, coordinator's or proposer's brief; renewing a hosted supervisor's lease writes no event. Existing events stay as they are and are still read.
 - A delivery that removes a whole Go package is no longer sent back because the scoped check names that package; one that still imports it is tested and fails.
 - **`continue` on a question about review comments always brings one rework.** The author reads the reviewer's reason for each comment asked about and the reason given with the answer; an answer that can no longer be carried out is refused and says why, and a resumed author no longer gets the text of the comments.

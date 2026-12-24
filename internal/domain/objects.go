@@ -60,6 +60,7 @@ type Run struct {
 	ID        ID      `json:"id"`
 	DossierID *ID     `json:"dossier_id,omitempty"`
 	Role      RunRole `json:"role"`
+	Kind      RunKind `json:"-"` // set by Classified, not stored
 	Runtime   string  `json:"runtime"`
 	Model     *string `json:"model,omitempty"`
 	ModelTier *string `json:"model_tier,omitempty"`

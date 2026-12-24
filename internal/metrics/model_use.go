@@ -44,7 +44,7 @@ func WorkerFirstPassBy(ctx context.Context, r store.Reader, runs []domain.Run, t
 	workers := make(map[domain.ID]domain.Run)
 	reworks := make(map[revision]time.Time)
 	for _, run := range runs {
-		if run.Role != domain.RunWorker || run.DossierID == nil || run.ShadowOfRunID != nil || run.ShadowProposalID != nil {
+		if run.Role != domain.RunWorker || run.Kind != domain.KindItem {
 			continue
 		}
 		if run.Provenance != nil && *run.Provenance == domain.RunFromRework {
@@ -186,7 +186,7 @@ func ModelUse(dossiers []domain.Dossier, runs []domain.Run, passes map[domain.ID
 	runtimeTokens := make(map[string]int64)
 
 	for _, run := range runs {
-		if run.Role == domain.RunVerifier || run.Role == domain.RunMerge || run.ShadowOfRunID != nil || run.ShadowProposalID != nil {
+		if run.Role == domain.RunVerifier || run.Role == domain.RunMerge || run.Kind == domain.KindShadow {
 			continue
 		}
 		model := ""
@@ -220,7 +220,7 @@ func ModelUse(dossiers []domain.Dossier, runs []domain.Run, passes map[domain.ID
 			}
 		}
 
-		if !run.SampleReview() && run.DossierID != nil && confirmedInWindow[*run.DossierID] {
+		if run.Kind != domain.KindSample && run.DossierID != nil && confirmedInWindow[*run.DossierID] {
 			cs := confByKey[key]
 			if cs == nil {
 				cs = &confirmedStats{dossiers: make(map[domain.ID]bool)}

@@ -249,7 +249,7 @@ func TestBlindSampleIsReviewed(t *testing.T) {
 				check(t, f.db.View(ctx, func(r store.Reader) error {
 					runs := unwrap(r.ActiveRuns(ctx))(t)
 					for _, run := range runs {
-						if run.SampleReview() {
+						if run.Kind == domain.KindSample {
 							ids = append(ids, run.ID)
 						}
 					}
@@ -308,7 +308,7 @@ func TestBlindSampleIsReviewed(t *testing.T) {
 			lease := func() domain.Run {
 				t.Helper()
 				pull := f.pull()
-				if pull.Run == nil || !pull.Run.SampleReview() || *pull.Run.DossierID != d.ID {
+				if pull.Run == nil || pull.Run.Kind != domain.KindSample || *pull.Run.DossierID != d.ID {
 					t.Fatalf("missing sample review lease: %+v", pull.Run)
 				}
 				equal(t, "eligible vendor pool", pull.Run.PoolID, wantPool)
@@ -421,7 +421,7 @@ func TestBlindSampleIsReviewed(t *testing.T) {
 			}))(t)
 			equal(t, "person can review unsupported delivery", result.State, domain.BlindSampleReviewedClean)
 			f.sweep()
-			if pull := f.pull(); pull.Run != nil && pull.Run.SampleReview() {
+			if pull := f.pull(); pull.Run != nil && pull.Run.Kind == domain.KindSample {
 				t.Fatal("reviewed sample was requeued")
 			}
 		})
@@ -448,7 +448,7 @@ func TestBlindSampleIsReviewed(t *testing.T) {
 		f.pool("third-pool", "third", 10)
 		f.sweep()
 		pull := f.pull()
-		if pull.Run == nil || !pull.Run.SampleReview() {
+		if pull.Run == nil || pull.Run.Kind != domain.KindSample {
 			t.Fatalf("missing sample review lease: %+v", pull.Run)
 		}
 		equal(t, "eligible vendor pool", pull.Run.PoolID, domain.ID("third-pool"))
@@ -505,7 +505,7 @@ func TestBlindSampleBriefHidesHistory(t *testing.T) {
 	f.pool("bob-pool", "bob", 10)
 	f.sweep()
 	pull := f.pull()
-	if pull.Run == nil || !pull.Run.SampleReview() {
+	if pull.Run == nil || pull.Run.Kind != domain.KindSample {
 		t.Fatalf("expected sample review, got %+v", pull.Run)
 	}
 	for _, hidden := range []string{attempt, note, rejection, probeText, finding, "sample", "blind"} {

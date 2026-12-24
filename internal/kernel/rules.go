@@ -34,7 +34,7 @@ const (
 )
 
 // applyRule handles ev in the transaction of the event (SPEC §4.2): act as often per goal
-// revision as domain.WakeRules allows, and then wake L2.
+// revision as domain.WakeRules allows, and then wake L2; at once without act, when L0 did its part.
 func (c command) applyRule(d domain.Dossier, ev ruleEvent, act func() (domain.Dossier, string, error)) (domain.Dossier, error) {
 	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
 		return d, nil
@@ -43,7 +43,7 @@ func (c command) applyRule(d domain.Dossier, ev ruleEvent, act func() (domain.Do
 	if err != nil || handled[ev.subject] != "" {
 		return d, err
 	}
-	if len(handled) >= domain.WakeRules[ev.cause].Times {
+	if act == nil || ev.cause.Final(len(handled)+1) {
 		return c.wakeForRule(d, ev)
 	}
 	d, did, err := act()
@@ -275,7 +275,7 @@ func (c command) enqueueWorker(d domain.Dossier, pools []domain.PoolSnapshot) er
 		if err != nil {
 			return err
 		}
-		runs = slices.DeleteFunc(runs, func(run domain.Run) bool { return run.Role != domain.RunWorker || run.ShadowProposalID != nil })
+		runs = slices.DeleteFunc(runs, func(run domain.Run) bool { return run.Role != domain.RunWorker || run.Kind == domain.KindShadow })
 		slices.SortStableFunc(runs, func(a, b domain.Run) int { return a.QueuedAt.Compare(b.QueuedAt) })
 		if last := lastRun(runs); last != nil && handled[last.ID] == ruleResumed {
 			_, err := c.continueStopped(d, *last, true)
@@ -305,7 +305,7 @@ func (c command) sweepSilentRuns(pools []domain.PoolSnapshot) error {
 		return err
 	}
 	for _, run := range runs {
-		if run.Role != domain.RunWorker || run.DossierID == nil || run.ShadowProposalID != nil || !audit.Silent(run, pools, c.at) {
+		if run.Role != domain.RunWorker || run.Kind != domain.KindItem || !audit.Silent(run, pools, c.at) {
 			continue
 		}
 		c.s.processGoneMu.Lock()

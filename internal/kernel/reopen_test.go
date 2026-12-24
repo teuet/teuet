@@ -370,7 +370,7 @@ func TestReopenRecheckTriggersAndCloseAsRightMarksWronglyJudged(t *testing.T) {
 	f.sweep()
 
 	pull := f.pull()
-	if pull.Run == nil || !pull.Run.SampleReview() {
+	if pull.Run == nil || pull.Run.Kind != domain.KindSample {
 		t.Fatalf("expected sample review lease, got %+v", pull.Run)
 	}
 	req := dispositionReceipt(t, *pull.Run, d.Delivery.ArtifactSHA256, domain.DecisionReject)

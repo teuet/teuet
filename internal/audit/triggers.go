@@ -219,7 +219,7 @@ func latestRun(runs []domain.Run, matches func(domain.Run) bool) *domain.Run {
 	var latest *domain.Run
 	for i := range runs {
 		r := &runs[i]
-		if r.ShadowProposalID != nil || !matches(*r) {
+		if r.Kind == domain.KindShadow || !matches(*r) {
 			continue
 		}
 		if latest == nil || r.QueuedAt.After(latest.QueuedAt) || (r.QueuedAt.Equal(latest.QueuedAt) && r.ID > latest.ID) {

@@ -151,14 +151,14 @@ func (c command) retryOrEscalateDesignReview(d domain.Dossier) error {
 	if err != nil {
 		return err
 	}
-	failed := 0
+	var failed []domain.ID
 	for _, r := range runs {
-		if r.Role == domain.RunReviewer && r.IntentRev == d.Intent.Rev && r.ShadowProposalID == nil &&
+		if r.Role == domain.RunReviewer && r.IntentRev == d.Intent.Rev && r.Kind != domain.KindShadow &&
 			r.Outcome != nil && *r.Outcome == domain.RunFailed && (r.ErrorClass == "" || r.ErrorClass == "failure") {
-			failed++
+			failed = append(failed, r.ID)
 		}
 	}
-	if failed >= 2 {
+	if _, final := domain.WakeReviewUnfinished.CountFailures(failed, 0); final {
 		return c.escalateDesignGoalWrong(d, "design review failed twice without a conclusion")
 	}
 	pools, err := c.currentPools()

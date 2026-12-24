@@ -37,8 +37,8 @@ func TestVerifierBriefNamesBranches(t *testing.T) {
 		run  domain.Run
 		want brief
 	}{
-		{"batch run", nil, domain.Run{Role: domain.RunVerifier, TriggerKind: domain.BatchSuiteKind(release)}, brief{RepoID: "repo-2", BaseRef: "refs/heads/release"}},
-		{"several repositories", several, domain.Run{Role: domain.RunVerifier, DossierID: &id, IntentRev: 1},
+		{"batch run", nil, domain.Run{Role: domain.RunVerifier, TriggerKind: domain.BatchSuiteKind(release)}.Classified(), brief{RepoID: "repo-2", BaseRef: "refs/heads/release"}},
+		{"several repositories", several, domain.Run{Role: domain.RunVerifier, DossierID: &id, IntentRev: 1}.Classified(),
 			brief{BaseRefs: map[domain.ID]string{"repo-1": "refs/heads/main", "repo-2": "refs/heads/release"}}},
 	} {
 		text, err := (&scheduler{}).renderLeaseBrief(t.Context(), tx, tc.d, tc.run, nil, nil, nil)
@@ -51,7 +51,7 @@ func TestVerifierBriefNamesBranches(t *testing.T) {
 		}
 	}
 	nodes := servingNodes([]domain.Node{{ID: "node-1", Repos: []domain.ID{"repo-1"}}, {ID: "node-2", Repos: []domain.ID{"repo-2"}}},
-		domain.Run{Role: domain.RunVerifier, TriggerKind: domain.BatchSuiteKind(release)})
+		domain.Run{Role: domain.RunVerifier, TriggerKind: domain.BatchSuiteKind(release)}.Classified())
 	if !slices.EqualFunc(nodes, []domain.ID{"node-2"}, func(n domain.Node, id domain.ID) bool { return n.ID == id }) {
 		t.Fatalf("nodes = %+v, want the one with the repository", nodes)
 	}

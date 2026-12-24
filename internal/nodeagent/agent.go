@@ -1108,7 +1108,7 @@ var ErrInterrupted = errors.New("interrupted by the person running teuet do")
 const interruptedReceiptTimeout = 5 * time.Second
 
 func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult) error {
-	receipt, err := a.runLeasedRun(ctx, *pull.Run, pull)
+	receipt, err := a.runLeasedRun(ctx, pull.Run.Classified(), pull)
 	if errors.Is(err, errRunEnded) {
 		// Only a model run carries usage; a verifier or merge has nothing to report.
 		if model := pull.Run.Role != domain.RunVerifier && pull.Run.Role != domain.RunMerge; model && receipt.RunID != "" &&
@@ -1550,7 +1550,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	if rt == nil {
 		return refusedRuntime(run.Runtime, a.cfg.NodeID)
 	}
-	isShadow := run.ShadowProposalID != nil && *run.ShadowProposalID != ""
+	isShadow := run.Kind == domain.KindShadow
 	liveReview := run.Role == domain.RunReviewer && !isShadow
 	readOnly := run.Role != domain.RunWorker || isShadow
 	prompt := brief
@@ -1835,7 +1835,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 	// Only the review of a delivery is judged by the facts of its findings. The review of a design,
 	// blind samples, rules and comments end with the disposition their brief asks for.
-	judged := liveReview && !pull.DesignReview && !run.CommentReview() && !run.SampleReview() && run.RuleReview() == ""
+	judged := liveReview && run.Kind == domain.KindItem && !pull.DesignReview && !run.CommentReview()
 	if judged && slices.Contains(rt.Handshake().Capabilities, plugin.CapabilityStructuredOutput) {
 		startReq.OutputSchema = reviewOutputSchema
 	}
@@ -2181,7 +2181,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 					stream.writeLine(note)
 				}
 			}
-			if review != nil && (pull.ReviewArtifact != "" || run.RuleReview() != "") {
+			if review != nil && (pull.ReviewArtifact != "" || run.Kind == domain.KindRuleReview) {
 				review.ArtifactSHA256 = pull.ReviewArtifact
 				receipt.Review = review
 				if run.CommentReview() {
@@ -2604,6 +2604,8 @@ type verifyBriefPayload struct {
 	BaseRefs map[domain.ID]string `json:"base_refs,omitempty"`
 	// MainHead runs the checks on the head of BaseRef, or main, instead of the merged commit (SPEC §4.5).
 	MainHead bool `json:"main_head,omitempty"`
+	// Replay runs the checks on the delivery replayed on the head of BaseRef, as a merge would (SPEC §9.10).
+	Replay bool `json:"replay,omitempty"`
 }
 
 func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim, sharedTargets map[domain.ID]string) kernel.RunReceipt {
@@ -2613,7 +2615,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	roots := a.repoRoots()
 	// The batch run (SPEC §4.11) is the one dossierless verifier run: the full suite on the
 	// head of the branch its brief names. Every other verifier run must name its dossier.
-	batchSuite := run.DossierID == nil && run.ShadowProposalID == nil
+	batchSuite := run.Kind == domain.KindBatchSuite
 	if run.DossierID == nil && !batchSuite {
 		return environmentFailure("verifier run lacks dossier id")
 	}
@@ -2762,6 +2764,15 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 						}
 						protectedTipOID = strings.TrimSpace(tip)
 					}
+				}
+			}
+			if payload.Replay && protectedTipOID != "" {
+				// A delivery that conflicts has no merged tree: it is checked as it is and names no commit.
+				replayed, err := replayedDelivery(ctx, worktreePath, protectedTipOID, oid)
+				if err == nil {
+					oid, testedCommit = replayed, replayed
+				} else if !errors.Is(err, merge.ErrApplyFailed) {
+					return environmentFailure("replay verifier delivery: %v", err)
 				}
 			}
 			if _, err := merge.RunGit(ctx, worktreePath, "checkout", "--detach", oid, "--"); err != nil {
@@ -3025,6 +3036,17 @@ func fetchSharedForVerify(ctx context.Context, repoID domain.ID, repoRoot string
 		}
 	}
 	return tip, nil
+}
+
+// replayedDelivery returns the commit that the merge of oid would publish on tip.
+func replayedDelivery(ctx context.Context, repoRoot, tip, oid string) (string, error) {
+	g := &localMergeGit{}
+	ref, err := g.CreateTempRef(ctx, repoRoot, tip)
+	if err != nil {
+		return "", err
+	}
+	replayed, err := g.ApplyCandidate(ctx, repoRoot, ref, merge.Candidate{CommitOID: oid})
+	return replayed, errors.Join(err, g.DeleteTempRef(ctx, repoRoot, ref))
 }
 
 func checkoutPublished(ctx context.Context, source, path, oid string) error {

@@ -116,7 +116,7 @@ func collectReviewFacts(d domain.Dossier, runs []domain.Run, history []domain.Au
 		verdicts: make(map[domain.Hash][]domain.Verdict),
 	}
 	for _, run := range runs {
-		if run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil && !run.SampleReview() {
+		if run.IntentRev == d.Intent.Rev && !run.Kind.In(domain.KindShadow, domain.KindSample) {
 			f.runs[run.ID] = run
 		}
 	}
@@ -184,7 +184,7 @@ func (f reviewFacts) review(artifact domain.Hash, matches, roundMatches map[doma
 		}
 		approvals[id]++
 	}
-	missing := 0
+	var missing []domain.ID
 	for id := range roundMatches {
 		run := f.runs[id]
 		if run.Role != domain.RunReviewer || run.CommentReview() || run.EndedAt == nil || run.Outcome == nil {
@@ -193,12 +193,12 @@ func (f reviewFacts) review(artifact domain.Hash, matches, roundMatches map[doma
 		switch *run.Outcome {
 		case domain.RunFailed:
 			if done, ok := f.completed[id]; ok && (done.Detail.ReasonCode == "failure" || done.Detail.ReasonCode == "") {
-				missing++
+				missing = append(missing, id)
 			}
 		case domain.RunSucceeded:
 			switch approvals[id] {
 			case 0:
-				missing++
+				missing = append(missing, id)
 			case 1:
 				reviewed = append(reviewed, id)
 			default:
@@ -206,7 +206,8 @@ func (f reviewFacts) review(artifact domain.Hash, matches, roundMatches map[doma
 			}
 		}
 	}
-	return slices.Sorted(slices.Values(reviewed)), len(reviewed) == 0 && missing >= 2, false, missing
+	count, final := domain.WakeReviewUnfinished.CountFailures(missing, 0)
+	return slices.Sorted(slices.Values(reviewed)), len(reviewed) == 0 && final, false, count
 }
 
 // repair returns the verdict whose reviewer delivered artifact as its own repair, or nil.
@@ -301,7 +302,7 @@ func reviewerRaised(ctx context.Context, tx store.Reader, d domain.Dossier, runs
 	}
 	reviewerRuns := make(map[domain.ID]bool)
 	for _, run := range runs {
-		if run.Role == domain.RunReviewer && run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil && !run.SampleReview() {
+		if run.Role == domain.RunReviewer && run.IntentRev == d.Intent.Rev && !run.Kind.In(domain.KindShadow, domain.KindSample) {
 			reviewerRuns[run.ID] = true
 		}
 	}

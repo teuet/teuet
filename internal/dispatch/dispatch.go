@@ -19,16 +19,15 @@ import (
 // RunCapMultiplier and DossierCapMultiplier only seed cost-cap calibration rows; cost
 // never stops, downgrades, or parks work (SPEC §10.1).
 const (
-	PolicyPackVer             = "phase1-v1"
-	RouterStateVer            = "phase1-static"
-	HeartbeatInterval         = 30 * time.Second
-	LeaseTTL                  = 120 * time.Second
-	QuotaWaitWindow           = 30 * time.Minute
-	QuotaWaitOverdueGrace     = 5 * time.Minute
-	TierMedianMinSamples      = 10
-	RunCapMultiplier          = 3.0
-	DossierCapMultiplier      = 5.0
-	ReworkEscalationThreshold = 2
+	PolicyPackVer         = "phase1-v1"
+	RouterStateVer        = "phase1-static"
+	HeartbeatInterval     = 30 * time.Second
+	LeaseTTL              = 120 * time.Second
+	QuotaWaitWindow       = 30 * time.Minute
+	QuotaWaitOverdueGrace = 5 * time.Minute
+	TierMedianMinSamples  = 10
+	RunCapMultiplier      = 3.0
+	DossierCapMultiplier  = 5.0
 
 	// defaultVendorWaitMinutes applies when the policy pack sets no other_vendor_wait_minutes.
 	defaultVendorWaitMinutes = int(QuotaWaitWindow / time.Minute)
@@ -51,6 +50,7 @@ const TriggerField = "trigger"
 type EnqueueRequest struct {
 	DossierID        domain.ID
 	Role             domain.RunRole
+	Kind             domain.RunKind // set when the caller needs the kind before enqueue
 	Cause            domain.RunCause
 	FailoverFrom     *domain.ID
 	Provenance       domain.RunProvenance
@@ -67,6 +67,18 @@ type EnqueueRequest struct {
 	// declares, instead of the role's usual tier-floor default: a mechanical rework (e.g.
 	// a merge-conflict rebase) is cheaper to run than the original attempt it is patching.
 	LowestEffort bool
+}
+
+// AsRun is the requested run as far as its kind goes.
+func (r EnqueueRequest) AsRun() domain.Run {
+	run := domain.Run{Role: r.Role, Kind: r.Kind, TriggerKind: r.TriggerKind, ShadowProposalID: r.ShadowProposalID}
+	if r.DossierID != "" {
+		run.DossierID = &r.DossierID
+	}
+	if run.Kind == "" {
+		return run.Classified()
+	}
+	return run
 }
 
 // Transfer carries what a node needs to reuse a predecessor's worktree and write a

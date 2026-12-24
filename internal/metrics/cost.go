@@ -29,7 +29,7 @@ func costMetrics(runs []domain.Run, confirmed cohort, evidence evidenceIndex, wi
 		if !runOverlaps(run, window) {
 			continue
 		}
-		isShadow := run.ShadowProposalID != nil
+		isShadow := run.Kind == domain.KindShadow
 		if run.EndedAt != nil {
 			evidence.at(domain.EventRunCompleted, run.ID, *run.EndedAt, &shareEvidence)
 			evidence.at(domain.EventRunReceipt, run.ID, *run.EndedAt, &shareEvidence)
@@ -48,7 +48,7 @@ func costMetrics(runs []domain.Run, confirmed cohort, evidence evidenceIndex, wi
 		}
 		shareSettledCount++
 		shareTotal += amount
-		if isMetaRun(run) {
+		if run.Overhead() {
 			meta += amount
 		}
 		if !isShadow {
@@ -127,10 +127,6 @@ func settledAmount(run domain.Run, window domain.TimeRange) (float64, bool) {
 	return amount, true
 }
 
-func isMetaRun(run domain.Run) bool {
-	return run.SelfContained() || run.ShadowProposalID != nil || run.SampleReview()
-}
-
 // dossierCosts reports per-dossier attributable cost in the window alongside fleet cost per confirmed dossier (SPEC §13.1).
 func dossierCosts(dossiers []domain.Dossier, runs []domain.Run, window domain.TimeRange, asOf time.Time) []domain.DossierCostRow {
 	dossierByID := make(map[domain.ID]domain.Dossier, len(dossiers))
@@ -143,7 +139,7 @@ func dossierCosts(dossiers []domain.Dossier, runs []domain.Run, window domain.Ti
 	}
 	runsByDossier := make(map[domain.ID][]domain.Run)
 	for _, run := range runs {
-		if run.DossierID == nil || run.ShadowProposalID != nil || !runOverlaps(run, window) {
+		if run.DossierID == nil || run.Kind == domain.KindShadow || !runOverlaps(run, window) {
 			continue
 		}
 		runsByDossier[*run.DossierID] = append(runsByDossier[*run.DossierID], run)
@@ -174,7 +170,7 @@ func dossierCosts(dossiers []domain.Dossier, runs []domain.Run, window domain.Ti
 				continue
 			}
 			total += amount
-			if isMetaRun(run) {
+			if run.Overhead() {
 				meta += amount
 			}
 		}

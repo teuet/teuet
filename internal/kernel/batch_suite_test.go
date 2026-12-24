@@ -70,7 +70,7 @@ func TestSweepBatchSuiteCountsEachBranch(t *testing.T) {
 			ff := newFleetFixture(t)
 			var queued []domain.RepoBranch
 			ff.dispatch.enqueueFn = func(_ context.Context, _ store.Tx, req dispatch.EnqueueRequest) (dispatch.EnqueueResult, error) {
-				if branch := (domain.Run{Role: req.Role, TriggerKind: req.TriggerKind}).BatchSuite(); branch.RepoID != "" {
+				if branch := (domain.Run{Role: req.Role, TriggerKind: req.TriggerKind}).Classified().BatchSuite(); branch.RepoID != "" {
 					queued = append(queued, branch)
 				}
 				return dispatch.EnqueueResult{}, nil

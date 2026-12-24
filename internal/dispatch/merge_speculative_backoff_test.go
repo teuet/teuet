@@ -34,7 +34,7 @@ func speculativeMergeRuns(d domain.Dossier, n int) []domain.Run {
 	for i := range runs {
 		runs[i] = domain.Run{
 			ID: domain.ID(fmt.Sprintf("merge-%d", i)), DossierID: &d.ID, Role: domain.RunMerge, IntentRev: d.Intent.Rev,
-		}
+		}.Classified()
 	}
 	return runs
 }

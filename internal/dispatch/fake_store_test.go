@@ -171,7 +171,7 @@ func (f *fakeTx) Run(_ context.Context, id domain.ID) (domain.Run, error) {
 	if !ok {
 		return domain.Run{}, store.ErrNotFound
 	}
-	return r, nil
+	return r.Classified(), nil
 }
 
 func (f *fakeTx) Runs(_ context.Context, dossierID *domain.ID) ([]domain.Run, error) {
@@ -180,7 +180,7 @@ func (f *fakeTx) Runs(_ context.Context, dossierID *domain.ID) ([]domain.Run, er
 		if dossierID != nil && (r.DossierID == nil || *r.DossierID != *dossierID) {
 			continue
 		}
-		out = append(out, r)
+		out = append(out, r.Classified())
 	}
 	slices.SortFunc(out, func(a, b domain.Run) int { return strings.Compare(string(a.ID), string(b.ID)) })
 	return out, nil
@@ -192,7 +192,7 @@ func (f *fakeTx) ActiveRuns(_ context.Context) ([]domain.Run, error) {
 		if r.EndedAt != nil {
 			continue
 		}
-		out = append(out, r)
+		out = append(out, r.Classified())
 	}
 	slices.SortFunc(out, func(a, b domain.Run) int { return strings.Compare(string(a.ID), string(b.ID)) })
 	return out, nil

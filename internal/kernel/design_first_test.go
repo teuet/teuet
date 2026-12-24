@@ -568,3 +568,40 @@ func TestDesignFirstFailedReceiptCommitNotPromoted(t *testing.T) {
 		t.Fatalf("retried design brief missing instructions: %q", w2.Brief)
 	}
 }
+
+func TestUnfinishedDesignReviewRetriesThenAsksOwner(t *testing.T) {
+	ff, objects := designFixture(t, true)
+	ctx := t.Context()
+	draft := ff.draft()
+	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
+	draft.Intent.DesignFirst = true
+	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
+	check(t, ff.svc.Sweep(ctx))
+
+	worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	design := putCASArtifact(t, objects, domain.ArtifactDesign, "A design to review.")
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+		RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+		Artifacts: []domain.Artifact{design},
+	}))(t)
+
+	for failure := 1; failure <= 2; failure++ {
+		reviewer := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+			RunID: reviewer.Run.ID, LeaseEpoch: reviewer.Run.LeaseEpoch, Outcome: domain.RunFailed,
+			ErrorClass: "failure",
+		}))(t)
+		asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
+		if failure == 1 {
+			equal(t, "asks before retry", len(asks), 0)
+			continue
+		}
+		equal(t, "asks after retry", len(asks), 1)
+		equal(t, "ask addressee", asks[0].Addressee, d.Owner)
+		equal(t, "escalation ask", strings.HasPrefix(asks[0].RootCauseKey, domain.EscalateIntentAskPrefix), true)
+		equal(t, "waiting on L3", ff.dossier(d.ID).WaitingOn, domain.WaitL3)
+		total, queued := countRunsByRole(t, &ff.db.tx, d.ID, domain.RunReviewer)
+		equal(t, "reviewer runs", total, 2)
+		equal(t, "queued reviewer runs", queued, 0)
+	}
+}

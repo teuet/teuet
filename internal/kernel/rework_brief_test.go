@@ -59,6 +59,8 @@ func TestReworkBriefCarriesRejectReasonAndNoCommitIsExplained(t *testing.T) {
 
 	d = unwrap(svc.Dossier(ctx, d.ID))(t)
 	equal(t, "back to running after reject", d.State, domain.DossierRunning)
+	rows := unwrap(svc.Audit(ctx, store.AuditFilter{DossierID: &d.ID}))(t)
+	equal(t, "a delivery now follows a rejection", returnedAfter(rows), domain.Returns{Rejections: 1})
 	if !strings.Contains(d.Approach, rejectReason) {
 		t.Fatalf("dossier approach missing reject reason; got %q", d.Approach)
 	}

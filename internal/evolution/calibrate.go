@@ -212,7 +212,7 @@ func Calibrate(ctx context.Context, r store.Reader, lookback time.Duration, now 
 	if err != nil {
 		return Calibration{}, err
 	}
-	reworkCap := calibrationDefault(current.ReworkEscalationThreshold, dispatch.ReworkEscalationThreshold)
+	reworkCap := calibrationDefault(current.ReworkEscalationThreshold, domain.WakeRules[domain.WakeAcceptanceFailure].Times)
 	inactivity.relaxed, reworks.relaxed, reworks.futile = calibrationCapEvidence(events, dossiers, runs, reworkCap, w)
 	t := c.diff.Thresholds
 	c.threshold("auto_park_days", "days", inactivity,

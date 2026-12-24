@@ -18,6 +18,9 @@ import (
 // defect in plain words.
 const breakerPredicate = "no further defect reported within the breaker window, or a human authorizes the effect"
 
+// defectHoldPrefix starts what defectHold says, and no other held predicate.
+const defectHoldPrefix = "a person to approve this "
+
 // policy is the single autonomy evaluator (SPEC §9.10). It is pure: it reads only recorded facts
 // and the autonomy policy, makes no model call, and defaults to Proceed. It holds only for
 // (a) a key decision, (b) the circuit-breaker tripped by an escaped defect on this effect class, or
@@ -130,9 +133,9 @@ func (c command) fleetExposure(window time.Duration, self domain.Hash) (domain.I
 
 // escapedDefect says in plain words why the breaker holds d's effect next, or "" when it does not. It
 // holds when a defect inside the window (all time when window is not positive) names a dossier that
-// already ran an effect of this class, both share a file (a merge) or other work (sharedWork), and
-// d's own required probe checks have not all passed on the merged tree. The latest such defect is
-// named. The breaker is derived from the ledger as of c.at on every check and writes no policy.
+// was not closed since and already ran an effect of this class, both share code (a merge) or other work (sharedWork), and
+// d's own required probe checks have not all passed since, for a merge on the delivery replayed on a
+// branch that contains the faulty code. The latest such defect is named. The breaker is derived from the ledger as of c.at on every check and writes no policy.
 func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window time.Duration) (string, error) {
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDefectReported, domain.EventDossierReopened}})
 	if err != nil {
@@ -160,6 +163,9 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 		if err != nil {
 			return "", err
 		}
+		if named.State == domain.DossierConfirmed && named.ConfirmedAt != nil && named.ConfirmedAt.After(row.At) {
+			continue
+		}
 		effects, err := c.tx.SideEffects(c.ctx, row.DossierID)
 		if err != nil {
 			return "", err
@@ -183,7 +189,11 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 			if shared == "" {
 				continue
 			}
-			if cleared, err := c.probesAllPassed(d); err != nil || cleared {
+			cleared, err := c.probesAllPassed(d)
+			if next.Action == domain.ActionMerge {
+				cleared, err = c.probesPassedSince(d, se.UpdatedAt, true)
+			}
+			if err != nil || cleared {
 				return "", err
 			}
 			return defectHold(named, row, shared, next.Action, window), nil
@@ -193,7 +203,7 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 }
 
 // defectHold names the defect, how long it holds and what a person can do, worded to follow "waits
-// for". A held effect has an open question, which the end of the window does not answer.
+// for". A held effect has an open question, which the end of the window does not answer (defectHoldOver).
 func defectHold(named domain.Dossier, row domain.AuditRow, shared string, action domain.SideEffectAction, window time.Duration) string {
 	const minute = "2006-01-02 15:04 UTC"
 	reason := strings.ReplaceAll(row.Detail.ReasonCode, "_", " ")
@@ -207,45 +217,54 @@ func defectHold(named domain.Dossier, row domain.AuditRow, shared string, action
 	}
 	until := ""
 	if window > 0 {
-		until = fmt.Sprintf(" New ones are held until %s; this one waits for the answer after that too.", row.At.Add(window).UTC().Format(minute))
+		until = fmt.Sprintf(" New ones are held until %s, this one also after that.", row.At.Add(window).UTC().Format(minute))
 	}
-	return fmt.Sprintf("a person to approve this %s, because item %s %q, which shares %s with this one, had a defect found at %s%s.%s Approve or deny it in the open question of this item.",
+	return fmt.Sprintf(defectHoldPrefix+"%s, because item %s %q, which shares %s with this one, had a defect found at %s%s.%s It goes on by itself when that item is closed again or the required checks of this one have passed on the merged tree. Approve or deny it in the open question of this item.",
 		action, named.Handle.Handle, named.DisplayTitle(), shared, row.At.UTC().Format(minute), reason, until)
 }
 
-// releaseOwnDefectHold ends the hold of a merge that only d's own defect caused. Such holds come
-// from before the breaker spared the repair: they carry breakerPredicate itself, while a later one
-// names another item's defect. The breaker is asked as of the hold, so neither the end of a window
-// nor a defect found later changes the cause, and an answer of a person stands. The ordinary merge then checks all again.
-func (c command) releaseOwnDefectHold(d domain.Dossier, se domain.SideEffect) (bool, error) {
-	if !awaitingSideEffectAuthorization(se, d) || se.HeldPredicate != breakerPredicate {
-		return false, nil
-	}
-	run, err := c.tx.Run(c.ctx, se.RunID)
-	if err != nil || run.EndedAt == nil {
-		return false, err
+// defectHoldOver reports whether se, held for a defect, is held no longer: the item with the defect
+// was closed again, the required probes of d have passed, or it was d's own defect that an earlier
+// release did not spare. The breaker is asked as of the hold, so neither the end of a window nor a
+// defect found later changes the answer. held is false for another hold and once a person has answered.
+func (c command) defectHoldOver(d domain.Dossier, se domain.SideEffect) (held, over bool, err error) {
+	if se.HeldPredicate != breakerPredicate && !strings.HasPrefix(se.HeldPredicate, defectHoldPrefix) {
+		return false, false, nil
 	}
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
 	if err != nil || slices.ContainsFunc(asks, func(ask domain.Ask) bool {
 		return isSideEffectAuthorizationAsk(ask, d.Owner, se.OpID) && ask.State == domain.AskAnswered
 	}) {
-		return false, err
+		return false, false, err
 	}
 	_, ap, err := genome.ReadAutonomyPolicy(c.ctx, c.tx, d.PolicyPackVer)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	then := c
-	then.at = se.UpdatedAt
-	defect, err := then.escapedDefect(d, se, time.Duration(ap.Params.BreakerClearSeconds)*time.Second)
-	if err != nil || defect != "" {
-		return false, err
+	c.at = se.UpdatedAt
+	defect, err := c.escapedDefect(d, se, time.Duration(ap.Params.BreakerClearSeconds)*time.Second)
+	return true, defect == "", err
+}
+
+// releaseDefectHold ends the hold of a merge when defectHoldOver says so; the ordinary merge then
+// checks all again. held reports a hold that stands.
+func (c command) releaseDefectHold(d domain.Dossier, se domain.SideEffect) (released, held bool, err error) {
+	if !awaitingSideEffectAuthorization(se, d) {
+		return false, false, nil
+	}
+	run, err := c.tx.Run(c.ctx, se.RunID)
+	if err != nil || run.EndedAt == nil {
+		return false, false, err
+	}
+	held, over, err := c.defectHoldOver(d, se)
+	if err != nil || !over {
+		return false, held, err
 	}
 	se.HeldPredicate = ""
-	if se, err = c.saveSideEffectOutcome(se, se.State, "", "repairs_own_defect", false, nil); err != nil {
-		return false, err
+	if se, err = c.saveSideEffectOutcome(se, se.State, "", "defect_hold_ended", false, nil); err != nil {
+		return false, false, err
 	}
-	return true, c.withdrawEffectAsks(se, sideEffectAuthorizationPrefix)
+	return true, false, c.withdrawEffectAsks(se, sideEffectAuthorizationPrefix)
 }
 
 // changedFiles narrows the targets of d to what se publishes of delivery: its repository, with the
@@ -291,14 +310,16 @@ func sharedWork(defect, candidate domain.Dossier) string {
 }
 
 // sharedFile names a file that both sides change in the same repository, or "". Only this confines
-// the breaker for a merge: a side without files shares none.
+// the breaker for a merge: a side without files shares none. Documents and the change log, which
+// nearly every item changes, do not count.
 func sharedFile(defect, candidate []domain.RepoTarget) string {
+	code := func(paths []string) []string { return slices.DeleteFunc(slices.Clone(paths), domain.IsDocFile) }
 	for _, a := range defect {
 		for _, b := range candidate {
 			if a.RepoID != b.RepoID {
 				continue
 			}
-			if file := dispatch.SharedPath(a.PathsHint, b.PathsHint); file != "" {
+			if file := dispatch.SharedPath(code(a.PathsHint), code(b.PathsHint)); file != "" {
 				return file
 			}
 		}
@@ -306,15 +327,26 @@ func sharedFile(defect, candidate []domain.RepoTarget) string {
 	return ""
 }
 
-// probesAllPassed reports whether every required probe check on d's current intent has a passing
-// result recorded against d's current delivery: a merge already proven on the merged tree is not held.
-func (c command) probesAllPassed(d domain.Dossier) (bool, error) {
-	var required []domain.ID
+func requiredProbes(d domain.Dossier) (ids []domain.ID) {
 	for _, check := range d.Intent.Acceptance {
 		if check.Required && check.Kind == domain.CheckProbe {
-			required = append(required, check.ID)
+			ids = append(ids, check.ID)
 		}
 	}
+	return ids
+}
+
+// probesAllPassed reports whether every required probe check on d's current intent has a passing
+// result recorded against d's current delivery.
+func (c command) probesAllPassed(d domain.Dossier) (bool, error) {
+	return c.probesPassedSince(d, time.Time{}, false)
+}
+
+// probesPassedSince is probesAllPassed for the verifiers leased after since, when it is set. With
+// merged, only a result that names its commit counts: before the merge, that is the delivery
+// replayed on the head of its branch, while a result on the worker's own commit names none.
+func (c command) probesPassedSince(d domain.Dossier, since time.Time, merged bool) (bool, error) {
+	required := requiredProbes(d)
 	if len(required) == 0 || d.Delivery == nil {
 		return false, nil
 	}
@@ -322,16 +354,24 @@ func (c command) probesAllPassed(d domain.Dossier) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	for _, checkID := range required {
-		ok := slices.ContainsFunc(results, func(p domain.ProbeResult) bool {
-			return p.CheckID == checkID && p.IntentRev == d.Intent.Rev && p.DeliverySHA256 == d.Delivery.ArtifactSHA256 &&
-				p.Result == domain.VerificationPass
-		})
-		if !ok {
-			return false, nil
-		}
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeRecorded}})
+	if err != nil {
+		return false, err
 	}
-	return true, nil
+	runs, err := c.tx.Runs(c.ctx, &d.ID)
+	if err != nil {
+		return false, err
+	}
+	commits, fresh := probeCommits(rows), map[domain.ID]bool{}
+	for _, run := range runs {
+		fresh[run.ID] = run.LeasedAt != nil && run.LeasedAt.After(since)
+	}
+	return !slices.ContainsFunc(required, func(checkID domain.ID) bool {
+		return !slices.ContainsFunc(results, func(p domain.ProbeResult) bool {
+			return p.CheckID == checkID && p.IntentRev == d.Intent.Rev && p.DeliverySHA256 == d.Delivery.ArtifactSHA256 &&
+				p.Result == domain.VerificationPass && (since.IsZero() || fresh[p.RunID]) && (!merged || commits[p.ID] != "")
+		})
+	}), nil
 }
 
 // policyDisposition evaluates the side effect at the L0 boundary against the dossier's pinned policy pack.

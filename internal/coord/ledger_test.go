@@ -483,7 +483,7 @@ func scanRun(row rowScanner) (domain.Run, error) {
 		value := domain.RunProvenance(provenance.String)
 		run.Provenance = &value
 	}
-	return run, nil
+	return run.Classified(), nil
 }
 
 func scanLock(row rowScanner) (domain.ShardLock, error) {

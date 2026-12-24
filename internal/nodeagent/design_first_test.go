@@ -278,7 +278,7 @@ func TestDesignReviewDispositions(t *testing.T) {
 				worktrees: wtMgr,
 			}
 			dossierID := domain.ID("d-1")
-			run := domain.Run{ID: domain.ID("r-rev-" + tc.name), DossierID: &dossierID, Role: domain.RunReviewer, Runtime: "fake", LeaseEpoch: 1, IntentRev: 1}
+			run := domain.Run{ID: domain.ID("r-rev-" + tc.name), DossierID: &dossierID, Role: domain.RunReviewer, Runtime: "fake", LeaseEpoch: 1, IntentRev: 1}.Classified()
 			pull := kernel.PullLeaseResult{
 				Leased: true, Run: &run, Brief: "Review design.", DesignReview: true,
 				ReviewArtifact: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

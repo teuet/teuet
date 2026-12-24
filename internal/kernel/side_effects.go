@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -74,7 +73,7 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 		if err != nil {
 			return CheckSideEffectResult{}, err
 		}
-		if run.ShadowProposalID != nil || run.Role == domain.RunAuditor || run.Role == domain.RunProposer {
+		if run.Kind.In(domain.KindShadow, domain.KindAudit) || run.Role == domain.RunProposer {
 			ev := c.event(domain.EventSideEffectFenceRejected, domain.EntitySideEffect, domain.ID(req.OpID), &req.DossierID)
 			ev.Detail.RelatedIDs = []domain.ID{req.RunID}
 			ev.Detail.ReasonCode = "read_only_run"
@@ -332,7 +331,7 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 }
 
 const (
-	sideEffectAuthorizationPrefix = "side_effect_authorization:"
+	sideEffectAuthorizationPrefix = domain.SideEffectAuthorizationAskPrefix
 	authorizationRequired         = domain.SideEffectAuthorizationRequired
 	autoWhenGreenEvidenceRef      = "authorization_prefs:protected_merge=auto_when_green"
 )
@@ -538,7 +537,7 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 		if err != nil {
 			return domain.SideEffect{}, err
 		}
-		if run.ShadowProposalID != nil || run.Role == domain.RunAuditor || run.Role == domain.RunProposer {
+		if run.Kind.In(domain.KindShadow, domain.KindAudit) || run.Role == domain.RunProposer {
 			return domain.SideEffect{}, ErrForbidden
 		}
 		if !ownsLease(run, req.LeaseEpoch, req.LeaseNonce) {
@@ -843,11 +842,21 @@ func irreversibleAskResolution(ask domain.Ask, option string) (domain.Hash, doma
 // never idles in delivered. Rebase conflicts return to the worker with the conflict named up to
 // the general rework limit, which then asks a person (SPEC §4.5, §4.9).
 func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, conflictPaths []string) (domain.Dossier, error) {
-	if merge.IsCombinedFailure(se.Reason) || merge.NeedsNewDelivery(se) {
-		return c.sendBack(d, se, maxMergeReworks, conflictPaths)
-	}
 	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
 		return d, nil
+	}
+	if merge.IsCombinedFailure(se.Reason) || merge.NeedsNewDelivery(se) {
+		runs, err := c.tx.Runs(c.ctx, &d.ID)
+		if err != nil {
+			return d, err
+		}
+		if _, final := dispatch.Failures(domain.WakeCombinedFailure, d, runs); !final {
+			return c.sendBack(d, se, conflictPaths)
+		}
+		if err := c.openMergeStopAsk(d, dispatch.MergeRetryLimit); err != nil {
+			return d, err
+		}
+		return c.tx.Dossier(c.ctx, d.ID)
 	}
 	handled, err := c.handledSubjects(d.ID, domain.WakeMergeConflict)
 	if err != nil || handled[se.RunID] != "" {
@@ -855,7 +864,7 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, con
 	}
 	ev := ruleEvent{domain.WakeMergeConflict, se.RunID,
 		"The delivery conflicts with main again: " + conflictFiles(d, conflictPaths)}
-	if domain.ReworkAttempts(d) >= dispatch.ReworkEscalationThreshold {
+	if _, final := dispatch.Failures(domain.WakeMergeConflict, d, nil); final {
 		if d.State == domain.DossierDelivered {
 			if d, err = c.setState(d, domain.DossierRunning, "merge_conflict"); err != nil {
 				return d, err
@@ -888,7 +897,7 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, con
 	if err != nil {
 		return d, err
 	}
-	d, err = c.sendBack(d, se, math.MaxInt, conflictPaths)
+	d, err = c.sendBack(d, se, conflictPaths)
 	if err != nil {
 		return d, err
 	}
@@ -921,38 +930,10 @@ func conflictFiles(d domain.Dossier, paths []string) string {
 	return source + strings.Join(names, ", ")
 }
 
-// maxMergeReworks bounds, per intent revision, the automatic reworks of a delivery that fails
-// together with main or that the external system turned down.
-const maxMergeReworks = 2
-
 // sendBack queues the worker run that adapts a delivery whose merge no longer applies, carrying
-// the new base and the conflicting files. After limit reworks it holds the dossier on a human
-// instead (K2, K7).
-func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int, conflictPaths []string) (domain.Dossier, error) {
-	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
-		return d, nil
-	}
-	runs, err := c.tx.Runs(c.ctx, &d.ID)
-	if err != nil {
-		return d, err
-	}
-	prior := 0
-	for i := range runs {
-		run := runs[i]
-		if run.Role != domain.RunWorker || run.IntentRev != d.Intent.Rev {
-			continue
-		}
-		if run.Provenance != nil && *run.Provenance == domain.RunFromRework {
-			prior++
-		}
-	}
+// the new base and the conflicting files.
+func (c command) sendBack(d domain.Dossier, se domain.SideEffect, conflictPaths []string) (domain.Dossier, error) {
 	external := merge.NeedsNewDelivery(se)
-	if prior >= limit {
-		if err := c.openMergeStopAsk(d, dispatch.MergeRetryLimit); err != nil {
-			return d, err
-		}
-		return c.tx.Dossier(c.ctx, d.ID)
-	}
 	review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
 	if err != nil {
 		return d, err

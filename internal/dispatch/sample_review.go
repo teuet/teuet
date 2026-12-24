@@ -44,7 +44,7 @@ func sampleReviewAfter(runs []domain.Run, rev domain.Revision, kr domain.KeyResu
 	var last time.Time
 	ended := 0
 	for _, run := range runs {
-		if !run.SampleReview() || run.EndedAt == nil || kr.Recheck != "" && run.IntentRev != rev {
+		if run.Kind != domain.KindSample || run.EndedAt == nil || kr.Recheck != "" && run.IntentRev != rev {
 			continue
 		}
 		ended++

@@ -113,6 +113,9 @@ func TestFreshEyesStartNew(t *testing.T) {
 			if err != nil || !res.Queued {
 				t.Fatalf("Enqueue = %+v, %v", res, err)
 			}
+			if kind := res.Run.Classified().Kind; res.Run.Kind != kind {
+				t.Fatalf("queued run has kind %q, want %q", res.Run.Kind, kind)
+			}
 			if (res.Run.ResumeRunID == prev.ID) != tc.goes || (res.Run.ResumeNodeID == "bob") != tc.goes || res.Run.SessionID != "" {
 				t.Fatalf("queued run = %+v, want a predecessor: %v", res.Run, tc.goes)
 			}

@@ -141,7 +141,7 @@ func TestRoutingSteerReplacesRunsBelowMinTier(t *testing.T) {
 	}))(t)
 	equal(t, "running worker ended", result.EndedRuns[0], worker.ID)
 	now := queued(domain.RunWorker)
-	now = slices.DeleteFunc(now, func(run domain.Run) bool { return run.ShadowProposalID != nil })
+	now = slices.DeleteFunc(now, func(run domain.Run) bool { return run.Kind == domain.KindShadow })
 	if len(now) != 1 || now[0].ID == worker.ID || now[0].LeaseEpoch != 0 {
 		t.Fatalf("queued workers = %+v, want one replacement", now)
 	}

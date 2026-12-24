@@ -563,7 +563,7 @@ func buildIntentHistory(d domain.Dossier, rows []domain.AuditRow) ([]domain.Inte
 
 func dossierCostReading(runs []domain.Run, asOf time.Time) domain.Reading[float64] {
 	for _, run := range runs {
-		if run.ShadowProposalID != nil || run.Cost != nil {
+		if run.Kind == domain.KindShadow || run.Cost != nil {
 			continue
 		}
 		if run.Model != nil && (run.ModelTier == nil || *run.ModelTier == "") {
@@ -945,7 +945,7 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, runs []domain.Ru
 	out := map[domain.ID]domain.DossierWait{}
 	for _, run := range runs {
 		wait := waits[run.ID]
-		if wait.Detail == nil || run.DossierID == nil || run.SampleReview() || run.ShadowProposalID != nil {
+		if wait.Detail == nil || run.DossierID == nil || run.Kind.In(domain.KindShadow, domain.KindSample) {
 			continue
 		}
 		id := *run.DossierID

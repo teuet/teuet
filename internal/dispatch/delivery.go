@@ -65,7 +65,7 @@ func verifierSucceeded(ctx context.Context, tx store.Reader, d domain.Dossier) (
 	}
 	runs, err := tx.Runs(ctx, &d.ID)
 	return slices.ContainsFunc(runs, func(run domain.Run) bool {
-		return run.Role == domain.RunVerifier && run.ShadowProposalID == nil && matches[run.ID] &&
+		return run.Role == domain.RunVerifier && run.Kind != domain.KindShadow && matches[run.ID] &&
 			run.Outcome != nil && *run.Outcome == domain.RunSucceeded
 	}), err
 }
@@ -357,7 +357,7 @@ func smallDeliveryReview(ctx context.Context, tx store.Reader, d domain.Dossier,
 	// approval of this delivery clears it (a later passing retry must not).
 	for _, r := range runs {
 		if r.Role == domain.RunVerifier && r.IntentRev == d.Intent.Rev &&
-			r.ShadowProposalID == nil && r.EndedAt != nil && matches[r.ID] && !published[r.ID] &&
+			r.Kind != domain.KindShadow && r.EndedAt != nil && matches[r.ID] && !published[r.ID] &&
 			!passedRun[r.ID] {
 			return false, false, ReasonSmallDeliveryFailOnBaseUnproven, nil
 		}
@@ -396,7 +396,7 @@ func DeliveryPublished(ctx context.Context, tx store.Reader, d domain.Dossier, r
 		return true, nil
 	}
 	for _, run := range review.Runs {
-		if run.Role == domain.RunMerge && run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil &&
+		if run.Role == domain.RunMerge && run.IntentRev == d.Intent.Rev && run.Kind != domain.KindShadow &&
 			run.Outcome != nil && *run.Outcome == domain.RunSucceeded && review.Matches[run.ID] {
 			results, err := PublishedTargets(ctx, tx, d, review.Matches)
 			return len(results) == len(d.RepoTargets), err

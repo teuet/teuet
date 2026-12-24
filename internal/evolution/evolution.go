@@ -261,12 +261,7 @@ func normalizeToken(s string) string {
 }
 
 func isTerminalProposal(state domain.ProposalState) bool {
-	switch state {
-	case domain.ProposalPromoted, domain.ProposalRejected, domain.ProposalExpired, domain.ProposalRolledBack:
-		return true
-	default:
-		return false
-	}
+	return state == domain.ProposalPromoted || state == domain.ProposalRejected || state == domain.ProposalExpired
 }
 
 func verdictWeight(v domain.Verdict, now time.Time) float64 {

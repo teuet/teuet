@@ -40,7 +40,7 @@ func NewBudgetFacts(dossiers []domain.Dossier, runs []domain.Run, now time.Time,
 		if run.DossierID != nil {
 			d = dossierByID[*run.DossierID]
 		}
-		meta := run.SelfContained() || run.ShadowProposalID != nil || run.SampleReview()
+		meta := run.Overhead()
 		measured := run.Cost != nil && run.CostBasis != nil && *run.CostBasis == domain.BasisMeasured
 		// Sample paid work only so $0 verifier and merge runs cannot erase the tier's estimate.
 		if !meta && !isDeterministicRole(run.Role) && measured && d.ComplexityTier != nil {

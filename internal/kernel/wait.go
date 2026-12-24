@@ -460,7 +460,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 			}
 			rule := domain.WakeRules[cause]
 			switch {
-			case rule.Who == "l3" || off:
+			case rule.Who == "l3" && !settled || off:
 				if cause == domain.WakeAwaited || cause == domain.WakeKRClosed || cause == domain.WakeItemClosed {
 					hold(&informedAt, prev, ev)
 				} else {

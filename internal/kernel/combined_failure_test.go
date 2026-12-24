@@ -102,7 +102,7 @@ func TestCorrectionReplacesTheSettledApproach(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				_, err = c.sendBack(d, domain.SideEffect{ResultRef: tip, Reason: reason}, maxMergeReworks, nil)
+				_, err = c.sendBack(d, domain.SideEffect{ResultRef: tip, Reason: reason}, nil)
 				return err
 			})
 			check(t, f.svc.Sweep(f.ctx))

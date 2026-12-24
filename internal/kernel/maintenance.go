@@ -187,7 +187,7 @@ func (c command) sweepExpiry() error {
 				return err
 			}
 		}
-		if exp.LostRun.DossierID != nil && exp.LostRun.ShadowProposalID == nil && exp.LostRun.Role != domain.RunAuditor && !exp.LostRun.SampleReview() {
+		if exp.LostRun.Kind == domain.KindItem {
 			d, err := c.tx.Dossier(c.ctx, *exp.LostRun.DossierID)
 			if err != nil {
 				return err
@@ -566,7 +566,7 @@ func (c command) sweepEnqueue() error {
 	}
 	activeWorker := make(map[domain.ID]bool)
 	for _, r := range runs {
-		if r.EndedAt == nil && r.DossierID != nil && r.Role == domain.RunWorker && r.ShadowProposalID == nil {
+		if r.EndedAt == nil && r.Role == domain.RunWorker && r.Kind == domain.KindItem {
 			activeWorker[*r.DossierID] = true
 		}
 	}
@@ -600,10 +600,14 @@ func (c command) sweepEnqueue() error {
 			return err
 		}
 		if waitingForAsk(asks) {
-			if _, err := c.refreshWait(d); err != nil {
+			released, err := c.releaseOperationHold(d)
+			if err == nil && !released {
+				_, err = c.refreshWait(d)
+			}
+			if err != nil {
 				return err
 			}
-			continue
+			continue // a released operation is judged again by the next sweep
 		}
 		if d.State == domain.DossierRunning {
 			design, err := dispatch.DesignState(c.ctx, c.tx, d)

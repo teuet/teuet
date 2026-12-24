@@ -227,7 +227,7 @@ func (f *m2Fleet) queuedRun(dossier *domain.ID, role domain.RunRole, shadow bool
 		return err
 	})
 	for _, run := range rows {
-		if run.Role == role && (run.ShadowProposalID != nil) == shadow && run.EndedAt == nil && run.LeaseEpoch == 0 {
+		if run.Role == role && (run.Kind == domain.KindShadow) == shadow && run.EndedAt == nil && run.LeaseEpoch == 0 {
 			return run
 		}
 	}

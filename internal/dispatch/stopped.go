@@ -70,7 +70,7 @@ func OnTrial(ctx context.Context, r store.Reader, d domain.Dossier) (*domain.Run
 // the commit run checks or continues. It is nil for every other run.
 func PinnedTo(ctx context.Context, r store.Reader, d domain.Dossier, run domain.Run) (*domain.Run, error) {
 	switch {
-	case run.ShadowProposalID != nil:
+	case run.Kind == domain.KindShadow:
 	case run.Role == domain.RunVerifier:
 		return OnTrial(ctx, r, d)
 	case run.Role == domain.RunWorker && run.ResumeRunID != "":

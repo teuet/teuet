@@ -208,6 +208,8 @@ func TestBreakerHoldsOnlyTheSameFiles(t *testing.T) {
 		{"the waiting side is unknown", "pkg/a", `["pkg/a/x.go"]`, "", "", ""},
 		{"the same hint alone", "pkg/a", "", "pkg/a", "", "pkg/a"},
 		{"a hint of the whole repository", ".", "", "", `["x.go"]`, "x.go"},
+		{"only the change log and documents", "", `["CHANGELOG.md","docs/SPEC.md","x.go"]`, "", `["CHANGELOG.md","docs/SPEC.md","y.go"]`, ""},
+		{"code beside the change log", "", `["CHANGELOG.md","x.go"]`, "", `["CHANGELOG.md","x.go"]`, "x.go"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff := newFleetFixture(t)
@@ -296,30 +298,44 @@ func TestBreakerKeepsRepositoriesApart(t *testing.T) {
 	}
 }
 
-// TestBreakerDoesNotHoldUnrelatedMerge requirement: a merge whose required acceptance probes all
-// passed on the merged tree is not held, even when its dossier overlaps the defect's path.
-func TestBreakerDoesNotHoldUnrelatedMerge(t *testing.T) {
-	ff := newFleetFixture(t)
-	ctx := t.Context()
+// TestBreakerAsksForChecksOnTheMergedTree: a merge on the code of a fault proceeds only when its
+// required probes passed on a tree that contains the faulty code, not on the worker's own commit.
+func TestBreakerAsksForChecksOnTheMergedTree(t *testing.T) {
+	const commit = "0123456789012345678901234567890123456789"
+	for _, tc := range []struct {
+		name   string
+		commit string
+		leased time.Duration // after the faulty code landed
+		want   domain.DispositionKind
+	}{
+		{"on the worker's own commit", "", time.Minute, domain.DispositionHold},
+		{"before the faulty code landed", commit, -time.Minute, domain.DispositionHold},
+		{"on the merged tree", commit, time.Minute, domain.DispositionProceed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ff := newFleetFixture(t)
+			defect, d := ff.create(), ff.create()
+			target := []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/a"}}}
+			defect.RepoTargets, d.RepoTargets = target, target
+			put(&ff.db.tx.dossiers, defect.ID, defect)
+			defect = recordDelivery(t, ff, defect, "faulty", dispatch.ChangedPathsField, `["pkg/a/x.go"]`)
+			landDelivery(t, ff, defect, "refs/heads/main")
+			defectEvent(t, ff, defect)
 
-	defect := ff.create()
-	defect.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/a"}}}
-	put(&ff.db.tx.dossiers, defect.ID, defect)
-	reportDefect(t, ff, ctx, defect)
-
-	cleared := ff.create()
-	cleared.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/a"}}}
-	checkID := domain.ID("check-1")
-	cleared.Intent.Acceptance = []domain.Check{{ID: checkID, Kind: domain.CheckProbe, Required: true, Spec: "go test ./..."}}
-	artifact := domain.Hash(strings.Repeat("d", 64))
-	cleared.Delivery = &domain.Delivery{ArtifactSHA256: artifact, IntentRev: cleared.Intent.Rev, DeliveredAt: ff.clock.at}
-	put(&ff.db.tx.dossiers, cleared.ID, cleared)
-	ff.db.tx.probes = append(ff.db.tx.probes, domain.ProbeResult{
-		ID: "probe-1", DossierID: cleared.ID, IntentRev: cleared.Intent.Rev, DeliverySHA256: artifact,
-		CheckID: checkID, RunID: "run-1", Result: domain.VerificationPass, RecordedAt: ff.clock.at,
-	})
-
-	equal(t, "merge proven on the merged tree is not held", mergeDisposition(t, ff, ctx, cleared).Kind, domain.DispositionProceed)
+			d.Intent.Acceptance = []domain.Check{{ID: "check-1", Kind: domain.CheckProbe, Required: true, Spec: "go test ./..."}}
+			d = recordDelivery(t, ff, d, "waiting", dispatch.ChangedPathsField, `["pkg/a/x.go"]`)
+			leased := ff.clock.at.Add(tc.leased)
+			put(&ff.db.tx.runs, "run-1", domain.Run{ID: "run-1", DossierID: &d.ID, Role: domain.RunVerifier, IntentRev: d.Intent.Rev, LeasedAt: &leased})
+			ff.db.tx.probes = append(ff.db.tx.probes, domain.ProbeResult{ID: "probe-1", DossierID: d.ID, IntentRev: d.Intent.Rev,
+				DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "check-1", RunID: "run-1", Result: domain.VerificationPass, RecordedAt: leased})
+			recorded := processorEvent(ff.ids, domain.EventProbeRecorded, domain.EntityProbe, "probe-1", &d.ID, leased)
+			if tc.commit != "" {
+				recorded.Detail.Changes = unwrap(fieldChange(nil, domain.TestedCommitField, "", tc.commit))(t)
+			}
+			check(t, ff.db.tx.AppendEvent(t.Context(), recorded))
+			equal(t, "disposition", mergeDisposition(t, ff, t.Context(), d).Kind, tc.want)
+		})
+	}
 }
 
 // setupGreenMerge builds a dossier delivered with every required probe passing, a leased merge run

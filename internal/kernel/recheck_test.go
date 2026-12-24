@@ -50,7 +50,7 @@ func (f sampleFixture) judges(d domain.Dossier, decision domain.Decision, reason
 	f.clock.at = f.clock.at.Add(time.Second)
 	f.sweep()
 	pull := f.pull()
-	if pull.Run == nil || !pull.Run.SampleReview() || *pull.Run.DossierID != d.ID {
+	if pull.Run == nil || pull.Run.Kind != domain.KindSample || *pull.Run.DossierID != d.ID {
 		f.t.Fatalf("no check of %s leased: %+v", d.ID, pull.Run)
 	}
 	req := dispositionReceipt(f.t, *pull.Run, d.Delivery.ArtifactSHA256, decision)
@@ -150,7 +150,7 @@ func TestThreeRechecksRunBesideEachOtherBeforeNewWork(t *testing.T) {
 	f.clock.at = f.clock.at.Add(time.Second)
 	f.sweep()
 	for range 3 {
-		if pull := f.pull(); pull.Run == nil || !pull.Run.SampleReview() {
+		if pull := f.pull(); pull.Run == nil || pull.Run.Kind != domain.KindSample {
 			t.Fatalf("want a check, got %+v", pull.Run)
 		}
 	}

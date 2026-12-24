@@ -43,7 +43,7 @@ func NewTokenWaste(dossiers []domain.Dossier, runs []domain.Run, at time.Time) T
 		w.items = append(w.items, item)
 	}
 	for _, r := range runs {
-		if r.DossierID == nil || r.LeasedAt == nil || r.EndedAt == nil || r.ShadowProposalID != nil || r.SampleReview() {
+		if r.DossierID == nil || r.LeasedAt == nil || r.EndedAt == nil || r.Kind.In(domain.KindShadow, domain.KindSample) {
 			continue
 		}
 		if item := byID[*r.DossierID]; item != nil {

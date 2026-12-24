@@ -213,7 +213,7 @@ func calibrationExecution(dossiers []domain.Dossier, runs []domain.Run, w domain
 	reviewsByDossier := make(map[domain.ID][]time.Time)
 	latestWorker := make(map[domain.ID]time.Time)
 	for _, run := range runs {
-		if run.DossierID == nil || run.ShadowProposalID != nil || run.EndedAt == nil || !run.EndedAt.Before(w.To) {
+		if run.DossierID == nil || run.Kind == domain.KindShadow || run.EndedAt == nil || !run.EndedAt.Before(w.To) {
 			continue
 		}
 		d := byID[*run.DossierID]
@@ -380,7 +380,7 @@ func humanContinued(event domain.AuditRow) bool {
 func dossiersWithMeasuredCost(runs []domain.Run) map[domain.ID]bool {
 	measured := make(map[domain.ID]bool)
 	for _, run := range runs {
-		if run.DossierID == nil || run.ShadowProposalID != nil {
+		if run.DossierID == nil || run.Kind == domain.KindShadow {
 			continue
 		}
 		if run.Role != domain.RunWorker && run.Role != domain.RunReviewer {

@@ -34,7 +34,7 @@ func TestBudgetFactsUseMeasuredMedianAndReplaceReservation(t *testing.T) {
 	runs = append(runs,
 		domain.Run{ID: "replace", DossierID: &d.ID, Role: domain.RunWorker, ReservedCost: 1, QueuedAt: now},
 		domain.Run{DossierID: &d.ID, Role: domain.RunWorker, Cost: new(0.0), ReservedCost: 99, QueuedAt: now},
-		domain.Run{DossierID: &d.ID, Role: domain.RunWorker, ShadowProposalID: new(domain.ID("shadow")), ReservedCost: 1, QueuedAt: now},
+		domain.Run{DossierID: &d.ID, Role: domain.RunWorker, ShadowProposalID: new(domain.ID("shadow")), ReservedCost: 1, QueuedAt: now}.Classified(),
 	)
 	facts = NewBudgetFacts([]domain.Dossier{d}, runs, now, "replace")
 	if got := facts.reservation(d, domain.RunWorker, domain.TierHigh); got != 4 {
@@ -71,7 +71,7 @@ func TestShadowBriefPreservesExecutableChecks(t *testing.T) {
 		{ID: "optional", Kind: domain.CheckProbe, Spec: "optional probe"},
 	}}}}
 	s := scheduler{genome: &fixedScorer{}}
-	run := domain.Run{Role: domain.RunWorker, ShadowProposalID: new(domain.ID("proposal")), PolicyPackVer: "proposal:proposal"}
+	run := domain.Run{Role: domain.RunWorker, ShadowProposalID: new(domain.ID("proposal")), PolicyPackVer: "proposal:proposal"}.Classified()
 	raw, err := s.renderLeaseBrief(t.Context(), nil, &d, run, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -573,7 +573,7 @@ func (c command) setDependencies(id domain.ID, base domain.Revision, order domai
 			return domain.Dossier{}, err
 		}
 		if slices.ContainsFunc(runs, func(r domain.Run) bool {
-			return r.Role == domain.RunWorker && r.ShadowProposalID == nil && r.LeaseEpoch > 0 && r.EndedAt == nil
+			return r.Role == domain.RunWorker && r.Kind != domain.KindShadow && r.LeaseEpoch > 0 && r.EndedAt == nil
 		}) {
 			return domain.Dossier{}, invalid("a worker is already running: order the merge instead (--at merge)")
 		}
@@ -789,7 +789,7 @@ func (c command) reviewToStart(d domain.Dossier) (bool, error) {
 		return false, err
 	}
 	if slices.ContainsFunc(review.Runs, func(r domain.Run) bool {
-		return r.EndedAt == nil && r.LeaseEpoch > 0 && r.IntentRev == d.Intent.Rev && r.ShadowProposalID == nil &&
+		return r.EndedAt == nil && r.LeaseEpoch > 0 && r.IntentRev == d.Intent.Rev && r.Kind != domain.KindShadow &&
 			(r.Role == domain.RunReviewer || r.Role == domain.RunWorker)
 	}) {
 		return false, nil

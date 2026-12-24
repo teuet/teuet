@@ -318,7 +318,7 @@ func (c command) authorizeAgentVerdict(d domain.Dossier, hash domain.Hash, ownAr
 	if err != nil {
 		return err
 	}
-	if r.DossierID == nil || *r.DossierID != d.ID || r.IntentRev != d.Intent.Rev || r.ShadowProposalID != nil || r.CommentReview() ||
+	if r.DossierID == nil || *r.DossierID != d.ID || r.IntentRev != d.Intent.Rev || r.Kind == domain.KindShadow || r.CommentReview() ||
 		(r.Role != domain.RunReviewer && r.Role != domain.RunVerifier) ||
 		(r.Outcome != nil && *r.Outcome != domain.RunSucceeded) || d.State == domain.DossierParked {
 		return ErrForbidden
@@ -462,7 +462,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	probe := make(map[domain.ID]domain.ProbeResult)
 	retainedProbe := make(map[domain.ID]domain.ProbeResult)
 	publishedProbe := make(map[domain.ID]domain.ProbeResult)
-	publishedFails := make(map[domain.ID]int)
+	publishedFails := make(map[domain.ID][]domain.ID)
 	testedCommit := make(map[domain.ID]string)
 	preMergeFailIDs := make(map[domain.ID][]domain.ID)
 	disposed := make(map[domain.ID]bool)
@@ -503,7 +503,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			if publishedRuns[p.RunID] {
 				publishedProbe[p.CheckID] = p
 				if p.Result == domain.VerificationFail {
-					publishedFails[p.CheckID]++
+					publishedFails[p.CheckID] = append(publishedFails[p.CheckID], p.ID)
 				}
 			} else {
 				probe[p.CheckID] = p
@@ -527,7 +527,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		samePublishedTreeSkip: samePublishedTree,
 	}
 	result.workerSince = slices.ContainsFunc(review.Runs, func(run domain.Run) bool {
-		return run.Role == domain.RunWorker && run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil && review.Matches[run.ID]
+		return run.Role == domain.RunWorker && run.IntentRev == d.Intent.Rev && run.Kind != domain.KindShadow && review.Matches[run.ID]
 	})
 	if human.Decision == domain.DecisionReject {
 		result.failed = true
@@ -582,12 +582,13 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			disposedRegression := false
 			switch {
 			case p.Result == domain.VerificationFail && postMerge:
+				_, final := domain.WakePostMergeFailure.CountFailures(publishedFails[check.ID], 0)
 				switch {
 				case disposed[check.ID]:
 					// The owner already answered no_action for this check.
 					// The disposition is the evidence for the check on the merged delivery.
 					disposedRegression = true
-				case publishedFails[check.ID] <= 1:
+				case !final:
 					// First failure since this delivery merged: a flake check, not rework. The
 					// merge already happened and stands; L0 owes the check one retry.
 					result.retryChecks = append(result.retryChecks, check.ID)
@@ -599,7 +600,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 					})
 				}
 			case p.Result == domain.VerificationFail:
-				if len(preMergeFailIDs[check.ID]) <= 1 {
+				if _, final := domain.WakeCheckFailed.CountFailures(preMergeFailIDs[check.ID], 0); !final {
 					// First failure on this delivery: a flake check, not rework. L0 owes the
 					// check one re-run before it costs a rework (SPEC §4.5).
 					result.preMergeRetryChecks = append(result.preMergeRetryChecks, check.ID)
@@ -840,6 +841,21 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 		}
 		saved, err := c.save(d, next, domain.EventDossierStateChanged, result.evidence)
 		if err != nil {
+			return domain.Dossier{}, err
+		}
+		// The question whether this delivery may merge ends with it, or it would hold the rework.
+		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		for _, se := range effects {
+			if awaitingSideEffectAuthorization(se, d) {
+				if err := c.withdrawEffectAsks(se, sideEffectAuthorizationPrefix); err != nil {
+					return domain.Dossier{}, err
+				}
+			}
+		}
+		if saved, err = c.tx.Dossier(c.ctx, d.ID); err != nil {
 			return domain.Dossier{}, err
 		}
 		switch {

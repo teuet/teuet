@@ -43,6 +43,24 @@ func TestCoordinatorPromptKeepsFindings(t *testing.T) {
 	}
 }
 
+func TestCoordinatorPromptTellsFaultFromWish(t *testing.T) {
+	act, dismiss := strings.Index(coordinatorPrompt, "\n  act: "), strings.Index(coordinatorPrompt, "\n  dismiss: ")
+	unsure := strings.Index(coordinatorPrompt, "\n  unsure: ")
+	if act < 0 || dismiss < act || unsure < dismiss {
+		t.Fatalf("the answers to a finding are at %d, %d and %d", act, dismiss, unsure)
+	}
+	for name, part := range map[string][]string{
+		coordinatorPrompt[act:dismiss]:    {"what the product does wrong now", "Example: "},
+		coordinatorPrompt[dismiss:unsure]: {"one more check, a report, a citation or a record", "Example: "},
+	} {
+		for _, want := range part {
+			if !strings.Contains(name, want) {
+				t.Errorf("%q lacks %q", name, want)
+			}
+		}
+	}
+}
+
 func TestCoordinatorUnknownFailureClassBecomesOther(t *testing.T) {
 	client := &fakeKernelClient{}
 	a := &agent{client: client}

@@ -159,11 +159,42 @@ func MetaRole(role RunRole) bool {
 	return role == RunCoordinator || role == RunAuditor || role == RunProposer
 }
 
-// SampleReview reports the reviewer run of a blind sample. It never belongs to the item's own
-// review, budget or attempts.
-func (r Run) SampleReview() bool {
-	return r.Role == RunReviewer && r.TriggerKind == string(TriggerRandomSample)
+// RunKind says what a run is for, whatever its role (SPEC §2.2).
+type RunKind string
+
+const (
+	KindItem       RunKind = "item"        // works on its item; DossierID is set
+	KindShadow     RunKind = "shadow"      // tries out a proposal; ShadowProposalID is set
+	KindAudit      RunKind = "audit"       // audits an item or a random sample
+	KindSample     RunKind = "sample"      // blind review of a closed item, outside its own review, budget and attempts
+	KindRuleReview RunKind = "rule_review" // judges a rule, without an item
+	KindBatchSuite RunKind = "batch_suite" // tests a branch after a batch of merges, without an item
+	KindFleet      RunKind = "fleet"       // any other run without an item: coordinator, proposer
+)
+
+// Classified returns the run with its kind, which only this function tells from the other fields.
+// It is called once, where a run is created, read from the store or received.
+func (r Run) Classified() Run {
+	r.Kind = KindFleet
+	switch {
+	case r.ShadowProposalID != nil:
+		r.Kind = KindShadow
+	case r.Role == RunAuditor:
+		r.Kind = KindAudit
+	case r.Role == RunReviewer && r.TriggerKind == string(TriggerRandomSample):
+		r.Kind = KindSample
+	case r.RuleReview() != "":
+		r.Kind = KindRuleReview
+	case r.DossierID != nil:
+		r.Kind = KindItem
+	case r.Role == RunVerifier:
+		r.Kind = KindBatchSuite
+	}
+	return r
 }
+
+// In reports whether k is one of kinds.
+func (k RunKind) In(kinds ...RunKind) bool { return slices.Contains(kinds, k) }
 
 // RuleReviewKind is the trigger kind of the reviewer run that judges a rule (SPEC §6.5).
 func RuleReviewKind(rule ID) string { return "rule_review:" + string(rule) }
@@ -191,14 +222,17 @@ func BatchSuiteKind(b RepoBranch) string { return "batch_suite:" + string(b.Repo
 func (r Run) BatchSuite() RepoBranch {
 	rest, ok := strings.CutPrefix(r.TriggerKind, "batch_suite:")
 	id, ref, named := strings.Cut(rest, ":")
-	if !ok || !named || r.Role != RunVerifier || r.DossierID != nil {
+	if !ok || !named || r.Kind != KindBatchSuite {
 		return RepoBranch{}
 	}
 	return RepoBranch{RepoID: ID(id), Branch: ref}
 }
 
 // SelfContained reports a run that gets only its brief: no checkout and no item budget.
-func (r Run) SelfContained() bool { return MetaRole(r.Role) || r.RuleReview() != "" }
+func (r Run) SelfContained() bool { return MetaRole(r.Role) || r.Kind == KindRuleReview }
+
+// Overhead reports a run whose cost is not the item's own work.
+func (r Run) Overhead() bool { return r.SelfContained() || r.Kind.In(KindShadow, KindSample) }
 
 // SuspendedBindings returns the suspended bindings, sorted by ref.
 // Each result has its own SuspendedAt. The input is not modified.

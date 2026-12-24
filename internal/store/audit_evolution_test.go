@@ -41,7 +41,7 @@ func seedAuditEvolution(t *testing.T, db Database, now time.Time) (domain.Dossie
 		IntentRev:      1,
 		ReservedCost:   0.5,
 		QueuedAt:       now,
-	}
+	}.Classified()
 	auditorRun := domain.Run{
 		ID:                   "run-auditor-1",
 		DossierID:            &d1.ID,
@@ -59,7 +59,7 @@ func seedAuditEvolution(t *testing.T, db Database, now time.Time) (domain.Dossie
 		ReservedCost:         0.2,
 		QueuedAt:             now,
 		TriggerKind:          string(domain.TriggerSecondRework),
-	}
+	}.Classified()
 	must(t, db.Update(ctx, func(tx Tx) error {
 		must(t, tx.UpsertPool(ctx, pool, event("ev-m2-pool", domain.EventPoolProbeRecorded, domain.EntityPool, pool.ID)))
 		must(t, tx.InsertRun(ctx, workerRun, event("ev-m2-worker", domain.EventRunStarted, domain.EntityRun, workerRun.ID)))
@@ -260,7 +260,7 @@ func TestAuditEvolutionRecordRoundTripsAndReopen(t *testing.T) {
 		ID: "run-proposer-1", Role: domain.RunProposer, Runtime: "claude", NodeID: node.ID,
 		LeaseEpoch: 1, RouterStateVer: "router-v1", PolicyPackVer: "policy-v1",
 		IntentRev: 0, ReservedCost: 0.1, QueuedAt: now, TriggerKind: "signal_cluster",
-	}
+	}.Classified()
 	propA := makeProposal("prop-a", d1.ID, now)
 	propA.ProposerRunID = &proposerRun.ID
 	propA.ReplaceRuleID = ptr(domain.ID("rule-old"))
@@ -300,7 +300,7 @@ func TestAuditEvolutionRecordRoundTripsAndReopen(t *testing.T) {
 		NodeID: node.ID, LeaseEpoch: 1, PoolID: pool.ID, RouterStateVer: "router-v1",
 		PolicyPackVer: "policy-v2", IntentRev: 1, ReservedCost: 0.3, QueuedAt: now,
 		ShadowProposalID: &propA.ID, ShadowOfRunID: &workerRun.ID, TriggerKind: "shadow",
-	}
+	}.Classified()
 
 	// Shadow observations (measured vs nil costs).
 	shadowObsA := domain.ShadowObservation{

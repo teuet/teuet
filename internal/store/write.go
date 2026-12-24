@@ -638,7 +638,7 @@ func (t *ledgerTx) UpdateRun(ctx context.Context, epoch int64, d domain.Run, e d
 			return false, ErrConflict
 		}
 		changed, err := t.replace(ctx, "runs", runColumns, "lease_epoch = ?", epoch, runValues(d))
-		if err != nil || !changed || d.Role != domain.RunWorker && d.Role != domain.RunReviewer || d.DossierID == nil || d.ShadowProposalID != nil ||
+		if err != nil || !changed || d.Role != domain.RunWorker && d.Role != domain.RunReviewer || d.DossierID == nil || d.Kind == domain.KindShadow ||
 			d.LeasedAt == nil || d.EndedAt == nil || d.Outcome == nil || *d.Outcome == domain.RunSucceeded {
 			return changed, err
 		}

@@ -486,17 +486,26 @@ func (tx *testTx) ActiveDossiers(context.Context) ([]domain.Dossier, error) {
 	return slices.DeleteFunc(rows, func(d domain.Dossier) bool { return domain.TerminalState(d.State) }), nil
 }
 
+// classified gives the rows their kind, as the store does when it reads them.
+func classified(runs []domain.Run) []domain.Run {
+	for i := range runs {
+		runs[i] = runs[i].Classified()
+	}
+	return runs
+}
+
 func (tx *testTx) Run(_ context.Context, id domain.ID) (domain.Run, error) {
-	return get(tx.runs, id)
+	run, err := get(tx.runs, id)
+	return run.Classified(), err
 }
 
 func (tx *testTx) Runs(_ context.Context, dossier *domain.ID) ([]domain.Run, error) {
-	rows := ordered(tx.runs)
+	rows := classified(ordered(tx.runs))
 	return slices.DeleteFunc(rows, func(r domain.Run) bool { return dossier != nil && !sameOptional(r.DossierID, dossier) }), nil
 }
 
 func (tx *testTx) ActiveRuns(context.Context) ([]domain.Run, error) {
-	rows := ordered(tx.runs)
+	rows := classified(ordered(tx.runs))
 	return slices.DeleteFunc(rows, func(r domain.Run) bool { return r.EndedAt != nil }), nil
 }
 

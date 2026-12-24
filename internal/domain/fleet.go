@@ -733,27 +733,34 @@ const (
 	WakeInbox             WakeCause = "inbox"
 	WakeItemClosed        WakeCause = "item_closed"
 	WakeRuntimeChanged    WakeCause = "runtime_changed"
+	WakeCheckFailed       WakeCause = "check_failed"
+	WakeReviewUnfinished  WakeCause = "review_unfinished"
+	WakeCombinedFailure   WakeCause = "combined_failure"
+	WakeMergeFailure      WakeCause = "merge_failure"
+	WakeEnvironment       WakeCause = "environment_failure"
+	WakeNoSession         WakeCause = "no_session"
 )
 
-// WakeRule is what L0 does about an event and who is woken: "l2", "l3", "summary", or "" (SPEC §4.2, §7.4).
+// WakeRule is what L0 does about an event and who is woken (SPEC §4.2, §7.4).
 type WakeRule struct {
 	Rule  string // what L0 does by itself
-	Times int    // for how many events per goal revision it acts instead of waking L2
-	Who   string // who hears of it: "l2", "l3", "summary", or ""
+	Times int    // how often it tries again before the failure is final
+	Who   string // who hears of it: "l2", "l3", "owner" by a question or alert, "summary", or ""
 	Wakes string // what wakes Who, empty if nothing does
 }
 
 // WakeRules holds every cause: what L0 does itself, how often, and who is woken. Where L2
-// is off, or its limit is spent, the supervisor hears of the event instead.
+// is off, or its limit is spent, the supervisor hears of the event instead. Tries count per goal
+// revision, those of a check or review per delivery, and environment failures in a row.
 var WakeRules = map[WakeCause]WakeRule{
 	WakeWorkerStopped:     {"check the commit left behind, otherwise resume the session", 1, "l2", "the second stop, or a commit whose node is gone"},
 	WakeRunSilent:         {"end and requeue a run whose process is gone", 0, "l2", "a process that lives"},
-	WakeMergeConflict:     {"send the item back to its worker with the conflict named, up to the rework limit", 0, "", ""},
-	WakePostMergeFailure:  {"repeat the check once", 0, "l2", "the repetition fails too"},
+	WakeMergeConflict:     {"send the item back to its worker with the conflict named, as a rework", 2, "l3", "the reworks are used up"},
+	WakePostMergeFailure:  {"repeat the check", 1, "l2", "the repetition fails too"},
 	WakeUpstreamChanged:   {"record the change on each direct dependent", 0, "l2", "an upstream item changed"},
 	WakeClosedFindings:    {"collect the open findings of closed items by key result", 0, "l2", "ten are open or the oldest is a day old"},
-	WakeAcceptanceFailure: {"", 0, "l2", "a required check fails"},
-	WakeReviewBlock:       {"", 0, "l2", "a review ends without approval"},
+	WakeAcceptanceFailure: {"queue the rework L2 decides", 2, "l2", "a required check fails; the supervisor when the reworks are used up"},
+	WakeReviewBlock:       {"queue the rework L2 decides", 2, "l2", "a review ends without approval; the supervisor when the reworks are used up"},
 	WakeInconclusive:      {"", 0, "l2", "the evidence does not decide"},
 	WakeCoordination:      {"", 0, "l2", "several items need one order"},
 	WakeL3Request:         {"", 0, "l2", "the supervisor asks for it"},
@@ -766,6 +773,22 @@ var WakeRules = map[WakeCause]WakeRule{
 	WakeInbox:             {"", 0, "l3", "an alert, finding, question, remark, or transfer addressed to the supervisor"},
 	WakeItemClosed:        {"include title and result in the next summary", 0, "summary", "with the next wake or after 30 minutes"},
 	WakeRuntimeChanged:    {"include runtime change in the next summary", 0, "summary", "with the next wake or after 30 minutes"},
+	WakeCheckFailed:       {"repeat a check that failed before the merge; then it is an acceptance_failure", 1, "", ""},
+	WakeReviewUnfinished:  {"repeat a review without a conclusion; a delivery review then becomes review_block", 1, "owner", "a second failed design review in the goal revision holds on L3 and opens an escalate_intent Ask"},
+	WakeCombinedFailure:   {"send back a delivery that fails together with main or was turned down outside", 2, "owner", "the reworks are used up"},
+	WakeMergeFailure:      {"queue the merge again", 1, "owner", "the second merge fails too"},
+	WakeEnvironment:       {"retry a reported environment failure or reroute a lost lease from the third failure", 2, "owner", "the third failure in a row if it cannot reroute; parks with a backoff"},
+	WakeNoSession:         {"retry a sessionless worker lease loss, switching pools from the third loss, with backoff on ordinary enqueues", 4, "owner", "no eligible reroute from the third loss, or the fifth loss in a row; parks with a backoff"},
+}
+
+// Final reports whether the given number of failures, the present one included, uses up the tries
+// that WakeRules allows for c.
+func (c WakeCause) Final(failures int) bool { return failures > WakeRules[c].Times }
+
+// CountFailures adds the qualifying ledger records to any failures already counted.
+func (c WakeCause) CountFailures(recorded []ID, prior int) (int, bool) {
+	n := len(recorded) + prior
+	return n, c.Final(n)
 }
 
 // WakeTrigger records one pending or consumed L2 wake signal (SPEC §4.2).

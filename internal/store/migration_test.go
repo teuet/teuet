@@ -436,7 +436,7 @@ func TestRuleWakeCausesMigration(t *testing.T) {
 	}
 	l2Causes := 0
 	for cause, rule := range domain.WakeRules {
-		if rule.Who == "l3" || rule.Who == "summary" {
+		if rule.Who != "l2" {
 			continue
 		}
 		l2Causes++
