@@ -286,6 +286,12 @@ func (r *fakeRuntime) Close() error {
 	return nil
 }
 
+func (r *fakeRuntime) Closed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.closed
+}
+
 func (r *fakeRuntime) Pgid() (int, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1818,6 +1824,34 @@ func TestLocalMergeTemporaryRefsAreUniqueAcrossClients(t *testing.T) {
 	}
 	if first == second {
 		t.Fatalf("independent merge clients selected the same temporary ref %s", first)
+	}
+}
+
+// TestEndedAdapterIsReplaced covers an adapter whose process ended with a cancelled run: the next
+// run gets a new process, which is kept for the runs after it.
+func TestEndedAdapterIsReplaced(t *testing.T) {
+	old := &fakeRuntime{}
+	host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd": old}, started: map[string]bool{"cmd": true}}
+	ag := &agent{host: host, runtimes: map[string]plugin.Runtime{"fake": old}}
+	acquire := func(kept plugin.Runtime) plugin.Runtime {
+		t.Helper()
+		rt, release, err := ag.acquireAdapter(t.Context(), "fake", kept, RuntimeSpec{Name: "fake", Command: "cmd"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		return rt
+	}
+	if acquire(old) != old {
+		t.Fatal("a live adapter was not reused")
+	}
+	_ = old.Close()
+	fresh := acquire(old)
+	if fresh == old || fresh.(*fakeRuntime).Closed() || ag.runtimes["fake"] != fresh {
+		t.Fatal("the ended adapter was not replaced")
+	}
+	if acquire(fresh) != fresh || len(host.extras) != 1 {
+		t.Fatalf("%d processes started, want 1 that is kept", len(host.extras))
 	}
 }
 

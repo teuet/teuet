@@ -15,7 +15,7 @@ import (
 
 // Metric definitions and reporting thresholds are fixed by SPEC §13 and Appendix A.
 const (
-	DefinitionVersion = 2
+	DefinitionVersion = 3 // 3: stating or repeating a rule is a correction
 	Window            = 28 * 24 * time.Hour
 	DefectMaturity    = 30 * 24 * time.Hour
 	HitWindow         = 24 * time.Hour
@@ -167,7 +167,7 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 			if c, ok := ClassifyCorrection(event, decisions.steers[event.EntityID], decisions.verdicts[event.EntityID], asOf); ok {
 				corrections.count++
 				corrections.addEvent(event)
-				if efficiency != nil {
+				if efficiency != nil && event.EntityKind != domain.EntityGenome { // no audit finding could predict a rule
 					active = append(active, c)
 				}
 			}

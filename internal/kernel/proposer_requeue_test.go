@@ -48,12 +48,9 @@ func reportEscapedDefect(t *testing.T, db store.Database, ids domain.IDGenerator
 	}))
 }
 
-// A proposer run whose output fails to decode counts as an attempt for its signal fingerprint:
-// after proposerDecodeFailureLimit failed decodes the fingerprint is declined (no immediate
-// re-queue) until its signal set changes (SPEC §1.4, §6.3, §6.9). Without this, a brief the
-// model can never satisfy keeps going back to a strong model. After any failure nothing is
-// queued for an hour, not even for new evidence.
-func TestProposerDecodeFailuresStopRequeue(t *testing.T) {
+// A failed proposer run is not repeated for the evidence it saw, however long ago it failed, and
+// new evidence starts a run at once.
+func TestFailedProposerRunWaitsForNewEvidence(t *testing.T) {
 	ctx := t.Context()
 	db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
 	t.Cleanup(func() { check(t, db.Close()) })
@@ -95,64 +92,30 @@ func TestProposerDecodeFailuresStopRequeue(t *testing.T) {
 				"field ProposalDraft.diff of type domain.PolicyDiff",
 		}))(t)
 	}
-	leaseAndFailDecode := func() domain.ID {
+	lease := func() PullLeaseResult {
 		t.Helper()
 		check(t, svc.Sweep(ctx))
 		leased := unwrap(svc.PullLease(ctx, nodeAct, PullLeaseRequest{NodeID: node.ID}))(t)
 		if !leased.Leased || leased.Run.Role != domain.RunProposer {
 			t.Fatalf("expected a queued proposer run, got %+v", leased)
 		}
-		failDecode(leased)
-		return leased.Run.ID
+		return leased
 	}
-
-	// waitOut shows that nothing is queued until an hour after the failure.
-	waitOut := func() {
-		t.Helper()
-		runs := countProposerRuns(t, db)
-		check(t, svc.Sweep(ctx))
-		clock.at = clock.at.Add(time.Hour - time.Second)
-		check(t, svc.Sweep(ctx))
-		equal(t, "proposer runs within an hour of a failure", countProposerRuns(t, db), runs)
-		clock.at = clock.at.Add(time.Second)
-		probe()
-	}
-
-	first := leaseAndFailDecode()
-	waitOut()
-	second := leaseAndFailDecode()
-	if first == second {
-		t.Fatalf("expected two distinct proposer runs, got the same run twice: %s", first)
-	}
-
-	waitOut()
-
-	// A third sweep must not queue a third proposer run for the same fingerprint: 2 failed
-	// decodes already counted as 2 attempts against proposerDecodeFailureLimit.
+	failDecode(lease())
+	clock.at = clock.at.Add(3 * time.Hour)
+	probe()
 	check(t, svc.Sweep(ctx))
-	leased := unwrap(svc.PullLease(ctx, nodeAct, PullLeaseRequest{NodeID: node.ID}))(t)
-	if leased.Leased {
-		t.Fatalf("expected no third proposer run to be queued after 2 failed decodes, got %+v", leased.Run)
-	}
-	proposerRuns := countProposerRuns(t, db)
-	equal(t, "proposer runs stay at 2 once the fingerprint is declined", proposerRuns, 2)
+	equal(t, "no second run for the same evidence", countProposerRuns(t, db), 1)
 
-	// Changing the signal set (a third dossier's escaped defect broadens the cluster) produces
-	// a new fingerprint, which is not yet declined, so the next sweep queues again.
 	reportEscapedDefect(t, db, ids, d3, clock.at)
-	check(t, svc.Sweep(ctx))
-	leased = unwrap(svc.PullLease(ctx, nodeAct, PullLeaseRequest{NodeID: node.ID}))(t)
-	if !leased.Leased || leased.Run.Role != domain.RunProposer {
-		t.Fatalf("expected a new proposer run once the signal set changed, got %+v", leased)
+	second := lease()
+	if !strings.Contains(second.Brief, "failed: decode proposer output") {
+		t.Fatalf("brief lacks what the first run came to:\n%s", second.Brief)
 	}
-	equal(t, "a changed signal set re-queues", countProposerRuns(t, db), 3)
-
-	// New evidence does not shorten the wait after a failure.
-	failDecode(leased)
+	failDecode(second)
 	reportEscapedDefect(t, db, ids, d3, clock.at)
-	waitOut()
-	check(t, svc.Sweep(ctx))
-	equal(t, "new evidence is queued after the wait", countProposerRuns(t, db), 4)
+	lease()
+	equal(t, "new evidence needs no wait", countProposerRuns(t, db), 3)
 }
 
 func countProposerRuns(t *testing.T, db store.Database) int {

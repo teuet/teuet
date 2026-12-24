@@ -550,12 +550,12 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 
 	eventKind := domain.EventRunQueued
 	var detail domain.EventDetail
-	if req.TriggerFingerprint != "" {
-		raw, err := json.Marshal(req.TriggerFingerprint)
+	if req.Trigger != nil {
+		raw, err := json.Marshal(req.Trigger)
 		if err != nil {
 			return EnqueueResult{}, err
 		}
-		detail.Changes = append(detail.Changes, domain.FieldChange{Field: "trigger_fingerprint", After: raw})
+		detail.Changes = append(detail.Changes, domain.FieldChange{Field: TriggerField, After: raw})
 	}
 	if req.BriefOverride != "" {
 		raw, err := json.Marshal(req.BriefOverride)

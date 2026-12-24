@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/evolution"
 	"github.com/teuet/teuet/internal/genome"
@@ -34,6 +33,7 @@ func (s *service) SubmitProposal(ctx context.Context, actor domain.Principal, re
 	proposerActor := actor
 	proposal, err := plannerWrite(ctx, s, actor, func(c command) (domain.Proposal, error) {
 		draft := req.Draft
+		draft.Diff.RuleID = nil // only L0 knows what a run was started for
 		if req.RunID != nil {
 			run, err := c.submissionRun(*req.RunID)
 			if err != nil {
@@ -49,6 +49,9 @@ func (s *service) SubmitProposal(ctx context.Context, actor domain.Principal, re
 				return domain.Proposal{}, invalid("proposal run ID does not match leased run")
 			}
 			draft.ProposerRunID = &run.ID
+			if draft.Diff.RuleID, err = c.answeredRule(run.ID); err != nil {
+				return domain.Proposal{}, err
+			}
 			proposerActor = domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}
 		} else if draft.ProposerRunID != nil {
 			return domain.Proposal{}, invalid("proposal run attribution requires a lease")
@@ -60,7 +63,14 @@ func (s *service) SubmitProposal(ctx context.Context, actor domain.Principal, re
 		if draft.AuthorRuntime, err = c.authorRuntime(proposerActor); err != nil {
 			return domain.Proposal{}, err
 		}
-		return s.cfg.Evolution.CreateProposal(ctx, c.tx, proposerActor, draft, c.at)
+		p, err := s.cfg.Evolution.CreateProposal(ctx, c.tx, proposerActor, draft, c.at)
+		if err != nil {
+			if errors.Is(err, evolution.ErrRuleAnswer) {
+				err = fmt.Errorf("%w: %w", ErrInvalid, err)
+			}
+			return p, err
+		}
+		return p, c.notifyApprover(p)
 	})
 	if err != nil {
 		if errors.Is(err, genome.ErrForbiddenZone) {
@@ -157,7 +167,7 @@ func (s *service) RecordShadowResult(ctx context.Context, actor domain.Principal
 }
 
 func (s *service) ApproveProposal(ctx context.Context, actor domain.Principal, req ApproveProposalRequest) (domain.Proposal, domain.GenomeVersion, error) {
-	if actor.Kind != domain.PrincipalHuman {
+	if !canPlan(actor) {
 		return domain.Proposal{}, domain.GenomeVersion{}, ErrForbidden
 	}
 	if !hasText(string(req.ProposalID)) {
@@ -166,26 +176,31 @@ func (s *service) ApproveProposal(ctx context.Context, actor domain.Principal, r
 	if s.cfg.Evolution == nil {
 		return domain.Proposal{}, domain.GenomeVersion{}, invalid("evolution engine is unavailable")
 	}
-	var (
-		proposal domain.Proposal
-		version  domain.GenomeVersion
-	)
-	err := s.update(ctx, actor, func(c command) error {
-		// Only a person outside a supervisor session can approve.
-		if c.planner != nil {
-			return ErrForbidden
+	var proposal domain.Proposal
+	version, err := mutate(ctx, s, actor, actor.Kind == domain.PrincipalL3, func(c command) (gv domain.GenomeVersion, err error) {
+		// A person approves outside a supervisor session; a supervisor approves as itself, and only what is stricter.
+		if c.planner != nil && actor.Kind == domain.PrincipalHuman {
+			return gv, ErrForbidden
 		}
 		if err := c.ensureGenome(); err != nil {
-			return err
+			return gv, err
 		}
-		var err error
-		proposal, version, err = s.cfg.Evolution.ApproveProposal(ctx, c.tx, actor, req, c.at)
-		return err
+		if proposal, gv, err = s.cfg.Evolution.ApproveProposal(ctx, c.tx, actor, req, c.at); err != nil {
+			return gv, notApprover(err)
+		}
+		return gv, c.resolveRuleComparisonAlerts(proposal.ID)
 	})
 	if err != nil {
 		return domain.Proposal{}, domain.GenomeVersion{}, err
 	}
 	return proposal, version, nil
+}
+
+func notApprover(err error) error {
+	if errors.Is(err, evolution.ErrNotApprover) {
+		return fmt.Errorf("%w: %w", ErrForbidden, err)
+	}
+	return err
 }
 
 func (s *service) RejectProposal(ctx context.Context, actor domain.Principal, req RejectProposalRequest) (domain.Proposal, error) {
@@ -199,7 +214,11 @@ func (s *service) RejectProposal(ctx context.Context, actor domain.Principal, re
 		return domain.Proposal{}, invalid("evolution engine is unavailable")
 	}
 	return plannerWrite(ctx, s, actor, func(c command) (domain.Proposal, error) {
-		return s.cfg.Evolution.RejectProposal(ctx, c.tx, actor, req.ProposalID, req.Reason, c.at)
+		p, err := s.cfg.Evolution.RejectProposal(ctx, c.tx, actor, req.ProposalID, req.Reason, c.at)
+		if err != nil {
+			return p, notApprover(err)
+		}
+		return p, c.resolveRuleComparisonAlerts(p.ID)
 	})
 }
 
@@ -341,12 +360,13 @@ func (s *service) AddRule(ctx context.Context, actor domain.Principal, req AddRu
 			id := *req.ReplaceRuleID
 			if *state == domain.RuleActive {
 				replaceNow = &id
+				saved.ID = id // the same rule in new words keeps its repetitions
 			} else {
 				saved.ReplacesRuleID = &id
 			}
 		}
 		return genome.PromotePolicyRequest{
-			SkipJustification: why, ReasonCode: why, ReplaceRuleID: replaceNow,
+			SkipJustification: why, ReasonCode: why, ReplaceRuleID: replaceNow, Correction: ofPerson,
 			Diff: domain.PolicyDiff{Reason: why, TargetFields: req.TargetFields, AddGlobalRules: []domain.GlobalRule{saved}},
 		}, nil
 	})
@@ -405,7 +425,10 @@ func (s *service) DecideRule(ctx context.Context, actor domain.Principal, ruleID
 					return genome.PromotePolicyRequest{}, ErrForbidden
 				}
 				var removeIDs []domain.ID
-				if rule.ReplacesRuleID != nil && *rule.ReplacesRuleID != "" {
+				if older, ok := genome.Wording(payload.GlobalRules, rule); ok { // the same rule in new words keeps its repetitions
+					removeIDs = []domain.ID{rule.ID}
+					rule.ID, rule.ReplacesRuleID, rule.AddedAt, rule.Version = older.ID, nil, c.at, 0
+				} else if rule.ReplacesRuleID != nil && *rule.ReplacesRuleID != "" {
 					removeIDs = []domain.ID{*rule.ReplacesRuleID}
 					rule.ReplacesRuleID = nil
 				}
@@ -502,13 +525,16 @@ func (s *service) RepeatRule(ctx context.Context, actor domain.Principal, req Re
 		if i < 0 {
 			return out, store.ErrNotFound
 		}
+		if older, ok := genome.Wording(pack.GlobalRules, rules[i].Rule); ok { // both wordings are one rule
+			req.RuleID = older.ID
+			i = slices.IndexFunc(rules, func(r domain.RuleSummary) bool { return r.Rule.ID == older.ID })
+		}
 		out.Rule = rules[i]
 		var version string
-		var tags []string
-		var item domain.ID
+		var item domain.Dossier
 		roles := []domain.RunRole{domain.RunWorker, domain.RunReviewer, domain.RunCoordinator, domain.RunAuditor}
 		switch {
-		case out.Rule.Rule.Role == domain.ReaderSupervisor || req.DossierID == nil && out.Rule.Kind == "rule" && out.Rule.Rule.ReadBy(domain.ReaderSupervisor):
+		case req.DossierID == nil && out.Rule.Kind == "rule" && out.Rule.Rule.ReadBy(domain.ReaderSupervisor):
 			roles = []domain.RunRole{domain.ReaderSupervisor}
 			member, err := resolveL3Owner(ctx, c.tx, actor, "", c.at)
 			if err != nil {
@@ -520,18 +546,17 @@ func (s *service) RepeatRule(ctx context.Context, actor domain.Principal, req Re
 		case req.DossierID == nil:
 			return out, invalid("--item is required: this rule is read by the runs of an item")
 		default:
-			d, err := c.tx.Dossier(ctx, *req.DossierID)
-			if err != nil {
+			if item, err = c.tx.Dossier(ctx, *req.DossierID); err != nil {
 				return out, err
 			}
-			version, tags, item = d.PolicyPackVer, d.Tags, d.ID
+			version = item.PolicyPackVer
 		}
 		out.Case = domain.RuleNotReached
 		for _, role := range roles {
 			if version == "" {
 				break
 			}
-			bc, err := genome.ResolveBrief(ctx, c.tx, version, role, tags, item)
+			bc, err := genome.ResolveBrief(ctx, c.tx, version, role, item.Tags, item.ID)
 			if err != nil {
 				return out, err
 			}
@@ -540,7 +565,7 @@ func (s *service) RepeatRule(ctx context.Context, actor domain.Principal, req Re
 			}
 		}
 		ev := c.event(domain.EventRuleRepeated, domain.EntityGenome, req.RuleID, req.DossierID)
-		ev.Detail.ReasonCode, ev.Detail.Relay = out.Case, c.relay
+		ev.Detail.ReasonCode, ev.Detail.Relay, ev.Detail.ActiveCorrection = out.Case, c.relay, true
 		if err := c.tx.AppendEvent(ctx, ev); err != nil {
 			return out, err
 		}
@@ -549,7 +574,20 @@ func (s *service) RepeatRule(ctx context.Context, actor domain.Principal, req Re
 			return out, err
 		}
 		out.Rule = repeated[0]
-		return out, nil
+		if out.Case == domain.RuleNotReached {
+			if req.DossierID != nil {
+				out.Widening, err = c.proposeWidening(out.Rule, pack, item)
+			}
+			return out, err
+		}
+		if s.cfg.Evolution == nil {
+			return out, nil
+		}
+		triggers, err := c.repeatedRuleTriggers()
+		if err != nil {
+			return out, err
+		}
+		return out, c.startProposer(slices.DeleteFunc(triggers, func(tr evolution.ProposerTrigger) bool { return *tr.RuleID != req.RuleID }))
 	})
 }
 
@@ -644,13 +682,22 @@ func (s *service) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
 			return bc
 		}
 		items, controls := map[domain.ID]int{}, map[domain.ID]int{}
-		tally := func(seen, applied map[domain.ID]bool, id domain.ID, state domain.RuleState) {
+		changed, err := lastRuleChanges(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		before := map[domain.ID]int{} // items that carried the rule before its last change
+		created := map[domain.ID]time.Time{}
+		tally := func(seen, applied map[domain.ID]bool, d domain.Dossier, id domain.ID, state domain.RuleState) {
 			if seen[id] {
 				return
 			}
 			seen[id] = true
 			if applied[id] {
 				items[id]++
+				if at, ok := changed[id]; ok && d.CreatedAt.Before(at) {
+					before[id]++
+				}
 			} else if state == domain.RuleComparing {
 				controls[id]++
 			}
@@ -659,6 +706,7 @@ func (s *service) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
 			if d.PolicyPackVer == "" {
 				continue
 			}
+			created[d.ID] = d.CreatedAt
 			seen := map[domain.ID]bool{}
 			for _, role := range roles {
 				base := brief(d.PolicyPackVer, role, d.Tags)
@@ -666,6 +714,9 @@ func (s *service) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
 				appliedIDs := map[domain.ID]bool{}
 				for _, rule := range applied.GlobalRules {
 					appliedIDs[rule.ID] = true
+					if older, ok := genome.Wording(base.GlobalRules, rule); ok {
+						appliedIDs[older.ID] = true
+					}
 				}
 				for _, ap := range applied.AntiPatterns {
 					appliedIDs[ap.ID] = true
@@ -674,13 +725,13 @@ func (s *service) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
 					appliedIDs[l.ID] = true
 				}
 				for _, rule := range base.GlobalRules {
-					tally(seen, appliedIDs, rule.ID, rule.State)
+					tally(seen, appliedIDs, d, rule.ID, rule.State)
 				}
 				for _, ap := range base.AntiPatterns {
-					tally(seen, appliedIDs, ap.ID, ap.State)
+					tally(seen, appliedIDs, d, ap.ID, ap.State)
 				}
 				for _, l := range base.Lenses {
-					tally(seen, appliedIDs, l.ID, l.State)
+					tally(seen, appliedIDs, d, l.ID, l.State)
 				}
 			}
 		}
@@ -714,8 +765,78 @@ func (s *service) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
 				})
 			}
 		}
-		return withRepeats(ctx, r, out)
+		if out, err = withRepeats(ctx, r, out); err != nil {
+			return nil, err
+		}
+		return out, measurePersonRules(ctx, r, out, changed, before, created)
 	})
+}
+
+// lastRuleChanges returns when each rule last got other words, readers, a check or a hint. The
+// version that added it is no change, nor is a second wording under comparison.
+func lastRuleChanges(ctx context.Context, r store.Reader) (map[domain.ID]time.Time, error) {
+	versions, err := r.GenomeVersions(ctx, domain.TrackPolicyPack)
+	if err != nil {
+		return nil, err
+	}
+	known, out := map[domain.ID]bool{}, map[domain.ID]time.Time{}
+	for _, v := range versions {
+		var diff domain.PolicyDiff
+		if v.DiffJSON == "" || json.Unmarshal([]byte(v.DiffJSON), &diff) != nil {
+			continue
+		}
+		for _, rule := range diff.AddGlobalRules {
+			if rule.State != domain.RuleActive {
+				continue
+			}
+			if known[rule.ID] {
+				out[rule.ID] = v.CreatedAt
+			}
+			known[rule.ID] = true
+		}
+		if diff.RuleID != nil && len(diff.AddGlobalRules) == 0 {
+			out[*diff.RuleID] = v.CreatedAt
+		}
+	}
+	return out, nil
+}
+
+// measurePersonRules counts the repetitions of each rule of a person before and since its last
+// change, in the items that carried it and by the time the item was created, when its brief was
+// fixed. What a supervisor did not follow counts only while no item carried the rule.
+func measurePersonRules(ctx context.Context, r store.Reader, rules []domain.RuleSummary, changed map[domain.ID]time.Time, before map[domain.ID]int, created map[domain.ID]time.Time) error {
+	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRuleRepeated}})
+	if err != nil {
+		return err
+	}
+	for i := range rules {
+		row := &rules[i]
+		if row.Rule.Person() == "" || row.Rule.State != domain.RuleActive {
+			continue
+		}
+		m := &domain.RuleMeasure{Since: domain.RuleUse{Items: row.Items}}
+		at, ok := changed[row.Rule.ID]
+		if ok {
+			m.ChangedAt = &at
+			m.Before.Items, m.Since.Items = before[row.Rule.ID], row.Items-before[row.Rule.ID]
+		}
+		for _, ev := range rows {
+			if ev.EntityID != row.Rule.ID || ev.Detail.ReasonCode == domain.RuleNotReached || ev.DossierID == nil && row.Items > 0 {
+				continue
+			}
+			when := ev.At
+			if ev.DossierID != nil {
+				when = created[*ev.DossierID]
+			}
+			if ok && when.Before(at) {
+				m.Before.Repeated++
+			} else {
+				m.Since.Repeated++
+			}
+		}
+		row.Measure = m
+	}
+	return nil
 }
 
 func (c command) sweepComparingChanges() error {
@@ -734,9 +855,9 @@ func (c command) sweepComparingChanges() error {
 			continue
 		}
 		switch comp.Verdict {
-		case evolution.ComparisonVerdictStopWorse:
+		case evolution.ComparisonVerdictStopWorse, evolution.ComparisonVerdictKeepOlder:
 			switch comp.Kind {
-			case "rule":
+			case "rule", domain.ComparisonWording:
 				diff.RemoveGlobalRuleIDs = append(diff.RemoveGlobalRuleIDs, comp.ChangeID)
 			case "anti_pattern":
 				diff.RemoveAntiPatternIDs = append(diff.RemoveAntiPatternIDs, comp.ChangeID)
@@ -754,7 +875,7 @@ func (c command) sweepComparingChanges() error {
 	if len(stopped) == 0 {
 		return nil
 	}
-	reason := evolution.ComparisonStoppedPrefix + strings.Join(reasons, "; ")
+	reason := evolution.ComparisonStoppedPrefix + ": " + strings.Join(reasons, "; ")
 	diff.Reason = reason
 	if _, err := c.s.cfg.Genome.PromotePolicyPack(c.ctx, c.tx, l0, genome.PromotePolicyRequest{
 		Layer: domain.LayerPolicy, LadderRung: domain.LadderGlobalRule,
@@ -783,9 +904,12 @@ func (c command) digestComparisonLine() string {
 }
 
 func (c command) notifyRuleComparison(comp domain.RuleComparison) error {
-	owners, err := c.digestAddressees()
-	if err != nil || len(owners) == 0 {
-		return err
+	owners := []domain.ID{comp.Person}
+	if comp.Person == "" {
+		var err error
+		if owners, err = c.digestAddressees(); err != nil {
+			return err
+		}
 	}
 	rootKey := "rule_comparison:" + string(comp.ChangeID) + ":" + comp.Verdict
 	msg := "Rule " + string(comp.ChangeID) + ": " + evolution.FormatComparison(comp)
@@ -910,6 +1034,11 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 		tally := map[string]int{}
 		for _, p := range proposals {
 			reason := proposalBlocker(p)
+			if person, supervisor := evolution.Approver(policy, p); reason != "" && supervisor {
+				reason = "awaiting approval by the supervisor"
+			} else if reason != "" && person != "" && p.State == domain.ProposalAwaitingApproval {
+				reason = "awaiting approval by " + string(person)
+			}
 			if reason == "" {
 				continue
 			}
@@ -1124,183 +1253,6 @@ func (c command) observeRouter(d domain.Dossier, run domain.Run, firstPass bool)
 		Now:            c.at,
 	})
 	return err
-}
-
-// Shadow pairing caps bound how much a single proposal can spend sweeping shadow runs: at most
-// maxConcurrentShadowPairs in flight at once, and maxTotalShadowPairs ever enqueued for it. The
-// proposerDecodeFailureLimit is the number of failed-decode proposer runs a signal fingerprint
-// tolerates before it is treated as declined (no immediate re-queue) until its signal set
-// changes. A proposer run whose output could not be parsed into a ProposalDraft is otherwise
-// indistinguishable from one that never ran, so without this the same unparsable brief keeps
-// going back to a strong model every sweep.
-const proposerDecodeFailureLimit = 2
-
-// proposerDecodeFailurePrefix matches the failReceipt message nodeagent records when a
-// proposer's output fails to decode (internal/nodeagent/audit_evolution.go finishProposerRun).
-const proposerDecodeFailurePrefix = "decode proposer output:"
-
-// proposerFailureWait is how long no proposer run is queued after a failed one.
-const proposerFailureWait = time.Hour
-
-func (c command) sweepProposerTriggers() error {
-	if c.s.cfg.Evolution == nil || c.s.cfg.Dispatch == nil {
-		return nil
-	}
-	runs, err := c.tx.Runs(c.ctx, nil)
-	if err != nil {
-		return err
-	}
-	succeeded := make(map[domain.ID]bool)
-	failed := make(map[domain.ID]bool)
-	for _, r := range runs {
-		if r.Role != domain.RunProposer {
-			continue
-		}
-		if r.EndedAt == nil {
-			return nil
-		}
-		if r.Outcome == nil {
-			continue
-		}
-		switch *r.Outcome {
-		case domain.RunSucceeded:
-			succeeded[r.ID] = true
-		case domain.RunFailed:
-			if c.at.Sub(*r.EndedAt) < proposerFailureWait {
-				return nil
-			}
-			failed[r.ID] = true
-		}
-	}
-	if last := c.s.proposerCheck.Load(); last != 0 && c.at.Sub(time.Unix(0, last)) < c.s.cfg.ProposerCheckInterval && !c.at.Before(time.Unix(0, last)) {
-		return nil
-	}
-	c.s.proposerCheck.Store(c.at.UnixNano())
-	triggers, err := c.s.cfg.Evolution.CheckProposerTriggers(c.ctx, c.tx, c.at)
-	if err != nil {
-		return err
-	}
-	if len(triggers) == 0 {
-		return nil
-	}
-	proposals, err := c.tx.Proposals(c.ctx, nil)
-	if err != nil {
-		return err
-	}
-	declined, err := c.declinedFingerprints(succeeded, failed, proposals)
-	if err != nil {
-		return err
-	}
-	for _, tr := range triggers {
-		fingerprint := tr.Fingerprint()
-		// A successful null stays ineligible until the evidence changes.
-		// Rejected proposals and lost leases keep the existing retry path.
-		if declined[fingerprint] || proposalCoversTrigger(proposals, tr) {
-			continue
-		}
-		pools, err := c.currentPools()
-		if err != nil {
-			return err
-		}
-		_, err = c.enqueueRun(nil, dispatch.EnqueueRequest{
-			Role:               domain.RunProposer,
-			Provenance:         domain.RunFromScheduled,
-			Pools:              pools,
-			Now:                c.at,
-			TriggerKind:        "signal_cluster",
-			TriggerFingerprint: fingerprint,
-			BriefOverride:      tr.Brief,
-		})
-		return err
-	}
-	return nil
-}
-
-func (c command) declinedFingerprints(succeeded, failed map[domain.ID]bool, proposals []domain.Proposal) (map[string]bool, error) {
-	submitted := make(map[domain.ID]bool, len(proposals))
-	for _, p := range proposals {
-		if p.ProposerRunID != nil {
-			submitted[*p.ProposerRunID] = true
-		}
-	}
-	declined := make(map[string]bool, len(succeeded))
-	if len(succeeded) == 0 && len(failed) == 0 {
-		return declined, nil
-	}
-
-	// A failed run only counts toward the decode-failure limit when it failed to decode: other
-	// failures (quota, auth, environment, a rejected proposal) are retried after
-	// proposerFailureWait.
-	decodeFailed := make(map[domain.ID]bool, len(failed))
-	if len(failed) > 0 {
-		completions, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRunCompleted}})
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range completions {
-			if !failed[row.EntityID] || row.Detail.ReasonCode != "failure" {
-				continue
-			}
-			for _, change := range row.Detail.Changes {
-				if change.Field != domain.ReceiptErrorMessageField {
-					continue
-				}
-				var message string
-				if err := json.Unmarshal(change.After, &message); err != nil {
-					return nil, err
-				}
-				if strings.HasPrefix(message, proposerDecodeFailurePrefix) {
-					decodeFailed[row.EntityID] = true
-				}
-			}
-		}
-	}
-
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRunQueued}})
-	if err != nil {
-		return nil, err
-	}
-	decodeFailureCounts := make(map[string]int)
-	for _, row := range rows {
-		// A successful null stays ineligible until the evidence changes. A decode failure
-		// instead counts as an attempt and only declines its fingerprint after the limit.
-		nullDecline := succeeded[row.EntityID] && !submitted[row.EntityID]
-		decodeFailure := decodeFailed[row.EntityID]
-		if !nullDecline && !decodeFailure {
-			continue
-		}
-		for _, change := range row.Detail.Changes {
-			if change.Field != "trigger_fingerprint" {
-				continue
-			}
-			var fingerprint string
-			if err := json.Unmarshal(change.After, &fingerprint); err != nil {
-				return nil, err
-			}
-			if nullDecline {
-				declined[fingerprint] = true
-			}
-			if decodeFailure {
-				decodeFailureCounts[fingerprint]++
-				if decodeFailureCounts[fingerprint] >= proposerDecodeFailureLimit {
-					declined[fingerprint] = true
-				}
-			}
-		}
-	}
-	return declined, nil
-}
-
-func proposalCoversTrigger(proposals []domain.Proposal, tr evolution.ProposerTrigger) bool {
-	for _, p := range proposals {
-		if p.State == domain.ProposalRejected || p.State == domain.ProposalExpired || p.State == domain.ProposalRolledBack {
-			continue
-		}
-		if tr.MatchesProposal(p) {
-			return true
-		}
-	}
-	return false
 }
 
 func (c command) sweepWaitingProposals() error {

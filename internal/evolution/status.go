@@ -56,7 +56,7 @@ func policyTrackStatus(view domain.EvolutionView) string {
 			}
 			next := "Waiting for a comparison slot or human approval."
 			if stage == domain.ProposalAwaitingApproval {
-				next = "Awaiting human approval."
+				next = "Awaiting approval."
 			}
 			return strings.Join(strings.Fields(p.Title), " ") + " — " + next
 		}

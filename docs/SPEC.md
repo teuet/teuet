@@ -99,7 +99,7 @@ Exactly five core objects exist. Adding a sixth REQUIRES removing one (§15).
 | `owner` | principal (human) | Sole human with change authority over the item (§7.1). When an L3 with a registered token owner creates an item, L0 sets `owner` to that human regardless of the requested owner. Delegated approvals also cover older items whose `owner` is the grant's grantee. |
 | `rev` | int | Monotonic; incremented by every state-mutating change. Target of `base_rev` CAS. |
 | `intent` | object | `{intent_rev:int, goal:text, acceptance:[]Check, design_first?:bool, sha256}`. A change creates a new `intent_rev` and hash; no approval is required. `design_first` defaults to `false` and resets on each new goal revision unless given again. |
-| `acceptance[].Check` | object | `{id, kind:enum{probe,mutation,human,review}, spec, required:bool, fail_on_base:bool}`. `mutation` is opt-in, requires exactly one repository and a parseable spec, and a required mutation passes like a probe. `fail_on_base` is valid only on a `probe` check of an item with exactly one repository; before the merge the verifier runs the probe on both the protected branch and the delivery, passing only when base fails and delivery passes — a base that already passes fails verification with a reason, and a base commit the verifier cannot obtain is inconclusive, never pass. After the merge there is no base: the probe runs on the merged commit alone and that result decides. Absent, it defaults to `false` (§4.11). |
+| `acceptance[].Check` | object | `{id, kind:enum{probe,mutation,human,review}, spec, required:bool, fail_on_base:bool, rule_id?}`. L0 alone sets `rule_id`, on the checks it adds for a rule (§6.5). `mutation` is opt-in, requires exactly one repository and a parseable spec, and a required mutation passes like a probe. `fail_on_base` is valid only on a `probe` check of an item with exactly one repository; before the merge the verifier runs the probe on both the protected branch and the delivery, passing only when base fails and delivery passes — a base that already passes fails verification with a reason, and a base commit the verifier cannot obtain is inconclusive, never pass. After the merge there is no base: the probe runs on the merged commit alone and that result decides. Absent, it defaults to `false` (§4.11). |
 | `complexity_tier` | enum{S, M, L}? | L0 stores the creator's tier when supplied and derives it otherwise (Appendix A). Routing (§4.3) and predictability (§13.2) use it. Older dossiers may lack a tier. |
 | `task_type` | string? | Routing context (§4.3). `requirement` and `design` mark an item filed so another item can depend on its plan/design note (§14.1); no other value is structured. |
 | `tags` | []string | Routing context (§4.3). |
@@ -629,7 +629,7 @@ An L3 dismissal is a provisional label; dismissals traceable to a human's own wo
 A **hit** pairs one finding with one human active correction (§13.1) when all hold: same dossier; same category; finding created before the correction and within **24 h** of it; finding actionable; finding not dismissed. Each finding and each correction matches at most once (greedy by earliest finding).
 
 - `precision = acted / (acted + dismissed)`; target ≥ **0.8**. The number of undecided findings, with those that once expired, stands beside it.
-- `catch_rate = hits / human_active_corrections`.
+- `catch_rate = hits / human_active_corrections`, rules (§6.5) excepted.
 - Catch rate is **diagnostic only** and MUST be displayed paired with precision and findings per 100 dossiers. Neither is an optimization target for automated evolution.
 
 ### 5.6 Blind sampling for misses
@@ -647,7 +647,7 @@ A **hit** pairs one finding with one human active correction (§13.1) when all h
 ### 5.7 Cold start
 `EvaluateAuditColdStart` scores externally produced predictions against human-curated historical cases recorded on or after the split. A human or L0 can supply a lens ID for a policy pack or proposal to record lens-specific evidence. An active audit lens enters a live brief only after its exact ID, name, category, and prompt pass held-out precision ≥0.8. New or edited lenses without passing evidence stay out of live briefs. The regular audit triggers still run.
 
-A human or L3 operator runs this gate with `teuet eval cold-start --lens <id> [--policy-pack <ver>|proposal:<id>] --split-at <time> --predictions <file|->` (`POST /api/v1/audit/cold-start` on a team server), supplying the externally produced predictions as a `{eval_case_id: category}` JSON file or stdin. The command prints the resulting `ColdStartEvalReport` (precision, catch rate, pass/fail, sample sizes).
+A human or L3 operator runs this gate with `teuet eval cold-start --lens <id> [--policy-pack <ver>|proposal:<id>] --split-at <time> --predictions <file|->` (`POST /api/v1/audit/cold-start` on a team server), supplying the externally produced predictions as a `{eval_case_id: category}` JSON file or stdin.
 
 ---
 
@@ -668,24 +668,29 @@ Each version: `{track, ver (monotonic), sha256, parent_ver, created_by, created_
 Verdicts (including relayed, weighted per §7.5), overturned AI decisions, active corrections, audit misses and false positives, recurring attempt failures, post-confirmation defects, `router_state` step-cap overflow (§6.7).
 
 ### 6.3 Proposal generation and throttling
-- Proposals are signal-triggered, never scheduled: **≥3** occurrences across **≥2** dossiers (after a failed proposer run none is queued for one hour).
+- Proposals are signal-triggered, never scheduled: **≥3** occurrences across **≥2** dossiers, or a rule not followed for the **2nd** time (§6.5).
+- A proposer run starts only when its cause has evidence that no earlier run of that cause has seen, however that run ended. Its brief shows what earlier runs concluded.
 - Rule-type proposals are disabled until **50** confirmed dossiers exist.
-- At most **3** proposals per week; proposals expire after **14 days**; there is no "defer".
+- At most **3** proposals per week, those for a repeated rule not counted; proposals expire after **14 days**.
 - Every proposal MUST name the historical failures (dossier ids) it would have blocked and its ladder rung (§6.9), except stale-rule deletions which name the rule id.
 
 ### 6.4 Evidence
 Offline replay and paired shadow runs are optional evidence and decide neither comparison nor approval.
 
 ### 6.5 Comparing changes
-A rule, anti-pattern or lens in the active `policy_pack` carries its author, reason, version and state (`active`, `comparing` or `pending_approval`). A rule names one or more readers: `worker`, `reviewer`, `coordinator`, `supervisor`. Each reader has at most **15** rules, compared ones included. Rules for supervisors stand in the L3 brief (§8.3) and are never compared.
+A rule, anti-pattern or lens in the active `policy_pack` carries its author, reason, version and state (`active`, `comparing` or `pending_approval`). A rule names one or more readers: `worker`, `reviewer`, `coordinator`, `supervisor`. Each reader has at most **15** rules, compared ones included. Rules for supervisors stand in the L3 brief (§8.3), which never carries a compared text. Halves are compared only for changes no person asked for and for two wordings of a person's rule.
 
-- **Rule of a person.** `teuet rule add "<text>" --for <readers>` by a person, or by a supervisor with `--from <member> --quote --source-msg-id` verified as in §7.5, applies to every new item and brief at once. It is never compared or expired. Only that person's command or verified message removes, replaces or rewrites it, also for a proposal; a rollback keeps it.
+- **Rule of a person.** `teuet rule add "<text>" --for <readers>` by a person, or by a supervisor with `--from <member> --quote --source-msg-id` verified as in §7.5, applies to every new item and brief at once. It never expires. Only that person's command or verified message removes, replaces or rewrites it or removes its checks; a rollback keeps it. New words keep its ID and repetitions.
 - **Reviews.** A rule that reaches reviewers applies at once when a person adds it, or when the supervisor quoting a person states with `--stricter` that it loosens no review. Any other quoted rule waits for that person's own command; a message is not enough to remove it. For a rule of a supervisor or proposal, L0 queues one reviewer run without an item when a comparison place is free, on another vendor than its author's, and again an hour after a run without an answer. `approve` starts the comparison; `request_changes` drops the rule with the reason. One that also reaches supervisors or replaces a rule of a person waits for a person. `teuet rules` says why a rule waits, also when no other vendor is known. A person can keep or drop it at any time.
-- **Rule of a supervisor.** `--why <items>` starts a comparison; `--all` applies it to all new items. `--replace` in a comparison requires the same readers: control items get the original, treatment items the replacement, one at a time per rule. `teuet rule keep|drop <id>` decides; keeping a replacement removes the original. At most **2** changes of all kinds are compared at once and name each other in results. Automatic proposals take a free place unless the rule reaches supervisors, and otherwise wait in `draft`.
-- **Results.** Every enrolled item gives one result per number, read as of 24 hours after its creation: first acceptance on the first delivery, tokens if closed, a post-merge problem. Parked, cancelled and unfinished items count as they stood, younger items only as enrolled; later events change nothing. L0 pairs the halves in creation order for the sequential test. A small sample is no proof.
-- **Clearly better**: propose to keep. **Clearly worse** on acceptance or problems: stop at the first sweep with enough evidence and tell the supervisor. **Neither after 7 days**: propose removal with `"no difference shown"`, the numbers and the difference detectable with 80% probability. `teuet rules`, the daily digest and the Evolution page show the results.
-- **Said again.** `teuet rule again <id> [--item <item>]` records a repetition on the rule as `not_followed` when the brief carried it and `not_reached` otherwise: by the version pinned to the item, or for a supervisor by the version its last brief carried. L0 compares no texts; `rule add` shows the existing rules of the same readers.
-- **Seen by people.** `teuet rules`, the Evolution page, the digest and the L3 brief show how often a rule was said, the last date and both cases, the most repeated first. On the page or with `rule drop`, a person can veto every rule but another person's. A supervisor's rule command ends with the line to pass on at once.
+- **Rule of a supervisor.** `--why <items>` starts a comparison; `--all` applies it to all new items. A compared `--replace` needs the same readers, one at a time per rule. `teuet rule keep|drop <id>` decides; keeping a replacement removes the original. At most **2** changes of all kinds are compared at once and name each other in results. Automatic proposals take a free place unless the rule reaches supervisors, and otherwise wait in `draft`.
+- **Results.** Every enrolled item gives one result per number, read as of 24 hours after its creation: first acceptance on the first delivery, tokens if closed, a post-merge problem. Parked, cancelled and unfinished items count as they stood, younger items only as enrolled. L0 pairs the halves in creation order for the sequential test.
+- **Clearly better**: propose to keep. **Clearly worse** on acceptance or problems: stop at the first sweep with enough evidence and tell the supervisor. **Neither after 7 days**: propose removal with the numbers and the difference detectable with 80% probability. `teuet rules`, the daily digest and the Evolution page show the results.
+- **Two wordings** are compared among items and judged once, after 7 days, by the items in which each was not followed. The older one stays, with the numbers, unless the newer is clearly better and the person keeps it.
+- **Said again.** `teuet rule again <id> [--item <item>]` records a repetition on the rule as `not_followed` when the brief carried it and `not_reached` otherwise: by the version pinned to the item, or without an item by the version the supervisor's last brief carried. `rule add` shows the existing rules of the same readers.
+- **Not reached**, and a new item like it would not get the rule either: L0 proposes to widen its readers or tags.
+- **Not followed twice**: a proposer run starts at once with the rule, the person's words, the items and what was done there, and goes along the ladder (§6.9). An approved check is required in every new item with its tags, beside the item's own checks, also one with the same ID; a goal revision keeps it until the check or its rule is removed. A text without a word beyond the old ones and emphasis is refused.
+- **Measure of a person's rule**: its repetitions before and since its last change, in the items that carried it; no other number, and no proposal to remove it.
+- **Seen by people.** `teuet rules`, the Evolution page, the digest and the L3 brief show how often a rule was said, the last date and both cases, the most repeated first. On the page or with `rule drop`, a person can veto every rule but another person's. A supervisor's rule command ends with the line to pass on.
 
 ### 6.6 Pinning
 Item creation fixes both the policy pack version and the half selected by `hash(item, change)` for each 50/50 comparison. Every brief and the `teuet rules` counts use the same selection. Audits without a single item omit comparing lenses.
@@ -696,6 +701,8 @@ Item creation fixes both the policy pack version and the half selected by `hash(
 |---|---|---|
 | `router_state` weight updates | Online bandit, clamped to step cap (≤10% relative/hour) | Automatic, with human approval for recurring overflow proposals |
 | Rules, anti-patterns and lenses | §6.5 | §6.5 |
+| Answer to a repeated rule: only new checks, or a widening that adds no reviewers | None | Supervisor or any person |
+| Answer that replaces, loosens or removes a person's rule, or is no check, widening or hint | New words: two wordings (§6.5); for supervisors only, none | That person |
 | Other proposals (templates, thresholds, routing, autonomy, verifier scripts, deletions) | No comparison | Human approval |
 | Forbidden zone | Human edit only | Never proposed automatically |
 
@@ -703,7 +710,7 @@ Item creation fixes both the policy pack version and the half selected by `hash(
 Manual rollback is available for both tracks. Policy rollback writes a new version for new items. Existing items keep their version and half across updates, expiry and rollback. The router automatically restores the last good version when the escaped-defect rate or first-pass failure rate over 7 days (n ≥ 10) exceeds twice the baseline.
 
 ### 6.9 Minimum-weight ladder
-Every proposal MUST try rungs in order and justify skipping any:
+Every proposal MUST try rungs in order and justify skipping any; for a repeated rule, with one reason per rung:
 1. Deterministic script or probe (zero tokens).
 2. Routing adjustment.
 3. Anti-pattern injected only for matching repo/stack tags.
@@ -713,7 +720,7 @@ Every proposal MUST try rungs in order and justify skipping any:
 Automated processes (proposer, auditor, router, L2, L3) MUST NOT modify: **metric definitions** (including failure taxonomy and hit definition), **acceptance**, **permissions** (autonomy envelope and taxonomy, §9.10), **evaluation sets**, **what people are asked** (Ask and alert thresholds, inbox tier rules), **audit trigger conditions**, and **budget caps**.
 
 ### 6.11 Cold start
-Observations record from ledger seeding; the **2-week** shadow window counts from seeding. Learned routing defaults to recording only (no publish or rollback, static order kept; Evolution view and `teuet node doctor` report recording only and how to switch it on) until enabled with `teuet autonomy set --learned-routing on`, after which a post-window ledger can publish at once from recorded observations. With insufficient samples, proposals argue from named cases.
+Observations record from ledger seeding; the **2-week** shadow window counts from seeding. Learned routing defaults to recording only (static order kept) until enabled with `teuet autonomy set --learned-routing on`, after which a post-window ledger can publish at once from recorded observations. With insufficient samples, proposals argue from named cases.
 
 ---
 
@@ -1223,7 +1230,7 @@ All metrics carry `metric_def_ver`. Definitions are forbidden-zone (§6.10).
 
 | Metric | Formula |
 |---|---|
-| **Active corrections per confirmed dossier** | `count(active corrections in W) / count(dossiers confirmed in W)`. An *active correction* is a `human` or `human-relayed` state-mutating steer outside routing-only changes (§2.7), or a `reject`/`modify` verdict on agent output, with `unsolicited=true`, i.e. not answering an Ask or a blind-sample request (§5.6). Denied relayed entries are excluded. |
+| **Active corrections per confirmed dossier** | `count(active corrections in W) / count(dossiers confirmed in W)`. An *active correction* is a `human` or `human-relayed` state-mutating steer outside routing-only changes (§2.7), or a `reject`/`modify` verdict on agent output, with `unsolicited=true`, i.e. not answering an Ask or a blind-sample request (§5.6), or a rule a person adds or says again (§6.5). Denied relayed entries are excluded. |
 | **Post-confirmation defect rate** | `count(mature confirmed dossiers with ≥1 defect.reported in [confirmed_at, confirmed_at+D)) / count(mature confirmed dossiers)`. D default **30 days**. Mature means `confirmed_at` is in `[W.from−D, W.to−D)` and `confirmed_at+D` is at or before `asOf`. |
 | **Cost per confirmed dossier** | Settled measured cost of non-shadow runs whose end falls in W, divided by dossiers confirmed in W. Cost counts only when it is finite, non-negative, and `measured`. A run whose lifetime overlaps W and is not settled that way makes the reading unavailable, never zero. Shadow runs are excluded here and counted in meta-overhead share (§13.3). Per-dossier attributable cost is reported alongside. Execution roles are worker, reviewer, verifier, and merge. Meta roles are coordinator, auditor, and proposer. |
 
@@ -1377,7 +1384,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Hit window | 24 h | Strict attribution | H |
 | Precision target | ≥0.8 | Gate live audit lenses and pair with catch rate | H |
 | `blind_sample_rate` | 5% weekly, min 1 | Find misses | H |
-| Proposal trigger | ≥3 occurrences across ≥2 dossiers | Recurrence, not anecdotes | Pol |
+| Proposal trigger | ≥3 occurrences across ≥2 dossiers; a rule not followed twice | Recurrence, not anecdotes | Pol |
 | Rule proposals enabled at | 50 confirmed dossiers | Cold start | Pol |
 | Proposal cap / expiry | 3 / week; 14 d | No dead queues | Pol |
 | Comparison window | 7 d, 50/50 hash split, ≤2 changes at once | Limit exposure to undecided changes | Pol |

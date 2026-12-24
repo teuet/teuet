@@ -23,9 +23,10 @@ const (
 	ComparisonVerdictProposeRemove = "propose_remove"
 	ComparisonVerdictTooFewItems   = "too_few_items"
 	ComparisonVerdictComparing     = "comparing"
+	ComparisonVerdictKeepOlder     = "keep_older"
 
-	// ComparisonStoppedPrefix prefixes PolicyDiff.Reason when L0 stops a clearly worse change.
-	ComparisonStoppedPrefix = "comparison_stopped_worse: "
+	// ComparisonStoppedPrefix starts PolicyDiff.Reason when L0 ends a comparison.
+	ComparisonStoppedPrefix = "comparison_stopped"
 
 	comparisonThreshold  = 2 / 0.05 // two-sided alpha=0.05 per metric
 	comparisonMinPerHalf = 5
@@ -40,11 +41,13 @@ type comparingChange struct {
 	addedAt    time.Time
 	stoppedAt  *time.Time
 	concurrent []domain.ID
+	older      *domain.GlobalRule // the person's rule this is a second wording of
 }
 
 // itemResult is what one item gives to a comparison, read once at comparisonReadAfter.
 type itemResult struct {
 	firstPass, problem bool
+	ignored            bool   // a person said the compared rule again although the brief carried it
 	tokens             *int64 // nil unless accepted with reported usage
 }
 
@@ -72,6 +75,11 @@ func EvaluateComparisons(ctx context.Context, r store.Reader, asOf time.Time) ([
 		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
 	})
 	results, err := itemResults(ctx, r, dossiers)
+	if err != nil {
+		return nil, err
+	}
+
+	repeats, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRuleRepeated}})
 	if err != nil {
 		return nil, err
 	}
@@ -115,6 +123,13 @@ func EvaluateComparisons(ctx context.Context, r store.Reader, asOf time.Time) ([
 				hs = withStats[id]
 			}
 			hs.items++
+			if ch.older != nil {
+				hs.results = append(hs.results, itemResult{ignored: slices.ContainsFunc(repeats, func(ev domain.AuditRow) bool {
+					return ev.EntityID == ch.older.ID && ev.DossierID != nil && *ev.DossierID == d.ID &&
+						ev.Detail.ReasonCode == domain.RuleNotFollowed && !ev.At.After(ch.readAt(asOf))
+				})})
+				return
+			}
 			if !itemCutoff(d).After(ch.readAt(asOf)) {
 				hs.results = append(hs.results, results[d.ID])
 			}
@@ -140,9 +155,14 @@ func EvaluateComparisons(ctx context.Context, r store.Reader, asOf time.Time) ([
 	return out, nil
 }
 
+// readAt is the moment a change is read as of. Two wordings are judged once, at the end of the
+// window, because a person may say a rule again at any time.
 func (ch comparingChange) readAt(asOf time.Time) time.Time {
 	if ch.stoppedAt != nil {
-		return *ch.stoppedAt
+		asOf = *ch.stoppedAt
+	}
+	if end := ch.addedAt.Add(genome.RuleCompareWindow); ch.older != nil && asOf.After(end) {
+		return end
 	}
 	return asOf
 }
@@ -287,7 +307,11 @@ func comparingFromPayload(p domain.PolicyPackPayload) []comparingChange {
 	var changes []comparingChange
 	for _, g := range p.GlobalRules {
 		if g.State == domain.RuleComparing {
-			changes = append(changes, comparingChange{id: g.ID, kind: "rule", text: g.Text, addedAt: g.AddedAt})
+			change := comparingChange{id: g.ID, kind: "rule", text: g.Text, addedAt: g.AddedAt}
+			if older, ok := genome.Wording(p.GlobalRules, g); ok {
+				change.kind, change.older = domain.ComparisonWording, &older
+			}
+			changes = append(changes, change)
 		}
 	}
 	for _, ap := range p.AntiPatterns {
@@ -391,7 +415,56 @@ func (s *halfStats) toHalf(asOf time.Time) domain.ComparisonHalf {
 func accepted(r itemResult) bool { return r.firstPass }
 func troubled(r itemResult) bool { return r.problem }
 
+// evaluateWording judges two wordings of a person's rule by how often each was not followed. The
+// older one stays unless the newer one is clearly better, and then the person decides.
+func evaluateWording(ch comparingChange, newer, older *halfStats, asOf time.Time) domain.RuleComparison {
+	const reason = "a rule of a person is measured by its repetitions"
+	half := func(s *halfStats) domain.ComparisonHalf {
+		na := domain.Unavailable[float64](reason, asOf)
+		h := domain.ComparisonHalf{Items: s.items, ComparedItems: len(s.results), FirstPassRate: na, TokensPerClosed: na, PostMergeProblems: na}
+		for _, res := range s.results {
+			if res.ignored {
+				h.NotFollowed++
+			}
+		}
+		return h
+	}
+	comp := domain.RuleComparison{
+		ChangeID: ch.id, Person: ch.older.Person(), Kind: ch.kind, Text: ch.text, With: half(newer), Without: half(older),
+		Verdict: ComparisonVerdictComparing, DetectableDiff: domain.Unavailable[float64](reason, asOf),
+		Concurrent: ch.concurrent, WindowEndsAt: ch.addedAt.Add(genome.RuleCompareWindow), StoppedAt: ch.stoppedAt,
+	}
+	pairs := min(len(newer.results), len(older.results))
+	gap := 0
+	for i := range pairs {
+		if older.results[i].ignored {
+			gap++
+		}
+		if newer.results[i].ignored {
+			gap--
+		}
+	}
+	comp.Summary = fmt.Sprintf("not followed in %d of %d items with the new words and in %d of %d with the older words of rule %s",
+		comp.With.NotFollowed, comp.With.Items, comp.Without.NotFollowed, comp.Without.Items, ch.older.ID)
+	switch {
+	case asOf.Before(comp.WindowEndsAt):
+	case crosses(gap, pairs):
+		comp.Verdict = ComparisonVerdictProposeKeep
+		comp.Summary += fmt.Sprintf(": clearly better — %s decides whether the new words stay", comp.Person)
+	case crosses(-gap, pairs):
+		comp.Verdict = ComparisonVerdictKeepOlder
+		comp.Summary += ": worse, the older words stay"
+	default:
+		comp.Verdict = ComparisonVerdictKeepOlder
+		comp.Summary += ": too few cases to tell them apart, the older words stay"
+	}
+	return comp
+}
+
 func evaluateChange(ch comparingChange, wStats, woStats *halfStats, asOf time.Time) domain.RuleComparison {
+	if ch.older != nil {
+		return evaluateWording(ch, wStats, woStats, asOf)
+	}
 	var windowEnds time.Time
 	if !ch.addedAt.IsZero() {
 		windowEnds = ch.addedAt.Add(genome.RuleCompareWindow)
@@ -506,11 +579,13 @@ func FormatComparison(c domain.RuleComparison) string {
 		}
 		return fmt.Sprintf("%.0f", *r.Value)
 	}
-	out := fmt.Sprintf("%s | with (n=%d, %d compared): first-pass %s, tokens/closed %s, post-merge %s | without (n=%d, %d compared): first-pass %s, tokens/closed %s, post-merge %s",
-		c.Summary,
-		c.With.Items, c.With.ComparedItems, fmtPct(c.With.FirstPassRate), fmtTok(c.With.TokensPerClosed), fmtPct(c.With.PostMergeProblems),
-		c.Without.Items, c.Without.ComparedItems, fmtPct(c.Without.FirstPassRate), fmtTok(c.Without.TokensPerClosed), fmtPct(c.Without.PostMergeProblems),
-	)
+	out := c.Summary
+	if c.Kind != domain.ComparisonWording {
+		out += fmt.Sprintf(" | with (n=%d, %d compared): first-pass %s, tokens/closed %s, post-merge %s | without (n=%d, %d compared): first-pass %s, tokens/closed %s, post-merge %s",
+			c.With.Items, c.With.ComparedItems, fmtPct(c.With.FirstPassRate), fmtTok(c.With.TokensPerClosed), fmtPct(c.With.PostMergeProblems),
+			c.Without.Items, c.Without.ComparedItems, fmtPct(c.Without.FirstPassRate), fmtTok(c.Without.TokensPerClosed), fmtPct(c.Without.PostMergeProblems),
+		)
+	}
 	if len(c.Concurrent) > 0 {
 		others := make([]string, len(c.Concurrent))
 		for i, id := range c.Concurrent {

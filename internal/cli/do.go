@@ -17,6 +17,7 @@ import (
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/observer"
@@ -206,7 +207,7 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 		}
 		if len(*draft.acceptance) == 0 {
 			*draft.acceptance = doChecks(ctx, root, repo, *draft.tags, policy.VerifierScripts)
-			if (*draft.acceptance)[0].Kind == domain.CheckReview {
+			if (*draft.acceptance)[0].Kind == domain.CheckReview && len(genome.RuleChecks(policy, *draft.tags)) == 0 {
 				emit("no_check", nil, "No check command is configured. Review will decide acceptance.")
 			}
 		}
@@ -275,6 +276,9 @@ func doResume(ctx context.Context, s *operator, home, raw string) (domain.ID, er
 func doChecks(ctx context.Context, root string, repo domain.ID, tags []string, scripts []domain.VerifierScript) []domain.Check {
 	var checks []domain.Check
 	for _, script := range scripts {
+		if script.RuleID != nil {
+			continue // L0 adds the checks of rules to every item
+		}
 		if len(script.Tags) == 0 || slices.ContainsFunc(script.Tags, func(tag string) bool { return slices.Contains(tags, tag) }) {
 			checks = append(checks, domain.Check{ID: script.ID, Kind: domain.CheckProbe, Required: true, Spec: script.Spec})
 		}

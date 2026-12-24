@@ -305,6 +305,9 @@ func TestWebGovBrowserViews(t *testing.T) {
 		if n := browser.EvalString(t, `String(document.querySelectorAll('[data-rule-id="rule-2"] [data-action="veto-rule"]').length)`); n != "0" {
 			t.Error("the rule of another person offers a veto")
 		}
+		if got := browser.EvalString(t, `document.querySelector('[data-rule-id="rule-1"] [data-rule-measure]').innerText`); !strings.Contains(got, "repeated 1× in 9 items") || !strings.Contains(got, "before: repeated 3× in 12 items") {
+			t.Errorf("measure of a rule = %q", got)
+		}
 		browser.Eval(t, `document.querySelector('[data-rule-id="rule-1"] [data-action="veto-rule"]').click()`)
 		select {
 		case id := <-mock.vetoed:
@@ -872,7 +875,9 @@ func (m *govMockState) handler(t *testing.T) http.Handler {
 		m.mu.Lock()
 		rows := []domain.RuleSummary{}
 		for _, rule := range m.evolution.GlobalRules {
-			rows = append(rows, domain.RuleSummary{Kind: "rule", Rule: rule})
+			rows = append(rows, domain.RuleSummary{Kind: "rule", Rule: rule, Measure: &domain.RuleMeasure{
+				ChangedAt: new(m.evolution.AsOf), Before: domain.RuleUse{Repeated: 3, Items: 12}, Since: domain.RuleUse{Repeated: 1, Items: 9},
+			}})
 		}
 		m.mu.Unlock()
 		writeJSON(w, http.StatusOK, rows)

@@ -485,6 +485,9 @@ wait
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Start error = %v, want DeadlineExceeded", err)
 	}
+	if !rt.(interface{ Closed() bool }).Closed() {
+		t.Fatal("a killed adapter does not say that it is closed")
+	}
 
 	// Verify the descendant sleep process in the plugin's process group is dead.
 	checkDeadline := time.Now().Add(2 * time.Second)

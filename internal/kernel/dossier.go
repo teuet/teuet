@@ -12,6 +12,7 @@ import (
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -35,6 +36,7 @@ func makeIntent(draft domain.IntentDraft, rev domain.Revision, targets []domain.
 		Spec       string           `json:"spec"`
 		Required   bool             `json:"required"`
 		FailOnBase bool             `json:"fail_on_base,omitempty"`
+		RuleID     domain.ID        `json:"rule_id,omitempty"`
 	}
 	canonical := struct {
 		Goal        string  `json:"goal"`
@@ -388,6 +390,23 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	if requirements > required {
 		return domain.Dossier{}, invalid(fmt.Sprintf("goal has %d numbered requirements but %d required checks", requirements, required))
 	}
+	id, policyVer := c.s.ids.NewID(), c.s.cfg.PolicyPackVer
+	if c.s.cfg.Genome != nil {
+		if err := c.ensureGenome(); err != nil {
+			return domain.Dossier{}, err
+		}
+		if err := c.sweepComparingChanges(); err != nil {
+			return domain.Dossier{}, err
+		}
+		active, err := c.s.cfg.Genome.Active(c.ctx, c.tx, domain.TrackPolicyPack)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		policyVer = active.Label
+	}
+	if err := c.addRuleChecks(&draft.Intent, nil, policyVer, draft.Tags); err != nil {
+		return domain.Dossier{}, err
+	}
 	intent, err := makeIntent(draft.Intent, 1, targets)
 	if err != nil {
 		return domain.Dossier{}, err
@@ -402,10 +421,10 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	}
 	d := domain.Dossier{
 		Handle: domain.NewHandle(kr.Handle.Handle, "W", ordinal),
-		ID:     c.s.ids.NewID(), KRID: draft.KRID, Owner: draft.Owner, DueOn: draft.DueOn, Rev: 1, Intent: intent,
+		ID:     id, KRID: draft.KRID, Owner: draft.Owner, DueOn: draft.DueOn, Rev: 1, Intent: intent,
 		ComplexityTier: draft.ComplexityTier, DependsOn: domain.OrderedIDs(draft.DependsOn),
 		RepoTargets: targets, State: domain.DossierOpen, Attempts: []domain.Attempt{},
-		PolicyPackVer: c.s.cfg.PolicyPackVer, Budget: draft.Budget,
+		PolicyPackVer: policyVer, Budget: draft.Budget,
 		TaskType: strings.TrimSpace(draft.TaskType), Tags: draft.Tags,
 		MinModelTier: minTier, RequiredCapabilities: reqCaps,
 		CreatedBy: c.actor, CreatedAt: c.at, LastEventAt: c.at,
@@ -437,23 +456,56 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	if c.s.cfg.Genome != nil {
-		if err := c.ensureGenome(); err != nil {
-			return domain.Dossier{}, err
-		}
-		if err := c.sweepComparingChanges(); err != nil {
-			return domain.Dossier{}, err
-		}
-		active, err := c.s.cfg.Genome.Active(c.ctx, c.tx, domain.TrackPolicyPack)
-		if err != nil {
-			return domain.Dossier{}, err
-		}
-		d.PolicyPackVer = active.Label
-	}
 	if err := c.tx.InsertDossier(c.ctx, d, ev); err != nil {
 		return domain.Dossier{}, err
 	}
 	return d, nil
+}
+
+// addRuleChecks adds to a goal the checks that the item's policy version and the active one both
+// hold for rules, so new checks reach new items and a check that was taken back leaves with a
+// revision. What the caller copied from those or from the saved rule checks is replaced; every
+// other check is the item's own and keeps its ID.
+func (c command) addRuleChecks(intent *domain.IntentDraft, saved []domain.Check, version string, tags []string) error {
+	_, pinned, err := genome.ReadPolicyPack(c.ctx, c.tx, version)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	_, active, err := genome.ReadPolicyPack(c.ctx, c.tx, "")
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	theirs := genome.RuleChecks(pinned, tags)
+	checks := slices.DeleteFunc(genome.RuleChecks(active, tags), func(check domain.Check) bool {
+		return !slices.ContainsFunc(theirs, func(their domain.Check) bool { return their.ID == check.ID })
+	})
+	known := slices.Concat(checks, saved)
+	var own []domain.Check
+	for _, check := range intent.Acceptance {
+		copied := slices.ContainsFunc(known, func(rule domain.Check) bool { return rule.RuleID != "" && copyOf(check, rule) })
+		check.RuleID = "" // only L0 says that a check is a rule's
+		if !copied || slices.Contains(saved, check) {
+			own = append(own, check)
+		}
+	}
+	intent.Acceptance = own
+	for _, check := range checks {
+		id := check.ID
+		for n := 2; slices.ContainsFunc(intent.Acceptance, func(other domain.Check) bool { return other.ID == check.ID }); n++ {
+			check.ID = domain.ID(fmt.Sprintf("%s-%d", id, n))
+		}
+		intent.Acceptance = append(intent.Acceptance, check)
+	}
+	return nil
+}
+
+// copyOf reports whether check is an unchanged copy of a rule's check, known by its ID or its rule.
+func copyOf(check, rule domain.Check) bool {
+	if check.ID != rule.ID && check.RuleID != rule.RuleID {
+		return false
+	}
+	check.ID, check.RuleID = rule.ID, rule.RuleID
+	return check == rule
 }
 
 // setting returns what the actor sets in place of held, on an item or key result of kr (empty for

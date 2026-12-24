@@ -170,11 +170,11 @@ func (rt router) writes() {
 	command(rt, "POST /api/v1/unclaimed/{id}/claim", planners, optionalCommand(svc, claimCommand.Claim),
 		func(req *work.ClaimRequest) *domain.ID { return &req.ItemID })
 	post(rt, "POST /api/v1/findings/{id}/decide", viewers, rt.decideFinding)
-	command(rt, "POST /api/v1/proposals/{id}/approve", human, func(ctx context.Context, actor domain.Principal, req kernel.ApproveProposalRequest) (proposalApproval, error) {
+	command(rt, "POST /api/v1/proposals/{id}/approve", planners, func(ctx context.Context, actor domain.Principal, req kernel.ApproveProposalRequest) (proposalApproval, error) {
 		proposal, version, err := svc.ApproveProposal(ctx, actor, req)
 		return proposalApproval{Proposal: proposal, Version: version}, err
 	}, func(req *kernel.ApproveProposalRequest) *domain.ID { return &req.ProposalID })
-	command(rt, "POST /api/v1/proposals/{id}/reject", human, svc.RejectProposal,
+	command(rt, "POST /api/v1/proposals/{id}/reject", planners, svc.RejectProposal,
 		func(req *kernel.RejectProposalRequest) *domain.ID { return &req.ProposalID })
 	post(rt, "POST /api/v1/proposals", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req kernel.SubmitProposalRequest) (domain.Proposal, error) {
 		if req.RunID != nil {

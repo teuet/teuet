@@ -171,6 +171,11 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 	if err := ProposalLayerError(draft.Layer, draft.Diff, payload); err != nil {
 		return domain.Proposal{}, err
 	}
+	if draft.Diff.RuleID != nil {
+		if err := prepareAnswer(&draft, payload); err != nil {
+			return domain.Proposal{}, err
+		}
+	}
 	th := thresholds(payload.Thresholds)
 	now = domain.UTC(now)
 	p := domain.Proposal{
@@ -195,17 +200,22 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 			}
 		}
 	}
-	triggers, rulesEnabled, err := e.proposerTriggers(ctx, tx, now, th)
-	if err != nil {
-		return domain.Proposal{}, err
+	if p.Diff.RuleID == nil {
+		triggers, rulesEnabled, err := e.proposerTriggers(ctx, tx, now, th)
+		if err != nil {
+			return domain.Proposal{}, err
+		}
+		if importing {
+			bindImportEvidence(&p, triggers)
+		}
+		if (len(p.Diff.AddGlobalRules) > 0 && !rulesEnabled) ||
+			(p.DeletesRuleID == nil && len(p.NamedFailures) < th.minDossiers) ||
+			!slices.ContainsFunc(triggers, func(t ProposerTrigger) bool { return t.MatchesProposal(p) }) {
+			return domain.Proposal{}, ErrProposalThrottled
+		}
 	}
-	if importing {
-		bindImportEvidence(&p, triggers)
-	}
-	if (len(p.Diff.AddGlobalRules) > 0 && !rulesEnabled) ||
-		(p.DeletesRuleID == nil && len(p.NamedFailures) < th.minDossiers) ||
-		!slices.ContainsFunc(triggers, func(t ProposerTrigger) bool { return t.MatchesProposal(p) }) {
-		return domain.Proposal{}, ErrProposalThrottled
+	if waitsForApproval(payload, p) {
+		p.State = domain.ProposalAwaitingApproval
 	}
 	ev := e.newEvent(domain.EventProposalCreated, domain.EntityProposal, p.ID, nil, actor, now, domain.EventDetail{RelatedIDs: p.NamedFailures})
 	if err := tx.InsertProposal(ctx, p, ev); err != nil {
@@ -471,9 +481,6 @@ func mean(sum float64, n int, reason string, now time.Time) domain.Reading[float
 }
 
 func (e *engine) ApproveProposal(ctx context.Context, tx store.Tx, actor domain.Principal, req ApproveRequest, now time.Time) (domain.Proposal, domain.GenomeVersion, error) {
-	if actor.Kind != domain.PrincipalHuman {
-		return domain.Proposal{}, domain.GenomeVersion{}, fmt.Errorf("proposal approval requires a human")
-	}
 	p, err := tx.Proposal(ctx, req.ProposalID)
 	if err != nil {
 		return p, domain.GenomeVersion{}, err
@@ -493,6 +500,14 @@ func (e *engine) ApproveProposal(ctx context.Context, tx store.Tx, actor domain.
 	if (p.State != domain.ProposalDraft && p.State != domain.ProposalAwaitingApproval) || !now.Before(p.ExpiresAt) {
 		return p, domain.GenomeVersion{}, ErrEvidenceGateUnmet
 	}
+	_, pack, err := genome.ReadPolicyPack(ctx, tx, "")
+	if err != nil {
+		return p, domain.GenomeVersion{}, err
+	}
+	person, supervisor := Approver(pack, p)
+	if actor.Kind != domain.PrincipalHuman && !supervisor || person != "" && person != actor.ID {
+		return p, domain.GenomeVersion{}, fmt.Errorf("%w: %s", ErrNotApprover, cmp.Or(string(person), "a person"))
+	}
 	promo := genome.ProposalPromotion(p)
 	promo.Diff.AddGlobalRules = slices.Clone(promo.Diff.AddGlobalRules)
 	for i := range promo.Diff.AddGlobalRules {
@@ -507,12 +522,19 @@ func (e *engine) ApproveProposal(ctx context.Context, tx store.Tx, actor domain.
 	for i := range promo.Diff.UpsertLenses {
 		promo.Diff.UpsertLenses[i].State = domain.RuleActive
 	}
+	reason := "human_approved"
+	if actor.Kind != domain.PrincipalHuman {
+		reason = "supervisor_approved"
+	}
+	if e.secondWording(pack, &promo) {
+		reason = "comparing_in_policy_pack"
+	}
 	v, err := e.genome.PromotePolicyPack(ctx, tx, actor, promo, now)
 	if err != nil {
 		return p, v, err
 	}
 	p.PromotedGenomeVer = &v.Version
-	p, err = e.updateProposal(ctx, tx, p, domain.ProposalPromoted, "human_approved", actor, now)
+	p, err = e.updateProposal(ctx, tx, p, domain.ProposalPromoted, reason, actor, now)
 	return p, v, err
 }
 
@@ -531,6 +553,13 @@ func (e *engine) RejectProposal(ctx context.Context, tx store.Tx, actor domain.P
 	}
 	if isTerminalProposal(p.State) || !now.Before(p.ExpiresAt) {
 		return p, ErrEvidenceGateUnmet
+	}
+	_, pack, err := genome.ReadPolicyPack(ctx, tx, "")
+	if err != nil {
+		return p, err
+	}
+	if person, _ := Approver(pack, p); person != "" && person != actor.ID && p.State == domain.ProposalAwaitingApproval {
+		return p, fmt.Errorf("%w: %s", ErrNotApprover, person)
 	}
 	return e.closeProposal(ctx, tx, p, domain.ProposalRejected, reason, actor, now)
 }
