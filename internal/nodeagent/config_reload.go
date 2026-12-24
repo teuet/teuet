@@ -112,6 +112,9 @@ func (c NodeConfig) validate() error {
 		if h.ContextPolicy != "" && h.ContextPolicy != HostL3ContextCompact && h.ContextPolicy != HostL3ContextRotate && h.ContextPolicy != HostL3ContextOff {
 			return fmt.Errorf("host_l3 context_policy %q: want compact, rotate, or off", h.ContextPolicy)
 		}
+		if h.ContextRemindTokens < 0 || h.ContextRemindTokens > 0 && h.ContextWindow <= 0 {
+			return errors.New("host_l3 context_remind_tokens must not be negative and needs a context_window")
+		}
 	}
 	return nil
 }

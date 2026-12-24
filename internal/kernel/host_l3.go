@@ -53,12 +53,6 @@ const (
 	HostL3CompactFallbackDelay = 2 * time.Minute
 )
 
-// ShouldRotateHostedL3Soft reports whether a known context reading at an idle point
-// qualifies for soft context management. The hosting node applies its configured policy.
-func ShouldRotateHostedL3Soft(contextLeftPct *float64, idle bool) bool {
-	return idle && contextLeftPct != nil && *contextLeftPct <= HostL3SoftRotateThresholdPct
-}
-
 // ShouldRotateHostedL3Hard reports whether a known context reading at an idle point
 // qualifies for hard context management.
 func ShouldRotateHostedL3Hard(contextLeftPct *float64, idle bool) bool {

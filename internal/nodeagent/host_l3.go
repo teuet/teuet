@@ -31,6 +31,8 @@ type HostL3Spec struct {
 	Dir           string    `json:"dir,omitempty"`
 	ContextPolicy string    `json:"context_policy,omitempty"`
 	ContextWindow int       `json:"context_window,omitempty"` // Model context window in tokens.
+	// ContextRemindTokens moves the soft threshold to this many tokens in the context when that comes first.
+	ContextRemindTokens int `json:"context_remind_tokens,omitempty"`
 }
 
 const (
@@ -70,7 +72,7 @@ type hostL3ContextProbe func(ctx context.Context) (contextLeftPct *float64, idle
 // human approval or input, or "" when active (SPEC §8.3, attention signal).
 type hostL3AttentionProbe func(ctx context.Context) domain.L3AttentionKind
 
-const contextPrepareMessage = "Your context is running low. Review progress against your goals and update the journal and any lasting rule. Use the journal version from your brief or from `teuet l3 journal show` (0 if none). Run `teuet l3 journal set --expected-version <version> --ready` with the code %s, your status against goals, ordered todos, decisions and owner directions, and lessons, then resume `teuet l3 wait`."
+const contextPrepareMessage = "Your context is filling up. When the work in hand has come to an end, prepare for compaction: review progress against your goals and update the journal and any lasting rule. Use the journal version from your brief or from `teuet l3 journal show` (0 if none). Run `teuet l3 journal set --expected-version <version> --ready` with the code %s, your status against goals, ordered todos, decisions and owner directions, and lessons, then resume `teuet l3 wait`."
 const compactRecoveryMessage = "Reread the project guidance and the refreshed brief at %s (including the journal, what was said to you and the current space context), then continue."
 
 // Rotation gives the predecessor's journal priority within the brief (SPEC §8.3).
@@ -182,6 +184,7 @@ func ReadL3Attention(stateDir string, member domain.ID) domain.L3AttentionKind {
 type hostL3Supervisor struct {
 	heartbeatMu   sync.Mutex
 	usagePath     string
+	boundary      string // The latest compaction in the transcript of the session.
 	usage         domain.HostedTokenUsage
 	finishedUsage []domain.HostedTokenUsage
 
@@ -215,10 +218,9 @@ type hostL3Supervisor struct {
 	lastCmdline   string
 	lastErr       string
 
-	contextCode     string // What a ready journal brings back to show that the reminder was read.
-	softPrepared    bool
-	softCompacted   bool
-	compactReminder bool // Pending until context recovers above the soft threshold.
+	contextCode   string // What a ready journal brings back to show that the reminder was read.
+	softPrepared  bool
+	softCompacted bool
 	// hardWokenAt starts the settle interval for the current hard-threshold crossing.
 	hardWokenAt time.Time
 	// lastContextLeftPct and lastContextUnavailableReason are the most recent probe reading,
@@ -352,7 +354,8 @@ func shellQuoteAll(args []string) string {
 	return strings.Join(quoted, " ")
 }
 
-func (h *hostL3Supervisor) observeUsage(path string, usage domain.HostedTokenUsage) {
+func (h *hostL3Supervisor) observeUsage(path, boundary string, usage domain.HostedTokenUsage) {
+	h.boundary = boundary
 	if usage.Session == "" {
 		usage.Session = h.usage.Session
 		h.usage = usage
@@ -370,7 +373,7 @@ func (h *hostL3Supervisor) finishUsage() {
 	}
 	usage := h.usage
 	if h.usagePath != "" {
-		_, _, usage = readClaudeTranscript(h.usagePath)
+		_, _, _, usage = readClaudeTranscript(h.usagePath)
 	}
 	usage.Session, usage.Final = h.usage.Session, true
 	h.finishedUsage = append(h.finishedUsage, usage)
@@ -493,7 +496,7 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 	h.resumedFirst = resumedFirst
 	h.attentionKind = ""
 	h.sessionID = name
-	h.softPrepared, h.softCompacted, h.compactReminder = false, false, false
+	h.softPrepared, h.softCompacted = false, false
 	h.contextCode = newContextCode()
 	h.hardWokenAt = time.Time{}
 	h.mu.Unlock()
@@ -599,6 +602,39 @@ func (h *hostL3Supervisor) reminderRead(ctx context.Context) (bool, error) {
 	return journal.Ready && strings.Contains(journal.Content, h.contextCode), nil
 }
 
+// wakeAfterCompaction tells the session once per compaction, whoever started it, to read the
+// refreshed brief and go on. The file keeps the last one told for a restarted host.
+func (h *hostL3Supervisor) wakeAfterCompaction(ctx context.Context) error {
+	if h.boundary == "" || h.spec.ContextPolicy == HostL3ContextOff {
+		return nil
+	}
+	record := filepath.Join(h.cfg.StateDir, "l3-compacted-"+string(h.spec.Member))
+	told, err := os.ReadFile(record)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if string(told) == h.boundary {
+		return nil
+	}
+	briefPath, err := h.writeBrief(ctx)
+	if err != nil {
+		return err
+	}
+	if err := h.wakeForContext(ctx, fmt.Sprintf(compactRecoveryMessage, briefPath)); err != nil {
+		return err
+	}
+	return writePrivateFile(record, []byte(h.boundary))
+}
+
+// softThresholdPct is the inclusive soft threshold for context left.
+func (h *hostL3Supervisor) softThresholdPct() float64 {
+	if h.spec.ContextRemindTokens <= 0 {
+		return kernel.HostL3SoftRotateThresholdPct
+	}
+	left, _ := contextLeftPct(h.spec.ContextRemindTokens, "", h.spec.ContextWindow)
+	return max(kernel.HostL3SoftRotateThresholdPct, *left)
+}
+
 // shouldRotate applies the configured context policy to a live session. Wake state
 // resets on a known recovery, even when the session is busy.
 func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle bool) (bool, error) {
@@ -606,7 +642,7 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 	if pct == nil || policy == HostL3ContextOff {
 		return false, nil
 	}
-	recovered := *pct > kernel.HostL3SoftRotateThresholdPct
+	recovered := *pct > h.softThresholdPct()
 	if recovered {
 		h.softPrepared, h.softCompacted = false, false
 		h.contextCode = newContextCode()
@@ -615,19 +651,10 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 		h.hardWokenAt = time.Time{}
 	}
 	now := h.now()
-	soft := kernel.ShouldRotateHostedL3Soft(pct, idle)
 	hard := kernel.ShouldRotateHostedL3Hard(pct, idle)
 
-	isRecovery, isPrepare := false, false
 	message := "/compact"
 	switch {
-	case recovered && h.compactReminder:
-		briefPath, err := h.writeBrief(ctx)
-		if err != nil {
-			return false, err
-		}
-		isRecovery = true
-		message = fmt.Sprintf(compactRecoveryMessage, briefPath)
 	case hard && policy == HostL3ContextRotate:
 		return true, nil
 	case hard && !h.hardWokenAt.IsZero():
@@ -635,9 +662,8 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 	case recovered || h.journal == nil || h.softCompacted && !hard: // The hard threshold gets its own compact attempt.
 		return false, nil
 	case !h.softPrepared:
-		isPrepare = true
 		message = h.prepareMessage()
-	case !soft:
+	case !idle:
 		return false, nil
 	default:
 		ready, err := h.reminderRead(ctx)
@@ -645,7 +671,7 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 			return false, err
 		}
 		pct, idle, _ := h.probe(ctx)
-		if !kernel.ShouldRotateHostedL3Soft(pct, idle) {
+		if pct == nil || !idle || *pct > h.softThresholdPct() {
 			return false, nil
 		}
 		if policy == HostL3ContextRotate {
@@ -655,17 +681,13 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 	if err := h.wakeForContext(ctx, message); err != nil {
 		return false, err
 	}
-	switch {
-	case isPrepare:
-		// The runtime may compact by itself before the reminder is read: recovery is told either way.
-		h.softPrepared, h.compactReminder = true, true
-	case isRecovery:
-		h.compactReminder = false
-	case message == "/compact":
-		h.softCompacted, h.compactReminder = true, true
-		if hard {
-			h.hardWokenAt = h.now()
-		}
+	if !h.softPrepared {
+		h.softPrepared = true
+		return false, nil
+	}
+	h.softCompacted = true
+	if hard {
+		h.hardWokenAt = h.now()
 	}
 	return false, nil
 }
@@ -708,8 +730,10 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 			h.mu.Lock()
 			h.lastContextLeftPct, h.lastContextUnavailableReason = pct, reason
 			h.mu.Unlock()
+			wakeErr := h.wakeAfterCompaction(ctx)
 			var rotate bool
 			rotate, err = h.shouldRotate(ctx, pct, idle)
+			err = errors.Join(wakeErr, err)
 			if rotate {
 				startErr := h.rotateFresh(ctx)
 				return false, false, startErr == nil, startErr
