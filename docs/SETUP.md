@@ -1,6 +1,6 @@
 # Start work in a project space
 
-In an existing Git checkout with teuet and an authenticated agent CLI on your PATH, run
+In a Git checkout with at least one commit, with teuet and an authenticated agent CLI on your PATH, run
 
 ```sh
 teuet do "show an error message on the login page"
@@ -21,7 +21,9 @@ configured, review decides acceptance. A Go module defaults to scoped tests.
 
 Use `--detach` to create an item for a background service without following it.
 Use `teuet do --continue ITEM` to follow it again. `teuet say ITEM "message"`
-reaches the worker before its delivery is reviewed or merged.
+reaches the worker before its delivery is reviewed or merged. After the item has
+landed, use `teuet reopen ITEM --reason "…" --evidence FILE:LINE`, then
+`teuet do --continue ITEM`.
 Without `--kr`, items go to **Unfiled**.
 Use `teuet dossier move ITEM --kr KR` to file work or `--kr none` to unfile it.
 
@@ -38,8 +40,9 @@ On Windows, run the installer in WSL with systemd enabled. See the
 
 ## 2. Join
 
-From your team's checkout, run `teuet join` and paste the entire invitation
-link at the hidden prompt. It has the form
+The server's owner makes an invitation with
+`teuet token mint --invite --member NAME`. From your team's checkout, run
+`teuet join` and paste the entire invitation link at the hidden prompt. It has the form
 `https://fleet.example.com/join#member=<member>&token=<token>`.
 For unattended setup, save the whole link in a private file (mode `0600`)
 and run `teuet join --link-file invite.link`. Keep the invitation link private.
@@ -48,8 +51,12 @@ and run `teuet join --link-file invite.link`. Keep the invitation link private.
 
 When the command prints `this machine is ready`, it has configured the
 available agent CLIs, protected the registered checkout, and started the
-background service. If it gives a fix, apply it and run `teuet join` again.
-Run `teuet home` from any worktree to see which ledger it uses and why.
+background service. If it gives a fix, apply it and run `teuet join` again. Read
+the line about the repository too: outside a checkout, or without a matching
+`origin`, the machine is ready but serves no repository until you join with
+`--repo ID=/path/to/checkout`. With `--no-service`, start `teuet node run` yourself.
+Items land on the local `main` of the machine that merges them until the server
+registers a shared Git branch for the repository; see [Deployment](DEPLOY.md).
 
 See [Deployment](DEPLOY.md#4-onboard-a-node-you-or-a-teammate) for operating
 the background service and running multiple profiles.
@@ -72,7 +79,7 @@ item.
 To override policy and upgrade by hand:
 
 ```sh
-teuet node upgrade --to <version>
+teuet node upgrade --to v0.4.0
 ```
 
 Restart the node after a manual upgrade. Auto drains in-flight work after
@@ -83,6 +90,10 @@ manager to restart the node after a clean exit.
 If the new binary fails after installation, use
 `teuet node upgrade --rollback` to restore the previous binary, then restart
 the node.
+
+### Upgrade from v0.3.0
+
+Follow the steps in the [changelog](../CHANGELOG.md#upgrade-from-v030).
 
 ### Upgrade from v0.2.0
 
@@ -174,19 +185,19 @@ available repository IDs and base refs), `heartbeat` (renew the lease),
 
 | Setting | Meaning | At the limit |
 |---|---|---|
-| `--complexity` | `S`, `M` or `L`. Without it teuet derives the size. For `S` workers start with low tier models, otherwise with mid tier ones. | A small delivery of an `S` item gets [no review](#require-a-reviewer-of-another-vendor). |
+| `--complexity` | `S`, `M` or `L`. Without it teuet derives the size. For `S` workers start with low tier models, otherwise with mid tier ones. | No limit. |
 | `--task-type` | One word for the kind of work, used like a tag. `deploy`, `migration`, `release`, `publish` and `purchase` get a high tier reviewer, and an L3 can never give the approval of a person for them. | No limit. |
 | `--tag` | Prefers models with this tag and adds the policy pack's advice for it. Repeatable. | No limit: without such a model another one takes the work. |
-| `--depends-on` | ID of an item that has to be confirmed first. Repeatable. | The item waits on `deps`, also when the other item was cancelled. |
+| `--depends-on` | ID of an item that has to land first. Repeatable. An item that a person accepts or that is published outside has to be confirmed. | The item waits on `deps`, also when the other item was cancelled. |
 | `--capability` | What the node or runtime must have, or `not:<runtime>` to keep every model run off it. Repeatable. | The item waits on `node` until one fits. |
 | `--min-model-tier` | `low`, `mid`, `high` or `strong`: the weakest model a worker may use. | The item waits on `node` until one fits. |
 | `--tokens-cap` | Tokens of all runs of the item together. | No new run starts, nothing is published and the item waits on `budget`. The same when a finished run did not report its tokens. A run in progress is not stopped. |
 | `--wall-cap` | Time of all runs of the item together, for example `3h`. | As for tokens. A single run that takes the whole cap alone is stopped and fails. |
 | `--cost-cap` | An amount in USD to compare with. | It stops nothing. |
 
-**From when a wall cap counts.** For the sum, each run counts from the moment it is
-queued, not from its start, until it ends. Waiting for a free node uses up the cap, and
-runs at the same time count separately. Coordinator and audit runs do not count. The
+**From when a wall cap counts.** Each run counts from the moment a node takes it
+until it ends. Waiting for a free node does not count, and runs at the same time count
+separately. Coordinator and audit runs do not count. The
 limit of a single run counts from the start of its runtime; without a wall cap it is two
 hours. No command changes a cap later.
 
@@ -225,8 +236,8 @@ Work that needs another rule belongs in a ledger of its own.
 **`teuet do` always adds a required `review` check**, so items created from the CLI
 are reviewed regardless of size or complexity. When an item is created through the API
 without a required `review` check, a delivery is not reviewed when all of this is true:
-the item has complexity `S`, it has a required check of kind `probe` or `mutation`, it
-delivers commits, and at most 200 lines changed. To get a review for every API-created
+the item has complexity `S` and one repository, at most 200 lines changed, and a required
+`probe` check with `fail_on_base` failed before the change and passed with it. To get a review for every API-created
 item as well, create it with `complexity: "M"` or `"L"` (or include a required `review`
 check).
 
@@ -239,7 +250,7 @@ reviewer of any vendor may take it.
 they are published. To have a person decide, add a required check of kind `human`:
 
 ```sh
-teuet do --detach --kr <KR_ID> --goal "Write the notes" --check '{"id":"read","kind":"human","spec":"alice has read the notes","required":true}'
+teuet do --detach --kr <KR_ID> --check '{"id":"read","kind":"human","spec":"alice has read the notes","required":true}' "Write the notes"
 ```
 
 **The person is asked after the publication, not before.** The check holds only the
@@ -361,7 +372,7 @@ teuet repo add --path /path/to/checkout --target "refs/heads/main:fake=example.i
 An item lands on `refs/heads/main` unless it names another branch when it is created:
 
 ```sh
-teuet do --detach --kr <KR_ID> --goal "Fix the release" --repo-target '{"repo_id":"<REPO_ID>","branch":"release/1"}'
+teuet do --detach --kr <KR_ID> --repo-target '{"repo_id":"<REPO_ID>","branch":"release/1"}' "Fix the release"
 ```
 
 A supervisor or an extension sets the same `branch` in `repo_targets`. Several items can name
@@ -374,8 +385,9 @@ On a branch with one, claim them with `teuet claim --ref refs/heads/<branch>`.
 An item can change several repositories, which land in the order you name them:
 
 ```sh
-teuet do --detach --kr <KR_ID> --goal "Rename the field in both services" \
-  --repo-target '{"repo_id":"<ALICE_REPO_ID>"}' --repo-target '{"repo_id":"<BOB_REPO_ID>"}'
+teuet do --detach --kr <KR_ID> \
+  --repo-target '{"repo_id":"<ALICE_REPO_ID>"}' --repo-target '{"repo_id":"<BOB_REPO_ID>"}' \
+  "Rename the field in both services"
 ```
 
 Each goes to the target of its own branch, and the next starts only when the one
@@ -391,7 +403,7 @@ repository ID, the one `teuet repo add` prints, not by the name of the repositor
 check starts above the clones, so it has to enter them:
 
 ```sh
---check '{"id":"tests","kind":"probe","spec":"(cd <ALICE_REPO_ID> && go test ./...) && (cd <BOB_REPO_ID> && go test ./...)","required":true}'
+--check '(cd <ALICE_REPO_ID> && go test ./...) && (cd <BOB_REPO_ID> && go test ./...)'
 ```
 
 A place without a checkout is registered by name:

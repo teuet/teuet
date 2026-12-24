@@ -28,6 +28,17 @@ branch it lands on, and one item can change several repositories, which are revi
 published one after another. A review can
 wait without end for a reviewer of another vendor ([SPEC §4.3](SPEC.md#43-routing)).
 
+## Shipped in v0.4.0
+
+An item owns its whole story. `teuet do` starts it in any checkout, every round reads what happened
+before, any signed-in agent or model can go on with it, and it can be reopened after it landed. L0
+starts agents in item order within one total for load, quota and priority; there are no slots for a
+vendor or a machine. Only the owner and their supervisor change an item, others send a request, and
+several machines can land on one shared branch. A review states facts, L0 decides from them what
+goes back, and the reviewer repairs small problems itself. Corrections of a person hold for every
+new item at once, and words to a supervisor stay open until they are dealt with. See
+[CHANGELOG](../CHANGELOG.md).
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel
@@ -72,7 +83,7 @@ Operators can spot a blocker quickly and small changes land with little overhead
 Daily work demonstrates that self-review catches drift and improves policy (P0 and P2).
 
 - Track every change without manual status entry and review corrections, escaped defects and cost per confirmation weekly.
-- Put a rule into effect with evidence, veto one with effect on work already underway, roll it back and verify router publication after cold start. A person approves first only when a rule makes review looser or its effect is unclear.
+- Put a rule into effect with evidence, veto one with effect on work already underway, roll it back and verify router publication after cold start. A person decides first only when a proposed rule also reaches supervisors or replaces a rule of a person.
 
 **Exit** — Two weeks of ledger evidence show complete coverage, a real finding caught before escape, safe rollback and human-reviewed calibration.
 
