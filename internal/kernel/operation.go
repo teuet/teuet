@@ -5,6 +5,7 @@ import (
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
 )
 
 // holdOperation keeps the worker of an operation out of the queue while a person has to decide:
@@ -61,6 +62,31 @@ func (c command) holdOperation(d domain.Dossier) (bool, error) {
 		return false, err
 	}
 	return true, c.openAuthorizationAsk(d, opID, operationQuestion(d, place))
+}
+
+// releaseOperationHold withdraws the question about d's operation once the defect that held it no
+// longer does (defectHoldOver). The hold stands in the event that opened the question.
+func (c command) releaseOperationHold(d domain.Dossier) (bool, error) {
+	if d.Operation() == "" {
+		return false, nil
+	}
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventSideEffectFenceRejected}})
+	if err != nil {
+		return false, err
+	}
+	for _, row := range slices.Backward(rows) {
+		if row.EntityID != domain.ID(d.OperationID()) || row.Detail.Decision == nil {
+			continue
+		}
+		se := domain.SideEffect{OpID: d.OperationID(), DossierID: d.ID, IntentRev: d.Intent.Rev, Action: domain.ActionDeploy,
+			Target: d.Operation(), HeldPredicate: row.Detail.Decision.Disposition.HeldPredicate, UpdatedAt: row.At}
+		_, over, err := c.defectHoldOver(d, se)
+		if err != nil || !over {
+			return false, err
+		}
+		return true, c.withdrawEffectAsks(se, sideEffectAuthorizationPrefix)
+	}
+	return false, nil
 }
 
 // settleOperation records what the receipt of a worker says about the operation it was permitted.

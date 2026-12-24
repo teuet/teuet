@@ -600,10 +600,14 @@ func (c command) sweepEnqueue() error {
 			return err
 		}
 		if waitingForAsk(asks) {
-			if _, err := c.refreshWait(d); err != nil {
+			released, err := c.releaseOperationHold(d)
+			if err == nil && !released {
+				_, err = c.refreshWait(d)
+			}
+			if err != nil {
 				return err
 			}
-			continue
+			continue // a released operation is judged again by the next sweep
 		}
 		if d.State == domain.DossierRunning {
 			design, err := dispatch.DesignState(c.ctx, c.tx, d)

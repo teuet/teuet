@@ -2604,6 +2604,8 @@ type verifyBriefPayload struct {
 	BaseRefs map[domain.ID]string `json:"base_refs,omitempty"`
 	// MainHead runs the checks on the head of BaseRef, or main, instead of the merged commit (SPEC §4.5).
 	MainHead bool `json:"main_head,omitempty"`
+	// Replay runs the checks on the delivery replayed on the head of BaseRef, as a merge would (SPEC §9.10).
+	Replay bool `json:"replay,omitempty"`
 }
 
 func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim, sharedTargets map[domain.ID]string) kernel.RunReceipt {
@@ -2762,6 +2764,15 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 						}
 						protectedTipOID = strings.TrimSpace(tip)
 					}
+				}
+			}
+			if payload.Replay && protectedTipOID != "" {
+				// A delivery that conflicts has no merged tree: it is checked as it is and names no commit.
+				replayed, err := replayedDelivery(ctx, worktreePath, protectedTipOID, oid)
+				if err == nil {
+					oid, testedCommit = replayed, replayed
+				} else if !errors.Is(err, merge.ErrApplyFailed) {
+					return environmentFailure("replay verifier delivery: %v", err)
 				}
 			}
 			if _, err := merge.RunGit(ctx, worktreePath, "checkout", "--detach", oid, "--"); err != nil {
@@ -3025,6 +3036,17 @@ func fetchSharedForVerify(ctx context.Context, repoID domain.ID, repoRoot string
 		}
 	}
 	return tip, nil
+}
+
+// replayedDelivery returns the commit that the merge of oid would publish on tip.
+func replayedDelivery(ctx context.Context, repoRoot, tip, oid string) (string, error) {
+	g := &localMergeGit{}
+	ref, err := g.CreateTempRef(ctx, repoRoot, tip)
+	if err != nil {
+		return "", err
+	}
+	replayed, err := g.ApplyCandidate(ctx, repoRoot, ref, merge.Candidate{CommitOID: oid})
+	return replayed, errors.Join(err, g.DeleteTempRef(ctx, repoRoot, ref))
 }
 
 func checkoutPublished(ctx context.Context, source, path, oid string) error {

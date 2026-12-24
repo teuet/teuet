@@ -842,6 +842,21 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 		if err != nil {
 			return domain.Dossier{}, err
 		}
+		// The question whether this delivery may merge ends with it, or it would hold the rework.
+		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		for _, se := range effects {
+			if awaitingSideEffectAuthorization(se, d) {
+				if err := c.withdrawEffectAsks(se, sideEffectAuthorizationPrefix); err != nil {
+					return domain.Dossier{}, err
+				}
+			}
+		}
+		if saved, err = c.tx.Dossier(c.ctx, d.ID); err != nil {
+			return domain.Dossier{}, err
+		}
 		switch {
 		case result.blockingReview:
 			if err := c.noteWakeTrigger(saved, domain.WakeReviewBlock, "review round ended without publication approval"); err != nil {

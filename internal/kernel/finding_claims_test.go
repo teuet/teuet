@@ -296,6 +296,36 @@ func TestL2DecidesClosedFindings(t *testing.T) {
 	equal(t, "nothing is asked twice", wakes, 10)
 }
 
+// TestWishDoesNotReopen: a finding that only wishes for a longer report or for one more run of a
+// test is noted on its item, while the fault of another item reopens that one.
+func TestWishDoesNotReopen(t *testing.T) {
+	f := newClaimsFixture(t)
+	wishes, fault := f.closedItem(domain.DossierConfirmed, 2), f.closedItem(domain.DossierConfirmed, 8)
+	f.pass(time.Minute)
+	pull := f.coordinator()
+	rows := f.findings(wishes.ID)
+	reasons := []string{"asks only for a longer report", "asks only to run the test once more against the old code"}
+	f.answer(*pull.Run, wishes, []domain.CommentAnswer{
+		{ID: string(rows[0].ID), Decision: "dismiss", Reason: reasons[0]},
+		{ID: string(rows[1].ID), Decision: "dismiss", Reason: reasons[1]},
+	})
+	f.answer(*pull.Run, fault, []domain.CommentAnswer{{ID: string(f.findings(fault.ID)[0].ID), Decision: "act", Reason: "pkg/a.go:1 drops the input"}})
+
+	after := unwrap(f.svc.Dossier(f.ctx, wishes.ID))(t)
+	equal(t, "state", after.State, domain.DossierConfirmed)
+	equal(t, "goal revision", after.Intent.Rev, wishes.Intent.Rev)
+	noted := unwrap(f.svc.Audit(f.ctx, store.AuditFilter{DossierID: &wishes.ID, Kinds: []domain.EventKind{domain.EventFindingDismissed}}))(t)
+	equal(t, "both are noted", len(noted), 2)
+	for i, ev := range noted {
+		if !strings.Contains(fmt.Sprintf("%s %s", ev.Detail.ReasonCode, ev.Detail.Changes), reasons[i]) {
+			t.Errorf("the item does not say why: %+v", ev.Detail)
+		}
+	}
+	faults := unwrap(f.svc.Audit(f.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDossierReopened, domain.EventDefectReported}}))(t)
+	equal(t, "one fault that can hold a merge", len(faults), 1)
+	equal(t, "of the other item", *faults[0].DossierID, fault.ID)
+}
+
 func TestClosedFindingsWithoutL2(t *testing.T) {
 	t.Run("off", func(t *testing.T) {
 		f := newClaimsFixture(t)

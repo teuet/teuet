@@ -332,7 +332,7 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 }
 
 const (
-	sideEffectAuthorizationPrefix = "side_effect_authorization:"
+	sideEffectAuthorizationPrefix = domain.SideEffectAuthorizationAskPrefix
 	authorizationRequired         = domain.SideEffectAuthorizationRequired
 	autoWhenGreenEvidenceRef      = "authorization_prefs:protected_merge=auto_when_green"
 )

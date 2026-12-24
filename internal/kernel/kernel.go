@@ -90,7 +90,8 @@ type ProbeEvidence struct {
 	// requirement 2: verification that scales). Empty means the command ran.
 	ReusedFrom domain.Hash `json:",omitempty"`
 	// TestedCommit is the commit the check ran on when the node chose it instead of the
-	// merged commit: the head of main for a repeated post-merge check (SPEC §4.5).
+	// merged commit: the head of main for a repeated post-merge check (SPEC §4.5), or the
+	// delivery replayed on that head for a held merge (SPEC §9.10).
 	TestedCommit     string           `json:",omitempty"`
 	ScopedBase       string           `json:",omitempty"`
 	DurationMs       *int64           `json:"duration_ms,omitempty"`

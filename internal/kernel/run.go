@@ -1573,10 +1573,21 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if err != nil {
 		return d, err
 	}
+	// A merge held for a defect goes on once its own checks pass on the merged tree, so they run there
+	// now, beside the question. When they passed without naming that tree (an old node, a replay
+	// conflict), another run would say the same: the merge waits. So does one of several repositories.
+	proving := false
 	for _, se := range effects {
-		released, err := c.releaseOwnDefectHold(d, se)
+		released, held, err := c.releaseDefectHold(d, se)
 		if err != nil {
 			return d, err
+		}
+		if held && review.Matches[se.RunID] && len(d.RepoTargets) == 1 && len(requiredProbes(d)) > 0 {
+			checked, err := c.probesPassedSince(d, se.UpdatedAt, false)
+			if err != nil {
+				return d, err
+			}
+			proving = proving || !checked
 		}
 		if released {
 			if d, err = c.tx.Dossier(c.ctx, d.ID); err != nil {
@@ -1586,7 +1597,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 		}
 	}
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
-	if err != nil || waitingForAsk(asks) {
+	if err != nil || waitingForAsk(asks) && !proving {
 		return d, err
 	}
 	if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
@@ -1597,7 +1608,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	}
 	runs, matches := review.Runs, review.Matches
 	for _, se := range effects {
-		if matches[se.RunID] && awaitingSideEffectAuthorization(se, d) && !approvedSideEffect(asks, d.Owner, se.OpID) {
+		if !proving && matches[se.RunID] && awaitingSideEffectAuthorization(se, d) && !approvedSideEffect(asks, d.Owner, se.OpID) {
 			if needsReplacementAuthorization(asks, d.Owner, se.OpID) {
 				if err := c.openAuthorizationAsk(d, se.OpID, mergeQuestion(se.Target, se.HeldPredicate)); err != nil {
 					return d, err
@@ -1655,7 +1666,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 		if err != nil {
 			return d, err
 		}
-		if !ready {
+		if !ready || proving {
 			// Not ready can only mean VerifierBeforeMerge(d): the function returns true
 			// immediately otherwise. Queuing it here, alongside the reviewer queued above
 			// when review is also outstanding, is what makes the two run concurrently.

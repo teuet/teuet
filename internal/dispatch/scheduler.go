@@ -2476,6 +2476,8 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			BaseRefs map[domain.ID]string `json:"base_refs,omitempty"`
 			// MainHead tells the node to run a repeated post-merge check on the head of BaseRef.
 			MainHead bool `json:"main_head,omitempty"`
+			// Replay tells the node to run the checks on the delivery replayed on the head of BaseRef.
+			Replay bool `json:"replay,omitempty"`
 		}
 		if d != nil {
 			mutationOnWorker := VerifierBeforeMerge(*d)
@@ -2527,6 +2529,15 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				if verifier.BaseRef, err = ProtectedRef(repo, *d); err != nil {
 					return "", err
 				}
+				effects, err := tx.SideEffects(ctx, &d.ID)
+				if err != nil {
+					return "", err
+				}
+				// A held merge is judged on the tree it would make (SPEC §9.10).
+				verifier.Replay = slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+					return se.Action == domain.ActionMerge && se.IntentRev == d.Intent.Rev &&
+						se.State == domain.SideEffectFenceRejected && se.Reason == domain.SideEffectAuthorizationRequired
+				})
 			} else if verifier.CommitSHA256 != "" {
 				// After the merge the protected ref already contains the delivery, so the brief
 				// names no base: fail_on_base runs on the delivery alone (SPEC §2.1). A repetition
