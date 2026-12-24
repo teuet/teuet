@@ -228,7 +228,6 @@ func TestCommandsWithoutProjectLedger(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("TEUET_HOME", "")
-	t.Setenv("TEUET_PG", "")
 	t.Setenv("TEUET_L3_SESSION", "")
 	t.Chdir(home)
 

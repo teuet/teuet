@@ -90,7 +90,7 @@
       <!-- [3] -> [6] Viz read & [6] -> [3] human write -->
       <line x1="590" y1="438" x2="590" y2="408" stroke-dasharray="5 3" marker-end="url(#a)"/>
       <line x1="706" y1="406" x2="706" y2="436" marker-end="url(#a)"/>
-      <!-- [3] -> [4] & [5] replica/signals bus (right lane x=794) -->
+      <!-- [3] -> [4] & [5] ledger/signals bus (right lane x=794) -->
       <polyline points="794,438 794,120 778,120" stroke-dasharray="5 3" marker-end="url(#a)"/>
       <line x1="794" y1="240" x2="778" y2="240" stroke-dasharray="5 3" marker-end="url(#a)"/>
     </g>
@@ -140,7 +140,7 @@
 
   <!-- Zone [3] -->
   <div class="node l0" style="left:26px;top:454px;width:765px;height:70px;">
-    <b>L0 Kernel · Deterministic · Stateless Replicas · Never Calls Models · Sole State Writer</b>
+    <b>L0 Kernel · Deterministic · One Process · Never Calls Models · Sole State Writer</b>
     <div class="chips">
       <em class="chip">Ledger (5 objects)</em><em class="chip">Dispatch</em><em class="chip">Acceptance</em>
       <em class="chip">Merge order</em><em class="chip">Audit</em><em class="chip">lease_epoch</em><em class="chip">L0 detectors</em>
@@ -148,7 +148,7 @@
   </div>
   <div class="node viz db" style="left:26px;top:534px;width:186px;height:78px;">
     <b>State &amp; Event Store</b>
-    <span>SQLite or Postgres · Read replicas · Transactional outbox</span>
+    <span>One SQLite file · Append-only audit log · Transactional outbox</span>
   </div>
   <div class="node viz db" style="left:222px;top:534px;width:174px;height:78px;">
     <b>Artifact Store (CAS)</b>
@@ -176,9 +176,9 @@
   <div class="lbl" style="left:477px;top:138px;">Audit digest</div>
   <div class="lbl" style="left:656px;top:170px;">Misses / precision</div>
   <div class="lbl" style="left:475px;top:292px;">New genome</div>
-  <div class="lbl" style="left:595px;top:414px;">Replica + stream</div>
+  <div class="lbl" style="left:595px;top:414px;">Read + stream</div>
   <div class="lbl" style="left:711px;top:414px;">Verdict / approve</div>
-  <div class="lbl" style="left:714px;top:292px;">Replica / signals</div>
+  <div class="lbl" style="left:714px;top:292px;">Ledger / signals</div>
 
   <div class="legend">
     <span><i style="border-color:#24312e;background:#eef1f0"></i>Human</span>

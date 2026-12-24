@@ -585,7 +585,7 @@ Worker and verifier runs append `-trimpath` to `GOFLAGS`. Mutation tests overrid
 Detector alerts are routed through the inbox (§7.4) with root-cause aggregation.
 
 ### 5.2 Auditor
-- An auditor is a run, preferably on a different vendor than the work it audits, reading the replica only.
+- An auditor is a run, preferably on a different vendor than the work it audits, that only reads.
 - It judges **process semantics only**: deviation from OKR/intent, over-building, misprioritization. It does not review code and MUST NOT duplicate detector checks.
 - **Triggers**, in priority order: second rework begins; dossier crosses 50% of its token or wall-time cap; dossier enters `delivered`; random sample of active dossiers (default **5%** per day).
 - Auditors MUST NOT steer L1/L2. Findings attach to the dossier (§5.3); `P0` findings also go directly to the human (§7.4).
@@ -829,7 +829,7 @@ A pool its node's heartbeat no longer declares is retired (`pool_retired`): it i
 - The reviewer starts in a fresh directory of the run that holds the files of the bundle, all without write permission. Its review must cite a path of the bundle; the path alone is enough for a file without lines.
 
 ### 8.2 Dead-man switch
-When a notifier is configured, the kernel leader (advisory-lock elected) sends a daily digest. If it is not delivered by its scheduled time + **1 h**, an independent watcher outside the kernel MUST alert through a secondary channel.
+When a notifier is configured, the kernel sends a daily digest. If it is not delivered by its scheduled time + **1 h**, an independent watcher outside the kernel MUST alert through a secondary channel.
 
 ### 8.3 Leases and fencing epochs
 - Each heartbeat and lease request reports active and additional model and verifier runs and what limits the machine. L0 keeps the latest heartbeat. Once machines report capacity, a registration alone cannot take work. One node loop starts each grant immediately and asks again until empty, then wakes on completion, a hint or the next poll.
@@ -838,7 +838,7 @@ When a notifier is configured, the kernel leader (advisory-lock elected) sends a
 - Each heartbeat also carries `instance` (a random id the node generates once per `node run` process) and `draining`. The reason code of `node.lost` is `drained` when the node's last heartbeat reported `draining=true`, `heartbeat_expired` otherwise. `instance` and `draining` live only in the heartbeat row, never audited. The row also keeps `superseded_instance` (the prior `instance` a non-draining replacement displaced, cleared on a draining transfer), `superseded_since` (when that overlap first began, held fixed while the same two instances alternate), and `instance_changed_at` (when `instance` last changed); the `node_duplicate` detector (§5.1) uses them. A draining heartbeat from an instance that is no longer the current one renews only its own leases, changes nothing else about the node, and raises no `node_duplicate` alert; the node counts as available as long as its current instance is.
 - A node that cannot read the answer to its lease request logs the cause once, and reports it on its heartbeats the way it reports a refused `node.json` (§9.3) until it has read a lease. The report names the field and what was expected, never the value.
 - `session_id` is the adapter's runtime session id for that lease. The node reports it on the first heartbeat after it has seen it; the kernel records it on the run once, outside the audit log, and never overwrites it. It stays readable if the run is revoked or crashes before any receipt (§8.7).
-- Heartbeats are not audit events and do not write the outbox. Postgres stores them in an UNLOGGED table. SQLite stores them in an ordinary table. An L3 principal's own heartbeat (`last_seen_at`, keyed by principal and owner) uses the same shape and feeds the Team view's L3 presence and the `l3_absent` detector (§5.1, §7.6).
+- Heartbeats are not audit events and do not write the outbox. An L3 principal's own heartbeat (`last_seen_at`, keyed by principal and owner) uses the same shape and feeds the Team view's L3 presence and the `l3_absent` detector (§5.1, §7.6).
 - Every receipt carries `lease_epoch` and artifact hashes; the kernel MUST reject receipts whose epoch ≠ current.
 - When L0 refuses a receipt as invalid, the node, for a run of any role, writes the reason to its log and ends the run at once with a failed receipt of class `failure` that carries the reason and the measured usage.
 - Revocation (goal or approach change, cancel, park, reclaim) increments the epoch. On its live-message poll (§2.7) the node learns which requested runs have ended and cancels them, for every role, without submitting a failure or raising an alert. Detached check commands then receive SIGTERM as a process group, followed by SIGKILL after a short grace period. The node releases the check workspace as soon as cleanup finishes. Merge cancellation can stop preparation and checks up to publication. Once an authorized protected-reference publication begins, lease cancellation does not interrupt the update or its outcome report.
@@ -976,7 +976,7 @@ The declaration of a node is `{accept_from: [principals|team], repos: [...], run
 
 `teuet node run` checks `node.json` on every heartbeat. `concurrency` and `verifier_concurrency` of a valid file apply at that heartbeat; lowering them lets active runs finish. The rest applies as a whole in the background, one reload at a time, without delaying lease renewal: new or changed runtimes qualify before taking work (a failed probe is accepted, logged once, and retried); removed runtimes retire their pools; `upgrade_policy` applies to the next check and `isolate_user_config` to the next run. `deadman_notifier` and `host_l3` identity changes require a restart. Invalid files or changes needing a restart change nothing, and a program that does not start refuses the rest of its file; the reason is logged once per change and reported on the heartbeat until repaired. Draining or superseded processes stop reading or reporting on the file.
 
-`teuet node run --once --accept-only <JSON>` requires a leader advertising acceptance targeting before runtime qualification and cannot host an L3 agent. The pull may grant at most one live reviewer or verifier lease matching the exact `role`, `dossier_id`, `intent_rev` and `artifact_sha256`. Normal node eligibility and publication rules still apply.
+`teuet node run --once --accept-only <JSON>` requires a server that advertises acceptance targeting before runtime qualification and cannot host an L3 agent. The pull may grant at most one live reviewer or verifier lease matching the exact `role`, `dossier_id`, `intent_rev` and `artifact_sha256`. Normal node eligibility and publication rules still apply.
 
 By default a worker runs with the node owner's own agent install: their global instructions, memory, skills, hooks, and MCP servers load as in any session on that machine. Each runtime adapter MAY report, in its handshake, a digest and a file list — never file contents — of this user-level surface; the pool's probe report and each run's receipt carry the digest, next to `policy_pack_ver`. A `team_pool` node with a non-empty surface warns that teammates' runs load it. `isolate_user_config` requests project-only settings — no user settings or account connectors for claude, a private home for codex itself — but credentials, tools and sessions stay available.
 
@@ -1097,18 +1097,12 @@ Cost never downgrades a run's model tier. Role tier floors, including `min_model
 
 ### 11.1 Topologies
 
-| | Single user | Team |
-|---|---|---|
-| Kernel | One process | Stateless replicas; leader by DB advisory lock runs sweeps and dead-man |
-| State | SQLite file | Postgres primary + standby + read replicas (dashboard, audit, evolution read replicas) |
-| Audit table | Same file | Monthly partitions |
-| CAS | Local filesystem | S3-compatible |
-| Events | Outbox + polling | Outbox + LISTEN/NOTIFY + cursor catch-up |
+One L0 process serves one project space, for one person or a team. It runs the sweeps and is the only writer of the ledger, a SQLite file in its home that also holds the audit log. The command line on the same machine uses a Unix socket. A team adds an HTTP listener (`--listen`), through which nodes and other people connect. The CAS is a local directory or an S3-compatible bucket.
 
 ### 11.2 Outbox notifications
-Every mutation writes an outbox row in its transaction (K3). Delivery is at-least-once; consumers deduplicate by event id. SSE streams resume from a `Last-Event-ID` cursor.
+Every mutation writes an outbox row in its transaction (K3) and wakes the waiting readers; polling covers a missed wakeup. Delivery is at-least-once; consumers deduplicate by event id. SSE streams resume from a `Last-Event-ID` cursor.
 
-On a SQLite ledger, the hourly retention sweep prunes the oldest outbox rows, up to the first event recorded in the last **30 days**. Audit history is never pruned. A consumer that resumes from a pruned cursor continues at the oldest retained row. A Postgres ledger keeps its outbox, which also enforces dossier revision uniqueness across audit partitions.
+The hourly retention sweep prunes the oldest outbox rows, up to the first event recorded in the last **30 days**. Audit history is never pruned. A consumer that resumes from a pruned cursor continues at the oldest retained row.
 
 ### 11.3 CAS
 CAS objects are keyed by SHA-256. Nodes upload via pre-signed URLs, and the ledger stores hashes and metadata.
@@ -1118,23 +1112,21 @@ The L0 maintenance sweep expires recorded logs **30 days** after their last ackn
 The sweep commits `artifact.expiry_requested`, rechecks eligibility while holding the ledger writer lock, and deletes the local file or the current S3 object. It then records `artifact.expired`. Failed or uncertain deletions are retried. Artifact metadata, links, and audit history remain available after expiry.
 
 ### 11.4 No sharding
-The state store MUST NOT be sharded by default: write volume at hundreds of concurrent runs is small, and a single primary preserves cross-KR DAG transactions. Work queues are partitioned logically by dossier key; physical sharding is considered only after a measured write hotspot. No message broker, cache cluster, or external workflow engine is required.
+The state store MUST NOT be sharded by default: write volume at hundreds of concurrent runs is small, and a single database preserves cross-KR DAG transactions. Work queues are partitioned logically by dossier key; physical sharding is considered only after a measured write hotspot. No message broker, cache cluster, or external workflow engine is required.
 
 ### 11.5 L2 shard keys
 L2 mutual exclusion is per `shard_key` (§4.2). Hot shards split into hashed sub-keys without migration. Preferring L2 nodes that can access the shard's repositories is not yet implemented. Coordinator runs have no dossier, so node repo declarations do not filter them. Worker runs honor declared repos (§9.3).
 
 ### 11.6 Ledger backup and verification
-`teuet ledger backup --to DIR` takes an online, transactionally consistent snapshot of a local SQLite ledger with SQLite's own `VACUUM INTO` — the same primitive `calibrate` uses to read a stable snapshot — so it never blocks and is never blocked by the L0 writer (K1). Each run writes the snapshot next to a JSON manifest recording the snapshot's SHA-256 digest, the ledger's schema (migration) version, its audit high-water mark (the greatest outbox cursor observed; §11.2), and the CAS object digests newly referenced since the previous manifest. `--keep N` retains only the newest N snapshot/manifest pairs in `DIR`; `N` omitted or `0` keeps every backup.
+`teuet ledger backup --to DIR` takes an online, transactionally consistent snapshot of the ledger with SQLite's own `VACUUM INTO` — the same primitive `calibrate` uses to read a stable snapshot — so it never blocks and is never blocked by the L0 writer (K1). Each run writes the snapshot next to a JSON manifest recording the snapshot's SHA-256 digest, the ledger's schema (migration) version, its audit high-water mark (the greatest outbox cursor observed; §11.2), and the CAS object digests newly referenced since the previous manifest. `--keep N` retains only the newest N snapshot/manifest pairs in `DIR`; `N` omitted or `0` keeps every backup.
 
 `teuet ledger verify DIR` opens the newest backup in `DIR` exactly as `serve --demo` opens a ledger file — strictly read-only, never migrating (§14.4) — runs SQLite's own `PRAGMA integrity_check`, recomputes the snapshot's digest and compares it against the manifest (naming the mismatch on failure), and replays the audit-chain invariants: outbox cursors form a gapless, strictly-increasing tail between prunings (§11.2), and each dossier's recorded revisions are contiguous from 1 (K6). It reports the age of the newest good snapshot.
-
-For a Postgres ledger, both commands print that backup and verification are the database's own job and exit 0; `VACUUM INTO` is SQLite-only, and a Postgres deployment already has its own dump and replica tooling (§11.1).
 
 A missing or stale backup (no good snapshot newer than **26 h**) is a reading with a freshness bound, not kernel state: it is represented as unavailable or stale, the same way any other measurement past its natural bound is (K7), and never mints an alert object.
 
 ### 11.7 Schema baseline
 
-`internal/store/migrations/0001_baseline.sql` (SQLite) and `internal/store/pgmigrations/0001_baseline.sql` (Postgres) each hold the baseline ledger schema as a single file, squashed once from the original incremental migration sequences (SQLite 0001–0035, Postgres 0001–0029) after every ledger in the field had migrated past them. Files `0001` through `0017` keep their names; new migrations are named `YYYYMMDDHHMM_<what>.sql` (the minute written) in both directories, and the append-only rule in `AGENTS.md` applies to the baseline file itself.
+`internal/store/migrations/0001_baseline.sql` holds the baseline ledger schema as a single file, squashed once from the original incremental migrations 0001–0035 after every ledger in the field had migrated past them. Files `0001` through `0017` keep their names; new migrations are named `YYYYMMDDHHMM_<what>.sql` (the minute written), and the append-only rule in `AGENTS.md` applies to the baseline file itself.
 
 ---
 
@@ -1161,7 +1153,7 @@ A missing or stale backup (no good snapshot newer than **26 h**) is a reading wi
 - A runtime is routable only after the qualification probe passes: workspace write, compound shell command, git commit, receipt delivery (start succeeds, no runtime error, exit 0), a captured session id, and an unchanged ledger sentinel (K1). At `teuet node run` startup, the node sends its first heartbeat with its configured runtimes before qualifying them, and merge and verifier runs may start at once. A runtime takes model runs once its own check passes; one that fails leaves later heartbeats and is retried on the same schedule, and a node where none qualifies exits with the error. A node retries a runtime that failed qualification at its pool's retry time when one is known, otherwise after 10 min, doubling on consecutive failures. It never waits longer than 2 h.
 - Runtime receipts use `{run_id?, lease_epoch?, op_id?, artifacts[], usage?}`. A verifier returns evidence artifacts, which the kernel records. A notifier returns accepted or a reason.
 - The node tees a runtime adapter's streamed events — output text, tool-call summaries, and errors — into a node-local buffer capped at about 256 KiB, keeping the tail. On receipt, including a failed, wall-exceeded, or cost-capped run, it uploads the buffer through the ordinary CAS path as a `log` artifact (§2.3, §9.5, §11.3) and lists it in the receipt's `artifacts[]`; after a scan block (§9.5) the receipt still settles. The 30-day log retention (§11.3) applies, and the Detail pane and L3 brief link it.
-- Storage backends (SQLite/Postgres, filesystem/S3) are built-in interfaces, not plugins.
+- The artifact stores (filesystem, S3) are built in, not plugins.
 
 ### 12.3 Extension contracts
 

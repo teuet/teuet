@@ -1,4 +1,0 @@
-ALTER TABLE runs ADD COLUMN input_tokens BIGINT;
-ALTER TABLE runs ADD COLUMN cache_read_tokens BIGINT;
-ALTER TABLE runs ADD COLUMN output_tokens BIGINT;
-ALTER TABLE runs ADD COLUMN turns BIGINT;

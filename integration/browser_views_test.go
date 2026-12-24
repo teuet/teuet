@@ -12,7 +12,6 @@ import (
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
-	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil/cdp"
 	"github.com/teuet/teuet/internal/webui"
 )
@@ -22,7 +21,7 @@ func TestM3BrowserViewsAndLiveWrites(t *testing.T) {
 	bin := cdp.RequireChromium(t)
 	f := seedBrowserLedger(t)
 	server := teamServer(t, api.Config{
-		Service: f.l0, CAS: f.cas, Clock: f.clock, Outbox: f.db.(store.TeamDatabase), WebUI: webui.Handler(),
+		Service: f.l0, CAS: f.cas, Clock: f.clock, Outbox: f.db, WebUI: webui.Handler(),
 	})
 	page := cdp.Start(t, t.Context(), bin)
 	page.AllowBootstrap401(true)

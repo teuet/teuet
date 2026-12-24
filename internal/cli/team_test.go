@@ -439,8 +439,6 @@ func TestJoinTextOutputIsClean(t *testing.T) {
 }
 
 func TestWatchHelpDoesNotPrintCredentialDefaults(t *testing.T) {
-	t.Setenv("TEUET_PG", "postgres-test-secret")
-	t.Setenv("TEUET_PG_REPLICA", "postgres-replica-test-secret")
 	t.Setenv("AWS_ACCESS_KEY_ID", "access-test-secret")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "s3-test-secret")
 	var stdout bytes.Buffer
@@ -545,42 +543,40 @@ exit 2`
 	}
 }
 
+func TestServeRefusesUnknownOptions(t *testing.T) {
+	for _, option := range []string{"--pg", "--no-such-option"} {
+		var stderr bytes.Buffer
+		code := Run(t.Context(), []string{"serve", option, "value"}, nil, io.Discard, &stderr)
+		if want := "flag provided but not defined: " + option; code != 2 || !strings.Contains(stderr.String(), want) {
+			t.Errorf("serve %s: exit %d, stderr %q, want %q", option, code, &stderr, want)
+		}
+	}
+}
+
 type watchCASFake struct{ cas.Store }
 
 func TestWatchComposition(t *testing.T) {
-	for _, mode := range []string{"solo", "team"} {
-		t.Run(mode, func(t *testing.T) {
-			team := mode == "team"
+	for _, objects := range []string{"local", "s3"} {
+		t.Run(objects, func(t *testing.T) {
+			s3 := objects == "s3"
 			home := t.TempDir()
 			if err := initialize(t.Context(), home, testActor.ID, store.OpenSQLite); err != nil {
 				t.Fatal(err)
 			}
 			args := []string{"--listen", "127.0.0.1:0", "--interval", "1h"}
-			if team {
-				args = append(args, "--pg", "primary", "--pg-replica", "replica", "--s3-bucket", "artifacts", "--s3-path-style")
+			if s3 {
+				args = append(args, "--s3-bucket", "artifacts", "--s3-path-style")
 			}
-			t.Setenv("TEUET_PG", "")
-			t.Setenv("TEUET_PG_REPLICA", "")
 			cfg, err := parseWatchArgs("serve", args)
 			if err != nil {
 				t.Fatal(err)
 			}
 			casStore := &watchCASFake{}
-			var postgres []store.PostgresConfig
 			var serverCfg api.Config
 			keys := make(chan api.TransportKind, 2)
-			started := make(chan kernel.LeaderConfig, 1)
 			tcpAddress := make(chan string, 1)
 			deps := watchDeps{
 				sqlite: store.OpenSQLite,
-				postgres: func(ctx context.Context, cfg store.PostgresConfig) (store.TeamDatabase, error) {
-					postgres = append(postgres, cfg)
-					db, err := store.OpenSQLite(ctx, filepath.Join(home, cfg.DSN+".sqlite"))
-					if err != nil {
-						return nil, err
-					}
-					return db.(store.TeamDatabase), nil
-				},
 				localCAS: func(cfg cas.LocalConfig) (cas.Store, error) {
 					tcpAddress <- cfg.BaseURL
 					if len(cfg.SigningSecret) < 32 || cfg.Root != filepath.Join(home, casName) {
@@ -609,12 +605,6 @@ func TestWatchComposition(t *testing.T) {
 						return mux
 					}, nil
 				},
-				leader: func(ctx context.Context, _ kernel.Service, cfg kernel.LeaderConfig) error {
-					started <- cfg
-					<-ctx.Done()
-					cfg.OnLeaderChange(false)
-					return nil
-				},
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -630,21 +620,11 @@ func TestWatchComposition(t *testing.T) {
 			case <-time.After(30 * time.Second):
 				t.Fatal("watch did not start")
 			}
-			if serverCfg.Mode != mode || serverCfg.LocalOwner.ID != testActor.ID || serverCfg.Outbox == nil ||
-				serverCfg.CAS != casStore || serverCfg.Service == nil || serverCfg.IsLeader() == team {
+			if serverCfg.LocalOwner.ID != testActor.ID || serverCfg.Outbox == nil || serverCfg.CAS != casStore ||
+				serverCfg.Service == nil || (serverCfg.CASRoot == "") != s3 {
 				t.Fatalf("unexpected API configuration: %+v", serverCfg)
 			}
-			if team {
-				leader := receive(t, started)
-				if len(postgres) != 2 || postgres[0].ReadOnly || !postgres[1].ReadOnly ||
-					leader.Elector == nil || leader.SweepInterval != time.Hour || serverCfg.CASRoot != "" {
-					t.Fatal("team watcher omitted primary, replica, advisory leadership, or S3 CAS")
-				}
-				leader.OnLeaderChange(true)
-				if !serverCfg.IsLeader() {
-					t.Fatal("leadership not reported by API config")
-				}
-			} else {
+			if !s3 {
 				client := &http.Client{Timeout: 5 * time.Second}
 				res, err := client.Get(receive(t, tcpAddress))
 				if err != nil {

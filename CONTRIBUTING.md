@@ -27,17 +27,7 @@ make size       # production line counts per package
 
 If your `go` is not on `PATH`, pass it in: `make check GO=/path/to/go`.
 
-### Postgres tests
-
-The Postgres-backed tests skip cleanly unless `TEUET_PG_URL` points at a
-database. To run them, start a Postgres 16 and export the DSN, for example:
-
-```sh
-export TEUET_PG_URL='postgres://teuet:teuet@127.0.0.1:55432/teuet?sslmode=disable'
-make test
-```
-
-Run the Postgres tests and `make test-race` before any release.
+Run `make test-race` before any release.
 
 ## Commits and pull requests
 
@@ -55,8 +45,8 @@ Run the Postgres tests and `make test-race` before any release.
   do not belong in the repository — the roadmap and git history are the record.
 - Changelog entries from parallel changes merge automatically, so check their
   order when preparing a release.
-- Open a pull request against `main`. CI runs gofmt, vet, build, tests, `-race`,
-  a cross-compile, and the Postgres integration suite; keep it green.
+- Open a pull request against `main`. CI runs gofmt, vet, build, tests, `-race`
+  and a cross-compile; keep it green.
 - By submitting a contribution you certify that you wrote it or have the right to
   submit it under the project's Apache-2.0 license (the
   [Developer Certificate of Origin](https://developercertificate.org/)). A

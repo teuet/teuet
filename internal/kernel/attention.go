@@ -22,7 +22,7 @@ func (s *service) AttentionView(ctx context.Context, actor domain.Principal, own
 		owner = actor.ID
 	}
 	at := utc(s.clock.Now())
-	return read(ctx, s.viewDB(), func(r store.Reader) (domain.AttentionView, error) {
+	return read(ctx, s.db, func(r store.Reader) (domain.AttentionView, error) {
 		dossiers, err := r.Dossiers(ctx)
 		if err != nil {
 			return domain.AttentionView{}, err

@@ -87,7 +87,7 @@ func sameRevision(a, b *domain.Revision) bool {
 	return *a == *b
 }
 
-func execAffected(ctx context.Context, tx ledgerSQL, query string, args ...any) (int64, error) {
+func execAffected(ctx context.Context, tx *sql.Tx, query string, args ...any) (int64, error) {
 	result, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return 0, err
@@ -192,12 +192,7 @@ func (t *ledgerTx) appendPair(ctx context.Context, e domain.AuditRow) (bool, err
 	if !inserted {
 		return false, nil
 	}
-	columns, outbox := "event_id", []any{e.EventID}
-	if t.tx.dialect == postgresDialect {
-		columns = "event_id, event_at, rev_dossier_id, rev_dossier_rev"
-		outbox = append(outbox, e.At.UnixMicro(), e.DossierID, e.DossierRev)
-	}
-	if _, err := t.tx.ExecContext(ctx, insertSQL("outbox", columns, len(outbox)), outbox...); err != nil {
+	if _, err := t.tx.ExecContext(ctx, insertSQL("outbox", "event_id", 1), e.EventID); err != nil {
 		return false, fmt.Errorf("insert outbox event %q: %w", e.EventID, err)
 	}
 	t.appended = true
@@ -216,7 +211,7 @@ func (t *ledgerTx) AppendEvent(ctx context.Context, e domain.AuditRow) error {
 }
 
 func (t *ledgerTx) PruneOutbox(ctx context.Context, horizon time.Time) error {
-	if t.failed != nil || t.tx.dialect == postgresDialect {
+	if t.failed != nil {
 		return t.failed
 	}
 	// Event times need not grow with the cursor after a clock correction, so only the
@@ -540,7 +535,7 @@ func (t *ledgerTx) syncMembers(ctx context.Context, relation memberTable, id dom
 		return false, ErrConflict
 	}
 	var current []domain.ID
-	err := t.tx.QueryRowContext(ctx, t.tx.selectIDs(relation, "?"), id).Scan(jsonColumn{value: &current})
+	err := t.tx.QueryRowContext(ctx, selectIDs(relation, "?"), id).Scan(jsonColumn{value: &current})
 	if err != nil || slices.Equal(current, members) {
 		return false, err
 	}
@@ -581,7 +576,7 @@ func (t *ledgerTx) UpdateDossier(ctx context.Context, base domain.Revision, d do
 		// A same-revision timeline touch may have advanced activity since the
 		// business state was read.
 		changed, err := t.requireChange(ctx, "UPDATE dossiers SET ("+dossierFields+") = ("+
-			placeholders(len(values)-2)+"), last_event_at = "+t.tx.scalarMax()+"(last_event_at, ?) WHERE id = ? AND rev = ?",
+			placeholders(len(values)-2)+"), last_event_at = max(last_event_at, ?) WHERE id = ? AND rev = ?",
 			append(values[1:], d.ID, base)...)
 		if err != nil {
 			return false, err
@@ -596,7 +591,7 @@ func (t *ledgerTx) UpdateDossier(ctx context.Context, base domain.Revision, d do
 // syncMergeKind marks the dependencies of d that hold only its merge, under the replay rule of syncMembers.
 func (t *ledgerTx) syncMergeKind(ctx context.Context, d domain.Dossier, canChange bool) error {
 	var current []domain.ID
-	err := t.tx.QueryRowContext(ctx, t.tx.selectIDs(mergeDependencies, "?"), d.ID).Scan(jsonColumn{value: &current})
+	err := t.tx.QueryRowContext(ctx, selectIDs(mergeDependencies, "?"), d.ID).Scan(jsonColumn{value: &current})
 	if err != nil || slices.Equal(current, d.MergeAfter) {
 		return err
 	}

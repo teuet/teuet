@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"embed"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -35,38 +34,27 @@ func equal[T any](t *testing.T, got, want T) {
 }
 
 // TestMigrationVersionsAreUnique guards against two embedded migration files sharing
-// the same numeric version in either the SQLite or Postgres migration directory (SPEC §11.1).
+// the same numeric version (SPEC §11.1).
 func TestMigrationVersionsAreUnique(t *testing.T) {
-	for _, dir := range []struct {
-		name    string
-		scripts embed.FS
-	}{
-		{"migrations", migrations},
-		{"pgmigrations", pgMigrations},
-	} {
-		files, err := dir.scripts.ReadDir(dir.name)
-		must(t, err)
-		seen := map[int64]string{}
-		for _, file := range files {
-			version, ok := parseMigrationVersion(file.Name())
-			if !ok {
-				t.Fatalf("%s: invalid migration file name %q", dir.name, file.Name())
-			}
-			if other, dup := seen[version]; dup {
-				t.Fatalf("%s: version %d appears twice (%q and %q)", dir.name, version, other, file.Name())
-			}
-			seen[version] = file.Name()
-		}
-	}
+	files, err := migrations.ReadDir("migrations")
+	must(t, err)
+	_, _, err = parseMigrationFiles("migrations", files)
+	must(t, err)
 }
 
-func openTestLedger(t *testing.T, path string) *sqliteDB {
+func openTestLedger(t *testing.T, path string) *ledgerDB {
 	t.Helper()
 	db, err := OpenSQLite(t.Context(), path)
 	must(t, err)
-	ledger := db.(*sqliteDB)
+	ledger := db.(*ledgerDB)
 	t.Cleanup(func() { must(t, ledger.Close()) })
 	return ledger
+}
+
+// reopenableLedger opens the same ledger file each time it is called.
+func reopenableLedger(t *testing.T) func() *ledgerDB {
+	path := filepath.Join(t.TempDir(), "ledger #1?.sqlite")
+	return func() *ledgerDB { return openTestLedger(t, path) }
 }
 
 func event(id domain.ID, kind domain.EventKind, entity domain.EntityKind, record domain.ID) domain.AuditRow {
@@ -143,10 +131,7 @@ func parked(d domain.Dossier) domain.Dossier {
 }
 
 func TestSnapshotsAndOutboxReopen(t *testing.T) {
-	testLedgerDialects(t, testSnapshotsAndOutboxReopen)
-}
-
-func testSnapshotsAndOutboxReopen(t *testing.T, open func() TeamDatabase) {
+	open := reopenableLedger(t)
 	ctx := t.Context()
 	db := open()
 	before := makeDossier("d1")
@@ -294,6 +279,7 @@ func TestSQLiteAuditOutboxAppendOnly(t *testing.T) {
 		"UPDATE outbox SET cursor = cursor + 100",
 		"UPDATE audit_events SET at = at + 1",
 		"DELETE FROM audit_events",
+		"INSERT INTO outbox (event_id) VALUES ('unrecorded')",
 	} {
 		if _, err := db.db.ExecContext(ctx, query); err == nil {
 			t.Errorf("modified append-only history with %q", query)
@@ -343,13 +329,16 @@ func TestSQLiteProtocolEventReplay(t *testing.T) {
 	initial := readEvents(t, db)
 	equal(t, len(initial), 4)
 	equal(t, initial[3].Event, e)
-	conflicting := e
-	conflicting.Detail.ReasonCode = "changed"
-	err := db.Update(ctx, func(tx Tx) error {
-		return tx.AppendEvent(ctx, conflicting)
-	})
-	if !errors.Is(err, ErrConflict) {
-		t.Fatalf("different event under the same id returned %v", err)
+	changed, moved := e, e
+	changed.Detail.ReasonCode = "changed"
+	moved.At = e.At.AddDate(0, 1, 0)
+	for _, conflicting := range []domain.AuditRow{changed, moved} {
+		err := db.Update(ctx, func(tx Tx) error {
+			return tx.AppendEvent(ctx, conflicting)
+		})
+		if !errors.Is(err, ErrConflict) {
+			t.Fatalf("different event under the same id returned %v", err)
+		}
 	}
 	equal(t, readEvents(t, db), initial)
 	equal(t, readDossier(t, db, d.ID), d)

@@ -652,7 +652,7 @@ func ruleSummaries(pack domain.PolicyPackPayload) []domain.RuleSummary {
 }
 
 func (s *service) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
-	return read(ctx, s.viewDB(), func(r store.Reader) ([]domain.RuleSummary, error) {
+	return read(ctx, s.db, func(r store.Reader) ([]domain.RuleSummary, error) {
 		_, active, err := genome.ReadPolicyPack(ctx, r, "")
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -957,14 +957,14 @@ func (s *service) Proposals(ctx context.Context, state *domain.ProposalState) ([
 	if state != nil && !validProposalState(*state) {
 		return nil, invalid("unknown proposal state")
 	}
-	return read(ctx, s.viewDB(), func(r store.Reader) ([]domain.Proposal, error) {
+	return read(ctx, s.db, func(r store.Reader) ([]domain.Proposal, error) {
 		rows, err := r.Proposals(ctx, state)
 		return domain.NonNilSlice(rows), err
 	})
 }
 
 func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, error) {
-	return read(ctx, s.viewDB(), func(r store.Reader) (domain.EvolutionView, error) {
+	return read(ctx, s.db, func(r store.Reader) (domain.EvolutionView, error) {
 		asOf := utc(s.clock.Now())
 		routerVersions, err := r.GenomeVersions(ctx, domain.TrackRouterState)
 		if err != nil {

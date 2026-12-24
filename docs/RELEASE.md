@@ -6,11 +6,9 @@ review.
 
 ## Before tagging
 
-1. **Gate is green.** `make check` passes, and with `TEUET_PG_URL` set so the
-   Postgres tests run:
+1. **Gate is green.** Both pass:
 
    ```sh
-   export TEUET_PG_URL='postgres://teuet:teuet@127.0.0.1:55432/teuet?sslmode=disable'
    make check
    make test-race
    ```

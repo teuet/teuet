@@ -386,7 +386,7 @@ func TestJoinInvitationRepairsAndStartsService(t *testing.T) {
 	checkout.run("remote", "add", "origin", "bob@example.invalid:team/project")
 	const token = "fixture-invitation-for-bob"
 	issueTeamToken(t, f.l0, owner, "bob", token, domain.TokenScope{InviteOnly: true})
-	server, err := api.NewServer(api.Config{Mode: "team", Service: f.l0, Clock: f.clock})
+	server, err := api.NewServer(api.Config{Service: f.l0, Clock: f.clock})
 	check(t, err)
 	handler := server.Handler(api.TransportHTTP)
 	var joins atomic.Int32

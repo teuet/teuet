@@ -63,7 +63,7 @@ func TestMain(m *testing.M) {
 
 // Install the common environment once so independent fixtures can run in parallel.
 func configureFixtures() {
-	for _, key := range []string{"TEUET_L3_SESSION", "TEUET_HOME", "TEUET_HOST_L3_MEMBER", "TEUET_PG", "TEUET_PG_REPLICA"} {
+	for _, key := range []string{"TEUET_L3_SESSION", "TEUET_HOME", "TEUET_HOST_L3_MEMBER"} {
 		if err := os.Unsetenv(key); err != nil {
 			log.Fatal(err)
 		}

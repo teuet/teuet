@@ -102,7 +102,7 @@ func (s *service) ActionResult(ctx context.Context, actor domain.Principal, toke
 	if !authenticated(actor) {
 		return ActionResult{}, ErrForbidden
 	}
-	return read(ctx, s.viewDB(), func(r store.Reader) (ActionResult, error) {
+	return read(ctx, s.db, func(r store.Reader) (ActionResult, error) {
 		if v, err := r.VerdictByKey(ctx, actor.ID, token); err == nil {
 			return ActionResult{Found: true, Kind: "verdict." + string(v.Decision), EntityKind: domain.EntityVerdict,
 				EntityID: v.ID, DossierID: &v.DossierID, At: v.CreatedAt}, nil

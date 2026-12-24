@@ -102,7 +102,7 @@ Follow the steps in the [changelog](../CHANGELOG.md#upgrade-from-v030).
 
 The [changelog](../CHANGELOG.md) lists what breaks.
 
-1. Back up the ledger on the team server, for Postgres with `pg_dump`:
+1. Back up the ledger on the team server:
 
    ```sh
    teuet ledger backup --to /path/to/backups

@@ -58,7 +58,7 @@ func newDesktop(t *testing.T) desktopFixture {
 	g.commit("Starting point")
 	repo := f.registerRepo(g)
 	signingServer, err := api.NewServer(api.Config{
-		Mode: "team", Service: f.l0, Clock: f.clock, CAS: objects, SigningSecret: signingKey,
+		Service: f.l0, Clock: f.clock, CAS: objects, SigningSecret: signingKey,
 	})
 	check(t, err)
 	server.Config.Handler = signingServer.Handler(api.TransportHTTP)
@@ -80,8 +80,6 @@ func newDesktop(t *testing.T) desktopFixture {
 	t.Setenv("LC_ALL", "C")
 	t.Setenv("HOME", root)
 	t.Setenv("TEUET_HOME", home)
-	t.Setenv("TEUET_PG", "")
-	t.Setenv("TEUET_PG_REPLICA", "")
 	t.Setenv("TEUET_SERVER", server.URL)
 	t.Setenv("TEUET_MEMBER", "alice")
 	t.Setenv("TEUET_INVITE_FILE", invite)

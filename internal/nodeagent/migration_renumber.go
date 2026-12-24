@@ -13,21 +13,20 @@ import (
 	"github.com/teuet/teuet/internal/merge"
 )
 
-// migrationDirs are the embedded migration directories a delivery can add files under:
-// internal/store/migrations for SQLite, internal/store/pgmigrations for Postgres.
+// migrationDir holds the embedded migrations a delivery can add files to.
 // Parallel deliveries that branch from the same tip can pick the same next version
-// number for each; the merge step below renumbers the collision mechanically rather
+// number; the merge step below renumbers the collision mechanically rather
 // than relying on human review to catch it (dossier: migration version collisions).
-var migrationDirs = []string{"internal/store/migrations", "internal/store/pgmigrations"}
+const migrationDir = "internal/store/migrations"
 
 // migrationRename is one file a delivery added whose numeric version was already taken
-// on the tip, renamed to the next free version in that directory.
+// on the tip, renamed to the next free version.
 type migrationRename struct {
-	dir, from, to string
+	from, to string
 }
 
 // renumberCollidingMigrations renames migration files the delivery adds under
-// migrationDirs when their numeric version is already taken on baseOID, the tip the
+// migrationDir when their numeric version is already taken on baseOID, the tip the
 // delivery is being combined with, in a single fixup commit on top of headOID. Relative
 // order among a delivery's own added files, and each file's name suffix, are preserved.
 // Only files the delivery adds are ever renamed; migrations already on the tip are
@@ -40,81 +39,79 @@ type migrationRename struct {
 // re-base the migration, not a rename.
 func renumberCollidingMigrations(ctx context.Context, repoRoot, baseOID, headOID string) (string, error) {
 	var renames []migrationRename
-	for _, dir := range migrationDirs {
-		added, err := addedMigrationFiles(ctx, repoRoot, baseOID, headOID, dir)
-		if err != nil {
-			return "", err
-		}
-		if len(added) == 0 {
+	added, err := addedMigrationFiles(ctx, repoRoot, baseOID, headOID)
+	if err != nil {
+		return "", err
+	}
+	if len(added) == 0 {
+		return headOID, nil
+	}
+	baseFiles, err := migrationTreeFiles(ctx, repoRoot, baseOID)
+	if err != nil {
+		return "", err
+	}
+	// A version is taken only by a tip file the delivery did NOT delete: a squash
+	// delivery can delete every old numbered file on the tip and replace it with a
+	// single renumbered baseline, which must not collide with the version it frees.
+	// headOID already carries the delivery's own deletions (applied directly, or
+	// replayed onto baseOID), so the files still present there, other than the ones
+	// the delivery itself just added, are exactly the tip files that survived.
+	headFiles, err := migrationTreeFiles(ctx, repoRoot, headOID)
+	if err != nil {
+		return "", err
+	}
+	addedByDelivery := make(map[string]struct{}, len(added))
+	for _, name := range added {
+		addedByDelivery[name] = struct{}{}
+	}
+	taken := map[int]struct{}{}
+	next := 0
+	for _, name := range headFiles {
+		if _, isNew := addedByDelivery[name]; isNew {
 			continue
 		}
-		baseFiles, err := migrationTreeFiles(ctx, repoRoot, baseOID, dir)
-		if err != nil {
-			return "", err
-		}
-		// A version is taken only by a tip file the delivery did NOT delete: a squash
-		// delivery can delete every old numbered file on the tip and replace it with a
-		// single renumbered baseline, which must not collide with the version it frees.
-		// headOID already carries the delivery's own deletions (applied directly, or
-		// replayed onto baseOID), so the files still present there, other than the ones
-		// the delivery itself just added, are exactly the tip files that survived.
-		headFiles, err := migrationTreeFiles(ctx, repoRoot, headOID, dir)
-		if err != nil {
-			return "", err
-		}
-		addedByDelivery := make(map[string]struct{}, len(added))
-		for _, name := range added {
-			addedByDelivery[name] = struct{}{}
-		}
-		taken := map[int]struct{}{}
-		next := 0
-		for _, name := range headFiles {
-			if _, isNew := addedByDelivery[name]; isNew {
-				continue
-			}
-			if version, _, ok := parseMigrationName(name); ok {
-				taken[version] = struct{}{}
-				if version > next {
-					next = version
-				}
+		if version, _, ok := parseMigrationName(name); ok {
+			taken[version] = struct{}{}
+			if version > next {
+				next = version
 			}
 		}
-		tipKinds, tipSource := latestAlertsKinds(ctx, repoRoot, baseOID, dir, baseFiles)
+	}
+	tipKinds, tipSource := latestAlertsKinds(ctx, repoRoot, baseOID, baseFiles)
 
-		for _, name := range added {
-			version, suffix, ok := parseMigrationName(name)
-			if !ok {
-				continue
+	for _, name := range added {
+		version, suffix, ok := parseMigrationName(name)
+		if !ok {
+			continue
+		}
+		if _, collides := taken[version]; !collides {
+			taken[version] = struct{}{}
+			if version > next {
+				next = version
 			}
-			if _, collides := taken[version]; !collides {
-				taken[version] = struct{}{}
-				if version > next {
-					next = version
-				}
-				continue
+			continue
+		}
+		if tipKinds != nil {
+			content, err := blobContent(ctx, repoRoot, headOID, migrationDir+"/"+name)
+			if err != nil {
+				return "", err
 			}
-			if tipKinds != nil {
-				content, err := blobContent(ctx, repoRoot, headOID, dir+"/"+name)
-				if err != nil {
-					return "", err
+			if kinds, ok := alertsKinds(content); ok {
+				if missing := missingKinds(tipKinds, kinds); len(missing) > 0 {
+					return "", fmt.Errorf("%w: %s/%s would rebuild the alerts table without %s, present on the tip since %s",
+						merge.ErrMigrationKindsRegression, migrationDir, name, strings.Join(missing, ", "), tipSource)
 				}
-				if kinds, ok := alertsKinds(content); ok {
-					if missing := missingKinds(tipKinds, kinds); len(missing) > 0 {
-						return "", fmt.Errorf("%w: %s/%s would rebuild the alerts table without %s, present on the tip since %s",
-							merge.ErrMigrationKindsRegression, dir, name, strings.Join(missing, ", "), tipSource)
-					}
-				}
+			}
+		}
+		next++
+		for {
+			if _, used := taken[next]; !used {
+				break
 			}
 			next++
-			for {
-				if _, used := taken[next]; !used {
-					break
-				}
-				next++
-			}
-			taken[next] = struct{}{}
-			renames = append(renames, migrationRename{dir: dir, from: name, to: fmt.Sprintf("%04d_%s", next, suffix)})
 		}
+		taken[next] = struct{}{}
+		renames = append(renames, migrationRename{from: name, to: fmt.Sprintf("%04d_%s", next, suffix)})
 	}
 	if len(renames) == 0 {
 		return headOID, nil
@@ -136,12 +133,12 @@ func parseMigrationName(name string) (version int, suffix string, ok bool) {
 	return v, rest, true
 }
 
-// addedMigrationFiles lists the base names of files the delivery adds under dir between
+// addedMigrationFiles lists the base names of files the delivery adds under migrationDir between
 // baseOID and headOID, in path order (ascending by version for this naming scheme).
-func addedMigrationFiles(ctx context.Context, repoRoot, baseOID, headOID, dir string) ([]string, error) {
-	out, err := merge.RunGit(ctx, repoRoot, "diff", "--name-status", "--diff-filter=A", baseOID, headOID, "--", dir)
+func addedMigrationFiles(ctx context.Context, repoRoot, baseOID, headOID string) ([]string, error) {
+	out, err := merge.RunGit(ctx, repoRoot, "diff", "--name-status", "--diff-filter=A", baseOID, headOID, "--", migrationDir)
 	if err != nil {
-		return nil, fmt.Errorf("merge: list added migrations under %s: %w", dir, err)
+		return nil, fmt.Errorf("merge: list added migrations under %s: %w", migrationDir, err)
 	}
 	var names []string
 	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
@@ -158,11 +155,11 @@ func addedMigrationFiles(ctx context.Context, repoRoot, baseOID, headOID, dir st
 	return names, nil
 }
 
-// migrationTreeFiles lists the base names of files already under dir at commit.
-func migrationTreeFiles(ctx context.Context, repoRoot, commit, dir string) ([]string, error) {
-	out, err := merge.RunGit(ctx, repoRoot, "ls-tree", "-r", "--name-only", commit, "--", dir)
+// migrationTreeFiles lists the base names of files already under migrationDir at commit.
+func migrationTreeFiles(ctx context.Context, repoRoot, commit string) ([]string, error) {
+	out, err := merge.RunGit(ctx, repoRoot, "ls-tree", "-r", "--name-only", commit, "--", migrationDir)
 	if err != nil {
-		return nil, fmt.Errorf("merge: list migrations under %s: %w", dir, err)
+		return nil, fmt.Errorf("merge: list migrations under %s: %w", migrationDir, err)
 	}
 	var names []string
 	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
@@ -207,17 +204,17 @@ func alertsKinds(content string) ([]string, bool) {
 
 // latestAlertsKinds returns the kind catalog of the highest-versioned migration already
 // on the tip (baseOID) that rebuilds the alerts table, and that file's name as evidence.
-// It returns (nil, "") when the tip has no such rebuild in dir, meaning the regression
+// It returns (nil, "") when the tip has no such rebuild, meaning the regression
 // check does not apply there.
-func latestAlertsKinds(ctx context.Context, repoRoot, baseOID, dir string, baseFiles []string) ([]string, string) {
+func latestAlertsKinds(ctx context.Context, repoRoot, baseOID string, baseFiles []string) ([]string, string) {
 	for i := len(baseFiles) - 1; i >= 0; i-- {
 		name := baseFiles[i]
-		content, err := blobContent(ctx, repoRoot, baseOID, dir+"/"+name)
+		content, err := blobContent(ctx, repoRoot, baseOID, migrationDir+"/"+name)
 		if err != nil {
 			continue
 		}
 		if kinds, ok := alertsKinds(content); ok {
-			return kinds, dir + "/" + name
+			return kinds, migrationDir + "/" + name
 		}
 	}
 	return nil, ""
@@ -256,7 +253,7 @@ func commitMigrationRenames(ctx context.Context, repoRoot, headOID string, renam
 		return "", fmt.Errorf("merge: read tree for migration renumber: %w", err)
 	}
 	for _, r := range renames {
-		from := r.dir + "/" + r.from
+		from := migrationDir + "/" + r.from
 		info, err := merge.RunGit(ctx, repoRoot, "ls-tree", headOID, "--", from)
 		if err != nil {
 			return "", fmt.Errorf("merge: read %s for migration renumber: %w", from, err)
@@ -265,7 +262,7 @@ func commitMigrationRenames(ctx context.Context, repoRoot, headOID string, renam
 		if !ok {
 			return "", fmt.Errorf("merge: %s is missing from %s for migration renumber", from, headOID)
 		}
-		to := r.dir + "/" + r.to
+		to := migrationDir + "/" + r.to
 		if _, err := merge.RunGitEnv(ctx, repoRoot, env, "update-index", "--add", "--cacheinfo", mode+","+sha+","+to); err != nil {
 			return "", fmt.Errorf("merge: add %s for migration renumber: %w", to, err)
 		}

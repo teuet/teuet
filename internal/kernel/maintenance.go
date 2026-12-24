@@ -229,7 +229,7 @@ func (c command) sweepExpiry() error {
 }
 
 // sweepUnleasable cancels the queued runs no node can ever lease (SPEC §4.3). Sweep is also
-// the leader's first act on start, so runs left stuck before a restart are repaired the same
+// the kernel's first act on start, so runs left stuck before a restart are repaired the same
 // way; the dispatch_stall alert is derived from queued runs and clears once they leave the queue.
 func (c command) sweepUnleasable() error {
 	if c.s.cfg.Dispatch == nil {

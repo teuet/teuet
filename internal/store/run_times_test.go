@@ -9,21 +9,9 @@ import (
 )
 
 func TestMigrationRunTimesAndOldRows(t *testing.T) {
-	for _, backend := range []string{"SQLite", "Postgres"} {
-		t.Run(backend, func(t *testing.T) {
-			testMigrationRunTimesAndOldRows(t, backend)
-		})
-	}
-}
-
-func testMigrationRunTimesAndOldRows(t *testing.T, backend string) {
 	const runTimesMigration = "202612232345_run_times.sql"
 	ctx := t.Context()
-	driver, dsn, dir, scripts, dialect := "sqlite", ":memory:", "migrations", migrations, sqliteDialect
-	if backend == "Postgres" {
-		driver, dsn, dir, scripts, dialect = "pgx", testPostgresConfig(t).DSN, "pgmigrations", pgMigrations, postgresDialect
-	}
-	raw, err := sql.Open(driver, dsn)
+	raw, err := sql.Open("sqlite", ":memory:")
 	must(t, err)
 	raw.SetMaxOpenConns(1)
 	t.Cleanup(func() { must(t, raw.Close()) })
@@ -31,7 +19,7 @@ func testMigrationRunTimesAndOldRows(t *testing.T, backend string) {
 	// Apply main's migrations to simulate an existing ledger.
 	tx, err := raw.BeginTx(ctx, nil)
 	must(t, err)
-	entries, err := scripts.ReadDir(dir)
+	entries, err := migrations.ReadDir("migrations")
 	must(t, err)
 	_, err = tx.ExecContext(ctx, `CREATE TABLE schema_migrations (version BIGINT PRIMARY KEY)`)
 	must(t, err)
@@ -39,7 +27,7 @@ func testMigrationRunTimesAndOldRows(t *testing.T, backend string) {
 		if entry.Name() >= runTimesMigration {
 			continue
 		}
-		sqlBytes, readErr := scripts.ReadFile(dir + "/" + entry.Name())
+		sqlBytes, readErr := migrations.ReadFile("migrations/" + entry.Name())
 		must(t, readErr)
 		if _, err := tx.ExecContext(ctx, string(sqlBytes)); err != nil {
 			t.Fatalf("apply %s: %v", entry.Name(), err)
@@ -48,7 +36,7 @@ func testMigrationRunTimesAndOldRows(t *testing.T, backend string) {
 		if !ok {
 			t.Fatalf("parse version %s", entry.Name())
 		}
-		_, err = tx.ExecContext(ctx, dialect.bind("INSERT INTO schema_migrations(version) VALUES (?)"), version)
+		_, err = tx.ExecContext(ctx, "INSERT INTO schema_migrations(version) VALUES (?)", version)
 		must(t, err)
 	}
 	must(t, tx.Commit())
@@ -58,7 +46,7 @@ func testMigrationRunTimesAndOldRows(t *testing.T, backend string) {
 	// Seed objective, KR, dossier, artifact, three legacy runs, audit events, and an old probe row.
 	exec := func(q string, args ...any) {
 		t.Helper()
-		_, err := raw.ExecContext(ctx, dialect.bind(q), args...)
+		_, err := raw.ExecContext(ctx, q, args...)
 		must(t, err)
 	}
 	exec(`INSERT INTO objectives(id, title, priority, created_by, created_at) VALUES ('obj-1', 'Obj', 1, 'alice', ?)`, t0.UnixMicro())
@@ -79,7 +67,7 @@ func testMigrationRunTimesAndOldRows(t *testing.T, backend string) {
 	tx, err = raw.BeginTx(ctx, nil)
 	must(t, err)
 	defer tx.Rollback()
-	writer := &ledgerTx{ledgerReader: ledgerReader{tx: ledgerSQL{Tx: tx, dialect: dialect}}}
+	writer := &ledgerTx{ledgerReader: ledgerReader{tx: tx}}
 	for _, lease := range []struct {
 		eventID, runID, actorID domain.ID
 		wait                    time.Duration
@@ -101,7 +89,7 @@ func testMigrationRunTimesAndOldRows(t *testing.T, backend string) {
 	// Upgrade the populated ledger.
 	tx, err = raw.BeginTx(ctx, nil)
 	must(t, err)
-	_, err = applyMigrations(ctx, ledgerSQL{Tx: tx, dialect: dialect}, scripts, dir)
+	_, err = applyMigrations(ctx, tx, migrations, "migrations")
 	must(t, err)
 	must(t, tx.Commit())
 
@@ -109,7 +97,7 @@ func testMigrationRunTimesAndOldRows(t *testing.T, backend string) {
 	tx, err = raw.BeginTx(ctx, nil)
 	must(t, err)
 	defer tx.Rollback()
-	r := &ledgerReader{tx: ledgerSQL{Tx: tx, dialect: dialect}}
+	r := &ledgerReader{tx: tx}
 	runs, err := r.Runs(ctx, nil)
 	must(t, err)
 	byID := map[domain.ID]domain.Run{}
@@ -150,42 +138,41 @@ func testMigrationRunTimesAndOldRows(t *testing.T, backend string) {
 }
 
 func TestTokenReportStageWorkingAndWaiting(t *testing.T) {
-	testLedgerDialects(t, func(t *testing.T, open func() TeamDatabase) {
-		db := open()
-		ctx := t.Context()
-		d := makeDossier("alice-stage-times")
-		insertDossiers(t, db, d)
-		t0 := testTime
-		must(t, db.Update(ctx, func(tx Tx) error {
-			waited := domain.Run{
-				ID: "run-waited", DossierID: &d.ID, Role: domain.RunWorker, Runtime: "claude", Model: new("m1"),
-				NodeID: "alice", LeaseEpoch: 1, IntentRev: 1,
-				QueuedAt: t0, LeasedAt: new(t0.Add(20 * time.Minute)), EndedAt: new(t0.Add(21 * time.Minute)),
-				Outcome: new(domain.RunSucceeded), Tokens: new(int64(100)),
-			}
-			must(t, tx.InsertRun(ctx, waited, event("ev-w", domain.EventRunQueued, domain.EntityRun, waited.ID)))
-			cancelled := domain.Run{
-				ID: "run-cancelled", DossierID: &d.ID, Role: domain.RunReviewer, Runtime: "claude", Model: new("m1"),
-				LeaseEpoch: 1, IntentRev: 1,
-				QueuedAt: t0, EndedAt: new(t0.Add(15 * time.Minute)),
-				Outcome: new(domain.RunCancelled), Tokens: new(int64(10)),
-			}
-			return tx.InsertRun(ctx, cancelled, event("ev-c", domain.EventRunQueued, domain.EntityRun, cancelled.ID))
-		}))
-		report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
-			return r.TokenReport(ctx, domain.TimeRange{From: t0, To: t0.Add(time.Hour)})
-		})
-		byStage := map[string]domain.TokenGroup{}
-		for _, g := range report.Stages {
-			byStage[g.Name] = g
+	open := reopenableLedger(t)
+	db := open()
+	ctx := t.Context()
+	d := makeDossier("alice-stage-times")
+	insertDossiers(t, db, d)
+	t0 := testTime
+	must(t, db.Update(ctx, func(tx Tx) error {
+		waited := domain.Run{
+			ID: "run-waited", DossierID: &d.ID, Role: domain.RunWorker, Runtime: "claude", Model: new("m1"),
+			NodeID: "alice", LeaseEpoch: 1, IntentRev: 1,
+			QueuedAt: t0, LeasedAt: new(t0.Add(20 * time.Minute)), EndedAt: new(t0.Add(21 * time.Minute)),
+			Outcome: new(domain.RunSucceeded), Tokens: new(int64(100)),
 		}
-		writing := byStage["first_writing"]
-		equal(t, *writing.WorkingSeconds, 60.0)
-		equal(t, *writing.WaitingSeconds, 1200.0)
-		review := byStage["review"]
-		if review.WorkingSeconds != nil {
-			t.Fatalf("cancelled review stage WorkingSeconds = %v, want nil", *review.WorkingSeconds)
+		must(t, tx.InsertRun(ctx, waited, event("ev-w", domain.EventRunQueued, domain.EntityRun, waited.ID)))
+		cancelled := domain.Run{
+			ID: "run-cancelled", DossierID: &d.ID, Role: domain.RunReviewer, Runtime: "claude", Model: new("m1"),
+			LeaseEpoch: 1, IntentRev: 1,
+			QueuedAt: t0, EndedAt: new(t0.Add(15 * time.Minute)),
+			Outcome: new(domain.RunCancelled), Tokens: new(int64(10)),
 		}
-		equal(t, *review.WaitingSeconds, 900.0)
+		return tx.InsertRun(ctx, cancelled, event("ev-c", domain.EventRunQueued, domain.EntityRun, cancelled.ID))
+	}))
+	report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
+		return r.TokenReport(ctx, domain.TimeRange{From: t0, To: t0.Add(time.Hour)})
 	})
+	byStage := map[string]domain.TokenGroup{}
+	for _, g := range report.Stages {
+		byStage[g.Name] = g
+	}
+	writing := byStage["first_writing"]
+	equal(t, *writing.WorkingSeconds, 60.0)
+	equal(t, *writing.WaitingSeconds, 1200.0)
+	review := byStage["review"]
+	if review.WorkingSeconds != nil {
+		t.Fatalf("cancelled review stage WorkingSeconds = %v, want nil", *review.WorkingSeconds)
+	}
+	equal(t, *review.WaitingSeconds, 900.0)
 }

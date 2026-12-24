@@ -11,10 +11,7 @@ import (
 )
 
 func TestRecordRoundTrips(t *testing.T) {
-	testLedgerDialects(t, testRecordRoundTrips)
-}
-
-func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
+	open := reopenableLedger(t)
 	ctx := t.Context()
 	db := open()
 	earlier := testTime.Add(-time.Hour)

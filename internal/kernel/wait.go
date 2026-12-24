@@ -332,8 +332,8 @@ func (wc waitContext) l2OffGoalEvent(ev domain.AuditRow) bool {
 	}
 }
 
-// checkWaitInbox reads outbox pages and matches them in the same ledger snapshot, so a lagging
-// replica cannot hide an item after its outbox cursor has been consumed.
+// checkWaitInbox reads outbox pages and matches them in the same ledger snapshot, so no item
+// hides behind an outbox cursor that has been consumed.
 func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner domain.ID, cursor int64, dossierID domain.ID) (waitCheck, error) {
 	at := utc(s.clock.Now())
 	wc, err := loadWaitContext(ctx, r, owner)

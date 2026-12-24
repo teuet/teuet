@@ -13,10 +13,6 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-type sqliteDB struct {
-	*ledgerDB
-}
-
 // OpenSQLite opens a local ledger and applies embedded migrations before returning (SPEC §11.1).
 func OpenSQLite(ctx context.Context, path string) (Database, error) {
 	inMemory := path == ":memory:"
@@ -74,7 +70,7 @@ func OpenSQLite(ctx context.Context, path string) (Database, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate ledger: %w", err)
 	}
-	return &sqliteDB{newLedger(db, sqliteDialect, false)}, nil
+	return newLedger(db, false), nil
 }
 
 // OpenSQLiteReadOnly opens an existing ledger file strictly read-only for demo serving (SPEC §14.4):
@@ -105,7 +101,7 @@ func OpenSQLiteReadOnly(ctx context.Context, path string) (Database, error) {
 		db.Close()
 		return nil, fmt.Errorf("open read-only ledger: %w", err)
 	}
-	return &sqliteDB{newLedger(db, sqliteDialect, true)}, nil
+	return newLedger(db, true), nil
 }
 
 // SQLiteSchemaVersion reports a standalone SQLite ledger file's applied migration count. It opens

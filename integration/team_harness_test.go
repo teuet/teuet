@@ -13,7 +13,6 @@ import (
 
 func teamServer(t *testing.T, cfg api.Config) *httptest.Server {
 	t.Helper()
-	cfg.Mode = "team"
 	apiServer, err := api.NewServer(cfg)
 	check(t, err)
 	server := httptest.NewServer(apiServer.Handler(api.TransportHTTP))

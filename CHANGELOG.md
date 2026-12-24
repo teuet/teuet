@@ -13,6 +13,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A worker runs by name only the tests of its own change and leaves whole packages to the required checks. A space whose worker or reviewer instruction was never edited gets the new text with the server update.
 - A review no longer sends work back for the worker's report or for a wish about process or length: such a finding is recorded and does not block. A space whose reviewer instruction was never edited gets the new text with the server update.
 - The host of a supervisor waits for its news itself and wakes the session once it is idle, with everything that came in one message; the session no longer runs `teuet l3 wait`, which stays for one that nobody hosts and no longer returns when an alert that stands already only changes its count. Update the server before the hosts: the first wait starts at the new `cursor` of the brief.
+- **Breaking: the ledger is always SQLite.** Postgres support is gone, with `--pg`, `--pg-replica`, `TEUET_PG`, `TEUET_PG_REPLICA`, leader election and read replicas. The last version with Postgres is 0.4.0. Nothing changes for a SQLite ledger.
 ### Fixed
 
 - With `isolate_user_config`, a Codex session can be resumed: a repair, a follow-up question or a returned worker continues where it stopped.

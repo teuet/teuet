@@ -558,7 +558,7 @@ func TestMetaRunOnTerminalDossierCancelled(t *testing.T) {
 }
 
 // TestStartupRepairClearsStuckRuns: runs left stuck before the fix shipped are repaired by the
-// first sweep a freshly started kernel runs as leader.
+// first sweep a freshly started kernel runs.
 func TestStartupRepairClearsStuckRuns(t *testing.T) {
 	ff := newFleetFixture(t) // the pre-fix scheduler never repairs anything
 	ff.probeModels(domain.ModelCapability{Name: "fake-model", Tier: domain.TierMid, Tags: []string{"rebase"}})

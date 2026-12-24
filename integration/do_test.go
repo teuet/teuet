@@ -248,7 +248,7 @@ func TestDoRemoteDetach(t *testing.T) {
 	repo := fleet.registerRepo(g)
 	const token = "fixture-do-token"
 	issueTeamToken(t, fleet.l0, owner, owner.ID, token, domain.TokenScope{})
-	server, err := api.NewServer(api.Config{Mode: "team", Service: fleet.l0, Clock: fleet.clock})
+	server, err := api.NewServer(api.Config{Service: fleet.l0, Clock: fleet.clock})
 	check(t, err)
 	remote := httptest.NewServer(server.Handler(api.TransportHTTP))
 	defer remote.Close()

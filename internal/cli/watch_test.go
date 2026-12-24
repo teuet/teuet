@@ -60,7 +60,7 @@ func startTestWatcher(t *testing.T, home string, s *operator, ticks <-chan time.
 	soon := s.requestScan()
 	go func() {
 		err := serve(ctx, []httpEndpoint{{listener, testAPIHandler(s)}}, func(ctx context.Context) error {
-			s.maintain(ctx, ticks, soon, io.Discard, nil)
+			s.maintain(ctx, ticks, soon, io.Discard)
 			return nil
 		})
 		listener.Close()

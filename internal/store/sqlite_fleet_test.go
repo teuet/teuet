@@ -69,10 +69,7 @@ func seedFleetBase(t *testing.T, db Database, now time.Time) (domain.Dossier, do
 }
 
 func TestFleetRecordRoundTripsAndReopen(t *testing.T) {
-	testLedgerDialects(t, testFleetRecordRoundTripsAndReopen)
-}
-
-func testFleetRecordRoundTripsAndReopen(t *testing.T, open func() TeamDatabase) {
+	open := reopenableLedger(t)
 	ctx := t.Context()
 	ids := &seqIDs{prefix: "ev"}
 	db := open()
@@ -395,10 +392,7 @@ func testFleetRecordRoundTripsAndReopen(t *testing.T, open func() TeamDatabase) 
 }
 
 func TestFleetRecordHeartbeatNonAuditAndLeaseExtension(t *testing.T) {
-	testLedgerDialects(t, testFleetRecordHeartbeatNonAuditAndLeaseExtension)
-}
-
-func testFleetRecordHeartbeatNonAuditAndLeaseExtension(t *testing.T, open func() TeamDatabase) {
+	open := reopenableLedger(t)
 	ctx := t.Context()
 	db := open()
 
@@ -578,13 +572,7 @@ func testFleetRecordHeartbeatNonAuditAndLeaseExtension(t *testing.T, open func()
 
 	// A standalone host can finish its first heartbeat after a worker starts.
 	must(t, db.RecordHeartbeat(ctx, domain.NodeHeartbeat{NodeID: node2.ID, Build: "worker", Instance: "worker-a", LastSeenAt: tHB1}, tExp2, nil))
-	observer, ok := db.(interface {
-		RecordObserverHeartbeat(context.Context, domain.ID, string, string, string, bool, time.Time) error
-	})
-	if !ok {
-		t.Fatal("store cannot distinguish standalone hosts from ordinary heartbeats")
-	}
-	must(t, observer.RecordObserverHeartbeat(ctx, node2.ID, "host", "", "", true, tHB2))
+	must(t, db.RecordObserverHeartbeat(ctx, node2.ID, "host", "", "", true, tHB2))
 	hb := readValue(t, db, func(r Reader) (domain.NodeHeartbeat, error) { return r.NodeHeartbeat(ctx, node2.ID) })
 	if hb.Instance != "worker-a" || hb.Build != "worker" || hb.LastSeenAt != tHB1 || hb.Draining {
 		t.Fatal("observer displaced the worker")

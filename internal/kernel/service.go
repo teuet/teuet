@@ -143,13 +143,6 @@ func read[T any](ctx context.Context, db store.Store, load func(store.Reader) (T
 	return result, nil
 }
 
-func (s *service) viewDB() store.Store {
-	if s.cfg.ReadDB != nil {
-		return s.cfg.ReadDB
-	}
-	return s.db
-}
-
 func authenticated(actor domain.Principal) bool {
 	if strings.TrimSpace(string(actor.ID)) == "" || strings.HasPrefix(string(actor.ID), invitePrefix) {
 		return false

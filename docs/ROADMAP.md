@@ -102,12 +102,12 @@ Validate additional planning, routing and observation needs with independent use
 
 Prove shared operation across machines and repositories when the workload warrants it (P3).
 
-- Onboard a teammate on another machine, exercise remote publication and test Postgres failover with shared CAS.
+- Onboard a teammate on another machine and exercise remote publication.
 - Move existing workloads individually with owner approval if the trial succeeds.
 - Before several owners share a fleet, a login or quota failure of a pool must notify the owner of the node, while today it notifies the owner of the item (`openPoolCircuitForError`).
 - Before a held publish, delete or message is available, it must open an authorization question to the item's owner ([SPEC §4.10](SPEC.md#410-side-effect-fencing-and-idempotency)).
 
-**Exit** — Two machines deliver across two repositories on a shared genome, and failover preserves one writer and rejects stale publishes.
+**Exit** — Two machines deliver across two repositories on a shared genome, and stale publishes are rejected.
 
 ## Out of scope
 

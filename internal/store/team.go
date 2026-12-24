@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 
@@ -71,11 +72,11 @@ func (r *ledgerReader) L3Heartbeats(ctx context.Context) ([]domain.L3Heartbeat, 
 // forward, and owner is kept current in case a principal ID were ever reassigned (it is not, in
 // practice, but the row should never claim a stale owner).
 func (s *ledgerDB) RecordL3Heartbeat(ctx context.Context, principalID domain.ID, owner domain.ID, at time.Time) error {
-	return s.heartbeat(ctx, func(tx ledgerSQL) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO l3_heartbeats (principal_id, owner, last_seen_at)
 			VALUES (?, ?, ?)
 			ON CONFLICT(principal_id) DO UPDATE SET owner = excluded.owner,
-				last_seen_at = `+tx.scalarMax()+`(l3_heartbeats.last_seen_at, excluded.last_seen_at)`,
+				last_seen_at = max(l3_heartbeats.last_seen_at, excluded.last_seen_at)`,
 			principalID, owner, at.UnixMicro())
 		if err != nil {
 			return fmt.Errorf("record l3 heartbeat %q: %w", principalID, err)
