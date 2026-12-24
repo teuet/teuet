@@ -808,9 +808,9 @@ Humans set a total order over Objectives; ready work is served in the order of �
 Each records who, when and why. What a person set, only that person changes. What an L3 set is a default for other L3s and L2 (§4.2) unless pinned, and a person who may change the item (§7.1) can always change it. Dependencies given when an item is filed belong to nobody.
 
 ### 7.4 Inbox
-**Sources:** Asks, audit findings that wait for L3 (§5.3), detector alerts, the daily relayed-verdict digest. Items that share a `root_cause_key` merge into one that lists the affected dossiers; resolving the cause resolves it. There is **no** per-person cap on pending items.
+**Sources:** Asks, audit findings that wait for L3 (§5.3), detector alerts, the daily relayed-verdict digest. In digests, items that share a `root_cause_key` count as one; resolving the cause resolves it. What waits for a member is decided once, by the status lines (§14.1). There is **no** per-person cap on pending items.
 
-**Supervisor-first delivery.** The operational Asks `post_merge_regression:`, `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:`, `merge_retry_limit:` and work requests (§7.1) go to the supervisor first, except P0 Asks and Asks on irreversible items. The owner sees them and can answer throughout, but they stay out of the owner's decision count, notifications and digests until there is no supervisor, the supervisor is absent (§5.1), four hours pass, or the supervisor hands the question over (§4.5). L0 then sends one notification with the reason, respecting quiet hours.
+**Supervisor-first delivery.** The operational Asks `post_merge_regression:`, `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:`, `merge_retry_limit:` and work requests (§7.1) go to the supervisor first, except P0 Asks and Asks on irreversible items. The owner sees them and can answer throughout, but they stay out of what only the person can settle (§14.1), notifications and digests until there is no supervisor, the supervisor is absent (§5.1), four hours pass, or the supervisor hands the question over (§4.5). L0 then sends one notification with the reason, respecting quiet hours.
 
 **Tiers:**
 
@@ -833,7 +833,7 @@ Delivery runs the notifier command (§12.1); each request names the `recipient` 
 | With the next wake or after 30 minutes | One summary of at most 40 lines: ordinary closings, settlements by L2 or a rule, runtime changes |
 
 - An update of a standing alert is no event unless its kind or addressee changes or it becomes more urgent; every upstream change is one.
-- An answer holds the status lines (§14.1), also of all open decisions, one notice for each remark, transfer, word and answer, and the next cursor. `events` names the items among them with news that no Ask, alert, finding or notice of the answer tells, except a stop, a transfer or a wait: the status shows those while they stand. The line of a group of audit findings keeps its `root` while any of them is open. `--timeout` exits with a distinct status (never 0, 1 or 2) and does not move the cursor past unreported events.
+- An answer holds the status lines (§14.1) of what woke it and all that wait for the member, one notice for each remark, transfer, word and answer, and the next cursor. `events` names the items among them with news that no Ask, alert, finding or notice of the answer tells, except a stop, a transfer or a wait: the status shows those while they stand. The line of a group of audit findings keeps its `root` while any of them is open. `--timeout` exits with a distinct status (never 0, 1 or 2) and does not move the cursor past unreported events.
 - A token revoked during the wait gets 403 and nothing else.
 - It is for a session that nobody hosts; the host of a hosted L3 keeps this wait itself (§8.3).
 
@@ -847,7 +847,7 @@ Delivery runs the notifier command (§12.1); each request names the `recipient` 
 ### 7.6 Delegates and offline continuity
 - Each human sets a time zone, a **deputy** to whom Ask timeouts MAY route, and optionally `notification_prefs.quiet`, a local `"HH:MM-HH:MM"` window that may wrap past midnight. It holds P1 and FYI items, never a P0 push (§7.4).
 - Each member has exactly one supervisor. Its principal has the member's ID and the kind `l3`, and every text that names it says so (`alice (supervisor)`). Only authentication (§9.2) leads from a token to the member. Rows of earlier versions may hold another name of the supervisor; they stay as they are and are read as that member's.
-- L0 generates an L3 brief on demand (open escalations, findings, Asks, KR progress) from which a fresh session resumes.
+- L0 generates an L3 brief on demand (what waits for the member, KR progress) from which a fresh session resumes.
 - Every authenticated call of an L3 sets its `last_seen_at`, unaudited. The Fleet view shows each member's L3 as **active**, **idle** (after 2 h, as in §5.1) or **not connected**.
 
 ### 7.7 Ledger selection and onboarding
@@ -953,7 +953,7 @@ L0 tracks the hosted instance apart from the worker, and neither refreshes or di
 
 **Words to a supervisor.** `teuet say --to <member> "<text>"`, by a person or another member's supervisor, needs no item. L0 refuses a secret, redacts the text and records it with author, time and a handle `say-<n>`. Words of anybody but the member are a `request`, never an order. Every brief lists them in full until `teuet say --close <handle> "<where it went>"`.
 
-**Journal and brief.** `teuet l3 journal set --expected-version <version> [--ready]` stores stdin (up to 256 KiB) as the next append-only version in `l3_journals`. Use `--expected-version 0` for the first save. `--ready` marks it fit for compaction and rotation, and is refused while an open handle is not named in it. `teuet l3 brief` holds the open words (never cut), the rules for supervisors (§6.5), the latest journal (body capped at 4000 bytes), the space page (§1.4) and others' recent changes to it, kernel summaries (top 5 per list), and the outbox `cursor` it was read at; the target is **10 KiB** of JSON, for which the intent guidance gives way first.
+**Journal and brief.** `teuet l3 journal set --expected-version <version> [--ready]` stores stdin (up to 256 KiB) as the next append-only version in `l3_journals`. Use `--expected-version 0` for the first save. `--ready` marks it fit for compaction and rotation, and is refused while an open handle is not named in it. `teuet l3 brief` holds the open words (never cut), the rules for supervisors (§6.5), the latest journal (body capped at 4000 bytes), the space page (§1.4) and others' recent changes to it, the first 5 status lines that wait for the member and their total (§14.1), other kernel summaries (top 5 per list), and the outbox `cursor` it was read at; the target is **10 KiB** of JSON, for which the intent guidance gives way first, then others' changes, then the last of those lines.
 
 **Context management.** The host applies `context_policy` on its own clock. Thresholds on context left: soft at **35%**, or at `context_remind_tokens` in use when that comes first; hard at **12%**. Both need a known window (K7). A session that nobody hosts can apply them itself.
 
@@ -1212,7 +1212,7 @@ Before teuet 1.0 any release may break a contract, with a note in the release no
 | Publisher | Required handshake `contract_version: "1.0"`, kind `publisher` |
 | Message verifier and verifier scripts | Separate commands, neither has a wire version |
 | Policy pack | Archive `format: "teuet.policy_pack/v1"`, independent of genome revision |
-| HTTP API | `/api/v1`, with `contract_version: 5` on versioned views (§14.2) |
+| HTTP API | `/api/v1`, with `contract_version: 6` on versioned views (§14.2) |
 | Events watch | HTTP v1, no separate event version (§11.2) |
 | Operator and node MCP | JSON-RPC 2.0, protocol `2024-11-05`, server version `1`, no separate tool version |
 | Action tokens | HTTP v1, no separate token version |
@@ -1286,9 +1286,11 @@ Human writes in views: verdicts, Ask answers, proposal approval and rollback, pa
 
 **Outcome** of a confirmed item, named by L0: `reviewed` (no outside target), `published` (files at an external place, with `version` when known), `operated` (an operation) or `merged`. Only a merge reads as landed.
 
-**Status lines** are computed by L0 for `teuet status`, `teuet show`, `l3 wait` and Work (K4), in the groups needs you, stopped, running, waiting, quota, longest standing first.
+**Status lines** are computed by L0 for one member and their supervisor (K4), in the groups needs you, stopped, running, waiting, quota, longest standing first. `teuet status`, `teuet show`, Work, Activity > Decisions (`GET /api/v1/views/attention`), the L3 brief and `l3 wait` show the same lines, with the same name, reason and next step.
+- **What waits for a member** is their lines in "needs you" and "stopped": what is addressed to them, their items that wait for a decision or stopped, and their KRs whose items all landed. What names no person is everybody's. An item that needs another member stands under "waiting" with that name.
+- **Who goes first.** Only the person settles an authorization, an irreversible risk, a question that needs their own knowledge, or an Ask that the supervisor handed over or does not have (§7.4). The supervisor goes first with everything else.
 - Each live item has one line: title, ID, why, since when, what comes next. A waiting one names what it waits for and its state; an Ask with the supervisor (§7.4) says so.
-- An Ask or P0/P1 alert or finding moves its one item to "needs you", or has its own line for none or several.
+- An Ask or P0/P1 alert or finding moves its one item to "needs you", or has its own line for none or several. The line of an item with several names a question that only the person can settle first, then any other question, then an alert or finding, and counts the rest.
 - The reason of a stop comes from evidence of the current goal revision (failed tests with the first error lines, the first P0/P1 finding, or what the run said last), redacted and at most 300 characters; unreadable evidence is named (K7).
 - Without `--all` at most 60 lines are printed and the rest counted; `--since` keeps changes. `teuet status` also counts failed reviewer repairs and continued sessions of 24 hours, and warns of a hosted supervisor without a session or brief.
 - `teuet status --people` and the Work People view have one line per member: running items, who waits on whom, next due date, critical path, and "at risk" when an item is past due or depends on an unreleased one due later or past due.

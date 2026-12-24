@@ -175,6 +175,10 @@ export function getBoard(opts) {
   return requestJSON("/api/v1/views/board", opts);
 }
 
+export function getAsk(id, opts) {
+  return requestJSON(`/api/v1/asks/${encodeURIComponent(id)}`, opts);
+}
+
 export function getAttention(opts) {
   return requestJSON("/api/v1/views/attention", opts);
 }

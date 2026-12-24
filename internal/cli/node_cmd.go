@@ -49,11 +49,11 @@ func (r remoteLedger) RetireNode(ctx context.Context, _ domain.Principal, req ke
 	return r.commandClient.RetireNode(ctx, req)
 }
 
-func readNow(ctx context.Context, ledger operatorLedger, all bool) (domain.NowView, error) {
+func readNow(ctx context.Context, s *operator, all bool) (domain.NowView, error) {
 	if all {
-		return ledger.NowAll(ctx)
+		return s.l0.NowAll(ctx, s.actor.ID)
 	}
-	return ledger.Now(ctx)
+	return s.l0.Now(ctx, s.actor.ID)
 }
 
 // neverStarted reports a node that has not heartbeated yet (freshly joined): it is not unhealthy,

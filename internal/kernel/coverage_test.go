@@ -33,6 +33,6 @@ func TestCoverageGaps(t *testing.T) {
 
 func TestNowCarriesCoverage(t *testing.T) {
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
-	v := unwrap(New(&testStore{}, clock, &sequentialIDs{}, Config{}, nil, nil).Now(t.Context()))(t)
+	v := unwrap(New(&testStore{}, clock, &sequentialIDs{}, Config{}, nil, nil).Now(t.Context(), owner.ID))(t)
 	equal(t, "budget gap is reported", v.Coverage[0].Area, "cost")
 }

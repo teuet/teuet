@@ -99,7 +99,7 @@ func (f *teamClientFake) DenyVerdict(_ context.Context, req kernel.DenyVerdictRe
 
 func (f *teamClientFake) L3Brief(_ context.Context, owner domain.ID) (domain.L3Brief, error) {
 	f.brief = owner
-	return domain.L3Brief{Owner: owner, AsOf: testTime, OpenAsks: []domain.Ask{{Question: "Resume the review"}}}, nil
+	return domain.L3Brief{Owner: owner, AsOf: testTime, Waiting: []domain.StatusLine{{Title: "Resume the review"}}}, nil
 }
 
 func (f *teamClientFake) TeamView(_ context.Context, filter kernel.TeamFilter) (domain.TeamView, error) {

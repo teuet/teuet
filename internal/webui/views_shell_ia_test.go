@@ -34,10 +34,10 @@ func TestShellFourDestinationsRedirectsAndBadge(t *testing.T) {
 		// a plain delivery awaiting confirmation would be L3's job, not the owner's.
 		owner := make([]map[string]any, waiting.Load())
 		for i := range owner {
-			owner[i] = map[string]any{"kind": "ask", "ask_id": fmt.Sprintf("ask-%d", i), "ask_kind": "irreversible_risk",
-				"title": fmt.Sprintf("item %d", i), "question": "Proceed?", "options": []string{}}
+			owner[i] = map[string]any{"group": "needs_you", "why": "ask", "next": "answer", "ref": fmt.Sprintf("ask-%d", i),
+				"title": fmt.Sprintf("item %d", i), "question": "Proceed?", "ask": map[string]any{"kind": "irreversible_risk", "options": []string{}}}
 		}
-		writeTestJSON(w, http.StatusOK, map[string]any{"items": owner, "owner": owner, "l3": []any{}})
+		writeTestJSON(w, http.StatusOK, map[string]any{"owner": owner, "l3": []any{}})
 	})
 	mux.HandleFunc("/api/v1/events/stream", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

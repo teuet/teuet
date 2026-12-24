@@ -47,7 +47,7 @@ func TestRiskIrreversibleConfirmsOnProbeWithoutHuman(t *testing.T) {
 	d = f.dossier(d.ID)
 	equal(t, "probe confirms", d.State, domain.DossierConfirmed)
 	equal(t, "basis", *d.ConfirmBasis, domain.ConfirmProbe)
-	board := unwrap(f.svc.BoardView(t.Context()))(t)
+	board := unwrap(f.svc.BoardView(t.Context(), owner.ID))(t)
 	steps := board.Lanes[0].KeyResults[0].Rows[0].Pipeline
 	confirm := steps[len(steps)-1]
 	if confirm.Stage != domain.StageConfirm || confirm.EndedAt == nil || !confirm.EndedAt.Equal(*d.ConfirmedAt) {

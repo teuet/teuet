@@ -301,7 +301,7 @@ func TestStatusSaysWhatIsWrongWithTheSupervisor(t *testing.T) {
 	shown := func(want string) {
 		t.Helper()
 		equal(t, "l3 status", unwrap(f.svc.L3Status(t.Context(), owner))(t).Problem, want)
-		warnings := unwrap(f.svc.Now(t.Context()))(t).Warnings
+		warnings := unwrap(f.svc.Now(t.Context(), owner.ID))(t).Warnings
 		if want == "" {
 			equal(t, "warnings", len(warnings), 0)
 		} else if len(warnings) != 1 || warnings[0] != "supervisor of "+string(owner.ID)+" on node node-a: "+want {

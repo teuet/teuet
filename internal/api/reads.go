@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -23,16 +24,26 @@ const (
 	waitMaxTimeout     = 10 * time.Minute
 )
 
+// member is whose status a caller reads.
+func member(auth domain.AuthenticatedPrincipal) domain.ID {
+	return cmp.Or(auth.Owner, auth.Principal.ID)
+}
+
 func (rt router) reads() {
 	svc := rt.cfg.Service
-	query(rt, "GET /api/v1/views/now", viewerReads, func(r *http.Request, _ domain.AuthenticatedPrincipal) (domain.NowView, error) {
+	query(rt, "GET /api/v1/views/now", viewerReads, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.NowView, error) {
 		if r.URL.Query().Get("all") == "true" {
-			return svc.NowAll(r.Context())
+			return svc.NowAll(r.Context(), member(auth))
 		}
-		return svc.Now(r.Context())
+		return svc.Now(r.Context(), member(auth))
 	})
 	readView(rt, "GET /api/v1/views/goals", svc.GoalsView)
-	readView(rt, "GET /api/v1/views/board", svc.BoardView)
+	query(rt, "GET /api/v1/views/board", viewerReads, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.BoardView, error) {
+		return svc.BoardView(r.Context(), member(auth))
+	})
+	query(rt, "GET /api/v1/asks/{id}", planners, func(r *http.Request, _ domain.AuthenticatedPrincipal) (domain.Ask, error) {
+		return svc.Ask(r.Context(), domain.ID(r.PathValue("id")))
+	})
 	readView(rt, "GET /api/v1/views/evolution", svc.EvolutionView)
 	query(rt, "GET /api/v1/rules", planners, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.RuleSummary, error) {
 		return svc.Rules(r.Context())

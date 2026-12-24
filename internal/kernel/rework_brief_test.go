@@ -93,30 +93,11 @@ func TestReworkBriefCarriesRejectReasonAndNoCommitIsExplained(t *testing.T) {
 	d = unwrap(svc.Dossier(ctx, d.ID))(t)
 	equal(t, "parked on l3", d.WaitingOn, domain.WaitL3)
 
-	brief := unwrap(svc.L3Brief(ctx, owner, owner.ID))(t)
-	var found *domain.Ask
-	for i := range brief.OpenAsks {
-		if slicesContainsID(brief.OpenAsks[i].DossierIDs, d.ID) {
-			found = &brief.OpenAsks[i]
-			break
-		}
-	}
-	if found == nil {
-		t.Fatalf("expected an open Ask explaining the rework-cap stall; brief asks = %+v", brief.OpenAsks)
-	}
+	found := openAskFor(t, svc, ctx, d.ID)
 	if !strings.Contains(found.Question, noCommitMessage) {
 		t.Fatalf("rework-cap ask missing the run's final message; got %q", found.Question)
 	}
 	if !strings.Contains(found.Question, rejectReason) {
 		t.Fatalf("rework-cap ask missing the latest human reject reason; got %q", found.Question)
 	}
-}
-
-func slicesContainsID(ids []domain.ID, want domain.ID) bool {
-	for _, id := range ids {
-		if id == want {
-			return true
-		}
-	}
-	return false
 }

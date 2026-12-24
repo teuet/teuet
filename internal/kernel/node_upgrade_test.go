@@ -41,7 +41,7 @@ func TestFleetShowsNodeVersionAndTarget(t *testing.T) {
 		},
 	}))(t)
 
-	view := unwrap(ff.svc.Now(ctx))(t)
+	view := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	equal(t, "fleet-wide target version", view.TargetVersion, "v0.2.0")
 	nodes := *view.Nodes.Value
 	if len(nodes) != 1 {

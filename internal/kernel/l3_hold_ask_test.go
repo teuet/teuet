@@ -56,12 +56,12 @@ func (f l3HoldFixture) createDossier(t *testing.T) domain.Dossier {
 func openAskFor(t *testing.T, svc Service, ctx context.Context, id domain.ID) domain.Ask {
 	t.Helper()
 	brief := unwrap(svc.L3Brief(ctx, owner, owner.ID))(t)
-	for i := range brief.OpenAsks {
-		if slicesContainsID(brief.OpenAsks[i].DossierIDs, id) {
-			return brief.OpenAsks[i]
+	for _, line := range brief.Waiting {
+		if line.DossierID == id && line.Ask != nil {
+			return *line.Ask
 		}
 	}
-	t.Fatalf("expected an open Ask for dossier %s; brief asks = %+v", id, brief.OpenAsks)
+	t.Fatalf("expected an open Ask for dossier %s; brief = %+v", id, brief.Waiting)
 	return domain.Ask{}
 }
 
@@ -160,7 +160,7 @@ func TestHoldAskRetry(t *testing.T) {
 
 			unwrap(f.svc.AnswerAsk(f.ctx, owner, AskAnswer{AskID: ask.ID, Option: retry}))(t)
 			equal(t, "waiting on after retry", unwrap(f.svc.Dossier(f.ctx, d.ID))(t).WaitingOn, domain.WaitNone)
-			equal(t, "open Asks after retry", len(unwrap(f.svc.L3Brief(f.ctx, owner, owner.ID))(t).OpenAsks), 0)
+			equal(t, "open Asks after retry", len(unwrap(f.svc.L3Brief(f.ctx, owner, owner.ID))(t).Waiting), 0)
 
 			for range 2 { // the first stop resumes, the second wakes L2
 				pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)

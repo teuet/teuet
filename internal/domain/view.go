@@ -6,7 +6,7 @@ import (
 )
 
 // ReadContractVersion identifies the visibility contract shared by CLI and web SPA (SPEC §14.2).
-const ReadContractVersion = 5
+const ReadContractVersion = 6
 
 // Reading contains a value or an unavailable reason, with freshness and basis when known (SPEC §14.2).
 // Value is a pointer so a known empty collection or zero can be distinguished from missing data.
@@ -184,7 +184,6 @@ type NowView struct {
 	Deadlines       []DueEntry                  `json:"deadlines,omitempty"`
 	ContractVersion int                         `json:"contract_version"`
 	AsOf            time.Time                   `json:"as_of"`
-	SupervisorAsks  []Ask                       `json:"supervisor_asks,omitempty"`
 	Inbox           Reading[[]InboxGroup]       `json:"inbox"`
 	Waiting         Reading[[]DossierWait]      `json:"waiting"`
 	ActiveRuns      Reading[[]ActiveRun]        `json:"active_runs"`

@@ -716,7 +716,7 @@ func TestSharedBranchRegistrationGuardsAndNoRegistrationDefault(t *testing.T) {
 	}
 
 	// 3. Warning is shown on Now() (teuet status) and Join when 2+ nodes serve an unregistered repo.
-	now, err := x.f.l0.Now(x.f.ctx())
+	now, err := x.f.l0.Now(x.f.ctx(), "")
 	check(t, err)
 	if len(now.Warnings) != 1 || !strings.Contains(now.Warnings[0], "each will merge for itself") || !strings.Contains(now.Warnings[0], `main:git=`) {
 		t.Fatalf("Now().Warnings = %v, want 1 shared-target warning", now.Warnings)
@@ -748,7 +748,7 @@ func TestSharedBranchRegistrationGuardsAndNoRegistrationDefault(t *testing.T) {
 		Targets: []domain.PublicationTarget{{Branch: "refs/heads/main"}},
 	})
 	check(t, err)
-	now, err = x.f.l0.Now(x.f.ctx())
+	now, err = x.f.l0.Now(x.f.ctx(), "")
 	check(t, err)
 	if len(now.Warnings) != 0 {
 		t.Fatalf("Now().Warnings after main:local = %v, want empty", now.Warnings)

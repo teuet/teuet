@@ -49,7 +49,7 @@ func TestKROutlookOwnerAndETA(t *testing.T) {
 		}
 	}
 	assertOutlook(goals.Objectives[0].KeyResults[1])
-	board := unwrap(f.svc.BoardView(t.Context()))(t)
+	board := unwrap(f.svc.BoardView(t.Context(), owner.ID))(t)
 	assertOutlook(board.Lanes[0].KeyResults[1].Progress)
 
 	t.Run("lifecycle", func(t *testing.T) {
@@ -71,7 +71,7 @@ func TestKROutlookOwnerAndETA(t *testing.T) {
 			d = f.dossier(d.ID)
 			equal(t, "dossier state", d.State, state)
 			goals := unwrap(f.svc.GoalsView(ctx))(t)
-			board := unwrap(f.svc.BoardView(ctx))(t)
+			board := unwrap(f.svc.BoardView(ctx, owner.ID))(t)
 			for _, progress := range []domain.KRProgress{goals.Objectives[0].KeyResults[1], board.Lanes[0].KeyResults[1].Progress} {
 				owner, eta := readKROutlook(t, progress)
 				if state == domain.DossierCancelled {

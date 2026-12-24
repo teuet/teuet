@@ -109,7 +109,7 @@ func (f *testKernel) KnownHistory(context.Context) ([]domain.KnownVersion, error
 	return []domain.KnownVersion{}, nil
 }
 
-func (f *testKernel) Now(context.Context) (domain.NowView, error) {
+func (f *testKernel) Now(context.Context, domain.ID) (domain.NowView, error) {
 	return domain.NowView{ContractVersion: domain.ReadContractVersion, AsOf: testTime}, nil
 }
 

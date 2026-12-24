@@ -481,7 +481,7 @@ func TestIdleCycleWritesNoEventsAndStaysFresh(t *testing.T) {
 		if a, o, _ := cycle(); a != 0 || o != 0 {
 			t.Fatalf("idle cycle wrote %d audit and %d outbox rows", a, o)
 		}
-		view, err := l0.Now(ctx)
+		view, err := l0.Now(ctx, "")
 		if err != nil || view.Repositories.Value == nil || len(*view.Repositories.Value) != 1 {
 			t.Fatalf("Now repositories = %+v, %v", view.Repositories, err)
 		}

@@ -985,8 +985,7 @@ const preMergeProbeFlakeRootCause = "pre_merge_probe_flaky:"
 // on this delivery and then passed on L0's one re-run (SPEC §4.5, pre-merge leg): the
 // delivery proceeds normally, and the check is flagged as a finding for L3 to fix the test. This
 // is a passive record, not an Ask: nothing about a flaky test needs anyone's decision, and only an
-// open Ask gates waitingForAsk or reaches the owner's Needs-you list (domain.AttentionItem.
-// NeedsOwner), so the mark must never become one. Dedupes per (dossier, check id) against the
+// open Ask gates waitingForAsk or reaches the person first (domain.Ask.NeedsPerson), so the mark must never become one. Dedupes per (dossier, check id) against the
 // dossier's own audit trail, so a repeat evaluation of the same delivery never records the same
 // check twice.
 func (c command) notePreMergeFlakes(d domain.Dossier, checks []domain.ID, receipts map[domain.ID][]domain.ID) (domain.Dossier, error) {

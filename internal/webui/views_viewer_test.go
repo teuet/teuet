@@ -67,10 +67,11 @@ func (f *viewerFixture) dossierView(id string) map[string]any {
 
 func (f *viewerFixture) attention() map[string]any {
 	owner := []any{map[string]any{
-		"kind": "ask", "ask_id": "ask-1", "dossier_id": viewerDosID, "handle": viewerHandle,
-		"title": "Proceed with the irreversible merge?", "question": "Proceed with the irreversible merge?", "options": []string{"approve", "hold"},
+		"group": "needs_you", "why": "ask", "next": "answer", "ref": "ask-1", "dossier_id": viewerDosID, "handle": viewerHandle,
+		"title": "Proceed with the irreversible merge?", "question": "Proceed with the irreversible merge?",
+		"ask": map[string]any{"id": "ask-1", "options": []string{"approve", "hold"}},
 	}}
-	return map[string]any{"items": owner, "owner": owner, "l3": []any{}}
+	return map[string]any{"owner": owner, "l3": []any{}}
 }
 
 func (f *viewerFixture) start(t *testing.T) *httptest.Server {

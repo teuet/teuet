@@ -1,0 +1,181 @@
+package kernel
+
+import (
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/teuet/teuet/internal/audit"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
+)
+
+// TestEveryViewSaysTheSameWaits puts one of each kind into a ledger and compares what waits for a
+// person, their supervisor and another member in every view: the same lines, word for word.
+func TestEveryViewSaysTheSameWaits(t *testing.T) {
+	f := newStatusFixture(t)
+	svc := f.svc.(*service)
+	ctx, at := t.Context(), f.clock.at
+	alice, bob := aliceOwner, domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	aliceL3 := domain.Principal{ID: alice.ID, Kind: domain.PrincipalL3}
+	bobL3 := domain.Principal{ID: bob.ID, Kind: domain.PrincipalL3}
+	routeTestSupervisor(t, f.fixture, aliceL3, alice.ID)
+	routeTestSupervisor(t, f.fixture, bobL3, bob.ID)
+	cursor := waitCursor(t, f.fixture)
+	kr := unwrap(f.svc.CreateKeyResult(ctx, alice, f.kr.ObjectiveID, "All landed"))(t)
+	kr.Owner = alice.ID
+	put(&f.db.tx.krs, kr.ID, kr)
+	item := func(id, who domain.ID, state domain.DossierState, on domain.WaitingOn, deps ...domain.ID) domain.Dossier {
+		d := f.item(id, state, on, deps...)
+		d.Owner = who
+		put(&f.db.tx.dossiers, id, d)
+		return d
+	}
+	open := func(a domain.Ask, who domain.ID) domain.Ask {
+		return unwrap(f.svc.OpenAsk(ctx, alice, AskRequest{
+			Kind: a.Kind, Addressee: who, DossierIDs: a.DossierIDs, Question: a.Question, Options: a.Options,
+		}))(t)
+	}
+	alert := func(cause string, who domain.ID, items ...domain.ID) domain.ID {
+		observed, _, err := audit.ObserveAlert(ctx, &f.db.tx, f.ids, l0, domain.Alert{
+			Kind: domain.AlertOverdue, RootCauseKey: cause, Addressee: who, Tier: domain.InboxP1,
+			Message: "Overdue", DossierIDs: items,
+		}, at)
+		check(t, err)
+		return observed.ID
+	}
+
+	item("approve", alice.ID, domain.DossierDelivered, domain.WaitHuman)
+	conflict := item("conflict", alice.ID, domain.DossierRunning, domain.WaitNone)
+	for range domain.WakeRules[domain.WakeMergeConflict].Times {
+		conflict.Attempts = append(conflict.Attempts, domain.Attempt{IntentRev: conflict.Intent.Rev, CountsAgainstBudget: true})
+	}
+	put(&f.db.tx.dossiers, conflict.ID, conflict)
+	unwrap(write(ctx, svc, l0, func(c command) (domain.Dossier, error) {
+		return c.reworkMergeConflict(conflict, domain.SideEffect{RunID: "merge", Reason: merge.ReasonRebaseConflict}, []string{"release.txt"})
+	}))(t)
+	item("escalated", alice.ID, domain.DossierRunning, domain.WaitL3)
+	f.endRun(item("failed", alice.ID, domain.DossierRunning, domain.WaitNone), domain.RunWorker, domain.RunFailed, "out of ideas")
+	item("dropped", alice.ID, domain.DossierCancelled, domain.WaitNone)
+	item("orphan", alice.ID, domain.DossierOpen, domain.WaitDeps, "dropped")
+	item("audited", alice.ID, domain.DossierRunning, domain.WaitNone)
+	findings := unwrap(audit.New(f.ids).SubmitFindings(ctx, &f.db.tx,
+		domain.Run{ID: "auditor", Role: domain.RunAuditor, PolicyPackVer: "policy-v1"},
+		[]audit.FindingDraft{{DossierID: "audited", Category: domain.AuditOverBuilding, Severity: domain.SeverityP0,
+			EvidenceRefs: []string{"evidence"}, RecommendedAction: "Trim it."}}, at))(t)
+	equal(t, "findings written", len(findings), 1)
+	item("late", alice.ID, domain.DossierOpen, domain.WaitNode)
+	alert("alert-item", alice.ID, "late")
+	alone := alert("alert-alone", alice.ID)
+	sharedAlert := alert("alert-shared", "operator")
+	item("risky", alice.ID, domain.DossierRunning, domain.WaitNone)
+	alert("alert-risky", alice.ID, "risky")
+	risky := ask("", "Delete it?", "risky")
+	risky.Kind = domain.AskIrreversibleRisk
+	risky = open(risky, alice.ID)
+	item("shared", alice.ID, domain.DossierRunning, domain.WaitHuman)
+	open(ask("ask-bob", "Bob, which way?", "shared"), bob.ID)
+	item("bobs", bob.ID, domain.DossierDelivered, domain.WaitHuman)
+	landed := item("landed", alice.ID, domain.DossierConfirmed, domain.WaitNone)
+	landed.KRID = kr.ID
+	put(&f.db.tx.dossiers, landed.ID, landed)
+
+	for _, tc := range []struct {
+		person, supervisor domain.Principal
+		want               map[domain.ID]string
+	}{
+		{alice, aliceL3, map[domain.ID]string{
+			"approve": "L3 decision approve", "conflict": "L3 ask answer", "escalated": "L3 decision decide",
+			"failed": "L3 failed decide", "orphan": "L3 waiting decide", "audited": "L3 finding acknowledge",
+			"late": "L3 alert look", alone: "L3 alert look", sharedAlert: "L3 alert look",
+			"risky": "person ask answer", kr.ID: "L3 kr_landed close",
+		}},
+		{bob, bobL3, map[domain.ID]string{
+			"shared": "L3 ask answer", "bobs": "L3 decision approve", sharedAlert: "L3 alert look",
+		}},
+	} {
+		t.Run(string(tc.person.ID), func(t *testing.T) {
+			member := tc.person.ID
+			attention := unwrap(f.svc.AttentionView(ctx, tc.supervisor, member))(t)
+			personAttention := unwrap(f.svc.AttentionView(ctx, tc.person, ""))(t)
+			if !reflect.DeepEqual(attention, personAttention) {
+				t.Fatalf("person attention = %+v, supervisor attention = %+v", personAttention, attention)
+			}
+			got := map[domain.ID]string{}
+			for who, lines := range map[string][]domain.StatusLine{"person": attention.Owner, "L3": attention.L3} {
+				for _, l := range lines {
+					got[l.Key()] = fmt.Sprintf("%s %s %s", who, l.Why, l.Next)
+				}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("waits = %v\nwant %v", got, tc.want)
+			}
+
+			status := unwrap(f.svc.Now(ctx, member))(t).Status
+			if board := unwrap(f.svc.BoardView(ctx, member))(t).Status; !reflect.DeepEqual(status, board) {
+				t.Errorf("status = %+v\nboard = %+v", status, board)
+			}
+			waiting := waitsForMember(status, member)
+			for _, l := range status {
+				if l.Group == domain.StatusNeedsYou && !l.WaitsForMember(member) {
+					t.Errorf("%s stands under needs you for %s", l.Key(), member)
+				}
+			}
+			byKey := map[domain.ID]domain.StatusLine{}
+			for _, l := range waiting {
+				byKey[l.Key()] = l
+			}
+			same := func(view string, lines []domain.StatusLine, n int) {
+				t.Helper()
+				equal(t, view+" count", n, len(waiting))
+				for _, l := range lines {
+					if !reflect.DeepEqual(l, byKey[l.Key()]) {
+						t.Errorf("%s has %+v\nstatus has %+v", view, l, byKey[l.Key()])
+					}
+				}
+			}
+			if l, ok := byKey["risky"]; member == alice.ID && (!ok || l.Ask == nil || l.Ref != risky.ID || l.More != 1) {
+				t.Errorf("risky = %+v, want its question and one more", l)
+			}
+			same("attention", append(attention.Owner, attention.L3...), len(got))
+			brief := unwrap(f.svc.L3Brief(ctx, tc.supervisor, member))(t)
+			same("brief", brief.Waiting, brief.Totals.Waiting.Total)
+
+			wake := unwrap(f.svc.WaitInbox(ctx, tc.supervisor, WaitInboxRequest{Cursor: cursor}))(t)
+			same("wake", wake.Open, len(wake.Open))
+			if member == alice.ID {
+				line := lineOf(wake.Status, conflict.ID)
+				if line == nil || line.Ask == nil || line.SupervisorSince == nil || !strings.Contains(line.Question, "release.txt") {
+					t.Fatalf("conflict did not wake the supervisor with its question: %+v", line)
+				}
+			}
+			for _, l := range wake.Status {
+				if !reflect.DeepEqual(l, byKey[l.Key()]) {
+					t.Errorf("woke for %+v\nstatus has %+v", l, byKey[l.Key()])
+				}
+			}
+			for _, l := range waiting {
+				if (l.Why == "ask" || l.Why == "alert" || l.Why == "finding") && lineOf(wake.Status, l.Key()) == nil {
+					t.Errorf("%s woke nobody", l.Key())
+				}
+			}
+		})
+	}
+
+	// Alice sees whom her item waits for, and Bob's question does not stand with hers.
+	for _, l := range unwrap(f.svc.Now(ctx, alice.ID))(t).Status {
+		if l.DossierID == "shared" && (l.Group != domain.StatusWaiting || l.Member != bob.ID) {
+			t.Errorf("shared = %+v, want it to wait for bob", l)
+		}
+	}
+}
+
+func lineOf(lines []domain.StatusLine, key domain.ID) *domain.StatusLine {
+	for i := range lines {
+		if lines[i].Key() == key {
+			return &lines[i]
+		}
+	}
+	return nil
+}

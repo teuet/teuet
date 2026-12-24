@@ -21,12 +21,14 @@ type projection struct {
 	view domain.NowView
 }
 
-func (p *projection) Now(context.Context) (domain.NowView, error) {
+func (p *projection) Now(context.Context, domain.ID) (domain.NowView, error) {
 	view := p.view
 	view.Status = domain.NonNilSlice(view.Status)
 	return view, nil
 }
-func (p *projection) NowAll(ctx context.Context) (domain.NowView, error) { return p.Now(ctx) }
+func (p *projection) NowAll(ctx context.Context, member domain.ID) (domain.NowView, error) {
+	return p.Now(ctx, member)
+}
 
 func measured[T any](value T) domain.Reading[T] {
 	return domain.Measured(value, testTime)

@@ -148,7 +148,7 @@ func TestEfficiencyPriorWindowAndUncappedBudget(t *testing.T) {
 	// With no spend cap configured, Now reports BudgetCapped=false and an unavailable budget,
 	// never a sentinel amount, through the same kernel read the CLI and web clients use.
 	svc := kernel.New(db, &fixedClock{at: asOf}, &seqIDs{}, kernel.Config{}, nil, nil)
-	now, err := svc.Now(t.Context())
+	now, err := svc.Now(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

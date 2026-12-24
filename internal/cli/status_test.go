@@ -122,7 +122,9 @@ func TestShortcutsThatFailedAreShown(t *testing.T) {
 
 type oldServer struct{ operatorLedger }
 
-func (oldServer) Now(context.Context) (domain.NowView, error) { return domain.NowView{}, nil }
+func (oldServer) Now(context.Context, domain.ID) (domain.NowView, error) {
+	return domain.NowView{}, nil
+}
 
 func TestStatusSaysWhoHasAnAsk(t *testing.T) {
 	line := domain.StatusLine{Group: domain.StatusNeedsYou, Ref: "ask-1", Title: "Review the retry logs?", Why: "ask", Next: "answer", Since: testTime}

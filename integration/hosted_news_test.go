@@ -2,17 +2,28 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/api"
+	"github.com/teuet/teuet/internal/audit"
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/merge"
+	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/cdp"
+	"github.com/teuet/teuet/internal/webui"
 )
 
 type hostedBriefFailure struct {
@@ -46,7 +57,7 @@ func TestHostWithItsOwnHomeWaitsForItsMember(t *testing.T) {
 	f := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{})
 	service := &hostedBriefFailure{Service: f.l0, heartbeat: make(chan struct{}, 1)}
 	service.fail.Store(true)
-	server := teamServer(t, api.Config{Service: service, Clock: f.clock})
+	server := teamServer(t, api.Config{Service: service, Clock: f.clock, Outbox: f.db, WebUI: webui.Handler()})
 	t.Cleanup(server.CloseClientConnections) // a wait of the killed host may still be open
 	bin, err := buildTeuet()
 	check(t, err)
@@ -59,6 +70,21 @@ func TestHostWithItsOwnHomeWaitsForItsMember(t *testing.T) {
 		return p
 	}
 	other, host := join("carol"), join("dave")
+	person := domain.Principal{ID: "dave", Kind: domain.PrincipalHuman}
+	create := func(member domain.Principal, title string) domain.Dossier {
+		t.Helper()
+		d, err := f.l0.CreateDossier(t.Context(), member, domain.DossierDraft{
+			Owner: member.ID, Intent: domain.IntentDraft{Goal: title},
+		})
+		check(t, err)
+		return d
+	}
+	d := create(person, "Publish the release")
+	late := create(person, "Finish the release checklist")
+	audited := create(person, "Review the release scope")
+	conflict := create(person, "Merge the release notes")
+	carol := domain.Principal{ID: "carol", Kind: domain.PrincipalHuman}
+	otherItem := create(carol, "Review the transfer")
 	check(t, os.WriteFile(filepath.Join(host.home, "node.json"), []byte(`{"host_l3":{"member":"dave","runtime":"claude"}}`), 0o600))
 
 	path := t.TempDir()
@@ -117,8 +143,200 @@ func TestHostWithItsOwnHomeWaitsForItsMember(t *testing.T) {
 		t.Fatalf("the host watches another inbox: %s", news)
 	}
 
+	otherCursor := decodeJSON[domain.L3Brief](t, other.run("l3", "brief", "--json")).Cursor
+	alert := func(item domain.Dossier, message string) {
+		t.Helper()
+		f.update(func(tx store.Tx) error {
+			_, _, err := audit.ObserveAlert(t.Context(), tx, f.ids, owner, domain.Alert{
+				Kind: domain.AlertOverdue, RootCauseKey: "release-overdue:" + string(item.ID), Addressee: item.Owner,
+				Tier: domain.InboxP1, Message: message, DossierIDs: []domain.ID{item.ID},
+			}, f.clock.Now())
+			return err
+		})
+	}
+	alert(otherItem, "Transfer is overdue")
+	alert(late, "Checklist is overdue")
+	alert(d, "Release is overdue")
+	ask, err := f.l0.OpenAsk(t.Context(), owner, kernel.AskRequest{
+		Addressee: person.ID, Kind: domain.AskAuthorization, DossierIDs: []domain.ID{d.ID},
+		Question: "Authorize the release?", Options: []string{"approve", "deny"},
+	})
+	check(t, err)
+	finding := f.submitFinding(audited, domain.SeverityP0)
+	f.reportAttentionMergeConflict(conflict)
+
+	type waitCase struct {
+		item                        domain.Dossier
+		why, next, nextText, reason string
+	}
+	daveWaits := []waitCase{
+		{d, "ask", "answer", "answer it", ask.Question},
+		{late, "alert", "look", "look into it", "Checklist is overdue"},
+		{audited, "finding", "acknowledge", "acknowledge or dismiss it", finding.RecommendedAction},
+		{conflict, "ask", "answer", "answer it", "release-notes.txt"},
+	}
+	carolWaits := []waitCase{{otherItem, "alert", "look", "look into it", "Transfer is overdue"}}
+	lineFor := func(lines []domain.StatusLine, id domain.ID) *domain.StatusLine {
+		i := slices.IndexFunc(lines, func(l domain.StatusLine) bool { return l.DossierID == id })
+		if i < 0 {
+			return nil
+		}
+		return &lines[i]
+	}
+	status := func(p *cliFixture, options ...string) []domain.StatusLine {
+		t.Helper()
+		return decodeJSON[struct {
+			Status []domain.StatusLine
+		}](t, p.run(append(options, "status", "--json")...)).Status
+	}
+	checkLines := func(label string, got, want []domain.StatusLine, waits, excluded []waitCase) {
+		t.Helper()
+		for _, tc := range waits {
+			if actual, expected := lineFor(got, tc.item.ID), lineFor(want, tc.item.ID); expected == nil || !reflect.DeepEqual(actual, expected) {
+				t.Errorf("%s for %s = %+v, status has %+v", label, tc.item.ID, actual, expected)
+			}
+		}
+		for _, tc := range excluded {
+			if line := lineFor(got, tc.item.ID); line != nil {
+				t.Errorf("%s includes another member's item: %+v", label, line)
+			}
+		}
+	}
+	daveStatus, carolStatus := status(host), status(other)
+	sides := []struct {
+		cli             *cliFixture
+		person          domain.Principal
+		lines           []domain.StatusLine
+		waits, excluded []waitCase
+	}{
+		{host, person, daveStatus, daveWaits, carolWaits},
+		{other, carol, carolStatus, carolWaits, daveWaits},
+	}
+	for _, side := range sides {
+		member := side.person.ID
+		rendered := strings.Split(string(side.cli.run("status", "--text")), "\n")
+		for _, tc := range side.waits {
+			line := lineFor(side.lines, tc.item.ID)
+			if line == nil || !line.WaitsForMember(member) || line.Why != tc.why || line.Next != tc.next ||
+				!strings.Contains(line.Question, tc.reason) {
+				t.Fatalf("%s status for %s = %+v", member, tc.item.ID, line)
+			}
+			if !slices.ContainsFunc(rendered, func(row string) bool {
+				return strings.Contains(row, line.Title) && strings.Contains(row, tc.reason) &&
+					strings.Contains(row, "next: "+tc.nextText)
+			}) {
+				t.Errorf("%s CLI did not render %s with %q and %q", member, line.Title, tc.reason, tc.nextText)
+			}
+		}
+		for _, tc := range side.excluded {
+			if line := lineFor(side.lines, tc.item.ID); line == nil || line.WaitsForMember(member) {
+				t.Fatalf("%s status includes another member's wait: %+v", member, line)
+			}
+		}
+		profileBytes, err := os.ReadFile(filepath.Join(side.cli.home, "remote.json"))
+		check(t, err)
+		profile := decodeJSON[struct {
+			TokenDir string `json:"token_dir"`
+		}](t, profileBytes)
+		l3Token := filepath.Join(side.cli.home, profile.TokenDir, "l3.token")
+		if got := status(side.cli, "--token-file", l3Token); !reflect.DeepEqual(got, side.lines) {
+			t.Errorf("%s supervisor and person see different status lines", member)
+		}
+		brief := decodeJSON[domain.L3Brief](t, side.cli.run("l3", "brief", "--json"))
+		checkLines(string(member)+" brief", brief.Waiting, side.lines, side.waits, side.excluded)
+	}
+	line := lineFor(daveStatus, d.ID)
+	if line.Ref != ask.ID || line.More != 1 {
+		t.Fatalf("status did not show the question before the alert: %+v", line)
+	}
+	if line := lineFor(daveStatus, conflict.ID); line.SupervisorSince == nil {
+		t.Fatalf("conflict did not go to Dave's supervisor: %+v", line)
+	}
+
+	var news domain.WaitInboxResult
+	host.poll("the four waits in the hosted wake", func() bool {
+		return json.Unmarshal([]byte(state("l3-news-dave.json")), &news) == nil &&
+			!slices.ContainsFunc(daveWaits, func(tc waitCase) bool {
+				return lineFor(news.Status, tc.item.ID) == nil || lineFor(news.Open, tc.item.ID) == nil
+			})
+	})
+	checkLines("Dave hosted wake", news.Status, daveStatus, daveWaits, carolWaits)
+	checkLines("Dave hosted open", news.Open, daveStatus, daveWaits, carolWaits)
+	carolWake := decodeJSON[domain.WaitInboxResult](t, other.run("l3", "wait", "--after", strconv.FormatInt(otherCursor, 10), "--json"))
+	checkLines("Carol wake", carolWake.Status, carolStatus, carolWaits, daveWaits)
+	checkLines("Carol open", carolWake.Open, carolStatus, carolWaits, daveWaits)
+
+	t.Run("browser", func(t *testing.T) {
+		bin := cdp.RequireChromium(t)
+		for _, side := range sides {
+			t.Run(string(side.person.ID), func(t *testing.T) {
+				page := cdp.Start(t, t.Context(), bin)
+				page.AllowBootstrap401(true)
+				token := "fixture-browser-token-" + string(side.person.ID)
+				_, err := f.l0.IssueToken(t.Context(), side.person, kernel.IssueTokenRequest{
+					Principal: side.person, Owner: side.person.ID, TokenHash: api.TokenHash(token),
+				})
+				check(t, err)
+				page.Navigate(t, server.URL+"/#/work")
+				page.WaitSelector(t, "#login-token-input")
+				page.SetInput(t, "#login-token-input", token)
+				page.Click(t, "#modal-root form button[type=submit]")
+				for _, view := range []struct{ route, rows string }{
+					{"work", ".now-row[data-group=needs_you]"},
+					{"activity/decisions", "[data-attention-item], .decisions-l3-row"},
+				} {
+					showBrowserView(t, page, view.route)
+					for _, tc := range side.waits {
+						line := lineFor(side.lines, tc.item.ID)
+						match := fmt.Sprintf("el => [%q,%q,%q].every(text => el.textContent.includes(text))",
+							line.Title, tc.reason, tc.nextText)
+						if tc.item.ID == d.ID {
+							match = fmt.Sprintf("el => (%s)(el) && el.textContent.includes('(+1)')", match)
+						}
+						page.Wait(t, fmt.Sprintf(`[...document.querySelectorAll(%q)].some(%s)`, view.rows, match))
+					}
+					for _, tc := range side.excluded {
+						if page.Eval(t, fmt.Sprintf(`[...document.querySelectorAll(%q)].some(el => el.textContent.includes(%q))`,
+							view.rows, tc.reason)) != false {
+							t.Errorf("%s shows another member's wait for %s", view.route, tc.item.ID)
+						}
+					}
+				}
+			})
+		}
+	})
+
 	// The host takes this answer for an empty journal.
 	if _, stderr, err := host.invoke("l3", "journal", "show"); err == nil || !strings.Contains(stderr, "(current version is 0)") {
 		t.Fatalf("missing journal: %v, %q", err, stderr)
 	}
+}
+
+// Start at the last permitted merge attempt and let L0 record the conflict and open the question.
+func (f *m2Fleet) reportAttentionMergeConflict(d domain.Dossier) {
+	f.t.Helper()
+	for range domain.WakeRules[domain.WakeMergeConflict].Times {
+		d.Attempts = append(d.Attempts, domain.Attempt{IntentRev: d.Intent.Rev, CountsAgainstBudget: true})
+	}
+	d = f.recordSnapshot(d)
+	const nonce = "merge-attention-fixture"
+	run := f.insertRun(domain.Run{
+		DossierID: &d.ID, IntentRev: d.Intent.Rev, Role: domain.RunMerge, Runtime: m1Runtime,
+		NodeID: "merge-node", LeaseEpoch: 1, LeaseNonceHash: dispatch.LeaseNonceHash(nonce),
+		RouterStateVer: "router-v1", PolicyPackVer: d.PolicyPackVer,
+	})
+	target := "refs/heads/main"
+	op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target)
+	f.update(func(tx store.Tx) error {
+		return tx.InsertSideEffect(f.ctx(), domain.SideEffect{
+			OpID: op, DossierID: d.ID, RunID: run.ID, IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: target,
+			State: domain.SideEffectRequested, RequestedAt: f.clock.Now(), UpdatedAt: f.clock.Now(),
+			NodeID: run.NodeID, LeaseEpoch: run.LeaseEpoch, LeaseNonceHash: run.LeaseNonceHash,
+		}, f.event(domain.EventSideEffectRequested, domain.EntitySideEffect, domain.ID(op), &d.ID))
+	})
+	_, err := f.l0.RecordSideEffect(f.ctx(), nodePrincipal(run.NodeID), kernel.RecordSideEffectRequest{
+		OpID: op, RunID: run.ID, LeaseEpoch: run.LeaseEpoch, LeaseNonce: nonce,
+		State: domain.SideEffectFenceRejected, Reason: merge.ReasonRebaseConflict, ConflictPaths: []string{"release-notes.txt"},
+	})
+	check(f.t, err)
 }

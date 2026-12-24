@@ -21,13 +21,6 @@ export const messages = {
   "activity.decisions.needsYouSub": { en: "Only what only you can settle: an irreversible risk, an authorization hold, or a question only you can answer", zh: "只有你能决定的事项：不可逆风险、授权搁置，或只有你能回答的问题" },
   "activity.decisions.l3Handling": { en: "L3 is handling", zh: "L3 正在处理" },
   "activity.decisions.l3Empty": { en: "Nothing for L3 to handle right now.", zh: "L3 目前没有要处理的事项。" },
-  // L3 phrasing for the "L3 is handling" lines (one per attention.AttentionKind): never "waiting for you" —
-  // that phrase is reserved for the owner's "Needs you" queue (lib/messages/attention.js).
-  "activity.decisions.l3Kind.confirm": { en: "Delivery · L3 confirming", zh: "交付 · L3 确认中" },
-  "activity.decisions.l3Kind.conflict": { en: "Delivery · L3 resolving", zh: "交付 · L3 处理中" },
-  "activity.decisions.l3Kind.finding": { en: "Audit finding · L3 deciding", zh: "审计发现 · L3 裁定中" },
-  "activity.decisions.l3Kind.ask": { en: "Ask · L3 answering", zh: "询问 · L3 回答中" },
-  "activity.decisions.l3Kind.kr_landed": { en: "KR done-looking · L3 confirming", zh: "KR 看似已完成 · L3 确认中" },
   "team.did.cancel": { en: "Cancelled", zh: "已取消" },
   "team.did.cancelN": { en: "{n} items cancelled", zh: "{n} 项已取消" },
   "team.did.reactivate": { en: "Reactivated", zh: "已重新激活" },

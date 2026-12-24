@@ -15,7 +15,7 @@ func TestIdleAttentionNamesTheLastLandedItem(t *testing.T) {
 	}
 	delivered := domain.Dossier{ID: "d-new", Owner: "other", State: domain.DossierDelivered, Delivery: &domain.Delivery{DeliveredAt: at.Add(-time.Hour)}}
 	last := func(dossiers ...domain.Dossier) *domain.LandedRow {
-		return buildAttentionView(dossiers, nil, nil, nil, "me", at).Idle.LastLanded
+		return buildAttentionView(workFacts{asOf: at, dossiers: dossiers}, "me").Idle.LastLanded
 	}
 
 	got := last(confirmed("c-mid", 5*time.Hour), delivered, confirmed("c-old", 71*time.Hour), confirmed("c-future", -time.Hour),

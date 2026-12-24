@@ -109,9 +109,8 @@ func TestSupervisorAskDeliveryOverTime(t *testing.T) {
 						equal(t, "held digest count", digest.ItemCount, 0)
 					}
 				}
-				view := unwrap(ff.svc.Now(ctx))(t)
-				equal(t, "held question list", len(view.SupervisorAsks), 1)
-				equal(t, "owner inbox count", len(*view.Inbox.Value), 0)
+				view := unwrap(ff.svc.Now(ctx, aliceOwner.ID))(t)
+				equal(t, "held question", view.Status[0].SupervisorSince != nil, true)
 				want = "The supervisor is absent."
 				if mode == "four_hours" {
 					want = "The question has been open for four hours."

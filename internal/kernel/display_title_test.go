@@ -20,11 +20,11 @@ func TestEveryViewUsesTheDisplayTitle(t *testing.T) {
 	f.start(d, domain.RunWorker)
 
 	got := map[string]string{}
-	now := unwrap(f.svc.Now(ctx))(t)
+	now := unwrap(f.svc.Now(ctx, owner.ID))(t)
 	for _, r := range *now.ActiveRuns.Value {
 		got["now active run"] = r.Title
 	}
-	board := unwrap(f.svc.BoardView(ctx))(t)
+	board := unwrap(f.svc.BoardView(ctx, owner.ID))(t)
 	for _, lane := range board.Lanes {
 		for _, kr := range lane.KeyResults {
 			for _, cell := range kr.Rows {
@@ -35,7 +35,7 @@ func TestEveryViewUsesTheDisplayTitle(t *testing.T) {
 	for _, n := range unwrap(f.svc.GoalsView(ctx))(t).DAG {
 		got["goals"] = n.Title
 	}
-	for _, it := range unwrap(f.svc.AttentionView(ctx, owner, owner.ID))(t).Items {
+	for _, it := range unwrap(f.svc.AttentionView(ctx, owner, owner.ID))(t).L3 {
 		got["attention"] = it.Title
 	}
 	got["team steer"] = teamSteer(domain.Steer{DossierID: d.ID}, d).DossierTitle

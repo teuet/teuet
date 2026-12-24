@@ -345,7 +345,7 @@ func TestWorkRequestFlows(t *testing.T) {
 
 		att := unwrap(wf.svc.AttentionView(ctx, wf.bob, wf.bob.ID))(t)
 		equal(t, "bob sees request in attention owner list", len(att.Owner), 1)
-		equal(t, "bob attention ask id", att.Owner[0].AskID, ask.ID)
+		equal(t, "bob attention ask id", att.Owner[0].Ref, ask.ID)
 
 		// Alice does not see Bob's request in her own attention list.
 		aliceAtt := unwrap(wf.svc.AttentionView(ctx, wf.alice, wf.alice.ID))(t)

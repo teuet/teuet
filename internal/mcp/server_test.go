@@ -102,13 +102,13 @@ func (f *fakeKernel) OpenAsk(_ context.Context, _ domain.Principal, req kernel.A
 	return domain.Ask{Kind: req.Kind, Question: req.Question, DossierIDs: req.DossierIDs}, nil
 }
 
-func (f *fakeKernel) Now(context.Context) (domain.NowView, error) {
+func (f *fakeKernel) Now(context.Context, domain.ID) (domain.NowView, error) {
 	f.nowCalls++
 	f.now.ContractVersion = domain.ReadContractVersion
 	return f.now, nil
 }
 
-func (f *fakeKernel) NowAll(context.Context) (domain.NowView, error) {
+func (f *fakeKernel) NowAll(context.Context, domain.ID) (domain.NowView, error) {
 	f.nowCalls++
 	f.now.ContractVersion = domain.ReadContractVersion
 	return f.now, nil

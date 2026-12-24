@@ -57,7 +57,7 @@ func putCASArtifact(t *testing.T, objects cas.Store, kind domain.ArtifactType, b
 
 func designStepOf(t *testing.T, ff *fleetFixture, id domain.ID) (domain.PipelineStep, bool) {
 	t.Helper()
-	board := unwrap(ff.svc.BoardView(t.Context()))(t)
+	board := unwrap(ff.svc.BoardView(t.Context(), owner.ID))(t)
 	for _, lane := range board.Lanes {
 		for _, kr := range lane.KeyResults {
 			for _, cell := range kr.Rows {

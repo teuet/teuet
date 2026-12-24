@@ -452,7 +452,8 @@ func (c command) sweepDigests() error {
 	if err := routeAsks(c.ctx, c.tx, asks, c.at); err != nil {
 		return err
 	}
-	tx := ownerDigestTx{c.tx, asks}
+	// What the supervisor goes first with is no news for the person.
+	tx := routedAsksTx{c.tx, slices.DeleteFunc(asks, func(a domain.Ask) bool { return a.SupervisorSince != nil })}
 	addressees, err := c.digestAddressees()
 	if err != nil {
 		return err

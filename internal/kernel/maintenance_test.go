@@ -298,7 +298,7 @@ func TestSweepExemptionsAutomaticReactivationAndNow(t *testing.T) {
 			},
 		},
 	}
-	view := unwrap(f.svc.Now(ctx))(t)
+	view := unwrap(f.svc.Now(ctx, owner.ID))(t)
 	equal(t, "contract", view.ContractVersion, domain.ReadContractVersion)
 	equal(t, "snapshot time", view.AsOf, start)
 	equal(t, "active run", (*view.ActiveRuns.Value)[0].ID, run.ID)
@@ -361,7 +361,7 @@ func TestNowReturnsMeasuredEmptyAndUnavailableBudget(t *testing.T) {
 	ctx := t.Context()
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	svc := New(&testStore{}, clock, &sequentialIDs{}, Config{}, nil, nil)
-	v := unwrap(svc.Now(ctx))(t)
+	v := unwrap(svc.Now(ctx, owner.ID))(t)
 	if v.Inbox.Value == nil || *v.Inbox.Value == nil || *v.Inbox.Basis != domain.BasisMeasured ||
 		v.ActiveRuns.Value == nil || *v.ActiveRuns.Value == nil || *v.ActiveRuns.Basis != domain.BasisMeasured {
 		t.Fatal("empty collections should be measured empty lists")
@@ -399,7 +399,7 @@ func TestNowActiveRunsExcludeNeverLeased(t *testing.T) {
 	leased := f.start(f.create(), domain.RunWorker)
 	queued := domain.Run{ID: "queued-coordinator", Role: domain.RunCoordinator, QueuedAt: utc(f.clock.at)}
 	f.db.tx.runs[queued.ID] = queued
-	view := unwrap(f.svc.Now(t.Context()))(t)
+	view := unwrap(f.svc.Now(t.Context(), owner.ID))(t)
 	runs := *view.ActiveRuns.Value
 	equal(t, "only leased run is active", len(runs), 1)
 	equal(t, "leased run shown", runs[0].ID, leased.ID)

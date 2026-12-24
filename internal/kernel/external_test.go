@@ -290,7 +290,7 @@ func TestExternalPlace(t *testing.T) {
 	if _, err := add("external:../notes"); err == nil {
 		t.Fatal("a path was accepted as the name of an external place")
 	}
-	now := unwrap(ff.svc.Now(ctx))(t)
+	now := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	if !slices.ContainsFunc(*now.Repositories.Value, func(r domain.RepositoryStatus) bool { return r.RepoID == place.ID && r.Name == "external:notes" }) {
 		t.Fatalf("listed repositories = %+v", *now.Repositories.Value)
 	}

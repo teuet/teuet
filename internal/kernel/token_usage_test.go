@@ -126,7 +126,7 @@ func TestSupervisorTokensOfAnItem(t *testing.T) {
 	}
 	noted := func() bool {
 		t.Helper()
-		for _, line := range unwrap(f.svc.Now(ctx))(t).Status {
+		for _, line := range unwrap(f.svc.Now(ctx, owner.ID))(t).Status {
 			if line.DossierID == a.ID {
 				return line.Tokens != nil
 			}

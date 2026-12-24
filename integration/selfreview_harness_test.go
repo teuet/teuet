@@ -197,26 +197,32 @@ func (f *m2Fleet) findings(id domain.ID) []domain.AuditFinding {
 
 func (f *m2Fleet) seedFinding(d domain.Dossier, state domain.FindingState) domain.AuditFinding {
 	f.t.Helper()
+	finding := f.submitFinding(d, domain.SeverityP1)
+	if state != domain.FindingOpen {
+		for _, action := range []domain.FindingState{domain.FindingAcknowledged, state} {
+			next, err := f.l0.DecideFinding(f.ctx(), owner, kernel.DecideFindingRequest{FindingID: finding.ID, Action: action})
+			check(f.t, err)
+			finding = next
+		}
+	}
+	return finding
+}
+
+func (f *m2Fleet) submitFinding(d domain.Dossier, severity domain.Severity) domain.AuditFinding {
+	f.t.Helper()
 	run := f.insertRun(domain.Run{
 		DossierID: &d.ID, IntentRev: d.Intent.Rev, Role: domain.RunAuditor, Runtime: auditRuntime,
 		LeaseEpoch: 1, NodeID: "audit-node", RouterStateVer: "router-v1", PolicyPackVer: d.PolicyPackVer,
 	})
 	rows, err := f.l0.SubmitAuditFindings(f.ctx(), nodePrincipal(run.NodeID), kernel.SubmitAuditFindingsRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Findings: []audit.FindingDraft{{
-			DossierID: d.ID, Category: domain.AuditOverBuilding, Severity: domain.SeverityP1,
+			DossierID: d.ID, Category: domain.AuditOverBuilding, Severity: severity,
 			RecommendedAction: "Keep the change inside the acceptance criteria", EvidenceRefs: []string{"replay:scope"},
 		}},
 	})
 	check(f.t, err)
 	equal(f.t, "submitted finding count", len(rows), 1)
-	finding := rows[0]
-	if state != domain.FindingOpen {
-		for _, action := range []domain.FindingState{domain.FindingAcknowledged, state} {
-			finding, err = f.l0.DecideFinding(f.ctx(), owner, kernel.DecideFindingRequest{FindingID: finding.ID, Action: action})
-			check(f.t, err)
-		}
-	}
-	return finding
+	return rows[0]
 }
 
 func (f *m2Fleet) queuedRun(dossier *domain.ID, role domain.RunRole, shadow bool) domain.Run {

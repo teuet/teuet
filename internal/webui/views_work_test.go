@@ -408,6 +408,8 @@ type workHarness struct {
 	items  atomic.Int32
 	events chan struct{}
 	srv    *httptest.Server
+
+	attention domain.AttentionView
 }
 
 func newWorkShell(t *testing.T, view domain.BoardView) *workHarness {
@@ -440,7 +442,7 @@ func newWorkShellWith(t *testing.T, view domain.BoardView, stubDetail bool, wrap
 		writeTestJSON(w, http.StatusOK, h.board.Load())
 	})
 	mux.HandleFunc("/api/v1/views/attention", func(w http.ResponseWriter, r *http.Request) {
-		writeTestJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+		writeTestJSON(w, http.StatusOK, h.attention)
 	})
 	mux.HandleFunc("/api/v1/views/team", func(w http.ResponseWriter, r *http.Request) {
 		writeTestJSON(w, http.StatusOK, domain.TeamView{ContractVersion: domain.ReadContractVersion, AsOf: time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)})

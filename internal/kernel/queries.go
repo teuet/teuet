@@ -577,15 +577,15 @@ func dossierCostReading(runs []domain.Run, asOf time.Time) domain.Reading[float6
 	return domain.Reading[float64]{Value: &total, Freshness: &asOf, Basis: &basis}
 }
 
-func (s *service) Now(ctx context.Context) (domain.NowView, error) {
-	return s.nowView(ctx, false)
+func (s *service) Now(ctx context.Context, member domain.ID) (domain.NowView, error) {
+	return s.nowView(ctx, member, false)
 }
 
-func (s *service) NowAll(ctx context.Context) (domain.NowView, error) {
-	return s.nowView(ctx, true)
+func (s *service) NowAll(ctx context.Context, member domain.ID) (domain.NowView, error) {
+	return s.nowView(ctx, member, true)
 }
 
-func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error) {
+func (s *service) nowView(ctx context.Context, member domain.ID, all bool) (domain.NowView, error) {
 	view, err := read(ctx, s.db, func(r store.Reader) (domain.NowView, error) {
 		asOf := utc(s.clock.Now())
 		w, err := s.readWork(ctx, r, asOf)
@@ -605,7 +605,7 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 		view := domain.NowView{
 			ContractVersion: domain.ReadContractVersion,
 			AsOf:            asOf,
-			Status:          statusLines(w),
+			Status:          statusLines(w, member),
 			People:          peopleLines(w),
 			Shortcuts:       shortcutCounts(w.rows, asOf.Add(-24*time.Hour)),
 			Deadlines:       dueEntries(w.goals),
@@ -619,11 +619,6 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 			return domain.NowView{}, err
 		}
 		view.DetectorAlerts = domain.Measured(audit.CountDetectorAlerts(alerts), asOf)
-		for _, a := range w.asks {
-			if a.SupervisorSince != nil {
-				view.SupervisorAsks = append(view.SupervisorAsks, a)
-			}
-		}
 		groups := append([]domain.InboxGroup{}, w.groups...)
 		for i := range groups {
 			groups[i].Findings = slices.Clone(groups[i].Findings)

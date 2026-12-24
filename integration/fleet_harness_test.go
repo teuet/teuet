@@ -191,7 +191,7 @@ func (f *fleet) viewDossier(id domain.ID) domain.DossierView {
 
 func (f *fleet) now() domain.NowView {
 	f.t.Helper()
-	v, err := f.l0.Now(f.ctx())
+	v, err := f.l0.Now(f.ctx(), "")
 	check(f.t, err)
 	return v
 }

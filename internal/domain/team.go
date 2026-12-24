@@ -310,9 +310,7 @@ type ListCount struct {
 // BriefTotals carries the ListCount of every list the L3 brief caps at its top level.
 type BriefTotals struct {
 	Objectives    ListCount `json:"objectives"`
-	Escalations   ListCount `json:"escalations"`
-	OpenAsks      ListCount `json:"open_asks"`
-	OpenFindings  ListCount `json:"open_findings"`
+	Waiting       ListCount `json:"waiting"`
 	RecentRelayed ListCount `json:"recent_relayed"`
 }
 
@@ -324,9 +322,7 @@ type L3Brief struct {
 	Owner           ID               `json:"owner"`
 	Cursor          int64            `json:"cursor"` // the outbox position it was read at; news after it is not in it
 	Objectives      []BriefObjective `json:"objectives"`
-	Escalations     []DossierWait    `json:"escalations"`
-	OpenAsks        []Ask            `json:"open_asks"`
-	OpenFindings    []BriefFinding   `json:"open_findings"`
+	Waiting         []StatusLine     `json:"waiting"` // what waits for the owner or this supervisor, as in the status
 	RecentRelayed   []TeamVerdictRow `json:"recent_relayed"`
 	Totals          BriefTotals      `json:"totals"`
 	ActiveRouterVer string           `json:"active_router_ver,omitempty"`
@@ -379,15 +375,6 @@ type BriefKeyResult struct {
 	Remaining      int    `json:"remaining"`
 
 	Checks ClosedChecks `json:"checks,omitzero"`
-}
-
-// BriefFinding is an open audit finding in the L3 brief: its id, severity, category and one
-// line of recommended action (SPEC §8.3, requirement 2), not its evidence.
-type BriefFinding struct {
-	ID       ID            `json:"id"`
-	Severity Severity      `json:"severity"`
-	Category AuditCategory `json:"category"`
-	Action   string        `json:"action"`
 }
 
 // L3JournalBrief is the latest stored journal artifact folded into the L3 brief (SPEC §8.3,

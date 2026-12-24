@@ -117,7 +117,7 @@ func TestBundleIsPublishedAndCompared(t *testing.T) {
 	x.equal("version at the place", x.effect(d).ResultRef, "version-1")
 
 	x.equal("outside target", view.Dossier.Place(), "notes")
-	board, err := x.l0.BoardView(x.ctx)
+	board, err := x.l0.BoardView(x.ctx, "")
 	x.ok(err)
 	for _, step := range board.Lanes[0].KeyResults[0].Rows[0].Pipeline {
 		if step.Stage == domain.StageMerge {

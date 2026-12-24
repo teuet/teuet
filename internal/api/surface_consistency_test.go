@@ -32,7 +32,9 @@ var derivedDossier = domain.DossierView{
 
 var derivedBrief = domain.L3Brief{Totals: domain.BriefTotals{Objectives: domain.ListCount{Total: 25, HasMore: true}}}
 
-func (k derivedKernel) Now(context.Context) (domain.NowView, error) { return derivedNow, nil }
+func (k derivedKernel) Now(context.Context, domain.ID) (domain.NowView, error) {
+	return derivedNow, nil
+}
 func (k derivedKernel) GoalsView(context.Context) (domain.GoalsView, error) {
 	return derivedGoals, nil
 }

@@ -816,12 +816,13 @@ type Commands interface {
 
 // Queries exposes kernel-computed snapshots and their evidence (SPEC §1.3 K4, §11.2, §14).
 type Queries interface {
-	Now(context.Context) (domain.NowView, error)
-	NowAll(context.Context) (domain.NowView, error)
+	// Now, NowAll and BoardView carry the status as it stands for member (SPEC §14.1).
+	Now(ctx context.Context, member domain.ID) (domain.NowView, error)
+	NowAll(ctx context.Context, member domain.ID) (domain.NowView, error)
 	Dossier(context.Context, domain.ID) (domain.Dossier, error)
 	DossierView(context.Context, domain.ID) (domain.DossierView, error)
 	GoalsView(context.Context) (domain.GoalsView, error)
-	BoardView(context.Context) (domain.BoardView, error)
+	BoardView(ctx context.Context, member domain.ID) (domain.BoardView, error)
 	EfficiencyView(context.Context, domain.TimeRange) (domain.EfficiencyView, error)
 	// ViewEvidence answers the ids a first-screen view's summarized Evidence stands for, scoped to
 	// "goals", "efficiency" or "efficiency:<metric name>" (live-budget requirement 1); window

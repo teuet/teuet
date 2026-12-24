@@ -40,10 +40,10 @@ func TestUndeclaredPoolRetiresAndResolvesAlerts(t *testing.T) {
 		NodeID: ff.node.ID, PoolID: "pool-b", Runtime: "fake", OK: true,
 	}))(t)
 	declarePools(t, ff, `{"pool_ids":["pool-b"]}`)
-	view := unwrap(ff.svc.Now(ctx))(t)
+	view := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	equal(t, "active pool count", len(*view.Pools.Value), 1)
 	equal(t, "active pool", (*view.Pools.Value)[0].ID, domain.ID("pool-b"))
-	history := unwrap(ff.svc.NowAll(ctx))(t)
+	history := unwrap(ff.svc.NowAll(ctx, owner.ID))(t)
 	i := slices.IndexFunc(*history.Pools.Value, func(p domain.PoolSnapshot) bool { return p.ID == "pool-a" })
 	if i < 0 {
 		t.Fatal("retired pool missing from history")
@@ -119,7 +119,7 @@ func TestRedeclaredPoolRevivesClean(t *testing.T) {
 	failingPool(t, ff)
 	declarePools(t, ff, `{"pool_ids":[]}`)
 	declarePools(t, ff, `{"pool_ids":["pool-a"]}`)
-	view := unwrap(ff.svc.Now(t.Context()))(t)
+	view := unwrap(ff.svc.Now(t.Context(), owner.ID))(t)
 	equal(t, "active pool count", len(*view.Pools.Value), 1)
 	pool := (*view.Pools.Value)[0]
 	equal(t, "revived pool", pool.ID, domain.ID("pool-a"))

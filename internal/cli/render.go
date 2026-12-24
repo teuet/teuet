@@ -225,7 +225,7 @@ func metricRepoFreshness(ctx context.Context, l0 kernel.Queries, report metrics.
 	if len(report.Repositories) > 0 || len(report.RepoIDs) == 0 {
 		return displayRepoFreshness(domain.Measured(report.Repositories, report.AsOf), report.AsOf)
 	}
-	view, err := l0.Now(ctx)
+	view, err := l0.Now(ctx, "")
 	if err != nil || view.Repositories.Value == nil {
 		return displayReading(domain.Reading[[]domain.RepositoryStatus]{}, view.AsOf, "repository scan freshness is missing from Now")
 	}

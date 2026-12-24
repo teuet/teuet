@@ -411,7 +411,7 @@ func TestUnreadableLeaseIsReported(t *testing.T) {
 			x.ok(a.sendHeartbeat(x.ctx))
 		}
 		x.equal(name+": lines in the log", strings.Count(log.String(), "lease request:"), lines)
-		now, err := x.l0.Now(x.ctx)
+		now, err := x.l0.Now(x.ctx, "")
 		x.ok(err)
 		var open []string
 		for _, entry := range *now.Inbox.Value {

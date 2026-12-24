@@ -78,7 +78,7 @@ func TestNowViewProjectsLatestPoolProfile(t *testing.T) {
 	queued.PoolID, queued.EndedAt, queued.Outcome = pool.ID, nil, nil
 	put(&f.db.tx.runs, queued.ID, queued)
 
-	view := unwrap(f.svc.Now(t.Context()))(t)
+	view := unwrap(f.svc.Now(t.Context(), owner.ID))(t)
 	got := view.PoolProfiles[pool.ID]
 	if got.Model != "model" || got.Effort != "medium" || got.SuccessRate.Value == nil || *got.SuccessRate.Value != 1 ||
 		got.MedianDispatchToConfirmed.Value == nil || *got.MedianDispatchToConfirmed.Value != 840 {
@@ -87,7 +87,7 @@ func TestNowViewProjectsLatestPoolProfile(t *testing.T) {
 
 	queued.NodeID, queued.LeaseEpoch = f.node.ID, 1
 	put(&f.db.tx.runs, queued.ID, queued)
-	view = unwrap(f.svc.Now(t.Context()))(t)
+	view = unwrap(f.svc.Now(t.Context(), owner.ID))(t)
 	if _, ok := view.PoolProfiles[pool.ID]; ok {
 		t.Errorf("latest routed profile has no history, got headline %+v", view.PoolProfiles[pool.ID])
 	}

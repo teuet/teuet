@@ -110,7 +110,7 @@ func TestItemWithoutRepositoryIsConfirmed(t *testing.T) {
 	for _, a := range view.Artifacts {
 		equal(t, "commit artifact", a.Type == domain.ArtifactCommit, false)
 	}
-	board := unwrap(f.svc.BoardView(f.ctx))(t)
+	board := unwrap(f.svc.BoardView(f.ctx, owner.ID))(t)
 	for _, step := range board.Lanes[0].KeyResults[0].Rows[0].Pipeline {
 		equal(t, "merge stage", step.Stage == domain.StageMerge, false)
 	}

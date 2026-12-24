@@ -120,7 +120,7 @@ func TestUnknownModelStopsWithoutRetryOrL2AndTellsNamer(t *testing.T) {
 	if len(unwrap(f.svc.DossierView(f.ctx, d.ID))(t).Runs) != 1 {
 		t.Fatalf("Sweep must not retry an unknown-model item")
 	}
-	nowView := unwrap(f.svc.Now(f.ctx))(t)
+	nowView := unwrap(f.svc.Now(f.ctx, owner.ID))(t)
 	if nowView.Pools.Value != nil {
 		for _, p := range *nowView.Pools.Value {
 			if p.ID == "pool" {

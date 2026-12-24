@@ -6,9 +6,9 @@ import "testing"
 func TestNeedsYouItemIsCompact(t *testing.T) {
 	t.Parallel()
 	b := queueBrowser(t, queueServer(t), false)
-	b.Eval(t, `show([item("a", "finding", { title: "Portal redesign wave ".repeat(30), summary: "P1 · " + "Fix the thing before delivery. ".repeat(40) }),
-		item("b", "confirm", { summary: "probes 3/3 · review approve · audit 0 open" })])`)
-	if got := b.EvalString(t, `Array.from(document.querySelectorAll("[data-attention-item]")).map((c) => c.querySelector(".queue-summary")?.textContent.slice(0, 12)).join("|")`); got != "P1 · Fix the|probes 3/3 ·" {
+	b.Eval(t, `show([item("a", "acknowledge", { title: "Portal redesign wave ".repeat(30), question: "Fix the thing before delivery. ".repeat(40) }),
+		item("b")])`)
+	if got := b.EvalString(t, `Array.from(document.querySelectorAll("[data-attention-item]")).map((c) => c.querySelector(".queue-summary")?.textContent.slice(0, 12)).join("|")`); got != "Fix the thin|Next: approv" {
 		t.Errorf("summaries = %q", got)
 	}
 	if got := b.EvalInt(t, `Math.round(Math.max(...Array.from(document.querySelectorAll("[data-attention-item]")).map((c) => c.getBoundingClientRect().height)))`); got > 170 {

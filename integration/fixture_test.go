@@ -155,7 +155,7 @@ func (f *ledger) dossier(id domain.ID) domain.Dossier {
 
 func (f *ledger) now() domain.NowView {
 	f.t.Helper()
-	v, err := f.l0.Now(f.t.Context())
+	v, err := f.l0.Now(f.t.Context(), "")
 	check(f.t, err)
 	return v
 }

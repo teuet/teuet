@@ -173,7 +173,9 @@ func TestL3BriefJSONWithin10KBLiveShape(t *testing.T) {
 	if strings.Contains(string(data), `"dossier_ids"`) {
 		t.Fatal("brief carries dossier_ids lists; Key Results must carry counts only")
 	}
-	equal(t, "open findings listed at the top limit", len(brief.OpenFindings), l3BriefTopLimit)
-	equal(t, "open findings total", brief.Totals.OpenFindings.Total, 30)
+	if n := len(brief.Waiting); n == 0 || n > l3BriefTopLimit || !brief.Totals.Waiting.HasMore {
+		t.Errorf("brief lists %d findings, want the first of them up to %d and that there are more", n, l3BriefTopLimit)
+	}
+	equal(t, "open findings total", brief.Totals.Waiting.Total, 30)
 	equal(t, "objectives total (fixture holds one more)", brief.Totals.Objectives.Total, l3BriefTopLimit+3)
 }

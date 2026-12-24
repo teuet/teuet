@@ -709,18 +709,20 @@ function relayedSection(relayed, asOf, ref, handleOf, goalOf) {
 
 // --- Decisions: the attention split, in the open (L0, K4) ---
 
-// l3Row is a compact, read-only line for one item L3 is deciding on the owner's behalf: handle · title · kind ·
-// since. It opens the detail panel, the same as a feed handle.
-function l3Row(ctx, it) {
+// l3Row is a compact, read-only line for one item L3 is deciding on the owner's behalf, in the words of its status
+// line. It opens the detail panel, the same as a feed handle; an Ask without an item opens its page.
+function l3Row(ctx, it, { detailText, whyText }) {
   const handle = it.handle || '';
   const parts = [
-    handle ? mono(handle) : el('span', { class: 'mono muted' }, shortID(it.dossier_id || it.ask_id || '')),
+    handle ? mono(handle) : el('span', { class: 'mono muted' }, shortID(it.dossier_id || it.ref)),
     el('span', {}, it.title || '—'),
-    el('span', { class: 'muted small' }, t(`activity.decisions.l3Kind.${it.kind}`)),
+    el('span', { class: 'muted small' }, [whyText(it), detailText(it)].filter(Boolean).join(' · ')),
     it.since ? el('span', { class: 'muted small' }, fmtRelative(it.since)) : null,
   ].filter(Boolean);
-  if (!handle) return el('div', { class: 'decisions-l3-row row wrap muted', 'data-key': `l3:${it.ask_id || it.title}` }, ...parts);
-  const row = el('a', { class: 'decisions-l3-row row wrap link', href: `#/work/${encodeURIComponent(handle)}`, 'data-key': `l3:${it.dossier_id}` }, ...parts);
+  const key = `l3:${it.dossier_id || it.ref}`;
+  if (!handle && it.ask && ctx.isHuman) return el('a', { class: 'decisions-l3-row row wrap link', href: `#/now?ask=${encodeURIComponent(it.ref)}`, 'data-key': key }, ...parts);
+  if (!handle) return el('div', { class: 'decisions-l3-row row wrap muted', 'data-key': key }, ...parts);
+  const row = el('a', { class: 'decisions-l3-row row wrap link', href: `#/work/${encodeURIComponent(handle)}`, 'data-key': key }, ...parts);
   row.addEventListener('click', (e) => {
     if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
     e.preventDefault();
@@ -729,28 +731,28 @@ function l3Row(ctx, it) {
   return row;
 }
 
-function decisionsBody(ctx, view) {
+function decisionsBody(ctx, view, words) {
   const owner = list(view.owner);
   const l3 = list(view.l3);
   const needsYou = el('section', { class: 'section stack', 'data-section': 'needs-you' },
     renderSectionHeader(t('activity.decisions.needsYou'), { subtitle: t('activity.decisions.needsYouSub') }));
   const host = el('div', { 'data-key': 'needs-you-host' });
-  needsYou.append(el('a', { href: "#/now?inbox", class: "link" }, t("inbox.title")), host);
+  needsYou.append(host);
   import('../lib/attention.js').then((m) => {
     host.replaceChildren(m.renderQueue(ctx, { items: owner, idle: owner.length ? null : { l3: l3.length } }));
   });
   const handling = el('section', { class: 'section stack', 'data-section': 'l3-handling' },
     renderSectionHeader(t('activity.decisions.l3Handling'), { count: l3.length }),
     l3.length
-      ? el('div', { class: 'stack-sm', 'data-key': 'l3-rows' }, ...l3.map((it) => l3Row(ctx, it)))
+      ? el('div', { class: 'stack-sm', 'data-key': 'l3-rows' }, ...l3.map((it) => l3Row(ctx, it, words)))
       : el('p', { class: 'muted small', 'data-key': 'l3-empty' }, t('activity.decisions.l3Empty')));
   return el('div', { class: 'stack', 'data-view': 'decisions' }, needsYou, handling);
 }
 
 async function loadDecisions(ctx, body) {
   try {
-    const view = await api.getAttention();
-    body.replaceChildren(decisionsBody(ctx, view));
+    const [view, words] = await Promise.all([api.getAttention(), import('../lib/tree.js')]);
+    body.replaceChildren(decisionsBody(ctx, view, words));
   } catch (err) {
     body.replaceChildren(el('div', { class: 'banner banner-danger', role: 'alert' },
       el('div', {}, t('activity.loadFailed', { error: err?.message || err })),

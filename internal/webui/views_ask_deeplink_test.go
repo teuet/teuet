@@ -53,31 +53,22 @@ func askDeepLinkBrowsers(t *testing.T, signedOut bool, check func(*testing.T, *c
 						writeTestJSON(w, 200, map[string]any{"auth": domain.AuthenticatedPrincipal{
 							Principal: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}, Owner: "alice",
 						}})
-					case "/api/v1/views/now":
-						alice := domain.InboxGroup{Addressee: "alice"}
-						for i := range 18 {
-							alice.Asks = append(alice.Asks, domain.Ask{
-								ID: domain.ID(fmt.Sprintf("ask-%d", i)), Addressee: "alice", State: domain.AskOpen,
-								Kind: domain.AskProductTradeoff, Question: fmt.Sprintf("Question %d", i), Options: []string{"Yes", "No"},
-							})
+					case "/api/v1/asks/" + askTarget:
+						ask := domain.Ask{
+							ID: askTarget, Addressee: "alice", State: domain.AskOpen, Kind: domain.AskProductTradeoff,
+							RootCauseKey: domain.PublicationCommentsAskPrefix + "1:review:run-1:op-1",
+							Question:     "Ship this revision?", Options: []string{"Ship", "Wait", "continue"},
 						}
-						if !answered.Load() {
-							alice.Asks = append(alice.Asks, domain.Ask{
-								ID: askTarget, Addressee: "alice", State: domain.AskOpen, Kind: domain.AskProductTradeoff,
-								RootCauseKey: domain.PublicationCommentsAskPrefix + "1:review:run-1:op-1",
-								Question:     "Ship this revision?", Options: []string{"Ship", "Wait", "continue"},
-							})
-						}
-						bob := domain.InboxGroup{Addressee: "bob", Asks: []domain.Ask{{
-							ID: "ask-bob", Addressee: "bob", State: domain.AskOpen, Question: "Bob's question", Options: []string{"Yes"},
-						}}}
-						writeTestJSON(w, 200, domain.NowView{Inbox: domain.Measured([]domain.InboxGroup{alice, bob}, time.Time{})})
-					case "/api/v1/audit":
-						rows := []domain.AuditRow{{EntityID: "ask-closed", EntityKind: domain.EntityAsk, Kind: domain.EventAskAnswered}}
 						if answered.Load() {
-							rows = append(rows, domain.AuditRow{EntityID: askTarget, EntityKind: domain.EntityAsk, Kind: domain.EventAskAnswered})
+							ask.State = domain.AskAnswered
 						}
-						writeTestJSON(w, 200, rows)
+						writeTestJSON(w, 200, ask)
+					case "/api/v1/asks/ask-closed":
+						writeTestJSON(w, 200, domain.Ask{ID: "ask-closed", Addressee: "alice", State: domain.AskAnswered})
+					case "/api/v1/asks/ask-bob":
+						writeTestJSON(w, 200, domain.Ask{ID: "ask-bob", Addressee: "bob", State: domain.AskOpen, Question: "Bob's question", Options: []string{"Yes"}})
+					case "/api/v1/asks/ask-missing":
+						writeTestJSON(w, 404, map[string]string{"error": "not found"})
 					case "/api/v1/asks/" + askTarget + "/answer":
 						var body struct{ Option, Reason string }
 						if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&body) != nil ||
@@ -112,7 +103,7 @@ func waitForLinkedAsk(t *testing.T, page *cdp.Page) {
 		const ask = document.querySelector('[data-ask-target]');
 		if (!ask || ask !== document.activeElement || !ask.textContent.includes('Ship this revision?')) return false;
 		const rect = ask.getBoundingClientRect();
-		return window.scrollY > 0 && rect.top >= 0 && rect.bottom <= innerHeight
+		return rect.top >= 0 && rect.bottom <= innerHeight
 			&& getComputedStyle(ask).outlineStyle === 'solid';
 	})()`)
 }

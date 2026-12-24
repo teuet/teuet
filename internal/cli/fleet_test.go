@@ -84,7 +84,7 @@ func (f *fleetKernelStub) SetRollingCap(_ context.Context, actor domain.Principa
 	return f.lastBudget, nil
 }
 
-func (f *fleetKernelStub) Now(context.Context) (domain.NowView, error) {
+func (f *fleetKernelStub) Now(context.Context, domain.ID) (domain.NowView, error) {
 	return f.nowValue, nil
 }
 

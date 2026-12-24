@@ -409,7 +409,7 @@ func TestExternalMainPath(t *testing.T) {
 	d := x.submitted(x.commit(base, "a.txt=1", "b.txt=2"))
 	x.equal("local branch while waiting", x.main(), base)
 
-	now, err := x.l0.Now(x.ctx)
+	now, err := x.l0.Now(x.ctx, "")
 	x.ok(err)
 	i := slices.IndexFunc(*now.Waiting.Value, func(w domain.DossierWait) bool { return w.DossierID == d.ID })
 	if wait := (*now.Waiting.Value)[i]; wait.WaitingOn != domain.WaitExternal || wait.Detail == nil || wait.Detail.Token != x.effect(d).ResultRef {
@@ -419,7 +419,7 @@ func TestExternalMainPath(t *testing.T) {
 	// Three days raise no alert, and neither a repeated nor a restarted query writes anything.
 	x.pass(x.node, 73*time.Hour)
 	x.ok(x.l0.Sweep(x.ctx))
-	alerts, err := x.l0.Now(x.ctx)
+	alerts, err := x.l0.Now(x.ctx, "")
 	x.ok(err)
 	if raw, _ := json.Marshal(alerts); strings.Contains(string(raw), string(domain.AlertDeliveredUnconfirmed)) || strings.Contains(string(raw), string(domain.AlertIdleWait)) {
 		t.Fatal("waiting for people outside raised an alert")

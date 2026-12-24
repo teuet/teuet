@@ -727,7 +727,7 @@ func TestNodeHeartbeatFreshToStale(t *testing.T) {
 	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
 	heartbeatAt := utc(ff.clock.at)
 
-	fresh := unwrap(ff.svc.Now(ctx))(t)
+	fresh := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	node := (*fresh.Nodes.Value)[0]
 	equal(t, "fresh heartbeat value present", *node.LastHeartbeat.Value, heartbeatAt)
 	equal(t, "fresh heartbeat basis measured", *node.LastHeartbeat.Basis, domain.BasisMeasured)
@@ -738,7 +738,7 @@ func TestNodeHeartbeatFreshToStale(t *testing.T) {
 	// without renewing the heartbeat: the same measurement is now older than its freshness bound.
 	ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
 
-	stale := unwrap(ff.svc.Now(ctx))(t)
+	stale := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	node = (*stale.Nodes.Value)[0]
 	equal(t, "stale heartbeat value still present", *node.LastHeartbeat.Value, heartbeatAt)
 	equal(t, "stale heartbeat basis stays measured", *node.LastHeartbeat.Basis, domain.BasisMeasured)
@@ -760,7 +760,7 @@ func TestRepositoryScanStaleness(t *testing.T) {
 		{ID: "repo-2"},
 	}
 	stale := func(svc Service) bool {
-		return unwrap(svc.Now(ctx))(t).Repositories.Value != nil && (*unwrap(svc.Now(ctx))(t).Repositories.Value)[0].LastSuccess.Stale
+		return unwrap(svc.Now(ctx, owner.ID))(t).Repositories.Value != nil && (*unwrap(svc.Now(ctx, owner.ID))(t).Repositories.Value)[0].LastSuccess.Stale
 	}
 
 	f.clock.at = scannedAt.Add(domain.ScanStaleIntervals * interval)
@@ -769,7 +769,7 @@ func TestRepositoryScanStaleness(t *testing.T) {
 	equal(t, "past the bound is stale", stale(bounded), true)
 	equal(t, "no interval never stale", stale(f.svc), false)
 
-	now := unwrap(bounded.Now(ctx))(t)
+	now := unwrap(bounded.Now(ctx, owner.ID))(t)
 	statuses := *now.Repositories.Value
 	equal(t, "old scan value still present", *statuses[0].LastSuccess.Value, scannedAt)
 	if !reflect.DeepEqual(statuses[0].SuspendedBindings, []domain.RefBinding{binding}) {
@@ -1501,7 +1501,7 @@ func TestQuotaReceiptReroutesQueuedRun(t *testing.T) {
 			stillQueued := unwrap(ff.db.tx.Run(ctx, queued.ID))(t)
 			equal(t, "queued run stays unleased", stillQueued.LeaseEpoch, int64(0))
 			equal(t, "queued run stays active", stillQueued.EndedAt == nil, true)
-			now := unwrap(ff.svc.Now(ctx))(t)
+			now := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 			if !slices.ContainsFunc(*now.Inbox.Value, func(group domain.InboxGroup) bool {
 				return group.RootCauseKey == tc.cause
 			}) {
@@ -1575,7 +1575,7 @@ func TestCodexUsageLimitHoldsPoolCircuitAcrossProbes(t *testing.T) {
 	zero := unwrap(ff.svc.ReportProbe(ctx, codexNode, codexProbe))(t)
 	equal(t, "measured exhaustion keeps circuit open", zero.Circuit, domain.CircuitOpen)
 	equal(t, "same quota incident", zero.IncidentID, pool.IncidentID)
-	now := unwrap(ff.svc.Now(ctx))(t)
+	now := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	index := slices.IndexFunc(*now.Pools.Value, func(p domain.PoolSnapshot) bool { return p.ID == codexProbe.PoolID })
 	if index < 0 {
 		t.Fatal("Now omitted the exhausted pool")
@@ -2011,7 +2011,7 @@ func TestStaleQuotaSurvivesSweep(t *testing.T) {
 	if stored.RemainingFraction.Value == nil || *stored.RemainingFraction.Value != 0.8 {
 		t.Fatalf("sweep discarded quota: %+v", stored.RemainingFraction)
 	}
-	view := unwrap(ff.svc.Now(ctx))(t)
+	view := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	for _, reading := range []domain.Reading[float64]{(*view.Pools.Value)[0].RemainingFraction, view.Quota} {
 		if reading.Value == nil || *reading.Value != 0.8 || !reading.Stale ||
 			reading.Freshness == nil || !reading.Freshness.Equal(*probed.LastProbeAt) {
@@ -2210,7 +2210,7 @@ func TestNowBudgetCountsRecentSettlementsAndLiveReservations(t *testing.T) {
 	put(&ff.db.tx.runs, "settled", domain.Run{ID: "settled", Role: domain.RunWorker, QueuedAt: old,
 		EndedAt: &at, Outcome: ptr(domain.RunSucceeded), Cost: ptr(20.0), CostBasis: ptr(domain.BasisMeasured)})
 	put(&ff.db.tx.runs, "pending", domain.Run{ID: "pending", Role: domain.RunWorker, QueuedAt: old, ReservedCost: 5})
-	reading := unwrap(ff.svc.Now(ctx))(t).Budget
+	reading := unwrap(ff.svc.Now(ctx, owner.ID))(t).Budget
 	if reading.Value == nil || *reading.Value != 75 {
 		t.Fatalf("remaining USD = %+v, want 75", reading)
 	}
@@ -2221,7 +2221,7 @@ func TestNowV2AndDossierView(t *testing.T) {
 	ctx := t.Context()
 
 	// Initially: no heartbeats, no pools, no rolling cap -> unavailable readings with reasons (K7).
-	v0 := unwrap(ff.svc.Now(ctx))(t)
+	v0 := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	equal(t, "contract v2", v0.ContractVersion, domain.ReadContractVersion)
 	equal(t, "no detector alerts", *v0.DetectorAlerts.Value, 0)
 	equal(t, "node health unavailable before heartbeat", v0.NodeHealth.Value == nil && v0.NodeHealth.Unavailable != "", true)
@@ -2264,7 +2264,7 @@ func TestNowV2AndDossierView(t *testing.T) {
 		}
 	}
 
-	v1 := unwrap(ff.svc.Now(ctx))(t)
+	v1 := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	equal(t, "healthy node count", *v1.NodeHealth.Value, 1)
 	equal(t, "nodes list length", len(*v1.Nodes.Value), 1)
 	equal(t, "node healthy flag", (*v1.Nodes.Value)[0].Healthy, true)

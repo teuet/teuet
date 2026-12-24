@@ -141,7 +141,7 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 	corrupt.Store(false)
 	node, _ := startAuto()
 	poll.poll("bob to report the upgraded version", func() bool {
-		view, err := fleet.l0.Now(t.Context())
+		view, err := fleet.l0.Now(t.Context(), "")
 		check(t, err)
 		return view.Nodes.Value != nil && len(*view.Nodes.Value) == 1 &&
 			(*view.Nodes.Value)[0].ID == "bob" && (*view.Nodes.Value)[0].Version == newVersion
