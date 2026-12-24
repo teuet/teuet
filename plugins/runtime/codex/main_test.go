@@ -80,8 +80,8 @@ func TestIsolatedCallResumesSession(t *testing.T) {
 	bin := writeScript(t, t.TempDir(), "codex", `#!/bin/sh
 cat > /dev/null
 day="$CODEX_HOME/sessions/2026/01/02"
-if grep -rqs personal "$CODEX_HOME/" "$HOME/"; then echo "personal files are visible" >&2; exit 1; fi
-case "$*" in *"shell_environment_policy.set.HOME=\"$OWNER_HOME\""*) ;; *) echo "commands lost the owner's home" >&2; exit 1 ;; esac
+if grep -rqs personal "$CODEX_HOME/" "$HOME/"; then echo "personal files are visible" >> "$FAULTS"; fi
+case "$*" in *"shell_environment_policy.set.HOME=\"$OWNER_HOME\""*) ;; *) echo "commands lost the owner's home" >> "$FAULTS" ;; esac
 case "$*" in
 *"resume thr-1 -") [ -f "$day/rollout-2-thr-1.jsonl" ] || { echo "no rollout found for thread id thr-1" >&2; exit 1; } ;;
 *) mkdir -p "$day" && cp "$SESSION_FILE" "$day/rollout-2-thr-1.jsonl" ;;
@@ -90,7 +90,9 @@ echo '{"type":"thread.started","thread_id":"thr-1"}'
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 `)
 	adapter := &codexAdapter{binary: bin}
+	faults := filepath.Join(t.TempDir(), "faults") // kept apart, so that they do not hide a failed resume
 	req := plugin.StartRequest{RunID: "r1", CWD: t.TempDir(), Env: map[string]string{
+		"FAULTS":                        faults,
 		"HOME":                          userHome,
 		"OWNER_HOME":                    userHome,
 		"SESSION_FILE":                  sessionFile,
@@ -123,6 +125,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 	}
 	call(adapter.Start)
 	call(adapter.Resume)
+	if got, err := os.ReadFile(faults); !os.IsNotExist(err) {
+		t.Errorf("isolation faults: %s (%v)", got, err)
+	}
 	if req.SessionID != "thr-1" {
 		t.Fatalf("session = %q, want thr-1", req.SessionID)
 	}
