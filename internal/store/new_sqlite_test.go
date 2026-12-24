@@ -100,3 +100,39 @@ func TestNewLedgerCreatedTwiceAtOnce(t *testing.T) {
 		t.Fatalf("left %v, mode %v", left, info.Mode())
 	}
 }
+
+func TestNewLedgerIgnoresLogOfDeletedOne(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger.sqlite")
+	old, err := OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.(*sqliteDB).db.Exec("CREATE TABLE old (n INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(path + "-wal")
+	if err != nil || len(log) == 0 {
+		t.Fatalf("log of the open ledger: %d bytes, %v", len(log), err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+"-wal", log, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.(*sqliteDB).db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name = 'old'").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatal("the new ledger holds a table of the deleted one")
+	}
+}

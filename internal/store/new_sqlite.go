@@ -58,6 +58,11 @@ func createSQLite(path string) error {
 	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
 		return nil // opening the file reports what is wrong with it
 	}
+	for _, suffix := range []string{"-wal", "-journal"} {
+		if _, err := os.Lstat(path + suffix); !errors.Is(err, fs.ErrNotExist) {
+			return nil // SQLite drops the log of a deleted ledger only for an empty file
+		}
+	}
 	image, err := newSQLite()
 	if err != nil {
 		return err
