@@ -9,6 +9,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `teuet defect report` on a closed item accepts the supervisor of its owner, and refuses the supervisor of anybody else.
 ### Fixed
 
+- With `isolate_user_config`, a Codex session can be resumed: a repair, a follow-up question or a returned worker continues where it stopped.
 - **A correction after a merge conflict names the files that conflict.** It lists what Git reported, and the declared files only when Git reported none, and then says so. Update the server before the nodes: an older server refuses the new `ConflictPaths` field.
 ### Fixed
 
