@@ -142,9 +142,17 @@ func (rt router) reads() {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
-		return svc.WaitInbox(ctx, auth.Principal, kernel.WaitInboxRequest{
+		result, err := svc.WaitInbox(ctx, auth.Principal, kernel.WaitInboxRequest{
 			Owner: owner, Cursor: cursor, DossierID: domain.ID(q.Get("dossier")),
 		})
+		if err != nil {
+			return domain.WaitInboxResult{}, err
+		}
+		// The token may have been revoked during the wait.
+		if _, err := rt.authenticate(r); err != nil {
+			return domain.WaitInboxResult{}, err
+		}
+		return result, nil
 	})
 	query(rt, "GET /api/v1/actions/{token}", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal) (kernel.ActionResult, error) {
 		return svc.ActionResult(r.Context(), auth.Principal, r.PathValue("token"))

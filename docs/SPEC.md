@@ -828,6 +828,7 @@ Delivery runs the notifier command (§12.1); each request names the `recipient` 
 
 - An update of a standing alert is no event unless its kind or addressee changes or it becomes more urgent; every upstream change is one.
 - An answer holds the status lines (§14.1), also of all open decisions, one notice for each remark, transfer, word and answer, and the next cursor. `--timeout` exits with a distinct status (never 0, 1 or 2) and does not move the cursor past unreported events.
+- A token revoked during the wait gets 403 and nothing else.
 - It is for a session that nobody hosts; the host of a hosted L3 keeps this wait itself (§8.3).
 
 ### 7.5 Relayed verdict verification and daily deny
