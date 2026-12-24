@@ -1546,9 +1546,12 @@ func (c command) openPoolCircuitForError(poolID domain.ID, errClass string, retr
 
 // reconcileDelivery stages the outstanding follow-ups for the current delivery.
 func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot) (domain.Dossier, error) {
-	if d.State != domain.DossierDelivered || d.Delivery == nil ||
-		d.WaitingOn == domain.WaitL2 || d.WaitingOn == domain.WaitL3 {
+	if d.State != domain.DossierDelivered || d.Delivery == nil {
 		return d, nil
+	}
+	hold, err := dispatch.WorkerHold(c.ctx, c.tx, d)
+	if err != nil || hold.WaitingOn != domain.WaitNone {
+		return d, err
 	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
 	if err != nil {

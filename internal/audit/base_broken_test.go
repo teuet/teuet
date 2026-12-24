@@ -32,7 +32,7 @@ func (f *auditFixture) reportBrokenBase(item domain.ID, packages any, at time.Ti
 func (f *auditFixture) openBaseBroken(now time.Time) map[string]domain.Alert {
 	f.t.Helper()
 	f.update(func(tx store.Tx) error {
-		_, err := f.eng.RunDetectors(f.t.Context(), tx, nil, now, nil)
+		_, err := f.eng.RunDetectors(f.t.Context(), tx, waitsOf(tx), nil, now)
 		return err
 	})
 	open := domain.AlertOpen
@@ -119,7 +119,7 @@ func TestAlertsReachEveryoneConcerned(t *testing.T) {
 	}
 	stalls := func(at time.Time) map[string]domain.Alert {
 		f.update(func(tx store.Tx) error {
-			_, err := f.eng.RunDetectors(t.Context(), tx, nil, at, nil)
+			_, err := f.eng.RunDetectors(t.Context(), tx, waitsOf(tx), nil, at)
 			return err
 		})
 		var alerts []domain.Alert

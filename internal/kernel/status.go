@@ -30,22 +30,37 @@ type workFacts struct {
 	goals    domain.GoalsView
 	krs      []domain.KeyResult
 	facts    map[domain.ID]*dossierFacts
-	released map[domain.ID]bool
+	open     map[domain.ID]domain.DossierState // dependencies that hold their dependents
 	waits    []domain.DossierWait
 	groups   []domain.InboxGroup
 	members  []domain.TeamMember
 }
 
-func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) (w workFacts, err error) {
-	w.asOf = asOf
+// readWaitFacts reads what the waits of all items follow from, without their history.
+func readWaitFacts(ctx context.Context, r store.Reader) (w workFacts, err error) {
 	if w.dossiers, err = r.Dossiers(ctx); err != nil {
 		return w, err
 	}
 	w.byID = indexDossiers(w.dossiers)
-	if w.runs, err = r.Runs(ctx, nil); err != nil {
+	if w.asks, err = r.Asks(ctx, nil); err != nil {
 		return w, err
 	}
-	if w.asks, err = r.Asks(ctx, nil); err != nil {
+	if w.krs, err = r.KeyResults(ctx); err != nil {
+		return w, err
+	}
+	if w.effects, err = r.SideEffects(ctx, nil); err != nil {
+		return w, err
+	}
+	w.open, err = openDependencies(ctx, r, w.dossiers)
+	return w, err
+}
+
+func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) (w workFacts, err error) {
+	if w, err = readWaitFacts(ctx, r); err != nil {
+		return w, err
+	}
+	w.asOf = asOf
+	if w.runs, err = r.Runs(ctx, nil); err != nil {
 		return w, err
 	}
 	if err = routeAsks(ctx, r, w.asks, asOf); err != nil {
@@ -54,18 +69,13 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) 
 	if w.rows, err = r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
 		domain.EventDossierCreated, domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,
 		domain.EventDossierAutoParked, domain.EventDossierSteered, domain.EventDependencyChanged, domain.EventDossierFirstSet,
-		domain.EventIntentRevised, domain.EventRunCompleted, domain.EventAskOpened,
+		domain.EventIntentRevised, domain.EventDossierReopened, domain.EventL2Decision, domain.EventAttemptRecorded,
+		domain.EventRunCompleted, domain.EventAskOpened,
 		domain.EventHostedTokenUsage,
 	}}); err != nil {
 		return w, err
 	}
 	if w.goals, err = loadGoals(ctx, r, w.dossiers, nil, asOf); err != nil {
-		return w, err
-	}
-	if w.krs, err = r.KeyResults(ctx); err != nil {
-		return w, err
-	}
-	if w.effects, err = r.SideEffects(ctx, nil); err != nil {
 		return w, err
 	}
 	if w.facts, err = collectFacts(ctx, r, w.dossiers, w.runs); err != nil {
@@ -75,11 +85,7 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) 
 	if err != nil {
 		return w, err
 	}
-	w.released, err = releasedDependencies(ctx, r, w.dossiers)
-	if err != nil {
-		return w, err
-	}
-	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.effects, holds, w.released)
+	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.krs, w.effects, holds, w.open)
 	if err = markCapabilityWaits(ctx, r, w.waits, w.byID); err != nil {
 		return w, err
 	}
@@ -124,10 +130,7 @@ func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 		f := cmp.Or(w.facts[d.ID], &dossierFacts{})
 		place(line, d, waits[d.ID], f, messages)
 		if line.Group == domain.StatusNeedsYou || line.Group == domain.StatusStopped {
-			line.Member = d.Owner
-			if a := blockingAsk(w.asks, d.ID); a != nil && line.WaitingOn == domain.WaitHuman {
-				line.Member = a.Addressee
-			}
+			line.Member = cmp.Or(waits[d.ID].For, d.Owner)
 			if audit.Unowned(line.Member) {
 				line.Member = ""
 			}
@@ -136,7 +139,7 @@ func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 			dep, known := w.byID[id]
 			if !known {
 				line.WaitsFor = append(line.WaitsFor, domain.StatusBlocker{DossierID: id, Title: string(id)})
-			} else if dep.State != domain.DossierConfirmed && !w.released[dep.ID] {
+			} else if w.open[id] != "" {
 				line.WaitsFor = append(line.WaitsFor, domain.StatusBlocker{DossierID: id, Handle: dep.Handle.Handle, Title: title(dep), State: dep.State})
 			}
 		}
@@ -482,10 +485,6 @@ func peopleLines(w workFacts) []domain.PersonStatus {
 	}
 	titles := dagTitles(w.goals.DAG)
 	title := func(d domain.Dossier) string { return cmp.Or(titles[d.ID], d.DisplayTitle()) }
-	unreleased := func(id domain.ID) (domain.Dossier, bool) {
-		dep, ok := w.byID[id]
-		return dep, ok && dep.State != domain.DossierConfirmed && !w.released[dep.ID]
-	}
 	type acc struct {
 		running              []domain.PersonItem
 		waitsFor, waitedBy   map[domain.ID]bool
@@ -520,7 +519,7 @@ func peopleLines(w workFacts) []domain.PersonStatus {
 			if seen[depID] {
 				continue
 			}
-			if dep, ok := unreleased(depID); ok {
+			if dep := w.byID[depID]; w.open[depID] != "" {
 				seen[depID] = true
 				fn(dep)
 				walkDeps(depID, seen, fn)
@@ -549,7 +548,7 @@ func peopleLines(w workFacts) []domain.PersonStatus {
 			}
 		}
 		for _, depID := range d.Holding() {
-			if dep, ok := unreleased(depID); ok {
+			if dep := w.byID[depID]; w.open[depID] != "" {
 				addWait(d.Owner, dep.Owner)
 			}
 		}

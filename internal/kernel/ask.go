@@ -209,17 +209,6 @@ func (c command) prepareAsk(ask *domain.Ask) error {
 	return nil
 }
 
-func sameQuestion(a, b domain.Ask) bool {
-	return a.RootCauseKey == b.RootCauseKey && a.Addressee == b.Addressee &&
-		a.Kind == b.Kind && a.Question == b.Question && slices.Equal(a.Options, b.Options)
-}
-
-func sameMergeAuthorizationAsk(a, b domain.Ask) bool {
-	return a.Kind == domain.AskAuthorization && b.Kind == a.Kind && a.Addressee == b.Addressee &&
-		strings.HasPrefix(a.RootCauseKey, sideEffectAuthorizationPrefix) && a.RootCauseKey == b.RootCauseKey &&
-		slices.Equal(a.DossierIDs, b.DossierIDs)
-}
-
 func (c command) openAsk(ask domain.Ask) (domain.Ask, error) {
 	if ask.RootCauseKey != "" {
 		asks, err := c.tx.Asks(c.ctx, nil)
@@ -230,10 +219,10 @@ func (c command) openAsk(ask domain.Ask) (domain.Ask, error) {
 			if existing.State != domain.AskOpen {
 				continue
 			}
-			if sameMergeAuthorizationAsk(ask, existing) {
+			if domain.SameMergeAuthorization(ask, existing) {
 				return existing, nil
 			}
-			if !c.at.Before(existing.Deadline) || existing.TimeoutDefault != ask.TimeoutDefault || !sameQuestion(existing, ask) {
+			if !c.at.Before(existing.Deadline) || existing.TimeoutDefault != ask.TimeoutDefault || !domain.SameQuestion(existing, ask) {
 				continue
 			}
 			joined := existing
@@ -392,33 +381,7 @@ func (c command) endedAt(d domain.Dossier) (time.Time, error) {
 }
 
 func waitingForAsk(asks []domain.Ask) bool {
-	return blockingAsk(asks, "") != nil
-}
-
-// An empty dossier ID means the caller already scoped the Ask history.
-func blockingAsk(asks []domain.Ask, dossierID domain.ID) *domain.Ask {
-	for i := range asks {
-		ask := &asks[i]
-		if (dossierID != "" && !slices.Contains(ask.DossierIDs, dossierID)) || !domain.AskBlocksWork(*ask) {
-			continue
-		}
-		if ask.State == domain.AskOpen {
-			return ask
-		}
-		if ask.State == domain.AskTimedOut && ask.TimeoutDefault == domain.TimeoutKeepWaiting &&
-			!strings.HasPrefix(ask.RootCauseKey, domain.WorkRequestAskPrefix) {
-			superseded := slices.ContainsFunc(asks, func(other domain.Ask) bool {
-				return (dossierID == "" || slices.Contains(other.DossierIDs, dossierID)) &&
-					other.ID != ask.ID && ask.ClosedAt != nil && !other.OpenedAt.Before(*ask.ClosedAt) &&
-					(sameQuestion(*ask, other) || sameMergeAuthorizationAsk(*ask, other)) &&
-					(other.State == domain.AskAnswered || other.State == domain.AskWithdrawn)
-			})
-			if !superseded {
-				return ask
-			}
-		}
-	}
-	return nil
+	return domain.BlockingAsk(asks, "") != nil
 }
 
 func (c command) solicitedAsk(id, dossier domain.ID) (domain.Ask, error) {

@@ -82,7 +82,7 @@ func TestOneSampleReviewAtATime(t *testing.T) {
 	// Only the ordinary review counts as stalled.
 	queue("bob-1", domain.DossierDelivered, "")
 	update(func(tx store.Tx) error {
-		res, err := audit.New(ids).RunDetectors(ctx, tx, []domain.PoolSnapshot{pool}, now.Add(audit.DispatchStallAfter), nil)
+		res, err := audit.New(ids).RunDetectors(ctx, tx, nil, []domain.PoolSnapshot{pool}, now.Add(audit.DispatchStallAfter))
 		var stalled []domain.ID
 		for _, a := range res.Opened {
 			if a.Kind == domain.AlertDispatchStall {

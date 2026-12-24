@@ -535,6 +535,14 @@ func submittedChange(effects []domain.SideEffect, id domain.ID) *domain.SideEffe
 	return &effects[i]
 }
 
+// submittedRef names the submitted change of an item, or is empty.
+func submittedRef(effects []domain.SideEffect, id domain.ID) string {
+	if change := submittedChange(effects, id); change != nil {
+		return cmp.Or(change.ResultRef, string(change.OpID))
+	}
+	return ""
+}
+
 // externalFinding briefs the worker after the external system closed the change or was found to
 // hold files that cannot be reviewed.
 func externalFinding(se domain.SideEffect, delivered string) string {

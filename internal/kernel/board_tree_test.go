@@ -15,7 +15,7 @@ func treeBoard(objs []domain.Objective, ds []domain.Dossier) domain.BoardView {
 	for _, o := range objs {
 		krs = append(krs, domain.KeyResult{ID: domain.ID("kr-" + string(o.ID)), ObjectiveID: o.ID})
 	}
-	return buildBoardView(buildGoalsView(objs, krs, ds, nil, treeAsOf), nil, nil)
+	return buildBoardView(goalsOf(objs, krs, ds, nil, treeAsOf), nil, nil)
 }
 
 func TestBoardTreeProgressExcludesCancelledAndRollsUp(t *testing.T) {

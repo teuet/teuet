@@ -63,6 +63,10 @@ type DossierWait struct {
 	DetailUnavailable string      `json:"detail_unavailable,omitempty"`
 	Since             time.Time   `json:"since"`
 	Evidence          Evidence    `json:"evidence"`
+	// For is the member who has to act, themselves or through their supervisor; Ask is the
+	// question that holds the item. Clients read both from the status line.
+	For ID   `json:"-"`
+	Ask *Ask `json:"-"`
 }
 
 // CancelledDependency reports whether the wait detail names a cancelled dependency.

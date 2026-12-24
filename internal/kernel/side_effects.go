@@ -231,11 +231,11 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 		return "shard_paused", "", nil
 	}
 	if fenced {
-		blocked, _, err := c.dependencyStatus(d.DependsOn)
+		open, err := dispatch.OpenDependencies(c.ctx, c.tx, d.DependsOn, nil)
 		if err != nil {
 			return "", "", err
 		}
-		if blocked {
+		if len(open) > 0 {
 			return "dependencies_unconfirmed", "", nil
 		}
 	}

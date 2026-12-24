@@ -51,7 +51,7 @@ func TestL3AbsentAlertsOwnerWhenWorkWaits(t *testing.T) {
 	var res audit.DetectorResult
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, nil, now, nil)
+		res, err = f.eng.RunDetectors(t.Context(), tx, waitsOf(tx), nil, now)
 		return err
 	})
 	if _, found := findAlert(res.Opened, domain.AlertL3Absent, human.ID); found {
@@ -69,7 +69,7 @@ func TestL3AbsentAlertsOwnerWhenWorkWaits(t *testing.T) {
 
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, nil, now, nil)
+		res, err = f.eng.RunDetectors(t.Context(), tx, waitsOf(tx), nil, now)
 		return err
 	})
 	alert, ok := findAlert(res.Opened, domain.AlertL3Absent, human.ID)
@@ -121,7 +121,7 @@ func TestL3AbsentQuietWhileHostedL3SessionLive(t *testing.T) {
 	var res audit.DetectorResult
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, nil, now, nil)
+		res, err = f.eng.RunDetectors(t.Context(), tx, waitsOf(tx), nil, now)
 		return err
 	})
 	if alert, found := findAlert(res.Opened, domain.AlertL3Absent, human.ID); found {
@@ -149,7 +149,7 @@ func TestL3AbsentClearsWhenL3Returns(t *testing.T) {
 		return tx.InsertAsk(t.Context(), ask, f.ev(domain.EventAskOpened, domain.EntityAsk, ask.ID, ptr(domain.ID("d-l3-returns")), ask.OpenedAt))
 	})
 	f.update(func(tx store.Tx) error {
-		_, err := f.eng.RunDetectors(t.Context(), tx, nil, now, nil)
+		_, err := f.eng.RunDetectors(t.Context(), tx, waitsOf(tx), nil, now)
 		return err
 	})
 
@@ -160,7 +160,7 @@ func TestL3AbsentClearsWhenL3Returns(t *testing.T) {
 	var res audit.DetectorResult
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, nil, now, nil)
+		res, err = f.eng.RunDetectors(t.Context(), tx, waitsOf(tx), nil, now)
 		return err
 	})
 	if !slices.ContainsFunc(res.Resolved, func(a domain.Alert) bool { return a.Kind == domain.AlertL3Absent }) {
@@ -207,7 +207,7 @@ func TestL3AbsentNeedsAnL3SeenOrWaitedFor(t *testing.T) {
 					return err
 				}
 				var err error
-				res, err = f.eng.RunDetectors(t.Context(), tx, nil, now, nil)
+				res, err = f.eng.RunDetectors(t.Context(), tx, waitsOf(tx), nil, now)
 				return err
 			})
 			if _, found := findAlert(res.Opened, domain.AlertL3Absent, human.ID); found != tc.want {

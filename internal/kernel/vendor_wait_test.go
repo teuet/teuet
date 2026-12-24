@@ -56,7 +56,7 @@ func TestVendorWaitShowsOnItemAndNow(t *testing.T) {
 	review.EndedAt = ptr(ff.clock.at)
 	put(&ff.db.tx.runs, review.ID, review)
 	for view, w := range waits() {
-		if w == nil || w.Detail == nil || w.Detail.Token != acceptanceReview {
+		if w == nil || w.Detail == nil || w.Detail.Token != domain.AcceptanceReview {
 			t.Fatalf("%s wait after the review ended = %+v", view, w)
 		}
 	}

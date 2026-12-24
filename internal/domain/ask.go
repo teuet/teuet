@@ -9,8 +9,7 @@ import (
 // bounded by the kernel -- a relayed spot check, a rework-cap notice, or a
 // wake-budget/escalate-intent L3 hold notice -- rather than asking
 // for a decision that must be made before work continues. AskBlocksWork is the single place
-// that knows this; kernel.waitingForAsk and dispatch.hasOpenAsk both call it instead of
-// keeping their own exemption lists.
+// that knows this; BlockingAsk and AskBlocksRun apply it.
 const (
 	RelayedSpotCheckAskPrefix = "relayed_spot_check:"
 	ReworkCapAskPrefix        = "rework_cap:"
@@ -94,6 +93,43 @@ func AskBlocksRun(ask Ask, role RunRole, d Dossier) bool {
 		return false
 	}
 	return AskBlocksWork(ask)
+}
+
+// BlockingAsk returns the Ask that holds an item, or nil. An empty dossier ID means the caller already scoped the Ask history.
+func BlockingAsk(asks []Ask, dossierID ID) *Ask {
+	for i := range asks {
+		ask := &asks[i]
+		if (dossierID != "" && !slices.Contains(ask.DossierIDs, dossierID)) || !AskBlocksWork(*ask) {
+			continue
+		}
+		if ask.State == AskOpen {
+			return ask
+		}
+		if ask.State == AskTimedOut && ask.TimeoutDefault == TimeoutKeepWaiting &&
+			!strings.HasPrefix(ask.RootCauseKey, WorkRequestAskPrefix) {
+			superseded := slices.ContainsFunc(asks, func(other Ask) bool {
+				return (dossierID == "" || slices.Contains(other.DossierIDs, dossierID)) &&
+					other.ID != ask.ID && ask.ClosedAt != nil && !other.OpenedAt.Before(*ask.ClosedAt) &&
+					(SameQuestion(*ask, other) || SameMergeAuthorization(*ask, other)) &&
+					(other.State == AskAnswered || other.State == AskWithdrawn)
+			})
+			if !superseded {
+				return ask
+			}
+		}
+	}
+	return nil
+}
+
+func SameQuestion(a, b Ask) bool {
+	return a.RootCauseKey == b.RootCauseKey && a.Addressee == b.Addressee &&
+		a.Kind == b.Kind && a.Question == b.Question && slices.Equal(a.Options, b.Options)
+}
+
+func SameMergeAuthorization(a, b Ask) bool {
+	return a.Kind == AskAuthorization && b.Kind == a.Kind && a.Addressee == b.Addressee &&
+		strings.HasPrefix(a.RootCauseKey, SideEffectAuthorizationAskPrefix) && a.RootCauseKey == b.RootCauseKey &&
+		slices.Equal(a.DossierIDs, b.DossierIDs)
 }
 
 // Rank orders InboxTiers by urgency: P0 (0) < P1 (1) < FYI (2) < unknown (3).

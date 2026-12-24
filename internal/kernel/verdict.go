@@ -679,12 +679,6 @@ const missingCommandCheck = "a required command check"
 // missingApproval is what acceptance owes when only a person's decision is left.
 const missingApproval = "the human check"
 
-func (a acceptanceDecision) pendingHumanCheck(d domain.Dossier) bool {
-	return a.human.Decision == "" && !a.blockingReview && slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
-		return check.Required && check.Kind != domain.CheckReview && !check.Kind.IsCommand()
-	})
-}
-
 // openReason says why an approved item is not closed: its state and wait when it is not
 // delivered, otherwise the first thing acceptance still owes. Empty once it is confirmed.
 func (c command) openReason(d domain.Dossier) (string, error) {
@@ -1015,9 +1009,8 @@ func (c command) notePreMergeFlakes(d domain.Dossier, checks []domain.ID, receip
 // syncWait refreshes a delivered dossier's wait when acceptance evidence moved it, such as a human
 // approval that still leaves probes pending.
 func (c command) syncWait(d domain.Dossier) (domain.Dossier, error) {
-	wait, err := c.waiting(d)
-	if err != nil || wait == d.WaitingOn || isFleetWait(d.WaitingOn) {
-		return d, err
+	if d.WaitingOn.Fleet() {
+		return d, nil
 	}
 	return c.refreshWait(d)
 }
@@ -1050,7 +1043,7 @@ func (c command) confirmationReadyWithReview(d domain.Dossier, basis domain.Conf
 			return false, err
 		}
 	}
-	return c.unblocked(d, d.DependsOn)
+	return c.unblocked(d, domain.RunMerge)
 }
 
 func (c command) confirmDelivery(d domain.Dossier, basis domain.ConfirmBasis, evidence domain.EventDetail) (domain.Dossier, error) {

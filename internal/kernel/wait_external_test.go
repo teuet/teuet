@@ -45,7 +45,7 @@ func TestWaitExternalNamesCause(t *testing.T) {
 			t.Fatalf("outside dependency detail = %+v", w.Detail)
 		}
 		d.WaitingOn = domain.WaitDeps
-		legacy := dossierWaits([]domain.Dossier{d}, nil, nil, nil, nil, nil)[0]
+		legacy := dossierWaits([]domain.Dossier{d}, nil, nil, nil, nil, nil, map[domain.ID]domain.DossierState{"upstream-release": ""})[0]
 		equal(t, "legacy outside wait", string(legacy.WaitingOn), "external")
 		if legacy.Detail == nil || legacy.Detail.Ref != "upstream-release" || secondaryWaitDetail(t, legacy) != (domain.WaitDetail{}) {
 			t.Fatalf("legacy outside wait = %+v", legacy)

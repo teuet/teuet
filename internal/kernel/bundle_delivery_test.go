@@ -306,7 +306,7 @@ func TestRestoredBundleIsAccepted(t *testing.T) {
 	equal(t, "wait for the open change", item().WaitingOn, domain.WaitExternal)
 	unwrap(f.svc.ResolveSideEffect(f.ctx, f.nodeActor, restored))(t)
 	wait := unwrap(f.svc.DossierView(f.ctx, d.ID))(t).Wait
-	if wait == nil || wait.WaitingOn != domain.WaitHuman || wait.Detail == nil || wait.Detail.Token != ApprovalWait {
+	if wait == nil || wait.WaitingOn != domain.WaitHuman || wait.Detail == nil || wait.Detail.Token != domain.ApprovalWait {
 		t.Fatalf("wait of a published item without a check = %+v", wait)
 	}
 	unwrap(f.svc.RecordVerdict(f.ctx, owner, verdict(item(), "approve", domain.DecisionApprove)))(t)

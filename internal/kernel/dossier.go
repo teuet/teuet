@@ -160,42 +160,6 @@ func (c command) cycle(path []domain.ID) error {
 	return invalid("dependency cycle: " + strings.Join(names, " after "))
 }
 
-// dependencyStatus distinguishes a blocked dossier from one waiting on active upstream work.
-func (c command) dependencyStatus(deps []domain.ID) (blocked, active bool, err error) {
-	wait, active, err := c.dependencyWait(deps)
-	return wait != domain.WaitNone, active, err
-}
-
-func (c command) dependencyWait(deps []domain.ID) (wait domain.WaitingOn, active bool, err error) {
-	wait = domain.WaitNone
-	for _, id := range deps {
-		dep, err := c.tx.Dossier(c.ctx, id)
-		if errors.Is(err, store.ErrNotFound) {
-			if wait == domain.WaitNone {
-				wait = domain.WaitExternal
-			}
-			continue
-		}
-		if err != nil {
-			return domain.WaitNone, false, err
-		}
-		released, err := dispatch.DependencyReleased(c.ctx, c.tx, dep)
-		if err != nil {
-			return domain.WaitNone, false, err
-		}
-		if released {
-			continue
-		}
-		switch dep.State {
-		case domain.DossierParked, domain.DossierCancelled:
-			wait = domain.WaitDeps
-		default:
-			wait, active = domain.WaitDeps, true
-		}
-	}
-	return wait, active, nil
-}
-
 func checkDossierBudget(b domain.Budget) error {
 	switch {
 	case b.TokensCap != nil && *b.TokensCap <= 0:
@@ -427,10 +391,11 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 		d.ComplexityTier = new(dispatch.DeriveComplexity(targets, depth, intent.IntentDraft))
 		basis = "derived"
 	}
-	d.WaitingOn, err = c.waiting(d)
+	wait, err := c.waiting(d)
 	if err != nil {
 		return domain.Dossier{}, err
 	}
+	d.WaitingOn = wait.WaitingOn
 	ev := c.event(domain.EventDossierCreated, domain.EntityDossier, d.ID, &d.ID)
 	ev.DossierRev = &d.Rev
 	ev.Detail.RelatedIDs = append([]domain.ID{d.KRID}, d.DependsOn...)
@@ -690,96 +655,50 @@ func (c command) setRunLimit(scope domain.ID, most *int, set domain.Setting) err
 	return c.tx.SetRunLimit(c.ctx, scope, after, ev)
 }
 
-func parkWait(d domain.Dossier) (domain.WaitingOn, *domain.WaitDetail) {
-	if d.State == domain.DossierParked && d.ParkReason != nil {
-		r := d.ParkReason
-		if r.ReactivateWhen != nil {
-			return domain.WaitTime, &domain.WaitDetail{Token: r.Text + " until " + r.ReactivateWhen.UTC().Format(time.RFC3339Nano)}
-		}
-		if r.Kind == domain.ParkExternal {
-			return domain.WaitExternal, &domain.WaitDetail{Token: r.Text}
-		}
+// waiting reads the facts of d and says what it waits for. d.WaitingOn holds the recorded answer.
+func (c command) waiting(d domain.Dossier) (domain.DossierWait, error) {
+	if domain.TerminalState(d.State) {
+		return d.Wait(domain.WaitFacts{}), nil
 	}
-	return domain.WaitNone, nil
-}
-
-func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
-	parkedWait, _ := parkWait(d)
-	if domain.TerminalState(d.State) || (d.State == domain.DossierParked && parkedWait == domain.WaitNone) {
-		return domain.WaitNone, nil
-	}
-	asks, err := c.tx.Asks(c.ctx, &d.ID)
+	f, err := dispatch.WaitFacts(c.ctx, c.tx, d)
 	if err != nil {
-		return "", err
+		return domain.DossierWait{}, err
 	}
-	if waitingForAsk(asks) {
-		return domain.WaitHuman, nil
-	}
-	depWait, _, err := c.dependencyWait(d.After(domain.RunWorker))
-	if err != nil {
-		return "", err
-	}
-	if depWait == domain.WaitDeps {
-		return depWait, nil
-	}
-	kr, err := c.tx.KeyResult(c.ctx, d.KRID)
-	if err != nil {
-		return "", err
-	}
-	if kr.Paused {
-		return domain.WaitL3, nil
-	}
-	if d.State == domain.DossierOpen || d.State == domain.DossierRunning || d.State == domain.DossierDelivered && !isFleetWait(d.WaitingOn) {
-		reached, err := c.budgetBlocked(d)
-		if err != nil {
-			return "", err
+	judged := d.State == domain.DossierDelivered && !d.WaitingOn.Fleet()
+	if judged || d.State == domain.DossierOpen || d.State == domain.DossierRunning {
+		if f.Budget, err = c.budgetBlocked(d); err != nil {
+			return domain.DossierWait{}, err
 		}
-		held := reached != ""
-		if held && d.State == domain.DossierDelivered {
-			if held, err = c.reviewToStart(d); err != nil {
-				return "", err
+		if f.Budget != "" && judged {
+			if start, err := c.reviewToStart(d); err != nil {
+				return domain.DossierWait{}, err
+			} else if !start {
+				f.Budget = ""
 			}
 		}
-		if held {
-			return domain.WaitBudget, nil
-		}
 	}
-	approvalOwed := false
-	if (d.State == domain.DossierDelivered || parkedWait != domain.WaitNone) &&
-		!isFleetWait(d.WaitingOn) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
-		// A missing command check holds confirmation until a person adds it.
+	if judged {
+		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+		if err != nil {
+			return domain.DossierWait{}, err
+		}
+		f.Submitted = submittedRef(effects, d.ID)
+	}
+	if (judged || d.State == domain.DossierParked && !d.WaitingOn.Fleet()) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 		res, err := c.acceptance(d)
 		if err != nil {
-			return "", err
+			return domain.DossierWait{}, err
 		}
-		if res.missing == missingCommandCheck {
-			return domain.WaitHuman, nil
-		}
-		approvalOwed = res.missing == missingApproval
-	}
-	if parkedWait != domain.WaitNone {
-		return parkedWait, nil
-	}
-	if d.State == domain.DossierDelivered && !isFleetWait(d.WaitingOn) {
-		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
-		if err != nil || submittedChange(effects, d.ID) != nil {
-			return domain.WaitExternal, err
-		}
-		if mergeWait, _, err := c.dependencyWait(d.Holding()); err != nil || mergeWait == domain.WaitDeps {
-			return mergeWait, err
-		}
-		if approvalOwed {
+		// A missing command check holds confirmation until a person adds it.
+		f.Owed = res.missing == missingCommandCheck
+		if judged && res.missing == missingApproval && f.Submitted == "" {
 			// Nothing but a person's approval is left once it alone would confirm the delivery.
-			ready, err := c.confirmationReady(d, domain.ConfirmHuman)
-			if err != nil {
-				return "", err
-			}
-			if ready {
-				return domain.WaitHuman, nil
+			if f.Owed, err = c.confirmationReady(d, domain.ConfirmHuman); err != nil {
+				return domain.DossierWait{}, err
 			}
 		}
 	}
-	return depWait, nil
+	return d.Wait(f), nil
 }
 
 // reviewToStart reports whether the delivery still owes a review that no node has taken.
@@ -798,43 +717,26 @@ func (c command) reviewToStart(d domain.Dossier) (bool, error) {
 	return trial == nil, err
 }
 
-func isFleetWait(w domain.WaitingOn) bool {
-	return w == domain.WaitNode || w == domain.WaitQuota || w == domain.WaitL2 || w == domain.WaitL3
-}
-
 // save writes one business revision, including the wait derived from the proposed state.
 func (c command) save(before, after domain.Dossier, kind domain.EventKind, detail domain.EventDetail) (domain.Dossier, error) {
 	if before.State != after.State && !transitionAllowed(before.State, after.State) {
 		return domain.Dossier{}, invalid("illegal dossier state transition")
 	}
+	// A fleet wait survives edits in place and a park; another state change (a reject sending a
+	// delivery back to rework) answers it. A wait the caller changed is its new record.
+	if after.WaitingOn == before.WaitingOn && !(before.WaitingOn.Fleet() && (before.State == after.State || after.State == domain.DossierParked)) {
+		after.WaitingOn = domain.WaitNone
+	}
 	wait, err := c.waiting(after)
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	switch {
-	case domain.TerminalState(after.State):
-		after.WaitingOn = domain.WaitNone
-	case (wait == domain.WaitExternal || wait == domain.WaitTime) &&
-		(after.WaitingOn == domain.WaitQuota || after.WaitingOn == domain.WaitL3):
-		// An outside wait is secondary to an existing quota or escalation hold.
-	case after.State == domain.DossierParked && wait == domain.WaitNone:
-		after.WaitingOn = domain.WaitNone
-	case wait == domain.WaitBudget && after.State == domain.DossierDelivered && before.State != after.State:
-		after.WaitingOn = domain.WaitNone // queueing the review sets the wait and names the cap
-	case wait != domain.WaitNone:
-		after.WaitingOn = wait
-	case after.WaitingOn != before.WaitingOn:
-		// Preserve caller-supplied wait transition (e.g. fleet WaitNode/WaitQuota/WaitL2/WaitL3 or explicit clear).
-	case isFleetWait(before.WaitingOn) && before.State == after.State:
-		// A fleet wait survives edits in place; a state transition (a reject sending a delivery back
-		// to rework) answers it, so the wait is recomputed and clears.
-		after.WaitingOn = before.WaitingOn
-	default:
-		after.WaitingOn = domain.WaitNone
-	}
-	if kind == domain.EventDossierWaitingChanged && detail.ReasonCode == "" && after.WaitingOn == domain.WaitBudget {
-		if detail.ReasonCode, err = c.budgetBlocked(after); err != nil {
-			return domain.Dossier{}, err
+	after.WaitingOn = wait.WaitingOn
+	if wait.WaitingOn == domain.WaitBudget {
+		if after.State == domain.DossierDelivered && before.State != after.State {
+			after.WaitingOn = domain.WaitNone // queueing the review sets the wait and names the cap
+		} else if kind == domain.EventDossierWaitingChanged && detail.ReasonCode == "" && wait.Detail != nil {
+			detail.ReasonCode = wait.Detail.Token
 		}
 	}
 	type field struct {
@@ -936,19 +838,17 @@ func transitionAllowed(from, to domain.DossierState) bool {
 }
 
 func (c command) readyForDelivery(d domain.Dossier) (bool, error) {
-	return c.unblocked(d, d.After(domain.RunWorker))
+	return c.unblocked(d, domain.RunWorker)
 }
 
-func (c command) unblocked(d domain.Dossier, deps []domain.ID) (bool, error) {
+// unblocked reports whether nothing but a question can hold a run of role on d.
+func (c command) unblocked(d domain.Dossier, role domain.RunRole) (bool, error) {
 	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
 		return false, nil
 	}
-	blocked, _, err := c.dependencyStatus(deps)
-	if blocked || err != nil {
-		return false, err
-	}
-	kr, err := c.tx.KeyResult(c.ctx, d.KRID)
-	return err == nil && !kr.Paused, err
+	f, err := dispatch.WaitFacts(c.ctx, c.tx, d)
+	f.Asks = nil
+	return err == nil && d.Hold(role, f).WaitingOn == domain.WaitNone, err
 }
 
 func (c command) setState(d domain.Dossier, state domain.DossierState, reason string) (domain.Dossier, error) {

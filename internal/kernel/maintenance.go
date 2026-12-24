@@ -586,6 +586,11 @@ func (c command) sweepEnqueue() error {
 		if !dispatch.WorkerStateReady(d) || activeWorker[d.ID] {
 			continue
 		}
+		if hold, err := dispatch.WorkerHold(c.ctx, c.tx, d); err != nil {
+			return err
+		} else if hold.WaitingOn != domain.WaitNone {
+			continue
+		}
 		ready, err := c.readyForDelivery(d)
 		if err != nil {
 			return err
