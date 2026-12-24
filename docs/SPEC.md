@@ -104,7 +104,7 @@ Exactly five core objects exist. Adding a sixth REQUIRES removing one (§15).
 | `task_type` | string? | Routing context (§4.3). `requirement` and `design` mark an item filed so another item can depend on its plan/design note (§14.1); no other value is structured. |
 | `tags` | []string | Routing context (§4.3). |
 | `depends_on` | []ref<Dossier> | DAG; MAY cross KRs, Os, and repositories. A cycle MUST be refused with its path. A dependency holds the start, or only the merge (`merge_after`), until the named item is `confirmed`, or until its local merge has landed after its required pre-merge checks and combined test passed; an item needing human acceptance, an incomplete multi-repository publication, or an external publication releases dependents only at closing. Post-merge checks still run before closing, and a failure emits `upstream_changed` to dependents. The wait names an unreleased dependency and its state in the status (§14.1) and, for a cancelled one, in the owner's L3 brief; it stands in `secondary_detail` beside a more urgent one. |
-| `repo_targets` | []{repo_id, branch?, paths_hint?, place?, publishes?} | MAY list multiple repositories. `branch` is the branch the item lands on in that repository; a short name means `refs/heads/<name>`, and any number of items can name the same one. L0 refuses a fleet branch, a branch on an external place, and a branch missing from the repository's target list (§4.10). When that list is empty, L0 refuses a branch that the last scan did not find; before the first scan it accepts any. The item never lands on main instead, and no steer changes its branch. When the list is absent at creation, L0 sets it to the only registered repository with a checkout, refuses the item when several have one, and leaves it empty when none has; a claimed commit names its own repository. An explicit empty list (`--no-repo`) means the item has no outside target: it delivers a `bundle` (§2.3), ends with its review and checks, and the item view reports `no_target`. `fail_on_base` and `mutation` checks are refused for it. An external place (§4.10) is the only target of its item, which delivers a `bundle` under the same limits. L0 sets `place` to its name and `publishes` when the place has a publisher; without one the item is an operation. |
+| `repo_targets` | []{repo_id, branch?, paths_hint?, place?, publishes?} | MAY list multiple repositories. `branch` is the branch the item lands on in that repository; a short name means `refs/heads/<name>`, and any number of items can name the same one. L0 refuses a fleet branch, a branch on an external place, and a branch missing from the repository's target list (§4.10). When that list is empty, L0 refuses a branch that the last scan did not find; before the first scan it accepts any. The item never lands on main instead, and no steer changes its branch. When the list is absent at creation, L0 sets it to the only registered repository with a checkout, refuses the item when several have one, and leaves it empty when none has. An explicit empty list (`--no-repo`) means the item has no outside target: it delivers a `bundle` (§2.3), ends with its review and checks, and the item view reports `no_target`. `fail_on_base` and `mutation` checks are refused for it. An external place (§4.10) is the only target of its item, which delivers a `bundle` under the same limits. L0 sets `place` to its name and `publishes` when the place has a publisher; without one the item is an operation. |
 | `min_model_tier` | enum{low, mid, high, strong}? | Floor for worker model tier (§4.3). |
 | `required_capabilities` | []string | Hard filter (§4.3). An entry is a node capability, a runtime name (`codex`), a runtime and model (`codex/gpt-6.2-sol`), or either runtime form with a leading `not:` (`not:codex`, `not:codex/gpt-6.2-sol`). A list that contradicts itself (`codex` with `not:codex`) or has an empty part is refused at creation and on a steer. Exclusions name runtimes, not vendors (§4.3). Review and audit vendor checks judge the author by the pool of the run that made the reviewed delivery, or by its runtime name if that pool is gone. |
 | `state` | enum{open, running, delivered, confirmed, parked, cancelled} | §3. |
@@ -159,7 +159,7 @@ Invariant **R1**: a run carries no phase label. **R2**: L2 and auditors are runs
 | `sha256` | sha256 | Computed over `<type>\0<schema_ver>\0<body>`; excludes ids and timestamps. Primary key. |
 | `type` | enum{plan, design, patch, commit, test_receipt, bundle, acceptance_receipt, review, log, contract, other} | A `bundle` is the delivery of work that produces no commit: its body is the JSON list of its files sorted by path, each with `path`, `size`, `sha256` of the plain content and `artifact_sha256` of the stored `other` artifact. Files are stored unredacted or the bundle is refused. The same bundle counts as a new delivery only under T3 (§3.2). |
 | `schema_ver` | int | |
-| link | record | An artifact has no `run_id` or `dossier_id` column. Association is a separate link (`artifact_sha256`, `dossier_id`, `intent_rev`, `run_id?`, `observation_id?`). Unclaimed observed content has no link until claimed (§4.8). |
+| link | record | An artifact has no `run_id` or `dossier_id` column. Association is a separate link (`artifact_sha256`, `dossier_id`, `intent_rev`, `run_id?`, `observation_id?`). An observed commit outside every item has no link (§4.8). |
 | `cas_ref` | uri | Location in CAS (§11.3); the kernel stores only hash and metadata. |
 | `size`, `retention_class` | | |
 | `secret_scan` | enum{clean, redacted, blocked} | MUST be `clean` or `redacted` before storage is acknowledged (§9.5). |
@@ -225,7 +225,7 @@ A supervisor-first Ask keeps its human addressee and exposes `supervisor_since` 
 - O 1—n KR 1—n Dossier; Dossier n—n Dossier via `depends_on`.
 - Dossier 1—n Run; Run 1—n Artifact; Artifact 1—n Verdict.
 - Ask n—n Dossier; every steer attaches to exactly one dossier.
-- Audit findings (§5.3) and unclaimed-work items (§4.8) are records attached to dossiers or to the observation stream; they are not core objects.
+- Audit findings (§5.3) are records attached to dossiers; they are not core objects.
 
 #### 2.6.1 OKR restructuring
 Humans add and edit Objectives and Key Results directly. A supervisor (L3) may add and edit them (title, owner, due date, target value, priority, close, reopen, move) only for the person it works for and only with a verified relayed message (§7.5). Emergency Objectives (and Key Results under or moved across them) and goal aliases stay human-only. A Key Result owner's L3 may update its `current_value` and recheck rate without a quote.
@@ -278,9 +278,9 @@ Routing changes replace incompatible queued bindings at once. Unbound queued run
 
 | # | From | To | Trigger | Guards |
 |---|---|---|---|---|
-| T1 | — | open | Dossier created (L3 decomposition, human, or claimed unclaimed work) | Valid KR; DAG acyclic; `policy_pack_ver` pinned. |
+| T1 | — | open | Dossier created (L3 decomposition or human) | Valid KR; DAG acyclic; `policy_pack_ver` pinned. |
 | T2 | open | running | Kernel dispatch | No dependency holds the start; the dossier's token and wall-time caps have headroom (§10.1); at least one eligible node/runtime (§4.3); KR/shard not paused. |
-| T3 | running | delivered | Delivery observed | A `commit` or `bundle` recorded by a run with a valid lease epoch, an observed `commit` that is claimed, or content changed on an external system (§4.10). A stale epoch is rejected. An item with a checkout takes only commits, one without (no target, or an external place, §4.10) only bundles: L0 rebuilds the manifest from the receipt's `bundle_files`, and refuses a different hash, a file missing from the receipt's artifacts, and a bundle already delivered on this `intent_rev`. A bundle that was approved, never rejected, and replaced by another delivery since is accepted again and gets a new review. An observed commit does not deliver an item without a repository. |
+| T3 | running | delivered | Delivery observed | A `commit` or `bundle` recorded by a run with a valid lease epoch, an observed `commit` on a branch bound to the item (§4.7), or content changed on an external system (§4.10). A stale epoch is rejected. An item with a checkout takes only commits, one without (no target, or an external place, §4.10) only bundles: L0 rebuilds the manifest from the receipt's `bundle_files`, and refuses a different hash, a file missing from the receipt's artifacts, and a bundle already delivered on this `intent_rev`. A bundle that was approved, never rejected, and replaced by another delivery since is accepted again and gets a new review. An observed commit does not deliver an item without a repository. |
 | T4 | delivered | confirmed | Acceptance satisfied | Required `probe` and `mutation` checks pass on the current `intent_rev` (verifier evidence). A required `human` check, or a delivery with no required check, needs a `human` or `human-relayed` approve on the delivery artifact, or an `l3-delegated` approve under a valid `acceptance` grant covering the item (not excluded, not `irreversible`, and with no open `authorization` or `irreversible_risk` Ask). A `verdict` grant does not confirm. Code and configuration, and anything `irreversible`, also need a required command check, which an approval cannot replace; a human's own commit is exempt. Files of an item without a checkout are not code: an approval alone confirms them unless the task type or a side effect is `irreversible`. When only that check is missing, the item waits on `human`, and the answer to an approval names the command that adds it. |
 | T5 | delivered | running | Acceptance failed | Before the merge, a required `probe` or `mutation` fails a second time on the delivery (the first failure only queues one more verification) or a scoped regression (§4.11); a `human` / `human-relayed` / `l3-delegated` reject; or a review that rejects (§4.4). Enters rework (§4.5, which also covers failures and rejects after the merge). An inconclusive probe stays `delivered` and wakes L2 (§4.2). |
 | T6 | open, running, delivered | parked | Park steer; Ask timeout with `park`; auto-park (§3.3); environment circuit breaker (§4.5) | `park_reason` recorded. Active leases revoked (epoch++). |
@@ -298,7 +298,7 @@ The kernel MUST transition a non-terminal dossier to `parked` when no event has 
 ### 3.4 Confirmation evidence
 Each delivery is confirmed on its own evidence under T4, never by batch or by sample. §2.1 defines `confirm_basis`.
 
-Every item follows the same rules, including one created by claiming unclaimed work. A request that names a `weight` is refused with a sentence that says it was removed. Every item is stored with `weight` `standard`, and an older `light` one is read as an ordinary item. A policy pack that still carries `spot_check_rate` loads, and the value has no effect.
+Every item follows the same rules. A request that names a `weight` is refused with a sentence that says it was removed. Every item is stored with `weight` `standard`, and an older `light` one is read as an ordinary item. A policy pack that still carries `spot_check_rate` loads, and the value has no effect.
 
 ---
 
@@ -478,14 +478,13 @@ Changing the taxonomy is a metric-definition change (forbidden zone, §6.10).
 - Hosted runs are bound to dossiers by their lease and environment variables. Token usage comes from runtime adapter output.
 - The observer that ships is in-process Git scanning, which records commits; the others of §12.1 are not yet implemented.
 - A repository's first scan, and each scan that records a commit, moves a tip, or suspends a binding, writes `repository.scanned`. An unchanged scan only refreshes the repository's scan freshness (§14.2) and writes no audit event and no outbox row.
-- `teuet repo bind` gives a branch to an item for work a person does by hand: the scan links new commits on it to the item as its delivery. A branch has one binding, and L0 MUST refuse to take it from an item that is still open. The scan never delivers a commit on a branch with a publisher (§4.10). Such a commit is unclaimed work (§4.8), and a person who made it by hand claims it.
+- `teuet repo bind` gives a branch to an item for work a person does by hand: the scan links new commits on it to the item as its delivery. A branch has one binding, and L0 MUST refuse to take it from an item that is still open. The scan never delivers a commit on a branch with a publisher (§4.10). Such a commit stays outside every item (§4.8).
 - Acceptance uses verifier evidence and human verdicts (§3.2 T4), not the worker's self-report.
 
-### 4.8 Unclaimed work
-- An observer that sees a commit not bound to any dossier MUST create an unclaimed-work item. Sessions are not collected (§13.3).
-- Items can be claimed into an existing dossier or converted into a new dossier in one action.
-- Unclaimed items expire after `unclaimed_ttl` (default **7 days**); expiry is counted in the bypass metric (§13.3).
-- The unclaimed list omits commits recorded as any delivery or as the landed result of a committed merge or publication.
+### 4.8 Commits outside an item
+- Work starts from an item. L0 records a commit that no binding (§4.7) gives to an item as an observation without a link: it collects nothing for later, and nothing turns the commit into a delivery afterwards.
+- The scan that finds it still tells L0 where the branch stands (§4.7, §4.10), and the commit counts in the linkage rate (§13.3). Sessions are not collected.
+- `teuet repo add` counts the history of the last **7 days** in that rate; `--since` sets another window and `--all` counts everything. Older commits are recorded as baseline.
 
 ### 4.9 Merge coordination and multi-repo
 - The merge queue is **not** part of the kernel. A node runs a deterministic `merge` run, one candidate per call.
@@ -868,7 +867,7 @@ Each `POST /api/v1/l3/renew` with `{}` and the session header extends a live man
 
 **Planner writes.** Send the usual credential and one `X-Teuet-L3-Session: <epoch>.<proof>` header. Use at least 32 printable non-space ASCII characters without commas from a secure random generator. Only the digest enters L0. In the mutation transaction, before effects or replay, L0 resolves the authenticated member and checks the epoch, proof digest, expiry and live instance for hosted writers. Once managed, dispatch, steer, verdict, work item and journal writes require this proof with bearer credentials or over the local socket. Goal edits (Objectives, Key Results, aliases, renumber and prune) require it only from an L3 credential: goals belong to the person, who changes them beside a hosted, manual or paused supervisor without a proof and without touching its lease. Human writes authenticated by the portal browser session may omit the proof in every lease mode and leave the lease untouched. Any supplied proof is still checked. Missing or stale authority returns HTTP 409 `stale_epoch` without business, audit or outbox writes. Journal writes also compare `expected_version` in that transaction and return HTTP 409 `conflict` on a version mismatch. Read access, human Ask answers without a session, and node/run work retain their own authorization.
 
-**Local planning.** On the local owner's Unix socket, `objective renumber`, `okr prune --apply` and `claim --ref` use `POST /command`. For a managed member, `claim --ref` needs `--l3-session FILE`; the person runs the two goal commands without it. The CLI sends the same session header and L0 checks a supplied one in the mutation transaction. The socket still requires the local owner. The session grants no owner rights. A remote target or explicit bearer token cannot fall back to this transport. The prune preview remains readable without a session.
+**Local planning.** On the local owner's Unix socket, `objective renumber` and `okr prune --apply` use `POST /command`. The person runs them without `--l3-session FILE`. With it the CLI sends the same session header, and L0 checks a supplied one in the mutation transaction. The socket still requires the local owner. The session grants no owner rights. A remote target or explicit bearer token cannot fall back to this transport. The prune preview remains readable without a session.
 
 Keep human credentials and owner socket access isolated from automation. Give automated clients only the member's L3 credential and their own session file. A process with human access can omit the header and exercise owner powers, including changing goals and selecting a new writer. L0 cannot distinguish that process from the human. Keep credentials and proofs out of prompts, arguments, logs and ledger events.
 
@@ -1137,7 +1136,7 @@ A missing or stale backup (no good snapshot newer than **26 h**) is a reading wi
 | Kind | Role | What ships |
 |---|---|---|
 | Runtime adapter | Start and resume an agent CLI; report session id, token usage, and quota errors | Claude Code, Codex CLI, Grok CLI, and Agy CLI. `fake` is a test double. |
-| Observer | Git scanning and unclaimed-work detection | In-process. The handshake accepts kind `observer`. An out-of-process observer, CI, deploy, and production probes, and session-log parsing are not yet implemented. |
+| Observer | Git scanning | In-process. The handshake accepts kind `observer`. An out-of-process observer, CI, deploy, and production probes, and session-log parsing are not yet implemented. |
 | Notifier | Push inbox tiers and dead-man text | A local command. Checking `source_msg_id` is a separate operator command (`--verify-message`) before a relayed write is accepted. IM and email transports are not built in. |
 | Publisher | Hand finished work to an external system and read back its state (§12.3) | A local command. `plugins/publisher/fake` is a test double. The node calls it for a repository or an external place with a target (§4.10). |
 | Verifier | Acceptance checks and deterministic mutation checks | A local command. The node stores the evidence in CAS. Merge execution is the node merge runner, not a verifier plugin. |
@@ -1206,11 +1205,11 @@ Only `confirmed` dossiers appear in rate denominators. Reports split confirmatio
 
 ### 13.3 Weight metrics
 - **Meta-overhead share** = `(coordinator + auditor + proposer + shadow settled measured cost) / settled measured cost in W`. A zero settled total is unavailable, not 0%. A run that overlaps W and is not settled measured makes the share unavailable (K7).
-- **Bypass** rates share one denominator: observed Git commits on registered repositories. *Linkage* = auto-linked units / observed units; *backfill* = claimed units / observed units; *expired-unclaimed* = expired units / observed units. Sessions are not collected, so a session scope is unavailable. Pre-registration baseline commits, unlinked fleet-only commits and commits without an auto-link or claim that are recorded as any delivery or as the landed result of a committed merge or publication are excluded. Work that produces no commit is out of scope. A missing unclaimed record makes backfill and expired-unclaimed unavailable; linkage can still be reported.
+- **Linkage rate** = commits linked to an item when first seen / observed Git commits on registered repositories. Sessions are not collected, so a session scope is unavailable. Pre-registration baseline commits, unlinked fleet-only commits and commits without a link that are recorded as any delivery or as the landed result of a committed merge or publication are excluded. Work that produces no commit is out of scope.
 - **Structure:** `active_global_rule_count` (global rules on the active policy pack; unavailable when no pack is active) and `core_object_count` (the constant 5). Concept count is not a metric. Kernel lines are `make size`, not a metric reading.
 
 ### 13.4 Statistical discipline
-- Count rates with n < **10** keep the numerator, the denominator, and named dossiers, and do not publish a percentage. That rule covers active corrections, the defect rate, human interventions, the bypass rates, audit precision, catch rate, and the AI overturn rate. The versioned efficiency view also retains the blind-sample miss rate from the same reviewed samples under this rule. The judged-wrong share (§5.6) reports a percentage and its Wilson interval for any positive n.
+- Count rates with n < **10** keep the numerator, the denominator, and named dossiers, and do not publish a percentage. That rule covers active corrections, the defect rate, human interventions, the linkage rate, audit precision, catch rate, and the AI overturn rate. The versioned efficiency view also retains the blind-sample miss rate from the same reviewed samples under this rule. The judged-wrong share (§5.6) reports a percentage and its Wilson interval for any positive n.
 - Cost per confirmed dossier, meta-overhead share, findings per 100 dossiers, and Ask median and p95 stay numeric below n = 10. Each reading is labelled `measured` or `estimated`.
 - No estimated human-time metric exists.
 
@@ -1229,7 +1228,7 @@ Only `confirmed` dossiers appear in rate denominators. Reports split confirmatio
 | **Efficiency** | Is it saving human effort without hurting quality | §13 primary, diagnostic, weight metrics |
 | **Evolution** | Why the harness changed and whether it helped | `router_state` trajectory, `policy_pack` versions, replay/shadow reports, promotions/rollbacks, rules (§6.5), deletion candidates |
 
-Human writes available in views: verdicts, Ask answers, proposal approval/rollback, park/reactivate, claim unclaimed work, deny relayed entries, veto rules, O-priority edits. Work shows the space's current "what holds now" entries read-only when non-empty; Activity records each change with who, what, and why (§1.4).
+Human writes available in views: verdicts, Ask answers, proposal approval/rollback, park/reactivate, deny relayed entries, veto rules, O-priority edits. Work shows the space's current "what holds now" entries read-only when non-empty; Activity records each change with who, what, and why (§1.4).
 
 The Board's per-dossier pipeline read is the fixed six stages (work, verify, review, audit, merge, confirm; no merge for an item without a repository) plus, only when they happened, three more: a **Requirement** step and a **Design** step before Work, each when a `plan` or `design` artifact is linked to the item (or `--design-first` is set, deriving status, review verdict, and decider `supervisor`/`worker` from the design artifact, its verdict, and the goal revision) or to an item it directly depends on (with that item's handle and live status); and a **Feedback** step after Confirm, when the item records `defect.reported` or `dossier.reopened`.
 
@@ -1292,7 +1291,7 @@ In every JSON response and SSE event a viewer receives, every string value at an
 | Failure classes | ≤ 8 | Forbidden-zone change |
 | Kernel size | Observed by `make size` (tests excluded; the data plane, plugins, and the CLI are separate groups), not a gate | Review whether data-plane or plugin logic leaked into the kernel |
 
-Non-goals that keep weight down: kernel sharding, message broker, cache cluster, workflow engine, multi-region; resident L2 sessions or shard rebalancing; periodic full audit; scheduled proposals; in-kernel merge queue; run phase labels; fine-grained conflict scopes; indefinite unclaimed backlog.
+Non-goals that keep weight down: kernel sharding, message broker, cache cluster, workflow engine, multi-region; resident L2 sessions or shard rebalancing; periodic full audit; scheduled proposals; in-kernel merge queue; run phase labels; fine-grained conflict scopes; a backlog of work done outside items.
 
 ---
 
@@ -1329,7 +1328,6 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Blocking severities | P0, P1 with production scenario | Pol |
 | `rework_escalation_threshold` | 2, also the fixed failure limit for merge retries (§4.9) | Pol |
 | Failure classes | 8 fixed | H |
-| `unclaimed_ttl` | 7 d | Op |
 | Supervisor-first Ask window | 4 h | — (fixed in code) |
 | Detector thresholds | idle 2 h (L2) / 8 h (L3); delivered-unconfirmed 72 h; ready-unrunnable 15 min; dispatch stall 15 min; `l3_absent` 2 h; `token_waste` 15 %, 5 times, 30 000 tokens, 30 % | H (visibility) |
 | `run_silent_after` | 20 min | Op |
@@ -1365,7 +1363,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Metric window W / defect window D | 28 d / 30 d | H |
 | Min sample for ratios | 10 (§13.4) | H |
 
-These defaults are compile-time constants, with no operator flag and no `policy_pack` field: `l2_coalesce_window`, `l2_model`, the hot-shard limits, `unclaimed_ttl`, the 7-day comparison window, the 2-change comparison limit, shadow cold start, the steer rate limit, the relayed deny window, failover backoff, the quota wait window and overdue grace, the lease TTL, the start tier and its escalation, the review default, and which severities block. Heartbeat interval, probe interval, and dead-man grace are operator flags that default to the table.
+These defaults are compile-time constants, with no operator flag and no `policy_pack` field: `l2_coalesce_window`, `l2_model`, the hot-shard limits, the 7-day comparison window, the 2-change comparison limit, shadow cold start, the steer rate limit, the relayed deny window, failover backoff, the quota wait window and overdue grace, the lease TTL, the start tier and its escalation, the review default, and which severities block. Heartbeat interval, probe interval, and dead-man grace are operator flags that default to the table.
 
 ### Calibration
 
@@ -1402,4 +1400,4 @@ These are the audit events the kernel writes. A name marked below is not emitted
 | Cost | `budget.set` |
 | Team | `token.issued`, `token.revoked`, `member.updated`, `member.joined`, `grant.created`, `grant.revoked` |
 | Reliability & nodes | `node.registered`, `node.retired`, `node.declaration_changed`, `node.lost`, `node.recovered`, `probe.result`, `pool.probe_recorded`, `pool.circuit_opened`, `pool.circuit_closed`, `deadman.alert` |
-| Observation | `repository.registered`, `repository.ref_bound`, `repository.scanned`, `observation.recorded`, `unclaimed.detected`, `unclaimed.claimed`, `unclaimed.expired`, `defect.reported` |
+| Observation | `repository.registered`, `repository.ref_bound`, `repository.scanned`, `observation.recorded`, `defect.reported` |

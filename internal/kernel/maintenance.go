@@ -78,11 +78,6 @@ func (s *service) Sweep(ctx context.Context) error {
 		if err := c.sweepAskRouting(); err != nil {
 			return err
 		}
-		if s.intake != nil {
-			if err := s.intake.Expire(ctx, c.tx, c.at); err != nil {
-				return err
-			}
-		}
 		dossiers, err := c.tx.Dossiers(ctx)
 		if err != nil {
 			return err

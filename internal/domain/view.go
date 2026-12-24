@@ -51,17 +51,6 @@ type InboxGroup struct {
 	DossierHandles []string       `json:"dossier_handles,omitempty"`
 }
 
-// ShortGitOIDLen is the deterministic prefix length for ShortOID in L0 projections (SPEC §1.3 K2, K4).
-const ShortGitOIDLen = 7
-
-// ShortGitOID returns the deterministic short prefix of a Git object ID.
-func ShortGitOID(oid string) string {
-	if len(oid) <= ShortGitOIDLen {
-		return oid
-	}
-	return oid[:ShortGitOIDLen]
-}
-
 // DossierWait reports a kernel-computed wait or stall with its supporting evidence (SPEC §2.1, §14.1).
 type DossierWait struct {
 	DossierID  ID           `json:"dossier_id"`
@@ -97,22 +86,6 @@ type EffectDecision struct {
 	EventID  ID          `json:"event_id"`
 	At       time.Time   `json:"at"`
 	Decision DecisionLog `json:"decision"`
-}
-
-// UnclaimedItem projects a claimable work item with its observation identity and evidence
-// from the same L0 snapshot (SPEC §4.8, §14.1–§14.2).
-type UnclaimedItem struct {
-	ID             ID             `json:"id"`
-	ObservationID  ID             `json:"observation_id"`
-	RepoID         ID             `json:"repo_id,omitempty"`
-	Ref            string         `json:"ref,omitempty"`
-	GitOID         string         `json:"git_oid,omitempty"`
-	ShortOID       string         `json:"short_oid,omitempty"`
-	ArtifactSHA256 Hash           `json:"artifact_sha256,omitempty"`
-	State          UnclaimedState `json:"state"`
-	ObservedAt     time.Time      `json:"observed_at,omitempty"`
-	ExpiresAt      time.Time      `json:"expires_at"`
-	Evidence       Evidence       `json:"evidence,omitempty"`
 }
 
 // RepositoryStatus shows local scan freshness and suspended bindings without exposing filesystem paths (SPEC §9.9, §14.2).
@@ -217,7 +190,6 @@ type NowView struct {
 	Inbox           Reading[[]InboxGroup]       `json:"inbox"`
 	Waiting         Reading[[]DossierWait]      `json:"waiting"`
 	ActiveRuns      Reading[[]ActiveRun]        `json:"active_runs"`
-	Unclaimed       Reading[[]UnclaimedItem]    `json:"unclaimed"`
 	Repositories    Reading[[]RepositoryStatus] `json:"repositories"`
 	Nodes           Reading[[]NodeStatus]       `json:"nodes"`
 	// TargetVersion is the release version L0 advertises to the fleet (SPEC requirement

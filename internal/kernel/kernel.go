@@ -784,8 +784,6 @@ type Commands interface {
 	RegisterRepositoryWithOptions(ctx context.Context, actor domain.Principal, req work.RegisterRequest) (domain.Repository, error)
 	BindRef(context.Context, domain.Principal, work.BindRequest) (domain.Repository, error)
 	Ingest(context.Context, observer.Scan) error
-	Claim(context.Context, domain.Principal, work.ClaimRequest) (work.ClaimResult, error)
-	ClaimRef(context.Context, domain.Principal, work.ClaimRefRequest) (work.ClaimRefResult, error)
 	ReportDefect(context.Context, domain.Principal, DefectReport) error
 	ReopenDossier(context.Context, domain.Principal, ReopenRequest) (domain.Dossier, error)
 	CloseAsRight(context.Context, domain.Principal, CloseAsRightRequest) (domain.Dossier, error)

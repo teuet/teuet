@@ -51,8 +51,6 @@ Commands:
   dossier fold <child>      Fold a cancelled or superseded dossier into its parent (--into)
   dossier transfer <D>      Transfer an item to another team member (--to, --reason)
   repo add|bind             Register a checkout (--since|--all) or bind a local ref
-  claim                     Claim observed work (--item or --ref)
-  unclaimed                 List open unclaimed work items
   order <later>             Start or merge an item after others landed (--after ID, --at merge, --after none)
   limit <KR|runtime|node/ID> <n>  Cap simultaneous runs (0 holds new ones, none removes)
   first <item>              Put an item before the others of its rank

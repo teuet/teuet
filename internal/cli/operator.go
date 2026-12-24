@@ -333,10 +333,6 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return localOperation(repoAddOperation(p, rest))
 	case "repo bind":
 		return localOperation(bindOperation(p, rest))
-	case "claim":
-		return claimOperation(p, rest)
-	case "unclaimed":
-		return unclaimedOperation(p, rest)
 	case "route":
 		return routeOperation(p, rest)
 	case "l2":
@@ -621,7 +617,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 }
 
 func createItemOptions(p *options) (dossierOptions, func() error, operation) {
-	draft := dossierFlags(p, true)
+	draft := dossierFlags(p)
 	owner := p.String("owner", "", "item owner (default: your identity)")
 	due := p.String("due", "", "calendar date (YYYY-MM-DD)")
 	priority := p.Int("priority", 0, "item priority within its objective")
@@ -740,7 +736,7 @@ func repoAddOperation(p *options, args []string) (parsedOp, error) {
 	path := p.String("path", "", "path inside a local Git checkout (default: the current directory)")
 	external := p.String("external", "", "register an external place without a checkout under this `name` instead of a path")
 	since := optional(p, "since", "retro-registration window as duration (e.g. 7d, 48h) or UTC date (YYYY-MM-DD or RFC3339); default 7d", parseRetroSince)
-	all := p.Bool("all", false, "include all historical commits as unclaimed work (no retro-registration cutoff)")
+	all := p.Bool("all", false, "count all historical commits in the linkage rate (no retro-registration cutoff)")
 	rawTargets := repeated(p, "target", `replace the list of branches deliveries land on: "<branch>:<publisher>=<external target>", "<branch>:git=<URL>#<branch>", or "<branch>:local", repeatable; "none" clears it and every branch merges locally; with --external "<publisher>=<external target>"`,
 		nonempty[string])
 	var targets []domain.PublicationTarget
@@ -824,139 +820,6 @@ func parseTargets(raw []string, external bool) ([]domain.PublicationTarget, erro
 		targets = append(targets, domain.PublicationTarget{Branch: branch, PublishTo: to})
 	}
 	return targets, nil
-}
-
-func unclaimedOperation(p *options, args []string) (parsedOp, error) {
-	// Keep --all and its boolean spellings for scripts. This command always lists all.
-	p.Bool("all", true, "list all open unclaimed items without truncation")
-	repo := p.String("repo", "", "filter by repository ID (or short ID)")
-	ref := p.String("ref", "", "filter by local ref (e.g. refs/heads/main)")
-	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-		view, err := s.l0.Now(ctx)
-		if err != nil {
-			return opResult{}, err
-		}
-		var filterRepo domain.ID
-		if rawRepo := strings.TrimSpace(*repo); rawRepo != "" {
-			if filterRepo, err = resolveID(ctx, s, domain.EntityRepository, domain.ID(rawRepo)); err != nil {
-				return opResult{}, err
-			}
-		}
-		filterRef := strings.TrimSpace(*ref)
-		if view.Unclaimed.Value != nil && (filterRepo != "" || filterRef != "") {
-			items := slices.DeleteFunc(slices.Clone(*view.Unclaimed.Value), func(item domain.UnclaimedItem) bool {
-				return filterRepo != "" && item.RepoID != filterRepo || filterRef != "" && item.Ref != filterRef
-			})
-			view.Unclaimed.Value = &items
-		}
-		return unclaimedResult(view), nil
-	})
-}
-
-func unclaimedResult(view domain.NowView) opResult {
-	return opResult{
-		data: struct {
-			ContractVersion int                                 `json:"contract_version"`
-			AsOf            time.Time                           `json:"as_of"`
-			Unclaimed       domain.Reading[[]unclaimedItemJSON] `json:"unclaimed"`
-		}{view.ContractVersion, view.AsOf, encodeUnclaimed(view.Unclaimed)},
-		text: formatUnclaimed(view),
-	}
-}
-
-func claimOperation(p *options, args []string) (parsedOp, error) {
-	item := p.String("item", "", "unclaimed item ID (mutually exclusive with --ref)")
-	ref := p.String("ref", "", "local ref whose open unclaimed items will all be claimed atomically (e.g. refs/heads/x)")
-	repo := p.String("repo", "", "repository ID for --ref when multiple repositories share a ref name")
-	dossier := optional(p, "dossier", "existing target dossier ID", nonempty[domain.ID])
-	baseRev := optional(p, "base-rev", "target dossier revision (required with --item --dossier; defaults to current rev with --ref)", revision)
-	idempotencyKey := p.String("idempotency-key", "", "optional stable key for retrying this claim")
-	draft := dossierFlags(p, false)
-	var hasRef bool
-	parsed, err := p.build(args, func() error {
-		hasItem := strings.TrimSpace(*item) != ""
-		hasRef = strings.TrimSpace(*ref) != ""
-		switch {
-		case !hasItem && !hasRef:
-			return errors.New("either --item or --ref is required")
-		case hasItem && hasRef:
-			return errors.New("specify either --item or --ref, not both")
-		case !hasRef && strings.TrimSpace(*repo) != "":
-			return errors.New("--repo requires --ref")
-		}
-		if *dossier == nil {
-			if *baseRev != nil {
-				return errors.New("--base-rev requires --dossier")
-			}
-			return draft.validate()
-		}
-		if hasItem && *baseRev == nil {
-			return errors.New("--base-rev is required with --dossier")
-		}
-		extra := false
-		p.Visit(func(f *flag.Flag) {
-			if !slices.Contains([]string{"item", "ref", "repo", "dossier", "base-rev", "idempotency-key", "json", "text"}, f.Name) {
-				extra = true
-			}
-		})
-		if extra {
-			return errors.New("existing dossier claims take --item or --ref, --dossier, and --base-rev")
-		}
-		return nil
-	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-		dossierID, err := resolveOptID(ctx, s, domain.EntityDossier, *dossier)
-		if err != nil {
-			return opResult{}, err
-		}
-		var newDossier *domain.DossierDraft
-		if dossierID == nil {
-			d, err := resolveDraftIDs(ctx, s, draft.draft(s.actor.ID))
-			if err != nil {
-				return opResult{}, err
-			}
-			newDossier = &d
-		}
-		if hasRef {
-			var repoID *domain.ID
-			if rawRepo := strings.TrimSpace(*repo); rawRepo != "" {
-				resolved, err := resolveID(ctx, s, domain.EntityRepository, domain.ID(rawRepo))
-				if err != nil {
-					return opResult{}, err
-				}
-				repoID = &resolved
-			}
-			rev, defaultedBaseRev := *baseRev, false
-			if dossierID != nil {
-				r, def, err := defaultBaseRev(ctx, s, *dossierID, rev)
-				if err != nil {
-					return opResult{}, err
-				}
-				rev, defaultedBaseRev = &r, def
-			}
-			res, err := s.local().ClaimRef(ctx, s.actor, work.ClaimRefRequest{
-				RepoID: repoID, Ref: strings.TrimSpace(*ref), DossierID: dossierID,
-				BaseRev: rev, NewDossier: newDossier, IdempotencyKey: *idempotencyKey,
-			})
-			if err != nil {
-				return opResult{}, err
-			}
-			return claimSummary(res, fmt.Sprintf("%d %s on %s", len(res.Items), pick(len(res.Items) == 1, "item", "items"), res.Ref), res.Dossier, defaultedBaseRev), nil
-		}
-		itemID, err := resolveID(ctx, s, domain.EntityUnclaimed, domain.ID(strings.TrimSpace(*item)))
-		if err != nil {
-			return opResult{}, err
-		}
-		res, err := s.l0.Claim(ctx, s.actor, work.ClaimRequest{
-			ItemID: itemID, DossierID: dossierID, BaseRev: *baseRev,
-			NewDossier: newDossier, IdempotencyKey: *idempotencyKey,
-		})
-		if err != nil {
-			return opResult{}, err
-		}
-		return claimSummary(res, "item "+shortID(res.Item.ID), res.Dossier, false), nil
-	})
-	parsed.localOnly, parsed.localPlanner = hasRef, hasRef
-	return parsed, err
 }
 
 func verdictOperation(p *options, args []string, fixedDecision domain.Decision, requireReason bool) (parsedOp, error) {

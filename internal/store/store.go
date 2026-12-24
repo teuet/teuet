@@ -101,9 +101,6 @@ type Reader interface {
 	Observation(context.Context, domain.ID) (domain.Observation, error)
 	ObservationByKey(context.Context, domain.ID, string) (domain.Observation, error)
 	Observations(context.Context, *domain.ID) ([]domain.Observation, error)
-	UnclaimedItem(context.Context, domain.ID) (domain.UnclaimedWork, error)
-	UnclaimedByClaimKey(context.Context, domain.ID, string) (domain.UnclaimedWork, error)
-	Unclaimed(context.Context, *domain.UnclaimedState) ([]domain.UnclaimedWork, error)
 	Audit(context.Context, AuditFilter) ([]domain.AuditRow, error)
 	// ActionEntry is the first event the principal wrote under an action token, or ErrNotFound.
 	ActionEntry(ctx context.Context, principal domain.ID, token string) (domain.AuditRow, error)
@@ -243,8 +240,6 @@ type Tx interface {
 	UpdateRepository(context.Context, domain.Revision, domain.Repository, domain.AuditRow) error
 	TouchRepository(ctx context.Context, id domain.ID, scannedAt time.Time) error
 	InsertObservation(context.Context, domain.Observation, domain.AuditRow) error
-	InsertUnclaimed(context.Context, domain.UnclaimedWork, domain.AuditRow) error
-	ResolveUnclaimed(context.Context, domain.UnclaimedWork, domain.AuditRow) error
 	AppendEvent(context.Context, domain.AuditRow) error
 	PruneOutbox(ctx context.Context, horizon time.Time) error
 

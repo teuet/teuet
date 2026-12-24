@@ -252,17 +252,6 @@ func (tx sqliteTx) ObservationByKey(ctx context.Context, repoID domain.ID, oid s
 	return readOne(tx.QueryRowContext(ctx, observations+" WHERE repo_id = ? AND git_oid = ?", repoID, oid), readObservation)
 }
 
-func (tx sqliteTx) Observation(ctx context.Context, id domain.ID) (domain.Observation, error) {
-	return readOne(tx.QueryRowContext(ctx, observations+" WHERE id = ?", id), readObservation)
-}
-
-func (tx sqliteTx) Observations(ctx context.Context, repo *domain.ID) ([]domain.Observation, error) {
-	if repo != nil {
-		return readList(ctx, tx, observations+" WHERE repo_id = ? ORDER BY id", readObservation, *repo)
-	}
-	return readList(ctx, tx, observations+" ORDER BY id", readObservation)
-}
-
 func (tx sqliteTx) InsertObservation(ctx context.Context, o domain.Observation, e domain.AuditRow) error {
 	var ref any
 	if o.Ref != "" {
@@ -270,71 +259,6 @@ func (tx sqliteTx) InsertObservation(ctx context.Context, o domain.Observation, 
 	}
 	return tx.write(ctx, e, "INSERT INTO observations (id, repo_id, ref, git_oid, artifact_sha256, auto_linked_dossier_id, observed_at, baseline) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
 		o.ID, o.RepoID, ref, o.GitOID, o.ArtifactSHA256, o.AutoLinkedDossierID, o.ObservedAt.UnixMicro(), o.Baseline)
-}
-
-const items = `SELECT id, observation_id, state, expires_at, claimed_dossier_id, resolved_at,
-	claim_actor_id, claim_actor_kind, claim_idempotency_key, claim_request_sha256 FROM unclaimed_work`
-
-func readItem(row scanner) (domain.UnclaimedWork, error) {
-	var item domain.UnclaimedWork
-	var expires int64
-	var resolved sql.NullInt64
-	var actorID *domain.ID
-	var actorKind *domain.PrincipalKind
-	var key sql.NullString
-	var digest *domain.Hash
-	err := row.Scan(&item.ID, &item.ObservationID, &item.State, &expires, &item.ClaimedDossierID, &resolved,
-		&actorID, &actorKind, &key, &digest)
-	item.ExpiresAt, item.ResolvedAt = time.UnixMicro(expires).UTC(), dbTime(resolved)
-	if actorID != nil || actorKind != nil || key.Valid || digest != nil {
-		req := &domain.ClaimRequestID{IdempotencyKey: key.String}
-		if actorID != nil {
-			req.Actor.ID = *actorID
-		}
-		if actorKind != nil {
-			req.Actor.Kind = *actorKind
-		}
-		if digest != nil {
-			req.RequestSHA256 = *digest
-		}
-		item.ClaimRequest = req
-	}
-	return item, err
-}
-
-func (tx sqliteTx) Unclaimed(ctx context.Context, state *domain.UnclaimedState) ([]domain.UnclaimedWork, error) {
-	if state == nil {
-		return readList(ctx, tx, items+" ORDER BY id", readItem)
-	}
-	return readList(ctx, tx, items+" WHERE state = ? ORDER BY id", readItem, *state)
-}
-
-func (tx sqliteTx) UnclaimedItem(ctx context.Context, id domain.ID) (domain.UnclaimedWork, error) {
-	return readOne(tx.QueryRowContext(ctx, items+" WHERE id = ?", id), readItem)
-}
-
-func (tx sqliteTx) UnclaimedByClaimKey(ctx context.Context, actor domain.ID, key string) (domain.UnclaimedWork, error) {
-	return readOne(tx.QueryRowContext(ctx, items+" WHERE claim_actor_id = ? AND claim_idempotency_key = ?", actor, key), readItem)
-}
-
-func (tx sqliteTx) InsertUnclaimed(ctx context.Context, u domain.UnclaimedWork, e domain.AuditRow) error {
-	return tx.write(ctx, e, "INSERT INTO unclaimed_work (id, observation_id, state, expires_at, claimed_dossier_id, resolved_at) VALUES (?, ?, ?, ?, ?, ?)",
-		u.ID, u.ObservationID, u.State, u.ExpiresAt.UnixMicro(), u.ClaimedDossierID, unixMicros(u.ResolvedAt))
-}
-
-func (tx sqliteTx) ResolveUnclaimed(ctx context.Context, u domain.UnclaimedWork, e domain.AuditRow) error {
-	var actorID, actorKind, key, digest any
-	if u.ClaimRequest != nil {
-		actorID, actorKind, digest = u.ClaimRequest.Actor.ID, u.ClaimRequest.Actor.Kind, u.ClaimRequest.RequestSHA256
-		if u.ClaimRequest.IdempotencyKey != "" {
-			key = u.ClaimRequest.IdempotencyKey
-		}
-	}
-	return tx.write(ctx, e, `UPDATE unclaimed_work
-		SET state = ?, claimed_dossier_id = ?, resolved_at = ?,
-			claim_actor_id = ?, claim_actor_kind = ?, claim_idempotency_key = ?, claim_request_sha256 = ?
-		WHERE id = ? AND state = 'open'`,
-		u.State, u.ClaimedDossierID, unixMicros(u.ResolvedAt), actorID, actorKind, key, digest, u.ID)
 }
 
 func (tx sqliteTx) Artifact(ctx context.Context, hash domain.Hash) (domain.Artifact, error) {
@@ -354,22 +278,6 @@ func (tx sqliteTx) InsertArtifact(ctx context.Context, a domain.Artifact, e doma
 func (tx sqliteTx) InsertArtifactLink(ctx context.Context, a domain.ArtifactLink, e domain.AuditRow) error {
 	return tx.write(ctx, e, "INSERT INTO artifact_links VALUES (?, ?, ?, ?, ?, ?, ?)",
 		a.ID, a.ArtifactSHA256, a.DossierID, a.IntentRev, a.RunID, a.ObservationID, a.LinkedAt.UnixMicro())
-}
-
-func (tx sqliteTx) Audit(ctx context.Context, filter store.AuditFilter) ([]domain.AuditRow, error) {
-	return readList(ctx, tx, `SELECT event_id, kind, entity_kind, entity_id, dossier_id, actor_id, actor_kind, at, detail_json
-		FROM audit_events JOIN outbox USING (event_id) WHERE dossier_id = ? AND kind = ? ORDER BY cursor`,
-		func(row scanner) (domain.AuditRow, error) {
-			var e domain.AuditRow
-			var at int64
-			var detail string
-			if err := row.Scan(&e.EventID, &e.Kind, &e.EntityKind, &e.EntityID, &e.DossierID,
-				&e.Actor.ID, &e.Actor.Kind, &at, &detail); err != nil {
-				return e, err
-			}
-			e.At = time.UnixMicro(at).UTC()
-			return e, json.Unmarshal([]byte(detail), &e.Detail)
-		}, filter.DossierID, filter.Kinds[0])
 }
 
 func (tx sqliteTx) Dossier(ctx context.Context, id domain.ID) (domain.Dossier, error) {
@@ -399,8 +307,7 @@ func (tx sqliteTx) Dossier(ctx context.Context, id domain.ID) (domain.Dossier, e
 
 type testLifecycle struct{ ids domain.IDGenerator }
 
-func (l testLifecycle) CreateObservedDossier(ctx context.Context, writer store.Tx, actor domain.Principal, draft domain.DossierDraft, at time.Time) (domain.Dossier, error) {
-	tx := writer.(sqliteTx)
+func (l testLifecycle) createDossier(ctx context.Context, tx sqliteTx, actor domain.Principal, draft domain.DossierDraft, at time.Time) (domain.Dossier, error) {
 	id := l.ids.NewID()
 	wait := domain.WaitNone
 	if len(draft.DependsOn) > 0 {

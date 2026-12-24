@@ -63,7 +63,7 @@ func TestWebShellStaticFS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sym := range []string{"recordVerdict", "denyVerdict", "answerAsk", "applySteer", "claimUnclaimed",
+	for _, sym := range []string{"recordVerdict", "denyVerdict", "answerAsk", "applySteer",
 		"setObjectivePriority", "approveProposal", "rejectProposal", "rollbackGenome", "decideFinding"} {
 		if strings.Contains(string(apiSrc), sym) {
 			t.Errorf("lib/api.js still exposes write endpoint %q", sym)

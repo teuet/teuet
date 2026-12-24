@@ -17,11 +17,6 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-func (s *service) CreateObservedDossier(ctx context.Context, tx store.Tx, actor domain.Principal, draft domain.DossierDraft, at time.Time) (domain.Dossier, error) {
-	c := command{s: s, ctx: ctx, tx: tx, actor: actor, at: utc(at)}
-	return c.createDossier(draft)
-}
-
 func (s *service) TryDeliverObserved(ctx context.Context, tx store.Tx, actor domain.Principal, link domain.ArtifactLink, at time.Time) error {
 	c := command{s: s, ctx: ctx, tx: tx, actor: actor, at: utc(at)}
 	if link.ObservationID == nil || link.RunID != nil {

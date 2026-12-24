@@ -23,12 +23,11 @@ func (f *ledger) ingest(id domain.ID) {
 	check(f.t, f.l0.Ingest(f.t.Context(), f.scan(id)))
 }
 
-func (f *ledger) observed(repo domain.ID, oid string) (domain.Observation, domain.Artifact, *domain.UnclaimedWork) {
+func (f *ledger) observed(repo domain.ID, oid string) (domain.Observation, domain.Artifact) {
 	f.t.Helper()
 	ctx := f.t.Context()
 	var obs domain.Observation
 	var art domain.Artifact
-	var item *domain.UnclaimedWork
 	f.view(func(r store.Reader) error {
 		var err error
 		obs, err = r.ObservationByKey(ctx, repo, oid)
@@ -36,19 +35,9 @@ func (f *ledger) observed(repo domain.ID, oid string) (domain.Observation, domai
 			return err
 		}
 		art, err = r.Artifact(ctx, obs.ArtifactSHA256)
-		if err != nil {
-			return err
-		}
-		items, err := r.Unclaimed(ctx, nil)
-		for _, candidate := range items {
-			if candidate.ObservationID == obs.ID {
-				item = &candidate
-				break
-			}
-		}
 		return err
 	})
-	return obs, art, item
+	return obs, art
 }
 
 func (f *ledger) link(d domain.Dossier, obs domain.Observation) {
@@ -88,14 +77,12 @@ func TestIntakePrefersOrdinaryReachability(t *testing.T) {
 	f.ingest(repo.ID)
 
 	for _, oid := range []string{tip, ancestor} {
-		obs, _, item := f.observed(repo.ID, oid)
-		if obs.Ref != "refs/heads/main" || item == nil || item.State != domain.UnclaimedOpen {
-			t.Errorf("shared commit %s: got ref %q and item %+v, want main and open unclaimed work", oid, obs.Ref, item)
+		if obs, _ := f.observed(repo.ID, oid); obs.Ref != "refs/heads/main" {
+			t.Errorf("shared commit %s: got ref %q, want main", oid, obs.Ref)
 		}
 	}
-	obs, _, item := f.observed(repo.ID, fleetOnly)
-	if obs.Ref != "refs/heads/fleet/worker" || item != nil {
-		t.Errorf("fleet-only commit: got ref %q and item %+v, want fleet ref and no unclaimed work", obs.Ref, item)
+	if obs, _ := f.observed(repo.ID, fleetOnly); obs.Ref != "refs/heads/fleet/worker" {
+		t.Errorf("fleet-only commit: got ref %q, want fleet ref", obs.Ref)
 	}
 }
 
@@ -111,17 +98,10 @@ func TestObservedWork(t *testing.T) {
 
 	bound := f.create(f.draft("Collect evidence from the main branch"))
 	f.ingest(repo.ID)
-	oldObs, oldArtifact, oldItem := f.observed(repo.ID, history)
-	if oldItem == nil || oldObs.AutoLinkedDossierID != nil {
-		t.Fatalf("pre-registration commit should be unclaimed: %+v, %+v", oldObs, oldItem)
-	}
+	oldObs, _ := f.observed(repo.ID, history)
+	equal(t, "pre-registration commit stays unlinked", oldObs.AutoLinkedDossierID, nil)
 	equal(t, "first sighting uses L0 time", oldObs.ObservedAt, f.time.Now())
-	equal(t, "default expiry", oldItem.ExpiresAt, f.time.Now().Add(work.UnclaimedTTL))
-	equal(t, "unclaimed history leaves dossier revision", f.dossier(bound.ID).Rev, bound.Rev)
-	audit := pairedEvents(t, f.db)
-	if !hasEvent(audit, domain.EventUnclaimedDetected, oldItem.ID) {
-		t.Fatal("historical unclaimed commit has no detection event")
-	}
+	equal(t, "history leaves dossier revision", f.dossier(bound.ID).Rev, bound.Rev)
 
 	const ref = "refs/heads/main"
 	anchor, err := f.git.ResolveRef(ctx, repo.Root, ref)
@@ -148,22 +128,20 @@ func TestObservedWork(t *testing.T) {
 		t.Fatalf("reusing a pre-intake repository revision returned %v, want conflict", err)
 	}
 
-	var bypassCohort []domain.ID
-	bypassCohort = append(bypassCohort, oldObs.ID)
+	var cohort []domain.ID
+	cohort = append(cohort, oldObs.ID)
 	for _, oid := range boundOIDs {
-		obs, art, item := f.observed(repo.ID, oid)
-		if item != nil || obs.AutoLinkedDossierID == nil || *obs.AutoLinkedDossierID != delivered.ID {
-			t.Fatalf("post-anchor commit %s did not auto-link: %+v, %+v", oid, obs, item)
+		obs, art := f.observed(repo.ID, oid)
+		if obs.AutoLinkedDossierID == nil || *obs.AutoLinkedDossierID != delivered.ID {
+			t.Fatalf("post-anchor commit %s did not auto-link: %+v", oid, obs)
 		}
 		f.link(delivered, obs)
 		checkEnvelope(t, f.cas, art, oid)
-		bypassCohort = append(bypassCohort, obs.ID)
+		cohort = append(cohort, obs.ID)
 	}
-	loose, art, looseItem := f.observed(repo.ID, unboundOID)
-	if looseItem == nil || loose.AutoLinkedDossierID != nil || looseItem.State != domain.UnclaimedOpen {
-		t.Fatalf("unbound commit is not claimable: %+v, %+v", loose, looseItem)
-	}
-	bypassCohort = append(bypassCohort, loose.ID)
+	loose, art := f.observed(repo.ID, unboundOID)
+	equal(t, "unbound commit stays unlinked", loose.AutoLinkedDossierID, nil)
+	cohort = append(cohort, loose.ID)
 	checkEnvelope(t, f.cas, art, unboundOID)
 	f.view(func(r store.Reader) error {
 		steers, err := r.Steers(ctx, bound.ID)
@@ -184,34 +162,9 @@ func TestObservedWork(t *testing.T) {
 
 	f.ingest(repo.ID)
 	equal(t, "revision after repeated scan", f.dossier(bound.ID).Rev, delivered.Rev)
-	obs, blob, item := f.observed(repo.ID, unboundOID)
-	if !reflect.DeepEqual(loose, obs) || art != blob || item == nil || *looseItem != *item {
-		t.Fatalf("repeated scan changed first sighting, artifact, or TTL: %+v, %+v, %+v", obs, blob, item)
-	}
-
-	target := f.create(f.draft("Import the original commit"))
-	f.start(target, domain.RunWorker)
-	target = f.dossier(target.ID)
-	equal(t, "existing claim target", target.State, domain.DossierRunning)
-	req := work.ClaimRequest{ItemID: oldItem.ID, DossierID: &target.ID, BaseRev: &target.Rev}
-	claim, err := f.l0.Claim(ctx, owner, req)
-	check(t, err)
-	equal(t, "claimed existing state", claim.Dossier.State, domain.DossierDelivered)
-	equal(t, "claimed existing revision", claim.Dossier.Rev, target.Rev+1)
-	equal(t, "claimed existing item", claim.Item.State, domain.UnclaimedClaimed)
-	f.link(claim.Dossier, oldObs)
-	replay, err := f.l0.Claim(ctx, owner, req)
-	check(t, err)
-	equal(t, "replayed claim target", replay.Dossier.ID, claim.Dossier.ID)
-	equal(t, "replayed claim revision", replay.Dossier.Rev, claim.Dossier.Rev)
-	f.ingest(repo.ID)
-	equal(t, "claimed dossier revision after scan", f.dossier(target.ID).Rev, claim.Dossier.Rev)
-	historyObs, historyArtifact, historyItem := f.observed(repo.ID, history)
-	equal(t, "observation after claim", historyObs, oldObs)
-	equal(t, "artifact after claim", historyArtifact, oldArtifact)
-	if historyItem == nil || historyItem.State != domain.UnclaimedClaimed ||
-		historyItem.ClaimedDossierID == nil || *historyItem.ClaimedDossierID != target.ID {
-		t.Fatalf("scan reopened or reassigned claimed history: %+v", historyItem)
+	obs, blob := f.observed(repo.ID, unboundOID)
+	if !reflect.DeepEqual(loose, obs) || art != blob {
+		t.Fatalf("repeated scan changed first sighting or artifact: %+v, %+v", obs, blob)
 	}
 
 	// A modified working tree is outside the commit cohort.
@@ -221,148 +174,65 @@ func TestObservedWork(t *testing.T) {
 	report, err := metrics.New(f.db, f.time, 0).Report(ctx, domain.TimeRange{})
 	check(t, err)
 	equal(t, "metric definition version", report.MetricDefVer, metrics.DefinitionVersion)
-	equal(t, "bypass repository count", len(report.RepoIDs), 1)
-	equal(t, "bypass repository", report.RepoIDs[0], repo.ID)
+	equal(t, "observed repository count", len(report.RepoIDs), 1)
+	equal(t, "observed repository", report.RepoIDs[0], repo.ID)
 	if len(report.Repositories) != 1 || report.Repositories[0].RepoID != repo.ID ||
 		report.Repositories[0].LastSuccess.Value == nil || !report.Repositories[0].LastSuccess.Value.Equal(f.time.Now()) {
 		t.Fatalf("metrics report repository freshness = %+v, want %s at %v", report.Repositories, repo.ID, f.time.Now())
 	}
-	for _, tc := range []struct {
-		name metrics.Name
-		num  int
-	}{{metrics.LinkageRate, 2}, {metrics.BackfillRate, 1}, {metrics.ExpiredRate, 0}} {
-		t.Run(string(tc.name), func(t *testing.T) {
-			m := metric(t, report, tc.name)
-			checkRatio(t, m, tc.num, 4)
-			if !slices.Equal(sorted(m.ObservationIDs), sorted(bypassCohort)) {
-				t.Fatalf("%s cohort = %v, want observation IDs %v", tc.name, m.ObservationIDs, bypassCohort)
-			}
-		})
+	m := metric(t, report, metrics.LinkageRate)
+	checkRatio(t, m, 2, 4)
+	if !slices.Equal(sorted(m.ObservationIDs), sorted(cohort)) {
+		t.Fatalf("linkage cohort = %v, want observation IDs %v", m.ObservationIDs, cohort)
 	}
-
-	newOID := g.commit("Allow a new dossier to claim this commit")
-	f.ingest(repo.ID)
-	newObs, _, newItem := f.observed(repo.ID, newOID)
-	if newItem == nil {
-		t.Fatal("new claim fixture was unexpectedly linked")
-	}
-	draft := f.draft("Claim into a new dossier")
-	newReq := work.ClaimRequest{ItemID: newItem.ID, NewDossier: &draft}
-	newClaim, err := f.l0.Claim(ctx, owner, newReq)
-	check(t, err)
-	equal(t, "new claim KR", newClaim.Dossier.KRID, f.kr)
-	equal(t, "new claim author", newClaim.Dossier.CreatedBy, owner)
-	equal(t, "new claim policy", newClaim.Dossier.PolicyPackVer, "phase0-v1")
-	equal(t, "new claim state", newClaim.Dossier.State, domain.DossierDelivered)
-	equal(t, "new claim item", newClaim.Item.State, domain.UnclaimedClaimed)
-	f.link(newClaim.Dossier, newObs)
-	replay, err = f.l0.Claim(ctx, owner, newReq)
-	check(t, err)
-	equal(t, "replay does not create another new dossier", replay.Dossier.ID, newClaim.Dossier.ID)
-	equal(t, "replay does not revise new dossier", replay.Dossier.Rev, newClaim.Dossier.Rev)
-
-	f.time.at = looseItem.ExpiresAt.Add(-time.Microsecond)
-	// Keep dossier inactivity independent of the unclaimed-item expiry boundary.
-	for _, id := range []domain.ID{bound.ID, target.ID, newClaim.Dossier.ID} {
-		note := "Keep tracking this delivery"
-		result, err := f.l0.ApplySteer(ctx, owner, steer.Request{
-			DossierID: id, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly,
-			Payload: domain.SteerPayload{Note: &note},
-		})
-		check(t, err)
-		equal(t, "record activity", result.Outcome, steer.Applied)
-	}
-	check(t, f.l0.Sweep(ctx))
-	expiryBaseline := []domain.Dossier{f.dossier(delivered.ID), f.dossier(claim.Dossier.ID), f.dossier(newClaim.Dossier.ID)}
-	_, _, beforeDeadline := f.observed(repo.ID, unboundOID)
-	equal(t, "claimable immediately before deadline", beforeDeadline.State, domain.UnclaimedOpen)
-	recentOID := g.commit("Keep a recent item claimable after the sweep")
-	f.ingest(repo.ID)
-	_, _, recent := f.observed(repo.ID, recentOID)
-	if recent == nil {
-		t.Fatal("recent expiry fixture was unexpectedly linked")
-	}
-	f.time.at = looseItem.ExpiresAt
-	_, err = f.l0.Claim(ctx, owner, work.ClaimRequest{ItemID: looseItem.ID, NewDossier: &draft})
-	if err == nil {
-		t.Fatal("claim succeeded exactly at expiry, before the sweep")
-	}
-	check(t, f.l0.Sweep(ctx))
-	_, _, expired := f.observed(repo.ID, unboundOID)
-	equal(t, "expired at exact deadline", expired.State, domain.UnclaimedExpired)
-	for _, d := range expiryBaseline {
-		equal(t, "expiry leaves dossier revision", f.dossier(d.ID).Rev, d.Rev)
-	}
-	items := readValue(t, "claimable work", f.now().Unclaimed)
-	if len(items) != 1 || items[0].ID != recent.ID || items[0].RepoID != repo.ID ||
-		items[0].Ref != "refs/heads/independent" || items[0].GitOID != recentOID ||
-		items[0].ShortOID != domain.ShortGitOID(recentOID) || len(items[0].Evidence.EventIDs) == 0 {
-		t.Fatalf("Now claimable items after expiry = %+v, want only %s with repo/ref/oid", items, recent.ID)
-	}
-	report, err = metrics.New(f.db, f.time, 0).Report(ctx, domain.TimeRange{})
-	check(t, err)
-	checkRatio(t, metric(t, report, metrics.ExpiredRate), 1, 6)
-	f.view(func(r store.Reader) error {
-		dossiers, err := r.Dossiers(ctx)
-		equal(t, "dossier count after claim replay and expiry", len(dossiers), 3)
-		return err
-	})
-
-	audit = pairedEvents(t, f.db)
-	for _, tc := range []struct {
-		kind domain.EventKind
-		id   domain.ID
-	}{
-		{domain.EventUnclaimedDetected, looseItem.ID},
-		{domain.EventUnclaimedClaimed, oldItem.ID},
-		{domain.EventUnclaimedClaimed, newItem.ID},
-		{domain.EventUnclaimedExpired, looseItem.ID},
-	} {
-		if !hasEvent(audit, tc.kind, tc.id) {
-			t.Fatalf("missing event %s for %s", tc.kind, tc.id)
-		}
-	}
-	revisionEvent(t, audit, newClaim.Dossier)
-	checkSQLPairs(t, sqlLedger(t, f.path, true))
+	pairedEvents(t, f.db)
+	db := sqlLedger(t, f.path, true)
+	var collected int
+	check(t, db.QueryRowContext(ctx, "SELECT count(*) FROM unclaimed_work").Scan(&collected))
+	equal(t, "work collected to claim", collected, 0)
+	checkSQLPairs(t, db)
 }
 
-func TestClaimRetainsEvidenceWhileWaiting(t *testing.T) {
+func TestBoundCommitWaitsForDependencies(t *testing.T) {
 	f := newLedger(t)
 	g := newGitRepo(t)
-	oid := g.commit("Observe work before its prerequisite is complete")
+	anchor := g.commit("Anchor")
 	repo := f.register(g)
 	f.ingest(repo.ID)
-	obs, _, item := f.observed(repo.ID, oid)
-	if item == nil {
-		t.Fatal("missing unclaimed observation")
-	}
 	// A worker's delivery to the sole repository is code: it confirms on a passing probe.
 	pre := f.draft("Complete the prerequisite")
 	pre.Intent.Acceptance = []domain.Check{{ID: "sample-check", Kind: domain.CheckProbe, Required: true, Spec: "Validate the prerequisite"}}
 	prerequisite := f.create(pre)
-	draft := f.draft("Claim while dependencies are pending")
+	draft := f.draft("Deliver by hand while dependencies are pending")
 	draft.DependsOn = []domain.ID{prerequisite.ID}
-	result, err := f.l0.Claim(t.Context(), owner, work.ClaimRequest{ItemID: item.ID, NewDossier: &draft})
+	d := f.create(draft)
+	_, err := f.l0.BindRef(t.Context(), owner, work.BindRequest{
+		RepoID: repo.ID, RepoRev: f.repository(repo.ID).Rev, Ref: "refs/heads/main", BaseOID: anchor,
+		DossierID: d.ID, BaseRev: d.Rev,
+	})
 	check(t, err)
-	equal(t, "dependent claim state", result.Dossier.State, domain.DossierOpen)
-	equal(t, "dependent claim wait", result.Dossier.WaitingOn, domain.WaitDeps)
-	equal(t, "dependent claim item", result.Item.State, domain.UnclaimedClaimed)
-	f.link(result.Dossier, obs)
+	oid := g.commit("Observe work before its prerequisite is complete")
+	f.ingest(repo.ID)
+	obs, _ := f.observed(repo.ID, oid)
+	d = f.dossier(d.ID)
+	equal(t, "dependent state", d.State, domain.DossierOpen)
+	equal(t, "dependent wait", d.WaitingOn, domain.WaitDeps)
+	f.link(d, obs)
 
 	f.probe(f.deliver(prerequisite, "prerequisite delivery"), domain.VerificationPass)
 	equal(t, "prerequisite confirmed by its probe", f.dossier(prerequisite.ID).State, domain.DossierConfirmed)
-	d := f.dossier(result.Dossier.ID)
+	d = f.dossier(d.ID)
 	equal(t, "old evidence delivered once dependencies clear", d.State, domain.DossierDelivered)
 	if d.Delivery == nil || d.Delivery.ArtifactSHA256 != obs.ArtifactSHA256 {
-		t.Fatalf("dependency reconciliation lost claim evidence: %+v", d.Delivery)
+		t.Fatalf("dependency reconciliation lost the observed commit: %+v", d.Delivery)
 	}
 	revisionEvent(t, pairedEvents(t, f.db), d)
 
-	// The claimed commit is code too, but it is the human's own: their approval confirms it.
+	// The commit is code too, but it is the human's own: their approval confirms it.
 	view, err := f.l0.DossierView(t.Context(), d.ID)
 	check(t, err)
-	equal(t, "claimed work risk", view.Risk.Class, domain.RiskCodeConfig)
-	f.confirm(d, "accept-claimed-work")
+	equal(t, "own work risk", view.Risk.Class, domain.RiskCodeConfig)
+	f.confirm(d, "accept-own-work")
 }
 
 func sorted[T ~string](values []T) []T {
@@ -413,7 +283,6 @@ func TestScanRollsBackOnOutboxFailure(t *testing.T) {
 	}{
 		{"SELECT count(*) FROM observations WHERE git_oid = ?", oid},
 		{"SELECT count(*) FROM artifacts WHERE sha256 = ?", string(artifact.SHA256)},
-		{"SELECT count(*) FROM unclaimed_work WHERE expires_at = ?", f.time.Now().Add(work.UnclaimedTTL).UnixMicro()},
 	} {
 		var count int
 		check(t, db.QueryRowContext(ctx, tc.query, tc.arg).Scan(&count))
@@ -423,11 +292,8 @@ func TestScanRollsBackOnOutboxFailure(t *testing.T) {
 	_, err = db.ExecContext(ctx, "DROP TRIGGER injected_outbox_failure")
 	check(t, err)
 	check(t, f.l0.Ingest(ctx, scan))
-	_, actual, item := f.observed(repo.ID, oid)
+	_, actual := f.observed(repo.ID, oid)
 	equal(t, "retried artifact", actual, artifact)
-	if item == nil || item.State != domain.UnclaimedOpen {
-		t.Fatalf("retry did not record claimable work: %+v", item)
-	}
 	after := f.repository(repo.ID)
 	if after.LastScanAt == nil || !after.LastScanAt.Equal(f.time.Now()) || after.Rev <= before.Rev {
 		t.Fatalf("retry did not advance the checkpoint: %+v", after)
@@ -436,7 +302,7 @@ func TestScanRollsBackOnOutboxFailure(t *testing.T) {
 	pairedEvents(t, f.db)
 }
 
-func TestStickyBindingSuspensionAndTypedClaimKey(t *testing.T) {
+func TestStickyBindingSuspension(t *testing.T) {
 	f := newLedger(t)
 	g := newGitRepo(t)
 	ctx := t.Context()
@@ -484,47 +350,16 @@ func TestStickyBindingSuspensionAndTypedClaimKey(t *testing.T) {
 
 	// Restoring history so the anchor is reachable again MUST NOT clear sticky suspension.
 	g.run("reset", "--quiet", "--hard", linkedOID)
-	unclaimedOID := g.commit("Commit while binding remains suspended")
+	unlinkedOID := g.commit("Commit while binding remains suspended")
 	f.time.at = f.time.at.Add(time.Minute)
 	f.ingest(repo.ID)
-	_, _, item := f.observed(repo.ID, unclaimedOID)
-	if item == nil || item.State != domain.UnclaimedOpen {
-		t.Fatalf("commit on suspended binding should be unclaimed: %+v", item)
-	}
-	// Verify Now projects repo_id, ref, git OID, and short OID from the same snapshot.
-	unclaimedNow := readValue(t, "Now unclaimed", f.now().Unclaimed)
-	idx := slices.IndexFunc(unclaimedNow, func(u domain.UnclaimedItem) bool { return u.ID == item.ID })
-	if idx < 0 || unclaimedNow[idx].RepoID != repo.ID || unclaimedNow[idx].Ref != ref ||
-		unclaimedNow[idx].GitOID != unclaimedOID || unclaimedNow[idx].ShortOID != domain.ShortGitOID(unclaimedOID) {
-		t.Fatalf("Now unclaimed projection = %+v", unclaimedNow)
-	}
-
-	// Claim using an explicit typed IdempotencyKey, verify replay and cross-item conflict.
-	draft := f.draft("Claimed from suspended ref")
-	req := work.ClaimRequest{ItemID: item.ID, NewDossier: &draft, IdempotencyKey: "integration-claim-key"}
-	claimed, err := f.l0.Claim(ctx, owner, req)
-	check(t, err)
-	if claimed.Item.ClaimRequest == nil || claimed.Item.ClaimRequest.IdempotencyKey != "integration-claim-key" ||
-		claimed.Item.ClaimRequest.Actor != owner {
-		t.Fatalf("typed claim request missing: %+v", claimed.Item.ClaimRequest)
-	}
-	replayed, err := f.l0.Claim(ctx, owner, req)
-	check(t, err)
-	equal(t, "typed claim replay dossier", replayed.Dossier.ID, claimed.Dossier.ID)
-	// Another unclaimed item from before registration cannot reuse the same actor's key.
-	_, _, earlierItem := f.observed(repo.ID, base)
-	if earlierItem == nil {
-		t.Fatal("missing earlier unclaimed item")
-	}
-	_, err = f.l0.Claim(ctx, owner, work.ClaimRequest{ItemID: earlierItem.ID, NewDossier: &draft, IdempotencyKey: "integration-claim-key"})
-	if !errors.Is(err, store.ErrConflict) {
-		t.Fatalf("reused claim key returned %v, want conflict", err)
-	}
+	unlinked, _ := f.observed(repo.ID, unlinkedOID)
+	equal(t, "commit on a suspended binding stays unlinked", unlinked.AutoLinkedDossierID, nil)
 
 	// Explicit rebind clears suspension and restores automatic linkage.
 	currentDossier := f.dossier(d.ID)
 	repo, err = f.l0.BindRef(ctx, owner, work.BindRequest{
-		RepoID: repo.ID, RepoRev: f.repository(repo.ID).Rev, Ref: ref, BaseOID: unclaimedOID,
+		RepoID: repo.ID, RepoRev: f.repository(repo.ID).Rev, Ref: ref, BaseOID: unlinkedOID,
 		DossierID: currentDossier.ID, BaseRev: currentDossier.Rev,
 	})
 	check(t, err)
@@ -534,9 +369,9 @@ func TestStickyBindingSuspensionAndTypedClaimKey(t *testing.T) {
 	reboundOID := g.commit("Commit after explicit rebind")
 	f.time.at = f.time.at.Add(time.Minute)
 	f.ingest(repo.ID)
-	reboundObs, _, reboundItem := f.observed(repo.ID, reboundOID)
-	if reboundItem != nil || reboundObs.AutoLinkedDossierID == nil || *reboundObs.AutoLinkedDossierID != d.ID {
-		t.Fatalf("commit after explicit rebind did not auto-link: %+v, %+v", reboundObs, reboundItem)
+	reboundObs, _ := f.observed(repo.ID, reboundOID)
+	if reboundObs.AutoLinkedDossierID == nil || *reboundObs.AutoLinkedDossierID != d.ID {
+		t.Fatalf("commit after explicit rebind did not auto-link: %+v", reboundObs)
 	}
 
 	// Park a dossier and verify Now.Waiting carries the recorded park reason in the same snapshot.

@@ -22,7 +22,6 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
-	"github.com/teuet/teuet/internal/work"
 )
 
 // --- Deterministic in-test fakes for sibling lane interfaces ---
@@ -2504,13 +2503,13 @@ func TestDeliverySchedulesFollowupRuns(t *testing.T) {
 				req.Artifacts, req.DeliverySHA256 = nil, nil
 			}
 			if tc.observationFirst {
-				ff.claimObservedCommit(d, commit)
+				ff.observeCommit(d, commit)
 				equal(t, "only worker before its receipt", len(roles()), 1)
 			}
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 			if tc.observed && !tc.observationFirst {
 				equal(t, "only worker before observation", len(roles()), 1)
-				ff.claimObservedCommit(d, commit)
+				ff.observeCommit(d, commit)
 			}
 			equal(t, "delivery hash", ff.dossier(d.ID).Delivery.ArtifactSHA256, commit.SHA256)
 			runs := roles()
@@ -2530,29 +2529,6 @@ func TestDeliverySchedulesFollowupRuns(t *testing.T) {
 			equal(t, "no question", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
 		})
 	}
-}
-
-func (ff *fleetFixture) claimObservedCommit(d domain.Dossier, commit domain.Artifact) {
-	ff.t.Helper()
-	ff.db.tx.observations = []domain.Observation{{ID: "observation", RepoID: "repo-1", Ref: "refs/heads/alice"}}
-	svc := ff.svc.(*service)
-	svc.intake = testIntake{
-		expire: func(context.Context, store.Tx, time.Time) error { return nil },
-		claim: func(ctx context.Context, tx store.Tx, lifecycle work.Lifecycle, actor domain.Principal, req work.ClaimRequest, at time.Time) (work.ClaimResult, error) {
-			if err := tx.InsertArtifact(ctx, commit, processorEvent(ff.ids, domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(commit.SHA256), nil, at)); err != nil {
-				return work.ClaimResult{}, err
-			}
-			link := domain.ArtifactLink{
-				ID: ff.ids.NewID(), DossierID: *req.DossierID, IntentRev: d.Intent.Rev, ArtifactSHA256: commit.SHA256,
-				ObservationID: ptr(domain.ID("observation")), LinkedAt: at,
-			}
-			ev := processorEvent(ff.ids, domain.EventArtifactLinked, domain.EntityLink, link.ID, &d.ID, at)
-			if err := tx.InsertArtifactLink(ctx, link, ev); err != nil {
-				return work.ClaimResult{}, err
-			}
-			return work.ClaimResult{}, lifecycle.TryDeliverObserved(ctx, tx, actor, link, at)
-		}}
-	unwrap(ff.svc.Claim(ff.t.Context(), owner, work.ClaimRequest{ItemID: "observed-work", DossierID: &d.ID}))(ff.t)
 }
 
 // --- M9: stale-base merge rejection auto-recovers without a human steer ---

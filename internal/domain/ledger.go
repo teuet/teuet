@@ -166,7 +166,7 @@ type GitTip struct {
 	OID string `json:"oid"`
 }
 
-// RefBinding gives a registered ref authority to link work after BaseOID (SPEC §4.7–§4.8).
+// RefBinding gives a registered ref authority to link work after BaseOID (SPEC §4.7).
 // An empty BaseOID represents an unborn ref. IntentRev pins the binding to the brief it was set for.
 // SuspendedAt and SuspendReason record sticky suspension after an anchor stops being an ancestor;
 // only an explicit rebind clears them.
@@ -190,7 +190,7 @@ func (b RefBinding) Suspended() bool {
 }
 
 // Repository is a registered Git source and its optimistic scan checkpoint (SPEC §4.7, §13.3).
-// RetroSince bounds pre-registration history that creates unclaimed items on the first scan;
+// RetroSince bounds the pre-registration history that counts as observed work on the first scan;
 // nil means unbounded history (--all).
 type Repository struct {
 	ID           ID           `json:"id"`
@@ -298,9 +298,9 @@ func (r Repository) ExternalTarget(target string) (PublicationTarget, bool) {
 
 // Observation is one distinct Git commit in a registered repository (SPEC §4.7, §13.3).
 // Ref records the local ref where the commit was observed when available.
-// AutoLinkedDossierID is set only at first sighting. Retroactive claims are recorded separately.
+// AutoLinkedDossierID is set only at first sighting.
 // Baseline marks a pre-registration commit older than Repository.RetroSince; baseline commits
-// are observed for deduplication but do not create unclaimed items.
+// are observed for deduplication but do not count in the linkage rate.
 type Observation struct {
 	ID                  ID        `json:"id"`
 	RepoID              ID        `json:"repo_id"`
@@ -312,38 +312,10 @@ type Observation struct {
 	Baseline            bool      `json:"baseline,omitempty"`
 }
 
-// IsUnlinkedFleetCommit identifies worker evidence excluded from unclaimed intake and bypass.
+// IsUnlinkedFleetCommit identifies worker evidence excluded from the linkage rate.
 // The observer records a fleet ref only when no ordinary ref reaches the commit.
 func (o Observation) IsUnlinkedFleetCommit() bool {
 	return o.AutoLinkedDossierID == nil && IsFleetBranch(o.Ref)
-}
-
-// UnclaimedState is the state of a detected work item (SPEC §4.8).
-type UnclaimedState string
-
-const (
-	UnclaimedOpen    UnclaimedState = "open"
-	UnclaimedClaimed UnclaimedState = "claimed"
-	UnclaimedExpired UnclaimedState = "expired"
-)
-
-// ClaimRequestID records the immutable identity of the claim request that resolved an
-// unclaimed work item, enabling typed replay verification (SPEC §4.8, §11.2).
-type ClaimRequestID struct {
-	Actor          Principal `json:"actor"`
-	IdempotencyKey string    `json:"idempotency_key,omitempty"`
-	RequestSHA256  Hash      `json:"request_sha256"`
-}
-
-// UnclaimedWork tracks one unresolved observation and its eventual disposition (SPEC §4.8).
-type UnclaimedWork struct {
-	ID               ID              `json:"id"`
-	ObservationID    ID              `json:"observation_id"`
-	State            UnclaimedState  `json:"state"`
-	ExpiresAt        time.Time       `json:"expires_at"`
-	ClaimedDossierID *ID             `json:"claimed_dossier_id,omitempty"`
-	ClaimRequest     *ClaimRequestID `json:"claim_request,omitempty"`
-	ResolvedAt       *time.Time      `json:"resolved_at,omitempty"`
 }
 
 // EntityKind identifies a ledger record in an audit or evidence reference (SPEC §1.3 K3, §14.2).
@@ -362,7 +334,6 @@ const (
 	EntitySteer       EntityKind = "steer"
 	EntityRepository  EntityKind = "repository"
 	EntityObservation EntityKind = "observation"
-	EntityUnclaimed   EntityKind = "unclaimed_work"
 	EntityNode        EntityKind = "node"
 	EntityPool        EntityKind = "pool"
 	EntityPathClaim   EntityKind = "path_claim"
@@ -448,9 +419,6 @@ const (
 	EventRepoBound             EventKind = "repository.ref_bound"
 	EventRepoScanned           EventKind = "repository.scanned"
 	EventObservationRecorded   EventKind = "observation.recorded"
-	EventUnclaimedDetected     EventKind = "unclaimed.detected"
-	EventUnclaimedClaimed      EventKind = "unclaimed.claimed"
-	EventUnclaimedExpired      EventKind = "unclaimed.expired"
 	EventDefectReported        EventKind = "defect.reported"
 	EventUncertaintyDeclared   EventKind = "uncertainty.declared"
 

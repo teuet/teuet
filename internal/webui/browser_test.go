@@ -199,7 +199,6 @@ func TestWebShellHeadlessBrowser(t *testing.T) {
 		"/api/v1/verdicts/",
 		"/api/v1/asks/",
 		"/api/v1/dossiers/",
-		"/api/v1/unclaimed/",
 		"/api/v1/objectives/",
 		"/api/v1/proposals/",
 		"/api/v1/genome/rollback",

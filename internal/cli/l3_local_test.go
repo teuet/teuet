@@ -12,7 +12,6 @@ import (
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
-	"github.com/teuet/teuet/internal/observer"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/work"
 )
@@ -72,14 +71,6 @@ func TestLocalPlannerSession(t *testing.T) {
 	check(err)
 	ask, err := svc.OpenAsk(ctx, testActor, kernel.AskRequest{Kind: domain.AskFieldAcceptance, Addressee: testActor.ID, DossierIDs: []domain.ID{d.ID}, Question: "Ready?", Options: []string{"yes", "no"}})
 	check(err)
-	repo, err := svc.RegisterRepository(ctx, testActor, t.TempDir())
-	check(err)
-	runGit(t, repo.Root, "init", "-b", "topic")
-	runGit(t, repo.Root, "commit", "--allow-empty", "-m", "change")
-	scan, err := observer.NewGit(filepath.Join(home, casName)).Scan(ctx, repo)
-	check(err)
-	check(svc.Ingest(ctx, scan))
-	claim := []string{"claim", "--ref", "refs/heads/topic", "--kr", string(kr.ID), "--goal", "Deliver"}
 	for i, file := range []string{first, active} {
 		run("", "", "l3", "switch", "--runtime", "alpha", "--expected-epoch", strconv.Itoa(i), "--new-session", file)
 		raw, err := readTokenFile(file)
@@ -91,14 +82,13 @@ func TestLocalPlannerSession(t *testing.T) {
 	run("", "", "okr", "prune")
 	before, err := svc.Audit(ctx, store.AuditFilter{})
 	check(err)
-	commands := [][]string{renumber, prune, claim}
+	commands := [][]string{renumber, prune}
 	for _, argv := range commands {
 		run("stale", first, argv...)
 		run("invalid", bad, argv...)
 		run("local Unix socket", active, append([]string{"--server", "https://example.invalid", "--token-file", bad}, argv...)...)
 		run("local Unix socket", active, append([]string{"--token-file", bad}, argv...)...)
 	}
-	run("stale", "", claim...)
 	after, err := svc.Audit(ctx, store.AuditFilter{})
 	check(err)
 	if len(before) != len(after) {

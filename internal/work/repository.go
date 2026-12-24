@@ -70,7 +70,7 @@ func (p processor) RegisterWithOptions(ctx context.Context, tx store.Tx, actor d
 		t := domain.UTC(now.Add(-*req.SinceDuration))
 		retroSince = &t
 	default:
-		t := domain.UTC(now.Add(-UnclaimedTTL))
+		t := domain.UTC(now.Add(-retroWindow))
 		retroSince = &t
 	}
 	repo := domain.Repository{

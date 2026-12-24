@@ -62,12 +62,6 @@ func TestNow(t *testing.T) {
 				{Run: domain.Run{ID: "run-2", Role: "verifier", LeaseEpoch: 1, QueuedAt: testTime, Tokens: ptr(int64(100))}},
 				{Run: domain.Run{ID: "run-3", Role: "reviewer", QueuedAt: testTime, Cost: ptr(2.3), CostBasis: ptr(domain.BasisEstimated)}},
 			}),
-			Unclaimed: measured([]domain.UnclaimedItem{{
-				ID: "id-item-000item9999", ObservationID: "id-obs-0000obs88888",
-				RepoID: "id-repo-000repo1111", Ref: "refs/heads/main",
-				GitOID: "1234567890abcdef1234567890abcdef12345678", ShortOID: "1234567",
-				State: domain.UnclaimedOpen, ObservedAt: testTime.Add(-12 * time.Minute), ExpiresAt: testTime.Add(24 * time.Hour),
-			}}),
 			Repositories: measured([]domain.RepositoryStatus{
 				{RepoID: "id-repo-000repo1111", LastSuccess: measured(testTime.Add(-time.Minute))},
 				{RepoID: "id-repo-000repo2222", LastSuccess: domain.Unavailable[time.Time]("no successful repository scan", testTime)},
@@ -101,10 +95,6 @@ func TestNow(t *testing.T) {
 			Tokens     domain.Reading[int64]
 			Cost       domain.Reading[float64]
 		}] `json:"active_runs"`
-		Unclaimed domain.Reading[[]struct {
-			domain.UnclaimedItem
-			ClaimArgs []string `json:"claim_args"`
-		}] `json:"unclaimed"`
 	}
 	if err := json.Unmarshal([]byte(out.String()), &got); err != nil {
 		t.Fatal(err)
@@ -129,12 +119,6 @@ func TestNow(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"park_reason_unavailable": "`+missingParkReason+`"`) {
 		t.Fatalf("missing park reason was lost: %s", &out)
-	}
-	if item := (*got.Unclaimed.Value)[0]; item.ID != "id-item-000item9999" || item.ObservationID != "id-obs-0000obs88888" ||
-		item.RepoID != "id-repo-000repo1111" || item.Ref != "refs/heads/main" || item.ShortOID != "1234567" ||
-		!item.ObservedAt.Equal(testTime.Add(-12*time.Minute)) ||
-		item.ExpiresAt.IsZero() || !reflect.DeepEqual(item.ClaimArgs, []string{"claim", "--item", "id-item-000item9999"}) {
-		t.Fatalf("unclaimed item = %+v", item)
 	}
 	if repos := *got.Repositories.Value; *repos[0].LastSuccess.Value != testTime.Add(-time.Minute) || repos[1].LastSuccess.Unavailable == "" {
 		t.Fatalf("repository freshness = %+v", repos)
@@ -174,7 +158,7 @@ func TestUserOutputHasNoPhaseZero(t *testing.T) {
 	l0 := &projection{view: domain.NowView{
 		ContractVersion: domain.ReadContractVersion, AsOf: testTime,
 		Inbox: measured([]domain.InboxGroup{}), Waiting: measured([]domain.DossierWait{}),
-		ActiveRuns: measured([]domain.ActiveRun{}), Unclaimed: measured([]domain.UnclaimedItem{}),
+		ActiveRuns:     measured([]domain.ActiveRun{}),
 		Repositories:   measured([]domain.RepositoryStatus{}),
 		Nodes:          domain.Unavailable[[]domain.NodeStatus]("node heartbeat feed is not available yet", testTime),
 		Pools:          domain.Unavailable[[]domain.PoolSnapshot]("provider pool feed is not available yet", testTime),
@@ -207,100 +191,6 @@ type queryWatcher struct {
 
 func (q *queryWatcher) Repositories(context.Context) ([]domain.Repository, error) {
 	return q.repos, nil
-}
-
-func TestUnclaimedListing(t *testing.T) {
-	const (
-		repoA domain.ID = "id-repo-0000aaaa1111"
-		repoB domain.ID = "id-repo-0000bbbb2222"
-	)
-	makeItem := func(suffix string, repo domain.ID, ref, shaPrefix string, age time.Duration) domain.UnclaimedItem {
-		oid := shaPrefix + strings.Repeat("0", 40-len(shaPrefix))
-		return domain.UnclaimedItem{
-			ID:            domain.ID("id-item-0000" + suffix),
-			ObservationID: domain.ID("id-obs-00000" + suffix),
-			RepoID:        repo,
-			Ref:           ref,
-			GitOID:        oid,
-			ShortOID:      domain.ShortGitOID(oid),
-			State:         domain.UnclaimedOpen,
-			ObservedAt:    testTime.Add(-age),
-			ExpiresAt:     testTime.Add(7*24*time.Hour - age),
-		}
-	}
-	items := []domain.UnclaimedItem{
-		// 7 items on repoA refs/heads/feat
-		makeItem("feat0001", repoA, "refs/heads/feat", "1111111", 70*time.Minute),
-		makeItem("feat0002", repoA, "refs/heads/feat", "2222222", 60*time.Minute),
-		makeItem("feat0003", repoA, "refs/heads/feat", "3333333", 50*time.Minute),
-		makeItem("feat0004", repoA, "refs/heads/feat", "4444444", 40*time.Minute),
-		makeItem("feat0005", repoA, "refs/heads/feat", "5555555", 30*time.Minute),
-		makeItem("feat0006", repoA, "refs/heads/feat", "6666666", 20*time.Minute),
-		makeItem("feat0007", repoA, "refs/heads/feat", "7777777", 10*time.Minute),
-		// 2 items on repoA refs/heads/main
-		makeItem("main0001", repoA, "refs/heads/main", "aaaa111", 5*time.Minute),
-		makeItem("main0002", repoA, "refs/heads/main", "aaaa222", 2*time.Minute),
-		// 6 items on repoB refs/heads/dev
-		makeItem("dev00001", repoB, "refs/heads/dev", "b111111", 6*time.Hour),
-		makeItem("dev00002", repoB, "refs/heads/dev", "b222222", 5*time.Hour),
-		makeItem("dev00003", repoB, "refs/heads/dev", "b333333", 4*time.Hour),
-		makeItem("dev00004", repoB, "refs/heads/dev", "b444444", 3*time.Hour),
-		makeItem("dev00005", repoB, "refs/heads/dev", "b555555", 2*time.Hour),
-		makeItem("dev00006", repoB, "refs/heads/dev", "b666666", 1*time.Hour),
-	}
-	ops := &projection{view: domain.NowView{
-		ContractVersion: domain.ReadContractVersion,
-		AsOf:            testTime,
-		Inbox:           measured([]domain.InboxGroup{}),
-		Waiting:         measured([]domain.DossierWait{}),
-		ActiveRuns:      measured([]domain.ActiveRun{}),
-		Unclaimed:       measured(items),
-		Repositories:    measured([]domain.RepositoryStatus{}),
-	}}
-	home := t.TempDir()
-	qw := &queryWatcher{
-		projection: ops,
-		repos:      []domain.Repository{{ID: repoA, Root: "/work/a"}, {ID: repoB, Root: "/work/b"}},
-	}
-	startCommandSocket(t, home, &operator{l0: qw, actor: testActor, clock: fixedClock{}})
-
-	// It lists all items, newest first; supports --repo short ID and --ref filters, and --json.
-	var out strings.Builder
-	if exit := Run(t.Context(), []string{"--home", home, "unclaimed"}, nil, &out, io.Discard); exit != 0 {
-		t.Fatalf("unclaimed exit = %d", exit)
-	}
-	allText := out.String()
-	at := 0
-	for _, want := range []string{"Unclaimed (15)", "feat0007  repo=aaaa1111  refs/heads/feat  7777777  10m ago", "feat0001", "main0002", "main0001", "dev00006", "dev00001"} {
-		i := strings.Index(allText[at:], want)
-		if i < 0 {
-			t.Fatalf("unclaimed listing lacks %q after byte %d:\n%s", want, at, allText)
-		}
-		at += i
-	}
-	for _, flag := range []string{"--all", "--all=false"} {
-		if got := runRenderCommand(t, home, "unclaimed", flag, "--text"); got != allText {
-			t.Fatalf("unclaimed %s should show all items:\n%s", flag, got)
-		}
-	}
-	out.Reset()
-	if exit := Run(t.Context(), []string{"--home", home, "unclaimed", "--repo", "aaaa1111", "--ref", "refs/heads/feat"}, nil, &out, io.Discard); exit != 0 {
-		t.Fatalf("filtered unclaimed exit = %d", exit)
-	}
-	filtered := out.String()
-	if !strings.Contains(filtered, "Unclaimed (7)") || !strings.Contains(filtered, "feat0001") || strings.Contains(filtered, "main0001") || strings.Contains(filtered, "dev00006") {
-		t.Fatalf("filtered unclaimed = \n%s", filtered)
-	}
-	out.Reset()
-	if exit := Run(t.Context(), []string{"--home", home, "unclaimed", "--json"}, nil, &out, io.Discard); exit != 0 {
-		t.Fatalf("unclaimed --json exit = %d", exit)
-	}
-	var jsonList struct {
-		Unclaimed domain.Reading[[]domain.UnclaimedItem] `json:"unclaimed"`
-	}
-	if err := json.Unmarshal([]byte(out.String()), &jsonList); err != nil || jsonList.Unclaimed.Value == nil || len(*jsonList.Unclaimed.Value) != 15 {
-		t.Fatalf("unclaimed --json = %+v, err=%v", jsonList, err)
-	}
 }
 
 func TestTerminalSaysWhatIsNeeded(t *testing.T) {
@@ -340,7 +230,6 @@ func TestStatusJSONKeepsEmptyLists(t *testing.T) {
 		Inbox:           measured([]domain.InboxGroup{}),
 		Waiting:         measured([]domain.DossierWait{}),
 		ActiveRuns:      measured([]domain.ActiveRun{}),
-		Unclaimed:       measured([]domain.UnclaimedItem{}),
 		Repositories:    measured([]domain.RepositoryStatus{}),
 	}}
 	home := t.TempDir()
@@ -456,7 +345,7 @@ func TestMetrics(t *testing.T) {
 					{Name: metrics.ActiveCorrections, Ratio: &metrics.Ratio{Numerator: 1, Denominator: 3}, SampleSize: 3,
 						Reading: domain.Reading[float64]{Freshness: ptr(testTime), Basis: ptr(domain.BasisMeasured)}, NamedDossiers: []domain.ID{"id-d-00000001", "id-d-00000002", "id-d-00000003"},
 						Evidence: domain.Evidence{EventIDs: []domain.ID{"correction-1"}}},
-					{Name: metrics.ExpiredRate, Ratio: &metrics.Ratio{Numerator: 0, Denominator: 4}, SampleSize: 4,
+					{Name: metrics.HumanInterventions, Ratio: &metrics.Ratio{Numerator: 0, Denominator: 4}, SampleSize: 4,
 						Reading: measured(0.0), ObservationIDs: []domain.ID{"u1", "u2", "u3", "u4"}},
 					{Name: metrics.LinkageRate, Reading: domain.Reading[float64]{Unavailable: "unscanned repository"}},
 					{Name: metrics.ReportedDefectRate, Reading: measured(0.0), Ratio: &metrics.Ratio{Numerator: 0, Denominator: 12}, SampleSize: 12},
@@ -530,8 +419,6 @@ func TestOperatorTextSummaries(t *testing.T) {
 			want: "repo repo-1 registered: /work/app (all history)"},
 		{args: strings.Fields("repo add --path /work/app --since 2025-12-26T03:04:00Z"),
 			want: "repo repo-1 registered: /work/app (since 2025-12-26 03:04 UTC)"},
-		{args: strings.Fields("claim --item id-u-0000eeee5555 --dossier id-d-0000cccc3333 --base-rev 1"),
-			want: "claimed item eeee5555 -> dossier cccc3333 (rev 2, delivered)"},
 		{args: strings.Fields("steer --scope park --dossier id-d-0000cccc3333 --base-rev 3 --reason Pause"),
 			steer: steer.Result{Outcome: steer.Applied, CurrentRev: 4, Steer: &domain.Steer{ID: "id-s-0000ffff6666", DossierID: "id-d-0000cccc3333", Scope: domain.SteerPark}},
 			want:  "steer ffff6666 applied to dossier cccc3333 (scope=park, rev 4)"},

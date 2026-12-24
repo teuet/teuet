@@ -48,8 +48,6 @@ func TestUsageListsEveryOperatorCommand(t *testing.T) {
 		"dossier retitle",
 		"dossier fold",
 		"repo add|bind",
-		"claim",
-		"unclaimed",
 		"steer",
 		"say",
 		"verdict",

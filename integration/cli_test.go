@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -25,7 +26,6 @@ import (
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
-	"github.com/teuet/teuet/internal/work"
 )
 
 type cliFixture struct {
@@ -299,13 +299,6 @@ func tail(b []byte, n int) string {
 	return string(b[len(b)-n:])
 }
 
-type cliUnclaimed struct {
-	ID            domain.ID
-	ObservationID domain.ID `json:"observation_id"`
-	ExpiresAt     time.Time `json:"expires_at"`
-	ClaimArgs     []string  `json:"claim_args"`
-}
-
 type cliNow struct {
 	Version int       `json:"contract_version"`
 	AsOf    time.Time `json:"as_of"`
@@ -336,7 +329,6 @@ type cliNow struct {
 		QueuedAt   time.Time `json:"queued_at"`
 		Cost       domain.Reading[float64]
 	}] `json:"active_runs"`
-	Unclaimed    domain.Reading[[]cliUnclaimed]
 	Repositories domain.Reading[[]struct {
 		RepoID      domain.ID                 `json:"repo_id"`
 		LastSuccess domain.Reading[time.Time] `json:"last_success"`
@@ -425,12 +417,11 @@ func TestCLIReleaseGate(t *testing.T) {
 	repo := cliJSON[domain.Repository](f, "repo", "add", "--path", g.root, "--all")
 	check(t, merge.CheckRepositoryProtection(t.Context(), g.root))
 	target := add("Link evidence from the bound ref", "--check", `{"id":"human","kind":"human","spec":"Reviewed the current evidence","required":true}`)
-	existing := add("Claim work from the independent ref")
 	waiting := add("Wait for a dependency", "--depends-on", string(target.ID))
 	parked := add("Keep this work parked")
 	// Cost never gates dispatch, so the watcher's next sweep records that no node can
 	// take the new work (waiting_on=node, a new revision). Read revisions after it.
-	for _, d := range []*domain.Dossier{&target, &existing, &parked} {
+	for _, d := range []*domain.Dossier{&target, &parked} {
 		f.poll("the node wait on "+string(d.ID), func() bool {
 			*d = f.show(d.ID)
 			return d.WaitingOn == domain.WaitNode
@@ -442,10 +433,7 @@ func TestCLIReleaseGate(t *testing.T) {
 	askDossier := add("Review field acceptance")
 	ask := cliJSON[domain.Ask](f, "ask", "open", "--kind", "field_acceptance", "--dossier", string(askDossier.ID),
 		"--question", "Is the fixture ready?", "--option", "ready", "--option", "hold", "--tier", "P1", "--timeout", "keep_waiting")
-	f.poll("registration-time history in Now", func() bool {
-		view := cliJSON[cliNow](f, "status")
-		return view.Unclaimed.Value != nil && len(*view.Unclaimed.Value) == 1
-	})
+	f.pollObservations(db, "registration-time history", "true", 1)
 	f.poll("the ref binding", func() bool {
 		out, stderr, err := f.invoke("repo", "bind", "--repo", string(repo.ID), "--ref", "refs/heads/main",
 			"--dossier", string(target.ID), "--base-rev", fmt.Sprint(target.Rev))
@@ -463,10 +451,11 @@ func TestCLIReleaseGate(t *testing.T) {
 	onlineOID := g.commit("A normal commit on an independent branch", "-c", "core.hooksPath="+os.DevNull)
 	var online cliNow
 	var delivered domain.Dossier
-	f.poll("bound delivery and unclaimed work from background observation", func() bool {
+	f.pollObservations(db, "the bound and the independent commit", "true", 3)
+	f.poll("bound delivery from background observation", func() bool {
 		online = cliJSON[cliNow](f, "status")
 		delivered = f.show(target.ID)
-		return delivered.State == domain.DossierDelivered && online.Unclaimed.Value != nil && len(*online.Unclaimed.Value) == 2
+		return delivered.State == domain.DossierDelivered
 	})
 	equal(t, "Now contract version", online.Version, domain.ReadContractVersion)
 	if online.AsOf.IsZero() || delivered.Delivery == nil || delivered.ConfirmedAt != nil {
@@ -516,26 +505,17 @@ func TestCLIReleaseGate(t *testing.T) {
 	}
 	lastScan := readValue(t, "successful scan", repos[0].LastSuccess)
 
-	// The frozen Now contract has observation IDs. Resolve them through a
-	// read-only join to verify the repository and OID behind the claim action.
-	findItem := func(view cliNow, oid string) cliUnclaimed {
+	observation := func(oid string) (id domain.ID, linked *domain.ID) {
 		t.Helper()
-		var obsID domain.ID
 		check(t, db.QueryRowContext(t.Context(),
-			"SELECT id FROM observations WHERE repo_id = ? AND git_oid = ?", repo.ID, oid).Scan(&obsID))
-		for _, row := range readValue(t, "unclaimed work", view.Unclaimed) {
-			if row.ObservationID == obsID {
-				if !slices.Equal(row.ClaimArgs, []string{"claim", "--item", string(row.ID)}) || !row.ExpiresAt.After(view.AsOf) {
-					t.Fatalf("invalid claim action or expiry for %s: %+v", oid, row)
-				}
-				return row
-			}
-		}
-		t.Fatalf("Now has no matching item for %s", oid)
-		return cliUnclaimed{}
+			"SELECT id, auto_linked_dossier_id FROM observations WHERE repo_id = ? AND git_oid = ?", repo.ID, oid).Scan(&id, &linked))
+		return id, linked
 	}
-	findItem(online, history)
-	onlineItem := findItem(online, onlineOID)
+	for _, oid := range []string{history, onlineOID} {
+		if _, linked := observation(oid); linked != nil {
+			t.Fatalf("commit %s outside the binding is linked to %s", oid, *linked)
+		}
+	}
 	var artifact domain.Hash
 	var linked domain.ID
 	check(t, db.QueryRowContext(t.Context(),
@@ -565,14 +545,8 @@ func TestCLIReleaseGate(t *testing.T) {
 	stop()
 	offlineOID := g.commit("A normal commit while the watcher is down", "-c", "core.hooksPath="+os.DevNull)
 	f.start("1h") // Only startup maintenance can catch the offline commit in this test.
-	var restarted cliNow
-	f.poll("startup catch-up after an unclean restart", func() bool {
-		restarted = cliJSON[cliNow](f, "status")
-		return restarted.Unclaimed.Value != nil && len(*restarted.Unclaimed.Value) == 3
-	})
-	findItem(restarted, history)
-	equal(t, "unclaimed ID after restart", findItem(restarted, onlineOID).ID, onlineItem.ID)
-	offlineItem := findItem(restarted, offlineOID)
+	f.pollObservations(db, "startup catch-up after an unclean restart", "true", 4)
+	offlineID, _ := observation(offlineOID)
 	equal(t, "delivery revision after restart", f.show(target.ID).Rev, delivered.Rev)
 	recoveredEvents := f.events(0)
 	if len(recoveredEvents) < len(onlineEvents) {
@@ -589,21 +563,10 @@ func TestCLIReleaseGate(t *testing.T) {
 		}
 		if row.Event.Kind == domain.EventObservationRecorded {
 			catchUpEvents++
-			equal(t, "startup observation", row.Event.EntityID, offlineItem.ObservationID)
+			equal(t, "startup observation", row.Event.EntityID, offlineID)
 		}
 	}
 	equal(t, "new observations on startup", catchUpEvents, 1)
-
-	args := append(slices.Clone(onlineItem.ClaimArgs), "--dossier", string(existing.ID), "--base-rev", fmt.Sprint(existing.Rev))
-	firstClaim := cliJSON[work.ClaimResult](f, args...)
-	equal(t, "CLI existing claim target", firstClaim.Dossier.ID, existing.ID)
-	equal(t, "CLI existing claim delivery", firstClaim.Dossier.State, domain.DossierDelivered)
-	args = append(slices.Clone(offlineItem.ClaimArgs), "--kr", string(kr.ID), "--goal", "Claim the offline change")
-	secondClaim := cliJSON[work.ClaimResult](f, args...)
-	equal(t, "CLI new claim delivery", secondClaim.Dossier.State, domain.DossierDelivered)
-	afterClaims := cliJSON[cliNow](f, "status")
-	equal(t, "only pre-registration history remains", len(readValue(t, "unclaimed", afterClaims.Unclaimed)), 1)
-	findItem(afterClaims, history)
 
 	cliJSON[domain.Verdict](f, "verdict", "--dossier", string(target.ID), "--intent-rev", fmt.Sprint(delivered.Intent.Rev),
 		"--artifact", string(artifact), "--decision", "approve", "--reason", "Reviewed the current evidence", "--idempotency-key", "cli-approval")
@@ -620,23 +583,29 @@ func TestCLIReleaseGate(t *testing.T) {
 	if !strings.Contains(report.GitScope, "outside the observation scope") {
 		t.Fatalf("missing Git observation scope exclusion: %q", report.GitScope)
 	}
-	for name, fraction := range map[metrics.Name]string{
-		metrics.LinkageRate: "1/4", metrics.BackfillRate: "2/4", metrics.ExpiredRate: "0/4",
-	} {
-		i := slices.IndexFunc(report.Measurements, func(m cliMeasurement) bool { return m.Name == name })
-		if i < 0 {
-			t.Fatalf("CLI metrics missing %s", name)
-		}
-		row := report.Measurements[i]
-		if row.Fraction != fraction || len(row.ObservationIDs) != 4 || row.Reading.Value != nil ||
-			row.Reading.Unavailable != "" || row.Reading.Basis == nil || *row.Reading.Basis != domain.BasisMeasured {
-			t.Fatalf("CLI %s = %+v, want measured fraction %s", name, row, fraction)
-		}
+	i := slices.IndexFunc(report.Measurements, func(m cliMeasurement) bool { return m.Name == metrics.LinkageRate })
+	if i < 0 {
+		t.Fatal("CLI metrics miss the linkage rate")
+	}
+	row := report.Measurements[i]
+	if row.Fraction != "1/4" || len(row.ObservationIDs) != 4 || row.Reading.Value != nil ||
+		row.Reading.Unavailable != "" || row.Reading.Basis == nil || *row.Reading.Basis != domain.BasisMeasured {
+		t.Fatalf("CLI linkage rate = %+v, want measured fraction 1/4", row)
 	}
 	checkSQLPairs(t, db)
 }
 
-func TestPolishRetroWindowUnclaimedGroupingAndClaimRef(t *testing.T) {
+// pollObservations waits until the background scan recorded want observations that match where.
+func (f *cliFixture) pollObservations(db *sql.DB, what, where string, want int) {
+	f.t.Helper()
+	f.poll(what, func() bool {
+		var count int
+		check(f.t, db.QueryRowContext(f.t.Context(), "SELECT count(*) FROM observations WHERE "+where).Scan(&count))
+		return count == want
+	})
+}
+
+func TestRetroWindow(t *testing.T) {
 	g := newGitRepo(t)
 	now := time.Now().UTC()
 	// Create 10 historical commits older than 7d (baseline) and 7 recent commits on refs/heads/feat.
@@ -644,10 +613,8 @@ func TestPolishRetroWindowUnclaimedGroupingAndClaimRef(t *testing.T) {
 		g.commitAt(fmt.Sprintf("Old baseline commit %d", i+1), now.Add(-time.Duration(30-i)*24*time.Hour))
 	}
 	g.run("switch", "--quiet", "-c", "feat")
-	recentOIDs := make([]string, 0, 7)
 	for i := range 7 {
-		oid := g.commitAt(fmt.Sprintf("Recent feature commit %d", i+1), now.Add(-time.Duration(7-i)*time.Hour))
-		recentOIDs = append(recentOIDs, oid)
+		g.commitAt(fmt.Sprintf("Recent feature commit %d", i+1), now.Add(-time.Duration(7-i)*time.Hour))
 	}
 
 	f := newCLI(t)
@@ -664,32 +631,16 @@ func TestPolishRetroWindowUnclaimedGroupingAndClaimRef(t *testing.T) {
 	if !strings.Contains(krText, `created under objective`) || strings.Count(krText, "\n") != 1 {
 		t.Fatalf("kr add --text = %q", krText)
 	}
-	kr := cliJSON[domain.KeyResult](f, "kr", "add", "--objective", string(o.ID), "--title", "Claim by ref")
 	repoText := string(f.run("--text", "repo", "add", "--path", g.root))
 	if !strings.Contains(repoText, "registered:") || !strings.Contains(repoText, "since ") || strings.Count(repoText, "\n") != 1 {
 		t.Fatalf("repo add --text = %q", repoText)
 	}
 
-	// Wait for initial scan: only the 7 recent commits become unclaimed; 10 old commits are baseline.
-	f.poll("bounded retro-registration scan", func() bool {
-		view := cliJSON[cliNow](f, "status")
-		return view.Unclaimed.Value != nil && len(*view.Unclaimed.Value) == 7
-	})
-	var baselineCount, nonBaselineCount int
-	check(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM observations WHERE baseline = 1").Scan(&baselineCount))
-	check(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM observations WHERE baseline = 0").Scan(&nonBaselineCount))
-	equal(t, "baseline observation count", baselineCount, 10)
-	equal(t, "in-window observation count", nonBaselineCount, 7)
+	// The 10 old commits are baseline, the 7 recent ones count.
+	f.pollObservations(db, "bounded retro-registration scan", "baseline = 0", 7)
+	f.pollObservations(db, "baseline observations", "baseline = 1", 10)
 
-	// `teuet unclaimed --text` shows all 7 short SHAs.
-	listText := string(f.run("unclaimed", "--text"))
-	for _, oid := range recentOIDs {
-		if short := domain.ShortGitOID(oid); !strings.Contains(listText, short) {
-			t.Fatalf("teuet unclaimed misses short SHA %s:\n%s", short, listText)
-		}
-	}
-
-	// Metrics excludes the 10 baseline commits explicitly and computes bypass denominator over only the 7 in-window commits.
+	// Metrics excludes the 10 baseline commits explicitly and counts only the 7 in-window commits.
 	metricsReport := cliJSON[struct {
 		BaselineExcluded        int    `json:"baseline_excluded"`
 		BaselineExclusionReason string `json:"baseline_exclusion_reason"`
@@ -703,30 +654,9 @@ func TestPolishRetroWindowUnclaimedGroupingAndClaimRef(t *testing.T) {
 	if !strings.Contains(metricsText, "Baseline excluded: 10") {
 		t.Fatalf("metrics --text missing baseline exclusion line:\n%s", metricsText)
 	}
-	for _, name := range []metrics.Name{metrics.LinkageRate, metrics.BackfillRate, metrics.ExpiredRate} {
-		i := slices.IndexFunc(metricsReport.Measurements, func(m cliMeasurement) bool { return m.Name == name })
-		if i < 0 || metricsReport.Measurements[i].Fraction != "0/7" {
-			t.Fatalf("pre-claim %s = %+v, want 0/7", name, metricsReport.Measurements[i])
-		}
-	}
-
-	// Atomically claim all 7 open unclaimed items on refs/heads/feat into a new dossier.
-	claimed := cliJSON[work.ClaimRefResult](f, "claim", "--ref", "refs/heads/feat", "--kr", string(kr.ID), "--goal", "Claim whole feature branch")
-	equal(t, "claimed item count", len(claimed.Items), 7)
-	equal(t, "claimed dossier state", claimed.Dossier.State, domain.DossierDelivered)
-
-	afterClaim := cliJSON[cliNow](f, "status")
-	equal(t, "unclaimed count after ref claim", len(readValue(t, "unclaimed", afterClaim.Unclaimed)), 0)
-
-	// Metrics backfill_rate is now 7/7 (baseline still excluded).
-	afterMetrics := cliJSON[struct {
-		BaselineExcluded int `json:"baseline_excluded"`
-		Measurements     []cliMeasurement
-	}](f, "metrics")
-	equal(t, "baseline excluded after claim", afterMetrics.BaselineExcluded, 10)
-	i := slices.IndexFunc(afterMetrics.Measurements, func(m cliMeasurement) bool { return m.Name == metrics.BackfillRate })
-	if i < 0 || afterMetrics.Measurements[i].Fraction != "7/7" {
-		t.Fatalf("post-claim backfill_rate = %+v, want 7/7", afterMetrics.Measurements[i])
+	i := slices.IndexFunc(metricsReport.Measurements, func(m cliMeasurement) bool { return m.Name == metrics.LinkageRate })
+	if i < 0 || metricsReport.Measurements[i].Fraction != "0/7" {
+		t.Fatalf("linkage rate = %+v, want 0/7", metricsReport.Measurements)
 	}
 
 	// Register a second repo with --since 20d and verify custom window boundary.
@@ -734,16 +664,7 @@ func TestPolishRetroWindowUnclaimedGroupingAndClaimRef(t *testing.T) {
 	g2.commitAt("Older than 20d", now.Add(-25*24*time.Hour))
 	g2.commitAt("Inside 20d", now.Add(-15*24*time.Hour))
 	cliJSON[domain.Repository](f, "repo", "add", "--path", g2.root, "--since", "20d")
-	f.poll("custom --since 20d scan", func() bool {
-		view := cliJSON[cliNow](f, "status")
-		return view.Unclaimed.Value != nil && len(*view.Unclaimed.Value) == 1
-	})
-
-	// Claim that remaining item into the existing dossier by ref without passing --base-rev.
-	claimExisting := string(f.run("--text", "claim", "--ref", "refs/heads/main", "--dossier", string(claimed.Dossier.ID)))
-	if !strings.Contains(claimExisting, "claimed 1 item on refs/heads/main") || !strings.Contains(claimExisting, "base-rev defaulted") {
-		t.Fatalf("claim --ref existing text = %q", claimExisting)
-	}
+	f.pollObservations(db, "custom --since 20d scan", "baseline = 0", 8)
 	checkSQLPairs(t, db)
 }
 

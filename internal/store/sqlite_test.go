@@ -366,7 +366,6 @@ func TestSQLiteMemoryAndEmptyLedger(t *testing.T) {
 			{"repository", discard(r.Repository(ctx, "missing"))},
 			{"observation", discard(r.Observation(ctx, "missing"))},
 			{"observation by key", discard(r.ObservationByKey(ctx, "missing", "missing"))},
-			{"unclaimed item", discard(r.UnclaimedItem(ctx, "missing"))},
 			{"node", discard(r.Node(ctx, "missing"))},
 			{"node by token hash", discard(r.NodeByTokenHash(ctx, testHash("f")))},
 			{"node heartbeat", discard(r.NodeHeartbeat(ctx, "missing"))},
@@ -461,4 +460,32 @@ func TestSQLiteRetroSinceAndBaselineRoundTrip(t *testing.T) {
 		equal(t, gotObs, obs)
 		return nil
 	}))
+}
+
+// TestDeleteDossierReleasesRecordedClaim: a claim that an earlier version recorded does not keep
+// a cancelled dossier from being pruned.
+func TestDeleteDossierReleasesRecordedClaim(t *testing.T) {
+	ctx := t.Context()
+	db := openTestLedger(t, ":memory:")
+	d := makeDossier("d1")
+	insertDossiers(t, db, d)
+	hash := domain.Hash(strings.Repeat("a", 64))
+	repo := domain.Repository{ID: "repo", Root: "/srv/alice/app", Rev: 1, RegisteredAt: testTime}
+	art := domain.Artifact{SHA256: hash, Type: domain.ArtifactCommit, SchemaVer: 1,
+		CASRef: "cas:sha256:" + string(hash), Size: 49, RetentionClass: "evidence", SecretScan: domain.ScanClean}
+	obs := domain.Observation{ID: "obs", RepoID: repo.ID, GitOID: strings.Repeat("b", 40), ArtifactSHA256: hash, ObservedAt: testTime}
+	must(t, db.Update(ctx, func(tx Tx) error {
+		must(t, tx.InsertRepository(ctx, repo, event("ev-repo", domain.EventRepoRegistered, domain.EntityRepository, repo.ID)))
+		must(t, tx.InsertArtifact(ctx, art, event("ev-art", domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(hash))))
+		return tx.InsertObservation(ctx, obs, event("ev-obs", domain.EventObservationRecorded, domain.EntityObservation, obs.ID))
+	}))
+	_, err := db.db.ExecContext(ctx, `INSERT INTO unclaimed_work (id, observation_id, state, expires_at, claimed_dossier_id, resolved_at)
+		VALUES ('item', 'obs', 'claimed', 1, 'd1', 1)`)
+	must(t, err)
+	must(t, db.Update(ctx, func(tx Tx) error {
+		return tx.DeleteDossier(ctx, d.ID, event("ev-prune", domain.EventOKRPruned, domain.EntityDossier, d.ID))
+	}))
+	var kept int
+	must(t, db.db.QueryRowContext(ctx, "SELECT count(*) FROM unclaimed_work WHERE claimed_dossier_id IS NULL").Scan(&kept))
+	equal(t, kept, 1)
 }

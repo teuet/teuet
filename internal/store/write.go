@@ -396,9 +396,8 @@ func (t *ledgerTx) DeleteDossier(ctx context.Context, id domain.ID, e domain.Aud
 			"UPDATE observations SET auto_linked_dossier_id = NULL WHERE auto_linked_dossier_id = ?", id); err != nil {
 			return false, err
 		}
-		// A dossier that still holds an unresolved claim has open work, which already blocks
-		// pruning; a resolved claim just loses the dossier it once named, the same way a closed
-		// claim can already expire without one.
+		// Nothing else uses unclaimed_work any more, but a claim an earlier version recorded still
+		// references its dossier.
 		if _, err := t.tx.ExecContext(ctx,
 			`UPDATE unclaimed_work SET state = 'expired', claimed_dossier_id = NULL, resolved_at = coalesce(resolved_at, ?)
 				WHERE claimed_dossier_id = ?`, e.At.UnixMicro(), id); err != nil {
@@ -793,46 +792,4 @@ func (t *ledgerTx) TouchRepository(ctx context.Context, id domain.ID, scannedAt 
 func (t *ledgerTx) InsertObservation(ctx context.Context, d domain.Observation, e domain.AuditRow) error {
 	return t.insertRecord(ctx, e, domain.EntityObservation, d.ID, "observations", observationColumns,
 		d.ID, d.RepoID, nullString(d.Ref), d.GitOID, d.ArtifactSHA256, d.AutoLinkedDossierID, d.ObservedAt.UnixMicro(), d.Baseline)
-}
-
-func claimRequestValues(d domain.UnclaimedWork) (actorID, actorKind, key, digest any, err error) {
-	if d.ClaimRequest == nil {
-		return nil, nil, nil, nil, nil
-	}
-	if d.State != domain.UnclaimedClaimed || d.ClaimRequest.Actor.ID == "" ||
-		d.ClaimRequest.Actor.Kind == "" || d.ClaimRequest.RequestSHA256 == "" {
-		return nil, nil, nil, nil, ErrConflict
-	}
-	return d.ClaimRequest.Actor.ID, d.ClaimRequest.Actor.Kind,
-		nullString(d.ClaimRequest.IdempotencyKey), d.ClaimRequest.RequestSHA256, nil
-}
-
-func (t *ledgerTx) InsertUnclaimed(ctx context.Context, d domain.UnclaimedWork, e domain.AuditRow) error {
-	return t.change(ctx, e, domain.EntityUnclaimed, d.ID, nil, func() (bool, error) {
-		actorID, actorKind, key, digest, err := claimRequestValues(d)
-		if err != nil {
-			return false, err
-		}
-		return t.insert(ctx, "unclaimed_work", unclaimedColumns,
-			d.ID, d.ObservationID, d.State, d.ExpiresAt.UnixMicro(), d.ClaimedDossierID, unixMicro(d.ResolvedAt),
-			actorID, actorKind, key, digest)
-	})
-}
-
-func (t *ledgerTx) ResolveUnclaimed(ctx context.Context, d domain.UnclaimedWork, e domain.AuditRow) error {
-	return t.change(ctx, e, domain.EntityUnclaimed, d.ID, nil, func() (bool, error) {
-		if d.State == domain.UnclaimedOpen || d.ResolvedAt == nil {
-			return false, ErrConflict
-		}
-		actorID, actorKind, key, digest, err := claimRequestValues(d)
-		if err != nil {
-			return false, err
-		}
-		return t.requireChange(ctx, `UPDATE unclaimed_work
-			SET state = ?, claimed_dossier_id = ?, resolved_at = ?,
-				claim_actor_id = ?, claim_actor_kind = ?, claim_idempotency_key = ?, claim_request_sha256 = ?
-			WHERE id = ? AND state = 'open'`,
-			d.State, d.ClaimedDossierID, d.ResolvedAt.UnixMicro(),
-			actorID, actorKind, key, digest, d.ID)
-	})
 }

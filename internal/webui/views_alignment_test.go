@@ -82,7 +82,6 @@ func alignmentFleetFixture() domain.NowView {
 	return domain.NowView{
 		ContractVersion: domain.ReadContractVersion, AsOf: at,
 		Inbox: domain.Measured([]domain.InboxGroup{}, at), Waiting: domain.Measured([]domain.DossierWait{}, at),
-		Unclaimed:    domain.Measured([]domain.UnclaimedItem{}, at),
 		Repositories: domain.Measured([]domain.RepositoryStatus{}, at),
 		ActiveRuns: domain.Measured([]domain.ActiveRun{
 			{Run: domain.Run{ID: "run-1", DossierID: &dosA, Role: domain.RunWorker, Runtime: "claude-code", Model: &model, NodeID: "node-1", QueuedAt: at.Add(-8 * time.Minute)}, Handle: "O1.KR1.W1", Title: "short", Stage: domain.StageWork},

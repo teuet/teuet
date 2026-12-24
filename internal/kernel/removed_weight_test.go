@@ -29,8 +29,6 @@ func TestRemovedWeightAndSpotCheckAreRefused(t *testing.T) {
 		draft.Weight = weight
 		_, err := f.svc.CreateDossier(ctx, owner, draft)
 		refused("create with weight "+weight, err)
-		_, err = f.svc.(*service).CreateObservedDossier(ctx, &f.db.tx, owner, draft, f.clock.at) // a claim
-		refused("claim with weight "+weight, err)
 	}
 	draft := f.draft()
 	draft.Intent.Acceptance = []domain.Check{{ID: "sample", Kind: "spot_check", Spec: "Inspect the output", Required: true}}

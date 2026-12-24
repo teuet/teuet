@@ -403,7 +403,7 @@ one branch, and an item keeps its branch. `--target none` returns every branch t
 A target stays as it is while an external change made under it is open.
 
 `teuet repo bind` is for commits you make by hand on a branch without a publisher.
-On a branch with one, claim them with `teuet claim --ref refs/heads/<branch>`.
+On a branch with one, a commit made by hand belongs to no item: let an item deliver the change.
 
 An item can change several repositories, which land in the order you name them:
 

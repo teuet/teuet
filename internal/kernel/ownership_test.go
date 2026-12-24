@@ -67,12 +67,6 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 		}))(t)
 		parked = f.dossier(parked.ID)
 
-		// Seed an unclaimed item for claim / claim-ref checks.
-		unclaimedID := domain.ID("unclaimed-1")
-		f.db.tx.unclaimed = append(f.db.tx.unclaimed, domain.UnclaimedWork{
-			ID: unclaimedID, ObservationID: "obs-1", State: domain.UnclaimedOpen, ExpiresAt: f.clock.at.Add(time.Hour),
-		})
-
 		strangers := []struct {
 			name  string
 			actor domain.Principal
@@ -166,14 +160,6 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 					}},
 					{"fold", func() error {
 						_, err := f.svc.FoldDossier(ctx, st.actor, cancelled.ID, cancelled.Rev, d.ID)
-						return err
-					}},
-					{"claim", func() error {
-						_, err := f.svc.Claim(ctx, st.actor, work.ClaimRequest{ItemID: unclaimedID, DossierID: &d.ID, BaseRev: &beforeRev})
-						return err
-					}},
-					{"claim ref", func() error {
-						_, err := f.svc.ClaimRef(ctx, st.actor, work.ClaimRefRequest{Ref: "HEAD", DossierID: &d.ID, BaseRev: &beforeRev})
 						return err
 					}},
 				}

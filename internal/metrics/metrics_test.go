@@ -33,7 +33,7 @@ func TestReportEmpty(t *testing.T) {
 	if report.AsOf != now || report.Window != (domain.TimeRange{From: now.Add(-28 * day), To: now}) {
 		t.Fatalf("report time = %v, window = %+v", report.AsOf, report.Window)
 	}
-	if report.ContractVersion != domain.ReadContractVersion || report.MetricDefVer != metrics.DefinitionVersion || len(report.Measurements) != 11 {
+	if report.ContractVersion != domain.ReadContractVersion || report.MetricDefVer != metrics.DefinitionVersion || len(report.Measurements) != 9 {
 		t.Fatalf("unexpected report metadata: %+v", report)
 	}
 	if len(report.RepoIDs) != 0 || report.Repositories == nil || len(report.Repositories) != 0 || len(report.ConfirmedByBasis) != 2 {
@@ -195,7 +195,7 @@ func TestCorrectionsAndInterventions(t *testing.T) {
 
 func TestReportReadFailure(t *testing.T) {
 	broken := errors.New("fixture read failure")
-	for _, stage := range []string{"dossiers", "Asks", "audit facts", "evidence", "repositories", "observations", "unclaimed", "side effects", "runs"} {
+	for _, stage := range []string{"dossiers", "Asks", "audit facts", "evidence", "repositories", "observations", "side effects", "runs"} {
 		t.Run(stage, func(t *testing.T) {
 			fixture := &reader{failure: stage, err: broken, repos: []domain.Repository{{ID: "r1", LastScanAt: &now}}}
 			db := &snapshot{reader: fixture}
@@ -249,7 +249,6 @@ type reader struct {
 	repos        []domain.Repository
 	observations []domain.Observation
 	effects      []domain.SideEffect
-	items        []domain.UnclaimedWork
 	events       []domain.AuditRow
 	failure      string
 	err          error
@@ -284,10 +283,6 @@ func (r *reader) Observations(context.Context, *domain.ID) ([]domain.Observation
 
 func (r *reader) SideEffects(context.Context, *domain.ID) ([]domain.SideEffect, error) {
 	return r.effects, r.readError("side effects")
-}
-
-func (r *reader) Unclaimed(context.Context, *domain.UnclaimedState) ([]domain.UnclaimedWork, error) {
-	return r.items, r.readError("unclaimed")
 }
 
 // AllVerdicts, AllSteers, and AllProbeResults are the bulk reads efficiency makes instead of one

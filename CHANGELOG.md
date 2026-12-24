@@ -6,6 +6,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Breaking: teuet no longer collects commits made outside it for somebody to claim.** `teuet claim`, `teuet unclaimed`, `POST /api/v1/unclaimed/{id}/claim`, `unclaimed` in the status view, the `unclaimed.*` events, the `unclaimed_ttl` row of `teuet calibrate` and the metrics `backfill_rate` and `expired_unclaimed_rate` are gone. Start work from an item with `teuet do`; for commits by hand, give the item its branch first with `teuet repo bind`. Repositories are scanned as before, `linkage_rate` stays, and existing rows stay in the ledger.
 - A repair by the reviewer lands inside the author's last commit, with a `Co-Authored-By` trailer for the model that made it, and no longer as a commit of its own.
 - A returned worker and a second review go on in their last session when runtime and model are the same, it holds at most 200,000 tokens and stopped less than an hour ago; otherwise a new one starts. Update the server before the nodes: an older server refuses the new `context_tokens` field.
 - `teuet status` says how many repairs by the reviewer and continued sessions of the last 24 hours failed, and `teuet show` names the cause at the run. Update the server before the nodes: an older server refuses the new `Shortcuts` field.

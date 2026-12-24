@@ -40,7 +40,7 @@ func TestPullAcceptanceTarget(t *testing.T) {
 	bad.DossierID = "other"
 	miss(bad, false)
 	next := artifact(domain.ArtifactCommit, "new delivery for same intent")
-	ff.claimObservedCommit(d, next)
+	ff.observeCommit(d, next)
 	equal(t, "same intent", ff.dossier(d.ID).Intent.Rev, target.IntentRev)
 	miss(target, false)
 	target.Role = domain.RunReviewer

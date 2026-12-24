@@ -202,10 +202,6 @@ func TestViewJSONKeys(t *testing.T) {
 			ParkReason: &ParkReason{Kind: ParkEnvironment, Text: "cap"},
 			Evidence:   EmptyEvidence(),
 		}}, asOf),
-		Unclaimed: Measured([]UnclaimedItem{{
-			ID: "item", ObservationID: "obs", RepoID: "repo", Ref: "refs/heads/main",
-			GitOID: "abcdef0", ShortOID: "abcdef0", State: UnclaimedOpen, ObservedAt: asOf, ExpiresAt: asOf,
-		}}, asOf),
 		Repositories: Measured([]RepositoryStatus{{RepoID: "repo", LastSuccess: Measured(asOf, asOf)}}, asOf),
 		Nodes: Measured([]NodeStatus{{
 			ID: "node", Owner: "human", QuotaSharing: QuotaOwnOnly, RegisteredAt: asOf,
@@ -227,7 +223,7 @@ func TestViewJSONKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, key := range []string{
-		"contract_version", "as_of", "inbox", "waiting", "active_runs", "unclaimed",
+		"contract_version", "as_of", "inbox", "waiting", "active_runs",
 		"repositories", "nodes", "pools", "detector_alerts", "node_health", "quota",
 		"budget_remaining_usd",
 	} {
@@ -251,7 +247,6 @@ func TestViewJSONKeys(t *testing.T) {
 		`"pool_id":"pool"`,
 		`"park_reason":{"kind":"environment","text":"cap"}`,
 		`"dossier_id":"d"`,
-		`"observation_id":"obs"`,
 		`"repo_id":"repo"`,
 		`"last_success":{"value":`,
 		`"lost_at":`,

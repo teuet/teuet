@@ -602,16 +602,7 @@ func (s *service) NowAll(ctx context.Context) (domain.NowView, error) {
 func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error) {
 	view, err := read(ctx, s.db, func(r store.Reader) (domain.NowView, error) {
 		asOf := utc(s.clock.Now())
-		w, err := s.readWork(ctx, r, asOf, domain.EventObservationRecorded, domain.EventUnclaimedDetected)
-		if err != nil {
-			return domain.NowView{}, err
-		}
-		open := domain.UnclaimedOpen
-		items, err := r.Unclaimed(ctx, &open)
-		if err != nil {
-			return domain.NowView{}, err
-		}
-		observations, err := r.Observations(ctx, nil)
+		w, err := s.readWork(ctx, r, asOf)
 		if err != nil {
 			return domain.NowView{}, err
 		}
@@ -620,7 +611,6 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 			return domain.NowView{}, err
 		}
 		active := describeRuns(activeRuns(w.runs), w.goals.DAG)
-		unclaimed := unclaimedItems(items, observations, repos, w.rows, metrics.DeliveredCommits(w.effects, w.rows), asOf)
 		status := make([]domain.RepositoryStatus, 0, len(repos))
 		for _, repo := range repos {
 			status = append(status, repo.ScanStatus(asOf, s.cfg.ScanInterval))
@@ -635,7 +625,6 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 			Deadlines:       dueEntries(w.goals),
 			Waiting:         domain.Measured(w.waits, asOf),
 			ActiveRuns:      domain.Measured(active, asOf),
-			Unclaimed:       domain.Measured(unclaimed, asOf),
 			Repositories:    domain.Measured(status, asOf),
 			DetectorAlerts:  domain.Unavailable[int]("phase_2_detector_catalog", asOf),
 		}
@@ -884,66 +873,6 @@ func (s *service) buildFleetBudgetReading(ctx context.Context, r store.Reader, r
 		return budget, true, nil
 	}
 	return domain.Unavailable[float64]("no cap", asOf), false, nil
-}
-
-func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observation, repos []domain.Repository, rows []domain.AuditRow, delivered func(domain.Observation) bool, asOf time.Time) []domain.UnclaimedItem {
-	obsByID := make(map[domain.ID]domain.Observation, len(observations))
-	for _, obs := range observations {
-		obsByID[obs.ID] = obs
-	}
-	repoTips := make(map[domain.ID][]domain.GitTip, len(repos))
-	for _, repo := range repos {
-		repoTips[repo.ID] = repo.RefTips
-	}
-	unclaimedEvents := make(map[domain.ID][]domain.ID)
-	obsEvents := make(map[domain.ID][]domain.ID)
-	for _, ev := range rows {
-		switch ev.EntityKind {
-		case domain.EntityUnclaimed:
-			if ev.Kind == domain.EventUnclaimedDetected {
-				unclaimedEvents[ev.EntityID] = append(unclaimedEvents[ev.EntityID], ev.EventID)
-			}
-		case domain.EntityObservation:
-			if ev.Kind == domain.EventObservationRecorded {
-				obsEvents[ev.EntityID] = append(obsEvents[ev.EntityID], ev.EventID)
-			}
-		}
-	}
-
-	out := []domain.UnclaimedItem{}
-	for _, item := range items {
-		if !asOf.Before(item.ExpiresAt) || delivered(obsByID[item.ObservationID]) {
-			continue
-		}
-		evidence := domain.EmptyEvidence()
-		evidence.EventIDs = append(evidence.EventIDs, obsEvents[item.ObservationID]...)
-		evidence.EventIDs = append(evidence.EventIDs, unclaimedEvents[item.ID]...)
-		evidence.EventIDs = domain.OrderedIDs(evidence.EventIDs)
-		entry := domain.UnclaimedItem{
-			ID:            item.ID,
-			ObservationID: item.ObservationID,
-			State:         item.State,
-			ExpiresAt:     item.ExpiresAt,
-			Evidence:      evidence,
-		}
-		if obs, ok := obsByID[item.ObservationID]; ok {
-			ref := obs.Ref
-			if ref == "" && obs.GitOID != "" {
-				ref = domain.TipRefForOID(repoTips[obs.RepoID], obs.GitOID)
-			}
-			entry.RepoID = obs.RepoID
-			entry.Ref = ref
-			entry.GitOID = obs.GitOID
-			entry.ShortOID = domain.ShortGitOID(obs.GitOID)
-			entry.ArtifactSHA256 = obs.ArtifactSHA256
-			entry.ObservedAt = obs.ObservedAt
-			if obs.ArtifactSHA256 != "" {
-				entry.Evidence.ArtifactHashes = []domain.Hash{obs.ArtifactSHA256}
-			}
-		}
-		out = append(out, entry)
-	}
-	return out
 }
 
 // acceptanceReview is the wait of a delivered item that nothing more specific holds.

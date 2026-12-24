@@ -50,7 +50,6 @@ func relativeTime(t, now time.Time) string {
 	return pick(future, "in "+qty, qty+" ago")
 }
 
-func shortOrDash(id domain.ID) string       { return pick(id == "", "-", shortID(id)) }
 func nodeDisplayOrDash(id domain.ID) string { return pick(id == "", "-", nodeDisplayID(id)) }
 func orDash(s string) string                { return pick(s == "", "-", s) }
 
@@ -267,39 +266,6 @@ func statusCommand(l domain.StatusLine) string {
 		return "teuet show " + item
 	}
 	return ""
-}
-
-func formatUnclaimed(view domain.NowView) string {
-	if view.Unclaimed.Value == nil {
-		return fmt.Sprintf("Unclaimed: unavailable (%s)\n", view.Unclaimed.Unavailable)
-	}
-	items := *view.Unclaimed.Value
-	if len(items) == 0 {
-		return "Unclaimed (0)\n  none\n"
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Unclaimed (%d)\n", len(items))
-	slices.SortFunc(items, func(a, b domain.UnclaimedItem) int {
-		return cmp.Or(cmp.Compare(a.RepoID, b.RepoID), cmp.Compare(a.Ref, b.Ref),
-			b.ObservedAt.Compare(a.ObservedAt), b.ExpiresAt.Compare(a.ExpiresAt), cmp.Compare(b.ID, a.ID))
-	})
-	for _, item := range items {
-		writeUnclaimedLine(&b, item, view.AsOf)
-	}
-	return b.String()
-}
-
-func writeUnclaimedLine(b *strings.Builder, u domain.UnclaimedItem, asOf time.Time) {
-	shaLabel := u.ShortOID
-	if shaLabel == "" {
-		shaLabel = "obs=" + shortID(u.ObservationID)
-	}
-	ageLabel := "age unknown"
-	if !u.ObservedAt.IsZero() {
-		ageLabel = relativeTime(u.ObservedAt, asOf)
-	}
-	fmt.Fprintf(b, "  %s  repo=%s  %s  %s  %s  expires %s\n",
-		shortID(u.ID), shortOrDash(u.RepoID), orDash(u.Ref), shaLabel, ageLabel, relativeTime(u.ExpiresAt, asOf))
 }
 
 func dossierSection[T any](b *strings.Builder, title string, items []T, write func(T)) {
@@ -753,11 +719,6 @@ func outcomeText(o *domain.Outcome) string {
 
 func summary(data any, format string, args ...any) opResult {
 	return opResult{data: data, text: fmt.Sprintf(format, args...) + "\n"}
-}
-
-func claimSummary(data any, source string, dossier domain.Dossier, defaultedBaseRev bool) opResult {
-	return summary(data, "claimed %s -> dossier %s (rev %d, %s%s)",
-		source, shortID(dossier.ID), dossier.Rev, dossier.State, pick(defaultedBaseRev, "; base-rev defaulted", ""))
 }
 
 func formatSteerResult(res steer.Result, dossierID domain.ID) string {

@@ -182,31 +182,6 @@ func (r *routes) BindRef(_ context.Context, p domain.Principal, req work.BindReq
 	return domain.Repository{ID: req.RepoID, Rev: req.RepoRev + 1}, nil
 }
 
-func (r *routes) Claim(_ context.Context, p domain.Principal, req work.ClaimRequest) (work.ClaimResult, error) {
-	r.record("claim", p, req)
-	dID := domain.ID("d-claimed")
-	if req.DossierID != nil {
-		dID = *req.DossierID
-	}
-	return work.ClaimResult{
-		Item:    domain.UnclaimedWork{ID: req.ItemID, State: domain.UnclaimedClaimed},
-		Dossier: domain.Dossier{ID: dID, Rev: 2, State: domain.DossierDelivered},
-	}, nil
-}
-
-func (r *routes) ClaimRef(_ context.Context, p domain.Principal, req work.ClaimRefRequest) (work.ClaimRefResult, error) {
-	r.record("claim ref", p, req)
-	dID := domain.ID("d-claimed-ref")
-	if req.DossierID != nil {
-		dID = *req.DossierID
-	}
-	return work.ClaimRefResult{
-		Ref:     req.Ref,
-		Items:   []domain.UnclaimedWork{{ID: "u-1", State: domain.UnclaimedClaimed}, {ID: "u-2", State: domain.UnclaimedClaimed}},
-		Dossier: domain.Dossier{ID: dID, Rev: 3, State: domain.DossierDelivered},
-	}, nil
-}
-
 func (r *routes) ApplySteer(_ context.Context, p domain.Principal, req steer.Request) (steer.Result, error) {
 	r.record("steer", p, req)
 	return r.steerResult, nil
@@ -318,10 +293,6 @@ func (f fakeReporter) Efficiency(context.Context, domain.TimeRange) (domain.Effi
 }
 
 func TestOperatorRouting(t *testing.T) {
-	newDraft := domain.DossierDraft{
-		KRID: "kr-1", Owner: testActor.ID, Intent: domain.IntentDraft{Goal: "Ship", Acceptance: []domain.Check{}},
-		DependsOn: []domain.ID{},
-	}
 	tests := []struct {
 		args string
 		more []string
@@ -348,11 +319,6 @@ func TestOperatorRouting(t *testing.T) {
 			work.BindRequest{RepoID: "repo-1", RepoRev: 7, Ref: "refs/heads/main", BaseOID: "git-oid", DossierID: "d-1", BaseRev: 4}}},
 		{args: "repo bind --repo repo-1 --repo-rev 6 --ref refs/heads/unborn --dossier d-1 --base-rev 4", want: []any{"repo bind", testActor,
 			work.BindRequest{RepoID: "repo-1", RepoRev: 6, Ref: "refs/heads/unborn", DossierID: "d-1", BaseRev: 4}}},
-		{args: "claim --item u-1 --dossier d-1 --base-rev 9", want: []any{"claim", testActor,
-			work.ClaimRequest{ItemID: "u-1", DossierID: ptr(domain.ID("d-1")), BaseRev: ptr(domain.Revision(9))}}},
-		{args: "claim --item u-1 --dossier d-1 --base-rev 9 --json", want: []any{"claim", testActor,
-			work.ClaimRequest{ItemID: "u-1", DossierID: ptr(domain.ID("d-1")), BaseRev: ptr(domain.Revision(9))}}},
-		{args: "claim --item u-1 --kr kr-1 --goal Ship", want: []any{"claim", testActor, work.ClaimRequest{ItemID: "u-1", NewDossier: &newDraft}}},
 		{args: "steer --dossier d-1 --scope goal_acceptance --base-rev 3 --goal revised --design-first", want: []any{"steer", testActor,
 			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, BaseRev: ptr(domain.Revision(3)), Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "revised", DesignFirst: true}}}}},
 		{args: "steer --dossier d-1 --scope info --note Update", want: []any{"steer", testActor,
@@ -714,7 +680,6 @@ func TestShortIDResolutionAndAmbiguity(t *testing.T) {
 		d1Full       domain.ID = "id-dos-00003333cccc"
 		d2Full       domain.ID = "id-dos-00004444dddd"
 		repoFull     domain.ID = "id-rep-00005555eeee"
-		itemFull     domain.ID = "id-itm-00006666ffff"
 		askFull      domain.ID = "id-ask-00007777aaaa"
 		steerFull    domain.ID = "id-str-00008888bbbb"
 		conflictFull domain.ID = "id-cnf-00009999cccc"
@@ -724,8 +689,6 @@ func TestShortIDResolutionAndAmbiguity(t *testing.T) {
 		ambigB domain.ID = "id-dos-BBBBsame1234"
 		repoA  domain.ID = "id-rep-AAAArepo1234"
 		repoB  domain.ID = "id-rep-BBBBrepo1234"
-		itemA  domain.ID = "id-itm-AAAAitem1234"
-		itemB  domain.ID = "id-itm-BBBBitem1234"
 
 		exactEight domain.ID = "exact888"
 		longEight  domain.ID = "id-dos-0000exact888"
@@ -739,9 +702,6 @@ func TestShortIDResolutionAndAmbiguity(t *testing.T) {
 		{EventID: "e6", Kind: domain.EventDossierCreated, EntityKind: domain.EntityDossier, EntityID: ambigB},
 		{EventID: "e7", Kind: domain.EventDossierCreated, EntityKind: domain.EntityDossier, EntityID: exactEight},
 		{EventID: "e8", Kind: domain.EventDossierCreated, EntityKind: domain.EntityDossier, EntityID: longEight},
-		{EventID: "e9", Kind: domain.EventUnclaimedDetected, EntityKind: domain.EntityUnclaimed, EntityID: itemFull},
-		{EventID: "e10", Kind: domain.EventUnclaimedDetected, EntityKind: domain.EntityUnclaimed, EntityID: itemA},
-		{EventID: "e11", Kind: domain.EventUnclaimedDetected, EntityKind: domain.EntityUnclaimed, EntityID: itemB},
 		{EventID: "e12", Kind: domain.EventAskOpened, EntityKind: domain.EntityAsk, EntityID: askFull},
 		{EventID: "e13", Kind: domain.EventSteerApplied, EntityKind: domain.EntitySteer, EntityID: steerFull},
 		{EventID: "e15", Kind: domain.EventVerdictRecorded, EntityKind: domain.EntityVerdict, EntityID: verdictFull},
@@ -785,17 +745,6 @@ func TestShortIDResolutionAndAmbiguity(t *testing.T) {
 			},
 		},
 		{
-			name: "claim short item, kr, depends-on, repo-target",
-			args: []string{"claim", "--item", "1111aaaa", "--kr", "2222bbbb", "--goal", "G", "--depends-on", "4444dddd", "--repo-target", `{"repo_id":"5555eeee"}`},
-			check: func(t *testing.T, invoked []any) {
-				req := invoked[2].(work.ClaimRequest)
-				d := req.NewDossier
-				if d.KRID != krFull || !reflect.DeepEqual(d.DependsOn, []domain.ID{d2Full}) || d.RepoTargets[0].RepoID != repoFull {
-					t.Fatalf("claim = %+v", req)
-				}
-			},
-		},
-		{
 			name: "dossier show short positional ID",
 			args: []string{"dossier", "show", "3333cccc"},
 			check: func(t *testing.T, invoked []any) {
@@ -810,16 +759,6 @@ func TestShortIDResolutionAndAmbiguity(t *testing.T) {
 			check: func(t *testing.T, invoked []any) {
 				if invoked[1] != exactEight {
 					t.Fatalf("got %v, want %v", invoked[1], exactEight)
-				}
-			},
-		},
-		{
-			name: "claim short item and dossier",
-			args: []string{"claim", "--item", "6666ffff", "--dossier", "3333cccc", "--base-rev", "4"},
-			check: func(t *testing.T, invoked []any) {
-				req := invoked[2].(work.ClaimRequest)
-				if req.ItemID != itemFull || *req.DossierID != d1Full {
-					t.Fatalf("claim req = %+v", req)
 				}
 			},
 		},
@@ -882,11 +821,6 @@ func TestShortIDResolutionAndAmbiguity(t *testing.T) {
 			args:    []string{"repo", "bind", "--repo", "repo1234", "--ref", "HEAD", "--dossier", "3333cccc", "--base-rev", "4"},
 			wantErr: "ambiguous repository ID",
 		},
-		{
-			name:    "ambiguous unclaimed item short ID errors",
-			args:    []string{"claim", "--item", "item1234", "--dossier", "3333cccc", "--base-rev", "4"},
-			wantErr: "ambiguous unclaimed_work ID",
-		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -909,6 +843,11 @@ func TestShortIDResolutionAndAmbiguity(t *testing.T) {
 			tc.check(t, l0.invoked)
 		})
 	}
+	s := &operator{l0: &routes{repos: repos, dossiers: dossiers, auditRows: audit}, actor: testActor, clock: fixedClock{}}
+	d, err := resolveDraftIDs(t.Context(), s, domain.DossierDraft{KRID: "2222bbbb", DependsOn: []domain.ID{"4444dddd"}, RepoTargets: []domain.RepoTarget{{RepoID: "5555eeee"}}})
+	if err != nil || d.KRID != krFull || !slices.Equal(d.DependsOn, []domain.ID{d2Full}) || d.RepoTargets[0].RepoID != repoFull {
+		t.Fatalf("draft of a new item = %+v, %v", d, err)
+	}
 }
 
 func TestParseAndUsage(t *testing.T) {
@@ -922,12 +861,6 @@ func TestParseAndUsage(t *testing.T) {
 	}
 	for _, args := range []string{
 		"watch --interval=0", "init --owner l0", "objective priority --objective o-1", "dossier add --kr k-1",
-		"claim --item u-1 --dossier d-1",
-		"claim",
-		"claim --item u-1 --ref refs/heads/x --kr k-1 --goal Ship",
-		"claim --item u-1 --repo r-1 --dossier d-1 --base-rev 1",
-		"claim --ref refs/heads/x --dossier d-1 --kr k-1 --goal Ship",
-		"claim --item u-1 --dossier d-1 --base-rev 1 --kr k-1 --goal Ship", "claim --item u-1 --base-rev 1 --kr k-1 --goal Ship",
 		"repo add --since 7d --all",
 		"repo add --external notes --path .",
 		"repo add --target main",
@@ -977,7 +910,7 @@ func TestRegistrationFailureDoesNotRequestScan(t *testing.T) {
 	}
 }
 
-func TestRepoAddRetroFlagsAndClaimRefRouting(t *testing.T) {
+func TestRepoAddRetroFlags(t *testing.T) {
 	d7 := 7 * 24 * time.Hour
 	h48 := 48 * time.Hour
 	dateDay := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -1017,53 +950,6 @@ func TestRepoAddRetroFlagsAndClaimRefRouting(t *testing.T) {
 				t.Fatalf("invoked = %#v (wake=%d), want %#v", l0.invoked, wake, want)
 			}
 		})
-	}
-
-	// Claim by ref into existing dossier (defaults base-rev from current dossier revision).
-	dFull := domain.ID("id-dos-00001234abcd")
-	repoFull := domain.ID("id-rep-00005555eeee")
-	krFull := domain.ID("id-kr--00002222bbbb")
-	l0 := &routes{
-		repos:    []domain.Repository{{ID: repoFull, Root: "/work/app"}},
-		dossiers: map[domain.ID]domain.Dossier{dFull: {ID: dFull, Rev: 4, State: domain.DossierOpen}},
-		auditRows: []domain.AuditRow{
-			{EventID: "e1", Kind: domain.EventDossierCreated, EntityKind: domain.EntityDossier, EntityID: dFull},
-			{EventID: "e2", Kind: domain.EventOKREntered, EntityKind: domain.EntityKeyResult, EntityID: krFull},
-		},
-	}
-	s := &operator{l0: l0, actor: testActor, clock: fixedClock{}}
-	parsed, err := parseOperator([]string{"claim", "--ref", "refs/heads/feat", "--dossier", "1234abcd"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := parsed.run(t.Context(), s, "/work/app")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantReq := work.ClaimRefRequest{Ref: "refs/heads/feat", DossierID: &dFull, BaseRev: ptr(domain.Revision(4))}
-	if !reflect.DeepEqual(l0.invoked, []any{"claim ref", testActor, wantReq}) {
-		t.Fatalf("claim ref existing = %#v, want %#v", l0.invoked, wantReq)
-	}
-	if !strings.Contains(res.text, "claimed 2 items on refs/heads/feat -> dossier 1234abcd (rev 3, delivered; base-rev defaulted)") {
-		t.Fatalf("claim ref text = %q", res.text)
-	}
-
-	// Claim by ref into a new dossier with short --repo and --kr IDs.
-	parsed, err = parseOperator([]string{"claim", "--ref", "refs/heads/feat", "--repo", "5555eeee", "--kr", "2222bbbb", "--goal", "Batch claim"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err = parsed.run(t.Context(), s, "/work/app")
-	if err != nil {
-		t.Fatal(err)
-	}
-	gotNew := l0.invoked[2].(work.ClaimRefRequest)
-	if gotNew.RepoID == nil || *gotNew.RepoID != repoFull || gotNew.Ref != "refs/heads/feat" ||
-		gotNew.NewDossier == nil || gotNew.NewDossier.KRID != krFull || gotNew.NewDossier.Intent.Goal != "Batch claim" {
-		t.Fatalf("claim ref new dossier = %+v", gotNew)
-	}
-	if !strings.Contains(res.text, "claimed 2 items on refs/heads/feat") || strings.Contains(res.text, "base-rev defaulted") {
-		t.Fatalf("claim ref new text = %q", res.text)
 	}
 }
 

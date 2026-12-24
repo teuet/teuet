@@ -417,37 +417,6 @@ func (r *ledgerReader) Observations(ctx context.Context, repo *domain.ID) ([]dom
 	return readFilteredList(ctx, r.tx, scanObservation, "SELECT "+observationColumns+" FROM observations", "repo_id = ?", "id", repo)
 }
 
-const unclaimedColumns = `id, observation_id, state, expires_at, claimed_dossier_id, resolved_at,
-	claim_actor_id, claim_actor_kind, claim_idempotency_key, claim_request_sha256`
-
-func scanUnclaimed(row scanner) (domain.UnclaimedWork, error) {
-	var d domain.UnclaimedWork
-	var actorID *domain.ID
-	var req domain.ClaimRequestID
-	err := row.Scan(&d.ID, &d.ObservationID, &d.State, timestampColumn{&d.ExpiresAt}, &d.ClaimedDossierID, timestampColumn{&d.ResolvedAt},
-		&actorID, textColumn(&req.Actor.Kind), textColumn(&req.IdempotencyKey), textColumn(&req.RequestSHA256))
-	if actorID != nil {
-		req.Actor.ID = *actorID
-	}
-	if actorID != nil || req != (domain.ClaimRequestID{}) {
-		d.ClaimRequest = &req
-	}
-	return d, err
-}
-
-func (r *ledgerReader) UnclaimedItem(ctx context.Context, id domain.ID) (domain.UnclaimedWork, error) {
-	return readOne(ctx, r.tx, scanUnclaimed, "SELECT "+unclaimedColumns+" FROM unclaimed_work WHERE id = ?", id)
-}
-
-func (r *ledgerReader) UnclaimedByClaimKey(ctx context.Context, actor domain.ID, key string) (domain.UnclaimedWork, error) {
-	return readOne(ctx, r.tx, scanUnclaimed,
-		"SELECT "+unclaimedColumns+" FROM unclaimed_work WHERE claim_actor_id = ? AND claim_idempotency_key = ?", actor, key)
-}
-
-func (r *ledgerReader) Unclaimed(ctx context.Context, state *domain.UnclaimedState) ([]domain.UnclaimedWork, error) {
-	return readFilteredList(ctx, r.tx, scanUnclaimed, "SELECT "+unclaimedColumns+" FROM unclaimed_work", "state = ?", "id", state)
-}
-
 const auditColumns = "event_id, kind, entity_kind, entity_id, dossier_id, dossier_rev, actor_id, actor_kind, at, detail_json"
 
 func auditDestinations(d *domain.AuditRow) []any {

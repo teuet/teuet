@@ -132,8 +132,7 @@ func calibrationActive(state domain.DossierState) bool {
 	return state == domain.DossierOpen || state == domain.DossierRunning || state == domain.DossierDelivered
 }
 
-func calibrationFollowup(events []domain.AuditRow, dossiers []domain.Dossier, w domain.TimeRange) (claims, defects []float64) {
-	detections := make(map[domain.ID]time.Time)
+func calibrationFollowup(events []domain.AuditRow, dossiers []domain.Dossier, w domain.TimeRange) (defects []float64) {
 	firstDefect := make(map[domain.ID]time.Time)
 	confirmed := make(map[domain.ID]time.Time)
 	for _, d := range dossiers {
@@ -143,12 +142,6 @@ func calibrationFollowup(events []domain.AuditRow, dossiers []domain.Dossier, w 
 	}
 	for _, event := range events {
 		switch event.Kind {
-		case domain.EventUnclaimedDetected:
-			detections[event.EntityID] = event.At
-		case domain.EventUnclaimedClaimed:
-			if at, ok := detections[event.EntityID]; ok && metrics.InWindow(event.At, w) {
-				claims = append(claims, float64(event.At.Sub(at))/float64(calibrationDay))
-			}
 		case domain.EventDefectReported:
 			if event.DossierID == nil {
 				continue
@@ -162,7 +155,7 @@ func calibrationFollowup(events []domain.AuditRow, dossiers []domain.Dossier, w 
 			}
 		}
 	}
-	return claims, defects
+	return defects
 }
 
 func calibrationCoordination(triggers []domain.WakeTrigger, w domain.TimeRange) (coalesced, revisionWakes []float64) {
