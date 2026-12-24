@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -348,7 +349,15 @@ func assertReviewerReceipt(t *testing.T, output string, decision domain.Decision
 
 func reviewCheckoutFixture(t *testing.T, pull *kernel.PullLeaseResult) (repo, casRoot, oid string) {
 	t.Helper()
-	repo, casRoot = testRepository(t), t.TempDir()
+	repo = testRepository(t)
+	casRoot, oid = reviewCheckoutOf(t, repo, pull)
+	return repo, casRoot, oid
+}
+
+// reviewCheckoutOf makes the head of repo the delivery under review.
+func reviewCheckoutOf(t *testing.T, repo string, pull *kernel.PullLeaseResult) (casRoot, oid string) {
+	t.Helper()
+	casRoot = t.TempDir()
 	oid = testGit(t, repo, "rev-parse", "HEAD")
 	art, err := plugin.PutCommit(casRoot, oid)
 	if err != nil {
@@ -359,7 +368,7 @@ func reviewCheckoutFixture(t *testing.T, pull *kernel.PullLeaseResult) (repo, ca
 	if err := json.Unmarshal([]byte(`{"ReviewArtifact":"`+string(art.SHA256)+`"}`), pull); err != nil {
 		t.Fatal(err)
 	}
-	return repo, casRoot, oid
+	return casRoot, oid
 }
 
 // TestReviewWithoutChangedFileCitationFails covers requirement 2: a review result counts
@@ -819,7 +828,7 @@ func TestSecondReviewSeesWhatChanged(t *testing.T) {
 		want     string
 	}{
 		{"", ""},
-		{earlier, "the repository: git diff " + oid + " HEAD\n"},
+		{earlier, "the repository: git diff " + oid + " " + testGit(t, repo, "rev-parse", "HEAD") + "\n"},
 		{repaired.SHA256, "the repository: nothing\n"},
 		{missing.SHA256, "is not on this machine\n"},
 	} {
@@ -851,6 +860,63 @@ func TestSecondReviewSeesWhatChanged(t *testing.T) {
 	})
 	if !strings.Contains(prompt, "What changed since the earlier review") {
 		t.Fatalf("prompt = %s", prompt)
+	}
+}
+
+// TestReviewWithoutItsSessionStartsNew: a session that is lost, or whose directory is, gives way to a
+// new one with the brief alone, and a lost one is counted.
+func TestReviewWithoutItsSessionStartsNew(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kept bool // the directory of the earlier review
+	}{{"session lost", true}, {"directory lost", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true}}
+			rt.startHandler = func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				if req.SessionID != "" {
+					return emit(plugin.Event{Error: &plugin.RuntimeError{Class: plugin.ErrorEnvironment, Message: "no such session"}})
+				}
+				if left, err := os.ReadDir(req.CWD); err != nil || slices.ContainsFunc(left, func(f os.DirEntry) bool { return f.Name() == "left-behind.txt" }) {
+					t.Errorf("directory = %v, %v; want it clean", left, err)
+				}
+				return emit(plugin.Event{Output: "example.go:1 is right.\nReview-Disposition: approve"})
+			}
+			host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd": rt}, qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}}}
+			run := domain.Run{ID: "rev-2", DossierID: ptr(domain.ID("d-1")), Role: domain.RunReviewer, Runtime: "fake", LeaseEpoch: 1,
+				SessionID: "alice-session", ResumeNodeID: "node", ResumeRunID: "rev-1"}
+			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "review the delivery", ChangedPaths: []string{"example.go"}}}}
+			repo, casRoot, oid := reviewCheckoutFixture(t, &client.pulls[0])
+			wm, dir := NewGitWorktreeManager(t.TempDir()), ""
+			if tc.kept {
+				earlier, err := wm.Prepare(t.Context(), repo, "d-1", "rev-1", true, oid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dir = earlier.Path
+				if err := os.WriteFile(filepath.Join(dir, "left-behind.txt"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ag := New(Config{
+				NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
+			}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+			if err := ag.Qualify(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+				t.Fatalf("RunOnce = (%v, %v)", worked, err)
+			}
+			if len(rt.resumeReqs) > 0 != tc.kept || len(rt.startReqs) != 1 || tc.kept && (rt.resumeReqs[0].CWD != dir || rt.startReqs[0].CWD != dir) {
+				t.Fatalf("resumes = %+v, starts = %+v, want directory %q", rt.resumeReqs, rt.startReqs, dir)
+			}
+			if prompt := rt.startReqs[0].Prompt; !strings.HasPrefix(prompt, "review the delivery") || strings.Contains(prompt, "Transfer note") {
+				t.Fatalf("prompt = %s", prompt)
+			}
+			if cause, tried := client.receipts[0].Shortcuts[domain.ShortcutResume]; tried != tc.kept || tried && cause != "no such session" {
+				t.Fatalf("resume tried %v, cause %q", tried, cause)
+			}
+		})
 	}
 }
 
@@ -886,6 +952,10 @@ func TestReviewerRepairsInItsSession(t *testing.T) {
 			commit("one")(t, dir)
 			testGit(t, dir, "commit", "--allow-empty", "-m", "two")
 		}, cause: "the reviewer left no single commit on top of the delivery"},
+		{name: "another base", lines: "2", asked: true, work: func(t *testing.T, dir string) {
+			testGit(t, dir, "reset", "--hard", "HEAD^")
+			commit("elsewhere")(t, dir)
+		}, cause: "the reviewer left no single commit on top of the delivery"},
 		{name: "lost after the commit", lines: "2", asked: true, work: commit("half"), fails: true, cause: "no quota left"},
 		{name: "the session is lost", lines: "2", asked: true, cause: "thread/resume failed", lost: "thread/resume failed"},
 	} {
@@ -918,7 +988,18 @@ func TestReviewerRepairsInItsSession(t *testing.T) {
 			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
 				Leased: true, Run: &run, Brief: "review the delivery", ChangedPaths: []string{"example.go"}, MayRepair: !tc.forbidden,
 			}}}
-			repo, casRoot, oid := reviewCheckoutFixture(t, &client.pulls[0])
+			repo := testRepository(t)
+			testGit(t, repo, "commit", "--allow-empty", "-m", "alice's first")
+			// An edit of the author in both a file the reviewer changes and one it leaves alone.
+			for name, text := range map[string]string{"example.go": "package example\n\n// bob\n", "note.md": "alice\n"} {
+				if err := os.WriteFile(filepath.Join(repo, name), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			testGit(t, repo, "add", ".")
+			testGit(t, repo, "commit", "--author=alice <alice@example.invalid>", "--date=2030-01-15T12:00:00+02:00",
+				"-m", "note: greet alice", "-m", "She asked for it.\n---\nTwice.", "-m", "Co-Authored-By: carol-model <carol@example.invalid>")
+			casRoot, oid := reviewCheckoutOf(t, repo, &client.pulls[0])
 			ag := New(Config{
 				NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
@@ -946,14 +1027,22 @@ func TestReviewerRepairsInItsSession(t *testing.T) {
 				}
 				return
 			}
-			if got := testGit(t, repo, "log", "-1", "--format=%P|%an|%s", branch); got != oid+"|bob-model|keep alice's note" {
-				t.Errorf("commit = %s", got)
+			// The same parent, so the branch has the commits of the delivery and the first is untouched.
+			const format = "--format=%P|%an <%ae> %ai|%cn <%ce>%n%B"
+			want := testGit(t, repo, "log", "-1", format, oid) + "\nCo-Authored-By: bob-model <teuet@example.invalid>"
+			if got := testGit(t, repo, "log", "-1", format, branch); got != want {
+				t.Errorf("commit = %s\nwant %s", got, want)
+			}
+			if got := testGit(t, repo, "show", branch+":example.go"); !strings.Contains(got, "// alice") {
+				t.Errorf("the repair is not in the commit: %s", got)
 			}
 			if want, err := plugin.PutCommit(casRoot, branch); err != nil || receipt.DeliverySHA256 == nil || *receipt.DeliverySHA256 != want.SHA256 {
 				t.Errorf("delivery = %v, want %s (%v)", receipt.DeliverySHA256, want.SHA256, err)
 			}
-			if files := receipt.Review.Repair; len(files) != 2 || files[0].Path != "example.go" || files[0].Added == 0 || files[1].Path != "example_test.go" {
-				t.Errorf("files = %+v", files)
+			// Only the lines of the reviewer, not those of the author in the same commit.
+			wantFiles := []domain.FileStat{{Path: "example.go", Added: 1, Deleted: 1}, {Path: "example_test.go", Added: 1}}
+			if files := receipt.Review.Repair; !reflect.DeepEqual(files, wantFiles) {
+				t.Errorf("files = %+v, want %+v", files, wantFiles)
 			}
 		})
 	}

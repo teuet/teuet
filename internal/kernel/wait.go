@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -409,8 +408,8 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 			prev := scan
 			scan = row.Cursor
 			ev := row.Event
-			if ev.Kind == domain.EventInboxAggregated && strings.HasPrefix(ev.Detail.ReasonCode, metrics.TokenWasteRoot) {
-				continue // only its list of items changed
+			if repeatsAlert(ev) {
+				continue
 			}
 			if dossierID != "" && eventDossierID(ev) == dossierID {
 				if _, ok := wc.byID[dossierID]; ok {
@@ -568,6 +567,22 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 		return waitCheck{result: result, scanCursor: scan, pendingCursor: pendingCursor, dueAt: firstSummaryAt.Add(summaryInterval)}, nil
 	}
 	return waitCheck{result: result, scanCursor: scan, pendingCursor: scan}, nil
+}
+
+// repeatsAlert reports whether ev only updates an alert that stands already, such as its count or
+// its list of items. A new kind or addressee and a rise in urgency are news, and so is each
+// upstream change, which one alert collects.
+func repeatsAlert(ev domain.AuditRow) bool {
+	switch ev.Kind {
+	case domain.EventDetectorAlert: // always beside the event that opens or updates the alert
+		return true
+	case domain.EventInboxAggregated:
+		return !strings.HasPrefix(ev.Detail.ReasonCode, string(domain.AlertUpstreamChanged)+":") &&
+			!slices.ContainsFunc(ev.Detail.Changes, func(ch domain.FieldChange) bool {
+				return ch.Field == "kind" || ch.Field == "addressee" || ch.Field == "tier" && string(ch.Before) != `"P0"`
+			})
+	}
+	return false
 }
 
 func eventDossierID(ev domain.AuditRow) domain.ID {

@@ -997,7 +997,7 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int, con
 			"1) Rebase or cherry-pick the previous delivery commit %s onto %s (%s). "+
 			"2) Resolve only the conflicts, keeping both sides' intent: your prior change and whatever "+
 			"moved at %s; do not re-derive or redesign the change, and re-implement from scratch only if "+
-			"the cherry-pick is impossible. 3) Run the named acceptance checks. 4) Commit the result.",
+			"the cherry-pick is impossible. 3) Run by name only the tests that cover the lines you resolved. 4) Commit the result.",
 		prevCommit, base, conflictFiles(d, conflictPaths), base)
 	// A mechanical rebase is cheap to run compared to the original attempt it is patching:
 	// no new design or implementation decisions are needed (dossier goal).
@@ -1009,8 +1009,8 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int, con
 			"Combined failure, not a mechanical rebase. The previous delivery commit %s passed its checks "+
 				"alone and fails together with main at %s. Failing packages and tests: %s. "+
 				"Adapt the change on the current main (%s): keep its intent, and change the code, the tests "+
-				"or both so they work with what main now has. Then run the named acceptance checks and the "+
-				"failing tests, and commit the result.",
+				"or both so they work with what main now has. Then run the failing tests by name "+
+				"and commit the result.",
 			prevCommit, tip, failures, base)
 		lowest = false
 	}
@@ -1019,7 +1019,13 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int, con
 		if d.Bundled() && d.Delivery != nil {
 			prevCommit, handIn = string(d.Delivery.ArtifactSHA256), "leave the result in the given directory"
 		}
-		finding, lowest = externalFinding(se, prevCommit)+" Then run the named acceptance checks and "+handIn+".", false
+		finding, lowest = externalFinding(se, prevCommit)+" Then run by name the tests that cover your change and "+handIn+".", false
+	}
+	// The approach so far led to the delivery that is sent back; like a rejection, this replaces it.
+	next := d
+	next.Approach = finding
+	if d, err = c.save(d, next, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "merge_conflict"}); err != nil {
+		return d, err
 	}
 	cause := domain.RunCauseConflict
 	if !lowest && !external {

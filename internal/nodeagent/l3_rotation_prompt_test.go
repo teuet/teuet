@@ -10,7 +10,7 @@ import (
 
 // TestRotatedSessionGetsFixedFirstPrompt covers SPEC §8.3's requirement 5: a rotated session's
 // first prompt is fixed text, distinct from a first-ever start's, instructing it to read its
-// brief and journal, re-check live state and authority, and resume `teuet l3 wait` — the
+// brief and journal, re-check live state and authority, and end its turn when idle — the
 // same ritual regardless of which member or runtime is rotating.
 func TestRotatedSessionGetsFixedFirstPrompt(t *testing.T) {
 	sup := &hostL3Supervisor{spec: HostL3Spec{Member: domain.ID("alice"), Runtime: "claude"}}
@@ -23,10 +23,13 @@ func TestRotatedSessionGetsFixedFirstPrompt(t *testing.T) {
 		t.Fatal("a rotated session's prompt must differ from a first-ever start's")
 	}
 	for _, prompt := range []string{start, rotated} {
-		for _, want := range []string{briefPath, filepath.Join("state", "l3-guidance-alice.md"), "AGENTS.md", "journal", "live state", "hold dispatch", "authorized and unpaused", "teuet l3 wait"} {
+		for _, want := range []string{briefPath, filepath.Join("state", "l3-guidance-alice.md"), "AGENTS.md", "journal", "live state", "hold dispatch", "authorized and unpaused", "end your turn"} {
 			if !strings.Contains(prompt, want) {
 				t.Fatalf("prompt = %q, want %q", prompt, want)
 			}
+		}
+		if strings.Contains(prompt, "l3 wait") {
+			t.Fatalf("prompt = %q, want no wait of its own", prompt)
 		}
 	}
 

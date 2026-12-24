@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -162,7 +163,19 @@ func (e *engine) writeAlert(ctx context.Context, tx store.Tx, actor domain.Princ
 			}
 			return current, false, nil
 		}
-		if err := tx.UpdateAlert(ctx, domain.AlertOpen, next, event(domain.EventInboxAggregated, next, at, next.RootCauseKey)); err != nil {
+		ev := event(domain.EventInboxAggregated, next, at, next.RootCauseKey)
+		for _, field := range [][3]string{ // what makes the update news to its addressee
+			{"kind", string(current.Kind), string(next.Kind)},
+			{"tier", string(current.Tier), string(next.Tier)},
+			{"addressee", string(current.Addressee), string(next.Addressee)},
+		} {
+			if field[1] != field[2] {
+				before, _ := json.Marshal(field[1]) // a string always encodes
+				after, _ := json.Marshal(field[2])
+				ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: field[0], Before: before, After: after})
+			}
+		}
+		if err := tx.UpdateAlert(ctx, domain.AlertOpen, next, ev); err != nil {
 			return domain.Alert{}, false, err
 		}
 	}

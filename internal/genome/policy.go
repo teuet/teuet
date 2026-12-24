@@ -755,8 +755,13 @@ func decodePolicyPack(gv domain.GenomeVersion, err error) (domain.GenomeVersion,
 	if err := json.Unmarshal([]byte(gv.PayloadJSON), &payload); err != nil {
 		return gv, domain.PolicyPackPayload{}, fmt.Errorf("decode policy_pack %q: %w", gv.Label, err)
 	}
-	if slices.Contains(formerReviewerDirectives, payload.BriefTemplates[domain.RunReviewer]) {
-		payload.BriefTemplates[domain.RunReviewer] = defaultReviewerDirective
+	for role, former := range formerDirectives {
+		if slices.Contains(former, payload.BriefTemplates[role]) {
+			payload.BriefTemplates[role] = defaultPolicyPackPayload().BriefTemplates[role]
+		}
+	}
+	if text, ok := payload.BriefTemplates[domain.RunCoordinator]; ok {
+		payload.BriefTemplates[domain.RunCoordinator] = strings.Replace(text, formerCheckKindRule, checkKindRule, 1)
 	}
 	return gv, payload, nil
 }

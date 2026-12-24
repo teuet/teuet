@@ -922,26 +922,27 @@ func TestKnownResumePromptDeliveredToRuntime(t *testing.T) {
 	if run1.KnownVersion != 1 {
 		t.Fatalf("run1.KnownVersion = %d, want 1", run1.KnownVersion)
 	}
-	if err := db.Update(ctx, func(tx store.Tx) error {
-		run1.SessionID = "sess-known"
-		ev := domain.AuditRow{EventID: ids.NewID(), Kind: domain.EventRunLeased, EntityKind: domain.EntityRun, EntityID: run1.ID, Actor: nodePrincipal, At: clock.at}
-		return tx.UpdateRun(ctx, run1.LeaseEpoch, run1, ev)
-	}); err != nil {
-		t.Fatal(err)
+	// interrupt ends a run as a node does that restarts: with its session and what that holds.
+	interrupt := func(run domain.Run) {
+		t.Helper()
+		if _, err := svc.RecordReceipt(ctx, nodePrincipal, kernel.RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch,
+			Outcome: domain.RunCancelled, SessionID: "sess-known", ContextTokens: ptr(int64(1000))}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	wm := NewGitWorktreeManager(t.TempDir())
 	if _, err := wm.Prepare(ctx, repo, d.ID, run1.ID, false, ""); err != nil {
 		t.Fatal(err)
 	}
 
-	// v2: Alice replaces space context, then run1's lease expires and is requeued for resume.
+	// v2: Alice replaces space context, then run1 is interrupted and its session goes on.
 	v1 := 1
 	if _, err := svc.KnownMutate(ctx, alice, kernel.KnownMutationRequest{
 		Action: "add", ExpectedVersion: &v1, ReplacesID: "k1", Text: "Resume migrations with rollback note", Reason: "release done",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	clock.at = clock.at.Add(dispatch.LeaseTTL + 2*time.Second)
+	interrupt(run1)
 	if _, err := svc.Heartbeat(ctx, nodePrincipal, kernel.HeartbeatRequest{NodeID: "node-1", Runtimes: []string{"fake"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -988,7 +989,7 @@ func TestKnownResumePromptDeliveredToRuntime(t *testing.T) {
 		t.Fatalf("runtime Resume prompt for v1->v2 missing v2 space context:\n%s", gotV2)
 	}
 
-	// v3 (empty): Alice removes the only entry, then run2's lease expires and resumes again.
+	// v3 (empty): Alice removes the only entry, then run2 is interrupted and goes on too.
 	v2 := 2
 	if _, err := svc.KnownMutate(ctx, alice, kernel.KnownMutationRequest{
 		Action: "remove", ExpectedVersion: &v2, EntryID: "k2", Reason: "no longer needed",
@@ -998,7 +999,7 @@ func TestKnownResumePromptDeliveredToRuntime(t *testing.T) {
 	if _, err := wm.Prepare(ctx, repo, d.ID, pull2.Run.ID, false, ""); err != nil {
 		t.Fatal(err)
 	}
-	clock.at = clock.at.Add(dispatch.LeaseTTL + 2*time.Second)
+	interrupt(*pull2.Run)
 	if _, err := svc.Heartbeat(ctx, nodePrincipal, kernel.HeartbeatRequest{NodeID: "node-1", Runtimes: []string{"fake"}}); err != nil {
 		t.Fatal(err)
 	}

@@ -105,6 +105,7 @@ func doEventItem(t *testing.T, out []byte, eventName string) domain.Dossier {
 }
 
 func TestDoFreshCheckout(t *testing.T) {
+	t.Parallel()
 	g := newGitRepo(t)
 	g.commit("base")
 	f := newDoFixture(t)
@@ -158,6 +159,7 @@ func TestDoFreshCheckout(t *testing.T) {
 }
 
 func TestDoConcurrentCheckout(t *testing.T) {
+	t.Parallel()
 	g := newGitRepo(t)
 	g.commit("base")
 	f := newDoFixture(t)
@@ -192,6 +194,7 @@ func TestDoConcurrentCheckout(t *testing.T) {
 }
 
 func TestDoSpaceAssignmentAndDetach(t *testing.T) {
+	t.Parallel()
 	first, second := newGitRepo(t), newGitRepo(t)
 	first.commit("base")
 	second.commit("base")
@@ -274,6 +277,7 @@ func TestDoRemoteDetach(t *testing.T) {
 }
 
 func TestDoScopedGoCheck(t *testing.T) {
+	t.Parallel()
 	g := newGitRepo(t)
 	for name, content := range map[string]string{
 		"go.mod":         "module example.invalid/sample\n\ngo 1.24\n",
@@ -443,6 +447,7 @@ func (f doFixture) keyResult(t *testing.T, g gitRepo) domain.ID {
 }
 
 func TestDoInterruptAndTerminalClose(t *testing.T) {
+	t.Parallel()
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGHUP} {
 		t.Run(sig.String(), func(t *testing.T) {
 			g := newGitRepo(t)
@@ -559,6 +564,7 @@ func TestDoInterruptAndTerminalClose(t *testing.T) {
 }
 
 func TestDoTakeover(t *testing.T) {
+	t.Parallel()
 	g := newGitRepo(t)
 	g.commit("base")
 	f, gate := newDoFixture(t).gated(t)
@@ -591,6 +597,7 @@ func TestDoTakeover(t *testing.T) {
 }
 
 func TestDoOptionsAndWorktree(t *testing.T) {
+	t.Parallel()
 	g := newGitRepo(t)
 	g.commit("base")
 	f := newDoFixture(t)
@@ -636,6 +643,7 @@ func TestDoOptionsAndWorktree(t *testing.T) {
 }
 
 func TestDoWaitsForOtherVendor(t *testing.T) {
+	t.Parallel()
 	g := newGitRepo(t)
 	g.commit("base")
 	f := newDoFixture(t)
@@ -672,6 +680,7 @@ func doOnlineInstance(t *testing.T, p *cliFixture, client *api.Client, id domain
 }
 
 func TestDoLocalBackgroundService(t *testing.T) {
+	t.Parallel()
 	g := newGitRepo(t)
 	g.commit("base")
 	f := newDoFixture(t)
@@ -702,6 +711,7 @@ func TestDoLocalBackgroundService(t *testing.T) {
 }
 
 func TestDoJoinedBackgroundServiceAndRemoteFollow(t *testing.T) {
+	t.Parallel()
 	g := newGitRepo(t)
 	g.commit("base")
 	_, objects := newFixtureS3(t)
@@ -792,6 +802,7 @@ func TestDoJoinedBackgroundServiceAndRemoteFollow(t *testing.T) {
 
 // The first command on a machine may name a model: its installed runtime is known in time.
 func TestDoNamesModelOnFreshCheckout(t *testing.T) {
+	t.Parallel()
 	g := newGitRepo(t)
 	g.commit("base")
 	f := newDoFixture(t)
@@ -855,6 +866,7 @@ func TestDoNamesModelBesideWorkerWithoutItsRuntime(t *testing.T) {
 }
 
 func TestDoNamesModelOfRuntimeInstalledAfterJoining(t *testing.T) {
+	t.Parallel()
 	g := newGitRepo(t)
 	g.commit("base")
 	_, objects := newFixtureS3(t)
@@ -892,6 +904,7 @@ func TestDoNamesModelOfRuntimeInstalledAfterJoining(t *testing.T) {
 }
 
 func TestDoRefusesUnknownRuntimeWithNothingInstalled(t *testing.T) {
+	t.Parallel()
 	g := newGitRepo(t)
 	g.commit("base")
 	f := newDoFixture(t)

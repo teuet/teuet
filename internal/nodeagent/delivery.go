@@ -56,7 +56,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	for i, claim := range claims {
 		earlier := pull.DeliverySHA256s[claim.RepoID]
 		partRun := run
-		if i > 0 || len(pull.DeliverySHA256s) > 0 {
+		if i > 0 {
 			// Only the first part continues the session; every part keeps its worktree (SPEC §8.7).
 			partRun.SessionID = ""
 		}
@@ -71,6 +71,8 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		part := a.executeRuntimeRun(ctx, partRun, one, roots)
 		if i == 0 {
 			tokenParts, shortcuts = part.TokenParts, part.Shortcuts
+			// Also of a part that failed or repeats its commit: the next round goes on in it.
+			receipt.SessionID, receipt.WorktreePath, receipt.ContextTokens = part.SessionID, part.WorktreePath, part.ContextTokens
 		} else {
 			tokenParts = tokenParts.Add(part.TokenParts)
 		}
@@ -125,9 +127,6 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 			}
 			receipt = environmentFailure("worker did not pin a commit for repository %s", claim.RepoID)
 			break
-		}
-		if i == 0 && part.SessionID != "" {
-			receipt.SessionID = part.SessionID
 		}
 		receipt.RepoDeliveries = append(receipt.RepoDeliveries, domain.RepositoryDelivery{
 			RepoID: claim.RepoID, CommitSHA256: *part.DeliverySHA256,

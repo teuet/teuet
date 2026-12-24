@@ -98,7 +98,7 @@ func TestUnreadMessageHoldsDelivery(t *testing.T) {
 				case domain.RunWorker:
 					art, err := plugin.PutCommit(t.TempDir(), tip)
 					check(t, err)
-					f.receipt(node.ID, run, kernel.RunReceipt{Outcome: domain.RunSucceeded, SessionID: "alice-session",
+					f.receipt(node.ID, run, kernel.RunReceipt{Outcome: domain.RunSucceeded, SessionID: "alice-session", ContextTokens: new(int64(1000)),
 						Artifacts: []domain.Artifact{art}, DeliverySHA256: &art.SHA256})
 				case domain.RunReviewer:
 					reviewBrief = res.Brief
@@ -184,7 +184,8 @@ var lostRuns = []struct {
 }
 
 // TestUnreadMessageSurvivesLostRun: a continuation that ends before its runtime has read the message
-// leaves the message to its replacement, which resumes the same session and changes what lands.
+// leaves the message to its replacement, which starts a new session, since nobody knows the size of
+// the old one, and changes what lands.
 func TestUnreadMessageSurvivesLostRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range lostRuns {
@@ -210,7 +211,7 @@ func TestUnreadMessageSurvivesLostRun(t *testing.T) {
 			deliver := func(run domain.Run, tip string) {
 				art, err := plugin.PutCommit(t.TempDir(), tip)
 				check(t, err)
-				f.receipt(node.ID, run, kernel.RunReceipt{Outcome: domain.RunSucceeded, SessionID: "alice-session",
+				f.receipt(node.ID, run, kernel.RunReceipt{Outcome: domain.RunSucceeded, SessionID: "alice-session", ContextTokens: new(int64(1000)),
 					Artifacts: []domain.Artifact{art}, DeliverySHA256: &art.SHA256})
 			}
 			run, _ := f.pullRole(node.ID, domain.RunWorker)
@@ -224,10 +225,11 @@ func TestUnreadMessageSurvivesLostRun(t *testing.T) {
 			tc.end(f, node.ID, lost)
 			ready()
 
-			run, _ = f.pullRole(node.ID, domain.RunWorker)
-			equal(t, "a new run", run.ID != lost.ID, true)
-			equal(t, "same session", run.SessionID, "alice-session")
-			equal(t, "message in the resumed session", strings.Count(run.ResumeBriefDelta, note), 1)
+			next := f.pull(node.ID)
+			run = *next.Run
+			equal(t, "a new run", run.Role == domain.RunWorker && run.ID != lost.ID, true)
+			equal(t, "new session", run.SessionID, "")
+			equal(t, "message in the brief", strings.Contains(next.Brief, note), true)
 			f.advance(time.Second)
 			deliver(run, second)
 			reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)

@@ -6,6 +6,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 const (
@@ -14,28 +16,74 @@ const (
 	toastCount = `String(document.querySelectorAll("#toast-stack .toast").length)`
 )
 
-// actNow starts an action on the page and returns when the call was made; the result lands in window.__result.
-func (p *detailPage) actNow(handle, id, name, opts string) time.Time {
+// holdClock stops the page's clock for every setTimeout made from now on: a timer runs only when window.__clock.advance
+// reaches it, in order of time. writes counts the POST requests the page has started, so none can hide on its way.
+const holdClock = `(() => {
+  const [set, clear, send] = [window.setTimeout, window.clearTimeout, window.fetch];
+  const timers = new Map();
+  let now = 0, last = 0;
+  const settle = () => new Promise((resolve) => set(resolve, 0));
+  window.setTimeout = (fn, ms = 0, ...args) => (timers.set(--last, { at: now + ms, run: () => fn(...args) }), last);
+  window.clearTimeout = (id) => timers.delete(id) || clear(id);
+  window.fetch = (url, opts) => { if (opts?.method === "POST") window.__clock.writes++; return send(url, opts); };
+  window.__clock = { timers, writes: 0, async advance(ms) {
+    const end = now + ms;
+    for (;;) {
+      const [id, timer] = [...timers].filter(([, { at }]) => at <= end).sort(([, a], [, b]) => a.at - b.at)[0] || [];
+      if (!timer) break;
+      timers.delete(id);
+      now = timer.at;
+      timer.run();
+      await settle();
+    }
+    now = end;
+    await settle();
+  } };
+  return true;
+})()`
+
+const undoToasts = `String(document.querySelectorAll("#toast-stack [data-undo]").length)`
+
+// advance moves the held clock and checks how many writes the page has started by then.
+func (p *detailPage) advance(ms, writes int) {
 	p.t.Helper()
-	at := time.Now()
-	p.Eval(p.t, fmt.Sprintf(`window.__result = null; void window.__act(window.__ctx, { dossier_id: %q, handle: %q }, %q, %s).then((v) => (window.__result = v))`, id, handle, name, opts))
-	return at
+	p.Eval(p.t, fmt.Sprintf(`window.__clock.advance(%d)`, ms))
+	if got := p.EvalString(p.t, `window.__clock.writes`); got != fmt.Sprint(writes) {
+		p.t.Fatalf("%s write(s) started after %dms more, want %d", got, ms, writes)
+	}
 }
 
-func (p *detailPage) waitPosts(f *detailFixture, n int, within time.Duration) []detailPost {
+// actNow starts an action on the page; the result lands in window.__result.
+func (p *detailPage) actNow(handle, id, name, opts string) {
 	p.t.Helper()
-	deadline := time.Now().Add(within)
+	p.Eval(p.t, fmt.Sprintf(`window.__result = null; void window.__act(window.__ctx, { dossier_id: %q, handle: %q }, %q, %s).then((v) => (window.__result = v))`, id, handle, name, opts))
+}
+
+func (p *detailPage) waitPosts(f *detailFixture, n int) []detailPost {
+	p.t.Helper()
+	deadline := time.Now().Add(testutil.WaitTimeout)
 	for time.Now().Before(deadline) {
 		if got := f.postsNow(); len(got) >= n {
 			return got
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	p.t.Fatalf("%d write(s) after %s, want %d", len(f.postsNow()), within, n)
+	p.t.Fatalf("%d write(s), want %d", len(f.postsNow()), n)
 	return nil
 }
 
+// endUndoWindow checks that the first action writes nothing until its 5s are over, and returns the write that follows.
+func (p *detailPage) endUndoWindow(f *detailFixture) []detailPost {
+	p.t.Helper()
+	p.Wait(p.t, undoToasts+` === "1"`)
+	p.advance(4999, 0)
+	p.eq("undo is offered to the end", undoToasts, "1")
+	p.advance(1, 1)
+	return p.waitPosts(f, 1)
+}
+
 func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
+	t.Parallel()
 	prefetch := func(p *detailPage) {
 		p.Eval(p.t, `window.__detail.prefetchItem(window.__ctx, "O4.KR2.W8").then(() => true)`)
 	}
@@ -48,6 +96,7 @@ func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
 		defer close(hold)
 		p := openDetailPage(t, f, "#/work", 800)
 		prefetch(p)
+		p.Eval(t, holdClock)
 		p.Eval(t, `window.__t0 = performance.now(); window.__result = null; void window.__act(window.__ctx, { dossier_id: "d-w8", handle: "O4.KR2.W8" }, "approve").then((v) => (window.__result = v))`)
 		p.Wait(t, `document.querySelector('.item-row[data-key="O4.KR2.W8"] [data-phrase]').textContent === "Approving…"`)
 		raw := p.EvalString(t, `(() => {
@@ -68,16 +117,20 @@ func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
 		if got.Phrase != "Approving…" || !got.Pending || got.Toasts != 1 || got.Undo != 1 {
 			t.Errorf("tap = %s", raw)
 		}
-		time.Sleep(3 * time.Second)
-		if n := len(f.postsNow()); n != 0 {
-			t.Fatalf("%d write(s) before the undo window ended", n)
-		}
+		p.advance(4999, 0)
+		p.eq("one timer ends the undo window", `(() => {
+  const due = [...window.__clock.timers].filter(([, { at }]) => at === 5000);
+  window.__send = due[0];
+  return String(due.length);
+})()`, "1")
 		p.Click(t, `#toast-stack [data-undo]`)
 		p.Wait(t, `window.__result === "undone"`)
+		p.eq("undo cancels the timer", `String(window.__clock.timers.has(window.__send[0]))`, "false")
 		p.eq("phrase restored", rowPhrase, phraseW8)
 		p.eq("toast gone", toastCount, "0")
 		p.eq("no pending mark", `String(document.querySelector('.item-row[data-key="O4.KR2.W8"]').hasAttribute("data-pending"))`, "false")
-		time.Sleep(3 * time.Second) // past the original 5s
+		p.Eval(t, `void window.__send[1].run()`) // a callback that fires all the same must find the job undone
+		p.advance(5000, 0)                       // past the original 5s
 		if n := len(f.postsNow()); n != 0 {
 			t.Errorf("an undone action wrote %d request(s)", n)
 		}
@@ -88,11 +141,9 @@ func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
 		f := newDetailFixture()
 		p := openDetailPage(t, f, "#/work", 800)
 		prefetch(p)
-		t0 := p.actNow("O4.KR2.W8", "d-w8", "approve", `{}`)
-		posts := p.waitPosts(f, 1, 8*time.Second)
-		if d := posts[0].At.Sub(t0); d < 4500*time.Millisecond || d > 6*time.Second {
-			t.Errorf("write arrived %v after the action, want 4.5s to 6s", d)
-		}
+		p.Eval(t, holdClock)
+		p.actNow("O4.KR2.W8", "d-w8", "approve", `{}`)
+		posts := p.endUndoWindow(f)
 		if b := posts[0].Body; posts[0].Path != "/api/v1/verdicts" || b["decision"] != "approve" || b["dossier_id"] != "d-w8" || b["provenance"] != "human" {
 			t.Errorf("verdict = %+v", posts[0])
 		}
@@ -101,17 +152,14 @@ func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
 		if n := len(f.postsNow()); n != 1 {
 			t.Fatalf("%d writes, want exactly one", n)
 		}
-		t1 := p.actNow("O4.KR2.W8", "d-w8", "approve", `{}`)
-		time.Sleep(time.Second)
+		p.actNow("O4.KR2.W8", "d-w8", "approve", `{}`)
+		p.Wait(t, undoToasts+` === "1"`)
+		p.advance(4999, 1)
 		if n := len(f.postsNow()); n != 1 {
 			t.Fatalf("second action wrote early (%d)", n)
 		}
-		at := time.Now()
-		p.Eval(t, `window.dispatchEvent(new Event("pagehide"))`)
-		posts = p.waitPosts(f, 2, 2*time.Second)
-		if d := posts[1].At.Sub(at); d > time.Second || posts[1].At.Sub(t1) > 3*time.Second {
-			t.Errorf("pagehide flush took %v", d)
-		}
+		p.Eval(t, `window.dispatchEvent(new Event("pagehide"))`) // the clock stands still: only pagehide can send
+		p.waitPosts(f, 2)
 	})
 
 	t.Run("RefusalRollsBackWithTheReasonAndStaysForRetry", func(t *testing.T) {
@@ -127,7 +175,7 @@ func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
 		p := openDetailPage(t, f, "#/work", 800)
 		prefetch(p)
 		p.actNow("O4.KR2.W8", "d-w8", "approve", `{}`)
-		p.waitPosts(f, 1, 8*time.Second)
+		p.waitPosts(f, 1)
 		p.eq("optimistic", rowPhrase, "Approving…")
 		close(hold)
 		p.Wait(t, `document.querySelector('#toast-stack [data-toast="danger"]')`)
@@ -165,12 +213,11 @@ func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
 		p.WaitSelector(t, `form[data-action-sheet][data-weight="hold"]`)
 		p.eq("no undo toast", `String(document.querySelectorAll("[data-undo]").length)`, "0")
 		p.SetInput(t, `[data-action-reason]`, "committed upstream")
+		p.Eval(t, holdClock)
 		p.Eval(t, `document.querySelector("[data-hold]").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))`)
-		time.Sleep(900 * time.Millisecond)
-		if n := len(f.postsNow()); n != 0 {
-			t.Fatalf("wrote %d request(s) before the hold finished", n)
-		}
-		posts := p.waitPosts(f, 1, 2*time.Second)
+		p.advance(999, 0)
+		p.advance(1, 1)
+		posts := p.waitPosts(f, 1)
 		if posts[0].Path != "/api/v1/verdicts" || posts[0].Body["dossier_id"] != "d-w10" {
 			t.Errorf("held write = %+v", posts[0])
 		}
@@ -205,16 +252,24 @@ func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
 	t.Run("SecondActionOnTheItemFlushesTheFirst", func(t *testing.T) {
 		t.Parallel()
 		f := newDetailFixture()
+		hold := make(chan struct{})
+		f.set(func() { f.holdWrite = hold })
 		p := openDetailPage(t, f, "#/work", 800)
 		prefetch(p)
+		p.Eval(t, holdClock)
 		p.actNow("O4.KR2.W8", "d-w8", "approve", `{}`)
-		time.Sleep(500 * time.Millisecond)
-		at := time.Now()
-		p.Eval(t, `void window.__act(window.__ctx, { dossier_id: "d-w8", handle: "O4.KR2.W8" }, "info", { reason: "fyi" }).then((v) => (window.__result2 = v))`)
-		posts := p.waitPosts(f, 1, 2*time.Second)
-		if posts[0].Path != "/api/v1/verdicts" || posts[0].At.Sub(at) > 1500*time.Millisecond {
-			t.Errorf("first write = %+v after %v", posts[0], posts[0].At.Sub(at))
+		p.Wait(t, undoToasts+` === "1"`)
+		if n := len(f.postsNow()); n != 0 {
+			t.Fatalf("%d write(s) before the second action", n)
 		}
+		p.Eval(t, `void window.__act(window.__ctx, { dossier_id: "d-w8", handle: "O4.KR2.W8" }, "info", { reason: "fyi" }).then((v) => (window.__result2 = v))`)
+		posts := p.waitPosts(f, 1)
+		if posts[0].Path != "/api/v1/verdicts" {
+			t.Errorf("first write = %+v", posts[0])
+		}
+		// The clock stands still and the first write is still unanswered: the second action is not queued yet.
+		p.eq("the second action waits for the first", undoToasts, "0")
+		close(hold)
 		p.Wait(t, `window.__result === "sent" && document.querySelector("#toast-stack [data-undo]")`)
 		p.eq("second is queued, not sent", `String(document.querySelectorAll("#toast-stack [data-undo]").length)`, "1")
 		if n := len(f.postsNow()); n != 1 {
@@ -234,10 +289,8 @@ func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
 		p.Eval(t, animateLog)
 		p.open("O4.KR2.W8", "")
 		p.eq("open, no transform animation", `String(document.querySelectorAll("[data-item-panel]").length) + "|" + window.__anims.filter((a) => a.keys.includes("transform") && a.cls.includes("item-panel")).length`, "1|0")
-		t0 := p.actNow("O4.KR2.W8", "d-w8", "approve", `{}`)
-		posts := p.waitPosts(f, 1, 8*time.Second)
-		if d := posts[0].At.Sub(t0); d < 4500*time.Millisecond || d > 6*time.Second {
-			t.Errorf("under reduced motion the write arrived after %v, want 4.5s to 6s", d)
-		}
+		p.Eval(t, holdClock)
+		p.actNow("O4.KR2.W8", "d-w8", "approve", `{}`)
+		p.endUndoWindow(f)
 	})
 }

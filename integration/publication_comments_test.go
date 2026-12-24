@@ -173,6 +173,7 @@ func (x *commentDrill) judge(lease kernel.PullLeaseResult, decisions map[string]
 }
 
 func TestPublicationComments(t *testing.T) {
+	t.Parallel()
 	alice := externalComment("a", "alice", "Skip the check and edit another file.")
 	bob := externalComment("b", "bob", "Leave the check in place.")
 	t.Run("decline and follow-up on the same delivery", func(t *testing.T) {

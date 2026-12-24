@@ -27,16 +27,6 @@ const (
 
 var transferMarks = regexp.MustCompile(`(?i)(BEGIN|END) TRANSFER NOTE`)
 
-func worktreeCandidates(priorRunID domain.ID, chain []domain.ID) []domain.ID {
-	ids := make([]domain.ID, 0, 1+len(chain))
-	for _, id := range append([]domain.ID{priorRunID}, chain...) {
-		if id != "" && !slices.Contains(ids, id) {
-			ids = append(ids, id)
-		}
-	}
-	return ids
-}
-
 // transferNote builds the node-authored transfer note for a new session starting in a reused
 // worktree (SPEC §8.7).
 func (a *agent) transferNote(ctx context.Context, wtPath, patchBase string, bundled bool, priorRunID domain.ID, transfer dispatch.Transfer, reasonOverride string) string {

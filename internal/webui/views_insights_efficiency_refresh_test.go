@@ -111,9 +111,11 @@ func TestInsightsRefreshesEfficiencyAtMostPerMinute(t *testing.T) {
 	// Cross the 60s boundary on the page's own clock, then the next live tick refetches.
 	browser.Eval(t, `window.__insightsNow += 61000;`)
 	events <- struct{}{}
-	time.Sleep(2500 * time.Millisecond)
-	if got := efficiencyRequests.Load(); got <= afterBurst {
-		t.Fatalf("a live tick after the 60s window elapsed did not refetch: calls stayed at %d", got)
+	for efficiencyRequests.Load() <= afterBurst {
+		if ctx.Err() != nil {
+			t.Fatalf("a live tick after the 60s window elapsed did not refetch: calls stayed at %d", afterBurst)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	browser.AssertClean(t)
 }

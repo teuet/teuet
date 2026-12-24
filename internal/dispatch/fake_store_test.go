@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -56,6 +57,13 @@ type fakeTx struct {
 	triggers     []domain.WakeTrigger
 	l3Journals   map[domain.ID][]domain.L3Journal
 	policyPack   string // payload of the active policy pack, none when empty
+}
+
+// endsWith records the receipt of a run whose session holds tokens.
+func (f *fakeTx) endsWith(run domain.Run, tokens int64) {
+	raw, _ := json.Marshal(tokens)
+	f.audit = append(f.audit, domain.AuditRow{Kind: domain.EventRunCompleted, EntityID: run.ID, DossierID: run.DossierID, At: *run.EndedAt,
+		Detail: domain.EventDetail{ReasonCode: run.ErrorClass, Changes: []domain.FieldChange{{Field: domain.ReceiptContextField, After: raw}}}})
 }
 
 func (f *fakeTx) LatestL3Journal(_ context.Context, memberID domain.ID) (domain.L3Journal, error) {

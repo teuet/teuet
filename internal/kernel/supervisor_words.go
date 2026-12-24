@@ -138,6 +138,11 @@ func wordIndex(words []domain.WaitNotice, handle string) int {
 	return slices.IndexFunc(words, func(w domain.WaitNotice) bool { return w.Handle == handle })
 }
 
+// JournalNames reports whether a journal names the handle of a word to its supervisor.
+func JournalNames(journal, handle string) bool {
+	return regexp.MustCompile(`\b` + regexp.QuoteMeta(handle) + `\b`).MatchString(journal)
+}
+
 // requireDestinations refuses a ready journal while an open word is not named in it.
 func (c command) requireDestinations(member domain.ID, journal string) error {
 	open, err := openWords(c.ctx, c.tx, member)
@@ -146,7 +151,7 @@ func (c command) requireDestinations(member domain.ID, journal string) error {
 	}
 	var missing []string
 	for _, w := range open {
-		if !regexp.MustCompile(`\b` + regexp.QuoteMeta(w.Handle) + `\b`).MatchString(journal) {
+		if !JournalNames(journal, w.Handle) {
 			missing = append(missing, fmt.Sprintf("%s from %s: %s", w.Handle, w.Author.ID, clipKnownText(w.Text, knownChangeFieldCap)))
 		}
 	}

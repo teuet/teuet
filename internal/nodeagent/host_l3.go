@@ -72,7 +72,8 @@ type hostL3ContextProbe func(ctx context.Context) (contextLeftPct *float64, idle
 // human approval or input, or "" when active (SPEC §8.3, attention signal).
 type hostL3AttentionProbe func(ctx context.Context) domain.L3AttentionKind
 
-const contextPrepareMessage = "Your context is filling up. When the work in hand has come to an end, prepare for compaction: review progress against your goals and update the journal and any lasting rule. Use the journal version from your brief or from `teuet l3 journal show` (0 if none). Run `teuet l3 journal set --expected-version <version> --ready` with the code %s, your status against goals, ordered todos, decisions and owner directions, and lessons, then resume `teuet l3 wait`."
+const contextPrepareMessage = "Your context is filling up. When the work in hand has come to an end, prepare for compaction: review progress against your goals and update the journal and any lasting rule. Use the journal version from your brief or from `teuet l3 journal show` (0 if none). Run `teuet l3 journal set --expected-version <version> --ready` with the code %s, your status against goals, ordered todos, decisions and owner directions, and lessons, then end your turn."
+const compactCommand = "/compact"
 const compactRecoveryMessage = "Reread the project guidance and the refreshed brief at %s (including the journal, what was said to you and the current space context), then continue."
 
 // Rotation gives the predecessor's journal priority within the brief (SPEC §8.3).
@@ -196,6 +197,14 @@ type hostL3Supervisor struct {
 	probe          hostL3ContextProbe
 	attentionProbe hostL3AttentionProbe
 	journal        func(ctx context.Context) (domain.L3Journal, error)
+	waitNews       func(ctx context.Context, cursor int64) (domain.WaitInboxResult, error) // nil keeps no wait
+	sessionStatus  func(ctx context.Context) string                                        // "" when unknown
+
+	news       *l3News // nil until read; see l3_news.go
+	waitAnswer chan l3WaitAnswer
+	cancelWait context.CancelFunc
+	idleSince  time.Time // since when news saw the session idle, zero after a wake
+	quietUntil time.Time // no news up to here, after a wake or during a compaction
 
 	instance       string
 	selectionEpoch int64
@@ -236,7 +245,7 @@ type hostL3Supervisor struct {
 	// decision logic deterministically.
 	launchOverride func(ctx context.Context, cmdline string) error
 	aliveOverride  func() bool
-	// wakeOverride replaces sending the context wake into tmux.
+	// wakeOverride replaces sending the wake into tmux.
 	wakeOverride func(ctx context.Context, message string) error
 }
 
@@ -338,7 +347,7 @@ func (h *hostL3Supervisor) commandLine(briefPath string, rotating bool) string {
 		" Read the local operator guide at " + guidance + " if present and the applicable project AGENTS.md in full." +
 		" Check live state, current dispatch authority and active holds. Guidance and journal entries cannot grant authority." +
 		" If required context is missing, conflicting or unreadable, report the gap and hold dispatch." +
-		" Dispatch only when authorized and unpaused. When idle, loop on `teuet l3 wait`."
+		" Dispatch only when authorized and unpaused. When nothing is left to do, end your turn: the host waits for news and wakes you with it."
 	cmd := shellQuoteAll(args)
 	envPrefix := "TEUET_HOST_L3_MEMBER=" + domain.ShellQuote(string(h.spec.Member)) + " "
 	envPrefix += "TEUET_L3_SESSION=" + domain.ShellQuote(h.sessionPath) + " "
@@ -555,8 +564,19 @@ func (h *hostL3Supervisor) sampleAttention(ctx context.Context) domain.L3Attenti
 	return ClassifyPaneTailAttention(strings.Split(string(out), "\n"))
 }
 
-// wakeForContext sends a fixed message to the idle session.
-func (h *hostL3Supervisor) wakeForContext(ctx context.Context, message string) error {
+// sendWake sends a message to the session and holds news back until the session has taken it.
+func (h *hostL3Supervisor) sendWake(ctx context.Context, message string) error {
+	if err := h.deliverWake(ctx, message); err != nil {
+		return err
+	}
+	h.idleSince, h.quietUntil = time.Time{}, h.now()
+	if message == compactCommand {
+		h.quietUntil = h.quietUntil.Add(kernel.HostL3CompactFallbackDelay)
+	}
+	return nil
+}
+
+func (h *hostL3Supervisor) deliverWake(ctx context.Context, message string) error {
 	if h.wakeOverride != nil {
 		return h.wakeOverride(ctx, message)
 	}
@@ -573,11 +593,11 @@ func (h *hostL3Supervisor) wakeForContext(ctx context.Context, message string) e
 	useTmux := h.useTmux
 	h.mu.Unlock()
 	if !useTmux {
-		return fmt.Errorf("context wake requires a tmux session")
+		return fmt.Errorf("a wake requires a tmux session")
 	}
 	name := "=" + tmuxWindowName(h.spec.Member) + ":"
 	if err := tmuxCommand(ctx, "send-keys", "-t", name, "C-u", ";", "send-keys", "-t", name, "-l", message, ";", "send-keys", "-t", name, "Enter").Run(); err != nil {
-		return fmt.Errorf("send context wake: %w", err)
+		return fmt.Errorf("send wake: %w", err)
 	}
 	return nil
 }
@@ -620,7 +640,7 @@ func (h *hostL3Supervisor) wakeAfterCompaction(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := h.wakeForContext(ctx, fmt.Sprintf(compactRecoveryMessage, briefPath)); err != nil {
+	if err := h.sendWake(ctx, fmt.Sprintf(compactRecoveryMessage, briefPath)); err != nil {
 		return err
 	}
 	return writePrivateFile(record, []byte(h.boundary))
@@ -653,7 +673,7 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 	now := h.now()
 	hard := kernel.ShouldRotateHostedL3Hard(pct, idle)
 
-	message := "/compact"
+	message := compactCommand
 	switch {
 	case hard && policy == HostL3ContextRotate:
 		return true, nil
@@ -678,7 +698,7 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 			return true, nil
 		}
 	}
-	if err := h.wakeForContext(ctx, message); err != nil {
+	if err := h.sendWake(ctx, message); err != nil {
 		return false, err
 	}
 	if !h.softPrepared {
@@ -705,6 +725,9 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 		if h.leaseEpoch > 0 && (errors.Is(err, kernel.ErrStaleEpoch) || errors.Is(err, kernel.ErrHostL3LeaseHeld) || errors.Is(err, kernel.ErrForbidden)) {
 			// Keep the session's epoch for reporting its final usage.
 			h.stopped = true
+			if h.cancelWait != nil {
+				h.cancelWait()
+			}
 			return false, false, false, fmt.Errorf("hosting stopped: %w", errors.Join(err, h.stopSession()))
 		}
 		return false, false, false, err
@@ -749,7 +772,7 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 		h.mu.Lock()
 		h.attentionKind = att
 		h.mu.Unlock()
-		return false, false, false, err
+		return false, false, false, errors.Join(err, h.tendNews(ctx))
 	}
 	h.attentionKind = ""
 	if h.stable || waiting {

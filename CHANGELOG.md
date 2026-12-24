@@ -6,8 +6,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- A repair by the reviewer lands inside the author's last commit, with a `Co-Authored-By` trailer for the model that made it, and no longer as a commit of its own.
+- A returned worker and a second review go on in their last session when runtime and model are the same, it holds at most 200,000 tokens and stopped less than an hour ago; otherwise a new one starts. Update the server before the nodes: an older server refuses the new `context_tokens` field.
 - `teuet status` says how many repairs by the reviewer and continued sessions of the last 24 hours failed, and `teuet show` names the cause at the run. Update the server before the nodes: an older server refuses the new `Shortcuts` field.
 - `teuet defect report` on a closed item accepts the supervisor of its owner, and refuses the supervisor of anybody else.
+- A worker runs by name only the tests of its own change and leaves whole packages to the required checks. A space whose worker or reviewer instruction was never edited gets the new text with the server update.
+- A review no longer sends work back for the worker's report or for a wish about process or length: such a finding is recorded and does not block. A space whose reviewer instruction was never edited gets the new text with the server update.
+- The host of a supervisor waits for its news itself and wakes the session once it is idle, with everything that came in one message; the session no longer runs `teuet l3 wait`, which stays for one that nobody hosts and no longer returns when an alert that stands already only changes its count. Update the server before the hosts: the first wait starts at the new `cursor` of the brief.
 ### Fixed
 
 - With `isolate_user_config`, a Codex session can be resumed: a repair, a follow-up question or a returned worker continues where it stopped.
@@ -28,6 +33,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **What the supervisor spent on an item.** `teuet show` sets a hosted supervisor's tokens beside those of the workers, `teuet status` notes an item where they pass 30 percent, and one alert per item says so. Tokens without a ground stay "not assigned" in `teuet efficiency`.
+### Fixed
+
+- The guidance every supervisor gets asks for a human check only when the owner asked to judge the item, no longer for every document or visual.
+
+### Fixed
+
+- A new goal voids what L2 was woken for about the old one: its late answer no longer uses up a rework of the new goal or replaces the approach of its worker.
+- A delivery sent back by the merge or from outside gets the correction as its approach; the brief no longer repeats the settled findings of the round before.
 
 ## [0.4.0] - 2026-12-24
 

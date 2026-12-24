@@ -71,8 +71,9 @@ func TestNamedModelListedUnlistedAndBelowMinTier(t *testing.T) {
 		prior := domain.Run{ID: "prior", DossierID: &d.ID, Role: domain.RunWorker, Runtime: "alice-runtime", Model: &model, Effort: "high", NodeID: node.ID,
 			IntentRev: d.Intent.Rev, SessionID: "sess-1", EndedAt: &now, Outcome: &failed}
 		next := domain.Run{ID: "next", DossierID: &d.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev, QueuedAt: now.Add(-time.Minute),
-			RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer, SessionID: "sess-1", ResumeNodeID: node.ID, ResumeRunID: prior.ID}
+			RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer, ResumeNodeID: node.ID, ResumeRunID: prior.ID}
 		tx.runs[prior.ID], tx.runs[next.ID] = prior, next
+		tx.endsWith(prior, 1000)
 		pulled, err := New(&seqIDs{prefix: "nm"}).Pull(ctx, tx, PullRequest{NodeID: node.ID, Now: now.Add(time.Second)})
 		if err != nil || !pulled.Leased {
 			t.Fatalf("Pull: %+v err=%v", pulled, err)

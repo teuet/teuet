@@ -814,12 +814,6 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 			continue
 		}
 		binding := run
-		if run.LeaseEpoch == 0 && run.SessionID != "" && run.ResumeRunID != "" {
-			binding, err = c.tx.Run(c.ctx, run.ResumeRunID)
-			if err != nil {
-				return domain.Dossier{}, err
-			}
-		}
 		if binding.Runtime != "" || binding.ModelTier != nil {
 			binding.LeaseEpoch = 1
 		}

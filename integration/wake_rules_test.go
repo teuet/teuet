@@ -85,7 +85,7 @@ const lastMessage = "I need the name of the new flag"
 func (f ruleFleet) stop(node domain.ID, run domain.Run, commits ...domain.Artifact) {
 	f.t.Helper()
 	f.receipt(node, run, kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: "failure", ErrorMessage: lastMessage,
-		SessionID: "session-alice", Artifacts: commits, ChangedPaths: []string{"delivery.txt"}})
+		SessionID: "session-alice", ContextTokens: new(int64(1000)), Artifacts: commits, ChangedPaths: []string{"delivery.txt"}})
 }
 
 func (f ruleFleet) probe(node domain.ID, result domain.VerificationResult) {
@@ -315,9 +315,9 @@ func TestSilentRunAsksItsNode(t *testing.T) {
 }
 
 // A silence wake alone does not mark the run as ended for silence: if the worker reports fresh
-// activity and later loses its lease in the ordinary way, the replacement keeps both its worktree
-// and session-alice.
-func TestSilentRunRecoveredThenLeaseExpiresKeepsSession(t *testing.T) {
+// activity and later loses its lease in the ordinary way, the replacement keeps its worktree. The size
+// of the lost session is unknown, so a new one starts.
+func TestSilentRunRecoveredThenLeaseExpiresKeepsWorktree(t *testing.T) {
 	t.Parallel()
 	f := newRuleFleet(t)
 	worker := f.mustLease(alice, domain.RunWorker).Run
@@ -347,7 +347,8 @@ func TestSilentRunRecoveredThenLeaseExpiresKeepsSession(t *testing.T) {
 	f.mustLease(alice, domain.RunCoordinator)
 	next := f.mustLease(alice, domain.RunWorker)
 	equal(t, "keeps worktree", next.Run.ResumeRunID, worker.ID)
-	equal(t, "keeps session", next.Run.SessionID, "session-alice")
+	equal(t, "new session", next.Run.SessionID, "")
+	equal(t, "transfer reason", next.Transfer.Reason, "lease_expired")
 }
 
 // A worker that finishes its round on an earlier goal can fall silent too: the decision ends it.

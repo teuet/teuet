@@ -89,7 +89,7 @@ func BlockingText(findings []ReviewFinding) string {
 // RepairMaxLines bounds what a reviewer repairs itself, in changed lines outside tests (SPEC §4.4).
 const RepairMaxLines = 50
 
-// ReviewerRepair is the delivery a reviewer made of the one it judged, with what its commit changed.
+// ReviewerRepair is the delivery a reviewer made of the one it judged, with what it changed.
 type ReviewerRepair struct {
 	DeliverySHA256 Hash       `json:"delivery_sha256"`
 	Model          string     `json:"model"`

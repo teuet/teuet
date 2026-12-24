@@ -443,18 +443,15 @@ func defaultRouterStatePayload() domain.RouterStatePayload {
 	}
 }
 
-// defaultWorkerMethodDirective is the slow-genome method carried as worker brief-template content
-// (not a new kernel object or loop engine): self-verify before claiming delivery, pin and report the
-// exact commit SHA evidence is bound to, and drive required checks/probes green for that SHA with the
-// smallest root-cause fix plus a focused regression test, never bypassing a required check. The node
-// environment mention is informational text only; it names tooling without implementing or wiring it.
+// defaultWorkerMethodDirective is the method that a worker's brief carries. The required checks run
+// whole packages once, after the delivery, so the worker runs only the tests of its own change.
 const defaultWorkerMethodDirective = "Deliver the dossier goal and satisfy every required acceptance check. " +
-	"Method: self-verify against every dossier acceptance check before claiming delivery. " +
+	"Method: self-verify by reading and narrow tests that the goal is met. " +
+	"Run by name only the tests you wrote or changed and those that directly cover the lines you changed. " +
+	"Leave whole packages and their dependents, even as a check's command, to the required checks after the delivery. " +
+	"When one fails, repair it in this session with the smallest root-cause fix and a focused " +
+	"regression test; never bypass a required check. " +
 	"Pin and report the exact commit SHA your evidence is bound to. " +
-	"Drive every required check and probe green for that SHA: prefer the smallest root-cause fix, add a focused " +
-	"regression test, and never bypass a required check. " +
-	"Test narrowly: run only the tests of the packages you changed plus their direct dependents (reverse deps " +
-	"from go list -deps); leave the full suite to the verifier, which runs it once. " +
 	"Your run environment caps Go parallelism (GOMAXPROCS and GOFLAGS=-p) so concurrent runs share the node; " +
 	"do not override these caps. " +
 	"Do the work in this session: do not hand it to background sub-agents, since the run ends when this " +
@@ -466,18 +463,58 @@ const defaultWorkerMethodDirective = "Deliver the dossier goal and satisfy every
 // finding, and L0 decides from them what blocks (SPEC §4.4).
 const defaultReviewerDirective = "Report only problems that this change introduces or parts of the goal that it leaves undone. " +
 	"Do not demand more rigour than the rest of the repository shows. When nothing is worth fixing, approve without findings. " +
-	"Do not run the whole test suite: the required checks run it. Run only a test that proves a specific finding."
+	"A finding is about the delivered content; a file or result that the goal asks for as its outcome is content. " +
+	"What concerns only the worker's report, or a wish about how the work is done or how long it is, has the effect other, " +
+	"even when the goal states it: it is recorded and never blocks. " +
+	"Run no tests that a check has already run on this commit, only a single one to prove a finding."
 
-// formerReviewerDirectives are the defaults that ledgers were created with. A pack that still holds one
-// was never changed by a person and reads as the present default.
-var formerReviewerDirectives = []string{
-	"Review the latest delivery for P0/P1 defects with concrete production failure scenarios.",
-	"Reject only when the goal or a required check is not met, or when ordinary use of this " +
-		"change fails, loses data or weakens security. A failure that needs a chain of unusual steps, or a state that no " +
-		"release ever had, is a note and does not block. If an earlier review of this goal revision exists: say for each of " +
-		"its findings whether it is settled, then review only what changed since; anything else is a note. Do not run " +
-		"the whole test suite: the required checks run it. Run only a test that proves a specific finding.",
+// formerDirectives are the defaults that ledgers were created with. A pack that still holds one
+// was never changed by a person and reads as the present default of that role.
+var formerDirectives = map[domain.RunRole][]string{
+	domain.RunWorker: {
+		"Deliver the dossier goal and satisfy every required acceptance check.",
+		formerWorkerMethod + formerWorkerTooling,
+		formerWorkerMethod +
+			"Test narrowly: run only the tests of the packages you changed plus their direct dependents (reverse deps " +
+			"from go list -deps); leave the full suite to the verifier, which runs it once. " +
+			"Your run environment caps Go parallelism (GOMAXPROCS and GOFLAGS=-p) so concurrent runs share the node; " +
+			"do not override these caps. " +
+			"Do the work in this session: do not hand it to background sub-agents, since the run ends when this " +
+			"session ends and a waiting session makes no progress. " +
+			formerWorkerTooling,
+	},
+	domain.RunReviewer: {
+		"Review the latest delivery for P0/P1 defects with concrete production failure scenarios.",
+		"Reject only when the goal or a required check is not met, or when ordinary use of this " +
+			"change fails, loses data or weakens security. A failure that needs a chain of unusual steps, or a state that no " +
+			"release ever had, is a note and does not block. If an earlier review of this goal revision exists: say for each of " +
+			"its findings whether it is settled, then review only what changed since; anything else is a note. Do not run " +
+			"the whole test suite: the required checks run it. Run only a test that proves a specific finding.",
+		"Report only problems that this change introduces or parts of the goal that it leaves undone. " +
+			"Do not demand more rigour than the rest of the repository shows. When nothing is worth fixing, approve without findings. " +
+			"Do not run the whole test suite: the required checks run it. Run only a test that proves a specific finding.",
+		"Report only problems that this change introduces or parts of the goal that it leaves undone. " +
+			"Do not demand more rigour than the rest of the repository shows. When nothing is worth fixing, approve without findings. " +
+			"Run no tests that a check has already run on this commit, only a single one to prove a finding.",
+	},
 }
+
+const (
+	formerWorkerMethod = "Deliver the dossier goal and satisfy every required acceptance check. " +
+		"Method: self-verify against every dossier acceptance check before claiming delivery. " +
+		"Pin and report the exact commit SHA your evidence is bound to. " +
+		"Drive every required check and probe green for that SHA: prefer the smallest root-cause fix, add a focused " +
+		"regression test, and never bypass a required check. "
+	formerWorkerTooling = "Your node environment provides symbol-navigation and code-graph tooling for exploring the codebase; use it " +
+		"to find definitions, call sites, and usages before editing."
+)
+
+// checkKindRule says which kind of check a requirement gets. Ledgers created earlier hold
+// formerCheckKindRule in their coordinator template, which reads as the present rule.
+const (
+	checkKindRule       = "a probe for all that a command can check, and kind human only when the owner asked to judge the item"
+	formerCheckKindRule = "a probe, or kind human for docs or visuals"
+)
 
 // defaultReviewFindingQualityLens is the one seeded review lens encoding the finding-quality
 // standard for the independent reviewer: every finding names a trigger, a mechanism, and an
@@ -523,7 +560,7 @@ func defaultPolicyPackPayload() domain.PolicyPackPayload {
 			domain.RunReviewer: defaultReviewerDirective,
 			domain.RunCoordinator: "Decide from scoped dossier evidence, and escalate_intent when unsure. " +
 				"When a worker stopped because the goal contradicts itself, the repository rules, or the existing schema, use escalate_intent to escalate to the supervisor with the worker's reason instead of ordering the same work again. " +
-				"Every numbered requirement in an intent needs its own required check: a probe, or kind human for docs or visuals; a check already passing on main is a guard, not fail-on-base. " +
+				"Every numbered requirement in an intent needs its own required check: " + checkKindRule + "; a check already passing on main is a guard, not fail-on-base. " +
 				"For external CLI or API requirements, include a real captured output sample in the intent; workers must not invent interfaces. " +
 				"Batch related fixes in the same files into one item. " +
 				"Choose tiers honestly: mid by default, low for S or mechanical rebase, high or strong only for genuinely hard design. " +

@@ -996,6 +996,28 @@ func TestL3WaitGathersFindingsButNoDanger(t *testing.T) {
 	}
 }
 
+// TestL3WaitStandingAlertIsNoNews: one more item in it wakes nobody, more urgency does.
+func TestL3WaitStandingAlertIsNoNews(t *testing.T) {
+	f := newL2Fixture(t)
+	one := f.d
+	other := unwrap(f.svc.CreateDossier(t.Context(), owner, domain.DossierDraft{KRID: one.KRID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Another"}}))(t)
+	alert := func(tier domain.InboxTier, message string, items ...domain.ID) int {
+		t.Helper()
+		cursor := f.outboxCursor()
+		f.write(t, func(c command) error {
+			_, err := c.upsertOperationalAlert(domain.AlertLoop, "loop:"+string(one.ID), owner.ID, tier, message, items, nil)
+			return err
+		})
+		if f.outboxCursor() == cursor {
+			t.Fatal("the alert recorded no event")
+		}
+		return waitCheckNow(t, f.svc, owner.ID, cursor).Count
+	}
+	equal(t, "opened", alert(domain.InboxP1, "failed 3 times", one.ID), 1)
+	equal(t, "another item", alert(domain.InboxP1, "failed 4 times", one.ID, other.ID), 0)
+	equal(t, "more urgent", alert(domain.InboxP0, "failed 5 times", one.ID, other.ID), 1)
+}
+
 func TestL3WaitAwaitedItemThatGoesOn(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

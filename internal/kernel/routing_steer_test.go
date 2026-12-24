@@ -172,10 +172,14 @@ func TestGoalSteerFinishesRoundAndResumes(t *testing.T) {
 				equal(t, "new round waits", vendor, "")
 			}
 			actor := domain.Principal{ID: run.NodeID, Kind: domain.PrincipalNode}
-			_, err := f.svc.RecordReceipt(f.ctx, actor, bundleReceipt(t, run, "old goal result"))
+			old := bundleReceipt(t, run, "old goal result")
+			old.SessionID, old.ContextTokens = run.SessionID, ptr(int64(1000))
+			_, err := f.svc.RecordReceipt(f.ctx, actor, old)
 			if now {
 				equal(t, "worker ended", result.EndedRuns[0], run.ID)
 				equal(t, "old receipt fenced", errors.Is(err, ErrStaleEpoch), true)
+				unwrap(f.svc.RecordReceipt(f.ctx, actor, RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch,
+					Outcome: domain.RunCancelled, SessionID: run.SessionID, Tokens: ptr(int64(5000)), ContextTokens: ptr(int64(1000))}))(t)
 			} else {
 				check(t, err)
 			}
@@ -184,13 +188,9 @@ func TestGoalSteerFinishesRoundAndResumes(t *testing.T) {
 			equal(t, "old delivery excluded", revised.Delivery == nil, true)
 			next, _ := f.lease(t)
 			equal(t, "previous worktree source", next.ResumeRunID, run.ID)
-			if now {
-				equal(t, "same session", next.SessionID, run.SessionID)
-				if !strings.Contains(next.ResumeBriefDelta, d.Intent.Goal) || !strings.Contains(next.ResumeBriefDelta, revised.Intent.Goal) {
-					t.Fatalf("brief delta %q lacks both goals", next.ResumeBriefDelta)
-				}
-			} else {
-				equal(t, "new session after finished round", next.SessionID, "")
+			equal(t, "same session", next.SessionID, run.SessionID)
+			if !strings.Contains(next.ResumeBriefDelta, d.Intent.Goal) || !strings.Contains(next.ResumeBriefDelta, revised.Intent.Goal) {
+				t.Fatalf("brief delta %q lacks both goals", next.ResumeBriefDelta)
 			}
 		})
 	}

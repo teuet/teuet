@@ -19,6 +19,29 @@ import (
 	"github.com/teuet/teuet/plugins/runtime/internal"
 )
 
+// TestSessionSizeIsTheLastStep: the size is what the last step of the run itself read and wrote, not
+// the sum of the steps and not that of a subagent.
+func TestSessionSizeIsTheLastStep(t *testing.T) {
+	step := func(parent string, cached int) string {
+		return fmt.Sprintf(`{"type":"assistant","parent_tool_use_id":%s,"message":{"content":[],"usage":{"input_tokens":2,"cache_creation_input_tokens":30,"cache_read_input_tokens":%d,"output_tokens":5}}}`, parent, cached)
+	}
+	stream := strings.Join([]string{step("null", 1000), step("null", 2000), step(`"toolu_1"`, 70000),
+		`{"type":"result","subtype":"success","result":"ok","usage":{"input_tokens":73111,"output_tokens":15}}`}, "\n")
+	bin := writeScript(t, t.TempDir(), "claude", "#!/bin/sh\ncat <<'EOF'\n"+stream+"\nEOF\n")
+	var last *plugin.Usage
+	if err := (&claudeAdapter{binary: bin}).Start(t.Context(), plugin.StartRequest{CWD: t.TempDir()}, func(ev plugin.Event) error {
+		if ev.Usage != nil {
+			last = ev.Usage
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if last == nil || last.Context == nil || *last.Context != 2037 {
+		t.Fatalf("last usage = %+v, want a session of 2037 tokens", last)
+	}
+}
+
 func TestCostIsEmittedBeforeChildExit(t *testing.T) {
 	dir := t.TempDir()
 	script := `printf '%s\n' '{"type":"result","subtype":"success","total_cost_usd":0.5}'

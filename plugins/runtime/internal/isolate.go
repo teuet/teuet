@@ -88,19 +88,32 @@ func IsolatedCodexHome(realHome, sessionID string) (home string, cleanup func(),
 func codexSessions(realHome, sessionID string) (string, error) {
 	store := filepath.Join(realHome, "teuet-sessions")
 	if sessionID = strings.TrimSpace(sessionID); sessionID != "" {
-		// codex writes <year>/<month>/<day>/rollout-<time>-<session id>.jsonl.
-		found, err := filepath.Glob(filepath.Join(store, "*", "*", "*", "*", "rollout-*"+sessionID+"*"))
-		if err != nil {
-			return "", err
-		}
-		if len(found) > 0 {
-			return filepath.Join(found[0], "..", "..", "..", ".."), nil
+		if found := codexSessionFile(filepath.Join(store, "*"), sessionID); found != "" {
+			return filepath.Join(found, "..", "..", "..", ".."), nil
 		}
 	}
 	if err := os.MkdirAll(store, 0o700); err != nil {
 		return "", err
 	}
 	return os.MkdirTemp(store, "")
+}
+
+// CodexSessionFile returns the file codex keeps for sessionID, or none.
+func CodexSessionFile(env map[string]string, sessionID string) string {
+	dir := "sessions"
+	if IsolateUserConfig(env) {
+		dir = "teuet-sessions/*"
+	}
+	return codexSessionFile(filepath.Join(CodexHome(env), dir), sessionID)
+}
+
+// codexSessionFile knows that codex writes <year>/<month>/<day>/rollout-<time>-<session id>.jsonl.
+func codexSessionFile(sessions, sessionID string) string {
+	found, _ := filepath.Glob(filepath.Join(sessions, "*", "*", "*", "rollout-*"+sessionID+"*"))
+	if sessionID == "" || len(found) == 0 {
+		return ""
+	}
+	return found[0]
 }
 
 func copyFile(src, dst string) error {

@@ -117,7 +117,7 @@ type ReviewDisposition struct {
 	Reason         string                 `json:",omitempty"`
 	Conclusion     string                 `json:",omitempty"`
 	Findings       []domain.ReviewFinding `json:",omitempty"`
-	// Repair is what the reviewer's own commit, the delivery of its receipt, changed.
+	// Repair is what the reviewer changed between the reviewed delivery and that of its receipt.
 	Repair        []domain.FileStat `json:",omitempty"`
 	StillOnTarget *bool             `json:"still_on_target,omitempty"`
 }
@@ -142,6 +142,7 @@ type RunReceipt struct {
 	UsageScope             domain.UsageScope `json:"usage_scope,omitempty"`
 	Tokens                 *int64
 	TokensBeforeFirstWrite *int64 `json:"tokens_before_first_write,omitempty"`
+	ContextTokens          *int64 `json:"context_tokens,omitempty"` // what the session holds at its end (SPEC §8.7)
 	Cost                   *float64
 	CostBasis              *domain.Basis
 	SessionID              string

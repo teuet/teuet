@@ -41,8 +41,8 @@ test:
 	$(GO) test ./...
 
 .PHONY: test-race
-test-race:
-	$(GO) test -race ./...
+test-race: # the kernel package alone comes close to go test's default timeout of 10 minutes
+	$(if $(PART),GO="$(GO)" sh scripts/test-part.sh $(PART),$(GO) test ./...) -race -timeout 20m
 
 .PHONY: lint
 lint:
@@ -95,7 +95,7 @@ help:
 	@echo '  check      gofmt + go vet + go test (the gate)'
 	@echo '  build      static binary (CGO_ENABLED=0 -trimpath) into ./bin/teuet'
 	@echo '  test       go test ./...'
-	@echo '  test-race  go test -race ./...'
+	@echo '  test-race  go test -race ./..., or one part of it, e.g. PART=2/4'
 	@echo '  lint       gofmt -l + go vet ./...'
 	@echo '  cross      teuet + runtime adapters ($(RUNTIMES)) for $(PLATFORMS) into ./dist + SHA256SUMS'
 	@echo '  release    like cross, but one tarball per platform (what install.sh downloads)'

@@ -25,7 +25,7 @@ A change that breaks one of these is rejected, however good its code is. Reviewe
 ## Working rules
 
 - `docs/SPEC.md` is normative for behavior; `docs/DESIGN.md` for intent; `docs/ROADMAP.md` for what is done and what comes next. Design rationale for individual features lives in `docs/notes/`.
-- Inside a fleet run, a worker or reviewer runs gofmt, vet and tests for the changed packages and their reverse dependencies, plus the item's own checks. Do not run `make check` there and do not chase a moving `main`: the merge step rebases, and CI runs the full suite per batch.
+- In fleet runs, workers run gofmt and run by name only new or edited tests or those directly covering changed lines. Required checks handle vet, whole packages and reverse dependencies after delivery. Workers fix failures in-session. Reviewers run at most one test to prove a finding if no check ran it on that commit.
 - Otherwise build with `go build ./...` and run `make check` for gofmt, vet, and tests (with the local Go install: `make check GO="$HOME/.local/go/bin/go"`). Postgres tests run when `TEUET_PG_URL` is set; run them, and `-race`, before any release.
 - Keep dependencies lean: Go standard library plus `modernc.org/sqlite` and `github.com/jackc/pgx/v5` only.
 - Migrations are append-only from the baseline: `0001_baseline.sql` in `internal/store/migrations` and `internal/store/pgmigrations` is the current schema, squashed once from the original incremental history; never edit a shipped file, including the baseline; name new files `YYYYMMDDHHMM_<what>.sql` (the minute written) in both directories.
@@ -37,7 +37,7 @@ A change that breaks one of these is rejected, however good its code is. Reviewe
 
 **Keep main green ahead of throughput.** A broken base wastes every dependent verification run. These rules govern maintenance of this repository.
 
-- **Per change**, tie each acceptance criterion to an executable check where possible. Test affected packages and reverse dependencies, including callers and test doubles of changed interfaces. For UI changes, exercise the affected browser flows.
+- **Per change**, automate acceptance checks where possible. Outside fleet runs, test affected packages, reverse dependencies, callers and test doubles. Exercise affected UI flows in a browser.
 - **Per batch**, integrate on the latest base and run the full suite once on the combined candidate. Reuse results only for matching trees, commands and environments. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CI](.github/workflows/ci.yml).
 - **Before publishing**, verify the candidate and check CI for the current remote main commit. Pending, missing or failed evidence blocks ordinary publication. Publish one batch at a time and confirm CI on it before the next. Deploy only a verified commit.
 - **On failure**, pause ordinary merges and publication, including automation. Preserve work in progress. Find the first failing revision, reproduce the failure and look for others. Verify the smallest repair independently. Resume only after main passes and the cause is addressed; a retry alone is no fix.

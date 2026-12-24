@@ -117,6 +117,7 @@ type Usage struct {
 	domain.TokenParts
 	Tokens           *int64        `json:"tokens,omitempty"`
 	BeforeFirstWrite *int64        `json:"before_first_write,omitempty"`
+	Context          *int64        `json:"context,omitempty"` // the last step alone: what the session holds
 	Cost             *float64      `json:"cost,omitempty"`
 	Basis            *domain.Basis `json:"basis,omitempty"`
 }

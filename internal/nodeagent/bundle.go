@@ -47,19 +47,20 @@ func (a *agent) workspacePath(dossierID, runID domain.ID) (string, error) {
 	return filepath.Join(base, domain.FleetPathSegment(string(dossierID)), domain.FleetPathSegment(string(runID)), "workspace"), nil
 }
 
-// resumeWorkspace returns the existing workspace directory of the most recent predecessor on
-// this node, if it is still on disk.
-func (a *agent) resumeWorkspace(dossierID domain.ID, candidates []domain.ID) (string, bool) {
-	for _, id := range candidates {
-		dir, err := a.workspacePath(dossierID, id)
+// earlierDir returns the most recent of the runs that still has a directory named sub on this node, and
+// that directory. An empty sub means all the run left.
+func (a *agent) earlierDir(dossierID domain.ID, runs []domain.ID, sub string) (domain.ID, string) {
+	for _, id := range runs {
+		workspace, err := a.workspacePath(dossierID, id)
 		if err != nil {
-			return "", false
+			break
 		}
+		dir := filepath.Join(filepath.Dir(workspace), sub)
 		if info, err := os.Stat(dir); err == nil && info.IsDir() {
-			return dir, true
+			return id, dir
 		}
 	}
-	return "", false
+	return "", ""
 }
 
 // workspace creates the empty directory of a run whose item names no repository or several. It lies where

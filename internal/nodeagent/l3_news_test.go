@@ -1,0 +1,303 @@
+package nodeagent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+)
+
+// newsHost hosts a fake session whose member has the outbox events, one wait answer for each.
+type newsHost struct {
+	*hostL3Supervisor
+	t       *testing.T
+	clock   *movingClock
+	events  []domain.WaitInboxResult
+	open    []domain.WaitNotice
+	journal string
+	status  string
+	wakeErr error
+	wakes   []string
+}
+
+func newNewsHost(t *testing.T) *newsHost {
+	h := &newsHost{t: t, clock: &movingClock{at: baseTime}, status: claudeIdle}
+	h.start(t.TempDir())
+	return h
+}
+
+// start replaces the hosting process; the events, the session and the state directory stay.
+func (h *newsHost) start(stateDir string) {
+	h.t.Helper()
+	pct := 80.0
+	sup := newTestHostL3SupervisorWithClock(h.t, h.clock,
+		func(context.Context) (*float64, bool, string) { return &pct, h.status == claudeIdle, "" },
+		func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{Content: h.journal}, nil }, "")
+	sup.cfg.StateDir = stateDir
+	sup.cfg.FormatL3News = func(res domain.WaitInboxResult) string {
+		var b strings.Builder
+		for _, line := range res.Summary {
+			fmt.Fprintf(&b, "  %s\n", line)
+		}
+		for _, n := range res.Notices {
+			fmt.Fprintf(&b, "  %s %s: %s\n", n.Kind, n.Handle, n.Text)
+		}
+		return b.String()
+	}
+	sup.brief = func(context.Context) (string, error) {
+		data, err := json.Marshal(domain.L3Brief{Cursor: int64(100 + len(h.events)), Words: h.open})
+		return string(data), err
+	}
+	sup.sessionStatus = func(context.Context) string { return h.status }
+	sup.waitNews = func(_ context.Context, cursor int64) (domain.WaitInboxResult, error) {
+		if next := int(cursor - 100); next < len(h.events) {
+			res := h.events[next]
+			res.Cursor = cursor + 1
+			return res, nil
+		}
+		return domain.WaitInboxResult{Cursor: cursor, TimedOut: true}, nil
+	}
+	sup.wakeOverride = func(_ context.Context, message string) error {
+		if h.wakeErr != nil {
+			return h.wakeErr
+		}
+		h.wakes = append(h.wakes, message)
+		return nil
+	}
+	if _, err := os.Stat(sup.newsPath()); os.IsNotExist(err) {
+		if _, err := sup.writeBrief(h.t.Context()); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	h.hostL3Supervisor = sup
+	h.tick()
+}
+
+func (h *newsHost) say(handle, text string) {
+	n := domain.WaitNotice{Kind: "word", Handle: handle, Text: text}
+	h.open = append(h.open, n)
+	h.events = append(h.events, domain.WaitInboxResult{Count: 1, Notices: []domain.WaitNotice{n}})
+}
+
+// tick is one heartbeat; the wait it opened has answered when it returns.
+func (h *newsHost) tick() error {
+	h.t.Helper()
+	h.clock.at = h.clock.at.Add(30 * time.Second)
+	_, _, _, err := h.hostL3Supervisor.tick(h.t.Context())
+	if h.waitAnswer != nil {
+		answer := <-h.waitAnswer
+		h.waitAnswer <- answer
+	}
+	return err
+}
+
+func (h *newsHost) ticks(d time.Duration) {
+	h.t.Helper()
+	for range d / (30 * time.Second) {
+		if err := h.tick(); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+}
+
+// woken checks the wakes since the last call by what each must contain.
+func (h *newsHost) woken(want ...[]string) {
+	h.t.Helper()
+	if len(h.wakes) != len(want) {
+		h.t.Fatalf("wakes = %q, want %d", h.wakes, len(want))
+	}
+	for i, texts := range want {
+		for _, text := range texts {
+			if strings.Count(h.wakes[i], text) != 1 {
+				h.t.Fatalf("wake = %q, want %q once", h.wakes[i], text)
+			}
+		}
+	}
+	h.wakes = nil
+}
+
+func TestIdleHostedSessionIsWokenOnce(t *testing.T) {
+	h := newNewsHost(t)
+	h.ticks(2 * time.Minute)
+	h.woken()
+	h.say("say-1", "Hold the release")
+	h.ticks(5 * time.Minute)
+	h.woken([]string{"word say-1: Hold the release"})
+}
+
+func TestBusyHostedSessionGetsAllNewsTogether(t *testing.T) {
+	h := newNewsHost(t)
+	h.status = "busy"
+	h.say("say-1", "First")
+	h.events = append(h.events, domain.WaitInboxResult{Count: 1, Summary: []string{"Second landed"}})
+	h.say("say-2", "Third")
+	h.ticks(time.Hour)
+	h.woken()
+	h.status = claudeIdle
+	h.ticks(2 * time.Minute)
+	h.woken([]string{"First", "Second landed", "Third"})
+}
+
+func TestFailedNewsWakeIsTriedAgain(t *testing.T) {
+	h := newNewsHost(t)
+	h.wakeErr = errors.New("no session")
+	h.say("say-1", "Hold")
+	h.ticks(30 * time.Second)
+	for range 2 {
+		if err := h.tick(); !errors.Is(err, h.wakeErr) {
+			t.Fatalf("tick: %v", err)
+		}
+	}
+	h.wakeErr = nil
+	h.ticks(2 * time.Minute)
+	h.woken([]string{"Hold"})
+}
+
+func TestRestartedHostKeepsTheNews(t *testing.T) {
+	h := newNewsHost(t)
+	h.status = "busy"
+	h.say("say-1", "Before the restart")
+	h.ticks(time.Minute)
+	h.events = append(h.events, domain.WaitInboxResult{Count: 1, Summary: []string{"While it was down"}})
+	h.start(h.cfg.StateDir)
+	h.ticks(time.Minute)
+	h.woken()
+	h.status = claudeIdle
+	h.ticks(time.Minute)
+	h.woken([]string{"Before the restart", "While it was down"})
+	h.start(h.cfg.StateDir)
+	h.ticks(5 * time.Minute)
+	h.woken()
+}
+
+func TestOpenWordIsSaidOnceMore(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		after func(*newsHost)
+		want  [][]string
+	}{
+		{"open", func(*newsHost) {}, [][]string{{"word say-1: Hold", "still open"}}},
+		{"closed", func(h *newsHost) { h.open = nil }, nil},
+		{"in the journal", func(h *newsHost) { h.journal = "Release: see say-1." }, nil},
+		{"no journal yet", func(h *newsHost) {
+			fakeTeuet(h.t, `echo "teuet: not found: no journal for alice (current version is 0)" >&2; exit 1`)
+			h.hostL3Supervisor.journal = l3CLI{member: "alice"}.journal
+		}, [][]string{{"word say-1: Hold", "still open"}}},
+		{"another in the journal", func(h *newsHost) { h.journal = "see say-10" }, [][]string{{"say-1: Hold"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newNewsHost(t)
+			h.say("say-1", "Hold")
+			h.ticks(time.Minute)
+			h.woken([]string{"Hold"})
+			tc.after(h)
+			h.ticks(9 * time.Minute)
+			h.status = "busy" // a turn starts the ten minutes again
+			h.ticks(time.Minute)
+			h.status = claudeIdle
+			h.ticks(9 * time.Minute)
+			h.woken()
+			h.ticks(2 * time.Minute)
+			h.woken(tc.want...)
+			h.ticks(time.Hour)
+			h.woken()
+		})
+	}
+}
+
+func TestNewsWithUnknownStatusWaitsButNeverIntoACompaction(t *testing.T) {
+	h := newNewsHost(t)
+	h.status = ""
+	h.ticks(5 * time.Minute)
+	h.say("say-1", "First")
+	h.ticks(2 * time.Minute)
+	h.woken()
+	h.ticks(time.Minute)
+	h.woken([]string{"First"})
+
+	h.say("say-2", "Second")
+	if err := h.sendWake(t.Context(), compactCommand); err != nil {
+		t.Fatal(err)
+	}
+	h.wakes = nil
+	h.ticks(3 * time.Minute)
+	h.woken()
+	h.ticks(90 * time.Second)
+	h.woken([]string{"Second"})
+
+	h.attentionProbe = func(context.Context) domain.L3AttentionKind { return domain.L3AttentionAwaitingApproval }
+	h.say("say-3", "Third")
+	h.ticks(time.Hour)
+	h.woken() // the text would answer the prompt
+}
+
+func TestNewsMessageLimits(t *testing.T) {
+	var lines []string
+	for i := range 100 {
+		lines = append(lines, fmt.Sprintf("  line %d.", i))
+	}
+	got := strings.Split(newsMessage(l3NewsHeader, lines), "\n")
+	if len(got) != l3NewsMaxLines || !strings.Contains(got[59], "42 more lines") || got[58] != "  line 57." {
+		t.Fatalf("%d lines, end %q", len(got), got[len(got)-2:])
+	}
+	if got := strings.Split(newsMessage(l3NewsHeader, lines[:59]), "\n"); len(got) != 60 || got[59] != "  line 58." {
+		t.Fatalf("59 lines are cut: %q", got[len(got)-1])
+	}
+	long := newsMessage(l3NewsHeader, []string{strings.Repeat("ü", 20_000), "next"})
+	if len(long) > l3NewsMaxBytes+100 || !strings.Contains(long, "…") {
+		t.Fatalf("long line gives %d bytes", len(long))
+	}
+	secret := "AKIA" + strings.Repeat("A", 16)
+	if strings.Contains(newsMessage(l3NewsHeader, []string{"key " + secret}), secret) {
+		t.Fatal("the message carries a secret")
+	}
+}
+
+// fakeTeuet puts a shell script in the place of the teuet on PATH.
+func fakeTeuet(t *testing.T, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "teuet"), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(filepath.ListSeparator)+os.Getenv("PATH"))
+}
+
+// TestHostRunsTheWaitOfTheLedger covers the command line and both ways the wait ends.
+func TestHostRunsTheWaitOfTheLedger(t *testing.T) {
+	fakeTeuet(t, `
+[ "$*" = "--home /host l3 wait --after 7 --json --owner alice" ] && echo '{"cursor":8,"count":1}' && exit 0
+[ "$*" = "--home /host l3 wait --after 8 --json --owner alice" ] && echo '{"cursor":9,"timed_out":true}' && exit 3
+echo refused >&2; exit 1`)
+	l3 := l3CLI{target: []string{"--home", "/host"}, member: "alice"}
+	var cursors []int64
+	for cursor := int64(7); cursor < 9; {
+		res, err := l3.wait(t.Context(), cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cursor = res.Cursor
+		cursors = append(cursors, cursor)
+	}
+	if !slices.Equal(cursors, []int64{8, 9}) {
+		t.Fatalf("cursors = %v", cursors)
+	}
+	if _, err := l3.wait(t.Context(), 9); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("failed wait: %v", err)
+	}
+}
+
+func TestHostReportsAnUnreadableJournal(t *testing.T) {
+	fakeTeuet(t, "echo refused >&2; exit 1")
+	if _, err := (l3CLI{member: "alice"}).journal(t.Context()); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("journal: %v", err)
+	}
+}

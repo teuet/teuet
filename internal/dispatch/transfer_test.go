@@ -12,7 +12,7 @@ import (
 func TestWorkerContinuationRule(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
-	t.Run("rejected twice gives three rounds in one worktree each with a new session", func(t *testing.T) {
+	t.Run("rejected twice gives three rounds in one worktree", func(t *testing.T) {
 		tx, d, node, pool := seedBasicFixture(now)
 		pool.Models = []string{"model-a"}
 		tx.pools[pool.ID] = pool
@@ -38,7 +38,7 @@ func TestWorkerContinuationRule(t *testing.T) {
 			ID: "v-1", DossierID: d.ID, IntentRev: d.Intent.Rev, Decision: domain.DecisionReject, Reason: "bob found gap 1", CreatedAt: end1.Add(time.Second),
 		})
 
-		// Round 2: same worktree, new session, keeps runtime/model/effort.
+		// Round 2: same worktree, keeps runtime/model/effort.
 		enq2, err := s.Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromRework, Pools: []domain.PoolSnapshot{pool}, Now: end1.Add(2 * time.Second)})
 		if err != nil || !enq2.Queued {
 			t.Fatalf("Enqueue r2 = %+v, %v", enq2, err)
@@ -62,7 +62,7 @@ func TestWorkerContinuationRule(t *testing.T) {
 			ID: "v-2", DossierID: d.ID, IntentRev: d.Intent.Rev, Decision: domain.DecisionReject, Reason: "bob found gap 2", CreatedAt: end2.Add(time.Second),
 		})
 
-		// Round 3: still same worktree chain [r2, r1], new session.
+		// Round 3: still same worktree chain [r2, r1].
 		enq3, err := s.Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromRework, Pools: []domain.PoolSnapshot{pool}, Now: end2.Add(2 * time.Second)})
 		if err != nil || !enq3.Queued {
 			t.Fatalf("Enqueue r3 = %+v, %v", enq3, err)
@@ -76,85 +76,6 @@ func TestWorkerContinuationRule(t *testing.T) {
 		}
 		if len(pull3.Transfer.WorktreeRunIDs) != 2 || pull3.Transfer.WorktreeRunIDs[0] != r2.ID || pull3.Transfer.WorktreeRunIDs[1] != r1.ID {
 			t.Fatalf("r3 worktree chain = %v, want [%s %s]", pull3.Transfer.WorktreeRunIDs, r2.ID, r1.ID)
-		}
-	})
-
-	t.Run("interrupted round and failed check continue the session", func(t *testing.T) {
-		ctx := t.Context()
-
-		// Lost lease continues session with non-empty delta.
-		tx, d, node, pool := seedBasicFixture(now)
-		lost := domain.RunLeaseLost
-		end := now.Add(time.Minute)
-		tx.runs["w1"] = domain.Run{
-			ID: "w1", DossierID: &d.ID, Role: domain.RunWorker, NodeID: node.ID, Runtime: pool.Runtime,
-			IntentRev: d.Intent.Rev, SessionID: "sess-1", QueuedAt: now, EndedAt: &end, Outcome: &lost,
-		}
-		tx.audit = append(tx.audit, domain.AuditRow{Kind: domain.EventRunLeaseLost, EntityID: "w1", DossierID: &d.ID, At: end})
-		enq, err := New(&seqIDs{prefix: "ll"}).Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromScheduled, Pools: []domain.PoolSnapshot{pool}, Now: end.Add(time.Second)})
-		if err != nil || !enq.Queued || enq.Run.SessionID != "sess-1" || enq.Run.ResumeRunID != "w1" || strings.TrimSpace(enq.Run.ResumeBriefDelta) == "" {
-			t.Fatalf("lost lease enqueue = %+v, %v", enq.Run, err)
-		}
-
-		// Failed check on delivery continues session with failing check in delta.
-		tx2, d2, node2, pool2 := seedBasicFixture(now)
-		done := domain.RunSucceeded
-		hash := domain.Hash(strings.Repeat("a", 64))
-		d2.Delivery = &domain.Delivery{ArtifactSHA256: hash, IntentRev: d2.Intent.Rev}
-		tx2.dossiers[d2.ID] = d2
-		tx2.runs["w1"] = domain.Run{
-			ID: "w1", DossierID: &d2.ID, Role: domain.RunWorker, NodeID: node2.ID, Runtime: pool2.Runtime,
-			IntentRev: d2.Intent.Rev, SessionID: "sess-chk", QueuedAt: now, EndedAt: &end, Outcome: &done,
-		}
-		tx2.probes = append(tx2.probes, domain.ProbeResult{
-			DossierID: d2.ID, IntentRev: d2.Intent.Rev, DeliverySHA256: hash, CheckID: "chk-1", Result: domain.VerificationFail,
-		})
-		enq2, err := New(&seqIDs{prefix: "fc"}).Enqueue(ctx, tx2, EnqueueRequest{DossierID: d2.ID, Role: domain.RunWorker, Provenance: domain.RunFromRework, Pools: []domain.PoolSnapshot{pool2}, Now: end.Add(time.Second)})
-		if err != nil || !enq2.Queued || enq2.Run.SessionID != "sess-chk" || !strings.Contains(enq2.Run.ResumeBriefDelta, "chk-1") {
-			t.Fatalf("failed check enqueue = %+v, %v", enq2.Run, err)
-		}
-	})
-
-	t.Run("refused and silent sessions are not continued but worktree is", func(t *testing.T) {
-		ctx := t.Context()
-		for _, tc := range []struct {
-			name   string
-			reason string
-			msg    string
-		}{
-			{"refused", "refused", "safety refusal"},
-			{"silent", "environment", domain.RunSilentPrefix + ": quiet"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				tx, d, node, pool := seedBasicFixture(now)
-				pool2 := pool
-				pool2.ID, pool2.Runtime, pool2.Vendor = "pool-2", "claude", "anthropic"
-				node.Runtimes = []string{pool.Runtime, pool2.Runtime}
-				tx.nodes[node.ID] = node
-				tx.pools[pool2.ID] = pool2
-				pools := []domain.PoolSnapshot{pool, pool2}
-				failed := domain.RunFailed
-				end := now.Add(time.Minute)
-				tx.runs["w1"] = domain.Run{
-					ID: "w1", DossierID: &d.ID, Role: domain.RunWorker, NodeID: node.ID, Runtime: pool.Runtime, PoolID: pool.ID,
-					IntentRev: d.Intent.Rev, SessionID: "sess-bad", QueuedAt: now, EndedAt: &end, Outcome: &failed,
-				}
-				rawMsg, _ := json.Marshal(tc.msg)
-				tx.audit = append(tx.audit, domain.AuditRow{
-					Kind: domain.EventRunCompleted, EntityID: "w1", DossierID: &d.ID, At: end,
-					Detail: domain.EventDetail{
-						ReasonCode: tc.reason,
-						Changes:    []domain.FieldChange{{Field: domain.ReceiptErrorMessageField, After: rawMsg}},
-					},
-				})
-				enq, err := New(&seqIDs{prefix: "rs"}).Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromScheduled, Pools: pools, Now: end.Add(time.Second)})
-				if err != nil || !enq.Queued {
-					t.Fatalf("Enqueue = %+v, %v", enq, err)
-				}
-				if enq.Run.SessionID != "" || enq.Run.ResumeRunID != "w1" || enq.Run.ResumeNodeID != node.ID {
-					t.Fatalf("run = %+v, want worktree kept without session", enq.Run)
-				}
-			})
 		}
 	})
 

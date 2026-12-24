@@ -12,7 +12,7 @@ import (
 // TestStandardDossierWorkerBriefCarriesMethodDirective proves that the end-to-end rendered brief
 // a worker run leases, for a standard dossier with no custom policy_pack, now carries the
 // policy_pack-seeded method directive: self-verify before claiming delivery, pin and report the
-// exact commit SHA, and drive required checks/probes green for that SHA (smallest root-cause fix,
+// exact commit SHA, and repair a failed check (smallest root-cause fix,
 // a regression test, never bypass a required check). This is additive brief content; no new
 // kernel object, dossier state, or control-flow path is involved.
 func TestStandardDossierWorkerBriefCarriesMethodDirective(t *testing.T) {

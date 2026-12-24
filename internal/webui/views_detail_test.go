@@ -34,7 +34,6 @@ type detailFixture struct {
 type detailPost struct {
 	Path string
 	Body map[string]any
-	At   time.Time
 }
 
 func (f *detailFixture) postsNow() []detailPost {
@@ -427,7 +426,7 @@ func (f *detailFixture) start(t *testing.T) *httptest.Server {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.mu.Lock()
-		f.posts = append(f.posts, detailPost{r.URL.Path, body, time.Now()})
+		f.posts = append(f.posts, detailPost{r.URL.Path, body})
 		mode := f.mode
 		hold := f.holdWrite
 		f.mu.Unlock()

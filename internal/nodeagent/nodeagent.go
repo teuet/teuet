@@ -297,6 +297,11 @@ type Config struct {
 	StateDir string
 	// Stderr receives operator-facing warnings (such as hosted-L3 startup errors); defaults to os.Stderr.
 	Stderr io.Writer
+	// CLITarget holds the global `teuet` flags that select the home and server of this process,
+	// for the commands the host of an L3 runs.
+	CLITarget []string
+	// FormatL3News renders the lines `teuet l3 wait` prints, for the wake of a hosted L3 (SPEC §8.3).
+	FormatL3News func(domain.WaitInboxResult) string
 	// Version is this node's own currently running release version (SPEC requirement 1-4),
 	// e.g. "v0.2.0", wired from the same build stamp `teuet version` reports. Empty skips
 	// every self-upgrade check below: a node built without a release version only ever

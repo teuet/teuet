@@ -10,10 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/coord"
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -76,12 +74,14 @@ func (r *scriptRuntime) invoke(ctx context.Context, req plugin.StartRequest, res
 	return r.handler(ctx, req, resumed, emit)
 }
 
-func (r *scriptRuntime) workerCalls() []recordedInvocation {
+func (r *scriptRuntime) workerCalls() []recordedInvocation { return r.callsOf(domain.RunWorker) }
+
+func (r *scriptRuntime) callsOf(role domain.RunRole) []recordedInvocation {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []recordedInvocation
 	for _, c := range r.calls {
-		if c.role == string(domain.RunWorker) {
+		if c.role == string(role) {
 			out = append(out, c)
 		}
 	}
@@ -147,7 +147,7 @@ func coordPatchOutput(t *testing.T, prompt string) string {
 func TestWorkerContinuationEndToEnd(t *testing.T) {
 	t.Parallel()
 
-	t.Run("two rejections give three worker starts in one directory each with a new session", func(t *testing.T) {
+	t.Run("two rejections go on in the session of the author and of the reviewer", func(t *testing.T) {
 		t.Parallel()
 		f := newFleet(t)
 		f.setCap(1000)
@@ -169,11 +169,13 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 		check(t, err)
 
 		var workerRound, reviewRound int
+		var heads []string // the commit each review saw
 		rt := &scriptRuntime{handler: func(ctx context.Context, req plugin.StartRequest, _ bool, emit func(plugin.Event) error) error {
 			switch req.Env["TEUET_RUN_ROLE"] {
 			case string(domain.RunWorker):
 				workerRound++
-				_ = emit(plugin.Event{SessionID: fmt.Sprintf("sess-alice-%d", workerRound)})
+				_ = emit(plugin.Event{SessionID: "sess-alice"})
+				_ = emit(plugin.Event{Usage: &plugin.Usage{Context: new(int64(1000))}})
 				if err := runSh(ctx, req.CWD, fmt.Sprintf(`echo "round %d" >> work.txt && git add work.txt && git commit --quiet -m "round %d"`, workerRound, workerRound)); err != nil {
 					return err
 				}
@@ -181,8 +183,14 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 				return emit(plugin.Event{Exit: &plugin.ExitEvent{}})
 			case string(domain.RunReviewer):
 				reviewRound++
+				_ = emit(plugin.Event{SessionID: "sess-bob"})
+				_ = emit(plugin.Event{Usage: &plugin.Usage{Context: new(int64(1000))}})
+				reviewer := gitRepo{t: t, root: req.CWD}
+				heads = append(heads, reviewer.run("rev-parse", "HEAD"))
+				equal(t, "clean directory", reviewer.run("status", "--porcelain", "--ignored"), "")
+				check(t, os.WriteFile(filepath.Join(req.CWD, "left-behind.txt"), nil, 0o600))
 				if reviewRound <= 2 {
-					_ = emit(plugin.Event{Output: fmt.Sprintf("Finding: ordinary | goal_unmet | 1 | work.txt:1 | bob asks for round %d\nReview-Disposition: request_changes", reviewRound+1)})
+					_ = emit(plugin.Event{Output: fmt.Sprintf("Finding: ordinary | goal_unmet | 99 | work.txt:1 | bob asks for round %d\nReview-Disposition: request_changes", reviewRound+1)})
 				} else {
 					_ = emit(plugin.Event{Output: "Checked work.txt:1.\nReview-Disposition: approve"})
 				}
@@ -197,7 +205,7 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 		ag := newTransferAgent(t, f, node.ID, map[domain.ID]string{repo.ID: g.root}, rt)
 
 		for range 20 {
-			f.advance(dispatch.QuotaWaitWindow + time.Minute)
+			f.advance(coord.CoalesceWindow)
 			f.reportProbe(node.ID, "pool-1", 99, true, "", nil)
 			f.sweep()
 			worked, err := ag.RunOnce(f.ctx())
@@ -223,18 +231,27 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 			}
 		}
 		equal(t, "worker starts", len(workers), 3)
-		for i, w := range workers {
-			if w.resumed || w.sessionID != "" {
-				t.Fatalf("worker round %d resumed=%v session=%q, want fresh session", i+1, w.resumed, w.sessionID)
+		reviews := rt.callsOf(domain.RunReviewer)
+		equal(t, "review rounds", len(reviews), 3)
+		for i := range 3 {
+			for session, call := range map[string]recordedInvocation{"sess-alice": workers[i], "sess-bob": reviews[i]} {
+				first := map[string]recordedInvocation{"sess-alice": workers[0], "sess-bob": reviews[0]}[session]
+				if call.resumed != (i > 0) || i > 0 && call.sessionID != session || call.cwd != first.cwd {
+					t.Fatalf("round %d = %+v, want it in session %s and directory %s", i+1, call, session, first.cwd)
+				}
 			}
-			if w.cwd != workers[0].cwd {
-				t.Fatalf("worker round %d cwd=%q, want %q", i+1, w.cwd, workers[0].cwd)
+			if i == 0 {
+				continue
+			}
+			if want := fmt.Sprintf("bob asks for round %d", i+1); !strings.Contains(workers[i].prompt, want) || !strings.Contains(reviews[i].prompt, want) {
+				t.Fatalf("round %d leaves out the finding %q:\n%s\n%s", i+1, want, workers[i].prompt, reviews[i].prompt)
+			}
+			for _, want := range []string{"This is the session of your last review", "git diff " + heads[i-1] + " " + heads[i]} {
+				if !strings.Contains(reviews[i].prompt, want) {
+					t.Fatalf("review %d lacks %q:\n%s", i+1, want, reviews[i].prompt)
+				}
 			}
 		}
-		if !strings.Contains(workers[1].prompt, "Transfer note from the earlier worker") || !strings.Contains(workers[2].prompt, "Transfer note from the earlier worker") {
-			t.Fatalf("rounds 2 and 3 must receive transfer notes")
-		}
-		equal(t, "review rounds", reviewRound, 3)
 		equal(t, "dossier state", f.dossier(d.ID).State, domain.DossierConfirmed)
 	})
 
@@ -272,6 +289,7 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 			}
 			workerRound++
 			_ = emit(plugin.Event{SessionID: "sess-alice-cont"})
+			_ = emit(plugin.Event{Usage: &plugin.Usage{Context: new(int64(1000))}})
 			switch workerRound {
 			case 1:
 				// Omit ready.txt so the required probe check fails.

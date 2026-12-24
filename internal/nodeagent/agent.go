@@ -298,36 +298,64 @@ func New(
 	}
 	a.initConfigWatch()
 	if cfg.HostL3 != nil {
-		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, renderL3Brief, readL3Journal, nil)
+		l3 := l3CLI{target: cfg.CLITarget, member: cfg.HostL3.Member}
+		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, l3.brief, l3.journal, nil)
 		a.hostL3.probe = claudeContextProbe(*cfg.HostL3, a.hostL3.observeUsage)
+		a.hostL3.waitNews = l3.wait
+		a.hostL3.sessionStatus = func(ctx context.Context) string { return claudeSessionStatus(ctx, cfg.HostL3.Member) }
 		a.hostL3.proof = rand.Text() + rand.Text()
 	}
 	return a
 }
 
-// renderL3Brief shells out to this node's own `teuet l3 brief --json`, the same JSON the
-// hosted session's brief file holds (SPEC §8.3, requirements 1 and 3), rather than duplicating
-// its shape here. It inherits node run's own environment (home, token, server target), the
-// same way the qualification probes do.
-func renderL3Brief(ctx context.Context) (string, error) {
-	out, err := exec.CommandContext(ctx, "teuet", "l3", "brief", "--json").Output()
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
+// l3CLI runs this node's own `teuet l3` commands for the hosted member (SPEC §8.3) rather than
+// duplicating them here. The process may use another home than its environment selects, so
+// target names the home and the server, and L0 refuses a wait for anybody but the member.
+type l3CLI struct {
+	target []string
+	member domain.ID
 }
 
-// readL3Journal reads the whole latest journal: the brief carries only its beginning.
-func readL3Journal(ctx context.Context) (domain.L3Journal, error) {
-	var journal domain.L3Journal
-	out, err := exec.CommandContext(ctx, "teuet", "l3", "journal", "show", "--json").Output()
+func (l l3CLI) run(ctx context.Context, args ...string) ([]byte, error) {
+	args = slices.Concat(l.target, []string{"l3"}, args, []string{"--json", "--owner", string(l.member)})
+	out, err := exec.CommandContext(ctx, "teuet", args...).Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-		return journal, fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
+		err = fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
 	}
+	return out, err
+}
+
+// brief returns the JSON that the brief file of the hosted session holds.
+func (l l3CLI) brief(ctx context.Context) (string, error) {
+	out, err := l.run(ctx, "brief")
+	return string(out), err
+}
+
+// journal reads the whole latest journal: the brief carries only its beginning. A member who
+// never saved one has an empty journal at version 0.
+func (l l3CLI) journal(ctx context.Context) (domain.L3Journal, error) {
+	var journal domain.L3Journal
+	out, err := l.run(ctx, "journal", "show")
 	if err != nil {
+		if strings.Contains(err.Error(), "(current version is 0)") {
+			err = nil
+		}
 		return journal, err
 	}
 	return journal, json.Unmarshal(out, &journal)
+}
+
+// wait runs one `teuet l3 wait` after cursor. Its own time limit is no error.
+func (l l3CLI) wait(ctx context.Context, cursor int64) (domain.WaitInboxResult, error) {
+	var result domain.WaitInboxResult
+	out, err := l.run(ctx, "wait", "--after", strconv.FormatInt(cursor, 10))
+	if json.Unmarshal(out, &result) == nil && result.TimedOut {
+		return result, nil
+	}
+	if err != nil {
+		return result, fmt.Errorf("teuet l3 wait: %w", err)
+	}
+	return result, json.Unmarshal(out, &result)
 }
 
 // Qualify starts each declared runtime adapter, runs the out-of-process qualification probe suite,
@@ -1206,7 +1234,7 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 func interruptedRunReceipt(run domain.Run, receipt kernel.RunReceipt) kernel.RunReceipt {
 	return kernel.RunReceipt{
 		Outcome: domain.RunCancelled, ErrorMessage: ErrInterrupted.Error(),
-		SessionID: cmp.Or(receipt.SessionID, run.SessionID), WorktreePath: cmp.Or(receipt.WorktreePath, run.WorktreePath),
+		SessionID: cmp.Or(receipt.SessionID, run.SessionID), WorktreePath: cmp.Or(receipt.WorktreePath, run.WorktreePath), ContextTokens: receipt.ContextTokens,
 		UsageScope: receipt.UsageScope, Tokens: receipt.Tokens, TokenParts: receipt.TokenParts,
 		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
 		Artifacts: slices.DeleteFunc(receipt.Artifacts, func(a domain.Artifact) bool { return a.Type != domain.ArtifactLog }),
@@ -1281,7 +1309,7 @@ func (a *agent) recordReceipt(ctx context.Context, receipt kernel.RunReceipt) er
 		return err
 	}
 	failed := kernel.RunReceipt{
-		RunID: receipt.RunID, LeaseEpoch: receipt.LeaseEpoch, SessionID: receipt.SessionID, WorktreePath: receipt.WorktreePath,
+		RunID: receipt.RunID, LeaseEpoch: receipt.LeaseEpoch, SessionID: receipt.SessionID, WorktreePath: receipt.WorktreePath, ContextTokens: receipt.ContextTokens,
 		UsageScope: receipt.UsageScope, TokenParts: receipt.TokenParts, Tokens: receipt.Tokens,
 		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
 		InstructionSurfaceDigest: receipt.InstructionSurfaceDigest,
@@ -1533,12 +1561,24 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		prompt, shadowChecks = parseShadowBrief(brief)
 	}
 
-	// A resume hint applies only on this exact node, for a worker, non-shadow run, and only
-	// when the predecessor's worktree is still there to resume into: otherwise the node
-	// starts fresh with the full brief and ignores the prefilled SessionID (SPEC §8.7). Meta roles and shadow runs never carry a hint (unchanged).
-	resumeEligible := run.Role == domain.RunWorker && !isShadow && run.ResumeNodeID != "" &&
-		run.ResumeNodeID == a.cfg.NodeID && run.ResumeRunID != ""
+	// The directory of the round before is on its node only: a worker goes on in it as it is, a
+	// reviewer gets the same path clean. Without it the session does not go on (SPEC §8.7).
+	resumeEligible := run.ResumeRunID != "" && run.ResumeNodeID == a.cfg.NodeID
 	resumed := false
+	home := run // whose directory a run gets that prepares one
+	candidates := append([]domain.ID{run.ResumeRunID}, pull.Transfer.WorktreeRunIDs...)
+	if resumeEligible {
+		if err := a.stopPredecessor(ctx, run.ResumeRunID); err != nil {
+			return environmentFailure("%v", err)
+		}
+		if liveReview {
+			id, dir := a.earlierDir(worktreeOwner(run), candidates, "")
+			if err := removeTree(dir); err != nil {
+				return environmentFailure("clear the directory of the earlier review: %v", err)
+			}
+			resumeEligible, resumed, home.ID = false, id != "", cmp.Or(id, run.ID)
+		}
+	}
 
 	// An operation, or a lease that names no repository to check out, delivers a bundle instead of a commit.
 	bundled := pull.Place != "" || len(claims) == 0 && len(pull.RepoIDs) == 0 && len(pull.DeliverySHA256s) == 0
@@ -1569,19 +1609,15 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	} else if bundled {
 		var dir string
 		var err error
-		if !liveReview && resumeEligible {
-			if err := a.stopPredecessor(ctx, run.ResumeRunID); err != nil {
-				return environmentFailure("%v", err)
-			}
-			candidates := worktreeCandidates(run.ResumeRunID, pull.Transfer.WorktreeRunIDs)
-			if prevDir, ok := a.resumeWorkspace(worktreeOwner(run), candidates); ok {
+		if resumeEligible {
+			if _, prevDir := a.earlierDir(worktreeOwner(run), candidates, "workspace"); prevDir != "" {
 				wt.Path, resumed = prevDir, true
 				outputDir = filepath.Join(prevDir, "output")
 				err = os.MkdirAll(outputDir, 0o700)
 			}
 		}
-		if !resumed {
-			dir, err = a.workspace(run)
+		if wt.Path == "" {
+			dir, err = a.workspace(home)
 			if err != nil {
 				return environmentFailure("prepare workspace: %v", err)
 			}
@@ -1608,7 +1644,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			return environmentFailure("prepare workspace: %v", err)
 		}
 	} else if reviewsCommit {
-		prepared, bases, err := a.prepareReview(ctx, run, reviews)
+		prepared, bases, err := a.prepareReview(ctx, home, reviews)
 		if err != nil {
 			return environmentFailure("%v", err)
 		}
@@ -1627,10 +1663,6 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			}
 		}
 		if resumeEligible {
-			if err := a.stopPredecessor(ctx, run.ResumeRunID); err != nil {
-				return environmentFailure("%v", err)
-			}
-			candidates := worktreeCandidates(run.ResumeRunID, pull.Transfer.WorktreeRunIDs)
 			if prepared, ok := a.resumeWorktree(ctx, repoRoot, dossierID, candidates, resumeRef); ok {
 				wt, resumed = prepared, true
 			}
@@ -1642,8 +1674,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			}
 			priorDeliveryOID = oid
 		}
-		if !resumed {
-			prepared, err := a.worktrees.Prepare(ctx, repoRoot, dossierID, run.ID, readOnly, baseRef)
+		if wt.Path == "" {
+			prepared, err := a.worktrees.Prepare(ctx, repoRoot, dossierID, home.ID, readOnly, baseRef)
 			if err != nil {
 				a.stopServingUnprotected(ctx, repoID, repoRoot, err)
 				return environmentFailure("prepare worktree: %v", err)
@@ -1798,14 +1830,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 
 	sessionID := run.SessionID
-	if run.SelfContained() || isShadow {
-		// SPEC §4.2, §5.2, §6.3–§6.4: coordinator, auditor, proposer, and shadow runs never resume prior sessions.
-		sessionID = ""
-	} else if run.ResumeNodeID != "" && !resumed {
-		// A cross-run resume hint that did not resolve on this node (off-node, or the
-		// predecessor's worktree was reclaimed) starts fresh with the full brief, ignoring
-		// the prefilled session id (SPEC §8.7).
-		sessionID = ""
+	if !resumed || run.WorktreePath != "" && wt.Path != run.WorktreePath {
+		sessionID = "" // a session belongs to its directory (SPEC §8.7)
 	}
 	if replayedOID != "" {
 		prompt = replayedDeliveryPrompt + prompt
@@ -1815,14 +1841,15 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 	// Only a real resume (non-empty sessionID) replaces the full prompt with the delta; any
 	// fresh start with a delta gets the full brief followed by the delta (SPEC §8.7).
-	delta := ""
-	if run.Role == domain.RunWorker && !isShadow && !pull.DesignRun {
-		delta = run.ResumeBriefDelta
-	}
+	delta := run.ResumeBriefDelta
 	basePrompt := prompt
 	reference := a.stageReference(ctx, pull.Reference, tmpDir)
 	note := ""
-	if resumed && sessionID == "" {
+	switch {
+	case !resumed:
+	case liveReview && sessionID != "":
+		note = continuedReview
+	case !liveReview && sessionID == "":
 		note = a.transferNote(ctx, wt.Path, patchBase, bundled, run.ResumeRunID, pull.Transfer, "")
 	}
 	prompt = reference + note + resumePrompt(basePrompt, delta, sessionID, pull.SpaceContext)
@@ -1938,6 +1965,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			if ev.Usage.BeforeFirstWrite != nil && receipt.TokensBeforeFirstWrite == nil {
 				receipt.TokensBeforeFirstWrite = new(*ev.Usage.BeforeFirstWrite)
 			}
+			receipt.ContextTokens = ev.Usage.Context
 			if ev.Usage.Tokens != nil || ev.Usage.TokenParts != (domain.TokenParts{}) {
 				receipt.TokenParts = ev.Usage.TokenParts
 				if retryParts != nil {
@@ -1965,6 +1993,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		if err := runCtx.Err(); err != nil {
 			return err
 		}
+		receipt.ContextTokens = nil
 		if req.SessionID != "" {
 			return rt.Resume(runCtx, req, onEvent)
 		}
@@ -2006,7 +2035,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 	if noteResume(startReq.SessionID, execErr) && !keepError() {
 		fallbackNote := ""
-		if resumed {
+		if resumed && !liveReview {
 			fallbackNote = a.transferNote(ctx, wt.Path, patchBase, bundled, run.ResumeRunID, pull.Transfer, "previous session could not be continued")
 		}
 		startReq.SessionID, startReq.Prompt = "", reference+fallbackNote+resumePrompt(basePrompt, delta, "", "")

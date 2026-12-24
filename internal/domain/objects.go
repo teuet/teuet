@@ -110,17 +110,11 @@ type Run struct {
 	ShadowProposalID *ID                 `json:"shadow_proposal_id,omitempty"`
 	ShadowOfRunID    *ID                 `json:"shadow_of_run_id,omitempty"`
 	TriggerKind      string              `json:"trigger_kind,omitempty"`
-	// ResumeNodeID and ResumeRunID carry a resume hint L0 copies from the predecessor run
-	// when it creates the next worker run for the same dossier on a steer, rework, or
-	// wall/lease-loss provenance: SessionID above is prefilled with the predecessor's
-	// session as part of the same hint. The node resumes only when its own ID equals
-	// ResumeNodeID and the predecessor run (ResumeRunID)'s worktree still exists; otherwise
-	// it starts fresh with the full brief and ignores the prefilled SessionID. Meta roles
-	// and shadow runs never carry a hint (unchanged).
+	// ResumeNodeID and ResumeRunID name the last run of the same role on the item, in whose directory
+	// this one works. The lease adds its SessionID and WorktreePath above when that session goes on (SPEC §8.7).
 	ResumeNodeID ID `json:"resume_node_id,omitempty"`
 	ResumeRunID  ID `json:"resume_run_id,omitempty"`
-	// ResumeBriefDelta is the steer text or rework finding plus the new intent revision: the
-	// prompt a resumed run sends instead of the full brief (empty when there is no hint).
+	// ResumeBriefDelta is what is new for a worker whose session goes on, its prompt instead of the brief.
 	ResumeBriefDelta string `json:"resume_brief_delta,omitempty"`
 }
 
@@ -288,7 +282,7 @@ type Verdict struct {
 	ProductionScenario string    `json:"production_scenario,omitempty"`
 	// Findings are what a review of a delivery found, those that block and those only noted.
 	Findings []ReviewFinding `json:"findings,omitempty"`
-	// Repair is set when L0 took the reviewer's own commit as the next delivery.
+	// Repair is set when L0 took the reviewer's repair as the next delivery.
 	Repair         *ReviewerRepair   `json:"repair,omitempty"`
 	Provenance     VerdictProvenance `json:"provenance"`
 	Principal      Principal         `json:"principal"`

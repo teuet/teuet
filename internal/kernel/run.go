@@ -143,7 +143,7 @@ type receiptEvidence struct {
 	fileStats   []domain.FileStat
 	fingerprint domain.Hash
 	stopped     domain.Hash // the commit of a worker that ended without a delivery
-	// repairRefusal is why L0 did not take the reviewer's own commit, empty when it did.
+	// repairRefusal is why L0 did not take the reviewer's repair, empty when it did.
 	repairRefusal string
 }
 
@@ -254,6 +254,7 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 		return receiptEvidence{}, err
 	}
 	if !req.TokenParts.Valid() || (req.Tokens != nil && *req.Tokens < 0) || (req.TokensBeforeFirstWrite != nil && *req.TokensBeforeFirstWrite < 0) ||
+		(req.ContextTokens != nil && *req.ContextTokens < 0) ||
 		(req.Cost == nil) != (req.CostBasis == nil) ||
 		(req.Cost != nil && (!validCost(*req.Cost) || (*req.CostBasis != domain.BasisMeasured && *req.CostBasis != domain.BasisEstimated))) {
 		return receiptEvidence{}, invalid("invalid receipt usage")
@@ -1195,6 +1196,7 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		{Field: receiptFingerprintField, After: raw},
 		{Field: receiptFingerprintVersionField, After: version},
 	}
+	ev.Detail.Changes = append(ev.Detail.Changes, contextChange(req)...)
 	if req.ErrorMessage != "" {
 		message, _ := domain.RedactText(req.ErrorMessage)
 		raw, _ := json.Marshal(message)
@@ -1255,6 +1257,14 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		return domain.Run{}, err
 	}
 	return run, c.revokeDrainedNodeTokens(run.NodeID)
+}
+
+func contextChange(req RunReceipt) []domain.FieldChange {
+	if req.ContextTokens == nil {
+		return nil
+	}
+	raw, _ := json.Marshal(req.ContextTokens)
+	return []domain.FieldChange{{Field: domain.ReceiptContextField, After: raw}}
 }
 
 // receiptShortcuts is what the run tried to save tokens. A repair also fails when L0 did not take it.
@@ -1926,7 +1936,8 @@ func (c command) recordInterruptedUsage(run domain.Run, req RunReceipt) (domain.
 		return domain.Run{}, err
 	}
 	ev := c.event(domain.EventRunCompleted, domain.EntityRun, run.ID, run.DossierID)
-	ev.Detail.ReasonCode = "interrupted_usage"
+	ev.Detail.ReasonCode = domain.InterruptedUsageCode
+	ev.Detail.Changes = contextChange(req)
 	if err := c.tx.UpdateRun(c.ctx, run.LeaseEpoch, run, ev); err != nil {
 		return domain.Run{}, err
 	}
