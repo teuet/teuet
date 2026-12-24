@@ -1067,6 +1067,7 @@ func TestExternalLocalCause(t *testing.T) {
 			} else {
 				cmd := exec.Command("sh", "-c", strings.Split(question, "`")[1])
 				cmd.Dir = x.root
+				cmd.Env = append(os.Environ(), "GIT_COMMITTER_NAME=alice", "GIT_COMMITTER_EMAIL=alice@example.invalid")
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("%s: %v\n%s", question, err, out)
 				}

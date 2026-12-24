@@ -174,3 +174,20 @@ func TestFailedBrowserIsNotReused(t *testing.T) {
 		t.Fatalf("started processes after next test = %d, want 2 (failed browser was reused)", got)
 	}
 }
+
+// A page that loads another document during a call can be asked again.
+func TestPageStaysUsableAfterNavigation(t *testing.T) {
+	bin := RequireChromium(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("<!doctype html><title>ok</title>"))
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
+	defer cancel()
+	page := Start(t, ctx, bin)
+	page.Navigate(t, srv.URL+"/")
+	if _, exception := page.evaluate(t, `location.reload(), new Promise(() => {})`); exception == "" {
+		t.Fatal("the call survived the navigation")
+	}
+	page.Wait(t, `document.title === "ok"`)
+}
