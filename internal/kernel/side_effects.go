@@ -331,9 +331,8 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 }
 
 const (
-	sideEffectAuthorizationPrefix = domain.SideEffectAuthorizationAskPrefix
-	authorizationRequired         = domain.SideEffectAuthorizationRequired
-	autoWhenGreenEvidenceRef      = "authorization_prefs:protected_merge=auto_when_green"
+	authorizationRequired    = domain.SideEffectAuthorizationRequired
+	autoWhenGreenEvidenceRef = "authorization_prefs:protected_merge=auto_when_green"
 )
 
 // autoAuthorizeGreenMerge reports whether a held protected merge may proceed without an Ask because
@@ -387,7 +386,7 @@ func (c command) openAuthorizationAsk(d domain.Dossier, opID domain.Hash, questi
 	c.actor = l0
 	_, err := c.openAsk(domain.Ask{
 		Kind: domain.AskAuthorization, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
-		RootCauseKey: sideEffectAuthorizationPrefix + string(opID), Question: question,
+		RootCauseKey: domain.AboutAuthorization.Key(string(opID)), Question: question,
 		Options: []string{"approve", "deny"}, Deadline: c.at.Add(askDuration(domain.AskAuthorization)),
 		TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
 	})
@@ -407,7 +406,7 @@ func (c command) hasIrreversibleAuthorization(d domain.Dossier, opID domain.Hash
 
 func isSideEffectAuthorizationAsk(ask domain.Ask, owner domain.ID, opID domain.Hash) bool {
 	return ask.Kind == domain.AskAuthorization && ask.Addressee == owner &&
-		ask.RootCauseKey == sideEffectAuthorizationPrefix+string(opID)
+		ask.RootCauseKey == domain.AboutAuthorization.Key(string(opID))
 }
 
 func approvedSideEffect(asks []domain.Ask, owner domain.ID, opID domain.Hash) bool {
@@ -667,7 +666,7 @@ func (c command) openOutcomeAsk(d domain.Dossier, se domain.SideEffect) error {
 		Kind:           domain.AskIrreversibleRisk,
 		Addressee:      d.Owner,
 		DossierIDs:     []domain.ID{d.ID},
-		RootCauseKey:   outcomeUnknownAskPrefix + string(se.OpID),
+		RootCauseKey:   domain.AboutUnknownOutcome.Key(string(se.OpID)),
 		Question:       question,
 		Options:        []string{"resolved_committed", "resolved_not_applied", "park"},
 		Deadline:       c.at.Add(askDuration(domain.AskIrreversibleRisk)),
@@ -732,7 +731,7 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 				if err != nil {
 					return domain.SideEffect{}, err
 				}
-				if err := c.withdrawEffectAsks(next, outcomeUnknownAskPrefix); err != nil {
+				if err := c.withdrawEffectAsks(next, domain.AboutUnknownOutcome); err != nil {
 					return next, err
 				}
 				if d, err := c.tx.Dossier(ctx, next.DossierID); err == nil {
@@ -762,7 +761,7 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 		}
 
 		// Close any open outcome_unknown Ask now that external state has been resolved.
-		return next, c.withdrawEffectAsks(next, outcomeUnknownAskPrefix)
+		return next, c.withdrawEffectAsks(next, domain.AboutUnknownOutcome)
 	})
 }
 
@@ -818,14 +817,12 @@ func (c command) resolveSideEffect(opID domain.Hash, state domain.SideEffectStat
 	return next, nil
 }
 
-const outcomeUnknownAskPrefix = "outcome_unknown:"
-
 // irreversibleAskResolution maps an answered irreversible_risk Ask's option to the
 // side-effect outcome it resolves, so `ask answer` and `side-effect resolve` share one
 // resolution path instead of the ask-only recording that silently skipped retry (N5).
 func irreversibleAskResolution(ask domain.Ask, option string) (domain.Hash, domain.SideEffectState, bool) {
-	opID, ok := strings.CutPrefix(ask.RootCauseKey, outcomeUnknownAskPrefix)
-	if ask.Kind != domain.AskIrreversibleRisk || !ok {
+	topic, opID := ask.About()
+	if ask.Kind != domain.AskIrreversibleRisk || topic != domain.AboutUnknownOutcome {
 		return "", "", false
 	}
 	switch option {
@@ -853,7 +850,7 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, con
 		if _, final := dispatch.Failures(domain.WakeCombinedFailure, d, runs); !final {
 			return c.sendBack(d, se, conflictPaths)
 		}
-		if err := c.openMergeStopAsk(d, dispatch.MergeRetryLimit); err != nil {
+		if err := c.holdForMerge(d.ID, dispatch.MergeRetryLimit); err != nil {
 			return d, err
 		}
 		return c.tx.Dossier(c.ctx, d.ID)

@@ -84,7 +84,7 @@ func (c command) releaseOperationHold(d domain.Dossier) (bool, error) {
 		if err != nil || !over {
 			return false, err
 		}
-		return true, c.withdrawEffectAsks(se, sideEffectAuthorizationPrefix)
+		return true, c.withdrawEffectAsks(se, domain.AboutAuthorization)
 	}
 	return false, nil
 }

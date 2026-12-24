@@ -144,7 +144,7 @@ func TestTimedParkPreservesKnownHolds(t *testing.T) {
 			INSERT INTO ask_dossiers VALUES ('ask','asked'),('ask','answered'),('ask','withdrawn'),
 				('other-question','asked'),('answer','answered'),('withdrawal','withdrawn'),('notice','notice');
 		`, clock.at.UnixMicro(), at.UnixMicro(), clock.at.Add(time.Minute).UnixMicro(),
-			domain.RelayedSpotCheckAskPrefix+"example"))(t)
+			domain.AboutVerdictCheck.Key("example")))(t)
 		check(t, raw.Close())
 
 		db := unwrap(store.OpenSQLite(ctx, path))(t)

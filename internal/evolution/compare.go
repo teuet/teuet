@@ -366,7 +366,7 @@ func postMergeProblems(ctx context.Context, r store.Reader) (map[domain.ID]time.
 		return nil, err
 	}
 	for _, ask := range asks {
-		if !strings.HasPrefix(ask.RootCauseKey, domain.PostMergeRegressionAskPrefix) {
+		if !ask.Is(domain.AboutRegression) {
 			continue
 		}
 		for _, id := range ask.DossierIDs {

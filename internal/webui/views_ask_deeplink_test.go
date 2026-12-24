@@ -56,7 +56,7 @@ func askDeepLinkBrowsers(t *testing.T, signedOut bool, check func(*testing.T, *c
 					case "/api/v1/asks/" + askTarget:
 						ask := domain.Ask{
 							ID: askTarget, Addressee: "alice", State: domain.AskOpen, Kind: domain.AskProductTradeoff,
-							RootCauseKey: domain.PublicationCommentsAskPrefix + "1:review:run-1:op-1",
+							RootCauseKey: domain.AboutExternalComments.Key("1:review:run-1:op-1"),
 							Question:     "Ship this revision?", Options: []string{"Ship", "Wait", "continue"},
 						}
 						if answered.Load() {

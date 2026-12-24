@@ -126,7 +126,7 @@ func (c command) escalateDesignGoalWrong(d domain.Dossier, reason string) error 
 	if msg := strings.TrimSpace(reason); msg != "" {
 		question = fmt.Sprintf("%s Finding: %s", question, msg)
 	}
-	return c.openHoldAsk(d, domain.EscalateIntentAskPrefix+string(d.ID), question, "retry", "cancel")
+	return c.openHoldAsk(d, domain.AboutEscalation.Key(string(d.ID)), question, "retry", "cancel")
 }
 
 // continueAfterDesignReview queues the code run; the enqueue rule continues the design

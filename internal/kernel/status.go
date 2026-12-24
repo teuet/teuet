@@ -184,7 +184,10 @@ func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 			if strings.HasPrefix(a.RootCauseKey, metrics.SupervisorTokensRoot) {
 				continue // the item's line carries it as a note
 			}
-			entry(a.ID, "alert", "look", cmp.Or(a.Message, string(a.Kind)), a.OpenedAt, a.DossierIDs...)
+			line := entry(a.ID, "alert", "look", cmp.Or(a.Message, string(a.Kind)), a.OpenedAt, a.DossierIDs...)
+			if a.Kind == domain.AlertNotice && len(a.DossierIDs) == 0 {
+				line.OwnerReason = "It concerns your machine or session."
+			}
 		}
 		if n := len(g.Findings); n > 0 && g.Findings[0].PassedOn() {
 			since := slices.MinFunc(g.Findings, func(a, b domain.AuditFinding) int { return a.CreatedAt.Compare(b.CreatedAt) }).CreatedAt

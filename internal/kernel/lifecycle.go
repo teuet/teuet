@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -841,7 +840,7 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 		}
 		if slices.ContainsFunc(asks, func(a domain.Ask) bool {
 			return (a.State == domain.AskOpen || a.State == domain.AskTimedOut) &&
-				strings.HasPrefix(a.RootCauseKey, domain.UnknownModelAskPrefix)
+				a.Is(domain.AboutUnknownModel)
 		}) {
 			if err := c.closeHoldAsks(saved.ID, nil); err != nil {
 				return domain.Dossier{}, err

@@ -3276,7 +3276,7 @@ const PlatformRefused = "platform_refused"
 
 // RefusedAskKey is the root cause key of the question about the refusals of an item in a role.
 func RefusedAskKey(id domain.ID, role domain.RunRole) string {
-	return domain.PlatformRefusedAskPrefix + string(role) + ":" + string(id)
+	return domain.AboutPlatformRefusal.Key(string(role) + ":" + string(id))
 }
 
 // refusedRuns lists the runs of an item in a role that ended in a platform refusal since the last

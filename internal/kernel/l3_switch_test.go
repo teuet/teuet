@@ -671,14 +671,6 @@ func TestHostedReportFence(t *testing.T) {
 				if scenario == "switch" && (hb.SessionID != "next" || hb.Epoch != host.Epoch || hb.RestartCount != 0) {
 					t.Fatal("replacement session inherited stale facts")
 				}
-				asks := require(r.Asks(ctx, nil))(t)
-				if scenario == "close" {
-					if len(asks) != 1 || asks[0].State != domain.AskOpen {
-						t.Fatal("stale activity closed attention Ask")
-					}
-				} else if len(asks) != 0 {
-					t.Fatal("unexpected attention Ask")
-				}
 				if nodeHB := require(r.NodeHeartbeat(ctx, node.ID))(t); nodeHB.Build != "new-build" || scenario == "current" && nodeHB.Instance != host.Instance {
 					t.Fatal("ordinary heartbeat dropped")
 				}

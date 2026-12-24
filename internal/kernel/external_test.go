@@ -95,10 +95,16 @@ func TestSubmittedChange(t *testing.T) {
 	for range 2 {
 		unwrap(ff.svc.ResolveSideEffect(ctx, ff.nodeAct, report))(t)
 	}
-	equal(t, "questions to close the change", asks(":close"), 1)
+	told := openNotices(t, ff.fixture, noticeExternal)
+	if len(told) != 1 || told[0].Addressee != d.Owner || !strings.Contains(told[0].Message, "Close the external change change-1") {
+		t.Fatalf("notices to close the change = %+v", told)
+	}
+	view := unwrap(ff.svc.AttentionView(ctx, owner, ""))(t)
+	equal(t, "shown to the owner's side", slices.ContainsFunc(append(view.Owner, view.L3...), func(l domain.StatusLine) bool { return l.Ref == told[0].ID }), true)
 	report.State, report.Reason = domain.SideEffectFenceRejected, merge.ReasonExternalClosed+": bob closed it"
 	equal(t, "reason", unwrap(ff.svc.ResolveSideEffect(ctx, ff.nodeAct, report))(t).Reason, merge.ReasonExternalWithdrawn)
 	equal(t, "questions after the end", asks(""), 0)
+	equal(t, "notices after the end", len(openNotices(t, ff.fixture, noticeExternal)), 0)
 	equal(t, "listed changes after the end", len(listed()), 0)
 }
 

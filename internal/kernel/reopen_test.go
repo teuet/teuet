@@ -343,7 +343,7 @@ func TestReopenExternalPublicationRequiresNewAuthorization(t *testing.T) {
 	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 	var authAsk *domain.Ask
 	for i := range asks {
-		if asks[i].RootCauseKey == sideEffectAuthorizationPrefix+string(op2) && asks[i].State == domain.AskOpen {
+		if asks[i].RootCauseKey == domain.AboutAuthorization.Key(string(op2)) && asks[i].State == domain.AskOpen {
 			authAsk = &asks[i]
 		}
 	}

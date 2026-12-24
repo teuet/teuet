@@ -35,10 +35,10 @@ func routeTestItem(t *testing.T, f *fixture, task string) domain.Dossier {
 	return unwrap(f.svc.CreateDossier(t.Context(), aliceOwner, draft))(t)
 }
 
-func routeTestAsk(t *testing.T, f *fixture, d domain.Dossier, prefix string, tier domain.InboxTier) domain.Ask {
+func routeTestAsk(t *testing.T, f *fixture, d domain.Dossier, prefix domain.AskTopic, tier domain.InboxTier) domain.Ask {
 	t.Helper()
 	a := domain.Ask{Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
-		RootCauseKey: prefix + string(d.ID), Question: "Review the check results?", Options: []string{"acknowledge", "retry"},
+		RootCauseKey: prefix.Key(string(d.ID)), Question: "Review the check results?", Options: []string{"acknowledge", "retry"},
 		OpenedAt: utc(f.clock.at), Deadline: utc(f.clock.at).Add(48 * time.Hour), Tier: tier, State: domain.AskOpen}
 	return unwrap(write(t.Context(), f.svc.(*service), l0, func(c command) (domain.Ask, error) {
 		return c.openAsk(a)
@@ -50,22 +50,22 @@ func TestSupervisorAskRootsAndExceptions(t *testing.T) {
 	routeTestSupervisor(t, f, aliceSupervisor, aliceOwner.ID)
 	d, irreversible := routeTestItem(t, f, ""), routeTestItem(t, f, "deploy")
 	for _, tc := range []struct {
-		prefix string
+		prefix domain.AskTopic
 		item   domain.Dossier
 		tier   domain.InboxTier
 		held   bool
 	}{
-		{domain.PostMergeRegressionAskPrefix, d, domain.InboxP1, true},
-		{domain.ReworkCapAskPrefix, d, domain.InboxP1, true},
-		{domain.L2WakeBudgetAskPrefix, d, domain.InboxP1, true},
-		{domain.EscalateIntentAskPrefix, d, domain.InboxP1, true},
-		{mergeRetryLimitAskPrefix, d, domain.InboxP1, true},
-		{domain.PlatformRefusedAskPrefix, d, domain.InboxP1, false},
-		{"outcome_unknown:", d, domain.InboxP1, false},
-		{domain.ReworkCapAskPrefix, d, domain.InboxP0, false},
-		{domain.ReworkCapAskPrefix, irreversible, domain.InboxP1, false},
+		{domain.AboutRegression, d, domain.InboxP1, true},
+		{domain.AboutReworkCap, d, domain.InboxP1, true},
+		{domain.AboutWakeBudget, d, domain.InboxP1, true},
+		{domain.AboutEscalation, d, domain.InboxP1, true},
+		{domain.AboutMergeRetries, d, domain.InboxP1, true},
+		{domain.AboutPlatformRefusal, d, domain.InboxP1, false},
+		{domain.AboutUnknownOutcome, d, domain.InboxP1, false},
+		{domain.AboutReworkCap, d, domain.InboxP0, false},
+		{domain.AboutReworkCap, irreversible, domain.InboxP1, false},
 	} {
-		t.Run(tc.prefix+string(tc.tier)+tc.item.TaskType, func(t *testing.T) {
+		t.Run(string(tc.prefix)+string(tc.tier)+tc.item.TaskType, func(t *testing.T) {
 			a := routeTestAsk(t, f, tc.item, tc.prefix, tc.tier)
 			view := unwrap(f.svc.DossierView(t.Context(), tc.item.ID))(t)
 			i := slices.IndexFunc(view.Asks, func(projected domain.Ask) bool { return projected.ID == a.ID })
@@ -99,7 +99,7 @@ func TestSupervisorAskDeliveryOverTime(t *testing.T) {
 			} else if mode != "none" {
 				routeTestSupervisor(t, ff.fixture, aliceSupervisor, aliceOwner.ID)
 			}
-			a := routeTestAsk(t, ff.fixture, d, domain.ReworkCapAskPrefix, domain.InboxP1)
+			a := routeTestAsk(t, ff.fixture, d, domain.AboutReworkCap, domain.InboxP1)
 			want := "No supervisor is assigned."
 			if mode != "none" {
 				check(t, ff.svc.Sweep(ctx))
@@ -142,7 +142,7 @@ func TestSupervisorAskTransferAndOwnerAnswer(t *testing.T) {
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
 	routeTestSupervisor(t, f, bob, "bob")
 	cursor := waitCursor(t, f)
-	a := routeTestAsk(t, f, d, domain.ReworkCapAskPrefix, domain.InboxP1)
+	a := routeTestAsk(t, f, d, domain.AboutReworkCap, domain.InboxP1)
 	wait := unwrap(f.svc.WaitInbox(ctx, aliceSupervisor, WaitInboxRequest{Cursor: cursor}))(t)
 	equal(t, "supervisor wait", wait.Asks[0].ID, a.ID)
 	equal(t, "personal decisions while held", len(unwrap(f.svc.AttentionView(ctx, aliceOwner, ""))(t).Owner), 0)
@@ -165,7 +165,7 @@ func TestSupervisorAskTransferAndOwnerAnswer(t *testing.T) {
 	equal(t, "audited supervisor", rows[0].Actor, aliceSupervisor)
 	equal(t, "owner decisions after transfer", len(unwrap(f.svc.AttentionView(ctx, aliceOwner, ""))(t).Owner), 1)
 
-	held := routeTestAsk(t, f, d, mergeRetryLimitAskPrefix, domain.InboxP1)
+	held := routeTestAsk(t, f, d, domain.AboutMergeRetries, domain.InboxP1)
 	answer := unwrap(f.svc.AnswerAsk(ctx, aliceOwner, AskAnswer{AskID: held.ID, Option: "acknowledge"}))(t)
 	equal(t, "owner can answer while held", answer.State, domain.AskAnswered)
 }

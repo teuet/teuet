@@ -54,7 +54,7 @@ func (c command) prepareWorkRequest(req AskRequest) (domain.Ask, domain.WorkRequ
 		if addressee == requester {
 			return domain.Ask{}, domain.WorkRequest{}, invalid("cannot request work from yourself")
 		}
-		key = domain.WorkRequestBackAskPrefix + string(back.ID) + ":" + string(requester)
+		key = domain.AboutWorkBack.Key(string(back.ID) + ":" + string(requester))
 		if err := c.requireNoOpenWorkRequest(key, addressee, back.DisplayTitle()); err != nil {
 			return domain.Ask{}, domain.WorkRequest{}, err
 		}
@@ -90,14 +90,14 @@ func (c command) prepareWorkRequest(req AskRequest) (domain.Ask, domain.WorkRequ
 			if d.Owner == addressee {
 				return domain.Ask{}, domain.WorkRequest{}, invalid("cannot request work from the item's own owner")
 			}
-			key = domain.WorkRequestAskPrefix + string(d.ID) + ":" + string(addressee)
+			key = domain.AboutWorkRequest.Key(string(d.ID) + ":" + string(addressee))
 			if err := c.requireNoOpenWorkRequest(key, addressee, d.DisplayTitle()); err != nil {
 				return domain.Ask{}, domain.WorkRequest{}, err
 			}
 			forDossier = &d
 			dossierIDs = []domain.ID{d.ID}
 		} else {
-			key = domain.WorkRequestAskPrefix + string(requester) + ":" + string(addressee) + ":" + string(c.s.ids.NewID())
+			key = domain.AboutWorkRequest.Key(string(requester) + ":" + string(addressee) + ":" + string(c.s.ids.NewID()))
 		}
 		options = []string{"accept", "refuse"}
 		question = workRequestQuestion(c.actor, addressee, forDossier, w)
@@ -229,7 +229,7 @@ func (c command) prepareWorkRequestAnswer(ask domain.Ask, req AskAnswer) (*workA
 		return nil, invalid("work request details not found")
 	}
 	res := &workAnswerResult{requester: w.Requester}
-	if strings.HasPrefix(ask.RootCauseKey, domain.WorkRequestBackAskPrefix) {
+	if ask.Is(domain.AboutWorkBack) {
 		reason := strings.TrimSpace(redact(req.Reason))
 		if req.Option == "explain" && reason == "" {
 			return nil, invalid("explaining a returned item requires a reason")

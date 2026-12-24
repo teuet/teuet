@@ -337,7 +337,7 @@ func answeredAsksDelta(ctx context.Context, tx store.Reader, dossierID domain.ID
 	var lines []string
 	for _, ask := range asks {
 		if ask.State != domain.AskAnswered || ask.ClosedAt == nil || ask.ClosedAt.Before(since) || ask.AnswerOption == nil ||
-			strings.HasPrefix(ask.RootCauseKey, domain.PublicationCommentsAskPrefix) { // its question quotes outside text
+			ask.Is(domain.AboutExternalComments) { // its question quotes outside text
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("Answered question (%s): %s", ask.Question, *ask.AnswerOption))

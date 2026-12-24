@@ -235,7 +235,7 @@ func TestStatusShowsAnAskWithTheSupervisor(t *testing.T) {
 	routeTestSupervisor(t, f, aliceSupervisor, aliceOwner.ID)
 	d := routeTestItem(t, f, "")
 	cursor := int64(len(f.db.tx.events))
-	a := routeTestAsk(t, f, d, domain.ReworkCapAskPrefix, domain.InboxP1)
+	a := routeTestAsk(t, f, d, domain.AboutReworkCap, domain.InboxP1)
 	view := unwrap(f.svc.Now(t.Context(), aliceOwner.ID))(t)
 	equal(t, "lines", len(view.Status), 1)
 	line := view.Status[0]
@@ -256,7 +256,7 @@ func TestWaitNamesItemsWithNewsOfTheirOwn(t *testing.T) {
 	d := routeTestItem(t, f, "")
 	unwrap(f.svc.AwaitDossier(t.Context(), aliceSupervisor, d.ID))(t)
 	cursor := int64(len(f.db.tx.events))
-	a := routeTestAsk(t, f, d, domain.ReworkCapAskPrefix, domain.InboxP1)
+	a := routeTestAsk(t, f, d, domain.AboutReworkCap, domain.InboxP1)
 	wait := func() domain.WaitInboxResult {
 		t.Helper()
 		res := unwrap(f.svc.WaitInbox(t.Context(), aliceSupervisor, WaitInboxRequest{Cursor: cursor}))(t)

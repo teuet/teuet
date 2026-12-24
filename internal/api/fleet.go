@@ -24,7 +24,7 @@ type probeCommand interface {
 }
 
 type loginChallengeCommand interface {
-	ReportLoginChallenge(context.Context, domain.Principal, kernel.ReportLoginChallengeRequest) (domain.Ask, error)
+	ReportLoginChallenge(context.Context, domain.Principal, kernel.ReportLoginChallengeRequest) (domain.Alert, error)
 }
 
 type sideEffectCommand interface {

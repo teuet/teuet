@@ -9,7 +9,7 @@ import (
 
 // An informational ask -- a relayed spot check, an intent-consolidation notice, or a
 // rework-cap notice -- loops a human in without needing an answer before work continues.
-// Before domain.AskBlocksWork existed, hasOpenAsk treated every open ask as blocking, so a
+// Before domain.AskRule.Informs, hasOpenAsk treated every open ask as blocking, so a
 // sampled relayed verdict left a dossier with nothing queued (TestRelayedSpotCheckAskDoesNotBlockWorkerEnqueue)
 // or leased (TestPullIgnoresInformationalAsks) until the ask's own deadline passed.
 
@@ -29,7 +29,7 @@ func TestRelayedSpotCheckAskDoesNotBlockWorkerEnqueue(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	tx, d, _, pool := seedBasicFixture(now)
 
-	ask := openInformationalAsk(domain.RelayedSpotCheckAskPrefix+"verdict-1", d.ID, now)
+	ask := openInformationalAsk(domain.AboutVerdictCheck.Key("verdict-1"), d.ID, now)
 	tx.asks[ask.ID] = ask
 
 	s := New(&seqIDs{prefix: "t"})
@@ -62,7 +62,7 @@ func TestPullIgnoresInformationalAsks(t *testing.T) {
 		t.Fatalf("Enqueue = %+v, %v", enq, err)
 	}
 
-	ask := openInformationalAsk(domain.ReworkCapAskPrefix+string(d.ID), d.ID, now)
+	ask := openInformationalAsk(domain.AboutReworkCap.Key(string(d.ID)), d.ID, now)
 	tx.asks[ask.ID] = ask
 
 	pull, err := s.Pull(t.Context(), tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})

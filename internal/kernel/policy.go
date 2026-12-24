@@ -264,7 +264,7 @@ func (c command) releaseDefectHold(d domain.Dossier, se domain.SideEffect) (rele
 	if se, err = c.saveSideEffectOutcome(se, se.State, "", "defect_hold_ended", false, nil); err != nil {
 		return false, false, err
 	}
-	return true, false, c.withdrawEffectAsks(se, sideEffectAuthorizationPrefix)
+	return true, false, c.withdrawEffectAsks(se, domain.AboutAuthorization)
 }
 
 // changedFiles narrows the targets of d to what se publishes of delivery: its repository, with the

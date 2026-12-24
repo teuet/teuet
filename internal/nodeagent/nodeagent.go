@@ -62,7 +62,7 @@ type KernelClient interface {
 	// ReportLoginChallenge hands L0 a device-login challenge an adapter returned after its own
 	// non-interactive login attempt could not complete without a human (SPEC §8.1). The URL
 	// travels only on this one call; the node never persists it either.
-	ReportLoginChallenge(ctx context.Context, req kernel.ReportLoginChallengeRequest) (domain.Ask, error)
+	ReportLoginChallenge(ctx context.Context, req kernel.ReportLoginChallengeRequest) (domain.Alert, error)
 	RecordReceipt(ctx context.Context, req kernel.RunReceipt) (domain.Run, error)
 	CheckSideEffect(ctx context.Context, req kernel.CheckSideEffectRequest) (kernel.CheckSideEffectResult, error)
 	RecordSideEffect(ctx context.Context, req kernel.RecordSideEffectRequest) (domain.SideEffect, error)

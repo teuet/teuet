@@ -39,7 +39,7 @@ func (c directKernelClient) SyncNodeDeclaration(ctx context.Context, req kernel.
 func (c directKernelClient) ReportProbe(ctx context.Context, req kernel.ReportProbeRequest) (domain.PoolSnapshot, error) {
 	return c.svc.ReportProbe(ctx, c.actor, req)
 }
-func (c directKernelClient) ReportLoginChallenge(ctx context.Context, req kernel.ReportLoginChallengeRequest) (domain.Ask, error) {
+func (c directKernelClient) ReportLoginChallenge(ctx context.Context, req kernel.ReportLoginChallengeRequest) (domain.Alert, error) {
 	return c.svc.ReportLoginChallenge(ctx, c.actor, req)
 }
 func (c directKernelClient) RecordReceipt(ctx context.Context, req kernel.RunReceipt) (domain.Run, error) {

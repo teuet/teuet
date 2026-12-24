@@ -56,7 +56,7 @@ func buildAttentionView(w workFacts, member domain.ID) domain.AttentionView {
 	view := domain.AttentionView{ContractVersion: domain.ReadContractVersion, AsOf: w.asOf,
 		Owner: []domain.StatusLine{}, L3: []domain.StatusLine{}}
 	for _, line := range waitsForMember(statusLines(w, member), member) {
-		if line.Ask != nil && line.Ask.NeedsPerson() {
+		if line.Ask == nil && line.OwnerReason != "" || line.Ask != nil && line.Ask.NeedsPerson() {
 			view.Owner = append(view.Owner, line)
 		} else {
 			view.L3 = append(view.L3, line)

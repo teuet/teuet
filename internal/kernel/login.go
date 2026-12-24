@@ -4,52 +4,33 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/store"
 )
 
-// loginAskAcknowledgeOption is the sole option on a device-login authorization Ask: a human may
-// close it early after signing in, and ReportProbe (closeLoginAsks) closes it the same way, with
-// no human action, once the next probe actually confirms the credential works again.
-const loginAskAcknowledgeOption = "acknowledge"
-
-const loginAskRootCausePrefix = "credential_invalid:"
-
-// loginAskRootCause matches audit.CredentialAlert's root cause key exactly (SPEC §8.1): the
-// device-login Ask and the pool's credential_invalid Alert dedupe and resolve together.
-func loginAskRootCause(poolID domain.ID) string {
-	return loginAskRootCausePrefix + string(poolID)
-}
-
-func loginChallengeQuestion(poolID domain.ID, hash string, expiresAt time.Time) string {
-	return fmt.Sprintf(
-		"Credential pool %s needs a device login to clear a credential_invalid failure (challenge %s, expires %s UTC). "+
-			"The sign-in link was sent separately through the notifier; acknowledge once signed in.",
-		poolID, hash[:12], expiresAt.UTC().Format(time.RFC3339),
-	)
-}
-
-// ReportLoginChallenge opens the owner-facing authorization Ask for a pool's device-login
-// challenge (SPEC §8.1): the node's own non-interactive login attempt could not complete
-// without a human, so its adapter returned this URL and expiry. DeviceURL crosses this one RPC
-// and is forwarded to the notifier once, right here; it is never written to the ledger. The
-// stored Ask carries only a hash of it and the expiry (as its Deadline), so a repeated report of
-// the same still-open challenge joins the one Ask its root cause key already dedupes on
-// (ask.go openAsk), rather than opening a second one or re-notifying.
-func (s *service) ReportLoginChallenge(ctx context.Context, actor domain.Principal, req ReportLoginChallengeRequest) (domain.Ask, error) {
+// ReportLoginChallenge tells the owner of a node that a pool needs a device login (SPEC §8.1): the
+// node's own login could not complete without a person, so its adapter returned this URL and expiry.
+// DeviceURL crosses this one RPC and is forwarded to the notifier once, right here; the ledger keeps
+// only its hash and expiry (K5). While one link is open, another report neither replaces it nor
+// notifies again.
+func (s *service) ReportLoginChallenge(ctx context.Context, actor domain.Principal, req ReportLoginChallengeRequest) (domain.Alert, error) {
 	if actor != l0 && (actor.Kind != domain.PrincipalNode || actor.ID != req.NodeID) {
-		return domain.Ask{}, ErrForbidden
+		return domain.Alert{}, ErrForbidden
 	}
 	if !hasText(string(req.PoolID)) || !hasText(string(req.NodeID)) || !hasText(req.DeviceURL) {
-		return domain.Ask{}, invalid("login challenge requires a pool ID, node ID, and device login URL")
+		return domain.Alert{}, invalid("login challenge requires a pool ID, node ID, and device login URL")
 	}
 	expiresAt := utc(req.ExpiresAt)
 	hash := string(domain.SHA256Hex([]byte(req.DeviceURL)))
 
-	var ask domain.Ask
+	var notice domain.Alert
 	var recipient domain.ID
 	isNew := false
 	err := s.update(ctx, actor, func(c command) error {
@@ -60,73 +41,44 @@ func (s *service) ReportLoginChallenge(ctx context.Context, actor domain.Princip
 		if err != nil {
 			return err
 		}
+		poolID := &req.PoolID
 		if pool, err := c.tx.Pool(ctx, req.PoolID); err != nil {
 			if !errors.Is(err, store.ErrNotFound) {
 				return err
 			}
+			poolID = nil
 		} else if pool.NodeID != req.NodeID {
 			return ErrForbidden
 		}
-		key := loginAskRootCause(req.PoolID)
-		existing, err := c.tx.Asks(ctx, nil)
+		open := domain.AlertOpen
+		alerts, err := c.tx.Alerts(ctx, &open)
 		if err != nil {
 			return err
 		}
-		isNew = true
-		for _, a := range existing {
-			if a.State == domain.AskOpen && a.RootCauseKey == key {
-				isNew = false
-				break
-			}
+		key := domain.SignInNoticeTopic + ":" + string(req.PoolID) + ":"
+		if i := slices.IndexFunc(alerts, func(a domain.Alert) bool { return strings.HasPrefix(a.RootCauseKey, key) }); i >= 0 {
+			notice = alerts[i]
+			return nil
 		}
-		prevActor := c.actor
-		c.actor = l0
-		opened, err := c.openAsk(domain.Ask{
-			Kind: domain.AskAuthorization, Addressee: node.Owner, RootCauseKey: key,
-			Question: loginChallengeQuestion(req.PoolID, hash, expiresAt), Options: []string{loginAskAcknowledgeOption},
-			Deadline: expiresAt, TimeoutDefault: domain.TimeoutKeepWaiting,
-			Tier: domain.InboxP0, State: domain.AskOpen, OpenedAt: c.at,
-		})
-		c.actor = prevActor
-		if err != nil {
-			return err
-		}
-		ask = opened
-		if isNew && s.cfg.Notifier != nil {
-			member, err := c.notificationMember(node.Owner)
-			if err != nil {
-				return err
-			}
+		// The push below carries the link, so this one is not queued.
+		notice, isNew, err = audit.ObserveAlert(ctx, c.tx, s.ids, l0, domain.Alert{
+			Kind: domain.AlertNotice, RootCauseKey: key + strconv.FormatInt(expiresAt.Unix(), 10),
+			Addressee: node.Owner, Tier: domain.InboxP0, PoolID: poolID,
+			Message: fmt.Sprintf("Credential pool %s needs a device login to clear a credential_invalid failure (challenge %s, expires %s UTC). "+
+				"The sign-in link was sent separately through the notifier.", req.PoolID, hash[:12], expiresAt.Format(time.RFC3339)),
+		}, c.at)
+		if err == nil && s.cfg.Notifier != nil {
+			var member domain.TeamMember
+			member, err = c.notificationMember(node.Owner)
 			recipient = member.ID
 		}
-		return nil
+		return err
 	})
 	if err != nil {
-		return domain.Ask{}, err
+		return domain.Alert{}, err
 	}
 	if isNew && s.cfg.Notifier != nil {
-		_, _, _ = s.cfg.Notifier(inbox.WithRecipient(ctx, recipient), domain.InboxP0, fmt.Sprintf("%s Sign in: %s", ask.Question, req.DeviceURL))
+		_, _, _ = s.cfg.Notifier(inbox.WithRecipient(ctx, recipient), domain.InboxP0, fmt.Sprintf("%s Sign in: %s", notice.Message, req.DeviceURL))
 	}
-	return ask, nil
-}
-
-// closeLoginAsks answers any open device-login authorization Ask for poolID once a probe
-// confirms the credential works again (ReportProbe, fleet.go): the passing probe is the
-// evidence, so no human action is required to clear it (SPEC §8.1).
-func (c command) closeLoginAsks(poolID domain.ID) error {
-	key := loginAskRootCause(poolID)
-	asks, err := c.tx.Asks(c.ctx, nil)
-	if err != nil {
-		return err
-	}
-	option := loginAskAcknowledgeOption
-	for _, ask := range asks {
-		if ask.State != domain.AskOpen || ask.Kind != domain.AskAuthorization || ask.RootCauseKey != key {
-			continue
-		}
-		if _, err := c.closeAsk(ask, domain.AskAnswered, &option, nil, false, ""); err != nil {
-			return err
-		}
-	}
-	return nil
+	return notice, nil
 }

@@ -277,7 +277,7 @@ func TestPostMergeFirstFailureGetsNoFlakyMarkOrExtraRetry(t *testing.T) {
 
 	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 	for _, ask := range asks {
-		if strings.HasPrefix(ask.RootCauseKey, domain.PostMergeRegressionAskPrefix) {
+		if ask.Is(domain.AboutRegression) {
 			t.Fatalf("a first post-merge failure must not record a regression yet: %+v", ask)
 		}
 	}

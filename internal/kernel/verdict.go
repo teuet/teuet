@@ -212,7 +212,7 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) (bool,
 	if v.Provenance == domain.VerdictHumanRelayed && sampleRelayedVerdict(v.ID) {
 		_, err := c.openAsk(domain.Ask{
 			Kind: domain.AskFieldAcceptance, Addressee: *v.OnBehalfOf, DossierIDs: []domain.ID{d.ID},
-			RootCauseKey: domain.RelayedSpotCheckAskPrefix + string(v.ID), Question: "Confirm the verdict relayed in your name.",
+			RootCauseKey: domain.AboutVerdictCheck.Key(string(v.ID)), Question: "Confirm the verdict relayed in your name.",
 			Options: []string{"confirm", "deny"}, Deadline: c.at.Add(domain.RelayedDenyWindow),
 			TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxFYI, State: domain.AskOpen, OpenedAt: c.at,
 		})
@@ -844,7 +844,7 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 		}
 		for _, se := range effects {
 			if awaitingSideEffectAuthorization(se, d) {
-				if err := c.withdrawEffectAsks(se, sideEffectAuthorizationPrefix); err != nil {
+				if err := c.withdrawEffectAsks(se, domain.AboutAuthorization); err != nil {
 					return domain.Dossier{}, err
 				}
 			}
@@ -956,14 +956,14 @@ func (c command) withdrawRegressionAsks(d domain.Dossier, checkID domain.ID) err
 // check that regressed, the delivery it regressed on, and the probe receipt that is its
 // evidence. Parsed back by parsePostMergeRegressionKey.
 func postMergeRegressionKey(checkID domain.ID, sha domain.Hash, probeID domain.ID) string {
-	return fmt.Sprintf("%s%s:%s:%s", domain.PostMergeRegressionAskPrefix, checkID, sha, probeID)
+	return domain.AboutRegression.Key(fmt.Sprintf("%s:%s:%s", checkID, sha, probeID))
 }
 
 // parsePostMergeRegressionKey recovers the check, delivery, and probe receipt a
 // post_merge_regression Ask's RootCauseKey names (postMergeRegressionKey's inverse).
 func parsePostMergeRegressionKey(key string) (checkID domain.ID, sha domain.Hash, probeID domain.ID, ok bool) {
-	rest, ok := strings.CutPrefix(key, domain.PostMergeRegressionAskPrefix)
-	if !ok {
+	topic, rest := domain.Ask{RootCauseKey: key}.About()
+	if topic != domain.AboutRegression {
 		return "", "", "", false
 	}
 	parts := strings.SplitN(rest, ":", 3)

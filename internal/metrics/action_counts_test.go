@@ -16,7 +16,7 @@ func TestActionCountsByKindAndSource(t *testing.T) {
 
 	retry := "retry"
 	asks := []domain.Ask{
-		{ID: "ask-restart", RootCauseKey: domain.ReworkCapAskPrefix + "d-1", AnswerOption: &retry},
+		{ID: "ask-restart", RootCauseKey: domain.AboutReworkCap.Key("d-1"), AnswerOption: &retry},
 		{ID: "ask-replay", RootCauseKey: "merge_retry_limit:d-2", AnswerOption: &retry},
 	}
 	actions := []domain.AuditRow{

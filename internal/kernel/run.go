@@ -871,7 +871,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return domain.Run{}, err
 		}
 		if stop != "" {
-			return run, c.openMergeStopAsk(d, stop)
+			return run, c.holdForMerge(d.ID, stop)
 		}
 		// A failed merge that does not trip the retry limit -- most often a speculative
 		// rejection, which MergeRetryStopReason never counts -- is requeued here instead
@@ -1481,7 +1481,7 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 		}
 		return c.tx.Dossier(c.ctx, saved.ID)
 	case scopeRejected || res.MergeRetryStop != "":
-		if err := c.openMergeStopAsk(saved, res.MergeRetryStop); err != nil {
+		if err := c.holdForMerge(saved.ID, res.MergeRetryStop); err != nil {
 			return domain.Dossier{}, err
 		}
 		return c.tx.Dossier(c.ctx, saved.ID)
@@ -1735,7 +1735,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 				return d, err
 			}
 			if stop != "" {
-				if err := c.openMergeStopAsk(d, stop); err != nil {
+				if err := c.holdForMerge(d.ID, stop); err != nil {
 					return d, err
 				}
 				return c.tx.Dossier(c.ctx, d.ID)

@@ -71,7 +71,7 @@ func (f heldFixture) item() (d domain.Dossier, ask domain.Ask, active []domain.R
 	check(f.t, f.db.View(f.t.Context(), func(r store.Reader) error {
 		d = unwrap(r.Dossier(f.t.Context(), f.waiting))(f.t)
 		for _, a := range unwrap(r.Asks(f.t.Context(), &f.waiting))(f.t) {
-			if a.RootCauseKey == sideEffectAuthorizationPrefix+string(f.op) {
+			if a.RootCauseKey == domain.AboutAuthorization.Key(string(f.op)) {
 				ask = a
 			}
 		}

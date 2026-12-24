@@ -5,45 +5,93 @@ import (
 	"strings"
 )
 
-// Informational Ask prefixes: these Asks loop a human in on something already decided or
-// bounded by the kernel -- a relayed spot check, a rework-cap notice, or a
-// wake-budget/escalate-intent L3 hold notice -- rather than asking
-// for a decision that must be made before work continues. AskBlocksWork is the single place
-// that knows this; BlockingAsk and AskBlocksRun apply it.
+// AskTopic is what an Ask is about, set where it is opened. The RootCauseKey starts with it.
+type AskTopic string
+
 const (
-	RelayedSpotCheckAskPrefix = "relayed_spot_check:"
-	ReworkCapAskPrefix        = "rework_cap:"
-	L2WakeBudgetAskPrefix     = "l2_wake_budget_exhausted:"
-	EscalateIntentAskPrefix   = "escalate_intent:"
+	AboutVerdictCheck     AskTopic = "relayed_spot_check"
+	AboutReworkCap        AskTopic = "rework_cap"
+	AboutWakeBudget       AskTopic = "l2_wake_budget_exhausted"
+	AboutEscalation       AskTopic = "escalate_intent"
+	AboutPlatformRefusal  AskTopic = "platform_refused"
+	AboutUnknownModel     AskTopic = "unknown_model"
+	AboutL2Unavailable    AskTopic = "l2_unavailable"
+	AboutRegression       AskTopic = "post_merge_regression"     // a check that keeps failing after the merge
+	AboutAuthorization    AskTopic = "side_effect_authorization" // whether a held effect may go on
+	AboutHumanContext     AskTopic = "human_context_escalation"  // what only a person knows about a held effect
+	AboutUnknownOutcome   AskTopic = "outcome_unknown"
+	AboutExternalChange   AskTopic = "external_change"      // SPEC §4.10
+	AboutExternalComments AskTopic = "publication_comments" // quotes text from outside (SPEC §4.10)
+	AboutWorkRequest      AskTopic = "work_request"         // SPEC §7.1
+	AboutWorkBack         AskTopic = "work_request_back"    // a landed item did not meet what was needed
 
-	// PlatformRefusedAskPrefix marks the L3 hold Ask of an item whose content the model
-	// platforms refuse; the role and the item ID follow.
-	PlatformRefusedAskPrefix = "platform_refused:"
-
-	// UnknownModelAskPrefix marks the L3 hold Ask of an item whose named model was refused
-	// by the vendor as unknown; the item ID follows.
-	UnknownModelAskPrefix = "unknown_model:"
-
-	// PostMergeRegressionAskPrefix keys an Ask about a check that keeps failing after its
-	// delivery merged.
-	PostMergeRegressionAskPrefix = "post_merge_regression:"
-
-	// SideEffectAuthorizationAskPrefix keys the question whether a held effect may go on.
-	SideEffectAuthorizationAskPrefix = "side_effect_authorization:"
-
-	// ExternalChangeAskPrefix keys what L0 tells the owner about an external change (SPEC §4.10).
-	ExternalChangeAskPrefix = "external_change:"
-
-	// PublicationCommentsAskPrefix keys L3/owner Asks carrying raw external publication comments (SPEC §4.10).
-	PublicationCommentsAskPrefix = "publication_comments:"
-
-	// WorkRequestAskPrefix keys an Ask requesting work from another member (SPEC §7.1).
-	WorkRequestAskPrefix = "work_request:"
-
-	// WorkRequestBackAskPrefix keys an Ask reporting that another member's landed item
-	// did not meet what was needed (SPEC §7.1).
-	WorkRequestBackAskPrefix = "work_request_back:"
+	// L0 opened these until a stopped merge became an alert. Stored ones still hold their item.
+	AboutMergeScope   AskTopic = "merge_scope_rejected"
+	AboutMergeRetries AskTopic = "merge_retry_limit"
+	AboutMergeRefused AskTopic = "merge_remote_refused"
 )
+
+// AskRule is how L0 treats the Asks about one topic.
+type AskRule struct {
+	Reserved         bool // only L0 opens it
+	Informs          bool // holds no work: it says why something happened
+	Hold             bool // explains an L3 hold and ends with it
+	Escalated        bool // the L3 may answer retry with its own token
+	RetryNeedsGrant  bool // the L3 may answer retry only under an acceptance grant
+	SupervisorFirst  bool // SPEC §7.4
+	AllowsVerifier   bool // a delivered item is verified meanwhile, which can answer it
+	EndsWithRevision bool // a new goal revision withdraws it
+	OutlivesItem     bool // stays when its items have ended
+}
+
+// askRules has a row for each topic L0 knows. Any other Ask holds its items and goes to its addressee.
+var askRules = map[AskTopic]AskRule{
+	AboutVerdictCheck:     {Reserved: true, Informs: true, OutlivesItem: true},
+	AboutReworkCap:        {Reserved: true, Informs: true, Hold: true, RetryNeedsGrant: true, SupervisorFirst: true},
+	AboutWakeBudget:       {Reserved: true, Informs: true, Hold: true, Escalated: true, SupervisorFirst: true},
+	AboutEscalation:       {Reserved: true, Informs: true, Hold: true, Escalated: true, SupervisorFirst: true},
+	AboutPlatformRefusal:  {Reserved: true, Informs: true, Hold: true, RetryNeedsGrant: true},
+	AboutUnknownModel:     {Reserved: true, Informs: true, Hold: true},
+	AboutL2Unavailable:    {Reserved: true},
+	AboutRegression:       {Reserved: true, SupervisorFirst: true, AllowsVerifier: true},
+	AboutAuthorization:    {AllowsVerifier: true, EndsWithRevision: true}, // prepareAsk checks who opens it
+	AboutHumanContext:     {},                                             // validateEscalation checks what it names
+	AboutUnknownOutcome:   {Reserved: true},
+	AboutExternalChange:   {Reserved: true, Informs: true},
+	AboutExternalComments: {Reserved: true},
+	AboutWorkRequest:      {Reserved: true, SupervisorFirst: true},
+	AboutWorkBack:         {Reserved: true, Informs: true, SupervisorFirst: true, OutlivesItem: true},
+	AboutMergeScope:       {Reserved: true, EndsWithRevision: true},
+	AboutMergeRetries:     {Reserved: true, SupervisorFirst: true, EndsWithRevision: true},
+	AboutMergeRefused:     {Reserved: true, EndsWithRevision: true},
+}
+
+// Key is the root cause key of an Ask about t; rest tells it from others about the same topic.
+func (t AskTopic) Key(rest string) string { return string(t) + ":" + rest }
+
+// Rule returns how L0 treats Asks about t.
+func (t AskTopic) Rule() AskRule { return askRules[t] }
+
+// About returns the topic of the Ask, and what its key says besides.
+func (a Ask) About() (AskTopic, string) {
+	topic, rest, ok := strings.Cut(a.RootCauseKey, ":")
+	if !ok {
+		return "", ""
+	}
+	return AskTopic(topic), rest
+}
+
+// Is reports whether the Ask is about t.
+func (a Ask) Is(t AskTopic) bool {
+	topic, _ := a.About()
+	return topic == t
+}
+
+// Rule returns how L0 treats the Ask.
+func (a Ask) Rule() AskRule {
+	topic, _ := a.About()
+	return topic.Rule()
+}
 
 // WorkRequest carries a cross-member work request or landed-item feedback on an Ask (SPEC §7.1).
 type WorkRequest struct {
@@ -58,7 +106,7 @@ type WorkRequest struct {
 
 // WorkRequestAsk reports whether ask is a cross-member work request or landed-item feedback.
 func WorkRequestAsk(ask Ask) bool {
-	return hasAnyPrefix(ask, WorkRequestAskPrefix, WorkRequestBackAskPrefix)
+	return ask.Is(AboutWorkRequest) || ask.Is(AboutWorkBack)
 }
 
 // L3RetryReason marks the dossier.waiting_changed event an owner's "retry" answer writes when
@@ -68,45 +116,24 @@ func WorkRequestAsk(ask Ask) bool {
 // attempt," so no separate reset counter or dossier field is needed.
 const L3RetryReason = "l3_retry"
 
-// HoldAsk reports whether ask explains an L3 hold to the owner. It ends with the hold.
-func HoldAsk(ask Ask) bool {
-	return hasAnyPrefix(ask, ReworkCapAskPrefix, L2WakeBudgetAskPrefix, EscalateIntentAskPrefix, PlatformRefusedAskPrefix, UnknownModelAskPrefix)
-}
-
-// AskBlocksWork reports whether an ask should hold a dossier on WaitHuman and keep its work
-// from being enqueued or leased. Informational asks do not: they tell an owner why something
-// already happened, and answering them is not a precondition for the dossier to keep moving.
-func AskBlocksWork(ask Ask) bool {
-	return !HoldAsk(ask) && !hasAnyPrefix(ask, RelayedSpotCheckAskPrefix, ExternalChangeAskPrefix, WorkRequestBackAskPrefix)
-}
-
-func hasAnyPrefix(ask Ask, prefixes ...string) bool {
-	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(ask.RootCauseKey, p) })
-}
-
-// AskBlocksRun reports whether ask keeps a run of role from starting on d. A post-merge
-// regression Ask asks about a finished merge, and a held merge goes on when its checks pass, so
-// neither holds the verifier that can answer it; both hold every other role.
+// AskBlocksRun reports whether ask keeps a run of role from starting on d.
 func AskBlocksRun(ask Ask, role RunRole, d Dossier) bool {
-	if role == RunVerifier && d.State == DossierDelivered &&
-		hasAnyPrefix(ask, PostMergeRegressionAskPrefix, SideEffectAuthorizationAskPrefix) {
-		return false
-	}
-	return AskBlocksWork(ask)
+	rule := ask.Rule()
+	return !rule.Informs && !(rule.AllowsVerifier && role == RunVerifier && d.State == DossierDelivered)
 }
 
 // BlockingAsk returns the Ask that holds an item, or nil. An empty dossier ID means the caller already scoped the Ask history.
 func BlockingAsk(asks []Ask, dossierID ID) *Ask {
 	for i := range asks {
 		ask := &asks[i]
-		if (dossierID != "" && !slices.Contains(ask.DossierIDs, dossierID)) || !AskBlocksWork(*ask) {
+		if (dossierID != "" && !slices.Contains(ask.DossierIDs, dossierID)) || ask.Rule().Informs {
 			continue
 		}
 		if ask.State == AskOpen {
 			return ask
 		}
 		if ask.State == AskTimedOut && ask.TimeoutDefault == TimeoutKeepWaiting &&
-			!strings.HasPrefix(ask.RootCauseKey, WorkRequestAskPrefix) {
+			!ask.Is(AboutWorkRequest) {
 			superseded := slices.ContainsFunc(asks, func(other Ask) bool {
 				return (dossierID == "" || slices.Contains(other.DossierIDs, dossierID)) &&
 					other.ID != ask.ID && ask.ClosedAt != nil && !other.OpenedAt.Before(*ask.ClosedAt) &&
@@ -128,7 +155,7 @@ func SameQuestion(a, b Ask) bool {
 
 func SameMergeAuthorization(a, b Ask) bool {
 	return a.Kind == AskAuthorization && b.Kind == a.Kind && a.Addressee == b.Addressee &&
-		strings.HasPrefix(a.RootCauseKey, SideEffectAuthorizationAskPrefix) && a.RootCauseKey == b.RootCauseKey &&
+		a.Is(AboutAuthorization) && a.RootCauseKey == b.RootCauseKey &&
 		slices.Equal(a.DossierIDs, b.DossierIDs)
 }
 

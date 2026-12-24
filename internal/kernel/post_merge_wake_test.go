@@ -46,7 +46,7 @@ func TestPostMergeFailureWakesL2BeforeTheQuestion(t *testing.T) {
 			}
 			questions := func() (n int) {
 				for _, ask := range unwrap(ff.db.tx.Asks(ctx, &d.ID))(t) {
-					equal(t, "kind of question", strings.HasPrefix(ask.RootCauseKey, domain.PostMergeRegressionAskPrefix), true)
+					equal(t, "kind of question", ask.Is(domain.AboutRegression), true)
 					if ask.State == domain.AskOpen {
 						n++
 					}

@@ -83,13 +83,13 @@ func TestEscalationRequiresUniquelyHumanAndHeldEffect(t *testing.T) {
 			Question: "Ship v1 or wait for v2?", Options: []string{"ship v1", "wait for v2"}, UniquelyHuman: uniquelyHuman,
 		})
 	}
-	if _, err := ask(escalationPrefix+"op-held", " "); err == nil {
+	if _, err := ask(domain.AboutHumanContext.Key("op-held"), " "); err == nil {
 		t.Fatal("an escalation without uniquely_human must be rejected")
 	}
-	if _, err := ask(escalationPrefix+"op-unknown", "customer contract date"); err == nil {
+	if _, err := ask(domain.AboutHumanContext.Key("op-unknown"), "customer contract date"); err == nil {
 		t.Fatal("an escalation must answer a policy Hold")
 	}
-	got, err := ask(escalationPrefix+"op-held", "the customer's contract date")
+	got, err := ask(domain.AboutHumanContext.Key("op-held"), "the customer's contract date")
 	if err != nil {
 		t.Fatal(err)
 	}

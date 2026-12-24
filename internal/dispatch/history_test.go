@@ -387,13 +387,13 @@ func TestWorkerHistoryExcludesPublicationCommentQuestions(t *testing.T) {
 
 	tx.asks["ask-pub-open"] = domain.Ask{
 		ID: "ask-pub-open", Kind: domain.AskProductTradeoff, Addressee: "alice", DossierIDs: []domain.ID{d.ID},
-		RootCauseKey: domain.PublicationCommentsAskPrefix + "1:review:run-rev-1:op-1",
+		RootCauseKey: domain.AboutExternalComments.Key("1:review:run-rev-1:op-1"),
 		Question:     "External review comments:\n" + rawComment,
 		State:        domain.AskOpen, OpenedAt: now,
 	}
 	tx.asks["ask-pub-ans"] = domain.Ask{
 		ID: "ask-pub-ans", Kind: domain.AskProductTradeoff, Addressee: "bob", DossierIDs: []domain.ID{d.ID},
-		RootCauseKey: domain.PublicationCommentsAskPrefix + "1:owner:run-rev-2:op-1",
+		RootCauseKey: domain.AboutExternalComments.Key("1:owner:run-rev-2:op-1"),
 		Question:     "External review comments:\n" + rawComment,
 		State:        domain.AskAnswered, AnswerOption: strPtr("continue"),
 		OpenedAt: now.Add(time.Minute), ClosedAt: &closed,

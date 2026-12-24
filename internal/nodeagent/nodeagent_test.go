@@ -134,11 +134,11 @@ func (c *fakeKernelClient) ReportProbe(_ context.Context, req kernel.ReportProbe
 	return domain.PoolSnapshot{ID: req.PoolID, NodeID: req.NodeID, Runtime: req.Runtime, InstructionSurfaceDigest: req.InstructionSurfaceDigest}, nil
 }
 
-func (c *fakeKernelClient) ReportLoginChallenge(_ context.Context, req kernel.ReportLoginChallengeRequest) (domain.Ask, error) {
+func (c *fakeKernelClient) ReportLoginChallenge(_ context.Context, req kernel.ReportLoginChallengeRequest) (domain.Alert, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.loginChallenges = append(c.loginChallenges, req)
-	return domain.Ask{ID: "ask-login", Kind: domain.AskAuthorization, RootCauseKey: "credential_invalid:" + string(req.PoolID)}, nil
+	return domain.Alert{ID: "notice-login", Kind: domain.AlertNotice, RootCauseKey: "credential_invalid:" + string(req.PoolID)}, nil
 }
 
 func (c *fakeKernelClient) RecordReceipt(_ context.Context, req kernel.RunReceipt) (domain.Run, error) {

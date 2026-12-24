@@ -436,7 +436,7 @@ func (s *service) SwitchL2(ctx context.Context, actor domain.Principal, scope do
 					return err
 				}
 				ended = true
-				if _, err := c.holdForSupervisor(d, domain.EscalateIntentAskPrefix, l2OffHeadline); err != nil {
+				if _, err := c.holdForSupervisor(d, domain.AboutEscalation, l2OffHeadline); err != nil {
 					return err
 				}
 			}

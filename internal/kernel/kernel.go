@@ -284,8 +284,8 @@ type ReportProbeRequest struct {
 
 // ReportLoginChallengeRequest hands L0 a device-login challenge a node's adapter returned after
 // its own non-interactive login attempt could not complete without a human (SPEC §8.1, §9.1).
-// DeviceURL is ephemeral: L0 forwards it to the notifier once and never persists it. The stored
-// Ask carries only a hash of it and ExpiresAt, never the URL (K5).
+// DeviceURL is ephemeral: L0 forwards it to the notifier once and never persists it. The
+// notice carries only a hash of it and ExpiresAt, never the URL (K5).
 type ReportLoginChallengeRequest struct {
 	PoolID    domain.ID
 	NodeID    domain.ID
@@ -764,7 +764,7 @@ type Commands interface {
 	RetireNode(context.Context, domain.Principal, RetireNodeRequest) error
 	SyncNodeDeclaration(context.Context, domain.Principal, SyncNodeDeclarationRequest) (domain.Node, error)
 	ReportProbe(context.Context, domain.Principal, ReportProbeRequest) (domain.PoolSnapshot, error)
-	ReportLoginChallenge(context.Context, domain.Principal, ReportLoginChallengeRequest) (domain.Ask, error)
+	ReportLoginChallenge(context.Context, domain.Principal, ReportLoginChallengeRequest) (domain.Alert, error)
 	PullLease(context.Context, domain.Principal, PullLeaseRequest) (PullLeaseResult, error)
 	// RequestHostL3 grants or refuses the epoch-fenced hosted-L3 lease a node needs before
 	// starting `teuet node run --host-l3` for a member (SPEC §8.3, requirement 2).

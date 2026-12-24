@@ -18,7 +18,6 @@ import (
 const (
 	commentLimit                  = 3
 	commentEvent domain.EventKind = "publication.comments"
-	commentAsk                    = domain.PublicationCommentsAskPrefix
 )
 
 type commentReport struct {
@@ -175,7 +174,7 @@ func (c command) queueCommentReview(d domain.Dossier, se domain.SideEffect, h co
 			count++
 		}
 	}
-	key := fmt.Sprintf("%s%d:limit:", commentAsk, d.Intent.Rev)
+	key := domain.AboutExternalComments.Key(fmt.Sprintf("%d:limit:", d.Intent.Rev))
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
 	if err != nil {
 		return err
@@ -280,7 +279,7 @@ func (c command) judgeComments(d domain.Dossier, run domain.Run, r ReviewDisposi
 		if askOwner {
 			addressee, options = "owner", []string{"continue", "keep current delivery", "park"}
 		}
-		return true, c.openHoldAsk(d, fmt.Sprintf("%s%d:%s:%s:%s", commentAsk, d.Intent.Rev, addressee, run.ID, batch.Op), question, options...)
+		return true, c.openHoldAsk(d, domain.AboutExternalComments.Key(fmt.Sprintf("%d:%s:%s:%s", d.Intent.Rev, addressee, run.ID, batch.Op)), question, options...)
 	}
 	return true, nil
 }
@@ -434,7 +433,7 @@ func (c command) finishCommentReview(d domain.Dossier, run domain.Run, req RunRe
 		if run.FailoverFrom == nil {
 			return c.enqueueCommentReview(d, batch, &run.ID)
 		}
-		return c.openHoldAsk(d, fmt.Sprintf("%s%d:owner:%s:%s", commentAsk, d.Intent.Rev, run.ID, batch.Op),
+		return c.openHoldAsk(d, domain.AboutExternalComments.Key(fmt.Sprintf("%d:owner:%s:%s", d.Intent.Rev, run.ID, batch.Op)),
 			"The reviewer did not finish judging the external comments.", "park", "keep current delivery")
 	}
 	if req.Outcome == domain.RunSucceeded && req.Review != nil && req.Review.Decision == domain.DecisionReject &&

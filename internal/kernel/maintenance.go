@@ -100,7 +100,7 @@ func (s *service) Sweep(ctx context.Context) error {
 			return err
 		}
 		for _, step := range []func() error{
-			c.sweepDetectors, c.sweepClosedFindings, c.sweepProposalExpiry, c.sweepBlindSamples,
+			c.sweepDetectors, c.sweepNotices, c.sweepClosedFindings, c.sweepProposalExpiry, c.sweepBlindSamples,
 			c.sweepAuditorTriggers, c.sweepProposerTriggers, c.sweepComparingChanges, c.sweepWaitingProposals, c.reconcileRuleReviews, c.sweepRouterRegression,
 		} {
 			if err := step(); err != nil {
@@ -666,8 +666,8 @@ func (c command) parkInactive(dossiers []domain.Dossier) error {
 		if change := submittedChange(effects, d.ID); change != nil && d.State == domain.DossierDelivered {
 			// People outside decide when this wait ends, so the owner is asked instead of parking.
 			if !c.at.Before(change.RequestedAt.AddDate(0, 0, policy.Days(d))) {
-				if err := c.askExternal(d, *change, "deadline", fmt.Sprintf("The external change %s on %s has been open for %d days. Keep waiting, or park or cancel the item to withdraw it?",
-					change.ResultRef, change.Target, policy.Days(d)), "acknowledge", "park", "cancel"); err != nil {
+				if err := c.askExternalDeadline(d, *change, fmt.Sprintf("The external change %s on %s has been open for %d days. Keep waiting, or park or cancel the item to withdraw it?",
+					change.ResultRef, change.Target, policy.Days(d))); err != nil {
 					return err
 				}
 			}

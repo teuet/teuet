@@ -360,7 +360,7 @@ func TestDesignFirstGoalWrongEscalatesToSupervisor(t *testing.T) {
 	equal(t, "waiting on supervisor L3", d.WaitingOn, domain.WaitL3)
 	asks, err := ff.db.tx.Asks(ctx, &d.ID)
 	check(t, err)
-	if len(asks) != 1 || !strings.HasPrefix(asks[0].RootCauseKey, domain.EscalateIntentAskPrefix) || !strings.Contains(asks[0].Question, finding) {
+	if len(asks) != 1 || !asks[0].Is(domain.AboutEscalation) || !strings.Contains(asks[0].Question, finding) {
 		t.Fatalf("expected escalate_intent Ask with finding, got %+v", asks)
 	}
 	st, ok := designStepOf(t, ff, d.ID)
@@ -598,7 +598,7 @@ func TestUnfinishedDesignReviewRetriesThenAsksOwner(t *testing.T) {
 		}
 		equal(t, "asks after retry", len(asks), 1)
 		equal(t, "ask addressee", asks[0].Addressee, d.Owner)
-		equal(t, "escalation ask", strings.HasPrefix(asks[0].RootCauseKey, domain.EscalateIntentAskPrefix), true)
+		equal(t, "escalation ask", asks[0].Is(domain.AboutEscalation), true)
 		equal(t, "waiting on L3", ff.dossier(d.ID).WaitingOn, domain.WaitL3)
 		total, queued := countRunsByRole(t, &ff.db.tx, d.ID, domain.RunReviewer)
 		equal(t, "reviewer runs", total, 2)

@@ -318,23 +318,14 @@ func (s *service) RequestHostL3(ctx context.Context, actor domain.Principal, req
 	})
 }
 
-// hostedL3ReportOutcome carries the deterministic L0 side effects derived from one
-// hosted-L3 heartbeat report (K2): raising the repeated-failure P0 alert, opening a P1
-// attention Ask after 5 min waiting, or closing an open attention Ask on renewed activity.
-type hostedL3ReportOutcome struct {
-	raiseP0           bool
-	openAttentionAsk  bool
-	closeAttentionAsk bool
-}
-
 // applyHostedL3Report folds one node heartbeat's hosted-L3 facts into the member's stored
-// HostedL3Heartbeat and reports any alert/Ask transitions it triggers (SPEC §8.3, requirement 3 & attention signal; K2: now, nodeID, prior, and report are the
-// only inputs). A report confirming the session alive (no exit, no failed restart) clears
+// HostedL3Heartbeat and reports whether its restarts failed too often (SPEC §8.3; K2: now, nodeID,
+// prior, and report are the only inputs). A report confirming the session alive (no exit, no failed restart) clears
 // the restart streak; a failed restart attempt advances the counter and computes the next
 // backoff deadline via HostL3Backoff; reaching HostL3RestartP0Threshold consecutive
 // failures is the P0 condition. SessionID is set once and never cleared by a later report
 // carrying none, so a resume always has the last-known session id.
-func applyHostedL3Report(prior domain.HostedL3Heartbeat, nodeID domain.ID, report domain.HostedL3Report, now time.Time) (domain.HostedL3Heartbeat, hostedL3ReportOutcome) {
+func applyHostedL3Report(prior domain.HostedL3Heartbeat, nodeID domain.ID, report domain.HostedL3Report, now time.Time) (domain.HostedL3Heartbeat, bool) {
 	hb := prior
 	hb.MemberID, hb.NodeID, hb.Epoch = report.MemberID, nodeID, report.Epoch
 	hb.LastSeenAt = now
@@ -346,7 +337,7 @@ func applyHostedL3Report(prior domain.HostedL3Heartbeat, nodeID domain.ID, repor
 	if hb.StartedAt.IsZero() {
 		hb.StartedAt = now
 	}
-	var out hostedL3ReportOutcome
+	failed := false
 	switch {
 	case report.Rotated:
 		// An orderly hosting-lease rotation under the same epoch, not a crash (requirement
@@ -361,12 +352,17 @@ func applyHostedL3Report(prior domain.HostedL3Heartbeat, nodeID domain.ID, repor
 		hb.RestartCount++
 		hb.NextRestartAt = now.Add(HostL3Backoff(hb.RestartCount))
 		hb.Unavailable = "restart_failed"
-		out.raiseP0 = hb.RestartCount >= HostL3RestartP0Threshold
+		failed = hb.RestartCount >= HostL3RestartP0Threshold
 	case report.Exited:
 		hb.Unavailable = "exited"
 	default:
 		hb.RestartCount, hb.NextRestartAt, hb.Unavailable = 0, time.Time{}, ""
 	}
-	hb, out.openAttentionAsk, out.closeAttentionAsk = applyHostedL3Attention(hb, prior, report, now)
-	return hb, out
+	hb.AttentionKind = report.AttentionKind
+	if hb.AttentionKind == "" {
+		hb.AttentionSince = time.Time{}
+	} else if hb.AttentionSince.IsZero() {
+		hb.AttentionSince = now
+	}
+	return hb, failed
 }

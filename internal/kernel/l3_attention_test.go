@@ -8,102 +8,46 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func (f *hostL3Fixture) attentionAsks(member domain.ID) []domain.Ask {
-	key := l3AttentionRootCause(member)
-	var out []domain.Ask
-	for _, a := range f.db.tx.asks {
-		if a.RootCauseKey == key {
-			out = append(out, a)
-		}
+// A hosted session that waits on a prompt for five minutes is told to its member, who alone can
+// answer it, once and until the session goes on, exits or is not heard of (SPEC §8.3).
+func TestHostedL3PromptIsToldUntilItIsOver(t *testing.T) {
+	for name, end := range map[string]func(*hostL3Fixture, domain.ID){
+		"active again": func(f *hostL3Fixture, node domain.ID) {
+			check(f.t, f.heartbeatHostL3(node, domain.HostedL3Report{MemberID: owner.ID, Epoch: 1, SessionID: "sess-1"}))
+		},
+		"exited": func(f *hostL3Fixture, node domain.ID) {
+			check(f.t, f.heartbeatHostL3(node, domain.HostedL3Report{MemberID: owner.ID, Epoch: 1, SessionID: "sess-1", Exited: true}))
+		},
+		"host gone": func(f *hostL3Fixture, _ domain.ID) { f.clock.at = f.clock.at.Add(2 * time.Hour) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newHostL3Fixture(t)
+			node := f.registerNode("node-a")
+			_ = unwrap(f.requestHostL3(node.ID, owner.ID))(t)
+			start := f.clock.at
+			wait := func(after time.Duration, kind domain.L3AttentionKind) []domain.Alert {
+				f.clock.at = start.Add(after)
+				check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{MemberID: owner.ID, Epoch: 1, SessionID: "sess-1", AttentionKind: kind}))
+				check(t, f.svc.Sweep(t.Context()))
+				return openNotices(t, f.fixture, noticeL3Attention)
+			}
+			equal(t, "told at once", len(wait(0, domain.L3AttentionAwaitingApproval)), 0)
+			equal(t, "told after 4 minutes", len(wait(4*time.Minute, domain.L3AttentionAwaitingApproval)), 0)
+			told := wait(5*time.Minute, domain.L3AttentionAwaitingApproval)
+			equal(t, "told after 5 minutes", len(told), 1)
+			equal(t, "addressee", told[0].Addressee, owner.ID)
+			for _, want := range []string{"#/fleet", "teuet node attach sess-1"} {
+				if !strings.Contains(told[0].Message, want) {
+					t.Fatalf("message %q lacks %q", told[0].Message, want)
+				}
+			}
+			again := wait(6*time.Minute, domain.L3AttentionAwaitingInput)
+			equal(t, "told once", len(again) == 1 && again[0].ID == told[0].ID, true)
+			view := unwrap(f.svc.AttentionView(t.Context(), owner, ""))(t)
+			equal(t, "with the person", len(view.Owner), 1)
+			end(f, node.ID)
+			check(t, f.svc.Sweep(t.Context()))
+			equal(t, "told when it is over", len(openNotices(t, f.fixture, noticeL3Attention)), 0)
+		})
 	}
-	return out
-}
-
-// TestHostedL3ApprovalWaitOpensSingleAsk verifies that two attention signals within 6 min
-// open exactly one P1 authorization Ask to the member, with root cause l3_attention:<member>,
-// a deep link, and the `teuet node attach` command.
-func TestHostedL3ApprovalWaitOpensSingleAsk(t *testing.T) {
-	f := newHostL3Fixture(t)
-	node := f.registerNode("node-a")
-	member := owner.ID
-	_ = unwrap(f.requestHostL3(node.ID, member))(t)
-
-	// First attention signal at t=0: starts the 5-minute wait, does not open an Ask yet.
-	check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{
-		MemberID: member, Epoch: 1, SessionID: "sess-1", AttentionKind: domain.L3AttentionAwaitingApproval,
-	}))
-	equal(t, "asks at t=0", len(f.attentionAsks(member)), 0)
-
-	// Still under 5 min (t=4m): no Ask yet.
-	f.clock.at = f.clock.at.Add(4 * time.Minute)
-	check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{
-		MemberID: member, Epoch: 1, SessionID: "sess-1", AttentionKind: domain.L3AttentionAwaitingApproval,
-	}))
-	equal(t, "asks at t=4m", len(f.attentionAsks(member)), 0)
-
-	// Past 5 min (t=5m30s): opens one P1 authorization Ask to the member.
-	f.clock.at = f.clock.at.Add(90 * time.Second)
-	check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{
-		MemberID: member, Epoch: 1, SessionID: "sess-1", AttentionKind: domain.L3AttentionAwaitingApproval,
-	}))
-	asks := f.attentionAsks(member)
-	equal(t, "asks at t=5m30s", len(asks), 1)
-	ask := asks[0]
-	equal(t, "ask.Kind", ask.Kind, domain.AskAuthorization)
-	equal(t, "ask.Tier", ask.Tier, domain.InboxP1)
-	equal(t, "ask.Addressee", ask.Addressee, member)
-	equal(t, "ask.RootCauseKey", ask.RootCauseKey, "l3_attention:"+string(member))
-	equal(t, "ask.State", ask.State, domain.AskOpen)
-	if !strings.Contains(ask.Question, "#/fleet") {
-		t.Fatalf("ask.Question = %q, want Fleet deep link (#/fleet)", ask.Question)
-	}
-	if !strings.Contains(ask.Question, "teuet node attach") {
-		t.Fatalf("ask.Question = %q, want `teuet node attach` command", ask.Question)
-	}
-
-	// Another attention signal at t=6m still keeps exactly one Ask open.
-	f.clock.at = f.clock.at.Add(30 * time.Second)
-	check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{
-		MemberID: member, Epoch: 1, SessionID: "sess-1", AttentionKind: domain.L3AttentionAwaitingInput,
-	}))
-	asks = f.attentionAsks(member)
-	equal(t, "asks at t=6m", len(asks), 1)
-	equal(t, "same ask ID", asks[0].ID, ask.ID)
-}
-
-// TestHostedL3ActivityClosesAttentionAsk verifies that a later activity report from the
-// hosted L3 session closes the open attention Ask as answered and clears the wait state.
-func TestHostedL3ActivityClosesAttentionAsk(t *testing.T) {
-	f := newHostL3Fixture(t)
-	node := f.registerNode("node-a")
-	member := owner.ID
-	_ = unwrap(f.requestHostL3(node.ID, member))(t)
-
-	// Signal attention, then cross the 5-minute threshold so the Ask opens.
-	check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{
-		MemberID: member, Epoch: 1, SessionID: "sess-1", AttentionKind: domain.L3AttentionAwaitingApproval,
-	}))
-	f.clock.at = f.clock.at.Add(6 * time.Minute)
-	check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{
-		MemberID: member, Epoch: 1, SessionID: "sess-1", AttentionKind: domain.L3AttentionAwaitingApproval,
-	}))
-	asks := f.attentionAsks(member)
-	equal(t, "open asks before activity", len(asks), 1)
-	equal(t, "state before activity", asks[0].State, domain.AskOpen)
-
-	// Session reports activity again (alive, no attention signal): Ask closes as answered.
-	f.clock.at = f.clock.at.Add(time.Minute)
-	check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{
-		MemberID: member, Epoch: 1, SessionID: "sess-1",
-	}))
-	asks = f.attentionAsks(member)
-	equal(t, "asks after activity", len(asks), 1)
-	equal(t, "state after activity", asks[0].State, domain.AskAnswered)
-	if asks[0].ClosedAt == nil {
-		t.Fatal("ClosedAt = nil, want non-nil timestamp")
-	}
-
-	hb := unwrap(f.db.tx.HostedL3Heartbeat(f.t.Context(), member))(f.t)
-	equal(t, "hb.AttentionKind cleared", hb.AttentionKind, domain.L3AttentionKind(""))
-	equal(t, "hb.AttentionSince cleared", hb.AttentionSince, time.Time{})
 }

@@ -232,8 +232,8 @@ func (c *socketKernelClient) ReportProbe(ctx context.Context, req kernel.ReportP
 	return socketResult[domain.PoolSnapshot](ctx, c, "/node/report-probe", req)
 }
 
-func (c *socketKernelClient) ReportLoginChallenge(ctx context.Context, req kernel.ReportLoginChallengeRequest) (domain.Ask, error) {
-	return socketResult[domain.Ask](ctx, c, "/node/report-login-challenge", req)
+func (c *socketKernelClient) ReportLoginChallenge(ctx context.Context, req kernel.ReportLoginChallengeRequest) (domain.Alert, error) {
+	return socketResult[domain.Alert](ctx, c, "/node/report-login-challenge", req)
 }
 
 func (c *socketKernelClient) RecordReceipt(ctx context.Context, req kernel.RunReceipt) (domain.Run, error) {

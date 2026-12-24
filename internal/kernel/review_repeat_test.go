@@ -198,7 +198,7 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 				asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 				var closedRework bool
 				for _, a := range asks {
-					if a.RootCauseKey == domain.ReworkCapAskPrefix+string(d.ID) {
+					if a.RootCauseKey == domain.AboutReworkCap.Key(string(d.ID)) {
 						equal(t, "rework ask withdrawn", a.State, domain.AskWithdrawn)
 						equal(t, "withdrawal names the verdict", askWithdrawnBy(ff, a.ID, v.ID), true)
 						closedRework = true

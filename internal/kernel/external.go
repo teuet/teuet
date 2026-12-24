@@ -262,31 +262,26 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 		}); err != nil {
 			return se, err
 		}
-		if err := c.withdrawEffectAsks(se, commentAsk); err != nil {
+		if err := c.withdrawEffectAsks(se, domain.AboutExternalComments); err != nil {
 			return se, err
 		}
 	}
 	landedUnwanted := change.Withdraw && (req.State == domain.SideEffectCommitted || strings.HasPrefix(req.Reason, merge.ReasonContentMismatch))
 	cause, local := nodeCause(req.Reason)
 	if change.Withdraw && local {
-		if before, _ := nodeCause(se.Reason); before != cause {
-			if err := c.withdrawEffectAsks(se, domain.ExternalChangeAskPrefix+string(se.OpID)+":confirm"); err != nil {
-				return domain.SideEffect{}, err
-			}
-		}
-		if err := c.askExternal(d, se, "confirm", cause, "acknowledge"); err != nil {
+		if err := c.tellExternal(d, se, "confirm", cause); err != nil {
 			return domain.SideEffect{}, err
 		}
 	} else if change.Withdraw && (req.State == domain.SideEffectOutcomeUnknown || req.Reason == merge.ReasonWithdrawUnsupported) {
-		if err := c.askExternal(d, se, "close", fmt.Sprintf("Close the external change %s on %s yourself. The item no longer wants it, and teuet could not withdraw it.",
-			cmp.Or(req.ResultRef, se.ResultRef, string(se.OpID)), se.Target), "acknowledge"); err != nil {
+		if err := c.tellExternal(d, se, "close", fmt.Sprintf("Close the external change %s on %s yourself. The item no longer wants it, and teuet could not withdraw it.",
+			cmp.Or(req.ResultRef, se.ResultRef, string(se.OpID)), se.Target)); err != nil {
 			return domain.SideEffect{}, err
 		}
 	}
 	if req.ObservedArtifact != nil {
 		taken, delivered, err := c.deliverExternal(d, se, req)
 		if err == nil && !taken && landedUnwanted {
-			err = c.askLanded(d, se, req.ResultRef)
+			err = c.tellLanded(d, se, req.ResultRef)
 		}
 		if err != nil || !taken {
 			return se, err
@@ -304,7 +299,7 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 			return se, nil
 		}
 		// The question named a cause that is gone; the new one is asked below.
-		if err := c.withdrawEffectAsks(se, outcomeUnknownAskPrefix); err != nil {
+		if err := c.withdrawEffectAsks(se, domain.AboutUnknownOutcome); err != nil {
 			return se, err
 		}
 	}
@@ -317,15 +312,15 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 	if err != nil || unknown {
 		return next, err
 	}
-	settled := "" // every question about the operation
+	settled := domain.AskTopic("") // everything about the operation
 	if submitted {
-		settled = outcomeUnknownAskPrefix
+		settled = domain.AboutUnknownOutcome
 	}
 	if err := c.withdrawEffectAsks(se, settled); err != nil {
 		return next, err
 	}
 	if landedUnwanted {
-		if err := c.askLanded(d, se, next.ResultRef); err != nil {
+		if err := c.tellLanded(d, se, next.ResultRef); err != nil {
 			return next, err
 		}
 	}
@@ -439,38 +434,49 @@ func (c command) landedEntries(d domain.Dossier) (map[domain.ID]domain.Hash, err
 	return c.fixedEntries(d, func(id domain.ID) bool { _, done := landed[id]; return done })
 }
 
-// askExternal tells the owner one thing about the external change of se, once per operation.
-func (c command) askExternal(d domain.Dossier, se domain.SideEffect, topic, question string, options ...string) error {
-	key := domain.ExternalChangeAskPrefix + string(se.OpID) + ":" + topic
+// askExternalDeadline asks the owner once per operation whether to go on waiting for people outside.
+func (c command) askExternalDeadline(d domain.Dossier, se domain.SideEffect, question string) error {
+	key := domain.AboutExternalChange.Key(string(se.OpID) + ":deadline")
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
 	if err != nil || slices.ContainsFunc(asks, func(ask domain.Ask) bool {
 		return ask.RootCauseKey == key && ask.State != domain.AskWithdrawn
 	}) {
 		return err
 	}
-	return c.openHoldAsk(d, key, question, options...)
+	return c.openHoldAsk(d, key, question, "acknowledge", "park", "cancel")
 }
 
-func (c command) askLanded(d domain.Dossier, se domain.SideEffect, landed string) error {
-	return c.askExternal(d, se, "landed", fmt.Sprintf("The external change %s landed on %s as %s although the item no longer wanted it.",
-		se.ResultRef, se.Target, landed), "acknowledge")
+// tellExternal tells the owner one thing about the external change of se.
+func (c command) tellExternal(d domain.Dossier, se domain.SideEffect, what, message string) error {
+	return c.tell(noticeExternal+":"+string(se.OpID)+":"+what, d.Owner, message, d.ID)
 }
 
-// withdrawEffectAsks withdraws the unanswered Asks about se whose key starts with prefix.
-func (c command) withdrawEffectAsks(se domain.SideEffect, prefix string) error {
+func (c command) tellLanded(d domain.Dossier, se domain.SideEffect, landed string) error {
+	return c.tellExternal(d, se, "landed", fmt.Sprintf("The external change %s landed on %s as %s although the item no longer wanted it.",
+		se.ResultRef, se.Target, landed))
+}
+
+// withdrawEffectAsks withdraws the unanswered Asks about topic that name se; without a topic, all
+// of them, and what was told about its external change.
+func (c command) withdrawEffectAsks(se domain.SideEffect, topic domain.AskTopic) error {
 	asks, err := c.tx.Asks(c.ctx, &se.DossierID)
 	if err != nil {
 		return err
 	}
 	for _, ask := range asks {
 		if (ask.State == domain.AskOpen || ask.State == domain.AskTimedOut) &&
-			strings.HasPrefix(ask.RootCauseKey, prefix) && strings.Contains(ask.RootCauseKey, string(se.OpID)) {
+			(topic == "" || ask.Is(topic)) && strings.Contains(ask.RootCauseKey, string(se.OpID)) {
 			if _, err := c.closeAsk(ask, domain.AskWithdrawn, nil, nil, false, ""); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	if topic != "" {
+		return nil
+	}
+	return c.endNotices(func(about, rest string, _ domain.Alert) bool {
+		return about == noticeExternal && strings.HasPrefix(rest, string(se.OpID)+":")
+	})
 }
 
 // externalHoldsMerge reports whether publishing the current delivery has to wait: for people,

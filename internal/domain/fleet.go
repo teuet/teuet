@@ -614,6 +614,9 @@ func SideEffectOpID(dossierID ID, intentRev Revision, action SideEffectAction, t
 // AlertKind names the deterministic detector and operational alerts routed through the unified inbox (SPEC §5.1, §7.4, §8.1, §8.5, §10.1).
 type AlertKind string
 
+// SignInNoticeTopic heads a notice key followed by the pool ID and link expiry in Unix seconds.
+const SignInNoticeTopic = "sign_in"
+
 const (
 	AlertOverdue AlertKind = "overdue"
 	// AlertTokenWaste tells a supervisor of tokens spent without a matching result (SPEC §5.1).
@@ -669,6 +672,10 @@ const (
 	// warn (SPEC §10.1). The kind stays so alerts opened before that are still recognized
 	// and resolved by the detector sweep.
 	AlertBudgetStop AlertKind = "budget_stop"
+
+	// AlertNotice tells a member what they have to know and nobody has to choose (SPEC §7.4). Its
+	// root cause key says what it is about.
+	AlertNotice AlertKind = "notice"
 
 	// AlertRuleComparison notifies the supervisor when a rule comparison stops a worse rule or needs a decision.
 	AlertRuleComparison AlertKind = "rule_comparison"

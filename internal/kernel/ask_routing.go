@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/audit"
@@ -17,9 +16,7 @@ const supervisorAskWindow = 4 * time.Hour
 
 func supervisorQuestion(a domain.Ask) bool {
 	return a.State == domain.AskOpen && a.Kind == domain.AskProductTradeoff && a.Tier != domain.InboxP0 &&
-		(isEscalated(a.RootCauseKey) || domain.WorkRequestAsk(a) || slices.ContainsFunc([]string{
-			domain.PostMergeRegressionAskPrefix, domain.ReworkCapAskPrefix, mergeRetryLimitAskPrefix,
-		}, func(prefix string) bool { return strings.HasPrefix(a.RootCauseKey, prefix) }))
+		a.Rule().SupervisorFirst
 }
 
 // routeAsks projects delivery without changing the owner, deadlines or answer permissions.

@@ -51,47 +51,45 @@ func TestFleetShowsNodeVersionAndTarget(t *testing.T) {
 	equal(t, "node's self-upgrade policy", nodes[0].UpgradePolicy, "pinned v0.1.0")
 }
 
-// TestUpgradeRollbackOpensAsk covers requirement 4: a node reporting that its auto-upgrade
-// attempt just rolled back makes L0 open an owner-facing Ask carrying the doctor or heartbeat
-// failure reason verbatim, deduped so repeating the same still-open fact never piles up a
-// second one.
-func TestUpgradeRollbackOpensAsk(t *testing.T) {
-	ff := newFleetFixture(t)
-	ctx := t.Context()
-	reason := "doctor failed on candidate v0.2.0: missing runtime adapter"
-
-	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{
-		NodeID:  ff.node.ID,
-		Upgrade: &domain.NodeUpgradeReport{Version: "v0.1.0", Policy: "auto", RollbackReason: reason},
-	}))(t)
-
-	asks := unwrap(ff.db.tx.Asks(ctx, nil))(t)
-	var found *domain.Ask
-	for i := range asks {
-		if asks[i].RootCauseKey == nodeUpgradeRollbackRootCause(ff.node.ID) {
-			found = &asks[i]
-		}
+// What a node reports about itself is told to its owner once and ends by itself (SPEC §8.3). A node
+// reports a failed upgrade once, so only the target version or another policy ends that notice.
+func TestNodeNoticesFollowTheReports(t *testing.T) {
+	for _, tc := range []struct {
+		topic            string
+		told, kept, over HeartbeatRequest
+		words            string
+	}{
+		{noticeUpgrade,
+			HeartbeatRequest{Upgrade: &domain.NodeUpgradeReport{Version: "v0.1.0", Policy: "notify", Available: "v0.2.0"}},
+			HeartbeatRequest{Upgrade: &domain.NodeUpgradeReport{Version: "v0.1.0", Policy: "notify", Available: "v0.2.0"}},
+			HeartbeatRequest{Upgrade: &domain.NodeUpgradeReport{Version: "v0.2.0", Policy: "notify"}},
+			"teuet node upgrade --to v0.2.0"},
+		{noticeUpgradeRollback,
+			HeartbeatRequest{Upgrade: &domain.NodeUpgradeReport{Version: "v0.1.0", Policy: "auto", RollbackReason: "doctor failed: missing runtime adapter"}},
+			HeartbeatRequest{Upgrade: &domain.NodeUpgradeReport{Version: "v0.1.0", Policy: "auto"}},
+			HeartbeatRequest{Upgrade: &domain.NodeUpgradeReport{Version: "v0.2.0", Policy: "auto"}},
+			"doctor failed: missing runtime adapter"},
+		{noticeNodeConfig,
+			HeartbeatRequest{ConfigError: "unknown_knob"}, HeartbeatRequest{ConfigError: "unknown_knob"}, HeartbeatRequest{}, "unknown_knob"},
+	} {
+		t.Run(tc.topic, func(t *testing.T) {
+			ff := newFleetFixture(t)
+			ff.svc.(*service).cfg.BuildVersion = "v0.2.0"
+			report := func(req HeartbeatRequest) []domain.Alert {
+				req.NodeID = ff.node.ID
+				unwrap(ff.svc.Heartbeat(t.Context(), ff.nodeAct, req))(t)
+				return openNotices(t, ff.fixture, tc.topic)
+			}
+			told := report(tc.told)
+			equal(t, "told", len(told), 1)
+			equal(t, "addressee", told[0].Addressee, ff.node.Owner)
+			equal(t, "message names the cause", strings.Contains(told[0].Message, tc.words), true)
+			events := len(ff.db.tx.events)
+			kept := report(tc.kept)
+			equal(t, "kept", len(kept) == 1 && kept[0].ID == told[0].ID, true)
+			equal(t, "events of a repeated report", len(ff.db.tx.events), events)
+			equal(t, "questions", len(unwrap(ff.db.tx.Asks(t.Context(), nil))(t)), 0)
+			equal(t, "told when it is over", len(report(tc.over)), 0)
+		})
 	}
-	if found == nil {
-		t.Fatal("expected a rollback Ask to open")
-	}
-	equal(t, "ask addressed to the node owner", found.Addressee, ff.node.Owner)
-	equal(t, "ask state open", found.State, domain.AskOpen)
-	if !strings.Contains(found.Question, reason) {
-		t.Fatalf("ask question %q does not carry the rollback reason %q", found.Question, reason)
-	}
-
-	// Reporting the same still-open rollback again must not open a second Ask.
-	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{
-		NodeID:  ff.node.ID,
-		Upgrade: &domain.NodeUpgradeReport{Version: "v0.1.0", Policy: "auto", RollbackReason: reason},
-	}))(t)
-	asks = unwrap(ff.db.tx.Asks(ctx, nil))(t)
-	count := 0
-	for _, a := range asks {
-		if a.RootCauseKey == nodeUpgradeRollbackRootCause(ff.node.ID) {
-			count++
-		}
-	}
-	equal(t, "rollback ask dedupes on root cause", count, 1)
 }

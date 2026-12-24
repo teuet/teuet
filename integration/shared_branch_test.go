@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -629,21 +630,16 @@ func TestSharedBranchRefusedPushGoesToSupervisorWithoutRetry(t *testing.T) {
 	if lines := strings.Fields(string(rawAttempts)); len(lines) != 1 {
 		t.Fatalf("push attempts = %d, want exactly 1", len(lines))
 	}
-	var asks []domain.Ask
 	x.f.view(func(r store.Reader) error {
-		var err error
-		asks, err = r.Asks(x.f.ctx(), &d.ID)
+		alerts, err := r.Alerts(x.f.ctx(), nil)
+		if !slices.ContainsFunc(alerts, func(a domain.Alert) bool {
+			return a.State == domain.AlertOpen && slices.Contains(a.DossierIDs, d.ID) && strings.Contains(a.Message, "protected branch: signed commits required")
+		}) {
+			t.Fatalf("expected an open notice with the remote refusal text, got %+v", alerts)
+		}
 		return err
 	})
-	foundAsk := false
-	for _, ask := range asks {
-		if ask.State == domain.AskOpen && strings.Contains(ask.Question, "protected branch: signed commits required") {
-			foundAsk = true
-		}
-	}
-	if !foundAsk {
-		t.Fatalf("expected open Ask with remote refusal text, got %+v", asks)
-	}
+	equal(t, "item is held", x.f.dossier(d.ID).WaitingOn, domain.WaitL3)
 	res, err := x.f.l0.PullLease(x.f.ctx(), nodePrincipal(x.nodeA.ID), kernel.PullLeaseRequest{NodeID: x.nodeA.ID})
 	check(t, err)
 	if res.Leased && res.Run.Role == domain.RunMerge {

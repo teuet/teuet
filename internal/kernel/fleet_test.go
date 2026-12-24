@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -970,7 +971,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 				req.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDirectionIntent}
 				ask := unwrap(ff.svc.OpenAsk(t.Context(), owner, AskRequest{
 					Kind: domain.AskAuthorization, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
-					RootCauseKey: sideEffectAuthorizationPrefix + string(req.OpID),
+					RootCauseKey: domain.AboutAuthorization.Key(string(req.OpID)),
 					Question:     "Authorize deploy?", Options: []string{"approve", "deny"},
 				}))(t)
 				unwrap(ff.svc.AnswerAsk(t.Context(), owner, AskAnswer{AskID: ask.ID, Option: "deny"}))(t)
@@ -1043,7 +1044,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
 		ask := unwrap(ff.svc.OpenAsk(ctx, owner, AskRequest{
 			Kind: domain.AskAuthorization, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
-			RootCauseKey: sideEffectAuthorizationPrefix + string(req.OpID),
+			RootCauseKey: domain.AboutAuthorization.Key(string(req.OpID)),
 			Question:     "Authorize merge?", Options: []string{"approve", "deny"},
 		}))(t)
 		unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "approve"}))(t)
@@ -1153,7 +1154,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		deadline := ff.clock.at.Add(time.Second)
 		ask := unwrap(ff.svc.OpenAsk(ctx, owner, AskRequest{
 			Kind: domain.AskAuthorization, DossierIDs: []domain.ID{d.ID}, Deadline: &deadline,
-			RootCauseKey: sideEffectAuthorizationPrefix + string(req.OpID),
+			RootCauseKey: domain.AboutAuthorization.Key(string(req.OpID)),
 			Question:     "Approve this merge?", Options: []string{"approve", "deny"},
 		}))(t)
 		ff.clock.at = deadline
@@ -1239,7 +1240,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		req.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDirectionIntent}
 		ask := unwrap(ff.svc.OpenAsk(ctx, owner, AskRequest{
 			Kind: domain.AskAuthorization, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
-			RootCauseKey: sideEffectAuthorizationPrefix + string(req.OpID),
+			RootCauseKey: domain.AboutAuthorization.Key(string(req.OpID)),
 			Question:     "Authorize publish?", Options: []string{"approve", "deny"},
 		}))(t)
 		unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "approve"}))(t)
@@ -2079,7 +2080,7 @@ func TestCostIsObserveOnlyWhileWallCapStillStops(t *testing.T) {
 
 // A broker scope rejection used to be labeled auth, mapped to quota, and requeued
 // on every sweep. Ninety-six sweeps after one such merge receipt must leave a
-// single merge run, one configuration Ask, and a closed pool circuit.
+// single merge run, one notice, and a closed pool circuit.
 func TestMergeRetryEscalation(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
@@ -2087,8 +2088,8 @@ func TestMergeRetryEscalation(t *testing.T) {
 		class    string
 		rootKey  string
 	}{
-		{"credential scope", []string{"mint merge credentials: credential scope rejected: repository and action are required"}, "auth", mergeScopeAskPrefix},
-		{"varying failures", []string{"scratch disk unavailable", "worktree metadata unavailable"}, "environment", dispatch.MergeRetryLimit + ":"},
+		{"credential scope", []string{"mint merge credentials: credential scope rejected: repository and action are required"}, "auth", dispatch.MergeScopeRejected},
+		{"varying failures", []string{"scratch disk unavailable", "worktree metadata unavailable"}, "environment", dispatch.MergeRetryLimit},
 	} {
 		t.Run(tt.name, func(t *testing.T) { testMergeRetryEscalation(t, tt.messages, tt.class, tt.rootKey) })
 	}
@@ -2178,13 +2179,11 @@ func testMergeRetryEscalation(t *testing.T, messages []string, class, rootKey st
 	if last.FailureClass == nil || *last.FailureClass != domain.FailureEnvironment || last.CountsAgainstBudget {
 		t.Fatalf("last attempt = %+v, want environment and no rework charge", last)
 	}
-	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-	if len(asks) != 1 || !strings.HasPrefix(asks[0].RootCauseKey, rootKey+string(d.ID)) ||
-		asks[0].Kind != domain.AskProductTradeoff || asks[0].Addressee != d.Owner {
-		t.Fatalf("asks = %+v", asks)
+	told := openNotices(t, ff.fixture, rootKey)
+	if len(told) != 1 || told[0].Addressee != d.Owner || !slices.Equal(told[0].DossierIDs, []domain.ID{d.ID}) {
+		t.Fatalf("notices = %+v", told)
 	}
-	equal(t, "owner decision pending", got.WaitingOn, domain.WaitHuman)
-	unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: asks[0].ID, Option: "acknowledge"}))(t)
+	equal(t, "held", got.WaitingOn, domain.WaitL3)
 	for _, alert := range unwrap(ff.db.tx.Alerts(ctx, ptr(domain.AlertOpen)))(t) {
 		if alert.Kind == domain.AlertCredentialInvalid {
 			t.Fatalf("scope rejection raised %s", alert.Kind)
@@ -2195,10 +2194,61 @@ func testMergeRetryEscalation(t *testing.T, messages []string, class, rootKey st
 	}
 	equal(t, "sweeps do not queue another merge", countRole(domain.RunMerge), len(messages))
 	lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	equal(t, "no further lease after acknowledgement", lease.Leased, false)
-	equal(t, "the ask is not opened again", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 1)
+	equal(t, "no further lease", lease.Leased, false)
+	equal(t, "still held", ff.dossier(d.ID).WaitingOn, domain.WaitL3)
+	again := openNotices(t, ff.fixture, rootKey)
+	equal(t, "told once", len(again) == 1 && again[0].ID == told[0].ID, true)
+	equal(t, "questions", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
 	pool := unwrap(ff.db.tx.Pool(ctx, "pool-a"))(t)
 	equal(t, "pool circuit stays closed", pool.Circuit, domain.CircuitClosed)
+
+	ff.steer(ff.dossier(d.ID), domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Another goal for alice"}})
+	equal(t, "held after a new goal", ff.dossier(d.ID).WaitingOn == domain.WaitL3, false)
+	check(t, ff.svc.Sweep(ctx))
+	equal(t, "told after a new goal", len(openNotices(t, ff.fixture, rootKey)), 0)
+}
+
+// A question about a stopped merge that an older version left open still holds the item. Once it is
+// acknowledged the item is held and told as today, not let go.
+func TestStoredMergeQuestionStaysAnswerable(t *testing.T) {
+	ff, d := failMerges(t, []string{"scratch disk unavailable", "worktree metadata unavailable"}, "environment")
+	d = ff.dossier(d.ID)
+	d.WaitingOn = domain.WaitHuman
+	put(&ff.db.tx.dossiers, d.ID, d)
+	clear(ff.db.tx.alerts)
+	put(&ff.db.tx.asks, "old", domain.Ask{ID: "old", Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
+		RootCauseKey: fmt.Sprintf("merge_retry_limit:%s:%d", d.ID, d.Intent.Rev), Question: "Merge retries are exhausted.", Options: []string{"acknowledge"},
+		OpenedAt: ff.clock.at, Deadline: ff.clock.at.Add(48 * time.Hour), TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen})
+	check(t, ff.svc.Sweep(t.Context()))
+	equal(t, "held by the question", ff.dossier(d.ID).WaitingOn, domain.WaitHuman)
+	unwrap(ff.svc.AnswerAsk(t.Context(), owner, AskAnswer{AskID: "old", Option: "acknowledge"}))(t)
+	check(t, ff.svc.Sweep(t.Context()))
+	equal(t, "held after the answer", ff.dossier(d.ID).WaitingOn, domain.WaitL3)
+	equal(t, "told after the answer", len(openNotices(t, ff.fixture, dispatch.MergeRetryLimit)), 1)
+}
+
+// Questions an older version opened about a sign-in, a session, a node or an external change hold no
+// work, are still shown to the person and take their answer.
+func TestStoredAcknowledgeQuestionsStayAnswerable(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
+	for key, items := range map[string][]domain.ID{
+		"credential_invalid:pool-a": nil, "l3_attention:" + string(owner.ID): nil, "node_config:" + string(ff.node.ID): nil,
+		"upgrade_available:" + string(ff.node.ID): nil, "upgrade_rollback:" + string(ff.node.ID): nil,
+		"external_change:op-1:close": {d.ID},
+	} {
+		id := domain.ID(key)
+		put(&ff.db.tx.asks, id, domain.Ask{ID: id, Kind: domain.AskAuthorization, Addressee: owner.ID, DossierIDs: items,
+			RootCauseKey: key, Question: "About " + key, Options: []string{"acknowledge"}, OpenedAt: ff.clock.at,
+			Deadline: ff.clock.at.Add(24 * time.Hour), TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen})
+		check(t, ff.svc.Sweep(ctx))
+		equal(t, key+" holds the item", domain.BlockingAsk([]domain.Ask{ff.db.tx.asks[id]}, d.ID) != nil, false)
+		view := unwrap(ff.svc.AttentionView(ctx, owner, ""))(t)
+		equal(t, key+" is with the person", slices.ContainsFunc(view.Owner, func(l domain.StatusLine) bool { return l.Ref == id }), true)
+		answered := unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: id, Option: "acknowledge"}))(t)
+		equal(t, key, answered.State, domain.AskAnswered)
+	}
 }
 
 func TestNowBudgetCountsRecentSettlementsAndLiveReservations(t *testing.T) {

@@ -34,7 +34,7 @@ type WaitFacts struct {
 func (d Dossier) Hold(role RunRole, f WaitFacts) DossierWait {
 	if a := BlockingAsk(f.Asks, d.ID); a != nil {
 		token := string(a.Kind)
-		if hasAnyPrefix(*a, WorkRequestAskPrefix) {
+		if a.Is(AboutWorkRequest) {
 			token = "waiting for " + string(a.Addressee) + " to answer"
 		}
 		return DossierWait{WaitingOn: WaitHuman, Detail: &WaitDetail{Ref: a.ID, Token: token}, Ask: a}

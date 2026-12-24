@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -259,7 +258,7 @@ func (c command) denyVerdict(v domain.Verdict, reason string, answeringAsk domai
 		return domain.Verdict{}, err
 	}
 	for _, ask := range asks {
-		if ask.ID != answeringAsk && ask.State == domain.AskOpen && ask.RootCauseKey == domain.RelayedSpotCheckAskPrefix+string(v.ID) {
+		if ask.ID != answeringAsk && ask.State == domain.AskOpen && ask.RootCauseKey == domain.AboutVerdictCheck.Key(string(v.ID)) {
 			if _, err := c.closeAsk(ask, domain.AskWithdrawn, nil, nil, false, ""); err != nil {
 				return domain.Verdict{}, err
 			}
@@ -313,8 +312,8 @@ func (c command) reconsiderDeniedVerdict(d domain.Dossier, v domain.Verdict) err
 }
 
 func (c command) answerVerdictSpotCheck(ask domain.Ask, option *string) error {
-	id, spotCheck := strings.CutPrefix(ask.RootCauseKey, domain.RelayedSpotCheckAskPrefix)
-	if !spotCheck {
+	topic, id := ask.About()
+	if topic != domain.AboutVerdictCheck {
 		return nil
 	}
 	if option == nil || (*option != "confirm" && *option != "deny") {

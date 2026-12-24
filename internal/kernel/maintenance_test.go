@@ -174,11 +174,11 @@ func TestEndedItemWithdrawsItsAsks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			d, live := create(f), create(f)
-			other := ask(f, domain.ReworkCapAskPrefix+string(d.ID), open, d)
-			hold := ask(f, domain.EscalateIntentAskPrefix+string(d.ID), timedOut, d)
-			spot := ask(f, domain.RelayedSpotCheckAskPrefix+"verdict", open, d)
+			other := ask(f, domain.AboutReworkCap.Key(string(d.ID)), open, d)
+			hold := ask(f, domain.AboutEscalation.Key(string(d.ID)), timedOut, d)
+			spot := ask(f, domain.AboutVerdictCheck.Key("verdict"), open, d)
 			shared := ask(f, "shared_question:1", open, d, live)
-			unknown := ask(f, domain.ExternalChangeAskPrefix+effect(f, d, domain.SideEffectOutcomeUnknown)+":close", open, d)
+			unknown := ask(f, domain.AboutExternalChange.Key(effect(f, d, domain.SideEffectOutcomeUnknown)+":close"), open, d)
 			f.clock.at = f.clock.at.Add(time.Minute)
 			end(f, d)
 			state(f, "open question", other, withdrawn)
@@ -206,14 +206,14 @@ func TestEndedItemWithdrawsItsAsks(t *testing.T) {
 			ended := f.dossier(d.ID)
 			f.clock.at = opened // the older kernel left these open
 			old := []domain.ID{
-				ask(f, domain.ReworkCapAskPrefix+string(d.ID), open, d),
-				ask(f, domain.EscalateIntentAskPrefix+string(d.ID), timedOut, d),
+				ask(f, domain.AboutReworkCap.Key(string(d.ID)), open, d),
+				ask(f, domain.AboutEscalation.Key(string(d.ID)), timedOut, d),
 			}
-			spot := ask(f, domain.RelayedSpotCheckAskPrefix+"verdict", open, d)
+			spot := ask(f, domain.AboutVerdictCheck.Key("verdict"), open, d)
 			shared := ask(f, "shared_question:1", open, d, live)
-			poolWide := ask(f, loginAskRootCause("pool"), open)
+			poolWide := ask(f, "credential_invalid:pool", open)
 			f.clock.at = opened.Add(2 * time.Minute)
-			after := ask(f, domain.ExternalChangeAskPrefix+"op:close", open, d)
+			after := ask(f, domain.AboutExternalChange.Key("op:close"), open, d)
 			for range 2 {
 				f.clock.at = f.clock.at.Add(time.Minute)
 				check(t, f.svc.Sweep(t.Context()))

@@ -490,8 +490,8 @@ func (c *Client) ReportProbe(ctx context.Context, req kernel.ReportProbeRequest)
 	return send[domain.PoolSnapshot](ctx, c, "/node/report-probe", req)
 }
 
-func (c *Client) ReportLoginChallenge(ctx context.Context, req kernel.ReportLoginChallengeRequest) (domain.Ask, error) {
-	return send[domain.Ask](ctx, c, "/node/report-login-challenge", req)
+func (c *Client) ReportLoginChallenge(ctx context.Context, req kernel.ReportLoginChallengeRequest) (domain.Alert, error) {
+	return send[domain.Alert](ctx, c, "/node/report-login-challenge", req)
 }
 
 func (c *Client) RecordReceipt(ctx context.Context, req kernel.RunReceipt) (domain.Run, error) {
