@@ -51,7 +51,7 @@ func deltaCarries(delta, text string) bool {
 
 // renderWorkerHistory formats an item's prior rounds and questions as one bounded, marked
 // reference block (SPEC §4.1). The latest two rounds are shown in full, older ones in one line
-// each, cut at the oldest end at 16 KiB so older questions and rounds go before the latest two.
+// each, cut at the oldest end. The rejections of the last review and the newest answer always stay.
 func renderWorkerHistory(ctx context.Context, tx store.Reader, d domain.Dossier) (string, error) {
 	var asks []domain.Ask
 	if tx != nil {
@@ -109,27 +109,28 @@ func renderWorkerHistory(ctx context.Context, tx store.Reader, d domain.Dossier)
 	})
 	split := max(0, len(groups)-2)
 
+	cutNote := fmt.Sprintf("Older history omitted; run: teuet dossier show %s\n", d.ID)
 	type timedBlock struct {
 		at   time.Time
 		kind int
 		tie  string
-		text string
+		block
 	}
 	entries := make([]timedBlock, 0, len(groups)+len(asks))
 	for i, g := range groups {
 		entries = append(entries, timedBlock{
-			at:   roundTime(g, runByID),
-			kind: 0,
-			tie:  fmt.Sprintf("%09d", g[0].AttemptNo),
-			text: formatRound(g, i >= split, runByID, verdicts, probes, checkSpec),
+			at:    roundTime(g, runByID),
+			kind:  0,
+			tie:   fmt.Sprintf("%09d", g[0].AttemptNo),
+			block: formatRound(g, i >= split, runByID, verdicts, probes, checkSpec),
 		})
 	}
 	for _, a := range asks {
 		entries = append(entries, timedBlock{
-			at:   askTime(a),
-			kind: 1,
-			tie:  string(a.ID),
-			text: formatAskLine(a, verdictByID),
+			at:    askTime(a),
+			kind:  1,
+			tie:   string(a.ID),
+			block: formatAskLine(a, verdictByID, fmt.Sprintf(" [cut; run: teuet dossier show %s]", d.ID)),
 		})
 	}
 	slices.SortStableFunc(entries, func(a, b timedBlock) int {
@@ -142,12 +143,20 @@ func renderWorkerHistory(ctx context.Context, tx store.Reader, d domain.Dossier)
 		return cmp.Compare(a.tie, b.tie)
 	})
 
-	blocks := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		blocks = append(blocks, entry.text)
+	blocks := make([]block, len(entries))
+	var kept [2]bool // of each kind, only the newest block that has something to keep keeps it
+	for i, entry := range slices.Backward(entries) {
+		blocks[i] = entry.block
+		if kept[entry.kind] {
+			blocks[i].keep = ""
+		} else if entry.keep != "" {
+			kept[entry.kind] = true
+			if !strings.HasPrefix(entry.text, entry.keep) {
+				blocks[i].text = entry.keep // an older round, whose one line would shorten it
+			}
+		}
 	}
-	cutNote := fmt.Sprintf("Older history omitted; run: teuet dossier show %s\n", d.ID)
-	return boundMarkedBlock(historyHead, historyTail, cutNote, blocks, referenceCap), nil
+	return boundMarkedBlock(historyHead, historyTail, cutNote, blocks, workerHistoryCap), nil
 }
 
 // objections returns the verdicts that sent work of the current goal revision back, oldest first. Once
@@ -196,9 +205,9 @@ func renderReviewObjections(ctx context.Context, tx store.Reader, d domain.Dossi
 	if err != nil {
 		return "", err
 	}
-	var blocks []string
+	var blocks []block
 	add := func(v domain.Verdict, text string) {
-		blocks = append(blocks, fmt.Sprintf("- #%d (delivery %s): %s Is it settled?\n", len(blocks)+1, v.ArtifactSHA256, text))
+		blocks = append(blocks, block{text: fmt.Sprintf("- #%d (delivery %s): %s Is it settled?\n", len(blocks)+1, v.ArtifactSHA256, text)})
 	}
 	for _, v := range verdicts {
 		if len(v.Findings) == 0 {
@@ -221,8 +230,8 @@ func renderReviewObjections(ctx context.Context, tx store.Reader, d domain.Dossi
 	return boundMarkedBlock(head, objectionsTail, cutNote, blocks, referenceCap), nil
 }
 
-// renderClaims lists the open findings that the next review of d decides (SPEC §5.3).
-func renderClaims(ctx context.Context, tx store.Reader, d domain.Dossier) (string, error) {
+// renderClaims lists the open findings that the next review of d decides, in at most limit bytes (SPEC §5.3).
+func renderClaims(ctx context.Context, tx store.Reader, d domain.Dossier, limit int) (string, error) {
 	if tx == nil {
 		return "", nil
 	}
@@ -230,17 +239,17 @@ func renderClaims(ctx context.Context, tx store.Reader, d domain.Dossier) (strin
 	if err != nil {
 		return "", err
 	}
-	var blocks []string
+	var blocks []block
 	for _, f := range findings {
 		if f.Claim() {
-			blocks = append(blocks, "- "+quoted(f.Text())+"\n")
+			blocks = append(blocks, block{text: "- " + quoted(f.Text()) + "\n"})
 		}
 	}
 	if len(blocks) == 0 {
 		return "", nil
 	}
 	cutNote := fmt.Sprintf("Further findings omitted; run: teuet dossier show %s\n", d.ID)
-	return boundMarkedBlock(claimsHead, claimsTail, cutNote, blocks, referenceCap), nil
+	return boundMarkedBlock(claimsHead, claimsTail, cutNote, blocks, limit), nil
 }
 
 func sortVerdicts(in []domain.Verdict) []domain.Verdict {
@@ -314,7 +323,8 @@ func hasNewWorkerRun(ids []domain.ID, runByID map[domain.ID]domain.Run, seen map
 	return false
 }
 
-func formatRound(g []domain.Attempt, full bool, runByID map[domain.ID]domain.Run, verdicts []domain.Verdict, probes []domain.ProbeResult, checkSpec map[domain.ID]string) string {
+// formatRound renders one round. It keeps the rejections of its delivery.
+func formatRound(g []domain.Attempt, full bool, runByID map[domain.ID]domain.Run, verdicts []domain.Verdict, probes []domain.ProbeResult, checkSpec map[domain.ID]string) block {
 	first := g[0]
 	fc, ver := "none", first.Verification.Result
 	// Scope rejections and check results to the worker round's own artifacts; hashes from a
@@ -367,6 +377,16 @@ func formatRound(g []domain.Attempt, full bool, runByID map[domain.ID]domain.Run
 	if first.FailureClass != nil && first.Approach != "" && first.Approach != domain.AttemptApproachNotReported && len(rejections) == 0 {
 		fallback = quoted(first.Approach)
 	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Round #%d (intent rev %d%s, class=%s, verification=%s):\n",
+		first.AttemptNo, first.IntentRev, rtPart, fc, ver)
+	for _, rej := range rejections {
+		fmt.Fprintf(&b, "  Rejected: %s\n", rej)
+	}
+	keep := ""
+	if len(rejections) > 0 {
+		keep = b.String()
+	}
 	if !full {
 		summary := firstNonEmpty(
 			strings.Join(rejections, "; "),
@@ -375,27 +395,21 @@ func formatRound(g []domain.Attempt, full bool, runByID map[domain.ID]domain.Run
 			closing,
 			fallback,
 		)
-		return fmt.Sprintf("- #%d (intent rev %d%s, class=%s, verification=%s): %s\n",
-			first.AttemptNo, first.IntentRev, rtPart, fc, ver, cut(summary, 200, "..."))
+		return block{keep: keep, text: fmt.Sprintf("- #%d (intent rev %d%s, class=%s, verification=%s): %s\n",
+			first.AttemptNo, first.IntentRev, rtPart, fc, ver, cut(summary, 200, "..."))}
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Round #%d (intent rev %d%s, class=%s, verification=%s):\n",
-		first.AttemptNo, first.IntentRev, rtPart, fc, ver)
+	if len(failedChecks) > 0 {
+		fmt.Fprintf(&b, "  Failed checks: %s\n", strings.Join(failedChecks, "; "))
+	}
 	if closing != "" {
 		fmt.Fprintf(&b, "  Closing: %s\n", closing)
 	} else if fallback != "" {
 		fmt.Fprintf(&b, "  Approach: %s\n", fallback)
 	}
-	for _, rej := range rejections {
-		fmt.Fprintf(&b, "  Rejected: %s\n", rej)
-	}
-	if len(failedChecks) > 0 {
-		fmt.Fprintf(&b, "  Failed checks: %s\n", strings.Join(failedChecks, "; "))
-	}
 	for _, hyp := range hypotheses {
 		fmt.Fprintf(&b, "  Hypothesis: %s\n", hyp)
 	}
-	return b.String()
+	return block{text: b.String(), keep: keep}
 }
 
 func roundRuntime(g []domain.Attempt, runByID map[domain.ID]domain.Run) string {
@@ -473,8 +487,9 @@ func verdictReason(v domain.Verdict) string {
 	return quoted(reason)
 }
 
-func formatAskLine(a domain.Ask, verdictByID map[domain.ID]domain.Verdict) string {
-	q := quoted(a.Question)
+// formatAskLine renders a question, shortened with note, and its answer, which it keeps.
+func formatAskLine(a domain.Ask, verdictByID map[domain.ID]domain.Verdict, note string) block {
+	q := cut(quoted(a.Question), questionCap, note)
 	switch a.State {
 	case domain.AskAnswered:
 		var parts []string
@@ -503,35 +518,45 @@ func formatAskLine(a domain.Ask, verdictByID map[domain.ID]domain.Verdict) strin
 		if ans == "" {
 			ans = "answered"
 		}
-		return fmt.Sprintf("Question [answered]: %s -> %s\n", q, ans)
+		line := fmt.Sprintf("Question [answered]: %s -> %s\n", q, ans)
+		return block{text: line, keep: line}
 	case domain.AskTimedOut:
-		return fmt.Sprintf("Question [timed_out]: %s -> %s\n", q, quoted(string(a.TimeoutDefault)))
+		return block{text: fmt.Sprintf("Question [timed_out]: %s -> %s\n", q, quoted(string(a.TimeoutDefault)))}
 	default:
-		return fmt.Sprintf("Question [open]: %s\n", q)
+		return block{text: fmt.Sprintf("Question [open]: %s\n", q)}
 	}
 }
 
+// block is one entry of a marked block. Its text begins with keep, the part that no limit cuts.
+type block struct{ text, keep string }
+
 // boundMarkedBlock wraps blocks between head and tail, dropping from the oldest end with
-// cutNote whenever the combined text exceeds limit bytes.
-func boundMarkedBlock(head, tail, cutNote string, blocks []string, limit int) string {
-	total := len(head) + len(tail)
+// cutNote whenever the combined text exceeds limit bytes. Only what blocks keep may exceed it.
+func boundMarkedBlock(head, tail, cutNote string, blocks []block, limit int) string {
+	total, reserved := len(head)+len(tail), 0
+	var all strings.Builder
 	for _, blk := range blocks {
-		total += len(blk)
+		all.WriteString(blk.text)
+		reserved += len(blk.keep)
 	}
-	if total <= limit {
-		return head + strings.Join(blocks, "") + tail
+	if total+all.Len() <= limit {
+		return head + all.String() + tail
 	}
-	budget := max(0, limit-len(head)-len(tail)-len(cutNote))
+	budget := max(0, limit-total-len(cutNote)-reserved)
 	var kept []string
-	for i := len(blocks) - 1; i >= 0; i-- {
-		if len(blocks[i]) <= budget {
-			kept = append(kept, blocks[i])
-			budget -= len(blocks[i])
-		} else {
-			if budget > 256 || len(kept) == 0 && budget > 0 {
-				kept = append(kept, cut(blocks[i], budget, "...\n"))
+	full := true
+	for _, blk := range slices.Backward(blocks) {
+		text := blk.keep
+		if more := len(blk.text) - len(blk.keep); full && more <= budget {
+			text, budget = blk.text, budget-more
+		} else if full {
+			full = false
+			if budget > 256 || len(kept) == 0 && budget > 0 && blk.keep == "" {
+				text = cut(blk.text, len(blk.keep)+budget, "...\n")
 			}
-			break
+		}
+		if text != "" {
+			kept = append(kept, text)
 		}
 	}
 	slices.Reverse(kept)

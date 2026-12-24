@@ -20,6 +20,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - `teuet l3 wait` returns news that only informs together, 60 seconds after the first, and at once when an item is refused a second time; awaited items no longer wake it when delivered but once only a person is left to decide, which is also when an item now shows as waiting for a person, nor do a supervisor's own changes as "Upstream changed".
+### Changed
+
+- **A worker starts with less context.** Each block of its brief has its own limit, and a cut names the command that shows the rest; the last rejection, the newest answer and what was said after the goal always stay. With `isolate_user_config`, Claude runs no longer load the connectors of the owner's account.
 
 ## [0.4.0] - 2026-12-24
 

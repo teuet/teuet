@@ -15,7 +15,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// RecallCap is the default size of recalled conclusions in bytes, and the limit in a brief.
+// RecallCap is the default size of recalled conclusions in bytes.
 const RecallCap = 2 << 10
 
 const (
@@ -327,7 +327,7 @@ func recallForItem(ctx context.Context, tx store.Reader, d domain.Dossier) (stri
 			files[i] += "/" // a directory at the root, not every use of its word
 		}
 	}
-	text, err := Recall(ctx, tx, files, RecallCap-len(recallHead), append(slices.Clone(d.DependsOn), d.ID, domain.KnownMemberID)...)
+	text, err := Recall(ctx, tx, files, workerRecallCap-len(recallHead), append(slices.Clone(d.DependsOn), d.ID, domain.KnownMemberID)...)
 	if text == "" || err != nil {
 		return "", err
 	}

@@ -192,7 +192,7 @@ func TestBriefCarriesRecalledConclusions(t *testing.T) {
 		f.round(domain.ID(fmt.Sprintf("item-%02d", i)), fmt.Sprintf("Learned: pkg/a.go fact %d %s", i, strings.Repeat("x", 300)), "p1")
 	}
 	_, recalled, _ := strings.Cut(reference(domain.Run{Role: domain.RunWorker}), recallHead)
-	if size := len(recallHead) + len(strings.TrimSuffix(recalled, referenceTail)); recalled == "" || size > RecallCap {
+	if size := len(recallHead) + len(strings.TrimSuffix(recalled, referenceTail)); recalled == "" || size > workerRecallCap {
 		t.Errorf("the brief carries %d bytes of recalled conclusions", size)
 	}
 }

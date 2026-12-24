@@ -2,6 +2,7 @@ package nodeagent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -174,7 +175,7 @@ func TestModelChangeMidWorkPreservesUncommittedAndTransferNote(t *testing.T) {
 				t.Fatalf("spoofed end marker was not neutralized:\n%s", gotPrompt)
 			}
 			if len(gotPrompt) > transferStreamCap+2048 {
-				t.Fatalf("transfer note exceeded 4 KiB cap (prompt len=%d)", len(gotPrompt))
+				t.Fatalf("transfer note exceeded its cap (prompt len=%d)", len(gotPrompt))
 			}
 		})
 	}
@@ -276,5 +277,22 @@ func TestBundleRuntimeSwitchPreservesOutputAndTransferNote(t *testing.T) {
 	}
 	if len(client.receipts) != 2 || client.receipts[1].Outcome != domain.RunSucceeded || client.receipts[1].DeliverySHA256 == nil {
 		t.Fatalf("second receipt = %+v, want succeeded bundle delivery", client.receipts)
+	}
+}
+
+// A long file list in a transfer note ends at a whole line and names the command for the rest.
+func TestTransferNoteLimitsFileLists(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 100 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("part-%03d.txt", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	note := (&agent{}).transferNote(t.Context(), dir, "", true, "run-1", dispatch.Transfer{}, "")
+	if len(note) > transferFilesCap+512 {
+		t.Errorf("the note has %d bytes", len(note))
+	}
+	if !strings.Contains(note, ".txt\n[cut; run: find . -type f]\n") {
+		t.Errorf("the note does not say how to list the rest:\n%s", note)
 	}
 }

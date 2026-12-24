@@ -84,6 +84,8 @@ type ScoredArm struct {
 // BriefContext is the resolved policy_pack content injected into a deterministic run brief (SPEC §4.1, §6.1, §6.9).
 type BriefContext struct {
 	PolicyPackVer   string
+	Role            domain.RunRole
+	Omitted         int // rules and anti-patterns that ForItem left out for their size
 	Template        string
 	AntiPatterns    []domain.AntiPattern
 	GlobalRules     []domain.GlobalRule

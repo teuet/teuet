@@ -99,7 +99,48 @@ func (bc BriefContext) ForItem(dossierID domain.ID) BriefContext {
 	bc.Lenses = slices.DeleteFunc(slices.Clone(bc.Lenses), func(l domain.Lens) bool {
 		return !ChangeApplies(l.State, l.ID, dossierID)
 	})
+	if bc.Role == domain.RunWorker {
+		bc.limitLearned()
+	}
 	return bc
+}
+
+// learnedCap bounds the rules and anti-patterns in the brief of a worker, in bytes.
+const learnedCap = 1 << 10
+
+// limitLearned leaves out the oldest learned rules and anti-patterns over learnedCap. Rules of a
+// person and changes under comparison stay: the first hold always, the others are being measured.
+func (bc *BriefContext) limitLearned() {
+	type learned struct {
+		id   domain.ID
+		at   time.Time
+		size int
+	}
+	var all []learned
+	left := learnedCap
+	add := func(id domain.ID, at time.Time, text string, stays bool) {
+		if stays {
+			left -= len(text)
+		} else {
+			all = append(all, learned{id, at, len(text)})
+		}
+	}
+	for _, r := range bc.GlobalRules {
+		add(r.ID, r.AddedAt, r.Text, r.Person() != "" || r.Author.Kind == domain.PrincipalHuman || r.State == domain.RuleComparing)
+	}
+	for _, ap := range bc.AntiPatterns {
+		add(ap.ID, ap.AddedAt, ap.Text, ap.Author.Kind == domain.PrincipalHuman || ap.State == domain.RuleComparing)
+	}
+	slices.SortStableFunc(all, func(a, b learned) int { return b.at.Compare(a.at) })
+	omitted := map[domain.ID]bool{}
+	for _, l := range all {
+		if left -= l.size; left < 0 {
+			omitted[l.id] = true
+		}
+	}
+	bc.Omitted = len(omitted)
+	bc.GlobalRules = slices.DeleteFunc(bc.GlobalRules, func(r domain.GlobalRule) bool { return omitted[r.ID] })
+	bc.AntiPatterns = slices.DeleteFunc(bc.AntiPatterns, func(ap domain.AntiPattern) bool { return omitted[ap.ID] })
 }
 
 // Carries reports whether the brief holds the rule, in either wording, or the anti-pattern or lens with this ID.
@@ -187,6 +228,7 @@ func resolveBrief(ctx context.Context, r store.Reader, policyPackVer string, rol
 
 	return BriefContext{
 		PolicyPackVer:   label,
+		Role:            role,
 		Template:        payload.BriefTemplates[role],
 		AntiPatterns:    antiPatterns,
 		GlobalRules:     globalRules,

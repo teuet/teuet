@@ -14,11 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/store"
 )
 
 const (
@@ -48,6 +51,7 @@ type referenceRuntime struct {
 	child  domain.ID
 	inputs []modelInput // of the child, and of coordinators
 	work   int
+	long   string // ends the closing lines of the child's worker and starts the finding of its reviewer
 }
 
 func (r *referenceRuntime) StartRuntime(context.Context, string, ...string) (plugin.Runtime, error) {
@@ -116,12 +120,20 @@ func (r *referenceRuntime) Start(_ context.Context, req plugin.StartRequest, emi
 		}
 		g := gitRepo{t: r.t, root: req.CWD}
 		check(r.t, os.WriteFile(filepath.Join(req.CWD, "delivery.txt"), fmt.Appendf(nil, "version %d\n", r.work), 0o600))
-		g.run("add", "delivery.txt")
+		if r.long != "" {
+			for i := range 30 {
+				check(r.t, os.WriteFile(filepath.Join(req.CWD, fmt.Sprintf("delivery-%d.txt", i)), nil, 0o600))
+			}
+		}
+		g.run("add", ".")
 		g.run("commit", "--quiet", "-m", "deliver the item")
+		if r.long != "" {
+			check(r.t, emit(plugin.Event{Output: "done " + r.long, Approach: fmt.Sprintf("Changed: version %d %s", r.work, r.long)}))
+		}
 	case domain.RunReviewer:
 		output = "spec/api.md:1 is right.\nReview-Disposition: approve"
 		if domain.ID(req.Env["TEUET_DOSSIER_ID"]) == r.child {
-			output = "Finding: ordinary | goal_unmet | 1 | delivery.txt:1, 1-checkout/delivery.txt:1 and 2-checkout/delivery.txt:1 | the text is wrong\nReview-Disposition: request_changes"
+			output = "Finding: ordinary | goal_unmet | 1 | delivery.txt:1, 1-checkout/delivery.txt:1 and 2-checkout/delivery.txt:1 | " + r.long + "the text is wrong\nReview-Disposition: request_changes"
 		}
 	case domain.RunCoordinator:
 		var pack struct {
@@ -230,7 +242,7 @@ func newReferenceFixture(t *testing.T, repositories, upstreams int) *referenceFi
 			return nil
 		})
 	})
-	f.agent = nodeagent.New(nodeagent.Config{NodeID: node.ID, CASRoot: f.cas, RepoRoots: roots,
+	f.agent = nodeagent.New(nodeagent.Config{NodeID: node.ID, StateDir: t.TempDir(), CASRoot: f.cas, RepoRoots: roots,
 		Runtimes: []nodeagent.RuntimeSpec{{Name: m1Runtime, Command: "reference", PoolID: "pool",
 			ModelCapabilities: fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh)}},
 	}, kernelClient{f: f.fleet, node: nodePrincipal(node.ID)}, f.rt, nil,
@@ -350,21 +362,108 @@ func TestUpstreamFilesThatCannotBeFetched(t *testing.T) {
 	}
 }
 
-// Many long items and decisions stay within 16 KiB in the text the model gets.
+// Many long items and decisions stay within 3.5 KiB in the text the model gets.
 func TestUpstreamReferenceSize(t *testing.T) {
 	t.Parallel()
-	f := newReferenceFixture(t, 1, 5)
+	f := newReferenceFixture(t, 1, 3)
 	for i := range 30 {
 		f.decide(principalBob, f.child.ID, fmt.Sprintf("Rule %d: %s", i, strings.Repeat("keep it short ", 15)), nil)
 	}
 	f.until("delivery", func() bool { return f.dossier(f.child.ID).Delivery != nil })
 	block := blockText.FindString(f.rt.inputs[0].prompt)
-	if len(block) == 0 || len(block) > 16<<10 {
+	if len(block) == 0 || len(block) > 7<<9 {
 		t.Errorf("the block has %d bytes", len(block))
 	}
-	equal(t, "items in the block", strings.Count(block, "\nItem "), 5)
-	equal(t, "directories in the block", len(blockFiles.FindAllString(block, -1)), 5)
+	equal(t, "items in the block", strings.Count(block, "\nItem "), 3)
+	equal(t, "directories in the block", len(blockFiles.FindAllString(block, -1)), 3)
 	if !strings.Contains(block, "teuet decisions") {
 		t.Errorf("the block does not say how to list the other decisions:\n%s", block)
+	}
+}
+
+// workerStartChars is the text that L0 and the node may put before a worker on an ordinary item. Real
+// starts took 24,700 tokens without any text and 0.385 for each character, so this stays under 30,000.
+const workerStartChars = 13000
+
+// longRules adds many learned rules to every brief.
+type longRules struct{ genome.Router }
+
+func (l longRules) BriefContext(ctx context.Context, r store.Reader, policy string, role domain.RunRole, tags []string) (genome.BriefContext, error) {
+	bc, err := l.Router.BriefContext(ctx, r, policy, role, tags)
+	for i := range 15 {
+		bc.GlobalRules = append(bc.GlobalRules, domain.GlobalRule{
+			ID: domain.ID(fmt.Sprint("rule-", i)), Text: fmt.Sprintf("rule %d %s", i, strings.Repeat("keep it short ", 20)),
+			AddedAt: fleetStart.Add(time.Duration(i) * time.Minute),
+		})
+	}
+	return bc, err
+}
+
+// All that L0 and the node put before a worker stays small when every block of it is long, also with
+// the transfer note of a second round.
+func TestWorkerStartOfALongItemStaysSmall(t *testing.T) {
+	t.Parallel()
+	const newestWords, newestKnown = "print it in one column", "the newest entry holds"
+	f := newReferenceFixture(t, 1, 3)
+	f.rt.long = strings.Repeat("some words ", 60)
+	gm := genome.New(f.ids)
+	f.configure(kernel.Config{Dispatch: dispatch.NewWithGenome(f.ids, longRules{gm}), Genome: gm})
+	for i := range 30 {
+		f.decide(principalBob, f.child.ID, fmt.Sprintf("Decision %d: %s", i, strings.Repeat("keep it short ", 15)), nil)
+	}
+	say := func(text string) {
+		_, err := f.l0.ApplySteer(f.ctx(), principalBob, steer.Request{
+			DossierID: f.child.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true, Payload: domain.SteerPayload{Note: &text},
+		})
+		check(t, err)
+		f.advance(time.Second)
+	}
+	for range 6 {
+		say(strings.Repeat("an older note ", 50))
+	}
+	f.until("a round that reads the notes", func() bool { return len(f.rt.inputs) > 0 })
+	for i := range 9 {
+		text := strings.Repeat("this is known ", 17)
+		if i == 8 {
+			text = newestKnown
+		}
+		_, err := f.l0.KnownMutate(f.ctx(), owner, kernel.KnownMutationRequest{Action: "add", ExpectedVersion: &i, Text: text, Source: domain.KnownSourcePerson})
+		check(t, err)
+	}
+	d := f.dossier(f.child.ID)
+	targets := slices.Clone(d.RepoTargets)
+	for i := range 300 {
+		targets[0].PathsHint = append(targets[0].PathsHint, fmt.Sprintf("internal/part%d/file.go", i))
+	}
+	goal := goalRequest(d, domain.IntentDraft{Goal: "Build the client again", Acceptance: d.Intent.Acceptance})
+	goal.Payload.RepoTargets = &targets
+	_, err := f.l0.ApplySteer(f.ctx(), principalBob, goal)
+	check(t, err)
+	f.advance(time.Second)
+	say(newestWords)
+
+	before, workers := len(f.rt.inputs), f.rt.work
+	f.until("two more rounds", func() bool { return f.rt.work >= workers+2 })
+	var last string
+	for _, in := range f.rt.inputs[before:] {
+		if in.role != domain.RunWorker || in.resumed {
+			continue
+		}
+		last = in.prompt
+		if len(last) > workerStartChars {
+			t.Errorf("a start has %d characters, want at most %d", len(last), workerStartChars)
+		}
+	}
+	for _, want := range []string{
+		newestWords, newestKnown, "the text is wrong", "rule 14 ",
+		"--- BEGIN UPSTREAM REFERENCE", "--- BEGIN TRANSFER NOTE", "Last worker output:", "--- BEGIN ITEM HISTORY",
+		"[cut; run: git diff --name-only", "older entries hold too; run: teuet known", "more learned rules apply; run: teuet rules",
+	} {
+		if !strings.Contains(last, want) {
+			t.Errorf("the last start lacks %q", want)
+		}
+	}
+	if t.Failed() {
+		t.Log(last)
 	}
 }
