@@ -195,6 +195,10 @@ func briefObjective(o domain.ObjectiveProgress, limit int) domain.BriefObjective
 // rendered-size cap (SPEC §8.3, requirement 2).
 func buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Time, limit int) (domain.L3Brief, error) {
 	brief := domain.L3Brief{ContractVersion: domain.ReadContractVersion, AsOf: at, Owner: owner}
+	var err error
+	if brief.Cursor, err = r.LatestOutboxCursor(ctx); err != nil {
+		return brief, err
+	}
 	dossiers, err := r.Dossiers(ctx)
 	if err != nil {
 		return brief, err

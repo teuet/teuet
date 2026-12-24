@@ -369,11 +369,15 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 			upgrader.Start = startNodeProcess
 		}
 	}
+	cliTarget := []string{"--home", home}
+	if target.BaseURL != "" {
+		cliTarget = append(cliTarget, "--server", target.BaseURL)
+	}
 	ag := nodeagent.New(
 		nodeagent.Config{
 			NodeConfig: cfg.NodeConfig, NodeID: cfg.NodeID, CASRoot: casDir, StateDir: stateDir,
 			HeartbeatInterval: cfg.HeartbeatInterval, ProbeInterval: cfg.ProbeInterval, PollInterval: cfg.PollInterval,
-			Stderr: stderr, Version: buildVersion, Upgrader: upgrader,
+			CLITarget: cliTarget, FormatL3News: waitLines, Stderr: stderr, Version: buildVersion, Upgrader: upgrader,
 			ConfigFile: filepath.Join(home, nodeagent.NodeConfigName),
 			PrepareRepoRoots: func(ctx context.Context, roots map[domain.ID]string) (map[domain.ID]string, error) {
 				if len(roots) == 0 {

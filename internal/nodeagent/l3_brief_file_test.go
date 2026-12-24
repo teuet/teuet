@@ -19,7 +19,7 @@ import (
 func TestHostedL3BriefFileHasJournal(t *testing.T) {
 	bin := t.TempDir()
 	const jsonBrief = `{"contract_version":1,"owner":"alice","journal":{"version":2,"ready":true,"author":"alice","at":"2030-01-15T12:00:00Z","body":"status, todos, decisions"}}`
-	script := "#!/bin/sh\nif [ \"$*\" = \"l3 brief --json\" ]; then printf '%s' '" + jsonBrief + "'; else printf 'L3 brief for alice\\nJournal v2 (ready=true)\\n'; fi\n"
+	script := "#!/bin/sh\nif [ \"$*\" = \"l3 brief --json --owner alice\" ]; then printf '%s' '" + jsonBrief + "'; else printf 'L3 brief for alice\\nJournal v2 (ready=true)\\n'; fi\n"
 	if err := os.WriteFile(filepath.Join(bin, "teuet"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestHostedL3BriefFileHasJournal(t *testing.T) {
 	stateDir := t.TempDir()
 	spec := HostL3Spec{Member: domain.ID("alice"), Runtime: "claude"}
 	sup := newHostL3Supervisor(Config{NodeID: domain.ID("node-a"), StateDir: stateDir}, spec, &fakeKernelClient{},
-		fixedClock{at: baseTime}, renderL3Brief, nil, nil)
+		fixedClock{at: baseTime}, l3CLI{member: spec.Member}.brief, nil, nil)
 	var cmdline string
 	sup.launchOverride = func(_ context.Context, c string) error { cmdline = c; return nil }
 

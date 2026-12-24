@@ -61,6 +61,9 @@ func TestWordsToASupervisorAreNeverForgotten(t *testing.T) {
 		return unwrap(svc.L3Brief(ctx, aliceL3, ""))(t).Words
 	}
 	same("brief after the restart", open(), words)
+	brief := unwrap(svc.L3Brief(ctx, aliceL3, ""))(t)
+	equal(t, "a wait from the cursor of the brief repeats nothing", waitCheckNow(t, svc, alice.ID, brief.Cursor).Count, 0)
+	equal(t, "the brief is read after the words", brief.Cursor > woke.Cursor, true)
 
 	version := 0
 	setJournal := func(content string, ready bool) error {

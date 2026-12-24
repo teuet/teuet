@@ -298,36 +298,64 @@ func New(
 	}
 	a.initConfigWatch()
 	if cfg.HostL3 != nil {
-		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, renderL3Brief, readL3Journal, nil)
+		l3 := l3CLI{target: cfg.CLITarget, member: cfg.HostL3.Member}
+		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, l3.brief, l3.journal, nil)
 		a.hostL3.probe = claudeContextProbe(*cfg.HostL3, a.hostL3.observeUsage)
+		a.hostL3.waitNews = l3.wait
+		a.hostL3.sessionStatus = func(ctx context.Context) string { return claudeSessionStatus(ctx, cfg.HostL3.Member) }
 		a.hostL3.proof = rand.Text() + rand.Text()
 	}
 	return a
 }
 
-// renderL3Brief shells out to this node's own `teuet l3 brief --json`, the same JSON the
-// hosted session's brief file holds (SPEC §8.3, requirements 1 and 3), rather than duplicating
-// its shape here. It inherits node run's own environment (home, token, server target), the
-// same way the qualification probes do.
-func renderL3Brief(ctx context.Context) (string, error) {
-	out, err := exec.CommandContext(ctx, "teuet", "l3", "brief", "--json").Output()
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
+// l3CLI runs this node's own `teuet l3` commands for the hosted member (SPEC §8.3) rather than
+// duplicating them here. The process may use another home than its environment selects, so
+// target names the home and the server, and L0 refuses a wait for anybody but the member.
+type l3CLI struct {
+	target []string
+	member domain.ID
 }
 
-// readL3Journal reads the whole latest journal: the brief carries only its beginning.
-func readL3Journal(ctx context.Context) (domain.L3Journal, error) {
-	var journal domain.L3Journal
-	out, err := exec.CommandContext(ctx, "teuet", "l3", "journal", "show", "--json").Output()
+func (l l3CLI) run(ctx context.Context, args ...string) ([]byte, error) {
+	args = slices.Concat(l.target, []string{"l3"}, args, []string{"--json", "--owner", string(l.member)})
+	out, err := exec.CommandContext(ctx, "teuet", args...).Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-		return journal, fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
+		err = fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
 	}
+	return out, err
+}
+
+// brief returns the JSON that the brief file of the hosted session holds.
+func (l l3CLI) brief(ctx context.Context) (string, error) {
+	out, err := l.run(ctx, "brief")
+	return string(out), err
+}
+
+// journal reads the whole latest journal: the brief carries only its beginning. A member who
+// never saved one has an empty journal at version 0.
+func (l l3CLI) journal(ctx context.Context) (domain.L3Journal, error) {
+	var journal domain.L3Journal
+	out, err := l.run(ctx, "journal", "show")
 	if err != nil {
+		if strings.Contains(err.Error(), "(current version is 0)") {
+			err = nil
+		}
 		return journal, err
 	}
 	return journal, json.Unmarshal(out, &journal)
+}
+
+// wait runs one `teuet l3 wait` after cursor. Its own time limit is no error.
+func (l l3CLI) wait(ctx context.Context, cursor int64) (domain.WaitInboxResult, error) {
+	var result domain.WaitInboxResult
+	out, err := l.run(ctx, "wait", "--after", strconv.FormatInt(cursor, 10))
+	if json.Unmarshal(out, &result) == nil && result.TimedOut {
+		return result, nil
+	}
+	if err != nil {
+		return result, fmt.Errorf("teuet l3 wait: %w", err)
+	}
+	return result, json.Unmarshal(out, &result)
 }
 
 // Qualify starts each declared runtime adapter, runs the out-of-process qualification probe suite,

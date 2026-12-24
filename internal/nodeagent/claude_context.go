@@ -237,6 +237,25 @@ func runsL3Wait(pid int) bool {
 	return hasTeuet && hasL3 && hasWait
 }
 
+// claudeIdle is the status of a registered session that is at the end of its turn.
+const claudeIdle = "idle"
+
+// claudeSessionStatus reads the status the member's session registered, "" when unknown. A
+// session without one that runs `teuet l3 wait` is idle; one that says it is busy is not, since
+// the wait may run in the background.
+func claudeSessionStatus(ctx context.Context, member domain.ID) string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	pids := paneProcesses(ctx, member)
+	session, _ := claudeSession(filepath.Join(home, ".claude"), pids)
+	if session.Status == "" && slices.ContainsFunc(pids, runsL3Wait) {
+		return claudeIdle
+	}
+	return session.Status
+}
+
 // claudeContextProbe uses process registrations to identify the hosted session,
 // including when its runtime command is a launcher.
 func claudeContextProbe(spec HostL3Spec, observe ...func(path, boundary string, usage domain.HostedTokenUsage)) hostL3ContextProbe {
@@ -280,6 +299,6 @@ func claudeContextProbe(spec HostL3Spec, observe ...func(path, boundary string, 
 			return nil, false, "context_window_undeclared"
 		}
 		pct, reason := contextLeftPct(tokens, reason, spec.ContextWindow)
-		return pct, session.Status == "idle" || slices.ContainsFunc(pids, runsL3Wait), reason
+		return pct, session.Status == claudeIdle || slices.ContainsFunc(pids, runsL3Wait), reason
 	}
 }

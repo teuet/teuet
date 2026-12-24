@@ -274,6 +274,13 @@ func formatWaitResult(res domain.WaitInboxResult) string {
 	if res.HasMore {
 		fmt.Fprintf(&b, "  returned %d items; more outbox rows remain\n", res.Count)
 	}
+	b.WriteString(waitLines(res))
+	return b.String()
+}
+
+// waitLines says what happened, one line for each.
+func waitLines(res domain.WaitInboxResult) string {
+	var b strings.Builder
 	for _, line := range res.Status {
 		fmt.Fprintf(&b, "  %s\n", statusText(line, res.AsOf))
 	}

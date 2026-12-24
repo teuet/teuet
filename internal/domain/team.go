@@ -329,6 +329,7 @@ type L3Brief struct {
 	ContractVersion int              `json:"contract_version"`
 	AsOf            time.Time        `json:"as_of"`
 	Owner           ID               `json:"owner"`
+	Cursor          int64            `json:"cursor"` // the outbox position it was read at; news after it is not in it
 	Objectives      []BriefObjective `json:"objectives"`
 	Escalations     []DossierWait    `json:"escalations"`
 	OpenAsks        []Ask            `json:"open_asks"`

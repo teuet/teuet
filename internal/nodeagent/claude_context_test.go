@@ -318,6 +318,9 @@ func TestRegistrationStatusMarksSessionIdle(t *testing.T) {
 			if idle != tc.want {
 				t.Fatalf("idle = %t, want %t", idle, tc.want)
 			}
+			if status := claudeSessionStatus(t.Context(), "alice"); status != tc.status {
+				t.Fatalf("status = %q, want %q", status, tc.status)
+			}
 		})
 	}
 }

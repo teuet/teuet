@@ -406,10 +406,10 @@ func TestHostedCompactWaitsForFreshJournal(t *testing.T) {
 	pct, idle := 35.0, true
 	sup := newTestHostL3SupervisorWithClock(t, clock,
 		func(context.Context) (*float64, bool, string) { return &pct, idle, "" },
-		readL3Journal, "")
+		l3CLI{member: "alice"}.journal, "")
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "teuet"), []byte(`#!/bin/sh
-[ "$*" = "l3 journal show --json" ] && printf '%s' "$TEUET_TEST_JOURNAL"
+[ "$*" = "l3 journal show --json --owner alice" ] && printf '%s' "$TEUET_TEST_JOURNAL"
 `), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1149,7 +1149,7 @@ func TestHostedTmuxTargetIsExact(t *testing.T) {
 	if err := tmuxCommand(t.Context(), "-f", "/dev/null", "new-session", "-d", "-s", name+"2", "sleep", "60").Run(); err != nil {
 		t.Fatal(err)
 	}
-	if h.alive() || h.wakeForContext(t.Context(), "/compact") == nil {
+	if h.alive() || h.sendWake(t.Context(), "/compact") == nil {
 		t.Fatal("matched a longer session name")
 	}
 	has := func(s string) bool { return tmuxCommand(t.Context(), "has-session", "-t", "="+s).Run() == nil }
@@ -1233,7 +1233,7 @@ func TestHostedWakeCommandReceivesMessage(t *testing.T) {
 	sup := newTestHostL3Supervisor(t, nil)
 	sup.spec.Dir = t.TempDir()
 	sup.spec.WakeCommand = []string{"/bin/sh", "-c", `printf '%s\n' "$TEUET_HOST_L3_MEMBER" "$TEUET_L3_SESSION" "$#" "$@" > received`, "bob", "fixed"}
-	if err := sup.wakeForContext(t.Context(), sup.prepareMessage()); err != nil {
+	if err := sup.sendWake(t.Context(), sup.prepareMessage()); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(sup.spec.Dir, "received"))
