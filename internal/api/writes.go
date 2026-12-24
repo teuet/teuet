@@ -194,7 +194,7 @@ func (rt router) writes() {
 	command(rt, "POST /api/v1/rules/{id}/again", planners, svc.RepeatRule,
 		func(req *kernel.RepeatRuleRequest) *domain.ID { return &req.RuleID })
 	command(rt, "POST /api/v1/autonomy", human, svc.SetAutonomy, nil)
-	command(rt, "POST /api/v1/defects", human, optionalAction(svc, defectCommand.ReportDefect), nil)
+	command(rt, "POST /api/v1/defects", planners, optionalAction(svc, defectCommand.ReportDefect), nil)
 	command(rt, "POST /api/v1/budget", human, optionalCommand(svc, capCommand.SetRollingCap), nil)
 	command(rt, "POST /api/v1/nodes/retire", human, acknowledge(svc.RetireNode), nil)
 	command(rt, "POST /api/v1/eval-cases", human, svc.AddEvalCase, nil)

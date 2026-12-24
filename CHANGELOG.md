@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- `teuet defect report` on a closed item accepts the supervisor of its owner, and refuses the supervisor of anybody else.
+
 ## [0.4.0] - 2026-12-24
 
 ### Added
