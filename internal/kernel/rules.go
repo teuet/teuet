@@ -160,42 +160,26 @@ func (c command) continueStopped(d domain.Dossier, stopped domain.Run, here bool
 	if err != nil {
 		return d, err
 	}
-	finding := ev.detail
 	cause := domain.RunCauseInterrupted
 	if here && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
-		probes, err := c.tx.ProbeResults(c.ctx, d.ID)
+		// The brief of the run says what failed.
+		failed, err := coord.FailedChecks(c.ctx, c.tx, d)
 		if err != nil {
 			return d, err
 		}
-		if failed := failingChecks(d, probes); failed != "" {
-			finding += failed
+		if failed != "" {
 			cause = domain.RunCauseFailedCheck
 		}
 	}
 	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: domain.RunFromScheduled, Pools: pools}
 	if !design.AwaitingDesign() {
 		// A design-only run starts again with the full design brief (SPEC §8.7).
-		req.BriefOverride = finding + "\nContinue where that run stopped and commit the result."
+		req.BriefOverride = ev.detail + "\nContinue where that run stopped and commit the result."
 	}
 	if _, err := c.enqueueRun(&d, req); err != nil {
 		return d, err
 	}
 	return c.tx.Dossier(c.ctx, d.ID)
-}
-
-func failingChecks(d domain.Dossier, probes []domain.ProbeResult) string {
-	var out strings.Builder
-	for _, p := range probes {
-		if p.DeliverySHA256 != d.Delivery.ArtifactSHA256 || p.IntentRev != d.Intent.Rev || p.Result != domain.VerificationFail {
-			continue
-		}
-		spec := "the tests of the affected packages"
-		if i := slices.IndexFunc(d.Intent.Acceptance, func(check domain.Check) bool { return check.ID == p.CheckID }); i >= 0 {
-			spec = d.Intent.Acceptance[i].Spec
-		}
-		fmt.Fprintf(&out, "\nThe commit it left fails check %s: %s", p.CheckID, spec)
-	}
-	return out.String()
 }
 
 // leaveTrial sends a stopped worker's commit back to work: its checks failed, or no node can run

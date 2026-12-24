@@ -33,6 +33,7 @@ decision, brief (always: why you decide so), failure_class, hypothesis, evidence
 - escalate_intent: leave it to the supervisor, with your analysis in the brief. Do so whenever you are unsure,
   or when the goal, its acceptance, a new item, money or anything irreversible is involved.
 For an upstream_changed-only wake, decide only no_action or escalate_intent (never patch, redesign, stop, or other interrupting actions).
+FailedChecks holds the failed checks of the present delivery, with the tests or the output that failed and the commit.
 LastActions lists what was done before and why. Do not repeat what did not help, and leave alone what a person
 or the supervisor decided. L0 refuses what is not allowed and tells the supervisor.
 Allowed failure_class values: %v.

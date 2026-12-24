@@ -328,6 +328,7 @@ No L2 wake occurs on the fast path, and dispatch MUST NOT require an L2 brief: L
 | Part of the brief | For | Content and limit |
 |---|---|---|
 | Earlier rounds | A worker with prior rounds or questions, not a mechanical rebase | 2 KiB, oldest cut first, never the last rejection or answer: the latest two rounds (runtime and model, rejection reasons, failed checks, closing lines, a failing actor's lesson as a hypothesis), older ones in one line, the item's questions |
+| Failed checks | Worker, except for a mechanical rebase; coordinator | Of each check whose last result on the present delivery is a failure, or whose receipt opened the worker’s post-merge round: the commit, and the failed tests with their messages or, without any, the end of the output. About 2 KiB each, recorded with the receipt; never the output of passed tests |
 | Learned rules, claims, §1.4 entries; path hints | Worker | 1 KiB each; 0.25 KiB. A cut names the command that shows the rest |
 | Reference | Worker, reviewer, coordinator; not a mechanical rebase | Direct upstream items and the valid decisions of the item, its upstream and its KR, with title, owner, state, goal, delivery and conclusion. At most 16 KiB (worker 3.5, one item 4) |
 | Recall | Worker, in the reference | 0.5 KiB of what `teuet recall <file\|symbol\|word>...` finds for the item's files: matches in the Decision, Risk and Learned of all items, by relevance and age, with how many later items changed the file. Reopened or wrongly judged items come last and say so. The command also searches the §1.4 page |
@@ -354,7 +355,7 @@ Each run or delivery counts once per cause as `rule.applied`. An end that a pers
 
 **Protocol**
 1. L0 adds the trigger to the shard's pending set and opens a coalescing window (default **60 s**).
-2. When it closes, L0 takes the shard lock and enqueues one `coordinator` run on the **triggered items only**: intents, attempt summaries, steers (decisions come in the reference), the last 10 actions with reasons, and the reference (§4.1). An input over the context cap is split, never truncated; a single larger item is sent whole.
+2. When it closes, L0 takes the shard lock and enqueues one `coordinator` run on the **triggered items only**: intents, attempt summaries, failed checks (§4.1), steers (decisions come in the reference), the last 10 actions with reasons, and the reference (§4.1). An input over the context cap is split, never truncated; a single larger item is sent whole.
 3. L2 rebuilds its context **only** from that input and returns one decision for each item: `{dossier_id, base_rev, decision, brief, failure_class?, hypothesis?}` and the fields the decision names.
 4. The lock is released. Triggers that arrived meanwhile open a new window.
 

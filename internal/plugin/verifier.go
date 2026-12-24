@@ -41,6 +41,7 @@ type verifyEvidenceEnvelope struct {
 	DossierID      domain.ID                 `json:"dossier_id"`
 	IntentRev      domain.Revision           `json:"intent_rev"`
 	DeliverySHA256 domain.Hash               `json:"delivery_sha256"`
+	Commit         string                    `json:"commit,omitempty"`
 	CheckID        domain.ID                 `json:"check_id"`
 	CheckSpec      string                    `json:"check_spec"`
 	Result         domain.VerificationResult `json:"result"`
@@ -88,7 +89,7 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	env := MergeEnv(nil, extra)
 	evidence := verifyEvidenceEnvelope{
 		RunID: req.RunID, LeaseEpoch: req.LeaseEpoch, DossierID: req.DossierID,
-		IntentRev: req.IntentRev, DeliverySHA256: req.DeliverySHA256,
+		IntentRev: req.IntentRev, DeliverySHA256: req.DeliverySHA256, Commit: req.Commit,
 		CheckID: req.Check.ID, CheckSpec: req.Check.Spec,
 	}
 	if err := req.Check.Validate(); err != nil {

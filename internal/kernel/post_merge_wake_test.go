@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/teuet/teuet/internal/broker"
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/inbox"
@@ -28,9 +29,10 @@ func TestPostMergeFailureWakesL2BeforeTheQuestion(t *testing.T) {
 		t.Run("decision "+string(tc.decision), func(t *testing.T) {
 			ff, d, commit := postMergeFixture(t)
 			ctx := t.Context()
+			objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
 			restart := func() {
 				ff.svc = New(ff.db, ff.clock, ff.ids, Config{
-					Broker: broker.New(ff.ids), Dispatch: ff.dispatch, Coord: coord.New(ff.ids), Inbox: inbox.New(ff.ids),
+					Broker: broker.New(ff.ids), Dispatch: ff.dispatch, Coord: coord.New(ff.ids), Inbox: inbox.New(ff.ids), CAS: objects,
 				}, testSteer{ids: ff.ids}, nil)
 			}
 			restart()
@@ -40,7 +42,7 @@ func TestPostMergeFailureWakesL2BeforeTheQuestion(t *testing.T) {
 			fail := func(name string) {
 				t.Helper()
 				lease := ff.leasePublishedVerifier(oid)
-				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(lease, commit, artifact(domain.ArtifactLog, name), domain.VerificationFail)))(t)
+				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(lease, commit, postMergeFailureEvidence(t, objects, oid, name), domain.VerificationFail)))(t)
 			}
 			questions := func() (n int) {
 				for _, ask := range unwrap(ff.db.tx.Asks(ctx, &d.ID))(t) {
@@ -51,8 +53,8 @@ func TestPostMergeFailureWakesL2BeforeTheQuestion(t *testing.T) {
 				}
 				return n
 			}
-			fail("first")
-			fail("second")
+			fail("first failure")
+			fail("second failure")
 			restart()
 			check(t, ff.svc.Sweep(ctx))
 			equal(t, "L2 comes first", ff.dossier(d.ID).WaitingOn, domain.WaitL2)
@@ -83,7 +85,7 @@ func TestPostMergeFailureWakesL2BeforeTheQuestion(t *testing.T) {
 			equal(t, "the owner is asked", questions() == 1, tc.asks)
 			if !tc.asks {
 				// The rework survives the sweeps although the delivery has merged and its review cleared.
-				equal(t, "a worker is queued", pullReviewFixtureRole(t, ff, domain.RunWorker).Leased, true)
+				checkPostMergeWorkerBrief(t, ff, oid)
 				return
 			}
 			if tc.decision == domain.CoordStop {

@@ -2647,7 +2647,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		return 0
 	})
 
-	var baseOID, protectedTipOID, testedCommit, unavailable string
+	var baseOID, protectedTipOID, testedCommit, checkedOut, unavailable string
 	baseTips := map[domain.ID]string{} // the protected branch of each repository of an unmerged delivery over several
 	worktreePath := cmp.Or(payload.Worktree, run.WorktreePath)
 	commits := payload.Published
@@ -2725,6 +2725,9 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		}
 		if unavailable == "" {
 			worktreePath = root
+			for _, id := range slices.Sorted(maps.Keys(commits)) {
+				checkedOut += fmt.Sprintf("%s in %s ", commits[id], id)
+			}
 		}
 	} else if payload.CommitSHA256 != "" {
 		repoRoot := roots[payload.RepoID]
@@ -2780,6 +2783,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			if _, err := merge.RunGit(ctx, worktreePath, "checkout", "--detach", oid, "--"); err != nil {
 				return environmentFailure("checkout verifier delivery: %v", err)
 			}
+			checkedOut = oid
 		}
 	} else if worktreePath == "" && a.worktrees != nil {
 		if repoID, repoRoot := resolveRepo(roots, claims, []domain.ID{payload.RepoID}); repoRoot != "" {
@@ -2857,6 +2861,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			Worktree:       worktreePath,
 			Bundle:         payload.BundleSHA256 != "",
 			BaseOID:        checkBaseOID,
+			Commit:         strings.TrimSpace(cmp.Or(testedCommit, checkedOut)),
 			Env:            a.cpuEnv(),
 			Unavailable:    unavailable,
 			OnOutput: func() {

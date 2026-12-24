@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -405,22 +406,25 @@ func TestPostMergeFailureOnConfirmedItemReopensSameItem(t *testing.T) {
 	ff, d, commit := confirmPostMergeItem(t)
 	ctx := t.Context()
 	oid := strings.Repeat("a", 40)
+	objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
+	ff.svc.(*service).cfg.CAS = objects
 
 	// Queue a post-merge verifier check on the confirmed item and fail it twice.
 	runCmd(t, ff, func(c command) error { return c.scheduleProbeRetry(d) })
 	v1 := ff.leasePublishedVerifier(oid)
-	ev1 := artifact(domain.ArtifactLog, "confirmed-post-merge-fail-1")
+	ev1 := postMergeFailureEvidence(t, objects, oid, "first failure")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(v1, commit, ev1, domain.VerificationFail)))(t)
 	equal(t, "first failure stays confirmed while retrying", ff.dossier(d.ID).State, domain.DossierConfirmed)
 
 	v2 := ff.leasePublishedVerifier(oid)
-	ev2 := artifact(domain.ArtifactLog, "confirmed-post-merge-fail-2")
+	ev2 := postMergeFailureEvidence(t, objects, oid, "second failure")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(v2, commit, ev2, domain.VerificationFail)))(t)
 
 	after := ff.dossier(d.ID)
 	equal(t, "second failure reopens same item", after.State, domain.DossierRunning)
 	equal(t, "intent rev bumped", after.Intent.Rev, domain.Revision(2))
 	equal(t, "no new follow-up item created", len(ff.db.tx.dossiers), 1)
+	checkPostMergeWorkerBrief(t, ff, oid)
 }
 
 // TestReopenSeveralRepositories covers reopening an item with several repositories: Landed clears

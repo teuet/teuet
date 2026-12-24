@@ -569,6 +569,10 @@ const MaxPackagesBrokenOnBase = 20
 // when that is not the merged commit of the item (SPEC §4.5).
 const TestedCommitField = "tested_commit"
 
+// ProbeFailureField names the audit change that records what failed in a failed check, from its
+// evidence. The briefs of whoever decides about the check carry it (SPEC §4.1, §4.2).
+const ProbeFailureField = "failure"
+
 // ScopedBaseField names the base snapshot used to select the affected Go packages.
 const ScopedBaseField = "scoped_base"
 

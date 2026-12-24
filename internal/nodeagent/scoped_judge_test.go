@@ -525,6 +525,15 @@ func TestScopedCheckLooksAtEachRepository(t *testing.T) {
 	if receipt.Outcome != domain.RunSucceeded || len(receipt.Probes) != 1 || receipt.Probes[0].Result != domain.VerificationPass {
 		t.Fatalf("receipt = %+v, want only the item's own check", receipt)
 	}
+	evidence, err := os.ReadFile(filepath.Join(casRoot, string(receipt.Probes[0].EvidenceSHA256)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, root := range roots {
+		if want := gitIn(t, root, "rev-parse", "delivery") + " in " + string(id); !strings.Contains(string(evidence), want) {
+			t.Errorf("evidence lacks the commit %q: %s", want, evidence)
+		}
+	}
 	got := receipt.RepoPackagesBrokenOnBase
 	if len(got) != 1 || !slices.Equal(got["repo-1"], []string{"example.invalid/repo-1/p"}) {
 		t.Fatalf("packages broken on base = %v, want those of repo-1 only", got)

@@ -330,6 +330,8 @@ type VerifyRequest struct {
 	Check          domain.Check    `json:"check"`
 	Worktree       string          `json:"worktree"`
 	BaseOID        string          `json:"base_oid,omitempty"`
+	// Commit names what Worktree has checked out, for the evidence only.
+	Commit string `json:"commit,omitempty"`
 	// Bundle says that Worktree holds an unpacked bundle, not a Git checkout.
 	Bundle bool `json:"bundle,omitempty"`
 	// Unavailable, when set, says why the check could not be run at all: the result is

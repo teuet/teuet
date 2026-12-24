@@ -691,6 +691,13 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			raw, _ := json.Marshal(input.ScopedBase)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ScopedBaseField, After: raw})
 		}
+		if p.Result == domain.VerificationFail && c.s.cfg.CAS != nil {
+			// Without its evidence the failure still counts; the briefs then say that it is missing.
+			if body, err := storedBody(c.ctx, c.s.cfg.CAS, evidence.artifacts[p.EvidenceSHA256]); err == nil {
+				raw, _ := json.Marshal(failedOutput(body))
+				ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ProbeFailureField, After: raw})
+			}
+		}
 		if err := c.tx.InsertProbeResult(c.ctx, p, ev); err != nil {
 			return domain.Run{}, err
 		}

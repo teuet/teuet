@@ -2842,6 +2842,15 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	}
 
 	if run.Role == domain.RunWorker && !shadow {
+		if tx != nil && !rebaseOnly {
+			failed, err := workerFailedChecks(ctx, tx, *d)
+			if err != nil {
+				return "", err
+			}
+			if failed != "" && !strings.Contains(run.ResumeBriefDelta, failed) {
+				b.WriteString(failed + "\n")
+			}
+		}
 		if queued != "" && !deltaCarries(run.ResumeBriefDelta, queued) {
 			fmt.Fprintf(&b, "Rework: %s\n", queued)
 		}

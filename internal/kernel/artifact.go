@@ -112,14 +112,23 @@ func (s *service) artifactBody(ctx context.Context, sha256 domain.Hash) (domain.
 	if err := validateArtifact(artifact); err != nil {
 		return domain.Artifact{}, nil, err
 	}
-	content, err := s.cfg.CAS.Get(ctx, sha256)
+	body, err := storedBody(ctx, s.cfg.CAS, artifact)
 	if err != nil {
 		return domain.Artifact{}, nil, err
 	}
+	return artifact, body, nil
+}
+
+// storedBody reads the content of a validated artifact without its envelope, and checks it.
+func storedBody(ctx context.Context, objects cas.Store, artifact domain.Artifact) ([]byte, error) {
+	content, err := objects.Get(ctx, artifact.SHA256)
+	if err != nil {
+		return nil, err
+	}
 	header := []byte(string(artifact.Type) + "\x00" + strconv.Itoa(artifact.SchemaVer) + "\x00")
 	body, ok := bytes.CutPrefix(content, header)
-	if !ok || domain.SHA256Hex(content) != sha256 || int64(len(content)) != artifact.Size {
-		return domain.Artifact{}, nil, cas.ErrDigestMismatch
+	if !ok || domain.SHA256Hex(content) != artifact.SHA256 || int64(len(content)) != artifact.Size {
+		return nil, cas.ErrDigestMismatch
 	}
-	return artifact, body, nil
+	return body, nil
 }
