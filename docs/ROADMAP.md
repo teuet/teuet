@@ -39,6 +39,13 @@ goes back, and the reviewer repairs small problems itself. Corrections of a pers
 new item at once, and words to a supervisor stay open until they are dealt with. See
 [CHANGELOG](../CHANGELOG.md).
 
+## Shipped in v0.5.0
+
+What waits for a person is one list, and a question opens only where there is a choice. The host of
+a supervisor wakes it for unread news, returned work goes on in its last session, and a run leaves
+no files or processes behind. A merge is tested with the item's own checks in any language, and
+features that no ledger used are gone. See [CHANGELOG](../CHANGELOG.md).
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel
@@ -48,6 +55,9 @@ repositories. See [Extension contracts](SPEC.md#123-extension-contracts).
 This file names each milestone's objective and exit criterion only. Individual work items and
 their progress live in the ledger as Objectives, KRs and dossiers (the Goals view). Edit this file
 only when a milestone opens, closes or changes scope.
+
+**Next version.** A tool moves a SQLite ledger to Postgres and afterwards lets a person compare the
+row counts and hashes of both.
 
 ### M12 · Extension contracts
 

@@ -6,71 +6,214 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- An item that declares `scoped-go-test` beside other checks gets its affected Go packages tested on the merged code too, before a merge onto a newer main; and a pass of that check is reused on the same node for the same Git tree when it tested every package that is due now.
-- When the command of a check, a worker, a reviewer, a merge or a publisher returns, and when a run ends, everything it started ends too, also in a process group of its own, and a node that was killed does so at its next start. On systems other than Linux only the process group ends. Programs that somebody else runs in a worktree are no longer stopped.
-- **Breaking: you are asked only where you have to choose.** What had "acknowledge" as its only answer is now an alert that goes away with its cause: a sign-in, a session that waits on a prompt, the configuration or upgrade of a node, a stopped merge, and an external change that nobody wants any more. An item with a stopped merge waits for its supervisor until the goal changes; acknowledging no longer hides that. `teuet ask open` refuses a question with "acknowledge" as its only option, and `POST /node/report-login-challenge` returns an alert. Questions that are still open can be answered as before.
-- A runtime added to a running node gets work only once the node can run it. Until then runs of an item that names it were started and cancelled over and over, and `teuet show` listed them, one without runtime and machine.
-- A finding about a closed item reopens it only when it names a fault of the product; a wish for one more check, a report or a record is noted on the item. A merge is held after a fault only when both items changed the same code, not the change log or documents, and goes on by itself once the item with the fault is closed again or its own required checks have passed on the merged tree. Update the server and the nodes, in any order; until its node is updated, a held merge waits for the item or a person.
-- The brief of a coordinator and of the next worker says what failed in a failed check: the failed tests with their messages, or the end of the output, and the commit. Nodes that are not upgraded yet leave out the commit.
-- **Breaking: features that nobody used are gone.** No stored row is dropped.
-  - The dead-man watcher: `teuet deadman`, `deadman_notifier`, `teuet join --bind-im`, `POST /deadman/digests` and `POST /deadman/alert`. Before you update the server, delete `deadman_notifier` from every `node.json` and upgrade the node, or only restart it where an entry below asks for the server first: an older node that still runs with it takes the missing answer for an outage and pages, and an upgraded one does not start and says why. The daily digest stays.
-  - `teuet snapshot export`, its button in the web page and `GET /api/v1/snapshot`. The read-only demo stays.
-  - Aliases: `teuet alias set`, `POST /api/v1/aliases` and `alias` in the views. Handles and former handles stay.
-  - The emergency flag: `teuet objective emergency`, `--emergency` and `POST /api/v1/objectives/{id}/emergency`. Use `teuet objective priority`; an objective that was marked goes by its priority.
-  - The alerts `zombie` and `delivered_unconfirmed`, and the row `delivered_unconfirmed` of `teuet calibrate`. Those still open resolve by themselves, and items are parked as before.
-  - The cold-start gate of audit lenses: `teuet eval cold-start`, `POST /api/v1/audit/cold-start` and `cold_start_eval`. An active audit lens now reaches the auditor at once. `teuet eval add` stays for `teuet proposal replay`.
-- **Breaking: each member has exactly one supervisor, and it goes by the ID of the member.** `--headless-l3` of `teuet join`, `teuet member set` and `teuet token mint`, `--l3` of `teuet join`, `l3_principal_id` and `headless_l3` in the API and `active_l3_count` in the team view are gone. `teuet token mint --kind l3` needs no `--principal` and refuses one other than the member, and `teuet grant add --grantee` takes the member. Texts name a supervisor as `alice (supervisor)`. A supervisor that has joined goes on with its token, its items and its grants. **A token that was minted or joined with `--headless-l3` now has all rights of the supervisor**: revoke it with `teuet token revoke` if you do not want that. A token revoked during `teuet l3 wait` gets no answer from it. Update the server and the command line together before the next `teuet join` or `teuet member set`.
-- **Breaking: what waits for you is the same list in every view.** `teuet status`, Work, Activity > Decisions, the brief of a supervisor and what wakes one now show the same lines for a member, with alerts, conflicts, stopped items and questions the supervisor has; an item that needs somebody else stands under "waiting" with their name. The Inbox page is gone, views have `contract_version: 6`, `items` and the item fields of the attention view, `supervisor_asks` of the status view and `escalations`, `open_asks` and `open_findings` of the brief gave way to status lines, and `GET /api/v1/asks/{id}` is new. Update server, nodes and clients together.
-- **Breaking: teuet no longer collects commits made outside it for somebody to claim.** `teuet claim`, `teuet unclaimed`, `POST /api/v1/unclaimed/{id}/claim`, `unclaimed` in the status view, the `unclaimed.*` events, the `unclaimed_ttl` row of `teuet calibrate` and the metrics `backfill_rate` and `expired_unclaimed_rate` are gone. Start work from an item with `teuet do`; for commits by hand, give the item its branch first with `teuet repo bind`. Repositories are scanned as before, `linkage_rate` stays, and existing rows stay in the ledger.
-- **Breaking: `GET /api/v1/views/mine` is gone.** No command, page or client read it; `GET /api/v1/views/attention` says what waits for you, and `GET /api/v1/views/board` shows every item.
-- Nothing a run writes to a temporary directory stays on the machine: each run gets its own below the node's `TMPDIR` (no longer in `XDG_RUNTIME_DIR`), and the node removes it when the run ends, or at its next start after it was killed. Directories that earlier versions left are not touched.
-- A repair by the reviewer lands inside the author's last commit, with a `Co-Authored-By` trailer for the model that made it, and no longer as a commit of its own.
-- A returned worker and a second review go on in their last session when runtime and model are the same, it holds at most 200,000 tokens and stopped less than an hour ago; otherwise a new one starts. Update the server before the nodes: an older server refuses the new `context_tokens` field.
-- `teuet status` says how many repairs by the reviewer and continued sessions of the last 24 hours failed, and `teuet show` names the cause at the run. Update the server before the nodes: an older server refuses the new `Shortcuts` field.
-- **The suite after merges runs for each repository and branch.** Merges are counted for each, also across a restart of L0, and a red run names the repository and the merges since its last green one; `base_broken` also covers items that change several repositories, which now merge only after a verifier run even without a command check, and an alert reaches every owner concerned, or everybody when it has none. Update the server before the nodes: a new node does not guess the repository of an older server's run, an older node fails a verifier run without a check, and an older server refuses the new `repo_packages_broken_on_base` field.
-- **L0 has one mode, and nothing is made for one repository.** Before a merge onto a newer main, a delivery is tested with the item's required command checks; without one a Go module is still tested with `go test`, and for any other repository `teuet show` says at the merge that nothing was tested; a merge no longer renumbers migration files, and verifier and merge runs no longer count as routing observations. Update nodes and server together: an older node skips the new test.
-- `teuet defect report` on a closed item accepts the supervisor of its owner, and refuses the supervisor of anybody else.
-- A worker runs by name only the tests of its own change and leaves whole packages to the required checks. A space whose worker or reviewer instruction was never edited gets the new text with the server update.
-- A review no longer sends work back for the worker's report or for a wish about process or length: such a finding is recorded and does not block. A space whose reviewer instruction was never edited gets the new text with the server update.
-- The host of a supervisor waits for its news itself and wakes the session once it is idle, with everything that came in one message; the session no longer runs `teuet l3 wait`, which stays for one that nobody hosts and no longer returns when an alert that stands already only changes its count. Update the server before the hosts: the first wait starts at the new `cursor` of the brief.
-- The message that wakes a hosted supervisor states each thing once, and names an open decision only when it is new or has changed; the others are counted in one line. `teuet l3 wait` counts them too and lists them under `open` with `--json`. Update the server before the hosts.
-- A hosted supervisor is no longer woken for a word it closed or a question that was answered while it was busy: its host asks the server right before it sends the news, keeps what else happened to the item and the audit findings still open, and sends everything as it is when the server does not answer. `teuet l3 wait --json` names the items with other news in `events`. Update the server before the hosts.
-- **Breaking: the ledger is always SQLite.** Postgres support is gone, with `--pg`, `--pg-replica`, `TEUET_PG`, `TEUET_PG_REPLICA`, leader election and read replicas. The last version with Postgres is 0.4.0. Nothing changes for a SQLite ledger.
-- **Breaking:** artifacts live only in the `cas` directory of the L0 server, and nodes on other machines reach them at its HTTP address (`--cas-url`). The S3 store, the `--s3-*` options of `teuet serve` and its use of `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` are gone; an existing local directory needs no change.
+## [0.5.0] - 2026-12-25
+
+### What changes for you
+
+- **`continue` on a question about review comments brings exactly one rework.** The author reads the reviewer's reason for each comment you were asked about, and the reason you gave with the answer.
+- **What waits for you is one list.** `teuet status`, the web pages and the brief of your supervisor show the same lines. What needs somebody else stands under "waiting" with their name.
+- **You are asked only where there is a choice.** What could only be acknowledged is now an alert, and it goes away with its cause.
+- **Your supervisor no longer misses news.** The host wakes the session when it is idle and something is unread, with everything in one message, and after every compaction.
+- **A run leaves nothing behind.** Its temporary files and all processes it started end with it.
+- **Less comes back to you, and less starts from nothing.** A review no longer returns work for the wording of a report, a closed item is reopened only for a fault of the product, and returned work goes on in its last session when that is still fresh.
+- **You see what a supervisor costs.** `teuet show` sets its tokens for an item beside those of the workers, and one alert says when they pass 30 percent.
+- **One outage gives one message.** `teuet deadman`, or a node with `deadman_notifier`, reports from another machine that the server is gone, once and not again and again.
+
+### Breaking
+
+In short:
+
+- A Postgres ledger made by 0.4.0 is not converted.
+- The bucket of an S3 store is part of `--cas-url`.
+- The dead-man watcher has fewer options and other JSON, and `--bind-im` of an earlier join has to be set again.
+- Each member has one supervisor, known by the ID of the member, and the restricted kind is gone.
+- What waits for a member has one form in all views, and versioned views have `contract_version: 6`.
+- A question whose only answer is "acknowledge" no longer exists.
+- Commits made outside teuet are no longer collected for somebody to claim.
+- Aliases, the emergency flag, the external snapshot and the cold-start gate of audit lenses are gone.
+- Server, nodes, hosts and command lines have to be upgraded together.
+
+No stored row is dropped by any of this.
+
+**What you have to do**
+
+- **Postgres:** `--pg`, `--pg-replica`, `TEUET_PG` and `TEUET_PG_REPLICA` stay, but the server refuses a Postgres ledger made by 0.4.0. Give it a new, empty database, or stay on 0.4.0.
+- **S3:** replace `--s3-bucket team --s3-prefix teuet` with `--cas-url s3://team/teuet`. The other `--s3-*` options and the `AWS_*` variables stay, and the objects are found where they are.
+- **Dead-man watcher:** `teuet join --bind-im` of 0.4.0 wrote the command to `remote.json`, which is no longer read. Set `deadman_notifier` in `node.json`; a new join with `--bind-im` does that. The command gets no `recipient`, so it needs a destination of its own.
+- **Tokens made with `--headless-l3` now have all rights of the supervisor.** List them with `teuet token list` before the upgrade, where their scope says `headless_l3`, and end those you do not want with `teuet token revoke`. Other supervisors go on with their token, items and grants.
+- **HTTP clients** have to expect `contract_version: 6` and must not send fields that are gone, because a request with an unknown field is refused. A 0.4.0 command line cannot read the views of a 0.5.0 server.
+- **Emergency objectives** now go by their priority: set it with `teuet objective priority`.
+
+**Commands and options**
+
+| Gone or changed | Use now |
+|---|---|
+| `serve`, `watch`: `--s3-bucket`, `--s3-prefix` | `--cas-url s3://BUCKET[/PREFIX]` |
+| `deadman`: `--schedule`, `--grace`, `--period`, `--addressee` | none; it reports when no daily digest was delivered for 25 hours |
+| `join`, `member set`, `token mint`: `--headless-l3` | none |
+| `join --l3` | none; the supervisor has the ID of its member |
+| `token mint --kind l3 --principal NAME` | leave out `--principal`; another name than the member is refused |
+| `grant add --grantee` with the name of a supervisor | the member |
+| `claim`, `unclaimed` | `teuet do`; for commits by hand, first give the item its branch with `teuet repo bind` |
+| `alias set` | none; use handles, also former ones |
+| `objective emergency`, `objective add --emergency` | `teuet objective priority` |
+| `snapshot export`, and its button in the web page | none; `serve --demo` stays |
+| `eval cold-start` | none; an active audit lens reaches the auditor at once, and `eval add` stays for `teuet proposal replay` |
+| `ask open` with "acknowledge" as the only option | refused; give a real choice or use `teuet say` |
+| `calibrate`: rows `unclaimed_ttl` and `delivered_unconfirmed` | none |
+
+**HTTP routes**
+
+| Gone or changed | Use now |
+|---|---|
+| `GET /api/v1/views/mine` | `GET /api/v1/views/attention`, or `GET /api/v1/views/board` for every item |
+| `POST /api/v1/unclaimed/{id}/claim`, `POST /api/v1/aliases`, `GET /api/v1/snapshot`, `POST /api/v1/audit/cold-start` | none |
+| `POST /api/v1/objectives/{id}/emergency` | the priority of the objective |
+| `POST /node/report-login-challenge` returned a question | returns an alert |
+
+`GET /api/v1/asks/{id}` is new and returns one question.
+
+**JSON fields**
+
+| Where | Gone | Use now |
+|---|---|---|
+| attention view | `items` | `owner` and `l3` |
+| lines of `owner` and `l3` | `kind`, `summary`, `ask_id`, `ask_kind`, `finding_id`, `uniquely_human`, `options`, `deadline`, `probes`, `review`, `open_findings`; changed meaning of `since` and `question` | Read `why`, `reason`, `next` and `ref`. Use `since` for the age of the status line. When `ask` is present, read `ask.opened_at` for the question's opening time and `ask.question` for its full text. The line's own `question` can be shortened or absent. |
+| `idle.last_landed` | `alias`, `ask_id`, `deadline` | none |
+| status view (`views/now`) | `supervisor_asks` | the status lines |
+| status view, `teuet status --json` | `unclaimed` | none |
+| supervisor brief and its `totals` | `escalations`, `open_asks`, `open_findings` | `waiting` |
+| handles, board, dependency graph | `alias` | `handle` |
+| objectives | `emergency` | `priority` |
+| members, team view, tokens (`scope`), join request | `headless_l3` | none |
+| join request | `l3_principal_id` | none |
+| team view | `active_l3_count` | none |
+| audit health | `cold_start_eval` | none |
+| metrics | `backfill_rate`, `expired_unclaimed_rate` | none; `linkage_rate` stays |
+| signed upload addresses | `headers` | none; it was never filled |
+| `teuet deadman --json` | all but `checked_at` | `findings`, each with `fault`, `since`, `message`, `reported` and `unsent` |
+
+**Events and alerts:** the events `unclaimed.*`, `okr.alias_set`, `okr.emergency_set` and `audit.lens_evaluated` are no longer written. The alerts `zombie` and `delivered_unconfirmed` are no longer raised, and open ones resolve by themselves; items are parked as before.
+
+**Behavior:**
+
+- The Inbox page is gone. Work and `teuet status` show what it had.
+- Texts name a supervisor as `alice (supervisor)`.
+- A merge no longer renumbers migration files. Give them names that cannot collide.
+- Unmarked extension contracts are now tested against `v0.5.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
+
+### Upgrade from v0.4.0
+
+Not for a ledger in Postgres: the server refuses it. Give 0.5.0 a new, empty database, or stay on 0.4.0.
+
+1. **Back up the ledger** on the server and check the copy. The directory must be new or have mode `0700`. Keep a copy of each `node.json` too.
+
+   ```sh
+   teuet ledger backup --to /path/to/backups
+   teuet ledger verify /path/to/backups
+   ```
+
+   What happens after the backup is missing on the way back. Take it again after step 2 to lose nothing; it also works while the server is stopped.
+2. **Stop every node and every host, then the server.** For a service: `teuet node service uninstall`, and with `--host-l3` for the host of a supervisor. A node finishes its runs first, which can take up to 75 minutes. Items may stay open. Also stop a `teuet deadman` that runs by itself, or it reports the pause as an outage.
+3. **Delete what is refused now** from service files, scripts and timers: `--s3-bucket` and `--s3-prefix` (use `--cas-url s3://BUCKET[/PREFIX]`), `--headless-l3`, `--l3`, `--emergency`, and `--schedule`, `--grace`, `--period` and `--addressee` of `teuet deadman`. If you joined with `--bind-im`, set `deadman_notifier` in `node.json`. No key of a 0.4.0 `node.json` has to go.
+4. **Install 0.5.0 on every machine**: server, nodes, hosts and command lines.
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.sh | sh -s -- --version v0.5.0
+   ```
+
+5. **Start the server.** It migrates a SQLite ledger at startup:
+   - `202612241451_hosted_usage_readings` adds a column with the token readings of a hosted supervisor, by which its tokens are counted for an item.
+   - `202612241907_hosted_l3_problem` adds a column that says why the session of a hosted supervisor is not up or has no brief.
+6. **Start the nodes, then the hosts**: `teuet node service install`, and with `--host-l3`, or the command you use.
+7. **See that it worked.** `teuet version` prints `v0.5.0` on every machine, and `GET /healthz` of the server answers `"contract_version":6`. `teuet status` lists the items that were open and shows each node as `automatic`, or with its limit, within about a minute. They go on by themselves. `teuet node doctor` names what is missing on a node, and `teuet l3 status` shows the session of a supervisor.
+
+**The way back.** An older binary refuses the migrated ledger, so you need the backup. Stop everything as in step 2 and install 0.4.0 everywhere (`--version v0.4.0`). In the home of the server, move `ledger.sqlite` and, if they exist, `ledger.sqlite-wal` and `ledger.sqlite-shm` away, and copy the `.sqlite` file of the backup there as `ledger.sqlite` with mode `0600`. Leave the `cas` directory as it is. Put back the options from step 3 and the old `node.json`: 0.4.0 refuses the new key `context_remind_tokens`. Start the server, then the nodes. Commits that landed meanwhile stay in Git, but the ledger does not know them.
+
+In an empty home on Linux, the published v0.4.0 binaries and a v0.5.0 build of main were used to rehearse the SQLite upgrade.
+Both backups passed verification. After restart, health reported contract version 6, both migrations were recorded, and the restarted node reported automatic capacity.
+`teuet dossier show` found the original item under its existing ID, and the upgraded server accepted and showed a second item.
+The old server refused the migrated ledger and could read the original item again after restoring the stopped-server backup.
+The rehearsal used a foreground worker node without a hosted supervisor and checked item creation and reads.
+
 ### Fixed
 
-- The alert about an item that is delivered again and again counts only deliveries after a failed check or a rejection, no longer those after a merge conflict, a moved base, an interruption or a reopening, and says how often each reason sent the item back.
-- The ledger grows more slowly: an audit event holds only the attempts that are new or have changed, only the title of a retitled item, and the hash instead of the text of an auditor's, coordinator's or proposer's brief; renewing a hosted supervisor's lease writes no event. Existing events stay as they are and are still read.
-- A delivery that removes a whole Go package is no longer sent back because the scoped check names that package; one that still imports it is tested and fails.
-- **`continue` on a question about review comments always brings one rework.** The author reads the reviewer's reason for each comment asked about and the reason given with the answer; an answer that can no longer be carried out is refused and says why, and a resumed author no longer gets the text of the comments.
-- The host of a supervisor runs its own program and not the `teuet` on the PATH, also on macOS after the file was replaced or removed, starts the session also when its brief cannot be rendered, and `teuet l3 status` and `teuet status` say why a session is not up or has no brief. Update the server before the nodes: an older server refuses the new `problem` field.
-- An item that others were folded into no longer shows what their workers reported as its own change; their reports stay in the list of attempts.
-- With `isolate_user_config`, a Codex session can be resumed: a repair, a follow-up question or a returned worker continues where it stopped.
-- **A correction after a merge conflict names the files that conflict.** It lists what Git reported, and the declared files only when Git reported none, and then says so. Update the server before the nodes: an older server refuses the new `ConflictPaths` field.
-### Fixed
+Questions, reviews and corrections:
 
-- **An internal server error can be explained.** Each call that ends with status 500 leaves one line in the server's log with method, route pattern and redacted cause.
-- A hosted supervisor is woken once after every compaction, whoever started it, and `context_remind_tokens` in `host_l3` reminds it to compact at a number of tokens.
-### Fixed
-
-- The Review stage shows the decision on the current delivery and why a small one needs a review, folded attempts no longer pose as the item's own, a runtime gets no model run before its first check passes, readings of one account reach L0 in order, and a defect again holds deployments and other effects of related work.
-### Changed
-
-- `teuet l3 wait` returns news that only informs together, 60 seconds after the first, and at once when an item is refused a second time; awaited items no longer wake it when delivered but once only a person is left to decide, which is also when an item now shows as waiting for a person, nor do a supervisor's own changes as "Upstream changed".
-### Changed
-
-- **A worker starts with less context.** Each block of its brief has its own limit, and a cut names the command that shows the rest; the last rejection, the newest answer and what was said after the goal always stay. With `isolate_user_config`, Claude runs no longer load the connectors of the owner's account.
-### Added
-
-- **What the supervisor spent on an item.** `teuet show` sets a hosted supervisor's tokens beside those of the workers, `teuet status` notes an item where they pass 30 percent, and one alert per item says so. Tokens without a ground stay "not assigned" in `teuet efficiency`.
-### Fixed
-
-- The guidance every supervisor gets asks for a human check only when the owner asked to judge the item, no longer for every document or visual.
-
-### Fixed
-
+- An answer to a question about review comments that can no longer be carried out is refused and says why, and a resumed author no longer gets the text of the comments.
+- A correction after a merge conflict names the files that Git reported. It names the declared files only when Git reported none, and then says so.
+- A delivery sent back by the merge or from outside gets the correction as its approach, and the brief no longer repeats the settled findings of the round before.
 - A new goal voids what L2 was woken for about the old one: its late answer no longer uses up a rework of the new goal or replaces the approach of its worker.
-- A delivery sent back by the merge or from outside gets the correction as its approach; the brief no longer repeats the settled findings of the round before.
+- The Review stage shows the decision on the current delivery, and why a small one needs a review.
+- An item that others were folded into no longer shows their runs and reports as its own. They stay in the list of attempts.
+
+Merges and checks:
+
+- A delivery that removes a whole Go package is no longer sent back because the scoped check names that package. One that still imports it is tested and fails.
+- A defect again holds deployments and other effects of related work.
+
+Nodes and runtimes:
+
+- A runtime gets no model run before its first check has passed, also one that you add to a running node. Such runs were started and cancelled over and over.
+- Readings of one account reach the server in order.
+- With `isolate_user_config`, a Codex session can be resumed, and Claude runs no longer load the connectors of the owner's account.
+
+Supervisors:
+
+- The host of a supervisor runs its own program and not the `teuet` on the PATH, also on macOS after the file was replaced or removed. It starts the session also when its brief cannot be rendered.
+- `teuet l3 status` and `teuet status` say why a session is not up or has no brief.
+- A token that is revoked during `teuet l3 wait` gets no answer from it.
+
+Server:
+
+- The alert about an item that is delivered again and again counts only deliveries after a failed check or a rejection, and says how often each sent the item back.
+- Each call that ends with status 500 leaves one line in the server's log, with method, route pattern and redacted cause.
+- The ledger grows more slowly: audit events no longer repeat unchanged attempts and long texts, and renewing the lease of a hosted supervisor writes none. Existing events stay and are still read.
+
+### Changed
+
+What waits for you:
+
+- Now alerts: a sign-in, a session that waits on a prompt, the configuration or upgrade of a node, a stopped merge, and an external change that nobody wants any more. Questions that are still open can be answered as before.
+- An item with a stopped merge waits for its supervisor until the goal changes. Acknowledging no longer hides it.
+- `teuet status` counts the repairs by a reviewer and the continued sessions of the last 24 hours that failed, and `teuet show` names the cause at the run.
+
+Workers and reviewers:
+
+- A returned worker and a second review go on in their last session when runtime and model are the same, it holds at most 200,000 tokens and stopped less than an hour ago. Otherwise a new one starts.
+- A worker starts with less context: each block of its brief has its own limit, and a cut names the command that shows the rest. The last rejection, the newest answer and what was said after the goal always stay.
+- The brief of a coordinator and of the next worker says what failed in a failed check: the failed tests with their messages, or the end of the output, and the commit.
+- A worker runs by name only the tests of its own change and leaves whole packages to the required checks. A finding about its report, or a wish about process or length, is recorded and does not block. A space whose instructions were never edited gets both texts with the server upgrade.
+- A repair by the reviewer lands inside the author's last commit, with a `Co-Authored-By` trailer for the model that made it, and no longer as a commit of its own.
+
+Merges and checks:
+
+- Before a merge onto a newer main, a delivery is tested with the item's required command checks, in any language. Without one a Go module is tested with `go test`, and for any other repository `teuet show` says at the merge that nothing was tested.
+- An item that declares `scoped-go-test` beside other checks gets its affected Go packages tested on the merged code too. A pass is reused on the same node for the same Git tree when it tested every package that is due.
+- The suite after merges runs for each repository and branch, also across a restart of the server, and a red run names the repository and the merges since its last green one.
+- The alert `base_broken` also covers items that change several repositories. These merge only after a verifier run, even without a command check. An alert about items of several people reaches each owner, or everybody when it has none.
+- Verifier and merge runs no longer count as routing observations.
+
+Defects and closed items:
+
+- A finding about a closed item reopens it only when it names a fault of the product. A wish for one more check, a report or a record is noted on the item.
+- After a fault a merge is held only when both items changed the same code; the change log and documents do not count. It goes on by itself once the item with the fault is closed again, its repair is closed, or its own required checks have passed on the merged tree. You are asked only when these checks fail or cannot run.
+- `teuet defect report --repaired-by ITEM` names the item that repairs the fault. The supervisor of the item's owner may report a defect on a closed item too.
+
+Nodes:
+
+- Each run gets its own temporary directory below the `TMPDIR` of the node, no longer in `XDG_RUNTIME_DIR`. The node removes it when the run ends, or at its next start after it was killed. Directories of earlier versions are not touched.
+- When a command of a run returns, and when the run ends, every process it started ends too, also one in a process group of its own. After a node was killed this happens at its next start. On systems other than Linux only the process group ends. Programs that somebody else runs in a worktree are no longer stopped.
+- `teuet node doctor` says when a node has no command to report an outage, and how to set one.
+
+Supervisors:
+
+- The host waits for news itself, so a hosted session no longer runs `teuet l3 wait`; that stays for a session that nobody hosts. Before it wakes the session, the host leaves out what was settled meanwhile. The message names an open decision only when it is new or has changed, and counts the others.
+- `teuet l3 wait` gathers news that only informs for up to 60 seconds. It returns at once when an item is refused a second time, and no longer for your own changes to an upstream item or a new count in a standing alert. With `--json`, `open` lists all open decisions and `events` the items with other news.
+- `teuet await` wakes when the item closes, stops or needs a person, no longer when it is delivered.
+- `context_remind_tokens` in `host_l3` reminds a session to compact at a number of tokens.
+- Tokens of a supervisor that belong to no item stay "not assigned" in `teuet efficiency`.
+- The guidance for supervisors asks for a human check only when the owner wants to judge the item, no longer for every document or visual.
 
 ## [0.4.0] - 2026-12-24
 
@@ -573,7 +716,8 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
-[Unreleased]: https://github.com/teuet/teuet/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/teuet/teuet/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/teuet/teuet/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/teuet/teuet/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/teuet/teuet/compare/v0.1.0...v0.2.0
