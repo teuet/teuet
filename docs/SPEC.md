@@ -1174,6 +1174,15 @@ With `TEUET_PG` set, both commands say that backup and verification are the job 
 
 `internal/store/pgmigrations` starts with a baseline of its own, which holds the SQLite schema up to the migration of the same version. Every later migration MUST exist in both directories under the same name and leave the same tables and columns. A Postgres ledger older than that baseline is refused at startup and needs a new database; nothing converts it.
 
+### 11.8 Moving a SQLite ledger to Postgres
+`teuet ledger move --pg DSN` (`TEUET_PG`) copies the SQLite ledger of its home into a Postgres database. It holds the writer lock of the home, so it refuses while a server runs there, and opens the ledger read-only. Both schemas MUST be of its own version, and the database MUST be empty.
+
+- The tables and columns come from the schema. Rows, cursors and the commit order keep their values, and new cursors continue after the last one, even if its row was pruned.
+- Before the first row is copied, the database is marked as unfinished. Every server refuses it, and so do `move` and `compare`. Copying, comparing and removing the mark are one transaction, so a move that breaks off or finds a difference never becomes a ledger.
+- The comparison reads every table in both stores: the number of rows, and a SHA-256 over all values in the order of the primary key. A difference is an error. `teuet ledger compare --pg DSN` repeats it, also with the server stopped. Only `schema_migrations` is left out, since each store counts its own files.
+
+Artifacts stay where they are. There is no way from Postgres to SQLite.
+
 ---
 
 ## 12. Plugins

@@ -39,9 +39,10 @@ and "Try it without a real model".
 One L0 server, several nodes dialing in over HTTP. Still one process with a
 SQLite ledger: no other service has to run. Postgres (`--pg DSN` or `TEUET_PG`)
 is optional; it adds a standby server and read replicas. Add it when you want
-a standby, not before, and give it an empty database: nothing moves a ledger
-from SQLite to Postgres, or from a Postgres ledger of an older version. What
-several servers must share is in [SPEC §11.1](SPEC.md#111-topologies).
+a standby, not before, and give it an empty database, or move your ledger there
+([§2.1](#21-moving-a-sqlite-ledger-to-postgres)). A Postgres ledger of an older
+version is not converted. What several servers must share is in
+[SPEC §11.1](SPEC.md#111-topologies).
 
 ```sh
 teuet init --owner bob
@@ -52,6 +53,23 @@ teuet token mint --invite --member alice           # single-use join invite
 ```
 
 Each contributor joins and runs a node (see §4).
+
+### 2.1 Moving a SQLite ledger to Postgres
+
+1. Start the server of this version once on the SQLite ledger, so that its schema
+   is the present one, and stop it. Create an empty Postgres database.
+2. Set `TEUET_PG` to its DSN and run `teuet --home DIR ledger move`, where
+   DIR is the home of the server.
+   It only reads the SQLite ledger, compares every table at the end and fails if one
+   differs (`--json` lists them all). If it breaks off, drop the database and start
+   again in a new one. `teuet ledger compare` repeats the comparison; run it before
+   the server starts, since the two ledgers differ from then on.
+3. Start the server with the same home and `--pg` or `TEUET_PG`. Nodes, tokens and
+   artifacts stay as they are.
+
+**The way back.** Stop the server and start it without `--pg` and `TEUET_PG`: the
+SQLite ledger is as it was before the move. What happened on Postgres since then is
+not in it, and nothing brings it back. Never run a server on both.
 
 ## 3. Team, distributed (a shared server + remote collaborators)
 

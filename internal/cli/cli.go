@@ -42,6 +42,8 @@ Commands:
   deadman                   Watch the server from another machine and report an outage once (--interval, --notifier)
   ledger backup --to DIR    Snapshot the local ledger (--keep N for retention)
   ledger verify DIR         Verify a ledger backup directory's newest snapshot
+  ledger move --pg DSN      Copy the local ledger into an empty Postgres database and compare both (stop the server first)
+  ledger compare --pg DSN   Compare every table of the local ledger with its Postgres copy
   objective add|priority    Create or rank an Objective
   objective renumber        Compact open/archived Objective handles (old handles still resolve)
   okr prune                 List or remove (--apply) orphaned Objective/KR records

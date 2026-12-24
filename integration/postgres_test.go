@@ -15,6 +15,7 @@ import (
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -213,4 +214,90 @@ func TestPostgresServersLeaseEachRunOnce(t *testing.T) {
 	}
 	equal(t, "items leased", len(dossiers), items)
 	pairedEvents(t, a.db)
+}
+
+// A ledger with open items moves while its server is stopped. The server goes on with the copy: it
+// closes an item, continues the event cursors and knows the node and the person by their old tokens.
+func TestPostgresServerContinuesMovedLedger(t *testing.T) {
+	dsn, f, ctx := newPostgres(t), newCLI(t), t.Context()
+	path := filepath.Join(f.home, "ledger.sqlite")
+	local, err := api.NewClient(api.ClientConfig{UnixSocket: filepath.Join(f.home, "watch.sock")})
+	check(t, err)
+	stop := f.start("100ms")
+	o, err := local.CreateObjective(ctx, "Outgrow the first store", 1)
+	check(t, err)
+	kr, err := local.CreateKeyResult(ctx, o.ID, "Lose nothing")
+	check(t, err)
+	create := func() domain.Dossier {
+		t.Helper()
+		d, err := local.CreateDossier(ctx, domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Go on"}})
+		check(t, err)
+		return d
+	}
+	first, second := create(), create()
+	person, _, _ := strings.Cut(string(f.run("--text", "token", "mint", "--member", string(owner.ID))), "\n")
+	nodeToken := filepath.Join(f.home, "node-token")
+	f.run("node", "register", "--id", "node-a", "--runtime", "fake", "--token-file", nodeToken)
+	node, err := os.ReadFile(nodeToken)
+	check(t, err)
+
+	if _, stderr, err := f.invoke("ledger", "move", "--pg", dsn); err == nil || !strings.Contains(stderr, "a server uses this ledger: stop it") {
+		t.Fatalf("a move beside a running server returned %v: %s", err, stderr)
+	}
+	stop()
+	before, err := os.ReadFile(path)
+	check(t, err)
+	if out := string(f.run("--text", "ledger", "move", "--pg", dsn)); !strings.Contains(out, "Postgres has the same rows and contents") {
+		t.Fatalf("the move printed %s", out)
+	}
+	compared := decodeJSON[struct {
+		Same   bool
+		Tables []store.TableComparison
+	}](t, f.runJSON("ledger", "compare", "--pg", dsn))
+	equal(t, "the copy is the same", compared.Same && len(compared.Tables) > 0, true)
+	var last int64
+	for _, table := range compared.Tables {
+		if table.Table == "outbox" {
+			last = table.Postgres.Rows // nothing was pruned
+		}
+	}
+
+	f.start("100ms", "--pg", dsn, "--listen", "127.0.0.1:0")
+	log, err := os.ReadFile(f.watcherLog)
+	check(t, err)
+	_, address, _ := strings.Cut(string(log), "watch.sock, ")
+	address, _, _ = strings.Cut(address, "\n")
+	remote := func(token string) *api.Client {
+		t.Helper()
+		client, err := api.NewClient(api.ClientConfig{BaseURL: "http://" + address, Token: strings.TrimSpace(token)})
+		check(t, err)
+		return client
+	}
+	_, err = remote(string(node)).Heartbeat(ctx, kernel.HeartbeatRequest{NodeID: "node-a"})
+	check(t, err)
+	awaitM3(t, "the item to close", func() bool { // the server works on it as well
+		view, err := local.DossierView(ctx, first.ID)
+		check(t, err)
+		_, err = local.ApplySteer(ctx, steer.Request{DossierID: first.ID, BaseRev: &view.Dossier.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel})
+		return err == nil
+	})
+	state := func(id domain.ID) domain.DossierState {
+		view, err := remote(person).DossierView(ctx, id)
+		check(t, err)
+		return view.Dossier.State
+	}
+	equal(t, "state of the closed item", state(first.ID), domain.DossierCancelled)
+	equal(t, "the other item is open", state(second.ID) != domain.DossierCancelled, true)
+	third := create()
+	equal(t, "number of the next item", third.Ordinal, second.Ordinal+1)
+	events, err := local.Outbox(ctx, last, 1)
+	check(t, err)
+	equal(t, "cursor of the next event", events[0].Cursor, last+1)
+	after, err := os.ReadFile(path)
+	check(t, err)
+	equal(t, "the SQLite ledger is untouched", string(after) == string(before), true)
+
+	if _, stderr, err := f.invoke("ledger", "move"); err == nil || !strings.Contains(stderr, "--pg is required") {
+		t.Fatalf("a move without a database returned %v: %s", err, stderr)
+	}
 }

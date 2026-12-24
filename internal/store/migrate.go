@@ -58,6 +58,9 @@ func readRecordedMigrations(ctx context.Context, tx ledgerSQL, files []migration
 		if err := rows.Scan(&version); err != nil {
 			return nil, err
 		}
+		if version == unfinishedMove {
+			return nil, errUnfinishedMove
+		}
 		if _, ok := known[version]; !ok {
 			if version < files[0].version {
 				return nil, errors.New("this ledger was made by an older version of teuet: create a new database")
@@ -123,17 +126,21 @@ func checkSQLiteForeignKeys(ctx context.Context, tx *sql.Tx) error {
 	return rows.Err()
 }
 
-func applyMigrations(ctx context.Context, tx ledgerSQL, scripts fs.FS, dir string) (bool, error) {
+func readMigrations(ctx context.Context, tx ledgerSQL, scripts fs.FS, dir string) ([]migrationFile, map[int64]bool, error) {
 	files, err := fs.ReadDir(scripts, dir)
 	if err != nil {
-		return false, err
+		return nil, nil, err
 	}
 	parsed, known, err := parseMigrationFiles(dir, files)
 	if err != nil {
-		return false, err
+		return nil, nil, err
 	}
-
 	recorded, err := readRecordedMigrations(ctx, tx, parsed, known)
+	return parsed, recorded, err
+}
+
+func applyMigrations(ctx context.Context, tx ledgerSQL, scripts fs.FS, dir string) (bool, error) {
+	parsed, recorded, err := readMigrations(ctx, tx, scripts, dir)
 	if err != nil {
 		return false, err
 	}

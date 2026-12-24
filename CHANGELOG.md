@@ -7,6 +7,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - A release is no longer held when GitHub has no macOS machine for its test; the run then warns that macOS was not checked. A failed test still holds it.
+- `teuet ledger move --pg DSN` copies a SQLite ledger into an empty Postgres database and compares every table; `teuet ledger compare --pg DSN` repeats the comparison ([steps](docs/DEPLOY.md#21-moving-a-sqlite-ledger-to-postgres)).
 
 ## [0.5.0] - 2026-12-25
 
