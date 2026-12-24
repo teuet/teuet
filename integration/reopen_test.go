@@ -42,7 +42,7 @@ func TestReopenAcrossL0Restart(t *testing.T) {
 	restartedDB, err := store.OpenSQLite(ctx, f.path)
 	check(t, err)
 	t.Cleanup(func() { check(t, restartedDB.Close()) })
-	restarted := service(restartedDB, f.time, &ids{prefix: "after-restart"})
+	restarted := service(restartedDB, f.time, newIDs(t))
 
 	got, err := restarted.Dossier(ctx, d.ID)
 	check(t, err)

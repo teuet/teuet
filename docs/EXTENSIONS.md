@@ -182,6 +182,10 @@ publisher's own replies. Give each comment a stable ID. For example:
 {"state":"submitted","external_ref":"change-1","comments":[{"id":"note-1","author":"alice","text":"Could this name be clearer?","version":"outdated","path":"docs/setup.md","line":12}]}
 ```
 
+An optional `member` holds the author's teuet member ID. The reviewer cannot
+decline a comment of the item's owner. An unknown ID counts as none. teuet
+keeps whether it was the owner, not the ID.
+
 Version is for display. Later requests for this change may include
 `"answers":[{"id":"note-1","decision":"adopt","reason":"Clarify the name in the setup guide."}]`.
 Answers repeat while the unresolved comment is reported. Deduplicate by ID if

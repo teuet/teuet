@@ -187,7 +187,7 @@ See what needs you, what stopped and why with `teuet status`; inspect one dossie
 teuet ask answer --ask <ASK_ID> --option approve   # or --option deny
 ```
 
-Approving a delivery directly with `teuet approve <dossier>` (or `teuet reject <dossier> --reason ...`) also records your authorization. An Ask left unanswered keeps waiting. Reopening a landed item counts as an escaped defect: for 24 hours, merges that share its files, its repository when no files are named, or its key result ask you first, unless every command check they require has passed.
+Approving a delivery directly with `teuet approve <dossier>` (or `teuet reject <dossier> --reason ...`) also records your authorization. An Ask left unanswered keeps waiting. Reopening a landed item counts as an escaped defect: for 24 hours, merges that change one of the same files ask you first, unless every command check they require has passed. Where the changed files are not recorded, the paths named for the item count.
 
 **"L2 unavailable".** L2 is the coordinator tier, which plans and decides for a dossier. "L2 unavailable: no mid-tier pool" means no node is registered with a mid-tier pool, so nothing can coordinate the dossier. L2 is woken only by exceptions, such as a required probe that fails twice before the merge, a blocking review, or an inconclusive probe; a check with spec `false` is the quickest way to see it. L0 then escalates to you with a `product_tradeoff` Ask ("Retry the dossier?"). Fix the cause first: make a mid-tier pool available on a registered node (`teuet node register --runtime NAME`, or `--runtime NAME=COMMAND` on `teuet join`) and keep `teuet node run` going. Then answer `teuet ask answer --ask <ASK_ID> --option retry`.
 

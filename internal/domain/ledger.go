@@ -51,8 +51,11 @@ type SteerPayload struct {
 	RequiredCapabilities *[]string `json:"required_capabilities,omitempty"`
 	// DependsOn replaces dependencies on a goal_acceptance steer. An empty list clears them.
 	DependsOn *[]ID `json:"depends_on,omitempty"`
-	Decision  bool  `json:"decision,omitempty"`
-	Replaces  *ID   `json:"replaces,omitempty"`
+	// TokensCap and WallCap change the caps of the item on a goal_acceptance steer of a person. 0 removes one.
+	TokensCap *int64         `json:"tokens_cap,omitempty"`
+	WallCap   *time.Duration `json:"wall_cap,omitempty"`
+	Decision  bool           `json:"decision,omitempty"`
+	Replaces  *ID            `json:"replaces,omitempty"`
 	// Remark marks an info note from someone other than the owner or their supervisor.
 	// It stays with the item and never enters a brief or reaches a running worker.
 	Remark bool `json:"remark,omitempty"`
@@ -98,6 +101,23 @@ func (p SteerPayload) ModelTierAfter(current *ModelTier) *ModelTier {
 		return nil
 	}
 	return p.MinModelTier
+}
+
+// BudgetAfter returns the caps after applying the optional steer fields.
+func (p SteerPayload) BudgetAfter(b Budget) Budget {
+	if p.TokensCap != nil {
+		b.TokensCap = p.TokensCap
+		if *p.TokensCap == 0 {
+			b.TokensCap = nil
+		}
+	}
+	if p.WallCap != nil {
+		b.WallCap = p.WallCap
+		if *p.WallCap == 0 {
+			b.WallCap = nil
+		}
+	}
+	return b
 }
 
 // SteerDisposition records whether a submitted position took effect (SPEC §7.1).

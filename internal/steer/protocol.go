@@ -68,6 +68,10 @@ func validateRequest(actor domain.Principal, req Request, canVerifyRelay bool) e
 			return err
 		}
 	}
+	caps := payload.TokensCap != nil || payload.WallCap != nil
+	if caps && req.Scope != domain.SteerGoalAcceptance {
+		return fmt.Errorf("only a goal_acceptance steer can change a cap")
+	}
 	fields := 0
 	for _, present := range []bool{payload.Note != nil, payload.Intent != nil, payload.Approach != nil, payload.Priority != nil, payload.Park != nil} {
 		if present {
@@ -87,7 +91,7 @@ func validateRequest(actor domain.Principal, req Request, canVerifyRelay bool) e
 			fields--
 		}
 		if fields == 0 && (payload.Intent != nil || payload.RepoTargets != nil || payload.DependsOn != nil ||
-			payload.RequiredCapabilities != nil || payload.MinModelTier != nil) {
+			payload.RequiredCapabilities != nil || payload.MinModelTier != nil || caps) {
 			return validateRepoTargets(payload.RepoTargets)
 		}
 	case domain.SteerApproach:
@@ -214,7 +218,7 @@ func validateTransition(state domain.DossierState, scope domain.SteerScope) erro
 	return nil
 }
 
-// KeepsIntent reports a goal_acceptance steer that names only routing or the title, so the intent
+// KeepsIntent reports a goal_acceptance steer that names only routing, caps or the title, so the intent
 // revision, delivery and evidence stay (SPEC §2.7).
 func KeepsIntent(s domain.Steer) bool {
 	p := s.Payload

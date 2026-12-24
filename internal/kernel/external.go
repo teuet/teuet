@@ -111,12 +111,7 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range rows {
-			outside := row.Detail.ReasonCode == dispatch.ExternalCommitCode && row.Detail.RelatedIDs[0] == se.RunID
-			if (row.EntityID == se.RunID || outside) && len(row.Detail.ArtifactHashes) == 1 {
-				change.DeliverySHA256 = row.Detail.ArtifactHashes[0]
-			}
-		}
+		change.DeliverySHA256 = publishedDelivery(rows, se.RunID)
 		published := d
 		published.Delivery = &domain.Delivery{ArtifactSHA256: change.DeliverySHA256}
 		own, manifest, err := publishedEntry(ctx, r, published, se)
@@ -137,6 +132,18 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 		out = append(out, change)
 	}
 	return out, nil
+}
+
+// publishedDelivery returns the delivery that a merge run published: the one its lease names, or
+// what the external system made of it. rows are the leases and state changes of the item.
+func publishedDelivery(rows []domain.AuditRow, runID domain.ID) (delivery domain.Hash) {
+	for _, row := range rows {
+		outside := row.Detail.ReasonCode == dispatch.ExternalCommitCode && row.Detail.RelatedIDs[0] == runID
+		if (row.EntityID == runID || outside) && len(row.Detail.ArtifactHashes) == 1 {
+			delivery = row.Detail.ArtifactHashes[0]
+		}
+	}
+	return delivery
 }
 
 // publishedEntry returns the entry of d's delivery that se publishes, and the whole manifest when
@@ -260,7 +267,17 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 		}
 	}
 	landedUnwanted := change.Withdraw && (req.State == domain.SideEffectCommitted || strings.HasPrefix(req.Reason, merge.ReasonContentMismatch))
-	if change.Withdraw && (req.State == domain.SideEffectOutcomeUnknown || req.Reason == merge.ReasonWithdrawUnsupported) {
+	cause, local := nodeCause(req.Reason)
+	if change.Withdraw && local {
+		if before, _ := nodeCause(se.Reason); before != cause {
+			if err := c.withdrawEffectAsks(se, domain.ExternalChangeAskPrefix+string(se.OpID)+":confirm"); err != nil {
+				return domain.SideEffect{}, err
+			}
+		}
+		if err := c.askExternal(d, se, "confirm", cause, "acknowledge"); err != nil {
+			return domain.SideEffect{}, err
+		}
+	} else if change.Withdraw && (req.State == domain.SideEffectOutcomeUnknown || req.Reason == merge.ReasonWithdrawUnsupported) {
 		if err := c.askExternal(d, se, "close", fmt.Sprintf("Close the external change %s on %s yourself. The item no longer wants it, and teuet could not withdraw it.",
 			cmp.Or(req.ResultRef, se.ResultRef, string(se.OpID)), se.Target), "acknowledge"); err != nil {
 			return domain.SideEffect{}, err
@@ -282,7 +299,14 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 	submitted, unknown := req.State == domain.SideEffectSubmitted, req.State == domain.SideEffectOutcomeUnknown
 	if (submitted || unknown) && (se.State == req.State || submitted && se.State == domain.SideEffectFenceRejected) &&
 		(req.ResultRef == "" || req.ResultRef == se.ResultRef) {
-		return se, nil
+		before, wasLocal := nodeCause(se.Reason)
+		if !unknown || !local && !wasLocal || cause == before {
+			return se, nil
+		}
+		// The question named a cause that is gone; the new one is asked below.
+		if err := c.withdrawEffectAsks(se, outcomeUnknownAskPrefix); err != nil {
+			return se, err
+		}
 	}
 	if submitted {
 		req.Reason = ""
@@ -312,6 +336,17 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 		_, err = c.settle(d, "")
 	}
 	return next, err
+}
+
+// nodeCause returns the cause on the asking node that reason names, and its repair, as the ledger
+// keeps them.
+func nodeCause(reason string) (string, bool) {
+	cause, local := strings.CutPrefix(reason, merge.ReasonNodeCannotConfirm+": ")
+	if !local {
+		return "", false
+	}
+	cause, _ = domain.RedactText(cause)
+	return cause, true
 }
 
 // deliverExternal makes the content an external change holds the delivery of the item, so that it

@@ -1245,7 +1245,8 @@ func (c command) budgetStopped(d domain.Dossier) (bool, error) {
 	if d.WaitingOn == domain.WaitBudget {
 		return true, nil
 	}
-	return c.budgetBlocked(d)
+	reached, err := c.budgetBlocked(d)
+	return reached != "", err
 }
 
 func (s *service) ApplyCoordinatorDecision(ctx context.Context, actor domain.Principal, req ApplyCoordinatorDecisionRequest) (ApplyCoordinatorDecisionResult, error) {

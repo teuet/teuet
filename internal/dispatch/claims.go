@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"path"
 	"slices"
 	"strings"
@@ -42,6 +43,28 @@ func normalizePaths(paths []string) []string {
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// SharedPath returns the first path that a and b have in common, or "". A directory covers what is
+// below it, and the narrower path is the one returned.
+func SharedPath(a, b []string) string {
+	covers := func(dir, p string) bool { return dir == "" || p == dir || strings.HasPrefix(p, dir+"/") }
+	others := make([]string, len(b))
+	for i, q := range b {
+		others[i] = normalizePath(q)
+	}
+	for _, p := range a {
+		p = normalizePath(p)
+		for _, q := range others {
+			if covers(p, q) {
+				return cmp.Or(q, "the whole repository")
+			}
+			if covers(q, p) {
+				return p
+			}
+		}
+	}
+	return ""
 }
 
 // MergeRunIDs returns the set of run IDs with role merge, so a rework worker's path claim can

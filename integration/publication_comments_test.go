@@ -2,15 +2,18 @@ package integration
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/store"
 )
 
 type commentDrill struct {
@@ -278,6 +281,85 @@ func TestPublicationComments(t *testing.T) {
 		run := x.judge(x.lease(domain.RunReviewer), map[string]string{"a": "decline"}, "The request is unnecessary.")
 		equal(t, "uncited review failed", *run.Outcome, domain.RunFailed)
 		equal(t, "comment remains unjudged", x.viewDossier(x.item.ID).Comments[0].Decision, "")
+	})
+	t.Run("the owner's comment is not declined", func(t *testing.T) {
+		x := newCommentDrill(t, true, true)
+		mine := alice
+		mine.Member = owner.ID
+		x.batch(mine, bob)
+		goal := x.dossier(x.item.ID).Intent
+		first := x.lease(domain.RunReviewer)
+		equal(t, "comments marked as the owner's", strings.Count(first.Brief, "is from the item's owner: answer only adopt, resolved or ask."), 1)
+		run := x.judge(first, map[string]string{"a": "decline", "b": "decline"})
+		equal(t, "declining the owner fails the review", *run.Outcome, domain.RunFailed)
+		equal(t, "comment remains unjudged", x.viewDossier(x.item.ID).Comments[0].Decision, "")
+		run = x.judge(x.lease(domain.RunReviewer), map[string]string{"a": "ask", "b": "decline"})
+		equal(t, "others can be declined", *run.Outcome, domain.RunSucceeded)
+		for _, ask := range x.viewDossier(x.item.ID).Asks {
+			if ask.State == domain.AskOpen {
+				equal(t, "question goes to the owner", strings.Contains(ask.RootCauseKey, ":owner:"), true)
+				equal(t, "options", strings.Join(ask.Options, ","), "continue,keep current delivery,park")
+				_, err := x.l0.AnswerAsk(x.ctx(), domain.Principal{ID: "l3-bob", Kind: domain.PrincipalL3}, kernel.AskAnswer{AskID: ask.ID, Option: "continue"})
+				equal(t, "the supervisor cannot answer", errors.Is(err, kernel.ErrForbidden), true)
+			}
+		}
+		x.answer(owner, "keep current delivery")
+		after := x.dossier(x.item.ID)
+		equal(t, "the goal is unchanged", reflect.DeepEqual(after.Intent, goal), true)
+		equal(t, "the item waits as before", after.WaitingOn, domain.WaitExternal)
+	})
+	for _, decision := range []string{"adopt", "resolved"} {
+		t.Run("the owner's comment is "+decision, func(t *testing.T) {
+			x := newCommentDrill(t, true, true)
+			mine := alice
+			mine.Member = owner.ID
+			x.batch(mine)
+			run := x.judge(x.lease(domain.RunReviewer), map[string]string{"a": decision})
+			equal(t, "review outcome", *run.Outcome, domain.RunSucceeded)
+			equal(t, "decision", x.viewDossier(x.item.ID).Comments[0].Decision, decision)
+		})
+	}
+	t.Run("an owner whose ID is an email address", func(t *testing.T) {
+		x := newCommentDrill(t, true, true)
+		const email = "alice@example.invalid"
+		_, err := x.l0.UpsertMember(x.ctx(), owner, kernel.UpsertMemberRequest{MemberID: email})
+		check(t, err)
+		_, err = x.l0.TransferDossier(x.ctx(), owner, x.item.ID, email, "Alice continues this item.")
+		check(t, err)
+		x.node, err = x.l0.RegisterNode(x.ctx(), owner, kernel.RegisterNodeRequest{ID: "node-new-owner", Owner: email, TokenHash: tokenHash("token-node-new-owner"),
+			AcceptFrom: []domain.ID{email}, Repos: []domain.ID{x.repo.ID}, Runtimes: []string{m1Runtime}, QuotaSharing: domain.QuotaOwnOnly})
+		check(t, err)
+		x.reportProbe(x.node.ID, "pool-new-owner", 50, true, "", nil)
+		mine := alice
+		mine.Member = email
+		x.batch(mine)
+		first := x.lease(domain.RunReviewer)
+		equal(t, "comment marked as the owner's", strings.Contains(first.Brief, "is from the item's owner: answer only adopt, resolved or ask."), true)
+		run := x.judge(first, map[string]string{"a": "decline"})
+		equal(t, "declining the owner fails the review", *run.Outcome, domain.RunFailed)
+		run = x.judge(x.lease(domain.RunReviewer), map[string]string{"a": "ask"})
+		equal(t, "review outcome", *run.Outcome, domain.RunSucceeded)
+		view := x.viewDossier(x.item.ID)
+		equal(t, "the view marks the owner's comment", view.Comments[0].Owner, true)
+		audit, err := x.l0.Audit(x.ctx(), store.AuditFilter{DossierID: &x.item.ID, Kinds: []domain.EventKind{"publication.comments", domain.EventRunQueued}})
+		check(t, err)
+		equal(t, "comments are recorded", len(audit) > 0, true)
+		for _, shown := range []any{first.Brief, view.Comments, view.Asks[len(view.Asks)-1].Question, audit} {
+			raw, err := json.Marshal(shown)
+			check(t, err)
+			equal(t, "the address is nowhere", strings.Contains(string(raw), email), false)
+		}
+	})
+	t.Run("an unknown member counts as none", func(t *testing.T) {
+		x := newCommentDrill(t, true, true)
+		other := alice
+		other.Member = "nobody"
+		x.batch(other)
+		lease := x.lease(domain.RunReviewer)
+		equal(t, "no owner mark", strings.Contains(lease.Brief, "is from the item's owner"), false)
+		equal(t, "the ID is not kept", strings.Contains(lease.Brief, "nobody"), false)
+		run := x.judge(lease, map[string]string{"a": "decline"})
+		equal(t, "decline stands", *run.Outcome, domain.RunSucceeded)
 	})
 	t.Run("landing during review", func(t *testing.T) {
 		x := newCommentDrill(t, true, true)

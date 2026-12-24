@@ -395,6 +395,13 @@ func (p *Page) close(t testing.TB) {
 
 func (p *Page) Call(t testing.TB, method string, params map[string]any, result any) {
 	t.Helper()
+	if err := p.call(t, method, params, result); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (p *Page) call(t testing.TB, method string, params map[string]any, result any) error {
+	t.Helper()
 	p.mu.Lock()
 	if p.proc == nil || p.broken || p.disposed {
 		p.broken = true
@@ -436,13 +443,16 @@ func (p *Page) Call(t testing.TB, method string, params map[string]any, result a
 
 	p.mu.Lock()
 	p.inCall = false
-	if err != nil {
+	if err != nil && !navigated(err) {
 		p.broken = true
 	}
 	p.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
+	return err
+}
+
+// navigated reports that the page loaded another document during the call; it stays usable.
+func navigated(err error) bool {
+	return strings.Contains(err.Error(), "Inspected target navigated or closed")
 }
 
 func (p *Page) inspect(t testing.TB, method string, params json.RawMessage) {
@@ -654,9 +664,14 @@ func (p *Page) evaluate(t testing.TB, expr string) (any, string) {
 			Exception struct{ Description string }
 		}
 	}
-	p.Call(t, "Runtime.evaluate", map[string]any{
+	if err := p.call(t, "Runtime.evaluate", map[string]any{
 		"expression": expr, "returnByValue": true, "awaitPromise": true,
-	}, &response)
+	}, &response); err != nil {
+		if navigated(err) {
+			return nil, err.Error()
+		}
+		t.Fatal(err)
+	}
 	if details := response.ExceptionDetails; details != nil {
 		return nil, details.Text + " " + details.Exception.Description
 	}

@@ -239,12 +239,14 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 			return "dependencies_unconfirmed", "", nil
 		}
 	}
-	stopped, err := c.budgetStopped(d)
-	if err != nil {
-		return "", "", err
-	}
-	if stopped {
-		return "dossier_cap_reached", "", nil
+	if run.Role != domain.RunMerge { // a merge or publication uses no model, so no cap holds it
+		stopped, err := c.budgetStopped(d)
+		if err != nil {
+			return "", "", err
+		}
+		if stopped {
+			return "dossier_cap_reached", "", nil
+		}
 	}
 	if req.Action == domain.ActionMerge {
 		review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
@@ -657,12 +659,16 @@ func (c command) openOutcomeAsk(d domain.Dossier, se domain.SideEffect) error {
 	if !asked {
 		return nil
 	}
+	question := fmt.Sprintf("Side effect %s on %s has unknown outcome (%s); query target before retry", se.Action, se.Target, se.OpID)
+	if cause, local := nodeCause(se.Reason); local {
+		question = cause + " The item then goes on by itself."
+	}
 	_, err := c.openAsk(domain.Ask{
 		Kind:           domain.AskIrreversibleRisk,
 		Addressee:      d.Owner,
 		DossierIDs:     []domain.ID{d.ID},
 		RootCauseKey:   outcomeUnknownAskPrefix + string(se.OpID),
-		Question:       fmt.Sprintf("Side effect %s on %s has unknown outcome (%s); query target before retry", se.Action, se.Target, se.OpID),
+		Question:       question,
 		Options:        []string{"resolved_committed", "resolved_not_applied", "park"},
 		Deadline:       c.at.Add(askDuration(domain.AskIrreversibleRisk)),
 		TimeoutDefault: domain.TimeoutKeepWaiting,

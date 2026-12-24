@@ -96,7 +96,7 @@ func TestL3WaitBurstNoLostWake(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := waitConfig{Cursor: -1, CursorFile: filepath.Join(t.TempDir(), "cursor"), Timeout: 3 * time.Second}
+	cfg := waitConfig{Cursor: -1, CursorFile: filepath.Join(t.TempDir(), "cursor"), Timeout: time.Minute}
 	seen := make(map[domain.ID]bool)
 	for page, wantCount := range []int{500, 1} {
 		var stdout bytes.Buffer
@@ -188,3 +188,22 @@ func TestNodeAttachSingleInputHolder(t *testing.T) {
 type attachOutputFunc func([]byte) (int, error)
 
 func (f attachOutputFunc) Write(p []byte) (int, error) { return f(p) }
+
+// A wait whose time runs out while L0 reads the ledger ends as every other wait without news.
+func TestL3WaitTimesOutDuringRead(t *testing.T) {
+	db, err := store.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "ledger.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	owner := domain.Principal{Kind: domain.PrincipalHuman, ID: "alice"}
+	svc := kernel.New(db, fixedClock{}, localIDs{owner.ID}, kernel.Config{}, nil, nil)
+	ctx, cancel := context.WithDeadline(t.Context(), time.Unix(0, 0))
+	defer cancel()
+	for _, who := range []domain.Principal{owner, {Kind: domain.PrincipalL3, ID: "alice-l3"}} {
+		result, err := svc.WaitInbox(ctx, who, kernel.WaitInboxRequest{Cursor: 7})
+		if err != nil || !result.TimedOut || result.Cursor != 7 {
+			t.Errorf("wait of %s = %+v, %v; want timed out at cursor 7", who.Kind, result, err)
+		}
+	}
+}

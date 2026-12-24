@@ -4,7 +4,9 @@ package integration
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,8 +41,42 @@ type ids struct {
 	seq    atomic.Uint64
 }
 
+var fixturePrefixes sync.Map // the prefixes of the fixtures now open
+
+// newIDs gives every open fixture its own prefix. Parallel tests share one
+// XDG_RUNTIME_DIR, where a run's directory is named by the first 8 characters of its ID.
+// The prefix follows from the test's name because L0 hashes IDs to choose audits and
+// trials: a prefix that depended on scheduling would change what a test sees.
+func newIDs(t *testing.T) *ids {
+	t.Helper()
+	for n := 0; ; n++ {
+		sum := sha256.Sum256(fmt.Appendf(nil, "%s#%d", t.Name(), n))
+		text := strconv.FormatUint(binary.BigEndian.Uint64(sum[:])|1<<63, 36)
+		prefix := text[len(text)-4:]
+		if _, taken := fixturePrefixes.LoadOrStore(prefix, true); !taken {
+			t.Cleanup(func() { fixturePrefixes.Delete(prefix) })
+			return &ids{prefix: prefix}
+		}
+	}
+}
+
 func (i *ids) NewID() domain.ID {
-	return domain.ID(fmt.Sprintf("%s-%04d", i.prefix, i.seq.Add(1)))
+	id := fmt.Sprintf("%s%04d", i.prefix, i.seq.Add(1))
+	if len(id) > 8 {
+		panic("fixture ID " + id + " exceeds 8 characters: run directories would collide")
+	}
+	return domain.ID(id)
+}
+
+func TestFixtureIDsNameSeparateRunDirectories(t *testing.T) {
+	seen := make(map[domain.ID]bool)
+	for range 100 {
+		id := newIDs(t).NewID()
+		if len(id) != 8 || seen[id] {
+			t.Fatalf("fixture ID %q is repeated or not 8 characters long", id)
+		}
+		seen[id] = true
+	}
 }
 
 type ledger struct {
@@ -62,12 +99,17 @@ func service(db store.Store, c *clock, id *ids) kernel.Service {
 
 func newLedger(t *testing.T) *ledger {
 	t.Helper()
+	return newLedgerWithIDs(t, newIDs(t))
+}
+
+func newLedgerWithIDs(t *testing.T, id *ids) *ledger {
+	t.Helper()
 	root := t.TempDir()
 	path := filepath.Join(root, "ledger.sqlite")
 	db := openTestLedger(t, path)
 	c := &clock{at: epoch}
 	cas := filepath.Join(root, "cas")
-	f := &ledger{t: t, db: db, path: path, time: c, l0: service(db, c, &ids{prefix: "test"}), git: observer.NewGit(cas), cas: cas}
+	f := &ledger{t: t, db: db, path: path, time: c, l0: service(db, c, id), git: observer.NewGit(cas), cas: cas}
 
 	o, err := f.l0.CreateObjective(t.Context(), owner, "Verify the local release", 1)
 	check(t, err)

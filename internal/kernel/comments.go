@@ -97,6 +97,8 @@ func (c command) recordComments(d domain.Dossier, se domain.SideEffect, comments
 			continue
 		}
 		comment.ID, comment.Author = redact(comment.ID), redact(comment.Author)
+		// A claim that decides only how the comment is handled. The ID can be an email address.
+		comment.Owner, comment.Member = comment.Member != "" && comment.Member == d.Owner, ""
 		comment.Path, comment.URL = redact(comment.Path), redact(comment.URL)
 		hash := sha256.Sum256([]byte(comment.Text))
 		i := slices.IndexFunc(h.Order, func(id domain.ID) bool {
@@ -223,12 +225,13 @@ func (c command) judgeComments(d domain.Dossier, run domain.Run, r ReviewDisposi
 		return false, err
 	}
 	seen := map[domain.ID]bool{}
-	adopt, ask := false, false
+	adopt, ask, askOwner := false, false, false
 	ev := c.event(commentEvent, domain.EntityRun, run.ID, &d.ID)
 	ev.Detail.ArtifactHashes = []domain.Hash{batch.Delivery}
 	for _, answer := range r.CommentAnswers {
 		id := domain.ID(answer.ID)
-		if _, ok := batch.Comments[id]; !ok || seen[id] || !hasText(answer.Reason) {
+		comment, ok := batch.Comments[id]
+		if !ok || seen[id] || !hasText(answer.Reason) {
 			return false, nil
 		}
 		seen[id] = true
@@ -237,8 +240,9 @@ func (c command) judgeComments(d domain.Dossier, run domain.Run, r ReviewDisposi
 			adopt = true
 		case "ask":
 			ask = true
+			askOwner = askOwner || comment.Owner
 		case "decline", "resolved":
-			if !commentReference(d, batch.Delivery, probes, answer.Reason) {
+			if answer.Decision == "decline" && comment.Owner || !commentReference(d, batch.Delivery, probes, answer.Reason) {
 				return false, nil
 			}
 		default:
@@ -265,8 +269,11 @@ func (c command) judgeComments(d domain.Dossier, run domain.Run, r ReviewDisposi
 	if ask {
 		raw, _ := json.Marshal(batch.Comments)
 		question := redact(r.Assessment) + "\n" + string(raw)
-		return true, c.openHoldAsk(d, fmt.Sprintf("%s%d:review:%s:%s", commentAsk, d.Intent.Rev, run.ID, batch.Op),
-			question, "continue", "keep current delivery", "ask owner", "park")
+		addressee, options := "review", []string{"continue", "keep current delivery", "ask owner", "park"}
+		if askOwner {
+			addressee, options = "owner", []string{"continue", "keep current delivery", "park"}
+		}
+		return true, c.openHoldAsk(d, fmt.Sprintf("%s%d:%s:%s:%s", commentAsk, d.Intent.Rev, addressee, run.ID, batch.Op), question, options...)
 	}
 	return true, nil
 }

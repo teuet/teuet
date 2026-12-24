@@ -76,15 +76,26 @@ func (s *service) WaitInbox(ctx context.Context, actor domain.Principal, req Wai
 	if req.Cursor < 0 {
 		return domain.WaitInboxResult{}, invalid("wait requires a nonnegative outbox cursor")
 	}
-	owner, err := s.resolveWaitOwner(ctx, actor, req.Owner)
+	cursor, owner := req.Cursor, req.Owner
+	timedOut := func() (domain.WaitInboxResult, error) { // also when the time runs out during a read
+		return domain.WaitInboxResult{ContractVersion: domain.ReadContractVersion, AsOf: utc(s.clock.Now()),
+			Owner: owner, Cursor: cursor, TimedOut: true}, nil
+	}
+	resolved, err := s.resolveWaitOwner(ctx, actor, req.Owner)
+	if err != nil && ctx.Err() != nil {
+		return timedOut()
+	}
 	if err != nil {
 		return domain.WaitInboxResult{}, err
 	}
-	cursor := req.Cursor
+	owner = resolved
 	for {
 		chk, err := read(ctx, s.db, func(r store.Reader) (waitCheck, error) {
 			return s.checkWaitInbox(ctx, r, owner, cursor, req.DossierID)
 		})
+		if err != nil && ctx.Err() != nil {
+			return timedOut()
+		}
 		if err != nil {
 			return domain.WaitInboxResult{}, err
 		}
@@ -105,10 +116,7 @@ func (s *service) WaitInbox(ctx context.Context, actor domain.Principal, req Wai
 		cancel()
 		if err != nil {
 			if ctx.Err() != nil {
-				return domain.WaitInboxResult{
-					ContractVersion: domain.ReadContractVersion, AsOf: utc(s.clock.Now()),
-					Owner: owner, Cursor: chk.pendingCursor, TimedOut: true,
-				}, nil
+				return timedOut()
 			}
 			if waitCtx.Err() != nil {
 				continue

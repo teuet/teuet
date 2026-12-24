@@ -11,6 +11,7 @@ const (
 	ReasonExternalClosed      = "external_closed"           // closed outside; the text from there follows
 	ReasonExternalWithdrawn   = "external_withdrawn"        // closed after the item no longer wanted it
 	ReasonContentMismatch     = "external_content_mismatch" // the external place holds nothing that can be reviewed; why follows
+	ReasonNodeCannotConfirm   = "node_cannot_confirm"       // the cause is on the asking node; it and its repair follow
 	ReasonSaidCommitted       = "said_committed"            // a person says it landed; a node compares before it counts
 	ReasonPublishRefused      = "publish_refused"           // a publish call that learned nothing
 	ReasonWithdrawUnsupported = "withdraw_unsupported"      // comes with an open change nobody can withdraw

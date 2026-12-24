@@ -4,6 +4,8 @@ package domain
 type PublicationComment struct {
 	ID        string `json:"id"`
 	Author    string `json:"author"`
+	Member    ID     `json:"member,omitempty"` // the author, as the publisher claims; L0 never stores it
+	Owner     bool   `json:"owner,omitempty"`  // set by L0: Member was the item's owner
 	Text      string `json:"text"`
 	Version   string `json:"version"`
 	Path      string `json:"path,omitempty"`

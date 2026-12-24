@@ -12,7 +12,8 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-var errDirtyCheckout = errors.New("dirty worktree")
+// ErrDirtyCheckout means the worktree of a protected branch holds uncommitted changes.
+var ErrDirtyCheckout = errors.New("dirty worktree")
 
 // checkedOutWorktree reports the single worktree that has target checked out.
 // An empty path means there is nothing to update. A dirty checkout is rejected
@@ -38,7 +39,7 @@ func checkedOutWorktree(ctx context.Context, root, target, oldOID, newOID string
 		return "", fmt.Errorf("%w: cannot inspect the worktree for %s: %w", ErrPushRejected, target, err)
 	}
 	if status != "" {
-		return "", fmt.Errorf("%w: %s is checked out in a %w", ErrPushRejected, target, errDirtyCheckout)
+		return "", fmt.Errorf("%w: %s is checked out in a %w", ErrPushRejected, target, ErrDirtyCheckout)
 	}
 	head, err := RunGit(ctx, path, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil || strings.TrimSuffix(head, "\n") != target {

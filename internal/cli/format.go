@@ -381,18 +381,8 @@ func formatDossier(view domain.DossierView, now time.Time) string {
 	} else {
 		fmt.Fprintf(&b, "  Targets:    %s\n", noTargetText)
 	}
-	var caps []string
-	if d.Budget.TokensCap != nil {
-		caps = append(caps, fmt.Sprintf("tokens=%d", *d.Budget.TokensCap))
-	}
-	if d.Budget.CostCap != nil {
-		caps = append(caps, fmt.Sprintf("cost=$%.2f", *d.Budget.CostCap))
-	}
-	if d.Budget.WallCap != nil {
-		caps = append(caps, fmt.Sprintf("wall=%s", *d.Budget.WallCap))
-	}
-	if len(caps) > 0 {
-		fmt.Fprintf(&b, "  Budget:     %s\n", strings.Join(caps, ", "))
+	if caps := capsText(d.Budget); caps != "" {
+		fmt.Fprintf(&b, "  Budget:     %s\n", caps)
 	}
 	if d.Delivery != nil {
 		fmt.Fprintf(&b, "  Delivery:   %s (intent rev %d, %s)",
@@ -840,4 +830,18 @@ func goalValue(name, value string) string {
 		return ""
 	}
 	return fmt.Sprintf("  %s=%q", name, value)
+}
+
+func capsText(b domain.Budget) string {
+	var caps []string
+	if b.TokensCap != nil {
+		caps = append(caps, fmt.Sprintf("tokens=%d", *b.TokensCap))
+	}
+	if b.CostCap != nil {
+		caps = append(caps, fmt.Sprintf("cost=$%.2f", *b.CostCap))
+	}
+	if b.WallCap != nil {
+		caps = append(caps, fmt.Sprintf("wall=%s", *b.WallCap))
+	}
+	return strings.Join(caps, ", ")
 }

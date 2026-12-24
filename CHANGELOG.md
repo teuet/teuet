@@ -20,6 +20,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Ask another member for work.** `teuet ask request --to <member> --goal "..."`, with `--for <item>` to hold your own item meanwhile, or `--back <item> --reason "..."` for a gap in something that landed. The other side accepts under a key result, which creates the item and the dependency together and shows you every change to goal and checks, or refuses with a reason. The supervisor of the addressee is asked first, one request can be open for each item and member, and a timeout reminds you and accepts nothing.
 - **Order work.** `teuet order` holds the start of an item, or only its merge, until others have landed. `teuet limit` caps the runs of a key result, a runtime or a machine (`node/<ID>`), and `teuet first` puts an item first in its rank. A waiting item names what holds it. `POST /api/v1/dossiers/{id}/dependencies` also takes `at_merge`, `reason` and `pin`.
 - **Change the runtime, model or tier of an item** with `teuet route`, without using up a correction. A running round finishes first; `--now` ends it. A changed goal also lets the running worker finish and go on with the new goal.
+- **A used-up token or time cap stops only runs with a model.** A reviewed delivery still runs its command checks, merges and publishes, and the owner changes a cap with `teuet route <item> --tokens-cap <n>|none --wall-cap <time>|none`.
 - **A shared Git branch as target.** `teuet repo add --path . --target "main:git=<URL>#<branch>"` lets several machines work on one line: every node fetches before work, tests on the newest tip, pushes by fast-forward only with its user's own Git configuration, and checks again after the merge. L0 stores no credentials. When the answer to a push is lost, any node looks whether the commit arrived; a refused push goes to the supervisor and is not repeated. A repository on several nodes without a target gives one warning until a target or `main:local` is set.
 - **What holds now.** `teuet known` (`add`, `remove`, `history`) keeps the decisions, limits and known traps of a space on one page of at most 3 KB. Every worker, reviewer, coordinator and supervisor gets it when a round starts, the run records which version it saw, and Work and Activity show it. An entry in a person's name needs that person's verified message.
 - **Corrections become rules.** `teuet rule add "<text>" --for worker|reviewer|coordinator|supervisor` holds for every new item and supervisor at once. A supervisor adds one with the person's words (`--from`, `--quote`, `--source-msg-id`); the person needs no quote. Only that person removes their rule, each reader has at most 15, and the Evolution page has a veto for each.
@@ -35,6 +36,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Alerts for wasted tokens.** L0 checks every hour for a high share of repeated rounds, closed items far above the usual size and workers that read very much before their first change, and opens one alert for each cause. The daily digest begins with your tokens for each closed item and the share of repeated rounds.
 - **Where tokens and time go.** Efficiency splits tokens by stage and kind, includes hosted supervisors, shows the share of further rounds by cause (`first`, `rejected`, `conflict`, `failed_check`, `goal_changed`, `interrupted`) and, for the ten most expensive runs, the tokens before and after the first change to a file. It shows waiting and working time for each stage, and the slowest checks and `go test` packages.
 - **Comments on open changes.** A publisher that announces `comments` reports them; teuet reviews them together and sends what it adopts as one correction to the same change.
+- **Your own comments are not declined.** A publisher can name the `member` who wrote a comment. The reviewer adopts a comment of the item's owner, finds it resolved or asks the owner.
 - **Notifier and message check.** A notifier request can name the `recipient`, and a message check can refuse with `mismatch` or `unsupported`. Both contracts keep their versions.
 
 ### Changed
@@ -63,8 +65,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `teuet l3 wait` whose time runs out while L0 reads the ledger ends without news, no longer with "internal server error".
 - **Security: protected branches stay guarded when Git sets `core.hooksPath`**, globally or by a tool such as husky, in every worktree. teuet puts its own directory in front, calls your hooks from there, and restores the protection when a tool resets the path. On 0.3.0 and earlier such a checkout could be unprotected without a word. If you set `core.hooksPath` by hand as the 0.3.0 release page says, follow step 6 of the upgrade.
 - A `teuet do`, `teuet watch` or `teuet node run` that stops no longer cuts the work of others, and a merge that was never allowed to publish runs again without a question.
+- When a change landed outside but the cause that keeps it from being confirmed is on this machine, such as a missing local branch, the item and its question name the cause and the repair at once, and the node logs every failed call.
 - A merge that landed while L0 was away closes by itself, instead of merging again and again.
 - The migration of the run times collects the first start of all runs at once, so it stays fast on a large ledger.
 - A hosted supervisor session survives an absence of L0 that is longer than its lease, such as an upgrade.
@@ -76,6 +80,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A correction of a goal keeps what it does not name: title, checks, dependencies, repositories and their paths. `teuet steer` takes `--check`, `--title`, `--depends-on` and `--repo-target` without `--goal`, `none` clears a list, and the answer lists the checks added, removed and kept by a rule.
 - A named runtime is respected in the first half minute of a node: `teuet do --runtime` waits for its check, `teuet route <item> <runtime> --now` ends other runs, and `<runtime>/<model>` never reaches the account of another vendor.
 - A reopened item can land the repair of its own defect.
+- For 24 hours after a defect, only merges that change a file which the defective item landed ask a person, no longer every merge of its key result or repository.
 - Deliveries of an item, also earlier ones, no longer count as unclaimed work or in the bypass metrics.
 - The history of an item counts deliveries from external systems.
 - Unknown repositories and dependencies are refused by name when an item is created or its goal changes.

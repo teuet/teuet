@@ -3,6 +3,7 @@ package testutil
 import (
 	"os"
 	"testing"
+	"time"
 )
 
 // SocketDir creates a private directory with room for a Unix socket path,
@@ -14,7 +15,12 @@ func SocketDir(t testing.TB) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := os.RemoveAll(dir); err != nil {
+		// A Git process of a stopped node can still write here for a moment.
+		err := os.RemoveAll(dir)
+		for deadline := time.Now().Add(WaitTimeout); err != nil && time.Now().Before(deadline); err = os.RemoveAll(dir) {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err != nil {
 			t.Error(err)
 		}
 	})

@@ -1238,14 +1238,39 @@ func tierLabel(tier *domain.ModelTier) domain.ModelTier {
 	return *tier
 }
 
+// tokensCap and wallCap read a cap to change; none is the 0 that removes it.
+func tokensCap(raw string) (int64, error) {
+	if raw == "none" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err == nil && n <= 0 {
+		err = errors.New("a cap must be greater than 0, or none")
+	}
+	return n, err
+}
+
+func wallCap(raw string) (time.Duration, error) {
+	if raw == "none" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err == nil && d <= 0 {
+		err = errors.New("a cap must be greater than 0, or none")
+	}
+	return d, err
+}
+
 func routeOperation(p *options, args []string) (parsedOp, error) {
 	p.positionalUsage, p.maxPositional = "<item> [<entry>...]", len(args)+1
 	tier := optional(p, "tier", "minimum worker model tier (none to clear)", modelTier)
+	tokens := optional(p, "tokens-cap", "token cap of the item, set by its owner (none to remove)", tokensCap)
+	wall := optional(p, "wall-cap", "wall time cap of the item (Go duration), set by its owner (none to remove)", wallCap)
 	now := p.Bool("now", false, "end leased runs the new routing forbids")
 	var caps *[]string
 	return p.build(args, func() error {
-		if len(p.positionals) == 0 || len(p.positionals) == 1 && *tier == nil {
-			return errors.New("route requires an item and routing entries or --tier")
+		if len(p.positionals) == 0 || len(p.positionals) == 1 && *tier == nil && *tokens == nil && *wall == nil {
+			return errors.New("route requires an item and routing entries, --tier, --tokens-cap or --wall-cap")
 		}
 		var err error
 		caps, err = replacement(p.positionals[1:], "none")
@@ -1256,7 +1281,7 @@ func routeOperation(p *options, args []string) (parsedOp, error) {
 			return opResult{}, err
 		}
 		req := steer.Request{DossierID: id, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
-			Now: *now, Payload: domain.SteerPayload{RequiredCapabilities: caps, MinModelTier: *tier}}
+			Now: *now, Payload: domain.SteerPayload{RequiredCapabilities: caps, MinModelTier: *tier, TokensCap: *tokens, WallCap: *wall}}
 		result, d, err := applySteer(ctx, s, req)
 		if err != nil {
 			return opResult{}, err
@@ -1292,6 +1317,9 @@ func routeOperation(p *options, args []string) (parsedOp, error) {
 			} else {
 				note = fmt.Sprintf("Named model %s/%s takes precedence over the item's difficulty tier.\n", rt, model)
 			}
+		}
+		if result.Outcome == steer.Applied && (*tokens != nil || *wall != nil) {
+			note += "Budget: " + cmp.Or(capsText(req.Payload.BudgetAfter(d.Budget)), "no caps") + "\n"
 		}
 		return opResult{data: result, text: formatSteerResult(result, id) +
 			fmt.Sprintf("Old routing: %s\nCurrent routing: %s\n", format(result.OldRouting), format(result.NewRouting)) + note}, nil

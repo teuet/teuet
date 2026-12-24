@@ -191,7 +191,7 @@ available repository IDs and base refs), `heartbeat` (renew the lease),
 | `--depends-on` | ID of an item that has to land first. Repeatable. An item that a person accepts or that is published outside has to be confirmed. | The item waits on `deps`, also when the other item was cancelled. |
 | `--capability` | What the node or runtime must have, or `not:<runtime>` to keep every model run off it. Repeatable. | The item waits on `node` until one fits. |
 | `--min-model-tier` | `low`, `mid`, `high` or `strong`: the weakest model a worker may use. | The item waits on `node` until one fits. |
-| `--tokens-cap` | Tokens of all runs of the item together. | No new run starts, nothing is published and the item waits on `budget`. The same when a finished run did not report its tokens. A run in progress is not stopped. |
+| `--tokens-cap` | Tokens of all runs of the item together. | No new run with a model starts, and an item that needs one waits on `budget`. The same when a finished run did not report its tokens. A run in progress is not stopped. Command checks, the merge and the publication of a reviewed delivery still run. |
 | `--wall-cap` | Time of all runs of the item together, for example `3h`. | As for tokens. A single run that takes the whole cap alone is stopped and fails. |
 | `--cost-cap` | An amount in USD to compare with. | It stops nothing. |
 
@@ -199,7 +199,12 @@ available repository IDs and base refs), `heartbeat` (renew the lease),
 until it ends. Waiting for a free node does not count, and runs at the same time count
 separately. Coordinator and audit runs do not count. The
 limit of a single run counts from the start of its runtime; without a wall cap it is two
-hours. No command changes a cap later.
+hours.
+
+**Change a cap later.** The owner, a person, raises, lowers or removes a cap of an open
+item with `teuet route <item> --tokens-cap 2000000 --wall-cap none`. The goal, the
+delivery and running work stay, and what waited on `budget` starts by itself. A
+supervisor or another agent is refused.
 
 ## Set goal and item due dates
 
