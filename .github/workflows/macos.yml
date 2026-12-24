@@ -1,7 +1,7 @@
 name: macOS
 
 # Apart from CI, so that a missing macOS machine does not make CI red. The release workflow
-# calls it and publishes nothing unless it passes.
+# calls it, and scripts/macos-gate.sh decides from its result whether to publish.
 on:
   push:
   pull_request:

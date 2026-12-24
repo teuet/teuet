@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- A release is no longer held when GitHub has no macOS machine for its test; the run then warns that macOS was not checked. A failed test still holds it.
+
 ## [0.5.0] - 2026-12-25
 
 ### What changes for you
