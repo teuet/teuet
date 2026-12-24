@@ -828,7 +828,7 @@ Delivery runs the notifier command (§12.1); each request names the `recipient` 
 | With the next wake or after 30 minutes | One summary of at most 40 lines: ordinary closings, settlements by L2 or a rule, runtime changes |
 
 - An update of a standing alert is no event unless its kind or addressee changes or it becomes more urgent; every upstream change is one.
-- An answer holds the status lines (§14.1), also of all open decisions, one notice for each remark, transfer, word and answer, and the next cursor. `--timeout` exits with a distinct status (never 0, 1 or 2) and does not move the cursor past unreported events.
+- An answer holds the status lines (§14.1), also of all open decisions, one notice for each remark, transfer, word and answer, and the next cursor. `events` names the items among them with news that no Ask, alert, finding or notice of the answer tells, except a stop, a transfer or a wait: the status shows those while they stand. The line of a group of audit findings keeps its `root` while any of them is open. `--timeout` exits with a distinct status (never 0, 1 or 2) and does not move the cursor past unreported events.
 - A token revoked during the wait gets 403 and nothing else.
 - It is for a session that nobody hosts; the host of a hosted L3 keeps this wait itself (§8.3).
 
@@ -941,7 +941,7 @@ L0 tracks the hosted instance apart from the worker, and neither refreshes or di
 - A human may attach to the window and type; the kernel does not mediate that. Fleet shows node, uptime, restarts and last wake of each hosted L3.
 
 **News.** While the session is up the host keeps `teuet l3 wait` (§7.4) open for the member, with its own home and server. Cursor and untold news are in one private file, written before the next wait; without it the wait starts at the brief's `cursor`.
-- Right before it sends, the host asks L0 what is still open (`teuet l3 brief`, `teuet status`) and leaves out closed words and decisions that are no longer open. Without other news it sends nothing. What L0 does not answer for goes as it is.
+- Right before it sends, the host asks L0 what is still open (`teuet l3 brief`, `teuet status`) and leaves out closed words and decisions that are no longer open. What else happened to the item of such a decision stays, with its state of now, and so do the audit findings left in a group. Without other news it sends nothing. What L0 does not answer for goes as it is.
 - On each tick with an idle session all news goes as one message: what persons said first, redacted, at most 60 lines and 12 KiB, the rest counted. Each thing is said once, in its latest state; an open decision or alert is named when an event woke for it or its text is new or changed, else counted. What was cut comes next time.
 - *Idle*: the registered `status` is `"idle"`, or there is none and `teuet l3 wait` runs in the pane. When nothing tells the status, the host sends **2 min** after the news, the launch or the last wake, not while an approval prompt is open. Nothing is sent with another wake, nor for 2 min after `/compact` unless its end was seen.
 - A failed wake is repeated, a delivered one is not, except when the host dies before it records the delivery. Words to the supervisor that are neither closed nor named in the journal after **10 min** idle are said once more.

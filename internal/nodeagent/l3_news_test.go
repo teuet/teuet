@@ -234,6 +234,84 @@ func TestSettledNewsIsNotSent(t *testing.T) {
 	}
 }
 
+// TestAnsweredQuestionLeavesTheOtherEventOfItsItem covers an event that shares the line of an open question.
+func TestAnsweredQuestionLeavesTheOtherEventOfItsItem(t *testing.T) {
+	question := domain.StatusLine{DossierID: "a", Ref: "ask-a", Group: domain.StatusNeedsYou, Title: "Item a", Why: "ask", Question: "Which route?"}
+	running := domain.StatusLine{DossierID: "a", Group: domain.StatusRunning, Title: "Item a", Why: "running"}
+	asked := domain.WaitInboxResult{Count: 1, Asks: []domain.Ask{{ID: "ask-a", DossierIDs: []domain.ID{"a"}}},
+		Status: []domain.StatusLine{question}, Open: []domain.StatusLine{question}}
+	happened := domain.WaitInboxResult{Count: 1, Status: asked.Status, Open: asked.Open, Events: []domain.ID{"a"}}
+	both := asked
+	both.Events = happened.Events
+	gone := domain.WaitInboxResult{Count: 1, Summary: []string{"One landed"}}
+	for _, tc := range []struct {
+		name   string
+		events []domain.WaitInboxResult
+		lines  []domain.StatusLine
+		want   [][]string
+	}{
+		{"only the question", []domain.WaitInboxResult{asked}, []domain.StatusLine{running}, nil},
+		{"an event in the same answer", []domain.WaitInboxResult{both}, []domain.StatusLine{running}, [][]string{{"Item a: running"}}},
+		{"an event after it", []domain.WaitInboxResult{asked, happened}, []domain.StatusLine{running}, [][]string{{"Item a: running"}}},
+		{"an event before it", []domain.WaitInboxResult{happened, asked}, []domain.StatusLine{running}, [][]string{{"Item a: running"}}},
+		{"the item is closed", []domain.WaitInboxResult{asked, happened}, nil, [][]string{{"Item a: question_settled"}}},
+		{"answered before later news", []domain.WaitInboxResult{asked, happened, gone}, []domain.StatusLine{running}, [][]string{{"Item a: running", "One landed"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newNewsHost(t)
+			h.status, h.events = "busy", tc.events
+			h.ticks(5 * time.Minute)
+			h.start(h.cfg.StateDir) // what happened outlives the host
+			h.statusLines = func(context.Context) ([]domain.StatusLine, error) { return tc.lines, nil }
+			h.status = claudeIdle
+			h.ticks(time.Minute)
+			h.lacks(question.Question)
+			h.woken(tc.want...)
+			h.ticks(5 * time.Minute)
+			h.woken()
+		})
+	}
+}
+
+// TestSettledFindingLeavesTheOthersOfItsGroup covers the line of a group, which its first finding names.
+func TestSettledFindingLeavesTheOthersOfItsGroup(t *testing.T) {
+	group := func(ref, item domain.ID, title string) domain.StatusLine {
+		return domain.StatusLine{Root: "alice:closed_findings:KR:1", Ref: ref, DossierID: item, Group: domain.StatusNeedsYou, Title: title, Why: "finding", Next: "decide"}
+	}
+	other := group("finding-9", "item-9", "Item 9")
+	other.Root = "bob:closed_findings:KR:1"
+	// Only the finding that changed is in the answer; the others of its line stood before.
+	findings := []domain.AuditFinding{{ID: "finding-1", DossierID: "item-1"}}
+	three := []domain.StatusLine{group("finding-1", "", "3 findings")}
+	two := []domain.StatusLine{group("finding-2", "", "2 findings")}
+	for _, tc := range []struct {
+		name  string
+		later []domain.WaitInboxResult
+		lines []domain.StatusLine
+		want  [][]string
+	}{
+		{"two left", nil, two, [][]string{{"2 findings"}}},
+		{"one left, named by its item", nil, []domain.StatusLine{group("finding-3", "item-3", "Item 3")}, [][]string{{"Item 3"}}},
+		{"settled before later news", []domain.WaitInboxResult{{Count: 1, Summary: []string{"One landed"}, Open: two}}, two, [][]string{{"2 findings", "One landed"}}},
+		{"none left", nil, nil, nil},
+		{"only another member's left", nil, []domain.StatusLine{other}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newNewsHost(t)
+			h.status = "busy"
+			h.events = append([]domain.WaitInboxResult{{Count: 1, Findings: findings, Status: three, Open: three}}, tc.later...)
+			h.ticks(5 * time.Minute)
+			h.statusLines = func(context.Context) ([]domain.StatusLine, error) { return tc.lines, nil }
+			h.status = claudeIdle
+			h.ticks(time.Minute)
+			h.lacks("3 findings")
+			h.woken(tc.want...)
+			h.ticks(5 * time.Minute)
+			h.woken()
+		})
+	}
+}
+
 func TestOpenDecisionComesAgainOnlyWhenItChanged(t *testing.T) {
 	h := newNewsHost(t)
 	a, b := alertLine("a", "slow"), alertLine("b", "failed 3 times")

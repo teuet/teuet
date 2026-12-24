@@ -250,6 +250,31 @@ func TestStatusShowsAnAskWithTheSupervisor(t *testing.T) {
 	}
 }
 
+// TestWaitNamesItemsWithNewsOfTheirOwn: an Ask and another event of its item share one line, and
+// only the event outlives the answer to the Ask.
+func TestWaitNamesItemsWithNewsOfTheirOwn(t *testing.T) {
+	f := newFixture(t)
+	routeTestSupervisor(t, f, aliceSupervisor, aliceOwner.ID)
+	d := routeTestItem(t, f, "")
+	unwrap(f.svc.AwaitDossier(t.Context(), aliceSupervisor, d.ID))(t)
+	cursor := int64(len(f.db.tx.events))
+	a := routeTestAsk(t, f, d, domain.ReworkCapAskPrefix, domain.InboxP1)
+	wait := func() domain.WaitInboxResult {
+		t.Helper()
+		res := unwrap(f.svc.WaitInbox(t.Context(), aliceSupervisor, WaitInboxRequest{Cursor: cursor}))(t)
+		equal(t, "lines", len(res.Status), 1)
+		equal(t, "the line asks", res.Status[0].Ref, a.ID)
+		return res
+	}
+	equal(t, "items with other news than the Ask", len(wait().Events), 0)
+	steer := processorEvent(f.ids, domain.EventSteerApplied, domain.EntitySteer, f.ids.NewID(), &d.ID, f.clock.at)
+	steer.Actor, steer.Detail.ReasonCode = aliceOwner, string(domain.SteerInfo)
+	check(t, f.db.tx.AppendEvent(t.Context(), steer))
+	if got := wait().Events; !reflect.DeepEqual(got, []domain.ID{d.ID}) {
+		t.Errorf("items with news of their own = %v, want %s", got, d.ID)
+	}
+}
+
 // TestStatusPeopleMutualWaitsRisksAndNoDates covers `teuet status --people` and the Work page's
 // People view: two members waiting on each other's items, all three risk kinds (overdue,
 // dep_later, dep_overdue), critical path, no dates, and exact agreement between Now and BoardView.

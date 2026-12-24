@@ -23,10 +23,12 @@ const (
 	l3OpenWordDelay = 10 * time.Minute
 	// l3SettleTimeout bounds asking L0 what is still open before news is sent.
 	l3SettleTimeout = 15 * time.Second
-	l3NewsMaxLines  = 60
-	l3NewsMaxBytes  = 12 << 10 // tmux refuses a command above 16 KiB
-	l3NewsHeader    = "News for you, kept by your host until you were idle. Act on it, then end your turn:"
-	l3OpenWordAgain = "Said to you and still open. Deal with it, then close it with `teuet say --close <handle> \"<where it went>\"` or name the handle in the journal:"
+	// l3QuestionSettled is the Why of an item's line whose question is gone and whose event is not told.
+	l3QuestionSettled = "question_settled"
+	l3NewsMaxLines    = 60
+	l3NewsMaxBytes    = 12 << 10 // tmux refuses a command above 16 KiB
+	l3NewsHeader      = "News for you, kept by your host until you were idle. Act on it, then end your turn:"
+	l3OpenWordAgain   = "Said to you and still open. Deal with it, then close it with `teuet say --close <handle> \"<where it went>\"` or name the handle in the journal:"
 )
 
 // l3News is what the host keeps for its session across restarts, in one file so that the
@@ -38,6 +40,7 @@ type l3News struct {
 	Status  []domain.StatusLine  `json:"status,omitempty"` // what woke, one line for each item
 	Lines   []string             `json:"lines,omitempty"`  // of the summaries
 	Open    []domain.StatusLine  `json:"open,omitempty"`   // the open decisions of the last answer
+	Events  []domain.ID          `json:"events,omitempty"` // items with untold news of their own
 	Told    []string             `json:"told,omitempty"`   // handles of words told once
 	Shown   map[domain.ID]string `json:"shown,omitempty"`  // open decisions as the session last saw them
 }
@@ -45,23 +48,33 @@ type l3News struct {
 func (n *l3News) untold() bool { return len(n.Notices)+len(n.Status)+len(n.Lines) > 0 }
 
 // add merges a later answer, so that each thing is there once, in its latest state. A decision
-// that is no longer open is left out.
+// that is no longer open is left out, but not what else happened to its item, nor the audit
+// findings that are left when the one that named their line is settled.
 func (n *l3News) add(result domain.WaitInboxResult) {
 	n.Notices = appendNew(n.Notices, result.Notices)
 	n.Lines = appendNew(n.Lines, result.Summary)
+	n.Events = appendNew(n.Events, result.Events)
 	var status []domain.StatusLine
 	for _, line := range n.Status {
-		if lineOf(result.Status, line) != nil {
-			continue
+		now := lineOf(result.Status, line)
+		if now == nil {
+			if now = lineOf(result.Open, line); now != nil {
+				status = append(status, *now)
+			}
 		}
-		if now := lineOf(result.Open, line); now != nil {
-			line = *now
-		} else if lineOf(n.Open, line) != nil {
-			continue
+		switch {
+		case now != nil && now.DossierID == line.DossierID:
+		case now == nil && lineOf(n.Open, line) == nil:
+			status = append(status, line)
+		case slices.Contains(n.Events, line.DossierID):
+			status = append(status, domain.StatusLine{DossierID: line.DossierID, Handle: line.Handle, Title: line.Title, Why: l3QuestionSettled, Since: line.Since})
 		}
-		status = append(status, line)
 	}
 	n.Status, n.Open = append(status, result.Status...), result.Open
+}
+
+func needsDecision(l domain.StatusLine) bool {
+	return l.Group == domain.StatusNeedsYou || l.Group == domain.StatusStopped
 }
 
 // appendNew returns a new slice of old and those of more that it lacks.
@@ -76,7 +89,7 @@ func appendNew[T comparable](old, more []T) []T {
 }
 
 func lineOf(lines []domain.StatusLine, of domain.StatusLine) *domain.StatusLine {
-	if i := slices.IndexFunc(lines, func(l domain.StatusLine) bool { return l.Key() == of.Key() }); i >= 0 {
+	if i := slices.IndexFunc(lines, func(l domain.StatusLine) bool { return l.Same(of) }); i >= 0 {
 		return &lines[i]
 	}
 	return nil
@@ -230,15 +243,20 @@ func (h *hostL3Supervisor) settle(ctx context.Context) (l3News, error) {
 			})
 		}
 	}
-	if len(news.Open) > 0 {
+	if len(news.Open)+len(news.Events) > 0 {
 		var lines, open []domain.StatusLine
 		if lines, statusErr = h.statusLines(ctx); statusErr == nil {
-			for _, was := range news.Open {
-				if now := lineOf(lines, was); now != nil && (now.Group == domain.StatusNeedsYou || now.Group == domain.StatusStopped) {
-					open = append(open, *now)
+			for _, line := range lines {
+				if needsDecision(line) && lineOf(news.Open, line) != nil {
+					open = append(open, line)
 				}
 			}
 			news.add(domain.WaitInboxResult{Open: open})
+			for i, line := range news.Status {
+				if now := lineOf(lines, line); now != nil && line.Why == l3QuestionSettled {
+					news.Status[i] = *now
+				}
+			}
 		}
 	}
 	return news, errors.Join(wordsErr, statusErr)
