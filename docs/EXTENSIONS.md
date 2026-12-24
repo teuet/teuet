@@ -5,7 +5,7 @@ Pin a teuet release. Check its markers before processing work and report mismatc
 Keep implementation, secrets and state in your own project. Use the host app's existing
 channels, push service and scheduler. No installation in L0 is needed.
 
-Unmarked contracts are tested against teuet `v0.4.0`.
+Unmarked contracts are tested against teuet `v0.5.0`.
 This pin covers bare notifier replies, message verifiers, verifier scripts,
 event payloads, MCP tools, action tokens, and CAS backend behavior.
 
@@ -45,8 +45,8 @@ said so at registration, with both options of `teuet join` or `teuet node regist
 `--accept-from team --quota-sharing team_pool`. One of them alone is not enough, and
 without such a node the item waits.
 
-**Who did what.** Every event of its writes names the actor `tracker-ext`, so
-`teuet events` and the item view tell them from those of others.
+**Who did what.** Every event of its writes names the actor `tracker` with the
+kind `l3`, so `teuet events` and the item view tell them from those of others.
 
 **Ending it.** `teuet token list` shows the token. `teuet token revoke <token id>`
 ends it at once and touches no other token.
