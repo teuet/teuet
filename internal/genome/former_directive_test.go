@@ -1,6 +1,7 @@
 package genome
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,5 +57,25 @@ func TestIntentGuidanceAsksForHumanCheckOnlyOnRequest(t *testing.T) {
 		if got.BriefTemplates[domain.RunCoordinator] != want {
 			t.Errorf("stored %q reads as %q, want %q", stored, got.BriefTemplates[domain.RunCoordinator], want)
 		}
+	}
+}
+
+func TestReviewerDirectiveKeepsReportOutOfBlockingFindings(t *testing.T) {
+	present := defaultPolicyPackPayload().BriefTemplates[domain.RunReviewer]
+	for _, want := range []string{
+		"A finding is about the delivered content",
+		"a file or result that the goal asks for as its outcome is content",
+		"What concerns only the worker's report, or a wish about how the work is done or how long it is, has the effect other",
+		"it is recorded and never blocks",
+	} {
+		if n := strings.Count(present, want); n != 1 {
+			t.Errorf("reviewer directive holds %q %d times, want once: %q", want, n, present)
+		}
+	}
+	const previous = "Report only problems that this change introduces or parts of the goal that it leaves undone. " +
+		"Do not demand more rigour than the rest of the repository shows. When nothing is worth fixing, approve without findings. " +
+		"Run no tests that a check has already run on this commit, only a single one to prove a finding."
+	if !slices.Contains(formerDirectives[domain.RunReviewer], previous) {
+		t.Error("the previous reviewer default does not read as the present one")
 	}
 }

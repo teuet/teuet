@@ -463,6 +463,9 @@ const defaultWorkerMethodDirective = "Deliver the dossier goal and satisfy every
 // finding, and L0 decides from them what blocks (SPEC §4.4).
 const defaultReviewerDirective = "Report only problems that this change introduces or parts of the goal that it leaves undone. " +
 	"Do not demand more rigour than the rest of the repository shows. When nothing is worth fixing, approve without findings. " +
+	"A finding is about the delivered content; a file or result that the goal asks for as its outcome is content. " +
+	"What concerns only the worker's report, or a wish about how the work is done or how long it is, has the effect other, " +
+	"even when the goal states it: it is recorded and never blocks. " +
 	"Run no tests that a check has already run on this commit, only a single one to prove a finding."
 
 // formerDirectives are the defaults that ledgers were created with. A pack that still holds one
@@ -490,6 +493,9 @@ var formerDirectives = map[domain.RunRole][]string{
 		"Report only problems that this change introduces or parts of the goal that it leaves undone. " +
 			"Do not demand more rigour than the rest of the repository shows. When nothing is worth fixing, approve without findings. " +
 			"Do not run the whole test suite: the required checks run it. Run only a test that proves a specific finding.",
+		"Report only problems that this change introduces or parts of the goal that it leaves undone. " +
+			"Do not demand more rigour than the rest of the repository shows. When nothing is worth fixing, approve without findings. " +
+			"Run no tests that a check has already run on this commit, only a single one to prove a finding.",
 	},
 }
 
