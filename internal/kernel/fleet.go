@@ -2153,22 +2153,6 @@ func (c command) matchesNamedRoute(d domain.Dossier, run domain.Run) bool {
 	return true
 }
 
-func (c command) principalOwner(actor domain.Principal) domain.ID {
-	if actor.Kind == domain.PrincipalHuman && actor.ID != "" {
-		return actor.ID
-	}
-	if actor.Kind == domain.PrincipalL3 {
-		if tokens, err := c.tx.Tokens(c.ctx, nil); err == nil {
-			for _, t := range tokens {
-				if t.Principal.ID == actor.ID && t.Owner != "" {
-					return t.Owner
-				}
-			}
-		}
-	}
-	return ""
-}
-
 func (c command) modelNamer(d domain.Dossier, runtime, model string) domain.ID {
 	actor := d.CreatedBy
 	if rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierSteered, domain.EventIntentRevised}}); err == nil {
@@ -2187,8 +2171,8 @@ func (c command) modelNamer(d domain.Dossier, runtime, model string) domain.ID {
 		}
 	}
 found:
-	if id := c.principalOwner(actor); id != "" {
-		return id
+	if byMember, err := store.ByMember(c.ctx, c.tx); err == nil && canPlan(actor) {
+		return byMember(actor).ID
 	}
 	return d.Owner
 }

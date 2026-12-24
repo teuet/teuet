@@ -1222,10 +1222,10 @@ func TestCLIRemotePersonRule(t *testing.T) {
 	}
 	svc := kernel.New(db, clock, ids, cfg, steer.New(ids), work.New(ids))
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
-	secrets := map[domain.ID]string{alice.ID: strings.Repeat("a", 64), bob.ID: strings.Repeat("b", 64)}
+	bob := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
+	secrets := map[domain.Principal]string{alice: strings.Repeat("a", 64), bob: strings.Repeat("b", 64)}
 	for _, who := range []domain.Principal{alice, bob} {
-		if _, err := svc.IssueToken(ctx, alice, kernel.IssueTokenRequest{Principal: who, Owner: alice.ID, TokenHash: api.TokenHash(secrets[who.ID])}); err != nil {
+		if _, err := svc.IssueToken(ctx, alice, kernel.IssueTokenRequest{Principal: who, Owner: alice.ID, TokenHash: api.TokenHash(secrets[who])}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1236,9 +1236,9 @@ func TestCLIRemotePersonRule(t *testing.T) {
 	httpSrv := httptest.NewServer(server.Handler(api.TransportHTTP))
 	defer httpSrv.Close()
 	dir := t.TempDir()
-	run := func(who domain.ID, want string, args ...string) string {
+	run := func(who domain.Principal, want string, args ...string) string {
 		t.Helper()
-		file := filepath.Join(dir, string(who))
+		file := filepath.Join(dir, string(who.Kind))
 		if err := os.WriteFile(file, []byte(secrets[who]), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -1250,26 +1250,26 @@ func TestCLIRemotePersonRule(t *testing.T) {
 		return out.String()
 	}
 	said := []string{"--from", "alice", "--source-msg-id", "msg-1", "--quote", "one line please"}
-	out := run("bob", "Tell alice: rule", append([]string{"rule", "add", "Answer in one line", "--for", "supervisor"}, said...)...)
+	out := run(bob, "Tell alice: rule", append([]string{"rule", "add", "Answer in one line", "--for", "supervisor"}, said...)...)
 	if last := out[strings.LastIndex(strings.TrimSpace(out), "\n")+1:]; !strings.HasPrefix(last, "Tell alice:") || !strings.Contains(last, "To veto it: teuet rule drop ") {
 		t.Fatalf("the command must end with the line to pass on: %q", out)
 	}
-	out = run("bob", "added (active, for=supervisor", append([]string{"rule", "add", "Be brief", "--for", "supervisor,worker"}, said...)...)
+	out = run(bob, "added (active, for=supervisor", append([]string{"rule", "add", "Be brief", "--for", "supervisor,worker"}, said...)...)
 	if !strings.HasPrefix(out, "Rules (1)\n") || !strings.Contains(out, "Answer in one line") {
 		t.Fatalf("existing rules must come first: %q", out)
 	}
-	run("bob", "did not confirm", "rule", "add", "Invented", "--for", "worker", "--from", "alice", "--source-msg-id", "msg-2", "--quote", "x")
+	run(bob, "did not confirm", "rule", "add", "Invented", "--for", "worker", "--from", "alice", "--source-msg-id", "msg-2", "--quote", "x")
 	rules, err := svc.Rules(ctx)
 	if err != nil || len(rules) != 2 {
 		t.Fatalf("rules = (%+v, %v)", rules, err)
 	}
 	id := string(rules[0].Rule.ID)
-	run("bob", "repeated (not reached): said 2x", append([]string{"rule", "again", id}, said...)...)
-	run("bob", "Rules (2)\n", "l3", "brief")
-	run("bob", "repeated (not followed): said 3x", append([]string{"rule", "again", id}, said...)...)
-	run("alice", `from=alice quote="one line please"  said 3x`, "rules")
-	run("bob", "alice, who must approve", "rule", "drop", id)
-	run("alice", "added (active, for=reviewer", "rule", "add", "Check the tests", "--for", "reviewer")
+	run(bob, "repeated (not reached): said 2x", append([]string{"rule", "again", id}, said...)...)
+	run(bob, "Rules (2)\n", "l3", "brief")
+	run(bob, "repeated (not followed): said 3x", append([]string{"rule", "again", id}, said...)...)
+	run(alice, `from=alice quote="one line please"  said 3x`, "rules")
+	run(bob, "alice, who must approve", "rule", "drop", id)
+	run(alice, "added (active, for=reviewer", "rule", "add", "Check the tests", "--for", "reviewer")
 	obj, err := svc.CreateObjective(ctx, alice, "Objective", 1)
 	if err != nil {
 		t.Fatal(err)
@@ -1283,11 +1283,11 @@ func TestCLIRemotePersonRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	oneLine := rules[slices.IndexFunc(rules, func(r domain.RuleSummary) bool { return r.Rule.Role == domain.ReaderSupervisor })].Rule.ID
-	out = run("bob", "reach workers: teuet proposal approve ", append([]string{"rule", "again", string(oneLine), "--item", string(item.ID)}, said...)...)
-	run("bob", "approved; promoted policy_pack", "proposal", "approve", strings.TrimSpace(out[strings.LastIndex(out, " ")+1:]))
-	run("alice", "for=supervisor,worker", "rules")
-	run("alice", "dropped", "rule", "drop", id)
-	run("bob", "Tell alice: rule", append([]string{"rule", "drop", string(rules[1].Rule.ID)}, said...)...)
+	out = run(bob, "reach workers: teuet proposal approve ", append([]string{"rule", "again", string(oneLine), "--item", string(item.ID)}, said...)...)
+	run(bob, "approved; promoted policy_pack", "proposal", "approve", strings.TrimSpace(out[strings.LastIndex(out, " ")+1:]))
+	run(alice, "for=supervisor,worker", "rules")
+	run(alice, "dropped", "rule", "drop", id)
+	run(bob, "Tell alice: rule", append([]string{"rule", "drop", string(rules[1].Rule.ID)}, said...)...)
 }
 
 func TestCLIRemoteRulesSupervisorAndOwner(t *testing.T) {
@@ -1309,7 +1309,7 @@ func TestCLIRemoteRulesSupervisorAndOwner(t *testing.T) {
 	svc := kernel.New(db, clock, ids, cfg, steer.New(ids), work.New(ids))
 
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
+	bob := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 	if _, err := svc.UpsertMember(ctx, alice, kernel.UpsertMemberRequest{MemberID: alice.ID, Timezone: "UTC"}); err != nil {
 		t.Fatal(err)
 	}
@@ -1502,7 +1502,7 @@ func TestCLIRulesDecideAutoChanges(t *testing.T) {
 			svc := kernel.New(db, clock, ids, cfg, steer.New(ids), work.New(ids))
 
 			alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-			bob := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
+			bob := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 			if _, err := svc.UpsertMember(ctx, alice, kernel.UpsertMemberRequest{MemberID: alice.ID, Timezone: "UTC"}); err != nil {
 				t.Fatal(err)
 			}

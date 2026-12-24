@@ -20,8 +20,8 @@ func TestWordsToASupervisorAreNeverForgotten(t *testing.T) {
 	svc := openJournalTestService(t, path, ids)
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
-	bobL3 := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
+	bobL3 := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
 	for person, l3 := range map[domain.Principal]domain.Principal{alice: aliceL3, bob: bobL3} {
 		unwrap(svc.UpsertMember(ctx, person, UpsertMemberRequest{MemberID: person.ID, Timezone: "UTC"}))(t)
 		unwrap(svc.IssueToken(ctx, person, IssueTokenRequest{Owner: person.ID, Principal: l3, TokenHash: domain.SHA256Hex([]byte(l3.ID))}))(t)
@@ -119,13 +119,10 @@ func TestWhoMaySpeakToASupervisor(t *testing.T) {
 	ctx := t.Context()
 	svc := openJournalTestService(t, ":memory:", &sequentialIDs{})
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 	unwrap(svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: alice.ID, Timezone: "UTC"}))(t)
 	unwrap(svc.IssueToken(ctx, alice, IssueTokenRequest{Owner: alice.ID, Principal: aliceL3, TokenHash: domain.SHA256Hex([]byte("alice-l3"))}))(t)
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
-	bobL3 := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
-	token := unwrap(svc.IssueToken(ctx, bob, IssueTokenRequest{Owner: bob.ID, Principal: bobL3, TokenHash: domain.SHA256Hex([]byte("bob-l3"))}))(t)
-	check(t, svc.RevokeToken(ctx, bob, token.ID))
 	for _, tc := range []struct {
 		name  string
 		actor domain.Principal
@@ -135,7 +132,6 @@ func TestWhoMaySpeakToASupervisor(t *testing.T) {
 	}{
 		{"node", domain.Principal{ID: "node", Kind: domain.PrincipalNode}, alice.ID, "Hello", ErrForbidden},
 		{"run", domain.Principal{ID: "run", Kind: domain.PrincipalRun}, alice.ID, "Hello", ErrForbidden},
-		{"supervisor with a revoked token", bobL3, alice.ID, "Hello", ErrForbidden},
 		{"the supervisor itself", aliceL3, alice.ID, "Hello", ErrInvalid},
 		{"nobody of that name", bob, "carol", "Hello", ErrInvalid},
 		{"no words", bob, alice.ID, "  ", ErrInvalid},

@@ -350,7 +350,7 @@ func formatRules(rows []domain.RuleSummary) string {
 		}
 		fmt.Fprintf(&b, "  %s  [%s]  for=%s  v%d  %s  by=%s%s  %s  why=%q  %q\n",
 			nodeDisplayID(r.Rule.ID), cmp.Or(string(r.Rule.State), string(domain.RuleActive)), scope, r.Rule.Version,
-			r.Rule.AddedAt.UTC().Format(time.DateOnly), orDash(string(r.Rule.Author.ID)), said, items, r.Rule.Reason, r.Rule.Text)
+			r.Rule.AddedAt.UTC().Format(time.DateOnly), orDash(r.Rule.Author.String()), said, items, r.Rule.Reason, r.Rule.Text)
 		if r.Comparison != nil {
 			fmt.Fprintf(&b, "    %s\n", evolution.FormatComparison(*r.Comparison))
 		}

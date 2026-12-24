@@ -33,12 +33,36 @@ func (r *ledgerReader) Tokens(ctx context.Context, owner *domain.ID) ([]domain.P
 	return readFilteredList(ctx, r.tx, scanToken, "SELECT "+tokenColumns+" FROM tokens", "owner = ?", "id", owner)
 }
 
-const teamMemberColumns = `id, timezone, deputy_id, headless_l3, notification_prefs_json,
+// ByMember returns the function that gives the supervisor in a row the ID of its member. Older rows
+// hold a name of its own, which its token still has. It reads history and grants no right.
+func ByMember(ctx context.Context, r Reader) (func(domain.Principal) domain.Principal, error) {
+	tokens, err := r.Tokens(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	members := make(map[domain.ID]domain.ID)
+	for _, tok := range tokens {
+		if tok.Principal.Kind == domain.PrincipalL3 {
+			members[tok.Principal.ID] = tok.Owner
+		}
+	}
+	for _, tok := range tokens {
+		delete(members, tok.Owner) // the ID of a member is never the old name of another's supervisor
+	}
+	return func(p domain.Principal) domain.Principal {
+		if p.Kind == domain.PrincipalL3 {
+			p.ID = cmp.Or(members[p.ID], p.ID)
+		}
+		return p
+	}, nil
+}
+
+const teamMemberColumns = `id, timezone, deputy_id, notification_prefs_json,
 	authorization_prefs_json, joined_at, updated_at`
 
 func scanTeamMember(row scanner) (domain.TeamMember, error) {
 	var d domain.TeamMember
-	err := row.Scan(&d.ID, &d.Timezone, &d.DeputyID, &d.HeadlessL3, jsonColumn{value: &d.NotificationPrefs},
+	err := row.Scan(&d.ID, &d.Timezone, &d.DeputyID, jsonColumn{value: &d.NotificationPrefs},
 		jsonColumn{value: &d.AuthorizationPrefs}, timestampColumn{&d.JoinedAt}, timestampColumn{&d.UpdatedAt})
 	return d, err
 }
@@ -51,35 +75,26 @@ func (r *ledgerReader) TeamMembers(ctx context.Context) ([]domain.TeamMember, er
 	return readList(ctx, r.tx, scanTeamMember, "SELECT "+teamMemberColumns+" FROM team_members ORDER BY id")
 }
 
-const l3HeartbeatColumns = "principal_id, owner, last_seen_at"
-
 func scanL3Heartbeat(row scanner) (domain.L3Heartbeat, error) {
 	var d domain.L3Heartbeat
-	err := row.Scan(&d.PrincipalID, &d.Owner, timestampColumn{&d.LastSeenAt})
+	err := row.Scan(&d.MemberID, timestampColumn{&d.LastSeenAt})
 	return d, err
 }
 
-func (r *ledgerReader) L3Heartbeat(ctx context.Context, principalID domain.ID) (domain.L3Heartbeat, error) {
-	return readOne(ctx, r.tx, scanL3Heartbeat, "SELECT "+l3HeartbeatColumns+" FROM l3_heartbeats WHERE principal_id = ?", principalID)
-}
-
+// L3Heartbeats returns one row for each member. Older ledgers hold one for each name of a supervisor.
 func (r *ledgerReader) L3Heartbeats(ctx context.Context) ([]domain.L3Heartbeat, error) {
-	return readList(ctx, r.tx, scanL3Heartbeat, "SELECT "+l3HeartbeatColumns+" FROM l3_heartbeats ORDER BY principal_id")
+	return readList(ctx, r.tx, scanL3Heartbeat, "SELECT owner, max(last_seen_at) FROM l3_heartbeats GROUP BY owner ORDER BY owner")
 }
 
-// RecordL3Heartbeat advances one L3 principal's last_seen_at outside the audit log (SPEC §7.6,
-// §8.3), the same unaudited shape as RecordHeartbeat for nodes: last_seen_at only ever moves
-// forward, and owner is kept current in case a principal ID were ever reassigned (it is not, in
-// practice, but the row should never claim a stale owner).
-func (s *ledgerDB) RecordL3Heartbeat(ctx context.Context, principalID domain.ID, owner domain.ID, at time.Time) error {
+func (s *ledgerDB) RecordL3Heartbeat(ctx context.Context, member domain.ID, at time.Time) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO l3_heartbeats (principal_id, owner, last_seen_at)
-			VALUES (?, ?, ?)
+			VALUES (?1, ?1, ?2)
 			ON CONFLICT(principal_id) DO UPDATE SET owner = excluded.owner,
 				last_seen_at = max(l3_heartbeats.last_seen_at, excluded.last_seen_at)`,
-			principalID, owner, at.UnixMicro())
+			member, at.UnixMicro())
 		if err != nil {
-			return fmt.Errorf("record l3 heartbeat %q: %w", principalID, err)
+			return fmt.Errorf("record l3 heartbeat %q: %w", member, err)
 		}
 		return nil
 	})
@@ -127,7 +142,7 @@ func (t *ledgerTx) RevokeToken(ctx context.Context, id domain.ID, revokedAt time
 func (t *ledgerTx) UpsertTeamMember(ctx context.Context, d domain.TeamMember, e domain.AuditRow) error {
 	return t.change(ctx, e, domain.EntityMember, d.ID, nil, func() (bool, error) {
 		return t.upsert(ctx, "team_members", teamMemberColumns, []any{
-			d.ID, cmp.Or(d.Timezone, "UTC"), d.DeputyID, d.HeadlessL3, jsonColumn{value: domain.DefaultJSONObject(d.NotificationPrefs)},
+			d.ID, cmp.Or(d.Timezone, "UTC"), d.DeputyID, jsonColumn{value: domain.DefaultJSONObject(d.NotificationPrefs)},
 			jsonColumn{value: domain.DefaultJSONObject(d.AuthorizationPrefs)}, d.JoinedAt.UnixMicro(), d.UpdatedAt.UnixMicro(),
 		})
 	})

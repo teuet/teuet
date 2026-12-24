@@ -12,7 +12,7 @@ import (
 // An approval that leaves the item open says why in its response (SPEC §4.5).
 func TestApprovalReportsWhyItemStaysOpen(t *testing.T) {
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 	ctx := t.Context()
 
 	wantReason := func(t *testing.T, got domain.Verdict, parts ...string) {

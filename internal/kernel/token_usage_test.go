@@ -89,7 +89,7 @@ func TestHeartbeatRecordsOnlyFinalUsageAfterHostedTakeover(t *testing.T) {
 
 func TestSupervisorTokensOfAnItem(t *testing.T) {
 	f, ctx := newFixture(t), t.Context()
-	supervisor := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	supervisor := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 	routeTestSupervisor(t, f, supervisor, owner.ID)
 	a, b := f.create(), f.create()
 	step := func(d time.Duration) { f.clock.at = f.clock.at.Add(d) }
@@ -187,7 +187,7 @@ func TestSupervisorTokensOfAnItem(t *testing.T) {
 
 func TestSupervisorTokensAcrossAnUnmeasuredReading(t *testing.T) {
 	f, ctx := newFixture(t), t.Context()
-	supervisor := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	supervisor := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 	routeTestSupervisor(t, f, supervisor, owner.ID)
 	d := f.create()
 	var seen []domain.HostedUsageReading
@@ -212,7 +212,7 @@ func TestSupervisorTokensAcrossAnUnmeasuredReading(t *testing.T) {
 
 func TestSupervisorTokensBetweenHeartbeats(t *testing.T) {
 	f := &hostL3Fixture{newFixture(t)}
-	supervisor := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	supervisor := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 	routeTestSupervisor(t, f.fixture, supervisor, owner.ID)
 	a, b := f.create(), f.create()
 	node := f.registerNode("node")

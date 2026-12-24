@@ -22,13 +22,6 @@ func (c command) prepareWorkRequest(req AskRequest) (domain.Ask, domain.WorkRequ
 		return domain.Ask{}, domain.WorkRequest{}, ErrForbidden
 	}
 	requester := c.actor.ID
-	if c.actor.Kind == domain.PrincipalL3 {
-		var err error
-		requester, err = resolveL3Owner(c.ctx, c.tx, c.actor, "", c.at)
-		if err != nil {
-			return domain.Ask{}, domain.WorkRequest{}, err
-		}
-	}
 	w := *req.Work
 	w.Requester = requester
 	var (
@@ -68,7 +61,7 @@ func (c command) prepareWorkRequest(req AskRequest) (domain.Ask, domain.WorkRequ
 		dossierIDs = []domain.ID{back.ID}
 		options = []string{"change", "open_item", "explain"}
 		question = fmt.Sprintf("%s reports that %s's item %q (%s) did not meet what was needed: %s",
-			requester, addressee, back.DisplayTitle(), back.Handle.Handle, w.Reason)
+			c.actor, addressee, back.DisplayTitle(), back.Handle.Handle, w.Reason)
 	} else {
 		if !memberID(addressee) {
 			return domain.Ask{}, domain.WorkRequest{}, invalid("work request requires a target member")
@@ -107,7 +100,7 @@ func (c command) prepareWorkRequest(req AskRequest) (domain.Ask, domain.WorkRequ
 			key = domain.WorkRequestAskPrefix + string(requester) + ":" + string(addressee) + ":" + string(c.s.ids.NewID())
 		}
 		options = []string{"accept", "refuse"}
-		question = workRequestQuestion(requester, addressee, forDossier, w)
+		question = workRequestQuestion(c.actor, addressee, forDossier, w)
 	}
 	deadline := c.at.Add(askDuration(domain.AskProductTradeoff))
 	if req.Deadline != nil {
@@ -178,7 +171,7 @@ func formatChecks(checks []domain.Check) string {
 	return strings.Join(parts, "; ")
 }
 
-func workRequestQuestion(requester, addressee domain.ID, forDossier *domain.Dossier, w domain.WorkRequest) string {
+func workRequestQuestion(requester domain.Principal, addressee domain.ID, forDossier *domain.Dossier, w domain.WorkRequest) string {
 	text := fmt.Sprintf("%s asks %s for work: %s", requester, addressee, w.Goal)
 	if forDossier != nil {
 		text = fmt.Sprintf("%s asks %s for work needed by %q (%s): %s",
@@ -246,7 +239,7 @@ func (c command) prepareWorkRequestAnswer(ask domain.Ask, req AskAnswer) (*workA
 			return nil, err
 		}
 		res.summary = fmt.Sprintf("%s answered %s's report on %q (%s): %s",
-			ask.Addressee, w.Requester, back.DisplayTitle(), back.Handle.Handle, req.Option)
+			c.actor, w.Requester, back.DisplayTitle(), back.Handle.Handle, req.Option)
 		if reason != "" {
 			res.summary += " — " + reason
 			res.changes, _ = fieldChange(res.changes, "reason", "", reason)
@@ -275,7 +268,7 @@ func (c command) prepareWorkRequestAnswer(ask domain.Ask, req AskAnswer) (*workA
 		if reason == "" {
 			return nil, invalid("refusing a work request requires a reason")
 		}
-		res.summary = fmt.Sprintf("%s refused %s: %s", ask.Addressee, subject, reason)
+		res.summary = fmt.Sprintf("%s refused %s: %s", c.actor, subject, reason)
 		res.changes, _ = fieldChange(res.changes, "reason", "", reason)
 		res.changes, _ = fieldChange(res.changes, answerSummaryField, "", res.summary)
 		return res, nil
@@ -334,10 +327,10 @@ func (c command) prepareWorkRequestAnswer(ask domain.Ask, req AskAnswer) (*workA
 	}
 	if len(diffs) > 0 {
 		res.summary = fmt.Sprintf("%s accepted %s with changes and opened %q (%s). %s.",
-			ask.Addressee, subject, created.DisplayTitle(), created.Handle.Handle, strings.Join(diffs, ". "))
+			c.actor, subject, created.DisplayTitle(), created.Handle.Handle, strings.Join(diffs, ". "))
 	} else {
 		res.summary = fmt.Sprintf("%s accepted %s and opened %q (%s).",
-			ask.Addressee, subject, created.DisplayTitle(), created.Handle.Handle)
+			c.actor, subject, created.DisplayTitle(), created.Handle.Handle)
 	}
 	res.changes, _ = fieldChange(res.changes, answerSummaryField, "", res.summary)
 	return res, nil

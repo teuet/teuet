@@ -688,7 +688,7 @@ func TestSharedBranchRegistrationGuardsAndNoRegistrationDefault(t *testing.T) {
 	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 
 	// 1. Supervisor (L3) tries to register a shared target -> ErrForbidden.
-	l3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	l3 := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 	_, err := x.f.l0.RegisterRepositoryWithOptions(x.f.ctx(), l3, work.RegisterRequest{
 		Root:    x.alice,
 		Targets: []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: "git=" + x.bare + "#main"}},
@@ -724,7 +724,7 @@ func TestSharedBranchRegistrationGuardsAndNoRegistrationDefault(t *testing.T) {
 	hTok, l3Tok, nTok := tokenHash("h-bob"), tokenHash("l3-bob"), tokenHash("n-bob")
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
 	joined, err := x.f.l0.Join(x.f.ctx(), bob, kernel.JoinRequest{
-		MemberID: "bob", Timezone: "UTC", HumanTokenHash: hTok, L3PrincipalID: "bob-l3", L3TokenHash: &l3Tok,
+		MemberID: "bob", Timezone: "UTC", HumanTokenHash: hTok, L3TokenHash: &l3Tok,
 		Node: &kernel.RegisterNodeRequest{ID: "node-bob-2", Owner: "bob", TokenHash: nTok, AcceptFrom: []domain.ID{"bob"}, Repos: []domain.ID{x.repo.ID}},
 	})
 	check(t, err)

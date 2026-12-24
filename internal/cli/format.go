@@ -493,11 +493,11 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 	if len(view.IntentHistory) > 1 {
 		dossierSection(&b, "Intent history", view.IntentHistory, func(rev domain.IntentRevision) {
 			fmt.Fprintf(&b, "    - rev %d (%s) by %s %s: %s\n",
-				rev.Intent.Rev, shortHash(rev.Intent.SHA256), rev.ChangedBy.ID, relativeTime(rev.ChangedAt, asOf), rev.Intent.Goal)
+				rev.Intent.Rev, shortHash(rev.Intent.SHA256), rev.ChangedBy, relativeTime(rev.ChangedAt, asOf), rev.Intent.Goal)
 		})
 	}
 	dossierSection(&b, "Last actions", view.Actions, func(a domain.ItemAction) {
-		fmt.Fprintf(&b, "    - %s by %s %s", a.Did, a.By.ID, relativeTime(a.At, asOf))
+		fmt.Fprintf(&b, "    - %s by %s %s", a.Did, a.By, relativeTime(a.At, asOf))
 		if a.Cause != "" {
 			fmt.Fprintf(&b, "  cause=%s", a.Cause)
 		}
@@ -564,7 +564,7 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 	dossierSection(&b, "Verdicts", view.Verdicts, func(v domain.Verdict) {
 		fmt.Fprintf(&b, "    - %s  %s  provenance=%s", shortID(v.ID), v.Decision, v.Provenance)
 		if v.Provenance == domain.VerdictL3Delegated {
-			fmt.Fprintf(&b, "  by=%s", v.Principal.ID)
+			fmt.Fprintf(&b, "  by=%s", v.Principal)
 			if v.GrantRef != "" {
 				fmt.Fprintf(&b, "  grant=%s", shortID(domain.ID(v.GrantRef)))
 			}
@@ -775,7 +775,7 @@ func formatEvents(rows []domain.OutboxRow, after int64, now time.Time) string {
 	for _, row := range rows {
 		ev := row.Event
 		fmt.Fprintf(tw, "#%d\t%s\t%s\t%s:%s\tby %s\n",
-			row.Cursor, relativeTime(ev.At, now), ev.Kind, ev.EntityKind, shortID(ev.EntityID), ev.Actor.ID)
+			row.Cursor, relativeTime(ev.At, now), ev.Kind, ev.EntityKind, shortID(ev.EntityID), ev.Actor)
 	}
 	_ = tw.Flush()
 	return b.String()

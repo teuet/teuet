@@ -39,7 +39,7 @@ const (
 	ReadyUnrunnableAfter   = 15 * time.Minute
 	DispatchStallAfter     = 15 * time.Minute
 	// L3AbsentAfter is the l3_absent detector threshold and the Team view's L3 presence staleness
-	// bound (SPEC §5.1, §7.6, §8.3 K7): how long an L3 (or headless L3) principal may go unseen
+	// bound (SPEC §5.1, §7.6, §8.3 K7): how long a supervisor may go unseen
 	// before its member counts as idle, and (with open P0/P1 work waiting) absent.
 	L3AbsentAfter         = 2 * time.Hour
 	AuditRandomSampleRate = 0.05
@@ -86,15 +86,12 @@ var RunSilentAfter = RunSilentAfterDefault
 // HostedL3Present reports whether a member's hosted_l3_heartbeats row counts as that member's
 // L3 being present, for both the l3_absent detector and the Team view's L3 presence (SPEC
 // §5.1, §7.6, §8.3): seen within L3AbsentAfter, with no unavailable reason recorded (a crashed
-// or not-yet-resumed session reports one), and the session actually started. A human L3 and
-// its hosted L3 both authenticate with the same human token, so only this heartbeat — not
-// l3_heartbeats, which l3.go only ever writes for a PrincipalL3 token — carries a hosted
-// session's liveness.
+// or not-yet-resumed session reports one), and the session actually started.
 func HostedL3Present(hb domain.HostedL3Heartbeat, at time.Time) bool {
 	return hb.Unavailable == "" && !hb.StartedAt.IsZero() && at.Sub(hb.LastSeenAt) < L3AbsentAfter
 }
 
-// L3Presence combines interactive and hosted sessions by member.
+// L3Presence combines the calls of a member's supervisor with the reports of its host.
 type L3Presence struct {
 	LastSeen     time.Time
 	HostedBefore bool
@@ -111,11 +108,7 @@ func (p L3Presence) Absent(at, waitingSince time.Time) bool {
 func MemberL3Presence(interactive []domain.L3Heartbeat, hosted []domain.HostedL3Heartbeat, at time.Time) map[domain.ID]L3Presence {
 	presence := make(map[domain.ID]L3Presence)
 	for _, hb := range interactive {
-		p := presence[hb.Owner]
-		if hb.LastSeenAt.After(p.LastSeen) {
-			p.LastSeen = hb.LastSeenAt
-			presence[hb.Owner] = p
-		}
+		presence[hb.MemberID] = L3Presence{LastSeen: hb.LastSeenAt}
 	}
 	for _, hb := range hosted {
 		p := presence[hb.MemberID]

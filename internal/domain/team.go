@@ -14,13 +14,12 @@ const DigestRelayedDaily = "relayed_daily"
 // RelayedDenyWindow is the period within which a human may deny a relayed or delegated verdict (SPEC §7.5, Appendix A).
 const RelayedDenyWindow = 7 * 24 * time.Hour
 
-// TokenScope constrains a PrincipalToken when bound to one run lease, a restricted headless L3,
+// TokenScope constrains a PrincipalToken when bound to one run lease
 // or a single-use onboarding invite (SPEC §7.6–§7.7, §9.2).
 type TokenScope struct {
 	DossierID  *ID    `json:"dossier_id,omitempty"`
 	RunID      *ID    `json:"run_id,omitempty"`
 	LeaseEpoch *int64 `json:"lease_epoch,omitempty"`
-	HeadlessL3 bool   `json:"headless_l3,omitempty"`
 	InviteOnly bool   `json:"invite_only,omitempty"`
 }
 
@@ -62,7 +61,6 @@ type TeamMember struct {
 	ID                 ID              `json:"id"`
 	Timezone           string          `json:"timezone"`
 	DeputyID           *ID             `json:"deputy_id,omitempty"`
-	HeadlessL3         bool            `json:"headless_l3"`
 	NotificationPrefs  json.RawMessage `json:"notification_prefs,omitempty"`
 	AuthorizationPrefs json.RawMessage `json:"authorization_prefs,omitempty"`
 	JoinedAt           time.Time       `json:"joined_at"`
@@ -154,12 +152,10 @@ func AcceptanceGrantExcludes(excluded []string, d Dossier) bool {
 // LastActivityAt is the latest LastEventAt among the member's items, nil when the member owns none.
 // L3LastSeen is the member's L3 presence (SPEC §7.6, §8.3, §1.3 K7): Value set and not Stale means present;
 // Value set and Stale (older than audit.L3AbsentAfter) means idle, with its own age; Unavailable set means
-// this member's L3 has never authenticated a call. It aggregates every L3 and headless-L3 principal the
-// member owns, so a covering headless L3 keeps the member present even while their own L3 session is down.
+// this member's L3 has never authenticated a call.
 type TeamMemberStatus struct {
 	Member         TeamMember         `json:"member"`
 	OnlineNodes    int                `json:"online_nodes"`
-	ActiveL3Count  int                `json:"active_l3_count"`
 	LastActivityAt *time.Time         `json:"last_activity_at,omitempty"`
 	L3LastSeen     Reading[time.Time] `json:"l3_last_seen"`
 	// HostedL3 is this member's teuet-hosted L3 session, nil when nobody is hosting one for

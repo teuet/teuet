@@ -64,7 +64,7 @@ func branchFixtureWithL3(t *testing.T, withL3 bool, targets ...domain.Publicatio
 	f.reportProbe(f.node.ID, "pool-alice", 50, true, "", nil)
 	if withL3 {
 		const raw = "supervisor-fixture"
-		issueTeamToken(t, f.l0, domain.Principal{ID: "l3-bob", Kind: domain.PrincipalL3}, owner.ID, raw, domain.TokenScope{})
+		issueTeamToken(t, f.l0, domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}, owner.ID, raw, domain.TokenScope{})
 		f.supervisor = teamClient(t, teamServer(t, api.Config{Service: f.l0, Clock: f.clock}), raw)
 	}
 	return f

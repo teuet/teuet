@@ -234,8 +234,8 @@ moving the ref, like any other failed merge.
 Each join saves a profile in `remote.json` in the selected home. Its
 `token_dir` names the private subdirectory containing `human.token`,
 `l3.token`, and `node.token`. Use `human.token` in the owner terminal
-and give the supervisor the absolute path to `l3.token`. Its default
-principal is `<member>-l3`. The node selects `node.token` from the profile.
+and give the supervisor the absolute path to `l3.token`. Its principal
+is the member with the kind `l3`. The node selects `node.token` from the profile.
 Use explicit token paths for the supervisor's CLI calls. Keep the human
 credential and access to the server's local socket private to the operator.
 For isolated operation, run automation under a separate OS account and

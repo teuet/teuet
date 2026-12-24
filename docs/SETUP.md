@@ -280,7 +280,7 @@ approval itself. While a hosted L3 is on duty, approve or reject on the web page
 `--check` replaces the default checks, so name the command check of code beside the
 `human` one. Your supervisor can settle the check after reading the delivery: with
 `teuet verdict` and your relayed message, or without asking you under a grant
-(`teuet grant add --grantee <L3 principal> --scope acceptance`). For an item that has
+(`teuet grant add --grantee <member> --scope acceptance`). For an item that has
 already closed, use `teuet reopen`.
 
 ## Configure notification and message checks

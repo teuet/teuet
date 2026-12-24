@@ -421,18 +421,18 @@ func newGovMockState() *govMockState {
 		Members: []domain.TeamMemberStatus{
 			{
 				Member: domain.TeamMember{
-					ID: alice, Timezone: "America/Los_Angeles", DeputyID: &bob, HeadlessL3: true,
+					ID: alice, Timezone: "America/Los_Angeles", DeputyID: &bob,
 					JoinedAt: now.Add(-30 * 24 * time.Hour), UpdatedAt: now.Add(-24 * time.Hour),
 				},
-				OnlineNodes: 2, ActiveL3Count: 1,
+				OnlineNodes:    2,
 				LastActivityAt: &aliceLastActive,
 			},
 			{
 				Member: domain.TeamMember{
-					ID: bob, Timezone: "Europe/Berlin", HeadlessL3: false,
+					ID: bob, Timezone: "Europe/Berlin",
 					JoinedAt: now.Add(-14 * 24 * time.Hour), UpdatedAt: now.Add(-48 * time.Hour),
 				},
-				OnlineNodes: 1, ActiveL3Count: 1,
+				OnlineNodes: 1,
 			},
 		},
 		Nodes: []domain.NodeStatus{

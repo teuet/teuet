@@ -109,7 +109,7 @@ func KnownPageFromJournal(j L3Journal) (KnownPage, error) {
 
 // RenderKnownEntry formats one entry as "[id] text (meta)", including any relayed quote and message ID.
 func RenderKnownEntry(e KnownEntry) string {
-	verb := "concluded by"
+	verb := "supervisor"
 	if e.Source == KnownSourcePerson {
 		verb = "said by"
 	}

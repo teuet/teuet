@@ -50,20 +50,11 @@ func (c command) issueToken(req IssueTokenRequest) (domain.PrincipalToken, error
 	scope := req.Scope
 	runScoped := scope.RunID != nil || scope.DossierID != nil || scope.LeaseEpoch != nil
 	if (runScoped && req.Principal.Kind != domain.PrincipalRun) ||
-		(scope.HeadlessL3 && req.Principal.Kind != domain.PrincipalL3) ||
 		(scope.InviteOnly && req.Principal.Kind != domain.PrincipalHuman) {
 		return domain.PrincipalToken{}, invalid("token scope does not match its principal")
 	}
-	if req.Principal.Kind == domain.PrincipalL3 {
-		tokens, err := c.tx.Tokens(c.ctx, nil)
-		if err != nil {
-			return domain.PrincipalToken{}, err
-		}
-		for _, token := range tokens {
-			if token.Principal == req.Principal && token.Owner != req.Owner {
-				return domain.PrincipalToken{}, store.ErrConflict
-			}
-		}
+	if req.Principal.Kind == domain.PrincipalL3 && req.Principal.ID != req.Owner {
+		return domain.PrincipalToken{}, invalid("a supervisor has the ID of its member")
 	}
 	if req.Principal.Kind == domain.PrincipalNode {
 		if err := c.requireActiveNode(req.Principal.ID); err != nil {
@@ -183,6 +174,9 @@ func (s *service) AuthenticateToken(ctx context.Context, tokenHash domain.Hash) 
 			return domain.AuthenticatedPrincipal{}, err
 		}
 		principal := token.Principal
+		if principal.Kind == domain.PrincipalL3 {
+			principal.ID = token.Owner // tokens of earlier versions carry a name of their own
+		}
 		if token.Scope.InviteOnly {
 			if !strings.HasPrefix(string(token.ID), invitePrefix) {
 				return domain.AuthenticatedPrincipal{}, ErrForbidden
@@ -196,12 +190,12 @@ func (s *service) AuthenticateToken(ctx context.Context, tokenHash domain.Hash) 
 	if err != nil {
 		return domain.AuthenticatedPrincipal{}, err
 	}
-	// Every authenticated L3 (or headless-L3) call advances the caller's L3 heartbeat, including
+	// Every authenticated L3 call advances the caller's L3 heartbeat, including
 	// `l3 wait`'s own long-poll entry, outside the audit log (SPEC §7.4, §7.6, §8.3, K1). A write
 	// failure here must still fail the call: an unrecorded heartbeat is exactly the condition the
 	// l3_absent detector and Team view exist to catch honestly, so it cannot be swallowed silently.
 	if auth.Principal.Kind == domain.PrincipalL3 {
-		if err := s.db.RecordL3Heartbeat(ctx, auth.Principal.ID, auth.Owner, at); err != nil {
+		if err := s.db.RecordL3Heartbeat(ctx, auth.Owner, at); err != nil {
 			return domain.AuthenticatedPrincipal{}, err
 		}
 	}
@@ -232,7 +226,7 @@ func (c command) upsertMember(req UpsertMemberRequest, kind domain.EventKind) (d
 		return domain.TeamMember{}, err
 	}
 	member := domain.TeamMember{
-		ID: req.MemberID, Timezone: req.Timezone, DeputyID: req.DeputyID, HeadlessL3: req.HeadlessL3,
+		ID: req.MemberID, Timezone: req.Timezone, DeputyID: req.DeputyID,
 		JoinedAt: c.at, UpdatedAt: c.at,
 	}
 	if err == nil {
@@ -271,7 +265,7 @@ func (s *service) CreateGrant(ctx context.Context, actor domain.Principal, req C
 		return domain.AuthorizationGrant{}, ErrForbidden
 	}
 	if !memberID(req.GranteeID) || !hasText(req.Scope) {
-		return domain.AuthorizationGrant{}, invalid("grant requires an L3 grantee and a scope")
+		return domain.AuthorizationGrant{}, invalid("grant requires a member whose supervisor gets it and a scope")
 	}
 	scope := strings.TrimSpace(req.Scope)
 	if _, _, err := domain.ParseAcceptanceGrantScope(scope); err != nil {
@@ -358,11 +352,8 @@ func (s *service) Join(ctx context.Context, actor domain.Principal, req JoinRequ
 }
 
 func (c command) join(req JoinRequest) (JoinResult, error) {
-	if req.L3TokenHash == nil && req.L3PrincipalID != "" {
-		return JoinResult{}, invalid("L3 principal requires a token hash")
-	}
 	member, err := c.upsertMember(UpsertMemberRequest{
-		MemberID: req.MemberID, Timezone: req.Timezone, DeputyID: req.DeputyID, HeadlessL3: req.HeadlessL3,
+		MemberID: req.MemberID, Timezone: req.Timezone, DeputyID: req.DeputyID,
 	}, domain.EventMemberJoined)
 	if err != nil {
 		return JoinResult{}, err
@@ -375,13 +366,8 @@ func (c command) join(req JoinRequest) (JoinResult, error) {
 		return JoinResult{}, err
 	}
 	if req.L3TokenHash != nil {
-		id := req.L3PrincipalID
-		if id == "" {
-			id = c.s.ids.NewID()
-		}
 		token, err := c.issueToken(IssueTokenRequest{
-			Principal: domain.Principal{ID: id, Kind: domain.PrincipalL3}, Owner: member.ID, TokenHash: *req.L3TokenHash,
-			Scope: domain.TokenScope{HeadlessL3: req.HeadlessL3},
+			Principal: domain.Principal{ID: member.ID, Kind: domain.PrincipalL3}, Owner: member.ID, TokenHash: *req.L3TokenHash,
 		})
 		if err != nil {
 			return JoinResult{}, err

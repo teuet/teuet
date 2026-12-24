@@ -300,7 +300,7 @@ func (c command) mutateKnown(req KnownMutationRequest, source domain.KnownSource
 	}
 
 	if notifyPerson != "" {
-		msg := fmt.Sprintf("Space context updated by %s: %s (reason: %s)", c.actor.ID, clippedSummary, clippedReason)
+		msg := fmt.Sprintf("Space context updated by %s: %s (reason: %s)", c.actor, clippedSummary, clippedReason)
 		pushEntityID := domain.ID(fmt.Sprintf("%s:v%d:%s", domain.KnownMemberID, nextVersion, notifyPerson))
 		push := c.event(domain.EventInboxPushRequested, domain.EntityL3Journal, pushEntityID, nil)
 		if err := inbox.QueuePush(c.ctx, c.tx, push, domain.InboxP1, msg, notifyPerson); err != nil {

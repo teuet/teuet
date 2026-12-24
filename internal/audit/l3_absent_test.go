@@ -44,7 +44,7 @@ func TestL3AbsentAlertsOwnerWhenWorkWaits(t *testing.T) {
 	f.insertDossier(domain.Dossier{ID: "d-l3-absent", State: domain.DossierRunning, WaitingOn: domain.WaitHuman})
 	f.issueL3Token(t, "l3-human-1", human.ID)
 
-	if err := f.db.RecordL3Heartbeat(t.Context(), "l3-human-1", human.ID, now.Add(-3*time.Hour)); err != nil {
+	if err := f.db.RecordL3Heartbeat(t.Context(), human.ID, now.Add(-3*time.Hour)); err != nil {
 		t.Fatalf("record l3 heartbeat: %v", err)
 	}
 
@@ -137,7 +137,7 @@ func TestL3AbsentClearsWhenL3Returns(t *testing.T) {
 
 	f.insertDossier(domain.Dossier{ID: "d-l3-returns", State: domain.DossierRunning, WaitingOn: domain.WaitHuman})
 	f.issueL3Token(t, "l3-human-1", human.ID)
-	if err := f.db.RecordL3Heartbeat(t.Context(), "l3-human-1", human.ID, now.Add(-3*time.Hour)); err != nil {
+	if err := f.db.RecordL3Heartbeat(t.Context(), human.ID, now.Add(-3*time.Hour)); err != nil {
 		t.Fatalf("record l3 heartbeat: %v", err)
 	}
 	ask := domain.Ask{
@@ -154,7 +154,7 @@ func TestL3AbsentClearsWhenL3Returns(t *testing.T) {
 	})
 
 	// The L3 checks back in well within the window.
-	if err := f.db.RecordL3Heartbeat(t.Context(), "l3-human-1", human.ID, now.Add(-time.Minute)); err != nil {
+	if err := f.db.RecordL3Heartbeat(t.Context(), human.ID, now.Add(-time.Minute)); err != nil {
 		t.Fatalf("record l3 heartbeat: %v", err)
 	}
 	var res audit.DetectorResult

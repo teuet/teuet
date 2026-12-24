@@ -41,14 +41,8 @@ func (s *service) AwaitDossier(ctx context.Context, actor domain.Principal, doss
 		if err != nil {
 			return err
 		}
-		owner := c.actor.ID
-		if c.actor.Kind == domain.PrincipalL3 {
-			if owner, err = c.l3TokenOwner(owner); err != nil {
-				return err
-			}
-		}
 		ev := c.event(domain.EventDossierAwaited, domain.EntityDossier, d.ID, &d.ID)
-		ev.Detail.ReasonCode = string(owner)
+		ev.Detail.ReasonCode = string(c.actor.ID)
 		if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
 			return err
 		}
@@ -78,19 +72,14 @@ func (s *service) WaitInbox(ctx context.Context, actor domain.Principal, req Wai
 	if req.Cursor < 0 {
 		return domain.WaitInboxResult{}, invalid("wait requires a nonnegative outbox cursor")
 	}
-	cursor, owner := req.Cursor, req.Owner
+	if req.Owner != "" && req.Owner != actor.ID {
+		return domain.WaitInboxResult{}, ErrForbidden
+	}
+	cursor, owner := req.Cursor, actor.ID
 	timedOut := func() (domain.WaitInboxResult, error) { // also when the time runs out during a read
 		return domain.WaitInboxResult{ContractVersion: domain.ReadContractVersion, AsOf: utc(s.clock.Now()),
 			Owner: owner, Cursor: cursor, TimedOut: true}, nil
 	}
-	resolved, err := s.resolveWaitOwner(ctx, actor, req.Owner)
-	if err != nil && ctx.Err() != nil {
-		return timedOut()
-	}
-	if err != nil {
-		return domain.WaitInboxResult{}, err
-	}
-	owner = resolved
 	for {
 		chk, err := read(ctx, s.db, func(r store.Reader) (waitCheck, error) {
 			return s.checkWaitInbox(ctx, r, owner, cursor, req.DossierID)
@@ -127,26 +116,6 @@ func (s *service) WaitInbox(ctx context.Context, actor domain.Principal, req Wai
 			return domain.WaitInboxResult{}, err
 		}
 	}
-}
-
-// resolveWaitOwner binds WaitInbox to the authenticated caller's own owner side: a human is
-// their own owner, and an L3 principal resolves to the owner of its active token (SPEC §7.6).
-// An explicit owner that does not match the caller's own owner side is rejected.
-func (s *service) resolveWaitOwner(ctx context.Context, actor domain.Principal, requested domain.ID) (domain.ID, error) {
-	resolved := actor.ID
-	if actor.Kind == domain.PrincipalL3 {
-		var err error
-		resolved, err = read(ctx, s.db, func(r store.Reader) (domain.ID, error) {
-			return resolveL3Owner(ctx, r, actor, "", utc(s.clock.Now()))
-		})
-		if err != nil {
-			return "", err
-		}
-	}
-	if requested != "" && requested != resolved {
-		return "", ErrForbidden
-	}
-	return resolved, nil
 }
 
 type waitNoticeRef struct {
@@ -208,7 +177,7 @@ type waitContext struct {
 	krMine    map[domain.ID]bool
 	objTitles map[domain.ID]string
 	objMine   map[domain.ID]bool
-	l3Owner   map[domain.ID]domain.ID
+	byMember  func(domain.Principal) domain.Principal
 	awaited   map[domain.ID]bool
 	switches  map[domain.ID]domain.AuditRow
 	krObj     map[domain.ID]domain.ID
@@ -219,15 +188,19 @@ func loadWaitContext(ctx context.Context, r store.Reader, owner domain.ID) (wait
 	if err != nil {
 		return waitContext{}, err
 	}
+	byMember, err := store.ByMember(ctx, r)
+	if err != nil {
+		return waitContext{}, err
+	}
 	wc := waitContext{
 		owner:     owner,
+		byMember:  byMember,
 		byID:      make(map[domain.ID]domain.Dossier, len(dossiers)),
 		krOpen:    map[domain.ID]int{},
 		krTitles:  map[domain.ID]string{},
 		krMine:    map[domain.ID]bool{},
 		objTitles: map[domain.ID]string{},
 		objMine:   map[domain.ID]bool{},
-		l3Owner:   map[domain.ID]domain.ID{},
 		awaited:   map[domain.ID]bool{},
 		switches:  map[domain.ID]domain.AuditRow{},
 		krObj:     map[domain.ID]domain.ID{},
@@ -263,7 +236,7 @@ func loadWaitContext(ctx context.Context, r store.Reader, owner domain.ID) (wait
 	}
 	for _, obj := range objs {
 		wc.objTitles[obj.ID] = obj.Title
-		if obj.Owner == owner || obj.CreatedBy.ID == owner {
+		if obj.Owner == owner || byMember(obj.CreatedBy).ID == owner {
 			wc.objMine[obj.ID] = true
 		}
 	}
@@ -274,27 +247,15 @@ func loadWaitContext(ctx context.Context, r store.Reader, owner domain.ID) (wait
 	for _, kr := range krs {
 		wc.krObj[kr.ID] = kr.ObjectiveID
 		wc.krTitles[kr.ID] = kr.Title
-		if kr.Owner == owner || kr.CreatedBy.ID == owner || wc.objMine[kr.ObjectiveID] {
+		if kr.Owner == owner || byMember(kr.CreatedBy).ID == owner || wc.objMine[kr.ObjectiveID] {
 			wc.krMine[kr.ID] = true
-		}
-	}
-	tokens, err := r.Tokens(ctx, nil)
-	if err != nil {
-		return waitContext{}, err
-	}
-	for _, tok := range tokens {
-		if tok.Principal.Kind == domain.PrincipalL3 {
-			wc.l3Owner[tok.Principal.ID] = tok.Owner
 		}
 	}
 	return wc, nil
 }
 
 func (wc waitContext) isCreator(d domain.Dossier) bool {
-	if d.CreatedBy.ID == wc.owner {
-		return true
-	}
-	return d.CreatedBy.Kind == domain.PrincipalL3 && wc.l3Owner[d.CreatedBy.ID] == wc.owner
+	return wc.byMember(d.CreatedBy).ID == wc.owner
 }
 
 func (wc waitContext) l2OffForOwner(d domain.Dossier) bool {
@@ -963,7 +924,7 @@ func buildWaitSummary(wc waitContext, rows []domain.OutboxRow, extra []string) (
 			}
 		case domain.EventDossierSteered, domain.EventIntentRevised:
 			if hasRoutingChange(ev) && !isL2RouteSteer(ev) {
-				line := fmt.Sprintf("runtime: %s — routing changed (%s)", label, cmp.Or(ev.Detail.ReasonCode, string(ev.Actor.ID)))
+				line := fmt.Sprintf("runtime: %s — routing changed (%s)", label, cmp.Or(ev.Detail.ReasonCode, ev.Actor.String()))
 				if !seenRuntime[line] {
 					seenRuntime[line] = true
 					runtimeLines = append(runtimeLines, line)

@@ -511,7 +511,7 @@ func (r *ledgerReader) LatestCursor(ctx context.Context) (int64, error) {
 }
 
 // ActionEntry finds the first event a principal wrote under an operator action token.
-func (r *ledgerReader) ActionEntry(ctx context.Context, principal domain.ID, token string) (domain.AuditRow, error) {
+func (r *ledgerReader) ActionEntry(ctx context.Context, principal domain.Principal, token string) (domain.AuditRow, error) {
 	return readOne(ctx, r.tx, scanAudit, "SELECT "+auditColumns+" FROM audit_events"+
-		" WHERE actor_id = ? AND json_extract(detail_json, '$.action.token') = ? ORDER BY rowid LIMIT 1", principal, token)
+		" WHERE actor_id = ? AND actor_kind = ? AND json_extract(detail_json, '$.action.token') = ? ORDER BY rowid LIMIT 1", principal.ID, principal.Kind, token)
 }

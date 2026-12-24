@@ -457,7 +457,7 @@ func TestMessageVerifierRequiresPositiveReply(t *testing.T) {
 		}
 	}
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
+	bob := domain.Principal{ID: alice.ID, Kind: domain.PrincipalL3}
 	ids := localIDs{alice.ID}
 	base := kernel.New(db, fixedClock{}, ids, kernel.Config{}, nil, nil)
 	obj, err := base.CreateObjective(ctx, alice, "Plan", 1)

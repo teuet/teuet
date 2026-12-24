@@ -20,7 +20,7 @@ func TestL3SessionHTTP(t *testing.T) {
 	ctx := t.Context()
 	const token, bob = "planner-fixture", "bob-fixture"
 	for raw, req := range map[string]kernel.IssueTokenRequest{
-		token: {Owner: f.owner.ID, Principal: domain.Principal{Kind: domain.PrincipalL3, ID: "planner"}},
+		token: {Owner: f.owner.ID, Principal: domain.Principal{Kind: domain.PrincipalL3, ID: f.owner.ID}},
 		bob:   {Owner: "bob", Principal: domain.Principal{Kind: domain.PrincipalHuman, ID: "bob"}},
 	} {
 		req.TokenHash = TokenHash(raw)
@@ -219,8 +219,8 @@ func TestDueDateAndWaitOwnershipHTTP(t *testing.T) {
 	ctx := t.Context()
 	alice := f.owner
 	bob := domain.Principal{Kind: domain.PrincipalHuman, ID: "bob"}
-	aliceSup := domain.Principal{Kind: domain.PrincipalL3, ID: "alice-l3"}
-	bobSup := domain.Principal{Kind: domain.PrincipalL3, ID: "bob-l3"}
+	aliceSup := domain.Principal{Kind: domain.PrincipalL3, ID: "alice"}
+	bobSup := domain.Principal{Kind: domain.PrincipalL3, ID: "bob"}
 
 	for _, m := range []domain.ID{alice.ID, bob.ID} {
 		if _, err := f.svc.UpsertMember(ctx, alice, kernel.UpsertMemberRequest{MemberID: m, Timezone: "UTC"}); err != nil {

@@ -558,7 +558,7 @@ func (e *engine) RejectProposal(ctx context.Context, tx store.Tx, actor domain.P
 	if err != nil {
 		return p, err
 	}
-	if person, _ := Approver(pack, p); person != "" && person != actor.ID && p.State == domain.ProposalAwaitingApproval {
+	if person, _ := Approver(pack, p); person != "" && actor != (domain.Principal{ID: person, Kind: domain.PrincipalHuman}) && p.State == domain.ProposalAwaitingApproval {
 		return p, fmt.Errorf("%w: %s", ErrNotApprover, person)
 	}
 	return e.closeProposal(ctx, tx, p, domain.ProposalRejected, reason, actor, now)

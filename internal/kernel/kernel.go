@@ -380,8 +380,7 @@ type L3SwitchRequest struct {
 // 1): the acting L3's own journal content for its own successor session (status vs goals,
 // ordered todos, decisions/owner directions, lessons — the author's own structure, stored
 // as-is) and whether it is ready to rotate onto. Owner is the member it is filed under; empty
-// resolves the same way L3Brief's does (the acting human, or the member an L3/headless-L3
-// principal's current token names).
+// means the actor's own member.
 type L3JournalRequest struct {
 	Owner           domain.ID
 	Content         string
@@ -653,18 +652,16 @@ type IssueTokenRequest struct {
 	ExpiresAt *time.Time        `json:"expires_at,omitempty"`
 }
 
-// UpsertMemberRequest creates or updates a teammate's timezone, deputy, headless L3 posture,
-// and personal notification/authorization preferences (SPEC §6.1, §7.6–§7.7).
+// UpsertMemberRequest creates or updates a teammate's timezone, deputy, and personal notification/authorization preferences (SPEC §6.1, §7.6–§7.7).
 type UpsertMemberRequest struct {
 	MemberID           domain.ID       `json:"member_id"`
 	Timezone           string          `json:"timezone"`
 	DeputyID           *domain.ID      `json:"deputy_id,omitempty"`
-	HeadlessL3         bool            `json:"headless_l3"`
 	NotificationPrefs  json.RawMessage `json:"notification_prefs,omitempty"`
 	AuthorizationPrefs json.RawMessage `json:"authorization_prefs,omitempty"`
 }
 
-// CreateGrantRequest creates a human-authored pre-authorization grant for an L3 principal (SPEC §2.4, §9.7).
+// CreateGrantRequest creates a human-authored pre-authorization grant for a member's supervisor (SPEC §2.4, §9.7).
 type CreateGrantRequest struct {
 	GranteeID domain.ID   `json:"grantee_id"`
 	Scope     string      `json:"scope"`
@@ -686,8 +683,6 @@ type JoinRequest struct {
 	DeputyID       *domain.ID           `json:"deputy_id,omitempty"`
 	HumanTokenHash domain.Hash          `json:"human_token_hash"`
 	L3TokenHash    *domain.Hash         `json:"l3_token_hash,omitempty"`
-	L3PrincipalID  domain.ID            `json:"l3_principal_id,omitempty"`
-	HeadlessL3     bool                 `json:"headless_l3,omitempty"`
 	Node           *RegisterNodeRequest `json:"node,omitempty"`
 }
 

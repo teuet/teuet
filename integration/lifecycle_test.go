@@ -327,7 +327,7 @@ func TestOwnerAndSupervisorCAS(t *testing.T) {
 	if _, err := f.l0.ApplySteer(ctx, peer, goalRequest(d, domain.IntentDraft{Goal: "Stranger's brief"})); !errors.Is(err, kernel.ErrForbidden) {
 		t.Fatalf("stranger steer err = %v, want forbidden", err)
 	}
-	sup := domain.Principal{ID: "owner-l3", Kind: domain.PrincipalL3}
+	sup := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 	issueTeamToken(t, f.l0, sup, owner.ID, "owner-l3-cas-token", domain.TokenScope{})
 	supBrief := domain.IntentDraft{Goal: "Supervisor's revised brief"}
 	first, err := f.l0.ApplySteer(ctx, sup, goalRequest(d, supBrief))

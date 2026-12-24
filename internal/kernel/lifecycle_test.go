@@ -66,7 +66,7 @@ func TestPlanningAndIntentValidation(t *testing.T) {
 func TestInterruptingCorrectionLimit(t *testing.T) {
 	ctx := t.Context()
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	sup := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	sup := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 
 	newEnv := func(t *testing.T) (*fixture, *service, domain.Dossier) {
 		t.Helper()

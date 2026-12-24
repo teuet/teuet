@@ -18,8 +18,8 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 	ctx := t.Context()
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
-	aliceSup := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
-	bobSup := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
+	aliceSup := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
+	bobSup := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
 	unregisteredSup := domain.Principal{ID: "stranger-l3", Kind: domain.PrincipalL3}
 
 	setup := func(t *testing.T) (*fixture, domain.Dossier, domain.KeyResult, domain.PrincipalToken) {
@@ -193,11 +193,7 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 
 		check(t, f.svc.RevokeToken(ctx, alice, aliceTok.ID))
 		beforeEvents := len(f.db.tx.events)
-		cur := f.dossier(d.ID)
-		_, err := f.svc.ApplySteer(ctx, aliceSup, steer.Request{
-			DossierID: cur.ID, BaseRev: &cur.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
-			Payload: domain.SteerPayload{Approach: ptr("after revoke")},
-		})
+		_, err := f.svc.AuthenticateToken(ctx, aliceTok.TokenHash)
 		if !errors.Is(err, ErrForbidden) {
 			t.Fatalf("revoked supervisor err = %v, want ErrForbidden", err)
 		}
@@ -283,7 +279,7 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 
 		// bob cannot issue an L3 token or a human token for alice.
 		if _, err := f.svc.IssueToken(ctx, bob, IssueTokenRequest{
-			Owner: alice.ID, Principal: domain.Principal{ID: "forged-l3", Kind: domain.PrincipalL3},
+			Owner: alice.ID, Principal: aliceSup,
 			TokenHash: domain.SHA256Hex([]byte("forged-l3-tok")),
 		}); !errors.Is(err, ErrForbidden) {
 			t.Fatalf("bob issuing L3 token for alice: err = %v, want ErrForbidden", err)
@@ -318,7 +314,7 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 		equal(t, "nothing written on existing-member invite join", len(f.db.tx.events), eventsBeforeBadJoin)
 
 		// alice issuing her own L3 token works and that L3 may change her item.
-		newSup := domain.Principal{ID: "alice-l3-own", Kind: domain.PrincipalL3}
+		newSup := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 		unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
 			Owner: alice.ID, Principal: newSup, TokenHash: domain.SHA256Hex([]byte("alice-l3-own-tok")),
 		}))(t)
@@ -415,7 +411,7 @@ func TestStrangerRemarkIsolatedFromWorkerAndBrief(t *testing.T) {
 	ctx := t.Context()
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
-	aliceSup := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	aliceSup := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 
 	svc, _, kr, node, nodeActor := newSteerReachFixture(t, time.Date(2030, 6, 1, 0, 0, 0, 0, time.UTC))
 	s := svc.(*service)
@@ -429,7 +425,7 @@ func TestStrangerRemarkIsolatedFromWorkerAndBrief(t *testing.T) {
 	aliceTok := unwrap(svc.IssueToken(ctx, alice, IssueTokenRequest{
 		Owner: alice.ID, Principal: aliceSup, TokenHash: domain.SHA256Hex([]byte("alice-l3-remark")),
 	}))(t)
-	bobSup := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
+	bobSup := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
 	unwrap(svc.IssueToken(ctx, bob, IssueTokenRequest{
 		Owner: bob.ID, Principal: bobSup, TokenHash: domain.SHA256Hex([]byte("bob-l3-remark")),
 	}))(t)
@@ -563,8 +559,8 @@ func TestTransferDossier(t *testing.T) {
 	ctx := t.Context()
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
-	aliceSup := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
-	bobSup := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
+	aliceSup := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
+	bobSup := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
 
 	f := newFixture(t)
 	s := f.svc.(*service)

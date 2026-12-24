@@ -26,7 +26,7 @@ func TestCLIRelayedGoalsRemoteSupervisorAndRevert(t *testing.T) {
 	defer db.Close()
 
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 	var verifyAllow bool
 	cfg := kernel.Config{
 		VerifyMessage: func(_ context.Context, human domain.ID, msg, quote string, _ time.Time) (bool, error) {
@@ -224,7 +224,7 @@ func TestCLIRelayedGoalsLocalExactEventRevert(t *testing.T) {
 	defer db.Close()
 
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 	svc := kernel.New(db, fixedClock{}, &relayedSeqIDs{}, kernel.Config{
 		VerifyMessage: func(context.Context, domain.ID, string, string, time.Time) (bool, error) { return true, nil },
 	}, nil, nil)

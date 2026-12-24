@@ -26,6 +26,7 @@ func (f *ruleTestFixture) probe(runtime, vendor string) {
 func (f *ruleTestFixture) superviseWith(member domain.ID, mode string, runtime string) context.Context {
 	f.t.Helper()
 	ctx, proof := f.t.Context(), domain.SHA256Hex([]byte("session"))
+	var epoch int64
 	host := HostingForTest(f.t, "host")
 	host.NodeID = f.node.ID
 	if mode == domain.L3Hosted {
@@ -33,12 +34,17 @@ func (f *ruleTestFixture) superviseWith(member domain.ID, mode string, runtime s
 	}
 	check(f.t, f.db.Update(ctx, func(tx store.Tx) error {
 		c := command{s: f.svc.(*service), ctx: ctx, tx: tx, actor: f.owner, at: f.clock.at}
-		_, err := c.saveL3(domain.HostedL3Lease{MemberID: member}, domain.HostedL3Lease{
-			MemberID: member, Mode: mode, Runtime: runtime, Epoch: 1, ProofHash: proof, NodeID: f.node.ID, Instance: host.Instance,
+		prior, err := l3Lease(ctx, tx, member)
+		if err != nil {
+			return err
+		}
+		epoch = prior.Epoch + 1
+		_, err = c.saveL3(prior, domain.HostedL3Lease{
+			MemberID: member, Mode: mode, Runtime: runtime, Epoch: epoch, ProofHash: proof, NodeID: f.node.ID, Instance: host.Instance,
 		})
 		return err
 	}))
-	return WithL3Session(ctx, 1, proof)
+	return WithL3Session(ctx, epoch, proof)
 }
 
 // promote writes diff into the policy pack as the owner.
@@ -92,6 +98,7 @@ func (f *ruleTestFixture) activeReason() string {
 
 func TestRuleReviewOfModelRuleIsApprovedByAnotherVendor(t *testing.T) {
 	f := newRuleFixture(t)
+	f.l3.ID = "bob" // alice writes items below without a session
 	session := f.superviseWith(f.l3.ID, domain.L3Manual, "fake")
 	f.probe("other", "")
 	source := f.createItem("Handle a closed connection")

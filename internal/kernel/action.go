@@ -50,7 +50,7 @@ func (c command) priorAction(mark *domain.ActionMark) (*domain.AuditRow, error) 
 	if mark == nil {
 		return nil, nil
 	}
-	row, err := c.tx.ActionEntry(c.ctx, c.actor.ID, mark.Token)
+	row, err := c.tx.ActionEntry(c.ctx, c.actor, mark.Token)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
 	}
@@ -103,13 +103,13 @@ func (s *service) ActionResult(ctx context.Context, actor domain.Principal, toke
 		return ActionResult{}, ErrForbidden
 	}
 	return read(ctx, s.db, func(r store.Reader) (ActionResult, error) {
-		if v, err := r.VerdictByKey(ctx, actor.ID, token); err == nil {
+		if v, err := r.VerdictByKey(ctx, actor.ID, token); err == nil && v.Principal == actor {
 			return ActionResult{Found: true, Kind: "verdict." + string(v.Decision), EntityKind: domain.EntityVerdict,
 				EntityID: v.ID, DossierID: &v.DossierID, At: v.CreatedAt}, nil
-		} else if !errors.Is(err, store.ErrNotFound) {
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return ActionResult{}, err
 		}
-		row, err := r.ActionEntry(ctx, actor.ID, token)
+		row, err := r.ActionEntry(ctx, actor, token)
 		if errors.Is(err, store.ErrNotFound) {
 			return ActionResult{}, nil
 		}

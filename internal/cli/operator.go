@@ -1426,7 +1426,7 @@ func decisionsOperation(p *options, args []string) (parsedOp, error) {
 		}
 		lines := make([]string, len(decs))
 		for i, d := range decs {
-			lines[i] = fmt.Sprintf("%s  %s  %s  %s  %s", shortID(d.ID), d.CreatedAt.UTC().Format("2006-01-02"), d.Author.ID, shortID(d.DossierID), d.Text)
+			lines[i] = fmt.Sprintf("%s  %s  %s  %s  %s", shortID(d.ID), d.CreatedAt.UTC().Format("2006-01-02"), d.Author, shortID(d.DossierID), d.Text)
 		}
 		return opResult{data: decs, text: strings.Join(lines, "\n")}, nil
 	})

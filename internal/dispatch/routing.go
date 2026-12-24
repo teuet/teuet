@@ -774,7 +774,7 @@ func quotaReason(p domain.PoolSnapshot) string {
 }
 
 func limitWait(l domain.RunLimit) domain.DossierWait {
-	return domain.DossierWait{WaitingOn: domain.WaitNone, Detail: &domain.WaitDetail{Token: fmt.Sprintf("limit:%s:%d", l.Scope, l.Max), Ref: l.By.ID}}
+	return domain.DossierWait{WaitingOn: domain.WaitNone, Detail: &domain.WaitDetail{Token: fmt.Sprintf("limit:%s:%d", l.Scope, l.Max), Ref: domain.ID(l.By.String())}}
 }
 
 // vendorRule is the vendor part of the waits in SPEC §4.3: how long a review or audit waits

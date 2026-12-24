@@ -35,7 +35,7 @@ type OutboxStream interface {
 // back an update. The callback runs once, with one writer reserved before its first read (SPEC §1.3 K1–K3).
 // RecordHeartbeat persists node liveness, extends active lease expiries, and advances each
 // lease's last_event_at (kernel-clock-normalized, monotonic) without audit/outbox rows (SPEC §8.3).
-// RecordL3Heartbeat advances one L3 principal's last_seen_at the same way, from an authenticated
+// RecordL3Heartbeat advances the last_seen_at of a member's supervisor the same way, from an authenticated
 // API call (SPEC §7.6, §8.3); last_seen_at only ever moves forward.
 type Store interface {
 	View(context.Context, func(Reader) error) error
@@ -43,7 +43,7 @@ type Store interface {
 	RecordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error
 	// An observer may report node liveness only while no worker instance is present.
 	RecordObserverHeartbeat(ctx context.Context, nodeID domain.ID, build, version, upgradePolicy string, draining bool, at time.Time) error
-	RecordL3Heartbeat(ctx context.Context, principalID domain.ID, owner domain.ID, at time.Time) error
+	RecordL3Heartbeat(ctx context.Context, member domain.ID, at time.Time) error
 }
 
 // Database is an open ledger and its resource lifetime (SPEC §11.1).
@@ -103,7 +103,7 @@ type Reader interface {
 	Observations(context.Context, *domain.ID) ([]domain.Observation, error)
 	Audit(context.Context, AuditFilter) ([]domain.AuditRow, error)
 	// ActionEntry is the first event the principal wrote under an action token, or ErrNotFound.
-	ActionEntry(ctx context.Context, principal domain.ID, token string) (domain.AuditRow, error)
+	ActionEntry(ctx context.Context, principal domain.Principal, token string) (domain.AuditRow, error)
 	Outbox(context.Context, int64, int) ([]domain.OutboxRow, error)
 	// LatestCursor is the greatest outbox cursor written so far, 0 for an empty ledger. It is a
 	// single indexed read (the outbox's own primary key), never a scan of audit history, so a
@@ -121,7 +121,6 @@ type Reader interface {
 	Nodes(context.Context) ([]domain.Node, error)
 	NodeHeartbeat(context.Context, domain.ID) (domain.NodeHeartbeat, error)
 	NodeHeartbeats(context.Context) ([]domain.NodeHeartbeat, error)
-	L3Heartbeat(context.Context, domain.ID) (domain.L3Heartbeat, error)
 	L3Heartbeats(context.Context) ([]domain.L3Heartbeat, error)
 	Pool(context.Context, domain.ID) (domain.PoolSnapshot, error)
 	Pools(ctx context.Context, nodeID *domain.ID) ([]domain.PoolSnapshot, error)

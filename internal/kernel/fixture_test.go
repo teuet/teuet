@@ -290,15 +290,15 @@ func (s *testStore) recordHeartbeat(_ context.Context, nodeID domain.ID, build, 
 	return nil
 }
 
-func (s *testStore) RecordL3Heartbeat(_ context.Context, principalID, owner domain.ID, at time.Time) error {
+func (s *testStore) RecordL3Heartbeat(_ context.Context, member domain.ID, at time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	hb := s.tx.l3heartbeats[principalID]
+	hb := s.tx.l3heartbeats[member]
 	if hb.LastSeenAt.After(at) {
 		at = hb.LastSeenAt
 	}
-	hb.PrincipalID, hb.Owner, hb.LastSeenAt = principalID, owner, at
-	put(&s.tx.l3heartbeats, principalID, hb)
+	hb.MemberID, hb.LastSeenAt = member, at
+	put(&s.tx.l3heartbeats, member, hb)
 	return nil
 }
 
@@ -725,10 +725,6 @@ func (tx *testTx) NodeHeartbeat(_ context.Context, id domain.ID) (domain.NodeHea
 
 func (tx *testTx) NodeHeartbeats(context.Context) ([]domain.NodeHeartbeat, error) {
 	return ordered(tx.heartbeats), nil
-}
-
-func (tx *testTx) L3Heartbeat(_ context.Context, principalID domain.ID) (domain.L3Heartbeat, error) {
-	return get(tx.l3heartbeats, principalID)
 }
 
 func (tx *testTx) L3Heartbeats(context.Context) ([]domain.L3Heartbeat, error) {

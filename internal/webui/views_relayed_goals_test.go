@@ -69,7 +69,7 @@ func TestActivityRelayedGoalsPageAndTakeBack(t *testing.T) {
 			defer db.Close()
 
 			alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-			aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+			aliceL3 := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 			const aliceTok = "alice-browser-token"
 			svc := kernel.New(db, fixedRelayedClock{time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)}, &seqRelayedIDs{}, kernel.Config{
 				VerifyMessage: func(context.Context, domain.ID, string, string, time.Time) (bool, error) { return true, nil },
@@ -135,7 +135,7 @@ func TestActivityRelayedGoalsPageAndTakeBack(t *testing.T) {
 			browser.WaitSelector(t, `[data-section="relayed-goals"] [data-action="revert-relayed-goal"]`)
 
 			sectionText := browser.EvalString(t, `document.querySelector('[data-section="relayed-goals"]').innerText`)
-			for _, want := range []string{tc.want.heading, "Ship onboarding flow", "alice-l3", "alice", tc.want.button, tc.want.superseded} {
+			for _, want := range []string{tc.want.heading, "Ship onboarding flow", "alice (l3)", "alice", tc.want.button, tc.want.superseded} {
 				if !strings.Contains(sectionText, want) {
 					t.Errorf("relayed-goals section missing %q:\n%s", want, sectionText)
 				}

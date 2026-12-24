@@ -118,7 +118,7 @@ func TestOKRRestructureRequiresHuman(t *testing.T) {
 	d := f.create()
 	o2 := unwrap(f.svc.CreateObjective(ctx, owner, "Second", 5))(t)
 	kr2 := unwrap(f.svc.CreateKeyResult(ctx, owner, o2.ID, "Second result"))(t)
-	l3 := domain.Principal{ID: "lead", Kind: domain.PrincipalL3}
+	l3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 
 	for _, actor := range []domain.Principal{
 		{ID: "kernel", Kind: domain.PrincipalKernel}, {ID: "node", Kind: domain.PrincipalNode}, {ID: "run", Kind: domain.PrincipalRun},

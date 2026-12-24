@@ -226,7 +226,7 @@ function principalInfo(me) {
   const id = p.id || me?.auth?.owner || "";
   const kind = String(p.kind || "").toLowerCase();
   if (!id && !kind) return null;
-  return { id, kind, headless: Boolean(me?.auth?.scope?.headless_l3) };
+  return { id, kind };
 }
 
 // Give the longer demo notice its own row so it can wrap on phones.
@@ -263,7 +263,7 @@ function renderAuthBar() {
     return;
   }
   const kindClass = info.kind === "human" ? "pill pill-ok" : info.kind === "l3" ? "pill pill-relayed" : "pill pill-l0";
-  const kindLabel = info.headless ? "headless-l3" : (info.kind || "principal");
+  const kindLabel = info.kind || "principal";
   dom.authBar.append(
     el(
       "span",

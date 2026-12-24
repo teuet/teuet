@@ -417,7 +417,7 @@ func writeGenomeHistoryLine(b *strings.Builder, gv domain.GenomeVersion, asOf ti
 		rb = fmt.Sprintf("  rolled_back_from=v%d", *gv.RolledBackFrom)
 	}
 	fmt.Fprintf(b, "  v%d  %s  sha=%s  by=%s%s%s  %s\n",
-		gv.Version, gv.Label, shortHash(gv.SHA256), gv.CreatedBy.ID, active, rb, relativeTime(gv.CreatedAt, asOf))
+		gv.Version, gv.Label, shortHash(gv.SHA256), gv.CreatedBy, active, rb, relativeTime(gv.CreatedAt, asOf))
 }
 
 func formatProposal(p domain.Proposal, now time.Time) string {

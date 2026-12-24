@@ -56,13 +56,11 @@ func newPlannerFixture(t *testing.T) *plannerFixture {
 	f := &plannerFixture{t: t, path: filepath.Join(t.TempDir(), "ledger.db"), at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	f.restart()
 	t.Cleanup(func() { f.Close() })
-	for _, p := range []domain.Principal{alice, {ID: "bob", Kind: domain.PrincipalHuman}, {ID: "planner", Kind: domain.PrincipalL3}} {
-		member := p.ID
-		if p.Kind == domain.PrincipalL3 {
-			member = alice.ID
-		}
-		issuer := domain.Principal{ID: member, Kind: domain.PrincipalHuman}
-		require(f.svc.IssueToken(t.Context(), issuer, kernel.IssueTokenRequest{Principal: p, Owner: member, TokenHash: api.TokenHash(string(p.ID))}))(t)
+	for raw, p := range map[string]domain.Principal{
+		"alice": alice, "bob": {ID: "bob", Kind: domain.PrincipalHuman}, "planner": {ID: alice.ID, Kind: domain.PrincipalL3},
+	} {
+		issuer := domain.Principal{ID: p.ID, Kind: domain.PrincipalHuman}
+		require(f.svc.IssueToken(t.Context(), issuer, kernel.IssueTokenRequest{Principal: p, Owner: p.ID, TokenHash: api.TokenHash(raw)}))(t)
 	}
 	return f
 }

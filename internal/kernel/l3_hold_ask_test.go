@@ -262,7 +262,7 @@ func TestGrantedL3RetriesReworkBudget(t *testing.T) {
 		t.Helper()
 		f := newL3HoldFixture(t)
 		d := f.createDossier(t)
-		l3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+		l3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 		unwrap(f.svc.IssueToken(f.ctx, owner, IssueTokenRequest{
 			Principal: l3, Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("alice-l3-token")),
 		}))(t)
@@ -415,7 +415,7 @@ func TestGrantedL3RetriesReworkBudget(t *testing.T) {
 func TestCallerCannotForgeKernelRootCause(t *testing.T) {
 	f := newL3HoldFixture(t)
 	d := f.createDossier(t)
-	l3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	l3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 	unwrap(f.svc.IssueToken(f.ctx, owner, IssueTokenRequest{
 		Principal: l3, Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("alice-l3-token")),
 	}))(t)
@@ -546,12 +546,12 @@ func TestL3RetriesEscalatedHold(t *testing.T) {
 		t.Run(prefix, func(t *testing.T) {
 			f := newL3HoldFixture(t)
 			d := f.createDossier(t)
-			aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+			aliceL3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 			unwrap(f.svc.IssueToken(f.ctx, owner, IssueTokenRequest{
 				Principal: aliceL3, Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("alice-l3-token")),
 			}))(t)
 			bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
-			bobL3 := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
+			bobL3 := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
 			unwrap(f.svc.IssueToken(f.ctx, bob, IssueTokenRequest{
 				Principal: bobL3, Owner: bob.ID, TokenHash: domain.SHA256Hex([]byte("bob-l3-token")),
 			}))(t)

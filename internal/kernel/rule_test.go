@@ -50,7 +50,7 @@ func newRuleFixtureAt(t *testing.T, path string) *ruleTestFixture {
 		clock: clock,
 		ids:   ids,
 		owner: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman},
-		l3:    domain.Principal{ID: "bob", Kind: domain.PrincipalL3},
+		l3:    domain.Principal{ID: "alice", Kind: domain.PrincipalL3},
 		node:  domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode},
 	}
 	notify := inbox.NotifyFunc(func(_ context.Context, _ domain.InboxTier, text string) (bool, string, error) {

@@ -265,7 +265,10 @@ func TestStricterCheckBySupervisorLooserChangeByThePerson(t *testing.T) {
 		equal(t, "waits for the person", unwrap(f.svc.EvolutionView(ctx))(t).ProposalBlockers[p.ID], "awaiting approval by alice")
 		for _, other := range []domain.Principal{f.l3, carol} {
 			if err := approve(other, p); !errors.Is(err, ErrForbidden) {
-				t.Fatalf("%s approved %+v: %v", other.ID, diff, err)
+				t.Fatalf("%s approved %+v: %v", other, diff, err)
+			}
+			if _, err := f.svc.RejectProposal(ctx, other, RejectProposalRequest{ProposalID: p.ID, Reason: "no"}); !errors.Is(err, ErrForbidden) {
+				t.Fatalf("%s rejected %+v: %v", other, diff, err)
 			}
 		}
 		_, err = f.svc.RejectProposal(ctx, f.owner, RejectProposalRequest{ProposalID: p.ID, Reason: "no"})

@@ -185,7 +185,7 @@ func TestSecondRefusalAsksThePerson(t *testing.T) {
 		return err
 	})
 
-	l3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	l3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 	unwrap(f.svc.IssueToken(f.ctx, owner, IssueTokenRequest{
 		Principal: l3, Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("alice-l3-token")),
 	}))(t)

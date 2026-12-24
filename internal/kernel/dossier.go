@@ -295,22 +295,6 @@ func (s *service) CreateDossier(ctx context.Context, actor domain.Principal, dra
 	})
 }
 
-func (c command) l3TokenOwner(fallback domain.ID) (domain.ID, error) {
-	if c.actor.Kind != domain.PrincipalL3 {
-		return fallback, nil
-	}
-	tokens, err := c.tx.Tokens(c.ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	for _, token := range tokens {
-		if token.Principal == c.actor {
-			return token.Owner, nil
-		}
-	}
-	return fallback, nil
-}
-
 func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error) {
 	if draft.Priority < 0 {
 		return domain.Dossier{}, invalid("priority must be nonnegative")
@@ -322,11 +306,7 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 		return domain.Dossier{}, err
 	}
 	if c.actor.Kind == domain.PrincipalL3 {
-		owner, err := c.l3TokenOwner(draft.Owner)
-		if err != nil {
-			return domain.Dossier{}, err
-		}
-		draft.Owner = owner
+		draft.Owner = c.actor.ID
 	}
 	if strings.TrimSpace(string(draft.Owner)) == "" || draft.Owner == l0.ID {
 		return domain.Dossier{}, invalid("dossier requires a human owner")
@@ -533,8 +513,17 @@ func (c command) setting(held *domain.Setting, kr domain.ID, set domain.Setting)
 			return nil, ErrForbidden
 		}
 	}
+	if held != nil {
+		byMember, err := store.ByMember(c.ctx, c.tx)
+		if err != nil {
+			return nil, err
+		}
+		author := *held
+		author.By = byMember(held.By)
+		held = &author
+	}
 	if !held.Yields(c.actor) {
-		return nil, invalid(fmt.Sprintf("%s set this at %s and it stays: %s", held.By.ID, held.At.Format(time.RFC3339), cmp.Or(held.Reason, "no reason given")))
+		return nil, invalid(fmt.Sprintf("%s set this at %s and it stays: %s", held.By, held.At.Format(time.RFC3339), cmp.Or(held.Reason, "no reason given")))
 	}
 	reason, _ := domain.RedactText(strings.TrimSpace(set.Reason))
 	return &domain.Setting{By: c.actor, At: c.at, Reason: reason, Pin: set.Pin}, nil

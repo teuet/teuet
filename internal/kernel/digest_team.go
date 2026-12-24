@@ -64,7 +64,7 @@ func (c command) sweepRelayedDigests() error {
 			if err != nil {
 				return err
 			}
-			summary := fmt.Sprintf("Policy %s updated by %s", row.EntityID, row.Actor.ID)
+			summary := fmt.Sprintf("Policy %s updated by %s", row.EntityID, row.Actor)
 			if row.Detail.ReasonCode != "" {
 				summary += " (" + row.Detail.ReasonCode + ")"
 			}

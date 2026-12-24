@@ -46,8 +46,8 @@ func newWorkRequestFixture(t *testing.T, bobHasSup bool) *workRequestFixture {
 	wf := &workRequestFixture{
 		alice:    domain.Principal{ID: "alice", Kind: domain.PrincipalHuman},
 		bob:      domain.Principal{ID: "bob", Kind: domain.PrincipalHuman},
-		aliceSup: domain.Principal{ID: "l3-alice", Kind: domain.PrincipalL3},
-		bobSup:   domain.Principal{ID: "l3-bob", Kind: domain.PrincipalL3},
+		aliceSup: domain.Principal{ID: "alice", Kind: domain.PrincipalL3},
+		bobSup:   domain.Principal{ID: "bob", Kind: domain.PrincipalL3},
 	}
 	f := newFixture(t)
 	s := f.svc.(*service)
@@ -127,8 +127,8 @@ func TestWorkRequestFlows(t *testing.T) {
 			},
 		}))(t)
 		equal(t, "supervisor-first routing", ask.SupervisorSince != nil, true)
-		if !strings.Contains(ask.Question, "alice") || !strings.Contains(ask.Question, "bob") || !strings.Contains(ask.Question, "Export dashboard") {
-			t.Fatalf("question %q must name people and item title", ask.Question)
+		if !strings.HasPrefix(ask.Question, "alice (supervisor) asks bob ") || !strings.Contains(ask.Question, "Export dashboard") {
+			t.Errorf("question %q must name the supervisor and item title", ask.Question)
 		}
 
 		// Alice's item shows it waits for Bob's answer.
@@ -160,8 +160,8 @@ func TestWorkRequestFlows(t *testing.T) {
 			AskID: ask.ID, Option: "accept", KRID: wf.bobKR.ID,
 		}))(t)
 		equal(t, "ask answered", answered.State, domain.AskAnswered)
-		if !strings.Contains(answered.AnswerSummary, "bob") || !strings.Contains(answered.AnswerSummary, "alice") || !strings.Contains(answered.AnswerSummary, "Export dashboard") {
-			t.Fatalf("answer summary %q must name people and titles", answered.AnswerSummary)
+		if !strings.HasPrefix(answered.AnswerSummary, "bob (supervisor) accepted ") || !strings.Contains(answered.AnswerSummary, "alice") || !strings.Contains(answered.AnswerSummary, "Export dashboard") {
+			t.Errorf("answer summary %q must name the supervisor and item title", answered.AnswerSummary)
 		}
 
 		// Alice's item now depends on Bob's newly created item and waits on deps.
@@ -185,8 +185,8 @@ func TestWorkRequestFlows(t *testing.T) {
 		// Alice's supervisor is woken with the answer notice.
 		aliceWoke := unwrap(wf.svc.WaitInbox(ctx, wf.aliceSup, WaitInboxRequest{Cursor: beforeAnswer}))(t)
 		equal(t, "alice supervisor got answer notice", len(aliceWoke.Notices), 1)
-		if !strings.Contains(aliceWoke.Notices[0].Text, "bob") || !strings.Contains(aliceWoke.Notices[0].Text, "Export dashboard") {
-			t.Fatalf("notice text %q missing names/title", aliceWoke.Notices[0].Text)
+		if !strings.HasPrefix(aliceWoke.Notices[0].Text, "bob (supervisor) accepted ") || !strings.Contains(aliceWoke.Notices[0].Text, "Export dashboard") {
+			t.Errorf("notice text %q missing supervisor or item title", aliceWoke.Notices[0].Text)
 		}
 	})
 
@@ -207,7 +207,7 @@ func TestWorkRequestFlows(t *testing.T) {
 			Goal:   "Export invoices as JSON",
 			Checks: []domain.Check{{ID: "c2", Kind: domain.CheckProbe, Spec: "go test ./json/...", Required: true}},
 		}))(t)
-		for _, want := range []string{"with changes", "Export invoices as CSV", "Export invoices as JSON", "go test ./csv/...", "go test ./json/..."} {
+		for _, want := range []string{"bob (supervisor) accepted", "with changes", "Export invoices as CSV", "Export invoices as JSON", "go test ./csv/...", "go test ./json/..."} {
 			if !strings.Contains(answered.AnswerSummary, want) {
 				t.Errorf("summary %q missing %q", answered.AnswerSummary, want)
 			}
@@ -236,8 +236,8 @@ func TestWorkRequestFlows(t *testing.T) {
 			AskID: ask.ID, Option: "refuse", Reason: "Search index belongs to platform team",
 		}))(t)
 		equal(t, "refused state", answered.State, domain.AskAnswered)
-		if !strings.Contains(answered.AnswerSummary, "Search index belongs to platform team") || !strings.Contains(answered.AnswerSummary, "Search UI") {
-			t.Fatalf("refusal summary %q missing reason or title", answered.AnswerSummary)
+		if !strings.HasPrefix(answered.AnswerSummary, "bob (supervisor) refused ") || !strings.Contains(answered.AnswerSummary, "Search index belongs to platform team") || !strings.Contains(answered.AnswerSummary, "Search UI") {
+			t.Errorf("refusal summary %q missing supervisor, reason, or title", answered.AnswerSummary)
 		}
 		updated := wf.dossier(aliceItem.ID)
 		equal(t, "no dependency added", len(updated.DependsOn), 0)
@@ -255,13 +255,13 @@ func TestWorkRequestFlows(t *testing.T) {
 		wf.db.tx.dossiers[bobItem.ID] = d
 
 		cursor := wf.latestCursor(t)
-		backAsk := unwrap(wf.svc.OpenAsk(ctx, wf.alice, AskRequest{
+		backAsk := unwrap(wf.svc.OpenAsk(ctx, wf.aliceSup, AskRequest{
 			Work: &domain.WorkRequest{BackDossierID: bobItem.ID, Reason: "Missing pagination header"},
 		}))(t)
 		equal(t, "back ask addressed to bob", backAsk.Addressee, wf.bob.ID)
 		equal(t, "back ask options", slices.Equal(backAsk.Options, []string{"change", "open_item", "explain"}), true)
-		if !strings.Contains(backAsk.Question, "alice") || !strings.Contains(backAsk.Question, "bob") || !strings.Contains(backAsk.Question, "Export API") {
-			t.Fatalf("back question %q must name people and title", backAsk.Question)
+		if !strings.HasPrefix(backAsk.Question, "alice (supervisor) reports that bob") || !strings.Contains(backAsk.Question, "Export API") {
+			t.Errorf("back question %q must name the supervisor and item title", backAsk.Question)
 		}
 
 		// Sweep must not withdraw the back Ask as obsolete even though bobItem is confirmed.
@@ -280,8 +280,8 @@ func TestWorkRequestFlows(t *testing.T) {
 			AskID: backAsk.ID, Option: "explain", Reason: "Cursor is returned in X-Next-Page",
 		}))(t)
 		equal(t, "back ask answered", answered.State, domain.AskAnswered)
-		if !strings.Contains(answered.AnswerSummary, "Export API") || !strings.Contains(answered.AnswerSummary, "X-Next-Page") {
-			t.Fatalf("back answer summary %q missing title or reason", answered.AnswerSummary)
+		if !strings.HasPrefix(answered.AnswerSummary, "bob (supervisor) answered ") || !strings.Contains(answered.AnswerSummary, "Export API") || !strings.Contains(answered.AnswerSummary, "X-Next-Page") {
+			t.Errorf("back answer summary %q missing supervisor, title, or reason", answered.AnswerSummary)
 		}
 	})
 

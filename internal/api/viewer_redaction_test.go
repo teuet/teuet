@@ -253,8 +253,8 @@ func TestDemoAliasesMemberHandles(t *testing.T) {
 	if _, err := f.svc.UpsertMember(t.Context(), f.owner, kernel.UpsertMemberRequest{MemberID: f.owner.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.IssueToken(t.Context(), f.owner, kernel.IssueTokenRequest{
-		Principal: domain.Principal{ID: "bob", Kind: domain.PrincipalL3}, Owner: f.owner.ID, TokenHash: TokenHash("bob-secret"),
+	if _, err := f.svc.IssueToken(t.Context(), domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}, kernel.IssueTokenRequest{
+		Principal: domain.Principal{ID: "bob", Kind: domain.PrincipalL3}, Owner: "bob", TokenHash: TokenHash("bob-secret"),
 	}); err != nil {
 		t.Fatal(err)
 	}

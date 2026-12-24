@@ -27,9 +27,18 @@ const (
 )
 
 // Principal identifies the actor after authentication. It contains no credentials (SPEC §9.1–§9.2).
+// A supervisor has the ID of its member, so only Kind tells the two apart.
 type Principal struct {
 	ID   ID            `json:"id"`
 	Kind PrincipalKind `json:"kind"`
+}
+
+// String names p in a text, where a supervisor must not read like its member.
+func (p Principal) String() string {
+	if p.Kind == PrincipalL3 {
+		return string(p.ID) + " (supervisor)"
+	}
+	return string(p.ID)
 }
 
 // Clock supplies UTC command time for reproducible decisions (SPEC §1.3 K2).

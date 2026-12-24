@@ -15,7 +15,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-var supervisor = domain.Principal{ID: "supervisor", Kind: domain.PrincipalL3}
+var supervisor = domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 
 type l2Fixture struct {
 	l3HoldFixture
@@ -418,7 +418,7 @@ func TestL2ClosesACheckThatPassesAgain(t *testing.T) {
 			}))(t)
 			if tc.granted {
 				put(&ff.db.tx.grants, "grant", domain.AuthorizationGrant{
-					ID: "grant", HumanID: owner.ID, GranteeID: "supervisor", Scope: "acceptance",
+					ID: "grant", HumanID: owner.ID, GranteeID: owner.ID, Scope: "acceptance",
 					CreatedAt: ff.clock.at,
 				})
 			}

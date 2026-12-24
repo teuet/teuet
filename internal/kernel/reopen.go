@@ -79,13 +79,10 @@ func validateReopenInputs(rawReason string, rawEvidence []string) (string, []str
 // requireCanReopen allows a person who may decide on the item (its owner or their deputy),
 // the supervisor (L3) of its owner, and L0. Never L2 or a worker (SPEC §3.2).
 func (c command) requireCanReopen(d domain.Dossier) error {
-	switch c.actor.Kind {
-	case domain.PrincipalKernel:
+	if c.actor == l0 || canPlan(c.actor) && c.actor.ID == d.Owner {
 		return nil
-	case domain.PrincipalHuman:
-		if c.actor.ID == d.Owner {
-			return nil
-		}
+	}
+	if c.actor.Kind == domain.PrincipalHuman {
 		member, err := c.tx.TeamMember(c.ctx, d.Owner)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
@@ -93,19 +90,8 @@ func (c command) requireCanReopen(d domain.Dossier) error {
 		if err == nil && member.DeputyID != nil && *member.DeputyID == c.actor.ID {
 			return nil
 		}
-		return ErrForbidden
-	case domain.PrincipalL3:
-		owner, err := resolveL3Owner(c.ctx, c.tx, c.actor, "", c.at)
-		if err != nil {
-			return err
-		}
-		if owner == d.Owner {
-			return nil
-		}
-		return ErrForbidden
-	default:
-		return ErrForbidden
 	}
+	return ErrForbidden
 }
 
 // reopen moves a confirmed item back to running on a new intent revision with the same goal and

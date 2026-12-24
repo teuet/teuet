@@ -1,7 +1,7 @@
 // Activity: reverse-chronological feed (grouped by day, filterable, live-patched) plus Decisions.
 import * as api from '../lib/api.js';
 import { getTeam } from '../lib/api.js';
-import { shortID, fmtTime, fmtRelative, zoneAbbr } from '../lib/format.js';
+import { isHuman, shortID, fmtTime, fmtRelative, zoneAbbr } from '../lib/format.js';
 import { sync } from '../lib/live.js';
 import { t } from '../lib/i18n.js';
 import { cached, setPrincipal } from '../lib/swr.js';
@@ -535,7 +535,7 @@ function extras(st) {
 function applyFeed(fs, data) {
   const animate = fs.painted;
   fs.data = data;
-  fs.principal = fs.ctx?.me?.auth?.principal?.id || '';
+  fs.principal = isHuman(fs.ctx?.me) ? fs.ctx.me.auth.principal.id : '';
   fs.titles = new Map(data.titles);
   fs.page.removeAttribute('data-updating');
   fs.page.querySelector('[data-region="error"]')?.remove();

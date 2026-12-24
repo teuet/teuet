@@ -164,7 +164,7 @@ Each member's L3 works on that member's machine and quota. Sharing quota or runn
 
 Only an item's owner, their own supervisor, L2, and L0 rules may change an item. State-mutating steers use optimistic concurrency (`base_rev` compare-and-swap); stale writes are rejected with the intervening diff. Remarks from others stay on the item without entering run briefs or reaching running workers, and notify the owner's supervisor (or the owner when there is none).
 
-Before irreversible side effects run, L0 executes a final constraint re-check (for example, blocking a release if the shard was just paused). Where members share capacity, human-set Objective priority decides who goes first. Each member configures a timezone, a deputy, and optionally a restricted headless L3 for offline continuity.
+Before irreversible side effects run, L0 executes a final constraint re-check (for example, blocking a release if the shard was just paused). Where members share capacity, human-set Objective priority decides who goes first. Each member configures a timezone and a deputy.
 
 A member's L3 can be hosted, so that it keeps working when the terminal is closed. They can attach and type into it anytime (SPEC §8.3).
 

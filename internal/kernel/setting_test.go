@@ -10,8 +10,7 @@ import (
 
 func TestWhoMayChangeAnOrder(t *testing.T) {
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	l3 := domain.Principal{ID: "supervisor", Kind: domain.PrincipalL3}
-	peer := domain.Principal{ID: "other-supervisor", Kind: domain.PrincipalL3}
+	l3 := domain.Principal{ID: alice.ID, Kind: domain.PrincipalL3}
 	l2 := domain.Principal{ID: "coordinator-run", Kind: domain.PrincipalRun}
 	for _, tc := range []struct {
 		name   string
@@ -24,20 +23,13 @@ func TestWhoMayChangeAnOrder(t *testing.T) {
 		{"person keeps from coordinator", alice, false, l2, false},
 		{"person changes own", alice, true, alice, true},
 		{"supervisor default yields to coordinator", l3, false, l2, true},
-		{"supervisor default yields to supervisor", l3, false, peer, true},
 		{"pin holds against coordinator", l3, true, l2, false},
-		{"pin holds against supervisor", l3, true, peer, false},
 		{"pin yields to its author", l3, true, l3, true},
 		{"pin yields to person", l3, true, alice, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			ctx := t.Context()
-			for _, sup := range []domain.Principal{l3, peer} {
-				unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
-					Owner: alice.ID, Principal: sup, TokenHash: domain.SHA256Hex([]byte(sup.ID)),
-				}))(t)
-			}
 			put(&f.db.tx.runs, l2.ID, domain.Run{ID: l2.ID, Role: domain.RunCoordinator, ShardKey: "KR:" + string(f.kr.ID) + "#1", LeaseEpoch: 1, QueuedAt: f.clock.at})
 			createOwned := func() domain.Dossier {
 				draft := f.draft()
@@ -62,6 +54,18 @@ func TestWhoMayChangeAnOrder(t *testing.T) {
 			equal(t, "goal revision", f.dossier(later.ID).Intent.Rev, later.Intent.Rev)
 		})
 	}
+
+	t.Run("a limit and the supervisor of somebody else", func(t *testing.T) {
+		f := newFixture(t)
+		ctx := t.Context()
+		peer := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
+		check(t, f.svc.SetRunLimit(ctx, l3, f.kr.ID, new(1), domain.Setting{}))
+		check(t, f.svc.SetRunLimit(ctx, peer, f.kr.ID, new(2), domain.Setting{Pin: true}))
+		err := f.svc.SetRunLimit(ctx, l3, f.kr.ID, new(3), domain.Setting{})
+		if err == nil || !strings.Contains(err.Error(), "bob (supervisor) set this") {
+			t.Fatalf("a pinned limit of another supervisor changed: %v", err)
+		}
+	})
 
 	t.Run("coordinator stays in its key result", func(t *testing.T) {
 		f := newFixture(t)

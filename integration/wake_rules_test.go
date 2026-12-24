@@ -492,7 +492,7 @@ func TestCancelledItemTriggersNoRule(t *testing.T) {
 	t.Parallel()
 	f := newRuleFleet(t)
 	f.mustLease(alice, domain.RunWorker)
-	supervisor := domain.Principal{ID: "l3-alice", Kind: domain.PrincipalL3}
+	supervisor := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 	issueTeamToken(t, f.l0, supervisor, owner.ID, "l3-alice-token", domain.TokenScope{})
 	f.cancel(supervisor, f.d.ID)
 	f.restart()

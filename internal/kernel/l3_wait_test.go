@@ -295,7 +295,7 @@ func TestL3WaitSummaryContentsAndRestartCursor(t *testing.T) {
 				},
 			},
 			{
-				EventID: f.ids.NewID(), At: now, Actor: domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}, Kind: domain.EventDossierSteered,
+				EventID: f.ids.NewID(), At: now, Actor: domain.Principal{ID: "alice", Kind: domain.PrincipalL3}, Kind: domain.EventDossierSteered,
 				EntityKind: domain.EntityDossier, EntityID: dRoute.ID, DossierID: &dRoute.ID,
 				Detail: domain.EventDetail{
 					ReasonCode: "route",

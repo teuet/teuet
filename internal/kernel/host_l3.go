@@ -94,16 +94,12 @@ func (s *service) L3Status(ctx context.Context, actor domain.Principal) (domain.
 	}
 	return read(ctx, s.db, func(r store.Reader) (domain.HostedL3Lease, error) {
 		at := utc(s.clock.Now())
-		member, err := resolveL3Owner(ctx, r, actor, "", at)
-		if err != nil {
-			return domain.HostedL3Lease{}, err
-		}
-		lease, err := l3Lease(ctx, r, member)
+		lease, err := l3Lease(ctx, r, actor.ID)
 		if err != nil {
 			return lease, err
 		}
 		lease.ProofHash, lease.Instance = "", ""
-		hb, err := r.HostedL3Heartbeat(ctx, member)
+		hb, err := r.HostedL3Heartbeat(ctx, actor.ID)
 		if errors.Is(err, store.ErrNotFound) {
 			return lease, nil
 		}
@@ -220,11 +216,7 @@ func (c command) plannerLease(planning bool) (*domain.HostedL3Lease, error) {
 		// Keep the member for journal ownership without granting a lease to renew.
 		return &domain.HostedL3Lease{MemberID: c.actor.ID}, nil
 	}
-	member, err := resolveL3Owner(c.ctx, c.tx, c.actor, "", c.at)
-	if err != nil {
-		return nil, err
-	}
-	lease, err := l3Lease(c.ctx, c.tx, member)
+	lease, err := l3Lease(c.ctx, c.tx, c.actor.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +231,7 @@ func (c command) plannerLease(planning bool) (*domain.HostedL3Lease, error) {
 		return nil, ErrStaleEpoch
 	}
 	if lease.Mode == domain.L3Hosted {
-		if err := c.liveHost(lease.NodeID, member, lease.Instance); err != nil {
+		if err := c.liveHost(lease.NodeID, lease.MemberID, lease.Instance); err != nil {
 			return nil, err
 		}
 	}

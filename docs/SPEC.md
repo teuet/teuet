@@ -90,7 +90,7 @@ Exactly five core objects exist. Adding a sixth REQUIRES removing one (§15).
 | Field | Type | Notes |
 |---|---|---|
 | `id`, `kr_id` | id, ref<KR> | Exactly one KR. |
-| `owner` | principal (human) | Sole human with change authority (§7.1). For an item an L3 creates, L0 sets the L3's registered owner whatever owner was requested. |
+| `owner` | principal (human) | Sole human with change authority (§7.1). For an item an L3 creates, L0 sets the L3's member whatever owner was requested. |
 | `rev` | int | Incremented by every state-mutating change; target of `base_rev` CAS. |
 | `intent` | object | `{intent_rev, goal, acceptance:[]Check, design_first?, sha256}`. A change makes a new `intent_rev` and hash and needs no approval. `design_first` resets to `false` on each new goal revision unless given again. |
 | `acceptance[]` | Check | `{id, kind:enum{probe,mutation,human,review}, spec, required, fail_on_base, rule_id?}`; see below. |
@@ -191,7 +191,7 @@ An artifact is tied to items by separate links (`artifact_sha256`, `dossier_id`,
 | `verdict`, `verdict:<decision>` | A delegated verdict that never closes an item |
 | `acceptance`, `acceptance except <name>,<name>` | An `l3-delegated` approve that satisfies required `human` checks and closes merged items, except the listed task types or tags (an empty or malformed list is refused); the L3's answers to Asks (§4.5) |
 
-A grant also covers older items whose `owner` is its grantee. Whatever a grant says, items that `DeriveRisk` calls `irreversible` (task types `deploy`, `migration`, `release`, `publish`, `purchase`, or an irreversible side effect) and `authorization` or `irreversible_risk` Asks stay with the human. A delegated approval carries no `human_intervention` mark, names the L3 and the grant in the item view and evidence, stands in the daily digest, and can be denied by the owner within 7 days (§7.5).
+`grantee` is the member whose supervisor may use the grant. A grant covers only items of the person who gave it, also older ones that name the person's supervisor as `owner`. Whatever a grant says, items that `DeriveRisk` calls `irreversible` (task types `deploy`, `migration`, `release`, `publish`, `purchase`, or an irreversible side effect) and `authorization` or `irreversible_risk` Asks stay with the human. A delegated approval carries no `human_intervention` mark, names the L3 and the grant in the item view and evidence, stands in the daily digest, and can be denied by the owner within 7 days (§7.5).
 
 Invariants: **V1** only a human token can produce `provenance=human`. **V2** a verdict whose provenance requirements are unmet MUST be rejected, not downgraded silently.
 
@@ -639,7 +639,7 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 | `ready_unrunnable` | Ready for 15 min without an eligible node or runtime, unless waiting for a known quota reset; it MUST name the cause |
 | `dispatch_stall` | A run queued for 15 min without a lease, one alert per role; not while every pool for it has a scheduled retry or one returns soon (§8.5) |
 | `run_silent` | A leased, heartbeating run without a runtime event or verifier output for 20 min, unless its pool is in a retry window (§8.5); one alert per pool |
-| `l3_absent` | A person has an open P0/P1 Ask, and their L3 has made no authenticated call for 2 h; one never seen counts once the oldest such Ask is 2 h old. Only for persons who ever had an L3 principal. A hosted session seen within 2 h, started and without an unavailable reason, counts as present; §7.6 uses the same rule. P0 to the person, and P1 to their deputy |
+| `l3_absent` | A person has an open P0/P1 Ask, and their L3 has made no authenticated call for 2 h; one never seen counts once the oldest such Ask is 2 h old. Only for persons who ever had an L3 token. A hosted session seen within 2 h, started and without an unavailable reason, counts as present; §7.6 uses the same rule. P0 to the person, and P1 to their deputy |
 | `node_lost` | `node.lost` for 10 min, not draining. P1 to the node's owner |
 | `node_flapping` | `node.lost` 3 or more times within 1 h. P1 to the node's owner |
 | `node_duplicate` | A superseded instance of a node ID still heartbeats, not draining, beside a live current one more than 5 min after the first change (§8.1). P0 to the node's owner; ends once one instance has been alone for a full lease TTL |
@@ -775,7 +775,7 @@ Observations record from ledger seeding, from which the **2-week** shadow window
 
 ### 7.1 Ownership, steers, remarks and transfer
 
-**Who may change an item.** Its owner; the supervisor whose active token belongs to that owner; L2 and the rules of L0 within their limits. One kernel check decides this for every command that changes or removes an item: every steer scope but a plain remark, `order`, `limit` on its KR, `first`, title, due date, `move`, `fold`, `okr prune --apply`, and claiming work for it. L0 refuses anyone else, writes nothing, and names the owner and `teuet ask request`. Verdicts, reviews, audit findings, rechecks and grants judge an item without changing it. An item may depend on another person's.
+**Who may change an item.** Its owner; the owner's supervisor; L2 and the rules of L0 within their limits. One kernel check decides this for every command that changes or removes an item: every steer scope but a plain remark, `order`, `limit` on its KR, `first`, title, due date, `move`, `fold`, `okr prune --apply`, and claiming work for it. L0 refuses anyone else, writes nothing, and names the owner and `teuet ask request`. Verdicts, reviews, audit findings, rechecks and grants judge an item without changing it. An item may depend on another person's.
 
 **Work requests.** `teuet ask request --to <member> [--for <item>] --goal "…" [--check "…"]` opens a supervisor-first Ask with a draft item, at most one open per item and member; `--for` holds the requester's item on the answer.
 - The addressee's supervisor answers, or the person when there is none or when it concerns spending, irreversible work or goal changes (`--to-owner`).
@@ -839,9 +839,9 @@ Delivery runs the notifier command (§12.1); each request names the `recipient` 
 
 ### 7.6 Delegates and offline continuity
 - Each human sets a time zone, a **deputy** to whom Ask timeouts MAY route, and optionally `notification_prefs.quiet`, a local `"HH:MM-HH:MM"` window that may wrap past midnight. It holds P1 and FYI items, never a P0 push (§7.4).
-- An OPTIONAL restricted headless L3 as offline fallback MAY handle non-irreversible escalations; it MUST NOT issue irreversible authorizations, create KRs, or produce `human`/`human-relayed` verdicts.
+- Each member has exactly one supervisor. Its principal has the member's ID and the kind `l3`, and every text that names it says so (`alice (supervisor)`). Only authentication (§9.2) leads from a token to the member. Rows of earlier versions may hold another name of the supervisor; they stay as they are and are read as that member's.
 - L0 generates an L3 brief on demand (open escalations, findings, Asks, KR progress) from which a fresh session resumes.
-- Every authenticated call of an L3 sets its `last_seen_at`, unaudited. The Fleet view shows each member's L3 as **active**, **idle** (after 2 h, as in §5.1) or **not connected**; any headless L3 of the member counts.
+- Every authenticated call of an L3 sets its `last_seen_at`, unaudited. The Fleet view shows each member's L3 as **active**, **idle** (after 2 h, as in §5.1) or **not connected**.
 
 ### 7.7 Ledger selection and onboarding
 
@@ -1321,9 +1321,8 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 
 ## 16. Open questions
 1. Calibration of complexity tiers and initial defaults (Appendix A) from live data.
-2. Scope of the optional headless L3 beyond non-irreversible escalations.
-3. When, if ever, to stabilize the visualization data contract as an external protocol.
-4. Per-vendor terms governing `team_pool` quota sharing.
+2. When, if ever, to stabilize the visualization data contract as an external protocol.
+3. Per-vendor terms governing `team_pool` quota sharing.
 
 ---
 

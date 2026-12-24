@@ -41,8 +41,8 @@ func TestKernelJoinConsumesOnlyTheAuthenticatedInvite(t *testing.T) {
 	nodeHash := domain.SHA256Hex([]byte("joined node"))
 	req := JoinRequest{
 		MemberID: "teammate", Timezone: "Asia/Tokyo", HumanTokenHash: domain.SHA256Hex([]byte("joined human")),
-		L3PrincipalID: teamL3.ID, L3TokenHash: &l3Hash, HeadlessL3: true,
-		Node: &RegisterNodeRequest{ID: "team-node", TokenHash: nodeHash, Runtimes: []string{"runtime"}},
+		L3TokenHash: &l3Hash,
+		Node:        &RegisterNodeRequest{ID: "team-node", TokenHash: nodeHash, Runtimes: []string{"runtime"}},
 	}
 	f.db.tx.genomes = map[domain.GenomeTrack]domain.GenomeVersion{
 		domain.TrackRouterState: {Track: domain.TrackRouterState, Version: 1, Label: "router-v1"},
@@ -64,8 +64,7 @@ func TestKernelJoinConsumesOnlyTheAuthenticatedInvite(t *testing.T) {
 	equal(t, "member timezone", result.Member.Timezone, "Asia/Tokyo")
 	nodeAuth := unwrap(f.svc.AuthenticateToken(ctx, nodeHash))(t)
 	equal(t, "legacy node principal", nodeAuth.Principal, domain.Principal{ID: result.Node.ID, Kind: domain.PrincipalNode})
-	l3Auth := unwrap(f.svc.AuthenticateToken(ctx, l3Hash))(t)
-	equal(t, "headless L3 scope", l3Auth.Scope.HeadlessL3, true)
+	equal(t, "supervisor principal", unwrap(f.svc.AuthenticateToken(ctx, l3Hash))(t).Principal, domain.Principal{ID: "teammate", Kind: domain.PrincipalL3})
 	_, err = f.svc.Join(ctx, auth.Principal, req)
 	wantTeamError(t, err, ErrForbidden)
 	_, err = f.svc.AuthenticateToken(ctx, first.TokenHash)

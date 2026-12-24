@@ -90,9 +90,12 @@ func (c command) verifyVerdict(req VerdictRequest, d domain.Dossier, verify func
 	if err != nil {
 		return nil, err
 	}
-	allowed := grantCovers(grant, c.actor.ID, d, c.at)
+	allowed, err := c.grantCovers(grant, c.actor, d, c.at)
+	if err != nil {
+		return nil, err
+	}
 	if grant.Scope != "verdict" && grant.Scope != "verdict:"+string(req.Decision) {
-		if allowed, err = c.grantAccepts(grant, c.actor.ID, d, c.at); err != nil {
+		if allowed, err = c.grantAccepts(grant, c.actor, d, c.at); err != nil {
 			return nil, err
 		}
 		allowed = allowed && req.Decision == domain.DecisionApprove
@@ -124,16 +127,19 @@ func (c command) verdictGrantsAcceptance(v domain.Verdict, d domain.Dossier) (bo
 	if err != nil {
 		return false, err
 	}
-	return c.grantAccepts(grant, v.Principal.ID, d, v.CreatedAt)
+	return c.grantAccepts(grant, v.Principal, d, v.CreatedAt)
 }
 
 // grantAccepts holds the one set of conditions under which an acceptance grant lets its
 // grantee's approval confirm item d at time at (SPEC §7.5): grantee, owner, repositories,
 // expiry, revocation, exclusions, no irreversible item, no open owner-only Ask.
-func (c command) grantAccepts(grant domain.AuthorizationGrant, grantee domain.ID, d domain.Dossier, at time.Time) (bool, error) {
+func (c command) grantAccepts(grant domain.AuthorizationGrant, supervisor domain.Principal, d domain.Dossier, at time.Time) (bool, error) {
 	isAcceptance, excluded, err := domain.ParseAcceptanceGrantScope(grant.Scope)
-	if err != nil || !isAcceptance || !grantCovers(grant, grantee, d, at) || domain.AcceptanceGrantExcludes(excluded, d) {
+	if err != nil || !isAcceptance || domain.AcceptanceGrantExcludes(excluded, d) {
 		return false, nil
+	}
+	if covers, err := c.grantCovers(grant, supervisor, d, at); err != nil || !covers {
+		return false, err
 	}
 	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
 	if err != nil || domain.DeriveRisk(d, hasIrreversibleEffect(effects)).Class == domain.RiskIrreversible {
@@ -144,9 +150,17 @@ func (c command) grantAccepts(grant domain.AuthorizationGrant, grantee domain.ID
 }
 
 // grantCovers holds the conditions common to every grant scope.
-func grantCovers(grant domain.AuthorizationGrant, grantee domain.ID, d domain.Dossier, at time.Time) bool {
-	return grant.GranteeID == grantee && (d.Owner == grant.HumanID || d.Owner == grantee) && grantCoversRepos(grant, d) &&
-		credentialActive(grant.CreatedAt, grant.ExpiresAt, grant.RevokedAt, at)
+func (c command) grantCovers(grant domain.AuthorizationGrant, supervisor domain.Principal, d domain.Dossier, at time.Time) (bool, error) {
+	if !grantCoversRepos(grant, d) || !credentialActive(grant.CreatedAt, grant.ExpiresAt, grant.RevokedAt, at) {
+		return false, nil
+	}
+	byMember, err := store.ByMember(c.ctx, c.tx)
+	if err != nil {
+		return false, err
+	}
+	// The owner of an older item can be the supervisor under its earlier name.
+	owner := byMember(domain.Principal{ID: d.Owner, Kind: domain.PrincipalL3}).ID
+	return owner == grant.HumanID && byMember(domain.Principal{ID: grant.GranteeID, Kind: domain.PrincipalL3}) == byMember(supervisor), nil
 }
 
 func grantCoversRepos(grant domain.AuthorizationGrant, d domain.Dossier) bool {

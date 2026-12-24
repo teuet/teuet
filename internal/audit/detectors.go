@@ -411,12 +411,10 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		})
 	}
 
-	// 10. l3_absent (SPEC §5.1, §7.6, §8.3 K7): an addressee who has ever had an L3 principal
-	// issued, whose L3s (any headless L3 included, aggregated by owner since either one picking
-	// up work resolves the condition) have not authenticated a call for >=L3AbsentAfter, while
-	// they have an open P0/P1 Ask addressed to them: their L3 is not picking up work. A hosted
-	// L3 authenticates with the same human token as the member's own interactive L3, so it never
-	// writes l3_heartbeats; a live hosted_l3_heartbeats row (HostedL3Present) counts as present
+	// 10. l3_absent (SPEC §5.1, §7.6, §8.3 K7): an addressee who has ever had an L3 token
+	// issued, whose L3 has not authenticated a call for >=L3AbsentAfter, while
+	// they have an open P0/P1 Ask addressed to them: their L3 is not picking up work.
+	// A live hosted_l3_heartbeats row (HostedL3Present) counts as present
 	// too, the same rule the Team view's L3 presence uses. An L3 that was never seen is absent only
 	// once the oldest of those Asks has been open that long. A member with no L3 ever configured
 	// has nothing to be absent, so it never fires for a single-human ledger. It keys off open

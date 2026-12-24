@@ -461,11 +461,7 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 			if actor.Kind != domain.PrincipalL3 && (c.planner == nil || c.planner.Mode != domain.L3Hosted) {
 				return domain.Ask{}, ErrForbidden
 			}
-			owner, err := resolveL3Owner(ctx, c.tx, actor, "", c.at)
-			if err != nil {
-				return domain.Ask{}, err
-			}
-			if owner != ask.Addressee {
+			if actor.ID != ask.Addressee {
 				return domain.Ask{}, ErrForbidden
 			}
 			if !hasText(req.Reason) || req.Option != "" || req.VerdictID != nil || token != "" {
@@ -647,11 +643,7 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 		}
 		return nil, nil
 	}
-	owner, err := resolveL3Owner(c.ctx, c.tx, c.actor, "", c.at)
-	if err != nil {
-		return nil, err
-	}
-	if owner != ask.Addressee || req.VerdictID != nil {
+	if c.actor.ID != ask.Addressee || req.VerdictID != nil {
 		return nil, ErrForbidden
 	}
 	needsGrant := retryNeedsGrant(ask.RootCauseKey)
@@ -768,12 +760,12 @@ func (c command) answeringGrant(ask domain.Ask) (domain.ID, error) {
 	if err != nil {
 		return "", err
 	}
-	grants, err := c.tx.Grants(c.ctx, &c.actor.ID)
+	grants, err := c.tx.Grants(c.ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	for _, grant := range grants {
-		if ok, err := c.grantAccepts(grant, c.actor.ID, d, c.at); err != nil || ok {
+		if ok, err := c.grantAccepts(grant, c.actor, d, c.at); err != nil || ok {
 			return grant.ID, err
 		}
 	}

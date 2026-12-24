@@ -275,15 +275,11 @@ type NodeUpgradeReport struct {
 	RollbackReason string `json:"rollback_reason,omitempty"`
 }
 
-// L3Heartbeat records the latest kernel-clock last_seen_at for one L3 principal's authenticated
-// API call, including `l3 wait`, outside the audit log (SPEC §7.4, §7.6, §8.3). Owner names the
-// human member so the l3_absent detector and the Team view can aggregate presence per member
-// across that member's L3 and headless-L3 principals without a second lookup against tokens,
-// whose own history (reissue, revocation) is not this heartbeat's concern.
+// L3Heartbeat records when a member's supervisor last made an authenticated API call, including
+// `l3 wait`, on the kernel clock and outside the audit log (SPEC §7.4, §7.6, §8.3).
 type L3Heartbeat struct {
-	PrincipalID ID        `json:"principal_id"`
-	Owner       ID        `json:"owner"`
-	LastSeenAt  time.Time `json:"last_seen_at"`
+	MemberID   ID
+	LastSeenAt time.Time
 }
 
 // LeaseHeartbeat identifies one active run lease renewed by a node heartbeat (SPEC §8.3).
@@ -639,7 +635,7 @@ const (
 	// event for RunSilentAfter, unless its pool sits in an accepted RetryAt/backoff
 	// window (SPEC §5.1, §8.3).
 	AlertRunSilent AlertKind = "run_silent"
-	// AlertL3Absent fires when a team member's L3 (and any headless L3) has not been seen for
+	// AlertL3Absent fires when a team member's L3 has not been seen for
 	// L3AbsentAfter while that member has an open P0/P1 Ask addressed to them: their L3 is not
 	// picking up work (SPEC §5.1, §7.6).
 	AlertL3Absent AlertKind = "l3_absent"

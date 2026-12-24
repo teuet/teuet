@@ -20,7 +20,7 @@ func TestTeamRecords(t *testing.T) {
 	later := testTime.Add(time.Hour)
 	token := domain.PrincipalToken{
 		ID: "token-a", Principal: l3, Owner: testActor.ID, TokenHash: testHash("b"),
-		Scope: domain.TokenScope{HeadlessL3: true}, CreatedBy: testActor, CreatedAt: testTime, ExpiresAt: &later,
+		CreatedBy: testActor, CreatedAt: testTime, ExpiresAt: &later,
 	}
 	otherToken := domain.PrincipalToken{
 		ID: "token-b", Principal: testActor, Owner: "human-2", TokenHash: testHash("c"),
@@ -110,7 +110,7 @@ func TestTeamRecords(t *testing.T) {
 	equal(t, readEvents(t, db), initial)
 	equal(t, readValue(t, db, func(r Reader) (domain.PrincipalToken, error) { return r.Token(ctx, token.ID) }), token)
 
-	member.Timezone, member.DeputyID, member.HeadlessL3, member.UpdatedAt = "Europe/Paris", &otherToken.Owner, true, later
+	member.Timezone, member.DeputyID, member.UpdatedAt = "Europe/Paris", &otherToken.Owner, later
 	member.NotificationPrefs = json.RawMessage(`{"digest":true}`)
 	member.AuthorizationPrefs = json.RawMessage(`{"allow":false}`)
 	updated := event("member-update", domain.EventMemberUpdated, domain.EntityMember, member.ID)
@@ -151,4 +151,50 @@ func TestTeamRecords(t *testing.T) {
 		equal(t, members, []domain.TeamMember{member})
 		return nil
 	}))
+}
+
+// Rows of earlier versions name a supervisor; reading joins them and writing leaves them alone.
+func TestSupervisorRowsOfEarlierVersions(t *testing.T) {
+	ctx := t.Context()
+	db, err := OpenSQLite(ctx, ":memory:")
+	must(t, err)
+	defer db.Close()
+	raw := db.(*ledgerDB).db
+	at := testTime.UnixMicro()
+	for _, q := range []string{
+		`INSERT INTO l3_heartbeats VALUES ('alice-l3', 'alice', ?1), ('alice-headless', 'alice', ?1 + 5000000), ('bob-l3', 'bob', ?1)`,
+		`INSERT INTO team_members (id, timezone, headless_l3, notification_prefs_json, authorization_prefs_json, joined_at, updated_at)
+			VALUES ('alice', 'UTC', 1, '{}', '{}', ?1, ?1)`,
+		`INSERT INTO tokens (id, principal_id, principal_kind, owner, token_hash, scope_json, label, created_by, created_by_kind, created_at)
+			VALUES ('t1', 'alice-l3', 'l3', 'alice', '` + string(testHash("d")) + `', '{"headless_l3":true}', '', 'alice', 'human', ?1),
+			('t2', 'bob', 'l3', 'alice', '` + string(testHash("e")) + `', '{}', '', 'alice', 'human', ?1),
+			('t3', 'bob', 'human', 'bob', '` + string(testHash("f")) + `', '{}', '', 'bob', 'human', ?1)`,
+	} {
+		if _, err := raw.ExecContext(ctx, q, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beats := func() []domain.L3Heartbeat {
+		return readValue(t, db, func(r Reader) ([]domain.L3Heartbeat, error) { return r.L3Heartbeats(ctx) })
+	}
+	equal(t, beats(), []domain.L3Heartbeat{{MemberID: "alice", LastSeenAt: testTime.Add(5 * time.Second)}, {MemberID: "bob", LastSeenAt: testTime}})
+	must(t, db.RecordL3Heartbeat(ctx, "alice", testTime.Add(time.Minute)))
+	must(t, db.RecordL3Heartbeat(ctx, "alice", testTime))
+	equal(t, beats()[0], domain.L3Heartbeat{MemberID: "alice", LastSeenAt: testTime.Add(time.Minute)})
+
+	must(t, db.Update(ctx, func(tx Tx) error {
+		member, err := tx.TeamMember(ctx, "alice")
+		must(t, err)
+		member.Timezone = "Europe/Paris"
+		return tx.UpsertTeamMember(ctx, member, event("member-update", domain.EventMemberUpdated, domain.EntityMember, member.ID))
+	}))
+	var headless int
+	must(t, raw.QueryRowContext(ctx, "SELECT headless_l3 FROM team_members WHERE id = 'alice'").Scan(&headless))
+	equal(t, headless, 1)
+
+	byMember := readValue(t, db, func(r Reader) (func(domain.Principal) domain.Principal, error) { return ByMember(ctx, r) })
+	l3 := func(id domain.ID) domain.Principal { return domain.Principal{ID: id, Kind: domain.PrincipalL3} }
+	equal(t, byMember(l3("alice-l3")), l3("alice"))
+	equal(t, byMember(l3("bob")), l3("bob")) // a member keeps the ID that another's supervisor once had
+	equal(t, byMember(domain.Principal{ID: "alice-l3", Kind: domain.PrincipalHuman}).ID, domain.ID("alice-l3"))
 }

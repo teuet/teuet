@@ -18,7 +18,7 @@ func TestKernelRelayedGoalsLifecycleAndRevert(t *testing.T) {
 
 	alice := owner // id "alice"
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 	unwrap(f.svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: alice.ID}))(t)
 	unwrap(f.svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: bob.ID}))(t)
 	unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
@@ -209,7 +209,7 @@ func TestKernelRelayedGoalSupersededAndMoveDestinationAndOpenWork(t *testing.T) 
 
 	alice := owner
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
-	aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	aliceL3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 	unwrap(f.svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: alice.ID}))(t)
 	unwrap(f.svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: bob.ID}))(t)
 	unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
