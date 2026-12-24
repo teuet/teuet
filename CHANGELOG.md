@@ -36,6 +36,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Alerts for wasted tokens.** L0 checks every hour for a high share of repeated rounds, closed items far above the usual size and workers that read very much before their first change, and opens one alert for each cause. The daily digest begins with your tokens for each closed item and the share of repeated rounds.
 - **Where tokens and time go.** Efficiency splits tokens by stage and kind, includes hosted supervisors, shows the share of further rounds by cause (`first`, `rejected`, `conflict`, `failed_check`, `goal_changed`, `interrupted`) and, for the ten most expensive runs, the tokens before and after the first change to a file. It shows waiting and working time for each stage, and the slowest checks and `go test` packages.
 - **Comments on open changes.** A publisher that announces `comments` reports them; teuet reviews them together and sends what it adopts as one correction to the same change.
+- **Your own comments are not declined.** A publisher can name the `member` who wrote a comment. The reviewer adopts a comment of the item's owner, finds it resolved or asks the owner.
 - **Notifier and message check.** A notifier request can name the `recipient`, and a message check can refuse with `mismatch` or `unsupported`. Both contracts keep their versions.
 
 ### Changed
