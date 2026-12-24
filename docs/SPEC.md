@@ -37,8 +37,8 @@ Every action is attributed to a concrete **principal** (a human, an L3 session, 
 
 | Term | Definition |
 |---|---|
-| **Objective (O) / Key Result (KR)** | Human-entered planning tree; not core objects. An Objective carries a priority rank (§7.3) and a human-only **`emergency`** flag that puts its work ahead of every ranked Objective (§4.3). |
-| **Handle** | `O{n}` / `O{n}.KR{m}` / `O{n}.KR{m}.W{k}`, derived by L0 from a creation **ordinal** that is monotonic in its parent and never reused. Only a move (§2.6) changes it. An owner may add a lowercase **alias**. The CLI takes a handle or alias wherever it takes an ID. |
+| **Objective (O) / Key Result (KR)** | Human-entered planning tree; not core objects. An Objective carries a priority rank (§7.3). |
+| **Handle** | `O{n}` / `O{n}.KR{m}` / `O{n}.KR{m}.W{k}`, derived by L0 from a creation **ordinal** that is monotonic in its parent and never reused. Only a move (§2.6) changes it. The CLI takes a handle wherever it takes an ID. |
 | **Dossier (item)** | The unit of work, owned by exactly one KR. |
 | **Run** | One execution by one actor in one role. |
 | **Artifact** | Content-addressed output (design, commit, receipt, plan, log). |
@@ -218,7 +218,7 @@ When all items of an open or timed-out Ask have ended, L0 withdraws it as `obsol
 - Audit findings (§5.3) are records attached to dossiers, not core objects.
 
 #### 2.6.1 OKR restructuring
-Humans add and edit Objectives and Key Results directly. An L3 does so (title, owner, due date, target value, priority, close, reopen, move) only for its own person and with a verified relayed message (§7.5). Emergency Objectives, KRs under or moved across them, and goal aliases stay human-only. A KR owner's L3 may update `current_value` and the recheck rate without a quote.
+Humans add and edit Objectives and Key Results directly. An L3 does so (title, owner, due date, target value, priority, close, reopen, move) only for its own person and with a verified relayed message (§7.5). A KR owner's L3 may update `current_value` and the recheck rate without a quote.
 
 | Command | Event | Rule |
 |---|---|---|
@@ -385,7 +385,7 @@ L0 considers ready items in order across the whole fleet and counts live leases 
 
 | Step | Rule, in order |
 |---|---|
-| Next run | Emergency Objective, Objective priority, coordinators, item priority, items put first (§7.3), merge, verifier, reviewer, item audit and continued workers, rechecks of closed items (§5.6), first workers, the rest, queue time, run ID. The weekly blind draw comes last |
+| Next run | Objective priority, coordinators, item priority, items put first (§7.3), merge, verifier, reviewer, item audit and continued workers, rechecks of closed items (§5.6), first workers, the rest, queue time, run ID. The weekly blind draw comes last |
 | Eligibility | Item state, open Ask, dependencies for this role, paused KR, data policy, node acceptance (§9.3), capabilities, named runtime or model, exclusions, quota (§8.5), limits (§7.3), token and wall caps, tier floor |
 | Continuity | Keep the runtime, model and effort of `resume_run_id` when eligible and available at the requested strength, subject to the vendor rule |
 | Ranking | Other vendor for reviews and audits, nearest tier, work tag, predecessor node, then its runtime (§8.7), avoid failed pool then failed node. Below `min_runs_for_auto_routing` lower cost then higher tier if all have a cost, otherwise nearest tier. Then health, more tag matches, exploration, score, remaining units, pool, node, model |
@@ -584,7 +584,7 @@ Every external side effect (push, merge, deploy, publish, delete, message on beh
 - **External place.** `teuet repo add --external <name>` registers a repository without a checkout: root `external:<name>`, no Git refs, at most one target with an empty branch. Nothing scans it, a node serves it when `repo_roots` maps its ID to `""`, and L0 MUST refuse a Git merge into it. It cannot be one of several repositories of an item.
 
 **Publishing through a publisher.** The rules apply to one repository of the item at a time (§4.9), each publication with its own `op_id` and at most one open external change per item.
-- **Submitted.** The merge run sends the delivery in its commit form (§12.3), records `submitted` with the external reference, and ends. The item waits on `external` without a lease, without idle, `delivered_unconfirmed` or `zombie` alerts and without auto-park; a decision a person owes is shown first. After `auto_park_days` L0 asks the owner once to keep waiting, park or cancel.
+- **Submitted.** The merge run sends the delivery in its commit form (§12.3), records `submitted` with the external reference, and ends. The item waits on `external` without a lease, without idle alerts and without auto-park; a decision a person owes is shown first. After `auto_park_days` L0 asks the owner once to keep waiting, park or cancel.
 - **Asking.** Heartbeat replies list the open changes a node answers for: the node that published, or any with the repository once that one is lost or retired. It asks at the time the publisher named, else every 5 minutes. L0 MUST refuse a report of another node or run, and an answer that changes nothing writes nothing.
 - **Only a compared commit confirms.** The node MUST compare what landed with the delivery before it reports `committed`. It is the same when the delivery contains what landed before it and has the landed tree, or when replaying the delivery onto what landed before gives the landed tree with the same changed lines (squash or merge commit) or the same tree at every step (rebase). The replay leaves out merge commits; when it conflicts, a three-way merge takes its place for a squash or merge commit, and a conflict there counts as changed. The node then fast-forwards the local branch, and acceptance runs on the landed commit. A result for one run never confirms a later delivery.
 - **Files.** An item for an external place delivers a `bundle`; its merge run is the publication, a stage shown as "Publish". The node unpacks the approved bundle read-only and publishes it. A publish that reports `committed` counts as `submitted` until a query does so and the hash of `observe_path` equals the delivery. Content that cannot be stored as a bundle (an empty directory, over the limits, a secret) is `external_content_mismatch`: the item goes back to a worker with the version and the reason, and counts like a closed change.
@@ -635,8 +635,6 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 | `idle_wait` | An item waits on `l2` for 2 h or `l3` for 8 h without an event (not while its coordinator run is in a provider retry window, §8.5). On `human`: past an Ask's deadline, or without an open Ask unless a delivered item awaits approval. Also a delivered item that waits on nothing, without a run or an open Ask, for 60 min |
 | `loop` | Same `failure_class` on two consecutive attempts, unless a current worker or verifier has a live lease with recent progress (§8.3); also the fourth delivery under one goal revision and the sixth of the item, once each. It stops nothing |
 | `budget` | A token or wall-time cap crosses 70 / 85 / 100% (§10.1). Cost is never alerted |
-| `delivered_unconfirmed` | `delivered` for more than 72 h |
-| `zombie` | 2 days before auto-park |
 | `credential_invalid` | Probe failure on a credential pool (§8.1) |
 | `ready_unrunnable` | Ready for 15 min without an eligible node or runtime, unless waiting for a known quota reset; it MUST name the cause |
 | `dispatch_stall` | A run queued for 15 min without a lease, one alert per role; not while every pool for it has a scheduled retry or one returns soon (§8.5) |
@@ -691,8 +689,8 @@ A **hit** pairs one finding with one human active correction (§13.1) when all h
 
 **Counts.** The closed items of each KR are split into checked right, judged wrong, not checked yet, and cannot be checked; closed alone is never shown as verified. The efficiency report gives reviewed `n`, judged wrong `k` (without `wrongly_judged` ones, §3.2), L3 dismissals among them `m`, and `k/n` with a two-sided 95% Wilson interval.
 
-### 5.7 Cold start
-A new or edited audit lens enters live briefs only after its exact ID, name, category and prompt pass held-out precision ≥0.8. A human or L3 runs the gate with `teuet eval cold-start --lens <id> [--policy-pack <ver>|proposal:<id>] --split-at <time> --predictions <file|->`: it scores predictions made elsewhere (`{eval_case_id: category}`) against human-curated historical cases recorded on or after the split. The regular audit triggers run meanwhile.
+### 5.7 Evaluation cases and lenses
+A person records a past case with `teuet eval add`: item, source, category and whether a finding was expected. Only `teuet proposal replay` (§6.4) and the brief of a proposer read these cases. An audit lens needs none of them: once active in the item's `policy_pack` (§6.5), it stands in the auditor's brief.
 
 ---
 
@@ -777,7 +775,7 @@ Observations record from ledger seeding, from which the **2-week** shadow window
 
 ### 7.1 Ownership, steers, remarks and transfer
 
-**Who may change an item.** Its owner; the supervisor whose active token belongs to that owner; L2 and the rules of L0 within their limits. One kernel check decides this for every command that changes or removes an item: every steer scope but a plain remark, `order`, `limit` on its KR, `first`, title, due date, `alias`, `move`, `fold`, `okr prune --apply`, and claiming work for it. L0 refuses anyone else, writes nothing, and names the owner and `teuet ask request`. Verdicts, reviews, audit findings, rechecks and grants judge an item without changing it. An item may depend on another person's.
+**Who may change an item.** Its owner; the supervisor whose active token belongs to that owner; L2 and the rules of L0 within their limits. One kernel check decides this for every command that changes or removes an item: every steer scope but a plain remark, `order`, `limit` on its KR, `first`, title, due date, `move`, `fold`, `okr prune --apply`, and claiming work for it. L0 refuses anyone else, writes nothing, and names the owner and `teuet ask request`. Verdicts, reviews, audit findings, rechecks and grants judge an item without changing it. An item may depend on another person's.
 
 **Work requests.** `teuet ask request --to <member> [--for <item>] --goal "…" [--check "…"]` opens a supervisor-first Ask with a draft item, at most one open per item and member; `--for` holds the requester's item on the answer.
 - The addressee's supervisor answers, or the person when there is none or when it concerns spending, irreversible work or goal changes (`--to-owner`).
@@ -812,9 +810,9 @@ Each records who, when and why. What a person set, only that person changes. Wha
 
 | Tier | Contents | Delivery |
 |---|---|---|
-| P0 | P0 findings; irreversible-risk Asks due before the next digest; dead-man alert; `credential_invalid` | Immediate push, also in quiet hours; a copy to the deputy outside the deputy's own quiet hours |
+| P0 | P0 findings; irreversible-risk Asks due before the next digest; `credential_invalid` | Immediate push, also in quiet hours; a copy to the deputy outside the deputy's own quiet hours |
 | P1 | Other Asks, findings and detector alerts; digests | Digest every **4 h** in the addressee's `timezone`. A batch due in quiet hours folds into the first one after them |
-| FYI | Zombie alerts and everything else | Dashboard only; those opened in quiet hours join that same first digest |
+| FYI | Everything else | Dashboard only; those opened in quiet hours join that same first digest |
 
 Delivery runs the notifier command (§12.1); each request names the `recipient` member and omits it for shared or role addressees. Without a notifier L0 creates no digests or pushes but still records everything, and `teuet node doctor` says so. An unsent digest is retried only within its own period.
 
@@ -831,8 +829,6 @@ Delivery runs the notifier command (§12.1); each request names the `recipient` 
 - An update of a standing alert is no event unless its kind or addressee changes or it becomes more urgent; every upstream change is one.
 - An answer holds the status lines (§14.1), also of all open decisions, one notice for each remark, transfer, word and answer, and the next cursor. `--timeout` exits with a distinct status (never 0, 1 or 2) and does not move the cursor past unreported events.
 - It is for a session that nobody hosts; the host of a hosted L3 keeps this wait itself (§8.3).
-
-**Dead-man liveness.** `teuet deadman [--interval N]`, or `deadman_notifier` in `node.json` inside `teuet node run`, repeats the check of §8.2 and pages only through its own local notifier: one P0 per outage when the L0 API fails for `--max-unreachable` (default 15 min), and one P0 ("paging channel broken") when L0 has no notifier or its last **3** P0 pushes failed.
 
 ### 7.5 Relayed verdict verification and daily deny
 - **What a supervisor relays.** `human-relayed` verdicts, relayed goal writes (§2.6.1), rules of a person (§6.5) and a person's space-page entries (§1.4) MUST carry `on_behalf_of`, `source_msg_id` and `quote`; relayed steers MUST carry `source_msg_id`. One message may back several writes.
@@ -878,8 +874,8 @@ A pool that its node's heartbeat no longer declares is retired (`pool_retired`):
 - The worker starts in an empty workspace of the run. Only its subdirectory `output`, named by the first sentence of the prompt and `TEUET_OUTPUT_DIR`, is delivered, as a `bundle` (§2.3); on rework the earlier bundle is unpacked there first. An empty directory, the hash of the earlier delivery, or a refused bundle fails the run with class `failure` and the reason.
 - The reviewer starts in a fresh directory with the files of the bundle, without write permission. Its review must cite a path of the bundle.
 
-### 8.2 Dead-man switch
-When a notifier is configured, the kernel sends a daily digest. If it is not delivered by its scheduled time + **1 h**, an independent watcher outside the kernel MUST alert through a secondary channel (§7.4).
+### 8.2 Daily digest
+When a notifier is configured, the kernel sends a daily digest, also when nothing happened.
 
 ### 8.3 Leases and fencing epochs
 
@@ -917,7 +913,7 @@ An old expected epoch or a stale session fails with HTTP 409 `stale_epoch`, a li
 | Write, once a member's L3 is managed | Proof |
 |---|---|
 | Dispatch, steer, verdict, work item, journal; bearer or local socket | Required |
-| Goals (Objectives, KRs, aliases, renumber, prune) | Required from an L3 credential, not from the person |
+| Goals (Objectives, KRs, renumber, prune) | Required from an L3 credential, not from the person |
 | Human writes with the portal's browser session | Not required |
 | Reads, human Ask answers, node and run work | Own authorization |
 
@@ -1027,7 +1023,6 @@ A node declares `{accept_from: [principals|team], repos: [...], runtimes: [...],
 | `runtimes`, `repo_roots` | Worker process | In the background: new runtimes qualify before taking work, removed ones retire their pools |
 | `upgrade_policy` | Both | At the next check |
 | `isolate_user_config` | Worker process | At the next run |
-| `deadman_notifier` | Worker process | After a restart |
 | `host_l3` | `node run --host-l3` (§8.3), which takes no other work | §8.3 |
 
 The node checks the file on every heartbeat, but not while it drains, and reports nothing about it once replaced. An invalid file or a change that needs a restart changes nothing; when a runtime's program does not start, only the run limits apply; a runtime that starts but fails its check is accepted and retried. The reason is logged once and reported on the heartbeat until repaired.
@@ -1177,7 +1172,7 @@ L2 mutual exclusion is per `shard_key` (§4.2). Coordinator runs have no dossier
 |---|---|---|
 | Runtime adapter | Start and resume an agent CLI; report session id, token usage and quota errors | Claude Code, Codex CLI, Grok CLI, Agy CLI; `fake` is a test double |
 | Observer | Git scanning | In-process. The handshake accepts kind `observer`; an out-of-process observer, CI, deploy and production probes, and session-log parsing are not yet implemented |
-| Notifier | Push inbox tiers and dead-man text | A local command; IM and email are not built in. Checking `source_msg_id` is a separate command (`--verify-message`) |
+| Notifier | Push inbox tiers and digests | A local command; IM and email are not built in. Checking `source_msg_id` is a separate command (`--verify-message`) |
 | Publisher | Hand finished work to an external system and read back its state (§12.3) | A local command; `plugins/publisher/fake` is a test double |
 | Verifier | Acceptance checks and deterministic mutation checks | A local command. Merges are run by the node, not by a plugin |
 
@@ -1301,11 +1296,11 @@ The daily digest begins with one line for its addressee: median tokens and count
 - Freshness is shown. The natural bounds of K7 are a heartbeat or lease, a probe interval, or three scan intervals. Stale is visually distinct from current and from "unavailable", an estimate from a measurement.
 - Views read a **versioned internal data contract**, version **5**, without a promise of external compatibility. Each value is `{value | unavailable(reason), freshness, basis ∈ {measured, estimated}, stale}`.
 
-### 14.3 External snapshots
-Sharing outside the team uses an allowlisted, read-only static snapshot (`snapshot export` and `GET /api/v1/snapshot`, snapshot version 1), apart from the contract of §14.2. Titles and labels are redacted for private keys, bearer tokens, known secret prefixes, URLs, credential assignments, emails, local paths, IP addresses and internal hostnames; `redactions_made` counts them.
+### 14.3 Redaction
+Text for a viewer (§14.4) is redacted for private keys, bearer tokens, known secret prefixes, URLs, credential assignments, emails, local paths, IP addresses and internal hostnames.
 
 ### 14.4 Viewer demo mode
-A `viewer` token (§9.2) lets an outsider watch the real UI read-only. Every route outside its allowlist — every write, CAS objects and artifact contents, audit and snapshot export, node/run routes, token/member admin — answers 403. In every JSON response and SSE event a viewer receives, every string at any depth is redacted by the rules of §14.3, except IDs, handles, enum values and timestamps.
+A `viewer` token (§9.2) lets an outsider watch the real UI read-only. Every route outside its allowlist — every write, CAS objects and artifact contents, audit export, node/run routes, token/member admin — answers 403. In every JSON response and SSE event a viewer receives, every string at any depth is redacted by the rules of §14.3, except IDs, handles, enum values and timestamps.
 
 `teuet serve --demo` serves a whole process this way. It opens its ledger strictly read-only (SQLite `mode=ro` plus `query_only(1)`, no migration), never takes the writer lock, runs no sweep, Git observer or outbox processing, and registers no node or run routes. Every request is the one anonymous viewer; any other token is refused (401). Entry (`POST /api/v1/auth/demo`) is rate-limited per client IP, requires a server-verified Cloudflare Turnstile token when `--turnstile-site-key`/`--turnstile-secret-file` are configured, and issues a 12 h session cookie without touching the ledger. `GET /api/v1/auth/demo/config` says without authentication whether Turnstile is configured.
 
@@ -1372,7 +1367,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Ask deadlines | auth 24 h; irreversible 24 h; tradeoff 48 h; acceptance 72 h | H (visibility) |
 | Relayed deny window | 7 d | — |
 | Relayed spot-check / weight | 10% / 0.5 | — |
-| Probe interval / dead-man grace | 10 min / digest time + 1 h | Op |
+| Probe interval | 10 min | Op |
 | Heartbeat / lease TTL | 30 s (`--heartbeat-interval`) / 120 s | Op / — |
 | Quota wait window / overdue grace | 30 min / 5 min (§8.5) | — |
 | Failover backoff | full jitter, base 2 s, cap 5 min | — |
@@ -1410,7 +1405,7 @@ The audit events the kernel writes. An event states a fact once and does not rep
 
 | Family | Events |
 |---|---|
-| Planning | `okr.entered`, `okr.priority_set`, `okr.emergency_set`, `okr.alias_set`, `okr.edited`, `okr.closed`, `okr.reopened`, `okr.moved`, `okr.pruned`, `dossier.created`, `dossier.moved`, `dossier.retitled`, `dossier.folded`, `dossier.transferred`, `dossier.dependency_changed`, `dossier.first_set`, `limit.set`, `dossier.intent_revised`, `dossier.reopened` |
+| Planning | `okr.entered`, `okr.priority_set`, `okr.edited`, `okr.closed`, `okr.reopened`, `okr.moved`, `okr.pruned`, `dossier.created`, `dossier.moved`, `dossier.retitled`, `dossier.folded`, `dossier.transferred`, `dossier.dependency_changed`, `dossier.first_set`, `limit.set`, `dossier.intent_revised`, `dossier.reopened` |
 | Lifecycle | `dossier.state_changed`, `dossier.waiting_changed`, `dossier.auto_parked`, `dossier.steered`, `dossier.activity_recorded`, `dossier.awaited` |
 | Steer | `steer.applied`, `steer.rejected_stale`, `steer.override_notified`, `steer.rate_limited` |
 | Execution | `run.queued`, `run.leased`, `run.receipt`, `run.completed`, `run.revoked`, `run.lease_lost`, `run.failover`, `attempt.recorded`, `rework.decided`, `rule.applied` (§4.2), `probe.flaky_noted`, `probe.post_merge_regression_disposed`, `uncertainty.declared` |
@@ -1418,9 +1413,9 @@ The audit events the kernel writes. An event states a fact once and does not rep
 | Artifacts & verdicts | `artifact.recorded`, `artifact.linked`, `artifact.scan_blocked`, `artifact.expiry_requested`, `artifact.expired`, `verdict.recorded`, `verdict.rejected_provenance`, `verdict.denied` |
 | Asks & inbox | `ask.opened`, `ask.routed_to_owner`, `ask.answered`, `ask.timed_out`, `ask.withdrawn`, `inbox.aggregated`, `inbox.pushed`, `inbox.push_requested`, `inbox.push_failed`, `digest.sent`, `digest.relayed_sent` |
 | Side effects | `side_effect.requested`, `side_effect.fence_rejected`, `side_effect.committed`, `side_effect.submitted`, `side_effect.outcome_unknown`, `publication.comments`, `path_claim.claimed`, `path_claim.released`, `shard.locked`, `shard.released`, `alert.opened`, `alert.resolved` |
-| Audit | `detector.alert`, `detector.started`, `finding.opened`, `finding.acknowledged`, `finding.acted`, `finding.dismissed`, `finding.noted` (§5.3), `blindsample.selected`, `blindsample.reviewed`, `eval_case.recorded`, `audit.lens_evaluated`. An active correction is `detail.active_correction` on `steer.applied` or `verdict.recorded` |
+| Audit | `detector.alert`, `detector.started`, `finding.opened`, `finding.acknowledged`, `finding.acted`, `finding.dismissed`, `finding.noted` (§5.3), `blindsample.selected`, `blindsample.reviewed`, `eval_case.recorded`. An active correction is `detail.active_correction` on `steer.applied` or `verdict.recorded` |
 | Evolution | `router.updated`, `router.rolled_back`, `proposal.created`, `proposal.stage_changed`, `proposal.expired`, `policy.promoted`, `policy.rolled_back`, `rule.repeated`, `shadow.recorded`, `forbidden_zone.blocked` |
 | Cost | `budget.set` |
 | Team | `token.issued`, `token.revoked`, `member.updated`, `member.joined`, `grant.created`, `grant.revoked` |
-| Reliability & nodes | `node.registered`, `node.retired`, `node.declaration_changed`, `node.lost`, `node.recovered`, `probe.result`, `pool.probe_recorded`, `pool.available`, `pool.unavailable`, `pool.circuit_opened`, `pool.circuit_closed`, `deadman.alert` |
+| Reliability & nodes | `node.registered`, `node.retired`, `node.declaration_changed`, `node.lost`, `node.recovered`, `probe.result`, `pool.probe_recorded`, `pool.available`, `pool.unavailable`, `pool.circuit_opened`, `pool.circuit_closed` |
 | Observation | `repository.registered`, `repository.ref_bound`, `repository.scanned`, `observation.recorded`, `defect.reported` |

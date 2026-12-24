@@ -201,9 +201,7 @@ type Tx interface {
 	Reader
 	InsertObjective(context.Context, domain.Objective, domain.AuditRow) error
 	SetObjectivePriority(context.Context, domain.ID, int, domain.AuditRow) error
-	SetObjectiveEmergency(context.Context, domain.ID, bool, domain.AuditRow) error
 	NextOrdinal(ctx context.Context, kind domain.EntityKind, parent domain.ID) (int, error)
-	SetAlias(ctx context.Context, kind domain.EntityKind, id domain.ID, alias string, e domain.AuditRow) error
 	InsertKeyResult(context.Context, domain.KeyResult, domain.AuditRow) error
 	// SetObjective and SetKeyResult write title, closed, and (for a KR) parent, ordinal, and handle.
 	// A KR handle change rehomes its dossiers' handles; every replaced handle is kept as a former handle.

@@ -86,8 +86,8 @@ func (p *options) build(args []string, validate func() error, run operation) (pa
 	return parsedOp{run: run, output: p.outputMode()}, nil
 }
 
-var operatorGroups = []string{"node", "alias", "objective", "kr", "okr", "dossier", "repo", "ask", "side-effect", "defect",
-	"budget", "finding", "blind-sample", "eval", "proposal", "rule", "genome", "autonomy", "token", "member", "grant", "l3", "snapshot", "publisher"}
+var operatorGroups = []string{"node", "objective", "kr", "okr", "dossier", "repo", "ask", "side-effect", "defect",
+	"budget", "finding", "blind-sample", "eval", "proposal", "rule", "genome", "autonomy", "token", "member", "grant", "l3", "publisher"}
 
 func localOperation(parsed parsedOp, err error) (parsedOp, error) {
 	parsed.localOnly = true
@@ -130,24 +130,14 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		fields := goalFlags(p, false)
 		title := p.text("title", "Objective title")
 		priority := p.Int("priority", 0, "priority rank (lower ranks come first)")
-		emergency := p.Bool("emergency", false, "mark P0 work: dispatched ahead of all ranked work (human-only)")
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
 			patch := fields()
-			if *emergency && (s.actor.Kind != domain.PrincipalHuman || patch.MessageRelay.Any()) {
-				return opResult{}, goalRefused(fmt.Errorf("%w: emergency objective stays with the person", kernel.ErrForbidden), s, patch.MessageRelay)
-			}
 			var eventID domain.ID
 			o, err := s.l0.CreateObjective(domain.CaptureEventID(ctx, &eventID), s.actor, *title, *priority, patch)
 			if err != nil {
 				return opResult{}, goalRefused(err, s, patch.MessageRelay)
 			}
-			if *emergency {
-				if err := s.l0.SetObjectiveEmergency(ctx, s.actor, o.ID, true); err != nil {
-					return opResult{}, err
-				}
-				o.Emergency = true
-			}
-			res := summary(o, "objective %s created: %q (priority %d, emergency %t)", shortID(o.ID), o.Title, o.Priority, o.Emergency)
+			res := summary(o, "objective %s created: %q (priority %d)", shortID(o.ID), o.Title, o.Priority)
 			return withRelayedGoalLine(res, patch.MessageRelay, eventID), nil
 		}
 	case "objective priority":
@@ -172,19 +162,6 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			}
 			res := summary(success{true}, "objective %s priority set to %d", shortID(resolved), **priority)
 			return withRelayedGoalLine(res, r, eventID), nil
-		}
-	case "objective emergency":
-		id := p.text("objective", "Objective ID")
-		emergency := p.Bool("emergency", true, "mark (true) or clear (false) P0 work: dispatched ahead of all ranked work (human-only)")
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			resolved, err := resolveID(ctx, s, domain.EntityObjective, domain.ID(*id))
-			if err != nil {
-				return opResult{}, err
-			}
-			if err := s.l0.SetObjectiveEmergency(ctx, s.actor, resolved, *emergency); err != nil {
-				return opResult{}, goalRefused(err, s, domain.MessageRelay{})
-			}
-			return summary(success{true}, "objective %s emergency set to %t", shortID(resolved), *emergency), nil
 		}
 	case "objective renumber":
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
@@ -225,24 +202,6 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 				names[i] = string(rec.Kind) + " " + rec.Handle + " (" + rec.Title + ")"
 			}
 			return summary(report, "okr prune: %s %d record(s): %s", verb, len(report.Removed), strings.Join(names, ", ")), nil
-		}
-	case "alias set":
-		kind := p.text("kind", "objective, kr, or dossier")
-		target := p.text("target", "ID, handle (O1.KR2.W3), or current alias")
-		alias := p.String("alias", "", "new alias; empty clears it")
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			entity, ok := map[string]domain.EntityKind{"objective": domain.EntityObjective, "kr": domain.EntityKeyResult, "dossier": domain.EntityDossier}[*kind]
-			if !ok {
-				return opResult{}, fmt.Errorf("--kind must be objective, kr, or dossier")
-			}
-			id, err := resolveID(ctx, s, entity, domain.ID(*target))
-			if err != nil {
-				return opResult{}, err
-			}
-			if err := s.l0.SetAlias(ctx, s.actor, entity, id, *alias); err != nil {
-				return opResult{}, err
-			}
-			return summary(success{true}, "%s %s alias set to %q", *kind, shortID(id), *alias), nil
 		}
 	case "kr add":
 		fields := goalFlags(p, true)
@@ -508,8 +467,6 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return localOperation(reviewBlindSampleOperation(p, rest))
 	case "eval add":
 		return addEvalCaseOperation(p, rest)
-	case "eval cold-start":
-		return evalColdStartOperation(p, rest)
 	case "proposal show":
 		return showProposalOperation(p, rest)
 	case "proposal replay":
@@ -1450,7 +1407,7 @@ func recallOperation(p *options, args []string) (parsedOp, error) {
 }
 
 func decisionsOperation(p *options, args []string) (parsedOp, error) {
-	kr := p.String("kr", "", "filter decisions to a key result (ID, handle, or alias)")
+	kr := p.String("kr", "", "filter decisions to a key result (ID or handle)")
 	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
 		var krID *domain.ID
 		if raw := domain.ID(strings.TrimSpace(*kr)); raw != "" {

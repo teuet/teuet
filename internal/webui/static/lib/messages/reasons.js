@@ -28,8 +28,6 @@ export const messages = {
   "reason.no_confirmed_dossiers": { en: "nothing confirmed yet", zh: "还没有已确认的工作" },
   "reason.no_confirmed_in_sample": { en: "no confirmed item in the sample", zh: "样本中没有已确认的工作" },
   "reason.no_cost_in_sample": { en: "no measured cost in the sample", zh: "样本中没有实测成本" },
-  "reason.no_positive_cases_in_held_out": { en: "no positive cases in the held-out set", zh: "留出集中没有正例" },
-  "reason.no_predicted_findings_in_held_out": { en: "no predicted findings in the held-out set", zh: "留出集中没有预测发现" },
   "reason.no_enrollment": { en: "not enrolled", zh: "尚未登记" },
   "reason.no_session": { en: "no session", zh: "没有会话" },
   "reason.capacity_unreported": { en: "capacity not reported", zh: "未上报容量" },

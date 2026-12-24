@@ -216,7 +216,7 @@ func lastLanded(dossiers []domain.Dossier, at time.Time) *domain.LandedRow {
 			last != nil && cmp.Or(last.Since.Compare(when), cmp.Compare(d.ID, last.DossierID)) >= 0 {
 			continue
 		}
-		last = &domain.LandedRow{DossierID: d.ID, Handle: d.Handle.Handle, Alias: d.Alias, Goal: d.Intent.Goal, Title: d.DisplayTitle(), State: d.State, WaitingOn: d.WaitingOn, Since: when, Owner: d.Owner}
+		last = &domain.LandedRow{DossierID: d.ID, Handle: d.Handle.Handle, Goal: d.Intent.Goal, Title: d.DisplayTitle(), State: d.State, WaitingOn: d.WaitingOn, Since: when, Owner: d.Owner}
 	}
 	return last
 }

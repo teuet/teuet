@@ -90,11 +90,7 @@ func (e *engine) SelectTriggers(ctx context.Context, r store.Reader, now time.Ti
 		} else if err != nil {
 			return nil, fmt.Errorf("audit: resolve policy pack for %s: %w", d.ID, err)
 		}
-		activeLenses, err := genome.LiveAuditLenses(ctx, r, genome.AuditLensContents(bc.Lenses))
-		if err != nil {
-			return nil, err
-		}
-		brief, err := buildAuditContextBrief(ctx, r, d, dossierByID, trig.Kind, activeLenses, bc.Autonomy)
+		brief, err := buildAuditContextBrief(ctx, r, d, dossierByID, trig.Kind, genome.AuditLensContents(bc.Lenses), bc.Autonomy)
 		if err != nil {
 			return nil, err
 		}

@@ -284,7 +284,6 @@ per-model routing control. For example, a node joined as `alice` at
 | `upgrade_policy` | `notify` (default), `auto` or `pinned <version>` | next upgrade check |
 | `isolate_user_config` | `true` runs agents with project-only settings | next run |
 | `repo_roots` | absolute path of the checkout for each repository ID, `""` for an external place | next heartbeat |
-| `deadman_notifier` | local command that is alerted when the server goes quiet | restart |
 | `host_l3` | the [supervisor session](L3.md#hosted) that `teuet node run --host-l3` keeps alive | see there |
 
 `teuet node run` reads `node.json` at startup and checks it on every heartbeat.

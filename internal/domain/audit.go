@@ -223,20 +223,3 @@ type EvalCase struct {
 	CuratedBy       Principal        `json:"curated_by"`
 	CreatedAt       time.Time        `json:"created_at"`
 }
-
-// ColdStartEvalReport summarizes a time-split held-out evaluation of auditor lenses before live activation (SPEC §5.7).
-type ColdStartEvalReport struct {
-	PolicyPackVer  string           `json:"policy_pack_ver"`
-	LensID         ID               `json:"lens_id,omitempty"`
-	SplitAt        time.Time        `json:"split_at"`
-	TrainCount     int              `json:"train_count"`
-	HeldOutCount   int              `json:"held_out_count"`
-	TruePositives  int              `json:"true_positives"`
-	FalsePositives int              `json:"false_positives"`
-	FalseNegatives int              `json:"false_negatives"`
-	Precision      Reading[float64] `json:"precision"`
-	CatchRate      Reading[float64] `json:"catch_rate"`
-	Passed         bool             `json:"passed"`
-	Reason         string           `json:"reason,omitempty"`
-	EvaluatedAt    time.Time        `json:"evaluated_at"`
-}

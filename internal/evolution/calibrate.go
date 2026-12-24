@@ -206,7 +206,7 @@ func Calibrate(ctx context.Context, r store.Reader, lookback time.Duration, now 
 	}
 
 	inactivity, waits, stalls, shardPeaks := calibrationActivity(events, dossiers, asks, w)
-	reworks, reviews, delivery, costs := calibrationExecution(dossiers, runs, w)
+	reworks, reviews, costs := calibrationExecution(dossiers, runs, w)
 	defects := calibrationFollowup(events, dossiers, w)
 	ruleGaps, err := calibrationRuleGaps(versions, w)
 	if err != nil {
@@ -236,7 +236,6 @@ func Calibrate(ctx context.Context, r store.Reader, lookback time.Duration, now 
 	}{
 		{"idle_wait_l2", waits[domain.WaitL2]},
 		{"idle_wait_l3", waits[domain.WaitL3]},
-		{"delivered_unconfirmed", delivery},
 		{"ready_unrunnable", waits[domain.WaitNode]},
 		{"dispatch_stall", stalls},
 	} {

@@ -26,7 +26,7 @@ type remoteProfile struct {
 	NodeID   domain.ID `json:"node_id"`
 	TokenDir string    `json:"token_dir"`
 	BindL3   bool      `json:"bind_l3,omitempty"`
-	Notifier string    `json:"notifier,omitempty"`
+	Notifier string    `json:"notifier,omitempty"` // unused; joins up to 0.4 could write it
 }
 
 type targetOptions struct {
@@ -156,7 +156,6 @@ type operatorLedger interface {
 	Recall(context.Context, []string, int) (string, error)
 	KnownHistory(context.Context) ([]domain.KnownVersion, error)
 	KnownMutate(context.Context, domain.Principal, kernel.KnownMutationRequest) (domain.KnownPage, error)
-	ExternalSnapshot(context.Context, kernel.SnapshotRequest) (domain.ExternalSnapshot, error)
 	Proposals(context.Context, *domain.ProposalState) ([]domain.Proposal, error)
 	Tokens(context.Context, *domain.ID) ([]domain.PrincipalToken, error)
 	Members(context.Context) ([]domain.TeamMember, error)
@@ -165,8 +164,6 @@ type operatorLedger interface {
 	Outbox(context.Context, int64, int) ([]domain.OutboxRow, error)
 	CreateObjective(ctx context.Context, actor domain.Principal, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error)
 	SetObjectivePriority(ctx context.Context, actor domain.Principal, objectiveID domain.ID, priority int, relay ...domain.MessageRelay) error
-	SetObjectiveEmergency(ctx context.Context, actor domain.Principal, objectiveID domain.ID, emergency bool) error
-	SetAlias(ctx context.Context, actor domain.Principal, kind domain.EntityKind, id domain.ID, alias string) error
 	CreateKeyResult(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error)
 	EditObjective(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) error
 	SetObjectiveClosed(ctx context.Context, actor domain.Principal, objectiveID domain.ID, closed bool, relay ...domain.MessageRelay) error
@@ -205,7 +202,6 @@ type operatorLedger interface {
 	CloseAsRight(ctx context.Context, actor domain.Principal, req kernel.CloseAsRightRequest) (domain.Dossier, error)
 	SetRollingCap(ctx context.Context, actor domain.Principal, req kernel.SetRollingCapRequest) (domain.BudgetPolicy, error)
 	AddEvalCase(ctx context.Context, actor domain.Principal, req kernel.AddEvalCaseRequest) (domain.EvalCase, error)
-	EvaluateAuditColdStart(ctx context.Context, actor domain.Principal, req kernel.EvaluateColdStartRequest) (domain.ColdStartEvalReport, error)
 	RevokeToken(ctx context.Context, actor domain.Principal, tokenID domain.ID) error
 	RetireNode(context.Context, domain.Principal, kernel.RetireNodeRequest) error
 	UpsertMember(ctx context.Context, actor domain.Principal, req kernel.UpsertMemberRequest) (domain.TeamMember, error)
@@ -214,7 +210,6 @@ type operatorLedger interface {
 }
 
 type commandClient interface {
-	deadmanAPI
 	Me(ctx context.Context) (api.AuthMeResponse, error)
 	Now(ctx context.Context) (domain.NowView, error)
 	NowAll(ctx context.Context) (domain.NowView, error)
@@ -235,7 +230,6 @@ type commandClient interface {
 	KnownHistory(ctx context.Context) ([]domain.KnownVersion, error)
 	KnownMutate(ctx context.Context, req kernel.KnownMutationRequest) (domain.KnownPage, error)
 	WaitInbox(ctx context.Context, req kernel.WaitInboxRequest) (domain.WaitInboxResult, error)
-	ExternalSnapshot(ctx context.Context, req kernel.SnapshotRequest) (domain.ExternalSnapshot, error)
 	Tokens(ctx context.Context, owner *domain.ID) ([]domain.PrincipalToken, error)
 	Members(ctx context.Context) ([]domain.TeamMember, error)
 	Grants(ctx context.Context, granteeID *domain.ID) ([]domain.AuthorizationGrant, error)
@@ -245,8 +239,6 @@ type commandClient interface {
 	IssueToken(ctx context.Context, req kernel.IssueTokenRequest) (domain.PrincipalToken, error)
 	CreateObjective(ctx context.Context, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error)
 	SetObjectivePriority(ctx context.Context, objectiveID domain.ID, priority int, relay ...domain.MessageRelay) error
-	SetObjectiveEmergency(ctx context.Context, objectiveID domain.ID, emergency bool) error
-	SetAlias(ctx context.Context, kind domain.EntityKind, id domain.ID, alias string) error
 	CreateKeyResult(ctx context.Context, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error)
 	EditObjective(ctx context.Context, objectiveID domain.ID, title string, fields ...domain.GoalFields) error
 	SetObjectiveClosed(ctx context.Context, objectiveID domain.ID, closed bool, relay ...domain.MessageRelay) error
@@ -286,7 +278,6 @@ type commandClient interface {
 	CloseAsRight(ctx context.Context, req kernel.CloseAsRightRequest) (domain.Dossier, error)
 	SetRollingCap(ctx context.Context, req kernel.SetRollingCapRequest) (domain.BudgetPolicy, error)
 	AddEvalCase(ctx context.Context, req kernel.AddEvalCaseRequest) (domain.EvalCase, error)
-	EvaluateAuditColdStart(ctx context.Context, req kernel.EvaluateColdStartRequest) (domain.ColdStartEvalReport, error)
 	RevokeToken(ctx context.Context, tokenID domain.ID) error
 	UpsertMember(ctx context.Context, req kernel.UpsertMemberRequest) (domain.TeamMember, error)
 	CreateGrant(ctx context.Context, req kernel.CreateGrantRequest) (domain.AuthorizationGrant, error)
@@ -361,14 +352,6 @@ func (r remoteLedger) CreateObjective(ctx context.Context, _ domain.Principal, t
 
 func (r remoteLedger) SetObjectivePriority(ctx context.Context, _ domain.Principal, objectiveID domain.ID, priority int, relay ...domain.MessageRelay) error {
 	return r.commandClient.SetObjectivePriority(ctx, objectiveID, priority, relay...)
-}
-
-func (r remoteLedger) SetObjectiveEmergency(ctx context.Context, _ domain.Principal, objectiveID domain.ID, emergency bool) error {
-	return r.commandClient.SetObjectiveEmergency(ctx, objectiveID, emergency)
-}
-
-func (r remoteLedger) SetAlias(ctx context.Context, _ domain.Principal, kind domain.EntityKind, id domain.ID, alias string) error {
-	return r.commandClient.SetAlias(ctx, kind, id, alias)
 }
 
 func (r remoteLedger) CreateKeyResult(ctx context.Context, _ domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error) {
@@ -485,10 +468,6 @@ func (r remoteLedger) SetRollingCap(ctx context.Context, _ domain.Principal, req
 
 func (r remoteLedger) AddEvalCase(ctx context.Context, _ domain.Principal, req kernel.AddEvalCaseRequest) (domain.EvalCase, error) {
 	return r.commandClient.AddEvalCase(ctx, req)
-}
-
-func (r remoteLedger) EvaluateAuditColdStart(ctx context.Context, _ domain.Principal, req kernel.EvaluateColdStartRequest) (domain.ColdStartEvalReport, error) {
-	return r.commandClient.EvaluateAuditColdStart(ctx, req)
 }
 
 func (r remoteLedger) RevokeToken(ctx context.Context, _ domain.Principal, tokenID domain.ID) error {

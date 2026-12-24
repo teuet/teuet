@@ -620,12 +620,6 @@ func (tx *testTx) SetObjectivePriority(ctx context.Context, id domain.ID, priori
 	return tx.InsertObjective(ctx, row, ev)
 }
 
-func (tx *testTx) SetObjectiveEmergency(ctx context.Context, id domain.ID, emergency bool, ev domain.AuditRow) error {
-	row := tx.objectives[id]
-	row.Emergency = emergency
-	return tx.InsertObjective(ctx, row, ev)
-}
-
 func (tx *testTx) InsertKeyResult(ctx context.Context, row domain.KeyResult, ev domain.AuditRow) error {
 	put(&tx.krs, row.ID, row)
 	return tx.AppendEvent(ctx, ev)
@@ -1109,7 +1103,6 @@ func (tx *testTx) SetObjective(ctx context.Context, row domain.Objective, ev dom
 			}
 			tx.former = append(tx.former, domain.FormerHandle{Handle: kr.Handle.Handle, Kind: domain.EntityKeyResult, ID: krID, ParentID: row.ID, Ordinal: kr.Ordinal})
 			kr.Handle = domain.NewHandle(row.Handle.Handle, "KR", kr.Ordinal)
-			kr.Handle.Alias = kr.Alias
 			tx.krs[krID] = kr
 			for dID, d := range tx.dossiers {
 				if d.KRID != krID {
@@ -1117,7 +1110,6 @@ func (tx *testTx) SetObjective(ctx context.Context, row domain.Objective, ev dom
 				}
 				tx.former = append(tx.former, domain.FormerHandle{Handle: d.Handle.Handle, Kind: domain.EntityDossier, ID: dID, ParentID: krID, Ordinal: d.Ordinal})
 				d.Handle = domain.NewHandle(kr.Handle.Handle, "W", d.Ordinal)
-				d.Handle.Alias = d.Alias
 				tx.dossiers[dID] = d
 			}
 		}
@@ -1134,7 +1126,6 @@ func (tx *testTx) SetKeyResult(ctx context.Context, row domain.KeyResult, ev dom
 			if d.KRID == row.ID {
 				tx.former = append(tx.former, domain.FormerHandle{Handle: d.Handle.Handle, Kind: domain.EntityDossier, ID: id, ParentID: row.ID, Ordinal: d.Ordinal})
 				d.Handle = domain.NewHandle(row.Handle.Handle, "W", d.Ordinal)
-				d.Handle.Alias = d.Alias
 				tx.dossiers[id] = d
 			}
 		}
@@ -1159,24 +1150,6 @@ func (tx *testTx) RememberHandle(_ context.Context, h domain.FormerHandle) error
 
 func (tx *testTx) FormerHandles(context.Context) ([]domain.FormerHandle, error) {
 	return slices.Clone(tx.former), nil
-}
-
-func (tx *testTx) SetAlias(ctx context.Context, kind domain.EntityKind, id domain.ID, alias string, ev domain.AuditRow) error {
-	switch kind {
-	case domain.EntityObjective:
-		row := tx.objectives[id]
-		row.Alias = alias
-		put(&tx.objectives, id, row)
-	case domain.EntityKeyResult:
-		row := tx.krs[id]
-		row.Alias = alias
-		put(&tx.krs, id, row)
-	case domain.EntityDossier:
-		row := tx.dossiers[id]
-		row.Alias = alias
-		put(&tx.dossiers, id, row)
-	}
-	return tx.AppendEvent(ctx, ev)
 }
 
 // The narrow SQLite planning fixture starts with no managed members.

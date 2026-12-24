@@ -312,11 +312,6 @@ export async function getPatchText({ patchURL, patchRef } = {}, opts = {}) {
   throw new APIError("patch unavailable", { status: 404 });
 }
 
-export function exportSnapshot({ from, to } = {}, opts) {
-  const qs = buildQuery({ from, to });
-  return requestJSON(`/api/v1/snapshot${qs}`, opts);
-}
-
 // --- Live SSE Event Stream with Last-Event-ID Catch-up (SPEC §11.2) ---
 // Uses fetch + ReadableStream so every named SSE `event: <kind>` is delivered reliably.
 

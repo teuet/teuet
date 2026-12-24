@@ -31,30 +31,22 @@ import (
 	"github.com/teuet/teuet/internal/work"
 )
 
-// TestGoalsP0OnlyForEmergency covers requirement 8: an Objective's goals-list marker
-// shows its priority rank, and reads "P0" only when it is the human-only Emergency
-// marker (SPEC §7.3) — a non-emergency Objective at Priority 0 is still just rank 0,
-// never rendered as if it were an emergency.
-func TestGoalsP0OnlyForEmergency(t *testing.T) {
+// TestGoalsShowPriorityRank: the marker of an Objective in the goals list is its rank.
+func TestGoalsShowPriorityRank(t *testing.T) {
 	view := domain.GoalsView{
 		Objectives: []domain.ObjectiveProgress{
-			{Objective: domain.Objective{ID: "id-obj-0000emerg111", Title: "Fix the outage", Priority: 0, Emergency: true}},
-			{Objective: domain.Objective{ID: "id-obj-0000plain222", Title: "Ship the feature", Priority: 0, Emergency: false}},
-			{Objective: domain.Objective{ID: "id-obj-0000plain333", Title: "Ship the other feature", Priority: 2, Emergency: false}},
+			{Objective: domain.Objective{ID: "id-obj-0000plain222", Title: "Ship the feature", Priority: 0}},
+			{Objective: domain.Objective{ID: "id-obj-0000plain333", Title: "Ship the other feature", Priority: 2}},
 		},
 	}
 	text := formatGoalsView(view, testTime)
 	for _, want := range []string{
-		"[P0] emerg111  Fix the outage",
 		"[0] plain222  Ship the feature",
 		"[2] plain333  Ship the other feature",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("goals text missing %q:\n%s", want, text)
 		}
-	}
-	if strings.Contains(text, "[P0] plain222") {
-		t.Fatalf("a non-emergency Objective at priority 0 must not render as P0:\n%s", text)
 	}
 }
 
@@ -67,9 +59,6 @@ type m2KernelStub struct {
 	decideReq        []kernel.DecideFindingRequest
 	blindReq         []kernel.ReviewBlindSampleRequest
 	evalReq          []kernel.AddEvalCaseRequest
-	coldStartReq     []kernel.EvaluateColdStartRequest
-	coldStartReport  domain.ColdStartEvalReport
-	coldStartErr     error
 	replayReq        []domain.ID
 	approveReq       []kernel.ApproveProposalRequest
 	rejectReq        []kernel.RejectProposalRequest
@@ -250,19 +239,6 @@ func (m *m2KernelStub) AddEvalCase(_ context.Context, actor domain.Principal, re
 		CuratedBy:       actor,
 		CreatedAt:       testTime,
 	}, nil
-}
-
-func (m *m2KernelStub) EvaluateAuditColdStart(_ context.Context, actor domain.Principal, req kernel.EvaluateColdStartRequest) (domain.ColdStartEvalReport, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.principals = append(m.principals, actor)
-	m.coldStartReq = append(m.coldStartReq, req)
-	if m.coldStartErr != nil {
-		return domain.ColdStartEvalReport{}, m.coldStartErr
-	}
-	report := m.coldStartReport
-	report.LensID = req.LensID
-	return report, nil
 }
 
 func (m *m2KernelStub) Proposals(context.Context, *domain.ProposalState) ([]domain.Proposal, error) {
@@ -544,11 +520,6 @@ func TestM2OperatorCommands(t *testing.T) {
 		{EventID: "e3", Kind: domain.EventBlindSampleSelected, EntityKind: domain.EntityBlindSample, EntityID: bsFull},
 		{EventID: "e4", Kind: domain.EventProposalCreated, EntityKind: domain.EntityProposal, EntityID: propFull},
 	}
-	k.coldStartReport = domain.ColdStartEvalReport{
-		PolicyPackVer: "policy-v1", SplitAt: testTime, HeldOutCount: 10, TruePositives: 8, FalsePositives: 1, FalseNegatives: 1,
-		Precision: domain.Measured(0.888889, testTime), CatchRate: domain.Measured(0.888889, testTime),
-		Passed: true, EvaluatedAt: testTime,
-	}
 
 	home := t.TempDir()
 	startCommandSocket(t, home, &operator{l0: k, actor: testActor, clock: fixedClock{}})
@@ -593,54 +564,6 @@ func TestM2OperatorCommands(t *testing.T) {
 	}
 	if len(k.evalReq) != 1 || k.evalReq[0].DossierID != dosFull || !k.evalReq[0].ExpectedFinding || !k.evalReq[0].RecordedAt.Equal(testTime) || !reflect.DeepEqual(k.evalReq[0].PatternTags, []string{"go"}) {
 		t.Fatalf("evalReq = %+v", k.evalReq)
-	}
-
-	// eval cold-start (predictions from a file, pre-live gate report)
-	predictionsFile := filepath.Join(t.TempDir(), "predictions.json")
-	if err := os.WriteFile(predictionsFile, []byte(`{"ec-1": "over_building", "ec-2": "intent_deviation"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	text = runRenderCommand(t, home, "eval", "cold-start", "--lens", "lens-1", "--policy-pack", "policy-v1",
-		"--split-at", "2026-01-01T00:00:00Z", "--predictions", predictionsFile, "--text")
-	if !strings.Contains(text, "cold-start eval for lens lens-1 on policy-v1: passed (held_out=10, precision=0.89 (measured), catch_rate=0.89 (measured))") {
-		t.Fatalf("eval cold-start text = %q", text)
-	}
-	if len(k.coldStartReq) != 1 {
-		t.Fatalf("coldStartReq = %+v", k.coldStartReq)
-	}
-	req := k.coldStartReq[0]
-	if req.LensID != "lens-1" || req.PolicyPackVer != "policy-v1" || !req.SplitAt.Equal(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)) {
-		t.Fatalf("coldStartReq = %+v", req)
-	}
-	if !reflect.DeepEqual(req.PredictedFindings, map[domain.ID]domain.AuditCategory{
-		"ec-1": domain.AuditOverBuilding, "ec-2": domain.AuditIntentDeviation,
-	}) {
-		t.Fatalf("coldStartReq.PredictedFindings = %+v", req.PredictedFindings)
-	}
-
-	// eval cold-start fails before sending a request when the predictions file is missing
-	if status := runCLI(t.Context(), []string{"--home", home, "eval", "cold-start", "--lens", "lens-1",
-		"--split-at", "2026-01-01T00:00:00Z", "--predictions", filepath.Join(t.TempDir(), "missing.json")}, io.Discard, io.Discard, dialCommand, watchDeps{}, nil); status == 0 {
-		t.Fatal("eval cold-start with a missing predictions file should fail")
-	}
-	if len(k.coldStartReq) != 1 {
-		t.Fatalf("a missing predictions file must not reach the kernel: coldStartReq = %+v", k.coldStartReq)
-	}
-
-	// eval cold-start also rejects an invalid category before sending a request
-	invalidFile := filepath.Join(t.TempDir(), "invalid.json")
-	if err := os.WriteFile(invalidFile, []byte(`{"ec-1": "not_a_category"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var stderr strings.Builder
-	if status := runCLI(t.Context(), []string{"--home", home, "eval", "cold-start", "--lens", "lens-1",
-		"--split-at", "2026-01-01T00:00:00Z", "--predictions", invalidFile}, io.Discard, &stderr, dialCommand, watchDeps{}, nil); status == 0 {
-		t.Fatalf("eval cold-start with an invalid category should fail, stderr=%q", &stderr)
-	} else if !strings.Contains(stderr.String(), "invalid category") {
-		t.Fatalf("eval cold-start invalid category stderr = %q", &stderr)
-	}
-	if len(k.coldStartReq) != 1 {
-		t.Fatalf("an invalid category must not reach the kernel: coldStartReq = %+v", k.coldStartReq)
 	}
 
 	// proposal show (text + json + not found)
@@ -738,7 +661,6 @@ func TestM2HelpAndValidationErrors(t *testing.T) {
 	for _, args := range []string{
 		"finding --help", "finding ack --help", "finding act --help", "finding dismiss --help",
 		"blind-sample --help", "blind-sample review --help",
-		"eval --help", "eval add --help", "eval cold-start --help",
 		"proposal --help", "proposal show --help", "proposal replay --help", "proposal approve --help", "proposal reject --help",
 		"rules --help", "rule --help", "rule add --help", "rule keep --help", "rule drop --help", "rule rollback --help",
 		"genome --help", "genome rollback --help",
@@ -764,9 +686,6 @@ func TestM2HelpAndValidationErrors(t *testing.T) {
 		"eval add d-1 --source bad --category over_building --description x",
 		"eval add d-1 --source correction --category bad --description x",
 		"eval add d-1 --source correction --category over_building",
-		"eval cold-start",
-		"eval cold-start --lens lens-1",
-		"eval cold-start --lens lens-1 --split-at not-a-time --predictions /nonexistent",
 		"proposal show",
 		"proposal replay",
 		"proposal approve",
@@ -971,10 +890,6 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 			L3ProvisionalDismissals: 1,
 			HumanVerbatimDismissals: 2,
 			UndecidedFindings:       1,
-			ColdStartEval: &domain.ColdStartEvalReport{
-				PolicyPackVer: "policy-v1", HeldOutCount: 10,
-				Precision: measured(0.90), CatchRate: measured(0.80), Passed: true,
-			},
 		},
 		DossierCosts: []domain.DossierCostRow{{
 			DossierID: dos1ID, State: domain.DossierConfirmed, CostUSD: measured(1.50), MetaUSD: domain.Reading[float64]{Value: ptr(0.20), Basis: &estimated, Freshness: ptr(testTime)}, RunCount: 2,
@@ -1117,7 +1032,6 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		"findings_per_100:        12.50 (measured)",
 		"wrong_share:             reviewed=5, wrong=1, dismissed_by_l3=1, share=20% (95% interval 4%-62%) [4444dddd]",
 		"l3_provisional=1, human_verbatim=2; undecided findings=1",
-		"cold_start_eval:         policy-v1 passed (held_out=10, precision=0.90 (measured), catch_rate=0.80 (measured))",
 		"tier=M  n=12  working_med=1.05 (measured)",
 		"tokens_med=unavailable (tokens_missing)",
 		"cost=$1.50 (measured)  meta=$0.20 (estimated)  runs=2",

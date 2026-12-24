@@ -114,7 +114,7 @@ var teamDecisionAuditKinds = []domain.EventKind{
 	domain.EventVerdictRecorded, domain.EventVerdictDenied, domain.EventMemberUpdated, domain.EventMemberJoined,
 	domain.EventFindingActed, domain.EventFindingDismissed, domain.EventOKREntered, domain.EventOKREdited,
 	domain.EventOKRPrioritySet, domain.EventOKRClosed, domain.EventOKRReopened, domain.EventOKRMoved,
-	domain.EventOKREmergencySet, domain.EventAliasSet, domain.EventDossierMoved, domain.EventDossierTransferred,
+	domain.EventDossierMoved, domain.EventDossierTransferred,
 	domain.EventL3JournalSet,
 }
 

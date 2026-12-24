@@ -457,15 +457,12 @@ func EffectiveAskTier(ask domain.Ask, now time.Time) domain.InboxTier {
 
 func effectiveAlertTier(alert domain.Alert) domain.InboxTier {
 	switch alert.Kind {
-	case domain.AlertDeadman, domain.AlertBudgetStop, domain.AlertCredentialInvalid:
+	case domain.AlertBudgetStop, domain.AlertCredentialInvalid:
 		return domain.InboxP0
 	}
 	switch alert.Tier {
 	case domain.InboxP0, domain.InboxP1, domain.InboxFYI:
 		return alert.Tier
-	}
-	if alert.Kind == domain.AlertZombie {
-		return domain.InboxFYI
 	}
 	return domain.InboxP1
 }

@@ -37,13 +37,11 @@ Commands:
   node service              Install, remove, or check a per-user background service running node run (--host-l3 for a separate hosted-L3 service)
   publisher check COMMAND   Check a publisher against the contract (--target, --form, --publish, --repository)
   mcp                       Serve the stdio MCP protocol so a desktop or IDE agent can act as a node
-  deadman                   Check daily digest liveness and alert if missing
   ledger backup --to DIR    Snapshot the local ledger (--keep N for retention)
   ledger verify DIR         Verify a ledger backup directory's newest snapshot
-  objective add|priority|emergency  Create, rank, or flag P0 on an Objective
+  objective add|priority    Create or rank an Objective
   objective renumber        Compact open/archived Objective handles (old handles still resolve)
   okr prune                 List or remove (--apply) orphaned Objective/KR records
-  alias set                 Set or clear a short alias on an Objective, KR, or dossier
   kr add                    Create a Key Result
   do [options] "work"        Create and follow work in the current project space (--detach returns at once)
   dossier show              Print a dossier view as JSON
@@ -73,7 +71,6 @@ Commands:
   finding ack|act|dismiss   Decide on an audit finding
   blind-sample review       Record review of a weekly blind sample
   eval add                  Add a human-curated evaluation case
-  eval cold-start           Score a candidate audit lens against held-out eval cases
   proposal show|replay|approve|reject       Review and advance a proposal
   rules                                     List active and comparing policy rules
   rule add|again|keep|drop|rollback         Add, repeat, keep, drop, or roll back policy rules
@@ -97,7 +94,6 @@ Commands:
   l3 status|switch|pause|renew  Manage your planner lease (--expected-epoch N, --runtime NAME, --new-session FILE or --mode hosted)
   l3 attention              Read a hosted L3's pending-attention signal (--kind, --member)
   l3 wait                   Long-poll the outbox for the next item addressed to you (--cursor-file, --timeout, --dossier)
-  snapshot export           Export an allowlisted external snapshot as JSON
 
 Run teuet <command> --help for options.
 Operator commands print compact text when stdout is a TTY and JSON otherwise; pass --text or --json to override.
@@ -265,30 +261,6 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 			return printError(stderr, errors.New("--json and --text do not apply to mcp"), 2)
 		}
 		run = func(home string) error { return runMCP(ctx, home, resolve, os.Stdin, stdout) }
-	case args[0] == "deadman":
-		cfg, err := parseDeadmanArgs(args[1:])
-		if err != nil {
-			return optionResult(err, stdout, stderr)
-		}
-		targetFlags = targetFlags.withOverrides(cfg.Target)
-		subMode = cfg.Output
-		runOut = func(home string, jsonOut bool) error {
-			target, err := resolve(home, domain.PrincipalNode)
-			if err != nil {
-				return err
-			}
-			client, err := dial(target.ClientConfig)
-			if err != nil {
-				return err
-			}
-			if cfg.NotifierCmd == "" {
-				cfg.NotifierCmd = target.profile.Notifier
-			}
-			if cfg.Addressee == "" {
-				cfg.Addressee = target.profile.MemberID
-			}
-			return runDeadman(ctx, cfg, stdout, jsonOut, client, nil, wallClock{}, filepath.Join(home, deadmanStateFile))
-		}
 	case args[0] == "l3" && len(args) > 1 && slices.Contains([]string{"switch", "pause", "status", "renew"}, args[1]):
 		action := args[1]
 		req, mode, err := parseL3Control(action, args[2:])

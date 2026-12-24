@@ -18,16 +18,11 @@ import (
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
 )
-
-// deadmanNodeCheckInterval is how often `node run` repeats the check for deadman_notifier: it is
-// not a setting because the node's own liveness, not a human schedule, is what it watches.
-const deadmanNodeCheckInterval = time.Minute
 
 var errNodeIDRequired = errors.New("--node is required without a joined profile or remote server")
 
@@ -336,24 +331,6 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 	stateDir := filepath.Join(home, stateName)
 	if err := ensurePrivateDir(stateDir); err != nil {
 		return err
-	}
-	if cfg.DeadmanNotifier != "" {
-		// A dedicated client, not the node's own KernelClient: the deadman check reads
-		// /deadman/* endpoints the node's narrower lease/heartbeat surface does not expose.
-		// Pull-only nodes already poll L0, so this makes the node an independent peer
-		// watching it too, with no new server and no new entity (SPEC §1.3 K1).
-		deadmanClient, err := api.NewClient(target.ClientConfig)
-		if err != nil {
-			return fmt.Errorf("deadman notifier client: %w", err)
-		}
-		deadmanCtx, cancelDeadman := context.WithCancel(ctx)
-		defer cancelDeadman()
-		go func() {
-			_ = runDeadman(deadmanCtx, deadmanConfig{
-				Schedule: "00:00", Grace: inbox.DeadmanGrace, NotifierCmd: cfg.DeadmanNotifier,
-				Interval: deadmanNodeCheckInterval, MaxUnreachable: 15 * time.Minute,
-			}, io.Discard, true, deadmanClient, nil, wallClock{}, filepath.Join(home, deadmanStateFile))
-		}()
 	}
 	var buildVersion string
 	var upgrader *nodeagent.Upgrader

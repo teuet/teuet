@@ -124,10 +124,6 @@ func (f *testKernel) DossierView(_ context.Context, id domain.ID) (domain.Dossie
 
 func (f *testKernel) RecordItemRead(context.Context, domain.Principal, domain.ID) error { return nil }
 
-func (f *testKernel) ExternalSnapshot(context.Context, kernel.SnapshotRequest) (domain.ExternalSnapshot, error) {
-	return domain.ExternalSnapshot{SnapshotVersion: domain.SnapshotVersion}, nil
-}
-
 func (f *testKernel) AnswerAsk(_ context.Context, actor domain.Principal, req kernel.AskAnswer) (domain.Ask, error) {
 	if actor.Kind == domain.PrincipalL3 && req.Option != "rerun_check" {
 		return domain.Ask{}, kernel.ErrForbidden
@@ -311,8 +307,6 @@ func TestCredentialMatrix(t *testing.T) {
 		{"l3 records what it read", "l3-secret", "POST", "/api/v1/dossiers/dossier-1/read", "{}", 200},
 		{"L0 checks the session of a human read", "human-secret", "POST", "/api/v1/dossiers/dossier-1/read", "{}", 200},
 		{"node read is refused", "node-secret", "POST", "/api/v1/dossiers/dossier-1/read", "{}", 403},
-		{"human snapshot", "human-secret", "GET", "/api/v1/snapshot", "", 200},
-		{"l3 snapshot", "l3-secret", "GET", "/api/v1/snapshot", "", 403},
 		{"invite withheld from API", "invite-secret", "GET", "/api/v1/auth/me", "", 403},
 		{"invite bound to member", "invite-secret", "POST", "/api/v1/join", `{"member_id":"other"}`, 403},
 		{"headless cannot create KR", "headless-secret", "POST", "/api/v1/key-results", "{}", 403},

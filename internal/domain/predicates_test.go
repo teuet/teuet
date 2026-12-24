@@ -192,7 +192,7 @@ func TestViewJSONKeys(t *testing.T) {
 				Question: "approve?", Options: []string{"yes"}, State: AskOpen, OpenedAt: asOf, Deadline: asOf,
 			}},
 			Alerts: []Alert{{
-				ID: "alert", Kind: AlertDeadman, Addressee: "human", Tier: InboxP0,
+				ID: "alert", Kind: AlertFailover, Addressee: "human", Tier: InboxP0,
 				Message: "down", State: AlertOpen, OpenedAt: asOf, PoolID: &poolID,
 			}},
 			Evidence: EmptyEvidence(),
@@ -243,7 +243,7 @@ func TestViewJSONKeys(t *testing.T) {
 		`"basis":"measured"`,
 		`"root_cause_key":"ask:1"`,
 		`"kind":"authorization"`,
-		`"kind":"deadman"`,
+		`"kind":"failover"`,
 		`"pool_id":"pool"`,
 		`"park_reason":{"kind":"environment","text":"cap"}`,
 		`"dossier_id":"d"`,

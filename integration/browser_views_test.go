@@ -1,8 +1,6 @@
 package integration
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -140,20 +138,6 @@ func TestM3BrowserViewsAndLiveWrites(t *testing.T) {
 	showBrowserView(t, page, "activity/decisions")
 	page.Wait(t, fmt.Sprintf(`document.querySelector('[data-section="l3-handling"] [data-key="l3:%s"]')`, f.waiter.ID))
 
-	page.Click(t, "#btn-export-snapshot")
-	page.Wait(t, `document.querySelector('#toast-stack').innerText.includes('External snapshot exported')`)
-	var snapshot []byte
-	awaitM3(t, "the snapshot download", func() bool {
-		downloads, err := filepath.Glob(filepath.Join(artifacts, "teuet-snapshot-*.json"))
-		check(t, err)
-		if len(downloads) != 1 {
-			return false
-		}
-		snapshot, err = os.ReadFile(downloads[0])
-		check(t, err)
-		return len(snapshot) > 0
-	})
-	assertBrowserSnapshot(t, snapshot)
 	page.AssertClean(t)
 	pairedEvents(t, f.db)
 }
@@ -165,46 +149,4 @@ func showBrowserView(t *testing.T, page *cdp.Page, route string) {
 	page.Eval(t, fmt.Sprintf("location.hash = %q", "#/"+route))
 	page.Wait(t, fmt.Sprintf(`document.querySelector('#view-root [data-view="%s"]')
 		&& document.querySelector('.nav-tab[data-view="%s"][aria-current="page"]')`, view, view))
-}
-
-func assertBrowserSnapshot(t *testing.T, raw []byte) {
-	t.Helper()
-	fields := decodeJSON[map[string]json.RawMessage](t, raw)
-	allow := strings.Fields("snapshot_version contract_version metric_def_ver generated_at redactions_made window confirmed_by_basis objectives dossiers primary diagnostic weight audit_health active_router_ver active_policy_ver active_rule_count node_health quota budget_remaining_usd")
-	equal(t, "snapshot top-level field count", len(fields), len(allow))
-	for _, name := range allow {
-		if _, ok := fields[name]; !ok {
-			t.Errorf("snapshot omitted %s", name)
-		}
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	var snap domain.ExternalSnapshot
-	check(t, decoder.Decode(&snap))
-	equal(t, "snapshot schema", snap.SnapshotVersion, domain.SnapshotVersion)
-	equal(t, "snapshot read contract", snap.ContractVersion, domain.ReadContractVersion)
-	equal(t, "snapshot redaction count", snap.RedactionsMade, len(snapshotSentinels))
-	for _, metrics := range [][]domain.MetricReading{
-		snap.Primary, snap.Diagnostic, snap.Weight,
-		{snap.AuditHealth.Precision, snap.AuditHealth.CatchRate, snap.AuditHealth.BlindSampleMissRate},
-	} {
-		for _, metric := range metrics {
-			if len(metric.ObservationIDs)+len(metric.NamedDossiers)+len(metric.Evidence.EventIDs)+len(metric.Evidence.ArtifactHashes) != 0 {
-				t.Errorf("snapshot metric %s includes internal evidence references", metric.Name)
-			}
-		}
-	}
-	if snap.AuditHealth.ColdStartEval != nil {
-		t.Error("snapshot includes internal evaluation data")
-	}
-	for _, sentinel := range append(append([]string{}, snapshotSentinels...), relayedQuote, "Reviewed the redacted release evidence") {
-		if bytes.Contains(raw, []byte(sentinel)) {
-			t.Error("external snapshot leaked private fixture content")
-		}
-	}
-	for _, marker := range []string{"[REDACTED_PATH]", "[REDACTED_HOST]", "[REDACTED_TOKEN]", "[REDACTED_EMAIL]"} {
-		if !bytes.Contains(raw, []byte(marker)) {
-			t.Errorf("external snapshot omitted redaction marker %q", marker)
-		}
-	}
 }

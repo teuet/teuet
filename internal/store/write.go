@@ -223,7 +223,7 @@ func (t *ledgerTx) PruneOutbox(ctx context.Context, horizon time.Time) error {
 
 func (t *ledgerTx) InsertObjective(ctx context.Context, d domain.Objective, e domain.AuditRow) error {
 	return t.insertRecord(ctx, e, domain.EntityObjective, d.ID, "objectives", objectiveColumns,
-		d.ID, d.Title, d.Priority, d.Emergency, d.CreatedBy.ID, d.CreatedBy.Kind, d.CreatedAt.UnixMicro(), d.Ordinal, d.Handle.Handle, nullString(d.Alias), d.Closed, nullString(string(d.Owner)), nullString(d.DueOn))
+		d.ID, d.Title, d.Priority, d.CreatedBy.ID, d.CreatedBy.Kind, d.CreatedAt.UnixMicro(), d.Ordinal, d.Handle.Handle, d.Closed, nullString(string(d.Owner)), nullString(d.DueOn))
 }
 
 func (t *ledgerTx) SetObjectivePriority(ctx context.Context, id domain.ID, priority int, e domain.AuditRow) error {
@@ -237,20 +237,9 @@ func (t *ledgerTx) SetObjectivePriority(ctx context.Context, id domain.ID, prior
 	})
 }
 
-func (t *ledgerTx) SetObjectiveEmergency(ctx context.Context, id domain.ID, emergency bool, e domain.AuditRow) error {
-	return t.change(ctx, e, domain.EntityObjective, id, nil, func() (bool, error) {
-		changed, err := t.execChanged(ctx, "UPDATE objectives SET emergency = ? WHERE id = ? AND emergency <> ?", emergency, id, emergency)
-		if err != nil || changed {
-			return changed, err
-		}
-		_, err = t.Objective(ctx, id)
-		return false, err
-	})
-}
-
 func (t *ledgerTx) InsertKeyResult(ctx context.Context, d domain.KeyResult, e domain.AuditRow) error {
 	return t.insertRecord(ctx, e, domain.EntityKeyResult, d.ID, "key_results", keyResultColumns,
-		d.ID, d.ObjectiveID, d.Title, d.Paused, d.CreatedBy.ID, d.CreatedBy.Kind, d.CreatedAt.UnixMicro(), d.Ordinal, d.Handle.Handle, nullString(d.Alias), d.Closed, unixMicro(d.ClosedAt), nullString(string(d.Owner)), nullString(d.DueOn), nullString(d.TargetValue), nullString(d.CurrentValue), nullString(d.Recheck))
+		d.ID, d.ObjectiveID, d.Title, d.Paused, d.CreatedBy.ID, d.CreatedBy.Kind, d.CreatedAt.UnixMicro(), d.Ordinal, d.Handle.Handle, d.Closed, unixMicro(d.ClosedAt), nullString(string(d.Owner)), nullString(d.DueOn), nullString(d.TargetValue), nullString(d.CurrentValue), nullString(d.Recheck))
 }
 
 // NextOrdinal returns the next ordinal under parent: objectives are numbered among all objectives
@@ -467,15 +456,6 @@ func (t *ledgerTx) RememberHandle(ctx context.Context, h domain.FormerHandle) er
 	return t.poison(err)
 }
 
-// SetAlias sets or clears (alias == "") the optional alias of an Objective, Key Result, or Dossier.
-// A dossier alias change does not bump its revision.
-func (t *ledgerTx) SetAlias(ctx context.Context, kind domain.EntityKind, id domain.ID, alias string, e domain.AuditRow) error {
-	table := map[domain.EntityKind]string{domain.EntityObjective: "objectives", domain.EntityKeyResult: "key_results", domain.EntityDossier: "dossiers"}[kind]
-	return t.change(ctx, e, kind, id, nil, func() (bool, error) {
-		return t.execChanged(ctx, "UPDATE "+table+" SET alias = ? WHERE id = ? AND alias IS NOT ?", nullString(alias), id, nullString(alias))
-	})
-}
-
 func dossierValues(d domain.Dossier) []any {
 	var parkKind, parkText, reactivate, deliveryHash, deliveryRev, delivered any
 	if d.ParkReason != nil {
@@ -502,7 +482,7 @@ func dossierValues(d domain.Dossier) []any {
 		d.MinModelTier, jsonColumn{value: d.RequiredCapabilities, nullable: true},
 		parkKind, parkText, reactivate,
 		d.Approach, d.Priority, deliveryHash, deliveryRev, delivered, unixMicro(d.ConfirmedAt), d.ConfirmBasis,
-		d.CreatedBy.ID, d.CreatedBy.Kind, d.CreatedAt.UnixMicro(), d.Ordinal, d.Handle.Handle, nullString(d.Alias), d.FoldedInto, nullString(d.DueOn),
+		d.CreatedBy.ID, d.CreatedBy.Kind, d.CreatedAt.UnixMicro(), d.Ordinal, d.Handle.Handle, d.FoldedInto, nullString(d.DueOn),
 		jsonColumn{value: d.Order, nullable: true}, jsonColumn{value: d.First, nullable: true}, d.LastEventAt.UnixMicro()}
 }
 

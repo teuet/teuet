@@ -25,7 +25,7 @@ func testAPIHandler(s *operator) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /command", s.handleCommand)
 	mux.HandleFunc("POST /node/", s.handleNode)
-	mux.HandleFunc("POST /deadman/", s.handleDeadman)
+	mux.HandleFunc("POST /deadman/notifier-status", s.handleNotifierStatus)
 	return mux
 }
 
@@ -135,9 +135,6 @@ func serveRPC[Req, Result any](w http.ResponseWriter, r *http.Request, principal
 	req, err := readRequest[Req](w, r)
 	if err != nil {
 		action := filepath.Base(r.URL.Path)
-		if action == "alert" {
-			action = "deadman alert"
-		}
 		writeResponse(w, http.StatusBadRequest, response{Error: "invalid " + action + " request"})
 		return
 	}
@@ -157,29 +154,10 @@ func serveRPC[Req, Result any](w http.ResponseWriter, r *http.Request, principal
 	writeResult(w, r, http.StatusOK, response{}, result, "could not encode response")
 }
 
-func (s *operator) handleDeadman(w http.ResponseWriter, r *http.Request) {
-	switch r.URL.Path {
-	case "/deadman/digests":
-		serveRPC(w, r, s.actor, func(ctx context.Context, _ domain.Principal, req struct {
-			Kind string `json:"kind"`
-		}) ([]domain.Digest, error) {
-			digests, err := s.local().Digests(ctx, req.Kind)
-			return domain.NonNilSlice(digests), err
-		}, nil)
-	case "/deadman/alert":
-		serveRPC(w, r, s.actor, func(ctx context.Context, actor domain.Principal, req kernel.DeadmanAlertRequest) (domain.Alert, error) {
-			if req.Addressee == "" {
-				req.Addressee = actor.ID
-			}
-			return s.local().RecordDeadmanAlert(ctx, actor, req)
-		}, nil)
-	case "/deadman/notifier-status":
-		serveRPC(w, r, s.actor, func(ctx context.Context, _ domain.Principal, _ struct{}) (domain.NotifierStatus, error) {
-			return s.local().NotifierStatus(ctx)
-		}, nil)
-	default:
-		writeResponse(w, http.StatusNotFound, response{Error: "unknown deadman endpoint"})
-	}
+func (s *operator) handleNotifierStatus(w http.ResponseWriter, r *http.Request) {
+	serveRPC(w, r, s.actor, func(ctx context.Context, _ domain.Principal, _ struct{}) (domain.NotifierStatus, error) {
+		return s.local().NotifierStatus(ctx)
+	}, nil)
 }
 
 type socketKernelClient struct {
@@ -292,18 +270,6 @@ func (c *socketKernelClient) RecordShadowResult(ctx context.Context, req kernel.
 
 func (c *socketKernelClient) RepositoryIDs(ctx context.Context) ([]domain.ID, error) {
 	return socketResult[[]domain.ID](ctx, c, "/node/repositories", struct{}{})
-}
-
-func newDeadmanClient(home string) deadmanAPI { return &socketKernelClient{home: home} }
-
-func (c *socketKernelClient) Digests(ctx context.Context, kind string) ([]domain.Digest, error) {
-	return socketResult[[]domain.Digest](ctx, c, "/deadman/digests", struct {
-		Kind string `json:"kind"`
-	}{kind})
-}
-
-func (c *socketKernelClient) RecordDeadmanAlert(ctx context.Context, req kernel.DeadmanAlertRequest) (domain.Alert, error) {
-	return socketResult[domain.Alert](ctx, c, "/deadman/alert", req)
 }
 
 func (c *socketKernelClient) NotifierStatus(ctx context.Context) (domain.NotifierStatus, error) {

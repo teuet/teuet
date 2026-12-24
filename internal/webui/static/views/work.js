@@ -48,7 +48,7 @@ const hashParts = () => {
   const params = new URLSearchParams(query || "");
   return { view, id: raw.toLowerCase(), rawId: raw, stage: params.get("stage") || "", mode: params.get("view") || "" };
 };
-const cellOf = (id) => [...W.cells.values()].find((c) => [c.handle, c.alias, c.dossier_id].some((v) => v && v.toLowerCase() === id));
+const cellOf = (id) => [...W.cells.values()].find((c) => [c.handle, c.dossier_id].some((v) => v && v.toLowerCase() === id));
 const rowOf = (c) => c && W.tree.querySelector(`.w-row[data-key="w:${CSS.escape(c.dossier_id)}"]`);
 
 function markSelected() {

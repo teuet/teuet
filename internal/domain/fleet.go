@@ -625,14 +625,14 @@ const (
 )
 
 const (
-	AlertCredentialInvalid    AlertKind = "credential_invalid"
-	AlertBudgetWarning        AlertKind = "budget_warning"
-	AlertFailover             AlertKind = "failover"
-	AlertDeadman              AlertKind = "deadman"
-	AlertDispatchStall        AlertKind = "dispatch_stall"
-	AlertReadyUnrunnable      AlertKind = "ready_unrunnable"
-	AlertIdleWait             AlertKind = "idle_wait"
-	AlertLoop                 AlertKind = "loop"
+	AlertCredentialInvalid AlertKind = "credential_invalid"
+	AlertBudgetWarning     AlertKind = "budget_warning"
+	AlertFailover          AlertKind = "failover"
+	AlertDispatchStall     AlertKind = "dispatch_stall"
+	AlertReadyUnrunnable   AlertKind = "ready_unrunnable"
+	AlertIdleWait          AlertKind = "idle_wait"
+	AlertLoop              AlertKind = "loop"
+	// Nothing opens these two any more; the detector sweep resolves those an older ledger holds.
 	AlertDeliveredUnconfirmed AlertKind = "delivered_unconfirmed"
 	AlertZombie               AlertKind = "zombie"
 	// AlertRunSilent fires on a leased, heartbeating run whose lease has had no runtime
@@ -701,7 +701,7 @@ type Alert struct {
 	ResolvedAt   *time.Time `json:"resolved_at,omitempty"`
 }
 
-// Digest records a daily dead-man or P1 batched inbox digest emitted by L0 (SPEC §7.4, §8.2).
+// Digest records a daily or P1 batched inbox digest emitted by L0 (SPEC §7.4, §8.2).
 type Digest struct {
 	ID          ID        `json:"id"`
 	Kind        string    `json:"kind"`

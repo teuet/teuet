@@ -556,13 +556,6 @@ type ApplyCoordinatorDecisionResult struct {
 	Attempt       *domain.Attempt
 }
 
-// DeadmanAlertRequest posts a missed-digest alarm from the independent dead-man process (SPEC §8.2).
-type DeadmanAlertRequest struct {
-	PeriodKey string
-	Addressee domain.ID
-	Message   string
-}
-
 // SubmitAuditFindingsRequest submits structured findings from a leased cross-vendor auditor run (SPEC §5.2–§5.4).
 type SubmitAuditFindingsRequest struct {
 	RunID      domain.ID
@@ -603,14 +596,6 @@ type AddEvalCaseRequest struct {
 	Description     string
 	PatternTags     []string
 	RecordedAt      time.Time
-}
-
-// EvaluateColdStartRequest scores auditor predictions against held-out eval_cases using a time-based split (SPEC §5.7).
-type EvaluateColdStartRequest struct {
-	PolicyPackVer     string
-	LensID            domain.ID
-	SplitAt           time.Time
-	PredictedFindings map[domain.ID]domain.AuditCategory
 }
 
 // SubmitProposalRequest submits a candidate evolution proposal from a leased proposer run or a human (SPEC §6.3, §6.9–§6.10).
@@ -741,18 +726,11 @@ const (
 // teamPageSize is the fixed page length every TeamView history list caps to (SPEC §14.1).
 const teamPageSize = 50
 
-// SnapshotRequest configures an allowlisted, redacted external snapshot export (SPEC §14.3).
-type SnapshotRequest struct {
-	Window domain.TimeRange `json:"window"`
-}
-
 // Commands is the sole mutation entry point. Principals come from trusted in-process
 // authentication rather than command data. Ingest and Sweep are internal L0 calls (SPEC §1.3 K1, §9.2).
 type Commands interface {
 	CreateObjective(ctx context.Context, actor domain.Principal, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error)
 	SetObjectivePriority(ctx context.Context, actor domain.Principal, objectiveID domain.ID, priority int, relay ...domain.MessageRelay) error
-	SetObjectiveEmergency(ctx context.Context, actor domain.Principal, objectiveID domain.ID, emergency bool) error
-	SetAlias(ctx context.Context, actor domain.Principal, kind domain.EntityKind, id domain.ID, alias string) error
 	CreateKeyResult(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error)
 	EditObjective(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) error
 	SetObjectiveClosed(ctx context.Context, actor domain.Principal, objectiveID domain.ID, closed bool, relay ...domain.MessageRelay) error
@@ -821,14 +799,12 @@ type Commands interface {
 	RecordSideEffect(context.Context, domain.Principal, RecordSideEffectRequest) (domain.SideEffect, error)
 	ResolveSideEffect(context.Context, domain.Principal, ResolveSideEffectRequest) (domain.SideEffect, error)
 	ApplyCoordinatorDecision(context.Context, domain.Principal, ApplyCoordinatorDecisionRequest) (ApplyCoordinatorDecisionResult, error)
-	RecordDeadmanAlert(context.Context, domain.Principal, DeadmanAlertRequest) (domain.Alert, error)
 
 	// Self-review and evolution commands (SPEC §5, §6).
 	SubmitAuditFindings(context.Context, domain.Principal, SubmitAuditFindingsRequest) ([]domain.AuditFinding, error)
 	DecideFinding(context.Context, domain.Principal, DecideFindingRequest) (domain.AuditFinding, error)
 	ReviewBlindSample(context.Context, domain.Principal, ReviewBlindSampleRequest) (domain.BlindSample, error)
 	AddEvalCase(context.Context, domain.Principal, AddEvalCaseRequest) (domain.EvalCase, error)
-	EvaluateAuditColdStart(context.Context, domain.Principal, EvaluateColdStartRequest) (domain.ColdStartEvalReport, error)
 	SubmitProposal(context.Context, domain.Principal, SubmitProposalRequest) (domain.Proposal, error)
 	RunProposalReplay(ctx context.Context, actor domain.Principal, proposalID domain.ID) (domain.Proposal, error)
 	RecordShadowResult(context.Context, domain.Principal, RecordShadowResultRequest) (domain.ShadowObservation, error)
@@ -879,7 +855,6 @@ type Queries interface {
 	KnownHistory(context.Context) ([]domain.KnownVersion, error)
 	WaitInbox(ctx context.Context, actor domain.Principal, req WaitInboxRequest) (domain.WaitInboxResult, error)
 	AttentionView(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.AttentionView, error)
-	ExternalSnapshot(context.Context, SnapshotRequest) (domain.ExternalSnapshot, error)
 	ArtifactContent(ctx context.Context, sha256 domain.Hash) (domain.Artifact, []byte, error)
 	// NodeArtifact returns the stored bytes of an artifact linked to an item the node holds a live lease on.
 	NodeArtifact(ctx context.Context, actor domain.Principal, sha256 domain.Hash) ([]byte, error)

@@ -43,7 +43,7 @@ const (
 	planners      = human | l3
 	// viewerReads is viewers' bit set plus demo: the handful of read routes a demo
 	// viewer may call (SPEC §14.4). Routes that must stay closed to a viewer (writes,
-	// CAS/artifact content, audit/snapshot export, node/run/admin routes) keep using
+	// CAS/artifact content, audit export, node/run/admin routes) keep using
 	// viewers/planners/authenticated unchanged.
 	viewerReads = viewers | demo
 )

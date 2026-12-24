@@ -82,9 +82,6 @@ export const messages = {
   "efficiency.audit.l3Provisional": { en: "L3 provisional", zh: "L3 暂定" },
   "efficiency.audit.humanVerbatim": { en: "Human verbatim", zh: "人工原文" },
   "efficiency.audit.undecided": { en: "Undecided findings", zh: "未裁定发现" },
-  "efficiency.audit.coldStart": { en: "Auditor Cold-Start Held-Out Eval", zh: "审计员冷启动留出评估" },
-  "efficiency.audit.precision": { en: "Precision:", zh: "精确率：" },
-  "efficiency.audit.catchRate": { en: "Catch rate:", zh: "查出率：" },
   "efficiency.pred.title": { en: "Per-Tier Predictability", zh: "分层可预测性" },
   "efficiency.pred.sub": { en: "Distribution of actual / expected working time and tokens (expected = tier historical median)", zh: "实际 / 预期工作时长与 token 的分布（预期 = 该层级历史中位数）" },
   "efficiency.pred.empty": { en: "No complexity-tier predictability measurements available.", zh: "暂无复杂度分层的可预测性测量值。" },
@@ -204,7 +201,6 @@ export const messages = {
   "efficiency.cost.other": { en: "Other", zh: "其他" },
   "efficiency.cost.top": { en: "Most expensive items (top {n})", zh: "成本最高的条目（前 {n}）" },
   "efficiency.cost.all": { en: "All items ({n}) as", zh: "全部条目（{n}）：" },
-  "efficiency.inset.coldStart": { en: "Cold-start eval record", zh: "冷启动评估记录" },
   // Linkage/tier K7 "unavailable" reasons (internal/metrics linkage.go, efficiency.go): stable
   // codes with parameters, translated here instead of showing the server's English sentence
   // verbatim in zh mode (humanToken in lib/components.js decodes the code and fills these in).

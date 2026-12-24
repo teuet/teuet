@@ -84,33 +84,4 @@ func TestTeamViewAndSnapshotJSONContract(t *testing.T) {
 			t.Fatalf("TeamView JSON missing key %q: %s", key, rawTV)
 		}
 	}
-
-	snap := ExternalSnapshot{
-		SnapshotVersion:  SnapshotVersion,
-		ContractVersion:  ReadContractVersion,
-		MetricDefVer:     1,
-		GeneratedAt:      asOf,
-		ConfirmedByBasis: map[ConfirmBasis]int{},
-		Objectives:       []SnapshotObjective{},
-		Dossiers:         []SnapshotDossierSummary{},
-		Primary:          []MetricReading{},
-		Diagnostic:       []MetricReading{},
-		Weight:           []MetricReading{},
-		NodeHealth:       Unavailable[int]("no_node_heartbeats", asOf),
-		Quota:            Unavailable[float64]("no_credential_pools", asOf),
-		Budget:           Unavailable[float64]("rolling_cap_unconfigured", asOf),
-	}
-	rawSnap, err := json.Marshal(snap)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var snapObj map[string]any
-	if err := json.Unmarshal(rawSnap, &snapObj); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"snapshot_version", "contract_version", "metric_def_ver", "generated_at", "redactions_made", "objectives", "dossiers", "primary", "diagnostic", "weight", "audit_health"} {
-		if _, ok := snapObj[key]; !ok {
-			t.Fatalf("ExternalSnapshot JSON missing key %q: %s", key, rawSnap)
-		}
-	}
 }

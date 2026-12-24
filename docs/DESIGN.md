@@ -110,7 +110,7 @@ State changes, the audit log, and outbound notifications commit in one transacti
 ![Figure 5: Two-layer audit loop with L0 deterministic detectors, cross-vendor LLM auditor, and human-correction calibration](figures/05-audit-loop.png)
 *Figure 5: Detectors catch what can be computed. A model audits only what needs judgment.*
 
-Self-review separates mechanical faults from semantic judgment across two layers. **L0 deterministic detectors** run continuously without model calls to flag idle timeouts, repeat failure loops, budget overruns, unconfirmed deliveries, stale dossiers, invalid credentials, and ready work with no eligible node. Above them, an **LLM auditor**, from another vendor when one is available, evaluates process semantics—not code syntax—looking for intent drift, over-engineering, and misplaced priority. The kernel's audit queries read directly from the SQLite ledger. Semantic audits trigger on key events (repeated rework, delivery, budget thresholds) plus random sampling.
+Self-review separates mechanical faults from semantic judgment across two layers. **L0 deterministic detectors** run continuously without model calls to flag idle timeouts, repeat failure loops, budget overruns, invalid credentials, and ready work with no eligible node. Above them, an **LLM auditor**, from another vendor when one is available, evaluates process semantics—not code syntax—looking for intent drift, over-engineering, and misplaced priority. The kernel's audit queries read directly from the SQLite ledger. Semantic audits trigger on key events (repeated rework, delivery, budget thresholds) plus random sampling.
 
 The auditor never steers L1 or L2 directly. Findings attach to dossiers and pass through deduplication, cooldowns, and caps. The next review of an open item says whether each holds; L2 decides those of closed items in batches and leaves L3 only what it is unsure about. P0 findings interrupt the human inbox directly. Audit-triggered rework carries provenance so the same evidence cannot re-trigger an audit cycle.
 
@@ -200,7 +200,7 @@ Acceptance relies on verifier evidence and human verdicts over worker self-repor
 
 ### Reliability and Idempotency
 
-The broker probes provider pools, while the kernel runs dead-man sweeps. Reclaiming an expired lease increments a monotonic `lease_epoch` fencing token checked not only at the kernel ledger but also by the node merge runner. External releases carry stable idempotency keys, and lost receipts require querying external state before retrying. (See SPEC §8.)
+The broker probes provider pools, while the kernel expires leases and sends a daily digest. Reclaiming an expired lease increments a monotonic `lease_epoch` fencing token checked not only at the kernel ledger but also by the node merge runner. External releases carry stable idempotency keys, and lost receipts require querying external state before retrying. (See SPEC §8.)
 
 ### Security Baseline
 

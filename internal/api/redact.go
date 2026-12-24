@@ -91,7 +91,7 @@ func viewerSafe(s string) bool {
 // redactForViewer walks a value decoded from JSON (string, float64, bool, nil,
 // []any, or map[string]any — the shapes encoding/json produces) and redacts every
 // member ID in a public demo. Other IDs and timestamps pass through. Free text uses the same
-// domain.RedactText rules the external snapshot uses (SPEC §14.3). It mutates slices
+// domain.RedactText rules (SPEC §14.4). It mutates slices
 // and maps in place and returns the (possibly replaced) value, so a field added to a
 // response later is covered automatically without touching this function.
 func (f viewerFilter) redactForViewer(v any) any {

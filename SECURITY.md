@@ -17,8 +17,7 @@ teuet is a white-box agent-fleet orchestrator built around a single writer (L0)
 that commits every state mutation with its audit trail in one transaction.
 Vendor and repository secrets are kept outside the ledger (kernel invariant K5):
 runtimes use node-local or brokered credentials, never stored in the
-state store. Snapshots and other data shared outside the fleet are redacted
-before they leave. The Git reference-transaction hook blocks ordinary direct
+state store. Data shared outside the fleet is redacted before it leaves. The Git reference-transaction hook blocks ordinary direct
 writes to protected branches. A user who controls the checkout can disable
 local hooks, so enforce upstream branch protection separately.
 

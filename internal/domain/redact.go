@@ -136,7 +136,7 @@ func RedactionRuleKind(input string) string {
 }
 
 // RedactText replaces secrets, tokens, URLs, hostnames, emails, and local filesystem paths
-// in text destined for team-visible views or external snapshots (SPEC §9.5, §9.9, §14.3).
+// in text destined for team-visible views or the read-only demo (SPEC §9.5, §9.9, §14.4).
 // It returns the sanitized text and the count of matched spans replaced.
 func RedactText(input string) (string, int) {
 	if input == "" {

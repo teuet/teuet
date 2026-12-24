@@ -8,19 +8,17 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func TestDossierMoveRebindsAndKeepsOldHandleAsAlias(t *testing.T) {
+func TestDossierMoveRebindsAndKeepsOldHandle(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	o2 := unwrap(f.svc.CreateObjective(ctx, owner, "Second", 5))(t)
 	kr2 := unwrap(f.svc.CreateKeyResult(ctx, owner, o2.ID, "Second result"))(t)
 	d1, d2 := f.create(), f.create()
 	f.deliver(d2)
-	check(t, f.svc.SetAlias(ctx, owner, domain.EntityDossier, d2.ID, "keep-me"))
 
 	moved := unwrap(f.svc.MoveDossier(ctx, owner, d2.ID, f.dossier(d2.ID).Rev, kr2.ID))(t)
 	equal(t, "new KR", moved.KRID, kr2.ID)
 	equal(t, "new handle", moved.Handle.Handle, "O2.KR1.W1")
-	equal(t, "alias kept", f.dossier(d2.ID).Alias, "keep-me")
 	equal(t, "untouched sibling", f.dossier(d1.ID).Handle.Handle, "O1.KR1.W1")
 	equal(t, "state kept", f.dossier(d2.ID).State, domain.DossierDelivered)
 

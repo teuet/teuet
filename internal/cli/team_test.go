@@ -37,7 +37,6 @@ type teamClientFake struct {
 	grant     kernel.CreateGrantRequest
 	team      kernel.TeamFilter
 	brief     domain.ID
-	snapshot  kernel.SnapshotRequest
 	verdict   kernel.VerdictRequest
 	steer     steer.Request
 	objective string
@@ -109,11 +108,6 @@ func (f *teamClientFake) TeamView(_ context.Context, filter kernel.TeamFilter) (
 		Members: []domain.TeamMemberStatus{{Member: domain.TeamMember{ID: testActor.ID, Timezone: "UTC"}, OnlineNodes: 2}}}, nil
 }
 
-func (f *teamClientFake) ExternalSnapshot(_ context.Context, req kernel.SnapshotRequest) (domain.ExternalSnapshot, error) {
-	f.snapshot = req
-	return domain.ExternalSnapshot{SnapshotVersion: domain.SnapshotVersion, Window: req.Window}, nil
-}
-
 func (f *teamClientFake) ApplySteer(_ context.Context, req steer.Request) (steer.Result, error) {
 	f.steer = req
 	return steer.Result{Outcome: steer.Stale, CurrentRev: 3, Delta: []domain.AuditRow{{EventID: "delta-1"}}}, store.ErrConflict
@@ -178,7 +172,6 @@ func TestTeamCommandsUseAuthenticatedTarget(t *testing.T) {
 	run(0, "denied", "verdict", "deny", "verdict-1", "--reason", "Incorrect")
 	run(0, "2 online nodes", "team", "--member", "member-1")
 	run(0, "Resume the review", "l3", "brief", "--owner", "member-1")
-	run(0, `"snapshot_version"`, "snapshot", "export", "--text", "--from", "2026-01-01T00:00:00Z")
 	run(0, "Remote objective", "objective", "add", "--title", "Remote objective")
 	run(1, "delta-1", "steer", "--scope", "cancel", "--dossier", "d-1", "--base-rev", "1")
 	if fake.revoke != "token-abcdef12" || fake.member.DeputyID == nil || *fake.member.DeputyID != "prev-owner" ||
@@ -341,13 +334,25 @@ func TestJoinStagesHashOnlyCredentialsAndPersistsTarget(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	args := []string{"--home", home, "join", server, "--no-service", "--token-file", joinTokenFile(t, invite), "--member", "member-1", "--node", "node-1",
-		"--runtime", "qualified=fake", "--runtime", "unqualified=fake", "--repo", "repo-1=" + home, "--bind-l3", "--bind-im", "notifier", "--json"}
+		"--runtime", "qualified=fake", "--runtime", "unqualified=fake", "--repo", "repo-1=" + home, "--bind-l3", "--json"}
 	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
 		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
 	}
 	profile, err := readRemote(home)
-	if err != nil || profile.Notifier != "notifier" {
+	if err != nil {
 		t.Fatalf("profile=%+v err=%v", profile, err)
+	}
+	// A profile that the removed --bind-im wrote still works.
+	profile.Notifier = "notifier"
+	raw, err := json.Marshal(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, remoteName), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readRemote(home); err != nil || got != profile {
+		t.Fatalf("older profile=%+v err=%v", got, err)
 	}
 	settings, err := readNodeConfig(home)
 	if err != nil || settings.RepoRoots["repo-1"] != home || len(settings.Runtimes) != 1 {

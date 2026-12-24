@@ -146,9 +146,6 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 						_, err := f.svc.RetitleDossier(ctx, st.actor, d.ID, "New title")
 						return err
 					}},
-					{"alias", func() error {
-						return f.svc.SetAlias(ctx, st.actor, domain.EntityDossier, d.ID, "hijack-alias")
-					}},
 					{"due date", func() error {
 						due := "2030-01-10"
 						_, err := f.svc.RetitleDossier(ctx, st.actor, d.ID, "", domain.GoalFields{DueOn: &due, Reason: "date"})
@@ -190,7 +187,6 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 		due := "2030-02-15"
 		dated := unwrap(f.svc.RetitleDossier(ctx, aliceSup, d.ID, "", domain.GoalFields{DueOn: &due, Reason: "supervisor schedule"}))(t)
 		equal(t, "supervisor set due date", dated.DueOn, due)
-		check(t, f.svc.SetAlias(ctx, aliceSup, domain.EntityDossier, d.ID, "sup-alias"))
 		unwrap(f.svc.SetFirst(ctx, aliceSup, d.ID, domain.Setting{Reason: "urgent"}))(t)
 		check(t, f.svc.SetRunLimit(ctx, aliceSup, f.kr.ID, ptr(2), domain.Setting{Reason: "cap"}))
 		unwrap(f.svc.MoveDossier(ctx, aliceSup, d.ID, f.dossier(d.ID).Rev, kr2.ID))(t)

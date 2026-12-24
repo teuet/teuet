@@ -1,4 +1,4 @@
-// Application shell: top bar, tab bar, health banner, auth, evidence drawer, snapshot export, toasts.
+// Application shell: top bar, tab bar, health banner, auth, evidence drawer, toasts.
 // Short domain tokens (SSE, CAS, L0/L3, K4/K7, SPEC refs, teuet) stay canonical English in both languages.
 
 export const messages = {
@@ -22,7 +22,6 @@ export const messages = {
   "shell.view.evolution": { en: "Evolution", zh: "演进" },
   "shell.view.feed": { en: "Feed", zh: "动态" },
   "shell.view.decisions": { en: "Decisions", zh: "决定" },
-  "shell.exportSnapshot": { en: "Export Snapshot", zh: "导出快照" },
   "shell.lang": { en: "中文", zh: "English" },
   "shell.langTitle": { en: "Switch language", zh: "切换语言" },
   "shell.connecting": { en: "Connecting…", zh: "连接中…" },
@@ -121,12 +120,5 @@ export const messages = {
   "shell.noRowsDetail": { en: "The ledger returned zero rows for the referenced event IDs.", zh: "账本未返回所引用事件 ID 的任何行。" },
   "shell.auditUnavailable": { en: "audit endpoint unavailable", zh: "审计端点不可用" },
 
-  // Snapshot export
-  "shell.exportedOne": { en: "External snapshot exported ({n} redaction applied)", zh: "外部快照已导出（应用了 {n} 处脱敏）" },
-  "shell.exportedMany": { en: "External snapshot exported ({n} redactions applied)", zh: "外部快照已导出（应用了 {n} 处脱敏）" },
-  "shell.exportNeedsHuman": { en: "Sign in as a human principal to export external snapshots", zh: "请以人类主体登录以导出外部快照" },
-  "shell.exportNeedsAuth": { en: "Snapshot export requires human authentication.", zh: "导出快照需要人类认证。" },
-  "shell.exportForbidden": { en: "Snapshot export requires human authority", zh: "导出快照需要人类权限" },
-  "shell.exportFailed": { en: "Snapshot export failed: {error}", zh: "快照导出失败：{error}" },
   "shell.unknownError": { en: "unknown error", zh: "未知错误" },
 };

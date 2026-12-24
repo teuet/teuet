@@ -1,13 +1,6 @@
 package genome
 
-import (
-	"context"
-	"encoding/json"
-	"slices"
-
-	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/store"
-)
+import "github.com/teuet/teuet/internal/domain"
 
 // AuditLensBrief is the lens content delivered to the auditor.
 type AuditLensBrief struct {
@@ -40,27 +33,4 @@ func AuditLensContents(lenses []domain.Lens) []AuditLensBrief {
 		}
 	}
 	return out
-}
-
-func (l AuditLensBrief) EvidenceID() domain.ID {
-	raw, _ := json.Marshal(l)
-	return domain.ID(domain.SHA256Hex(raw))
-}
-
-// LiveAuditLenses keeps only exact lens contents with a recorded passing evaluation.
-func LiveAuditLenses(ctx context.Context, r store.Reader, lenses []AuditLensBrief) ([]AuditLensBrief, error) {
-	if len(lenses) == 0 {
-		return lenses, nil
-	}
-	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAuditLensEvaluated}})
-	if err != nil {
-		return nil, err
-	}
-	passed := make(map[domain.ID]bool, len(rows))
-	for _, row := range rows {
-		if row.Detail.ReasonCode == "passed" {
-			passed[row.EntityID] = true
-		}
-	}
-	return slices.DeleteFunc(lenses, func(l AuditLensBrief) bool { return !passed[l.EvidenceID()] }), nil
 }

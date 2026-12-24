@@ -5,8 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -185,63 +183,6 @@ func addEvalCaseOperation(p *options, args []string) (parsedOp, error) {
 		return summary(ec, "eval case %s added for dossier %s (%s, %s, expected_finding=%t)",
 			shortID(ec.ID), shortID(ec.DossierID), ec.Source, ec.Category, ec.ExpectedFinding), nil
 	})
-}
-
-// evalColdStartOperation submits out-of-process auditor predictions for a candidate lens
-// and records the pass/fail held-out evaluation that gates it onto the live brief (SPEC §5.7).
-func evalColdStartOperation(p *options, args []string) (parsedOp, error) {
-	lens := p.text("lens", "candidate audit lens ID to evaluate")
-	policyPack := p.String("policy-pack", "", "policy_pack version or proposal:<id> holding the lens (defaults to the active policy_pack)")
-	splitRaw := p.text("split-at", "RFC3339 UTC time splitting train history from the held-out set")
-	predictionsFile := p.text("predictions", `JSON file of {"eval_case_id": "category"} predictions, or - for stdin`)
-	var splitAt time.Time
-	var predictions map[domain.ID]domain.AuditCategory
-	return p.build(args, func() (err error) {
-		if splitAt, err = date(*splitRaw); err != nil {
-			return fmt.Errorf("--split-at: %w", err)
-		}
-		predictions, err = readColdStartPredictions(*predictionsFile)
-		return err
-	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-		report, err := s.l0.EvaluateAuditColdStart(ctx, s.actor, kernel.EvaluateColdStartRequest{
-			PolicyPackVer:     strings.TrimSpace(*policyPack),
-			LensID:            domain.ID(strings.TrimSpace(*lens)),
-			SplitAt:           splitAt,
-			PredictedFindings: predictions,
-		})
-		if err != nil {
-			return opResult{}, err
-		}
-		return summary(report, "cold-start eval for lens %s on %s: %s (held_out=%d, precision=%s, catch_rate=%s)",
-			shortID(report.LensID), report.PolicyPackVer, pick(report.Passed, "passed", "failed"),
-			report.HeldOutCount, formatReadingFloat(report.Precision, "%.2f"), formatReadingFloat(report.CatchRate, "%.2f")), nil
-	})
-}
-
-// readColdStartPredictions decodes a {eval_case_id: category} map from a file, or from stdin when path is "-".
-func readColdStartPredictions(path string) (map[domain.ID]domain.AuditCategory, error) {
-	path = strings.TrimSpace(path)
-	var r io.Reader
-	if path == "-" {
-		r = os.Stdin
-	} else {
-		f, err := os.Open(path)
-		if err != nil {
-			return nil, err
-		}
-		defer f.Close()
-		r = f
-	}
-	predictions, err := strictJSON[map[domain.ID]domain.AuditCategory](r)
-	if err != nil {
-		return nil, fmt.Errorf("decode predictions from %s: %w", path, err)
-	}
-	for id, cat := range predictions {
-		if !cat.Valid() {
-			return nil, fmt.Errorf("predictions: eval case %s has invalid category %q", id, cat)
-		}
-	}
-	return predictions, nil
 }
 
 func buildProposalOperation(p *options, args []string, validate func() error, run func(context.Context, *operator, domain.ID) (opResult, error)) (parsedOp, error) {

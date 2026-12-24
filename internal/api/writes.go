@@ -21,16 +21,6 @@ type priorityRequest struct {
 	Priority int `json:"priority"`
 }
 
-type emergencyRequest struct {
-	Emergency bool `json:"emergency"`
-}
-
-type aliasRequest struct {
-	Kind  domain.EntityKind `json:"kind"`
-	ID    domain.ID         `json:"id"`
-	Alias string            `json:"alias"`
-}
-
 type keyResultRequest struct {
 	domain.GoalFields
 	ObjectiveID domain.ID `json:"objective_id"`
@@ -117,14 +107,6 @@ func (rt router) writes() {
 		err := svc.SetObjectivePriority(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Priority, req.MessageRelay)
 		return success{OK: err == nil}, err
 	})
-	post(rt, "POST /api/v1/objectives/{id}/emergency", human, func(r *http.Request, auth domain.AuthenticatedPrincipal, req emergencyRequest) (success, error) {
-		err := svc.SetObjectiveEmergency(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Emergency)
-		return success{OK: err == nil}, err
-	})
-	post(rt, "POST /api/v1/aliases", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req aliasRequest) (success, error) {
-		err := svc.SetAlias(r.Context(), auth.Principal, req.Kind, req.ID, req.Alias)
-		return success{OK: err == nil}, err
-	})
 	command(rt, "POST /api/v1/key-results", planners, func(ctx context.Context, actor domain.Principal, req keyResultRequest) (domain.KeyResult, error) {
 		return svc.CreateKeyResult(ctx, actor, req.ObjectiveID, req.Title, req.GoalFields)
 	}, nil)
@@ -195,7 +177,6 @@ func (rt router) writes() {
 	command(rt, "POST /api/v1/budget", human, optionalCommand(svc, capCommand.SetRollingCap), nil)
 	command(rt, "POST /api/v1/nodes/retire", human, acknowledge(svc.RetireNode), nil)
 	command(rt, "POST /api/v1/eval-cases", human, svc.AddEvalCase, nil)
-	command(rt, "POST /api/v1/audit/cold-start", human, svc.EvaluateAuditColdStart, nil)
 	command(rt, "POST /api/v1/l3/journal", planners, svc.L3JournalSet, nil)
 	command(rt, "POST /api/v1/l3/say", planners, svc.SayToSupervisor, nil)
 	command(rt, "POST /api/v1/known", planners, svc.KnownMutate, nil)

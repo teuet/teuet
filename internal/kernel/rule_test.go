@@ -953,24 +953,6 @@ func TestRulesAuditLensComparisonRespectsPinAndHalf(t *testing.T) {
 	prop := f.submitAutoProposal("Add scope audit lens", domain.PolicyDiff{UpsertLenses: []domain.Lens{lens}}, domain.LayerAudit, domain.LadderProbe, failures)
 	equal(t, "audit lens proposal promoted into comparison", prop.State, domain.ProposalPromoted)
 
-	// Pass the lens evaluation check so LiveAuditLenses allows it.
-	trainCase := unwrap(f.svc.AddEvalCase(ctx, f.owner, AddEvalCaseRequest{
-		DossierID: failures[0], Source: domain.EvalSourceCorrection, Category: domain.EvalCategoryOverBuilding,
-		ExpectedFinding: true, Description: "train case", RecordedAt: f.clock.at.Add(-48 * time.Hour),
-	}))(t)
-	heldCase := unwrap(f.svc.AddEvalCase(ctx, f.owner, AddEvalCaseRequest{
-		DossierID: failures[1], Source: domain.EvalSourceCorrection, Category: domain.EvalCategoryOverBuilding,
-		ExpectedFinding: true, Description: "held-out case", RecordedAt: f.clock.at.Add(-time.Hour),
-	}))(t)
-	_ = trainCase
-	evalReport := unwrap(f.svc.EvaluateAuditColdStart(ctx, f.owner, EvaluateColdStartRequest{
-		LensID:            lensID,
-		PolicyPackVer:     "policy-v2",
-		SplitAt:           f.clock.at.Add(-24 * time.Hour),
-		PredictedFindings: map[domain.ID]domain.AuditCategory{heldCase.ID: domain.AuditOverBuilding},
-	}))(t)
-	equal(t, "lens cold-start eval passed", evalReport.Passed, true)
-
 	// Create treatment and control items pinned to policy-v2.
 	var itemTreat, itemCtrl domain.Dossier
 	for i := range 30 {

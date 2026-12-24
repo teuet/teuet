@@ -73,7 +73,6 @@ func parseJoinArgs(args []string) (joinConfig, error) {
 	quota := p.String("quota-sharing", string(domain.QuotaOwnOnly), "own_only or team_pool")
 	hooks := p.Bool("install-hooks", false, "install Git protection hooks for mapped checkouts")
 	bindL3 := p.Bool("bind-l3", false, "use the joined L3 credential for l3 brief")
-	bindIM := p.String("bind-im", "", "local notifier executable for the deadman command")
 	if err := p.parse(args); err != nil {
 		return joinConfig{}, err
 	}
@@ -118,7 +117,7 @@ func parseJoinArgs(args []string) (joinConfig, error) {
 	}
 	return joinConfig{
 		profile: remoteProfile{
-			Server: server, MemberID: id, NodeID: reg.ID, BindL3: *bindL3, Notifier: strings.TrimSpace(*bindIM),
+			Server: server, MemberID: id, NodeID: reg.ID, BindL3: *bindL3,
 		},
 		runtimes: *runtimes, repoRoots: roots,
 		request: kernel.JoinRequest{

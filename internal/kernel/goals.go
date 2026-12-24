@@ -18,7 +18,7 @@ func (s *service) GoalsView(ctx context.Context) (domain.GoalsView, error) {
 			return domain.GoalsView{}, err
 		}
 		rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
-			domain.EventOKREntered, domain.EventOKRPrioritySet, domain.EventOKREmergencySet, domain.EventAliasSet,
+			domain.EventOKREntered, domain.EventOKRPrioritySet,
 			domain.EventOKREdited, domain.EventOKRClosed, domain.EventOKRReopened, domain.EventOKRMoved, domain.EventDossierMoved,
 			domain.EventDossierCreated, domain.EventDependencyChanged,
 			domain.EventDossierStateChanged, domain.EventDossierWaitingChanged, domain.EventDossierReopened,
@@ -126,8 +126,8 @@ const goalsDAGCap = 200
 const goalsKRDossierCap = briefLimit
 
 // trimGoalsView bounds the Goals read contract's per-dossier detail to the first-screen payload
-// (SPEC §1.3 K7): used only by the public GoalsView() read, not by Board, the L3 brief, or a
-// snapshot export, each of which calls loadGoals directly and keeps the full detail it needs.
+// (SPEC §1.3 K7): used only by the public GoalsView() read, not by Board or the L3 brief,
+// each of which calls loadGoals directly and keeps the full detail it needs.
 func trimGoalsView(view *domain.GoalsView, dossiers []domain.Dossier) {
 	lastEventAt := make(map[domain.ID]time.Time, len(dossiers))
 	for _, d := range dossiers {
@@ -369,7 +369,6 @@ func buildGoalsViewWithReleased(objectives []domain.Objective, krs []domain.KeyR
 			DossierID:      d.ID,
 			Deadline:       d.Deadline,
 			Handle:         d.Handle.Handle,
-			Alias:          d.Alias,
 			KRID:           d.KRID,
 			ObjectiveID:    krToObj[d.KRID],
 			Goal:           d.Intent.Goal,

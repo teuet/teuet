@@ -1329,52 +1329,6 @@ func (s *service) applyCoordinatorDecision(ctx context.Context, actor domain.Pri
 	})
 }
 
-func (s *service) RecordDeadmanAlert(ctx context.Context, actor domain.Principal, req DeadmanAlertRequest) (domain.Alert, error) {
-	if actor != l0 && actor.Kind != domain.PrincipalHuman && actor.Kind != domain.PrincipalNode {
-		return domain.Alert{}, ErrForbidden
-	}
-	if !hasText(req.PeriodKey) {
-		return domain.Alert{}, invalid("deadman alert requires a period key")
-	}
-	if !hasText(string(req.Addressee)) || req.Addressee == l0.ID {
-		return domain.Alert{}, invalid("deadman alert requires a human addressee")
-	}
-	msg := strings.TrimSpace(req.Message)
-	if msg == "" {
-		msg = fmt.Sprintf("Daily dead-man digest was not observed for period %s", req.PeriodKey)
-	}
-	return write(ctx, s, actor, func(c command) (domain.Alert, error) {
-		rootKey := "deadman:" + strings.TrimSpace(req.PeriodKey)
-		open := domain.AlertOpen
-		alerts, err := c.tx.Alerts(ctx, &open)
-		if err != nil {
-			return domain.Alert{}, err
-		}
-		for _, a := range alerts {
-			if a.Kind == domain.AlertDeadman && a.RootCauseKey == rootKey {
-				return a, nil
-			}
-		}
-		alert := domain.Alert{
-			ID:           s.ids.NewID(),
-			Kind:         domain.AlertDeadman,
-			RootCauseKey: rootKey,
-			Addressee:    req.Addressee,
-			Tier:         domain.InboxP0,
-			Message:      msg,
-			DossierIDs:   []domain.ID{},
-			State:        domain.AlertOpen,
-			OpenedAt:     c.at,
-		}
-		ev := c.event(domain.EventDeadmanAlert, domain.EntityAlert, alert.ID, nil)
-		ev.Detail.ReasonCode = strings.TrimSpace(req.PeriodKey)
-		if err := c.tx.InsertAlert(ctx, alert, ev); err != nil {
-			return domain.Alert{}, err
-		}
-		return alert, nil
-	})
-}
-
 // --- Lifecycle adapters for coord and inbox processors ---
 
 type coordEffects struct {

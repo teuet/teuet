@@ -177,22 +177,6 @@ func TestWebShellHeadlessBrowser(t *testing.T) {
 		_, _ = io.WriteString(w, "run completed cleanly\nAuthorization: [REDACTED]\nexit_code=0")
 	})
 
-	mux.HandleFunc("/api/v1/snapshot", func(w http.ResponseWriter, r *http.Request) {
-		if !isAuthed(r) {
-			writeTestJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
-			return
-		}
-		writeTestJSON(w, http.StatusOK, map[string]any{
-			"snapshot_version": 1,
-			"contract_version": 3,
-			"metric_def_ver":   1,
-			"generated_at":     "2026-12-11T09:10:00Z",
-			"redactions_made":  2,
-			"objectives":       []any{},
-			"dossiers":         []any{},
-		})
-	})
-
 	// All SPEC §14.1 write endpoints for lib/api.js round-trip verification.
 	writeRoutes := []string{
 		"/api/v1/verdicts",
@@ -397,11 +381,7 @@ export async function render(root, ctx) {
 	browser.Click(t, `#drawer-close`)
 	browser.Wait(t, `document.getElementById('evidence-drawer').classList.contains('hidden')`)
 
-	// 7. Verify External Snapshot download action and toast.
-	browser.Click(t, `#btn-export-snapshot`)
-	browser.Wait(t, `document.getElementById('toast-stack').innerText.includes('2 redactions applied')`)
-
-	// 8. Verify lib/format.js pure display helpers in Chromium.
+	// 7. Verify lib/format.js pure display helpers in Chromium.
 	fmtCheck := browser.EvalString(t, `(() => {
 		const f = window.__webShellFmt;
 		return JSON.stringify({
@@ -425,10 +405,10 @@ export async function render(root, ctx) {
 		t.Fatalf("unexpected format helper outputs: %+v", fmtGot)
 	}
 
-	// 9. Verify headless PNG screenshot capture succeeds.
+	// 8. Verify headless PNG screenshot capture succeeds.
 	browser.Screenshot(t)
 
-	// 10. Verify Sign out clears session cookie and re-opens login modal.
+	// 9. Verify Sign out clears session cookie and re-opens login modal.
 	browser.Click(t, `#btn-sign-out`)
 	browser.Wait(t, `Boolean(document.querySelector('#login-token-input')) && document.getElementById('sse-label').textContent === 'Sign in required'`)
 

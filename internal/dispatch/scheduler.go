@@ -650,9 +650,6 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 	objPriority := make(map[domain.ID]int, len(objectives))
 	for _, o := range objectives {
 		objPriority[o.ID] = o.Priority
-		if o.Emergency {
-			objPriority[o.ID] = -1 // P0 outranks every ranked Objective (priorities are nonnegative)
-		}
 	}
 
 	krs, err := tx.KeyResults(ctx)
@@ -2441,7 +2438,7 @@ func ForReviewer(m domain.Steer) bool {
 func selfContainedBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, queued string) (string, error) {
 	switch run.Role {
 	case domain.RunAuditor:
-		return gateQueuedAuditBrief(ctx, tx, run, d, queued)
+		return resolveQueuedAuditBrief(ctx, tx, run, d, queued)
 	case domain.RunCoordinator:
 		return withCoordinatorContext(ctx, tx, queued)
 	case domain.RunReviewer:
@@ -2828,18 +2825,8 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		if bc.Omitted > 0 {
 			fmt.Fprintf(&b, "%d more learned rules apply; run: teuet rules\n", bc.Omitted)
 		}
-		if run.Role == domain.RunAuditor {
-			lenses, err := genome.LiveAuditLenses(ctx, tx, genome.AuditLensContents(bc.Lenses))
-			if err != nil {
-				return "", err
-			}
-			for _, lens := range lenses {
-				fmt.Fprintf(&b, "Lens %s: %s\n", lens.Name, lens.Prompt)
-			}
-		} else {
-			for _, lens := range bc.Lenses {
-				fmt.Fprintf(&b, "Lens %s: %s\n", lens.Name, lens.Prompt)
-			}
+		for _, lens := range bc.Lenses {
+			fmt.Fprintf(&b, "Lens %s: %s\n", lens.Name, lens.Prompt)
 		}
 		if len(bc.VerifierScripts) > 0 {
 			b.WriteString("Verifier scripts:\n")
@@ -3495,9 +3482,9 @@ func withCoordinatorContext(ctx context.Context, r store.Reader, brief string) (
 	return string(out), err
 }
 
-// Resolve audit lenses from the item's pinned pack and half (or non-comparing active lenses
-// when the audit has no single item) and keep only lenses with a passing evaluation.
-func gateQueuedAuditBrief(ctx context.Context, r store.Reader, run domain.Run, d *domain.Dossier, brief string) (string, error) {
+// resolveQueuedAuditBrief fills in the audit lenses of the item's pinned pack and half, or the
+// non-comparing active lenses when the audit has no single item.
+func resolveQueuedAuditBrief(ctx context.Context, r store.Reader, run domain.Run, d *domain.Dossier, brief string) (string, error) {
 	var pack map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(brief), &pack); err != nil {
 		return "", err
@@ -3525,14 +3512,7 @@ func gateQueuedAuditBrief(ctx context.Context, r store.Reader, run domain.Run, d
 	} else {
 		return "", err
 	}
-	live, err := genome.LiveAuditLenses(ctx, r, lenses)
-	if err != nil {
-		return "", err
-	}
-	if live == nil {
-		live = []genome.AuditLensBrief{}
-	}
-	pack["audit_lenses"], err = json.Marshal(live)
+	pack["audit_lenses"], err = json.Marshal(domain.NonNilSlice(lenses))
 	if err != nil {
 		return "", err
 	}

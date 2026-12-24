@@ -44,7 +44,7 @@ func TestAggregateRootCauseTiers(t *testing.T) {
 		},
 		alerts: []domain.Alert{
 			alert("alert-failover", domain.AlertFailover, owner, cause, domain.InboxP1, []domain.ID{"d2"}, &pool),
-			alert("alert-deadman", domain.AlertDeadman, owner, "deadman:daily", domain.InboxFYI, nil, nil),
+			alert("alert-credential", domain.AlertCredentialInvalid, owner, "credential_invalid:pool-b", domain.InboxFYI, nil, nil),
 			alert("alert-stop", domain.AlertBudgetStop, other, "budget:team", domain.InboxP1, []domain.ID{"d8"}, nil),
 			alert("alert-warn", domain.AlertBudgetWarning, other, "budget:warn", domain.InboxFYI, nil, nil),
 			{ID: "alert-closed", Kind: domain.AlertFailover, RootCauseKey: cause, Addressee: owner, Tier: domain.InboxP0, State: domain.AlertResolved, OpenedAt: now},
@@ -65,7 +65,7 @@ func TestAggregateRootCauseTiers(t *testing.T) {
 	}
 	// P0, then P1, then FYI. Ties break by addressee, root cause, and item id.
 	assertGroup(t, groups[0], owner, cause, domain.InboxP0, []domain.ID{"ask-a", "ask-b"}, []domain.ID{"alert-failover"}, []domain.ID{"d1", "d2"}, []domain.ID{"ev-ask-a", "ev-ask-b", "ev-failover"})
-	assertGroup(t, groups[1], owner, "deadman:daily", domain.InboxP0, nil, []domain.ID{"alert-deadman"}, nil, nil)
+	assertGroup(t, groups[1], owner, "credential_invalid:pool-b", domain.InboxP0, nil, []domain.ID{"alert-credential"}, nil, nil)
 	assertGroup(t, groups[2], other, "budget:team", domain.InboxP0, nil, []domain.ID{"alert-stop"}, []domain.ID{"d8"}, nil)
 	assertGroup(t, groups[3], owner, "", domain.InboxP1, []domain.ID{"ask-solo"}, nil, []domain.ID{"d4"}, nil)
 	assertGroup(t, groups[4], other, cause, domain.InboxP1, []domain.ID{"ask-other"}, nil, []domain.ID{"d9"}, nil)
@@ -103,7 +103,7 @@ func TestAggregateReadErrorsAndCancel(t *testing.T) {
 	}
 }
 
-func TestAggregateAllElevenAlertKinds(t *testing.T) {
+func TestAggregateAlertKinds(t *testing.T) {
 	cases := []struct {
 		kind  domain.AlertKind
 		tier  domain.InboxTier
@@ -112,15 +112,12 @@ func TestAggregateAllElevenAlertKinds(t *testing.T) {
 	}{
 		{domain.AlertCredentialInvalid, domain.InboxP1, "credential_invalid:pool-1", domain.InboxP0},
 		{domain.AlertBudgetStop, domain.InboxFYI, "budget:100:team", domain.InboxP0},
-		{domain.AlertDeadman, domain.InboxFYI, "deadman:daily", domain.InboxP0},
 		{domain.AlertBudgetWarning, "", "budget:70:team", domain.InboxP1},
 		{domain.AlertFailover, "", "failover:pool-1", domain.InboxP1},
 		{domain.AlertDispatchStall, "", "dispatch_stall:codex", domain.InboxP1},
 		{domain.AlertReadyUnrunnable, "", "ready_unrunnable:missing_capability", domain.InboxP1},
 		{domain.AlertIdleWait, "", "idle_wait:l2:d1", domain.InboxP1},
 		{domain.AlertLoop, "", "loop:wrong_approach:d1", domain.InboxP1},
-		{domain.AlertDeliveredUnconfirmed, "", "delivered_unconfirmed:d1", domain.InboxP1},
-		{domain.AlertZombie, "", "zombie:d1", domain.InboxFYI},
 	}
 	db := &mem{}
 	for i, tc := range cases {

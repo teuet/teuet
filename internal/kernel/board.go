@@ -226,7 +226,7 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 	for krID, nodes := range nodesKR {
 		for _, n := range nodes {
 			cell := domain.BoardCell{
-				DossierID: n.DossierID, Handle: n.Handle, Label: n.Handle[strings.LastIndex(n.Handle, ".")+1:], Alias: n.Alias,
+				DossierID: n.DossierID, Handle: n.Handle, Label: n.Handle[strings.LastIndex(n.Handle, ".")+1:],
 				Goal: n.Goal, State: n.State, WaitingOn: n.WaitingOn, ComplexityTier: n.ComplexityTier, OnCriticalPath: n.OnCriticalPath,
 				Title: titles[n.DossierID], Deadline: n.Deadline,
 			}

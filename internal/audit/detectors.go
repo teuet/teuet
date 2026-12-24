@@ -21,7 +21,7 @@ type alertKey struct {
 	root string
 }
 
-// RunDetectors evaluates all ten SPEC §5.1 deterministic detectors, opening or updating
+// RunDetectors evaluates the SPEC §5.1 deterministic detectors, opening or updating
 // root-cause-keyed alerts and auto-resolving detector alerts whose conditions cleared.
 func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time, awaitingApproval func(domain.Dossier, []domain.Ask) (bool, error)) (DetectorResult, error) {
 	if err := ctx.Err(); err != nil {
@@ -57,10 +57,6 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		if err != nil {
 			return DetectorResult{}, fmt.Errorf("audit: read pools: %w", err)
 		}
-	}
-	inactivity, err := LoadInactivityPolicy(ctx, tx, dossiers)
-	if err != nil {
-		return DetectorResult{}, fmt.Errorf("audit: read inactivity policy: %w", err)
 	}
 
 	// Build deterministic lookup indexes.
@@ -207,10 +203,6 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 
 	for _, d := range orderedDossiers {
 		active := !domain.TerminalState(d.State) && d.State != domain.DossierParked
-		// A delivered item that waits outside without an unknown dependency waits for an external
-		// change (SPEC §4.10). People decide when that ends; its deadline is a question of L0.
-		external := d.State == domain.DossierDelivered && d.WaitingOn == domain.WaitExternal &&
-			!slices.ContainsFunc(d.DependsOn, func(id domain.ID) bool { return dossierByID[id].ID == "" })
 		if active {
 			// 1. idle_wait (SPEC §5.1)
 			openAsks := openAsksByDossier[d.ID]
@@ -266,37 +258,6 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 						DossierIDs:   []domain.ID{d.ID},
 					})
 				}
-			}
-
-			// 4. delivered_unconfirmed (SPEC §5.1)
-			if d.State == domain.DossierDelivered && !external {
-				deliveredAt := d.LastEventAt
-				if d.Delivery != nil && !d.Delivery.DeliveredAt.IsZero() {
-					deliveredAt = d.Delivery.DeliveredAt
-				}
-				if at.Sub(deliveredAt) > DeliveredUnconfirmedAfter {
-					addSpec(domain.Alert{
-						Kind:         domain.AlertDeliveredUnconfirmed,
-						RootCauseKey: "delivered_unconfirmed:" + string(d.ID),
-						Addressee:    d.Owner,
-						Tier:         domain.InboxP1,
-						Message:      fmt.Sprintf("Dossier %s delivered for more than %s without confirmation", d.ID, DeliveredUnconfirmedAfter),
-						DossierIDs:   []domain.ID{d.ID},
-					})
-				}
-			}
-
-			// 5. zombie (SPEC §3.3, §5.1)
-			if deadline, ok := inactivity.InactivityDeadline(d, dossierByID, len(openAsksByDossier[d.ID]) > 0 || external); ok &&
-				!at.Before(laterTime(d.LastEventAt, deadline.Add(-ZombieLeadTime))) {
-				addSpec(domain.Alert{
-					Kind:         domain.AlertZombie,
-					RootCauseKey: "zombie:" + string(d.ID),
-					Addressee:    d.Owner,
-					Tier:         domain.InboxFYI,
-					Message:      fmt.Sprintf("Dossier %s approaching inactivity auto-park (%dd threshold)", d.ID, inactivity.Days(d)),
-					DossierIDs:   []domain.ID{d.ID},
-				})
 			}
 
 			// 7. ready_unrunnable (SPEC §5.1)

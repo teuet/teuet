@@ -283,7 +283,7 @@ func formatDossier(view domain.DossierView, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Dossier %s (rev %d)\n", shortID(d.ID), d.Rev)
 	if d.Handle.Handle != "" {
-		fmt.Fprintf(&b, "  Handle:     %s%s\n", d.Handle.Handle, aliasSuffix(d.Alias))
+		fmt.Fprintf(&b, "  Handle:     %s\n", d.Handle.Handle)
 	}
 	if d.WaitingOn != "" && d.WaitingOn != domain.WaitNone {
 		fmt.Fprintf(&b, "  State:      %s (waiting_on: %s)\n", d.State, d.WaitingOn)
@@ -779,13 +779,6 @@ func formatEvents(rows []domain.OutboxRow, after int64, now time.Time) string {
 	}
 	_ = tw.Flush()
 	return b.String()
-}
-
-func aliasSuffix(alias string) string {
-	if alias == "" {
-		return ""
-	}
-	return " (alias " + alias + ")"
 }
 
 func deadlineText(d *domain.Deadline) string {

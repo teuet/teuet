@@ -153,7 +153,7 @@ func TestWebGovBrowserViews(t *testing.T) {
 		for _, want := range []string{
 			"Metric definition v1", "3 by probe", "1 by human",
 			"Findings / 100 items", "18.5",
-			"no reviewed blind samples", "Auditor Cold-Start Held-Out Eval",
+			"no reviewed blind samples",
 			"1.45×", "no historical working-time measurements for tier",
 			"Observation scope",
 			"run cost is unavailable for run-open-9",
@@ -556,12 +556,6 @@ func newGovMockState() *govMockState {
 			L3ProvisionalDismissals: 2,
 			HumanVerbatimDismissals: 1,
 			UndecidedFindings:       3,
-			ColdStartEval: &domain.ColdStartEvalReport{
-				PolicyPackVer: "policy-v2", SplitAt: now.Add(-7 * 24 * time.Hour),
-				TrainCount: 20, HeldOutCount: 10, TruePositives: 8, FalsePositives: 1, FalseNegatives: 2,
-				Precision: domain.Measured(0.89, now), CatchRate: domain.Measured(0.80, now),
-				Passed: true, EvaluatedAt: now.Add(-24 * time.Hour),
-			},
 		},
 		Predictability: []domain.TierPredictability{
 			{

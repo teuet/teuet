@@ -74,7 +74,6 @@ type AttentionIdle struct {
 type LandedRow struct {
 	DossierID ID           `json:"dossier_id"`
 	Handle    string       `json:"handle"`
-	Alias     string       `json:"alias,omitempty"`
 	Goal      string       `json:"goal"`
 	Title     string       `json:"title"`
 	State     DossierState `json:"state"`

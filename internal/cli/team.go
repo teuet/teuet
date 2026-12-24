@@ -145,12 +145,6 @@ func parseTeamOperator(name string, p *options, args []string, input io.Reader) 
 			h, err := s.l0.L3JournalShow(ctx, s.actor, id)
 			return opResult{data: h, text: formatL3Journal(h)}, err
 		})
-	case "snapshot export":
-		validate, window := windowFlags(p)
-		return p.build(args, validate, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			result, err := s.l0.ExternalSnapshot(ctx, kernel.SnapshotRequest{Window: *window})
-			return opResult{data: result}, err
-		})
 	default:
 		return parsedOp{}, errors.New("unknown operator command; see teuet --help")
 	}

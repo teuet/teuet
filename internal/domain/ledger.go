@@ -371,14 +371,12 @@ const (
 type EventKind string
 
 const (
-	EventOKREntered      EventKind = "okr.entered"
-	EventOKRPrioritySet  EventKind = "okr.priority_set"
-	EventOKREmergencySet EventKind = "okr.emergency_set"
-	EventAliasSet        EventKind = "okr.alias_set"
-	EventOKREdited       EventKind = "okr.edited"
-	EventOKRClosed       EventKind = "okr.closed"
-	EventOKRReopened     EventKind = "okr.reopened"
-	EventOKRMoved        EventKind = "okr.moved"
+	EventOKREntered     EventKind = "okr.entered"
+	EventOKRPrioritySet EventKind = "okr.priority_set"
+	EventOKREdited      EventKind = "okr.edited"
+	EventOKRClosed      EventKind = "okr.closed"
+	EventOKRReopened    EventKind = "okr.reopened"
+	EventOKRMoved       EventKind = "okr.moved"
 	// EventOKRPruned records `teuet okr prune` removing a closed Objective or Key Result no
 	// dossier has ever referenced; Changes carries its handle and title (SPEC §2.6).
 	EventOKRPruned             EventKind = "okr.pruned"
@@ -487,7 +485,6 @@ const (
 	EventPoolCircuitClosed      EventKind = "pool.circuit_closed"
 	EventPoolUnavailable        EventKind = "pool.unavailable"
 	EventPoolAvailable          EventKind = "pool.available"
-	EventDeadmanAlert           EventKind = "deadman.alert"
 
 	// Self-review and evolution events (SPEC Appendix B, §5, §6).
 	EventDetectorAlert       EventKind = "detector.alert"
@@ -507,7 +504,6 @@ const (
 	EventBlindSampleSelected  EventKind = "blindsample.selected"
 	EventBlindSampleReviewed  EventKind = "blindsample.reviewed"
 	EventEvalCaseRecorded     EventKind = "eval_case.recorded"
-	EventAuditLensEvaluated   EventKind = "audit.lens_evaluated"
 	EventRouterUpdated        EventKind = "router.updated"
 	EventRouterRolledBack     EventKind = "router.rolled_back"
 	EventProposalCreated      EventKind = "proposal.created"
@@ -519,7 +515,7 @@ const (
 	EventShadowRecorded       EventKind = "shadow.recorded"
 	EventForbiddenZoneBlocked EventKind = "forbidden_zone.blocked"
 
-	// Team, relayed verification, and external snapshot events (SPEC Appendix B, §7.5–§7.7, §9.2, §14.3).
+	// Team and relayed verification events (SPEC Appendix B, §7.5–§7.7, §9.2).
 	EventVerdictRejectedProvenance EventKind = "verdict.rejected_provenance"
 	EventVerdictDenied             EventKind = "verdict.denied"
 	EventDigestRelayedSent         EventKind = "digest.relayed_sent"

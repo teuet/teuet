@@ -146,13 +146,6 @@ func (rt router) reads() {
 			Owner: owner, Cursor: cursor, DossierID: domain.ID(q.Get("dossier")),
 		})
 	})
-	query(rt, "GET /api/v1/snapshot", human, func(r *http.Request, _ domain.AuthenticatedPrincipal) (domain.ExternalSnapshot, error) {
-		window, err := readWindow(r.URL.Query())
-		if err != nil {
-			return domain.ExternalSnapshot{}, err
-		}
-		return svc.ExternalSnapshot(r.Context(), kernel.SnapshotRequest{Window: window})
-	})
 	query(rt, "GET /api/v1/actions/{token}", viewers, func(r *http.Request, auth domain.AuthenticatedPrincipal) (kernel.ActionResult, error) {
 		return svc.ActionResult(r.Context(), auth.Principal, r.PathValue("token"))
 	})

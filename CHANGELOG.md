@@ -6,6 +6,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Breaking: features that nobody used are gone.** No stored row is dropped.
+  - The dead-man watcher: `teuet deadman`, `deadman_notifier`, `teuet join --bind-im`, `POST /deadman/digests` and `POST /deadman/alert`. Before you update the server, delete `deadman_notifier` from every `node.json` and upgrade the node, or only restart it where an entry below asks for the server first: an older node that still runs with it takes the missing answer for an outage and pages, and an upgraded one does not start and says why. The daily digest stays.
+  - `teuet snapshot export`, its button in the web page and `GET /api/v1/snapshot`. The read-only demo stays.
+  - Aliases: `teuet alias set`, `POST /api/v1/aliases` and `alias` in the views. Handles and former handles stay.
+  - The emergency flag: `teuet objective emergency`, `--emergency` and `POST /api/v1/objectives/{id}/emergency`. Use `teuet objective priority`; an objective that was marked goes by its priority.
+  - The alerts `zombie` and `delivered_unconfirmed`, and the row `delivered_unconfirmed` of `teuet calibrate`. Those still open resolve by themselves, and items are parked as before.
+  - The cold-start gate of audit lenses: `teuet eval cold-start`, `POST /api/v1/audit/cold-start` and `cold_start_eval`. An active audit lens now reaches the auditor at once. `teuet eval add` stays for `teuet proposal replay`.
 - **Breaking: teuet no longer collects commits made outside it for somebody to claim.** `teuet claim`, `teuet unclaimed`, `POST /api/v1/unclaimed/{id}/claim`, `unclaimed` in the status view, the `unclaimed.*` events, the `unclaimed_ttl` row of `teuet calibrate` and the metrics `backfill_rate` and `expired_unclaimed_rate` are gone. Start work from an item with `teuet do`; for commits by hand, give the item its branch first with `teuet repo bind`. Repositories are scanned as before, `linkage_rate` stays, and existing rows stay in the ledger.
 - **Breaking: `GET /api/v1/views/mine` is gone.** No command, page or client read it; `GET /api/v1/views/attention` says what waits for you, and `GET /api/v1/views/board` shows every item.
 - A repair by the reviewer lands inside the author's last commit, with a `Co-Authored-By` trailer for the model that made it, and no longer as a commit of its own.

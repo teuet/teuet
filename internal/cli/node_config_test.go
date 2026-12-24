@@ -235,9 +235,9 @@ func TestNodeConfigReachesRunAndDoctor(t *testing.T) {
 	}
 }
 
-// A host leaves work, runtimes and the dead-man check to the worker process that shares the file.
+// A host leaves work and runtimes to the worker process that shares the file.
 func TestHostProcessTakesNoWorkerSettings(t *testing.T) {
-	home, cfg := nodeConfigFixture(t, `{"concurrency":4,"repo_roots":{"repo":"/repo"},"deadman_notifier":"notify","host_l3":{"member":"alice","runtime":"claude"},"runtimes":[`+codexDeclaration+`]}`)
+	home, cfg := nodeConfigFixture(t, `{"concurrency":4,"repo_roots":{"repo":"/repo"},"host_l3":{"member":"alice","runtime":"claude"},"runtimes":[`+codexDeclaration+`]}`)
 	if worker, _, err := resolveNodeRunTarget(home, cfg); err != nil || worker.HostL3 != nil || worker.Concurrency != 4 {
 		t.Fatalf("worker config = %+v, %v", worker.NodeConfig, err)
 	}
@@ -246,7 +246,7 @@ func TestHostProcessTakesNoWorkerSettings(t *testing.T) {
 		t.Fatalf("host without a declared session: %v", err)
 	}
 	cfg, _, err := resolveNodeRunTarget(home, cfg)
-	if err != nil || cfg.HostL3 == nil || cfg.Concurrency != 0 || len(cfg.Runtimes)+len(cfg.RepoRoots) != 0 || cfg.DeadmanNotifier != "" {
+	if err != nil || cfg.HostL3 == nil || cfg.Concurrency != 0 || len(cfg.Runtimes)+len(cfg.RepoRoots) != 0 {
 		t.Fatalf("host config = %+v, %v", cfg.NodeConfig, err)
 	}
 }

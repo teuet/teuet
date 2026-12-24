@@ -1838,7 +1838,7 @@ func TestRetainedDeliveryConfirmsOnReactivate(t *testing.T) {
 	equal(t, "no run leased to re-judge the delivery", len(unwrap(ff.db.tx.Runs(t.Context(), &d.ID))(t)), before)
 }
 
-func TestSweepOrderNodeDropAndDeadman(t *testing.T) {
+func TestSweepOrderNodeDropAndDigests(t *testing.T) {
 	// 1. Verify exact M1 sweep order: expiry -> probes -> coalesce -> timeouts -> digests -> enqueue.
 	t.Run("exact sweep order", func(t *testing.T) {
 		ff := newFleetFixture(t)
@@ -1944,8 +1944,8 @@ func TestSweepOrderNodeDropAndDeadman(t *testing.T) {
 		equal(t, "recovered node leases the still-queued run", pulled.Leased, true)
 	})
 
-	// 4. Digests & RecordDeadmanAlert.
-	t.Run("digests and deadman alert", func(t *testing.T) {
+	// 4. Digests.
+	t.Run("digests", func(t *testing.T) {
 		ff := newFleetFixture(t)
 		ff.svc.(*service).cfg.Notifier = func(context.Context, domain.InboxTier, string) (bool, string, error) {
 			return true, "", nil
@@ -1959,17 +1959,6 @@ func TestSweepOrderNodeDropAndDeadman(t *testing.T) {
 		equal(t, "p1 digest recorded", len(p1), 1)
 		_, err := ff.svc.Digests(ctx, "invalid")
 		equal(t, "unknown digest kind invalid", errors.Is(err, ErrInvalid), true)
-
-		// Deadman alert is idempotent per period key.
-		a1 := unwrap(ff.svc.RecordDeadmanAlert(ctx, owner, DeadmanAlertRequest{
-			PeriodKey: "2030-06-02", Addressee: owner.ID,
-		}))(t)
-		a2 := unwrap(ff.svc.RecordDeadmanAlert(ctx, owner, DeadmanAlertRequest{
-			PeriodKey: "2030-06-02", Addressee: owner.ID,
-		}))(t)
-		equal(t, "deadman idempotent", a2.ID, a1.ID)
-		equal(t, "deadman P0 tier", a1.Tier, domain.InboxP0)
-		equal(t, "deadman kind", a1.Kind, domain.AlertDeadman)
 	})
 }
 
@@ -2567,8 +2556,6 @@ func commitTree(t *testing.T, root, parent, message string) string {
 // owner's "grant_owner_lost". Reported as an environment failure, dispatch requeues a
 // fresh merge run with no rework charge and no new Ask; it rebuilds onto A's tip and lands
 // using the authorization already granted to the first attempt.
-// A queued run leased past the rolling 100% stop because its Objective is emergency must
-// raise the same visibility alert on the Pull path as on the enqueue path (SPEC §10.1).
 func TestEnvironmentCircuitBreakerParks(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()

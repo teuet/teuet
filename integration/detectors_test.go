@@ -55,15 +55,6 @@ func TestM2Detectors(t *testing.T) {
 			})
 			return func() { f.cancelFixture(d.ID) }
 		}},
-		{domain.AlertDeliveredUnconfirmed, domain.InboxP1, "delivered_unconfirmed:", func(f *m2Fleet, d domain.Dossier) func() {
-			f.delivered(d, domain.DossierDelivered)
-			f.advance(72*time.Hour + time.Microsecond)
-			return func() { f.cancelFixture(d.ID) }
-		}},
-		{domain.AlertZombie, domain.InboxFYI, "zombie:", func(f *m2Fleet, d domain.Dossier) func() {
-			f.advance(5 * 24 * time.Hour)
-			return func() { f.recordSnapshot(f.dossier(d.ID)) }
-		}},
 		{domain.AlertCredentialInvalid, domain.InboxP0, "credential_invalid:bad-pool", func(f *m2Fleet, _ domain.Dossier) func() {
 			f.registerNode("probe-node", nil)
 			pool := domain.PoolSnapshot{

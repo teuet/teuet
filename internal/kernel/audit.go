@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/dispatch"
@@ -313,71 +312,6 @@ func (s *service) AddEvalCase(ctx context.Context, actor domain.Principal, req A
 		}
 		return ec, nil
 	})
-}
-
-func (s *service) EvaluateAuditColdStart(ctx context.Context, actor domain.Principal, req EvaluateColdStartRequest) (domain.ColdStartEvalReport, error) {
-	if !canPlan(actor) && actor != l0 {
-		return domain.ColdStartEvalReport{}, ErrForbidden
-	}
-	if req.SplitAt.IsZero() {
-		return domain.ColdStartEvalReport{}, invalid("cold-start evaluation requires a split timestamp")
-	}
-	if s.cfg.Audit == nil {
-		return domain.ColdStartEvalReport{}, invalid("audit engine is unavailable")
-	}
-	req.PolicyPackVer = strings.TrimSpace(req.PolicyPackVer)
-	if req.LensID == "" {
-		return read(ctx, s.db, func(r store.Reader) (domain.ColdStartEvalReport, error) {
-			if req.PolicyPackVer == "" && s.cfg.Genome != nil {
-				if active, err := s.cfg.Genome.Active(ctx, r, domain.TrackPolicyPack); err == nil {
-					req.PolicyPackVer = active.Label
-				} else if !errors.Is(err, store.ErrNotFound) {
-					return domain.ColdStartEvalReport{}, err
-				}
-			}
-			if req.PolicyPackVer == "" {
-				req.PolicyPackVer = s.cfg.PolicyPackVer
-			}
-			return s.scoreAuditColdStart(ctx, r, req, "", utc(s.clock.Now()))
-		})
-	}
-	if actor.Kind != domain.PrincipalHuman && actor != l0 {
-		return domain.ColdStartEvalReport{}, ErrForbidden
-	}
-	return plannerWrite(ctx, s, actor, func(c command) (domain.ColdStartEvalReport, error) {
-		label, payload, err := genome.ReadPolicyCandidate(ctx, c.tx, req.PolicyPackVer)
-		if err != nil {
-			return domain.ColdStartEvalReport{}, err
-		}
-		idx := slices.IndexFunc(payload.AuditLenses, func(l domain.Lens) bool { return l.ID == req.LensID && l.Kind == "audit" })
-		if idx < 0 {
-			return domain.ColdStartEvalReport{}, invalid(fmt.Sprintf("audit lens %s is absent from %s", req.LensID, label))
-		}
-		lens := genome.AuditLensContent(payload.AuditLenses[idx])
-		req.PolicyPackVer = label
-		report, err := s.scoreAuditColdStart(ctx, c.tx, req, lens.Category, c.at)
-		if err != nil {
-			return report, err
-		}
-		report.LensID = lens.ID
-		ev := c.event(domain.EventAuditLensEvaluated, domain.EntityGenome, lens.EvidenceID(), nil)
-		ev.Detail.ReasonCode = report.Reason
-		if report.Passed {
-			ev.Detail.ReasonCode = "passed"
-		}
-		ev.Detail.Changes, err = fieldChange[any](nil, "cold_start_eval", nil, report)
-		if err != nil {
-			return report, err
-		}
-		return report, c.tx.AppendEvent(ctx, ev)
-	})
-}
-
-func (s *service) scoreAuditColdStart(ctx context.Context, r store.Reader, req EvaluateColdStartRequest, category domain.AuditCategory, at time.Time) (domain.ColdStartEvalReport, error) {
-	return s.cfg.Audit.EvaluateColdStart(ctx, r, audit.ColdStartEvalRequest{
-		PolicyPackVer: req.PolicyPackVer, SplitAt: utc(req.SplitAt), Category: category,
-		PredictedFindings: req.PredictedFindings,
-	}, at)
 }
 
 func (s *service) Findings(ctx context.Context, dossierID *domain.ID) ([]domain.AuditFinding, error) {
