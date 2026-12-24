@@ -265,6 +265,9 @@ func onlyCheckOrConflict(ctx context.Context, tx store.Reader, d domain.Dossier,
 	if hasConflict {
 		return true, nil
 	}
+	if pending, err := tx.PendingLiveMessages(ctx, d.ID); err != nil || len(pending) > 0 {
+		return err == nil, err // the session goes on with a message it has not read (SPEC §2.7)
+	}
 	if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 		probes, err := tx.ProbeResults(ctx, d.ID)
 		if err != nil {

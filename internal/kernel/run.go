@@ -1046,6 +1046,13 @@ func (c command) refuseRepeatedBundle(d domain.Dossier, evidence receiptEvidence
 	if evidence.artifacts[*evidence.delivery].Type != domain.ArtifactBundle {
 		return nil
 	}
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
+	if err != nil {
+		return err
+	}
+	if len(rows) > 0 && rows[len(rows)-1].Detail.ReasonCode == unreadMessage {
+		return nil // taken back for a message, not for its content
+	}
 	links, err := c.tx.ArtifactLinks(c.ctx, d.ID)
 	if err != nil {
 		return err
@@ -1486,6 +1493,9 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	}
 	if review.Failed {
 		return c.evaluateAcceptance(d, "")
+	}
+	if d, err = c.continueUnread(d); err != nil || d.State != domain.DossierDelivered {
+		return d, err
 	}
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
 	if err != nil || waitingForAsk(asks) {

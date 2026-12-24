@@ -1131,8 +1131,9 @@ queue:
 			}
 		}
 		var liveNotes string
-		if dossierPtr != nil && leased.Role == domain.RunWorker {
-			liveNotes, err = takePendingLiveMessages(ctx, tx, dossierPtr.ID, now)
+		if dossierPtr != nil && leased.ShadowProposalID == nil && (leased.Role == domain.RunWorker ||
+			leased.Role == domain.RunReviewer && !leased.SampleReview() && !leased.CommentReview()) {
+			liveNotes, err = takePendingLiveMessages(ctx, tx, dossierPtr.ID, leased.Role, now)
 			if err != nil {
 				return PullResult{}, err
 			}
@@ -2343,12 +2344,15 @@ const reviewRealPathNote = "For each acceptance criterion, follow the real path 
 // takePendingLiveMessages returns a dossier's still-undelivered `teuet say` notes and marks
 // them delivered in the same transaction as the lease that carries them (SPEC §2.7): the
 // fallback for a live message that never reached a running adapter, because none was active,
-// the runtime declared no CapabilityInject, or the run ended first. Order is send order,
-// oldest first.
-func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.ID, now time.Time) (string, error) {
+// the runtime declared no CapabilityInject, or the run ended first. A reviewer takes only the
+// notes addressed to it. Order is send order, oldest first.
+func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.ID, role domain.RunRole, now time.Time) (string, error) {
 	pending, err := tx.PendingLiveMessages(ctx, dossierID)
 	if err != nil {
 		return "", err
+	}
+	if role == domain.RunReviewer {
+		pending = slices.DeleteFunc(pending, func(m domain.Steer) bool { return !ForReviewer(m) })
 	}
 	if len(pending) == 0 {
 		return "", nil
@@ -2365,6 +2369,11 @@ func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 		return "", err
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// ForReviewer reports whether a message is only for the brief of the reviewer (SPEC §2.7).
+func ForReviewer(m domain.Steer) bool {
+	return m.Payload.Note != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(*m.Payload.Note)), "for the reviewer")
 }
 
 func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, published map[domain.ID]string, reviewChangedPaths []string) (string, error) {

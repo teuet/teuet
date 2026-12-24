@@ -21,7 +21,8 @@ configured, review decides acceptance. A Go module defaults to scoped tests.
 
 Use `--detach` to create an item for a background service without following it.
 Use `teuet do --continue ITEM` to follow it again. `teuet say ITEM "message"`
-reaches a running worker. Without `--kr`, items go to **Unfiled**.
+reaches the worker before its delivery is reviewed or merged.
+Without `--kr`, items go to **Unfiled**.
 Use `teuet dossier move ITEM --kr KR` to file work or `--kr none` to unfile it.
 
 ## Join a team

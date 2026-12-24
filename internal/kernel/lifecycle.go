@@ -10,6 +10,7 @@ import (
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -96,7 +97,97 @@ func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, repo
 	if err != nil {
 		return domain.Dossier{}, err
 	}
+	next, err = c.continueUnread(next)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
 	return c.evaluateAcceptance(next, "")
+}
+
+// unreadMessage is the reason of a delivery taken back because no run has read a message.
+const unreadMessage = "unread_message"
+
+// continueUnread takes a delivery back before its review or merge while a `teuet say` message
+// waits for a run, and continues the worker session, whose lease carries every such message
+// (SPEC §2.7).
+func (c command) continueUnread(d domain.Dossier) (domain.Dossier, error) {
+	if c.s.cfg.Dispatch == nil || d.State != domain.DossierDelivered {
+		return d, nil
+	}
+	pending, err := c.tx.PendingLiveMessages(c.ctx, d.ID)
+	if err != nil || len(pending) == 0 {
+		return d, err
+	}
+	review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
+	if err != nil {
+		return d, err
+	}
+	// A reviewer that ended without success has left its messages to the next one.
+	reviewerAhead := !review.Cleared && !slices.ContainsFunc(review.Runs, func(run domain.Run) bool {
+		return run.Role == domain.RunReviewer && run.ShadowProposalID == nil && review.Matches[run.ID] &&
+			(run.Outcome == nil || *run.Outcome == domain.RunSucceeded)
+	})
+	if reviewerAhead && !slices.ContainsFunc(pending, func(m domain.Steer) bool { return !dispatch.ForReviewer(m) }) {
+		return d, nil
+	}
+	// A commit can be observed before the receipt of the worker that is still at work.
+	if activeWorkerRun(review.Runs, d.Intent.Rev) != nil {
+		return d, nil
+	}
+	if landing, err := c.landing(d); err != nil || landing {
+		return d, err
+	}
+	if err := c.revokeRunsWhere(d.ID, unreadMessage, func(run domain.Run) bool { return run.ShadowProposalID != nil }); err != nil {
+		return d, err
+	}
+	if err := c.withdrawMergeAsks(d.ID); err != nil {
+		return d, err
+	}
+	if d, err = c.setState(d, domain.DossierRunning, unreadMessage); err != nil {
+		return d, err
+	}
+	if _, err := c.enqueueRun(&d, dispatch.EnqueueRequest{
+		DossierID: d.ID, Role: domain.RunWorker, Cause: domain.RunCauseGoalChanged, Provenance: domain.RunFromSteer,
+		BriefOverride: "Your delivery was taken back because a message about this item had not been read. " +
+			"Work the message in and deliver again; if it changes nothing, deliver the same result.",
+	}); err != nil {
+		return d, err
+	}
+	return c.tx.Dossier(c.ctx, d.ID)
+}
+
+// landing reports whether the current delivery has landed or may be landing at this moment.
+func (c command) landing(d domain.Dossier) (bool, error) {
+	if merged, err := c.mergedDelivery(d); err != nil || merged {
+		return merged, err
+	}
+	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	return slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+		return se.Action == domain.ActionMerge && se.IntentRev == d.Intent.Rev &&
+			(se.State == domain.SideEffectOutcomeUnknown || landingUnrecorded(se) ||
+				se.State == domain.SideEffectRequested && (merge.IsExternal(se) || se.ResultRef != ""))
+	}), err
+}
+
+// refuseUnreadable refuses a message that no run of the item would read any more.
+func (c command) refuseUnreadable(d domain.Dossier) error {
+	closed := d.State == domain.DossierConfirmed
+	switch d.State {
+	case domain.DossierCancelled:
+		return invalid("the item is cancelled; no run would read this message")
+	case domain.DossierDelivered, domain.DossierParked:
+		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+			var err error
+			if closed, err = c.landing(d); err != nil {
+				return err
+			}
+		}
+	}
+	if closed {
+		return invalid(fmt.Sprintf("the item is closed: its delivery has landed or is landing now, so no run would read this message. "+
+			"Once it is confirmed, use `teuet reopen %s --reason <text>`", d.ID))
+	}
+	return nil
 }
 
 func (c command) refreshWait(d domain.Dossier) (domain.Dossier, error) {
@@ -246,8 +337,21 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 				return steer.Result{}, err
 			}
 		}
+		if req.Live {
+			if err := c.refuseUnreadable(d); err != nil {
+				return steer.Result{}, err
+			}
+		}
 		effects := steerEffects{command: c, now: req.Now}
 		result, err := s.steering.Apply(ctx, c.tx, &effects, actor, req, c.at)
+		if err == nil && req.Live {
+			if d, err = c.tx.Dossier(ctx, d.ID); err == nil {
+				_, err = c.reconcileDelivery(d, nil)
+			}
+			if err != nil {
+				return steer.Result{}, err
+			}
+		}
 		if err == nil && strangerRemark && result.Steer != nil {
 			hasSup, err := c.hasSupervisor(d.Owner)
 			if err != nil {
