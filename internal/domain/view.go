@@ -935,10 +935,10 @@ type MineView struct {
 	RecentlyDelivered []MineRow `json:"recently_delivered"`
 }
 
-// WaitNotice is a remark or transfer delivered to the present owner's side by WaitInbox (SPEC §7.4).
+// WaitNotice is a remark, a transfer or words to the supervisor delivered to the owner's side by WaitInbox (SPEC §7.4).
 type WaitNotice struct {
-	Kind      string    `json:"kind"` // "remark" or "transfer"
-	DossierID ID        `json:"dossier_id"`
+	Kind      string    `json:"kind"` // "remark", "transfer", an Ask event, or "word" or "request" to the supervisor
+	DossierID ID        `json:"dossier_id,omitempty"`
 	Handle    string    `json:"handle,omitempty"`
 	Author    Principal `json:"author"`
 	Text      string    `json:"text"`

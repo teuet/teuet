@@ -809,6 +809,8 @@ type Commands interface {
 	// requirement 1): K1 (L0 is the sole writer) and K3 (one transaction with its audit and
 	// outbox row).
 	L3JournalSet(context.Context, domain.Principal, L3JournalRequest) (domain.L3Journal, error)
+	// SayToSupervisor records words to a member's supervisor, or closes them with where they went.
+	SayToSupervisor(context.Context, domain.Principal, SayToSupervisorRequest) (domain.WaitNotice, error)
 	// KnownMutate appends a new version of the space's "what holds now" page in l3_journals.
 	KnownMutate(context.Context, domain.Principal, KnownMutationRequest) (domain.KnownPage, error)
 	Heartbeat(context.Context, domain.Principal, HeartbeatRequest) (HeartbeatResult, error)

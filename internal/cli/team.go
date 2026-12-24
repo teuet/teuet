@@ -382,6 +382,9 @@ func formatL3Journal(h domain.L3Journal) string {
 
 func formatBrief(b domain.L3Brief) string {
 	text := fmt.Sprintf("L3 brief for %s as of %s\n", b.Owner, b.AsOf.UTC().Format(time.RFC3339))
+	if len(b.Words) > 0 {
+		text += "Said to you and not closed (a request is not an order):\n" + formatNotices(b.Words)
+	}
 	if b.Known != nil && len(b.Known.Entries) > 0 {
 		text += domain.RenderKnown(*b.Known)
 	}

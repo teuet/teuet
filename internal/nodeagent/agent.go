@@ -316,20 +316,17 @@ func renderL3Brief(ctx context.Context) (string, error) {
 	return string(out), nil
 }
 
-// readL3Journal uses the brief's journal metadata, with version 0 for an omitted journal.
-func readL3Journal(ctx context.Context) (domain.L3JournalBrief, error) {
-	out, err := renderL3Brief(ctx)
+// readL3Journal reads the whole latest journal: the brief carries only its beginning.
+func readL3Journal(ctx context.Context) (domain.L3Journal, error) {
+	var journal domain.L3Journal
+	out, err := exec.CommandContext(ctx, "teuet", "l3", "journal", "show", "--json").Output()
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		return journal, fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
+	}
 	if err != nil {
-		return domain.L3JournalBrief{}, err
+		return journal, err
 	}
-	var brief domain.L3Brief
-	if err := json.Unmarshal([]byte(out), &brief); err != nil {
-		return domain.L3JournalBrief{}, err
-	}
-	if brief.Journal == nil {
-		return domain.L3JournalBrief{}, nil
-	}
-	return *brief.Journal, nil
+	return journal, json.Unmarshal(out, &journal)
 }
 
 // Qualify starts each declared runtime adapter, runs the out-of-process qualification probe suite,

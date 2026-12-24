@@ -339,6 +339,8 @@ type L3Brief struct {
 	IntentGuidance  string           `json:"intent_guidance,omitempty"`
 	ActivePolicyVer string           `json:"active_policy_ver,omitempty"`
 	Evidence        Evidence         `json:"evidence"`
+	// Words holds everything said to this supervisor that is not closed, oldest first, never cut.
+	Words []WaitNotice `json:"words,omitempty"`
 	// Rules holds the rules for supervisors, the most repeated first.
 	Rules []BriefRule `json:"rules,omitempty"`
 	// Journal is the owner's latest stored journal artifact, nil when none has ever been set

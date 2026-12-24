@@ -1459,9 +1459,18 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 	token := p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
 	decision := p.String("decision", "", "record this text as a decision; runs see it from their next lease on, never live")
 	replaces := p.String("replaces", "", "decision ID that this decision replaces")
+	to := p.String("to", "", "member whose supervisor to tell, without an item")
+	closes := p.String("close", "", "handle of words said to you; the text says where they went")
 	var req steer.Request
 	var rawDossier, rawReplaces domain.ID
+	toSupervisor := func() bool { return *to != "" || *closes != "" }
 	return p.build(args, func() error {
+		if toSupervisor() {
+			if *to != "" && *closes != "" || *decision != "" || *replaces != "" || *token != "" || len(p.positionals) != 1 {
+				return errors.New("usage: teuet say --to <member> <text> | teuet say --close <handle> <where it went>")
+			}
+			return nil
+		}
 		decText, rep := strings.TrimSpace(*decision), domain.ID(strings.TrimSpace(*replaces))
 		if rep != "" && decText == "" {
 			return errors.New("--replaces requires --decision")
@@ -1484,6 +1493,19 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 		}
 		return nil
 	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		if toSupervisor() {
+			member, err := resolveID(ctx, s, domain.EntityMember, domain.ID(strings.TrimSpace(*to)))
+			if err != nil {
+				return opResult{}, err
+			}
+			word, err := s.l0.SayToSupervisor(ctx, s.actor, kernel.SayToSupervisorRequest{
+				To: member, Close: strings.TrimSpace(*closes), Text: p.positionals[0],
+			})
+			if *closes != "" {
+				return summary(word, "%s closed", word.Handle), err
+			}
+			return summary(word, "%s recorded for the supervisor of %s", word.Handle, member), err
+		}
 		dossierID, err := resolveID(ctx, s, domain.EntityDossier, rawDossier)
 		if err != nil {
 			return opResult{}, err

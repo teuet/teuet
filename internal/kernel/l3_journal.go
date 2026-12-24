@@ -74,6 +74,11 @@ func (c command) setL3Journal(owner domain.ID, req L3JournalRequest) (domain.L3J
 		return domain.L3Journal{}, fmt.Errorf("%w: expected journal version %d, current version is %d (re-read with `teuet l3 journal show`)",
 			store.ErrConflict, expected, prior.Version)
 	}
+	if req.Ready {
+		if err := c.requireDestinations(owner, req.Content); err != nil {
+			return domain.L3Journal{}, err
+		}
+	}
 	h := domain.L3Journal{
 		MemberID: owner, Version: prior.Version + 1, Content: req.Content, Ready: req.Ready,
 		CreatedAt: c.at, CreatedBy: c.actor,

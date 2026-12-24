@@ -60,7 +60,7 @@ Commands:
   l2 off|on <scope>         Send the events of an item, KR or objective past L2 to the supervisor, or back
   steer                     Submit a dossier steer
   route ITEM [ENTRY...]     Change item routing (--tier TIER, --now)
-  say <item> <text>         Append a note or decision (--decision, --replaces) to an item
+  say <item> <text>         Append a note or decision (--decision, --replaces) to an item; --to <member> tells a supervisor, --close <handle> says where it went
   recall WORD... [--limit BYTES]
                             Find what earlier items concluded about a file, symbol or word
   decisions [--kr KR]       List valid decisions with author and date
