@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -162,7 +163,7 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 						reason, _ = domain.RedactText(err.Error())
 					}
 					if existing != nil && existing.State == domain.SideEffectRequested && sameSideEffectLease(*existing, run) {
-						se, saveErr := c.saveSideEffectOutcome(*existing, domain.SideEffectFenceRejected, "", reason, false)
+						se, saveErr := c.saveSideEffectOutcome(*existing, domain.SideEffectFenceRejected, "", reason, false, nil)
 						return CheckSideEffectResult{SideEffect: se, Reason: reason}, saveErr
 					}
 					se, saveErr := c.persistSideEffectCheck(existing, d, run, req, fenced, reason, "", decision)
@@ -574,11 +575,11 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 		}
 		// The node applied the ref under its lease-scoped permit fence; L0 records the
 		// outcome it reports rather than re-reading a checkout it may not have (SPEC §4.10).
-		return c.saveSideEffectOutcome(se, req.State, req.ResultRef, req.Reason, req.Conflict)
+		return c.saveSideEffectOutcome(se, req.State, req.ResultRef, req.Reason, req.Conflict, req.ConflictPaths)
 	})
 }
 
-func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEffectState, ref, reason string, conflict bool, changes ...domain.FieldChange) (domain.SideEffect, error) {
+func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEffectState, ref, reason string, conflict bool, conflictPaths []string, changes ...domain.FieldChange) (domain.SideEffect, error) {
 	if merge.IsExternal(se) || strings.HasPrefix(reason, merge.ReasonRemoteRefused) {
 		reason, _ = domain.RedactText(reason) // it can carry text from outside
 	}
@@ -624,7 +625,7 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 	if state == domain.SideEffectFenceRejected && next.Action == domain.ActionMerge &&
 		(reason == merge.ReasonRebaseConflict || merge.IsCombinedFailure(reason) ||
 			(reason == merge.ReasonSpeculativeRejected && conflict)) {
-		d, err = c.reworkMergeConflict(d, next)
+		d, err = c.reworkMergeConflict(d, next, conflictPaths)
 		if err != nil {
 			return domain.SideEffect{}, err
 		}
@@ -633,7 +634,7 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 	if merge.NeedsNewDelivery(next) && d.State == domain.DossierDelivered && next.IntentRev == d.Intent.Rev {
 		matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
 		if err == nil && matches[next.RunID] {
-			d, err = c.reworkMergeConflict(d, next)
+			d, err = c.reworkMergeConflict(d, next, nil)
 		}
 		if err != nil {
 			return domain.SideEffect{}, err
@@ -689,12 +690,12 @@ func (c command) reconcileIrreversibleGrant(se domain.SideEffect) (domain.SideEf
 	}
 	// Only the final fence request, which records the commit, lets a merge touch its target.
 	if se.Action == domain.ActionMerge && !merge.IsExternal(se) && se.ResultRef == "" {
-		return c.saveSideEffectOutcome(se, domain.SideEffectFenceRejected, "", "grant_owner_lost: nothing was published", false)
+		return c.saveSideEffectOutcome(se, domain.SideEffectFenceRejected, "", "grant_owner_lost: nothing was published", false, nil)
 	}
 	// The grant owner is lost. L0 holds no checkout to inspect, so the outcome stays
 	// undetermined until the node re-reports it or a human records it with
 	// `side-effect resolve` (SPEC §4.10.4).
-	return c.saveSideEffectOutcome(se, domain.SideEffectOutcomeUnknown, "", "grant_owner_lost: outcome undetermined", false)
+	return c.saveSideEffectOutcome(se, domain.SideEffectOutcomeUnknown, "", "grant_owner_lost: outcome undetermined", false, nil)
 }
 
 func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal, req ResolveSideEffectRequest) (domain.SideEffect, error) {
@@ -841,9 +842,9 @@ func irreversibleAskResolution(ask domain.Ask, option string) (domain.Hash, doma
 // reworkMergeConflict sends a delivery whose merge no longer applies back to work, so a conflict
 // never idles in delivered. Rebase conflicts return to the worker with the conflict named up to
 // the general rework limit, which then asks a person (SPEC §4.5, §4.9).
-func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (domain.Dossier, error) {
+func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, conflictPaths []string) (domain.Dossier, error) {
 	if merge.IsCombinedFailure(se.Reason) || merge.NeedsNewDelivery(se) {
-		return c.sendBack(d, se, maxMergeReworks)
+		return c.sendBack(d, se, maxMergeReworks, conflictPaths)
 	}
 	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
 		return d, nil
@@ -853,7 +854,7 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (do
 		return d, err
 	}
 	ev := ruleEvent{domain.WakeMergeConflict, se.RunID,
-		"The delivery conflicts with main again. Its paths: " + strings.Join(targetPaths(d), ", ")}
+		"The delivery conflicts with main again: " + conflictFiles(d, conflictPaths)}
 	if domain.ReworkAttempts(d) >= dispatch.ReworkEscalationThreshold {
 		if d.State == domain.DossierDelivered {
 			if d, err = c.setState(d, domain.DossierRunning, "merge_conflict"); err != nil {
@@ -887,21 +888,37 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (do
 	if err != nil {
 		return d, err
 	}
-	d, err = c.sendBack(d, se, math.MaxInt)
+	d, err = c.sendBack(d, se, math.MaxInt, conflictPaths)
 	if err != nil {
 		return d, err
 	}
 	return d, c.recordRule(d.ID, ev, ruleReplayed)
 }
 
-func targetPaths(d domain.Dossier) (paths []string) {
-	for _, target := range d.RepoTargets {
-		paths = append(paths, target.PathsHint...)
+// maxConflictPathRunes bounds each file name conflictFiles quotes.
+const maxConflictPathRunes = 300
+
+// conflictFiles says where a delivery conflicts: the files Git reported, or, when it reported
+// none, the ones the item declared. Names are untrusted, so they are quoted and bounded.
+func conflictFiles(d domain.Dossier, paths []string) string {
+	source := "Git reports conflicts in "
+	if len(paths) == 0 {
+		source = "Git reported no conflicting file; the item declared "
+		for _, target := range d.RepoTargets {
+			paths = append(paths, target.PathsHint...)
+		}
 	}
 	if len(paths) == 0 {
-		paths = []string{"(paths unavailable)"}
+		return source + "none"
 	}
-	return paths
+	var names []string
+	for _, path := range paths[:min(len(paths), merge.MaxConflictPaths)] {
+		names = append(names, strconv.Quote(domain.Clip(path, maxConflictPathRunes)))
+	}
+	if len(paths) > merge.MaxConflictPaths {
+		names = append(names, "and more")
+	}
+	return source + strings.Join(names, ", ")
 }
 
 // maxMergeReworks bounds, per intent revision, the automatic reworks of a delivery that fails
@@ -909,9 +926,9 @@ func targetPaths(d domain.Dossier) (paths []string) {
 const maxMergeReworks = 2
 
 // sendBack queues the worker run that adapts a delivery whose merge no longer applies, carrying
-// the new base and the delivery's paths. After limit reworks it holds the dossier on a human
+// the new base and the conflicting files. After limit reworks it holds the dossier on a human
 // instead (K2, K7).
-func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int) (domain.Dossier, error) {
+func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int, conflictPaths []string) (domain.Dossier, error) {
 	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
 		return d, nil
 	}
@@ -957,7 +974,6 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int) (do
 	if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
 		return d, err
 	}
-	paths := targetPaths(d)
 	base := se.ResultRef
 	if base == "" {
 		base = "the current target tip (unavailable)"
@@ -978,11 +994,11 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int) (do
 	// mechanical steps a small model can follow without re-deriving the change.
 	finding := fmt.Sprintf(
 		"Rebase-only rework, not a new attempt. Steps: "+
-			"1) Rebase or cherry-pick the previous delivery commit %s onto %s (conflicts are in %s). "+
+			"1) Rebase or cherry-pick the previous delivery commit %s onto %s (%s). "+
 			"2) Resolve only the conflicts, keeping both sides' intent: your prior change and whatever "+
 			"moved at %s; do not re-derive or redesign the change, and re-implement from scratch only if "+
 			"the cherry-pick is impossible. 3) Run the named acceptance checks. 4) Commit the result.",
-		prevCommit, base, strings.Join(paths, ", "), base)
+		prevCommit, base, conflictFiles(d, conflictPaths), base)
 	// A mechanical rebase is cheap to run compared to the original attempt it is patching:
 	// no new design or implementation decisions are needed (dossier goal).
 	lowest := true

@@ -873,7 +873,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 				if idx < 0 {
 					break
 				}
-				if d, err = c.reworkMergeConflict(d, effects[idx]); err != nil {
+				if d, err = c.reworkMergeConflict(d, effects[idx], nil); err != nil {
 					return domain.Run{}, err
 				}
 			case hold:

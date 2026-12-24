@@ -319,7 +319,7 @@ No L2 wake occurs on the fast path. Dispatch MUST NOT require an L2 brief; the d
 |---|---|---|
 | `worker_stopped` | Checks the commit left behind, or resumes once (§4.5) | **L2** on second stop or gone node |
 | `run_silent` | Ends and requeues a gone process (§8.4) | **L2** if process lives |
-| `merge_conflict` | Sends the item back to its worker with the conflict named, up to the rework limit (§4.5, §4.9) | Nothing (the rework limit asks L3/owner) |
+| `merge_conflict` | Back to its worker with the files Git reports (else declared), up to the limit (§4.5, §4.9) | Nothing (the rework limit asks L3/owner) |
 | `post_merge_failure` | Repeats the check once (§4.5) | **L2** if repetition fails, before the owner is asked |
 | `upstream_changed` | Records changes on unfinished direct dependents (`new_goal`, `new_date`, `held`, `cancelled`, `rework`, `post_merge_failure`, `reopened`), and `reopened` on confirmed ones too | **L2** checks unfinished dependents and records no impact or alerts the owner without stopping work; unread changes and affected titles share one wake per upstream item |
 | `closed_findings` | Collects the open findings of closed items by key result | **L2** once per batch (§5.3) |

@@ -62,7 +62,7 @@ func (f *fenceFake) Check(ctx context.Context, req FenceCheckRequest) (FenceChec
 	return res, nil
 }
 
-func (f *fenceFake) RecordOutcome(_ context.Context, opID domain.Hash, runID domain.ID, leaseEpoch int64, state domain.SideEffectState, resultRef, reason string) error {
+func (f *fenceFake) RecordOutcome(_ context.Context, opID domain.Hash, runID domain.ID, leaseEpoch int64, state domain.SideEffectState, resultRef, reason string, _ ...string) error {
 	f.tr.add("record %s %s", state, dossierOf(f.checks, opID))
 	f.outcomes = append(f.outcomes, outcomeRec{
 		OpID: opID, RunID: runID, LeaseEpoch: leaseEpoch, State: state, ResultRef: resultRef, Reason: reason,

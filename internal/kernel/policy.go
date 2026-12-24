@@ -239,7 +239,7 @@ func (c command) releaseOwnDefectHold(d domain.Dossier, se domain.SideEffect) (b
 		return false, err
 	}
 	se.HeldPredicate = ""
-	if se, err = c.saveSideEffectOutcome(se, se.State, "", "repairs_own_defect", false); err != nil {
+	if se, err = c.saveSideEffectOutcome(se, se.State, "", "repairs_own_defect", false, nil); err != nil {
 		return false, err
 	}
 	return true, c.withdrawEffectAsks(se, sideEffectAuthorizationPrefix)

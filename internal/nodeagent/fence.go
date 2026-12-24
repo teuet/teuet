@@ -82,9 +82,10 @@ func kernelFenceRequest(ctx context.Context, req merge.FenceCheckRequest) kernel
 }
 
 // RecordOutcome forwards the runner’s verdict to the kernel.
-func (f *clientFence) RecordOutcome(ctx context.Context, opID domain.Hash, runID domain.ID, leaseEpoch int64, state domain.SideEffectState, resultRef, reason string) error {
+func (f *clientFence) RecordOutcome(ctx context.Context, opID domain.Hash, runID domain.ID, leaseEpoch int64, state domain.SideEffectState, resultRef, reason string, conflictPaths ...string) error {
 	return f.record(ctx, kernel.RecordSideEffectRequest{OpID: opID, RunID: runID, LeaseEpoch: leaseEpoch,
-		LeaseNonce: leaseNonce(ctx), State: state, ResultRef: resultRef, Reason: reason, Conflict: reason == merge.ReasonRebaseConflict})
+		LeaseNonce: leaseNonce(ctx), State: state, ResultRef: resultRef, Reason: reason, Conflict: reason == merge.ReasonRebaseConflict,
+		ConflictPaths: conflictPaths})
 }
 
 func (f *clientFence) record(ctx context.Context, req kernel.RecordSideEffectRequest) error {
@@ -273,15 +274,16 @@ func replay(ctx context.Context, repoRoot, baseOID, commitOID string) (headOID s
 	return strings.TrimSpace(head), nil
 }
 
-// conflictOr is merge.ErrTextConflict when the failed Git command left unmerged paths in
+// conflictOr is a merge.TextConflict when the failed Git command left unmerged paths in
 // scratch, and err otherwise.
 func conflictOr(ctx context.Context, scratch string, err error) error {
-	unmerged, unmergedErr := merge.RunGit(ctx, scratch, "diff", "--name-only", "--diff-filter=U")
+	unmerged, unmergedErr := merge.RunGit(ctx, scratch, "diff", "--name-only", "-z", "--diff-filter=U")
 	if unmergedErr != nil {
 		return fmt.Errorf("list unmerged paths: %w", unmergedErr)
 	}
-	if strings.TrimSpace(unmerged) != "" {
-		return merge.ErrTextConflict
+	if unmerged != "" {
+		paths := strings.Split(strings.TrimSuffix(unmerged, "\x00"), "\x00")
+		return &merge.TextConflict{Paths: paths[:min(len(paths), merge.MaxConflictPaths+1)]}
 	}
 	return err
 }

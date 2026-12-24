@@ -512,6 +512,8 @@ type RecordSideEffectRequest struct {
 	// already confirmed must never wait out a race that was never there). Ignored for every
 	// other Reason.
 	Conflict bool
+	// ConflictPaths are the files Git reported as conflicting, untrusted text from the repository.
+	ConflictPaths []string `json:",omitempty"`
 }
 
 // ResolveSideEffectRequest resolves an outcome_unknown side effect after querying external state by OpID (SPEC §4.10, §8.6).
