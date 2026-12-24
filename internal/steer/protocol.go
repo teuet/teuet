@@ -80,15 +80,14 @@ func validateRequest(actor domain.Principal, req Request, canVerifyRelay bool) e
 			return nil
 		}
 	case domain.SteerGoalAcceptance:
-		routingOnly := fields == 0 && payload.RepoTargets == nil && payload.DependsOn == nil &&
-			(payload.RequiredCapabilities != nil || payload.MinModelTier != nil)
-		if routingOnly {
-			return nil
-		}
-		if fields == 1 && payload.Intent != nil {
+		if payload.Intent != nil {
 			if err := validateIntent(*payload.Intent); err != nil {
 				return err
 			}
+			fields--
+		}
+		if fields == 0 && (payload.Intent != nil || payload.RepoTargets != nil || payload.DependsOn != nil ||
+			payload.RequiredCapabilities != nil || payload.MinModelTier != nil) {
 			return validateRepoTargets(payload.RepoTargets)
 		}
 	case domain.SteerApproach:
@@ -115,8 +114,11 @@ func validateRequest(actor domain.Principal, req Request, canVerifyRelay bool) e
 }
 
 func validateIntent(intent domain.IntentDraft) error {
-	if strings.TrimSpace(intent.Goal) == "" {
-		return fmt.Errorf("an intent requires a goal")
+	if intent.Goal != "" && strings.TrimSpace(intent.Goal) == "" {
+		return fmt.Errorf("a goal cannot be blank")
+	}
+	if intent.Goal == "" && intent.Title == "" && intent.Acceptance == nil {
+		return fmt.Errorf("an intent requires a goal, a title or acceptance checks")
 	}
 	ids := make(map[domain.ID]bool, len(intent.Acceptance))
 	for _, check := range intent.Acceptance {
@@ -147,16 +149,18 @@ func validateRepoTargets(targets *[]domain.RepoTarget) error {
 	return nil
 }
 
-func normalizePayload(payload domain.SteerPayload) domain.SteerPayload {
+// normalizePayload drops routing that the item already has from a correction of its goal, title or
+// checks: naming it again corrects nothing. On its own it stays, because --now may still end runs.
+func normalizePayload(payload domain.SteerPayload, dossier domain.Dossier) domain.SteerPayload {
 	if payload.Intent != nil {
 		intent := *payload.Intent
-		intent.Acceptance = append([]domain.Check{}, intent.Acceptance...)
+		intent.Acceptance = slices.Clone(intent.Acceptance) // nil keeps the checks, empty clears them
 		payload.Intent = &intent
 	}
 	if payload.RepoTargets != nil {
 		targets := append([]domain.RepoTarget{}, (*payload.RepoTargets)...)
 		for i := range targets {
-			targets[i].PathsHint = append([]string{}, targets[i].PathsHint...)
+			targets[i].PathsHint = slices.Clone(targets[i].PathsHint)
 		}
 		payload.RepoTargets = &targets
 	}
@@ -172,6 +176,12 @@ func normalizePayload(payload domain.SteerPayload) domain.SteerPayload {
 		slices.Sort(caps)
 		caps = slices.Compact(caps)
 		payload.RequiredCapabilities = &caps
+		if payload.Intent != nil && slices.Equal(caps, dossier.RequiredCapabilities) {
+			payload.RequiredCapabilities = nil
+		}
+	}
+	if payload.Intent != nil && reflect.DeepEqual(payload.ModelTierAfter(dossier.MinModelTier), dossier.MinModelTier) {
+		payload.MinModelTier = nil
 	}
 	if payload.Park != nil {
 		park := *payload.Park
@@ -204,14 +214,21 @@ func validateTransition(state domain.DossierState, scope domain.SteerScope) erro
 	return nil
 }
 
-func RoutingOnly(s domain.Steer) bool {
+// KeepsIntent reports a goal_acceptance steer that names only routing or the title, so the intent
+// revision, delivery and evidence stay (SPEC §2.7).
+func KeepsIntent(s domain.Steer) bool {
 	p := s.Payload
-	return s.Scope == domain.SteerGoalAcceptance && p.Intent == nil && p.RepoTargets == nil && p.DependsOn == nil &&
-		(p.RequiredCapabilities != nil || p.MinModelTier != nil)
+	return s.Scope == domain.SteerGoalAcceptance && p.RepoTargets == nil && p.DependsOn == nil &&
+		(p.Intent == nil || p.Intent.Goal == "" && p.Intent.Acceptance == nil && !p.Intent.DesignFirst)
+}
+
+// titleOnly reports a steer that replaces no position of another author.
+func titleOnly(s domain.Steer) bool {
+	return KeepsIntent(s) && s.Payload.RequiredCapabilities == nil && s.Payload.MinModelTier == nil
 }
 
 func isCorrective(s domain.Steer) bool {
-	return s.Scope == domain.SteerApproach || s.Scope == domain.SteerGoalAcceptance && !RoutingOnly(s)
+	return s.Scope == domain.SteerApproach || s.Scope == domain.SteerGoalAcceptance && !KeepsIntent(s)
 }
 
 func inCorrectionWindow(at, now time.Time) bool {
@@ -243,7 +260,7 @@ func correctionLimit(ctx context.Context, tx store.Tx, dossierID domain.ID, cand
 // is terminal and has its own guard.
 func samePosition(first, second domain.Steer) bool {
 	a, b := first.Scope, second.Scope
-	return a == b && RoutingOnly(first) == RoutingOnly(second) ||
+	return a == b && KeepsIntent(first) == KeepsIntent(second) && !titleOnly(first) && !titleOnly(second) ||
 		(a == domain.SteerPark && b == domain.SteerReactivate) ||
 		(a == domain.SteerReactivate && b == domain.SteerPark)
 }
@@ -270,12 +287,7 @@ func replacesPosition(previous, candidate domain.Steer, dossier domain.Dossier) 
 	case domain.SteerPriority:
 		return dossier.Priority == nil || *candidate.Payload.Priority != *dossier.Priority
 	case domain.SteerGoalAcceptance:
-		intent := candidate.Payload.Intent
-		return (intent != nil && (intent.Goal != dossier.Intent.Goal || intent.Title != "" && intent.Title != dossier.Intent.Title || !slices.Equal(intent.Acceptance, dossier.Intent.Acceptance))) ||
-			!reflect.DeepEqual(candidate.Payload.ModelTierAfter(dossier.MinModelTier), dossier.MinModelTier) ||
-			(candidate.Payload.RequiredCapabilities != nil && !slices.Equal(*candidate.Payload.RequiredCapabilities, dossier.RequiredCapabilities)) ||
-			(candidate.Payload.DependsOn != nil && !slices.Equal(*candidate.Payload.DependsOn, dossier.DependsOn)) ||
-			(candidate.Payload.RepoTargets != nil && !domain.EqualRepoTargets(*candidate.Payload.RepoTargets, dossier.RepoTargets))
+		return true // the lifecycle refuses a correction that changes nothing
 	case domain.SteerPark:
 		return previous.Scope == domain.SteerReactivate && dossier.State == domain.DossierOpen
 	case domain.SteerReactivate:

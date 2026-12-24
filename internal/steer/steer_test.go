@@ -77,6 +77,7 @@ func TestScopePayloadAndAuthority(t *testing.T) {
 		{"missing note", owner, func(r *Request) { *r = note("context"); r.Payload.Note = nil }},
 		{"missing approach", owner, func(r *Request) { r.Scope = domain.SteerApproach; r.Payload = domain.SteerPayload{} }},
 		{"missing goal", owner, func(r *Request) { *r = goal(1, " ") }},
+		{"empty intent", owner, func(r *Request) { *r = goal(1, "") }},
 		{"duplicate checks", owner, func(r *Request) {
 			*r = goal(1, "new goal")
 			check := domain.Check{ID: "check", Spec: "example", Kind: domain.CheckProbe}
@@ -321,6 +322,26 @@ func TestSameScopeChangeNotifiesPreviousAuthor(t *testing.T) {
 		got.dossier.Owner != owner.ID || len(notifications) != 1 || notifications[0].EntityID != second.Steer.ID ||
 		!slices.Equal(notifications[0].Detail.RelatedIDs, []domain.ID{first.Steer.ID, owner.ID}) {
 		t.Fatalf("override notification snapshot = %+v", got)
+	}
+}
+
+func TestTitleReplacesNoPosition(t *testing.T) {
+	f := newFixture(t, domain.DossierOpen)
+	tier := func(base domain.Revision, tier domain.ModelTier) Request {
+		return mutation(domain.SteerGoalAcceptance, base, domain.SteerPayload{MinModelTier: &tier})
+	}
+	routed := submit(t, f, session, tier(1, domain.TierHigh), testEpoch, Applied)
+	title := mutation(domain.SteerGoalAcceptance, 2, domain.SteerPayload{Intent: &domain.IntentDraft{Title: "Annual"}})
+	submit(t, f, owner, title, testEpoch, Applied)
+	// Naming the routing the item already has does not change it.
+	title.BaseRev, title.Payload.MinModelTier, title.Payload.RequiredCapabilities = ptr(domain.Revision(3)), ptr(domain.TierHigh), &[]string{}
+	submit(t, f, owner, title, testEpoch, Applied)
+	if got := f.read(t).events(domain.EventSteerOverrideNotified); len(got) != 0 {
+		t.Fatalf("a title replaced the routing: %+v", got)
+	}
+	submit(t, f, owner, tier(4, domain.TierLow), testEpoch, Applied)
+	if got := f.read(t).events(domain.EventSteerOverrideNotified); len(got) != 1 || got[0].Detail.RelatedIDs[0] != routed.Steer.ID {
+		t.Fatalf("routing notices = %+v", got)
 	}
 }
 

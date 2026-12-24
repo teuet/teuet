@@ -758,12 +758,22 @@ func formatSteerResult(res steer.Result, dossierID domain.ID) string {
 		target = cmp.Or(res.Steer.DossierID, target)
 	}
 	dos := shortID(target)
-	runs := ""
+	effects := ""
+	if res.Checks != nil {
+		list := func(what string, checks []domain.Check) {
+			for _, check := range checks {
+				effects += fmt.Sprintf("Check %s: %s (%s: %s)\n", what, check.ID, check.Kind, check.Spec)
+			}
+		}
+		list("added", res.Checks.Added)
+		list("removed", res.Checks.Removed)
+		list("still required by a rule", res.Checks.Kept)
+	}
 	if res.NewRouting != nil || len(res.EndedRuns)+len(res.ContinuingRuns) > 0 {
-		runs = fmt.Sprintf("Runs ended: %v\nRuns continuing: %v\n", mapList(res.EndedRuns, shortID), mapList(res.ContinuingRuns, shortID))
+		effects += fmt.Sprintf("Runs ended: %v\nRuns continuing: %v\n", mapList(res.EndedRuns, shortID), mapList(res.ContinuingRuns, shortID))
 	}
 	if res.RunNotice != "" {
-		runs += res.RunNotice + "\n"
+		effects += res.RunNotice + "\n"
 	}
 	switch res.Outcome {
 	case steer.Applied:
@@ -771,7 +781,7 @@ func formatSteerResult(res steer.Result, dossierID domain.ID) string {
 		if res.Steer != nil {
 			scope = fmt.Sprintf("scope=%s, ", res.Steer.Scope)
 		}
-		return fmt.Sprintf("steer %sapplied to dossier %s (%srev %d)\n", id, dos, scope, res.CurrentRev) + runs
+		return fmt.Sprintf("steer %sapplied to dossier %s (%srev %d)\n", id, dos, scope, res.CurrentRev) + effects
 	case steer.Stale:
 		delta := ""
 		if len(res.Delta) > 0 {

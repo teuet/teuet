@@ -714,8 +714,8 @@ func (c command) openReason(d domain.Dossier) (string, error) {
 	}
 	if acc.missing == missingCommandCheck {
 		return fmt.Sprintf(`waiting for %s; an approval cannot replace it. Add one, and repeat the checks that stay: `+
-			`teuet steer %s --scope goal_acceptance --base-rev %d --goal "<goal>" --check '{"id":"check-1","kind":"probe","spec":"<command>","required":true}'`,
-			acc.missing, d.ID, d.Rev), nil
+			`teuet steer %s --scope goal_acceptance --check '{"id":"check-1","kind":"probe","spec":"<command>","required":true}'`,
+			acc.missing, d.ID), nil
 	}
 	return "waiting for " + acc.missing, nil
 }

@@ -14,6 +14,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -908,4 +909,61 @@ func TestHealthCarriesBuildID(t *testing.T) {
 			t.Errorf("%s build = %q err=%v body=%s", path, h.Build, err, rec.Body)
 		}
 	}
+}
+
+func TestSteerChecksAbsentKeepAndEmptyClear(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenSQLite(ctx, ":memory:")
+	fatal := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	fatal(err)
+	defer db.Close()
+	seq := 0
+	ids := testIDs(func() domain.ID { seq++; return domain.ID(fmt.Sprintf("id-%d", seq)) })
+	svc := kernel.New(db, testClock(func() time.Time { return testTime }), ids, kernel.Config{}, steer.New(ids), nil)
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	o, err := svc.CreateObjective(ctx, alice, "Publish", 1)
+	fatal(err)
+	kr, err := svc.CreateKeyResult(ctx, alice, o.ID, "Report")
+	fatal(err)
+	review := domain.Check{ID: "c1", Kind: domain.CheckHuman, Spec: "review prose", Required: true}
+	d, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{KRID: kr.ID, Owner: alice.ID,
+		Intent: domain.IntentDraft{Goal: "Write", Acceptance: []domain.Check{review}}})
+	fatal(err)
+	_, err = svc.IssueToken(ctx, alice, kernel.IssueTokenRequest{Principal: alice, Owner: alice.ID, TokenHash: domain.SHA256Hex([]byte("human-secret"))})
+	fatal(err)
+	handler := newTestServer(t, Config{Service: svc}).Handler(TransportHTTP)
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+	expect := func(goal string, checks ...domain.Check) {
+		t.Helper()
+		d, err = svc.Dossier(ctx, d.ID)
+		fatal(err)
+		if d.Intent.Goal != goal || !slices.Equal(d.Intent.Acceptance, checks) {
+			t.Fatalf("intent = %+v, want goal %q and checks %v", d.Intent, goal, checks)
+		}
+	}
+	// The Go client sends the checks it was not given as null.
+	_, err = newTestClient(t, srv.URL, "human-secret").ApplySteer(ctx, steer.Request{
+		DossierID: d.ID, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+		BaseRev: &d.Rev, Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Revise"}},
+	})
+	fatal(err)
+	expect("Revise", review)
+	post := func(intent string) {
+		t.Helper()
+		rec := hit(handler, "POST", "/api/v1/dossiers/"+string(d.ID)+"/steer", "human-secret",
+			fmt.Sprintf(`{"kind":"state_mutating","scope":"goal_acceptance","base_rev":%d,"payload":{"intent":%s}}`, d.Rev, intent))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status %d, body %s", intent, rec.Code, rec.Body)
+		}
+	}
+	post(`{"goal":"Publish"}`)
+	expect("Publish", review)
+	post(`{"acceptance":[]}`)
+	expect("Publish")
 }

@@ -33,7 +33,8 @@ const (
 
 // SteerPayload is selected by scope. Cancel and reactivate take an empty payload (SPEC §2.7).
 type SteerPayload struct {
-	Note     *string      `json:"note,omitempty"`
+	Note *string `json:"note,omitempty"`
+	// Intent names what a goal_acceptance steer changes: an empty goal or title and nil checks stay.
 	Intent   *IntentDraft `json:"intent,omitempty"`
 	Approach *string      `json:"approach,omitempty"`
 	Priority *int         `json:"priority,omitempty"`
@@ -41,9 +42,8 @@ type SteerPayload struct {
 	// Invalidates names the in-flight runs an approach correction makes stale. Only those runs are
 	// revoked (K6); every other run of the dossier keeps going. Empty means no run is invalidated.
 	Invalidates []ID `json:"invalidates,omitempty"`
-	// RepoTargets, valid only alongside Intent on a goal_acceptance steer, replaces the dossier's
-	// repository targets and path claims in the same revision as the goal/checks correction. Nil
-	// means the current targets are kept; a non-nil slice (possibly empty) replaces them (SPEC §2.1, §2.7).
+	// RepoTargets replaces the repository targets on a goal_acceptance steer. Nil keeps them, and
+	// a nil PathsHint keeps the paths of a target the item already has (SPEC §2.1, §2.7).
 	RepoTargets *[]RepoTarget `json:"repo_targets,omitempty"`
 	// MinModelTier is optional on a goal_acceptance steer. "none" clears the floor.
 	MinModelTier *ModelTier `json:"min_model_tier,omitempty"`

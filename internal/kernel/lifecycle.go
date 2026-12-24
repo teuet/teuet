@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -298,7 +299,9 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 	}
 	token := req.ActionToken
 	req.ActionToken = ""
-	mark, err := actionMark(token, req)
+	asked := req
+	asked.BaseRev = nil // a retry may have read a newer revision for the same correction
+	mark, err := actionMark(token, asked)
 	if err != nil {
 		return steer.Result{}, err
 	}
@@ -370,6 +373,7 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 		}
 		if err == nil && req.Scope != domain.SteerInfo && (result.Outcome == steer.Applied || result.Steer != nil && result.Steer.AppliedRev != nil) {
 			result.EndedRuns, result.ContinuingRuns = effects.ended, effects.continuing
+			result.Checks = effects.checks
 			result.OldRouting, result.NewRouting = effects.oldRouting, effects.newRouting
 			if !req.Now && len(effects.continuing) > 0 {
 				result.RunNotice = "Listed continuing runs finish their current round. Use --now to end affected leased runs immediately."
@@ -408,6 +412,7 @@ type steerEffects struct {
 	command
 	now                    bool
 	ended, continuing      []domain.ID
+	checks                 *steer.CheckChanges
 	oldRouting, newRouting *steer.Routing
 	plan                   *correctionPlan
 }
@@ -416,7 +421,7 @@ type correctionPlan struct {
 	next          domain.Dossier
 	changes       []domain.FieldChange
 	reaffirm      bool
-	routingOnly   bool
+	keepsIntent   bool
 	revokeReason  string
 	revokeRuns    []domain.Run
 	takesDelivery bool
@@ -425,7 +430,7 @@ type correctionPlan struct {
 
 func (c *steerEffects) Interrupts(_ context.Context, _ store.Tx, d domain.Dossier, e domain.Steer) (bool, error) {
 	p, err := c.planSteer(d, e)
-	if err != nil || p == nil || p.reaffirm || p.routingOnly {
+	if err != nil || p == nil || p.reaffirm || p.keepsIntent {
 		return false, err
 	}
 	return p.takesDelivery || slices.ContainsFunc(p.revokeRuns, func(r domain.Run) bool { return r.LeaseEpoch > 0 }), nil
@@ -450,12 +455,17 @@ func (c *steerEffects) planSteer(d domain.Dossier, event domain.Steer) (*correct
 			return nil, err
 		}
 		draft := d.Intent.IntentDraft
-		draft.DesignFirst = false // a new goal revision asks for a new design only when the switch is given again
-		if event.Payload.Intent != nil {
-			draft = *event.Payload.Intent
-			if draft.Title == "" {
-				draft.Title = d.Intent.Title // a goal steer keeps the title the filer chose
+		plan.keepsIntent = steer.KeepsIntent(event)
+		if in := event.Payload.Intent; in != nil {
+			draft.Goal = cmp.Or(in.Goal, draft.Goal)
+			draft.Title = cmp.Or(in.Title, draft.Title)
+			if in.Acceptance != nil {
+				draft.Acceptance = in.Acceptance
 			}
+		}
+		if !plan.keepsIntent {
+			// a new goal revision asks for a new design only when the switch is given again
+			draft.DesignFirst = event.Payload.Intent != nil && event.Payload.Intent.DesignFirst
 			if err := c.addRuleChecks(&draft, d.Intent.Acceptance, d.PolicyPackVer, d.Tags); err != nil {
 				return nil, err
 			}
@@ -468,6 +478,11 @@ func (c *steerEffects) planSteer(d domain.Dossier, event domain.Steer) (*correct
 			}
 		}
 		intent, err := makeIntent(draft, d.Intent.Rev+1, targets)
+		if err != nil {
+			return nil, err
+		}
+		plan.next.Intent.Title = intent.Title
+		plan.changes, err = fieldChange(plan.changes, "title", d.Intent.Title, intent.Title)
 		if err != nil {
 			return nil, err
 		}
@@ -507,7 +522,8 @@ func (c *steerEffects) planSteer(d domain.Dossier, event domain.Steer) (*correct
 				return nil, err
 			}
 		}
-		if len(plan.changes) == 0 && c.now && steer.RoutingOnly(event) {
+		if len(plan.changes) == 0 && c.now && steer.KeepsIntent(event) &&
+			(event.Payload.RequiredCapabilities != nil || event.Payload.MinModelTier != nil) {
 			// The same routing with --now still ends the runs it forbids, and is recorded.
 			same, err := json.Marshal(domain.NonNilSlice(d.RequiredCapabilities))
 			if err != nil {
@@ -515,16 +531,19 @@ func (c *steerEffects) planSteer(d domain.Dossier, event domain.Steer) (*correct
 			}
 			plan.changes = []domain.FieldChange{{Field: "required_capabilities", Before: same, After: same}}
 		}
+		c.checks = checkChanges(d.Intent.Acceptance, intent.Acceptance, event.Payload.Intent)
 		if len(plan.changes) == 0 && intent.SHA256 == d.Intent.SHA256 &&
 			domain.EqualRepoTargets(targets, d.RepoTargets) && slices.Equal(plan.next.DependsOn, d.DependsOn) {
 			plan.reaffirm = true
 			c.plan = plan
 			return plan, nil
 		}
-		if steer.RoutingOnly(event) {
-			plan.routingOnly = true
+		if plan.keepsIntent {
 			c.plan = plan
 			return plan, nil
+		}
+		if plan.changes, err = fieldChange(plan.changes, checkChangesField, nil, c.checks); err != nil {
+			return nil, err
 		}
 		plan.next.Intent, plan.next.RepoTargets, plan.next.WaitingOn = intent, targets, domain.WaitNone
 		if intent.Goal != d.Intent.Goal {
@@ -643,6 +662,26 @@ func (c *steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.
 	return saved, nil
 }
 
+// checkChangesField names the check changes in the event of a goal revision, for a replay.
+const checkChangesField = "check_changes"
+
+// checkChanges returns nil when there is nothing to tell. Kept rule checks count only when the
+// correction names checks.
+func checkChanges(before, after []domain.Check, named *domain.IntentDraft) *steer.CheckChanges {
+	changes := steer.CheckChanges{Added: checksWithout(after, before), Removed: checksWithout(before, after)}
+	if named != nil && named.Acceptance != nil {
+		changes.Kept = slices.DeleteFunc(checksWithout(after, changes.Added), func(check domain.Check) bool { return check.RuleID == "" })
+	}
+	if len(changes.Added)+len(changes.Removed)+len(changes.Kept) == 0 {
+		return nil
+	}
+	return &changes
+}
+
+func checksWithout(checks, other []domain.Check) []domain.Check {
+	return slices.DeleteFunc(slices.Clone(checks), func(check domain.Check) bool { return slices.Contains(other, check) })
+}
+
 func (c *steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossier, error) {
 	if event.Scope == domain.SteerInfo {
 		if err := c.touch(d); err != nil {
@@ -669,7 +708,7 @@ func (c *steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossi
 		if plan.reaffirm {
 			return c.reaffirm(d, detail)
 		}
-		if plan.routingOnly {
+		if plan.keepsIntent {
 			return c.reroute(d, plan.next, detail)
 		}
 		if err := c.revokeRunList(plan.revokeRuns, plan.revokeReason); err != nil {
@@ -891,7 +930,13 @@ func (c command) resumeWorkerWithApproach(d domain.Dossier, prior *domain.Run, p
 }
 
 func (c steerEffects) reaffirm(_ domain.Dossier, _ domain.EventDetail) (domain.Dossier, error) {
-	return domain.Dossier{}, invalid("steer would leave the dossier unchanged")
+	reason := "steer would leave the dossier unchanged"
+	if c.checks != nil {
+		for _, check := range c.checks.Kept {
+			reason += fmt.Sprintf("; check still required by a rule: %s (%s: %s)", check.ID, check.Kind, check.Spec)
+		}
+	}
+	return domain.Dossier{}, invalid(reason)
 }
 
 func (c command) park(d domain.Dossier, reason domain.ParkReason, detail domain.EventDetail) (domain.Dossier, error) {

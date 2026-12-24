@@ -325,11 +325,15 @@ func strictJSON[T any](reader io.Reader) (T, error) {
 	return result, nil
 }
 
+func commandCheck(command string) domain.Check {
+	digest := sha256.Sum256([]byte(command))
+	return domain.Check{ID: domain.ID(fmt.Sprintf("check-%x", digest[:8])), Kind: domain.CheckProbe, Spec: command, Required: true}
+}
+
 func checks(p *options) *[]domain.Check {
 	return repeated(p, "check", `command or acceptance check as JSON {"id":"…","kind":"human","spec":"…","required":true} (repeatable)`, func(raw string) (domain.Check, error) {
 		if command := strings.TrimSpace(raw); command != "" && !strings.HasPrefix(command, "{") {
-			digest := sha256.Sum256([]byte(command))
-			return domain.Check{ID: domain.ID(fmt.Sprintf("check-%x", digest[:8])), Kind: domain.CheckProbe, Spec: command, Required: true}, nil
+			return commandCheck(command), nil
 		}
 		check, err := strictJSON[domain.Check](strings.NewReader(raw))
 		if err == nil && check.Kind == domain.CheckMutation && check.ID == "" {

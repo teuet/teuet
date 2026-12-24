@@ -289,3 +289,19 @@ func TestRouteNowPrintsNoNoticeForAllowedRuns(t *testing.T) {
 	equal(t, "allowed run continues", slices.Equal(result.ContinuingRuns, []domain.ID{run.ID}), true)
 	equal(t, "no notice with --now", result.RunNotice, "")
 }
+
+// Naming the tier again with --now ends the run that the first correction let finish.
+func TestRouteNowRepeatsTheTierAlone(t *testing.T) {
+	f := newRefusalFixture(t, "alice-1")
+	run, _ := f.lease(t)
+	route := func(now bool) steer.Result {
+		t.Helper()
+		d := f.item(t)
+		return unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
+			DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, Now: now,
+			Payload: domain.SteerPayload{MinModelTier: ptr(domain.TierStrong)},
+		}))(t)
+	}
+	equal(t, "run continues", slices.Equal(route(false).ContinuingRuns, []domain.ID{run.ID}), true)
+	equal(t, "run ended", slices.Equal(route(true).EndedRuns, []domain.ID{run.ID}), true)
+}

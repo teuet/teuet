@@ -550,7 +550,7 @@ func teamSteer(event domain.Steer, d domain.Dossier) domain.TeamSteerRow {
 	case event.Payload.Note != nil:
 		summary = *event.Payload.Note
 	case event.Payload.Intent != nil:
-		summary = event.Payload.Intent.Goal
+		summary = cmp.Or(event.Payload.Intent.Goal, event.Payload.Intent.Title, summary)
 	case event.Payload.Approach != nil:
 		summary = *event.Payload.Approach
 	case event.Payload.Priority != nil:

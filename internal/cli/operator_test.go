@@ -4,14 +4,20 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/metrics"
@@ -348,7 +354,7 @@ func TestOperatorRouting(t *testing.T) {
 			work.ClaimRequest{ItemID: "u-1", DossierID: ptr(domain.ID("d-1")), BaseRev: ptr(domain.Revision(9))}}},
 		{args: "claim --item u-1 --kr kr-1 --goal Ship", want: []any{"claim", testActor, work.ClaimRequest{ItemID: "u-1", NewDossier: &newDraft}}},
 		{args: "steer --dossier d-1 --scope goal_acceptance --base-rev 3 --goal revised --design-first", want: []any{"steer", testActor,
-			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, BaseRev: ptr(domain.Revision(3)), Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "revised", Acceptance: []domain.Check{}, DesignFirst: true}}}}},
+			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, BaseRev: ptr(domain.Revision(3)), Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "revised", DesignFirst: true}}}}},
 		{args: "steer --dossier d-1 --scope info --note Update", want: []any{"steer", testActor,
 			steer.Request{DossierID: "d-1", Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Payload: domain.SteerPayload{Note: ptr("Update")}}}},
 		{args: "steer d-1 --scope info --note Update", want: []any{"steer", testActor,
@@ -356,13 +362,13 @@ func TestOperatorRouting(t *testing.T) {
 		{args: "steer --scope info d-1 --note Update", want: []any{"steer", testActor,
 			steer.Request{DossierID: "d-1", Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Payload: domain.SteerPayload{Note: ptr("Update")}}}},
 		{args: "steer --dossier d-1 --scope goal_acceptance --base-rev 3 --goal revised --ask a-1", want: []any{"steer", testActor,
-			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, BaseRev: ptr(domain.Revision(3)), AskID: ptr(domain.ID("a-1")), Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "revised", Acceptance: []domain.Check{}}}}}},
+			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, BaseRev: ptr(domain.Revision(3)), AskID: ptr(domain.ID("a-1")), Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "revised"}}}}},
 		{args: "steer --dossier d-1 --scope goal_acceptance --base-rev 3 --goal revised --title Portal", more: []string{
 			"--repo-target", `{"repo_id":"repo-1","paths_hint":["src"]}`,
 		}, want: []any{"steer", testActor,
 			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, BaseRev: ptr(domain.Revision(3)),
 				Payload: domain.SteerPayload{
-					Intent:      &domain.IntentDraft{Goal: "revised", Title: "Portal", Acceptance: []domain.Check{}},
+					Intent:      &domain.IntentDraft{Goal: "revised", Title: "Portal"},
 					RepoTargets: &[]domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"src"}}},
 				}}}},
 		{args: "steer --dossier d-1 --scope park --base-rev 4 --reason Paused --reactivate-at 2026-01-02T11:04:05+08:00", want: []any{"steer", testActor,
@@ -928,7 +934,7 @@ func TestParseAndUsage(t *testing.T) {
 		"repo add --target none --target refs/heads/main:local",
 		"repo add --since -2h",
 		"repo add --since not-a-date",
-		"steer --dossier d-1 --scope cancel", "steer --dossier d-1 --scope park --base-rev 1",
+		"steer --dossier d-1 --scope park --base-rev 1",
 		"steer --dossier d-1 --scope info --base-rev 1 --note note", "steer --dossier d-1 --scope priority --base-rev 1 --priority 0 --note wrong",
 		"steer d-1 --dossier d-2 --scope info --note both",
 		"dossier show d-1 --dossier d-2", "dossier show d-1 d-2",
@@ -1115,14 +1121,6 @@ func TestSteerCapabilityWithoutGoal(t *testing.T) {
 		payload.MinModelTier == nil || *payload.MinModelTier != domain.TierHigh {
 		t.Fatalf("payload = %+v, want routing fields without an intent", payload)
 	}
-	if _, err := parseOperator(strings.Fields("steer --dossier d-1 --scope goal_acceptance --base-rev 3 --depends-on d-2")); err == nil {
-		t.Fatal("--depends-on still requires --goal")
-	}
-	for _, flags := range []string{"--title x", `--check {"id":"c","kind":"human","spec":"s","required":true}`} {
-		if _, err := parseOperator(strings.Fields("steer --dossier d-1 --scope goal_acceptance --base-rev 3 --min-model-tier low " + flags)); err == nil || !strings.Contains(err.Error(), "requires --goal") {
-			t.Fatalf("%s without --goal: error = %v, want a usage error", flags, err)
-		}
-	}
 }
 
 func TestSteerMinModelTierNeedsGoalScope(t *testing.T) {
@@ -1170,7 +1168,7 @@ func TestSteerDependsOnNeedsGoalScope(t *testing.T) {
 	}{
 		{"--scope info --note revised --depends-on d-2", "different scope", nil},
 		{"--scope priority --base-rev 3 --priority 2 --depends-on none", "different scope", nil},
-		{"--scope goal_acceptance --base-rev 3 --depends-on none", "requires --goal", nil},
+		{"--scope goal_acceptance --base-rev 3 --depends-on none", "", ptr([]domain.ID{})},
 		{"--scope goal_acceptance --base-rev 3 --goal revised --depends-on none --depends-on d-2", "must be used alone", nil},
 		{"--scope goal_acceptance --base-rev 3 --goal revised --depends-on d-2 --depends-on d-3", "", ptr([]domain.ID{"d-2", "d-3"})},
 		{"--scope goal_acceptance --base-rev 3 --goal revised --depends-on none", "", ptr([]domain.ID{})},
@@ -1289,6 +1287,188 @@ func TestRouteChecksRoutingBeforeRetry(t *testing.T) {
 			}
 		} else if !reflect.DeepEqual(l0.bases, []domain.Revision{2, 3}) || result.Outcome != steer.Applied || !strings.Contains(out.text, "codex/gpt-6.2-sol") {
 			t.Fatalf("routing stayed: revisions %v, result %s", l0.bases, out.text)
+		}
+	}
+}
+
+func TestSteerOptionsKeepWhatTheyDoNotName(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenSQLite(ctx, ":memory:")
+	fatal := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	fatal(err)
+	t.Cleanup(func() { _ = db.Close() })
+	svc := kernel.New(db, fixedClock{}, localIDs{}, kernel.Config{}, steer.New(localIDs{}), work.New(localIDs{}))
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	repo, err := svc.RegisterRepository(ctx, alice, "/repo-a")
+	fatal(err)
+	o, err := svc.CreateObjective(ctx, alice, "Publish", 1)
+	fatal(err)
+	kr, err := svc.CreateKeyResult(ctx, alice, o.ID, "Report")
+	fatal(err)
+	checks := []domain.Check{
+		{ID: "c1", Kind: domain.CheckHuman, Spec: "review prose", Required: true},
+		{ID: "c2", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true},
+	}
+	create := func(deps ...domain.ID) domain.Dossier {
+		t.Helper()
+		d, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{
+			KRID: kr.ID, Owner: alice.ID, DependsOn: deps,
+			Intent:      domain.IntentDraft{Goal: "Write report", Title: "Report", Acceptance: checks},
+			RepoTargets: []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"a.go"}}},
+		})
+		fatal(err)
+		return d
+	}
+	first, second := create(), create()
+	for _, tc := range []struct {
+		args []string
+		text []string
+		want func(*domain.Dossier)
+	}{
+		{[]string{"--goal", "Revise report"}, nil, func(d *domain.Dossier) { d.Intent.Goal = "Revise report" }},
+		{[]string{"--title", "Annual"}, nil, func(d *domain.Dossier) { d.Intent.Title = "Annual" }},
+		{[]string{"--depends-on", string(second.ID)}, nil, func(d *domain.Dossier) { d.DependsOn = []domain.ID{second.ID} }},
+		{[]string{"--depends-on", "none"}, nil, func(d *domain.Dossier) { d.DependsOn = nil }},
+		{[]string{"--repo-target", fmt.Sprintf(`{"repo_id":%q,"paths_hint":["b.go"]}`, repo.ID)}, nil,
+			func(d *domain.Dossier) {
+				d.RepoTargets = []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"b.go"}}}
+			}},
+		{[]string{"--check", `{"id":"c1","kind":"human","spec":"review prose","required":true}`, "--check", `{"id":"c3","kind":"human","spec":"sign off","required":true}`},
+			[]string{"Check added: c3 (human: sign off)\n", "Check removed: c2 (probe: go test ./...)\n"},
+			func(d *domain.Dossier) {
+				d.Intent.Acceptance = []domain.Check{checks[0], {ID: "c3", Kind: domain.CheckHuman, Spec: "sign off", Required: true}}
+			}},
+		{[]string{"--check", "none"}, []string{"Check removed: c1 (human: review prose)\n", "Check removed: c2 (probe: go test ./...)\n"},
+			func(d *domain.Dossier) { d.Intent.Acceptance = nil }},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			want := create(first.ID)
+			op, err := parseOperator(append([]string{"steer", string(want.ID), "--scope", "goal_acceptance"}, tc.args...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := op.run(ctx, &operator{l0: svc, actor: alice, clock: fixedClock{}}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := svc.Dossier(ctx, want.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.want(&want)
+			if got.Intent.Goal != want.Intent.Goal || got.Intent.Title != want.Intent.Title || !slices.Equal(got.Intent.Acceptance, want.Intent.Acceptance) ||
+				!slices.Equal(got.DependsOn, want.DependsOn) || !domain.EqualRepoTargets(got.RepoTargets, want.RepoTargets) {
+				t.Fatalf("item = %+v, want %+v", got, want)
+			}
+			if n := strings.Count(out.text, "Check "); n != len(tc.text) {
+				t.Fatalf("output names %d checks, want %d: %s", n, len(tc.text), out.text)
+			}
+			for _, text := range tc.text {
+				if !strings.Contains(out.text, text) {
+					t.Fatalf("output lacks %q: %s", text, out.text)
+				}
+			}
+		})
+	}
+	if _, err := parseOperator([]string{"steer", "d-1", "--scope", "goal_acceptance", "--check", "none", "--check", "go vet ./..."}); err == nil || !strings.Contains(err.Error(), "must be used alone") {
+		t.Fatalf("none with a check: %v", err)
+	}
+}
+
+func TestSteerNamesTheChecksARuleKeeps(t *testing.T) {
+	text := formatSteerResult(steer.Result{Outcome: steer.Applied, Checks: &steer.CheckChanges{
+		Removed: []domain.Check{{ID: "c1", Kind: domain.CheckHuman, Spec: "review prose"}},
+		Kept:    []domain.Check{{ID: "rule-check-tests", Kind: domain.CheckProbe, Spec: "go test ./...", RuleID: "r1"}},
+	}}, "d-1")
+	want := "Check removed: c1 (human: review prose)\nCheck still required by a rule: rule-check-tests (probe: go test ./...)\n"
+	if !strings.HasSuffix(text, want) {
+		t.Fatalf("output = %q, want suffix %q", text, want)
+	}
+}
+
+// The command and the API name the check of a rule when there is no other check to clear.
+func TestSteerClearNamesTheOnlyCheckARuleKeeps(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenSQLite(ctx, ":memory:")
+	fatal := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	fatal(err)
+	t.Cleanup(func() { _ = db.Close() })
+	payload := `{"verifier_scripts":[{"id":"tests","name":"tests","spec":"go test ./...","rule_id":"r1"}]}`
+	fatal(db.Update(ctx, func(tx store.Tx) error {
+		return tx.InsertGenomeVersion(ctx, domain.GenomeVersion{
+			Track: domain.TrackPolicyPack, Version: 1, Label: "policy-v1", SHA256: domain.SHA256Hex([]byte(payload)),
+			PayloadJSON: payload, DiffJSON: "{}", CreatedBy: testActor, CreatedAt: testTime, Active: true,
+		}, domain.AuditRow{EventID: "pack", Kind: domain.EventPolicyPromoted, EntityKind: domain.EntityGenome, EntityID: "policy-v1", Actor: testActor, At: testTime})
+	}))
+	svc := kernel.New(db, fixedClock{}, localIDs{}, kernel.Config{PolicyPackVer: "policy-v1"}, steer.New(localIDs{}), nil)
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	o, err := svc.CreateObjective(ctx, alice, "Publish", 1)
+	fatal(err)
+	kr, err := svc.CreateKeyResult(ctx, alice, o.ID, "Report")
+	fatal(err)
+	d, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Write"}})
+	fatal(err)
+	secret := strings.Repeat("a", 64)
+	_, err = svc.IssueToken(ctx, alice, kernel.IssueTokenRequest{Principal: alice, Owner: alice.ID, TokenHash: api.TokenHash(secret)})
+	fatal(err)
+	server, err := api.NewServer(api.Config{Service: svc, Clock: fixedClock{}})
+	fatal(err)
+	srv := httptest.NewServer(server.Handler(api.TransportHTTP))
+	t.Cleanup(srv.Close)
+	const kept = "check still required by a rule: rule-check-tests (probe: go test ./...)"
+
+	tokenFile := filepath.Join(t.TempDir(), "alice")
+	fatal(os.WriteFile(tokenFile, []byte(secret), 0o600))
+	var out, errOut bytes.Buffer
+	code := Run(ctx, []string{"--server", srv.URL, "--token-file", tokenFile, "--text", "steer", string(d.ID), "--scope", "goal_acceptance", "--check", "none"}, nil, &out, &errOut)
+	if code == 0 || !strings.Contains(errOut.String(), kept) {
+		t.Fatalf("command: code %d, output %s%s", code, &out, &errOut)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/api/v1/dossiers/"+string(d.ID)+"/steer",
+		strings.NewReader(fmt.Sprintf(`{"kind":"state_mutating","scope":"goal_acceptance","base_rev":%d,"payload":{"intent":{"acceptance":[]}}}`, d.Rev)))
+	fatal(err)
+	req.Header.Set("Authorization", "Bearer "+secret)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := srv.Client().Do(req)
+	fatal(err)
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	fatal(err)
+	if res.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(body), kept) {
+		t.Fatalf("API: status %d, body %s", res.StatusCode, body)
+	}
+	got, err := svc.Dossier(ctx, d.ID)
+	fatal(err)
+	if got.Rev != d.Rev || !slices.Equal(got.Intent.Acceptance, d.Intent.Acceptance) || len(got.Intent.Acceptance) != 1 {
+		t.Fatalf("item = %+v", got)
+	}
+}
+
+func TestSteerBaseRevision(t *testing.T) {
+	for args, want := range map[string]domain.Revision{"": 2, " --base-rev 1": 1} {
+		op, err := parseOperator(strings.Fields("steer d-1 --scope goal_acceptance --goal Moved" + args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The item moves before the write: the steer is refused as stale and not sent again.
+		l0 := &routeRace{current: domain.Dossier{ID: "d-1", Rev: 2}}
+		out, err := op.run(t.Context(), &operator{l0: l0, actor: testActor}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.data.(steer.Result).Outcome != steer.Stale || !slices.Equal(l0.bases, []domain.Revision{want}) {
+			t.Fatalf("%q: revisions %v, result %s", args, l0.bases, out.text)
 		}
 	}
 }

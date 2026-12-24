@@ -1200,17 +1200,35 @@ func modelTier(raw string) (domain.ModelTier, error) {
 	return tier, nil
 }
 
-func routingCapabilities(entries []string) (*[]string, error) {
+// replacement reads a repeatable option: nil keeps the current list, and none alone clears it.
+func replacement[T comparable](entries []T, none T) (*[]T, error) {
 	if len(entries) == 0 {
 		return nil, nil
 	}
-	if slices.Contains(entries, "none") {
+	if slices.Contains(entries, none) {
 		if len(entries) != 1 {
 			return nil, errors.New("none must be used alone")
 		}
-		entries = []string{}
+		entries = []T{}
 	}
 	return &entries, nil
+}
+
+// applySteer submits a steer. Without a base revision it reads the current item, which it returns.
+func applySteer(ctx context.Context, s *operator, req steer.Request) (steer.Result, domain.Dossier, error) {
+	var d domain.Dossier
+	if req.Kind == domain.SteerStateMutating && req.BaseRev == nil {
+		var err error
+		if d, err = s.l0.Dossier(ctx, req.DossierID); err != nil {
+			return steer.Result{}, d, notFound(domain.EntityDossier, req.DossierID, err)
+		}
+		req.BaseRev = &d.Rev
+	}
+	res, err := s.l0.ApplySteer(ctx, s.actor, req)
+	if err != nil && res.Outcome != steer.Stale && res.Outcome != steer.RateLimited {
+		return steer.Result{}, d, notFound(domain.EntityDossier, req.DossierID, err)
+	}
+	return res, d, nil
 }
 
 func tierLabel(tier *domain.ModelTier) domain.ModelTier {
@@ -1230,22 +1248,20 @@ func routeOperation(p *options, args []string) (parsedOp, error) {
 			return errors.New("route requires an item and routing entries or --tier")
 		}
 		var err error
-		caps, err = routingCapabilities(p.positionals[1:])
+		caps, err = replacement(p.positionals[1:], "none")
 		return err
 	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
 		id, err := resolveID(ctx, s, domain.EntityDossier, domain.ID(p.positionals[0]))
 		if err != nil {
 			return opResult{}, err
 		}
-		d, err := s.l0.Dossier(ctx, id)
+		req := steer.Request{DossierID: id, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+			Now: *now, Payload: domain.SteerPayload{RequiredCapabilities: caps, MinModelTier: *tier}}
+		result, d, err := applySteer(ctx, s, req)
 		if err != nil {
 			return opResult{}, err
 		}
 		old := steer.RoutingOf(d)
-		base := d.Rev
-		req := steer.Request{DossierID: id, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
-			BaseRev: &base, Now: *now, Payload: domain.SteerPayload{RequiredCapabilities: caps, MinModelTier: *tier}}
-		result, err := s.l0.ApplySteer(ctx, s.actor, req)
 		if result.Outcome == steer.Stale {
 			d, err = s.l0.Dossier(ctx, id)
 			if err != nil {
@@ -1253,7 +1269,7 @@ func routeOperation(p *options, args []string) (parsedOp, error) {
 			}
 			if reflect.DeepEqual(old, steer.RoutingOf(d)) {
 				req.BaseRev = &d.Rev
-				result, err = s.l0.ApplySteer(ctx, s.actor, req)
+				result, _, err = applySteer(ctx, s, req)
 				if result.Outcome == steer.Stale {
 					d, err = s.l0.Dossier(ctx, id)
 				}
@@ -1285,7 +1301,7 @@ func routeOperation(p *options, args []string) (parsedOp, error) {
 func steerOperation(p *options, args []string) (parsedOp, error) {
 	dossierFlag := p.dossierArg()
 	scope := p.text("scope", "info, goal_acceptance, approach, priority, park, cancel, or reactivate")
-	base := optional(p, "base-rev", "dossier revision (required for state changes)", revision)
+	base := optional(p, "base-rev", "dossier revision (defaults to the current one for state changes)", revision)
 	note := optional(p, "note", "append-only note for scope info", nonempty[string])
 	goal := optional(p, "goal", "new goal for scope goal_acceptance", nonempty[string])
 	designFirst := p.Bool("design-first", false, "ask for a one-page design and review before coding on the new goal revision")
@@ -1295,7 +1311,8 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 	caps := repeated(p, "capability", "replacement required capability for scope goal_acceptance (repeatable, or none to clear): a node capability, a runtime (codex) or runtime/model (codex/gpt-6.2-sol) that restricts worker runs, or not:<runtime> / not:<runtime>/<model> that keeps every model run off it; a runtime is not a vendor, so exclude each runtime of a vendor; without --goal the goal and checks stay as they are", nonempty[string])
 	deps := repeated(p, "depends-on", "replacement dependency dossier ID for scope goal_acceptance (repeatable, or none to clear)", nonempty[domain.ID])
 	acceptance := checks(p)
-	targets := repeated(p, "repo-target", `repository target as JSON {"repo_id":"…","paths_hint":["…"]} (repeatable); replaces the dossier's current repository targets for scope goal_acceptance when given`, func(raw string) (domain.RepoTarget, error) {
+	p.Lookup("check").Usage += "; replaces the checks for scope goal_acceptance, none alone clears them"
+	targets := repeated(p, "repo-target", `repository target as JSON {"repo_id":"…","paths_hint":["…"]} (repeatable); replaces the dossier's current repository targets for scope goal_acceptance when given; a kept repository without paths_hint keeps its paths`, func(raw string) (domain.RepoTarget, error) {
 		return strictJSON[domain.RepoTarget](strings.NewReader(raw))
 	})
 	approach := optional(p, "approach", "new approach for scope approach", nonempty[string])
@@ -1307,7 +1324,7 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 	sourceID := p.String("source-msg-id", "", "verified source message ID for a relayed steer")
 	token := p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
 	var req steer.Request
-	var titleGiven, targetsGiven bool
+	var targetsGiven bool
 	return p.build(args, func() error {
 		rawDossier, err := resolveDossierArg(*dossierFlag, p.positionals)
 		if err != nil {
@@ -1324,20 +1341,12 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 		if req.Scope == domain.SteerInfo {
 			req.Kind = domain.SteerAppendOnly
 		}
-		if req.Kind == domain.SteerStateMutating && req.BaseRev == nil {
-			return errors.New("--base-rev is required for a state-changing steer")
-		}
 		if req.Kind == domain.SteerAppendOnly && req.BaseRev != nil {
 			return errors.New("scope info takes no revision")
 		}
 		var mismatch error
 		p.Visit(func(f *flag.Flag) {
-			switch f.Name {
-			case "title":
-				titleGiven = true
-			case "repo-target":
-				targetsGiven = true
-			}
+			targetsGiven = targetsGiven || f.Name == "repo-target"
 			if expected, ok := steerPayloadScopes[f.Name]; ok && expected != req.Scope && mismatch == nil {
 				mismatch = errors.New("steer contains a payload option for a different scope")
 				if expected == domain.SteerPark && req.Scope == domain.SteerCancel {
@@ -1353,41 +1362,31 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 		case domain.SteerInfo:
 			payload.Note = *note
 		case domain.SteerGoalAcceptance:
-			if *goal == nil && (*minTier != nil || len(*caps) > 0) {
-				if titleGiven {
-					return errors.New("--title requires --goal")
-				}
-				if len(*acceptance) > 0 {
-					return errors.New("--check requires --goal")
-				}
+			if payload.RequiredCapabilities, err = replacement(*caps, "none"); err != nil {
+				return fmt.Errorf("--capability: %w", err)
 			}
-			payload.RequiredCapabilities, err = routingCapabilities(*caps)
+			if payload.DependsOn, err = replacement(*deps, "none"); err != nil {
+				return fmt.Errorf("--depends-on: %w", err)
+			}
+			newChecks, err := replacement(*acceptance, commandCheck("none"))
 			if err != nil {
-				return err
-			}
-			if len(*deps) > 0 {
-				if *goal == nil {
-					return errors.New("--depends-on requires --goal")
-				}
-				list := *deps
-				if slices.Contains(list, "none") {
-					if len(list) != 1 {
-						return errors.New("--depends-on none must be used alone")
-					}
-					list = []domain.ID{}
-				}
-				payload.DependsOn = &list
+				return fmt.Errorf("--check: %w", err)
 			}
 			payload.MinModelTier = *minTier
 			if *goal == nil && *designFirst {
 				return errors.New("--design-first requires --goal")
 			}
-			if *goal != nil {
-				intent := &domain.IntentDraft{Goal: **goal, Acceptance: *acceptance, DesignFirst: *designFirst}
-				if titleGiven {
-					intent.Title = **title
+			if *goal != nil || *title != nil || newChecks != nil {
+				payload.Intent = &domain.IntentDraft{DesignFirst: *designFirst}
+				if *goal != nil {
+					payload.Intent.Goal = **goal
 				}
-				payload.Intent = intent
+				if *title != nil {
+					payload.Intent.Title = **title
+				}
+				if newChecks != nil {
+					payload.Intent.Acceptance = *newChecks
+				}
 			}
 			// A goal_acceptance steer may also replace the dossier's repository targets and
 			// paths_hint in the same revision, so a scope correction never needs a new dossier (SPEC §2.1, §2.7).
@@ -1440,9 +1439,9 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 			}
 			resolved.Payload.RepoTargets = &list
 		}
-		res, err := s.l0.ApplySteer(ctx, s.actor, resolved)
-		if err != nil && res.Outcome != steer.Stale && res.Outcome != steer.RateLimited {
-			return opResult{}, notFound(domain.EntityDossier, resolved.DossierID, err)
+		res, _, err := applySteer(ctx, s, resolved)
+		if err != nil {
+			return opResult{}, err
 		}
 		return opResult{data: res, text: formatSteerResult(res, resolved.DossierID)}, nil
 	})
