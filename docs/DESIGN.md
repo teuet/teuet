@@ -77,7 +77,7 @@ Figure 1 anchors the entire design in six numbered zones (`[1]`–`[6]`). Every 
 | `[2]` | **L1 Workers and Reviewers** | Do and review the work. |
 | `[2]` | **Execution Nodes** | Run sandboxed L1 workers, reviewers, and deterministic verifier/merge runs; re-verify lease epochs before side effects. |
 | `[3]` | **L0 Kernel** | One deterministic process (with Postgres also standby servers, of which one leads) that enforces core invariants, fast-path dispatch, lease epochs, budget breakers, conflict checks, detectors, and genome distribution; holds no long-lived vendor or repository secrets. |
-| `[3]` | **State Store & CAS** | A SQLite ledger, or optionally Postgres, plus an artifact store: a directory on the L0 server, which nodes reach over its HTTP address, or an S3 bucket. |
+| `[3]` | **State Store & CAS** | A SQLite ledger, or optionally Postgres, plus an artifact store: a directory on the L0 server, which nodes reach over its HTTP address, or an S3 bucket, chosen with an `s3://` address in `--cas-url`; `--s3-bucket` and `--s3-prefix` can name the bucket and key prefix. |
 | `[3]` | **Broker** | Runs active liveness probes and capacity-paced failover across provider pools. |
 | `[3]` | **5 Plugin Kinds** | Runtime adapters (Claude Code, Codex CLI, Grok CLI, Agy CLI) run out of process and speak JSON lines on stdio. The observer is in-process Git scanning. The notifier, the verifier, and the publisher, which hands finished work to an external system, are local commands. |
 | `[4]`–`[6]` | **Auditor, RSI & Views** | Read-only consumers of the ledger and its event stream handling semantic process audit, offline replay and policy proposals, and the web UI, whose few human writes go through L0. |
