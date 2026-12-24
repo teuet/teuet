@@ -153,6 +153,7 @@ type RunReceipt struct {
 	PatchWithheld          string                    `json:"patch_withheld,omitempty"`
 	ErrorClass             string
 	ErrorMessage           string
+	Shortcuts              map[domain.Shortcut]string `json:",omitempty"` // Run.Shortcuts
 	RetryAt                *time.Time
 	// InstructionSurfaceDigest is the adapter's own report (plugin.Handshake) of the digest
 	// of the node owner's user-level instructions, memory, skills, hooks, and MCP config it

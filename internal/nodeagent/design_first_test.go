@@ -206,6 +206,9 @@ func TestMultiRepoWorkerOwnDesignAndSessionContinuation(t *testing.T) {
 	if rcpt2.SessionID != "sess-multi" {
 		t.Fatalf("continuation receipt SessionID = %q, want sess-multi", rcpt2.SessionID)
 	}
+	if cause, tried := rcpt2.Shortcuts[domain.ShortcutResume]; !tried || cause != "" {
+		t.Errorf("continuation tried %v, cause %q, want a resume that worked", tried, cause)
+	}
 	if len(rt.resumeReqs) != 1 || rt.resumeReqs[0].SessionID != "sess-multi" || !strings.Contains(rt.resumeReqs[0].Prompt, "repository repo-1") {
 		t.Fatalf("expected repo-1 to resume sess-multi with repo scope note, got %+v", rt.resumeReqs)
 	}

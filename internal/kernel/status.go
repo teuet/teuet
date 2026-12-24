@@ -336,6 +336,35 @@ func runMessages(rows []domain.AuditRow) map[domain.ID]string {
 	return out
 }
 
+// shortcutCounts counts the shortcuts of the runs that ended since from, or nothing when none failed.
+func shortcutCounts(rows []domain.AuditRow, from time.Time) map[domain.Shortcut]domain.ShortcutCount {
+	out, failed := map[domain.Shortcut]domain.ShortcutCount{}, false
+	for _, row := range rows {
+		if row.Kind != domain.EventRunCompleted || row.At.Before(from) {
+			continue
+		}
+		for _, change := range row.Detail.Changes {
+			var shortcuts map[domain.Shortcut]string
+			if change.Field != domain.ReceiptShortcutsField || json.Unmarshal(change.After, &shortcuts) != nil {
+				continue
+			}
+			for s, cause := range shortcuts {
+				n := out[s]
+				n.Tried++
+				if cause != "" {
+					n.Failed++
+					failed = true
+				}
+				out[s] = n
+			}
+		}
+	}
+	if !failed {
+		return nil
+	}
+	return out
+}
+
 var (
 	terminalCodes  = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
 	paragraphBreak = regexp.MustCompile(`\n\s*\n`)

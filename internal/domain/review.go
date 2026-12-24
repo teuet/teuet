@@ -126,21 +126,30 @@ func SmallEnoughToRepair(findings []ReviewFinding) bool {
 	return BlockingText(findings) != "" && lines <= RepairMaxLines
 }
 
-// RepairAccepted reports whether a commit with these changes may repair the findings: it stays
-// within the limit, and it holds a test when a finding that blocks is a wrong behaviour.
-func RepairAccepted(findings []ReviewFinding, files []FileStat) bool {
+// RepairRefusal names the rule by which a commit with these changes may not repair the findings, or
+// nothing when it may: it stays within the limit, and it holds a test when a finding that blocks is
+// a wrong behaviour.
+func RepairRefusal(findings []ReviewFinding, files []FileStat) string {
 	lines, tested := 0, false
 	for _, f := range files {
 		switch {
 		case IsTestFile(f.Path):
 			tested = tested || f.Added > 0
-		case f.Binary || f.Added+f.Deleted > RepairMaxLines:
-			return false
+		case f.Binary:
+			return "the repair changes a binary file"
 		default:
-			lines += f.Added + f.Deleted
+			lines += min(f.Added, RepairMaxLines+1) + min(f.Deleted, RepairMaxLines+1) // keeps the sum from overflowing
 		}
 	}
-	return len(files) > 0 && lines <= RepairMaxLines && (tested || !slices.ContainsFunc(findings, func(f ReviewFinding) bool {
+	switch {
+	case len(files) == 0:
+		return "the repair changes nothing"
+	case lines > RepairMaxLines:
+		return fmt.Sprintf("the repair changes more than %d lines outside tests", RepairMaxLines)
+	case !tested && slices.ContainsFunc(findings, func(f ReviewFinding) bool {
 		return f.Blocks && (f.Effect == EffectFails || f.Effect == EffectDataOrSecurity)
-	}))
+	}):
+		return "the repair adds no test for a wrong behaviour"
+	}
+	return ""
 }

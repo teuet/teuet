@@ -583,6 +583,7 @@ const (
 	// RunSilentPrefix starts the receipt message of a worker run the node ended for silence (SPEC §8.3).
 	RunSilentPrefix                 = "run_silent"
 	ReceiptErrorMessageField        = "error_message"
+	ReceiptShortcutsField           = "shortcuts" // Run.Shortcuts
 	SideEffectAuthorizationRequired = "authorization_required"
 )
 

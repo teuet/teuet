@@ -6,6 +6,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- `teuet status` says how many repairs by the reviewer and continued sessions of the last 24 hours failed, and `teuet show` names the cause at the run. Update the server before the nodes: an older server refuses the new `Shortcuts` field.
 - `teuet defect report` on a closed item accepts the supervisor of its owner, and refuses the supervisor of anybody else.
 ### Fixed
 

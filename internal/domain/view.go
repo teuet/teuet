@@ -238,6 +238,8 @@ type NowView struct {
 	Coverage []CoverageGap `json:"coverage"`
 	// Warnings lists operator-visible configuration warnings (e.g. a repository served by several nodes without a shared target).
 	Warnings []string `json:"warnings,omitempty"`
+	// Shortcuts counts the last 24 hours; empty when none failed.
+	Shortcuts map[Shortcut]ShortcutCount `json:"shortcuts,omitempty"`
 }
 
 // CoverageGap names one reading that is unavailable (Reason set) or measured but Stale (SPEC §1.3 K7).

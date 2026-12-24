@@ -143,6 +143,8 @@ type receiptEvidence struct {
 	fileStats   []domain.FileStat
 	fingerprint domain.Hash
 	stopped     domain.Hash // the commit of a worker that ended without a delivery
+	// repairRefusal is why L0 did not take the reviewer's own commit, empty when it did.
+	repairRefusal string
 }
 
 func normalizeFileStats(raw []domain.FileStat) ([]domain.FileStat, error) {
@@ -1198,6 +1200,10 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		raw, _ := json.Marshal(message)
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ReceiptErrorMessageField, After: raw})
 	}
+	if shortcuts := receiptShortcuts(run, req, evidence); len(shortcuts) > 0 {
+		raw, _ := json.Marshal(shortcuts)
+		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ReceiptShortcutsField, After: raw})
+	}
 	if run.DossierID == nil || run.Role == domain.RunAuditor || run.SampleReview() {
 		ev.Detail.ArtifactHashes = evidence.hashes
 	} else if evidence.delivery != nil {
@@ -1249,6 +1255,20 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		return domain.Run{}, err
 	}
 	return run, c.revokeDrainedNodeTokens(run.NodeID)
+}
+
+// receiptShortcuts is what the run tried to save tokens. A repair also fails when L0 did not take it.
+func receiptShortcuts(run domain.Run, req RunReceipt, evidence receiptEvidence) map[domain.Shortcut]string {
+	out := map[domain.Shortcut]string{}
+	for _, s := range domain.Shortcuts {
+		if cause, tried := req.Shortcuts[s]; tried {
+			out[s] = reasonText(cause)
+		}
+	}
+	if run.Role == domain.RunReviewer && req.DeliverySHA256 != nil {
+		out[domain.ShortcutRepair] = evidence.repairRefusal
+	}
+	return out
 }
 
 func (c command) receiptCompletion(run domain.Run) (domain.AuditRow, error) {

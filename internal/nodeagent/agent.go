@@ -1460,6 +1460,14 @@ func (a *agent) recordActiveRun(run domain.Run) func() {
 	return func() { _ = a.activeRuns.forget(run.ID) }
 }
 
+// runtimeCause is why the runtime did not do what it was asked: what it reported, else err.
+func runtimeCause(reported *plugin.RuntimeError, err error) error {
+	if reported != nil {
+		return errors.New(cmp.Or(reported.Message, string(reported.Class)))
+	}
+	return err
+}
+
 // resumePrompt decides the prompt for a worker run carrying a resume delta: a real resume
 // (non-empty sessionID) gets the current space context (when changed), any marked item
 // history from brief, and the delta; any fresh start gets the full brief followed by the
@@ -1831,7 +1839,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 
 	receipt = kernel.RunReceipt{
 		Outcome: domain.RunSucceeded, SessionID: sessionID, WorktreePath: wt.Path,
-		UsageScope: rt.Handshake().UsageScope,
+		UsageScope: rt.Handshake().UsageScope, Shortcuts: map[domain.Shortcut]string{},
 	}
 	var exitCode int
 	var rtErr *plugin.RuntimeError
@@ -1982,8 +1990,21 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	keepError := func() bool {
 		return rtErr != nil && (rtErr.Class == plugin.ErrorRefused || rtErr.Class == plugin.ErrorUnknownModel)
 	}
-	if startReq.SessionID != "" && (execErr != nil || rtErr != nil) && !keepError() && !sawWork.Load() &&
-		runCtx.Err() == nil && context.Cause(ctx) != errRunEnded {
+	// noteResume records whether the runtime continued the session, and reports whether it lost it.
+	// A run counts once, as failed when any of its sessions was lost.
+	noteResume := func(sessionID string, err error) bool {
+		if sessionID == "" {
+			return false
+		}
+		lost := (err != nil || rtErr != nil) && !sawWork.Load() && runCtx.Err() == nil && context.Cause(ctx) != errRunEnded
+		if lost {
+			receipt.Shortcuts[domain.ShortcutResume] = runtimeCause(rtErr, err).Error()
+		} else if _, noted := receipt.Shortcuts[domain.ShortcutResume]; !noted {
+			receipt.Shortcuts[domain.ShortcutResume] = ""
+		}
+		return lost
+	}
+	if noteResume(startReq.SessionID, execErr) && !keepError() {
 		fallbackNote := ""
 		if resumed {
 			fallbackNote = a.transferNote(ctx, wt.Path, patchBase, bundled, run.ResumeRunID, pull.Transfer, "previous session could not be continued")
@@ -2096,9 +2117,12 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			}
 		}
 		outputChunks, structuredOutput, exitCode, rtErr = nil, nil, 0, nil
+		sawWork.Store(false)
 		tee.writeLine(note)
 		stream.writeLine(note)
-		return execute(retry)
+		err := execute(retry)
+		noteResume(retry.SessionID, err)
+		return err
 	}
 	if followUp != "" {
 		retry := startReq
@@ -2169,10 +2193,15 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 					receipt.Outcome = domain.RunCancelled
 					return receipt
 				}
-				if err == nil && rtErr == nil && exitCode == 0 {
+				if err = runtimeCause(rtErr, err); err == nil && exitCode != 0 {
+					err = fmt.Errorf("runtime exited with code %d", exitCode)
+				}
+				if err == nil {
 					err = a.takeRepair(ctx, run, wt.Path, reviews[0], &receipt)
 				}
+				receipt.Shortcuts[domain.ShortcutRepair] = ""
 				if err != nil {
+					receipt.Shortcuts[domain.ShortcutRepair] = err.Error()
 					tee.writeLine("teuet: no repair: " + err.Error())
 				}
 			}
