@@ -29,6 +29,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **What the supervisor spent on an item.** `teuet show` sets a hosted supervisor's tokens beside those of the workers, `teuet status` notes an item where they pass 30 percent, and one alert per item says so. Tokens without a ground stay "not assigned" in `teuet efficiency`.
 
+### Fixed
+
+- A new goal voids what L2 was woken for about the old one: its late answer no longer uses up a rework of the new goal or replaces the approach of its worker.
+- A delivery sent back by the merge or from outside gets the correction as its approach; the brief no longer repeats the settled findings of the round before.
+
 ## [0.4.0] - 2026-12-24
 
 ### Added

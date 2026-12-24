@@ -300,6 +300,73 @@ func TestL2LeavesAChangedDecisionAlone(t *testing.T) {
 	}
 }
 
+// A goal revision voids what L2 was woken for: its answer to a rejection of the old goal neither
+// uses up a rework of the new one nor tells its worker what to do.
+func TestNewGoalVoidsWakesAboutOldWork(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cause  domain.WakeCause
+		queued bool // the coordinator run is queued before the goal changes
+		moved  bool // the item then leaves its key result, which closes
+		wakes  bool
+	}{
+		"pending rejection":     {domain.WakeReviewBlock, false, false, false},
+		"queued rejection":      {domain.WakeReviewBlock, true, false, false},
+		"stranded rejection":    {domain.WakeReviewBlock, true, true, false},
+		"pending failed check":  {domain.WakeAcceptanceFailure, false, false, false},
+		"pending stopped run":   {domain.WakeWorkerStopped, false, false, false},
+		"pending regression":    {domain.WakePostMergeFailure, false, false, false},
+		"pending order request": {domain.WakeCoordination, false, false, true},
+		"queued order request":  {domain.WakeCoordination, true, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newL2Fixture(t)
+			closeWindow := func() {
+				clock := f.svc.(*service).clock.(*manualClock)
+				clock.at = clock.at.Add(coord.CoalesceWindow)
+				unwrap(f.svc.Heartbeat(f.ctx, f.nodeActor, HeartbeatRequest{NodeID: f.node.ID}))(t)
+				check(t, f.svc.Sweep(f.ctx))
+			}
+			f.event(tc.cause)
+			if tc.queued {
+				closeWindow()
+			}
+			base := f.item().Rev
+			f.steer(supervisor, domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "alice's new goal"}})
+			if !tc.wakes {
+				base = f.item().Rev // the answer to a voided wake is refused also on the present revision
+			}
+			if tc.moved {
+				former := f.objective()
+				o := unwrap(f.svc.CreateObjective(f.ctx, owner, "Second", 5))(t)
+				kr := unwrap(f.svc.CreateKeyResult(f.ctx, owner, o.ID, "Second result"))(t)
+				unwrap(f.svc.MoveDossier(f.ctx, owner, f.d.ID, f.item().Rev, kr.ID))(t)
+				check(t, f.svc.SetObjectiveClosed(f.ctx, owner, former, true))
+				closeWindow() // cancels the run; a wake it put back would be due after the next window
+			}
+			closeWindow()
+			run := f.lease()
+			answers := tc.queued && !tc.moved
+			equal(t, "L2 is leased", run.Role == domain.RunCoordinator, tc.wakes || answers)
+			if answers {
+				res := unwrap(f.svc.ApplyCoordinatorDecision(f.ctx, f.nodeActor, ApplyCoordinatorDecisionRequest{RunID: run.ID, LeaseEpoch: run.LeaseEpoch,
+					Decision: domain.CoordinatorDecision{DossierID: f.d.ID, BaseRev: base, Decision: domain.CoordPatch, Brief: "bob's old way"}}))(t)
+				equal(t, "applied", res.Applied, false)
+				unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
+				closeWindow()
+				run = f.lease()
+			}
+			if tc.wakes {
+				equal(t, "L2 still answers", run.Role, domain.RunCoordinator)
+				return
+			}
+			equal(t, "role", run.Role, domain.RunWorker)
+			equal(t, "goal of the worker", run.IntentRev, f.item().Intent.Rev)
+			equal(t, "reworks used", domain.ReworkAttempts(f.item()), 0)
+			equal(t, "approach", f.item().Approach, "")
+		})
+	}
+}
+
 func TestSwitchL2(t *testing.T) {
 	for _, scopeOf := range []func(*l2Fixture) domain.ID{
 		(*l2Fixture).objective,

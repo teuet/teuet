@@ -111,7 +111,7 @@ Exactly five core objects exist. Adding a sixth REQUIRES removing one (§15).
 | `waiting_on` | enum{none, deps, node, quota, budget, l2, l3, human, time, external}? | Derived by kernel for visibility. |
 | `attempts` | []Attempt | Structured attempt history (§4.6). |
 | `rework_count` | int | Counts only budget-consuming failures (§4.5). |
-| `approach` | text? | Current hypothesis. A redesign or patch brief replaces it (§4.5). |
+| `approach` | text? | Current hypothesis. Each rework brief replaces it (§4.5). |
 | `priority` | int? | Dossier steer priority (non-negative; lower numbers come first within the Objective, §7.3). Distinct from Objective priority. |
 | `policy_pack_ver` | version | **Pinned at creation** (§6.6). |
 | `budget` | {tokens_cap, cost_cap, wall_cap} | Dossier caps (§10.1): an exhausted `tokens_cap` or `wall_cap` holds new model runs. L0 refuses one that is not above 0; `cost_cap` is an observed reference only. |
@@ -348,7 +348,7 @@ Each run or delivery counts once per cause as `rule.applied` (`<cause>:<action>`
 
 `escalate_intent` leaves the item to L3 with the analysis. L0 also refuses what §7.3 keeps from a coordinator, and any point on which a person, or an L3 after a decision of L2, had the last word in this goal revision. A refused decision changes nothing and becomes `escalate_intent` with both reasons. L2 cannot change a goal or its acceptance or create an item. Each decision is an `l2.decision` with cause and reason; `teuet show` lists the last actions. `teuet l2 off|on <objective, key result or item>` sends events past L2 to L3, also those already waiting (or alerts the owner for `upstream_changed`). It is on by default, and a narrower `on` does not lift a wider `off`. What a person switched, only that person switches back.
 
-A wake trigger follows its item and is dropped when confirmed or cancelled (one about findings: when reopened). L0 queues no coordinator run for a closed key result or objective: triggers wait until the item moves or the goal reopens, and the sweep cancels an unleased run when the goal closes.
+A wake trigger follows its item and is dropped when it closes (about findings: reopens), or on a goal revision when about a failed check, review or run. L0 queues no coordinator run for a closed key result or objective: triggers wait until the item moves or it reopens; the sweep cancels unleased runs.
 
 **Budgets (hard).** An item gets 2 wakes for the same cause and 8 in all per `intent_rev`, counted again after a "retry"; then L3 gets it with the last analysis of L2. Context is capped at 64k tokens per wake (allowed range 16k–128k).
 

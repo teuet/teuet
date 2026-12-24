@@ -86,13 +86,22 @@ func stale(d domain.Dossier, t domain.WakeTrigger) bool {
 	return domain.TerminalState(d.State) != (t.Cause == domain.WakeClosedFindings)
 }
 
-// rehome drops the stale pending triggers of an item and moves the rest to the shard of its
+// outdated reports whether a wake is about work on an earlier goal, which a goal revision voids.
+func outdated(d domain.Dossier, t domain.WakeTrigger) bool {
+	switch t.Cause {
+	case domain.WakeAcceptanceFailure, domain.WakeReviewBlock, domain.WakeWorkerStopped, domain.WakePostMergeFailure:
+		return t.IntentRev != d.Intent.Rev
+	}
+	return false
+}
+
+// rehome drops the stale and outdated pending triggers of an item and moves the rest to the shard of its
 // current key result. Triggers already in that key result stay put.
 func (w waker) rehome(ctx context.Context, tx store.Tx, dossier domain.Dossier, pending []domain.WakeTrigger, now time.Time) error {
 	if len(pending) == 0 {
 		return nil
 	}
-	kept := slices.DeleteFunc(slices.Clone(pending), func(t domain.WakeTrigger) bool { return stale(dossier, t) })
+	kept := slices.DeleteFunc(slices.Clone(pending), func(t domain.WakeTrigger) bool { return stale(dossier, t) || outdated(dossier, t) })
 	var key, base string
 	if len(kept) > 0 {
 		var err error
@@ -131,7 +140,7 @@ func (w waker) rehome(ctx context.Context, tx store.Tx, dossier domain.Dossier, 
 
 // CancelStrandedRuns cancels queued, never leased coordinator runs whose key result or objective
 // is closed, releases their shard, and puts the triggers of items that are not confirmed or
-// cancelled back as pending in the item's current shard (SPEC §4.2).
+// cancelled, unless outdated, back as pending in the item's current shard (SPEC §4.2).
 func CancelStrandedRuns(ctx context.Context, tx store.Tx, ids domain.IDGenerator, now time.Time) error {
 	runs, err := tx.Runs(ctx, nil)
 	if err != nil {
@@ -160,7 +169,7 @@ func CancelStrandedRuns(ctx context.Context, tx store.Tx, ids domain.IDGenerator
 			if err != nil {
 				return err
 			}
-			if domain.TerminalState(dossier.State) {
+			if domain.TerminalState(dossier.State) || outdated(dossier, trigger) {
 				continue
 			}
 			if err := w.requeueTriggers(ctx, tx, dossier, []domain.WakeTrigger{trigger}, now, ReasonShardClosed); err != nil {

@@ -1021,6 +1021,12 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int, con
 		}
 		finding, lowest = externalFinding(se, prevCommit)+" Then run the named acceptance checks and "+handIn+".", false
 	}
+	// The approach so far led to the delivery that is sent back; like a rejection, this replaces it.
+	next := d
+	next.Approach = finding
+	if d, err = c.save(d, next, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "merge_conflict"}); err != nil {
+		return d, err
+	}
 	cause := domain.RunCauseConflict
 	if !lowest && !external {
 		cause = domain.RunCauseFailedCheck

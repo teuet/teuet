@@ -65,7 +65,7 @@ func (w waker) ApplyDecision(ctx context.Context, tx store.Tx, lifecycle Lifecyc
 	case domain.EventL2Decision:
 		return ApplyResult{}, store.ErrConflict
 	}
-	if decision.BaseRev != dossier.Rev {
+	if decision.BaseRev != dossier.Rev || !slices.ContainsFunc(consumed, func(t domain.WakeTrigger) bool { return !outdated(dossier, t) }) {
 		return w.rejectStale(ctx, tx, run, dossier, consumed, at)
 	}
 
@@ -129,9 +129,7 @@ func (w waker) rejectStale(ctx context.Context, tx store.Tx, run domain.Run, dos
 }
 
 func (w waker) retryWake(ctx context.Context, tx store.Tx, d domain.Dossier, triggers []domain.WakeTrigger, runID domain.ID, now time.Time, reason string) (bool, error) {
-	triggers = slices.DeleteFunc(triggers, func(trigger domain.WakeTrigger) bool {
-		return trigger.IntentRev != d.Intent.Rev
-	})
+	triggers = slices.DeleteFunc(triggers, func(trigger domain.WakeTrigger) bool { return outdated(d, trigger) })
 	if len(triggers) == 0 {
 		return false, nil
 	}
