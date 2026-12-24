@@ -212,8 +212,8 @@ func TestRemoteGitSSHBatchModeAndNoPrompt(t *testing.T) {
 			t.Fatalf("remoteGitCommand env unexpectedly includes %s", forbidden)
 		}
 	}
-	if envMap["GIT_SSH_COMMAND"] != "ssh -o BatchMode=yes" {
-		t.Fatalf("default GIT_SSH_COMMAND = %q, want %q", envMap["GIT_SSH_COMMAND"], "ssh -o BatchMode=yes")
+	if envMap["GIT_SSH_COMMAND"] != "ssh -o BatchMode=yes -o ControlMaster=no" {
+		t.Fatalf("default GIT_SSH_COMMAND = %q, want %q", envMap["GIT_SSH_COMMAND"], "ssh -o BatchMode=yes -o ControlMaster=no")
 	}
 	out, err := remoteGitCommand(t.Context(), checkout, "config", "--get", "core.askPass").Output()
 	if err != nil {
@@ -240,8 +240,8 @@ func TestRemoteGitSSHBatchModeAndNoPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(string(rawArgs)); !strings.HasPrefix(got, "-o BatchMode=yes -o BatchMode=no -i /tmp/alice-key ") {
-		t.Fatalf("fake-ssh args = %q, want prefix '-o BatchMode=yes -o BatchMode=no -i /tmp/alice-key '", got)
+	if got := strings.TrimSpace(string(rawArgs)); !strings.HasPrefix(got, "-o BatchMode=yes -o ControlMaster=no -o BatchMode=no -i /tmp/alice-key ") {
+		t.Fatalf("fake-ssh args = %q, want prefix '-o BatchMode=yes -o ControlMaster=no -o BatchMode=no -i /tmp/alice-key '", got)
 	}
 
 	// User core.sshCommand in gitconfig: BatchMode=yes comes before user options when GIT_SSH_COMMAND is unset.
@@ -260,19 +260,19 @@ func TestRemoteGitSSHBatchModeAndNoPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(string(rawArgs)); !strings.HasPrefix(got, "-o BatchMode=yes -o BatchMode=no -p 2222 ") {
-		t.Fatalf("fake-ssh args from core.sshCommand = %q, want prefix '-o BatchMode=yes -o BatchMode=no -p 2222 '", got)
+	if got := strings.TrimSpace(string(rawArgs)); !strings.HasPrefix(got, "-o BatchMode=yes -o ControlMaster=no -o BatchMode=no -p 2222 ") {
+		t.Fatalf("fake-ssh args from core.sshCommand = %q, want prefix '-o BatchMode=yes -o ControlMaster=no -o BatchMode=no -p 2222 '", got)
 	}
 
 	// Quoted program path and leading env assignment.
 	for _, tc := range []struct {
 		in, want string
 	}{
-		{"ssh", "ssh -o BatchMode=yes"},
-		{"'/tmp/my ssh' -o BatchMode=no", "'/tmp/my ssh' -o BatchMode=yes -o BatchMode=no"},
-		{`"/tmp/my ssh" -p 2222`, `"/tmp/my ssh" -o BatchMode=yes -p 2222`},
-		{`/tmp/my\ ssh -p 2222`, `/tmp/my\ ssh -o BatchMode=yes -p 2222`},
-		{"SSH_AUTH_SOCK=/tmp/sock ssh -p 2222", "SSH_AUTH_SOCK=/tmp/sock ssh -o BatchMode=yes -p 2222"},
+		{"ssh", "ssh -o BatchMode=yes -o ControlMaster=no"},
+		{"'/tmp/my ssh' -o BatchMode=no", "'/tmp/my ssh' -o BatchMode=yes -o ControlMaster=no -o BatchMode=no"},
+		{`"/tmp/my ssh" -p 2222`, `"/tmp/my ssh" -o BatchMode=yes -o ControlMaster=no -p 2222`},
+		{`/tmp/my\ ssh -p 2222`, `/tmp/my\ ssh -o BatchMode=yes -o ControlMaster=no -p 2222`},
+		{"SSH_AUTH_SOCK=/tmp/sock ssh -p 2222", "SSH_AUTH_SOCK=/tmp/sock ssh -o BatchMode=yes -o ControlMaster=no -p 2222"},
 	} {
 		if got := insertSSHBatchMode(tc.in); got != tc.want {
 			t.Fatalf("insertSSHBatchMode(%q) = %q, want %q", tc.in, got, tc.want)

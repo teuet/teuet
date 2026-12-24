@@ -18,6 +18,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 // newTestHostL3Supervisor builds a supervisor whose process launch/liveness are faked (so a
@@ -604,7 +605,7 @@ func TestHostedHardCompactNeedsTheCode(t *testing.T) {
 			t.Skip("tmux not on PATH")
 		}
 		// Keep the socket under the Unix socket path length limit.
-		dir, err := os.MkdirTemp("/tmp", "teuet-tmux-*")
+		dir, err := os.MkdirTemp(testutil.ShortTempDir(), "teuet-tmux-*")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1134,7 +1135,7 @@ func TestHostedTmuxTargetIsExact(t *testing.T) {
 	if !hasTmux() {
 		t.Skip("tmux not on PATH")
 	}
-	dir, err := os.MkdirTemp("/tmp", "teuet-tmux-*")
+	dir, err := os.MkdirTemp(testutil.ShortTempDir(), "teuet-tmux-*")
 	if err != nil {
 		t.Fatal(err)
 	}

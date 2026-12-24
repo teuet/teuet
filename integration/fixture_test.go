@@ -41,10 +41,9 @@ type ids struct {
 	seq    atomic.Uint64
 }
 
-var fixturePrefixes sync.Map // the prefixes of the fixtures now open
+var fixturePrefixes sync.Map // the prefixes now in use
 
-// newIDs gives every open fixture its own prefix. Parallel tests share one
-// XDG_RUNTIME_DIR, where a run's directory is named by the first 8 characters of its ID.
+// newIDs gives each caller its own prefix, also when a test restarts L0 on the same ledger.
 // The prefix follows from the test's name because L0 hashes IDs to choose audits and
 // trials: a prefix that depended on scheduling would change what a test sees.
 func newIDs(t *testing.T) *ids {
@@ -61,22 +60,7 @@ func newIDs(t *testing.T) *ids {
 }
 
 func (i *ids) NewID() domain.ID {
-	id := fmt.Sprintf("%s%04d", i.prefix, i.seq.Add(1))
-	if len(id) > 8 {
-		panic("fixture ID " + id + " exceeds 8 characters: run directories would collide")
-	}
-	return domain.ID(id)
-}
-
-func TestFixtureIDsNameSeparateRunDirectories(t *testing.T) {
-	seen := make(map[domain.ID]bool)
-	for range 100 {
-		id := newIDs(t).NewID()
-		if len(id) != 8 || seen[id] {
-			t.Fatalf("fixture ID %q is repeated or not 8 characters long", id)
-		}
-		seen[id] = true
-	}
+	return domain.ID(fmt.Sprintf("%s%04d", i.prefix, i.seq.Add(1)))
 }
 
 type ledger struct {

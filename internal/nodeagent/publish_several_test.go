@@ -46,7 +46,7 @@ func TestReworkOfSeveralRepositories(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := domain.Run{ID: "rework", DossierID: ptr(domain.ID("dossier")), Role: domain.RunWorker, Runtime: "fake", LeaseEpoch: 1}
-	got := a.executeWorkerRun(t.Context(), run, pull)
+	got := a.executeRun(t.Context(), run, pull)
 	if got.Outcome != domain.RunSucceeded || len(got.RepoDeliveries) != 3 || started != 2 {
 		t.Fatalf("receipt = %+v after %d starts", got, started)
 	}
@@ -78,7 +78,7 @@ func TestReworkOfSeveralRepositories(t *testing.T) {
 		t.Fatalf("PatchIdentity = %q, want %q", got.PatchIdentity, want)
 	}
 	changes, run.ID = false, "idle"
-	if got := a.executeWorkerRun(t.Context(), run, pull); got.Outcome != domain.RunFailed || got.ErrorClass != string(plugin.ErrorFailure) {
+	if got := a.executeRun(t.Context(), run, pull); got.Outcome != domain.RunFailed || got.ErrorClass != string(plugin.ErrorFailure) {
 		t.Fatalf("a run without any change = %+v", got)
 	}
 }
@@ -151,7 +151,7 @@ func TestReworkOfSeveralRepositoriesMultiCommitLanded(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := domain.Run{ID: "rework-multi", DossierID: ptr(domain.ID("dossier")), Role: domain.RunWorker, Runtime: "fake", LeaseEpoch: 1}
-	got := a.executeWorkerRun(t.Context(), run, pull)
+	got := a.executeRun(t.Context(), run, pull)
 	if got.Outcome != domain.RunSucceeded {
 		t.Fatalf("receipt = %+v", got)
 	}

@@ -141,7 +141,16 @@ func codexRunEnv(req plugin.StartRequest) (env []string, cleanup func(), err err
 	if !runtimecli.IsolateUserConfig(req.Env) {
 		return env, cleanup, nil
 	}
-	home, cleanupHome, err := runtimecli.IsolatedCodexHome(runtimecli.CodexHome(req.Env), req.SessionID)
+	runTemp := req.Env["TMPDIR"]
+	if runTemp != "" {
+		// codex makes no helper commands in a home below its TMPDIR, so that goes beside the home.
+		temp := filepath.Join(runTemp, "codex")
+		if err := os.MkdirAll(temp, 0o700); err != nil {
+			return env, cleanup, err
+		}
+		env = runtimecli.SetEnv(runtimecli.SetEnv(env, "TMPDIR", temp), "GOTMPDIR", temp)
+	}
+	home, cleanupHome, err := runtimecli.IsolatedCodexHome(runTemp, runtimecli.CodexHome(req.Env), req.SessionID)
 	if err != nil {
 		return env, cleanup, err
 	}
@@ -424,7 +433,7 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 	defer cleanupEnv()
 
 	if len(req.OutputSchema) > 0 {
-		f, err := os.CreateTemp("", "teuet-codex-schema-*.json")
+		f, err := os.CreateTemp(req.Env["TMPDIR"], "teuet-codex-schema-*.json")
 		if err == nil {
 			defer os.Remove(f.Name())
 			_, werr := f.Write(req.OutputSchema)

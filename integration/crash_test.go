@@ -52,6 +52,7 @@ func stopAtBarrier(ctx context.Context) error {
 // P0-28–30: kill an L0 worker on either side of COMMIT while its park call is in flight.
 func TestCrashRecovery(t *testing.T) {
 	if phase := os.Getenv("TEUET_TEST_CRASH_PHASE"); phase != "" {
+		check(t, os.RemoveAll(binaryDir)) // The kill leaves TestMain no time for it.
 		ctx := t.Context()
 		db, err := store.OpenSQLite(ctx, os.Getenv("TEUET_TEST_CRASH_DB"))
 		check(t, err)

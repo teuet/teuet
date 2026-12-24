@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 func isTeuetWaitRunning(ctx context.Context, member domain.ID) bool {
@@ -55,7 +56,7 @@ func TestHostedL3IdleDetectionRealTmux(t *testing.T) {
 	// this worktree's own path is long enough that a socket nested under t.TempDir() can
 	// exceed it, so this uses a short-lived directory straight under the system temp root
 	// instead.
-	sockDir, err := os.MkdirTemp("/tmp", "teuet-tmux-*")
+	sockDir, err := os.MkdirTemp(testutil.ShortTempDir(), "teuet-tmux-*")
 	if err != nil {
 		t.Fatalf("mkdir socket dir: %v", err)
 	}

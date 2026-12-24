@@ -1101,8 +1101,12 @@ A required `human` check gates the confirmation (T4). It MUST NOT by itself hold
 - A new policy version takes effect only through promotion (§6.7) or a human edit.
 - Every disposition, `proceed` included, MUST be logged in the same transaction as its effect (K3) with the `policy_version`, the effect-facts and, for `hold`, the reason and held-predicate.
 
-### 9.11 Orphan adapter process reaping
+### 9.11 Orphan adapter process reaping and temporary directories
 Each node keeps a 0600 registry file with one row per run in an adapter: `{run_id, lease_epoch, pgid, pid, pid_start_time}`. At `node run` startup, before claiming any lease, it sends SIGTERM and after 10 s SIGKILL to each process group that still exists, whose leader has the recorded start time and whose node process is gone. Any other row is dropped without a signal: a node touches only processes it recorded, and L0 never kills anything (K1). On Linux the leader also gets `Pdeathsig = SIGKILL`, which does not reach its grandchildren.
+
+**Temporary directory of a run.** Each run of any role gets one 0700 directory `teuet-<role>-<n>` below the node's `TMPDIR`. When Unix sockets need a shorter path, the node uses a link in `/tmp` and removes it with the directory. Its subdirectory `tmp` is `TMPDIR` and `GOTMPDIR` for every process of the run, and what the node writes for the run is there too; Codex with `isolate_user_config` gets a subdirectory of it. `<n>` is the lowest free number, because Go keeps a cached test result only for the `TMPDIR` it saw. Caches stay where they are.
+- When the run ends, however it ends, the node stops the processes that work in the directory or have their `TMPDIR` there (on Linux) and removes it, before it sends the receipt. The next round of a session gets a new one.
+- `active-runs.json` (§9.12) names the directory. At startup, after the adapters above, the node removes those of runs whose node process is gone. It removes only a directory whose `owner` file, beside `tmp`, names that run, follows no link, and leaves everything else alone. A node without a state directory removes none at startup.
 
 ### 9.12 Run attach
 `teuet node runs` lists the runs active on this node, from a 0600 `active-runs.json`. `teuet node attach <run>` follows the run's stream, a node-local 0600 append-only file that is removed with the run's worktree; it refuses a run that is not active here. It never writes to the adapter's stdin: each line typed goes through `teuet say` (§2.7) to the run's item, and one that starts with `?` is a question. Several people may attach at once. `--tmux` opens a window `teuet:<run>`, with `--all` one for each active run.

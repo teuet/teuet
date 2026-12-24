@@ -6,11 +6,20 @@ import (
 	"time"
 )
 
+// ShortTempDir returns the temporary directory, or /tmp when the longest socket path of a
+// project space below it (77 bytes) would pass the 107 bytes that Linux allows.
+func ShortTempDir() string {
+	if dir := os.TempDir(); len(dir) <= 30 {
+		return dir
+	}
+	return "/tmp"
+}
+
 // SocketDir creates a private directory with room for a Unix socket path,
 // regardless of the ambient temporary directory or the test name.
 func SocketDir(t testing.TB) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "teuet-socket-")
+	dir, err := os.MkdirTemp(ShortTempDir(), "teuet-socket-")
 	if err != nil {
 		t.Fatal(err)
 	}

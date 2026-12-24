@@ -353,6 +353,9 @@ func (f doFixture) start(t *testing.T, g gitRepo, args ...string) doProcess {
 	cmd := f.command(ctx, g, args...)
 	cmd.Stdout = log
 	cmd.Stderr = log
+	// A killed command leaves the temporary files of its runs behind.
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = testutil.WaitTimeout
 	t.Cleanup(cancel)
 	check(t, cmd.Start())
 	check(t, log.Close())

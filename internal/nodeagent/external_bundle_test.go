@@ -72,7 +72,7 @@ func (x *externalDrill) clear(bundle domain.Hash) {
 	x.t.Helper()
 	review := x.pull(domain.RunReviewer)
 	verify := x.pull(domain.RunVerifier)
-	receipt := x.node.executeVerifierRun(x.ctx, *verify.Run, verify.Brief, verify.PathClaims)
+	receipt := x.node.executeRun(x.ctx, *verify.Run, verify)
 	if len(receipt.Probes) != 1 || receipt.Probes[0].Result != domain.VerificationPass {
 		x.t.Fatalf("probes = %+v, want one that passed", receipt.Probes)
 	}
@@ -196,7 +196,7 @@ func TestChangedBundleOutsideIsNotConfirmed(t *testing.T) {
 	x.pass(x.node, askDue)
 	x.pull(domain.RunReviewer) // Review is still in flight when the check passes.
 	verify := x.pull(domain.RunVerifier)
-	x.finish(verify.Run, x.node.executeVerifierRun(x.ctx, *verify.Run, verify.Brief, verify.PathClaims))
+	x.finish(verify.Run, x.node.executeRun(x.ctx, *verify.Run, verify))
 	x.ok(x.l0.Sweep(x.ctx))
 	x.equal("publication", x.effect(d).State, domain.SideEffectCommitted)
 	x.equal("item before the review", x.dossier(d).State, domain.DossierDelivered)

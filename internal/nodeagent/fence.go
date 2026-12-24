@@ -168,7 +168,7 @@ func (g *localMergeGit) ApplyCandidate(ctx context.Context, repoRoot, tempRef st
 // returns its path and a function that removes it. Removal is not cancelled with ctx: the
 // directory is ours until remove returns, including when worktree add never registered it.
 func scratchWorktree(ctx context.Context, repoRoot, oid string) (string, func() error, error) {
-	scratch, err := os.MkdirTemp("", "teuet-replay-*")
+	scratch, err := os.MkdirTemp(merge.TempDir(ctx), "teuet-replay-*")
 	if err != nil {
 		return "", nil, fmt.Errorf("create scratch worktree directory: %w", err)
 	}

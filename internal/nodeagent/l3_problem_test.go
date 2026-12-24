@@ -21,16 +21,8 @@ const ownProgramBrief = `{"cursor":7}`
 // this, a command of the host would run the whole suite again.
 func TestMain(m *testing.M) {
 	if len(os.Args) == 1 || strings.HasPrefix(os.Args[1], "-test.") {
-		// Fixture run IDs name directories in there: keep them short and out of other suites.
-		dir, err := os.MkdirTemp("/tmp", "teuet-node-")
-		if err == nil {
-			err = os.Setenv("XDG_RUNTIME_DIR", dir)
-		}
-		if err != nil {
-			panic(err)
-		}
 		code := m.Run()
-		_ = os.RemoveAll(dir)
+		_ = os.RemoveAll(fakePublisherDir)
 		os.Exit(code)
 	}
 	switch args := os.Args[1:]; {

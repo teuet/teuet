@@ -71,7 +71,8 @@ func TestInitSQLite(t *testing.T) {
 func TestLock(t *testing.T) {
 	home := t.TempDir()
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestLockHelper$")
-	cmd.Env = append(os.Environ(), "TEUET_TEST_LOCK_HOME="+home)
+	// The killed helper cannot remove what its TestMain made.
+	cmd.Env = append(os.Environ(), "TEUET_TEST_LOCK_HOME="+home, "TMPDIR="+t.TempDir())
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

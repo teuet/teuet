@@ -115,6 +115,7 @@ func readModulePath(moduleDir string) (string, error) {
 func goList(ctx context.Context, dir string, args ...string) ([]string, error) {
 	cmd := exec.CommandContext(ctx, "go", append([]string{"list", "-e"}, args...)...)
 	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), merge.TempEnv(ctx)...)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err

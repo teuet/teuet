@@ -358,7 +358,7 @@ func (v *commandVerifier) verifyMutation(ctx context.Context, req VerifyRequest,
 		e.Reason = "delivery has no non-test changes to revert"
 		return domain.VerificationFail, e
 	}
-	root, err := os.MkdirTemp("", "teuet-mutation-*")
+	root, err := os.MkdirTemp(merge.TempDir(ctx), "teuet-mutation-*")
 	if err != nil {
 		return unavailable(domain.FailureEnvironment, "create mutation workspace: "+err.Error())
 	}
@@ -599,7 +599,7 @@ const failOnBaseTimeout = 5 * time.Minute
 // checkoutBase adds a detached scratch worktree of req.BaseOID beside req.Worktree and
 // returns its path and a cleanup that removes it.
 func checkoutBase(ctx context.Context, req VerifyRequest) (string, func(), error) {
-	root, err := os.MkdirTemp("", "teuet-failonbase-*")
+	root, err := os.MkdirTemp(merge.TempDir(ctx), "teuet-failonbase-*")
 	if err != nil {
 		return "", nil, fmt.Errorf("create fail_on_base workspace: %w", err)
 	}

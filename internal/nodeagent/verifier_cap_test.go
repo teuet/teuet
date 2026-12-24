@@ -13,7 +13,7 @@ import (
 )
 
 // verifierRunPull builds a canned lease for a bare verifier run (no worktree, no
-// repo) with one trivial required probe: enough to drive executeVerifierRun without
+// repo) with one trivial required probe: enough to drive executeRun without
 // any Git fixture, since the fake plugin.Verifier never looks at the worktree.
 func verifierRunPull(t *testing.T, id domain.ID) kernel.PullLeaseResult {
 	t.Helper()
@@ -47,7 +47,7 @@ func TestReceiptCarriesPackagesBrokenOnBase(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			pull := verifierRunPull(t, "v-alice")
 			ag := New(Config{NodeID: "node-1"}, &fakeKernelClient{}, nil, nil, nil, brokenBaseVerifier{tc.reported}, fixedClock{baseTime}).(*agent)
-			receipt := ag.executeVerifierRun(t.Context(), *pull.Run, pull.Brief, nil)
+			receipt := ag.executeRun(t.Context(), *pull.Run, pull)
 			if receipt.Outcome != domain.RunSucceeded || !slices.Equal(receipt.PackagesBrokenOnBase, tc.want) {
 				t.Fatalf("outcome %v packages %v, want %v", receipt.Outcome, receipt.PackagesBrokenOnBase, tc.want)
 			}
