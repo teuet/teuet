@@ -41,7 +41,7 @@ func TestLedgerBackupIsConsistentWhileWriterActive(t *testing.T) {
 	}
 	defer db.Close()
 	ids := localIDs{testActor.ID}
-	svc := kernel.New(db, fixedClock{}, ids, kernel.NewFleetConfig(db, fixedClock{}, ids, nil, 0), steer.New(ids), work.New(ids))
+	svc := kernel.New(db, fixedClock{}, ids, kernel.Config{}, steer.New(ids), work.New(ids))
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup

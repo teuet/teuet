@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/broker"
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 var supervisor = domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
@@ -411,7 +411,7 @@ func TestL2ClosesACheckThatPassesAgain(t *testing.T) {
 			ff, d, commit := postMergeFixture(t)
 			ctx := t.Context()
 			ff.svc = New(ff.db, ff.clock, ff.ids, Config{
-				Broker: broker.New(ff.ids), Dispatch: ff.dispatch, Coord: coord.New(ff.ids), Inbox: inbox.New(ff.ids),
+				Dispatch: ff.dispatch, Audit: testutil.QuietAudit{Engine: audit.New(ff.ids)},
 			}, testSteer{ids: ff.ids}, nil)
 			unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
 				PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"strong"}, OK: true,

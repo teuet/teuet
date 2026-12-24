@@ -31,7 +31,7 @@ func deliverWithDraft(f *fixture, draft domain.DossierDraft) domain.Dossier {
 	}
 	actor := domain.Principal{ID: draft.Owner, Kind: domain.PrincipalHuman}
 	d := unwrap(f.svc.CreateDossier(f.t.Context(), actor, draft))(f.t)
-	return DeliverForTest(f.t, f.backingStore(), f.svc, d, f.clock.at)
+	return f.deliver(d)
 }
 
 func passProbe(f *fixture, d domain.Dossier) {
@@ -390,10 +390,10 @@ func TestDelegatedApprovalIsRecordedAsSupervisor(t *testing.T) {
 	// Item view shows L3 provenance, principal, and grant.
 	view := unwrap(f.svc.DossierView(ctx, d.ID))(t)
 	equal(t, "item view state", view.Dossier.State, domain.DossierConfirmed)
-	equal(t, "item view verdict count", len(view.Verdicts), 1)
-	equal(t, "item view provenance", view.Verdicts[0].Provenance, domain.VerdictL3Delegated)
-	equal(t, "item view principal", view.Verdicts[0].Principal, aliceL3)
-	equal(t, "item view grant_ref", view.Verdicts[0].GrantRef, string(grant.ID))
+	equal(t, "item view verdict count, with that of the reviewer", len(view.Verdicts), 2)
+	equal(t, "item view provenance", view.Verdicts[1].Provenance, domain.VerdictL3Delegated)
+	equal(t, "item view principal", view.Verdicts[1].Principal, aliceL3)
+	equal(t, "item view grant_ref", view.Verdicts[1].GrantRef, string(grant.ID))
 
 	// Daily digest includes the delegated approval for alice when a notifier is configured.
 	f.svc.(*service).cfg.Notifier = func(context.Context, domain.InboxTier, string) (bool, string, error) {
@@ -477,26 +477,26 @@ func TestAcceptanceGrantCoversItemsOwnedByItsGrantee(t *testing.T) {
 	}))(t)
 
 	// Older item stored with the grantee L3 as owner is closed by the delegated approval.
-	granteeOwned := DeliverForTest(t, f.backingStore(), f.svc, unwrap(f.svc.CreateDossier(ctx, aliceL3, domain.DossierDraft{
+	granteeOwned := f.deliver(unwrap(f.svc.CreateDossier(ctx, aliceL3, domain.DossierDraft{
 		KRID:  f.kr.ID,
 		Owner: aliceL3.ID,
 		Intent: domain.IntentDraft{
 			Goal:       "Older item owned by grantee L3",
 			Acceptance: []domain.Check{{ID: "h1", Kind: domain.CheckHuman, Spec: "owner sign-off", Required: true}},
 		},
-	}))(t), f.clock.at)
+	}))(t))
 	unwrap(f.svc.RecordVerdict(ctx, aliceL3, delegatedApprove(granteeOwned, "approve-grantee-owned", grant.ID)))(t)
 	equal(t, "grantee-owned item confirmed", f.dossier(granteeOwned.ID).State, domain.DossierConfirmed)
 
 	// Item owned by another L3 is refused.
-	otherL3Owned := DeliverForTest(t, f.backingStore(), f.svc, unwrap(f.svc.CreateDossier(ctx, bobL3, domain.DossierDraft{
+	otherL3Owned := f.deliver(unwrap(f.svc.CreateDossier(ctx, bobL3, domain.DossierDraft{
 		KRID:  f.kr.ID,
 		Owner: bobL3.ID,
 		Intent: domain.IntentDraft{
 			Goal:       "Item owned by another L3",
 			Acceptance: []domain.Check{{ID: "h1", Kind: domain.CheckHuman, Spec: "owner sign-off", Required: true}},
 		},
-	}))(t), f.clock.at)
+	}))(t))
 	_, err := f.svc.RecordVerdict(ctx, aliceL3, delegatedApprove(otherL3Owned, "approve-other-l3", grant.ID))
 	if !errors.Is(err, ErrForbidden) {
 		t.Fatalf("other L3 item error = %v, want ErrForbidden", err)

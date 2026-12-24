@@ -56,12 +56,6 @@ var (
 	// merge was leased; nothing was pushed and the merge should be leased again.
 	// It satisfies errors.Is(err, ErrPushRejected).
 	ErrTargetChanged = fmt.Errorf("%w: publication target changed", ErrPushRejected)
-	// ErrMigrationKindsRegression means a migration the delivery adds collided with one
-	// already on the tip, the collision was resolved by renaming, but the renamed
-	// migration rebuilds the alerts table without a kind already present on the tip.
-	// Renaming it mechanically would silently drop that kind, so the delivery needs the
-	// worker instead of a rename (dossier: migration version collisions at merge time).
-	ErrMigrationKindsRegression = errors.New("merge: renamed migration drops an alert kind present on the tip")
 	// ErrForbiddenCommitMessage means a candidate's commit message carries content that
 	// must never reach a published commit on main: a planning handle, or a Git
 	// fixup/squash/WIP marker showing the commit was never meant to land as-is
@@ -87,9 +81,6 @@ const ReasonRemoteRefused = "remote_refused"
 // ReasonTargetChanged is the ledger reason when a branch's registered publication target
 // changed before the final publish fence check.
 const ReasonTargetChanged = "publish_target_changed"
-
-// ReasonMigrationKindsRegression is the stable ledger reason for ErrMigrationKindsRegression.
-const ReasonMigrationKindsRegression = "migration_rebuild_missing_tip_kinds"
 
 // ReasonForbiddenCommitMessage is the stable ledger reason for ErrForbiddenCommitMessage.
 const ReasonForbiddenCommitMessage = "forbidden_commit_message"
@@ -172,6 +163,8 @@ type Candidate struct {
 	TargetRef             string
 	OperationTarget       string `json:",omitempty"`
 	PreserveDirtyCheckout bool   `json:",omitempty"`
+	// Checks are the item's commands for the combined test; without one a Go module has a default (SPEC §4.9).
+	Checks []domain.Check `json:",omitempty"`
 }
 
 // Batch is the merge brief of one repository. It carries exactly one candidate; the list is

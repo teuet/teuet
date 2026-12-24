@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/coord"
@@ -375,6 +376,7 @@ func newFleetFixture(t *testing.T) *fleetFixture {
 		Dispatch: ff.dispatch,
 		Coord:    ff.coord,
 		Inbox:    recordingInbox{inbox.New(ids), &ff.calls},
+		Audit:    testutil.QuietAudit{Engine: audit.New(ids)},
 	}, testSteer{ids: ids}, nil)
 	ctx := t.Context()
 	o := unwrap(svc.CreateObjective(ctx, owner, "Fleet Objective", 1))(t)
@@ -400,6 +402,12 @@ func newFleetFixture(t *testing.T) *fleetFixture {
 		domain.TrackPolicyPack: {Track: domain.TrackPolicyPack, Version: 1, Label: "phase1-v1", PayloadJSON: string(unwrap(json.Marshal(pack))(t))},
 	}
 	return ff
+}
+
+// deliver leaves the delivery to the reviewer that the test leases or replaces.
+func (ff *fleetFixture) deliver(d domain.Dossier) domain.Dossier {
+	ff.t.Helper()
+	return DeliverForTest(ff.t, ff.backingStore(), ff.svc, d, ff.clock.at)
 }
 
 // smallDelivery stores the delivered d as a change small enough to need no reviewer, with its fail_on_base check passed.
@@ -2200,7 +2208,7 @@ func TestNowV2AndDossierView(t *testing.T) {
 	// Initially: no heartbeats, no pools, no rolling cap -> unavailable readings with reasons (K7).
 	v0 := unwrap(ff.svc.Now(ctx))(t)
 	equal(t, "contract v2", v0.ContractVersion, domain.ReadContractVersion)
-	equal(t, "detector alerts phase 2 reason", v0.DetectorAlerts.Unavailable, "phase_2_detector_catalog")
+	equal(t, "no detector alerts", *v0.DetectorAlerts.Value, 0)
 	equal(t, "node health unavailable before heartbeat", v0.NodeHealth.Value == nil && v0.NodeHealth.Unavailable != "", true)
 	equal(t, "quota unavailable before probes", v0.Quota.Value == nil && v0.Quota.Unavailable != "", true)
 	equal(t, "budget unavailable before cap", v0.Budget.Value == nil && v0.Budget.Unavailable != "", true)

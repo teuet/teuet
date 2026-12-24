@@ -36,7 +36,7 @@ func TestBuildKernelConfigProposerCheckInterval(t *testing.T) {
 		{"sub-second", 50 * time.Millisecond, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := buildKernelConfig(nil, fixedClock{}, &testIDs{}, nil, tt.scan)
+			cfg := buildKernelConfig(nil, tt.scan)
 			if cfg.ProposerCheckInterval != tt.want {
 				t.Errorf("ProposerCheckInterval = %s, want %s", cfg.ProposerCheckInterval, tt.want)
 			}
@@ -443,7 +443,7 @@ func TestIdleCycleWritesNoEventsAndStaysFresh(t *testing.T) {
 
 	const interval = 30 * time.Second
 	clock, ids := &stubClock{at: testTime}, localIDs{testActor.ID}
-	l0 := kernel.New(db, clock, ids, buildKernelConfig(db, clock, ids, nil, interval), steer.New(ids), work.New(ids))
+	l0 := kernel.New(db, clock, ids, buildKernelConfig(nil, interval), steer.New(ids), work.New(ids))
 	s := &operator{l0: l0, git: observer.NewGit(filepath.Join(home, casName)), actor: testActor, clock: clock}
 	runGit(t, checkout, "init", "-b", "main")
 	runGit(t, checkout, "commit", "--allow-empty", "-m", "initial")

@@ -55,7 +55,7 @@ func TestPlanningAndIntentValidation(t *testing.T) {
 	equal(t, "initial wait", d.WaitingOn, domain.WaitNone)
 	equal(t, "initial revision", d.Rev, 1)
 	equal(t, "initial intent revision", d.Intent.Rev, 1)
-	equal(t, "default policy", d.PolicyPackVer, "phase0-v1")
+	equal(t, "default policy", d.PolicyPackVer, "policy-v1")
 	equal(t, "normalized command time", d.CreatedAt, utc(f.clock.at))
 	equal(t, "canonical intent hash", d.Intent.SHA256, domain.SHA256Hex([]byte(`{"goal":"Deliver the fixture","acceptance":[]}`)))
 	if d.Attempts == nil || d.Intent.Acceptance == nil || d.RepoTargets == nil || d.DependsOn == nil {

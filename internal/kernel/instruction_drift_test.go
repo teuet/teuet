@@ -15,7 +15,7 @@ func TestReceiptPersistsInstructionDigest(t *testing.T) {
 	t.Cleanup(func() { check(t, db.Close()) })
 	at := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	clock, ids := &manualClock{at: at}, &sequentialIDs{}
-	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
+	svc := New(db, clock, ids, Config{}, nil, nil)
 	run := domain.Run{ID: ids.NewID(), Role: domain.RunProposer, Runtime: "fake", NodeID: "alice", LeaseEpoch: 1, QueuedAt: at}
 	check(t, db.Update(ctx, func(tx store.Tx) error {
 		c := command{s: svc.(*service), tx: tx, ctx: ctx, actor: l0, at: at}

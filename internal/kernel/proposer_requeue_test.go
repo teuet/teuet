@@ -56,7 +56,7 @@ func TestFailedProposerRunWaitsForNewEvidence(t *testing.T) {
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 6, 1, 10, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
+	svc := New(db, clock, ids, Config{}, nil, nil)
 
 	node := unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
 		ID: "node-1", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("node-secret")),
@@ -144,7 +144,7 @@ func TestProposerEvidenceLeavesOutExcludingItems(t *testing.T) {
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 6, 1, 10, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
+	svc := New(db, clock, ids, Config{}, nil, nil)
 
 	node := unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
 		ID: "node-1", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("node-secret")),

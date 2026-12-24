@@ -986,6 +986,16 @@ func queueDeliveredRun(t *testing.T, now time.Time, role domain.RunRole) (*fakeT
 	return tx, d, node, pool, run
 }
 
+func TestCombinedChecksAreTheRequiredCommandsOfTheItem(t *testing.T) {
+	probe := domain.Check{ID: "suite", Kind: domain.CheckProbe, Required: true, Spec: "make test"}
+	optional, onBase, empty, review := probe, probe, probe, probe
+	optional.Required, onBase.FailOnBase, empty.Spec, review.Kind = false, true, " ", domain.CheckReview
+	got := combinedChecks(domain.Dossier{Intent: domain.Intent{Acceptance: []domain.Check{optional, probe, onBase, empty, review}}})
+	if len(got) != 1 || got[0].ID != probe.ID || !got[0].Required || got[0].FailOnBase {
+		t.Fatalf("combined checks = %+v, want only the required command", got)
+	}
+}
+
 func TestPullLeaseBriefsAreStructuredForVerifierAndMerge(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -1037,6 +1047,7 @@ func TestPullLeaseBriefsAreStructuredForVerifierAndMerge(t *testing.T) {
 				Branch    string
 				CommitOID string
 				TargetRef string
+				Checks    []domain.Check
 			}
 		}
 		if err := json.Unmarshal([]byte(res.Brief), &batch); err != nil {
@@ -1048,6 +1059,9 @@ func TestPullLeaseBriefsAreStructuredForVerifierAndMerge(t *testing.T) {
 		cand := batch.Candidates[0]
 		if cand.DossierID != d.ID || cand.RunID != "worker-1" || cand.Branch != "fleet/"+string(d.ID)+"/"+string("worker-1") || cand.TargetRef != batch.TargetRef {
 			t.Fatalf("merge candidate = %+v", cand)
+		}
+		if len(cand.Checks) != 1 || cand.Checks[0].ID != "chk-1" {
+			t.Fatalf("merge checks = %+v, want the required probe of the item", cand.Checks)
 		}
 	})
 

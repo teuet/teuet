@@ -22,9 +22,6 @@ func (s *service) SubmitAuditFindings(ctx context.Context, actor domain.Principa
 	if !hasText(string(req.RunID)) || req.LeaseEpoch <= 0 {
 		return nil, invalid("audit findings submission requires run ID and positive lease epoch")
 	}
-	if s.cfg.Audit == nil {
-		return nil, invalid("audit engine is unavailable")
-	}
 	return write(ctx, s, actor, func(c command) ([]domain.AuditFinding, error) {
 		run, err := c.submissionRun(req.RunID)
 		if err != nil {
@@ -71,9 +68,6 @@ func (s *service) DecideFinding(ctx context.Context, actor domain.Principal, req
 	}
 	if req.ScheduleRework && req.Action != domain.FindingActed {
 		return domain.AuditFinding{}, invalid("rework can only be scheduled when acting on a finding")
-	}
-	if s.cfg.Audit == nil {
-		return domain.AuditFinding{}, invalid("audit engine is unavailable")
 	}
 	token := req.ActionToken
 	req.ActionToken = ""
@@ -151,18 +145,16 @@ func (c command) scheduleAuditRework(finding domain.AuditFinding) error {
 	if err := c.tx.AppendEvent(c.ctx, reworkEv); err != nil {
 		return err
 	}
-	if c.s.cfg.Dispatch != nil {
-		pools, err := c.currentPools()
-		if err != nil {
-			return err
-		}
-		if _, err := c.tryEnqueue(d, domain.RunWorker, nil, domain.RunFromAudit, pools); err != nil {
-			return err
-		}
-		d, err = c.tx.Dossier(c.ctx, d.ID)
-		if err != nil {
-			return err
-		}
+	pools, err := c.currentPools()
+	if err != nil {
+		return err
+	}
+	if _, err := c.tryEnqueue(d, domain.RunWorker, nil, domain.RunFromAudit, pools); err != nil {
+		return err
+	}
+	d, err = c.tx.Dossier(c.ctx, d.ID)
+	if err != nil {
+		return err
 	}
 	return c.touch(d)
 }
@@ -186,9 +178,6 @@ func (s *service) ReviewBlindSample(ctx context.Context, actor domain.Principal,
 		}
 	default:
 		return domain.BlindSample{}, invalid("blind sample review result must be reviewed_clean or missed_drift")
-	}
-	if s.cfg.Audit == nil {
-		return domain.BlindSample{}, invalid("audit engine is unavailable")
 	}
 	return write(ctx, s, actor, func(c command) (domain.BlindSample, error) {
 		sample, err := s.cfg.Audit.ReviewBlindSample(ctx, c.tx, actor, audit.BlindSampleReview{
@@ -325,9 +314,6 @@ func (s *service) Findings(ctx context.Context, dossierID *domain.ID) ([]domain.
 }
 
 func (c command) sweepDetectors() error {
-	if c.s.cfg.Audit == nil {
-		return nil
-	}
 	pools, err := c.currentPools()
 	if err != nil {
 		return err
@@ -371,14 +357,8 @@ func (c command) revokeQueuedSampleReview(id domain.ID, reason string) error {
 // every open sample that has none live. Dispatch applies the retry delay and leaves quota waits
 // queued (SPEC §5.6).
 func (c command) sweepBlindSamples() error {
-	if c.s.cfg.Audit == nil {
-		return nil
-	}
 	if _, err := c.s.cfg.Audit.SelectBlindSamples(c.ctx, c.tx, c.at); err != nil {
 		return err
-	}
-	if c.s.cfg.Dispatch == nil {
-		return nil
 	}
 	samples, err := c.tx.BlindSamples(c.ctx, "")
 	if err != nil {
@@ -420,7 +400,7 @@ func (c command) sweepBlindSamples() error {
 // A sample a person has already reviewed stays as it is.
 func (c command) recordSampleReview(run domain.Run, req RunReceipt) error {
 	r := req.Review
-	if c.s.cfg.Audit == nil || req.Outcome != domain.RunSucceeded || r == nil || run.DossierID == nil {
+	if req.Outcome != domain.RunSucceeded || r == nil || run.DossierID == nil {
 		return nil
 	}
 	d, err := c.tx.Dossier(c.ctx, *run.DossierID)
@@ -467,9 +447,6 @@ func (c command) recordSampleReview(run domain.Run, req RunReceipt) error {
 }
 
 func (c command) sweepAuditorTriggers() error {
-	if c.s.cfg.Audit == nil || c.s.cfg.Dispatch == nil {
-		return nil
-	}
 	triggers, err := c.s.cfg.Audit.SelectTriggers(c.ctx, c.tx, c.at)
 	if err != nil {
 		return err

@@ -156,7 +156,7 @@ func TestFirstPassRateCountsRevisions(t *testing.T) {
 				bob := f.start(f.dossier(d.ID), domain.RunWorker)
 				f.completeProfileRun(alice, "alice", tc.name == "replaced delivery")
 				f.completeProfileRun(bob, "bob", true)
-				req := verdict(f.dossier(d.ID), "approve", domain.DecisionApprove)
+				req := verdict(f.review(f.dossier(d.ID)), "approve", domain.DecisionApprove)
 				unwrap(f.svc.RecordVerdict(t.Context(), owner, req))(t)
 				f.clock.at = f.clock.at.Add(time.Minute)
 			} else {

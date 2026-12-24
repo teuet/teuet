@@ -68,12 +68,16 @@ func SeedRun(t testing.TB, db store.Store, d domain.Dossier, role domain.RunRole
 		}
 		ev := domain.AuditRow{
 			EventID:    domain.ID(fmt.Sprintf("fixture-ev-run-%06d", n)),
-			Kind:       domain.EventRunStarted,
+			Kind:       domain.EventRunLeased,
 			EntityKind: domain.EntityRun,
 			EntityID:   run.ID,
 			DossierID:  &cur.ID,
 			Actor:      actor,
 			At:         at,
+		}
+		// A real lease pins the delivery that the run judges.
+		if cur.Delivery != nil && role != domain.RunWorker {
+			ev.Detail.ArtifactHashes = []domain.Hash{cur.Delivery.ArtifactSHA256}
 		}
 		if err := tx.InsertRun(ctx, run, ev); err != nil {
 			return err

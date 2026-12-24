@@ -71,7 +71,7 @@ func seedLedger(t *testing.T, home, title string) {
 		t.Fatal(err)
 	}
 	ids := localIDs{testActor.ID}
-	svc := kernel.New(db, fixedClock{}, ids, kernel.NewFleetConfig(db, fixedClock{}, ids, nil, 0), nil, nil)
+	svc := kernel.New(db, fixedClock{}, ids, kernel.Config{}, nil, nil)
 	if _, err := svc.CreateObjective(t.Context(), testActor, title, 1); err != nil {
 		t.Fatal(err)
 	}

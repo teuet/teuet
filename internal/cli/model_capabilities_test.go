@@ -87,7 +87,7 @@ func TestDispatchChoosesEffortAndAdapterReceivesIt(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	clock, ids := fixedClock{}, localIDs{testActor.ID}
-	svc := kernel.New(db, clock, ids, kernel.NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
+	svc := kernel.New(db, clock, ids, kernel.Config{}, nil, nil)
 
 	listRuns := func(dossierID domain.ID) []domain.Run {
 		t.Helper()

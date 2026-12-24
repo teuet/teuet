@@ -31,7 +31,7 @@ func TestDefaultPolicyPackCarriesIntentGuidance(t *testing.T) {
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, Config{Genome: genome.New(ids), Dispatch: dispatch.New(ids)}, nil, nil)
+	svc := New(db, clock, ids, Config{}, nil, nil)
 	check(t, db.Update(ctx, func(tx store.Tx) error {
 		return genome.New(ids).EnsureSeeded(ctx, tx, clock.at.Add(-genome.ShadowColdStartWindow))
 	}))

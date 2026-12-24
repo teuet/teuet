@@ -337,7 +337,7 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 		t.Cleanup(func() { check(t, db.Close()) })
 		clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 		ids := &sequentialIDs{}
-		svc := New(db, clock, ids, Config{LocalExecutor: &LocalExecutor{NodeID: "node", Runtime: "local", CostCap: 20}}, steer.New(ids), nil)
+		svc := New(db, clock, ids, Config{}, steer.New(ids), nil)
 		unwrap(svc.IssueToken(ctx, alice, IssueTokenRequest{Owner: alice.ID, Principal: aliceSup, TokenHash: domain.SHA256Hex([]byte("alice-l3-prune"))}))(t)
 		unwrap(svc.IssueToken(ctx, bob, IssueTokenRequest{Owner: bob.ID, Principal: bobSup, TokenHash: domain.SHA256Hex([]byte("bob-l3-prune"))}))(t)
 

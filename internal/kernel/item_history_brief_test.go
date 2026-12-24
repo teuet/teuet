@@ -5,9 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 // TestThreeRoundCrossVendorBriefAndReviewerIsolation exercises the full L0 -> dispatch ->
@@ -25,8 +27,8 @@ func TestThreeRoundCrossVendorBriefAndReviewerIsolation(t *testing.T) {
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: at}
 	ids := &sequentialIDs{}
-	cfg := NewFleetConfig(db, clock, ids, nil, 0)
-	cfg.Audit = nil
+	cfg := Config{}
+	cfg.Audit = testutil.QuietAudit{Engine: audit.New(ids)}
 	svc := New(db, clock, ids, cfg, steer.New(ids), nil)
 
 	o := unwrap(svc.CreateObjective(ctx, owner, "Ship item context", 1))(t)
@@ -198,8 +200,8 @@ func TestStoppedWorkerClosingLinesCarryToNextRound(t *testing.T) {
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: at}
 	ids := &sequentialIDs{}
-	cfg := NewFleetConfig(db, clock, ids, nil, 0)
-	cfg.Audit = nil
+	cfg := Config{}
+	cfg.Audit = testutil.QuietAudit{Engine: audit.New(ids)}
 	svc := New(db, clock, ids, cfg, steer.New(ids), nil)
 
 	o := unwrap(svc.CreateObjective(ctx, owner, "Keep closing lines on stop", 1))(t)

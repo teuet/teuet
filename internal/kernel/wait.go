@@ -320,7 +320,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 	}
 	noteInboxCandidate := func(prev int64, ev domain.AuditRow) error {
 		if !pressingLoaded {
-			groups, err := s.inboxGroups(ctx, r, at)
+			groups, err := s.cfg.Inbox.Aggregate(ctx, r, at)
 			if err != nil {
 				return err
 			}

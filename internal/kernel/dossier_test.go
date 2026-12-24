@@ -28,7 +28,7 @@ func TestDossierComplexityBasisAndRouting(t *testing.T) {
 			t.Cleanup(func() { check(t, db.Close()) })
 			clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 			ids := &sequentialIDs{}
-			svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
+			svc := New(db, clock, ids, Config{}, nil, nil)
 
 			// Only M has enough observations for the bandit to favor the high-tier model.
 			payload := unwrap(json.Marshal(domain.RouterStatePayload{Arms: []domain.RouterArmState{{

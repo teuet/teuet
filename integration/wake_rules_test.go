@@ -11,7 +11,6 @@ import (
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/steer"
@@ -48,8 +47,7 @@ func (f ruleFleet) restart() {
 	f.t.Helper()
 	check(f.t, f.db.Close())
 	f.db = openTestLedger(f.t, f.path)
-	gm := genome.New(f.ids)
-	f.configure(kernel.Config{Dispatch: dispatch.NewWithGenome(f.ids, gm), Genome: gm, Audit: audit.New(f.ids)})
+	f.configure(kernel.Config{})
 }
 
 // lease pulls one run of role on node, or reports that there is none.

@@ -72,7 +72,7 @@ func (f *plannerFixture) restart() {
 		}
 	}
 	f.Database = require(store.OpenSQLite(f.t.Context(), f.path))(f.t)
-	cfg := kernel.Config{LocalExecutor: &kernel.LocalExecutor{NodeID: "local", Runtime: "local", CostCap: 20}}
+	cfg := kernel.Config{}
 	db := kernel.BeforeWriteForTest(f.Database, func() {
 		if before := f.beforeWrite; before != nil {
 			f.beforeWrite = nil

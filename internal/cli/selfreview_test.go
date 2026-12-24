@@ -352,11 +352,7 @@ func TestBuildKernelConfigM2WiringWithSQLite(t *testing.T) {
 	defer db.Close()
 
 	ids := &testIDs{remaining: []domain.ID{"obj-1", "ev-1", "seed-router", "seed-policy", "dig-1", "ev-2", "dig-2", "ev-3"}}
-	cfg := buildKernelConfig(db, fixedClock{}, ids, commandNotifier("", nil), 0)
-	if cfg.Broker == nil || cfg.Dispatch == nil || cfg.Coord == nil || cfg.Inbox == nil ||
-		cfg.Audit == nil || cfg.Genome == nil || cfg.Evolution == nil || cfg.Metrics == nil {
-		t.Fatalf("buildKernelConfig missing wired processor: %+v", cfg)
-	}
+	cfg := buildKernelConfig(commandNotifier("", nil), 0)
 	if cfg.Notifier != nil {
 		t.Fatalf("expected nil notifier when command empty")
 	}
@@ -374,7 +370,7 @@ func TestBuildKernelConfigM2WiringWithSQLite(t *testing.T) {
 		t.Fatalf("Now = (%+v, %v), want contract_version=%d", nowView, err, domain.ReadContractVersion)
 	}
 
-	cfgWithNotif := buildKernelConfig(db, fixedClock{}, ids, commandNotifier("/bin/true", []string{"--flag"}), 0)
+	cfgWithNotif := buildKernelConfig(commandNotifier("/bin/true", []string{"--flag"}), 0)
 	if cfgWithNotif.Notifier == nil {
 		t.Fatalf("expected notifier to be wired when command provided")
 	}
@@ -1216,7 +1212,7 @@ func TestCLIRemotePersonRule(t *testing.T) {
 	defer db.Close()
 	clock := &stepClock{at: time.Date(2030, 5, 1, 9, 0, 0, 0, time.UTC)}
 	ids := localIDs{"alice"}
-	cfg := kernel.NewFleetConfig(db, clock, ids, nil, 0)
+	cfg := kernel.Config{}
 	cfg.VerifyMessage = func(_ context.Context, human domain.ID, msg, _ string, _ time.Time) (bool, error) {
 		return human == "alice" && msg == "msg-1", nil
 	}
@@ -1305,7 +1301,7 @@ func TestCLIRemoteRulesSupervisorAndOwner(t *testing.T) {
 		pushed = append(pushed, text)
 		return true, "", nil
 	})
-	cfg := kernel.NewFleetConfig(db, clock, ids, notify, 0)
+	cfg := kernel.Config{Notifier: notify}
 	svc := kernel.New(db, clock, ids, cfg, steer.New(ids), work.New(ids))
 
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
@@ -1498,7 +1494,7 @@ func TestCLIRulesDecideAutoChanges(t *testing.T) {
 
 			clock := &stepClock{at: time.Date(2030, 6, 1, 9, 0, 0, 0, time.UTC)}
 			ids := localIDs{"alice"}
-			cfg := kernel.NewFleetConfig(db, clock, ids, nil, 0)
+			cfg := kernel.Config{}
 			svc := kernel.New(db, clock, ids, cfg, steer.New(ids), work.New(ids))
 
 			alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}

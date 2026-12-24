@@ -7,6 +7,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 // Errors found after closing go back into the item: the live supervisor of its owner may report a
@@ -34,6 +35,15 @@ func TestOwnersSupervisorReportsDefectOnClosedItem(t *testing.T) {
 	id := f.deliverRun("")
 	d, err := f.svc.Dossier(ctx, id)
 	if err != nil {
+		t.Fatal(err)
+	}
+	run := testutil.SeedRun(t, f.db, d, domain.RunReviewer, "baseline-node", testTime)
+	log := domain.Artifact{SHA256: domain.SHA256Hex([]byte("review")), Type: domain.ArtifactLog, SchemaVer: 1, Size: 6, RetentionClass: "evidence", SecretScan: domain.ScanClean}
+	log.CASRef = "cas:sha256:" + string(log.SHA256)
+	if _, err := f.svc.RecordReceipt(ctx, domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}, kernel.RunReceipt{
+		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{log},
+		Review: &kernel.ReviewDisposition{ArtifactSHA256: d.Delivery.ArtifactSHA256, Decision: domain.DecisionApprove},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.RecordVerdict(ctx, f.owner, kernel.VerdictRequest{

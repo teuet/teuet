@@ -91,10 +91,7 @@ type ledger struct {
 }
 
 func service(db store.Store, c *clock, id *ids) kernel.Service {
-	cfg := kernel.Config{
-		LocalExecutor: &kernel.LocalExecutor{NodeID: "test-node", Runtime: "local", CostCap: 20},
-	}
-	return kernel.New(db, c, id, cfg, steer.New(id), work.New(id))
+	return kernel.New(db, c, id, kernel.Config{}, steer.New(id), work.New(id))
 }
 
 func newLedger(t *testing.T) *ledger {

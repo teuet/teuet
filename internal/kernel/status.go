@@ -81,7 +81,7 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) 
 	if w.members, err = r.TeamMembers(ctx); err != nil {
 		return w, err
 	}
-	w.groups, err = s.inboxGroups(ctx, ownerInboxReader{r, w.asks}, asOf)
+	w.groups, err = s.cfg.Inbox.Aggregate(ctx, ownerInboxReader{r, w.asks}, asOf)
 	return w, err
 }
 

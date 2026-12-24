@@ -210,7 +210,7 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 
 	clock := wallClock{}
 	ids := &atomicIDs{}
-	svc := kernel.New(db, clock, ids, kernel.NewFleetConfig(db, clock, ids, nil, 0), nil, work.New(ids))
+	svc := kernel.New(db, clock, ids, kernel.Config{}, nil, work.New(ids))
 
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	nodeActor := domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode}
@@ -452,7 +452,7 @@ func testDrainingNodeReportsNoPool(t *testing.T, ledger string) {
 	check(err)
 	defer db.Close()
 	clock, ids := wallClock{}, &atomicIDs{}
-	svc := kernel.New(db, clock, ids, kernel.NewFleetConfig(db, clock, ids, nil, 0), nil, work.New(ids))
+	svc := kernel.New(db, clock, ids, kernel.Config{}, nil, work.New(ids))
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	node := domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode}
 	repoDir := testRepository(t)

@@ -4,11 +4,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/teuet/teuet/internal/broker"
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/inbox"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 // A check that failed twice after the merge wakes L2 first. Patch and redesign settle it with
@@ -32,7 +32,7 @@ func TestPostMergeFailureWakesL2BeforeTheQuestion(t *testing.T) {
 			objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
 			restart := func() {
 				ff.svc = New(ff.db, ff.clock, ff.ids, Config{
-					Broker: broker.New(ff.ids), Dispatch: ff.dispatch, Coord: coord.New(ff.ids), Inbox: inbox.New(ff.ids), CAS: objects,
+					Dispatch: ff.dispatch, Audit: testutil.QuietAudit{Engine: audit.New(ff.ids)}, CAS: objects,
 				}, testSteer{ids: ff.ids}, nil)
 			}
 			restart()

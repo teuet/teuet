@@ -33,7 +33,7 @@ func (c command) sweepNodeHolds() error {
 // build since that run or nodeHoldRetry has passed. The hold itself clears when the run is queued
 // and returns only if the new run is inconclusive again.
 func (c command) releaseNodeHold(d domain.Dossier, force bool) (domain.Dossier, error) {
-	if d.State != domain.DossierDelivered || c.s.cfg.Dispatch == nil {
+	if d.State != domain.DossierDelivered {
 		return d, nil
 	}
 	inconclusive, err := c.inconclusiveVerifiers(d)
@@ -100,9 +100,6 @@ func (c command) releaseNodeHold(d domain.Dossier, force bool) (domain.Dossier, 
 // before the merge always has a base, so an inconclusive result there takes the ordinary backoff
 // and hold.
 func (c command) postMergeFailOnBase(d domain.Dossier, runID domain.ID) (bool, error) {
-	if c.s.cfg.Dispatch == nil {
-		return false, nil
-	}
 	hasFailOnBase := slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
 		return check.Required && check.Kind == domain.CheckProbe && check.FailOnBase
 	})

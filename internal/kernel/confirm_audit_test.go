@@ -20,10 +20,7 @@ func TestConfirmKeepsRunningDeliveryAuditor(t *testing.T) {
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, Config{
-		LocalExecutor: &LocalExecutor{NodeID: "node", Runtime: "local", CostCap: 20},
-		Audit:         audit.New(ids),
-	}, steer.New(ids), nil)
+	svc := New(db, clock, ids, Config{}, steer.New(ids), nil)
 
 	o := unwrap(svc.CreateObjective(ctx, owner, "Objective", 1))(t)
 	kr := unwrap(svc.CreateKeyResult(ctx, owner, o.ID, "Result"))(t)
@@ -34,6 +31,7 @@ func TestConfirmKeepsRunningDeliveryAuditor(t *testing.T) {
 	unwrap(svc.RecordReceipt(ctx, actorFor(worker), req))(t)
 	d = unwrap(svc.Dossier(ctx, d.ID))(t)
 	equal(t, "delivery starts unconfirmed", d.State, domain.DossierDelivered)
+	d = ReviewForTest(t, db, svc, d, clock.at)
 
 	// A delivered-trigger auditor is already running in parallel, as the deterministic sweep
 	// would have queued it (SPEC §5.2 priority 3=delivered).

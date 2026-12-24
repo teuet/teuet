@@ -20,8 +20,7 @@ func casFixture(t *testing.T, db store.Store, artifacts cas.Store) *fixture {
 	t.Helper()
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, Config{CAS: artifacts,
-		LocalExecutor: &LocalExecutor{NodeID: "node", Runtime: "local", CostCap: 20}}, steer.New(ids), nil)
+	svc := New(db, clock, ids, Config{CAS: artifacts}, steer.New(ids), nil)
 	o := unwrap(svc.CreateObjective(t.Context(), owner, "Objective", 2))(t)
 	kr := unwrap(svc.CreateKeyResult(t.Context(), owner, o.ID, "Result"))(t)
 	return &fixture{t: t, store: db, clock: clock, ids: ids, svc: svc, kr: kr}
@@ -86,7 +85,7 @@ func TestSweepArtifactRetention(t *testing.T) {
 			EntityKind: domain.EntityProposal, EntityID: p.ID, Actor: owner, At: start}); err != nil {
 			return err
 		}
-		v := domain.GenomeVersion{Track: domain.TrackPolicyPack, Version: 1, Label: "prior-pack",
+		v := domain.GenomeVersion{Track: domain.TrackPolicyPack, Version: 2, Label: "prior-pack",
 			SHA256: domain.SHA256Hex([]byte("prior-pack")), CreatedBy: owner, CreatedAt: start, DiffJSON: `"` + keptByGenome.CASRef + `"`, PayloadJSON: `{}`}
 		return tx.InsertGenomeVersion(ctx, v, domain.AuditRow{EventID: "prior-pack-promoted", Kind: domain.EventPolicyPromoted,
 			EntityKind: domain.EntityGenome, EntityID: domain.ID(v.Label), Actor: owner, At: start})
@@ -100,6 +99,10 @@ func TestSweepArtifactRetention(t *testing.T) {
 		Deadline: new(start.Add(2 * cas.RetentionEvidence)),
 	}))(t)
 	f.clock.at = start.Add(48 * time.Hour)
+	reviewer := f.start(confirmed, domain.RunReviewer)
+	review := approveReceipt(reviewer, domain.Artifact{SHA256: confirmed.Delivery.ArtifactSHA256})
+	review.Artifacts = []domain.Artifact{put(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
+	unwrap(f.svc.RecordReceipt(ctx, actorFor(reviewer), review))(t)
 	unwrap(f.svc.RecordVerdict(ctx, owner, verdict(confirmed, "confirm", domain.DecisionApprove)))(t)
 	unwrap(f.svc.RecordVerdict(ctx, owner, verdict(verdictOnly, "revise", domain.DecisionModify)))(t)
 	f.steer(f.dossier(verdictOnly.ID), domain.SteerCancel, domain.SteerPayload{})

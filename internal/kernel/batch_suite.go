@@ -98,9 +98,6 @@ func effectBranch(repos []domain.Repository, targets []domain.RepoTarget, se dom
 // sweepBatchSuite enqueues a verifier run without an item for each branch whose merges since its
 // last run make one due (SPEC §4.11). Both are read from the ledger, so a restart changes nothing.
 func (c command) sweepBatchSuite() error {
-	if c.s.cfg.Dispatch == nil {
-		return nil
-	}
 	// Without verifier scripts there is nothing to run.
 	_, policy, err := genome.ReadPolicyPack(c.ctx, c.tx, "")
 	if err != nil && !errors.Is(err, store.ErrNotFound) {

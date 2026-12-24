@@ -31,7 +31,7 @@ func testFindingThroughApproval(t *testing.T, decline bool) {
 	t.Helper()
 	f, clock := newEvoFixture(t), &rsiClock{at: baseTime.Add(genome.ShadowColdStartWindow)}
 	ctx := t.Context()
-	cfg := kernel.NewFleetConfig(f.db, clock, f.ids, nil, 0)
+	cfg := kernel.Config{}
 	l0 := kernel.New(f.db, clock, f.ids, cfg, steer.New(f.ids), nil)
 	check := func(err error) {
 		t.Helper()

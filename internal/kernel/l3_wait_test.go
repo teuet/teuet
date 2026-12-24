@@ -1060,6 +1060,7 @@ func TestL3WaitAwaitedItemThatGoesOn(t *testing.T) {
 
 func TestL3WaitAwaitedItemNeedsAPersonOnlyAfterItsChecks(t *testing.T) {
 	f := newFixture(t)
+	f.online()
 	draft := f.draft()
 	draft.Intent.Acceptance = []domain.Check{
 		{ID: "check", Kind: domain.CheckProbe, Spec: "go build ./...", Required: true},
@@ -1071,7 +1072,7 @@ func TestL3WaitAwaitedItemNeedsAPersonOnlyAfterItsChecks(t *testing.T) {
 	d = f.deliver(d)
 	equal(t, "wakes while a check is owed", waitCheckNow(t, f.svc, owner.ID, cursor).Count, 0)
 	f.probePass(d)
-	equal(t, "waits on", f.dossier(d.ID).WaitingOn, domain.WaitHuman)
+	equal(t, "waits on", f.settle(d).WaitingOn, domain.WaitHuman)
 	equal(t, "wakes once only a person is left", waitCheckNow(t, f.svc, owner.ID, cursor).Count, 1)
 }
 

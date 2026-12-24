@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -185,6 +186,13 @@ func (tx *testTx) CountRelayedVerdicts(_ context.Context, dossierID *domain.ID) 
 	return n, nil
 }
 
+// InsertGenomeVersion keeps the active version of each track, which is all the kernel tests read.
+func (tx *testTx) InsertGenomeVersion(ctx context.Context, row domain.GenomeVersion, ev domain.AuditRow) error {
+	tx.genomes = maps.Clone(tx.genomes)
+	put(&tx.genomes, row.Track, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
 func (tx *testTx) ActiveGenome(_ context.Context, track domain.GenomeTrack) (domain.GenomeVersion, error) {
 	return get(tx.genomes, track)
 }
@@ -201,6 +209,30 @@ func (tx *testTx) InsertSteer(ctx context.Context, steer domain.Steer, event dom
 	return tx.AppendEvent(ctx, event)
 }
 
-func (tx *testTx) BlindSamples(context.Context, string) ([]domain.BlindSample, error) {
-	return nil, nil
+func (tx *testTx) BlindSamples(_ context.Context, week string) ([]domain.BlindSample, error) {
+	return slices.DeleteFunc(slices.Clone(tx.blindSamples), func(b domain.BlindSample) bool { return week != "" && b.WeekKey != week }), nil
+}
+
+func (tx *testTx) InsertBlindSample(ctx context.Context, row domain.BlindSample, ev domain.AuditRow) error {
+	tx.blindSamples = append(slices.Clone(tx.blindSamples), row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) EvalCases(context.Context) ([]domain.EvalCase, error) { return tx.evalCases, nil }
+
+func (tx *testTx) InsertEvalCase(ctx context.Context, row domain.EvalCase, ev domain.AuditRow) error {
+	tx.evalCases = append(slices.Clone(tx.evalCases), row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) InsertAuditFinding(ctx context.Context, row domain.AuditFinding, ev domain.AuditRow) error {
+	tx.findings = append(tx.findings, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) GenomeVersion(_ context.Context, track domain.GenomeTrack, ver int64) (domain.GenomeVersion, error) {
+	if gv, ok := tx.genomes[track]; ok && gv.Version == ver {
+		return gv, nil
+	}
+	return domain.GenomeVersion{}, store.ErrNotFound
 }

@@ -20,7 +20,7 @@ func newShadowFixture(t *testing.T, at time.Time) (Service, store.Database, *seq
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: at}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
+	svc := New(db, clock, ids, Config{}, nil, nil)
 	node := unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
 		ID: shadowNodeID, Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("shadow-node-secret")),
 		AcceptFrom: []domain.ID{owner.ID}, Repos: []domain.ID{"repo-1"}, Runtimes: []string{"fake"},

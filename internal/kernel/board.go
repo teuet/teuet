@@ -25,17 +25,15 @@ func (s *service) BoardView(ctx context.Context) (domain.BoardView, error) {
 		accountForItemNumbers(&board, w.dossiers)
 		board.Status = statusLines(w)
 		board.People = peopleLines(w)
-		if s.fleetMode() {
-			retired, err := retiredNodes(ctx, r)
-			if err != nil {
-				return domain.BoardView{}, err
-			}
-			pools, err := s.poolReadings(ctx, r, w.asOf)
-			if err != nil {
-				return domain.BoardView{}, err
-			}
-			board.Status = append(board.Status, quotaLines(activeNodePools(pools, retired))...)
+		retired, err := retiredNodes(ctx, r)
+		if err != nil {
+			return domain.BoardView{}, err
 		}
+		pools, err := s.poolReadings(ctx, r, w.asOf)
+		if err != nil {
+			return domain.BoardView{}, err
+		}
+		board.Status = append(board.Status, quotaLines(activeNodePools(pools, retired))...)
 		known, err := loadKnownPage(ctx, r)
 		if err != nil {
 			return domain.BoardView{}, err

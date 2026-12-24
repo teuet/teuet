@@ -200,9 +200,6 @@ func (s *service) RegisterRepositoryWithOptions(ctx context.Context, actor domai
 		return domain.Repository{}, ErrForbidden
 	}
 	return write(ctx, s, actor, func(c command) (domain.Repository, error) {
-		if s.intake == nil {
-			return domain.Repository{}, invalid("repository intake is unavailable")
-		}
 		repo, err := s.intake.RegisterWithOptions(ctx, c.tx, actor, req, c.at)
 		if err != nil || req.Targets == nil || slices.Equal(req.Targets, repo.Targets) {
 			return repo, err
@@ -216,9 +213,6 @@ func (s *service) BindRef(ctx context.Context, actor domain.Principal, req work.
 		return domain.Repository{}, ErrForbidden
 	}
 	return write(ctx, s, actor, func(c command) (domain.Repository, error) {
-		if s.intake == nil {
-			return domain.Repository{}, invalid("repository intake is unavailable")
-		}
 		before, err := c.tx.Repository(ctx, req.RepoID)
 		if err != nil {
 			return domain.Repository{}, err
@@ -233,9 +227,6 @@ func (s *service) BindRef(ctx context.Context, actor domain.Principal, req work.
 
 func (s *service) Ingest(ctx context.Context, scan observer.Scan) error {
 	return s.update(ctx, l0, func(c command) error {
-		if s.intake == nil {
-			return invalid("repository intake is unavailable")
-		}
 		return s.intake.Ingest(ctx, c.tx, s, scan, c.at)
 	})
 }

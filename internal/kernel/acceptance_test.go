@@ -3,6 +3,7 @@ package kernel
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,10 +29,7 @@ func TestWorkerFeedbackUsesResolvedDelivery(t *testing.T) {
 			t.Cleanup(func() { check(t, db.Close()) })
 			clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 			ids := &sequentialIDs{}
-			svc := New(db, clock, ids, Config{
-				LocalExecutor: &LocalExecutor{NodeID: "node", Runtime: "local", CostCap: 20},
-				Genome:        genome.New(ids),
-			}, nil, nil)
+			svc := New(db, clock, ids, Config{}, nil, nil)
 			check(t, db.Update(ctx, func(tx store.Tx) error {
 				return genome.New(ids).EnsureSeeded(ctx, tx, clock.at.Add(-genome.ShadowColdStartWindow))
 			}))
@@ -82,7 +80,9 @@ func TestWorkerFeedbackUsesResolvedDelivery(t *testing.T) {
 				for range 2 {
 					unwrap(svc.RecordReceipt(ctx, actorFor(second), secondProbe))(t)
 				}
+				equal(t, "no model was chosen for the verifier", observations(first.ID)+observations(second.ID), 0)
 			} else {
+				d = ReviewForTest(t, db, svc, d, clock.at)
 				for range 2 {
 					unwrap(svc.RecordVerdict(ctx, owner, verdict(d, "approve", domain.DecisionApprove)))(t)
 				}
@@ -94,6 +94,26 @@ func TestWorkerFeedbackUsesResolvedDelivery(t *testing.T) {
 			var diff struct{ Reward float64 }
 			check(t, json.Unmarshal([]byte(view.RouterTrajectory[len(view.RouterTrajectory)-1].DiffJSON), &diff))
 			equal(t, "reward uses acceptance and settled cost", diff.Reward, tc.want)
+		})
+	}
+}
+
+// Only a run whose model was chosen teaches the router (SPEC §4.3).
+func TestOnlyRoutedRunsWriteRouterObservations(t *testing.T) {
+	for role, want := range map[domain.RunRole]int{domain.RunVerifier: 0, domain.RunMerge: 0, domain.RunReviewer: 1} {
+		t.Run(string(role), func(t *testing.T) {
+			f := newFixture(t)
+			ctx := t.Context()
+			d := DeliverForTest(t, f.db, f.svc, f.create(), f.clock.at)
+			run := f.start(d, role)
+			unwrap(f.svc.RecordReceipt(ctx, actorFor(run), RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunFailed}))(t)
+			n := 0
+			for _, row := range unwrap(f.svc.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventRouterUpdated}}))(t) {
+				if slices.Contains(row.Detail.RelatedIDs, run.ID) {
+					n++
+				}
+			}
+			equal(t, "observations", n, want)
 		})
 	}
 }
@@ -157,7 +177,7 @@ func TestAcceptanceUsesRequiredCurrentEvidence(t *testing.T) {
 				equal(t, "same verdict on retry", copy.ID, first.ID)
 				equal(t, "no events on retry", len(f.db.tx.events), before)
 				if tc.probeRequired {
-					equal(t, "approval settles the owed human wait", f.dossier(d.ID).WaitingOn, domain.WaitNone)
+					equal(t, "only the check is owed after the approval", f.dossier(d.ID).WaitingOn, domain.WaitNode)
 				}
 				req.Decision = domain.DecisionModify
 				_, err := f.svc.RecordVerdict(t.Context(), owner, req)

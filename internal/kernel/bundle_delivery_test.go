@@ -222,7 +222,7 @@ func TestNodeReadsArtifactsOfItsLeases(t *testing.T) {
 // and the worker writes the approved files of alice back.
 func TestRestoredBundleIsAccepted(t *testing.T) {
 	f := newL3HoldFixture(t)
-	f.svc.(*service).cfg.Audit = nil
+	f.svc.(*service).cfg.Audit = testutil.QuietAudit{Engine: f.svc.(*service).cfg.Audit}
 	const target = "example.invalid/alice/notes"
 	f.write(t, func(c command) error {
 		return c.tx.InsertRepository(c.ctx, domain.Repository{

@@ -51,9 +51,6 @@ func pendingRule(p domain.PolicyPackPayload, id domain.ID) (domain.GlobalRule, b
 // reconcileRuleReviews keeps one reviewer run for each rule that waits for its judgement, while a
 // comparison place is free for it, and ends the run of a rule decided otherwise (SPEC §6.5).
 func (c command) reconcileRuleReviews() error {
-	if c.s.cfg.Genome == nil || c.s.cfg.Dispatch == nil {
-		return nil
-	}
 	_, policy, err := genome.ReadPolicyPack(c.ctx, c.tx, "")
 	if errors.Is(err, store.ErrNotFound) {
 		return nil

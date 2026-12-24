@@ -24,7 +24,7 @@ func TestOKRPruneRemovesOnlyEmptyClosedRecords(t *testing.T) {
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, Config{LocalExecutor: &LocalExecutor{NodeID: "node", Runtime: "local", CostCap: 20}}, steer.New(ids), nil)
+	svc := New(db, clock, ids, Config{}, steer.New(ids), nil)
 
 	// A: a hollow shell. Never had a dossier. Eligible.
 	objA := unwrap(svc.CreateObjective(ctx, owner, "tmp-dup", 1))(t)
@@ -38,7 +38,7 @@ func TestOKRPruneRemovesOnlyEmptyClosedRecords(t *testing.T) {
 	dB := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: krB.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Deliver"}}))(t)
 	worker := testutil.SeedRun(t, db, dB, domain.RunWorker, "node", clock.at)
 	unwrap(svc.RecordReceipt(ctx, actorFor(worker), bundleReceipt(t, worker, string(worker.ID))))(t)
-	dB = unwrap(svc.Dossier(ctx, dB.ID))(t)
+	dB = ReviewForTest(t, db, svc, unwrap(svc.Dossier(ctx, dB.ID))(t), clock.at)
 	unwrap(svc.RecordVerdict(ctx, owner, verdict(dB, "approve", domain.DecisionApprove)))(t)
 	check(t, db.Update(ctx, func(tx store.Tx) error {
 		return tx.InsertAlert(ctx, domain.Alert{ID: "alert-1", Kind: domain.AlertZombie, RootCauseKey: "k", Addressee: owner.ID,
@@ -127,7 +127,7 @@ func TestOKRPruneRemovesClosedShellsWhoseDossiersMovedAway(t *testing.T) {
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, Config{LocalExecutor: &LocalExecutor{NodeID: "node", Runtime: "local", CostCap: 20}}, steer.New(ids), nil)
+	svc := New(db, clock, ids, Config{}, steer.New(ids), nil)
 
 	// Old shell: one Key Result held one dossier, which was moved to the current OKRs before the
 	// shell closed. The shell now holds zero dossiers.
@@ -206,7 +206,7 @@ func TestOKRPruneRemovesShellWithOnlyCancelledDossiers(t *testing.T) {
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, Config{LocalExecutor: &LocalExecutor{NodeID: "node", Runtime: "local", CostCap: 20}}, steer.New(ids), nil)
+	svc := New(db, clock, ids, Config{}, steer.New(ids), nil)
 
 	obj := unwrap(svc.CreateObjective(ctx, owner, "Archived shell", 1))(t)
 	kr := unwrap(svc.CreateKeyResult(ctx, owner, obj.ID, "Only cancelled work"))(t)
@@ -298,14 +298,14 @@ func TestOKRPruneKeepsShellWithConfirmedDossier(t *testing.T) {
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, Config{LocalExecutor: &LocalExecutor{NodeID: "node", Runtime: "local", CostCap: 20}}, steer.New(ids), nil)
+	svc := New(db, clock, ids, Config{}, steer.New(ids), nil)
 
 	obj := unwrap(svc.CreateObjective(ctx, owner, "Shipped", 1))(t)
 	kr := unwrap(svc.CreateKeyResult(ctx, owner, obj.ID, "Has a confirmed dossier"))(t)
 	d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Deliver"}}))(t)
 	worker := testutil.SeedRun(t, db, d, domain.RunWorker, "node", clock.at)
 	unwrap(svc.RecordReceipt(ctx, actorFor(worker), bundleReceipt(t, worker, string(worker.ID))))(t)
-	d = unwrap(svc.Dossier(ctx, d.ID))(t)
+	d = ReviewForTest(t, db, svc, unwrap(svc.Dossier(ctx, d.ID))(t), clock.at)
 	unwrap(svc.RecordVerdict(ctx, owner, verdict(d, "approve-confirmed", domain.DecisionApprove)))(t)
 	d = unwrap(svc.Dossier(ctx, d.ID))(t)
 	equal(t, "dossier state", d.State, domain.DossierConfirmed)
@@ -383,7 +383,7 @@ func TestOKRPruneTreatsKRUnderClosedObjectiveAsClosed(t *testing.T) {
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, Config{LocalExecutor: &LocalExecutor{NodeID: "node", Runtime: "local", CostCap: 20}}, steer.New(ids), nil)
+	svc := New(db, clock, ids, Config{}, steer.New(ids), nil)
 
 	obj := unwrap(svc.CreateObjective(ctx, owner, "Archived", 1))(t)
 	kr := unwrap(svc.CreateKeyResult(ctx, owner, obj.ID, "Left open"))(t)

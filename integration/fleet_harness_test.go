@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,12 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/broker"
-	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/genome"
-	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/nodeagent"
@@ -24,6 +23,7 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -47,8 +47,7 @@ type fleet struct {
 func newFleet(t *testing.T) *fleet {
 	t.Helper()
 	f := openFleet(t, t.TempDir())
-	gm := genome.New(f.ids)
-	f.configure(kernel.Config{Dispatch: dispatch.NewWithGenome(f.ids, gm), Genome: gm})
+	f.configure(kernel.Config{})
 	ctx := t.Context()
 	o, err := f.l0.CreateObjective(ctx, owner, "Ship the M1 release gate", 1)
 	check(t, err)
@@ -67,8 +66,7 @@ func openFleet(t *testing.T, root string) *fleet {
 
 func (f *fleet) configure(cfg kernel.Config) {
 	cfg.Broker = f.broker
-	cfg.Coord = coord.New(f.ids)
-	cfg.Inbox = inbox.New(f.ids)
+	cfg.Audit = cmp.Or[audit.Engine](cfg.Audit, testutil.QuietAudit{Engine: audit.New(f.ids)})
 	f.l0 = kernel.New(f.db, f.clock, f.ids, cfg, steer.New(f.ids), work.New(f.ids))
 }
 

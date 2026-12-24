@@ -379,19 +379,17 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 		return domain.Dossier{}, invalid(fmt.Sprintf("goal has %d numbered requirements but %d required checks", requirements, required))
 	}
 	id, policyVer := c.s.ids.NewID(), c.s.cfg.PolicyPackVer
-	if c.s.cfg.Genome != nil {
-		if err := c.ensureGenome(); err != nil {
-			return domain.Dossier{}, err
-		}
-		if err := c.sweepComparingChanges(); err != nil {
-			return domain.Dossier{}, err
-		}
-		active, err := c.s.cfg.Genome.Active(c.ctx, c.tx, domain.TrackPolicyPack)
-		if err != nil {
-			return domain.Dossier{}, err
-		}
-		policyVer = active.Label
+	if err := c.ensureGenome(); err != nil {
+		return domain.Dossier{}, err
 	}
+	if err := c.sweepComparingChanges(); err != nil {
+		return domain.Dossier{}, err
+	}
+	active, err := c.s.cfg.Genome.Active(c.ctx, c.tx, domain.TrackPolicyPack)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	policyVer = active.Label
 	if err := c.addRuleChecks(&draft.Intent, nil, policyVer, draft.Tags); err != nil {
 		return domain.Dossier{}, err
 	}
@@ -897,7 +895,7 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 			return domain.Dossier{}, err
 		}
 	}
-	if after.State == domain.DossierConfirmed && before.State != after.State && c.s.cfg.Audit != nil {
+	if after.State == domain.DossierConfirmed && before.State != after.State {
 		if err := c.s.cfg.Audit.SampleAtClose(c.ctx, c.tx, after, c.at); err != nil {
 			return domain.Dossier{}, err
 		}

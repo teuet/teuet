@@ -7,7 +7,6 @@ import (
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/testutil"
 )
@@ -17,8 +16,7 @@ func (f *fleet) restart() {
 	f.t.Helper()
 	check(f.t, f.db.Close())
 	f.db = openTestLedger(f.t, f.path)
-	gm := genome.New(f.ids)
-	f.configure(kernel.Config{Dispatch: dispatch.NewWithGenome(f.ids, gm), Genome: gm})
+	f.configure(kernel.Config{})
 	f.sweep()
 }
 

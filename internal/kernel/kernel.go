@@ -2,6 +2,7 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,7 +38,7 @@ var (
 	ErrUnreadable = errors.New("cannot read the answer of the server")
 )
 
-// Config wires local execution, fleet processors, and team services.
+// Config holds the settings of L0. New fills in every processor left nil.
 type Config struct {
 	PolicyPackVer string
 	// BuildVersion is L0's own running release version (SPEC requirement 1), e.g. "v0.2.0":
@@ -53,8 +54,7 @@ type Config struct {
 	// signals reads the whole audit log inside the sweep's write transaction. 0 checks every sweep.
 	ProposerCheckInterval time.Duration
 	// ScanInterval is the observer scan interval (teuet serve --interval); 0 disables repo-scan staleness.
-	ScanInterval  time.Duration
-	LocalExecutor *LocalExecutor
+	ScanInterval time.Duration
 	// WriterLock is inherited by the local Git transaction so a restarted watcher
 	// cannot take over while an earlier writer's Git child can still commit.
 	WriterLock *os.File
@@ -78,14 +78,6 @@ type Config struct {
 // VerifyMessageFunc reports whether sourceMsgID came from onBehalfOf before at
 // and matches quote when non-empty (SPEC §7.5). The CLI wires a separate command.
 type VerifyMessageFunc func(ctx context.Context, onBehalfOf domain.ID, sourceMsgID string, quote string, at time.Time) (bool, error)
-
-// LocalExecutor declares one local runtime and a total spend reference in USD that the
-// Now view reports against; like every cost figure it is observed, never a gate (SPEC §10.1).
-type LocalExecutor struct {
-	NodeID  domain.ID
-	Runtime string
-	CostCap float64
-}
 
 // ProbeEvidence is a trusted verifier's acceptance-check result carried by a fenced receipt (SPEC §3.2, §4.7).
 type ProbeEvidence struct {
@@ -874,34 +866,20 @@ type Service interface {
 	Queries
 }
 
-// NewFleetConfig wires the full fleet with a shared genome for routing and evolution.
-func NewFleetConfig(db store.Store, clock domain.Clock, ids domain.IDGenerator, notify inbox.NotifyFunc, scanInterval time.Duration) Config {
-	gm := genome.New(ids)
-	return Config{
-		Broker:       broker.New(ids),
-		Dispatch:     dispatch.NewWithGenome(ids, gm),
-		Coord:        coord.New(ids),
-		Inbox:        inbox.New(ids),
-		Notifier:     notify,
-		Audit:        audit.New(ids),
-		Genome:       gm,
-		Evolution:    evolution.New(ids, gm),
-		Metrics:      metrics.New(db, clock, scanInterval),
-		ScanInterval: scanInterval,
-	}
-}
-
 // New composes L0 with its store and transaction-scoped processors (SPEC §1.3 K1–K3).
-// The default policy label is "phase0-v1" for local execution and
-// dispatch.PolicyPackVer when a scheduler is configured.
+// A processor that is not given is the default one; dispatch and evolution share one genome.
 func New(db store.Store, clock domain.Clock, ids domain.IDGenerator, cfg Config, steering steer.Processor, intake work.Processor) Service {
-	if cfg.PolicyPackVer == "" {
-		if cfg.Dispatch != nil {
-			cfg.PolicyPackVer = dispatch.PolicyPackVer
-		} else {
-			cfg.PolicyPackVer = "phase0-v1"
-		}
-	}
+	cfg.PolicyPackVer = cmp.Or(cfg.PolicyPackVer, dispatch.PolicyPackVer)
+	cfg.Broker = cmp.Or(cfg.Broker, broker.New(ids))
+	cfg.Genome = cmp.Or(cfg.Genome, genome.New(ids))
+	cfg.Dispatch = cmp.Or(cfg.Dispatch, dispatch.NewWithGenome(ids, cfg.Genome))
+	cfg.Coord = cmp.Or(cfg.Coord, coord.New(ids))
+	cfg.Inbox = cmp.Or(cfg.Inbox, inbox.New(ids))
+	cfg.Audit = cmp.Or(cfg.Audit, audit.New(ids))
+	cfg.Evolution = cmp.Or(cfg.Evolution, evolution.New(ids, cfg.Genome))
+	cfg.Metrics = cmp.Or(cfg.Metrics, metrics.New(db, clock, cfg.ScanInterval))
+	steering = cmp.Or(steering, steer.New(ids))
+	intake = cmp.Or(intake, work.New(ids))
 	if cfg.VerifyMessage != nil {
 		steering = steer.NewWithVerifier(ids, func(ctx context.Context, human domain.ID, message string, at time.Time) (bool, error) {
 			ok, err := cfg.VerifyMessage(ctx, human, message, "", at)
@@ -913,10 +891,6 @@ func New(db store.Store, clock domain.Clock, ids domain.IDGenerator, cfg Config,
 			}
 			return true, nil
 		})
-	}
-	if cfg.LocalExecutor != nil {
-		executor := *cfg.LocalExecutor
-		cfg.LocalExecutor = &executor
 	}
 	return &service{db: db, clock: clock, ids: ids, cfg: cfg, steering: steering, intake: intake, processGone: make(map[domain.ID]map[domain.ID]bool)}
 }

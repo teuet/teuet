@@ -7,12 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/broker"
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 // A review that fails or ends without a conclusion is repeated once before it costs a rework.
@@ -567,7 +568,7 @@ func TestUpgradedLedgerKeepsDeliveredItems(t *testing.T) {
 	db := unwrap(store.OpenSQLite(ctx, path))(t)
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	cfg := Config{Broker: broker.New(ids), Dispatch: dispatch.New(ids), Coord: coord.New(ids)}
+	cfg := Config{Audit: testutil.QuietAudit{Engine: audit.New(ids)}}
 	svc := New(db, clock, ids, cfg, nil, nil)
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	o := unwrap(svc.CreateObjective(ctx, alice, "Objective", 1))(t)

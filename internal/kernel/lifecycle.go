@@ -108,7 +108,7 @@ const unreadMessage = "unread_message"
 // waits for a run, and continues the worker session, whose lease carries every such message
 // (SPEC §2.7).
 func (c command) continueUnread(d domain.Dossier) (domain.Dossier, error) {
-	if c.s.cfg.Dispatch == nil || d.State != domain.DossierDelivered {
+	if d.State != domain.DossierDelivered {
 		return d, nil
 	}
 	pending, err := c.tx.PendingLiveMessages(c.ctx, d.ID)
@@ -306,9 +306,6 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 	}
 	req.Mark = mark
 	return plannerWrite(ctx, s, actor, func(c command) (steer.Result, error) {
-		if s.steering == nil {
-			return steer.Result{}, invalid("steering is unavailable")
-		}
 		if prior, err := c.priorAction(mark); prior != nil || err != nil {
 			if err != nil {
 				return steer.Result{}, err
@@ -783,7 +780,7 @@ func (c *steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossi
 
 func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail) (domain.Dossier, error) {
 	saved, err := c.save(d, next, domain.EventDossierSteered, detail)
-	if err != nil || c.s.cfg.Dispatch == nil {
+	if err != nil {
 		return saved, err
 	}
 	pools, err := c.currentPools()
@@ -899,9 +896,6 @@ func (c command) resolveWakeWithApproach(before, saved domain.Dossier) (domain.D
 
 // Queue the revised approach immediately; dispatch attaches the predecessor worktree/session.
 func (c command) resumeWorkerWithApproach(d domain.Dossier, prior *domain.Run, provenance domain.RunProvenance) (domain.Dossier, error) {
-	if c.s.cfg.Dispatch == nil {
-		return d, nil
-	}
 	pools, err := c.currentPools()
 	if err != nil {
 		return domain.Dossier{}, err

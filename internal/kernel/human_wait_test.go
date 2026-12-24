@@ -12,9 +12,10 @@ import (
 // waiting on human, nothing confirms without the decision, and the decision settles the wait.
 func TestUndecidedRequiredHumanCheckWaitsOnHumanAndHoldsConfirmation(t *testing.T) {
 	f := newFixture(t)
+	f.online()
 	draft := f.draft()
 	draft.Intent.Acceptance = []domain.Check{{ID: "human", Kind: domain.CheckHuman, Spec: "Approve the change", Required: true}}
-	d := f.deliver(unwrap(f.svc.CreateDossier(t.Context(), owner, draft))(t))
+	d := f.settle(f.deliver(unwrap(f.svc.CreateDossier(t.Context(), owner, draft))(t)))
 	equal(t, "delivered", d.State, domain.DossierDelivered)
 	equal(t, "owner still owes the decision", d.WaitingOn, domain.WaitHuman)
 
@@ -26,6 +27,7 @@ func TestUndecidedRequiredHumanCheckWaitsOnHumanAndHoldsConfirmation(t *testing.
 
 func TestIdleWaitDistinguishesPendingApproval(t *testing.T) {
 	f := newFixture(t)
+	f.online()
 	ctx := t.Context()
 	svc := f.svc.(*service)
 	svc.cfg.Audit = audit.New(f.ids)
@@ -49,7 +51,7 @@ func TestIdleWaitDistinguishesPendingApproval(t *testing.T) {
 					return c.setWaiting(d, domain.WaitHuman, "decision_required")
 				}))(t)
 			} else {
-				d = f.deliver(d)
+				d = f.settle(f.deliver(d))
 			}
 			equal(t, "waiting on human", d.WaitingOn, domain.WaitHuman)
 			check(t, svc.update(ctx, l0, func(c command) error { return c.sweepDetectors() }))

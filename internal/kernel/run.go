@@ -72,11 +72,6 @@ func validCost(cost float64) bool {
 	return cost >= 0 && !math.IsInf(cost, 0)
 }
 
-func validExecutor(e *LocalExecutor) bool {
-	return e != nil && strings.TrimSpace(string(e.NodeID)) != "" && e.NodeID != l0.ID &&
-		strings.TrimSpace(e.Runtime) != "" && validCost(e.CostCap)
-}
-
 func accountedCost(runs []domain.Run) (total float64, basis domain.Basis) {
 	basis = domain.BasisMeasured
 	for _, run := range runs {
@@ -476,12 +471,12 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			if err := c.observeReceipt(d, saved, req.ErrorClass); err != nil {
 				return domain.Run{}, err
 			}
-			if c.s.fleetMode() && (req.ErrorClass == "quota" || req.ErrorClass == "auth") && saved.PoolID != "" {
+			if (req.ErrorClass == "quota" || req.ErrorClass == "auth") && saved.PoolID != "" {
 				if err := c.openPoolCircuitForError(saved.PoolID, req.ErrorClass, req.RetryAt, d); err != nil {
 					return domain.Run{}, err
 				}
 				if saved.Role == domain.RunAuditor && req.Outcome == domain.RunFailed &&
-					saved.IntentRev == d.Intent.Rev && s.cfg.Dispatch != nil {
+					saved.IntentRev == d.Intent.Rev {
 					pools, err := c.currentPools()
 					if err != nil {
 						return domain.Run{}, err
@@ -500,7 +495,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		}
 		if d.Intent.Rev != run.IntentRev {
 			saved, err := c.completeIsolatedRun(run, req, evidence)
-			if err == nil && s.fleetMode() && run.PoolID != "" && (req.ErrorClass == "quota" || req.ErrorClass == "auth") {
+			if err == nil && run.PoolID != "" && (req.ErrorClass == "quota" || req.ErrorClass == "auth") {
 				err = c.openPoolCircuitForError(run.PoolID, req.ErrorClass, req.RetryAt, d)
 			}
 			return saved, err
@@ -536,7 +531,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		if err := validateProbes(d, req.Probes, evidence); err != nil {
 			return domain.Run{}, err
 		}
-		if s.cfg.Dispatch != nil && len(req.Probes) > 0 {
+		if len(req.Probes) > 0 {
 			// The pre-merge verifier runs concurrently with review, not after it (dossier
 			// goal: run the reviewer and the pre-merge verifier concurrently), so its probe
 			// receipt no longer needs `reviewed` -- only that something actually gates
@@ -740,7 +735,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			req.Outcome, req.ErrorClass = domain.RunFailed, "failure"
 		}
 	}
-	stopped := c.s.fleetMode() && run.Role == domain.RunWorker && d.Operation() == "" &&
+	stopped := run.Role == domain.RunWorker && d.Operation() == "" &&
 		req.Outcome == domain.RunFailed && qualityReceipt(req.ErrorClass)
 	if stopped && !priorDesign.AwaitingDesign() && !priorDesign.AwaitingReview() && !priorDesign.GoalWrong() {
 		if evidence.stopped, err = c.stoppedCommit(d, evidence); err != nil {
@@ -778,229 +773,227 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return domain.Run{}, err
 		}
 	}
-	if c.s.fleetMode() {
-		if err := c.releaseRunPathClaims(run.ID, "run_completed"); err != nil {
-			return domain.Run{}, err
-		}
-		if len(evidence.paths) > 0 && len(d.RepoTargets) == 1 && !d.Bundled() {
-			merged := append(slices.Clone(d.RepoTargets[0].PathsHint), evidence.paths...)
-			slices.Sort(merged)
-			merged = slices.Compact(merged)
-			if !slices.Equal(d.RepoTargets[0].PathsHint, merged) {
-				next := d
-				next.RepoTargets = slices.Clone(d.RepoTargets)
-				next.RepoTargets[0].PathsHint = merged
-				d, err = c.save(d, next, domain.EventRunReceipt, domain.EventDetail{
-					ReasonCode: "changed_paths",
-					RelatedIDs: []domain.ID{run.ID},
-				})
-				if err != nil {
-					return domain.Run{}, err
-				}
+	if err := c.releaseRunPathClaims(run.ID, "run_completed"); err != nil {
+		return domain.Run{}, err
+	}
+	if len(evidence.paths) > 0 && len(d.RepoTargets) == 1 && !d.Bundled() {
+		merged := append(slices.Clone(d.RepoTargets[0].PathsHint), evidence.paths...)
+		slices.Sort(merged)
+		merged = slices.Compact(merged)
+		if !slices.Equal(d.RepoTargets[0].PathsHint, merged) {
+			next := d
+			next.RepoTargets = slices.Clone(d.RepoTargets)
+			next.RepoTargets[0].PathsHint = merged
+			d, err = c.save(d, next, domain.EventRunReceipt, domain.EventDetail{
+				ReasonCode: "changed_paths",
+				RelatedIDs: []domain.ID{run.ID},
+			})
+			if err != nil {
+				return domain.Run{}, err
 			}
 		}
-		if run.CommentReview() && (req.ErrorClass == "" || req.ErrorClass == "failure") {
-			return run, c.finishCommentReview(d, run, req)
+	}
+	if run.CommentReview() && (req.ErrorClass == "" || req.ErrorClass == "failure") {
+		return run, c.finishCommentReview(d, run, req)
+	}
+	if isDesignRun {
+		pools, err := c.currentPools()
+		if err != nil {
+			return domain.Run{}, err
 		}
-		if isDesignRun {
+		if _, err := c.tryEnqueue(d, domain.RunReviewer, nil, domain.RunFromScheduled, pools); err != nil {
+			return domain.Run{}, err
+		}
+		d, err = c.tx.Dossier(c.ctx, d.ID)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		return run, c.touch(d)
+	}
+	if isLateDesign {
+		d, err = c.refreshWait(d)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		return run, c.touch(d)
+	}
+	if isDesignReview && req.Outcome == domain.RunSucceeded && req.Review != nil {
+		if req.Review.Decision == domain.DecisionModify {
+			if err := c.escalateDesignGoalWrong(d, redact(req.Review.Reason)); err != nil {
+				return domain.Run{}, err
+			}
+		} else {
+			if err := c.continueAfterDesignReview(d); err != nil {
+				return domain.Run{}, err
+			}
+		}
+		d, err = c.tx.Dossier(c.ctx, d.ID)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		return run, c.touch(d)
+	}
+	if run.Role == domain.RunReviewer && req.Outcome == domain.RunFailed && (req.ErrorClass == "" || req.ErrorClass == "failure") {
+		if priorDesign.AwaitingReview() {
+			if err := c.retryOrEscalateDesignReview(d); err != nil {
+				return domain.Run{}, err
+			}
+			d, err = c.tx.Dossier(c.ctx, d.ID)
+			if err != nil {
+				return domain.Run{}, err
+			}
+			return run, c.touch(d)
+		}
+		d, err = c.settle(d, "")
+		if err != nil {
+			return domain.Run{}, err
+		}
+		return run, c.touch(d)
+	}
+	if run.Role == domain.RunMerge && req.Outcome == domain.RunFailed &&
+		req.ErrorClass == string(plugin.ErrorEnvironment) {
+		staleBase, err := c.hasStaleBaseRejection(d.ID, run.ID)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		if staleBase {
+			req.ErrorClass = string(plugin.ErrorFailure)
+		}
+	}
+	if run.Role == domain.RunMerge && req.Outcome == domain.RunFailed &&
+		(req.ErrorClass == "" || req.ErrorClass == "failure") {
+		runs, err := c.tx.Runs(c.ctx, &d.ID)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		stop, err := dispatch.MergeRetryStopReason(c.ctx, c.tx, d, runs)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		if stop != "" {
+			return run, c.openMergeStopAsk(d, stop)
+		}
+		// A failed merge that does not trip the retry limit -- most often a speculative
+		// rejection, which MergeRetryStopReason never counts -- is requeued here instead
+		// of waiting on the maintenance sweep's own reconcileDelivery pass: the fresh merge
+		// run re-fetches the target tip and auto-rebases onto it, so the dossier never
+		// idles delivered with no queued run (dossier goal: a speculative rejection must
+		// requeue the merge, not stall). A speculative rejection streak is throttled with
+		// an exponential backoff, and once it runs long enough to trip
+		// dispatch.SpeculativeMergeRunsPerHourLimit the kernel stops trusting the node's
+		// race guess and routes the delivery to the existing merge-conflict rebase rework
+		// instead of requeuing again (dossier goal, requirements 1-3). tryEnqueue is a
+		// no-op once a worker rework or another merge run has already made this dossier
+		// (or role) ineligible.
+		hold, conflict, err := dispatch.SpeculativeMergeRequeueBackoff(c.ctx, c.tx, d, runs, c.at)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		switch {
+		case conflict:
+			effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+			if err != nil {
+				return domain.Run{}, err
+			}
+			idx := slices.IndexFunc(effects, func(se domain.SideEffect) bool { return se.RunID == run.ID })
+			if idx < 0 {
+				break
+			}
+			if d, err = c.reworkMergeConflict(d, effects[idx], nil); err != nil {
+				return domain.Run{}, err
+			}
+		case hold:
+			// The backoff has not elapsed; the maintenance sweep's reconcileDelivery
+			// pass requeues the merge once it has, the same path a speculative rejection
+			// used before this inline requeue existed.
+		default:
+			if d.State != domain.DossierDelivered {
+				break
+			}
 			pools, err := c.currentPools()
 			if err != nil {
 				return domain.Run{}, err
 			}
-			if _, err := c.tryEnqueue(d, domain.RunReviewer, nil, domain.RunFromScheduled, pools); err != nil {
+			if _, err := c.tryEnqueue(d, domain.RunMerge, nil, domain.RunFromScheduled, pools); err != nil {
 				return domain.Run{}, err
 			}
 			d, err = c.tx.Dossier(c.ctx, d.ID)
 			if err != nil {
 				return domain.Run{}, err
 			}
-			return run, c.touch(d)
 		}
-		if isLateDesign {
-			d, err = c.refreshWait(d)
-			if err != nil {
-				return domain.Run{}, err
-			}
-			return run, c.touch(d)
+	}
+	if operationUnknown && qualityReceipt(req.ErrorClass) {
+		return run, c.touch(d) // the owner has the question; a coordinator could not answer it
+	}
+	if run.Role == domain.RunWorker && d.Operation() == "" && req.Outcome == domain.RunCancelled &&
+		evidence.delivery == nil && (req.SessionID != "" || req.WorktreePath != "") {
+		d, err := c.continueStopped(d, run, true)
+		if err != nil {
+			return run, err
 		}
-		if isDesignReview && req.Outcome == domain.RunSucceeded && req.Review != nil {
-			if req.Review.Decision == domain.DecisionModify {
-				if err := c.escalateDesignGoalWrong(d, redact(req.Review.Reason)); err != nil {
-					return domain.Run{}, err
-				}
-			} else {
-				if err := c.continueAfterDesignReview(d); err != nil {
-					return domain.Run{}, err
-				}
-			}
-			d, err = c.tx.Dossier(c.ctx, d.ID)
-			if err != nil {
-				return domain.Run{}, err
-			}
-			return run, c.touch(d)
-		}
-		if run.Role == domain.RunReviewer && req.Outcome == domain.RunFailed && (req.ErrorClass == "" || req.ErrorClass == "failure") {
-			if priorDesign.AwaitingReview() {
-				if err := c.retryOrEscalateDesignReview(d); err != nil {
-					return domain.Run{}, err
-				}
-				d, err = c.tx.Dossier(c.ctx, d.ID)
-				if err != nil {
-					return domain.Run{}, err
-				}
-				return run, c.touch(d)
-			}
-			d, err = c.settle(d, "")
-			if err != nil {
-				return domain.Run{}, err
-			}
-			return run, c.touch(d)
-		}
-		if run.Role == domain.RunMerge && req.Outcome == domain.RunFailed &&
-			req.ErrorClass == string(plugin.ErrorEnvironment) {
-			staleBase, err := c.hasStaleBaseRejection(d.ID, run.ID)
-			if err != nil {
-				return domain.Run{}, err
-			}
-			if staleBase {
-				req.ErrorClass = string(plugin.ErrorFailure)
-			}
-		}
-		if run.Role == domain.RunMerge && req.Outcome == domain.RunFailed &&
-			(req.ErrorClass == "" || req.ErrorClass == "failure") {
-			runs, err := c.tx.Runs(c.ctx, &d.ID)
-			if err != nil {
-				return domain.Run{}, err
-			}
-			stop, err := dispatch.MergeRetryStopReason(c.ctx, c.tx, d, runs)
-			if err != nil {
-				return domain.Run{}, err
-			}
-			if stop != "" {
-				return run, c.openMergeStopAsk(d, stop)
-			}
-			// A failed merge that does not trip the retry limit -- most often a speculative
-			// rejection, which MergeRetryStopReason never counts -- is requeued here instead
-			// of waiting on the maintenance sweep's own reconcileDelivery pass: the fresh merge
-			// run re-fetches the target tip and auto-rebases onto it, so the dossier never
-			// idles delivered with no queued run (dossier goal: a speculative rejection must
-			// requeue the merge, not stall). A speculative rejection streak is throttled with
-			// an exponential backoff, and once it runs long enough to trip
-			// dispatch.SpeculativeMergeRunsPerHourLimit the kernel stops trusting the node's
-			// race guess and routes the delivery to the existing merge-conflict rebase rework
-			// instead of requeuing again (dossier goal, requirements 1-3). tryEnqueue is a
-			// no-op once a worker rework or another merge run has already made this dossier
-			// (or role) ineligible.
-			hold, conflict, err := dispatch.SpeculativeMergeRequeueBackoff(c.ctx, c.tx, d, runs, c.at)
-			if err != nil {
-				return domain.Run{}, err
-			}
-			switch {
-			case conflict:
-				effects, err := c.tx.SideEffects(c.ctx, &d.ID)
-				if err != nil {
-					return domain.Run{}, err
-				}
-				idx := slices.IndexFunc(effects, func(se domain.SideEffect) bool { return se.RunID == run.ID })
-				if idx < 0 {
-					break
-				}
-				if d, err = c.reworkMergeConflict(d, effects[idx], nil); err != nil {
-					return domain.Run{}, err
-				}
-			case hold:
-				// The backoff has not elapsed; the maintenance sweep's reconcileDelivery
-				// pass requeues the merge once it has, the same path a speculative rejection
-				// used before this inline requeue existed.
-			default:
-				if d.State != domain.DossierDelivered {
-					break
-				}
-				pools, err := c.currentPools()
-				if err != nil {
-					return domain.Run{}, err
-				}
-				if _, err := c.tryEnqueue(d, domain.RunMerge, nil, domain.RunFromScheduled, pools); err != nil {
-					return domain.Run{}, err
-				}
-				d, err = c.tx.Dossier(c.ctx, d.ID)
-				if err != nil {
-					return domain.Run{}, err
-				}
-			}
-		}
-		if operationUnknown && qualityReceipt(req.ErrorClass) {
-			return run, c.touch(d) // the owner has the question; a coordinator could not answer it
-		}
-		if run.Role == domain.RunWorker && d.Operation() == "" && req.Outcome == domain.RunCancelled &&
-			evidence.delivery == nil && (req.SessionID != "" || req.WorktreePath != "") {
-			d, err := c.continueStopped(d, run, true)
-			if err != nil {
-				return run, err
-			}
-			return run, c.touch(d)
-		}
-		if stopped {
-			if strings.TrimSpace(req.Approach) != "" && strings.TrimSpace(req.Approach) != domain.AttemptApproachNotReported {
-				var err error
-				d, err = c.appendAttempt(d, domain.Attempt{
-					IntentRev:           run.IntentRev,
-					Approach:            attemptApproachOrNotReported(req.Approach),
-					RunIDs:              []domain.ID{run.ID},
-					ArtifactHashes:      slices.Clone(evidence.hashes),
-					Verification:        domain.Verification{Result: domain.VerificationInconclusive},
-					CountsAgainstBudget: false,
-					RouterStateVer:      run.RouterStateVer,
-					PolicyPackVer:       run.PolicyPackVer,
-					DecidedBy:           l0,
-				}, "worker_stopped")
-				if err != nil {
-					return domain.Run{}, err
-				}
-			}
-			d, err := c.workerStopped(d, run, evidence.stopped)
-			if err != nil {
-				return domain.Run{}, err
-			}
-			return run, c.touch(d)
-		}
-		if req.ErrorClass != "" {
-			d, err := c.handleFleetReceiptError(d, run, req, evidence)
-			if err != nil {
-				return domain.Run{}, err
-			}
-			return run, c.touch(d)
-		}
-		if run.Role == domain.RunWorker && req.Outcome == domain.RunFailed && c.s.cfg.Coord != nil {
-			if err := c.noteWakeTrigger(d, domain.WakeAcceptanceFailure, "worker failed"); err != nil {
-				return domain.Run{}, err
-			}
-			d, err := c.tx.Dossier(c.ctx, d.ID)
-			if err != nil {
-				return domain.Run{}, err
-			}
-			return run, c.touch(d)
-		}
-		if run.Role == domain.RunWorker && req.Outcome == domain.RunSucceeded {
+		return run, c.touch(d)
+	}
+	if stopped {
+		if strings.TrimSpace(req.Approach) != "" && strings.TrimSpace(req.Approach) != domain.AttemptApproachNotReported {
 			var err error
-			// A worker's own success receipt and artifact hashes are never sufficient evidence
-			// by themselves (SPEC K7): verification is derived only from the probe results
-			// recorded against this delivery's artifacts, so a required suite probe that fails
-			// later is never masked by an earlier "worker_succeeded" pass.
 			d, err = c.appendAttempt(d, domain.Attempt{
 				IntentRev:           run.IntentRev,
 				Approach:            attemptApproachOrNotReported(req.Approach),
 				RunIDs:              []domain.ID{run.ID},
 				ArtifactHashes:      slices.Clone(evidence.hashes),
-				Verification:        deriveAttemptVerification(d.Intent.Acceptance, probes, run.IntentRev, evidence.hashes),
+				Verification:        domain.Verification{Result: domain.VerificationInconclusive},
 				CountsAgainstBudget: false,
 				RouterStateVer:      run.RouterStateVer,
 				PolicyPackVer:       run.PolicyPackVer,
 				DecidedBy:           l0,
-			}, "worker_succeeded")
+			}, "worker_stopped")
 			if err != nil {
 				return domain.Run{}, err
 			}
+		}
+		d, err := c.workerStopped(d, run, evidence.stopped)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		return run, c.touch(d)
+	}
+	if req.ErrorClass != "" {
+		d, err := c.handleFleetReceiptError(d, run, req, evidence)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		return run, c.touch(d)
+	}
+	if run.Role == domain.RunWorker && req.Outcome == domain.RunFailed {
+		if err := c.noteWakeTrigger(d, domain.WakeAcceptanceFailure, "worker failed"); err != nil {
+			return domain.Run{}, err
+		}
+		d, err := c.tx.Dossier(c.ctx, d.ID)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		return run, c.touch(d)
+	}
+	if run.Role == domain.RunWorker && req.Outcome == domain.RunSucceeded {
+		var err error
+		// A worker's own success receipt and artifact hashes are never sufficient evidence
+		// by themselves (SPEC K7): verification is derived only from the probe results
+		// recorded against this delivery's artifacts, so a required suite probe that fails
+		// later is never masked by an earlier "worker_succeeded" pass.
+		d, err = c.appendAttempt(d, domain.Attempt{
+			IntentRev:           run.IntentRev,
+			Approach:            attemptApproachOrNotReported(req.Approach),
+			RunIDs:              []domain.ID{run.ID},
+			ArtifactHashes:      slices.Clone(evidence.hashes),
+			Verification:        deriveAttemptVerification(d.Intent.Acceptance, probes, run.IntentRev, evidence.hashes),
+			CountsAgainstBudget: false,
+			RouterStateVer:      run.RouterStateVer,
+			PolicyPackVer:       run.PolicyPackVer,
+			DecidedBy:           l0,
+		}, "worker_succeeded")
+		if err != nil {
+			return domain.Run{}, err
 		}
 	}
 	if evidence.delivery != nil {
@@ -1192,7 +1185,7 @@ func (c command) completeIsolatedRun(run domain.Run, req RunReceipt, evidence re
 	if err != nil {
 		return domain.Run{}, err
 	}
-	if c.s.fleetMode() && run.Role == domain.RunCoordinator && run.ShardKey != "" {
+	if run.Role == domain.RunCoordinator && run.ShardKey != "" {
 		if err := c.finishCoordinator(run, "coordinator_completed"); err != nil {
 			return domain.Run{}, err
 		}
@@ -1430,9 +1423,6 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	if c.s.cfg.Dispatch == nil {
-		return domain.Dossier{}, invalid("fleet dispatch scheduler is unavailable")
-	}
 	evidenceRefs := make([]string, 0, len(evidence.hashes))
 	for _, h := range evidence.hashes {
 		evidenceRefs = append(evidenceRefs, string(h))
@@ -1556,7 +1546,7 @@ func (c command) openPoolCircuitForError(poolID domain.ID, errClass string, retr
 
 // reconcileDelivery stages the outstanding follow-ups for the current delivery.
 func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot) (domain.Dossier, error) {
-	if c.s.cfg.Dispatch == nil || d.State != domain.DossierDelivered || d.Delivery == nil ||
+	if d.State != domain.DossierDelivered || d.Delivery == nil ||
 		d.WaitingOn == domain.WaitL2 || d.WaitingOn == domain.WaitL3 {
 		return d, nil
 	}
@@ -1874,7 +1864,7 @@ func (c command) revokeRunsExcept(id domain.ID, reason string, skipRunID domain.
 }
 
 // revocableRuns returns every active run of the dossier that skip does not exempt,
-// and the active runs behind its requested side effects in fleet mode.
+// and the active runs behind its requested side effects.
 func (c command) revocableRuns(id domain.ID, reason string, skip func(domain.Run) bool) ([]domain.Run, error) {
 	runs, err := c.tx.Runs(c.ctx, &id)
 	if err != nil {
@@ -1893,24 +1883,22 @@ func (c command) revocableRuns(id domain.ID, reason string, skip func(domain.Run
 	for _, run := range runs {
 		add(run)
 	}
-	if c.s.fleetMode() {
-		effects, err := c.tx.SideEffects(c.ctx, &id)
+	effects, err := c.tx.SideEffects(c.ctx, &id)
+	if err != nil {
+		return nil, err
+	}
+	for _, se := range effects {
+		if se.State != domain.SideEffectRequested || seen[se.RunID] {
+			continue
+		}
+		run, err := c.tx.Run(c.ctx, se.RunID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		for _, se := range effects {
-			if se.State != domain.SideEffectRequested || seen[se.RunID] {
-				continue
-			}
-			run, err := c.tx.Run(c.ctx, se.RunID)
-			if errors.Is(err, store.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			add(run)
-		}
+		add(run)
 	}
 	return out, nil
 }
@@ -1955,10 +1943,7 @@ func (c command) revokeRun(run domain.Run, reason string) error {
 	if err := c.tx.UpdateRun(c.ctx, epoch, run, ev); err != nil {
 		return err
 	}
-	if c.s.fleetMode() {
-		return c.releaseRunPathClaims(run.ID, reason)
-	}
-	return nil
+	return c.releaseRunPathClaims(run.ID, reason)
 }
 
 func (c command) recordInterruptedUsage(run domain.Run, req RunReceipt) (domain.Run, error) {

@@ -60,7 +60,7 @@ func TestOldLightRowIsAnOrdinaryItem(t *testing.T) {
 			PayloadJSON: payload, DiffJSON: "{}", CreatedBy: l0, CreatedAt: clock.at, Active: true,
 		}, processorEvent(ids, domain.EventPolicyPromoted, domain.EntityGenome, "policy-v1", nil, clock.at))
 	}))
-	cfg := NewFleetConfig(db, clock, ids, nil, 0)
+	cfg := Config{}
 	cfg.PolicyPackVer = "policy-v1"
 	svc := New(db, clock, ids, cfg, steer.New(ids), nil)
 	objective := unwrap(svc.CreateObjective(ctx, owner, "Ship the fixture", 1))(t)
@@ -76,7 +76,7 @@ func TestOldLightRowIsAnOrdinaryItem(t *testing.T) {
 
 	shown := unwrap(svc.DossierView(ctx, d.ID))(t).Dossier.Intent.Acceptance
 	equal(t, "old check is shown", shown[0], domain.Check{ID: "sample", Kind: "spot_check", Spec: "Inspect the output", Required: true})
-	d = f.deliver(f.dossier(d.ID))
+	d = DeliverForTest(t, db, svc, f.dossier(d.ID), clock.at)
 	var weight string
 	check(t, raw.QueryRowContext(ctx, "SELECT weight FROM dossiers").Scan(&weight))
 	equal(t, "written weight", weight, "standard")

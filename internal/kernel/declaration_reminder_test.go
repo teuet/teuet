@@ -16,7 +16,7 @@ func declarationFixture(t *testing.T) (Service, *manualClock, domain.Principal, 
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
+	svc := New(db, clock, ids, Config{}, nil, nil)
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	node := unwrap(svc.RegisterNode(ctx, alice, RegisterNodeRequest{
 		ID: "node", TokenHash: domain.SHA256Hex([]byte("fixture-token")), Runtimes: []string{"test"},

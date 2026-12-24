@@ -118,7 +118,7 @@ func TestShared(t *testing.T) {
 			KRID: f.kr(), Owner: owner.ID,
 			Intent: domain.IntentDraft{
 				Goal:       "Land " + specs[i].name,
-				Acceptance: []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Spec: "true", Required: true}},
+				Acceptance: []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Spec: "go test -count=1 ./...", Required: true}},
 			},
 			RepoTargets: []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{specs[i].file}}},
 		})

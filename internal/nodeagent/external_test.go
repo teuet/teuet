@@ -14,17 +14,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/broker"
-	"github.com/teuet/teuet/internal/coord"
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/genome"
-	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -120,9 +118,8 @@ func newLedgerDrill(t *testing.T) *externalDrill {
 	x.ok(err)
 	t.Cleanup(func() { _ = x.db.Close() })
 	ids := &testIDs{}
-	gm := genome.New(ids)
 	x.l0 = kernel.New(x.db, x.clock, ids, kernel.Config{
-		Dispatch: dispatch.NewWithGenome(ids, gm), Genome: gm, Broker: broker.New(ids), Inbox: inbox.New(ids), Coord: coord.New(ids),
+		Audit: testutil.QuietAudit{Engine: audit.New(ids)},
 	}, steer.New(ids), work.New(ids))
 	obj, err := x.l0.CreateObjective(x.ctx, x.owner, "Publish outside", 1)
 	x.ok(err)

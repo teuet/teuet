@@ -6,22 +6,75 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
-// testCombined tests a delivery replayed onto a tip that moved past its base (SPEC §4.9).
-// It runs go test for the packages the delivery affects, on the replayed tree, but only
-// when main's own commits since the merge base affect one of them too: two changes that
+// testCombined tests a delivery replayed onto a tip that moved past its base (SPEC §4.9): with
+// the command checks of the item, or without one with go test in a Go module. A repository
+// with neither is not tested, and the landing says so.
+func testCombined(ctx context.Context, repoRoot, tempRef, tip, commit string, checks []domain.Check) error {
+	checks = slices.DeleteFunc(slices.Clone(checks), func(check domain.Check) bool {
+		return check.ID == domain.ScopedCheckID && check.Spec == domain.ScopedCheckSpec
+	})
+	if len(checks) > 0 {
+		return testChecks(ctx, repoRoot, tempRef, tip, checks)
+	}
+	if _, err := merge.RunGit(ctx, repoRoot, "cat-file", "-e", tempRef+":go.mod"); err == nil {
+		return testGoPackages(ctx, repoRoot, tempRef, tip, commit)
+	}
+	merge.Tested(ctx).Skipped = "no Go module and no command check of the item"
+	return nil
+}
+
+// testChecks runs each check on the replayed tree. One that fails twice there and passes on the
+// tip rejects the delivery, with *merge.CombinedFailure.
+func testChecks(ctx context.Context, repoRoot, tempRef, tip string, checks []domain.Check) error {
+	run := func(oid, spec string) (code int, err error) {
+		scratch, remove, err := scratchWorktree(ctx, repoRoot, oid)
+		if err != nil {
+			return 0, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
+		}
+		defer func() { _ = remove() }()
+		res, _ := plugin.RunDetachedCommand(ctx, scratch, verifierEnv(), nil, 0, "sh", "-c", spec)
+		return res.ExitCode, ctx.Err()
+	}
+	var failures []string
+	for _, check := range checks {
+		code, err := run(tempRef, check.Spec)
+		if err == nil && code != 0 {
+			code, err = run(tempRef, check.Spec)
+		}
+		if err != nil {
+			return err
+		}
+		if plugin.Unrunnable(code) {
+			return fmt.Errorf("%w: combined test %s could not run (exit %d)", merge.ErrEnvironment, check.ID, code)
+		}
+		if code == 0 {
+			continue
+		}
+		if code, err = run(tip, check.Spec); err != nil {
+			return err
+		}
+		if code == 0 {
+			failures = append(failures, fmt.Sprintf("%s: %s", check.ID, check.Spec))
+		}
+	}
+	if len(failures) > 0 {
+		return &merge.CombinedFailure{Tip: tip, Failures: failures}
+	}
+	return nil
+}
+
+// testGoPackages runs go test for the packages the delivery affects, on the replayed tree, but
+// only when main's own commits since the merge base affect one of them too: two changes that
 // share no package cannot fail together through a test. A failure is judged like a scoped
 // verifier run (plugin.JudgeScoped): only a package that fails twice here in the same test,
 // or without naming one, and passes on the tip rejects the delivery, with
-// *merge.CombinedFailure. A repository without a go.mod at its root, and a delivery or tip
-// without Go changes, run nothing.
-func (g *localMergeGit) testCombined(ctx context.Context, repoRoot, tempRef, tip, commit string) error {
-	if _, err := merge.RunGit(ctx, repoRoot, "cat-file", "-e", tempRef+":go.mod"); err != nil {
-		return nil
-	}
+// *merge.CombinedFailure. A delivery or tip without Go changes runs nothing.
+func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string) error {
 	base, err := merge.RunGit(ctx, repoRoot, "merge-base", tip, commit)
 	if err != nil {
 		return fmt.Errorf("%w: merge base of delivery and tip: %w", merge.ErrEnvironment, err)
@@ -59,11 +112,11 @@ func (g *localMergeGit) testCombined(ctx context.Context, repoRoot, tempRef, tip
 	// A rebuild after main moved during a passing test retests only if the new commits
 	// touch the overlap.
 	tested := merge.Tested(ctx)
-	if tested != nil && *tested != "" {
-		if *tested == tip {
+	if tested.Tip != "" {
+		if tested.Tip == tip {
 			return nil
 		}
-		since, err := changedFiles(ctx, repoRoot, *tested, tip)
+		since, err := changedFiles(ctx, repoRoot, tested.Tip, tip)
 		if err != nil {
 			return fmt.Errorf("%w: read diff since tested tip: %w", merge.ErrEnvironment, err)
 		}
@@ -72,7 +125,7 @@ func (g *localMergeGit) testCombined(ctx context.Context, repoRoot, tempRef, tip
 			return fmt.Errorf("%w: packages since tested tip: %w", merge.ErrEnvironment, err)
 		}
 		if !slices.ContainsFunc(common, func(p string) bool { return slices.Contains(sincePkgs, p) }) {
-			*tested = tip
+			tested.Tip = tip
 			return nil
 		}
 	}
@@ -84,9 +137,7 @@ func (g *localMergeGit) testCombined(ctx context.Context, repoRoot, tempRef, tip
 		return ctx.Err()
 	}
 	if res.ExitCode == 0 && err == nil {
-		if tested != nil {
-			*tested = tip
-		}
+		tested.Tip = tip
 		return nil
 	}
 	regressions, runnable := plugin.JudgeScoped(ctx, scratch, tip, spec, env, res)

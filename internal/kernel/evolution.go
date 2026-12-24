@@ -27,9 +27,6 @@ func (s *service) SubmitProposal(ctx context.Context, actor domain.Principal, re
 	} else if !canPlan(actor) && actor != l0 {
 		return domain.Proposal{}, ErrForbidden
 	}
-	if s.cfg.Evolution == nil {
-		return domain.Proposal{}, invalid("evolution engine is unavailable")
-	}
 	proposerActor := actor
 	proposal, err := plannerWrite(ctx, s, actor, func(c command) (domain.Proposal, error) {
 		draft := req.Draft
@@ -96,9 +93,6 @@ func (s *service) RunProposalReplay(ctx context.Context, actor domain.Principal,
 	if !hasText(string(proposalID)) {
 		return domain.Proposal{}, invalid("proposal replay requires a proposal ID")
 	}
-	if s.cfg.Evolution == nil {
-		return domain.Proposal{}, invalid("evolution engine is unavailable")
-	}
 	return plannerWrite(ctx, s, actor, func(c command) (domain.Proposal, error) {
 		if err := c.ensureGenome(); err != nil {
 			return domain.Proposal{}, err
@@ -113,9 +107,6 @@ func (s *service) RecordShadowResult(ctx context.Context, actor domain.Principal
 	}
 	if !hasText(string(req.RunID)) || req.LeaseEpoch <= 0 {
 		return domain.ShadowObservation{}, invalid("shadow result requires run ID and positive lease epoch")
-	}
-	if s.cfg.Evolution == nil {
-		return domain.ShadowObservation{}, invalid("evolution engine is unavailable")
 	}
 	return write(ctx, s, actor, func(c command) (domain.ShadowObservation, error) {
 		run, err := c.submissionRun(req.RunID)
@@ -173,9 +164,6 @@ func (s *service) ApproveProposal(ctx context.Context, actor domain.Principal, r
 	if !hasText(string(req.ProposalID)) {
 		return domain.Proposal{}, domain.GenomeVersion{}, invalid("proposal approval requires a proposal ID")
 	}
-	if s.cfg.Evolution == nil {
-		return domain.Proposal{}, domain.GenomeVersion{}, invalid("evolution engine is unavailable")
-	}
 	var proposal domain.Proposal
 	version, err := mutate(ctx, s, actor, actor.Kind == domain.PrincipalL3, func(c command) (gv domain.GenomeVersion, err error) {
 		// A person approves outside a supervisor session; a supervisor approves as itself, and only what is stricter.
@@ -210,9 +198,6 @@ func (s *service) RejectProposal(ctx context.Context, actor domain.Principal, re
 	if !hasText(string(req.ProposalID)) {
 		return domain.Proposal{}, invalid("proposal rejection requires a proposal ID")
 	}
-	if s.cfg.Evolution == nil {
-		return domain.Proposal{}, invalid("evolution engine is unavailable")
-	}
 	return plannerWrite(ctx, s, actor, func(c command) (domain.Proposal, error) {
 		p, err := s.cfg.Evolution.RejectProposal(ctx, c.tx, actor, req.ProposalID, req.Reason, c.at)
 		if err != nil {
@@ -232,9 +217,6 @@ func (s *service) RollbackGenome(ctx context.Context, actor domain.Principal, re
 	if req.ToVersion != nil && *req.ToVersion <= 0 {
 		return domain.GenomeVersion{}, invalid("rollback target version must be positive")
 	}
-	if s.cfg.Genome == nil {
-		return domain.GenomeVersion{}, invalid("genome manager is unavailable")
-	}
 	return write(ctx, s, actor, func(c command) (domain.GenomeVersion, error) {
 		if err := c.ensureGenome(); err != nil {
 			return domain.GenomeVersion{}, err
@@ -248,9 +230,6 @@ func (s *service) RollbackGenome(ctx context.Context, actor domain.Principal, re
 func (s *service) SetAutonomy(ctx context.Context, actor domain.Principal, policy domain.AutonomyPolicy) (domain.GenomeVersion, error) {
 	if actor.Kind != domain.PrincipalHuman {
 		return domain.GenomeVersion{}, ErrForbidden
-	}
-	if s.cfg.Genome == nil {
-		return domain.GenomeVersion{}, invalid("genome manager is unavailable")
 	}
 	return write(ctx, s, actor, func(c command) (domain.GenomeVersion, error) {
 		if err := c.ensureGenome(); err != nil {
@@ -269,9 +248,6 @@ func ruleMutation[T any](ctx context.Context, s *service, actor domain.Principal
 	var zero T
 	if !canPlan(actor) {
 		return zero, ErrForbidden
-	}
-	if s.cfg.Genome == nil {
-		return zero, invalid("genome manager is unavailable")
 	}
 	if slices.ContainsFunc(append(texts, relay.Quote), func(text string) bool { return len(domain.SecretHits("", []byte(text))) > 0 }) {
 		return zero, invalid("secret detected in a rule or its quote; remove it before writing")
@@ -576,9 +552,6 @@ func (s *service) RepeatRule(ctx context.Context, actor domain.Principal, req Re
 			}
 			return out, err
 		}
-		if s.cfg.Evolution == nil {
-			return out, nil
-		}
 		triggers, err := c.repeatedRuleTriggers()
 		if err != nil {
 			return out, err
@@ -836,9 +809,6 @@ func measurePersonRules(ctx context.Context, r store.Reader, rules []domain.Rule
 }
 
 func (c command) sweepComparingChanges() error {
-	if c.s.cfg.Genome == nil {
-		return nil
-	}
 	comparisons, err := evolution.EvaluateComparisons(c.ctx, c.tx, c.at)
 	if err != nil {
 		return err
@@ -981,14 +951,12 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 
 		var coldStartActive bool
 		var coldStartUntil *time.Time
-		if s.cfg.Genome != nil {
-			coldStartActive, coldStartUntil, err = s.cfg.Genome.IsColdStart(ctx, r, asOf)
-			if err != nil {
-				return domain.EvolutionView{}, err
-			}
-			if err := s.markStaleRules(ctx, r, policy.GlobalRules, asOf); err != nil {
-				return domain.EvolutionView{}, err
-			}
+		coldStartActive, coldStartUntil, err = s.cfg.Genome.IsColdStart(ctx, r, asOf)
+		if err != nil {
+			return domain.EvolutionView{}, err
+		}
+		if err := s.markStaleRules(ctx, r, policy.GlobalRules, asOf); err != nil {
+			return domain.EvolutionView{}, err
 		}
 
 		proposals, err := r.Proposals(ctx, nil)
@@ -1086,9 +1054,6 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 
 // markStaleRules flags the deletion candidates among rules.
 func (s *service) markStaleRules(ctx context.Context, r store.Reader, rules []domain.GlobalRule, at time.Time) error {
-	if s.cfg.Genome == nil {
-		return nil
-	}
 	stale, err := s.cfg.Genome.StaleRules(ctx, r, at)
 	for i := range rules {
 		rules[i].DeletionCandidate = slices.ContainsFunc(stale, func(c domain.GlobalRule) bool { return c.ID == rules[i].ID })
@@ -1108,9 +1073,6 @@ func proposalBlocker(p domain.Proposal) string {
 }
 
 func (c command) ensureGenome() error {
-	if c.s.cfg.Genome == nil {
-		return nil
-	}
 	return c.s.cfg.Genome.EnsureSeeded(c.ctx, c.tx, c.at)
 }
 
@@ -1151,10 +1113,11 @@ func (c command) normalizedRunCost(d domain.Dossier, run domain.Run) float64 {
 }
 
 func (c command) observeReceipt(d domain.Dossier, run domain.Run, errClass string) error {
-	if c.s.cfg.Genome == nil || run.ShadowProposalID != nil || run.SampleReview() || run.DossierID == nil {
+	if run.ShadowProposalID != nil || run.SampleReview() || run.DossierID == nil {
 		return nil
 	}
-	if run.Role == domain.RunMerge || run.Role == domain.RunProposer {
+	// No model is chosen for a verifier or merge run, and a proposer run is not routed.
+	if run.Role == domain.RunVerifier || run.Role == domain.RunMerge || run.Role == domain.RunProposer {
 		return nil
 	}
 	if !qualityReceipt(errClass) || (*run.Outcome != domain.RunSucceeded && *run.Outcome != domain.RunFailed) {
@@ -1168,9 +1131,6 @@ func qualityReceipt(errClass string) bool {
 }
 
 func (c command) observeAcceptance(d domain.Dossier, passed bool) error {
-	if c.s.cfg.Genome == nil {
-		return nil
-	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{
 		domain.EventRunCompleted, domain.EventRouterUpdated, domain.EventIntentRevised, domain.EventDossierStateChanged,
 	}})
@@ -1252,16 +1212,10 @@ func (c command) observeRouter(d domain.Dossier, run domain.Run, firstPass bool)
 }
 
 func (c command) sweepWaitingProposals() error {
-	if c.s.cfg.Evolution == nil {
-		return nil
-	}
 	return c.s.cfg.Evolution.TryStartWaiting(c.ctx, c.tx, c.at)
 }
 
 func (c command) sweepRouterRegression() error {
-	if c.s.cfg.Genome == nil {
-		return nil
-	}
 	_, err := c.s.cfg.Genome.CheckRouterRegression(c.ctx, c.tx, c.at)
 	return err
 }

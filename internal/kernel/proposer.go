@@ -29,9 +29,6 @@ type proposerCause struct {
 }
 
 func (c command) sweepProposerTriggers() error {
-	if c.s.cfg.Evolution == nil || c.s.cfg.Dispatch == nil {
-		return nil
-	}
 	runs, err := c.tx.Runs(c.ctx, nil)
 	if err != nil {
 		return err
@@ -271,7 +268,7 @@ func (c command) notFollowedLine(ev domain.AuditRow) (string, domain.ID, error) 
 // proposeWidening proposes more readers or tags when a new item like d would not get the rule
 // either. An item that is only older than the rule needs nothing.
 func (c command) proposeWidening(rule domain.RuleSummary, pack domain.PolicyPackPayload, d domain.Dossier) (*domain.Proposal, error) {
-	if c.s.cfg.Evolution == nil || rule.Rule.State != domain.RuleActive && rule.Rule.State != "" {
+	if rule.Rule.State != domain.RuleActive && rule.Rule.State != "" {
 		return nil, nil
 	}
 	proposals, err := c.tx.Proposals(c.ctx, new(domain.ProposalAwaitingApproval))

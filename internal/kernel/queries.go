@@ -305,15 +305,12 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		}
 		evidence.ArtifactHashes = append([]domain.Hash{}, hashes...)
 
-		findings := []domain.AuditFinding{}
-		if s.cfg.Audit != nil {
-			rows, err := r.AuditFindings(ctx, &d.ID)
-			if err != nil {
-				return domain.DossierView{}, err
-			}
-			findings = append(findings, rows...)
-			normalizeFindingEvidence(findings)
+		findings, err := r.AuditFindings(ctx, &d.ID)
+		if err != nil {
+			return domain.DossierView{}, err
 		}
+		findings = domain.NonNilSlice(findings)
+		normalizeFindingEvidence(findings)
 		group := []domain.Dossier{d}
 		for _, dep := range d.DependsOn {
 			if depDossier, err := r.Dossier(ctx, dep); err == nil {
@@ -580,17 +577,6 @@ func dossierCostReading(runs []domain.Run, asOf time.Time) domain.Reading[float6
 	return domain.Reading[float64]{Value: &total, Freshness: &asOf, Basis: &basis}
 }
 
-type localInboxReader struct{ store.Reader }
-
-func (r localInboxReader) Alerts(ctx context.Context, state *domain.AlertState) ([]domain.Alert, error) {
-	alerts, err := r.Reader.Alerts(ctx, state)
-	return slices.DeleteFunc(alerts, func(a domain.Alert) bool { return a.Kind != domain.AlertOverdue }), err
-}
-
-func (localInboxReader) AuditFindings(context.Context, *domain.ID) ([]domain.AuditFinding, error) {
-	return nil, nil
-}
-
 func (s *service) Now(ctx context.Context) (domain.NowView, error) {
 	return s.nowView(ctx, false)
 }
@@ -626,16 +612,13 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 			Waiting:         domain.Measured(w.waits, asOf),
 			ActiveRuns:      domain.Measured(active, asOf),
 			Repositories:    domain.Measured(status, asOf),
-			DetectorAlerts:  domain.Unavailable[int]("phase_2_detector_catalog", asOf),
 		}
-		if s.cfg.Audit != nil {
-			open := domain.AlertOpen
-			alerts, err := r.Alerts(ctx, &open)
-			if err != nil {
-				return domain.NowView{}, err
-			}
-			view.DetectorAlerts = domain.Measured(audit.CountDetectorAlerts(alerts), asOf)
+		open := domain.AlertOpen
+		alerts, err := r.Alerts(ctx, &open)
+		if err != nil {
+			return domain.NowView{}, err
 		}
+		view.DetectorAlerts = domain.Measured(audit.CountDetectorAlerts(alerts), asOf)
 		for _, a := range w.asks {
 			if a.SupervisorSince != nil {
 				view.SupervisorAsks = append(view.SupervisorAsks, a)
@@ -675,32 +658,7 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 	return view, err
 }
 
-// inboxGroups reads the inbox. A local ledger without audit shows only what it can raise itself.
-func (s *service) inboxGroups(ctx context.Context, r store.Reader, at time.Time) ([]domain.InboxGroup, error) {
-	if s.cfg.Audit == nil && !s.fleetMode() {
-		r = localInboxReader{r}
-	}
-	return s.inboxRouter().Aggregate(ctx, r, at)
-}
-
 func (s *service) loadCapacity(ctx context.Context, r store.Reader, view *domain.NowView, runs []domain.Run, asOf time.Time, all bool) error {
-	if !s.fleetMode() {
-		budget := domain.Unavailable[float64]("no cap", asOf)
-		capped := false
-		if executor := s.cfg.LocalExecutor; validExecutor(executor) {
-			used, basis := accountedCost(runs)
-			budget = domain.Measured(max(0, executor.CostCap-used), asOf)
-			budget.Basis = &basis
-			capped = true
-		}
-		view.Nodes = domain.Unavailable[[]domain.NodeStatus]("node heartbeat feed is not available yet", asOf)
-		view.Pools = domain.Unavailable[[]domain.PoolSnapshot]("provider pool feed is not available yet", asOf)
-		view.NodeHealth = domain.Unavailable[int]("node heartbeat feed is not available yet", asOf)
-		view.Quota = domain.Unavailable[float64]("provider quota feed is not available yet", asOf)
-		view.Budget = budget
-		view.BudgetCapped = capped
-		return nil
-	}
 
 	retired, err := retiredNodes(ctx, r)
 	if err != nil {
@@ -740,9 +698,7 @@ func (s *service) poolReadings(ctx context.Context, r store.Reader, asOf time.Ti
 	if err != nil {
 		return nil, err
 	}
-	if s.cfg.Broker != nil {
-		pools = s.cfg.Broker.Snapshot(pools, asOf)
-	}
+	pools = s.cfg.Broker.Snapshot(pools, asOf)
 	pools = append([]domain.PoolSnapshot{}, pools...)
 	for i := range pools {
 		p := &pools[i]
@@ -871,12 +827,6 @@ func (s *service) buildFleetBudgetReading(ctx context.Context, r store.Reader, r
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return domain.Reading[float64]{}, false, err
 	}
-	if executor := s.cfg.LocalExecutor; validExecutor(executor) {
-		used, basis := accountedCost(runs)
-		budget := domain.Measured(max(0, executor.CostCap-used), asOf)
-		budget.Basis = &basis
-		return budget, true, nil
-	}
 	return domain.Unavailable[float64]("no cap", asOf), false, nil
 }
 
@@ -977,7 +927,7 @@ const LimitWaitPrefix = "limit:"
 
 // runHolds uses the whole queue even for one item. Earlier choices consume room.
 func (s *service) runHolds(ctx context.Context, r store.Reader, runs []domain.Run, facts map[domain.ID]*dossierFacts, now time.Time) (map[domain.ID]domain.DossierWait, error) {
-	if s.cfg.Dispatch == nil || !slices.ContainsFunc(runs, func(run domain.Run) bool { return run.LeaseEpoch == 0 && run.EndedAt == nil }) {
+	if !slices.ContainsFunc(runs, func(run domain.Run) bool { return run.LeaseEpoch == 0 && run.EndedAt == nil }) {
 		return nil, nil
 	}
 	retired, err := retiredNodes(ctx, r)
@@ -1188,11 +1138,7 @@ func (s *service) cachedEfficiencyView(ctx context.Context, window domain.TimeRa
 			return stale, nil
 		}
 	}
-	reporter := s.cfg.Metrics
-	if reporter == nil {
-		reporter = metrics.New(s.db, s.clock, s.cfg.ScanInterval)
-	}
-	view, err := reporter.Efficiency(ctx, window)
+	view, err := s.cfg.Metrics.Efficiency(ctx, window)
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}

@@ -280,7 +280,7 @@ func showOffline(ctx context.Context, home string, parsed parsedOp, stdout io.Wr
 	}
 	defer db.Close()
 	clock, ids := wallClock{}, localIDs{}
-	cfg := buildKernelConfig(db, clock, ids, nil, 0)
+	cfg := buildKernelConfig(nil, 0)
 	s := &operator{l0: kernel.New(db, clock, ids, cfg, nil, nil), clock: clock}
 	res, err := parsed.run(ctx, s, "")
 	if err != nil {

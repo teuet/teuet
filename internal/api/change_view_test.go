@@ -50,8 +50,7 @@ func TestDetailChangeFieldAndViewerWithholdsPatch(t *testing.T) {
 
 	seq := 0
 	ids := testIDs(func() domain.ID { seq++; return domain.ID(fmt.Sprintf("chg-%04d", seq)) })
-	cfg := kernel.NewFleetConfig(db, clock, ids, nil, 0)
-	cfg.LocalExecutor = &kernel.LocalExecutor{NodeID: "chg-node", Runtime: "local", CostCap: 20}
+	cfg := kernel.Config{}
 	cfg.CAS = blob
 	svc := kernel.New(db, clock, ids, cfg, steer.New(ids), work.New(ids))
 
