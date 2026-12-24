@@ -657,12 +657,16 @@ func (c command) openOutcomeAsk(d domain.Dossier, se domain.SideEffect) error {
 	if !asked {
 		return nil
 	}
+	question := fmt.Sprintf("Side effect %s on %s has unknown outcome (%s); query target before retry", se.Action, se.Target, se.OpID)
+	if cause, local := nodeCause(se.Reason); local {
+		question = cause + " The item then goes on by itself."
+	}
 	_, err := c.openAsk(domain.Ask{
 		Kind:           domain.AskIrreversibleRisk,
 		Addressee:      d.Owner,
 		DossierIDs:     []domain.ID{d.ID},
 		RootCauseKey:   outcomeUnknownAskPrefix + string(se.OpID),
-		Question:       fmt.Sprintf("Side effect %s on %s has unknown outcome (%s); query target before retry", se.Action, se.Target, se.OpID),
+		Question:       question,
 		Options:        []string{"resolved_committed", "resolved_not_applied", "park"},
 		Deadline:       c.at.Add(askDuration(domain.AskIrreversibleRisk)),
 		TimeoutDefault: domain.TimeoutKeepWaiting,

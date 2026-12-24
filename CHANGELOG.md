@@ -65,6 +65,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Security: protected branches stay guarded when Git sets `core.hooksPath`**, globally or by a tool such as husky, in every worktree. teuet puts its own directory in front, calls your hooks from there, and restores the protection when a tool resets the path. On 0.3.0 and earlier such a checkout could be unprotected without a word. If you set `core.hooksPath` by hand as the 0.3.0 release page says, follow step 6 of the upgrade.
 - A `teuet do`, `teuet watch` or `teuet node run` that stops no longer cuts the work of others, and a merge that was never allowed to publish runs again without a question.
+- When a change landed outside but the cause that keeps it from being confirmed is on this machine, such as a missing local branch, the item and its question name the cause and the repair at once, and the node logs every failed call.
 - A merge that landed while L0 was away closes by itself, instead of merging again and again.
 - The migration of the run times collects the first start of all runs at once, so it stays fast on a large ledger.
 - A hosted supervisor session survives an absence of L0 that is longer than its lease, such as an upgrade.

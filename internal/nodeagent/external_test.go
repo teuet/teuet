@@ -1,6 +1,7 @@
 package nodeagent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1003,6 +1004,108 @@ func TestExternalDivergedLocalBranch(t *testing.T) {
 	}
 	x.expect(d, domain.DossierDelivered, domain.WaitHuman, domain.SideEffectOutcomeUnknown)
 	x.equal("local branch", x.main(), local)
+}
+
+// TestExternalLocalCause: the change landed, but this machine cannot confirm it. The first
+// question says why, once, and the named command is all the item needs.
+func TestExternalLocalCause(t *testing.T) {
+	git := func(x *externalDrill, args ...string) {
+		testGit(x.t, x.root, append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
+	}
+	for name, tc := range map[string]struct {
+		breakIt func(*externalDrill)
+		cause   string
+		repair  func(*externalDrill) // nil runs the command the question names
+	}{
+		"branch is missing": {func(x *externalDrill) { git(x, "branch", "-m", "main", "master") }, "the checkout has no branch main", nil},
+		"branch has other commits": {func(x *externalDrill) { git(x, "commit", "--allow-empty", "-m", "local only") },
+			"the branch main has commits that did not land", nil},
+		"checkout is dirty": {func(x *externalDrill) { x.ok(os.WriteFile(filepath.Join(x.root, "draft.txt"), nil, 0o600)) },
+			"has uncommitted changes", nil},
+		"checkout is gone": {func(x *externalDrill) { x.ok(os.Rename(x.root, x.root+".away")) }, "serves no protected checkout",
+			func(x *externalDrill) {
+				x.ok(os.Rename(x.root+".away", x.root))
+				x.node = x.restart("node-1", x.node.cfg.CASRoot)
+			}},
+		"publisher is missing": {func(x *externalDrill) {
+			x.t.Setenv("PATH", strings.TrimPrefix(os.Getenv("PATH"), filepath.Dir(x.fake)+":"))
+		},
+			"does not find the command teuet-publisher-fake",
+			func(x *externalDrill) {
+				x.t.Setenv("PATH", filepath.Dir(x.fake)+":"+os.Getenv("PATH"))
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newExternalDrill(t, "fake")
+			var log bytes.Buffer
+			x.node.cfg.Stderr = &log
+			d := x.submitted(x.commit(x.main(), "a.txt=1"))
+			x.outside(x.effect(d), "merge", "squash")
+			tc.breakIt(x)
+			x.pass(x.node, askDue)
+			x.expect(d, domain.DossierDelivered, domain.WaitHuman, domain.SideEffectOutcomeUnknown)
+			asks := x.asks(d, "outcome_unknown:")
+			x.equal("questions", len(asks), 1)
+			question := asks[0].Question
+			for where, text := range map[string]string{"question": question, "item": x.effect(d).Reason} {
+				if !strings.Contains(text, tc.cause) || strings.Contains(text, x.root) || strings.Contains(text, "REDACTED") {
+					t.Fatalf("%s = %q, want the cause %q without a path", where, text, tc.cause)
+				}
+			}
+			if n := len([]rune(question)); n > domain.ReasonMax {
+				t.Fatalf("status cuts the question of %d characters: %s", n, question)
+			}
+			before := x.audit()
+			x.ok(x.node.sendHeartbeat(x.ctx))
+			x.clock.at = x.clock.at.Add(askDue)
+			x.ok(x.node.askExternal(x.ctx))
+			x.equal("events after the same cause", x.audit(), before)
+			x.equal("logged failures", strings.Count(log.String(), "change "+x.effect(d).ResultRef+" of repository"), 2)
+
+			if tc.repair != nil {
+				tc.repair(x)
+			} else {
+				cmd := exec.Command("sh", "-c", strings.Split(question, "`")[1])
+				cmd.Dir = x.root
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s: %v\n%s", question, err, out)
+				}
+			}
+			x.pass(x.node, askDue)
+			x.expect(d, domain.DossierConfirmed, domain.WaitNone, domain.SideEffectCommitted)
+			x.equal("open questions", len(x.asks(d, "")), 0)
+		})
+	}
+}
+
+// TestExternalLocalCauseChanges: each new cause replaces the question about the last one, also
+// for an item nobody wants any more.
+func TestExternalLocalCauseChanges(t *testing.T) {
+	x := newExternalDrill(t, "fake")
+	d := x.submitted(x.commit(x.main(), "a.txt=1"))
+	x.outside(x.effect(d), "merge", "squash")
+	dir := os.Getenv("TEUET_FAKE_PUBLISHER_DIR")
+	t.Setenv("TEUET_FAKE_PUBLISHER_DIR", "")
+	for range externalFailureLimit {
+		x.equal("publication", x.effect(d).State, domain.SideEffectSubmitted)
+		x.pass(x.node, askDue)
+	}
+	x.equal("reason", x.effect(d).Reason, "external_unreachable")
+	t.Setenv("TEUET_FAKE_PUBLISHER_DIR", dir)
+	testGit(t, x.root, "-c", "core.hooksPath=/dev/null", "branch", "-m", "main", "master")
+	x.pass(x.node, askDue)
+	asks := x.asks(d, "")
+	if len(asks) != 1 || !strings.Contains(asks[0].Question, "no branch main") {
+		t.Fatalf("questions = %+v, want one that names the branch", asks)
+	}
+
+	x.steer(d, domain.SteerCancel, domain.SteerPayload{})
+	x.pass(x.node, askDue)
+	x.pass(x.node, askDue)
+	asks = x.asks(d, domain.ExternalChangeAskPrefix)
+	if len(asks) != 1 || !strings.Contains(asks[0].Question, "no branch main") {
+		t.Fatalf("questions after cancelling = %+v, want one that names the branch", asks)
+	}
 }
 
 func TestExternalProbeRunsOnLandedCommit(t *testing.T) {

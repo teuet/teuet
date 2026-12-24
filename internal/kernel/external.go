@@ -260,7 +260,12 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 		}
 	}
 	landedUnwanted := change.Withdraw && (req.State == domain.SideEffectCommitted || strings.HasPrefix(req.Reason, merge.ReasonContentMismatch))
-	if change.Withdraw && (req.State == domain.SideEffectOutcomeUnknown || req.Reason == merge.ReasonWithdrawUnsupported) {
+	cause, local := nodeCause(req.Reason)
+	if change.Withdraw && local {
+		if err := c.askExternal(d, se, "confirm", cause, "acknowledge"); err != nil {
+			return domain.SideEffect{}, err
+		}
+	} else if change.Withdraw && (req.State == domain.SideEffectOutcomeUnknown || req.Reason == merge.ReasonWithdrawUnsupported) {
 		if err := c.askExternal(d, se, "close", fmt.Sprintf("Close the external change %s on %s yourself. The item no longer wants it, and teuet could not withdraw it.",
 			cmp.Or(req.ResultRef, se.ResultRef, string(se.OpID)), se.Target), "acknowledge"); err != nil {
 			return domain.SideEffect{}, err
@@ -282,7 +287,14 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 	submitted, unknown := req.State == domain.SideEffectSubmitted, req.State == domain.SideEffectOutcomeUnknown
 	if (submitted || unknown) && (se.State == req.State || submitted && se.State == domain.SideEffectFenceRejected) &&
 		(req.ResultRef == "" || req.ResultRef == se.ResultRef) {
-		return se, nil
+		before, wasLocal := nodeCause(se.Reason)
+		if !unknown || !local && !wasLocal || cause == before {
+			return se, nil
+		}
+		// The question named a cause that is gone; the new one is asked below.
+		if err := c.withdrawEffectAsks(se, outcomeUnknownAskPrefix); err != nil {
+			return se, err
+		}
 	}
 	if submitted {
 		req.Reason = ""
@@ -312,6 +324,17 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 		_, err = c.settle(d, "")
 	}
 	return next, err
+}
+
+// nodeCause returns the cause on the asking node that reason names, and its repair, as the ledger
+// keeps them.
+func nodeCause(reason string) (string, bool) {
+	cause, local := strings.CutPrefix(reason, merge.ReasonNodeCannotConfirm+": ")
+	if !local {
+		return "", false
+	}
+	cause, _ = domain.RedactText(cause)
+	return cause, true
 }
 
 // deliverExternal makes the content an external change holds the delivery of the item, so that it

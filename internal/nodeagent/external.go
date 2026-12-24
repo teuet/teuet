@@ -33,6 +33,15 @@ type externalWatch struct {
 	reported int64 // the last heartbeat started before other content was reported; its list may be out of date
 }
 
+// localFailure is a failure on this node, not of the outside place: its cause in plain words and
+// the command that repairs it. It names no path, because the ledger shows none.
+type localFailure struct {
+	error
+	cause string
+}
+
+func (f localFailure) Unwrap() error { return f.error }
+
 // publisherFor finds teuet-publisher-<name> on the node's own path for "<name>=<target>" and
 // starts the request a query needs. A place without a branch ref takes files: a query writes what
 // it holds into observe, an empty directory.
@@ -158,9 +167,21 @@ func (a *agent) askExternal(ctx context.Context) error {
 		}
 		if from > watch.reported && !a.now().Before(watch.next) {
 			answer, seconds, err := a.askPublisher(ctx, change)
+			if ctx.Err() != nil {
+				return nil // the node stops, which is no failure
+			}
 			watch.failures++
+			var local localFailure
+			if err != nil {
+				msg, _ := domain.RedactText(err.Error())
+				fmt.Fprintf(a.stderr(), "teuet node run: change %s of repository %s not confirmed: %s\n", cmp.Or(change.ExternalRef, string(change.OpID)), change.RepoID, msg)
+			}
 			if err == nil {
 				watch.failures = 0
+			} else if errors.As(err, &local) {
+				watch.failures = 0
+				answer = kernel.ResolveSideEffectRequest{State: domain.SideEffectOutcomeUnknown,
+					Reason: fmt.Sprintf("%s: Node %s cannot confirm the change: %s", merge.ReasonNodeCannotConfirm, a.cfg.NodeID, local.cause)}
 			} else if _, _, shared := domain.ParseSharedGit(change.PublishTo); !shared && change.PublishTo != "" && watch.failures >= externalFailureLimit {
 				answer = kernel.ResolveSideEffectRequest{State: domain.SideEffectOutcomeUnknown, Reason: "external_unreachable"}
 			} else {
@@ -241,9 +262,14 @@ func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) 
 		return answer, 0, err
 	}
 	defer removeTree(observe)
-	publisher, call, err := publisherFor(change.PublishTo, change.LocalRef, a.repoRoots()[change.RepoID], observe, change.OpID)
+	root := a.repoRoots()[change.RepoID]
+	publisher, call, err := publisherFor(change.PublishTo, change.LocalRef, root, observe, change.OpID)
 	if err != nil {
-		return answer, 0, err
+		name, _, _ := strings.Cut(change.PublishTo, "=")
+		return answer, 0, localFailure{err, fmt.Sprintf("it does not find the command teuet-publisher-%s. Install it on the PATH of the node, then restart the node.", name)}
+	}
+	if change.LocalRef != "" && root == "" {
+		return answer, 0, localFailure{fmt.Errorf("repository %q is not served", change.RepoID), noCheckout}
 	}
 	call.ExternalRef = change.ExternalRef
 	if change.Answers != nil {
@@ -264,6 +290,13 @@ func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) 
 	}
 	if err == nil {
 		answer, err = a.externalOutcome(ctx, call, change, reply)
+		if err != nil && !errors.As(err, new(localFailure)) {
+			cause := "it cannot compare the files found outside with the delivery. The log of the node names the error."
+			if change.LocalRef != "" {
+				cause = "it cannot compare the commit found outside with the delivery. Run `git fetch` in the checkout; the log of the node names the error."
+			}
+			err = localFailure{err, cause}
+		}
 	}
 	if unsupported && answer.State == domain.SideEffectSubmitted {
 		answer.Reason = merge.ReasonWithdrawUnsupported
@@ -335,16 +368,33 @@ func (a *agent) observedManifest(change kernel.ExternalChange, out *kernel.Resol
 	return err
 }
 
-// containLanded fast-forwards the local branch to landed unless it already contains it.
+const noCheckout = "it serves no protected checkout of the repository. Run `teuet repo add` in the checkout, then restart the node."
+
+// containLanded fast-forwards the local branch to landed unless it already contains it. The
+// repairs it names pass by teuet's own hook, which guards the branch.
 func containLanded(ctx context.Context, root, ref, landed string, opID domain.Hash) error {
+	branch := strings.TrimPrefix(ref, "refs/heads/")
+	const git = "git -c core.hooksPath=/dev/null"
 	tip, err := gitLine(ctx, root, "rev-parse", "--verify", ref+"^{commit}")
 	if err != nil {
-		return err
+		return localFailure{err, fmt.Sprintf("the checkout has no branch %s. Run there: `%s branch %s %s`", branch, git, domain.ShellQuote(branch), landed)}
 	}
 	if _, err := merge.RunGit(ctx, root, "merge-base", "--is-ancestor", landed, tip); err == nil {
 		return nil
 	}
-	return merge.UpdateProtectedRef(ctx, root, ref, tip, landed, opID, nil, func() error { return nil })
+	err = merge.UpdateProtectedRef(ctx, root, ref, tip, landed, opID, nil, func() error { return nil })
+	if err == nil {
+		return nil
+	}
+	cause := fmt.Sprintf("it cannot move the branch %s. Run in the checkout, on that branch: `%s merge --ff-only %s`", branch, git, landed)
+	if _, ahead := merge.RunGit(ctx, root, "merge-base", "--is-ancestor", tip, landed); ahead != nil {
+		cause = fmt.Sprintf("the branch %s has commits that did not land. Run in the checkout: `%s rebase %s %s`", branch, git, landed, domain.ShellQuote(branch))
+	} else if errors.Is(err, merge.ErrDirtyCheckout) {
+		cause = fmt.Sprintf("the checkout of the branch %s has uncommitted changes. Run there: `git stash --include-untracked`", branch)
+	} else if errors.Is(err, merge.ErrUnprotectedRepository) {
+		cause = noCheckout
+	}
+	return localFailure{err, cause}
 }
 
 // sameContent reports whether landed carries exactly the reviewed delivery, replayed onto what

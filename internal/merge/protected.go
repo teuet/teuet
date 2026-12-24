@@ -231,7 +231,7 @@ func UpdateProtectedRef(ctx context.Context, root, target, oldOID, newOID string
 		}
 		path, err := checkedOutWorktree(ctx, root, target, oldOID, newOID)
 		publication, _ := ctx.Value(publicationKey{}).(publication)
-		if publication.preserveDirtyCheckout && errors.Is(err, errDirtyCheckout) {
+		if publication.preserveDirtyCheckout && errors.Is(err, ErrDirtyCheckout) {
 			return nil
 		}
 		if err != nil || path == "" {
