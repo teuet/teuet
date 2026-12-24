@@ -65,7 +65,7 @@ func TestPostMergeRetryRunsOnMainHead(t *testing.T) {
 		}}}
 		cas := t.TempDir()
 		ag := New(Config{NodeID: "node-1", CASRoot: cas, RepoRoots: map[domain.ID]string{"repo-1": repo}},
-			client, nil, nil, nil, nil, plugin.NewCommandVerifier(cas), fixedClock{time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)})
+			client, nil, nil, nil, plugin.NewCommandVerifier(cas), fixedClock{time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)})
 		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
 			t.Fatalf("RunOnce = (%v, %v)", worked, err)
 		}

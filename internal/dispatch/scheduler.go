@@ -1779,7 +1779,7 @@ func sessionlessBackoff(n int) time.Duration {
 	return d
 }
 
-// ScopeRejectedText reports a broker validateScope failure carried in a receipt.
+// ScopeRejectedText reports a credential scope failure in a receipt of an earlier version.
 // The scope is a fixed configuration (repository and action are required); it is
 // not an expired credential and not a quota miss.
 func ScopeRejectedText(text string) bool {

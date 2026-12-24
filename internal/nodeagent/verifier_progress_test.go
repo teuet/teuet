@@ -30,7 +30,7 @@ func TestLeaseTrackingStartsWithoutProgress(t *testing.T) {
 		t.Run(delay.String(), func(t *testing.T) {
 			clock := fixedClock{at: baseTime.Add(delay)}
 			client := &fakeKernelClient{}
-			a := New(Config{NodeID: "node-1"}, client, nil, nil, nil, nil, nil, clock).(*agent)
+			a := New(Config{NodeID: "node-1"}, client, nil, nil, nil, nil, clock).(*agent)
 			run := domain.Run{ID: "run-1", LeaseEpoch: 1, LastEventAt: ptr(baseTime)}
 			defer a.trackLease(run)()
 			check := func(epoch int64) {
@@ -85,7 +85,7 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 			db, l0, eng := verifierProgressLedger(t, *pull.Run, clock)
 			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{pull}}
 			a := New(Config{NodeID: pull.Run.NodeID, HeartbeatInterval: time.Hour},
-				client, nil, nil, nil, nil, plugin.NewCommandVerifier(t.TempDir()), clock).(*agent)
+				client, nil, nil, nil, plugin.NewCommandVerifier(t.TempDir()), clock).(*agent)
 
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			done := make(chan struct{})

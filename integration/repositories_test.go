@@ -133,7 +133,7 @@ func newSeveralFixture(t *testing.T) *severalFixture {
 		RepoRoots: map[domain.ID]string{f.first: f.a.root, f.second: f.b.root},
 		Runtimes: []nodeagent.RuntimeSpec{{Name: m1Runtime, Command: "several", PoolID: "pool-both",
 			ModelCapabilities: fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh)}},
-	}, kernelClient{f: f.fleet, node: nodePrincipal(node.ID)}, f.rt, nil,
+	}, kernelClient{f: f.fleet, node: nodePrincipal(node.ID)}, f.rt,
 		nodeagent.NewGitWorktreeManager(t.TempDir()), f.runner(node.ID), plugin.NewCommandVerifier(cas), f.clock)
 	check(t, f.agent.Qualify(t.Context()))
 	return f

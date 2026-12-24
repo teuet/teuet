@@ -727,7 +727,7 @@ func (c *hostL3TestClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRe
 func TestRefusedHostRegistersOnce(t *testing.T) {
 	client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}, hostL3Err: kernel.ErrHostL3LeaseHeld}
 	cfg := Config{NodeID: "node", StateDir: t.TempDir(), HostL3: &HostL3Spec{Member: "alice", Runtime: "alpha"}, Stderr: new(bytes.Buffer)}
-	a := New(cfg, client, nil, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
+	a := New(cfg, client, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
 	for i := range 2 {
 		if err := a.sendHeartbeat(t.Context()); err != nil {
 			t.Fatal(err)
@@ -753,7 +753,7 @@ func TestHostedL3StartErrorIsLogged(t *testing.T) {
 		StateDir: t.TempDir(),
 		HostL3:   &HostL3Spec{Member: "alice", Runtime: "hapi", ExtraArgs: []string{"claude"}},
 		Stderr:   &stderr,
-	}, client, nil, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
+	}, client, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
 
 	var briefErr, launchErr error
 	ag.hostL3.brief = func(context.Context) (string, error) {
@@ -824,7 +824,7 @@ func TestHostedL3ZeroConcurrencyTakesNoWorkerLeases(t *testing.T) {
 		PollInterval:      5 * time.Millisecond,
 		HostL3:            &HostL3Spec{Member: "alice", Runtime: "hapi"},
 		Stderr:            &bytes.Buffer{},
-	}, client, nil, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
+	}, client, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
 	ag.hostL3.brief = func(context.Context) (string, error) { return "BRIEF", nil }
 	ag.hostL3.launchOverride = func(context.Context, string) error { return nil }
 	ag.hostL3.aliveOverride = func() bool { return true }
@@ -878,7 +878,7 @@ func TestHostedLeaseLossStopsOwnSession(t *testing.T) {
 			client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}}
 			spec := HostL3Spec{Member: "alice", Runtime: "/bin/sh", ExtraArgs: []string{"-c", "exec /bin/sleep 60"}}
 			cfg := Config{NodeID: "node", StateDir: t.TempDir(), HostL3: &spec, Stderr: &log}
-			a := New(cfg, client, nil, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
+			a := New(cfg, client, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
 			h := a.hostL3
 			h.brief = nil
 			beat := func(err error) *domain.HostedL3Report {
@@ -915,7 +915,7 @@ func TestHostedLeaseLossRetriesFinalUsage(t *testing.T) {
 	client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}}
 	cfg := Config{NodeID: "alice-node", StateDir: t.TempDir(),
 		HostL3: &HostL3Spec{Member: "alice", Runtime: "claude"}, Stderr: new(bytes.Buffer)}
-	a := New(cfg, client, nil, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
+	a := New(cfg, client, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
 	h := a.hostL3
 	h.brief = nil
 	h.launchOverride = func(context.Context, string) error { return nil }
@@ -1179,7 +1179,7 @@ func TestHostedSessionReceivesAuthorityFile(t *testing.T) {
 	client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}}
 	spec := HostL3Spec{Member: "alice", Runtime: "/bin/sh", ExtraArgs: []string{"-c", `printf '%s' "$TEUET_HOST_L3_MEMBER:$TEUET_L3_SESSION"`}}
 	cfg := Config{NodeID: "node", StateDir: filepath.Join(t.TempDir(), "alice's state"), HostL3: &spec}
-	h := New(cfg, client, nil, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent).hostL3
+	h := New(cfg, client, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent).hostL3
 	h.brief = nil
 	var path string
 	ambiguous := errors.New("launch interrupted")

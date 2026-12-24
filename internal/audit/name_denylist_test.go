@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +18,7 @@ func TestNameDenylistGuard(t *testing.T) {
 	t.Run("synthetic", func(t *testing.T) {
 		const name = "BobbyXample"
 		dirty := newDenylistTestRepo(t, "notes.txt", "Contact "+name+" for details.\n")
-		hits, err := ScanTrackedFilesForNames(dirty, []string{name})
+		hits, err := scanTrackedFilesForNames(dirty, []string{name})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -26,7 +27,7 @@ func TestNameDenylistGuard(t *testing.T) {
 		}
 
 		clean := newDenylistTestRepo(t, "notes.txt", "Contact someone else for details.\n")
-		hits, err = ScanTrackedFilesForNames(clean, []string{name})
+		hits, err = scanTrackedFilesForNames(clean, []string{name})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -48,7 +49,7 @@ func TestNameDenylistGuard(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		hits, err := ScanTrackedFilesForNames(strings.TrimSpace(string(root)), strings.Split(string(entries), "\n"))
+		hits, err := scanTrackedFilesForNames(strings.TrimSpace(string(root)), strings.Split(string(entries), "\n"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -56,6 +57,48 @@ func TestNameDenylistGuard(t *testing.T) {
 			t.Errorf("denylisted name found in: %v", hits)
 		}
 	})
+}
+
+// scanTrackedFilesForNames returns the repo-relative paths of the files tracked by the git
+// repository at root whose content contains any of names, case-insensitively. Blank names are
+// ignored, and so is a path git lists but no longer has on disk.
+func scanTrackedFilesForNames(root string, names []string) ([]string, error) {
+	var needles []string
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" {
+			needles = append(needles, strings.ToLower(name))
+		}
+	}
+	if len(needles) == 0 {
+		return nil, nil
+	}
+	cmd := exec.Command("git", "ls-files", "-z")
+	cmd.Dir = root
+	files, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	var hits []string
+	for _, file := range bytes.Split(files, []byte{0}) {
+		if len(file) == 0 {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(root, string(file)))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		content := strings.ToLower(string(data))
+		for _, needle := range needles {
+			if strings.Contains(content, needle) {
+				hits = append(hits, string(file))
+				break
+			}
+		}
+	}
+	return hits, nil
 }
 
 // newDenylistTestRepo creates a throwaway git repository with one tracked file and

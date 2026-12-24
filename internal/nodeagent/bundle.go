@@ -159,7 +159,7 @@ func (s *nodeStore) put(root string, presigner CASPresigner, digest domain.Hash,
 
 func (s *nodeStore) readStaged(root string, art domain.Artifact) ([]byte, error) {
 	data, err := readStagedArtifact(root, art)
-	if err == nil || s == nil {
+	if err == nil {
 		return data, err
 	}
 	s.mu.Lock()

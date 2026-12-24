@@ -238,7 +238,7 @@ Fields that show up on `teuet show`, `teuet status`, and `teuet metrics`:
 - **Merge authorization Ask.** The autonomy policy held a protected merge. Answer with `teuet ask answer --ask <ASK_ID> --option approve` (or `--option deny`); `teuet approve <dossier>` also records it.
 - **Stale node.** A node with no heartbeat for one lease TTL (120 s) is marked lost and leases no work. Restart `teuet node run` on it; a fresh heartbeat clears the mark. Check the result with `teuet team`.
 - **"several repositories are registered" when adding a dossier.** Name the target with `--repo-target`, or pass `--no-repo` for an item without an outside target: it delivers files and ends with its review and checks.
-- **Ask with root cause `merge_scope_rejected:`.** The broker rejected the credential scope of the merge. Fix the repository, action or branch grant, then revise the goal to try again.
+- **Ask with root cause `merge_scope_rejected:`.** A node of an earlier version refused the merge. Update the node, then revise the goal to try again.
 - **`budget_remaining_usd`.** Cost is observe-only: this is the remaining dollars of the team's rolling 24 h spend reference, shown for visibility only, and it never gates dispatch or holds a dossier. Meta and shadow runs are excluded from the total.
 
 ## License

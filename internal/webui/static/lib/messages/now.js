@@ -13,7 +13,6 @@ export const messages = {
   "inbox.count": { en: "{n} related notices", zh: "{n} 条相关通知" },
   "inbox.modelTier": { en: "No offered model meets the required tier ({n} affected)", zh: "没有可用模型达到所需等级（影响 {n} 个工作项）" },
   "inbox.conflict": { en: "Open steer conflict", zh: "待解决的指令冲突" },
-  "inbox.dissent": { en: "Recorded dissent", zh: "已记录的异议" },
   "inbox.closedAsk": { en: "This question was already answered", zh: "此问题已回答" },
   "inbox.missingAsk": { en: "This question was not found", zh: "未找到此问题" },
   "inbox.otherAsk": { en: "This question is addressed to someone else", zh: "此问题由其他人处理" },

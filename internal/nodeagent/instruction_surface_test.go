@@ -36,13 +36,12 @@ func TestReceiptRecordsInstructionSurfaceDigest(t *testing.T) {
 			PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
 		}},
 	}
-	ks := &fakeKeystore{}
 	wt := &fakeWorktrees{result: Worktree{Path: "/wt/d-1/run-1", CommonGitDir: "/repo/.git", Branch: "fleet/d-1/run-1"}}
 	ag := New(Config{
 		NodeID:    "node-1",
 		Runtimes:  []RuntimeSpec{{Name: "alice-runtime", Command: "cmd", PoolID: "pool-1"}},
 		RepoRoots: map[domain.ID]string{"repo-1": "/repo"},
-	}, client, host, ks, wt, nil, nil, fixedClock{baseTime})
+	}, client, host, wt, nil, nil, fixedClock{baseTime})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)

@@ -70,7 +70,7 @@ func TestNodeStartReapsRecordedOrphanGroup(t *testing.T) {
 	}
 
 	client := &fakeKernelClient{} // no run to lease: pulls is empty
-	ag := New(Config{NodeID: "node-1", StateDir: stateDir}, client, &fakeHost{}, nil, nil, nil, nil, fixedClock{baseTime})
+	ag := New(Config{NodeID: "node-1", StateDir: stateDir}, client, &fakeHost{}, nil, nil, nil, fixedClock{baseTime})
 
 	if processGroupAlive(pid) == false {
 		t.Fatal("test setup: orphan group should still be alive before RunOnce")
@@ -152,7 +152,7 @@ func TestRegistryRowRemovedOnNormalRunEnd(t *testing.T) {
 		NodeID:   "node-1",
 		StateDir: stateDir,
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-	}, client, host, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime})
+	}, client, host, nil, nil, nil, fixedClock{baseTime})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
@@ -218,7 +218,7 @@ func TestStartupReapSparesLiveNode(t *testing.T) {
 		t.Fatalf("record dead row: %v", err)
 	}
 
-	ag := New(Config{NodeID: "node-alice", StateDir: stateDir}, &fakeKernelClient{}, &fakeHost{}, nil, nil, nil, nil, fixedClock{baseTime})
+	ag := New(Config{NodeID: "node-alice", StateDir: stateDir}, &fakeKernelClient{}, &fakeHost{}, nil, nil, nil, fixedClock{baseTime})
 	if _, err := ag.RunOnce(t.Context()); err != nil {
 		t.Fatalf("RunOnce: %v", err)
 	}

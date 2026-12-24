@@ -36,7 +36,7 @@ func DiscoverRuntimes(ctx context.Context, host plugin.Host, candidates []Runtim
 				entry.Spec.Models = []string{model.Name}
 				entry.Spec.ModelCapabilities = []domain.ModelCapability{*model}
 			}
-			entry.ProbeResult, err = qualifyRuntime(ctx, host, rt, entry.Spec.probeRequest(nil))
+			entry.ProbeResult, err = qualifyRuntime(ctx, host, rt, entry.Spec.probeRequest())
 			_ = rt.Close()
 			entry.Qualified = err == nil
 			if err != nil {
@@ -48,8 +48,8 @@ func DiscoverRuntimes(ctx context.Context, host plugin.Host, candidates []Runtim
 	return results, ctx.Err()
 }
 
-func (spec RuntimeSpec) probeRequest(env map[string]string) plugin.ProbeRequest {
-	req := plugin.ProbeRequest{Env: env}
+func (spec RuntimeSpec) probeRequest() plugin.ProbeRequest {
+	var req plugin.ProbeRequest
 	if len(spec.Models) > 0 {
 		req.Model = spec.Models[0]
 	}

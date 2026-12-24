@@ -278,26 +278,6 @@ export function openSteerSheet(ctx, cell, view, scope, settled) {
   });
 }
 
-// A finding is acknowledged with one tap; dismissing it needs a reason, which L0 records with the decision.
-export function openFindingSheet(ctx, finding, action) {
-  const tone = action === "dismissed" ? "btn-danger" : "btn-primary";
-  return openActionSheet(ctx, {
-    key: `finding:${finding.id}:${action}`,
-    label: t(`action.finding.${action}`),
-    title: t("action.sheet.findingTitle", { action: t(`action.finding.${action}`), id: finding.id }),
-    facts: [
-      [t("action.fact.finding"), finding.id],
-      [t("action.fact.severity"), finding.severity || t("common.unavailable")],
-      [t("action.fact.category"), finding.category || t("common.unavailable")],
-      [t("action.fact.directive"), finding.recommended_action || t("common.unavailable")],
-    ],
-    weight: action === "dismissed" ? "reason" : "tap",
-    confirm: t(`action.finding.${action}`),
-    tone,
-    build: (reason) => act.findingRequest({ findingId: finding.id, action, reason }),
-  });
-}
-
 export function openBarAction(ctx, cell, view, name, settled) {
   return name === "approve" || name === "reject" ? openVerdictSheet(ctx, cell, view, name, settled) : openSteerSheet(ctx, cell, view, name, settled);
 }

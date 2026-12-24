@@ -875,7 +875,6 @@ type Queries interface {
 	// KnownHistory lists every version of the space's "what holds now" page.
 	KnownHistory(context.Context) ([]domain.KnownVersion, error)
 	WaitInbox(ctx context.Context, actor domain.Principal, req WaitInboxRequest) (domain.WaitInboxResult, error)
-	MineView(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.MineView, error)
 	AttentionView(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.AttentionView, error)
 	ExternalSnapshot(context.Context, SnapshotRequest) (domain.ExternalSnapshot, error)
 	ArtifactContent(ctx context.Context, sha256 domain.Hash) (domain.Artifact, []byte, error)

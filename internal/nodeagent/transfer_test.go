@@ -54,7 +54,7 @@ func TestThreeRoundsInOneWorktree(t *testing.T) {
 	ag := New(Config{
 		NodeID: "node-alice", StateDir: stateDir, RepoRoots: map[domain.ID]string{"repo-1": repo},
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-	}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+	}, client, host, wm, nil, nil, fixedClock{baseTime})
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestModelChangeMidWorkPreservesUncommittedAndTransferNote(t *testing.T) {
 			ag := New(Config{
 				NodeID: "node-bob", StateDir: stateDir, RepoRoots: map[domain.ID]string{"repo-1": repo},
 				Runtimes: []RuntimeSpec{{Name: "codex", Command: "cmd", PoolID: "pool-2"}},
-			}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+			}, client, host, wm, nil, nil, fixedClock{baseTime})
 			if err := ag.Qualify(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -246,7 +246,7 @@ func TestBundleRuntimeSwitchPreservesOutputAndTransferNote(t *testing.T) {
 			{Name: "claude", Command: "cmd-a", PoolID: "pool-a"},
 			{Name: "codex", Command: "cmd-b", PoolID: "pool-b"},
 		},
-	}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+	}, client, host, wm, nil, nil, fixedClock{baseTime})
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}

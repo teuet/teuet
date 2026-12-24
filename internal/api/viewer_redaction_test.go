@@ -243,7 +243,7 @@ func TestViewerResponsesAreRedacted(t *testing.T) {
 func (f *viewerRedactionFixture) paths() []string {
 	return []string{
 		"/api/v1/views/now", "/api/v1/views/goals", "/api/v1/views/board", "/api/v1/views/evolution",
-		"/api/v1/views/dossiers/" + string(f.dossierID), "/api/v1/views/mine", "/api/v1/views/attention",
+		"/api/v1/views/dossiers/" + string(f.dossierID), "/api/v1/views/attention",
 		"/api/v1/views/team", "/api/v1/views/efficiency",
 	}
 }

@@ -86,15 +86,6 @@ const arr = (v) => (Array.isArray(v) ? v : []);
 const missing = (name) => ({ name, reading: { unavailable: t('efficiency.audit.missing') } });
 const dash = '—';
 
-// One reference per dossier: its handle (mono link) first, short id as the fallback.
-function dossierRef(ctx, handles, id) {
-  const node = handles.get(id);
-  return el('span', { class: 'row wrap' },
-    dossierLink(ctx, id, node?.handle || shortID(id)),
-    node?.alias ? el('span', { class: 'muted mono' }, node.alias) : null,
-  );
-}
-
 const dossierChips = (ids, ctx, handles) =>
   el('span', { class: 'row wrap', 'data-named-dossiers': 'true' },
     ...ids.map((id) => dossierLink(ctx, id, handles.get(id)?.handle || shortID(id))));
@@ -612,12 +603,6 @@ function auditDetails(ah, asOf, ctx, handles, days, anyPrior) {
 }
 
 const fmtRatioX = (v) => `${fmtNum(v, 2)}×`;
-
-function listSection(name, title, sub, rows, emptyKey) {
-  return section(name, title, sub, rows.length === 0
-    ? renderEmptyState(t(emptyKey))
-    : el('div', { class: 'stack-sm', 'data-key': 'rows' }, ...rows));
-}
 
 // Per tier: samples, expected working time and tokens, and how far the p95 overruns them.
 function predictabilitySection(rows, ctx, handles) {

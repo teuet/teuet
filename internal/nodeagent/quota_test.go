@@ -66,7 +66,7 @@ func TestReserveIsSubtractedFromProbe(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &fakeKernelClient{}
-			ag := New(Config{NodeID: "node-alice"}, client, nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+			ag := New(Config{NodeID: "node-alice"}, client, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
 			rt := &fakeRuntime{probeResp: plugin.ProbeResponse{
 				OK: true, RemainingPercent: tc.percent, RemainingUnits: tc.units, CapacityUnits: tc.capacity, QuotaUnavailable: tc.unavailable,
 			}}
@@ -104,7 +104,7 @@ func TestReserveExhaustsAndRecovers(t *testing.T) {
 	})
 	check(err)
 	client := quotaProbeClient{fakeKernelClient: &fakeKernelClient{}, service: svc, node: node}
-	agent := New(Config{NodeID: node.ID}, client, nil, nil, nil, nil, nil, clock).(*agent)
+	agent := New(Config{NodeID: node.ID}, client, nil, nil, nil, nil, clock).(*agent)
 	reset := baseTime.Add(time.Hour)
 	alice := RuntimeSpec{Name: "fake", PoolID: "pool-alice", Models: []string{"fake-mid"}, Reserve: new(10.0)}
 	bob := RuntimeSpec{Name: "fake", PoolID: "pool-bob", Models: alice.Models}
@@ -181,7 +181,7 @@ func TestQualificationQuotaFailureIsNotCredentialFailure(t *testing.T) {
 		}},
 	}
 	client := &fakeKernelClient{}
-	ag := New(Config{NodeID: "node-a", Runtimes: []RuntimeSpec{spec}}, client, host, nil, nil, nil, nil, fixedClock{baseTime})
+	ag := New(Config{NodeID: "node-a", Runtimes: []RuntimeSpec{spec}}, client, host, nil, nil, nil, fixedClock{baseTime})
 	if err := ag.Qualify(t.Context()); err == nil {
 		t.Fatal("quota-exhausted runtime qualified")
 	}
@@ -224,7 +224,7 @@ func TestReserveOfHundredTakesNoWork(t *testing.T) {
 			}
 			client := &fakeKernelClient{}
 			ag := New(Config{NodeID: "node-alice", NodeConfig: config, ConfigFile: path, Stderr: io.Discard},
-				client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
+				client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
 
 			// reports returns how often the pool of alice was reported, and the last report.
 			reports := func() (n int, last kernel.ReportProbeRequest) {
@@ -313,7 +313,7 @@ func TestReserveOfHundredTakesNoWork(t *testing.T) {
 func TestReserveOfHundredDuringProbe(t *testing.T) {
 	client := &fakeKernelClient{}
 	alice := RuntimeSpec{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}
-	ag := New(Config{NodeID: "node-alice", Runtimes: []RuntimeSpec{alice}}, client, &fakeHost{}, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+	ag := New(Config{NodeID: "node-alice", Runtimes: []RuntimeSpec{alice}}, client, &fakeHost{}, nil, nil, nil, fixedClock{baseTime}).(*agent)
 	err := ag.unlessReserved(t.Context(), "alice", func() error {
 		reserved := alice
 		reserved.Reserve = new(100.0)

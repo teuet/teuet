@@ -731,16 +731,6 @@ const ChangedPathsField = "changed_paths"
 // FileStatsField names the run_completed change that records per-file numstat for a delivery.
 const FileStatsField = "file_stats"
 
-// DeliveredFileStats returns the per-file numstat recorded for the current delivery, or nil when absent.
-func DeliveredFileStats(ctx context.Context, tx store.Reader, d domain.Dossier) ([]domain.FileStat, error) {
-	raw, err := deliveryChange(ctx, tx, d, FileStatsField)
-	if raw == nil || err != nil {
-		return nil, err
-	}
-	var stats []domain.FileStat
-	return stats, json.Unmarshal(raw, &stats)
-}
-
 // DeliveredPaths returns the paths the current delivery changed, or nil when unknown. The
 // scheduler uses this to narrow a queued merge run's path claim to what it actually changed;
 // the dossier wait projection reuses it so a reported path conflict matches (SPEC §4.9).

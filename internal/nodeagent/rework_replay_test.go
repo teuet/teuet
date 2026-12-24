@@ -84,7 +84,7 @@ func TestReworkStartsFromEarlierDelivery(t *testing.T) {
 		ag := New(Config{
 			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+		}, client, host, wm, nil, nil, fixedClock{baseTime})
 
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
@@ -191,7 +191,7 @@ func TestReworkStartsFromEarlierDelivery(t *testing.T) {
 		ag := New(Config{
 			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+		}, client, host, wm, nil, nil, fixedClock{baseTime})
 
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
@@ -265,7 +265,7 @@ func TestReworkStartsFromEarlierDelivery(t *testing.T) {
 		ag := New(Config{
 			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+		}, client, host, wm, nil, nil, fixedClock{baseTime})
 
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
@@ -328,7 +328,7 @@ func TestReworkWithoutEarlierCommitStartsFromMain(t *testing.T) {
 		ag := New(Config{
 			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+		}, client, host, wm, nil, nil, fixedClock{baseTime})
 
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
@@ -418,7 +418,7 @@ func TestReworkWithoutEarlierCommitStartsFromMain(t *testing.T) {
 		ag := New(Config{
 			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+		}, client, host, wm, nil, nil, fixedClock{baseTime})
 
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)

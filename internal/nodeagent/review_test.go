@@ -92,7 +92,7 @@ func TestReviewWorkspaceOfSeveralRepositories(t *testing.T) {
 				DeliverySHA256s: commits, ReviewArtifact: manifest, ChangedPaths: []string{"1-app/main.go", "2-app/main.go"},
 			}}}
 			ag := New(Config{NodeID: "node", CASRoot: casRoot, RepoRoots: tc.roots, Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}}},
-				client, host, nil, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
+				client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
 			if err := ag.Qualify(t.Context()); err != nil {
 				t.Fatal(err)
 			}

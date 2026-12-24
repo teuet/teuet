@@ -112,7 +112,7 @@ func newTransferAgent(t *testing.T, f *fleet, nodeID domain.ID, roots map[domain
 			Command:           "in-process",
 			ModelCapabilities: fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh),
 		}},
-	}, client, rt, nil, nodeagent.NewGitWorktreeManager(t.TempDir()), f.runner(nodeID), plugin.NewCommandVerifier(cas), f.clock)
+	}, client, rt, nodeagent.NewGitWorktreeManager(t.TempDir()), f.runner(nodeID), plugin.NewCommandVerifier(cas), f.clock)
 	check(t, ag.Qualify(f.ctx()))
 	return ag
 }

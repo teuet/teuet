@@ -113,7 +113,7 @@ func TestNodeStoreFallbackReadWriteAndWrongHash(t *testing.T) {
 			CASPresigner: presigner, HTTPClient: httpClient,
 			RepoRoots: map[domain.ID]string{"repo-1": repo},
 			Runtimes:  []RuntimeSpec{{Name: "fake", Command: "fake"}},
-		}, client, host, nil, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
+		}, client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatalf("Qualify: %v", err)
 		}

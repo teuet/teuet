@@ -67,7 +67,7 @@ func (n *bundleNode) run(t *testing.T, role domain.RunRole, pull kernel.PullLeas
 	ag := New(Config{
 		NodeID: "node", CASRoot: n.cas, RepoRoots: map[domain.ID]string{"repo": filepath.Join(t.TempDir(), "unused")},
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
-	}, n.client, host, nil, worktrees, nil, plugin.NewCommandVerifier(n.cas), fixedClock{baseTime})
+	}, n.client, host, worktrees, nil, plugin.NewCommandVerifier(n.cas), fixedClock{baseTime})
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +345,7 @@ func TestRefusedReceiptEndsRun(t *testing.T) {
 			client := refusingClient{&fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &domain.Run{
 				ID: "run", DossierID: ptr(domain.ID("dossier")), Role: role, Runtime: "fake", LeaseEpoch: 3,
 			}}}}}
-			ag := New(Config{NodeID: "node", CASRoot: t.TempDir(), Stderr: &log}, client, &fakeHost{}, nil, nil, nil, nil, fixedClock{baseTime})
+			ag := New(Config{NodeID: "node", CASRoot: t.TempDir(), Stderr: &log}, client, &fakeHost{}, nil, nil, nil, fixedClock{baseTime})
 			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil || len(client.receipts) != 2 {
 				t.Fatalf("RunOnce = %v, %v, receipts = %+v, want the refused and the failed one", worked, err, client.receipts)
 			}
@@ -425,7 +425,7 @@ func TestRefusedReceiptPreservesSessionUsageScope(t *testing.T) {
 	// must survive into the fallback so L0 records only the 100k difference.
 	run2 := insertRun("run-2", 1)
 	var log strings.Builder
-	ag := New(Config{NodeID: "node-alice", CASRoot: t.TempDir(), Stderr: &log}, directLedgerClient{fakeKernelClient: &fakeKernelClient{}, svc: svc, node: nodeAct}, &fakeHost{}, nil, nil, nil, nil, clock).(*agent)
+	ag := New(Config{NodeID: "node-alice", CASRoot: t.TempDir(), Stderr: &log}, directLedgerClient{fakeKernelClient: &fakeKernelClient{}, svc: svc, node: nodeAct}, &fakeHost{}, nil, nil, nil, clock).(*agent)
 	missing := domain.Hash("deadbeef")
 	if err := ag.recordReceipt(ctx, kernel.RunReceipt{
 		RunID: run2.ID, LeaseEpoch: 1, Outcome: domain.RunSucceeded,

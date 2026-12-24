@@ -122,7 +122,7 @@ func TestDispatchChoosesEffortAndAdapterReceivesIt(t *testing.T) {
 	ag := nodeagent.New(nodeagent.Config{
 		NodeID:   node.ID,
 		Runtimes: []nodeagent.RuntimeSpec{spec},
-	}, client, recordingPluginHost{rt: rt}, stubKeystore{}, nodeagent.NewGitWorktreeManager(t.TempDir()), stubMergeRunner{}, stubVerifier{}, clock)
+	}, client, recordingPluginHost{rt: rt}, nodeagent.NewGitWorktreeManager(t.TempDir()), stubMergeRunner{}, stubVerifier{}, clock)
 
 	if err := ag.Qualify(ctx); err != nil {
 		t.Fatalf("Qualify: %v", err)

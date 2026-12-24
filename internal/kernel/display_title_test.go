@@ -39,15 +39,12 @@ func TestEveryViewUsesTheDisplayTitle(t *testing.T) {
 		got["attention"] = it.Title
 	}
 	got["team steer"] = teamSteer(domain.Steer{DossierID: d.ID}, d).DossierTitle
-	for _, row := range unwrap(f.svc.MineView(ctx, owner, owner.ID))(t).YourActive {
-		got["mine"] = row.Title
-	}
 	eff := unwrap(f.svc.EfficiencyView(ctx, domain.TimeRange{From: f.clock.at.Add(-time.Hour), To: f.clock.at.Add(time.Hour)}))(t)
 	for _, row := range eff.DossierCosts {
 		got["efficiency dossier cost"] = row.Title
 	}
 
-	for _, view := range []string{"now active run", "board", "goals", "team steer", "mine", "efficiency dossier cost"} {
+	for _, view := range []string{"now active run", "board", "goals", "team steer", "efficiency dossier cost"} {
 		equal(t, view+" title", got[view], want)
 	}
 }

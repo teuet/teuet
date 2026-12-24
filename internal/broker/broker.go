@@ -1,23 +1,18 @@
-// Package broker implements credential pool circuits, active probe classification,
-// and the secret-isolating keystore port (SPEC §8.1, §8.5, §9.1).
+// Package broker implements credential pool circuits and active probe classification
+// (SPEC §8.1, §8.5).
 package broker
 
 import (
-	"context"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// Defaults govern live pool probes, failover backoff, and node-local handle lifetime
-// (SPEC §8.1, §8.5, §9.1, Appendix A). Each new lease mints a new handle.
+// Defaults govern live pool probes and failover backoff (SPEC §8.1, §8.5, Appendix A).
 const (
-	ProbeInterval   = 10 * time.Minute
-	BackoffBase     = 2 * time.Second
-	BackoffCap      = 5 * time.Minute
-	HandleTTL       = time.Hour
-	ActionMerge     = "merge"
-	FleetBranchGlob = "fleet/*"
+	ProbeInterval = 10 * time.Minute
+	BackoffBase   = 2 * time.Second
+	BackoffCap    = 5 * time.Minute
 )
 
 // Reasons a quota reading is unavailable (SPEC §1.3 K7).
@@ -25,36 +20,6 @@ const (
 	WaitProbeStale   = "probe_stale"
 	WaitProbeMissing = "probe_missing"
 )
-
-// Scope restricts a minted credential handle to one repository and action (SPEC §9.1, §9.6).
-type Scope struct {
-	RepoID     domain.ID
-	Action     string
-	BranchGlob string
-}
-
-// Handle is an opaque short-lived credential reference handed to a node for child-process env injection.
-// Secret values never cross into the kernel, ledger, logs, or audit rows (SPEC §1.3 K5, §9.1).
-type Handle struct {
-	ID        domain.ID
-	PoolID    domain.ID
-	EnvVar    string
-	ExpiresAt time.Time
-}
-
-// Keystore isolates long-lived vendor and repository secrets outside the kernel and worker shells (SPEC §9.1).
-// Mint returns an opaque Handle; EnvForHandle resolves scoped child-process env vars strictly on the owning node.
-type Keystore interface {
-	Mint(ctx context.Context, poolID domain.ID, scope Scope, now time.Time) (Handle, error)
-	EnvForHandle(ctx context.Context, handleID domain.ID) (map[string]string, error)
-	Revoke(ctx context.Context, handleID domain.ID) error
-}
-
-// NewLocalKeystore constructs an in-process node-side keystore that never exposes secret values across L0 APIs (SPEC §1.3 K5, §9.1).
-// Long-lived material is registered with InstallPool on the returned store. The kernel must not call EnvForHandle.
-func NewLocalKeystore(ids domain.IDGenerator) Keystore {
-	return newLocalKeystore(ids)
-}
 
 // ProbeInput supplies the raw result of one scheduled live pool probe (SPEC §8.1).
 type ProbeInput struct {

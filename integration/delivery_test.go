@@ -292,7 +292,7 @@ func TestM1MultiRepoDelivery(t *testing.T) {
 	}
 	client := kernelClient{f: f, node: nodePrincipal(node.ID)}
 	agent := nodeagent.New(nodeagent.Config{NodeID: node.ID, CASRoot: cas,
-		RepoRoots: map[domain.ID]string{a.ID: first.root, b.ID: second.root}}, client, nil, nil,
+		RepoRoots: map[domain.ID]string{a.ID: first.root, b.ID: second.root}}, client, nil,
 		nodeagent.NewGitWorktreeManager(t.TempDir()), f.runner(node.ID), plugin.NewCommandVerifier(cas), f.clock)
 	// Command checks gate publication: the verifier checks both worker commits first.
 	worked, err := agent.RunOnce(f.ctx())

@@ -46,7 +46,7 @@ func hostForTest(change string) int {
 	if err == nil {
 		var brief string
 		a := New(Config{CLITarget: []string{"--home", "/host"}, NodeConfig: NodeConfig{HostL3: &HostL3Spec{Member: "alice", Runtime: "claude"}}},
-			&fakeKernelClient{}, nil, nil, nil, nil, nil, nil).(*agent)
+			&fakeKernelClient{}, nil, nil, nil, nil, nil).(*agent)
 		brief, err = a.hostL3.brief(context.Background())
 		fmt.Print(brief)
 	}

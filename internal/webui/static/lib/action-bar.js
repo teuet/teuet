@@ -64,7 +64,6 @@ const FIELD = {
   info: { label: "opt.note", required: true },
   priority: { label: "opt.value", required: true, number: true },
 };
-export const needsField = (name) => name in FIELD;
 
 // askInput opens the field in the item's footer, focuses it and resolves {reason, value} on send, null on cancel.
 export function askInput(ctx, item, name) {

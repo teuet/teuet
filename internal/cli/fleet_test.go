@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/api"
-	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -658,16 +657,6 @@ func (h stubPluginHost) QualifyRuntime(context.Context, plugin.Runtime, plugin.P
 	return plugin.ProbeSuiteResult{Passed: true, WorkspaceWrite: true, CompoundCommand: true, GitCommit: true, ReceiptDelivery: true, SessionCaptured: true}, nil
 }
 
-type stubKeystore struct{}
-
-func (stubKeystore) Mint(_ context.Context, poolID domain.ID, _ broker.Scope, now time.Time) (broker.Handle, error) {
-	return broker.Handle{ID: "h-1", PoolID: poolID, ExpiresAt: now.Add(time.Hour)}, nil
-}
-func (stubKeystore) EnvForHandle(context.Context, domain.ID) (map[string]string, error) {
-	return map[string]string{"FAKE_HANDLE": "h-1"}, nil
-}
-func (stubKeystore) Revoke(context.Context, domain.ID) error { return nil }
-
 type stubMergeRunner struct{}
 
 func (stubMergeRunner) Execute(context.Context, string, domain.ID, int64, domain.ID, merge.Candidate) (merge.RunResult, error) {
@@ -712,7 +701,6 @@ func TestNodeRunEndToEndOverSocket(t *testing.T) {
 				{Exit: &plugin.ExitEvent{Code: 0}},
 			}}}
 		},
-		newKeystore:  func(domain.IDGenerator) broker.Keystore { return stubKeystore{} },
 		newWorktrees: func(string) nodeagent.WorktreeManager { return nil },
 		newMerge:     func(nodeagent.KernelClient) merge.Runner { return stubMergeRunner{} },
 		newVerifier:  func(string) plugin.Verifier { return stubVerifier{} },
@@ -748,7 +736,6 @@ func TestNodeRunRejectsUnregisteredRepoID(t *testing.T) {
 			return newSocketKernelClient(filepath.Dir(cfg.UnixSocket), cfg.Token), nil
 		},
 		newHost:      func() plugin.Host { return stubPluginHost{rt: &stubPluginRT{}} },
-		newKeystore:  func(domain.IDGenerator) broker.Keystore { return stubKeystore{} },
 		newWorktrees: func(string) nodeagent.WorktreeManager { return nil },
 		newMerge:     func(nodeagent.KernelClient) merge.Runner { return stubMergeRunner{} },
 		newVerifier:  func(string) plugin.Verifier { return stubVerifier{} },
@@ -798,7 +785,6 @@ func TestNodeRunRepoAcceptsShortID(t *testing.T) {
 				{Exit: &plugin.ExitEvent{Code: 0}},
 			}}}
 		},
-		newKeystore:  func(domain.IDGenerator) broker.Keystore { return stubKeystore{} },
 		newWorktrees: func(string) nodeagent.WorktreeManager { return nil },
 		newMerge:     func(nodeagent.KernelClient) merge.Runner { return stubMergeRunner{} },
 		newVerifier:  func(string) plugin.Verifier { return stubVerifier{} },

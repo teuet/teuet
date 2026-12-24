@@ -192,11 +192,37 @@ func buildAttentionView(dossiers []domain.Dossier, krs []domain.KeyResult, asks 
 				view.Idle.Running++
 			}
 		}
-		if landed := recentlyDelivered(dossiers, at); len(landed) > 0 {
-			view.Idle.LastLanded = &landed[0]
-		}
+		view.Idle.LastLanded = lastLanded(dossiers, at)
 	}
 	return view
+}
+
+const landedWindow = 72 * time.Hour
+
+// lastLanded is the dossier delivered or confirmed last in the whole space, or nil when none was within the window.
+func lastLanded(dossiers []domain.Dossier, at time.Time) *domain.LandedRow {
+	var last *domain.LandedRow
+	for _, d := range dossiers {
+		var when time.Time
+		switch {
+		case d.State == domain.DossierConfirmed && d.ConfirmedAt != nil:
+			when = *d.ConfirmedAt
+		case d.State == domain.DossierDelivered && d.Delivery != nil:
+			when = d.Delivery.DeliveredAt
+		default:
+			continue
+		}
+		if when.Before(at.Add(-landedWindow)) || when.After(at) ||
+			last != nil && cmp.Or(last.Since.Compare(when), cmp.Compare(d.ID, last.DossierID)) >= 0 {
+			continue
+		}
+		last = &domain.LandedRow{DossierID: d.ID, Handle: d.Handle.Handle, Alias: d.Alias, Goal: d.Intent.Goal, Title: d.DisplayTitle(), State: d.State, WaitingOn: d.WaitingOn, Since: when, Owner: d.Owner}
+	}
+	return last
+}
+
+func terminal(s domain.DossierState) bool {
+	return s == domain.DossierConfirmed || s == domain.DossierCancelled
 }
 
 // krWork tallies one Key Result's non-cancelled, non-folded items for krLandedItems.

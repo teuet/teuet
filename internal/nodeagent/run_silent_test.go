@@ -90,7 +90,7 @@ func TestFreshSessionReusesWorktree(t *testing.T) {
 	ag := New(Config{
 		NodeID: "node-1", RepoRoots: map[domain.ID]string{"repo-1": repo},
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-	}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+	}, client, host, wm, nil, nil, fixedClock{baseTime})
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestStoppedWorkerReportsItsCommit(t *testing.T) {
 		ag := New(Config{
 			NodeID: "node-1", CASRoot: cas, RepoRoots: map[domain.ID]string{"repo-1": repo},
 			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-		}, client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
+		}, client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
 		}

@@ -104,7 +104,6 @@ type agent struct {
 	cfg         Config
 	client      KernelClient
 	host        plugin.Host
-	keystore    broker.Keystore
 	worktrees   WorktreeManager
 	mergeRunner merge.Runner
 	verifier    plugin.Verifier
@@ -229,12 +228,11 @@ type poolProbeWake struct {
 	busy    chan struct{} // held by guardPool
 }
 
-// New constructs a pull-only node agent over injected client, plugin host, keystore, worktree, merge, and verifier ports (SPEC §4.1, §12.2).
+// New constructs a pull-only node agent over injected client, plugin host, worktree, merge, and verifier ports (SPEC §4.1, §12.2).
 func New(
 	cfg Config,
 	client KernelClient,
 	host plugin.Host,
-	keystore broker.Keystore,
 	worktrees WorktreeManager,
 	mergeRunner merge.Runner,
 	verifier plugin.Verifier,
@@ -274,7 +272,6 @@ func New(
 		cfg:                cfg,
 		client:             client,
 		host:               host,
-		keystore:           keystore,
 		worktrees:          worktrees,
 		mergeRunner:        mergeRunner,
 		verifier:           verifier,
@@ -553,13 +550,7 @@ func (a *agent) startQualified(ctx context.Context, spec RuntimeSpec) error {
 // qualifyAdapter runs the qualification probe suite on a started adapter. On a failure it
 // reports the failed pool, closes the adapter and returns the pool's circuit retry time, if any.
 func (a *agent) qualifyAdapter(ctx context.Context, spec RuntimeSpec, rt plugin.Runtime) (*time.Time, error) {
-	env, revoke, err := a.mintProbeEnv(ctx, spec.PoolID)
-	if err != nil {
-		_ = rt.Close()
-		return nil, fmt.Errorf("mint probe credentials: %w", err)
-	}
-	result, err := qualifyRuntime(ctx, a.host, rt, spec.probeRequest(env))
-	revoke()
+	result, err := qualifyRuntime(ctx, a.host, rt, spec.probeRequest())
 	if err == nil {
 		return nil, nil
 	}
@@ -707,27 +698,18 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 	if failure != nil && failure.Class == plugin.ErrorQuota {
 		resp = plugin.ProbeResponse{Error: failure, RemainingPercent: new(0.0), ResetsAt: failure.RetryAt}
 	} else if rt != nil {
-		env, revoke, err := a.mintProbeEnv(probeCtx, spec.PoolID)
-		if err != nil {
-			if probeCtx.Err() == nil {
-				return nil, fmt.Errorf("mint probe credentials for pool %s: %w", spec.PoolID, err)
+		probe := spec.probeRequest()
+		resp, probeErr = rt.Probe(probeCtx, probe)
+		if probeErr == nil && !resp.OK && resp.Error != nil && resp.Error.Class == plugin.ErrorAuth {
+			// SPEC §8.1: before the kernel ever sees this auth failure, try the adapter's
+			// own non-interactive login. If it recovers on its own, re-probe and report
+			// that instead, so no device-login Ask is ever opened.
+			if a.recoverAuthFailure(probeCtx, rt, nil, spec.PoolID) {
+				resp, probeErr = rt.Probe(probeCtx, probe)
 			}
+		}
+		if probeCtx.Err() != nil {
 			probeErr = probeCtx.Err()
-		} else {
-			defer revoke()
-			probe := spec.probeRequest(env)
-			resp, probeErr = rt.Probe(probeCtx, probe)
-			if probeErr == nil && !resp.OK && resp.Error != nil && resp.Error.Class == plugin.ErrorAuth {
-				// SPEC §8.1: before the kernel ever sees this auth failure, try the adapter's
-				// own non-interactive login. If it recovers on its own, re-probe and report
-				// that instead, so no device-login Ask is ever opened.
-				if a.recoverAuthFailure(probeCtx, rt, env, spec.PoolID) {
-					resp, probeErr = rt.Probe(probeCtx, probe)
-				}
-			}
-			if probeCtx.Err() != nil {
-				probeErr = probeCtx.Err()
-			}
 		}
 	} else {
 		probeErr = errors.New("adapter unavailable")
@@ -1072,41 +1054,6 @@ func (a *agent) stopServingUnprotected(ctx context.Context, id domain.ID, root s
 	if err := a.reportDeclaration(ctx); err != nil {
 		a.recordConfigError(nil, false, err)
 	}
-}
-
-func (a *agent) mintProbeEnv(ctx context.Context, poolID domain.ID) (map[string]string, func(), error) {
-	repos := a.allowedRepos()
-	if len(repos) == 0 {
-		// A repo-less probe can use the adapter's own authentication.
-		return a.mintEnv(ctx, "", broker.Scope{})
-	}
-	return a.mintEnv(ctx, poolID, broker.Scope{RepoID: repos[0], Action: "probe"})
-}
-
-func (a *agent) mintEnv(ctx context.Context, poolID domain.ID, scope broker.Scope) (map[string]string, func(), error) {
-	noop := func() {}
-	if a.keystore == nil || poolID == "" {
-		return map[string]string{}, noop, nil
-	}
-	handle, err := a.keystore.Mint(ctx, poolID, scope, a.clock.Now().UTC())
-	if errors.Is(err, broker.ErrUnknownPool) {
-		// No material registered for this pool on this node: the adapter uses its own authentication.
-		return map[string]string{}, noop, nil
-	}
-	if err != nil {
-		return nil, noop, err
-	}
-	revoke := func() {
-		_ = a.keystore.Revoke(context.WithoutCancel(ctx), handle.ID)
-	}
-	env, err := a.keystore.EnvForHandle(ctx, handle.ID)
-	if err != nil {
-		revoke()
-		return nil, noop, err
-	}
-	copied := make(map[string]string, len(env))
-	maps.Copy(copied, env)
-	return copied, revoke, nil
 }
 
 // RunOnce pulls and executes at most one leased run (SPEC §4.1).
@@ -1808,26 +1755,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 
 	poolID := cmp.Or(run.PoolID, spec.PoolID)
-	scope := broker.Scope{RepoID: repoID, Action: string(run.Role)}
-	if isShadow {
-		scope.Action = "shadow"
-	} else if run.Role == domain.RunWorker {
-		scope.BranchGlob = cmp.Or(wt.Branch, "fleet/*")
-	}
-	// A run with no repository does not guess one: minting for any configured repository
-	// would authorize the wrong one. An empty pool skips the broker (mintEnv).
-	mintPool := poolID
-	if scope.RepoID == "" {
-		mintPool = ""
-	}
-	env, revoke, err := a.mintEnv(ctx, mintPool, scope)
-	if err != nil {
-		return credentialFailure("run", err)
-	}
-	defer revoke()
-
-	env["TMPDIR"] = tmpDir
-	env["GOTMPDIR"] = tmpDir
+	env := map[string]string{"TMPDIR": tmpDir, "GOTMPDIR": tmpDir}
 	maps.Copy(env, a.cpuEnv())
 	setDefaultEnv(env, "GIT_TERMINAL_PROMPT", "0")
 	a.mu.Lock()
@@ -3184,17 +3112,6 @@ func refusedRuntime(runtime string, nodeID domain.ID) kernel.RunReceipt {
 		Outcome:      domain.RunCancelled,
 		ErrorMessage: fmt.Sprintf("runtime %q is not qualified on node %s; returning to queue", runtime, nodeID),
 	}
-}
-
-func credentialFailure(action string, err error) kernel.RunReceipt {
-	// A broker scope rejection is a fixed configuration error (empty repository
-	// or action). It is not an expired credential, so it must not open the pool
-	// circuit or be retried as quota.
-	class := plugin.ErrorAuth
-	if errors.Is(err, broker.ErrScopeRejected) {
-		class = plugin.ErrorEnvironment
-	}
-	return kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: string(class), ErrorMessage: fmt.Sprintf("mint %s credentials: %v", action, err)}
 }
 
 func failReceipt(receipt *kernel.RunReceipt, class plugin.ErrorClass, format string, args ...any) {

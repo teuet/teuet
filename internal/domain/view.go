@@ -882,35 +882,6 @@ type ReclaimReceipt struct {
 	GraceUntil    time.Time    `json:"grace_until"`
 }
 
-// MineRow is one dossier on the operator's personal landing: the Goals-node facts a row needs plus why it is listed.
-// Deadline is set only when an open Ask addressed to the operator names this dossier; Since is the Ask open time
-// or the dossier's last event, so urgency and age are L0 facts (K4).
-type MineRow struct {
-	DossierID ID           `json:"dossier_id"`
-	Handle    string       `json:"handle"`
-	Alias     string       `json:"alias,omitempty"`
-	Goal      string       `json:"goal"`
-	Title     string       `json:"title"`
-	State     DossierState `json:"state"`
-	WaitingOn WaitingOn    `json:"waiting_on"`
-	AskID     *ID          `json:"ask_id,omitempty"`
-	Deadline  *time.Time   `json:"deadline,omitempty"`
-	Since     time.Time    `json:"since"`
-	Owner     ID           `json:"owner,omitempty"`
-}
-
-// MineView is the per-operator Dossier landing: dossiers waiting on this operator, most urgent first, and the
-// non-terminal dossiers the operator owns. Both lists are derived and ordered by L0 (SPEC §14.1).
-type MineView struct {
-	ContractVersion int       `json:"contract_version"`
-	AsOf            time.Time `json:"as_of"`
-	Owner           ID        `json:"owner"`
-	AwaitingYou     []MineRow `json:"awaiting_you"`
-	YourActive      []MineRow `json:"your_active"`
-	// RecentlyDelivered lists the fleet's last delivered or confirmed dossiers (Since = that time), newest first.
-	RecentlyDelivered []MineRow `json:"recently_delivered"`
-}
-
 // WaitNotice is a remark, a transfer or words to the supervisor delivered to the owner's side by WaitInbox (SPEC §7.4).
 type WaitNotice struct {
 	Kind      string    `json:"kind"` // "remark", "transfer", an Ask event, or "word" or "request" to the supervisor

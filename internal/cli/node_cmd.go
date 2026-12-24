@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/api"
-	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/inbox"
@@ -89,7 +88,6 @@ func formatTeamNode(node domain.NodeStatus) string {
 type nodeRunDeps struct {
 	newClient    func(api.ClientConfig) (nodeagent.KernelClient, error)
 	newHost      func() plugin.Host
-	newKeystore  func(ids domain.IDGenerator) broker.Keystore
 	newWorktrees func(baseDir string) nodeagent.WorktreeManager
 	newMerge     func(client nodeagent.KernelClient) merge.Runner
 	newVerifier  func(casRoot string) plugin.Verifier
@@ -119,7 +117,6 @@ func defaultNodeRunDeps() nodeRunDeps {
 			return client, nil
 		},
 		newHost:      plugin.NewHost,
-		newKeystore:  broker.NewLocalKeystore,
 		newWorktrees: nodeagent.NewGitWorktreeManager,
 		newMerge: func(client nodeagent.KernelClient) merge.Runner {
 			return merge.NewRunner(nodeagent.NewLocalGit(client), nodeagent.NewFence(client))
@@ -391,7 +388,7 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 				return checkRepoRoots(ctx, roots, registered, regErr, stderr)
 			},
 		},
-		client, deps.newHost(), deps.newKeystore(localIDs{owner: cfg.NodeID}),
+		client, deps.newHost(),
 		deps.newWorktrees(filepath.Join(home, worktreeDir)), deps.newMerge(client), deps.newVerifier(casDir), deps.clock,
 	)
 	if cfg.Once {

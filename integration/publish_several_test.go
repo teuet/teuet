@@ -142,7 +142,7 @@ func (x *severalDrill) start() (stop func()) {
 		NodeID: x.node, CASRoot: x.cas, HeartbeatInterval: 100 * time.Millisecond, PollInterval: 10 * time.Millisecond,
 		RepoRoots: map[domain.ID]string{x.repos[0].ID: x.git[0].root, x.repos[1].ID: x.git[1].root},
 		Runtimes:  []nodeagent.RuntimeSpec{{Name: m1Runtime, PoolID: "pool-1", Command: "in-process", ModelCapabilities: fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh)}},
-	}, client, x.runtime, nil, nodeagent.NewGitWorktreeManager(x.t.TempDir()), x.runner(x.node), plugin.NewCommandVerifier(x.cas), x.clock)
+	}, client, x.runtime, nodeagent.NewGitWorktreeManager(x.t.TempDir()), x.runner(x.node), plugin.NewCommandVerifier(x.cas), x.clock)
 	claim, drain := context.WithCancel(x.ctx())
 	done := make(chan error, 1)
 	go func() { done <- agent.Run(claim, x.ctx()) }()

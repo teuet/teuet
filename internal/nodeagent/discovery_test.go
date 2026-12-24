@@ -76,7 +76,7 @@ func TestNodeQualifiesConfiguredModel(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := RuntimeSpec{Name: "fake", Command: "fake", Models: tc.models}
 			host := &modelQuotaHost{fakeHost{runtimes: map[string]*fakeRuntime{"fake": {}}}}
-			ag := New(Config{NodeID: "node-a", Runtimes: []RuntimeSpec{spec}}, nil, host, nil, nil, nil, nil, fixedClock{baseTime})
+			ag := New(Config{NodeID: "node-a", Runtimes: []RuntimeSpec{spec}}, nil, host, nil, nil, nil, fixedClock{baseTime})
 			err := ag.Qualify(t.Context())
 			got := ag.QualifiedRuntimes()
 			if tc.wantOK {

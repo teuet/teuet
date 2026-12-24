@@ -175,7 +175,7 @@ func (f *branchFixture) runNode(client nodeagent.KernelClient, state domain.Side
 	agent := nodeagent.New(nodeagent.Config{
 		NodeID: f.publisher.ID, CASRoot: f.cas, RepoRoots: map[domain.ID]string{f.repo.ID: f.g.root},
 		Concurrency: 1, HeartbeatInterval: 100 * time.Millisecond, PollInterval: 20 * time.Millisecond,
-	}, client, nil, nil, nodeagent.NewGitWorktreeManager(f.t.TempDir()), f.runner(f.publisher.ID), nil, f.clock)
+	}, client, nil, nodeagent.NewGitWorktreeManager(f.t.TempDir()), f.runner(f.publisher.ID), nil, f.clock)
 	ctx, stop := context.WithCancel(f.ctx())
 	done := make(chan error, 1)
 	go func() { done <- agent.Run(ctx, f.ctx()) }()

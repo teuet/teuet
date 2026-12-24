@@ -54,9 +54,6 @@ func (rt router) reads() {
 		}
 		return view, nil
 	})
-	query(rt, "GET /api/v1/views/mine", viewerReads, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.MineView, error) {
-		return svc.MineView(r.Context(), auth.Principal, auth.Owner)
-	})
 	query(rt, "GET /api/v1/views/attention", viewerReads, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.AttentionView, error) {
 		return svc.AttentionView(r.Context(), auth.Principal, auth.Owner)
 	})

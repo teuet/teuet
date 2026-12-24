@@ -996,8 +996,8 @@ The next round of the same role on the same item goes on in the session of its l
 
 The system has no fine-grained RBAC.
 
-### 9.1 Secret broker
-Vendor and repository secrets stay on the owning node, outside the ledger. Runtimes use the node's own authentication or credentials from the broker, which issues short-lived handles scoped to `repository × action`, runs probes, and manages pool token buckets.
+### 9.1 Secrets
+Vendor and repository secrets stay on the owning node, outside the ledger. Runtimes and merge runs use the node's own authentication; teuet issues no vendor or repository credentials.
 
 **Local branch protection.** Checkout registration, hook installation on join, node startup, updates to `repo_roots` and each protected merge MUST verify the reference-transaction hook under the inherited Git configuration, by observing teuet reject an update to a temporary branch from both the checkout and the common Git directory. If Git accepts the update, teuet MUST delete the branch and treat the repository as unprotected: registration and protected updates fail, nodes do not serve it, and `teuet node doctor` says so.
 
@@ -1011,7 +1011,6 @@ With a custom `core.hooksPath`, teuet MUST use an absolute path in the common Gi
 | L3 | A human's L3 session | Decompose, steer, `human-relayed` / `l3-delegated` verdicts |
 | Run | One run, scoped to its item and lease | Receipts, artifacts, `agent` verdicts |
 | Node | One node | Pull leases, heartbeat |
-| Merge-queue credential | Merge runs (broker-issued) | Write protected branches |
 | Viewer | A read-only demo link (`teuet token mint --kind viewer`, by any person) | `GET /api/v1/auth/me`, `DELETE /api/v1/auth/session`, `GET /api/v1/views/*`, the SSE stream, `GET /healthz`, static UI assets — nothing else (§14.4) |
 
 ### 9.3 Node acceptance declarations
@@ -1054,7 +1053,7 @@ A delivery is never redacted: what was reviewed MUST be what is sent. The refusa
 L0 records `artifact.scan_blocked` with the digest and no content when bytes are refused. A JSON body that raw redaction would break has its values and keys redacted instead and is stored only if it then passes the scan; refused JSON evidence is a `verification_defect` that names the check and rule kind.
 
 ### 9.6 Branch protections
-Worker credentials write only `fleet/*`; protected branches accept only merge-queue credentials.
+Workers write only `fleet/*`; only merge runs write protected branches, which the hook of §9.1 enforces in the checkout.
 
 ### 9.7 Irreversible-action guard
 When held by the autonomy policy (§9.10), publish, delete, merge to a protected branch, production deploy, and external messages in a human's name require a human token or a matching pre-authorization, enforced by the kernel at execution time.

@@ -96,7 +96,7 @@ type Sandbox struct {
 	Network       bool     `json:"network"`
 }
 
-// StartRequest carries structured stdin-JSON parameters and broker-minted env for Start/Resume (SPEC §9.1, §12.2).
+// StartRequest carries structured stdin-JSON parameters and env for Start/Resume (SPEC §9.1, §12.2).
 type StartRequest struct {
 	RunID        domain.ID         `json:"run_id"`
 	LeaseEpoch   int64             `json:"lease_epoch"`

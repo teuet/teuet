@@ -60,7 +60,7 @@ The core data model is intentionally bounded at **5 objects** and **6 dossier st
 - **Auditor:** A read-only process reviewer, from another vendor when one is available, that surfaces semantic process drift without commanding execution directly.
 - **Harness genome:** Versioned orchestration configuration split into **2 tracks**—fast-updating `router_state` (routing weights, decaying model capability scores, reviewer calibration) and slow-updating `policy_pack` (brief templates, review and audit lenses, rules, thresholds).
 - **Delivered vs. confirmed & parked:** `delivered` records observable output such as a merged commit or bundle of files. `confirmed` records acceptance through checks or human approval (SPEC §3.4). Only `confirmed` counts toward delivery metrics. `parked` suspends stalled or deferred dossiers and retains their history.
-- **Inbox, node, and broker:** The **inbox** is a human's single root-cause-grouped decision queue; a **node** is the background program that runs agents on someone's machine, starts what L0 decided, and chooses nothing; the **broker** isolates model-vendor and repository credentials, minting scoped short-lived handles and managing provider failover.
+- **Inbox, node, and broker:** The **inbox** is a human's single root-cause-grouped decision queue; a **node** is the background program that runs agents on someone's machine, starts what L0 decided, and chooses nothing; the **broker** probes the credential pools and manages provider failover.
 
 ## 5. Architecture
 
@@ -78,7 +78,7 @@ Figure 1 anchors the entire design in six numbered zones (`[1]`–`[6]`). Every 
 | `[2]` | **Execution Nodes** | Run sandboxed L1 workers, reviewers, and deterministic verifier/merge runs; re-verify lease epochs before side effects. |
 | `[3]` | **L0 Kernel** | One deterministic process that enforces core invariants, fast-path dispatch, lease epochs, budget breakers, conflict checks, detectors, and genome distribution; holds no long-lived vendor or repository secrets. |
 | `[3]` | **State Store & CAS** | A SQLite ledger plus an artifact directory on the L0 server, which nodes reach over its HTTP address. |
-| `[3]` | **Credential Broker** | Isolates model-vendor and repository keys; issues scoped short-lived handles; runs active liveness probes and capacity-paced failover across provider pools. |
+| `[3]` | **Broker** | Runs active liveness probes and capacity-paced failover across provider pools. |
 | `[3]` | **5 Plugin Kinds** | Runtime adapters (Claude Code, Codex CLI, Grok CLI, Agy CLI) run out of process and speak JSON lines on stdio. The observer is in-process Git scanning. The notifier, the verifier, and the publisher, which hands finished work to an external system, are local commands. |
 | `[4]`–`[6]` | **Auditor, RSI & Views** | Read-only consumers of the ledger and its event stream handling semantic process audit, offline replay and policy proposals, and the web UI, whose few human writes go through L0. |
 
@@ -204,7 +204,7 @@ The broker probes provider pools, while the kernel runs dead-man sweeps. Reclaim
 
 ### Security Baseline
 
-The kernel holds no long-lived vendor or repository secrets. The broker mints short-lived `repo × action` handles, and runtimes may use the node owner's credentials. Workers execute in worktrees limited to `fleet/*` branches while only the merge queue writes `main`. Observer inputs are treated strictly as untrusted data, and held irreversible actions require kernel-verified authorization (SPEC §9.10). CAS scans artifacts for secrets before storage, shared views redact sensitive transcripts, and nodes explicitly declare which people and repositories they accept. (See SPEC §9.)
+The kernel holds no long-lived vendor or repository secrets. Runtimes and merges use the node owner's own logins, which stay on the node. Workers execute in worktrees limited to `fleet/*` branches while only the merge queue writes `main`. Observer inputs are treated strictly as untrusted data, and held irreversible actions require kernel-verified authorization (SPEC §9.10). CAS scans artifacts for secrets before storage, shared views redact sensitive transcripts, and nodes explicitly declare which people and repositories they accept. (See SPEC §9.)
 
 ### Cost Control and Scaling
 

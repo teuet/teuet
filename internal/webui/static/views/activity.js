@@ -20,8 +20,6 @@ const SECTIONS = ['feed', 'decisions'];
 const MERGE_WINDOW_MS = 60 * 60 * 1000; // a burst folds same-item lines within this window, same day
 const LANDED_KINDS = new Set(['landed', 'approve_landed']);
 const GOAL_KINDS = new Set(['goal_acceptance']);
-const GOAL_GLYPH_KINDS = new Set(['goal_acceptance', 'approach']);
-const FINDING_KINDS = new Set(['finding_acted', 'finding_dismissed']);
 // approve_landed reads and glyphs exactly as "landed" (never a second verb for one outcome); "approved" alone
 // stays its own verb for a verdict that did not land.
 const VERB_ALIAS = { approve_landed: 'landed' };

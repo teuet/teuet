@@ -73,7 +73,7 @@ func TestBatchSuiteVerifierRunChecksOutMainHead(t *testing.T) {
 			}}}
 			ver := &headRecordingVerifier{result: want}
 			ag := New(Config{NodeID: "node-1", RepoRoots: map[domain.ID]string{"repo-1": repo}},
-				client, nil, nil, nil, nil, ver, fixedClock{time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)})
+				client, nil, nil, nil, ver, fixedClock{time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)})
 			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
 				t.Fatalf("RunOnce = (%v, %v)", worked, err)
 			}
@@ -101,7 +101,7 @@ func TestBatchSuiteVerifierRunChecksOutMainHead(t *testing.T) {
 		}}}
 		ver := &headRecordingVerifier{result: domain.VerificationPass}
 		ag := New(Config{NodeID: "node-1", RepoRoots: map[domain.ID]string{"repo-1": repo}},
-			client, nil, nil, nil, nil, ver, fixedClock{time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)})
+			client, nil, nil, nil, ver, fixedClock{time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)})
 		if _, err := ag.RunOnce(t.Context()); err != nil {
 			t.Fatal(err)
 		}

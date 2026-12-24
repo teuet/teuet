@@ -66,6 +66,19 @@ func (it AttentionItem) NeedsOwner() bool {
 
 // AttentionIdle is the calm state: how much is running and what landed last.
 type AttentionIdle struct {
-	Running    int      `json:"running"`
-	LastLanded *MineRow `json:"last_landed,omitempty"`
+	Running    int        `json:"running"`
+	LastLanded *LandedRow `json:"last_landed,omitempty"`
+}
+
+// LandedRow is a delivered or confirmed dossier; Since is the time of that.
+type LandedRow struct {
+	DossierID ID           `json:"dossier_id"`
+	Handle    string       `json:"handle"`
+	Alias     string       `json:"alias,omitempty"`
+	Goal      string       `json:"goal"`
+	Title     string       `json:"title"`
+	State     DossierState `json:"state"`
+	WaitingOn WaitingOn    `json:"waiting_on"`
+	Since     time.Time    `json:"since"`
+	Owner     ID           `json:"owner,omitempty"`
 }

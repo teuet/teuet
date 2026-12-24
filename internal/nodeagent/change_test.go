@@ -337,7 +337,7 @@ func TestBlockedPatchWithholdsPatchButDelivers(t *testing.T) {
 		}, client, &fakeHost{
 			runtimes:   map[string]*fakeRuntime{"fake": rt},
 			qualifyRes: map[string]plugin.ProbeSuiteResult{"fake": {Passed: true}},
-		}, nil, NewGitWorktreeManager(t.TempDir()), nil, nil, nil)
+		}, NewGitWorktreeManager(t.TempDir()), nil, nil, nil)
 		if err := ag.Qualify(ctx); err != nil {
 			t.Fatalf("Qualify: %v", err)
 		}
@@ -472,7 +472,7 @@ func TestBlockedPatchWithholdsPatchButDelivers(t *testing.T) {
 		}, client, &fakeHost{
 			runtimes:   map[string]*fakeRuntime{"fake": rt},
 			qualifyRes: map[string]plugin.ProbeSuiteResult{"fake": {Passed: true}},
-		}, nil, NewGitWorktreeManager(t.TempDir()), nil, nil, nil)
+		}, NewGitWorktreeManager(t.TempDir()), nil, nil, nil)
 		if err := ag.Qualify(ctx); err != nil {
 			t.Fatalf("Qualify: %v", err)
 		}

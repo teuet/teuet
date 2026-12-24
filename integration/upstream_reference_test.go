@@ -245,7 +245,7 @@ func newReferenceFixture(t *testing.T, repositories, upstreams int) *referenceFi
 	f.agent = nodeagent.New(nodeagent.Config{NodeID: node.ID, StateDir: t.TempDir(), CASRoot: f.cas, RepoRoots: roots,
 		Runtimes: []nodeagent.RuntimeSpec{{Name: m1Runtime, Command: "reference", PoolID: "pool",
 			ModelCapabilities: fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh)}},
-	}, kernelClient{f: f.fleet, node: nodePrincipal(node.ID)}, f.rt, nil,
+	}, kernelClient{f: f.fleet, node: nodePrincipal(node.ID)}, f.rt,
 		nodeagent.NewGitWorktreeManager(workspaces), f.runner(node.ID), plugin.NewCommandVerifier(f.cas), f.clock)
 	check(t, f.agent.Qualify(t.Context()))
 

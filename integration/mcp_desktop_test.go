@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -519,7 +520,7 @@ func TestMCPDesktopJoinLeaseSubmit(t *testing.T) {
 	f.sweep()
 	agent := nodeagent.New(nodeagent.Config{NodeID: node, CASRoot: f.desktopCAS,
 		RepoRoots: map[domain.ID]string{f.repo.ID: f.git.root}}, f.client("node"),
-		nil, nil, nodeagent.NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(f.desktopCAS), f.clock)
+		nil, nodeagent.NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(f.desktopCAS), f.clock)
 	worked, err := agent.RunUntilLeased(f.ctx(), time.Second, &dispatch.AcceptanceTarget{Role: domain.RunVerifier, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: artifact.SHA256})
 	check(t, err)
 	equal(t, "verifier ran", worked, true)
@@ -564,10 +565,16 @@ func (f desktopFixture) uploadCommit(oid string) domain.Artifact {
 	check(f.t, err)
 	_, err = f.objects.Stat(f.ctx(), artifact.SHA256)
 	expectError(f.t, err, cas.ErrNotFound)
-	check(f.t, nodeagent.UploadArtifactToPresignedURL(f.ctx(), f.client("node"), f.server.Client(), f.desktopCAS, artifact))
-	got, err := f.objects.Get(f.ctx(), artifact.SHA256)
-	check(f.t, err)
 	framed, err := os.ReadFile(filepath.Join(f.desktopCAS, string(artifact.SHA256)))
+	check(f.t, err)
+	signed, err := f.client("node").PresignCASUpload(f.ctx(), artifact.SHA256, artifact.Size)
+	check(f.t, err)
+	req, err := http.NewRequestWithContext(f.ctx(), signed.Method, signed.URL, bytes.NewReader(framed))
+	check(f.t, err)
+	resp, err := f.server.Client().Do(req)
+	check(f.t, err)
+	check(f.t, resp.Body.Close())
+	got, err := f.objects.Get(f.ctx(), artifact.SHA256)
 	check(f.t, err)
 	if !bytes.Equal(framed, []byte("commit\x001\x00"+oid+"\n")) {
 		f.t.Fatal("staged commit does not match the documented envelope")

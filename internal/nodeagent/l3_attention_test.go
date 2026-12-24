@@ -27,7 +27,7 @@ func TestAttentionNeverAutoAnswers(t *testing.T) {
 		StateDir: stateDir,
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-a"}},
 		HostL3:   &HostL3Spec{Member: "alice", Runtime: "fake"},
-	}, client, host, &fakeKeystore{}, nil, nil, nil, clock)
+	}, client, host, nil, nil, nil, clock)
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatalf("Qualify: %v", err)
 	}

@@ -121,7 +121,7 @@ func TestConfigChangeAppliesWhileRunning(t *testing.T) {
 		RepoRoots:  map[domain.ID]string{"repo": repo},
 		ConfigFile: cfgPath,
 		Stderr:     &stderr,
-	}, client, host, &fakeKeystore{}, NewGitWorktreeManager(wtBase), nil, nil, fixedClock{baseTime})
+	}, client, host, NewGitWorktreeManager(wtBase), nil, nil, fixedClock{baseTime})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
@@ -390,7 +390,7 @@ func TestConcurrencyChangeKeepsRunningWork(t *testing.T) {
 			Runtimes:   []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}},
 			RepoRoots:  map[domain.ID]string{"repo": repo},
 			ConfigFile: cfgPath,
-		}, client, host, &fakeKeystore{}, NewGitWorktreeManager(wtBase), nil, nil, fixedClock{baseTime}).(*agent)
+		}, client, host, NewGitWorktreeManager(wtBase), nil, nil, fixedClock{baseTime}).(*agent)
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -479,7 +479,7 @@ func TestConcurrencyChangeKeepsRunningWork(t *testing.T) {
 			NodeID: "node-bob", Concurrency: 4, VerifierConcurrency: 2,
 			HeartbeatInterval: 5 * time.Millisecond, PollInterval: 2 * time.Millisecond,
 			ConfigFile: cfgPath,
-		}, client, nil, nil, nil, nil, verifier, fixedClock{baseTime}).(*agent)
+		}, client, nil, nil, nil, verifier, fixedClock{baseTime}).(*agent)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
@@ -569,7 +569,7 @@ func TestInvalidConfigKeepsRunningOne(t *testing.T) {
 		Runtimes:   []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}},
 		ConfigFile: cfgPath,
 		Stderr:     &stderr,
-	}, client, host, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime}).(*agent)
+	}, client, host, nil, nil, nil, fixedClock{baseTime}).(*agent)
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
@@ -741,7 +741,7 @@ func TestRuntimeVendorDeclared(t *testing.T) {
 		Runtimes:          cfgDeclared.Runtimes,
 		ConfigFile:        cfgPath,
 		Stderr:            &stderr,
-	}, client, host, &fakeKeystore{}, nil, nil, nil, fixedClock{time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)})
+	}, client, host, nil, nil, nil, fixedClock{time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
@@ -819,7 +819,7 @@ func TestConfigReloadLogsAppliedChange(t *testing.T) {
 	ag := New(Config{
 		NodeID: "node-alice", Concurrency: 2, Runtimes: []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}},
 		ConfigFile: cfgPath, Stderr: &stderr,
-	}, &fakeKernelClient{}, &fakeHost{}, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime}).(*agent)
+	}, &fakeKernelClient{}, &fakeHost{}, nil, nil, nil, fixedClock{baseTime}).(*agent)
 	ag.runtimes = map[string]plugin.Runtime{"alice": &fakeRuntime{}}
 	ag.specs = map[string]RuntimeSpec{"alice": ag.cfg.Runtimes[0]}
 	ag.lastConfigBytes, ag.lastConfigExists = mustRead(t, cfgPath), true
@@ -877,7 +877,7 @@ func TestReloadKeepsTheRestWhenARuntimeHasNoQuota(t *testing.T) {
 	a := New(Config{
 		NodeID: "node-alice", Concurrency: 4, ConfigFile: path, Stderr: &stderr,
 		Runtimes: []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}},
-	}, client, host, &fakeKeystore{}, nil, nil, nil, clock).(*agent)
+	}, client, host, nil, nil, nil, clock).(*agent)
 	if err := a.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}

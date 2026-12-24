@@ -38,7 +38,7 @@ func TestReclaimWorktreesRemovesTerminalDossiersAndSparesLeasedRuns(t *testing.T
 	leased := prepare("d-leased", "r3")
 
 	client := terminalClient{&fakeKernelClient{}, map[domain.ID]bool{"d-done": true, "d-leased": true}}
-	ag := New(Config{NodeID: "node"}, client, nil, nil, wm, nil, nil, fixedClock{baseTime}).(*agent)
+	ag := New(Config{NodeID: "node"}, client, nil, wm, nil, nil, fixedClock{baseTime}).(*agent)
 	ag.trackLease(domain.Run{ID: "r3", LeaseEpoch: 1})
 
 	if err := ag.reclaimWorktrees(t.Context()); err != nil {
@@ -86,7 +86,7 @@ func TestRunStreamFileRemovedWithWorktreeReclaim(t *testing.T) {
 	}
 
 	client := terminalClient{&fakeKernelClient{}, map[domain.ID]bool{"d-done": true}}
-	ag := New(Config{NodeID: "node", StateDir: stateDir}, client, nil, nil, wm, nil, nil, fixedClock{baseTime}).(*agent)
+	ag := New(Config{NodeID: "node", StateDir: stateDir}, client, nil, wm, nil, nil, fixedClock{baseTime}).(*agent)
 
 	if err := ag.reclaimWorktrees(t.Context()); err != nil {
 		t.Fatal(err)

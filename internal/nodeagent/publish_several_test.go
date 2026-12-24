@@ -41,8 +41,7 @@ func TestReworkOfSeveralRepositories(t *testing.T) {
 		return emit(plugin.Event{Exit: &plugin.ExitEvent{}})
 	}}
 	a := New(Config{NodeID: "node", CASRoot: cas, RepoRoots: roots, Runtimes: []RuntimeSpec{{Name: "fake", Command: "fake"}}}, &fakeKernelClient{},
-		&fakeHost{runtimes: map[string]*fakeRuntime{"fake": runtime}, qualifyRes: map[string]plugin.ProbeSuiteResult{"fake": {Passed: true}}},
-		nil, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
+		&fakeHost{runtimes: map[string]*fakeRuntime{"fake": runtime}, qualifyRes: map[string]plugin.ProbeSuiteResult{"fake": {Passed: true}}}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
 	if err := a.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -147,8 +146,7 @@ func TestReworkOfSeveralRepositoriesMultiCommitLanded(t *testing.T) {
 		return emit(plugin.Event{Exit: &plugin.ExitEvent{}})
 	}}
 	a := New(Config{NodeID: "node", CASRoot: cas, RepoRoots: roots, Runtimes: []RuntimeSpec{{Name: "fake", Command: "fake"}}}, &fakeKernelClient{},
-		&fakeHost{runtimes: map[string]*fakeRuntime{"fake": runtime}, qualifyRes: map[string]plugin.ProbeSuiteResult{"fake": {Passed: true}}},
-		nil, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
+		&fakeHost{runtimes: map[string]*fakeRuntime{"fake": runtime}, qualifyRes: map[string]plugin.ProbeSuiteResult{"fake": {Passed: true}}}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
 	if err := a.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}

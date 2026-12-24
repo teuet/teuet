@@ -50,7 +50,7 @@ func startSlotRun(t *testing.T, concurrency int) *slotRun {
 		NodeID: "node-1", Concurrency: concurrency, HeartbeatInterval: 5 * time.Millisecond, PollInterval: 5 * time.Millisecond,
 		Runtimes:  []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool"}},
 		RepoRoots: map[domain.ID]string{"repo": testRepository(t)},
-	}, s.client, s.host, &fakeKeystore{}, NewGitWorktreeManager(s.wtBase), nil, nil, fixedClock{baseTime})
+	}, s.client, s.host, NewGitWorktreeManager(s.wtBase), nil, nil, fixedClock{baseTime})
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}

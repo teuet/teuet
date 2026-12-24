@@ -88,7 +88,7 @@ func TestNodeConfigFile(t *testing.T) {
 		host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd-alice": {probeResp: plugin.ProbeResponse{OK: true}}},
 			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd-alice": {Passed: true}}}
 		a := New(Config{NodeConfig: cfg, NodeID: "node-alice", Version: "v0.1.0", ConfigFile: path, Stderr: &stderr},
-			client, host, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime}).(*agent)
+			client, host, nil, nil, nil, fixedClock{baseTime}).(*agent)
 		for _, step := range []struct {
 			name, file  string
 			concurrency int
@@ -153,7 +153,7 @@ func TestHostAppliesLiveSettings(t *testing.T) {
 	client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}}
 	clock := &movingClock{at: baseTime}
 	a := New(Config{NodeConfig: cfg, NodeID: "node-alice", StateDir: t.TempDir(), ConfigFile: path, Stderr: &stderr},
-		client, nil, nil, nil, nil, nil, clock).(*agent)
+		client, nil, nil, nil, nil, clock).(*agent)
 	h := a.hostL3
 	h.brief, h.journal = nil, nil
 	live, launches := true, []string{}
@@ -222,7 +222,7 @@ func configuredNode(x *externalDrill, path string) *agent {
 	host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd-alice": {probeResp: plugin.ProbeResponse{OK: true}}},
 		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd-alice": {Passed: true}}}
 	a := New(Config{NodeConfig: cfg, NodeID: "node-alice", CASRoot: x.t.TempDir(), ConfigFile: path, Stderr: &syncBuffer{}},
-		client, host, &fakeKeystore{}, nil, nil, nil, x.clock).(*agent)
+		client, host, nil, nil, nil, x.clock).(*agent)
 	x.ok(a.Qualify(x.ctx))
 	x.ok(a.sendHeartbeat(x.ctx))
 	return a

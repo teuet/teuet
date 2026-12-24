@@ -44,7 +44,7 @@ func TestCancelledVerifierReleasesSlot(t *testing.T) {
 	root := testRepository(t)
 	worktrees := t.TempDir()
 	ag := New(Config{NodeID: "node", NodeConfig: NodeConfig{Concurrency: 1, VerifierConcurrency: 1, RepoRoots: map[domain.ID]string{"repo": root}}},
-		client, nil, nil, NewGitWorktreeManager(worktrees), nil, plugin.NewCommandVerifier(t.TempDir()), fixedClock{baseTime}).(*agent)
+		client, nil, NewGitWorktreeManager(worktrees), nil, plugin.NewCommandVerifier(t.TempDir()), fixedClock{baseTime}).(*agent)
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
 	go func() {

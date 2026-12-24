@@ -283,7 +283,7 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 		NodeID:    "node-1",
 		RepoRoots: map[domain.ID]string{"repo-1": repo},
 		CASRoot:   casRoot,
-	}, &fakeKernelClient{}, nil, nil, NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(casRoot), fixedClock{baseTime}).(*agent)
+	}, &fakeKernelClient{}, nil, NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(casRoot), fixedClock{baseTime}).(*agent)
 
 	defaultChecks := []domain.Check{{ID: "ok", Kind: domain.CheckProbe, Spec: "true", Required: true}}
 	runVerify := func(runID, dossierID domain.ID, commitOID, baseRef string, checks []domain.Check) kernel.RunReceipt {
