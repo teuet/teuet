@@ -60,7 +60,7 @@ func renderWorkerHistory(ctx context.Context, tx store.Reader, d domain.Dossier)
 			return "", err
 		}
 		for _, a := range allAsks {
-			if a.State != domain.AskWithdrawn && !strings.HasPrefix(a.RootCauseKey, domain.PublicationCommentsAskPrefix) {
+			if a.State != domain.AskWithdrawn && !a.Is(domain.AboutExternalComments) {
 				asks = append(asks, a)
 			}
 		}

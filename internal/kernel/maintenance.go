@@ -38,17 +38,27 @@ func (s *service) ReportDefect(ctx context.Context, actor domain.Principal, req 
 			}
 			hashes = []domain.Hash{*req.EvidenceSHA256}
 		}
+		var repair []domain.ID
+		if req.RepairedBy != nil {
+			if *req.RepairedBy == d.ID {
+				return invalid("a defect repaired in its own item needs a reopening")
+			}
+			if _, err := c.tx.Dossier(ctx, *req.RepairedBy); err != nil {
+				return err
+			}
+			repair = []domain.ID{*req.RepairedBy}
+		}
 		rows, err := c.tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDefectReported}})
 		if err != nil {
 			return err
 		}
 		for _, row := range rows {
-			if row.Actor == actor && slices.Equal(row.Detail.ArtifactHashes, hashes) && len(row.Detail.RelatedIDs) == 0 {
+			if row.Actor == actor && slices.Equal(row.Detail.ArtifactHashes, hashes) && slices.Equal(row.Detail.RelatedIDs, repair) {
 				return nil
 			}
 		}
 		ev := c.event(domain.EventDefectReported, domain.EntityDossier, d.ID, &d.ID)
-		ev.Detail.ArtifactHashes = hashes
+		ev.Detail.ArtifactHashes, ev.Detail.RelatedIDs = hashes, repair
 		if err := c.tx.AppendEvent(ctx, ev); err != nil {
 			return err
 		}
@@ -100,7 +110,7 @@ func (s *service) Sweep(ctx context.Context) error {
 			return err
 		}
 		for _, step := range []func() error{
-			c.sweepDetectors, c.sweepClosedFindings, c.sweepProposalExpiry, c.sweepBlindSamples,
+			c.sweepDetectors, c.sweepNotices, c.sweepClosedFindings, c.sweepProposalExpiry, c.sweepBlindSamples,
 			c.sweepAuditorTriggers, c.sweepProposerTriggers, c.sweepComparingChanges, c.sweepWaitingProposals, c.reconcileRuleReviews, c.sweepRouterRegression,
 		} {
 			if err := step(); err != nil {
@@ -452,7 +462,8 @@ func (c command) sweepDigests() error {
 	if err := routeAsks(c.ctx, c.tx, asks, c.at); err != nil {
 		return err
 	}
-	tx := ownerDigestTx{c.tx, asks}
+	// What the supervisor goes first with is no news for the person.
+	tx := routedAsksTx{c.tx, slices.DeleteFunc(asks, func(a domain.Ask) bool { return a.SupervisorSince != nil })}
 	addressees, err := c.digestAddressees()
 	if err != nil {
 		return err
@@ -585,6 +596,11 @@ func (c command) sweepEnqueue() error {
 		if !dispatch.WorkerStateReady(d) || activeWorker[d.ID] {
 			continue
 		}
+		if hold, err := dispatch.WorkerHold(c.ctx, c.tx, d); err != nil {
+			return err
+		} else if hold.WaitingOn != domain.WaitNone {
+			continue
+		}
 		ready, err := c.readyForDelivery(d)
 		if err != nil {
 			return err
@@ -660,8 +676,8 @@ func (c command) parkInactive(dossiers []domain.Dossier) error {
 		if change := submittedChange(effects, d.ID); change != nil && d.State == domain.DossierDelivered {
 			// People outside decide when this wait ends, so the owner is asked instead of parking.
 			if !c.at.Before(change.RequestedAt.AddDate(0, 0, policy.Days(d))) {
-				if err := c.askExternal(d, *change, "deadline", fmt.Sprintf("The external change %s on %s has been open for %d days. Keep waiting, or park or cancel the item to withdraw it?",
-					change.ResultRef, change.Target, policy.Days(d)), "acknowledge", "park", "cancel"); err != nil {
+				if err := c.askExternalDeadline(d, *change, fmt.Sprintf("The external change %s on %s has been open for %d days. Keep waiting, or park or cancel the item to withdraw it?",
+					change.ResultRef, change.Target, policy.Days(d))); err != nil {
 					return err
 				}
 			}

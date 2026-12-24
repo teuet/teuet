@@ -38,7 +38,7 @@ func TestVendorWaitShowsOnItemAndNow(t *testing.T) {
 
 	waits := func() map[string]*domain.DossierWait {
 		out := map[string]*domain.DossierWait{"item": unwrap(ff.svc.DossierView(ctx, d.ID))(t).Wait}
-		for _, w := range *unwrap(ff.svc.Now(ctx))(t).Waiting.Value {
+		for _, w := range *unwrap(ff.svc.Now(ctx, owner.ID))(t).Waiting.Value {
 			if w.DossierID == d.ID {
 				out["now"] = &w
 			}
@@ -56,7 +56,7 @@ func TestVendorWaitShowsOnItemAndNow(t *testing.T) {
 	review.EndedAt = ptr(ff.clock.at)
 	put(&ff.db.tx.runs, review.ID, review)
 	for view, w := range waits() {
-		if w == nil || w.Detail == nil || w.Detail.Token != acceptanceReview {
+		if w == nil || w.Detail == nil || w.Detail.Token != domain.AcceptanceReview {
 			t.Fatalf("%s wait after the review ended = %+v", view, w)
 		}
 	}
@@ -82,7 +82,7 @@ func TestCapabilityWaitNamesWhatNoNodeOffers(t *testing.T) {
 	if w := unwrap(ff.svc.DossierView(ctx, d.ID))(t).Wait; w == nil || w.WaitingOn != domain.WaitNode || w.Detail == nil || w.Detail.Token != want {
 		t.Errorf("item wait = %+v", w)
 	}
-	waits := *unwrap(ff.svc.Now(ctx))(t).Waiting.Value
+	waits := *unwrap(ff.svc.Now(ctx, owner.ID))(t).Waiting.Value
 	if len(waits) != 1 || waits[0].Detail == nil || waits[0].Detail.Token != want {
 		t.Errorf("now waits = %+v", waits)
 	}
@@ -146,7 +146,7 @@ func TestVendorWaitFollowsAutonomy(t *testing.T) {
 	}
 	row := func() domain.BoardCell {
 		t.Helper()
-		return unwrap(f.svc.BoardView(f.ctx))(t).Lanes[0].KeyResults[0].Rows[0]
+		return unwrap(f.svc.BoardView(f.ctx, owner.ID))(t).Lanes[0].KeyResults[0].Rows[0]
 	}
 	step := func(stage domain.PipelineStage) domain.PipelineStep {
 		t.Helper()

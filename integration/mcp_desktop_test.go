@@ -244,7 +244,7 @@ func (f desktopFixture) holdFromGuide(id domain.ID) domain.Ask {
 	out := f.runGuideCommand(f.guideCommand("teuet", "ask", "open"))
 	view := f.viewDossier(id)
 	for _, ask := range view.Asks {
-		if ask.State == domain.AskOpen && domain.AskBlocksWork(ask) {
+		if ask.State == domain.AskOpen && !ask.Rule().Informs {
 			opened := decodeJSON[domain.Ask](f.t, out)
 			equal(f.t, "reported recovery hold", opened.ID, ask.ID)
 			f.t.Logf("L0 records an open blocking Ask for the dossier in state %s", view.Dossier.State)

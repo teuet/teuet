@@ -22,20 +22,20 @@ import (
 const briefLimit = 20
 
 // l3BriefTopLimit is the per-list cap buildBrief applies for `L3Brief`, its only caller (SPEC
-// §8.3, requirement 2): count plus top 5, not a fuller list, so the brief
+// §7.8, requirement 2): count plus top 5, not a fuller list, so the brief
 // stays within its own, much smaller rendered-size cap (l3BriefRenderedCap) — distinct from
 // briefLimit, which a different, unrelated read (GoalsView, via goalsKRDossierCap) still uses
 // at its original size.
 const l3BriefTopLimit = 5
 
 // l3BriefRenderedCap is the maximum size, in bytes of its JSON rendering, `L3Brief` enforces
-// on its own output (SPEC §8.3, requirement 2): the adapter's first prompt
+// on its own output (SPEC §7.8, requirement 2): the adapter's first prompt
 // points a fresh session at this file, so it must stay small next to the model's context
 // window, unlike the 20-row brief-building helpers' shared cap other callers still rely on.
 const l3BriefRenderedCap = 10 * 1024
 
 // l3BriefJournalBodyCap bounds the latest journal artifact's body, in bytes, as folded into the
-// brief (SPEC §8.3, requirement 1-2): the full, untruncated journal stays available from
+// brief (SPEC §7.8, requirement 1-2): the full, untruncated journal stays available from
 // `teuet l3 journal show`; only the brief's own copy is capped so one long journal can never
 // alone blow the brief past l3BriefRenderedCap. Bytes, not runes: a CJK rune is three bytes.
 const l3BriefJournalBodyCap = 4000
@@ -130,15 +130,16 @@ func (s *service) L3Brief(ctx context.Context, actor domain.Principal, owner dom
 	unread := false
 	brief, err := read(ctx, s.db, func(r store.Reader) (domain.L3Brief, error) {
 		owner := cmp.Or(owner, actor.ID)
-		brief, err := buildBrief(ctx, r, owner, at, l3BriefTopLimit)
+		brief, err := s.buildBrief(ctx, r, owner, at, l3BriefTopLimit)
 		if err != nil {
 			return domain.L3Brief{}, err
 		}
-		enforceL3BriefRenderedCap(&brief)
 		last, err := lastRulesRead(ctx, r, owner)
 		unread = owner == actor.ID && brief.ActivePolicyVer != last
 		return brief, err
 	})
+	s.explain(ctx, brief.Waiting)
+	enforceL3BriefRenderedCap(&brief)
 	if err != nil || !unread {
 		return brief, err
 	}
@@ -150,9 +151,9 @@ func (s *service) L3Brief(ctx context.Context, actor domain.Principal, owner dom
 	})
 }
 
-// enforceL3BriefRenderedCap is `L3Brief`'s backstop (SPEC §8.3, requirement 2): drop
+// enforceL3BriefRenderedCap is `L3Brief`'s backstop (SPEC §7.8, requirement 2): drop
 // intent_guidance first, then reduce or drop recent_known_changes (marking
-// known_changes_truncated). The words said to the supervisor, the rules, the journal and the space-context page itself are never cut.
+// known_changes_truncated), then the last lines of what waits. The words said to the supervisor, the rules, the journal and the space-context page itself are never cut.
 func enforceL3BriefRenderedCap(brief *domain.L3Brief) {
 	over := func() bool {
 		data, err := json.Marshal(brief)
@@ -166,10 +167,14 @@ func enforceL3BriefRenderedCap(brief *domain.L3Brief) {
 		brief.RecentKnownChanges = brief.RecentKnownChanges[:len(brief.RecentKnownChanges)-1]
 		brief.KnownChangesTruncated = true
 	}
+	for len(brief.Waiting) > 1 && over() {
+		brief.Waiting = brief.Waiting[:len(brief.Waiting)-1]
+		brief.Totals.Waiting.HasMore = true
+	}
 }
 
 // briefObjective projects one objective into the brief: Key Results carry their dossier
-// counts, never their dossier id lists (SPEC §8.3, requirement 2).
+// counts, never their dossier id lists (SPEC §7.8, requirement 2).
 func briefObjective(o domain.ObjectiveProgress, limit int) domain.BriefObjective {
 	out := domain.BriefObjective{
 		ID: o.Objective.ID, Title: briefText(o.Objective.Title), Status: o.Status,
@@ -188,62 +193,38 @@ func briefObjective(o domain.ObjectiveProgress, limit int) domain.BriefObjective
 
 // buildBrief assembles the L3 brief's kernel facts, capping every list at limit (count plus
 // top `limit`, never a fuller list) so its only caller, L3Brief, stays within its own
-// rendered-size cap (SPEC §8.3, requirement 2).
-func buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Time, limit int) (domain.L3Brief, error) {
+// rendered-size cap (SPEC §7.8, requirement 2).
+func (s *service) buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Time, limit int) (domain.L3Brief, error) {
 	brief := domain.L3Brief{ContractVersion: domain.ReadContractVersion, AsOf: at, Owner: owner}
 	var err error
 	if brief.Cursor, err = r.LatestOutboxCursor(ctx); err != nil {
 		return brief, err
 	}
-	dossiers, err := r.Dossiers(ctx)
+	w, err := s.readWork(ctx, r, at)
 	if err != nil {
 		return brief, err
 	}
-	byID := make(map[domain.ID]domain.Dossier)
-	for _, d := range dossiers {
-		byID[d.ID] = d
-	}
-	goals, err := loadGoals(ctx, r, dossiers, nil, at)
-	if err != nil {
-		return brief, err
-	}
+	goals := w.goals
 	brief.Totals.Objectives = cappedCount(len(goals.Objectives), limit)
 	brief.Objectives = []domain.BriefObjective{}
 	for _, o := range cappedList(goals.Objectives, limit) {
 		brief.Objectives = append(brief.Objectives, briefObjective(o, limit))
 	}
 
-	asks, err := r.Asks(ctx, nil)
-	if err != nil {
-		return brief, err
-	}
-	asks = slices.DeleteFunc(asks, func(a domain.Ask) bool { return a.Addressee != owner || a.State != domain.AskOpen })
-	slices.SortFunc(asks, func(a, b domain.Ask) int { return a.Deadline.Compare(b.Deadline) })
-	brief.Totals.OpenAsks = cappedCount(len(asks), limit)
-	brief.OpenAsks = cappedList(asks, limit)
-	for i := range brief.OpenAsks {
-		ask := &brief.OpenAsks[i]
-		ask.Question, ask.RootCauseKey = briefText(ask.Question), briefText(ask.RootCauseKey)
-		ask.DossierIDs = cappedList(ask.DossierIDs, limit)
-		ask.Options = slices.Clone(cappedList(ask.Options, limit))
-		for j := range ask.Options {
-			ask.Options[j] = briefText(ask.Options[j])
+	waiting := waitsForMember(statusLines(w, owner), owner)
+	brief.Totals.Waiting = cappedCount(len(waiting), limit)
+	brief.Waiting = cappedList(waiting, limit)
+	for i := range brief.Waiting {
+		if line := &brief.Waiting[i]; line.Ask != nil {
+			ask := *line.Ask
+			ask.Question, ask.RootCauseKey = briefText(ask.Question), briefText(ask.RootCauseKey)
+			ask.DossierIDs = cappedList(ask.DossierIDs, limit)
+			ask.Options = slices.Clone(cappedList(ask.Options, limit))
+			for j := range ask.Options {
+				ask.Options[j] = briefText(ask.Options[j])
+			}
+			line.Ask = &ask
 		}
-	}
-
-	findings, err := r.AuditFindings(ctx, nil)
-	if err != nil {
-		return brief, err
-	}
-	findings = slices.DeleteFunc(findings, func(f domain.AuditFinding) bool {
-		return f.Addressee != owner || !f.ForSupervisor()
-	})
-	brief.Totals.OpenFindings = cappedCount(len(findings), limit)
-	brief.OpenFindings = []domain.BriefFinding{}
-	for _, f := range cappedList(findings, limit) {
-		brief.OpenFindings = append(brief.OpenFindings, domain.BriefFinding{
-			ID: f.ID, Severity: f.Severity, Category: f.Category, Action: briefText(f.RecommendedAction),
-		})
 	}
 
 	verdicts, err := r.AllVerdicts(ctx)
@@ -261,7 +242,7 @@ func buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Ti
 		if !relayedVerdict(v.Provenance) || v.CreatedAt.Before(at.Add(-domain.RelayedDenyWindow)) {
 			continue
 		}
-		row := teamVerdict(v, byID[v.DossierID], at, grants)
+		row := teamVerdict(v, w.byID[v.DossierID], at, grants)
 		if row.OnBehalfOf == nil || *row.OnBehalfOf != owner {
 			continue
 		}
@@ -309,21 +290,11 @@ func buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Ti
 	if err != nil {
 		return brief, err
 	}
-	escalations := slices.DeleteFunc(dossierWaits(dossiers, rows, nil, nil, nil, nil), func(w domain.DossierWait) bool {
-		return byID[w.DossierID].Owner != owner || (w.WaitingOn != domain.WaitL3 && !w.CancelledDependency())
-	})
-	brief.Totals.Escalations = cappedCount(len(escalations), limit)
-	brief.Escalations = cappedList(escalations, limit)
 	ids := make(map[domain.ID]bool)
-	for _, w := range brief.Escalations {
-		ids[w.DossierID] = true
+	for _, line := range brief.Waiting {
+		ids[line.DossierID], ids[line.Ref] = true, true
 	}
-	for _, a := range brief.OpenAsks {
-		ids[a.ID] = true
-	}
-	for _, f := range brief.OpenFindings {
-		ids[f.ID] = true
-	}
+	delete(ids, "")
 	for _, v := range brief.RecentRelayed {
 		ids[v.ID] = true
 	}

@@ -337,6 +337,23 @@ func (x *externalDrill) asks(d domain.Dossier, prefix string) []domain.Ask {
 	return out
 }
 
+// told lists the open notices about the item whose root cause key starts with prefix.
+func (x *externalDrill) told(d domain.Dossier, prefix string) []domain.Alert {
+	x.t.Helper()
+	var out []domain.Alert
+	x.ok(x.db.View(x.ctx, func(r store.Reader) error {
+		open := domain.AlertOpen
+		alerts, err := r.Alerts(x.ctx, &open)
+		for _, a := range alerts {
+			if a.Kind == domain.AlertNotice && slices.Contains(a.DossierIDs, d.ID) && strings.HasPrefix(a.RootCauseKey, prefix) {
+				out = append(out, a)
+			}
+		}
+		return err
+	}))
+	return out
+}
+
 // audit counts every recorded event.
 func (x *externalDrill) audit() int {
 	x.t.Helper()
@@ -409,7 +426,7 @@ func TestExternalMainPath(t *testing.T) {
 	d := x.submitted(x.commit(base, "a.txt=1", "b.txt=2"))
 	x.equal("local branch while waiting", x.main(), base)
 
-	now, err := x.l0.Now(x.ctx)
+	now, err := x.l0.Now(x.ctx, "")
 	x.ok(err)
 	i := slices.IndexFunc(*now.Waiting.Value, func(w domain.DossierWait) bool { return w.DossierID == d.ID })
 	if wait := (*now.Waiting.Value)[i]; wait.WaitingOn != domain.WaitExternal || wait.Detail == nil || wait.Detail.Token != x.effect(d).ResultRef {
@@ -419,7 +436,7 @@ func TestExternalMainPath(t *testing.T) {
 	// Three days raise no alert, and neither a repeated nor a restarted query writes anything.
 	x.pass(x.node, 73*time.Hour)
 	x.ok(x.l0.Sweep(x.ctx))
-	alerts, err := x.l0.Now(x.ctx)
+	alerts, err := x.l0.Now(x.ctx, "")
 	x.ok(err)
 	if raw, _ := json.Marshal(alerts); strings.Contains(string(raw), string(domain.AlertDeliveredUnconfirmed)) || strings.Contains(string(raw), string(domain.AlertIdleWait)) {
 		t.Fatal("waiting for people outside raised an alert")
@@ -840,11 +857,9 @@ func TestExternalRejection(t *testing.T) {
 	x.merge()
 	x.outside(x.effect(d), "reject", "bob is out of patience")
 	x.pass(x.node, askDue)
-	x.expect(d, domain.DossierDelivered, domain.WaitHuman, domain.SideEffectFenceRejected)
-	asks := x.asks(d, dispatch.MergeRetryLimit)
-	x.equal("questions", len(asks), 1)
-	_, err := x.l0.AnswerAsk(x.ctx, x.owner, kernel.AskAnswer{AskID: asks[0].ID, Option: "acknowledge"})
-	x.ok(err)
+	x.expect(d, domain.DossierDelivered, domain.WaitL3, domain.SideEffectFenceRejected)
+	x.equal("told", len(x.told(d, dispatch.MergeRetryLimit)), 1)
+	x.ok(x.l0.Sweep(x.ctx))
 	x.idle(domain.RunMerge)
 	x.idle(domain.RunWorker)
 }
@@ -859,7 +874,7 @@ func TestExternalDeadline(t *testing.T) {
 			x.pass(x.node, 6*24*time.Hour)
 			x.equal("questions before the deadline", len(x.asks(d, "")), 0)
 			x.pass(x.node, 24*time.Hour)
-			asks := x.asks(d, domain.ExternalChangeAskPrefix)
+			asks := x.asks(d, string(domain.AboutExternalChange))
 			x.equal("questions", len(asks), 1)
 			x.expect(d, domain.DossierDelivered, domain.WaitExternal, domain.SideEffectSubmitted)
 			_, err := x.l0.AnswerAsk(x.ctx, x.owner, kernel.AskAnswer{AskID: asks[0].ID, Option: option})
@@ -920,14 +935,14 @@ func TestExternalWithdraw(t *testing.T) {
 		x, d := cancelled(t, "keep")
 		x.pass(x.node, askDue)
 		x.pass(x.node, askDue)
-		asks := x.asks(d, domain.ExternalChangeAskPrefix)
-		if len(asks) != 1 || !strings.Contains(asks[0].Question, x.effect(d).ResultRef) {
+		asks := x.told(d, "external_change:")
+		if len(asks) != 1 || !strings.Contains(asks[0].Message, x.effect(d).ResultRef) {
 			t.Fatalf("questions = %+v, want one that names the change", asks)
 		}
 		x.equal("external change", x.change(x.effect(d)), "open")
 		x.outside(x.effect(d), "reject", "closed by hand")
 		x.pass(x.node, askDue)
-		x.equal("questions after closing", len(x.asks(d, "")), 0)
+		x.equal("told after closing", len(x.told(d, "")), 0)
 		x.equal("reason", x.effect(d).Reason, merge.ReasonExternalWithdrawn)
 	})
 	t.Run("unreachable", func(t *testing.T) {
@@ -937,12 +952,12 @@ func TestExternalWithdraw(t *testing.T) {
 		for range externalFailureLimit + 1 {
 			x.pass(x.node, askDue)
 		}
-		x.equal("questions", len(x.asks(d, "")), 1)
-		x.equal("questions to close", len(x.asks(d, domain.ExternalChangeAskPrefix)), 1)
+		x.equal("questions", len(x.asks(d, "")), 0)
+		x.equal("questions to close", len(x.told(d, "external_change:")), 1)
 		t.Setenv("TEUET_FAKE_PUBLISHER_DIR", dir)
 		x.pass(x.node, askDue)
 		x.equal("external change", x.change(x.effect(d)), "rejected")
-		x.equal("questions after closing", len(x.asks(d, "")), 0)
+		x.equal("told after closing", len(x.told(d, "")), 0)
 	})
 	t.Run("deleted by the withdrawal", func(t *testing.T) {
 		x, d := cancelled(t, "drop")
@@ -960,7 +975,10 @@ func TestExternalWithdraw(t *testing.T) {
 		x.pass(x.node, askDue)
 		x.expect(d, domain.DossierCancelled, domain.WaitNone, domain.SideEffectCommitted)
 		x.equal("local branch", x.main(), x.effect(d).ResultRef)
-		x.equal("notices", len(x.asks(d, domain.ExternalChangeAskPrefix)), 1)
+		x.equal("notices", len(x.told(d, "external_change:")), 1)
+		x.pass(x.node, 48*time.Hour)
+		x.ok(x.l0.Sweep(x.ctx))
+		x.equal("notices two days later", len(x.told(d, "external_change:")), 0)
 	})
 }
 
@@ -1104,16 +1122,16 @@ func TestExternalLocalCauseChanges(t *testing.T) {
 	x.steer(d, domain.SteerCancel, domain.SteerPayload{})
 	x.pass(x.node, askDue)
 	x.pass(x.node, askDue)
-	asks = x.asks(d, domain.ExternalChangeAskPrefix)
-	if len(asks) != 1 || !strings.Contains(asks[0].Question, "no branch main") {
-		t.Fatalf("questions after cancelling = %+v, want one that names the branch", asks)
+	told := x.told(d, "external_change:")
+	if len(told) != 1 || !strings.Contains(told[0].Message, "no branch main") {
+		t.Fatalf("questions after cancelling = %+v, want one that names the branch", told)
 	}
 
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "gone"))
 	x.pass(x.node, askDue)
-	asks = x.asks(d, domain.ExternalChangeAskPrefix)
-	if len(asks) != 1 || !strings.Contains(asks[0].Question, "temporary directory") {
-		t.Fatalf("questions after the next cause = %+v, want one that names the directory", asks)
+	told = x.told(d, "external_change:")
+	if len(told) != 1 || !strings.Contains(told[0].Message, "temporary directory") {
+		t.Fatalf("questions after the next cause = %+v, want one that names the directory", told)
 	}
 }
 

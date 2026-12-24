@@ -191,7 +191,7 @@ func (s *service) AuthenticateToken(ctx context.Context, tokenHash domain.Hash) 
 		return domain.AuthenticatedPrincipal{}, err
 	}
 	// Every authenticated L3 call advances the caller's L3 heartbeat, including
-	// `l3 wait`'s own long-poll entry, outside the audit log (SPEC §7.4, §7.6, §8.3, K1). A write
+	// `l3 wait`'s own long-poll entry, outside the audit log (SPEC §7.4, §7.6, §7.8, K1). A write
 	// failure here must still fail the call: an unrecorded heartbeat is exactly the condition the
 	// l3_absent detector and Team view exist to catch honestly, so it cannot be swallowed silently.
 	if auth.Principal.Kind == domain.PrincipalL3 {

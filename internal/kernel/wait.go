@@ -326,11 +326,8 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 			}
 			pressingLoaded = true
 			pressingIDs = map[domain.ID]bool{}
-			for _, g := range groups {
-				if g.Addressee != wc.owner || !pressing(g) {
-					continue
-				}
-				pressingGroups = append(pressingGroups, g)
+			pressingGroups = pressing(groups, wc.owner)
+			for _, g := range pressingGroups {
 				for _, a := range g.Asks {
 					pressingIDs[a.ID] = true
 				}
@@ -522,7 +519,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 				return waitCheck{}, err
 			}
 			summary, cutoff := buildWaitSummary(wc, summaryRows, nil)
-			result.Summary, result.Open = summary, openDecisions(wc, w)
+			result.Summary, result.Open = summary, waitsForMember(statusLines(w, wc.owner), wc.owner)
 			result.Count = len(result.Summary)
 			if cutoff > cursor && cutoff < result.Cursor {
 				result.Cursor = cutoff
@@ -677,9 +674,7 @@ func classifyWaitEvent(ev domain.AuditRow, d domain.Dossier, isAwaited, krClosed
 	return "", false
 }
 
-// matchWaitInbox reuses the inbox router's own Aggregate (no second "addressed to me" rule to
-// drift from Now's inbox or the digest): a group counts when it is addressed to owner and pressing.
-// Status then holds the lines of the status that show what matched, Notices the remarks and transfers on
+// matchWaitInbox names what woke the owner's side, from the groups that pressing picked. Status then holds the lines of the status that show what matched, Notices the remarks and transfers on
 // items the owner holds, and Summary any routine activity accumulated since the previous cursor.
 func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitContext, pressingGroups []domain.InboxGroup, inboxChanged map[domain.ID]bool, noticeRefs []waitNoticeRef, dossierID domain.ID, dossierChanged bool, wokeDossiers map[domain.ID]domain.WakeCause, wokeKRs map[domain.ID]bool, wokeGoals map[domain.ID]domain.AuditRow, summaryRows []domain.OutboxRow, startCursor int64, result *domain.WaitInboxResult) error {
 	at := result.AsOf
@@ -793,10 +788,10 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 	if err != nil {
 		return err
 	}
-	result.Open = openDecisions(wc, w)
+	lines := statusLines(w, wc.owner)
 	delete(woke, "")
 	inStatus := map[domain.ID]bool{}
-	for _, line := range statusLines(w) {
+	for _, line := range lines {
 		if woke[line.DossierID] || woke[line.Ref] {
 			result.Status = append(result.Status, line)
 			if line.DossierID != "" {
@@ -804,6 +799,7 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 			}
 		}
 	}
+	result.Open = waitsForMember(lines, wc.owner)
 	result.Events = slices.DeleteFunc(result.Events, func(id domain.ID) bool { return !inStatus[id] })
 	// Terminal or non-status woke items (awaited closing, KR all closed, human word on closed item)
 	// get a concise line in Summary so the wake always explains itself.
@@ -1002,17 +998,6 @@ func buildWaitSummary(wc waitContext, rows []domain.OutboxRow, extra []string) (
 	lines = append(lines, rest...)
 	lines = append(lines, extra[extraBudget:]...)
 	return capSummaryLines(lines), cutoff
-}
-
-// openDecisions are the status lines of what is open and needs a decision of the owner's side.
-func openDecisions(wc waitContext, w workFacts) []domain.StatusLine {
-	return slices.DeleteFunc(statusLines(w), func(l domain.StatusLine) bool {
-		if l.Group != domain.StatusNeedsYou && l.Group != domain.StatusStopped {
-			return true
-		}
-		d, ok := wc.byID[l.DossierID]
-		return ok && d.Owner != wc.owner && !wc.awaited[d.ID]
-	})
 }
 
 func capSummaryLines(lines []string) []string {

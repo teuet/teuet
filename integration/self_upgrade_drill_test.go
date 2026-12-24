@@ -124,11 +124,11 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 	poll.poll("the checksum failure attention item", func() bool {
 		found := false
 		fleet.view(func(r store.Reader) error {
-			asks, err := r.Asks(t.Context(), nil)
-			for _, ask := range asks {
-				if ask.RootCauseKey == "upgrade_rollback:bob" {
-					equal(t, "attention owner", ask.Addressee, alice.ID)
-					found = strings.Contains(ask.Question, "release checksum verification failed")
+			alerts, err := r.Alerts(t.Context(), nil)
+			for _, a := range alerts {
+				if a.RootCauseKey == "upgrade_rollback:bob" {
+					equal(t, "attention owner", a.Addressee, alice.ID)
+					found = strings.Contains(a.Message, "release checksum verification failed")
 				}
 			}
 			return err
@@ -141,7 +141,7 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 	corrupt.Store(false)
 	node, _ := startAuto()
 	poll.poll("bob to report the upgraded version", func() bool {
-		view, err := fleet.l0.Now(t.Context())
+		view, err := fleet.l0.Now(t.Context(), "")
 		check(t, err)
 		return view.Nodes.Value != nil && len(*view.Nodes.Value) == 1 &&
 			(*view.Nodes.Value)[0].ID == "bob" && (*view.Nodes.Value)[0].Version == newVersion

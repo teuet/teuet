@@ -36,7 +36,7 @@ type OutboxStream interface {
 // RecordHeartbeat persists node liveness, extends active lease expiries, and advances each
 // lease's last_event_at (kernel-clock-normalized, monotonic) without audit/outbox rows (SPEC §8.3).
 // RecordL3Heartbeat advances the last_seen_at of a member's supervisor the same way, from an authenticated
-// API call (SPEC §7.6, §8.3); last_seen_at only ever moves forward.
+// API call (SPEC §7.6, §7.8); last_seen_at only ever moves forward.
 type Store interface {
 	View(context.Context, func(Reader) error) error
 	Update(context.Context, func(Tx) error) error
@@ -138,7 +138,7 @@ type Reader interface {
 	HostedL3Heartbeat(context.Context, domain.ID) (domain.HostedL3Heartbeat, error)
 	HostedL3Heartbeats(context.Context) ([]domain.HostedL3Heartbeat, error)
 	// LatestL3Journal returns a member's highest-versioned stored journal artifact, or
-	// ErrNotFound when none has ever been set (SPEC §8.3, requirement 1).
+	// ErrNotFound when none has ever been set (SPEC §7.8, requirement 1).
 	LatestL3Journal(ctx context.Context, memberID domain.ID) (domain.L3Journal, error)
 	// L3Journals returns every stored journal version for memberID in ascending version order.
 	L3Journals(ctx context.Context, memberID domain.ID) ([]domain.L3Journal, error)
@@ -267,7 +267,7 @@ type Tx interface {
 	// Hosted liveness is unaudited but shares the lease check and alert or Ask transaction.
 	RecordHostInstance(ctx context.Context, hb domain.NodeHeartbeat) error
 	RecordHostedL3Heartbeat(ctx context.Context, hb domain.HostedL3Heartbeat) error
-	// InsertL3Journal appends the next version of a member's journal artifact (SPEC §8.3,
+	// InsertL3Journal appends the next version of a member's journal artifact (SPEC §7.8,
 	// requirement 1); versions are append-only, never edited in place.
 	InsertL3Journal(ctx context.Context, journal domain.L3Journal, event domain.AuditRow) error
 	UpsertBudgetPolicy(context.Context, domain.BudgetPolicy, domain.AuditRow) error

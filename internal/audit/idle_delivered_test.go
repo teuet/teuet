@@ -42,7 +42,7 @@ func TestIdleDeliveredDossierRaisesAlert(t *testing.T) {
 	var res audit.DetectorResult
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, nil, now, nil)
+		res, err = f.eng.RunDetectors(t.Context(), tx, waitsOf(tx), nil, now)
 		return err
 	})
 
@@ -77,7 +77,7 @@ func TestIdleDeliveredDossierRaisesAlert(t *testing.T) {
 	})
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, nil, now.Add(time.Minute), nil)
+		res, err = f.eng.RunDetectors(t.Context(), tx, waitsOf(tx), nil, now.Add(time.Minute))
 		return err
 	})
 	for _, a := range res.Opened {
@@ -88,5 +88,33 @@ func TestIdleDeliveredDossierRaisesAlert(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// The record of an item can lag behind the ledger. The detector goes by the answer the views show:
+// people outside decide about a submitted change, so nothing is stuck.
+func TestIdleWaitGoesByTheSharedAnswer(t *testing.T) {
+	f := newAuditFixture(t)
+	now := baseTime.Add(24 * time.Hour)
+	f.insertDossier(domain.Dossier{ID: "d-submitted", State: domain.DossierDelivered, WaitingOn: domain.WaitNone, CreatedAt: baseTime})
+	for want, submitted := range []string{"change-1", ""} {
+		f.update(func(tx store.Tx) error {
+			d, err := tx.Dossier(t.Context(), "d-submitted")
+			if err != nil {
+				return err
+			}
+			waits := map[domain.ID]domain.DossierWait{d.ID: d.Wait(domain.WaitFacts{Submitted: submitted})}
+			res, err := f.eng.RunDetectors(t.Context(), tx, waits, nil, now)
+			got := 0
+			for _, a := range res.Opened {
+				if a.Kind == domain.AlertIdleWait {
+					got++
+				}
+			}
+			if got != want {
+				t.Errorf("submitted %q: %d idle_wait alerts, want %d", submitted, got, want)
+			}
+			return err
+		})
 	}
 }

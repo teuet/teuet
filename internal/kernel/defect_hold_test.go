@@ -6,11 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
 
-// heldFixture has a merge that waits because an item that landed the same file was reopened. The
+// heldFixture has a merge that waits because an item that landed the same file had a fault. The
 // waiting delivery kept its approval after a conflict, so its own checks have not run on it.
 type heldFixture struct {
 	sampleFixture
@@ -19,6 +20,12 @@ type heldFixture struct {
 }
 
 func newHeldFixture(t *testing.T) heldFixture {
+	return newFaultFixture(t, func(f heldFixture) {
+		unwrap(f.svc.ReopenDossier(t.Context(), owner, ReopenRequest{DossierID: f.faulty, Reason: "an empty file crashes the import", Evidence: []string{"pkg/example.go:12"}}))(t)
+	})
+}
+
+func newFaultFixture(t *testing.T, fault func(heldFixture)) heldFixture {
 	t.Helper()
 	const main = "refs/heads/main"
 	f := heldFixture{sampleFixture: newSampleFixture(t), faulty: "faulty-item", waiting: "waiting-item"}
@@ -47,21 +54,23 @@ func newHeldFixture(t *testing.T) heldFixture {
 		ev.Detail.RelatedIDs = []domain.ID{first.RunID}
 		check(t, c.tx.InsertProbeResult(c.ctx, first, ev))
 		d = f.delivery(c, d, "replayed", "pool-strong", "merge_conflict", "patch", false)
-		unwrap(c.reopen(faulty, "an empty file crashes the import", []string{"pkg/example.go:12"}, nil))(t)
 	})
+	fault(f)
 	f.clock.at = f.clock.at.Add(time.Minute)
+	f.op = domain.SideEffectOpID(d.ID, 1, domain.ActionMerge, main)
+	run := domain.Run{ID: f.ids.NewID(), DossierID: &d.ID, Role: domain.RunMerge, IntentRev: 1, NodeID: f.node.ID, LeaseEpoch: 1,
+		LeaseNonceHash: dispatch.LeaseNonceHash("nonce"), QueuedAt: f.clock.at, LeasedAt: &f.clock.at, LeaseExpiresAt: ptr(f.clock.at.Add(time.Hour))}
 	f.write(func(c command) {
-		run := ended(c, d, domain.RunMerge, domain.RunFailed)
-		f.op = domain.SideEffectOpID(d.ID, 1, domain.ActionMerge, main)
-		req := CheckSideEffectRequest{OpID: f.op, DossierID: d.ID, RunID: run.ID, LeaseEpoch: 1, IntentRev: 1, Action: domain.ActionMerge, Target: main}
-		log := unwrap(c.policyDisposition(d, req))(t)
-		equal(t, "a fresh fault holds a merge on the same code", log.Disposition.Kind, domain.DispositionHold)
-		unwrap(c.persistSideEffectCheck(nil, d, run, req, true, authorizationRequired, log.Disposition.HeldPredicate, &log))(t)
-		check(t, c.openAuthorizationAsk(d, f.op, mergeQuestion(main, log.Disposition.HeldPredicate)))
-		done := c.event(domain.EventRunCompleted, domain.EntityRun, run.ID, &d.ID)
-		done.Detail.Changes = unwrap(fieldChange(nil, domain.ReceiptErrorMessageField, "", authorizationRequired))(t)
-		check(t, c.tx.AppendEvent(c.ctx, done))
+		lease := c.event(domain.EventRunLeased, domain.EntityRun, run.ID, &d.ID)
+		lease.Detail.ArtifactHashes = []domain.Hash{d.Delivery.ArtifactSHA256}
+		check(t, c.tx.InsertRun(c.ctx, run, lease))
 	})
+	held := unwrap(f.svc.CheckSideEffect(t.Context(), f.node, CheckSideEffectRequest{OpID: f.op, DossierID: d.ID, RunID: run.ID,
+		LeaseEpoch: 1, LeaseNonce: "nonce", IntentRev: 1, Action: domain.ActionMerge, Target: main}))(t)
+	equal(t, "a fresh fault holds a merge on the same code", held.Reason, authorizationRequired)
+	log := artifact(domain.ArtifactLog, "held")
+	unwrap(f.svc.RecordReceipt(t.Context(), f.node, RunReceipt{RunID: run.ID, LeaseEpoch: 1, Outcome: domain.RunFailed,
+		ErrorClass: "failure", ErrorMessage: authorizationRequired, Artifacts: []domain.Artifact{log}}))(t)
 	f.sweep()
 	return f
 }
@@ -71,7 +80,7 @@ func (f heldFixture) item() (d domain.Dossier, ask domain.Ask, active []domain.R
 	check(f.t, f.db.View(f.t.Context(), func(r store.Reader) error {
 		d = unwrap(r.Dossier(f.t.Context(), f.waiting))(f.t)
 		for _, a := range unwrap(r.Asks(f.t.Context(), &f.waiting))(f.t) {
-			if a.RootCauseKey == sideEffectAuthorizationPrefix+string(f.op) {
+			if a.RootCauseKey == domain.AboutAuthorization.Key(string(f.op)) {
 				ask = a
 			}
 		}
@@ -104,10 +113,11 @@ func (f heldFixture) verify(result domain.VerificationResult, commit string) {
 	f.sweep()
 }
 
-func (f heldFixture) goesOn() {
+// goesOn wants the merge queued, and its question in the state asked: none was opened when that is "".
+func (f heldFixture) goesOn(asked domain.AskState) {
 	f.t.Helper()
 	_, ask, active := f.item()
-	equal(f.t, "question", ask.State, domain.AskWithdrawn)
+	equal(f.t, "question", ask.State, asked)
 	equal(f.t, "the merge is queued", slices.Contains(active, domain.RunMerge), true)
 }
 
@@ -115,10 +125,15 @@ func TestHeldMergeGoesOnByItself(t *testing.T) {
 	t.Run("its checks pass", func(t *testing.T) {
 		f := newHeldFixture(t)
 		_, ask, active := f.item()
-		equal(t, "question", ask.State, domain.AskOpen)
+		equal(t, "nobody is asked", ask.State, "")
 		equal(t, "only the checks run", slices.Equal(active, []domain.RunRole{domain.RunVerifier}), true)
+		wait, _ := nowWait(t, &fixture{svc: f.svc}, f.waiting)
+		equal(t, "waits for nobody", wait.WaitingOn, domain.WaitNone)
+		if !strings.HasPrefix(wait.Detail.Token, "the required checks of this merge on the merged tree, because item ") {
+			t.Errorf("the wait reads %q", wait.Detail.Token)
+		}
 		f.verify(domain.VerificationPass, replayed)
-		f.goesOn()
+		f.goesOn("")
 	})
 	t.Run("its checks pass only on the worker's own commit", func(t *testing.T) {
 		f := newHeldFixture(t)
@@ -132,25 +147,94 @@ func TestHeldMergeGoesOnByItself(t *testing.T) {
 		f := newHeldFixture(t)
 		f.verify(domain.VerificationFail, replayed)
 		_, ask, _ := f.item()
-		equal(t, "one failure is tried again", ask.State, domain.AskOpen)
-		f.verify(domain.VerificationFail, replayed)
+		equal(t, "a failure is asked about", ask.State, domain.AskOpen)
+		if !strings.HasSuffix(ask.Question, "These checks failed or cannot run.") {
+			t.Errorf("the question reads %q", ask.Question)
+		}
+		f.verify(domain.VerificationFail, replayed) // the one repetition runs beside the question
 		d, ask, _ := f.item()
 		equal(t, "state", d.State, domain.DossierRunning)
 		equal(t, "the question does not hold the rework", ask.State, domain.AskWithdrawn)
+	})
+	t.Run("its checks pass when repeated", func(t *testing.T) {
+		f := newHeldFixture(t)
+		f.verify(domain.VerificationFail, replayed)
+		f.verify(domain.VerificationPass, replayed)
+		f.goesOn(domain.AskWithdrawn)
+	})
+	t.Run("its checks cannot run", func(t *testing.T) {
+		f := newHeldFixture(t)
+		for _, backoff := range environmentRetryBackoff {
+			_, ask, _ := f.item()
+			equal(t, "nobody is asked while they are repeated", ask.State, "")
+			f.verify(domain.VerificationInconclusive, replayed)
+			f.clock.at = f.clock.at.Add(backoff)
+			f.sweep()
+		}
+		_, ask, active := f.item()
+		equal(t, "question", ask.State, domain.AskOpen)
+		equal(t, "no merge", slices.Contains(active, domain.RunMerge), false)
+	})
+	t.Run("a merge denied for an earlier delivery asks again", func(t *testing.T) {
+		f := newHeldFixture(t)
+		f.write(func(c command) {
+			d := unwrap(c.tx.Dossier(c.ctx, f.waiting))(t)
+			earlier := c
+			earlier.at = c.at.Add(-time.Hour)
+			check(t, earlier.openAuthorizationAsk(d, f.op, "Authorize the protected merge?"))
+			ask := unwrap(c.tx.Asks(c.ctx, &d.ID))(t)[0]
+			unwrap(earlier.recordClosedAsk(ask, domain.AskAnswered, ptr("deny"), nil, false, ""))(t)
+		})
+		f.verify(domain.VerificationFail, replayed)
+		open := 0
+		check(t, f.db.View(t.Context(), func(r store.Reader) error {
+			for _, ask := range unwrap(r.Asks(t.Context(), &f.waiting))(t) {
+				if ask.State == domain.AskOpen {
+					open++
+				}
+			}
+			return nil
+		}))
+		equal(t, "open questions", open, 1)
+	})
+	t.Run("the fault is repaired in another item", func(t *testing.T) {
+		report := func(f heldFixture, repair *domain.ID) {
+			check(t, f.svc.ReportDefect(t.Context(), owner, DefectReport{DossierID: f.faulty, RepairedBy: repair}))
+		}
+		f := newFaultFixture(t, func(f heldFixture) { report(f, nil) })
+		repair := f.closes("repair-item").ID
+		unwrap(f.svc.ReopenDossier(t.Context(), owner, ReopenRequest{DossierID: repair, Reason: "not done", Evidence: []string{"pkg/example.go:12"}}))(t)
+		report(f, &repair)
+		f.sweep()
+		_, _, active := f.item()
+		equal(t, "held until the repair is closed", slices.Contains(active, domain.RunMerge), false)
+		f.clock.at = f.clock.at.Add(time.Minute)
+		unwrap(f.svc.CloseAsRight(t.Context(), owner, CloseAsRightRequest{DossierID: repair, Reason: "it is done", Evidence: []string{"pkg/example.go:12"}}))(t)
+		f.sweep()
+		f.goesOn("")
+	})
+	t.Run("another fault of the item is not repaired", func(t *testing.T) {
+		f := newFaultFixture(t, func(f heldFixture) {
+			evidence := unwrap(f.svc.Dossier(t.Context(), f.faulty))(t).Delivery.ArtifactSHA256
+			check(t, f.svc.ReportDefect(t.Context(), owner, DefectReport{DossierID: f.faulty, EvidenceSHA256: &evidence}))
+			repair := f.closes("repair-item").ID
+			check(t, f.svc.ReportDefect(t.Context(), owner, DefectReport{DossierID: f.faulty, RepairedBy: &repair}))
+		})
+		_, _, active := f.item()
+		equal(t, "only the checks run", slices.Equal(active, []domain.RunRole{domain.RunVerifier}), true)
 	})
 	t.Run("the item with the fault is closed again", func(t *testing.T) {
 		f := newHeldFixture(t)
 		f.clock.at = f.clock.at.Add(time.Minute)
 		unwrap(f.svc.CloseAsRight(t.Context(), owner, CloseAsRightRequest{DossierID: f.faulty, Reason: "the import keeps it", Evidence: []string{"pkg/example.go:12"}}))(t)
 		f.sweep()
-		f.goesOn()
+		f.goesOn("")
 	})
 	t.Run("the window ends", func(t *testing.T) {
 		f := newHeldFixture(t)
 		f.clock.at = f.clock.at.Add(48 * time.Hour)
 		f.sweep()
-		_, ask, active := f.item()
-		equal(t, "still waits", ask.State != domain.AskWithdrawn, true)
+		_, _, active := f.item()
 		equal(t, "no merge", slices.Contains(active, domain.RunMerge), false)
 	})
 }

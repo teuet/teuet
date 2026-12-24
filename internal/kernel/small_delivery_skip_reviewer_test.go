@@ -517,7 +517,7 @@ func TestSmallSReasonPerDeliveryAndReviewStage(t *testing.T) {
 
 func stageOnBoard(t *testing.T, svc Service, id domain.ID, stage domain.PipelineStage) domain.PipelineStep {
 	t.Helper()
-	for _, lane := range unwrap(svc.BoardView(t.Context()))(t).Lanes {
+	for _, lane := range unwrap(svc.BoardView(t.Context(), owner.ID))(t).Lanes {
 		for _, kr := range lane.KeyResults {
 			for _, cell := range kr.Rows {
 				for _, st := range cell.Pipeline {

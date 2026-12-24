@@ -12,7 +12,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// The kinds of words said to a supervisor (SPEC §8.3): those of its own person, and those of
+// The kinds of words said to a supervisor (SPEC §7.8): those of its own person, and those of
 // anybody else, which are a request and never an order.
 const (
 	noticeWord    = "word"
@@ -28,7 +28,7 @@ type SayToSupervisorRequest struct {
 }
 
 // SayToSupervisor records words to a supervisor, or where they went, as an event on the member
-// (SPEC §8.3). The audit log is their only record: what is open is what was not closed.
+// (SPEC §7.8). The audit log is their only record: what is open is what was not closed.
 func (s *service) SayToSupervisor(ctx context.Context, actor domain.Principal, req SayToSupervisorRequest) (domain.WaitNotice, error) {
 	if !canPlan(actor) {
 		return domain.WaitNotice{}, ErrForbidden

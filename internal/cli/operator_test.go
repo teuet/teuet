@@ -220,7 +220,7 @@ func (r *routes) CloseAsRight(_ context.Context, p domain.Principal, req kernel.
 	return domain.Dossier{ID: req.DossierID, Rev: 3, State: domain.DossierConfirmed}, nil
 }
 
-func (r *routes) Now(context.Context) (domain.NowView, error) {
+func (r *routes) Now(context.Context, domain.ID) (domain.NowView, error) {
 	r.record("now")
 	return domain.NowView{ContractVersion: 1, AsOf: testTime, Status: []domain.StatusLine{}}, nil
 }
@@ -798,10 +798,10 @@ func TestShortIDResolutionAndAmbiguity(t *testing.T) {
 		},
 		{
 			name: "defect report short dossier",
-			args: []string{"defect", "report", "--dossier", "3333cccc"},
+			args: []string{"defect", "report", "--dossier", "3333cccc", "--repaired-by", "3333cccc"},
 			check: func(t *testing.T, invoked []any) {
 				req := invoked[2].(kernel.DefectReport)
-				if req.DossierID != d1Full {
+				if req.DossierID != d1Full || req.RepairedBy == nil || *req.RepairedBy != d1Full {
 					t.Fatalf("defect req = %+v", req)
 				}
 			},
@@ -1395,7 +1395,9 @@ func (r *itemReads) RecordItemRead(_ context.Context, _ domain.Principal, id dom
 	return nil
 }
 
-func (r *itemReads) Now(context.Context) (domain.NowView, error) { return domain.NowView{}, nil }
+func (r *itemReads) Now(context.Context, domain.ID) (domain.NowView, error) {
+	return domain.NowView{}, nil
+}
 
 func TestShowRecordsWhatASupervisorRead(t *testing.T) {
 	for kind, want := range map[domain.PrincipalKind]int{domain.PrincipalL3: 1, domain.PrincipalHuman: 0} {

@@ -25,17 +25,13 @@ func (k attentionKernel) AttentionView(context.Context, domain.Principal, domain
 
 func TestMCPAttentionSingleViewRead(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	ask := domain.AttentionItem{
-		Kind: domain.AttentionAsk, AskID: "ask-1", AskKind: domain.AskAuthorization,
-		Question: "Approve deployment?", Options: []string{"approve", "hold"},
-		Since: now, Deadline: ptr(now.Add(time.Hour)),
-	}
-	hold := domain.AttentionItem{Kind: domain.AttentionConflict, DossierID: dossierID, Summary: "Merge held"}
-	alert := domain.AttentionItem{Kind: domain.AttentionFinding, FindingID: "finding-1", Summary: "Review failed", OpenFindings: 1}
+	ask := domain.StatusLine{Group: domain.StatusNeedsYou, Ref: "ask-1", Why: "ask", Next: "answer", Question: "Approve deployment?", Since: now,
+		Ask: &domain.Ask{ID: "ask-1", Kind: domain.AskAuthorization, Options: []string{"approve", "hold"}, Deadline: now.Add(time.Hour)}}
+	hold := domain.StatusLine{Group: domain.StatusNeedsYou, DossierID: dossierID, Why: "decision", Next: "decide"}
+	finding := domain.StatusLine{Group: domain.StatusNeedsYou, Ref: "finding-1", Why: "finding", Next: "acknowledge"}
 	view := domain.AttentionView{
 		ContractVersion: domain.ReadContractVersion, AsOf: now,
-		Items: []domain.AttentionItem{ask, hold, alert},
-		Owner: []domain.AttentionItem{ask}, L3: []domain.AttentionItem{hold, alert},
+		Owner: []domain.StatusLine{ask}, L3: []domain.StatusLine{hold, finding},
 		Reminders: []string{"Review pool configuration"},
 	}
 	handler := attentionAPI(t, attentionKernel{newFakeKernel(), view})

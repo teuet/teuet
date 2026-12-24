@@ -75,7 +75,7 @@ func TestL3DocsCoverHostedAndStandalone(t *testing.T) {
 		{standalone, []string{"l3 switch --mode manual", "--new-session", "l3 brief", "l3 renew",
 			"l3 wait --cursor-file", "l3 journal set", "l3 journal show"}},
 		{readRepoFile(t, "docs/SETUP.md"), []string{"(L3.md)"}},
-		{doc, []string{"(SPEC.md#83-leases-and-fencing-epochs)"}},
+		{doc, []string{"(SPEC.md#78-the-supervisors-session)"}},
 	} {
 		for _, want := range section.want {
 			if !strings.Contains(section.doc, want) {

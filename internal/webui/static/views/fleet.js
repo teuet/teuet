@@ -469,7 +469,7 @@ function patchRepositories(sec, reading, retry) {
   patchRows(body, rows, { key: (r) => r.repo_id, create: repoRow, update: repoUpdate });
 }
 
-// --- L3 presence: supervision lives in Fleet, not Activity (SPEC §7.6, §8.3, K7) ----------------------
+// --- L3 presence: supervision lives in Fleet, not Activity (SPEC §7.6, §7.8, K7) ----------------------
 //
 // One compact row per member: handle, the presence said once -- active, idle, or not connected, the
 // three states basis/stale honesty can report on l3_last_seen.unavailable/.stale -- and, only while

@@ -67,8 +67,9 @@ func TestAttentionListsEachHumanWaitOnceInStableOrder(t *testing.T) {
 	put(&f.db.tx.asks, fleet.ID, fleet)
 
 	view := unwrap(f.svc.AttentionView(ctx, owner, owner.ID))(t)
+	items := append(slices.Clone(view.Owner), view.L3...)
 	needsHuman := 0
-	for _, lane := range unwrap(f.svc.BoardView(ctx))(t).Lanes {
+	for _, lane := range unwrap(f.svc.BoardView(ctx, owner.ID))(t).Lanes {
 		for _, kr := range lane.KeyResults {
 			for _, row := range kr.Rows {
 				if row.WaitingOn == domain.WaitHuman {
@@ -77,38 +78,30 @@ func TestAttentionListsEachHumanWaitOnceInStableOrder(t *testing.T) {
 			}
 		}
 	}
-	equal(t, "items = NeedsHuman cells + fleet asks", len(view.Items), needsHuman+1)
+	equal(t, "items = NeedsHuman cells + fleet asks", len(items), needsHuman+1)
 	equal(t, "no idle while items wait", view.Idle == nil, true)
 
 	seen := map[domain.ID]int{}
 	var ids []domain.ID
-	for _, it := range view.Items {
+	for _, it := range items {
 		seen[it.DossierID]++
-		ids = append(ids, cmpID(it))
+		ids = append(ids, it.Key())
 	}
 	equal(t, "first dossier listed once", seen[first.ID], 1)
 	equal(t, "second dossier listed once", seen[second.ID], 1)
-	equal(t, "the ask rides on its dossier", slices.ContainsFunc(view.Items, func(it domain.AttentionItem) bool { return it.DossierID == second.ID && it.AskID == askOn.ID }), true)
-	equal(t, "deadline items lead", view.Items[0].Deadline != nil && view.Items[len(view.Items)-1].Deadline == nil, true)
-	equal(t, "undated item is the unasked confirm", view.Items[len(view.Items)-1].DossierID, first.ID)
-	equal(t, "fleet ask listed", slices.ContainsFunc(view.Items, func(it domain.AttentionItem) bool { return it.AskID == fleet.ID && it.DossierID == "" }), true)
+	equal(t, "the ask rides on its dossier", slices.ContainsFunc(items, func(it domain.StatusLine) bool { return it.DossierID == second.ID && it.Ref == askOn.ID }), true)
+	equal(t, "the longest standing leads", items[0].DossierID, first.ID)
+	equal(t, "fleet ask listed", slices.ContainsFunc(items, func(it domain.StatusLine) bool { return it.Ref == fleet.ID && it.DossierID == "" }), true)
 
 	again := unwrap(f.svc.AttentionView(ctx, owner, owner.ID))(t)
 	var idsAgain []domain.ID
-	for _, it := range again.Items {
-		idsAgain = append(idsAgain, cmpID(it))
+	for _, it := range append(again.Owner, again.L3...) {
+		idsAgain = append(idsAgain, it.Key())
 	}
 	equal(t, "two reads agree", slices.Equal(ids, idsAgain), true)
 
-	// With nothing waiting, Items is an empty array and Idle is set.
-	empty := buildAttentionView(nil, nil, nil, nil, owner.ID, f.clock.at)
-	equal(t, "empty items are not nil", empty.Items != nil && len(empty.Items) == 0, true)
+	// With nothing waiting, both lists are empty arrays and Idle is set.
+	empty := buildAttentionView(workFacts{}, owner.ID)
+	equal(t, "empty lists are not nil", empty.Owner != nil && empty.L3 != nil, true)
 	equal(t, "idle is set", empty.Idle != nil, true)
-}
-
-func cmpID(it domain.AttentionItem) domain.ID {
-	if it.DossierID != "" {
-		return it.DossierID
-	}
-	return it.AskID
 }

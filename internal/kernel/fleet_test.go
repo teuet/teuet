@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -727,7 +728,7 @@ func TestNodeHeartbeatFreshToStale(t *testing.T) {
 	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
 	heartbeatAt := utc(ff.clock.at)
 
-	fresh := unwrap(ff.svc.Now(ctx))(t)
+	fresh := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	node := (*fresh.Nodes.Value)[0]
 	equal(t, "fresh heartbeat value present", *node.LastHeartbeat.Value, heartbeatAt)
 	equal(t, "fresh heartbeat basis measured", *node.LastHeartbeat.Basis, domain.BasisMeasured)
@@ -738,7 +739,7 @@ func TestNodeHeartbeatFreshToStale(t *testing.T) {
 	// without renewing the heartbeat: the same measurement is now older than its freshness bound.
 	ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
 
-	stale := unwrap(ff.svc.Now(ctx))(t)
+	stale := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	node = (*stale.Nodes.Value)[0]
 	equal(t, "stale heartbeat value still present", *node.LastHeartbeat.Value, heartbeatAt)
 	equal(t, "stale heartbeat basis stays measured", *node.LastHeartbeat.Basis, domain.BasisMeasured)
@@ -760,7 +761,7 @@ func TestRepositoryScanStaleness(t *testing.T) {
 		{ID: "repo-2"},
 	}
 	stale := func(svc Service) bool {
-		return unwrap(svc.Now(ctx))(t).Repositories.Value != nil && (*unwrap(svc.Now(ctx))(t).Repositories.Value)[0].LastSuccess.Stale
+		return unwrap(svc.Now(ctx, owner.ID))(t).Repositories.Value != nil && (*unwrap(svc.Now(ctx, owner.ID))(t).Repositories.Value)[0].LastSuccess.Stale
 	}
 
 	f.clock.at = scannedAt.Add(domain.ScanStaleIntervals * interval)
@@ -769,7 +770,7 @@ func TestRepositoryScanStaleness(t *testing.T) {
 	equal(t, "past the bound is stale", stale(bounded), true)
 	equal(t, "no interval never stale", stale(f.svc), false)
 
-	now := unwrap(bounded.Now(ctx))(t)
+	now := unwrap(bounded.Now(ctx, owner.ID))(t)
 	statuses := *now.Repositories.Value
 	equal(t, "old scan value still present", *statuses[0].LastSuccess.Value, scannedAt)
 	if !reflect.DeepEqual(statuses[0].SuspendedBindings, []domain.RefBinding{binding}) {
@@ -970,7 +971,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 				req.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDirectionIntent}
 				ask := unwrap(ff.svc.OpenAsk(t.Context(), owner, AskRequest{
 					Kind: domain.AskAuthorization, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
-					RootCauseKey: sideEffectAuthorizationPrefix + string(req.OpID),
+					RootCauseKey: domain.AboutAuthorization.Key(string(req.OpID)),
 					Question:     "Authorize deploy?", Options: []string{"approve", "deny"},
 				}))(t)
 				unwrap(ff.svc.AnswerAsk(t.Context(), owner, AskAnswer{AskID: ask.ID, Option: "deny"}))(t)
@@ -1043,7 +1044,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
 		ask := unwrap(ff.svc.OpenAsk(ctx, owner, AskRequest{
 			Kind: domain.AskAuthorization, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
-			RootCauseKey: sideEffectAuthorizationPrefix + string(req.OpID),
+			RootCauseKey: domain.AboutAuthorization.Key(string(req.OpID)),
 			Question:     "Authorize merge?", Options: []string{"approve", "deny"},
 		}))(t)
 		unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "approve"}))(t)
@@ -1153,7 +1154,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		deadline := ff.clock.at.Add(time.Second)
 		ask := unwrap(ff.svc.OpenAsk(ctx, owner, AskRequest{
 			Kind: domain.AskAuthorization, DossierIDs: []domain.ID{d.ID}, Deadline: &deadline,
-			RootCauseKey: sideEffectAuthorizationPrefix + string(req.OpID),
+			RootCauseKey: domain.AboutAuthorization.Key(string(req.OpID)),
 			Question:     "Approve this merge?", Options: []string{"approve", "deny"},
 		}))(t)
 		ff.clock.at = deadline
@@ -1239,7 +1240,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		req.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDirectionIntent}
 		ask := unwrap(ff.svc.OpenAsk(ctx, owner, AskRequest{
 			Kind: domain.AskAuthorization, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
-			RootCauseKey: sideEffectAuthorizationPrefix + string(req.OpID),
+			RootCauseKey: domain.AboutAuthorization.Key(string(req.OpID)),
 			Question:     "Authorize publish?", Options: []string{"approve", "deny"},
 		}))(t)
 		unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "approve"}))(t)
@@ -1501,7 +1502,7 @@ func TestQuotaReceiptReroutesQueuedRun(t *testing.T) {
 			stillQueued := unwrap(ff.db.tx.Run(ctx, queued.ID))(t)
 			equal(t, "queued run stays unleased", stillQueued.LeaseEpoch, int64(0))
 			equal(t, "queued run stays active", stillQueued.EndedAt == nil, true)
-			now := unwrap(ff.svc.Now(ctx))(t)
+			now := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 			if !slices.ContainsFunc(*now.Inbox.Value, func(group domain.InboxGroup) bool {
 				return group.RootCauseKey == tc.cause
 			}) {
@@ -1575,7 +1576,7 @@ func TestCodexUsageLimitHoldsPoolCircuitAcrossProbes(t *testing.T) {
 	zero := unwrap(ff.svc.ReportProbe(ctx, codexNode, codexProbe))(t)
 	equal(t, "measured exhaustion keeps circuit open", zero.Circuit, domain.CircuitOpen)
 	equal(t, "same quota incident", zero.IncidentID, pool.IncidentID)
-	now := unwrap(ff.svc.Now(ctx))(t)
+	now := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	index := slices.IndexFunc(*now.Pools.Value, func(p domain.PoolSnapshot) bool { return p.ID == codexProbe.PoolID })
 	if index < 0 {
 		t.Fatal("Now omitted the exhausted pool")
@@ -2011,7 +2012,7 @@ func TestStaleQuotaSurvivesSweep(t *testing.T) {
 	if stored.RemainingFraction.Value == nil || *stored.RemainingFraction.Value != 0.8 {
 		t.Fatalf("sweep discarded quota: %+v", stored.RemainingFraction)
 	}
-	view := unwrap(ff.svc.Now(ctx))(t)
+	view := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	for _, reading := range []domain.Reading[float64]{(*view.Pools.Value)[0].RemainingFraction, view.Quota} {
 		if reading.Value == nil || *reading.Value != 0.8 || !reading.Stale ||
 			reading.Freshness == nil || !reading.Freshness.Equal(*probed.LastProbeAt) {
@@ -2079,7 +2080,7 @@ func TestCostIsObserveOnlyWhileWallCapStillStops(t *testing.T) {
 
 // A broker scope rejection used to be labeled auth, mapped to quota, and requeued
 // on every sweep. Ninety-six sweeps after one such merge receipt must leave a
-// single merge run, one configuration Ask, and a closed pool circuit.
+// single merge run, one notice, and a closed pool circuit.
 func TestMergeRetryEscalation(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
@@ -2087,8 +2088,8 @@ func TestMergeRetryEscalation(t *testing.T) {
 		class    string
 		rootKey  string
 	}{
-		{"credential scope", []string{"mint merge credentials: credential scope rejected: repository and action are required"}, "auth", mergeScopeAskPrefix},
-		{"varying failures", []string{"scratch disk unavailable", "worktree metadata unavailable"}, "environment", dispatch.MergeRetryLimit + ":"},
+		{"credential scope", []string{"mint merge credentials: credential scope rejected: repository and action are required"}, "auth", dispatch.MergeScopeRejected},
+		{"varying failures", []string{"scratch disk unavailable", "worktree metadata unavailable"}, "environment", dispatch.MergeRetryLimit},
 	} {
 		t.Run(tt.name, func(t *testing.T) { testMergeRetryEscalation(t, tt.messages, tt.class, tt.rootKey) })
 	}
@@ -2178,13 +2179,11 @@ func testMergeRetryEscalation(t *testing.T, messages []string, class, rootKey st
 	if last.FailureClass == nil || *last.FailureClass != domain.FailureEnvironment || last.CountsAgainstBudget {
 		t.Fatalf("last attempt = %+v, want environment and no rework charge", last)
 	}
-	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-	if len(asks) != 1 || !strings.HasPrefix(asks[0].RootCauseKey, rootKey+string(d.ID)) ||
-		asks[0].Kind != domain.AskProductTradeoff || asks[0].Addressee != d.Owner {
-		t.Fatalf("asks = %+v", asks)
+	told := openNotices(t, ff.fixture, rootKey)
+	if len(told) != 1 || told[0].Addressee != d.Owner || !slices.Equal(told[0].DossierIDs, []domain.ID{d.ID}) {
+		t.Fatalf("notices = %+v", told)
 	}
-	equal(t, "owner decision pending", got.WaitingOn, domain.WaitHuman)
-	unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: asks[0].ID, Option: "acknowledge"}))(t)
+	equal(t, "held", got.WaitingOn, domain.WaitL3)
 	for _, alert := range unwrap(ff.db.tx.Alerts(ctx, ptr(domain.AlertOpen)))(t) {
 		if alert.Kind == domain.AlertCredentialInvalid {
 			t.Fatalf("scope rejection raised %s", alert.Kind)
@@ -2195,10 +2194,61 @@ func testMergeRetryEscalation(t *testing.T, messages []string, class, rootKey st
 	}
 	equal(t, "sweeps do not queue another merge", countRole(domain.RunMerge), len(messages))
 	lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	equal(t, "no further lease after acknowledgement", lease.Leased, false)
-	equal(t, "the ask is not opened again", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 1)
+	equal(t, "no further lease", lease.Leased, false)
+	equal(t, "still held", ff.dossier(d.ID).WaitingOn, domain.WaitL3)
+	again := openNotices(t, ff.fixture, rootKey)
+	equal(t, "told once", len(again) == 1 && again[0].ID == told[0].ID, true)
+	equal(t, "questions", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
 	pool := unwrap(ff.db.tx.Pool(ctx, "pool-a"))(t)
 	equal(t, "pool circuit stays closed", pool.Circuit, domain.CircuitClosed)
+
+	ff.steer(ff.dossier(d.ID), domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Another goal for alice"}})
+	equal(t, "held after a new goal", ff.dossier(d.ID).WaitingOn == domain.WaitL3, false)
+	check(t, ff.svc.Sweep(ctx))
+	equal(t, "told after a new goal", len(openNotices(t, ff.fixture, rootKey)), 0)
+}
+
+// A question about a stopped merge that an older version left open still holds the item. Once it is
+// acknowledged the item is held and told as today, not let go.
+func TestStoredMergeQuestionStaysAnswerable(t *testing.T) {
+	ff, d := failMerges(t, []string{"scratch disk unavailable", "worktree metadata unavailable"}, "environment")
+	d = ff.dossier(d.ID)
+	d.WaitingOn = domain.WaitHuman
+	put(&ff.db.tx.dossiers, d.ID, d)
+	clear(ff.db.tx.alerts)
+	put(&ff.db.tx.asks, "old", domain.Ask{ID: "old", Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
+		RootCauseKey: fmt.Sprintf("merge_retry_limit:%s:%d", d.ID, d.Intent.Rev), Question: "Merge retries are exhausted.", Options: []string{"acknowledge"},
+		OpenedAt: ff.clock.at, Deadline: ff.clock.at.Add(48 * time.Hour), TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen})
+	check(t, ff.svc.Sweep(t.Context()))
+	equal(t, "held by the question", ff.dossier(d.ID).WaitingOn, domain.WaitHuman)
+	unwrap(ff.svc.AnswerAsk(t.Context(), owner, AskAnswer{AskID: "old", Option: "acknowledge"}))(t)
+	check(t, ff.svc.Sweep(t.Context()))
+	equal(t, "held after the answer", ff.dossier(d.ID).WaitingOn, domain.WaitL3)
+	equal(t, "told after the answer", len(openNotices(t, ff.fixture, dispatch.MergeRetryLimit)), 1)
+}
+
+// Questions an older version opened about a sign-in, a session, a node or an external change hold no
+// work, are still shown to the person and take their answer.
+func TestStoredAcknowledgeQuestionsStayAnswerable(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
+	for key, items := range map[string][]domain.ID{
+		"credential_invalid:pool-a": nil, "l3_attention:" + string(owner.ID): nil, "node_config:" + string(ff.node.ID): nil,
+		"upgrade_available:" + string(ff.node.ID): nil, "upgrade_rollback:" + string(ff.node.ID): nil,
+		"external_change:op-1:close": {d.ID},
+	} {
+		id := domain.ID(key)
+		put(&ff.db.tx.asks, id, domain.Ask{ID: id, Kind: domain.AskAuthorization, Addressee: owner.ID, DossierIDs: items,
+			RootCauseKey: key, Question: "About " + key, Options: []string{"acknowledge"}, OpenedAt: ff.clock.at,
+			Deadline: ff.clock.at.Add(24 * time.Hour), TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen})
+		check(t, ff.svc.Sweep(ctx))
+		equal(t, key+" holds the item", domain.BlockingAsk([]domain.Ask{ff.db.tx.asks[id]}, d.ID) != nil, false)
+		view := unwrap(ff.svc.AttentionView(ctx, owner, ""))(t)
+		equal(t, key+" is with the person", slices.ContainsFunc(view.Owner, func(l domain.StatusLine) bool { return l.Ref == id }), true)
+		answered := unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: id, Option: "acknowledge"}))(t)
+		equal(t, key, answered.State, domain.AskAnswered)
+	}
 }
 
 func TestNowBudgetCountsRecentSettlementsAndLiveReservations(t *testing.T) {
@@ -2210,7 +2260,7 @@ func TestNowBudgetCountsRecentSettlementsAndLiveReservations(t *testing.T) {
 	put(&ff.db.tx.runs, "settled", domain.Run{ID: "settled", Role: domain.RunWorker, QueuedAt: old,
 		EndedAt: &at, Outcome: ptr(domain.RunSucceeded), Cost: ptr(20.0), CostBasis: ptr(domain.BasisMeasured)})
 	put(&ff.db.tx.runs, "pending", domain.Run{ID: "pending", Role: domain.RunWorker, QueuedAt: old, ReservedCost: 5})
-	reading := unwrap(ff.svc.Now(ctx))(t).Budget
+	reading := unwrap(ff.svc.Now(ctx, owner.ID))(t).Budget
 	if reading.Value == nil || *reading.Value != 75 {
 		t.Fatalf("remaining USD = %+v, want 75", reading)
 	}
@@ -2221,7 +2271,7 @@ func TestNowV2AndDossierView(t *testing.T) {
 	ctx := t.Context()
 
 	// Initially: no heartbeats, no pools, no rolling cap -> unavailable readings with reasons (K7).
-	v0 := unwrap(ff.svc.Now(ctx))(t)
+	v0 := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	equal(t, "contract v2", v0.ContractVersion, domain.ReadContractVersion)
 	equal(t, "no detector alerts", *v0.DetectorAlerts.Value, 0)
 	equal(t, "node health unavailable before heartbeat", v0.NodeHealth.Value == nil && v0.NodeHealth.Unavailable != "", true)
@@ -2264,7 +2314,7 @@ func TestNowV2AndDossierView(t *testing.T) {
 		}
 	}
 
-	v1 := unwrap(ff.svc.Now(ctx))(t)
+	v1 := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	equal(t, "healthy node count", *v1.NodeHealth.Value, 1)
 	equal(t, "nodes list length", len(*v1.Nodes.Value), 1)
 	equal(t, "node healthy flag", (*v1.Nodes.Value)[0].Healthy, true)

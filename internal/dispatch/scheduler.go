@@ -45,19 +45,6 @@ func roleEligibleForState(role domain.RunRole, state domain.DossierState) bool {
 	}
 }
 
-// hasOpenAsk reports whether an open, blocking ask holds the dossier on WaitHuman. An
-// informational ask (domain.AskBlocksWork) loops a human in without needing an answer, so it
-// does not keep work from being enqueued or leased -- the same exemption kernel.waitingForAsk
-// applies.
-func hasOpenAsk(asks []domain.Ask, role domain.RunRole, d domain.Dossier) bool {
-	for _, a := range asks {
-		if a.State == domain.AskOpen && domain.AskBlocksRun(a, role, d) {
-			return true
-		}
-	}
-	return false
-}
-
 // confirmedPostMergeVerifier reports whether d is a confirmed item eligible for a post-merge
 // verifier run: it has a published delivery on its current intent revision (SPEC §3.2, §4.5).
 func confirmedPostMergeVerifier(ctx context.Context, r store.Reader, d domain.Dossier) (bool, error) {
@@ -68,24 +55,41 @@ func confirmedPostMergeVerifier(ctx context.Context, r store.Reader, d domain.Do
 	return published, err
 }
 
-func hasUnconfirmedDeps(ctx context.Context, r store.Reader, deps []domain.ID) (bool, error) {
-	for _, depID := range deps {
-		dep, err := r.Dossier(ctx, depID)
-		if errors.Is(err, store.ErrNotFound) {
-			return true, nil
+// OpenDependencies maps those of ids that still hold their dependents to their state, and those
+// the ledger does not know to none.
+func OpenDependencies(ctx context.Context, r store.Reader, ids []domain.ID, known map[domain.ID]domain.Dossier) (map[domain.ID]domain.DossierState, error) {
+	open := make(map[domain.ID]domain.DossierState)
+	for _, id := range ids {
+		dep, released := known[id], false
+		var err error
+		if known == nil {
+			if dep, err = r.Dossier(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
 		}
-		if err != nil {
-			return false, err
-		}
-		released, err := DependencyReleased(ctx, r, dep)
-		if err != nil {
-			return false, err
+		if dep.ID != "" {
+			if released, err = DependencyReleased(ctx, r, dep); err != nil {
+				return nil, err
+			}
 		}
 		if !released {
-			return true, nil
+			open[id] = dep.State
 		}
 	}
-	return false, nil
+	return open, nil
+}
+
+// WaitFacts reads what holds d whatever its state: the questions, dependencies and key result.
+func WaitFacts(ctx context.Context, r store.Reader, d domain.Dossier) (f domain.WaitFacts, err error) {
+	if f.Asks, err = r.Asks(ctx, &d.ID); err != nil {
+		return f, err
+	}
+	if f.Open, err = OpenDependencies(ctx, r, d.DependsOn, nil); err != nil {
+		return f, err
+	}
+	kr, err := r.KeyResult(ctx, d.KRID)
+	f.Paused = kr.Paused
+	return f, err
 }
 
 func hasDeliveryArtifact(ctx context.Context, r store.Reader, d domain.Dossier) (bool, error) {
@@ -118,41 +122,72 @@ func (s *scheduler) Enqueue(ctx context.Context, tx store.Tx, req EnqueueRequest
 	return s.enqueueInternal(ctx, tx, req, false, nil)
 }
 
-// itemHold reports why d keeps a run of role from starting, or an empty cause.
-func itemHold(ctx context.Context, r store.Reader, d domain.Dossier, kr domain.KeyResult, role domain.RunRole, shadow bool) (domain.WaitingOn, string, error) {
+// itemHold reports why d keeps a run of role from starting, or no detail.
+func itemHold(ctx context.Context, r store.Reader, d domain.Dossier, kr domain.KeyResult, role domain.RunRole, shadow bool) (domain.DossierWait, error) {
+	notRunnable := domain.DossierWait{WaitingOn: domain.WaitNone, Detail: &domain.WaitDetail{Token: "dossier state is not runnable for role"}}
 	if d.State == domain.DossierParked || d.State == domain.DossierCancelled {
-		return domain.WaitNone, "dossier state is not runnable for role", nil
+		return notRunnable, nil
 	}
 	if !shadow && !roleEligibleForState(role, d.State) {
 		allowed := false
 		if role == domain.RunVerifier {
 			var err error
 			if allowed, err = confirmedPostMergeVerifier(ctx, r, d); err != nil {
-				return "", "", err
+				return domain.DossierWait{}, err
 			}
 		}
 		if !allowed {
-			return domain.WaitNone, "dossier state is not runnable for role", nil
+			return notRunnable, nil
 		}
 	}
+	if !shadow && d.State == domain.DossierDelivered {
+		switch role {
+		case domain.RunReviewer, domain.RunVerifier, domain.RunMerge:
+			hold, err := WorkerHold(ctx, r, d)
+			if err != nil {
+				return domain.DossierWait{}, err
+			}
+			if hold.WaitingOn != domain.WaitNone {
+				if hold.Detail == nil {
+					hold.Detail = &domain.WaitDetail{Token: hold.DetailUnavailable}
+				}
+				return hold, nil
+			}
+		}
+	}
+	facts := domain.WaitFacts{Paused: kr.Paused}
+	var err error
 	if role != domain.RunAuditor && !shadow {
-		asks, err := r.Asks(ctx, &d.ID)
-		if err != nil {
-			return "", "", err
+		if facts.Asks, err = r.Asks(ctx, &d.ID); err != nil {
+			return domain.DossierWait{}, err
 		}
-		if hasOpenAsk(asks, role, d) {
-			return domain.WaitHuman, "open ask", nil
+		facts.Asks = slices.DeleteFunc(facts.Asks, func(a domain.Ask) bool {
+			return a.State != domain.AskOpen || !domain.AskBlocksRun(a, role, d)
+		})
+	}
+	if facts.Open, err = OpenDependencies(ctx, r, d.After(role), nil); err != nil {
+		return domain.DossierWait{}, err
+	}
+	return d.Hold(role, facts), nil
+}
+
+// WorkerHold is the wait of an item held by the coordinator or supervisor, or none.
+// Automatic work on the item and its delivery stops until that hold is cleared.
+func WorkerHold(ctx context.Context, r store.Reader, d domain.Dossier) (domain.DossierWait, error) {
+	if d.WaitingOn != domain.WaitL2 && d.WaitingOn != domain.WaitL3 {
+		return domain.DossierWait{WaitingOn: domain.WaitNone}, nil
+	}
+	facts, err := WaitFacts(ctx, r, d)
+	if err != nil {
+		return domain.DossierWait{}, err
+	}
+	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID})
+	for _, ev := range rows {
+		if domain.WaitRecorded(ev) {
+			facts.Reason, facts.Since = ev.Detail.ReasonCode, ev.At
 		}
 	}
-	if blocked, err := hasUnconfirmedDeps(ctx, r, d.After(role)); err != nil {
-		return "", "", err
-	} else if blocked {
-		return domain.WaitDeps, "unconfirmed dependency", nil
-	}
-	if kr.Paused {
-		return domain.WaitL3, "key result paused", nil
-	}
-	return domain.WaitNone, "", nil
+	return d.Wait(facts), err
 }
 
 // routeRun ranks the arms a queued run may use. avoid is the pool whose vendor it prefers
@@ -271,8 +306,10 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		if err != nil {
 			return EnqueueResult{}, err
 		}
-		if wait, cause, err := itemHold(ctx, tx, d, kr, role, beside); err != nil || cause != "" {
-			return EnqueueResult{WaitReason: wait, Cause: cause}, err
+		if hold, err := itemHold(ctx, tx, d, kr, role, beside); err != nil {
+			return EnqueueResult{}, err
+		} else if hold.Detail != nil {
+			return EnqueueResult{WaitReason: hold.WaitingOn, Cause: hold.Detail.Token}, nil
 		}
 
 		dossierRuns, err = tx.Runs(ctx, &d.ID)
@@ -776,9 +813,9 @@ queue:
 			if d.Intent.Rev != run.IntentRev {
 				continue
 			}
-			if _, cause, err := itemHold(ctx, tx, d, krByID[d.KRID], run.Role, run.Kind.In(domain.KindShadow, domain.KindSample)); err != nil {
+			if hold, err := itemHold(ctx, tx, d, krByID[d.KRID], run.Role, run.Kind.In(domain.KindShadow, domain.KindSample)); err != nil {
 				return PullResult{}, err
-			} else if cause != "" {
+			} else if hold.Detail != nil {
 				continue
 			}
 			// Check the live delivery before even the stranded-verifier repair can write.
@@ -3239,7 +3276,7 @@ const PlatformRefused = "platform_refused"
 
 // RefusedAskKey is the root cause key of the question about the refusals of an item in a role.
 func RefusedAskKey(id domain.ID, role domain.RunRole) string {
-	return domain.PlatformRefusedAskPrefix + string(role) + ":" + string(id)
+	return domain.AboutPlatformRefusal.Key(string(role) + ":" + string(id))
 }
 
 // refusedRuns lists the runs of an item in a role that ended in a platform refusal since the last

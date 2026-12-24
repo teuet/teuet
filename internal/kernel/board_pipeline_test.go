@@ -47,7 +47,7 @@ func TestBoardPipelineStageStatuses(t *testing.T) {
 
 	objs := []domain.Objective{{ID: "o1", Priority: 1}}
 	krs := []domain.KeyResult{{ID: "kr-a", ObjectiveID: "o1"}}
-	board := buildBoardView(buildGoalsView(objs, krs, ds, nil, at), runs, facts)
+	board := buildBoardView(goalsOf(objs, krs, ds, nil, at), runs, facts)
 	rows := map[domain.ID]domain.BoardCell{}
 	for _, c := range board.Lanes[0].KeyResults[0].Rows {
 		rows[c.DossierID] = c
@@ -105,7 +105,7 @@ func TestReviewStageCountsReviewerRuns(t *testing.T) {
 
 	objs := []domain.Objective{{ID: "o1", Priority: 1}}
 	krs := []domain.KeyResult{{ID: "kr-a", ObjectiveID: "o1"}}
-	board := buildBoardView(buildGoalsView(objs, krs, []domain.Dossier{d}, nil, at), runs, facts)
+	board := buildBoardView(goalsOf(objs, krs, []domain.Dossier{d}, nil, at), runs, facts)
 	row := board.Lanes[0].KeyResults[0].Rows[0]
 	review := row.Pipeline[2]
 	if review.Stage != domain.StageReview {
@@ -252,7 +252,7 @@ func TestConfirmedItemHeadlineReadsLanded(t *testing.T) {
 
 	objs := []domain.Objective{{ID: "o1", Priority: 1}}
 	krs := []domain.KeyResult{{ID: "kr-a", ObjectiveID: "o1"}}
-	board := buildBoardView(buildGoalsView(objs, krs, []domain.Dossier{d}, nil, at), runs, map[domain.ID]*dossierFacts{"landed": facts})
+	board := buildBoardView(goalsOf(objs, krs, []domain.Dossier{d}, nil, at), runs, map[domain.ID]*dossierFacts{"landed": facts})
 	cell := board.Lanes[0].KeyResults[0].Rows[0]
 
 	if i := slices.IndexFunc(cell.Pipeline, func(s domain.PipelineStep) bool { return s.Stage == domain.StageVerify }); i < 0 || cell.Pipeline[i].Status != domain.PipelineFailed {

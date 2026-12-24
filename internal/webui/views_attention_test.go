@@ -24,7 +24,7 @@ import { renderQueue } from "/lib/attention.js";
 window.__acts = []; window.__settle = [];
 window.show = (items, idle) => document.getElementById("host").replaceChildren(renderQueue({ isHuman: true }, { items, idle }));
 window.patch = (items) => renderQueue({ isHuman: true }, { items });
-window.item = (id, kind = "confirm", extra = {}) => ({ kind, dossier_id: id, handle: "O1.KR1." + id, title: "title " + id, options: [], ...extra });
+window.item = (id, next = "approve", extra = {}) => ({ group: "needs_you", why: { answer: "ask", acknowledge: "finding" }[next] || "decision", next, since: "2026-12-11T09:00:00Z", dossier_id: id, ref: "ref-" + id, handle: "O1.KR1." + id, title: "title " + id, ...extra });
 document.body.dataset.ready = "1";
 </script>`
 
@@ -79,7 +79,7 @@ func TestNeedsYouQueueActsOnlyThroughAct(t *testing.T) {
 	}
 
 	b := queueBrowser(t, queueServer(t), false)
-	b.Eval(t, `show([item("a"), item("b", "ask", { options: ["yes", "no"], question: "go?" })])`)
+	b.Eval(t, `show([item("a"), item("b", "answer", { ask: { id: "ref-b", options: ["yes", "no"] }, question: "go?" })])`)
 	// "open" is navigation, not an action (tagged data-nav, never data-action): a viewer keeps it.
 	if got := b.EvalString(t, `Array.from(document.querySelectorAll("[data-attention-item]")).map((c) => c.querySelector(".queue-handle").textContent + "|" + c.querySelector(".queue-title").textContent + "|" + Array.from(c.querySelectorAll(".queue-actions button")).map((x) => x.dataset.action || x.dataset.nav).join(",")).join(" ; ")`); got != "O1.KR1.a|title a|approve,reject,open ; O1.KR1.b|title b|answer,answer,open" {
 		t.Errorf("items = %q", got)
@@ -102,7 +102,7 @@ func TestNeedsYouQueueActsOnlyThroughAct(t *testing.T) {
 	}
 
 	// An SSE update keeps the surviving nodes and inserts the newcomer.
-	b.Eval(t, `window.__keep = document.querySelector("[data-attention-item]"); patch([item("c"), item("a"), item("b", "ask", { options: ["yes", "no"], question: "go?" })])`)
+	b.Eval(t, `window.__keep = document.querySelector("[data-attention-item]"); patch([item("c"), item("a"), item("b", "answer", { ask: { id: "ref-b", options: ["yes", "no"] }, question: "go?" })])`)
 	b.Wait(t, `document.querySelectorAll("[data-attention-item]").length === 3`)
 	if got := b.EvalString(t, `String(document.querySelectorAll("[data-attention-item]")[1] === window.__keep)`); got != "true" {
 		t.Error("an update replaced a surviving item")

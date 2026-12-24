@@ -138,8 +138,8 @@ func (t clientTarget) check(home string) error {
 
 // operatorLedger is the portion of the kernel boundary also available to a remote operator.
 type operatorLedger interface {
-	Now(context.Context) (domain.NowView, error)
-	NowAll(context.Context) (domain.NowView, error)
+	Now(ctx context.Context, member domain.ID) (domain.NowView, error)
+	NowAll(ctx context.Context, member domain.ID) (domain.NowView, error)
 	Dossier(context.Context, domain.ID) (domain.Dossier, error)
 	DossierView(context.Context, domain.ID) (domain.DossierView, error)
 	GoalsView(context.Context) (domain.GoalsView, error)
@@ -294,6 +294,15 @@ func dialCommand(cfg api.ClientConfig) (commandClient, error) {
 type remoteLedger struct{ commandClient }
 
 var _ operatorLedger = remoteLedger{}
+
+// The server knows from the credential whose status it is.
+func (r remoteLedger) Now(ctx context.Context, _ domain.ID) (domain.NowView, error) {
+	return r.commandClient.Now(ctx)
+}
+
+func (r remoteLedger) NowAll(ctx context.Context, _ domain.ID) (domain.NowView, error) {
+	return r.commandClient.NowAll(ctx)
+}
 
 func (r remoteLedger) Dossier(ctx context.Context, id domain.ID) (domain.Dossier, error) {
 	view, err := r.DossierView(ctx, id)

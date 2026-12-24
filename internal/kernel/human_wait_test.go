@@ -25,7 +25,7 @@ func TestUndecidedRequiredHumanCheckWaitsOnHumanAndHoldsConfirmation(t *testing.
 	equal(t, "nothing owed", d.WaitingOn, domain.WaitNone)
 }
 
-func TestIdleWaitDistinguishesPendingApproval(t *testing.T) {
+func TestIdleWaitOnHumanOnlyPastAnAsksDeadline(t *testing.T) {
 	f := newFixture(t)
 	f.online()
 	ctx := t.Context()
@@ -38,18 +38,18 @@ func TestIdleWaitDistinguishesPendingApproval(t *testing.T) {
 	}{
 		{name: "no required check"},
 		{name: "human check", checks: []domain.Check{{ID: "human", Kind: domain.CheckHuman, Spec: "Approve the change", Required: true}}},
-		{name: "missing command check", taskType: "deploy", wantAlert: true},
-		{name: "open item without an Ask", wantAlert: true},
+		{name: "missing command check", taskType: "deploy"},
+		{name: "Ask past its deadline", wantAlert: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			draft := f.draft()
 			draft.TaskType = tc.taskType
 			draft.Intent.Acceptance = tc.checks
 			d := unwrap(svc.CreateDossier(ctx, owner, draft))(t)
-			if tc.name == "open item without an Ask" {
-				d = unwrap(write(ctx, svc, owner, func(c command) (domain.Dossier, error) {
-					return c.setWaiting(d, domain.WaitHuman, "decision_required")
-				}))(t)
+			if tc.wantAlert {
+				ask := unwrap(svc.OpenAsk(ctx, owner, askRequest(d)))(t)
+				f.clock.at = ask.Deadline
+				d = f.dossier(d.ID)
 			} else {
 				d = f.settle(f.deliver(d))
 			}

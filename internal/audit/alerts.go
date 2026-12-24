@@ -229,7 +229,7 @@ func ObserveAlert(ctx context.Context, tx store.Tx, ids domain.IDGenerator, acto
 		switch {
 		case current.Kind == domain.AlertBudgetStop && next.Kind == domain.AlertBudgetWarning:
 			return current, false, nil
-		case currentKey == nextKey && current.Kind != domain.AlertCredentialInvalid && current.Kind != domain.AlertUpstreamChanged:
+		case currentKey == nextKey && current.Kind != domain.AlertCredentialInvalid && current.Kind != domain.AlertUpstreamChanged && current.Kind != domain.AlertNotice:
 			next.Message = current.Message
 			if current.Tier == domain.InboxP0 || (current.Tier == domain.InboxP1 && next.Tier == domain.InboxFYI) {
 				next.Tier = current.Tier

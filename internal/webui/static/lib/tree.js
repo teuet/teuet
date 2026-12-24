@@ -706,9 +706,10 @@ export function patchRail(list, lanes, fx, scrollToKR) {
 const NOW_GROUPS = ["needs_you", "stopped", "running", "waiting", "quota"];
 const FOLDED_GROUPS = ["waiting", "quota"]; // they need nobody; their counts still show
 
-function whyText(l) {
+export function whyText(l) {
   if (l.why === "running" || l.why === "failed") return t(`work.phrase.${l.why}`, { stage: stageName(l.stage || "work") });
   if (l.why === "waiting") return t("work.phrase.waiting");
+  if (l.group === "waiting" && l.member) return t("work.why.member", { why: t(`work.why.${l.why}`), member: l.member });
   return t(`work.why.${l.why}`, { left: l.left || "" });
 }
 
@@ -726,7 +727,7 @@ function nextText(l, asOf) {
   return t("work.next", { next }) + (l.until ? ` ${fmtRelative(l.until, asOf)}` : "");
 }
 
-function detailText(l, asOf) {
+export function detailText(l, asOf) {
   return [
     l.question && l.question + (l.more ? ` (+${l.more})` : ""), askRoutingText(l),
     l.why === "decision" && l.stage && t("work.phrase.failed", { stage: stageName(l.stage) }),

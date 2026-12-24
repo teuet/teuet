@@ -93,7 +93,7 @@ export function canonicalHash(rawHash) {
   const rest = segments.slice(1);
   let path = ["work"];
   const query = new URLSearchParams(queryPart);
-  if (head === "now" && (query.has("ask") || query.has("inbox"))) path = ["now"];
+  if (head === "now" && query.has("ask")) path = ["now"];
   else if (head !== "now" && VIEWS[head]) path = [head, ...rest];
   else if (LEGACY[head]) path = LEGACY[head].split("/").concat(head === "board" || head === "dossier" ? rest : []);
   if (path[0] === "insights") path[1] = path[1] === "evolution" ? "evolution" : "efficiency";

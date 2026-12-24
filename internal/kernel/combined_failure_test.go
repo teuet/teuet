@@ -78,12 +78,11 @@ func TestCombinedFailureReturnsToWorker(t *testing.T) {
 	reject(2)
 	equal(t, "no third rework", reworks(), 2)
 	equal(t, "third rejection holds the dossier", d.State, domain.DossierDelivered)
-	equal(t, "held on a human", d.WaitingOn, domain.WaitHuman)
-	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-	equal(t, "one hold ask recorded", len(asks), 1)
-	if !strings.HasPrefix(asks[0].RootCauseKey, dispatch.MergeRetryLimit+":") {
-		t.Fatalf("ask root cause key = %q, want prefix %q", asks[0].RootCauseKey, dispatch.MergeRetryLimit+":")
-	}
+	equal(t, "held for the supervisor", d.WaitingOn, domain.WaitL3)
+	equal(t, "told once", len(openNotices(t, ff.fixture, dispatch.MergeRetryLimit)), 1)
+	check(t, ff.svc.Sweep(ctx))
+	equal(t, "a sweep keeps the hold", ff.dossier(d.ID).WaitingOn, domain.WaitL3)
+	equal(t, "a sweep keeps the notice", len(openNotices(t, ff.fixture, dispatch.MergeRetryLimit)), 1)
 }
 
 // The approach of the round before is settled once its delivery went on to the merge. The brief of

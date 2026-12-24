@@ -41,7 +41,7 @@ func TestShortcutsOfReviewsAreCounted(t *testing.T) {
 			if tc.cause != "" {
 				want = map[domain.Shortcut]domain.ShortcutCount{domain.ShortcutRepair: {Failed: 1, Tried: 1}}
 			}
-			if got := unwrap(ff.svc.Now(t.Context()))(t).Shortcuts; !maps.Equal(got, want) {
+			if got := unwrap(ff.svc.Now(t.Context(), owner.ID))(t).Shortcuts; !maps.Equal(got, want) {
 				t.Errorf("counts = %v, want %v", got, want)
 			}
 			for _, r := range unwrap(ff.svc.DossierView(t.Context(), d.ID))(t).Runs {
@@ -50,7 +50,7 @@ func TestShortcutsOfReviewsAreCounted(t *testing.T) {
 				}
 			}
 			ff.clock.at = ff.clock.at.Add(24*time.Hour + time.Second)
-			equal(t, "counts a day later", len(unwrap(ff.svc.Now(t.Context()))(t).Shortcuts), 0)
+			equal(t, "counts a day later", len(unwrap(ff.svc.Now(t.Context(), owner.ID))(t).Shortcuts), 0)
 		})
 	}
 }
@@ -66,7 +66,7 @@ func TestFailedResumeOfAWorkerIsCounted(t *testing.T) {
 	req.Shortcuts = map[domain.Shortcut]string{domain.ShortcutResume: "unknown session", "other": "x"}
 	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
 	want := map[domain.Shortcut]domain.ShortcutCount{domain.ShortcutResume: {Failed: 1, Tried: 1}}
-	if got := unwrap(ff.svc.Now(t.Context()))(t).Shortcuts; !maps.Equal(got, want) {
+	if got := unwrap(ff.svc.Now(t.Context(), owner.ID))(t).Shortcuts; !maps.Equal(got, want) {
 		t.Errorf("counts = %v, want %v", got, want)
 	}
 }

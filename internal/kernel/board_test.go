@@ -40,7 +40,7 @@ func boardFixture() domain.BoardView {
 		{ID: "r3", DossierID: id("d-open"), Role: domain.RunWorker, Runtime: "claude", NodeID: "node-1", QueuedAt: at}, // queued, never leased
 		{ID: "r4", DossierID: id("d-done"), Role: domain.RunWorker, Runtime: "claude", NodeID: "node-1", LeaseEpoch: 1, QueuedAt: at, EndedAt: &ended},
 	}
-	return buildBoardView(buildGoalsView(objs, krs, ds, nil, at), runs, nil)
+	return buildBoardView(goalsOf(objs, krs, ds, nil, at), runs, nil)
 }
 
 func stageOf(kr domain.BoardKR, st domain.DossierState) domain.BoardStage {
@@ -236,4 +236,18 @@ func equalBoards(a, b domain.BoardView) bool {
 		return out
 	}
 	return slices.Equal(ids(a), ids(b))
+}
+
+// goalsOf builds the goals view of items whose dependencies hold until they are confirmed.
+func goalsOf(objs []domain.Objective, krs []domain.KeyResult, ds []domain.Dossier, rows []domain.AuditRow, at time.Time) domain.GoalsView {
+	open := map[domain.ID]domain.DossierState{}
+	byID := indexDossiers(ds)
+	for _, d := range ds {
+		for _, id := range d.DependsOn {
+			if state := byID[id].State; state != domain.DossierConfirmed {
+				open[id] = state
+			}
+		}
+	}
+	return buildGoalsView(objs, krs, ds, rows, at, open)
 }

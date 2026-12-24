@@ -11,6 +11,7 @@ import (
 
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/steer"
 )
 
 // statusFixture is a fleet ledger with an artifact store, whose items are written directly.
@@ -65,7 +66,7 @@ func (f *statusFixture) failCheck(d domain.Dossier, evidence map[string]any, sto
 
 func (f *statusFixture) line(id domain.ID) domain.StatusLine {
 	f.t.Helper()
-	for _, line := range unwrap(f.svc.Now(f.t.Context()))(f.t).Status {
+	for _, line := range unwrap(f.svc.Now(f.t.Context(), owner.ID))(f.t).Status {
 		if line.DossierID == id || line.DossierID == "" && line.Ref == id {
 			return line
 		}
@@ -140,7 +141,7 @@ func TestStatusPlacesEveryItemInItsGroup(t *testing.T) {
 	}
 	equal(t, "cancelled dependency", f.line("orphan").WaitsFor[0].State, domain.DossierCancelled)
 
-	now, board := unwrap(f.svc.Now(t.Context()))(t), unwrap(f.svc.BoardView(t.Context()))(t)
+	now, board := unwrap(f.svc.Now(t.Context(), owner.ID))(t), unwrap(f.svc.BoardView(t.Context(), owner.ID))(t)
 	if !reflect.DeepEqual(now.Status, board.Status) {
 		t.Errorf("the command and the page differ:\n%+v\n%+v", now.Status, board.Status)
 	}
@@ -202,7 +203,7 @@ func TestStatusReasonOfAStop(t *testing.T) {
 			equal(t, "group", line.Group, domain.StatusStopped)
 			equal(t, "reason", line.Reason, tc.want)
 			equal(t, "unavailable", line.ReasonUnavailable, tc.unavailable)
-			board := unwrap(f.svc.BoardView(t.Context()))(t)
+			board := unwrap(f.svc.BoardView(t.Context(), owner.ID))(t)
 			equal(t, "reason on the page", board.Status[0].Reason, tc.want)
 		})
 	}
@@ -228,17 +229,14 @@ func TestWaitReturnsStatusLines(t *testing.T) {
 	}
 }
 
-// TestStatusShowsAnAskWithTheSupervisor: the owner's inbox leaves the Ask out, the status keeps
-// its line, and the wait of the supervisor returns that line.
+// TestStatusShowsAnAskWithTheSupervisor: the status names who has the Ask, and the wait of the supervisor returns that line.
 func TestStatusShowsAnAskWithTheSupervisor(t *testing.T) {
 	f := newFixture(t)
 	routeTestSupervisor(t, f, aliceSupervisor, aliceOwner.ID)
 	d := routeTestItem(t, f, "")
 	cursor := int64(len(f.db.tx.events))
-	a := routeTestAsk(t, f, d, domain.ReworkCapAskPrefix, domain.InboxP1)
-	view := unwrap(f.svc.Now(t.Context()))(t)
-	equal(t, "Asks with the supervisor", len(view.SupervisorAsks), 1)
-	equal(t, "groups in the owner's inbox", len(*view.Inbox.Value), 0)
+	a := routeTestAsk(t, f, d, domain.AboutReworkCap, domain.InboxP1)
+	view := unwrap(f.svc.Now(t.Context(), aliceOwner.ID))(t)
 	equal(t, "lines", len(view.Status), 1)
 	line := view.Status[0]
 	if line.Group != domain.StatusNeedsYou || line.Ref != a.ID || line.DossierID != d.ID || line.SupervisorSince == nil {
@@ -258,7 +256,7 @@ func TestWaitNamesItemsWithNewsOfTheirOwn(t *testing.T) {
 	d := routeTestItem(t, f, "")
 	unwrap(f.svc.AwaitDossier(t.Context(), aliceSupervisor, d.ID))(t)
 	cursor := int64(len(f.db.tx.events))
-	a := routeTestAsk(t, f, d, domain.ReworkCapAskPrefix, domain.InboxP1)
+	a := routeTestAsk(t, f, d, domain.AboutReworkCap, domain.InboxP1)
 	wait := func() domain.WaitInboxResult {
 		t.Helper()
 		res := unwrap(f.svc.WaitInbox(t.Context(), aliceSupervisor, WaitInboxRequest{Cursor: cursor}))(t)
@@ -313,8 +311,8 @@ func TestStatusPeopleMutualWaitsRisksAndNoDates(t *testing.T) {
 	startRun(aRun, domain.RunWorker)
 	startRun(bOver, domain.RunVerifier)
 
-	nowView := unwrap(f.svc.Now(t.Context()))(t)
-	boardView := unwrap(f.svc.BoardView(t.Context()))(t)
+	nowView := unwrap(f.svc.Now(t.Context(), owner.ID))(t)
+	boardView := unwrap(f.svc.BoardView(t.Context(), owner.ID))(t)
 	if !reflect.DeepEqual(nowView.People, boardView.People) {
 		t.Fatalf("Now.People != BoardView.People:\nnow:   %+v\nboard: %+v", nowView.People, boardView.People)
 	}
@@ -351,7 +349,7 @@ func TestStatusPeopleMutualWaitsRisksAndNoDates(t *testing.T) {
 	dNoDate := f2.item("nodate", domain.DossierOpen, domain.WaitNone)
 	dNoDate.Owner = "alice"
 	put(&f2.db.tx.dossiers, dNoDate.ID, dNoDate)
-	noDateView := unwrap(f2.svc.Now(t.Context()))(t)
+	noDateView := unwrap(f2.svc.Now(t.Context(), owner.ID))(t)
 	if len(noDateView.People) != 1 || noDateView.People[0].NextDue != "" || noDateView.People[0].AtRisk || len(noDateView.People[0].RiskReasons) != 0 {
 		t.Errorf("no-date people = %+v", noDateView.People)
 	}
@@ -371,8 +369,8 @@ func TestStatusPeopleUnattachedWorkRequest(t *testing.T) {
 		Work:      &domain.WorkRequest{Goal: "Prepare export"},
 	}))(t)
 
-	nowView := unwrap(f.svc.Now(t.Context()))(t)
-	boardView := unwrap(f.svc.BoardView(t.Context()))(t)
+	nowView := unwrap(f.svc.Now(t.Context(), owner.ID))(t)
+	boardView := unwrap(f.svc.BoardView(t.Context(), owner.ID))(t)
 	if !reflect.DeepEqual(nowView.People, boardView.People) {
 		t.Fatalf("Now.People != BoardView.People:\nnow:   %+v\nboard: %+v", nowView.People, boardView.People)
 	}
@@ -393,7 +391,35 @@ func TestStatusKeepsTheLineOfAnItemWithASupervisorAlert(t *testing.T) {
 	f.item("alpha", domain.DossierOpen, domain.WaitNode)
 	put(&f.db.tx.alerts, "alert-1", domain.Alert{ID: "alert-1", Kind: domain.AlertTokenWaste, RootCauseKey: "token_waste:supervisor:alpha",
 		Addressee: owner.ID, Tier: domain.InboxP1, State: domain.AlertOpen, Message: "Too much", DossierIDs: []domain.ID{"alpha"}, OpenedAt: f.clock.at})
-	lines := unwrap(f.svc.Now(t.Context()))(t).Status
+	lines := unwrap(f.svc.Now(t.Context(), owner.ID))(t).Status
 	equal(t, "lines", len(lines), 1)
 	equal(t, "group", lines[0].Group, domain.StatusWaiting)
+}
+
+func TestParkedItemWaitsForItsOwner(t *testing.T) {
+	f := newFleetFixture(t)
+	ctx := t.Context()
+	d := unwrap(f.svc.CreateDossier(ctx, owner, f.draft()))(t)
+	unwrap(f.svc.ApplySteer(ctx, owner, steer.Request{
+		DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerPark,
+		Payload: domain.SteerPayload{Park: &domain.ParkReason{Text: "Pause the work"}},
+	}))(t)
+
+	for _, member := range []domain.ID{owner.ID, "bob"} {
+		status := unwrap(f.svc.Now(ctx, member))(t).Status
+		board := unwrap(f.svc.BoardView(ctx, member))(t).Status
+		for _, lines := range [][]domain.StatusLine{status, board} {
+			line := lineOf(lines, d.ID)
+			if line == nil {
+				t.Fatalf("%s has no line for parked item %s", member, d.ID)
+			}
+			want := domain.StatusWaiting
+			if member == owner.ID {
+				want = domain.StatusStopped
+			}
+			equal(t, string(member)+" group", line.Group, want)
+			equal(t, string(member)+" responsible member", line.Member, owner.ID)
+			equal(t, string(member)+" next step", line.Next, "reactivate")
+		}
+	}
 }

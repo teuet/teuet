@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -386,6 +387,18 @@ func buildGroups(asks []domain.Ask, alerts []domain.Alert, findings []domain.Aud
 		group.Evidence.EventIDs = append(group.Evidence.EventIDs, askEvents[ask.ID]...)
 	}
 
+	// Prefer the sign-in instructions while the link is open. Keep the credential
+	// alert in the ledger so the failure is still shown after the link expires.
+	signIns := make(map[groupKey]bool)
+	for _, alert := range alerts {
+		if alert.Kind != domain.AlertNotice || alert.State != domain.AlertOpen {
+			continue
+		}
+		rest, ok := strings.CutPrefix(alert.RootCauseKey, domain.SignInNoticeTopic+":")
+		if end := strings.LastIndexByte(rest, ':'); ok && end > 0 {
+			signIns[groupKey{addressee: alert.Addressee, cause: string(domain.AlertCredentialInvalid) + ":" + rest[:end]}] = true
+		}
+	}
 	orderedAlerts := slices.Clone(alerts)
 	slices.SortFunc(orderedAlerts, func(a, b domain.Alert) int { return cmp.Compare(a.ID, b.ID) })
 	for _, alert := range orderedAlerts {
@@ -393,6 +406,9 @@ func buildGroups(asks []domain.Ask, alerts []domain.Alert, findings []domain.Aud
 			continue
 		}
 		key := groupKey{addressee: alert.Addressee, cause: alert.RootCauseKey}
+		if alert.Kind == domain.AlertCredentialInvalid && signIns[key] {
+			continue
+		}
 		if key.cause == "" {
 			key.item = alert.ID
 		}

@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/store"
@@ -27,23 +28,39 @@ type workFacts struct {
 	effects  []domain.SideEffect
 	rows     []domain.AuditRow
 	goals    domain.GoalsView
+	krs      []domain.KeyResult
 	facts    map[domain.ID]*dossierFacts
-	released map[domain.ID]bool
+	open     map[domain.ID]domain.DossierState // dependencies that hold their dependents
 	waits    []domain.DossierWait
 	groups   []domain.InboxGroup
 	members  []domain.TeamMember
 }
 
-func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) (w workFacts, err error) {
-	w.asOf = asOf
+// readWaitFacts reads what the waits of all items follow from, without their history.
+func readWaitFacts(ctx context.Context, r store.Reader) (w workFacts, err error) {
 	if w.dossiers, err = r.Dossiers(ctx); err != nil {
 		return w, err
 	}
 	w.byID = indexDossiers(w.dossiers)
-	if w.runs, err = r.Runs(ctx, nil); err != nil {
+	if w.asks, err = r.Asks(ctx, nil); err != nil {
 		return w, err
 	}
-	if w.asks, err = r.Asks(ctx, nil); err != nil {
+	if w.krs, err = r.KeyResults(ctx); err != nil {
+		return w, err
+	}
+	if w.effects, err = r.SideEffects(ctx, nil); err != nil {
+		return w, err
+	}
+	w.open, err = openDependencies(ctx, r, w.dossiers)
+	return w, err
+}
+
+func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) (w workFacts, err error) {
+	if w, err = readWaitFacts(ctx, r); err != nil {
+		return w, err
+	}
+	w.asOf = asOf
+	if w.runs, err = r.Runs(ctx, nil); err != nil {
 		return w, err
 	}
 	if err = routeAsks(ctx, r, w.asks, asOf); err != nil {
@@ -52,15 +69,13 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) 
 	if w.rows, err = r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
 		domain.EventDossierCreated, domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,
 		domain.EventDossierAutoParked, domain.EventDossierSteered, domain.EventDependencyChanged, domain.EventDossierFirstSet,
-		domain.EventIntentRevised, domain.EventRunCompleted, domain.EventAskOpened,
+		domain.EventIntentRevised, domain.EventDossierReopened, domain.EventL2Decision, domain.EventAttemptRecorded,
+		domain.EventRunCompleted, domain.EventAskOpened,
 		domain.EventHostedTokenUsage,
 	}}); err != nil {
 		return w, err
 	}
 	if w.goals, err = loadGoals(ctx, r, w.dossiers, nil, asOf); err != nil {
-		return w, err
-	}
-	if w.effects, err = r.SideEffects(ctx, nil); err != nil {
 		return w, err
 	}
 	if w.facts, err = collectFacts(ctx, r, w.dossiers, w.runs); err != nil {
@@ -70,25 +85,24 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) 
 	if err != nil {
 		return w, err
 	}
-	w.released, err = releasedDependencies(ctx, r, w.dossiers)
-	if err != nil {
-		return w, err
-	}
-	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.effects, holds, w.released)
+	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.krs, w.effects, holds, w.open)
 	if err = markCapabilityWaits(ctx, r, w.waits, w.byID); err != nil {
 		return w, err
 	}
 	if w.members, err = r.TeamMembers(ctx); err != nil {
 		return w, err
 	}
-	w.groups, err = s.cfg.Inbox.Aggregate(ctx, ownerInboxReader{r, w.asks}, asOf)
+	w.groups, err = s.cfg.Inbox.Aggregate(ctx, routedAsks{r, w.asks}, asOf)
 	return w, err
 }
 
-// statusLines gives every live item one line, and one to each pressing inbox entry that has no
-// item of its own. An item's line carries the first entry that asks about it. Groups come in
-// their order, the longest standing line first. explain completes the reasons of failed checks.
-func statusLines(w workFacts) []domain.StatusLine {
+// statusLines is the one place that decides what waits for a member and their supervisor, and why
+// (SPEC §14.1); waitsForMember picks those lines out. Every live item has one line, and so has each
+// pressing inbox entry of the member without an item of its own. An item's line carries the first
+// entry about it: a question that only the person can settle, then any other question, then the
+// alerts and findings. Groups come in their order, the longest standing line first. explain
+// completes the reasons of failed checks.
+func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 	titles := dagTitles(w.goals.DAG)
 	title := func(d domain.Dossier) string { return cmp.Or(titles[d.ID], d.DisplayTitle()) }
 	waits := make(map[domain.ID]domain.DossierWait, len(w.waits))
@@ -115,11 +129,17 @@ func statusLines(w workFacts) []domain.StatusLine {
 		line := add(d)
 		f := cmp.Or(w.facts[d.ID], &dossierFacts{})
 		place(line, d, waits[d.ID], f, messages)
+		if line.Group == domain.StatusNeedsYou || line.Group == domain.StatusStopped {
+			line.Member = cmp.Or(waits[d.ID].For, d.Owner)
+			if audit.Unowned(line.Member) {
+				line.Member = ""
+			}
+		}
 		for _, id := range blockers(*line, d) {
 			dep, known := w.byID[id]
 			if !known {
 				line.WaitsFor = append(line.WaitsFor, domain.StatusBlocker{DossierID: id, Title: string(id)})
-			} else if dep.State != domain.DossierConfirmed && !w.released[dep.ID] {
+			} else if w.open[id] != "" {
 				line.WaitsFor = append(line.WaitsFor, domain.StatusBlocker{DossierID: id, Handle: dep.Handle.Handle, Title: title(dep), State: dep.State})
 			}
 		}
@@ -143,26 +163,31 @@ func statusLines(w workFacts) []domain.StatusLine {
 			line.More++
 			return line
 		}
-		line.Group, line.Ref, line.Why, line.Next, line.Question, line.Since = domain.StatusNeedsYou, ref, why, next, text, since
+		line.Group, line.Ref, line.Why, line.Next, line.Question, line.Since, line.Member = domain.StatusNeedsYou, ref, why, next, text, since, member
 		return line
 	}
-	ask := func(a domain.Ask) {
-		if line := entry(a.ID, "ask", "answer", a.Question, a.OpenedAt, a.DossierIDs...); line.Ref == a.ID {
-			line.SupervisorSince, line.OwnerReason = a.SupervisorSince, a.OwnerReason
+	groups := pressing(w.groups, member)
+	for _, needsPerson := range []bool{true, false} {
+		for _, g := range groups {
+			for _, a := range g.Asks {
+				if a.NeedsPerson() != needsPerson {
+					continue
+				}
+				if line := entry(a.ID, "ask", "answer", a.Question, a.OpenedAt, a.DossierIDs...); line.Ref == a.ID {
+					line.Ask, line.SupervisorSince, line.OwnerReason = &a, a.SupervisorSince, a.OwnerReason
+				}
+			}
 		}
 	}
-	for _, g := range w.groups {
-		if !pressing(g) {
-			continue
-		}
-		for _, a := range g.Asks {
-			ask(a)
-		}
+	for _, g := range groups {
 		for _, a := range g.Alerts {
 			if strings.HasPrefix(a.RootCauseKey, metrics.SupervisorTokensRoot) {
 				continue // the item's line carries it as a note
 			}
-			entry(a.ID, "alert", "look", cmp.Or(a.Message, string(a.Kind)), a.OpenedAt, a.DossierIDs...)
+			line := entry(a.ID, "alert", "look", cmp.Or(a.Message, string(a.Kind)), a.OpenedAt, a.DossierIDs...)
+			if a.Kind == domain.AlertNotice && len(a.DossierIDs) == 0 {
+				line.OwnerReason = "It concerns your machine or session."
+			}
 		}
 		if n := len(g.Findings); n > 0 && g.Findings[0].PassedOn() {
 			since := slices.MinFunc(g.Findings, func(a, b domain.AuditFinding) int { return a.CreatedAt.Compare(b.CreatedAt) }).CreatedAt
@@ -174,11 +199,14 @@ func statusLines(w workFacts) []domain.StatusLine {
 			entry(f.ID, "finding", "acknowledge", cmp.Or(f.RecommendedAction, string(f.Category)), f.CreatedAt, f.DossierID)
 		}
 	}
-	for _, a := range w.asks {
-		if a.SupervisorSince != nil { // the owner's inbox leaves it out, the supervisor needs it here
-			ask(a)
+	lines = append(lines, krLandedLines(w.krs, w.dossiers)...)
+	lines = slices.DeleteFunc(lines, func(l *domain.StatusLine) bool {
+		if (l.Group != domain.StatusNeedsYou && l.Group != domain.StatusStopped) || l.WaitsForMember(member) {
+			return false
 		}
-	}
+		l.Group = domain.StatusWaiting // for the other member
+		return l.DossierID == ""
+	})
 	slices.SortFunc(lines, func(a, b *domain.StatusLine) int {
 		return cmp.Or(cmp.Compare(slices.Index(domain.StatusGroups, a.Group), slices.Index(domain.StatusGroups, b.Group)),
 			a.Since.Compare(b.Since), cmp.Compare(a.DossierID, b.DossierID), cmp.Compare(a.Ref, b.Ref))
@@ -190,10 +218,17 @@ func statusLines(w workFacts) []domain.StatusLine {
 	return out
 }
 
-// pressing reports whether an inbox group is for its addressee now: every Ask, and
-// alerts and findings of tier P0 or P1 (SPEC §7.4).
-func pressing(g domain.InboxGroup) bool {
-	return len(g.Asks) > 0 || g.Tier == domain.InboxP0 || g.Tier == domain.InboxP1
+// pressing picks the inbox groups that are for member now: every Ask, and alerts and findings of
+// tier P0 or P1 (SPEC §7.4). One that names nobody is for everybody.
+func pressing(groups []domain.InboxGroup, member domain.ID) []domain.InboxGroup {
+	return slices.DeleteFunc(slices.Clone(groups), func(g domain.InboxGroup) bool {
+		return !audit.Unowned(g.Addressee) && g.Addressee != member ||
+			len(g.Asks) == 0 && g.Tier != domain.InboxP0 && g.Tier != domain.InboxP1
+	})
+}
+
+func waitsForMember(lines []domain.StatusLine, member domain.ID) []domain.StatusLine {
+	return slices.DeleteFunc(lines, func(l domain.StatusLine) bool { return !l.WaitsForMember(member) })
 }
 
 // place decides the group of a live item from its own state, before the inbox speaks.
@@ -453,10 +488,6 @@ func peopleLines(w workFacts) []domain.PersonStatus {
 	}
 	titles := dagTitles(w.goals.DAG)
 	title := func(d domain.Dossier) string { return cmp.Or(titles[d.ID], d.DisplayTitle()) }
-	unreleased := func(id domain.ID) (domain.Dossier, bool) {
-		dep, ok := w.byID[id]
-		return dep, ok && dep.State != domain.DossierConfirmed && !w.released[dep.ID]
-	}
 	type acc struct {
 		running              []domain.PersonItem
 		waitsFor, waitedBy   map[domain.ID]bool
@@ -491,7 +522,7 @@ func peopleLines(w workFacts) []domain.PersonStatus {
 			if seen[depID] {
 				continue
 			}
-			if dep, ok := unreleased(depID); ok {
+			if dep := w.byID[depID]; w.open[depID] != "" {
 				seen[depID] = true
 				fn(dep)
 				walkDeps(depID, seen, fn)
@@ -520,7 +551,7 @@ func peopleLines(w workFacts) []domain.PersonStatus {
 			}
 		}
 		for _, depID := range d.Holding() {
-			if dep, ok := unreleased(depID); ok {
+			if dep := w.byID[depID]; w.open[depID] != "" {
 				addWait(d.Owner, dep.Owner)
 			}
 		}

@@ -37,7 +37,7 @@ func TestArchivedScopeHidesEmptyLanes(t *testing.T) {
 		dos("d-full", "kr-full", "O2.KR1.W1", domain.DossierCancelled),
 		dos("d-open", "kr-open", "O3.KR1.W1", domain.DossierOpen),
 	}
-	view := buildBoardView(buildGoalsView(objs, krs, ds, nil, at), nil, nil)
+	view := buildBoardView(goalsOf(objs, krs, ds, nil, at), nil, nil)
 
 	if len(view.Archived) != 1 {
 		t.Fatalf("Archived = %d lanes, want exactly 1 (o-full): %+v", len(view.Archived), view.Archived)

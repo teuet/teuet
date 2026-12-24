@@ -43,7 +43,7 @@ func TestBoardKRStateAndLaneOutcome(t *testing.T) {
 		outcomeDossier("d-inprog-2", "kr-inprogress", "O1.KR5.W2", domain.DossierOpen),
 	}
 
-	board := buildBoardView(buildGoalsView([]domain.Objective{obj}, krs, ds, nil, outcomeAsOf), nil, nil)
+	board := buildBoardView(goalsOf([]domain.Objective{obj}, krs, ds, nil, outcomeAsOf), nil, nil)
 	if len(board.Lanes) != 1 {
 		t.Fatalf("lanes = %d, want 1", len(board.Lanes))
 	}
@@ -97,7 +97,7 @@ func TestObjectiveIdleWhenWorkLandedButKRsOpen(t *testing.T) {
 	}
 
 	status := func(krs []domain.KeyResult, ds []domain.Dossier) domain.ObjectiveStatus {
-		view := buildGoalsView([]domain.Objective{obj}, krs, ds, nil, outcomeAsOf)
+		view := goalsOf([]domain.Objective{obj}, krs, ds, nil, outcomeAsOf)
 		return view.Objectives[0].Status
 	}
 
@@ -134,7 +134,7 @@ func TestObjectiveIdleWhenWorkLandedButKRsOpen(t *testing.T) {
 		outcomeDossier("d-idle", "kr-idle", "O2.KR1.W1", domain.DossierConfirmed),
 		outcomeDossier("d-inprogress", "kr-inprogress", "O4.KR1.W1", domain.DossierRunning),
 	}
-	board := buildBoardView(buildGoalsView(objs, allKRs, allDossiers, nil, outcomeAsOf), nil, nil)
+	board := buildBoardView(goalsOf(objs, allKRs, allDossiers, nil, outcomeAsOf), nil, nil)
 	var gotOrder []domain.ID
 	for _, l := range board.Lanes {
 		gotOrder = append(gotOrder, l.Objective.ID)
@@ -179,7 +179,7 @@ func TestBoardTerminalCellsCarryNoLiveSteps(t *testing.T) {
 		"d-waiting": {findings: []domain.AuditFinding{{DossierID: "d-waiting", State: domain.FindingOpen}}},
 	}
 
-	board := buildBoardView(buildGoalsView([]domain.Objective{obj}, []domain.KeyResult{kr}, ds, nil, outcomeAsOf), nil, facts)
+	board := buildBoardView(goalsOf([]domain.Objective{obj}, []domain.KeyResult{kr}, ds, nil, outcomeAsOf), nil, facts)
 	if len(board.Lanes) != 1 || len(board.Lanes[0].KeyResults) != 1 {
 		t.Fatalf("unexpected board shape: %+v", board)
 	}

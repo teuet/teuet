@@ -167,13 +167,13 @@ func formatPeople(people []domain.PersonStatus, asOf time.Time) string {
 }
 
 var statusWhys = map[string]string{
-	"ask": "asks", "conflict": "contested steers", "alert": "alert", "finding": "audit finding", "decision": "waits for a decision",
+	"ask": "asks", "kr_landed": "has no remaining work", "alert": "alert", "finding": "audit finding", "decision": "waits for a decision",
 	"parked": "parked", "question_settled": "something happened; its question is settled", "quota_reserved": "reserved completely", "quota_paused": "paused", "quota_unknown": "unknown",
 }
 
 var statusNexts = map[string]string{
 	"answer": "answer it", "approve": "approve or reject", "decide": "decide how it goes on", "look": "look into it",
-	"acknowledge": "acknowledge or dismiss it", "coordinate": "the coordinator decides", "reactivate": "reactivate it",
+	"acknowledge": "acknowledge or dismiss it", "close": "close it or add work", "coordinate": "the coordinator decides", "reactivate": "reactivate it",
 	"resume": "resumes", "start": "starts by itself", "retry": "tries again", "reset": "resets",
 }
 
@@ -203,6 +203,9 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 		why = l.Left + " left"
 	case "quota_units":
 		why = l.Left + " units left"
+	}
+	if l.Group == domain.StatusWaiting && l.Member != "" {
+		why += " by " + string(l.Member)
 	}
 	if l.Question != "" {
 		why += ": " + l.Question
@@ -252,6 +255,8 @@ var waitingOnWords = map[domain.WaitingOn]string{
 func statusCommand(l domain.StatusLine) string {
 	item, ref := shortID(l.DossierID), shortID(l.Ref)
 	switch {
+	case l.Group == domain.StatusWaiting: // for somebody else
+		return ""
 	case l.Next == "answer":
 		return "teuet ask answer --ask " + ref + " --option OPTION"
 	case l.Next == "acknowledge":
@@ -428,7 +433,7 @@ func routingWaitText(w *domain.DossierWait) string {
 	}
 	if strings.HasPrefix(token, "waiting for ") || token == "no machine online" || strings.HasPrefix(token, dispatch.RepoWaitPrefix) || strings.HasPrefix(token, dispatch.VendorWaitPrefix) ||
 		strings.HasPrefix(token, kernel.CapabilityWaitPrefix) || token == kernel.NoModelWait ||
-		token == kernel.ApprovalWait || strings.Contains(token, " does not know the model ") || strings.Contains(token, " reads quota for ") {
+		token == domain.ApprovalWait || strings.Contains(token, " does not know the model ") || strings.Contains(token, " reads quota for ") {
 		return token
 	}
 	if detail, ok := strings.CutPrefix(token, string(dispatch.RejectModelTier)+": "); ok {

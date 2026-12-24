@@ -159,7 +159,7 @@ func TestAcceptanceTable(t *testing.T) {
 			put(&ff.db.tx.dossiers, d.ID, d)
 			ask := domain.Ask{
 				ID: "hold-ask", Kind: domain.AskProductTradeoff, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
-				RootCauseKey: domain.ReworkCapAskPrefix + string(d.ID), Question: "Rework budget exhausted.", Options: []string{"retry", "cancel"},
+				RootCauseKey: domain.AboutReworkCap.Key(string(d.ID)), Question: "Rework budget exhausted.", Options: []string{"retry", "cancel"},
 				Deadline: ff.clock.at.Add(48 * time.Hour), TimeoutDefault: domain.TimeoutKeepWaiting, State: domain.AskOpen, OpenedAt: ff.clock.at,
 			}
 			put(&ff.db.tx.asks, ask.ID, ask)

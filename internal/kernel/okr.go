@@ -588,7 +588,7 @@ func restoreID(changes []domain.FieldChange, field string, dst *domain.ID) {
 }
 
 // restructure applies a goal edit. Only an L3 credential needs a session proof for it: a person
-// changes goals beside any supervisor, and a supplied proof is still checked (SPEC §8.3).
+// changes goals beside any supervisor, and a supplied proof is still checked (SPEC §7.8).
 func (s *service) restructure(ctx context.Context, actor domain.Principal, apply func(command) error) error {
 	if !canPlan(actor) {
 		return ErrForbidden

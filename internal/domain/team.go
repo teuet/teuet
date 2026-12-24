@@ -150,7 +150,7 @@ func AcceptanceGrantExcludes(excluded []string, d Dossier) bool {
 
 // TeamMemberStatus summarizes one teammate's profile and active fleet footprint in TeamView (SPEC §7.6, §14.1).
 // LastActivityAt is the latest LastEventAt among the member's items, nil when the member owns none.
-// L3LastSeen is the member's L3 presence (SPEC §7.6, §8.3, §1.3 K7): Value set and not Stale means present;
+// L3LastSeen is the member's L3 presence (SPEC §7.6, §7.8, §1.3 K7): Value set and not Stale means present;
 // Value set and Stale (older than audit.L3AbsentAfter) means idle, with its own age; Unavailable set means
 // this member's L3 has never authenticated a call.
 type TeamMemberStatus struct {
@@ -159,12 +159,12 @@ type TeamMemberStatus struct {
 	LastActivityAt *time.Time         `json:"last_activity_at,omitempty"`
 	L3LastSeen     Reading[time.Time] `json:"l3_last_seen"`
 	// HostedL3 is this member's teuet-hosted L3 session, nil when nobody is hosting one for
-	// them right now (SPEC §8.3, requirement 5).
+	// them right now (SPEC §7.8, requirement 5).
 	HostedL3 *HostedL3Status `json:"hosted_l3,omitempty"`
 }
 
 // HostedL3Status is one member's teuet-hosted L3 session as shown in the Fleet/Team view
-// (SPEC §8.3, requirement 5): hosted on which node, up since when, how many
+// (SPEC §7.8, requirement 5): hosted on which node, up since when, how many
 // restarts, and the last wake. LastWake reads the member's own L3LastSeen (the hosted
 // session's `teuet l3 wait` loop authenticates as that L3 principal exactly like any L3), so
 // it is not duplicated here.
@@ -174,7 +174,7 @@ type HostedL3Status struct {
 	StartedAt time.Time `json:"started_at,omitempty"`
 	Restarts  int       `json:"restarts"`
 	// ContextLeftPct and ContextUnavailable mirror the session's last reported context-left
-	// reading from its runtime adapter (SPEC §8.3, requirement 4): nil/empty
+	// reading from its runtime adapter (SPEC §7.8, requirement 4): nil/empty
 	// when the adapter has never reported one, non-empty when the last report was
 	// unavailable with a reason (K7).
 	ContextLeftPct     *float64 `json:"context_left_pct,omitempty"`
@@ -310,9 +310,7 @@ type ListCount struct {
 // BriefTotals carries the ListCount of every list the L3 brief caps at its top level.
 type BriefTotals struct {
 	Objectives    ListCount `json:"objectives"`
-	Escalations   ListCount `json:"escalations"`
-	OpenAsks      ListCount `json:"open_asks"`
-	OpenFindings  ListCount `json:"open_findings"`
+	Waiting       ListCount `json:"waiting"`
 	RecentRelayed ListCount `json:"recent_relayed"`
 }
 
@@ -324,9 +322,7 @@ type L3Brief struct {
 	Owner           ID               `json:"owner"`
 	Cursor          int64            `json:"cursor"` // the outbox position it was read at; news after it is not in it
 	Objectives      []BriefObjective `json:"objectives"`
-	Escalations     []DossierWait    `json:"escalations"`
-	OpenAsks        []Ask            `json:"open_asks"`
-	OpenFindings    []BriefFinding   `json:"open_findings"`
+	Waiting         []StatusLine     `json:"waiting"` // what waits for the owner or this supervisor, as in the status
 	RecentRelayed   []TeamVerdictRow `json:"recent_relayed"`
 	Totals          BriefTotals      `json:"totals"`
 	ActiveRouterVer string           `json:"active_router_ver,omitempty"`
@@ -338,7 +334,7 @@ type L3Brief struct {
 	// Rules holds the rules for supervisors, the most repeated first.
 	Rules []BriefRule `json:"rules,omitempty"`
 	// Journal is the owner's latest stored journal artifact, nil when none has ever been set
-	// (SPEC §8.3, requirement 1-2).
+	// (SPEC §7.8, requirement 1-2).
 	Journal *L3JournalBrief `json:"journal,omitempty"`
 	// Known is the space's current "what holds now" page, nil when empty.
 	Known *KnownPage `json:"known,omitempty"`
@@ -357,7 +353,7 @@ type BriefRule struct {
 }
 
 // BriefObjective is one Objective in the L3 brief: its title and Key Results with counts only
-// (SPEC §8.3, requirement 2), never a Key Result's dossier id list.
+// (SPEC §7.8, requirement 2), never a Key Result's dossier id list.
 type BriefObjective struct {
 	ID         ID               `json:"id"`
 	Title      string           `json:"title"`
@@ -381,16 +377,7 @@ type BriefKeyResult struct {
 	Checks ClosedChecks `json:"checks,omitzero"`
 }
 
-// BriefFinding is an open audit finding in the L3 brief: its id, severity, category and one
-// line of recommended action (SPEC §8.3, requirement 2), not its evidence.
-type BriefFinding struct {
-	ID       ID            `json:"id"`
-	Severity Severity      `json:"severity"`
-	Category AuditCategory `json:"category"`
-	Action   string        `json:"action"`
-}
-
-// L3JournalBrief is the latest stored journal artifact folded into the L3 brief (SPEC §8.3,
+// L3JournalBrief is the latest stored journal artifact folded into the L3 brief (SPEC §7.8,
 // requirement 1-2). Body is capped so the whole brief stays within its own rendered size cap;
 // the full, untruncated journal is always available from `teuet l3 journal show`. Ready and At,
 // read against the brief's own AsOf, show a reader or a freshly rotated session the journal's

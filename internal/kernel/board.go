@@ -14,7 +14,7 @@ import (
 
 // BoardView projects the Goals tree onto the real dossier lifecycle: per objective and KR, each dossier is a cell in
 // its state stage, grouped by what it waits on, and a dossier with an active run carries the worker executing it (K4).
-func (s *service) BoardView(ctx context.Context) (domain.BoardView, error) {
+func (s *service) BoardView(ctx context.Context, member domain.ID) (domain.BoardView, error) {
 	board, err := read(ctx, s.db, func(r store.Reader) (domain.BoardView, error) {
 		w, err := s.readWork(ctx, r, utc(s.clock.Now()))
 		if err != nil {
@@ -23,7 +23,7 @@ func (s *service) BoardView(ctx context.Context) (domain.BoardView, error) {
 		populateKROutlook(&w.goals, w.dossiers, w.runs)
 		board := buildBoardView(w.goals, w.runs, w.facts)
 		accountForItemNumbers(&board, w.dossiers)
-		board.Status = statusLines(w)
+		board.Status = statusLines(w, member)
 		board.People = peopleLines(w)
 		retired, err := retiredNodes(ctx, r)
 		if err != nil {

@@ -28,7 +28,7 @@ func TestGoalsViewNextMilestone(t *testing.T) {
 	krs := []domain.KeyResult{
 		{ID: "kr-run", ObjectiveID: "o"}, {ID: "kr-done", ObjectiveID: "o"}, {ID: "kr-blocked", ObjectiveID: "o"},
 	}
-	v := buildGoalsView([]domain.Objective{{ID: "o", Priority: 1}}, krs, ds, nil, at)
+	v := goalsOf([]domain.Objective{{ID: "o", Priority: 1}}, krs, ds, nil, at)
 	got := map[domain.ID]domain.KRProgress{}
 	for _, kp := range v.Objectives[0].KeyResults {
 		got[kp.KeyResult.ID] = kp

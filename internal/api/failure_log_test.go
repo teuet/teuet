@@ -24,7 +24,7 @@ func (k failingKernel) AnswerAsk(context.Context, domain.Principal, kernel.AskAn
 	return domain.Ask{}, k.err
 }
 
-func (k failingKernel) Now(context.Context) (domain.NowView, error) {
+func (k failingKernel) Now(context.Context, domain.ID) (domain.NowView, error) {
 	return domain.NowView{AsOf: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}, nil // no JSON form
 }
 

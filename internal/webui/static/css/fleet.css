@@ -86,7 +86,7 @@
 .fleet-section .section-title { margin: 0; font-size: 15px; }
 .fleet-repo { justify-content: flex-start; }
 
-/* L3 presence rows (SPEC §7.6, §8.3): one line each, handle and presence never wrap apart so the
+/* L3 presence rows (SPEC §7.6, §7.8): one line each, handle and presence never wrap apart so the
    row reads on a phone screen without the presence word dropping to its own line. */
 .fleet-l3 { flex-wrap: nowrap; gap: 8px; }
 .fleet-l3-handle { flex: none; }

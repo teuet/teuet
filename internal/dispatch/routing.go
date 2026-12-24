@@ -624,9 +624,9 @@ func resetKnown(p domain.PoolSnapshot, now time.Time) bool {
 	return p.RetryAt != nil && p.RetryAt.After(now.Add(broker.BackoffCap))
 }
 
-// WorkerStateReady is the state and coordination check shared by the sweep and detector.
+// WorkerStateReady reports whether an item in the state of d can get a worker.
 func WorkerStateReady(d domain.Dossier) bool {
-	return roleEligibleForState(domain.RunWorker, d.State) && d.WaitingOn != domain.WaitL2 && d.WaitingOn != domain.WaitL3
+	return roleEligibleForState(domain.RunWorker, d.State)
 }
 
 // CoordinatorPoolConfigured checks the static requirements for the system-scoped

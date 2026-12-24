@@ -23,7 +23,7 @@ type alertKey struct {
 
 // RunDetectors evaluates the SPEC §5.1 deterministic detectors, opening or updating
 // root-cause-keyed alerts and auto-resolving detector alerts whose conditions cleared.
-func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time, awaitingApproval func(domain.Dossier, []domain.Ask) (bool, error)) (DetectorResult, error) {
+func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain.ID]domain.DossierWait, pools []domain.PoolSnapshot, now time.Time) (DetectorResult, error) {
 	if err := ctx.Err(); err != nil {
 		return DetectorResult{}, err
 	}
@@ -213,19 +213,12 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		active := !domain.TerminalState(d.State) && d.State != domain.DossierParked
 		if active {
 			// 1. idle_wait (SPEC §5.1)
-			openAsks := openAsksByDossier[d.ID]
-			msg, idle := checkIdleWait(d, openAsks, activeExecRun[d.ID], coordinatorProviderWait[d.ID], at)
-			if idle && d.State == domain.DossierDelivered && d.WaitingOn == domain.WaitHuman && len(openAsks) == 0 && awaitingApproval != nil {
-				pending, err := awaitingApproval(d, asks)
-				if err != nil {
-					return DetectorResult{}, err
-				}
-				idle = !pending
-			}
+			wait := waits[d.ID]
+			msg, idle := checkIdleWait(d, wait, openAsksByDossier[d.ID], activeExecRun[d.ID], coordinatorProviderWait[d.ID], at)
 			if idle {
 				addSpec(domain.Alert{
 					Kind:         domain.AlertIdleWait,
-					RootCauseKey: fmt.Sprintf("idle_wait:%s:%s", d.WaitingOn, d.ID),
+					RootCauseKey: fmt.Sprintf("idle_wait:%s:%s", wait.WaitingOn, d.ID),
 					Addressee:    d.Owner,
 					Tier:         domain.InboxP1,
 					Message:      msg,
@@ -270,7 +263,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 			}
 
 			// 7. ready_unrunnable (SPEC §5.1)
-			if cause := checkReadyUnrunnable(d, dossierByID, krByID, openAsksByDossier[d.ID], activeExecRun[d.ID], nodes, pools, budget, at); cause != "" {
+			if cause := checkReadyUnrunnable(d, wait.WaitingOn, activeExecRun[d.ID], nodes, pools, budget, at); cause != "" {
 				if unrunnable[cause] == nil {
 					unrunnable[cause] = make(map[domain.ID][]domain.ID)
 				}
@@ -420,7 +413,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		})
 	}
 
-	// 10. l3_absent (SPEC §5.1, §7.6, §8.3 K7): an addressee who has ever had an L3 token
+	// 10. l3_absent (SPEC §5.1, §7.6, §7.8 K7): an addressee who has ever had an L3 token
 	// issued, whose L3 has not authenticated a call for >=L3AbsentAfter, while
 	// they have an open P0/P1 Ask addressed to them: their L3 is not picking up work.
 	// A live hosted_l3_heartbeats row (HostedL3Present) counts as present
@@ -706,8 +699,8 @@ func lastRunActivity(r domain.Run, now time.Time) time.Time {
 	return base
 }
 
-func checkIdleWait(d domain.Dossier, openAsks []domain.Ask, hasActiveRun, coordinatorProviderWait bool, now time.Time) (string, bool) {
-	switch d.WaitingOn {
+func checkIdleWait(d domain.Dossier, wait domain.DossierWait, openAsks []domain.Ask, hasActiveRun, coordinatorProviderWait bool, now time.Time) (string, bool) {
+	switch wait.WaitingOn {
 	case domain.WaitNone:
 		// General stall guard (SPEC §5.1, dossier goal): a delivered dossier waiting on
 		// nothing, with no active or queued run and no open ask, must never idle silently --
@@ -727,13 +720,8 @@ func checkIdleWait(d domain.Dossier, openAsks []domain.Ask, hasActiveRun, coordi
 			return fmt.Sprintf("Dossier %s waiting on L3 with no event for >=%s", d.ID, IdleWaitL3), true
 		}
 	case domain.WaitHuman:
-		if len(openAsks) == 0 {
-			return fmt.Sprintf("Dossier %s waiting on human without an open Ask", d.ID), true
-		}
-		for _, a := range openAsks {
-			if !now.Before(a.Deadline) {
-				return fmt.Sprintf("Dossier %s waiting on human past Ask %s deadline", d.ID, a.ID), true
-			}
+		if a := wait.Ask; a != nil && !now.Before(a.Deadline) {
+			return fmt.Sprintf("Dossier %s waiting on human past Ask %s deadline", d.ID, a.ID), true
 		}
 	}
 	return "", false
@@ -787,33 +775,18 @@ func budgetBand(ratio float64) (band string, kind domain.AlertKind, tier domain.
 // >= ReadyUnrunnableAfter with no eligible node/pool arm, or "" if runnable / not ready (SPEC §5.1).
 func checkReadyUnrunnable(
 	d domain.Dossier,
-	dossierByID map[domain.ID]domain.Dossier,
-	krByID map[domain.ID]domain.KeyResult,
-	openAsks []domain.Ask,
+	on domain.WaitingOn,
 	hasActiveRun bool,
 	nodes []domain.Node,
 	pools []domain.PoolSnapshot,
 	budget dispatch.BudgetFacts,
 	now time.Time,
 ) string {
-	if !dispatch.WorkerStateReady(d) || d.WaitingOn == domain.WaitHuman {
+	switch on {
+	case domain.WaitHuman, domain.WaitDeps, domain.WaitExternal, domain.WaitL2, domain.WaitL3:
 		return ""
 	}
-	if hasActiveRun || len(openAsks) > 0 {
-		return ""
-	}
-	for _, depID := range d.DependsOn {
-		dep, ok := dossierByID[depID]
-		if !ok || dep.State != domain.DossierConfirmed {
-			return ""
-		}
-	}
-	if d.KRID != "" {
-		if kr, ok := krByID[d.KRID]; ok && kr.Paused {
-			return ""
-		}
-	}
-	if now.Sub(d.LastEventAt) < ReadyUnrunnableAfter {
+	if !dispatch.WorkerStateReady(d) || hasActiveRun || now.Sub(d.LastEventAt) < ReadyUnrunnableAfter {
 		return ""
 	}
 	switch dispatch.WorkerEligibility(d, nodes, pools, budget, now) {

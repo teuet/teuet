@@ -1,69 +1,47 @@
 package webui_test
 
 import (
-	"io/fs"
-	"regexp"
-	"strings"
+	"fmt"
 	"testing"
+	"time"
 
-	"github.com/teuet/teuet/internal/webui"
+	"github.com/teuet/teuet/internal/domain"
 )
 
-// TestDecisionsL3LinesUseL3Phrasing pins the wording split on Activity > Decisions (SPEC §2.5, K4): the "L3 is
-// handling" lines must use L3 phrasing ("... · L3 ...ing"), never the owner's "waiting for you" phrase, which
-// belongs only to the "Needs you" section. Before this change, views/activity.js's l3Row rendered the same
-// attention.kind.* strings as the owner's Needs-you queue item, including "Audit finding waiting for you".
-func TestDecisionsL3LinesUseL3Phrasing(t *testing.T) {
-	src := func(file string) string {
-		t.Helper()
-		b, err := fs.ReadFile(webui.StaticFS(), file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(b)
+// TestDecisionsUseTheWordsOfTheStatus: a line that waits for a member has the same name and next step on
+// Activity > Decisions as on Work, also the question that their supervisor has and what has no item.
+func TestDecisionsUseTheWordsOfTheStatus(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2030, 1, 2, 3, 4, 0, 0, time.UTC)
+	line := func(ref domain.ID, why, next, question string) domain.StatusLine {
+		return domain.StatusLine{Group: domain.StatusNeedsYou, Ref: ref, Title: "About " + string(ref), Why: why, Next: next, Question: question, Since: since}
 	}
-
-	activity := src("views/activity.js")
-	l3RowStart := strings.Index(activity, "function l3Row(")
-	if l3RowStart < 0 {
-		t.Fatal("views/activity.js has no l3Row function")
-	}
-	l3RowEnd := strings.Index(activity[l3RowStart:], "\nfunction ")
-	if l3RowEnd < 0 {
-		l3RowEnd = len(activity) - l3RowStart
-	}
-	l3Row := activity[l3RowStart : l3RowStart+l3RowEnd]
-
-	if regexp.MustCompile(`t\(\x60attention\.kind\.\$\{it\.kind\}\x60\)`).MatchString(l3Row) {
-		t.Error("l3Row still renders the owner's attention.kind.* phrasing instead of its own L3 phrasing")
-	}
-	if !regexp.MustCompile(`t\(\x60activity\.decisions\.l3Kind\.\$\{it\.kind\}\x60\)`).MatchString(l3Row) {
-		t.Error("l3Row does not render the activity.decisions.l3Kind.* phrasing")
-	}
-
-	msgs := src("lib/messages/activity.js")
-	wantKeys := map[string]string{
-		"activity.decisions.l3Kind.finding": "L3 deciding",
-		"activity.decisions.l3Kind.confirm": "L3 confirming",
-		"activity.decisions.l3Kind.ask":     "L3 answering",
-	}
-	for key, want := range wantKeys {
-		re := regexp.MustCompile(regexp.QuoteMeta(`"`+key+`"`) + `:\s*\{\s*en:\s*"([^"]*)"`)
-		m := re.FindStringSubmatch(msgs)
-		if m == nil {
-			t.Fatalf("lib/messages/activity.js has no en string for %q", key)
-		}
-		if !strings.Contains(m[1], want) {
-			t.Errorf("%q = %q, want it to contain %q", key, m[1], want)
-		}
-		if strings.Contains(strings.ToLower(m[1]), "waiting for you") {
-			t.Errorf("%q = %q still says \"waiting for you\", which is reserved for owner items", key, m[1])
-		}
-	}
-
-	// "waiting for you" stays reserved for the owner's Needs-you queue (lib/messages/attention.js), never for an
-	// activity.decisions.l3Kind.* line.
-	if regexp.MustCompile(`"activity\.decisions\.l3Kind\.[a-zA-Z]+":\s*\{[^}]*waiting for you`).MatchString(msgs) {
-		t.Error("an activity.decisions.l3Kind.* message still says \"waiting for you\"")
+	held := line("ask-held", "ask", "answer", "Review the retry logs?")
+	held.SupervisorSince, held.Ask = &since, &domain.Ask{ID: "ask-held", Options: []string{"Retry"}, SupervisorSince: &since}
+	person := line("ask-person", "ask", "answer", "Delete it?")
+	person.Ask = &domain.Ask{ID: "ask-person", Kind: domain.AskIrreversibleRisk, Options: []string{"Delete"}}
+	l3 := []domain.StatusLine{held, line("alert-1", "alert", "look", "Overdue"), line("finding-1", "finding", "acknowledge", "Trim it."), line("kr-1", "kr_landed", "close", "")}
+	view := workBoard(nil)
+	view.Status = append([]domain.StatusLine{person}, l3...)
+	h := newWorkShell(t, view)
+	h.attention = domain.AttentionView{Owner: []domain.StatusLine{person}, L3: l3}
+	page, cancel := workBrowser(t)
+	defer cancel()
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			setViewport(t, page, width, 800, width == 390)
+			page.Navigate(t, h.srv.URL+"/#/work")
+			page.Wait(t, `document.querySelectorAll(".now-row").length === 5`)
+			page.Eval(t, `window.__work = [...document.querySelectorAll(".now-row")].map((n) => [n.querySelector(".now-title").textContent,
+				n.querySelector(".now-phrase").textContent.split(" · ")[0], n.querySelector(".now-detail").textContent])`)
+			page.Eval(t, `location.hash = "#/activity/decisions"`)
+			page.Wait(t, `document.querySelectorAll('.decisions-l3-row').length === 4 && document.querySelector('[data-attention-item] [data-option="Delete"]')`)
+			missing := page.EvalString(t, `window.__work.flat().filter((text) => !document.querySelector('[data-view="decisions"]').textContent.includes(text)).join("|")`)
+			if missing != "" {
+				t.Errorf("words of the status missing on Decisions: %s", missing)
+			}
+			page.Wait(t, `document.querySelector('.decisions-l3-row[href="#/now?ask=ask-held"]')?.textContent.includes("With the supervisor since") &&
+				document.documentElement.scrollWidth <= innerWidth`)
+		})
 	}
 }

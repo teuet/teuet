@@ -41,7 +41,7 @@ func TestOutcomeNamesTheEnd(t *testing.T) {
 			read := func() (*domain.Outcome, domain.BoardCell) {
 				t.Helper()
 				put(&f.db.tx.dossiers, d.ID, d)
-				board := unwrap(f.svc.BoardView(t.Context()))(t)
+				board := unwrap(f.svc.BoardView(t.Context(), owner.ID))(t)
 				return unwrap(f.svc.DossierView(t.Context(), d.ID))(t).Outcome, board.Lanes[0].KeyResults[0].Rows[0]
 			}
 			view, cell := read()

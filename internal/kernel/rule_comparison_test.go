@@ -629,7 +629,7 @@ func TestRuleComparisonPostMergeCheckFailureRegressions(t *testing.T) {
 				Kind:           domain.AskProductTradeoff,
 				Addressee:      f.owner.ID,
 				DossierIDs:     []domain.ID{cur.ID},
-				RootCauseKey:   fmt.Sprintf("%sprobe-1:%s:run-%d", domain.PostMergeRegressionAskPrefix, cur.Delivery.ArtifactSHA256, i),
+				RootCauseKey:   fmt.Sprintf("%s:probe-1:%s:run-%d", domain.AboutRegression, cur.Delivery.ArtifactSHA256, i),
 				Question:       "Required check probe-1 failed again on the merged delivery.",
 				Options:        []string{"rerun_check", "no_action"},
 				Deadline:       f.clock.at.Add(24 * time.Hour),

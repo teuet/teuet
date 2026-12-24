@@ -67,7 +67,7 @@ func TestFoldMovesRetryUnderParent(t *testing.T) {
 	})
 
 	t.Run("board accounts for the folded number", func(t *testing.T) {
-		board := unwrap(f.svc.BoardView(ctx))(t)
+		board := unwrap(f.svc.BoardView(ctx, owner.ID))(t)
 		kr := board.Lanes[0].KeyResults[0]
 		if !slices.Equal(kr.FoldedHandles, []string{"W1"}) || kr.MissingNumbers != 0 || kr.Tree.Cancelled != 0 {
 			t.Fatalf("board numbering: folded %v, missing %d, cancelled %d", kr.FoldedHandles, kr.MissingNumbers, kr.Tree.Cancelled)

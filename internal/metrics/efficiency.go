@@ -664,7 +664,7 @@ func actionCounts(actions []domain.AuditRow, asks []domain.Ask, window domain.Ti
 			}
 			ask := askByID[ev.EntityID]
 			if ask.AnswerOption != nil && *ask.AnswerOption == "retry" {
-				if strings.HasPrefix(ask.RootCauseKey, "merge_retry_limit:") {
+				if ask.Is(domain.AboutMergeRetries) {
 					add("replay", ev.Actor)
 				} else {
 					add("restart", ev.Actor)

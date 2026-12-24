@@ -45,7 +45,7 @@ func TestWaitExternalNamesCause(t *testing.T) {
 			t.Fatalf("outside dependency detail = %+v", w.Detail)
 		}
 		d.WaitingOn = domain.WaitDeps
-		legacy := dossierWaits([]domain.Dossier{d}, nil, nil, nil, nil, nil)[0]
+		legacy := dossierWaits([]domain.Dossier{d}, nil, nil, nil, nil, nil, map[domain.ID]domain.DossierState{"upstream-release": ""})[0]
 		equal(t, "legacy outside wait", string(legacy.WaitingOn), "external")
 		if legacy.Detail == nil || legacy.Detail.Ref != "upstream-release" || secondaryWaitDetail(t, legacy) != (domain.WaitDetail{}) {
 			t.Fatalf("legacy outside wait = %+v", legacy)
@@ -144,7 +144,7 @@ func TestTimedParkPreservesKnownHolds(t *testing.T) {
 			INSERT INTO ask_dossiers VALUES ('ask','asked'),('ask','answered'),('ask','withdrawn'),
 				('other-question','asked'),('answer','answered'),('withdrawal','withdrawn'),('notice','notice');
 		`, clock.at.UnixMicro(), at.UnixMicro(), clock.at.Add(time.Minute).UnixMicro(),
-			domain.RelayedSpotCheckAskPrefix+"example"))(t)
+			domain.AboutVerdictCheck.Key("example")))(t)
 		check(t, raw.Close())
 
 		db := unwrap(store.OpenSQLite(ctx, path))(t)

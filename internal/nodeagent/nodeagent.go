@@ -48,7 +48,7 @@ type DiscoveredRuntime struct {
 type KernelClient interface {
 	PullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error)
 	// RequestHostL3 asks L0 for the epoch-fenced lease to host a member's L3 (SPEC
-	// §8.3, requirement 2), called once at `node run --host-l3` startup and
+	// §7.8, requirement 2), called once at `node run --host-l3` startup and
 	// again on each heartbeat cadence to renew it.
 	RequestHostL3(ctx context.Context, req kernel.HostL3Request) (domain.HostedL3Lease, error)
 	Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error)
@@ -62,11 +62,11 @@ type KernelClient interface {
 	// ReportLoginChallenge hands L0 a device-login challenge an adapter returned after its own
 	// non-interactive login attempt could not complete without a human (SPEC §8.1). The URL
 	// travels only on this one call; the node never persists it either.
-	ReportLoginChallenge(ctx context.Context, req kernel.ReportLoginChallengeRequest) (domain.Ask, error)
+	ReportLoginChallenge(ctx context.Context, req kernel.ReportLoginChallengeRequest) (domain.Alert, error)
 	RecordReceipt(ctx context.Context, req kernel.RunReceipt) (domain.Run, error)
 	CheckSideEffect(ctx context.Context, req kernel.CheckSideEffectRequest) (kernel.CheckSideEffectResult, error)
 	RecordSideEffect(ctx context.Context, req kernel.RecordSideEffectRequest) (domain.SideEffect, error)
-	// ResolveSideEffect reports what a publisher said about an open external change (SPEC §4.10).
+	// ResolveSideEffect reports what a publisher said about an open external change (SPEC §12.4).
 	ResolveSideEffect(ctx context.Context, req kernel.ResolveSideEffectRequest) (domain.SideEffect, error)
 	ApplyCoordinatorDecision(ctx context.Context, req kernel.ApplyCoordinatorDecisionRequest) (kernel.ApplyCoordinatorDecisionResult, error)
 	SubmitAuditFindings(ctx context.Context, req kernel.SubmitAuditFindingsRequest) ([]domain.AuditFinding, error)
@@ -300,7 +300,7 @@ type Config struct {
 	// CLITarget holds the global `teuet` flags that select the home and server of this process,
 	// for the commands the host of an L3 runs.
 	CLITarget []string
-	// FormatL3News renders the lines `teuet l3 wait` prints, for the wake of a hosted L3 (SPEC §8.3).
+	// FormatL3News renders the lines `teuet l3 wait` prints, for the wake of a hosted L3 (SPEC §7.8).
 	FormatL3News func(domain.WaitInboxResult) string
 	// Version is this node's own currently running release version (SPEC requirement 1-4),
 	// e.g. "v0.2.0", wired from the same build stamp `teuet version` reports. Empty skips

@@ -11,7 +11,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// TestHostedL3BriefFileHasJournal covers SPEC §8.3's requirements 1 and 3: the brief file a
+// TestHostedL3BriefFileHasJournal covers SPEC §7.8's requirements 1 and 3: the brief file a
 // hosted L3 starts from is the node's `teuet l3 brief --json` output, within 10 KB and carrying
 // the journal, and the rotated session's first prompt tells it to read that journal section
 // first. A stand-in program answers the two renderings the node can ask for: JSON for

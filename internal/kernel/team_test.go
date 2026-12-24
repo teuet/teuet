@@ -205,9 +205,10 @@ func TestKernelRelayedApprovalSpotCheckAndConfirmedDenial(t *testing.T) {
 	v := unwrap(f.svc.RecordVerdict(ctx, teamL3, req))(t)
 	equal(t, "relayed approval confirms", f.dossier(d.ID).State, domain.DossierConfirmed)
 	brief := unwrap(f.svc.L3Brief(ctx, owner, owner.ID))(t)
-	equal(t, "sampled Ask", len(brief.OpenAsks), 1)
+	equal(t, "sampled Ask and the landed Key Result", len(brief.Waiting), 2)
+	i := slices.IndexFunc(brief.Waiting, func(l domain.StatusLine) bool { return l.Ask != nil })
 	equal(t, "sampling awaits confirmation", v.SpotChecked, false)
-	unwrap(f.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: brief.OpenAsks[0].ID, Option: "confirm"}))(t)
+	unwrap(f.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: brief.Waiting[i].Ref, Option: "confirm"}))(t)
 	refreshed := unwrap(f.svc.RecordVerdict(ctx, teamL3, req))(t)
 	equal(t, "human confirmed spot-check", refreshed.SpotChecked, true)
 	unwrap(f.svc.DenyVerdict(ctx, owner, DenyVerdictRequest{VerdictID: v.ID}))(t)
@@ -244,8 +245,8 @@ func TestKernelAskTimeoutRoutesToDeputyOrKeepsWaiting(t *testing.T) {
 				return
 			}
 			brief := unwrap(f.svc.L3Brief(ctx, owner, *deputy))(t)
-			equal(t, "one successor Ask", len(brief.OpenAsks), 1)
-			next := brief.OpenAsks[0]
+			equal(t, "one successor Ask", len(brief.Waiting), 1)
+			next := *brief.Waiting[0].Ask
 			equal(t, "new deadline", next.Deadline, utc(deadline).Add(24*time.Hour))
 			equal(t, "successor fallback", next.TimeoutDefault, domain.TimeoutKeepWaiting)
 			unwrap(f.svc.AnswerAsk(ctx, domain.Principal{ID: *deputy, Kind: domain.PrincipalHuman},
@@ -339,7 +340,7 @@ func TestKernelRelaySteerUsesConfiguredVerifier(t *testing.T) {
 	equal(t, "relayed append-only steer", applied.Outcome, steer.Applied)
 }
 
-// TestL3BriefReportsTruncation covers SPEC §8.3, requirement 2: the brief's lists are capped
+// TestL3BriefReportsTruncation covers SPEC §7.8, requirement 2: the brief's lists are capped
 // at l3BriefTopLimit (count plus top 5), not the fuller briefLimit other reads share.
 func TestL3BriefReportsTruncation(t *testing.T) {
 	f := newFixture(t)
@@ -351,6 +352,6 @@ func TestL3BriefReportsTruncation(t *testing.T) {
 	equal(t, "shown objectives", len(brief.Objectives), l3BriefTopLimit)
 	equal(t, "objective total", brief.Totals.Objectives.Total, briefLimit+1)
 	equal(t, "objectives truncated", brief.Totals.Objectives.HasMore, true)
-	equal(t, "empty list total", brief.Totals.OpenAsks.Total, len(brief.OpenAsks))
-	equal(t, "empty list complete", brief.Totals.OpenAsks.HasMore, false)
+	equal(t, "empty list total", brief.Totals.Waiting.Total, len(brief.Waiting))
+	equal(t, "empty list complete", brief.Totals.Waiting.HasMore, false)
 }

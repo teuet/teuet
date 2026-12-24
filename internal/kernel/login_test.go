@@ -3,104 +3,97 @@ package kernel
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/store"
 )
 
 const testDeviceURL = "https://login.example.invalid/device?code=SECRET-CODE"
 
-// TestDeviceLoginOpensSingleAuthorizationAsk covers SPEC §8.1: two reports of the same
-// still-open device-login challenge must join into exactly one authorization Ask, and the
-// stored Ask (and its audit trail) must carry only the challenge hash and expiry, never the
-// raw device-login URL.
-func TestDeviceLoginOpensSingleAuthorizationAsk(t *testing.T) {
+func TestDeviceLoginAndFailedProbeShowOneAlert(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
-
-	// The pool must already exist (as a failing probe would have created it) before a
-	// challenge can be reported against it.
+	notice := unwrap(ff.svc.ReportLoginChallenge(ctx, ff.nodeAct, ReportLoginChallengeRequest{
+		PoolID: "pool-a", NodeID: ff.node.ID, DeviceURL: testDeviceURL, ExpiresAt: ff.clock.at.Add(15 * time.Minute),
+	}))(t)
 	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
-		PoolID: "pool-a", NodeID: ff.node.ID, Runtime: "fake", OK: false, ErrorClass: "auth",
+		PoolID: "pool-a", NodeID: ff.node.ID, Runtime: "fake", ErrorClass: "auth",
 	}))(t)
 
-	var pushed []string
-	ff.svc.(*service).cfg.Notifier = func(_ context.Context, _ domain.InboxTier, text string) (bool, string, error) {
-		pushed = append(pushed, text)
-		return true, "", nil
-	}
-	expires := ff.clock.at.Add(15 * time.Minute)
-	first := unwrap(ff.svc.ReportLoginChallenge(ctx, ff.nodeAct, ReportLoginChallengeRequest{
-		PoolID: "pool-a", NodeID: ff.node.ID, DeviceURL: testDeviceURL, ExpiresAt: expires,
-	}))(t)
-	equal(t, "ask kind", first.Kind, domain.AskAuthorization)
-	equal(t, "ask addressee", first.Addressee, owner.ID)
-	equal(t, "ask root cause", first.RootCauseKey, "credential_invalid:pool-a")
-	if strings.Contains(first.Question, testDeviceURL) {
-		t.Fatalf("ask question leaked the device URL: %q", first.Question)
-	}
+	view := unwrap(ff.svc.AttentionView(ctx, owner, ""))(t)
+	equal(t, "attention entries", len(view.Owner)+len(view.L3), 1)
+	equal(t, "with the person", len(view.Owner), 1)
+	equal(t, "the sign-in notice is shown", view.Owner[0].Ref, notice.ID)
 
-	// A second failure within the same challenge window (identical URL, same expiry) must
-	// join the existing open Ask rather than opening a second one.
-	second := unwrap(ff.svc.ReportLoginChallenge(ctx, ff.nodeAct, ReportLoginChallengeRequest{
-		PoolID: "pool-a", NodeID: ff.node.ID, DeviceURL: testDeviceURL, ExpiresAt: expires,
-	}))(t)
-	equal(t, "joined ask id", second.ID, first.ID)
-	equal(t, "sign-in push count", len(pushed), 1)
-	equal(t, "sign-in push text", pushed[0], first.Question+" Sign in: "+testDeviceURL)
-
-	asks := unwrap(ff.db.tx.Asks(ctx, nil))(t)
-	n := 0
-	for _, a := range asks {
-		if a.RootCauseKey == "credential_invalid:pool-a" {
-			n++
-		}
-	}
-	equal(t, "number of login asks", n, 1)
-
-	// The ledger's audit trail for this Ask must never carry the raw URL.
-	rows := unwrap(ff.svc.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskOpened}}))(t)
-	for _, row := range rows {
-		if row.EntityID != first.ID {
-			continue
-		}
-		for _, change := range row.Detail.Changes {
-			if strings.Contains(string(change.After), testDeviceURL) {
-				t.Fatalf("audit detail leaked the device URL: %s", change.After)
-			}
-		}
+	ff.clock.at = ff.clock.at.Add(15 * time.Minute)
+	check(t, ff.svc.Sweep(ctx))
+	view = unwrap(ff.svc.AttentionView(ctx, owner, ""))(t)
+	if !slices.ContainsFunc(view.L3, func(line domain.StatusLine) bool {
+		return strings.Contains(line.Title, "Credential pool pool-a failed health probe")
+	}) {
+		t.Fatal("the credential failure should remain visible after the link expires")
 	}
 }
 
-// TestProbePassClosesReloginAskAndCircuit covers SPEC §8.1: once a probe confirms the
-// credential works again, the pool circuit closes and the device-login Ask it opened closes
-// as answered, with no human action.
-func TestProbePassClosesReloginAskAndCircuit(t *testing.T) {
+// openNotices lists the open notices about topic.
+func openNotices(t *testing.T, f *fixture, topic string) []domain.Alert {
+	t.Helper()
+	return slices.DeleteFunc(unwrap(f.db.tx.Alerts(t.Context(), ptr(domain.AlertOpen)))(t), func(a domain.Alert) bool {
+		return a.Kind != domain.AlertNotice || !strings.HasPrefix(a.RootCauseKey, topic+":")
+	})
+}
+
+// A device login is told once while its link is open (SPEC §8.1), to the person and not to the
+// supervisor, and the ledger never holds the link. The notice ends with the link or with a passing
+// probe.
+func TestDeviceLoginIsToldUntilItIsOver(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
-
-	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
-		PoolID: "pool-a", NodeID: ff.node.ID, Runtime: "fake", OK: false, ErrorClass: "auth",
-	}))(t)
-	ask := unwrap(ff.svc.ReportLoginChallenge(ctx, ff.nodeAct, ReportLoginChallengeRequest{
-		PoolID: "pool-a", NodeID: ff.node.ID, DeviceURL: testDeviceURL, ExpiresAt: ff.clock.at.Add(15 * time.Minute),
-	}))(t)
-	equal(t, "ask open before recovery", ask.State, domain.AskOpen)
-
-	ff.clock.at = ff.clock.at.Add(10 * time.Minute)
-	snap := unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
-		PoolID: "pool-a", NodeID: ff.node.ID, Runtime: "fake", OK: true, RemainingUnits: ptr(10), CapacityUnits: ptr(10),
-	}))(t)
-	equal(t, "circuit closed", snap.Circuit, domain.CircuitClosed)
-
-	closed := unwrap(ff.db.tx.Ask(ctx, ask.ID))(t)
-	equal(t, "ask answered", closed.State, domain.AskAnswered)
-	if closed.AnswerOption == nil || *closed.AnswerOption != loginAskAcknowledgeOption {
-		t.Fatalf("ask answer option = %v, want %q", closed.AnswerOption, loginAskAcknowledgeOption)
+	probe := func(ok bool) {
+		req := ReportProbeRequest{PoolID: "pool-a", NodeID: ff.node.ID, Runtime: "fake", OK: ok, RemainingUnits: ptr(10), CapacityUnits: ptr(10)}
+		if !ok {
+			req.ErrorClass = "auth"
+		}
+		unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, req))(t)
 	}
+	probe(false)
+	var pushed []string
+	ff.svc.(*service).cfg.Notifier = func(_ context.Context, _ domain.InboxTier, text string) (bool, string, error) {
+		if strings.Contains(text, testDeviceURL) {
+			pushed = append(pushed, text)
+		}
+		return true, "", nil
+	}
+	report := func(url string) domain.Alert {
+		return unwrap(ff.svc.ReportLoginChallenge(ctx, ff.nodeAct, ReportLoginChallengeRequest{
+			PoolID: "pool-a", NodeID: ff.node.ID, DeviceURL: url, ExpiresAt: ff.clock.at.Add(15 * time.Minute),
+		}))(t)
+	}
+	first := report(testDeviceURL)
+	equal(t, "addressee", first.Addressee, owner.ID)
+	equal(t, "tier", first.Tier, domain.InboxP0)
+	if strings.Contains(first.Message, testDeviceURL) {
+		t.Fatalf("the notice holds the link: %q", first.Message)
+	}
+	equal(t, "a second link joins the first", report(testDeviceURL+"2").ID, first.ID)
+	equal(t, "pushes", strings.Join(pushed, "|"), first.Message+" Sign in: "+testDeviceURL)
+	equal(t, "questions", len(unwrap(ff.db.tx.Asks(ctx, nil))(t)), 0)
+	view := unwrap(ff.svc.AttentionView(ctx, owner, ""))(t)
+	equal(t, "with the person", slices.ContainsFunc(view.Owner, func(l domain.StatusLine) bool { return l.Ref == first.ID }), true)
+
+	ff.clock.at = ff.clock.at.Add(15 * time.Minute)
+	check(t, ff.svc.Sweep(ctx))
+	equal(t, "open once the link expired", len(openNotices(t, ff.fixture, domain.SignInNoticeTopic)), 0)
+	if again := report(testDeviceURL); again.ID == first.ID {
+		t.Fatal("a new link is not told")
+	}
+	equal(t, "pushes of two links", len(pushed), 2)
+	ff.clock.at = ff.clock.at.Add(10 * time.Minute)
+	probe(true)
+	equal(t, "open after a passing probe", len(openNotices(t, ff.fixture, domain.SignInNoticeTopic)), 0)
 }
 
 // TestReportLoginChallengeRejectsExpired covers the guard against reporting an already-expired

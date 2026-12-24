@@ -363,3 +363,11 @@ type Ask struct {
 	OwnerReason     string     `json:"owner_reason,omitempty"`
 	AnswerSummary   string     `json:"answer_summary,omitempty"`
 }
+
+// NeedsPerson reports whether only the person can settle the Ask: a question that needs their own
+// knowledge, an irreversible risk, an authorization, or one that their supervisor passed on or does
+// not handle. The supervisor goes first with everything else that waits (SPEC §7.4).
+func (a Ask) NeedsPerson() bool {
+	return a.SupervisorSince == nil &&
+		(a.OwnerReason != "" || a.UniquelyHuman != "" || a.Kind == AskIrreversibleRisk || a.Kind == AskAuthorization)
+}

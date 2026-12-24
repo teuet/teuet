@@ -186,11 +186,11 @@ func loadGoals(ctx context.Context, r store.Reader, dossiers []domain.Dossier, r
 	if err := reader.project(objectives, krs, dossiers, remainingByKR(dossiers)); err != nil {
 		return domain.GoalsView{}, err
 	}
-	released, err := releasedDependencies(ctx, r, dossiers)
+	open, err := openDependencies(ctx, r, dossiers)
 	if err != nil {
 		return domain.GoalsView{}, err
 	}
-	view := buildGoalsViewWithReleased(objectives, krs, dossiers, rows, at, released)
+	view := buildGoalsView(objectives, krs, dossiers, rows, at, open)
 	view.FormerHandles = former
 	samples, err := r.BlindSamples(ctx, "")
 	if err != nil {
@@ -244,11 +244,7 @@ func countChecks(view *domain.GoalsView, dossiers []domain.Dossier, samples []do
 	}
 }
 
-func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossiers []domain.Dossier, rows []domain.AuditRow, asOf time.Time) domain.GoalsView {
-	return buildGoalsViewWithReleased(objectives, krs, dossiers, rows, asOf, nil)
-}
-
-func buildGoalsViewWithReleased(objectives []domain.Objective, krs []domain.KeyResult, dossiers []domain.Dossier, rows []domain.AuditRow, asOf time.Time, released map[domain.ID]bool) domain.GoalsView {
+func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossiers []domain.Dossier, rows []domain.AuditRow, asOf time.Time, open map[domain.ID]domain.DossierState) domain.GoalsView {
 	sortedObjs := slices.Clone(objectives)
 	slices.SortFunc(sortedObjs, func(a, b domain.Objective) int {
 		return cmp.Or(cmp.Compare(a.Priority, b.Priority), cmp.Compare(a.ID, b.ID))
@@ -295,7 +291,7 @@ func buildGoalsViewWithReleased(objectives []domain.Objective, krs []domain.KeyR
 	for _, d := range visibleDossiers {
 		blockers := []domain.ID{}
 		for _, depID := range domain.OrderedIDs(d.DependsOn) {
-			if dossierByID[depID].State != domain.DossierConfirmed && reopenedByDossier[depID] == 0 && !released[depID] {
+			if _, holds := open[depID]; holds {
 				blockers = append(blockers, depID)
 			}
 		}

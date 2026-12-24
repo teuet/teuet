@@ -4,25 +4,27 @@
 // it and patches it in place. It holds no request code: every decision goes through act(), which owns weight,
 // undo and the write.
 
-import { el, askRoutingText } from "./components.js";
+import { openAskSheet } from "./action-sheet.js";
+import { el } from "./components.js";
 import { drag } from "./gesture.js";
 import { fmtRelative } from "./format.js";
 import { t } from "./i18n.js";
 import { enter, flip, leave, tick } from "./motion.js";
 import { openItem } from "./item-detail.js";
 import { act } from "./optimistic.js";
+import { detailText, whyText } from "./tree.js";
 
 const ARM_PX = 96; // a swipe arms past this distance, or past 35% of the face
 const REST_PX = 168; // where an armed face rests open
 const OPEN_MS = 4000; // an open face closes itself
 
-// The primary buttons per kind: [action name, tone]. Same set the panel footer shows for the same state.
-const PRIMARY = { confirm: [["approve", "btn-ok"], ["reject", "btn-danger"]], finding: [["acknowledge", "btn-ok"], ["dismiss", "btn-danger"]], conflict: [], ask: [] };
+// The primary buttons per next step: [action name, tone]. Same set the panel footer shows for the same state.
+const PRIMARY = { approve: [["approve", "btn-ok"], ["reject", "btn-danger"]], acknowledge: [["acknowledge", "btn-ok"], ["dismiss", "btn-danger"]] };
 const REASON = new Set(["reject", "dismiss"]);
 
-const keyOf = (it) => it.dossier_id || it.ask_id || it.finding_id || it.title;
+const keyOf = (it) => it.dossier_id || it.ref;
 const label = (name) => t(`action.${name === "acknowledge" ? "finding.acknowledged" : name === "dismiss" ? "finding.dismissed" : name}`);
-const signature = (it) => [it.kind, ...(it.options || [])].join("\u0001");
+const signature = (it) => [it.next, it.ref, ...(it.ask?.options || [])].join("\u0001");
 
 let current = null; // the mounted queue; a second renderQueue call patches it instead of building another
 
@@ -50,7 +52,7 @@ function mount(ctx) {
   q.update = (attention) => {
     if (q.down) return void (q.pending = attention);
     q.last = attention;
-    const items = (attention?.items || []).filter((it) => it.dossier_id || it.ask_id || it.finding_id || it.title);
+    const items = attention?.items || [];
     const keys = new Set(items.map(keyOf));
     for (const k of q.hidden) if (!keys.has(k) && !q.holding.has(k)) q.hidden.delete(k); // L0 caught up with an action
     q.items = items.filter((it) => !q.hidden.has(keyOf(it)));
@@ -104,7 +106,7 @@ function patch(q, list) {
 }
 
 function itemNode(q, it) {
-  const face = el("article", { class: "queue-face", tabindex: "-1", dataset: { attentionItem: "", kind: it.kind } });
+  const face = el("article", { class: "queue-face", tabindex: "-1", dataset: { attentionItem: "", why: it.why } });
   const canAct = Boolean(q.ctx?.isHuman);
   const item = el("li", { class: "queue-item", dataset: { key: keyOf(it) } },
     ...(canAct ? [
@@ -139,24 +141,24 @@ function fill(q, item, it, first) {
   set(".queue-handle", it.handle || t("attention.title"));
   face.querySelector(".queue-handle").hidden = !it.handle;
   set(".queue-title", it.title || "");
-  set(".queue-kind", t(`attention.kind.${it.kind}`));
-  set(".queue-summary", [it.summary, askRoutingText(it)].filter(Boolean).join(" · "));
+  set(".queue-kind", whyText(it));
+  set(".queue-summary", detailText(it));
   if (!first && item._sig === signature(it)) return;
   item._sig = signature(it);
   const button = (name, tone, extra = {}) => el("button", { type: "button", class: `btn ${tone}`, dataset: { action: name, ...extra.dataset }, onclick: extra.onclick || (() => run(q, item, name)) }, extra.text || label(name));
   // Navigation (Open) is never an action: a viewer keeps it even though q.ctx.isHuman gates every button above.
   const open_ = el("button", { type: "button", class: "btn btn-ghost", dataset: { nav: "open" }, onclick: () => open(q, item) }, t("attention.open"));
   const buttons = q.ctx?.isHuman
-    ? [...(it.kind === "ask"
-        ? (it.options || []).map((o, i) => button("answer", i === 0 ? "btn-primary" : "btn-ghost", { text: o, dataset: { option: o }, onclick: () => run(q, item, "answer", { option: o }) }))
-        : PRIMARY[it.kind].map(([name, tone]) => button(name, tone))), open_]
+    ? [...(it.ask
+        ? (it.ask.options || []).map((o, i) => button("answer", i === 0 ? "btn-primary" : "btn-ghost", { text: o, dataset: { option: o }, onclick: () => (it.dossier_id ? run(q, item, "answer", { ask: item._it.ask, option: o }) : openAskSheet(q.ctx, item._it.ask, o)) }))
+        : (PRIMARY[it.next] || []).map(([name, tone]) => button(name, tone))), open_]
     : [open_];
   face.querySelector(".queue-actions").replaceChildren(...buttons);
 }
 
 function reasonForm(q, item) {
   const input = el("input", { type: "text", class: "queue-reason-input", "aria-label": t("attention.reason"), placeholder: t("attention.reason") });
-  const form = el("form", { class: "queue-reason", hidden: true, onsubmit: (e) => { e.preventDefault(); form.hidden = true; run(q, item, item._it.kind === "finding" ? "dismiss" : "reject", { reason: input.value.trim() }); } },
+  const form = el("form", { class: "queue-reason", hidden: true, onsubmit: (e) => { e.preventDefault(); form.hidden = true; run(q, item, item._it.next === "acknowledge" ? "dismiss" : "reject", { reason: input.value.trim() }); } },
     input, el("button", { type: "submit", class: "btn btn-danger", dataset: { action: "reason-send" } }, t("attention.send")));
   form.addEventListener("keydown", (e) => { if (e.key === "Escape") { form.hidden = true; e.stopPropagation(); } });
   item._reason = form;
@@ -202,9 +204,9 @@ function swipe(q, item) {
       face.style.transform = `translateX(${Math.max(-REST_PX, Math.min(REST_PX, dx))}px)`;
     },
     onEnd: ({ dx }) => {
-      const kind = item._it.kind;
+      const { next } = item._it;
       const armed = Math.abs(dx) >= Math.min(ARM_PX, face.offsetWidth * 0.35);
-      if (armed && dx > 0 && kind === "confirm") {
+      if (armed && dx > 0 && next === "approve") {
         item.dataset.open = "approve";
         face.classList.add("is-settling");
         face.style.transform = `translateX(${REST_PX}px)`;
@@ -212,7 +214,7 @@ function swipe(q, item) {
         return;
       }
       close(face);
-      if (armed && dx < 0 && (kind === "confirm" || kind === "finding")) {
+      if (armed && dx < 0 && PRIMARY[next]) {
         item._reason.hidden = false;
         item._reason.querySelector("input").focus();
       }

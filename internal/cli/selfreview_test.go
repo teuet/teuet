@@ -329,7 +329,7 @@ func (m *m2KernelStub) RollbackGenome(_ context.Context, actor domain.Principal,
 	}, nil
 }
 
-func (m *m2KernelStub) Now(context.Context) (domain.NowView, error) { return m.nowView, nil }
+func (m *m2KernelStub) Now(context.Context, domain.ID) (domain.NowView, error) { return m.nowView, nil }
 func (m *m2KernelStub) GoalsView(context.Context) (domain.GoalsView, error) {
 	return m.goalsView, nil
 }
@@ -365,7 +365,7 @@ func TestBuildKernelConfigM2WiringWithSQLite(t *testing.T) {
 	if err := svc.Sweep(t.Context()); err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}
-	nowView, err := svc.Now(t.Context())
+	nowView, err := svc.Now(t.Context(), "")
 	if err != nil || nowView.ContractVersion != domain.ReadContractVersion {
 		t.Fatalf("Now = (%+v, %v), want contract_version=%d", nowView, err, domain.ReadContractVersion)
 	}

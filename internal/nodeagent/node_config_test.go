@@ -132,7 +132,7 @@ func TestNodeConfigFile(t *testing.T) {
 	})
 }
 
-// TestHostAppliesLiveSettings changes host_l3 beside a live session (SPEC §8.3). The context settings
+// TestHostAppliesLiveSettings changes host_l3 beside a live session (SPEC §7.8). The context settings
 // apply at once, the launch settings when the session next starts, and another identity is refused.
 func TestHostAppliesLiveSettings(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "tmux")
@@ -328,35 +328,22 @@ func TestNodeReportsItsRepositories(t *testing.T) {
 }
 
 // TestDrainingNodeKeepsItsConfig: once another process of the node took over, the old one neither
-// reads node.json nor repeats an earlier refusal, so its owner gets no question about it.
+// reads node.json nor repeats an earlier refusal, so its owner is not told about it.
 func TestDrainingNodeKeepsItsConfig(t *testing.T) {
 	x, node := configuredLedger(t)
 	path := filepath.Join(t.TempDir(), NodeConfigName)
 	base := fmt.Sprintf(`"repo_roots":{%q:%q},`, x.repo.ID, x.root) + aliceRuntime
-	questions := func() (open int) {
-		t.Helper()
-		x.ok(x.db.View(x.ctx, func(r store.Reader) error {
-			asks, err := r.Asks(x.ctx, nil)
-			for _, ask := range asks {
-				if ask.State == domain.AskOpen && strings.Contains(ask.Question, "reported a problem") {
-					open++
-				}
-			}
-			return err
-		}))
-		return open
-	}
 	writeConfigFile(t, path, `{`+base+`}`)
 	old := configuredNode(x, path)
 	writeConfigFile(t, path, `{`+base+`,"concurrency":-1}`)
 	x.ok(old.sendHeartbeat(x.ctx))
-	x.equal("questions about the refused change", questions(), 1)
+	x.equal("told about the refused change", len(x.waiting()), 1)
 
 	// The owner corrects the file before the new process starts.
 	old.draining.Store(true)
 	writeConfigFile(t, path, `{`+base+`}`)
 	next := configuredNode(x, path)
-	x.equal("questions after the start of the new process", questions(), 0)
+	x.equal("told after the start of the new process", len(x.waiting()), 0)
 	writeConfigFile(t, path, `{"concurrency":5,`+aliceRuntime+`}`)
 	recorder := &heartbeatRecorder{KernelClient: old.client}
 	old.client = recorder
@@ -364,13 +351,24 @@ func TestDrainingNodeKeepsItsConfig(t *testing.T) {
 		x.ok(next.sendHeartbeat(x.ctx))
 		next.reloads.Wait()
 		x.ok(old.sendHeartbeat(x.ctx))
-		x.equal("questions while the old process drains", questions(), 0)
+		x.equal("told while the old process drains", len(x.waiting()), 0)
 	}
 	x.equal("concurrency of the new process", next.concurrency, 5)
 	x.equal("concurrency of the old process", old.concurrency, 0)
 	x.equal("paths of the old process", old.repoRoots()[x.repo.ID], x.root)
 	x.equal("repositories of the node", len(node().Repos), 0)
 	x.equal("config error of the old process", recorder.last.ConfigError, "")
+}
+
+// waiting lists what the member wait view shows the owner as waiting for the person.
+func (x *externalDrill) waiting() (texts []string) {
+	x.t.Helper()
+	view, err := x.l0.AttentionView(x.ctx, x.owner, "")
+	x.ok(err)
+	for _, line := range view.Owner {
+		texts = append(texts, line.Title)
+	}
+	return texts
 }
 
 type heartbeatRecorder struct {
@@ -411,16 +409,9 @@ func TestUnreadableLeaseIsReported(t *testing.T) {
 			x.ok(a.sendHeartbeat(x.ctx))
 		}
 		x.equal(name+": lines in the log", strings.Count(log.String(), "lease request:"), lines)
-		now, err := x.l0.Now(x.ctx)
-		x.ok(err)
-		var open []string
-		for _, entry := range *now.Inbox.Value {
-			for _, ask := range entry.Asks {
-				open = append(open, ask.Question)
-			}
-		}
+		open := x.waiting()
 		if shown == "" && len(open) != 0 || shown != "" && (len(open) != 1 || !strings.Contains(open[0], shown)) {
-			t.Fatalf("%s: now shows %q, want %q", name, open, shown)
+			t.Fatalf("%s: the owner is shown %q, want %q", name, open, shown)
 		}
 	}
 	unreadable := func(field string) error { return fmt.Errorf("%w: field %q", kernel.ErrUnreadable, field) }

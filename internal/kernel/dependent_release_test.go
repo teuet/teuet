@@ -371,7 +371,7 @@ func TestDependentWaitReasonOmitsLandedUpstream(t *testing.T) {
 	}
 
 	// Now view Status and Goals DAG must omit the landed upstream from blockers.
-	now := unwrap(ff.svc.Now(ctx))(t)
+	now := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	for _, line := range now.Status {
 		if line.DossierID == both.ID {
 			if len(line.WaitsFor) != 1 || line.WaitsFor[0].DossierID != unstarted.ID {

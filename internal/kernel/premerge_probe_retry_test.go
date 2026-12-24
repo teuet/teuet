@@ -225,8 +225,8 @@ func TestPreMergeFlakyMarkIsFindingAndDoesNotBlockConfirm(t *testing.T) {
 	// Needs-you or otherwise (an open Ask addressed to the owner may still exist for something
 	// else, such as a missing repository target; that is unrelated to this feature).
 	view := unwrap(ff.svc.AttentionView(ctx, owner, owner.ID))(t)
-	for _, it := range view.Items {
-		if it.DossierID == d.ID && (it.FindingID != "" || strings.Contains(it.Question, "flaky")) {
+	for _, it := range append(view.Owner, view.L3...) {
+		if it.DossierID == d.ID && (it.Why == "finding" || strings.Contains(it.Question, "flaky")) {
 			t.Fatalf("the flaky mark must never reach the owner's attention, Needs-you or otherwise: %+v", it)
 		}
 	}
@@ -277,7 +277,7 @@ func TestPostMergeFirstFailureGetsNoFlakyMarkOrExtraRetry(t *testing.T) {
 
 	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 	for _, ask := range asks {
-		if strings.HasPrefix(ask.RootCauseKey, domain.PostMergeRegressionAskPrefix) {
+		if ask.Is(domain.AboutRegression) {
 			t.Fatalf("a first post-merge failure must not record a regression yet: %+v", ask)
 		}
 	}

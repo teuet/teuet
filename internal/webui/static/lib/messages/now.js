@@ -7,11 +7,6 @@ export const messages = {
   "inbox.noSupervisor": { en: "No supervisor is assigned.", zh: "尚未指定主管。" },
   "inbox.supervisorAbsent": { en: "The supervisor is absent.", zh: "主管当前不在线。" },
   "inbox.supervisorExpired": { en: "The question has been open for four hours.", zh: "此提问已等待四小时。" },
-  "inbox.title": { en: "Inbox", zh: "收件箱" },
-  "inbox.empty": { en: "Inbox is clear.", zh: "收件箱暂无待处理事项。" },
-  "inbox.relatedQuestions": { en: "Related questions", zh: "相关问题" },
-  "inbox.count": { en: "{n} related notices", zh: "{n} 条相关通知" },
-  "inbox.modelTier": { en: "No offered model meets the required tier ({n} affected)", zh: "没有可用模型达到所需等级（影响 {n} 个工作项）" },
   "inbox.conflict": { en: "Open steer conflict", zh: "待解决的指令冲突" },
   "inbox.closedAsk": { en: "This question was already answered", zh: "此问题已回答" },
   "inbox.missingAsk": { en: "This question was not found", zh: "未找到此问题" },
@@ -71,7 +66,7 @@ export const messages = {
   "fleet.repos.scanned": { en: " · scanned", zh: " · 已扫描" },
   "fleet.repos.suspended": { en: "{n} suspended binding", zh: "{n} 个暂停的绑定" },
   "fleet.repos.suspended.other": { en: "{n} suspended bindings", zh: "{n} 个暂停的绑定" },
-  // L3 presence (SPEC §7.6, §8.3, K7), one compact row per member: the three basis/stale states
+  // L3 presence (SPEC §7.6, §7.8, K7), one compact row per member: the three basis/stale states
   // (active/idle/not connected) said once each, never a duplicated title+badge. The newest inbox
   // item addressed to that L3 ("last item for L3") is separate information, shown only when known
   // and only while it still helps explain the presence word -- not connected or idle -- never

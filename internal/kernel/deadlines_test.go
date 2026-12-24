@@ -71,7 +71,7 @@ func TestDeadlineObjectiveAlertLifecycle(t *testing.T) {
 	alerts = overdueAlerts(t, reader)
 	equal(t, "alerts after local midnight", len(alerts), 3)
 	equal(t, "owned alert", alerts[string(owned.ID)].Addressee, "alice")
-	now := unwrap(svc.Now(ctx))(t)
+	now := unwrap(svc.Now(ctx, owner.ID))(t)
 	equal(t, "due entries", len(now.Deadlines), 2)
 
 	if err := svc.EditObjective(ctx, deadlineAlice, unowned.ID, "", domain.GoalFields{DueOn: ptr("2030-03-12")}); err == nil {

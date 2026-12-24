@@ -212,7 +212,7 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) (bool,
 	if v.Provenance == domain.VerdictHumanRelayed && sampleRelayedVerdict(v.ID) {
 		_, err := c.openAsk(domain.Ask{
 			Kind: domain.AskFieldAcceptance, Addressee: *v.OnBehalfOf, DossierIDs: []domain.ID{d.ID},
-			RootCauseKey: domain.RelayedSpotCheckAskPrefix + string(v.ID), Question: "Confirm the verdict relayed in your name.",
+			RootCauseKey: domain.AboutVerdictCheck.Key(string(v.ID)), Question: "Confirm the verdict relayed in your name.",
 			Options: []string{"confirm", "deny"}, Deadline: c.at.Add(domain.RelayedDenyWindow),
 			TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxFYI, State: domain.AskOpen, OpenedAt: c.at,
 		})
@@ -679,12 +679,6 @@ const missingCommandCheck = "a required command check"
 // missingApproval is what acceptance owes when only a person's decision is left.
 const missingApproval = "the human check"
 
-func (a acceptanceDecision) pendingHumanCheck(d domain.Dossier) bool {
-	return a.human.Decision == "" && !a.blockingReview && slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
-		return check.Required && check.Kind != domain.CheckReview && !check.Kind.IsCommand()
-	})
-}
-
 // openReason says why an approved item is not closed: its state and wait when it is not
 // delivered, otherwise the first thing acceptance still owes. Empty once it is confirmed.
 func (c command) openReason(d domain.Dossier) (string, error) {
@@ -850,7 +844,7 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 		}
 		for _, se := range effects {
 			if awaitingSideEffectAuthorization(se, d) {
-				if err := c.withdrawEffectAsks(se, sideEffectAuthorizationPrefix); err != nil {
+				if err := c.withdrawEffectAsks(se, domain.AboutAuthorization); err != nil {
 					return domain.Dossier{}, err
 				}
 			}
@@ -962,14 +956,14 @@ func (c command) withdrawRegressionAsks(d domain.Dossier, checkID domain.ID) err
 // check that regressed, the delivery it regressed on, and the probe receipt that is its
 // evidence. Parsed back by parsePostMergeRegressionKey.
 func postMergeRegressionKey(checkID domain.ID, sha domain.Hash, probeID domain.ID) string {
-	return fmt.Sprintf("%s%s:%s:%s", domain.PostMergeRegressionAskPrefix, checkID, sha, probeID)
+	return domain.AboutRegression.Key(fmt.Sprintf("%s:%s:%s", checkID, sha, probeID))
 }
 
 // parsePostMergeRegressionKey recovers the check, delivery, and probe receipt a
 // post_merge_regression Ask's RootCauseKey names (postMergeRegressionKey's inverse).
 func parsePostMergeRegressionKey(key string) (checkID domain.ID, sha domain.Hash, probeID domain.ID, ok bool) {
-	rest, ok := strings.CutPrefix(key, domain.PostMergeRegressionAskPrefix)
-	if !ok {
+	topic, rest := domain.Ask{RootCauseKey: key}.About()
+	if topic != domain.AboutRegression {
 		return "", "", "", false
 	}
 	parts := strings.SplitN(rest, ":", 3)
@@ -985,8 +979,7 @@ const preMergeProbeFlakeRootCause = "pre_merge_probe_flaky:"
 // on this delivery and then passed on L0's one re-run (SPEC §4.5, pre-merge leg): the
 // delivery proceeds normally, and the check is flagged as a finding for L3 to fix the test. This
 // is a passive record, not an Ask: nothing about a flaky test needs anyone's decision, and only an
-// open Ask gates waitingForAsk or reaches the owner's Needs-you list (domain.AttentionItem.
-// NeedsOwner), so the mark must never become one. Dedupes per (dossier, check id) against the
+// open Ask gates waitingForAsk or reaches the person first (domain.Ask.NeedsPerson), so the mark must never become one. Dedupes per (dossier, check id) against the
 // dossier's own audit trail, so a repeat evaluation of the same delivery never records the same
 // check twice.
 func (c command) notePreMergeFlakes(d domain.Dossier, checks []domain.ID, receipts map[domain.ID][]domain.ID) (domain.Dossier, error) {
@@ -1016,9 +1009,8 @@ func (c command) notePreMergeFlakes(d domain.Dossier, checks []domain.ID, receip
 // syncWait refreshes a delivered dossier's wait when acceptance evidence moved it, such as a human
 // approval that still leaves probes pending.
 func (c command) syncWait(d domain.Dossier) (domain.Dossier, error) {
-	wait, err := c.waiting(d)
-	if err != nil || wait == d.WaitingOn || isFleetWait(d.WaitingOn) {
-		return d, err
+	if d.WaitingOn.Fleet() {
+		return d, nil
 	}
 	return c.refreshWait(d)
 }
@@ -1051,7 +1043,7 @@ func (c command) confirmationReadyWithReview(d domain.Dossier, basis domain.Conf
 			return false, err
 		}
 	}
-	return c.unblocked(d, d.DependsOn)
+	return c.unblocked(d, domain.RunMerge)
 }
 
 func (c command) confirmDelivery(d domain.Dossier, basis domain.ConfirmBasis, evidence domain.EventDetail) (domain.Dossier, error) {

@@ -123,7 +123,7 @@ func TestExpiredMergeFreesTheRepository(t *testing.T) {
 
 // An external publication holds the repository only while its merge run is leased. Once the
 // change is submitted and the run ends, other merges of that repository proceed while the first
-// item waits on the external system (SPEC §4.9, §4.10).
+// item waits on the external system (SPEC §4.9, §12.4).
 func TestSubmittedChangeDoesNotHoldMerges(t *testing.T) {
 	ff := newFleetFixture(t)
 	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)

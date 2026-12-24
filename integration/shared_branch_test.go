@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -629,21 +630,16 @@ func TestSharedBranchRefusedPushGoesToSupervisorWithoutRetry(t *testing.T) {
 	if lines := strings.Fields(string(rawAttempts)); len(lines) != 1 {
 		t.Fatalf("push attempts = %d, want exactly 1", len(lines))
 	}
-	var asks []domain.Ask
 	x.f.view(func(r store.Reader) error {
-		var err error
-		asks, err = r.Asks(x.f.ctx(), &d.ID)
+		alerts, err := r.Alerts(x.f.ctx(), nil)
+		if !slices.ContainsFunc(alerts, func(a domain.Alert) bool {
+			return a.State == domain.AlertOpen && slices.Contains(a.DossierIDs, d.ID) && strings.Contains(a.Message, "protected branch: signed commits required")
+		}) {
+			t.Fatalf("expected an open notice with the remote refusal text, got %+v", alerts)
+		}
 		return err
 	})
-	foundAsk := false
-	for _, ask := range asks {
-		if ask.State == domain.AskOpen && strings.Contains(ask.Question, "protected branch: signed commits required") {
-			foundAsk = true
-		}
-	}
-	if !foundAsk {
-		t.Fatalf("expected open Ask with remote refusal text, got %+v", asks)
-	}
+	equal(t, "item is held", x.f.dossier(d.ID).WaitingOn, domain.WaitL3)
 	res, err := x.f.l0.PullLease(x.f.ctx(), nodePrincipal(x.nodeA.ID), kernel.PullLeaseRequest{NodeID: x.nodeA.ID})
 	check(t, err)
 	if res.Leased && res.Run.Role == domain.RunMerge {
@@ -716,7 +712,7 @@ func TestSharedBranchRegistrationGuardsAndNoRegistrationDefault(t *testing.T) {
 	}
 
 	// 3. Warning is shown on Now() (teuet status) and Join when 2+ nodes serve an unregistered repo.
-	now, err := x.f.l0.Now(x.f.ctx())
+	now, err := x.f.l0.Now(x.f.ctx(), "")
 	check(t, err)
 	if len(now.Warnings) != 1 || !strings.Contains(now.Warnings[0], "each will merge for itself") || !strings.Contains(now.Warnings[0], `main:git=`) {
 		t.Fatalf("Now().Warnings = %v, want 1 shared-target warning", now.Warnings)
@@ -748,7 +744,7 @@ func TestSharedBranchRegistrationGuardsAndNoRegistrationDefault(t *testing.T) {
 		Targets: []domain.PublicationTarget{{Branch: "refs/heads/main"}},
 	})
 	check(t, err)
-	now, err = x.f.l0.Now(x.f.ctx())
+	now, err = x.f.l0.Now(x.f.ctx(), "")
 	check(t, err)
 	if len(now.Warnings) != 0 {
 		t.Fatalf("Now().Warnings after main:local = %v, want empty", now.Warnings)

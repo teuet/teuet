@@ -29,11 +29,11 @@ func TestAttentionSurfacesKRWithAllWorkLanded(t *testing.T) {
 		{ID: "d-inflight-running", KRID: stillInFlight.ID, State: domain.DossierRunning},
 	}
 
-	view := buildAttentionView(dossiers, krs, nil, nil, "u", at)
+	view := buildAttentionView(attentionFacts(at, dossiers, krs, nil, nil), "u")
 
-	byHandle := map[string]domain.AttentionItem{}
-	for _, it := range view.Items {
-		if it.Kind == domain.AttentionKRLanded {
+	byHandle := map[string]domain.StatusLine{}
+	for _, it := range view.L3 {
+		if it.Why == "kr_landed" {
 			byHandle[it.Handle] = it
 		}
 	}
@@ -41,26 +41,26 @@ func TestAttentionSurfacesKRWithAllWorkLanded(t *testing.T) {
 	it, ok := byHandle[allLanded.Handle.Handle]
 	equal(t, "the all-landed KR is named", ok, true)
 	equal(t, "it links the KR by handle", it.Handle, allLanded.Handle.Handle)
-	equal(t, "it names closing or adding work", it.Summary, "KR has no remaining work: close it or add work")
-	equal(t, "a closed KR does not surface", slices.ContainsFunc(view.Items, func(it domain.AttentionItem) bool {
-		return it.Kind == domain.AttentionKRLanded && it.Handle == closedAllLanded.Handle.Handle
+	equal(t, "it names closing or adding work", it.Next, "close")
+	equal(t, "a closed KR does not surface", slices.ContainsFunc(view.L3, func(it domain.StatusLine) bool {
+		return it.Why == "kr_landed" && it.Handle == closedAllLanded.Handle.Handle
 	}), false)
-	equal(t, "a KR with work still in flight does not surface", slices.ContainsFunc(view.Items, func(it domain.AttentionItem) bool {
-		return it.Kind == domain.AttentionKRLanded && it.Handle == stillInFlight.Handle.Handle
+	equal(t, "a KR with work still in flight does not surface", slices.ContainsFunc(view.L3, func(it domain.StatusLine) bool {
+		return it.Why == "kr_landed" && it.Handle == stillInFlight.Handle.Handle
 	}), false)
-	equal(t, "the entry goes to L3, not the owner", slices.ContainsFunc(view.L3, func(it domain.AttentionItem) bool {
-		return it.Kind == domain.AttentionKRLanded && it.Handle == allLanded.Handle.Handle
+	equal(t, "the entry goes to L3, not the owner", slices.ContainsFunc(view.L3, func(it domain.StatusLine) bool {
+		return it.Why == "kr_landed" && it.Handle == allLanded.Handle.Handle
 	}), true)
-	equal(t, "the entry is not in Owner", slices.ContainsFunc(view.Owner, func(it domain.AttentionItem) bool {
-		return it.Kind == domain.AttentionKRLanded
+	equal(t, "the entry is not in Owner", slices.ContainsFunc(view.Owner, func(it domain.StatusLine) bool {
+		return it.Why == "kr_landed"
 	}), false)
 
 	// The running dossier lands and nothing else is open: the KR now qualifies too.
 	dossiers[3].State = domain.DossierConfirmed
 	dossiers[3].LastEventAt = at
-	again := buildAttentionView(dossiers, krs, nil, nil, "u", at)
-	equal(t, "landing the last item surfaces the KR", slices.ContainsFunc(again.Items, func(it domain.AttentionItem) bool {
-		return it.Kind == domain.AttentionKRLanded && it.Handle == stillInFlight.Handle.Handle
+	again := buildAttentionView(attentionFacts(at, dossiers, krs, nil, nil), "u")
+	equal(t, "landing the last item surfaces the KR", slices.ContainsFunc(again.L3, func(it domain.StatusLine) bool {
+		return it.Why == "kr_landed" && it.Handle == stillInFlight.Handle.Handle
 	}), true)
 }
 
@@ -78,17 +78,17 @@ func TestAttentionSkipsKRWithNoItemsOrOpenWork(t *testing.T) {
 		{ID: "d-paused-landed", KRID: paused.ID, State: domain.DossierConfirmed, LastEventAt: at.Add(-time.Hour)},
 	}
 
-	view := buildAttentionView(dossiers, krs, nil, nil, "u", at)
+	view := buildAttentionView(attentionFacts(at, dossiers, krs, nil, nil), "u")
 
 	hasKRLanded := func(v domain.AttentionView) bool {
-		return slices.ContainsFunc(v.Items, func(it domain.AttentionItem) bool { return it.Kind == domain.AttentionKRLanded })
+		return slices.ContainsFunc(v.L3, func(it domain.StatusLine) bool { return it.Why == "kr_landed" })
 	}
 	equal(t, "no items and nothing landed raise no entry", hasKRLanded(view), false)
 
 	// Unpausing with the same all-landed work now qualifies.
 	krs[1].Paused = false
-	again := buildAttentionView(dossiers, krs, nil, nil, "u", at)
-	equal(t, "unpausing surfaces the KR", slices.ContainsFunc(again.Items, func(it domain.AttentionItem) bool {
-		return it.Kind == domain.AttentionKRLanded && it.Handle == paused.Handle.Handle
+	again := buildAttentionView(attentionFacts(at, dossiers, krs, nil, nil), "u")
+	equal(t, "unpausing surfaces the KR", slices.ContainsFunc(again.L3, func(it domain.StatusLine) bool {
+		return it.Why == "kr_landed" && it.Handle == paused.Handle.Handle
 	}), true)
 }

@@ -33,7 +33,7 @@ func TestDispatchStallSkipsProviderCapacityWait(t *testing.T) {
 		var res audit.DetectorResult
 		f.update(func(tx store.Tx) error {
 			var err error
-			res, err = f.eng.RunDetectors(t.Context(), tx, pools, now, nil)
+			res, err = f.eng.RunDetectors(t.Context(), tx, waitsOf(tx), pools, now)
 			return err
 		})
 		for _, a := range res.Opened {

@@ -110,7 +110,7 @@ func TestItemWithoutRepositoryIsConfirmed(t *testing.T) {
 	for _, a := range view.Artifacts {
 		equal(t, "commit artifact", a.Type == domain.ArtifactCommit, false)
 	}
-	board := unwrap(f.svc.BoardView(f.ctx))(t)
+	board := unwrap(f.svc.BoardView(f.ctx, owner.ID))(t)
 	for _, step := range board.Lanes[0].KeyResults[0].Rows[0].Pipeline {
 		equal(t, "merge stage", step.Stage == domain.StageMerge, false)
 	}
@@ -306,7 +306,7 @@ func TestRestoredBundleIsAccepted(t *testing.T) {
 	equal(t, "wait for the open change", item().WaitingOn, domain.WaitExternal)
 	unwrap(f.svc.ResolveSideEffect(f.ctx, f.nodeActor, restored))(t)
 	wait := unwrap(f.svc.DossierView(f.ctx, d.ID))(t).Wait
-	if wait == nil || wait.WaitingOn != domain.WaitHuman || wait.Detail == nil || wait.Detail.Token != ApprovalWait {
+	if wait == nil || wait.WaitingOn != domain.WaitHuman || wait.Detail == nil || wait.Detail.Token != domain.ApprovalWait {
 		t.Fatalf("wait of a published item without a check = %+v", wait)
 	}
 	unwrap(f.svc.RecordVerdict(f.ctx, owner, verdict(item(), "approve", domain.DecisionApprove)))(t)

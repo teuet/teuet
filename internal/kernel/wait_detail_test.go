@@ -9,7 +9,7 @@ import (
 
 func nowWait(t *testing.T, f *fixture, id domain.ID) (domain.DossierWait, bool) {
 	t.Helper()
-	view := unwrap(f.svc.Now(t.Context()))(t)
+	view := unwrap(f.svc.Now(t.Context(), owner.ID))(t)
 	i := slices.IndexFunc(*view.Waiting.Value, func(w domain.DossierWait) bool { return w.DossierID == id })
 	if i < 0 {
 		return domain.DossierWait{}, false
@@ -87,6 +87,6 @@ func TestCancelledDependencyIsNamed(t *testing.T) {
 	equal(t, "Now has wait", ok, true)
 	checkWait(w)
 	brief := unwrap(f.svc.L3Brief(ctx, alice, alice.ID))(t)
-	equal(t, "brief escalation count", len(brief.Escalations), 1)
-	checkWait(brief.Escalations[0])
+	equal(t, "lines in the brief", len(brief.Waiting), 1)
+	checkWait(domain.DossierWait{DossierID: brief.Waiting[0].DossierID, WaitingOn: brief.Waiting[0].WaitingOn, Detail: brief.Waiting[0].Detail})
 }

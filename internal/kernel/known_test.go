@@ -354,7 +354,7 @@ func TestKnownWorkerForbiddenAndNoPage(t *testing.T) {
 	if rendered := domain.RenderKnown(page); rendered != "" {
 		t.Fatalf("RenderKnown(empty) = %q, want empty", rendered)
 	}
-	board, err := svc.BoardView(ctx)
+	board, err := svc.BoardView(ctx, owner.ID)
 	if err != nil || board.Known != nil {
 		t.Fatalf("empty BoardView.Known = %+v err=%v, want nil", board.Known, err)
 	}
@@ -613,7 +613,7 @@ func TestKnownBriefSizeBoundAndChinese(t *testing.T) {
 	}
 	bigBrief.Journal = &domain.L3JournalBrief{Version: 1, Body: strings.Repeat("j", 4000)}
 	bigBrief.IntentGuidance = strings.Repeat("g", 4000)
-	bigBrief.OpenAsks = []domain.Ask{{ID: "ask-1", Question: strings.Repeat("q", 3500)}}
+	bigBrief.Waiting = []domain.StatusLine{{Ref: "ask-1", Question: strings.Repeat("q", 3500)}}
 	enforceL3BriefRenderedCap(&bigBrief)
 	if bigBrief.IntentGuidance != "" {
 		t.Fatalf("expected backstop to clear IntentGuidance")

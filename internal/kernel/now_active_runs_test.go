@@ -12,7 +12,7 @@ func TestNowActiveRunsCarryHandleTitleStage(t *testing.T) {
 	d := f.create()
 	run := f.start(d, domain.RunWorker)
 
-	view := unwrap(f.svc.Now(t.Context()))(t)
+	view := unwrap(f.svc.Now(t.Context(), owner.ID))(t)
 	runs := *view.ActiveRuns.Value
 	equal(t, "active runs", len(runs), 1)
 	got := runs[0]
@@ -23,7 +23,7 @@ func TestNowActiveRunsCarryHandleTitleStage(t *testing.T) {
 		t.Fatalf("active run lacks handle or title: %+v", got)
 	}
 
-	board := unwrap(f.svc.BoardView(t.Context()))(t)
+	board := unwrap(f.svc.BoardView(t.Context(), owner.ID))(t)
 	for _, obj := range board.Lanes {
 		for _, kr := range obj.KeyResults {
 			for _, cell := range kr.Rows {

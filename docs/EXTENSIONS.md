@@ -90,7 +90,7 @@ ends it at once and touches no other token.
 
 - **HTTP.** Use a bearer token or session under `/api/v1`. For example,
   `GET /api/v1/views/attention` returns the caller's attention view. Require
-  `contract_version: 5` on versioned views. Send only declared fields; a refused
+  `contract_version: 6` on versioned views. Send only declared fields; a refused
   body is answered with the field and what was expected, never its value. Durations
   are whole nanoseconds. Check status and `error`/`code` on failure. Some node
   POSTs wrap success in `result`.
@@ -194,7 +194,7 @@ that serves the repository, and give a branch of the repository the target
 `<name>=<target>` (see [Setup](SETUP.md)). A branch sends commits. A place
 without a checkout, registered with `teuet repo add --external`, sends files.
 `target` in a request is the external target of the item's branch or place. How
-teuet uses the replies is in [SPEC §4.10](SPEC.md).
+teuet uses the replies is in [SPEC §12.4](SPEC.md).
 
 | Request | Fields |
 |---|---|
@@ -363,7 +363,7 @@ Alice uses a human bearer credential to read her attention view at
 {
   "authority": "human bearer credential",
   "route": "GET /api/v1/views/attention",
-  "reply": {"contract_version":5,"as_of":"2026-01-01T00:00:00Z","items":[],"owner":[],"l3":[]},
+  "reply": {"contract_version":6,"as_of":"2026-01-01T00:00:00Z","owner":[],"l3":[]},
   "failure": {"status":401,"code":"unauthorized"}
 }
 ```

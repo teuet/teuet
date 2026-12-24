@@ -248,7 +248,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			if name == "dossier show" { // JSON only; `teuet show` is for reading
 				return opResult{data: data}, nil
 			}
-			now, err := s.l0.Now(ctx)
+			now, err := s.l0.Now(ctx, s.actor.ID)
 			if err != nil {
 				return opResult{}, err
 			}
@@ -445,13 +445,18 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 	case "defect report":
 		id := p.text("dossier", "confirmed dossier ID")
 		evidence := optional(p, "evidence", "evidence SHA-256", nonempty[domain.Hash])
+		repair := optional(p, "repaired-by", "item that repairs the defect; once it is closed the defect holds no merge", nonempty[domain.ID])
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
 			dossierID, err := resolveID(ctx, s, domain.EntityDossier, domain.ID(*id))
 			if err != nil {
 				return opResult{}, err
 			}
+			repairedBy, err := resolveOptID(ctx, s, domain.EntityDossier, *repair)
+			if err != nil {
+				return opResult{}, err
+			}
 			if err := s.l0.ReportDefect(ctx, s.actor, kernel.DefectReport{
-				DossierID: dossierID, EvidenceSHA256: *evidence,
+				DossierID: dossierID, EvidenceSHA256: *evidence, RepairedBy: repairedBy,
 			}); err != nil {
 				return opResult{}, err
 			}
@@ -500,7 +505,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		people := p.Bool("people", false, "show one line per member: what runs, waits, next date, and risk")
 		since := optional(p, "since", "only lines that changed since a time or within a duration (e.g. 2h, 1d)", parseRetroSince)
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			view, err := readNow(ctx, s.l0, *all)
+			view, err := readNow(ctx, s, *all)
 			if err != nil {
 				return opResult{}, err
 			}
@@ -1521,7 +1526,7 @@ func (s *operator) registerNode(ctx context.Context, reg nodeRegistration) (opRe
 	}
 	extra := ""
 	if len(node.Repos) > 0 {
-		if view, err := s.l0.Now(ctx); err == nil {
+		if view, err := s.l0.Now(ctx, s.actor.ID); err == nil {
 			for _, w := range view.Warnings {
 				extra += "\nwarning: " + w
 			}

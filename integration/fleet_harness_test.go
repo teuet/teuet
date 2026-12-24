@@ -191,7 +191,7 @@ func (f *fleet) viewDossier(id domain.ID) domain.DossierView {
 
 func (f *fleet) now() domain.NowView {
 	f.t.Helper()
-	v, err := f.l0.Now(f.ctx())
+	v, err := f.l0.Now(f.ctx(), "")
 	check(f.t, err)
 	return v
 }
@@ -351,7 +351,7 @@ func (c kernelClient) SyncNodeDeclaration(ctx context.Context, req kernel.SyncNo
 func (c kernelClient) ReportProbe(ctx context.Context, req kernel.ReportProbeRequest) (domain.PoolSnapshot, error) {
 	return c.f.l0.ReportProbe(ctx, c.node, req)
 }
-func (c kernelClient) ReportLoginChallenge(ctx context.Context, req kernel.ReportLoginChallengeRequest) (domain.Ask, error) {
+func (c kernelClient) ReportLoginChallenge(ctx context.Context, req kernel.ReportLoginChallengeRequest) (domain.Alert, error) {
 	return c.f.l0.ReportLoginChallenge(ctx, c.node, req)
 }
 func (c kernelClient) RecordReceipt(ctx context.Context, req kernel.RunReceipt) (domain.Run, error) {

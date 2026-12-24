@@ -32,7 +32,7 @@ const (
 )
 
 // l3News is what the host keeps for its session across restarts, in one file so that the
-// cursor and the news before it cannot disagree (SPEC §8.3).
+// cursor and the news before it cannot disagree (SPEC §7.8).
 type l3News struct {
 	Cursor  int64                `json:"cursor"`
 	Since   time.Time            `json:"since,omitzero"` // when the oldest untold news arrived
@@ -71,10 +71,6 @@ func (n *l3News) add(result domain.WaitInboxResult) {
 		}
 	}
 	n.Status, n.Open = append(status, result.Status...), result.Open
-}
-
-func needsDecision(l domain.StatusLine) bool {
-	return l.Group == domain.StatusNeedsYou || l.Group == domain.StatusStopped
 }
 
 // appendNew returns a new slice of old and those of more that it lacks.
@@ -247,7 +243,7 @@ func (h *hostL3Supervisor) settle(ctx context.Context) (l3News, error) {
 		var lines, open []domain.StatusLine
 		if lines, statusErr = h.statusLines(ctx); statusErr == nil {
 			for _, line := range lines {
-				if needsDecision(line) && lineOf(news.Open, line) != nil {
+				if line.WaitsForMember(h.spec.Member) && lineOf(news.Open, line) != nil {
 					open = append(open, line)
 				}
 			}

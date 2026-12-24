@@ -86,7 +86,7 @@ func TestSurfacesRenderTheSameL0Values(t *testing.T) {
 	}
 
 	ff.clock.at = ff.clock.at.Add(time.Minute) // keep the settled run inside the default metrics window
-	now := unwrap(ff.svc.Now(ctx))(t)
+	now := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 	dv := unwrap(ff.svc.DossierView(ctx, d1.ID))(t)
 	goals := unwrap(ff.svc.GoalsView(ctx))(t)
 	eff := unwrap(ff.svc.EfficiencyView(ctx, domain.TimeRange{}))(t)
@@ -145,7 +145,7 @@ func TestSurfacesRenderTheSameL0Values(t *testing.T) {
 	sameOnWire(t, briefWire, "totals.objectives.total", brief.Totals.Objectives.Total)
 	sameOnWire(t, briefWire, "totals.objectives.has_more", brief.Totals.Objectives.HasMore)
 	equal(t, "has_more is true", brief.Totals.Objectives.HasMore, true)
-	sameOnWire(t, briefWire, "totals.open_asks.total", brief.Totals.OpenAsks.Total)
+	sameOnWire(t, briefWire, "totals.waiting.total", brief.Totals.Waiting.Total)
 
 	// Coverage aggregate: Now's own readings explain every gap, and the wire carries them verbatim.
 	nowGaps := coverageGaps(now)

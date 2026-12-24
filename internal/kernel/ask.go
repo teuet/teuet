@@ -58,13 +58,12 @@ func (s *service) OpenAsk(ctx context.Context, actor domain.Principal, req AskRe
 	if req.TimeoutDefault != domain.TimeoutPark && req.TimeoutDefault != domain.TimeoutKeepWaiting && req.TimeoutDefault != domain.TimeoutRouteToDeputy {
 		return domain.Ask{}, invalid("unsupported Ask timeout behavior")
 	}
-	if strings.HasPrefix(req.RootCauseKey, escalationPrefix) && !hasText(req.UniquelyHuman) {
+	topic, _ := domain.Ask{RootCauseKey: req.RootCauseKey}.About()
+	if topic == domain.AboutHumanContext && !hasText(req.UniquelyHuman) {
 		return domain.Ask{}, invalid("an escalation Ask requires uniquely_human: what only a human knows that would change the decision")
 	}
-	for _, prefix := range reservedAskRootCausePrefixes {
-		if strings.HasPrefix(req.RootCauseKey, prefix) {
-			return domain.Ask{}, fmt.Errorf("%w: Ask root cause prefix %q is reserved for the kernel", ErrForbidden, prefix)
-		}
+	if topic.Rule().Reserved {
+		return domain.Ask{}, fmt.Errorf("%w: Ask root cause prefix %q is reserved for the kernel", ErrForbidden, topic.Key(""))
 	}
 	if req.Tier != "" && req.Tier.Rank() == 3 {
 		return domain.Ask{}, invalid("unknown inbox tier")
@@ -76,6 +75,9 @@ func (s *service) OpenAsk(ctx context.Context, actor domain.Principal, req AskRe
 			return domain.Ask{}, invalid("Ask options must be distinct and nonempty")
 		}
 		seen[option] = true
+	}
+	if slices.Equal(options, []string{"acknowledge"}) {
+		return domain.Ask{}, invalid("an Ask needs a choice; leave a note on the item for what somebody only has to know")
 	}
 	return plannerWrite(ctx, s, actor, func(c command) (domain.Ask, error) {
 		ask := domain.Ask{
@@ -103,45 +105,12 @@ func (s *service) OpenAsk(ctx context.Context, actor domain.Principal, req AskRe
 	})
 }
 
-// escalationPrefix keys the human-context escalation (EVHI) of a held side effect. The kernel emits
-// the Hold first and makes no model call; an agent then composes this Ask, which must name the
-// held operation and say what only a human knows (uniquely_human). Its Options are the alternatives.
-const escalationPrefix = "human_context_escalation:"
-
-// reservedAskRootCausePrefixes lists every Ask RootCauseKey prefix under which the kernel
-// itself opens an Ask, because L0 also uses these keys to detect duplicates, not only in the
-// answer or wait path. Callers of OpenAsk may not use them; only L0 opens them via
-// command.openAsk.
-//
-// Two kernel-handled prefixes stay out of this list because callers open them legitimately
-// and validateEscalation / prepareAsk enforce their rules:
-//   - human_context_escalation: (escalationPrefix)
-//   - side_effect_authorization: (sideEffectAuthorizationPrefix)
-var reservedAskRootCausePrefixes = []string{
-	commentAsk,
-	domain.RelayedSpotCheckAskPrefix,
-	domain.ReworkCapAskPrefix,
-	domain.L2WakeBudgetAskPrefix,
-	domain.EscalateIntentAskPrefix,
-	domain.PlatformRefusedAskPrefix,
-	domain.UnknownModelAskPrefix,
-	domain.PostMergeRegressionAskPrefix,
-	domain.ExternalChangeAskPrefix,
-	domain.WorkRequestAskPrefix,
-	domain.WorkRequestBackAskPrefix,
-	outcomeUnknownAskPrefix,
-	loginAskRootCausePrefix,
-	nodeUpgradeAvailableAskPrefix,
-	nodeUpgradeRollbackAskPrefix,
-	l3AttentionAskPrefix,
-	mergeScopeAskPrefix,
-	mergeRetryLimitAskPrefix,
-	l2UnavailableAskPrefix,
-}
-
+// validateEscalation checks an Ask for what only a human knows about a held side effect (EVHI). The
+// kernel emits the Hold first and makes no model call; an agent then composes this Ask, which names
+// the held operation. Its Options are the alternatives.
 func (c command) validateEscalation(ask domain.Ask) error {
-	op, ok := strings.CutPrefix(ask.RootCauseKey, escalationPrefix)
-	if !ok {
+	topic, op := ask.About()
+	if topic != domain.AboutHumanContext {
 		return nil
 	}
 	if len(ask.DossierIDs) != 1 {
@@ -158,7 +127,7 @@ func (c command) validateEscalation(ask domain.Ask) error {
 }
 
 func (c command) prepareAsk(ask *domain.Ask) error {
-	if strings.HasPrefix(ask.RootCauseKey, sideEffectAuthorizationPrefix) && c.actor != l0 {
+	if ask.Is(domain.AboutAuthorization) && c.actor != l0 {
 		if c.actor.Kind != domain.PrincipalHuman || ask.Kind != domain.AskAuthorization || len(ask.DossierIDs) != 1 {
 			return ErrForbidden
 		}
@@ -209,17 +178,6 @@ func (c command) prepareAsk(ask *domain.Ask) error {
 	return nil
 }
 
-func sameQuestion(a, b domain.Ask) bool {
-	return a.RootCauseKey == b.RootCauseKey && a.Addressee == b.Addressee &&
-		a.Kind == b.Kind && a.Question == b.Question && slices.Equal(a.Options, b.Options)
-}
-
-func sameMergeAuthorizationAsk(a, b domain.Ask) bool {
-	return a.Kind == domain.AskAuthorization && b.Kind == a.Kind && a.Addressee == b.Addressee &&
-		strings.HasPrefix(a.RootCauseKey, sideEffectAuthorizationPrefix) && a.RootCauseKey == b.RootCauseKey &&
-		slices.Equal(a.DossierIDs, b.DossierIDs)
-}
-
 func (c command) openAsk(ask domain.Ask) (domain.Ask, error) {
 	if ask.RootCauseKey != "" {
 		asks, err := c.tx.Asks(c.ctx, nil)
@@ -230,10 +188,10 @@ func (c command) openAsk(ask domain.Ask) (domain.Ask, error) {
 			if existing.State != domain.AskOpen {
 				continue
 			}
-			if sameMergeAuthorizationAsk(ask, existing) {
+			if domain.SameMergeAuthorization(ask, existing) {
 				return existing, nil
 			}
-			if !c.at.Before(existing.Deadline) || existing.TimeoutDefault != ask.TimeoutDefault || !sameQuestion(existing, ask) {
+			if !c.at.Before(existing.Deadline) || existing.TimeoutDefault != ask.TimeoutDefault || !domain.SameQuestion(existing, ask) {
 				continue
 			}
 			joined := existing
@@ -286,19 +244,14 @@ func (c command) insertAskWithChanges(ask domain.Ask, changes []domain.FieldChan
 			ask = asks[0]
 		}
 	}
-	// Pool sign-in challenges deliver the sign-in link directly in ReportLoginChallenge.
-	if len(ask.DossierIDs) != 0 || !strings.HasPrefix(ask.RootCauseKey, loginAskRootCause("")) {
-		if err := c.queueP0Push(domain.EntityAsk, ask.ID, domain.FirstIDPtr(ask.DossierIDs),
-			ask.Addressee, inbox.EffectiveAskTier(ask, c.at), ask.Question); err != nil {
-			return domain.Ask{}, err
-		}
+	if err := c.queueP0Push(domain.EntityAsk, ask.ID, domain.FirstIDPtr(ask.DossierIDs),
+		ask.Addressee, inbox.EffectiveAskTier(ask, c.at), ask.Question); err != nil {
+		return domain.Ask{}, err
 	}
 	return ask, c.refreshAskDossiers(ask, "")
 }
 
 func (c command) askEvent(ask domain.Ask, kind domain.EventKind, reason string) domain.AuditRow {
-	// domain.FirstIDPtr: a device-login authorization Ask (login.go) is pool-scoped, not
-	// dossier-scoped, so DossierIDs can be empty, unlike every other Ask this package opens.
 	ev := c.event(kind, domain.EntityAsk, ask.ID, domain.FirstIDPtr(ask.DossierIDs))
 	ev.Detail.RelatedIDs = slices.Clone(ask.DossierIDs)
 	ev.Detail.ReasonCode = reason
@@ -335,9 +288,7 @@ func (c command) withdrawEndedAsks(ended *domain.ID) error {
 		return err
 	}
 	for _, ask := range asks {
-		if (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) || len(ask.DossierIDs) == 0 ||
-			strings.HasPrefix(ask.RootCauseKey, domain.RelayedSpotCheckAskPrefix) ||
-			strings.HasPrefix(ask.RootCauseKey, domain.WorkRequestBackAskPrefix) {
+		if (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) || len(ask.DossierIDs) == 0 || ask.Rule().OutlivesItem {
 			continue
 		}
 		outlived, err := c.askOutlived(ask, ended == nil)
@@ -392,33 +343,7 @@ func (c command) endedAt(d domain.Dossier) (time.Time, error) {
 }
 
 func waitingForAsk(asks []domain.Ask) bool {
-	return blockingAsk(asks, "") != nil
-}
-
-// An empty dossier ID means the caller already scoped the Ask history.
-func blockingAsk(asks []domain.Ask, dossierID domain.ID) *domain.Ask {
-	for i := range asks {
-		ask := &asks[i]
-		if (dossierID != "" && !slices.Contains(ask.DossierIDs, dossierID)) || !domain.AskBlocksWork(*ask) {
-			continue
-		}
-		if ask.State == domain.AskOpen {
-			return ask
-		}
-		if ask.State == domain.AskTimedOut && ask.TimeoutDefault == domain.TimeoutKeepWaiting &&
-			!strings.HasPrefix(ask.RootCauseKey, domain.WorkRequestAskPrefix) {
-			superseded := slices.ContainsFunc(asks, func(other domain.Ask) bool {
-				return (dossierID == "" || slices.Contains(other.DossierIDs, dossierID)) &&
-					other.ID != ask.ID && ask.ClosedAt != nil && !other.OpenedAt.Before(*ask.ClosedAt) &&
-					(sameQuestion(*ask, other) || sameMergeAuthorizationAsk(*ask, other)) &&
-					(other.State == domain.AskAnswered || other.State == domain.AskWithdrawn)
-			})
-			if !superseded {
-				return ask
-			}
-		}
-	}
-	return nil
+	return domain.BlockingAsk(asks, "") != nil
 }
 
 func (c command) solicitedAsk(id, dossier domain.ID) (domain.Ask, error) {
@@ -492,7 +417,7 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 		if ask.State == domain.AskAnswered && sameOptional(option, ask.AnswerOption) && sameOptional(req.VerdictID, ask.AnswerVerdict) {
 			return ask, nil
 		}
-		if strings.HasPrefix(ask.RootCauseKey, commentAsk) && slices.Contains([]string{"continue", "ask owner", "park"}, req.Option) {
+		if ask.Is(domain.AboutExternalComments) && slices.Contains([]string{"continue", "ask owner", "park"}, req.Option) {
 			if err := c.requireCommentTarget(ask); err != nil {
 				return domain.Ask{}, err
 			}
@@ -646,21 +571,21 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 	if c.actor.ID != ask.Addressee || req.VerdictID != nil {
 		return nil, ErrForbidden
 	}
-	needsGrant := retryNeedsGrant(ask.RootCauseKey)
+	needsGrant := ask.Rule().RetryNeedsGrant
 	switch {
 	case domain.WorkRequestAsk(ask):
 		return nil, c.requireWorkRequestNotTransferred(ask)
-	case strings.HasPrefix(ask.RootCauseKey, commentAsk) && !strings.Contains(ask.RootCauseKey, ":owner:"):
+	case ask.Is(domain.AboutExternalComments) && !strings.Contains(ask.RootCauseKey, ":owner:"):
 		if req.Option != "park" {
 			return nil, nil
 		}
 		return nil, ErrForbidden
-	case isEscalated(ask.RootCauseKey):
+	case ask.Rule().Escalated:
 		if req.Option != "retry" {
 			return nil, ErrForbidden
 		}
 		return nil, c.checkL3RetryLimit(ask)
-	case strings.HasPrefix(ask.RootCauseKey, domain.PostMergeRegressionAskPrefix):
+	case ask.Is(domain.AboutRegression):
 		if req.Option == postMergeRerunOption {
 			return nil, nil
 		}
@@ -689,18 +614,6 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 	return &delegatedAnswer{grant: grant, reason: strings.TrimSpace(req.Reason)}, nil
 }
 
-// isEscalated reports whether the question says the item was escalated to the L3, which
-// may answer its retry with its own token.
-func isEscalated(key string) bool {
-	return strings.HasPrefix(key, domain.EscalateIntentAskPrefix) || strings.HasPrefix(key, domain.L2WakeBudgetAskPrefix)
-}
-
-// retryNeedsGrant reports whether the L3 may answer retry only under a grant that would let its
-// approval confirm the item.
-func retryNeedsGrant(key string) bool {
-	return strings.HasPrefix(key, domain.ReworkCapAskPrefix) || strings.HasPrefix(key, domain.PlatformRefusedAskPrefix)
-}
-
 func (c command) checkL3RetryLimit(ask domain.Ask) error {
 	retries, err := c.l3ReworkRetries(ask.DossierIDs[0])
 	if err != nil {
@@ -721,7 +634,7 @@ func (c command) l3ReworkRetries(dossierID domain.ID) (int, error) {
 	}
 	retryAsk := make(map[domain.ID]bool)
 	for _, ask := range asks {
-		if (retryNeedsGrant(ask.RootCauseKey) || isEscalated(ask.RootCauseKey)) &&
+		if (ask.Rule().RetryNeedsGrant || ask.Rule().Escalated) &&
 			ask.AnswerOption != nil && *ask.AnswerOption == "retry" {
 			retryAsk[ask.ID] = true
 		}
@@ -776,11 +689,11 @@ func (c command) answeringGrant(ask domain.Ask) (domain.ID, error) {
 // its item (SPEC §4.5, §4.10). Every other Ask only records its answer.
 func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
 	_, _, probeID, regression := parsePostMergeRegressionKey(ask.RootCauseKey)
-	external := strings.HasPrefix(ask.RootCauseKey, domain.ExternalChangeAskPrefix)
-	comments := strings.HasPrefix(ask.RootCauseKey, commentAsk)
-	stopped := option == "deny" && strings.HasPrefix(ask.RootCauseKey, sideEffectAuthorizationPrefix) ||
-		option == "park" && strings.HasPrefix(ask.RootCauseKey, outcomeUnknownAskPrefix)
-	if len(ask.DossierIDs) != 1 || (!regression && !external && !comments && !stopped && !domain.HoldAsk(ask)) {
+	external := ask.Is(domain.AboutExternalChange)
+	comments := ask.Is(domain.AboutExternalComments)
+	stopped := option == "deny" && ask.Is(domain.AboutAuthorization) ||
+		option == "park" && ask.Is(domain.AboutUnknownOutcome)
+	if len(ask.DossierIDs) != 1 || (!regression && !external && !comments && !stopped && !ask.Rule().Hold) {
 		return nil
 	}
 	d, err := c.tx.Dossier(c.ctx, ask.DossierIDs[0])
@@ -879,7 +792,7 @@ func (c command) closeHoldAsks(id domain.ID, verdict *domain.ID) error {
 		return err
 	}
 	for _, ask := range asks {
-		if !domain.HoldAsk(ask) || (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) {
+		if !ask.Rule().Hold || (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) {
 			continue
 		}
 		if _, err := c.closeAskWithReason(ask, domain.AskWithdrawn, nil, verdict, false, id, reason); err != nil {

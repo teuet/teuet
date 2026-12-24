@@ -503,12 +503,6 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 			if err := c.resolvePoolAlerts(snap.ID, "pool_recovered"); err != nil {
 				return domain.PoolSnapshot{}, err
 			}
-			// A passing probe is the evidence a device-login challenge was cleared (SPEC
-			// §8.1): the Ask closes as answered here, with no human action, same as the
-			// credential_invalid alert it shares a root cause key with.
-			if err := c.closeLoginAsks(snap.ID); err != nil {
-				return domain.PoolSnapshot{}, err
-			}
 		} else if req.OK || broker.IsQuotaClass(probeEv.Detail.ReasonCode) {
 			if err := c.resolvePoolAlerts(snap.ID, "pool_credentials_confirmed"); err != nil {
 				return domain.PoolSnapshot{}, err
@@ -686,7 +680,8 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 	}
 	var node domain.Node
 	var priorHB domain.NodeHeartbeat
-	var hadHB, hostUpdate, observer, drainingSuperseded, resolveDuplicate, openConfigAsk bool
+	var hadHB, hostUpdate, observer, drainingSuperseded, resolveDuplicate bool
+	var notices map[string]string
 	if err := s.db.View(ctx, func(r store.Reader) error {
 		n, err := r.Node(ctx, req.NodeID)
 		if err != nil {
@@ -705,16 +700,15 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 		hostUpdate = req.Hosting || req.HostedL3 != nil || boundHost && (req.Draining || req.HostRuntime != nil)
 		observer = (hostUpdate || req.HostRuntime != nil) && req.Runtimes == nil && req.PoolIDs == nil && len(req.Leases) == 0
 		drainingSuperseded = !observer && req.Draining && hadHB && hasText(priorHB.Instance) && hasText(req.Instance) && req.Instance != priorHB.Instance
-		if !observer && !drainingSuperseded && !hasText(req.ConfigError) {
-			asks, err := r.Asks(ctx, nil)
-			if err != nil {
-				return err
-			}
-			key := nodeConfigErrorRootCause(req.NodeID)
-			openConfigAsk = slices.ContainsFunc(asks, func(a domain.Ask) bool {
-				return a.State == domain.AskOpen && a.Kind == domain.AskAuthorization && a.RootCauseKey == key
-			})
+		if drainingSuperseded || observer && priorHB.Instance != "" {
+			return nil // nothing that tells of the node itself
 		}
+		open := domain.AlertOpen
+		alerts, err := r.Alerts(ctx, &open)
+		if err != nil {
+			return err
+		}
+		notices = nodeNotices(req, observer, s.targetVersion(), alerts)
 		if observer || drainingSuperseded || !hadHB || !hasText(priorHB.Instance) || req.Instance != priorHB.Instance {
 			return nil
 		}
@@ -722,13 +716,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 			resolveDuplicate = true
 			return nil
 		}
-		// Eligibility by age is checked after pool synchronization. Read legacy
-		// alerts in this snapshot only when no superseded instance is recorded.
-		open := domain.AlertOpen
-		alerts, err := r.Alerts(ctx, &open)
-		if err != nil {
-			return err
-		}
+		// Eligibility by age is checked after pool synchronization.
 		key := "node_duplicate:" + string(req.NodeID)
 		resolveDuplicate = slices.ContainsFunc(alerts, func(a domain.Alert) bool {
 			return a.Kind == domain.AlertNodeDuplicate && a.RootCauseKey == key
@@ -799,12 +787,11 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 		if !drainingSuperseded {
 			if req.Upgrade != nil {
 				version, upgradePolicy = req.Upgrade.Version, req.Upgrade.Policy
-				if err := s.recordNodeUpgradeReport(ctx, node, *req.Upgrade); err != nil {
-					return HeartbeatResult{}, err
-				}
 			}
-			if !observer && (hasText(req.ConfigError) || openConfigAsk) {
-				if err := s.recordNodeConfigError(ctx, node, req.ConfigError); err != nil {
+			if len(notices) > 0 {
+				if _, err := write(ctx, s, l0, func(c command) (struct{}, error) {
+					return struct{}{}, c.recordNodeNotices(node.Owner, notices)
+				}); err != nil {
 					return HeartbeatResult{}, err
 				}
 			}
@@ -914,84 +901,6 @@ func (s *service) targetVersion() string {
 	return s.cfg.BuildVersion
 }
 
-// recordNodeUpgradeReport opens the owner-facing attention items a node's self-upgrade
-// report calls for (SPEC requirement 2, 4): an upgrade available under a notify policy, or
-// an auto-upgrade attempt that failed. Both dedupe on the node's own root cause key,
-// so a node that keeps reporting the same still-open fact every heartbeat never piles up asks.
-func (s *service) recordNodeUpgradeReport(ctx context.Context, node domain.Node, report domain.NodeUpgradeReport) error {
-	if report.Available == "" && report.RollbackReason == "" {
-		return nil
-	}
-	_, err := write(ctx, s, l0, func(c command) (struct{}, error) {
-		if report.Available != "" {
-			if _, err := c.openNodeUpgradeAvailableAsk(node.ID, node.Owner, report.Available); err != nil {
-				return struct{}{}, err
-			}
-		}
-		if report.RollbackReason != "" {
-			if _, err := c.openNodeUpgradeRollbackAsk(node.ID, node.Owner, report.RollbackReason); err != nil {
-				return struct{}{}, err
-			}
-		}
-		return struct{}{}, nil
-	})
-	return err
-}
-
-func nodeConfigErrorRootCause(nodeID domain.ID) string {
-	return "node_config:" + string(nodeID)
-}
-
-func (s *service) recordNodeConfigError(ctx context.Context, node domain.Node, reason string) error {
-	key := nodeConfigErrorRootCause(node.ID)
-	reason = strings.TrimSpace(reason)
-	if reason != "" {
-		reason, _ = domain.RedactText(reason)
-	}
-	_, err := write(ctx, s, l0, func(c command) (struct{}, error) {
-		asks, err := c.tx.Asks(c.ctx, nil)
-		if err != nil {
-			return struct{}{}, err
-		}
-		question := ""
-		if reason != "" {
-			question = fmt.Sprintf("Node %s reported a problem: %s", node.ID, reason)
-		}
-		opt := nodeUpgradeAskAcknowledgeOption
-		alreadyOpen := false
-		for _, a := range asks {
-			if a.State != domain.AskOpen || a.Kind != domain.AskAuthorization || a.RootCauseKey != key {
-				continue
-			}
-			if question != "" && a.Question == question {
-				alreadyOpen = true
-				continue
-			}
-			if _, err := c.closeAsk(a, domain.AskAnswered, &opt, nil, false, ""); err != nil {
-				return struct{}{}, err
-			}
-		}
-		if question != "" && !alreadyOpen {
-			if _, err := c.openAsk(domain.Ask{
-				Kind:           domain.AskAuthorization,
-				Addressee:      node.Owner,
-				RootCauseKey:   key,
-				Question:       question,
-				Options:        []string{nodeUpgradeAskAcknowledgeOption},
-				Deadline:       c.at.Add(nodeUpgradeAskDeadline),
-				TimeoutDefault: domain.TimeoutKeepWaiting,
-				Tier:           domain.InboxP1,
-				State:          domain.AskOpen,
-				OpenedAt:       c.at,
-			}); err != nil {
-				return struct{}{}, err
-			}
-		}
-		return struct{}{}, nil
-	})
-	return err
-}
-
 // The hosted facts and their effects share the lease's writer transaction.
 // A report without a live grant can only contribute final usage.
 func (c command) recordHostedL3Report(req HeartbeatRequest, node domain.NodeHeartbeat, lease domain.HostedL3Lease, live bool) error {
@@ -1033,8 +942,8 @@ func (c command) recordHostedL3Report(req HeartbeatRequest, node domain.NodeHear
 	if prior.Epoch != report.Epoch {
 		prior = domain.HostedL3Heartbeat{}
 	}
-	hb, outcome := applyHostedL3Report(prior, req.NodeID, report, later(c.at, prior.LastSeenAt))
-	if outcome.raiseP0 {
+	hb, failed := applyHostedL3Report(prior, req.NodeID, report, later(c.at, prior.LastSeenAt))
+	if failed {
 		_, err := c.upsertOperationalAlert(domain.AlertHostedL3Failed, "hosted_l3_failed:"+string(report.MemberID),
 			report.MemberID, domain.InboxP0,
 			fmt.Sprintf("teuet could not restart %s's hosted L3 on node %s after %d consecutive attempts", report.MemberID, req.NodeID, hb.RestartCount),
@@ -1047,17 +956,7 @@ func (c command) recordHostedL3Report(req HeartbeatRequest, node domain.NodeHear
 	if hb.Usage, err = c.recordHostedUsage(report, prior.Usage); err != nil {
 		return err
 	}
-	if err := c.tx.RecordHostedL3Heartbeat(c.ctx, hb); err != nil {
-		return err
-	}
-	if outcome.openAttentionAsk {
-		_, err := c.openL3AttentionAsk(report.MemberID, req.NodeID, hb.SessionID, hb.AttentionKind)
-		return err
-	}
-	if outcome.closeAttentionAsk {
-		return c.closeL3AttentionAsks(report.MemberID)
-	}
-	return nil
+	return c.tx.RecordHostedL3Heartbeat(c.ctx, hb)
 }
 
 // LiveMessages hands a node its active leases' still-undelivered `teuet say` notes and
@@ -1303,7 +1202,7 @@ func (s *service) applyCoordinatorDecision(ctx context.Context, actor domain.Pri
 					return ApplyCoordinatorDecisionResult{}, err
 				}
 			} else {
-				if d, err = c.holdForSupervisor(d, domain.L2WakeBudgetAskPrefix, "L2 wake budget exhausted"); err != nil {
+				if d, err = c.holdForSupervisor(d, domain.AboutWakeBudget, "L2 wake budget exhausted"); err != nil {
 					return ApplyCoordinatorDecisionResult{}, err
 				}
 				res.CurrentRev = d.Rev
@@ -1481,7 +1380,7 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 		}
 		var asked bool
 		if saved, asked, err = cmd.askRegressions(saved); err == nil && !asked {
-			err = cmd.openHoldAsk(saved, domain.EscalateIntentAskPrefix+string(saved.ID),
+			err = cmd.openHoldAsk(saved, domain.AboutEscalation.Key(string(saved.ID)),
 				l3HoldAskQuestion(saved, "L2 escalated the item to L3"), "retry")
 		}
 		if err != nil {
@@ -1642,10 +1541,8 @@ func (c command) resolvePoolAlerts(poolID domain.ID, reason string) error {
 		if a.PoolID == nil || *a.PoolID != poolID {
 			continue
 		}
-		if reason == "pool_credentials_confirmed" && a.Kind != domain.AlertCredentialInvalid {
-			continue
-		}
-		if reason != poolRetired && a.Kind != domain.AlertCredentialInvalid && a.Kind != domain.AlertFailover {
+		signIn := a.Kind == domain.AlertCredentialInvalid || a.Kind == domain.AlertNotice
+		if reason != poolRetired && !signIn && (reason == "pool_credentials_confirmed" || a.Kind != domain.AlertFailover) {
 			continue
 		}
 		if err := audit.ResolveAlert(c.ctx, c.tx, c.s.ids, c.actor, a, c.at, reason); err != nil {
@@ -1730,7 +1627,7 @@ func (c command) finishCoordinator(run domain.Run, reason string) error {
 		if domain.TerminalState(d.State) {
 			continue // the next sweep passes its findings on
 		}
-		if _, err := c.holdForSupervisor(d, domain.L2WakeBudgetAskPrefix, "L2 wake budget exhausted"); err != nil {
+		if _, err := c.holdForSupervisor(d, domain.AboutWakeBudget, "L2 wake budget exhausted"); err != nil {
 			return err
 		}
 	}
@@ -1908,7 +1805,7 @@ func (c command) noteWakeTrigger(d domain.Dossier, cause domain.WakeCause, detai
 		if off, err := c.l2OffFor(d, switches); err != nil {
 			return err
 		} else if off != "" {
-			_, err = c.holdForSupervisor(d, domain.EscalateIntentAskPrefix, l2OffHeadline)
+			_, err = c.holdForSupervisor(d, domain.AboutEscalation, l2OffHeadline)
 			return err
 		}
 		configured, err := c.coordinatorPoolConfigured()
@@ -1954,7 +1851,7 @@ func (c command) noteWakeTrigger(d domain.Dossier, cause domain.WakeCause, detai
 		if err != nil {
 			return err
 		}
-		_, err = c.holdForSupervisor(d, domain.L2WakeBudgetAskPrefix, "L2 wake budget exhausted")
+		_, err = c.holdForSupervisor(d, domain.AboutWakeBudget, "L2 wake budget exhausted")
 		return err
 	}
 	if res.Trigger != nil && (d.State == domain.DossierOpen || d.State == domain.DossierRunning || d.State == domain.DossierDelivered) {
@@ -2001,7 +1898,7 @@ func (c command) escalateReworkCap(d domain.Dossier, detail string) error {
 	if sha != "" {
 		question = fmt.Sprintf("%s Previous delivery %s %s.", question, sha, deliveryPlace(d))
 	}
-	return c.openHoldAsk(d, domain.ReworkCapAskPrefix+string(d.ID), question, "retry", "cancel")
+	return c.openHoldAsk(d, domain.AboutReworkCap.Key(string(d.ID)), question, "retry", "cancel")
 }
 
 // latestHumanRejectReason returns the most recent human (or human-relayed) reject
@@ -2034,15 +1931,15 @@ func l3HoldAskQuestion(d domain.Dossier, headline string) string {
 
 // holdForSupervisor gives the supervisor an event that L2 does not handle: its wakes are spent, or
 // it is off (SPEC §4.2).
-func (c command) holdForSupervisor(d domain.Dossier, prefix, headline string) (domain.Dossier, error) {
+func (c command) holdForSupervisor(d domain.Dossier, topic domain.AskTopic, headline string) (domain.Dossier, error) {
 	if d, asked, err := c.askRegressions(d); asked || err != nil {
 		return d, err
 	}
-	d, err := c.setWaiting(d, domain.WaitL3, strings.TrimSuffix(prefix, ":"))
+	d, err := c.setWaiting(d, domain.WaitL3, string(topic))
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	return d, c.openHoldAsk(d, prefix+string(d.ID), l3HoldAskQuestion(d, headline), "retry")
+	return d, c.openHoldAsk(d, topic.Key(string(d.ID)), l3HoldAskQuestion(d, headline), "retry")
 }
 
 // holdForRefusal holds the item on L3 after the model platforms refused it in role (SPEC §4.5).
@@ -2085,7 +1982,7 @@ func (c command) holdForUnknownModel(d domain.Dossier, run domain.Run, errMsg st
 	ask.actor = l0
 	_, err := ask.openAsk(domain.Ask{
 		Kind: domain.AskProductTradeoff, Addressee: c.modelNamer(d, run.Runtime, model), DossierIDs: []domain.ID{d.ID},
-		RootCauseKey: domain.UnknownModelAskPrefix + string(d.ID),
+		RootCauseKey: domain.AboutUnknownModel.Key(string(d.ID)),
 		Question:     msg + ". Route this item to another model or cancel?",
 		Options:      []string{"cancel"},
 		Deadline:     c.at.Add(askDuration(domain.AskProductTradeoff)), TimeoutDefault: domain.TimeoutKeepWaiting,
@@ -2167,19 +2064,20 @@ found:
 // openHoldAsk opens, as L0, the Ask that tells the owner why the item is held.
 func (c command) openHoldAsk(d domain.Dossier, key, question string, options ...string) error {
 	c.actor = l0
-	if isEscalated(key) {
-		analysis, err := c.l2Analysis(d)
-		if err != nil {
-			return err
-		}
-		question += analysis
-	}
-	_, err := c.openAsk(domain.Ask{
+	ask := domain.Ask{
 		Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
 		RootCauseKey: key, Question: question, Options: options,
 		Deadline: c.at.Add(askDuration(domain.AskProductTradeoff)), TimeoutDefault: domain.TimeoutKeepWaiting,
 		Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
-	})
+	}
+	if ask.Rule().Escalated {
+		analysis, err := c.l2Analysis(d)
+		if err != nil {
+			return err
+		}
+		ask.Question += analysis
+	}
+	_, err := c.openAsk(ask)
 	return err
 }
 
@@ -2210,8 +2108,6 @@ func (c command) retryHeld(d domain.Dossier) error {
 	return err
 }
 
-const l2UnavailableAskPrefix = "l2_unavailable:"
-
 var coordinatorUnavailable = fmt.Sprintf("L2 unavailable: no %s-tier pool", domain.BaseTier(nil, domain.RunCoordinator, false))
 
 func (c command) escalateUnavailableCoordinator(d domain.Dossier, reason string) error {
@@ -2224,7 +2120,7 @@ func (c command) escalateUnavailableCoordinator(d domain.Dossier, reason string)
 	if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
 		return err
 	}
-	return c.openHoldAsk(d, l2UnavailableAskPrefix+string(d.ID), reason+". Retry the dossier?", "retry")
+	return c.openHoldAsk(d, domain.AboutL2Unavailable.Key(string(d.ID)), reason+". Retry the dossier?", "retry")
 }
 
 // environmentParkBackoff is how long a dossier stays parked after the environment
@@ -2371,17 +2267,22 @@ func (c command) inferRunCause(dp *domain.Dossier, req dispatch.EnqueueRequest) 
 	return domain.RunCauseFirst, nil
 }
 
-const (
-	mergeScopeAskPrefix         = dispatch.MergeScopeRejected + ":"
-	mergeRetryLimitAskPrefix    = dispatch.MergeRetryLimit + ":"
-	mergeRemoteRefusedAskPrefix = dispatch.MergeRemoteRefused + ":"
-)
-
-func (c command) openMergeStopAsk(d domain.Dossier, reason string) error {
-	question := "Merge retries are exhausted for this intent revision. Review the failed runs and revise the dossier intent to try again."
+// holdForMerge holds an item whose merge is not tried again in this goal revision, and tells its
+// owner why. A new goal revision ends the hold (SPEC §4.5).
+func (c command) holdForMerge(id domain.ID, reason string) error {
+	d, err := c.tx.Dossier(c.ctx, id)
+	if err != nil || domain.TerminalState(d.State) || d.State == domain.DossierParked {
+		return err
+	}
+	if d.WaitingOn != domain.WaitL3 {
+		if d, err = c.setWaiting(d, domain.WaitL3, reason); err != nil {
+			return err
+		}
+	}
+	message := "Merge retries are exhausted for this intent revision. Review the failed runs and revise the dossier intent to try again."
 	switch reason {
 	case dispatch.MergeScopeRejected:
-		question = "The broker rejected the credential scope for this run, so it will not be retried. Fix the repository, action, or branch grant."
+		message = "The broker rejected the credential scope for this run, so it will not be retried. Fix the repository, action, or branch grant, then revise the goal."
 	case dispatch.MergeRemoteRefused:
 		detail := ""
 		if effects, err := c.tx.SideEffects(c.ctx, &d.ID); err == nil {
@@ -2391,40 +2292,24 @@ func (c command) openMergeStopAsk(d domain.Dossier, reason string) error {
 				}
 			}
 		}
-		question = "The remote refused the push and did not land it."
+		message = "The remote refused the push and did not land it."
 		if detail != "" {
-			question = fmt.Sprintf("The remote refused the push and did not land it: %s.", detail)
+			message = fmt.Sprintf("The remote refused the push and did not land it: %s.", detail)
 		}
-		question += " Fix the remote rights, branch protection, hook, or target before retrying."
+		message += " Fix the remote rights, branch protection, hook, or target, then revise the goal."
 	}
-	return c.openMergeAsk(d, fmt.Sprintf("%s:%s:%d", reason, d.ID, d.Intent.Rev), question)
+	return c.tell(domain.AskTopic(reason).Key(mergeStop(d)), d.Owner, message, d.ID)
 }
 
-func (c command) openMergeAsk(d domain.Dossier, key, question string) error {
-	asks, err := c.tx.Asks(c.ctx, &d.ID)
-	if err != nil {
-		return err
-	}
-	if slices.ContainsFunc(asks, func(ask domain.Ask) bool { return ask.RootCauseKey == key }) {
-		return nil
-	}
-	return c.openHoldAsk(d, key, question, "acknowledge")
-}
-
-// withdrawMergeAsks closes the open merge_scope_rejected:, merge_retry_limit: and
-// side_effect_authorization: questions of the item as obsolete: a goal change gives the merge or
-// operation a new intent revision to try.
+// withdrawMergeAsks closes as obsolete the open questions about the merge or operation of the item:
+// a goal change gives it a new intent revision to try.
 func (c command) withdrawMergeAsks(id domain.ID) error {
 	asks, err := c.tx.Asks(c.ctx, &id)
 	if err != nil {
 		return err
 	}
 	for _, ask := range asks {
-		merge := strings.HasPrefix(ask.RootCauseKey, mergeScopeAskPrefix+string(id)) ||
-			strings.HasPrefix(ask.RootCauseKey, mergeRetryLimitAskPrefix+string(id)) ||
-			strings.HasPrefix(ask.RootCauseKey, mergeRemoteRefusedAskPrefix+string(id)) ||
-			strings.HasPrefix(ask.RootCauseKey, sideEffectAuthorizationPrefix)
-		if !merge || (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) {
+		if !ask.Rule().EndsWithRevision || (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) {
 			continue
 		}
 		if _, err := c.closeAskWithReason(ask, domain.AskWithdrawn, nil, nil, false, id, "obsolete"); err != nil {

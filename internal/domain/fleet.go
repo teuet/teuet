@@ -276,7 +276,7 @@ type NodeUpgradeReport struct {
 }
 
 // L3Heartbeat records when a member's supervisor last made an authenticated API call, including
-// `l3 wait`, on the kernel clock and outside the audit log (SPEC §7.4, §7.6, §8.3).
+// `l3 wait`, on the kernel clock and outside the audit log (SPEC §7.4, §7.6, §7.8).
 type L3Heartbeat struct {
 	MemberID   ID
 	LastSeenAt time.Time
@@ -305,7 +305,7 @@ const (
 	L3Paused = "paused"
 )
 
-// HostedL3Lease is the sole selection and writer fence for a member (SPEC §8.3).
+// HostedL3Lease is the sole selection and writer fence for a member (SPEC §7.8).
 // A hosted selection has no node until a host pulls it. ProofHash stays in the store.
 type HostedL3Lease struct {
 	Mode      string    `json:"mode"`
@@ -321,7 +321,7 @@ type HostedL3Lease struct {
 	Problem string `json:"problem,omitempty"`
 }
 
-// L3AttentionKind names why a hosted L3 session is paused waiting for a human (SPEC §8.3, attention signal). Only two kinds exist: a permission/tool approval prompt or a
+// L3AttentionKind names why a hosted L3 session is paused waiting for a human (SPEC §7.8, attention signal). Only two kinds exist: a permission/tool approval prompt or a
 // direct input prompt.
 type L3AttentionKind string
 
@@ -336,7 +336,7 @@ func (k L3AttentionKind) Valid() bool {
 }
 
 // HostedL3Heartbeat records the hosting node's liveness facts for one member's hosted L3
-// session outside the audit log, the same unaudited shape as NodeHeartbeat (SPEC §8.3).
+// session outside the audit log, the same unaudited shape as NodeHeartbeat (SPEC §7.8).
 // It is the only bookkeeping the restart/backoff/P0 behavior needs beyond HostedL3Lease:
 // no new top-level entity. SessionID is the hosting tmux session name (`teuet-l3-<member>`)
 // once started and is preserved across reports carrying none. RestartCount is consecutive
@@ -362,14 +362,14 @@ type HostedL3Heartbeat struct {
 	AttentionKind  L3AttentionKind `json:"attention_kind,omitempty"`
 	AttentionSince time.Time       `json:"attention_since,omitempty"`
 	// LastRotatedAt is the kernel-clock time of this session's most recent orderly context
-	// rotation (soft or hard), zero until the first one (SPEC §8.3, requirement 3).
+	// rotation (soft or hard), zero until the first one (SPEC §7.8, requirement 3).
 	LastRotatedAt time.Time `json:"last_rotated_at,omitempty"`
 	// ContextLeftPct is the hosting node's latest self-reported context-left percentage
-	// (0-100) for this session, nil when unavailable (SPEC §8.3, requirement 4; K7: unavailable
+	// (0-100) for this session, nil when unavailable (SPEC §7.8, requirement 4; K7: unavailable
 	// is carried with a reason, never guessed).
 	ContextLeftPct *float64 `json:"context_left_pct,omitempty"`
 	// ContextUnavailableReason names why ContextLeftPct is nil (e.g. "transcript_unavailable",
-	// "unknown_context_window"), empty whenever a percentage is available (SPEC §8.3, requirement 4).
+	// "unknown_context_window"), empty whenever a percentage is available (SPEC §7.8, requirement 4).
 	ContextUnavailableReason string `json:"context_unavailable_reason,omitempty"`
 	// Problem is why no session is up, or came up without its brief, in the words of its host.
 	Problem string `json:"problem,omitempty"`
@@ -384,7 +384,7 @@ type HostedUsageReading struct {
 }
 
 // HostedL3Report is a node's per-heartbeat fact about the member's L3 session it is
-// currently hosting (SPEC §8.3). SessionID is the tmux/process session the
+// currently hosting (SPEC §7.8). SessionID is the tmux/process session the
 // node is tracking, once known. Exited is the node's own OS-level observation that the
 // session's process/tmux window is gone since its last heartbeat. RestartAttempted and
 // RestartOK report a fresh restart attempt the node made this heartbeat and whether it came
@@ -395,7 +395,7 @@ type HostedUsageReading struct {
 //
 // Rotated reports that the node, this heartbeat, ended an idle session whose context-left
 // percentage had fallen to or below the rotation threshold and started a fresh one in its
-// place (SPEC §8.3, context rotation). The node reads context-left from the
+// place (SPEC §7.8, context rotation). The node reads context-left from the
 // adapter's own usage report mapped against the model's context window; an unknown window
 // reports unavailable rather than a guess (K7), and the node never rotates mid-turn, only
 // while idle in `teuet l3 wait`. A rotation is an orderly hosting-lease event under the same
@@ -411,7 +411,7 @@ type HostedTokenUsage struct {
 	Tokens      *int64 `json:"tokens,omitempty"`
 	Final       bool   `json:"final,omitempty"`
 	Unavailable string `json:"unavailable,omitempty"`
-	// Item is set by L0 on a recorded increase whose ground is one item (SPEC §8.3).
+	// Item is set by L0 on a recorded increase whose ground is one item (SPEC §7.8).
 	Item ID `json:"item,omitempty"`
 }
 
@@ -426,7 +426,7 @@ type HostedL3Report struct {
 	Rotated          bool               `json:"rotated,omitempty"`
 	AttentionKind    L3AttentionKind    `json:"attention_kind,omitempty"`
 	// ContextLeftPct and ContextUnavailableReason forward this heartbeat's context-left
-	// reading from the hosting node's runtime adapter, or why none is available (SPEC §8.3,
+	// reading from the hosting node's runtime adapter, or why none is available (SPEC §7.8,
 	// requirement 4; K7).
 	ContextLeftPct           *float64 `json:"context_left_pct,omitempty"`
 	ContextUnavailableReason string   `json:"context_unavailable_reason,omitempty"`
@@ -435,7 +435,7 @@ type HostedL3Report struct {
 }
 
 // L3Journal is one versioned journal artifact a member's L3 records for its own successor
-// session (SPEC §8.3, requirement 1): status against goals, ordered todos, decisions and
+// session (SPEC §7.8, requirement 1): status against goals, ordered todos, decisions and
 // owner directions, and lessons, carried as the author's own structured text. L0 only stores
 // and versions it — one more per-member fact alongside HostedL3Lease/HostedL3Heartbeat, not a
 // new domain entity. Versions are append-only per member (the next version is always the
@@ -614,6 +614,9 @@ func SideEffectOpID(dossierID ID, intentRev Revision, action SideEffectAction, t
 // AlertKind names the deterministic detector and operational alerts routed through the unified inbox (SPEC §5.1, §7.4, §8.1, §8.5, §10.1).
 type AlertKind string
 
+// SignInNoticeTopic heads a notice key followed by the pool ID and link expiry in Unix seconds.
+const SignInNoticeTopic = "sign_in"
+
 const (
 	AlertOverdue AlertKind = "overdue"
 	// AlertTokenWaste tells a supervisor of tokens spent without a matching result (SPEC §5.1).
@@ -656,7 +659,7 @@ const (
 	AlertNodeDuplicate AlertKind = "node_duplicate"
 	// AlertHostedL3Failed fires after HostL3RestartP0Threshold consecutive failed restart
 	// attempts on a hosted L3 session: the node could not bring a fresh session back up
-	// (SPEC §8.3). Resolves once a restart succeeds or the session reports alive again.
+	// (SPEC §7.8). Resolves once a restart succeeds or the session reports alive again.
 	AlertHostedL3Failed AlertKind = "hosted_l3_failed"
 	// AlertBaseBroken fires per repository while a verifier receipt of the last 24 hours
 	// reported packages that fail on the base commit (SPEC §5.1, §4.11). Informational.
@@ -669,6 +672,10 @@ const (
 	// warn (SPEC §10.1). The kind stays so alerts opened before that are still recognized
 	// and resolved by the detector sweep.
 	AlertBudgetStop AlertKind = "budget_stop"
+
+	// AlertNotice tells a member what they have to know and nobody has to choose (SPEC §7.4). Its
+	// root cause key says what it is about.
+	AlertNotice AlertKind = "notice"
 
 	// AlertRuleComparison notifies the supervisor when a rule comparison stops a worse rule or needs a decision.
 	AlertRuleComparison AlertKind = "rule_comparison"

@@ -313,12 +313,27 @@ func (s *service) Findings(ctx context.Context, dossierID *domain.ID) ([]domain.
 	})
 }
 
+// currentWaits says what each live item waits for, as the views do. The detectors need neither its
+// reason nor its age, so the audit history is not read.
+func (c command) currentWaits() (map[domain.ID]domain.DossierWait, error) {
+	w, err := readWaitFacts(c.ctx, c.tx)
+	waits := make(map[domain.ID]domain.DossierWait)
+	for _, wait := range dossierWaits(w.dossiers, nil, w.asks, w.krs, w.effects, nil, w.open) {
+		waits[wait.DossierID] = wait
+	}
+	return waits, err
+}
+
 func (c command) sweepDetectors() error {
 	pools, err := c.currentPools()
 	if err != nil {
 		return err
 	}
-	res, err := c.s.cfg.Audit.RunDetectors(c.ctx, c.tx, pools, c.at, c.awaitingApproval)
+	waits, err := c.currentWaits()
+	if err != nil {
+		return err
+	}
+	res, err := c.s.cfg.Audit.RunDetectors(c.ctx, c.tx, waits, pools, c.at)
 	if err != nil {
 		return err
 	}
@@ -328,14 +343,6 @@ func (c command) sweepDetectors() error {
 		}
 	}
 	return nil
-}
-
-func (c command) awaitingApproval(d domain.Dossier, asks []domain.Ask) (bool, error) {
-	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || blockingAsk(asks, d.ID) != nil {
-		return false, nil
-	}
-	acc, err := c.acceptance(d)
-	return acc.missing == missingApproval || acc.missing != missingCommandCheck && acc.pendingHumanCheck(d), err
 }
 
 func (c command) revokeQueuedSampleReview(id domain.ID, reason string) error {

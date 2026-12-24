@@ -174,8 +174,8 @@ func TestTerminalState(t *testing.T) {
 }
 
 func TestViewJSONKeys(t *testing.T) {
-	if ReadContractVersion != 5 {
-		t.Fatalf("ReadContractVersion = %d, want 5", ReadContractVersion)
+	if ReadContractVersion != 6 {
+		t.Fatalf("ReadContractVersion = %d, want 6", ReadContractVersion)
 	}
 	asOf := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	lost := asOf

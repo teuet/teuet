@@ -94,12 +94,12 @@ function pick(c, stage = "") {
   modules().then((m) => m.openItem?.(W.ctx, c.handle, stage, false, m.locate?.(W.view, c.handle)));
 }
 
-// pickLine opens what a status line is about: its item (at the stage that stopped it), its Ask, the fleet for quota, else the inbox.
+// pickLine opens what a status line is about: its item (at the stage that stopped it), its Ask, the fleet for quota, else what waits for the reader.
 function pickLine(line, c) {
   if (c) return void pick(c, line.group === "stopped" ? line.stage : "");
   window.location.hash = line.handle ? `#/work/${encodeURIComponent(line.handle)}`
     : line.why === "ask" ? `#/now?ask=${encodeURIComponent(line.ref)}`
-      : line.group === "quota" ? "#/fleet" : "#/activity";
+      : line.group === "quota" ? "#/fleet" : "#/activity/decisions";
 }
 
 // ---- prefetch and the stage preview --------------------------------------------------------------------

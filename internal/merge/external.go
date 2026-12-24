@@ -6,7 +6,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// Ledger reasons of an external publication (SPEC §4.10).
+// Ledger reasons of an external publication (SPEC §12.4).
 const (
 	ReasonExternalClosed      = "external_closed"           // closed outside; the text from there follows
 	ReasonExternalWithdrawn   = "external_withdrawn"        // closed after the item no longer wanted it

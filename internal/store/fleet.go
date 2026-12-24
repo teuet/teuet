@@ -590,7 +590,7 @@ func (r *ledgerReader) RecentL3Journals(ctx context.Context, memberID domain.ID,
 		"SELECT "+l3JournalColumns+" FROM l3_journals WHERE member_id = ? ORDER BY version DESC LIMIT ?", memberID, limit)
 }
 
-// InsertL3Journal appends the next version of a member's journal artifact (SPEC §8.3,
+// InsertL3Journal appends the next version of a member's journal artifact (SPEC §7.8,
 // requirement 1): versions are append-only per member, like a genome version, never edited in
 // place; the caller computes the next version from LatestL3Journal within the same write.
 func (t *ledgerTx) InsertL3Journal(ctx context.Context, d domain.L3Journal, e domain.AuditRow) error {

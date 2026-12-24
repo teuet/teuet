@@ -345,11 +345,11 @@ const (
 	EntityDigest      EntityKind = "digest"
 	EntityLimit       EntityKind = "run_limit"
 	// EntityHostL3Lease is the per-member hosting lease a node holds to run a member's L3
-	// agent session (SPEC §8.3; keyed by MemberID, like EntityShardLock's
+	// agent session (SPEC §7.8; keyed by MemberID, like EntityShardLock's
 	// ShardKey).
 	EntityHostL3Lease EntityKind = "host_l3_lease"
 	// EntityL3Journal is the per-member versioned journal artifact a member's L3 records for
-	// its own successor session (SPEC §8.3, requirement 1; keyed by MemberID,
+	// its own successor session (SPEC §7.8, requirement 1; keyed by MemberID,
 	// like EntityHostL3Lease).
 	EntityL3Journal EntityKind = "l3_journal"
 
@@ -462,10 +462,10 @@ const (
 	EventPathReleased             EventKind = "path_claim.released"
 	EventShardLocked              EventKind = "shard.locked"
 	EventShardReleased            EventKind = "shard.released"
-	// EventHostL3Leased records a new lease epoch or a manual renewal (SPEC §8.3): same epoch-fenced CAS pattern as shard.locked.
+	// EventHostL3Leased records a new lease epoch or a manual renewal (SPEC §7.8): same epoch-fenced CAS pattern as shard.locked.
 	EventHostL3Leased EventKind = "host_l3.leased"
 	// EventL3JournalSet records a member's L3 storing a new versioned journal artifact (SPEC
-	// §8.3, requirement 1).
+	// §7.8, requirement 1).
 	EventL3JournalSet           EventKind = "l3_journal.set"
 	EventAlertOpened            EventKind = "alert.opened"
 	EventAlertResolved          EventKind = "alert.resolved"
@@ -522,7 +522,7 @@ const (
 	// EventL3BriefGenerated records the version of the rules a supervisor's brief carried, once per version.
 	EventL3BriefGenerated EventKind = "l3.brief_generated"
 	// EventSupervisorTold and EventSupervisorWordClosed record words said to a member's supervisor
-	// and where they went (SPEC §8.3). ReasonCode is the handle, the change "text" the words.
+	// and where they went (SPEC §7.8). ReasonCode is the handle, the change "text" the words.
 	EventSupervisorTold       EventKind = "supervisor.told"
 	EventSupervisorWordClosed EventKind = "supervisor.word_closed"
 	// EventSupervisorReadItem records that a supervisor ran `teuet show` on the item in RelatedIDs.

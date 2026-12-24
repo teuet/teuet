@@ -166,7 +166,7 @@ Only an item's owner, their own supervisor, L2, and L0 rules may change an item.
 
 Before irreversible side effects run, L0 executes a final constraint re-check (for example, blocking a release if the shard was just paused). Where members share capacity, human-set Objective priority decides who goes first. Each member configures a timezone and a deputy.
 
-A member's L3 can be hosted, so that it keeps working when the terminal is closed. They can attach and type into it anytime (SPEC §8.3).
+A member's L3 can be hosted, so that it keeps working when the terminal is closed. They can attach and type into it anytime (SPEC §7.8).
 
 ![Figure 10: Single human inbox with root-cause grouping, verifiable L3 relayed verdicts, and team onboarding](figures/10-single-inbox-relay.png)
 *Figure 10: One inbox grouped by root cause. Relayed verdicts stay verifiable and reversible.*

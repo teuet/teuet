@@ -19,7 +19,7 @@ func laneBoard(objs []domain.Objective, ds []domain.Dossier, runs []domain.Run) 
 	for _, o := range objs {
 		krs = append(krs, domain.KeyResult{ID: domain.ID("kr-" + string(o.ID)), ObjectiveID: o.ID})
 	}
-	return buildBoardView(buildGoalsView(objs, krs, ds, nil, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), runs, nil)
+	return buildBoardView(goalsOf(objs, krs, ds, nil, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), runs, nil)
 }
 
 func laneDossier(obj, handle string, st domain.DossierState) domain.Dossier {

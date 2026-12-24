@@ -9,12 +9,8 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// TestReworkLimitPerGoalRevision: the limit counts the counted attempts of the current goal
-// revision, a goal revision allows two more, and the delivery and revision totals keep growing.
-func TestReworkLimitPerGoalRevision(t *testing.T) {
-	ff := newFleetFixture(t)
-	ctx := t.Context()
-	d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
+// coordinator holds the shard lease of L2 and submits its decisions.
+func (ff *fleetFixture) coordinator(t *testing.T) func(domain.CoordinatorDecision) {
 	shardKey := "KR:" + string(ff.kr.ID)
 	exp := ff.clock.at.Add(dispatch.LeaseTTL)
 	coordRun := domain.Run{
@@ -26,9 +22,19 @@ func TestReworkLimitPerGoalRevision(t *testing.T) {
 	put(&ff.db.tx.shardLocks, shardKey, domain.ShardLock{
 		ShardKey: shardKey, Epoch: 1, HolderRunID: &coordRun.ID, LeaseExpiresAt: &exp, Buckets: 1, UpdatedAt: ff.clock.at,
 	})
+	return func(decision domain.CoordinatorDecision) {
+		t.Helper()
+		res := unwrap(ff.svc.ApplyCoordinatorDecision(t.Context(), ff.nodeAct, ApplyCoordinatorDecisionRequest{RunID: coordRun.ID, LeaseEpoch: 1, Decision: decision}))(t)
+		equal(t, "decision applied", res.Applied || res.EscalatedToL3, true)
+	}
+}
 
+// reworkRounds gives an item real deliveries, rejections by L2 and acceptance failures.
+func (ff *fleetFixture) reworkRounds(t *testing.T, d domain.Dossier) (deliver, reject func(), fail func() domain.WaitingOn) {
+	ctx := t.Context()
+	coordinate := ff.coordinator(t)
 	deliveries := 0
-	deliver := func() {
+	deliver = func() {
 		t.Helper()
 		check(t, ff.svc.Sweep(ctx))
 		var pulled PullLeaseResult
@@ -44,24 +50,29 @@ func TestReworkLimitPerGoalRevision(t *testing.T) {
 		deliveries++
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, bundleReceipt(t, *pulled.Run, fmt.Sprint("delivery-", deliveries))))(t)
 	}
-	reject := func() {
+	reject = func() {
 		t.Helper()
-		cur := ff.dossier(d.ID)
-		res := unwrap(ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
-			RunID: coordRun.ID, LeaseEpoch: 1,
-			Decision: domain.CoordinatorDecision{
-				DossierID: d.ID, Decision: domain.CoordPatch, Brief: "again", BaseRev: cur.Rev,
-				FailureClass: domain.FailureCapability, Hypothesis: "not yet",
-			},
-		}))(t)
-		equal(t, "decision applied", res.Applied, true)
+		coordinate(domain.CoordinatorDecision{
+			DossierID: d.ID, Decision: domain.CoordPatch, Brief: "again", BaseRev: ff.dossier(d.ID).Rev,
+			FailureClass: domain.FailureCapability, Hypothesis: "not yet",
+		})
 	}
 	// fail reports the next acceptance failure after the limit.
-	fail := func() domain.WaitingOn {
+	fail = func() domain.WaitingOn {
 		t.Helper()
 		ff.failAcceptance(d.ID)
 		return ff.dossier(d.ID).WaitingOn
 	}
+	return deliver, reject, fail
+}
+
+// TestReworkLimitPerGoalRevision: the limit counts the counted attempts of the current goal
+// revision, a goal revision allows two more, and the delivery and revision totals keep growing.
+func TestReworkLimitPerGoalRevision(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
+	deliver, reject, fail := ff.reworkRounds(t, d)
 
 	deliver()
 	reject()

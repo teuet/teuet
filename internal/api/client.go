@@ -163,17 +163,17 @@ func (c *Client) L3Brief(ctx context.Context, owner domain.ID) (domain.L3Brief, 
 	return getVersionedView[domain.L3Brief](ctx, c, "/api/v1/l3/brief", url.Values{"owner": {string(owner)}})
 }
 
-// L3JournalShow reads GET /api/v1/l3/journal (SPEC §8.3, requirement 1).
+// L3JournalShow reads GET /api/v1/l3/journal (SPEC §7.8, requirement 1).
 func (c *Client) L3JournalShow(ctx context.Context, owner domain.ID) (domain.L3Journal, error) {
 	return get[domain.L3Journal](ctx, c, "/api/v1/l3/journal", url.Values{"owner": {string(owner)}})
 }
 
-// L3JournalSet posts POST /api/v1/l3/journal (SPEC §8.3, requirement 1).
+// L3JournalSet posts POST /api/v1/l3/journal (SPEC §7.8, requirement 1).
 func (c *Client) L3JournalSet(ctx context.Context, req kernel.L3JournalRequest) (domain.L3Journal, error) {
 	return send[domain.L3Journal](ctx, c, "/api/v1/l3/journal", req)
 }
 
-// SayToSupervisor posts POST /api/v1/l3/say (SPEC §8.3).
+// SayToSupervisor posts POST /api/v1/l3/say (SPEC §7.8).
 func (c *Client) SayToSupervisor(ctx context.Context, req kernel.SayToSupervisorRequest) (domain.WaitNotice, error) {
 	return send[domain.WaitNotice](ctx, c, "/api/v1/l3/say", req)
 }
@@ -490,8 +490,8 @@ func (c *Client) ReportProbe(ctx context.Context, req kernel.ReportProbeRequest)
 	return send[domain.PoolSnapshot](ctx, c, "/node/report-probe", req)
 }
 
-func (c *Client) ReportLoginChallenge(ctx context.Context, req kernel.ReportLoginChallengeRequest) (domain.Ask, error) {
-	return send[domain.Ask](ctx, c, "/node/report-login-challenge", req)
+func (c *Client) ReportLoginChallenge(ctx context.Context, req kernel.ReportLoginChallengeRequest) (domain.Alert, error) {
+	return send[domain.Alert](ctx, c, "/node/report-login-challenge", req)
 }
 
 func (c *Client) RecordReceipt(ctx context.Context, req kernel.RunReceipt) (domain.Run, error) {

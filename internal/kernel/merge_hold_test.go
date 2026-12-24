@@ -3,13 +3,13 @@ package kernel
 import (
 	"testing"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
-	"github.com/teuet/teuet/internal/store"
 )
 
-// A goal steer ends the merge-stop question of the item it revises (SPEC §4.5), so the L3 that
-// followed the text is not left waiting for a person. Other questions keep their hold.
+// A goal steer ends the hold of a stopped merge (SPEC §4.5), so the L3 that followed the text
+// goes on. A question keeps its hold.
 func TestGoalRevisionReleasesMergeRetryHold(t *testing.T) {
 	failures := []string{"scratch disk unavailable", "worktree metadata unavailable"}
 	aliceL3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
@@ -25,38 +25,23 @@ func TestGoalRevisionReleasesMergeRetryHold(t *testing.T) {
 			Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Revised goal for alice"}},
 		}))(t)
 	}
-	asks := func(t *testing.T, ff *fleetFixture, d domain.Dossier) []domain.Ask {
-		t.Helper()
-		return unwrap(ff.db.tx.Asks(t.Context(), &d.ID))(t)
-	}
-
 	scope := "mint merge credentials: credential scope rejected: repository and action are required"
 	for _, tt := range []struct {
-		name, class string
-		messages    []string
+		name, class, reason string
+		messages            []string
 	}{
-		{"merge retry limit", "environment", failures},
-		{"merge scope", "auth", []string{scope}},
+		{"merge retry limit", "environment", dispatch.MergeRetryLimit, failures},
+		{"merge scope", "auth", dispatch.MergeScopeRejected, []string{scope}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ff, d := failMerges(t, tt.messages, tt.class)
-			before := asks(t, ff, d)
-			equal(t, "one merge question", len(before), 1)
-			equal(t, "question is open", before[0].State, domain.AskOpen)
-			equal(t, "item waits on human", ff.dossier(d.ID).WaitingOn, domain.WaitHuman)
+			equal(t, "told once", len(openNotices(t, ff.fixture, tt.reason)), 1)
+			equal(t, "item is held", ff.dossier(d.ID).WaitingOn, domain.WaitL3)
 
 			revise(t, ff, d)
 
 			// Right after the steer, before any Sweep: the wait is already gone.
-			equal(t, "stored item waits on nobody", ff.dossier(d.ID).WaitingOn != domain.WaitHuman, true)
-			got := asks(t, ff, d)
-			equal(t, "still one question", len(got), 1)
-			equal(t, "question withdrawn", got[0].State, domain.AskWithdrawn)
-			equal(t, "nobody answered it", got[0].AnswerOption == nil, true)
-			for _, row := range unwrap(ff.db.tx.Audit(t.Context(), store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventAskWithdrawn}}))(t) {
-				equal(t, "L0 withdrew it within the steer", row.Actor.Kind != domain.PrincipalHuman, true)
-			}
-
+			equal(t, "item still held", ff.dossier(d.ID).WaitingOn == domain.WaitL3, false)
 			check(t, ff.svc.Sweep(t.Context()))
 			lease := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 			if lease.Run == nil || lease.Run.Role != domain.RunWorker {

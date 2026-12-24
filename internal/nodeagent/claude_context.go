@@ -153,7 +153,7 @@ func contextLeftPct(tokens int, reason string, window int) (*float64, string) {
 }
 
 // tmuxSocketArgs lets a test point every tmux invocation this file makes at a private,
-// disposable server instead of the ambient one (SPEC §8.3, requirement 7); nil
+// disposable server instead of the ambient one (SPEC §7.8, requirement 7); nil
 // in production, which always talks to the node's one ambient tmux server.
 var tmuxSocketArgs = func() []string { return nil }
 

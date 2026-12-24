@@ -192,7 +192,7 @@ func (f claimsFixture) finish(run domain.Run, outcome domain.RunOutcome) {
 func (f claimsFixture) supervisorLine() string {
 	f.t.Helper()
 	line := ""
-	for _, l := range unwrap(f.svc.Now(f.ctx))(f.t).Status {
+	for _, l := range unwrap(f.svc.Now(f.ctx, owner.ID))(f.t).Status {
 		if l.Why == "finding" {
 			if line != "" {
 				f.t.Fatalf("a second line: %+v", l)
@@ -378,7 +378,7 @@ func TestLineOfClosedFindingsKeepsItsRoot(t *testing.T) {
 	f.pass(time.Minute)
 	line := func() domain.StatusLine {
 		t.Helper()
-		lines := unwrap(f.svc.Now(f.ctx))(t).Status
+		lines := unwrap(f.svc.Now(f.ctx, owner.ID))(t).Status
 		i := slices.IndexFunc(lines, func(l domain.StatusLine) bool { return l.Root != "" })
 		if i < 0 {
 			t.Fatalf("no line of the findings: %+v", lines)

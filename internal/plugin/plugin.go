@@ -142,7 +142,7 @@ type ExitEvent struct {
 // output and parsed answer. Approach carries a worker runtime's extraction of the final message's
 // "Approach:" section (or, absent one, a fallback summary) for the receipt's approach field
 // (dossier id-MO45L7P5UABACWUV4ACVYRRDRT). Attention is an optional signal emitted when a hosted
-// session pauses awaiting human approval or input (SPEC §8.3, attention signal).
+// session pauses awaiting human approval or input (SPEC §7.8, attention signal).
 type Event struct {
 	SessionID        string                 `json:"session_id,omitempty"`
 	Output           string                 `json:"output,omitempty"`

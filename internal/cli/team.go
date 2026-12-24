@@ -16,7 +16,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 )
 
-// maxJournalBytes bounds `teuet l3 journal set`'s stdin content (SPEC §8.3,
+// maxJournalBytes bounds `teuet l3 journal set`'s stdin content (SPEC §7.8,
 // requirement 1): generous for a status/todos/decisions/lessons writeup, small enough that a
 // runaway redirect never silently reads an unbounded stream.
 const maxJournalBytes = 256 * 1024
@@ -404,18 +404,6 @@ func formatBrief(b domain.L3Brief) string {
 	text += formatRows("Objectives", b.Objectives, func(o domain.BriefObjective) string {
 		return fmt.Sprintf("%s %s", shortID(o.ID), o.Title)
 	})
-	text += formatRows("Escalations", b.Escalations, func(d domain.DossierWait) string {
-		row := fmt.Sprintf("%s %s (%s)", shortID(d.DossierID), d.State, d.WaitingOn)
-		if d.CancelledDependency() {
-			row += fmt.Sprintf(" dependency %s is cancelled", shortID(d.Detail.Ref))
-		}
-		return row
-	})
-	text += formatRows("Open Asks", b.OpenAsks, func(a domain.Ask) string {
-		return fmt.Sprintf("%s %s", shortID(a.ID), a.Question)
-	})
-	text += formatRows("Open findings", b.OpenFindings, func(f domain.BriefFinding) string {
-		return fmt.Sprintf("%s %s %s", shortID(f.ID), f.Category, f.Action)
-	})
+	text += formatRows("Waiting for you", b.Waiting, func(l domain.StatusLine) string { return statusText(l, b.AsOf) })
 	return text + formatRows("Recent relayed verdicts", b.RecentRelayed, formatTeamVerdict)
 }

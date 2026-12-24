@@ -19,7 +19,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 )
 
-// HostL3Spec is host_l3 in node.json (SPEC §8.3, requirement 1): which member's L3 to host, which runtime adapter and model/effort to run
+// HostL3Spec is host_l3 in node.json (SPEC §7.8, requirement 1): which member's L3 to host, which runtime adapter and model/effort to run
 // it with, any extra CLI args that runtime needs (e.g. a remote-control flag), and the
 // working directory to start it in. Only the member and runtime name enter the lease request.
 type HostL3Spec struct {
@@ -43,14 +43,14 @@ const (
 	HostL3ContextOff     = "off"
 )
 
-// tmuxWindowName is the tmux session a hosted L3 runs in (SPEC §8.3,
+// tmuxWindowName is the tmux session a hosted L3 runs in (SPEC §7.8,
 // requirement 1): a human attaches to it directly with `tmux attach -t <name>`.
 func tmuxWindowName(member domain.ID) string {
 	return "teuet-l3-" + string(member)
 }
 
 // hasTmux reports whether tmux is on PATH; node run falls back to a plain child process
-// when it is absent (SPEC §8.3, requirement 1).
+// when it is absent (SPEC §7.8, requirement 1).
 func hasTmux() bool {
 	_, err := exec.LookPath("tmux")
 	return err == nil
@@ -58,35 +58,35 @@ func hasTmux() bool {
 
 // hostL3Supervisor keeps one L3 agent session alive for the member in host_l3: it
 // holds the hosted-L3 lease, starts the session in tmux (or a child process), and restarts
-// it with exponential backoff on repeated failures (SPEC §8.3,
+// it with exponential backoff on repeated failures (SPEC §7.8,
 // requirements 1 and 3). L0 never pushes a restart command to it (K1, pull-only): it decides
 // locally, on its own clock, and simply reports the outcome on the node's next heartbeat.
 // hostL3ContextProbe reports the hosted session's current context-left percentage (0-100) as
 // read from the runtime adapter's own usage report mapped against the model's context
 // window, and whether the session is currently idle in `teuet l3 wait` rather than mid-turn
-// (SPEC §8.3, context rotation). It returns a nil percentage, with unavailableReason set, when
+// (SPEC §7.8, context rotation). It returns a nil percentage, with unavailableReason set, when
 // the runtime's usage data cannot be read or the model's context window is unknown (K7:
 // unavailable with a reason, never a guess). A nil probe — the default — always reports
 // unavailable, so rotation never runs without one wired to a real usage source.
 type hostL3ContextProbe func(ctx context.Context) (contextLeftPct *float64, idle bool, unavailableReason string)
 
 // hostL3AttentionProbe reports whether the hosted L3 session is currently paused waiting for
-// human approval or input, or "" when active (SPEC §8.3, attention signal).
+// human approval or input, or "" when active (SPEC §7.8, attention signal).
 type hostL3AttentionProbe func(ctx context.Context) domain.L3AttentionKind
 
 const contextPrepareMessage = "Your context is filling up. When the work in hand has come to an end, prepare for compaction: review progress against your goals and update the journal and any lasting rule. Use the journal version from your brief or from `teuet l3 journal show` (0 if none). Run `teuet l3 journal set --expected-version <version> --ready` with the code %s, your status against goals, ordered todos, decisions and owner directions, and lessons, then end your turn."
 const compactCommand = "/compact"
 const compactRecoveryMessage = "Reread the project guidance and the refreshed brief at %s (including the journal, what was said to you and the current space context), then continue."
 
-// Rotation gives the predecessor's journal priority within the brief (SPEC §8.3).
+// Rotation gives the predecessor's journal priority within the brief (SPEC §7.8).
 const rotatedSessionFirstPrompt = "You have just rotated. Read the journal section of your brief first, then the rest of the brief."
 
 // paneTailRecentLines bounds how many trailing non-empty lines adapters without notification
-// hooks inspect when classifying a hosted L3 pane tail (SPEC §8.3).
+// hooks inspect when classifying a hosted L3 pane tail (SPEC §7.8).
 const paneTailRecentLines = 10
 
 // ClassifyPaneTailAttention classifies only the recent non-empty lines of a hosted L3 pane
-// tail for adapters that lack notification hooks (SPEC §8.3). Older scrollback
+// tail for adapters that lack notification hooks (SPEC §7.8). Older scrollback
 // beyond paneTailRecentLines is ignored so a past prompt never triggers a false signal.
 func ClassifyPaneTailAttention(lines []string) domain.L3AttentionKind {
 	recent := make([]string, 0, paneTailRecentLines)
@@ -130,7 +130,7 @@ func l3AttentionFile(stateDir string, member domain.ID) string {
 
 // WriteL3Attention records a hosted L3 attention signal from the session's notification hook
 // (`teuet l3 attention --kind ...`) in a node-local 0600 file so the hosting node's next
-// heartbeat forwards it to L0 (SPEC §8.3).
+// heartbeat forwards it to L0 (SPEC §7.8).
 func WriteL3Attention(stateDir string, member domain.ID, kind domain.L3AttentionKind) error {
 	if !kind.Valid() {
 		return fmt.Errorf("invalid attention kind %q", kind)
@@ -238,7 +238,7 @@ type hostL3Supervisor struct {
 	// hardWokenAt starts the settle interval for the current hard-threshold crossing.
 	hardWokenAt time.Time
 	// lastContextLeftPct and lastContextUnavailableReason are the most recent probe reading,
-	// carried into the next heartbeat's HostedL3Report (SPEC §8.3, requirement 4).
+	// carried into the next heartbeat's HostedL3Report (SPEC §7.8, requirement 4).
 	lastContextLeftPct           *float64
 	lastContextUnavailableReason string
 
@@ -265,7 +265,7 @@ func (h *hostL3Supervisor) now() time.Time {
 	return h.clock.Now()
 }
 
-// acquireLease asks L0 for the epoch-fenced hosting lease (SPEC §8.3,
+// acquireLease asks L0 for the epoch-fenced hosting lease (SPEC §7.8,
 // requirement 2), called once at startup and again on every tick to keep it renewed. A
 // refusal (another node already hosts this member) is returned to the caller unchanged so
 // `node run --host-l3` fails loudly at startup instead of silently fighting another host.
@@ -310,7 +310,7 @@ func (h *hostL3Supervisor) alive() bool {
 }
 
 // launchRecord marks that a session was launched for this member, so a restarted
-// hosting process can resume it (SPEC §8.3).
+// hosting process can resume it (SPEC §7.8).
 func (h *hostL3Supervisor) launchRecord() string {
 	return filepath.Join(h.cfg.StateDir, "l3-launched-"+string(h.spec.Member))
 }
@@ -582,7 +582,7 @@ func (h *hostL3Supervisor) logError(err error) {
 }
 
 // sampleAttention reads the hosted session's current attention signal without ever typing
-// into or injecting input to the session (SPEC §8.3): first an injected probe
+// into or injecting input to the session (SPEC §7.8): first an injected probe
 // (tests), then the node-local hook file written by `teuet l3 attention`, and finally — for
 // tmux-hosted adapters without hooks — recent-line pane-tail classification.
 func (h *hostL3Supervisor) sampleAttention(ctx context.Context) domain.L3AttentionKind {
@@ -831,7 +831,7 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 }
 
 // report builds this heartbeat's HostedL3Report for the node's ordinary Heartbeat call
-// (SPEC §8.3, requirements 1-2): session id,
+// (SPEC §7.8, requirements 1-2): session id,
 // whether the node observed it exited, the last restart attempt's outcome, if any, and
 // whether this heartbeat's action was a context rotation rather than a crash restart.
 func (h *hostL3Supervisor) report(restartAttempted, restartOK, rotated bool) domain.HostedL3Report {

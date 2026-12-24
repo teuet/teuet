@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/audit"
@@ -17,9 +16,7 @@ const supervisorAskWindow = 4 * time.Hour
 
 func supervisorQuestion(a domain.Ask) bool {
 	return a.State == domain.AskOpen && a.Kind == domain.AskProductTradeoff && a.Tier != domain.InboxP0 &&
-		(isEscalated(a.RootCauseKey) || domain.WorkRequestAsk(a) || slices.ContainsFunc([]string{
-			domain.PostMergeRegressionAskPrefix, domain.ReworkCapAskPrefix, mergeRetryLimitAskPrefix,
-		}, func(prefix string) bool { return strings.HasPrefix(a.RootCauseKey, prefix) }))
+		a.Rule().SupervisorFirst
 }
 
 // routeAsks projects delivery without changing the owner, deadlines or answer permissions.
@@ -120,25 +117,20 @@ func irreversibleAsk(ctx context.Context, r store.Reader, a domain.Ask) (bool, e
 	return false, nil
 }
 
-type ownerDigestTx struct {
-	store.Tx
-	asks []domain.Ask
-}
-
-func (r ownerDigestTx) Asks(ctx context.Context, id *domain.ID) ([]domain.Ask, error) {
-	return (ownerInboxReader{r.Tx, r.asks}).Asks(ctx, id)
-}
-
-type ownerInboxReader struct {
+// routedAsks and routedAsksTx read the ledger with asks in place of its own.
+type routedAsks struct {
 	store.Reader
 	asks []domain.Ask
 }
 
-func (r ownerInboxReader) Asks(_ context.Context, id *domain.ID) ([]domain.Ask, error) {
-	return slices.DeleteFunc(slices.Clone(r.asks), func(a domain.Ask) bool {
-		return a.SupervisorSince != nil || id != nil && !slices.Contains(a.DossierIDs, *id)
-	}), nil
+func (r routedAsks) Asks(context.Context, *domain.ID) ([]domain.Ask, error) { return r.asks, nil }
+
+type routedAsksTx struct {
+	store.Tx
+	asks []domain.Ask
 }
+
+func (r routedAsksTx) Asks(context.Context, *domain.ID) ([]domain.Ask, error) { return r.asks, nil }
 
 func (c command) transferAsk(a domain.Ask, reason string) (domain.Ask, error) {
 	a.OwnerReason, a.SupervisorSince = reason, nil

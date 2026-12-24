@@ -92,8 +92,8 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 	equal(t, "held on L3 at rework limit", d.WaitingOn, domain.WaitL3)
 	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 	equal(t, "one rework_cap question", len(asks), 1)
-	if !strings.HasPrefix(asks[0].RootCauseKey, domain.ReworkCapAskPrefix) {
-		t.Fatalf("ask root cause key = %q, want prefix %q", asks[0].RootCauseKey, domain.ReworkCapAskPrefix)
+	if !asks[0].Is(domain.AboutReworkCap) {
+		t.Fatalf("ask root cause key = %q, want prefix %q", asks[0].RootCauseKey, domain.AboutReworkCap)
 	}
 }
 
@@ -137,20 +137,15 @@ func TestCombinedFailureLimitAsks(t *testing.T) {
 	}
 	conflict(2)
 
-	equal(t, "held on a human", d.WaitingOn, domain.WaitHuman)
-	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-	equal(t, "one question is open", len(asks), 1)
-	equal(t, "question state is open", asks[0].State, domain.AskOpen)
-	equal(t, "addressed to item owner", asks[0].Addressee, d.Owner)
-	if !strings.HasPrefix(asks[0].RootCauseKey, dispatch.MergeRetryLimit+":") {
-		t.Fatalf("ask root cause key = %q, want prefix %q", asks[0].RootCauseKey, dispatch.MergeRetryLimit+":")
-	}
+	equal(t, "held for the supervisor", d.WaitingOn, domain.WaitL3)
+	told := openNotices(t, ff.fixture, dispatch.MergeRetryLimit)
+	equal(t, "told once", len(told), 1)
+	equal(t, "addressed to item owner", told[0].Addressee, d.Owner)
 
 	check(t, ff.svc.Sweep(ctx))
-	d = ff.dossier(d.ID)
-	equal(t, "sweep keeps the wait", d.WaitingOn, domain.WaitHuman)
+	equal(t, "sweep keeps the wait", ff.dossier(d.ID).WaitingOn, domain.WaitL3)
 
 	conflict(3)
-	asks = unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-	equal(t, "second conflict opens no second question", len(asks), 1)
+	equal(t, "second conflict tells nothing more", len(openNotices(t, ff.fixture, dispatch.MergeRetryLimit)), 1)
+	equal(t, "questions", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
 }

@@ -25,7 +25,7 @@ func TestViewsOrderKRsAndRowsByOrdinal(t *testing.T) {
 		d.Handle.Handle = h
 		ds = append(ds, d)
 	}
-	goals := buildGoalsView([]domain.Objective{obj}, krs, ds, nil, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	goals := goalsOf([]domain.Objective{obj}, krs, ds, nil, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	board := buildBoardView(goals, nil, nil)
 
 	want := []domain.ID{"c", "a", "b"}
