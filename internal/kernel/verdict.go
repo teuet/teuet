@@ -462,7 +462,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	probe := make(map[domain.ID]domain.ProbeResult)
 	retainedProbe := make(map[domain.ID]domain.ProbeResult)
 	publishedProbe := make(map[domain.ID]domain.ProbeResult)
-	publishedFails := make(map[domain.ID]int)
+	publishedFails := make(map[domain.ID][]domain.ID)
 	testedCommit := make(map[domain.ID]string)
 	preMergeFailIDs := make(map[domain.ID][]domain.ID)
 	disposed := make(map[domain.ID]bool)
@@ -503,7 +503,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			if publishedRuns[p.RunID] {
 				publishedProbe[p.CheckID] = p
 				if p.Result == domain.VerificationFail {
-					publishedFails[p.CheckID]++
+					publishedFails[p.CheckID] = append(publishedFails[p.CheckID], p.ID)
 				}
 			} else {
 				probe[p.CheckID] = p
@@ -582,12 +582,13 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			disposedRegression := false
 			switch {
 			case p.Result == domain.VerificationFail && postMerge:
+				_, final := domain.WakePostMergeFailure.CountFailures(publishedFails[check.ID], 0)
 				switch {
 				case disposed[check.ID]:
 					// The owner already answered no_action for this check.
 					// The disposition is the evidence for the check on the merged delivery.
 					disposedRegression = true
-				case publishedFails[check.ID] <= 1:
+				case !final:
 					// First failure since this delivery merged: a flake check, not rework. The
 					// merge already happened and stands; L0 owes the check one retry.
 					result.retryChecks = append(result.retryChecks, check.ID)
@@ -599,7 +600,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 					})
 				}
 			case p.Result == domain.VerificationFail:
-				if len(preMergeFailIDs[check.ID]) <= 1 {
+				if _, final := domain.WakeCheckFailed.CountFailures(preMergeFailIDs[check.ID], 0); !final {
 					// First failure on this delivery: a flake check, not rework. L0 owes the
 					// check one re-run before it costs a rework (SPEC §4.5).
 					result.preMergeRetryChecks = append(result.preMergeRetryChecks, check.ID)

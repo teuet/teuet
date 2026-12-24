@@ -582,7 +582,7 @@ func defaultPolicyPackPayload() domain.PolicyPackPayload {
 			RouterStepCap:             RouterStepCapPerHour,
 			RouterRollbackMultiplier:  RouterRollbackMultiplier,
 			ReviewRoundsMax:           1,
-			ReworkEscalationThreshold: 2,
+			ReworkEscalationThreshold: domain.WakeRules[domain.WakeAcceptanceFailure].Times,
 			ProposalMinOccurrences:    3,
 			ProposalMinDossiers:       2,
 			RuleProposalMinConfirmed:  50,

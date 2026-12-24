@@ -19,16 +19,15 @@ import (
 // RunCapMultiplier and DossierCapMultiplier only seed cost-cap calibration rows; cost
 // never stops, downgrades, or parks work (SPEC §10.1).
 const (
-	PolicyPackVer             = "phase1-v1"
-	RouterStateVer            = "phase1-static"
-	HeartbeatInterval         = 30 * time.Second
-	LeaseTTL                  = 120 * time.Second
-	QuotaWaitWindow           = 30 * time.Minute
-	QuotaWaitOverdueGrace     = 5 * time.Minute
-	TierMedianMinSamples      = 10
-	RunCapMultiplier          = 3.0
-	DossierCapMultiplier      = 5.0
-	ReworkEscalationThreshold = 2
+	PolicyPackVer         = "phase1-v1"
+	RouterStateVer        = "phase1-static"
+	HeartbeatInterval     = 30 * time.Second
+	LeaseTTL              = 120 * time.Second
+	QuotaWaitWindow       = 30 * time.Minute
+	QuotaWaitOverdueGrace = 5 * time.Minute
+	TierMedianMinSamples  = 10
+	RunCapMultiplier      = 3.0
+	DossierCapMultiplier  = 5.0
 
 	// defaultVendorWaitMinutes applies when the policy pack sets no other_vendor_wait_minutes.
 	defaultVendorWaitMinutes = int(QuotaWaitWindow / time.Minute)

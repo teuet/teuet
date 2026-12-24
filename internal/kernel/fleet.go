@@ -1895,8 +1895,10 @@ func (c command) noteWakeTrigger(d domain.Dossier, cause domain.WakeCause, detai
 	// SPEC §4.5: once rework_count has reached the cap, the next acceptance
 	// failure is a kernel escalation. It must run before the missing-pool
 	// path, which would otherwise open an L2-unavailable Ask instead.
-	if (cause == domain.WakeAcceptanceFailure || cause == domain.WakeReviewBlock) && domain.ReworkAttempts(d) >= dispatch.ReworkEscalationThreshold {
-		return c.escalateReworkCap(d, detail)
+	if cause == domain.WakeAcceptanceFailure || cause == domain.WakeReviewBlock {
+		if _, final := dispatch.Failures(cause, d, nil); final {
+			return c.escalateReworkCap(d, detail)
+		}
 	}
 	if !domain.TerminalState(d.State) && d.State != domain.DossierParked {
 		switches, err := c.l2Switches()

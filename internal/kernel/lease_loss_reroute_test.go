@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -81,12 +82,58 @@ func TestRepeatedLeaseLossReroutes(t *testing.T) {
 	if !rerouted.Leased || rerouted.Run.PoolID != domain.ID("pool-b") {
 		t.Fatalf("expected the rerouted run to lease on pool-b, got %+v", rerouted)
 	}
+	node3 := unwrap(ff.svc.RegisterNode(ctx, owner, RegisterNodeRequest{
+		ID: "node-3", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("node-3-token")),
+		AcceptFrom: []domain.ID{owner.ID}, Runtimes: []string{"fake"}, Capabilities: []string{"git"},
+	}))(t)
+	node3Act := domain.Principal{ID: node3.ID, Kind: domain.PrincipalNode}
+	unwrap(ff.svc.ReportProbe(ctx, node3Act, ReportProbeRequest{
+		PoolID: "pool-c", NodeID: node3.ID, Runtime: "fake", Models: []string{"fake-model"}, OK: true,
+	}))(t)
+	for loss := 4; loss <= 5; loss++ {
+		ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
+		for _, live := range []domain.Principal{ff.nodeAct, node2Act, node3Act} {
+			unwrap(ff.svc.Heartbeat(ctx, live, HeartbeatRequest{NodeID: live.ID}))(t)
+		}
+		check(t, ff.svc.Sweep(ctx))
+		if loss == 4 {
+			got = ff.dossier(d.ID)
+			equal(t, "attempts after fourth loss", len(got.Attempts), 4)
+			equal(t, "parked after fourth loss", got.State == domain.DossierParked, false)
+			third := unwrap(ff.svc.PullLease(ctx, node3Act, PullLeaseRequest{NodeID: node3.ID}))(t)
+			equal(t, "fifth lease goes to the third pool", third.Leased, true)
+		}
+	}
+	got = ff.dossier(d.ID)
+	equal(t, "attempts after fifth loss", len(got.Attempts), 5)
+	equal(t, "parked after fifth loss", got.State, domain.DossierParked)
+	if got.ParkReason == nil || !strings.Contains(got.ParkReason.Text, "5 consecutive sessionless worker failures") {
+		t.Fatalf("expected the sessionless cap to park the item, got %+v", got.ParkReason)
+	}
+	alerts := unwrap(ff.db.tx.Alerts(ctx, nil))(t)
+	for _, alert := range alerts {
+		if alert.Kind == domain.AlertLoop && alert.RootCauseKey == "loop:environment:"+string(d.ID) {
+			equal(t, "alert addressee", alert.Addressee, d.Owner)
+			return
+		}
+	}
+	t.Fatalf("no loop alert after the fifth loss: %+v", alerts)
+
 }
 
 // With no other eligible arm, the kernel holds instead of leasing the same
 // doomed pool forever: the dossier parks with a backoff reactivation and a loop
 // alert, exactly like the existing environment circuit breaker (SPEC §4.5).
 func TestRepeatedLeaseLossHoldsWithoutAnAlternateArm(t *testing.T) {
+	testWorkerEnvironmentAlert(t, true)
+}
+
+func TestRepeatedLaunchFailuresAlertOwner(t *testing.T) {
+	testWorkerEnvironmentAlert(t, false)
+}
+
+func testWorkerEnvironmentAlert(t *testing.T, expire bool) {
+	t.Helper()
 	ff := newFleetFixture(t)
 	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
 	ctx := t.Context()
@@ -103,9 +150,37 @@ func TestRepeatedLeaseLossHoldsWithoutAnAlternateArm(t *testing.T) {
 		if !lease.Leased {
 			t.Fatalf("round %d: expected a lease", round)
 		}
-		ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
-		unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
-		check(t, ff.svc.Sweep(ctx))
+		if expire {
+			ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
+			unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
+			check(t, ff.svc.Sweep(ctx))
+		} else {
+			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+				RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch,
+				Outcome: domain.RunFailed, ErrorClass: "environment",
+			}))(t)
+		}
+		got := ff.dossier(d.ID)
+		equal(t, "recorded attempts", len(got.Attempts), round+1)
+		equal(t, "rework count", got.ReworkCount, 0)
+		attempt := got.Attempts[round]
+		equal(t, "attempt run", attempt.RunIDs[0], lease.Run.ID)
+		equal(t, "failure class", *attempt.FailureClass, domain.FailureEnvironment)
+		ownerAlerts := 0
+		for _, alert := range unwrap(ff.db.tx.Alerts(ctx, nil))(t) {
+			if alert.Kind == domain.AlertLoop && alert.RootCauseKey == "loop:environment:"+string(d.ID) {
+				equal(t, "alert addressee", alert.Addressee, d.Owner)
+				ownerAlerts++
+			}
+		}
+		if round < 2 {
+			equal(t, "parked before third failure", got.State == domain.DossierParked, false)
+			if round == 0 || !expire {
+				equal(t, "alerts before third failure", ownerAlerts, 0)
+			}
+		} else {
+			equal(t, "alerts on third failure", ownerAlerts, 1)
+		}
 	}
 
 	got := ff.dossier(d.ID)
@@ -114,16 +189,6 @@ func TestRepeatedLeaseLossHoldsWithoutAnAlternateArm(t *testing.T) {
 	}
 	if got.ParkReason == nil || got.ParkReason.Kind != domain.ParkEnvironment {
 		t.Fatalf("park reason = %+v, want environment", got.ParkReason)
-	}
-	alerts := unwrap(ff.db.tx.Alerts(ctx, nil))(t)
-	found := false
-	for _, a := range alerts {
-		if a.Kind == domain.AlertLoop && a.RootCauseKey == "loop:environment:"+string(d.ID) {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("expected a loop alert, got %+v", alerts)
 	}
 	if lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t); lease.Leased {
 		t.Fatalf("a parked dossier must not keep leasing: %+v", lease.Run)

@@ -2372,8 +2372,8 @@ func TestReworkCapEscalatesAcceptanceFailure(t *testing.T) {
 		rework int
 		wait   domain.WaitingOn
 	}{
-		{name: "under cap wakes L2", rework: dispatch.ReworkEscalationThreshold - 1, wait: domain.WaitL2},
-		{name: "at cap escalates to L3", rework: dispatch.ReworkEscalationThreshold, wait: domain.WaitL3},
+		{name: "under cap wakes L2", rework: domain.WakeRules[domain.WakeAcceptanceFailure].Times - 1, wait: domain.WaitL2},
+		{name: "at cap escalates to L3", rework: domain.WakeRules[domain.WakeAcceptanceFailure].Times, wait: domain.WaitL3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff := newFleetFixture(t)

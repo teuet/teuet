@@ -34,7 +34,7 @@ const (
 )
 
 // applyRule handles ev in the transaction of the event (SPEC §4.2): act as often per goal
-// revision as domain.WakeRules allows, and then wake L2.
+// revision as domain.WakeRules allows, and then wake L2; at once without act, when L0 did its part.
 func (c command) applyRule(d domain.Dossier, ev ruleEvent, act func() (domain.Dossier, string, error)) (domain.Dossier, error) {
 	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
 		return d, nil
@@ -43,7 +43,7 @@ func (c command) applyRule(d domain.Dossier, ev ruleEvent, act func() (domain.Do
 	if err != nil || handled[ev.subject] != "" {
 		return d, err
 	}
-	if len(handled) >= domain.WakeRules[ev.cause].Times {
+	if act == nil || ev.cause.Final(len(handled)+1) {
 		return c.wakeForRule(d, ev)
 	}
 	d, did, err := act()

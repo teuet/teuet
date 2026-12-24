@@ -1474,14 +1474,12 @@ func (s *scheduler) requeueAfterLeaseLoss(
 	// a one-off (SPEC §4.5-§4.6, §8.4). enqueueInternal's own backoff gate (below the
 	// threshold here) slows the retries that lead up to this cap.
 	if isSessionlessWorkerFailure(lost) {
-		if n := consecutiveSessionlessFailures(d.Attempts) + 1; n >= sessionlessFailureParkThreshold {
+		if n, final := Failures(domain.WakeNoSession, d, nil); final {
 			return nil, nil, fmt.Sprintf("%d consecutive sessionless worker failures", n), nil
 		}
 	}
 
-	consecutive := 1 + consecutiveEnvironmentFailures(d.Attempts) // with this attempt
-	tripped := consecutive >= environmentFailureCircuitThreshold
-	if tripped {
+	if consecutive, final := Failures(domain.WakeEnvironment, d, nil); final {
 		stop = fmt.Sprintf("%d consecutive lease losses", consecutive)
 		if lost.PoolID == "" {
 			return nil, nil, stop, nil // a verifier or merge run: no pool to blame, no other arm
@@ -1629,40 +1627,43 @@ const (
 	MergeRemoteRefused = "merge_remote_refused"
 )
 
-// environmentFailureCircuitThreshold is how many consecutive environment-class
-// attempts a dossier may accumulate before the kernel parks it with a backoff
-// rather than leasing another retry (SPEC §4.6).
-const environmentFailureCircuitThreshold = 3
-
 // platformRefusalHypothesis marks the environment attempt of a run its model platform refused.
 // It says nothing about the environment, so the circuit breaker skips it.
 const platformRefusalHypothesis = "the model platform refused the content"
 
-// consecutiveEnvironmentFailures counts the environment failures at the end of attempts.
-func consecutiveEnvironmentFailures(attempts []domain.Attempt) int {
-	n := 0
-	for _, a := range slices.Backward(attempts) {
-		if a.FailureClass == nil || *a.FailureClass != domain.FailureEnvironment {
-			break
+// Failures counts the failures of cause that the ledger holds for d, with the present one, and
+// reports whether that one is final (SPEC §4.5). Only the count of combined failures reads runs.
+func Failures(cause domain.WakeCause, d domain.Dossier, runs []domain.Run) (n int, final bool) {
+	n = 1
+	switch cause {
+	case domain.WakeAcceptanceFailure, domain.WakeReviewBlock, domain.WakeMergeConflict:
+		n += domain.ReworkAttempts(d)
+	case domain.WakeCombinedFailure:
+		for _, run := range runs {
+			if run.Role == domain.RunWorker && run.IntentRev == d.Intent.Rev &&
+				run.Provenance != nil && *run.Provenance == domain.RunFromRework {
+				n++
+			}
 		}
-		if a.LearnedHypothesis != platformRefusalHypothesis {
-			n++
+	case domain.WakeEnvironment, domain.WakeNoSession:
+		for _, a := range slices.Backward(d.Attempts) {
+			if a.FailureClass == nil || *a.FailureClass != domain.FailureEnvironment ||
+				cause == domain.WakeNoSession && a.LearnedHypothesis != sessionlessWorkerFailureHypothesis {
+				break
+			}
+			if a.LearnedHypothesis != platformRefusalHypothesis {
+				n++
+			}
 		}
 	}
-	return n
+	return n, cause.Final(n)
 }
 
 // sessionlessWorkerFailureHypothesis marks an attempt built from a worker run that ended
 // (failed at launch, or lease_lost) without the node ever reporting a session or any token
 // usage: never real progress on a broken arm, just noise from a node or launch that never
-// came up. consecutiveSessionlessFailures recognizes the marker to count the streak
-// (SPEC §4.5-§4.6, §8.4).
+// came up. Failures counts by the marker (SPEC §4.5-§4.6, §8.4).
 const sessionlessWorkerFailureHypothesis = "sessionless worker failure: no session or token usage recorded"
-
-// sessionlessFailureParkThreshold is how many consecutive sessionless worker failures a
-// dossier may accumulate before it is parked with an environment reason instead of leasing
-// yet another doomed worker (SPEC §4.5-§4.6, §8.4).
-const sessionlessFailureParkThreshold = 5
 
 // sessionlessBackoffBase and sessionlessBackoffCap bound the delay enqueueInternal holds a
 // worker dossier for between consecutive sessionless failures: doubling each time so a
@@ -1681,27 +1682,12 @@ func isSessionlessWorkerFailure(run domain.Run) bool {
 	return run.Role == domain.RunWorker && run.SessionID == "" && run.Tokens == nil
 }
 
-// consecutiveSessionlessFailures counts the dossier's most recent attempts that are
-// sessionless worker failures, walking back from the newest attempt until one breaks the
-// streak (SPEC §4.5-§4.6, §8.4).
-func consecutiveSessionlessFailures(attempts []domain.Attempt) int {
-	n := 0
-	for i := len(attempts) - 1; i >= 0; i-- {
-		a := attempts[i]
-		if a.FailureClass == nil || *a.FailureClass != domain.FailureEnvironment ||
-			a.LearnedHypothesis != sessionlessWorkerFailureHypothesis {
-			break
-		}
-		n++
-	}
-	return n
-}
-
 // sessionlessRetryHold reports whether a worker enqueue for dossier d must still wait out
 // the exponential backoff after its most recent streak of consecutive sessionless
 // failures, keyed off when the streak's last run actually ended (SPEC §4.5-§4.6, §8.4).
 func sessionlessRetryHold(ctx context.Context, tx store.Reader, d domain.Dossier, now time.Time) (bool, error) {
-	n := consecutiveSessionlessFailures(d.Attempts)
+	n, _ := Failures(domain.WakeNoSession, d, nil)
+	n-- // the present enqueue is no failure
 	if n == 0 {
 		return false, nil
 	}
@@ -1724,16 +1710,17 @@ func sessionlessRetryHold(ctx context.Context, tx store.Reader, d domain.Dossier
 
 // sessionlessBackoff is the delay enqueueInternal holds a worker dossier for after n
 // consecutive sessionless failures before granting it another lease. Up through the
-// existing 3-strike breaker's own reroute window nothing new is added — those retries
+// environment breaker's own reroute window nothing new is added — those retries
 // already pay for trying a fresh arm — then the wait doubles each additional failure,
 // capped, instead of cycling through every remaining pool at full speed (SPEC §4.5-§4.6,
 // §8.4).
 func sessionlessBackoff(n int) time.Duration {
-	if n < environmentFailureCircuitThreshold {
+	free := domain.WakeRules[domain.WakeEnvironment].Times
+	if n <= free {
 		return 0
 	}
 	d := sessionlessBackoffBase
-	for i := environmentFailureCircuitThreshold; i < n; i++ {
+	for i := free + 1; i < n; i++ {
 		d *= 2
 		if d >= sessionlessBackoffCap {
 			return sessionlessBackoffCap
@@ -1790,7 +1777,7 @@ func SpeculativeMergeBackoff(n int) time.Duration {
 // its current intent rev, back from the newest, counting the unbroken run of
 // merge.ReasonSpeculativeRejected rejections at the end: a committed merge, a proven
 // merge.ReasonRebaseConflict, or any other reason ends the streak, the convention
-// consecutiveSessionlessFailures uses for worker failures. lastAt is when the newest
+// Failures uses for worker failures. lastAt is when the newest
 // rejection in the streak was recorded ("" streak reports a zero time), so
 // SpeculativeMergeRequeueBackoff can derive both the backoff hold and the per-hour guard
 // from one pass with no new ledger state (dossier goal, requirements 1-3).
@@ -1865,7 +1852,7 @@ func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier
 	if err != nil {
 		return "", err
 	}
-	failures := 0
+	var failures []domain.ID
 	for _, row := range rows {
 		switch row.Kind {
 		case domain.EventRunCompleted:
@@ -1893,7 +1880,7 @@ func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier
 			case strings.HasPrefix(fence.Detail.ReasonCode, merge.ReasonRemoteRefused):
 				return MergeRemoteRefused, nil
 			}
-			failures++
+			failures = append(failures, row.EntityID)
 		case domain.EventSideEffectFenceRejected:
 			if len(row.Detail.RelatedIDs) == 0 {
 				continue
@@ -1904,7 +1891,7 @@ func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier
 			}
 		}
 	}
-	if failures+len(failed) >= ReworkEscalationThreshold {
+	if _, final := domain.WakeMergeFailure.CountFailures(failures, len(failed)); final {
 		return MergeRetryLimit, nil
 	}
 	return "", nil
@@ -2051,8 +2038,7 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 		}
 		res.PlatformRefused = len(vendors) > 1
 	} else if fc == domain.FailureEnvironment {
-		consecutive := 1 + consecutiveEnvironmentFailures(req.Dossier.Attempts) // with this attempt
-		if consecutive >= environmentFailureCircuitThreshold {
+		if consecutive, final := Failures(domain.WakeEnvironment, req.Dossier, nil); final {
 			res.EnvironmentStop = fmt.Sprintf("%d consecutive environment failures", consecutive)
 		}
 	}

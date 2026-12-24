@@ -9,7 +9,6 @@ import (
 
 	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/coord"
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
@@ -120,8 +119,8 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 		}
 		if wait == domain.WaitL3 {
 			cur := ff.dossier(d.ID)
-			cur.ReworkCount = dispatch.ReworkEscalationThreshold
-			cur.Attempts = countedAttempts(cur, dispatch.ReworkEscalationThreshold)
+			cur.ReworkCount = domain.WakeRules[domain.WakeAcceptanceFailure].Times
+			cur.Attempts = countedAttempts(cur, domain.WakeRules[domain.WakeAcceptanceFailure].Times)
 			put(&ff.db.tx.dossiers, d.ID, cur)
 		}
 		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
