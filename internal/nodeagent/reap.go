@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/plugin"
 )
 
 // reapGrace is how long a reaped process group is given to exit after SIGTERM before
@@ -160,9 +161,10 @@ func makeRunDir(run domain.Run) (string, error) {
 	}
 }
 
-// removeRunDir stops the processes that still use the directory of a run and removes it. It
-// leaves alone what is no directory or does not name the run as its owner.
-func removeRunDir(dir string, runID domain.ID) {
+// endRun ends the processes that carry the mark of a run and then removes its directory. It leaves
+// alone what is no directory or does not name the run as its owner.
+func endRun(dir string, runID domain.ID, mark string) {
+	plugin.EndMarked(mark)
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() {
 		return
@@ -171,20 +173,8 @@ func removeRunDir(dir string, runID domain.ID) {
 	if err != nil || string(owner) != string(runID) {
 		return
 	}
-	roots, short := []string{dir}, shortRunDir(dir)
+	short := shortRunDir(dir)
 	if target, _ := os.Readlink(short); short != dir && target == dir {
-		roots = append(roots, short)
-	}
-	// A signal takes a moment, and a process just being started is not found yet: look again until
-	// none is left. Only then may the name become free for another run.
-	for range 100 {
-		if left, _ := rootProcesses(roots); len(left) == 0 {
-			break
-		}
-		killRootProcesses(roots...)
-		time.Sleep(reapPollInterval)
-	}
-	if len(roots) == 2 {
 		_ = os.Remove(short)
 	}
 	if err := removeTree(dir); err != nil {
@@ -193,13 +183,13 @@ func removeRunDir(dir string, runID domain.ID) {
 }
 
 // reapLeftovers clears, before the first lease, what a killed process of this node left: its
-// adapters, then the directories of its runs (SPEC §9.11).
+// adapters, then the processes and directories of its runs (SPEC §9.11).
 func (a *agent) reapLeftovers() {
 	_ = reapOrphans(a.registry)
 	rows, _ := a.activeRuns.load()
 	for _, row := range rows {
 		if !activeRunAlive(row) {
-			removeRunDir(row.TempDir, row.RunID)
+			endRun(row.TempDir, row.RunID, row.Mark)
 			_ = a.activeRuns.forget(row.RunID)
 		}
 	}

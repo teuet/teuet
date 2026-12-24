@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -37,8 +38,15 @@ type process struct {
 	err  error
 }
 
+// detachedCommand prepares a command in a process group of its own. When env carries the mark of a
+// run, the command gets its own part of it for endLeft.
 func detachedCommand(dir string, env []string, name string, args ...string) *exec.Cmd {
 	cmd := exec.Command(name, args...)
+	if len(marksIn(env)) > 0 {
+		entry, _ := NewMark(env)
+		env = append(slices.Clip(env), entry)
+		cmd.WaitDelay = outputGrace
+	}
 	cmd.Dir, cmd.Env = dir, env
 	configureDetachedProcess(cmd)
 	return cmd
@@ -51,7 +59,10 @@ func startProcess(cmd *exec.Cmd) (*process, error) {
 	deprioritizeProcess(cmd)
 	p := &process{cmd: cmd, done: make(chan struct{})}
 	go func() {
-		p.err = cmd.Wait()
+		if p.err = cmd.Wait(); errors.Is(p.err, exec.ErrWaitDelay) {
+			p.err = nil // the command succeeded; only what it left held its output
+		}
+		endLeft(cmd)
 		close(p.done)
 	}()
 	return p, nil
@@ -124,7 +135,7 @@ func runDetachedCommand(ctx context.Context, dir string, env []string, stdinByte
 	if maxOutputBytes <= 0 {
 		maxOutputBytes = 4 << 20
 	}
-	cmd := detachedCommand(dir, slices.Concat(env, merge.TempEnv(ctx)), name, args...)
+	cmd := detachedCommand(dir, slices.Concat(env, merge.CommandEnv(ctx)), name, args...)
 	stdout, stderr := boundedBuffer{limit: maxOutputBytes, onOutput: onOutput}, boundedBuffer{limit: maxOutputBytes, onOutput: onOutput}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(stdinBytes), &stdout, &stderr
 	p, err := startProcess(cmd)
@@ -142,7 +153,7 @@ func ExchangeDetachedCommand(ctx context.Context, dir string, env []string, exch
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	cmd := detachedCommand(dir, slices.Concat(env, merge.TempEnv(ctx)), name, args...)
+	cmd := detachedCommand(dir, slices.Concat(env, merge.CommandEnv(ctx)), name, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -169,6 +180,7 @@ func ExchangeDetachedCommand(ctx context.Context, dir string, env []string, exch
 		cancel()
 		<-stopped
 		_ = cmd.Wait()
+		endLeft(cmd)
 	}()
 	err = exchange(stdin, stdout)
 	if ctx.Err() != nil {
@@ -182,7 +194,7 @@ func StreamDetachedCommand(ctx context.Context, dir string, env []string, stdinB
 	if err := ctx.Err(); err != nil {
 		return "", -1, err
 	}
-	cmd := detachedCommand(dir, slices.Concat(env, merge.TempEnv(ctx)), name, args...)
+	cmd := detachedCommand(dir, slices.Concat(env, merge.CommandEnv(ctx)), name, args...)
 	buf := boundedBuffer{limit: 1 << 20}
 	cmd.Stdin, cmd.Stderr = bytes.NewReader(stdinBytes), &buf
 	p, stdout, err := startWithOutput(cmd)

@@ -200,6 +200,25 @@ func TestReplayWithScopedGoMarkerUsesGoDefault(t *testing.T) {
 	}
 }
 
+// The declared scoped check still tests the merged code when another command check passes there.
+func TestReplayRunsScopedGoBesideOtherChecks(t *testing.T) {
+	m := newCombinedModule(t)
+	m.checks = []domain.Check{
+		{ID: "vet", Kind: domain.CheckProbe, Required: true, Spec: "go vet ./..."},
+		{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Required: true, Spec: domain.ScopedCheckSpec},
+	}
+	a, b := m.timeline(t)
+	res, client := m.land(t, "bob", b, nil)
+	last := client.recordSideEffect[len(client.recordSideEffect)-1]
+	if tip, failures, ok := merge.ParseCombinedFailure(last.Reason); res.State != domain.SideEffectFenceRejected || !ok || tip != a ||
+		!strings.Contains(failures, "example.invalid/m/b: TestDoubleIsTwice") {
+		t.Fatalf("state %s, reason %q; want a rejection that names the failed test", res.State, last.Reason)
+	}
+	if got := testGit(t, m.repo, "rev-parse", "main"); got != a {
+		t.Fatalf("main = %s, want it to stay at %s", got, a)
+	}
+}
+
 // A command check of the item takes the place of go test in a Go module, also when neither side
 // changes a Go file.
 func TestCheckOfTheItemReplacesTheGoDefault(t *testing.T) {

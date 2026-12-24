@@ -11,4 +11,3 @@ func processStartTime(int) (uint64, bool) { return 0, false }
 func rootProcesses([]string) ([]RootProcess, error) {
 	return nil, fmt.Errorf("/proc scan unavailable on this platform")
 }
-func killRootProcesses(...string) {}

@@ -65,6 +65,18 @@ type failOnBaseEvidence struct {
 }
 
 func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error) {
+	return v.verify(ctx, req, nil)
+}
+
+// RecordScopedPass puts a successful combined scoped check through the verifier's evidence and cache path.
+func RecordScopedPass(ctx context.Context, casRoot string, req VerifyRequest, result RunCommandResult) {
+	req.Check.ID = domain.ScopedCheckID
+	req.ReuseScoped = true
+	v := commandVerifier{casRoot: casRoot}
+	_, _ = v.verify(ctx, req, &result)
+}
+
+func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, completed *RunCommandResult) (VerifyResult, error) {
 	if err := ctx.Err(); err != nil {
 		return VerifyResult{}, err
 	}
@@ -101,14 +113,16 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	// pre-merge tree re-verified post-merge, or a re-verify after a no-op rebase.
 	// Mutation and fail_on_base checks run two legs against two different trees and
 	// are not covered.
-	// The scoped check is judged by re-running, so it never reuses a recorded result. A
-	// bundle has no Git tree of its own: a .git directory in it says nothing about its files.
-	isPlainProbe := req.Unavailable == "" && req.Check.Kind != domain.CheckMutation && !(req.Check.Kind == domain.CheckProbe && req.Check.FailOnBase) &&
-		req.Check.ID != domain.ScopedCheckID && !req.Bundle
+	// A declared scoped check reuses a pass that tested at least its packages; without a
+	// package to test there is nothing to reuse. A bundle has no Git tree of its own: a .git
+	// directory in it says nothing about its files.
+	scoped := req.Check.ID == domain.ScopedCheckID
+	reusable := req.Unavailable == "" && req.Check.Kind != domain.CheckMutation && !(req.Check.Kind == domain.CheckProbe && req.Check.FailOnBase) &&
+		(!scoped || req.ReuseScoped && req.Check.Spec != domain.ScopedCheckSpec) && !req.Bundle
 	var probeTree string
-	if isPlainProbe {
+	if reusable {
 		probeTree = probeTreeSHA(ctx, req.Worktree)
-		if cached, ok := reusedProbeResult(v.casRoot, probeTree, req.Check.Spec); ok {
+		if cached, ok := reusedProbeResult(v.casRoot, probeTree, req.Check.Spec, scoped); ok {
 			return cached, nil
 		}
 	}
@@ -126,7 +140,13 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	case req.Check.Kind == domain.CheckProbe && req.Check.FailOnBase:
 		evidence.Result, evidence.FailOnBase = v.verifyFailOnBase(ctx, req, env)
 	default:
-		cmdRes, runErr := req.runCommand(ctx, req.Worktree, env, req.Check.Spec)
+		var cmdRes RunCommandResult
+		var runErr error
+		if completed == nil {
+			cmdRes, runErr = req.runCommand(ctx, req.Worktree, env, req.Check.Spec)
+		} else {
+			cmdRes = *completed
+		}
 		if ctx.Err() != nil {
 			return VerifyResult{Result: domain.VerificationInconclusive}, ctx.Err()
 		}
@@ -171,8 +191,8 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	// Only a pass is cached. A failure or an inconclusive run may come from the check
 	// script, which can live outside the tree and be repaired later, so the retry that
 	// L0 grants a failed check must run the command again.
-	if isPlainProbe && probeTree != "" && evidence.Result == domain.VerificationPass {
-		recordProbeResult(v.casRoot, probeTree, req.Check.Spec, evidence.Result, art)
+	if reusable && probeTree != "" && evidence.Result == domain.VerificationPass {
+		recordProbeResult(v.casRoot, probeTree, req.Check.Spec, scoped, evidence.Result, art)
 	}
 	result := VerifyResult{Result: evidence.Result, Evidence: []domain.Artifact{art}, Regression: regression}
 	if req.Unavailable == "" {
@@ -523,9 +543,11 @@ func goTestSelectedNoTests(stdout string) bool {
 	return true
 }
 
-// probeCacheEntry is the recorded outcome of a plain probe run, keyed by (tree,
-// command) in probeCachePath (SPEC §4, requirement 2).
+// probeCacheEntry is the recorded outcome of a probe run (SPEC §4, requirement 2): one file at
+// probeCachePath for a plain probe, one in a directory there for each run of the scoped check
+// on a tree, where Spec names the tested packages.
 type probeCacheEntry struct {
+	Spec     string                    `json:"spec,omitempty"`
 	Result   domain.VerificationResult `json:"result"`
 	Artifact domain.Artifact           `json:"artifact"`
 }
@@ -551,43 +573,63 @@ func probeTreeSHA(ctx context.Context, worktree string) string {
 	return strings.TrimSpace(tree)
 }
 
-// reusedProbeResult looks up a prior result for this exact (tree, command) pair. A
-// hit returns the originally recorded evidence artifact with ReusedFrom set to its
-// hash, so the receipt records the reuse (SPEC §4, requirement 2) without the
-// command running again. Only a pass is reused: a failure may be a script defect
-// that has since been repaired, so entries stored as failures by earlier versions
-// are ignored.
-func reusedProbeResult(casRoot, tree, spec string) (VerifyResult, bool) {
+// reusedProbeResult looks up a prior result for this exact (tree, command) pair, or for the
+// scoped check one on this tree whose run tested every package that spec names. A hit returns
+// the originally recorded evidence artifact with ReusedFrom set to its hash, so the receipt
+// records the reuse (SPEC §4, requirement 2) without the command running again. Only a pass
+// is reused: a failure may be a script defect that has since been repaired, so entries stored
+// as failures by earlier versions are ignored.
+func reusedProbeResult(casRoot, tree, spec string, scoped bool) (VerifyResult, bool) {
 	if casRoot == "" || tree == "" {
 		return VerifyResult{}, false
 	}
-	raw, err := os.ReadFile(probeCachePath(casRoot, tree, spec))
-	if err != nil {
-		return VerifyResult{}, false
+	paths := []string{probeCachePath(casRoot, tree, spec)}
+	if scoped {
+		dir := probeCachePath(casRoot, tree, domain.ScopedCheckSpec)
+		files, _ := os.ReadDir(dir)
+		paths = nil
+		for _, file := range files {
+			paths = append(paths, filepath.Join(dir, file.Name()))
+		}
 	}
-	var entry probeCacheEntry
-	if json.Unmarshal(raw, &entry) != nil || entry.Artifact.SHA256 == "" || entry.Result != domain.VerificationPass {
-		return VerifyResult{}, false
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		var entry probeCacheEntry
+		if err != nil || json.Unmarshal(raw, &entry) != nil || entry.Artifact.SHA256 == "" || entry.Result != domain.VerificationPass ||
+			scoped && !coversPackages(entry.Spec, spec) {
+			continue
+		}
+		return VerifyResult{
+			Result:     entry.Result,
+			Evidence:   []domain.Artifact{entry.Artifact},
+			ReusedFrom: entry.Artifact.SHA256,
+		}, true
 	}
-	return VerifyResult{
-		Result:     entry.Result,
-		Evidence:   []domain.Artifact{entry.Artifact},
-		ReusedFrom: entry.Artifact.SHA256,
-	}, true
+	return VerifyResult{}, false
+}
+
+// coversPackages reports whether the go test command passed names every package of spec.
+func coversPackages(passed, spec string) bool {
+	tested := strings.Fields(passed)
+	return !slices.ContainsFunc(strings.Fields(spec), func(pkg string) bool { return !slices.Contains(tested, pkg) })
 }
 
 // recordProbeResult stores a fresh probe result for reuse by a later verify of the
-// same (tree, command) pair. Best-effort: a write failure only costs a future reuse,
+// same tree. Best-effort: a write failure only costs a future reuse,
 // never the already-computed and already-stored result this call is given.
-func recordProbeResult(casRoot, tree, spec string, result domain.VerificationResult, artifact domain.Artifact) {
+func recordProbeResult(casRoot, tree, spec string, scoped bool, result domain.VerificationResult, artifact domain.Artifact) {
 	if casRoot == "" || tree == "" {
 		return
 	}
-	raw, err := json.Marshal(probeCacheEntry{Result: result, Artifact: artifact})
+	entry, path := probeCacheEntry{Result: result, Artifact: artifact}, probeCachePath(casRoot, tree, spec)
+	if scoped {
+		entry.Spec = spec
+		path = filepath.Join(probeCachePath(casRoot, tree, domain.ScopedCheckSpec), string(artifact.SHA256))
+	}
+	raw, err := json.Marshal(entry)
 	if err != nil {
 		return
 	}
-	path := probeCachePath(casRoot, tree, spec)
 	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
 		return
 	}

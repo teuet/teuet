@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 // processStartTime reads pid's kernel-reported start time (clock ticks since boot)
@@ -39,19 +38,8 @@ func processStartTime(pid int) (uint64, bool) {
 	return v, true
 }
 
-// tempDirOf returns the TMPDIR a process was started with, or "".
-func tempDirOf(pid string) string {
-	env, _ := os.ReadFile("/proc/" + pid + "/environ")
-	for entry := range strings.SplitSeq(string(env), "\x00") {
-		if dir, ok := strings.CutPrefix(entry, "TMPDIR="); ok {
-			return dir
-		}
-	}
-	return ""
-}
-
-// rootProcesses finds the processes that run in one of roots, were started from it or have their
-// TMPDIR there. It reads kernel-resolved cwd and exe links, including unlinked paths.
+// rootProcesses finds the processes that run in one of roots or were started from it. It reads
+// kernel-resolved cwd and exe links, including unlinked paths.
 func rootProcesses(roots []string) ([]RootProcess, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -65,7 +53,7 @@ func rootProcesses(roots []string) ([]RootProcess, error) {
 		}
 		cwd, _ := os.Readlink("/proc/" + e.Name() + "/cwd")
 		exe, _ := os.Readlink("/proc/" + e.Name() + "/exe")
-		for _, path := range []string{cwd, exe, tempDirOf(e.Name())} {
+		for _, path := range []string{cwd, exe} {
 			if path == "" {
 				continue
 			}
@@ -83,18 +71,4 @@ func rootProcesses(roots []string) ([]RootProcess, error) {
 		}
 	}
 	return found, nil
-}
-
-func killRootProcesses(roots ...string) {
-	processes, _ := rootProcesses(roots)
-	for _, p := range processes {
-		// Verify the path again immediately before signalling to avoid acting on a stale scan.
-		now, _ := rootProcesses([]string{p.Path})
-		for _, current := range now {
-			if current.PID == p.PID {
-				_ = syscall.Kill(p.PID, syscall.SIGKILL)
-				break
-			}
-		}
-	}
 }

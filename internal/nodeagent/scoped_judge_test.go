@@ -217,9 +217,9 @@ func TestScopedCheckJudgesPackagesSeparately(t *testing.T) {
 	}
 }
 
-// The scoped check is judged by running, never by reusing a result recorded for the same
-// tree and command: only an untracked file differs between the two verifies.
-func TestScopedCheckNeverReusesRecordedResult(t *testing.T) {
+// An undeclared scoped check is judged by running, never by reusing a result recorded for the
+// same tree and command: only an untracked file differs between the two verifies.
+func TestUndeclaredScopedCheckNeverReusesRecordedResult(t *testing.T) {
 	guarded := "package a\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestIt(t *testing.T) {\n" +
 		"\tif _, err := os.Stat(\"fail.marker\"); err == nil {\n\t\tt.Fatal(\"marked\")\n\t}\n}\n"
 	f := newScopedFixture(t,

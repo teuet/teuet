@@ -1210,8 +1210,8 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 	return receipt, nil
 }
 
-// executeRun does the work of a run of any role in a temporary directory of its own, which is
-// gone with everything in it when executeRun returns (SPEC §9.11).
+// executeRun does the work of a run of any role in a temporary directory of its own. When it
+// returns, the processes of the run have ended and the directory is gone (SPEC §9.11).
 func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) (receipt kernel.RunReceipt) {
 	dir, err := makeRunDir(run)
 	if err != nil {
@@ -1219,9 +1219,10 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 		setZeroCost(&receipt)
 		return receipt
 	}
-	defer a.recordActiveRun(run, dir)()
-	defer removeRunDir(dir, run.ID)
-	ctx = merge.WithTempDir(ctx, filepath.Join(shortRunDir(dir), runTempName))
+	entry, mark := plugin.NewMark(os.Environ())
+	defer a.recordActiveRun(run, dir, mark)()
+	defer endRun(dir, run.ID, mark)
+	ctx = merge.WithMark(merge.WithTempDir(ctx, filepath.Join(shortRunDir(dir), runTempName)), entry)
 	switch run.Role {
 	case domain.RunWorker:
 		return a.executeWorkerRun(ctx, run, pull)
@@ -1469,7 +1470,7 @@ func (a *agent) recordAdapterRun(rt plugin.Runtime, run domain.Run) func() {
 // every run whenever the registry is enabled, since it exists purely for display and
 // does not depend on process introspection. The returned func removes the row again;
 // call it once the run has ended so attach and `node runs` can tell.
-func (a *agent) recordActiveRun(run domain.Run, tempDir string) func() {
+func (a *agent) recordActiveRun(run domain.Run, tempDir, mark string) func() {
 	if a.activeRuns == nil {
 		return func() {}
 	}
@@ -1485,7 +1486,7 @@ func (a *agent) recordActiveRun(run domain.Run, tempDir string) func() {
 	}
 	row := ActiveRun{
 		RunID: run.ID, DossierID: dossierID, Role: string(run.Role), Runtime: run.Runtime, LeasedAt: leasedAt,
-		NodePID: nodePID, NodeStartTime: nodeStart, TempDir: tempDir,
+		NodePID: nodePID, NodeStartTime: nodeStart, TempDir: tempDir, Mark: mark,
 	}
 	if err := a.activeRuns.record(row); err != nil {
 		return func() {}
@@ -1732,13 +1733,6 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	defer stream.Close()
 
 	tmpDir := merge.TempDir(ctx)
-	if manager, ok := a.worktrees.(*gitWorktreeManager); ok && manager.baseDir != "" {
-		base, _ := filepath.Abs(manager.baseDir)
-		path, _ := filepath.Abs(wt.Path)
-		if wt.Path != "" && pathWithinDir(path, base) {
-			defer killRootProcesses(path)
-		}
-	}
 	if hash := pull.ReviewedSHA256s[""]; hash != "" {
 		prompt += a.earlierBundle(ctx, hash, tmpDir)
 	}
@@ -1770,7 +1764,11 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 
 	poolID := cmp.Or(run.PoolID, spec.PoolID)
-	env := map[string]string{"TMPDIR": tmpDir, "GOTMPDIR": tmpDir}
+	env := make(map[string]string)
+	for _, entry := range merge.CommandEnv(ctx) {
+		key, value, _ := strings.Cut(entry, "=")
+		env[key] = value
+	}
 	maps.Copy(env, a.cpuEnv())
 	setDefaultEnv(env, "GIT_TERMINAL_PROMPT", "0")
 	a.mu.Lock()
@@ -2853,6 +2851,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			IntentRev:      run.IntentRev,
 			DeliverySHA256: payload.DeliverySHA256,
 			Check:          check,
+			ReuseScoped:    declaredScope,
 			Worktree:       worktreePath,
 			Bundle:         payload.BundleSHA256 != "",
 			BaseOID:        checkBaseOID,
@@ -3125,6 +3124,12 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 
 	candidate := batch.Candidates[0]
 	candidate.TargetRef = batch.TargetRef
+	ctx = context.WithValue(ctx, scopedPassKey{}, func(ctx context.Context, dir, spec string, result plugin.RunCommandResult) {
+		plugin.RecordScopedPass(ctx, a.cfg.CASRoot, plugin.VerifyRequest{
+			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: candidate.DossierID, IntentRev: run.IntentRev,
+			DeliverySHA256: payload.DeliverySHA256, Worktree: dir, Check: domain.Check{Spec: spec},
+		}, result)
+	})
 	res, execErr := a.mergeRunner.Execute(ctx, repoRoot, run.ID, run.LeaseEpoch, batch.RepoID, candidate)
 	a.stopServingUnprotected(ctx, payload.RepoID, repoRoot, execErr)
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}

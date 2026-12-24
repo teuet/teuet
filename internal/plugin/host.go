@@ -57,7 +57,7 @@ func (h *host) StartRuntime(ctx context.Context, command string, args ...string)
 	if strings.TrimSpace(command) == "" {
 		return nil, errors.New("runtime command is required")
 	}
-	cmd := detachedCommand("", append(MergeEnv(nil, nil), merge.TempEnv(ctx)...), command, args...)
+	cmd := detachedCommand("", append(MergeEnv(nil, nil), merge.CommandEnv(ctx)...), command, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("runtime stdin pipe: %w", err)

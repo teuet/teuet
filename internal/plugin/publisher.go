@@ -162,8 +162,10 @@ func (p *CommandPublisher) exchange(ctx context.Context, req PublisherRequest) (
 		ctx, cancel = context.WithTimeout(ctx, publisherDeadline)
 		defer cancel()
 	}
+	env := MergeEnv(nil, nil)
+	mark, _ := NewMark(env) // a query comes without a run
 	var reply PublisherReply
-	err := ExchangeDetachedCommand(ctx, "", MergeEnv(nil, nil), func(stdin io.WriteCloser, stdout io.Reader) error {
+	err := ExchangeDetachedCommand(ctx, "", append(env, mark), func(stdin io.WriteCloser, stdout io.Reader) error {
 		limit := publisherReplyLimit
 		bounded := &io.LimitedReader{R: stdout, N: int64(limit + 1)}
 		out := bufio.NewReader(bounded)
