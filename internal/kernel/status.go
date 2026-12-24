@@ -330,7 +330,6 @@ func runMessages(rows []domain.AuditRow) map[domain.ID]string {
 
 var (
 	terminalCodes  = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
-	blockingMark   = regexp.MustCompile(`\bP[01]\b.*\pL{3}`)
 	paragraphBreak = regexp.MustCompile(`\n\s*\n`)
 )
 
@@ -341,11 +340,10 @@ func reasonText(text string) string {
 	return domain.Clip(strings.Join(words, " "), domain.ReasonMax)
 }
 
-// findingTitle is the first line of a review that names a P0 or P1 finding, else its first line.
-func findingTitle(review string) string {
-	lines := strings.Split(strings.TrimSpace(review), "\n")
-	at := max(0, slices.IndexFunc(lines, blockingMark.MatchString))
-	return strings.ReplaceAll(strings.TrimLeft(lines[at], "#*-> \t"), "**", "")
+// findingTitle is the first line of the reason of a rejection.
+func findingTitle(reason string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(reason), "\n")
+	return strings.ReplaceAll(strings.TrimLeft(line, "#*-> \t"), "**", "")
 }
 
 // conclusion is what a stopped run said last: its close-out when it wrote one, else its last paragraph.

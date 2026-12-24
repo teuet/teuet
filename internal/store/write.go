@@ -700,7 +700,8 @@ func (t *ledgerTx) InsertVerdict(ctx context.Context, d domain.Verdict, e domain
 	return t.insertRecord(ctx, e, domain.EntityVerdict, d.ID, "verdicts", verdictColumns,
 		d.ID, d.ArtifactSHA256, d.DossierID, d.IntentRev, d.Decision, d.Severity, d.Reason, nullString(d.ProductionScenario),
 		d.Provenance, d.Principal.ID, d.Principal.Kind, d.OnBehalfOf, nullString(d.SourceMsgID), nullString(d.Quote),
-		nullString(d.GrantRef), d.SpotChecked, unixMicro(d.DeniedAt), d.Unsolicited, d.IdempotencyKey, d.CreatedAt.UnixMicro())
+		nullString(d.GrantRef), d.SpotChecked, unixMicro(d.DeniedAt), d.Unsolicited, d.IdempotencyKey, d.CreatedAt.UnixMicro(),
+		jsonColumn{value: d.Findings, nullable: true})
 }
 
 func askValues(d domain.Ask) []any {

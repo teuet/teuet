@@ -121,7 +121,7 @@ func (r *referenceRuntime) Start(_ context.Context, req plugin.StartRequest, emi
 	case domain.RunReviewer:
 		output = "spec/api.md:1 is right.\nReview-Disposition: approve"
 		if domain.ID(req.Env["TEUET_DOSSIER_ID"]) == r.child {
-			output = "delivery.txt:1, 1-checkout/delivery.txt:1 and 2-checkout/delivery.txt:1 are wrong.\nReview-Disposition: request_changes"
+			output = "Finding: ordinary | goal_unmet | 1 | delivery.txt:1, 1-checkout/delivery.txt:1 and 2-checkout/delivery.txt:1 | the text is wrong\nReview-Disposition: request_changes"
 		}
 	case domain.RunCoordinator:
 		var pack struct {

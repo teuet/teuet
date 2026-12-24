@@ -63,7 +63,18 @@ func dispositionReceipt(t *testing.T, run domain.Run, hash domain.Hash, decision
 	req := RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded}
 	raw := []byte(`{"Review":{"ArtifactSHA256":"` + string(hash) + `","Decision":"` + string(decision) + `"}}`)
 	check(t, json.Unmarshal(raw, &req))
+	if decision == domain.DecisionReject {
+		req.Review.Findings = findings("pkg/example.go:1 is wrong")
+	}
 	return req
+}
+
+// findings returns one blocking finding for each scenario.
+func findings(scenarios ...string) (out []domain.ReviewFinding) {
+	for _, scenario := range scenarios {
+		out = append(out, domain.ReviewFinding{Location: "pkg/example.go:12", Reach: domain.ReachOrdinary, Effect: domain.EffectFails, FixLines: ptr(2), Scenario: scenario})
+	}
+	return out
 }
 
 func TestReviewRejectionReasonReachesRework(t *testing.T) {
@@ -74,15 +85,15 @@ func TestReviewRejectionReasonReachesRework(t *testing.T) {
 		PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"strong"}, OK: true,
 	}))(t)
 	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
-	const reason = "pkg/example.go:12 drops alice's input.\npkg/example.go:24 logs bob@example.invalid."
-	const findings = "pkg/example.go:12 drops alice's input.\npkg/example.go:24 logs [REDACTED_EMAIL]."
+	const facts = " (pkg/example.go:12; ordinary, fails, fix_lines 2)"
+	const reason = "Alice's input is dropped" + facts + "\nThe log shows [REDACTED_EMAIL]" + facts
 	req := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionReject)
-	req.Review.Reason = reason
+	req.Review.Findings = findings("Alice's input is dropped", "The log shows bob@example.invalid")
 	req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "synthetic review transcript")}
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 	d = ff.dossier(d.ID)
 	equal(t, "review block waits on L2", d.WaitingOn, domain.WaitL2)
-	equal(t, "redacted reject reason in approach", d.Approach, "Reviewer requested changes:\n"+findings)
+	equal(t, "redacted reject reason in approach", d.Approach, "Reviewer requested changes:\n"+reason)
 
 	ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow)
 	check(t, ff.svc.Sweep(ctx))
@@ -95,12 +106,12 @@ func TestReviewRejectionReasonReachesRework(t *testing.T) {
 
 	res := unwrap(ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
 		RunID: coordinator.Run.ID, LeaseEpoch: coordinator.Run.LeaseEpoch,
-		Decision: domain.CoordinatorDecision{DossierID: d.ID, BaseRev: d.Rev, Decision: domain.CoordPatch, Brief: findings},
+		Decision: domain.CoordinatorDecision{DossierID: d.ID, BaseRev: d.Rev, Decision: domain.CoordPatch, Brief: reason},
 	}))(t)
 	equal(t, "coordinator decision applied", res.Applied, true)
 	check(t, ff.svc.Sweep(ctx))
 	worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
-	if !strings.Contains(worker.Brief, findings) {
+	if !strings.Contains(worker.Brief, reason) {
 		t.Fatalf("worker brief missing findings: %q", worker.Brief)
 	}
 }
@@ -148,7 +159,6 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 			} else {
 				equal(t, "missing conclusion keeps delivery pending", ff.dossier(d.ID).State, domain.DossierDelivered)
 			}
-			equal(t, "receipt without reason keeps approach", ff.dossier(d.ID).Approach, d.Approach)
 		})
 	}
 	for _, tc := range []struct {
@@ -238,7 +248,7 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 		})
 	}
 
-	t.Run("blocking finding after enqueue", func(t *testing.T) {
+	t.Run("changes requested after enqueue", func(t *testing.T) {
 		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 		review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		req := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionApprove)
@@ -248,9 +258,8 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 		completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
 		unwrap(ff.svc.RecordVerdict(t.Context(), actorFor(*review.Run), VerdictRequest{
 			DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: commit.SHA256,
-			Decision: domain.DecisionReject, Severity: ptr(domain.SeverityP1),
-			ProductionScenario: "the synthetic input reaches the affected branch",
-			Provenance:         domain.VerdictAgent, IdempotencyKey: "late-finding",
+			Decision: domain.DecisionModify, Reason: "the synthetic input reaches the affected branch",
+			Provenance: domain.VerdictAgent, IdempotencyKey: "late-request",
 		}))(t)
 		pull := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 		equal(t, "pending merge held", pull.Leased, false)
@@ -282,22 +291,12 @@ func TestApprovedAndExemptDeliveryPublication(t *testing.T) {
 				if len(v) != 1 || v[0].Principal.ID != review.Run.ID || v[0].Decision != domain.DecisionApprove {
 					t.Fatalf("review verdicts = %+v", v)
 				}
-				// Concrete P2/P3 findings and a P1 without a scenario remain advisory.
-				for _, severity := range []*domain.Severity{ptr(domain.SeverityP2), ptr(domain.SeverityP3), ptr(domain.SeverityP1), nil} {
-					scenario := "a synthetic production case"
-					key := "no-severity"
-					if severity != nil {
-						key = string(*severity)
-						if *severity == domain.SeverityP1 {
-							scenario = ""
-						}
-					}
-					unwrap(ff.svc.RecordVerdict(t.Context(), actorFor(*review.Run), VerdictRequest{
-						DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: commit.SHA256,
-						Decision: domain.DecisionReject, Severity: severity, ProductionScenario: scenario,
-						Provenance: domain.VerdictAgent, IdempotencyKey: key,
-					}))(t)
-				}
+				// A remark beside the review's own conclusion blocks nothing, whatever its grade.
+				unwrap(ff.svc.RecordVerdict(t.Context(), actorFor(*review.Run), VerdictRequest{
+					DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: commit.SHA256,
+					Decision: domain.DecisionReject, Severity: ptr(domain.SeverityP1), ProductionScenario: "a synthetic production case",
+					Provenance: domain.VerdictAgent, IdempotencyKey: "remark",
+				}))(t)
 			}
 			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 			noMerge := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)

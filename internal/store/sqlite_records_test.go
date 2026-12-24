@@ -74,7 +74,8 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 		Decision: domain.DecisionModify, Severity: ptr(domain.SeverityP2), Reason: "Improve the example", ProductionScenario: "Example failure",
 		Provenance: domain.VerdictHumanRelayed, Principal: domain.Principal{ID: "l3-1", Kind: domain.PrincipalL3},
 		OnBehalfOf: &human, SourceMsgID: "source-1", Quote: "Improve the example", SpotChecked: true,
-		DeniedAt: &later, Unsolicited: true, IdempotencyKey: "verdict-key", CreatedAt: testTime}
+		DeniedAt: &later, Unsolicited: true, IdempotencyKey: "verdict-key", CreatedAt: testTime,
+		Findings: []domain.ReviewFinding{{Location: "example.go:1", Reach: domain.ReachOrdinary, Effect: domain.EffectFails, FixLines: ptr(0), Scenario: "alice gets an error", Blocks: true}}}
 	ask := domain.Ask{ID: "ask-b", Kind: domain.AskFieldAcceptance, Addressee: human,
 		DossierIDs: []domain.ID{z.ID, d.ID}, RootCauseKey: "check:example", Question: "Choose an option",
 		Options: []string{"ship", "revise"}, Deadline: later, TimeoutDefault: domain.TimeoutKeepWaiting,

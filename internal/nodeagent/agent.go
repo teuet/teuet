@@ -1687,6 +1687,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		}
 	}
 	defer killRootProcesses(cleanupRoots...)
+	if hash := pull.ReviewedSHA256s[""]; hash != "" {
+		prompt += a.earlierBundle(ctx, hash, tmpDir)
+	}
 	sandbox := plugin.Sandbox{Worktree: wt.Path, Network: false, ExtraWritable: []string{tmpDir}}
 	if (!readOnly || isShadow) && wt.CommonGitDir != "" && !pathWithinDir(wt.CommonGitDir, wt.Path) {
 		sandbox.ExtraWritable = append(sandbox.ExtraWritable, wt.CommonGitDir)
@@ -1802,8 +1805,10 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, SessionID: sessionID,
 		CWD: wt.Path, Prompt: prompt, Model: model, NamedModel: pull.NamedModel, Tier: tier, Effort: run.Effort, Sandbox: sandbox, Env: env,
 	}
-	if run.Role == domain.RunReviewer && !pull.DesignReview && !run.CommentReview() &&
-		slices.Contains(rt.Handshake().Capabilities, plugin.CapabilityStructuredOutput) {
+	// Only the review of a delivery is judged by the facts of its findings. The review of a design,
+	// blind samples, rules and comments end with the disposition their brief asks for.
+	judged := liveReview && !pull.DesignReview && !run.CommentReview() && !run.SampleReview() && run.RuleReview() == ""
+	if judged && slices.Contains(rt.Handshake().Capabilities, plugin.CapabilityStructuredOutput) {
 		startReq.OutputSchema = reviewOutputSchema
 	}
 
@@ -2037,15 +2042,37 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	settle(execErr)
 
 	output := strings.Join(outputChunks, "\n")
-	// A meta run whose final message holds no JSON of the expected shape slipped on format,
-	// not judgment: ask once more for only the JSON, resuming the run's own session when the
-	// adapter reported one (else a fresh start with the same brief), before the run fails.
+	parseReview := func() *kernel.ReviewDisposition {
+		return ParseReview(strings.ReplaceAll(output, wt.Path+"/", ""),
+			json.RawMessage(strings.ReplaceAll(string(structuredOutput), wt.Path+"/", "")), pull.DesignReview)
+	}
+	followUp, firstReview := "", ""
+	// A review without a disposition states nothing to complete; fields that cannot be read do.
+	lacksFacts := func() bool {
+		review := parseReview()
+		if review == nil {
+			return len(structuredOutput) > 0 || followUp != ""
+		}
+		_, _, ok := domain.JudgeReview(review.Decision, review.Findings)
+		return !ok
+	}
+	if receipt.Outcome == domain.RunSucceeded && !isShadow {
+		if errors.Is(checkMetaOutput(run.Role, brief, output), errOutputFormat) {
+			followUp = outputFormatFollowUp
+		} else if judged && lacksFacts() {
+			followUp, firstReview = reviewFactsFollowUp, output+"\n"+string(structuredOutput)+"\n"
+		}
+	}
+	// A meta run whose final message holds no JSON of the expected shape, or a review without the
+	// facts of its findings, slipped on format, not judgment: ask once more for that, resuming the
+	// run's own session when the adapter reported one (else a fresh start with the same brief),
+	// before the run fails.
 	// The follow-up stays inside this run and lease, so it adds no attempt and no rework.
-	if receipt.Outcome == domain.RunSucceeded && !isShadow && errors.Is(checkMetaOutput(run.Role, brief, output), errOutputFormat) {
+	if followUp != "" {
 		retry := startReq
-		retry.SessionID, retry.Prompt = receipt.SessionID, outputFormatFollowUp
+		retry.SessionID, retry.Prompt = receipt.SessionID, followUp
 		if retry.SessionID == "" {
-			retry.Prompt = prompt + "\n\n" + outputFormatFollowUp
+			retry.Prompt = prompt + "\n\n" + followUp
 		}
 		if receipt.UsageScope != domain.UsageScopeSession || retry.SessionID == "" {
 			retryParts = new(receipt.TokenParts)
@@ -2057,9 +2084,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				baseCost = *receipt.Cost
 			}
 		}
-		outputChunks, exitCode, rtErr = nil, 0, nil
-		tee.writeLine("teuet: output did not decode; asking once for only the JSON")
-		stream.writeLine("teuet: output did not decode; asking once for only the JSON")
+		outputChunks, structuredOutput, exitCode, rtErr = nil, nil, 0, nil
+		tee.writeLine("teuet: the answer is incomplete; asking once for what is missing")
+		stream.writeLine("teuet: the answer is incomplete; asking once for what is missing")
 		execErr = execute(retry)
 		if context.Cause(ctx) == errRunEnded {
 			receipt.Outcome = domain.RunCancelled
@@ -2084,16 +2111,19 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	case run.Role == domain.RunReviewer && receipt.Outcome == domain.RunSucceeded:
 		// An unavailable checkout is an environment retry. Missing citations
 		// are a failed review of the supplied delivery.
-		reviewText := strings.TrimSpace(output + "\n" + string(structuredOutput))
+		reviewText := strings.TrimSpace(firstReview + output + "\n" + string(structuredOutput))
 		switch {
 		case reviewerReportsNoDelivery(reviewText):
 			failReceipt(&receipt, plugin.ErrorEnvironment, "reviewer reported it could not see the delivery")
+		case judged && lacksFacts():
+			failReceipt(&receipt, plugin.ErrorEnvironment, domain.ReviewFactsMissing)
 		case !pull.DesignReview && !run.CommentReview() && !reviewCitesChangedFile(reviewText, pull.ChangedPaths, slices.Collect(maps.Values(pull.RepoDirs))...):
 			failReceipt(&receipt, plugin.ErrorFailure, "review cites no file:line location in a file the delivery changed")
 		default:
-			answer := strings.ReplaceAll(output, wt.Path+"/", "")
-			structured := json.RawMessage(strings.ReplaceAll(string(structuredOutput), wt.Path+"/", ""))
-			review := ParseReview(answer, structured, pull.DesignReview)
+			review := parseReview()
+			if judged && review != nil {
+				review.Decision, _, _ = domain.JudgeReview(review.Decision, review.Findings)
+			}
 			if review != nil {
 				if left := unnamed(strings.ReplaceAll(reviewText, wt.Path+"/", ""), exposed); review.Decision == domain.DecisionApprove && len(left) > 0 {
 					review = nil // a review without a conclusion runs again
@@ -2106,7 +2136,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				review.ArtifactSHA256 = pull.ReviewArtifact
 				receipt.Review = review
 				if run.CommentReview() {
-					readCommentReview(answer, receipt.Review)
+					readCommentReview(strings.ReplaceAll(output, wt.Path+"/", ""), receipt.Review)
 				}
 			}
 		}
@@ -3047,11 +3077,11 @@ func failReceipt(receipt *kernel.RunReceipt, class plugin.ErrorClass, format str
 
 const reviewReasonLimit = 4000
 
-var reviewOutputSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"required":["disposition","findings","conclusion"],"properties":{"disposition":{"type":"string","enum":["approve","request_changes"]},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["location","severity","scenario","summary"],"properties":{"location":{"type":"string"},"severity":{"type":"string","enum":["P0","P1","P2","P3"]},"scenario":{"type":"string"},"summary":{"type":"string"}}}},"conclusion":{"type":"string"}}}`)
+var reviewOutputSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"required":["disposition","findings","conclusion"],"properties":{"disposition":{"type":"string","enum":["approve","request_changes"]},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["location","reach","effect","fix_lines","scenario"],"properties":{"location":{"type":"string"},"reach":{"type":"string","enum":["ordinary","unusual"]},"effect":{"type":"string","enum":["goal_unmet","fails","data_or_security","other"]},"fix_lines":{"type":"integer"},"scenario":{"type":"string"}}}},"conclusion":{"type":"string"}}}`)
 
 // ParseReview extracts a reviewer's conclusion from one source: structured JSON output
-// when present (without scanning text for markers), or the Review-Disposition marker lines
-// otherwise. Long reasons and conclusions are cut from the middle after reading the result.
+// when present (without scanning text for markers), or the Finding and Review-Disposition
+// lines otherwise. Long reasons and conclusions are cut from the middle after reading the result.
 func ParseReview(output string, structured json.RawMessage, allowGoalWrong ...bool) *kernel.ReviewDisposition {
 	if raw := strings.TrimSpace(string(structured)); raw != "" {
 		return parseStructuredReview([]byte(raw), allowGoalWrong...)
@@ -3065,7 +3095,36 @@ func ParseReview(output string, structured json.RawMessage, allowGoalWrong ...bo
 	if decision == "" {
 		return nil
 	}
-	return &kernel.ReviewDisposition{Decision: decision, Reason: reason, FindingAnswers: answers(output, "Finding-Answer")}
+	review := &kernel.ReviewDisposition{Decision: decision, Findings: findingLines(reason), FindingAnswers: answers(output, "Finding-Answer")}
+	if decision != domain.DecisionApprove {
+		review.Reason = plugin.CutMiddle(reason, reviewReasonLimit)
+	}
+	return review
+}
+
+// findingLines reads the lines "Finding: reach | effect | fix_lines | location | scenario" of a
+// review. A line that lacks some of them gives a finding that lacks them too.
+func findingLines(text string) []domain.ReviewFinding {
+	var out []domain.ReviewFinding
+	for _, line := range strings.Split(text, "\n") {
+		value, ok := strings.CutPrefix(strings.TrimLeft(line, "-*` \t"), "Finding:")
+		if !ok {
+			continue
+		}
+		parts := strings.SplitN(value, "|", 5)
+		parts = append(parts, make([]string, 5-len(parts))...)
+		for i := range parts {
+			parts[i] = strings.Trim(parts[i], "*` \t\r")
+		}
+		f := domain.ReviewFinding{
+			Reach: domain.FindingReach(parts[0]), Effect: domain.FindingEffect(parts[1]), Location: parts[3], Scenario: parts[4],
+		}
+		if n, err := strconv.Atoi(parts[2]); err == nil {
+			f.FixLines = &n
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 func stripJSONFence(s string) string {
@@ -3078,7 +3137,7 @@ func stripJSONFence(s string) string {
 func parseStructuredReview(raw []byte, allowGoalWrong ...bool) *kernel.ReviewDisposition {
 	var payload struct {
 		Disposition string                 `json:"disposition"`
-		Findings    []kernel.ReviewFinding `json:"findings"`
+		Findings    []domain.ReviewFinding `json:"findings"`
 		Conclusion  string                 `json:"conclusion"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
@@ -3101,20 +3160,13 @@ func parseStructuredReview(raw []byte, allowGoalWrong ...bool) *kernel.ReviewDis
 	}
 	conclusion, _ := domain.RedactText(strings.TrimSpace(payload.Conclusion))
 	conclusion = plugin.CutMiddle(conclusion, reviewReasonLimit)
-	findings := make([]kernel.ReviewFinding, 0, len(payload.Findings))
+	findings := make([]domain.ReviewFinding, 0, len(payload.Findings))
 	var reasonLines []string
-	validSev := []domain.Severity{"", domain.SeverityP0, domain.SeverityP1, domain.SeverityP2, domain.SeverityP3}
 	for _, f := range payload.Findings {
-		if !slices.Contains(validSev, f.Severity) {
-			return nil
-		}
 		f.Location, _ = domain.RedactText(strings.TrimSpace(f.Location))
 		f.Scenario, _ = domain.RedactText(strings.TrimSpace(f.Scenario))
-		f.Summary, _ = domain.RedactText(strings.TrimSpace(f.Summary))
 		findings = append(findings, f)
-		if parts := strings.Join(slices.DeleteFunc([]string{string(f.Severity), f.Location, f.Scenario, f.Summary}, func(s string) bool { return s == "" }), " "); parts != "" {
-			reasonLines = append(reasonLines, parts)
-		}
+		reasonLines = append(reasonLines, f.Text())
 	}
 	out := &kernel.ReviewDisposition{Decision: decision, Conclusion: conclusion, Findings: findings, FindingAnswers: answers(payload.Conclusion, "Finding-Answer")}
 	if decision == domain.DecisionReject || decision == domain.DecisionModify {
@@ -3178,7 +3230,8 @@ func (a *agent) attachDesignArtifact(text string, receipt *kernel.RunReceipt) {
 	})
 }
 
-// reviewDecision accepts matching dispositions ending the reviewer output.
+// reviewDecision accepts matching dispositions ending the reviewer output, and returns the redacted
+// text before the last one.
 func reviewDecision(output string, allowGoalWrong ...bool) (domain.Decision, string) {
 	goalWrong := len(allowGoalWrong) > 0 && allowGoalWrong[0]
 	lines := strings.Split(strings.TrimSpace(output), "\n")
@@ -3197,23 +3250,16 @@ func reviewDecision(output string, allowGoalWrong ...bool) (domain.Decision, str
 			start = i + 1
 		}
 	}
-	extractReason := func() string {
-		reason, _ := domain.RedactText(strings.TrimSpace(strings.Join(lines[start:last], "\n")))
-		return plugin.CutMiddle(reason, reviewReasonLimit)
+	text, _ := domain.RedactText(strings.TrimSpace(strings.Join(lines[start:last], "\n")))
+	switch {
+	case final == "Review-Disposition: approve":
+		return domain.DecisionApprove, text
+	case final == "Review-Disposition: request_changes":
+		return domain.DecisionReject, text
+	case final == "Review-Disposition: goal_wrong" && goalWrong:
+		return domain.DecisionModify, text
 	}
-	switch final {
-	case "Review-Disposition: approve":
-		return domain.DecisionApprove, ""
-	case "Review-Disposition: request_changes":
-		return domain.DecisionReject, extractReason()
-	case "Review-Disposition: goal_wrong":
-		if goalWrong {
-			return domain.DecisionModify, extractReason()
-		}
-		return "", ""
-	default:
-		return "", ""
-	}
+	return "", ""
 }
 
 // reviewCitationPattern matches a file:line or file#Lline location (with optional range)

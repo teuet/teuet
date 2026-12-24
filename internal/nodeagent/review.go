@@ -1,6 +1,7 @@
 package nodeagent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ type reviewCheckout struct {
 	repoID               domain.ID
 	root, dir, oid       string
 	targetRef, targetOID string
+	reviewed             domain.Hash // the commit of the delivery reviewed before, if any
 }
 
 // reviewCheckouts resolves every repository of a reviewer lease before anything is prepared.
@@ -32,7 +34,7 @@ func (a *agent) reviewCheckouts(ctx context.Context, pull kernel.PullLeaseResult
 	var out []reviewCheckout
 	for _, id := range slices.Sorted(maps.Keys(pull.DeliverySHA256s)) {
 		digest := pull.DeliverySHA256s[id]
-		r := reviewCheckout{repoID: id, root: roots[id], dir: pull.RepoDirs[id]}
+		r := reviewCheckout{repoID: id, root: roots[id], dir: pull.RepoDirs[id], reviewed: pull.ReviewedSHA256s[id]}
 		if !several && digest != pull.ReviewArtifact || several && r.dir == "" ||
 			len(pull.RepoIDs) > 0 && !slices.Contains(pull.RepoIDs, id) {
 			return nil, errors.New("reviewer delivery does not match the leased artifact and repository")
@@ -66,9 +68,10 @@ func (a *agent) reviewCheckouts(ctx context.Context, pull kernel.PullLeaseResult
 }
 
 // prepareReview clones each repository at its delivered commit. Several clones share one
-// workspace, and bases then names the commit each delivery starts from, for the prompt.
-func (a *agent) prepareReview(ctx context.Context, run domain.Run, reviews []reviewCheckout) (wt Worktree, bases string, err error) {
-	var workspace string
+// workspace. note is for the prompt: the commit each delivery starts from, and what changed since an
+// earlier review.
+func (a *agent) prepareReview(ctx context.Context, run domain.Run, reviews []reviewCheckout) (wt Worktree, note string, err error) {
+	var workspace, bases, changed string
 	if len(reviews) > 1 {
 		if workspace, err = a.workspace(run); err != nil {
 			return Worktree{}, "", fmt.Errorf("prepare workspace: %w", err)
@@ -109,11 +112,32 @@ func (a *agent) prepareReview(ctx context.Context, run domain.Run, reviews []rev
 			}
 			bases += "- " + r.dir + ": " + base + "\n"
 		}
+		if r.reviewed != "" {
+			changed += "- " + cmp.Or(r.dir, "the repository") + ": " + a.changedSince(ctx, wt.Path, r) + "\n"
+		}
 	}
 	if workspace != "" {
 		wt = Worktree{Path: workspace}
 	}
-	return wt, bases, nil
+	if changed != "" {
+		changed = "\nWhat changed since the earlier review (a new base brings changes that are not of this delivery):\n" + changed
+	}
+	return wt, bases + changed, nil
+}
+
+// changedSince tells a reviewer how to see what a repository changed since the earlier review.
+func (a *agent) changedSince(ctx context.Context, clone string, r reviewCheckout) string {
+	oid, err := a.readCommit(ctx, r.reviewed)
+	if err == nil {
+		_, err = merge.RunGit(ctx, clone, "cat-file", "-e", oid+"^{commit}")
+	}
+	switch {
+	case err != nil:
+		return "unavailable, the commit reviewed then is not on this machine"
+	case oid == r.oid:
+		return "nothing"
+	}
+	return "git diff " + oid + " HEAD"
 }
 
 // worktreeOwner is the item whose worktrees a run belongs to, or the run itself without one.

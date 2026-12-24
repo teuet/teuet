@@ -6,12 +6,15 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func TestSeededReviewerDirectiveReadsAsPresentDefault(t *testing.T) {
-	for stored, want := range map[string]string{
-		seededReviewerDirective:        defaultReviewerDirective,
+func TestFormerReviewerDirectiveReadsAsPresentDefault(t *testing.T) {
+	stored := map[string]string{
 		defaultReviewerDirective:       defaultReviewerDirective,
 		"Alice wants short sentences.": "Alice wants short sentences.",
-	} {
+	}
+	for _, former := range formerReviewerDirectives {
+		stored[former] = defaultReviewerDirective
+	}
+	for stored, want := range stored {
 		pack := defaultPolicyPackPayload()
 		pack.BriefTemplates[domain.RunReviewer] = stored
 		raw, err := marshalJSON(pack)

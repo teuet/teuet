@@ -2,13 +2,17 @@ package kernel
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/plugin"
 )
+
+// errReviewFacts reports a review of a delivery that has no conclusion yet.
+var errReviewFacts = errors.New(domain.ReviewFactsMissing)
 
 // recordReviewDisposition runs inside the receipt transaction after the evidence is linked.
 func (c command) recordReviewDisposition(d domain.Dossier, run domain.Run, r ReviewDisposition, evidence receiptEvidence) (recorded bool, isDesign bool, err error) {
@@ -49,22 +53,30 @@ func (c command) recordReviewDisposition(d domain.Dossier, run domain.Run, r Rev
 			return ok, false, err
 		}
 	}
+	reason := cmp.Or(r.Reason, r.Conclusion)
+	if !isDesign {
+		var ok bool
+		if r.Decision, r.Findings, ok = domain.JudgeReview(r.Decision, r.Findings); !ok {
+			return false, false, errReviewFacts
+		}
+		for i := range r.Findings {
+			f := &r.Findings[i]
+			f.Location = plugin.CutMiddle(redact(f.Location), 200)
+			f.Scenario = plugin.CutMiddle(redact(f.Scenario), 2000)
+		}
+		reason = plugin.CutMiddle(domain.BlockingText(r.Findings), 4000)
+	}
 	v := domain.Verdict{
 		ID: c.s.ids.NewID(), DossierID: d.ID, IntentRev: run.IntentRev, ArtifactSHA256: r.ArtifactSHA256,
 		Decision: r.Decision, Provenance: domain.VerdictAgent,
 		Principal:      domain.Principal{Kind: domain.PrincipalRun, ID: run.ID},
 		IdempotencyKey: dispatch.ReviewDispositionKey(run), Unsolicited: true, CreatedAt: c.at,
 	}
-	if r.Decision == domain.DecisionReject || r.Decision == domain.DecisionModify {
-		v.Reason = redact(cmp.Or(r.Reason, r.Conclusion))
-		if r.Decision == domain.DecisionReject {
-			if sev, scenario := primaryReviewFinding(r.Findings); sev != "" {
-				v.Severity = &sev
-				v.ProductionScenario = redact(scenario)
-			}
-		}
+	if r.Decision != domain.DecisionApprove {
+		v.Reason = redact(reason)
 	}
 	if !isDesign {
+		v.Findings = r.Findings
 		held, err := c.answerClaims(d, run, r)
 		if err != nil {
 			return false, false, err
@@ -136,18 +148,4 @@ func (c command) retryOrEscalateDesignReview(d domain.Dossier) error {
 	}
 	_, err = c.tryEnqueue(d, domain.RunReviewer, nil, domain.RunFromScheduled, pools)
 	return err
-}
-
-func primaryReviewFinding(findings []ReviewFinding) (domain.Severity, string) {
-	order := []domain.Severity{domain.SeverityP0, domain.SeverityP1, domain.SeverityP2, domain.SeverityP3}
-	best, scenario := len(order), ""
-	for _, f := range findings {
-		if r := slices.Index(order, f.Severity); r >= 0 && (r < best || (r == best && scenario == "")) {
-			best, scenario = r, strings.TrimSpace(f.Scenario)
-		}
-	}
-	if best == len(order) {
-		return "", ""
-	}
-	return order[best], scenario
 }

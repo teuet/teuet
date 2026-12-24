@@ -21,7 +21,7 @@ func TestReviewerProducesBoundVerdict(t *testing.T) {
 		decision     domain.Decision
 	}{
 		{"approval", "Reviewed example.go:1.\nReview-Disposition: approve", domain.DecisionApprove},
-		{"changes", "example.go:1 is wrong.\nReview-Disposition: request_changes", domain.DecisionReject},
+		{"changes", "Finding: ordinary | fails | 2 | example.go:1 | bob's input is dropped\nReview-Disposition: request_changes", domain.DecisionReject},
 		{"disposition in a bullet", "Reviewed example.go:1.\n- Review-Disposition: request_changes\nReview-Disposition: approve", domain.DecisionApprove},
 		{"malformed", "Reviewed example.go:1.\nReview-Disposition: approved", ""},
 		{"prose only", "Reviewed example.go:1 and approve.", ""},
@@ -39,7 +39,7 @@ func TestRepeatedReviewDispositionCounts(t *testing.T) {
 	assertReviewerReceipt(t, approval+"\n"+approval+"\n \n", domain.DecisionApprove, true)
 
 	const rejection = "\nReview-Disposition: request_changes"
-	const finding = "example.go:1 drops bob's input."
+	const finding = "Finding: ordinary | fails | 2 | example.go:1 | bob's input is dropped"
 	output := "example.go:2 changes alice's input." + rejection + "\n" + finding + rejection + "\n" + finding + rejection
 	receipt := assertReviewerReceipt(t, output, domain.DecisionReject, true)
 	if got := receipt.Review.Reason; got != finding {
@@ -81,7 +81,7 @@ func TestReviewerReceiptCarriesBoundedReason(t *testing.T) {
 		{"approval", "Reviewed example.go:1.\nReview-Disposition: approve", "", domain.DecisionApprove},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			receipt := assertReviewerReceipt(t, tc.output, tc.decision, true)
+			receipt := assertReviewerReceipt(t, tc.output, tc.decision, true, string(domain.TriggerRandomSample))
 			if got := receipt.Review.Reason; got != tc.want {
 				t.Fatalf("reason = %q, want %q", got, tc.want)
 			}
@@ -90,11 +90,11 @@ func TestReviewerReceiptCarriesBoundedReason(t *testing.T) {
 }
 
 func TestReviewerStructuredAndLongReview(t *testing.T) {
-	structured := `{"disposition":"request_changes","findings":[{"location":"example.go:1","severity":"P1","scenario":"alice drops bob's payload","summary":"missing guard"}],"conclusion":"Guard empty input in example.go:1."}`
+	structured := `{"disposition":"request_changes","findings":[{"location":"example.go:1","reach":"ordinary","effect":"fails","fix_lines":3,"scenario":"alice drops bob's payload"}],"conclusion":"Guard empty input in example.go:1."}`
 	t.Run("structured output is the sole source and ignores markers in prose", func(t *testing.T) {
 		got := ParseReview("Reviewed example.go:1.\nReview-Disposition: approve", json.RawMessage(structured))
 		if got == nil || got.Decision != domain.DecisionReject || len(got.Findings) != 1 ||
-			got.Findings[0].Severity != domain.SeverityP1 || got.Findings[0].Scenario != "alice drops bob's payload" ||
+			got.Findings[0].Effect != domain.EffectFails || got.Findings[0].Scenario != "alice drops bob's payload" ||
 			got.Conclusion != "Guard empty input in example.go:1." {
 			t.Fatalf("ParseReview = %+v", got)
 		}
@@ -104,7 +104,7 @@ func TestReviewerStructuredAndLongReview(t *testing.T) {
 		const opening = "example.go:1 opens alice's review."
 		const conclusion = "Conclusion: bob must add the empty-input guard."
 		middle := strings.Repeat("detail line about example.go:1\n", 250)
-		receipt := assertReviewerReceipt(t, opening+"\n"+middle+conclusion+"\nReview-Disposition: request_changes", domain.DecisionReject, true)
+		receipt := assertReviewerReceipt(t, opening+"\n"+middle+conclusion+"\nReview-Disposition: request_changes", domain.DecisionReject, true, string(domain.TriggerRandomSample))
 		got := receipt.Review.Reason
 		if len([]rune(got)) > reviewReasonLimit || !strings.Contains(got, opening) ||
 			!strings.Contains(got, "... [truncated] ...") || !strings.Contains(got, conclusion) {
@@ -112,7 +112,7 @@ func TestReviewerStructuredAndLongReview(t *testing.T) {
 		}
 		longStructured, _ := json.Marshal(map[string]any{
 			"disposition": "request_changes",
-			"findings":    []map[string]string{{"location": "example.go:1", "severity": "P1", "scenario": "alice fails", "summary": "bug"}},
+			"findings":    []map[string]any{{"location": "example.go:1", "reach": "ordinary", "effect": "fails", "fix_lines": 1, "scenario": "alice fails"}},
 			"conclusion":  opening + "\n" + middle + conclusion,
 		})
 		sReview := ParseReview("", longStructured)
@@ -144,10 +144,10 @@ func TestReviewerStructuredAndLongReview(t *testing.T) {
 		}
 
 		const prose = "Reviewed example.go:1 for alice and bob."
-		findings := []map[string]string{
-			{"location": "example.go:10", "severity": "P1", "scenario": "alice first scenario", "summary": strings.Repeat("a", 2500)},
-			{"location": "example.go:20", "severity": "P2", "scenario": "bob middle scenario", "summary": "middle finding detail"},
-			{"location": "example.go:30", "severity": "P1", "scenario": "alice final scenario", "summary": strings.Repeat("b", 3000)},
+		findings := []domain.ReviewFinding{
+			{Location: "example.go:10", Reach: "ordinary", Effect: "fails", FixLines: ptr(1), Scenario: "alice first scenario " + strings.Repeat("a", 2500)},
+			{Location: "example.go:20", Reach: "unusual", Effect: "fails", FixLines: ptr(1), Scenario: "bob middle scenario"},
+			{Location: "example.go:30", Reach: "ordinary", Effect: "fails", FixLines: ptr(1), Scenario: "alice final scenario " + strings.Repeat("b", 3000)},
 		}
 		payload, err := json.Marshal(map[string]any{
 			"disposition": "request_changes",
@@ -209,7 +209,7 @@ func TestReviewerStructuredAndLongReview(t *testing.T) {
 			t.Fatalf("transcript missing ordinary text %q: %q", prose, body)
 		}
 		for _, f := range findings {
-			if !strings.Contains(body, f["location"]) || !strings.Contains(body, f["scenario"]) {
+			if !strings.Contains(body, f.Location) || !strings.Contains(body, f.Scenario) {
 				t.Fatalf("transcript missing finding %v: %q", f, body)
 			}
 		}
@@ -693,5 +693,154 @@ func TestRuleReviewRunsWithItsBriefOnly(t *testing.T) {
 	}
 	if len(client.receipts) != 1 || client.receipts[0].Review == nil || client.receipts[0].Review.Decision != domain.DecisionReject {
 		t.Fatalf("receipts = %+v, want one answer", client.receipts)
+	}
+}
+
+// TestReviewStatesItsFacts: a review that leaves out facts is asked for them once, in its own session.
+func TestReviewStatesItsFacts(t *testing.T) {
+	const (
+		approve  = "\nReview-Disposition: approve"
+		request  = "\nReview-Disposition: request_changes"
+		ordinary = "Finding: ordinary | fails | 3 | example.go:1 | alice saves a note and gets an error"
+		unusual  = "- Finding: unusual | fails | 3 | example.go:1 | bob restarts while a note is saved"
+		graded   = "Finding: P1 | example.go:1 | alice saves a note and gets an error"
+		empty    = `{"disposition":"request_changes","findings":[],"conclusion":"example.go:1 is wrong"}`
+		quoted   = `{"disposition":"approve","findings":[{"location":"example.go:1","reach":"ordinary","effect":"fails","fix_lines":"3","scenario":"alice gets an error"}],"conclusion":"example.go:1"}`
+		complete = `{"disposition":"approve","findings":[{"location":"example.go:1","reach":"ordinary","effect":"fails","fix_lines":3,"scenario":"alice gets an error"}],"conclusion":"example.go:1"}`
+	)
+	for _, tc := range []struct {
+		name       string
+		first      string
+		second     string // the answer to the question for facts, when one is expected
+		structured bool
+		want       domain.Decision // empty: the review has no conclusion
+	}{
+		{name: "changes requested for an unusual finding", first: unusual + request, want: domain.DecisionApprove},
+		{name: "approved with an ordinary failure", first: ordinary + approve, want: domain.DecisionReject},
+		{name: "approved without findings", first: "Read example.go:1." + approve, want: domain.DecisionApprove},
+		{name: "fields", first: complete, structured: true, want: domain.DecisionReject},
+		{name: "a grade, then facts", first: graded + request, second: ordinary + request, want: domain.DecisionReject},
+		{name: "no finding, then facts without a file", first: "example.go:1 is wrong." + request, second: "Finding: ordinary | goal_unmet | 0 | the goal | a part is left out" + request, want: domain.DecisionReject},
+		{name: "empty fields, then facts", first: empty, second: complete, structured: true, want: domain.DecisionReject},
+		{name: "a number in quotes, then facts", first: quoted, second: complete, structured: true, want: domain.DecisionReject},
+		{name: "never answered", first: graded + request, second: graded + request},
+		{name: "never answered and no file named", first: "It is wrong." + request, second: "It is wrong." + request},
+		{name: "answered without a disposition", first: graded + request, second: "I have nothing to add."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true}}
+			if tc.structured {
+				rt.hs = plugin.Handshake{Kind: plugin.KindRuntime, ContractVersion: plugin.ContractVersion, Capabilities: []string{plugin.CapabilityStructuredOutput}}
+			}
+			rt.startHandler = func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				if (len(req.OutputSchema) > 0) != tc.structured {
+					t.Errorf("output schema = %s", req.OutputSchema)
+				}
+				answer := tc.first
+				if req.SessionID != "" {
+					answer = tc.second
+				} else if err := emit(plugin.Event{SessionID: "alice-session"}); err != nil {
+					return err
+				}
+				ev := plugin.Event{Output: answer}
+				if tc.structured {
+					ev.StructuredOutput = json.RawMessage(answer)
+				}
+				if err := emit(ev); err != nil {
+					return err
+				}
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			}
+			host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd": rt}, qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}}}
+			run := domain.Run{ID: "rev-1", DossierID: ptr(domain.ID("d-1")), Role: domain.RunReviewer, Runtime: "fake", LeaseEpoch: 1}
+			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "review the delivery", ChangedPaths: []string{"example.go"}}}}
+			repo, casRoot, _ := reviewCheckoutFixture(t, &client.pulls[0])
+			ag := New(Config{
+				NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
+			}, client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
+			if err := ag.Qualify(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+				t.Fatalf("RunOnce = (%v, %v)", worked, err)
+			}
+			asked := 0
+			if tc.second != "" {
+				asked = 1
+			}
+			if len(rt.startReqs) != 1 || len(rt.resumeReqs) != asked {
+				t.Fatalf("starts = %d, resumes = %d, want 1 and %d", len(rt.startReqs), len(rt.resumeReqs), asked)
+			}
+			if asked == 1 && (rt.resumeReqs[0].Prompt != reviewFactsFollowUp || rt.resumeReqs[0].SessionID != "alice-session") {
+				t.Fatalf("question = %+v", rt.resumeReqs[0])
+			}
+			receipt := client.receipts[0]
+			if tc.want == "" {
+				if receipt.Review != nil || receipt.Outcome != domain.RunFailed || receipt.ErrorClass != string(plugin.ErrorEnvironment) {
+					t.Fatalf("receipt = %+v, want no conclusion", receipt)
+				}
+				return
+			}
+			if receipt.Outcome != domain.RunSucceeded || receipt.Review == nil || receipt.Review.Decision != tc.want {
+				t.Fatalf("receipt = %+v, review = %+v", receipt, receipt.Review)
+			}
+		})
+	}
+}
+
+// TestSecondReviewSeesWhatChanged: the prompt names the commit, or holds the files, reviewed before.
+func TestSecondReviewSeesWhatChanged(t *testing.T) {
+	pull := kernel.PullLeaseResult{}
+	repo, casRoot, oid := reviewCheckoutFixture(t, &pull)
+	testGit(t, repo, "commit", "--allow-empty", "-m", "bob's repair")
+	repaired, err := plugin.PutCommit(casRoot, testGit(t, repo, "rev-parse", "HEAD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing, err := plugin.PutCommit(casRoot, strings.Repeat("a", 40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := pull.DeliverySHA256s["repo-1"]
+	ag := New(Config{NodeID: "node", CASRoot: casRoot}, &fakeKernelClient{}, &fakeHost{}, nil, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
+	pull.ReviewArtifact, pull.DeliverySHA256s = repaired.SHA256, map[domain.ID]domain.Hash{"repo-1": repaired.SHA256}
+	for i, tc := range []struct {
+		reviewed domain.Hash
+		want     string
+	}{
+		{"", ""},
+		{earlier, "the repository: git diff " + oid + " HEAD\n"},
+		{repaired.SHA256, "the repository: nothing\n"},
+		{missing.SHA256, "is not on this machine\n"},
+	} {
+		pull.ReviewedSHA256s = map[domain.ID]domain.Hash{"repo-1": tc.reviewed}
+		reviews, err := ag.(*agent).reviewCheckouts(t.Context(), pull, map[domain.ID]string{"repo-1": repo})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, note, err := ag.(*agent).prepareReview(t.Context(), domain.Run{ID: domain.ID(strings.Repeat("r", i+1))}, reviews)
+		if err != nil || !strings.HasSuffix(note, tc.want) || (note == "") != (tc.want == "") {
+			t.Errorf("note = (%q, %v), want %q", note, err, tc.want)
+		}
+	}
+
+	n := newBundleNode(t)
+	var prompt string
+	n.work = func(req plugin.StartRequest) string {
+		prompt = req.Prompt
+		_, place, _ := strings.Cut(prompt, "read-only in ")
+		old, err := os.ReadFile(filepath.Join(strings.TrimSuffix(place, ".\n"), "note.md"))
+		if err != nil || string(old) != "alice" {
+			t.Errorf("earlier file = (%q, %v)", old, err)
+		}
+		return "note.md:1 is right.\nReview-Disposition: approve"
+	}
+	n.run(t, domain.RunReviewer, kernel.PullLeaseResult{
+		Brief: "review it", ReviewArtifact: putBundle(t, n.cas, map[string]string{"note.md": "bob"}),
+		ReviewedSHA256s: map[domain.ID]domain.Hash{"": putBundle(t, n.cas, map[string]string{"note.md": "alice"})},
+	})
+	if !strings.Contains(prompt, "What changed since the earlier review") {
+		t.Fatalf("prompt = %s", prompt)
 	}
 }

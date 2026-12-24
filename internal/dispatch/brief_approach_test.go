@@ -76,7 +76,7 @@ func TestReviewBriefsAskForTheRealPath(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC)
 	const want = "For each acceptance criterion, follow the real path from the entry point to the result and name the production code that writes each value the change depends on. A test that supplies such a value itself does not show that the criterion is met."
-	const finalLine = "End with exactly one standalone final line:"
+	const finalLine = "nd with exactly one standalone final line:"
 
 	tx, d, _, _ := seedBasicFixture(now)
 

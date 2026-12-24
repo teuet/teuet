@@ -125,6 +125,8 @@ export const messages = {
   "detail.attempts.n": { en: "Attempt {n}", zh: "第 {n} 次尝试" },
   "detail.attempts.folded": { en: "Attempt {n} (folded from {handle})", zh: "第 {n} 次尝试（合并自 {handle}）" },
   "detail.attempts.more": { en: "{n} earlier attempts", zh: "{n} 次更早的尝试" },
+  "detail.review.blocked": { en: "blocked", zh: "已阻止" },
+  "detail.review.noted": { en: "noted", zh: "仅记录" },
   "detail.attempts.fold.one": { en: "1 earlier attempt", zh: "1 次更早的尝试" },
   "detail.attempts.transcript": { en: "Transcript", zh: "运行日志" },
   "detail.records": { en: "Records", zh: "记录" },

@@ -182,7 +182,7 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 			case string(domain.RunReviewer):
 				reviewRound++
 				if reviewRound <= 2 {
-					_ = emit(plugin.Event{Output: fmt.Sprintf("Checked work.txt:1: bob asks for round %d.\nReview-Disposition: request_changes", reviewRound+1)})
+					_ = emit(plugin.Event{Output: fmt.Sprintf("Finding: ordinary | goal_unmet | 1 | work.txt:1 | bob asks for round %d\nReview-Disposition: request_changes", reviewRound+1)})
 				} else {
 					_ = emit(plugin.Event{Output: "Checked work.txt:1.\nReview-Disposition: approve"})
 				}

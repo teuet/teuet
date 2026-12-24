@@ -464,7 +464,7 @@ func formatProposal(p domain.Proposal, now time.Time) string {
 			pick(rr.Passed, "passed", "failed"), rr.TotalCases, rr.BaselineBlocked, rr.CandidateBlocked, rr.FalsePositives)
 	}
 	if sr := p.ShadowReport; sr != nil {
-		fmt.Fprintf(&b, "  Shadow:     %s (paired=%d, first_pass=%d->%d, blocking_p0_p1=%d->%d)\n",
+		fmt.Fprintf(&b, "  Shadow:     %s (paired=%d, first_pass=%d->%d, blocking=%d->%d)\n",
 			pick(sr.Passed, "passed", "failed"), sr.PairedCount, sr.BaselineFirstPass, sr.CandidateFirstPass, sr.BaselineBlockingP01, sr.CandidateBlocking01)
 	}
 	return b.String()

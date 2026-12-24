@@ -1217,6 +1217,12 @@ queue:
 				return PullResult{}, err
 			}
 		}
+		var reviewed map[domain.ID]domain.Hash
+		if dossierPtr != nil && leased.Role == domain.RunReviewer && !isDesignReview && !leased.SampleReview() && !leased.CommentReview() {
+			if reviewed, err = reviewedCommits(ctx, tx, *dossierPtr, repoIDs); err != nil {
+				return PullResult{}, err
+			}
+		}
 		brief, err := s.renderLeaseBrief(ctx, tx, dossierPtr, leased, baseRefs, publishedTargets, reviewChangedPaths)
 		if err != nil {
 			return PullResult{}, err
@@ -1270,6 +1276,7 @@ queue:
 			Place:                   leasePlace(dossier, leased.Role),
 			DeliverySHA256s:         deliverySHA256s,
 			DeliveryPatchIdentities: deliveryPatchIdentities,
+			ReviewedSHA256s:         reviewed,
 			ReviewArtifact:          reviewArtifact,
 			CommitBundles:           commitBundles,
 			ChangedPaths:            reviewChangedPaths,
@@ -2322,6 +2329,22 @@ func reviewerDeliveryCommits(ctx context.Context, tx store.Reader, d domain.Doss
 	return out, nil
 }
 
+// reviewedCommits resolves the delivery that was reviewed before and sent back like
+// reviewerDeliveryCommits does the present one, or nil when this is the first review.
+func reviewedCommits(ctx context.Context, tx store.Reader, d domain.Dossier, bases []domain.ID) (map[domain.ID]domain.Hash, error) {
+	earlier, _, err := objections(ctx, tx, d)
+	if err != nil || earlier == "" {
+		return nil, err
+	}
+	if d.Bundled() {
+		return map[domain.ID]domain.Hash{"": earlier}, nil
+	}
+	delivery := *d.Delivery
+	delivery.ArtifactSHA256 = earlier
+	d.Delivery = &delivery
+	return reviewerDeliveryCommits(ctx, tx, d, bases)
+}
+
 // leanReadingNote is a fixed section every worker brief carries so a worker session does not
 // burn its budget reading whole reference files or the full test suite before it has to,
 // delegates heavy reading, runs independent commands together, and ends rounds cleanly.
@@ -2337,6 +2360,20 @@ const leanReadingNote = "Stay lean: read docs/SPEC.md and docs/DESIGN.md by grep
 // reviewRealPathNote instructs reviewers to trace each acceptance criterion from entry point to
 // result and verify that production code writes every value the change depends on.
 const reviewRealPathNote = "For each acceptance criterion, follow the real path from the entry point to the result and name the production code that writes each value the change depends on. A test that supplies such a value itself does not show that the criterion is met.\n"
+
+// reviewFactsNote asks for the facts that domain.JudgeReview decides from. An adapter with structured
+// output returns them as fields; the node reads the lines of any other.
+const reviewFactsNote = "State each problem as one finding with these facts and without a grade. The facts decide what sends the delivery back, " +
+	"not your disposition. Report unusual problems too: they are noted.\n" +
+	"- reach: ordinary when a person who follows the documented use meets it in the first days without special timing, scale, configuration or a mistake of their own. " +
+	"unusual when it needs a race, a crash, a retry, a restart or upgrade at one point, a large history, a rare flag, a mistyped or missing input, or two conditions that must meet.\n" +
+	"- effect: goal_unmet (the goal or a required check is not met), fails (an error or a wrong result), data_or_security (data is lost or security is weakened), " +
+	"or other (anything else, such as wording, style or structure).\n" +
+	"- fix_lines: your estimate of the changed lines without tests, a number.\n" +
+	"- location: file:line.\n" +
+	"- scenario: what goes wrong and how it happens.\n" +
+	"If your answer has fields for this, fill them. Otherwise write one line for each finding: Finding: <reach> | <effect> | <fix_lines> | <location> | <scenario>, " +
+	"and end with exactly one standalone final line: Review-Disposition: approve or Review-Disposition: request_changes (choose one).\n"
 
 // renderLeaseBrief produces the reproducible fast-path input (SPEC §4.1, §4.5).
 // The verifier and merge runner consume their inputs as JSON.
@@ -2548,7 +2585,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				}
 			}
 			if run.Role == domain.RunReviewer && !run.CommentReview() {
-				b.WriteString("Verify that this delivery settles the reopened finding above.\n")
+				b.WriteString("Verify that this delivery settles the reopened finding above. If it does not, that is an ordinary finding with effect goal_unmet.\n")
 			}
 		}
 	}
@@ -2644,9 +2681,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			if !run.CommentReview() {
 				b.WriteString("Your review counts as evidence only if it cites file:line locations in the files this delivery changed. " +
 					"If your worktree does not contain this delivery's changes, say so explicitly and stop instead of reviewing the base.\n" +
-					reviewRealPathNote +
-					"Keep your review prose and findings. End with exactly one standalone final line: " +
-					"Review-Disposition: approve or Review-Disposition: request_changes (choose one).\n")
+					reviewRealPathNote + reviewFactsNote)
 			}
 		}
 	}

@@ -652,7 +652,7 @@ func TestM2OperatorCommands(t *testing.T) {
 		"Skip why:   Not detectable by regex probe",
 		"Failures:   cccc3333",
 		"Replay:     passed (cases=12, baseline_blocked=2, candidate_blocked=9, fp=0)",
-		"Shadow:     passed (paired=5, first_pass=3->5, blocking_p0_p1=2->0)",
+		"Shadow:     passed (paired=5, first_pass=3->5, blocking=2->0)",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("proposal show text missing %q:\n%s", want, text)

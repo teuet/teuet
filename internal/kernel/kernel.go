@@ -106,14 +106,6 @@ type ProbeEvidence struct {
 	PackageDurations map[string]int64 `json:"package_durations,omitempty"`
 }
 
-// ReviewFinding is one structured finding reported by a reviewer receipt (SPEC §4.4).
-type ReviewFinding struct {
-	Location string          `json:"location,omitempty"`
-	Severity domain.Severity `json:"severity,omitempty"`
-	Scenario string          `json:"scenario,omitempty"`
-	Summary  string          `json:"summary,omitempty"`
-}
-
 // ReviewDisposition records the final decision on the delivery pinned by a reviewer lease.
 type ReviewDisposition struct {
 	CommentAnswers []domain.CommentAnswer `json:",omitempty"`
@@ -122,10 +114,10 @@ type ReviewDisposition struct {
 	Correction     string                 `json:",omitempty"`
 	ArtifactSHA256 domain.Hash
 	Decision       domain.Decision
-	Reason         string          `json:",omitempty"`
-	Conclusion     string          `json:",omitempty"`
-	Findings       []ReviewFinding `json:",omitempty"`
-	StillOnTarget  *bool           `json:"still_on_target,omitempty"`
+	Reason         string                 `json:",omitempty"`
+	Conclusion     string                 `json:",omitempty"`
+	Findings       []domain.ReviewFinding `json:",omitempty"`
+	StillOnTarget  *bool                  `json:"still_on_target,omitempty"`
 }
 
 // RunReceipt is a terminal run receipt with scan-accepted artifacts and execution metadata.
@@ -332,6 +324,8 @@ type PullLeaseResult struct {
 	// dossier's base ref (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D).
 	DeliverySHA256s         map[domain.ID]domain.Hash `json:",omitempty"`
 	DeliveryPatchIdentities map[domain.ID]domain.Hash `json:",omitempty"`
+	// ReviewedSHA256s is what the review before this one judged: see dispatch.PullResult.
+	ReviewedSHA256s map[domain.ID]domain.Hash `json:",omitempty"`
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories.
 	ReviewArtifact domain.Hash `json:",omitempty"`
 	// CommitBundles lists CAS bundle artifacts carrying git objects for stopped-worker commits.

@@ -33,7 +33,9 @@ worker)
 	;;
 reviewer)
 	find . -name '*.md' | sed 's,^\./,,; s,$,:1 was read,'
-	if grep -rq --include='*.md' wrong .; then echo 'Review-Disposition: request_changes'
+	if grep -rq --include='*.md' wrong .; then
+		echo 'Finding: ordinary | goal_unmet | 1 | the only file:1 | the text is wrong'
+		echo 'Review-Disposition: request_changes'
 	else echo 'Review-Disposition: approve'; fi
 	;;
 esac

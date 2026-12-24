@@ -379,8 +379,17 @@ function stageBody(ctx, item, stage, cell) {
     });
   } else if (stage === "review") {
     const verdicts = agentVerdicts(view);
-    rows = verdicts.slice(0, -1).map((v) => row(tone(v.decision, v.decision === "approve" ? "ok" : "warn"), oneLine(v.reason || "", 100)));
-    if (verdicts.at(-1)?.reason) rows.push(row(oneLine(verdicts.at(-1).reason, 100)));
+    rows = verdicts.flatMap((v, i) => {
+      const found = v.findings || [];
+      const reason = found.length ? "" : oneLine(v.reason || "", 100); // the reason repeats the findings that blocked
+      const earlier = i < verdicts.length - 1;
+      return [
+        ...(earlier ? [row(tone(v.decision, v.decision === "approve" ? "ok" : "warn"), reason)] : reason ? [row(reason)] : []),
+        ...found.map((f) => el("div", { class: "ip-row ip-finding", dataset: { review: f.blocks ? "blocked" : "noted" } },
+          el("span", { title: f.scenario }, `${f.reach} · ${f.effect} — ${oneLine(f.scenario, 90)} (${f.location})`),
+          tone(t(f.blocks ? "detail.review.blocked" : "detail.review.noted"), f.blocks ? "warn" : "l0"))),
+      ];
+    });
   } else if (stage === "audit") {
     // Bug fix (goal item 3): an audit that ran and raised nothing still shows the auditor's own
     // run(s), never a blank body for "Nothing recorded for this stage" while runs succeeded.

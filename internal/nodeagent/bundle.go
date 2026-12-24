@@ -277,7 +277,8 @@ func exposurePrompt(place string, hits []domain.Hit) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "\nAfter approval these files leave for %s. Approve only when each of these may be public there. "+
-		"Name each place in your review exactly as written here, with one reason. An approval that leaves one out does not count.\n", place)
+		"Name each place in your review exactly as written here, with one reason. An approval that leaves one out does not count. "+
+		"One that may not be public is an ordinary finding with effect data_or_security.\n", place)
 	for _, h := range hits {
 		fmt.Fprintf(&b, "- %s %s\n", h.Place, h.What)
 	}
@@ -286,8 +287,8 @@ func exposurePrompt(place string, hits []domain.Hit) string {
 
 // tooManyExposed is the review of files with more hits than one review can judge.
 func tooManyExposed(place string, hits []domain.Hit) string {
-	return fmt.Sprintf("These files leave for %s and hold %d places that may not be public, more than the %d one review can judge. "+
-		"Remove what is not needed there: %s\nReview-Disposition: request_changes", place, len(hits), domain.MaxHits, domain.HitList(hits))
+	return fmt.Sprintf("Finding: ordinary | data_or_security | %d | %s | These files leave for %s and hold %d places that may not be public, more than the %d one review can judge. "+
+		"Remove what is not needed there: %s\nReview-Disposition: request_changes", len(hits), hits[0].Place, place, len(hits), domain.MaxHits, domain.HitList(hits))
 }
 
 // unnamed returns the hits whose place answer does not name as a whole word.
@@ -295,6 +296,23 @@ func unnamed(answer string, hits []domain.Hit) []domain.Hit {
 	return slices.DeleteFunc(slices.Clone(hits), func(h domain.Hit) bool {
 		return regexp.MustCompile(`(^|[^\p{L}\p{N}._/-])` + regexp.QuoteMeta(h.Place) + `($|\D)`).MatchString(answer)
 	})
+}
+
+// earlierBundle unpacks the bundle that was reviewed before read-only below dir and tells the reviewer.
+func (a *agent) earlierBundle(ctx context.Context, hash domain.Hash, dir string) string {
+	dst := filepath.Join(dir, "reviewed")
+	err := os.Mkdir(dst, 0o700)
+	if err == nil {
+		_, err = a.unpackBundle(ctx, hash, dst)
+	}
+	if err == nil {
+		err = makeReadOnly(dst)
+	}
+	if err != nil {
+		log.Printf("nodeagent: files of the earlier review: %v", err)
+		return "\nThe files of the earlier review are not available here.\n"
+	}
+	return "\nWhat changed since the earlier review: compare with its files, read-only in " + dst + ".\n"
 }
 
 // makeReadOnly removes the write permission from everything below dir and from dir.

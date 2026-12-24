@@ -460,17 +460,22 @@ const defaultWorkerMethodDirective = "Deliver the dossier goal and satisfy every
 	"Your node environment provides symbol-navigation and code-graph tooling for exploring the codebase; use it " +
 	"to find definitions, call sites, and usages before editing."
 
-// defaultReviewerDirective sets what may block a delivery, that a further round judges only what changed, and
-// that the checks, not the reviewer, run the suite.
-const defaultReviewerDirective = "Reject only when the goal or a required check is not met, or when ordinary use of this " +
-	"change fails, loses data or weakens security. A failure that needs a chain of unusual steps, or a state that no " +
-	"release ever had, is a note and does not block. If an earlier review of this goal revision exists: say for each of " +
-	"its findings whether it is settled, then review only what changed since; anything else is a note. Do not run " +
-	"the whole test suite: the required checks run it. Run only a test that proves a specific finding."
+// defaultReviewerDirective bounds what a reviewer reports. The brief asks for the facts of each
+// finding, and L0 decides from them what blocks (SPEC §4.4).
+const defaultReviewerDirective = "Report only problems that this change introduces or parts of the goal that it leaves undone. " +
+	"Do not demand more rigour than the rest of the repository shows. When nothing is worth fixing, approve without findings. " +
+	"Do not run the whole test suite: the required checks run it. Run only a test that proves a specific finding."
 
-// seededReviewerDirective is the text that ledgers were created with. A pack that still holds it was never
-// changed by a person and reads as the present default.
-const seededReviewerDirective = "Review the latest delivery for P0/P1 defects with concrete production failure scenarios."
+// formerReviewerDirectives are the defaults that ledgers were created with. A pack that still holds one
+// was never changed by a person and reads as the present default.
+var formerReviewerDirectives = []string{
+	"Review the latest delivery for P0/P1 defects with concrete production failure scenarios.",
+	"Reject only when the goal or a required check is not met, or when ordinary use of this " +
+		"change fails, loses data or weakens security. A failure that needs a chain of unusual steps, or a state that no " +
+		"release ever had, is a note and does not block. If an earlier review of this goal revision exists: say for each of " +
+		"its findings whether it is settled, then review only what changed since; anything else is a note. Do not run " +
+		"the whole test suite: the required checks run it. Run only a test that proves a specific finding.",
+}
 
 // defaultReviewFindingQualityLens is the one seeded review lens encoding the finding-quality
 // standard for the independent reviewer: every finding names a trigger, a mechanism, and an

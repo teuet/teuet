@@ -713,7 +713,7 @@ func decodePolicyPack(gv domain.GenomeVersion, err error) (domain.GenomeVersion,
 	if err := json.Unmarshal([]byte(gv.PayloadJSON), &payload); err != nil {
 		return gv, domain.PolicyPackPayload{}, fmt.Errorf("decode policy_pack %q: %w", gv.Label, err)
 	}
-	if payload.BriefTemplates[domain.RunReviewer] == seededReviewerDirective {
+	if slices.Contains(formerReviewerDirectives, payload.BriefTemplates[domain.RunReviewer]) {
 		payload.BriefTemplates[domain.RunReviewer] = defaultReviewerDirective
 	}
 	return gv, payload, nil

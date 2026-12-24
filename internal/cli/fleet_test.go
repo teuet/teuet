@@ -1057,6 +1057,10 @@ func TestDossierShow(t *testing.T) {
 		}},
 		Verdicts: []domain.Verdict{{
 			ID: "id-vrd-0000ffff6666", DossierID: dosID, Decision: domain.DecisionApprove, Severity: &sev, Provenance: domain.VerdictAgent, Reason: "minor nit only",
+			Findings: []domain.ReviewFinding{
+				{Location: "note.go:3", Reach: domain.ReachOrdinary, Effect: domain.EffectFails, FixLines: new(2), Scenario: "alice gets an error", Blocks: true},
+				{Location: "note.go:9", Reach: domain.ReachUnusual, Effect: domain.EffectOther, FixLines: new(0), Scenario: "bob restarts"},
+			},
 		}},
 		SideEffects: []domain.SideEffect{{
 			OpID: opID, DossierID: dosID, Action: domain.ActionMerge, Target: "refs/heads/main", State: domain.SideEffectCommitted, ResultRef: "deadbeef",
@@ -1073,6 +1077,8 @@ func TestDossierShow(t *testing.T) {
 	// Text mode renders the complete DossierView.
 	textOut := runRenderCommand(t, home, "show", string(dosID), "--text")
 	for _, want := range []string{
+		"blocked  alice gets an error (note.go:3; ordinary, fails, fix_lines 2)",
+		"noted  bob restarts (note.go:9; unusual, other, fix_lines 0)",
 		"Dossier cccc3333 (rev 5)",
 		"MinTier: high",
 		"Routing: needs: gpu",

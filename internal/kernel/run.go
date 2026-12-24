@@ -695,11 +695,14 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		recorded := false
 		if req.ErrorClass == "" && req.Review != nil {
 			recorded, isDesignReview, err = c.recordReviewDisposition(d, run, *req.Review, evidence)
-			if err != nil {
+			if err != nil && !errors.Is(err, errReviewFacts) {
 				return domain.Run{}, err
 			}
 		}
-		if !recorded {
+		if err != nil {
+			// The delivery did nothing wrong: another review runs, and none of these counts against it.
+			req.Outcome, req.ErrorClass, req.ErrorMessage = domain.RunFailed, string(plugin.ErrorEnvironment), err.Error()
+		} else if !recorded {
 			req.Outcome, req.ErrorClass = domain.RunFailed, "failure"
 		}
 	}
@@ -1091,7 +1094,7 @@ func (c command) restoresApproved(d domain.Dossier, bundle domain.Hash) (bool, e
 		if v.ArtifactSHA256 != bundle || v.IntentRev != d.Intent.Rev || v.DeniedAt != nil {
 			continue
 		}
-		advisory := v.Provenance == domain.VerdictAgent && !dispatch.BlockingReviewFinding(v) &&
+		advisory := v.Provenance == domain.VerdictAgent &&
 			!strings.HasPrefix(v.IdempotencyKey, dispatch.ReviewDispositionCode+":")
 		if advisory {
 			continue

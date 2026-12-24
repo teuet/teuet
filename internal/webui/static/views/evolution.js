@@ -420,7 +420,7 @@ function renderShadowReport(s) {
     el('div', { class: 'row wrap' },
       renderSubheading(t('evolution.shadowStage')),
       renderStatusPill(s.passed ? 'passed' : 'failed'),
-      el('span', { class: 'mono muted small' }, `paired=${s.paired_count} · first-pass ${s.baseline_first_pass}→${s.candidate_first_pass} · blocking P0/P1 ${s.baseline_blocking_p0_p1}→${s.candidate_blocking_p0_p1}`),
+      el('span', { class: 'mono muted small' }, `paired=${s.paired_count} · first-pass ${s.baseline_first_pass}→${s.candidate_first_pass} · blocking ${s.baseline_blocking_p0_p1}→${s.candidate_blocking_p0_p1}`),
     ),
     metaRow(
       el('span', {}, t('evolution.baselineMeanCost'), renderReading(s.baseline_mean_cost, fmtUSD)),

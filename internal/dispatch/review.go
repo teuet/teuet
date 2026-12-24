@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
@@ -19,14 +18,6 @@ const PatchIdentityField = "patch_identity"
 // ReviewDispositionKey is reserved for verdicts written by the receipt transaction.
 func ReviewDispositionKey(run domain.Run) string {
 	return fmt.Sprintf("%s:%d", ReviewDispositionCode, run.LeaseEpoch)
-}
-
-// BlockingReviewFinding implements the independent severity and scenario rule in SPEC §4.4.
-func BlockingReviewFinding(v domain.Verdict) bool {
-	return v.DeniedAt == nil && v.Provenance == domain.VerdictAgent &&
-		v.Decision == domain.DecisionReject && v.Severity != nil &&
-		(*v.Severity == domain.SeverityP0 || *v.Severity == domain.SeverityP1) &&
-		strings.TrimSpace(v.ProductionScenario) != ""
 }
 
 type DeliveryReviewStatus struct {
@@ -147,15 +138,12 @@ func reviewReopenedEvent(row domain.AuditRow) bool {
 func (f reviewFacts) review(artifact domain.Hash, matches, roundMatches map[domain.ID]bool) (reviewed []domain.ID, failed, explicitReject bool, inconclusive int) {
 	approvals := make(map[domain.ID]int)
 	for _, v := range f.verdicts[artifact] {
-		if BlockingReviewFinding(v) {
-			return nil, true, true, 0
-		}
 		id := v.Principal.ID
 		run := f.runs[id]
 		if v.Principal.Kind != domain.PrincipalRun || run.Role != domain.RunReviewer || !matches[id] {
 			continue
 		}
-		// A final change request is independent of both the approval receipt and advisory findings.
+		// A final change request is independent of the approval receipt.
 		if v.Decision == domain.DecisionModify && v.DeniedAt == nil {
 			return nil, true, true, 0
 		}
