@@ -46,3 +46,13 @@ func TestDoAsksForAFirstCommit(t *testing.T) {
 		t.Fatal("the branches are protected before the first commit")
 	}
 }
+
+func TestDoOutsideACheckoutSaysWhereToStart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TEUET_HOME", "")
+	t.Chdir(t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if code := Run(t.Context(), []string{"do", "Add a file"}, nil, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "inside a Git checkout") {
+		t.Fatalf("code %d, stderr %q", code, &stderr)
+	}
+}

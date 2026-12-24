@@ -99,7 +99,7 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 			return printError(stderr, err, 1)
 		}
 	} else if gitErr != nil && base == "" {
-		return printError(stderr, gitErr, 1)
+		return printError(stderr, fmt.Errorf("start teuet do inside a Git checkout, or name the ledger with --home (%w)", gitErr), 1)
 	}
 	inspect := "teuet --home " + doShellArg(home)
 	if flags.server != "" {
