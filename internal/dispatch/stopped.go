@@ -12,6 +12,15 @@ import (
 // StoppedWorker returns the worker run that ended without a delivery receipt and left the commit
 // that is the current delivery of d (SPEC §4.5), or nil when a receipt delivered it.
 func StoppedWorker(ctx context.Context, r store.Reader, d domain.Dossier) (*domain.Run, error) {
+	run, err := deliveredBy(ctx, r, d)
+	if err != nil || run == nil || *run.Outcome != domain.RunFailed {
+		return nil, err
+	}
+	return run, nil
+}
+
+// deliveredBy returns the ended run whose receipt made the current delivery of d, or nil.
+func deliveredBy(ctx context.Context, r store.Reader, d domain.Dossier) (*domain.Run, error) {
 	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
 		return nil, nil
 	}
@@ -27,7 +36,7 @@ func StoppedWorker(ctx context.Context, r store.Reader, d domain.Dossier) (*doma
 			return nil, nil
 		}
 		run, err := r.Run(ctx, row.Detail.RelatedIDs[0])
-		if err != nil || run.Outcome == nil || *run.Outcome != domain.RunFailed {
+		if err != nil || run.Outcome == nil {
 			return nil, err
 		}
 		return &run, nil

@@ -426,7 +426,10 @@ func latestProbeRound(probes []domain.ProbeResult) domain.MetricRatio {
 
 func latestReview(f *dossierFacts) string {
 	if vs := verdictsBy(f, false); len(vs) > 0 {
-		return string(vs[len(vs)-1].Decision)
+		if last := vs[len(vs)-1]; last.Repair == nil {
+			return string(last.Decision)
+		}
+		return "repaired by the reviewer"
 	}
 	return ""
 }

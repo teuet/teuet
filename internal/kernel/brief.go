@@ -93,7 +93,11 @@ func capBytes(s string, limit int) (string, bool) {
 func rejectReworkNote(v domain.Verdict, d domain.Dossier) string {
 	reason := strings.TrimSpace(v.Reason)
 	if v.Provenance == domain.VerdictAgent {
-		return "Reviewer requested changes:\n" + reason
+		note := "Reviewer requested changes:\n" + reason
+		if v.Repair != nil {
+			note += "\nThe reviewer's own repair, delivery " + string(v.Repair.DeliverySHA256) + ", failed a required check. Correct or replace it."
+		}
+		return note
 	}
 	if reason == "" {
 		reason = "no reason text recorded"

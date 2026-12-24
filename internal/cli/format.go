@@ -604,6 +604,9 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		for _, f := range v.Findings {
 			fmt.Fprintf(&b, "      %s  %s\n", pick(f.Blocks, "blocked", "noted"), f.Text())
 		}
+		if v.Repair != nil {
+			fmt.Fprintf(&b, "      repaired  delivery=%s  %s\n", shortHash(v.Repair.DeliverySHA256), v.Repair.Text())
+		}
 	})
 	dossierSection(&b, "Side effects", view.SideEffects, func(se domain.SideEffect) {
 		fmt.Fprintf(&b, "    - %s  %s  target=%s  state=%s", shortHash(se.OpID), se.Action, se.Target, se.State)

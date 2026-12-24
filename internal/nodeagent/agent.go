@@ -2072,15 +2072,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// run's own session when the adapter reported one (else a fresh start with the same brief),
 	// before the run fails.
 	// The follow-up stays inside this run and lease, so it adds no attempt and no rework.
-	if followUp != "" {
-		retry := startReq
-		retry.SessionID, retry.Prompt = receipt.SessionID, followUp
-		if retry.SessionID == "" {
-			retry.Prompt = prompt + "\n\n" + followUp
-		}
+	again := func(retry plugin.StartRequest, note string) error {
 		if receipt.UsageScope != domain.UsageScopeSession || retry.SessionID == "" {
 			retryParts = new(receipt.TokenParts)
-			receipt.TokenParts = domain.TokenParts{}
 			if receipt.Tokens != nil {
 				baseTokens = *receipt.Tokens
 			}
@@ -2089,9 +2083,17 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			}
 		}
 		outputChunks, structuredOutput, exitCode, rtErr = nil, nil, 0, nil
-		tee.writeLine("teuet: the answer is incomplete; asking once for what is missing")
-		stream.writeLine("teuet: the answer is incomplete; asking once for what is missing")
-		execErr = execute(retry)
+		tee.writeLine(note)
+		stream.writeLine(note)
+		return execute(retry)
+	}
+	if followUp != "" {
+		retry := startReq
+		retry.SessionID, retry.Prompt = receipt.SessionID, followUp
+		if retry.SessionID == "" {
+			retry.Prompt = prompt + "\n\n" + followUp
+		}
+		execErr = again(retry, "teuet: the answer is incomplete; asking once for what is missing")
 		if context.Cause(ctx) == errRunEnded {
 			receipt.Outcome = domain.RunCancelled
 			return receipt
@@ -2125,8 +2127,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			failReceipt(&receipt, plugin.ErrorFailure, "review cites no file:line location in a file the delivery changed")
 		default:
 			review := parseReview()
+			var found []domain.ReviewFinding
 			if judged && review != nil {
-				review.Decision, _, _ = domain.JudgeReview(review.Decision, review.Findings)
+				review.Decision, found, _ = domain.JudgeReview(review.Decision, review.Findings)
 			}
 			if review != nil {
 				if left := unnamed(strings.ReplaceAll(reviewText, wt.Path+"/", ""), exposed); review.Decision == domain.DecisionApprove && len(left) > 0 {
@@ -2141,6 +2144,23 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				receipt.Review = review
 				if run.CommentReview() {
 					readCommentReview(strings.ReplaceAll(output, wt.Path+"/", ""), receipt.Review)
+				}
+			}
+			if receipt.Review != nil && pull.MayRepair && len(reviews) == 1 && receipt.SessionID != "" && domain.SmallEnoughToRepair(found) {
+				// The review is complete. Whatever goes wrong from here leaves it as it is, without a repair.
+				repair := startReq
+				repair.SessionID, repair.OutputSchema = receipt.SessionID, nil
+				repair.Prompt = fmt.Sprintf(repairPrompt, domain.RepairMaxLines, domain.BlockingText(found))
+				err := again(repair, "teuet: asking the reviewer to repair what blocks")
+				if cause := context.Cause(ctx); cause == errRunEnded || cause == ErrInterrupted {
+					receipt.Outcome = domain.RunCancelled
+					return receipt
+				}
+				if err == nil && rtErr == nil && exitCode == 0 {
+					err = a.takeRepair(ctx, run, wt.Path, reviews[0], &receipt)
+				}
+				if err != nil {
+					tee.writeLine("teuet: no repair: " + err.Error())
 				}
 			}
 		}
@@ -2238,7 +2258,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	if art, err := a.storeTranscript(tee); err == nil && art != nil {
 		receipt.Artifacts = append(receipt.Artifacts, *art)
 	} else if err != nil && run.Role == domain.RunReviewer && receipt.Outcome == domain.RunSucceeded && receipt.Review != nil {
-		receipt.Review = nil
+		receipt.Review, receipt.DeliverySHA256, receipt.PatchIdentity = nil, nil, ""
 		failReceipt(&receipt, plugin.ErrorEnvironment, "stage review transcript: %v", err)
 	}
 	return receipt

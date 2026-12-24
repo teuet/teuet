@@ -117,7 +117,9 @@ type ReviewDisposition struct {
 	Reason         string                 `json:",omitempty"`
 	Conclusion     string                 `json:",omitempty"`
 	Findings       []domain.ReviewFinding `json:",omitempty"`
-	StillOnTarget  *bool                  `json:"still_on_target,omitempty"`
+	// Repair is what the reviewer's own commit, the delivery of its receipt, changed.
+	Repair        []domain.FileStat `json:",omitempty"`
+	StillOnTarget *bool             `json:"still_on_target,omitempty"`
 }
 
 // RunReceipt is a terminal run receipt with scan-accepted artifacts and execution metadata.
@@ -326,6 +328,8 @@ type PullLeaseResult struct {
 	DeliveryPatchIdentities map[domain.ID]domain.Hash `json:",omitempty"`
 	// ReviewedSHA256s is what the review before this one judged: see dispatch.PullResult.
 	ReviewedSHA256s map[domain.ID]domain.Hash `json:",omitempty"`
+	// MayRepair lets the reviewer repair a small problem itself.
+	MayRepair bool `json:",omitempty"`
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories.
 	ReviewArtifact domain.Hash `json:",omitempty"`
 	// CommitBundles lists CAS bundle artifacts carrying git objects for stopped-worker commits.

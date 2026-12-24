@@ -844,3 +844,93 @@ func TestSecondReviewSeesWhatChanged(t *testing.T) {
 		t.Fatalf("prompt = %s", prompt)
 	}
 }
+
+// TestReviewerRepairsInItsSession: the node asks the reviewer for the repair after its review, and a
+// repair that fails leaves the review as it is and nothing in the repository.
+func TestReviewerRepairsInItsSession(t *testing.T) {
+	commit := func(message string) func(*testing.T, string) {
+		return func(t *testing.T, dir string) {
+			for name, text := range map[string]string{"example.go": "package example\n\n// alice\n", "example_test.go": "package example\n"} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			testGit(t, dir, "add", ".")
+			testGit(t, dir, "commit", "-m", message)
+		}
+	}
+	for _, tc := range []struct {
+		name             string
+		lines            string
+		forbidden, asked bool
+		work             func(*testing.T, string)
+		fails            bool // the reviewer is lost during the repair
+		repaired         bool
+	}{
+		{name: "one commit", lines: "50", asked: true, work: commit("keep alice's note"), repaired: true},
+		{name: "too many lines", lines: "51"},
+		{name: "not allowed by L0", lines: "2", forbidden: true},
+		{name: "nothing committed", lines: "2", asked: true, work: func(*testing.T, string) {}},
+		{name: "two commits", lines: "2", asked: true, work: func(t *testing.T, dir string) {
+			commit("one")(t, dir)
+			testGit(t, dir, "commit", "--allow-empty", "-m", "two")
+		}},
+		{name: "lost after the commit", lines: "2", asked: true, work: commit("half"), fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true}}
+			rt.startHandler = func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				if req.SessionID == "" {
+					if err := emit(plugin.Event{SessionID: "alice-session"}); err != nil {
+						return err
+					}
+					return emit(plugin.Event{Output: "Finding: ordinary | fails | " + tc.lines + " | example.go:1 | alice gets an error\nReview-Disposition: request_changes"})
+				}
+				if !strings.Contains(req.Prompt, "at most 50 changed lines") || !strings.Contains(req.Prompt, "alice gets an error") {
+					t.Errorf("prompt = %s", req.Prompt)
+				}
+				tc.work(t, req.CWD)
+				if tc.fails {
+					return emit(plugin.Event{Error: &plugin.RuntimeError{Class: plugin.ErrorQuota, Message: "no quota left"}})
+				}
+				return emit(plugin.Event{Output: "done"})
+			}
+			host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd": rt}, qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}}}
+			run := domain.Run{ID: "rev-1", DossierID: ptr(domain.ID("d-1")), Role: domain.RunReviewer, Runtime: "fake", Model: ptr("bob-model"), LeaseEpoch: 1}
+			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+				Leased: true, Run: &run, Brief: "review the delivery", ChangedPaths: []string{"example.go"}, MayRepair: !tc.forbidden,
+			}}}
+			repo, casRoot, oid := reviewCheckoutFixture(t, &client.pulls[0])
+			ag := New(Config{
+				NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
+			}, client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
+			if err := ag.Qualify(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+				t.Fatalf("RunOnce = (%v, %v)", worked, err)
+			}
+			receipt := client.receipts[0]
+			if len(rt.resumeReqs) > 0 != tc.asked || receipt.Outcome != domain.RunSucceeded || receipt.Review == nil || receipt.Review.Decision != domain.DecisionReject {
+				t.Fatalf("asked %d times, receipt = %+v, review = %+v", len(rt.resumeReqs), receipt, receipt.Review)
+			}
+			branch := testGit(t, repo, "for-each-ref", "--format=%(objectname)", "refs/heads/fleet/d-1/rev-1")
+			if !tc.repaired {
+				if branch != "" || receipt.DeliverySHA256 != nil || receipt.Review.Repair != nil {
+					t.Fatalf("half a repair is left: branch %q, delivery %v", branch, receipt.DeliverySHA256)
+				}
+				return
+			}
+			if got := testGit(t, repo, "log", "-1", "--format=%P|%an|%s", branch); got != oid+"|bob-model|keep alice's note" {
+				t.Errorf("commit = %s", got)
+			}
+			if want, err := plugin.PutCommit(casRoot, branch); err != nil || receipt.DeliverySHA256 == nil || *receipt.DeliverySHA256 != want.SHA256 {
+				t.Errorf("delivery = %v, want %s (%v)", receipt.DeliverySHA256, want.SHA256, err)
+			}
+			if files := receipt.Review.Repair; len(files) != 2 || files[0].Path != "example.go" || files[0].Added == 0 || files[1].Path != "example_test.go" {
+				t.Errorf("files = %+v", files)
+			}
+		})
+	}
+}

@@ -122,6 +122,14 @@ type Run struct {
 	ResumeBriefDelta string `json:"resume_brief_delta,omitempty"`
 }
 
+// ModelName is the model that did the work of r, or its runtime when no model is recorded.
+func (r Run) ModelName() string {
+	if r.Model != nil && *r.Model != "" {
+		return *r.Model
+	}
+	return r.Runtime
+}
+
 // WaitingTime returns how long the run waited in the queue before its first lease,
 // or before end/now if it was never leased.
 func (r Run) WaitingTime(now time.Time) time.Duration {
@@ -260,7 +268,9 @@ type Verdict struct {
 	Reason             string    `json:"reason,omitempty"`
 	ProductionScenario string    `json:"production_scenario,omitempty"`
 	// Findings are what a review of a delivery found, those that block and those only noted.
-	Findings       []ReviewFinding   `json:"findings,omitempty"`
+	Findings []ReviewFinding `json:"findings,omitempty"`
+	// Repair is set when L0 took the reviewer's own commit as the next delivery.
+	Repair         *ReviewerRepair   `json:"repair,omitempty"`
 	Provenance     VerdictProvenance `json:"provenance"`
 	Principal      Principal         `json:"principal"`
 	OnBehalfOf     *ID               `json:"on_behalf_of,omitempty"`

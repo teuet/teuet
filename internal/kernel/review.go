@@ -14,8 +14,11 @@ import (
 // errReviewFacts reports a review of a delivery that has no conclusion yet.
 var errReviewFacts = errors.New(domain.ReviewFactsMissing)
 
-// recordReviewDisposition runs inside the receipt transaction after the evidence is linked.
-func (c command) recordReviewDisposition(d domain.Dossier, run domain.Run, r ReviewDisposition, evidence receiptEvidence) (recorded bool, isDesign bool, err error) {
+// recordReviewDisposition runs inside the receipt transaction after the evidence is linked. It
+// keeps the delivery in evidence only when it accepts the reviewer's own repair.
+func (c command) recordReviewDisposition(d domain.Dossier, run domain.Run, r ReviewDisposition, evidence *receiptEvidence) (recorded bool, isDesign bool, err error) {
+	repaired := evidence.delivery
+	evidence.delivery = nil
 	design, derr := dispatch.DesignState(c.ctx, c.tx, d)
 	if derr != nil {
 		return false, false, derr
@@ -82,6 +85,16 @@ func (c command) recordReviewDisposition(d domain.Dossier, run domain.Run, r Rev
 			return false, false, err
 		}
 		v.Reason = strings.TrimSpace(v.Reason + held)
+		if repaired != nil && v.Decision == domain.DecisionReject && domain.RepairAccepted(v.Findings, r.Repair) {
+			may, err := dispatch.MayRepair(c.ctx, c.tx, d)
+			if err != nil {
+				return false, false, err
+			}
+			if may {
+				evidence.delivery = repaired
+				v.Repair = &domain.ReviewerRepair{DeliverySHA256: *repaired, Model: run.ModelName(), Files: r.Repair}
+			}
+		}
 	}
 	ev := c.event(domain.EventVerdictRecorded, domain.EntityVerdict, v.ID, &d.ID)
 	ev.Detail.ReasonCode = dispatch.ReviewDispositionCode

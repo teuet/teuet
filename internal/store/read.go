@@ -318,14 +318,14 @@ func (r *ledgerReader) AllProbeResults(ctx context.Context) ([]domain.ProbeResul
 
 const verdictColumns = `id, artifact_sha256, dossier_id, intent_rev, decision, severity, reason, production_scenario,
 	provenance, principal_id, principal_kind, on_behalf_of, source_msg_id, quote, grant_ref,
-	spot_checked, denied_at, unsolicited, idempotency_key, created_at, findings_json`
+	spot_checked, denied_at, unsolicited, idempotency_key, created_at, findings_json, repair_json`
 
 func scanVerdict(row scanner) (domain.Verdict, error) {
 	var d domain.Verdict
 	err := row.Scan(&d.ID, &d.ArtifactSHA256, &d.DossierID, &d.IntentRev, &d.Decision, &d.Severity, &d.Reason,
 		textColumn(&d.ProductionScenario), &d.Provenance, &d.Principal.ID, &d.Principal.Kind, &d.OnBehalfOf, textColumn(&d.SourceMsgID), textColumn(&d.Quote),
 		textColumn(&d.GrantRef), &d.SpotChecked, timestampColumn{&d.DeniedAt}, &d.Unsolicited, &d.IdempotencyKey, timestampColumn{&d.CreatedAt},
-		jsonColumn{value: &d.Findings, nullable: true})
+		jsonColumn{value: &d.Findings, nullable: true}, jsonColumn{value: &d.Repair, nullable: true})
 	return d, err
 }
 

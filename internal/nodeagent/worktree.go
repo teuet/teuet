@@ -134,7 +134,7 @@ func (m *gitWorktreeManager) Prepare(ctx context.Context, repoRoot string, dossi
 			return Worktree{}, fmt.Errorf("checkout isolated workspace: %w", err)
 		}
 	} else {
-		branch = fmt.Sprintf("fleet/%s/%s", domain.FleetPathSegment(string(dossierID)), domain.FleetPathSegment(string(runID)))
+		branch = fleetBranch(dossierID, runID)
 		if !merge.IsFleetBranch(branch) {
 			return Worktree{}, fmt.Errorf("invalid worker branch %q", branch)
 		}
@@ -209,6 +209,11 @@ func (m *gitWorktreeManager) reclaim(dossierID domain.ID, busy map[domain.ID]boo
 	}
 	_ = os.Remove(dir) // only succeeds once empty
 	return removed
+}
+
+// fleetBranch is the branch that keeps what a run of an item delivers.
+func fleetBranch(dossierID, runID domain.ID) string {
+	return "fleet/" + domain.FleetPathSegment(string(dossierID)) + "/" + domain.FleetPathSegment(string(runID))
 }
 
 func cloneWorkspace(ctx context.Context, source, path string) error {

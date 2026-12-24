@@ -639,6 +639,9 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, p.ID)
 		result.evidence.ArtifactHashes = append(result.evidence.ArtifactHashes, p.EvidenceSHA256)
 	}
+	if result.failed {
+		result.rejection = review.Repair // the author gets what the reviewer could not repair
+	}
 	// The risk floor: fleet work on code, config, or anything irreversible owes a passing required
 	// command check; weight and declared checks can raise the evidence required, never lower it.
 	// A human's own commit has no verifier to owe it, so its approval confirms it (T4). The floor

@@ -1221,8 +1221,12 @@ queue:
 			}
 		}
 		var reviewed map[domain.ID]domain.Hash
+		mayRepair := false
 		if dossierPtr != nil && leased.Role == domain.RunReviewer && !isDesignReview && !leased.SampleReview() && !leased.CommentReview() {
 			if reviewed, err = reviewedCommits(ctx, tx, *dossierPtr, repoIDs); err != nil {
+				return PullResult{}, err
+			}
+			if mayRepair, err = MayRepair(ctx, tx, *dossierPtr); err != nil {
 				return PullResult{}, err
 			}
 		}
@@ -1280,6 +1284,7 @@ queue:
 			DeliverySHA256s:         deliverySHA256s,
 			DeliveryPatchIdentities: deliveryPatchIdentities,
 			ReviewedSHA256s:         reviewed,
+			MayRepair:               mayRepair,
 			ReviewArtifact:          reviewArtifact,
 			CommitBundles:           commitBundles,
 			ChangedPaths:            reviewChangedPaths,
@@ -3509,11 +3514,12 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 }
 
 func succeededWorkerID(ctx context.Context, tx store.Reader, d *domain.Dossier) (domain.ID, error) {
-	if stopped, err := StoppedWorker(ctx, tx, *d); err != nil || stopped != nil {
-		if err != nil {
-			return "", err
-		}
-		return stopped.ID, nil // its checks passed, so its branch is merged
+	by, err := deliveredBy(ctx, tx, *d)
+	if err != nil {
+		return "", err
+	}
+	if by != nil && (by.Role == domain.RunReviewer || *by.Outcome == domain.RunFailed) {
+		return by.ID, nil // its checks passed, so its branch is merged
 	}
 	runs, err := tx.Runs(ctx, &d.ID)
 	if err != nil {

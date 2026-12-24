@@ -172,6 +172,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		if err != nil {
 			return domain.DossierView{}, err
 		}
+		markUnseenRepairs(verdicts)
 		asks, err := r.Asks(ctx, &d.ID)
 		if err != nil {
 			return domain.DossierView{}, err
@@ -421,6 +422,21 @@ func (s *service) Recall(ctx context.Context, words []string, limit int) (string
 	return read(ctx, s.viewDB(), func(r store.Reader) (string, error) {
 		return dispatch.Recall(ctx, r, words, limit)
 	})
+}
+
+// markUnseenRepairs marks the repairs of reviewers after which no reviewer approved the item.
+func markUnseenRepairs(verdicts []domain.Verdict) {
+	for i, v := range verdicts {
+		if v.Repair == nil {
+			continue
+		}
+		repair := *v.Repair
+		repair.Unseen = !slices.ContainsFunc(verdicts, func(later domain.Verdict) bool {
+			return later.Provenance == domain.VerdictAgent && later.Decision == domain.DecisionApprove && later.DeniedAt == nil &&
+				later.CreatedAt.After(v.CreatedAt)
+		})
+		verdicts[i].Repair = &repair
+	}
 }
 
 func normalizeFindingEvidence(findings []domain.AuditFinding) {

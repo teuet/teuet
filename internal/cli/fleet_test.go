@@ -1061,6 +1061,7 @@ func TestDossierShow(t *testing.T) {
 				{Location: "note.go:3", Reach: domain.ReachOrdinary, Effect: domain.EffectFails, FixLines: new(2), Scenario: "alice gets an error", Blocks: true},
 				{Location: "note.go:9", Reach: domain.ReachUnusual, Effect: domain.EffectOther, FixLines: new(0), Scenario: "bob restarts"},
 			},
+			Repair: &domain.ReviewerRepair{DeliverySHA256: artHash, Model: "bob-model", Unseen: true, Files: []domain.FileStat{{Path: "note.go", Added: 2, Deleted: 1}}},
 		}},
 		SideEffects: []domain.SideEffect{{
 			OpID: opID, DossierID: dosID, Action: domain.ActionMerge, Target: "refs/heads/main", State: domain.SideEffectCommitted, ResultRef: "deadbeef",
@@ -1079,6 +1080,7 @@ func TestDossierShow(t *testing.T) {
 	for _, want := range []string{
 		"blocked  alice gets an error (note.go:3; ordinary, fails, fix_lines 2)",
 		"noted  bob restarts (note.go:9; unusual, other, fix_lines 0)",
+		"bob-model wrote note.go +2 -1; no second vendor has seen these lines",
 		"Dossier cccc3333 (rev 5)",
 		"MinTier: high",
 		"Routing: needs: gpu",

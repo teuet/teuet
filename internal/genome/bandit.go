@@ -854,8 +854,9 @@ func AuthorPool(ctx context.Context, r store.Reader, d domain.Dossier, role doma
 			if err != nil {
 				return domain.PoolSnapshot{}, err
 			}
-			// A worker that stopped after its commit reports it with a failed run (SPEC §4.5).
-			if run.Role != domain.RunWorker || run.ShadowProposalID != nil || run.Runtime == "" ||
+			// A worker that stopped after its commit reports it with a failed run (SPEC §4.5), and a
+			// reviewer links the commit of its own repair (SPEC §4.4).
+			if run.Role != domain.RunWorker && run.Role != domain.RunReviewer || run.ShadowProposalID != nil || run.Runtime == "" ||
 				run.Outcome == nil || *run.Outcome != domain.RunSucceeded && *run.Outcome != domain.RunFailed {
 				continue
 			}

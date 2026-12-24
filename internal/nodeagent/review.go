@@ -140,6 +140,68 @@ func (a *agent) changedSince(ctx context.Context, clone string, r reviewCheckout
 	return "git diff " + oid + " HEAD"
 }
 
+const repairPrompt = "Your review is recorded. Now repair what blocks yourself, in this worktree, as one new commit on top of HEAD.\n" +
+	"Change only what the findings below name, at most %d changed lines outside tests. " +
+	"For each one that is a wrong behaviour add a test, and see it fail before your change and pass after it. " +
+	"Follow the instructions of the repository, also for the commit message. Do not amend, push or change branches. " +
+	"If it needs more than that, commit nothing: the author then gets the findings.\n%s"
+
+// takeRepair makes the one commit a reviewer put on top of the delivery the delivery of its receipt.
+// L0 decides whether the commit counts (SPEC §4.4).
+func (a *agent) takeRepair(ctx context.Context, run domain.Run, clone string, r reviewCheckout, receipt *kernel.RunReceipt) error {
+	manager, ok := a.worktrees.(*gitWorktreeManager)
+	if !ok {
+		return errors.New("no worktree to take it from")
+	}
+	parents, err := gitLine(ctx, clone, "rev-parse", "HEAD^@")
+	if err != nil {
+		return err
+	}
+	if parents != r.oid {
+		return errors.New("the reviewer left no single commit on top of the delivery")
+	}
+	committer, err := gitLine(ctx, clone, "log", "-1", "--format=%cn%n%ce")
+	if err != nil {
+		return err
+	}
+	name, email, _ := strings.Cut(committer, "\n")
+	// --only leaves out what is staged but was not committed.
+	if _, err := merge.RunGit(ctx, clone, "-c", "core.hooksPath="+os.DevNull, "-c", "committer.name="+name, "-c", "committer.email="+email, "commit", "--amend", "--only", "--no-edit", "--no-verify",
+		"--no-gpg-sign", "--cleanup=verbatim", "--author="+run.ModelName()+" <teuet@example.invalid>"); err != nil {
+		return err
+	}
+	tip, err := gitLine(ctx, clone, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	changed, err := merge.RunGit(ctx, clone, "diff", "--numstat", "-z", "--no-renames", r.oid+".."+tip, "--")
+	if err != nil {
+		return err
+	}
+	files := domain.ParseGitNumstat(changed)
+	if len(files) == 0 {
+		return errors.New("the commit of the reviewer changes nothing")
+	}
+	if err := manager.publishWorker(ctx, r.root, Worktree{Path: clone, Branch: fleetBranch(worktreeOwner(run), run.ID)}); err != nil {
+		return err
+	}
+	commit, err := a.putCommit(tip)
+	if err != nil {
+		return err
+	}
+	receipt.Artifacts = append(receipt.Artifacts, commit)
+	receipt.DeliverySHA256, receipt.Review.Repair = &commit.SHA256, files
+	// The rest describes the whole delivery, as the receipt of its author did.
+	if base, err := gitLine(ctx, clone, "merge-base", tip, r.targetOID); err == nil {
+		receipt.PatchIdentity = merge.PatchIdentity(ctx, clone, base, tip)
+		a.describeChange(ctx, clone, tip, base, receipt)
+		for _, f := range receipt.FileStats {
+			receipt.ChangedPaths = append(receipt.ChangedPaths, f.Path)
+		}
+	}
+	return nil
+}
+
 // worktreeOwner is the item whose worktrees a run belongs to, or the run itself without one.
 func worktreeOwner(run domain.Run) domain.ID {
 	if run.DossierID != nil {

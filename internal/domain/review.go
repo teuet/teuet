@@ -85,3 +85,62 @@ func BlockingText(findings []ReviewFinding) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// RepairMaxLines bounds what a reviewer repairs itself, in changed lines outside tests (SPEC §4.4).
+const RepairMaxLines = 50
+
+// ReviewerRepair is the delivery a reviewer made of the one it judged, with what its commit changed.
+type ReviewerRepair struct {
+	DeliverySHA256 Hash       `json:"delivery_sha256"`
+	Model          string     `json:"model"`
+	Files          []FileStat `json:"files"`
+	// Unseen is derived for views and never stored: no other review has approved the item since.
+	Unseen bool `json:"unseen,omitempty"`
+}
+
+// Text names the lines the reviewer wrote.
+func (r ReviewerRepair) Text() string {
+	var files []string
+	for _, f := range r.Files {
+		files = append(files, fmt.Sprintf("%s +%d -%d", f.Path, f.Added, f.Deleted))
+	}
+	text := r.Model + " wrote " + strings.Join(files, ", ")
+	if r.Unseen {
+		text += "; no second vendor has seen these lines"
+	}
+	return text
+}
+
+// SmallEnoughToRepair reports whether the findings that block need few enough lines together, by
+// the reviewer's own estimate.
+func SmallEnoughToRepair(findings []ReviewFinding) bool {
+	lines := 0
+	for _, f := range findings {
+		if f.Blocks {
+			if *f.FixLines > RepairMaxLines { // also keeps the sum from overflowing
+				return false
+			}
+			lines += *f.FixLines
+		}
+	}
+	return BlockingText(findings) != "" && lines <= RepairMaxLines
+}
+
+// RepairAccepted reports whether a commit with these changes may repair the findings: it stays
+// within the limit, and it holds a test when a finding that blocks is a wrong behaviour.
+func RepairAccepted(findings []ReviewFinding, files []FileStat) bool {
+	lines, tested := 0, false
+	for _, f := range files {
+		switch {
+		case IsTestFile(f.Path):
+			tested = tested || f.Added > 0
+		case f.Binary || f.Added+f.Deleted > RepairMaxLines:
+			return false
+		default:
+			lines += f.Added + f.Deleted
+		}
+	}
+	return len(files) > 0 && lines <= RepairMaxLines && (tested || !slices.ContainsFunc(findings, func(f ReviewFinding) bool {
+		return f.Blocks && (f.Effect == EffectFails || f.Effect == EffectDataOrSecurity)
+	}))
+}

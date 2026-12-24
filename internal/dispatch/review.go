@@ -29,6 +29,7 @@ type DeliveryReviewStatus struct {
 	SmallPending      bool
 	SmallReason       string
 	RetainedFrom      domain.Hash
+	Repair            *domain.Verdict // the rejection whose reviewer made the current delivery itself
 	Approvers         []domain.ID
 	Verdicts          []domain.Verdict
 	Runs              []domain.Run
@@ -61,6 +62,10 @@ func DeliveryReview(ctx context.Context, tx store.Reader, d domain.Dossier) (Del
 	if result.Failed {
 		return result, nil
 	}
+	if result.Repair = f.repair(current); result.Repair != nil {
+		result.Approvers, result.Cleared = []domain.ID{result.Repair.Principal.ID}, true
+		return result, nil
+	}
 	result.Small, result.SmallPending, result.SmallReason, err = smallDeliveryReview(ctx, tx, d, history, runs, matches)
 	if len(result.Approvers) == 0 && len(d.RepoTargets) > 0 {
 		result.Approvers, result.RetainedFrom = f.retainedApprovers(history, current)
@@ -74,6 +79,26 @@ func deliveryReviewHistory(ctx context.Context, tx store.Reader, id domain.ID) (
 		domain.EventDossierStateChanged, domain.EventRunLeased, domain.EventRunCompleted,
 		domain.EventVerdictRecorded, domain.EventRunQueued, domain.EventRunFailover, domain.EventReworkDecided,
 	}})
+}
+
+// MayRepair reports whether the reviewer of d may repair a small problem itself (SPEC §4.4). Its
+// commit gets no second review, so the item must have a check before the merge and be reversible.
+func MayRepair(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
+	if len(d.RepoTargets) != 1 || !VerifierBeforeMerge(d) {
+		return false, nil
+	}
+	final, _, err := irreversible(ctx, tx, d)
+	return !final && err == nil, err
+}
+
+// irreversible reports whether d cannot be undone, and returns its side effects.
+func irreversible(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, []domain.SideEffect, error) {
+	effects, err := tx.SideEffects(ctx, &d.ID)
+	if err != nil {
+		return false, nil, err
+	}
+	effects = slices.DeleteFunc(slices.Clone(effects), func(se domain.SideEffect) bool { return se.DossierID != d.ID })
+	return domain.DeriveRisk(d, domain.HasIrreversibleEffect(effects)).Class == domain.RiskIrreversible, effects, nil
 }
 
 type reviewFacts struct {
@@ -184,6 +209,18 @@ func (f reviewFacts) review(artifact domain.Hash, matches, roundMatches map[doma
 	return slices.Sorted(slices.Values(reviewed)), len(reviewed) == 0 && missing >= 2, false, missing
 }
 
+// repair returns the verdict whose reviewer delivered artifact as its own repair, or nil.
+func (f reviewFacts) repair(artifact domain.Hash) *domain.Verdict {
+	for _, verdicts := range f.verdicts {
+		for _, v := range verdicts {
+			if v.Repair != nil && v.Repair.DeliverySHA256 == artifact && v.DeniedAt == nil {
+				return &v
+			}
+		}
+	}
+	return nil
+}
+
 // retainedApprovers follows conflict reworks with identical patches back to the approval
 // they inherited. It uses the enqueue event even after a store reload.
 func (f reviewFacts) retainedApprovers(history []domain.AuditRow, artifact domain.Hash) ([]domain.ID, domain.Hash) {
@@ -211,6 +248,9 @@ func (f reviewFacts) retainedApprovers(history []domain.AuditRow, artifact domai
 			if len(reviewed) > 0 || failed {
 				return reviewed, previous
 			}
+			if v := f.repair(previous); v != nil {
+				return []domain.ID{v.Principal.ID}, previous
+			}
 		} else if row.Detail.ArtifactHashes[0] != artifact {
 			return nil, ""
 		}
@@ -227,7 +267,7 @@ func (f reviewFacts) deliveryPatch(row domain.AuditRow) (domain.Hash, domain.Run
 		id := row.Detail.RelatedIDs[0]
 		run := f.runs[id]
 		done := f.completed[id]
-		if run.Role == domain.RunWorker && run.Outcome != nil && *run.Outcome == domain.RunSucceeded &&
+		if (run.Role == domain.RunWorker || run.Role == domain.RunReviewer) && run.Outcome != nil && *run.Outcome == domain.RunSucceeded &&
 			slices.Contains(done.Detail.ArtifactHashes, row.Detail.ArtifactHashes[0]) {
 			for _, change := range done.Detail.Changes {
 				var patch domain.Hash
@@ -245,21 +285,9 @@ func (f reviewFacts) deliveryPatch(row domain.AuditRow) (domain.Hash, domain.Run
 // an earlier reviewer approval on the current goal that was followed by a failing required
 // or scoped check on that delivery, a combined merge failure, or a post-merge failure.
 func reviewerRaised(ctx context.Context, tx store.Reader, d domain.Dossier, runs []domain.Run) (bool, error) {
-	if domain.DeriveRisk(d, false).Class == domain.RiskIrreversible {
-		return true, nil
-	}
-	effects, err := tx.SideEffects(ctx, &d.ID)
-	if err != nil {
-		return false, err
-	}
-	var dossierEffects []domain.SideEffect
-	for _, se := range effects {
-		if se.DossierID == d.ID {
-			dossierEffects = append(dossierEffects, se)
-		}
-	}
-	if domain.HasIrreversibleEffect(dossierEffects) {
-		return true, nil
+	final, dossierEffects, err := irreversible(ctx, tx, d)
+	if err != nil || final {
+		return final, err
 	}
 	verdicts, err := tx.Verdicts(ctx, d.ID)
 	if err != nil {
