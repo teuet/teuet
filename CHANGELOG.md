@@ -6,132 +6,130 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Breaking changes
-
-- **Versioned HTTP views require `contract_version: 5`; `TeamView` drops `in_flight` and `owned_dossiers`.** Per-member work now lives in `NowView.People` and `BoardView.People` (`teuet status --people` and the Work People view). The Go HTTP client rejects versioned view responses whose `contract_version` is not `5`; upgrade CLI binaries and custom Go HTTP clients together with the server.
-- **`teuet dossier add` is removed.** Invoking it fails in one line naming `teuet do --detach`.
-  - Goal only: `teuet do --detach "…"`; under a Key Result: `teuet do --detach --kr <KR_ID> "…"` (or `--goal "…"`).
-  - Repository target or no repository: `teuet do --detach --repo-target … "…"` or `teuet do --detach --no-repo "…"`.
-  - Item options (`--title`, `--check`, `--depends-on`, `--due`, `--owner`, `--priority`, `--complexity`, `--task-type`, `--tag`, `--min-model-tier`, `--capability`, `--tokens-cap`, `--cost-cap`, `--wall-cap`): pass the same flags to `teuet do --detach`.
-  - Review check: `teuet do --detach` always appends a required `review` check (even when `--check` supplies a `probe` or `mutation` check), so the complexity-`S` small-delivery review skip does not apply to CLI-created items.
-  - JSON output: `teuet --json do --detach …` writes newline-delimited event objects (`created` carries the item in `data`) instead of a single item object.
+## [0.4.0] - 2026-12-24
 
 ### Added
 
-- Check closed items again with `teuet kr edit <kr> --recheck <percent>|none`: items of that Key Result are drawn when they close, their blind checks run before new work and beside each other, and an item judged wrong is reopened once by L0, then left to the supervisor. `teuet goals`, Work and the supervisor brief split closed items into checked right, judged wrong, not checked yet and cannot be checked; `teuet efficiency` lists the tokens of these checks as `recheck`.
-- Shared per-member status via `teuet status --people` and a People view on the Work page (beside the default order by goal): one line per member showing what runs, whom they wait for, who waits for them, the next due date, critical-path presence, and "at risk" when an item is past its date or depends on an unreleased item with a later date or past its own. `TeamView` drops `in_flight` and `owned_dossiers` so nothing is shown twice.
-- L0 sequential comparisons for system-proposed rules, anti-patterns, and lenses: reads first-delivery acceptance, tokens per closed item, and post-merge problems of every enrolled item (including parked and cancelled) 24 hours after its creation, proposes keeping clearly better changes, stops clearly worse changes at the first sweep with enough evidence and notifies the supervisor, proposes removing inconclusive changes after 7 days with `"no difference shown"` and the detectable difference, and surfaces results in `teuet rules`, one line of the daily digest, and the Evolution view (which drops removed funnel stages). Human-authored rules activate immediately without comparison.
-- Request work from another member with `teuet ask request --to <member> [--for <item>] --goal "…" [--check "…"]` (and report landed-item gaps with `--back <item> --reason "…"`). Requests use Ask and its inbox, wake the addressee's supervisor first (or the person when no supervisor is assigned), hold the requester's item while open (one open request per item and member), and let the addressee or their supervisor accept under a Key Result (creating the item and dependency in one transaction, with goal/check diffs shown to the requester) or refuse with a required reason; timeouts remind the requester without accepting anything. Refusals of changes to another member's item now name `teuet ask request`.
-- Share current space decisions, limits, and known traps with `teuet known` (`add [--replaces <id>]`, `remove`, `history`), stored as append-only versions in `l3_journals` with a 3 KB rendered limit, relayed-message verification for person entries, supervisor brief and Activity visibility, and read-only display on Work. Workers, reviewers, and L2 receive the current page when each round starts and record the version seen on the run.
-- Register a shared Git branch with `teuet repo add --path . --target "main:git=<URL>#<branch>"` so nodes on different machines fetch before work, replay and test on the newest tip, fast-forward push using each user's Git configuration (never `--force`, no credentials in L0), and verify post-merge on the shared branch. Lost push answers are resolved by any node checking whether the shared branch contains the recorded commit; refused pushes go to the supervisor without retrying; multi-node repositories without a target warn once on join, node registration, and `teuet status` until a target (or `--target "main:local"`) is set.
-- Restrict item changes to the owner, the supervisor whose active token belongs to that owner, L2, and L0 rules; others are refused with the owner name and `teuet ask open`. Remarks (`teuet say`) from others stay on the item, never enter briefs or reach running workers, and notify the owner's supervisor (or the owner when there is none). Add `teuet dossier transfer <item> --to <member> --reason "..."` for humans to transfer ownership while keeping runs and evidence intact and moving open questions to the new owner.
-- Start an item from a checkout with `teuet do`. Follow its progress or detach
-  for a background service. Items can start in the project space's Unfiled list
-  and be filed under a goal later.
-
-- Optional design-first step inside an item via `teuet dossier add --design-first` or a goal steer (`--design-first`), or chosen by the worker on its first run with `Design-Review: request`. L0 runs one cross-vendor design review (falling back when only one vendor is available), resumes the worker in the same session with the design and findings on approval or requested changes, escalates to the supervisor when the goal itself is wrong, and passes the design to code review without counting the design run as an attempt or in first-pass rate.
-- Reopen confirmed items with `teuet reopen <item> --reason "..." --evidence <ref>` (or `--close` to close again unchanged when evidence shows the prior result was right). Reopening starts a new intent revision with the same goal and checks, notifies dependents via `upstream_changed:reopened` while keeping their dependencies met, requires new authorization for external publications, deployments, and operations, and reports reopen counts on items, key results, `teuet goals`, and `teuet efficiency`. L0 also reopens automatically when a blind-sample recheck finds an error still on the target or a required post-merge check fails twice. Replaces `file_fix_forward`, `fix_forward_no_new_test`, and follow-up links on `defect.reported`.
-- Optional design-first step inside an item via `teuet do --detach --design-first` or a goal steer (`--design-first`), or chosen by the worker on its first run with `Design-Review: request`. L0 runs one cross-vendor design review (falling back when only one vendor is available), resumes the worker in the same session with the design and findings on approval or requested changes, escalates to the supervisor when the goal itself is wrong, and passes the design to code review without counting the design run as an attempt or in first-pass rate.
-- Order work with `teuet order`, `teuet limit` and `teuet first`: hold an item's start or only its merge until others landed, cap the worker runs of a key result or runtime, and put an item first in its rank. Waiting items name the order or limit that holds them. `POST /api/v1/dossiers/{id}/dependencies` also takes `at_merge`, `reason` and `pin`.
-- Efficiency breaks down token use by stage and token part, includes hosted supervisor
-  usage, and adds a weekly comparison to the daily digest.
-
-- Workers, reviewers and coordinators see what the direct upstream items of their item delivered, concluded and decided,
-  in one bounded and redacted reference block. Delivered files are readable in the run's temporary directory.
-  `teuet say <item> --decision` records a decision, `--replaces` replaces one, and `teuet decisions` lists them.
-- Worker briefs include the item's own marked, bounded history from the ledger (latest two rounds in full with runtime/model, closing lines, rejection reasons and failed checks; older rounds in one line each; answered and open questions) and guidance on ending rounds at natural points, delegating heavy reading, and running independent commands together. Reviewer briefs show a clean view with earlier objections on the current goal revision and without the author's closing lines.
-- Let a supervisor add and edit Objectives and Key Results for the person it works for using `--on-behalf-of`, `--source-msg-id`, and `--quote` verified through `--verify-message` (emergency Objectives stay human-only, and Key Result `current_value` needs no quote). Activity lists these changes with their quotes, and the person can take one back there or with `teuet okr revert`.
-- Notifier requests can name the receiving member, and message verifiers can report `mismatch` or `unsupported` when refusing a relayed write. Both extension contracts keep their existing versions.
-- Set optional goal owners, calendar due dates and key result values from the CLI or API.
-  Items inherit their key result's date unless they have their own.
-- Review comments from opted-in publishers together and apply adopted feedback as one correction to the same external change.
-- Use `teuet route` to change an item's runtime, model, or tier without consuming a correction. Leased work finishes its round on routing changes by default. Goal changes let leased workers finish and resume against the revised goal. Use `--now` to end affected work immediately.
-- Show goal owners, dates, key result values and item dates in Work, with due status
-  and the source of inherited dates.
-- L0 handles routine events of worker sessions by itself. When a worker stops, its commit is
-  checked or its session resumed; a dead silent run and a first merge conflict are queued again.
-  L2 is woken only when that is not enough, also before the owner is asked about a check that
-  failed after the merge. The item's activity lists each step as `rule.applied`.
-- L2 can add a line to a running worker, restart it, change an item's runtime or tier, its order or the limit of its
-  key result, and close a question about a check that failed after the merge once that check passes on main. L0 refuses
-  what a person or the supervisor decided. `teuet l2 off|on` switches L2 for an item, key result or objective, and
-  `teuet show` lists the last actions with their reasons.
-- `teuet l3 wait` wakes at once only for L2 transfers, stopped items, `teuet await <item>` results, key results whose
-  items are all closed, words from a person, remarks or transfers on their items, and pressing alerts or questions
-  (or any event where L2 is off, or `--dossier`). Ordinary closings and routine settlements collect into one 40-line
-  L0 summary delivered with the next wake or after 30 minutes without losing events across restarts. `teuet efficiency` counts order, runtime, restart,
-  and replay actions by supervisor, L2, and rules.
+- **One command starts work.** `teuet do "<goal>"` in a checkout finds or creates the project space, creates the item and follows it through review and merge. It uses a background service when there is one and this machine otherwise. `--detach` returns at once, `--continue [ITEM]` follows an item again, and `--check 'COMMAND'` takes a plain command. Without `--kr` an item goes to **Unfiled** and can be filed later with `teuet dossier move`.
+- **`teuet status` and `teuet show` say where work stands.** `teuet status` lists what needs you, what stopped, runs or waits, and the quota, with title, short ID, reason, age, next step and command for each item. A stop names the failed tests, the review finding or what the worker said last. `--all` shows every line and `--since` only what changed. `teuet show <item>` explains one item, and Work and `teuet l3 wait` show the same lines.
+- **Who works on what.** `teuet status --people` and the People view on the Work page show for each member what runs, whom they wait for and who waits for them, the next due date, a place on the critical path, and "at risk" when an item is past its date or depends on an unreleased item with a later date or one past its own.
+- **Reopen a closed item.** `teuet reopen <item> --reason "..." --evidence <ref>` starts a new goal revision with the same goal and checks, and `--close` closes the item again unchanged when the result was right. Items that depend on it are told and stay released; publications, deployments and operations outside need a new authorization. L0 reopens by itself when a blind sample finds an error that is still on the target, or when a required check fails twice after the merge. Items, key results, `teuet goals` and `teuet efficiency` count reopenings.
+- **Check closed items again.** `teuet kr edit <kr> --recheck <percent>|none` has that share of the closing items of a key result judged once more, before new work starts. An item judged wrong is reopened once by L0 and then left to the supervisor. `teuet goals`, Work and the supervisor brief split closed items into checked right, judged wrong, not checked yet and cannot be checked, and `teuet efficiency` lists the tokens as `recheck`.
+- **Design before code.** `--design-first` on `teuet do --detach` or on a goal steer, or a worker that ends its first run with `Design-Review: request`, gets one review of a short design, by another vendor when there is one. The worker then goes on in the same session with the findings, and the code review sees the design. The supervisor is asked when the goal itself is wrong. The design run counts neither as an attempt nor in the first-pass rate.
+- **Items belong to their owner.** Only the owner, their own supervisor, L2 and the rules of L0 change an item; anybody else is refused with the owner's name and `teuet ask request`. A remark of others (`teuet say`) stays on the item, reaches no brief or worker, and notifies the owner's supervisor, or the owner when there is none. `teuet dossier transfer <item> --to <member> --reason "..."` gives an item to somebody else with its runs, evidence and open questions.
+- **Ask another member for work.** `teuet ask request --to <member> --goal "..."`, with `--for <item>` to hold your own item meanwhile, or `--back <item> --reason "..."` for a gap in something that landed. The other side accepts under a key result, which creates the item and the dependency together and shows you every change to goal and checks, or refuses with a reason. The supervisor of the addressee is asked first, one request can be open for each item and member, and a timeout reminds you and accepts nothing.
+- **Order work.** `teuet order` holds the start of an item, or only its merge, until others have landed. `teuet limit` caps the runs of a key result, a runtime or a machine (`node/<ID>`), and `teuet first` puts an item first in its rank. A waiting item names what holds it. `POST /api/v1/dossiers/{id}/dependencies` also takes `at_merge`, `reason` and `pin`.
+- **Change the runtime, model or tier of an item** with `teuet route`, without using up a correction. A running round finishes first; `--now` ends it. A changed goal also lets the running worker finish and go on with the new goal.
+- **A shared Git branch as target.** `teuet repo add --path . --target "main:git=<URL>#<branch>"` lets several machines work on one line: every node fetches before work, tests on the newest tip, pushes by fast-forward only with its user's own Git configuration, and checks again after the merge. L0 stores no credentials. When the answer to a push is lost, any node looks whether the commit arrived; a refused push goes to the supervisor and is not repeated. A repository on several nodes without a target gives one warning until a target or `main:local` is set.
+- **What holds now.** `teuet known` (`add`, `remove`, `history`) keeps the decisions, limits and known traps of a space on one page of at most 3 KB. Every worker, reviewer, coordinator and supervisor gets it when a round starts, the run records which version it saw, and Work and Activity show it. An entry in a person's name needs that person's verified message.
+- **Corrections become rules.** `teuet rule add "<text>" --for worker|reviewer|coordinator|supervisor` holds for every new item and supervisor at once. A supervisor adds one with the person's words (`--from`, `--quote`, `--source-msg-id`); the person needs no quote. Only that person removes their rule, each reader has at most 15, and the Evolution page has a veto for each.
+- **A repeated correction leads to more than words.** `teuet rule again` records that a rule had to be said again and whether the brief carried it. When the rule did not reach the item, L0 proposes more readers or tags. When it was not followed twice, a proposer looks for a check, then routing, a hint or other words. The supervisor approves with `teuet proposal approve` what only makes work stricter; everything else about a person's rule waits for that person. An approved check is required in every new item with its tags. Two wordings of a rule are compared by how often each is not followed, and `teuet rules` shows the repetitions before and since the last change.
+- **Rules that a model proposes have to prove themselves.** A proposed rule, anti-pattern or lens reaches half of the new items for up to seven days, two at a time. L0 compares acceptance of the first delivery, tokens for each closed item and problems after the merge, 24 hours after each item was created. It proposes to keep what is clearly better, stops what is clearly worse and tells the supervisor, and proposes to remove what shows no difference, with the size of the difference it could have seen. A replacement keeps its readers. A rule for reviewers is first judged by a reviewer of another vendor, unless a person decides before; `teuet rules` says why one waits. `teuet rules`, `teuet rule keep|drop|rollback`, the daily digest and the Evolution view show and settle comparisons. Items keep the rules they started with, also through a rollback.
+- **Goals with owners, dates and values.** Objectives and key results take `--owner` and `--due`, key results also `--target` and `--current`, and items `--due`. An item without its own date has the date of its key result. Work shows all of it with the due status and where a date comes from.
+- **Supervisors keep the goals of their person.** With `--on-behalf-of`, `--source-msg-id` and `--quote`, checked by `--verify-message`, a supervisor adds and edits objectives and key results. Emergency objectives stay with people, and the current value of a key result needs no quote. Activity lists each change with its quote, and the person takes it back there or with `teuet okr revert`.
+- **L0 and L2 settle routine events.** When a worker stops, L0 checks its commit or resumes its session; a silent dead run and a first merge conflict are queued again. L2 is woken only when that is not enough. It can add a line to a running worker, restart it, change runtime, tier, order or the limit of the key result, and close the question about a check that failed after the merge once that check passes on main. L0 refuses what would undo a decision of a person or the supervisor. The activity lists each step of L0 as `rule.applied`, `teuet show` lists the last actions with their reasons, and `teuet l2 off|on` switches L2 for an item, key result or objective.
+- **Supervisors wake for decisions only.** `teuet l3 wait` returns at once for what L2 passes on, stopped items, results named with `teuet await <item>`, key results whose items are all closed, words of a person, transfers, pressing alerts and questions, and everything where L2 is off or `--dossier` is given. The rest arrives as one summary of at most 40 lines, with the next wake or after 30 minutes. `teuet efficiency` counts order, runtime, restart and replay actions by supervisor, L2 and rules.
+- **Agents know the story of an item.** A worker gets the earlier rounds with their results, rejections, failed checks and questions, and what the items before it delivered, concluded and decided, with those files at hand. A reviewer gets the earlier objections to the present goal, without the author's closing words. Both blocks are limited in size and redacted. `teuet say <item> --decision` records a decision, `--replaces` replaces one, and `teuet decisions` lists them.
+- **Words to a supervisor are kept.** `teuet say --to <member> "..."` needs no item. Every brief of that supervisor lists the words until `teuet say --close <handle> "..."` says where they went, also after a compaction or a restart, and a journal cannot be ready while one is neither closed nor named in it.
+- **Find what earlier items concluded** about a file, symbol or word with `teuet recall`. Workers get the matches for the files of their item.
+- **Alerts for wasted tokens.** L0 checks every hour for a high share of repeated rounds, closed items far above the usual size and workers that read very much before their first change, and opens one alert for each cause. The daily digest begins with your tokens for each closed item and the share of repeated rounds.
+- **Where tokens and time go.** Efficiency splits tokens by stage and kind, includes hosted supervisors, shows the share of further rounds by cause (`first`, `rejected`, `conflict`, `failed_check`, `goal_changed`, `interrupted`) and, for the ten most expensive runs, the tokens before and after the first change to a file. It shows waiting and working time for each stage, and the slowest checks and `go test` packages.
+- **Comments on open changes.** A publisher that announces `comments` reports them; teuet reviews them together and sends what it adopts as one correction to the same change.
+- **Notifier and message check.** A notifier request can name the `recipient`, and a message check can refuse with `mismatch` or `unsupported`. Both contracts keep their versions.
 
 ### Changed
 
-- **Breaking** — Audit findings no longer expire. The next review of an open item says for each finding whether it holds; L2 decides the findings of closed items in batches (repair, dismiss or unsure), and the supervisor gets one line with the number of those left to it. P0 findings go to the supervisor at once as before. `teuet finding act --schedule-rework` also reopens a closed item. Audit precision counts only decided findings (`metric_def_ver` 2); `undecided_findings` replaces `expired_findings`, and findings drop `expires_at`.
-- L0 assigns agents and machines in item order. Fleet and `teuet status` show the machine total and its cause. Set or lift a cap with `teuet limit node/<ID> <n>|none`.
-- **Breaking** — Upgrade nodes and L0 together. Heartbeats and lease requests carry `capacity`. Ordinary pulls no longer select roles.
-
-- **Breaking:** Run records replace `started_at` with `queued_at` and `leased_at` (backfilled from each run's first `run.leased` event; never-leased runs have no working time), `active-runs.json` uses `leased_at`, pipeline steps replace `duration_seconds` with `working_seconds` and `waiting_seconds`, expensive runs rename `queue_seconds` to `waiting_seconds`, and tier predictability renames its wall-time fields to `expected_working_seconds`, `median_working_ratio`, and `p95_working_ratio`. Every duration names waiting or working; wall-time limits count working time only; Efficiency shows working and waiting time per stage and lists the window's slowest checks and `go test` packages with their share.
-- Dependent items may start as soon as an upstream local merge lands after its required pre-merge checks and combined test pass, without waiting for post-merge checks; post-merge checks still gate closing and notify dependents with `upstream_changed` on failure. Items needing human acceptance, incomplete multi-repository publications, and external publications still release dependents at closing. Replayed deliveries with an identical patch apart from line positions and migration numbers retain approval and skip pre-merge checks to be tested once on the merged result. Merge conflicts return to the worker up to the general rework limit instead of stopping on the second conflict.
-- Reviewers reject only for an unmet goal or check, or when ordinary use fails, loses data or
-  weakens security; a further round judges only what changed. Ledgers with the original text get it too.
-- Record only each run's own tokens, parts, and cost in continued sessions: adapters declare `usage_scope` (`run` or `session`) in their handshake, and L0 subtracts the prior session total once (handling counter resets and reporting an unknown earlier total as unavailable per K7), so token limits and reports do not double-count. Runs already recorded stay as they are.
-- Record why L0 queued each run (`first`, `rejected`, `conflict`, `failed_check`, `goal_changed`, `interrupted`), preserve tokens used before interruption (or mark them unavailable), show the share of tokens spent in further rounds by cause on Efficiency, and show tokens before and after the first file write (or `no data`) on the ten most expensive runs.
-
-- L2 wakes at most twice for the same kind of event and eight times for a goal revision. The automatic extra wake is gone.
-  weakens security; a further round judges only what changed; they leave the test suite to the checks. Ledgers with the original text get it too.
-- Worker runs continue in the predecessor's worktree under one rule at enqueue, keeping the session only after an interruption, a failed check, or a merge conflict, and starting a new session with a redacted transfer note otherwise; two consecutive environment failures in the same worktree or a landed delivery start a fresh worktree.
-
-- Apply the steer correction limit (2 per 30 minutes per author and item) only to approach or goal corrections that end a leased run or take back a review-approved delivery. Refusals report when the next correction is accepted and suggest `teuet say` to reach a running worker without ending it. Removed the intent-consolidation question.
-- Learned routing now defaults to recording only: observations are written without publishing a learned router version or rollback and without changing the static model order, even after the cold start or if a learned version was already published. `teuet node doctor` and the Evolution view report recording only; switch it on with `teuet autonomy set --learned-routing on`.
-- Complexity-S deliveries (at most 200 changed lines) are reviewed by default and skip review only when a required `fail_on_base` check proves the change; if that check passes on the base or is missing or inconclusive, review runs before the merge, and L0 records why a small delivery skipped or required review.
-- Corrections of a person become rules that hold for every new item and supervisor at once: `teuet rule add "<text>" --for worker|reviewer|coordinator|supervisor --from <member> --quote "…" --source-msg-id <id>`, without a quote when the person runs it. `teuet rule again` records that a rule was said again and whether the brief carried it. The cap of 15 holds for each reader, the Evolution page has a veto for each rule, and only the person removes their own rule.
-- `teuet rules` and `teuet rule add|keep|drop|rollback` manage comparisons in the active policy pack. Rules and automatic proposals share two places. Each comparison reaches half of new items for up to seven days. Replacements under comparison must keep the original role. A reviewer of another vendor judges a rule for reviewers before its comparison, unless a person decides first; `teuet rules` says why one waits. Existing items keep their pack through rollback. This removes the canary command, experiment tables and related API fields.
-- A repeated correction leads to more than words. When a rule did not reach an item, L0 proposes more readers or tags; when it was not followed twice, a proposer run starts at once and looks for a check, then routing, then a hint, then other words. The supervisor approves what only makes work stricter with `teuet proposal approve`; everything else about a person's rule waits for that person. An approved check is required in every new item with its tags, beside the item's own checks. Two wordings of a rule are compared among items by how often each is not followed, and `teuet rules` shows the repetitions before and since the last change. Rules a person adds or repeats count as active corrections (`metric_def_ver` 3).
-- A proposer run starts only for evidence that no earlier run of the same cause has seen, and its brief shows what those runs concluded.
-- `teuet rules` and `teuet rule add|keep|drop|rollback` manage comparisons in the active policy pack. Rules and automatic proposals share two places. Each comparison reaches half of new items for up to seven days. Replacements under comparison must keep the original role. Rules reaching reviewers require human approval. Existing items keep their pack through rollback. This removes the canary command, experiment tables and related API fields.
-
-- Skip creating digests and push-only notifications when no `--notifier` command is configured; `teuet node doctor` notes that questions and reports are then seen only on the web page and by the supervisor.
-- Route eligible operational questions to the supervisor first, with a reason when they reach the owner.
-- Select the ledger by Git checkout and finish team onboarding with one `teuet join`, including runtime setup, branch protection, and a background service named for the profile.
-
-- `concurrency` in `node.json` is now optional and defaults to automatic (`0` or omitted): model runs start while a pool may take work and system memory has headroom, builds and tests share the process's live CPU set across active runs (at least 2 cores each) at lower scheduling priority so heartbeats keep going, and the Fleet view and `teuet node doctor` show what the running node reports to limit runs at once. A changed limit applies at the next heartbeat even while a new runtime in the same file still qualifies, and `teuet node run --once` fails with the reason when no model run may start.
-- A runtime added to `node.json` of a running node takes work at once. A heartbeat sent while it qualified retired its pool, and it then waited up to ten minutes for the next probe.
-
-- `teuet status` replaces `teuet now`, which is removed. It shows what needs you, stopped, runs and waits, and the
-  quota, with one line for each item: title, short ID, reason, age, what comes next and the command. `--all` shows
-  every line and `--since` only what changed. A stop names the failed tests, the review finding or what the worker
-  said last. The Work page and `teuet l3 wait` show the same lines. Use `teuet unclaimed` for `now --unclaimed`.
-- `teuet show <item>` replaces the text form of `teuet dossier show`, which now always prints JSON. In the board
-  read, `status` replaces `in_flight`.
-- Walk through fresh hosted L3 setup, four work shapes, and an inbox wake in the [supervisor guide](docs/L3.md).
-
-- A draining node waits up to 75 minutes for its runs instead of 20. The service
-  definition allows 80 minutes for a stop, and on systemd signals only the node, so
-  the agent CLIs keep running. Run `teuet node service install` again to update an
-  installed service. See [DEPLOY](docs/DEPLOY.md#restart-a-node-service).
+- **Joining is one step.** `teuet join` asks for the invitation link, sets up the agent CLIs, protects the checkout and installs a background service for the profile. Commands find the ledger by the checkout they run in, and `teuet home` lists the project spaces.
+- **Facts decide what sends work back.** A reviewer states for each finding who meets it (`reach`), what it does (`effect`), how many lines a repair needs, where it is and how it happens, and gives no grade. L0 decides: only an ordinary problem that misses the goal, fails, or harms data or security blocks. Every other finding stays on the item as a note. After a rejection the next review looks only at what blocked and what changed since. `teuet show` and the item page show each finding and whether it blocked.
+- **A reviewer repairs small problems itself.** When what blocks needs at most 50 changed lines outside tests, the reviewer adds one commit in the same session. The required checks run on it and it lands without another review. A failing check, a larger commit or a wrong behaviour without a test sends the findings to the author. The item names what the reviewer wrote and says that no second vendor has seen it.
+- **A small item is reviewed by default.** The review of a complexity-`S` delivery of at most 200 changed lines is skipped only when a required `fail_on_base` check failed before the change and passes with it. L0 records the reason.
+- **Audit findings no longer expire.** The next review of an open item says for each finding whether it still holds. L2 decides those of closed items in batches, and the supervisor gets one line with the number left to them. P0 findings go to the supervisor at once as before. `teuet finding act --schedule-rework` also reopens a closed item. Audit precision counts decided findings only.
+- **Dependent items start earlier**, as soon as the local merge before them has landed, without waiting for the checks after the merge. They are told when such a check fails. Items that a person accepts, incomplete publications over several repositories and external publications still release them at closing.
+- **Less repeated work after a rebase.** A delivery whose patch did not change apart from line positions and migration numbers keeps its approval and is tested once, on the merged result. A merge conflict goes back to the worker up to the general rework limit instead of stopping at the second one.
+- **A further round starts where the last one ended**, in the same worktree. It keeps the session after an interruption, a failed check or a merge conflict, and starts a new one with a transfer note otherwise. After two environment failures in a row or a landed delivery it gets a fresh worktree.
+- **Agents and machines are given out in item order** over the whole fleet, no longer by which node asks first. Fleet and `teuet status` show how many runs a machine takes and why.
+- **`concurrency` in `node.json` is optional.** Without it a node starts model runs while quota and memory allow. Builds and tests share the processor cores, at least two for each run, at a lower priority than the heartbeat. A changed limit applies at the next heartbeat, a new runtime takes work as soon as it has qualified, and `teuet node run --once` says why no run may start.
+- **A draining node waits up to 75 minutes** for its runs instead of 20. The service allows 80 minutes for a stop, and on systemd it signals only the node, so the agent CLIs keep running. See [DEPLOY](docs/DEPLOY.md#restart-a-node-service).
+- **Learned routing only records** until a person runs `teuet autonomy set --learned-routing on`, also in a ledger that had already published a learned version. `teuet node doctor` and the Evolution view say so.
+- **The limit on corrections** (two in 30 minutes for each author and item) counts only those that end a running round or take back an approved delivery. The refusal says when the next one is accepted and names `teuet say`. The question to consolidate corrections is gone.
+- L2 wakes at most twice for the same kind of event and eight times for a goal revision.
+- Operational questions go to the supervisor first, and the owner sees why one reaches them.
+- A run counts only its own tokens and cost in a continued session. Adapters declare `usage_scope`, and an unknown earlier total is shown as unavailable. Runs already recorded stay as they are.
+- Wall-time limits count working time only, not the time in the queue.
+- Rules that a person adds or repeats count as active corrections, and the metric definition is now version 3.
+- A proposer run starts only for evidence that no earlier run for the same cause has seen, and its brief shows what those runs concluded.
+- Without a `--notifier` command teuet creates no digests and no push-only notifications. `teuet node doctor` says that questions and reports are then seen only on the web page and by the supervisor.
+- The [supervisor guide](docs/L3.md) walks through a fresh hosted setup, four kinds of work and a wake.
 
 ### Fixed
 
-- A stopping `teuet do`, `teuet watch` or `teuet node run` no longer cuts the work of others: a node waits for the lease it has already asked for, a stopping watcher drops open calls instead of refusing them, and a merge that was never allowed to publish runs again without asking a person.
-- Merges that landed while L0 was away close by themselves: the node reads the landed commit back from the local branch and L0 records it, also after a person answered only that it landed. Before, such an item merged again and again.
+- **Security: protected branches stay guarded when Git sets `core.hooksPath`**, globally or by a tool such as husky, in every worktree. teuet puts its own directory in front, calls your hooks from there, and restores the protection when a tool resets the path. On 0.3.0 and earlier such a checkout could be unprotected without a word. If you set `core.hooksPath` by hand as the 0.3.0 release page says, follow step 6 of the upgrade.
+- A `teuet do`, `teuet watch` or `teuet node run` that stops no longer cuts the work of others, and a merge that was never allowed to publish runs again without a question.
+- A merge that landed while L0 was away closes by itself, instead of merging again and again.
+- The migration of the run times collects the first start of all runs at once, so it stays fast on a large ledger.
 - A hosted supervisor session survives an absence of L0 that is longer than its lease, such as an upgrade.
-- The run times migration takes well under a second on a ledger where it took almost a minute.
-- Start the next worker round of an item from a stopped round's commit on any machine, even when that commit did not become the item's delivery.
-- Keep model and tool output from misclassifying runtime failures or opening credential pool circuits after successful turns.
-- Stop cancelled or lost verifier and merge checks at the next node poll, releasing their workspaces and slots. An authorized ref update already in progress finishes.
-- **Security fix.** Keep protected branches guarded when Git sets `core.hooksPath`,
-  while forwarding the checkout's existing hooks. On 0.3.0, set the repository's
-  local hook path in each registered checkout with
-  `git config --local core.hooksPath "$(git rev-parse --path-format=absolute --git-common-dir)/hooks"`
-  and run `teuet join --install-hooks` or restart the node to install the hook there.
-  This workaround uses the common Git directory's hooks in place of the configured custom hooks.
+- The next worker of an item starts from the commit of a stopped round, on any machine, also when that commit was not delivered.
+- What a model or tool prints is no longer taken for a failure of the runtime, and no longer closes its quota pool after a turn that succeeded.
+- Checks of a cancelled or lost run stop at the next poll of the node and free their place. A branch update already under way finishes.
+- A message to a worker or reviewer that it has not read is no longer passed over: L0 takes the delivery back and goes on with the message. Once the delivery lands, `teuet say` is refused and names `teuet reopen`.
+- Words of the owner or their supervisor after the goal was written stand over it, for the worker and the reviewer.
+- A correction of a goal keeps what it does not name: title, checks, dependencies, repositories and their paths. `teuet steer` takes `--check`, `--title`, `--depends-on` and `--repo-target` without `--goal`, `none` clears a list, and the answer lists the checks added, removed and kept by a rule.
+- A named runtime is respected in the first half minute of a node: `teuet do --runtime` waits for its check, `teuet route <item> <runtime> --now` ends other runs, and `<runtime>/<model>` never reaches the account of another vendor.
+- A reopened item can land the repair of its own defect.
+- Deliveries of an item, also earlier ones, no longer count as unclaimed work or in the bypass metrics.
+- The history of an item counts deliveries from external systems.
+- Unknown repositories and dependencies are refused by name when an item is created or its goal changes.
+- While a hosted supervisor is on duty, people are told to approve or reject on the web page.
+- A delivered item that waits for approval no longer raises an idle alert.
+- The item page no longer shows a stray `null` beside the link to the full goal, and the message about a change outside is translated into Chinese.
 
-- Keep model and tool output from misclassifying runtime failures or opening credential pool circuits after successful turns.
-- Exclude current and earlier item deliveries from unclaimed work in `teuet unclaimed`, `teuet now`, and bypass metrics.
-- Count deliveries from external systems in the text and JSON history of `teuet dossier show`.
-- Remove stray `null` text next to the full-goal link on the item page.
-- Translate the external-change message on the item page in Chinese.
-- Reject unregistered repositories and nonexistent dependencies when creating or restating an item, naming each invalid reference.
-- Direct people to the web page to approve or reject while a hosted L3 is on duty.
-- Suppress idle-wait alerts for delivered items awaiting approval.
+### Breaking
+
+- **Removed commands and options:**
+  - `teuet now` is `teuet status`, and `teuet now --unclaimed` is `teuet unclaimed`.
+  - `teuet dossier add` is `teuet do --detach` with the same options, and the key result is optional. It always adds a required `review` check. With `--json` it prints one event for each line, and the item is the `data` of `created`.
+  - `teuet dossier show` always prints JSON. The text is `teuet show`.
+  - `teuet proposal canary` is gone without a direct replacement: a rule that a person adds holds at once. L0 starts the comparisons by itself, for proposed changes and for a rule that a supervisor adds for workers or coordinators with `--why`, without `--all` or a person's words. `teuet rules` shows them, and `teuet rule keep|drop` ends one.
+  - `teuet join --token` is gone: paste the link at the prompt, or use `--link-file` or `--token-file`. `teuet join` now installs a service; `--no-service` leaves it out.
+  - `--resolves-conflict` (`approve`, `reject`, `verdict`, `steer`) and `steer --overrides` are gone, because only the owner's side changes an item.
+  - `teuet defect report --follow-up` is gone, and so is the answer `file_fix_forward` to a failed check after the merge: `teuet reopen` repairs in the same item. The event `defect.reported` no longer names a follow-up item.
+  - The question `fix_forward_no_new_test` is gone: a merged item that is rejected, or gets a new goal, without a new check goes back to work. Once it is closed, use `teuet reopen`.
+- **Versioned HTTP views require `contract_version: 5`.** The Go client refuses any other version.
+- **Changed JSON fields:**
+
+  | Where | Removed | Use now |
+  |---|---|---|
+  | runs | `started_at` | `queued_at`, `leased_at` |
+  | `active-runs.json` | `started_at` | `leased_at` |
+  | steps of an item | `duration_seconds` | `working_seconds`, `waiting_seconds` |
+  | expensive runs | `queue_seconds` | `waiting_seconds` |
+  | predictability by tier | `expected_wall_seconds`, `median_wall_ratio`, `p95_wall_ratio` | `expected_working_seconds`, `median_working_ratio`, `p95_working_ratio` |
+  | board | `in_flight` | `status` |
+  | members in the team view | `in_flight`, `owned_dossiers` | `people` in the board, or `teuet status --people` |
+  | findings | `expires_at` | none |
+  | audit health | `expired_findings` | `undecided_findings` |
+  | evolution view, proposals | `active_experiments`, `layer_cooldowns`, `canary_report` | `comparisons` |
+  | item, inbox, `l3 wait`, brief, team view | `conflicts`, `open_conflicts`, `dissents` | none |
+  | steers | `overrides` | none |
+
+- **Nodes and server belong together.** Heartbeats and lease requests carry `capacity`, and a 0.3.0 node gets no work from a 0.4.0 server. A review by a node without the facts above has no result and is asked for again.
+- **The name of the background service now depends on the home**, so an old service has to be removed (step 2 below).
+
+### Upgrade from v0.3.0
+
+1. Back up the ledger: `teuet ledger backup --to <dir>`, or `pg_dump` for Postgres. The server migrates it at startup. That cannot be undone, and an older binary refuses the ledger afterwards.
+   - `0014` to `0018` add owners, dates and values of goals, order and limits, token counts, reasons to wake L2 and the capacity of a node.
+   - `202612232300` to `202612232345` add the cause and token details of a run, messages of L2, the version of `teuet known` a run saw, blind samples judged wrongly and check durations. They rename `started_at` of a run to `queued_at` and fill `leased_at` from the recorded events.
+   - `202612240026` and `202612240054` drop the tables of steer conflicts and of experiments.
+   - `202612240607` to `202612240630` add `--recheck`, allow a review without an item, and drop the expiry of findings.
+   - `202612240940` and `202612241030` keep the facts of review findings and the repair of a reviewer.
+2. On each node with a background service, remove it with the 0.3.0 binary once `teuet node runs` lists nothing: `teuet node service uninstall`, and with `--host-l3` for a hosted supervisor. If the binary is already replaced, on Linux: `systemctl --user disable --now teuet-node` (and `teuet-node-l3`), then delete its file in `~/.config/systemd/user`.
+3. Replace the binaries of the server, all command lines and all nodes together, and start the server. An older command line cannot read the views of a new server over HTTP, and an older node gets no work.
+4. Start each node: `teuet node service install` (and with `--host-l3`) writes the service with the longer stop limit and starts it. Start a node that runs from a script again. At its start the node puts the hook in the right place by itself.
+5. Change your own scripts and HTTP clients as listed under Breaking.
+6. Only if you set `core.hooksPath` by hand as the 0.3.0 release page says: the branches stay protected through the upgrade, but teuet takes `.git/hooks` for your own directory, so the hooks you had before stay silent. Do this once in each such checkout after step 4. **Do the commands together: until the node has restarted, the branches are not protected.**
+   - With husky: `npx husky`, then restart the node.
+   - With a global or shared `core.hooksPath`: `git config --unset core.hooksPath`, `git config --unset teuet.originalHooksPath`, then restart the node. It finds the global setting, puts its own directory in front and calls your hooks again. Unsetting only `core.hooksPath` is not enough.
 
 ## [0.3.0] - 2026-12-23
 
@@ -504,7 +502,8 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
-[Unreleased]: https://github.com/teuet/teuet/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/teuet/teuet/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/teuet/teuet/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/teuet/teuet/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/teuet/teuet/releases/tag/v0.1.0

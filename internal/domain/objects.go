@@ -122,6 +122,14 @@ type Run struct {
 	ResumeBriefDelta string `json:"resume_brief_delta,omitempty"`
 }
 
+// ModelName is the model that did the work of r, or its runtime when no model is recorded.
+func (r Run) ModelName() string {
+	if r.Model != nil && *r.Model != "" {
+		return *r.Model
+	}
+	return r.Runtime
+}
+
 // WaitingTime returns how long the run waited in the queue before its first lease,
 // or before end/now if it was never leased.
 func (r Run) WaitingTime(now time.Time) time.Duration {
@@ -229,7 +237,7 @@ const (
 	DecisionModify  Decision = "modify"
 )
 
-// Severity is the severity of a review verdict (SPEC §2.4, §4.4).
+// Severity is the grade of an audit finding, of a person's verdict and of older reviews (SPEC §2.4, §5.3).
 type Severity string
 
 const (
@@ -251,25 +259,29 @@ const (
 
 // Verdict is a judgment anchored to an artifact and intent (SPEC §2.4, §3.2, §13.1).
 type Verdict struct {
-	ID                 ID                `json:"id"`
-	ArtifactSHA256     Hash              `json:"artifact_sha256"`
-	DossierID          ID                `json:"dossier_id"`
-	IntentRev          Revision          `json:"intent_rev"`
-	Decision           Decision          `json:"decision"`
-	Severity           *Severity         `json:"severity,omitempty"`
-	Reason             string            `json:"reason,omitempty"`
-	ProductionScenario string            `json:"production_scenario,omitempty"`
-	Provenance         VerdictProvenance `json:"provenance"`
-	Principal          Principal         `json:"principal"`
-	OnBehalfOf         *ID               `json:"on_behalf_of,omitempty"`
-	SourceMsgID        string            `json:"source_msg_id,omitempty"`
-	Quote              string            `json:"quote,omitempty"`
-	GrantRef           string            `json:"grant_ref,omitempty"`
-	SpotChecked        bool              `json:"spot_checked,omitempty"`
-	DeniedAt           *time.Time        `json:"denied_at,omitempty"`
-	Unsolicited        bool              `json:"unsolicited,omitempty"`
-	IdempotencyKey     string            `json:"idempotency_key,omitempty"`
-	CreatedAt          time.Time         `json:"created_at"`
+	ID                 ID        `json:"id"`
+	ArtifactSHA256     Hash      `json:"artifact_sha256"`
+	DossierID          ID        `json:"dossier_id"`
+	IntentRev          Revision  `json:"intent_rev"`
+	Decision           Decision  `json:"decision"`
+	Severity           *Severity `json:"severity,omitempty"`
+	Reason             string    `json:"reason,omitempty"`
+	ProductionScenario string    `json:"production_scenario,omitempty"`
+	// Findings are what a review of a delivery found, those that block and those only noted.
+	Findings []ReviewFinding `json:"findings,omitempty"`
+	// Repair is set when L0 took the reviewer's own commit as the next delivery.
+	Repair         *ReviewerRepair   `json:"repair,omitempty"`
+	Provenance     VerdictProvenance `json:"provenance"`
+	Principal      Principal         `json:"principal"`
+	OnBehalfOf     *ID               `json:"on_behalf_of,omitempty"`
+	SourceMsgID    string            `json:"source_msg_id,omitempty"`
+	Quote          string            `json:"quote,omitempty"`
+	GrantRef       string            `json:"grant_ref,omitempty"`
+	SpotChecked    bool              `json:"spot_checked,omitempty"`
+	DeniedAt       *time.Time        `json:"denied_at,omitempty"`
+	Unsolicited    bool              `json:"unsolicited,omitempty"`
+	IdempotencyKey string            `json:"idempotency_key,omitempty"`
+	CreatedAt      time.Time         `json:"created_at"`
 	// OpenReason is set on an approval's response, never stored: why the item is still open.
 	OpenReason string `json:"open_reason,omitempty"`
 }

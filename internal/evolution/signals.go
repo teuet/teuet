@@ -442,9 +442,6 @@ func verdictPatternKey(v domain.Verdict) string {
 	if reason := normalizeToken(v.Reason); reason != "" {
 		return fmt.Sprintf("verdict:%s:%s", v.Decision, reason)
 	}
-	if v.Severity != nil && *v.Severity != "" {
-		return fmt.Sprintf("verdict:%s:%s", v.Decision, *v.Severity)
-	}
 	return fmt.Sprintf("verdict:%s", v.Decision)
 }
 

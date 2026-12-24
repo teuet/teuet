@@ -57,12 +57,13 @@ type Result struct {
 	CurrentRev     domain.Revision
 	Steer          *domain.Steer
 	Delta          []domain.AuditRow
-	RetryAt        *time.Time  `json:",omitempty"`
-	EndedRuns      []domain.ID `json:",omitempty"`
-	ContinuingRuns []domain.ID `json:",omitempty"`
-	RunNotice      string      `json:",omitempty"`
-	OldRouting     *Routing    `json:",omitempty"`
-	NewRouting     *Routing    `json:",omitempty"`
+	RetryAt        *time.Time    `json:",omitempty"`
+	EndedRuns      []domain.ID   `json:",omitempty"`
+	ContinuingRuns []domain.ID   `json:",omitempty"`
+	RunNotice      string        `json:",omitempty"`
+	Checks         *CheckChanges `json:",omitempty"`
+	OldRouting     *Routing      `json:",omitempty"`
+	NewRouting     *Routing      `json:",omitempty"`
 }
 
 // RateLimitMessage formats the refusal for an interrupting correction limit.
@@ -72,6 +73,14 @@ func (r Result) RateLimitMessage() string {
 		when = "next accepted at " + r.RetryAt.UTC().Format(time.RFC3339) + "; "
 	}
 	return "interrupting correction limit reached; " + when + "use `teuet say` to reach the running worker without ending it"
+}
+
+// CheckChanges tells what a correction did to the acceptance checks. Kept holds the checks of
+// active rules that stay required beside the checks it names (SPEC §2.7, §6.5).
+type CheckChanges struct {
+	Added   []domain.Check `json:"added,omitempty"`
+	Removed []domain.Check `json:"removed,omitempty"`
+	Kept    []domain.Check `json:"kept,omitempty"`
 }
 
 type Routing struct {
@@ -162,7 +171,7 @@ func (p *processor) Apply(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 
 	base := *req.BaseRev
 	steer.BaseRev = &base
-	steer.Payload = normalizePayload(req.Payload)
+	steer.Payload = normalizePayload(req.Payload, dossier)
 	if err := validateTransition(dossier.State, steer.Scope); err != nil {
 		return Result{}, err
 	}
@@ -299,7 +308,7 @@ func (p *processor) record(ctx context.Context, tx store.Tx, dossier domain.Doss
 	event := p.event(steer, domain.EventSteerApplied)
 	event.Detail.Action = steer.Mark
 	event.Detail.HumanIntervention = steer.Author.Kind == domain.PrincipalHuman || (steer.OnBehalfOf != nil && steer.SourceMsgID != "")
-	event.Detail.ActiveCorrection = event.Detail.HumanIntervention && steer.Unsolicited && steer.AppliedRev != nil && !RoutingOnly(steer)
+	event.Detail.ActiveCorrection = event.Detail.HumanIntervention && steer.Unsolicited && steer.AppliedRev != nil && !KeepsIntent(steer)
 	if interrupts {
 		event.Detail.ReasonCode = interruptedReason
 	} else if steer.Payload.Remark {

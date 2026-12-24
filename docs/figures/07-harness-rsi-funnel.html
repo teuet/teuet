@@ -43,8 +43,8 @@
 </head>
 <body>
 <main id="canvas">
-  <h1>Level 2 RSI: Dual-Track Genome, Evidence Funnel &amp; Weight Ladder</h1>
-  <p class="sub"><em class="bc">Overview ▸ [3][5]</em>Each run carries both stamps; cheap replay and paired shadow runs precede live canary tests</p>
+  <h1>Level 2 RSI: Dual-Track Genome, Live Comparison &amp; Weight Ladder</h1>
+  <p class="sub"><em class="bc">Overview ▸ [3][5]</em>Each run carries both stamps; a new rule is compared on half of the new dossiers</p>
   <div class="mm" aria-label="Overview locator mini-map">
     <div class="mm-c">1 Human/L3</div><div class="mm-c">4 Audit</div>
     <div class="mm-c">2 L2 / L1</div><div class="mm-c on z5">5 Evolution</div>
@@ -54,7 +54,7 @@
 
   <!-- 3 Bands -->
   <div class="grp" style="left:14px;top:74px;width:789px;height:126px;"><span class="gname">1. Dual-Track Harness Genome (Prevents Fast Changes from Fragmenting Slow Tests)</span></div>
-  <div class="grp" style="left:14px;top:214px;width:789px;height:244px;"><span class="gname">2. Slow-Track Three-Stage Evidence Funnel (Cheap Filter First, Live Traffic Last)</span></div>
+  <div class="grp" style="left:14px;top:214px;width:789px;height:244px;"><span class="gname">2. Slow Track: One Comparison on New Dossiers, Then Keep or Drop</span></div>
   <div class="grp" style="left:14px;top:472px;width:789px;height:150px;"><span class="gname">3. Minimum-Weight Ladder (Prefer Lightest Fix to Prevent Rule Bloat)</span></div>
 
   <svg width="817" height="660" aria-label="Harness RSI flows">
@@ -74,7 +74,7 @@
       <line x1="516" y1="274" x2="552" y2="274" marker-end="url(#a)"/>
       <line x1="654" y1="274" x2="690" y2="274" marker-end="url(#a)"/>
       <!-- Rollback -->
-      <line x1="741" y1="320" x2="741" y2="380" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <line x1="741" y1="332" x2="741" y2="380" stroke-dasharray="5 3" marker-end="url(#a)"/>
       <!-- Weight ladder -->
       <line x1="126" y1="552" x2="168" y2="552" marker-end="url(#a)"/>
       <line x1="294" y1="552" x2="332" y2="552" stroke-dasharray="5 3" marker-end="url(#a)"/>
@@ -86,7 +86,7 @@
   <!-- Band 1: Dual-track -->
   <div class="node rsi" style="left:26px;top:90px;width:366px;height:60px;">
     <b>Fast Track: router_state (Per-Run Attribution)</b>
-    <span>Routing weights · decaying model skill · reviewer calibration · small exploration share</span>
+    <span>Routing weights · model skill · reviewer calibration. Only records until a person turns learned routing on</span>
   </div>
   <div class="node rsi" style="left:424px;top:90px;width:367px;height:60px;">
     <b>Slow Track: policy_pack (Sticky per Dossier, Shareable)</b>
@@ -94,42 +94,42 @@
   </div>
 
   <!-- Band 2: Funnel -->
-  <div class="node viz" style="left:24px;top:232px;width:86px;height:88px;">
+  <div class="node viz" style="left:24px;top:232px;width:86px;height:100px;">
     <b>Signals</b>
     <span>Human fixes · overrides · recurrences</span>
   </div>
-  <div class="node rsi" style="left:148px;top:232px;width:94px;height:88px;">
-    <b>Proposal</b>
-    <span>Signal-driven · rate-limited · expires</span>
+  <div class="node rsi" style="left:148px;top:232px;width:94px;height:100px;">
+    <b>New Rule</b>
+    <span>Proposed automatically, or added by a supervisor</span>
   </div>
-  <div class="node rsi" style="left:280px;top:232px;width:98px;height:88px;">
-    <b>1. Replay</b>
-    <span>Labeled history filters weak ideas</span>
+  <div class="node rsi" style="left:280px;top:232px;width:98px;height:100px;">
+    <b>1. Check</b>
+    <span>Reviewer rules: another vendor drops looser or unclear ones</span>
   </div>
-  <div class="node rsi" style="left:416px;top:232px;width:100px;height:88px;">
-    <b>2. Shadow</b>
-    <span>Paired on same dossier; baseline acts</span>
+  <div class="node rsi" style="left:416px;top:232px;width:100px;height:100px;">
+    <b>2. Compare</b>
+    <span>Half of the new dossiers · at most 7 days · at most 2 at a time</span>
   </div>
-  <div class="node rsi" style="left:554px;top:232px;width:100px;height:88px;">
-    <b>3. Canary</b>
-    <span>Sharded non-inferiority · ITT scoring</span>
+  <div class="node rsi" style="left:554px;top:232px;width:100px;height:100px;">
+    <b>3. Decide</b>
+    <span>Keep or drop; clearly worse stops at once</span>
   </div>
-  <div class="node human" style="left:692px;top:232px;width:99px;height:88px;">
-    <b>Approve</b>
-    <span>One-click promote + watch window</span>
+  <div class="node rsi" style="left:692px;top:232px;width:99px;height:100px;">
+    <b>Kept Rule</b>
+    <span>Reaches every new dossier</span>
   </div>
   <div class="node l0 ctr" style="left:660px;top:382px;width:131px;height:62px;">
-    <b>Auto / Manual Rollback</b>
-    <span>Restore prior stable pack</span>
+    <b>Rollback</b>
+    <span>Any version, at any time</span>
   </div>
 
-  <div class="node viz dash" style="left:24px;top:338px;width:306px;height:106px;">
-    <b>Why Replay &amp; Shadow Come First</b>
-    <span>Naive online A/B needs large sample counts per arm. Replay and paired shadow runs strip out task-difficulty variance via proximal metrics, keeping human burden as a release guardrail.</span>
+  <div class="node human dash" style="left:24px;top:344px;width:306px;height:100px;">
+    <b>A Person's Rule Skips the Comparison</b>
+    <span>A rule given by a person applies to every new dossier at once. It never expires, and only that person changes or removes it.</span>
   </div>
-  <div class="node viz dash" style="left:342px;top:338px;width:304px;height:106px;">
-    <b>Cold-Start Discipline (Cases Before Stats)</b>
-    <span>Start with shadow warm-up; require minimum samples per bucket before auto-routing and system-wide before rule proposals. Below threshold, cite named past failures each change prevents.</span>
+  <div class="node viz dash" style="left:342px;top:344px;width:304px;height:100px;">
+    <b>Replay &amp; Shadow Runs Are Optional Tools</b>
+    <span>They add evidence but decide nothing. When a comparison shows no difference, the report says so and names the effect it could have detected.</span>
   </div>
 
   <!-- Band 3: Minimum-weight ladder -->
@@ -151,19 +151,19 @@
   </div>
   <div class="node human" style="left:658px;top:488px;width:133px;height:118px;">
     <b>4. Global Rule</b>
-    <span>Last resort · hard cap, one-in one-out · retire unused rules</span>
+    <span>Last resort · hard cap, one-in one-out · unused for 30 days: deletion proposed</span>
   </div>
 
   <!-- Edge Labels -->
-  <div class="lbl" style="left:66px;top:176px;">Online bandit · bounded step · auto-rollback on regression</div>
-  <div class="lbl" style="left:466px;top:176px;">3-stage funnel · one-click approval · reversible</div>
+  <div class="lbl" style="left:66px;top:176px;">Once on: bounded steps · auto-rollback on regression</div>
+  <div class="lbl" style="left:466px;top:176px;">Rules compared · other changes need a person</div>
 
   <div class="lbl c" style="left:129px;top:256px;">trigger</div>
-  <div class="lbl c" style="left:261px;top:256px;">draft</div>
-  <div class="lbl c" style="left:397px;top:256px;">pass</div>
-  <div class="lbl c" style="left:535px;top:256px;">pass</div>
-  <div class="lbl c" style="left:673px;top:256px;">pass</div>
-  <div class="lbl" style="left:682px;top:344px;">regression</div>
+  <div class="lbl c" style="left:261px;top:256px;">check</div>
+  <div class="lbl c" style="left:397px;top:256px;">start</div>
+  <div class="lbl c" style="left:535px;top:256px;">result</div>
+  <div class="lbl c" style="left:673px;top:256px;">keep</div>
+  <div class="lbl" style="left:718px;top:348px;">roll back</div>
 
   <div class="lbl c" style="left:148px;top:534px;">propose</div>
   <div class="lbl c" style="left:314px;top:534px;">if not</div>
@@ -172,8 +172,8 @@
 
   <div class="legend">
     <span><i style="border-color:#1f7a8c;background:#e6f3f6"></i>RSI / Evolution</span>
-    <span><i style="border-color:#24312e;background:#eef1f0"></i>Human approval / cap</span>
-    <span><i style="border-color:#3d5a80;background:#eaf0f7"></i>L0 Deterministic / rollback</span>
+    <span><i style="border-color:#24312e;background:#eef1f0"></i>Person's rule / cap</span>
+    <span><i style="border-color:#3d5a80;background:#eaf0f7"></i>L0 check / rollback</span>
     <span><i style="border-color:#c8553d;background:#fbeeea"></i>Recurring failure</span>
     <span><i style="border-color:#687672;background:#fff"></i>Signals / discipline</span>
     <span><em></em>Main flow</span>

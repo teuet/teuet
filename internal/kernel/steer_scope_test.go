@@ -264,3 +264,66 @@ func TestGoalSteerReplacesDependencies(t *testing.T) {
 		equal(t, "revision after rejection", unwrap(svc.Dossier(ctx, first.ID))(t).Rev, first.Rev)
 	}
 }
+
+func TestGoalSteerKeepsOmittedFields(t *testing.T) {
+	f := newFixture(t)
+	f.db.tx.repositories = []domain.Repository{{ID: "repo-a"}, {ID: "repo-b"}}
+	c1 := domain.Check{ID: "c1", Kind: domain.CheckHuman, Spec: "review prose", Required: true}
+	c2 := domain.Check{ID: "c2", Kind: domain.CheckHuman, Spec: "sign off", Required: true}
+	reworded := c1
+	reworded.Spec = "review tables"
+	kept := domain.RepoTarget{RepoID: "repo-a", PathsHint: []string{"a.go"}, PreserveDirtyCheckout: true}
+	for _, tc := range []struct {
+		name           string
+		payload        domain.SteerPayload
+		want           func(*domain.Dossier)
+		added, removed []domain.Check
+		keepsIntent    bool
+	}{
+		{name: "goal", payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Revise"}},
+			want: func(d *domain.Dossier) { d.Intent.Goal, d.Intent.DesignFirst = "Revise", false }},
+		{name: "title", payload: domain.SteerPayload{Intent: &domain.IntentDraft{Title: "Annual"}},
+			want: func(d *domain.Dossier) { d.Intent.Title = "Annual" }, keepsIntent: true},
+		{name: "tier", payload: domain.SteerPayload{MinModelTier: ptr(domain.TierLow)},
+			want: func(d *domain.Dossier) { d.MinModelTier = ptr(domain.TierLow) }, keepsIntent: true},
+		{name: "reworded check", payload: domain.SteerPayload{Intent: &domain.IntentDraft{Acceptance: []domain.Check{reworded, c2}}},
+			want: func(d *domain.Dossier) {
+				d.Intent.Acceptance, d.Intent.DesignFirst = []domain.Check{reworded, c2}, false
+			},
+			added: []domain.Check{reworded}, removed: []domain.Check{c1}},
+		{name: "no checks", payload: domain.SteerPayload{Intent: &domain.IntentDraft{Acceptance: []domain.Check{}}},
+			want:    func(d *domain.Dossier) { d.Intent.Acceptance, d.Intent.DesignFirst = []domain.Check{}, false },
+			removed: []domain.Check{c1, c2}},
+		{name: "another repository", payload: domain.SteerPayload{RepoTargets: &[]domain.RepoTarget{{RepoID: "repo-a"}, {RepoID: "repo-b"}}},
+			want: func(d *domain.Dossier) {
+				d.RepoTargets, d.Intent.DesignFirst = []domain.RepoTarget{kept, {RepoID: "repo-b", PathsHint: []string{}}}, false
+			}},
+		{name: "no paths", payload: domain.SteerPayload{RepoTargets: &[]domain.RepoTarget{{RepoID: "repo-a", PathsHint: []string{}}}},
+			want: func(d *domain.Dossier) {
+				d.RepoTargets, d.Intent.DesignFirst = []domain.RepoTarget{{RepoID: "repo-a", PathsHint: []string{}, PreserveDirtyCheckout: true}}, false
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := unwrap(f.svc.CreateDossier(t.Context(), owner, domain.DossierDraft{
+				KRID: f.kr.ID, Owner: owner.ID, RepoTargets: []domain.RepoTarget{kept}, MinModelTier: ptr(domain.TierHigh),
+				Intent: domain.IntentDraft{Goal: "Write", Title: "Report", Acceptance: []domain.Check{c1, c2}, DesignFirst: true},
+			}))(t)
+			result := f.steer(d, domain.SteerGoalAcceptance, tc.payload)
+			equal(t, "outcome", result.Outcome, steer.Applied)
+			var changes steer.CheckChanges
+			if result.Checks != nil {
+				changes = *result.Checks
+			}
+			if !slices.Equal(changes.Added, tc.added) || !slices.Equal(changes.Removed, tc.removed) || len(changes.Kept) != 0 {
+				t.Fatalf("checks = %+v, want +%v -%v", changes, tc.added, tc.removed)
+			}
+			got, want := f.dossier(d.ID), d
+			tc.want(&want)
+			equal(t, "intent kept", got.Intent.Rev == d.Intent.Rev, tc.keepsIntent)
+			if !reflect.DeepEqual(got.Intent.IntentDraft, want.Intent.IntentDraft) || !reflect.DeepEqual(got.RepoTargets, want.RepoTargets) ||
+				!reflect.DeepEqual(got.MinModelTier, want.MinModelTier) {
+				t.Fatalf("item = %+v, want %+v", got, want)
+			}
+		})
+	}
+}

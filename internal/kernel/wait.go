@@ -412,6 +412,16 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 					}
 				}
 			}
+			if ev.Kind == domain.EventSupervisorTold && ev.EntityID == owner {
+				open, err := openWords(ctx, r, owner)
+				if err != nil {
+					return waitCheck{}, err
+				}
+				if w := wordNotice(ev); wordIndex(open, w.Handle) >= 0 {
+					noticeRefs = append(noticeRefs, waitNoticeRef{kind: w.Kind, handle: w.Handle, author: w.Author, text: w.Text, at: w.At})
+				}
+				continue
+			}
 			if ref, ok := waitNotice(ev); ok && wc.byID[ref.dossierID].Owner == owner && domain.WakeRules[domain.WakeInbox].Who == "l3" {
 				noticeRefs = append(noticeRefs, ref)
 				continue
@@ -650,7 +660,7 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 		dossiers := map[domain.ID]*domain.Dossier{}
 		steersByDossier := map[domain.ID]map[domain.ID]string{}
 		for _, ref := range noticeRefs {
-			if ref.askID != "" {
+			if ref.askID != "" || ref.dossierID == "" { // an answered request, or words to the supervisor
 				result.Notices = append(result.Notices, domain.WaitNotice{
 					Kind: ref.kind, DossierID: ref.dossierID, Handle: ref.handle,
 					Author: ref.author, Text: ref.text, At: ref.at,

@@ -4,6 +4,7 @@ package runtimecli
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -98,7 +99,9 @@ type Line struct {
 	Opened   []string
 	Closed   []string
 	Output   string
-	Usage    plugin.Usage
+	// Structured is the answer in the requested output schema.
+	Structured json.RawMessage
+	Usage      plugin.Usage
 }
 
 // Run streams session capture and emits usage, structured output, any runtime failure, then the child exit.

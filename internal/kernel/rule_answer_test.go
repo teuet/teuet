@@ -320,6 +320,14 @@ func TestCheckOfARuleStandsBesideTheChecksOfAnItem(t *testing.T) {
 	equal(t, "other tags", specs(create([]domain.Check{own}, "docs")), "make lint")
 	d = revise(d, []domain.Check{own})
 	equal(t, "a revision keeps it", specs(d), "make lint; go test ./...")
+	cleared := unwrap(f.svc.ApplySteer(ctx, carol, steer.Request{
+		DossierID: d.ID, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, BaseRev: &d.Rev,
+		Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Acceptance: []domain.Check{}}},
+	}))(t)
+	equal(t, "clearing names the item's own check", slices.Equal(cleared.Checks.Removed, []domain.Check{own}), true)
+	d = unwrap(f.svc.Dossier(ctx, d.ID))(t)
+	equal(t, "clearing leaves the rule's check", specs(d), "go test ./...")
+	equal(t, "and names it", slices.Equal(cleared.Checks.Kept, d.Intent.Acceptance), true)
 	equal(t, "an older item keeps its policy", specs(revise(older, []domain.Check{own})), "make lint")
 
 	clash := own

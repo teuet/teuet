@@ -45,8 +45,11 @@ func TestTeamRecords(t *testing.T) {
 		delegated.GrantRef, delegated.OnBehalfOf, delegated.SourceMsgID, delegated.Quote = string(grant.ID), nil, "", ""
 		steer := domain.Steer{
 			ID: "steer-a", DossierID: dossier.ID, Author: l3, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo,
-			Disposition: domain.SteerApplied, CreatedAt: testTime,
+			Disposition: domain.SteerApplied, CreatedAt: testTime, Live: true,
 		}
+		// IDs are random: the later message may well have the lower one.
+		laterSteer := steer
+		laterSteer.ID, laterSteer.CreatedAt = "steer-0", testTime.Add(time.Second)
 		issued := event("token-issue", domain.EventTokenIssued, domain.EntityToken, token.ID)
 		must(t, db.Update(ctx, func(tx Tx) error {
 			must(t, tx.InsertToken(ctx, token, issued))
@@ -59,6 +62,7 @@ func TestTeamRecords(t *testing.T) {
 				e := event(verdict.ID+"-record", domain.EventVerdictRecorded, domain.EntityVerdict, verdict.ID)
 				must(t, tx.InsertVerdict(ctx, verdict, e))
 			}
+			must(t, tx.InsertSteer(ctx, laterSteer, event("add-later-steer", domain.EventSteerApplied, domain.EntitySteer, laterSteer.ID)))
 			return tx.InsertSteer(ctx, steer, event("add-steer", domain.EventSteerApplied, domain.EntitySteer, steer.ID))
 		}))
 
@@ -74,7 +78,9 @@ func TestTeamRecords(t *testing.T) {
 			equal(t, verdicts, []domain.Verdict{relayed, delegated})
 			steers, err := r.AllSteers(ctx)
 			must(t, err)
-			equal(t, steers, []domain.Steer{steer})
+			equal(t, steers, []domain.Steer{laterSteer, steer})
+			checkValue(t, []domain.Steer{steer, laterSteer}, r.Steers, ctx, dossier.ID)
+			checkValue(t, []domain.Steer{steer, laterSteer}, r.PendingLiveMessages, ctx, dossier.ID)
 
 			profile, err := r.TeamMember(ctx, member.ID)
 			must(t, err)

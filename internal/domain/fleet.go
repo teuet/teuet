@@ -215,6 +215,8 @@ type NodeCapacity struct {
 	Verifying int    `json:"verifying"`
 	Verifiers int    `json:"verifiers"`
 	Reason    string `json:"reason"`
+	// Checking names the runtimes whose first check has not ended.
+	Checking []string `json:"checking,omitempty"`
 }
 
 // NodeHeartbeat records the latest kernel-clock heartbeat for one node outside the audit log (SPEC §8.3).

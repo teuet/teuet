@@ -274,9 +274,16 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 		evidence.hashes = append(evidence.hashes, a.SHA256)
 	}
 	slices.Sort(evidence.hashes)
-	if req.DeliverySHA256 != nil && (run.Role != domain.RunWorker || req.Outcome != domain.RunSucceeded ||
-		!deliveryClass(evidence.artifacts[*req.DeliverySHA256].Type)) {
-		return receiptEvidence{}, invalid("delivery requires a successful worker and a delivery-class artifact")
+	repairs := run.Role == domain.RunReviewer && req.Review != nil && len(req.Review.Repair) > 0 && req.ErrorClass == ""
+	if req.DeliverySHA256 != nil && (run.Role != domain.RunWorker && !repairs || req.Outcome != domain.RunSucceeded ||
+		!deliveryClass(evidence.artifacts[*req.DeliverySHA256].Type) ||
+		repairs && evidence.artifacts[*req.DeliverySHA256].Type != domain.ArtifactCommit) {
+		return receiptEvidence{}, invalid("delivery requires a successful worker, or a reviewer's repair commit, and a delivery-class artifact")
+	}
+	if repairs {
+		if _, err := normalizeFileStats(req.Review.Repair); err != nil {
+			return receiptEvidence{}, err
+		}
 	}
 	if err := validateBundle(req, evidence); err != nil {
 		return receiptEvidence{}, err
@@ -478,7 +485,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			}
 			return saved, err
 		}
-		if evidence.delivery != nil {
+		if evidence.delivery != nil && run.Role == domain.RunWorker {
 			landed, err := c.landedEntries(d)
 			if err != nil {
 				return domain.Run{}, err
@@ -694,12 +701,15 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	if run.Role == domain.RunReviewer && req.Outcome == domain.RunSucceeded && (req.Review != nil || run.CommentReview()) {
 		recorded := false
 		if req.ErrorClass == "" && req.Review != nil {
-			recorded, isDesignReview, err = c.recordReviewDisposition(d, run, *req.Review, evidence)
-			if err != nil {
+			recorded, isDesignReview, err = c.recordReviewDisposition(d, run, *req.Review, &evidence)
+			if err != nil && !errors.Is(err, errReviewFacts) {
 				return domain.Run{}, err
 			}
 		}
-		if !recorded {
+		if err != nil {
+			// The delivery did nothing wrong: another review runs, and none of these counts against it.
+			req.Outcome, req.ErrorClass, req.ErrorMessage = domain.RunFailed, string(plugin.ErrorEnvironment), err.Error()
+		} else if !recorded {
 			req.Outcome, req.ErrorClass = domain.RunFailed, "failure"
 		}
 	}
@@ -731,7 +741,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	}
 	// A worker with delivery evidence is scored when that delivery is judged;
 	// a design-only or late-design note run is not a code delivery and does not count in first-pass rate.
-	if evidence.delivery == nil && evidence.stopped == "" && !isDesignRun && !isLateDesign {
+	if run.Role == domain.RunReviewer || evidence.delivery == nil && evidence.stopped == "" && !isDesignRun && !isLateDesign {
 		if err := c.observeReceipt(d, run, req.ErrorClass); err != nil {
 			return domain.Run{}, err
 		}
@@ -962,6 +972,15 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 	}
 	if evidence.delivery != nil {
+		if run.Role == domain.RunReviewer {
+			// The author's delivery was rejected, and its checks prove nothing about the repair.
+			if err := c.observeAcceptance(d, false); err != nil {
+				return domain.Run{}, err
+			}
+			if err := c.revokeRuns(d.ID, "reviewer_repair"); err != nil {
+				return domain.Run{}, err
+			}
+		}
 		if d.WaitingOn == domain.WaitL2 {
 			// L2 was woken for this run, for example because it was silent; it has delivered since.
 			if err := c.endWakes(d, []domain.ID{run.ID}); err != nil {
@@ -1091,7 +1110,7 @@ func (c command) restoresApproved(d domain.Dossier, bundle domain.Hash) (bool, e
 		if v.ArtifactSHA256 != bundle || v.IntentRev != d.Intent.Rev || v.DeniedAt != nil {
 			continue
 		}
-		advisory := v.Provenance == domain.VerdictAgent && !dispatch.BlockingReviewFinding(v) &&
+		advisory := v.Provenance == domain.VerdictAgent &&
 			!strings.HasPrefix(v.IdempotencyKey, dispatch.ReviewDispositionCode+":")
 		if advisory {
 			continue

@@ -230,7 +230,7 @@ func TestIntentChangeRequiresFreshReceiptAndVerdict(t *testing.T) {
 	equal(t, "intent audit revision", *events[0].DossierRev, revised.Rev)
 }
 
-func TestReviewThresholdAndVerdictAuthority(t *testing.T) {
+func TestVerdictAuthority(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		kind     domain.VerdictProvenance
@@ -239,9 +239,7 @@ func TestReviewThresholdAndVerdictAuthority(t *testing.T) {
 		want     domain.DossierState
 	}{
 		{"human rejects delivered work", domain.VerdictHuman, nil, "", domain.DossierRunning},
-		{"blocking reviewer severity and scenario", domain.VerdictAgent, ptr(domain.SeverityP1), "The fixture returns an error when enabled", domain.DossierRunning},
-		{"review severity without scenario", domain.VerdictAgent, ptr(domain.SeverityP0), "", domain.DossierDelivered},
-		{"nonblocking reviewer severity", domain.VerdictAgent, ptr(domain.SeverityP2), "The fixture returns an error when enabled", domain.DossierDelivered},
+		{"graded remark of a reviewer", domain.VerdictAgent, ptr(domain.SeverityP1), "The fixture returns an error when enabled", domain.DossierDelivered},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)

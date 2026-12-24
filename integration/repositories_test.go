@@ -181,7 +181,7 @@ func TestReviewSeveralRepositories(t *testing.T) {
 		first := f.d.Delivery.ArtifactSHA256
 
 		// Both repositories are called checkout, so only their position tells them apart.
-		f.rt.verdict = "2-checkout/delivery.txt:1 has the wrong text.\nReview-Disposition: request_changes"
+		f.rt.verdict = "Finding: ordinary | goal_unmet | 1 | 2-checkout/delivery.txt:1 | the text is wrong\nReview-Disposition: request_changes"
 		f.until("first review", func() bool { return len(f.rt.reviews) == 1 })
 		equal(t, "a rejected delivery is not cleared", f.review().Cleared, false)
 		for _, want := range []string{
@@ -200,6 +200,14 @@ func TestReviewSeveralRepositories(t *testing.T) {
 		equal(t, "nothing merged before the approval", f.a.run("rev-parse", "main"), mainA)
 		f.until("confirmation", func() bool { return f.d.State == domain.DossierConfirmed })
 		equal(t, "reviews", len(f.rt.reviews), 2)
+		for _, want := range []string{
+			"the text is wrong (2-checkout/delivery.txt:1; ordinary, goal_unmet, fix_lines 1) Is it settled?\n",
+			"\n- 1-checkout: nothing\n", "\n- 2-checkout: git diff ",
+		} {
+			if !strings.Contains(f.rt.reviews[1].Prompt, want) {
+				t.Errorf("second review prompt lacks %q:\n%s", want, f.rt.reviews[1].Prompt)
+			}
+		}
 		equal(t, "first repository", f.a.run("show", "main:delivery.txt"), "alice")
 		equal(t, "second repository", f.b.run("show", "main:delivery.txt"), "bob corrected")
 		var published []domain.ID

@@ -66,9 +66,17 @@ func TestCodexStreamParsesRealProbeCapture(t *testing.T) {
 //go:embed testdata/structured_review.jsonl
 var structuredReviewStream string
 
-func TestCodexStructuredReviewCapture(t *testing.T) {
+func TestCodexReviewCapture(t *testing.T) {
+	const text = `{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Finding: ordinary | fails | 3 | example.go:1 | alice saves an empty note\nReview-Disposition: request_changes"}}
+{"type":"turn.completed","usage":{"input_tokens":320,"output_tokens":28}}` + "\n"
+	t.Run("structured", func(t *testing.T) { checkReview(t, structuredReviewStream, true) })
+	t.Run("text", func(t *testing.T) { checkReview(t, text, false) })
+}
+
+func checkReview(t *testing.T, stream string, structured bool) {
+	t.Helper()
 	dir := t.TempDir()
-	bin := writeScript(t, dir, "codex", "#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n"+structuredReviewStream+"EOF\n")
+	bin := writeScript(t, dir, "codex", "#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n"+stream+"EOF\n")
 	adapter := &codexAdapter{binary: bin}
 
 	var gotOutput string
@@ -89,7 +97,8 @@ func TestCodexStructuredReviewCapture(t *testing.T) {
 		t.Fatalf("Start error: %v", err)
 	}
 	review := nodeagent.ParseReview(gotOutput, gotStructured)
-	if review == nil || review.Decision != domain.DecisionApprove || review.Conclusion == "" {
+	if (len(gotStructured) > 0) != structured || review == nil || review.Decision != domain.DecisionReject || len(review.Findings) == 0 ||
+		review.Findings[0].Effect != domain.EffectFails || *review.Findings[0].FixLines != 3 {
 		t.Fatalf("ParseReview = %+v", review)
 	}
 }

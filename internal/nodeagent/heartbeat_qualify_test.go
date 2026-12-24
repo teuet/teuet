@@ -173,6 +173,9 @@ func TestHeartbeatBeforeQualification(t *testing.T) {
 		if !slices.Equal(hb.Runtimes, []string{"alice"}) || !slices.Equal(hb.PoolIDs, []domain.ID{"pool-alice"}) {
 			t.Fatalf("first heartbeat = runtimes %v pools %v, want [alice] [pool-alice]", hb.Runtimes, hb.PoolIDs)
 		}
+		if hb.Capacity == nil || !slices.Equal(hb.Capacity.Checking, []string{"alice"}) {
+			t.Fatalf("first heartbeat capacity = %+v, want alice in its first check", hb.Capacity)
+		}
 		waitChan(t, qualifyStarted, "qualification start")
 
 		// While qualification is still blocked, the verifier run is leased and completes,
@@ -500,4 +503,38 @@ func TestRollingRestartHeartbeatBeforeQualification(t *testing.T) {
 	cancelNewClaim()
 	check(waitChan(t, oldStopped, "old process stop"))
 	check(waitChan(t, newStopped, "new process stop"))
+}
+
+// checkingClient notes which runtimes are still checked when a probe report arrives.
+type checkingClient struct {
+	*fakeKernelClient
+	agent    *agent
+	atReport [][]string
+}
+
+func (c *checkingClient) ReportProbe(ctx context.Context, req kernel.ReportProbeRequest) (domain.PoolSnapshot, error) {
+	_, room := c.agent.capacity()
+	c.atReport = append(c.atReport, room.Checking)
+	return c.fakeKernelClient.ReportProbe(ctx, req)
+}
+
+// L0 must not see a check as ended before the report that opens the pool.
+func TestFirstCheckEndsWithItsReport(t *testing.T) {
+	client := &checkingClient{fakeKernelClient: &fakeKernelClient{}}
+	ag := New(Config{NodeID: "node-alice", Stderr: io.Discard, Runtimes: []RuntimeSpec{
+		{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}, {Name: "bob", Command: "cmd-bob", PoolID: "pool-bob"},
+	}}, client, &fakeHost{
+		runtimes: map[string]*fakeRuntime{
+			"cmd-alice": {probeResp: plugin.ProbeResponse{OK: true}}, "cmd-bob": {probeResp: plugin.ProbeResponse{OK: true}},
+		},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd-alice": {Passed: true}, "cmd-bob": {FailureReason: "no session"}},
+	}, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime}).(*agent)
+	client.agent = ag
+	_ = ag.Qualify(t.Context()) // bob fails on purpose
+	if len(client.atReport) != 2 || !slices.Equal(client.atReport[0], []string{"alice", "bob"}) || !slices.Equal(client.atReport[1], []string{"bob"}) {
+		t.Fatalf("checking at the reports = %v, want [[alice bob] [bob]]", client.atReport)
+	}
+	if _, room := ag.capacity(); len(room.Checking) != 0 {
+		t.Fatalf("checking after both checks = %v, want none", room.Checking)
+	}
 }

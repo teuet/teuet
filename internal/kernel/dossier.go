@@ -241,6 +241,13 @@ func (c command) repoTargets(draft []domain.RepoTarget, item domain.Dossier) ([]
 		if i < 0 {
 			continue
 		}
+		had := slices.IndexFunc(item.RepoTargets, func(t domain.RepoTarget) bool { return t.RepoID == repo.ID })
+		if had >= 0 {
+			if targets[i].PathsHint == nil {
+				targets[i].PathsHint = item.RepoTargets[had].PathsHint
+			}
+			targets[i].PreserveDirtyCheckout = targets[i].PreserveDirtyCheckout || item.RepoTargets[had].PreserveDirtyCheckout
+		}
 		if repo.External() {
 			if targets[i].Branch != "" {
 				_, err := repo.Target(targets[i].Branch)
@@ -253,7 +260,7 @@ func (c command) repoTargets(draft []domain.RepoTarget, item domain.Dossier) ([]
 			targets[i].Place = strings.TrimPrefix(repo.Root, domain.ExternalRootPrefix)
 			continue
 		}
-		if had := slices.IndexFunc(item.RepoTargets, func(t domain.RepoTarget) bool { return t.RepoID == repo.ID }); had >= 0 {
+		if had >= 0 {
 			keeps, _ := dispatch.ItemBranch(repo, item)
 			if named := targets[i].Branch; named != "" && named != keeps {
 				return nil, invalid(fmt.Sprintf("the item lands on %s and keeps that branch; create another item for %s", keeps, named))

@@ -93,7 +93,11 @@ func capBytes(s string, limit int) (string, bool) {
 func rejectReworkNote(v domain.Verdict, d domain.Dossier) string {
 	reason := strings.TrimSpace(v.Reason)
 	if v.Provenance == domain.VerdictAgent {
-		return "Reviewer requested changes:\n" + reason
+		note := "Reviewer requested changes:\n" + reason
+		if v.Repair != nil {
+			note += "\nThe reviewer's own repair, delivery " + string(v.Repair.DeliverySHA256) + ", failed a required check. Correct or replace it."
+		}
+		return note
 	}
 	if reason == "" {
 		reason = "no reason text recorded"
@@ -152,7 +156,7 @@ func (s *service) L3Brief(ctx context.Context, actor domain.Principal, owner dom
 
 // enforceL3BriefRenderedCap is `L3Brief`'s backstop (SPEC §8.3, requirement 2): drop
 // intent_guidance first, then reduce or drop recent_known_changes (marking
-// known_changes_truncated). The rules, the journal and the space-context page itself are never cut.
+// known_changes_truncated). The words said to the supervisor, the rules, the journal and the space-context page itself are never cut.
 func enforceL3BriefRenderedCap(brief *domain.L3Brief) {
 	over := func() bool {
 		data, err := json.Marshal(brief)
@@ -327,6 +331,9 @@ func buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Ti
 	brief.Evidence.EventIDs = cappedList(evidence.EventIDs[max(0, len(evidence.EventIDs)-limit):], limit)
 	brief.Evidence.ArtifactHashes = cappedList(evidence.ArtifactHashes, limit)
 
+	if brief.Words, err = openWords(ctx, r, owner); err != nil {
+		return brief, err
+	}
 	journal, err := r.LatestL3Journal(ctx, owner)
 	switch {
 	case errors.Is(err, store.ErrNotFound):

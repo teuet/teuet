@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 )
 
@@ -72,6 +73,8 @@ func createSQLite(path string) error {
 		return nil // SQLite names the directory it cannot write
 	}
 	defer os.Remove(file.Name())
+	image = slices.Clone(image)
+	image[18], image[19] = 2, 2 // the file starts in WAL mode: SQLite refuses processes that switch it at once
 	_, err = file.Write(image)
 	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
 		return err

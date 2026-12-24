@@ -208,11 +208,11 @@ func TestTierPerRole(t *testing.T) {
 	t.Run("run forbidden applies min_model_tier to worker only", func(t *testing.T) {
 		mid := string(domain.TierMid)
 		d := domain.Dossier{MinModelTier: &tierHigh}
-		if !RunForbidden(d, domain.Run{LeaseEpoch: 1, Role: domain.RunWorker, ModelTier: &mid}, nil) {
+		if !RunForbidden(d, domain.Run{LeaseEpoch: 1, Role: domain.RunWorker, ModelTier: &mid}, nil, nil) {
 			t.Error("worker below min_model_tier should be forbidden")
 		}
 		for _, role := range []domain.RunRole{domain.RunReviewer, domain.RunCoordinator, domain.RunAuditor, domain.RunProposer} {
-			if RunForbidden(d, domain.Run{LeaseEpoch: 1, Role: role, ModelTier: &mid}, nil) {
+			if RunForbidden(d, domain.Run{LeaseEpoch: 1, Role: role, ModelTier: &mid}, nil, nil) {
 				t.Errorf("%s below min_model_tier should not be forbidden", role)
 			}
 		}

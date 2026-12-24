@@ -83,7 +83,7 @@ func TestThreeRoundCrossVendorBriefAndReviewerIsolation(t *testing.T) {
 			CASRef: "cas:sha256:" + string(revArt1), Size: int64(len(reason1)), SecretScan: domain.ScanClean,
 		}},
 		Review: &ReviewDisposition{
-			ArtifactSHA256: r1Rec.Artifacts[0].SHA256, Decision: domain.DecisionReject, Reason: reason1,
+			ArtifactSHA256: r1Rec.Artifacts[0].SHA256, Decision: domain.DecisionReject, Findings: findings(reason1),
 		},
 	}))(t)
 
@@ -127,8 +127,9 @@ func TestThreeRoundCrossVendorBriefAndReviewerIsolation(t *testing.T) {
 	for _, want := range []string{
 		"--- BEGIN EARLIER OBJECTIONS ---",
 		reason1,
-		"Say for each whether it is settled.",
-		"Reject only when the goal or a required check is not met",
+		"Say for each finding below whether it is settled",
+		"Is it settled?",
+		"Report only problems that this change introduces",
 	} {
 		if !strings.Contains(rev2.Brief, want) {
 			t.Fatalf("second reviewer brief missing %q\nbrief:\n%s", want, rev2.Brief)
@@ -149,7 +150,7 @@ func TestThreeRoundCrossVendorBriefAndReviewerIsolation(t *testing.T) {
 			CASRef: "cas:sha256:" + string(revArt2), Size: int64(len(reason2)), SecretScan: domain.ScanClean,
 		}},
 		Review: &ReviewDisposition{
-			ArtifactSHA256: r2Rec.Artifacts[0].SHA256, Decision: domain.DecisionReject, Reason: reason2,
+			ArtifactSHA256: r2Rec.Artifacts[0].SHA256, Decision: domain.DecisionReject, Findings: findings(reason2),
 		},
 	}))(t)
 

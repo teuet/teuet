@@ -1,0 +1,114 @@
+package kernel
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/teuet/teuet/internal/dispatch"
+	"github.com/teuet/teuet/internal/domain"
+)
+
+func changed(path string, added int) domain.FileStat {
+	return domain.FileStat{Path: path, Added: added}
+}
+
+// repairReceipt is the receipt of a reviewer that rejects a delivery and repairs it itself.
+func repairReceipt(t *testing.T, run domain.Run, judged, repair domain.Artifact, found []domain.ReviewFinding, files ...domain.FileStat) RunReceipt {
+	t.Helper()
+	req := dispositionReceipt(t, run, judged.SHA256, domain.DecisionReject)
+	req.Review.Findings, req.Review.Repair = found, files
+	req.Artifacts, req.DeliverySHA256 = []domain.Artifact{artifact(domain.ArtifactLog, "review"), repair}, &repair.SHA256
+	return req
+}
+
+func TestReviewerRepairLandsWithoutAnotherReview(t *testing.T) {
+	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	equal(t, "the lease allows a repair", review.MayRepair, true)
+	old := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+	repair := artifact(domain.ArtifactCommit, "repair")
+	files := []domain.FileStat{changed("pkg/example.go", domain.RepairMaxLines), changed("pkg/example_test.go", 80)}
+	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, repairReceipt(t, *review.Run, commit, repair, findings("alice gets an error"), files...)))(t)
+
+	d = ff.dossier(d.ID)
+	equal(t, "state", d.State, domain.DossierDelivered)
+	equal(t, "delivery", d.Delivery.ArtifactSHA256, repair.SHA256)
+	equal(t, "the check of the author's commit ends", *unwrap(ff.db.tx.Run(t.Context(), old.Run.ID))(t).Outcome, domain.RunCancelled)
+	completeReviewProbe(t, ff, *pullReviewFixtureRole(t, ff, domain.RunVerifier).Run, repair.SHA256)
+	merge := pullReviewFixtureRole(t, ff, domain.RunMerge)
+	if !strings.Contains(merge.Brief, string(repair.SHA256)) || !strings.Contains(merge.Brief, "/"+domain.FleetPathSegment(string(review.Run.ID))) {
+		t.Errorf("the merge does not name the repair and its branch:\n%s", merge.Brief)
+	}
+
+	view := unwrap(ff.svc.DossierView(t.Context(), d.ID))(t)
+	got := view.Verdicts[0].Repair
+	if got == nil {
+		t.Fatal("the item does not say that the reviewer repaired it")
+	}
+	equal(t, "note", got.Text(), review.Run.ModelName()+" wrote pkg/example.go +50 -0, pkg/example_test.go +80 -0; no second vendor has seen these lines")
+
+	other := d
+	other.RepoTargets = append(other.RepoTargets, domain.RepoTarget{RepoID: "repo-2"})
+	unchecked := d
+	unchecked.Intent.Acceptance = nil
+	for name, item := range map[string]domain.Dossier{"several repositories": other, "no check before the merge": unchecked} {
+		equal(t, name, unwrap(dispatch.MayRepair(t.Context(), &ff.db.tx, item))(t), false)
+	}
+	put(&ff.db.tx.sideEffects, "op", domain.SideEffect{OpID: "op", DossierID: d.ID, Action: "deploy", State: domain.SideEffectCommitted})
+	equal(t, "an item that cannot be undone", unwrap(dispatch.MayRepair(t.Context(), &ff.db.tx, d))(t), false)
+}
+
+func TestReviewerRepairGoesBackToTheAuthor(t *testing.T) {
+	source, test := changed("pkg/example.go", 2), changed("pkg/example_test.go", 9)
+	for _, tc := range []struct {
+		name  string
+		files []domain.FileStat
+	}{
+		{"51 lines", []domain.FileStat{changed("pkg/example.go", 26), changed("pkg/other.go", 25), test}},
+		{"a behaviour without a test", []domain.FileStat{source}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+			run := pullReviewFixtureRole(t, ff, domain.RunReviewer).Run
+			found := findings("alice gets an error")
+			unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, repairReceipt(t, *run, commit, artifact(domain.ArtifactCommit, "repair"), found, tc.files...)))(t)
+			d = ff.dossier(d.ID)
+			equal(t, "state", d.State, domain.DossierRunning)
+			equal(t, "delivery", d.Delivery.ArtifactSHA256, commit.SHA256)
+			equal(t, "findings", d.Approach, "Reviewer requested changes:\n"+found[0].Text())
+		})
+	}
+
+	t.Run("a failing check", func(t *testing.T) {
+		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+		run := pullReviewFixtureRole(t, ff, domain.RunReviewer).Run
+		repair, found := artifact(domain.ArtifactCommit, "repair"), findings("alice gets an error")
+		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, repairReceipt(t, *run, commit, repair, found, source, test)))(t)
+		for range 2 { // the first failure is repeated once, like every check before the merge
+			equal(t, "state", ff.dossier(d.ID).State, domain.DossierDelivered)
+			verifier := pullReviewFixtureRole(t, ff, domain.RunVerifier).Run
+			evidence := artifact(domain.ArtifactLog, "failed "+string(verifier.ID))
+			unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, RunReceipt{
+				RunID: verifier.ID, LeaseEpoch: verifier.LeaseEpoch, Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{evidence},
+				Probes: []ProbeEvidence{{DeliverySHA256: repair.SHA256, CheckID: "probe-1", EvidenceSHA256: evidence.SHA256, Result: domain.VerificationFail}},
+			}))(t)
+		}
+		d = ff.dossier(d.ID)
+		equal(t, "state", d.State, domain.DossierRunning)
+		if !strings.Contains(d.Approach, found[0].Text()) || !strings.Contains(d.Approach, "failed a required check") {
+			t.Errorf("the author does not get the findings: %q", d.Approach)
+		}
+	})
+
+	t.Run("a lost reviewer", func(t *testing.T) {
+		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+		run := pullReviewFixtureRole(t, ff, domain.RunReviewer).Run
+		ff.clock.at = run.LeaseExpiresAt.Add(1)
+		req := repairReceipt(t, *run, commit, artifact(domain.ArtifactCommit, "repair"), findings("alice gets an error"), source, test)
+		_, err := ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req)
+		equal(t, "the late receipt is refused", errors.Is(err, ErrStaleEpoch), true)
+		equal(t, "delivery", ff.dossier(d.ID).Delivery.ArtifactSHA256, commit.SHA256)
+		equal(t, "verdicts", len(unwrap(ff.db.tx.Verdicts(t.Context(), d.ID))(t)), 0)
+	})
+}

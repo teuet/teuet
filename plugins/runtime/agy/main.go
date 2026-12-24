@@ -240,6 +240,7 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 	var terminal, sessionEmitted bool
 	var failures, codes, streamOut, fragments strings.Builder
 	var finalOut, cliText string
+	var structured json.RawMessage
 	var usage plugin.Usage
 	var totals runtimecli.CumulativeUsage
 	var stepTokens int64
@@ -271,6 +272,9 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 		appendAgyDiagnostic(&failures, line.Failure)
 		appendAgyDiagnostic(&codes, line.ErrorCode)
 		cliText = runtimecli.FirstText(line.CLIText, cliText)
+		if len(line.Structured) > 0 {
+			structured = line.Structured
+		}
 		if line.Output != "" {
 			if line.Terminal {
 				finalOut = strings.TrimSpace(line.Output)
@@ -325,8 +329,10 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 	}
 	// A completed turn wins over transient retry text from the CLI.
 	if terminal && failures.Len() == 0 && exitCode == 0 {
-		if out := runtimecli.FirstText(finalOut, streamOut.String(), fragments.String()); out != "" {
-			if err := emit(runtimecli.OutputEvent(out)); err != nil {
+		if out := runtimecli.FirstText(finalOut, streamOut.String(), fragments.String()); out != "" || len(structured) > 0 {
+			ev := runtimecli.OutputEvent(out)
+			ev.StructuredOutput = structured
+			if err := emit(ev); err != nil {
 				return err
 			}
 		}
@@ -391,10 +397,12 @@ func parseAgyLine(line []byte) runtimecli.Line {
 	// of reporting them at the top level. Recognize that shape first and fall
 	// back to the older flat format otherwise.
 	var nested struct {
-		Turns    *int64           `json:"num_turns"`
-		Status   string           `json:"status"`
-		Response string           `json:"response"`
-		Usage    runtimecli.Spend `json:"usage"`
+		Turns    *int64 `json:"num_turns"`
+		Status   string `json:"status"`
+		Response string `json:"response"`
+		// Structured repeats the response as JSON when the run asked for a schema.
+		Structured json.RawMessage  `json:"structured_output"`
+		Usage      runtimecli.Spend `json:"usage"`
 	}
 	if (row.Event == "result" || row.Event == "") && len(row.Result) > 0 && json.Unmarshal(row.Result, &nested) == nil && nested.Status != "" {
 		result := runtimecli.Line{
@@ -408,6 +416,9 @@ func parseAgyLine(line []byte) runtimecli.Line {
 		status := strings.ToLower(strings.TrimSpace(nested.Status))
 		if status == "success" || status == "ok" {
 			result.Output = nested.Response
+			if string(nested.Structured) != "null" {
+				result.Structured = nested.Structured
+			}
 		} else {
 			result.ErrorCode = runtimecli.ErrorCodes(line, row.Error, row.Result)
 			result.Failure = runtimecli.FirstText(runtimecli.ErrorText(row.Error), nested.Response, "agy result status: "+runtimecli.FirstText(nested.Status, "missing"))

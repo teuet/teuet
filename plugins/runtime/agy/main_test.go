@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
 	runtimecli "github.com/teuet/teuet/plugins/runtime/internal"
 )
@@ -340,6 +342,34 @@ func TestAgyParsesNestedResultSuccess(t *testing.T) {
 	}
 	if result.SessionID != "987287aa-73ef-4c37-ac17-629fa072ae9c" {
 		t.Fatalf("SessionID = %q, want captured conversation id", result.SessionID)
+	}
+}
+
+// TestAgyReviewCapture feeds the parser what agy 1.6.3 answers with --json-schema and without.
+func TestAgyReviewCapture(t *testing.T) {
+	const text = `{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"Finding: ordinary | fails | 3 | example.go:1 | alice saves an empty note\nReview-Disposition: request_changes\n"}}` + "\n"
+	for name, stream := range map[string]string{"structured": string(readFile(t, "testdata/structured_review.jsonl")), "text": text} {
+		t.Run(name, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), "agy")
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat <<'EOF'\n"+stream+"EOF\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var got plugin.Event
+			err := (&agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: bin}}).Start(t.Context(), plugin.StartRequest{CWD: t.TempDir(), OutputSchema: json.RawMessage(`{"type":"object"}`)}, func(ev plugin.Event) error {
+				if ev.Output != "" {
+					got = ev
+				}
+				return nil
+			})
+			if err != nil || (len(got.StructuredOutput) > 0) != (name == "structured") {
+				t.Fatalf("event = %+v, %v", got, err)
+			}
+			review := nodeagent.ParseReview(got.Output, got.StructuredOutput)
+			if review == nil || review.Decision != domain.DecisionReject || len(review.Findings) == 0 ||
+				review.Findings[0].Effect != domain.EffectFails || *review.Findings[0].FixLines != 3 {
+				t.Fatalf("review = %+v", review)
+			}
+		})
 	}
 }
 

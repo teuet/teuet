@@ -103,7 +103,7 @@ func TestNamedModelListedUnlistedAndBelowMinTier(t *testing.T) {
 			t.Fatalf("named below min tier = model:%q tier:%v, want codex-low/low", modelName(run.Model), run.ModelTier)
 		}
 		d := domain.Dossier{RequiredCapabilities: []string{"codex/codex-low"}, MinModelTier: &high}
-		if RunForbidden(d, run, []domain.PoolSnapshot{{Runtime: "codex"}}) {
+		if RunForbidden(d, run, nil, []domain.PoolSnapshot{{Runtime: "codex"}}) {
 			t.Fatal("RunForbidden must allow a named worker model below min_model_tier")
 		}
 	})
@@ -171,5 +171,50 @@ func TestQuotaFamilyRule(t *testing.T) {
 	out = filterArms([]domain.Node{node}, []domain.PoolSnapshot{gem, cl}, &d, domain.RunWorker, false, "", nil, now, nil, nil)
 	if len(out.survivors) != 1 || out.survivors[0].pool.ID != cl.ID || out.survivors[0].pool.Vendor != "anthropic" {
 		t.Fatalf("shared-runtime family survivors = %+v, want pool-cl (anthropic)", out.survivors)
+	}
+}
+
+func TestPreferredModelNeverReachesAnotherRuntime(t *testing.T) {
+	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
+	_, d, node, pool := seedBasicFixture(now)
+	node.Runtimes = []string{"agy", "codex"}
+	pool.Runtime, pool.Models, pool.ModelCapabilities = "agy", []string{"gemini-2.5-pro"}, nil
+	survivors := func(entry string) []armCandidate {
+		d.RequiredCapabilities = []string{entry}
+		return filterArms([]domain.Node{node}, []domain.PoolSnapshot{pool}, &d, domain.RunWorker, false, "", nil, now, nil, nil).survivors
+	}
+	if got := survivors("prefer:codex/gpt-99"); len(got) != 1 || got[0].namedModel || modelName(got[0].model) != "gemini-2.5-pro" {
+		t.Fatalf("preferred codex model on an agy pool = %+v, want the pool's own model", got)
+	}
+	if got := survivors("codex/gpt-99"); len(got) != 0 {
+		t.Fatalf("named codex model on an agy pool = %+v, want no arm", got)
+	}
+}
+
+func TestPreferredRuntimeWaitsForItsFirstCheck(t *testing.T) {
+	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
+	tx, d, node, pool := seedBasicFixture(now)
+	node.Runtimes = []string{"agy", "claude"}
+	pool.Runtime, pool.Models, pool.ModelCapabilities = "agy", []string{"gemini-2.5-pro"}, nil
+	d.RequiredCapabilities = []string{"prefer:claude"}
+	tx.nodes[node.ID], tx.pools[pool.ID], tx.dossiers[d.ID] = node, pool, d
+	sched := New(&seqIDs{prefix: "pc"})
+	if enq, err := sched.Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now}); err != nil || !enq.Queued {
+		t.Fatalf("Enqueue: %+v err=%v", enq, err)
+	}
+	pull := func(checking ...string) PullResult {
+		t.Helper()
+		res, err := sched.Pull(t.Context(), tx, PullRequest{NodeID: node.ID, Now: now, Capacity: &domain.NodeCapacity{More: 1, Checking: checking}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := pull("claude"); res.Leased {
+		t.Fatalf("leased on %s while claude is still checked", res.Run.Runtime)
+	}
+	// The check ended without claude, so the preference drops.
+	if res := pull(); !res.Leased || res.Run.Runtime != "agy" {
+		t.Fatalf("after the check = %+v, want agy", res)
 	}
 }

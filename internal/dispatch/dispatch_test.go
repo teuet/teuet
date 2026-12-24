@@ -928,39 +928,6 @@ func TestReviewScheduling(t *testing.T) {
 			t.Fatalf("expected session_only on codex, got runtime=%s ind=%s", enq.Run.Runtime, enq.Run.ReviewerIndependence)
 		}
 	})
-
-	t.Run("blocking P0/P1 verdict with scenario blocks merge; non-blocking does not", func(t *testing.T) {
-		tx, d, _, pool := seedBasicFixture(now)
-		d = tx.smallDelivery(d, now)
-
-		sevP1 := domain.SeverityP1
-		// Non-blocking P1 (empty ProductionScenario) should NOT block merge.
-		tx.verdicts = append(tx.verdicts, domain.Verdict{
-			ID: "v-1", ArtifactSHA256: d.Delivery.ArtifactSHA256, DossierID: d.ID, IntentRev: 1,
-			Provenance: domain.VerdictAgent, Decision: domain.DecisionReject, Severity: &sevP1, Reason: "style nit", ProductionScenario: "",
-		})
-		s := New(&seqIDs{prefix: "mg"})
-		res1, err := s.Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunMerge, Pools: []domain.PoolSnapshot{pool}, Now: now})
-		if err != nil || !res1.Queued {
-			t.Fatalf("non-blocking verdict should not block merge: err=%v res=%+v", err, res1)
-		}
-
-		// Now add a real blocking P1 with ProductionScenario on a fresh tx.
-		tx2, d2, _, pool2 := seedBasicFixture(now)
-		d2 = tx2.smallDelivery(d2, now)
-		tx2.verdicts = append(tx2.verdicts, domain.Verdict{
-			ID: "v-2", ArtifactSHA256: d2.Delivery.ArtifactSHA256, DossierID: d2.ID, IntentRev: 1,
-			Provenance: domain.VerdictAgent, Decision: domain.DecisionReject, Severity: &sevP1, Reason: "race on lease",
-			ProductionScenario: "concurrent pull grants duplicate lease epoch",
-		})
-		res2, err := s.Enqueue(ctx, tx2, EnqueueRequest{DossierID: d2.ID, Role: domain.RunMerge, Pools: []domain.PoolSnapshot{pool2}, Now: now})
-		if err != nil {
-			t.Fatalf("Enqueue merge error: %v", err)
-		}
-		if res2.Queued {
-			t.Fatalf("blocking P1 with scenario must block merge, got %+v", res2)
-		}
-	})
 }
 
 func queueDeliveredRun(t *testing.T, now time.Time, role domain.RunRole) (*fakeTx, domain.Dossier, domain.Node, domain.PoolSnapshot, domain.Run) {

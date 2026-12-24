@@ -308,7 +308,7 @@ func TestOutsideReviewNamesEveryHit(t *testing.T) {
 	if receipt := review("notes", files); receipt.Outcome != domain.RunSucceeded || receipt.Review != nil {
 		t.Fatalf("an approval without letter.md:3 = %+v", receipt)
 	}
-	answer = "letter.md:2 is private.\nReview-Disposition: request_changes"
+	answer = "Finding: ordinary | data_or_security | 1 | letter.md:2 | bob's address leaves\nReview-Disposition: request_changes"
 	if receipt := review("notes", files); receipt.Review == nil || receipt.Review.Decision != domain.DecisionReject {
 		t.Fatalf("a rejection = %+v", receipt)
 	}

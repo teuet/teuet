@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -66,12 +67,39 @@ func TestActionTokenSteerReplayAndConflict(t *testing.T) {
 	equal(t, "replayed steer", again.Steer.ID, first.Steer.ID)
 	equal(t, "nothing new written", f.events(domain.EventSteerApplied), 1)
 
+	again = unwrap(f.park("portal:one", "pause"))(t)
+	equal(t, "replayed from a newer revision", again.Steer.ID, first.Steer.ID)
+
 	_, err := f.svc.ApplySteer(t.Context(), owner, steer.Request{
 		DossierID: f.d.ID, BaseRev: &f.d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerPark,
 		Payload: domain.SteerPayload{Park: &domain.ParkReason{Kind: domain.ParkSteer, Text: "another reason"}}, ActionToken: "portal:one",
 	})
 	equal(t, "different request under one token conflicts", errors.Is(err, store.ErrConflict), true)
 	equal(t, "conflict wrote nothing", f.events(domain.EventSteerApplied), 1)
+}
+
+func TestActionTokenReplayNamesTheOriginalCheckChanges(t *testing.T) {
+	f := newActionFleet(t)
+	checks := func(token string, specs ...string) steer.Result {
+		d := unwrap(f.svc.Dossier(t.Context(), f.d.ID))(t)
+		acceptance := []domain.Check{}
+		for _, spec := range specs {
+			acceptance = append(acceptance, domain.Check{ID: domain.ID(spec), Kind: domain.CheckHuman, Spec: spec, Required: true})
+		}
+		return unwrap(f.svc.ApplySteer(t.Context(), owner, steer.Request{
+			DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+			Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Acceptance: acceptance}}, ActionToken: token,
+		}))(t)
+	}
+	checks("portal:set", "prose", "tables")
+	first := checks("portal:clear")
+	equal(t, "removed", len(first.Checks.Removed), 2)
+	checks("portal:later", "figures")
+	again := checks("portal:clear")
+	equal(t, "replayed steer", again.Steer.ID, first.Steer.ID)
+	if !slices.Equal(again.Checks.Removed, first.Checks.Removed) || len(again.Checks.Added)+len(again.Checks.Kept) != 0 {
+		t.Fatalf("replayed checks = %+v, want %+v", again.Checks, first.Checks)
+	}
 }
 
 func TestActionTokenStaleSteerIsRefusedNotApplied(t *testing.T) {

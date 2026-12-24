@@ -46,12 +46,12 @@
 <body>
 <main id="canvas">
   <h1>System Overview: Four Layers, Three Loops, White-Box Views</h1>
-  <p class="sub">Figures 2–12 zoom into zones [1]–[6]; L0–L3 divide responsibilities, while roles and tokens enforce trust</p>
+  <p class="sub">The other figures zoom into zones [1]–[6]; L0–L3 divide responsibilities, while roles and tokens enforce trust</p>
   <div class="master-badge"><b>Master Map · Fig 1</b><span>Zones [1]–[6]</span></div>
   <div class="hdiv"></div>
 
   <!-- 6 Zones -->
-  <div class="grp" style="left:14px;top:72px;width:454px;height:136px;"><span class="gname">[1] Humans &amp; Supervision<em>→ Fig 9 / 10</em></span></div>
+  <div class="grp" style="left:14px;top:72px;width:454px;height:136px;"><span class="gname">[1] Humans &amp; Supervision<em>→ Fig 10</em></span></div>
   <div class="grp" style="left:14px;top:234px;width:454px;height:172px;"><span class="gname">[2] Execution Loop<em>→ Fig 4 / 6</em></span></div>
   <div class="grp" style="left:548px;top:72px;width:228px;height:94px;"><span class="gname">[4] Audit Loop<em>→ Fig 5 / 8</em></span></div>
   <div class="grp" style="left:548px;top:192px;width:228px;height:94px;"><span class="gname">[5] Evolution Loop<em>→ Fig 7 / 8</em></span></div>
@@ -108,7 +108,7 @@
   <!-- Zone [2] -->
   <div class="node l2" style="left:26px;top:248px;width:430px;height:52px;">
     <b>L2 Coordinators · Sharded by O/KR · Stateless, off the fast path</b>
-    <span>Batch-woken on rework, ambiguity &amp; conflicts · Rebuilt from dossier</span>
+    <span>Woken only for events that need judgment · Rebuilt from the ledger</span>
   </div>
   <div class="node l1" style="left:26px;top:320px;width:244px;height:78px;">
     <b>L1 Workers · Runtime Adapters</b>
@@ -122,28 +122,28 @@
 
   <!-- Zone [4] -->
   <div class="node audit" style="left:558px;top:88px;width:208px;height:70px;">
-    <b>LLM Auditor (Cross-Vendor)</b>
-    <span>Process-only · Event + sample runs · Never steers L1/L2</span>
+    <b>LLM Auditor</b>
+    <span>Process-only · Other vendor if available · Never steers L1/L2</span>
   </div>
 
   <!-- Zone [5] -->
   <div class="node rsi" style="left:558px;top:208px;width:208px;height:70px;">
-    <b>Harness RSI Funnel</b>
-    <span>Dual genome (fast/slow) · Replay → shadow → canary → approve</span>
+    <b>Harness RSI</b>
+    <span>Dual genome (fast/slow) · Compare → keep or drop</span>
   </div>
 
   <!-- Zone [6] -->
   <div class="node viz" style="left:558px;top:328px;width:208px;height:70px;">
-    <b>White-Box Views (Contract v3)</b>
-    <span>Work · Board · Activity · Fleet · Insights · Read-only viewer/demo</span>
+    <b>White-Box Views (Contract v5)</b>
+    <span>Work · Activity · Fleet · Insights · Read-only viewer/demo</span>
   </div>
 
   <!-- Zone [3] -->
   <div class="node l0" style="left:26px;top:454px;width:765px;height:70px;">
     <b>L0 Kernel · Deterministic · Stateless Replicas · Never Calls Models · Sole State Writer</b>
     <div class="chips">
-      <em class="chip">Ledger (5 objects)</em><em class="chip">Dispatch</em><em class="chip">Verifier</em>
-      <em class="chip">Merge queue</em><em class="chip">Audit</em><em class="chip">lease_epoch</em><em class="chip">L0 detectors</em>
+      <em class="chip">Ledger (5 objects)</em><em class="chip">Dispatch</em><em class="chip">Acceptance</em>
+      <em class="chip">Merge order</em><em class="chip">Audit</em><em class="chip">lease_epoch</em><em class="chip">L0 detectors</em>
     </div>
   </div>
   <div class="node viz db" style="left:26px;top:534px;width:186px;height:78px;">

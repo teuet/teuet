@@ -53,6 +53,28 @@ func TestPanelShowsVerifierResultsForLandedSHA(t *testing.T) {
 	}
 }
 
+func TestReviewStageShowsWhatBlocked(t *testing.T) {
+	t.Parallel()
+	f := newChangeDetailFixture()
+	finding := func(reach, scenario string, blocks bool) any {
+		return map[string]any{"location": "note.go:3", "reach": reach, "effect": "fails", "fix_lines": 2, "scenario": scenario, "blocks": blocks}
+	}
+	f.viewOverride = func(v map[string]any) {
+		v["verdicts"] = []any{
+			map[string]any{"id": "v1", "decision": "reject", "provenance": "agent", "severity": "P1", "reason": "P1 bob's note is lost"},
+			map[string]any{"id": "v2", "decision": "reject", "provenance": "agent", "reason": "repeats the finding", "findings": []any{
+				finding("ordinary", "alice gets an error", true), finding("unusual", "bob restarts", false)},
+				"repair": map[string]any{"model": "bob-model", "unseen": true, "files": []any{map[string]any{"path": "note.go", "added": 2, "deleted": 1}}}},
+		}
+	}
+	p := openChangePage(t, f, 390, 900, true)
+	p.open("O4.KR2.W9", "review")
+	p.eq("a review with a grade stays readable, facts show what blocked",
+		`[...document.querySelectorAll('[data-stage="review"] .ip-row')].map((r) => [...r.children].map((c) => c.textContent).join("|")).join("\n")`,
+		"reject|P1 bob's note is lost\nordinary · fails — alice gets an error (note.go:3)|blocked\nunusual · fails — bob restarts (note.go:3)|noted\n"+
+			"bob-model wrote note.go +2 −1. No second vendor has seen these lines.|repaired by the reviewer")
+}
+
 func TestOneStateVocabularyAcrossViews(t *testing.T) {
 	t.Parallel()
 	view := workBoard([]wObj{{title: "Objective", krs: []wKR{{title: "KR", items: []wItem{{state: domain.DossierRunning, title: "Failed verification"}}}}}})

@@ -254,6 +254,11 @@ func checkMetaOutput(role domain.RunRole, brief, output string) error {
 // fails.
 var errOutputFormat = errors.New("output did not contain valid JSON")
 
+// reviewFactsFollowUp asks once for the facts a review left out (SPEC §4.4).
+const reviewFactsFollowUp = "Your review does not state all facts of its findings, so it has no conclusion yet. Give the whole review again " +
+	"in the form the brief asks for. Each finding needs reach (ordinary or unusual), effect (goal_unmet, fails, data_or_security or other), " +
+	"fix_lines (a number), location (file:line) and scenario, and a request for changes needs at least one finding. Leave findings out when there are none."
+
 // outputFormatFollowUp is the whole prompt of that one follow-up turn.
 const outputFormatFollowUp = "Your previous reply could not be parsed. Reply with only the JSON value the brief " +
 	"asks for: no markdown fences, no prose before or after it."

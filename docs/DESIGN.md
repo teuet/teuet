@@ -16,7 +16,7 @@ The design rests on two core ideas:
 When engineering teams begin running many autonomous agents in parallel, the earliest bottleneck is rarely compute or token throughput; it is **human attention**. Several failure modes recur across multi-agent setups:
 
 - **Heavy process invites bypass.** Putting rigid approval gates, locked contracts, or manual status reporting on the hot path makes using the orchestrator slower than working around it.
-- **Unbounded review and rework loops waste spend.** Without severity gates, cross-vendor independence, and bounded rework caps, agents churn through repeated revisions or default to frontier models on routine work.
+- **Unbounded review and rework loops waste spend.** Without a fixed rule for what blocks, cross-vendor independence, and bounded rework caps, agents churn through repeated revisions or default to frontier models on routine work.
 - **Merged code is mistaken for done.** Treating code merge as completion hides broken deployments and unverified behavior, while stalled work sits open indefinitely without a clean parked state.
 - **Silent stalls and provider outages cascade.** Expired credentials, provider rate limits, and sleeping developer machines leave fleets idle or allow stale workers to push conflicting side effects unless health probes and fencing tokens reach real boundaries.
 - **Supervisors drown in upkeep.** Restarting sessions, switching vendors, reordering queues, and sending work back fill the one long context that should hold the plan.
@@ -57,7 +57,7 @@ The core data model is intentionally bounded at **5 objects** and **6 dossier st
 - **Steer:** An append-only or state-mutating instruction event attached to a dossier, carrying a base revision for optimistic conflict detection on state-mutating steers.
 - **Layers (`L0`–`L3`):** Responsibility tiers rather than trust boundaries. **Humans** set OKRs and priorities, answer Asks, and issue verdicts and corrections. An **L3 supervisor** belongs to one person, breaks down that person's goals, makes the key decisions, and relays verdicts. **L2 coordinators** take the handling of worker sessions off the L3. They hold no state and wake only for an event that needs judgment. **L1 workers and reviewers** each execute one run in one sandbox. The **L0 kernel** is the sole state writer and never calls a model. A project space, with its repositories and members, has one L0.
 - **Context model:** Durable memory lives in the ledger, not in any model's context window. A dossier owns its context; agents come and go. It may take several rounds by agents of different vendors, one writing at a time, and each goes on in the same directory from the same record. A kept session saves time, but nothing depends on it. A reviewer gets a clean view: the goal, the changes, and unsettled objections, never the author's defence. L2 rebuilds a short, hard-capped context on every wake. L3 is the only long-lived session. It stays small because routine events reach it as one kernel-generated summary instead of one by one. A dependent run starts with the results and decisions of its direct upstream dossiers, whoever owns them. (See SPEC §1.)
-- **Auditor:** A cross-vendor, read-only process reviewer that surfaces semantic process drift without commanding execution directly.
+- **Auditor:** A read-only process reviewer, from another vendor when one is available, that surfaces semantic process drift without commanding execution directly.
 - **Harness genome:** Versioned orchestration configuration split into **2 tracks**—fast-updating `router_state` (routing weights, decaying model capability scores, reviewer calibration) and slow-updating `policy_pack` (brief templates, review and audit lenses, rules, thresholds).
 - **Delivered vs. confirmed & parked:** `delivered` records observable output such as a merged commit or bundle of files. `confirmed` records acceptance through checks or human approval (SPEC §3.4). Only `confirmed` counts toward delivery metrics. `parked` suspends stalled or deferred dossiers and retains their history.
 - **Inbox, node, and broker:** The **inbox** is a human's single root-cause-grouped decision queue; a **node** is the background program that runs agents on someone's machine, starts what L0 decided, and chooses nothing; the **broker** isolates model-vendor and repository credentials, minting scoped short-lived handles and managing provider failover.
@@ -97,24 +97,24 @@ State changes, the audit log, and outbound notifications commit in one transacti
 ![Figure 4: Execution loop swimlanes contrasting the L0 fast path and the stateless L2 event path](figures/04-execution-swimlanes.png)
 *Figure 4: Events go to a rule first, then to L2, and only then to the L3.*
 
-**Fast path:** After a human enters OKRs, an L3 breaks KRs into dossiers and cross-repository dependency DAGs that activate immediately. Once the work it depends on has landed, L0 starts an agent for each ready dossier. The dossier decides which one: a person, its L3, or L2 named it, or the default rules choose it from what the dossier needs. There are no slots for a vendor or a machine. One total of parallel runs follows load, quota, and priority. When it is reached, the dossier waits, and says what it waits for and which other agent could take it. L0 avoids concurrent edits to overlapping file paths. Workers run in a sandbox on `fleet/*` branches and upload artifacts directly to CAS. One cross-vendor review follows; only a small change whose checks prove it skips the review, and only P0/P1 production risks block the merge. The node then runs a deterministic merge: one candidate per repository, in `repo_targets` order. Checks after the merge keep running and decide on `confirmed`, but they do not hold up dependents. We accept that a dependent sometimes starts on a base that needs a repair; it is then told.
+**Fast path:** After a human enters OKRs, an L3 breaks KRs into dossiers and cross-repository dependency DAGs that activate immediately. Once the work it depends on has landed, L0 starts an agent for each ready dossier. The dossier decides which one: a person, its L3, or L2 named it, or the default rules choose it from what the dossier needs. There are no slots for a vendor or a machine. One total of parallel runs follows load, quota, and priority. When it is reached, the dossier waits, and says what it waits for and which other agent could take it. L0 records which file paths each run touches, but holds nothing back for them: `teuet order` does that where it matters. Workers run in a sandbox on `fleet/*` branches and upload artifacts directly to CAS. One review follows, by another vendor when one is available. Only a small change whose checks prove it skips the review, and only problems of ordinary use block the merge. The node then runs a deterministic merge: one candidate per repository, in `repo_targets` order. Checks after the merge keep running and decide on `confirmed`, but they do not hold up dependents. We accept that a dependent sometimes starts on a base that needs a repair; it is then told.
 
 **Event path:** A worker that stops, goes silent, or runs out of quota, a rejected review, a merge conflict, a failed check, or a changed upstream dossier is an event. Where only one answer is right, a rule in L0 carries it out without a model. Where judgment is needed, L0 wakes a stateless L2 once for that O/KR shard. L2 can restart, prompt, reroute, or reorder sessions and write rework instructions. It never changes a goal or its acceptance, starts a new direction, spends money, acts irreversibly, or overrides a person. When it is unsure or its attempts are used up, it hands over to the L3 with its analysis. Ordinary closings do not wake an L3.
 
 **On demand:** There is one way to start an agent: a dossier. An L3 and a person use the same command, `teuet do "<goal>"`, with the same checks and review. It can start without a key result and be filed under one later.
 
-**Observation:** Hosted runs are bound by environment and worktree hooks, and the in-process Git observer surfaces unbound commits for claiming or expiry. (See SPEC §4.)
+**Observation:** Hosted runs are bound by their lease and environment, and the in-process Git observer surfaces unbound commits for claiming or expiry. (See SPEC §4.)
 
 ## 7. Self-Review (Audit Loop)
 
 ![Figure 5: Two-layer audit loop with L0 deterministic detectors, cross-vendor LLM auditor, and human-correction calibration](figures/05-audit-loop.png)
 *Figure 5: Detectors catch what can be computed. A model audits only what needs judgment.*
 
-Self-review separates mechanical faults from semantic judgment across two layers. **L0 deterministic detectors** run continuously without model calls to flag idle timeouts, repeat failure loops, budget overruns, unconfirmed deliveries, stale dossiers, invalid credentials, and ready work with no eligible node. Above them, a **cross-vendor LLM auditor** reads replicas to evaluate process semantics—not code syntax—looking for intent drift, over-engineering, and misplaced priority. Semantic audits trigger on key events (repeated rework, delivery, budget thresholds) plus random sampling.
+Self-review separates mechanical faults from semantic judgment across two layers. **L0 deterministic detectors** run continuously without model calls to flag idle timeouts, repeat failure loops, budget overruns, unconfirmed deliveries, stale dossiers, invalid credentials, and ready work with no eligible node. Above them, an **LLM auditor**, from another vendor when one is available, reads replicas to evaluate process semantics—not code syntax—looking for intent drift, over-engineering, and misplaced priority. Semantic audits trigger on key events (repeated rework, delivery, budget thresholds) plus random sampling.
 
 The auditor never steers L1 or L2 directly. Findings attach to dossiers and pass through deduplication, cooldowns, and caps. The next review of an open item says whether each holds; L2 decides those of closed items in batches and leaves L3 only what it is unsure about. P0 findings interrupt the human inbox directly. Audit-triggered rework carries provenance so the same evidence cannot re-trigger an audit cycle.
 
-Every human correction supplies ground truth for two metrics that must always be reported together: **precision** and **catch rate**. Catch rate uses a strict five-part hit criterion (same dossier, same class, earlier than the active correction, actionable and upheld, matched at most once), while blind random checks of unflagged dossiers uncover misses to refine audit lenses. (See SPEC §5.)
+Every human correction supplies ground truth for two metrics that must always be reported together: **precision** and **catch rate**. Catch rate uses a strict five-part hit criterion (same dossier, same class, earlier than the active correction, actionable and upheld, matched at most once), while blind random checks of confirmed dossiers uncover misses to refine audit lenses. (See SPEC §5.)
 
 ## 8. Getting Better with Use
 
@@ -134,13 +134,13 @@ For genuine task failures, L2 decides whether to patch, redesign, escalate, or s
 ![Figure 7: Level 2 RSI showing the dual-track genome, comparison of a rule on half of the new dossiers, and minimum-weight ladder](figures/07-harness-rsi-funnel.png)
 *Figure 7: Cross-dossier harness RSI separates fast routing updates from slower rules. A new rule is compared on half of the new dossiers, then kept or dropped, and can always be rolled back.*
 
-Every run records **2 genome tracks**: `router_state` (fast track) updates online via a contextual bandit with a small exploration share, bounded step sizes, decaying capability scores, and automatic rollback on regressions; `policy_pack` (slow track) stays pinned per dossier, packages templates, rules, and lenses for sharing, and changes only in versions that name an author and a reason.
+Every run records **2 genome tracks**: `router_state` (fast track) only records until a person turns learned routing on, and then updates online via a contextual bandit with a small exploration share, bounded step sizes, decaying capability scores, and automatic rollback on regressions; `policy_pack` (slow track) stays pinned per dossier, packages templates, rules, and lenses for sharing, and changes only in versions that name an author and a reason.
 
-An L3 adds a rule with one command. **Half of the new dossiers** get it, fixed at creation, and L0 compares both halves on three numbers: share accepted at the first delivery, tokens per closed dossier, and problems after the merge. Every enrolled dossier counts, including parked and cancelled ones, so that a rule cannot look good by avoiding hard work. A rule that is clearly worse stops at once. After at most seven days the L3 keeps or drops it, and any version can be rolled back. When no difference shows, the report says so and names the effect it could have detected. Replay and shadow runs stay available.
+A rule that a person gives applies to every new dossier. An L3 adds a rule of its own with one command, and by default **half of the new dossiers** get it, fixed at creation, and L0 compares both halves on three numbers: share accepted at the first delivery, tokens per closed dossier, and problems after the merge. Every enrolled dossier counts, including parked and cancelled ones, so that a rule cannot look good by avoiding hard work. A rule that is clearly worse stops at once. After at most seven days the L3 keeps or drops it, and any version can be rolled back. When no difference shows, the report says so and names the effect it could have detected. Replay and shadow runs stay available.
 
-An L3 may put rules into effect by itself. The owner sees them daily; a veto applies at once, queued reviews and pinned dossiers included. A rule for reviewers may only make a review stricter or clearer. A model from another vendor checks this first and drops anything looser or unclear. A person can approve or drop it at any time. Automatic proposals take the same path.
+An L3 may put rules into effect by itself. The owner sees them daily; a veto applies at once to new dossiers, while existing ones keep the version they are pinned to. A rule for reviewers that an L3 or a proposal adds may only make a review stricter or clearer. A model from another vendor checks this first and drops anything looser or unclear. A person can approve or drop it at any time. Automatic proposals take the same path.
 
-Every accepted fix climbs the **minimum-weight ladder**: prefer a deterministic script or probe first, then a routing weight change, then a repository- or stack-tagged anti-pattern, and only as a last resort a global rule under a strict one-in, one-out cap with automatic retirement of unused rules.
+Every accepted fix climbs the **minimum-weight ladder**: prefer a deterministic script or probe first, then a routing weight change, then a repository- or stack-tagged anti-pattern, and only as a last resort a global rule under a strict one-in, one-out cap. A rule unused for 30 days is proposed for deletion, unless a person gave it.
 
 ## 9. Keeping the Loops Honest
 
@@ -150,9 +150,9 @@ Every accepted fix climbs the **minimum-weight ladder**: prefer a deterministic 
 Running three adaptive loops concurrently invites reward hacking and oscillation unless structural rules separate what adapts from what evaluates:
 
 - **Human-only zone:** Metric definitions, offline evaluation sets, visibility thresholds (Ask and alert triggers), audit triggers, and budget caps sit outside RSI's write boundary. Evolution can never reduce measured active corrections by hiding problems from humans.
-- **Orthogonal experiment isolation:** Live tests are split into routing, policy, and audit layers, with one active experiment in each. The policy layer may compare two rules, each with its own halves, and their reports name each other.
-- **No co-evolution of execution and audit:** Testing an execution `policy_pack` freezes the auditor version, and vice versa. Promotions rely exclusively on external ground truth (confirmed rate, active corrections, escaped defects)—never AI self-scores.
-- **Counter-metric gates:** Any proposal claiming lower cost or reduced human intervention must also pass a quality gate showing no increase in post-confirmation escaped defects. (See SPEC §6 and SPEC §5.)
+- **Few comparisons at once:** At most two changes (rules, anti-patterns, or lenses) are compared at the same time, each with its own halves, and their reports name each other.
+- **No AI self-scores:** A comparison is judged by first-delivery acceptance and problems after the merge, never by a model's opinion of itself. An imported policy pack advances one layer at a time, so it cannot change execution and audit together.
+- **Counter-metric:** A change counts as clearly better on first-delivery acceptance or on problems after the merge only if the other is not worse. (See SPEC §6 and SPEC §5.)
 
 ## 10. Working as a Team
 
@@ -171,7 +171,7 @@ A member's L3 can be hosted, so that it keeps working when the terminal is close
 ![Figure 10: Single human inbox with root-cause grouping, verifiable L3 relayed verdicts, and team onboarding](figures/10-single-inbox-relay.png)
 *Figure 10: One inbox grouped by root cause. Relayed verdicts stay verifiable and reversible.*
 
-Humans work from **one unified inbox**. It is fed by Asks (four categories), audit findings, and detector alerts, and it never imposes a cap on pending items. L0 collapses shared-root-cause storms (such as a provider quota outage affecting many dossiers) into one item, routes alerts by tier (`P0` immediate push, `P1` batched digest every 4 h in the addressee's timezone, `FYI` UI-only), and enforces safe timeout defaults (auto-park or hand off to a deputy—never auto-approving authorization or irreversible actions).
+Humans work from **one unified inbox**. It is fed by Asks (four categories), audit findings, and detector alerts, and it never imposes a cap on pending items. L0 collapses shared-root-cause storms (such as a provider quota outage affecting many dossiers) into one item, routes alerts by tier (`P0` immediate push, `P1` batched digest every 4 h in the addressee's timezone, `FYI` UI-only), and enforces safe timeout defaults (auto-park or hand off to a deputy—never auto-approving authorization or irreversible actions). Pushes and digests need a notifier command; without one, everything appears only in the web UI and to the L3.
 
 Because humans often speak through their L3, `human-relayed` verdicts must carry a verifiable message ID and verbatim quote, appear in a daily digest with one-click denial, and receive lower weight in RSI until audited. New members join with one command, `teuet join`. It finds their agents and names whatever is missing.
 
@@ -208,7 +208,7 @@ The kernel holds no long-lived vendor or repository secrets. The broker mints sh
 
 ### Cost Control and Scaling
 
-Cost is observed, never a gate. Every node runs on its operator's own subscription, so a shared dollar cap would govern nothing. Spend is counted in tokens per run and L3 session, rolled up per dossier and team, but it never stops, downgrades, or parks work. Runaway loops are bounded by a dossier's own token and wall-time caps, the rework cap, the environment circuit breaker, the merge retry limit, and L2 wake budgets. Meta overhead (L2, audit, and RSI) is reported as its own share of spend. At scale, the limits are merges into one repository, provider rate limits, and storms of alerts with one cause. Path-overlap avoidance, paced failover, and root-cause grouping address them. (See SPEC §10.)
+Cost is observed, never a gate. Every node runs on its operator's own subscription, so a shared dollar cap would govern nothing. Use is counted in tokens per run and L3 session, rolled up per dossier and team. Cost never stops, downgrades, or parks work. Runaway loops are bounded by a dossier's own token and wall-time caps when they are set, the rework cap, the environment circuit breaker, the merge retry limit, and L2 wake budgets. Meta overhead (L2, audit, and RSI) is reported as its own share of spend. At scale, the limits are merges into one repository, provider rate limits, and storms of alerts with one cause. One ordered merge at a time, paced failover, and root-cause grouping address them. (See SPEC §10.)
 
 ## 13. Measuring Effectiveness
 
@@ -218,10 +218,10 @@ Cost is observed, never a gate. Every node runs on its operator's own subscripti
 |---|---|---|
 | **Primary** | Active corrections per confirmed dossier; post-confirmation escaped defect rate; total cost per confirmed dossier | Jointly verify reduced human intervention, preserved quality, and unit economics |
 | **Diagnostic** | Predictability (actual vs. expected duration/tokens by complexity tier); AI override rate; paired audit precision & catch rate; Ask wall-clock latency; total human intervention count | Pinpoint where friction, misrouting, or audit noise originates |
-| **Weight** | Meta overhead share of spend; bypass rate (tracked vs. retroactively claimed vs. expired unclaimed work); active global rule count; core object count; kernel footprint | Detect process bloat early—rising bypass rates signal the harness is becoming too heavy |
-| **Control** | Results of rule comparisons; optional alternating direct-run vs. coordinated-run control on comparable dossiers | Isolate the net value of layered coordination and harness changes |
+| **Weight** | Meta overhead share of spend; bypass rate (tracked vs. retroactively claimed vs. expired unclaimed work); active global rule count; core object count | Detect process bloat early—rising bypass rates signal the harness is becoming too heavy |
+| **Control** | Results of rule comparisons | Isolate the net value of harness changes |
 
-Three statistical rules apply across all reports: missing data is shown as unavailable and excluded from ratios rather than coerced to zero; buckets below a minimum sample size report raw fractions and named dossiers instead of percentages; and metric definitions are versioned and frozen for the duration of any active experiment.
+Three statistical rules apply across all reports: missing data is shown as unavailable and excluded from ratios rather than coerced to zero; buckets below a minimum sample size report raw fractions and named dossiers instead of percentages; and metric definitions are versioned, and only a human changes them.
 
 ## 14. Design Decisions
 
@@ -253,9 +253,9 @@ Three statistical rules apply across all reports: missing data is shown as unava
 - *Alternatives:* Per-phase state machines with cascading parent-artifact invalidation.
 - *Why:* Rigid phase gates slow delivery and encourage bypass; structured attempt history carries progress cleanly while keeping confirmation honest.
 
-**8. Two steer scopes with `base_rev` compare-and-swap**
+**8. Two steer kinds with `base_rev` compare-and-swap**
 - *Alternatives:* Post-hoc time-window tagging or silent last-write-wins.
-- *Why:* Prevents blind overwrites while letting orthogonal edits auto-rebase without interrupting humans.
+- *Why:* Prevents blind overwrites, and the rejected writer sees what changed in between.
 
 **9. `teuet`-first visibility over a versioned internal contract**
 - *Alternatives:* Building a universal dashboard for arbitrary flat agent harnesses.

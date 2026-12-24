@@ -654,6 +654,8 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			Place:                   pulled.Place,
 			DeliverySHA256s:         pulled.DeliverySHA256s,
 			DeliveryPatchIdentities: pulled.DeliveryPatchIdentities,
+			ReviewedSHA256s:         pulled.ReviewedSHA256s,
+			MayRepair:               pulled.MayRepair,
 			ReviewArtifact:          pulled.ReviewArtifact,
 			CommitBundles:           pulled.CommitBundles,
 			ChangedPaths:            pulled.ChangedPaths,

@@ -177,10 +177,10 @@ func TestStatusReasonOfAStop(t *testing.T) {
 		{"missing evidence", "suite", "evidence_unavailable", func(f *statusFixture, d domain.Dossier) {
 			f.failCheck(d, map[string]any{"stdout": output}, false)
 		}},
-		{"review", "P1: Alice loses the lease", "", func(f *statusFixture, d domain.Dossier) {
+		{"review", "Alice loses the lease (a.go:3; ordinary, fails, fix_lines 2)", "", func(f *statusFixture, d domain.Dossier) {
 			f.endRun(d, domain.RunReviewer, domain.RunSucceeded, "")
 			f.db.tx.verdicts = append(f.db.tx.verdicts, domain.Verdict{ID: "v", DossierID: d.ID, IntentRev: 1, Decision: domain.DecisionReject,
-				Provenance: domain.VerdictAgent, CreatedAt: f.clock.at, Reason: "I read the change.\n\n## **P1: Alice loses the lease**\nDetails.\n- P1: another"})
+				Provenance: domain.VerdictAgent, CreatedAt: f.clock.at, Reason: "Alice loses the lease (a.go:3; ordinary, fails, fix_lines 2)\nBob too"})
 		}},
 		{"worker without a close-out", "The goal contradicts itself.", "", func(f *statusFixture, d domain.Dossier) {
 			f.endRun(d, domain.RunWorker, domain.RunFailed, "no new commit: I looked at it.\n\nThe goal contradicts itself.")

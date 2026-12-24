@@ -138,6 +138,11 @@ type PullResult struct {
 	// DeliveryPatchIdentities maps each repository to the full patch identity recorded for the
 	// earlier multi-repository delivery so repeated landed or kept entries keep their original proof.
 	DeliveryPatchIdentities map[domain.ID]domain.Hash
+	// ReviewedSHA256s maps each repository to its commit in the delivery that the review before
+	// this one judged and that was sent back; a bundle has the key "". The node shows what changed since.
+	ReviewedSHA256s map[domain.ID]domain.Hash
+	// MayRepair lets the reviewer repair a small problem itself (see MayRepair).
+	MayRepair bool
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories
 	// on reviewer leases, and the unmerged single-repository delivery on eligible worker leases.
 	ReviewArtifact domain.Hash `json:",omitempty"`

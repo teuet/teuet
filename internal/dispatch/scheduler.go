@@ -965,6 +965,9 @@ queue:
 		}
 		var limit *domain.RunLimit
 		if run.Role == domain.RunWorker {
+			if runtime := checkingPreference(dossier, fleetNodes, room, filtered.survivors); runtime != "" {
+				filtered = filterOutcome{waitReason: domain.WaitNode, cause: "waiting for the first check of " + runtime}
+			}
 			filtered.survivors, limit = limitArms(used.reached, dossier.KRID, filtered.survivors)
 		}
 		if len(filtered.survivors) == 0 && waits == nil {
@@ -1217,6 +1220,16 @@ queue:
 				return PullResult{}, err
 			}
 		}
+		var reviewed map[domain.ID]domain.Hash
+		mayRepair := false
+		if dossierPtr != nil && leased.Role == domain.RunReviewer && !isDesignReview && !leased.SampleReview() && !leased.CommentReview() {
+			if reviewed, err = reviewedCommits(ctx, tx, *dossierPtr, repoIDs); err != nil {
+				return PullResult{}, err
+			}
+			if mayRepair, err = MayRepair(ctx, tx, *dossierPtr); err != nil {
+				return PullResult{}, err
+			}
+		}
 		brief, err := s.renderLeaseBrief(ctx, tx, dossierPtr, leased, baseRefs, publishedTargets, reviewChangedPaths)
 		if err != nil {
 			return PullResult{}, err
@@ -1270,6 +1283,8 @@ queue:
 			Place:                   leasePlace(dossier, leased.Role),
 			DeliverySHA256s:         deliverySHA256s,
 			DeliveryPatchIdentities: deliveryPatchIdentities,
+			ReviewedSHA256s:         reviewed,
+			MayRepair:               mayRepair,
 			ReviewArtifact:          reviewArtifact,
 			CommitBundles:           commitBundles,
 			ChangedPaths:            reviewChangedPaths,
@@ -2322,6 +2337,22 @@ func reviewerDeliveryCommits(ctx context.Context, tx store.Reader, d domain.Doss
 	return out, nil
 }
 
+// reviewedCommits resolves the delivery that was reviewed before and sent back like
+// reviewerDeliveryCommits does the present one, or nil when this is the first review.
+func reviewedCommits(ctx context.Context, tx store.Reader, d domain.Dossier, bases []domain.ID) (map[domain.ID]domain.Hash, error) {
+	earlier, _, err := objections(ctx, tx, d)
+	if err != nil || earlier == "" {
+		return nil, err
+	}
+	if d.Bundled() {
+		return map[domain.ID]domain.Hash{"": earlier}, nil
+	}
+	delivery := *d.Delivery
+	delivery.ArtifactSHA256 = earlier
+	d.Delivery = &delivery
+	return reviewerDeliveryCommits(ctx, tx, d, bases)
+}
+
 // leanReadingNote is a fixed section every worker brief carries so a worker session does not
 // burn its budget reading whole reference files or the full test suite before it has to,
 // delegates heavy reading, runs independent commands together, and ends rounds cleanly.
@@ -2337,6 +2368,20 @@ const leanReadingNote = "Stay lean: read docs/SPEC.md and docs/DESIGN.md by grep
 // reviewRealPathNote instructs reviewers to trace each acceptance criterion from entry point to
 // result and verify that production code writes every value the change depends on.
 const reviewRealPathNote = "For each acceptance criterion, follow the real path from the entry point to the result and name the production code that writes each value the change depends on. A test that supplies such a value itself does not show that the criterion is met.\n"
+
+// reviewFactsNote asks for the facts that domain.JudgeReview decides from. An adapter with structured
+// output returns them as fields; the node reads the lines of any other.
+const reviewFactsNote = "State each problem as one finding with these facts and without a grade. The facts decide what sends the delivery back, " +
+	"not your disposition. Report unusual problems too: they are noted.\n" +
+	"- reach: ordinary when a person who follows the documented use meets it in the first days without special timing, scale, configuration or a mistake of their own. " +
+	"unusual when it needs a race, a crash, a retry, a restart or upgrade at one point, a large history, a rare flag, a mistyped or missing input, or two conditions that must meet.\n" +
+	"- effect: goal_unmet (the goal or a required check is not met), fails (an error or a wrong result), data_or_security (data is lost or security is weakened), " +
+	"or other (anything else, such as wording, style or structure).\n" +
+	"- fix_lines: your estimate of the changed lines without tests, a number.\n" +
+	"- location: file:line.\n" +
+	"- scenario: what goes wrong and how it happens.\n" +
+	"If your answer has fields for this, fill them. Otherwise write one line for each finding: Finding: <reach> | <effect> | <fix_lines> | <location> | <scenario>, " +
+	"and end with exactly one standalone final line: Review-Disposition: approve or Review-Disposition: request_changes (choose one).\n"
 
 // renderLeaseBrief produces the reproducible fast-path input (SPEC §4.1, §4.5).
 // The verifier and merge runner consume their inputs as JSON.
@@ -2530,7 +2575,12 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		return b.String(), nil
 	}
 	fmt.Fprintf(&b, "Dossier: %s (intent rev %d)\n", d.ID, d.Intent.Rev)
+	var goal goalText
 	if tx != nil && !rebaseOnly && (run.Role == domain.RunWorker || run.Role == domain.RunReviewer) {
+		var err error
+		if goal, err = lastGoal(ctx, tx, d.ID); err != nil {
+			return "", err
+		}
 		finding, err := openRoundFinding(ctx, tx, *d)
 		if err != nil {
 			return "", err
@@ -2540,6 +2590,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			if len(finding.evidence) > 0 {
 				fmt.Fprintf(&b, "Reopen evidence: %s\n", strings.Join(finding.evidence, ", "))
 			}
+			if finding.said && finding.rev >= goal.rev {
+				b.WriteString("It was said after the goal. Where the two differ, the finding is right.\n")
+			}
 			b.WriteString(findingTail)
 			if run.Role == domain.RunWorker && run.ShadowProposalID == nil {
 				b.WriteString("Where one can be written, add a check that fails before your change and passes after it.\n")
@@ -2548,7 +2601,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				}
 			}
 			if run.Role == domain.RunReviewer && !run.CommentReview() {
-				b.WriteString("Verify that this delivery settles the reopened finding above.\n")
+				b.WriteString("Verify that this delivery settles the reopened finding above. If it does not, that is an ordinary finding with effect goal_unmet.\n")
 			}
 		}
 	}
@@ -2562,14 +2615,20 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			fmt.Fprintf(&b, "Approach: %s\n", d.Approach)
 		}
 	}
-	var notes []string
-	if tx != nil && run.Role != domain.RunReviewer && !rebaseOnly {
+	var later, notes []string
+	if tx != nil && !rebaseOnly && !run.SampleReview() {
 		var err error
-		if notes, err = infoNotes(ctx, tx, d.ID); err != nil {
+		if later, notes, err = infoNotes(ctx, tx, d.ID, goal.at, run.Role); err != nil {
 			return "", err
 		}
 	}
-	if len(notes) > 0 {
+	if len(later) > 0 {
+		b.WriteString(laterWordsHead)
+		for _, note := range later {
+			fmt.Fprintf(&b, "- %s\n", note)
+		}
+	}
+	if len(notes) > 0 && run.Role != domain.RunReviewer {
 		b.WriteString("Info notes (newest first):\n")
 		for _, note := range notes {
 			fmt.Fprintf(&b, "- %s\n", note)
@@ -2644,9 +2703,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			if !run.CommentReview() {
 				b.WriteString("Your review counts as evidence only if it cites file:line locations in the files this delivery changed. " +
 					"If your worktree does not contain this delivery's changes, say so explicitly and stop instead of reviewing the base.\n" +
-					reviewRealPathNote +
-					"Keep your review prose and findings. End with exactly one standalone final line: " +
-					"Review-Disposition: approve or Review-Disposition: request_changes (choose one).\n")
+					reviewRealPathNote + reviewFactsNote)
 			}
 		}
 	}
@@ -2826,30 +2883,66 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	return b.String(), nil
 }
 
-// infoNotesCap bounds how many info-scope steer notes ride along in a lease brief: enough for a
+// infoNotesCap bounds how many other info-scope steer notes ride along in a lease brief: enough for a
 // worker or reviewer to see recent context, not so many that a chatty thread bloats every brief
 // the dossier ever renders again.
 const infoNotesCap = 5
 
-// infoNotes returns the dossier's info-scope steer notes, newest first and capped, so a lease
-// brief carries context a plain append-only note recorded (SPEC §2.7) instead of silently
-// dropping it (renderLeaseBrief otherwise never reads info steers at all).
-func infoNotes(ctx context.Context, tx store.Reader, id domain.ID) ([]string, error) {
+// laterWordsHead lets words said after the goal was written win over it, for the author and the reviewer alike.
+const laterWordsHead = "Said after the goal was written, newest first. Where these words differ from the goal, they stand:\n"
+
+// infoNotes returns the dossier's info-scope steer notes, newest first: all that a person
+// or a supervisor said after goalAt, when the goal was written, and the others, capped.
+// Only a reviewer gets those addressed to it (SPEC §2.7).
+func infoNotes(ctx context.Context, tx store.Reader, id domain.ID, goalAt time.Time, role domain.RunRole) (later, older []string, err error) {
 	steers, err := tx.Steers(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var notes []string
-	for i := len(steers) - 1; i >= 0 && len(notes) < infoNotesCap; i-- {
+	for i := len(steers) - 1; i >= 0; i-- {
 		s := steers[i]
-		if s.Scope != domain.SteerInfo || s.Payload.Note == nil || s.Payload.Decision || s.Payload.Remark {
+		if s.Scope != domain.SteerInfo || s.Payload.Note == nil || s.Payload.Decision || s.Payload.Remark ||
+			role != domain.RunReviewer && ForReviewer(s) {
 			continue
 		}
-		if note := strings.TrimSpace(*s.Payload.Note); note != "" {
-			notes = append(notes, note)
+		note := strings.TrimSpace(*s.Payload.Note)
+		switch {
+		case note == "":
+		case s.CreatedAt.After(goalAt) && (s.Author.Kind == domain.PrincipalHuman || s.Author.Kind == domain.PrincipalL3):
+			later = append(later, note)
+		case len(older) < infoNotesCap:
+			older = append(older, note)
 		}
 	}
-	return notes, nil
+	return later, older, nil
+}
+
+// goalText says since when, and since which intent revision, an item has its present goal.
+type goalText struct {
+	at  time.Time
+	rev domain.Revision
+}
+
+// lastGoal finds the last change of the goal itself: other checks or repositories make a new
+// revision, but do not make the goal newer than what was said about it.
+func lastGoal(ctx context.Context, tx store.Reader, id domain.ID) (goalText, error) {
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{
+		domain.EventDossierCreated, domain.EventIntentRevised, domain.EventDossierReopened}})
+	if err != nil {
+		return goalText{}, err
+	}
+	for _, row := range slices.Backward(rows) {
+		for _, ch := range row.Detail.Changes {
+			var before, after domain.Intent
+			if ch.Field != "intent" || json.Unmarshal(ch.After, &after) != nil {
+				continue
+			}
+			if len(ch.Before) == 0 || json.Unmarshal(ch.Before, &before) != nil || before.Goal != after.Goal {
+				return goalText{row.At, after.Rev}, nil
+			}
+		}
+	}
+	return goalText{}, nil
 }
 
 // roundFinding is what the latest reopened or repeated round of an item has to settle.
@@ -2858,6 +2951,7 @@ type roundFinding struct {
 	evidence []string
 	rev      domain.Revision // the intent revision that opened the round
 	reopened bool            // a confirmed item was reopened, not a landed one repeated
+	said     bool            // by a person or a supervisor, not by a check or an audit
 }
 
 // openRoundFinding returns the finding of the latest round, or none once a delivery of that round
@@ -2887,7 +2981,10 @@ func latestRoundFinding(rows []domain.AuditRow) roundFinding {
 			(row.Kind != domain.EventIntentRevised || row.Detail.ReasonCode != "post_merge_rework") {
 			continue
 		}
-		finding := roundFinding{reopened: row.Kind == domain.EventDossierReopened}
+		finding := roundFinding{
+			reopened: row.Kind == domain.EventDossierReopened,
+			said:     row.Actor.Kind == domain.PrincipalHuman || row.Actor.Kind == domain.PrincipalL3,
+		}
 		for _, ch := range row.Detail.Changes {
 			switch ch.Field {
 			case "intent":
@@ -3471,11 +3568,12 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 }
 
 func succeededWorkerID(ctx context.Context, tx store.Reader, d *domain.Dossier) (domain.ID, error) {
-	if stopped, err := StoppedWorker(ctx, tx, *d); err != nil || stopped != nil {
-		if err != nil {
-			return "", err
-		}
-		return stopped.ID, nil // its checks passed, so its branch is merged
+	by, err := deliveredBy(ctx, tx, *d)
+	if err != nil {
+		return "", err
+	}
+	if by != nil && (by.Role == domain.RunReviewer || *by.Outcome == domain.RunFailed) {
+		return by.ID, nil // its checks passed, so its branch is merged
 	}
 	runs, err := tx.Runs(ctx, &d.ID)
 	if err != nil {

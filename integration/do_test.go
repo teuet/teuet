@@ -595,7 +595,7 @@ func TestDoOptionsAndWorktree(t *testing.T) {
 	g.commit("base")
 	f := newDoFixture(t)
 	base := doEventItem(t, f.run(t, g, "do", "--detach", "Establish the project space"), "created")
-	f.watcher(t)
+	f.watcher(t).run("node", "register", "--id", "builder", "--repo", string(base.RepoTargets[0].RepoID), "--runtime", "codex")
 	kr := f.keyResult(t, g)
 	linked := gitRepo{t: t, root: filepath.Join(t.TempDir(), "bob")}
 	g.run("worktree", "add", "--detach", linked.root, "HEAD")
@@ -628,6 +628,10 @@ func TestDoOptionsAndWorktree(t *testing.T) {
 		b.Budget.WallCap == nil || *b.Budget.WallCap != 15*time.Minute ||
 		b.Budget.CostCap == nil || *b.Budget.CostCap != 1 {
 		t.Fatalf("unexpected item options: %+v", b)
+	}
+	for runtime, entry := range map[string]string{"codex": "prefer:codex", "codex/gpt-99": "codex/gpt-99"} {
+		item := doEventItem(t, f.run(t, g, "do", "--detach", "--runtime", runtime, "Run on "+runtime), "created")
+		equal(t, "routing of --runtime "+runtime, strings.Join(item.RequiredCapabilities, ","), entry)
 	}
 }
 
@@ -784,4 +788,123 @@ func TestDoJoinedBackgroundServiceAndRemoteFollow(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(remote.home, ".teuet", "node-state")); !os.IsNotExist(err) {
 		t.Fatalf("remote follower started a worker: %v", err)
 	}
+}
+
+// The first command on a machine may name a model: its installed runtime is known in time.
+func TestDoNamesModelOnFreshCheckout(t *testing.T) {
+	g := newGitRepo(t)
+	g.commit("base")
+	f := newDoFixture(t)
+	if out := f.start(t, g, "do", "--runtime", "bogus/gpt-99", "Name an unknown runtime").wait(t, 1); !bytes.Contains(out, []byte(`unknown runtime \"bogus\" (available runtimes: codex)`)) &&
+		!bytes.Contains(out, []byte(`unknown runtime "bogus" (available runtimes: codex)`)) {
+		t.Fatalf("unknown runtime answer: %s", out)
+	}
+	item := doEventItem(t, f.run(t, g, "do", "--runtime", "codex/gpt-99", "Write the delivery file"), "result")
+	for _, run := range f.view(t, g, item.ID).Runs {
+		if run.Role == domain.RunWorker && (run.Runtime != "codex" || run.Model == nil || *run.Model != "gpt-99") {
+			t.Fatalf("worker ran on %s/%v, want codex/gpt-99", run.Runtime, run.Model)
+		}
+	}
+}
+
+// A worker that serves the repository without the named runtime does not hide the installed one.
+func TestDoNamesModelBesideWorkerWithoutItsRuntime(t *testing.T) {
+	for name, tc := range map[string]struct {
+		worker, serves domain.ID
+		sameHome       bool
+	}{
+		"worker of this home":       {"builder", "builder", true},
+		"service of this machine":   {"this-machine", "this-machine", true},
+		"worker of another machine": {"builder", "this-machine", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newGitRepo(t)
+			g.commit("base")
+			f := newDoFixture(t)
+			repo := doEventItem(t, f.run(t, g, "do", "--detach", "--capability", "unavailable", "Establish the project space"), "created").RepoTargets[0].RepoID
+			p := f.watcher(t)
+			p.run("node", "register", "--id", string(tc.worker), "--repo", string(repo), "--runtime", "agy")
+			config := api.ClientConfig{UnixSocket: filepath.Join(p.home, "watch.sock")}
+			if tc.sameHome {
+				client, err := api.NewClient(config)
+				check(t, err)
+				p.watcherLog = p.startNode(string(tc.worker), "agy", "alice-pool", fixtureModels(domain.TierMid), f.env, repo, g).logPath
+				doOnlineInstance(t, p, client, tc.worker, "")
+			} else {
+				token, err := os.ReadFile(filepath.Join(p.home, "nodes", string(tc.worker)+".token"))
+				check(t, err)
+				config.Token = strings.TrimSpace(string(token))
+				client, err := api.NewClient(config)
+				check(t, err)
+				_, err = client.Heartbeat(t.Context(), kernel.HeartbeatRequest{NodeID: tc.worker, Runtimes: []string{"agy"}, Instance: "alice"})
+				check(t, err)
+			}
+			if out := f.start(t, g, "do", "--runtime", "bogus/gpt-99", "Name an unknown runtime").wait(t, 1); !bytes.Contains(out, []byte("(available runtimes: agy)")) {
+				t.Fatalf("unknown runtime answer: %s", out)
+			}
+			item := doEventItem(t, f.run(t, g, "do", "--runtime", "codex/gpt-99", "Write the delivery file"), "result")
+			equal(t, "closed", item.State, domain.DossierConfirmed)
+			for _, run := range f.view(t, g, item.ID).Runs {
+				if run.Role == domain.RunWorker && (run.NodeID != tc.serves || run.Runtime != "codex" || run.Model == nil || *run.Model != "gpt-99") {
+					t.Fatalf("worker ran on %s %s/%v, want %s codex/gpt-99", run.NodeID, run.Runtime, run.Model, tc.serves)
+				}
+			}
+		})
+	}
+}
+
+func TestDoNamesModelOfRuntimeInstalledAfterJoining(t *testing.T) {
+	g := newGitRepo(t)
+	g.commit("base")
+	_, objects := newFixtureS3(t)
+	fleet := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{CAS: objects})
+	repo := fleet.registerRepo(g)
+	const invite = "fixture-do-invite"
+	issueTeamToken(t, fleet.l0, owner, "alice", invite, domain.TokenScope{InviteOnly: true})
+	server := teamServer(t, api.Config{Service: fleet.l0, CAS: objects, Clock: fleet.clock})
+	f := newDoFixture(t)
+	f.run(t, g, "join", server.URL, "--no-service", "--bind-l3", "--token-file", writeJoinInput(t, invite), "--member", "alice", "--node", "bob",
+		"--runtime", fakeRuntimeJSON(t, "codex", "bob-pool", fixtureModels(domain.TierMid)), "--repo", string(repo.ID)+"="+g.root)
+	commands := filepath.Join(f.home, "bin")
+	check(t, os.Symlink(fakeBinary(t), filepath.Join(commands, "teuet-runtime-agy")))
+	check(t, os.Symlink("/bin/true", filepath.Join(commands, "agy")))
+	// A machine of another member that serves only that member does not count.
+	fleet.registerRuntime("other-machine", "agy", repo.ID)
+	fleet.heartbeat("other-machine", nil)
+	p := f.start(t, g, "do", "--runtime", "agy/gemini-review", "Write the delivery file")
+	item := p.created(t)
+	var worker domain.Run
+	(&cliFixture{t: t, watcherLog: p.log}).poll("a worker run", func() bool {
+		fleet.sweep()
+		view, err := fleet.l0.DossierView(t.Context(), item.ID)
+		check(t, err)
+		for _, run := range view.Runs {
+			if run.Role == domain.RunWorker && run.LeasedAt != nil {
+				worker = run
+			}
+		}
+		return worker.ID != ""
+	})
+	if worker.NodeID != "bob" || worker.Runtime != "agy" || worker.Model == nil || *worker.Model != "gemini-review" {
+		t.Fatalf("worker ran on %s %s/%v, want bob agy/gemini-review", worker.NodeID, worker.Runtime, worker.Model)
+	}
+}
+
+func TestDoRefusesUnknownRuntimeWithNothingInstalled(t *testing.T) {
+	g := newGitRepo(t)
+	g.commit("base")
+	f := newDoFixture(t)
+	check(t, os.Remove(filepath.Join(f.home, "bin", "codex")))
+	f.env = append(f.env, "PATH="+filepath.Join(f.home, "bin")+":/usr/bin:/bin")
+	refused := func(names string) {
+		t.Helper()
+		if out := f.start(t, g, "do", "--runtime", "bogus/gpt-99", "Name an unknown runtime").wait(t, 1); !bytes.Contains(out, []byte(`unknown runtime "bogus" (`+names+`)`)) {
+			t.Fatalf("unknown runtime answer: %s", out)
+		}
+	}
+	refused("no runtime is registered yet")
+	repo := doEventItem(t, f.run(t, g, "do", "--detach", "--capability", "unavailable", "Establish the project space"), "created").RepoTargets[0].RepoID
+	f.watcher(t).run("node", "register", "--id", "builder", "--repo", string(repo), "--runtime", "agy")
+	refused("available runtimes: agy")
 }

@@ -48,7 +48,7 @@
 <body>
 <main id="canvas">
   <h1>Execution Loop: L0 Fast Path, Stateless L2 Only on Exceptions</h1>
-  <p class="sub"><em class="bc">Overview ▸ [1][2][3]</em>Routine dossiers bypass L2 completely; L2 batch-wakes per O/KR shard on rework or ambiguity</p>
+  <p class="sub"><em class="bc">Overview ▸ [1][2][3]</em>Routine dossiers bypass L2 completely; L2 wakes per O/KR shard only for events that need judgment</p>
   <div class="mm" aria-label="Overview locator mini-map">
     <div class="mm-c on z1">1 Human/L3</div><div class="mm-c">4 Audit</div>
     <div class="mm-c on z2">2 L2 / L1</div><div class="mm-c">5 Evolution</div>
@@ -89,9 +89,9 @@
       <!-- L0 dispatch -> L1 worker -->
       <line x1="394" y1="234" x2="394" y2="274" marker-end="url(#a)"/>
       <!-- L1 worker -> Reviewer -->
-      <line x1="454" y1="314" x2="502" y2="314" marker-end="url(#a)"/>
+      <line x1="454" y1="314" x2="496" y2="314" marker-end="url(#a)"/>
       <!-- Reviewer -> Verifier/Merge -->
-      <line x1="628" y1="314" x2="666" y2="314" marker-end="url(#a)"/>
+      <line x1="634" y1="314" x2="666" y2="314" marker-end="url(#a)"/>
       <!-- Verifier/Merge -> L0 confirmed -->
       <line x1="724" y1="276" x2="724" y2="236" marker-end="url(#a)"/>
       <!-- Diamond fast? -> No (dashed down & right into L2) -->
@@ -120,12 +120,12 @@
   <!-- Lane 2 -->
   <div class="node l0" style="left:84px;top:172px;width:112px;height:60px;">
     <b>Deps Ready</b>
-    <span>O-priority · path avoidance</span>
+    <span>O-priority · quota · limits</span>
   </div>
   <div class="dia" style="left:238px;top:186px;width:76px;height:32px;">Clear<br>fast path?</div>
   <div class="node l0" style="left:354px;top:172px;width:120px;height:60px;">
     <b>L0 Dispatch</b>
-    <span>router_state + quota pool</span>
+    <span>Eligible agent with quota</span>
   </div>
   <div class="node done" style="left:668px;top:172px;width:112px;height:60px;">
     <b>Confirmed</b>
@@ -137,13 +137,13 @@
     <b>Sandboxed Worker</b>
     <span>fleet/* only · direct CAS upload</span>
   </div>
-  <div class="node viz" style="left:504px;top:276px;width:124px;height:78px;">
-    <b>Optional Review</b>
-    <span>Off for small changes · cross-vendor · P0/P1 blocks</span>
+  <div class="node viz" style="left:498px;top:266px;width:136px;height:98px;">
+    <b>Review by Default</b>
+    <span>Skipped only if small and proven by checks · Facts decide what blocks · Reviewer repairs ≤ 50 lines</span>
   </div>
   <div class="node l0" style="left:668px;top:276px;width:112px;height:78px;">
     <b>Verifier / Merge</b>
-    <span>Check lease · batched merge</span>
+    <span>Check lease · one candidate per repository</span>
   </div>
 
   <!-- Lane 4 -->
@@ -155,8 +155,8 @@
 
   <!-- Bottom 3 Invariant Boxes -->
   <div class="node rsi" style="left:14px;top:490px;width:256px;height:96px;">
-    <b>Routing &amp; Failover (router_state)</b>
-    <span>Scores complexity, capability, decaying skill, live quota &amp; cost · Start mid-tier, escalate on failure · Small exploration share · Paced failover</span>
+    <b>Routing &amp; Failover</b>
+    <span>Nearest tier, work tag, quota &amp; cost choose the agent · Start low or mid-tier, escalate on failure · Learned scores only once a person turns them on · Paced failover</span>
   </div>
   <div class="node l0" style="left:280px;top:490px;width:256px;height:96px;">
     <b>Idempotency &amp; Unclaimed Work</b>
@@ -173,10 +173,10 @@
   <div class="lbl" style="left:322px;top:184px;">yes</div>
   <div class="lbl" style="left:400px;top:248px;">pull lease</div>
   <div class="lbl" style="left:458px;top:296px;">deliver</div>
-  <div class="lbl" style="left:633px;top:296px;">pass</div>
+  <div class="lbl" style="left:638px;top:296px;">pass</div>
   <div class="lbl" style="left:728px;top:248px;">probes pass</div>
   <div class="lbl" style="left:282px;top:408px;">no / ambiguous</div>
-  <div class="lbl" style="left:566px;top:364px;">fail / conflict</div>
+  <div class="lbl" style="left:566px;top:364px;">check fails</div>
   <div class="lbl" style="left:639px;top:408px;">route</div>
   <div class="lbl" style="left:476px;top:466px;">Patch or redesign with attempt history (Fig 6)</div>
   <div class="lbl" style="left:716px;top:154px;">escalate / ask</div>

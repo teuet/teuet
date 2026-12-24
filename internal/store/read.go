@@ -318,13 +318,14 @@ func (r *ledgerReader) AllProbeResults(ctx context.Context) ([]domain.ProbeResul
 
 const verdictColumns = `id, artifact_sha256, dossier_id, intent_rev, decision, severity, reason, production_scenario,
 	provenance, principal_id, principal_kind, on_behalf_of, source_msg_id, quote, grant_ref,
-	spot_checked, denied_at, unsolicited, idempotency_key, created_at`
+	spot_checked, denied_at, unsolicited, idempotency_key, created_at, findings_json, repair_json`
 
 func scanVerdict(row scanner) (domain.Verdict, error) {
 	var d domain.Verdict
 	err := row.Scan(&d.ID, &d.ArtifactSHA256, &d.DossierID, &d.IntentRev, &d.Decision, &d.Severity, &d.Reason,
 		textColumn(&d.ProductionScenario), &d.Provenance, &d.Principal.ID, &d.Principal.Kind, &d.OnBehalfOf, textColumn(&d.SourceMsgID), textColumn(&d.Quote),
-		textColumn(&d.GrantRef), &d.SpotChecked, timestampColumn{&d.DeniedAt}, &d.Unsolicited, &d.IdempotencyKey, timestampColumn{&d.CreatedAt})
+		textColumn(&d.GrantRef), &d.SpotChecked, timestampColumn{&d.DeniedAt}, &d.Unsolicited, &d.IdempotencyKey, timestampColumn{&d.CreatedAt},
+		jsonColumn{value: &d.Findings, nullable: true}, jsonColumn{value: &d.Repair, nullable: true})
 	return d, err
 }
 
@@ -370,14 +371,14 @@ func scanSteer(row scanner) (domain.Steer, error) {
 }
 
 func (r *ledgerReader) Steers(ctx context.Context, dossier domain.ID) ([]domain.Steer, error) {
-	return readList(ctx, r.tx, scanSteer, "SELECT "+steerColumns+" FROM steers WHERE dossier_id = ? ORDER BY id", dossier)
+	return readList(ctx, r.tx, scanSteer, "SELECT "+steerColumns+" FROM steers WHERE dossier_id = ? ORDER BY created_at, id", dossier)
 }
 
 // PendingLiveMessages returns a dossier's live info steers not yet delivered, in send
 // order: ones still awaiting live injection into a running node, or folding into the
 // dossier's next run brief (SPEC §2.7).
 func (r *ledgerReader) PendingLiveMessages(ctx context.Context, dossier domain.ID) ([]domain.Steer, error) {
-	return readList(ctx, r.tx, scanSteer, "SELECT "+steerColumns+" FROM steers WHERE dossier_id = ? AND live = ? AND delivered_at IS NULL ORDER BY id", dossier, true)
+	return readList(ctx, r.tx, scanSteer, "SELECT "+steerColumns+" FROM steers WHERE dossier_id = ? AND live = ? AND delivered_at IS NULL ORDER BY created_at, id", dossier, true)
 }
 
 const repositoryColumns = "id, root, rev, ref_tips_json, bindings_json, registered_at, last_scan_at, retro_since, targets_json"

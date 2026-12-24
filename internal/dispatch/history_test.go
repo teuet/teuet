@@ -64,19 +64,20 @@ func TestWorkerHistoryThirdRoundAndReviewerIsolation(t *testing.T) {
 		},
 	}
 	d.Approach = "Reviewer requested changes:\nparser.go:78 drops trailing newline"
+	d.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("third delivery"), IntentRev: d.Intent.Rev, DeliveredAt: now.Add(4 * time.Minute)}
 	tx.dossiers[d.ID] = d
 
 	tx.verdicts = []domain.Verdict{
 		{
 			ID: "verd-1", ArtifactSHA256: h1, DossierID: d.ID, IntentRev: d.Intent.Rev,
 			Decision: domain.DecisionReject, Reason: "parser.go:42 panics on empty input",
-			Provenance: domain.VerdictAgent, Principal: domain.Principal{ID: "rev-1", Kind: domain.PrincipalRun},
+			Provenance: domain.VerdictAgent, Principal: domain.Principal{ID: "rev-1", Kind: domain.PrincipalRun}, IdempotencyKey: ReviewDispositionCode + ":1",
 			CreatedAt: now.Add(30 * time.Second),
 		},
 		{
 			ID: "verd-2", ArtifactSHA256: h2, DossierID: d.ID, IntentRev: d.Intent.Rev,
 			Decision: domain.DecisionReject, Reason: "parser.go:78 drops trailing newline",
-			Provenance: domain.VerdictAgent, Principal: domain.Principal{ID: "rev-2", Kind: domain.PrincipalRun},
+			Provenance: domain.VerdictAgent, Principal: domain.Principal{ID: "rev-2", Kind: domain.PrincipalRun}, IdempotencyKey: ReviewDispositionCode + ":1",
 			CreatedAt: now.Add(3 * time.Minute),
 		},
 	}
@@ -144,8 +145,7 @@ func TestWorkerHistoryThirdRoundAndReviewerIsolation(t *testing.T) {
 	}
 	for _, want := range []string{
 		"--- BEGIN EARLIER OBJECTIONS ---",
-		"say for each whether it is settled",
-		"parser.go:42 panics on empty input",
+		"say for each finding below whether it is settled",
 		"parser.go:78 drops trailing newline",
 	} {
 		if !strings.Contains(strings.ToLower(revBrief), strings.ToLower(want)) {
@@ -157,6 +157,7 @@ func TestWorkerHistoryThirdRoundAndReviewerIsolation(t *testing.T) {
 		"Changed: guarded empty input",
 		"Approach:",
 		"BEGIN ITEM HISTORY",
+		"parser.go:42 panics on empty input", // an earlier round: the review after it judged that
 		"regex fails on empty input",
 	} {
 		if strings.Contains(revBrief, forbid) {

@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -76,7 +77,7 @@ func TestReviewBriefsAskForTheRealPath(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC)
 	const want = "For each acceptance criterion, follow the real path from the entry point to the result and name the production code that writes each value the change depends on. A test that supplies such a value itself does not show that the criterion is met."
-	const finalLine = "End with exactly one standalone final line:"
+	const finalLine = "nd with exactly one standalone final line:"
 
 	tx, d, _, _ := seedBasicFixture(now)
 
@@ -226,6 +227,88 @@ func TestBriefsCarryOpenFindingsAsClaims(t *testing.T) {
 		}
 		if tc.run.Role == domain.RunWorker && !strings.Contains(ExtractWorkerHistory(brief), "claim-1") {
 			t.Error("a resumed session does not get the findings")
+		}
+	}
+}
+
+// TestLaterWordsStandOverTheGoal gives the author and the reviewer what a person said after the goal,
+// and tells both that it stands; a blind recheck and an earlier goal get none of it.
+func TestLaterWordsStandOverTheGoal(t *testing.T) {
+	now := time.Date(2026, 12, 24, 5, 0, 0, 0, time.UTC)
+	tx, d, _, _ := seedBasicFixture(now)
+	brief := func(run domain.Run) string {
+		t.Helper()
+		run.IntentRev = d.Intent.Rev
+		text, err := (&scheduler{}).renderLeaseBrief(t.Context(), tx, &d, run, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	goal := func(kind domain.EventKind, minute int, rev int, before, after string) domain.AuditRow {
+		return domain.AuditRow{
+			EventID: domain.ID(fmt.Sprint("ev-", rev)), Kind: kind, EntityKind: domain.EntityDossier, EntityID: d.ID, DossierID: &d.ID,
+			At: now.Add(time.Duration(minute) * time.Minute), Actor: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman},
+			Detail: domain.EventDetail{Changes: []domain.FieldChange{{Field: "intent",
+				Before: fmt.Appendf(nil, `{"rev":%d,"goal":%q}`, rev-1, before), After: fmt.Appendf(nil, `{"rev":%d,"goal":%q}`, rev, after)}}},
+		}
+	}
+	minute := 0
+	say := func(id domain.ID, text string) domain.Steer {
+		minute++
+		return domain.Steer{ID: id, CreatedAt: now.Add(time.Duration(minute) * time.Minute), DossierID: d.ID, Author: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}, Scope: domain.SteerInfo, Payload: domain.SteerPayload{Note: &text}}
+	}
+	remark := say("remark", "print to 9")
+	remark.Payload.Remark = true
+	l2 := say("l2", "print to 11")
+	l2.Author = domain.Principal{ID: "l2-run", Kind: domain.PrincipalRun}
+	l3 := say("l3", "print in one column")
+	l3.Author.Kind = domain.PrincipalL3
+	old, words := say("old", "print to 3"), say("new", "print to 7")
+	old.CreatedAt, words.CreatedAt = now.Add(-time.Minute), now.Add(time.Minute)
+	tx.steers = []domain.Steer{old, words, l3, remark, l2}
+	tx.audit = []domain.AuditRow{
+		goal(domain.EventIntentRevised, 0, 2, "print", "print to 5"),
+		goal(domain.EventIntentRevised, 30, 3, "print to 5", "print to 5"), // only the checks changed
+	}
+	for _, role := range []domain.RunRole{domain.RunWorker, domain.RunReviewer} {
+		text := brief(domain.Run{Role: role})
+		if !strings.Contains(text, laterWordsHead+"- print in one column\n- print to 7\n") || strings.Contains(text, "print to 9") {
+			t.Errorf("%s brief: want only the words of the owner and the supervisor after the goal:\n%s", role, text)
+		}
+		if got := strings.Contains(text, "Info notes (newest first):\n- print to 11\n- print to 3\n"); got != (role == domain.RunWorker) {
+			t.Errorf("%s brief has the words of the coordinator and those before the goal: %v", role, got)
+		}
+	}
+	for i := range 2 * infoNotesCap {
+		tx.steers = append(tx.steers, say(domain.ID(fmt.Sprint("detail-", i)), fmt.Sprint("detail ", i)))
+	}
+	if text := brief(domain.Run{Role: domain.RunReviewer}); !strings.Contains(text, "- print to 7\n") {
+		t.Errorf("later details push the correction out of the brief:\n%s", text)
+	}
+	tx.steers = append(tx.steers, say("to-reviewer", "For the reviewer: count the lines"))
+	for _, role := range []domain.RunRole{domain.RunWorker, domain.RunReviewer} {
+		if got := strings.Contains(brief(domain.Run{Role: role}), "count the lines"); got != (role == domain.RunReviewer) {
+			t.Errorf("%s brief has the words to the reviewer: %v", role, got)
+		}
+	}
+	const right = "Where the two differ, the finding is right."
+	for actor, want := range map[domain.PrincipalKind]bool{domain.PrincipalHuman: true, domain.PrincipalL3: true, domain.PrincipalKernel: false} {
+		reopened := goal(domain.EventDossierReopened, 0, 2, "Deliver", "Deliver")
+		reopened.Actor.Kind = actor
+		reopened.Detail.Changes = append(reopened.Detail.Changes, domain.FieldChange{Field: "reason", After: []byte(`"round once"`)})
+		checks := goal(domain.EventIntentRevised, 1, 3, "Deliver", "Deliver")
+		for _, rows := range [][]domain.AuditRow{{reopened}, {reopened, checks}} {
+			tx.audit = rows
+			for _, role := range []domain.RunRole{domain.RunWorker, domain.RunReviewer} {
+				if got := strings.Contains(brief(domain.Run{Role: role}), right); got != want {
+					t.Errorf("%s brief, reopened by %s, %d revisions: finding stands over the goal: %v, want %v", role, actor, len(rows), got, want)
+				}
+			}
+		}
+		tx.audit = []domain.AuditRow{reopened, goal(domain.EventIntentRevised, 1, 3, "Deliver", "Deliver rounded once")}
+		if strings.Contains(brief(domain.Run{Role: domain.RunReviewer}), right) {
+			t.Errorf("reopened by %s: the finding stands over a goal written after it", actor)
 		}
 	}
 }

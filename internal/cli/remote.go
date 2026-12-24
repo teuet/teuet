@@ -150,6 +150,7 @@ type operatorLedger interface {
 	TeamView(context.Context, kernel.TeamFilter) (domain.TeamView, error)
 	Decisions(context.Context, *domain.ID) ([]domain.RecordedDecision, error)
 	L3Brief(context.Context, domain.Principal, domain.ID) (domain.L3Brief, error)
+	SayToSupervisor(context.Context, domain.Principal, kernel.SayToSupervisorRequest) (domain.WaitNotice, error)
 	L3JournalSet(context.Context, domain.Principal, kernel.L3JournalRequest) (domain.L3Journal, error)
 	L3JournalShow(context.Context, domain.Principal, domain.ID) (domain.L3Journal, error)
 	KnownShow(context.Context) (domain.KnownPage, error)
@@ -227,6 +228,7 @@ type commandClient interface {
 	TeamView(ctx context.Context, filter kernel.TeamFilter) (domain.TeamView, error)
 	Decisions(ctx context.Context, keyResultID *domain.ID) ([]domain.RecordedDecision, error)
 	L3Brief(ctx context.Context, owner domain.ID) (domain.L3Brief, error)
+	SayToSupervisor(ctx context.Context, req kernel.SayToSupervisorRequest) (domain.WaitNotice, error)
 	L3JournalSet(ctx context.Context, req kernel.L3JournalRequest) (domain.L3Journal, error)
 	L3JournalShow(ctx context.Context, owner domain.ID) (domain.L3Journal, error)
 	KnownShow(ctx context.Context) (domain.KnownPage, error)
@@ -324,6 +326,10 @@ func (r remoteLedger) Proposals(ctx context.Context, state *domain.ProposalState
 
 func (r remoteLedger) L3Brief(ctx context.Context, _ domain.Principal, owner domain.ID) (domain.L3Brief, error) {
 	return r.commandClient.L3Brief(ctx, owner)
+}
+
+func (r remoteLedger) SayToSupervisor(ctx context.Context, _ domain.Principal, req kernel.SayToSupervisorRequest) (domain.WaitNotice, error) {
+	return r.commandClient.SayToSupervisor(ctx, req)
 }
 
 func (r remoteLedger) L3JournalSet(ctx context.Context, _ domain.Principal, req kernel.L3JournalRequest) (domain.L3Journal, error) {

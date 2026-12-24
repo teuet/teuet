@@ -87,7 +87,7 @@
   </div>
   <div class="node l1" style="left:436px;top:92px;width:164px;height:72px;">
     <b>Fenced Side Effects</b>
-    <span>Fencing reaches git hooks &amp; deploy proxy + stable idempotency keys</span>
+    <span>Epoch checked again before push, merge or deploy + stable op IDs</span>
   </div>
   <div class="node audit" style="left:644px;top:92px;width:147px;height:72px;">
     <b>Query Before Retry</b>
@@ -95,13 +95,13 @@
   </div>
   <div class="node viz" style="left:26px;top:174px;width:765px;height:58px;">
     <b>Scaling Pressure Points Handled Upfront</b>
-    <span>Single-repo merge contention (external batched merge + path-overlap avoidance) · Rate-limit herds (token bucket + capacity-paced failover) · Shared-failure storms (root-cause grouping)</span>
+    <span>Single-repo merge contention (one candidate at a time, in priority order) · Rate-limit herds (token bucket + capacity-paced failover) · Shared-failure storms (root-cause grouping)</span>
   </div>
 
   <!-- Band 2 Security Rows -->
   <div class="srow l0" style="left:24px;top:276px;width:394px;height:56px;">
-    <b>1. No Long-Lived Secrets in Kernel or Worker Shells</b>
-    Broker holds credentials and mints short-lived <code>repo × action</code> tokens
+    <b>1. No Long-Lived Secrets in the Kernel</b>
+    Secrets stay on the owning node; broker mints short-lived <code>repo × action</code> handles
   </div>
   <div class="srow l1" style="left:24px;top:340px;width:394px;height:56px;">
     <b>2. Sandbox &amp; Branch Isolation</b>
@@ -109,7 +109,7 @@
   </div>
   <div class="srow human" style="left:24px;top:404px;width:394px;height:56px;">
     <b>3. Prompt-Injection Defense &amp; Human Tokens</b>
-    Observer inputs stay untrusted data; irreversible actions require a kernel-verified <code>Human Token</code>
+    Observer inputs stay untrusted data; held irreversible actions need a <code>Human Token</code> or pre-authorization
   </div>
   <div class="srow viz" style="left:24px;top:468px;width:394px;height:58px;">
     <b>4. Secret Scanning, Redaction &amp; Node Scope</b>
@@ -122,12 +122,12 @@
   <div class="tbox l0" style="left:688px;top:278px;width:104px;height:56px;"><b>Env. Breaker</b><span>Park after 3 fails</span></div>
 
   <div class="tbox l1" style="left:452px;top:356px;width:94px;height:66px;"><b>Merge Limit</b><span>Ask owner at 2 fails</span></div>
-  <div class="tbox l2" style="left:574px;top:356px;width:98px;height:66px;"><b>L2 Wake Budget</b><span>2/rev · 6/shard/hr</span></div>
+  <div class="tbox l2" style="left:574px;top:356px;width:98px;height:66px;"><b>L2 Wake Budget</b><span>2 per event kind · 8 per goal rev</span></div>
   <div class="tbox audit" style="left:688px;top:356px;width:104px;height:66px;"><b>Cost: Never Gates</b><span>Observe-only, always</span></div>
 
   <div class="node audit" style="left:452px;top:432px;width:340px;height:94px;">
     <b>Meta-Overhead Is Reported, Not Capped (L2 + Audit + RSI)</b>
-    <span>Recorded as its own spend share with no dollar cap; bounded only by the count limits above (wake budgets, audit triggers/finding caps, proposal throttling). Runs default to mid-tier and escalate only on failure — cost never changes that choice.</span>
+    <span>Recorded as its own spend share with no dollar cap; bounded only by the count limits above (wake budgets, audit triggers/finding caps, proposal throttling). Workers start at low or mid-tier and move up only on failure — cost never changes that choice.</span>
   </div>
 
   <!-- Edge Labels -->

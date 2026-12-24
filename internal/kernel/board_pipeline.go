@@ -708,7 +708,7 @@ func reviewStep(f *dossierFacts) domain.PipelineStep {
 		st.ReviewDecision = v.Decision
 		st.EndedAt = &v.CreatedAt
 		st.Status = domain.PipelineFailed
-		if v.Decision == domain.DecisionApprove {
+		if v.Decision == domain.DecisionApprove || v.Repair != nil {
 			st.Status = domain.PipelinePassed
 		}
 	case runFailed(lastRun(runs)):

@@ -5,7 +5,7 @@ Pin a teuet release. Check its markers before processing work and report mismatc
 Keep implementation, secrets and state in your own project. Use the host app's existing
 channels, push service and scheduler. No installation in L0 is needed.
 
-Unmarked contracts are tested against teuet `v0.3.0`.
+Unmarked contracts are tested against teuet `v0.4.0`.
 This pin covers bare notifier replies, message verifiers, verifier scripts,
 event payloads, MCP tools, action tokens, and CAS backend behavior.
 
@@ -116,7 +116,7 @@ ends it at once and touches no other token.
 - **Action tokens.** For steer, answer or finding decisions, use a fresh nonblank
   `action_token` of at most 128 bytes per confirmed intent. After a timeout,
   check `GET /api/v1/actions/{token}` as the same actor before an identical retry.
-  Changed requests conflict. Refresh and reconfirm stale revisions with new keys.
+  Changed requests conflict; another `base_rev` alone is no change. Refresh and reconfirm stale revisions with new keys.
   Verdicts require their own `idempotency_key`. Never put keys or credentials in links.
 - **CAS.** Frame bytes as type, NUL, decimal schema version, NUL, body. Compute
   SHA-256 over the frame. As a node or scoped run, POST the digest and size to

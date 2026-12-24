@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -74,10 +75,27 @@ func (c command) replaySteer(row domain.AuditRow) (steer.Result, error) {
 	}
 	for _, s := range history {
 		if s.ID == row.EntityID {
-			return steer.Result{Outcome: steer.Applied, CurrentRev: d.Rev, Steer: &s}, nil
+			checks, err := c.recordedCheckChanges(s)
+			return steer.Result{Outcome: steer.Applied, CurrentRev: d.Rev, Steer: &s, Checks: checks}, err
 		}
 	}
 	return steer.Result{}, store.ErrNotFound
+}
+
+func (c command) recordedCheckChanges(s domain.Steer) (*steer.CheckChanges, error) {
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &s.DossierID, Kinds: []domain.EventKind{domain.EventIntentRevised}})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		for _, change := range row.Detail.Changes {
+			if change.Field == checkChangesField && slices.Contains(row.Detail.RelatedIDs, s.ID) {
+				var checks steer.CheckChanges
+				return &checks, json.Unmarshal(change.After, &checks)
+			}
+		}
+	}
+	return nil, nil
 }
 
 func (s *service) ActionResult(ctx context.Context, actor domain.Principal, token string) (ActionResult, error) {

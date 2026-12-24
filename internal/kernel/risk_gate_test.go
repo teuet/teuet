@@ -141,7 +141,7 @@ func TestApprovalConfirmsFilesWithoutCheck(t *testing.T) {
 			}
 			equal(t, "state", d.State, domain.DossierDelivered)
 			equal(t, "wait", d.WaitingOn, domain.WaitHuman)
-			command := fmt.Sprintf(`teuet steer %s --scope goal_acceptance --base-rev %d --goal "<goal>" --check '{"id":"check-1","kind":"probe"`, d.ID, d.Rev)
+			command := fmt.Sprintf(`teuet steer %s --scope goal_acceptance --check '{"id":"check-1","kind":"probe"`, d.ID)
 			if !strings.Contains(v.OpenReason, command) {
 				t.Fatalf("open reason = %q, want the command %q", v.OpenReason, command)
 			}

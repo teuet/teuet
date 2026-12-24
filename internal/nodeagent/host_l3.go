@@ -2,6 +2,7 @@ package nodeagent
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -69,8 +70,8 @@ type hostL3ContextProbe func(ctx context.Context) (contextLeftPct *float64, idle
 // human approval or input, or "" when active (SPEC §8.3, attention signal).
 type hostL3AttentionProbe func(ctx context.Context) domain.L3AttentionKind
 
-const contextPrepareMessage = "Your context is running low. Review progress against your goals and update the journal and any lasting rule. Use the journal version from your brief or from `teuet l3 journal show` (0 if none). Run `teuet l3 journal set --expected-version <version> --ready` with your status against goals, ordered todos, decisions and owner directions, and lessons, then resume `teuet l3 wait`."
-const compactRecoveryMessage = "Reread the project guidance and the refreshed brief at %s (including the journal and current space context), then continue."
+const contextPrepareMessage = "Your context is running low. Review progress against your goals and update the journal and any lasting rule. Use the journal version from your brief or from `teuet l3 journal show` (0 if none). Run `teuet l3 journal set --expected-version <version> --ready` with the code %s, your status against goals, ordered todos, decisions and owner directions, and lessons, then resume `teuet l3 wait`."
+const compactRecoveryMessage = "Reread the project guidance and the refreshed brief at %s (including the journal, what was said to you and the current space context), then continue."
 
 // Rotation gives the predecessor's journal priority within the brief (SPEC §8.3).
 const rotatedSessionFirstPrompt = "You have just rotated. Read the journal section of your brief first, then the rest of the brief."
@@ -191,7 +192,7 @@ type hostL3Supervisor struct {
 	brief          func(ctx context.Context) (string, error)
 	probe          hostL3ContextProbe
 	attentionProbe hostL3AttentionProbe
-	journal        func(ctx context.Context) (domain.L3JournalBrief, error)
+	journal        func(ctx context.Context) (domain.L3Journal, error)
 
 	instance       string
 	selectionEpoch int64
@@ -214,8 +215,8 @@ type hostL3Supervisor struct {
 	lastCmdline   string
 	lastErr       string
 
+	contextCode     string // What a ready journal brings back to show that the reminder was read.
 	softPrepared    bool
-	preparedVersion *int
 	softCompacted   bool
 	compactReminder bool // Pending until context recovers above the soft threshold.
 	// hardWokenAt starts the settle interval for the current hard-threshold crossing.
@@ -237,7 +238,7 @@ type hostL3Supervisor struct {
 	wakeOverride func(ctx context.Context, message string) error
 }
 
-func newHostL3Supervisor(cfg Config, spec HostL3Spec, client KernelClient, clock domain.Clock, brief func(context.Context) (string, error), journal func(context.Context) (domain.L3JournalBrief, error), probe hostL3ContextProbe) *hostL3Supervisor {
+func newHostL3Supervisor(cfg Config, spec HostL3Spec, client KernelClient, clock domain.Clock, brief func(context.Context) (string, error), journal func(context.Context) (domain.L3Journal, error), probe hostL3ContextProbe) *hostL3Supervisor {
 	return &hostL3Supervisor{cfg: cfg, spec: spec, client: client, clock: clock, brief: brief, journal: journal, probe: probe}
 }
 
@@ -492,7 +493,8 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 	h.resumedFirst = resumedFirst
 	h.attentionKind = ""
 	h.sessionID = name
-	h.softPrepared, h.softCompacted, h.compactReminder, h.preparedVersion = false, false, false, nil
+	h.softPrepared, h.softCompacted, h.compactReminder = false, false, false
+	h.contextCode = newContextCode()
 	h.hardWokenAt = time.Time{}
 	h.mu.Unlock()
 	_ = ClearL3Attention(h.cfg.StateDir, h.spec.Member)
@@ -582,16 +584,19 @@ func (h *hostL3Supervisor) rotateFresh(ctx context.Context) error {
 	return h.start(ctx, true)
 }
 
-func (h *hostL3Supervisor) readContextJournal(ctx context.Context) (bool, error) {
+func newContextCode() string { return rand.Text()[:8] }
+
+func (h *hostL3Supervisor) prepareMessage() string {
+	return fmt.Sprintf(contextPrepareMessage, h.contextCode)
+}
+
+// reminderRead reports whether a ready journal brought back the code of the reminder.
+func (h *hostL3Supervisor) reminderRead(ctx context.Context) (bool, error) {
 	journal, err := h.journal(ctx)
 	if err != nil {
 		return false, fmt.Errorf("read hosted journal: %w", err)
 	}
-	if h.preparedVersion == nil {
-		h.preparedVersion = &journal.Version
-		return false, nil
-	}
-	return journal.Ready && journal.Version > *h.preparedVersion, nil
+	return journal.Ready && strings.Contains(journal.Content, h.contextCode), nil
 }
 
 // shouldRotate applies the configured context policy to a live session. Wake state
@@ -603,7 +608,8 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 	}
 	recovered := *pct > kernel.HostL3SoftRotateThresholdPct
 	if recovered {
-		h.softPrepared, h.softCompacted, h.preparedVersion = false, false, nil
+		h.softPrepared, h.softCompacted = false, false
+		h.contextCode = newContextCode()
 	}
 	if *pct > kernel.HostL3HardRotateThresholdPct {
 		h.hardWokenAt = time.Time{}
@@ -612,7 +618,7 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 	soft := kernel.ShouldRotateHostedL3Soft(pct, idle)
 	hard := kernel.ShouldRotateHostedL3Hard(pct, idle)
 
-	isRecovery := false
+	isRecovery, isPrepare := false, false
 	message := "/compact"
 	switch {
 	case recovered && h.compactReminder:
@@ -626,16 +632,15 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 		return true, nil
 	case hard && !h.hardWokenAt.IsZero():
 		return now.Sub(h.hardWokenAt) >= kernel.HostL3CompactFallbackDelay, nil
-	case hard:
-		// The hard threshold gets its own compact attempt.
-	case recovered || h.softCompacted || h.journal == nil:
+	case recovered || h.journal == nil || h.softCompacted && !hard: // The hard threshold gets its own compact attempt.
 		return false, nil
 	case !h.softPrepared:
-		message = contextPrepareMessage
+		isPrepare = true
+		message = h.prepareMessage()
 	case !soft:
 		return false, nil
 	default:
-		ready, err := h.readContextJournal(ctx)
+		ready, err := h.reminderRead(ctx)
 		if err != nil || !ready {
 			return false, err
 		}
@@ -651,11 +656,9 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 		return false, err
 	}
 	switch {
-	case message == contextPrepareMessage:
-		h.softPrepared = true
-		// Sample after delivery so a concurrent pre-send write cannot qualify.
-		_, err := h.readContextJournal(ctx)
-		return false, err
+	case isPrepare:
+		// The runtime may compact by itself before the reminder is read: recovery is told either way.
+		h.softPrepared, h.compactReminder = true, true
 	case isRecovery:
 		h.compactReminder = false
 	case message == "/compact":

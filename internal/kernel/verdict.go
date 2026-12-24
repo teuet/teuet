@@ -464,7 +464,6 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	risk := domain.DeriveRisk(d, hasIrreversibleEffect(effects))
 	var human domain.Verdict
 	var dismissed []domain.ID
-	var blockingReview domain.Verdict
 	var reviewReject *domain.Verdict
 	probe := make(map[domain.ID]domain.ProbeResult)
 	retainedProbe := make(map[domain.ID]domain.ProbeResult)
@@ -499,9 +498,6 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 					}
 				}
 			case domain.VerdictAgent:
-				if dispatch.BlockingReviewFinding(v) {
-					blockingReview = v
-				}
 				if ev.Detail.ReasonCode == dispatch.ReviewDispositionCode && review.Matches[v.Principal.ID] &&
 					v.Decision == domain.DecisionReject && hasText(v.Reason) {
 					reviewReject = &v
@@ -539,20 +535,17 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	result.workerSince = slices.ContainsFunc(review.Runs, func(run domain.Run) bool {
 		return run.Role == domain.RunWorker && run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil && review.Matches[run.ID]
 	})
-	if human.Decision == domain.DecisionReject || blockingReview.ID != "" {
+	if human.Decision == domain.DecisionReject {
 		result.failed = true
-		if human.Decision == domain.DecisionReject {
-			result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, human.ID)
-			result.rejection = &human
-		}
-		if blockingReview.ID != "" {
-			result.blockingReview = true
-			result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, blockingReview.ID)
-		}
+		result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, human.ID)
+		result.rejection = &human
 		return result, nil
 	}
 	if review.Failed {
 		result.failed, result.blockingReview = true, true
+		if reviewReject != nil {
+			result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, reviewReject.ID)
+		}
 		return result, nil
 	}
 	miss := func(what string) {
@@ -646,6 +639,9 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, p.ID)
 		result.evidence.ArtifactHashes = append(result.evidence.ArtifactHashes, p.EvidenceSHA256)
 	}
+	if result.failed {
+		result.rejection = review.Repair // the author gets what the reviewer could not repair
+	}
 	// The risk floor: fleet work on code, config, or anything irreversible owes a passing required
 	// command check; weight and declared checks can raise the evidence required, never lower it.
 	// A human's own commit has no verifier to owe it, so its approval confirms it (T4). The floor
@@ -718,8 +714,8 @@ func (c command) openReason(d domain.Dossier) (string, error) {
 	}
 	if acc.missing == missingCommandCheck {
 		return fmt.Sprintf(`waiting for %s; an approval cannot replace it. Add one, and repeat the checks that stay: `+
-			`teuet steer %s --scope goal_acceptance --base-rev %d --goal "<goal>" --check '{"id":"check-1","kind":"probe","spec":"<command>","required":true}'`,
-			acc.missing, d.ID, d.Rev), nil
+			`teuet steer %s --scope goal_acceptance --check '{"id":"check-1","kind":"probe","spec":"<command>","required":true}'`,
+			acc.missing, d.ID), nil
 	}
 	return "waiting for " + acc.missing, nil
 }

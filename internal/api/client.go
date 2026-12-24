@@ -174,6 +174,11 @@ func (c *Client) L3JournalSet(ctx context.Context, req kernel.L3JournalRequest) 
 	return send[domain.L3Journal](ctx, c, "/api/v1/l3/journal", req)
 }
 
+// SayToSupervisor posts POST /api/v1/l3/say (SPEC §8.3).
+func (c *Client) SayToSupervisor(ctx context.Context, req kernel.SayToSupervisorRequest) (domain.WaitNotice, error) {
+	return send[domain.WaitNotice](ctx, c, "/api/v1/l3/say", req)
+}
+
 // KnownShow reads GET /api/v1/known.
 func (c *Client) KnownShow(ctx context.Context) (domain.KnownPage, error) {
 	return get[domain.KnownPage](ctx, c, "/api/v1/known", nil)

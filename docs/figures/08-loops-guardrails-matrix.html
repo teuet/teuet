@@ -87,7 +87,7 @@
   </div>
   <div class="node audit" style="left:262px;top:82px;width:150px;height:68px;">
     <b>Audit Loop</b>
-    <span>Detectors + cross-vendor audit</span>
+    <span>Detectors + LLM auditor</span>
   </div>
   <div class="node rsi" style="left:138px;top:306px;width:154px;height:68px;">
     <b>Evolution Loop</b>
@@ -104,7 +104,7 @@
 
   <!-- Coupling Edge Labels -->
   <div class="lbl" style="left:174px;top:84px;">artifacts / fails</div>
-  <div class="lbl" style="left:174px;top:138px;">flags → L3 steer</div>
+  <div class="lbl" style="left:174px;top:138px;">findings</div>
   <div class="lbl" style="left:48px;top:322px;">history / verdicts</div>
   <div class="lbl" style="left:90px;top:216px;">new genome</div>
   <div class="lbl" style="left:278px;top:216px;">audit lenses</div>
@@ -116,19 +116,19 @@
   <div class="mhdr" style="left:580px;width:223px;">Architectural Guardrail</div>
 
   <div class="mrow-r" style="left:434px;top:104px;width:138px;height:84px;"><b>RSI hides issues to cut human fixes</b></div>
-  <div class="mrow-g" style="left:580px;top:104px;width:223px;height:84px;"><span>Visibility thresholds stay human-only; any effort-saving proposal must pass a counter-metric gate (no rise in escaped defects)</span></div>
+  <div class="mrow-g" style="left:580px;top:104px;width:223px;height:84px;"><span>Visibility thresholds stay human-only; a change is clearly better on one measure (first-delivery acceptance, problems after the merge) only if the other is not worse</span></div>
 
   <div class="mrow-r" style="left:434px;top:196px;width:138px;height:84px;"><b>Auditor over-alerts to boost catch rate</b></div>
-  <div class="mrow-g" style="left:580px;top:196px;width:223px;height:84px;"><span>Hard precision floor + daily cap per L3 + strict five-part hit criteria; ignored findings count against precision</span></div>
+  <div class="mrow-g" style="left:580px;top:196px;width:223px;height:84px;"><span>Precision always shown beside catch rate, counting decided findings only; daily cap per L3; strict five-part hit criteria</span></div>
 
   <div class="mrow-r" style="left:434px;top:288px;width:138px;height:84px;"><b>Execution &amp; audit collude to look green</b></div>
-  <div class="mrow-g" style="left:580px;top:288px;width:223px;height:84px;"><span>Never co-evolve in the same window (freeze one while testing the other); promote only on external truth, never AI self-scores</span></div>
+  <div class="mrow-g" style="left:580px;top:288px;width:223px;height:84px;"><span>Comparisons are judged by first-delivery acceptance and problems after the merge, never by a model's opinion of itself; an imported policy pack advances one layer at a time</span></div>
 
   <div class="mrow-r" style="left:434px;top:380px;width:138px;height:84px;"><b>Concurrent tests cross-contaminate</b></div>
-  <div class="mrow-g" style="left:580px;top:380px;width:223px;height:84px;"><span>Three orthogonal layers (routing, policy, audit), at most one live experiment per layer; slow track pinned at dossier creation</span></div>
+  <div class="mrow-g" style="left:580px;top:380px;width:223px;height:84px;"><span>At most two changes (rules, anti-patterns, lenses) compared at once, each with its own halves; version and half fixed at dossier creation</span></div>
 
   <div class="mrow-r" style="left:434px;top:472px;width:138px;height:84px;"><b>Audit &amp; rework oscillate endlessly</b></div>
-  <div class="mrow-g" style="left:580px;top:472px;width:223px;height:84px;"><span>Audit-triggered rework carries provenance; same evidence never re-triggers audit; per-dossier cooldown + isolated audit budget</span></div>
+  <div class="mrow-g" style="left:580px;top:472px;width:223px;height:84px;"><span>Audit-triggered rework carries provenance; same evidence never re-triggers audit; cooldown per dossier and class, caps on findings</span></div>
 
   <div class="legend">
     <span><i style="border-color:#2a9d8f;background:#e8f6f4"></i>Execution</span>

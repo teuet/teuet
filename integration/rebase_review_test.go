@@ -19,7 +19,7 @@ import (
 
 func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"unchanged", "shifted lines", "migration number", "non-migration sql rename", "changed content", "changed sql text", "added path", "missing proof"} {
+	for _, name := range []string{"unchanged", "reviewer repair", "shifted lines", "migration number", "non-migration sql rename", "changed content", "changed sql text", "added path", "missing proof"} {
 		t.Run(name, func(t *testing.T) {
 			f := newFleet(t)
 			f.setCap(1000)
@@ -113,10 +113,27 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 			} else if name == "non-migration sql rename" {
 				paths = []string{"testdata/sql_fixtures/0018_alice.sql"}
 			}
-			artifact := deliver(worker, base, tip, paths, true)
+			var artifact domain.Hash
+			if name == "reviewer repair" {
+				judged := deliver(worker, base, strings.Repeat("a", 40), paths, false)
+				reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
+				art, err := plugin.PutCommit(t.TempDir(), tip)
+				check(t, err)
+				artifact = art.SHA256
+				f.receipt(node.ID, reviewer, kernel.RunReceipt{
+					Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{fixtureArtifact(domain.ArtifactLog, "delivery.txt:1 reviewed"), art}, DeliverySHA256: &artifact,
+					PatchIdentity: merge.PatchIdentity(t.Context(), g.root, base, tip),
+					Review: &kernel.ReviewDisposition{ArtifactSHA256: judged, Decision: domain.DecisionReject,
+						Repair: []domain.FileStat{{Path: "delivery.txt", Added: 1}},
+						Findings: []domain.ReviewFinding{{Location: "delivery.txt:1", Reach: domain.ReachOrdinary,
+							Effect: domain.EffectGoalUnmet, FixLines: new(1), Scenario: "alice misses a line"}}},
+				})
+			} else {
+				artifact = deliver(worker, base, tip, paths, true)
+				reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
+				f.approveReview(node.ID, reviewer, artifact, nil)
+			}
 			d = f.dossier(d.ID)
-			reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
-			f.approveReview(node.ID, reviewer, artifact, nil)
 			f.passRequiredChecks(node.ID, d)
 			m, _ := f.pullRole(node.ID, domain.RunMerge)
 			const ref = "refs/heads/main"
@@ -221,7 +238,7 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 			current := f.dossier(d.ID)
 			equal(t, "replacement artifact", current.Delivery.ArtifactSHA256, next)
 			equal(t, "same intent", current.Intent.Rev, d.Intent.Rev)
-			retained := name == "unchanged" || name == "shifted lines" || name == "migration number"
+			retained := name == "unchanged" || name == "reviewer repair" || name == "shifted lines" || name == "migration number"
 			f.view(func(tx store.Reader) error {
 				run, err := tx.Run(t.Context(), rework.Run.ID)
 				check(t, err)

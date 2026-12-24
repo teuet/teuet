@@ -62,7 +62,7 @@ func (r *historyPromptRuntime) run(req plugin.StartRequest, emit func(plugin.Eve
 			Approach: fmt.Sprintf("Changed: round %d change.\nDecision: kept simple.\nEvidence: ok\nRisk: none", r.work),
 		}))
 	case domain.RunReviewer:
-		output = "alice.txt:1 drops leading tabs\nReview-Disposition: request_changes"
+		output = "Finding: ordinary | goal_unmet | 1 | alice.txt:1 | leading tabs are dropped\nReview-Disposition: request_changes"
 	}
 	check(r.t, emit(plugin.Event{Output: output}))
 	return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
