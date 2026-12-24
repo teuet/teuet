@@ -52,10 +52,11 @@ func TestSQLiteWriterWaitsForActiveUpdate(t *testing.T) {
 	must(t, db.Update(ctx, func(Tx) error { return nil }))
 }
 
-func TestCursorOrderAcrossHandles(t *testing.T) {
+func TestCursorOrderAcrossHandles(t *testing.T) { onBothStores(t, testCursorOrderAcrossHandles) }
+
+func testCursorOrderAcrossHandles(t *testing.T, open func() *ledgerDB) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	open := reopenableLedger(t)
 	first, second := open(), open()
 	write := func(tx Tx, id domain.ID) error {
 		return tx.AppendEvent(ctx, event(id, "test.cursor", domain.EntityDossier, "example"))
@@ -100,8 +101,9 @@ func TestReadOnlyLedgerRefusesWrites(t *testing.T) {
 	equal(t, db.RecordL3Heartbeat(ctx, testActor.ID, testTime), ErrReadOnly)
 }
 
-func TestConcurrentCASAndAuditDelta(t *testing.T) {
-	open := reopenableLedger(t)
+func TestConcurrentCASAndAuditDelta(t *testing.T) { onBothStores(t, testConcurrentCASAndAuditDelta) }
+
+func testConcurrentCASAndAuditDelta(t *testing.T, open func() *ledgerDB) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	db := open()
@@ -178,9 +180,13 @@ func TestConcurrentCASAndAuditDelta(t *testing.T) {
 	}))
 }
 
-func TestSQLiteInvalidRelationsRollBack(t *testing.T) {
+func TestInvalidRelationsRollBack(t *testing.T) {
+	onBothStores(t, testInvalidRelationsRollBack)
+}
+
+func testInvalidRelationsRollBack(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "ledger.sqlite"))
+	db := open()
 	d := makeDossier("d1")
 	d.DependsOn = []domain.ID{"known-or-missing"}
 	insertDossiers(t, db, d)

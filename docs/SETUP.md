@@ -115,6 +115,7 @@ The [changelog](../CHANGELOG.md) lists what breaks.
    ```
 
    The new server migrates the ledger at startup, and an older binary refuses it then.
+   It refuses a Postgres ledger of an older version, which needs a new, empty database.
 2. Remove `weight` and `spot_check` from your own scripts and item drafts. Use the
    check kind `human` where a person decides.
 3. List every repository a node serves in `repo_roots` of its `node.json`. The list

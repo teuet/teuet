@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -69,7 +68,10 @@ func seedFleetBase(t *testing.T, db Database, now time.Time) (domain.Dossier, do
 }
 
 func TestFleetRecordRoundTripsAndReopen(t *testing.T) {
-	open := reopenableLedger(t)
+	onBothStores(t, testFleetRecordRoundTripsAndReopen)
+}
+
+func testFleetRecordRoundTripsAndReopen(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
 	ids := &seqIDs{prefix: "ev"}
 	db := open()
@@ -392,7 +394,10 @@ func TestFleetRecordRoundTripsAndReopen(t *testing.T) {
 }
 
 func TestFleetRecordHeartbeatNonAuditAndLeaseExtension(t *testing.T) {
-	open := reopenableLedger(t)
+	onBothStores(t, testFleetRecordHeartbeatNonAuditAndLeaseExtension)
+}
+
+func testFleetRecordHeartbeatNonAuditAndLeaseExtension(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
 	db := open()
 
@@ -593,9 +598,12 @@ func TestFleetRecordHeartbeatNonAuditAndLeaseExtension(t *testing.T) {
 }
 
 func TestFleetLeaseGrantOutboxRollbackAndStaleEpochs(t *testing.T) {
+	onBothStores(t, testFleetLeaseGrantOutboxRollbackAndStaleEpochs)
+}
+
+func testFleetLeaseGrantOutboxRollbackAndStaleEpochs(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "lease-grant.sqlite")
-	db := openTestLedger(t, path)
+	db := open()
 
 	t0 := testTime
 	tGrant := t0.Add(5 * time.Second)
@@ -615,10 +623,7 @@ func TestFleetLeaseGrantOutboxRollbackAndStaleEpochs(t *testing.T) {
 	beforeGrant := readEvents(t, db)
 
 	// Force outbox failure during lease grant and prove rollback leaves run queued with zero new events.
-	_, err := db.db.ExecContext(ctx, `CREATE TRIGGER fail_lease_outbox BEFORE INSERT ON outbox
-		WHEN new.event_id = 'ev-lease-grant'
-		BEGIN SELECT RAISE(ABORT, 'injected lease outbox failure'); END`)
-	must(t, err)
+	repair := failWrite(t, db, "outbox", "ev-lease-grant")
 
 	leased := queued
 	leased.NodeID = node1.ID
@@ -628,7 +633,7 @@ func TestFleetLeaseGrantOutboxRollbackAndStaleEpochs(t *testing.T) {
 	grantEv := event("ev-lease-grant", domain.EventRunLeased, domain.EntityRun, leased.ID)
 	grantEv.At = tGrant
 
-	err = db.Update(ctx, func(tx Tx) error {
+	err := db.Update(ctx, func(tx Tx) error {
 		return tx.UpdateRun(ctx, 0, leased, grantEv)
 	})
 	if err == nil {
@@ -637,9 +642,8 @@ func TestFleetLeaseGrantOutboxRollbackAndStaleEpochs(t *testing.T) {
 	equal(t, readValue(t, db, func(r Reader) (domain.Run, error) { return r.Run(ctx, queued.ID) }), queued)
 	equal(t, readEvents(t, db), beforeGrant)
 
-	// Drop the trigger and grant the lease cleanly.
-	_, err = db.db.ExecContext(ctx, "DROP TRIGGER fail_lease_outbox")
-	must(t, err)
+	// Grant the lease cleanly.
+	repair()
 	must(t, db.Update(ctx, func(tx Tx) error {
 		return tx.UpdateRun(ctx, 0, leased, grantEv)
 	}))
@@ -688,11 +692,14 @@ func TestFleetLeaseGrantOutboxRollbackAndStaleEpochs(t *testing.T) {
 }
 
 func TestFleetNodeRevisionCASAndConcurrency(t *testing.T) {
+	onBothStores(t, testFleetNodeRevisionCASAndConcurrency)
+}
+
+func testFleetNodeRevisionCASAndConcurrency(t *testing.T, open func() *ledgerDB) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	path := filepath.Join(t.TempDir(), "nodes.sqlite")
-	db := openTestLedger(t, path)
-	other := openTestLedger(t, path)
+	db := open()
+	other := open()
 
 	_, _, _, node1 := seedFleetBase(t, db, testTime)
 
@@ -747,8 +754,12 @@ func TestFleetNodeRevisionCASAndConcurrency(t *testing.T) {
 }
 
 func TestFleetPoolUpsertAndConstraints(t *testing.T) {
+	onBothStores(t, testFleetPoolUpsertAndConstraints)
+}
+
+func testFleetPoolUpsertAndConstraints(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "pools.sqlite"))
+	db := open()
 	_, _, repo, node1 := seedFleetBase(t, db, testTime)
 
 	pool := domain.PoolSnapshot{
@@ -811,9 +822,11 @@ func TestFleetPoolUpsertAndConstraints(t *testing.T) {
 	}
 }
 
-func TestFleetPathClaimsLifecycle(t *testing.T) {
+func TestFleetPathClaimsLifecycle(t *testing.T) { onBothStores(t, testFleetPathClaimsLifecycle) }
+
+func testFleetPathClaimsLifecycle(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "claims.sqlite"))
+	db := open()
 	d1, _, repo, node1 := seedFleetBase(t, db, testTime)
 
 	run := domain.Run{
@@ -879,8 +892,12 @@ func TestFleetPathClaimsLifecycle(t *testing.T) {
 }
 
 func TestFleetSideEffectOpIDIdempotencyAndStateCAS(t *testing.T) {
+	onBothStores(t, testFleetSideEffectOpIDIdempotencyAndStateCAS)
+}
+
+func testFleetSideEffectOpIDIdempotencyAndStateCAS(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "side-effects.sqlite"))
+	db := open()
 	d1, _, _, node1 := seedFleetBase(t, db, testTime)
 
 	run1 := domain.Run{
@@ -971,8 +988,12 @@ func TestFleetSideEffectOpIDIdempotencyAndStateCAS(t *testing.T) {
 }
 
 func TestFleetAlertRootCauseUniquenessAndMembership(t *testing.T) {
+	onBothStores(t, testFleetAlertRootCauseUniquenessAndMembership)
+}
+
+func testFleetAlertRootCauseUniquenessAndMembership(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "alerts.sqlite"))
+	db := open()
 	d1, d2, _, _ := seedFleetBase(t, db, testTime)
 
 	a1 := domain.Alert{
@@ -1066,9 +1087,11 @@ func TestFleetAlertRootCauseUniquenessAndMembership(t *testing.T) {
 	}
 }
 
-func TestFleetDigestsUniqueness(t *testing.T) {
+func TestFleetDigestsUniqueness(t *testing.T) { onBothStores(t, testFleetDigestsUniqueness) }
+
+func testFleetDigestsUniqueness(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "digests.sqlite"))
+	db := open()
 
 	dDaily := domain.Digest{
 		ID: "dig-1", Kind: "daily", Addressee: testActor.ID, PeriodKey: "2025-02-03",
@@ -1104,8 +1127,12 @@ func TestFleetDigestsUniqueness(t *testing.T) {
 }
 
 func TestFleetWakeTriggersAndBatchConsume(t *testing.T) {
+	onBothStores(t, testFleetWakeTriggersAndBatchConsume)
+}
+
+func testFleetWakeTriggersAndBatchConsume(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "wakes.sqlite"))
+	db := open()
 	d1, d2, _, node1 := seedFleetBase(t, db, testTime)
 
 	coord1 := domain.Run{
@@ -1195,11 +1222,14 @@ func TestFleetWakeTriggersAndBatchConsume(t *testing.T) {
 }
 
 func TestFleetShardLockEpochCASAndConcurrency(t *testing.T) {
+	onBothStores(t, testFleetShardLockEpochCASAndConcurrency)
+}
+
+func testFleetShardLockEpochCASAndConcurrency(t *testing.T, open func() *ledgerDB) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	path := filepath.Join(t.TempDir(), "shard-locks.sqlite")
-	db := openTestLedger(t, path)
-	other := openTestLedger(t, path)
+	db := open()
+	other := open()
 
 	_, _, _, node1 := seedFleetBase(t, db, testTime)
 	coord1 := domain.Run{
@@ -1298,8 +1328,12 @@ func TestFleetShardLockEpochCASAndConcurrency(t *testing.T) {
 }
 
 func TestFleetBudgetPolicyUpsertAndHumanOnlyGuard(t *testing.T) {
+	onBothStores(t, testFleetBudgetPolicyUpsertAndHumanOnlyGuard)
+}
+
+func testFleetBudgetPolicyUpsertAndHumanOnlyGuard(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "budgets.sqlite"))
+	db := open()
 
 	initial := domain.BudgetPolicy{
 		Scope: "team", DailyCapUSD: 50.0, DefaultRunCap: ptr(2.5), DefaultDossierCap: ptr(10.0),
@@ -1358,8 +1392,12 @@ func TestFleetBudgetPolicyUpsertAndHumanOnlyGuard(t *testing.T) {
 // A hosted L3 heartbeat with no restart scheduled stores its zero times as NULL; reading
 // it back must not fail (it once broke the whole Team view).
 func TestHostedL3HeartbeatWithZeroTimesReadsBack(t *testing.T) {
+	onBothStores(t, testHostedL3HeartbeatWithZeroTimesReadsBack)
+}
+
+func testHostedL3HeartbeatWithZeroTimesReadsBack(t *testing.T, open func() *ledgerDB) {
 	usage := []domain.HostedUsageReading{{HostedTokenUsage: domain.HostedTokenUsage{Session: "example", Tokens: new(int64(7))}, At: testTime}}
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "ledger.sqlite"))
+	db := open()
 	ctx := t.Context()
 	must(t, db.Update(ctx, func(tx Tx) error {
 		writer, ok := tx.(interface {

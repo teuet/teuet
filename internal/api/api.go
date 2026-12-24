@@ -62,6 +62,7 @@ type Config struct {
 	CASRoot       string             // optional local CAS root fallback for Phase 1–2 receipt verification
 	LocalOwner    *domain.Principal  // fallback human principal used ONLY on TransportUnix when no Bearer header is sent
 	Outbox        store.OutboxStream // optional live outbox stream driving GET /api/v1/events/stream SSE
+	IsLeader      func() bool        // set for servers that share a Postgres ledger: whether this one leads
 	PublicURL     string             // optional public/listen HTTP(S) base URL for invite join links
 	LocalCommand  http.Handler       // optional legacy /command handler for local CLI socket compatibility
 	WebUI         http.Handler       // optional embedded no-build SPA handler mounted at /

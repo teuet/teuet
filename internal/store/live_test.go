@@ -9,10 +9,11 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func TestWaitForOutbox(t *testing.T) {
+func TestWaitForOutbox(t *testing.T) { onBothStores(t, testWaitForOutbox) }
+
+func testWaitForOutbox(t *testing.T, open func() *ledgerDB) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second) // shorter than the safety poll
 	defer cancel()
-	open := reopenableLedger(t)
 	db, other := open(), open()
 	wake := func(id domain.ID) domain.AuditRow { return event(id, "test.wake", domain.EntityDossier, "example") }
 	waitForMissingCursor := func(after int64) {

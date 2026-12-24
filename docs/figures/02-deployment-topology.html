@@ -97,13 +97,14 @@
     • Serve multiple runtimes; background requalification<br>
     • Declare accepted people &amp; repos<br>
     • Push fleet/* only, never main<br>
-    • Run deterministic Verifier / Merge
+    • Run deterministic Verifier / Merge<br>
+    • Optional watcher reports when the server is gone
   </div>
 
   <!-- Core side -->
   <div class="node l0" style="left:304px;top:90px;width:154px;height:86px;">
     <b>L0 Kernel</b>
-    <span>One process · Deterministic · Runs the sweeps · In-process Git observer · No secrets</span>
+    <span>One process, + standby with Postgres · Deterministic · Leader runs the sweeps · No secrets</span>
   </div>
   <div class="node l0" style="left:304px;top:186px;width:154px;height:68px;">
     <b>Broker</b>
@@ -111,11 +112,11 @@
   </div>
   <div class="node viz db" style="left:304px;top:264px;width:154px;height:96px;">
     <b>Artifact Store (CAS)</b>
-    <span>SHA-256 content-addressed · Server directory · HTTP upload · Secret scan</span>
+    <span>SHA-256 content-addressed · Server directory, or S3 · HTTP upload · Secret scan</span>
   </div>
   <div class="node viz db" style="left:484px;top:198px;width:118px;height:162px;">
     <b>State Store</b>
-    <span>One SQLite file<br>• Current state<br>• Audit log (ACID)<br>• Event outbox<br>• Lease locks</span>
+    <span>One SQLite file, or Postgres + replicas<br>• Current state<br>• Audit log (ACID)<br>• Event outbox<br>• Lease locks</span>
   </div>
   <div class="note" style="left:484px;top:148px;width:122px;">Outbox + cursor catch-up drives live stream; no extra MQ</div>
 
@@ -145,12 +146,13 @@
       <em class="chip no">✕ DB sharding</em><em class="chip no">✕ External MQ</em>
       <em class="chip no">✕ Extra cache</em><em class="chip no">✕ Workflow engine</em>
     </div>
-    <span style="margin-top:8px;">One SQLite file preserves ACID cross-KR DAG transactions without extra distributed state</span>
+    <span style="margin-top:8px;">One relational database preserves ACID cross-KR DAG transactions without extra distributed state</span>
   </div>
   <div class="node l0" style="left:546px;top:406px;width:257px;height:158px;">
     <b>One Codebase, Two Shapes</b>
     <div class="mode"><i>Solo mode</i>One process + SQLite ledger + local CAS; no other service</div>
-    <div class="mode"><i>Team mode</i>The same process + HTTP listener, where nodes upload artifacts</div>
+    <div class="mode"><i>Team mode</i>The same process + HTTP listener, where nodes upload artifacts unless S3 holds them</div>
+    <div class="mode"><i>Options</i>Postgres with standby and replicas; S3</div>
     <span style="margin-top:6px;">UI, auditor, and RSI only read; optional demo serves a read-only copy</span>
   </div>
 

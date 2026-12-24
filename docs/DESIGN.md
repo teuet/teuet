@@ -76,14 +76,14 @@ Figure 1 anchors the entire design in six numbered zones (`[1]`–`[6]`). Every 
 | `[2]` | **L2 Coordinators** | Answer events, sharded by O/KR, within a fixed number of attempts and a hard budget. |
 | `[2]` | **L1 Workers and Reviewers** | Do and review the work. |
 | `[2]` | **Execution Nodes** | Run sandboxed L1 workers, reviewers, and deterministic verifier/merge runs; re-verify lease epochs before side effects. |
-| `[3]` | **L0 Kernel** | One deterministic process that enforces core invariants, fast-path dispatch, lease epochs, budget breakers, conflict checks, detectors, and genome distribution; holds no long-lived vendor or repository secrets. |
-| `[3]` | **State Store & CAS** | A SQLite ledger plus an artifact store: a directory on the L0 server, which nodes reach over its HTTP address, or an S3 bucket. |
+| `[3]` | **L0 Kernel** | One deterministic process (with Postgres also standby servers, of which one leads) that enforces core invariants, fast-path dispatch, lease epochs, budget breakers, conflict checks, detectors, and genome distribution; holds no long-lived vendor or repository secrets. |
+| `[3]` | **State Store & CAS** | A SQLite ledger, or optionally Postgres, plus an artifact store: a directory on the L0 server, which nodes reach over its HTTP address, or an S3 bucket. |
 | `[3]` | **Broker** | Runs active liveness probes and capacity-paced failover across provider pools. |
 | `[3]` | **5 Plugin Kinds** | Runtime adapters (Claude Code, Codex CLI, Grok CLI, Agy CLI) run out of process and speak JSON lines on stdio. The observer is in-process Git scanning. The notifier, the verifier, and the publisher, which hands finished work to an external system, are local commands. |
 | `[4]`–`[6]` | **Auditor, RSI & Views** | Read-only consumers of the ledger and its event stream handling semantic process audit, offline replay and policy proposals, and the web UI, whose few human writes go through L0. |
 
 ![Figure 2: Deployment topology across solo and team shapes, multi-runtime nodes with background requalification, CAS, and optional read-only demo server](figures/02-deployment-topology.png)
-*Figure 2: One process with a SQLite ledger serves one developer or, with an HTTP listener, a team; an S3 artifact store and a read-only demo server are optional.*
+*Figure 2: One process with a SQLite ledger serves one developer or, with an HTTP listener, a team; Postgres with a standby server, S3 and a read-only demo server are optional.*
 
 ## 6. Life of a Dossier
 
@@ -110,7 +110,7 @@ State changes, the audit log, and outbound notifications commit in one transacti
 ![Figure 5: Two-layer audit loop with L0 deterministic detectors, cross-vendor LLM auditor, and human-correction calibration](figures/05-audit-loop.png)
 *Figure 5: Detectors catch what can be computed. A model audits only what needs judgment.*
 
-Self-review separates mechanical faults from semantic judgment across two layers. **L0 deterministic detectors** run continuously without model calls to flag idle timeouts, repeat failure loops, budget overruns, invalid credentials, and ready work with no eligible node. Above them, an **LLM auditor**, from another vendor when one is available, evaluates process semantics—not code syntax—looking for intent drift, over-engineering, and misplaced priority. The kernel's audit queries read directly from the SQLite ledger. Semantic audits trigger on key events (repeated rework, delivery, budget thresholds) plus random sampling.
+Self-review separates mechanical faults from semantic judgment across two layers. **L0 deterministic detectors** run continuously without model calls to flag idle timeouts, repeat failure loops, budget overruns, invalid credentials, and ready work with no eligible node. Above them, an **LLM auditor**, from another vendor when one is available, evaluates process semantics—not code syntax—looking for intent drift, over-engineering, and misplaced priority. The kernel's audit queries read directly from the ledger, or from a Postgres read replica. Semantic audits trigger on key events (repeated rework, delivery, budget thresholds) plus random sampling.
 
 The auditor never steers L1 or L2 directly. Findings attach to dossiers and pass through deduplication, cooldowns, and caps. The next review of an open item says whether each holds; L2 decides those of closed items in batches and leaves L3 only what it is unsure about. P0 findings interrupt the human inbox directly. Audit-triggered rework carries provenance so the same evidence cannot re-trigger an audit cycle.
 
@@ -225,7 +225,7 @@ Three statistical rules apply across all reports: missing data is shown as unava
 
 ## 14. Design Decisions
 
-**1. One SQLite state store**
+**1. One relational state store: SQLite, or Postgres by choice**
 - *Alternatives:* Git files and commits as a ledger; sharded databases.
 - *Why:* Concurrent leasing, live event streams, and optimistic updates become fragile in Git, while one relational database preserves ACID cross-KR DAG transactions without premature sharding overhead.
 

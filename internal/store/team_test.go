@@ -9,8 +9,9 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func TestTeamRecords(t *testing.T) {
-	open := reopenableLedger(t)
+func TestTeamRecords(t *testing.T) { onBothStores(t, testTeamRecords) }
+
+func testTeamRecords(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
 	db := open()
 	dossier := makeDossier("team-dossier")

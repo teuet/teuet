@@ -549,12 +549,27 @@ exit 2`
 }
 
 func TestServeRefusesUnknownOptions(t *testing.T) {
-	for _, option := range []string{"--pg", "--no-such-option"} {
-		var stderr bytes.Buffer
-		code := Run(t.Context(), []string{"serve", option, "value"}, nil, io.Discard, &stderr)
-		if want := "flag provided but not defined: " + option; code != 2 || !strings.Contains(stderr.String(), want) {
-			t.Errorf("serve %s: exit %d, stderr %q, want %q", option, code, &stderr, want)
-		}
+	const option = "--no-such-option"
+	var stderr bytes.Buffer
+	code := Run(t.Context(), []string{"serve", option, "value"}, nil, io.Discard, &stderr)
+	if want := "flag provided but not defined: " + option; code != 2 || !strings.Contains(stderr.String(), want) {
+		t.Errorf("serve %s: exit %d, stderr %q, want %q", option, code, &stderr, want)
+	}
+}
+
+func TestServePostgresOptions(t *testing.T) {
+	t.Setenv("TEUET_PG", "")
+	t.Setenv("TEUET_PG_REPLICA", "replica-env")
+	if _, err := parseWatchArgs("serve", nil); err == nil || !strings.Contains(err.Error(), "--pg-replica requires --pg") {
+		t.Errorf("a replica without a primary returned %v", err)
+	}
+	t.Setenv("TEUET_PG", "primary-env")
+	cfg, err := parseWatchArgs("serve", []string{"--pg", "primary-flag"})
+	if err != nil || cfg.postgres != "primary-flag" || cfg.replica != "replica-env" {
+		t.Errorf("primary %q, replica %q, error %v", cfg.postgres, cfg.replica, err)
+	}
+	if _, err := parseWatchArgs("serve", []string{"--demo", "--listen", "127.0.0.1:0"}); err == nil || !strings.Contains(err.Error(), "does not take --pg") {
+		t.Errorf("a demo on Postgres returned %v", err)
 	}
 }
 

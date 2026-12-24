@@ -128,7 +128,7 @@ func (s *service) L3Brief(ctx context.Context, actor domain.Principal, owner dom
 	}
 	at := utc(s.clock.Now())
 	unread := false
-	brief, err := read(ctx, s.db, func(r store.Reader) (domain.L3Brief, error) {
+	brief, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.L3Brief, error) {
 		owner := cmp.Or(owner, actor.ID)
 		brief, err := s.buildBrief(ctx, r, owner, at, l3BriefTopLimit)
 		if err != nil {

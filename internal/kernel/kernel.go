@@ -71,6 +71,7 @@ type Config struct {
 	Metrics   metrics.Reporter
 	// Team services.
 	LocalOwner    domain.ID         // owner of the local ledger home, including before team registration
+	ReadDB        store.Store       // optional read replica for views and metrics (SPEC §11.1); defaults to the ledger itself
 	CAS           cas.Store         // optional CAS store for artifact verification and redacted drill-down reads (SPEC §11.3)
 	VerifyMessage VerifyMessageFunc // optional command verifier for human-relayed writes (SPEC §7.5); the CLI wires --verify-message, not the notifier
 }
@@ -888,7 +889,8 @@ func New(db store.Store, clock domain.Clock, ids domain.IDGenerator, cfg Config,
 	cfg.Inbox = cmp.Or(cfg.Inbox, inbox.New(ids))
 	cfg.Audit = cmp.Or(cfg.Audit, audit.New(ids))
 	cfg.Evolution = cmp.Or(cfg.Evolution, evolution.New(ids, cfg.Genome))
-	cfg.Metrics = cmp.Or(cfg.Metrics, metrics.New(db, clock, cfg.ScanInterval))
+	cfg.ReadDB = cmp.Or(cfg.ReadDB, db)
+	cfg.Metrics = cmp.Or(cfg.Metrics, metrics.New(cfg.ReadDB, clock, cfg.ScanInterval))
 	steering = cmp.Or(steering, steer.New(ids))
 	intake = cmp.Or(intake, work.New(ids))
 	if cfg.VerifyMessage != nil {

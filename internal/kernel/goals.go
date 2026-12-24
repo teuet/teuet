@@ -12,7 +12,7 @@ import (
 )
 
 func (s *service) GoalsView(ctx context.Context) (domain.GoalsView, error) {
-	return read(ctx, s.db, func(r store.Reader) (domain.GoalsView, error) {
+	return read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.GoalsView, error) {
 		dossiers, err := r.Dossiers(ctx)
 		if err != nil {
 			return domain.GoalsView{}, err

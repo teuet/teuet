@@ -18,7 +18,7 @@ func (s *service) AttentionView(ctx context.Context, actor domain.Principal, own
 		return domain.AttentionView{}, ErrForbidden
 	}
 	at := utc(s.clock.Now())
-	view, err := read(ctx, s.db, func(r store.Reader) (domain.AttentionView, error) {
+	view, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.AttentionView, error) {
 		w, err := s.readWork(ctx, r, at)
 		if err != nil {
 			return domain.AttentionView{}, err

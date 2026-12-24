@@ -103,7 +103,7 @@ func (s *service) artifactBody(ctx context.Context, sha256 domain.Hash) (domain.
 	if s.cfg.CAS == nil {
 		return domain.Artifact{}, nil, fmt.Errorf("%w: CAS is unavailable", cas.ErrNotFound)
 	}
-	artifact, err := read(ctx, s.db, func(r store.Reader) (domain.Artifact, error) {
+	artifact, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.Artifact, error) {
 		return r.Artifact(ctx, sha256)
 	})
 	if err != nil {

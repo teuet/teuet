@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/teuet/teuet/internal/api"
@@ -52,6 +53,7 @@ type watchConfig struct {
 	interval          time.Duration
 	notifier          string
 	notifierArgs      []string
+	postgres, replica string
 	listen, casURL    string       // casURL is this server's HTTP(S) address; an s3:// address goes to s3
 	s3                cas.S3Config // a bucket selects S3 instead of the server's directory
 	signingSecretFile string
@@ -74,6 +76,8 @@ func parseWatchArgs(name string, args []string) (watchConfig, error) {
 	notifierArgs := repeated(p, "notifier-arg", "argument passed to --notifier (repeatable)", nonempty[string])
 	p.StringVar(&cfg.verifyMessage, "verify-message", "", "optional executable that verifies relayed message provenance")
 	verifyArgs := repeated(p, "verify-message-arg", "argument passed to --verify-message (repeatable)", nonempty[string])
+	p.StringVar(&cfg.postgres, "pg", "", "Postgres primary DSN (TEUET_PG, otherwise local SQLite)")
+	p.StringVar(&cfg.replica, "pg-replica", "", "read-only Postgres replica DSN (TEUET_PG_REPLICA)")
 	p.StringVar(&cfg.listen, "listen", "", "optional TCP address for the authenticated API and web UI")
 	p.StringVar(&cfg.casURL, "cas-url", "", "HTTP(S) base URL at which nodes reach this server's artifacts, or s3://BUCKET[/PREFIX] to keep them in S3")
 	p.StringVar(&cfg.s3.Endpoint, "s3-endpoint", "", "HTTP(S) endpoint of the S3-compatible store")
@@ -93,6 +97,8 @@ func parseWatchArgs(name string, args []string) (watchConfig, error) {
 	if err := cfg.chooseStore(); err != nil {
 		return watchConfig{}, err
 	}
+	cfg.postgres = cmp.Or(cfg.postgres, os.Getenv("TEUET_PG"))
+	cfg.replica = cmp.Or(cfg.replica, os.Getenv("TEUET_PG_REPLICA"))
 	switch {
 	case cfg.sseLimit <= 0:
 		return watchConfig{}, errors.New("--sse-limit must be positive")
@@ -104,6 +110,10 @@ func parseWatchArgs(name string, args []string) (watchConfig, error) {
 		return watchConfig{}, errors.New("--verify-message-arg requires --verify-message")
 	case cfg.casURL != "" && cfg.listen == "":
 		return watchConfig{}, errors.New("--cas-url requires --listen")
+	case cfg.replica != "" && cfg.postgres == "":
+		return watchConfig{}, errors.New("--pg-replica requires --pg")
+	case cfg.demo && cfg.postgres != "":
+		return watchConfig{}, errors.New("--demo serves a local read-only ledger file copy; it does not take --pg")
 	case cfg.demo && cfg.listen == "":
 		return watchConfig{}, errors.New("--demo requires --listen")
 	case (cfg.turnstileKey != "") != (cfg.turnstileSecretFile != ""):
@@ -175,11 +185,7 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(home, ledgerName)
-	if err := checkPrivateFile(path, os.O_RDONLY); err != nil {
-		return err
-	}
-	db, err := deps.sqlite(ctx, path)
+	db, err := cfg.openLedger(ctx, home, deps)
 	if err != nil {
 		return err
 	}
@@ -195,6 +201,14 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 		kcfg.BuildVersion = Version
 	}
 	kcfg.TargetVersion = cfg.targetVersion
+	if cfg.replica != "" {
+		replica, err := store.OpenPostgresReadOnly(ctx, cfg.replica)
+		if err != nil {
+			return fmt.Errorf("open Postgres replica: %w", redactedError(err))
+		}
+		defer func() { err = errors.Join(err, replica.Close()) }()
+		kcfg.ReadDB = replica
+	}
 	kcfg.WriterLock = lock
 
 	casRoot := filepath.Join(home, casName)
@@ -250,12 +264,17 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 	}
 	defer unix.Close()
 
+	elector, shared := db.(store.Elector)
+	var leads atomic.Bool
 	apiCfg := api.Config{
 		SSELimit: cfg.sseLimit,
 		Service:  s.local(), CAS: kcfg.CAS, CASRoot: casRoot, LocalOwner: &s.actor,
 		Outbox: db, PublicURL: strings.TrimRight(localCASURL, "/"),
 		LocalCommand: http.HandlerFunc(s.handleCommand),
 		WebUI:        deps.webUI(), SigningSecret: secret, Clock: clock,
+	}
+	if shared {
+		apiCfg.IsLeader = leads.Load
 	}
 	handler, err := deps.handler(apiCfg)
 	if err != nil {
@@ -273,8 +292,36 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 		s.maintain(ctx, ticker.C, soon, stderr)
 		return nil
 	}
+	if shared {
+		alone := maintain
+		maintain = func(ctx context.Context) error {
+			kernel.Lead(ctx, elector, func(term context.Context) {
+				leads.Store(true)
+				defer leads.Store(false)
+				_ = alone(term)
+			}, func(err error) {
+				fmt.Fprintln(stderr, "teuet watch: leader election failed; will retry:", redactedError(err))
+			})
+			return nil
+		}
+	}
 	announceWatch(stderr, home, listeners)
 	return serve(ctx, listeners, maintain)
+}
+
+func (cfg watchConfig) openLedger(ctx context.Context, home string, deps watchDeps) (store.Database, error) {
+	if cfg.postgres != "" {
+		db, err := store.OpenPostgres(ctx, cfg.postgres)
+		if err != nil {
+			return nil, fmt.Errorf("open Postgres primary: %w", redactedError(err))
+		}
+		return db, nil
+	}
+	path := filepath.Join(home, ledgerName)
+	if err := checkPrivateFile(path, os.O_RDONLY); err != nil {
+		return nil, err
+	}
+	return deps.sqlite(ctx, path)
 }
 
 func watchSigningSecret(home, path string) ([]byte, error) {

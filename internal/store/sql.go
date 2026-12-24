@@ -1,13 +1,50 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
+
+// ledgerSQL runs the ledger's queries. They are written once, for SQLite; the Postgres baseline
+// defines the SQLite functions they use, so only the placeholders differ.
+type ledgerSQL struct {
+	*sql.Tx
+	postgres bool
+}
+
+// bind numbers the placeholders for Postgres. A query uses '?' for nothing else.
+func (tx ledgerSQL) bind(query string) string {
+	if !tx.postgres {
+		return query
+	}
+	parts := strings.Split(query, "?")
+	var bound strings.Builder
+	bound.WriteString(parts[0])
+	for i, part := range parts[1:] {
+		bound.WriteString("$" + strconv.Itoa(i+1) + part)
+	}
+	return bound.String()
+}
+
+func (tx ledgerSQL) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return tx.Tx.QueryContext(ctx, tx.bind(query), args...)
+}
+
+func (tx ledgerSQL) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return tx.Tx.QueryRowContext(ctx, tx.bind(query), args...)
+}
+
+func (tx ledgerSQL) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return tx.Tx.ExecContext(ctx, tx.bind(query), args...)
+}
 
 func withMembers(table, columns string, relations ...memberTable) string {
 	for _, relation := range relations {
@@ -31,6 +68,10 @@ func qualifyFields(table, fields string) string {
 }
 
 func constraintError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" { // unique_violation
+		return fmt.Errorf("%w: %w", ErrConflict, err)
+	}
 	var sqliteErr *sqlite.Error
 	if errors.As(err, &sqliteErr) {
 		switch sqliteErr.Code() {

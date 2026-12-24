@@ -36,8 +36,12 @@ and "Try it without a real model".
 
 ## 2. Team, single-host
 
-One L0 server, several nodes dialing in over HTTP. Still one process
-with a SQLite ledger: no other service has to run.
+One L0 server, several nodes dialing in over HTTP. Still one process with a
+SQLite ledger: no other service has to run. Postgres (`--pg DSN` or `TEUET_PG`)
+is optional; it adds a standby server and read replicas. Add it when you want
+a standby, not before, and give it an empty database: nothing moves a ledger
+from SQLite to Postgres, or from a Postgres ledger of an older version. What
+several servers must share is in [SPEC §11.1](SPEC.md#111-topologies).
 
 ```sh
 teuet init --owner bob
@@ -412,7 +416,9 @@ ExecStart=/usr/local/bin/teuet --home /var/lib/teuet ledger backup --to /var/bac
 `teuet ledger verify /var/backups/teuet` checks the newest backup's integrity,
 its manifest digest against the actual snapshot bytes, and its audit-chain
 invariants, and reports its age — run it after the backup job, or on its own
-timer, as a health check.
+timer, as a health check. A Postgres ledger (`TEUET_PG` set) prints that
+backup and verification are the database's own job and exits 0; back it up
+with your usual Postgres tooling instead.
 
 ## 7. Public read-only demo
 

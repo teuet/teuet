@@ -46,7 +46,7 @@ func parseMigrationFiles(dir string, files []fs.DirEntry) ([]migrationFile, map[
 	return parsed, seen, nil
 }
 
-func readRecordedMigrations(ctx context.Context, tx *sql.Tx, known map[int64]string) (map[int64]bool, error) {
+func readRecordedMigrations(ctx context.Context, tx ledgerSQL, files []migrationFile, known map[int64]string) (map[int64]bool, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT version FROM schema_migrations")
 	if err != nil {
 		return nil, err
@@ -59,6 +59,9 @@ func readRecordedMigrations(ctx context.Context, tx *sql.Tx, known map[int64]str
 			return nil, err
 		}
 		if _, ok := known[version]; !ok {
+			if version < files[0].version {
+				return nil, errors.New("this ledger was made by an older version of teuet: create a new database")
+			}
 			return nil, fmt.Errorf("ledger has migration version %d that this binary does not know: the ledger is newer than this binary", version)
 		}
 		recorded[version] = true
@@ -89,7 +92,10 @@ func migrateSQLiteFrom(ctx context.Context, db *sql.DB, scripts fs.FS, dir strin
 		return fmt.Errorf("reserve migration writer: %w", err)
 	}
 	defer tx.Rollback()
-	changed, err := applyMigrations(ctx, tx, scripts, dir)
+	if _, err := tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY CHECK (version > 0)) STRICT"); err != nil {
+		return err
+	}
+	changed, err := applyMigrations(ctx, ledgerSQL{Tx: tx}, scripts, dir)
 	if err != nil {
 		return err
 	}
@@ -117,7 +123,7 @@ func checkSQLiteForeignKeys(ctx context.Context, tx *sql.Tx) error {
 	return rows.Err()
 }
 
-func applyMigrations(ctx context.Context, tx *sql.Tx, scripts fs.FS, dir string) (bool, error) {
+func applyMigrations(ctx context.Context, tx ledgerSQL, scripts fs.FS, dir string) (bool, error) {
 	files, err := fs.ReadDir(scripts, dir)
 	if err != nil {
 		return false, err
@@ -126,11 +132,8 @@ func applyMigrations(ctx context.Context, tx *sql.Tx, scripts fs.FS, dir string)
 	if err != nil {
 		return false, err
 	}
-	if _, err := tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY CHECK (version > 0)) STRICT"); err != nil {
-		return false, err
-	}
 
-	recorded, err := readRecordedMigrations(ctx, tx, known)
+	recorded, err := readRecordedMigrations(ctx, tx, parsed, known)
 	if err != nil {
 		return false, err
 	}
@@ -143,7 +146,7 @@ func applyMigrations(ctx context.Context, tx *sql.Tx, scripts fs.FS, dir string)
 		if err != nil {
 			return false, err
 		}
-		if _, err := tx.ExecContext(ctx, string(script)); err != nil {
+		if _, err := tx.Tx.ExecContext(ctx, string(script)); err != nil {
 			return false, fmt.Errorf("apply %s: %w", file.name, err)
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations (version) VALUES (?)", file.version); err != nil {

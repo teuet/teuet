@@ -1129,8 +1129,14 @@ Cost never downgrades a run's model tier; the floors are in §4.3.
 ### 11.1 Topologies
 One L0 process serves one project space, for one person or a team. It runs the sweeps and is the only writer of the ledger, a SQLite file in its home that also holds the audit log. The command line on the same machine uses a Unix socket. A team adds an HTTP listener (`--listen`) for nodes and other people.
 
+**Postgres (optional).** `--pg DSN` (`TEUET_PG`) keeps the ledger in Postgres 16 or later instead; behavior is the same, and SQLite stays the default. Several servers can then share one ledger, each with its own home:
+- Every server answers requests and may write. A write takes one lock on the database first, so writes never overlap and cursors follow the commit order.
+- One of them leads, by an advisory lock its database session holds, and only it runs the sweeps and the Git observer. When it stops or loses the session, another takes over within seconds. `GET /healthz` reports `mode: "team"` and `is_leader`.
+- They need the same artifacts (one S3 bucket, or a shared mount of the `cas` directory; §11.3), the same `--signing-secret-file`, and the registered repositories at the same paths.
+- `--pg-replica DSN` (`TEUET_PG_REPLICA`) serves views and metrics from a read replica, which may lag; decisions always read the primary.
+
 ### 11.2 Outbox notifications
-Every mutation writes an outbox row in its transaction (K3) and wakes the waiting readers; polling covers a missed wakeup. Delivery is at-least-once; consumers deduplicate by event id. SSE streams resume from a `Last-Event-ID` cursor. An hourly sweep prunes outbox rows older than **30 days**, never audit history; a consumer with a pruned cursor continues at the oldest retained row.
+Every mutation writes an outbox row in its transaction (K3) and wakes the waiting readers, with Postgres on every server (`NOTIFY`); polling covers a missed wakeup. Delivery is at-least-once; consumers deduplicate by event id. SSE streams resume from a `Last-Event-ID` cursor. An hourly sweep prunes outbox rows older than **30 days**, never audit history; a consumer with a pruned cursor continues at the oldest retained row.
 
 ### 11.3 CAS
 Objects are keyed by SHA-256; the ledger stores hashes and metadata. `teuet serve --cas-url` chooses where they live, and any other address is refused:
@@ -1161,8 +1167,12 @@ L2 mutual exclusion is per `shard_key` (§4.2). Coordinator runs have no dossier
 
 `teuet ledger verify DIR` opens the newest backup strictly read-only, runs `PRAGMA integrity_check`, compares the digest, and checks that outbox cursors form a gapless, increasing tail and each item's revisions are contiguous from 1. A backup older than **26 h**, or none, is a stale or unavailable reading (K7), never an alert.
 
+With `TEUET_PG` set, both commands say that backup and verification are the job of the database, and exit 0.
+
 ### 11.7 Schema baseline
 `internal/store/migrations/0001_baseline.sql` is the baseline schema in one file. Shipped files, the baseline included, are never edited (`AGENTS.md`); new ones are named `YYYYMMDDHHMM_<what>.sql` (the minute written).
+
+`internal/store/pgmigrations` starts with a baseline of its own, which holds the SQLite schema up to the migration of the same version. Every later migration MUST exist in both directories under the same name and leave the same tables and columns. A Postgres ledger older than that baseline is refused at startup and needs a new database; nothing converts it.
 
 ---
 

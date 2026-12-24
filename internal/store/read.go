@@ -13,14 +13,14 @@ import (
 )
 
 type ledgerReader struct {
-	tx *sql.Tx
+	tx ledgerSQL
 }
 
 type scanner interface {
 	Scan(...any) error
 }
 
-func readOne[T any](ctx context.Context, tx *sql.Tx, scan func(scanner) (T, error), query string, args ...any) (T, error) {
+func readOne[T any](ctx context.Context, tx ledgerSQL, scan func(scanner) (T, error), query string, args ...any) (T, error) {
 	record, err := scan(tx.QueryRowContext(ctx, query, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return record, ErrNotFound
@@ -28,7 +28,7 @@ func readOne[T any](ctx context.Context, tx *sql.Tx, scan func(scanner) (T, erro
 	return record, err
 }
 
-func readList[T any](ctx context.Context, tx *sql.Tx, scan func(scanner) (T, error), query string, args ...any) ([]T, error) {
+func readList[T any](ctx context.Context, tx ledgerSQL, scan func(scanner) (T, error), query string, args ...any) ([]T, error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -47,7 +47,7 @@ func readList[T any](ctx context.Context, tx *sql.Tx, scan func(scanner) (T, err
 }
 
 // readFilteredList handles the lists with a single optional predicate.
-func readFilteredList[T, F any](ctx context.Context, tx *sql.Tx, scan func(scanner) (T, error),
+func readFilteredList[T, F any](ctx context.Context, tx ledgerSQL, scan func(scanner) (T, error),
 	query, predicate, order string, filter *F) ([]T, error) {
 	if filter != nil {
 		return readList(ctx, tx, scan, query+" WHERE "+predicate+" ORDER BY "+order, *filter)

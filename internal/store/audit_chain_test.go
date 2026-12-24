@@ -11,8 +11,12 @@ import (
 // healthy ledger's outbox cursors and per-dossier revisions pass, and the reported high-water
 // mark is the greatest outbox cursor written.
 func TestVerifyAuditChainReportsHighWaterMark(t *testing.T) {
+	onBothStores(t, testVerifyAuditChainReportsHighWaterMark)
+}
+
+func testVerifyAuditChainReportsHighWaterMark(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	ledger := openTestLedger(t, ":memory:")
+	ledger := open()
 
 	d := makeDossier("dossier-1")
 	must(t, ledger.Update(ctx, func(tx Tx) error {

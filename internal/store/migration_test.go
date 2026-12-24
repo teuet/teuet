@@ -36,7 +36,7 @@ func TestRunnerRefusesDuplicateMigrationVersions(t *testing.T) {
 	must(t, err)
 	t.Cleanup(func() { _ = tx.Rollback() })
 
-	_, err = applyMigrations(ctx, tx, dupVersionMigrations, "testdata/dup_versions")
+	_, err = applyMigrations(ctx, ledgerSQL{Tx: tx}, dupVersionMigrations, "testdata/dup_versions")
 	if err == nil {
 		t.Fatal("applyMigrations accepted two migrations sharing a version")
 	}
@@ -47,13 +47,15 @@ func TestRunnerRefusesDuplicateMigrationVersions(t *testing.T) {
 	}
 }
 
-func TestTeamModeConstraints(t *testing.T) {
+func TestTeamModeConstraints(t *testing.T) { onBothStores(t, testTeamModeConstraints) }
+
+func testTeamModeConstraints(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, ":memory:")
+	db := open()
 
 	// digests accepts relayed_daily.
 	if _, err := db.db.ExecContext(ctx, `INSERT INTO digests (id, kind, addressee, period_key, item_count, delivered, sent_at)
-		VALUES ('dig-relayed', 'relayed_daily', 'alice', '2026-03-01', 2, 1, 100)`); err != nil {
+		VALUES ('dig-relayed', 'relayed_daily', 'alice', '2026-03-01', 2, TRUE, 100)`); err != nil {
 		t.Fatalf("relayed_daily digest rejected: %v", err)
 	}
 
@@ -108,7 +110,7 @@ func TestPreBaselineHistoryRejected(t *testing.T) {
 		must(t, err)
 	}
 
-	changed, err := applyMigrations(ctx, tx, migrations, "migrations")
+	changed, err := applyMigrations(ctx, ledgerSQL{Tx: tx}, migrations, "migrations")
 	if changed || err == nil || !strings.Contains(err.Error(), "newer than this binary") {
 		t.Errorf("applyMigrations = (%v, %v), want (false, newer-ledger error)", changed, err)
 	}

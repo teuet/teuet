@@ -19,6 +19,7 @@
 
 - Go 1.27.5 (`go.mod`)
 - git 2.30 or newer
+- Postgres 16 or newer, optional, for a standby server
 
 ## Engineering principle
 
@@ -141,7 +142,7 @@ name still has to be one the vendor CLI accepts.
 
 ## Team mode quickstart
 
-Team mode runs one L0 server with an authenticated HTTP listener; other machines join over HTTP as pull-only nodes. The ledger is a SQLite file in the home of the server, so nothing else has to run. For a containerized server exposed to remote collaborators (tunnel, edge auth, the two push models), see [docs/DEPLOY.md](docs/DEPLOY.md). Flags below match `teuet <cmd> --help`.
+Team mode runs one L0 server with an authenticated HTTP listener; other machines join over HTTP as pull-only nodes. The ledger is a SQLite file in the home of the server, so nothing else has to run; `--pg` keeps it in Postgres instead, for a standby server and read replicas. For a containerized server exposed to remote collaborators (tunnel, edge auth, the two push models), see [docs/DEPLOY.md](docs/DEPLOY.md). Flags below match `teuet <cmd> --help`.
 
 On the server machine:
 
@@ -150,7 +151,7 @@ On the server machine:
 #    After the quickstart on this machine, set TEUET_HOME to a new directory first
 teuet init --owner lead
 
-# 2. Start L0 with an HTTP listener.
+# 2. Start L0 with an HTTP listener (--pg DSN, or TEUET_PG, only for Postgres).
 #    The same address serves the API and the web UI. Put TLS in front of it for anything beyond a trusted network.
 teuet serve --listen 0.0.0.0:8080 --cas-url http://server.example.com:8080
 

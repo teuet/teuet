@@ -164,12 +164,15 @@ func (s *Server) now() time.Time {
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	mode, asOf := "solo", s.now()
+	mode, leads, asOf := "solo", !s.cfg.Demo, s.now()
+	if s.cfg.IsLeader != nil {
+		mode, leads = "team", s.cfg.IsLeader()
+	}
 	if s.cfg.Demo {
 		mode, asOf = "demo", s.cfg.DemoAsOf
 	}
 	writeJSON(w, r, http.StatusOK, HealthStatus{
-		OK: true, Mode: mode, IsLeader: !s.cfg.Demo,
+		OK: true, Mode: mode, IsLeader: leads,
 		AcceptanceTarget: !s.cfg.Demo,
 		ContractVersion:  domain.ReadContractVersion, AsOf: asOf, Build: webui.AssetsVersion(),
 	})

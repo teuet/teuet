@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -33,15 +32,6 @@ func equal[T any](t *testing.T, got, want T) {
 	}
 }
 
-// TestMigrationVersionsAreUnique guards against two embedded migration files sharing
-// the same numeric version (SPEC §11.1).
-func TestMigrationVersionsAreUnique(t *testing.T) {
-	files, err := migrations.ReadDir("migrations")
-	must(t, err)
-	_, _, err = parseMigrationFiles("migrations", files)
-	must(t, err)
-}
-
 func openTestLedger(t *testing.T, path string) *ledgerDB {
 	t.Helper()
 	db, err := OpenSQLite(t.Context(), path)
@@ -49,12 +39,6 @@ func openTestLedger(t *testing.T, path string) *ledgerDB {
 	ledger := db.(*ledgerDB)
 	t.Cleanup(func() { must(t, ledger.Close()) })
 	return ledger
-}
-
-// reopenableLedger opens the same ledger file each time it is called.
-func reopenableLedger(t *testing.T) func() *ledgerDB {
-	path := filepath.Join(t.TempDir(), "ledger #1?.sqlite")
-	return func() *ledgerDB { return openTestLedger(t, path) }
 }
 
 func event(id domain.ID, kind domain.EventKind, entity domain.EntityKind, record domain.ID) domain.AuditRow {
@@ -130,8 +114,9 @@ func parked(d domain.Dossier) domain.Dossier {
 	return d
 }
 
-func TestSnapshotsAndOutboxReopen(t *testing.T) {
-	open := reopenableLedger(t)
+func TestSnapshotsAndOutboxReopen(t *testing.T) { onBothStores(t, testSnapshotsAndOutboxReopen) }
+
+func testSnapshotsAndOutboxReopen(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
 	db := open()
 	before := makeDossier("d1")
@@ -188,91 +173,88 @@ func TestSnapshotsAndOutboxReopen(t *testing.T) {
 	}))
 }
 
-func TestSQLiteRollsBackPoisonedAndFailedCommit(t *testing.T) {
+func TestRollsBackPoisonedAndFailedCommit(t *testing.T) {
 	tests := []struct {
-		name, trigger string
+		name, failing string // the table whose insert fails
 		callbackErr   bool
 		cancel        bool
-		writeFails    bool
 	}{
-		{"audit", `CREATE TRIGGER fail_write BEFORE INSERT ON audit_events WHEN new.event_id = 'event-park'
-			BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END`, false, false, true},
-		{"outbox", `CREATE TRIGGER fail_write BEFORE INSERT ON outbox WHEN new.event_id = 'event-park'
-			BEGIN SELECT RAISE(ABORT, 'injected outbox failure'); END`, false, false, true},
-		{"commit", `CREATE TABLE fail_commit (id TEXT REFERENCES objectives(id) DEFERRABLE INITIALLY DEFERRED);
-			CREATE TRIGGER fail_write AFTER INSERT ON outbox WHEN new.event_id = 'event-park'
-			BEGIN INSERT INTO fail_commit VALUES ('missing'); END`, false, false, false},
+		{name: "audit", failing: "audit_events"},
+		{name: "outbox", failing: "outbox"},
+		{name: "commit"},
 		{name: "callback", callbackErr: true},
 		{name: "cancellation", cancel: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			path := filepath.Join(t.TempDir(), "ledger.sqlite")
-			db := openTestLedger(t, path)
-			db.db.SetMaxOpenConns(1)
-			d := makeDossier("d1")
-			insertDossiers(t, db, d)
-			initial := readEvents(t, db)
-			if tc.trigger != "" {
-				_, err := db.db.ExecContext(ctx, tc.trigger)
-				must(t, err)
-			}
-			next := parked(d)
-			next.DependsOn = []domain.ID{"unresolved"}
-			parkEvent := dossierEvent("event-park", domain.EventDossierStateChanged, next)
+			onBothStores(t, func(t *testing.T, open func() *ledgerDB) {
+				ctx := t.Context()
+				db := open()
+				db.db.SetMaxOpenConns(1)
+				d := makeDossier("d1")
+				insertDossiers(t, db, d)
+				initial := readEvents(t, db)
+				repair := func() {}
+				if tc.failing != "" {
+					repair = failWrite(t, db, tc.failing, "event-park")
+				} else if tc.name == "commit" {
+					repair = failCommit(t, db, "event-park")
+				}
+				next := parked(d)
+				next.DependsOn = []domain.ID{"unresolved"}
+				parkEvent := dossierEvent("event-park", domain.EventDossierStateChanged, next)
 
-			refusal := errors.New("abort command")
-			commandCtx, cancel := context.WithCancel(ctx)
-			defer cancel()
-			err := db.Update(commandCtx, func(tx Tx) error {
-				e := event("event-other", domain.EventOKRPrioritySet, domain.EntityObjective, "o-1")
-				must(t, tx.SetObjectivePriority(ctx, "o-1", 2, e))
-				writeErr := tx.UpdateDossier(ctx, d.Rev, next, parkEvent)
-				if tc.writeFails {
-					if writeErr == nil {
-						t.Fatal("expected injected write to fail")
+				refusal := errors.New("abort command")
+				commandCtx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				err := db.Update(commandCtx, func(tx Tx) error {
+					e := event("event-other", domain.EventOKRPrioritySet, domain.EntityObjective, "o-1")
+					must(t, tx.SetObjectivePriority(ctx, "o-1", 2, e))
+					writeErr := tx.UpdateDossier(ctx, d.Rev, next, parkEvent)
+					if tc.failing != "" {
+						if writeErr == nil {
+							t.Fatal("expected injected write to fail")
+						}
+						equal(t, tx.AppendEvent(ctx, e), writeErr)
+					} else {
+						must(t, writeErr)
 					}
-					equal(t, tx.AppendEvent(ctx, e), writeErr)
-				} else {
-					must(t, writeErr)
+					if tc.cancel {
+						cancel()
+					}
+					if tc.callbackErr {
+						return refusal
+					}
+					return nil
+				})
+				if err == nil {
+					t.Fatal("update committed after failure")
 				}
-				if tc.cancel {
-					cancel()
+				if tc.callbackErr && !errors.Is(err, refusal) || tc.cancel && !errors.Is(err, context.Canceled) {
+					t.Fatalf("unexpected update error: %v", err)
 				}
-				if tc.callbackErr {
-					return refusal
+				if tc.name == "commit" && !strings.Contains(err.Error(), "commit ledger update") {
+					t.Fatalf("expected the commit to fail, got %v", err)
 				}
-				return nil
+				equal(t, readDossier(t, db, d.ID), d)
+				equal(t, readEvents(t, db), initial)
+				objective := readValue(t, db, func(r Reader) (domain.Objective, error) { return r.Objective(ctx, "o-1") })
+				equal(t, objective.Priority, 0)
+				repair()
+				must(t, db.Update(ctx, func(tx Tx) error { return tx.UpdateDossier(ctx, d.Rev, next, parkEvent) }))
+				fresh := open()
+				equal(t, readDossier(t, fresh, d.ID), next)
+				equal(t, len(readEvents(t, fresh)), len(initial)+1)
 			})
-			if err == nil {
-				t.Fatal("update committed after failure")
-			}
-			if tc.callbackErr && !errors.Is(err, refusal) || tc.cancel && !errors.Is(err, context.Canceled) {
-				t.Fatalf("unexpected update error: %v", err)
-			}
-			if tc.name == "commit" && !strings.Contains(err.Error(), "commit ledger update") {
-				t.Fatalf("expected deferred foreign key failure, got %v", err)
-			}
-			equal(t, readDossier(t, db, d.ID), d)
-			equal(t, readEvents(t, db), initial)
-			objective := readValue(t, db, func(r Reader) (domain.Objective, error) { return r.Objective(ctx, "o-1") })
-			equal(t, objective.Priority, 0)
-			if tc.trigger != "" {
-				_, err := db.db.ExecContext(ctx, "DROP TRIGGER fail_write")
-				must(t, err)
-			}
-			must(t, db.Update(ctx, func(tx Tx) error { return tx.UpdateDossier(ctx, d.Rev, next, parkEvent) }))
-			fresh := openTestLedger(t, path)
-			equal(t, readDossier(t, fresh, d.ID), next)
-			equal(t, len(readEvents(t, fresh)), len(initial)+1)
 		})
 	}
 }
 
-func TestSQLiteAuditOutboxAppendOnly(t *testing.T) {
+func TestAuditOutboxAppendOnly(t *testing.T) { onBothStores(t, testAuditOutboxAppendOnly) }
+
+func testAuditOutboxAppendOnly(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "ledger.sqlite"))
+	db := open()
 	insertDossiers(t, db, makeDossier("d1"))
 	initial := readEvents(t, db)
 	for _, query := range []string{
@@ -289,9 +271,11 @@ func TestSQLiteAuditOutboxAppendOnly(t *testing.T) {
 }
 
 // Pruning drops only an outbox cursor prefix older than the horizon; audit history stays whole.
-func TestSQLitePruneOutboxKeepsAudit(t *testing.T) {
+func TestPruneOutboxKeepsAudit(t *testing.T) { onBothStores(t, testPruneOutboxKeepsAudit) }
+
+func testPruneOutboxKeepsAudit(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "ledger.sqlite"))
+	db := open()
 	insertDossiers(t, db)
 	horizon := testTime.Add(time.Hour)
 	fresh := event("event-fresh", domain.EventOKRPrioritySet, domain.EntityObjective, "o-1")
@@ -314,9 +298,11 @@ func TestSQLitePruneOutboxKeepsAudit(t *testing.T) {
 	}
 }
 
-func TestSQLiteProtocolEventReplay(t *testing.T) {
+func TestProtocolEventReplay(t *testing.T) { onBothStores(t, testProtocolEventReplay) }
+
+func testProtocolEventReplay(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "ledger.sqlite"))
+	db := open()
 	d := makeDossier("d1")
 	insertDossiers(t, db, d)
 	e := event("event-defect", domain.EventDefectReported, domain.EntityDossier, d.ID)
@@ -344,9 +330,11 @@ func TestSQLiteProtocolEventReplay(t *testing.T) {
 	equal(t, readDossier(t, db, d.ID), d)
 }
 
-func TestSQLiteMemoryAndEmptyLedger(t *testing.T) {
+func TestMemoryAndEmptyLedger(t *testing.T) { onBothStores(t, testMemoryAndEmptyLedger) }
+
+func testMemoryAndEmptyLedger(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, ":memory:")
+	db := open()
 
 	must(t, db.View(ctx, func(r Reader) error {
 		if _, ok := r.(Tx); ok {
@@ -428,8 +416,12 @@ func TestSQLiteMemoryAndEmptyLedger(t *testing.T) {
 
 func discard[T any](_ T, err error) error { return err }
 
-func TestSQLiteRetroSinceAndBaselineRoundTrip(t *testing.T) {
-	db := openTestLedger(t, ":memory:")
+func TestRetroSinceAndBaselineRoundTrip(t *testing.T) {
+	onBothStores(t, testRetroSinceAndBaselineRoundTrip)
+}
+
+func testRetroSinceAndBaselineRoundTrip(t *testing.T, open func() *ledgerDB) {
+	db := open()
 	ctx := t.Context()
 	cutoff := testTime.Add(-7 * 24 * time.Hour)
 	hash := domain.Hash(strings.Repeat("a", 64))
@@ -465,8 +457,12 @@ func TestSQLiteRetroSinceAndBaselineRoundTrip(t *testing.T) {
 // TestDeleteDossierReleasesRecordedClaim: a claim that an earlier version recorded does not keep
 // a cancelled dossier from being pruned.
 func TestDeleteDossierReleasesRecordedClaim(t *testing.T) {
+	onBothStores(t, testDeleteDossierReleasesRecordedClaim)
+}
+
+func testDeleteDossierReleasesRecordedClaim(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
-	db := openTestLedger(t, ":memory:")
+	db := open()
 	d := makeDossier("d1")
 	insertDossiers(t, db, d)
 	hash := domain.Hash(strings.Repeat("a", 64))

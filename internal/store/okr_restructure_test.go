@@ -7,7 +7,10 @@ import (
 )
 
 func TestKeyResultMoveRehomesHandlesAndNeverReissuesOrdinals(t *testing.T) {
-	open := reopenableLedger(t)
+	onBothStores(t, testKeyResultMoveRehomesHandlesAndNeverReissuesOrdinals)
+}
+
+func testKeyResultMoveRehomesHandlesAndNeverReissuesOrdinals(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
 	db := open()
 	d := makeDossier("d-1")
