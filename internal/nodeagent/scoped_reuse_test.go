@@ -1,6 +1,7 @@
 package nodeagent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -136,8 +137,15 @@ func TestDeclaredScopedCheckReusesReplayPass(t *testing.T) {
 	if len(after.Probes) != 2 || after.Probes[0].Result != domain.VerificationPass || after.Probes[1].Result != domain.VerificationPass {
 		t.Fatalf("post-merge probes = %+v, want two passes", after.Probes)
 	}
-	if plainRuns() != 2 || after.Probes[0].ReusedFrom == "" || after.Probes[0].ReusedFrom == before.Probes[0].EvidenceSHA256 {
-		t.Fatalf("plain runs = %d, reused_from = %q, want 2 total and reuse of the combined pass", plainRuns(), after.Probes[0].ReusedFrom)
+	// The post-merge verifier must not reuse the plain check's combined-test pass,
+	// because combined tests run without the verifier's TEUET_* environment.
+	if plainRuns() != 3 || after.Probes[0].ReusedFrom != "" {
+		t.Fatalf("plain runs = %d, reused_from = %q, want 3 total and a fresh verifier pass", plainRuns(), after.Probes[0].ReusedFrom)
+	}
+	// A later verifier on the same merged tree reuses the earlier verifier pass.
+	after2 := execute("after-merge-2", domain.RunVerifier, verify)
+	if plainRuns() != 3 || after2.Probes[0].Result != domain.VerificationPass || after2.Probes[0].ReusedFrom != after.Probes[0].EvidenceSHA256 {
+		t.Fatalf("second post-merge verifier: plain runs = %d, probe = %+v, want reuse of %s", plainRuns(), after2.Probes[0], after.Probes[0].EvidenceSHA256)
 	}
 	probe := after.Probes[1]
 	if m.runs(t) != 2 || probe.ReusedFrom == "" || probe.ReusedFrom == before.Probes[1].EvidenceSHA256 {
@@ -148,30 +156,54 @@ func TestDeclaredScopedCheckReusesReplayPass(t *testing.T) {
 	other := m.commit(t, "change c", map[string]string{"c/c.go": "package c\n\nfunc One() int { return 3 - 2 }\n"})
 	verify.Published = map[domain.ID]string{"repo-1": other}
 	again := execute("other-tree", domain.RunVerifier, verify)
-	if plainRuns() != 3 || again.Probes[0].Result != domain.VerificationPass || again.Probes[0].ReusedFrom != "" {
+	if plainRuns() != 4 || again.Probes[0].Result != domain.VerificationPass || again.Probes[0].ReusedFrom != "" {
 		t.Fatalf("other tree: plain runs = %d, probe = %+v, want a fresh pass", plainRuns(), again.Probes[0])
 	}
 
-	// The combined test itself reuses a recorded pass for the same tree and text.
-	delivery2 := m.branch(t, "carol", "change b again", map[string]string{
-		"b/b.go": "package b\n\nimport \"example.invalid/m/a\"\n\nfunc Double() int { return a.Limit() + a.Limit() }\n",
-	})
-	m.commit(t, "add a note on main", map[string]string{"README.md": "notes\n"})
-	hash2 := storeCommitEnvelope(t, casRoot, delivery2)
-	replayVerify := verifyBriefPayload{
-		DeliverySHA256: hash2, CommitSHA256: hash2, RepoID: "repo-1", BaseRef: "refs/heads/main", Replay: true, Checks: checks[:1],
-	}
-	replayed := execute("replay-verify", domain.RunVerifier, replayVerify)
-	if plainRuns() != 4 || replayed.Probes[0].Result != domain.VerificationPass || replayed.Probes[0].ReusedFrom != "" {
-		t.Fatalf("replay verify: plain runs = %d, probe = %+v, want 4th run fresh", plainRuns(), replayed.Probes[0])
-	}
-	execute("merge-2", domain.RunMerge, mergeBatchInput{DeliverySHA256: hash2, Batch: merge.Batch{
-		RepoID: "repo-1", TargetRef: "refs/heads/main", Candidates: []merge.Candidate{
-			{DossierID: "carol", RunID: "worker", IntentRev: 1, Branch: "fleet/carol", Checks: checks[:1]},
+	// A later combined test reuses the pass of an earlier combined test on the same tree.
+	combined := context.WithValue(t.Context(), combinedCacheKey{}, combinedCache{
+		has: func(ctx context.Context, repoRoot, ref string, check domain.Check) bool {
+			return plugin.HasPlainPass(ctx, casRoot, repoRoot, ref, check)
 		},
-	}})
-	landed2 := client.recordSideEffect[len(client.recordSideEffect)-1]
-	if landed2.State != domain.SideEffectCommitted || plainRuns() != 4 {
-		t.Fatalf("second merge: state = %s, plain runs = %d, want committed without re-running plain check", landed2.State, plainRuns())
+		record: func(ctx context.Context, dir string, check domain.Check, result plugin.RunCommandResult) {
+			plugin.RecordPass(ctx, casRoot, plugin.VerifyRequest{
+				RunID: "merge-2", LeaseEpoch: 1, DossierID: "bob", IntentRev: 1,
+				DeliverySHA256: hash, Worktree: dir, Check: check,
+			}, result)
+		},
+	})
+	if err := testChecks(combined, m.repo, landed.ResultRef, landed.ResultRef, checks[:1]); err != nil {
+		t.Fatalf("repeated combined test: %v", err)
+	}
+	if plainRuns() != 4 {
+		t.Fatalf("repeated combined test: plain runs = %d, want 4 (reused earlier combined pass)", plainRuns())
+	}
+}
+
+func TestCombinedPassCannotStandForVerifierContext(t *testing.T) {
+	m := newCombinedModule(t)
+	head := testGit(t, m.repo, "rev-parse", "HEAD")
+	cas := t.TempDir()
+	check := domain.Check{ID: "release-validation", Kind: domain.CheckProbe, Required: true,
+		Spec: `case "$TEUET_CHECK_ID" in release-validation) test -f release.manifest;; *) true;; esac`}
+	request := plugin.VerifyRequest{RunID: "verify-1", LeaseEpoch: 1, DossierID: "item-1",
+		IntentRev: 1, Worktree: m.repo, Check: check}
+	fresh, err := plugin.NewCommandVerifier(cas).Verify(t.Context(), request)
+	if err != nil || fresh.Result != domain.VerificationFail {
+		t.Fatalf("fresh verifier = %s, %v; want fail", fresh.Result, err)
+	}
+	combined := context.WithValue(t.Context(), combinedCacheKey{}, combinedCache{
+		record: func(ctx context.Context, dir string, check domain.Check, result plugin.RunCommandResult) {
+			combinedReq := request
+			combinedReq.Worktree = dir
+			plugin.RecordPass(ctx, cas, combinedReq, result)
+		},
+	})
+	if err := testChecks(combined, m.repo, head, head, []domain.Check{check}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := plugin.NewCommandVerifier(cas).Verify(t.Context(), request)
+	if err != nil || after.Result != domain.VerificationFail {
+		t.Fatalf("fresh verifier = %s, verifier after combined = %s (reused=%t), err=%v; want fail", fresh.Result, after.Result, after.ReusedFrom != "", err)
 	}
 }
