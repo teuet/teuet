@@ -1096,7 +1096,7 @@ func wallCap(raw string) (time.Duration, error) {
 }
 
 func routeOperation(p *options, args []string) (parsedOp, error) {
-	p.positionalUsage, p.maxPositional = "<item> [<entry>...]", len(args)+1
+	p.positionalUsage, p.maxPositional = "<item> [<entry>... | none to remove all entries]", len(args)+1
 	tier := optional(p, "tier", "minimum worker model tier (none to clear)", modelTier)
 	tokens := optional(p, "tokens-cap", "token cap of the item, set by its owner (none to remove)", tokensCap)
 	wall := optional(p, "wall-cap", "wall time cap of the item (Go duration), set by its owner (none to remove)", wallCap)
@@ -1104,7 +1104,7 @@ func routeOperation(p *options, args []string) (parsedOp, error) {
 	var caps *[]string
 	return p.build(args, func() error {
 		if len(p.positionals) == 0 || len(p.positionals) == 1 && *tier == nil && *tokens == nil && *wall == nil {
-			return errors.New("route requires an item and routing entries, --tier, --tokens-cap or --wall-cap")
+			return errors.New("route requires an item and routing entries (none alone removes all entries), --tier, --tokens-cap or --wall-cap")
 		}
 		var err error
 		caps, err = replacement(p.positionals[1:], "none")

@@ -267,7 +267,7 @@ Board lanes sort `in_progress`, `idle`, `next`, `done`.
 **Goal steers.** A `goal_acceptance` payload names what changes: `intent` (`goal`, `title`, `acceptance`), `repo_targets`, `depends_on`, `required_capabilities`, `min_model_tier`, `tokens_cap`, `wall_cap`.
 - L0 keeps what is omitted. An empty list, `none` for the tier or 0 for a cap clears. A repository that stays keeps its `paths_hint` unless a new one is given. Only the owner in person changes a cap. Checks of active rules stay (§6.5): the result lists the checks added, removed and kept by a rule, and a clear that would change nothing is refused.
 - A title, routing or cap alone keeps the intent revision, delivery and evidence. A changed goal text clears the approach.
-- `teuet route <item> [<entry>...] [--tier] [--tokens-cap] [--wall-cap]` uses the same payload; its entries replace the list.
+- `teuet route <item> [<entry>...] [--tier] [--tokens-cap] [--wall-cap]` uses the same payload; its entries replace the list, and the single entry `none` empties it.
 
 **Effect on runs.** A routing change replaces incompatible queued bindings at once; a leased run finishes its round and its delivery counts. A goal revision replaces queued work and ends outdated reviews at once; a leased worker may finish, but its receipt then delivers nothing, and the next worker goes on by §8.7 with a brief that names the changes. `--now` ends the affected leased runs at once. The report lists ended and continuing runs. Platform refusal, account failure, cancel and park always end work at once.
 

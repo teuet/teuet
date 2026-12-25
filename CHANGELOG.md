@@ -18,6 +18,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The attention list of your supervisor says in one line per runtime which items it restricted to a runtime without quota while another could take them, with the commands that lift this. Restrictions a person made are left out.
 - Your supervisor hears at once when its last unfinished item closes, instead of up to 30 minutes later. While other items of yours are open, closings are still collected.
 - A reviewer brief asks to name a changed file in the conclusion; if a complete review names none, the node asks the same session once before failing the run.
+- A refused relayed or delegated verdict says what is missing and what to do instead, and the help of `teuet route` says that the single entry `none` removes all entries.
 
 ## [0.5.0] - 2026-12-25
 

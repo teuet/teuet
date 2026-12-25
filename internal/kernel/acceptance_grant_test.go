@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -514,4 +515,63 @@ func TestAcceptanceGrantCoversItemsOwnedByItsGrantee(t *testing.T) {
 	if !errors.Is(err, ErrForbidden) {
 		t.Fatalf("other human item error = %v, want ErrForbidden", err)
 	}
+}
+
+func TestDelegatedApprovalWithoutApplicableGrantGuidesSupervisor(t *testing.T) {
+	f := newFixture(t)
+	d := f.deliver(f.create())
+	_, err := f.svc.RecordVerdict(t.Context(), teamL3, delegatedApprove(d, "approve-no-grant", ""))
+	wantTeamError(t, err, ErrForbidden)
+	const guidance = "ask the owner for an applicable acceptance grant or direct approval"
+	if !strings.Contains(err.Error(), guidance) {
+		t.Errorf("refusal = %q, want %q", err, guidance)
+	}
+}
+
+func TestRefusedDelegatedVerdictNamesReason(t *testing.T) {
+	ctx := t.Context()
+	f := newFixture(t)
+	grant := func(grantee domain.ID, scope string) domain.ID {
+		return unwrap(f.svc.CreateGrant(ctx, owner, CreateGrantRequest{GranteeID: grantee, Scope: scope}))(t).ID
+	}
+	d := f.deliver(f.create())
+	irreversible := deliverWithDraft(f, domain.DossierDraft{Owner: owner.ID, TaskType: "deploy"})
+	asked := deliverWithDraft(f, domain.DossierDraft{Owner: owner.ID})
+	ask := unwrap(f.svc.OpenAsk(ctx, owner, AskRequest{
+		Kind: domain.AskAuthorization, DossierIDs: []domain.ID{asked.ID}, Question: "Authorize action?",
+		Options: []string{"approve", "reject"}, TimeoutDefault: domain.TimeoutKeepWaiting,
+	}))(t)
+	own, ended, other := grant(teamL3.ID, "acceptance"), grant(teamL3.ID, "acceptance"), grant("bob", "acceptance")
+	check(t, f.svc.RevokeGrant(ctx, owner, ended))
+	endedOther := grant("bob", "verdict:reject")
+	check(t, f.svc.RevokeGrant(ctx, owner, endedOther))
+
+	const notHeld = "the grant is unknown or covers another supervisor; pass one that the owner of the item gave to yours"
+	for _, tc := range []struct {
+		name  string
+		item  domain.Dossier
+		grant domain.ID
+		ask   *domain.ID
+		want  string
+	}{
+		{"with ask", asked, own, &ask.ID, "--ask does not go with --provenance l3-delegated; leave it out, and answer the question with teuet ask answer"},
+		{"no grant covers the item", irreversible, "", nil, "no grant of the owner covers this verdict"},
+		{"unknown grant", d, "no-such-grant", nil, notHeld},
+		{"grant of somebody else", d, other, nil, notHeld},
+		{"ended grant of somebody else", d, endedOther, nil, notHeld},
+		{"ended grant", d, ended, nil, "the grant has ended"},
+		{"other decision", d, grant(teamL3.ID, "verdict:reject"), nil, "the grant does not cover this decision"},
+		{"irreversible item", irreversible, own, nil, "the item is irreversible; only the owner approves it"},
+		{"open question of the owner", asked, own, nil, "an open question that only the owner answers"},
+	} {
+		req := delegatedApprove(tc.item, tc.name, tc.grant)
+		req.AskID = tc.ask
+		_, err := f.svc.RecordVerdict(ctx, teamL3, req)
+		wantTeamError(t, err, ErrForbidden)
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, err, tc.want)
+		}
+	}
+	refused := unwrap(f.svc.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventVerdictRejectedProvenance}}))(t)
+	equal(t, "every refusal is audited", len(refused), 9)
 }
