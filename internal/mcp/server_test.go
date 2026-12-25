@@ -33,6 +33,7 @@ type fakeKernel struct {
 	kernel.Service
 	auth               map[domain.Hash]domain.AuthenticatedPrincipal
 	pullLeaseCalls     int
+	pulledInstance     string
 	heartbeatCalls     int
 	recordReceiptCalls int
 	openAskCalls       int
@@ -71,6 +72,7 @@ func (f *fakeKernel) Members(context.Context) ([]domain.TeamMember, error) {
 
 func (f *fakeKernel) PullLease(_ context.Context, actor domain.Principal, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
 	f.pullLeaseCalls++
+	f.pulledInstance = req.Instance
 	if actor.Kind != domain.PrincipalNode {
 		return kernel.PullLeaseResult{}, kernel.ErrForbidden
 	}
@@ -224,7 +226,7 @@ func TestMCPNodeToolsLeaseHeartbeatSubmit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	requests := rpcLine(t, 1, "tools/call", map[string]any{"name": "next_item", "arguments": map[string]any{}}) +
+	requests := rpcLine(t, 1, "tools/call", map[string]any{"name": "next_item", "arguments": map[string]any{"Instance": "node-process"}}) +
 		rpcLine(t, 2, "tools/call", map[string]any{"name": "heartbeat", "arguments": map[string]any{
 			"Leases": []map[string]any{{"RunID": runID, "LeaseEpoch": 1}},
 		}}) +
@@ -240,6 +242,9 @@ func TestMCPNodeToolsLeaseHeartbeatSubmit(t *testing.T) {
 	lease := toolResult(t, responses[0])
 	if lease.IsError || !strings.Contains(lease.Content[0].Text, string(runID)) {
 		t.Fatalf("next_item did not lease the fake run: %+v", lease)
+	}
+	if fk.pulledInstance != "" {
+		t.Fatalf("next_item pulled as the node process %q", fk.pulledInstance)
 	}
 	heartbeat := toolResult(t, responses[1])
 	if heartbeat.IsError {

@@ -1020,6 +1020,7 @@ func TestReviewerRepairsInItsSession(t *testing.T) {
 			testGit(t, dir, "commit", "-m", message)
 		}
 	}
+	const later = "Said after the goal was written, newest first. Where these words differ from the goal, they stand:\n- greet carol too\nThe rest of the goal stands as written.\n"
 	for _, tc := range []struct {
 		name             string
 		lines            string
@@ -1054,7 +1055,7 @@ func TestReviewerRepairsInItsSession(t *testing.T) {
 					}
 					return emit(plugin.Event{Output: "Finding: ordinary | fails | " + tc.lines + " | example.go:1 | alice gets an error\nReview-Disposition: request_changes"})
 				}
-				if !strings.Contains(req.Prompt, "at most 50 changed lines") || !strings.Contains(req.Prompt, "alice gets an error") {
+				if !strings.Contains(req.Prompt, "at most 50 changed lines") || !strings.Contains(req.Prompt, "alice gets an error") || !strings.HasSuffix(req.Prompt, "\n"+later) {
 					t.Errorf("prompt = %s", req.Prompt)
 				}
 				if tc.lost != "" {
@@ -1072,7 +1073,7 @@ func TestReviewerRepairsInItsSession(t *testing.T) {
 			host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd": rt}, qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}}}
 			run := domain.Run{ID: "rev-1", DossierID: ptr(domain.ID("d-1")), Role: domain.RunReviewer, Runtime: "fake", Model: ptr("bob-model"), LeaseEpoch: 1}
 			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
-				Leased: true, Run: &run, Brief: "review the delivery", ChangedPaths: []string{"example.go"}, MayRepair: !tc.forbidden,
+				Leased: true, Run: &run, Brief: "review the delivery\n" + later + "Repo targets:\n", ChangedPaths: []string{"example.go"}, MayRepair: !tc.forbidden,
 			}}}
 			repo := testRepository(t)
 			testGit(t, repo, "commit", "--allow-empty", "-m", "alice's first")

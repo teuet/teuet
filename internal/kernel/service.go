@@ -76,6 +76,7 @@ type command struct {
 	mark    *domain.ActionMark    // operator action token stamped on the command's primary event
 	relay   *domain.MessageRelay  // verified person's message backing a relayed goal write
 	answer  *delegatedAnswer      // set when an L3 answers an Ask under a grant
+	said    string                // the reason given with a continue answer
 	work    *workAnswerResult     // set when answering a cross-member work request
 	retired *retiredNodesCache    // shared across every copy of this command within one transaction
 }

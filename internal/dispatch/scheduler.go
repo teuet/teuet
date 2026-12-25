@@ -762,6 +762,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 	}
 	room := map[domain.ID]domain.NodeCapacity{}
 	offline := map[domain.ID]bool{}
+	nodeProcess := false
 	for _, hb := range beats {
 		offline[hb.NodeID] = hb.Draining || now.Sub(hb.LastSeenAt) >= LeaseTTL
 		if hb.Capacity != nil {
@@ -770,6 +771,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		if hb.NodeID == req.NodeID && req.Instance != "" && hb.Instance != "" && hb.Instance != req.Instance {
 			return PullResult{}, nil
 		}
+		nodeProcess = nodeProcess || hb.NodeID == req.NodeID && req.Instance != "" && hb.Instance == req.Instance
 	}
 	if req.Capacity != nil {
 		room[req.NodeID] = *req.Capacity
@@ -1102,6 +1104,9 @@ queue:
 			Actor:      domain.Principal{ID: req.NodeID, Kind: domain.PrincipalNode},
 			At:         now,
 			Detail:     domain.EventDetail{Changes: selected.routingExposure()},
+		}
+		if nodeProcess {
+			leaseEv.Detail.Changes = append(leaseEv.Detail.Changes, domain.FieldChange{Field: domain.NodeProcessField, After: json.RawMessage("true")})
 		}
 		if leased.PoolID != "" {
 			leaseEv.Detail.RelatedIDs = []domain.ID{leased.PoolID}
@@ -2656,7 +2661,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	var later, notes []string
 	if tx != nil && !rebaseOnly && run.Kind != domain.KindSample {
 		var err error
-		if later, notes, err = infoNotes(ctx, tx, d.ID, goal.at, run.Role); err != nil {
+		if later, notes, err = infoNotes(ctx, tx, *d, goal.at, run.Role); err != nil {
 			return "", err
 		}
 	}
@@ -2665,6 +2670,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		for _, note := range later {
 			fmt.Fprintf(&b, "- %s\n", note)
 		}
+		b.WriteString(laterWordsTail)
 	}
 	if len(notes) > 0 && run.Role != domain.RunReviewer {
 		b.WriteString("Info notes (newest first):\n")
@@ -2942,11 +2948,58 @@ const infoNotesCap = 5
 // laterWordsHead lets words said after the goal was written win over it, for the author and the reviewer alike.
 const laterWordsHead = "Said after the goal was written, newest first. Where these words differ from the goal, they stand:\n"
 
-// infoNotes returns the dossier's info-scope steer notes, newest first: all that a person
-// or a supervisor said after goalAt, when the goal was written, and the others, capped.
+const laterWordsTail = "The rest of the goal stands as written.\n"
+
+// ContinueReasonField holds, on an ask.answered event, the reason given with a continue answer.
+const ContinueReasonField = "continue_reason"
+
+// saidWords is what somebody said about an item, and when.
+type saidWords struct {
+	at   time.Time
+	text string
+}
+
+// decisionReasons returns the reasons that the owner of d or their supervisor gave with a reject or
+// a continue answer after goalAt. A reject by a reviewer stays an objection.
+func decisionReasons(ctx context.Context, tx store.Reader, d domain.Dossier, goalAt time.Time) (out []saidWords, err error) {
+	verdicts, err := tx.Verdicts(ctx, d.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range verdicts {
+		by := v.Principal.ID
+		if v.OnBehalfOf != nil {
+			by = *v.OnBehalfOf
+		}
+		if v.Provenance != domain.VerdictAgent && by == d.Owner && v.Decision == domain.DecisionReject && v.DeniedAt == nil &&
+			v.CreatedAt.After(goalAt) && strings.TrimSpace(v.Reason+v.ProductionScenario) != "" {
+			out = append(out, saidWords{v.CreatedAt, verdictReason(v)})
+		}
+	}
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventAskAnswered}})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		for _, ch := range row.Detail.Changes {
+			var reason string
+			if ch.Field == ContinueReasonField && row.Actor.ID == d.Owner && row.At.After(goalAt) && json.Unmarshal(ch.After, &reason) == nil {
+				out = append(out, saidWords{row.At, quoted(reason)})
+			}
+		}
+	}
+	return out, nil
+}
+
+// infoNotes returns, newest first, all that a person or a supervisor said after goalAt, when the
+// goal was written, in an info-scope steer note or with a decision, and the other notes, capped.
 // Only a reviewer gets those addressed to it (SPEC §2.7).
-func infoNotes(ctx context.Context, tx store.Reader, id domain.ID, goalAt time.Time, role domain.RunRole) (later, older []string, err error) {
-	steers, err := tx.Steers(ctx, id)
+func infoNotes(ctx context.Context, tx store.Reader, d domain.Dossier, goalAt time.Time, role domain.RunRole) (later, older []string, err error) {
+	steers, err := tx.Steers(ctx, d.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	said, err := decisionReasons(ctx, tx, d, goalAt)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2960,13 +3013,17 @@ func infoNotes(ctx context.Context, tx store.Reader, id domain.ID, goalAt time.T
 		switch {
 		case note == "":
 		case s.CreatedAt.After(goalAt) && (s.Author.Kind == domain.PrincipalHuman || s.Author.Kind == domain.PrincipalL3):
-			later = append(later, note)
+			said = append(said, saidWords{s.CreatedAt, note})
 		case len(older) < infoNotesCap:
 			if s.Live { // the view of an item lists only these
-				note = cut(note, workerNoteCap, fmt.Sprintf(" [cut; run: teuet dossier show --json %s]", id))
+				note = cut(note, workerNoteCap, fmt.Sprintf(" [cut; run: teuet dossier show --json %s]", d.ID))
 			}
 			older = append(older, note)
 		}
+	}
+	slices.SortStableFunc(said, func(a, b saidWords) int { return b.at.Compare(a.at) })
+	for _, words := range said {
+		later = append(later, words.text)
 	}
 	return later, older, nil
 }

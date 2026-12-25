@@ -3,6 +3,9 @@ package nodeagent
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -77,8 +80,17 @@ func TestDeclaredScopedCheckReusesReplayPass(t *testing.T) {
 	m.commit(t, "add a test on main", map[string]string{
 		"b/additional_test.go": "package b\nimport \"testing\"\nfunc TestAlsoDouble(t *testing.T) { if Double() != 20 { t.Fatal(Double()) } }\n",
 	})
+	plainMarker := filepath.Join(t.TempDir(), "plain-runs")
+	plainRuns := func() int {
+		t.Helper()
+		raw, err := os.ReadFile(plainMarker)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return strings.Count(string(raw), "run\n")
+	}
 	checks := []domain.Check{
-		{ID: "vet", Kind: domain.CheckProbe, Required: true, Spec: "go vet ./..."},
+		{ID: "vet", Kind: domain.CheckProbe, Required: true, Spec: fmt.Sprintf("echo run >> %q && go vet ./...", plainMarker)},
 		{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Required: true, Spec: domain.ScopedCheckSpec},
 	}
 	casRoot := t.TempDir()
@@ -102,8 +114,11 @@ func TestDeclaredScopedCheckReusesReplayPass(t *testing.T) {
 	}
 	verify := verifyBriefPayload{DeliverySHA256: hash, CommitSHA256: hash, RepoID: "repo-1", BaseRef: "refs/heads/main", Checks: checks}
 	before := execute("before-merge", domain.RunVerifier, verify)
-	if len(before.Probes) != 2 || before.Probes[1].Result != domain.VerificationPass || before.Probes[1].ScopedBase == "" {
-		t.Fatalf("pre-merge probes = %+v, want a scoped pass with a base", before.Probes)
+	if len(before.Probes) != 2 || before.Probes[0].Result != domain.VerificationPass || before.Probes[1].Result != domain.VerificationPass || before.Probes[1].ScopedBase == "" {
+		t.Fatalf("pre-merge probes = %+v, want plain and scoped passes with a base", before.Probes)
+	}
+	if plainRuns() != 1 || before.Probes[0].ReusedFrom != "" {
+		t.Fatalf("pre-merge plain runs = %d, reused_from = %q, want 1 fresh run", plainRuns(), before.Probes[0].ReusedFrom)
 	}
 	execute("merge", domain.RunMerge, mergeBatchInput{DeliverySHA256: hash, Batch: merge.Batch{
 		RepoID: "repo-1", TargetRef: "refs/heads/main", Candidates: []merge.Candidate{
@@ -111,18 +126,52 @@ func TestDeclaredScopedCheckReusesReplayPass(t *testing.T) {
 		},
 	}})
 	landed := client.recordSideEffect[len(client.recordSideEffect)-1]
-	if landed.State != domain.SideEffectCommitted || m.runs(t) != 2 {
-		t.Fatalf("merge state = %s, executions = %d, want a committed merge and two executions", landed.State, m.runs(t))
+	if landed.State != domain.SideEffectCommitted || m.runs(t) != 2 || plainRuns() != 2 {
+		t.Fatalf("merge state = %s, scoped runs = %d, plain runs = %d, want committed with 2 each", landed.State, m.runs(t), plainRuns())
 	}
 	verify.BaseRef = ""
 	verify.ScopedBase = before.Probes[1].ScopedBase
 	verify.Published = map[domain.ID]string{"repo-1": landed.ResultRef}
 	after := execute("after-merge", domain.RunVerifier, verify)
-	if len(after.Probes) != 2 || after.Probes[1].Result != domain.VerificationPass {
+	if len(after.Probes) != 2 || after.Probes[0].Result != domain.VerificationPass || after.Probes[1].Result != domain.VerificationPass {
 		t.Fatalf("post-merge probes = %+v, want two passes", after.Probes)
+	}
+	if plainRuns() != 2 || after.Probes[0].ReusedFrom == "" || after.Probes[0].ReusedFrom == before.Probes[0].EvidenceSHA256 {
+		t.Fatalf("plain runs = %d, reused_from = %q, want 2 total and reuse of the combined pass", plainRuns(), after.Probes[0].ReusedFrom)
 	}
 	probe := after.Probes[1]
 	if m.runs(t) != 2 || probe.ReusedFrom == "" || probe.ReusedFrom == before.Probes[1].EvidenceSHA256 {
 		t.Fatalf("executions = %d, reused_from = %q, want two executions total and reuse of the replay pass", m.runs(t), probe.ReusedFrom)
+	}
+
+	// Another tree runs the plain check again.
+	other := m.commit(t, "change c", map[string]string{"c/c.go": "package c\n\nfunc One() int { return 3 - 2 }\n"})
+	verify.Published = map[domain.ID]string{"repo-1": other}
+	again := execute("other-tree", domain.RunVerifier, verify)
+	if plainRuns() != 3 || again.Probes[0].Result != domain.VerificationPass || again.Probes[0].ReusedFrom != "" {
+		t.Fatalf("other tree: plain runs = %d, probe = %+v, want a fresh pass", plainRuns(), again.Probes[0])
+	}
+
+	// The combined test itself reuses a recorded pass for the same tree and text.
+	delivery2 := m.branch(t, "carol", "change b again", map[string]string{
+		"b/b.go": "package b\n\nimport \"example.invalid/m/a\"\n\nfunc Double() int { return a.Limit() + a.Limit() }\n",
+	})
+	m.commit(t, "add a note on main", map[string]string{"README.md": "notes\n"})
+	hash2 := storeCommitEnvelope(t, casRoot, delivery2)
+	replayVerify := verifyBriefPayload{
+		DeliverySHA256: hash2, CommitSHA256: hash2, RepoID: "repo-1", BaseRef: "refs/heads/main", Replay: true, Checks: checks[:1],
+	}
+	replayed := execute("replay-verify", domain.RunVerifier, replayVerify)
+	if plainRuns() != 4 || replayed.Probes[0].Result != domain.VerificationPass || replayed.Probes[0].ReusedFrom != "" {
+		t.Fatalf("replay verify: plain runs = %d, probe = %+v, want 4th run fresh", plainRuns(), replayed.Probes[0])
+	}
+	execute("merge-2", domain.RunMerge, mergeBatchInput{DeliverySHA256: hash2, Batch: merge.Batch{
+		RepoID: "repo-1", TargetRef: "refs/heads/main", Candidates: []merge.Candidate{
+			{DossierID: "carol", RunID: "worker", IntentRev: 1, Branch: "fleet/carol", Checks: checks[:1]},
+		},
+	}})
+	landed2 := client.recordSideEffect[len(client.recordSideEffect)-1]
+	if landed2.State != domain.SideEffectCommitted || plainRuns() != 4 {
+		t.Fatalf("second merge: state = %s, plain runs = %d, want committed without re-running plain check", landed2.State, plainRuns())
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/store"
@@ -410,6 +411,9 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 		}
 		c.mark = mark
 		c.answer = grant
+		if req.Option == "continue" {
+			c.said = redact(strings.TrimSpace(req.Reason))
+		}
 		var option *string
 		if req.Option != "" {
 			option = &req.Option
@@ -780,6 +784,9 @@ func (c command) recordClosedAsk(ask domain.Ask, state domain.AskState, option *
 		ev.Detail.ReasonCode = delegatedAnswerCode
 		ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, c.answer.grant)
 		ev.Detail.Changes, _ = fieldChange[any](nil, "reason", nil, c.answer.reason)
+	}
+	if c.said != "" && state == domain.AskAnswered {
+		ev.Detail.Changes = append(ev.Detail.Changes, commentField(dispatch.ContinueReasonField, c.said))
 	}
 	if c.work != nil && state == domain.AskAnswered {
 		ev.Detail.Changes = append(ev.Detail.Changes, c.work.changes...)

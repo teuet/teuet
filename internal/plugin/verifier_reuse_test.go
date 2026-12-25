@@ -113,6 +113,19 @@ func TestProbeResultReusedForSameTreeAndCommand(t *testing.T) {
 	if got := readCounter(t, otherCounter); got != 1 {
 		t.Fatalf("different-command probe ran %d times, want 1", got)
 	}
+
+	if !HasPlainPass(t.Context(), casRoot, repo, "HEAD", req.Check) {
+		t.Fatal("HasPlainPass = false for a recorded plain pass, want true")
+	}
+	for _, nonPlain := range []domain.Check{
+		{ID: "fob", Kind: domain.CheckProbe, Required: true, Spec: spec, FailOnBase: true},
+		{ID: "mut", Kind: domain.CheckMutation, Required: true, Spec: spec},
+		{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Required: true, Spec: spec},
+	} {
+		if HasPlainPass(t.Context(), casRoot, repo, "HEAD", nonPlain) {
+			t.Fatalf("HasPlainPass = true for %+v, want false", nonPlain)
+		}
+	}
 }
 
 // TestFailedProbeIsNotReused proves a failed probe runs again on the same tree and command,

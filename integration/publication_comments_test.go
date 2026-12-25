@@ -31,7 +31,7 @@ func newCommentDrill(t *testing.T, optedIn bool, withL3 bool) *commentDrill {
 	f := branchFixtureWithL3(t, withL3, published("main")...)
 	f.publisher = f.registerNode("node-bob", []domain.ID{f.repo.ID})
 	d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{KRID: f.kr(), Owner: owner.ID,
-		Intent:      domain.IntentDraft{Goal: "Improve the explanation.", Acceptance: []domain.Check{{ID: "check", Kind: domain.CheckProbe, Spec: "true", Required: true}}},
+		Intent:      domain.IntentDraft{Goal: "Improve the explanation. Change no other case.", Acceptance: []domain.Check{{ID: "check", Kind: domain.CheckProbe, Spec: "true", Required: true}}},
 		RepoTargets: []domain.RepoTarget{{RepoID: f.repo.ID, PathsHint: []string{"docs/alice.md"}}},
 	})
 	check(t, err)
@@ -161,6 +161,15 @@ func (x *commentDrill) workers() int {
 // deliverRework delivers a corrected commit, has it approved and updates the open change.
 func (x *commentDrill) deliverRework(worker kernel.PullLeaseResult) domain.Hash {
 	x.t.Helper()
+	commit := x.correct(worker)
+	x.approveReview(x.node.ID, *x.lease(domain.RunReviewer).Run, commit, nil)
+	x.publish()
+	return commit
+}
+
+// correct delivers a corrected commit.
+func (x *commentDrill) correct(worker kernel.PullLeaseResult) domain.Hash {
+	x.t.Helper()
 	x.g.run("checkout", "--quiet", "--detach", x.oid)
 	check(x.t, os.WriteFile(filepath.Join(x.g.root, "docs/alice.md"), []byte("Clarified.\n"), 0o600))
 	x.g.run("add", "docs/alice.md")
@@ -170,8 +179,6 @@ func (x *commentDrill) deliverRework(worker kernel.PullLeaseResult) domain.Hash 
 	check(x.t, err)
 	x.g.run("checkout", "--quiet", "main")
 	x.receipt(x.node.ID, *worker.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{commit}, DeliverySHA256: &commit.SHA256, ChangedPaths: []string{"docs/alice.md"}})
-	x.approveReview(x.node.ID, *x.lease(domain.RunReviewer).Run, commit.SHA256, nil)
-	x.publish()
 	return commit.SHA256
 }
 
@@ -201,6 +208,44 @@ func (x *commentDrill) judge(lease kernel.PullLeaseResult, decisions map[string]
 	}
 	log := fixtureArtifact(domain.ArtifactLog, "alice reviewed the explanation")
 	return x.receipt(x.node.ID, *lease.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded, Review: &review, Artifacts: []domain.Artifact{log}})
+}
+
+// standsOverGoal checks that the author and then the reviewer get reason among the words said after the goal.
+func (x *commentDrill) standsOverGoal(reason string) {
+	x.t.Helper()
+	want := "Said after the goal was written, newest first. Where these words differ from the goal, they stand:\n- " + reason + "\n"
+	worker := x.lease(domain.RunWorker)
+	if !strings.Contains(worker.Brief, want) {
+		x.t.Errorf("the author's brief lacks the reason under its heading:\n%s", worker.Brief)
+	}
+	x.correct(worker)
+	if brief := x.lease(domain.RunReviewer).Brief; !strings.Contains(brief, want) {
+		x.t.Errorf("the reviewer's brief lacks the reason under its heading:\n%s", brief)
+	}
+}
+
+func TestContinueReasonStandsOverTheGoal(t *testing.T) {
+	t.Parallel()
+	x := newCommentDrill(t, true, true)
+	x.batch(externalComment("a", "alice", "The second case is wrong too."))
+	x.judge(x.lease(domain.RunReviewer), map[string]string{"a": "ask"})
+	const reason = "Yes, correct the other case as well."
+	x.answer(owner, "continue", reason)
+	x.standsOverGoal(reason)
+}
+
+func TestRejectReasonStandsOverTheGoal(t *testing.T) {
+	t.Parallel()
+	x := newCommentDrill(t, true, true)
+	d := x.dossier(x.item.ID)
+	const reason = "Correct the other case as well."
+	_, err := x.l0.RecordVerdict(x.ctx(), owner, kernel.VerdictRequest{
+		DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: d.Delivery.ArtifactSHA256, Decision: domain.DecisionReject,
+		Reason: reason, Provenance: domain.VerdictHuman, IdempotencyKey: "alice-rejects",
+	})
+	check(t, err)
+	x.sweep()
+	x.standsOverGoal(reason)
 }
 
 func TestPublicationComments(t *testing.T) {

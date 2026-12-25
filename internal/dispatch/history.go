@@ -28,11 +28,21 @@ const (
 		"A claim that holds and needs a change is also a finding.\n"
 )
 
-// ExtractWorkerHistory returns the finding of a reopened round and the marked blocks with the
-// item history and the open findings from a rendered worker brief, if any.
+// ExtractWorkerHistory returns the finding of a reopened round, the words said after the goal and
+// the marked blocks with the item history and the open findings from a rendered worker brief, if any.
 func ExtractWorkerHistory(brief string) string {
+	return extractBlocks(brief, [2]string{findingHead, findingTail}, [2]string{laterWordsHead, laterWordsTail},
+		[2]string{historyHead, historyTail}, [2]string{claimsHead, claimsTail})
+}
+
+// ExtractLaterWords returns the words said after the goal from a rendered brief, if any.
+func ExtractLaterWords(brief string) string {
+	return extractBlocks(brief, [2]string{laterWordsHead, laterWordsTail})
+}
+
+func extractBlocks(brief string, all ...[2]string) string {
 	var blocks string
-	for _, marks := range [][2]string{{findingHead, findingTail}, {historyHead, historyTail}, {claimsHead, claimsTail}} {
+	for _, marks := range all {
 		if _, rest, ok := strings.Cut(brief, marks[0]); ok {
 			if block, _, ok := strings.Cut(rest, marks[1]); ok {
 				blocks += marks[0] + block + marks[1]

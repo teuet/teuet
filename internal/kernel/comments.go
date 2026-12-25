@@ -341,6 +341,10 @@ func (c command) answerCommentAsk(d domain.Dossier, ask domain.Ask, option, reas
 		if er != nil {
 			return er
 		}
+		pending, _ := history.reported()
+		if err := refuseQuote(reason, pending); err != nil {
+			return err
+		}
 		history.Report.Quiet = 2
 		err = c.queueCommentReview(d, se, history)
 	case option == "ask owner":
@@ -352,7 +356,8 @@ func (c command) answerCommentAsk(d domain.Dossier, ask domain.Ask, option, reas
 }
 
 // continueComments sends the item back once, with what the review run wrote about the comments
-// it adopted or asked about and the reason of the answer, never with the comments themselves.
+// it adopted or asked about, never with the comments themselves. The brief has the reason of the
+// answer among the words said after the goal.
 func (c command) continueComments(d domain.Dossier, run domain.ID, reason string) error {
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{commentEvent}})
 	if err != nil {
@@ -383,7 +388,6 @@ func (c command) continueComments(d domain.Dossier, run domain.ID, reason string
 	}
 	answer := "The question about the comments was answered with continue."
 	if hasText(reason) {
-		reason = redact(strings.TrimSpace(reason))
 		review, err := c.tx.Run(c.ctx, run)
 		if err != nil {
 			return err
@@ -392,14 +396,23 @@ func (c command) continueComments(d domain.Dossier, run domain.ID, reason string
 		if err != nil {
 			return err
 		}
-		for _, comment := range batch.Comments {
-			if quote := strings.TrimSpace(comment.Text); quote != "" && strings.Contains(reason, quote) {
-				return invalid("give the reason in your own words without quoting the external comment")
-			}
+		if err := refuseQuote(reason, batch.Comments); err != nil {
+			return err
 		}
-		answer += " The answer decides where it differs from the lines above: " + reason
+		answer += " The reason given with it is among the words said after the goal and decides where it differs from the lines above."
 	}
 	return c.reworkComments(d, strings.Join(append(parts, answer), "\n"))
+}
+
+// refuseQuote keeps the text of outside comments out of a reason, which has authority and reaches the author.
+func refuseQuote(reason string, comments map[domain.ID]domain.PublicationComment) error {
+	reason = redact(reason) // as the recorded comments are
+	for _, comment := range comments {
+		if quote := strings.TrimSpace(comment.Text); quote != "" && strings.Contains(reason, quote) {
+			return invalid("give the reason in your own words without quoting the external comment")
+		}
+	}
+	return nil
 }
 
 func (c command) reworkComments(d domain.Dossier, request string) error {

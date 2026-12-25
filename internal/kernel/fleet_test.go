@@ -1512,6 +1512,119 @@ func TestQuotaReceiptReroutesQueuedRun(t *testing.T) {
 	}
 }
 
+func TestPoolCircuitAlertAddressedToNodeOwner(t *testing.T) {
+	ctx := t.Context()
+	hasInboxCause := func(ff *fleetFixture, member domain.ID, cause string) bool {
+		t.Helper()
+		now := unwrap(ff.svc.Now(ctx, member))(t)
+		return slices.ContainsFunc(*now.Inbox.Value, func(group domain.InboxGroup) bool {
+			return group.Addressee == member && group.RootCauseKey == cause
+		})
+	}
+
+	t.Run("node owner receives auth alert instead of item owner", func(t *testing.T) {
+		ff := newFleetFixture(t)
+		ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
+		bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+		unwrap(ff.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: owner.ID, Timezone: "UTC"}))(t)
+		unwrap(ff.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: bob.ID, Timezone: "UTC"}))(t)
+
+		bobNode := unwrap(ff.svc.RegisterNode(ctx, bob, RegisterNodeRequest{
+			ID: "node-bob", Owner: bob.ID, TokenHash: domain.SHA256Hex([]byte("node-bob-token")),
+			QuotaSharing: domain.QuotaTeamPool, AcceptFrom: []domain.ID{owner.ID, bob.ID}, Runtimes: []string{"fake"}, Capabilities: []string{"git"},
+		}))(t)
+		bobNodeAct := domain.Principal{ID: bobNode.ID, Kind: domain.PrincipalNode}
+		unwrap(ff.svc.ReportProbe(ctx, bobNodeAct, ReportProbeRequest{
+			PoolID: "pool-bob", NodeID: bobNode.ID, Runtime: "fake", Models: []string{"fake-mid"},
+			OK: true, RemainingUnits: ptr(5), CapacityUnits: ptr(10),
+		}))(t)
+
+		ff.create()
+		check(t, ff.svc.Sweep(ctx))
+		lease := unwrap(ff.svc.PullLease(ctx, bobNodeAct, PullLeaseRequest{NodeID: bobNode.ID}))(t)
+		if !lease.Leased {
+			t.Fatal("expected a run on bob's node")
+		}
+
+		ff.clock.at = ff.clock.at.Add(time.Second)
+		unwrap(ff.svc.RecordReceipt(ctx, bobNodeAct, RunReceipt{
+			RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunFailed,
+			ErrorClass: string(plugin.ErrorAuth),
+		}))(t)
+
+		open := domain.AlertOpen
+		alerts := unwrap(ff.db.tx.Alerts(ctx, &open))(t)
+		equal(t, "one open alert", len(alerts), 1)
+		equal(t, "alert kind", alerts[0].Kind, domain.AlertCredentialInvalid)
+		equal(t, "alert root cause", alerts[0].RootCauseKey, "credential_invalid:pool-bob")
+		equal(t, "alert addressee is node owner", alerts[0].Addressee, bob.ID)
+		equal(t, "node owner sees alert", hasInboxCause(ff, bob.ID, "credential_invalid:pool-bob"), true)
+		equal(t, "item owner does not see alert", hasInboxCause(ff, owner.ID, "credential_invalid:pool-bob"), false)
+	})
+
+	t.Run("falls back to item owner when node has no owner", func(t *testing.T) {
+		ff := newFleetFixture(t)
+		ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
+		unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+			PoolID: "pool-unowned", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"fake-mid"},
+			OK: true, RemainingUnits: ptr(5), CapacityUnits: ptr(10),
+		}))(t)
+
+		ff.create()
+		check(t, ff.svc.Sweep(ctx))
+		lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		if !lease.Leased {
+			t.Fatal("expected a run")
+		}
+
+		node := ff.db.tx.nodes[ff.node.ID]
+		node.Owner = ""
+		ff.db.tx.nodes[ff.node.ID] = node
+
+		ff.clock.at = ff.clock.at.Add(time.Second)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+			RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunFailed,
+			ErrorClass: string(plugin.ErrorAuth),
+		}))(t)
+
+		open := domain.AlertOpen
+		alerts := unwrap(ff.db.tx.Alerts(ctx, &open))(t)
+		equal(t, "one open alert", len(alerts), 1)
+		equal(t, "fallback addressee is item owner", alerts[0].Addressee, owner.ID)
+	})
+
+	t.Run("same owner keeps one alert per account", func(t *testing.T) {
+		ff := newFleetFixture(t)
+		ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
+		unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+			PoolID: "pool-same", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"fake-mid"},
+			OK: true, RemainingUnits: ptr(5), CapacityUnits: ptr(10),
+		}))(t)
+
+		ff.create()
+		check(t, ff.svc.Sweep(ctx))
+		lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		if !lease.Leased {
+			t.Fatal("expected a run")
+		}
+
+		ff.clock.at = ff.clock.at.Add(time.Second)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+			RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunFailed,
+			ErrorClass: string(plugin.ErrorAuth),
+		}))(t)
+		unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+			PoolID: "pool-same", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"fake-mid"},
+			OK: false, ErrorClass: string(plugin.ErrorAuth),
+		}))(t)
+
+		open := domain.AlertOpen
+		alerts := unwrap(ff.db.tx.Alerts(ctx, &open))(t)
+		equal(t, "still one open alert", len(alerts), 1)
+		equal(t, "alert addressee", alerts[0].Addressee, owner.ID)
+	})
+}
+
 // Live regression: codex hit its usage limit, yet the next periodic pool probe (codex's
 // probe is a login check that cannot read quota) closed the circuit, so L0 kept routing
 // worker and auditor runs to the exhausted pool for an hour. The circuit must hold until

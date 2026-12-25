@@ -577,6 +577,10 @@ const ProbeFailureField = "failure"
 // ScopedBaseField names the base snapshot used to select the affected Go packages.
 const ScopedBaseField = "scoped_base"
 
+// NodeProcessField names the run.leased change that records that the node process whose heartbeat
+// L0 holds pulled the run, not another holder of the node's token (SPEC §4.4).
+const NodeProcessField = "node_process"
+
 const EventHostedTokenUsage EventKind = "hosted_l3.token_usage"
 
 type EventDetail struct {
