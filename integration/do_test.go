@@ -70,8 +70,14 @@ reviewer)
     ;;
 esac
 `), 0o700))
+	for _, tool := range []string{"git", "go"} {
+		if p, err := exec.LookPath(tool); err == nil {
+			check(t, os.Symlink(p, filepath.Join(commands, tool)))
+		}
+	}
+	path := strings.Join([]string{commands, "/usr/bin", "/bin"}, string(os.PathListSeparator))
 	return doFixture{bin, home, append(os.Environ(), "HOME="+home, "USER=alice",
-		"PATH="+commands+string(os.PathListSeparator)+os.Getenv("PATH"), "TEUET_FAKE_SCRIPT="+script,
+		"PATH="+path, "TEUET_FAKE_SCRIPT="+script,
 		"TEUET_FAKE_REMAINING_UNITS=100", "TEUET_FAKE_CAPACITY_UNITS=100")}
 }
 

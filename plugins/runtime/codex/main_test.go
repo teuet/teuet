@@ -304,6 +304,9 @@ func TestCodexArgsSkipGitRepoCheck(t *testing.T) {
 }
 
 func TestCodexResumeArgvAcceptedByCLI(t *testing.T) {
+	if os.Getenv("TEUET_LIVE_CLI_TESTS") != "1" {
+		t.Skip("set TEUET_LIVE_CLI_TESTS=1 to check argv against the installed codex CLI")
+	}
 	bin, err := exec.LookPath("codex")
 	if err != nil {
 		t.Skip("codex CLI not installed; skipping live argv acceptance check")

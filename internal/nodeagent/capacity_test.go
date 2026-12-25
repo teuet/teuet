@@ -340,10 +340,11 @@ func TestAutomaticConcurrencyMemoryPoolAndCPUCap(t *testing.T) {
 			{Leased: true, Run: &domain.Run{ID: "run-1", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker, Runtime: "alice", PoolID: "pool-alice", LeaseEpoch: 1}},
 		}}
 		ag := New(Config{
-			NodeID: "node-alice", HeartbeatInterval: 5 * time.Millisecond, PollInterval: 5 * time.Millisecond,
+			NodeID: "node-alice", StateDir: t.TempDir(), HeartbeatInterval: 5 * time.Millisecond, PollInterval: 5 * time.Millisecond,
 			NodeConfig: NodeConfig{HostL3: &HostL3Spec{Member: "alice", Runtime: "claude"}},
 		}, client, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
-		ag.hostL3.brief, ag.hostL3.journal = nil, nil
+		ag.hostL3.brief, ag.hostL3.journal, ag.hostL3.probe = nil, nil, nil
+		ag.hostL3.launchOverride = func(context.Context, string) error { return nil }
 		ag.hostL3.aliveOverride = func() bool { return true }
 
 		ctx, cancel := context.WithCancel(t.Context())
