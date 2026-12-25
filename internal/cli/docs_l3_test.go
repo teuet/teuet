@@ -13,6 +13,14 @@ func TestL3DocsCommandsParse(t *testing.T) {
 		sub, args := splitRootAndSub(tokenizeShellWords(command))
 		var err error
 		switch sub {
+		case "join":
+			replaced := slices.Clone(args)
+			for i, a := range replaced {
+				if a == "$server" {
+					replaced[i] = "https://team.invalid"
+				}
+			}
+			_, err = parseJoinArgs(replaced)
 		case "node run":
 			cfg, parseErr := parseNodeRunArgs(args)
 			if parseErr != nil {

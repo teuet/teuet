@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/store"
 )
 
 // joinDiscover returns a discovery fake whose result for each candidate comes from outcome.
@@ -454,5 +456,120 @@ func TestJoinOnServerNamesOwnHome(t *testing.T) {
 	code := runCLI(t.Context(), args, &stdout, &stderr, nil, watchDeps{}, nil)
 	if code == 0 || !strings.Contains(stderr.String(), errWriterActive.Error()) || !strings.Contains(stderr.String(), "teuet --home <dir> join") {
 		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
+	}
+}
+
+// TestJoinSecondHomeUsesOwnTokenAndRefusalExplainsWhy walks through the documented flow:
+// invitation for the first home, refusal with reason and cleanup on a second invitation,
+// and success on the second home with the member's own human.token.
+func TestJoinSecondHomeUsesOwnTokenAndRefusalExplainsWhy(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenSQLite(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	svc := kernel.New(db, fixedClock{}, localIDs{owner: bob.ID}, kernel.Config{}, nil, nil)
+	srv, err := api.NewServer(api.Config{Service: svc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServer := httptest.NewServer(srv.Handler(api.TransportHTTP))
+	defer httpServer.Close()
+
+	mintInvite := func() string {
+		t.Helper()
+		raw, hash, err := api.GenerateToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.IssueToken(ctx, bob, kernel.IssueTokenRequest{
+			Principal: bob, Owner: "alice", TokenHash: hash, Scope: domain.TokenScope{InviteOnly: true},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return joinTokenFile(t, raw)
+	}
+	discover := joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
+		return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
+	})
+
+	// First home joins with an invitation.
+	home1 := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	args1 := []string{"--home", home1, "join", httpServer.URL, "--no-service",
+		"--token-file", mintInvite(), "--member", "alice", "--runtime", "qualified=fake", "--text"}
+	if code := runCLI(ctx, args1, &stdout, &stderr, dialCommand, watchDeps{}, discover); code != 0 {
+		t.Fatalf("first join exit=%d stderr=%s", code, &stderr)
+	}
+	profile1, err := readRemote(home1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	humanToken := joinedTokenPath(home1, profile1.TokenDir, domain.PrincipalHuman)
+
+	// Second home with a fresh invitation is refused with the reason and what to do,
+	// and leaves no staged join-pending behind.
+	home2 := t.TempDir()
+	stdout.Reset()
+	stderr.Reset()
+	args2Invite := []string{"--home", home2, "join", httpServer.URL, "--no-service",
+		"--token-file", mintInvite(), "--member", "alice", "--runtime", "qualified=fake", "--text"}
+	if code := runCLI(ctx, args2Invite, &stdout, &stderr, dialCommand, watchDeps{}, discover); code == 0 {
+		t.Fatalf("second join with invite unexpectedly succeeded: stdout=%s", &stdout)
+	}
+	msg := stderr.String()
+	for _, want := range []string{"join refused", "already a member", "human.token", "--token-file"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("refusal message missing %q:\n%s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "Run `teuet join` again with the same invitation") {
+		t.Fatalf("refusal message still suggests repeating the invitation:\n%s", msg)
+	}
+	if _, err := os.Stat(filepath.Join(home2, pendingJoin)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused join left %s behind (err=%v)", pendingJoin, err)
+	}
+
+	// Second home succeeds immediately with alice's own human.token from home1.
+	stdout.Reset()
+	stderr.Reset()
+	args2Own := []string{"--home", home2, "join", httpServer.URL, "--no-service",
+		"--token-file", humanToken, "--member", "alice", "--runtime", "qualified=fake", "--text"}
+	if code := runCLI(ctx, args2Own, &stdout, &stderr, dialCommand, watchDeps{}, discover); code != 0 {
+		t.Fatalf("second join with human.token exit=%d stderr=%s", code, &stderr)
+	}
+	profile2, err := readRemote(home2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profile2.MemberID != "alice" || profile2.NodeID == "" || profile2.NodeID == profile1.NodeID {
+		t.Fatalf("second profile = %+v (first was %+v)", profile2, profile1)
+	}
+}
+
+// TestJoinLostAnswerKeepsPendingAndSuggestsRetry verifies that when the server's answer is lost
+// (not an explicit refusal), join keeps join-pending and tells the user to repeat the invitation.
+func TestJoinLostAnswerKeepsPendingAndSuggestsRetry(t *testing.T) {
+	home := t.TempDir()
+	fake := &teamClientFake{join: func(kernel.JoinRequest) (kernel.JoinResult, error) {
+		return kernel.JoinResult{}, errors.New("connection reset by peer")
+	}}
+	dial := func(api.ClientConfig) (commandClient, error) { return fake, nil }
+	discover := joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
+		return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
+	})
+	var stdout, stderr bytes.Buffer
+	args := []string{"--home", home, "join", "https://team.invalid", "--no-service",
+		"--token-file", joinTokenFile(t, "invite-fixture"), "--member", "alice", "--runtime", "qualified=fake"}
+	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code == 0 {
+		t.Fatalf("join succeeded despite transport error")
+	}
+	if !strings.Contains(stderr.String(), "join was not confirmed. Run `teuet join` again with the same invitation") {
+		t.Fatalf("lost answer stderr = %q", stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, pendingJoin, remoteName)); err != nil {
+		t.Fatalf("lost answer should keep %s for retry: %v", pendingJoin, err)
 	}
 }

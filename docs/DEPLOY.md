@@ -186,9 +186,16 @@ teuet join https://fleet.example.com --token-file invite.token --member alice --
   --repo REPO_ID=/path/to/checkout --runtime claude=teuet-runtime-claude
 ```
 
-For a second profile, mint a fresh invitation and join with a separate
-`--home`. Use that same `--home` with `teuet node run`, `teuet node doctor`
-and `teuet node service install|status|uninstall`.
+For a second profile of an existing member, join with a separate `--home` using
+that member's own `human.token` from the first join (see
+[Joined credentials](#joined-credentials)); invitations are only for new members.
+Use that same `--home` with `teuet node run`, `teuet node doctor` and
+`teuet node service install|status|uninstall`.
+
+```sh
+teuet --home /path/to/second-home join https://fleet.example.com \
+  --token-file /path/to/human.token --member alice --no-service
+```
 
 Before (or instead of) `node run`, `teuet node doctor --node NODE_ID` checks
 this machine's own environment — `node.json`, PATH tools, a short-enough
