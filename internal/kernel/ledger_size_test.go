@@ -138,7 +138,21 @@ func TestAuditBriefIsTheSameAfterQuotaFailover(t *testing.T) {
 				return err
 			}
 		}
-		return nil
+		art := domain.Artifact{
+			SHA256: domain.SHA256Hex([]byte("delivery-" + string(d.ID))), Type: domain.ArtifactCommit,
+			SchemaVer: 1, CASRef: "cas://delivery-" + string(d.ID), Size: 16, RetentionClass: "standard",
+			SecretScan: domain.ScanClean,
+		}
+		if err := tx.InsertArtifact(ctx, art, c.event(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(art.SHA256), &d.ID)); err != nil {
+			return err
+		}
+		prevRev := d.Rev
+		d.Rev++
+		d.State = domain.DossierDelivered
+		d.Delivery = &domain.Delivery{ArtifactSHA256: art.SHA256, IntentRev: d.Intent.Rev, DeliveredAt: f.clock.at}
+		ev := c.event(domain.EventDossierStateChanged, domain.EntityDossier, d.ID, &d.ID)
+		ev.DossierRev = &d.Rev
+		return tx.UpdateDossier(ctx, prevRev, d, ev)
 	}))
 	check(t, f.svc.Sweep(ctx))
 	pullAuditor := func(node domain.Principal) PullLeaseResult {

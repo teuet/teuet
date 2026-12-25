@@ -20,7 +20,7 @@ import (
 const maxBriefRecentEvents = 20
 
 // SelectTriggers evaluates SPEC §5.2 event-driven triggers in priority order
-// (second_rework -> budget_50 -> delivered -> random_sample) with provenance=audit
+// (budget_50 -> delivered -> random_sample) with provenance=audit
 // anti-oscillation (§5.4), returning bounded auditor context briefs (§1.4).
 func (e *engine) SelectTriggers(ctx context.Context, r store.Reader, now time.Time) ([]AuditTrigger, error) {
 	if err := ctx.Err(); err != nil {
@@ -86,7 +86,7 @@ func (e *engine) SelectTriggers(ctx context.Context, r store.Reader, now time.Ti
 		}
 	}
 
-	// Strict priority order: 1=second_rework, 2=budget_50, 3=delivered, 4=random_sample.
+	// Strict priority order: 1=budget_50, 2=delivered, 3=random_sample.
 	slices.SortFunc(candidates, func(a, b AuditTrigger) int {
 		return cmp.Or(cmp.Compare(a.Priority, b.Priority), cmp.Compare(a.DossierID, b.DossierID))
 	})
@@ -131,25 +131,7 @@ func evaluateDossierTrigger(
 	budgetRatio, dimension := budget.Utilization(d.Budget)
 	inExecution := d.State == domain.DossierOpen || d.State == domain.DossierRunning
 
-	// Priority 1: second_rework
-	if inExecution && domain.ReworkAttempts(d) >= 2 {
-		refs := []string{
-			"trigger:" + string(domain.TriggerSecondRework),
-			"dossier:" + string(d.ID),
-			fmt.Sprintf("intent_rev:%d", d.Intent.Rev),
-			fmt.Sprintf("rework:%d", domain.ReworkAttempts(d)),
-		}
-		evHash := domain.EvidenceSetHash(refs)
-		var since *time.Time
-		if latestExec != nil && latestExec.QueuedAt.After(time.Time{}) {
-			since = &latestExec.QueuedAt
-		}
-		if !alreadyAudited(dRuns, domain.TriggerSecondRework, d.Intent.Rev, since) && !evidenceAlreadyFound(dFindings, evHash, "") {
-			return trigger(domain.TriggerSecondRework, 1, evHash)
-		}
-	}
-
-	// Priority 2: budget_50
+	// Priority 1: budget_50
 	if inExecution && dimension != "" && budgetRatio >= auditBudgetTrigger {
 		evHash := domain.EvidenceSetHash([]string{
 			"trigger:" + string(domain.TriggerBudget50),
@@ -157,11 +139,11 @@ func evaluateDossierTrigger(
 			fmt.Sprintf("intent_rev:%d", d.Intent.Rev),
 		})
 		if !alreadyAudited(dRuns, domain.TriggerBudget50, d.Intent.Rev, nil) && !evidenceAlreadyFound(dFindings, evHash, "") {
-			return trigger(domain.TriggerBudget50, 2, evHash)
+			return trigger(domain.TriggerBudget50, 1, evHash)
 		}
 	}
 
-	// Priority 3: delivered. When the intent has a required probe/mutation check, the auditor is
+	// Priority 2: delivered. When the intent has a required probe/mutation check, the auditor is
 	// scheduled only once the verifier has reported its first result for this delivery, never in
 	// parallel with it: a brief built before any probe result exists has nothing to judge
 	// acceptance against, and acceptance is L0's call from probe results, not the auditor's.
@@ -170,11 +152,11 @@ func evaluateDossierTrigger(
 		evHash := domain.EvidenceSetHash([]string{string(d.Delivery.ArtifactSHA256)})
 		if !alreadyAudited(dRuns, domain.TriggerDelivered, d.Delivery.IntentRev, &d.Delivery.DeliveredAt) &&
 			!evidenceAlreadyFound(dFindings, evHash, string(d.Delivery.ArtifactSHA256)) {
-			return trigger(domain.TriggerDelivered, 3, evHash)
+			return trigger(domain.TriggerDelivered, 2, evHash)
 		}
 	}
 
-	// Priority 4: random_sample (5%/day deterministic over active dossiers)
+	// Priority 3: random_sample (5%/day deterministic over active dossiers)
 	if deterministicAuditSample(d.ID, dayKey) < AuditRandomSampleRate {
 		evHash := domain.EvidenceSetHash([]string{
 			"trigger:" + string(domain.TriggerRandomSample),
@@ -182,7 +164,7 @@ func evaluateDossierTrigger(
 			dayKey,
 		})
 		if !alreadyAuditedOnDay(dRuns, dayKey) && !evidenceAlreadyFound(dFindings, evHash, "") {
-			return trigger(domain.TriggerRandomSample, 4, evHash)
+			return trigger(domain.TriggerRandomSample, 3, evHash)
 		}
 	}
 

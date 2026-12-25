@@ -57,7 +57,7 @@ func seedAuditEvolution(t *testing.T, db Database, now time.Time) (domain.Dossie
 		IntentRev:            1,
 		ReservedCost:         0.2,
 		QueuedAt:             now,
-		TriggerKind:          string(domain.TriggerSecondRework),
+		TriggerKind:          "second_rework",
 	}.Classified()
 	must(t, db.Update(ctx, func(tx Tx) error {
 		must(t, tx.UpsertPool(ctx, pool, event("ev-m2-pool", domain.EventPoolProbeRecorded, domain.EntityPool, pool.ID)))

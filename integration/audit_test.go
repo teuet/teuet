@@ -51,11 +51,6 @@ func TestM2AuditorPreemptsScopeDrift(t *testing.T) {
 	f.advance(100 * time.Second) // half the wall-time cap: budget_50 (cost never triggers it)
 	f.succeed("worker-node", worker, []domain.Artifact{plan}, nil, nil, 20)
 	d = f.dossier(d.ID)
-	d.ReworkCount = 2
-	d.Attempts = append(d.Attempts,
-		domain.Attempt{AttemptNo: len(d.Attempts) + 1, IntentRev: d.Intent.Rev, CountsAgainstBudget: true},
-		domain.Attempt{AttemptNo: len(d.Attempts) + 2, IntentRev: d.Intent.Rev, CountsAgainstBudget: true})
-	d = f.recordSnapshot(d)
 	if brief := f.auditTrigger(d.ID).ContextBrief; !strings.Contains(brief, prompt) {
 		t.Fatalf("an active lens is missing from the brief: %s", brief)
 	}
@@ -77,7 +72,7 @@ func TestM2AuditorPreemptsScopeDrift(t *testing.T) {
 
 	f.sweep()
 	auditor := f.queuedRun(&d.ID, domain.RunAuditor, false)
-	equal(t, "persisted trigger", auditor.TriggerKind, string(domain.TriggerSecondRework))
+	equal(t, "persisted trigger", auditor.TriggerKind, string(domain.TriggerBudget50))
 	worked, err := agent.RunOnce(f.ctx())
 	check(t, err)
 	equal(t, "auditor executed", worked, true)
@@ -112,7 +107,6 @@ func TestM2AuditorPreemptsScopeDrift(t *testing.T) {
 	equal(t, "finding contains replay recommendation", finding.RecommendedAction, draft.RecommendedAction)
 	equal(t, "finding is attached to auditor run", finding.AuditorRunID, auditor.ID)
 
-	equal(t, "budget trigger remains eligible before audit rework", f.auditTrigger(d.ID).Kind, domain.TriggerBudget50)
 	f.advance(time.Minute)
 	_, err = f.l0.DecideFinding(f.ctx(), owner, kernel.DecideFindingRequest{FindingID: finding.ID, Action: domain.FindingAcknowledged})
 	check(t, err)
@@ -126,6 +120,8 @@ func TestM2AuditorPreemptsScopeDrift(t *testing.T) {
 	}) {
 		t.Fatal("finding decision did not schedule audit-provenance rework")
 	}
+	// Delivering from an audit-provenance rework cycle must not trigger another audit.
+	f.delivered(f.dossier(d.ID), domain.DossierDelivered)
 	equal(t, "audit-provenance rework suppressed further audit", f.auditTrigger(d.ID).DossierID, "")
 
 	current := f.dossier(d.ID)

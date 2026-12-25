@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -96,4 +97,47 @@ func TestReworkLimitPerGoalRevision(t *testing.T) {
 	equal(t, "deliveries shown", view.Deliveries, 4)
 	equal(t, "goal revisions shown", view.GoalRevisions, 1)
 	equal(t, "stored count keeps its meaning", view.Dossier.ReworkCount, 4)
+}
+
+func TestSecondReworkDoesNotQueueAuditUntilDelivery(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	svc := ff.svc.(*service)
+	svc.cfg.Audit = audit.New(ff.ids)
+	svc.cfg.Dispatch = dispatch.New(ff.ids)
+	unwrap(svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+		PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", OK: true,
+		ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}},
+	}))(t)
+	d := ff.create()
+	deliver, reject, _ := ff.reworkRounds(t, d)
+
+	sweepAudits := func() []string {
+		t.Helper()
+		check(t, svc.Sweep(ctx))
+		view := unwrap(svc.DossierView(ctx, d.ID))(t)
+		var kinds []string
+		for _, run := range view.Runs {
+			if run.Role == domain.RunAuditor {
+				kinds = append(kinds, run.TriggerKind)
+			}
+		}
+		return kinds
+	}
+
+	for round := 1; round <= 2; round++ {
+		// Reject each intermediate delivery before the next sweep can audit it.
+		deliver()
+		reject()
+		equal(t, "counted reworks", domain.ReworkAttempts(ff.dossier(d.ID)), round)
+		if kinds := sweepAudits(); len(kinds) != 0 {
+			t.Fatalf("rework %d queued audits %v, want none", round, kinds)
+		}
+	}
+	deliver()
+	equal(t, "state after delivery", ff.dossier(d.ID).State, domain.DossierDelivered)
+	kinds := sweepAudits()
+	if len(kinds) != 1 || kinds[0] != string(domain.TriggerDelivered) {
+		t.Fatalf("final delivery queued audits %v, want [delivered]", kinds)
+	}
 }

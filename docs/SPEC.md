@@ -621,7 +621,7 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 ### 5.2 Auditor
 - An auditor is a run that only reads, preferably on another vendor than the work it audits.
 - It judges **process semantics only**: deviation from OKR or intent, over-building, misprioritization. It does not review code and MUST NOT duplicate detector checks.
-- **Triggers**, in priority order: the second rework begins; the item crosses 50% of its token or wall-time cap; it enters `delivered`; a random sample of active items (default **5%** per day).
+- **Triggers**, in priority order: the item crosses 50% of its token or wall-time cap; it enters `delivered`; a random sample of active items (default **5%** per day).
 - Auditors MUST NOT steer L1/L2.
 
 ### 5.3 Finding lifecycle

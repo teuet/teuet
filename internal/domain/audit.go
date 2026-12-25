@@ -45,11 +45,10 @@ func (c AuditCategory) Valid() bool {
 }
 
 // AuditTriggerKind names the event-driven conditions that may schedule an auditor run (SPEC §5.2, §6.10).
-// Priority order under budget pressure: second_rework -> budget_50 -> delivered -> random_sample.
+// Priority order under budget pressure: budget_50 -> delivered -> random_sample.
 type AuditTriggerKind string
 
 const (
-	TriggerSecondRework AuditTriggerKind = "second_rework"
 	TriggerBudget50     AuditTriggerKind = "budget_50"
 	TriggerDelivered    AuditTriggerKind = "delivered"
 	TriggerRandomSample AuditTriggerKind = "random_sample"
