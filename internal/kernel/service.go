@@ -155,13 +155,17 @@ func authenticated(actor domain.Principal) bool {
 
 func invalid(reason string) error { return fmt.Errorf("%w: %s", ErrInvalid, reason) }
 
+// bySupervisor reports a write using the member's human credential with a proven supervisor session.
+func (c command) bySupervisor() bool {
+	return c.actor.Kind == domain.PrincipalHuman && c.planner != nil && c.planner.ProofHash != ""
+}
+
 func (c command) event(kind domain.EventKind, entity domain.EntityKind, id domain.ID, dossier *domain.ID) domain.AuditRow {
 	ev := domain.AuditRow{
 		EventID: c.s.ids.NewID(), Kind: kind, EntityKind: entity, EntityID: id,
 		DossierID: dossier, Actor: c.actor, At: c.at,
 	}
-	// Only a proven session leaves a proof digest on the planner lease.
-	ev.Detail.BySupervisor = c.actor.Kind == domain.PrincipalHuman && c.planner != nil && c.planner.ProofHash != ""
+	ev.Detail.BySupervisor = c.bySupervisor()
 	if c.relay != nil && (entity == domain.EntityObjective || entity == domain.EntityKeyResult) {
 		relay := *c.relay
 		ev.Detail.Relay = &relay

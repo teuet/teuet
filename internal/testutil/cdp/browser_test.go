@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -78,10 +79,18 @@ func TestBrowserIsReused(t *testing.T) {
 
 type probeTB struct {
 	testing.TB
+	name     string
 	mu       sync.Mutex
 	failed   bool
 	logs     []string
 	cleanups []func()
+}
+
+func (p *probeTB) Name() string {
+	if p.name != "" {
+		return p.name
+	}
+	return p.TB.Name()
 }
 
 func (p *probeTB) Helper() {}
@@ -276,5 +285,105 @@ func TestWrongPageFailsWithoutBrowserBlame(t *testing.T) {
 	}
 	if strings.Contains(msg, "browser died") || strings.Contains(msg, "browser failed to start") {
 		t.Fatalf("wrong page blamed browser: %s", msg)
+	}
+}
+
+func withBrowserSlots(t *testing.T, limit int, timeout time.Duration) {
+	t.Helper()
+	slotsMu.Lock()
+	prevSlots := browserSlots
+	prevTimeout := slotWaitTimeout
+	browserSlots = make(chan struct{}, limit)
+	slotWaitTimeout = timeout
+	slotsMu.Unlock()
+	t.Cleanup(func() {
+		slotsMu.Lock()
+		browserSlots = prevSlots
+		slotWaitTimeout = prevTimeout
+		slotsMu.Unlock()
+	})
+}
+
+func TestSecondBrowserInSameTestOrSubtestFailsInsteadOfDeadlocking(t *testing.T) {
+	const childEnv = "TEUET_CDP_TEST_PARALLEL_CHILD"
+	bin := RequireChromium(t)
+	if os.Getenv(childEnv) == "1" {
+		t.Cleanup(drainIdleBrowsers)
+		t.Run("peers", func(t *testing.T) {
+			withBrowserSlots(t, 2, 5*time.Second)
+			var started sync.WaitGroup
+			started.Add(2)
+			for _, name := range []string{"first", "second"} {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					func() {
+						defer started.Done()
+						Start(t, t.Context(), bin)
+					}()
+					started.Wait()
+					Start(t, t.Context(), bin)
+				})
+			}
+		})
+		t.Run("parent", func(t *testing.T) {
+			withBrowserSlots(t, 1, 5*time.Second)
+			Start(t, t.Context(), bin)
+			t.Run("child", func(t *testing.T) {
+				t.Parallel()
+				Start(t, t.Context(), bin)
+			})
+		})
+		return
+	}
+
+	// Use a separate test process so real subtests can fail and share a small parallel limit.
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.parallel=2")
+	cmd.Env = append(os.Environ(), childEnv+"=1")
+	output, err := cmd.CombinedOutput()
+	if status, ok := err.(*exec.ExitError); !ok || status.ExitCode() != 1 {
+		t.Fatalf("expected test failures, got %v:\n%s", err, output)
+	}
+	for _, want := range []string{
+		t.Name() + "/peers/first already holds an open browser",
+		t.Name() + "/peers/second already holds an open browser",
+		"subtest " + t.Name() + "/parent/child cannot start a browser while parent " + t.Name() + "/parent holds one",
+	} {
+		if !strings.Contains(string(output), want) {
+			t.Fatalf("missing failure %q:\n%s", want, output)
+		}
+	}
+}
+
+func TestBrowserSlotWaitTimesOutWithTestName(t *testing.T) {
+	bin := RequireChromium(t)
+	drainIdleBrowsers()
+	withBrowserSlots(t, 1, 150*time.Millisecond)
+
+	holder := &probeTB{TB: t, name: "TestHolder"}
+	defer holder.runCleanups()
+	_ = Start(holder, t.Context(), bin)
+
+	waiter := &probeTB{TB: t, name: "TestWaiter/blocked"}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer waiter.runCleanups()
+		_ = Start(waiter, t.Context(), bin)
+	}()
+	<-done
+
+	if !waiter.Failed() {
+		t.Fatal("expected blocked waiter to fail after bounded slot wait")
+	}
+	msg := strings.Join(waiter.logs, "\n")
+	for _, want := range []string{"browser failed to start", "TestWaiter/blocked", "browser slot"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("slot timeout message %q missing %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "timed out waiting for") {
+		t.Fatalf("slot timeout misreported as page timeout: %s", msg)
 	}
 }

@@ -295,7 +295,7 @@ func TestL3WaitSummaryContentsAndRestartCursor(t *testing.T) {
 				},
 			},
 			{
-				EventID: f.ids.NewID(), At: now, Actor: domain.Principal{ID: "alice", Kind: domain.PrincipalL3}, Kind: domain.EventDossierSteered,
+				EventID: f.ids.NewID(), At: now, Actor: domain.Principal{ID: "bob", Kind: domain.PrincipalL3}, Kind: domain.EventDossierSteered,
 				EntityKind: domain.EntityDossier, EntityID: dRoute.ID, DossierID: &dRoute.ID,
 				Detail: domain.EventDetail{
 					ReasonCode: "route",
@@ -495,12 +495,17 @@ func TestL3WaitKRCompletionOtherOwnerAndAwaited(t *testing.T) {
 		if res.TimedOut || res.Count == 0 {
 			t.Fatalf("expected alice to wake when bob closed the last item in alice's KR, got %+v", res)
 		}
-		if !strings.Contains(strings.Join(res.Summary, "\n"), "key result closed:") {
-			t.Fatalf("summary missing key result closed line: %+v", res.Summary)
+		if !slices.ContainsFunc(res.Status, func(line domain.StatusLine) bool {
+			return line.Ref == bobItem.KRID && line.Why == "kr_landed" && line.Next == "close"
+		}) {
+			t.Fatalf("wake missing the Key Result close row: status=%+v summary=%+v", res.Status, res.Summary)
+		}
+		if strings.Contains(strings.Join(res.Summary, "\n"), "key result closed:") {
+			t.Fatalf("summary reports the Key Result as closed: %+v", res.Summary)
 		}
 	})
 
-	t.Run("awaited_last_item_reports_kr_closed", func(t *testing.T) {
+	t.Run("awaited_last_item_offers_kr_close", func(t *testing.T) {
 		f := newFixture(t)
 		d := f.create()
 		unwrap(f.svc.AwaitDossier(ctx, owner, d.ID))(t)
@@ -512,11 +517,13 @@ func TestL3WaitKRCompletionOtherOwnerAndAwaited(t *testing.T) {
 		if res.TimedOut || res.Count == 0 {
 			t.Fatalf("expected wake when awaited final item closed, got %+v", res)
 		}
-		joined := strings.Join(res.Summary, "\n")
-		for _, want := range []string{"awaited:", "key result closed:"} {
-			if !strings.Contains(joined, want) {
-				t.Fatalf("summary missing %q:\n%s", want, joined)
-			}
+		if !strings.Contains(strings.Join(res.Summary, "\n"), "awaited:") {
+			t.Fatalf("summary missing the awaited item: %+v", res.Summary)
+		}
+		if !slices.ContainsFunc(res.Status, func(line domain.StatusLine) bool {
+			return line.Ref == d.KRID && line.Why == "kr_landed" && line.Next == "close"
+		}) {
+			t.Fatalf("wake missing the Key Result close row: status=%+v summary=%+v", res.Status, res.Summary)
 		}
 	})
 }
@@ -1144,6 +1151,113 @@ func TestL3WaitSecondRefusalReturnsAtOnce(t *testing.T) {
 	d = f.dossier(d.ID)
 	f.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Another goal"}})
 	equal(t, "first refusal of a new goal", refuse(), 0)
+}
+
+func TestL3WaitDoesNotRepeatOpenDecisionOnTokensOrOwnActs(t *testing.T) {
+	f, ctx := newFixture(t), t.Context()
+	f.svc.(*service).steering = steer.New(f.ids)
+	supervisor := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
+	d := f.create()
+
+	// Record a worker run so supervisor token share is measurable.
+	runID, at := f.ids.NewID(), f.clock.at
+	put(&f.db.tx.runs, runID, domain.Run{
+		ID: runID, DossierID: &d.ID, Role: domain.RunWorker, IntentRev: 1, LeaseEpoch: 1, NodeID: "node",
+		QueuedAt: at, LeasedAt: &at, EndedAt: &at, Outcome: new(domain.RunSucceeded), Tokens: new(int64(1000)),
+	})
+
+	// 1. Open one Ask: WaitInbox delivers the open decision once.
+	cursor := waitCursor(t, f)
+	req1 := askRequest(d)
+	req1.TimeoutDefault = domain.TimeoutKeepWaiting
+	ask1 := unwrap(f.svc.OpenAsk(ctx, owner, req1))(t)
+	first := unwrap(f.svc.WaitInbox(ctx, supervisor, WaitInboxRequest{Cursor: cursor}))(t)
+	equal(t, "first wake count", first.Count, 1)
+	cursor = first.Cursor
+
+	// 2. Grow supervisor tokens past 30% (150%, 545%, 653%) and sweep: share stays visible, no wake.
+	var seen []domain.HostedUsageReading
+	var total int64
+	growTokens := func(delta int64) {
+		t.Helper()
+		f.clock.at = f.clock.at.Add(time.Minute)
+		total += delta
+		seen = unwrap(write(ctx, f.svc.(*service), l0, func(c command) ([]domain.HostedUsageReading, error) {
+			return c.recordHostedUsage(domain.HostedL3Report{MemberID: owner.ID,
+				Usage: []domain.HostedTokenUsage{{Session: "sup-1", Tokens: new(total)}}}, seen)
+		}))(t)
+		f.clock.at = f.clock.at.Add(time.Hour)
+		check(t, f.svc.Sweep(ctx))
+	}
+	growTokens(1000) // baseline reading
+	for _, delta := range []int64{1500, 3950, 1080} {
+		check(t, f.svc.RecordItemRead(ctx, supervisor, d.ID))
+		growTokens(delta)
+	}
+	nowView := unwrap(f.svc.Now(ctx, owner.ID))(t)
+	line := lineOf(nowView.Status, d.ID)
+	if line == nil || line.Tokens == nil || !line.Tokens.Over {
+		t.Fatalf("expected supervisor token share note on status line, got %+v", line)
+	}
+	if res := waitNoWake(t, f.svc, supervisor, cursor); !res.TimedOut {
+		t.Fatalf("growing supervisor tokens should not wake, got %+v", res)
+	}
+
+	// 3. Supervisor's own steer, remark, park, and journal write do not bring the item back as news,
+	// both under the L3 principal and under the member credential with a proven L3 session.
+	proof := domain.SHA256Hex([]byte("session-proof-for-supervisor-test-123456"))
+	lease := unwrap(f.svc.SwitchL3(ctx, owner, L3SwitchRequest{
+		Mode: domain.L3Manual, Runtime: "claude", ExpectedEpoch: new(int64(0)), ProofHash: proof,
+	}))(t)
+	sessionCtx := WithL3Session(ctx, lease.Epoch, proof)
+
+	note := "waiting on owner"
+	unwrap(f.svc.ApplySteer(sessionCtx, supervisor, steer.Request{
+		DossierID: d.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo,
+		Payload: domain.SteerPayload{Note: &note, Remark: true},
+	}))(t)
+	d = f.dossier(d.ID)
+	unwrap(f.svc.ApplySteer(sessionCtx, owner, steer.Request{
+		DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerPark,
+		Payload: domain.SteerPayload{Park: &domain.ParkReason{Kind: domain.ParkSteer, Text: "paused while ask is open"}},
+	}))(t)
+	note2 := "parked via session"
+	unwrap(f.svc.ApplySteer(sessionCtx, owner, steer.Request{
+		DossierID: d.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo,
+		Payload: domain.SteerPayload{Note: &note2, Remark: true},
+	}))(t)
+	unwrap(f.svc.L3JournalSet(sessionCtx, owner, L3JournalRequest{
+		ExpectedVersion: new(0), Content: "Parked item while waiting for answer.",
+	}))(t)
+	if res := waitNoWake(t, f.svc, supervisor, cursor); !res.TimedOut {
+		t.Fatalf("supervisor's own steer/park/journal should not wake, got %+v", res)
+	}
+
+	// 4. Opening another Ask wakes once.
+	req2 := askRequest(d)
+	req2.Question = "Second decision needed?"
+	req2.Options = []string{"proceed", "stop"}
+	req2.TimeoutDefault = domain.TimeoutKeepWaiting
+	ask2 := unwrap(f.svc.OpenAsk(sessionCtx, owner, req2))(t)
+	second := unwrap(f.svc.WaitInbox(ctx, supervisor, WaitInboxRequest{Cursor: cursor}))(t)
+	equal(t, "second ask wake count", second.Count, 1)
+	cursor = second.Cursor
+
+	// 5. An answer by somebody else wakes.
+	unwrap(f.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask1.ID, Option: ask1.Options[0]}))(t)
+	answered := unwrap(f.svc.WaitInbox(ctx, supervisor, WaitInboxRequest{Cursor: cursor}))(t)
+	if answered.TimedOut || answered.Count == 0 {
+		t.Fatalf("answer by somebody else should wake, got %+v", answered)
+	}
+	cursor = answered.Cursor
+
+	// 6. A passed deadline wakes.
+	f.clock.at = ask2.Deadline.Add(time.Second)
+	check(t, f.svc.Sweep(ctx))
+	expired := unwrap(f.svc.WaitInbox(ctx, supervisor, WaitInboxRequest{Cursor: cursor}))(t)
+	if expired.TimedOut || expired.Count == 0 {
+		t.Fatalf("passed deadline should wake, got %+v", expired)
+	}
 }
 
 // system runs one command of L0.

@@ -2,6 +2,7 @@ package webui_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +21,7 @@ func TestDecisionsUseTheWordsOfTheStatus(t *testing.T) {
 	held.SupervisorSince, held.Ask = &since, &domain.Ask{ID: "ask-held", Options: []string{"Retry"}, SupervisorSince: &since}
 	person := line("ask-person", "ask", "answer", "Delete it?")
 	person.Ask = &domain.Ask{ID: "ask-person", Kind: domain.AskIrreversibleRisk, Options: []string{"Delete"}}
-	l3 := []domain.StatusLine{held, line("alert-1", "alert", "look", "Overdue"), line("finding-1", "finding", "acknowledge", "Trim it."), line("kr-1", "kr_landed", "close", "")}
+	l3 := []domain.StatusLine{held, line("alert-1", "alert", "look", "Overdue"), line("finding-1", "finding", "acknowledge", "Trim it."), line("id-kr-000000kr000001", "kr_landed", "close", "")}
 	view := workBoard(nil)
 	view.Status = append([]domain.StatusLine{person}, l3...)
 	h := newWorkShell(t, view)
@@ -32,6 +33,10 @@ func TestDecisionsUseTheWordsOfTheStatus(t *testing.T) {
 			setViewport(t, page, width, 800, width == 390)
 			page.Navigate(t, h.srv.URL+"/#/work")
 			page.Wait(t, `document.querySelectorAll(".now-row").length === 5`)
+			detail := page.EvalString(t, `[...document.querySelectorAll(".now-detail")].map((n) => n.textContent).join("\n")`)
+			if !strings.Contains(detail, "close it or add work · teuet kr close kr000001") {
+				t.Errorf("Board missing the Key Result close command: %s", detail)
+			}
 			page.Eval(t, `window.__work = [...document.querySelectorAll(".now-row")].map((n) => [n.querySelector(".now-title").textContent,
 				n.querySelector(".now-phrase").textContent.split(" · ")[0], n.querySelector(".now-detail").textContent])`)
 			page.Eval(t, `location.hash = "#/activity/decisions"`)

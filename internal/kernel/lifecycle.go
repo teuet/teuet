@@ -336,6 +336,7 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 				return steer.Result{}, err
 			}
 		}
+		req.BySupervisor = c.bySupervisor()
 		effects := steerEffects{command: c, now: req.Now}
 		result, err := s.steering.Apply(ctx, c.tx, &effects, actor, req, c.at)
 		if err == nil && req.Live {

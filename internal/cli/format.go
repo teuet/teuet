@@ -261,6 +261,8 @@ func statusCommand(l domain.StatusLine) string {
 		return "teuet ask answer --ask " + ref + " --option OPTION"
 	case l.Next == "acknowledge":
 		return "teuet finding ack " + ref
+	case l.Next == "close" && ref != "":
+		return "teuet kr close " + ref
 	case item == "":
 		return ""
 	case l.Next == "approve":

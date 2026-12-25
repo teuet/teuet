@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -263,6 +264,28 @@ func (wc waitContext) isCreator(d domain.Dossier) bool {
 	return wc.byMember(d.CreatedBy).ID == wc.owner
 }
 
+func (wc waitContext) isOwnSupervisor(ev domain.AuditRow) bool {
+	return wc.byMember(ev.Actor) == domain.Principal{ID: wc.owner, Kind: domain.PrincipalL3} ||
+		ev.Detail.BySupervisor && ev.Actor.ID == wc.owner
+}
+
+// ownSupervisorItemAct reports whether ev is the supervisor's own steer, park, journal write, or
+// Ask answer, which must not bring the item back as news to the same supervisor.
+func (wc waitContext) ownSupervisorItemAct(ev domain.AuditRow) bool {
+	if !wc.isOwnSupervisor(ev) {
+		return false
+	}
+	switch ev.Kind {
+	case domain.EventSteerApplied, domain.EventDossierSteered, domain.EventDossierTouched,
+		domain.EventIntentRevised, domain.EventL3JournalSet, domain.EventAskAnswered:
+		return true
+	case domain.EventDossierStateChanged:
+		after, ok := changeString(ev, "state")
+		return !ok || !domain.TerminalState(domain.DossierState(after))
+	}
+	return false
+}
+
 func (wc waitContext) l2OffForOwner(d domain.Dossier) bool {
 	off := func(scope domain.ID) bool { return wc.switches[scope].Detail.ReasonCode == l2Off }
 	mine := d.Owner == wc.owner || wc.isCreator(d)
@@ -337,6 +360,9 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 					pressingIDs[a.ID] = true
 				}
 				for _, al := range g.Alerts {
+					if strings.HasPrefix(al.RootCauseKey, metrics.SupervisorTokensRoot) {
+						continue // the item's line carries it as a note
+					}
 					pressingIDs[al.ID] = al.Kind != domain.AlertUpstreamChanged
 				}
 				for _, f := range g.Findings {
@@ -408,7 +434,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 				}
 				continue
 			}
-			if ref, ok := waitNotice(ev); ok && wc.byID[ref.dossierID].Owner == owner && domain.WakeRules[domain.WakeInbox].Who == "l3" {
+			if ref, ok := waitNotice(ev); ok && !wc.isOwnSupervisor(ev) && wc.byID[ref.dossierID].Owner == owner && domain.WakeRules[domain.WakeInbox].Who == "l3" {
 				noticeRefs = append(noticeRefs, ref)
 				urgent = true
 				continue
@@ -435,6 +461,9 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 			}
 			if detail, _ := changeString(ev, "detail"); ev.Kind == domain.EventRuleApplied && strings.HasSuffix(detail, bySupervisorOf(owner)) {
 				continue // its own upstream change
+			}
+			if wc.ownSupervisorItemAct(ev) {
+				continue
 			}
 			detached := slices.Contains(d.Tags, domain.TagDetached)
 			mine := d.Owner == owner || wc.awaited[d.ID] || ((!filed(d) || detached) && wc.isCreator(d))
@@ -649,6 +678,10 @@ func classifyWaitEvent(ev domain.AuditRow, d domain.Dossier, isAwaited, krClosed
 		return domain.WakeCause(ev.Detail.ReasonCode), false
 	case domain.EventRunFailover:
 		return domain.WakeRuntimeChanged, true
+	case domain.EventAskTimedOut:
+		return domain.WakeInbox, false
+	case domain.EventAskAnswered:
+		return domain.WakeHumanWord, false
 	}
 	after, _ := changeString(ev, "waiting_on")
 	waitsOn := domain.WaitingOn(after)
@@ -670,7 +703,7 @@ func classifyWaitEvent(ev domain.AuditRow, d domain.Dossier, isAwaited, krClosed
 	if waitsOn == domain.WaitL3 || isAwaited && waitsOn == domain.WaitHuman {
 		return domain.WakeItemStopped, false
 	}
-	if ev.Actor.Kind == domain.PrincipalHuman {
+	if ev.Actor.Kind == domain.PrincipalHuman && !ev.Detail.BySupervisor {
 		switch ev.Kind {
 		case domain.EventSteerApplied, domain.EventDossierSteered, domain.EventAskAnswered, domain.EventVerdictRecorded, domain.EventIntentRevised:
 			return domain.WakeHumanWord, false
@@ -800,11 +833,9 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 	delete(woke, "")
 	inStatus := map[domain.ID]bool{}
 	for _, line := range lines {
-		if woke[line.DossierID] || woke[line.Ref] {
+		if woke[line.DossierID] || woke[line.Ref] || wokeKRs[line.Ref] && line.Next == "close" {
 			result.Status = append(result.Status, line)
-			if line.DossierID != "" {
-				inStatus[line.DossierID] = true
-			}
+			inStatus[line.Key()] = true
 		}
 	}
 	result.Open = waitsForMember(lines, wc.owner)
@@ -813,6 +844,9 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 	// get a concise line in Summary so the wake always explains itself.
 	var extra []string
 	for krID := range wokeKRs {
+		if inStatus[krID] {
+			continue
+		}
 		title := wc.krTitles[krID]
 		if title == "" {
 			if kr, err := r.KeyResult(ctx, krID); err == nil {

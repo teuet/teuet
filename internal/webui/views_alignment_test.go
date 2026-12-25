@@ -190,14 +190,16 @@ func TestListColumnsAlignAcrossRows(t *testing.T) {
 			width, height int
 			mobile        bool
 		}{{1280, 900, false}, {390, 844, true}} {
-			p := openChangePage(t, f, tc.width, tc.height, tc.mobile)
-			p.open("O4.KR2.W8", "verify")
-			p.WaitSelector(t, `.ip-row.ip-probe`)
-			p.AssertClean(t)
-			assertColumnsAligned(t, p.Page, fmt.Sprintf("detail diffstat/probe at %dpx", tc.width), `[
-				{ rows: ".ip-area-row", cells: [":scope > :nth-child(2)", ":scope > :nth-child(3)"] },
-				{ rows: ".ip-row.ip-probe", cells: [":scope > :nth-child(2)"] }
-			]`)
+			t.Run(fmt.Sprint(tc.width), func(t *testing.T) {
+				p := openChangePage(t, f, tc.width, tc.height, tc.mobile)
+				p.open("O4.KR2.W8", "verify")
+				p.WaitSelector(t, `.ip-row.ip-probe`)
+				p.AssertClean(t)
+				assertColumnsAligned(t, p.Page, fmt.Sprintf("detail diffstat/probe at %dpx", tc.width), `[
+					{ rows: ".ip-area-row", cells: [":scope > :nth-child(2)", ":scope > :nth-child(3)"] },
+					{ rows: ".ip-row.ip-probe", cells: [":scope > :nth-child(2)"] }
+				]`)
+			})
 		}
 	})
 
