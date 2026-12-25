@@ -92,7 +92,7 @@ func TestPostMergeFailureWakesL2BeforeTheQuestion(t *testing.T) {
 				equal(t, "reason", ff.dossier(d.ID).ParkReason.Text, "bob breaks the check")
 			}
 			for _, ask := range unwrap(ff.db.tx.Asks(ctx, &d.ID))(t) {
-				unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: postMergeRerunOption}))(t)
+				unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: domain.RerunCheckOption}))(t)
 			}
 			fail("third")
 			equal(t, "one wake per delivery", ff.dossier(d.ID).WaitingOn, domain.WaitHuman)

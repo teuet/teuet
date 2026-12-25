@@ -76,7 +76,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		} else {
 			tokenParts = tokenParts.Add(part.TokenParts)
 		}
-		repeated := earlier != "" && strings.HasPrefix(part.ErrorMessage, noCommitMessage)
+		repeated := earlier != "" && strings.HasPrefix(part.ErrorMessage, domain.NoCommitMessage)
 		if part.Tokens == nil {
 			tokensKnown = false
 		} else {
@@ -151,7 +151,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		}
 	}
 	if !changed {
-		failReceipt(&receipt, plugin.ErrorFailure, "%s", noCommitMessage)
+		failReceipt(&receipt, plugin.ErrorFailure, "%s", domain.NoCommitMessage)
 	}
 	receipt.TokenParts, receipt.Shortcuts = tokenParts, shortcuts
 	if tokensKnown {

@@ -957,6 +957,16 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 				return domain.Run{}, err
 			}
 		}
+		if evidence.stopped == "" && d.WaitingOn != domain.WaitL3 && strings.HasPrefix(req.ErrorMessage, domain.NoCommitMessage) {
+			// The worker found nothing to change, so the check may have been wrong: once for a commit.
+			repeated := false
+			if d, repeated, err = c.repeatFailedChecks(d, true); err != nil {
+				return domain.Run{}, err
+			}
+			if repeated {
+				return run, c.touch(d)
+			}
+		}
 		d, err := c.workerStopped(d, run, evidence.stopped)
 		if err != nil {
 			return domain.Run{}, err

@@ -280,8 +280,8 @@ func TestReworkStartsFromEarlierDelivery(t *testing.T) {
 		if client.receipts[0].DeliverySHA256 != nil {
 			t.Fatalf("expected no delivery on unchanged HEAD, got %v", *client.receipts[0].DeliverySHA256)
 		}
-		if !strings.Contains(client.receipts[0].ErrorMessage, noCommitMessage) {
-			t.Fatalf("error = %q, want %q", client.receipts[0].ErrorMessage, noCommitMessage)
+		if !strings.Contains(client.receipts[0].ErrorMessage, domain.NoCommitMessage) {
+			t.Fatalf("error = %q, want %q", client.receipts[0].ErrorMessage, domain.NoCommitMessage)
 		}
 	})
 }

@@ -867,6 +867,35 @@ func DeliveryEvent(row domain.AuditRow) bool {
 		slices.Contains([]string{"run_receipt", "observed_commit", ExternalCommitCode}, row.Detail.ReasonCode)
 }
 
+// ChecksRepeatedCode marks the return of an item to its delivery so that the checks that failed
+// on it run again without a worker (SPEC §4.5).
+const ChecksRepeatedCode = "checks_repeated"
+
+// ChecksRepeatedEvent reports whether row opened the failed checks of delivery again.
+func ChecksRepeatedEvent(row domain.AuditRow, delivery domain.Hash) bool {
+	return row.Kind == domain.EventDossierStateChanged && row.Detail.ReasonCode == ChecksRepeatedCode &&
+		slices.Contains(row.Detail.ArtifactHashes, delivery)
+}
+
+// checksToRepeat leaves out of checks those that passed on the current delivery when its failed
+// checks were opened again. A check with a reason to run beside them stays: the node tests the
+// scope of a delivery anyway and reuses a pass only for a declared check, and the review of a small
+// item rests on each run proving its fail_on_base check (SPEC §4.4).
+func checksToRepeat(ctx context.Context, r store.Reader, d domain.Dossier, checks []domain.Check) ([]domain.Check, error) {
+	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
+	if err != nil || !slices.ContainsFunc(rows, func(row domain.AuditRow) bool { return ChecksRepeatedEvent(row, d.Delivery.ArtifactSHA256) }) {
+		return checks, err
+	}
+	results, err := latestCommandResults(ctx, r, d, nil)
+	if err != nil {
+		return nil, err
+	}
+	small := d.ComplexityTier != nil && *d.ComplexityTier == domain.ComplexityS
+	return slices.DeleteFunc(slices.Clone(checks), func(check domain.Check) bool {
+		return results[check.ID] == domain.VerificationPass && check.ID != domain.ScopedCheckID && !(small && check.FailOnBase)
+	}), nil
+}
+
 // DeliveredOutside reports whether the last delivery in rows was changed on the external system.
 func DeliveredOutside(rows []domain.AuditRow) bool {
 	for _, row := range slices.Backward(rows) {

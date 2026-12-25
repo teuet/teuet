@@ -645,8 +645,8 @@ func TestResumedRunDeliversEarlierCommit(t *testing.T) {
 		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunFailed {
 			t.Fatalf("receipt = %+v, want RunFailed", client.receipts)
 		}
-		if client.receipts[0].DeliverySHA256 != nil || !strings.Contains(client.receipts[0].ErrorMessage, noCommitMessage) {
-			t.Fatalf("receipt = %+v, want no delivery and %q", client.receipts[0], noCommitMessage)
+		if client.receipts[0].DeliverySHA256 != nil || !strings.Contains(client.receipts[0].ErrorMessage, domain.NoCommitMessage) {
+			t.Fatalf("receipt = %+v, want no delivery and %q", client.receipts[0], domain.NoCommitMessage)
 		}
 	})
 
@@ -703,8 +703,8 @@ func TestResumedRunDeliversEarlierCommit(t *testing.T) {
 		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunFailed {
 			t.Fatalf("receipt = %+v, want RunFailed", client.receipts)
 		}
-		if client.receipts[0].DeliverySHA256 != nil || !strings.Contains(client.receipts[0].ErrorMessage, noCommitMessage) {
-			t.Fatalf("receipt = %+v, want no delivery and %q", client.receipts[0], noCommitMessage)
+		if client.receipts[0].DeliverySHA256 != nil || !strings.Contains(client.receipts[0].ErrorMessage, domain.NoCommitMessage) {
+			t.Fatalf("receipt = %+v, want no delivery and %q", client.receipts[0], domain.NoCommitMessage)
 		}
 	})
 
@@ -742,8 +742,8 @@ func TestResumedRunDeliversEarlierCommit(t *testing.T) {
 		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunFailed {
 			t.Fatalf("receipt = %+v, want RunFailed", client.receipts)
 		}
-		if client.receipts[0].DeliverySHA256 != nil || !strings.Contains(client.receipts[0].ErrorMessage, noCommitMessage) {
-			t.Fatalf("receipt = %+v, want no delivery and %q", client.receipts[0], noCommitMessage)
+		if client.receipts[0].DeliverySHA256 != nil || !strings.Contains(client.receipts[0].ErrorMessage, domain.NoCommitMessage) {
+			t.Fatalf("receipt = %+v, want no delivery and %q", client.receipts[0], domain.NoCommitMessage)
 		}
 	})
 }

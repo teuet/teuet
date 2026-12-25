@@ -749,6 +749,9 @@ const (
 	WakeNoSession         WakeCause = "no_session"
 )
 
+// NoCommitMessage starts the error of a worker run that ended cleanly without a new commit.
+const NoCommitMessage = "worker run exited cleanly but produced no new commit"
+
 // WakeRule is what L0 does about an event and who is woken (SPEC §4.2, §7.4).
 type WakeRule struct {
 	Rule  string // what L0 does by itself

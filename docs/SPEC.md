@@ -458,7 +458,7 @@ Every delivery gets at most one review round: one reviewer run judges the whole 
 
 | Ask | Answer | Needs |
 |---|---|---|
-| Post-merge regression | `rerun_check` | — |
+| Any that offers it | `rerun_check` | — |
 | Post-merge regression | `no_action` | An `acceptance` grant that would confirm the item |
 | `rework_cap:`, `platform_refused:` | `retry` | The same grant |
 | `escalate_intent:`, `l2_wake_budget_exhausted:` | `retry` | — |
@@ -468,9 +468,11 @@ An answer under a grant needs `--reason`, is audited with the grant and stands i
 
 **Platform refusals.** When a second vendor refuses an item in one role, or no other can take it, a `platform_refused:` Ask that names the vendors holds the item. Nobody rewrites the content to get past a refusal. Only `retry` lifts the avoidance (§4.3). A refused audit or shadow run holds nothing.
 
+**Repeated checks.** When a required check, not a rejection, sent the delivery back, a question with `retry` also offers `rerun_check`: the item returns to `delivered`, and the checks that failed run again on the same commit without a worker. A correction that ends cleanly without a new commit does the same by itself, once per commit. Passed checks and reviews stay valid, and no attempt counts. Another failure stops the item and asks the supervisor, even with rework budget left. It is not offered for a scoped regression the goal does not declare (§4.11), which holds no merge.
+
 **Stopped worker.** A worker run that fails with class `failure` stopped without a delivery receipt.
 - A new commit on its branch becomes the delivery on trial: its checks run, no reviewer. If they pass, the delivery takes the usual path. A first failure, also a scoped regression, sends the item back to `running`, without charge, and one more run goes on (§8.7) with the failing checks and the worker's last message.
-- Without a commit that run is queued at once. When no node can take it, it stays owed; an empty start never replaces it.
+- Without a commit that run is queued at once, unless failed checks are repeated instead. When no node can take it, it stays owed; an empty start never replaces it.
 - These runs are leased to the worker's node only. When that is lost, retired, no longer eligible or cannot run the checks (three inconclusive rounds), a new run starts on any node with the last message in its brief, and L2 is woken. A session that cannot be resumed is no second stop.
 - The commit rule covers items with one repository. An operation (§4.10) goes to L2 or the owner instead.
 
@@ -491,7 +493,7 @@ An answer under a grant needs `--reason`, is audited with the grant and stands i
 | running | merged; review cleared; no rejection and no failed check before the merge; delegated full approval now, or the merge run has reported and no Ask blocks | end its runs, return to `delivered`, continue (`merged_rework_accepted` or `post_merge_invariant_repair`) |
 | running | otherwise | nothing: the rework goes on |
 | delivered | waiting on L3; full approval now, or an audit finding of the item dismissed now | release the hold, continue (`l3_accepted`) |
-| delivered | the commit of a stopped worker failed a check | the worker goes on (§8.7) |
+| delivered | the commit of a stopped worker failed a check, not a repeated one | the worker goes on (§8.7) |
 | delivered | rejected, review blocked, a check failed twice before the merge, or a scoped regression (§4.11) | rework, waking L2 or at the rework limit escalating to L3 |
 | delivered | a check failed once | queue one more verifier, continue |
 | delivered | a check failed twice after the merge, no disposition | wake L2 once per delivery; when it left the failure open, open the regression Ask, stay |

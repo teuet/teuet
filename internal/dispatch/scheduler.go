@@ -2553,6 +2553,12 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 					}
 				}
 			}
+			if beforeMerge && verifier.DeliverySHA256 != "" && !verifier.Replay {
+				var err error
+				if verifier.Checks, err = checksToRepeat(ctx, tx, *d, verifier.Checks); err != nil {
+					return "", err
+				}
+			}
 			if len(verifier.Checks) == 0 && !mutationOnWorker {
 				verifier.Checks = d.Intent.Acceptance
 			}
