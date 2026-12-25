@@ -137,6 +137,22 @@ func TestStatusSaysWhoHasAnAsk(t *testing.T) {
 	}
 }
 
+func TestStatusCloseCommand(t *testing.T) {
+	line := domain.StatusLine{Group: domain.StatusNeedsYou, Ref: "id-kr-000000kr000001", Title: "Ship v1", Why: "kr_landed", Next: "close", Since: testTime.Add(-time.Hour)}
+	want := "Ship v1 [kr000001]  has no remaining work  1h ago  next: close it or add work  `teuet kr close kr000001`"
+	if got := statusText(line, testTime); got != want {
+		t.Errorf("statusText = %q, want %q", got, want)
+	}
+	woke := formatWaitResult(domain.WaitInboxResult{AsOf: testTime, Owner: "alice", Cursor: 1, Count: 1, Status: []domain.StatusLine{line}})
+	if !strings.Contains(woke, "  "+want+"\n") {
+		t.Errorf("l3 wait = %q, want %q", woke, want)
+	}
+	line.Group = domain.StatusWaiting
+	if got := statusCommand(line); got != "" {
+		t.Errorf("statusCommand for waiting line = %q, want empty", got)
+	}
+}
+
 func TestStatusRefusesAnOlderServer(t *testing.T) {
 	op, err := parseOperator([]string{"status"})
 	if err != nil {

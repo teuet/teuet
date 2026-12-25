@@ -495,12 +495,17 @@ func TestL3WaitKRCompletionOtherOwnerAndAwaited(t *testing.T) {
 		if res.TimedOut || res.Count == 0 {
 			t.Fatalf("expected alice to wake when bob closed the last item in alice's KR, got %+v", res)
 		}
-		if !strings.Contains(strings.Join(res.Summary, "\n"), "key result closed:") {
-			t.Fatalf("summary missing key result closed line: %+v", res.Summary)
+		if !slices.ContainsFunc(res.Status, func(line domain.StatusLine) bool {
+			return line.Ref == bobItem.KRID && line.Why == "kr_landed" && line.Next == "close"
+		}) {
+			t.Fatalf("wake missing the Key Result close row: status=%+v summary=%+v", res.Status, res.Summary)
+		}
+		if strings.Contains(strings.Join(res.Summary, "\n"), "key result closed:") {
+			t.Fatalf("summary reports the Key Result as closed: %+v", res.Summary)
 		}
 	})
 
-	t.Run("awaited_last_item_reports_kr_closed", func(t *testing.T) {
+	t.Run("awaited_last_item_offers_kr_close", func(t *testing.T) {
 		f := newFixture(t)
 		d := f.create()
 		unwrap(f.svc.AwaitDossier(ctx, owner, d.ID))(t)
@@ -512,11 +517,13 @@ func TestL3WaitKRCompletionOtherOwnerAndAwaited(t *testing.T) {
 		if res.TimedOut || res.Count == 0 {
 			t.Fatalf("expected wake when awaited final item closed, got %+v", res)
 		}
-		joined := strings.Join(res.Summary, "\n")
-		for _, want := range []string{"awaited:", "key result closed:"} {
-			if !strings.Contains(joined, want) {
-				t.Fatalf("summary missing %q:\n%s", want, joined)
-			}
+		if !strings.Contains(strings.Join(res.Summary, "\n"), "awaited:") {
+			t.Fatalf("summary missing the awaited item: %+v", res.Summary)
+		}
+		if !slices.ContainsFunc(res.Status, func(line domain.StatusLine) bool {
+			return line.Ref == d.KRID && line.Why == "kr_landed" && line.Next == "close"
+		}) {
+			t.Fatalf("wake missing the Key Result close row: status=%+v summary=%+v", res.Status, res.Summary)
 		}
 	})
 }

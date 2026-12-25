@@ -800,11 +800,9 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 	delete(woke, "")
 	inStatus := map[domain.ID]bool{}
 	for _, line := range lines {
-		if woke[line.DossierID] || woke[line.Ref] {
+		if woke[line.DossierID] || woke[line.Ref] || wokeKRs[line.Ref] && line.Next == "close" {
 			result.Status = append(result.Status, line)
-			if line.DossierID != "" {
-				inStatus[line.DossierID] = true
-			}
+			inStatus[line.Key()] = true
 		}
 	}
 	result.Open = waitsForMember(lines, wc.owner)
@@ -813,6 +811,9 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 	// get a concise line in Summary so the wake always explains itself.
 	var extra []string
 	for krID := range wokeKRs {
+		if inStatus[krID] {
+			continue
+		}
 		title := wc.krTitles[krID]
 		if title == "" {
 			if kr, err := r.KeyResult(ctx, krID); err == nil {

@@ -6,6 +6,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- The default supervisor guide now tells supervisors to put small related changes into one item, and status and news lines for a Key Result with no remaining work name `teuet kr close <id>`.
 - Every supervisor's brief (hosted and standalone) now carries the short "How to hand out work" guide from [docs/L3.md](docs/L3.md#how-to-hand-out-work); a local `l3-guidance-<member>.md` file wins over it.
 - When the server refuses `teuet join`, it prints the reason and what to do instead of asking to repeat the invitation, clears the staged join state, and the docs show joining a second home with the member's own `human.token`.
 - Wakes typed into a hosted supervisor's tmux session now go in as a bracketed paste followed by Enter on its own, and retry or report failure if the message stays in the input line.

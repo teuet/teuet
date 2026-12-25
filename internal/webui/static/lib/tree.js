@@ -4,7 +4,7 @@
 
 import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken, waitDetailText, waitOnLabel, askRoutingText } from "./components.js";
 import { t, hasMessage } from "./i18n.js";
-import { fmtDurationSec, fmtRelative } from "./format.js";
+import { fmtDurationSec, fmtRelative, shortID } from "./format.js";
 import { tick, pulse, enter, leave, flip, reduced, animate } from "./motion.js";
 
 export const STAGES = ["work", "verify", "review", "audit", "merge", "confirm"];
@@ -724,7 +724,8 @@ function waitText(l) {
 function nextText(l, asOf) {
   if (!l.next) return "";
   const next = hasMessage(`work.next.${l.next}`) ? t(`work.next.${l.next}`) : stageName(l.next);
-  return t("work.next", { next }) + (l.until ? ` ${fmtRelative(l.until, asOf)}` : "");
+  const command = l.next === "close" && l.ref && l.group !== "waiting" ? ` · teuet kr close ${shortID(l.ref)}` : "";
+  return t("work.next", { next }) + (l.until ? ` ${fmtRelative(l.until, asOf)}` : "") + command;
 }
 
 export function detailText(l, asOf) {
