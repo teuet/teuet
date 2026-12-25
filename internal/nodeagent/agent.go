@@ -2088,11 +2088,19 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			json.RawMessage(strings.ReplaceAll(string(structuredOutput), wt.Path+"/", "")), pull.DesignReview)
 	}
 	followUp, firstReview := "", ""
+	var firstParsed *kernel.ReviewDisposition
+	reviewText := func() string {
+		return strings.TrimSpace(firstReview + output + "\n" + string(structuredOutput))
+	}
+	needsCitation := run.Role == domain.RunReviewer && !pull.DesignReview && !run.CommentReview()
+	lacksCitation := func() bool {
+		return needsCitation && !reviewCitesChangedFile(strings.ReplaceAll(reviewText(), wt.Path+"/", ""), pull.ChangedPaths, slices.Collect(maps.Values(pull.RepoDirs))...)
+	}
 	// A review without a disposition states nothing to complete; fields that cannot be read do.
 	lacksFacts := func() bool {
 		review := parseReview()
 		if review == nil {
-			return len(structuredOutput) > 0 || followUp != ""
+			return len(structuredOutput) > 0 || followUp == reviewFactsFollowUp
 		}
 		_, _, ok := domain.JudgeReview(review.Decision, review.Findings)
 		return !ok
@@ -2102,6 +2110,10 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			followUp = outputFormatFollowUp
 		} else if judged && lacksFacts() {
 			followUp, firstReview = reviewFactsFollowUp, output+"\n"+string(structuredOutput)+"\n"
+		} else if lacksCitation() && !reviewerReportsNoDelivery(reviewText()) {
+			if review := parseReview(); review != nil {
+				followUp, firstReview, firstParsed = reviewCitationFollowUp, output+"\n"+string(structuredOutput)+"\n", review
+			}
 		}
 	}
 	// A meta run whose final message holds no JSON of the expected shape, or a review without the
@@ -2157,22 +2169,25 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	case run.Role == domain.RunReviewer && receipt.Outcome == domain.RunSucceeded:
 		// An unavailable checkout is an environment retry. Missing citations
 		// are a failed review of the supplied delivery.
-		reviewText := strings.TrimSpace(firstReview + output + "\n" + string(structuredOutput))
+		text := reviewText()
 		switch {
-		case reviewerReportsNoDelivery(reviewText):
+		case reviewerReportsNoDelivery(text):
 			failReceipt(&receipt, plugin.ErrorEnvironment, "reviewer reported it could not see the delivery")
 		case judged && lacksFacts():
 			failReceipt(&receipt, plugin.ErrorEnvironment, domain.ReviewFactsMissing)
-		case !pull.DesignReview && !run.CommentReview() && !reviewCitesChangedFile(reviewText, pull.ChangedPaths, slices.Collect(maps.Values(pull.RepoDirs))...):
+		case lacksCitation():
 			failReceipt(&receipt, plugin.ErrorFailure, "review cites no file:line location in a file the delivery changed")
 		default:
 			review := parseReview()
+			if review == nil && followUp == reviewCitationFollowUp {
+				review = firstParsed
+			}
 			var found []domain.ReviewFinding
 			if judged && review != nil {
 				review.Decision, found, _ = domain.JudgeReview(review.Decision, review.Findings)
 			}
 			if review != nil {
-				if left := unnamed(strings.ReplaceAll(reviewText, wt.Path+"/", ""), exposed); review.Decision == domain.DecisionApprove && len(left) > 0 {
+				if left := unnamed(strings.ReplaceAll(text, wt.Path+"/", ""), exposed); review.Decision == domain.DecisionApprove && len(left) > 0 {
 					review = nil // a review without a conclusion runs again
 					note := "teuet: the approval does not count, it leaves out " + domain.HitList(left)
 					tee.writeLine(note)

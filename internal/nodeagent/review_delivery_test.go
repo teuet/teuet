@@ -807,6 +807,92 @@ func TestReviewStatesItsFacts(t *testing.T) {
 	}
 }
 
+// TestReviewNamesChangedFile: a complete review that names no changed file is asked once in the
+// same session before failing, while one that cannot see the delivery is still an environment error.
+func TestReviewNamesChangedFile(t *testing.T) {
+	const (
+		approve          = "\nReview-Disposition: approve"
+		structuredNoFile = `{"disposition":"approve","findings":[],"conclusion":"Looks good."}`
+		structuredNamed  = `{"disposition":"approve","findings":[],"conclusion":"Read example.go; looks good."}`
+	)
+	for _, tc := range []struct {
+		name       string
+		first      string
+		second     string
+		structured bool
+		want       domain.Decision
+		wantClass  plugin.ErrorClass
+	}{
+		{name: "named at once", first: "Read example.go." + approve, want: domain.DecisionApprove},
+		{name: "named at once, structured", first: structuredNamed, structured: true, want: domain.DecisionApprove},
+		{name: "named after the question", first: structuredNoFile, second: structuredNamed, structured: true, want: domain.DecisionApprove},
+		{name: "named after the question, plain text", first: "Looks good." + approve, second: "Read example.go.", want: domain.DecisionApprove},
+		{name: "named absolute path after the question", first: "Looks good." + approve, second: "Read <checkout>/example.go.", want: domain.DecisionApprove},
+		{name: "never named", first: structuredNoFile, second: structuredNoFile, structured: true, wantClass: plugin.ErrorFailure},
+		{name: "cannot see the delivery", first: "I cannot see the delivery." + approve, wantClass: plugin.ErrorEnvironment},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true}}
+			if tc.structured {
+				rt.hs = plugin.Handshake{Kind: plugin.KindRuntime, ContractVersion: plugin.ContractVersion, Capabilities: []string{plugin.CapabilityStructuredOutput}}
+			}
+			rt.startHandler = func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				answer := tc.first
+				if req.SessionID != "" {
+					answer = strings.ReplaceAll(tc.second, "<checkout>", req.CWD)
+				} else if err := emit(plugin.Event{SessionID: "alice-session"}); err != nil {
+					return err
+				}
+				ev := plugin.Event{Output: answer}
+				if tc.structured {
+					ev.StructuredOutput = json.RawMessage(answer)
+				}
+				if err := emit(ev); err != nil {
+					return err
+				}
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			}
+			host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd": rt}, qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}}}
+			run := domain.Run{ID: "rev-1", DossierID: ptr(domain.ID("d-1")), Role: domain.RunReviewer, Runtime: "fake", LeaseEpoch: 1}
+			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "review the delivery", ChangedPaths: []string{"example.go"}}}}
+			repo, casRoot, _ := reviewCheckoutFixture(t, &client.pulls[0])
+			ag := New(Config{
+				NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
+			}, client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
+			if err := ag.Qualify(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+				t.Fatalf("RunOnce = (%v, %v)", worked, err)
+			}
+			asked := 0
+			if tc.second != "" {
+				asked = 1
+			}
+			if len(rt.startReqs) != 1 || len(rt.resumeReqs) != asked {
+				t.Fatalf("starts = %d, resumes = %d, want 1 and %d", len(rt.startReqs), len(rt.resumeReqs), asked)
+			}
+			if asked == 1 && (rt.resumeReqs[0].Prompt != reviewCitationFollowUp || rt.resumeReqs[0].SessionID != "alice-session") {
+				t.Fatalf("question = %+v", rt.resumeReqs[0])
+			}
+			if len(client.receipts) != 1 {
+				t.Fatalf("receipts = %d, want 1", len(client.receipts))
+			}
+			receipt := client.receipts[0]
+			if tc.wantClass != "" {
+				if receipt.Review != nil || receipt.Outcome != domain.RunFailed || receipt.ErrorClass != string(tc.wantClass) {
+					t.Fatalf("receipt = %+v, want RunFailed/%q", receipt, tc.wantClass)
+				}
+				return
+			}
+			if receipt.Outcome != domain.RunSucceeded || receipt.Review == nil || receipt.Review.Decision != tc.want {
+				t.Fatalf("receipt = %+v, review = %+v", receipt, receipt.Review)
+			}
+		})
+	}
+}
+
 // TestSecondReviewSeesWhatChanged: the prompt names the commit, or holds the files, reviewed before.
 func TestSecondReviewSeesWhatChanged(t *testing.T) {
 	pull := kernel.PullLeaseResult{}

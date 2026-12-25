@@ -311,3 +311,22 @@ func TestLaterWordsStandOverTheGoal(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewerBriefAsksForChangedFile(t *testing.T) {
+	tx, d, _, _ := seedBasicFixture(time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC))
+	for _, tc := range []struct {
+		name string
+		run  domain.Run
+	}{
+		{"delivery review", domain.Run{Role: domain.RunReviewer}},
+		{"sample review", domain.Run{Role: domain.RunReviewer, TriggerKind: string(domain.TriggerRandomSample)}.Classified()},
+	} {
+		text, err := (&scheduler{}).renderLeaseBrief(context.Background(), tx, &d, tc.run, nil, nil, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !strings.Contains(text, "Name at least one changed file you read in your conclusion.") {
+			t.Errorf("%s brief lacks changed-file sentence:\n%s", tc.name, text)
+		}
+	}
+}

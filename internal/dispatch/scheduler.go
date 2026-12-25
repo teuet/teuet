@@ -2369,6 +2369,11 @@ const leanReadingNote = "Stay lean: read docs/SPEC.md and docs/DESIGN.md by grep
 	"next agent needs: what you found out, what you decided and why, and what is left (a small " +
 	"item is one round).\n"
 
+// reviewEvidenceNote tells reviewers to name a changed file they read and to stop if the
+// worktree does not carry the delivery.
+const reviewEvidenceNote = "Name at least one changed file you read in your conclusion. " +
+	"If your worktree does not contain this delivery's changes, say so explicitly and stop instead of reviewing the base.\n"
+
 // reviewRealPathNote instructs reviewers to trace each acceptance criterion from entry point to
 // result and verify that production code writes every value the change depends on.
 const reviewRealPathNote = "For each acceptance criterion, follow the real path from the entry point to the result and name the production code that writes each value the change depends on. A test that supplies such a value itself does not show that the criterion is met.\n"
@@ -2738,9 +2743,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				fmt.Fprintf(&b, "Design (%s):%sSay where the delivery departs from this design without a reason.\n", design.Artifact, designTextMarker)
 			}
 			if !run.CommentReview() {
-				b.WriteString("Your review counts as evidence only if it cites file:line locations in the files this delivery changed. " +
-					"If your worktree does not contain this delivery's changes, say so explicitly and stop instead of reviewing the base.\n" +
-					reviewRealPathNote + reviewFactsNote)
+				b.WriteString(reviewEvidenceNote + reviewRealPathNote + reviewFactsNote)
 			}
 		}
 	}
