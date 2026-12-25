@@ -68,12 +68,29 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	return v.verify(ctx, req, nil)
 }
 
-// RecordScopedPass puts a successful combined scoped check through the verifier's evidence and cache path.
-func RecordScopedPass(ctx context.Context, casRoot string, req VerifyRequest, result RunCommandResult) {
-	req.Check.ID = domain.ScopedCheckID
-	req.ReuseScoped = true
+// RecordPass puts a successful combined check through the verifier's evidence and cache path.
+func RecordPass(ctx context.Context, casRoot string, req VerifyRequest, result RunCommandResult) {
 	v := commandVerifier{casRoot: casRoot}
 	_, _ = v.verify(ctx, req, &result)
+}
+
+// HasPlainPass reports whether a plain probe pass is cached for ref's tree and check's text.
+func HasPlainPass(ctx context.Context, casRoot, repoRoot, ref string, check domain.Check) bool {
+	if casRoot == "" || strings.TrimSpace(check.Spec) == "" || !reusableCheck(check, false) {
+		return false
+	}
+	_, ok := reusedProbeResult(casRoot, probeTreeSHA(ctx, repoRoot, ref), check.Spec, false)
+	return ok
+}
+
+func reusableCheck(check domain.Check, reuseScoped bool) bool {
+	if check.Kind == domain.CheckMutation || check.Kind == domain.CheckProbe && check.FailOnBase {
+		return false
+	}
+	if check.ID == domain.ScopedCheckID {
+		return reuseScoped && check.Spec != domain.ScopedCheckSpec
+	}
+	return check.Kind == "" || check.Kind == domain.CheckProbe
 }
 
 func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, completed *RunCommandResult) (VerifyResult, error) {
@@ -117,11 +134,10 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 	// package to test there is nothing to reuse. A bundle has no Git tree of its own: a .git
 	// directory in it says nothing about its files.
 	scoped := req.Check.ID == domain.ScopedCheckID
-	reusable := req.Unavailable == "" && req.Check.Kind != domain.CheckMutation && !(req.Check.Kind == domain.CheckProbe && req.Check.FailOnBase) &&
-		(!scoped || req.ReuseScoped && req.Check.Spec != domain.ScopedCheckSpec) && !req.Bundle
+	reusable := req.Unavailable == "" && !req.Bundle && reusableCheck(req.Check, req.ReuseScoped)
 	var probeTree string
 	if reusable {
-		probeTree = probeTreeSHA(ctx, req.Worktree)
+		probeTree = probeTreeSHA(ctx, req.Worktree, "HEAD")
 		if cached, ok := reusedProbeResult(v.casRoot, probeTree, req.Check.Spec, scoped); ok {
 			return cached, nil
 		}
@@ -560,13 +576,13 @@ func probeCachePath(casRoot, tree, spec string) string {
 	return filepath.Join(casRoot, "probe-cache", hex.EncodeToString(sum[:]))
 }
 
-// probeTreeSHA reports the Git tree object a probe is about to run against, or ""
-// when the worktree is empty or not a Git checkout: reuse never applies without one.
-func probeTreeSHA(ctx context.Context, worktree string) string {
-	if worktree == "" {
+// probeTreeSHA reports the Git tree object for ref in worktree, or ""
+// when worktree or ref is empty or not a Git checkout: reuse never applies without one.
+func probeTreeSHA(ctx context.Context, worktree, ref string) string {
+	if worktree == "" || ref == "" {
 		return ""
 	}
-	tree, err := merge.RunGit(ctx, worktree, "rev-parse", "--verify", "HEAD^{tree}")
+	tree, err := merge.RunGit(ctx, worktree, "rev-parse", "--verify", ref+"^{tree}")
 	if err != nil {
 		return ""
 	}

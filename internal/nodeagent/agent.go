@@ -3241,11 +3241,17 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 
 	candidate := batch.Candidates[0]
 	candidate.TargetRef = batch.TargetRef
-	ctx = context.WithValue(ctx, scopedPassKey{}, func(ctx context.Context, dir, spec string, result plugin.RunCommandResult) {
-		plugin.RecordScopedPass(ctx, a.cfg.CASRoot, plugin.VerifyRequest{
-			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: candidate.DossierID, IntentRev: run.IntentRev,
-			DeliverySHA256: payload.DeliverySHA256, Worktree: dir, Check: domain.Check{Spec: spec},
-		}, result)
+	ctx = context.WithValue(ctx, combinedCacheKey{}, combinedCache{
+		has: func(ctx context.Context, repoRoot, ref string, check domain.Check) bool {
+			return plugin.HasPlainPass(ctx, a.cfg.CASRoot, repoRoot, ref, check)
+		},
+		record: func(ctx context.Context, dir string, check domain.Check, result plugin.RunCommandResult) {
+			plugin.RecordPass(ctx, a.cfg.CASRoot, plugin.VerifyRequest{
+				RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: candidate.DossierID, IntentRev: run.IntentRev,
+				DeliverySHA256: payload.DeliverySHA256, Worktree: dir, Check: check,
+				ReuseScoped: check.ID == domain.ScopedCheckID,
+			}, result)
+		},
 	})
 	res, execErr := a.mergeRunner.Execute(ctx, repoRoot, run.ID, run.LeaseEpoch, batch.RepoID, candidate)
 	a.stopServingUnprotected(ctx, payload.RepoID, repoRoot, execErr)

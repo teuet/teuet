@@ -11,7 +11,12 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 )
 
-type scopedPassKey struct{}
+type combinedCacheKey struct{}
+
+type combinedCache struct {
+	has    func(ctx context.Context, repoRoot, ref string, check domain.Check) bool
+	record func(ctx context.Context, dir string, check domain.Check, result plugin.RunCommandResult)
+}
 
 // testCombined tests a delivery replayed onto a tip that moved past its base (SPEC §4.9): with
 // the command checks of the item, and with go test in a Go module when the item declares the
@@ -38,20 +43,27 @@ func testCombined(ctx context.Context, repoRoot, tempRef, tip, commit string, ch
 // testChecks runs each check on the replayed tree. One that fails twice there and passes on the
 // tip rejects the delivery, with *merge.CombinedFailure.
 func testChecks(ctx context.Context, repoRoot, tempRef, tip string, checks []domain.Check) error {
-	run := func(oid, spec string) (code int, err error) {
+	cache, _ := ctx.Value(combinedCacheKey{}).(combinedCache)
+	run := func(oid string, check domain.Check, record bool) (code int, err error) {
 		scratch, remove, err := scratchWorktree(ctx, repoRoot, oid)
 		if err != nil {
 			return 0, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
 		}
 		defer func() { _ = remove() }()
-		res, _ := plugin.RunDetachedCommand(ctx, scratch, verifierEnv(), nil, 0, "sh", "-c", spec)
+		res, _ := plugin.RunDetachedCommand(ctx, scratch, verifierEnv(), nil, 0, "sh", "-c", check.Spec)
+		if ctx.Err() == nil && res.ExitCode == 0 && record && cache.record != nil {
+			cache.record(ctx, scratch, check, res)
+		}
 		return res.ExitCode, ctx.Err()
 	}
 	var failures []string
 	for _, check := range checks {
-		code, err := run(tempRef, check.Spec)
+		if cache.has != nil && cache.has(ctx, repoRoot, tempRef, check) {
+			continue
+		}
+		code, err := run(tempRef, check, true)
 		if err == nil && code != 0 {
-			code, err = run(tempRef, check.Spec)
+			code, err = run(tempRef, check, true)
 		}
 		if err != nil {
 			return err
@@ -62,7 +74,7 @@ func testChecks(ctx context.Context, repoRoot, tempRef, tip string, checks []dom
 		if code == 0 {
 			continue
 		}
-		if code, err = run(tip, check.Spec); err != nil {
+		if code, err = run(tip, check, false); err != nil {
 			return err
 		}
 		if code == 0 {
@@ -144,8 +156,8 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 		return ctx.Err()
 	}
 	if res.ExitCode == 0 && err == nil {
-		if record, ok := ctx.Value(scopedPassKey{}).(func(context.Context, string, string, plugin.RunCommandResult)); declared && ok {
-			record(ctx, scratch, spec, res)
+		if cache, ok := ctx.Value(combinedCacheKey{}).(combinedCache); declared && ok && cache.record != nil {
+			cache.record(ctx, scratch, domain.Check{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Spec: spec}, res)
 		}
 		tested.Tip = tip
 		return nil
