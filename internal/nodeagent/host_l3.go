@@ -218,7 +218,6 @@ type hostL3Supervisor struct {
 	leaseEpoch    int64
 	sessionPath   string
 	cancelCleanup func() bool
-	sessionID     string
 	startedAt     time.Time
 	stable        bool
 	resumedFirst  bool // The latest launch resumed a predecessor process's session.
@@ -545,7 +544,6 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 	h.stable = false
 	h.resumedFirst = resumedFirst
 	h.attentionKind = ""
-	h.sessionID = name
 	h.softPrepared, h.softCompacted = false, false
 	h.contextCode = newContextCode()
 	h.hardWokenAt = time.Time{}
@@ -1029,7 +1027,7 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 // whether this heartbeat's action was a context rotation rather than a crash restart.
 func (h *hostL3Supervisor) report(restartAttempted, restartOK, rotated bool) domain.HostedL3Report {
 	h.mu.Lock()
-	sessionID, epoch, attention := h.sessionID, h.leaseEpoch, h.attentionKind
+	epoch, attention := h.leaseEpoch, h.attentionKind
 	pct, reason := h.lastContextLeftPct, h.lastContextUnavailableReason
 	h.mu.Unlock()
 	// L0 clears the streak on any healthy report. Keep reporting unavailable
@@ -1045,8 +1043,9 @@ func (h *hostL3Supervisor) report(restartAttempted, restartOK, rotated bool) dom
 	if h.usage.Session != "" {
 		usage = append(usage, h.usage)
 	}
+	// The runtime registration identifies the session even without token counts.
 	return domain.HostedL3Report{
-		Usage: usage, MemberID: h.spec.Member, Epoch: epoch, SessionID: sessionID, Exited: recovering || !h.alive(),
+		Usage: usage, MemberID: h.spec.Member, Epoch: epoch, SessionID: h.usage.Session, Exited: recovering || !h.alive(),
 		RestartAttempted: restartAttempted, RestartOK: restartOK, Rotated: rotated && !recovering,
 		AttentionKind: attention, ContextLeftPct: pct, ContextUnavailableReason: reason,
 		Problem: h.problem(),

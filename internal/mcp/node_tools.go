@@ -31,6 +31,7 @@ func NodeTools(client Client) []Tool {
 		jsonTool("next_item",
 			"Lease one work item for this agent's runtime. Returns the brief and a workspace path or clone instructions.",
 			func(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
+				req.Instance = "" // an agent is not the node's process, and L0 records which of them pulled
 				return client.PullLease(ctx, req)
 			}),
 		jsonTool("heartbeat",

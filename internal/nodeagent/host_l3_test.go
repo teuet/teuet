@@ -36,7 +36,7 @@ func newTestHostL3Supervisor(t *testing.T, probe hostL3ContextProbe) *hostL3Supe
 func TestHostedL3RotatesFreshAtLowContextWhenIdle(t *testing.T) {
 	pct := 10.0
 	sup := newTestHostL3Supervisor(t, func(context.Context) (*float64, bool, string) { return &pct, true, "" })
-	resumeBefore := sup.sessionID
+	sup.observeUsage("", "", domain.HostedTokenUsage{Session: "previous-session"})
 
 	restartAttempted, restartOK, rotated, err := sup.tick(t.Context())
 	if err != nil {
@@ -52,12 +52,10 @@ func TestHostedL3RotatesFreshAtLowContextWhenIdle(t *testing.T) {
 	if b, err := os.ReadFile(briefPath); err != nil || !strings.Contains(string(b), "BRIEF") || !strings.Contains(sup.lastCmdline, briefPath) {
 		t.Fatalf("rotated session's prompt = %q, want it to point at %s holding the brief (read err %v)", sup.lastCmdline, briefPath, err)
 	}
-	// The recorded session id is the hosting tmux session name (`teuet-l3-<member>`).
-	if sup.sessionID != resumeBefore {
-		t.Fatalf("rotated session id = %q, want %q", sup.sessionID, resumeBefore)
-	}
-
 	report := sup.report(restartAttempted, restartOK, rotated)
+	if report.SessionID != "" {
+		t.Fatalf("heartbeat after rotation names the old runtime session %q", report.SessionID)
+	}
 	if !report.Rotated {
 		t.Fatal("report.Rotated = false, want true")
 	}
@@ -152,7 +150,6 @@ func TestHostedResumedSessionPreparesAtOnce(t *testing.T) {
 		return nil
 	}
 
-	resumeBefore := sup.sessionID
 	_, _, rotated, err := sup.tick(t.Context())
 	if err != nil {
 		t.Fatalf("tick: %v", err)
@@ -180,9 +177,6 @@ func TestHostedResumedSessionPreparesAtOnce(t *testing.T) {
 	}
 	if !rotated {
 		t.Fatal("tick did not rotate once the journal was marked ready")
-	}
-	if sup.sessionID != resumeBefore {
-		t.Fatalf("rotated session id = %q, want %q", sup.sessionID, resumeBefore)
 	}
 }
 

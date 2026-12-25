@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"errors"
 	"slices"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -36,7 +37,7 @@ func (c command) whyReviewStays(d domain.Dossier, v domain.Verdict, review dispa
 }
 
 // whyNotAWorkers says why the current delivery may be the acting supervisor's own work, or "" when
-// a worker run in another session delivered it.
+// L0's own records show that a node started the worker run and that its session is another one.
 func (c command) whyNotAWorkers(d domain.Dossier) (string, error) {
 	own, err := c.ownDelivery(d)
 	if err != nil {
@@ -47,6 +48,7 @@ func (c command) whyNotAWorkers(d domain.Dossier) (string, error) {
 		return "", err
 	}
 	var sessions []string
+	started := true
 	for _, link := range links {
 		if link.IntentRev != d.Intent.Rev || link.ArtifactSHA256 != d.Delivery.ArtifactSHA256 || link.RunID == nil {
 			continue
@@ -57,6 +59,11 @@ func (c command) whyNotAWorkers(d domain.Dossier) (string, error) {
 		}
 		if run.Role == domain.RunWorker {
 			sessions = append(sessions, run.SessionID)
+			byNode, err := c.startedByNode(run.ID)
+			if err != nil {
+				return "", err
+			}
+			started = started && byNode
 		}
 	}
 	if own || len(sessions) == 0 {
@@ -65,16 +72,35 @@ func (c command) whyNotAWorkers(d domain.Dossier) (string, error) {
 	if slices.Contains(sessions, "") {
 		return "the run that delivered it names no session, so it may be the supervisor's own", nil
 	}
+	hosted, err := c.tx.HostedL3Heartbeat(c.ctx, c.actor.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventHostedTokenUsage}, EntityID: &c.actor.ID})
 	if err != nil {
 		return "", err
 	}
-	if slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
+	if slices.Contains(sessions, hosted.SessionID) || slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
 		return row.Detail.HostedTokenUsage != nil && slices.Contains(sessions, row.Detail.HostedTokenUsage.Session)
 	}) {
 		return "the supervisor's own session wrote it", nil
 	}
+	if !started {
+		return "its author could not be established, because no record shows that a node started the run that delivered it", nil
+	}
 	return "", nil
+}
+
+// startedByNode reports whether the lease of the run records that the node's own process pulled it.
+// The session name in a receipt is only what its sender says.
+func (c command) startedByNode(runID domain.ID) (bool, error) {
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRunLeased}, EntityID: &runID})
+	if err != nil || len(rows) == 0 {
+		return false, err
+	}
+	return slices.ContainsFunc(rows[len(rows)-1].Detail.Changes, func(change domain.FieldChange) bool {
+		return change.Field == domain.NodeProcessField
+	}), nil
 }
 
 // replacesReview reports whether v, about to be recorded, is an approval that stands for the review

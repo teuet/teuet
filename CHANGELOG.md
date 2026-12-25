@@ -7,6 +7,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - **The reason you give with `continue` or `reject` stands over the goal.** The author and the reviewer both get it among the words said after the goal, so a review no longer rejects work for following it.
+- **A supervisor cannot pass its own report.** Its approval replaces the review of a report only when L0 recorded that a node started the run that delivered it, in a session other than the supervisor's; otherwise the review stays and `teuet approve` says why.
 
 ## [0.6.0] - 2026-12-25
 

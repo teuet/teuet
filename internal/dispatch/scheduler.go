@@ -762,6 +762,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 	}
 	room := map[domain.ID]domain.NodeCapacity{}
 	offline := map[domain.ID]bool{}
+	nodeProcess := false
 	for _, hb := range beats {
 		offline[hb.NodeID] = hb.Draining || now.Sub(hb.LastSeenAt) >= LeaseTTL
 		if hb.Capacity != nil {
@@ -770,6 +771,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		if hb.NodeID == req.NodeID && req.Instance != "" && hb.Instance != "" && hb.Instance != req.Instance {
 			return PullResult{}, nil
 		}
+		nodeProcess = nodeProcess || hb.NodeID == req.NodeID && req.Instance != "" && hb.Instance == req.Instance
 	}
 	if req.Capacity != nil {
 		room[req.NodeID] = *req.Capacity
@@ -1102,6 +1104,9 @@ queue:
 			Actor:      domain.Principal{ID: req.NodeID, Kind: domain.PrincipalNode},
 			At:         now,
 			Detail:     domain.EventDetail{Changes: selected.routingExposure()},
+		}
+		if nodeProcess {
+			leaseEv.Detail.Changes = append(leaseEv.Detail.Changes, domain.FieldChange{Field: domain.NodeProcessField, After: json.RawMessage("true")})
 		}
 		if leased.PoolID != "" {
 			leaseEv.Detail.RelatedIDs = []domain.ID{leased.PoolID}

@@ -219,6 +219,27 @@ func TestHostedUsageTracksUnavailableTranscriptBySession(t *testing.T) {
 	checkMissing(readings[1], "bob")
 }
 
+func TestHostedHeartbeatNamesRuntimeSessionBeforeUsage(t *testing.T) {
+	pid := os.Getpid()
+	root := hostedContextFixture(t, pid)
+	h := newTestHostL3Supervisor(t, nil)
+	h.probe = claudeContextProbe(h.spec, h.observeUsage)
+	const session = "runtime-session"
+	registerClaudeSession(t, root, h.spec.Dir, session, pid)
+	if _, _, _, err := h.tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	report := h.report(false, false, false)
+	if report.SessionID != session {
+		t.Fatalf("heartbeat session = %q, want runtime session %q", report.SessionID, session)
+	}
+	for _, usage := range report.Usage {
+		if usage.Tokens != nil {
+			t.Fatalf("unexpected usage reading: %+v", usage)
+		}
+	}
+}
+
 // The sanitized fixture retains the real CLI's usage records and a trailing user turn.
 func TestContextLeftFromRealSessionTranscript(t *testing.T) {
 	const window = 1_000_000

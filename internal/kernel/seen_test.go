@@ -10,11 +10,21 @@ import (
 	"github.com/teuet/teuet/internal/testutil"
 )
 
+// nodeProcess is the instance of the running `teuet node run`.
+const nodeProcess = "node-process"
+
 var ownerL3 = domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 
 // reportFixture files an item that writes a report, as change left its draft, lets a worker deliver
 // files, and returns the item with its review queued.
 func reportFixture(t *testing.T, change func(*domain.DossierDraft), files ...string) (*fleetFixture, domain.Dossier) {
+	t.Helper()
+	ff, d := filedReport(t, change)
+	return ff, ff.deliverReport(d.ID, "first", files...)
+}
+
+// filedReport files the item of reportFixture on a node whose process runs.
+func filedReport(t *testing.T, change func(*domain.DossierDraft)) (*fleetFixture, domain.Dossier) {
 	t.Helper()
 	ff := newFleetFixture(t)
 	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
@@ -23,6 +33,7 @@ func reportFixture(t *testing.T, change func(*domain.DossierDraft), files ...str
 		PoolID: "pool", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"fake-mid"}, AllowedRepos: []domain.ID{"repo-1"},
 		OK: true, RemainingUnits: ptr(8), CapacityUnits: ptr(10),
 	}))(t)
+	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID, Instance: nodeProcess}))(t)
 	unwrap(ff.svc.CreateGrant(ctx, owner, CreateGrantRequest{GranteeID: owner.ID, Scope: "acceptance"}))(t)
 	draft := ff.repoDraft()
 	draft.TaskType, draft.RepoTargets[0].PathsHint = dispatch.TaskReport, []string{"reports/march/a.md", "reports/march/a.tsv"}
@@ -31,17 +42,23 @@ func reportFixture(t *testing.T, change func(*domain.DossierDraft), files ...str
 		{ID: "read", Kind: domain.CheckReview, Spec: "Review the delivery", Required: true},
 	}
 	change(&draft)
-	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
-	return ff, ff.deliverReport(d.ID, "first", files...)
+	return ff, unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 }
 
-// deliverReport leases the queued worker and delivers files; without files, a bundle.
+// deliverReport lets the node's process deliver files; without files, a bundle.
 func (ff *fleetFixture) deliverReport(id domain.ID, content string, files ...string) domain.Dossier {
 	ff.t.Helper()
+	return ff.deliverReportAs(id, nodeProcess, "worker-session", content, files...)
+}
+
+// deliverReportAs leases the queued worker for instance and delivers under the session name.
+func (ff *fleetFixture) deliverReportAs(id domain.ID, instance, session, content string, files ...string) domain.Dossier {
+	ff.t.Helper()
 	check(ff.t, ff.svc.Sweep(ff.t.Context()))
-	run := *pullReviewFixtureRole(ff.t, ff, domain.RunWorker).Run
+	run := *unwrap(ff.svc.PullLease(ff.t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID, Instance: instance}))(ff.t).Run
+	equal(ff.t, "role", run.Role, domain.RunWorker)
 	req := workReceipt(ff.t, ff.dossier(id), run, content)
-	req.SessionID = "worker-session"
+	req.SessionID = session
 	for _, file := range files {
 		req.ChangedPaths = append(req.ChangedPaths, file)
 		req.FileStats = append(req.FileStats, domain.FileStat{Path: file, Added: 3})
@@ -161,6 +178,30 @@ func TestL3ApprovalKeepsReview(t *testing.T) {
 			}
 			v := ff.approveAsL3(d)
 			if !strings.Contains(v.OpenReason, "waiting for the review; this approval does not replace the review: ") || !strings.Contains(v.OpenReason, tc.why) {
+				t.Errorf("open reason = %q, want %q", v.OpenReason, tc.why)
+			}
+			equal(t, "item view", unwrap(ff.svc.DossierView(t.Context(), d.ID))(t).SeenByL3, false)
+			pullReviewFixtureRole(t, ff, domain.RunReviewer)
+		})
+	}
+}
+
+// The session name in a receipt is what its sender says, so it cannot prove another author.
+func TestL3ApprovalKeepsReviewOfOwnReport(t *testing.T) {
+	for _, tc := range []struct {
+		name, instance, hosted, why string
+	}{
+		{"not hosted, with the node's token", "", "", "author could not be established"},
+		{"hosted, no usage reading", "", "supervisor-session", "own session wrote it"},
+		{"hosted, no usage reading, run started by the node", nodeProcess, "supervisor-session", "own session wrote it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ff, d := filedReport(t, noRepo)
+			if tc.hosted != "" {
+				check(t, ff.db.tx.RecordHostedL3Heartbeat(t.Context(), domain.HostedL3Heartbeat{MemberID: owner.ID, NodeID: ff.node.ID, Epoch: 1, SessionID: tc.hosted}))
+			}
+			d = ff.deliverReportAs(d.ID, tc.instance, "supervisor-session", "own")
+			if v := ff.approveAsL3(d); !strings.Contains(v.OpenReason, tc.why) {
 				t.Errorf("open reason = %q, want %q", v.OpenReason, tc.why)
 			}
 			equal(t, "item view", unwrap(ff.svc.DossierView(t.Context(), d.ID))(t).SeenByL3, false)
