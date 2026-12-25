@@ -62,7 +62,7 @@ Each contributor joins and runs a node (see §4).
    DIR is the home of the server.
    It only reads the SQLite ledger, compares every table at the end and fails if one
    differs (`--json` lists them all). If it breaks off, drop the database and start
-   again in a new one. `teuet ledger compare` repeats the comparison; run it before
+   again in a new one. `teuet --home DIR ledger compare` repeats the comparison; run it before
    the server starts, since the two ledgers differ from then on.
 3. Start the server with the same home and `--pg` or `TEUET_PG`. Nodes, tokens and
    artifacts stay as they are.
