@@ -382,6 +382,11 @@ credentials. Qualification can run a model turn. If one runtime fails,
 `teuet node run` skips its pool until it qualifies and keeps serving work
 through healthy pools.
 
+Point the node's `TMPDIR` to a short path on a memory disk (for example
+`/dev/shm/t` on Linux), because a compiler first writes its whole output to the
+temporary directory and then again to the build cache (measured on one Go build:
+804 MB written to disk before, 374 MB after).
+
 `cost` is optional and is your own relative scale for that model — a
 subscription drain multiplier, an API price, whatever you want to compare
 by — never a price the harness looks up on its own. When every model a role

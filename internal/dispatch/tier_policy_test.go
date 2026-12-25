@@ -315,6 +315,41 @@ func TestReviewerTierAfterMiss(t *testing.T) {
 		})
 	}
 
+	combinedReason := (&merge.CombinedFailure{Tip: strings.Repeat("b", 40), Failures: []string{"example.invalid/bob: TestRace"}}).Reason()
+	addMergeOutcome := func(tx *fakeTx, d domain.Dossier, runID domain.ID, delivery domain.Hash, state domain.SideEffectState, reason string) {
+		opID := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
+		ended := now.Add(-30 * time.Second)
+		outcome := domain.RunFailed
+		kind := domain.EventSideEffectFenceRejected
+		if state == domain.SideEffectCommitted {
+			outcome = domain.RunSucceeded
+			kind = domain.EventSideEffectCommitted
+		}
+		mRun := domain.Run{
+			ID: runID, DossierID: &d.ID, Role: domain.RunMerge,
+			NodeID: "node-1", LeaseEpoch: 1, IntentRev: d.Intent.Rev,
+			QueuedAt: now.Add(-45 * time.Second), EndedAt: &ended, Outcome: &outcome,
+		}
+		tx.runs[mRun.ID] = mRun
+		tx.audit = append(tx.audit,
+			domain.AuditRow{
+				EventID: domain.ID("lease-" + string(runID)), Kind: domain.EventRunLeased,
+				EntityKind: domain.EntityRun, EntityID: mRun.ID, DossierID: &d.ID,
+				Detail: domain.EventDetail{ArtifactHashes: []domain.Hash{delivery}},
+			},
+			domain.AuditRow{
+				EventID: domain.ID("se-" + string(runID)), Kind: kind,
+				EntityKind: domain.EntitySideEffect, EntityID: domain.ID(opID), DossierID: &d.ID,
+				Detail: domain.EventDetail{RelatedIDs: []domain.ID{mRun.ID}, ReasonCode: reason},
+			},
+		)
+		tx.sideEffects = append(tx.sideEffects, domain.SideEffect{
+			OpID: opID, DossierID: d.ID, RunID: mRun.ID, IntentRev: d.Intent.Rev,
+			Action: domain.ActionMerge, Target: "refs/heads/main",
+			State: state, Reason: reason,
+		})
+	}
+
 	enqueueAndPullReviewer := func(t *testing.T, tx *fakeTx, d domain.Dossier, node domain.Node, pool domain.PoolSnapshot) domain.ModelTier {
 		t.Helper()
 		tx.dossiers[d.ID] = d
@@ -412,14 +447,37 @@ func TestReviewerTierAfterMiss(t *testing.T) {
 			name: "combined merge failure after reviewer approval raises reviewer to high",
 			setup: func(tx *fakeTx, d *domain.Dossier) {
 				addApproval(tx, *d, "rev-1", 1, delivery1)
-				reason := (&merge.CombinedFailure{Tip: strings.Repeat("b", 40), Failures: []string{"example.invalid/bob: TestRace"}}).Reason()
-				tx.sideEffects = append(tx.sideEffects, domain.SideEffect{
-					OpID: hashHex("se-merge"), DossierID: d.ID, IntentRev: 1,
-					Action: domain.ActionMerge, Target: "refs/heads/main",
-					State: domain.SideEffectFenceRejected, Reason: reason,
-				})
+				addMergeOutcome(tx, *d, "merge-1", delivery1, domain.SideEffectFenceRejected, combinedReason)
 			},
 			want: domain.TierHigh,
+		},
+		{
+			name: "combined merge failure later passed on same commit keeps reviewer mid",
+			setup: func(tx *fakeTx, d *domain.Dossier) {
+				addApproval(tx, *d, "rev-1", 1, delivery1)
+				addMergeOutcome(tx, *d, "merge-1", delivery1, domain.SideEffectFenceRejected, combinedReason)
+				addMergeOutcome(tx, *d, "merge-2", delivery1, domain.SideEffectCommitted, "fast-forward published")
+			},
+			want: domain.TierMid,
+		},
+		{
+			name: "combined merge failure followed by pass of another commit leaves reviewer high",
+			setup: func(tx *fakeTx, d *domain.Dossier) {
+				addApproval(tx, *d, "rev-1", 1, delivery1)
+				addMergeOutcome(tx, *d, "merge-1", delivery1, domain.SideEffectFenceRejected, combinedReason)
+				addMergeOutcome(tx, *d, "merge-2", delivery2, domain.SideEffectCommitted, "fast-forward published")
+				// Real stores keep one side-effect row per op_id; keep only the later committed row.
+				tx.sideEffects = tx.sideEffects[len(tx.sideEffects)-1:]
+			},
+			want: domain.TierHigh,
+		},
+		{
+			name: "combined merge failure on unapproved delivery keeps reviewer mid",
+			setup: func(tx *fakeTx, d *domain.Dossier) {
+				addApproval(tx, *d, "rev-1", 1, delivery1)
+				addMergeOutcome(tx, *d, "merge-2", delivery2, domain.SideEffectFenceRejected, combinedReason)
+			},
+			want: domain.TierMid,
 		},
 		{
 			name: "flaky check that later passed on approved delivery keeps reviewer mid",

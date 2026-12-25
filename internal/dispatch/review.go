@@ -288,8 +288,8 @@ func (f reviewFacts) deliveryPatch(row domain.AuditRow) (domain.Hash, domain.Run
 
 // reviewerRaised reports whether recorded ledger facts outside the item row require a
 // high-tier review on the current goal: an irreversible side effect (domain.DeriveRisk), or
-// an earlier reviewer approval on the current goal that was followed by a failing required
-// or scoped check on that delivery, a combined merge failure, or a post-merge failure.
+// an earlier reviewer approval on the current goal whose delivery's latest result for a
+// required, scoped, combined, or post-merge check is a failure.
 func reviewerRaised(ctx context.Context, tx store.Reader, d domain.Dossier, runs []domain.Run) (bool, error) {
 	final, dossierEffects, err := irreversible(ctx, tx, d)
 	if err != nil || final {
@@ -306,9 +306,16 @@ func reviewerRaised(ctx context.Context, tx store.Reader, d domain.Dossier, runs
 		}
 	}
 	reviewerRuns := make(map[domain.ID]bool)
+	mergeRuns := make(map[domain.ID]bool)
 	for _, run := range runs {
-		if run.Role == domain.RunReviewer && run.IntentRev == d.Intent.Rev && !run.Kind.In(domain.KindShadow, domain.KindSample) {
+		if run.IntentRev != d.Intent.Rev || run.Kind.In(domain.KindShadow, domain.KindSample) {
+			continue
+		}
+		switch run.Role {
+		case domain.RunReviewer:
 			reviewerRuns[run.ID] = true
+		case domain.RunMerge:
+			mergeRuns[run.ID] = true
 		}
 	}
 	approved := make(map[domain.Hash]bool)
@@ -322,10 +329,8 @@ func reviewerRaised(ctx context.Context, tx store.Reader, d domain.Dossier, runs
 	if len(approved) == 0 {
 		return false, nil
 	}
-	for _, se := range dossierEffects {
-		if se.IntentRev == d.Intent.Rev && se.Action == domain.ActionMerge && merge.IsCombinedFailure(se.Reason) {
-			return true, nil
-		}
+	if failed, err := latestCombinedFailure(ctx, tx, d, approved, mergeRuns, dossierEffects); err != nil || failed {
+		return failed, err
 	}
 	required := make(map[domain.ID]bool, len(d.Intent.Acceptance))
 	for _, c := range d.Intent.Acceptance {
@@ -361,4 +366,63 @@ func reviewerRaised(ctx context.Context, tx store.Reader, d domain.Dossier, runs
 		}
 	}
 	return false, nil
+}
+
+func latestCombinedFailure(ctx context.Context, tx store.Reader, d domain.Dossier, approved map[domain.Hash]bool, mergeRuns map[domain.ID]bool, effects []domain.SideEffect) (bool, error) {
+	if len(mergeRuns) == 0 {
+		return false, nil
+	}
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{
+		domain.EventDossierStateChanged, domain.EventRunLeased,
+		domain.EventSideEffectFenceRejected, domain.EventSideEffectCommitted,
+	}})
+	if err != nil {
+		return false, err
+	}
+	effectRun := make(map[domain.ID]domain.ID, len(effects))
+	for _, se := range effects {
+		if se.IntentRev == d.Intent.Rev && se.Action == domain.ActionMerge && se.RunID != "" {
+			effectRun[domain.ID(se.OpID)] = se.RunID
+		}
+	}
+	var currentDelivery domain.Hash
+	runDelivery := make(map[domain.ID]domain.Hash, len(mergeRuns))
+	type combinedKey struct {
+		delivery domain.Hash
+		opID     domain.ID
+	}
+	failed := make(map[combinedKey]bool)
+	for _, row := range rows {
+		switch {
+		case DeliveryEvent(row):
+			currentDelivery = row.Detail.ArtifactHashes[0]
+		case row.Kind == domain.EventRunLeased && mergeRuns[row.EntityID]:
+			if len(row.Detail.ArtifactHashes) > 0 {
+				runDelivery[row.EntityID] = row.Detail.ArtifactHashes[0]
+			} else if currentDelivery != "" {
+				runDelivery[row.EntityID] = currentDelivery
+			}
+		case row.Kind == domain.EventSideEffectFenceRejected && merge.IsCombinedFailure(row.Detail.ReasonCode):
+			if len(row.Detail.RelatedIDs) == 0 || !mergeRuns[row.Detail.RelatedIDs[0]] {
+				continue
+			}
+			delivery := runDelivery[row.Detail.RelatedIDs[0]]
+			if approved[delivery] {
+				failed[combinedKey{delivery: delivery, opID: row.EntityID}] = true
+			}
+		case row.Kind == domain.EventSideEffectCommitted:
+			runID := effectRun[row.EntityID]
+			if len(row.Detail.RelatedIDs) > 0 {
+				runID = row.Detail.RelatedIDs[0]
+			}
+			if !mergeRuns[runID] {
+				continue
+			}
+			delivery := runDelivery[runID]
+			if approved[delivery] {
+				delete(failed, combinedKey{delivery: delivery, opID: row.EntityID})
+			}
+		}
+	}
+	return len(failed) > 0, nil
 }
