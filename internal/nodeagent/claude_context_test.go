@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -453,4 +454,78 @@ func TestClaudePaybackAccounting(t *testing.T) {
 	if !pb.known || pb.base != 15000 || pb.rewritten != 5000 || pb.rewritten1h != 15000 || pb.excessRead != 0 {
 		t.Fatalf("mixed post-compact payback = %+v, want base=15000 rewritten=5000 rewritten1h=15000 excessRead=0", pb)
 	}
+}
+
+func TestHostedJournalExpiresAfterNewTurn(t *testing.T) {
+	run := func(t *testing.T, policy, rows string) (rotated bool, wakes []string) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "session.jsonl")
+		if err := os.WriteFile(path, []byte(rows), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, _, _, _, payback := readClaudeTranscript(path)
+		journal := domain.L3Journal{Version: 1, Ready: true}
+		if err := journal.CreatedAt.UnmarshalText([]byte("2026-04-01T10:00:02Z")); err != nil {
+			t.Fatal(err)
+		}
+		pct := 60.0
+		sup := hostL3Supervisor{
+			spec:               HostL3Spec{ContextPolicy: policy},
+			cacheRatio:         new(12.5),
+			readyBaselineKnown: true,
+			payback:            payback,
+			journal:            func(context.Context) (domain.L3Journal, error) { return journal, nil },
+			probe:              func(context.Context) (*float64, bool, string) { return &pct, true, "" },
+		}
+		sup.wakeOverride = func(_ context.Context, msg string) error { wakes = append(wakes, msg); return nil }
+		rotated, err := sup.shouldRotate(t.Context(), &pct, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rotated, wakes
+	}
+
+	t.Run("new user turn invalidates ready save", func(t *testing.T) {
+		rows := `{"type":"assistant","timestamp":"2026-04-01T10:00:01Z","message":{"id":"m1","stop_reason":"tool_use","usage":{"cache_creation_input_tokens":20000,"cache_read_input_tokens":0}}}
+{"type":"assistant","timestamp":"2026-04-01T10:00:03Z","message":{"id":"m2","stop_reason":"end_turn","usage":{"cache_read_input_tokens":150000}}}
+{"type":"user","timestamp":"2026-04-01T10:00:04Z","message":{"role":"user","content":"Change the priority of today's plan."}}
+{"type":"assistant","timestamp":"2026-04-01T10:00:05Z","message":{"id":"m3","stop_reason":"end_turn","usage":{"cache_read_input_tokens":150000}}}
+`
+		for _, policy := range []string{HostL3ContextCompact, HostL3ContextRotate} {
+			rotated, wakes := run(t, policy, rows)
+			if rotated || len(wakes) != 0 {
+				t.Fatalf("%s: rotated=%t wakes=%q, want neither with stale journal", policy, rotated, wakes)
+			}
+		}
+	})
+
+	t.Run("block user message invalidates ready save", func(t *testing.T) {
+		rows := `{"type":"assistant","timestamp":"2026-04-01T10:00:01Z","message":{"id":"m1","stop_reason":"tool_use","usage":{"cache_creation_input_tokens":20000,"cache_read_input_tokens":0}}}
+{"type":"assistant","timestamp":"2026-04-01T10:00:03Z","message":{"id":"m2","stop_reason":"end_turn","usage":{"cache_read_input_tokens":150000}}}
+{"type":"user","timestamp":"2026-04-01T10:00:04Z","message":{"role":"user","content":[{"type":"text","text":"Wake: review item"}]}}
+{"type":"assistant","timestamp":"2026-04-01T10:00:05Z","message":{"id":"m3","stop_reason":"end_turn","usage":{"cache_read_input_tokens":150000}}}
+`
+		rotated, wakes := run(t, HostL3ContextCompact, rows)
+		if rotated || len(wakes) != 0 {
+			t.Fatalf("rotated=%t wakes=%q, want neither with stale journal", rotated, wakes)
+		}
+	})
+
+	t.Run("ordinary save with tool result and program records still compacts", func(t *testing.T) {
+		rows := `{"type":"assistant","timestamp":"2026-04-01T10:00:01Z","message":{"id":"m1","stop_reason":"tool_use","usage":{"cache_creation_input_tokens":20000,"cache_read_input_tokens":0}}}
+{"type":"user","timestamp":"2026-04-01T10:00:02.5Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"saved"}]}}
+{"type":"assistant","timestamp":"2026-04-01T10:00:03Z","message":{"id":"m2","stop_reason":"end_turn","usage":{"cache_read_input_tokens":300000}}}
+{"type":"user","timestamp":"2026-04-01T10:00:04Z","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>Caveat</local-command-caveat>"}}
+{"type":"user","timestamp":"2026-04-01T10:00:05Z","message":{"role":"user","content":"<local-command-stdout>Set model</local-command-stdout>"}}
+{"type":"user","timestamp":"2026-04-01T10:00:06Z","message":{"role":"user","content":"<local-command-stderr>warning</local-command-stderr>"}}
+`
+		rotated, wakes := run(t, HostL3ContextCompact, rows)
+		if rotated || !slices.Equal(wakes, []string{compactCommand}) {
+			t.Fatalf("compact: rotated=%t wakes=%q, want [/compact]", rotated, wakes)
+		}
+		rotated, wakes = run(t, HostL3ContextRotate, rows)
+		if !rotated || len(wakes) != 0 {
+			t.Fatalf("rotate: rotated=%t wakes=%q, want rotated=true wakes=[]", rotated, wakes)
+		}
+	})
 }

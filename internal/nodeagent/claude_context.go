@@ -69,18 +69,68 @@ func (u claudeUsage) parts() (int64, domain.TokenParts) {
 }
 
 type claudeTranscriptEntry struct {
-	Type            string `json:"type"`
-	Subtype         string `json:"subtype"`
-	UUID            string `json:"uuid"`
-	Timestamp       string `json:"timestamp"`
-	CompactMetadata struct {
+	Type             string `json:"type"`
+	Subtype          string `json:"subtype"`
+	UUID             string `json:"uuid"`
+	Timestamp        string `json:"timestamp"`
+	IsMeta           bool   `json:"isMeta"`
+	IsCompactSummary bool   `json:"isCompactSummary"`
+	CompactMetadata  struct {
 		PostTokens int `json:"postTokens"`
 	} `json:"compactMetadata"`
 	Message *struct {
-		ID         string       `json:"id"`
-		StopReason string       `json:"stop_reason"`
-		Usage      *claudeUsage `json:"usage"`
+		ID         string          `json:"id"`
+		Role       string          `json:"role"`
+		Content    json.RawMessage `json:"content"`
+		StopReason string          `json:"stop_reason"`
+		Usage      *claudeUsage    `json:"usage"`
 	} `json:"message"`
+}
+
+func isLocalCommandOutput(s string) bool {
+	s = strings.TrimSpace(s)
+	for _, tag := range []string{"local-command-stdout", "local-command-stderr", "local-command-caveat"} {
+		if strings.HasPrefix(s, "<"+tag+">") && strings.HasSuffix(s, "</"+tag+">") {
+			return true
+		}
+	}
+	return false
+}
+
+// isUserTurn reports whether e is a message or wake from outside that starts a turn,
+// ignoring records Claude writes in the user role (meta records, tool results, local command output).
+func (e claudeTranscriptEntry) isUserTurn() bool {
+	if e.Type != "user" || e.IsMeta || e.IsCompactSummary || e.Message == nil {
+		return false
+	}
+	if e.Message.Role != "" && e.Message.Role != "user" {
+		return false
+	}
+	if len(e.Message.Content) == 0 {
+		return false
+	}
+	var text string
+	if json.Unmarshal(e.Message.Content, &text) == nil {
+		return strings.TrimSpace(text) != "" && !isLocalCommandOutput(text)
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(e.Message.Content, &blocks) == nil {
+		for _, b := range blocks {
+			switch b.Type {
+			case "tool_result":
+				continue
+			case "text":
+				if strings.TrimSpace(b.Text) == "" || isLocalCommandOutput(b.Text) {
+					continue
+				}
+			}
+			return true
+		}
+	}
+	return false
 }
 
 type claudeSessionRegistration struct {
@@ -157,6 +207,12 @@ func readClaudeTranscript(path string) (tokens int, reason, boundary string, usa
 			}
 			compacted, postTokens = true, int64(entry.CompactMetadata.PostTokens)
 			sinceCompact, sinceIndex = nil, map[string]int{}
+		case entry.isUserTurn():
+			if entry.Timestamp != "" {
+				if at, err := time.Parse(time.RFC3339Nano, entry.Timestamp); err == nil && at.After(payback.lastWorkAt) {
+					payback.lastWorkAt = at
+				}
+			}
 		case entry.Message != nil && entry.Message.Usage != nil:
 			total, _ := entry.Message.Usage.parts()
 			tokens, reason = int(total), ""
