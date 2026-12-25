@@ -462,6 +462,11 @@ function tokenReportSection(report, ctx, handles) {
     el('h3', {}, msg('confirmed')),
     el('p', {}, msg('summary', { count: confirmed.count, mean: count(confirmed.mean),
       median: count(confirmed.median), top: count(confirmed.top_tenth_mean) })),
+    confirmed.by_task_type?.length ? table('confirmedByTaskType', ['taskType', 'items', 'mean', 'median'],
+      confirmed.by_task_type.map((row) => [
+        !row.task_type || row.task_type === 'no_task_type' ? msg('noTaskType') : row.task_type,
+        fmtNum(row.count, 0), count(row.mean), count(row.median),
+      ])) : null,
     report.further_rounds?.length ? el('h3', {}, msg('furtherRounds')) : null,
     report.further_rounds?.length ? table('furtherRounds', ['cause', 'runs', 'total', 'share'],
       report.further_rounds.map((g) => [stage(g.name), fmtNum(g.runs, 0), count(g.tokens), g.share == null ? dash : fmtPct(g.share)])) : null,

@@ -109,11 +109,22 @@ type CheckTimings struct {
 	SlowestPackages     []DurationShare `json:"slowest_packages,omitempty"`
 }
 
+// NoTaskType labels confirmed items that have no task type in token reports.
+const NoTaskType = "no_task_type"
+
+type ConfirmedTaskTypeTokens struct {
+	TaskType string   `json:"task_type"`
+	Count    int      `json:"count"`
+	Mean     *float64 `json:"mean,omitempty"`
+	Median   *float64 `json:"median,omitempty"`
+}
+
 type ConfirmedTokenCost struct {
-	Count        int      `json:"count"`
-	Mean         *float64 `json:"mean,omitempty"`
-	Median       *float64 `json:"median,omitempty"`
-	TopTenthMean *float64 `json:"top_tenth_mean,omitempty"`
+	Count        int                       `json:"count"`
+	Mean         *float64                  `json:"mean,omitempty"`
+	Median       *float64                  `json:"median,omitempty"`
+	TopTenthMean *float64                  `json:"top_tenth_mean,omitempty"`
+	ByTaskType   []ConfirmedTaskTypeTokens `json:"by_task_type,omitempty"`
 }
 
 type TokenReport struct {
