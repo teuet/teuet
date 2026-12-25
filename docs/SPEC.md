@@ -426,7 +426,7 @@ A pool whose quota is read for one model family refuses another by name with a w
 
 If no profile meets the target, the highest available tier at or above the floor is used; without one the item waits on node with `filter_model_tier` and the offered models. Mechanical rebases add the work tag `rebase` and alone use `rebase`-only models.
 
-**Comparison of workers.** Attention shows L3 at most one pair of worker profiles with at least 20 counted revisions each, where the cheaper one has an equal or higher first-pass rate at the same complexity tier, or overall when both are of one runtime and the dearer used more than half of its tokens in 7 days. Dispatch ignores it.
+**Comparison of workers.** Attention shows L3 at most one pair of worker profiles (first delivery) by median cost of confirmed items of one complexity: tokens times declared cost over all worker and reviewer runs, all known. Only items wholly under one policy version count, the newest with at least 20 for both. Dispatch ignores it.
 
 **Learned routing.** With `learned_routing` (§9.10) on, a bucket (complexity, task type, repo tags, role) that reaches `min_runs_for_auto_routing` ranks by first-attempt acceptance less normalized cost, seeded by run ID. While off, observations are recorded, no version is published or rolled back, and the static order holds.
 
