@@ -88,7 +88,7 @@ item.
 To override policy and upgrade by hand:
 
 ```sh
-teuet node upgrade --to v0.5.0
+teuet node upgrade --to v0.6.0
 ```
 
 Restart the node after a manual upgrade. Auto drains in-flight work after
@@ -99,6 +99,10 @@ manager to restart the node after a clean exit.
 If the new binary fails after installation, use
 `teuet node upgrade --rollback` to restore the previous binary, then restart
 the node.
+
+### Upgrade from v0.5.0
+
+Follow the steps in the [changelog](../CHANGELOG.md#upgrade-from-v050).
 
 ### Upgrade from v0.4.0
 

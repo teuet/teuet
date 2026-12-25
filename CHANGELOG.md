@@ -6,23 +6,72 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- The default supervisor guide now tells supervisors to put small related changes into one item, and status and news lines for a Key Result with no remaining work name `teuet kr close <id>`.
-- A supervisor is no longer woken again for an open decision when only token counts, percentages, ages, display order, or its own steer, park, or journal write changed; new questions, options, answers by others, and passed deadlines still wake it.
-- Every supervisor's brief (hosted and standalone) now carries the short "How to hand out work" guide from [docs/L3.md](docs/L3.md#how-to-hand-out-work); a local `l3-guidance-<member>.md` file wins over it.
-- When the server refuses `teuet join`, it prints the reason and what to do instead of asking to repeat the invitation, clears the staged join state, and the docs show joining a second home with the member's own `human.token`.
-- Wakes typed into a hosted supervisor's tmux session now go in as a bracketed paste followed by Enter on its own, and retry or report failure if the message stays in the input line.
-- Runtime adapter handshakes replace `default_model` with `default_models` (at most one each for low, mid, and strong, with model, effort, tier, and cost) so an unconfigured runtime routes by difficulty and an unusable model does not disable its other models.
-- A release is no longer held when GitHub has no macOS machine for its test; the run then warns that macOS was not checked. A failed test still holds it.
-- `teuet ledger move --pg DSN` copies a SQLite ledger into an empty Postgres database and compares every table; `teuet ledger compare --pg DSN` repeats the comparison ([steps](docs/DEPLOY.md#21-moving-a-sqlite-ledger-to-postgres)).
+## [0.6.0] - 2026-12-25
+
+### What changes for you
+
+- **An unconfigured runtime picks models by difficulty.** The built-in adapters offer `low`, `mid` and `strong` model and effort profiles for easier to harder work. Tiers may share a model or price. The node can skip a default reported as an unknown model and still use the others.
+- **Every supervisor gets the short guide on handing out work.** Hosted and standalone briefs carry the default guidance from [docs/L3.md](docs/L3.md#how-to-hand-out-work) — including settling the goal first and grouping small related changes into one item — while a local `l3-guidance-<member>.md` file still wins over it.
+- **Your supervisor gets news when there is something to act on.** The host retries a tmux wake that stays in the input line and reports failure if it cannot submit it. Teuet groups routine closings while other items are open and sends news at once when the last item closes. An open decision no longer wakes the supervisor again just for token counts, percentages, ages, display order or its own steer, park or journal write. New questions, changed options, answers by others and passed deadlines still wake it.
+- **Move a SQLite ledger to Postgres without starting over.** `teuet ledger move --pg DSN` copies a stopped SQLite ledger into an empty Postgres database and compares every table; `teuet ledger compare --pg DSN` repeats the comparison ([steps](docs/DEPLOY.md#21-moving-a-sqlite-ledger-to-postgres)).
+- **A supervisor's approval can replace the review of a report.** With an `acceptance` grant, `teuet approve` can mark an eligible worker report "seen by the L3, no separate review". It must be the current delivery and either a file bundle or a commit that only changes individual files named in `paths_hint` at filing with `--task-type report`. Required checks still apply. If review stays, the answer says why.
+- **Joining a second home and diagnosing refusals are clear.** When the server refuses `teuet join`, it prints the reason and what to do instead of asking to repeat the invitation, clears the staged join state, and the docs show joining a second home with the member's own `human.token`.
+
+### Breaking
+
+- **Runtime adapter handshakes replace `default_model` with `default_models`.** Where a 0.5.0 adapter emitted `"default_model":{...}`, it must now emit `"default_models":[...]` with at most one entry each for `low`, `mid` and `strong`, each shaped `{"model":"<cli-model>","effort":"<level>","tier":"low|mid|strong","cost":<cents>}` (`model` non-empty, `effort` and non-negative `cost` optional; `cost` is US cents per million tokens). Adapters that still emit `default_model` have that field ignored when `node.json` omits `models`. `probe` requests may also carry an optional `effort` string. Upgrade built-in adapters (`claude`, `codex`, `agy`, `grok`) together with `teuet` on every node.
+- **Unmarked extension contracts** are now tested against `v0.6.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
+
+No 0.5.0 CLI command, option, `node.json` key, HTTP route, or JSON field was removed or renamed. Versioned views stay at `contract_version: 6` (with new optional fields `guidance` on `L3Brief`, and `seen_by_l3` and outcome kind `seen` on `DossierView`), and there are no new database migrations.
+
+### Upgrade from v0.5.0
+
+Works for both SQLite and Postgres ledgers; 0.6.0 adds no database migrations.
+
+1. **Back up the ledger** on the server and check the copy. For SQLite, the backup directory must be new or have mode `0700`; for Postgres, use `pg_dump`. Keep a copy of each `node.json` too.
+
+   ```sh
+   teuet ledger backup --to /path/to/backups
+   teuet ledger verify /path/to/backups
+   ```
+
+   What happens after the backup is missing on the way back. Take it again after step 2 to lose nothing; it also works while the server is stopped.
+2. **Stop every node and every host, then the server.** For a service: `teuet node service uninstall`, and with `--host-l3` for the host of a supervisor. A node finishes its runs first, which can take up to 75 minutes. Items may stay open. Also stop a standalone `teuet deadman` if one is running.
+3. **Install 0.6.0 on every machine**: server, nodes (with their runtime adapters), hosts and command lines.
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.sh | sh -s -- --version v0.6.0
+   ```
+
+4. **Start the server.** There are no new migrations: both SQLite and Postgres stay at schema `202612241907`.
+5. **Start the nodes, then the hosts**: `teuet node service install`, and with `--host-l3`, or the command you use.
+   If v0.5.0 filled in a runtime's model settings at join, remove the saved `models` and `model_capabilities` from that runtime in `node.json` before starting the node to use the new defaults. Keep any model settings you chose.
+6. **See that it worked.** `teuet version` prints `v0.6.0` on every machine, and `GET /healthz` of the server answers `"contract_version":6`. Run `teuet status --all --json` and check `status` for open items, `nodes` for health and `pools` for registered runtime pools. The node has a `run_limit` when available. `teuet node doctor` checks a node, and `teuet l3 status` shows the session of a supervisor.
+
+**The way back.** Stop everything as in step 2 and install 0.5.0 everywhere (`--version v0.5.0`). Because 0.6.0 adds no migrations, 0.5.0 can open the ledger as it is. To discard changes made after the upgrade, in the home of the server move `ledger.sqlite` (and, if they exist, `ledger.sqlite-wal` and `ledger.sqlite-shm`) away and copy the backed-up `.sqlite` file there as `ledger.sqlite` with mode `0600` (or restore the Postgres dump), leaving `cas` as it is. Start the server, then the nodes and hosts.
+
+In an empty home on Linux, the published v0.5.0 binaries and a build of main were used to rehearse the SQLite upgrade.
+Both live and stopped-server backups passed verification (schema v32). After restart, health reported contract version 6, no new migrations ran (`schema_migrations` stayed at 32 entries, max `202612241907`), and the restarted foreground worker node qualified its runtime and reported its pool.
+`teuet dossier show` found the original item under its existing ID, and the upgraded server accepted and showed a second item.
+After stopping the upgraded server, v0.5.0 opened the ledger directly and read the original item, and also read it after restoring the stopped-server backup.
+The rehearsal used a foreground worker node without a hosted supervisor and checked item creation and reads.
+
+### Fixed
+
 - Questions an older version left open about a sign-in, a session or a node, with "acknowledge" as the only answer, now go away with their cause.
 - With `isolate_user_config`, runs with agy no longer load the owner's instructions, skills, extensions and MCP servers; sign-in and saved sessions stay usable.
-- When a required check was wrong and is repaired, `rerun_check` on the question about it checks the delivered commit again without a worker. A correction that ends without a new commit does so by itself, once per commit.
-- `teuet approve` by your supervisor replaces the review of a report that a worker wrote: a bundle of files, or a commit that changes only files individually named in `paths_hint` at filing with `--task-type report`. It needs an `acceptance` grant. The item then says "seen by the L3, no separate review"; for anything else the review stays and the answer says why.
-- The reminder about a cheaper worker model compares the median cost of finished items, rework and review included, and only items under the same policy version. The first-pass rate no longer decides.
-- The attention list of your supervisor says in one line per runtime which items it restricted to a runtime without quota while another could take them, with the commands that lift this. Restrictions a person made are left out.
-- Your supervisor hears at once when its last unfinished item closes, instead of up to 30 minutes later. While other items of yours are open, closings are still collected.
+- The fake publisher writes state files atomically and retries file locks interrupted by signals, so stopping a node mid-query no longer leaves a truncated state file.
+
+### Changed
+
+- Status, brief, and news lines for a Key Result with no remaining work name `teuet kr close <id>`.
+- The Claude runtime adapter's default models use the `haiku`, `sonnet`, and `opus` CLI aliases so each tier tracks the current model in its family.
+- When a required check was wrong and is repaired, `rerun_check` on the question about it checks the delivered commit again without a worker; a correction that ends without a new commit does so by itself, once per commit.
+- The reminder about a cheaper worker model compares the median cost of finished items, rework and review included, and only items under the same policy version; the first-pass rate no longer decides.
+- The attention list of your supervisor says in one line per runtime which items it restricted to a runtime without quota while another could take them, with the commands that lift this; restrictions a person made are left out.
 - A reviewer brief asks to name a changed file in the conclusion; if a complete review names none, the node asks the same session once before failing the run.
 - A refused relayed or delegated verdict says what is missing and what to do instead, and the help of `teuet route` says that the single entry `none` removes all entries.
+- A release is no longer held when GitHub has no macOS machine for its test; the run then warns that macOS was not checked, while a failed test still holds it.
 
 ## [0.5.0] - 2026-12-25
 
@@ -734,7 +783,8 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
-[Unreleased]: https://github.com/teuet/teuet/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/teuet/teuet/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/teuet/teuet/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/teuet/teuet/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/teuet/teuet/compare/v0.2.0...v0.3.0

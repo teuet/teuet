@@ -46,6 +46,15 @@ a supervisor wakes it for unread news, returned work goes on in its last session
 no files or processes behind. A merge is tested with the item's own checks in any language, and
 features that no ledger used are gone. See [CHANGELOG](../CHANGELOG.md).
 
+## Shipped in v0.6.0
+
+An unconfigured runtime routes by item difficulty using `low`, `mid` and `strong` defaults from
+its adapter, every supervisor brief carries the short guide on handing out work, and hosted
+supervisors receive reliable wakes without repeats on unchanged open decisions. A stopped SQLite
+ledger can move to Postgres and be compared table by table, a supervisor with an acceptance grant
+can settle a report without a separate review, and `teuet join` explains server refusals cleanly.
+See [CHANGELOG](../CHANGELOG.md).
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel
