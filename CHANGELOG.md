@@ -6,15 +6,60 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- A second rework no longer starts an audit; audits at half of the budget, at delivery, and by random sample stay.
-- Closed items now drop from open `upstream_changed` alerts (and single-item `token_waste` alerts resolve on close), and an item waiting on an earlier external change with a newer goal or delivery now says so.
-- **Tokens per confirmed item now also breaks down by task type** in `teuet efficiency` (text and JSON) and the web Efficiency view, and the supervisor guide in [docs/L3.md](docs/L3.md#how-to-hand-out-work) is tightened to five steps.
+## [0.7.0] - 2026-12-26
 
-- **Hosted supervisors compact only at a safe point when it pays.** Compaction (and `rotate`) now requires an idle session after a `--ready` journal save (valid only until the session works again, with no reminder code) and cache-read payback reckoned from usage and the runtime adapter's `cache_write_read_ratio`, with the 12% nearly-full warning as the only exception. The 35% soft threshold and `host_l3.context_remind_tokens` are removed: delete `context_remind_tokens` from `host_l3` in `node.json` when upgrading (configurations that still hold it are refused).
-- **The reason you give with `continue` or `reject` stands over the goal.** The author and the reviewer both get it among the words said after the goal, so a review no longer rejects work for following it.
+### What changes for you
+
+- **Hosted supervisors compact only at a safe point when it pays.** Compaction (and `rotate`) now requires an idle session after a `--ready` journal save (valid only until the session works again, with no reminder code) and cache-read payback reckoned from session usage and the vendor runtime adapter's cache write-to-read ratio (including 1-hour ephemeral writes when reported), with the 12% nearly-full warning as the only exception. The 35% soft threshold and `host_l3.context_remind_tokens` are removed.
+- **The owner's later directions stand over the goal.** If the owner or their supervisor acting for them gives a reason with `continue` or `reject` after the goal was written, both briefs include it. The author and reviewer follow it where it differs from the goal. A reviewer's rejection stays an objection.
 - **A supervisor cannot pass its own report.** Its approval replaces the review of a report only when L0 recorded that a node started the run that delivered it, in a session other than the supervisor's; otherwise the review stays and `teuet approve` says why.
+- **Tokens per confirmed item now also breaks down by task type.** `teuet efficiency` (text and JSON) and the web Efficiency view show mean and median confirmed tokens per task type alongside the overall total, and the default supervisor guide in [docs/L3.md](docs/L3.md#how-to-hand-out-work) is tightened to five steps.
+
+### Breaking
+
+- **`host_l3.context_remind_tokens` is removed from `node.json`.** Delete `context_remind_tokens` from `host_l3` in `node.json` on every hosted-supervisor machine before starting 0.7.0; configurations that still hold it are refused.
+- **Unmarked extension contracts** are now tested against `v0.7.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
+
+No 0.6.0 CLI command, option, HTTP route, JSON field, or other `node.json` key was removed or renamed. Versioned views stay at `contract_version: 6` (with new optional `by_task_type` on `token_report.confirmed` in `EfficiencyView`, and optional `cache_write_read_ratio` and `cache_write_read_ratio_1h` on runtime adapter handshakes), and there are no new database migrations.
+
+### Upgrade from v0.6.0
+
+Works for both SQLite and Postgres ledgers; 0.7.0 adds no database migrations.
+
+1. **Back up the ledger** on the server and check the copy. For SQLite, the backup directory must be new or have mode `0700`; for Postgres, use `pg_dump`. Keep a copy of each `node.json` too.
+
+   ```sh
+   teuet ledger backup --to /path/to/backups
+   teuet ledger verify /path/to/backups
+   ```
+
+   What happens after the backup is missing on the way back. Take it again after step 2 to lose nothing; it also works while the server is stopped.
+2. **Stop every node and every host, then the server.** For a service: `teuet node service uninstall`, and with `--host-l3` for the host of a supervisor. A node finishes its runs first, which can take up to 75 minutes. Items may stay open. Also stop a standalone `teuet deadman` if one is running.
+3. **Remove `context_remind_tokens` from `host_l3` in `node.json`** on any machine that sets it; 0.7.0 refuses the file otherwise.
+4. **Install 0.7.0 on every machine**: server, nodes (with their runtime adapters), hosts and command lines.
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.sh | sh -s -- --version v0.7.0
+   ```
+
+5. **Start the server.** There are no new migrations: both SQLite and Postgres stay at schema `202612241907`.
+6. **Start the nodes, then the hosts**: `teuet node service install`, and with `--host-l3`, or the command you use.
+7. **See that it worked.** `teuet version` prints `v0.7.0` on every machine, and `GET /healthz` of the server answers `"contract_version":6`. Run `teuet status --all --json` and check `status` for open items, `nodes` for health and `pools` for registered runtime pools. `teuet node doctor` checks a node, and `teuet l3 status` shows the supervisor's lease, runtime, host, and any reported problem.
+
+**The way back.** Stop everything as in step 2 and install 0.6.0 everywhere (`--version v0.6.0`). Because 0.7.0 adds no migrations, 0.6.0 can open the ledger as it is. To discard changes made after the upgrade, in the home of the server move `ledger.sqlite` (and, if they exist, `ledger.sqlite-wal` and `ledger.sqlite-shm`) away and copy the backed-up `.sqlite` file there as `ledger.sqlite` with mode `0600` (or restore the Postgres dump), leaving `cas` as it is. Restore the backed-up `node.json` if you want `context_remind_tokens` back. Start the server, then the nodes and hosts.
+
+### Fixed
+
+- The `grok` runtime adapter joins consecutive streamed text pieces verbatim and flushes buffered text on errors or cut-off streams, so its reviews and audits are read instead of split across lines. Live progress shows readable lines or chunks as the text arrives.
+- A failed combined test raises the reviewer tier only while it is the latest combined-test result on that approved delivery; a later pass on the same commit clears the failure.
+- Closed items drop from open `upstream_changed` alerts (and single-item `token_waste` alerts resolve on close), and an item waiting on an earlier external change with a newer goal or delivery now says so.
+- Transient errors during a local merge's publish fence check are retried instead of leaving the publish outcome unknown and stranding a foreground follower.
+
+### Changed
+
 - Plain required checks now reuse recorded passes in the combined test before a merge and across the post-merge check on the same tree.
 - Login and quota alerts from a failing run now go to the owner of the node that ran it rather than the owner of the item (falling back to the item's owner when the node has none).
+- A second rework no longer starts an audit; audits at half of the budget, at delivery, and by random sample stay. Stored runs with the earlier `second_rework` trigger remain readable.
 
 ## [0.6.0] - 2026-12-25
 
@@ -793,7 +838,8 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
-[Unreleased]: https://github.com/teuet/teuet/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/teuet/teuet/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/teuet/teuet/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/teuet/teuet/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/teuet/teuet/compare/v0.3.0...v0.4.0
