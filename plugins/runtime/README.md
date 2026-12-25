@@ -36,9 +36,10 @@ Adapters receive the selected effort in `start.effort` and use the tier when
 the effort is empty. Codex maps it to `model_reasoning_effort`. Claude and Grok
 use `--effort`. Antigravity selects the `<model>-<effort>` variant.
 
-Default model costs in adapter handshakes are US cents per million tokens on the
-vendor's public list price for a 90% cached input, 8% input, and 2% output mix as
-of 2026-12-25 (omitted when unconfirmed).
+A default model uses a CLI alias where the vendor CLI provides one. Default model
+costs in adapter handshakes are US cents per million tokens on the vendor's public
+list price for a 90% cached input, 8% input, and 2% output mix as of 2026-12-25
+(omitted when unconfirmed).
 
 ## CLI arguments
 

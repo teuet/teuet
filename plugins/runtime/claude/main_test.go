@@ -579,15 +579,34 @@ exit 0
 	}
 	defer rt.Close()
 
-	defaults := rt.Handshake().DefaultModels
-	low := slices.IndexFunc(defaults, func(model plugin.DefaultModel) bool {
-		return model.Tier == domain.TierLow
-	})
-	if low < 0 || defaults[low].Model != "claude-haiku-5-5" {
-		t.Fatal("expected Haiku 5.5 as the low default")
+	wantDefaults := []struct {
+		tier   domain.ModelTier
+		model  string
+		effort string
+		cost   float64
+	}{
+		{domain.TierLow, "haiku", "low", 2.7},
+		{domain.TierMid, "sonnet", "medium", 45.0},
+		{domain.TierStrong, "opus", "medium", 90.0},
 	}
-	if cost := defaults[low].Cost; cost == nil || *cost != 2.7 {
-		t.Error("expected Haiku 5.5 to advertise 2.7 cents per million tokens")
+	defaults := rt.Handshake().DefaultModels
+	if len(defaults) != len(wantDefaults) {
+		t.Fatalf("DefaultModels = %+v, want %d entries", defaults, len(wantDefaults))
+	}
+	for _, want := range wantDefaults {
+		i := slices.IndexFunc(defaults, func(model plugin.DefaultModel) bool {
+			return model.Tier == want.tier
+		})
+		if i < 0 {
+			t.Fatalf("missing %s default in %+v", want.tier, defaults)
+		}
+		got := defaults[i]
+		if got.Model != want.model || got.Effort != want.effort {
+			t.Errorf("%s default = (%q, %q), want (%q, %q)", want.tier, got.Model, got.Effort, want.model, want.effort)
+		}
+		if got.Cost == nil || *got.Cost != want.cost {
+			t.Errorf("%s default cost = %v, want %v", want.tier, got.Cost, want.cost)
+		}
 	}
 
 	res, err := h.QualifyRuntime(ctx, rt, plugin.ProbeRequest{Env: map[string]string{"TEUET_CLAUDE_BIN": mockClaude, "HOME": t.TempDir()}})

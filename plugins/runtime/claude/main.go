@@ -633,9 +633,9 @@ func isExitError(err error) bool {
 func main() {
 	hs := plugin.Handshake{
 		DefaultModels: []plugin.DefaultModel{
-			{Model: "claude-haiku-5-5", Effort: "low", Tier: domain.TierLow, Cost: new(2.7)},
-			{Model: "claude-sonnet-5-5", Effort: "medium", Tier: domain.TierMid, Cost: new(45.0)},
-			{Model: "claude-opus-5-5", Effort: "high", Tier: domain.TierStrong, Cost: new(90.0)},
+			{Model: "haiku", Effort: "low", Tier: domain.TierLow, Cost: new(2.7)},
+			{Model: "sonnet", Effort: "medium", Tier: domain.TierMid, Cost: new(45.0)},
+			{Model: "opus", Effort: "medium", Tier: domain.TierStrong, Cost: new(90.0)},
 		},
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
