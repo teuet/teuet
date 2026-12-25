@@ -91,11 +91,22 @@ func lineOf(lines []domain.StatusLine, of domain.StatusLine) *domain.StatusLine 
 	return nil
 }
 
-// decisionText is what makes an open decision another one when it changes. Times and token
-// counts do not.
-func decisionText(l domain.StatusLine) string {
-	return fmt.Sprintf("%q", []string{string(l.Ref), l.Title, l.Why, string(l.Stage), l.Question, fmt.Sprint(l.More),
-		fmt.Sprint(l.SupervisorSince != nil), l.OwnerReason, l.Reason, l.ReasonUnavailable, l.Next})
+// decisionText is what makes an open decision another one when it changes. Token counts,
+// percentages, ages and display order do not; new options and a passed deadline do.
+func decisionText(l domain.StatusLine, now time.Time) string {
+	parts := []string{
+		string(l.Ref), l.Title, l.Why, string(l.Stage), l.Question, fmt.Sprint(l.More),
+		fmt.Sprint(l.SupervisorSince != nil), l.OwnerReason, l.Reason, l.ReasonUnavailable, l.Next,
+		fmt.Sprint(l.Until != nil && !now.Before(*l.Until)),
+	}
+	if l.Ask != nil {
+		opts := slices.Clone(l.Ask.Options)
+		slices.Sort(opts)
+		parts = append(parts, string(l.Ask.State), l.Ask.UniquelyHuman,
+			fmt.Sprint(!l.Ask.Deadline.IsZero() && !now.Before(l.Ask.Deadline)))
+		parts = append(parts, opts...)
+	}
+	return fmt.Sprintf("%q", parts)
 }
 
 type l3WaitAnswer struct {
@@ -292,16 +303,15 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 		return nil
 	}
 	news, settleErr := h.settle(ctx)
-	// A remark carries its own news. Count its item's question if the session already saw it.
+	// An open decision the session already saw unchanged is not repeated unless its item has an
+	// event of its own; a remark carries its own notice.
 	status := slices.DeleteFunc(slices.Clone(news.Status), func(line domain.StatusLine) bool {
 		open := lineOf(news.Open, line)
-		text := decisionText(line)
-		if open == nil || news.Shown[line.Key()] != text || decisionText(*open) != text {
+		text := decisionText(line, now)
+		if open == nil || news.Shown[line.Key()] != text || decisionText(*open, now) != text {
 			return false
 		}
-		return slices.ContainsFunc(news.Notices, func(n domain.WaitNotice) bool {
-			return n.Kind == "remark" && n.DossierID == line.DossierID
-		})
+		return !slices.Contains(news.Events, line.DossierID)
 	})
 	// The limit cuts from the end: what persons said comes first, and the decisions, which can
 	// come again, last.
@@ -312,11 +322,11 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 	var others, changed []domain.StatusLine
 	for _, open := range news.Open {
 		if lineOf(status, open) != nil {
-			shown[open.Key()] = decisionText(open)
+			shown[open.Key()] = decisionText(open, now)
 			continue
 		}
 		others = append(others, open)
-		if text := news.Shown[open.Key()]; text == decisionText(open) {
+		if text := news.Shown[open.Key()]; text == decisionText(open, now) {
 			shown[open.Key()] = text
 		} else {
 			changed = append(changed, open)
@@ -324,7 +334,7 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 	}
 	lines = append(lines, h.newsLines(domain.WaitInboxResult{AsOf: now, Status: changed, Open: others})...)
 	kept := 0
-	if news.untold() {
+	if len(news.Notices)+len(status)+len(news.Lines)+len(changed) > 0 {
 		var message string
 		message, kept = newsMessage(l3NewsHeader, lines)
 		if err := h.sendWake(ctx, message); err != nil {
@@ -337,7 +347,7 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 		}
 	}
 	for _, open := range changed[:min(len(changed), max(0, kept-eventLines))] {
-		shown[open.Key()] = decisionText(open)
+		shown[open.Key()] = decisionText(open, now)
 	}
 	told := slices.Clone(news.Told)
 	for _, n := range news.Notices {

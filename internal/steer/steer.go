@@ -36,9 +36,10 @@ type Request struct {
 	// rather than history only (SPEC §2.7). A nil TargetRunID asks
 	// L0 to target the dossier's current active worker run, if any; it stays nil when
 	// there is none, and the message waits for the dossier's next run (§7.1, §8.3).
-	Live        bool
-	TargetRunID *domain.ID
-	Mark        *domain.ActionMark `json:"-"`
+	Live         bool
+	TargetRunID  *domain.ID
+	Mark         *domain.ActionMark `json:"-"`
+	BySupervisor bool               `json:"-"`
 }
 
 // Outcome describes a durably recorded steer decision (SPEC §7.1).
@@ -166,7 +167,7 @@ func (p *processor) Apply(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 			}
 		}
 		steer.ID = p.ids.NewID()
-		return p.record(ctx, tx, dossier, steer, false)
+		return p.record(ctx, tx, dossier, steer, false, req.BySupervisor)
 	}
 
 	base := *req.BaseRev
@@ -214,7 +215,7 @@ func (p *processor) Apply(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 	if err != nil {
 		return Result{}, err
 	}
-	result, err := p.record(ctx, tx, dossier, steer, interrupts)
+	result, err := p.record(ctx, tx, dossier, steer, interrupts, req.BySupervisor)
 	if err != nil {
 		return Result{}, err
 	}
@@ -308,10 +309,11 @@ func applyEffect(ctx context.Context, tx store.Tx, lifecycle Lifecycle, dossier 
 	return updated, steer, nil
 }
 
-func (p *processor) record(ctx context.Context, tx store.Tx, dossier domain.Dossier, steer domain.Steer, interrupts bool) (Result, error) {
+func (p *processor) record(ctx context.Context, tx store.Tx, dossier domain.Dossier, steer domain.Steer, interrupts, bySupervisor bool) (Result, error) {
 	event := p.event(steer, domain.EventSteerApplied)
+	event.Detail.BySupervisor = bySupervisor
 	event.Detail.Action = steer.Mark
-	event.Detail.HumanIntervention = steer.Author.Kind == domain.PrincipalHuman || (steer.OnBehalfOf != nil && steer.SourceMsgID != "")
+	event.Detail.HumanIntervention = !bySupervisor && steer.Author.Kind == domain.PrincipalHuman || (steer.OnBehalfOf != nil && steer.SourceMsgID != "")
 	event.Detail.ActiveCorrection = event.Detail.HumanIntervention && steer.Unsolicited && steer.AppliedRev != nil && !KeepsIntent(steer)
 	if interrupts {
 		event.Detail.ReasonCode = interruptedReason
@@ -324,6 +326,7 @@ func (p *processor) record(ctx context.Context, tx store.Tx, dossier domain.Doss
 	if steer.CreatedAt.After(dossier.LastEventAt) {
 		touch := p.event(steer, domain.EventDossierTouched)
 		touch.EntityKind, touch.EntityID = domain.EntityDossier, dossier.ID
+		touch.Detail.BySupervisor = bySupervisor
 		if err := tx.TouchDossier(ctx, dossier.ID, touch); err != nil {
 			return Result{}, err
 		}
