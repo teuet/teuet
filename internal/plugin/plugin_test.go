@@ -111,6 +111,57 @@ func TestValidateHandshake(t *testing.T) {
 			expectedKind: KindRuntime,
 			wantErr:      ErrBadHandshake,
 		},
+		{
+			name: "valid default models",
+			hs: Handshake{
+				Kind: KindRuntime, ContractVersion: "1.0",
+				DefaultModels: []DefaultModel{
+					{Model: "m-low", Effort: "low", Tier: domain.TierLow, Cost: new(2.5)},
+					{Model: "m-mid", Effort: "medium", Tier: domain.TierMid},
+					{Model: "m-strong", Effort: "high", Tier: domain.TierStrong, Cost: new(90.0)},
+				},
+			},
+			expectedKind: KindRuntime,
+		},
+		{
+			name: "default model empty name",
+			hs: Handshake{
+				Kind: KindRuntime, ContractVersion: "1.0",
+				DefaultModels: []DefaultModel{{Model: " ", Tier: domain.TierMid}},
+			},
+			expectedKind: KindRuntime,
+			wantErr:      ErrBadHandshake,
+		},
+		{
+			name: "default model invalid tier",
+			hs: Handshake{
+				Kind: KindRuntime, ContractVersion: "1.0",
+				DefaultModels: []DefaultModel{{Model: "m-high", Tier: domain.TierHigh}},
+			},
+			expectedKind: KindRuntime,
+			wantErr:      ErrBadHandshake,
+		},
+		{
+			name: "default model duplicate tier",
+			hs: Handshake{
+				Kind: KindRuntime, ContractVersion: "1.0",
+				DefaultModels: []DefaultModel{
+					{Model: "m-a", Tier: domain.TierMid},
+					{Model: "m-b", Tier: domain.TierMid},
+				},
+			},
+			expectedKind: KindRuntime,
+			wantErr:      ErrBadHandshake,
+		},
+		{
+			name: "default model negative cost",
+			hs: Handshake{
+				Kind: KindRuntime, ContractVersion: "1.0",
+				DefaultModels: []DefaultModel{{Model: "m-mid", Tier: domain.TierMid, Cost: new(-1.0)}},
+			},
+			expectedKind: KindRuntime,
+			wantErr:      ErrBadHandshake,
+		},
 	}
 
 	for _, tc := range tests {

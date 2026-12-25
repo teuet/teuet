@@ -54,12 +54,21 @@ const (
 	KindPublisher Kind = "publisher"
 )
 
+// DefaultModel declares one adapter-provided default model profile for a tier
+// (low, mid, or strong) used when the node configuration omits models (SPEC §12.2).
+type DefaultModel struct {
+	Model  string           `json:"model"`
+	Effort string           `json:"effort,omitempty"`
+	Tier   domain.ModelTier `json:"tier"`
+	Cost   *float64         `json:"cost,omitempty"`
+}
+
 // Handshake is the opening JSON line emitted by a plugin on stdout over stdio (SPEC §12.2).
 type Handshake struct {
-	DefaultModel    *domain.ModelCapability `json:"default_model,omitempty"`
-	Kind            Kind                    `json:"kind"`
-	ContractVersion string                  `json:"contract_version"`
-	Capabilities    []string                `json:"capabilities"`
+	DefaultModels   []DefaultModel `json:"default_models,omitempty"`
+	Kind            Kind           `json:"kind"`
+	ContractVersion string         `json:"contract_version"`
+	Capabilities    []string       `json:"capabilities"`
 	// Deliveries lists the forms of finished work a publisher takes: commit, files or both.
 	Deliveries []string `json:"deliveries,omitempty"`
 	// UsageScope declares whether a runtime adapter reports per-run or cumulative session totals.
@@ -157,8 +166,9 @@ type Event struct {
 
 // ProbeRequest asks an adapter for one cheap live auth check without touching the ledger (SPEC §8.1, §12.2).
 type ProbeRequest struct {
-	Model string            `json:"model,omitempty"`
-	Env   map[string]string `json:"env,omitempty"`
+	Model  string            `json:"model,omitempty"`
+	Effort string            `json:"effort,omitempty"`
+	Env    map[string]string `json:"env,omitempty"`
 }
 
 // ProbeResponse reports the outcome of a live credential pool probe (SPEC §8.1, §12.2).

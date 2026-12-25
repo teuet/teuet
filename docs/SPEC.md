@@ -1203,7 +1203,7 @@ The artifact stores (directory, S3) are built in, not plugins.
 
 ### 12.2 Process model and contract outline
 - **Transport.** Runtime adapters run out of process and speak JSON lines on stdio. HTTP is not a plugin transport. Errors map to `{quota, auth, environment, failure, refused}`.
-- **Handshake:** `{kind, contract_version, capabilities[], usage_scope?}`. Unknown kinds, unknown `usage_scope`, and any contract version other than `1.0` are refused.
+- **Handshake:** `{kind, contract_version, capabilities[], default_models[]?, usage_scope?}`. Unknown kinds, unknown `usage_scope`, invalid `default_models`, and any contract version other than `1.0` are refused.
 - **Usage** fields are optional (K7). With `usage_scope` `session` (default `run`) L0 subtracts the preceding run's total; a smaller total starts a new count, and an unknown baseline makes usage unavailable. A late receipt adds nothing that a later run already charged.
 - **`login`** (optional capability): a credential refresh without a person, tried when a probe or run fails `auth`; if it completes, the node probes again. If it needs a person, the adapter returns a device-login URL and expiry, never credential material. L0 forwards the URL to the node's owner once as a P0 push and stores only its hash, in a notice (K5). It ends when the URL expires or a probe passes.
 - **`inject`** (optional capability): takes one more turn (`teuet say`) into the running run; a reply comes in its event stream.

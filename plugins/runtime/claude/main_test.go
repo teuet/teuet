@@ -579,6 +579,17 @@ exit 0
 	}
 	defer rt.Close()
 
+	defaults := rt.Handshake().DefaultModels
+	low := slices.IndexFunc(defaults, func(model plugin.DefaultModel) bool {
+		return model.Tier == domain.TierLow
+	})
+	if low < 0 || defaults[low].Model != "claude-haiku-5-5" {
+		t.Fatal("expected Haiku 5.5 as the low default")
+	}
+	if cost := defaults[low].Cost; cost == nil || *cost != 2.7 {
+		t.Error("expected Haiku 5.5 to advertise 2.7 cents per million tokens")
+	}
+
 	res, err := h.QualifyRuntime(ctx, rt, plugin.ProbeRequest{Env: map[string]string{"TEUET_CLAUDE_BIN": mockClaude, "HOME": t.TempDir()}})
 	if err != nil {
 		t.Fatalf("QualifyRuntime(claude) failed: %v (res=%+v)", err, res)

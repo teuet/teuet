@@ -45,7 +45,7 @@ func (h *host) QualifyRuntime(ctx context.Context, rt Runtime, req ProbeRequest)
 		if probeResp.Error != nil && probeResp.Error.Message != "" {
 			reason = fmt.Sprintf("live probe failed (%s): %s", probeResp.Error.Class, probeResp.Error.Message)
 		}
-		return qualificationFailure(ProbeSuiteResult{}, reason)
+		return qualificationFailure(ProbeSuiteResult{RuntimeError: probeResp.Error}, reason)
 	}
 
 	baseDir, err := os.MkdirTemp("", "teuet-qualify-*")
@@ -125,6 +125,7 @@ func qualifyInWorktree(ctx context.Context, rt Runtime, wtPath, mainRepo, common
 		LeaseEpoch: 1,
 		CWD:        wtPath,
 		Model:      probe.Model,
+		Effort:     probe.Effort,
 		Tier:       domain.TierLow,
 		Sandbox:    Sandbox{Worktree: wtPath, ExtraWritable: []string{commonGitDir}, Network: false},
 		Env:        runEnv,

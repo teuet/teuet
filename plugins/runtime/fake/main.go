@@ -623,7 +623,11 @@ func main() {
 		scope = domain.UsageScopeSession
 	}
 	hs := plugin.Handshake{
-		DefaultModel:    &domain.ModelCapability{Name: "fake-mid", Tier: domain.TierMid},
+		DefaultModels: []plugin.DefaultModel{
+			{Model: "fake-low", Effort: "low", Tier: domain.TierLow},
+			{Model: "fake-mid", Effort: "medium", Tier: domain.TierMid},
+			{Model: "fake-strong", Effort: "high", Tier: domain.TierStrong},
+		},
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
 		Capabilities:    []string{"fake", "deterministic", "probe_suite", plugin.CapabilityLogin},

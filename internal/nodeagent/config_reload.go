@@ -326,6 +326,7 @@ func (a *agent) reloadConfig(ctx context.Context, data []byte, next NodeConfig) 
 	}
 	var schedule []func()
 	for _, spec := range needQualify {
+		a.clearUnusableModels(spec.Name)
 		release := a.guardPool(spec.PoolID)
 		qualifyCtx, cancel := context.WithTimeout(ctx, qualifyTimeout)
 		retryAt, err := a.qualifyAdapter(qualifyCtx, spec, staged[spec.Name])
@@ -367,7 +368,10 @@ func (a *agent) reloadConfig(ctx context.Context, data []byte, next NodeConfig) 
 	for name, old := range a.specs {
 		if spec, kept := nextSpecs[name]; !kept || spec.fullyReserved() {
 			delete(a.pools, old.PoolID)
+			delete(a.unusableModels, name)
 			retire(name)
+		} else if !sameRuntimeMetadata(old, spec) && !slices.ContainsFunc(needQualify, func(s RuntimeSpec) bool { return s.Name == name }) {
+			delete(a.unusableModels, name)
 		}
 	}
 	for _, spec := range needQualify {
