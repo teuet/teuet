@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -279,6 +280,38 @@ func TestLaterWordsStandOverTheGoal(t *testing.T) {
 			t.Errorf("%s brief has the words of the coordinator and those before the goal: %v", role, got)
 		}
 	}
+	at := func(minute int) time.Time { return now.Add(time.Duration(minute) * time.Minute) }
+	reject := func(by domain.ID, kind domain.VerdictProvenance, minute int, reason string) domain.Verdict {
+		return domain.Verdict{ID: domain.ID(reason), DossierID: d.ID, IntentRev: d.Intent.Rev, Decision: domain.DecisionReject,
+			Provenance: kind, Principal: domain.Principal{ID: by}, Reason: reason, CreatedAt: at(minute)}
+	}
+	answer := func(by domain.ID, minute int, reason string) domain.AuditRow {
+		return domain.AuditRow{Kind: domain.EventAskAnswered, DossierID: &d.ID, At: at(minute), Actor: domain.Principal{ID: by},
+			Detail: domain.EventDetail{Changes: []domain.FieldChange{{Field: ContinueReasonField, After: fmt.Appendf(nil, "%q", reason)}}}}
+	}
+	denied := reject(d.Owner, domain.VerdictHumanRelayed, 6, "denied words")
+	denied.DeniedAt = &now
+	relayed := reject("supervisor", domain.VerdictL3Delegated, 3, "print a total")
+	relayed.OnBehalfOf = &d.Owner
+	tx.verdicts = []domain.Verdict{relayed, denied, reject(d.Owner, domain.VerdictHuman, -1, "before the goal"),
+		reject("somebody", domain.VerdictHuman, 6, "of another member"), reject("reviewer", domain.VerdictAgent, 6, "of the reviewer")}
+	goals := tx.audit
+	tx.audit = append(slices.Clone(goals), answer(d.Owner, 2, "print a header"), answer("somebody", 6, "of another answer"))
+	for _, role := range []domain.RunRole{domain.RunWorker, domain.RunReviewer} {
+		text := brief(domain.Run{Role: role})
+		want := laterWordsHead + "- print a total\n- print in one column\n- print a header\n- print to 7\n" + laterWordsTail
+		if got := ExtractLaterWords(text); got != want {
+			t.Errorf("%s brief: words after the goal = %q, want %q", role, got, want)
+		}
+	}
+	if !strings.Contains(ExtractWorkerHistory(brief(domain.Run{Role: domain.RunWorker})), "- print a total\n") {
+		t.Error("a resumed session does not get the words said after the goal")
+	}
+	tx.audit = append(slices.Clone(tx.audit), goal(domain.EventIntentRevised, 40, 4, "print to 5", "print to 8"))
+	if got := ExtractLaterWords(brief(domain.Run{Role: domain.RunReviewer})); got != "" {
+		t.Errorf("a newer goal leaves %q", got)
+	}
+	tx.verdicts, tx.audit = nil, goals
 	for i := range 2 * infoNotesCap {
 		tx.steers = append(tx.steers, say(domain.ID(fmt.Sprint("detail-", i)), fmt.Sprint("detail ", i)))
 	}

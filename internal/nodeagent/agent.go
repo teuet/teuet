@@ -2309,7 +2309,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				// The review is complete. Whatever goes wrong from here leaves it as it is, without a repair.
 				repair := startReq
 				repair.SessionID, repair.OutputSchema = receipt.SessionID, nil
-				repair.Prompt = fmt.Sprintf(repairPrompt, domain.RepairMaxLines, domain.BlockingText(found))
+				repair.Prompt = fmt.Sprintf(repairPrompt, domain.RepairMaxLines, domain.BlockingText(found)) + "\n" + dispatch.ExtractLaterWords(brief)
 				err := again(repair, "teuet: asking the reviewer to repair what blocks")
 				if cause := context.Cause(ctx); cause == errRunEnded || cause == ErrInterrupted {
 					receipt.Outcome = domain.RunCancelled
