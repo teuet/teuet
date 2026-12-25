@@ -55,6 +55,15 @@ ledger can move to Postgres and be compared table by table, a supervisor with an
 can settle a report without a separate review, and `teuet join` explains server refusals cleanly.
 See [CHANGELOG](../CHANGELOG.md).
 
+## Shipped in v0.7.0
+
+Hosted supervisors compact only at a ready journal save when cache-read savings pay back the
+rewrite, `continue` and `reject` reasons stand over the goal for both author and reviewer, and a
+supervisor's approval skips report review only when a node ran the delivery in another session.
+Efficiency reports break down confirmed tokens by task type, plain required checks reuse passes
+across combined and post-merge tests, `grok` joins streamed text cleanly for reviews and audits,
+and alerts route to node owners and clear when their items close. See [CHANGELOG](../CHANGELOG.md).
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel
