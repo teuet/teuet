@@ -88,8 +88,10 @@ var (
 	idleBrowsers = map[string][]*browserProcess{}
 	startedCount atomic.Int64
 
-	slotsOnce    sync.Once
-	browserSlots chan struct{}
+	slotsMu         sync.Mutex
+	browserSlots    chan struct{}
+	slotWaitTimeout = WaitTimeout
+	activeBrowsers  = map[string]bool{}
 )
 
 func maxBrowsers() int {
@@ -100,26 +102,71 @@ func maxBrowsers() int {
 	return n
 }
 
-func acquireSlot(ctx context.Context) error {
-	slotsOnce.Do(func() {
-		browserSlots = make(chan struct{}, maxBrowsers())
-	})
-	select {
-	case browserSlots <- struct{}{}:
+func claimBrowserOwner(name string) error {
+	if name == "" {
 		return nil
+	}
+	slotsMu.Lock()
+	defer slotsMu.Unlock()
+	if activeBrowsers[name] {
+		return fmt.Errorf("%s already holds an open browser; use a subtest before starting another", name)
+	}
+	for holder := range activeBrowsers {
+		if strings.HasPrefix(name, holder+"/") {
+			return fmt.Errorf("subtest %s cannot start a browser while parent %s holds one", name, holder)
+		}
+		if strings.HasPrefix(holder, name+"/") {
+			return fmt.Errorf("%s cannot start a browser while subtest %s holds one", name, holder)
+		}
+	}
+	activeBrowsers[name] = true
+	return nil
+}
+
+func releaseBrowserOwner(name string) {
+	if name == "" {
+		return
+	}
+	slotsMu.Lock()
+	delete(activeBrowsers, name)
+	slotsMu.Unlock()
+}
+
+func acquireSlot(t testing.TB, ctx context.Context) (chan struct{}, error) {
+	slotsMu.Lock()
+	if browserSlots == nil {
+		browserSlots = make(chan struct{}, maxBrowsers())
+	}
+	slots := browserSlots
+	timeout := slotWaitTimeout
+	slotsMu.Unlock()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case slots <- struct{}{}:
+		return slots, nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, fmt.Errorf("%s could not acquire a browser slot within %s", t.Name(), timeout)
 	}
 }
 
-func releaseSlot() {
-	<-browserSlots
+func releaseSlot(slots chan struct{}) {
+	<-slots
 }
 
-func acquireBrowser(t testing.TB, ctx context.Context, bin string) *browserProcess {
+func acquireBrowser(t testing.TB, ctx context.Context, bin string) (*browserProcess, chan struct{}) {
 	t.Helper()
-	if err := acquireSlot(ctx); err != nil {
-		t.Fatalf("browser failed to start: waiting for browser slot: %v", err)
+	name := t.Name()
+	if err := claimBrowserOwner(name); err != nil {
+		t.Fatalf("browser failed to start: %v", err)
+	}
+	slots, err := acquireSlot(t, ctx)
+	if err != nil {
+		releaseBrowserOwner(name)
+		t.Fatalf("browser failed to start: %v", err)
 	}
 	for {
 		poolMu.Lock()
@@ -135,14 +182,15 @@ func acquireBrowser(t testing.TB, ctx context.Context, bin string) *browserProce
 			proc.kill(nil)
 			continue
 		}
-		return proc
+		return proc, slots
 	}
 	proc, err := startBrowser(bin)
 	if err != nil {
-		releaseSlot()
+		releaseSlot(slots)
+		releaseBrowserOwner(name)
 		t.Fatalf("browser failed to start (%s): %v", bin, err)
 	}
-	return proc
+	return proc, slots
 }
 
 func releaseBrowser(proc *browserProcess) {
@@ -374,6 +422,8 @@ type Page struct {
 	ctx            context.Context
 	mu             sync.Mutex
 	proc           *browserProcess
+	owner          string
+	slots          chan struct{}
 	browserContext string
 	session        string
 	inCall         bool
@@ -400,8 +450,8 @@ type netTiming struct {
 
 func Start(t testing.TB, ctx context.Context, bin string) *Page {
 	t.Helper()
-	proc := acquireBrowser(t, ctx, bin)
-	page := &Page{ctx: ctx, proc: proc}
+	proc, slots := acquireBrowser(t, ctx, bin)
+	page := &Page{ctx: ctx, proc: proc, owner: t.Name(), slots: slots}
 	// Dispose the browser context as soon as ctx is cancelled (for example by a test's
 	// defer cancel() running before defer srv.Close()), so open SSE connections close
 	// before httptest.Server.Close waits on them. The browser process stays owned by
@@ -474,6 +524,9 @@ func (p *Page) close(t testing.TB) {
 	p.mu.Lock()
 	proc := p.proc
 	p.proc = nil
+	owner := p.owner
+	slots := p.slots
+	p.slots = nil
 	broken := p.broken || p.disposeErr != nil
 	disposed := p.disposed
 	bc := p.browserContext
@@ -481,7 +534,12 @@ func (p *Page) close(t testing.TB) {
 	if proc == nil {
 		return
 	}
-	defer releaseSlot()
+	defer func() {
+		releaseBrowserOwner(owner)
+		if slots != nil {
+			releaseSlot(slots)
+		}
+	}()
 	if t.Failed() || broken || errors.Is(p.ctx.Err(), context.DeadlineExceeded) || bc == "" || proc.hasExited() {
 		proc.kill(t)
 		return

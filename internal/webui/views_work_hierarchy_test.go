@@ -174,80 +174,86 @@ func TestWorkEveryKRExpandedByDefaultAndManualCollapseRemembered(t *testing.T) {
 // slicing is still filling in rows (fixes W7 at the new granularity).
 func TestWorkQuietTrackNowStripAndRailAgreeWithTree(t *testing.T) {
 	t.Parallel()
-	view := portalFixture()
-	h := newWorkShell(t, view)
-	browser, cancel := workBrowser(t)
-	defer cancel()
-	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
-	setViewport(t, browser, 1280, 900, false)
-	browser.Navigate(t, h.srv.URL+"/#/work")
-	browser.Wait(t, `document.querySelectorAll(".w-row").length === 40`)
-	browser.AssertClean(t)
+	t.Run("quiet_rows_now_strip_and_layout", func(t *testing.T) {
+		view := portalFixture()
+		h := newWorkShell(t, view)
+		browser, cancel := workBrowser(t)
+		defer cancel()
+		js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
+		setViewport(t, browser, 1280, 900, false)
+		browser.Navigate(t, h.srv.URL+"/#/work")
+		browser.Wait(t, `document.querySelectorAll(".w-row").length === 40`)
+		browser.AssertClean(t)
 
-	if got := js(`const bad = [];
-		for (const r of document.querySelectorAll('.w-row[data-landed="true"]')) {
-			if (r.querySelector(".rerun")) bad.push("a .rerun exists in a landed row");
-			if (getComputedStyle(r.querySelector(".w-flag")).visibility !== "hidden") bad.push("a visible flag in a landed row");
-			for (const c of r.querySelectorAll('.cell[data-status="waiting_human"]')) {
-				if (getComputedStyle(c.querySelector(".glyph")).borderStyle !== "none") bad.push("waiting_human glyph shape on a landed row");
+		if got := js(`const bad = [];
+			for (const r of document.querySelectorAll('.w-row[data-landed="true"]')) {
+				if (r.querySelector(".rerun")) bad.push("a .rerun exists in a landed row");
+				if (getComputedStyle(r.querySelector(".w-flag")).visibility !== "hidden") bad.push("a visible flag in a landed row");
+				for (const c of r.querySelectorAll('.cell[data-status="waiting_human"]')) {
+					if (getComputedStyle(c.querySelector(".glyph")).borderStyle !== "none") bad.push("waiting_human glyph shape on a landed row");
+				}
 			}
+			if (document.querySelector(".w-legend")) bad.push(".w-legend still exists");
+			return bad.join("; ")`); got != "" {
+			t.Errorf("quiet landed rows: %s", got)
 		}
-		if (document.querySelector(".w-legend")) bad.push(".w-legend still exists");
-		return bad.join("; ")`); got != "" {
-		t.Errorf("quiet landed rows: %s", got)
-	}
 
-	// A live row has exactly one cell carrying the headline highlight.
-	if got := js(`const r = document.querySelector('.w-row[data-landed="false"]');
-		return r.querySelectorAll('.cell[data-headline="true"]').length`); got != "1" {
-		t.Errorf("headline cells on a live row = %s, want 1", got)
-	}
+		// A live row has exactly one cell carrying the headline highlight.
+		if got := js(`const r = document.querySelector('.w-row[data-landed="false"]');
+			return r.querySelectorAll('.cell[data-headline="true"]').length`); got != "1" {
+			t.Errorf("headline cells on a live row = %s, want 1", got)
+		}
 
-	// The Now strip lists the status lines in L0's order.
-	var wantHandles []string
-	for _, line := range view.Status {
-		wantHandles = append(wantHandles, line.Handle)
-	}
-	if got := js(`return [...document.querySelectorAll(".now-row .now-handle")].map((n) => n.textContent).join(",")`); got != strings.Join(wantHandles, ",") {
-		t.Errorf("Now strip order = %s, want %s", got, strings.Join(wantHandles, ","))
-	}
+		// The Now strip lists the status lines in L0's order.
+		var wantHandles []string
+		for _, line := range view.Status {
+			wantHandles = append(wantHandles, line.Handle)
+		}
+		if got := js(`return [...document.querySelectorAll(".now-row .now-handle")].map((n) => n.textContent).join(",")`); got != strings.Join(wantHandles, ",") {
+			t.Errorf("Now strip order = %s, want %s", got, strings.Join(wantHandles, ","))
+		}
+
+		// Layout: the rail stays at 72px and the main column reaches at least 1150px at 1280px wide.
+		if got := js(`const rail = document.querySelector(".work-rail").getBoundingClientRect().width;
+			const main = document.querySelector(".work-main").getBoundingClientRect().width;
+			return [rail <= 80, main >= 1150].join()`); got != "true,true" {
+			t.Errorf("layout widths: %s", got)
+		}
+	})
 
 	// The empty line prints when nothing is in flight.
-	landedOnly := workBoard([]wObj{{title: "All landed", krs: []wKR{{title: "K", items: landed(2)}}}})
-	h2 := newWorkShell(t, landedOnly)
-	browser2, cancel2 := workBrowser(t)
-	defer cancel2()
-	setViewport(t, browser2, 1280, 900, false)
-	browser2.Navigate(t, h2.srv.URL+"/#/work")
-	browser2.Wait(t, `document.querySelectorAll(".w-row").length === 2`)
-	if got := browser2.EvalString(t, `document.querySelector(".now-empty").hidden ? "" : document.querySelector(".now-empty").textContent`); got == "" {
-		t.Error("empty Now strip prints no line")
-	}
+	t.Run("empty_now_strip", func(t *testing.T) {
+		landedOnly := workBoard([]wObj{{title: "All landed", krs: []wKR{{title: "K", items: landed(2)}}}})
+		h2 := newWorkShell(t, landedOnly)
+		browser2, cancel2 := workBrowser(t)
+		defer cancel2()
+		setViewport(t, browser2, 1280, 900, false)
+		browser2.Navigate(t, h2.srv.URL+"/#/work")
+		browser2.Wait(t, `document.querySelectorAll(".w-row").length === 2`)
+		if got := browser2.EvalString(t, `document.querySelector(".now-empty").hidden ? "" : document.querySelector(".now-empty").textContent`); got == "" {
+			t.Error("empty Now strip prints no line")
+		}
+	})
 
 	// Rail and blocks paint from the same call: while rows are still idle-slicing in, every block and rail entry exists.
-	objs := make([]wObj, 5)
-	for i := range objs {
-		objs[i] = wObj{title: fmt.Sprintf("Objective %d", i+1), krs: []wKR{{title: "A", items: landed(14)}, {title: "B", items: landed(13)}}}
-	}
-	h3 := newWorkShell(t, workBoard(objs))
-	browser3, cancel3 := workBrowser(t)
-	defer cancel3()
-	js3 := func(expr string) string { return browser3.EvalString(t, `String((() => { `+expr+` })())`) }
-	setViewport(t, browser3, 1280, 900, false)
-	browser3.Navigate(t, h3.srv.URL+"/#/work")
-	browser3.Wait(t, `document.querySelectorAll(".o-block").length === 5 && document.querySelectorAll(".w-row").length < 135`)
-	if got := js3(`return document.querySelectorAll(".o-block").length === document.querySelectorAll(".rail-entry").length`); got != "true" {
-		t.Error("block count does not match rail entry count while rows are still slicing in")
-	}
-	browser3.Wait(t, `document.querySelectorAll(".w-row").length === 135`)
-	browser3.AssertClean(t)
-
-	// Layout: the rail stays at 72px and the main column reaches at least 1150px at 1280px wide.
-	if got := js(`const rail = document.querySelector(".work-rail").getBoundingClientRect().width;
-		const main = document.querySelector(".work-main").getBoundingClientRect().width;
-		return [rail <= 80, main >= 1150].join()`); got != "true,true" {
-		t.Errorf("layout widths: %s", got)
-	}
+	t.Run("rail_and_blocks_paint_together", func(t *testing.T) {
+		objs := make([]wObj, 5)
+		for i := range objs {
+			objs[i] = wObj{title: fmt.Sprintf("Objective %d", i+1), krs: []wKR{{title: "A", items: landed(14)}, {title: "B", items: landed(13)}}}
+		}
+		h3 := newWorkShell(t, workBoard(objs))
+		browser3, cancel3 := workBrowser(t)
+		defer cancel3()
+		js3 := func(expr string) string { return browser3.EvalString(t, `String((() => { `+expr+` })())`) }
+		setViewport(t, browser3, 1280, 900, false)
+		browser3.Navigate(t, h3.srv.URL+"/#/work")
+		browser3.Wait(t, `document.querySelectorAll(".o-block").length === 5 && document.querySelectorAll(".w-row").length < 135`)
+		if got := js3(`return document.querySelectorAll(".o-block").length === document.querySelectorAll(".rail-entry").length`); got != "true" {
+			t.Error("block count does not match rail entry count while rows are still slicing in")
+		}
+		browser3.Wait(t, `document.querySelectorAll(".w-row").length === 135`)
+		browser3.AssertClean(t)
+	})
 }
 
 // ---- a full-page review of live main found six more defects in this package's own files ----

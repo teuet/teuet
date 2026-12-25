@@ -181,41 +181,45 @@ func TestDetailWhatItDidLeadsWithChange(t *testing.T) {
 		},
 	}
 
-	p := openChangePage(t, f, 1280, 900, false)
-	p.open("O4.KR2.W8", "")
+	t.Run("desktop", func(t *testing.T) {
+		p := openChangePage(t, f, 1280, 900, false)
+		p.open("O4.KR2.W8", "")
 
-	// Block sits at the top of the Detail body, above the pipeline.
-	p.eq("section order", `[...document.querySelector(".ip-body").children].map((c) => c.dataset.section || "intro").join()`, "intro,change,pipeline,goal,attempts,records")
-	p.eq("heading", `document.querySelector('.ip-change .ip-label').textContent`, "What it did")
-	p.eq("lead sentence", `document.querySelector('[data-change="changed"]').textContent`, "Routes worker runs by model capability tags instead of hardcoded tiers.")
-	p.eq("decision line", `String(document.querySelector('[data-change="decision"]').textContent.includes("single capability matcher"))`, "true")
-	p.eq("worker risk excluded from the change summary", `String(Boolean(document.querySelector('[data-change="risk"]')))`, "false")
+		// Block sits at the top of the Detail body, above the pipeline.
+		p.eq("section order", `[...document.querySelector(".ip-body").children].map((c) => c.dataset.section || "intro").join()`, "intro,change,pipeline,goal,attempts,records")
+		p.eq("heading", `document.querySelector('.ip-change .ip-label').textContent`, "What it did")
+		p.eq("lead sentence", `document.querySelector('[data-change="changed"]').textContent`, "Routes worker runs by model capability tags instead of hardcoded tiers.")
+		p.eq("decision line", `String(document.querySelector('[data-change="decision"]').textContent.includes("single capability matcher"))`, "true")
+		p.eq("worker risk excluded from the change summary", `String(Boolean(document.querySelector('[data-change="risk"]')))`, "false")
 
-	// Evidence chips name the tests and reflect pass/fail from probe results.
-	p.eq("chip count", `String(document.querySelectorAll('[data-test-chip]').length)`, "2")
-	p.eq("pass chip", `document.querySelector('[data-test-chip="TestSchedulerRoutesByCapability"]').dataset.result`, "pass")
-	p.eq("fail chip", `document.querySelector('[data-test-chip="TestSchedulerRejectsOverCap"]').dataset.result`, "fail")
+		// Evidence chips name the tests and reflect pass/fail from probe results.
+		p.eq("chip count", `String(document.querySelectorAll('[data-test-chip]').length)`, "2")
+		p.eq("pass chip", `document.querySelector('[data-test-chip="TestSchedulerRoutesByCapability"]').dataset.result`, "pass")
+		p.eq("fail chip", `document.querySelector('[data-test-chip="TestSchedulerRejectsOverCap"]').dataset.result`, "fail")
 
-	// Compact areas list shows component + added/deleted, with no full file listing by default.
-	p.eq("areas count", `String(document.querySelectorAll('.ip-area-row').length)`, "2")
-	p.eq("first area text", `document.querySelector('[data-area="internal/dispatch"]').innerText.replace(/\s+/g, " ").trim()`, "internal/dispatch +81 −12")
-	p.eq("no diff viewer by default", `String(Boolean(document.querySelector('[data-diff-viewer]')))`, "false")
+		// Compact areas list shows component + added/deleted, with no full file listing by default.
+		p.eq("areas count", `String(document.querySelectorAll('.ip-area-row').length)`, "2")
+		p.eq("first area text", `document.querySelector('[data-area="internal/dispatch"]').innerText.replace(/\s+/g, " ").trim()`, "internal/dispatch +81 −12")
+		p.eq("no diff viewer by default", `String(Boolean(document.querySelector('[data-diff-viewer]')))`, "false")
 
-	// Empty/missing fields are omitted, never rendered as placeholders.
-	p.open("O4.KR2.W9", "")
-	p.WaitSelector(t, `[data-change="changed"]`)
-	p.eq("w9 changed present", `document.querySelector('[data-change="changed"]').textContent`, "Tightened retry backoff for idle nodes.")
-	p.eq("w9 decision omitted", `String(Boolean(document.querySelector('[data-change="decision"]')))`, "false")
-	p.eq("w9 risk omitted", `String(Boolean(document.querySelector('[data-change="risk"]')))`, "false")
-	p.eq("w9 evidence omitted", `String(Boolean(document.querySelector('[data-change="evidence"]')))`, "false")
-	p.eq("w9 area present", `document.querySelector('[data-area="internal/nodeagent"]').innerText.replace(/\s+/g, " ").trim()`, "internal/nodeagent +9 −3")
+		// Empty/missing fields are omitted, never rendered as placeholders.
+		p.open("O4.KR2.W9", "")
+		p.WaitSelector(t, `[data-change="changed"]`)
+		p.eq("w9 changed present", `document.querySelector('[data-change="changed"]').textContent`, "Tightened retry backoff for idle nodes.")
+		p.eq("w9 decision omitted", `String(Boolean(document.querySelector('[data-change="decision"]')))`, "false")
+		p.eq("w9 risk omitted", `String(Boolean(document.querySelector('[data-change="risk"]')))`, "false")
+		p.eq("w9 evidence omitted", `String(Boolean(document.querySelector('[data-change="evidence"]')))`, "false")
+		p.eq("w9 area present", `document.querySelector('[data-area="internal/nodeagent"]').innerText.replace(/\s+/g, " ").trim()`, "internal/nodeagent +9 −3")
+	})
 
 	// Mobile 390px: lead sentence and areas remain readable without horizontal overflow.
-	mp := openChangePage(t, f, 390, 844, true)
-	mp.open("O4.KR2.W8", "")
-	mp.eq("mobile lead visible", `String(document.querySelector('[data-change="changed"]').getBoundingClientRect().width > 0)`, "true")
-	mp.eq("mobile areas visible", `String(document.querySelector('[data-area="internal/dispatch"]').getBoundingClientRect().height > 0)`, "true")
-	mp.eq("mobile no horizontal overflow", `String(document.querySelector('.ip-body').scrollWidth <= document.querySelector('.ip-body').clientWidth + 1)`, "true")
+	t.Run("mobile", func(t *testing.T) {
+		mp := openChangePage(t, f, 390, 844, true)
+		mp.open("O4.KR2.W8", "")
+		mp.eq("mobile lead visible", `String(document.querySelector('[data-change="changed"]').getBoundingClientRect().width > 0)`, "true")
+		mp.eq("mobile areas visible", `String(document.querySelector('[data-area="internal/dispatch"]').getBoundingClientRect().height > 0)`, "true")
+		mp.eq("mobile no horizontal overflow", `String(document.querySelector('.ip-body').scrollWidth <= document.querySelector('.ip-body').clientWidth + 1)`, "true")
+	})
 }
 
 func TestDetailTranslatesExternalChange(t *testing.T) {
@@ -313,71 +317,77 @@ func TestDetailDiffOnDemandAndHiddenForViewer(t *testing.T) {
 	}
 
 	// 1. Human session: patch is NOT fetched until "View changes" is clicked.
-	p := openChangePage(t, f, 1280, 900, false)
-	p.open("O4.KR2.W8", "")
-	p.eq("view changes button shown", `document.querySelector('[data-change-action="diff"]').textContent`, "View changes")
-	p.eq("read design button shown", `document.querySelector('[data-change-action="design"]').textContent`, "Read the design")
-	p.eq("raw patch hash never in panel text", `String(document.querySelector('.item-panel').innerText.includes("`+changePatchHash+`"))`, "false")
-	if got := f.patchCount(); got != 0 {
-		t.Fatalf("patch fetched eagerly on open: hits=%d want 0", got)
-	}
+	t.Run("human", func(t *testing.T) {
+		p := openChangePage(t, f, 1280, 900, false)
+		p.open("O4.KR2.W8", "")
+		p.eq("view changes button shown", `document.querySelector('[data-change-action="diff"]').textContent`, "View changes")
+		p.eq("read design button shown", `document.querySelector('[data-change-action="design"]').textContent`, "Read the design")
+		p.eq("raw patch hash never in panel text", `String(document.querySelector('.item-panel').innerText.includes("`+changePatchHash+`"))`, "false")
+		if got := f.patchCount(); got != 0 {
+			t.Fatalf("patch fetched eagerly on open: hits=%d want 0", got)
+		}
 
-	// Click "View changes" -> fetches patch once and renders the one git-style diff view: a file
-	// list up top, then each file as a collapsible per-file unified diff.
-	p.Click(t, `[data-change-action="diff"]`)
-	p.WaitSelector(t, `[data-diff-viewer] [data-diff-file="internal/dispatch/scheduler.go"]`)
-	if got := f.patchCount(); got != 1 {
-		t.Fatalf("patch hits after View changes = %d, want 1", got)
-	}
-	p.eq("file list shows every changed file", `String(document.querySelectorAll('.ip-diff-filelist-row').length)`, "3")
-	p.eq("small file expanded", `String(document.querySelector('[data-diff-file="internal/dispatch/scheduler.go"]').open)`, "true")
-	p.eq("large file collapsed", `String(document.querySelector('[data-diff-file="internal/dispatch/large_generated.go"]').open)`, "false")
-	p.eq("has add line", `String(document.querySelectorAll('[data-diff-file="internal/dispatch/scheduler.go"] .ip-diff-add').length)`, "2")
-	p.eq("has del line", `String(document.querySelectorAll('[data-diff-file="internal/dispatch/scheduler.go"] .ip-diff-del').length)`, "1")
-	p.eq("has line numbers", `document.querySelector('[data-diff-file="internal/dispatch/scheduler.go"] .ip-diff-del .ip-diff-ln').textContent`, "11")
+		// Click "View changes" -> fetches patch once and renders the one git-style diff view: a file
+		// list up top, then each file as a collapsible per-file unified diff.
+		p.Click(t, `[data-change-action="diff"]`)
+		p.WaitSelector(t, `[data-diff-viewer] [data-diff-file="internal/dispatch/scheduler.go"]`)
+		if got := f.patchCount(); got != 1 {
+			t.Fatalf("patch hits after View changes = %d, want 1", got)
+		}
+		p.eq("file list shows every changed file", `String(document.querySelectorAll('.ip-diff-filelist-row').length)`, "3")
+		p.eq("small file expanded", `String(document.querySelector('[data-diff-file="internal/dispatch/scheduler.go"]').open)`, "true")
+		p.eq("large file collapsed", `String(document.querySelector('[data-diff-file="internal/dispatch/large_generated.go"]').open)`, "false")
+		p.eq("has add line", `String(document.querySelectorAll('[data-diff-file="internal/dispatch/scheduler.go"] .ip-diff-add').length)`, "2")
+		p.eq("has del line", `String(document.querySelectorAll('[data-diff-file="internal/dispatch/scheduler.go"] .ip-diff-del').length)`, "1")
+		p.eq("has line numbers", `document.querySelector('[data-diff-file="internal/dispatch/scheduler.go"] .ip-diff-del .ip-diff-ln').textContent`, "11")
 
-	// The added markdown file renders formatted, inside its own file panel of that same view (no
-	// second tree), with a toggle to its raw diff.
-	p.WaitSelector(t, `[data-diff-file="docs/design.md"] [data-doc-path="docs/design.md"] h1`)
-	p.eq("design heading", `document.querySelector('[data-diff-file="docs/design.md"] [data-doc-path="docs/design.md"] h1').textContent`, "Routing Design")
-	p.eq("design bold text", `document.querySelector('[data-diff-file="docs/design.md"] strong').textContent`, "capability tags")
-	p.eq("design inline code", `document.querySelector('[data-diff-file="docs/design.md"] [data-doc-path] code').textContent`, "matchCaps")
-	p.eq("design list items", `String(document.querySelectorAll('[data-diff-file="docs/design.md"] li').length)`, "2")
-	p.eq("raw diff hidden by default for added markdown", `document.querySelector('[data-diff-file="docs/design.md"] .ip-diff-table').hidden`, "true")
-	p.Click(t, `[data-diff-toggle="docs/design.md"]`)
-	p.eq("raw diff toggle reveals the hunk table", `document.querySelector('[data-diff-file="docs/design.md"] .ip-diff-table').hidden`, "false")
-	p.eq("formatted doc hides once raw diff is shown", `document.querySelector('[data-diff-file="docs/design.md"] [data-doc-path]').hidden`, "true")
-	if got := f.patchCount(); got != 1 {
-		t.Fatalf("toggling raw diff refetched the patch: hits=%d want 1 (cached)", got)
-	}
+		// The added markdown file renders formatted, inside its own file panel of that same view (no
+		// second tree), with a toggle to its raw diff.
+		p.WaitSelector(t, `[data-diff-file="docs/design.md"] [data-doc-path="docs/design.md"] h1`)
+		p.eq("design heading", `document.querySelector('[data-diff-file="docs/design.md"] [data-doc-path="docs/design.md"] h1').textContent`, "Routing Design")
+		p.eq("design bold text", `document.querySelector('[data-diff-file="docs/design.md"] strong').textContent`, "capability tags")
+		p.eq("design inline code", `document.querySelector('[data-diff-file="docs/design.md"] [data-doc-path] code').textContent`, "matchCaps")
+		p.eq("design list items", `String(document.querySelectorAll('[data-diff-file="docs/design.md"] li').length)`, "2")
+		p.eq("raw diff hidden by default for added markdown", `document.querySelector('[data-diff-file="docs/design.md"] .ip-diff-table').hidden`, "true")
+		p.Click(t, `[data-diff-toggle="docs/design.md"]`)
+		p.eq("raw diff toggle reveals the hunk table", `document.querySelector('[data-diff-file="docs/design.md"] .ip-diff-table').hidden`, "false")
+		p.eq("formatted doc hides once raw diff is shown", `document.querySelector('[data-diff-file="docs/design.md"] [data-doc-path]').hidden`, "true")
+		if got := f.patchCount(); got != 1 {
+			t.Fatalf("toggling raw diff refetched the patch: hits=%d want 1 (cached)", got)
+		}
 
-	// Closing and reopening the same view through "Read the design" instead of "View changes"
-	// shows the cached content again with no extra fetch (one view, two entry points).
-	p.Click(t, `[data-change-action="diff"]`)
-	p.eq("view hidden after closing", `document.querySelector('[data-diff-slot]').hidden`, "true")
-	p.Click(t, `[data-change-action="design"]`)
-	p.WaitSelector(t, `[data-diff-viewer] [data-diff-file="internal/dispatch/scheduler.go"]`)
-	if got := f.patchCount(); got != 1 {
-		t.Fatalf("reopening via Read the design refetched the patch: hits=%d want 1 (cached)", got)
-	}
+		// Closing and reopening the same view through "Read the design" instead of "View changes"
+		// shows the cached content again with no extra fetch (one view, two entry points).
+		p.Click(t, `[data-change-action="diff"]`)
+		p.eq("view hidden after closing", `document.querySelector('[data-diff-slot]').hidden`, "true")
+		p.Click(t, `[data-change-action="design"]`)
+		p.WaitSelector(t, `[data-diff-viewer] [data-diff-file="internal/dispatch/scheduler.go"]`)
+		if got := f.patchCount(); got != 1 {
+			t.Fatalf("reopening via Read the design refetched the patch: hits=%d want 1 (cached)", got)
+		}
+	})
 
 	// 2. Mobile 390px: diff viewer opens full-width without page overflow.
-	mp := openChangePage(t, f, 390, 844, true)
-	mp.open("O4.KR2.W8", "")
-	mp.Click(t, `[data-change-action="diff"]`)
-	mp.WaitSelector(t, `[data-diff-viewer] [data-diff-file="internal/dispatch/scheduler.go"]`)
-	mp.eq("mobile diff full width", `String(Math.round(document.querySelector('[data-diff-viewer]').getBoundingClientRect().width) >= 388)`, "true")
+	t.Run("mobile", func(t *testing.T) {
+		mp := openChangePage(t, f, 390, 844, true)
+		mp.open("O4.KR2.W8", "")
+		mp.Click(t, `[data-change-action="diff"]`)
+		mp.WaitSelector(t, `[data-diff-viewer] [data-diff-file="internal/dispatch/scheduler.go"]`)
+		mp.eq("mobile diff full width", `String(Math.round(document.querySelector('[data-diff-viewer]').getBoundingClientRect().width) >= 388)`, "true")
+	})
 
 	// 3. Viewer session: patch is withheld, buttons are hidden, summary remains readable, zero new patch hits.
-	hitsBeforeViewer := f.patchCount()
-	f.set(func() { f.kind = "viewer" })
-	vp := openChangePage(t, f, 1280, 900, false)
-	vp.open("O4.KR2.W8", "")
-	vp.eq("viewer sees changed summary", `document.querySelector('[data-change="changed"]').textContent`, "Added capability-based routing and design note.")
-	vp.eq("viewer sees areas", `String(document.querySelectorAll('.ip-area-row').length)`, "2")
-	vp.eq("viewer hides View changes", `String(Boolean(document.querySelector('[data-change-action="diff"]')))`, "false")
-	vp.eq("viewer hides Read the design", `String(Boolean(document.querySelector('[data-change-action="design"]')))`, "false")
-	if got := f.patchCount(); got != hitsBeforeViewer {
-		t.Fatalf("viewer session fetched patch: before=%d after=%d", hitsBeforeViewer, got)
-	}
+	t.Run("viewer", func(t *testing.T) {
+		hitsBeforeViewer := f.patchCount()
+		f.set(func() { f.kind = "viewer" })
+		vp := openChangePage(t, f, 1280, 900, false)
+		vp.open("O4.KR2.W8", "")
+		vp.eq("viewer sees changed summary", `document.querySelector('[data-change="changed"]').textContent`, "Added capability-based routing and design note.")
+		vp.eq("viewer sees areas", `String(document.querySelectorAll('.ip-area-row').length)`, "2")
+		vp.eq("viewer hides View changes", `String(Boolean(document.querySelector('[data-change-action="diff"]')))`, "false")
+		vp.eq("viewer hides Read the design", `String(Boolean(document.querySelector('[data-change-action="design"]')))`, "false")
+		if got := f.patchCount(); got != hitsBeforeViewer {
+			t.Fatalf("viewer session fetched patch: before=%d after=%d", hitsBeforeViewer, got)
+		}
+	})
 }
