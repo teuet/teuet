@@ -56,6 +56,9 @@ func ValidateHandshake(h Handshake, expectedKind Kind) error {
 	if h.CacheWriteReadRatio != nil && (*h.CacheWriteReadRatio <= 0 || math.IsNaN(*h.CacheWriteReadRatio) || math.IsInf(*h.CacheWriteReadRatio, 0)) {
 		return fmt.Errorf("%w: cache_write_read_ratio must be positive", ErrBadHandshake)
 	}
+	if h.CacheWriteReadRatio1h != nil && (*h.CacheWriteReadRatio1h <= 0 || math.IsNaN(*h.CacheWriteReadRatio1h) || math.IsInf(*h.CacheWriteReadRatio1h, 0)) {
+		return fmt.Errorf("%w: cache_write_read_ratio_1h must be positive", ErrBadHandshake)
+	}
 	if len(h.DefaultModels) > 0 {
 		seen := make(map[domain.ModelTier]bool, len(h.DefaultModels))
 		for _, d := range h.DefaultModels {

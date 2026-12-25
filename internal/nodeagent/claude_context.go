@@ -15,11 +15,38 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
+type claudeCacheCreation struct {
+	Ephemeral5m *int64 `json:"ephemeral_5m_input_tokens"`
+	Ephemeral1h *int64 `json:"ephemeral_1h_input_tokens"`
+}
+
 type claudeUsage struct {
-	Input  *int64 `json:"input_tokens"`
-	Write  *int64 `json:"cache_creation_input_tokens"`
-	Read   *int64 `json:"cache_read_input_tokens"`
-	Output *int64 `json:"output_tokens"`
+	Input         *int64               `json:"input_tokens"`
+	Write         *int64               `json:"cache_creation_input_tokens"`
+	CacheCreation *claudeCacheCreation `json:"cache_creation"`
+	Read          *int64               `json:"cache_read_input_tokens"`
+	Output        *int64               `json:"output_tokens"`
+}
+
+// cacheWriteSplit splits cache_creation_input_tokens into 5-minute and 1-hour writes;
+// without an explicit split (or for any unattributed remainder), the 5-minute price holds.
+func (u claudeUsage) cacheWriteSplit() (write5m, write1h int64) {
+	var total int64
+	if u.Write != nil && *u.Write > 0 {
+		total = *u.Write
+	}
+	if u.CacheCreation != nil {
+		if u.CacheCreation.Ephemeral5m != nil && *u.CacheCreation.Ephemeral5m > 0 {
+			write5m = *u.CacheCreation.Ephemeral5m
+		}
+		if u.CacheCreation.Ephemeral1h != nil && *u.CacheCreation.Ephemeral1h > 0 {
+			write1h = *u.CacheCreation.Ephemeral1h
+		}
+	}
+	if sum := write5m + write1h; sum < total {
+		write5m += total - sum
+	}
+	return write5m, write1h
 }
 
 func (u claudeUsage) parts() (int64, domain.TokenParts) {
@@ -84,12 +111,13 @@ func claudeSession(root string, pids []int) (claudeSessionRegistration, bool) {
 
 // claudePayback holds the cache-read payback accounting since the last compaction (SPEC §7.8).
 type claudePayback struct {
-	known      bool
-	base       int64
-	rewritten  int64
-	excessRead int64
-	calls      int
-	lastWorkAt time.Time
+	known       bool
+	base        int64
+	rewritten   int64
+	rewritten1h int64
+	excessRead  int64
+	calls       int
+	lastWorkAt  time.Time
 }
 
 type claudeCallRecord struct {
@@ -183,15 +211,21 @@ func readClaudeTranscript(path string) (tokens int, reason, boundary string, usa
 		if postTokens > 0 {
 			payback.base = postTokens
 			payback.rewritten = postTokens
-			if len(sinceCompact) > 0 && sinceCompact[0].Write != nil && *sinceCompact[0].Write > 0 {
-				payback.rewritten = *sinceCompact[0].Write
+			if len(sinceCompact) > 0 {
+				if w5, w1h := sinceCompact[0].cacheWriteSplit(); w5+w1h > 0 {
+					payback.rewritten = w5
+					payback.rewritten1h = w1h
+				}
 			}
 			payback.known = true
 		}
-	} else if len(sinceCompact) > 0 && sinceCompact[0].Write != nil && *sinceCompact[0].Write > 0 {
-		payback.base = *sinceCompact[0].Write
-		payback.rewritten = *sinceCompact[0].Write
-		payback.known = true
+	} else if len(sinceCompact) > 0 {
+		if w5, w1h := sinceCompact[0].cacheWriteSplit(); w5+w1h > 0 {
+			payback.base = w5 + w1h
+			payback.rewritten = w5
+			payback.rewritten1h = w1h
+			payback.known = true
+		}
 	}
 	if payback.known {
 		hasRead := false

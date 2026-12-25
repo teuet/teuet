@@ -202,7 +202,7 @@ type hostL3Supervisor struct {
 	statusLines    func(ctx context.Context) ([]domain.StatusLine, error)                  // what `teuet status` shows now
 	waitNews       func(ctx context.Context, cursor int64) (domain.WaitInboxResult, error) // nil keeps no wait
 	sessionStatus  func(ctx context.Context) string                                        // "" when unknown
-	loadCacheRatio func(ctx context.Context) *float64                                      // reads cache_write_read_ratio from the runtime adapter
+	loadCacheRatio func(ctx context.Context) (*float64, *float64)                          // reads cache_write_read_ratio (and optional 1h ratio) from the vendor's adapter
 
 	news       *l3News // nil until read; see l3_news.go
 	waitAnswer chan l3WaitAnswer
@@ -232,10 +232,10 @@ type hostL3Supervisor struct {
 	startError    string // Why no session is up.
 	briefError    string // Why the session came up without its brief.
 
-	cacheRatio       *float64
-	cacheRatioLoaded bool
-	payback          claudePayback
-	payHintSent      bool
+	cacheRatio   *float64
+	cacheRatio1h *float64
+	payback      claudePayback
+	payHintSent  bool
 	// invalidReadyVersion is the highest journal version that no longer counts as a safe point
 	// (predates this launch, already used, superseded by work after the save, or predates a
 	// nearly-full request).
@@ -869,28 +869,50 @@ func (h *hostL3Supervisor) rotateFresh(ctx context.Context) error {
 	return h.start(ctx, true)
 }
 
-// contextPays reports whether compacting now pays based on excess cached reads since the last
-// compaction and the runtime adapter's cache write-to-read cost ratio (SPEC §7.8).
-func (h *hostL3Supervisor) contextPays(ctx context.Context) (bool, string) {
-	if !h.cacheRatioLoaded && h.loadCacheRatio != nil {
-		h.cacheRatio = h.loadCacheRatio(ctx)
-		h.cacheRatioLoaded = true
+// ensureCacheRatio retries until the prices needed for payback are available.
+func (h *hostL3Supervisor) ensureCacheRatio(ctx context.Context) {
+	missingDefault := h.cacheRatio == nil || *h.cacheRatio <= 0
+	missing1h := h.payback.rewritten1h > 0 && (h.cacheRatio1h == nil || *h.cacheRatio1h <= 0)
+	if h.loadCacheRatio == nil || (!missingDefault && !missing1h) {
+		return
 	}
+	r, r1h := h.loadCacheRatio(ctx)
+	if r != nil && *r > 0 {
+		h.cacheRatio = r
+	}
+	if r1h != nil && *r1h > 0 {
+		h.cacheRatio1h = r1h
+	}
+}
+
+// contextPays reports whether compacting now pays based on excess cached reads since the last
+// compaction and the vendor adapter's cache write-to-read cost ratios (SPEC §7.8).
+func (h *hostL3Supervisor) contextPays() (bool, string) {
 	if h.cacheRatio == nil || *h.cacheRatio <= 0 {
 		return false, "cache_ratio_unavailable"
 	}
-	if !h.payback.known || h.payback.rewritten <= 0 {
+	if !h.payback.known || h.payback.rewritten+h.payback.rewritten1h <= 0 {
 		return false, "cache_usage_unavailable"
 	}
-	return float64(h.payback.excessRead) >= float64(h.payback.rewritten)*(*h.cacheRatio), ""
+	var cost float64
+	if h.payback.rewritten > 0 {
+		cost += float64(h.payback.rewritten) * (*h.cacheRatio)
+	}
+	if h.payback.rewritten1h > 0 {
+		if h.cacheRatio1h == nil || *h.cacheRatio1h <= 0 {
+			return false, "cache_ratio_unavailable"
+		}
+		cost += float64(h.payback.rewritten1h) * (*h.cacheRatio1h)
+	}
+	return float64(h.payback.excessRead) >= cost, ""
 }
 
 // addContextPayHint appends one sentence to an outgoing message when compacting pays.
-func (h *hostL3Supervisor) addContextPayHint(ctx context.Context, message string) (string, bool) {
+func (h *hostL3Supervisor) addContextPayHint(_ context.Context, message string) (string, bool) {
 	if h.spec.ContextPolicy == HostL3ContextOff || h.payHintSent {
 		return message, false
 	}
-	pays, _ := h.contextPays(ctx)
+	pays, _ := h.contextPays()
 	if !pays {
 		return message, false
 	}
@@ -968,7 +990,7 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 		h.hardAsked = false
 		h.hardWokenAt = time.Time{}
 	}
-	pays, _ := h.contextPays(ctx)
+	pays, _ := h.contextPays()
 	if !pays {
 		h.payHintSent = false
 	}
@@ -1019,7 +1041,7 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 		h.expireReady()
 		return false, nil
 	}
-	pays2, _ := h.contextPays(ctx)
+	pays2, _ := h.contextPays()
 	hard2 := pct2 != nil && *pct2 <= kernel.HostL3HardRotateThresholdPct
 	if !pays2 && !(hard2 && h.hardAsked) {
 		return false, nil
@@ -1078,7 +1100,8 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 			var pct *float64
 			var idle bool
 			pct, idle, reason = h.probe(ctx)
-			_, payReason := h.contextPays(ctx)
+			h.ensureCacheRatio(ctx)
+			_, payReason := h.contextPays()
 			h.mu.Lock()
 			h.lastContextLeftPct, h.lastContextUnavailableReason = pct, cmp.Or(reason, payReason)
 			h.mu.Unlock()

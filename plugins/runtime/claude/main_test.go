@@ -589,7 +589,14 @@ exit 0
 		{domain.TierMid, "sonnet", "medium", 45.0},
 		{domain.TierStrong, "opus", "medium", 90.0},
 	}
-	defaults := rt.Handshake().DefaultModels
+	hs := rt.Handshake()
+	if hs.CacheWriteReadRatio == nil || *hs.CacheWriteReadRatio != 12.5 {
+		t.Errorf("CacheWriteReadRatio = %v, want 12.5", hs.CacheWriteReadRatio)
+	}
+	if hs.CacheWriteReadRatio1h == nil || *hs.CacheWriteReadRatio1h != 20.0 {
+		t.Errorf("CacheWriteReadRatio1h = %v, want 20.0", hs.CacheWriteReadRatio1h)
+	}
+	defaults := hs.DefaultModels
 	if len(defaults) != len(wantDefaults) {
 		t.Fatalf("DefaultModels = %+v, want %d entries", defaults, len(wantDefaults))
 	}

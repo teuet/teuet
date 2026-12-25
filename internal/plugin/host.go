@@ -125,6 +125,10 @@ func (r *hostRuntime) Handshake() Handshake {
 		v := *hs.CacheWriteReadRatio
 		hs.CacheWriteReadRatio = &v
 	}
+	if hs.CacheWriteReadRatio1h != nil {
+		v := *hs.CacheWriteReadRatio1h
+		hs.CacheWriteReadRatio1h = &v
+	}
 	if len(hs.DefaultModels) > 0 {
 		defaults := make([]DefaultModel, len(hs.DefaultModels))
 		for i, d := range hs.DefaultModels {

@@ -430,4 +430,27 @@ func TestClaudePaybackAccounting(t *testing.T) {
 	if !pb.lastWorkAt.Equal(t3) {
 		t.Fatalf("lastWorkAt after extra tool_use = %v, want %v", pb.lastWorkAt, t3)
 	}
+
+	// Explicit cache_creation split distinguishes 5m and 1h writes (both before and after compaction).
+	oneHour := `{"type":"assistant","message":{"id":"h1","usage":{"input_tokens":2,"cache_creation_input_tokens":20000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":20000},"cache_read_input_tokens":0,"output_tokens":10}}}
+{"type":"assistant","message":{"id":"h2","usage":{"input_tokens":2,"cache_creation_input_tokens":0,"cache_read_input_tokens":270000,"output_tokens":10}}}
+`
+	if err := os.WriteFile(path, []byte(oneHour), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, _, pb = readClaudeTranscript(path)
+	if !pb.known || pb.base != 20000 || pb.rewritten != 0 || pb.rewritten1h != 20000 || pb.excessRead != 250000 {
+		t.Fatalf("1h payback = %+v, want base=20000 rewritten=0 rewritten1h=20000 excessRead=250000", pb)
+	}
+
+	mixedAfterCompact := oneHour + `{"type":"system","subtype":"compact_boundary","uuid":"b2","compactMetadata":{"postTokens":15000}}
+{"type":"assistant","message":{"id":"h3","usage":{"input_tokens":2,"cache_creation_input_tokens":20000,"cache_creation":{"ephemeral_5m_input_tokens":5000,"ephemeral_1h_input_tokens":15000},"cache_read_input_tokens":10000,"output_tokens":10}}}
+`
+	if err := os.WriteFile(path, []byte(mixedAfterCompact), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, _, pb = readClaudeTranscript(path)
+	if !pb.known || pb.base != 15000 || pb.rewritten != 5000 || pb.rewritten1h != 15000 || pb.excessRead != 0 {
+		t.Fatalf("mixed post-compact payback = %+v, want base=15000 rewritten=5000 rewritten1h=15000 excessRead=0", pb)
+	}
 }

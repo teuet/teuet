@@ -18,6 +18,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/testutil"
 )
 
@@ -386,6 +387,135 @@ func TestHostedL3ContextCompactionGates(t *testing.T) {
 					t.Fatalf("hard compact: rotated=%t wakes=%q err=%v", rotated, wakes, err)
 				}
 			})
+		}
+	})
+}
+
+func TestHostedL3CustomRuntimeNameAndOneHourCacheRatio(t *testing.T) {
+	t.Run("custom_runtime_name_loads_claude_adapter_and_retries_after_failure", func(t *testing.T) {
+		bin := t.TempDir()
+		adapterPath := filepath.Join(bin, "teuet-runtime-claude")
+		if err := os.WriteFile(adapterPath, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin)
+
+		host := &fakeHost{runtimes: map[string]*fakeRuntime{}}
+		clock := &movingClock{at: baseTime}
+		ag := New(Config{
+			NodeID:   domain.ID("node-a"),
+			StateDir: t.TempDir(),
+			HostL3:   &HostL3Spec{Member: "alice", Runtime: "my-claude", ContextPolicy: HostL3ContextCompact},
+		}, &fakeKernelClient{}, host, nil, nil, nil, clock).(*agent)
+		sup := ag.hostL3
+		pct := 60.0
+		sup.brief = func(context.Context) (string, error) { return "BRIEF", nil }
+		sup.launchOverride = func(context.Context, string) error { return nil }
+		sup.aliveOverride = func() bool { return true }
+		sup.probe = func(context.Context) (*float64, bool, string) { return &pct, true, "" }
+		sup.journal = func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{Version: 0}, nil }
+		sup.waitNews = nil
+		var wakes []string
+		sup.wakeOverride = func(_ context.Context, m string) error { wakes = append(wakes, m); return nil }
+
+		// Launch tick.
+		if _, _, _, err := sup.tick(t.Context()); err != nil {
+			t.Fatalf("launch tick: %v", err)
+		}
+		sup.journal = func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{Version: 1, Ready: true}, nil }
+		sup.payback = claudePayback{known: true, base: 20_000, rewritten1h: 20_000, excessRead: 400_000, calls: 3}
+
+		// Tick 1: adapter lookup fails (host has no registered adapter yet); no compaction and reason reported.
+		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
+			t.Fatalf("tick 1 (failed lookup): wakes=%q err=%v, want none", wakes, err)
+		}
+		if got := sup.report(false, false, false).ContextUnavailableReason; got != "cache_ratio_unavailable" {
+			t.Fatalf("tick 1 reason = %q, want cache_ratio_unavailable", got)
+		}
+
+		// Tick 2: the adapter responds but only declares the five-minute price.
+		host.runtimes[adapterPath] = &fakeRuntime{
+			hs: plugin.Handshake{CacheWriteReadRatio: new(12.5)},
+		}
+		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
+			t.Fatalf("tick 2 (partial handshake): wakes=%q err=%v, want none", wakes, err)
+		}
+		if got := sup.report(false, false, false).ContextUnavailableReason; got != "cache_ratio_unavailable" {
+			t.Fatalf("tick 2 reason = %q, want cache_ratio_unavailable", got)
+		}
+
+		// Tick 3: the adapter now declares both prices, so the next retry allows compaction.
+		delete(host.started, adapterPath)
+		host.runtimes[adapterPath] = &fakeRuntime{
+			hs: plugin.Handshake{CacheWriteReadRatio: new(12.5), CacheWriteReadRatio1h: new(20.0)},
+		}
+		if _, _, _, err := sup.tick(t.Context()); err != nil || !slices.Equal(wakes, []string{"/compact"}) {
+			t.Fatalf("tick 3 (retried lookup): wakes=%q err=%v, want [/compact]", wakes, err)
+		}
+		if got := sup.report(false, false, false).ContextUnavailableReason; got != "" {
+			t.Fatalf("tick 3 reason = %q, want empty", got)
+		}
+
+		// Tick 4: once loaded, the ratios stay cached without restarting the adapter.
+		if _, _, _, err := sup.tick(t.Context()); err != nil {
+			t.Fatalf("tick 4: %v", err)
+		}
+		if len(host.extras) != 0 {
+			t.Fatalf("adapter started %d extra times after caching, want 0", len(host.extras))
+		}
+	})
+
+	t.Run("one_hour_writes_compact_at_20x_not_12_5x", func(t *testing.T) {
+		clock := &movingClock{at: baseTime}
+		pct := 60.0
+		journal := domain.L3Journal{Version: 1, Ready: true}
+		sup := newTestHostL3SupervisorWithClock(t, clock,
+			func(context.Context) (*float64, bool, string) { return &pct, true, "" },
+			func(context.Context) (domain.L3Journal, error) { return journal, nil }, HostL3ContextCompact)
+		sup.cacheRatio = new(12.5)
+		sup.cacheRatio1h = new(20.0)
+		var wakes []string
+		sup.wakeOverride = func(_ context.Context, m string) error { wakes = append(wakes, m); return nil }
+
+		path := filepath.Join(t.TempDir(), "session.jsonl")
+		writeTranscript := func(lines string) {
+			t.Helper()
+			if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, _, _, _, sup.payback = readClaudeTranscript(path)
+		}
+
+		// 20,000 tokens written with 1-hour TTL; 250,000 excess read (12.5x) must NOT compact.
+		base := `{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":2,"cache_creation_input_tokens":20000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":20000},"cache_read_input_tokens":0,"output_tokens":10}}}` + "\n"
+		writeTranscript(base + `{"type":"assistant","message":{"id":"m2","usage":{"input_tokens":2,"cache_read_input_tokens":270000,"output_tokens":10}}}` + "\n")
+		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
+			t.Fatalf("at 12.5x with 1h write: wakes=%q err=%v, want none", wakes, err)
+		}
+
+		// Still below 20x (399,999 excess read): must NOT compact.
+		writeTranscript(base + `{"type":"assistant","message":{"id":"m2","usage":{"input_tokens":2,"cache_read_input_tokens":419999,"output_tokens":10}}}` + "\n")
+		journal = domain.L3Journal{Version: 2, Ready: true}
+		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
+			t.Fatalf("below 20x with 1h write: wakes=%q err=%v, want none", wakes, err)
+		}
+
+		// At 20x (400,000 excess read): compacts.
+		writeTranscript(base + `{"type":"assistant","message":{"id":"m2","usage":{"input_tokens":2,"cache_read_input_tokens":420000,"output_tokens":10}}}` + "\n")
+		journal = domain.L3Journal{Version: 3, Ready: true}
+		if _, _, _, err := sup.tick(t.Context()); err != nil || !slices.Equal(wakes, []string{"/compact"}) {
+			t.Fatalf("at 20x with 1h write: wakes=%q err=%v, want [/compact]", wakes, err)
+		}
+
+		// Without the cache_creation split, the 5-minute price (12.5x) holds.
+		wakes = nil
+		noSplit := `{"type":"assistant","message":{"id":"s1","usage":{"input_tokens":2,"cache_creation_input_tokens":20000,"cache_read_input_tokens":0,"output_tokens":10}}}
+{"type":"assistant","message":{"id":"s2","usage":{"input_tokens":2,"cache_read_input_tokens":270000,"output_tokens":10}}}
+`
+		writeTranscript(noSplit)
+		journal = domain.L3Journal{Version: 4, Ready: true}
+		if _, _, _, err := sup.tick(t.Context()); err != nil || !slices.Equal(wakes, []string{"/compact"}) {
+			t.Fatalf("without split at 12.5x: wakes=%q err=%v, want [/compact]", wakes, err)
 		}
 	})
 }
