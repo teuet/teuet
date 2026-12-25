@@ -17,7 +17,10 @@ import (
 var pgMigrations embed.FS
 
 // Advisory locks of teuet: one per database while it migrates, one per ledger for its leader.
-const pgLockClass = "1952806245" // "teue"
+const (
+	pgLockClass           = "1952806245" // "teue"
+	lockPostgresMigration = "SELECT pg_advisory_xact_lock(" + pgLockClass + ", 1)"
+)
 
 // pgDB is the primary of a Postgres ledger, which several servers can share.
 type pgDB struct {
@@ -34,7 +37,9 @@ func OpenPostgres(ctx context.Context, dsn string) (Database, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := ledger.migratePostgres(ctx, pgMigrations, "pgmigrations"); err != nil {
+	if err := ledger.transact(ctx, false, func(tx ledgerSQL) error {
+		return migratePostgres(ctx, tx, pgMigrations, "pgmigrations")
+	}); err != nil {
 		ledger.Close()
 		return nil, fmt.Errorf("migrate Postgres ledger: %w", err)
 	}
@@ -66,18 +71,16 @@ func connectPostgres(ctx context.Context, dsn string, readOnly bool) (*ledgerDB,
 	return ledger, conn, nil
 }
 
-func (s *ledgerDB) migratePostgres(ctx context.Context, scripts fs.FS, dir string) error {
-	return s.transact(ctx, false, func(tx ledgerSQL) error {
-		// Two servers can start on the same new database at once.
-		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock("+pgLockClass+", 1)"); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS schema_migrations (version BIGINT PRIMARY KEY CHECK (version > 0))"); err != nil {
-			return err
-		}
-		_, err := applyMigrations(ctx, tx, scripts, dir)
+func migratePostgres(ctx context.Context, tx ledgerSQL, scripts fs.FS, dir string) error {
+	// Two servers can start on the same new database at once.
+	if _, err := tx.ExecContext(ctx, lockPostgresMigration); err != nil {
 		return err
-	})
+	}
+	if _, err := tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS schema_migrations (version BIGINT PRIMARY KEY CHECK (version > 0))"); err != nil {
+		return err
+	}
+	_, err := applyMigrations(ctx, tx, scripts, dir)
+	return err
 }
 
 func (s *pgDB) Close() error {

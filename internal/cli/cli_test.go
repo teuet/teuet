@@ -39,6 +39,8 @@ func TestUsageListsEveryOperatorCommand(t *testing.T) {
 		"deadman",
 		"ledger backup",
 		"ledger verify",
+		"ledger move",
+		"ledger compare",
 		"objective add|priority",
 		"objective renumber",
 		"okr prune",

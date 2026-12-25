@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strconv"
 )
 
 //go:embed migrations/*.sql
@@ -79,6 +80,10 @@ func OpenSQLite(ctx context.Context, path string) (Database, error) {
 // it. The caller is expected to re-point or restart against a freshly refreshed copy; this connection
 // does not watch the file for changes.
 func OpenSQLiteReadOnly(ctx context.Context, path string) (Database, error) {
+	return openSQLiteReadOnly(ctx, path, false)
+}
+
+func openSQLiteReadOnly(ctx context.Context, path string, immutable bool) (Database, error) {
 	if path == "" || path == ":memory:" {
 		return nil, errors.New("read-only ledger path must be a file")
 	}
@@ -89,6 +94,7 @@ func OpenSQLiteReadOnly(ctx context.Context, path string) (Database, error) {
 	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(absolute)}
 	dsn.RawQuery = url.Values{
 		"mode":          {"ro"},
+		"immutable":     {strconv.FormatBool(immutable)},
 		"_busy_timeout": {"5000"},
 		"_pragma":       {"query_only(1)"},
 	}.Encode()

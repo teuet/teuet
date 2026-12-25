@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -47,15 +48,19 @@ func ledgerCLI(ctx context.Context, args []string, selectDir func() (string, err
 		return printError(stderr, errors.New("ledger uses a local ledger"), 2)
 	}
 	if len(args) == 0 {
-		return printError(stderr, errors.New("ledger requires a subcommand: backup or verify"), 2)
+		return printError(stderr, errors.New("ledger requires a subcommand: backup, verify, move or compare"), 2)
 	}
 	switch args[0] {
 	case "backup":
 		return ledgerBackupCLI(ctx, args[1:], selectDir, mode, stdout, stderr)
 	case "verify":
 		return ledgerVerifyCLI(ctx, args[1:], mode, stdout, stderr)
+	case "move":
+		return ledgerPostgresCLI(ctx, args, store.MoveToPostgres, selectDir, mode, stdout, stderr)
+	case "compare":
+		return ledgerPostgresCLI(ctx, args, store.CompareWithPostgres, selectDir, mode, stdout, stderr)
 	default:
-		return printError(stderr, fmt.Errorf("unknown ledger subcommand %q (want backup or verify)", args[0]), 2)
+		return printError(stderr, fmt.Errorf("unknown ledger subcommand %q (want backup, verify, move or compare)", args[0]), 2)
 	}
 }
 
@@ -412,4 +417,75 @@ func runLedgerVerify(ctx context.Context, dir string, clock domain.Clock) (verif
 		Stale:        age > backupStaleAfter,
 	}
 	return result, nil
+}
+
+type ledgerComparison struct {
+	Same   bool                    `json:"same"`
+	Tables []store.TableComparison `json:"tables"`
+}
+
+// ledgerPostgresCLI moves the ledger to Postgres or compares it with its copy (SPEC §11.8). Both end
+// with the comparison, and with an error when a table differs.
+func ledgerPostgresCLI(ctx context.Context, args []string, run func(ctx context.Context, path, dsn string) ([]store.TableComparison, error),
+	selectDir func() (string, error), mode outputMode, stdout, stderr io.Writer) int {
+	p := newOperatorOptions("ledger " + args[0])
+	dsn := p.String("pg", "", "Postgres DSN of the copy (TEUET_PG)")
+	if err := p.parse(args[1:]); err != nil {
+		return optionResult(err, stdout, stderr)
+	}
+	*dsn = cmp.Or(*dsn, os.Getenv("TEUET_PG"))
+	if *dsn == "" {
+		return printError(stderr, errors.New("--pg is required"), 2)
+	}
+	jsonOut, err := wantJSON(mode, p.outputMode(), stdout)
+	if err != nil {
+		return printError(stderr, err, 2)
+	}
+	home, err := selectDir()
+	if err != nil {
+		return printError(stderr, err, 1)
+	}
+	lock, err := acquireWriter(home)
+	if errors.Is(err, errWriterActive) {
+		err = errors.New("a server uses this ledger: stop it, then try again")
+	}
+	if err != nil {
+		return printError(stderr, err, 1)
+	}
+	defer lock.Close()
+	path := filepath.Join(home, ledgerName)
+	if err := checkPrivateFile(path, os.O_RDONLY); err != nil {
+		return printError(stderr, err, 1)
+	}
+	tables, err := run(ctx, path, *dsn)
+	if tables != nil {
+		result := ledgerComparison{Same: err == nil, Tables: tables}
+		if err := writeOperationOutput(stdout, opResult{data: result, text: result.summary()}, jsonOut); err != nil {
+			return printError(stderr, err, 1)
+		}
+	}
+	if err != nil {
+		return printError(stderr, redactedError(err), 1)
+	}
+	return 0
+}
+
+func (c ledgerComparison) summary() string {
+	var text strings.Builder
+	var rows int64
+	differ := 0
+	for _, t := range c.Tables {
+		rows += t.SQLite.Rows
+		if t.SQLite != t.Postgres {
+			differ++
+			fmt.Fprintf(&text, "%s differs: %d rows in SQLite, %d in Postgres\n", t.Table, t.SQLite.Rows, t.Postgres.Rows)
+		}
+	}
+	fmt.Fprintf(&text, "Compared %d tables with %d rows: ", len(c.Tables), rows)
+	if differ > 0 {
+		fmt.Fprintf(&text, "%d differ\n", differ)
+	} else {
+		text.WriteString("Postgres has the same rows and contents\n")
+	}
+	return text.String()
 }

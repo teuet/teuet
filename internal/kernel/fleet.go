@@ -709,7 +709,11 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 		if err != nil {
 			return err
 		}
-		notices = nodeNotices(req, observer, s.targetVersion(), alerts)
+		asks, err := r.Asks(ctx, nil)
+		if err != nil {
+			return err
+		}
+		notices = nodeNotices(req, observer, s.targetVersion(), alerts, asks)
 		if observer || drainingSuperseded || !hadHB || !hasText(priorHB.Instance) || req.Instance != priorHB.Instance {
 			return nil
 		}
@@ -1609,7 +1613,8 @@ func (c command) resolvePoolAlerts(poolID domain.ID, reason string) error {
 			return err
 		}
 	}
-	return nil
+	key := string(domain.AlertCredentialInvalid) + ":" + string(poolID)
+	return c.endStoredNotices(func(ask domain.Ask) bool { return ask.RootCauseKey == key })
 }
 
 // resolveNodeDuplicateAlert clears this node's open node_duplicate, if any (SPEC §5.1,

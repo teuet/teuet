@@ -56,9 +56,6 @@ This file names each milestone's objective and exit criterion only. Individual w
 their progress live in the ledger as Objectives, KRs and dossiers (the Goals view). Edit this file
 only when a milestone opens, closes or changes scope.
 
-**Next version.** A tool moves a SQLite ledger to Postgres and afterwards lets a person compare the
-row counts and hashes of both.
-
 ### M12 · Extension contracts
 
 Independent authors can test a release and connect existing apps safely.

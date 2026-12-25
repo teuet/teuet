@@ -2298,28 +2298,22 @@ func TestStoredMergeQuestionStaysAnswerable(t *testing.T) {
 	equal(t, "told after the answer", len(openNotices(t, ff.fixture, dispatch.MergeRetryLimit)), 1)
 }
 
-// Questions an older version opened about a sign-in, a session, a node or an external change hold no
-// work, are still shown to the person and take their answer.
+// A question an older version opened about an external change holds no work, is still shown to the
+// person and takes its answer.
 func TestStoredAcknowledgeQuestionsStayAnswerable(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
-	for key, items := range map[string][]domain.ID{
-		"credential_invalid:pool-a": nil, "l3_attention:" + string(owner.ID): nil, "node_config:" + string(ff.node.ID): nil,
-		"upgrade_available:" + string(ff.node.ID): nil, "upgrade_rollback:" + string(ff.node.ID): nil,
-		"external_change:op-1:close": {d.ID},
-	} {
-		id := domain.ID(key)
-		put(&ff.db.tx.asks, id, domain.Ask{ID: id, Kind: domain.AskAuthorization, Addressee: owner.ID, DossierIDs: items,
-			RootCauseKey: key, Question: "About " + key, Options: []string{"acknowledge"}, OpenedAt: ff.clock.at,
-			Deadline: ff.clock.at.Add(24 * time.Hour), TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen})
-		check(t, ff.svc.Sweep(ctx))
-		equal(t, key+" holds the item", domain.BlockingAsk([]domain.Ask{ff.db.tx.asks[id]}, d.ID) != nil, false)
-		view := unwrap(ff.svc.AttentionView(ctx, owner, ""))(t)
-		equal(t, key+" is with the person", slices.ContainsFunc(view.Owner, func(l domain.StatusLine) bool { return l.Ref == id }), true)
-		answered := unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: id, Option: "acknowledge"}))(t)
-		equal(t, key, answered.State, domain.AskAnswered)
-	}
+	const id = domain.ID("external_change:op-1:close")
+	put(&ff.db.tx.asks, id, domain.Ask{ID: id, Kind: domain.AskAuthorization, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
+		RootCauseKey: string(id), Question: "The change was closed.", Options: []string{"acknowledge"}, OpenedAt: ff.clock.at,
+		Deadline: ff.clock.at.Add(24 * time.Hour), TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen})
+	check(t, ff.svc.Sweep(ctx))
+	equal(t, "holds the item", domain.BlockingAsk([]domain.Ask{ff.db.tx.asks[id]}, d.ID) != nil, false)
+	view := unwrap(ff.svc.AttentionView(ctx, owner, ""))(t)
+	equal(t, "is with the person", slices.ContainsFunc(view.Owner, func(l domain.StatusLine) bool { return l.Ref == id }), true)
+	answered := unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: id, Option: "acknowledge"}))(t)
+	equal(t, "state", answered.State, domain.AskAnswered)
 }
 
 func TestNowBudgetCountsRecentSettlementsAndLiveReservations(t *testing.T) {

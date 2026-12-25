@@ -57,6 +57,31 @@ func (c command) endNotices(over func(topic, rest string, notice domain.Alert) b
 	return nil
 }
 
+// storedNotice reports whether an older version asked somebody to acknowledge what is a notice about
+// a sign-in, a session or a node today. Such a question names no item.
+func storedNotice(ask domain.Ask) bool {
+	return ask.State == domain.AskOpen && ask.Kind == domain.AskAuthorization && len(ask.DossierIDs) == 0 &&
+		slices.Equal(ask.Options, []string{"acknowledge"})
+}
+
+// endStoredNotices withdraws the stored notices whose cause is over.
+func (c command) endStoredNotices(over func(ask domain.Ask) bool) error {
+	asks, err := c.tx.Asks(c.ctx, nil)
+	if err != nil {
+		return err
+	}
+	c.actor = l0
+	for _, ask := range asks {
+		if !storedNotice(ask) || !over(ask) {
+			continue
+		}
+		if _, err := c.closeAskWithReason(ask, domain.AskWithdrawn, nil, nil, false, "", "condition_cleared"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // sweepNotices tells members of hosted sessions that wait on a prompt, and ends the notices whose
 // cause the ledger shows to be over.
 func (c command) sweepNotices() error {
@@ -67,6 +92,13 @@ func (c command) sweepNotices() error {
 	stalled := map[string]bool{}
 	for _, hb := range hosted {
 		if hb.AttentionKind == "" || c.at.Before(hb.AttentionSince.Add(HostL3AttentionAfter)) || c.at.Sub(hb.LastSeenAt) >= audit.L3AbsentAfter {
+			continue
+		}
+		lease, err := l3Lease(c.ctx, c.tx, hb.MemberID)
+		if err != nil {
+			return err
+		}
+		if lease.Mode != domain.L3Hosted || lease.Epoch != hb.Epoch {
 			continue
 		}
 		stalled[string(hb.MemberID)] = true
@@ -80,6 +112,22 @@ func (c command) sweepNotices() error {
 				"teuet never answers prompts automatically.", hb.MemberID, hb.NodeID, hb.AttentionKind, session)); err != nil {
 			return err
 		}
+	}
+	retired, err := c.retiredNodes()
+	if err != nil {
+		return err
+	}
+	if err := c.endStoredNotices(func(ask domain.Ask) bool {
+		topic, rest, _ := strings.Cut(ask.RootCauseKey, ":")
+		switch topic {
+		case noticeL3Attention:
+			return !stalled[rest]
+		case noticeNodeConfig, noticeUpgrade, noticeUpgradeRollback:
+			return retired[domain.ID(rest)] != nil
+		}
+		return false
+	}); err != nil {
+		return err
 	}
 	dossiers, err := c.tx.Dossiers(c.ctx)
 	if err != nil {
@@ -112,8 +160,8 @@ func mergeStop(d domain.Dossier) string { return fmt.Sprintf("%s:%d", d.ID, d.In
 
 // nodeNotices returns what a heartbeat changes in the notices about its node, by root cause key:
 // the new message, or none when the cause is over. Another service on the machine reports no
-// configuration.
-func nodeNotices(req HeartbeatRequest, observer bool, target string, open []domain.Alert) map[string]string {
+// configuration. A stored notice that says something else keeps its key among the changes.
+func nodeNotices(req HeartbeatRequest, observer bool, target string, open []domain.Alert, asks []domain.Ask) map[string]string {
 	next := map[string]string{}
 	set := func(topic, message string) { next[topic+":"+string(req.NodeID)] = message }
 	if !observer {
@@ -144,7 +192,11 @@ func nodeNotices(req HeartbeatRequest, observer bool, target string, open []doma
 			now[a.RootCauseKey] = a.Message
 		}
 	}
-	maps.DeleteFunc(next, func(key, message string) bool { return now[key] == message })
+	maps.DeleteFunc(next, func(key, message string) bool {
+		return now[key] == message && !slices.ContainsFunc(asks, func(ask domain.Ask) bool {
+			return storedNotice(ask) && ask.RootCauseKey == key && ask.Question != message
+		})
+	})
 	return next
 }
 
@@ -157,6 +209,12 @@ func (c command) recordNodeNotices(owner domain.ID, changed map[string]string) e
 		if err := c.tell(key, owner, changed[key]); err != nil {
 			return err
 		}
+	}
+	if err := c.endStoredNotices(func(ask domain.Ask) bool {
+		message, ok := changed[ask.RootCauseKey]
+		return ok && message != ask.Question
+	}); err != nil {
+		return err
 	}
 	return c.endNotices(func(_, _ string, a domain.Alert) bool {
 		message, ok := changed[a.RootCauseKey]

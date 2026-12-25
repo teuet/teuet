@@ -595,6 +595,15 @@ func TestCASURLSaysWhatToGive(t *testing.T) {
 	}
 }
 
+func TestS3BucketAndPrefixAreNoOptions(t *testing.T) {
+	for _, option := range []string{"--s3-bucket", "--s3-prefix"} {
+		_, err := parseWatchArgs("serve", []string{"--listen", "127.0.0.1:0", "--cas-url", "s3://artifacts", option, "artifacts"})
+		if err == nil || !strings.Contains(err.Error(), "not defined") {
+			t.Errorf("serve %s: %v", option, err)
+		}
+	}
+}
+
 type watchCASFake struct{ cas.Store }
 
 func TestWatchComposition(t *testing.T) {

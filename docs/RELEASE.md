@@ -42,16 +42,16 @@ review.
 
 ## Cut the release
 
-4. **Tag** the release commit. It must first be on `main` with a passed run of the
+4. **Tag** the release commit. It must first be on `main` with a finished run of the
    workflow `macOS` (`.github/workflows/macos.yml`), which is not part of the result of
-   CI. With the commit checked out, this must list a run:
+   CI. With the commit checked out, this lists the run if it passed:
 
    ```sh
    gh run list --workflow macos.yml --event push --status success --commit "$(git rev-parse HEAD)"
    ```
 
-   If the run ended only because no macOS machine was available, run it again. If the
-   test failed, do not release the commit. Then tag it:
+   A run that ended only because no macOS machine was available does not hold the
+   release. If the test failed, do not release the commit. Then tag it:
 
    ```sh
    git tag -a vX.Y.Z -m 'teuet vX.Y.Z'
@@ -60,9 +60,10 @@ review.
 
    Pushing a `v*` tag runs `.github/workflows/release.yml`, which does steps
    5 and 6 below automatically. It runs the macOS check on the tagged commit itself and
-   publishes nothing unless that passes; if no machine was available, re-run the failed
-   jobs. Run steps 5 and 6 by hand only to build or inspect artifacts without
-   publishing (e.g. a local sanity check before tagging).
+   publishes nothing if that fails or a person cancels the run. If GitHub had no macOS
+   machine, it publishes and warns in the run that macOS was not checked. Run steps
+   5 and 6 by hand only to build or inspect artifacts without publishing (e.g. a local
+   sanity check before tagging).
 
 5. **Build the artifacts:**
 

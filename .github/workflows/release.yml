@@ -10,6 +10,8 @@ on:
 
 permissions:
   contents: write
+  actions: read # scripts/macos-gate.sh reads the macOS job
+  checks: read # and GitHub's messages on it
 
 jobs:
   macos:
@@ -17,9 +19,15 @@ jobs:
 
   release:
     needs: macos
+    # Also without a pass, because scripts/macos-gate.sh decides; never in a cancelled run.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: macOS test passed or had no machine
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: sh scripts/macos-gate.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
