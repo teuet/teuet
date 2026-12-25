@@ -3,7 +3,6 @@ package nodeagent
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,8 +32,6 @@ type HostL3Spec struct {
 	Dir           string    `json:"dir,omitempty"`
 	ContextPolicy string    `json:"context_policy,omitempty"`
 	ContextWindow int       `json:"context_window,omitempty"` // Model context window in tokens.
-	// ContextRemindTokens moves the soft threshold to this many tokens in the context when that comes first.
-	ContextRemindTokens int `json:"context_remind_tokens,omitempty"`
 }
 
 const (
@@ -74,9 +71,12 @@ type hostL3ContextProbe func(ctx context.Context) (contextLeftPct *float64, idle
 // human approval or input, or "" when active (SPEC §7.8, attention signal).
 type hostL3AttentionProbe func(ctx context.Context) domain.L3AttentionKind
 
-const contextPrepareMessage = "Your context is filling up. When the work in hand has come to an end, prepare for compaction: review progress against your goals and update the journal and any lasting rule. Use the journal version from your brief or from `teuet l3 journal show` (0 if none). Run `teuet l3 journal set --expected-version <version> --ready` with the code %s, your status against goals, ordered todos, decisions and owner directions, and lessons, then end your turn."
-const compactCommand = "/compact"
-const compactRecoveryMessage = "Reread the project guidance and the refreshed brief at %s (including the journal, what was said to you and the current space context), then continue."
+const (
+	contextPayHintMessage    = "Compacting now pays: when you reach a safe point with nothing unfinished, update the journal and any lasting rule and run `teuet l3 journal set --expected-version <version> --ready`."
+	contextNearlyFullMessage = "Your context is nearly full. Finish the step in hand, write down in the journal how far you are and what comes next, update any lasting rule, save with `teuet l3 journal set --expected-version <version> --ready`, and end your turn."
+	compactCommand           = "/compact"
+	compactRecoveryMessage   = "Reread the project guidance and the refreshed brief at %s (including the journal, what was said to you and the current space context), then continue."
+)
 
 // Rotation gives the predecessor's journal priority within the brief (SPEC §7.8).
 const rotatedSessionFirstPrompt = "You have just rotated. Read the journal section of your brief first, then the rest of the brief."
@@ -202,6 +202,7 @@ type hostL3Supervisor struct {
 	statusLines    func(ctx context.Context) ([]domain.StatusLine, error)                  // what `teuet status` shows now
 	waitNews       func(ctx context.Context, cursor int64) (domain.WaitInboxResult, error) // nil keeps no wait
 	sessionStatus  func(ctx context.Context) string                                        // "" when unknown
+	loadCacheRatio func(ctx context.Context) *float64                                      // reads cache_write_read_ratio from the runtime adapter
 
 	news       *l3News // nil until read; see l3_news.go
 	waitAnswer chan l3WaitAnswer
@@ -231,9 +232,19 @@ type hostL3Supervisor struct {
 	startError    string // Why no session is up.
 	briefError    string // Why the session came up without its brief.
 
-	contextCode   string // What a ready journal brings back to show that the reminder was read.
-	softPrepared  bool
-	softCompacted bool
+	cacheRatio       *float64
+	cacheRatioLoaded bool
+	payback          claudePayback
+	payHintSent      bool
+	// invalidReadyVersion is the highest journal version that no longer counts as a safe point
+	// (predates this launch, already used, superseded by work after the save, or predates a
+	// nearly-full request).
+	invalidReadyVersion int
+	readyVersion        int
+	readyCalls          int
+	readySeenIdle       bool
+	readyBaselineKnown  bool
+	hardAsked           bool
 	// hardWokenAt starts the settle interval for the current hard-threshold crossing.
 	hardWokenAt time.Time
 	// lastContextLeftPct and lastContextUnavailableReason are the most recent probe reading,
@@ -367,8 +378,14 @@ func shellQuoteAll(args []string) string {
 	return strings.Join(quoted, " ")
 }
 
-func (h *hostL3Supervisor) observeUsage(path, boundary string, usage domain.HostedTokenUsage) {
+func (h *hostL3Supervisor) observeUsage(path, boundary string, usage domain.HostedTokenUsage, payback claudePayback) {
+	if boundary != "" && boundary != h.boundary {
+		h.payHintSent = false
+		h.hardAsked = false
+		h.hardWokenAt = time.Time{}
+	}
 	h.boundary = boundary
+	h.payback = payback
 	if usage.Session == "" {
 		usage.Session = h.usage.Session
 		h.usage = usage
@@ -386,7 +403,7 @@ func (h *hostL3Supervisor) finishUsage() {
 	}
 	usage := h.usage
 	if h.usagePath != "" {
-		_, _, _, usage = readClaudeTranscript(h.usagePath)
+		_, _, _, usage, _ = readClaudeTranscript(h.usagePath)
 	}
 	usage.Session, usage.Final = h.usage.Session, true
 	h.finishedUsage = append(h.finishedUsage, usage)
@@ -497,6 +514,14 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 	if err = errors.Join(err, file.Close()); err != nil {
 		return err
 	}
+	baselineVersion, baselineKnown := 0, true
+	if h.journal != nil {
+		if j, jerr := h.journal(ctx); jerr == nil {
+			baselineVersion = j.Version
+		} else {
+			baselineKnown = false
+		}
+	}
 	resumedFirst := h.startedAt.IsZero() && h.resumes(rotating)
 	cmdline := h.commandLine(briefPath, rotating)
 	name := tmuxWindowName(h.spec.Member)
@@ -544,8 +569,12 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 	h.stable = false
 	h.resumedFirst = resumedFirst
 	h.attentionKind = ""
-	h.softPrepared, h.softCompacted = false, false
-	h.contextCode = newContextCode()
+	h.payback = claudePayback{}
+	h.payHintSent = false
+	h.invalidReadyVersion = max(h.invalidReadyVersion, baselineVersion)
+	h.readyVersion, h.readyCalls, h.readySeenIdle = 0, 0, false
+	h.readyBaselineKnown = baselineKnown
+	h.hardAsked = false
 	h.hardWokenAt = time.Time{}
 	h.mu.Unlock()
 	_ = ClearL3Attention(h.cfg.StateDir, h.spec.Member)
@@ -608,6 +637,7 @@ func (h *hostL3Supervisor) sendWake(ctx context.Context, message string) error {
 	if err := h.deliverWake(ctx, message); err != nil {
 		return err
 	}
+	h.expireReady()
 	h.idleSince, h.quietUntil = time.Time{}, h.now()
 	if message == compactCommand {
 		h.quietUntil = h.quietUntil.Add(kernel.HostL3CompactFallbackDelay)
@@ -839,19 +869,41 @@ func (h *hostL3Supervisor) rotateFresh(ctx context.Context) error {
 	return h.start(ctx, true)
 }
 
-func newContextCode() string { return rand.Text()[:8] }
-
-func (h *hostL3Supervisor) prepareMessage() string {
-	return fmt.Sprintf(contextPrepareMessage, h.contextCode)
+// contextPays reports whether compacting now pays based on excess cached reads since the last
+// compaction and the runtime adapter's cache write-to-read cost ratio (SPEC §7.8).
+func (h *hostL3Supervisor) contextPays(ctx context.Context) (bool, string) {
+	if !h.cacheRatioLoaded && h.loadCacheRatio != nil {
+		h.cacheRatio = h.loadCacheRatio(ctx)
+		h.cacheRatioLoaded = true
+	}
+	if h.cacheRatio == nil || *h.cacheRatio <= 0 {
+		return false, "cache_ratio_unavailable"
+	}
+	if !h.payback.known || h.payback.rewritten <= 0 {
+		return false, "cache_usage_unavailable"
+	}
+	return float64(h.payback.excessRead) >= float64(h.payback.rewritten)*(*h.cacheRatio), ""
 }
 
-// reminderRead reports whether a ready journal brought back the code of the reminder.
-func (h *hostL3Supervisor) reminderRead(ctx context.Context) (bool, error) {
-	journal, err := h.journal(ctx)
-	if err != nil {
-		return false, fmt.Errorf("read hosted journal: %w", err)
+// addContextPayHint appends one sentence to an outgoing message when compacting pays.
+func (h *hostL3Supervisor) addContextPayHint(ctx context.Context, message string) (string, bool) {
+	if h.spec.ContextPolicy == HostL3ContextOff || h.payHintSent {
+		return message, false
 	}
-	return journal.Ready && strings.Contains(journal.Content, h.contextCode), nil
+	pays, _ := h.contextPays(ctx)
+	if !pays {
+		return message, false
+	}
+	return message + "\n" + contextPayHintMessage, true
+}
+
+func (h *hostL3Supervisor) expireReady() {
+	if h.readyVersion > 0 {
+		h.invalidReadyVersion = max(h.invalidReadyVersion, h.readyVersion)
+		h.readyVersion = 0
+		h.readyCalls = 0
+		h.readySeenIdle = false
+	}
 }
 
 // wakeAfterCompaction tells the session once per compaction, whoever started it, to read the
@@ -878,67 +930,111 @@ func (h *hostL3Supervisor) wakeAfterCompaction(ctx context.Context) error {
 	return writePrivateFile(record, []byte(h.boundary))
 }
 
-// softThresholdPct is the inclusive soft threshold for context left.
-func (h *hostL3Supervisor) softThresholdPct() float64 {
-	if h.spec.ContextRemindTokens <= 0 {
-		return kernel.HostL3SoftRotateThresholdPct
+func (h *hostL3Supervisor) observeJournal(journal domain.L3Journal, idle bool) bool {
+	if !h.readyBaselineKnown {
+		h.invalidReadyVersion = max(h.invalidReadyVersion, journal.Version)
+		h.readyBaselineKnown = true
 	}
-	left, _ := contextLeftPct(h.spec.ContextRemindTokens, "", h.spec.ContextWindow)
-	return max(kernel.HostL3SoftRotateThresholdPct, *left)
+	if journal.Ready && !journal.CreatedAt.IsZero() && !h.payback.lastWorkAt.IsZero() && h.payback.lastWorkAt.After(journal.CreatedAt) {
+		h.invalidReadyVersion = max(h.invalidReadyVersion, journal.Version)
+	}
+	safe := journal.Ready && journal.Version > h.invalidReadyVersion
+	if safe {
+		if h.readyVersion != journal.Version {
+			h.readyVersion = journal.Version
+			h.readyCalls = h.payback.calls
+			h.readySeenIdle = idle
+		} else if idle {
+			h.readySeenIdle = true
+		}
+	} else {
+		h.expireReady()
+	}
+	return safe
 }
 
-// shouldRotate applies the configured context policy to a live session. Wake state
-// resets on a known recovery, even when the session is busy.
+// shouldRotate applies the configured context policy to a live session (SPEC §7.8): compact or
+// rotate only when the supervisor saved a ready journal for this idle window AND compacting pays,
+// or after a new ready save following the nearly-full (12% left) warning.
 func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle bool) (bool, error) {
 	policy := h.spec.ContextPolicy
-	if pct == nil || policy == HostL3ContextOff {
+	if policy == HostL3ContextOff {
 		return false, nil
 	}
-	recovered := *pct > h.softThresholdPct()
-	if recovered {
-		h.softPrepared, h.softCompacted = false, false
-		h.contextCode = newContextCode()
+	if h.readyVersion > 0 && ((h.readySeenIdle && !idle) || h.payback.calls > h.readyCalls) {
+		h.expireReady()
 	}
-	if *pct > kernel.HostL3HardRotateThresholdPct {
+	if pct != nil && *pct > kernel.HostL3HardRotateThresholdPct {
+		h.hardAsked = false
 		h.hardWokenAt = time.Time{}
 	}
-	now := h.now()
-	hard := kernel.ShouldRotateHostedL3Hard(pct, idle)
-
-	message := compactCommand
-	switch {
-	case hard && policy == HostL3ContextRotate:
-		return true, nil
-	case hard && !h.hardWokenAt.IsZero():
-		return now.Sub(h.hardWokenAt) >= kernel.HostL3CompactFallbackDelay, nil
-	case recovered || h.journal == nil || h.softCompacted && !hard: // The hard threshold gets its own compact attempt.
+	pays, _ := h.contextPays(ctx)
+	if !pays {
+		h.payHintSent = false
+	}
+	hard := pct != nil && *pct <= kernel.HostL3HardRotateThresholdPct
+	if hard && idle && !h.hardWokenAt.IsZero() {
+		return h.now().Sub(h.hardWokenAt) >= kernel.HostL3CompactFallbackDelay, nil
+	}
+	if h.journal == nil {
 		return false, nil
-	case !h.softPrepared:
-		message = h.prepareMessage()
-	case !idle:
-		return false, nil
-	default:
-		ready, err := h.reminderRead(ctx)
-		if err != nil || !ready {
-			return false, err
-		}
-		pct, idle, _ := h.probe(ctx)
-		if pct == nil || !idle || *pct > h.softThresholdPct() {
+	}
+	if !idle {
+		if hard && !h.hardAsked {
+			journal, err := h.journal(ctx)
+			if err != nil {
+				return false, fmt.Errorf("read hosted journal: %w", err)
+			}
+			if err := h.sendWake(ctx, contextNearlyFullMessage); err != nil {
+				return false, err
+			}
+			h.hardAsked = true
+			h.invalidReadyVersion = max(h.invalidReadyVersion, journal.Version)
 			return false, nil
 		}
-		if policy == HostL3ContextRotate {
-			return true, nil
+		if journal, err := h.journal(ctx); err == nil {
+			h.observeJournal(journal, false)
 		}
-	}
-	if err := h.sendWake(ctx, message); err != nil {
-		return false, err
-	}
-	if !h.softPrepared {
-		h.softPrepared = true
 		return false, nil
 	}
-	h.softCompacted = true
-	if hard {
+	journal, err := h.journal(ctx)
+	if err != nil {
+		return false, fmt.Errorf("read hosted journal: %w", err)
+	}
+	safe := h.observeJournal(journal, true)
+	if hard && !h.hardAsked && !(pays && safe) {
+		if err := h.sendWake(ctx, contextNearlyFullMessage); err != nil {
+			return false, err
+		}
+		h.hardAsked = true
+		h.invalidReadyVersion = max(h.invalidReadyVersion, journal.Version)
+		return false, nil
+	}
+	if !safe || (!pays && !(hard && h.hardAsked)) {
+		return false, nil
+	}
+	pct2, idle2, _ := h.probe(ctx)
+	if !idle2 || (h.readyVersion > 0 && h.payback.calls > h.readyCalls) ||
+		(!journal.CreatedAt.IsZero() && !h.payback.lastWorkAt.IsZero() && h.payback.lastWorkAt.After(journal.CreatedAt)) {
+		h.expireReady()
+		return false, nil
+	}
+	pays2, _ := h.contextPays(ctx)
+	hard2 := pct2 != nil && *pct2 <= kernel.HostL3HardRotateThresholdPct
+	if !pays2 && !(hard2 && h.hardAsked) {
+		return false, nil
+	}
+	if policy == HostL3ContextRotate {
+		h.invalidReadyVersion = max(h.invalidReadyVersion, journal.Version)
+		h.readyVersion, h.readyCalls, h.readySeenIdle = 0, 0, false
+		return true, nil
+	}
+	if err := h.sendWake(ctx, compactCommand); err != nil {
+		return false, err
+	}
+	h.invalidReadyVersion = max(h.invalidReadyVersion, journal.Version)
+	h.readyVersion, h.readyCalls, h.readySeenIdle = 0, 0, false
+	if hard2 {
 		h.hardWokenAt = h.now()
 	}
 	return false, nil
@@ -982,8 +1078,9 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 			var pct *float64
 			var idle bool
 			pct, idle, reason = h.probe(ctx)
+			_, payReason := h.contextPays(ctx)
 			h.mu.Lock()
-			h.lastContextLeftPct, h.lastContextUnavailableReason = pct, reason
+			h.lastContextLeftPct, h.lastContextUnavailableReason = pct, cmp.Or(reason, payReason)
 			h.mu.Unlock()
 			wakeErr := h.wakeAfterCompaction(ctx)
 			var rotate bool

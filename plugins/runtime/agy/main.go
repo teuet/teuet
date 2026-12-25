@@ -552,10 +552,11 @@ func agyHandshake() plugin.Handshake {
 			{Model: "gemini-4-neon", Effort: "medium", Tier: domain.TierMid, Cost: new(67.5)},
 			{Model: "gemini-4-carbon", Effort: "high", Tier: domain.TierStrong, Cost: new(90.0)},
 		},
-		Kind:            plugin.KindRuntime,
-		ContractVersion: plugin.ContractVersion,
-		Capabilities:    []string{"agy", "session_capture", "sandbox_extra_writable", "stream_usage", plugin.CapabilityStructuredOutput, plugin.CapabilityEffortInModel},
-		UsageScope:      domain.UsageScopeSession,
+		Kind:                plugin.KindRuntime,
+		ContractVersion:     plugin.ContractVersion,
+		Capabilities:        []string{"agy", "session_capture", "sandbox_extra_writable", "stream_usage", plugin.CapabilityStructuredOutput, plugin.CapabilityEffortInModel},
+		UsageScope:          domain.UsageScopeSession,
+		CacheWriteReadRatio: new(10.0),
 	}
 }
 

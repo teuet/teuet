@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -355,18 +356,78 @@ func TestClaudeTokenUsageAcrossCompaction(t *testing.T) {
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	contextTokens, reason, _, usage := readClaudeTranscript(path)
+	contextTokens, reason, _, usage, payback := readClaudeTranscript(path)
 	if contextTokens != 5 || reason != "" || usage.Tokens == nil || *usage.Tokens != 19 ||
 		*usage.Input != 6 || *usage.CacheRead != 10 || *usage.Output != 3 {
 		t.Fatalf("context %d (%s), usage %+v", contextTokens, reason, usage)
+	}
+	if !payback.known || payback.base != 5 || payback.rewritten != 5 || payback.excessRead != 0 || payback.calls != 1 {
+		t.Fatalf("payback after compaction = %+v", payback)
 	}
 	data += `{"type":"assistant","message":{"id":"second","usage":{"input_tokens":7,"cache_read_input_tokens":0,"output_tokens":2}}}
 `
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, usage = readClaudeTranscript(path)
+	_, _, _, usage, _ = readClaudeTranscript(path)
 	if usage.Tokens == nil || *usage.Tokens != 28 || *usage.Input != 13 || *usage.CacheRead != 10 || *usage.Output != 5 {
 		t.Fatalf("usage after resume %+v", usage)
+	}
+}
+
+func TestClaudePaybackAccounting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	// Never compacted: baseline and rewrite come from the first call's cache_creation_input_tokens (20000).
+	// Deduplicated by message.id: m1 appears twice, m2 reads 120000 (excess 100000), m3 reads 170000 (excess 150000).
+	before := `{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":2,"cache_creation_input_tokens":20000,"cache_read_input_tokens":0,"output_tokens":10}}}
+{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":2,"cache_creation_input_tokens":20000,"cache_read_input_tokens":0,"output_tokens":20}}}
+{"type":"assistant","message":{"id":"m2","usage":{"input_tokens":2,"cache_creation_input_tokens":5000,"cache_read_input_tokens":120000,"output_tokens":10}}}
+{"type":"assistant","message":{"id":"m3","usage":{"input_tokens":2,"cache_creation_input_tokens":5000,"cache_read_input_tokens":170000,"output_tokens":10}}}
+`
+	if err := os.WriteFile(path, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, _, pb := readClaudeTranscript(path)
+	if !pb.known || pb.base != 20000 || pb.rewritten != 20000 || pb.excessRead != 250000 || pb.calls != 3 {
+		t.Fatalf("before compaction payback = %+v, want base=20000 rewritten=20000 excessRead=250000 calls=3", pb)
+	}
+
+	// After compaction: baseline is postTokens (15000), rewritten is first post-compaction call's write (18000).
+	after := before + `{"type":"system","subtype":"compact_boundary","uuid":"b1","compactMetadata":{"postTokens":15000}}
+{"type":"assistant","message":{"id":"m4","usage":{"input_tokens":2,"cache_creation_input_tokens":18000,"cache_read_input_tokens":10000,"output_tokens":10}}}
+{"type":"assistant","message":{"id":"m5","usage":{"input_tokens":2,"cache_creation_input_tokens":3000,"cache_read_input_tokens":65000,"output_tokens":10}}}
+`
+	if err := os.WriteFile(path, []byte(after), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, _, pb = readClaudeTranscript(path)
+	if !pb.known || pb.base != 15000 || pb.rewritten != 18000 || pb.excessRead != 50000 || pb.calls != 5 {
+		t.Fatalf("after compaction payback = %+v, want base=15000 rewritten=18000 excessRead=50000 calls=5", pb)
+	}
+
+	// Streamed end_turn reply after a tool_use call must not advance lastWorkAt, while a later tool_use does.
+	t1 := time.Date(2026, 4, 1, 10, 0, 1, 0, time.UTC)
+	t2 := t1.Add(2 * time.Second)
+	t3 := t1.Add(10 * time.Second)
+	withTimes := `{"type":"assistant","timestamp":"2026-04-01T10:00:01Z","message":{"id":"w1","stop_reason":"tool_use","usage":{"input_tokens":2,"cache_creation_input_tokens":20000,"cache_read_input_tokens":0,"output_tokens":10}}}
+{"type":"assistant","timestamp":"2026-04-01T10:00:02Z","message":{"id":"w2","stop_reason":null,"usage":{"input_tokens":2,"cache_creation_input_tokens":0,"cache_read_input_tokens":150000,"output_tokens":5}}}
+{"type":"assistant","timestamp":"2026-04-01T10:00:03Z","message":{"id":"w2","stop_reason":"end_turn","usage":{"input_tokens":2,"cache_creation_input_tokens":0,"cache_read_input_tokens":150000,"output_tokens":10}}}
+`
+	if err := os.WriteFile(path, []byte(withTimes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, _, pb = readClaudeTranscript(path)
+	if !pb.lastWorkAt.Equal(t1) {
+		t.Fatalf("lastWorkAt after end_turn = %v, want %v (t2=%v)", pb.lastWorkAt, t1, t2)
+	}
+	withExtraWork := withTimes + `{"type":"assistant","timestamp":"2026-04-01T10:00:11Z","message":{"id":"w3","stop_reason":"tool_use","usage":{"input_tokens":2,"cache_creation_input_tokens":0,"cache_read_input_tokens":150000,"output_tokens":10}}}
+{"type":"assistant","timestamp":"2026-04-01T10:00:12Z","message":{"id":"w4","stop_reason":"end_turn","usage":{"input_tokens":2,"cache_creation_input_tokens":0,"cache_read_input_tokens":150000,"output_tokens":10}}}
+`
+	if err := os.WriteFile(path, []byte(withExtraWork), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, _, pb = readClaudeTranscript(path)
+	if !pb.lastWorkAt.Equal(t3) {
+		t.Fatalf("lastWorkAt after extra tool_use = %v, want %v", pb.lastWorkAt, t3)
 	}
 }

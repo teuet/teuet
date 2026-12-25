@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -51,6 +52,9 @@ func ValidateHandshake(h Handshake, expectedKind Kind) error {
 	}
 	if h.UsageScope != "" && h.UsageScope != domain.UsageScopeRun && h.UsageScope != domain.UsageScopeSession {
 		return fmt.Errorf("%w: unknown usage_scope %q", ErrBadHandshake, h.UsageScope)
+	}
+	if h.CacheWriteReadRatio != nil && (*h.CacheWriteReadRatio <= 0 || math.IsNaN(*h.CacheWriteReadRatio) || math.IsInf(*h.CacheWriteReadRatio, 0)) {
+		return fmt.Errorf("%w: cache_write_read_ratio must be positive", ErrBadHandshake)
 	}
 	if len(h.DefaultModels) > 0 {
 		seen := make(map[domain.ModelTier]bool, len(h.DefaultModels))

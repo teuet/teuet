@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -44,12 +45,14 @@ type claudeTranscriptEntry struct {
 	Type            string `json:"type"`
 	Subtype         string `json:"subtype"`
 	UUID            string `json:"uuid"`
+	Timestamp       string `json:"timestamp"`
 	CompactMetadata struct {
 		PostTokens int `json:"postTokens"`
 	} `json:"compactMetadata"`
 	Message *struct {
-		ID    string       `json:"id"`
-		Usage *claudeUsage `json:"usage"`
+		ID         string       `json:"id"`
+		StopReason string       `json:"stop_reason"`
+		Usage      *claudeUsage `json:"usage"`
 	} `json:"message"`
 }
 
@@ -79,17 +82,37 @@ func claudeSession(root string, pids []int) (claudeSessionRegistration, bool) {
 	return claudeSessionRegistration{}, false
 }
 
+// claudePayback holds the cache-read payback accounting since the last compaction (SPEC §7.8).
+type claudePayback struct {
+	known      bool
+	base       int64
+	rewritten  int64
+	excessRead int64
+	calls      int
+	lastWorkAt time.Time
+}
+
+type claudeCallRecord struct {
+	usage      claudeUsage
+	stopReason string
+	at         time.Time
+}
+
 // readClaudeTranscript reads the context tokens after the latest usage or compaction, the ID of the
-// latest compaction boundary, and the usage of the whole session.
-// Unparseable lines are skipped because the transcript may be mid-write.
-func readClaudeTranscript(path string) (tokens int, reason, boundary string, usage domain.HostedTokenUsage) {
+// latest compaction boundary, the usage of the whole session, and the cache-read payback since the
+// last compaction. Unparseable lines are skipped because the transcript may be mid-write.
+func readClaudeTranscript(path string) (tokens int, reason, boundary string, usage domain.HostedTokenUsage, payback claudePayback) {
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, "transcript_unavailable", "", domain.HostedTokenUsage{Unavailable: "transcript_unavailable"}
+		return 0, "transcript_unavailable", "", domain.HostedTokenUsage{Unavailable: "transcript_unavailable"}, claudePayback{}
 	}
 	defer f.Close()
-	var anonymous []claudeUsage
-	messages := map[string]claudeUsage{}
+	var anonymous []claudeCallRecord
+	messages := map[string]claudeCallRecord{}
+	var sinceCompact []claudeUsage
+	sinceIndex := map[string]int{}
+	compacted := false
+	var postTokens int64
 	reason = "transcript_unavailable"
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
@@ -104,42 +127,91 @@ func readClaudeTranscript(path string) (tokens int, reason, boundary string, usa
 			if tokens <= 0 {
 				reason = "compacted_usage_unavailable"
 			}
+			compacted, postTokens = true, int64(entry.CompactMetadata.PostTokens)
+			sinceCompact, sinceIndex = nil, map[string]int{}
 		case entry.Message != nil && entry.Message.Usage != nil:
 			total, _ := entry.Message.Usage.parts()
 			tokens, reason = int(total), ""
+			var at time.Time
+			if entry.Timestamp != "" {
+				at, _ = time.Parse(time.RFC3339Nano, entry.Timestamp)
+			}
+			rec := claudeCallRecord{usage: *entry.Message.Usage, stopReason: entry.Message.StopReason, at: at}
 			if entry.Message.ID == "" {
-				anonymous = append(anonymous, *entry.Message.Usage)
+				anonymous = append(anonymous, rec)
+				sinceCompact = append(sinceCompact, *entry.Message.Usage)
 			} else {
-				messages[entry.Message.ID] = *entry.Message.Usage
+				if prev, ok := messages[entry.Message.ID]; ok && rec.at.IsZero() {
+					rec.at = prev.at
+				}
+				messages[entry.Message.ID] = rec
+				if i, ok := sinceIndex[entry.Message.ID]; ok {
+					sinceCompact[i] = *entry.Message.Usage
+				} else {
+					sinceIndex[entry.Message.ID] = len(sinceCompact)
+					sinceCompact = append(sinceCompact, *entry.Message.Usage)
+				}
 			}
 		}
 	}
-	add := func(u claudeUsage) {
-		total, parts := u.parts()
+	add := func(rec claudeCallRecord) {
+		total, parts := rec.usage.parts()
 		if usage.Tokens == nil {
 			usage.Tokens, usage.TokenParts = &total, parts
 		} else {
 			*usage.Tokens += total
 			usage.TokenParts = usage.TokenParts.Add(parts)
 		}
+		if rec.stopReason != "end_turn" && rec.at.After(payback.lastWorkAt) {
+			payback.lastWorkAt = rec.at
+		}
 	}
-	for _, u := range anonymous {
-		add(u)
+	for _, rec := range anonymous {
+		add(rec)
 	}
-	for _, u := range messages {
-		add(u)
+	for _, rec := range messages {
+		add(rec)
 	}
 	if scanner.Err() != nil {
-		return 0, "transcript_unavailable", "", domain.HostedTokenUsage{Unavailable: "transcript_unavailable"}
+		return 0, "transcript_unavailable", "", domain.HostedTokenUsage{Unavailable: "transcript_unavailable"}, claudePayback{}
 	}
 	if usage.Tokens == nil {
 		usage.Unavailable = "transcript_unavailable"
 	}
-	return tokens, reason, boundary, usage
+	payback.calls = len(anonymous) + len(messages)
+	if compacted {
+		if postTokens > 0 {
+			payback.base = postTokens
+			payback.rewritten = postTokens
+			if len(sinceCompact) > 0 && sinceCompact[0].Write != nil && *sinceCompact[0].Write > 0 {
+				payback.rewritten = *sinceCompact[0].Write
+			}
+			payback.known = true
+		}
+	} else if len(sinceCompact) > 0 && sinceCompact[0].Write != nil && *sinceCompact[0].Write > 0 {
+		payback.base = *sinceCompact[0].Write
+		payback.rewritten = *sinceCompact[0].Write
+		payback.known = true
+	}
+	if payback.known {
+		hasRead := false
+		for _, u := range sinceCompact {
+			if u.Read != nil {
+				hasRead = true
+				if *u.Read > payback.base {
+					payback.excessRead += *u.Read - payback.base
+				}
+			}
+		}
+		if len(sinceCompact) > 1 && !hasRead {
+			payback.known = false
+		}
+	}
+	return tokens, reason, boundary, usage, payback
 }
 
 func claudeContextLeftPct(path string, window int) (*float64, string) {
-	tokens, reason, _, _ := readClaudeTranscript(path)
+	tokens, reason, _, _, _ := readClaudeTranscript(path)
 	return contextLeftPct(tokens, reason, window)
 }
 
@@ -258,14 +330,14 @@ func claudeSessionStatus(ctx context.Context, member domain.ID) string {
 
 // claudeContextProbe uses process registrations to identify the hosted session,
 // including when its runtime command is a launcher.
-func claudeContextProbe(spec HostL3Spec, observe ...func(path, boundary string, usage domain.HostedTokenUsage)) hostL3ContextProbe {
+func claudeContextProbe(spec HostL3Spec, observe ...func(path, boundary string, usage domain.HostedTokenUsage, payback claudePayback)) hostL3ContextProbe {
 	return func(ctx context.Context) (*float64, bool, string) {
 		if spec.ContextWindow <= 0 && len(observe) == 0 {
 			return nil, false, "context_window_undeclared"
 		}
 		unavailable := func(session, reason string) (*float64, bool, string) {
 			for _, report := range observe {
-				report("", "", domain.HostedTokenUsage{Session: session, Unavailable: reason})
+				report("", "", domain.HostedTokenUsage{Session: session, Unavailable: reason}, claudePayback{})
 			}
 			if spec.ContextWindow <= 0 {
 				reason = "context_window_undeclared"
@@ -290,15 +362,16 @@ func claudeContextProbe(spec HostL3Spec, observe ...func(path, boundary string, 
 		if err != nil || len(matches) != 1 {
 			return unavailable(session.SessionID, "transcript_unavailable")
 		}
-		tokens, reason, boundary, usage := readClaudeTranscript(matches[0])
+		tokens, reason, boundary, usage, payback := readClaudeTranscript(matches[0])
 		usage.Session = session.SessionID
 		for _, report := range observe {
-			report(matches[0], boundary, usage)
+			report(matches[0], boundary, usage, payback)
 		}
+		idle := session.Status == claudeIdle || slices.ContainsFunc(pids, runsL3Wait)
 		if spec.ContextWindow <= 0 {
-			return nil, false, "context_window_undeclared"
+			return nil, idle, "context_window_undeclared"
 		}
 		pct, reason := contextLeftPct(tokens, reason, spec.ContextWindow)
-		return pct, session.Status == claudeIdle || slices.ContainsFunc(pids, runsL3Wait), reason
+		return pct, idle, reason
 	}
 }
