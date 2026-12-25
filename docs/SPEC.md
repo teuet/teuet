@@ -421,7 +421,7 @@ A pool whose quota is read for one model family refuses another by name with a w
 | Run | Target tier |
 |---|---|
 | Worker | Mid; low for complexity S and mechanical rebases. Each `capability` failure on the current intent adds one, up to strong. `min_model_tier` is a floor for workers only |
-| Reviewer | Mid; high when `DeriveRisk` says `irreversible`, or when a delivery that a reviewer approved on this goal later failed a required, scoped, combined or post-merge check |
+| Reviewer | Mid; high when `DeriveRisk` says `irreversible`, or when a delivery that a reviewer approved on this goal has a required, scoped, combined or post-merge check whose latest result on it is a failure |
 | Coordinator, auditor, proposer | Mid |
 
 If none meets the target, the highest tier at or above the floor is used; without one the item waits on node with `filter_model_tier` and the offered models. Mechanical rebases add the work tag `rebase` and alone use `rebase`-only models.
