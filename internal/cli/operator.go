@@ -844,6 +844,9 @@ func verdictOperation(p *options, args []string, fixedDecision domain.Decision, 
 		}
 		return nil
 	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		if fixedDecision == domain.DecisionApprove && s.actor.Kind == domain.PrincipalL3 {
+			provenance = string(domain.VerdictL3Delegated) // L0 finds the grant
+		}
 		dossierID, err := resolveID(ctx, s, domain.EntityDossier, rawDossier)
 		if err != nil {
 			return opResult{}, err

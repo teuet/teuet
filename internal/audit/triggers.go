@@ -73,6 +73,15 @@ func (e *engine) SelectTriggers(ctx context.Context, r store.Reader, now time.Ti
 			return nil, fmt.Errorf("audit: read probe results for %s: %w", d.ID, err)
 		}
 		if trig, ok := evaluateDossierTrigger(d, dRuns, dFindings, dProbes, budget.Dossier(d), dayKey); ok {
+			if d.State == domain.DossierDelivered {
+				review, err := dispatch.DeliveryReview(ctx, r, d)
+				if err != nil {
+					return nil, fmt.Errorf("audit: read review of %s: %w", d.ID, err)
+				}
+				if review.Seen != nil {
+					continue // its supervisor has read this report (SPEC §4.4)
+				}
+			}
 			candidates = append(candidates, trig)
 		}
 	}

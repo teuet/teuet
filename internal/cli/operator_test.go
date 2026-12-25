@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -399,9 +400,20 @@ func TestVerdictDefaultsAndShortcuts(t *testing.T) {
 	tests := []struct {
 		name    string
 		args    []string
+		actor   domain.Principal // testActor when empty
 		want    kernel.VerdictRequest
 		wantErr string
 	}{
+		{
+			name:  "approve by a supervisor leaves the grant to L0",
+			args:  []string{"approve", shortDossier},
+			actor: domain.Principal{ID: "alice", Kind: domain.PrincipalL3},
+			want: kernel.VerdictRequest{
+				DossierID: fullID, IntentRev: 3, ArtifactSHA256: deliveryHash,
+				Decision: domain.DecisionApprove, Provenance: domain.VerdictL3Delegated,
+				IdempotencyKey: autoVerdictKey(fullID, 3, deliveryHash, domain.DecisionApprove, "", "", "", "l3-delegated", "", "", ""),
+			},
+		},
 		{
 			name: "verdict defaults all fields with positional short ID",
 			args: []string{"verdict", shortDossier, "--decision", "approve"},
@@ -468,7 +480,7 @@ func TestVerdictDefaultsAndShortcuts(t *testing.T) {
 				dossiers:  map[domain.ID]domain.Dossier{fullID: delivered, "d-open": undelivered},
 				auditRows: audit,
 			}
-			s := &operator{l0: l0, actor: testActor, clock: fixedClock{}}
+			s := &operator{l0: l0, actor: cmp.Or(tc.actor, testActor), clock: fixedClock{}}
 			parsed, err := parseOperator(tc.args)
 			if err != nil {
 				t.Fatal(err)

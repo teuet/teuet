@@ -69,6 +69,9 @@ func (s *service) RecordVerdict(ctx context.Context, actor domain.Principal, req
 		return domain.Verdict{}, fmt.Errorf("a hosted L3 is on duty. Approve or reject on the web page: %w", ErrStaleEpoch)
 	}
 	if err == nil && v.ID == "" {
+		if req.Provenance == domain.VerdictL3Delegated {
+			return domain.Verdict{}, fmt.Errorf("%w: no grant of the owner covers this verdict; what cannot be undone, an open authorization and what the grant excludes stay with the person", ErrForbidden)
+		}
 		return domain.Verdict{}, messageVerificationRefused(verificationErr)
 	}
 	return v, err
@@ -105,7 +108,7 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) (bool,
 			}
 			if existing.IntentRev == d.Intent.Rev &&
 				(d.Delivery == nil || (d.Delivery.IntentRev == existing.IntentRev && d.Delivery.ArtifactSHA256 == existing.ArtifactSHA256)) {
-				if existing.OpenReason, err = c.openReason(d); err != nil {
+				if existing.OpenReason, err = c.openAfterApproval(d, existing); err != nil {
 					return domain.Verdict{}, err
 				}
 			}
@@ -120,6 +123,13 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) (bool,
 		return domain.Verdict{}, err
 	}
 	if relayedVerdict(req.Provenance) {
+		if req.Provenance == domain.VerdictL3Delegated && req.Decision == domain.DecisionApprove && req.GrantRef == "" {
+			grant, err := c.actingGrant(d)
+			if err != nil {
+				return domain.Verdict{}, err
+			}
+			req.GrantRef = string(grant)
+		}
 		onBehalfOf, err := c.verifyVerdict(req, d, verify)
 		if errors.Is(err, ErrForbidden) {
 			ev := c.event(domain.EventVerdictRejectedProvenance, domain.EntityDossier, d.ID, &d.ID)
@@ -188,8 +198,20 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) (bool,
 	ev.Detail.HumanIntervention = v.Provenance == domain.VerdictHuman || v.Provenance == domain.VerdictHumanRelayed
 	ev.Detail.ActiveCorrection = ev.Detail.HumanIntervention && agentOutput && v.Unsolicited &&
 		(v.Decision == domain.DecisionReject || v.Decision == domain.DecisionModify)
+	seen, err := c.replacesReview(d, v)
+	if err != nil {
+		return domain.Verdict{}, err
+	}
+	if seen {
+		ev.Detail.ReasonCode = dispatch.SeenByL3Code
+	}
 	if err := c.tx.InsertVerdict(c.ctx, v, ev); err != nil {
 		return domain.Verdict{}, err
+	}
+	if seen {
+		if err := c.withdrawReviews(d); err != nil {
+			return domain.Verdict{}, err
+		}
 	}
 	if req.AskID != nil {
 		if _, err := c.closeAsk(ask, domain.AskAnswered, nil, &v.ID, false, d.ID); err != nil {
@@ -206,7 +228,7 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) (bool,
 		}
 	}
 	if v.Decision == domain.DecisionApprove {
-		if v.OpenReason, err = c.openReason(d); err != nil {
+		if v.OpenReason, err = c.openAfterApproval(d, v); err != nil {
 			return domain.Verdict{}, err
 		}
 	}
@@ -365,7 +387,8 @@ func (c command) replayVerdict(v domain.Verdict, req VerdictRequest) error {
 		v.ArtifactSHA256 != req.ArtifactSHA256 || v.Decision != req.Decision || !sameOptional(v.Severity, req.Severity) ||
 		v.Reason != req.Reason || v.ProductionScenario != req.ProductionScenario || v.Provenance != req.Provenance ||
 		(req.Provenance != domain.VerdictL3Delegated || req.OnBehalfOf != nil) && !sameOptional(v.OnBehalfOf, req.OnBehalfOf) ||
-		v.SourceMsgID != req.SourceMsgID || v.Quote != req.Quote || v.GrantRef != req.GrantRef {
+		v.SourceMsgID != req.SourceMsgID || v.Quote != req.Quote ||
+		v.GrantRef != req.GrantRef && (req.Provenance != domain.VerdictL3Delegated || req.GrantRef != "") {
 		return verdictKeyConflict()
 	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &v.DossierID, Kinds: []domain.EventKind{domain.EventVerdictRecorded}})
@@ -374,7 +397,7 @@ func (c command) replayVerdict(v domain.Verdict, req VerdictRequest) error {
 	}
 	code, refs := verdictReferences(req)
 	for _, ev := range rows {
-		if ev.EntityID == v.ID && ev.Detail.ReasonCode == code && slices.Equal(ev.Detail.RelatedIDs, refs) {
+		if ev.EntityID == v.ID && (ev.Detail.ReasonCode == code || ev.Detail.ReasonCode == dispatch.SeenByL3Code) && slices.Equal(ev.Detail.RelatedIDs, refs) {
 			return nil
 		}
 	}
@@ -772,12 +795,15 @@ func (c command) evaluateAcceptance(d domain.Dossier, decision domain.ID) (domai
 				v.ArtifactSHA256 == d.Delivery.ArtifactSHA256
 		})
 		held := d.WaitingOn == domain.WaitL2 || d.WaitingOn == domain.WaitL3
-		unconcluded := !acc.review.Cleared && !acc.review.ExplicitRejection && acc.review.Inconclusive > 0
+		unconcluded := (!acc.review.Cleared || acc.review.Seen != nil) && !acc.review.ExplicitRejection && acc.review.Inconclusive > 0
 		switch {
 		case approved && acc.workerActive:
 			return domain.Dossier{}, fmt.Errorf("a worker run is already active on this item: %w", store.ErrConflict)
 		case approved && held && unconcluded && !acc.workerSince && !acc.probeFailed:
-			return c.returnToDelivered(d, dispatch.ReviewReopenedCode, &decision)
+			if d, err = c.returnToDelivered(d, dispatch.ReviewReopenedCode, &decision); err != nil || acc.review.Seen == nil {
+				return d, err
+			}
+			return c.evaluateAcceptance(d, decision) // no review is left that would close the item
 		case !acc.merged || !acc.review.Cleared:
 			return d, nil
 		case full && acc.human.Provenance != domain.VerdictL3Delegated:

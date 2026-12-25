@@ -471,6 +471,9 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 	dossierSection(&b, "External comments", view.Comments, func(comment domain.JudgedComment) {
 		fmt.Fprintf(&b, "    - %q: %q (%s %s) %q\n", comment.Author, comment.Text, cmp.Or(comment.Decision, "pending"), comment.Delivery, comment.Reason)
 	})
+	if view.SeenByL3 {
+		fmt.Fprintf(&b, "  Review:     %s\n", seenText)
+	}
 	if text := outcomeText(view.Outcome); text != "" {
 		fmt.Fprintf(&b, "  Outcome:    %s\n", text)
 	}
@@ -706,6 +709,9 @@ func formatMetrics(view metricView) string {
 // noTargetText tells that an item has no repository (DossierView.NoTarget).
 const noTargetText = "No outside target: the item ends with its review and checks."
 
+// seenText stands where a review would, for a report whose supervisor's approval replaced it.
+const seenText = "seen by the L3, no separate review"
+
 // outcomeText says how an item without a merge ended, in the words of the item page.
 func outcomeText(o *domain.Outcome) string {
 	if o == nil {
@@ -714,6 +720,8 @@ func outcomeText(o *domain.Outcome) string {
 	switch o.Kind {
 	case domain.OutcomeReviewed:
 		return "done after review, no outside target"
+	case domain.OutcomeSeen:
+		return "done, " + seenText
 	case domain.OutcomeOperated:
 		return "done"
 	case domain.OutcomePublished:

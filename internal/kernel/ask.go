@@ -675,6 +675,11 @@ func (c command) answeringGrant(ask domain.Ask) (domain.ID, error) {
 	if err != nil {
 		return "", err
 	}
+	return c.actingGrant(d)
+}
+
+// actingGrant finds a grant under which the approval of the acting L3 confirms d, or "".
+func (c command) actingGrant(d domain.Dossier) (domain.ID, error) {
 	grants, err := c.tx.Grants(c.ctx, nil)
 	if err != nil {
 		return "", err

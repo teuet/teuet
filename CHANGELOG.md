@@ -11,6 +11,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Questions an older version left open about a sign-in, a session or a node, with "acknowledge" as the only answer, now go away with their cause.
 - With `isolate_user_config`, runs with agy no longer load the owner's instructions, skills, extensions and MCP servers; sign-in and saved sessions stay usable.
 - When a required check was wrong and is repaired, `rerun_check` on the question about it checks the delivered commit again without a worker. A correction that ends without a new commit does so by itself, once per commit.
+- `teuet approve` by your supervisor replaces the review of a report that a worker wrote: a bundle of files, or a commit that changes only files individually named in `paths_hint` at filing with `--task-type report`. It needs an `acceptance` grant. The item then says "seen by the L3, no separate review"; for anything else the review stays and the answer says why.
 - The reminder about a cheaper worker model compares the median cost of finished items, rework and review included, and only items under the same policy version. The first-pass rate no longer decides.
 - The attention list of your supervisor says in one line per runtime which items it restricted to a runtime without quota while another could take them, with the commands that lift this. Restrictions a person made are left out.
 

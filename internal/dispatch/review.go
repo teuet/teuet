@@ -29,6 +29,7 @@ type DeliveryReviewStatus struct {
 	SmallPending      bool
 	SmallReason       string
 	RetainedFrom      domain.Hash
+	Seen              *domain.Verdict // the supervisor's approval that replaces the review
 	Repair            *domain.Verdict // the rejection whose reviewer made the current delivery itself
 	Approvers         []domain.ID
 	Verdicts          []domain.Verdict
@@ -59,6 +60,10 @@ func DeliveryReview(ctx context.Context, tx store.Reader, d domain.Dossier) (Del
 	current := d.Delivery.ArtifactSHA256
 	roundMatches := reviewRoundMatches(history, current)
 	result.Approvers, result.Failed, result.ExplicitRejection, result.Inconclusive = f.review(current, matches, roundMatches)
+	if result.Seen = SeenByL3(d, history, verdicts); result.Seen != nil && !result.ExplicitRejection {
+		result.Cleared, result.Failed = true, false
+		return result, nil
+	}
 	if result.Failed {
 		return result, nil
 	}
