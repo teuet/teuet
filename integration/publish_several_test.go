@@ -186,7 +186,7 @@ func (x *severalDrill) outside(i int, verb ...string) {
 		if se.State == domain.SideEffectSubmitted && strings.HasPrefix(se.Target, severalTarget(i)) {
 			out, err := exec.CommandContext(x.ctx(), x.fake, append(verb, se.Target[:len(severalTarget(i))], string(se.OpID))...).CombinedOutput()
 			if err != nil {
-				x.t.Fatalf("%v: %v\n%s", verb, err, out)
+				x.t.Fatalf("%v: %v: %s", verb, err, strings.TrimSpace(string(out)))
 			}
 			return
 		}

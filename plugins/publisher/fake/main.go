@@ -71,11 +71,42 @@ func (s store) load(ref string) (*change, error) {
 }
 
 func (s store) save(c *change) error {
-	if err := os.MkdirAll(s.path("changes"), 0o755); err != nil {
+	raw, err := json.Marshal(c)
+	if err != nil {
 		return err
 	}
-	raw, _ := json.Marshal(c)
-	return os.WriteFile(s.path("changes", c.Ref+".json"), raw, 0o644)
+	return s.writeAtomic(s.path("changes", c.Ref+".json"), raw)
+}
+
+// writeAtomic replaces dst via a sibling-filesystem rename in s so a SIGKILL mid-write never
+// leaves a truncated file behind and never drops temp files into changes/ or content/.
+func (s store) writeAtomic(dst string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(s.path(), ".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Chmod(name, 0o644); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, dst); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return nil
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
@@ -247,7 +278,17 @@ func (s store) lock() (unlock func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	return func() { f.Close() }, syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return func() { _ = f.Close() }, nil
 }
 
 func (s store) control(args []string) error {
@@ -258,15 +299,19 @@ func (s store) control(args []string) error {
 	defer unlock()
 	verb, rest := args[0], args[1:]
 	if verb == "arm" && len(rest) == 1 {
-		return os.WriteFile(s.path("fault"), []byte(rest[0]), 0o644)
+		return s.writeAtomic(s.path("fault"), []byte(rest[0]))
 	}
 	if len(rest) < 2 {
 		return fmt.Errorf("usage: %s [arg] <target> <op_id>", verb)
 	}
 	target, opID := rest[len(rest)-2], rest[len(rest)-1]
-	c, err := s.load(refFor(target, opID))
-	if err != nil || c == nil {
-		return fmt.Errorf("no change for %s %s: %v", target, opID, err)
+	ref := refFor(target, opID)
+	c, err := s.load(ref)
+	if err != nil {
+		return fmt.Errorf("load change %s for %s %s: %w", ref, target, opID, err)
+	}
+	if c == nil {
+		return fmt.Errorf("no change %s for %s %s", ref, target, opID)
 	}
 	switch {
 	case verb == "merge" && len(rest) == 3 && (rest[0] == "unchanged" || rest[0] == "squash"):
@@ -277,7 +322,7 @@ func (s store) control(args []string) error {
 		c.Observed = rest[0]
 	case verb == "edit" && len(rest) == 3 && c.Delivery.Files != nil:
 		c.Edits++
-		if err := os.WriteFile(s.path("content", c.Ref, rest[0]), []byte("edited outside\n"), 0o644); err != nil {
+		if err := s.writeAtomic(s.path("content", c.Ref, rest[0]), []byte("edited outside\n")); err != nil {
 			return err
 		}
 	case verb == "reject" && len(rest) == 3:
