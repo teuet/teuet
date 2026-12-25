@@ -1144,9 +1144,7 @@ Objects are keyed by SHA-256; the ledger stores hashes and metadata. `teuet serv
 | `--cas-url` | Objects live in | Another machine uploads to |
 |---|---|---|
 | None, or the server's HTTP(S) address | The `cas` directory of the L0 home | The server |
-| `s3://BUCKET[/PREFIX]`, or `s3://` with `--s3-bucket` and optionally `--s3-prefix` | A bucket of the S3-compatible store at `--s3-endpoint` | The store |
-
-The `--s3-*` options require an `s3://` address. A bucket or prefix that differs between the address and its option is refused.
+| `s3://BUCKET[/PREFIX]` | A bucket of the S3-compatible store at `--s3-endpoint` | The store |
 
 Uploads use a short-lived signed URL; reads go through the authenticated API. The S3 credentials stay in the L0 process. Commits that L0 scans itself are copied to the bucket before the ledger records them.
 

@@ -80,8 +80,6 @@ func parseWatchArgs(name string, args []string) (watchConfig, error) {
 	p.StringVar(&cfg.replica, "pg-replica", "", "read-only Postgres replica DSN (TEUET_PG_REPLICA)")
 	p.StringVar(&cfg.listen, "listen", "", "optional TCP address for the authenticated API and web UI")
 	p.StringVar(&cfg.casURL, "cas-url", "", "HTTP(S) base URL at which nodes reach this server's artifacts, or s3://BUCKET[/PREFIX] to keep them in S3")
-	p.StringVar(&cfg.s3.Bucket, "s3-bucket", "", "S3 bucket, when --cas-url is s3:// without one")
-	p.StringVar(&cfg.s3.Prefix, "s3-prefix", "", "key prefix in the S3 bucket, when --cas-url names none")
 	p.StringVar(&cfg.s3.Endpoint, "s3-endpoint", "", "HTTP(S) endpoint of the S3-compatible store")
 	p.StringVar(&cfg.s3.Region, "s3-region", "", "S3 signing region (default us-east-1)")
 	p.BoolVar(&cfg.s3.UsePathStyle, "s3-path-style", false, "address the S3 bucket by path")
@@ -138,15 +136,10 @@ func (cfg *watchConfig) chooseStore() error {
 		}
 		return nil
 	}
-	path := strings.Trim(u.Path, "/")
-	bucket, prefix := cmp.Or(cfg.s3.Bucket, u.Host), cmp.Or(strings.Trim(cfg.s3.Prefix, "/"), path)
-	if bucket == "" || *u != (url.URL{Scheme: u.Scheme, Host: u.Hostname(), Path: u.Path, RawPath: u.RawPath}) {
-		return errors.New("--cas-url: an S3 address is s3://BUCKET[/PREFIX], or s3:// with --s3-bucket and --s3-prefix; give the endpoint, region and credentials with the --s3-* options")
+	if u.Hostname() == "" || *u != (url.URL{Scheme: u.Scheme, Host: u.Hostname(), Path: u.Path, RawPath: u.RawPath}) {
+		return errors.New("--cas-url: an S3 address is s3://BUCKET[/PREFIX]; give the endpoint, region and credentials with the --s3-* options")
 	}
-	if (u.Host != "" && u.Host != bucket) || (path != "" && path != prefix) {
-		return errors.New("--cas-url s3://BUCKET[/PREFIX] names another bucket or prefix than --s3-bucket or --s3-prefix; give each only once")
-	}
-	cfg.casURL, cfg.s3.Bucket, cfg.s3.Prefix = "", bucket, prefix
+	cfg.casURL, cfg.s3.Bucket, cfg.s3.Prefix = "", u.Host, u.Path
 	cfg.s3.AccessKeyID = cmp.Or(cfg.s3.AccessKeyID, os.Getenv("AWS_ACCESS_KEY_ID"))
 	cfg.s3.SecretAccessKey = cmp.Or(cfg.s3.SecretAccessKey, os.Getenv("AWS_SECRET_ACCESS_KEY"))
 	return nil

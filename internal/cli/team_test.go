@@ -584,11 +584,7 @@ func TestCASURLSaysWhatToGive(t *testing.T) {
 		{[]string{"--cas-url", "s3://"}, "--s3-*"},
 		{[]string{"--cas-url", "s3://name:fixture-pass@artifacts"}, "--s3-*"},
 		{[]string{"--cas-url", "s3://artifacts?region=eu"}, "--s3-*"},
-		{[]string{"--cas-url", "s3://", "--s3-prefix", "team"}, "--s3-bucket"},
-		{[]string{"--cas-url", "s3://artifacts", "--s3-bucket", "other"}, "only once"},
-		{[]string{"--cas-url", "s3://artifacts/team", "--s3-prefix", "other"}, "only once"},
 		{[]string{"--s3-region", "eu-west-1"}, "S3 options require"},
-		{[]string{"--s3-bucket", "artifacts", "--s3-prefix", "team"}, "S3 options require"},
 		{[]string{"--cas-url", "https://fleet.example.invalid", "--s3-path-style"}, "S3 options require"},
 	} {
 		_, err := parseWatchArgs("serve", append([]string{"--listen", "127.0.0.1:0"}, tc.args...))
@@ -599,16 +595,11 @@ func TestCASURLSaysWhatToGive(t *testing.T) {
 	}
 }
 
-func TestS3BucketAndPrefixOptions(t *testing.T) {
-	for _, args := range [][]string{
-		{"--cas-url", "s3://artifacts/team/one"},
-		{"--cas-url", "s3://artifacts", "--s3-prefix", "team/one"},
-		{"--cas-url", "s3://", "--s3-bucket", "artifacts", "--s3-prefix", "/team/one/"},
-		{"--cas-url", "s3://artifacts/team/one", "--s3-bucket", "artifacts", "--s3-prefix", "team/one"},
-	} {
-		cfg, err := parseWatchArgs("serve", append([]string{"--listen", "127.0.0.1:0"}, args...))
-		if err != nil || cfg.s3.Bucket != "artifacts" || cfg.s3.Prefix != "team/one" || cfg.casURL != "" {
-			t.Errorf("serve %v: bucket %q, prefix %q, server address %q, error %v", args, cfg.s3.Bucket, cfg.s3.Prefix, cfg.casURL, err)
+func TestS3BucketAndPrefixAreNoOptions(t *testing.T) {
+	for _, option := range []string{"--s3-bucket", "--s3-prefix"} {
+		_, err := parseWatchArgs("serve", []string{"--listen", "127.0.0.1:0", "--cas-url", "s3://artifacts", option, "artifacts"})
+		if err == nil || !strings.Contains(err.Error(), "not defined") {
+			t.Errorf("serve %s: %v", option, err)
 		}
 	}
 }
@@ -625,7 +616,7 @@ func TestWatchComposition(t *testing.T) {
 			}
 			args := []string{"--listen", "127.0.0.1:0", "--interval", "1h"}
 			if s3 {
-				args = append(args, "--cas-url", "s3://", "--s3-bucket", "artifacts", "--s3-prefix", "team/one", "--s3-path-style")
+				args = append(args, "--cas-url", "s3://artifacts/team/one", "--s3-path-style")
 			}
 			cfg, err := parseWatchArgs("serve", args)
 			if err != nil {
@@ -645,7 +636,7 @@ func TestWatchComposition(t *testing.T) {
 					return casStore, nil
 				},
 				s3CAS: func(cfg cas.S3Config) (cas.Store, error) {
-					if cfg.Bucket != "artifacts" || cfg.Prefix != "team/one" || !cfg.UsePathStyle || cfg.Clock == nil {
+					if cfg.Bucket != "artifacts" || cfg.Prefix != "/team/one" || !cfg.UsePathStyle || cfg.Clock == nil {
 						return nil, errors.New("invalid S3 configuration")
 					}
 					return casStore, nil

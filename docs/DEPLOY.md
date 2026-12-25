@@ -108,10 +108,6 @@ teuet serve --listen 0.0.0.0:8080 --cas-url s3://team-artifacts/teuet \
   --s3-endpoint https://s3.eu-west-1.amazonaws.com --s3-region eu-west-1
 ```
 
-- The bucket and prefix can also be options: `--cas-url s3:// --s3-bucket
-  team-artifacts --s3-prefix teuet` means the same. `--cas-url` must still be an
-  `s3://` address, since it selects the store. A bucket or prefix given in both
-  places must be the same.
 - `--s3-endpoint` is required. `--s3-region` defaults to `us-east-1`. Add
   `--s3-path-style` for a store that does not serve buckets as host names.
 - The credentials need to read, write and delete objects under the prefix. They
