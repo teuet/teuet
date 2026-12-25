@@ -44,6 +44,18 @@ func writeTokenReport(b *strings.Builder, report domain.TokenReport) {
 	}
 	c := report.Confirmed
 	fmt.Fprintf(b, "\nTokens per confirmed item (n=%d)  Mean %s  Median %s  Top tenth mean %s\n", c.Count, number(c.Mean), number(c.Median), number(c.TopTenthMean))
+	if len(c.ByTaskType) > 0 {
+		byType := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(byType, "TASK TYPE\tITEMS\tMEAN\tMEDIAN")
+		for _, row := range c.ByTaskType {
+			label := row.TaskType
+			if label == "" || label == domain.NoTaskType {
+				label = "no task type"
+			}
+			fmt.Fprintf(byType, "%s\t%d\t%s\t%s\n", label, row.Count, number(row.Mean), number(row.Median))
+		}
+		_ = byType.Flush()
+	}
 	if len(report.FurtherRounds) > 0 {
 		fmt.Fprintln(b, "\nFurther rounds by cause")
 		causes := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)

@@ -665,3 +665,43 @@ func TestExternalEditRepeatedAndStale(t *testing.T) {
 	equal(t, "delivery after resuming", x.dossier(x.d.ID).Delivery.ArtifactSHA256, landed.SHA256)
 	equal(t, "change after resuming", x.db.tx.sideEffects[x.report.OpID].State, domain.SideEffectCommitted)
 }
+
+func TestWaitTextWithOpenEarlierChangeAndNewerVersion(t *testing.T) {
+	x := newExternalEdit(t)
+	ctx := t.Context()
+
+	// Revise the goal while change-1 from rev 1 is still open at the code host.
+	x.steer(x.dossier(x.d.ID), domain.SteerGoalAcceptance, domain.SteerPayload{
+		Intent: &domain.IntentDraft{Goal: "Revised goal", Acceptance: x.dossier(x.d.ID).Intent.Acceptance},
+	})
+	d := x.dossier(x.d.ID)
+	equal(t, "state after goal revision", d.State, domain.DossierRunning)
+
+	wantInWork := "change-1: a newer version is in work; it is published once this change is merged or closed"
+	view := unwrap(x.svc.DossierView(ctx, d.ID))(t)
+	if view.Wait == nil || view.Wait.WaitingOn != domain.WaitExternal || view.Wait.Detail == nil {
+		t.Fatalf("in-work wait = %+v, want external wait", view.Wait)
+	}
+	equal(t, "in-work wait text", view.Wait.Detail.Token, wantInWork)
+	equal(t, "recorded wait", d.WaitingOn, domain.WaitExternal)
+	now := unwrap(x.svc.Now(ctx, owner.ID))(t)
+	i := slices.IndexFunc(now.Status, func(line domain.StatusLine) bool { return line.DossierID == d.ID })
+	if i < 0 || now.Status[i].Detail == nil {
+		t.Fatal("status omits the in-work wait detail")
+	}
+	equal(t, "in-work status detail", now.Status[i].Detail.Token, wantInWork)
+
+	// Deliver a newer version for rev 2 while change-1 is still open.
+	worker := x.start(d, domain.RunWorker)
+	commit2 := artifact(domain.ArtifactCommit, "rev-2 commit")
+	unwrap(x.svc.RecordReceipt(ctx, actorFor(worker), receipt(worker, commit2)))(t)
+	x.review(commit2, domain.DecisionApprove)
+	completeReviewProbe(t, x.fleetFixture, *pullReviewFixtureRole(t, x.fleetFixture, domain.RunVerifier).Run, commit2.SHA256)
+
+	view = unwrap(x.svc.DossierView(ctx, x.d.ID))(t)
+	if view.Wait == nil || view.Wait.WaitingOn != domain.WaitExternal || view.Wait.Detail == nil {
+		t.Fatalf("wait = %+v, want external wait", view.Wait)
+	}
+	wantReady := "change-1: a newer version is ready; it is published once this change is merged or closed"
+	equal(t, "ready wait text", view.Wait.Detail.Token, wantReady)
+}

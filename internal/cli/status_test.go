@@ -28,6 +28,18 @@ func TestStatusMachineLimit(t *testing.T) {
 	}
 }
 
+func TestStatusShowsExternalPublishWaitWhileWorking(t *testing.T) {
+	const reason = "change-1: a newer version is in work; it is published once this change is merged or closed"
+	detail := &domain.WaitDetail{Token: reason}
+	lines := []domain.StatusLine{
+		{Group: domain.StatusRunning, Title: "Active", Why: "running", Stage: domain.StageWork, WaitingOn: domain.WaitExternal, Detail: detail},
+		{Group: domain.StatusWaiting, Title: "Queued", Why: "waiting", WaitingOn: domain.WaitExternal, Detail: detail},
+	}
+	if got := formatStatus(lines, nil, testTime, false, nil); strings.Count(got, reason) != len(lines) {
+		t.Fatalf("status omits the external wait detail:\n%s", got)
+	}
+}
+
 func TestStatusLines(t *testing.T) {
 	ago := func(d time.Duration) time.Time { return testTime.Add(-d) }
 	lines := []domain.StatusLine{

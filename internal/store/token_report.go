@@ -1,8 +1,10 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"math"
+	"slices"
 
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -70,25 +72,68 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
 		to = auditBound(w.To)
 	}
 	confirmed := tokenFacts + `, cohort AS (
-  SELECT f.dossier_id,f.stage, SUM(f.tokens) AS tokens
+  SELECT f.dossier_id, COALESCE(NULLIF(LOWER(TRIM(d.task_type)), ''), '` + domain.NoTaskType + `') AS task_type, f.stage, SUM(f.tokens) AS tokens
   FROM facts f JOIN dossiers d ON d.id=f.dossier_id
   WHERE d.confirmed_at >= ? AND d.confirmed_at < ? AND f.ended_at < ?
-  GROUP BY f.dossier_id,f.stage
+  GROUP BY f.dossier_id, COALESCE(NULLIF(LOWER(TRIM(d.task_type)), ''), '` + domain.NoTaskType + `'), f.stage
  ), totals AS (
-  SELECT SUM(tokens) AS tokens FROM cohort GROUP BY dossier_id HAVING COUNT(tokens)>0
+  SELECT task_type, SUM(tokens) AS tokens FROM cohort GROUP BY dossier_id, task_type HAVING COUNT(tokens)>0
  ), ranked AS (
   SELECT tokens, ROW_NUMBER() OVER (ORDER BY tokens DESC) AS rank, COUNT(*) OVER () AS n FROM totals
+ ), ranked_by_type AS (
+  SELECT task_type, tokens,
+   ROW_NUMBER() OVER (PARTITION BY task_type ORDER BY tokens DESC) AS rank,
+   COUNT(*) OVER (PARTITION BY task_type) AS n
+  FROM totals
  )`
-	view.Confirmed, err = readOne(ctx, r.tx, func(s scanner) (domain.ConfirmedTokenCost, error) {
-		var c domain.ConfirmedTokenCost
-		err := s.Scan(&c.Count, &c.Mean, &c.Median, &c.TopTenthMean)
-		return c, err
-	}, confirmed+`SELECT COUNT(*), AVG(tokens),
+	type confirmedRow struct {
+		taskType     string
+		count        int
+		mean         *float64
+		median       *float64
+		topTenthMean *float64
+	}
+	confirmedRows, err := readList(ctx, r.tx, func(s scanner) (confirmedRow, error) {
+		var row confirmedRow
+		err := s.Scan(&row.taskType, &row.count, &row.mean, &row.median, &row.topTenthMean)
+		return row, err
+	}, confirmed+`SELECT '', COUNT(*), AVG(tokens),
   AVG(CASE WHEN rank IN ((n+1)/2,(n+2)/2) THEN tokens END),
-  AVG(CASE WHEN rank <= (n+9)/10 THEN tokens END) FROM ranked`, to, from, to, to)
+  AVG(CASE WHEN rank <= (n+9)/10 THEN tokens END) FROM ranked
+ UNION ALL
+ SELECT task_type, COUNT(*), AVG(tokens),
+  AVG(CASE WHEN rank IN ((n+1)/2,(n+2)/2) THEN tokens END),
+  NULL FROM ranked_by_type GROUP BY task_type`, to, from, to, to)
 	if err != nil {
 		return view, err
 	}
+	for _, row := range confirmedRows {
+		if row.taskType == "" {
+			view.Confirmed.Count = row.count
+			view.Confirmed.Mean = row.mean
+			view.Confirmed.Median = row.median
+			view.Confirmed.TopTenthMean = row.topTenthMean
+		} else {
+			view.Confirmed.ByTaskType = append(view.Confirmed.ByTaskType, domain.ConfirmedTaskTypeTokens{
+				TaskType: row.taskType,
+				Count:    row.count,
+				Mean:     row.mean,
+				Median:   row.median,
+			})
+		}
+	}
+	slices.SortFunc(view.Confirmed.ByTaskType, func(a, b domain.ConfirmedTaskTypeTokens) int {
+		if a.TaskType == b.TaskType {
+			return 0
+		}
+		if a.TaskType == domain.NoTaskType {
+			return 1
+		}
+		if b.TaskType == domain.NoTaskType {
+			return -1
+		}
+		return cmp.Compare(a.TaskType, b.TaskType)
+	})
 	window := tokenFacts + `, usage AS (
   SELECT stage,waste,cause,id,tokens,input_tokens,cache_read_tokens,output_tokens,CAST(NULL AS TEXT) AS unavailable,working_seconds,waiting_seconds
   FROM facts WHERE COALESCE(ended_at,queued_at) >= ? AND COALESCE(ended_at,queued_at) < ?

@@ -677,12 +677,12 @@ func (c command) waiting(d domain.Dossier) (domain.DossierWait, error) {
 			}
 		}
 	}
-	if judged {
+	if judged || d.Intent.Rev > 1 && (d.State == domain.DossierOpen || d.State == domain.DossierRunning) {
 		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
 		if err != nil {
 			return domain.DossierWait{}, err
 		}
-		f.Submitted = submittedRef(effects, d.ID)
+		f.Submitted = submittedRef(d, effects)
 	}
 	if (judged || d.State == domain.DossierParked && !d.WaitingOn.Fleet()) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 		res, err := c.acceptance(d)
@@ -794,6 +794,11 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 	}
 	if before.DueOn != after.DueOn || (!domain.TerminalState(before.State) && domain.TerminalState(after.State)) {
 		if err := c.resolveDeadline(after.ID, before.DueOn); err != nil {
+			return domain.Dossier{}, err
+		}
+	}
+	if !dossierClosed(before) && dossierClosed(after) {
+		if err := c.reconcileClosedItemAlerts(); err != nil {
 			return domain.Dossier{}, err
 		}
 	}

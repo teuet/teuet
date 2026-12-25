@@ -912,7 +912,7 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 			continue
 		}
 		facts := domain.WaitFacts{
-			Asks: asks, Open: open, Ordered: map[domain.ID]time.Time{}, Held: heldByDossier[d.ID], Submitted: submittedRef(sideEffects, d.ID), Since: d.CreatedAt,
+			Asks: asks, Open: open, Ordered: map[domain.ID]time.Time{}, Held: heldByDossier[d.ID], Submitted: submittedRef(d, sideEffects), Since: d.CreatedAt,
 			Paused: slices.ContainsFunc(krs, func(kr domain.KeyResult) bool { return kr.ID == d.KRID && kr.Paused }),
 		}
 		var causes []domain.AuditRow // what can have begun the wait

@@ -346,7 +346,7 @@ A mechanical rebase gets no earlier rounds, failed checks or reference. Earlier 
 | `run_silent` | Ends and requeues a run whose process the node reports gone (§8.4) | **L2** if the process lives |
 | `merge_conflict` | Back to its worker with the conflicting files, twice | **L3** (`rework_cap`) |
 | `post_merge_failure` | Repeats the check once | **L2**, before the owner is asked (§4.5) |
-| `upstream_changed` | Records `new_goal`, `new_date`, `held`, `cancelled`, `rework`, `post_merge_failure` or `reopened` on unfinished direct dependents, `reopened` on confirmed ones too | **L2** for each unfinished dependent; without L2 or its budget, one alert per upstream item to the **owner**, not for a change by their own L3. Work goes on |
+| `upstream_changed` | Records `new_goal`, `new_date`, `held`, `cancelled`, `rework`, `post_merge_failure` or `reopened` on unfinished direct dependents, `reopened` on confirmed ones too | **L2** for each unfinished dependent; without L2 or its budget, one alert per upstream item to the **owner**, not for a change by their own L3. Closed dependents drop from the alert, which resolves when none remain (except `reopened`, which resolves when the reopened item closes again). Work goes on |
 | `closed_findings` | Collects them by KR | **L2** once per batch (§5.3) |
 | `check_failed` before the merge, `review_unfinished` | Repeats it once | As the next row. A second failed design review in the goal revision holds on **L3** with an **owner** Ask |
 | `acceptance_failure`, `review_block` | Queues the rework L2 decides, twice | **L2**; after that **L3** (`rework_cap`) |
@@ -616,12 +616,12 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 `token_waste` names the item (largest three), round, tokens and likely cause, and counts runs without a number. Its causes:
 - repeated rounds (`cause` rejected, conflict or failed_check), repeated reviews and rounds without a result take over 15% of a person's tokens, given 5 finished rounds;
 - an item closed since the rule started took over 5 times the median of its work type and tier (at least 5 measured), or a worker reports over 30 000 tokens before its first write; neither for items delivered without a repeat;
-- the supervisor tokens assigned to an item (§7.8) pass 30% of its workers', once per item.
+- the supervisor tokens assigned to an item (§7.8) pass 30% of its workers', once per item; resolves when the item closes.
 
 ### 5.2 Auditor
 - An auditor is a run that only reads, preferably on another vendor than the work it audits.
 - It judges **process semantics only**: deviation from OKR or intent, over-building, misprioritization. It does not review code and MUST NOT duplicate detector checks.
-- **Triggers**, in priority order: the second rework begins; the item crosses 50% of its token or wall-time cap; it enters `delivered`; a random sample of active items (default **5%** per day).
+- **Triggers**, in priority order: the item crosses 50% of its token or wall-time cap; it enters `delivered`; a random sample of active items (default **5%** per day).
 - Auditors MUST NOT steer L1/L2.
 
 ### 5.3 Finding lifecycle
@@ -1254,7 +1254,7 @@ These rules apply to one repository of the item at a time (§4.9), each publicat
   - Only the change of the current delivery can set a delivery, and the same content again changes nothing. A parked or open item takes the content once it resumes; the owner of a parked one is told when it landed. With several repositories only that repository's entry is replaced, and the new manifest gets one review before the next repository starts.
 - **Closed.** A closed change (`external_closed`) asks a worker for a corrected delivery and quotes the reason as information from outside. Nothing is published before a new delivery.
 - **Operation ID.** A corrected delivery updates the open change under the same `op_id`. After a change closed, or landed for an item with one repository, the target becomes `<target>@<artifact>`, a new change.
-- **Unwanted.** The node withdraws the change of an item that is cancelled, confirmed, parked or on another intent revision. A new goal is published only after the old change is closed. When it cannot be withdrawn, an alert tells the owner to close it. If it lands anyway, an alert says so for 48 h, and the item does not move.
+- **Unwanted.** The node withdraws the change of an item that is cancelled, confirmed, parked or on another intent revision. A new goal is published only after the old change is merged or closed, and the wait says so. When it cannot be withdrawn, an alert tells the owner to close it. If it lands anyway, an alert says so for 48 h, and the item does not move.
 - **Unknown.** A publish without a readable answer is followed by one query. An unknown fate, five failed calls in a row, or a cause on the node is `outcome_unknown`; the Ask names the cause and its repair, and a later definite answer closes it. A person who resolves it as committed does not settle it: the operation returns to `submitted` (`said_committed`), and only the node's comparison confirms. When no node can ask, the item keeps waiting and its wait says so.
 
 **Comments.** L0 records each unresolved comment a query reports once per operation, ID and text hash, scans it for secrets, and marks truncation at 4 KiB per text and 50 comments per reply.
@@ -1334,7 +1334,7 @@ Human writes in views: verdicts, Ask answers, proposal approval and rollback, pa
 
 **Efficiency.** It and `teuet efficiency` show, for the window and beside the equally long one before it (`Prior`):
 - *Token and time use* by first writing, rework, review, model checks, audit, recheck, coordination, supervisor and other. A worker run is rework when queued after its intent revision's first delivery or recorded as rework. Stage shares cover all recorded tokens, hosted supervisor sessions included. Failed, cancelled and lost runs take precedence over rejected deliveries in wasted tokens. Also the ten largest runs and the slowest checks and `go test` packages.
-- *Tokens per item* confirmed in the window, over all its runs that ended before it closed: count, mean, median and mean of the highest tenth, for items with recorded usage.
+- *Tokens per item* confirmed in the window, over all its runs that ended before it closed: count, mean, median and mean of the highest tenth, plus count, mean and median per task type (with items without one grouped together), for items with recorded usage.
 - *Models*: first-pass rate of worker profiles by work type and complexity tier. Each confirmed intent revision counts once, for the profile of its first successful worker run with a delivery, and passes only without a rejection, failed check or rework. Other roles show completed-run success. The declared cost share weighs runs by the current declared cost.
 - *`model_use`*: per runtime, model, effort and role the runs, tokens, share of its runtime's tokens, first-pass rate, and tokens and cost per confirmed item (unavailable when fewer than 80% of runs reported usage), without verifier and merge runs; *`actions`*: counts of `order`, `runtime`, `restart` and `replay` by supervisor, L2 and rules.
 

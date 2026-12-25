@@ -186,6 +186,11 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 		why = string(l.Stage) + " failed"
 	case "running":
 		why = string(l.Stage) + " runs"
+		if l.WaitingOn == domain.WaitExternal {
+			if reason := routingWaitText(&domain.DossierWait{Detail: l.Detail}); reason != "" {
+				why += ", " + reason
+			}
+		}
 	case "waiting":
 		why = "waits for " + cmp.Or(waitingOnWords[l.WaitingOn], string(l.WaitingOn))
 		if len(l.WaitsFor) > 0 {
@@ -424,6 +429,9 @@ func routingWaitText(w *domain.DossierWait) string {
 	token := w.Detail.Token
 	if w.WaitingOn == domain.WaitDeps && w.Detail.Ref != "" && !w.CancelledDependency() {
 		return orderText(w.State, w.Detail)
+	}
+	if strings.Contains(token, ": a newer version is ") {
+		return token
 	}
 	if limit, ok := strings.CutPrefix(token, kernel.LimitWaitPrefix); ok {
 		scope, most, _ := strings.Cut(limit, ":")

@@ -279,26 +279,25 @@ func TestSelectTriggersPriorityBudgetAndAntiOscillation(t *testing.T) {
 
 	f.insertDossier(domain.Dossier{ID: "d-base", State: domain.DossierConfirmed, ConfirmedAt: ptr(baseTime)})
 
-	// Priority 1: second_rework
-	f.insertDossier(domain.Dossier{
-		ID: "d-p1", State: domain.DossierRunning, ReworkCount: 2,
-		Attempts: []domain.Attempt{{AttemptNo: 1, IntentRev: 1, CountsAgainstBudget: true}, {AttemptNo: 2, IntentRev: 1, CountsAgainstBudget: true}, {AttemptNo: 3}},
-	})
-	// Priority 2: budget_50 (half the token cap; cost alone never triggers it)
-	f.insertDossier(domain.Dossier{ID: "d-p2", State: domain.DossierRunning, Budget: domain.Budget{TokensCap: ptr(int64(10))}})
+	// Priority 1: budget_50 (half the token cap; cost alone never triggers it)
+	f.insertDossier(domain.Dossier{ID: "d-p1", State: domain.DossierRunning, Budget: domain.Budget{TokensCap: ptr(int64(10))}})
 	f.insertRun(domain.Run{
-		ID: "r-p2", DossierID: ptr(domain.ID("d-p2")), Role: domain.RunWorker, Runtime: "claude",
+		ID: "r-p1", DossierID: ptr(domain.ID("d-p1")), Role: domain.RunWorker, Runtime: "claude",
 		NodeID: "node-1", LeaseEpoch: 1, Outcome: ptr(domain.RunSucceeded), Tokens: ptr(int64(6)),
 		Cost: ptr(5.5), QueuedAt: now.Add(-30 * time.Minute), EndedAt: ptr(now.Add(-20 * time.Minute)),
 	})
 
-	// Priority 3: delivered
-	f.insertDossier(domain.Dossier{ID: "d-p3", State: domain.DossierDelivered})
+	// Priority 2: delivered
+	f.insertDossier(domain.Dossier{ID: "d-p2", State: domain.DossierDelivered})
 
-	// Anti-oscillation: second_rework caused by provenance=audit worker run must be suppressed.
+	// Anti-oscillation: budget_50 during a provenance=audit rework cycle must be suppressed.
 	f.insertDossier(domain.Dossier{
-		ID: "d-osc", State: domain.DossierRunning, ReworkCount: 2,
-		Attempts: []domain.Attempt{{AttemptNo: 1, IntentRev: 1, CountsAgainstBudget: true}, {AttemptNo: 2, IntentRev: 1, CountsAgainstBudget: true}, {AttemptNo: 3}},
+		ID: "d-osc", State: domain.DossierRunning, Budget: domain.Budget{TokensCap: ptr(int64(10))},
+	})
+	f.insertRun(domain.Run{
+		ID: "r-osc-prev", DossierID: ptr(domain.ID("d-osc")), Role: domain.RunWorker, Runtime: "claude",
+		NodeID: "node-1", LeaseEpoch: 1, Outcome: ptr(domain.RunSucceeded), Tokens: ptr(int64(6)),
+		QueuedAt: now.Add(-30 * time.Minute), EndedAt: ptr(now.Add(-20 * time.Minute)),
 	})
 	f.insertRun(domain.Run{
 		ID: "r-osc", DossierID: ptr(domain.ID("d-osc")), Role: domain.RunWorker, Runtime: "codex",
@@ -341,12 +340,11 @@ func TestSelectTriggersPriorityBudgetAndAntiOscillation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(triggers) != 3 {
-		t.Fatalf("triggers = %+v, want 3 (p1, p2, p3)", triggers)
+	if len(triggers) != 2 {
+		t.Fatalf("triggers = %+v, want 2 (p1, p2)", triggers)
 	}
-	if triggers[0].DossierID != "d-p1" || triggers[0].Kind != domain.TriggerSecondRework ||
-		triggers[1].DossierID != "d-p2" || triggers[1].Kind != domain.TriggerBudget50 ||
-		triggers[2].DossierID != "d-p3" || triggers[2].Kind != domain.TriggerDelivered {
+	if triggers[0].DossierID != "d-p1" || triggers[0].Kind != domain.TriggerBudget50 ||
+		triggers[1].DossierID != "d-p2" || triggers[1].Kind != domain.TriggerDelivered {
 		t.Fatalf("unexpected trigger ordering: %+v", triggers)
 	}
 
@@ -373,7 +371,7 @@ func TestSelectTriggersPriorityBudgetAndAntiOscillation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(triggers) != 3 {
+	if len(triggers) != 2 {
 		t.Fatalf("meta spend changed the triggers: %+v", triggers)
 	}
 }

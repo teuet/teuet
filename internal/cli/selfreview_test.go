@@ -1094,11 +1094,20 @@ func TestEfficiencyModelUseCLI(t *testing.T) {
 		MetricDefVer:    1,
 		AsOf:            now,
 		Window:          domain.TimeRange{From: now.Add(-7 * 24 * time.Hour), To: now},
-		TokenReport: &domain.TokenReport{Stages: []domain.TokenGroup{{
-			Name: "rework", Runs: 1,
-			TokenTally: domain.TokenTally{Tokens: new(int64(1000)), TokenParts: domain.TokenParts{Input: new(int64(400)), CacheRead: new(int64(500)), Output: new(int64(100))}},
-			Share:      new(1.0),
-		}, {Name: "supervisor", Runs: 1, TokenTally: domain.TokenTally{Unavailable: "transcript_unavailable"}}}},
+		TokenReport: &domain.TokenReport{
+			Stages: []domain.TokenGroup{{
+				Name: "rework", Runs: 1,
+				TokenTally: domain.TokenTally{Tokens: new(int64(1000)), TokenParts: domain.TokenParts{Input: new(int64(400)), CacheRead: new(int64(500)), Output: new(int64(100))}},
+				Share:      new(1.0),
+			}, {Name: "supervisor", Runs: 1, TokenTally: domain.TokenTally{Unavailable: "transcript_unavailable"}}},
+			Confirmed: domain.ConfirmedTokenCost{
+				Count: 3, Mean: new(500.0), Median: new(400.0), TopTenthMean: new(900.0),
+				ByTaskType: []domain.ConfirmedTaskTypeTokens{
+					{TaskType: "bugfix", Count: 2, Mean: new(300.0), Median: new(300.0)},
+					{TaskType: domain.NoTaskType, Count: 1, Mean: new(900.0), Median: new(900.0)},
+				},
+			},
+		},
 		ModelUse: []domain.ModelUseRow{
 			{
 				Runtime:            "claude",
@@ -1128,13 +1137,16 @@ func TestEfficiencyModelUseCLI(t *testing.T) {
 	}
 
 	if got.TokenReport == nil || len(got.TokenReport.Stages) != 2 || *got.TokenReport.Stages[0].CacheRead != 500 ||
-		got.TokenReport.Stages[1].Tokens != nil || got.TokenReport.Stages[1].Unavailable != "transcript_unavailable" {
+		got.TokenReport.Stages[1].Tokens != nil || got.TokenReport.Stages[1].Unavailable != "transcript_unavailable" ||
+		len(got.TokenReport.Confirmed.ByTaskType) != 2 || got.TokenReport.Confirmed.ByTaskType[0].TaskType != "bugfix" ||
+		got.TokenReport.Confirmed.ByTaskType[1].TaskType != domain.NoTaskType {
 		t.Fatalf("efficiency --json token_report = %+v", got.TokenReport)
 	}
 	effText := runRenderCommand(t, home, "efficiency", "--text")
 	for _, want := range []string{
 		"Model use (1)", "RUNTIME TOKEN SHARE", "Tokens by stage", "CACHE READ", "rework", "100.0%",
 		"unavailable (transcript unavailable)",
+		"TASK TYPE", "bugfix", "no task type", "300.0", "900.0",
 		"claude",
 		"alice-pro@high",
 		"worker",

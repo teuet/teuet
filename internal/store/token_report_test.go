@@ -235,3 +235,80 @@ func testTokenReportFurtherRoundsAndFirstWrite(t *testing.T, open func() *ledger
 		t.Fatalf("r-rej write split = %v/%v, want nil/nil", report.Expensive[1].BeforeFirstWrite, report.Expensive[1].AfterFirstWrite)
 	}
 }
+
+func TestTokenReportConfirmedByTaskType(t *testing.T) {
+	onBothStores(t, testTokenReportConfirmedByTaskType)
+}
+
+func testTokenReportConfirmedByTaskType(t *testing.T, open func() *ledgerDB) {
+	db := open()
+	ctx := t.Context()
+	at := testTime.Add(time.Minute)
+	hash := domain.Hash("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	must(t, db.Update(ctx, func(tx Tx) error {
+		artifact := domain.Artifact{SHA256: hash, Type: domain.ArtifactCommit, SchemaVer: 1, CASRef: "cas:sha256:" + string(hash), Size: 1, RetentionClass: "evidence", SecretScan: domain.ScanClean}
+		return tx.InsertArtifact(ctx, artifact, event("artifact", domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(hash)))
+	}))
+	items := []struct {
+		id       domain.ID
+		taskType string
+		tokens   int64
+	}{
+		{"b1", "bugfix", 100},
+		{"b2", "bugfix", 200},
+		{"b3", "bugfix", 600},
+		{"f1", "feature", 1000},
+		{"f2", " Feature ", 2000},
+		{"u1", "", 300},
+	}
+	for _, it := range items {
+		d := makeDossier(it.id)
+		d.TaskType = it.taskType
+		d.State = domain.DossierConfirmed
+		d.ConfirmBasis = new(domain.ConfirmHuman)
+		d.Delivery = &domain.Delivery{ArtifactSHA256: hash, IntentRev: 1, DeliveredAt: at}
+		d.ConfirmedAt = &at
+		d.LastEventAt = at
+		insertDossiers(t, db, d)
+		must(t, db.Update(ctx, func(tx Tx) error {
+			ended := at.Add(-time.Second)
+			run := domain.Run{
+				ID: it.id + "-run", DossierID: &d.ID, IntentRev: 1, Role: domain.RunWorker,
+				Runtime: "claude", QueuedAt: testTime, EndedAt: &ended, LeaseEpoch: 1,
+				Outcome: new(domain.RunSucceeded), Tokens: new(it.tokens),
+			}
+			return tx.InsertRun(ctx, run, event(run.ID, domain.EventRunQueued, domain.EntityRun, run.ID))
+		}))
+	}
+
+	report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
+		return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: at.Add(time.Second)})
+	})
+
+	equal(t, report.Confirmed.Count, 6)
+	equal(t, *report.Confirmed.Mean, 700.0)
+	equal(t, *report.Confirmed.Median, 450.0)
+	equal(t, *report.Confirmed.TopTenthMean, 2000.0)
+
+	want := []struct {
+		taskType string
+		count    int
+		mean     float64
+		median   float64
+	}{
+		{"bugfix", 3, 300.0, 200.0},
+		{"feature", 2, 1500.0, 1500.0},
+		{domain.NoTaskType, 1, 300.0, 300.0},
+	}
+	equal(t, len(report.Confirmed.ByTaskType), len(want))
+	var sum int
+	for i, w := range want {
+		got := report.Confirmed.ByTaskType[i]
+		equal(t, got.TaskType, w.taskType)
+		equal(t, got.Count, w.count)
+		equal(t, *got.Mean, w.mean)
+		equal(t, *got.Median, w.median)
+		sum += got.Count
+	}
+	equal(t, sum, report.Confirmed.Count)
+}

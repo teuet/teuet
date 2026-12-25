@@ -6,6 +6,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- A second rework no longer starts an audit; audits at half of the budget, at delivery, and by random sample stay.
+- Closed items now drop from open `upstream_changed` alerts (and single-item `token_waste` alerts resolve on close), and an item waiting on an earlier external change with a newer goal or delivery now says so.
+- **Tokens per confirmed item now also breaks down by task type** in `teuet efficiency` (text and JSON) and the web Efficiency view, and the supervisor guide in [docs/L3.md](docs/L3.md#how-to-hand-out-work) is tightened to five steps.
+
 - **Hosted supervisors compact only at a safe point when it pays.** Compaction (and `rotate`) now requires an idle session after a `--ready` journal save (valid only until the session works again, with no reminder code) and cache-read payback reckoned from usage and the runtime adapter's `cache_write_read_ratio`, with the 12% nearly-full warning as the only exception. The 35% soft threshold and `host_l3.context_remind_tokens` are removed: delete `context_remind_tokens` from `host_l3` in `node.json` when upgrading (configurations that still hold it are refused).
 - **The reason you give with `continue` or `reject` stands over the goal.** The author and the reviewer both get it among the words said after the goal, so a review no longer rejects work for following it.
 - **A supervisor cannot pass its own report.** Its approval replaces the review of a report only when L0 recorded that a node started the run that delivered it, in a session other than the supervisor's; otherwise the review stays and `teuet approve` says why.

@@ -146,7 +146,7 @@ type DetectorResult struct {
 }
 
 // AuditTrigger describes one deterministic event-driven auditor run to enqueue (SPEC §1.4, §5.2, §5.4).
-// Priority follows SPEC §5.2: 1=second_rework, 2=budget_50, 3=delivered, 4=random_sample.
+// Priority follows SPEC §5.2: 1=budget_50, 2=delivered, 3=random_sample.
 // ContextBrief is bounded strictly to the triggering dossier, its direct dependencies, and active audit lenses.
 type AuditTrigger struct {
 	DossierID    domain.ID

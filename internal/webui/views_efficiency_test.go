@@ -256,6 +256,13 @@ func TestEfficiencyTokenReportBilingual(t *testing.T) {
 			FurtherRounds: []domain.TokenGroup{
 				{Name: "conflict", Runs: 1, TokenTally: domain.TokenTally{Tokens: new(int64(400))}, Share: new(0.25)},
 			},
+			Confirmed: domain.ConfirmedTokenCost{
+				Count: 3, Mean: new(500.0), Median: new(400.0), TopTenthMean: new(900.0),
+				ByTaskType: []domain.ConfirmedTaskTypeTokens{
+					{TaskType: "bugfix", Count: 2, Mean: new(300.0), Median: new(300.0)},
+					{TaskType: domain.NoTaskType, Count: 1, Mean: new(900.0), Median: new(900.0)},
+				},
+			},
 			Expensive: []domain.ExpensiveRun{
 				{ID: "run-alice", Item: "item-bob", Stage: "rework", Model: "example-model",
 					TokenTally: tally, BeforeFirstWrite: new(int64(1000)), AfterFirstWrite: new(int64(1468)),
@@ -269,8 +276,8 @@ func TestEfficiencyTokenReportBilingual(t *testing.T) {
 		lang string
 		want []string
 	}{
-		{"en", []string{"Tokens by stage", "Rework", "Further rounds by cause", "Conflict", "Before first write", "After first write", "no data", "1,468", "Unavailable (not reported)", "Unavailable (transcript unavailable)", "Waiting", "Working", "2 turns", "2,468"}},
-		{"zh", []string{"各阶段 Token 用量", "返工", "后续轮次（按原因）", "合并冲突", "首次写入前", "首次写入后", "无数据", "1,468", "不可用（未报告）", "不可用（会话记录不可用）", "等待", "工作", "2 轮", "2,468"}},
+		{"en", []string{"Tokens by stage", "Rework", "Further rounds by cause", "Conflict", "Task type", "bugfix", "No task type", "Before first write", "After first write", "no data", "1,468", "Unavailable (not reported)", "Unavailable (transcript unavailable)", "Waiting", "Working", "2 turns", "2,468"}},
+		{"zh", []string{"各阶段 Token 用量", "返工", "后续轮次（按原因）", "合并冲突", "任务类型", "bugfix", "无任务类型", "首次写入前", "首次写入后", "无数据", "1,468", "不可用（未报告）", "不可用（会话记录不可用）", "等待", "工作", "2 轮", "2,468"}},
 	} {
 		browser.Navigate(t, srv.URL+"/?locale="+locale.lang+"#/insights/efficiency")
 		browser.Eval(t, fmt.Sprintf(`localStorage.setItem("teuet.lang", %q)`, locale.lang))

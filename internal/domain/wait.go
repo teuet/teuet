@@ -66,10 +66,7 @@ func (d Dossier) Wait(f WaitFacts) DossierWait {
 	kept := recorded == WaitQuota || recorded == WaitL3 // an outside wait stands second to these
 	delivered := d.State == DossierDelivered
 	judged := delivered && !recorded.Fleet()
-	var submitted *WaitDetail
-	if delivered {
-		submitted = reasonDetail(f.Submitted)
-	}
+	submitted := reasonDetail(f.Submitted)
 	switch {
 	case d.State == DossierParked && park == nil:
 	case hold.WaitingOn != WaitNone && hold.WaitingOn != WaitExternal:
@@ -86,7 +83,7 @@ func (d Dossier) Wait(f WaitFacts) DossierWait {
 		}
 	case park != nil && !kept:
 		w.WaitingOn, w.Detail = parkOn, park
-	case judged && submitted != nil:
+	case !recorded.Fleet() && submitted != nil:
 		w.WaitingOn, w.Detail = WaitExternal, submitted
 	case judged && open != nil && f.Open[open.Ref] != "":
 		w.WaitingOn, w.Detail = WaitDeps, open
