@@ -346,9 +346,16 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 	}
 	req := kernelFenceRequest(ctx, token)
 	req.Publish = &kernel.MergeRefUpdate{RepoID: repoID, Root: repoRoot, OldOID: oldOID, NewOID: newOID, PublishTo: publishTo}
-	res, err := g.client.CheckSideEffect(ctx, req)
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", merge.ErrOutcomeUnknown, err)
+	// L0 only authorizes the publish from ledger state and performs no Git work, so a
+	// dropped connection (e.g. a watcher restart) is idempotent to resubmit before
+	// anything is applied locally.
+	var res kernel.CheckSideEffectResult
+	if err := retryTransient(ctx, func() error {
+		var err error
+		res, err = g.client.CheckSideEffect(ctx, req)
+		return err
+	}); err != nil {
+		return "", err
 	}
 	if !res.Allowed {
 		if res.Reason == merge.ReasonStaleBase {

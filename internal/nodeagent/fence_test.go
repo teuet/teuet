@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -299,6 +300,51 @@ func TestApplyCandidateEnvironmentFailure(t *testing.T) {
 
 // executeMergeBatch's classification of merge.ErrEnvironment vs. a genuine merge failure
 // (F2(b)) is covered by TestRunOnceVerifierAndMerge's merge run subtests in nodeagent_test.go.
+
+func TestPublishRetriesTransientFenceError(t *testing.T) {
+	root := testRepository(t)
+	testGit(t, root, "checkout", "-b", "fleet/delivery")
+	testGit(t, root, "commit", "--allow-empty", "-m", "delivery")
+	tip := testGit(t, root, "rev-parse", "HEAD")
+	testGit(t, root, "checkout", "main")
+	client := &transientPublishClient{
+		fakeKernelClient: &fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}},
+		dropFirst:        true,
+	}
+	candidate := merge.Candidate{
+		DossierID: "delivery", RunID: "worker", IntentRev: 1, Branch: "fleet/delivery", CommitOID: tip, TargetRef: "refs/heads/main",
+	}
+	res, err := merge.NewRunner(NewLocalGit(client), NewFence(client)).Execute(t.Context(), root, "merge", 1, "", candidate)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if res.State != domain.SideEffectCommitted || res.PublishedOID != tip {
+		t.Fatalf("Execute() = %+v, want committed %s", res, tip)
+	}
+	if client.publishAttempts != 2 {
+		t.Fatalf("publish CheckSideEffect attempts = %d, want 2", client.publishAttempts)
+	}
+	if got := testGit(t, root, "rev-parse", "main"); got != tip {
+		t.Fatalf("main = %s, want %s", got, tip)
+	}
+}
+
+type transientPublishClient struct {
+	*fakeKernelClient
+	dropFirst       bool
+	publishAttempts int
+}
+
+func (c *transientPublishClient) CheckSideEffect(ctx context.Context, req kernel.CheckSideEffectRequest) (kernel.CheckSideEffectResult, error) {
+	if req.Publish != nil {
+		c.publishAttempts++
+		if c.dropFirst {
+			c.dropFirst = false
+			return kernel.CheckSideEffectResult{}, io.EOF
+		}
+	}
+	return c.fakeKernelClient.CheckSideEffect(ctx, req)
+}
 
 func writeFile(t *testing.T, dir, name, content string) {
 	t.Helper()
