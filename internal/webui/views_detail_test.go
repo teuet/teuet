@@ -473,7 +473,7 @@ func openDetailPage(t *testing.T, f *detailFixture, hash string, height int) *de
 	t.Helper()
 	chromeBin := cdp.RequireChromium(t)
 	srv := f.start(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	b := cdp.Start(t, ctx, chromeBin)
 	b.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1280, "height": height, "deviceScaleFactor": 1, "mobile": false}, nil)
@@ -669,7 +669,7 @@ func TestItemDetailReadsRequirementAndDesignNotes(t *testing.T) {
 	}}
 	srv := f.start(t)
 	chromeBin := cdp.RequireChromium(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := cdp.Start(t, ctx, chromeBin)
 	b.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false}, nil)

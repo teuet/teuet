@@ -33,7 +33,7 @@ func TestNoRawIdsInViews(t *testing.T) {
 		var served atomic.Pointer[domain.NowView]
 		served.Store(&view)
 		srv := fleetShell(t, &served)
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		browser := cdp.Start(t, ctx, chromeBin)
 		browser.Navigate(t, srv.URL+"/#/fleet")
@@ -55,7 +55,7 @@ func TestNoRawIdsInViews(t *testing.T) {
 
 	t.Run("evolution proposal has no bare handle", func(t *testing.T) {
 		srv := insightsServer(t, func(int) domain.EfficiencyView { return domain.EfficiencyView{} })
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		browser := cdp.Start(t, ctx, chromeBin)
 		browser.Navigate(t, srv.URL+"/#/insights/evolution")
@@ -169,7 +169,7 @@ func TestHandleLetterODistinct(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	h := newWorkShell(t, portalFixture())
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, h.srv.URL+"/#/work")
@@ -196,7 +196,7 @@ func TestActivityGlyphPerKind(t *testing.T) {
 	served.Store(feedView(priority, note))
 	srv := activityShell(t, &served)
 	chromeBin := cdp.RequireChromium(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/activity")
@@ -226,7 +226,7 @@ func TestTimesShowLocalZone(t *testing.T) {
 		var served atomic.Pointer[domain.TeamView]
 		served.Store(feedView(landed))
 		srv := activityShell(t, &served)
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		browser := cdp.Start(t, ctx, chromeBin)
 		browser.Call(t, "Emulation.setTimezoneOverride", map[string]any{"timezoneId": "Asia/Shanghai"}, nil)
@@ -244,7 +244,7 @@ func TestTimesShowLocalZone(t *testing.T) {
 
 	t.Run("insights footer", func(t *testing.T) {
 		srv := insightsServer(t, func(int) domain.EfficiencyView { return domain.EfficiencyView{} })
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		browser := cdp.Start(t, ctx, chromeBin)
 		browser.Call(t, "Emulation.setTimezoneOverride", map[string]any{"timezoneId": "Asia/Shanghai"}, nil)
@@ -276,7 +276,7 @@ func TestActivityUsesDossierTitle(t *testing.T) {
 	served.Store(feedView(d))
 	srv := activityShell(t, &served)
 	chromeBin := cdp.RequireChromium(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/activity")

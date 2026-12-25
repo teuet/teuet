@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/testutil/cdp"
 	"github.com/teuet/teuet/internal/webui"
@@ -25,7 +24,7 @@ func TestJoinPageShowsCommandsFromFragment(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 
@@ -91,7 +90,7 @@ func TestJoinWithoutInviteHasGuidance(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/join")
@@ -128,7 +127,7 @@ func TestJoinPageFillsMemberFromFragment(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 
@@ -179,7 +178,7 @@ func TestJoinPageUsesInstaller(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 
@@ -225,7 +224,7 @@ func TestJoinPageFallbackHasNoRawBackticks(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 
@@ -279,7 +278,7 @@ func TestJoinPageCopyButtonInsideCodeBlock(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 

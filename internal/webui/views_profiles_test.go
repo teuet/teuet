@@ -5,7 +5,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/testutil/cdp"
@@ -34,7 +33,7 @@ func TestInsightsRendersModelProfiles(t *testing.T) {
 		view.ProfilesTotal = domain.ListCount{Total: 21, HasMore: true}
 		return view
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chrome)
 	for _, tc := range []struct {
@@ -84,7 +83,7 @@ func TestFleetPoolRowShowsProfileHeadline(t *testing.T) {
 	var live atomic.Pointer[domain.NowView]
 	live.Store(&view)
 	srv := fleetShell(t, &live)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chrome)
 	browser.Navigate(t, srv.URL+"/#/fleet")

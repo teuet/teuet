@@ -547,7 +547,11 @@ func agyStepAccount(line []byte) (tokens *int64, fileWrite bool) {
 
 func agyHandshake() plugin.Handshake {
 	return plugin.Handshake{
-		DefaultModel:    &domain.ModelCapability{Name: "gemini-4-neon", Tier: domain.TierMid},
+		DefaultModels: []plugin.DefaultModel{
+			{Model: "gemini-4-hydrogen", Effort: "low", Tier: domain.TierLow, Cost: new(33.75)},
+			{Model: "gemini-4-neon", Effort: "medium", Tier: domain.TierMid, Cost: new(67.5)},
+			{Model: "gemini-4-carbon", Effort: "high", Tier: domain.TierStrong, Cost: new(90.0)},
+		},
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
 		Capabilities:    []string{"agy", "session_capture", "sandbox_extra_writable", "stream_usage", plugin.CapabilityStructuredOutput, plugin.CapabilityEffortInModel},

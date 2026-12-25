@@ -26,7 +26,7 @@ func TestFleetPoolRowWithOpenCircuitDoesNotOverlapOnPhone(t *testing.T) {
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 800, "deviceScaleFactor": 2, "mobile": true}, nil)

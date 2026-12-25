@@ -121,6 +121,17 @@ func (r *hostRuntime) Handshake() Handshake {
 	hs := r.hs
 	hs.Capabilities = slices.Clone(hs.Capabilities)
 	hs.InstructionSurfaceFiles = slices.Clone(hs.InstructionSurfaceFiles)
+	if len(hs.DefaultModels) > 0 {
+		defaults := make([]DefaultModel, len(hs.DefaultModels))
+		for i, d := range hs.DefaultModels {
+			if d.Cost != nil {
+				v := *d.Cost
+				d.Cost = &v
+			}
+			defaults[i] = d
+		}
+		hs.DefaultModels = defaults
+	}
 	return hs
 }
 

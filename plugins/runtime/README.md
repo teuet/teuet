@@ -36,6 +36,11 @@ Adapters receive the selected effort in `start.effort` and use the tier when
 the effort is empty. Codex maps it to `model_reasoning_effort`. Claude and Grok
 use `--effort`. Antigravity selects the `<model>-<effort>` variant.
 
+A default model uses a CLI alias where the vendor CLI provides one. Default model
+costs in adapter handshakes are US cents per million tokens on the vendor's public
+list price for a 90% cached input, 8% input, and 2% output mix as of 2026-12-25
+(omitted when unconfirmed).
+
 ## CLI arguments
 
 In these templates, `[--add-dir <extra> ...]` means one `--add-dir` per extra writable
@@ -234,6 +239,9 @@ A plugin writes exactly one handshake line on stdout when it starts:
   `"1.1"`, `"1.0.0"` or a missing one, with
   `unsupported plugin contract version: contract_version "1.1" (want "1.0")`.
 - `capabilities` is a list of non-empty strings.
+- `default_models` is an optional list of at most one entry each for `low`, `mid`,
+  and `strong` (`{model, effort?, tier, cost?}`), used only when `node.json` omits
+  `models`.
 
 The host validates the handshake as soon as the process starts, before
 qualification or routing. This checks the declared kind and version.

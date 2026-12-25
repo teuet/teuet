@@ -145,7 +145,7 @@ func TestFleetPageIsInfrastructureOnlyAndStacksOnPhone(t *testing.T) {
 		var served atomic.Pointer[domain.NowView]
 		served.Store(&view)
 		srv := fleetShell(t, &served)
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		browser := cdp.Start(t, ctx, chromeBin)
 		browser.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 800, "deviceScaleFactor": 2, "mobile": true}, nil)
@@ -192,7 +192,7 @@ func TestFleetUpdatesRowsInPlace(t *testing.T) {
 		var served atomic.Pointer[domain.NowView]
 		served.Store(&view)
 		srv := fleetShell(t, &served)
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		browser := cdp.Start(t, ctx, chromeBin)
 		browser.Navigate(t, srv.URL+"/#/fleet")
@@ -253,7 +253,7 @@ func TestFleetDoesNotRequestEfficiencyView(t *testing.T) {
 			writeTestJSON(w, http.StatusOK, domain.EfficiencyView{ContractVersion: domain.ReadContractVersion, AsOf: view.AsOf})
 		})
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/fleet")
@@ -277,7 +277,7 @@ func TestInsightsRangeHasSingleActive(t *testing.T) {
 	srv := insightsServer(t, func(int) domain.EfficiencyView {
 		return liveShapedEfficiency(newGovMockState().efficiency)
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
@@ -313,7 +313,7 @@ func TestFleetNodeHeaderNoRepeatedName(t *testing.T) {
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/fleet")
@@ -349,7 +349,7 @@ func TestInsightsNeverSelectsDisabledWindow(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
@@ -387,7 +387,7 @@ func TestFleetRunStageHasNoOrphanSeparator(t *testing.T) {
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/fleet")
@@ -444,7 +444,7 @@ func TestFleetRetryClockBoundaries(t *testing.T) {
 	} {
 		for _, width := range []int{1280, 390} {
 			t.Run(fmt.Sprintf("%s/%d", locale.lang, width), func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				browser := cdp.Start(t, ctx, chromeBin)
 				browser.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{
@@ -507,7 +507,7 @@ func TestFleetCircuitRetryWording(t *testing.T) {
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	controlFleetClock(t, browser, "en")
@@ -545,7 +545,7 @@ func TestFleetHeadlineCostWithoutEfficiencyFetch(t *testing.T) {
 			writeTestJSON(w, http.StatusOK, domain.EfficiencyView{ContractVersion: domain.ReadContractVersion, AsOf: view.AsOf})
 		})
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/fleet")

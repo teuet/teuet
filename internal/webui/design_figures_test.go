@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/testutil/cdp"
 )
@@ -94,7 +93,7 @@ func TestDesignFiguresHaveNoTextOverflow(t *testing.T) {
 				t.Fatalf("%s has no pinned '<!-- viewport WxH -->' marker", name)
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			browser := cdp.Start(t, ctx, chromeBin)
 			browser.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{

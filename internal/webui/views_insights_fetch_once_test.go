@@ -61,7 +61,7 @@ func TestInsightsFetchesEfficiencyOnce(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }

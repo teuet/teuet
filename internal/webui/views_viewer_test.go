@@ -139,7 +139,7 @@ func TestViewerModeRendersNoActionControls(t *testing.T) {
 	f := &viewerFixture{kind: "viewer"}
 	srv := f.start(t)
 
-	bctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	bctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := cdp.Start(t, bctx, chromeBin)
 
@@ -228,7 +228,7 @@ func TestViewerSeesReadOnlyNotice(t *testing.T) {
 	f := &viewerFixture{kind: "viewer"}
 	srv := f.start(t)
 
-	bctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	bctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := cdp.Start(t, bctx, chromeBin)
 

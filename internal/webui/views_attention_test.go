@@ -54,7 +54,7 @@ func queueServer(t *testing.T) *httptest.Server {
 
 func queueBrowser(t *testing.T, srv *httptest.Server, touch bool) *cdp.Page {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	b := cdp.Start(t, ctx, cdp.RequireChromium(t))
 	b.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 800, "deviceScaleFactor": 2, "mobile": true}, nil)

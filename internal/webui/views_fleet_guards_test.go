@@ -43,7 +43,7 @@ func TestFleetHeadlineShowsCost(t *testing.T) {
 		})
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
@@ -85,7 +85,7 @@ func TestFleetRunStageNoOrphanSeparator(t *testing.T) {
 			view.Store(&v)
 			srv := fleetShell(t, view)
 
-			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			browser := cdp.Start(t, ctx, chromeBin)
 			js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
@@ -132,7 +132,7 @@ func TestFleetL3SectionListsMembers(t *testing.T) {
 		})
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
@@ -163,7 +163,7 @@ func TestFleetRunStageNoSeparator(t *testing.T) {
 	served.Store(&view)
 	srv := fleetShell(t, &served)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/fleet")
@@ -198,7 +198,7 @@ func TestFleetHeadlineRendersCost(t *testing.T) {
 			})
 		})
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/fleet")

@@ -37,7 +37,7 @@ func TestWebShellControlSystem(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/now")
@@ -75,7 +75,7 @@ func TestSignedOutPageOffersSignIn(t *testing.T) {
 	f := &signedOutFixture{}
 	srv := f.start(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := cdp.Start(t, ctx, chromeBin)
 	b.Navigate(t, srv.URL+"/#/work")
@@ -241,7 +241,7 @@ func TestLiveRefetchIsDebounced(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/work")

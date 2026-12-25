@@ -138,7 +138,7 @@ failure for an unsupported contract version.
 ```json
 {
   "authority": "configured node agent",
-  "handshake": {"kind":"runtime","contract_version":"1.0","capabilities":[]},
+  "handshake": {"kind":"runtime","contract_version":"1.0","capabilities":[],"default_models":[{"model":"example-mid","effort":"medium","tier":"mid","cost":10}]},
   "invalid_handshake": {"kind":"runtime","contract_version":"99.0","capabilities":[]},
   "failure": "unsupported plugin contract version"
 }

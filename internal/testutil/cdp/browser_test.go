@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
-
-	"github.com/teuet/teuet/internal/testutil"
+	"time"
 )
 
 func drainIdleBrowsers() {
@@ -41,9 +43,7 @@ func TestBrowserIsReused(t *testing.T) {
 	before := startedCount.Load()
 
 	t.Run("first", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
-		defer cancel()
-		page := Start(t, ctx, bin)
+		page := Start(t, t.Context(), bin)
 		page.Navigate(t, srv.URL+"/")
 		page.Eval(t, `localStorage.setItem("owner", "alice"); document.cookie = "session=alice; path=/";`)
 		if got := page.EvalString(t, `localStorage.getItem("owner")`); got != "alice" {
@@ -60,9 +60,7 @@ func TestBrowserIsReused(t *testing.T) {
 	}
 
 	t.Run("second", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
-		defer cancel()
-		page := Start(t, ctx, bin)
+		page := Start(t, t.Context(), bin)
 		page.Navigate(t, srv.URL+"/")
 		if got := page.Eval(t, `localStorage.getItem("owner")`); got != nil {
 			t.Fatalf("second test saw leaked localStorage owner = %v, want nil", got)
@@ -162,9 +160,7 @@ func TestFailedBrowserIsNotReused(t *testing.T) {
 	}
 
 	t.Run("next", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
-		defer cancel()
-		page := Start(t, ctx, bin)
+		page := Start(t, t.Context(), bin)
 		if got := page.EvalInt(t, "1 + 1"); got != 2 {
 			t.Fatalf("eval 1+1 = %d, want 2", got)
 		}
@@ -182,12 +178,103 @@ func TestPageStaysUsableAfterNavigation(t *testing.T) {
 		_, _ = w.Write([]byte("<!doctype html><title>ok</title>"))
 	}))
 	defer srv.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
-	defer cancel()
-	page := Start(t, ctx, bin)
+	page := Start(t, t.Context(), bin)
 	page.Navigate(t, srv.URL+"/")
 	if _, exception := page.evaluate(t, `location.reload(), new Promise(() => {})`); exception == "" {
 		t.Fatal("the call survived the navigation")
 	}
 	page.Wait(t, `document.title === "ok"`)
+}
+
+func TestWaitTimeoutIsSingleBoundedLimit(t *testing.T) {
+	if WaitTimeout < 30*time.Second || WaitTimeout >= 2*time.Minute {
+		t.Fatalf("WaitTimeout = %s, want in [30s, 2m)", WaitTimeout)
+	}
+	if n := maxBrowsers(); n < 1 || n > maxConcurrentBrowsers {
+		t.Fatalf("maxBrowsers() = %d, want in [1, %d]", n, maxConcurrentBrowsers)
+	}
+}
+
+func TestBrowserFailureNamesStartupFailure(t *testing.T) {
+	badBin := filepath.Join(t.TempDir(), "fake-browser")
+	if err := os.WriteFile(badBin, []byte("#!/bin/sh\necho 'boom' >&2\nexit 17\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	ft := &probeTB{TB: t}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Start(ft, t.Context(), badBin)
+	}()
+	<-done
+	ft.runCleanups()
+
+	if !ft.Failed() {
+		t.Fatal("expected broken browser binary to fail Start")
+	}
+	msg := strings.Join(ft.logs, "\n")
+	if !strings.Contains(msg, "browser failed to start") {
+		t.Fatalf("startup failure did not name browser startup: %s", msg)
+	}
+	if strings.Contains(msg, "timed out waiting for") {
+		t.Fatalf("startup failure misreported as page timeout: %s", msg)
+	}
+}
+
+func TestBrowserFailureNamesBrowserDeath(t *testing.T) {
+	bin := RequireChromium(t)
+	drainIdleBrowsers()
+
+	ft := &probeTB{TB: t}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		page := Start(ft, t.Context(), bin)
+		_ = syscall.Kill(-page.proc.cmd.Process.Pid, syscall.SIGKILL)
+		page.Wait(ft, "false")
+	}()
+	<-done
+	ft.runCleanups()
+
+	if !ft.Failed() {
+		t.Fatal("expected killed browser to fail Wait")
+	}
+	msg := strings.Join(ft.logs, "\n")
+	if !strings.Contains(msg, "browser died") {
+		t.Fatalf("death failure did not name browser death: %s", msg)
+	}
+	if strings.Contains(msg, "timed out waiting for") {
+		t.Fatalf("death failure misreported as page timeout: %s", msg)
+	}
+}
+
+func TestWrongPageFailsWithoutBrowserBlame(t *testing.T) {
+	bin := RequireChromium(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("<!doctype html><title>wrong</title>"))
+	}))
+	defer srv.Close()
+
+	ft := &probeTB{TB: t}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		page := Start(ft, t.Context(), bin)
+		page.Navigate(ft, srv.URL+"/")
+		page.wait(ft, `document.title === "right"`, 150*time.Millisecond)
+	}()
+	<-done
+	ft.runCleanups()
+
+	if !ft.Failed() {
+		t.Fatal("expected wrong page condition to fail")
+	}
+	msg := strings.Join(ft.logs, "\n")
+	if !strings.Contains(msg, `timed out waiting for document.title === "right"`) {
+		t.Fatalf("wrong page failure missing expected message: %s", msg)
+	}
+	if strings.Contains(msg, "browser died") || strings.Contains(msg, "browser failed to start") {
+		t.Fatalf("wrong page blamed browser: %s", msg)
+	}
 }

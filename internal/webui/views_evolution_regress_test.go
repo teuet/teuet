@@ -4,7 +4,6 @@ import (
 	"context"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/testutil/cdp"
@@ -16,7 +15,7 @@ func TestEvolutionHumanOnlyParamsLayoutAndTrajectorySize(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	srv := insightsServer(t, func(int) domain.EfficiencyView { return domain.EfficiencyView{} })
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }

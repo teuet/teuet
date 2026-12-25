@@ -34,7 +34,7 @@ func (s *seqRelayedIDs) NewID() domain.ID {
 func TestActivityRelayedGoalsPageAndTakeBack(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 

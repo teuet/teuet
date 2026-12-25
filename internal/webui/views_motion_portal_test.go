@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/cdp"
 	"github.com/teuet/teuet/internal/webui"
 )
 
@@ -176,7 +177,7 @@ func TestPortalNeverShowsLoadingTextAndHonoursReducedMotion(t *testing.T) {
 					t.Fatalf("%dpx %s: live event refetched efficiency inside the minute (%d -> %d)", width, pg.route, before, got)
 				}
 			} else {
-				deadline := time.Now().Add(10 * time.Second)
+				deadline := time.Now().Add(cdp.WaitTimeout)
 				for p.hits[pg.view].Load() == before && time.Now().Before(deadline) {
 					time.Sleep(50 * time.Millisecond)
 				}

@@ -125,7 +125,7 @@ func TestListColumnsAlignAcrossRows(t *testing.T) {
 		var served atomic.Pointer[domain.NowView]
 		served.Store(&view)
 		srv := fleetShell(t, &served)
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		browser := cdp.Start(t, ctx, chromeBin)
 		for _, width := range []int{1280, 390} {
@@ -150,7 +150,7 @@ func TestListColumnsAlignAcrossRows(t *testing.T) {
 		var served atomic.Pointer[domain.TeamView]
 		served.Store(feedView(bulk, solo1, solo2))
 		srv := activityShell(t, &served)
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		browser := cdp.Start(t, ctx, chromeBin)
 		for _, width := range []int{1280, 390} {
@@ -204,7 +204,7 @@ func TestListColumnsAlignAcrossRows(t *testing.T) {
 	t.Run("insights_metric_tables", func(t *testing.T) {
 		chromeBin := cdp.RequireChromium(t)
 		srv := insightsServer(t, func(int) domain.EfficiencyView { return liveShapedEfficiency(newGovMockState().efficiency) })
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		browser := cdp.Start(t, ctx, chromeBin)
 		setViewport(t, browser, 1280, 900, false)

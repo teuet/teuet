@@ -27,7 +27,7 @@ func TestActivityEntriesReadAsSentencesWithoutDanglingWords(t *testing.T) {
 	var served atomic.Pointer[domain.TeamView]
 	served.Store(feedView(goal, findingActed, landed, approveLanded, bulkFinding, bulkApprove))
 	srv := activityShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Call(t, "Emulation.setTimezoneOverride", map[string]any{"timezoneId": "UTC"}, nil)
@@ -85,7 +85,7 @@ func TestActivityGroupedEntriesListTitles(t *testing.T) {
 	var served atomic.Pointer[domain.TeamView]
 	served.Store(feedView(bulk))
 	srv := activityShell(t, &served, board)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/activity")
@@ -157,7 +157,7 @@ func TestActivityOneGlyphPerKind(t *testing.T) {
 	var served atomic.Pointer[domain.TeamView]
 	served.Store(feedView(landed, approveLanded, goalAcceptance, approach, findingActed, findingDismissed, reject, approve, modify, park))
 	srv := activityShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/activity")
@@ -201,7 +201,7 @@ func TestActivityPhoneEntryTwoLinesWithLongTitles(t *testing.T) {
 	var served atomic.Pointer[domain.TeamView]
 	served.Store(feedView(d1, d2))
 	srv := activityShell(t, &served, board)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": true}, nil)

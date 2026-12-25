@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/testutil/cdp"
 	"github.com/teuet/teuet/internal/webui"
@@ -41,7 +40,7 @@ func TestSignedOutLoadHasNoConsoleNoise(t *testing.T) {
 	chromeBin := cdp.RequireChromium(t)
 	srv := noNoiseFixture{}.start(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := cdp.Start(t, ctx, chromeBin)
 	b.AllowBootstrap401(true)
@@ -63,7 +62,7 @@ func TestSignInDialogSingleDismiss(t *testing.T) {
 	f := &signedOutFixture{}
 	srv := f.start(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := cdp.Start(t, ctx, chromeBin)
 	b.Navigate(t, srv.URL+"/#/work")

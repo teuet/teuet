@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/cdp"
 )
 
 const (
@@ -61,7 +61,7 @@ func (p *detailPage) actNow(handle, id, name, opts string) {
 
 func (p *detailPage) waitPosts(f *detailFixture, n int) []detailPost {
 	p.t.Helper()
-	deadline := time.Now().Add(testutil.WaitTimeout)
+	deadline := time.Now().Add(cdp.WaitTimeout)
 	for time.Now().Before(deadline) {
 		if got := f.postsNow(); len(got) >= n {
 			return got

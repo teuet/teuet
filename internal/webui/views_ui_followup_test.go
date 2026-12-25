@@ -81,7 +81,7 @@ func TestFleetPhoneNoHorizontalScrollAndMinCellWidth(t *testing.T) {
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	setViewport(t, browser, 390, 800, true)
@@ -122,7 +122,7 @@ func TestFleetModelListFullyReachable(t *testing.T) {
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	setViewport(t, browser, 390, 800, true)
@@ -162,7 +162,7 @@ func TestFleetShowsNoRawInstanceIds(t *testing.T) {
 	srv := fleetShell(t, &served, func(mux *http.ServeMux) {
 		mux.HandleFunc("/api/v1/views/team", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, http.StatusOK, team) })
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/fleet")
@@ -207,7 +207,7 @@ func TestFleetHeadlineShowsCostFromTeamView(t *testing.T) {
 	srv := fleetShell(t, &served, func(mux *http.ServeMux) {
 		mux.HandleFunc("/api/v1/views/team", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, http.StatusOK, team) })
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/fleet")
@@ -237,7 +237,7 @@ func TestFleetRunStageHasNoLeadingSeparatorLive(t *testing.T) {
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/fleet")

@@ -795,7 +795,11 @@ func extractCodexLineType(line []byte) string {
 
 func main() {
 	hs := plugin.Handshake{
-		DefaultModel:    &domain.ModelCapability{Name: "gpt-6.2-sol", Tier: domain.TierMid},
+		DefaultModels: []plugin.DefaultModel{
+			{Model: "gpt-6.2-sol", Effort: "low", Tier: domain.TierLow, Cost: new(45.0)},
+			{Model: "gpt-6.2-sol", Effort: "medium", Tier: domain.TierMid, Cost: new(45.0)},
+			{Model: "gpt-6.3-astra", Effort: "high", Tier: domain.TierStrong, Cost: new(180.0)},
+		},
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
 		Capabilities:    []string{"codex", "session_capture", "sandbox_extra_writable", plugin.CapabilityStructuredOutput},

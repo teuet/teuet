@@ -52,6 +52,26 @@ func ValidateHandshake(h Handshake, expectedKind Kind) error {
 	if h.UsageScope != "" && h.UsageScope != domain.UsageScopeRun && h.UsageScope != domain.UsageScopeSession {
 		return fmt.Errorf("%w: unknown usage_scope %q", ErrBadHandshake, h.UsageScope)
 	}
+	if len(h.DefaultModels) > 0 {
+		seen := make(map[domain.ModelTier]bool, len(h.DefaultModels))
+		for _, d := range h.DefaultModels {
+			if strings.TrimSpace(d.Model) == "" {
+				return fmt.Errorf("%w: default_models entry requires a non-empty model", ErrBadHandshake)
+			}
+			switch d.Tier {
+			case domain.TierLow, domain.TierMid, domain.TierStrong:
+			default:
+				return fmt.Errorf("%w: default_models entry for %q has invalid tier %q", ErrBadHandshake, d.Model, d.Tier)
+			}
+			if seen[d.Tier] {
+				return fmt.Errorf("%w: duplicate default_models tier %q", ErrBadHandshake, d.Tier)
+			}
+			seen[d.Tier] = true
+			if d.Cost != nil && *d.Cost < 0 {
+				return fmt.Errorf("%w: default_models entry for %q has negative cost %v", ErrBadHandshake, d.Model, *d.Cost)
+			}
+		}
+	}
 	return nil
 }
 

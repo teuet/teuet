@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -23,9 +24,14 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/teuet/teuet/internal/testutil"
 )
+
+// WaitTimeout is the single limit for waiting on a page condition or CDP call.
+const WaitTimeout = 45 * time.Second
+
+// maxConcurrentBrowsers caps how many Chromium processes run at once in a test
+// binary so parallel tests do not starve a busy host.
+const maxConcurrentBrowsers = 4
 
 func RequireChromium(t testing.TB) string {
 	t.Helper()
@@ -73,25 +79,70 @@ type browserProcess struct {
 	profile  string
 	logPath  string
 	nextID   int
+	exited   chan struct{}
+	exitErr  error
 }
 
 var (
 	poolMu       sync.Mutex
 	idleBrowsers = map[string][]*browserProcess{}
 	startedCount atomic.Int64
+
+	slotsOnce    sync.Once
+	browserSlots chan struct{}
 )
 
-func acquireBrowser(t testing.TB, bin string) *browserProcess {
+func maxBrowsers() int {
+	n := min(runtime.GOMAXPROCS(0), maxConcurrentBrowsers)
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
+func acquireSlot(ctx context.Context) error {
+	slotsOnce.Do(func() {
+		browserSlots = make(chan struct{}, maxBrowsers())
+	})
+	select {
+	case browserSlots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func releaseSlot() {
+	<-browserSlots
+}
+
+func acquireBrowser(t testing.TB, ctx context.Context, bin string) *browserProcess {
 	t.Helper()
-	poolMu.Lock()
-	if list := idleBrowsers[bin]; len(list) > 0 {
+	if err := acquireSlot(ctx); err != nil {
+		t.Fatalf("browser failed to start: waiting for browser slot: %v", err)
+	}
+	for {
+		poolMu.Lock()
+		list := idleBrowsers[bin]
+		if len(list) == 0 {
+			poolMu.Unlock()
+			break
+		}
 		proc := list[len(list)-1]
 		idleBrowsers[bin] = list[:len(list)-1]
 		poolMu.Unlock()
+		if proc.hasExited() {
+			proc.kill(nil)
+			continue
+		}
 		return proc
 	}
-	poolMu.Unlock()
-	return startBrowser(t, bin)
+	proc, err := startBrowser(bin)
+	if err != nil {
+		releaseSlot()
+		t.Fatalf("browser failed to start (%s): %v", bin, err)
+	}
+	return proc
 }
 
 func releaseBrowser(proc *browserProcess) {
@@ -100,16 +151,17 @@ func releaseBrowser(proc *browserProcess) {
 	poolMu.Unlock()
 }
 
-func startBrowser(t testing.TB, bin string) *browserProcess {
-	t.Helper()
+func startBrowser(bin string) (*browserProcess, error) {
 	// Chrome reads NUL-delimited requests on fd 3 and writes responses on fd 4.
 	chromeRead, send, err := os.Pipe()
-	check(t, err)
+	if err != nil {
+		return nil, err
+	}
 	receive, chromeWrite, err := os.Pipe()
 	if err != nil {
 		_ = chromeRead.Close()
 		_ = send.Close()
-		t.Fatal(err)
+		return nil, err
 	}
 
 	profile, err := os.MkdirTemp("", "teuet-cdp-*")
@@ -118,7 +170,7 @@ func startBrowser(t testing.TB, bin string) *browserProcess {
 		_ = send.Close()
 		_ = receive.Close()
 		_ = chromeWrite.Close()
-		t.Fatal(err)
+		return nil, err
 	}
 	logPath := filepath.Join(profile, "chrome.log")
 	logFile, err := os.Create(logPath)
@@ -128,7 +180,7 @@ func startBrowser(t testing.TB, bin string) *browserProcess {
 		_ = receive.Close()
 		_ = chromeWrite.Close()
 		_ = os.RemoveAll(profile)
-		t.Fatal(err)
+		return nil, err
 	}
 
 	// Run Chromium under a shell leader in its own process group. When the test binary
@@ -156,7 +208,7 @@ func startBrowser(t testing.TB, bin string) *browserProcess {
 		_ = send.Close()
 		_ = receive.Close()
 		_ = os.RemoveAll(profile)
-		t.Fatal(err)
+		return nil, err
 	}
 	startedCount.Add(1)
 
@@ -171,7 +223,7 @@ func startBrowser(t testing.TB, bin string) *browserProcess {
 		}
 		return 0, nil, nil
 	})
-	return &browserProcess{
+	proc := &browserProcess{
 		bin:      bin,
 		cmd:      cmd,
 		in:       send,
@@ -179,14 +231,61 @@ func startBrowser(t testing.TB, bin string) *browserProcess {
 		messages: scan,
 		profile:  profile,
 		logPath:  logPath,
+		exited:   make(chan struct{}),
 	}
+	go func() {
+		proc.exitErr = cmd.Wait()
+		close(proc.exited)
+	}()
+	return proc, nil
+}
+
+func (b *browserProcess) hasExited() bool {
+	select {
+	case <-b.exited:
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *browserProcess) waitExit() (error, bool) {
+	select {
+	case <-b.exited:
+		return b.exitErr, true
+	case <-time.After(time.Second):
+		return nil, false
+	}
+}
+
+func formatExit(err error) string {
+	if err == nil {
+		return "exited with status 0"
+	}
+	return err.Error()
+}
+
+func (b *browserProcess) pipeError(method string, err error) error {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		if b.hasExited() {
+			return fmt.Errorf("browser died during CDP %s: %s", method, formatExit(b.exitErr))
+		}
+		return fmt.Errorf("browser did not respond to CDP %s within %s", method, WaitTimeout)
+	}
+	if exitErr, exited := b.waitExit(); exited {
+		return fmt.Errorf("browser died during CDP %s: %s", method, formatExit(exitErr))
+	}
+	if err != nil {
+		return fmt.Errorf("browser died during CDP %s: %w", method, err)
+	}
+	return fmt.Errorf("browser died during CDP %s: debugging pipe closed", method)
 }
 
 func (b *browserProcess) kill(t testing.TB) {
 	_ = b.in.Close()
 	_ = b.out.Close()
 	_ = syscall.Kill(-b.cmd.Process.Pid, syscall.SIGKILL)
-	_ = b.cmd.Wait()
+	<-b.exited
 	if t != nil && t.Failed() {
 		data, _ := os.ReadFile(b.logPath)
 		t.Logf("Chromium stderr:\n%s", data[max(0, len(data)-2500):])
@@ -217,7 +316,7 @@ func (b *browserProcess) roundTrip(ctx context.Context, session, method string, 
 	})
 	defer stop()
 
-	deadline := time.Now().Add(testutil.WaitTimeout)
+	deadline := time.Now().Add(WaitTimeout)
 	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
 		deadline = limit
 	}
@@ -231,7 +330,7 @@ func (b *browserProcess) roundTrip(ctx context.Context, session, method string, 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return err
+		return b.pipeError(method, err)
 	}
 	for b.messages.Scan() {
 		if len(b.messages.Bytes()) == 0 {
@@ -267,7 +366,7 @@ func (b *browserProcess) roundTrip(ctx context.Context, session, method string, 
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return fmt.Errorf("CDP %s ended before a response: %w", method, b.messages.Err())
+	return b.pipeError(method, b.messages.Err())
 }
 
 // Page is a single browser tab. Test actions are synchronous.
@@ -301,7 +400,7 @@ type netTiming struct {
 
 func Start(t testing.TB, ctx context.Context, bin string) *Page {
 	t.Helper()
-	proc := acquireBrowser(t, bin)
+	proc := acquireBrowser(t, ctx, bin)
 	page := &Page{ctx: ctx, proc: proc}
 	// Dispose the browser context as soon as ctx is cancelled (for example by a test's
 	// defer cancel() running before defer srv.Close()), so open SSE connections close
@@ -310,24 +409,31 @@ func Start(t testing.TB, ctx context.Context, bin string) *Page {
 	page.stopAfter = context.AfterFunc(ctx, page.onContextDone)
 	t.Cleanup(func() { page.close(t) })
 
+	startCall := func(method string, params map[string]any, result any) {
+		t.Helper()
+		if err := page.call(t, method, params, result); err != nil {
+			t.Fatalf("browser failed to start (%s): %v", bin, err)
+		}
+	}
+
 	var bc struct{ BrowserContextID string }
-	page.Call(t, "Target.createBrowserContext", nil, &bc)
+	startCall("Target.createBrowserContext", nil, &bc)
 	page.mu.Lock()
 	page.browserContext = bc.BrowserContextID
 	page.mu.Unlock()
 
 	var target struct{ TargetID string }
-	page.Call(t, "Target.createTarget", map[string]any{
+	startCall("Target.createTarget", map[string]any{
 		"url":              "about:blank",
 		"browserContextId": bc.BrowserContextID,
 	}, &target)
 	var session struct{ SessionID string }
-	page.Call(t, "Target.attachToTarget", map[string]any{"targetId": target.TargetID, "flatten": true}, &session)
+	startCall("Target.attachToTarget", map[string]any{"targetId": target.TargetID, "flatten": true}, &session)
 	page.session = session.SessionID
 	for _, method := range []string{"Runtime.enable", "Network.enable", "Log.enable"} {
-		page.Call(t, method, nil, nil)
+		startCall(method, nil, nil)
 	}
-	page.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{
+	startCall("Emulation.setDeviceMetricsOverride", map[string]any{
 		"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false,
 	}, nil)
 	return page
@@ -349,7 +455,7 @@ func (p *Page) onContextDone() {
 	if p.browserContext == "" {
 		return
 	}
-	disposeCtx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
+	disposeCtx, cancel := context.WithTimeout(context.Background(), WaitTimeout)
 	err := p.proc.roundTrip(disposeCtx, "", "Target.disposeBrowserContext", map[string]any{
 		"browserContextId": p.browserContext,
 	}, nil, nil)
@@ -375,12 +481,13 @@ func (p *Page) close(t testing.TB) {
 	if proc == nil {
 		return
 	}
-	if t.Failed() || broken || errors.Is(p.ctx.Err(), context.DeadlineExceeded) || bc == "" {
+	defer releaseSlot()
+	if t.Failed() || broken || errors.Is(p.ctx.Err(), context.DeadlineExceeded) || bc == "" || proc.hasExited() {
 		proc.kill(t)
 		return
 	}
 	if !disposed {
-		disposeCtx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
+		disposeCtx, cancel := context.WithTimeout(context.Background(), WaitTimeout)
 		err := proc.roundTrip(disposeCtx, "", "Target.disposeBrowserContext", map[string]any{
 			"browserContextId": bc,
 		}, nil, nil)
@@ -707,15 +814,27 @@ func (p *Page) EvalInt(t testing.TB, expr string) int {
 
 func (p *Page) Wait(t testing.TB, expr string) {
 	t.Helper()
-	deadline := time.Now().Add(testutil.WaitTimeout)
+	p.wait(t, expr, WaitTimeout)
+}
+
+func (p *Page) wait(t testing.TB, expr string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
 	var exception string
-	for time.Now().Before(deadline) {
+	for {
 		var value any
 		value, exception = p.evaluate(t, "Boolean("+expr+")")
 		if value == true {
 			return
 		}
-		time.Sleep(50 * time.Millisecond)
+		if !time.Now().Before(deadline) {
+			break
+		}
+		select {
+		case <-p.ctx.Done():
+			t.Fatal(p.ctx.Err())
+		case <-time.After(25 * time.Millisecond):
+		}
 	}
 	if exception != "" {
 		t.Fatalf("timed out waiting for %s: %s", expr, exception)

@@ -18,7 +18,7 @@ func TestInsightsEfficiencyRefreshAtMostPerMinuteLive(t *testing.T) {
 	chromeBin := cdp.RequireChromium(t)
 	srv, events, efficiencyRequests := insightsEfficiencyServer(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 

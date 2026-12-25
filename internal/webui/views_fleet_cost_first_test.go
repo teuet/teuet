@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/testutil/cdp"
@@ -47,7 +46,7 @@ func TestFleetCostOnFirstRender(t *testing.T) {
 						})
 					})
 				})
-				ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				browser := cdp.Start(t, ctx, chrome)
 				browser.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{

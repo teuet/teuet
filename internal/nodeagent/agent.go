@@ -154,6 +154,9 @@ type agent struct {
 	// against its pool's circuit retry_at, otherwise defaultRequalifyBackoff with
 	// exponential backoff on repeated failure.
 	failed map[string]*failedRuntime
+	// unusableModels tracks model profiles a vendor rejected with unknown_model per runtime
+	// so one unusable profile does not take the runtime's other profiles out of service.
+	unusableModels map[string]map[modelProfile]bool
 	// probeWakes tracks per-pool quota reset wakeups for probeLoop (SPEC §8.5).
 	probeWakes map[domain.ID]*poolProbeWake
 	probeSync  chan struct{}
@@ -561,19 +564,105 @@ func (a *agent) startQualified(ctx context.Context, spec RuntimeSpec) error {
 // qualifyAdapter runs the qualification probe suite on a started adapter. On a failure it
 // reports the failed pool, closes the adapter and returns the pool's circuit retry time, if any.
 func (a *agent) qualifyAdapter(ctx context.Context, spec RuntimeSpec, rt plugin.Runtime) (*time.Time, error) {
-	result, err := qualifyRuntime(ctx, a.host, rt, spec.probeRequest())
+	effective, dropped, result, err := qualifyWithFallback(ctx, a.host, rt, spec, a.unusableProfiles(spec.Name))
+	if len(dropped) > 0 {
+		a.markUnusableModels(spec.Name, dropped...)
+	}
 	if err == nil {
 		return nil, nil
 	}
 	var retryAt *time.Time
-	if a.client != nil && spec.PoolID != "" {
+	if a.client != nil && effective.PoolID != "" {
 		var perr error
-		if retryAt, perr = a.probeSpec(ctx, spec, rt, false, result.RuntimeError); perr != nil {
+		if retryAt, perr = a.probeSpec(ctx, effective, rt, false, result.RuntimeError); perr != nil {
 			err = errors.Join(err, perr)
 		}
 	}
 	_ = rt.Close()
 	return retryAt, err
+}
+
+func (a *agent) unusableProfiles(runtimeName string) map[modelProfile]bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return maps.Clone(a.unusableModels[runtimeName])
+}
+
+func (a *agent) effectiveSpec(spec RuntimeSpec, rt plugin.Runtime) RuntimeSpec {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.effectiveSpecLocked(spec, rt)
+}
+
+func (a *agent) effectiveSpecLocked(spec RuntimeSpec, rt plugin.Runtime) RuntimeSpec {
+	if rt != nil {
+		spec = applyDefaultModels(spec, rt.Handshake().DefaultModels)
+	}
+	for p := range a.unusableModels[spec.Name] {
+		spec = dropProfile(spec, p)
+	}
+	return spec
+}
+
+func (a *agent) markUnusableModels(runtimeName string, profiles ...modelProfile) {
+	if len(profiles) == 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.unusableModels == nil {
+		a.unusableModels = make(map[string]map[modelProfile]bool)
+	}
+	if a.unusableModels[runtimeName] == nil {
+		a.unusableModels[runtimeName] = make(map[modelProfile]bool)
+	}
+	for _, p := range profiles {
+		if p = normalizeProfile(p.model, p.effort); p.model != "" {
+			a.unusableModels[runtimeName][p] = true
+		}
+	}
+}
+
+func (a *agent) clearUnusableModels(runtimeName string) {
+	a.mu.Lock()
+	delete(a.unusableModels, runtimeName)
+	a.mu.Unlock()
+}
+
+func (a *agent) dropUnusableModel(ctx context.Context, runtimeName string, p modelProfile, rt plugin.Runtime) {
+	p = normalizeProfile(p.model, p.effort)
+	if p.model == "" {
+		return
+	}
+	a.mu.Lock()
+	spec, ok := a.specs[runtimeName]
+	if !ok {
+		a.mu.Unlock()
+		return
+	}
+	before := a.effectiveSpecLocked(spec, rt)
+	present := slices.Contains(before.Models, p.model)
+	if p.effort != "" {
+		present = slices.Contains(before.modelProfiles(), p)
+	}
+	if !present {
+		a.mu.Unlock()
+		return
+	}
+	if a.unusableModels == nil {
+		a.unusableModels = make(map[string]map[modelProfile]bool)
+	}
+	if a.unusableModels[runtimeName] == nil {
+		a.unusableModels[runtimeName] = make(map[modelProfile]bool)
+	}
+	a.unusableModels[runtimeName][p] = true
+	effective := a.effectiveSpecLocked(spec, rt)
+	a.mu.Unlock()
+
+	if a.client != nil && effective.PoolID != "" {
+		defer a.guardPool(effective.PoolID)()
+		_, _ = a.probeSpec(ctx, effective, rt, true, nil)
+	}
 }
 
 // configuredLocked reports whether the running configuration still starts spec's adapter, which
@@ -710,20 +799,32 @@ func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runti
 }
 
 func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSpec, rt plugin.Runtime, qualified bool, failure *plugin.RuntimeError) (*time.Time, error) {
+	spec = a.effectiveSpec(spec, rt)
 	var resp plugin.ProbeResponse
 	var probeErr error
 	if failure != nil && failure.Class == plugin.ErrorQuota {
 		resp = plugin.ProbeResponse{Error: failure, RemainingPercent: new(0.0), ResetsAt: failure.RetryAt}
 	} else if rt != nil {
-		probe := spec.probeRequest()
-		resp, probeErr = rt.Probe(probeCtx, probe)
-		if probeErr == nil && !resp.OK && resp.Error != nil && resp.Error.Class == plugin.ErrorAuth {
-			// SPEC §8.1: before the kernel ever sees this auth failure, try the adapter's
-			// own non-interactive login. If it recovers on its own, re-probe and report
-			// that instead, so no device-login Ask is ever opened.
-			if a.recoverAuthFailure(probeCtx, rt, nil, spec.PoolID) {
-				resp, probeErr = rt.Probe(probeCtx, probe)
+		for {
+			probe := spec.probeRequest()
+			resp, probeErr = rt.Probe(probeCtx, probe)
+			if probeErr == nil && !resp.OK && resp.Error != nil && resp.Error.Class == plugin.ErrorAuth {
+				// SPEC §8.1: before the kernel ever sees this auth failure, try the adapter's
+				// own non-interactive login. If it recovers on its own, re-probe and report
+				// that instead, so no device-login Ask is ever opened.
+				if a.recoverAuthFailure(probeCtx, rt, nil, spec.PoolID) {
+					resp, probeErr = rt.Probe(probeCtx, probe)
+				}
 			}
+			if probeErr == nil && !resp.OK && resp.Error != nil && resp.Error.Class == plugin.ErrorUnknownModel && probe.Model != "" {
+				p := normalizeProfile(probe.Model, probe.Effort)
+				a.markUnusableModels(spec.Name, p)
+				spec = dropProfile(spec, p)
+				if len(spec.Models) > 0 {
+					continue
+				}
+			}
+			break
 		}
 		if probeCtx.Err() != nil {
 			probeErr = probeCtx.Err()
@@ -2073,6 +2174,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			// circuit and the next run routed to it, not this receipt.
 			if rtErr.Class == plugin.ErrorAuth {
 				a.recoverAuthFailure(ctx, rt, env, poolID)
+			}
+			if rtErr.Class == plugin.ErrorUnknownModel && startReq.Model != "" {
+				a.dropUnusableModel(ctx, run.Runtime, modelProfile{model: startReq.Model, effort: startReq.Effort}, rt)
 			}
 		case execErr != nil:
 			failReceipt(&receipt, plugin.ErrorEnvironment, "%s", execErr.Error())

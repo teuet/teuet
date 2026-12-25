@@ -186,7 +186,11 @@ func grokProgress(kind, status, id, tool, command string) (text string, opened, 
 
 func main() {
 	hs := plugin.Handshake{
-		DefaultModel:    &domain.ModelCapability{Name: "grok-4.7-build-fast", Tier: domain.TierMid},
+		DefaultModels: []plugin.DefaultModel{
+			{Model: "grok-4.7", Effort: "low", Tier: domain.TierLow, Cost: new(73.0)},
+			{Model: "grok-4.7", Effort: "medium", Tier: domain.TierMid, Cost: new(73.0)},
+			{Model: "grok-4.7", Effort: "xhigh", Tier: domain.TierStrong, Cost: new(73.0)},
+		},
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
 		Capabilities:    []string{"grok", "session_assign", "sandbox_extra_writable", "stream_usage"},
