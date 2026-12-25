@@ -12,6 +12,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - With `isolate_user_config`, runs with agy no longer load the owner's instructions, skills, extensions and MCP servers; sign-in and saved sessions stay usable.
 - When a required check was wrong and is repaired, `rerun_check` on the question about it checks the delivered commit again without a worker. A correction that ends without a new commit does so by itself, once per commit.
 - The reminder about a cheaper worker model compares the median cost of finished items, rework and review included, and only items under the same policy version. The first-pass rate no longer decides.
+- The attention list of your supervisor says in one line per runtime which items it restricted to a runtime without quota while another could take them, with the commands that lift this. Restrictions a person made are left out.
 
 ## [0.5.0] - 2026-12-25
 

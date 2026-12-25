@@ -3,11 +3,15 @@ package kernel
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/broker"
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -27,8 +31,14 @@ func (s *service) AttentionView(ctx context.Context, actor domain.Principal, own
 		if err != nil {
 			return domain.AttentionView{}, err
 		}
-		view := buildAttentionView(w, cmp.Or(owner, actor.ID))
+		member := cmp.Or(owner, actor.ID)
+		view := buildAttentionView(w, member)
 		view.Reminders = modelCostReminders(pools, at)
+		stuck, err := s.stuckRuntimeReminders(ctx, r, w, pools, member)
+		if err != nil {
+			return domain.AttentionView{}, err
+		}
+		view.Reminders = append(view.Reminders, stuck...)
 		if reminder := cheaperProfileReminder(w, profileDeclaredCosts(pools)); reminder != "" {
 			view.Reminders = append(view.Reminders, reminder)
 		}
@@ -148,6 +158,102 @@ func modelCostReminders(pools []domain.PoolSnapshot, at time.Time) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// stuckRuntimeReminders gives one line to each runtime without quota that the supervisor of member
+// restricted unfinished items to while another runtime could take them (SPEC §4.3).
+func (s *service) stuckRuntimeReminders(ctx context.Context, r store.Reader, w workFacts, pools []domain.PoolSnapshot, member domain.ID) ([]string, error) {
+	nodes, err := r.Nodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	retired, err := retiredNodes(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	pools = s.cfg.Broker.Snapshot(activeNodePools(pools, retired), w.asOf)
+	probes, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventPoolProbeRecorded, domain.EventPoolCircuitClosed}})
+	if err != nil {
+		return nil, err
+	}
+	quotaFailures := map[domain.ID]bool{}
+	for _, row := range probes {
+		// Bookkeeping and probes with no new diagnosis leave the circuit's cause in place.
+		if row.Kind == domain.EventPoolCircuitClosed {
+			delete(quotaFailures, row.EntityID)
+		} else if row.Detail.ReasonCode != "" {
+			quotaFailures[row.EntityID] = broker.IsQuotaClass(row.Detail.ReasonCode)
+		}
+	}
+	working := map[domain.ID]bool{}
+	for _, run := range w.runs {
+		if run.DossierID != nil && run.Role == domain.RunWorker && run.EndedAt == nil && run.LeaseEpoch > 0 {
+			working[*run.DossierID] = true
+		}
+	}
+	commands := map[string][]string{}
+	for _, d := range w.dossiers {
+		if d.Owner != member || d.FoldedInto != nil || working[d.ID] || !dispatch.WorkerStateReady(d) {
+			continue
+		}
+		runtime, rest := dispatch.StuckRuntime(d, nodes, pools, w.runs, quotaFailures, w.asOf)
+		if runtime == "" {
+			continue
+		}
+		if ours, err := routedBySupervisor(ctx, r, w.rows, d); err != nil {
+			return nil, err
+		} else if !ours {
+			continue
+		}
+		commands[runtime] = append(commands[runtime], fmt.Sprintf("teuet route %s %s",
+			cmp.Or(d.Handle.Handle, string(d.ID)), cmp.Or(strings.Join(rest, " "), "none")))
+	}
+	var out []string
+	for _, runtime := range slices.Sorted(maps.Keys(commands)) {
+		out = append(out, fmt.Sprintf("%s has no quota and another runtime could take the items restricted to it (%d): %s",
+			runtime, len(commands[runtime]), strings.Join(commands[runtime], "; ")))
+	}
+	return out, nil
+}
+
+// routedBySupervisor reports whether the events of d show that its supervisor wrote every present
+// routing entry except preferences, and no person wrote or repeated one, even through a relay.
+func routedBySupervisor(ctx context.Context, r store.Reader, rows []domain.AuditRow, d domain.Dossier) (bool, error) {
+	steers, err := r.Steers(ctx, d.ID)
+	if err != nil {
+		return false, err
+	}
+	supervisor := func(row domain.AuditRow) bool {
+		return row.Detail.BySupervisor || row.Actor.Kind == domain.PrincipalL3 && !slices.ContainsFunc(steers, func(st domain.Steer) bool {
+			return st.OnBehalfOf != nil && slices.Contains(row.Detail.RelatedIDs, st.ID)
+		})
+	}
+	ours := make(map[string]bool)
+	for _, row := range rows {
+		if row.DossierID == nil || *row.DossierID != d.ID {
+			continue
+		}
+		if row.Kind == domain.EventDossierCreated {
+			for _, entry := range d.RequiredCapabilities {
+				ours[entry] = supervisor(row)
+			}
+		}
+		for _, change := range row.Detail.Changes {
+			if change.Field != "required_capabilities" {
+				continue
+			}
+			var before, after []string
+			if json.Unmarshal(change.Before, &before) != nil || json.Unmarshal(change.After, &after) != nil {
+				return false, nil
+			}
+			for _, entry := range after {
+				ours[entry] = supervisor(row) && (ours[entry] || !slices.Contains(before, entry))
+			}
+		}
+	}
+	return !slices.ContainsFunc(d.RequiredCapabilities, func(entry string) bool {
+		return !strings.HasPrefix(entry, "prefer:") && !ours[entry]
+	}), nil
 }
 
 // itemCost is what the worker and reviewer runs of one item cost under one policy version.

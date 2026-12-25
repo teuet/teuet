@@ -99,7 +99,7 @@ Exactly five core objects exist. Adding a sixth REQUIRES removing one (§15).
 | `depends_on` | []ref<Dossier> | DAG; MAY cross KRs, Os and repositories; see below. |
 | `repo_targets` | []{repo_id, branch?, paths_hint?, place?, publishes?} | One or more repositories, or none; see below. |
 | `min_model_tier` | enum{low, mid, high, strong}? | Floor for the worker's model tier (§4.3). |
-| `required_capabilities` | []string | Hard filter (§4.3): a node capability, a runtime (`codex`), a runtime and model (`codex/gpt-6.2-sol`), or either runtime form after `not:`. A list that contradicts itself or has an empty part is refused. |
+| `required_capabilities` | []string | Hard filter (§4.3): a node capability, `codex`, `codex/gpt-6.2-sol`, or either runtime form after `not:`. A list with a contradiction or an empty part is refused. |
 | `state` | enum{open, running, delivered, confirmed, parked, cancelled} | §3. |
 | `waiting_on` | enum{none, deps, node, quota, budget, l2, l3, human, time, external}? | See below. |
 | `attempts`, `rework_count` | []Attempt, int | §4.6; the count holds only failures that consume budget (§4.5). |
@@ -396,27 +396,27 @@ L0 considers ready items in order across the fleet and counts live leases and ea
 | Eligibility | Item state, open Ask, dependencies for this role, paused KR, data policy, node acceptance (§9.3), capabilities, named runtime or model, exclusions, quota (§8.5), limits (§7.3), token and wall caps, tier floor |
 | Continuity | Runtime, model and effort of `resume_run_id` when eligible and available at the requested strength, subject to the vendor rule |
 | Ranking, in order | Other vendor than the author's for reviews and audits, nearest tier, work tag, predecessor node, then its runtime (§8.7), avoid failed pool then failed node. Below `min_runs_for_auto_routing` lower cost then higher tier if all have a cost, otherwise nearest tier. Then health, more tag matches, exploration, score, remaining units, pool, node, model |
-| Start | The first eligible choice with room, skipping full machines. A better account that returns soon (§8.5) can hold this run. Later items go on |
+| Start | The first eligible choice with room. A better account that returns soon (§8.5) can hold this run. Later items go on |
 
-The same decision explains each wait on the item and in Now: the account and its known return, an alternative agent, machine memory, a limit and its setter, or no machine online. An open Ask takes precedence.
+The same decision explains each wait on the item and in Now: account and known return, alternative agent, machine memory, limit and setter, or no machine online. An open Ask takes precedence.
 
-**Vendor rule.** A pool's `vendor` defaults to its runtime name. The author is the first run that linked the delivery hash (a worker, or a reviewer with its repair), judged by its pool, or by its runtime name if the pool is gone. An unknown author restricts nothing.
+**Vendor rule.** A pool's `vendor` defaults to its runtime name. The author is the first run that linked the delivery hash (a worker, or a reviewer with its repair), judged by its pool, or its runtime name once that is gone. An unknown author restricts nothing.
 - While another vendor is eligible, the author's waits `other_vendor_wait_minutes` (missing or 0: the default, which is fixed for sample reviews). With **-1** only a different declared vendor qualifies, even if none is registered; other negative values are invalid. `teuet autonomy set --other-vendor-wait` changes it, also for queued runs.
 - A held review shows `waiting_on=node` and the author's vendor; a held audit leaves the item free. A review by the author's vendor is `session_only`, shown as "same vendor as the author".
 
 **Named runtimes and models** (`required_capabilities`). An unknown runtime is refused with the existing names.
 - `runtime`: workers use only its pools; other roles ignore it.
-- `runtime/model`: the name goes unchanged to any eligible pool of the runtime, listed or not, and wins over the tier and `min_model_tier`. An unlisted model shows tier and cost as unavailable (K7).
+- `runtime/model`: the name goes unchanged to any eligible pool, listed or not, and wins over the tier and `min_model_tier`. An unlisted model shows tier and cost as unavailable (K7).
 - `prefer:` only ranks, once the runtime's first check on a node ended; `teuet do --runtime` writes it for a bare runtime.
 - `not:` keeps every worker, reviewer, auditor and shadow off that runtime or model (not its vendor). A coordinator takes only pools that none of its items exclude; a proposer omits such items.
 
 A pool whose quota is read for one model family refuses another by name with a working alternative. A model the vendor refuses (`unknown_model`) holds the item with an `unknown_model:` Ask to whoever named it, with the vendor's words, until the routing changes, without retry or L2. A runtime whose vendor's platform refused the item in a role (§8.5) is avoided for that role across goal revisions, except for coordinators.
 
-**Runs without a model.** Verifier and merge runs use no pool and record no routing observation. Any live node that passes data policy, node acceptance and capabilities takes them, also while its pools are out of quota.
+**Runs without a model.** Verifier and merge runs use no pool and record no routing observation. Any live node that passes data policy, node acceptance and capabilities takes them, also without quota.
 
 **What a lease names.** Only the item's repositories with a checkout; for an item without one, reviewer and verifier get the bundle hash and its paths. A node reads an artifact from its own store, then once from `GET /node/artifacts/{sha256}`, and checks the hash. L0 allows that only while the node holds a live lease on an item linked to it, or on a direct dependent of the item that delivered it in a bundle. An artifact its store does not take goes to the ledger's; failure of both is an `environment` failure.
 
-**Tiers.** A runtime spec takes an optional `vendor`, a `reserve` percentage (0 to 100, default 0, §8.5), and models by name or with `name`, `tier` (default mid), `efforts`, `tags` and `cost`. An effort has a `score` or hand-set `tier` (neither: low) and an optional `cost` (default: its model's). The node derives scored tiers from the runtime's increasing `tier_lines` (low, mid, high, strong), drops efforts below low, and gives the model its highest remaining tier; one left without efforts is low and does only `rebase` work. Owners may add `source` and `date`. Node doctor shows dominated profiles, Attention does not; both show missing costs and declarations over 30 days old.
+**Tiers.** A runtime spec takes an optional `vendor`, a `reserve` percentage (0 to 100, default 0, §8.5), and models by name or with `name`, `tier` (default mid), `efforts`, `tags` and `cost`. An effort has a `score` or hand-set `tier` (neither: low) and an optional `cost` (default: its model's). The node derives scored tiers from the runtime's increasing `tier_lines` (low, mid, high, strong), drops efforts below low, and gives the model its highest remaining tier; one left without efforts is low and does only `rebase` work. Owners may add `source` and `date`. Only node doctor shows dominated profiles; Attention also shows missing costs and declarations over 30 days old.
 
 | Run | Target tier |
 |---|---|
@@ -424,9 +424,9 @@ A pool whose quota is read for one model family refuses another by name with a w
 | Reviewer | Mid; high when `DeriveRisk` says `irreversible`, or when a delivery that a reviewer approved on this goal later failed a required, scoped, combined or post-merge check |
 | Coordinator, auditor, proposer | Mid |
 
-If no profile meets the target, the highest available tier at or above the floor is used; without one the item waits on node with `filter_model_tier` and the offered models. Mechanical rebases add the work tag `rebase` and alone use `rebase`-only models.
+If none meets the target, the highest tier at or above the floor is used; without one the item waits on node with `filter_model_tier` and the offered models. Mechanical rebases add the work tag `rebase` and alone use `rebase`-only models.
 
-**Comparison of workers.** Attention shows L3 at most one pair of worker profiles (first delivery) by median cost of confirmed items of one complexity: tokens times declared cost over all worker and reviewer runs, all known. Only items wholly under one policy version count, the newest with at least 20 for both. Dispatch ignores it.
+**Hints for L3.** Attention shows at most one pair of worker profiles (first delivery) by median cost of confirmed items of one complexity: tokens times declared cost over all worker and reviewer runs, all known. Only items wholly under one policy version count, the newest with at least 20 for both. Also one line per runtime without quota for unfinished items L3, not a person, restricted to it and another could take, with commands to lift this. Dispatch ignores both.
 
 **Learned routing.** With `learned_routing` (§9.10) on, a bucket (complexity, task type, repo tags, role) that reaches `min_runs_for_auto_routing` ranks by first-attempt acceptance less normalized cost, seeded by run ID. While off, observations are recorded, no version is published or rolled back, and the static order holds.
 
