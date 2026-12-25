@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -236,6 +237,16 @@ func (a *agyAdapter) Resume(ctx context.Context, req plugin.StartRequest, emit f
 func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []string, emit func(plugin.Event) error) error {
 	bin := a.cli.ResolveBinary(req.Env)
 	env := plugin.MergeEnv(nil, req.Env)
+	if runtimecli.IsolateUserConfig(req.Env) {
+		dir, cleanup, err := runtimecli.IsolatedAgyDir(req.Env["TMPDIR"], cmp.Or(req.Env["HOME"], os.Getenv("HOME")))
+		if err != nil {
+			return agyEmitExit(emit, 1, agyEnvironmentError(err.Error()))
+		}
+		defer cleanup()
+		// --gemini_dir is not in agy's help; HOME stays, so commands keep the owner's tools. A
+		// shared server would outlive the directory.
+		args = append([]string{"--gemini_dir", dir, "--no-server"}, args...)
+	}
 
 	var terminal, sessionEmitted bool
 	var failures, codes, streamOut, fragments strings.Builder

@@ -133,6 +133,14 @@ The adapter captures `conversation_id` from the stream and reads the terminal
 process list. It starts with “Your shell may start outside your working directory:
 run `cd <cwd>` before any command.” This applies to start and resume.
 
+With `isolate_user_config` the adapter puts `--gemini_dir <private-dir> --no-server`
+first. The flag is not in agy's help (checked with 1.6.4); it replaces `~/.gemini`,
+and with it the owner's `GEMINI.md`, rules, skills, extensions and MCP servers, also
+those in `~/.agents`. The private directory has a copy of the sign-in and of agy's
+`settings.json`, and links to the saved sessions, so it can resume any of them. It
+goes with the run. What is left: agy's own built-in skills are still offered, and its
+settings such as permissions and custom models still apply.
+
 Agy 1.5 nests the terminal row's status, response text, and usage under a
 `"result"` object instead of reporting them at the top level, e.g.:
 
