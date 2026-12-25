@@ -305,9 +305,45 @@ func New(
 		a.hostL3.waitNews = l3.wait
 		a.hostL3.statusLines = l3.statusLines
 		a.hostL3.sessionStatus = func(ctx context.Context) string { return claudeSessionStatus(ctx, cfg.HostL3.Member) }
+		a.hostL3.loadCacheRatio = func(ctx context.Context) (*float64, *float64) {
+			// The ratio comes from the vendor whose session claudeContextProbe reads,
+			// whatever host_l3.runtime is named (SPEC §7.8).
+			return runtimeCacheWriteReadRatio(ctx, host, "claude")
+		}
 		a.hostL3.proof = rand.Text() + rand.Text()
 	}
 	return a
+}
+
+// runtimeCacheWriteReadRatio reads the vendor's cache write-to-read cost ratios (default/5m and
+// optional 1h) from the vendor's runtime adapter handshake, returning nils when unavailable (SPEC §7.8).
+func runtimeCacheWriteReadRatio(ctx context.Context, host plugin.Host, vendor string) (*float64, *float64) {
+	if host == nil || strings.TrimSpace(vendor) == "" {
+		return nil, nil
+	}
+	name := "teuet-runtime-" + vendor
+	var cmd string
+	if exe, err := os.Executable(); err == nil {
+		cand := filepath.Join(filepath.Dir(exe), name)
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			cmd = cand
+		}
+	}
+	if cmd == "" {
+		var err error
+		if cmd, err = exec.LookPath(name); err != nil {
+			return nil, nil
+		}
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	rt, err := host.StartRuntime(probeCtx, cmd)
+	if err != nil {
+		return nil, nil
+	}
+	hs := rt.Handshake()
+	_ = rt.Close()
+	return hs.CacheWriteReadRatio, hs.CacheWriteReadRatio1h
 }
 
 // l3CLI runs this node's own `teuet` commands for the hosted member (SPEC §7.8) rather than

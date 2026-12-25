@@ -6,6 +6,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Hosted supervisors compact only at a safe point when it pays.** Compaction (and `rotate`) now requires an idle session after a `--ready` journal save (valid only until the session works again, with no reminder code) and cache-read payback reckoned from usage and the runtime adapter's `cache_write_read_ratio`, with the 12% nearly-full warning as the only exception. The 35% soft threshold and `host_l3.context_remind_tokens` are removed: delete `context_remind_tokens` from `host_l3` in `node.json` when upgrading (configurations that still hold it are refused).
 - **The reason you give with `continue` or `reject` stands over the goal.** The author and the reviewer both get it among the words said after the goal, so a review no longer rejects work for following it.
 - **A supervisor cannot pass its own report.** Its approval replaces the review of a report only when L0 recorded that a node started the run that delivered it, in a session other than the supervisor's; otherwise the review stays and `teuet approve` says why.
 - Plain required checks now reuse recorded passes in the combined test before a merge and across the post-merge check on the same tree.

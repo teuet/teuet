@@ -45,8 +45,6 @@ func HostL3Backoff(n int) time.Duration {
 }
 
 const (
-	// HostL3SoftRotateThresholdPct is the inclusive soft threshold for context left.
-	HostL3SoftRotateThresholdPct = 35.0
 	// HostL3HardRotateThresholdPct is the inclusive hard threshold for context left.
 	HostL3HardRotateThresholdPct = 12.0
 	// HostL3CompactFallbackDelay gives a hard-threshold compact wake time to take effect.

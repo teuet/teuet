@@ -73,6 +73,12 @@ type Handshake struct {
 	Deliveries []string `json:"deliveries,omitempty"`
 	// UsageScope declares whether a runtime adapter reports per-run or cumulative session totals.
 	UsageScope domain.UsageScope `json:"usage_scope,omitempty"`
+	// CacheWriteReadRatio is how many times dearer writing to the prompt cache is than reading
+	// from it for this vendor (default/5-minute write); omitted when unknown.
+	CacheWriteReadRatio *float64 `json:"cache_write_read_ratio,omitempty"`
+	// CacheWriteReadRatio1h is the ratio for 1-hour ephemeral cache writes when the vendor
+	// distinguishes them from the default write tier; omitted when unused or unknown.
+	CacheWriteReadRatio1h *float64 `json:"cache_write_read_ratio_1h,omitempty"`
 	// InstructionSurfaceDigest and InstructionSurfaceFiles are an optional report, computed
 	// once at adapter startup from local process state only (never a request field), of the
 	// digest and file list — never contents — of the node owner's user-level instructions,

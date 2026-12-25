@@ -637,10 +637,12 @@ func main() {
 			{Model: "sonnet", Effort: "medium", Tier: domain.TierMid, Cost: new(45.0)},
 			{Model: "opus", Effort: "medium", Tier: domain.TierStrong, Cost: new(90.0)},
 		},
-		Kind:            plugin.KindRuntime,
-		ContractVersion: plugin.ContractVersion,
-		Capabilities:    []string{"claude", "session_assign", "stream_usage", plugin.CapabilityStructuredOutput},
-		UsageScope:      domain.UsageScopeRun,
+		Kind:                  plugin.KindRuntime,
+		ContractVersion:       plugin.ContractVersion,
+		Capabilities:          []string{"claude", "session_assign", "stream_usage", plugin.CapabilityStructuredOutput},
+		UsageScope:            domain.UsageScopeRun,
+		CacheWriteReadRatio:   new(12.5),
+		CacheWriteReadRatio1h: new(20.0),
 	}
 	hs.InstructionSurfaceDigest, hs.InstructionSurfaceFiles = runtimecli.InstructionSurfaceDigest(claudeInstructionSurfaceRoots())
 	if err := plugin.ServeRuntime(context.Background(), os.Stdin, os.Stdout, hs, newAdapter()); err != nil {

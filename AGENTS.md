@@ -48,7 +48,7 @@ On takeover or restart, read this file in full from the current base. Check owne
 
 Keep transient state in the journal, one page rewritten in place: what is true, what is blocked, what comes next, with the reason and evidence of each decision. When a correction applies to future changes, update the relevant instruction or specification and add a regression check where practical.
 
-**Keep one session.** A supervisor compacts and does not rotate; a fresh session is the fallback for a broken one. At a natural boundary, or when about a third of the context is left, review progress against the goals, update the journal and any lasting rule, compact, then reread this file and the journal.
+**Keep one session.** A supervisor compacts and does not rotate; a fresh session is the fallback for a broken one. At a natural boundary with nothing unfinished, review progress against the goals, update the journal and any lasting rule, save the journal as ready so the host can compact when it pays, then reread this file and the journal.
 
 ## Convergence
 

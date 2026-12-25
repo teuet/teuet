@@ -168,9 +168,7 @@ same for a service and for a node started by a script.
 
 ## Use teuet from your agent
 See [Run an L3 supervisor](L3.md) for hosted and standalone supervision.
-A hosted supervisor is asked to compact when 35 percent of its context is left.
-For a large `context_window`, set `context_remind_tokens` beside it in `host_l3`
-to ask earlier, at that number of tokens; 250000 is a good value.
+A hosted supervisor compacts only at a ready journal save when it pays on cache cost, or after a new ready save when context is nearly full.
 
 A desktop or IDE agent (Claude Code, Codex, Antigravity, or any MCP client)
 can act as this node directly, instead of `teuet node run` polling in the

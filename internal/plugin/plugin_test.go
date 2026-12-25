@@ -162,6 +162,33 @@ func TestValidateHandshake(t *testing.T) {
 			expectedKind: KindRuntime,
 			wantErr:      ErrBadHandshake,
 		},
+		{
+			name: "cache write read ratio positive",
+			hs: Handshake{
+				Kind: KindRuntime, ContractVersion: "1.0",
+				CacheWriteReadRatio:   new(12.5),
+				CacheWriteReadRatio1h: new(20.0),
+			},
+			expectedKind: KindRuntime,
+		},
+		{
+			name: "cache write read ratio non-positive",
+			hs: Handshake{
+				Kind: KindRuntime, ContractVersion: "1.0",
+				CacheWriteReadRatio: new(0.0),
+			},
+			expectedKind: KindRuntime,
+			wantErr:      ErrBadHandshake,
+		},
+		{
+			name: "cache write read ratio 1h non-positive",
+			hs: Handshake{
+				Kind: KindRuntime, ContractVersion: "1.0",
+				CacheWriteReadRatio1h: new(-1.0),
+			},
+			expectedKind: KindRuntime,
+			wantErr:      ErrBadHandshake,
+		},
 	}
 
 	for _, tc := range tests {

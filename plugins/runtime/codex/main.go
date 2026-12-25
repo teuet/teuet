@@ -800,10 +800,11 @@ func main() {
 			{Model: "gpt-6.2-sol", Effort: "medium", Tier: domain.TierMid, Cost: new(45.0)},
 			{Model: "gpt-6.3-astra", Effort: "high", Tier: domain.TierStrong, Cost: new(180.0)},
 		},
-		Kind:            plugin.KindRuntime,
-		ContractVersion: plugin.ContractVersion,
-		Capabilities:    []string{"codex", "session_capture", "sandbox_extra_writable", plugin.CapabilityStructuredOutput},
-		UsageScope:      domain.UsageScopeSession,
+		Kind:                plugin.KindRuntime,
+		ContractVersion:     plugin.ContractVersion,
+		Capabilities:        []string{"codex", "session_capture", "sandbox_extra_writable", plugin.CapabilityStructuredOutput},
+		UsageScope:          domain.UsageScopeSession,
+		CacheWriteReadRatio: new(10.0),
 	}
 	hs.InstructionSurfaceDigest, hs.InstructionSurfaceFiles = runtimecli.InstructionSurfaceDigest(codexInstructionSurfaceRoots(runtimecli.CodexHome(nil)))
 	if err := plugin.ServeRuntime(context.Background(), os.Stdin, os.Stdout, hs, newAdapter()); err != nil {

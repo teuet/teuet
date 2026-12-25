@@ -191,10 +191,11 @@ func main() {
 			{Model: "grok-4.7", Effort: "medium", Tier: domain.TierMid, Cost: new(73.0)},
 			{Model: "grok-4.7", Effort: "xhigh", Tier: domain.TierStrong, Cost: new(73.0)},
 		},
-		Kind:            plugin.KindRuntime,
-		ContractVersion: plugin.ContractVersion,
-		Capabilities:    []string{"grok", "session_assign", "sandbox_extra_writable", "stream_usage"},
-		UsageScope:      domain.UsageScopeRun,
+		Kind:                plugin.KindRuntime,
+		ContractVersion:     plugin.ContractVersion,
+		Capabilities:        []string{"grok", "session_assign", "sandbox_extra_writable", "stream_usage"},
+		UsageScope:          domain.UsageScopeRun,
+		CacheWriteReadRatio: new(4.0),
 	}
 	adapter := &grokAdapter{cli: runtimecli.CLI{Name: "grok"}, newID: runtimecli.NewUUIDv4}
 	if err := plugin.ServeRuntime(context.Background(), os.Stdin, os.Stdout, hs, adapter); err != nil {

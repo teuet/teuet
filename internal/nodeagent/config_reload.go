@@ -77,10 +77,13 @@ func ParseRuntimeSpec(raw string) (RuntimeSpec, error) {
 func ParseNodeConfig(data []byte) (NodeConfig, error) {
 	var c NodeConfig
 	err := domain.DecodeJSON(data, &c, domain.RejectUnknownFields)
-	if err == nil {
-		err = c.validate()
-	}
 	if err != nil {
+		if strings.Contains(err.Error(), "context_remind_tokens") {
+			return NodeConfig{}, fmt.Errorf("%s: context_remind_tokens was removed; delete it from host_l3", NodeConfigName)
+		}
+		return NodeConfig{}, fmt.Errorf("%s: %w", NodeConfigName, err)
+	}
+	if err := c.validate(); err != nil {
 		return NodeConfig{}, fmt.Errorf("%s: %w", NodeConfigName, err)
 	}
 	return c, nil
@@ -111,9 +114,6 @@ func (c NodeConfig) validate() error {
 		}
 		if h.ContextPolicy != "" && h.ContextPolicy != HostL3ContextCompact && h.ContextPolicy != HostL3ContextRotate && h.ContextPolicy != HostL3ContextOff {
 			return fmt.Errorf("host_l3 context_policy %q: want compact, rotate, or off", h.ContextPolicy)
-		}
-		if h.ContextRemindTokens < 0 || h.ContextRemindTokens > 0 && h.ContextWindow <= 0 {
-			return errors.New("host_l3 context_remind_tokens must not be negative and needs a context_window")
 		}
 	}
 	return nil

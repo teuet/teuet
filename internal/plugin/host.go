@@ -121,6 +121,14 @@ func (r *hostRuntime) Handshake() Handshake {
 	hs := r.hs
 	hs.Capabilities = slices.Clone(hs.Capabilities)
 	hs.InstructionSurfaceFiles = slices.Clone(hs.InstructionSurfaceFiles)
+	if hs.CacheWriteReadRatio != nil {
+		v := *hs.CacheWriteReadRatio
+		hs.CacheWriteReadRatio = &v
+	}
+	if hs.CacheWriteReadRatio1h != nil {
+		v := *hs.CacheWriteReadRatio1h
+		hs.CacheWriteReadRatio1h = &v
+	}
 	if len(hs.DefaultModels) > 0 {
 		defaults := make([]DefaultModel, len(hs.DefaultModels))
 		for i, d := range hs.DefaultModels {

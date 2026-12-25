@@ -18,6 +18,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/testutil"
 )
 
@@ -29,45 +30,498 @@ func newTestHostL3Supervisor(t *testing.T, probe hostL3ContextProbe) *hostL3Supe
 	return newTestHostL3SupervisorWithClock(t, &movingClock{at: baseTime}, probe, nil, "rotate")
 }
 
-// TestHostedL3RotatesFreshAtLowContextWhenIdle covers SPEC §7.8's requirement 3's hard
-// threshold: 10% context left while idle in `l3 wait` ends the session and starts a fresh one
-// — a Start, not a Resume — whose rendered prompt carries the brief, immediately and
-// regardless of journal readiness or rotation interval.
-func TestHostedL3RotatesFreshAtLowContextWhenIdle(t *testing.T) {
-	pct := 10.0
-	sup := newTestHostL3Supervisor(t, func(context.Context) (*float64, bool, string) { return &pct, true, "" })
-	sup.observeUsage("", "", domain.HostedTokenUsage{Session: "previous-session"})
+// TestHostedL3ContextCompactionGates covers SPEC §7.8 through the host's own tick loop:
+// (a) it pays, no ready save -> no compaction (and one sentence added to the next outgoing news);
+// (b) ready save, does not pay -> no compaction;
+// (c) both ready and pays -> exactly one compaction (and same for rotate policy);
+// (d) ready save, then more work -> old ready save no longer counts;
+// (e) messages arriving during compaction are queued and delivered once and in order afterwards;
+// (f) nearly full (12% left) -> finish request goes out, then compaction after a new ready save
+//
+//	(and fallback rotation when context stays <= 12% after 2 min);
+//
+// (g) usage or ratio missing -> no compaction and reason reported, except (f).
+func TestHostedL3ContextCompactionGates(t *testing.T) {
+	paying := claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
+	notPaying := claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 100_000, calls: 2}
+	ratio := 12.5
 
-	restartAttempted, restartOK, rotated, err := sup.tick(t.Context())
-	if err != nil {
-		t.Fatalf("tick: %v", err)
-	}
-	if restartAttempted {
-		t.Fatal("rotation must not report RestartAttempted")
-	}
-	if !rotated {
-		t.Fatal("tick did not rotate at 15% context left while idle")
-	}
-	briefPath := filepath.Join(sup.cfg.StateDir, "l3-brief-"+string(sup.spec.Member)+".json")
-	if b, err := os.ReadFile(briefPath); err != nil || !strings.Contains(string(b), "BRIEF") || !strings.Contains(sup.lastCmdline, briefPath) {
-		t.Fatalf("rotated session's prompt = %q, want it to point at %s holding the brief (read err %v)", sup.lastCmdline, briefPath, err)
-	}
-	report := sup.report(restartAttempted, restartOK, rotated)
-	if report.SessionID != "" {
-		t.Fatalf("heartbeat after rotation names the old runtime session %q", report.SessionID)
-	}
-	if !report.Rotated {
-		t.Fatal("report.Rotated = false, want true")
-	}
-	if report.RestartAttempted {
-		t.Fatal("report.RestartAttempted = true, want false for a rotation")
-	}
+	t.Run("a_pays_without_ready_no_compaction_and_hint_on_news", func(t *testing.T) {
+		h := newNewsHost(t)
+		pct := 60.0
+		h.probe = func(context.Context) (*float64, bool, string) { return &pct, h.status == claudeIdle, "" }
+		h.cacheRatio = &ratio
+		h.payback = paying
+		h.journal = ""
+
+		// Idle tick with no ready save: no compaction and no standalone preparation wake.
+		h.tick()
+		if len(h.wakes) != 0 {
+			t.Fatalf("wakes without ready save = %q, want none", h.wakes)
+		}
+
+		// When news goes out anyway, one sentence is added to it.
+		h.say("say-1", "Check the release")
+		h.tick()
+		h.tick()
+		if len(h.wakes) != 1 || !strings.Contains(h.wakes[0], "Check the release") || !strings.Contains(h.wakes[0], contextPayHintMessage) {
+			t.Fatalf("news wake = %q, want news with one-sentence pay hint", h.wakes)
+		}
+		// A second outgoing news message does not repeat the hint in the same cycle.
+		h.wakes = nil
+		h.say("say-2", "Second note")
+		h.tick()
+		h.tick()
+		if len(h.wakes) != 1 || strings.Contains(h.wakes[0], contextPayHintMessage) {
+			t.Fatalf("second news wake = %q, want no repeated hint", h.wakes)
+		}
+	})
+
+	t.Run("b_ready_without_payback_no_compaction", func(t *testing.T) {
+		clock := &movingClock{at: baseTime}
+		pct := 60.0
+		journal := domain.L3Journal{Version: 1, Ready: true}
+		sup := newTestHostL3SupervisorWithClock(t, clock,
+			func(context.Context) (*float64, bool, string) { return &pct, true, "" },
+			func(context.Context) (domain.L3Journal, error) { return journal, nil }, HostL3ContextCompact)
+		sup.cacheRatio = &ratio
+		sup.payback = notPaying
+		var wakes []string
+		sup.wakeOverride = func(_ context.Context, m string) error { wakes = append(wakes, m); return nil }
+
+		if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated || len(wakes) != 0 {
+			t.Fatalf("tick: rotated=%t wakes=%q err=%v, want no action", rotated, wakes, err)
+		}
+	})
+
+	t.Run("c_both_ready_and_pays_compacts_or_rotates_once", func(t *testing.T) {
+		for _, policy := range []string{HostL3ContextCompact, HostL3ContextRotate} {
+			t.Run(policy, func(t *testing.T) {
+				clock := &movingClock{at: baseTime}
+				pct := 60.0
+				journal := domain.L3Journal{Version: 1, Ready: true}
+				sup := newTestHostL3SupervisorWithClock(t, clock,
+					func(context.Context) (*float64, bool, string) { return &pct, true, "" },
+					func(context.Context) (domain.L3Journal, error) { return journal, nil }, policy)
+				sup.cacheRatio = &ratio
+				sup.payback = paying
+				var wakes []string
+				sup.wakeOverride = func(_ context.Context, m string) error { wakes = append(wakes, m); return nil }
+
+				_, _, rotated, err := sup.tick(t.Context())
+				if err != nil {
+					t.Fatalf("first tick: %v", err)
+				}
+				if policy == HostL3ContextRotate {
+					if !rotated || len(wakes) != 0 {
+						t.Fatalf("rotate policy: rotated=%t wakes=%q, want rotated=true wakes=nil", rotated, wakes)
+					}
+					// Next tick in rotated session with same old journal v1 must not rotate again.
+					sup.payback = paying
+					if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated {
+						t.Fatalf("second tick after rotate: rotated=%t err=%v, want false", rotated, err)
+					}
+					return
+				}
+				if rotated || !slices.Equal(wakes, []string{"/compact"}) {
+					t.Fatalf("compact policy: rotated=%t wakes=%q, want [/compact]", rotated, wakes)
+				}
+				// Second idle tick before compaction finishes must not send /compact again.
+				if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated || len(wakes) != 1 {
+					t.Fatalf("second tick: rotated=%t wakes=%q err=%v, want still one /compact", rotated, wakes, err)
+				}
+			})
+		}
+	})
+
+	t.Run("d_ready_then_more_work_invalidates_ready_save", func(t *testing.T) {
+		clock := &movingClock{at: baseTime}
+		pct, idle := 60.0, true
+		journal := domain.L3Journal{Version: 1, Ready: true}
+		sup := newTestHostL3SupervisorWithClock(t, clock,
+			func(context.Context) (*float64, bool, string) { return &pct, idle, "" },
+			func(context.Context) (domain.L3Journal, error) { return journal, nil }, HostL3ContextCompact)
+		sup.cacheRatio = &ratio
+		sup.payback = notPaying
+		var wakes []string
+		sup.wakeOverride = func(_ context.Context, m string) error { wakes = append(wakes, m); return nil }
+
+		// Idle tick while ready v1 is observed, does not pay yet.
+		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
+			t.Fatalf("idle tick before work: wakes=%q err=%v", wakes, err)
+		}
+		// Session works again (busy), reaches payback, returns to idle without saving a new journal.
+		idle = false
+		sup.payback = paying
+		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
+			t.Fatalf("busy tick: wakes=%q err=%v", wakes, err)
+		}
+		idle = true
+		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
+			t.Fatalf("idle tick after work with stale v1: wakes=%q err=%v, want none", wakes, err)
+		}
+		// A new ready save (v2) allows compaction.
+		journal = domain.L3Journal{Version: 2, Ready: true}
+		if _, _, _, err := sup.tick(t.Context()); err != nil || !slices.Equal(wakes, []string{"/compact"}) {
+			t.Fatalf("tick after new ready v2: wakes=%q err=%v, want [/compact]", wakes, err)
+		}
+
+		// Same-turn extra work WITHOUT any host tick between the ready save and the extra work:
+		// supervisor saves ready v3 at T+1m, does another work call at T+2m, then goes idle before
+		// the host ever reads v3. The first idle observation must reject stale v3.
+		wakes = nil
+		idle = true
+		journal = domain.L3Journal{Version: 3, Ready: true, CreatedAt: baseTime.Add(time.Minute)}
+		sup.payback = claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 4, lastWorkAt: baseTime.Add(2 * time.Minute)}
+		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
+			t.Fatalf("first idle tick after unobserved same-turn work with stale v3: wakes=%q err=%v, want none", wakes, err)
+		}
+		// A fresh ready save v4 created at or after the latest work call compacts cleanly on idle.
+		journal = domain.L3Journal{Version: 4, Ready: true, CreatedAt: baseTime.Add(2 * time.Minute)}
+		if _, _, _, err := sup.tick(t.Context()); err != nil || !slices.Equal(wakes, []string{"/compact"}) {
+			t.Fatalf("idle tick after fresh ready v4: wakes=%q err=%v, want [/compact]", wakes, err)
+		}
+
+		// Busy-turn path without timestamps: host reads ready v5 while busy, then more work runs
+		// before idle. The idle tick must not compact on stale v5.
+		wakes = nil
+		idle = false
+		journal = domain.L3Journal{Version: 5, Ready: true}
+		sup.payback = notPaying
+		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
+			t.Fatalf("busy tick with ready v5: wakes=%q err=%v", wakes, err)
+		}
+		sup.payback = paying // additional model call in the same turn
+		idle = true
+		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
+			t.Fatalf("idle tick after same-turn work with stale v5: wakes=%q err=%v, want none", wakes, err)
+		}
+		// Saving ready v6 while busy and ending the turn with no further model calls compacts on idle.
+		idle = false
+		journal = domain.L3Journal{Version: 6, Ready: true}
+		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
+			t.Fatalf("busy tick with ready v6: wakes=%q err=%v", wakes, err)
+		}
+		idle = true
+		if _, _, _, err := sup.tick(t.Context()); err != nil || !slices.Equal(wakes, []string{"/compact"}) {
+			t.Fatalf("idle tick after clean ready v6: wakes=%q err=%v, want [/compact]", wakes, err)
+		}
+
+		// Host-restart path: a ready journal from before host startup must not count after startup work.
+		for _, startupJournalErr := range []bool{false, true} {
+			j := domain.L3Journal{Version: 7, Ready: true}
+			failRead := startupJournalErr
+			var restartWakes []string
+			restarted := newHostL3Supervisor(Config{NodeID: domain.ID("node-a"), StateDir: t.TempDir()},
+				HostL3Spec{Member: "alice", Runtime: "claude", ContextPolicy: HostL3ContextCompact},
+				&fakeKernelClient{}, &movingClock{at: baseTime},
+				func(context.Context) (string, error) { return "BRIEF", nil },
+				func(context.Context) (domain.L3Journal, error) {
+					if failRead {
+						return domain.L3Journal{}, errors.New("l0 temporarily unavailable")
+					}
+					return j, nil
+				},
+				func(context.Context) (*float64, bool, string) { return &pct, true, "" })
+			restarted.launchOverride = func(context.Context, string) error { return nil }
+			restarted.aliveOverride = func() bool { return true }
+			restarted.wakeOverride = func(_ context.Context, m string) error { restartWakes = append(restartWakes, m); return nil }
+			restarted.cacheRatio = &ratio
+
+			if _, _, _, err := restarted.tick(t.Context()); err != nil {
+				t.Fatalf("restart launch tick (journalErr=%t): %v", startupJournalErr, err)
+			}
+			failRead = false
+			restarted.payback = paying
+			if _, _, _, err := restarted.tick(t.Context()); err != nil || len(restartWakes) != 0 {
+				t.Fatalf("idle tick after restart with stale v7 (journalErr=%t): wakes=%q err=%v, want none", startupJournalErr, restartWakes, err)
+			}
+			j = domain.L3Journal{Version: 8, Ready: true}
+			if _, _, _, err := restarted.tick(t.Context()); err != nil || !slices.Equal(restartWakes, []string{"/compact"}) {
+				t.Fatalf("idle tick after fresh v8 post-restart (journalErr=%t): wakes=%q err=%v, want [/compact]", startupJournalErr, restartWakes, err)
+			}
+		}
+	})
+
+	t.Run("e_messages_during_compaction_delivered_once_and_in_order", func(t *testing.T) {
+		h := newNewsHost(t)
+		pct := 60.0
+		journal := domain.L3Journal{Version: 1, Ready: true}
+		h.probe = func(context.Context) (*float64, bool, string) { return &pct, h.status == claudeIdle, "" }
+		h.hostL3Supervisor.journal = func(context.Context) (domain.L3Journal, error) { return journal, nil }
+		h.cacheRatio = &ratio
+		h.payback = paying
+
+		// Tick 1: compacts.
+		h.tick()
+		if !slices.Equal(h.wakes, []string{"/compact"}) {
+			t.Fatalf("wakes = %q, want [/compact]", h.wakes)
+		}
+		h.wakes = nil
+
+		// Messages arrive during compaction (within quietUntil).
+		h.status = "busy"
+		h.clock.at = h.clock.at.Add(15 * time.Second)
+		h.say("say-1", "First message")
+		h.tick()
+		h.clock.at = h.clock.at.Add(15 * time.Second)
+		h.say("say-2", "Second message")
+		h.tick()
+		if len(h.wakes) != 0 {
+			t.Fatalf("wakes during compaction = %q, want none", h.wakes)
+		}
+
+		// Compaction finishes: recovery wake is sent; news stays queued until the next idle tick.
+		h.clock.at = h.clock.at.Add(15 * time.Second)
+		h.observeUsage("", "b1", domain.HostedTokenUsage{Session: "s1"}, claudePayback{known: true, base: 15_000, rewritten: 15_000, calls: 4})
+		h.tick()
+		if len(h.wakes) != 1 || !strings.Contains(h.wakes[0], "Reread the project guidance") {
+			t.Fatalf("recovery wake = %q, want compact recovery message", h.wakes)
+		}
+		h.wakes = nil
+
+		// Next idle tick: both messages delivered once and in order.
+		h.clock.at = h.clock.at.Add(5 * time.Second)
+		h.status = claudeIdle
+		h.tick()
+		if len(h.wakes) != 1 {
+			t.Fatalf("queued news wakes = %q, want 1 combined wake", h.wakes)
+		}
+		i1, i2 := strings.Index(h.wakes[0], "First message"), strings.Index(h.wakes[0], "Second message")
+		if i1 < 0 || i2 < 0 || i1 >= i2 {
+			t.Fatalf("queued news = %q, want First message before Second message", h.wakes[0])
+		}
+
+		// Subsequent idle tick does not deliver them again.
+		h.wakes = nil
+		h.clock.at = h.clock.at.Add(5 * time.Second)
+		h.tick()
+		if len(h.wakes) != 0 {
+			t.Fatalf("repeat wakes = %q, want none", h.wakes)
+		}
+	})
+
+	t.Run("f_nearly_full_asks_to_finish_then_compacts_or_rotates", func(t *testing.T) {
+		for _, policy := range []string{HostL3ContextCompact, HostL3ContextRotate} {
+			t.Run(policy, func(t *testing.T) {
+				clock := &movingClock{at: baseTime}
+				pct, idle := 12.0, false
+				journal := domain.L3Journal{Version: 1, Ready: true} // older ready save before warning
+				sup := newTestHostL3SupervisorWithClock(t, clock,
+					func(context.Context) (*float64, bool, string) { return &pct, idle, "" },
+					func(context.Context) (domain.L3Journal, error) { return journal, nil }, policy)
+				sup.cacheRatio = &ratio
+				sup.payback = notPaying
+				var wakes []string
+				sup.wakeOverride = func(_ context.Context, m string) error { wakes = append(wakes, m); return nil }
+
+				// Crosses 12% while busy: finish request goes out once.
+				if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated || !slices.Equal(wakes, []string{contextNearlyFullMessage}) {
+					t.Fatalf("hard cross tick: rotated=%t wakes=%q err=%v", rotated, wakes, err)
+				}
+				// Idle with old ready journal v1: must wait for a NEW ready save.
+				idle = true
+				if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated || len(wakes) != 1 {
+					t.Fatalf("stale journal after hard ask: rotated=%t wakes=%q err=%v", rotated, wakes, err)
+				}
+				// New ready save v2 while idle -> compacts (or rotates).
+				journal = domain.L3Journal{Version: 2, Ready: true}
+				_, _, rotated, err := sup.tick(t.Context())
+				if err != nil {
+					t.Fatalf("after new ready save: %v", err)
+				}
+				if policy == HostL3ContextRotate {
+					if !rotated || len(wakes) != 1 {
+						t.Fatalf("rotate policy: rotated=%t wakes=%q", rotated, wakes)
+					}
+					return
+				}
+				if rotated || !slices.Equal(wakes, []string{contextNearlyFullMessage, "/compact"}) {
+					t.Fatalf("compact policy: rotated=%t wakes=%q", rotated, wakes)
+				}
+				// Context stays <= 12% after 2 min -> falls back to rotation.
+				clock.at = clock.at.Add(kernel.HostL3CompactFallbackDelay)
+				if _, _, rotated, err := sup.tick(t.Context()); err != nil || !rotated {
+					t.Fatalf("fallback rotation: rotated=%t err=%v, want true", rotated, err)
+				}
+			})
+		}
+	})
+
+	t.Run("g_missing_usage_or_ratio_no_compaction_except_nearly_full", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			ratio      *float64
+			payback    claudePayback
+			wantReason string
+		}{
+			{name: "missing ratio", ratio: nil, payback: paying, wantReason: "cache_ratio_unavailable"},
+			{name: "missing usage", ratio: &ratio, payback: claudePayback{}, wantReason: "cache_usage_unavailable"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				clock := &movingClock{at: baseTime}
+				pct := 50.0
+				journal := domain.L3Journal{Version: 1, Ready: true}
+				sup := newTestHostL3SupervisorWithClock(t, clock,
+					func(context.Context) (*float64, bool, string) { return &pct, true, "" },
+					func(context.Context) (domain.L3Journal, error) { return journal, nil }, HostL3ContextCompact)
+				sup.cacheRatio = tc.ratio
+				sup.payback = tc.payback
+				var wakes []string
+				sup.wakeOverride = func(_ context.Context, m string) error { wakes = append(wakes, m); return nil }
+
+				if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated || len(wakes) != 0 {
+					t.Fatalf("tick at 50%%: rotated=%t wakes=%q err=%v", rotated, wakes, err)
+				}
+				if got := sup.report(false, false, false).ContextUnavailableReason; got != tc.wantReason {
+					t.Fatalf("reason = %q, want %q", got, tc.wantReason)
+				}
+
+				// Nearly full (12%) still triggers the exception even with missing usage/ratio.
+				pct = 12.0
+				if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated || !slices.Equal(wakes, []string{contextNearlyFullMessage}) {
+					t.Fatalf("hard ask: rotated=%t wakes=%q err=%v", rotated, wakes, err)
+				}
+				journal = domain.L3Journal{Version: 2, Ready: true}
+				if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated || !slices.Equal(wakes, []string{contextNearlyFullMessage, "/compact"}) {
+					t.Fatalf("hard compact: rotated=%t wakes=%q err=%v", rotated, wakes, err)
+				}
+			})
+		}
+	})
 }
 
-// TestHostedL3NoRotationMidTurnOrUnknownWindow covers SPEC §7.8's requirement 3's
-// guard rails: 10% context left (below even the hard threshold) never rotates a session that
-// is mid-turn (not idle), and an unknown context window never rotates on a guess, however low
-// the reported usage looks.
+func TestHostedL3CustomRuntimeNameAndOneHourCacheRatio(t *testing.T) {
+	t.Run("custom_runtime_name_loads_claude_adapter_and_retries_after_failure", func(t *testing.T) {
+		bin := t.TempDir()
+		adapterPath := filepath.Join(bin, "teuet-runtime-claude")
+		if err := os.WriteFile(adapterPath, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin)
+
+		host := &fakeHost{runtimes: map[string]*fakeRuntime{}}
+		clock := &movingClock{at: baseTime}
+		ag := New(Config{
+			NodeID:   domain.ID("node-a"),
+			StateDir: t.TempDir(),
+			HostL3:   &HostL3Spec{Member: "alice", Runtime: "my-claude", ContextPolicy: HostL3ContextCompact},
+		}, &fakeKernelClient{}, host, nil, nil, nil, clock).(*agent)
+		sup := ag.hostL3
+		pct := 60.0
+		sup.brief = func(context.Context) (string, error) { return "BRIEF", nil }
+		sup.launchOverride = func(context.Context, string) error { return nil }
+		sup.aliveOverride = func() bool { return true }
+		sup.probe = func(context.Context) (*float64, bool, string) { return &pct, true, "" }
+		sup.journal = func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{Version: 0}, nil }
+		sup.waitNews = nil
+		var wakes []string
+		sup.wakeOverride = func(_ context.Context, m string) error { wakes = append(wakes, m); return nil }
+
+		// Launch tick.
+		if _, _, _, err := sup.tick(t.Context()); err != nil {
+			t.Fatalf("launch tick: %v", err)
+		}
+		sup.journal = func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{Version: 1, Ready: true}, nil }
+		sup.payback = claudePayback{known: true, base: 20_000, rewritten1h: 20_000, excessRead: 400_000, calls: 3}
+
+		// Tick 1: adapter lookup fails (host has no registered adapter yet); no compaction and reason reported.
+		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
+			t.Fatalf("tick 1 (failed lookup): wakes=%q err=%v, want none", wakes, err)
+		}
+		if got := sup.report(false, false, false).ContextUnavailableReason; got != "cache_ratio_unavailable" {
+			t.Fatalf("tick 1 reason = %q, want cache_ratio_unavailable", got)
+		}
+
+		// Tick 2: the adapter responds but only declares the five-minute price.
+		host.runtimes[adapterPath] = &fakeRuntime{
+			hs: plugin.Handshake{CacheWriteReadRatio: new(12.5)},
+		}
+		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
+			t.Fatalf("tick 2 (partial handshake): wakes=%q err=%v, want none", wakes, err)
+		}
+		if got := sup.report(false, false, false).ContextUnavailableReason; got != "cache_ratio_unavailable" {
+			t.Fatalf("tick 2 reason = %q, want cache_ratio_unavailable", got)
+		}
+
+		// Tick 3: the adapter now declares both prices, so the next retry allows compaction.
+		delete(host.started, adapterPath)
+		host.runtimes[adapterPath] = &fakeRuntime{
+			hs: plugin.Handshake{CacheWriteReadRatio: new(12.5), CacheWriteReadRatio1h: new(20.0)},
+		}
+		if _, _, _, err := sup.tick(t.Context()); err != nil || !slices.Equal(wakes, []string{"/compact"}) {
+			t.Fatalf("tick 3 (retried lookup): wakes=%q err=%v, want [/compact]", wakes, err)
+		}
+		if got := sup.report(false, false, false).ContextUnavailableReason; got != "" {
+			t.Fatalf("tick 3 reason = %q, want empty", got)
+		}
+
+		// Tick 4: once loaded, the ratios stay cached without restarting the adapter.
+		if _, _, _, err := sup.tick(t.Context()); err != nil {
+			t.Fatalf("tick 4: %v", err)
+		}
+		if len(host.extras) != 0 {
+			t.Fatalf("adapter started %d extra times after caching, want 0", len(host.extras))
+		}
+	})
+
+	t.Run("one_hour_writes_compact_at_20x_not_12_5x", func(t *testing.T) {
+		clock := &movingClock{at: baseTime}
+		pct := 60.0
+		journal := domain.L3Journal{Version: 1, Ready: true}
+		sup := newTestHostL3SupervisorWithClock(t, clock,
+			func(context.Context) (*float64, bool, string) { return &pct, true, "" },
+			func(context.Context) (domain.L3Journal, error) { return journal, nil }, HostL3ContextCompact)
+		sup.cacheRatio = new(12.5)
+		sup.cacheRatio1h = new(20.0)
+		var wakes []string
+		sup.wakeOverride = func(_ context.Context, m string) error { wakes = append(wakes, m); return nil }
+
+		path := filepath.Join(t.TempDir(), "session.jsonl")
+		writeTranscript := func(lines string) {
+			t.Helper()
+			if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, _, _, _, sup.payback = readClaudeTranscript(path)
+		}
+
+		// 20,000 tokens written with 1-hour TTL; 250,000 excess read (12.5x) must NOT compact.
+		base := `{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":2,"cache_creation_input_tokens":20000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":20000},"cache_read_input_tokens":0,"output_tokens":10}}}` + "\n"
+		writeTranscript(base + `{"type":"assistant","message":{"id":"m2","usage":{"input_tokens":2,"cache_read_input_tokens":270000,"output_tokens":10}}}` + "\n")
+		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
+			t.Fatalf("at 12.5x with 1h write: wakes=%q err=%v, want none", wakes, err)
+		}
+
+		// Still below 20x (399,999 excess read): must NOT compact.
+		writeTranscript(base + `{"type":"assistant","message":{"id":"m2","usage":{"input_tokens":2,"cache_read_input_tokens":419999,"output_tokens":10}}}` + "\n")
+		journal = domain.L3Journal{Version: 2, Ready: true}
+		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
+			t.Fatalf("below 20x with 1h write: wakes=%q err=%v, want none", wakes, err)
+		}
+
+		// At 20x (400,000 excess read): compacts.
+		writeTranscript(base + `{"type":"assistant","message":{"id":"m2","usage":{"input_tokens":2,"cache_read_input_tokens":420000,"output_tokens":10}}}` + "\n")
+		journal = domain.L3Journal{Version: 3, Ready: true}
+		if _, _, _, err := sup.tick(t.Context()); err != nil || !slices.Equal(wakes, []string{"/compact"}) {
+			t.Fatalf("at 20x with 1h write: wakes=%q err=%v, want [/compact]", wakes, err)
+		}
+
+		// Without the cache_creation split, the 5-minute price (12.5x) holds.
+		wakes = nil
+		noSplit := `{"type":"assistant","message":{"id":"s1","usage":{"input_tokens":2,"cache_creation_input_tokens":20000,"cache_read_input_tokens":0,"output_tokens":10}}}
+{"type":"assistant","message":{"id":"s2","usage":{"input_tokens":2,"cache_read_input_tokens":270000,"output_tokens":10}}}
+`
+		writeTranscript(noSplit)
+		journal = domain.L3Journal{Version: 4, Ready: true}
+		if _, _, _, err := sup.tick(t.Context()); err != nil || !slices.Equal(wakes, []string{"/compact"}) {
+			t.Fatalf("without split at 12.5x: wakes=%q err=%v, want [/compact]", wakes, err)
+		}
+	})
+}
+
+// TestHostedL3NoRotationMidTurnOrUnknownWindow covers SPEC §7.8's guard rails: 10% context left
+// never rotates a session mid-turn, and an unknown context window never rotates on a guess.
 func TestHostedL3NoRotationMidTurnOrUnknownWindow(t *testing.T) {
 	pct := 10.0
 	cases := []struct {
@@ -101,8 +555,7 @@ type movingClock struct{ at time.Time }
 
 func (c *movingClock) Now() time.Time { return c.at }
 
-// newTestHostL3SupervisorWithClock is newTestHostL3Supervisor's variant for the soft-rotation
-// handshake tests, which need to control the clock and the journal-ready probe directly.
+// newTestHostL3SupervisorWithClock builds a supervisor with controlled clock, probe, and journal.
 func newTestHostL3SupervisorWithClock(t *testing.T, clock *movingClock, probe hostL3ContextProbe, journal func(context.Context) (domain.L3Journal, error), policy string) *hostL3Supervisor {
 	t.Helper()
 	var spec HostL3Spec
@@ -114,198 +567,50 @@ func newTestHostL3SupervisorWithClock(t *testing.T, clock *movingClock, probe ho
 		t.Fatal(err)
 	}
 	sup := newHostL3Supervisor(Config{NodeID: domain.ID("node-a"), StateDir: t.TempDir()}, spec, &fakeKernelClient{},
-		clock, func(context.Context) (string, error) { return "BRIEF", nil }, journal, probe)
+		clock, func(context.Context) (string, error) { return "BRIEF", nil }, nil, probe)
 	sup.launchOverride = func(context.Context, string) error { return nil }
 	sup.aliveOverride = func() bool { return true }
 	if _, _, _, err := sup.tick(t.Context()); err != nil {
 		t.Fatalf("initial tick: %v", err)
 	}
+	sup.journal = journal
 	return sup
-}
-
-func TestHostedResumedSessionPreparesAtOnce(t *testing.T) {
-	pct := 21.0
-	var journal domain.L3Journal
-	woken := 0
-	clock := &movingClock{at: baseTime}
-	sup := newTestHostL3SupervisorWithClock(t, clock,
-		func(context.Context) (*float64, bool, string) { return &pct, true, "" },
-		func(context.Context) (domain.L3Journal, error) { return journal, nil }, "rotate")
-	sup.spec.ResumeArgs = []string{"--continue"}
-	sup.launchOverride = func(_ context.Context, command string) error {
-		if !strings.Contains(command, "--continue") {
-			t.Fatalf("expected resume arguments in %q", command)
-		}
-		return nil
-	}
-	if err := sup.start(t.Context(), false); err != nil {
-		t.Fatal(err)
-	}
-	sup.launchOverride = func(context.Context, string) error { return nil }
-	sup.wakeOverride = func(_ context.Context, message string) error {
-		if message != sup.prepareMessage() {
-			t.Fatalf("unexpected wake: %q", message)
-		}
-		woken++
-		return nil
-	}
-
-	_, _, rotated, err := sup.tick(t.Context())
-	if err != nil {
-		t.Fatalf("tick: %v", err)
-	}
-	if rotated {
-		t.Fatal("tick rotated before the journal was marked ready")
-	}
-	if woken != 1 {
-		t.Fatalf("woken = %d, want 1 wake sent once the soft threshold was crossed", woken)
-	}
-
-	// A second idle tick while still not ready does not send the fixed message again.
-	if _, _, _, err := sup.tick(t.Context()); err != nil {
-		t.Fatalf("tick: %v", err)
-	}
-	if woken != 1 {
-		t.Fatalf("woken = %d after a second tick, want still 1 (sent once per crossing)", woken)
-	}
-
-	// The journal is marked ready: the very next tick rotates.
-	journal = domain.L3Journal{Version: 1, Ready: true, Content: sup.contextCode}
-	_, _, rotated, err = sup.tick(t.Context())
-	if err != nil {
-		t.Fatalf("tick: %v", err)
-	}
-	if !rotated {
-		t.Fatal("tick did not rotate once the journal was marked ready")
-	}
-}
-
-func TestHostedCompactIgnoresOlderReadyJournal(t *testing.T) {
-	for _, policy := range []string{HostL3ContextCompact, HostL3ContextRotate} {
-		t.Run(policy, func(t *testing.T) {
-			pct := 30.0
-			clock := &movingClock{at: baseTime}
-			journal := domain.L3Journal{Version: 2, Ready: true}
-			sup := newTestHostL3SupervisorWithClock(t, clock,
-				func(context.Context) (*float64, bool, string) { return &pct, true, "" },
-				func(context.Context) (domain.L3Journal, error) { return journal, nil }, policy)
-			var messages []string
-			sup.wakeOverride = func(_ context.Context, message string) error {
-				messages = append(messages, message)
-				if len(messages) == 1 {
-					return context.DeadlineExceeded
-				}
-				return nil
-			}
-			if _, _, rotated, err := sup.tick(t.Context()); !errors.Is(err, context.DeadlineExceeded) || rotated {
-				t.Fatalf("failed wake: rotated=%t, err=%v", rotated, err)
-			}
-			tick := func(wantRotate bool) {
-				t.Helper()
-				if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated != wantRotate {
-					t.Fatalf("tick: rotated=%t, want %t, err=%v", rotated, wantRotate, err)
-				}
-			}
-			tick(false) // Retry preparation.
-			tick(false) // A ready journal from before preparation cannot complete it.
-			want := []string{sup.prepareMessage(), sup.prepareMessage()}
-			if !slices.Equal(messages, want) {
-				t.Fatalf("messages = %q, want %q", messages, want)
-			}
-
-			journal.Version, journal.Content = 3, sup.contextCode
-			tick(policy == HostL3ContextRotate)
-			if policy == HostL3ContextCompact {
-				want = append(want, "/compact")
-			}
-			if !slices.Equal(messages, want) {
-				t.Fatalf("messages = %q, want %q", messages, want)
-			}
-		})
-	}
 }
 
 func TestHostedSoftActionRechecksIdleAfterJournalRead(t *testing.T) {
 	for _, policy := range []string{HostL3ContextCompact, HostL3ContextRotate} {
 		t.Run(policy, func(t *testing.T) {
 			clock := &movingClock{at: baseTime}
-			pct, idle := 30.0, true
-			var journal domain.L3Journal
+			pct, idle := 60.0, true
+			journal := domain.L3Journal{Version: 1, Ready: true}
 			sup := newTestHostL3SupervisorWithClock(t, clock,
 				func(context.Context) (*float64, bool, string) { return &pct, idle, "" },
 				func(context.Context) (domain.L3Journal, error) {
-					if journal.Ready {
-						idle = false
-					}
+					idle = false
 					return journal, nil
 				}, policy)
+			sup.cacheRatio = new(12.5)
+			sup.payback = claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
 			var messages []string
 			sup.wakeOverride = func(_ context.Context, message string) error {
 				messages = append(messages, message)
 				return nil
 			}
 			if _, _, rotated, err := sup.tick(t.Context()); rotated || err != nil {
-				t.Fatalf("prepare: rotated=%t, err=%v", rotated, err)
-			}
-			journal = domain.L3Journal{Version: 1, Ready: true, Content: sup.contextCode}
-			if _, _, rotated, err := sup.tick(t.Context()); rotated || err != nil {
 				t.Fatalf("session became busy during journal read: rotated=%t, err=%v", rotated, err)
 			}
-			if !slices.Equal(messages, []string{sup.prepareMessage()}) {
-				t.Fatalf("messages = %q, want preparation only", messages)
+			if len(messages) != 0 {
+				t.Fatalf("messages = %q, want none", messages)
 			}
 		})
 	}
 }
 
-// TestJournalWithoutTheCodeDoesNotAllowCompaction covers SPEC §7.8: a journal stored by chance
-// after the reminder says nothing about whether the reminder was read.
-func TestJournalWithoutTheCodeDoesNotAllowCompaction(t *testing.T) {
-	clock := &movingClock{at: baseTime}
-	pct := 30.0
-	journal := domain.L3Journal{Version: 4, Ready: true}
-	sup := newTestHostL3SupervisorWithClock(t, clock,
-		func(context.Context) (*float64, bool, string) { return &pct, true, "" },
-		func(context.Context) (domain.L3Journal, error) { return journal, nil }, HostL3ContextCompact)
-	var messages []string
-	sup.wakeOverride = func(_ context.Context, message string) error {
-		messages = append(messages, message)
-		return nil
-	}
-	tick := func(want ...string) {
-		t.Helper()
-		if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated {
-			t.Fatalf("tick: rotated=%t, err=%v", rotated, err)
-		}
-		if !slices.Equal(messages, want) {
-			t.Fatalf("messages = %q, want %q", messages, want)
-		}
-		messages = nil
-	}
-	code := sup.contextCode
-	tick(sup.prepareMessage())
-	journal.Version++
-	tick()
-	journal.Content, journal.Ready = "status, code "+code, false
-	tick()
-	journal.Ready = true
-	tick("/compact")
-
-	pct, sup.boundary = 80, "first"
-	tick(fmt.Sprintf(compactRecoveryMessage, sup.briefPath()))
-	pct = 30
-	if sup.contextCode == code {
-		t.Fatal("the next crossing reuses the code of the last one")
-	}
-	tick(sup.prepareMessage())
-	tick() // The journal still holds only the old code.
-}
-
-// TestCompactionByTheRuntimeIsFollowedByTheBrief covers SPEC §7.8: a runtime that compacts before
-// the reminder was read still gets the brief, which lists what was said to the supervisor.
+// TestCompactionByTheRuntimeIsFollowedByTheBrief covers SPEC §7.8: a runtime that compacts
+// still gets the brief, which lists what was said to the supervisor.
 func TestCompactionByTheRuntimeIsFollowedByTheBrief(t *testing.T) {
 	clock := &movingClock{at: baseTime}
-	pct := 30.0
+	pct := 50.0
 	sup := newTestHostL3SupervisorWithClock(t, clock,
 		func(context.Context) (*float64, bool, string) { return &pct, false, "" },
 		func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{}, nil }, HostL3ContextCompact)
@@ -318,10 +623,6 @@ func TestCompactionByTheRuntimeIsFollowedByTheBrief(t *testing.T) {
 		}
 		return nil
 	}
-	prepare := sup.prepareMessage()
-	if _, _, _, err := sup.tick(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	pct, fail, sup.boundary = 80, true, "first"
 	if _, _, _, err := sup.tick(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("failed wake: %v", err)
@@ -333,75 +634,19 @@ func TestCompactionByTheRuntimeIsFollowedByTheBrief(t *testing.T) {
 		}
 	}
 	recovery := fmt.Sprintf(compactRecoveryMessage, sup.briefPath())
-	if want := []string{prepare, recovery, recovery}; !slices.Equal(messages, want) {
+	if want := []string{recovery, recovery}; !slices.Equal(messages, want) {
 		t.Fatalf("messages = %q, want %q", messages, want)
-	}
-}
-
-func TestBusySessionIsPreparedAtSoftThreshold(t *testing.T) {
-	clock := &movingClock{at: baseTime}
-	pct, idle := 30.0, false
-	journal := domain.L3Journal{Version: 1}
-	sup := newTestHostL3SupervisorWithClock(t, clock,
-		func(context.Context) (*float64, bool, string) { return &pct, idle, "" },
-		func(context.Context) (domain.L3Journal, error) { return journal, nil }, HostL3ContextCompact)
-	var messages []string
-	sup.wakeOverride = func(_ context.Context, message string) error {
-		messages = append(messages, message)
-		return nil
-	}
-	tick := func(want ...string) {
-		t.Helper()
-		if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated {
-			t.Fatalf("tick: rotated=%t, err=%v", rotated, err)
-		}
-		if !slices.Equal(messages, want) {
-			t.Fatalf("messages = %q, want %q", messages, want)
-		}
-		messages = nil
-	}
-
-	tick(sup.prepareMessage())
-	tick()
-	journal = domain.L3Journal{Version: 2, Ready: true, Content: sup.contextCode}
-	tick()
-	idle = true
-	tick("/compact")
-	tick()
-}
-
-// TestHardRotationUsesLatestJournal covers SPEC §7.8's requirement 3's hard threshold: it
-// rotates at the very next idle tick even though the latest journal was never marked ready
-// (or none was ever set).
-func TestHardRotationUsesLatestJournal(t *testing.T) {
-	pct := 8.0 // at or below the hard threshold (12)
-	journalCalls := 0
-	clock := &movingClock{at: baseTime}
-	sup := newTestHostL3SupervisorWithClock(t, clock,
-		func(context.Context) (*float64, bool, string) { return &pct, true, "" },
-		func(context.Context) (domain.L3Journal, error) {
-			journalCalls++
-			return domain.L3Journal{}, nil
-		}, "rotate")
-
-	_, _, rotated, err := sup.tick(t.Context())
-	if err != nil {
-		t.Fatalf("tick: %v", err)
-	}
-	if !rotated {
-		t.Fatal("hard threshold did not rotate despite an unready (or absent) journal")
-	}
-	if journalCalls != 0 {
-		t.Fatalf("journal readiness was checked %d times; the hard path never needs it", journalCalls)
 	}
 }
 
 func TestHostedCompactWaitsForFreshJournal(t *testing.T) {
 	clock := &movingClock{at: baseTime}
-	pct, idle := 35.0, true
+	pct, idle := 60.0, true
 	sup := newTestHostL3SupervisorWithClock(t, clock,
 		func(context.Context) (*float64, bool, string) { return &pct, idle, "" },
 		l3CLI{program: fakeTeuet(t, `[ "$*" = "l3 journal show --json --owner alice" ] && printf '%s' "$TEUET_TEST_JOURNAL"`), member: "alice"}.journal, "")
+	sup.cacheRatio = new(12.5)
+	sup.payback = claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
 	dir := t.TempDir()
 	log := filepath.Join(dir, "tmux.log")
 	pane := filepath.Join(dir, "pane")
@@ -444,11 +689,11 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	t.Setenv("TEUET_TEST_JOURNAL", "{}")
+	t.Setenv("TEUET_TEST_JOURNAL", "invalid JSON")
 	t.Setenv("TMUX_TEST_LOG", log)
 	t.Setenv("TMUX_TEST_PANE", pane)
 	t.Setenv("TMUX_TEST_BUF", buf)
-	t.Setenv("TMUX_TEST_FAIL", "1")
+	t.Setenv("TMUX_TEST_FAIL", "0")
 	sup.useTmux = true
 	launches := 0
 	sup.launchOverride = func(context.Context, string) error { launches++; return nil }
@@ -478,17 +723,11 @@ esac
 			t.Fatalf("tmux calls = %q, want %q", got, want.String())
 		}
 	}
-	idle = false
-	tick(true, "FAIL")
-	idle = true
-	t.Setenv("TMUX_TEST_FAIL", "0")
-	t.Setenv("TEUET_TEST_JOURNAL", "invalid JSON")
-	tick(false, sup.prepareMessage())
 	tick(true) // The journal cannot be read.
 	t.Setenv("TEUET_TEST_JOURNAL", "{}")
 	tick(false) // Retry the read.
 
-	journal := domain.L3Journal{Version: 1, Content: sup.contextCode}
+	journal := domain.L3Journal{Version: 1}
 	storeJournal := func() {
 		t.Helper()
 		data, err := json.Marshal(journal)
@@ -498,187 +737,68 @@ esac
 		t.Setenv("TEUET_TEST_JOURNAL", string(data))
 	}
 	storeJournal()
-	tick(false) // Fresh draft.
+	tick(false) // Draft.
 	journal.Version, journal.Ready = 2, true
 	storeJournal()
 	idle = false
 	tick(false)
 	idle = true
+	t.Setenv("TMUX_TEST_FAIL", "1")
+	tick(true, "FAIL") // Failed /compact is retried.
+	t.Setenv("TMUX_TEST_FAIL", "0")
 	tick(false, "/compact")
 	tick(false)
 }
 
-func TestHostedCompactRemindsOnceAfterRecovery(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		pct  float64
-	}{
-		{name: "soft", pct: 35},
-		{name: "hard", pct: 12},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			clock := &movingClock{at: baseTime}
-			pct, idle := tc.pct, true
-			var journal domain.L3Journal
-			sup := newTestHostL3SupervisorWithClock(t, clock,
-				func(context.Context) (*float64, bool, string) { return &pct, idle, "" },
-				func(context.Context) (domain.L3Journal, error) { return journal, nil }, HostL3ContextCompact)
-			var messages []string
-			sup.wakeOverride = func(_ context.Context, message string) error {
-				messages = append(messages, message)
-				return nil
-			}
-			tick := func(want ...string) {
-				t.Helper()
-				if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated {
-					t.Fatalf("tick: rotated=%t, err=%v", rotated, err)
-				}
-				if !slices.Equal(messages, want) {
-					t.Fatalf("messages = %q, want %q", messages, want)
-				}
-				messages = nil
-			}
-			for _, boundary := range []string{"first", "second"} {
-				pct = tc.pct
-				tick(sup.prepareMessage())
-				journal.Content, journal.Ready = sup.contextCode, true
-				tick("/compact")
-				pct = 35
-				tick()
-				pct, idle, sup.boundary = 36, false, boundary
-				tick(fmt.Sprintf(compactRecoveryMessage, sup.briefPath()))
-				idle = true
-				tick()
-			}
-		})
+func TestHostedHardCompactClearsPartialTmuxInput(t *testing.T) {
+	if !hasTmux() {
+		t.Skip("tmux not on PATH")
 	}
-}
-
-func TestHostedHardCompactNeedsTheCode(t *testing.T) {
-	clock := &movingClock{at: baseTime}
-	pct, idle, known := 12.0, false, true
-	journal := domain.L3Journal{Version: 1, Ready: true}
-	sup := newTestHostL3SupervisorWithClock(t, clock,
-		func(context.Context) (*float64, bool, string) {
-			if !known {
-				return nil, idle, "unavailable"
-			}
-			return &pct, idle, ""
-		}, func(context.Context) (domain.L3Journal, error) {
-			return journal, nil
-		}, "")
-	launches, wakes := 0, 0
-	sup.launchOverride = func(context.Context, string) error { launches++; return nil }
-	var attention domain.L3AttentionKind
-	sup.attentionProbe = func(context.Context) domain.L3AttentionKind { return attention }
-	var wakeErr error
-	tick := func(wantWakes, wantLaunches int, wantErr bool) {
-		t.Helper()
-		_, _, rotated, err := sup.tick(t.Context())
-		if (err != nil) != wantErr || (wakeErr != nil && !errors.Is(err, wakeErr)) ||
-			rotated != (wantLaunches > 0) || launches != wantLaunches || wakes != wantWakes {
-			t.Fatalf("tick: rotated=%t, launches=%d (want %d), wakes=%d (want %d), err=%v (want error=%t)", rotated, launches, wantLaunches, wakes, wantWakes, err, wantErr)
-		}
+	dir, err := os.MkdirTemp(testutil.ShortTempDir(), "teuet-tmux-*")
+	if err != nil {
+		t.Fatal(err)
 	}
-	idle, known = true, false
-	tick(0, 0, false)
-	known = true
-	tick(0, 0, true) // No tmux session.
-	wantMessage := sup.prepareMessage()
-	sup.wakeOverride = func(_ context.Context, message string) error {
-		wakes++
-		if message != wantMessage {
-			t.Errorf("message = %q, want %q", message, wantMessage)
-		}
-		clock.at = clock.at.Add(30 * time.Second)
-		return wakeErr
-	}
-	tick(1, 0, false)
-	tick(1, 0, false) // Ready, but without the code.
-	clock.at = clock.at.Add(kernel.HostL3CompactFallbackDelay)
-	tick(1, 0, false) // An unread reminder does not rotate either.
-	journal.Content, journal.Ready = sup.contextCode, false
-	tick(1, 0, false)
-	journal.Ready = true
-	wantMessage, wakes = "/compact", 0
-	wakeErr = context.DeadlineExceeded
-	attention = domain.L3AttentionAwaitingInput
-	tick(1, 0, true)
-	if got := sup.report(false, false, false).AttentionKind; got != domain.L3AttentionAwaitingInput {
-		t.Fatalf("attention after delivery error = %q", got)
-	}
-	clock.at = clock.at.Add(3 * time.Minute)
-	tick(2, 0, true)
-	wakeErr = nil
-	tick(3, 0, false)
-	clock.at = clock.at.Add(2*time.Minute - time.Second)
-	tick(3, 0, false)
-	pct, idle = 13, false
-	tick(3, 0, false)
-	idle = true
-	tick(3, 0, false)
-	pct = 12
-	tick(4, 0, false)
-	clock.at = clock.at.Add(2*time.Minute - time.Second)
-	tick(4, 0, false)
-	clock.at = clock.at.Add(time.Second)
-	idle = false
-	tick(4, 0, false)
-	idle, known = true, false
-	tick(4, 0, false)
-	known = true
-	tick(4, 1, false)
-
-	t.Run("clears partial tmux input", func(t *testing.T) {
-		if !hasTmux() {
-			t.Skip("tmux not on PATH")
-		}
-		// Keep the socket under the Unix socket path length limit.
-		dir, err := os.MkdirTemp(testutil.ShortTempDir(), "teuet-tmux-*")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(dir) })
-		prior := tmuxSocketArgs
-		tmuxSocketArgs = func() []string { return []string{"-S", filepath.Join(dir, "s")} }
-		t.Cleanup(func() {
-			_ = tmuxCommand(context.Background(), "kill-server").Run()
-			tmuxSocketArgs = prior
-		})
-
-		sup := newTestHostL3SupervisorWithClock(t, &movingClock{at: baseTime},
-			func(context.Context) (*float64, bool, string) { return &pct, true, "" },
-			func(context.Context) (domain.L3Journal, error) { return journal, nil }, "")
-		sup.useTmux, sup.softPrepared = true, true
-		journal.Content = sup.contextCode
-		name := tmuxWindowName(sup.spec.Member)
-		run := func(args ...string) string {
-			t.Helper()
-			out, err := tmuxCommand(t.Context(), args...).CombinedOutput()
-			if err != nil {
-				t.Fatalf("tmux %v: %v: %s", args, err, out)
-			}
-			return string(out)
-		}
-		run("-f", "/dev/null", "new-session", "-d", "-s", name, "sh", "-c",
-			`stty icanon echo kill '^U' && printf 'ready\n' && IFS= read -r line && printf 'submitted <%s>\n' "$line" && exec sleep 60`)
-		capture := func() string { return run("capture-pane", "-p", "-t", name) }
-		waitFor(t, "pane ready for input", func() bool { return strings.Contains(capture(), "ready\n") })
-		run("send-keys", "-t", name, "-l", "/compact")
-		waitFor(t, "partial input in pane", func() bool { return strings.Contains(capture(), "/compact") })
-
-		if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated {
-			t.Fatalf("hard compact tick: rotated=%t, err=%v", rotated, err)
-		}
-		var pane string
-		waitFor(t, "submitted line", func() bool {
-			pane = capture()
-			return strings.Contains(pane, "submitted <")
-		})
-		if !strings.Contains(pane, "\nsubmitted </compact>\n") {
-			t.Fatalf("pane did not receive the exact /compact line: %q", pane)
-		}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	prior := tmuxSocketArgs
+	tmuxSocketArgs = func() []string { return []string{"-S", filepath.Join(dir, "s")} }
+	t.Cleanup(func() {
+		_ = tmuxCommand(context.Background(), "kill-server").Run()
+		tmuxSocketArgs = prior
 	})
+
+	pct := 12.0
+	journal := domain.L3Journal{Version: 2, Ready: true}
+	sup := newTestHostL3SupervisorWithClock(t, &movingClock{at: baseTime},
+		func(context.Context) (*float64, bool, string) { return &pct, true, "" },
+		func(context.Context) (domain.L3Journal, error) { return journal, nil }, "")
+	sup.useTmux, sup.hardAsked = true, true
+	name := tmuxWindowName(sup.spec.Member)
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := tmuxCommand(t.Context(), args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("tmux %v: %v: %s", args, err, out)
+		}
+		return string(out)
+	}
+	run("-f", "/dev/null", "new-session", "-d", "-s", name, "sh", "-c",
+		`stty icanon echo kill '^U' && printf 'ready\n' && IFS= read -r line && printf 'submitted <%s>\n' "$line" && exec sleep 60`)
+	capture := func() string { return run("capture-pane", "-p", "-t", name) }
+	waitFor(t, "pane ready for input", func() bool { return strings.Contains(capture(), "ready\n") })
+	run("send-keys", "-t", name, "-l", "/compact")
+	waitFor(t, "partial input in pane", func() bool { return strings.Contains(capture(), "/compact") })
+
+	if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated {
+		t.Fatalf("hard compact tick: rotated=%t, err=%v", rotated, err)
+	}
+	var pane string
+	waitFor(t, "submitted line", func() bool {
+		pane = capture()
+		return strings.Contains(pane, "submitted <")
+	})
+	if !strings.Contains(pane, "\nsubmitted </compact>\n") {
+		t.Fatalf("pane did not receive the exact /compact line: %q", pane)
+	}
 }
 
 func TestHostedL3ContextPolicyModes(t *testing.T) {
@@ -693,10 +813,12 @@ func TestHostedL3ContextPolicyModes(t *testing.T) {
 	} {
 		t.Run(tc.policy, func(t *testing.T) {
 			clock := &movingClock{at: baseTime}
-			pct := 12.0
+			pct := 60.0
 			sup := newTestHostL3SupervisorWithClock(t, clock,
 				func(context.Context) (*float64, bool, string) { return &pct, true, "" },
-				func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{}, nil }, tc.policy)
+				func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{Version: 1, Ready: true}, nil }, tc.policy)
+			sup.cacheRatio = new(12.5)
+			sup.payback = claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
 			wakes := 0
 			sup.wakeOverride = func(context.Context, string) error { wakes++; return nil }
 			live := true
@@ -960,7 +1082,7 @@ func TestHostedLeaseLossRetriesFinalUsage(t *testing.T) {
 	epoch := h.leaseEpoch
 	path := filepath.Join(t.TempDir(), "alice.jsonl")
 	writeContextFixture(t, path, []byte(`{"message":{"usage":{"input_tokens":9}}}`), 0o600)
-	h.observeUsage(path, "", domain.HostedTokenUsage{Session: "alice"})
+	h.observeUsage(path, "", domain.HostedTokenUsage{Session: "alice"}, claudePayback{})
 	client.hostL3Err = kernel.ErrStaleEpoch
 	client.heartbeatErr = context.DeadlineExceeded
 	failed := beat(context.DeadlineExceeded)
@@ -1080,8 +1202,11 @@ func TestHostedRestartUsesResumeArgs(t *testing.T) {
 	}
 	live = false
 	check(true)
-	pct := 10.0
+	pct := 60.0
 	h.probe = func(context.Context) (*float64, bool, string) { return &pct, true, "" }
+	h.journal = func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{Version: 1, Ready: true}, nil }
+	h.cacheRatio = new(12.5)
+	h.payback = claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
 	check(false)
 }
 
@@ -1125,8 +1250,11 @@ func TestHostRestartResumesSession(t *testing.T) {
 	}
 	host()
 	launch(0, true)
-	pct := 10.0
+	pct := 60.0
 	h.probe = func(context.Context) (*float64, bool, string) { return &pct, true, "" }
+	h.journal = func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{Version: 1, Ready: true}, nil }
+	h.cacheRatio = new(12.5)
+	h.payback = claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
 	launch(0, false)
 
 	host()
@@ -1262,14 +1390,14 @@ func TestHostedWakeCommandReceivesMessage(t *testing.T) {
 	sup := newTestHostL3Supervisor(t, nil)
 	sup.spec.Dir = t.TempDir()
 	sup.spec.WakeCommand = []string{"/bin/sh", "-c", `printf '%s\n' "$TEUET_HOST_L3_MEMBER" "$TEUET_L3_SESSION" "$#" "$@" > received`, "bob", "fixed"}
-	if err := sup.sendWake(t.Context(), sup.prepareMessage()); err != nil {
+	if err := sup.sendWake(t.Context(), contextNearlyFullMessage); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(sup.spec.Dir, "received"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := strings.Join([]string{"alice", sup.sessionPath, "2", "fixed", sup.prepareMessage(), ""}, "\n")
+	want := strings.Join([]string{"alice", sup.sessionPath, "2", "fixed", contextNearlyFullMessage, ""}, "\n")
 	if string(got) != want {
 		t.Fatalf("wake command received unexpected environment or arguments: %q", got)
 	}
@@ -1277,31 +1405,31 @@ func TestHostedWakeCommandReceivesMessage(t *testing.T) {
 
 func TestHostedFailedWakeIsRetried(t *testing.T) {
 	clock := &movingClock{at: baseTime}
-	pct := 30.0
+	pct := 12.0
 	sup := newTestHostL3SupervisorWithClock(t, clock,
 		func(context.Context) (*float64, bool, string) { return &pct, true, "" },
 		func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{}, nil }, "")
 	sup.spec.WakeCommand = []string{"/bin/sh", "-c", `test -f ready`}
 	sup.spec.Dir = t.TempDir()
-	if _, _, rotated, err := sup.tick(t.Context()); err == nil || rotated || sup.softPrepared {
-		t.Fatalf("failed wake: rotated=%t, prepared=%t, err=%v", rotated, sup.softPrepared, err)
+	if _, _, rotated, err := sup.tick(t.Context()); err == nil || rotated || sup.hardAsked {
+		t.Fatalf("failed wake: rotated=%t, hardAsked=%t, err=%v", rotated, sup.hardAsked, err)
 	}
 	if err := os.WriteFile(filepath.Join(sup.spec.Dir, "ready"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated || !sup.softPrepared {
-		t.Fatalf("retried wake: rotated=%t, prepared=%t, err=%v", rotated, sup.softPrepared, err)
+	if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated || !sup.hardAsked {
+		t.Fatalf("retried wake: rotated=%t, hardAsked=%t, err=%v", rotated, sup.hardAsked, err)
 	}
 }
 
 func TestHostedFailedHardCompactDoesNotRotate(t *testing.T) {
 	clock := &movingClock{at: baseTime}
 	pct := 12.0
-	journal := domain.L3Journal{Ready: true}
+	journal := domain.L3Journal{Version: 2, Ready: true}
 	sup := newTestHostL3SupervisorWithClock(t, clock,
 		func(context.Context) (*float64, bool, string) { return &pct, true, "" },
 		func(context.Context) (domain.L3Journal, error) { return journal, nil }, "")
-	sup.softPrepared, journal.Content = true, sup.contextCode
+	sup.hardAsked = true
 	sup.spec.WakeCommand = []string{"/bin/sh", "-c", "exit 1"}
 	for range 2 {
 		if _, _, rotated, err := sup.tick(t.Context()); err == nil || rotated || !sup.hardWokenAt.IsZero() {
@@ -1316,15 +1444,15 @@ func TestCompactWithoutNewTurnRemindsOnce(t *testing.T) {
 	writeContextFixture(t, path, []byte(`{"message":{"usage":{"input_tokens":840687}}}`+"\n"), 0o600)
 	clock := &movingClock{at: baseTime}
 	idle := true
-	journal := domain.L3Journal{Ready: true}
+	journal := domain.L3Journal{Version: 2, Ready: true}
 	var sup *hostL3Supervisor
 	sup = newTestHostL3SupervisorWithClock(t, clock, func(context.Context) (*float64, bool, string) {
-		tokens, reason, boundary, _ := readClaudeTranscript(path)
+		tokens, reason, boundary, _, _ := readClaudeTranscript(path)
 		sup.boundary = boundary
 		pct, reason := contextLeftPct(tokens, reason, 900_000)
 		return pct, idle, reason
 	}, func(context.Context) (domain.L3Journal, error) { return journal, nil }, HostL3ContextCompact)
-	sup.softPrepared, journal.Content = true, sup.contextCode
+	sup.hardAsked = true
 	var messages []string
 	sup.wakeOverride = func(_ context.Context, message string) error {
 		messages = append(messages, message)
@@ -1424,48 +1552,6 @@ func TestEveryCompactionIsFollowedByTheWakeOnce(t *testing.T) {
 	}
 }
 
-func TestTokenLineRemindsOnce(t *testing.T) {
-	const window = 1_000_000
-	tokens, idle := 249_999, false
-	journal := domain.L3Journal{}
-	sup := newTestHostL3SupervisorWithClock(t, &movingClock{at: baseTime},
-		func(context.Context) (*float64, bool, string) {
-			pct, reason := contextLeftPct(tokens, "", window)
-			return pct, idle, reason
-		}, func(context.Context) (domain.L3Journal, error) { return journal, nil }, HostL3ContextCompact)
-	sup.spec.ContextWindow, sup.spec.ContextRemindTokens = window, 250_000
-	var messages []string
-	sup.wakeOverride = func(_ context.Context, message string) error {
-		messages = append(messages, message)
-		return nil
-	}
-	tick := func(at int, want ...string) {
-		t.Helper()
-		tokens = at
-		if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated {
-			t.Fatalf("tick: rotated=%t, err=%v", rotated, err)
-		}
-		if !slices.Equal(messages, want) {
-			t.Fatalf("messages at %d tokens = %q, want %q", at, messages, want)
-		}
-		messages = nil
-	}
-	tick(249_999)
-	tick(250_000, sup.prepareMessage())
-	idle = true
-	tick(300_000) // Nothing is done before the supervisor answers.
-	tick(650_000) // The later line belongs to the same crossing.
-	journal = domain.L3Journal{Version: 1, Ready: true, Content: sup.contextCode}
-	tick(650_000, "/compact")
-	tick(20_000)
-	tick(250_000, sup.prepareMessage())
-
-	tick(20_000)
-	sup.spec.ContextRemindTokens = 900_000
-	tick(649_999)
-	tick(650_000, sup.prepareMessage()) // The soft threshold comes first.
-}
-
 func TestHostedSessionWithoutTranscriptNeedsInput(t *testing.T) {
 	clock := &movingClock{at: baseTime}
 	var pct *float64
@@ -1497,12 +1583,14 @@ func TestHostedSessionWithoutTranscriptNeedsInput(t *testing.T) {
 
 func TestHostedCompactRecoveryRefreshesBriefFileAndRetriesOnError(t *testing.T) {
 	clock := &movingClock{at: baseTime}
-	pct, idle := 35.0, true
-	journal := domain.L3Journal{Version: 1}
+	pct, idle := 60.0, true
+	journal := domain.L3Journal{Version: 1, Ready: true}
 	sup := newTestHostL3SupervisorWithClock(t, clock,
 		func(context.Context) (*float64, bool, string) { return &pct, idle, "" },
 		func(context.Context) (domain.L3Journal, error) { return journal, nil },
 		HostL3ContextCompact)
+	sup.cacheRatio = new(12.5)
+	sup.payback = claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
 	briefText := `{"known":{"version":1,"entries":[{"id":"k1","text":"Old freeze rule"}]}}`
 	var briefErr error
 	sup.brief = func(context.Context) (string, error) {
@@ -1516,11 +1604,7 @@ func TestHostedCompactRecoveryRefreshesBriefFileAndRetriesOnError(t *testing.T) 
 		messages = append(messages, message)
 		return nil
 	}
-	// Initial start writes v1 brief, then soft prepare + journal ready + /compact run.
-	if _, _, _, err := sup.tick(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	journal.Content, journal.Ready = sup.contextCode, true
+	// Ready journal + payback sends /compact.
 	if _, _, _, err := sup.tick(t.Context()); err != nil {
 		t.Fatal(err)
 	}

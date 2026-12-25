@@ -277,7 +277,10 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 	if !h.news.untold() && len(h.news.Told) == 0 || !now.After(h.quietUntil) {
 		return nil
 	}
-	session := h.sessionStatus(ctx)
+	var session string
+	if h.sessionStatus != nil {
+		session = h.sessionStatus(ctx)
+	}
 	idle := session == claudeIdle
 	if !idle {
 		h.idleSince = time.Time{}
@@ -337,8 +340,12 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 	if len(news.Notices)+len(status)+len(news.Lines)+len(changed) > 0 {
 		var message string
 		message, kept = newsMessage(l3NewsHeader, lines)
+		message, hinted := h.addContextPayHint(ctx, message)
 		if err := h.sendWake(ctx, message); err != nil {
 			return errors.Join(settleErr, err)
+		}
+		if hinted {
+			h.payHintSent = true
 		}
 	}
 	if kept < eventLines { // some of the lines about items were cut
@@ -391,8 +398,12 @@ func (h *hostL3Supervisor) repeatOpenWords(ctx context.Context) error {
 	}
 	if len(open) > 0 {
 		message, _ := newsMessage(l3OpenWordAgain, h.newsLines(domain.WaitInboxResult{Notices: open}))
+		message, hinted := h.addContextPayHint(ctx, message)
 		if err := h.sendWake(ctx, message); err != nil {
 			return err
+		}
+		if hinted {
+			h.payHintSent = true
 		}
 	}
 	h.news = &l3News{Cursor: h.news.Cursor, Shown: h.news.Shown}
