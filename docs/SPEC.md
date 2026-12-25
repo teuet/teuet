@@ -767,7 +767,7 @@ Humans set a total order over Objectives; ready work is served in the order of �
 Each records who, when and why. What a person set, only that person changes. What an L3 set is a default for other L3s and L2 (§4.2) unless pinned, and a person who may change the item (§7.1) can always change it. Dependencies given when an item is filed belong to nobody.
 
 ### 7.4 Inbox
-**Notices.** What a member only has to know is an alert of kind `notice`, which ends with its cause. One without an item is about the member's machine or session and stands with the person.
+**Notices.** What a member only has to know is an alert of kind `notice`, which ends with its cause. One without an item is about the member's machine or session and stands with the person. A stored question about a sign-in, session or node that can only be acknowledged ends the same way, as `condition_cleared`.
 
 **Sources:** Asks, audit findings that wait for L3 (§5.3), detector alerts, the daily relayed-verdict digest. In digests, items that share a `root_cause_key` count as one; resolving the cause resolves it. What waits for a member is decided once, by the status lines (§14.1). There is **no** per-person cap on pending items.
 
