@@ -186,6 +186,10 @@ func (x *externalDrill) restart(id domain.ID, casRoot string) *agent {
 	a := New(Config{NodeID: id, CASRoot: casRoot, RepoRoots: map[domain.ID]string{x.repo.ID: x.root},
 		Runtimes: []RuntimeSpec{{Name: "fake", PoolID: "pool-" + id}}}, client, nil, nil,
 		merge.NewRunner(NewLocalGit(client), NewFence(client)), nil, x.clock).(*agent)
+	x.t.Cleanup(func() {
+		a.reloads.Wait()
+		a.waitHookChecks()
+	})
 	a.runtimes["fake"] = &fakeRuntime{}
 	delete(a.failed, "fake") // its first check passed
 	return a

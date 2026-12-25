@@ -4114,6 +4114,8 @@ func (a *agent) maybeStartRunHeartbeat(ctx context.Context) func() {
 	return func() {
 		cancel()
 		<-done
+		a.reloads.Wait()
+		a.waitHookChecks()
 	}
 }
 
@@ -4229,6 +4231,7 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	runs.Wait()
 	wg.Wait()
 	a.reloads.Wait()
+	a.waitHookChecks()
 	if initialQualifyErr != nil {
 		return initialQualifyErr
 	}
