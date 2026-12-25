@@ -1553,9 +1553,19 @@ func (c command) openPoolCircuitForError(poolID domain.ID, errClass string, retr
 	if decision.RaiseAlertKind != nil {
 		alertKind = *decision.RaiseAlertKind
 	}
+	addressee := d.Owner
+	if snap.NodeID != "" {
+		node, err := c.tx.Node(c.ctx, snap.NodeID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if err == nil && node.Owner != "" {
+			addressee = node.Owner
+		}
+	}
 	tier, key, msg := poolAlertSpec(alertKind, snap.ID)
 	pid := snap.ID
-	_, err = c.upsertOperationalAlert(alertKind, key, d.Owner, tier, msg, []domain.ID{d.ID}, &pid)
+	_, err = c.upsertOperationalAlert(alertKind, key, addressee, tier, msg, []domain.ID{d.ID}, &pid)
 	return err
 }
 

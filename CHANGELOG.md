@@ -9,6 +9,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The reason you give with `continue` or `reject` stands over the goal.** The author and the reviewer both get it among the words said after the goal, so a review no longer rejects work for following it.
 - **A supervisor cannot pass its own report.** Its approval replaces the review of a report only when L0 recorded that a node started the run that delivered it, in a session other than the supervisor's; otherwise the review stays and `teuet approve` says why.
 - Plain required checks now reuse recorded passes in the combined test before a merge and across the post-merge check on the same tree.
+- Login and quota alerts from a failing run now go to the owner of the node that ran it rather than the owner of the item (falling back to the item's owner when the node has none).
 
 ## [0.6.0] - 2026-12-25
 
