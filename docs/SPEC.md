@@ -793,12 +793,12 @@ Delivery runs the notifier command (§12.1); each request names the `recipient` 
 |---|---|
 | At once | An L2 transfer; an item stopped or refused twice per goal revision; an item marked with `teuet await` that needs a person; a person's word; a pressing Ask, alert or P0 finding for the caller; a remark or transfer on their item; words to the supervisor (§7.8); the answer or expiry of their work request; any other event of a goal with L2 off; any state change of `--dossier <D>` |
 | 60 s after the first, or with the above | Closed awaited items, KRs with all items closed, `upstream_changed` alerts, other pressing findings |
-| With the next wake or after 30 minutes | One summary of at most 40 lines: ordinary closings, settlements by L2 or a rule, runtime changes |
+| With the next wake, after 30 minutes, or with the row above at once when the caller's last unfinished item closes | At most 40 lines: ordinary closings, settlements by L2 or a rule, runtime changes |
 
-- An update of a standing alert is no event unless its kind or addressee changes or it becomes more urgent; every upstream change is one.
+- An update of a standing alert is no event unless its kind or addressee changes or its urgency rises; every upstream change is one.
 - An answer holds the status lines (§14.1) of what woke it and all that wait for the member, one notice for each remark, transfer, word and answer, and the next cursor. `events` names the items among them with news that no Ask, alert, finding or notice of the answer tells, except a stop, a transfer or a wait: the status shows those while they stand. The line of a group of audit findings keeps its `root` while any of them is open. `--timeout` exits with a distinct status (never 0, 1 or 2) and does not move the cursor past unreported events.
-- A token revoked during the wait gets 403 and nothing else.
-- It is for a session that nobody hosts; the host of a hosted L3 keeps this wait itself (§7.8).
+- A token revoked during the wait gets only 403.
+- The host of a hosted L3 keeps this wait (§7.8).
 
 ### 7.5 Relayed verdict verification and daily deny
 - **What a supervisor relays.** `human-relayed` verdicts, relayed goal writes (§2.6.1), rules of a person (§6.5) and a person's space-page entries (§1.4) MUST carry `on_behalf_of`, `source_msg_id` and `quote`; relayed steers MUST carry `source_msg_id`. One message may back several writes.

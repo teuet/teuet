@@ -401,16 +401,23 @@ func TestRestartedHostKeepsTheNews(t *testing.T) {
 	h.status = "busy"
 	h.say("say-1", "Before the restart")
 	h.ticks(time.Minute)
-	h.events = append(h.events, domain.WaitInboxResult{Count: 1, Summary: []string{"While it was down"}})
+	h.events = append(h.events, domain.WaitInboxResult{Count: 1, Summary: []string{"closed: Last item — confirmed"}})
 	h.start(h.cfg.StateDir)
 	h.ticks(time.Minute)
 	h.woken()
 	h.status = claudeIdle
 	h.ticks(time.Minute)
-	h.woken([]string{"Before the restart", "While it was down"})
+	h.woken([]string{"Before the restart", "closed: Last item — confirmed"})
 	h.start(h.cfg.StateDir)
+	if want := int64(100 + len(h.events)); h.news.Cursor != want {
+		t.Fatalf("reloaded cursor = %d, want %d after both answers", h.news.Cursor, want)
+	}
 	h.ticks(5 * time.Minute)
 	h.woken()
+
+	h.events = append(h.events, domain.WaitInboxResult{Count: 1, Summary: []string{"closed: Next item — confirmed"}})
+	h.ticks(time.Minute)
+	h.woken([]string{"closed: Next item — confirmed"})
 }
 
 func TestOpenWordIsSaidOnceMore(t *testing.T) {

@@ -16,6 +16,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `teuet approve` by your supervisor replaces the review of a report that a worker wrote: a bundle of files, or a commit that changes only files individually named in `paths_hint` at filing with `--task-type report`. It needs an `acceptance` grant. The item then says "seen by the L3, no separate review"; for anything else the review stays and the answer says why.
 - The reminder about a cheaper worker model compares the median cost of finished items, rework and review included, and only items under the same policy version. The first-pass rate no longer decides.
 - The attention list of your supervisor says in one line per runtime which items it restricted to a runtime without quota while another could take them, with the commands that lift this. Restrictions a person made are left out.
+- Your supervisor hears at once when its last unfinished item closes, instead of up to 30 minutes later. While other items of yours are open, closings are still collected.
 
 ## [0.5.0] - 2026-12-25
 
