@@ -114,7 +114,7 @@ func TestNodeConfigFile(t *testing.T) {
 					t.Fatal(err)
 				}
 				a.reloads.Wait()
-				waitHookChecks(a)
+				a.waitHookChecks()
 			}
 			hb := client.heartbeats[len(client.heartbeats)-1]
 			if a.concurrency != step.concurrency || a.cfg.IsolateUserConfig != step.isolate || hb.Upgrade.Policy != step.policy || len(hb.Runtimes) != step.runtimes {
@@ -222,6 +222,10 @@ func configuredNode(x *externalDrill, path string) *agent {
 		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd-alice": {Passed: true}}}
 	a := New(Config{NodeConfig: cfg, NodeID: "node-alice", CASRoot: x.t.TempDir(), ConfigFile: path, Stderr: &syncBuffer{}},
 		client, host, nil, nil, nil, x.clock).(*agent)
+	x.t.Cleanup(func() {
+		a.reloads.Wait()
+		a.waitHookChecks()
+	})
 	x.ok(a.Qualify(x.ctx))
 	x.ok(a.sendHeartbeat(x.ctx))
 	return a
@@ -418,22 +422,4 @@ func TestUnreadableLeaseIsReported(t *testing.T) {
 	step("nothing to lease", kernel.PullLeaseResult{}, nil, 1, "WallCap")
 	step("another cause", kernel.PullLeaseResult{}, unreadable("Brief"), 2, "Brief")
 	step("a lease", kernel.PullLeaseResult{Leased: true, Run: &domain.Run{ID: "run"}}, nil, 2, "")
-}
-
-// waitHookChecks waits for the background hook checks of the last heartbeat: one that
-// holds the reload lock makes the next heartbeat leave node.json for a later one.
-func waitHookChecks(a *agent) {
-	for {
-		a.mu.Lock()
-		var done chan struct{}
-		for _, c := range a.hookChecks {
-			done = c
-			break
-		}
-		a.mu.Unlock()
-		if done == nil {
-			return
-		}
-		<-done
-	}
 }

@@ -766,6 +766,10 @@ func (c command) reconcileClosedItemAlerts() error {
 	return nil
 }
 
+func isReopenedChange(ch string) bool {
+	return ch == "reopened" || strings.HasPrefix(ch, "reopened"+bySupervisorOf(""))
+}
+
 func reopenedUpstreamOpen(a domain.Alert, load func(domain.ID) (domain.Dossier, bool, error)) (bool, error) {
 	rest, ok := strings.CutPrefix(a.Message, "Upstream changed: ")
 	if !ok {
@@ -774,7 +778,7 @@ func reopenedUpstreamOpen(a domain.Alert, load func(domain.ID) (domain.Dossier, 
 	parts, _, _ := strings.Cut(rest, " — affects ")
 	for _, part := range strings.Split(parts, "; ") {
 		idx := strings.LastIndex(part, ": ")
-		if idx < 0 || !slices.Contains(strings.Split(part[idx+2:], ", "), "reopened") {
+		if idx < 0 || !slices.ContainsFunc(strings.Split(part[idx+2:], ", "), isReopenedChange) {
 			continue
 		}
 		upID := upstreamIDFromDetail(part)

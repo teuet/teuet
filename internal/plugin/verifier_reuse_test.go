@@ -114,8 +114,13 @@ func TestProbeResultReusedForSameTreeAndCommand(t *testing.T) {
 		t.Fatalf("different-command probe ran %d times, want 1", got)
 	}
 
+	// Verifier passes live in a separate namespace from combined-test passes.
+	if HasPlainPass(t.Context(), casRoot, repo, "HEAD", req.Check) {
+		t.Fatal("HasPlainPass = true for a verifier-only pass, want false")
+	}
+	RecordPass(t.Context(), casRoot, req, RunCommandResult{ExitCode: 0})
 	if !HasPlainPass(t.Context(), casRoot, repo, "HEAD", req.Check) {
-		t.Fatal("HasPlainPass = false for a recorded plain pass, want true")
+		t.Fatal("HasPlainPass = false for a recorded combined plain pass, want true")
 	}
 	for _, nonPlain := range []domain.Check{
 		{ID: "fob", Kind: domain.CheckProbe, Required: true, Spec: spec, FailOnBase: true},

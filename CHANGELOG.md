@@ -57,7 +57,7 @@ Works for both SQLite and Postgres ledgers; 0.7.0 adds no database migrations.
 
 ### Changed
 
-- Plain required checks now reuse recorded passes in the combined test before a merge and across the post-merge check on the same tree.
+- Plain required checks now reuse recorded passes across combined tests on the same tree, kept separate from verifier passes.
 - Login and quota alerts from a failing run now go to the owner of the node that ran it rather than the owner of the item (falling back to the item's owner when the node has none).
 - A second rework no longer starts an audit; audits at half of the budget, at delivery, and by random sample stay. Stored runs with the earlier `second_rework` trigger remain readable.
 

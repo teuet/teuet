@@ -157,6 +157,46 @@ func TestReopenedUpstreamAlertStaysUntilReopenedItemCloses(t *testing.T) {
 	equal(t, "reopened alert resolves when upstream closes", ff.db.tx.alerts[alertID].State, domain.AlertResolved)
 }
 
+func TestSupervisorReopenAlertStaysUntilReopenedItemCloses(t *testing.T) {
+	f, upstream, _ := confirmPostMergeItem(t)
+	ctx := t.Context()
+	recipient := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	d := unwrap(f.svc.CreateDossier(ctx, recipient, domain.DossierDraft{
+		KRID: f.kr.ID, Owner: recipient.ID, DependsOn: []domain.ID{upstream.ID},
+		Intent: domain.IntentDraft{Goal: "Dependent report"},
+	}))(t)
+	d.State = domain.DossierConfirmed
+	d.ConfirmedAt = &f.clock.at
+	d.ConfirmBasis = ptr(domain.ConfirmHuman)
+	put(&f.db.tx.dossiers, d.ID, d)
+	supervisor := domain.Principal{ID: upstream.Owner, Kind: domain.PrincipalL3}
+	routeTestSupervisor(t, f.fixture, supervisor, upstream.Owner)
+	unwrap(f.svc.ReopenDossier(ctx, supervisor, ReopenRequest{
+		DossierID: upstream.ID, Reason: "Regression found", Evidence: []string{"file.go:5"},
+	}))(t)
+	alertID := domain.ID("")
+	before := unwrap(f.db.tx.Alerts(ctx, nil))(t)
+	for _, a := range before {
+		if a.Addressee == recipient.ID && a.Kind == domain.AlertUpstreamChanged && a.State == domain.AlertOpen {
+			alertID = a.ID
+			if !strings.Contains(a.Message, "reopened by the supervisor of ") {
+				t.Fatalf("unexpected alert wording: %q", a.Message)
+			}
+		}
+	}
+	if alertID == "" {
+		t.Fatal("no alert created for Bob")
+	}
+	check(t, f.svc.Sweep(ctx))
+	if state := f.db.tx.alerts[alertID].State; state != domain.AlertOpen {
+		t.Fatalf("Bob's reopen alert after Sweep = %s, want open while upstream is %s", state, f.dossier(upstream.ID).State)
+	}
+	unwrap(f.svc.CloseAsRight(ctx, owner, CloseAsRightRequest{
+		DossierID: upstream.ID, Reason: "earlier result stood", Evidence: []string{"run:r-1"},
+	}))(t)
+	equal(t, "Bob's reopen alert resolves when upstream closes", f.db.tx.alerts[alertID].State, domain.AlertResolved)
+}
+
 func TestBaseBrokenAlertStaysWhenItemsClosed(t *testing.T) {
 	f, ctx := newFixture(t), t.Context()
 	d := f.create()

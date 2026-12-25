@@ -2,6 +2,7 @@ package nodeagent
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 )
 
@@ -42,12 +44,7 @@ func TestHeartbeatRestoresRepositoryHooks(t *testing.T) {
 		if err := a.sendHeartbeat(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		a.mu.Lock()
-		done := a.hookChecks[id]
-		a.mu.Unlock()
-		if done != nil {
-			<-done
-		}
+		a.waitHookChecks()
 	}
 	testGit(t, bob, "config", "core.hooksPath", ".husky/_")
 	testGit(t, alice, "update-ref", "refs/heads/before-repair", "HEAD")
@@ -71,5 +68,43 @@ func TestHeartbeatRestoresRepositoryHooks(t *testing.T) {
 	if lines := strings.Split(strings.TrimSpace(log.String()), "\n"); len(lines) != 1 ||
 		!strings.Contains(lines[0], id) || !strings.Contains(lines[0], `".husky/_"`) {
 		t.Fatalf("expected one repair log with repository ID and hook path, got %q", log.String())
+	}
+}
+
+type cancelOnHeartbeatClient struct {
+	*fakeKernelClient
+	cancel context.CancelFunc
+}
+
+func (c cancelOnHeartbeatClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
+	c.cancel()
+	return c.fakeKernelClient.Heartbeat(ctx, req)
+}
+
+func TestRunWaitsForRepositoryHookChecks(t *testing.T) {
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(global, []byte("[core]\n\thooksPath = .husky\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	repo := testRepository(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a := New(Config{
+		NodeID:    "node-alice",
+		RepoRoots: map[domain.ID]string{"repo-alice": repo},
+		Stderr:    &syncBuffer{},
+	}, cancelOnHeartbeatClient{fakeKernelClient: &fakeKernelClient{}, cancel: cancel}, &fakeHost{}, nil, nil, nil, fixedClock{baseTime}).(*agent)
+
+	if err := a.Run(ctx, ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	a.mu.Lock()
+	remaining := len(a.hookChecks)
+	a.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("Run returned with %d repository hook check(s) still running", remaining)
 	}
 }

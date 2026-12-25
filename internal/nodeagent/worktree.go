@@ -292,6 +292,9 @@ func pathWithinDir(child, parent string) bool {
 // Check each checkout independently so Git cannot hold up the heartbeat or
 // another checkout. An unfinished check already covers overlapping heartbeats.
 func (a *agent) checkRepositoryHooks(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for id, root := range a.cfg.RepoRoots {
@@ -327,5 +330,21 @@ func (a *agent) checkRepositoryHooks(ctx context.Context) {
 			msg, _ := domain.RedactText(fmt.Sprintf("teuet node run: restored hooks for repository %s after finding %q", id, path))
 			fmt.Fprintln(a.stderr(), msg)
 		}()
+	}
+}
+
+func (a *agent) waitHookChecks() {
+	for {
+		a.mu.Lock()
+		var done chan struct{}
+		for _, c := range a.hookChecks {
+			done = c
+			break
+		}
+		a.mu.Unlock()
+		if done == nil {
+			return
+		}
+		<-done
 	}
 }
