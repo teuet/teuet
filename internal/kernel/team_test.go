@@ -109,6 +109,39 @@ func TestKernelAuthenticateTokenFencesRunAndRevokedNodeCredentials(t *testing.T)
 	wantTeamError(t, err, ErrForbidden)
 }
 
+func TestRelayedVerdictVerificationRefusalGuidesSupervisor(t *testing.T) {
+	f := newFixture(t)
+	s := f.svc.(*service)
+	req := verdict(f.deliver(f.create()), "relay-reject", domain.DecisionReject)
+	req.Provenance, req.OnBehalfOf = domain.VerdictHumanRelayed, &owner.ID
+	req.SourceMsgID, req.Quote = "message-1", "Please reject this delivery"
+
+	for _, tc := range []struct {
+		name    string
+		failure error
+		reason  string
+	}{
+		{"no verifier", nil, "no message check is set up on this server"},
+		{"unsupported message", errors.New("message verification refused: unsupported"), "message verification refused: unsupported"},
+		{"verifier failed", ErrForbidden, "the message check failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.failure != nil {
+				s.cfg.VerifyMessage = func(context.Context, domain.ID, string, string, time.Time) (bool, error) {
+					return false, tc.failure
+				}
+				t.Cleanup(func() { s.cfg.VerifyMessage = nil })
+			}
+			_, err := s.RecordVerdict(t.Context(), teamL3, req)
+			wantTeamError(t, err, ErrForbidden)
+			if !strings.Contains(err.Error(), tc.reason) ||
+				!strings.Contains(err.Error(), "ask the person to record the verdict directly") {
+				t.Errorf("refusal = %q, want reason %q and guidance to record the verdict directly", err, tc.reason)
+			}
+		})
+	}
+}
+
 func TestKernelRelayedVerdictDenialAndDailyDigest(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()

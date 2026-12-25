@@ -326,6 +326,7 @@ type L3Brief struct {
 	RecentRelayed   []TeamVerdictRow `json:"recent_relayed"`
 	Totals          BriefTotals      `json:"totals"`
 	ActiveRouterVer string           `json:"active_router_ver,omitempty"`
+	Guidance        string           `json:"guidance,omitempty"`
 	IntentGuidance  string           `json:"intent_guidance,omitempty"`
 	ActivePolicyVer string           `json:"active_policy_ver,omitempty"`
 	Evidence        Evidence         `json:"evidence"`

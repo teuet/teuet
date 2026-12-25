@@ -273,6 +273,8 @@ func TestCommandsWithoutProjectLedger(t *testing.T) {
 		{"verify help", home, []string{"ledger", "verify", "--help"}, 0, "ledger verify"},
 		{"backup help", home, []string{"ledger", "backup", "--help"}, 0, "ledger backup"},
 		{"calibrate help", home, []string{"calibrate", "--help"}, 0, "calibrate"},
+		{"route help", home, []string{"route", "--help"}, 0, "none to remove all entries"},
+		{"route without entries", home, []string{"route", "d-1"}, 2, "none alone removes all entries"},
 		{"local team", repo, []string{"team"}, 1, errNoProjectHome.Error()},
 		{"local backup", home, []string{"ledger", "backup", "--to", backup}, 1, errNoProjectHome.Error()},
 		{"local calibration", home, []string{"calibrate"}, 1, errNoProjectHome.Error()},

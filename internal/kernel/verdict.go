@@ -17,23 +17,23 @@ import (
 
 func (s *service) RecordVerdict(ctx context.Context, actor domain.Principal, req VerdictRequest) (domain.Verdict, error) {
 	if !authenticated(actor) {
-		return domain.Verdict{}, ErrForbidden
+		return domain.Verdict{}, forbidden("a verdict needs a valid credential; sign in first")
 	}
 	if !relayedVerdict(req.Provenance) {
 		if req.OnBehalfOf != nil || req.SourceMsgID != "" || req.Quote != "" || req.GrantRef != "" {
-			return domain.Verdict{}, ErrForbidden
+			return domain.Verdict{}, forbidden("--on-behalf-of, --source-msg-id, --quote and --grant go only with --provenance human-relayed or l3-delegated")
 		}
 		switch req.Provenance {
 		case domain.VerdictHuman:
 			if actor.Kind != domain.PrincipalHuman {
-				return domain.Verdict{}, ErrForbidden
+				return domain.Verdict{}, forbidden("only a person records a human verdict; a supervisor passes --provenance human-relayed or l3-delegated")
 			}
 		case domain.VerdictAgent:
 			if actor.Kind != domain.PrincipalRun || req.AskID != nil {
-				return domain.Verdict{}, ErrForbidden
+				return domain.Verdict{}, forbidden("only a run records an agent verdict, and it names no Ask")
 			}
 		default:
-			return domain.Verdict{}, ErrForbidden
+			return domain.Verdict{}, forbidden("the provenance is unknown; use human, human-relayed or l3-delegated")
 		}
 	}
 	switch req.Decision {
@@ -55,24 +55,17 @@ func (s *service) RecordVerdict(ctx context.Context, actor domain.Principal, req
 	if req.OnBehalfOf != nil {
 		relay = domain.MessageRelay{OnBehalfOf: *req.OnBehalfOf, SourceMsgID: req.SourceMsgID, Quote: req.Quote}
 	}
-	baseVerify := s.messageVerifier(ctx, relay)
-	var verificationErr error
-	verify := func(at time.Time) (bool, error) {
-		ok, err := baseVerify(at)
-		verificationErr = err
-		return ok, err
-	}
+	verify := s.messageVerifier(ctx, relay)
+	var refused error
 	v, err := plannerWrite(ctx, s, actor, func(c command) (domain.Verdict, error) {
-		return c.recordVerdict(req, verify)
+		refused = nil
+		return c.recordVerdict(req, verify, &refused)
 	})
 	if errors.Is(err, errHostedL3OnDuty) && req.Provenance == domain.VerdictHuman {
 		return domain.Verdict{}, fmt.Errorf("a hosted L3 is on duty. Approve or reject on the web page: %w", ErrStaleEpoch)
 	}
-	if err == nil && v.ID == "" {
-		if req.Provenance == domain.VerdictL3Delegated {
-			return domain.Verdict{}, fmt.Errorf("%w: no grant of the owner covers this verdict; what cannot be undone, an open authorization and what the grant excludes stay with the person", ErrForbidden)
-		}
-		return domain.Verdict{}, messageVerificationRefused(verificationErr)
+	if err == nil && refused != nil {
+		return domain.Verdict{}, refused
 	}
 	return v, err
 }
@@ -95,7 +88,9 @@ func verdictReferences(req VerdictRequest) (code string, refs []domain.ID) {
 	return code, refs
 }
 
-func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) (bool, error)) (domain.Verdict, error) {
+// recordVerdict sets refused when the authority behind the verdict fails: the transaction then
+// commits only the audit row of the refusal.
+func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) (bool, error), refused *error) (domain.Verdict, error) {
 	existing, err := c.tx.VerdictByKey(c.ctx, c.actor.ID, req.IdempotencyKey)
 	if err == nil {
 		if err := c.replayVerdict(existing, req); err != nil {
@@ -132,6 +127,7 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) (bool,
 		}
 		onBehalfOf, err := c.verifyVerdict(req, d, verify)
 		if errors.Is(err, ErrForbidden) {
+			*refused = err
 			ev := c.event(domain.EventVerdictRejectedProvenance, domain.EntityDossier, d.ID, &d.ID)
 			ev.Detail.ReasonCode = string(req.Provenance)
 			return domain.Verdict{}, c.tx.AppendEvent(c.ctx, ev)

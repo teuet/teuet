@@ -28,6 +28,8 @@ func TestMain(m *testing.M) {
 	switch args := os.Args[1:]; {
 	case args[0] == "host":
 		os.Exit(hostForTest(args[1]))
+	case args[0] == "wake-tui":
+		os.Exit(wakeTUIForTest(args[1:]))
 	case slices.Equal(args, strings.Fields("--home /host l3 brief --json --owner alice")):
 		fmt.Print(ownProgramBrief)
 	default:

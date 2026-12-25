@@ -13,6 +13,14 @@ func TestL3DocsCommandsParse(t *testing.T) {
 		sub, args := splitRootAndSub(tokenizeShellWords(command))
 		var err error
 		switch sub {
+		case "join":
+			replaced := slices.Clone(args)
+			for i, a := range replaced {
+				if a == "$server" {
+					replaced[i] = "https://team.invalid"
+				}
+			}
+			_, err = parseJoinArgs(replaced)
 		case "node run":
 			cfg, parseErr := parseNodeRunArgs(args)
 			if parseErr != nil {
@@ -73,7 +81,7 @@ func TestL3DocsCoverHostedAndStandalone(t *testing.T) {
 	}{
 		{hosted, []string{"node run", "--host-l3", "l3 switch --mode hosted", "tmux attach", "TEUET_L3_SESSION"}},
 		{standalone, []string{"l3 switch --mode manual", "--new-session", "l3 brief", "l3 renew",
-			"l3 wait --cursor-file", "l3 journal set", "l3 journal show"}},
+			"l3 wait --cursor-file", "l3 journal set", "l3 journal show", "l3-guidance-<member>.md"}},
 		{readRepoFile(t, "docs/SETUP.md"), []string{"(L3.md)"}},
 		{doc, []string{"(SPEC.md#78-the-supervisors-session)"}},
 	} {

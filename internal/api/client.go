@@ -693,7 +693,8 @@ func readRPCError(res *http.Response, result any) error {
 		}
 	}
 	if cause != nil {
-		if cause == kernel.ErrStaleEpoch && message != cause.Error() {
+		if strings.HasPrefix(message, cause.Error()+": ") ||
+			(cause == kernel.ErrStaleEpoch && message != cause.Error()) {
 			return &reportedError{message: message, cause: cause}
 		}
 		return fmt.Errorf("%s: %w", message, cause)

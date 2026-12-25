@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/teuet/teuet/docs"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
@@ -99,7 +100,8 @@ func TestL3BriefJSONIncludesJournal(t *testing.T) {
 		t.Fatalf("marshal brief: %v", err)
 	}
 	var wire struct {
-		Journal *struct {
+		Guidance string `json:"guidance"`
+		Journal  *struct {
 			Version int    `json:"version"`
 			Ready   bool   `json:"ready"`
 			Author  string `json:"author"`
@@ -109,6 +111,9 @@ func TestL3BriefJSONIncludesJournal(t *testing.T) {
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		t.Fatalf("unmarshal brief: %v", err)
+	}
+	if wire.Guidance != docs.L3Guidance {
+		t.Fatalf("JSON brief guidance differs from docs/L3.md")
 	}
 	if wire.Journal == nil {
 		t.Fatalf("JSON brief has no journal section: %s", data)

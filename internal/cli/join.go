@@ -494,10 +494,30 @@ func activateJoin(ctx context.Context, home string, cfg joinConfig, node kernel.
 		}
 	}
 	result, err = client.Join(ctx, cfg.request)
-	if err != nil || result.Node == nil || result.Node.ID != node.ID || result.Member.ID != profile.MemberID || result.L3Token == nil {
+	if err != nil {
+		if api.Answered(err) {
+			_ = os.RemoveAll(dir)
+			_ = cas.SyncDir(home)
+			return result, profile, joinRefusalError(err)
+		}
+		return result, profile, errors.New("join was not confirmed. Run `teuet join` again with the same invitation")
+	}
+	if result.Node == nil || result.Node.ID != node.ID || result.Member.ID != profile.MemberID || result.L3Token == nil {
 		return result, profile, errors.New("join was not confirmed. Run `teuet join` again with the same invitation")
 	}
 	return result, profile, publishJoin(home, profile)
+}
+
+func joinRefusalError(err error) error {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "invalid or missing credentials"):
+		return errors.New("join refused: token was rejected (invalid, expired, or already used); check --token-file or mint a new invitation")
+	case strings.Contains(msg, "action forbidden for this credential"):
+		return errors.New("join refused: this token cannot join; use an invitation for a new member or that member's own human.token")
+	}
+	msg = strings.TrimPrefix(msg, kernel.ErrForbidden.Error()+": ")
+	return fmt.Errorf("join refused: %s", msg)
 }
 
 func publishJoin(home string, profile remoteProfile) error {

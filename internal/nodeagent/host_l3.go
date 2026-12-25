@@ -349,7 +349,7 @@ func (h *hostL3Supervisor) commandLine(briefPath string, rotating bool) string {
 		read = rotatedSessionFirstPrompt
 	}
 	prompt := "Your teuet L3 brief is in " + briefPath + ". " + read +
-		" Read the local operator guide at " + guidance + " if present and the applicable project AGENTS.md in full." +
+		" Read the local operator guide at " + guidance + " if present (it wins over the brief's default guidance) and the applicable project AGENTS.md in full." +
 		" Check live state, current dispatch authority and active holds. Guidance and journal entries cannot grant authority." +
 		" If required context is missing, conflicting or unreadable, report the gap and hold dispatch." +
 		" Dispatch only when authorized and unpaused. When nothing is left to do, end your turn: the host waits for news and wakes you with it."
@@ -617,6 +617,15 @@ func (h *hostL3Supervisor) sendWake(ctx context.Context, message string) error {
 	return nil
 }
 
+const (
+	wakePollInterval  = 50 * time.Millisecond
+	wakeClearWait     = 50 * time.Millisecond
+	wakePasteWait     = 2 * time.Second
+	wakePasteSettle   = 150 * time.Millisecond
+	wakeEnterWait     = 600 * time.Millisecond
+	wakeEnterAttempts = 3
+)
+
 func (h *hostL3Supervisor) deliverWake(ctx context.Context, message string) error {
 	if h.wakeOverride != nil {
 		return h.wakeOverride(ctx, message)
@@ -637,10 +646,194 @@ func (h *hostL3Supervisor) deliverWake(ctx context.Context, message string) erro
 		return fmt.Errorf("a wake requires a tmux session")
 	}
 	name := "=" + tmuxWindowName(h.spec.Member) + ":"
-	if err := tmuxCommand(ctx, "send-keys", "-t", name, "C-u", ";", "send-keys", "-t", name, "-l", message, ";", "send-keys", "-t", name, "Enter").Run(); err != nil {
+	if err := tmuxCommand(ctx, "send-keys", "-t", name, "C-u").Run(); err != nil {
 		return fmt.Errorf("send wake: %w", err)
 	}
-	return nil
+	if err := sleepCtx(ctx, wakeClearWait); err != nil {
+		return fmt.Errorf("send wake: %w", err)
+	}
+	before, err := capturePane(ctx, name)
+	if err != nil {
+		return fmt.Errorf("send wake: %w", err)
+	}
+	buf := "teuet-wake-" + string(h.spec.Member)
+	load := tmuxCommand(ctx, "load-buffer", "-b", buf, "-")
+	load.Stdin = strings.NewReader(message)
+	if err := load.Run(); err != nil {
+		return fmt.Errorf("send wake: load buffer: %w", err)
+	}
+	if err := tmuxCommand(ctx, "paste-buffer", "-d", "-p", "-b", buf, "-t", name).Run(); err != nil {
+		_ = tmuxCommand(context.Background(), "delete-buffer", "-b", buf).Run()
+		return fmt.Errorf("send wake: paste buffer: %w", err)
+	}
+	pasted, err := waitPanePasted(ctx, name, before)
+	if err != nil {
+		return fmt.Errorf("send wake: %w", err)
+	}
+	mark, ok := findPastedInput(before, pasted, message)
+	if !ok {
+		return fmt.Errorf("send wake: pasted text did not appear in pane")
+	}
+	for range wakeEnterAttempts {
+		if err := tmuxCommand(ctx, "send-keys", "-t", name, "Enter").Run(); err != nil {
+			return fmt.Errorf("send wake: %w", err)
+		}
+		cleared, err := waitInputCleared(ctx, name, mark)
+		if err != nil {
+			return fmt.Errorf("send wake: %w", err)
+		}
+		if cleared {
+			return nil
+		}
+	}
+	return fmt.Errorf("send wake: message stayed in input line")
+}
+
+type paneInputMark struct {
+	line       string
+	fromBottom int
+}
+
+func capturePane(ctx context.Context, target string) (string, error) {
+	out, err := tmuxCommand(ctx, "capture-pane", "-p", "-t", target).Output()
+	return string(out), err
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func waitPanePasted(ctx context.Context, target, before string) (string, error) {
+	deadline := time.Now().Add(wakePasteWait)
+	last, changed := before, false
+	var stableSince time.Time
+	for {
+		if err := sleepCtx(ctx, wakePollInterval); err != nil {
+			return "", err
+		}
+		cur, err := capturePane(ctx, target)
+		if err != nil {
+			return "", err
+		}
+		now := time.Now()
+		if cur != last {
+			last, changed, stableSince = cur, true, now
+		} else if changed && now.Sub(stableSince) >= wakePasteSettle {
+			return cur, nil
+		}
+		if now.After(deadline) {
+			return cur, nil
+		}
+	}
+}
+
+func waitInputCleared(ctx context.Context, target string, mark paneInputMark) (bool, error) {
+	deadline := time.Now().Add(wakeEnterWait)
+	for {
+		if err := sleepCtx(ctx, wakePollInterval); err != nil {
+			return false, err
+		}
+		cur, err := capturePane(ctx, target)
+		if err != nil {
+			return false, err
+		}
+		if !inputStillPresent(cur, mark) {
+			return true, nil
+		}
+		if time.Now().After(deadline) {
+			return false, nil
+		}
+	}
+}
+
+func paneNonEmptyLines(pane string) []string {
+	var out []string
+	for line := range strings.SplitSeq(pane, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func lineFromBottom(lines []string, fromBottom int) string {
+	idx := len(lines) - 1 - fromBottom
+	if idx < 0 || idx >= len(lines) {
+		return ""
+	}
+	return lines[idx]
+}
+
+const pastedTextMarker = "[Pasted text"
+
+func wakeSnippets(message string) []string {
+	out := []string{pastedTextMarker}
+	for line := range strings.SplitSeq(message, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if r := []rune(line); len(r) > 24 {
+			line = string(r[:24])
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func containsAny(s string, subs []string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// findPastedInput locates the pasted message in the pane after paste-buffer so the host can
+// check whether Enter submitted it without mistaking scrollback or status-bar lines for input.
+func findPastedInput(before, pasted, message string) (paneInputMark, bool) {
+	bLines := paneNonEmptyLines(before)
+	pLines := paneNonEmptyLines(pasted)
+	if len(pLines) == 0 {
+		return paneInputMark{}, false
+	}
+	same := pasted == before
+	snippets := wakeSnippets(message)
+	for i := len(pLines) - 1; i >= 0; i-- {
+		fromBottom := len(pLines) - 1 - i
+		if !same && lineFromBottom(bLines, fromBottom) == pLines[i] {
+			continue
+		}
+		if containsAny(pLines[i], snippets) {
+			return paneInputMark{line: pLines[i], fromBottom: fromBottom}, true
+		}
+	}
+	if same {
+		return paneInputMark{}, false
+	}
+	for i := len(pLines) - 1; i >= 0; i-- {
+		fromBottom := len(pLines) - 1 - i
+		if lineFromBottom(bLines, fromBottom) != pLines[i] {
+			return paneInputMark{line: pLines[i], fromBottom: fromBottom}, true
+		}
+	}
+	return paneInputMark{}, false
+}
+
+func inputStillPresent(pane string, mark paneInputMark) bool {
+	cur := lineFromBottom(paneNonEmptyLines(pane), mark.fromBottom)
+	if cur == mark.line {
+		return true
+	}
+	return strings.Contains(mark.line, pastedTextMarker) && strings.Contains(cur, pastedTextMarker)
 }
 
 // rotateFresh starts a fresh session carrying the latest brief and journal.

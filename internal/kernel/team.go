@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -321,11 +322,15 @@ func (s *service) Join(ctx context.Context, actor domain.Principal, req JoinRequ
 			if err != nil {
 				return JoinResult{}, err
 			}
-			if !tok.Scope.InviteOnly || tok.Owner != req.MemberID || !credentialActive(tok.CreatedAt, tok.ExpiresAt, tok.RevokedAt, c.at) {
+			if !tok.Scope.InviteOnly || !credentialActive(tok.CreatedAt, tok.ExpiresAt, tok.RevokedAt, c.at) {
 				return JoinResult{}, ErrForbidden
 			}
+			if tok.Owner != req.MemberID {
+				return JoinResult{}, fmt.Errorf("%w: invitation is for %s, not %s", ErrForbidden, tok.Owner, req.MemberID)
+			}
+			alreadyMember := fmt.Errorf("%w: %s is already a member; invitations are only for new members, join with %s's own human.token using --token-file", ErrForbidden, req.MemberID, req.MemberID)
 			if _, err := c.tx.TeamMember(ctx, req.MemberID); err == nil {
-				return JoinResult{}, ErrForbidden
+				return JoinResult{}, alreadyMember
 			} else if !errors.Is(err, store.ErrNotFound) {
 				return JoinResult{}, err
 			}
@@ -335,7 +340,7 @@ func (s *service) Join(ctx context.Context, actor domain.Principal, req JoinRequ
 			}
 			for _, existing := range tokens {
 				if existing.ID != tok.ID && !existing.Scope.InviteOnly {
-					return JoinResult{}, ErrForbidden
+					return JoinResult{}, alreadyMember
 				}
 			}
 			c.actor = tok.CreatedBy
@@ -346,7 +351,7 @@ func (s *service) Join(ctx context.Context, actor domain.Principal, req JoinRequ
 		})
 	}
 	if actor.ID != req.MemberID {
-		return JoinResult{}, ErrForbidden
+		return JoinResult{}, fmt.Errorf("%w: token belongs to %s, not %s; join with %s's own human.token using --token-file", ErrForbidden, actor.ID, req.MemberID, req.MemberID)
 	}
 	return write(ctx, s, actor, func(c command) (JoinResult, error) { return c.join(req) })
 }

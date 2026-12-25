@@ -28,7 +28,13 @@ func sampleRelayedVerdict(id domain.ID) bool {
 var (
 	errNoMessageVerifier   = fmt.Errorf("%w: no message check is set up on this server", ErrForbidden)
 	errMessageNotConfirmed = fmt.Errorf("%w: the check did not confirm that this person wrote the quoted message", ErrForbidden)
+	// errGrantNotHeld is one text for both cases, so that it does not tell whether the grant exists.
+	errGrantNotHeld  = forbidden("the grant is unknown or covers another supervisor; pass one that the owner of the item gave to yours")
+	errGrantDecision = forbidden("the grant does not cover this decision; use one that does or leave the verdict to the owner")
 )
+
+// forbidden is an ErrForbidden that names its reason and the way out.
+func forbidden(reason string) error { return fmt.Errorf("%w: %s", ErrForbidden, reason) }
 
 // messageVerifier runs VerifyMessage at most once per command even on serializable retries.
 func (s *service) messageVerifier(ctx context.Context, relay domain.MessageRelay) func(time.Time) (bool, error) {
@@ -66,41 +72,52 @@ func verifyRelayedMessage(actor domain.Principal, relay domain.MessageRelay, at 
 
 // verifyVerdict checks the authority behind a relayed or delegated verdict and names its human.
 func (c command) verifyVerdict(req VerdictRequest, d domain.Dossier, verify func(time.Time) (bool, error)) (*domain.ID, error) {
-	if c.actor.Kind != domain.PrincipalL3 || req.AskID != nil {
-		return nil, ErrForbidden
+	if c.actor.Kind != domain.PrincipalL3 {
+		return nil, forbidden("only a supervisor records a relayed or delegated verdict; a person uses --provenance human")
+	}
+	if req.AskID != nil {
+		return nil, forbidden("--ask does not go with --provenance " + string(req.Provenance) + "; leave it out, and answer the question with teuet ask answer")
 	}
 	if req.Provenance == domain.VerdictHumanRelayed {
 		if req.OnBehalfOf == nil || req.GrantRef != "" {
-			return nil, ErrForbidden
+			return nil, forbidden("a human-relayed verdict needs --on-behalf-of and takes no --grant")
 		}
 		relay := domain.MessageRelay{OnBehalfOf: *req.OnBehalfOf, SourceMsgID: req.SourceMsgID, Quote: req.Quote}
 		if err := verifyRelayedMessage(c.actor, relay, c.at, verify); err != nil {
-			return nil, err
+			const next = "; ask the person to record the verdict directly"
+			if err == ErrForbidden {
+				return nil, forbidden("the message check failed" + next)
+			}
+			return nil, fmt.Errorf("%w%s", err, next)
 		}
 		return req.OnBehalfOf, nil
 	}
+	if req.GrantRef == "" && req.Decision == domain.DecisionApprove {
+		return nil, forbidden("no grant of the owner covers this verdict; ask the owner for an applicable acceptance grant or direct approval")
+	}
 	if !hasText(req.GrantRef) || req.SourceMsgID != "" || req.Quote != "" {
-		return nil, ErrForbidden
+		return nil, forbidden("an l3-delegated verdict needs --grant and takes no --source-msg-id or --quote")
 	}
 	grant, err := c.tx.Grant(c.ctx, domain.ID(req.GrantRef))
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, ErrForbidden
+		return nil, errGrantNotHeld
 	}
 	if err != nil {
 		return nil, err
 	}
-	allowed, err := c.grantCovers(grant, c.actor, d, c.at)
-	if err != nil {
+	if err := c.checkGrant(grant, c.actor, d, c.at); err != nil {
 		return nil, err
 	}
 	if grant.Scope != "verdict" && grant.Scope != "verdict:"+string(req.Decision) {
-		if allowed, err = c.grantAccepts(grant, c.actor, d, c.at); err != nil {
+		if req.Decision != domain.DecisionApprove {
+			return nil, errGrantDecision
+		}
+		if err := c.checkAcceptance(grant, d); err != nil {
 			return nil, err
 		}
-		allowed = allowed && req.Decision == domain.DecisionApprove
 	}
-	if !allowed || (req.OnBehalfOf != nil && *req.OnBehalfOf != grant.HumanID) {
-		return nil, ErrForbidden
+	if req.OnBehalfOf != nil && *req.OnBehalfOf != grant.HumanID {
+		return nil, forbidden("--on-behalf-of is not the person who gave the grant; leave it out")
 	}
 	return &grant.HumanID, nil
 }
@@ -129,37 +146,67 @@ func (c command) verdictGrantsAcceptance(v domain.Verdict, d domain.Dossier) (bo
 	return c.grantAccepts(grant, v.Principal, d, v.CreatedAt)
 }
 
-// grantAccepts holds the one set of conditions under which an acceptance grant lets its
-// grantee's approval confirm item d at time at (SPEC §7.5): grantee, owner, repositories,
-// expiry, revocation, exclusions, no irreversible item, no open owner-only Ask.
+// grantAccepts reports whether an acceptance grant lets its grantee's approval confirm item d
+// at time at (SPEC §7.5).
 func (c command) grantAccepts(grant domain.AuthorizationGrant, supervisor domain.Principal, d domain.Dossier, at time.Time) (bool, error) {
-	isAcceptance, excluded, err := domain.ParseAcceptanceGrantScope(grant.Scope)
-	if err != nil || !isAcceptance || domain.AcceptanceGrantExcludes(excluded, d) {
+	err := c.checkGrant(grant, supervisor, d, at)
+	if err == nil {
+		err = c.checkAcceptance(grant, d)
+	}
+	if errors.Is(err, ErrForbidden) {
 		return false, nil
 	}
-	if covers, err := c.grantCovers(grant, supervisor, d, at); err != nil || !covers {
-		return false, err
-	}
-	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
-	if err != nil || domain.DeriveRisk(d, hasIrreversibleEffect(effects)).Class == domain.RiskIrreversible {
-		return false, err
-	}
-	ownerAsk, err := c.hasOpenOwnerOnlyAsk(d.ID)
-	return err == nil && !ownerAsk, err
+	return err == nil, err
 }
 
-// grantCovers holds the conditions common to every grant scope.
-func (c command) grantCovers(grant domain.AuthorizationGrant, supervisor domain.Principal, d domain.Dossier, at time.Time) (bool, error) {
-	if !grantCoversRepos(grant, d) || !credentialActive(grant.CreatedAt, grant.ExpiresAt, grant.RevokedAt, at) {
-		return false, nil
+// checkAcceptance holds the conditions an acceptance grant adds to checkGrant: exclusions, no
+// irreversible item, no open owner-only Ask.
+func (c command) checkAcceptance(grant domain.AuthorizationGrant, d domain.Dossier) error {
+	isAcceptance, excluded, err := domain.ParseAcceptanceGrantScope(grant.Scope)
+	if err != nil || !isAcceptance {
+		return errGrantDecision
 	}
+	if domain.AcceptanceGrantExcludes(excluded, d) {
+		return forbidden("the grant excludes the task type or a tag of this item; leave the verdict to the owner")
+	}
+	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	if err != nil {
+		return err
+	}
+	if domain.DeriveRisk(d, hasIrreversibleEffect(effects)).Class == domain.RiskIrreversible {
+		return forbidden("the item is irreversible; only the owner approves it")
+	}
+	ownerAsk, err := c.hasOpenOwnerOnlyAsk(d.ID)
+	if err != nil {
+		return err
+	}
+	if ownerAsk {
+		return forbidden("the item has an open question that only the owner answers; approve after the answer")
+	}
+	return nil
+}
+
+// checkGrant holds the conditions common to every grant scope. It checks the grantee first:
+// nobody else learns anything about the grant.
+func (c command) checkGrant(grant domain.AuthorizationGrant, supervisor domain.Principal, d domain.Dossier, at time.Time) error {
 	byMember, err := store.ByMember(c.ctx, c.tx)
 	if err != nil {
-		return false, err
+		return err
+	}
+	if byMember(domain.Principal{ID: grant.GranteeID, Kind: domain.PrincipalL3}) != byMember(supervisor) {
+		return errGrantNotHeld
+	}
+	if !credentialActive(grant.CreatedAt, grant.ExpiresAt, grant.RevokedAt, at) {
+		return forbidden("the grant has ended; ask the owner of the item for a new one")
 	}
 	// The owner of an older item can be the supervisor under its earlier name.
-	owner := byMember(domain.Principal{ID: d.Owner, Kind: domain.PrincipalL3}).ID
-	return owner == grant.HumanID && byMember(domain.Principal{ID: grant.GranteeID, Kind: domain.PrincipalL3}) == byMember(supervisor), nil
+	if byMember(domain.Principal{ID: d.Owner, Kind: domain.PrincipalL3}).ID != grant.HumanID {
+		return forbidden("the grant covers only items of the person who gave it; use a grant of the owner of this item")
+	}
+	if !grantCoversRepos(grant, d) {
+		return forbidden("the grant does not cover the repositories of this item; use one that does or leave the verdict to the owner")
+	}
+	return nil
 }
 
 func grantCoversRepos(grant domain.AuthorizationGrant, d domain.Dossier) bool {

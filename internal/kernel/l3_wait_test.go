@@ -453,9 +453,10 @@ func TestUnfiledSweepEnqueuesAndDetachedKRClosingGoesToSummary(t *testing.T) {
 		draft.Intent.Title = "Detached KR task"
 		draft.Tags = []string{domain.TagDetached}
 		detached := unwrap(f.svc.CreateDossier(ctx, owner, draft))(t)
+		unwrap(f.svc.CreateDossier(ctx, owner, domain.DossierDraft{Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Stay open"}}))(t)
 		cursor := waitCursor(t, f)
 
-		// Even as the sole item in the KR, closing a detached item must go to the summary, not wake immediately.
+		// Even as the sole item in the KR, closing a detached item must go to the summary while other work is open.
 		closeAsSystem(t, f, detached)
 		noWake := waitNoWake(t, f.svc, owner, cursor)
 		if !noWake.TimedOut {
@@ -951,6 +952,53 @@ func TestL3WaitGathersNewsThatOnlyInforms(t *testing.T) {
 	question := unwrap(f.svc.WaitInbox(ctx, owner, WaitInboxRequest{Cursor: cursor}))(t)
 	equal(t, "question returns at once", len(question.Asks), 1)
 	equal(t, "with the gathered endings", question.Count, 4)
+}
+
+func TestL3WaitReturnsOnceWhenTheWorkRunsOut(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	draft := f.draft()
+	draft.Owner = "bob"
+	unwrap(f.svc.CreateDossier(ctx, domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}, draft))(t) // keeps the key result open
+
+	draft = f.draft()
+	draft.Intent.Acceptance = []domain.Check{{ID: "check", Kind: domain.CheckProbe, Spec: "Verify delivery", Required: true}}
+	deliver := func(title string) domain.Dossier {
+		draft.Intent.Title = title
+		return f.deliver(unwrap(f.svc.CreateDossier(ctx, owner, draft))(t))
+	}
+	confirm := func(d domain.Dossier) {
+		run := f.start(d, domain.RunVerifier)
+		unwrap(f.svc.RecordReceipt(ctx, actorFor(run), probeReceipt(run, d, domain.VerificationPass)))(t)
+		equal(t, "confirmed by the probe", f.dossier(d.ID).State, domain.DossierConfirmed)
+	}
+	first := deliver("First delivery")
+	held := f.create()
+	f.steer(held, domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Kind: domain.ParkSteer, Text: "later"}})
+	cursor := waitCursor(t, f)
+
+	confirm(first)
+	equal(t, "collected while an item is held", waitCheckNow(t, f.svc, owner.ID, cursor).Count, 0)
+
+	f.steer(f.dossier(held.ID), domain.SteerCancel, domain.SteerPayload{})
+	out := waitCheckNow(t, f.svc, owner.ID, cursor)
+	equal(t, "both closings at once", len(out.Summary), 2)
+	for _, want := range []string{"First delivery", "cancelled"} {
+		if !strings.Contains(strings.Join(out.Summary, "\n"), want) {
+			t.Fatalf("summary %q is missing %q", out.Summary, want)
+		}
+	}
+
+	f.clock.at = f.clock.at.Add(summaryInterval)
+	equal(t, "said once", waitCheckNow(t, f.svc, owner.ID, out.Cursor).Count, 0)
+
+	next := deliver("Next delivery")
+	confirm(next)
+	again := waitCheckNow(t, f.svc, owner.ID, out.Cursor)
+	equal(t, "the work ran out again", len(again.Summary), 1)
+	if !strings.Contains(again.Summary[0], "Next delivery") {
+		t.Fatalf("second summary = %q, want the next delivery", again.Summary)
+	}
 }
 
 func TestL3WaitGathersFindingsButNoDanger(t *testing.T) {

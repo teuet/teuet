@@ -410,11 +410,35 @@ func TestHostedCompactWaitsForFreshJournal(t *testing.T) {
 		l3CLI{program: fakeTeuet(t, `[ "$*" = "l3 journal show --json --owner alice" ] && printf '%s' "$TEUET_TEST_JOURNAL"`), member: "alice"}.journal, "")
 	dir := t.TempDir()
 	log := filepath.Join(dir, "tmux.log")
+	pane := filepath.Join(dir, "pane")
+	buf := filepath.Join(dir, "buf")
 	script := `#!/bin/sh
-printf '%s\n' "$*" >> "$TMUX_TEST_LOG"
+if [ "$1" = "capture-pane" ]; then
+	while IFS= read -r line; do
+		printf '%s\n' "$line"
+	done < "$TMUX_TEST_PANE"
+	exit 0
+fi
 if [ "$TMUX_TEST_FAIL" = 1 ]; then
+	printf 'FAIL:%s\n' "$*" >> "$TMUX_TEST_LOG"
 	exit 1
 fi
+case "$1" in
+load-buffer)
+	IFS= read -r msg
+	printf '%s\n' "$msg" > "$TMUX_TEST_BUF"
+	printf 'load-buffer:%s:%s\n' "$*" "$msg" >> "$TMUX_TEST_LOG"
+	;;
+paste-buffer)
+	IFS= read -r msg < "$TMUX_TEST_BUF"
+	printf 'prompt\n%s\n' "$msg" > "$TMUX_TEST_PANE"
+	printf '%s\n' "$*" >> "$TMUX_TEST_LOG"
+	;;
+send-keys)
+	printf 'prompt\n' > "$TMUX_TEST_PANE"
+	printf '%s\n' "$*" >> "$TMUX_TEST_LOG"
+	;;
+esac
 `
 	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
@@ -422,16 +446,32 @@ fi
 	if err := os.WriteFile(log, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(pane, []byte("prompt\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", dir)
 	t.Setenv("TEUET_TEST_JOURNAL", "{}")
 	t.Setenv("TMUX_TEST_LOG", log)
+	t.Setenv("TMUX_TEST_PANE", pane)
+	t.Setenv("TMUX_TEST_BUF", buf)
 	t.Setenv("TMUX_TEST_FAIL", "1")
 	sup.useTmux = true
 	launches := 0
 	sup.launchOverride = func(context.Context, string) error { launches++; return nil }
 
-	tick := func(wantErr bool, messages ...string) {
+	var want strings.Builder
+	tick := func(wantErr bool, sent ...string) {
 		t.Helper()
+		for _, message := range sent {
+			if message == "FAIL" {
+				want.WriteString("FAIL:send-keys -t =teuet-l3-alice: C-u\n")
+				continue
+			}
+			want.WriteString("send-keys -t =teuet-l3-alice: C-u\n")
+			want.WriteString("load-buffer:load-buffer -b teuet-wake-alice -:" + message + "\n")
+			want.WriteString("paste-buffer -d -p -b teuet-wake-alice -t =teuet-l3-alice:\n")
+			want.WriteString("send-keys -t =teuet-l3-alice: Enter\n")
+		}
 		_, _, rotated, err := sup.tick(t.Context())
 		if (err != nil) != wantErr || rotated || launches != 0 {
 			t.Fatalf("tick: rotated=%t, launches=%d, err=%v (want error=%t)", rotated, launches, err, wantErr)
@@ -440,24 +480,19 @@ fi
 		if err != nil {
 			t.Fatal(err)
 		}
-		var want strings.Builder
-		for _, message := range messages {
-			want.WriteString("send-keys -t =teuet-l3-alice: C-u ; send-keys -t =teuet-l3-alice: -l " +
-				message + " ; send-keys -t =teuet-l3-alice: Enter\n")
-		}
 		if string(got) != want.String() {
 			t.Fatalf("tmux calls = %q, want %q", got, want.String())
 		}
 	}
 	idle = false
-	tick(true, sup.prepareMessage())
+	tick(true, "FAIL")
 	idle = true
 	t.Setenv("TMUX_TEST_FAIL", "0")
 	t.Setenv("TEUET_TEST_JOURNAL", "invalid JSON")
-	tick(false, sup.prepareMessage(), sup.prepareMessage())
-	tick(true, sup.prepareMessage(), sup.prepareMessage()) // The journal cannot be read.
+	tick(false, sup.prepareMessage())
+	tick(true) // The journal cannot be read.
 	t.Setenv("TEUET_TEST_JOURNAL", "{}")
-	tick(false, sup.prepareMessage(), sup.prepareMessage()) // Retry the read.
+	tick(false) // Retry the read.
 
 	journal := domain.L3Journal{Version: 1, Content: sup.contextCode}
 	storeJournal := func() {
@@ -469,14 +504,14 @@ fi
 		t.Setenv("TEUET_TEST_JOURNAL", string(data))
 	}
 	storeJournal()
-	tick(false, sup.prepareMessage(), sup.prepareMessage()) // Fresh draft.
+	tick(false) // Fresh draft.
 	journal.Version, journal.Ready = 2, true
 	storeJournal()
 	idle = false
-	tick(false, sup.prepareMessage(), sup.prepareMessage())
+	tick(false)
 	idle = true
-	tick(false, sup.prepareMessage(), sup.prepareMessage(), "/compact")
-	tick(false, sup.prepareMessage(), sup.prepareMessage(), "/compact")
+	tick(false, "/compact")
+	tick(false)
 }
 
 func TestHostedCompactRemindsOnceAfterRecovery(t *testing.T) {

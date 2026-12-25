@@ -6,6 +6,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Every supervisor's brief (hosted and standalone) now carries the short "How to hand out work" guide from [docs/L3.md](docs/L3.md#how-to-hand-out-work); a local `l3-guidance-<member>.md` file wins over it.
+- When the server refuses `teuet join`, it prints the reason and what to do instead of asking to repeat the invitation, clears the staged join state, and the docs show joining a second home with the member's own `human.token`.
+- Wakes typed into a hosted supervisor's tmux session now go in as a bracketed paste followed by Enter on its own, and retry or report failure if the message stays in the input line.
 - A release is no longer held when GitHub has no macOS machine for its test; the run then warns that macOS was not checked. A failed test still holds it.
 - `teuet ledger move --pg DSN` copies a SQLite ledger into an empty Postgres database and compares every table; `teuet ledger compare --pg DSN` repeats the comparison ([steps](docs/DEPLOY.md#21-moving-a-sqlite-ledger-to-postgres)).
 - Questions an older version left open about a sign-in, a session or a node, with "acknowledge" as the only answer, now go away with their cause.
@@ -14,6 +17,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `teuet approve` by your supervisor replaces the review of a report that a worker wrote: a bundle of files, or a commit that changes only files individually named in `paths_hint` at filing with `--task-type report`. It needs an `acceptance` grant. The item then says "seen by the L3, no separate review"; for anything else the review stays and the answer says why.
 - The reminder about a cheaper worker model compares the median cost of finished items, rework and review included, and only items under the same policy version. The first-pass rate no longer decides.
 - The attention list of your supervisor says in one line per runtime which items it restricted to a runtime without quota while another could take them, with the commands that lift this. Restrictions a person made are left out.
+- Your supervisor hears at once when its last unfinished item closes, instead of up to 30 minutes later. While other items of yours are open, closings are still collected.
+- A reviewer brief asks to name a changed file in the conclusion; if a complete review names none, the node asks the same session once before failing the run.
+- A refused relayed or delegated verdict says what is missing and what to do instead, and the help of `teuet route` says that the single entry `none` removes all entries.
 
 ## [0.5.0] - 2026-12-25
 

@@ -17,6 +17,7 @@ import (
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -120,6 +121,55 @@ func TestL3WaitBurstNoLostWake(t *testing.T) {
 				t.Fatalf("duplicate wake for %s", ask.ID)
 			}
 			seen[ask.ID] = true
+		}
+	}
+}
+
+func TestL3WaitResumesAfterClosingSummary(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	db, err := store.OpenSQLite(ctx, filepath.Join(dir, "ledger.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	cfg := waitConfig{Cursor: -1, CursorFile: filepath.Join(dir, "cursor"), Timeout: time.Minute}
+	for _, title := range []string{"First item", "Next item"} {
+		svc := kernel.New(db, fixedClock{}, localIDs{owner.ID}, kernel.Config{}, nil, nil)
+		d, err := svc.CreateDossier(ctx, owner, domain.DossierDraft{Owner: owner.ID, Intent: domain.IntentDraft{Goal: title}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = svc.ApplySteer(ctx, owner, steer.Request{
+			DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var stdout bytes.Buffer
+		client := waitInboxFunc(func(ctx context.Context, req kernel.WaitInboxRequest) (domain.WaitInboxResult, error) {
+			return svc.WaitInbox(ctx, owner, req)
+		})
+		if err := runL3Wait(ctx, cfg, &stdout, true, client); err != nil {
+			t.Fatal(err)
+		}
+		var result domain.WaitInboxResult
+		if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		closings := 0
+		for _, line := range result.Summary {
+			if !strings.Contains(line, title+" [") {
+				t.Fatalf("summary repeated earlier news: %q", result.Summary)
+			}
+			if strings.HasPrefix(line, "closed: ") {
+				closings++
+			}
+		}
+		if closings != 1 {
+			t.Fatalf("summary = %q, want one closing of %q", result.Summary, title)
 		}
 	}
 }

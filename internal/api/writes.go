@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -256,7 +257,7 @@ func (s *Server) decideFinding(r *http.Request, auth domain.AuthenticatedPrincip
 
 func (s *Server) join(r *http.Request, auth domain.AuthenticatedPrincipal, req kernel.JoinRequest) (kernel.JoinResult, error) {
 	if auth.Scope.InviteOnly && auth.Owner != req.MemberID {
-		return kernel.JoinResult{}, errForbidden
+		return kernel.JoinResult{}, fmt.Errorf("%w: invitation is for %s, not %s", kernel.ErrForbidden, auth.Owner, req.MemberID)
 	}
 	return s.cfg.Service.Join(r.Context(), auth.Principal, req)
 }

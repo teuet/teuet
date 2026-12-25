@@ -63,8 +63,9 @@ type waitCheck struct {
 // long-polls the outbox cursor and returns only for the causes in domain.WakeRules whose Who is
 // "l3" (or any event of a goal with L2 off, or any state change of req.DossierID): at once, or
 // gatherWindow after the first when all of it only informs. Routine work goes into one summary
-// delivered with the next wake or after 30 minutes when there is something to say. On TimedOut,
-// Cursor never advances past unreported events.
+// delivered with the next wake or after 30 minutes when there is something to say. What is held
+// back returns at once when the owner's last unfinished item closes. On TimedOut, Cursor never
+// advances past unreported events.
 func (s *service) WaitInbox(ctx context.Context, actor domain.Principal, req WaitInboxRequest) (domain.WaitInboxResult, error) {
 	if !authenticated(actor) || !canPlan(actor) {
 		return domain.WaitInboxResult{}, ErrForbidden
@@ -172,6 +173,7 @@ func filed(d domain.Dossier) bool {
 type waitContext struct {
 	owner     domain.ID
 	byID      map[domain.ID]domain.Dossier
+	open      int // unfinished items of owner
 	krOpen    map[domain.ID]int
 	krTitles  map[domain.ID]string
 	krMine    map[domain.ID]bool
@@ -207,6 +209,9 @@ func loadWaitContext(ctx context.Context, r store.Reader, owner domain.ID) (wait
 	}
 	for _, d := range dossiers {
 		wc.byID[d.ID] = d
+		if d.Owner == owner && !domain.TerminalState(d.State) {
+			wc.open++
+		}
 		if filed(d) {
 			if !domain.TerminalState(d.State) {
 				wc.krOpen[d.KRID]++
@@ -306,7 +311,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 	var pressingLoaded bool
 	var pressingGroups []domain.InboxGroup
 	var pressingIDs map[domain.ID]bool // whether it must return at once
-	urgent := false
+	urgent, ended := false, false      // ended: an item of the owner closed
 	scan := cursor
 	pendingCursor := cursor // before the first event held back
 	var informedAt, firstSummaryAt time.Time
@@ -435,7 +440,9 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 			mine := d.Owner == owner || wc.awaited[d.ID] || ((!filed(d) || detached) && wc.isCreator(d))
 			krClosed := !detached && filed(d) && wc.krOpen[d.KRID] == 0 && wc.krMine[d.KRID]
 			afterState, hasState := changeString(ev, "state")
-			closedKRHere := hasState && domain.TerminalState(domain.DossierState(afterState)) && krClosed
+			closed := hasState && domain.TerminalState(domain.DossierState(afterState))
+			ended = ended || closed && d.Owner == owner
+			closedKRHere := closed && krClosed
 			off := wc.l2OffForOwner(d)
 			if !mine && !off {
 				if closedKRHere {
@@ -496,7 +503,8 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 	due := func(since time.Time, wait time.Duration) bool {
 		return !since.IsZero() && !at.Before(since.Add(wait))
 	}
-	summaryDue := due(firstSummaryAt, summaryInterval)
+	// The cursor moves past the closing that ended the last item, so this returns once.
+	summaryDue := ended && wc.open == 0 || due(firstSummaryAt, summaryInterval)
 	if !informedAt.IsZero() && !urgent && !summaryDue && !due(informedAt, gatherWindow) {
 		dueAt := informedAt.Add(gatherWindow)
 		if summaryAt := firstSummaryAt.Add(summaryInterval); !firstSummaryAt.IsZero() && summaryAt.Before(dueAt) {
