@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -464,6 +466,9 @@ func (c command) noteUpstream(d domain.Dossier, change string) error {
 			return err
 		}
 		if dependent.State == domain.DossierConfirmed {
+			if change == "reopened" {
+				byOwner[dependent.Owner] = append(byOwner[dependent.Owner], upstreamAlertItem{dossier: dependent, details: []string{detail}})
+			}
 			continue
 		}
 		off, err := c.l2OffFor(dependent, switches)
@@ -648,4 +653,153 @@ func (c command) emitUpstreamAlert(owner, upstreamID domain.ID, items []upstream
 	msg := fmt.Sprintf("Upstream changed: %s — affects %s", strings.Join(upstreamParts, "; "), strings.Join(titles, ", "))
 	_, err = c.upsertOperationalAlert(domain.AlertUpstreamChanged, rootKey, owner, domain.InboxP1, msg, dossierIDs, nil)
 	return err
+}
+
+func dossierClosed(d domain.Dossier) bool {
+	return domain.TerminalState(d.State) || d.FoldedInto != nil
+}
+
+// reconcileClosedItemAlerts narrows or resolves open upstream_changed alerts and single-item
+// token_waste alerts once the items they name close. Reopened-upstream alerts stay for confirmed
+// dependents until the reopened upstream item closes again (SPEC §3.2, §4.2, §5.1).
+func (c command) reconcileClosedItemAlerts() error {
+	open := domain.AlertOpen
+	alerts, err := c.tx.Alerts(c.ctx, &open)
+	if err != nil {
+		return err
+	}
+	cache := make(map[domain.ID]*domain.Dossier)
+	load := func(id domain.ID) (domain.Dossier, bool, error) {
+		if d, ok := cache[id]; ok {
+			if d == nil {
+				return domain.Dossier{}, false, nil
+			}
+			return *d, true, nil
+		}
+		d, err := c.tx.Dossier(c.ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			cache[id] = nil
+			return domain.Dossier{}, false, nil
+		}
+		if err != nil {
+			return domain.Dossier{}, false, err
+		}
+		cache[id] = &d
+		return d, true, nil
+	}
+	for _, a := range alerts {
+		switch {
+		case a.Kind == domain.AlertTokenWaste && strings.HasPrefix(a.RootCauseKey, metrics.SupervisorTokensRoot):
+			ids := a.DossierIDs
+			if len(ids) == 0 {
+				if id := domain.ID(strings.TrimPrefix(a.RootCauseKey, metrics.SupervisorTokensRoot)); id != "" {
+					ids = []domain.ID{id}
+				}
+			}
+			anyOpen := false
+			for _, id := range ids {
+				d, ok, err := load(id)
+				if err != nil {
+					return err
+				}
+				if ok && !dossierClosed(d) {
+					anyOpen = true
+					break
+				}
+			}
+			if !anyOpen {
+				if err := audit.ResolveAlert(c.ctx, c.tx, c.s.ids, l0, a, c.at, "condition_cleared"); err != nil {
+					return err
+				}
+			}
+		case a.Kind == domain.AlertUpstreamChanged:
+			reopenedOpen, err := reopenedUpstreamOpen(a, load)
+			if err != nil {
+				return err
+			}
+			var keep []domain.ID
+			for _, id := range a.DossierIDs {
+				d, ok, err := load(id)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					continue
+				}
+				if reopenedOpen {
+					if d.State != domain.DossierCancelled && d.FoldedInto == nil {
+						keep = append(keep, id)
+					}
+				} else if !dossierClosed(d) {
+					keep = append(keep, id)
+				}
+			}
+			keep = domain.OrderedIDs(keep)
+			if len(keep) == 0 {
+				if err := audit.ResolveAlert(c.ctx, c.tx, c.s.ids, l0, a, c.at, "condition_cleared"); err != nil {
+					return err
+				}
+				continue
+			}
+			if slices.Equal(keep, a.DossierIDs) {
+				continue
+			}
+			titles := make([]string, 0, len(keep))
+			for _, id := range keep {
+				if d, ok, err := load(id); err != nil {
+					return err
+				} else if ok {
+					titles = append(titles, d.DisplayTitle())
+				}
+			}
+			next := a
+			next.DossierIDs = keep
+			next.Message = replaceAffectedTitles(a.Message, titles)
+			ev := c.event(domain.EventInboxAggregated, domain.EntityAlert, next.ID, domain.FirstIDPtr(next.DossierIDs))
+			ev.Detail.RelatedIDs = slices.Clone(next.DossierIDs)
+			ev.Detail.ReasonCode = next.RootCauseKey
+			if err := c.tx.UpdateAlert(c.ctx, domain.AlertOpen, next, ev); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func reopenedUpstreamOpen(a domain.Alert, load func(domain.ID) (domain.Dossier, bool, error)) (bool, error) {
+	rest, ok := strings.CutPrefix(a.Message, "Upstream changed: ")
+	if !ok {
+		return false, nil
+	}
+	parts, _, _ := strings.Cut(rest, " — affects ")
+	for _, part := range strings.Split(parts, "; ") {
+		idx := strings.LastIndex(part, ": ")
+		if idx < 0 || !slices.Contains(strings.Split(part[idx+2:], ", "), "reopened") {
+			continue
+		}
+		upID := upstreamIDFromDetail(part)
+		if upID == "" {
+			if suffix, ok := strings.CutPrefix(a.RootCauseKey, "upstream_changed:"+string(a.Addressee)+":"); ok {
+				upID = domain.ID(suffix)
+			}
+		}
+		if upID == "" {
+			continue
+		}
+		up, found, err := load(upID)
+		if err != nil {
+			return false, err
+		}
+		if found && !dossierClosed(up) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func replaceAffectedTitles(msg string, titles []string) string {
+	if prefix, _, found := strings.Cut(msg, " — affects "); found {
+		return prefix + " — affects " + strings.Join(titles, ", ")
+	}
+	return msg
 }

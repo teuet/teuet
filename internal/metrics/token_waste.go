@@ -260,8 +260,8 @@ func (w TokenWaste) Alerts(since time.Time) []domain.Alert {
 // SupervisorTokensRoot begins the root cause of the alert about one item's supervisor.
 const SupervisorTokensRoot = TokenWasteRoot + "supervisor:"
 
-// SupervisorAlerts returns one condition for each item, live or closed within the window, on
-// which the supervisor spent too much beside the workers.
+// SupervisorAlerts returns one condition for each open item on which the supervisor spent too
+// much beside the workers.
 func (w TokenWaste) SupervisorAlerts(usage []domain.AuditRow) []domain.Alert {
 	var dossiers []domain.Dossier
 	var runs []domain.Run
@@ -274,7 +274,7 @@ func (w TokenWaste) SupervisorAlerts(usage []domain.AuditRow) []domain.Alert {
 	tokens := domain.TokensByItem(dossiers, runs, usage)
 	var alerts []domain.Alert
 	for _, d := range dossiers {
-		if !tokens[d.ID].Over || domain.TerminalState(d.State) && !w.recent(&d.LastEventAt, audit.TokenWasteWindow) {
+		if !tokens[d.ID].Over || domain.TerminalState(d.State) || d.FoldedInto != nil {
 			continue
 		}
 		alerts = append(alerts, domain.Alert{Kind: domain.AlertTokenWaste, RootCauseKey: SupervisorTokensRoot + string(d.ID),

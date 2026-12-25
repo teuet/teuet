@@ -542,9 +542,20 @@ func submittedChange(effects []domain.SideEffect, id domain.ID) *domain.SideEffe
 }
 
 // submittedRef names the submitted change of an item, or is empty.
-func submittedRef(effects []domain.SideEffect, id domain.ID) string {
-	if change := submittedChange(effects, id); change != nil {
-		return cmp.Or(change.ResultRef, string(change.OpID))
+func submittedRef(d domain.Dossier, effects []domain.SideEffect) string {
+	change := submittedChange(effects, d.ID)
+	if change == nil {
+		return ""
+	}
+	ref := cmp.Or(change.ResultRef, string(change.OpID))
+	if change.IntentRev != d.Intent.Rev {
+		if d.State == domain.DossierDelivered && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+			return ref + ": a newer version is ready; it is published once this change is merged or closed"
+		}
+		return ref + ": a newer version is in work; it is published once this change is merged or closed"
+	}
+	if d.State == domain.DossierDelivered {
+		return ref
 	}
 	return ""
 }
