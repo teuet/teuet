@@ -92,7 +92,7 @@ func TestDetailShowsAttemptsIncludingFolded(t *testing.T) {
 	f := &attemptsFixture{}
 	srv := f.start(t)
 	chromeBin := cdp.RequireChromium(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := cdp.Start(t, ctx, chromeBin)
 	b.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false}, nil)
@@ -132,7 +132,7 @@ func TestBuildKeepsOwnEarlierAttempt(t *testing.T) {
 		return v
 	})
 	chromeBin := cdp.RequireChromium(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := cdp.Start(t, ctx, chromeBin)
 	b.Navigate(t, srv.URL+"/h.html#/work/O6.KR1.W4?stage=work")
@@ -179,7 +179,7 @@ func TestDetailFoldedRunsStayOutOfBuild(t *testing.T) {
 	f := &foldedOnlyFixture{}
 	srv := f.start(t)
 	chromeBin := cdp.RequireChromium(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := cdp.Start(t, ctx, chromeBin)
 	b.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false}, nil)

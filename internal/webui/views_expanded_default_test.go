@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/testutil/cdp"
 )
@@ -20,7 +19,7 @@ func TestViewsRenderExpandedByDefault(t *testing.T) {
 	gov := httptest.NewServer(newGovMockState().handler(t))
 	defer gov.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 

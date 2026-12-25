@@ -37,7 +37,7 @@ func TestActivityMergesAdjacentEventsOfOneItemAndShowsTitle(t *testing.T) {
 	var served atomic.Pointer[domain.TeamView]
 	served.Store(feedView(e3, e2, e1, e4))
 	srv := activityShell(t, &served, boardWithTitle("d-O1.KR1.W1", "O1.KR1.W1", "Ship the thing"))
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Call(t, "Emulation.setTimezoneOverride", map[string]any{"timezoneId": "UTC"}, nil)
@@ -84,7 +84,7 @@ func TestActivityOmitsOwnNameAndSummarisesTheDay(t *testing.T) {
 	var served atomic.Pointer[domain.TeamView]
 	served.Store(feedView(own1, own2, other))
 	srv := activityShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Call(t, "Emulation.setTimezoneOverride", map[string]any{"timezoneId": "UTC"}, nil)
@@ -126,7 +126,7 @@ func TestActivityFilterAndPhoneEntryHeight(t *testing.T) {
 	var served atomic.Pointer[domain.TeamView]
 	served.Store(feedView(landed, approve, goal))
 	srv := activityShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": true}, nil)

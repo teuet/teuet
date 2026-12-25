@@ -30,7 +30,7 @@ func TestFleetSpendLineOmitsCappedReference(t *testing.T) {
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/fleet")
@@ -56,7 +56,7 @@ func TestFleetWorkerRowSeparatorSpacing(t *testing.T) {
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/fleet")
@@ -112,7 +112,7 @@ func TestActivityConfirmLandedItemReadsLanded(t *testing.T) {
 	var served atomic.Pointer[domain.TeamView]
 	served.Store(feedView(feedLine("approve-1", "approve", time.Minute, "O3.KR1.W5")))
 	srv := activityShell(t, &served, board)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/activity")
@@ -166,7 +166,7 @@ func TestEfficiencyObjectiveCostKeepsUnavailable(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
@@ -222,7 +222,7 @@ func TestFleetHeadlineShowsUnavailableReasonAndStaleness(t *testing.T) {
 		var served atomic.Pointer[domain.NowView]
 		served.Store(&view)
 		srv := fleetShell(t, &served)
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		browser := cdp.Start(t, ctx, chromeBin)
 		browser.Navigate(t, srv.URL+"/#/fleet")
@@ -248,7 +248,7 @@ func TestFleetHeadlineShowsUnavailableReasonAndStaleness(t *testing.T) {
 		var served atomic.Pointer[domain.NowView]
 		served.Store(&view)
 		srv := fleetShell(t, &served)
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		browser := cdp.Start(t, ctx, chromeBin)
 		browser.Navigate(t, srv.URL+"/#/fleet")

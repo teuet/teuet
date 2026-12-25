@@ -84,7 +84,7 @@ func TestActivityFeedCapsBulkEntriesAndLinksToWork(t *testing.T) {
 		feedLine("approve-1", "approve", 3*time.Minute, "O2.KR1.W3"),
 	))
 	srv := activityShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 
@@ -136,7 +136,7 @@ func TestActivityFeedInsertsLiveWithoutMovingScroll(t *testing.T) {
 	var served atomic.Pointer[domain.TeamView]
 	served.Store(feedView(lines...))
 	srv := activityShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 
@@ -199,7 +199,7 @@ func TestActivityFiltersMatchDayHeader(t *testing.T) {
 		feedLine("rj1", "reject", 20*time.Minute, "O1.KR1.W4"),
 	))
 	srv := activityShell(t, &served, board)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 
@@ -249,7 +249,7 @@ func TestActivityMoreExpandsInline(t *testing.T) {
 	var served atomic.Pointer[domain.TeamView]
 	served.Store(feedView(feedLine("bulk", "landed", time.Minute, "O1.KR1.W1", "O1.KR1.W2", "O1.KR1.W3", "O1.KR1.W4")))
 	srv := activityShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 

@@ -3,7 +3,6 @@ package webui_test
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/testutil/cdp"
 )
@@ -18,7 +17,7 @@ func TestMissingItemPanelShowsOnlyMessage(t *testing.T) {
 	view := portalFixture() // carries no handle matching the one navigated to below
 	h := newWorkShellWith(t, view, false)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }

@@ -58,7 +58,7 @@ func TestWebGovBrowserViews(t *testing.T) {
 	srv := httptest.NewServer(mock.handler(t))
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	browser := cdp.Start(t, ctx, chromePath)

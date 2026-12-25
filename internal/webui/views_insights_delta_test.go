@@ -62,7 +62,7 @@ func TestInsightsTilesShowDeltaAgainstPriorWindow(t *testing.T) {
 		},
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 
@@ -104,7 +104,7 @@ func TestInsightsVerdictComesFirstAndRowsCarryNoFiller(t *testing.T) {
 	srv := httptest.NewServer(mock.handler(t))
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
@@ -159,7 +159,7 @@ func TestEvolutionIsOneTrackPerLayerWithHumanParamsFolded(t *testing.T) {
 	srv := httptest.NewServer(mock.handler(t))
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
@@ -225,7 +225,7 @@ func TestEvolutionIsOneTrackPerLayerWithHumanParamsFolded(t *testing.T) {
 func TestInsightsNoPriorDataSaidOnceNotPerRow(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
@@ -296,7 +296,7 @@ func TestInsightsEvidenceIsInlineIconButton(t *testing.T) {
 		return eff
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
@@ -341,7 +341,7 @@ func TestInsightsUnavailableIsPlainMutedLine(t *testing.T) {
 	eff := liveShapedEfficiency(newGovMockState().efficiency)
 	srv := insightsServer(t, func(int) domain.EfficiencyView { return eff })
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
@@ -392,7 +392,7 @@ func TestInsightsNoPriorDataOnceWithMixedPriors(t *testing.T) {
 	}
 
 	srv := insightsServer(t, func(int) domain.EfficiencyView { return eff })
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
@@ -424,7 +424,7 @@ func TestInsightsUnavailableReasonSpacedAndBodySized(t *testing.T) {
 	eff := liveShapedEfficiency(newGovMockState().efficiency)
 	srv := insightsServer(t, func(int) domain.EfficiencyView { return eff })
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
@@ -465,7 +465,7 @@ func TestInsightsAttributableCostNamesWindow(t *testing.T) {
 	eff := liveShapedEfficiency(newGovMockState().efficiency)
 	srv := insightsServer(t, func(int) domain.EfficiencyView { return eff })
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 

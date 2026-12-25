@@ -26,7 +26,7 @@ var rawID = regexp.MustCompile(`id-[A-Z2-7]{26}`)
 func TestInsightsPhoneCompactAndNoRawIDs(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	setViewport(t, browser, 390, 900, true)
@@ -106,7 +106,7 @@ func TestFleetPhoneBlockRowsAreNotClipped(t *testing.T) {
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	setViewport(t, browser, 390, 800, true)
@@ -162,7 +162,7 @@ func TestFleetNodeBandNamesOwnerNotRawID(t *testing.T) {
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/fleet")
@@ -193,7 +193,7 @@ func TestFleetPoolReasonIsPlainLineAndSeparatorsSpaced(t *testing.T) {
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	setViewport(t, browser, 390, 800, true)
@@ -232,7 +232,7 @@ func TestFleetHugeReferenceBudgetShowsNoSpendingCap(t *testing.T) {
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/fleet")
@@ -262,7 +262,7 @@ func TestFleetBudgetLineShowsSpendNotRemainingReference(t *testing.T) {
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/fleet")
@@ -290,7 +290,7 @@ func TestFleetWorkerRowSeparatorAndSingleLinePhone(t *testing.T) {
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	setViewport(t, browser, 390, 800, true)
@@ -324,7 +324,7 @@ func TestFleetPhoneLayoutKeepsTextColumnWidth(t *testing.T) {
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	setViewport(t, browser, 390, 800, true)

@@ -44,7 +44,7 @@ func TestWebShellReloadsOnNewBuild(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/now")
@@ -60,7 +60,7 @@ func TestWebShellReloadsOnNewBuild(t *testing.T) {
 	// New build on the next health response: exactly one reload.
 	build.Store("bbbb")
 	browser.Eval(t, `document.getElementById("btn-refresh").click()`)
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(cdp.WaitTimeout)
 	for documents.Load() < 2 && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}

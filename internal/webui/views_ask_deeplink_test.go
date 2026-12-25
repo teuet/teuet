@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/testutil/cdp"
@@ -86,7 +85,7 @@ func askDeepLinkBrowsers(t *testing.T, signedOut bool, check func(*testing.T, *c
 			mux.Handle("/", webui.Handler())
 			server := httptest.NewServer(mux)
 			defer server.Close()
-			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			page := cdp.Start(t, ctx, chromium)
 			setViewport(t, page, width, 800, width == 390)

@@ -60,7 +60,7 @@ func TestMetaOverheadPartsSumToHeadline(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
@@ -150,7 +150,7 @@ func TestAttributableCostRowsDoNotOverlapAtPhone(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	setViewport(t, browser, 390, 900, true)
@@ -230,7 +230,7 @@ func TestMetaOverheadPerObjectiveSumsToHeadline(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
@@ -289,7 +289,7 @@ func TestProfilesGroupByTaskTypeOnly(t *testing.T) {
 		view.ProfilesTotal = domain.ListCount{Total: 1}
 		return view
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chrome)
 	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
@@ -328,7 +328,7 @@ func TestEffectiveWindowShownInText(t *testing.T) {
 				})
 			})
 		})
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		browser := cdp.Start(t, ctx, chromeBin)
 		browser.Navigate(t, srv.URL+"/#/fleet")
@@ -347,7 +347,7 @@ func TestEffectiveWindowShownInText(t *testing.T) {
 			eff.HistorySince = &since
 			return eff
 		})
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		browser := cdp.Start(t, ctx, chromeBin)
 		browser.Navigate(t, srv.URL+"/#/insights/efficiency")
@@ -380,7 +380,7 @@ func TestEvidenceCountsLabelled(t *testing.T) {
 			eff.Evidence = domain.Evidence{EventIDs: eventIDs(9569), ArtifactHashes: []domain.Hash{}}
 			return eff
 		})
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		browser := cdp.Start(t, ctx, chromeBin)
 		browser.Navigate(t, srv.URL+"/#/insights/efficiency")
@@ -404,7 +404,7 @@ func TestEvidenceCountsLabelled(t *testing.T) {
 		})
 		srv := httptest.NewServer(mux)
 		defer srv.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		browser := cdp.Start(t, ctx, chromeBin)
 		browser.Navigate(t, srv.URL+"/#/insights/evolution")
@@ -432,7 +432,7 @@ func TestCostNumbersNeverWrap(t *testing.T) {
 		}
 		return eff
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	setViewport(t, browser, 390, 800, true)
@@ -481,7 +481,7 @@ func TestEmptyMetricColumnsHidden(t *testing.T) {
 		}
 		return eff
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
@@ -521,7 +521,7 @@ func TestModelProfilesTableOneRowPerProfileAndType(t *testing.T) {
 		view.ProfilesTotal = domain.ListCount{Total: 1}
 		return view
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chrome)
 	for _, tc := range []struct {

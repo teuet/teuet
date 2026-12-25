@@ -31,7 +31,7 @@ func TestActivityDayHeadersMatchTheirLines(t *testing.T) {
 	var served atomic.Pointer[domain.TeamView]
 	served.Store(feedView(base...))
 	srv := activityShell(t, &served)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Call(t, "Emulation.setTimezoneOverride", map[string]any{"timezoneId": "Asia/Tokyo"}, nil)

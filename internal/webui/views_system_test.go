@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/testutil/cdp"
@@ -106,7 +105,7 @@ func TestSharedBlockMeterAndStateChipPrimitives(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	srv := systemProbeServer(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/probe.html")
@@ -207,7 +206,7 @@ func TestShellSearchButtonActivityCountAndScrollRestore(t *testing.T) {
 	owner.Store(2)
 	srv := systemShellServer(t, &owner, &l3)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	setViewport(t, browser, 1280, 600, false) // short enough that Work's 40 rows clear 1200px of scroll

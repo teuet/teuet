@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/testutil/cdp"
 	"github.com/teuet/teuet/internal/webui"
@@ -137,7 +136,7 @@ func TestSignedOutShowsNoErrorsBehindLogin(t *testing.T) {
 	f := &signedOutFixture{holdHealth: make(chan struct{})}
 	srv := f.start(t)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := cdp.Start(t, ctx, chromeBin)
 	b.Navigate(t, srv.URL+"/#/work")

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -402,12 +403,14 @@ export async function act(ctx, item, name, opts) { (window.__acts ||= []).push([
 
 // workHarness serves the real shell over a Work board. hold blocks the board request; push sends one SSE event.
 type workHarness struct {
-	board  atomic.Pointer[domain.BoardView]
-	hold   atomic.Pointer[chan struct{}]
-	boards atomic.Int32
-	items  atomic.Int32
-	events chan struct{}
-	srv    *httptest.Server
+	board    atomic.Pointer[domain.BoardView]
+	hold     atomic.Pointer[chan struct{}]
+	boards   atomic.Int32
+	items    atomic.Int32
+	eventsMu sync.Mutex
+	subs     map[chan struct{}]struct{}
+	pending  int
+	srv      *httptest.Server
 
 	attention domain.AttentionView
 }
@@ -421,7 +424,7 @@ func newWorkShell(t *testing.T, view domain.BoardView) *workHarness {
 // the item panel's own behavior through a real click on the tree, e.g. whether opening an item refetches the board).
 func newWorkShellWith(t *testing.T, view domain.BoardView, stubDetail bool, wrap ...func(http.Handler) http.Handler) *workHarness {
 	t.Helper()
-	h := &workHarness{events: make(chan struct{}, 8)}
+	h := &workHarness{subs: map[chan struct{}]struct{}{}}
 	h.board.Store(&view)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
@@ -452,13 +455,30 @@ func newWorkShellWith(t *testing.T, view domain.BoardView, stubDetail bool, wrap
 		writeTestJSON(w, http.StatusOK, boardDossier(strings.TrimPrefix(r.URL.Path, "/api/v1/views/dossiers/")))
 	})
 	mux.HandleFunc("/api/v1/events/stream", func(w http.ResponseWriter, r *http.Request) {
+		ch := make(chan struct{}, 8)
+		h.eventsMu.Lock()
+		h.subs[ch] = struct{}{}
+		for h.pending > 0 {
+			h.pending--
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		}
+		h.eventsMu.Unlock()
+		defer func() {
+			h.eventsMu.Lock()
+			delete(h.subs, ch)
+			h.eventsMu.Unlock()
+		}()
+
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		flusher := w.(http.Flusher)
 		flusher.Flush()
 		for n := 1; ; n++ {
 			select {
-			case <-h.events:
+			case <-ch:
 				fmt.Fprintf(w, "id: %d\nevent: dossier.steered\ndata: {\"cursor\":%d,\"event\":{\"event_id\":\"ev-%d\"}}\n\n", n, n, n)
 				flusher.Flush()
 			case <-r.Context().Done():
@@ -484,9 +504,22 @@ func newWorkShellWith(t *testing.T, view domain.BoardView, stubDetail bool, wrap
 	return h
 }
 
-// serve swaps the board the next request sees; push tells the page something changed.
+// serve swaps the board the next request sees; push tells every live SSE stream something changed.
 func (h *workHarness) serve(view domain.BoardView) { h.board.Store(&view) }
-func (h *workHarness) push()                       { h.events <- struct{}{} }
+func (h *workHarness) push() {
+	h.eventsMu.Lock()
+	defer h.eventsMu.Unlock()
+	if len(h.subs) == 0 {
+		h.pending++
+		return
+	}
+	for ch := range h.subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
 func (h *workHarness) holdBoard() func() {
 	c := make(chan struct{})
 	h.hold.Store(&c)
@@ -496,7 +529,7 @@ func (h *workHarness) holdBoard() func() {
 func workBrowser(t *testing.T) (*cdp.Page, context.CancelFunc) {
 	t.Helper()
 	chromeBin := cdp.RequireChromium(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	return cdp.Start(t, ctx, chromeBin), cancel
 }
 

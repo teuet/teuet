@@ -51,7 +51,7 @@ func (f *railFixture) start(t *testing.T) *httptest.Server {
 func openRailPage(t *testing.T, srv *httptest.Server, hash string, width, height int, mobile bool) *detailPage {
 	t.Helper()
 	chromeBin := cdp.RequireChromium(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	b := cdp.Start(t, ctx, chromeBin)
 	b.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": height, "deviceScaleFactor": 1, "mobile": mobile}, nil)

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/testutil/cdp"
 	"github.com/teuet/teuet/internal/webui"
@@ -132,7 +131,7 @@ func openChangePage(t *testing.T, f *changeDetailFixture, width, height int, mob
 	t.Helper()
 	chromeBin := cdp.RequireChromium(t)
 	srv := f.startChange(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	b := cdp.Start(t, ctx, chromeBin)
 	b.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{

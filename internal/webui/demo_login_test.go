@@ -8,7 +8,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/testutil/cdp"
 	"github.com/teuet/teuet/internal/webui"
@@ -95,7 +94,7 @@ func TestDemoLoginShowsDemoEntry(t *testing.T) {
 		f := &demoLoginFixture{}
 		srv := f.start(t)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		b := cdp.Start(t, ctx, chromeBin)
 		b.Navigate(t, srv.URL+"/#/work")
@@ -124,7 +123,7 @@ func TestDemoLoginShowsDemoEntry(t *testing.T) {
 		f := &demoLoginFixture{siteKey: "test-site-key-123"}
 		srv := f.start(t)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		b := cdp.Start(t, ctx, chromeBin)
 		b.Navigate(t, srv.URL+"/#/work")
@@ -145,7 +144,7 @@ func TestDemoLandingShowsLogo(t *testing.T) {
 	t.Parallel()
 	f := &demoLoginFixture{}
 	srv := f.start(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := cdp.Start(t, ctx, cdp.RequireChromium(t))
 	b.Navigate(t, srv.URL+"/#/work")
@@ -169,7 +168,7 @@ func TestDemoLandingShowsNoAuthErrors(t *testing.T) {
 	t.Parallel()
 	f := &demoLoginFixture{}
 	srv := f.start(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := cdp.Start(t, ctx, cdp.RequireChromium(t))
 	b.Navigate(t, srv.URL+"/#/work")
@@ -193,7 +192,7 @@ func TestDemoShowsSnapshotTime(t *testing.T) {
 	f := &demoLoginFixture{}
 	f.entered.Store(true)
 	srv := f.start(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := cdp.Start(t, ctx, cdp.RequireChromium(t))
 	b.Call(t, "Emulation.setTimezoneOverride", map[string]any{"timezoneId": "UTC"}, nil)
@@ -218,7 +217,7 @@ func TestDemoTurnstileLoadFailureShowsRetry(t *testing.T) {
 	f := &demoLoginFixture{siteKey: "test-site-key-123"}
 	srv := f.start(t)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := cdp.Start(t, ctx, chromeBin)
 	b.Call(t, "Network.setBlockedURLs", map[string]any{
@@ -262,7 +261,7 @@ func TestDemoTurnstileScriptNotBlockedByCSP(t *testing.T) {
 	f := &demoLoginFixture{siteKey: "test-site-key-123"}
 	srv := f.start(t)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := cdp.Start(t, ctx, chromeBin)
 	b.Call(t, "Page.enable", nil, nil)
@@ -297,7 +296,7 @@ func TestDemoTurnstileScriptIsExplicitRender(t *testing.T) {
 	f := &demoLoginFixture{siteKey: "test-site-key-123"}
 	srv := f.start(t)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := cdp.Start(t, ctx, chromeBin)
 	b.Call(t, "Page.enable", nil, nil)
