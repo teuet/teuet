@@ -116,6 +116,49 @@ func codexSessionFile(sessions, sessionID string) string {
 	return found[0]
 }
 
+// IsolatedAgyDir creates a private user directory for agy in tempDir (the system's own when
+// empty) in place of ~/.gemini of userHome. It holds copies of the sign-in and of the settings
+// that name the provider and the project, and links to the saved sessions with their index
+// (agy reads every session again without it) and to the time of the last update check. The
+// owner's instructions, skills, extensions and MCP servers are not in it. The returned cleanup
+// removes the directory; call it once the command using it exits.
+func IsolatedAgyDir(tempDir, userHome string) (dir string, cleanup func(), err error) {
+	dir, err = os.MkdirTemp(tempDir, "teuet-agy-isolated-*")
+	if err != nil {
+		return "", func() {}, err
+	}
+	cleanup = func() { _ = os.RemoveAll(dir) }
+	if err := fillAgyDir(filepath.Join(dir, "antigravity-cli"), filepath.Join(userHome, ".gemini", "antigravity-cli")); err != nil {
+		cleanup()
+		return "", func() {}, err
+	}
+	return dir, cleanup, nil
+}
+
+func fillAgyDir(private, owner string) error {
+	if err := os.Mkdir(private, 0o700); err != nil {
+		return err
+	}
+	for _, name := range []string{"antigravity-oauth-token", "settings.json"} {
+		// Without the token file agy uses the system's keyring.
+		if err := copyFile(filepath.Join(owner, name), filepath.Join(private, name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	sessions := []string{"conversations", "brain", "media_cas"}
+	for _, name := range sessions {
+		if err := os.MkdirAll(filepath.Join(owner, name), 0o700); err != nil {
+			return err
+		}
+	}
+	for _, name := range append(sessions, "conversation_summaries.db", "last_check.timestamp") {
+		if err := os.Symlink(filepath.Join(owner, name), filepath.Join(private, name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func copyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {

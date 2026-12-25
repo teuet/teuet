@@ -19,6 +19,7 @@ func TestConfirmedItemSaysWhatHappened(t *testing.T) {
 		en, zh, stage string
 	}{
 		{map[string]any{"kind": "reviewed"}, "done after review, no outside target", "评审通过即完成，没有外部目标", ""},
+		{map[string]any{"kind": "seen"}, "done, seen by the L3, no separate review", "已完成，L3 已阅，未另行评审", ""},
 		{map[string]any{"kind": "published", "version": "version-2"}, "published · version-2", "已发布 · version-2", ""},
 		{map[string]any{"kind": "published"}, "published", "已发布", ""},
 		{map[string]any{"kind": "operated"}, "done", "已完成", ""},

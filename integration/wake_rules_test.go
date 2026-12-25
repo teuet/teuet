@@ -207,6 +207,45 @@ func TestStoppedWorkerCommitThatFailsResumesTheSession(t *testing.T) {
 	equal(t, "second stop", f.dossier(f.d.ID).WaitingOn, domain.WaitL2)
 }
 
+// The continued worker finds the commit right: its failed check runs once more, on the same node.
+func TestStoppedWorkerCommitIsCheckedAgainWithoutChange(t *testing.T) {
+	t.Parallel()
+	for _, result := range []domain.VerificationResult{domain.VerificationPass, domain.VerificationFail} {
+		t.Run(string(result), func(t *testing.T) {
+			t.Parallel()
+			f := newRuleFleet(t)
+			commit := fixtureArtifact(domain.ArtifactCommit, "left behind")
+			f.stop(alice, *f.mustLease(alice, domain.RunWorker).Run, commit)
+			f.probe(alice, domain.VerificationFail)
+			f.receipt(alice, *f.mustLease(alice, domain.RunWorker).Run, kernel.RunReceipt{Outcome: domain.RunFailed,
+				ErrorClass: "failure", ErrorMessage: domain.NoCommitMessage + ": the check is wrong", SessionID: "session-alice"})
+			f.restart()
+			f.sweep()
+			equal(t, "delivery stands again", f.dossier(f.d.ID).State, domain.DossierDelivered)
+			f.probe(alice, result)
+			d := f.dossier(f.d.ID)
+			equal(t, "delivery", d.Delivery.ArtifactSHA256, commit.SHA256)
+			if result == domain.VerificationPass {
+				f.mustLease(alice, domain.RunReviewer)
+				return
+			}
+			equal(t, "the item stops", d.State, domain.DossierRunning)
+			equal(t, "no rework budget spent", domain.ReworkAttempts(d), 0)
+			equal(t, "waits on the supervisor", d.WaitingOn, domain.WaitL3)
+			asks := f.asks(&d.ID)
+			if !slices.ContainsFunc(asks, func(ask domain.Ask) bool {
+				return ask.State == domain.AskOpen && slices.Contains(ask.Options, domain.RerunCheckOption)
+			}) {
+				t.Fatal("no open question offers to rerun the failed check")
+			}
+			f.sweep()
+			if _, leased := f.lease(alice, domain.RunWorker); leased {
+				t.Fatal("another correction started before the supervisor answered")
+			}
+		})
+	}
+}
+
 func TestSecondStopWakesL2(t *testing.T) {
 	t.Parallel()
 	f := newRuleFleet(t)

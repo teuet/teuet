@@ -228,6 +228,7 @@ const (
 type filterOutcome struct {
 	rejection  Rejection
 	survivors  []armCandidate
+	quotaPools []armCandidate
 	waitReason domain.WaitingOn
 	cause      string
 	missing    []missingRepo
@@ -526,12 +527,13 @@ func filterArms(
 		}},
 	} {
 		first := candidates[0].pool
+		if stage.rejection == RejectQuota && !slices.ContainsFunc(candidates, stage.allow) {
+			return filterOutcome{waitReason: stage.wait, rejection: stage.rejection, cause: quotaReason(first), missing: missing, quotaPools: candidates}
+		}
 		candidates = slices.DeleteFunc(candidates, func(c armCandidate) bool { return !stage.allow(c) })
 		if len(candidates) == 0 {
 			cause := string(stage.rejection)
-			if stage.rejection == RejectQuota {
-				cause = quotaReason(first)
-			} else if stage.rejection == RejectCapabilities {
+			if stage.rejection == RejectCapabilities {
 				if rt, model := namedWorkerModel(entries, role); model != "" {
 					if msg := domain.FamilyRefusal(rt, model, pools); msg != "" {
 						cause = msg
@@ -613,6 +615,41 @@ func WorkerEligibility(d domain.Dossier, nodes []domain.Node, pools []domain.Poo
 		return RejectQuota
 	}
 	return rejection
+}
+
+// StuckRuntime names the runtime that d is restricted to when none of its pools has quota for d now
+// and a pool of another runtime with quota meets the tier once rest replaces the routing entries.
+// Otherwise runtime is empty.
+func StuckRuntime(d domain.Dossier, nodes []domain.Node, pools []domain.PoolSnapshot, runs []domain.Run, quotaFailures map[domain.ID]bool, now time.Time) (runtime string, rest []string) {
+	fleet := fleetRuntimes(nodes, pools)
+	for i, e := range routingEntries(d.RequiredCapabilities) {
+		if e.Not || e.Prefer || e.Machine != "" || e.Plain() && !fleet[e.Runtime] {
+			rest = append(rest, d.RequiredCapabilities[i])
+		} else {
+			runtime = e.Runtime
+		}
+	}
+	if runtime == "" {
+		return "", nil
+	}
+	inFlight := countInFlight(runs)
+	filter := func() filterOutcome {
+		return filterArms(nodes, pools, &d, domain.RunWorker, false, "", inFlight, now, nil, nil)
+	}
+	blocked := filter()
+	if blocked.rejection != RejectQuota || slices.ContainsFunc(blocked.quotaPools, func(c armCandidate) bool {
+		fraction := c.pool.RemainingFraction
+		units := remainingUnits(c.pool, 0)
+		measuredEmpty := units != nil && *units == 0 || fraction.Unavailable == "" && fraction.Value != nil && *fraction.Value == 0
+		return broker.CircuitBlocked(c.pool, now) && !quotaFailures[c.pool.ID] && !measuredEmpty
+	}) {
+		return "", nil
+	}
+	d.RequiredCapabilities = rest
+	if !slices.ContainsFunc(filter().survivors, func(c armCandidate) bool { return c.pool.Runtime != runtime }) {
+		return "", nil
+	}
+	return runtime, rest
 }
 
 // resetKnown reports whether the pool's quota has a reset ahead or just due. A retry within

@@ -16,6 +16,7 @@ func TestDossierShowWordsTheOutcome(t *testing.T) {
 		{nil, ""},
 		{&domain.Outcome{Kind: domain.OutcomeMerged}, ""},
 		{&domain.Outcome{Kind: domain.OutcomeReviewed}, "Outcome:    done after review, no outside target\n"},
+		{&domain.Outcome{Kind: domain.OutcomeSeen}, "Outcome:    done, seen by the L3, no separate review\n"},
 		{&domain.Outcome{Kind: domain.OutcomeOperated}, "Outcome:    done\n"},
 		{&domain.Outcome{Kind: domain.OutcomePublished}, "Outcome:    published\n"},
 		{&domain.Outcome{Kind: domain.OutcomePublished, Version: "version-2"}, "Outcome:    published · version-2\n"},
@@ -23,6 +24,15 @@ func TestDossierShowWordsTheOutcome(t *testing.T) {
 		got := formatDossierView(encodeDossier(domain.DossierView{Outcome: tc.outcome}), time.Unix(0, 0))
 		if !strings.Contains(got, tc.want) || strings.Contains(got, "Outcome:") != (tc.want != "") {
 			t.Errorf("%+v: got %q, want %q", tc.outcome, got, tc.want)
+		}
+	}
+}
+
+func TestDossierShowsReportSeenByL3(t *testing.T) {
+	for _, seen := range []bool{true, false} {
+		got := formatDossierView(encodeDossier(domain.DossierView{SeenByL3: seen}), time.Unix(0, 0))
+		if strings.Contains(got, "Review:     seen by the L3, no separate review\n") != seen {
+			t.Errorf("seen = %v: got %q", seen, got)
 		}
 	}
 }

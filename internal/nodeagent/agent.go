@@ -2267,7 +2267,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		}
 		switch {
 		case errors.Is(err, errNoNewCommit):
-			failReceipt(&receipt, plugin.ErrorFailure, "%s", withAnswer(noCommitMessage, output))
+			failReceipt(&receipt, plugin.ErrorFailure, "%s", withAnswer(domain.NoCommitMessage, output))
 		case err != nil:
 			failReceipt(&receipt, plugin.ErrorEnvironment, "record worker HEAD: %v", err)
 		default:
@@ -2296,7 +2296,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				a.describeChange(ctx, commitRoot, tip, base, &receipt)
 			}
 		}
-		if output != "" && !strings.HasPrefix(receipt.ErrorMessage, noCommitMessage) {
+		if output != "" && !strings.HasPrefix(receipt.ErrorMessage, domain.NoCommitMessage) {
 			receipt.ErrorMessage = withAnswer(receipt.ErrorMessage, output)
 		}
 	}
@@ -2424,8 +2424,6 @@ func noNewCommit(tip, base, priorDelivery, replayed string) bool {
 // errNoNewCommit marks a worker run that exited cleanly without advancing HEAD: SPEC §4.5
 // requires a deliverable, so this must not be reported as a successful delivery.
 var errNoNewCommit = errors.New("worker run made no new commit")
-
-const noCommitMessage = "worker run exited cleanly but produced no new commit"
 
 // withAnswer appends the end of the worker's answer, which often says why it stopped.
 func withAnswer(message, output string) string {

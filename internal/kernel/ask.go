@@ -444,6 +444,9 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 			}
 		}
 		var skip domain.ID
+		if req.Option == domain.RerunCheckOption && ask.Rule().Reserved && !ask.Is(domain.AboutRegression) {
+			skip = ask.DossierIDs[0] // the end of the question must not start a worker first
+		}
 		if option != nil && domain.WorkRequestAsk(ask) {
 			c.work, err = c.prepareWorkRequestAnswer(ask, req)
 			if err != nil {
@@ -538,7 +541,7 @@ type delegatedAnswer struct {
 }
 
 // requireAnswerer lets the Ask's addressee answer it. The L3 of that owner may choose
-// rerun_check on a post-merge regression Ask: that runs the check again and decides nothing.
+// rerun_check wherever L0 offers it: that runs the check again and decides nothing.
 // It may answer retry on an escalate_intent or l2_wake_budget_exhausted Ask with its own
 // token (it can end that hold with a steer anyway). It may choose the other options on a post-merge regression Ask, or retry on a rework_cap
 // or platform_refused Ask (at most twice per goal revision), only under an acceptance grant that would let its
@@ -573,6 +576,8 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 	}
 	needsGrant := ask.Rule().RetryNeedsGrant
 	switch {
+	case ask.Rule().Reserved && req.Option == domain.RerunCheckOption:
+		return nil, nil
 	case domain.WorkRequestAsk(ask):
 		return nil, c.requireWorkRequestNotTransferred(ask)
 	case ask.Is(domain.AboutExternalComments) && !strings.Contains(ask.RootCauseKey, ":owner:"):
@@ -586,9 +591,6 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 		}
 		return nil, c.checkL3RetryLimit(ask)
 	case ask.Is(domain.AboutRegression):
-		if req.Option == postMergeRerunOption {
-			return nil, nil
-		}
 	case needsGrant:
 		if req.Option != "retry" {
 			return nil, ErrForbidden
@@ -673,6 +675,11 @@ func (c command) answeringGrant(ask domain.Ask) (domain.ID, error) {
 	if err != nil {
 		return "", err
 	}
+	return c.actingGrant(d)
+}
+
+// actingGrant finds a grant under which the approval of the acting L3 confirms d, or "".
+func (c command) actingGrant(d domain.Dossier) (domain.ID, error) {
 	grants, err := c.tx.Grants(c.ctx, nil)
 	if err != nil {
 		return "", err
@@ -693,7 +700,8 @@ func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
 	comments := ask.Is(domain.AboutExternalComments)
 	stopped := option == "deny" && ask.Is(domain.AboutAuthorization) ||
 		option == "park" && ask.Is(domain.AboutUnknownOutcome)
-	if len(ask.DossierIDs) != 1 || (!regression && !external && !comments && !stopped && !ask.Rule().Hold) {
+	rerun := option == domain.RerunCheckOption && ask.Rule().Reserved
+	if len(ask.DossierIDs) != 1 || (!regression && !external && !comments && !stopped && !rerun && !ask.Rule().Hold) {
 		return nil
 	}
 	d, err := c.tx.Dossier(c.ctx, ask.DossierIDs[0])
@@ -713,7 +721,7 @@ func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
 		if _, err = c.reactivate(d, domain.EventDetail{ReasonCode: "ask_answered:" + option}); err == nil {
 			err = c.applyAnswer(ask, option, reason)
 		}
-	case regression && option == postMergeRerunOption:
+	case regression && rerun:
 		// No disposition: a pass confirms the item, another failure opens a new Ask.
 		err = c.scheduleProbeRetry(d)
 	case regression:
@@ -727,6 +735,11 @@ func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
 			return err
 		}
 		_, err = c.settle(d, "")
+	case rerun:
+		var repeated bool
+		if _, repeated, err = c.repeatFailedChecks(d, false); err == nil && !repeated {
+			err = fmt.Errorf("no failed required check of the delivery can run again now: %w", store.ErrConflict)
+		}
 	case option == "retry":
 		err = c.retryHeld(d)
 	case option == "cancel":

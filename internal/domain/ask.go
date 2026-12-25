@@ -116,6 +116,10 @@ func WorkRequestAsk(ask Ask) bool {
 // attempt," so no separate reset counter or dossier field is needed.
 const L3RetryReason = "l3_retry"
 
+// RerunCheckOption answers an Ask about a failed required check: the check runs again on the
+// delivered commit. It decides nothing, so the owner's L3 may choose it (SPEC §4.5).
+const RerunCheckOption = "rerun_check"
+
 // AskBlocksRun reports whether ask keeps a run of role from starting on d.
 func AskBlocksRun(ask Ask, role RunRole, d Dossier) bool {
 	rule := ask.Rule()

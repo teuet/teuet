@@ -45,10 +45,14 @@ func normalizePaths(paths []string) []string {
 	return slices.Compact(out)
 }
 
+// covers reports whether p is dir or below it. Both are normalized, and "" is the whole repository.
+func covers(dir, p string) bool {
+	return dir == "" || p == dir || strings.HasPrefix(p, dir+"/")
+}
+
 // SharedPath returns the first path that a and b have in common, or "". A directory covers what is
 // below it, and the narrower path is the one returned.
 func SharedPath(a, b []string) string {
-	covers := func(dir, p string) bool { return dir == "" || p == dir || strings.HasPrefix(p, dir+"/") }
 	others := make([]string, len(b))
 	for i, q := range b {
 		others[i] = normalizePath(q)

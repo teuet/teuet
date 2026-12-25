@@ -203,7 +203,7 @@ available repository IDs and base refs), `heartbeat` (renew the lease),
 | Setting | Meaning | At the limit |
 |---|---|---|
 | `--complexity` | `S`, `M` or `L`. Without it teuet derives the size. For `S` workers start with low tier models, otherwise with mid tier ones. | No limit. |
-| `--task-type` | One word for the kind of work, used like a tag. `deploy`, `migration`, `release`, `publish` and `purchase` get a high tier reviewer, and an L3 can never give the approval of a person for them. | No limit. |
+| `--task-type` | One word for the kind of work, used like a tag. `deploy`, `migration`, `release`, `publish` and `purchase` get a high tier reviewer, and an L3 can never give the approval of a person for them. For `report`, name each report file in `paths_hint` so an L3 approval can replace its review. | No limit. |
 | `--tag` | Prefers models with this tag and adds the policy pack's advice for it. Repeatable. | No limit: without such a model another one takes the work. |
 | `--depends-on` | ID of an item that has to land first. Repeatable. An item that a person accepts or that is published outside has to be confirmed. | The item waits on `deps`, also when the other item was cancelled. |
 | `--capability` | What the node or runtime must have, or `not:<runtime>` to keep every model run off it. Repeatable. | The item waits on `node` until one fits. |

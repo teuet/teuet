@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -111,6 +112,96 @@ func TestAgyStartAndResume(t *testing.T) {
 // healthy agy probe reads agy's own read-only "usage" command, selects the rows for the
 // model's family, and reports the governing (lowest-remaining) window's reading, scaled to
 // RemainingUnits/CapacityUnits so existing unit-based routing already uses it.
+// TestAgyIsolatesUserConfig starts and resumes a session with a stand-in agy that reports what
+// it finds in its user directory, with isolate_user_config off and on.
+func TestAgyIsolatesUserConfig(t *testing.T) {
+	personal := []string{"GEMINI.md", "config/AGENTS.md", "config/mcp_config.json", "config/skills/own/SKILL.md",
+		"config/plugins/own/plugin.json", "antigravity-cli/skills/own/SKILL.md"}
+	bin := filepath.Join(t.TempDir(), "agy")
+	if err := os.WriteFile(bin, []byte(`#!/bin/sh
+dir="$HOME/.gemini"
+if [ "$1" = --gemini_dir ]; then dir="$2"; echo "$dir" > "$SEEN.dir"; fi
+grep -rl personal "$dir/" | sed "s|^$dir/*||" | sort > "$SEEN"
+cat AGENTS.md >> "$SEEN"
+cat "$dir/antigravity-cli/antigravity-oauth-token" "$dir/antigravity-cli/settings.json" >> "$SEEN"
+session="$dir/antigravity-cli/conversations/`+fakeConversationID+`.db"
+case "$*" in
+*"--conversation `+fakeConversationID+`"*) cat "$session" >> "$SEEN" ;;
+*) echo saved > "$session" ;;
+esac
+echo refreshed > "$dir/antigravity-cli/antigravity-oauth-token"
+echo '{"event":"result","result":{"conversation_id":"`+fakeConversationID+`","status":"SUCCESS","response":"ok"}}'
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, isolate := range []string{"", "1"} {
+		t.Run("isolate="+isolate, func(t *testing.T) {
+			home, cwd, runTemp := t.TempDir(), t.TempDir(), t.TempDir()
+			write := func(path, text string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(text+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			owner := filepath.Join(home, ".gemini")
+			token := filepath.Join(owner, "antigravity-cli/antigravity-oauth-token")
+			for _, name := range personal {
+				write(filepath.Join(owner, name), "personal")
+			}
+			write(filepath.Join(owner, "antigravity-cli/settings.json"), "provider")
+			write(filepath.Join(owner, "antigravity-cli/conversations/old.db"), "old")
+			write(filepath.Join(cwd, "AGENTS.md"), "project")
+
+			seen := filepath.Join(t.TempDir(), "seen")
+			adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: bin}}
+			req := plugin.StartRequest{CWD: cwd, Env: map[string]string{"HOME": home, "TMPDIR": runTemp, "SEEN": seen,
+				runtimecli.IsolateUserConfigEnv: isolate}}
+			found := slices.Sorted(slices.Values(personal))
+			wantToken := "refreshed\n"
+			if isolate == "1" {
+				found, wantToken = nil, "token\n"
+			}
+			want := strings.Join(append(found, "project", "token", "provider"), "\n") + "\n"
+			for _, call := range []struct {
+				run  func(context.Context, plugin.StartRequest, func(plugin.Event) error) error
+				want string
+			}{{adapter.Start, want}, {adapter.Resume, want + "saved\n"}} {
+				write(token, "token")
+				if err := call.run(context.Background(), req, func(ev plugin.Event) error {
+					req.SessionID = cmp.Or(ev.SessionID, req.SessionID)
+					if ev.Error != nil {
+						t.Errorf("error event: %+v", ev.Error)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if got := string(readFile(t, seen)); got != call.want {
+					t.Errorf("agy found:\n%s\nwant:\n%s", got, call.want)
+				}
+				if got := string(readFile(t, token)); got != wantToken {
+					t.Errorf("owner's token = %q, want %q", got, wantToken)
+				}
+			}
+
+			for _, name := range append(personal, "antigravity-cli/conversations/old.db") {
+				readFile(t, filepath.Join(owner, name)) // still there after the private directory is gone
+			}
+			if isolate == "1" {
+				if dir := string(readFile(t, seen+".dir")); !strings.HasPrefix(dir, runTemp) {
+					t.Errorf("private directory %q is not in %q", dir, runTemp)
+				}
+			}
+			if left, err := os.ReadDir(runTemp); err != nil || len(left) > 0 {
+				t.Errorf("left in the run's temporary directory: %v, %v", left, err)
+			}
+		})
+	}
+}
+
 func TestAgyProbeReportsUsage(t *testing.T) {
 	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: fakeCLI(t)}}
 	resp, err := adapter.Probe(context.Background(), plugin.ProbeRequest{Model: "claude-sonnet"})

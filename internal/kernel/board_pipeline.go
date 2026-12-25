@@ -30,15 +30,18 @@ type dossierFacts struct {
 	reviewNot     string            // the author's vendor while the queued review waits for another one
 	delivery      domain.Hash       // the delivery on the current intent, if any
 	reviewReason  string            // why that delivery, if small, skips or needs review (dispatch.ReasonSmallDelivery*)
+	seen          bool              // a supervisor's approval replaced the review of that delivery
 	auditNot      string            // the same for the queued audit
 	defects       []domain.AuditRow // defect.reported events; a confirmed dossier is never reopened, so every one postdates landing
 }
 
-// itemOutcome names how a confirmed item ended, or is nil before that.
-func itemOutcome(d domain.Dossier, effects []domain.SideEffect) *domain.Outcome {
+// itemOutcome names how a confirmed item ended, or is nil before that. seen is dossierFacts.seen.
+func itemOutcome(d domain.Dossier, effects []domain.SideEffect, seen bool) *domain.Outcome {
 	switch {
 	case d.State != domain.DossierConfirmed:
 		return nil
+	case len(d.RepoTargets) == 0 && seen:
+		return &domain.Outcome{Kind: domain.OutcomeSeen}
 	case len(d.RepoTargets) == 0:
 		return &domain.Outcome{Kind: domain.OutcomeReviewed}
 	case d.Operation() != "":
@@ -132,7 +135,6 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 	}
 	for _, d := range dossiers {
 		f := facts[d.ID]
-		f.outcome = itemOutcome(d, f.effects)
 		enrichDesignStep(d, f, links[d.ID], artifactTypes)
 	}
 	findings, err := r.AuditFindings(ctx, nil)
@@ -167,7 +169,7 @@ func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []doma
 			needsPublication = needsPublication || dispatch.VerifierBeforeMerge(d)
 		}
 	}
-	kinds := []domain.EventKind{domain.EventDefectReported, domain.EventDossierTouched, domain.EventDossierReopened}
+	kinds := []domain.EventKind{domain.EventDefectReported, domain.EventDossierTouched, domain.EventDossierReopened, domain.EventVerdictRecorded}
 	if len(reader.history) > 0 {
 		kinds = append(kinds, domain.EventProbeRecorded)
 	}
@@ -192,12 +194,17 @@ func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []doma
 	if err != nil {
 		return err
 	}
+	approvals := make(map[domain.ID][]domain.AuditRow) // those that replaced a review
 	for _, row := range rows {
 		if row.DossierID == nil {
 			continue
 		}
 		id := *row.DossierID
 		switch row.Kind {
+		case domain.EventVerdictRecorded:
+			if row.Detail.ReasonCode == dispatch.SeenByL3Code {
+				approvals[id] = append(approvals[id], row)
+			}
 		case domain.EventDefectReported, domain.EventDossierReopened:
 			if f := facts[id]; f != nil {
 				f.defects = append(f.defects, row)
@@ -215,8 +222,10 @@ func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []doma
 		}
 	}
 	for _, d := range dossiers {
+		f := facts[d.ID]
+		f.seen = dispatch.SeenByL3(d, approvals[d.ID], f.verdicts) != nil
+		f.outcome = itemOutcome(d, f.effects, f.seen)
 		if history, ok := reader.history[d.ID]; ok {
-			f := facts[d.ID]
 			receipts, err := currentProbes(ctx, reader, d, f.probes, domain.NonNilSlice(history))
 			if err != nil {
 				return err
@@ -686,6 +695,8 @@ func reviewStep(f *dossierFacts) domain.PipelineStep {
 	switch {
 	case anyActive(runs):
 		st.Status = domain.PipelineRunning
+	case f.seen:
+		st.Status, st.SkipReason = domain.PipelineSkipped, dispatch.SeenByL3Code
 	case f.reviewNot != "": // earlier verdicts do not speak for the review that waits
 		st.OtherVendorThan = f.reviewNot
 	case f.reviewReason == dispatch.ReasonSmallDeliverySkipsReviewer:

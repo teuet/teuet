@@ -2129,6 +2129,17 @@ found:
 // openHoldAsk opens, as L0, the Ask that tells the owner why the item is held.
 func (c command) openHoldAsk(d domain.Dossier, key, question string, options ...string) error {
 	c.actor = l0
+	if slices.Contains(options, "retry") {
+		acc, err := c.repeatable(d)
+		if err != nil {
+			return err
+		}
+		if acc != nil {
+			question += " A required check failed on the delivered commit. If the check was wrong and is repaired, " +
+				domain.RerunCheckOption + " runs it again on that commit without a worker."
+			options = append([]string{domain.RerunCheckOption}, options...)
+		}
+	}
 	ask := domain.Ask{
 		Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
 		RootCauseKey: key, Question: question, Options: options,

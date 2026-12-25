@@ -246,101 +246,82 @@ func TestProfileCostShareUsesDeclaredCost(t *testing.T) {
 }
 
 func TestAttentionSuggestsCheaperProfile(t *testing.T) {
-	f := newFixture(t)
-	pool := domain.PoolSnapshot{ID: "pool", Runtime: "fake", ModelCapabilities: []domain.ModelCapability{
-		{Name: "alice", Cost: ptr(1.0), Efforts: []domain.EffortProfile{{Name: "medium"}}},
-		{Name: "bob", Cost: ptr(4.0), Efforts: []domain.EffortProfile{{Name: "medium"}}},
-	}}
-	put(&f.db.tx.pools, pool.ID, pool)
-	a := domain.Principal{Kind: domain.PrincipalHuman, ID: "alice"}
-	reminders := func() []string { return unwrap(f.svc.AttentionView(t.Context(), a, a.ID))(t).Reminders }
-	size := domain.ComplexityS
-	for i := range 40 {
-		d := domain.Dossier{ID: domain.ID(fmt.Sprintf("bob-%d", i)), ComplexityTier: &size, Intent: domain.Intent{Rev: 1}}
-		if i < 20 {
-			addProfileRun(f, d, "alice", -10*time.Minute)
-		}
-		recordProfileDelivery(f, addProfileRun(f, d, "bob", -5*time.Minute), true)
+	const m = 1_000_000
+	type batch struct {
+		model, policy  string
+		items          int
+		worker, review int64 // tokens of each worker run and of the review after it
+		reworks        int
+		spoil          func(review *domain.Run)
 	}
-	if got := reminders(); len(got) != 0 {
-		t.Fatalf("receipt-only successes triggered a reminder: %v", got)
-	}
-	for i := range 20 {
-		d := domain.Dossier{ID: domain.ID(fmt.Sprintf("alice-%d", i)), ComplexityTier: &size, Intent: domain.Intent{Rev: 1}}
-		recordProfileDelivery(f, addProfileRun(f, d, "alice", -5*time.Minute), true)
-		if i == 18 && len(reminders()) != 0 {
-			t.Fatal("reminder appeared with only 19 counted revisions")
-		}
-	}
-	got := reminders()
-	if len(got) != 1 || !strings.Contains(got[0], "fake/alice@medium for complexity S (100.0% first pass, declared cost 1)") ||
-		!strings.Contains(got[0], "fake/bob@medium (100.0% first pass, declared cost 4)") {
-		t.Fatalf("reminders = %v, want one comparison of alice and bob", got)
-	}
-}
-
-func TestModelShareReminder(t *testing.T) {
-	f := newFixture(t)
-	pool := domain.PoolSnapshot{ID: "pool", Runtime: "fake", ModelCapabilities: []domain.ModelCapability{
-		{Name: "alice", Cost: ptr(1.0), Efforts: []domain.EffortProfile{{Name: "medium"}}},
-		{Name: "bob", Cost: ptr(4.0), Efforts: []domain.EffortProfile{{Name: "medium"}}},
-	}}
-	put(&f.db.tx.pools, pool.ID, pool)
-	a := domain.Principal{Kind: domain.PrincipalHuman, ID: "alice"}
-	reminders := func() []string { return unwrap(f.svc.AttentionView(t.Context(), a, a.ID))(t).Reminders }
-
-	// Split revisions across complexity S and M (10 each = 20 total, <20 per tier) so the
-	// per-tier reminder does not fire and only the 7-day >50% runtime token-share rule applies.
-	tierFor := func(i int) *domain.ComplexityTier {
-		tier := domain.ComplexityS
-		if i%2 == 1 {
-			tier = domain.ComplexityM
-		}
-		return &tier
-	}
-	setTokens := func(runID domain.ID, tok int64) {
-		r := f.db.tx.runs[runID]
-		r.Tokens = &tok
-		f.db.tx.runs[runID] = r
-	}
-
-	// Give bob 20 confirmed revisions with 60k tokens each (1.2M tokens in last 7 days).
-	for i := range 20 {
-		d := domain.Dossier{ID: domain.ID(fmt.Sprintf("bob-share-%d", i)), ComplexityTier: tierFor(i), Intent: domain.Intent{Rev: 1}}
-		run := addProfileRun(f, d, "bob", -24*time.Hour)
-		setTokens(run.ID, 60_000)
-		recordProfileDelivery(f, run, true)
-	}
-
-	// Give alice 19 confirmed revisions with 10k tokens each (below 20-revision minimum): no reminder.
-	for i := range 19 {
-		d := domain.Dossier{ID: domain.ID(fmt.Sprintf("alice-share-%d", i)), ComplexityTier: tierFor(i), Intent: domain.Intent{Rev: 1}}
-		run := addProfileRun(f, d, "alice", -24*time.Hour)
-		setTokens(run.ID, 10_000)
-		recordProfileDelivery(f, run, true)
-	}
-	if got := reminders(); len(got) != 0 {
-		t.Fatalf("reminder appeared with only 19 counted revisions on alice: %v", got)
-	}
-
-	// 20th revision for alice: now both have >=20 revisions, bob has 1.2M / 1.4M (~85.7% > 50%)
-	// of fake runtime tokens in the last 7 days, and alice has equal first-pass rate at lower cost.
-	d20 := domain.Dossier{ID: "alice-share-19", ComplexityTier: tierFor(19), Intent: domain.Intent{Rev: 1}}
-	r20 := addProfileRun(f, d20, "alice", -24*time.Hour)
-	setTokens(r20.ID, 10_000)
-	recordProfileDelivery(f, r20, true)
-
-	got := reminders()
-	if len(got) != 1 ||
-		!strings.Contains(got[0], "fake/alice@medium (100.0% first pass, declared cost 1)") ||
-		!strings.Contains(got[0], "fake/bob@medium") ||
-		!strings.Contains(got[0], "fake tokens in 7d") {
-		t.Fatalf("reminders = %v, want one 7d token-share reminder comparing alice over bob", got)
-	}
-
-	// If bob's 7d share drops to 50% or below (add 1.2M tokens to alice), the reminder clears.
-	setTokens(r20.ID, 1_210_000)
-	if got := reminders(); len(got) != 0 {
-		t.Fatalf("reminder remained when bob dropped below 50%% of 7d runtime tokens: %v", got)
+	// Every review runs on bob, which costs four times as much as alice.
+	bob := batch{model: "bob", policy: "policy-v9", items: 20, worker: 2 * m, review: m}
+	alice := batch{model: "alice", policy: "policy-v9", items: 20, worker: 2 * m, review: m}
+	with := func(b batch, change func(*batch)) batch { change(&b); return b }
+	for _, tc := range []struct {
+		name    string
+		batches []batch
+		want    []string // parts of the reminder; none means no reminder
+	}{
+		{"cheaper items", []batch{alice, bob},
+			[]string{"fake/alice@medium for complexity S (median cost 6, 20 items)", "over fake/bob@medium (median cost 12, 20 items)", "policy-v9"}},
+		{"rework that still costs less", []batch{with(alice, func(b *batch) { b.reworks, b.review = 1, m/2 }), bob},
+			[]string{"fake/alice@medium for complexity S (median cost 8, 20 items)"}},
+		{"rework and review eat the lower price", []batch{with(alice, func(b *batch) { b.reworks = 2 }), bob},
+			[]string{"fake/bob@medium for complexity S (median cost 12, 20 items)", "over fake/alice@medium (median cost 18, 20 items)"}},
+		{"too few items", []batch{with(alice, func(b *batch) { b.items = 19 }), bob}, nil},
+		{"other policy versions", []batch{with(alice, func(b *batch) { b.policy = "policy-v10" }), bob}, nil},
+		{"newest common version decides", []batch{alice, bob,
+			with(alice, func(b *batch) { b.policy, b.reworks, b.items = "policy-v10", 2, 21 }), with(bob, func(b *batch) { b.policy = "policy-v10" })},
+			[]string{"fake/bob@medium", "(median cost 18, 21 items)", "policy-v10"}},
+		{"runs of one item under two versions", []batch{with(alice, func(b *batch) {
+			b.spoil = func(r *domain.Run) { r.PolicyPackVer = "policy-v10" }
+		}), bob}, nil},
+		{"unavailable tokens", []batch{with(alice, func(b *batch) { b.spoil = func(r *domain.Run) { r.Tokens = nil } }), bob}, nil},
+		{"unavailable cost", []batch{with(alice, func(b *batch) { b.spoil = func(r *domain.Run) { r.Model = ptr("unpriced") } }), bob}, nil},
+		{"a review that never started costs nothing", []batch{with(alice, func(b *batch) {
+			b.spoil = func(r *domain.Run) { r.Tokens, r.LeasedAt = nil, nil }
+		}), bob}, []string{"fake/alice@medium for complexity S (median cost 2, 20 items)"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			put(&f.db.tx.pools, "pool", domain.PoolSnapshot{ID: "pool", Runtime: "fake", ModelCapabilities: []domain.ModelCapability{
+				{Name: "alice", Cost: ptr(1.0), Efforts: []domain.EffortProfile{{Name: "medium"}}},
+				{Name: "bob", Cost: ptr(4.0), Efforts: []domain.EffortProfile{{Name: "medium"}}},
+			}})
+			size := domain.ComplexityS
+			for n, b := range tc.batches {
+				for i := range b.items {
+					d := domain.Dossier{ID: domain.ID(fmt.Sprintf("item-%d-%d", n, i)), ComplexityTier: &size,
+						Intent: domain.Intent{Rev: 1}, CreatedAt: f.clock.at.Add(time.Duration(n-10) * time.Hour)}
+					first := addProfileRun(f, d, b.model, -10*time.Minute)
+					for round := range b.reworks + 1 {
+						worker := first
+						worker.ID = domain.ID(fmt.Sprintf("%s-%d", first.ID, round))
+						worker.Tokens, worker.LeasedAt, worker.PolicyPackVer = ptr(b.worker), &worker.QueuedAt, b.policy
+						review := worker
+						review.ID, review.Role = worker.ID+"-review", domain.RunReviewer
+						review.Model, review.Tokens = ptr("bob"), ptr(b.review)
+						if b.spoil != nil {
+							b.spoil(&review)
+						}
+						put(&f.db.tx.runs, worker.ID, worker)
+						put(&f.db.tx.runs, review.ID, review)
+						recordProfileDelivery(f, worker, round == b.reworks)
+					}
+					delete(f.db.tx.runs, first.ID)
+				}
+			}
+			a := domain.Principal{Kind: domain.PrincipalHuman, ID: "alice"}
+			got := unwrap(f.svc.AttentionView(t.Context(), a, a.ID))(t).Reminders
+			if len(got) != min(len(tc.want), 1) {
+				t.Fatalf("reminders = %v, want parts %q", got, tc.want)
+			}
+			for _, part := range tc.want {
+				if !strings.Contains(got[0], part) {
+					t.Errorf("reminder = %q, want %q", got[0], part)
+				}
+			}
+		})
 	}
 }

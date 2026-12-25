@@ -247,6 +247,8 @@ type DossierView struct {
 	Operation *OperationStatus `json:"operation,omitempty"`
 	// Repositories has one entry for each repository of an item over several, in publication order.
 	Repositories []RepositoryPublication `json:"repositories,omitempty"`
+	// SeenByL3 reports that a supervisor's approval replaced the review of the current delivery (SPEC §4.4).
+	SeenByL3 bool `json:"seen_by_l3,omitempty"`
 	// Outcome is set once the item is confirmed.
 	Outcome *Outcome `json:"outcome,omitempty"`
 	// MergeName is what clients call the merge stage when it is not a merge; see PipelineStep.Name.
@@ -312,6 +314,7 @@ type OutcomeKind string
 
 const (
 	OutcomeReviewed  OutcomeKind = "reviewed"  // no outside target: the review was the end
+	OutcomeSeen      OutcomeKind = "seen"      // no outside target: the supervisor read the report, nobody reviewed it
 	OutcomePublished OutcomeKind = "published" // its files are at an external place
 	OutcomeOperated  OutcomeKind = "operated"  // its operation on an external place is done
 	OutcomeMerged    OutcomeKind = "merged"

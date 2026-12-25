@@ -384,6 +384,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		for _, id := range historyComments.Order {
 			comments = append(comments, historyComments.Entries[id].JudgedComment)
 		}
+		seen := dispatch.SeenByL3(d, rows, verdicts) != nil
 		return domain.DossierView{
 			Comments:        comments,
 			ContractVersion: domain.ReadContractVersion,
@@ -392,7 +393,8 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			NoTarget:        len(d.RepoTargets) == 0,
 			Repositories:    publications,
 			Operation:       operationStatus(d, sideEffects, asks),
-			Outcome:         itemOutcome(d, sideEffects),
+			SeenByL3:        seen,
+			Outcome:         itemOutcome(d, sideEffects, seen),
 			MergeName:       d.MergeName(),
 			Wait:            wait,
 			IntentHistory:   history,
