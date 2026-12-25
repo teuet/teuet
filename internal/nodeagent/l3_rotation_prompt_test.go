@@ -23,7 +23,7 @@ func TestRotatedSessionGetsFixedFirstPrompt(t *testing.T) {
 		t.Fatal("a rotated session's prompt must differ from a first-ever start's")
 	}
 	for _, prompt := range []string{start, rotated} {
-		for _, want := range []string{briefPath, filepath.Join("state", "l3-guidance-alice.md"), "AGENTS.md", "journal", "live state", "hold dispatch", "authorized and unpaused", "end your turn"} {
+		for _, want := range []string{briefPath, filepath.Join("state", "l3-guidance-alice.md"), "wins over", "AGENTS.md", "journal", "live state", "hold dispatch", "authorized and unpaused", "end your turn"} {
 			if !strings.Contains(prompt, want) {
 				t.Fatalf("prompt = %q, want %q", prompt, want)
 			}

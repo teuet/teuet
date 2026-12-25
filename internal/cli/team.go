@@ -392,6 +392,9 @@ func formatBrief(b domain.L3Brief) string {
 	if b.KnownChangesTruncated {
 		text += "(more space context changes omitted; see `teuet known history`)\n"
 	}
+	if b.Guidance != "" {
+		text += "How to hand out work:\n" + b.Guidance + "\n"
+	}
 	if b.IntentGuidance != "" {
 		text += "Intent guidance:\n" + b.IntentGuidance + "\n"
 	}

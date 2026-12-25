@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/teuet/teuet/docs"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/store"
@@ -195,7 +196,12 @@ func briefObjective(o domain.ObjectiveProgress, limit int) domain.BriefObjective
 // top `limit`, never a fuller list) so its only caller, L3Brief, stays within its own
 // rendered-size cap (SPEC §7.8, requirement 2).
 func (s *service) buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Time, limit int) (domain.L3Brief, error) {
-	brief := domain.L3Brief{ContractVersion: domain.ReadContractVersion, AsOf: at, Owner: owner}
+	brief := domain.L3Brief{
+		ContractVersion: domain.ReadContractVersion,
+		AsOf:            at,
+		Owner:           owner,
+		Guidance:        docs.L3Guidance,
+	}
 	var err error
 	if brief.Cursor, err = r.LatestOutboxCursor(ctx); err != nil {
 		return brief, err

@@ -285,8 +285,11 @@ func TestJournalVersionCLI(t *testing.T) {
 	var brief domain.L3Brief
 	out = run("", "brief", "--json")
 	if err := json.Unmarshal([]byte(out), &brief); err != nil || brief.Journal == nil ||
-		brief.Journal.Version != 2 || !brief.Journal.Ready || brief.Journal.Body != ready {
-		t.Fatalf("brief lost the successor version, readiness, or content: %s, decode error %v", out, err)
+		brief.Journal.Version != 2 || !brief.Journal.Ready || brief.Journal.Body != ready || brief.Guidance == "" {
+		t.Fatalf("brief lost the successor version, readiness, content, or guidance: %s, decode error %v", out, err)
+	}
+	if textOut := run("", "brief"); !strings.Contains(textOut, "How to hand out work:\n"+brief.Guidance) {
+		t.Fatalf("text brief missing default guidance: %q", textOut)
 	}
 }
 

@@ -73,7 +73,7 @@ func TestL3DocsCoverHostedAndStandalone(t *testing.T) {
 	}{
 		{hosted, []string{"node run", "--host-l3", "l3 switch --mode hosted", "tmux attach", "TEUET_L3_SESSION"}},
 		{standalone, []string{"l3 switch --mode manual", "--new-session", "l3 brief", "l3 renew",
-			"l3 wait --cursor-file", "l3 journal set", "l3 journal show"}},
+			"l3 wait --cursor-file", "l3 journal set", "l3 journal show", "l3-guidance-<member>.md"}},
 		{readRepoFile(t, "docs/SETUP.md"), []string{"(L3.md)"}},
 		{doc, []string{"(SPEC.md#78-the-supervisors-session)"}},
 	} {
