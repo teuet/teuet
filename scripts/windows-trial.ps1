@@ -40,7 +40,7 @@ function Quote-Argument([string]$Value) {
     '"' + (($Value -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
 }
 
-function Invoke-Native([string]$File, [string[]]$Arguments, [int]$Timeout = 120, [string]$Directory = $source) {
+function Invoke-Native([string]$File, [string[]]$Arguments, [int]$Timeout = 120, [string]$Directory = $source, [switch]$Quiet) {
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $File
     $info.Arguments = ($Arguments | ForEach-Object { Quote-Argument $_ }) -join ' '
@@ -60,13 +60,15 @@ function Invoke-Native([string]$File, [string[]]$Arguments, [int]$Timeout = 120,
             & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
             throw "$(Split-Path -Leaf $File) timed out after ${Timeout}s"
         }
-        if ($err.Result) { Add-Content -LiteralPath $script:log -Value $err.Result -Encoding UTF8 }
-        if ($out.Result) { Add-Content -LiteralPath $script:log -Value $out.Result -Encoding UTF8 }
+        if (!$Quiet) {
+            if ($err.Result) { Add-Content -LiteralPath $script:log -Value $err.Result -Encoding UTF8 }
+            if ($out.Result) { Add-Content -LiteralPath $script:log -Value $out.Result -Encoding UTF8 }
+        }
         if ($process.ExitCode -ne 0) {
-            $reason = ($err.Result.Trim() -split '\r?\n')[-1]
+            $reason = if (!$Quiet) { ($err.Result.Trim() -split '\r?\n')[-1] }
             throw "$(Split-Path -Leaf $File) exited with code $($process.ExitCode) $reason"
         }
-        $out.Result
+        if (!$Quiet) { $out.Result }
     } finally {
         $process.Dispose()
     }
@@ -113,11 +115,21 @@ function Stop-Child($Process) {
     }
 }
 
+function New-PrivateDirectory([string]$Path) {
+    $null = New-Item -ItemType Directory -Path $Path
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
 function Step([string]$Name, [scriptblock]$Body, [string]$Skip = '') {
     $script:sequence++
     $namePart = $Name -replace '[^a-zA-Z0-9]+', '-'
     $script:log = Join-Path $root "$script:sequence-$namePart.log"
     $watch = [Diagnostics.Stopwatch]::StartNew()
+    $script:stepFailure = $Skip
     if ($Skip) {
         $line = "SKIPPED $Name (0s) - $Skip"
     } else {
@@ -126,6 +138,7 @@ function Step([string]$Name, [scriptblock]$Body, [string]$Skip = '') {
             $line = 'PASSED {0} ({1:N1}s)' -f $Name, $watch.Elapsed.TotalSeconds
         } catch {
             $script:failed = $true
+            $script:stepFailure = "$Name failed"
             $line = 'FAILED {0} ({1:N1}s) - {2} [log {3}]' -f $Name, $watch.Elapsed.TotalSeconds, $_.Exception.Message, $script:log
             Add-Content -LiteralPath $script:log -Value $_.Exception.Message -Encoding UTF8 -ErrorAction SilentlyContinue
             foreach ($path in @($script:log) + @(Get-ChildItem -LiteralPath $root -Filter '*.err.log' -ErrorAction SilentlyContinue | ForEach-Object FullName)) {
@@ -150,14 +163,15 @@ function Wait-For([string]$What, [scriptblock]$Condition, [int]$Seconds = 120) {
     throw "Timed out waiting for $What"
 }
 
-function Get-Descendants([int]$ProcessId) {
-    foreach ($child in (Get-CimInstance Win32_Process -Filter "ParentProcessId = $ProcessId")) {
+function Find-TrialSleep([string]$Duration) {
+    $pattern = '\s"?' + [regex]::Escape($Duration) + '"?$'
+    foreach ($row in (Get-CimInstance Win32_Process -Filter "Name = 'sleep.exe'")) {
+        if ($row.CommandLine -notmatch $pattern) { continue }
         try {
-            $process = [Diagnostics.Process]::GetProcessById($child.ProcessId)
+            $process = [Diagnostics.Process]::GetProcessById($row.ProcessId)
             $null = $process.Handle # Keep a handle to this process even if its PID is reused.
-        } catch { continue }
-        $process
-        Get-Descendants $child.ProcessId
+            return $process
+        } catch { if ($process) { $process.Dispose() } }
     }
 }
 
@@ -177,10 +191,6 @@ function Get-TrialItem([string]$Id) {
 }
 
 function Run-Round([string]$Runtime, [string]$File, $Node) {
-    $script:item = $null
-    $script:written = $false
-    $script:checked = $false
-    $script:delivered = $false
     $check = @{id = 'trial-file'; kind = 'probe'; required = $true; spec = "tr -d '\r' < $File | grep -Fx 'Windows trial'"} | ConvertTo-Json -Compress
     Step "$Runtime take item" {
         $script:item = New-TrialItem "Write one line containing Windows trial in $File and commit only that file as Trial Worker with email trial@example.invalid." $check $Runtime
@@ -190,9 +200,10 @@ function Run-Round([string]$Runtime, [string]$File, $Node) {
                 $_.role -eq 'worker' -and $_.node_id -eq $script:nodeId -and $_.runtime -eq $Runtime -and $_.leased_at
             } | Select-Object -First 1
         }
-    } $(if (!$Node) { 'node did not start' })
+    } $script:stepFailure
     Step "$Runtime write" {
         $null = Wait-For 'the trial file in the worker worktree' {
+            if ($Node.HasExited) { throw "Node exited with code $($Node.ExitCode)" }
             $worker = (Get-TrialItem $script:item).runs | Where-Object { $_.role -eq 'worker' -and $_.node_id -eq $script:nodeId } | Select-Object -Last 1
             if ($worker.error_message) { throw $worker.error_message }
             if ($worker.worktree_path) {
@@ -200,25 +211,22 @@ function Run-Round([string]$Runtime, [string]$File, $Node) {
                 if (Test-Path -LiteralPath $path) { (Get-Content -LiteralPath $path -Raw).Trim() -eq 'Windows trial' }
             }
         }
-        $script:written = $true
-    } $(if (!$script:item) { 'no item' })
+    } $script:stepFailure
     Step "$Runtime check" {
         $null = Wait-For 'a passing required check' {
             (Get-TrialItem $script:item).probe_results | Where-Object { $_.check_id -eq 'trial-file' -and $_.result -eq 'pass' } | Select-Object -First 1
         }
-        $script:checked = $true
-    } $(if (!$script:written) { 'write step failed' })
+    } $script:stepFailure
     Step "$Runtime deliver" {
         $null = Wait-For 'a recorded delivery' { (Get-TrialItem $script:item).deliveries -gt 0 }
-        $script:delivered = $true
-    } $(if (!$script:item) { 'no item' })
+    } $script:stepFailure
     Step "$Runtime merge" {
         $null = Wait-For 'the committed merge receipt' {
             (Get-TrialItem $script:item).side_effects | Where-Object { $_.action -eq 'merge' -and $_.state -eq 'committed' } | Select-Object -First 1
         }
         $text = Invoke-Native $script:git @('-C', $repo, 'show', "main:$File")
         if ($text.Trim() -ne 'Windows trial') { throw "Merged $File has unexpected content" }
-    } $(if (!$script:delivered -or !$script:checked) { 'delivery or required check failed' })
+    } $script:stepFailure
 }
 
 function Start-Node([string]$Name) {
@@ -227,7 +235,7 @@ function Start-Node([string]$Name) {
 
 $settings = @{}
 foreach ($key in @('PATH', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_DATE', 'CGO_ENABLED',
-        'TEMP', 'TMP', 'GOCACHE', 'GOMODCACHE', 'TEUET_FAKE_SCRIPT', 'CODEX_HOME', 'TEUET_CODEX_BIN')) {
+        'TEMP', 'TMP', 'GOCACHE', 'GOMODCACHE', 'TEUET_FAKE_SCRIPT', 'TEUET_TRIAL_SLEEP', 'CODEX_HOME', 'TEUET_CODEX_BIN')) {
     $settings[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
 }
 
@@ -235,12 +243,7 @@ Push-Location $source
 try {
     $ready = $false
     Step 'create private trial directory' {
-        $null = New-Item -ItemType Directory -Path $root
-        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-        $acl = [Security.AccessControl.DirectorySecurity]::new()
-        $acl.SetAccessRuleProtection($true, $false)
-        $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
-        Set-Acl -LiteralPath $root -AclObject $acl
+        New-PrivateDirectory $root
         $null = New-Item -ItemType Directory -Path $homeDir, $repo, $bin
         $env:TEMP = $env:TMP = $root
         $script:ready = $true
@@ -324,7 +327,7 @@ try {
         Step 'query isolated node service' {
             $status = Invoke-Teuet @('node', 'service', 'status')
             if ($status -notmatch 'not installed') { throw 'The isolated service name is already registered.' }
-        } $(if (!$script:built) { 'build failed' })
+        } $(if (!$script:built -or !$script:repoReady) { 'node or repository setup failed' })
         Step 'local scheduled task and release ZIP installer' {
             $null = Invoke-Native $script:go @('test', './internal/cli', '-run',
                 '^(TestWindowsScheduledTaskLifecycle|TestWindowsInstallScript)$', '-count=1') 300
@@ -335,11 +338,12 @@ try {
             Step $name {} '-Local has no server or invitation'
         }
     } else {
-        $joined = $false
         $doctorPassed = $false
         $nodeId = "windows-trial-$tag"
         $invitePath = Join-Path $root 'invite'
         $env:TEUET_FAKE_SCRIPT = Join-Path $root 'agent.sh'
+        # Put the trial tag in sleep.exe's argv as a fractional part of 600 seconds.
+        $env:TEUET_TRIAL_SLEEP = '600.' + [Convert]::ToInt64($tag, 16).ToString('D15')
         Step 'join' {
             if (!$Server -or !$Invitation -or !$Repository -or !$KeyResult) { throw 'Pass the options printed by scripts/windows-trial-server.sh.' }
             [IO.File]::WriteAllText($invitePath, $Invitation)
@@ -349,13 +353,12 @@ try {
             $null = Invoke-Teuet @('join', $Server, '--no-service', '--member', 'trial', '--node', $nodeId,
                 '--token-file', $invitePath, '--install-hooks', '--repo', "$Repository=$repo", '--runtime', $runtime)
             Remove-Item -LiteralPath $invitePath
-            $script:joined = $true
         } $(if (!$script:built -or !$script:repoReady) { 'node or repository setup failed' })
         $node = $null
         Step 'doctor' {
             Assert-TrialDoctor
             $script:doctorPassed = $true
-        } $(if (!$script:joined) { 'join failed' })
+        } $script:stepFailure
         Step 'install and start isolated node service' {
             $script:serviceInstalled = $true
             $null = Invoke-Teuet @('node', 'service', 'install')
@@ -365,7 +368,7 @@ try {
                 Get-CimInstance Win32_Process -Filter "Name = 'teuet.exe'" |
                     Where-Object { $_.CommandLine -like "*$tag*" } | Select-Object -First 1
             } 20
-        } $(if (!$script:joined) { 'join failed' })
+        } $script:stepFailure
         Step 'remove isolated node service' {
             $null = Invoke-Teuet @('node', 'service', 'uninstall')
             $status = Invoke-Teuet @('node', 'service', 'status')
@@ -376,40 +379,38 @@ try {
         Run-Round 'fake' 'trial.txt' $script:node
 
         $interrupt = $null
-        $processes = @()
-        Step 'start a leased run with a live descendant' {
+        $sleeper = $null
+        Step 'start a leased run with a live sleep process' {
             $check = '{"id":"interrupt","kind":"probe","required":true,"spec":"false"}'
             $script:interrupt = New-TrialItem 'WINDOWS_TRIAL_INTERRUPT: wait for cancellation.' $check 'fake'
-            $script:interruptRun = Wait-For 'the running fake process tree' {
+            $script:interruptRun = Wait-For 'the running trial sleep process' {
                 if ($script:node.HasExited) { throw "Node exited with code $($script:node.ExitCode)" }
                 $worker = (Get-TrialItem $script:interrupt).runs | Where-Object {
                     $_.role -eq 'worker' -and $_.node_id -eq $nodeId -and $_.leased_at -and !$_.ended_at
                 } | Select-Object -First 1
                 if (!$worker) { return }
-                $script:processes = @(Get-Descendants $script:node.Id)
-                if ($script:processes | Where-Object ProcessName -EQ 'sleep') {
-                    return $worker
-                } else {
-                    $script:processes | ForEach-Object Dispose
-                    $script:processes = @()
-                }
+                $script:sleeper = Find-TrialSleep $env:TEUET_TRIAL_SLEEP
+                if ($script:sleeper) { return $worker }
             }
-        } $(if (!$script:node) { 'fake node did not start' })
+        } $(if (!$script:node) { $script:stepFailure })
         Step 'attach to the active run' {
             $attach = Start-Child $teuet @('--home', $homeDir, 'node', 'attach', $script:interruptRun.id) 'attach'
             try {
                 $null = Wait-For 'a line from node attach' {
                     if ($attach.HasExited) { throw "Attach exited with code $($attach.ExitCode)" }
-                    (Get-Item -LiteralPath (Join-Path $root 'attach.out.log')).Length -gt 0
+                    Select-String -LiteralPath (Join-Path $root 'attach.out.log') -SimpleMatch 'Trial worker waiting for cancellation'
                 } 15
             } finally { Stop-Child $attach }
-        } $(if (!$script:interruptRun) { 'no live run was observed' })
+        } $script:stepFailure
         Step 'kill node and verify the run left no process' {
             Stop-Child $script:node
-            foreach ($process in $script:processes) {
-                if (!$process.WaitForExit(10000)) { throw "Descendant $($process.ProcessName) ($($process.Id)) survived" }
-            }
-        } $(if (!$script:processes) { 'no live run was observed' })
+            if (!$script:sleeper.WaitForExit(10000)) { throw "Trial sleep process ($($script:sleeper.Id)) survived" }
+        } $(if (!$script:sleeper) { $script:stepFailure })
+        $interruptCancelled = !$script:interrupt
+        Step 'cancel the interrupted item' {
+            $null = Invoke-Teuet @('steer', $script:interrupt, '--scope', 'cancel')
+            $script:interruptCancelled = $true
+        } $(if (!$script:interrupt) { 'no interrupt item was created' })
 
         $upgraded = $false
         Step 'download, check and install upgrade' {
@@ -438,21 +439,23 @@ try {
             $releaseServer = Join-Path $bin 'release-server.exe'
             $address = Join-Path $root 'release-address'
             $null = Invoke-Native $script:go @('build', '-o', $releaseServer, './scripts/windows-trial-release') 300
-            $null = Start-Child $releaseServer @($releaseRoot, $address) 'release'
-            $url = Wait-For 'the temporary release server' { if (Test-Path -LiteralPath $address) { Get-Content -LiteralPath $address -Raw } } 10
+            $release = Start-Child $releaseServer @($releaseRoot, $address) 'release'
+            $url = Wait-For 'the temporary release server' {
+                if ($release.HasExited) { throw "Release server exited with code $($release.ExitCode)" }
+                if (Test-Path -LiteralPath $address) { Get-Content -LiteralPath $address -Raw }
+            } 10
             $null = Invoke-Teuet @('node', 'upgrade', '--to', $version, '--release-url', $url)
             $script:upgraded = $true
             $text = Invoke-Teuet @('version')
             if ($text -notmatch '\bv0\.0\.1\b') { throw 'The installed binary did not report the candidate version.' }
-        } $(if (!$script:joined) { 'join failed' })
+        } $(if (!$script:doctorPassed) { 'doctor did not pass' } elseif ($script:serviceInstalled) { 'service removal failed' })
         Step 'roll back and verify original binary' {
             $null = Invoke-Teuet @('node', 'upgrade', '--rollback')
             if ((Get-FileHash -LiteralPath $teuet).Hash -ne $script:previousHash) { throw 'The executable hash differs after rollback.' }
-        } $(if (!$script:upgraded) { 'no successful upgrade' })
+        } $(if (!$script:upgraded) { $script:stepFailure })
 
         if ($Codex) {
             Step 'start Codex 0.180.0 round' {
-                Stop-Child $script:node
                 $cli = Find-Application codex.exe
                 if (!$cli) {
                     # The npm shim installs the native CLI under its package directory.
@@ -467,23 +470,25 @@ try {
                     }
                 }
                 if (!$cli) { throw 'Install the Codex CLI 0.180.0 and put it on PATH.' }
+                $old = $settings.CODEX_HOME
+                if (!$old) { $old = Join-Path $env:USERPROFILE '.codex' }
+                $script:codexHome = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "teuet-trial-codex-$tag"
+                New-PrivateDirectory $script:codexHome
+                $env:CODEX_HOME = $script:codexHome
                 $ver = Invoke-Native $cli @('--version')
                 if ($ver -notmatch '\b0\.180\.0\s*$') { throw "Expected Codex CLI 0.180.0, found $ver" }
-                $old = $env:CODEX_HOME
-                if (!$old) { $old = Join-Path $env:USERPROFILE '.codex' }
-                $env:CODEX_HOME = Join-Path $root 'codex'
-                $null = New-Item -ItemType Directory -Path $env:CODEX_HOME
                 $auth = Join-Path $old 'auth.json'
                 if (Test-Path -LiteralPath $auth) { Copy-Item -LiteralPath $auth -Destination $env:CODEX_HOME }
+                [IO.File]::WriteAllText((Join-Path $env:CODEX_HOME 'config.toml'), 'cli_auth_credentials_store = "file"')
                 $env:TEUET_CODEX_BIN = $cli
-                $null = Invoke-Native $cli @('login', 'status')
+                Invoke-Native $cli @('login', 'status') -Quiet
                 $configPath = Join-Path $homeDir 'node.json'
                 $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
                 $config.runtimes = @(New-TrialRuntime 'codex' 'gpt-6.2-sol')
                 [IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 32))
                 Assert-TrialDoctor
                 $script:codexNode = Start-Node 'codex-node'
-            } $(if (!$script:joined) { 'join failed' })
+            } $(if (!$script:interruptCancelled) { 'interrupt item cancellation failed' } else { $script:stepFailure })
             Run-Round 'codex' 'codex-trial.txt' $script:codexNode
         } else {
             Step 'optional real Codex round' {} '-Codex was omitted'
@@ -492,17 +497,21 @@ try {
 } finally {
     Step 'cleanup' {
         $cleanupErrors = @()
-        $script:processes | ForEach-Object { if ($_) { $_.Dispose() } }
         foreach ($process in $children) {
             try { Stop-Child $process } catch { $cleanupErrors += $_.Exception.Message } finally { $process.Dispose() }
         }
         if ($script:serviceInstalled) {
             try { $null = Invoke-Teuet @('node', 'service', 'uninstall') } catch { $cleanupErrors += $_.Exception.Message }
         }
-        foreach ($secret in @('invite', 'codex/auth.json')) {
-            $path = Join-Path $root $secret
+        try {
+            if ($script:interrupt -and !$script:sleeper) { $script:sleeper = Find-TrialSleep $env:TEUET_TRIAL_SLEEP }
+            Stop-Child $script:sleeper
+        } catch { $cleanupErrors += $_.Exception.Message } finally {
+            if ($script:sleeper) { $script:sleeper.Dispose() }
+        }
+        foreach ($path in @((Join-Path $root 'invite'), $script:codexHome)) {
             try {
-                if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+                if ($path -and (Test-Path -LiteralPath $path)) { Remove-Item -LiteralPath $path -Recurse -Force }
             } catch { $cleanupErrors += $_.Exception.Message }
         }
         if (!$Keep) {

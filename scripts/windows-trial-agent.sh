@@ -4,7 +4,13 @@ set -eu
 brief=$(cat)
 case "$TEUET_RUN_ROLE" in
     worker)
-        case "$brief" in *WINDOWS_TRIAL_INTERRUPT*) sleep 600; exit 1 ;; esac
+        case "$brief" in
+            *WINDOWS_TRIAL_INTERRUPT*)
+                printf 'Trial worker waiting for cancellation\n'
+                sleep "${TEUET_TRIAL_SLEEP:-600}"
+                exit 1
+                ;;
+        esac
         printf 'Windows trial\n' > trial.txt
         git add trial.txt
         git -c user.name="Trial Worker" -c user.email=trial@example.invalid commit -qm "Write trial file"

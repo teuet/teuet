@@ -9,7 +9,8 @@ import (
 	"testing"
 )
 
-func TestWindowsTrialRuntimeReadiness(t *testing.T) {
+func runTrialPowerShell(t *testing.T, script string) {
+	t.Helper()
 	shell, err := exec.LookPath("pwsh")
 	if err != nil {
 		shell, err = exec.LookPath("powershell")
@@ -19,14 +20,23 @@ func TestWindowsTrialRuntimeReadiness(t *testing.T) {
 	}
 	cmd := exec.Command(shell, "-NoProfile", "-NonInteractive", "-Command", `
 		$ErrorActionPreference = 'Stop'
+		$parseErrors = $null
 		$trial = [Management.Automation.Language.Parser]::ParseFile(
-			(Join-Path (Get-Location) '../../scripts/windows-trial.ps1'), [ref]$null, [ref]$null)
+			(Join-Path (Get-Location) '../../scripts/windows-trial.ps1'), [ref]$null, [ref]$parseErrors)
+		if ($parseErrors) { throw ($parseErrors -join [Environment]::NewLine) }
 		$helpers = $trial.FindAll({
 			param($ast)
-			$ast -is [Management.Automation.Language.FunctionDefinitionAst] -and
-				$ast.Name -in 'New-TrialRuntime', 'Assert-TrialDoctor'
+			$ast -is [Management.Automation.Language.FunctionDefinitionAst]
 		}, $false)
 		foreach ($helper in $helpers) { . ([scriptblock]::Create($helper.Extent.Text)) }
+	`+script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("Windows trial: %v\n%s", err, out)
+	}
+}
+
+func TestWindowsTrialRuntimeReadiness(t *testing.T) {
+	runTrialPowerShell(t, `
 		$bin = (Get-Location).Path
 		$nodeId = 'trial-node'
 		$declarations = $trial.FindAll({
@@ -59,9 +69,54 @@ func TestWindowsTrialRuntimeReadiness(t *testing.T) {
 			}
 		} finally { Remove-Item -LiteralPath $log }
 	`)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("trial runtime readiness: %v\n%s", err, out)
-	}
+}
+
+func TestWindowsTrialSkipsDependentSteps(t *testing.T) {
+	runTrialPowerShell(t, `
+		$markers = @('the worker lease', 'the trial file in the worker worktree',
+			'a passing required check', 'a recorded delivery', 'the committed merge receipt')
+		$names = @('take item', 'write', 'check', 'deliver', 'merge')
+		$root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+		$null = New-Item -ItemType Directory -Path $root
+		$lines = [Collections.Generic.List[string]]::new()
+		$calls = [Collections.Generic.List[string]]::new()
+		function New-TrialItem { 'trial-item' }
+		function Wait-For($What, $Condition) {
+			$calls.Add($What)
+			if ($What -eq $markers[$failure]) { throw 'Injected prerequisite failure' }
+		}
+		try {
+			for ($failure = 0; $failure -lt $markers.Count - 1; $failure++) {
+				$lines.Clear()
+				$calls.Clear()
+				$script:stepFailure = ''
+				Run-Round 'fake' 'trial.txt' $null
+				if (($calls -join ',') -ne ($markers[0..$failure] -join ',')) {
+					throw "Unexpected waits after failure: $calls"
+				}
+				$reason = "fake $($names[$failure]) failed"
+				for ($i = $failure + 1; $i -lt $names.Count; $i++) {
+					$expected = "SKIPPED fake $($names[$i]) (0s) - $reason"
+					if ($lines[$i] -ne $expected) { throw "Expected '$expected', got '$($lines[$i])'" }
+				}
+			}
+		} finally { Remove-Item -LiteralPath $root -Recurse }
+	`)
+}
+
+func TestWindowsTrialFindsOnlyItsSleep(t *testing.T) {
+	runTrialPowerShell(t, `
+		function Get-CimInstance($ClassName, $Filter) {
+			if ($ClassName -ne 'Win32_Process' -or $Filter -ne "Name = 'sleep.exe'") { throw 'Expected sleep process query' }
+			[pscustomobject]@{CommandLine = 'sleep.exe 600.0001'; ProcessId = $PID}
+			[pscustomobject]@{CommandLine = '"C:\Program Files\Git\usr\bin\sleep.exe" "600.0002"'; ProcessId = $PID}
+		}
+		if (Find-TrialSleep '600.000') { throw 'Matched a different trial duration' }
+		$process = Find-TrialSleep '600.0002'
+		try {
+			if ($process.Id -ne $PID) { throw 'Missed the matching command line' }
+		} finally { if ($process) { $process.Dispose() } }
+	`)
 }
 
 // A Windows node works only on items that require every capability it registers for Windows.
