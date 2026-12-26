@@ -360,6 +360,44 @@ func TestCheckOfARuleStandsBesideTheChecksOfAnItem(t *testing.T) {
 	equal(t, "without its rule the same check is the item's own", slices.Equal(revise(both, []domain.Check{kept}).Intent.Acceptance, []domain.Check{kept}), true)
 }
 
+func TestPolicyRollbackKeepsCurrentChecksOfAPersonsRule(t *testing.T) {
+	f, rule := newAnswerFixture(t)
+	ctx := t.Context()
+	lease := f.answered(rule)
+	script := domain.VerifierScript{ID: "export", Name: "Export check", Spec: "make check-export", Tags: []string{"go"}}
+	p, err := f.propose(lease, nil, domain.PolicyDiff{AddVerifierScripts: []domain.VerifierScript{script}})
+	check(t, err)
+	_, withCheck, err := f.svc.ApproveProposal(ctx, f.l3, ApproveProposalRequest{ProposalID: p.ID})
+	check(t, err)
+	f.endProposer(lease, domain.RunSucceeded, "")
+	assertChecked := func(goal string) {
+		t.Helper()
+		d := f.createItem(goal, "go")
+		if !slices.ContainsFunc(d.Intent.Acceptance, func(c domain.Check) bool {
+			return c.RuleID == rule.ID && c.Kind == domain.CheckProbe && c.Required && c.Spec == script.Spec
+		}) {
+			t.Fatalf("%s under %s has no required check for rule %s", goal, d.PolicyPackVer, rule.ID)
+		}
+	}
+	assertChecked("before rollback")
+	_, err = f.svc.RollbackGenome(ctx, carol, RollbackGenomeRequest{Track: domain.TrackPolicyPack})
+	check(t, err)
+	equal(t, "rule text", f.rule(rule.ID).Rule.Text, rule.Text)
+	assertChecked("after rollback")
+
+	lease = f.answered(rule)
+	p, err = f.propose(lease, allReasons, domain.PolicyDiff{RemoveVerifierIDs: []domain.ID{script.ID}})
+	check(t, err)
+	_, _, err = f.svc.ApproveProposal(ctx, f.owner, ApproveProposalRequest{ProposalID: p.ID})
+	check(t, err)
+	_, err = f.svc.RollbackGenome(ctx, carol, RollbackGenomeRequest{Track: domain.TrackPolicyPack, ToVersion: &withCheck.Version})
+	check(t, err)
+	d := f.createItem("after rolling back to the removed check", "go")
+	if slices.ContainsFunc(d.Intent.Acceptance, func(c domain.Check) bool { return c.RuleID == rule.ID }) {
+		t.Fatalf("rollback restored the removed check: %+v", d.Intent.Acceptance)
+	}
+}
+
 func TestTwoWordingsOfAPersonsRule(t *testing.T) {
 	const newer = "Paste the output of the test command into the evidence line"
 	start := func(t *testing.T) (*ruleTestFixture, domain.GlobalRule, domain.GlobalRule) {

@@ -469,7 +469,7 @@ func TestFindingsLifecycleAndQuotas(t *testing.T) {
 	})
 }
 
-// TestAuditDoesNotFileApproachReportParperwork covers the largest source of false-positive
+// TestAuditNotesOnlyReportFormatDrafts covers the largest source of false-positive
 // P2 intent_deviation noise: an auditor draft whose only claim is about the delivery's own
 // "Approach:" close-out presentation or requirement traceability, not a behavior or
 // requirement gap. SubmitFindings must keep it out of the finding lifecycle entirely (no
@@ -477,9 +477,10 @@ func TestFindingsLifecycleAndQuotas(t *testing.T) {
 // precision's false-positive side) and log it as a finding.noted audit event instead. A
 // genuine behavior-gap P2 intent_deviation draft in the same batch still files normally (SPEC
 // §5.3, §5.5).
-func TestAuditDoesNotFileApproachReportParperwork(t *testing.T) {
+func TestAuditNotesOnlyReportFormatDrafts(t *testing.T) {
 	f := newAuditFixture(t)
 	f.insertDossier(domain.Dossier{ID: "d-paper", State: domain.DossierDelivered})
+	f.insertDossier(domain.Dossier{ID: "d-export", State: domain.DossierDelivered})
 	audRun := domain.Run{ID: "run-aud", Role: domain.RunAuditor, Runtime: "claude", NodeID: "node-1", LeaseEpoch: 1, QueuedAt: baseTime}
 	f.insertRun(audRun)
 
@@ -496,8 +497,13 @@ func TestAuditDoesNotFileApproachReportParperwork(t *testing.T) {
 		},
 		{
 			DossierID: "d-paper", Category: domain.AuditIntentDeviation, Severity: domain.SeverityP2,
-			EvidenceRefs: []string{"ev-behavior"}, RecommendedAction: "Reconcile the delivered API with the ratified intent",
+			EvidenceRefs: []string{"ev-behavior"}, RecommendedAction: "Implement CSV export as specified in numbered requirement 2",
 			Scope: "endpoint behavior diverges from intent",
+		},
+		{
+			DossierID: "d-export", Category: domain.AuditIntentDeviation, Severity: domain.SeverityP2,
+			EvidenceRefs: []string{"ev-export"}, RecommendedAction: "Correct the Approach section and implement CSV export",
+			Scope: "approach-report format",
 		},
 	}
 
@@ -507,8 +513,8 @@ func TestAuditDoesNotFileApproachReportParperwork(t *testing.T) {
 		created, err = f.eng.SubmitFindings(t.Context(), tx, audRun, drafts, baseTime)
 		return err
 	})
-	if len(created) != 1 || created[0].Scope != "endpoint behavior diverges from intent" {
-		t.Fatalf("created findings = %+v, want exactly the behavior-gap finding", created)
+	if len(created) != 2 || created[0].Scope != drafts[2].Scope || created[1].RecommendedAction != drafts[3].RecommendedAction {
+		t.Fatalf("created findings = %+v, want both behavior-gap findings", created)
 	}
 	for _, fn := range created {
 		if fn.Category != domain.AuditIntentDeviation {

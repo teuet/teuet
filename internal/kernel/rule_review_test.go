@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -239,6 +240,41 @@ func TestRuleReviewOfAutomaticProposal(t *testing.T) {
 		if lease.Run.RuleReview() == "rule-auto" {
 			equal(t, "judged by the other vendor", lease.Run.Runtime, "other")
 			equal(t, "brief names a source item", strings.Contains(lease.Brief, "historical failure 0"), true)
+			return
+		}
+	}
+}
+
+func TestRuleReviewOfRewordedRuleUsesProposerRuntime(t *testing.T) {
+	f := newRuleFixture(t)
+	ctx := t.Context()
+	f.verifyAlice()
+	f.probe("other", "other-vendor")
+	original := domain.GlobalRule{
+		ID: "review-errors", Role: domain.RunReviewer, State: domain.RuleActive,
+		Text: "Check error handling", Author: f.l3, AuthorRuntime: "other",
+	}
+	f.promote(domain.LadderGlobalRule, domain.PolicyDiff{AddGlobalRules: []domain.GlobalRule{original}})
+	lease := f.answered(original)
+	p, err := f.propose(lease, allReasons, words("Exercise rollback after a failed write"))
+	check(t, err)
+	rules := unwrap(f.svc.Rules(ctx))(t)
+	i := slices.IndexFunc(rules, func(row domain.RuleSummary) bool {
+		return row.Rule.SourceProposalID != nil && *row.Rule.SourceProposalID == p.ID
+	})
+	if i < 0 || rules[i].Rule.State != domain.RulePendingApproval {
+		t.Fatal("expected the replacement to wait for reviewer approval")
+	}
+	replacement := rules[i].Rule
+	check(t, f.svc.Sweep(ctx))
+	for {
+		review := f.pullLease()
+		if !review.Leased {
+			t.Fatalf("no reviewer for wording from %q with stored author runtime %q", lease.Run.Runtime, replacement.AuthorRuntime)
+		}
+		if review.Run.RuleReview() == replacement.ID {
+			equal(t, "stored author runtime", replacement.AuthorRuntime, lease.Run.Runtime)
+			equal(t, "judged by the other vendor", review.Run.Runtime, "other")
 			return
 		}
 	}
