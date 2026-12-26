@@ -162,7 +162,7 @@ function stageFailureReason(view, step) {
   if (stage === "merge") {
     const run = runs.find((r) => r.id === step.run_id);
     const effect = latestSideEffect((view.side_effects || []).filter((e) => e.run_id === step.run_id));
-    reason = run?.error_message || effect?.reason || run?.error_class;
+    reason = effect?.reason?.includes("cas:sha256:") ? effect.reason : run?.error_message || effect?.reason || run?.error_class;
   } else {
     const run = runs.filter((r) => r.role === STAGE_ROLE[stage]).at(-1);
     reason = run?.error_message || run?.outcome;
@@ -277,6 +277,22 @@ function fmtBytes(n) {
 // for, not just its type and size).
 function checkIDFor(view, sha256) {
   return (view?.probe_results || []).find((p) => p.evidence_sha256 === sha256)?.check_id || "";
+}
+
+function mergeRejection(ctx, view, reason) {
+  if (!canReadArtifacts(ctx)) return reason;
+  const parts = reason.split(/(cas:sha256:[a-f0-9]{64})/g);
+  return el("span", {}, ...parts.map((part, i) => {
+    if (i % 2 === 0) return part;
+    const sha = part.slice("cas:sha256:".length);
+    return (view.artifacts || []).some((artifact) => artifact.sha256 === sha)
+      ? el("a", { href: `/api/v1/artifacts/${sha}`, onclick: (event) => {
+        if (!ctx.openArtifact) return;
+        event.preventDefault();
+        ctx.openArtifact(sha, part);
+      } }, part)
+      : part;
+  }));
 }
 
 function artifactRow(a, open, checkID) {
@@ -422,12 +438,16 @@ function stageBody(ctx, item, stage, cell) {
     const allowed = dec ? t(dec.disposition?.kind === "Proceed" ? "detail.merge.allowed" : "detail.merge.decided", { policy: dec.policy_version || "policy", kind: String(dec.disposition?.kind || "").toLowerCase() }) : "";
     const effects = view.side_effects || [];
     const current = latestSideEffect(effects);
-    rows = effects.map((s) => {
+    rows = effects.flatMap((s) => {
       const done = s.state === "committed", bad = s.state === "fence_rejected" || s.state === "outcome_unknown";
       const line = view.merge_name ? (done ? t("detail.publish.done", { target: oneLine(s.target, 60), version: oneLine(s.result_ref, 40) }) : oneLine(s.target, 60))
         : done && s.action === "merge" && s.result_ref ? t(s === current ? "detail.merge.target" : "detail.merge.done", { target: oneLine(s.target, 60), sha: shortHash(s.result_ref).slice(0, 7) }) : `${s.action} ${oneLine(s.target, 60)}`;
-      return row([line, allowed].filter(Boolean).join(" · "), done ? "" : tone(s.state, bad ? "danger" : "warn"), s.irreversible && !view.merge_name ? (bad ? tone("irreversible", "danger") : tone(t("detail.merge.push", { target: oneLine(s.target, 60) }), "muted")) : "");
+      const status = row([line, allowed].filter(Boolean).join(" · "), done ? "" : tone(s.state, bad ? "danger" : "warn"), s.irreversible && !view.merge_name ? (bad ? tone("irreversible", "danger") : tone(t("detail.merge.push", { target: oneLine(s.target, 60) }), "muted")) : "");
+      return s.state === "fence_rejected" && s.reason ? [status, row(mergeRejection(ctx, view, s.reason))] : [status];
     });
+    for (const batch of view.held_merge_batches || []) {
+      if (batch.rejection) rows.push(row(mergeRejection(ctx, view, batch.rejection)));
+    }
   } else {
     // Verdict lines read newest first, each with its own time, so a rejected-then-approved item never reads
     // as contradictory (section 2.8).

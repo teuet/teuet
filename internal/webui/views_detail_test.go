@@ -242,6 +242,8 @@ func (f *detailFixture) viewRetry(id string) map[string]any {
 // viewMergeFix: the merge was first rejected by the fence, then retried and committed. The array order
 // deliberately puts the committed side effect before the rejected one, so a summary that naively takes
 // `list[length-1]` would name the rejected attempt — the exact L3-reported bug this proves fixed.
+const mergeFailureSHA = "e38c4a0f9d16b725e38c4a0f9d16b725e38c4a0f9d16b725e38c4a0f9d16b725"
+
 func (f *detailFixture) viewMergeFix(id string) map[string]any {
 	return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
 		"dossier": map[string]any{"id": id, "handle": "x", "state": "delivered", "waiting_on": "human", "rev": 1,
@@ -249,11 +251,11 @@ func (f *detailFixture) viewMergeFix(id string) map[string]any {
 			"delivery": map[string]any{"artifact_sha256": hashA, "intent_rev": 1, "delivered_at": "2026-12-15T08:00:00Z"}},
 		"risk":           map[string]any{"class": "code_config", "why": "recorded by L0", "requires": "probe"},
 		"intent_history": []any{map[string]any{"event_id": "ev1"}}, "attempts": []any{}, "moves": []any{},
-		"runs": []any{}, "artifacts": []any{map[string]any{"sha256": hashA, "type": "diff", "size": 12}}, "artifact_links": []any{},
+		"runs": []any{}, "artifacts": []any{stageArtifact(mergeFailureSHA, "acceptance_receipt", 100)}, "artifact_links": []any{},
 		"probe_results": []any{}, "verdicts": []any{}, "asks": []any{}, "conflicts": []any{},
 		"side_effects": []any{
 			map[string]any{"op_id": "op-1", "action": "merge", "target": "refs/heads/main", "state": "committed", "result_ref": "4e17df5aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "updated_at": "2026-12-15T08:00:00Z"},
-			map[string]any{"op_id": "op-2", "action": "merge", "target": "refs/heads/main", "state": "fence_rejected", "updated_at": "2026-12-15T07:30:00Z"},
+			map[string]any{"op_id": "op-2", "action": "merge", "target": "refs/heads/main", "state": "fence_rejected", "reason": "combined_failure suite: exit code 3 after 2s (cas:sha256:" + mergeFailureSHA + ")", "updated_at": "2026-12-15T07:30:00Z"},
 		},
 		"decisions": []any{map[string]any{"event_id": "ev3", "decision": map[string]any{"disposition": map[string]any{"kind": "Proceed", "reason": "within the envelope"}}}},
 		"findings":  []any{}, "cost": map[string]any{"value": 0.1},

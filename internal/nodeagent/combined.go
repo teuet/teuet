@@ -15,9 +15,11 @@ import (
 type combinedCacheKey struct{}
 
 type combinedCache struct {
-	has    func(ctx context.Context, repoRoot, ref string, check domain.Check) bool
-	env    func(check domain.Check) []string
-	record func(ctx context.Context, dir string, check domain.Check, result plugin.RunCommandResult)
+	has       func(ctx context.Context, repoRoot, ref string, check domain.Check) bool
+	env       func(check domain.Check) []string
+	record    func(ctx context.Context, dir string, check domain.Check, result plugin.RunCommandResult)
+	failure   func(ctx context.Context, ref string, check domain.Check, result plugin.RunCommandResult) domain.Hash
+	artifacts *[]domain.Artifact
 }
 
 func (cache combinedCache) commandEnv(check domain.Check) []string {
@@ -25,6 +27,15 @@ func (cache combinedCache) commandEnv(check domain.Check) []string {
 		return cache.env(check)
 	}
 	return plugin.MergeEnv(verifierEnv(), map[string]string{"TEUET_CHECK_ID": string(check.ID)})
+}
+
+func (cache combinedCache) failedCheck(ctx context.Context, ref string, check domain.Check, res plugin.RunCommandResult) merge.BatchCheck {
+	row := merge.BatchCheck{Check: check, Result: domain.VerificationFail,
+		Execution: &domain.CheckExecution{ExitCode: res.ExitCode, Duration: res.Duration, TimeLimit: res.TimeLimit}}
+	if cache.failure != nil {
+		row.Evidence = cache.failure(ctx, ref, check, res)
+	}
+	return row
 }
 
 // testCombined tests a delivery replayed onto a tip that moved past its base (SPEC §4.9): with
@@ -51,49 +62,53 @@ func testCombined(ctx context.Context, repoRoot, tempRef, tip, commit string, ch
 // tip rejects the delivery, with *merge.CombinedFailure.
 func testChecks(ctx context.Context, repoRoot, tempRef, tip string, checks []domain.Check) error {
 	cache, _ := ctx.Value(combinedCacheKey{}).(combinedCache)
-	run := func(oid string, check domain.Check) (code int, err error) {
+	run := func(oid string, check domain.Check) (plugin.RunCommandResult, error) {
 		if cache.has != nil && cache.has(ctx, repoRoot, oid, check) {
-			return 0, nil
+			return plugin.RunCommandResult{}, nil
 		}
 		scratch, remove, err := scratchWorktree(ctx, repoRoot, oid)
 		if err != nil {
-			return 0, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
+			return plugin.RunCommandResult{}, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
 		}
 		defer func() { _ = remove() }()
-		env := cache.commandEnv(check)
-		res, err := plugin.RunShellCommand(ctx, scratch, env, 0, check.Spec)
+		res, err := plugin.RunShellCommand(ctx, scratch, cache.commandEnv(check), 0, check.Spec)
 		if errors.Is(err, plugin.ErrShellUnsupported) {
-			return 0, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
+			return res, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
 		}
 		if ctx.Err() == nil && res.ExitCode == 0 && cache.record != nil {
 			cache.record(ctx, scratch, check, res)
 		}
-		return res.ExitCode, ctx.Err()
+		return res, ctx.Err()
 	}
-	var failures []string
+	combined := merge.CombinedFailure{Tip: tip}
 	for _, check := range checks {
-		code, err := run(tempRef, check)
-		if err == nil && code != 0 {
-			code, err = run(tempRef, check)
+		res, err := run(tempRef, check)
+		if err == nil && res.ExitCode != 0 {
+			res, err = run(tempRef, check)
 		}
+		if err != nil {
+			if res.TimeLimit == 0 {
+				return err
+			}
+			combined.Checks = append(combined.Checks, cache.failedCheck(ctx, tempRef, check, res))
+			return &combined
+		}
+		if plugin.Unrunnable(res.ExitCode) {
+			return fmt.Errorf("%w: combined test %s could not run (exit %d)", merge.ErrEnvironment, check.ID, res.ExitCode)
+		}
+		if res.ExitCode == 0 {
+			continue
+		}
+		base, err := run(tip, check)
 		if err != nil {
 			return err
 		}
-		if plugin.Unrunnable(code) {
-			return fmt.Errorf("%w: combined test %s could not run (exit %d)", merge.ErrEnvironment, check.ID, code)
-		}
-		if code == 0 {
-			continue
-		}
-		if code, err = run(tip, check); err != nil {
-			return err
-		}
-		if code == 0 {
-			failures = append(failures, fmt.Sprintf("%s: %s", check.ID, check.Spec))
+		if base.ExitCode == 0 {
+			combined.Checks = append(combined.Checks, cache.failedCheck(ctx, tempRef, check, res))
 		}
 	}
-	if len(failures) > 0 {
-		return &merge.CombinedFailure{Tip: tip, Failures: failures}
+	if len(combined.Checks) > 0 {
+		return &combined
 	}
 	return nil
 }
@@ -168,6 +183,10 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 		return fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
 	}
 	if ctx.Err() != nil {
+		if res.TimeLimit > 0 {
+			row := cache.failedCheck(ctx, tempRef, check, res)
+			return &merge.CombinedTimeout{Tip: tip, Check: row.FailureReason()}
+		}
 		return ctx.Err()
 	}
 	if res.ExitCode == 0 && err == nil {
@@ -178,7 +197,7 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 		return nil
 	}
 	if timeout := plugin.ScopedGoTimeout(res); timeout != nil {
-		return &merge.CombinedTimeout{Tip: tip, Timeout: *timeout}
+		return &merge.CombinedTimeout{Tip: tip, Timeout: *timeout, Check: cache.failedCheck(ctx, tempRef, check, res).FailureReason()}
 	}
 	regressions, runnable := plugin.JudgeScoped(ctx, scratch, tip, spec, env, res)
 	if ctx.Err() != nil {
@@ -198,7 +217,7 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 		}
 		failures = append(failures, pkg)
 	}
-	return &merge.CombinedFailure{Tip: tip, Failures: failures}
+	return &merge.CombinedFailure{Tip: tip, Failures: failures, Checks: []merge.BatchCheck{cache.failedCheck(ctx, tempRef, check, res)}}
 }
 
 // verifierEnv is the environment of a verifier run: the node's CPU share per verifier run.

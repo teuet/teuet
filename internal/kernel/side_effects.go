@@ -706,7 +706,7 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 }
 
 func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, req RecordSideEffectRequest) (domain.SideEffect, error) {
-	if req.Comments != nil && actor.Kind != domain.PrincipalNode ||
+	if (req.Comments != nil || len(req.CheckArtifacts) > 0) && actor.Kind != domain.PrincipalNode ||
 		actor != l0 && actor.Kind != domain.PrincipalHuman && !canSubmitRun(actor, req.RunID) {
 		return domain.SideEffect{}, ErrForbidden
 	}
@@ -738,6 +738,21 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 			req.State == domain.SideEffectSubmitted && !merge.IsExternal(se) {
 			return domain.SideEffect{}, ErrForbidden
 		}
+		var artifacts []domain.Artifact
+		if req.State == domain.SideEffectFenceRejected &&
+			(merge.IsCombinedFailure(req.Reason) || merge.ParseCombinedTimeout(req.Reason) != nil) {
+			for _, artifact := range req.CheckArtifacts {
+				ref := "cas:sha256:" + string(artifact.SHA256)
+				if !validHash(artifact.SHA256) || !strings.Contains(req.Reason, ref) {
+					continue
+				}
+				if artifact.Type != domain.ArtifactAcceptanceReceipt || c.verifyCheckArtifact(artifact) != nil {
+					req.Reason = strings.ReplaceAll(req.Reason, ref, "output could not be stored")
+					continue
+				}
+				artifacts = append(artifacts, artifact)
+			}
+		}
 		var tellTimeout func() error
 		if timeout := merge.ParseCombinedTimeout(req.Reason); req.State == domain.SideEffectFenceRejected && timeout != nil {
 			d, err := c.tx.Dossier(ctx, se.DossierID)
@@ -752,6 +767,9 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 			if len(hang) > 0 {
 				failure := merge.CombinedFailure{Tip: timeout.Tip, Failures: []string{"Likely hung Go tests: " + strings.Join(hang, ", ")}}
 				req.Reason = failure.Reason()
+				if timeout.Check != "" {
+					req.Reason += " " + timeout.Check
+				}
 			}
 			tellTimeout = func() error {
 				return c.tellScopedTimeout(d, previous, &timeout.Timeout, hang, "combined test")
@@ -777,6 +795,14 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 		}
 		if tellTimeout != nil {
 			if err := tellTimeout(); err != nil {
+				return domain.SideEffect{}, err
+			}
+		}
+		for _, artifact := range artifacts {
+			if err := c.recordReceiptArtifact(artifact, &se.DossierID); err != nil {
+				return domain.SideEffect{}, err
+			}
+			if err := c.linkRunArtifact(se.DossierID, run.ID, run.IntentRev, artifact.SHA256); err != nil {
 				return domain.SideEffect{}, err
 			}
 		}
@@ -1319,7 +1345,7 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, conflictPaths 
 				"Rebase onto %s first, then repair. Adapt the change on the current main (%s): keep its intent, "+
 				"and change the code, the tests or both so they work with what main now has. Then run the "+
 				"failing tests by name and commit the result.",
-			prevCommit, tip, strings.ReplaceAll(failures, "\n", " "), tip, base)
+			prevCommit, tip, strings.ReplaceAll(failures, "\n", " "), tip, base) + c.checkOutputTails(d.ID, se.RunID, failures)
 		lowest = false
 	}
 	if external {

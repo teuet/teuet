@@ -15,22 +15,52 @@ import (
 )
 
 type boundedBuffer struct {
-	buf      bytes.Buffer
+	buf      []byte
+	cut      bool
+	next     int
 	limit    int
 	onOutput func()
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
+	written := len(p)
 	if len(p) > 0 && b.onOutput != nil {
 		b.onOutput()
 	}
-	if rem := b.limit - b.buf.Len(); rem > 0 {
-		_, _ = b.buf.Write(p[:min(len(p), rem)])
+	if !b.cut {
+		n := min(len(p), b.limit-len(b.buf))
+		b.buf = append(b.buf, p[:n]...)
+		p = p[n:]
+		if len(p) == 0 {
+			return written, nil
+		}
+		b.cut = true
 	}
-	return len(p), nil
+	// Keep the beginning for parsers and the end for the failure diagnostic.
+	tail := b.buf[b.limit/2:]
+	if len(p) >= len(tail) {
+		copy(tail, p[len(p)-len(tail):])
+		b.next = 0
+	} else {
+		n := copy(tail[b.next:], p)
+		copy(tail, p[n:])
+		b.next = (b.next + len(p)) % len(tail)
+	}
+	return written, nil
 }
 
-func (b *boundedBuffer) String() string { return b.buf.String() }
+func (b *boundedBuffer) String() string {
+	const marker = "\n[output cut]\n"
+	if !b.cut {
+		return string(b.buf)
+	}
+	head := b.limit / 2
+	tail := b.buf[head:]
+	if head < len(marker) {
+		return string(b.buf[:head]) + string(tail[b.next:]) + string(tail[:b.next])
+	}
+	return string(b.buf[:head-len(marker)]) + marker + string(tail[b.next:]) + string(tail[:b.next])
+}
 
 type process struct {
 	group *processGroup
@@ -130,9 +160,11 @@ func (p *process) wait(ctx context.Context) (int, error) {
 
 // RunCommandResult holds the captured output and exit code of a detached subprocess.
 type RunCommandResult struct {
-	Stdout   string
-	Stderr   string
-	ExitCode int
+	Stdout    string
+	Stderr    string
+	ExitCode  int
+	Duration  time.Duration
+	TimeLimit time.Duration
 }
 
 // RunDetachedCommand feeds stdinBytes to a detached subprocess and kills its process group on cancellation.
@@ -161,13 +193,19 @@ func runDetachedCommand(ctx context.Context, dir string, env []string, stdinByte
 	cmd := detachedCommand(dir, slices.Concat(env, merge.CommandEnv(ctx)), name, args...)
 	stdout, stderr := boundedBuffer{limit: maxOutputBytes, onOutput: onOutput}, boundedBuffer{limit: maxOutputBytes, onOutput: onOutput}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(stdinBytes), &stdout, &stderr
+	start := time.Now()
 	p, err := startProcess(cmd)
 	if err != nil {
 		return RunCommandResult{ExitCode: -1}, err
 	}
 	defer p.watch(ctx)()
 	code, err := p.wait(ctx)
-	return RunCommandResult{Stdout: commandOutput(stdout.String()), Stderr: commandOutput(stderr.String()), ExitCode: code}, err
+	result := RunCommandResult{Stdout: commandOutput(stdout.String()), Stderr: commandOutput(stderr.String()),
+		ExitCode: code, Duration: time.Since(start)}
+	if deadline, ok := ctx.Deadline(); ok && errors.Is(err, context.DeadlineExceeded) {
+		result.TimeLimit = max(time.Nanosecond, deadline.Sub(start))
+	}
+	return result, err
 }
 
 // ExchangeDetachedCommand supports request/reply protocols that interleave writes and

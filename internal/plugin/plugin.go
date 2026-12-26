@@ -365,8 +365,9 @@ type VerifyRequest struct {
 
 // VerifyResult reports a deterministic check outcome and its evidence artifacts (SPEC §12.2).
 type VerifyResult struct {
-	Result   domain.VerificationResult `json:"result"`
-	Evidence []domain.Artifact         `json:"evidence"`
+	Result    domain.VerificationResult `json:"result"`
+	Execution *domain.CheckExecution    `json:"execution,omitempty"`
+	Evidence  []domain.Artifact         `json:"evidence"`
 	// ReusedFrom is the evidence artifact hash of a prior probe run this result reuses
 	// instead of re-running the command (SPEC §4, requirement 2: verification that
 	// scales). Set only when a recorded pass on the same tree covers the check;

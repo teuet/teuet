@@ -3382,7 +3382,26 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: candidate.DossierID, IntentRev: run.IntentRev,
 		DeliverySHA256: payload.DeliverySHA256,
 	}
+	var checkArtifacts []domain.Artifact
 	ctx = context.WithValue(ctx, combinedCacheKey{}, combinedCache{
+		artifacts: &checkArtifacts,
+		failure: func(ctx context.Context, ref string, check domain.Check, result plugin.RunCommandResult) domain.Hash {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			req := baseReq
+			req.Check = check
+			req.Commit, _ = resolveLocalRef(ctx, repoRoot, ref)
+			art, err := plugin.RecordFailedCheck(a.cfg.CASRoot, req, result)
+			if err != nil {
+				return ""
+			}
+			art, err = a.uploadCheckEvidence(ctx, art)
+			if err != nil {
+				return ""
+			}
+			checkArtifacts = append(checkArtifacts, art)
+			return art.SHA256
+		},
 		has: func(ctx context.Context, repoRoot, ref string, check domain.Check) bool {
 			return plugin.HasPlainPass(ctx, a.cfg.CASRoot, repoRoot, ref, check)
 		},

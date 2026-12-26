@@ -2,6 +2,7 @@ package nodeagent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -260,6 +261,54 @@ func TestReplayIsTestedWithTheChecksOfTheItem(t *testing.T) {
 				t.Fatalf("reason = %q, want the tip and the failed check only for a rejection", last.Reason)
 			}
 		})
+	}
+}
+
+func TestReplayRejectionKeepsTheFailedCheckOutput(t *testing.T) {
+	root := t.TempDir()
+	log := filepath.Join(root, "runs")
+	spec := "if test -e alice.txt && test -e bob.txt; then echo run >> " + domain.ShellQuote(log) +
+		"; if test $(wc -l < " + domain.ShellQuote(log) + ") -eq 1; then echo first-candidate; exit 7; fi" +
+		"; head -c 5000000 /dev/zero | tr '\\000' x; echo second-candidate; exit 7; fi; echo base-passed"
+	m := combinedModule{repo: testRepository(t), checks: []domain.Check{{ID: "fits", Kind: domain.CheckProbe, Required: true, Spec: spec}}}
+	commit := m.branch(t, "bob", "add bob", map[string]string{"bob.txt": "bob\n"})
+	m.commit(t, "add alice", map[string]string{"alice.txt": "alice\n"})
+	client := &fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}}
+	for _, casRoot := range []string{root, filepath.Join(root, "runs")} {
+		a := New(Config{NodeID: "node", CASRoot: casRoot}, client, nil, nil,
+			merge.NewRunner(NewLocalGit(client), NewFence(client)), nil, fixedClock{baseTime}).(*agent)
+		candidate := merge.Candidate{DossierID: "bob", RunID: "worker", IntentRev: 1, Branch: "fleet/bob",
+			CommitOID: commit, TargetRef: "refs/heads/main", Checks: m.checks}
+		run := domain.Run{ID: "merge-1", Role: domain.RunMerge, LeaseEpoch: 1, IntentRev: 1}
+		receipt := a.executeMergeBatch(t.Context(), run, mergeBatchInput{Batch: merge.Batch{
+			RepoID: "repo", TargetRef: candidate.TargetRef, Candidates: []merge.Candidate{candidate},
+		}}, m.repo, "")
+		last := client.recordSideEffect[len(client.recordSideEffect)-1]
+		if receipt.Outcome != domain.RunFailed || last.State != domain.SideEffectFenceRejected ||
+			!strings.Contains(last.Reason, "fits: exit code 7 after ") {
+			t.Fatalf("receipt = %+v, rejection = %q", receipt, last.Reason)
+		}
+		_, hash, found := strings.Cut(strings.TrimSuffix(last.Reason, ")"), "cas:sha256:")
+		if casRoot != root {
+			if found || !strings.Contains(last.Reason, "output could not be stored") {
+				t.Fatalf("unwritable store: %q", last.Reason)
+			}
+			continue
+		}
+		if !found {
+			t.Fatalf("missing output reference in %q", last.Reason)
+		}
+		body := readFile(t, root, hash)
+		_, body, _ = strings.Cut(body, "acceptance_receipt\x001\x00")
+		var output struct{ Stdout string }
+		if err := json.Unmarshal([]byte(body), &output); err != nil {
+			t.Fatal(err)
+		}
+		body = output.Stdout
+		if !strings.Contains(body, "second-candidate") || strings.Contains(body, "first-candidate") ||
+			strings.Contains(body, "base-passed") || !strings.Contains(body, "[output cut]") {
+			t.Fatalf("wrong output (tail %q)", body[len(body)-min(len(body), 120):])
+		}
 	}
 }
 

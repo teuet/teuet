@@ -243,6 +243,13 @@ type ProbeResult struct {
 	ScopedTimeout    *ScopedTimeout     `json:"scoped_timeout,omitempty"`
 }
 
+// CheckExecution describes how the command that decided a check ended.
+type CheckExecution struct {
+	ExitCode  int           `json:"exit_code"`
+	Duration  time.Duration `json:"duration_ns"`
+	TimeLimit time.Duration `json:"time_limit_ns,omitempty"`
+}
+
 // ScopedTimeout records a scoped Go check whose only failure was the test deadline.
 type ScopedTimeout struct {
 	Tests []string `json:"tests,omitempty"`

@@ -518,6 +518,9 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		if len(batch.FailedChecks) > 0 {
 			fmt.Fprintf(&b, "  stopped at checks %s", domain.JoinIDs(batch.FailedChecks))
 		}
+		if batch.Rejection != "" {
+			fmt.Fprintf(&b, "  %s", batch.Rejection)
+		}
 		if len(batch.BrokenOnBase) > 0 {
 			fmt.Fprintf(&b, "  packages already broken on the target branch (%s)", strings.Join(batch.BrokenOnBase, ", "))
 		}

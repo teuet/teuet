@@ -1017,7 +1017,8 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 	first = batch.Candidates[0]
 	bad := ids[len(ids)-1]
 	good := ids[:len(ids)-1]
-	failed := artifact(domain.ArtifactLog, "shared tests failed")
+	failed := artifact(domain.ArtifactAcceptanceReceipt, `{"stdout":"isolated failure"}`)
+	discarded := artifact(domain.ArtifactAcceptanceReceipt, `{"stdout":"whole batch failed"}`)
 	const landed = "2222222222222222222222222222222222222222"
 	const landedTree = "3333333333333333333333333333333333333333"
 	const advanced = "4444444444444444444444444444444444444444"
@@ -1026,16 +1027,20 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 			Commits: []string{advanced}, Reason: "no changes outside documentation"},
 		Attempts: []merge.BatchAttempt{
 			{Members: ids, Commit: tree, Tree: tree, Checks: []merge.BatchCheck{
-				{Check: first.Checks[0], Result: domain.VerificationFail, Evidence: failed.SHA256},
+				{Check: first.Checks[0], Result: domain.VerificationFail, Evidence: discarded.SHA256},
 			}},
 			{Members: good, Commit: replayed, Tree: tree, Checks: []merge.BatchCheck{
 				{Check: first.Checks[0], Result: domain.VerificationPass, Evidence: log.SHA256},
 				{Check: domain.Check{ID: domain.ScopedCheckID}, Result: domain.VerificationPass, BrokenOnBase: []string{"example.invalid/m/b"}},
 			}},
+			{Members: ids, Commit: landed, Tree: landedTree, Checks: []merge.BatchCheck{
+				{Check: first.Checks[0], Result: domain.VerificationFail, Evidence: failed.SHA256,
+					Execution: &domain.CheckExecution{ExitCode: 2, Duration: 4 * time.Second}},
+			}},
 		}}
 	req = CheckSideEffectRequest{RunID: pull.Run.ID, DossierID: first.DossierID, IntentRev: first.IntentRev,
 		LeaseEpoch: pull.Run.LeaseEpoch, LeaseNonce: pull.LeaseNonce, Action: domain.ActionMerge, Target: target,
-		Publish: &MergeRefUpdate{RepoID: "repo-1", OldOID: advanced, NewOID: landed, TreeOID: landedTree, Batch: batchResult, BatchEvidence: []domain.Artifact{log, failed}}}
+		Publish: &MergeRefUpdate{RepoID: "repo-1", OldOID: advanced, NewOID: landed, TreeOID: landedTree, Batch: batchResult, BatchEvidence: []domain.Artifact{log, failed, discarded}}}
 	req.Publish.TreeOID = tree
 	if _, err := f.svc.CheckSideEffect(ctx, f.node, req); err == nil {
 		t.Fatal("batch proof authorized a different tree")
@@ -1043,6 +1048,14 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 	req.Publish.TreeOID = landedTree
 	granted := unwrap(f.svc.CheckSideEffect(ctx, f.node, req))(t)
 	equal(t, "batch authorized", granted.Allowed, true)
+	rows := unwrap(f.svc.Audit(ctx, store.AuditFilter{DossierID: &lead.ID, Kinds: []domain.EventKind{domain.EventHeldMergeChecked}}))(t)
+	for _, row := range rows {
+		for _, change := range row.Detail.Changes {
+			if strings.Contains(string(change.After), string(failed.SHA256)) || strings.Contains(string(change.After), string(discarded.SHA256)) {
+				t.Fatal("the lead's batch history contains another item's output reference")
+			}
+		}
+	}
 	for _, member := range batch.Candidates {
 		if member.DossierID == bad {
 			continue
@@ -1054,6 +1067,10 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 		unwrap(f.svc.RecordReceipt(ctx, f.node, RunReceipt{RunID: member.LeaseRunID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunSucceeded, BatchChecked: true}))(t)
 		view := unwrap(f.svc.DossierView(ctx, member.DossierID))(t)
 		later := view.HeldMergeBatches[len(view.HeldMergeBatches)-1]
+		equal(t, "accepted item has no rejection", later.Rejection, "")
+		equal(t, "accepted item owns no failing output", slices.ContainsFunc(view.Artifacts, func(a domain.Artifact) bool {
+			return a.SHA256 == failed.SHA256 || a.SHA256 == discarded.SHA256
+		}), false)
 		equal(t, "checked tree shown", later.Tree, tree)
 		equal(t, "landed tree shown", later.LandedTree, landedTree)
 		equal(t, "intervening commits shown", slices.Equal(later.SkippedCommits, []string{advanced}), true)
@@ -1083,6 +1100,16 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 	after := unwrap(f.svc.DossierView(ctx, bad))(t)
 	equal(t, "bad merge stays held after good ones land", effect().Reason, authorizationRequired)
 	equal(t, "failed check recorded", after.CurrentProbes[0].EvidenceSHA256, failed.SHA256)
+	equal(t, "failed item owns the isolated output", slices.ContainsFunc(after.Artifacts, func(a domain.Artifact) bool {
+		return a.SHA256 == failed.SHA256
+	}), true)
+	equal(t, "failed item owns no earlier output", slices.ContainsFunc(after.Artifacts, func(a domain.Artifact) bool {
+		return a.SHA256 == discarded.SHA256
+	}), false)
+	rejection := after.HeldMergeBatches[len(after.HeldMergeBatches)-1].Rejection
+	if !strings.Contains(rejection, "exit code 2 after 4s") || !strings.Contains(rejection, failed.CASRef) {
+		t.Fatalf("batch rejection: %q", rejection)
+	}
 	equal(t, "failed item shown", slices.Equal(after.HeldMergeBatches[len(after.HeldMergeBatches)-1].Failed, []domain.ID{bad}), true)
 }
 

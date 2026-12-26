@@ -110,7 +110,8 @@ const ReasonCombinedFailure = "combined_failure"
 // that pass on the tip: the delivery and main each pass alone and fail together.
 type CombinedFailure struct {
 	Tip      string   // protected tip the replayed tree was tested against
-	Failures []string // one entry per failing package: "pkg: TestA, TestB"
+	Failures []string // package and test diagnostics
+	Checks   []BatchCheck
 }
 
 func (e *CombinedFailure) Error() string {
@@ -123,13 +124,21 @@ func (e *CombinedFailure) Reason() string {
 	if len(detail) > 1000 {
 		detail = detail[:1000]
 	}
-	return ReasonCombinedFailure + " tip=" + e.Tip + " " + string(detail)
+	parts := []string{ReasonCombinedFailure + " tip=" + e.Tip}
+	if len(detail) > 0 {
+		parts = append(parts, string(detail))
+	}
+	for _, check := range e.Checks {
+		parts = append(parts, check.FailureReason())
+	}
+	return strings.Join(parts, " ")
 }
 
 // CombinedTimeout records an inconclusive scoped Go check on a replayed tree.
 type CombinedTimeout struct {
 	Tip     string               `json:"tip"`
 	Timeout domain.ScopedTimeout `json:"timeout"`
+	Check   string               `json:"check,omitempty"`
 }
 
 func (e *CombinedTimeout) Error() string {

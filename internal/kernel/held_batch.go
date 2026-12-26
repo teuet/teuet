@@ -14,7 +14,10 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-const batchHoldField = "held_merge_prior_hold"
+const (
+	batchHoldField            = "held_merge_prior_hold"
+	batchFailureEvidenceField = "held_merge_failure_evidence"
+)
 
 func (c command) authorizeHeldBatch(lead domain.Run, req CheckSideEffectRequest) (CheckSideEffectResult, error) {
 	if lead.Role != domain.RunMerge || lead.DossierID == nil || *lead.DossierID != req.DossierID ||
@@ -115,16 +118,35 @@ func (c command) authorizeHeldBatch(lead domain.Run, req CheckSideEffectRequest)
 		}
 		grants = append(grants, grant{d, run, check, old, decision})
 	}
-	for _, artifact := range update.BatchEvidence {
-		if c.s.cfg.CAS != nil {
-			if err := c.s.cfg.CAS.Verify(c.ctx, artifact); err != nil {
-				return CheckSideEffectResult{}, err
+	passEvidence := map[domain.Hash]bool{}
+	for _, attempt := range result.Attempts {
+		for _, check := range attempt.Checks {
+			if check.Result == domain.VerificationPass {
+				passEvidence[check.Evidence] = true
 			}
 		}
-		if err := c.recordReceiptArtifact(artifact, lead.DossierID); err != nil {
+	}
+	acceptedEvidence := map[domain.Hash]bool{}
+	for _, artifact := range update.BatchEvidence {
+		if err := c.verifyCheckArtifact(artifact); err != nil {
+			if passEvidence[artifact.SHA256] {
+				return CheckSideEffectResult{}, err
+			}
+			continue
+		}
+		if err := c.recordReceiptArtifact(artifact, nil); err != nil {
 			return CheckSideEffectResult{}, err
 		}
+		acceptedEvidence[artifact.SHA256] = true
 	}
+	for _, attempt := range result.Attempts {
+		for i, check := range attempt.Checks {
+			if check.Evidence != "" && !acceptedEvidence[check.Evidence] {
+				attempt.Checks[i].Evidence = ""
+			}
+		}
+	}
+
 	for _, g := range grants {
 		if result.MovedTo != "" {
 			if err := c.restoreMovedBatchHold(g.run, g.req.OpID); err != nil {
@@ -181,6 +203,31 @@ func (c command) restoreMovedBatchHold(run domain.Run, op domain.Hash) error {
 func (c command) recordHeldBatchResult(lead domain.ID, manifest merge.Batch, result merge.BatchResult) error {
 	result.TargetRef = manifest.TargetRef
 	_, published, _ := result.Publication()
+	// The lead's event holds the batch proof. Each failed member's event holds its receipt references.
+	failedEvidence := map[domain.ID]map[int]domain.Hash{}
+	for _, id := range result.Failed {
+		if attempt := result.FailedAttempt(id); attempt != nil {
+			refs := map[int]domain.Hash{}
+			for i, check := range attempt.Checks {
+				if check.Result == domain.VerificationFail && check.Evidence != "" {
+					refs[i] = check.Evidence
+				}
+			}
+			if len(refs) > 0 {
+				failedEvidence[id] = refs
+			}
+		}
+	}
+	result.Attempts = slices.Clone(result.Attempts)
+	for i := range result.Attempts {
+		attempt := &result.Attempts[i]
+		attempt.Checks = slices.Clone(attempt.Checks)
+		for j := range attempt.Checks {
+			if attempt.Checks[j].Result != domain.VerificationPass {
+				attempt.Checks[j].Evidence = ""
+			}
+		}
+	}
 	raw, err := json.Marshal(result)
 	if err != nil {
 		return err
@@ -191,6 +238,13 @@ func (c command) recordHeldBatchResult(lead domain.ID, manifest merge.Batch, res
 		ev.Detail.ArtifactHashes = []domain.Hash{member.DeliverySHA256}
 		if member.LeaseRunID == lead {
 			ev.Detail.Changes = []domain.FieldChange{{Field: domain.HeldMergeBatchField, After: raw}}
+		}
+		if refs := failedEvidence[member.DossierID]; len(refs) > 0 {
+			encoded, err := json.Marshal(refs)
+			if err != nil {
+				return err
+			}
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: batchFailureEvidenceField, After: encoded})
 		}
 		if slices.Contains(result.Accepted, member.DossierID) {
 			commit, _ := json.Marshal(published)
@@ -206,15 +260,6 @@ func (c command) recordHeldBatchResult(lead domain.ID, manifest merge.Batch, res
 		}
 	}
 	return nil
-}
-
-func batchFailedAttempt(result merge.BatchResult, member domain.ID) merge.BatchAttempt {
-	for _, attempt := range slices.Backward(result.Attempts) {
-		if len(attempt.Members) != 0 && attempt.Members[len(attempt.Members)-1] == member {
-			return attempt
-		}
-	}
-	return merge.BatchAttempt{}
 }
 
 // completeHeldBatchCheck applies a failed search result after the node confirms
@@ -240,7 +285,20 @@ func (c command) completeHeldBatchCheck(item domain.Dossier, run domain.Run) (do
 			effect.UpdatedAt.After(*run.LeasedAt) {
 			continue
 		}
-		attempt := batchFailedAttempt(result, item.ID)
+		attempt := result.FailedAttempt(item.ID)
+		if attempt == nil {
+			return item, nil
+		}
+		reason := batchCheckFailure(*attempt)
+		linked := map[domain.Hash]bool{}
+		for _, row := range attempt.Checks {
+			if row.Result == domain.VerificationFail && row.Evidence != "" && !linked[row.Evidence] {
+				linked[row.Evidence] = true
+				if err := c.linkRunArtifact(item.ID, run.ID, run.IntentRev, row.Evidence); err != nil {
+					return item, err
+				}
+			}
+		}
 		if slices.ContainsFunc(attempt.Checks, func(row merge.BatchCheck) bool {
 			return row.Result == domain.VerificationFail && !slices.Contains(item.Intent.Acceptance, row.Check)
 		}) {
@@ -253,10 +311,14 @@ func (c command) completeHeldBatchCheck(item domain.Dossier, run domain.Run) (do
 		}
 		evidence := effect
 		evidence.RunID = run.ID
-		if err := c.recordBatchProbes(item, evidence, attempt, domain.VerificationFail); err != nil {
+		if err := c.recordBatchProbes(item, evidence, *attempt, domain.VerificationFail); err != nil {
 			return item, err
 		}
-		return c.askForHeldMerge(item, effect, heldMergeQuestion(item, effect))
+		question := heldMergeQuestion(item, effect)
+		if reason != "" {
+			question += " " + reason
+		}
+		return c.askForHeldMerge(item, effect, question)
 	}
 	return item, nil
 }
@@ -324,7 +386,10 @@ func (c command) legacyHeldScopedQuestion(d domain.Dossier, effect domain.SideEf
 	if err != nil || !slices.Contains(result.Failed, d.ID) {
 		return domain.Ask{}, err
 	}
-	attempt := batchFailedAttempt(result, d.ID)
+	attempt := result.FailedAttempt(d.ID)
+	if attempt == nil {
+		return domain.Ask{}, nil
+	}
 	failed := slices.DeleteFunc(slices.Clone(attempt.Checks), func(check merge.BatchCheck) bool {
 		return check.Result == domain.VerificationPass
 	})
@@ -559,15 +624,25 @@ func (c command) recordBatchProbes(d domain.Dossier, effect domain.SideEffect, a
 		if i < 0 {
 			continue
 		}
+		row := attempt.Checks[i]
 		p := domain.ProbeResult{ID: c.s.ids.NewID(), DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: effect.RunID,
 			CheckID: check.ID, Result: result, DeliverySHA256: d.Delivery.ArtifactSHA256,
-			EvidenceSHA256: attempt.Checks[i].Evidence, RecordedAt: c.at}
+			EvidenceSHA256: row.Evidence, RecordedAt: c.at}
+		if row.Execution != nil {
+			ms := row.Execution.Duration.Milliseconds()
+			p.DurationMs = &ms
+		}
 		ev := c.event(domain.EventProbeRecorded, domain.EntityProbe, p.ID, &d.ID)
 		ev.Detail.RelatedIDs = []domain.ID{effect.RunID, check.ID}
 		ev.Detail.ArtifactHashes = []domain.Hash{p.DeliverySHA256, p.EvidenceSHA256}
 		commit, _ := json.Marshal(attempt.Commit)
 		tree, _ := json.Marshal(attempt.Tree)
 		ev.Detail.Changes = []domain.FieldChange{{Field: domain.TestedCommitField, After: commit}, {Field: domain.TestedTreeField, After: tree}}
+		if result == domain.VerificationFail {
+			reason := row.FailureReason()
+			raw, _ := json.Marshal(reason + c.checkOutputTails(d.ID, effect.RunID, reason))
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ProbeFailureField, After: raw})
+		}
 		if err := c.tx.InsertProbeResult(c.ctx, p, ev); err != nil {
 			return err
 		}
@@ -595,12 +670,41 @@ func heldBatchResult(ctx context.Context, r store.Reader, row domain.AuditRow) (
 		for _, change := range event.Detail.Changes {
 			if change.Field == domain.HeldMergeBatchField {
 				var result merge.BatchResult
-				err := json.Unmarshal(change.After, &result)
+				if err := json.Unmarshal(change.After, &result); err != nil {
+					return merge.BatchResult{}, err
+				}
+				err := restoreBatchFailureEvidence(row, result)
 				return result, err
 			}
 		}
 	}
 	return merge.BatchResult{}, nil
+}
+
+func restoreBatchFailureEvidence(row domain.AuditRow, result merge.BatchResult) error {
+	if row.DossierID == nil {
+		return nil
+	}
+	attempt := result.FailedAttempt(*row.DossierID)
+	if attempt == nil {
+		return nil
+	}
+	for _, change := range row.Detail.Changes {
+		if change.Field != batchFailureEvidenceField {
+			continue
+		}
+		var refs map[int]domain.Hash
+		if err := json.Unmarshal(change.After, &refs); err != nil {
+			return err
+		}
+		for i, hash := range refs {
+			if i >= 0 && i < len(attempt.Checks) && attempt.Checks[i].Result == domain.VerificationFail {
+				attempt.Checks[i].Evidence = hash
+			}
+		}
+		break
+	}
+	return nil
 }
 
 func heldMergeSummaries(ctx context.Context, r store.Reader, rows []domain.AuditRow) ([]domain.HeldMergeSummary, error) {
@@ -633,8 +737,11 @@ func heldMergeSummaries(ctx context.Context, r store.Reader, rows []domain.Audit
 			}
 			summary.SkippedCommits, summary.ReuseReason = batch.Replay.Commits, batch.Replay.Reason
 		}
-		if row.DossierID != nil && slices.Contains(batch.Failed, *row.DossierID) {
-			summary.Tree = batchFailedAttempt(batch, *row.DossierID).Tree
+		if row.DossierID != nil {
+			if attempt := batch.FailedAttempt(*row.DossierID); attempt != nil {
+				summary.Tree = attempt.Tree
+				summary.Rejection = batchCheckFailure(*attempt)
+			}
 		}
 		for _, attempt := range batch.Attempts {
 			for _, check := range attempt.Checks {
@@ -650,4 +757,14 @@ func heldMergeSummaries(ctx context.Context, r store.Reader, rows []domain.Audit
 	}
 	slices.Reverse(summaries)
 	return summaries, nil
+}
+
+func batchCheckFailure(attempt merge.BatchAttempt) string {
+	var reasons []string
+	for _, row := range attempt.Checks {
+		if row.Result == domain.VerificationFail {
+			reasons = append(reasons, row.FailureReason())
+		}
+	}
+	return strings.Join(reasons, "; ")
 }

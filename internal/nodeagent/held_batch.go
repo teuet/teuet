@@ -239,6 +239,11 @@ func (a *agent) runHeldChecks(ctx context.Context, groups [][]domain.Check,
 				result, err := verify(commands, check)
 				verdict, _ := checkVerdict(check, result, check.Required)
 				done := completion{index: index, result: result, verdict: verdict, err: err, release: release}
+				// The verifier can return an observed failure even if its receipt could not be stored.
+				if verdict == domain.VerificationFail && result.Execution != nil {
+					err = nil
+					done.err = nil
+				}
 				if (err != nil || verdict != domain.VerificationPass) && commands.Err() == nil {
 					stop.Do(func() {
 						firstStop = &done
@@ -277,7 +282,7 @@ func (a *agent) runHeldChecks(ctx context.Context, groups [][]domain.Check,
 			}
 		}
 		for _, check := range groups[i] {
-			rows = append(rows, merge.BatchCheck{Check: check, Result: done.verdict, Evidence: hash,
+			rows = append(rows, merge.BatchCheck{Check: check, Result: done.verdict, Execution: done.result.Execution, Evidence: hash,
 				BrokenOnBase: brokenPackages(done.result.BrokenOnBase, domain.MaxPackagesBrokenOnBase)})
 		}
 	}
@@ -325,29 +330,30 @@ func (a *agent) publishHeldMergeBatch(ctx context.Context, run domain.Run, input
 	req.Publish = &kernel.MergeRefUpdate{RepoID: input.RepoID, Root: root, OldOID: base,
 		NewOID: commit, TreeOID: tree, PublishTo: input.PublishTo, Batch: &result}
 	var artifacts []domain.Artifact
-	for _, attempt := range result.Attempts {
-		for _, check := range attempt.Checks {
-			if art, ok := evidence[check.Evidence]; ok {
-				artifacts = append(artifacts, art)
-				delete(evidence, check.Evidence)
+	uploaded := map[domain.Hash]domain.Hash{}
+	for i := range result.Attempts {
+		attempt := &result.Attempts[i]
+		for j := range attempt.Checks {
+			check := &attempt.Checks[j]
+			if check.Result != domain.VerificationPass &&
+				(len(attempt.Members) == 0 || result.FailedAttempt(attempt.Members[len(attempt.Members)-1]) != attempt) {
+				check.Evidence = ""
+				continue
 			}
-		}
-	}
-	if a.cfg.CASPresigner != nil && len(artifacts) != 0 {
-		original := slices.Clone(artifacts)
-		receipt := kernel.RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Artifacts: artifacts}
-		if err := a.uploadReceiptArtifacts(ctx, &receipt); err != nil {
-			return err
-		}
-		changed := make(map[domain.Hash]domain.Hash)
-		for i, artifact := range receipt.Artifacts {
-			changed[original[i].SHA256] = artifact.SHA256
-		}
-		artifacts = receipt.Artifacts
-		for _, attempt := range result.Attempts {
-			for i, check := range attempt.Checks {
-				if replacement := changed[check.Evidence]; replacement != "" {
-					attempt.Checks[i].Evidence = replacement
+			hash := check.Evidence
+			if replacement, ok := uploaded[hash]; ok && replacement != "" {
+				check.Evidence = replacement
+				continue
+			}
+			if art, ok := evidence[hash]; ok {
+				art, err := a.uploadCheckEvidence(ctx, art)
+				if err != nil && check.Result == domain.VerificationPass {
+					return err
+				}
+				check.Evidence = art.SHA256
+				uploaded[hash] = art.SHA256
+				if art.SHA256 != "" {
+					artifacts = append(artifacts, art)
 				}
 			}
 		}

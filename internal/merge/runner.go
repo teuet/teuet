@@ -191,6 +191,7 @@ func (r *runner) attemptLand(ctx context.Context, repoRoot string, req FenceChec
 		var combined *CombinedFailure
 		if errors.As(err, &combined) {
 			acc.State = domain.SideEffectFenceRejected
+			acc.RejectionReason = combined.Error()
 			return false, false, r.recordNotApplied(ctx, repoRoot, req, c.TargetRef, combined.Reason())
 		}
 		if errors.Is(err, ErrTextConflict) && !rebased && !conflictRetried {
@@ -446,6 +447,11 @@ func applyCandidate(ctx context.Context, git Git, root, temp string, c Candidate
 // recordNotApplied releases the grant as fence_rejected with the observed target tip as
 // evidence (empty when the tip cannot be read; nothing was updated either way).
 func (r *runner) recordNotApplied(ctx context.Context, repoRoot string, req FenceCheckRequest, target, reason string, conflictPaths ...string) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+	}
 	tip, _ := r.git.FetchRef(ctx, repoRoot, target)
 	return r.record(ctx, req, domain.SideEffectFenceRejected, tip, reason, conflictPaths...)
 }

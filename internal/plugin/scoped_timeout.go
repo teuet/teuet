@@ -25,11 +25,16 @@ func scopedGoTimeout(ctx context.Context, env []string, now time.Time) time.Dura
 
 // RunScopedGoTest runs a generated command without changing the probe text or cache key.
 func RunScopedGoTest(ctx context.Context, dir string, env []string, spec string, onOutput func()) (RunCommandResult, error) {
-	command := "exec go test -timeout=" + scopedGoTimeout(ctx, env, time.Now()).String() + " -json=false"
+	limit := scopedGoTimeout(ctx, env, time.Now())
+	command := "exec go test -timeout=" + limit.String() + " -json=false"
 	for _, arg := range strings.Fields(strings.TrimPrefix(spec, "go test ")) {
 		command += " " + domain.ShellQuote(arg)
 	}
-	return runShellCommand(ctx, dir, env, verifierOutputLimit, onOutput, command)
+	result, err := runShellCommand(ctx, dir, env, verifierOutputLimit, onOutput, command)
+	if result.TimeLimit == 0 && ScopedGoTimeout(result) != nil {
+		result.TimeLimit = limit
+	}
+	return result, err
 }
 
 var (

@@ -542,14 +542,15 @@ type CheckSideEffectResult struct {
 
 // RecordSideEffectRequest records committed or outcome_unknown status for a checked side effect (SPEC §4.10, §8.6).
 type RecordSideEffectRequest struct {
-	Comments   *[]domain.PublicationComment `json:"comments,omitempty"`
-	OpID       domain.Hash
-	RunID      domain.ID
-	LeaseEpoch int64
-	LeaseNonce string
-	State      domain.SideEffectState
-	ResultRef  string
-	Reason     string
+	CheckArtifacts []domain.Artifact            `json:",omitempty"`
+	Comments       *[]domain.PublicationComment `json:"comments,omitempty"`
+	OpID           domain.Hash
+	RunID          domain.ID
+	LeaseEpoch     int64
+	LeaseNonce     string
+	State          domain.SideEffectState
+	ResultRef      string
+	Reason         string
 	// Conflict marks a Reason of merge.ReasonSpeculativeRejected as a confirmed content
 	// conflict rather than an ordinary first-attempt guess: the node already checked, right
 	// away, that the candidate still does not apply or replay onto the current target tip

@@ -84,7 +84,15 @@ func kernelFenceRequest(ctx context.Context, req merge.FenceCheckRequest) kernel
 
 // RecordOutcome forwards the runner’s verdict to the kernel.
 func (f *clientFence) RecordOutcome(ctx context.Context, opID domain.Hash, runID domain.ID, leaseEpoch int64, state domain.SideEffectState, resultRef, reason string, conflictPaths ...string) error {
-	return f.record(ctx, kernel.RecordSideEffectRequest{OpID: opID, RunID: runID, LeaseEpoch: leaseEpoch,
+	var artifacts []domain.Artifact
+	if cache, ok := ctx.Value(combinedCacheKey{}).(combinedCache); ok && cache.artifacts != nil {
+		for _, art := range *cache.artifacts {
+			if strings.Contains(reason, art.CASRef) {
+				artifacts = append(artifacts, art)
+			}
+		}
+	}
+	return f.record(ctx, kernel.RecordSideEffectRequest{CheckArtifacts: artifacts, OpID: opID, RunID: runID, LeaseEpoch: leaseEpoch,
 		LeaseNonce: leaseNonce(ctx), State: state, ResultRef: resultRef, Reason: reason, Conflict: reason == merge.ReasonRebaseConflict,
 		ConflictPaths: conflictPaths})
 }

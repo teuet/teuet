@@ -236,6 +236,7 @@ type IntentRevision struct {
 }
 
 type HeldMergeSummary struct {
+	Rejection      string   `json:"rejection,omitempty"`
 	LandedTree     string   `json:"landed_tree,omitempty"`
 	SkippedCommits []string `json:"skipped_commits,omitempty"`
 	ReuseReason    string   `json:"reuse_reason,omitempty"`

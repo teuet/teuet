@@ -138,6 +138,17 @@ func TestMergeHeaderNamesCommittedSideEffect(t *testing.T) {
 	p.eq("the body still lists the rejected attempt too", `String(document.querySelector('[data-stage="merge"] .ip-stage-body').textContent.includes("fence_rejected"))`, "true")
 }
 
+func TestMergeRejectionOpensItsCheckOutput(t *testing.T) {
+	f := newDetailFixture()
+	p := openDetailPage(t, f, "#/work", 900)
+	p.open("O3.KR9.W64", "merge")
+	link := `document.querySelector('[data-stage="merge"] a[href="/api/v1/artifacts/` + mergeFailureSHA + `"]')`
+	p.Wait(t, link)
+	p.eq("links the full reference", link+`.textContent`, "cas:sha256:"+mergeFailureSHA)
+	p.Eval(t, link+`.click()`)
+	p.eq("opens the failure receipt", `window.__opened.at(-1).sha`, mergeFailureSHA)
+}
+
 func TestAcceptanceReceiptNamesItsCheck(t *testing.T) {
 	t.Parallel()
 	f := newDetailFixture()
