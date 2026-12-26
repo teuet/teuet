@@ -375,7 +375,7 @@ const WeightRemoved = "the weight of an item was removed: every item is reviewed
 
 // DossierDraft supplies the business fields accepted by T1 (SPEC §2.1, §3.2, §10.3).
 type DossierDraft struct {
-	Priority int         `json:"priority,omitempty"`
+	Priority *int        `json:"priority,omitempty"`
 	DueOn    string      `json:"due_on,omitempty"`
 	KRID     ID          `json:"kr_id"`
 	Owner    ID          `json:"owner"`

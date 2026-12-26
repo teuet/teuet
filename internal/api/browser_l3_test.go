@@ -203,3 +203,68 @@ func TestHostedL3DirectVerdictsUseWebPage(t *testing.T) {
 	res := browserL3Post(h, "verdicts", string(body), "", cookie, browserTestOrigin, "")
 	requireBrowserL3Response(t, res, http.StatusOK, "")
 }
+
+func TestHostedL3DirectPlanningRefusal(t *testing.T) {
+	f := newBaselineFixture(t)
+	id := f.deliverRun("")
+	h := newTestServer(t, Config{Service: f.svc}).Handler(TransportHTTP)
+	selectBrowserL3(t, f, domain.L3Hosted, 0)
+	for _, tc := range []struct{ path, body string }{
+		{"dossiers", `{"owner":"alice","intent":{"goal":"Add a file"}}`},
+		{"dossiers/" + string(id) + "/steer", `{"kind":"append_only","scope":"info","payload":{"note":"Keep going"}}`},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			for _, proof := range []string{"", "2." + browserTestProof} {
+				res := browserL3Post(h, tc.path, tc.body, f.ownerRaw, nil, browserTestOrigin, proof)
+				requireBrowserL3Response(t, res, http.StatusConflict, "stale_epoch")
+				var reply rpcEnvelope
+				if err := json.Unmarshal(res.Body.Bytes(), &reply); err != nil {
+					t.Fatal(err)
+				}
+				want := "stale lease epoch"
+				if proof == "" {
+					want += ": your hosted supervisor is on duty and plans for you, so send your request with teuet say --to <member>"
+				}
+				if reply.Error != want {
+					t.Errorf("error = %q, want %q", reply.Error, want)
+				}
+			}
+		})
+	}
+	res := browserL3Post(h, "l3/say", `{"to":"alice","text":"Please add a file"}`, f.ownerRaw, nil, browserTestOrigin, "")
+	requireBrowserL3Response(t, res, http.StatusOK, "")
+}
+
+func TestCreateDossierPriority(t *testing.T) {
+	f := newBaselineFixture(t)
+	h := newTestServer(t, Config{Service: f.svc}).Handler(TransportHTTP)
+	for _, tc := range []struct {
+		name, field string
+		want        *int
+	}{
+		{"unset", "", nil},
+		{"zero", `,"priority":0`, ptr(0)},
+		{"negative", `,"priority":-1`, ptr(-1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"owner":"alice","intent":{"goal":"Add a file"}` + tc.field + "}"
+			res := browserL3Post(h, "dossiers", body, f.ownerRaw, nil, browserTestOrigin, "")
+			if tc.name == "negative" {
+				requireBrowserL3Response(t, res, http.StatusUnprocessableEntity, "invalid")
+				return
+			}
+			requireBrowserL3Response(t, res, http.StatusOK, "")
+			var created domain.Dossier
+			if err := json.Unmarshal(res.Body.Bytes(), &created); err != nil {
+				t.Fatal(err)
+			}
+			item, err := f.svc.Dossier(t.Context(), created.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == nil && item.Priority != nil || tc.want != nil && (item.Priority == nil || *item.Priority != *tc.want) {
+				t.Fatalf("stored priority does not match request %s: %s", body, res.Body)
+			}
+		})
+	}
+}

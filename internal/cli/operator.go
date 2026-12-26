@@ -588,7 +588,10 @@ func createItemOptions(p *options) (dossierOptions, func() error, operation) {
 	draft := dossierFlags(p)
 	owner := p.String("owner", "", "item owner (default: your identity)")
 	due := p.String("due", "", "calendar date (YYYY-MM-DD)")
-	priority := p.Int("priority", 0, "item priority within its objective")
+	priority := optional(p, "priority", "item priority within its objective", func(raw string) (int, error) {
+		rank, err := strconv.ParseInt(raw, 0, strconv.IntSize)
+		return int(rank), err
+	})
 	validate := draft.validate
 	op := func(ctx context.Context, s *operator, _ string) (opResult, error) {
 		built, err := resolveDraftIDs(ctx, s, draft.draft(cmp.Or(domain.ID(*owner), s.actor.ID)))

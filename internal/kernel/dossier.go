@@ -245,7 +245,7 @@ func (s *service) CreateDossier(ctx context.Context, actor domain.Principal, dra
 }
 
 func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error) {
-	if draft.Priority < 0 {
+	if draft.Priority != nil && *draft.Priority < 0 {
 		return domain.Dossier{}, invalid("priority must be nonnegative")
 	}
 	if draft.DueOn != "" && c.actor.Kind != domain.PrincipalHuman {
@@ -360,12 +360,9 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 		ComplexityTier: draft.ComplexityTier, DependsOn: domain.OrderedIDs(draft.DependsOn),
 		RepoTargets: targets, State: domain.DossierOpen, Attempts: []domain.Attempt{},
 		PolicyPackVer: policyVer, Budget: draft.Budget,
-		TaskType: strings.TrimSpace(draft.TaskType), Tags: draft.Tags,
+		TaskType: strings.TrimSpace(draft.TaskType), Tags: draft.Tags, Priority: draft.Priority,
 		MinModelTier: minTier, RequiredCapabilities: reqCaps,
 		CreatedBy: c.actor, CreatedAt: c.at, LastEventAt: c.at,
-	}
-	if draft.Priority != 0 {
-		d.Priority = &draft.Priority
 	}
 	depth, err := c.dependencyDepth(d.ID, d.DependsOn)
 	if err != nil {

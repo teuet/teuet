@@ -49,6 +49,7 @@ func TestQueueOrder(t *testing.T) {
 		{"Objective priority before item priority", entryOf(domain.RunWorker, 1, newer), entryOf(domain.RunWorker, 2, older, priority(0))},
 		{"no Objective last", entryOf(domain.RunWorker, 9, newer), entryOf(domain.RunReviewer, math.MaxInt, older)},
 		{"coordinator before item priority zero", entryOf(domain.RunCoordinator, 1, newer), entryOf(domain.RunReviewer, 1, older, priority(0))},
+		{"item priority zero before a positive rank", entryOf(domain.RunWorker, 1, newer, priority(0)), entryOf(domain.RunWorker, 1, older, priority(1))},
 		{"lower item priority number", entryOf(domain.RunWorker, 1, newer, priority(1)), entryOf(domain.RunReviewer, 1, older, priority(2))},
 		{"item without priority last", entryOf(domain.RunWorker, 1, newer, priority(5)), entryOf(domain.RunReviewer, 1, older)},
 		{"review before first worker run", entryOf(domain.RunReviewer, 1, newer), entryOf(domain.RunWorker, 1, older)},
