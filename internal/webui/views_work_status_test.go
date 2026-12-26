@@ -1,7 +1,9 @@
 package webui_test
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -40,12 +42,56 @@ func TestWorkStripShowsStatusLines(t *testing.T) {
 	quota := domain.StatusLine{Group: domain.StatusQuota, Ref: "pool-1", Title: "codex", Why: "quota_left", Left: "40%", Since: view.AsOf}
 	view.Status = []domain.StatusLine{decide, fleet, failed, missing, running, waiting, mergeWait, quota}
 
-	h := newWorkShellWith(t, view, false)
+	detailGate, releaseDetail := context.WithCancel(t.Context())
+	defer releaseDetail()
+	h := newWorkShellWith(t, view, false, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/lib/item-detail.js":
+				select {
+				case <-detailGate.Done():
+				case <-r.Context().Done():
+					return
+				}
+			case "/api/v1/asks/" + string(fleet.Ref):
+				writeTestJSON(w, http.StatusOK, domain.Ask{ID: fleet.Ref, Addressee: "alice", State: domain.AskOpen, Question: fleet.Title})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
 	page, cancel := workBrowser(t)
 	defer cancel()
+	page.Call(t, "Emulation.setCPUThrottlingRate", map[string]any{"rate": 4}, nil)
 	setViewport(t, page, 1280, 900, false)
 	page.Navigate(t, h.srv.URL+"/#/work")
 	page.Wait(t, `document.querySelectorAll(".now-row").length === 8`)
+	// Leave the item module loading while the desktop status rows are still clickable.
+	clickRow := func(selector string) {
+		point := page.Eval(t, fmt.Sprintf(`(() => {
+			const row = document.querySelector(%q);
+			row.scrollIntoView({ block: "center", behavior: "instant" });
+			const rect = row.getBoundingClientRect();
+			return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+		})()`, selector)).(map[string]any)
+		for _, event := range []string{"mousePressed", "mouseReleased"} {
+			page.Call(t, "Input.dispatchMouseEvent", map[string]any{
+				"type": event, "button": "left", "clickCount": 1, "x": point["x"], "y": point["y"],
+			}, nil)
+		}
+	}
+	clickRow(`.now-group[data-group="stopped"] .now-row`)
+	page.Wait(t, `location.hash === "#/work/`+failed.Handle+`?stage=merge"`)
+	clickRow(`.now-row[data-key="now:ask-1"]`)
+	page.Wait(t, `location.hash === "#/now?ask=ask-1"`)
+	releaseDetail()
+	// Let the first click's module and its waiting callbacks run before checking the route again.
+	if got := page.EvalString(t, fmt.Sprintf(`import(%q).then(() => new Promise(resolve =>
+		requestAnimationFrame(() => resolve(location.hash))))`, bundledModuleURL(t, page, "/lib/item-detail.js"))); got != "#/now?ask=ask-1" {
+		t.Fatalf("after item detail loads, address = %q, want the question route", got)
+	}
+	page.WaitSelector(t, "[data-ask-target]")
+
 	reason := strings.TrimSpace(failed.Reason)
 	mergePhrase := fmt.Sprintf(`[data-key="w:%s"] .w-phrase`, mergeWait.DossierID)
 	for lang, want := range map[string]string{
@@ -137,7 +183,37 @@ codex|剩余 40% · just now|`,
 	if want := "#/work/" + failed.Handle + "?stage=merge"; itemHash != want {
 		t.Fatalf("stopped item hash = %q, want %q", itemHash, want)
 	}
-	page.Wait(t, `location.hash === "#/now?ask=ask-1" && document.querySelector("[data-ask-status]") !== null`)
+	page.Wait(t, `location.hash === "#/now?ask=ask-1" && document.querySelector("[data-ask-target]") !== null`)
+}
+
+// TestWorkStageClickKeepsPendingOpen: choosing a stage while the item module loads keeps the first open.
+func TestWorkStageClickKeepsPendingOpen(t *testing.T) {
+	t.Parallel()
+	detailGate, releaseDetail := context.WithCancel(t.Context())
+	defer releaseDetail()
+	h := newWorkShellWith(t, portalFixture(), true, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/lib/item-detail.js" {
+				select {
+				case <-detailGate.Done():
+				case <-r.Context().Done():
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	page, cancel := workBrowser(t)
+	defer cancel()
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.WaitSelector(t, `.w-row[data-needs="true"] .cell[data-stage="verify"]`)
+	page.Eval(t, `document.querySelector('.w-row[data-needs="true"] .w-title').click()`)
+	page.Wait(t, `location.hash === "#/work/O1.KR2.W8"`)
+	page.Eval(t, `document.querySelector('.w-row[data-needs="true"] .cell[data-stage="verify"]').click()`)
+	page.Wait(t, `location.hash === "#/work/O1.KR2.W8?stage=verify"`)
+	releaseDetail()
+	page.Wait(t, `JSON.stringify(window.__opened) === '[["O1.KR2.W8",""],["O1.KR2.W8","verify"]]'`)
+	page.AssertClean(t)
 }
 
 // TestWorkPeopleView: the Work page's People view sits beside the default order by goal, shows the

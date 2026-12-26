@@ -87,13 +87,15 @@ function onScreen(node) {
 // The tree already holds the board (W.view); it hands the panel its own locate() lookup so opening never asks
 // the board again, or re-renders the tree, just to open an item that is already on screen (R1).
 function pick(c, stage = "") {
-  const hash = `#/work/${encodeURIComponent(c.handle)}${stage ? `?stage=${stage}` : ""}`;
+  const item = `#/work/${encodeURIComponent(c.handle)}`;
+  const hash = `${item}${stage ? `?stage=${stage}` : ""}`;
   if (window.location.hash !== hash) window.history[W.selected ? "replaceState" : "pushState"](null, "", hash);
   const resame = W.selected === c.dossier_id;
   W.selected = c.dossier_id;
   selectCell(c, resame);
   modules().then((m) => {
-    if (window.location.hash === hash) m.openItem?.(W.ctx, c.handle, stage, false, m.locate?.(W.view, c.handle));
+    // A later click can leave this item while the detail module is loading; another stage of it still opens.
+    if (window.location.hash.split("?")[0] === item) m.openItem?.(W.ctx, c.handle, stage, false, m.locate?.(W.view, c.handle));
   });
 }
 
