@@ -391,6 +391,16 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 			result.EndedRuns, result.ContinuingRuns = effects.ended, effects.continuing
 			result.Checks = effects.checks
 			result.OldRouting, result.NewRouting = effects.oldRouting, effects.newRouting
+			if req.Payload.RequiredCapabilities != nil || req.Payload.MinModelTier != nil || req.Payload.RepoTargets != nil {
+				d, err := c.tx.Dossier(ctx, d.ID)
+				if err != nil {
+					return steer.Result{}, err
+				}
+				_, result.RoutingWarnings, err = dossierRouting(ctx, c.tx, d, c.at)
+				if err != nil {
+					return steer.Result{}, err
+				}
+			}
 			if !req.Now && len(effects.continuing) > 0 {
 				result.RunNotice = "Listed continuing runs finish their current round. Use --now to end affected leased runs immediately."
 			}

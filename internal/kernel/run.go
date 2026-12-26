@@ -1840,19 +1840,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 			return (check.Kind == domain.CheckMutation && !beforeMerge) ||
 				(check.Required && (check.Kind == domain.CheckProbe || check.Kind == ""))
 		}) {
-			eligible := matches
-			sameTree := false
-			if beforeMerge {
-				publishedRuns, same, err := publishedProbeBasis(c.ctx, c.tx, d)
-				if err != nil {
-					return d, err
-				}
-				sameTree = same && review.RetainedFrom == ""
-				if !sameTree {
-					eligible = publishedRuns
-				}
-			}
-			verified, err := dispatch.RequiredCommandChecksPass(c.ctx, c.tx, d, eligible, beforeMerge && !sameTree)
+			verified, sameTree, err := publishedChecksPass(c.ctx, c.tx, d, review)
 			if err != nil {
 				return d, err
 			}

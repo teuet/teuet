@@ -215,7 +215,8 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			// 1. idle_wait (SPEC §5.1)
 			wait := waits[d.ID]
 			msg, idle := checkIdleWait(d, wait, openAsksByDossier[d.ID], activeExecRun[d.ID], coordinatorProviderWait[d.ID], at)
-			if idle {
+			routingBlocked := wait.Detail != nil && dispatch.RoutingRuleBlock(wait.Detail.Token)
+			if idle && !routingBlocked {
 				addSpec(domain.Alert{
 					Kind:         domain.AlertIdleWait,
 					RootCauseKey: fmt.Sprintf("idle_wait:%s:%s", wait.WaitingOn, d.ID),
@@ -263,7 +264,12 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			}
 
 			// 7. ready_unrunnable (SPEC §5.1)
-			if cause := checkReadyUnrunnable(d, wait.WaitingOn, activeExecRun[d.ID], nodes, pools, budget, at); cause != "" {
+			if routingBlocked {
+				addSpec(domain.Alert{
+					Kind: domain.AlertReadyUnrunnable, RootCauseKey: "ready_unrunnable:routing:" + string(d.ID),
+					Addressee: d.Owner, Tier: domain.InboxP1, Message: wait.Detail.Token, DossierIDs: []domain.ID{d.ID},
+				})
+			} else if cause := checkReadyUnrunnable(d, wait.WaitingOn, activeExecRun[d.ID], nodes, pools, budget, at); cause != "" {
 				if unrunnable[cause] == nil {
 					unrunnable[cause] = make(map[domain.ID][]domain.ID)
 				}
@@ -358,6 +364,12 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 		if r.LeaseEpoch == 0 && r.EndedAt == nil && r.Kind != domain.KindSample && at.Sub(r.QueuedAt) >= DispatchStallAfter {
 			if providerWait[r.ID] {
 				continue // idle is not stalled: the run waits on provider capacity
+			}
+			if r.DossierID != nil {
+				wait := waits[*r.DossierID]
+				if wait.Detail != nil && dispatch.RoutingRuleBlocksRole(wait.Detail.Token, r.Role) {
+					continue
+				}
 			}
 			if r.Role == domain.RunVerifier && r.Kind == domain.KindItem && r.DossierID != nil {
 				if heldChecks == nil {

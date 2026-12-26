@@ -352,8 +352,26 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			return domain.DossierView{}, err
 		}
 		var wait *domain.DossierWait
-		if waits := dossierWaits(group, rows, asks, []domain.KeyResult{kr}, groupEffects, holds, open); len(waits) > 0 && waits[0].DossierID == d.ID {
-			if err := markCapabilityWaits(ctx, r, waits[:1], map[domain.ID]domain.Dossier{d.ID: d}); err != nil {
+		waits := dossierWaits([]domain.Dossier{d}, rows, asks, []domain.KeyResult{kr}, groupEffects, holds, open)
+		blocks, routingWarnings, err := dossierRouting(ctx, r, d, asOf)
+		if err != nil {
+			return domain.DossierView{}, err
+		}
+		if len(blocks) > 0 {
+			base := domain.DossierWait{DossierID: d.ID, State: d.State, Since: d.LastEventAt, Evidence: domain.EmptyEvidence()}
+			if len(waits) > 0 {
+				base = waits[0]
+			}
+			current, err := routingWait(ctx, r, d, runs, blocks, base)
+			if err != nil {
+				return domain.DossierView{}, err
+			}
+			if current.Detail != nil {
+				waits = []domain.DossierWait{current}
+			}
+		}
+		if len(waits) > 0 {
+			if err := markCapabilityWaits(ctx, r, waits, map[domain.ID]domain.Dossier{d.ID: d}); err != nil {
 				return domain.DossierView{}, err
 			}
 			wait = &waits[0]
@@ -405,6 +423,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Outcome:         itemOutcome(d, sideEffects, seen),
 			MergeName:       d.MergeName(),
 			Wait:            wait,
+			RoutingWarnings: routingWarnings,
 			IntentHistory:   history,
 			Moves:           moves,
 			Attempts:        domain.NonNilSlice(attempts),

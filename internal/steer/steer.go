@@ -54,17 +54,18 @@ const (
 // Result carries the current revision and intervening delta.
 // Stale and rate-limited are committed results. The caller may then report rejection (SPEC §7.1).
 type Result struct {
-	Outcome        Outcome
-	CurrentRev     domain.Revision
-	Steer          *domain.Steer
-	Delta          []domain.AuditRow
-	RetryAt        *time.Time    `json:",omitempty"`
-	EndedRuns      []domain.ID   `json:",omitempty"`
-	ContinuingRuns []domain.ID   `json:",omitempty"`
-	RunNotice      string        `json:",omitempty"`
-	Checks         *CheckChanges `json:",omitempty"`
-	OldRouting     *Routing      `json:",omitempty"`
-	NewRouting     *Routing      `json:",omitempty"`
+	Outcome         Outcome
+	CurrentRev      domain.Revision
+	Steer           *domain.Steer
+	Delta           []domain.AuditRow
+	RetryAt         *time.Time    `json:",omitempty"`
+	EndedRuns       []domain.ID   `json:",omitempty"`
+	ContinuingRuns  []domain.ID   `json:",omitempty"`
+	RunNotice       string        `json:",omitempty"`
+	Checks          *CheckChanges `json:",omitempty"`
+	OldRouting      *Routing      `json:",omitempty"`
+	NewRouting      *Routing      `json:",omitempty"`
+	RoutingWarnings []string      `json:",omitempty"`
 }
 
 // RateLimitMessage formats the refusal for an interrupting correction limit.

@@ -228,6 +228,7 @@ const (
 type filterOutcome struct {
 	rejection  Rejection
 	survivors  []armCandidate
+	blocked    []armCandidate
 	quotaPools []armCandidate
 	waitReason domain.WaitingOn
 	cause      string
@@ -550,12 +551,11 @@ func filterArms(
 			return c.returning || poolCircuitEligible(c.pool, inFlightByPool[c.pool.ID], now)
 		}},
 	} {
-		first := candidates[0].pool
-		if stage.rejection == RejectQuota && !slices.ContainsFunc(candidates, stage.allow) {
-			return filterOutcome{waitReason: stage.wait, rejection: stage.rejection, cause: quotaReason(first), missing: missing, quotaPools: candidates}
-		}
-		candidates = slices.DeleteFunc(candidates, func(c armCandidate) bool { return !stage.allow(c) })
-		if len(candidates) == 0 {
+		first := slices.IndexFunc(candidates, stage.allow)
+		if first < 0 {
+			if stage.rejection == RejectQuota {
+				return filterOutcome{waitReason: stage.wait, rejection: stage.rejection, cause: quotaReason(candidates[0].pool), missing: missing, quotaPools: candidates}
+			}
 			cause := string(stage.rejection)
 			if stage.rejection == RejectCapabilities {
 				if rt, model := namedWorkerModel(entries, role); model != "" {
@@ -564,8 +564,9 @@ func filterArms(
 					}
 				}
 			}
-			return filterOutcome{waitReason: stage.wait, rejection: stage.rejection, cause: cause, missing: missing}
+			return filterOutcome{waitReason: stage.wait, rejection: stage.rejection, cause: cause, missing: missing, blocked: candidates}
 		}
+		candidates = slices.DeleteFunc(candidates[first:], func(c armCandidate) bool { return !stage.allow(c) })
 	}
 
 	// Filter (5): the dossier's token/wall caps, then its model-tier constraint (§10.1, §10.3).
@@ -861,16 +862,7 @@ type vendorRule struct {
 // authorVendorRule reads the active policy, so a changed value also ends the wait of items
 // pinned to an older one.
 func authorVendorRule(ctx context.Context, r store.Reader, d domain.Dossier, role domain.RunRole) (vendorRule, error) {
-	var author domain.PoolSnapshot
-	var err error
-	if role == domain.RunReviewer && (d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev) {
-		// Design review has no code delivery yet; resolve the design worker's pool.
-		dCopy := d
-		dCopy.Delivery = nil
-		author, err = genome.AuthorPool(ctx, r, dCopy, domain.RunAuditor)
-	} else {
-		author, err = genome.AuthorPool(ctx, r, d, role)
-	}
+	author, err := reviewAuthorPool(ctx, r, d, role)
 	if err != nil || domain.PoolVendor(author) == "" {
 		return vendorRule{}, err
 	}
@@ -879,6 +871,14 @@ func authorVendorRule(ctx context.Context, r store.Reader, d domain.Dossier, rol
 		return vendorRule{}, err
 	}
 	return vendorRule{author, cmp.Or(autonomy.OtherVendorWaitMinutes, defaultVendorWaitMinutes)}, nil
+}
+
+func reviewAuthorPool(ctx context.Context, r store.Reader, d domain.Dossier, role domain.RunRole) (domain.PoolSnapshot, error) {
+	if role == domain.RunReviewer && (d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev) {
+		// Design review has no code delivery yet; resolve the design worker's pool.
+		d.Delivery, role = nil, domain.RunAuditor
+	}
+	return genome.AuthorPool(ctx, r, d, role)
 }
 
 // hold returns the arms a run queued for age may use and whether it holds others back. A

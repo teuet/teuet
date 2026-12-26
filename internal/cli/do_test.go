@@ -3,13 +3,17 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/store"
 )
 
 func TestDoPriorityFlag(t *testing.T) {
@@ -103,4 +107,81 @@ func TestDoOnlineMatchesWindowsCapability(t *testing.T) {
 	if doOnline(view, "", "", "", "", "", false) || !doOnline(view, "", "", "", "", "", true) {
 		t.Fatal("only a Windows item should see the Windows worker as ready")
 	}
+}
+
+func TestDoAndSteerExplainRoutingBlocks(t *testing.T) {
+	ctx, home := t.Context(), t.TempDir()
+	db, err := store.OpenSQLite(ctx, filepath.Join(home, "ledger.db"))
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(err)
+	t.Cleanup(func() { _ = db.Close() })
+	svc := kernel.New(db, fixedClock{}, localIDs{}, kernel.Config{}, nil, nil)
+	const token = "fixture-human"
+	_, err = svc.IssueToken(ctx, testActor, kernel.IssueTokenRequest{Principal: testActor, Owner: testActor.ID, TokenHash: api.TokenHash(token)})
+	check(err)
+	node, err := svc.RegisterNode(ctx, testActor, kernel.RegisterNodeRequest{
+		TokenHash: api.TokenHash("fixture-node"), Runtimes: []string{"alpha"},
+	})
+	check(err)
+	_, err = svc.ReportProbe(ctx, domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}, kernel.ReportProbeRequest{
+		PoolID: "alpha-pool", NodeID: node.ID, Runtime: "alpha", Models: []string{"model-a"}, OK: true,
+	})
+	check(err)
+	server, err := api.NewServer(api.Config{Service: svc})
+	check(err)
+	ts := httptest.NewServer(server.Handler(api.TransportHTTP))
+	t.Cleanup(ts.Close)
+	file := filepath.Join(home, "human.token")
+	check(writePrivateLine(file, token))
+
+	run := func(args ...string) string {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		flags := []string{"--home", home, "--server", ts.URL, "--token-file", file}
+		if code := Run(ctx, append(flags, args...), nil, &out, &stderr); code != 0 {
+			t.Fatalf("%v exit %d: %s", args, code, stderr.String())
+		}
+		return out.String()
+	}
+	assertContains := func(out string, fragments ...string) {
+		t.Helper()
+		for _, fragment := range fragments {
+			if !strings.Contains(out, fragment) {
+				t.Fatalf("missing %q in %s", fragment, out)
+			}
+		}
+	}
+	out := run("do", "--detach", "--no-repo", "--capability", "alpha/unlisted", "--capability", "not:alpha/model-a", "Write a report")
+	assertContains(out, "created", "candidate to review", "not:alpha/model-a", "--capability none")
+	if strings.Contains(out, "candidate to write") {
+		t.Fatalf("the named worker is possible: %s", out)
+	}
+	now, err := svc.Now(ctx, testActor.ID)
+	check(err)
+	index := slices.IndexFunc(now.Status, func(line domain.StatusLine) bool { return line.DossierID != "" })
+	if index < 0 {
+		t.Fatalf("expected a filed item, got %+v", now.Status)
+	}
+	item := now.Status[index].DossierID
+	id := string(item)
+	assertContains(run("route", id, "not:alpha"), "applied", "candidate to write", "not:alpha", string(node.ID))
+	now, err = svc.Now(ctx, testActor.ID)
+	check(err)
+	index = slices.IndexFunc(now.Status, func(line domain.StatusLine) bool { return line.DossierID == item })
+	if index < 0 {
+		t.Fatalf("missing item after steer: %+v", now.Status)
+	}
+	reason := now.Status[index].Reason
+	assertContains(reason, "candidate to write", "not:alpha", string(node.ID))
+	assertContains(run("status"), reason)
+	assertContains(run("show", id), reason)
+
+	run("steer", id, "--scope", "goal_acceptance", "--capability", "none")
+	out = run("steer", id, "--scope", "goal_acceptance", "--capability", "not:alpha/model-a")
+	assertContains(out, "applied", "candidate to review", "not:alpha/model-a", "--capability none")
 }

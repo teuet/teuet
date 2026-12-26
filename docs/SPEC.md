@@ -401,9 +401,11 @@ L0 considers ready items in order across the fleet and counts live leases and ea
 
 The same decision explains each wait on the item and in Now: account and known return, alternative agent, machine memory, limit and setter, or no machine online. An open Ask takes precedence.
 
+On filing with `teuet do` or changing routing with `teuet steer` or `teuet route`, L0 identifies any work, review or required check that no registered candidate can take, the rule excluding the candidates and the command to change it. The item can still be filed and a node may join later. An offline node or a candidate held by quota, reserve or capacity still counts as possible. While a routing rule holds up a step, status, show and the supervisor brief give the same reason. The supervisor gets one alert for the ongoing block. A fleet without a registered runtime or offered models uses the ordinary wait reasons and alerts (§5.1).
+
 **Vendor rule.** A pool's `vendor` defaults to its runtime name. The author is the first run that linked the delivery hash (a worker, or a reviewer with its repair), judged by its pool, or its runtime name once that is gone. An unknown author restricts nothing.
 - While another vendor is eligible, the author's waits `other_vendor_wait_minutes` (missing or 0: the default, which is fixed for sample reviews). With **-1** only a different declared vendor qualifies, even if none is registered; other negative values are invalid. `teuet autonomy set --other-vendor-wait` changes it, also for queued runs.
-- A held review shows `waiting_on=node` and the author's vendor; a held audit leaves the item free. A review by the author's vendor is `session_only`, shown as "same vendor as the author".
+- A held review shows `waiting_on=node` and the author's vendor; a held audit leaves the item free. A finite wait still permits the author's vendor in a fresh session. A review by the author's vendor is `session_only`, shown as "same vendor as the author".
 
 **Named runtimes and models** (`required_capabilities`). An unknown runtime is refused with the existing names.
 - `runtime`: workers use only its pools; other roles ignore it.
@@ -638,8 +640,8 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 | `loop` | Same `failure_class` on two consecutive attempts, neither recorded for a merge conflict, unless a current worker or verifier has a live lease with recent progress (§8.3); also the third delivery under one goal revision, and the fifth of the item, that follows a failed check or a rejection of the one before (T5, or a check that failed after the merge), once each. One after a merge conflict, a moved base, an interruption or a reopening does not count. The alert states how many followed a rejection and how many a failed check. It stops nothing |
 | `budget` | A token or wall-time cap crosses 70 / 85 / 100% (§10.1). Cost is never alerted |
 | `credential_invalid` | Probe failure on a credential pool (§8.1) |
-| `ready_unrunnable` | Ready for 15 min without an eligible node or runtime, unless waiting for a known quota reset; it MUST name the cause |
-| `dispatch_stall` | A run queued for 15 min without a lease, one alert per role; except while every pool for it has a scheduled retry or one returns soon (§8.5), or while a verifier waits for a live held stack (§9.10) |
+| `ready_unrunnable` | Ready for 15 min without an eligible node or runtime, unless waiting for a known quota reset. A routing rule that blocks the current step alerts on the next sweep (§4.3). It MUST name the cause |
+| `dispatch_stall` | A run queued for 15 min without a lease, one alert per role. Suppressed while every pool for it has a scheduled retry or one returns soon (§8.5), while a verifier waits for a live held stack (§9.10), or while the step has a routing-rule alert |
 | `run_silent` | A leased, heartbeating run without an adapter event, verifier output, or reported process CPU activity for 20 min, unless its pool is in a retry window (§8.5); one alert per pool |
 | `l3_absent` | A person has an open P0/P1 Ask, and their L3 has made no authenticated call for 2 h; one never seen counts once the oldest such Ask is 2 h old. Only for persons who ever had an L3 token. A hosted session seen within 2 h, started and without an unavailable reason, counts as present; §7.6 uses the same rule. P0 to the person, and P1 to their deputy |
 | `node_lost` | `node.lost` for 10 min, not draining. Also a hosted grant expired for 10 min, even if workers still heartbeat. P1 in the owner's status, with a push outside quiet hours |

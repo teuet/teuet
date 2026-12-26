@@ -268,12 +268,13 @@ type DossierView struct {
 	// Outcome is set once the item is confirmed.
 	Outcome *Outcome `json:"outcome,omitempty"`
 	// MergeName is what clients call the merge stage when it is not a merge; see PipelineStep.Name.
-	MergeName     string           `json:"merge_name,omitempty"`
-	Risk          Risk             `json:"risk"`
-	Wait          *DossierWait     `json:"wait,omitempty"`
-	IntentHistory []IntentRevision `json:"intent_history"`
-	Moves         []DossierMove    `json:"moves"`
-	Attempts      []Attempt        `json:"attempts"`
+	MergeName       string           `json:"merge_name,omitempty"`
+	Risk            Risk             `json:"risk"`
+	Wait            *DossierWait     `json:"wait,omitempty"`
+	RoutingWarnings []string         `json:"routing_warnings,omitempty"`
+	IntentHistory   []IntentRevision `json:"intent_history"`
+	Moves           []DossierMove    `json:"moves"`
+	Attempts        []Attempt        `json:"attempts"`
 	// Deliveries, GoalRevisions and ReopenedCount are how often the item was delivered, its goal revised, and reopened after closing.
 	Deliveries    int            `json:"deliveries"`
 	GoalRevisions int            `json:"goal_revisions"`

@@ -234,7 +234,7 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 	} else if l.OwnerReason != "" {
 		why += ", " + l.OwnerReason
 	}
-	if l.Reason != "" {
+	if l.Reason != "" && l.Reason != why {
 		why += ": " + l.Reason
 	}
 	if l.ReasonUnavailable != "" {
@@ -461,6 +461,7 @@ func routingWaitText(w *domain.DossierWait) string {
 	}
 	if strings.HasPrefix(token, "waiting for ") || token == "no machine online" || strings.HasPrefix(token, dispatch.RepoWaitPrefix) || strings.HasPrefix(token, dispatch.VendorWaitPrefix) ||
 		strings.HasPrefix(token, kernel.CapabilityWaitPrefix) || strings.HasPrefix(token, kernel.WindowsWaitPrefix) || token == kernel.NoModelWait ||
+		strings.HasPrefix(token, dispatch.RoutingBlockPrefix) ||
 		token == domain.ApprovalWait || strings.Contains(token, " does not know the model ") || strings.Contains(token, " reads quota for ") {
 		return token
 	}
@@ -540,7 +541,7 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 	if view.Deliveries > 0 || view.GoalRevisions > 0 {
 		fmt.Fprintf(&b, "  History:    delivered %d times, %d goal revisions\n", view.Deliveries, view.GoalRevisions)
 	}
-	if reason := routingWaitText(view.Wait); reason != "" {
+	if reason := routingWaitText(view.Wait); reason != "" && (view.Status == nil || view.Status.Reason != reason) {
 		fmt.Fprintf(&b, "  Reason:     %s\n", reason)
 	}
 	if also := alsoOrdered(view.Wait); also != "" {
@@ -823,6 +824,9 @@ func formatSteerResult(res steer.Result, dossierID domain.ID) string {
 	}
 	if res.RunNotice != "" {
 		effects += res.RunNotice + "\n"
+	}
+	for _, warning := range res.RoutingWarnings {
+		effects += warning + "\n"
 	}
 	switch res.Outcome {
 	case steer.Applied:
