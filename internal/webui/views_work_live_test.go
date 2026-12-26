@@ -259,6 +259,10 @@ func TestWorkPaintsFromCacheOrSkeleton(t *testing.T) {
 		}
 	}
 	browser.Wait(t, `document.querySelector("#view-root [data-updating]")`)
+	deadline := time.Now().Add(cdp.WaitTimeout)
+	for h.boards.Load() <= hits && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+	}
 	if h.boards.Load() <= hits {
 		t.Error("the cached page never asked for a fresh board")
 	}
