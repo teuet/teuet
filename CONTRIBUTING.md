@@ -27,6 +27,19 @@ make size       # production line counts per package
 
 If your `go` is not on `PATH`, pass it in: `make check GO=/path/to/go`.
 
+### Windows worker CI
+
+Windows 11 supports the native worker node. Run the server and hosted
+supervisor in WSL or on another machine.
+
+The Windows job blocks on build failures, early package exits, and test failures
+outside [the exception list](.github/windows-test-exceptions.txt). Give each
+exception the full package import path, the exact test or subtest name, and a
+short reason the failure belongs to the test. If a listed test passes, the job
+fails and names the line to remove. Use diagnostic assertions such as
+`t.Error` or `t.Fatal` for failures in a parent test so the gate can distinguish
+them from failures inherited from a subtest.
+
 ### Postgres tests
 
 The Postgres-backed tests skip cleanly unless `TEUET_PG_URL` points at a
