@@ -698,6 +698,20 @@ func TestLiveHostedLeaseSurvivesSecondRegistration(t *testing.T) {
 	pull := kernel.HostPullForTest{NodeID: node.ID, MemberID: alice.ID, Runtime: "alpha", Instance: beat.Instance, Acquire: true, ProofHash: api.TokenHash("first")}
 	pull.Epoch, pull.Acquire = f.pull(pull, nil), false
 
+	f.at = f.at.Add(time.Minute)
+	if again := require(f.svc.Heartbeat(ctx, node, beat))(t); again.L3Epoch != pull.Epoch {
+		t.Fatalf("repeat registration changed the grant epoch to %d", again.L3Epoch)
+	}
+	if err := f.View(ctx, func(r store.Reader) error {
+		hb, err := r.NodeHeartbeat(ctx, node.ID)
+		if err == nil && !hb.HostSeenAt.Equal(f.at) {
+			t.Fatalf("repeat registration did not refresh the host heartbeat: %v", hb.HostSeenAt)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	second := beat
 	second.Instance = "second"
 	reply, registrationErr := f.svc.Heartbeat(ctx, node, second)

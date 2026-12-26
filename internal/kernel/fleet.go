@@ -895,7 +895,9 @@ func (c command) hostHeartbeat(req HeartbeatRequest, owner domain.ID) (int64, er
 		if lease.Instance != req.Instance {
 			return 0, ErrHostL3LeaseHeld
 		}
-		return lease.Epoch, nil
+		if hb.HostInstance != req.Instance {
+			return 0, ErrStaleEpoch
+		}
 	}
 	if req.Draining && lease.NodeID == req.NodeID && lease.Instance == req.Instance {
 		lease, err = c.saveL3(lease, domain.HostedL3Lease{
