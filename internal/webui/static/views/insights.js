@@ -120,7 +120,7 @@ const EFFICIENCY_LIVE_REFRESH_MS = 60000;
 // Resolve the history bound before starting the efficiency request, then paint cached or fresh data.
 async function show(root, ctx, mode) {
   const s = shells.get(root);
-  // Every efficiency fetch (first load, window or section change included) starts the 60s clock,
+  // Every efficiency fetch starts the 60s clock for automatic refreshes,
   // so a live tick right after load does not issue a second request for the same numbers.
   if (s.section === 'efficiency') {
     const now = Date.now();
@@ -166,7 +166,7 @@ async function show(root, ctx, mode) {
       paint(s, mod, data, ctx);
     }
   } catch (err) {
-    if (current()) fail(s, ctx, err, () => show(root, ctx, 'live'));
+    if (current()) fail(s, ctx, err, () => show(root, ctx, 'retry'));
   } finally {
     if (current()) {
       body.removeAttribute('aria-busy');

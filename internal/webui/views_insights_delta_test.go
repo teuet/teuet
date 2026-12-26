@@ -264,6 +264,7 @@ func TestInsightsNoPriorDataSaidOnceNotPerRow(t *testing.T) {
 	srv2 := insightsServer(t, func(int) domain.EfficiencyView { return eff2 })
 	browser.Navigate(t, srv2.URL+"/?c=mixed#/insights/efficiency")
 	browser.WaitSelector(t, `[data-verdict="human_interventions_per_confirmed"] .metric-delta`)
+	browser.WaitSelector(t, `[data-view="efficiency"] [data-key="footer"]`)
 
 	if got := js(`return document.querySelector('[data-verdict="human_interventions_per_confirmed"] .metric-delta').dataset.delta`); got != "good" {
 		t.Errorf("the metric with prior data should show its delta, dataset.delta = %q", got)

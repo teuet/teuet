@@ -812,19 +812,16 @@ function stopPolling() {
   }
 }
 
-// A burst of SSE events (a run moving through several stages in under a second) used to refetch
-// the whole board and attention view once per event; one quiet window now coalesces the burst
-// into a single refetch. 2s is long enough to absorb a realistic burst and short enough that a
-// human waiting on a live update never notices the wait.
-const LIVE_REFRESH_DEBOUNCE_MS = 2000;
+// Coalesce SSE events for 2s from the first event so a steady stream still refreshes the view.
+const LIVE_REFRESH_DELAY_MS = 2000;
 
 function scheduleRefresh() {
-  if (state.refreshTimer) clearTimeout(state.refreshTimer);
+  if (state.refreshTimer) return;
   state.refreshTimer = setTimeout(() => {
     state.refreshTimer = null;
     refreshHealth();
     renderActiveRoute({ silent: true });
-  }, LIVE_REFRESH_DEBOUNCE_MS);
+  }, LIVE_REFRESH_DELAY_MS);
 }
 
 function connectSSE() {

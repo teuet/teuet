@@ -88,6 +88,42 @@ func feedView(decisions ...domain.TeamDecision) *domain.TeamView {
 	}
 }
 
+func TestActivityKeepsFeedAfterLateDecisions(t *testing.T) {
+	var team atomic.Pointer[domain.TeamView]
+	team.Store(feedView())
+	srv := activityShell(t, &team)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	const feed = `[data-view="activity-feed"]`
+	const feedTab = `a[data-section-link="feed"]`
+	const decisionsTab = `a[data-section-link="decisions"]`
+
+	browser.Navigate(t, srv.URL+"/#/activity")
+	browser.WaitSelector(t, feed)
+	browser.Click(t, decisionsTab)
+	browser.WaitSelector(t, `[data-view="decisions"]`)
+	browser.Click(t, feedTab)
+	browser.WaitSelector(t, feed)
+	browser.Eval(t, `(() => {
+		const fetch = window.fetch.bind(window);
+		window.fetch = (url, ...args) => {
+			if (url !== "/api/v1/views/attention") return fetch(url, ...args);
+			return new Promise(resolve => {
+				window.releaseAttention = () => resolve(Response.json({ owner: [], l3: [] }));
+			});
+		};
+	})()`)
+	browser.Click(t, decisionsTab)
+	browser.Wait(t, `typeof window.releaseAttention === "function"`)
+	browser.Click(t, feedTab)
+	browser.WaitSelector(t, feed)
+	browser.Eval(t, `window.releaseAttention()`)
+	browser.Eval(t, `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`)
+	if got := browser.EvalString(t, `document.querySelector(".activity-body").firstElementChild.dataset.view`); got != "activity-feed" {
+		t.Fatalf("Activity body after the delayed Decisions response = %q, want activity-feed", got)
+	}
+}
+
 // A 129-item line stacks its first three items (handle + title, one per line) and a "+126 more" line, at a
 // bounded height regardless of viewport width, every handle links to the Work page, deliveries and decisions
 // share one list newest first, and no "Working now" table exists.

@@ -695,14 +695,17 @@ function decisionsBody(ctx, view, words) {
   return el('div', { class: 'stack', 'data-view': 'decisions' }, needsYou, handling);
 }
 
-async function loadDecisions(ctx, body) {
+async function loadDecisions(s) {
+  const seq = ++s.decisionsSeq;
+  const current = () => s.section === 'decisions' && s.decisionsSeq === seq;
   try {
     const [view, words] = await Promise.all([api.getAttention(), import('../lib/tree.js')]);
-    body.replaceChildren(decisionsBody(ctx, view, words));
+    if (current()) s.body.replaceChildren(decisionsBody(s.ctx, view, words));
   } catch (err) {
-    body.replaceChildren(el('div', { class: 'banner banner-danger', role: 'alert' },
+    if (!current()) return;
+    s.body.replaceChildren(el('div', { class: 'banner banner-danger', role: 'alert' },
       el('div', {}, t('activity.loadFailed', { error: err?.message || err })),
-      el('button', { class: 'btn btn-sm', type: 'button', onclick: () => loadDecisions(ctx, body) }, t('common.retry'))));
+      el('button', { class: 'btn btn-sm', type: 'button', onclick: () => loadDecisions(s) }, t('common.retry'))));
   }
 }
 
@@ -723,7 +726,7 @@ function showSection(s) {
   if (s.section === 'decisions') {
     s.fs = null;
     s.body.append(el('div', { 'data-view': 'decisions-loading' }));
-    loadDecisions(s.ctx, s.body);
+    loadDecisions(s);
     return;
   }
   s.fs = buildFeed(s.ctx);
@@ -733,7 +736,7 @@ function showSection(s) {
 }
 
 export async function render(root, ctx = {}) {
-  const s = { ctx, section: sectionOf(ctx) };
+  const s = { ctx, section: sectionOf(ctx), decisionsSeq: 0 };
   shells.set(root, s);
   s.mark = el('span', { class: 'switch-mark', 'aria-hidden': 'true' });
   s.nav = el('nav', { class: 'insights-switch activity-switch', 'aria-label': t('activity.switchLabel') }, s.mark,
@@ -761,6 +764,6 @@ export async function update(root, ctx = {}) {
   const s = shells.get(root);
   if (!s) return;
   s.ctx = ctx;
-  if (s.section === 'decisions') return void loadDecisions(s.ctx, s.body);
+  if (s.section === 'decisions') return void loadDecisions(s);
   if (s.fs) await updateFeed(s.fs, ctx);
 }

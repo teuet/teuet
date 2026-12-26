@@ -88,14 +88,13 @@ func TestInsightsRefreshesEfficiencyAtMostPerMinute(t *testing.T) {
 	// when this test moves it, deterministically.
 	browser.Eval(t, `window.__insightsNow = Date.now(); window.__insightsRealNow = Date.now; Date.now = () => window.__insightsNow;`)
 
-	// A burst of live SSE ticks within the same 60s window (a busy ledger firing every ~8s) must
-	// settle to exactly one extra debounced refetch -- the app.js 2s quiet-window coalesce, not a
-	// per-event one -- and no more even though several ticks landed.
+	// A burst of live SSE ticks within the same 60s window can start at most one extra refetch
+	// even though several ticks landed.
 	for i := 0; i < 5; i++ {
 		events <- struct{}{}
 		time.Sleep(300 * time.Millisecond)
 	}
-	time.Sleep(2500 * time.Millisecond) // let app.js's debounce (2s) settle
+	time.Sleep(2500 * time.Millisecond) // let app.js's refresh timer settle
 	afterBurst := efficiencyRequests.Load()
 	if afterBurst > 2 {
 		t.Fatalf("a burst of live ticks inside 60s issued %d efficiency requests, want at most 2 (cold load + one coalesced live refresh)", afterBurst)
@@ -118,4 +117,35 @@ func TestInsightsRefreshesEfficiencyAtMostPerMinute(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	browser.AssertClean(t)
+}
+
+func TestInsightsEfficiencyRetryRefetchesImmediately(t *testing.T) {
+	srv, _, requests := insightsEfficiencyServer(t)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	browser.Call(t, "Page.enable", nil, nil)
+	browser.Call(t, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `(() => {
+		const now = Date.now();
+		Date.now = () => now;
+		const fetch = window.fetch.bind(window);
+		window.efficiencyAttempts = 0;
+		window.fetch = (url, ...args) => {
+			if (String(url).startsWith("/api/v1/views/efficiency?") && ++window.efficiencyAttempts === 1) {
+				return Promise.resolve(new Response("temporarily unavailable", { status: 503 }));
+			}
+			return fetch(url, ...args);
+		};
+	})()`}, nil)
+	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
+	const retry = `[data-action="retry"]`
+	browser.WaitSelector(t, retry)
+	browser.Click(t, retry)
+	browser.Eval(t, `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`)
+	if got := browser.EvalInt(t, `window.efficiencyAttempts`); got != 2 {
+		t.Fatalf("Efficiency attempts after clicking Retry = %d, want 2", got)
+	}
+	browser.WaitSelector(t, `[data-view="efficiency"] [data-metric]`)
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("Efficiency requests that reached the recovered server = %d, want 1", got)
+	}
 }

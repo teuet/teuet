@@ -168,6 +168,44 @@ func TestWorkLiveUpdateMorphsInPlace(t *testing.T) {
 	t.Run("reduced", func(t *testing.T) { runLiveUpdate(t, true) })
 }
 
+func TestWorkRefreshesDuringSteadyEvents(t *testing.T) {
+	before, after := liveBoards()
+	h := newWorkShell(t, before)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	browser.Call(t, "Page.enable", nil, nil)
+	browser.Call(t, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `(() => {
+		const fetch = window.fetch.bind(window);
+		window.healthReads = 0;
+		window.fetch = (url, ...args) => {
+			if (url === "/api/v1/health") window.healthReads++;
+			if (!String(url).startsWith("/api/v1/events/stream")) return fetch(url, ...args);
+			return Promise.resolve(new Response(new ReadableStream({ start(stream) {
+				window.pushEvent = id => stream.enqueue(new TextEncoder().encode(
+					'id: ' + id + '\ndata: {}\n\n'));
+			} })));
+		};
+	})()`}, nil)
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.WaitSelector(t, `[data-key="w:d-O2.KR1.W5"]`)
+	browser.Wait(t, `typeof window.pushEvent === "function"`)
+	reads := browser.EvalInt(t, `window.healthReads`)
+	h.serve(after)
+	browser.Eval(t, holdClock)
+	// Move the page clock through the first refresh window with an event every 250 ms.
+	browser.Eval(t, `(async () => {
+		for (let id = 1; id <= 8; id++) {
+			window.pushEvent(id);
+			await window.__clock.advance(0);
+			await window.__clock.advance(250);
+		}
+	})()`)
+	if got := browser.EvalInt(t, `window.healthReads`) - reads; got != 1 {
+		t.Fatalf("refreshes started during the first batch of SSE events = %d, want 1", got)
+	}
+	browser.WaitSelector(t, `[data-key="w:d-O2.KR1.W4"]`)
+}
+
 // timing is injected before the page's own scripts: when the skeleton, the first row and each Objective's first rows appeared,
 // and whether the word "Loading" was on screen with the skeleton.
 const timingRecorder = `
