@@ -7,31 +7,37 @@ permissions:
   contents: read
 
 jobs:
-  windows-node:
-    name: node build and tests
+  windows-part:
+    # Each part has its own Windows runner, including its ports, PATH and registry.
+    name: native ${{ matrix.part }}
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The release gate checks this many native jobs.
+        part: [packages, 1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           check-latest: true
-      - name: Build and test each node package
-        shell: pwsh
-        env:
-          CGO_ENABLED: '0'
-        run: go run ./scripts/windows-tests
-      - name: Verify Windows worker paths
+      - name: Run Windows Go tests
         shell: pwsh
         env:
           CGO_ENABLED: '0'
         run: |
-          go test ./cmd/teuet ./internal/cli ./internal/nodeagent -run '^Test(CommandExit|WindowsNode|WindowsUpgradeRunningImages|NodeAttachInput|NodeDoctorWindows|JoinStagesHashOnlyCredentialsAndPersistsTarget|JoinLostAnswerKeepsPendingAndSuggestsRetry|NodeUpgradeDoctorArguments|NodeRetireCLI|AutoUpgradeReplacesOwnProcess|UpgradeKeepsOldProcessWhenNewOneFails)'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ('${{ matrix.part }}' -eq 'packages') {
+            $env:TEUET_CI_WINDOWS_TASK = '1'
+            go run ./scripts/windows-tests
+          } else {
+            $parts = ${{ strategy.job-total }} - 1
+            go run ./scripts/windows-tests "${{ matrix.part }}/$parts"
+          }
+          exit $LASTEXITCODE
       - name: Run the local Windows node trial
+        if: ${{ !cancelled() && matrix.part == 'packages' }}
         shell: powershell
-        env:
-          TEUET_CI_WINDOWS_TASK: '1'
         run: |
           # Exercise PATH lookup with multiple Git and Go executables.
           $extra = Join-Path $env:RUNNER_TEMP "trial tools $([guid]::NewGuid())"
@@ -43,9 +49,18 @@ jobs:
               Copy-Item -LiteralPath $exe -Destination $extra
             }
             $env:Path = "$savedPath;$extra"
-            ./scripts/windows-trial.ps1 -Local
+            ./scripts/windows-trial.ps1 -Local -SkipGoTests
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
             $env:Path = $savedPath
             Remove-Item -LiteralPath $extra -Recurse -Force
           }
+
+  windows-node:
+    name: node build and tests
+    needs: windows-part
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every native part passed
+        run: test "${{ needs.windows-part.result }}" = success

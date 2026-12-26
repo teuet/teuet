@@ -43,28 +43,55 @@ func TestMacOSGateScript(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			dir := t.TempDir()
-			for name, content := range map[string]string{
-				"jobs":  `{"jobs":[` + c.job + `,{"id":43,"name":"release","conclusion":null}]}`,
-				"notes": c.notes,
-				"gh": `#!/bin/sh
+			runGate(t, `{"jobs":[`+c.job+`,{"id":43,"name":"release","conclusion":null}]}`, c.notes, c.publish, c.want)
+		})
+	}
+
+	t.Run("Windows parts", func(t *testing.T) {
+		part := func(id, name, conclusion, rest string) string {
+			return `{"id":` + id + `,"name":"windows / ` + name + `","conclusion":"` + conclusion + `",` + rest + `}`
+		}
+		packages := part("41", "native packages", "success", ran)
+		aggregate := part("43", "node build and tests", "failure", ran)
+		for _, c := range []struct {
+			name, jobs, notes string
+			publish           bool
+		}{
+			{"all passed", packages + "," + part("42", "native 1", "success", ran), noNotes, true},
+			{"one unavailable", packages + "," + part("42", "native 1", "cancelled", noRunner), notAcquired, true},
+			{"one failed", packages + "," + part("42", "native 1", "failure", ran), noNotes, false},
+			{"part missing", packages, noNotes, false},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				runGate(t, `{"jobs":[`+c.jobs+","+aggregate+`]}`, c.notes, c.publish, "",
+					"windows / native ", "Windows", "2")
+			})
+		}
+	})
+}
+
+func runGate(t *testing.T, jobs, notes string, publish bool, want string, args ...string) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"jobs":  jobs,
+		"notes": notes,
+		"gh": `#!/bin/sh
 case "$2" in
 repos/alice/app/actions/runs/9/jobs) cat "${0%/*}/jobs" ;;
 repos/alice/app/check-runs/42/annotations) cat "${0%/*}/notes" ;;
 *) echo "unexpected call: $*" >&2; exit 1 ;;
 esac
 `,
-			} {
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
-			cmd := exec.Command("sh", filepath.Join("..", "..", "scripts", "macos-gate.sh"), "alice/app", "9")
-			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-			out, err := cmd.CombinedOutput()
-			if (err == nil) != c.publish || !strings.Contains(string(out), c.want) {
-				t.Fatalf("publish = %v, want %v with %q; output:\n%s", err == nil, c.publish, c.want, out)
-			}
-		})
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("sh", append([]string{filepath.Join("..", "..", "scripts", "macos-gate.sh"), "alice/app", "9"}, args...)...)
+	cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if (err == nil) != publish || !strings.Contains(string(out), want) {
+		t.Fatalf("publish = %v, want %v with %q; output:\n%s", err == nil, publish, want, out)
 	}
 }
