@@ -463,7 +463,14 @@ type nodeRegisterConfig struct {
 	output       outputMode
 }
 
-func parseNodeRegisterArgs(args []string) (nodeRegisterConfig, error) {
+func registrationCapabilities(caps []string, goos string) []string {
+	if goos == domain.WindowsCapability && !slices.Contains(caps, domain.WindowsCapability) {
+		return slices.Concat(caps, []string{domain.WindowsCapability})
+	}
+	return caps
+}
+
+func parseNodeRegisterArgs(args []string, goos string) (nodeRegisterConfig, error) {
 	p := newOperatorOptions("node register")
 	id := p.String("id", "", "optional node ID (auto-generated when omitted)")
 	tokenHash := optional(p, "token-hash", "64-char lowercase hex SHA-256 digest of node token", func(raw string) (domain.Hash, error) {
@@ -481,7 +488,7 @@ func parseNodeRegisterArgs(args []string) (nodeRegisterConfig, error) {
 	}
 	reg := nodeRegistration{
 		ID: domain.ID(strings.TrimSpace(*id)), AcceptFrom: *accept, Repos: *repos, Runtimes: *runtimes,
-		Capabilities: *caps, QuotaSharing: domain.QuotaSharing(strings.TrimSpace(*quota)),
+		Capabilities: registrationCapabilities(*caps, goos), QuotaSharing: domain.QuotaSharing(strings.TrimSpace(*quota)),
 	}
 	if *tokenHash != nil {
 		reg.TokenHash = **tokenHash

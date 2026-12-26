@@ -2,11 +2,13 @@ package kernel
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -64,6 +66,45 @@ func TestPostMergeRegressionNoActionConfirms(t *testing.T) {
 
 // TestPostMergeRegressionRejectsFileFixForward proves file_fix_forward is removed: a post-merge
 // regression Ask only offers rerun_check and no_action, and never creates a follow-up item.
+func TestRevisedGoalDoesNotWaitOnPriorDeliveryRegression(t *testing.T) {
+	for _, state := range []domain.AskState{domain.AskOpen, domain.AskTimedOut} {
+		t.Run(string(state), func(t *testing.T) {
+			ff, d, _, ask := regressedPostMergeFixture(t)
+			ctx := t.Context()
+			if state == domain.AskTimedOut {
+				ff.clock.at = ask.Deadline.Add(time.Second)
+				check(t, ff.svc.Sweep(ctx))
+				equal(t, "question timed out", unwrap(ff.svc.Ask(ctx, ask.ID))(t).State, state)
+				d = ff.dossier(d.ID)
+			}
+			before := unwrap(ff.db.tx.ProbeResults(ctx, d.ID))(t)
+			ff.svc.(*service).steering = steer.New(ff.ids)
+			result := unwrap(ff.svc.ApplySteer(ctx, owner, steer.Request{
+				DossierID: d.ID, BaseRev: &d.Rev, Scope: domain.SteerGoalAcceptance, Kind: domain.SteerStateMutating,
+				Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Fix the failure in the merged delivery"}},
+			}))(t)
+			equal(t, "new goal applied", result.Outcome, steer.Applied)
+			next := ff.dossier(d.ID)
+			equal(t, "new intent revision", next.Intent.Rev, d.Intent.Rev+1)
+			equal(t, "checks carried forward", slices.Equal(next.Intent.Acceptance, d.Intent.Acceptance), true)
+			old := unwrap(ff.svc.Ask(ctx, ask.ID))(t)
+			equal(t, "old question withdrawn", old.State, domain.AskWithdrawn)
+			equal(t, "failure evidence retained", slices.EqualFunc(unwrap(ff.db.tx.ProbeResults(ctx, d.ID))(t), before,
+				func(a, b domain.ProbeResult) bool { return a.ID == b.ID && a.Result == b.Result }), true)
+			rows := unwrap(ff.svc.Audit(ctx, store.AuditFilter{EntityID: &ask.ID, Kinds: []domain.EventKind{domain.EventAskWithdrawn}}))(t)
+			equal(t, "one withdrawal recorded", len(rows), 1)
+			equal(t, "withdrawal reason", rows[0].Detail.ReasonCode, "obsolete")
+
+			check(t, ff.svc.Sweep(ctx))
+			lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+			if lease.Run == nil || lease.Run.Role != domain.RunWorker {
+				t.Fatalf("lease after goal revision = %+v, want a worker run", lease.Run)
+			}
+			equal(t, "worker intent revision", lease.Run.IntentRev, next.Intent.Rev)
+		})
+	}
+}
+
 func TestPostMergeRegressionRejectsFileFixForward(t *testing.T) {
 	ff, _, _, ask := regressedPostMergeFixture(t)
 	ctx := ff.t.Context()

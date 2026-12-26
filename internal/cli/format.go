@@ -451,7 +451,7 @@ func routingWaitText(w *domain.DossierWait) string {
 		return text
 	}
 	if strings.HasPrefix(token, "waiting for ") || token == "no machine online" || strings.HasPrefix(token, dispatch.RepoWaitPrefix) || strings.HasPrefix(token, dispatch.VendorWaitPrefix) ||
-		strings.HasPrefix(token, kernel.CapabilityWaitPrefix) || token == kernel.NoModelWait ||
+		strings.HasPrefix(token, kernel.CapabilityWaitPrefix) || strings.HasPrefix(token, kernel.WindowsWaitPrefix) || token == kernel.NoModelWait ||
 		token == domain.ApprovalWait || strings.Contains(token, " does not know the model ") || strings.Contains(token, " reads quota for ") {
 		return token
 	}

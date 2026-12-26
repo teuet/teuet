@@ -344,6 +344,7 @@ func fleetRuntimes(nodes []domain.Node, pools []domain.PoolSnapshot) map[string]
 		names[p.Runtime] = true
 	}
 	delete(names, "")
+	delete(names, domain.WindowsCapability)
 	return names
 }
 
@@ -357,7 +358,7 @@ func checkingPreference(d domain.Dossier, nodes []domain.Node, room map[domain.I
 	entries := routingEntries(d.RequiredCapabilities)
 	for _, e := range entries {
 		if e.Prefer && slices.ContainsFunc(nodes, func(n domain.Node) bool {
-			return checking(n.ID, e.Runtime) && nodeAcceptsDossier(n, &d, e.Runtime) &&
+			return checking(n.ID, e.Runtime) && nodeAcceptsDossier(n, &d, e.Runtime) && matchesWindows(n, entries, domain.RunWorker) &&
 				!slices.ContainsFunc(entries, func(m domain.RoutingEntry) bool { return m.Machine != "" && m.Machine != n.ID })
 		}) {
 			return e.Runtime
@@ -409,11 +410,14 @@ func namedModelArm(arm armCandidate, model string, target int, desired, workTags
 }
 
 func armHasCapabilities(arm armCandidate, entries []domain.RoutingEntry, role domain.RunRole, rebase bool, fleetRuntimes map[string]bool) bool {
+	if !matchesWindows(arm.node, entries, role) {
+		return false
+	}
 	for _, e := range entries {
 		if e.Machine != "" && role == domain.RunWorker && arm.node.ID != e.Machine {
 			return false
 		}
-		if e.Plain() && !fleetRuntimes[e.Runtime] && !slices.Contains(arm.node.Capabilities, e.Runtime) {
+		if e.Plain() && e.Runtime != domain.WindowsCapability && !fleetRuntimes[e.Runtime] && !slices.Contains(arm.node.Capabilities, e.Runtime) {
 			return false
 		}
 	}
@@ -428,12 +432,28 @@ func armHasCapabilities(arm armCandidate, entries []domain.RoutingEntry, role do
 		})
 }
 
-// RunForbidden reports whether the dossier's routing entries no longer allow a leased model
+func matchesWindows(node domain.Node, entries []domain.RoutingEntry, role domain.RunRole) bool {
+	if !role.UsesWindowsCapability() {
+		return true
+	}
+	required := slices.ContainsFunc(entries, func(e domain.RoutingEntry) bool {
+		return e.Plain() && e.Runtime == domain.WindowsCapability
+	})
+	return required == slices.Contains(node.Capabilities, domain.WindowsCapability)
+}
+
+// RunForbidden reports whether the dossier's routing entries no longer allow a leased
 // run, so a routing steer can replace it. A queued run is routed when a node asks for it.
 func RunForbidden(d domain.Dossier, run domain.Run, nodes []domain.Node, pools []domain.PoolSnapshot) bool {
 	fleet := fleetRuntimes(nodes, pools)
 	entries := routingEntries(d.RequiredCapabilities)
 	_, named := namedWorkerModel(entries, run.Role)
+	if run.LeaseEpoch > 0 && run.NodeID != "" && run.Role.UsesWindowsCapability() {
+		if i := slices.IndexFunc(nodes, func(node domain.Node) bool { return node.ID == run.NodeID }); i >= 0 &&
+			!matchesWindows(nodes[i], entries, run.Role) {
+			return true
+		}
+	}
 	return run.LeaseEpoch > 0 &&
 		(!entriesAllow(entries, run.Role, run.Runtime, modelName(run.Model), fleet) ||
 			named == "" && run.Role == domain.RunWorker && d.MinModelTier != nil && run.ModelTier != nil &&

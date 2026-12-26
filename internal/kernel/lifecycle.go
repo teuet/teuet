@@ -42,6 +42,10 @@ func (c command) deliverObserved(d domain.Dossier, link domain.ArtifactLink) (do
 	if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev && d.Delivery.ArtifactSHA256 == link.ArtifactSHA256 {
 		return d, nil
 	}
+	match, err := c.observedInRepository(link, d.RepoTargets[0].RepoID)
+	if err != nil || !match {
+		return d, err
+	}
 	ready, err := c.readyForDelivery(d)
 	if err != nil {
 		return domain.Dossier{}, err
@@ -136,7 +140,7 @@ func (c command) continueUnread(d domain.Dossier) (domain.Dossier, error) {
 	if err := c.revokeRunsWhere(d.ID, unreadMessage, func(run domain.Run) bool { return run.Kind == domain.KindShadow }); err != nil {
 		return d, err
 	}
-	if err := c.withdrawMergeAsks(d.ID); err != nil {
+	if err := c.withdrawSupersededAsks(d.ID); err != nil {
 		return d, err
 	}
 	if d, err = c.setState(d, domain.DossierRunning, unreadMessage); err != nil {
@@ -244,6 +248,11 @@ func (c command) reconcile(d domain.Dossier, reactivated bool) (domain.Dossier, 
 	return c.evaluateAcceptance(d, "")
 }
 
+func (c command) observedInRepository(link domain.ArtifactLink, repoID domain.ID) (bool, error) {
+	observation, err := c.tx.Observation(c.ctx, *link.ObservationID)
+	return observation.RepoID == repoID, err
+}
+
 // Select a pending observation by link-event order. In particular, a dependency
 // change or a sweep must not redeliver the same commit after T5.
 func (c command) pendingObservation(d domain.Dossier) (*domain.ArtifactLink, error) {
@@ -276,9 +285,17 @@ func (c command) pendingObservation(d domain.Dossier) (*domain.ArtifactLink, err
 			break
 		}
 		if link, ok := byID[row.EntityID]; row.Kind == domain.EventArtifactLinked && ok {
-			if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || d.Delivery.ArtifactSHA256 != link.ArtifactSHA256 {
-				return &link, nil
+			match, err := c.observedInRepository(link, d.RepoTargets[0].RepoID)
+			if err != nil {
+				return nil, err
 			}
+			if !match {
+				continue
+			}
+			if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev && d.Delivery.ArtifactSHA256 == link.ArtifactSHA256 {
+				break
+			}
+			return &link, nil
 		}
 	}
 	return nil, nil
@@ -710,7 +727,7 @@ func (c *steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossi
 		if err := c.revokeRunList(plan.revokeRuns, plan.revokeReason); err != nil {
 			return domain.Dossier{}, err
 		}
-		if err := c.withdrawMergeAsks(d.ID); err != nil {
+		if err := c.withdrawSupersededAsks(d.ID); err != nil {
 			return domain.Dossier{}, err
 		}
 		saved, err := c.save(d, plan.next, domain.EventIntentRevised, detail)

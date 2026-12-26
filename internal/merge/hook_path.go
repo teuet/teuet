@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -50,8 +51,8 @@ while IFS= read -r entry; do
 done <<EOF
 $entries
 EOF
-case "$dir" in
-    /*|'') ;;
+` + normalizeHookDirectory + `case "$dir" in
+    ` + hookAbsolutePattern + `|'') ;;
     *) dir="./$dir" ;;
 esac
 hook="$dir/${0##*/}"
@@ -91,7 +92,7 @@ func RepositoryHooksInForce(ctx context.Context, root string) (path string, mana
 	}
 	defaultDir := filepath.Join(common, "hooks")
 	if filepath.IsAbs(path) {
-		return path, path == defaultDir || path == filepath.Join(common, "teuet-hooks"), nil
+		return path, samePath(path, defaultDir) || samePath(path, filepath.ToSlash(filepath.Join(common, "teuet-hooks"))), nil
 	}
 	root, err = filepath.Abs(root)
 	if err != nil {
@@ -102,7 +103,7 @@ func RepositoryHooksInForce(ctx context.Context, root string) (path string, mana
 		return path, false, err
 	}
 	relativeDefault, err := filepath.Rel(root, defaultDir)
-	return path, path == relativeDefault, err
+	return path, samePath(path, relativeDefault), err
 }
 
 // ProtectRepository installs and verifies protection using the user's Git configuration.
@@ -118,9 +119,6 @@ func CheckRepositoryProtection(ctx context.Context, root string) error {
 }
 
 func repositoryProtection(ctx context.Context, root string, install bool) (common, dir string, err error) {
-	if err := repositoryProtectionSupported(); err != nil {
-		return "", "", fmt.Errorf("%w: %w", ErrUnprotectedRepository, err)
-	}
 	defer func() {
 		if err != nil && ctx.Err() == nil {
 			err = fmt.Errorf("%w: %w; repair with `teuet repo add --path %s`", ErrUnprotectedRepository, err, hookQuote(root))
@@ -209,7 +207,7 @@ func configureRepositoryHooks(ctx context.Context, root, common string, install 
 		return "", err
 	}
 	defaultDir := filepath.Join(common, "hooks")
-	managed := filepath.Join(common, "teuet-hooks")
+	managed := filepath.ToSlash(filepath.Join(common, "teuet-hooks"))
 	var local, inherited, saved *hookConfig
 	var worktreeConfig, updateInstead bool
 	for _, cfg := range config {
@@ -244,7 +242,7 @@ func configureRepositoryHooks(ctx context.Context, root, common string, install 
 
 	original := inherited
 	if local != nil {
-		if local.value != managed {
+		if !samePath(local.value, managed) {
 			original = local
 		} else if saved != nil {
 			original = saved
@@ -265,7 +263,7 @@ func configureRepositoryHooks(ctx context.Context, root, common string, install 
 					return "", err
 				}
 			}
-			if !ok || path == root || path == common {
+			if !ok || samePath(path, root) || samePath(path, common) {
 				continue
 			}
 			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
@@ -317,7 +315,7 @@ func configureRepositoryHooks(ctx context.Context, root, common string, install 
 				path = checkout + "/" + path
 			}
 			resolved, _ := filepath.EvalSymlinks(path)
-			if filepath.Clean(path) == managed || resolved == managed {
+			if samePath(path, managed) || resolved != "" && samePath(resolved, managed) {
 				return "", fmt.Errorf("user core.hooksPath %q points back to %s; select a different path with `git config --local core.hooksPath <directory>`", original.value, managed)
 			}
 			dirs[path] = true
@@ -334,7 +332,7 @@ func configureRepositoryHooks(ctx context.Context, root, common string, install 
 			return "", err
 		}
 	}
-	if local != nil && local.value == managed {
+	if local != nil && samePath(local.value, managed) {
 		return managed, nil
 	}
 	if local != nil && (saved == nil || local.value != saved.value) {
@@ -353,7 +351,7 @@ func inCommonConfig(origin, root, common string) bool {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(root, path)
 	}
-	return filepath.Clean(path) == filepath.Join(common, "config")
+	return samePath(path, filepath.Join(common, "config"))
 }
 
 func worktreeHookError(cfg hookConfig) error {
@@ -397,7 +395,7 @@ func installForwarders(dir string) error {
 		if err != nil {
 			return err
 		}
-		if string(data) == body && info.Mode()&0o100 != 0 {
+		if string(data) == body && hookExecutable(info) {
 			delete(bodies, name)
 		}
 	}
@@ -460,7 +458,7 @@ func restoreLegacyHook(path string) error {
 			return uncertain
 		}
 		if !ownHook(data) {
-			return os.Rename(backup, path)
+			return cas.RetrySharing(func() error { return os.Rename(backup, path) })
 		}
 		if err := os.Remove(backup); err != nil {
 			return err

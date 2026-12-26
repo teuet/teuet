@@ -1,2 +1,5 @@
 # Preserve changelog entries from parallel changes.
 CHANGELOG.md merge=union
+
+# Runtime fixtures are read by Git for Windows sh.
+plugins/runtime/**/testdata/*.sh text eol=lf

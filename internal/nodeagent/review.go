@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -88,7 +89,7 @@ func (a *agent) prepareReview(ctx context.Context, run domain.Run, reviews []rev
 		}
 		if workspace != "" {
 			dir := filepath.Join(workspace, r.dir)
-			if err := os.Rename(wt.Path, dir); err != nil {
+			if err := cas.RetrySharing(func() error { return os.Rename(wt.Path, dir) }); err != nil {
 				return Worktree{}, "", fmt.Errorf("prepare workspace: %w", err)
 			}
 			wt.Path = dir

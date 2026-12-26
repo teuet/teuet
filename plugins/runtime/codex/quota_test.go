@@ -8,13 +8,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 // Captured account/rateLimits/read response from the installed CLI. The replay
@@ -131,7 +131,11 @@ IFS= read -r line && [ "$line" = '{"id":1,"method":"initialize","params":{"clien
 printf '%s\n' '{"method":"server/notice","params":{}}' '{"id":1,"result":{}}'
 IFS= read -r line && [ "$line" = '{"method":"initialized"}' ] || fail "$line"
 IFS= read -r line && [ "$line" = '{"id":2,"method":"account/rateLimits/read"}' ] || fail "$line"
-printf '%s\n' "$$" > "$TEST_PID"
+if [ -r "/proc/$$/winpid" ]; then
+  cat "/proc/$$/winpid" > "$TEST_PID"
+else
+  printf '%s\n' "$$" > "$TEST_PID"
+fi
 if [ "$TEST_MODE" = stall ]; then
   exec sleep 60
 fi
@@ -177,12 +181,7 @@ func assertCodexQuotaProcessReaped(t *testing.T, pidText string) {
 	if err != nil || pid <= 0 {
 		t.Fatalf("invalid fake Codex PID %q", pidText)
 	}
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer proc.Release()
-	if err := proc.Signal(syscall.Signal(0)); !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("fake Codex PID %d was not reaped: %v", pid, err)
+	if !testutil.ProcessGone(pid) {
+		t.Fatalf("fake Codex PID %d was not reaped", pid)
 	}
 }

@@ -1352,7 +1352,7 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 	}
 	entry, mark := plugin.NewMark(os.Environ())
 	defer a.recordActiveRun(run, dir, mark)()
-	defer endRun(dir, run.ID, mark)
+	defer func() { receipt.WorktreePath = filepath.ToSlash(receipt.WorktreePath) }()
 	ctx = merge.WithMark(merge.WithTempDir(ctx, filepath.Join(shortRunDir(dir), runTempName)), entry)
 	switch run.Role {
 	case domain.RunWorker:
@@ -1598,13 +1598,9 @@ func (a *agent) recordAdapterRun(rt plugin.Runtime, run domain.Run) func() {
 // runs`/`teuet node attach` (dossier id-SIDWNWIYLIMY7PIE2QH4MKX4NZ), for as long as
 // this node is executing it. Unlike recordAdapterRun/registryRow (crash recovery
 // only, gated on reading the adapter's OS process identity), this is recorded for
-// every run whenever the registry is enabled, since it exists purely for display and
-// does not depend on process introspection. The returned func removes the row again;
-// call it once the run has ended so attach and `node runs` can tell.
+// every run whenever the registry is enabled. The returned function ends the run
+// and removes its row once the directory has been cleaned.
 func (a *agent) recordActiveRun(run domain.Run, tempDir, mark string) func() {
-	if a.activeRuns == nil {
-		return func() {}
-	}
 	var dossierID domain.ID
 	if run.DossierID != nil {
 		dossierID = *run.DossierID
@@ -1617,12 +1613,10 @@ func (a *agent) recordActiveRun(run domain.Run, tempDir, mark string) func() {
 	}
 	row := ActiveRun{
 		RunID: run.ID, DossierID: dossierID, Role: string(run.Role), Runtime: run.Runtime, LeasedAt: leasedAt,
-		NodePID: nodePID, NodeStartTime: nodeStart, TempDir: tempDir, Mark: mark,
+		NodePID: nodePID, NodeStartTime: nodeStart, TempDir: filepath.ToSlash(tempDir), Mark: mark,
 	}
-	if err := a.activeRuns.record(row); err != nil {
-		return func() {}
-	}
-	return func() { _ = a.activeRuns.forget(run.ID) }
+	_ = a.activeRuns.record(row)
+	return func() { a.cleanEndedRun(row) }
 }
 
 // runtimeCause is why the runtime did not do what it was asked: what it reported, else err.
@@ -1682,6 +1676,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	if rt == nil {
 		return refusedRuntime(run.Runtime, a.cfg.NodeID)
 	}
+	ctx = workspaceContext(ctx, spec)
 	isShadow := run.Kind == domain.KindShadow
 	liveReview := run.Role == domain.RunReviewer && !isShadow
 	readOnly := run.Role != domain.RunWorker || isShadow
@@ -2712,24 +2707,15 @@ func stageCASBytes(casRoot string, digest domain.Hash, data []byte) error {
 		return err
 	}
 	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
+	defer cas.RetrySharing(func() error { return os.Remove(tmpName) })
+	err = errors.Join(tmp.Chmod(0o600), cas.RestrictAccess(tmpName))
+	if err == nil {
+		_, err = tmp.Write(data)
+	}
+	if err := errors.Join(err, tmp.Close()); err != nil {
 		return err
 	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Chmod(tmpName, 0o600); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, dst); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
+	return cas.RetrySharing(func() error { return os.Rename(tmpName, dst) })
 }
 
 // verifyBriefPayload is the structured JSON brief accepted by RunVerifier leases.
@@ -4395,6 +4381,7 @@ func (a *agent) pullLease(ctx context.Context, req kernel.PullLeaseRequest) (ker
 
 // reclaimWorktrees removes worktrees of dossiers the kernel reports terminal, sparing runs this node still leases.
 func (a *agent) reclaimWorktrees(ctx context.Context) error {
+	a.sweepEndedRuns()
 	m, ok := a.worktrees.(*gitWorktreeManager)
 	lister, listed := a.client.(TerminalDossierLister)
 	if !ok || !listed || m.baseDir == "" {

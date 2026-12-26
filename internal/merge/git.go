@@ -127,7 +127,7 @@ func gitCommand(ctx context.Context, dir string, env []string, args ...string) *
 }
 
 func localGitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
-	fullArgs := append([]string{"--no-pager", "-C", dir}, args...)
+	fullArgs := append(gitDirectoryArgs(dir), args...)
 	cmd := exec.CommandContext(ctx, "git", fullArgs...)
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		return strings.HasPrefix(entry, "GIT_") || strings.HasPrefix(entry, "TEUET_REF_PERMIT=") ||
@@ -164,7 +164,7 @@ func WithMark(ctx context.Context, entry string) context.Context {
 func CommandEnv(ctx context.Context) []string {
 	var env []string
 	if dir := TempDir(ctx); dir != "" {
-		env = append(env, "TMPDIR="+dir, "GOTMPDIR="+dir)
+		env = append(env, tempEnv(dir)...)
 	}
 	if entry, _ := ctx.Value(markKey{}).(string); entry != "" {
 		env = append(env, entry)

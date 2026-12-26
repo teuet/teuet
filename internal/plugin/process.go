@@ -33,39 +33,49 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 func (b *boundedBuffer) String() string { return b.buf.String() }
 
 type process struct {
-	cmd  *exec.Cmd
-	done chan struct{}
-	err  error
+	group *processGroup
+	done  chan struct{}
+	code  int
+	err   error
 }
 
 // detachedCommand prepares a command in a process group of its own. When env carries the mark of a
 // run, the command gets its own part of it for endLeft.
 func detachedCommand(dir string, env []string, name string, args ...string) *exec.Cmd {
-	cmd := exec.Command(name, args...)
+	cmd := platformCommand(env, name, args...)
+	env = cmd.Env
 	if len(marksIn(env)) > 0 {
 		entry, _ := NewMark(env)
 		env = append(slices.Clip(env), entry)
 		cmd.WaitDelay = outputGrace
 	}
 	cmd.Dir, cmd.Env = dir, env
-	configureDetachedProcess(cmd)
 	return cmd
 }
 
 func startProcess(cmd *exec.Cmd) (*process, error) {
-	if err := startDetachedProcess(cmd); err != nil {
+	group, err := startDetachedProcess(cmd)
+	if err != nil {
 		return nil, err
 	}
-	deprioritizeProcess(cmd)
-	p := &process{cmd: cmd, done: make(chan struct{})}
+	p := &process{group: group, done: make(chan struct{}), code: -1}
 	go func() {
-		if p.err = cmd.Wait(); errors.Is(p.err, exec.ErrWaitDelay) {
+		p.code, p.err = group.wait()
+		if errors.Is(p.err, exec.ErrWaitDelay) {
 			p.err = nil // the command succeeded; only what it left held its output
 		}
-		endLeft(cmd)
 		close(p.done)
 	}()
 	return p, nil
+}
+
+// commandInput creates a pipe whose child end can be closed directly after starting.
+func commandInput(cmd *exec.Cmd) (reader, writer *os.File, err error) {
+	reader, writer, err = os.Pipe()
+	if err == nil {
+		cmd.Stdin = reader
+	}
+	return
 }
 
 // startWithOutput pipes stdout so the caller can drain buffered lines after Wait returns.
@@ -91,10 +101,7 @@ func (p *process) watch(ctx context.Context) func() {
 		defer close(done)
 		select {
 		case <-ctx.Done():
-			if terminateProcessGroup(p.cmd) {
-				time.Sleep(250 * time.Millisecond)
-			}
-			killProcessGroup(p.cmd)
+			p.stop()
 		case <-stop:
 		}
 	}()
@@ -104,16 +111,21 @@ func (p *process) watch(ctx context.Context) func() {
 	}
 }
 
+const terminationGrace = 250 * time.Millisecond
+
+func (p *process) stop() {
+	if p.group.terminate() {
+		time.Sleep(terminationGrace)
+	}
+	p.group.kill()
+}
+
 func (p *process) wait(ctx context.Context) (int, error) {
 	<-p.done
-	code := -1
-	if p.cmd.ProcessState != nil {
-		code = p.cmd.ProcessState.ExitCode()
-	}
 	if err := ctx.Err(); err != nil {
-		return code, err
+		return p.code, err
 	}
-	return code, p.err
+	return p.code, p.err
 }
 
 // RunCommandResult holds the captured output and exit code of a detached subprocess.
@@ -128,8 +140,11 @@ func RunDetachedCommand(ctx context.Context, dir string, env []string, stdinByte
 	return runDetachedCommand(ctx, dir, env, stdinBytes, maxOutputBytes, nil, name, args...)
 }
 
-// ErrShellUnsupported is returned before any command check is started on Windows.
-var ErrShellUnsupported = errors.New("shell checks are not yet supported on Windows")
+// ErrShellUnsupported reports that the shell required for a command check is missing.
+var ErrShellUnsupported = errors.New("install Git for Windows to run shell checks")
+
+// ShellPath finds the shell used for checks in the node environment.
+func ShellPath() (string, error) { return shellPath(nil) }
 
 // RunShellCommand runs a check specification through the platform shell.
 func RunShellCommand(ctx context.Context, dir string, env []string, maxOutputBytes int, spec string) (RunCommandResult, error) {
@@ -152,7 +167,7 @@ func runDetachedCommand(ctx context.Context, dir string, env []string, stdinByte
 	}
 	defer p.watch(ctx)()
 	code, err := p.wait(ctx)
-	return RunCommandResult{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: code}, err
+	return RunCommandResult{Stdout: commandOutput(stdout.String()), Stderr: commandOutput(stderr.String()), ExitCode: code}, err
 }
 
 // ExchangeDetachedCommand supports request/reply protocols that interleave writes and
@@ -162,33 +177,30 @@ func ExchangeDetachedCommand(ctx context.Context, dir string, env []string, exch
 		return err
 	}
 	cmd := detachedCommand(dir, slices.Concat(env, merge.CommandEnv(ctx)), name, args...)
-	stdin, err := cmd.StdinPipe()
+	in, stdin, err := commandInput(cmd)
 	if err != nil {
 		return err
 	}
+	defer in.Close()
 	defer stdin.Close()
-	stdout, err := cmd.StdoutPipe()
+	p, stdout, err := startWithOutput(cmd)
 	if err != nil {
 		return err
 	}
+	_ = in.Close()
 	defer stdout.Close()
-	if err := startDetachedProcess(cmd); err != nil {
-		return err
-	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	stopped := make(chan struct{})
 	context.AfterFunc(ctx, func() {
-		killProcessGroup(cmd)
-		_ = stdin.Close()
+		p.group.abortExchange(stdin)
 		_ = stdout.Close()
 		close(stopped)
 	})
 	defer func() {
 		cancel()
 		<-stopped
-		_ = cmd.Wait()
-		endLeft(cmd)
+		<-p.done
 	}()
 	err = exchange(stdin, stdout)
 	if ctx.Err() != nil {
@@ -213,13 +225,13 @@ func StreamDetachedCommand(ctx context.Context, dir string, env []string, stdinB
 	defer p.watch(ctx)()
 	readErr := readLines(stdout, onLine)
 	if readErr != nil {
-		killProcessGroup(p.cmd)
+		p.group.kill()
 	}
 	code, err := p.wait(ctx)
 	if ctx.Err() == nil && readErr != nil {
 		err = readErr
 	}
-	return buf.String(), code, err
+	return commandOutput(buf.String()), code, err
 }
 
 func readLines(src io.Reader, onLine func([]byte) error) error {

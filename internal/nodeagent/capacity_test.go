@@ -411,7 +411,7 @@ func TestLeasesRenewWhileRootScanStalls(t *testing.T) {
 			Machine:    machine,
 		}, client, host, nil, nil, nil, wallClock{}).(*agent)
 		scans := 0
-		releaseScan := make(chan struct{})
+		releaseScan := make(chan struct{}, 1)
 		scanStopped := make(chan struct{})
 		ag.inspectRootUsage = func(ctx context.Context, _ ...string) RootReport {
 			scans++
@@ -489,9 +489,8 @@ func TestLeasesRenewWhileRootScanStalls(t *testing.T) {
 		}
 
 		// Finish the first scan and let the second block. The first result stays visible.
-		close(releaseScan)
+		releaseScan <- struct{}{}
 		synctest.Wait()
-		releaseScan = nil
 		holdMachine.Store(true)
 		defer func() {
 			if holdMachine.Load() {

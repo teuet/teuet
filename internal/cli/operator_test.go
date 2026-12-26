@@ -1181,6 +1181,7 @@ func (r *routeRace) ApplySteer(_ context.Context, _ domain.Principal, req steer.
 	r.bases = append(r.bases, *req.BaseRev)
 	if len(r.bases) == 1 {
 		r.current.Rev++
+		r.current.WaitingOn = domain.WaitNode
 		if r.routingChanged {
 			r.current.RequiredCapabilities = []string{"bob"}
 		}
@@ -1195,11 +1196,11 @@ func (r *routeRace) ApplySteer(_ context.Context, _ domain.Principal, req steer.
 
 func TestRouteChecksRoutingBeforeRetry(t *testing.T) {
 	for _, changed := range []bool{false, true} {
-		op, err := parseOperator(strings.Fields("route d-1 codex/gpt-6.2-sol --tier high --now --json"))
+		op, err := parseOperator(strings.Fields("route d-1 -- git windows"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		l0 := &routeRace{current: domain.Dossier{ID: "d-1", Rev: 2}, routingChanged: changed}
+		l0 := &routeRace{current: domain.Dossier{ID: "d-1", Rev: 2, RequiredCapabilities: []string{"git"}}, routingChanged: changed}
 		out, err := op.run(t.Context(), &operator{l0: l0, actor: testActor}, "")
 		if err != nil {
 			t.Fatal(err)
@@ -1209,7 +1210,7 @@ func TestRouteChecksRoutingBeforeRetry(t *testing.T) {
 			if !reflect.DeepEqual(l0.bases, []domain.Revision{2}) || result.Outcome != steer.Stale || !strings.Contains(out.text, "bob") {
 				t.Fatalf("routing changed: revisions %v, result %s", l0.bases, out.text)
 			}
-		} else if !reflect.DeepEqual(l0.bases, []domain.Revision{2, 3}) || result.Outcome != steer.Applied || !strings.Contains(out.text, "codex/gpt-6.2-sol") {
+		} else if !reflect.DeepEqual(l0.bases, []domain.Revision{2, 3}) || result.Outcome != steer.Applied || !reflect.DeepEqual(l0.current.RequiredCapabilities, []string{"git", "windows"}) {
 			t.Fatalf("routing stayed: revisions %v, result %s", l0.bases, out.text)
 		}
 	}

@@ -48,6 +48,11 @@ func (p processor) Ingest(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 		entry, _ := repo.Target(ref)
 		return entry.PublishTo != ""
 	})
+	tipOIDs := make(map[string]string, len(tips))
+	for _, tip := range tips {
+		tipOIDs[tip.Ref] = tip.OID
+	}
+	var links, tipLinks []domain.ArtifactLink
 	changed := suspended
 	for i, commit := range commits {
 		if err := validateCommit(commit); err != nil {
@@ -63,11 +68,43 @@ func (p processor) Ingest(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 			}
 			continue
 		}
-		added, err := p.ingestCommit(ctx, tx, lifecycle, repo.ID, tips, bindings, commit, actor, now)
+		added, link, err := p.ingestCommit(ctx, tx, repo.ID, tips, bindings, commit, actor, now)
 		if err != nil {
 			return err
 		}
 		changed = changed || added
+		if link == nil {
+			continue
+		}
+		if slices.ContainsFunc(commit.CandidateRefs, func(ref string) bool {
+			binding := bindings[ref]
+			return tipOIDs[ref] == commit.OID && binding.DossierID == link.DossierID && binding.IntentRev == link.IntentRev
+		}) {
+			tipLinks = append(tipLinks, *link)
+		} else {
+			links = append(links, *link)
+		}
+	}
+
+	// Record eligible tips last so pending delivery uses the same order.
+	links = append(links, tipLinks...)
+	lastLink := make(map[domain.ID]domain.ID)
+	for _, link := range links {
+		event := p.event(actor, now, domain.EventArtifactLinked, domain.EntityLink, link.ID)
+		event.DossierID = &link.DossierID
+		event.Detail.RelatedIDs = []domain.ID{*link.ObservationID}
+		event.Detail.ArtifactHashes = []domain.Hash{link.ArtifactSHA256}
+		if err := tx.InsertArtifactLink(ctx, link, event); err != nil {
+			return err
+		}
+		lastLink[link.DossierID] = link.ID
+	}
+	for _, link := range links {
+		if lastLink[link.DossierID] == link.ID {
+			if err := lifecycle.TryDeliverObserved(ctx, tx, actor, link, now); err != nil {
+				return err
+			}
+		}
 	}
 
 	// Refresh scan freshness on a successful scan, including scans that found
@@ -196,29 +233,29 @@ func validateCommit(commit observer.Commit) error {
 	return nil
 }
 
-func (p processor) ingestCommit(ctx context.Context, tx store.Tx, lifecycle Lifecycle, repoID domain.ID, tips []domain.GitTip, bindings map[string]domain.RefBinding, commit observer.Commit, actor domain.Principal, now time.Time) (bool, error) {
+func (p processor) ingestCommit(ctx context.Context, tx store.Tx, repoID domain.ID, tips []domain.GitTip, bindings map[string]domain.RefBinding, commit observer.Commit, actor domain.Principal, now time.Time) (bool, *domain.ArtifactLink, error) {
 	artifact := commit.Artifact
 	observation, err := tx.ObservationByKey(ctx, repoID, commit.OID)
 	if err == nil {
 		if observation.ArtifactSHA256 != artifact.SHA256 {
-			return false, fmt.Errorf("observation evidence differs from first sighting: %w", store.ErrConflict)
+			return false, nil, fmt.Errorf("observation evidence differs from first sighting: %w", store.ErrConflict)
 		}
 		existing, err := tx.Artifact(ctx, artifact.SHA256)
 		if err == nil && existing != artifact {
-			return false, fmt.Errorf("artifact metadata differs from first sighting: %w", store.ErrConflict)
+			return false, nil, fmt.Errorf("artifact metadata differs from first sighting: %w", store.ErrConflict)
 		}
-		return false, err
+		return false, nil, err
 	}
 	if !errors.Is(err, store.ErrNotFound) {
-		return false, err
+		return false, nil, err
 	}
 
-	dossier, err := eligibleDossier(ctx, tx, bindings, commit)
+	dossier, err := eligibleDossier(ctx, tx, repoID, bindings, commit)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if err := p.recordArtifact(ctx, tx, artifact, actor, now); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	ref := commit.Ref
 	if ref == "" {
@@ -246,15 +283,18 @@ func (p processor) ingestCommit(ctx context.Context, tx store.Tx, lifecycle Life
 		event.Detail.ReasonCode = "fleet_branch"
 	}
 	if err := tx.InsertObservation(ctx, observation, event); err != nil {
-		return false, err
+		return false, nil, err
 	}
-	if dossier != nil {
-		return true, p.link(ctx, tx, lifecycle, *dossier, observation, actor, now)
+	if dossier == nil {
+		return true, nil, nil
 	}
-	return true, nil
+	return true, &domain.ArtifactLink{
+		ID: p.ids.NewID(), ArtifactSHA256: observation.ArtifactSHA256, DossierID: dossier.ID,
+		IntentRev: dossier.Intent.Rev, ObservationID: &observation.ID, LinkedAt: now,
+	}, nil
 }
 
-func eligibleDossier(ctx context.Context, tx store.Tx, bindings map[string]domain.RefBinding, commit observer.Commit) (*domain.Dossier, error) {
+func eligibleDossier(ctx context.Context, tx store.Tx, repoID domain.ID, bindings map[string]domain.RefBinding, commit observer.Commit) (*domain.Dossier, error) {
 	var target *domain.Dossier
 	for _, ref := range commit.CandidateRefs {
 		binding, ok := bindings[ref]
@@ -272,6 +312,9 @@ func eligibleDossier(ctx context.Context, tx store.Tx, bindings map[string]domai
 			return nil, err
 		}
 		if domain.TerminalState(dossier.State) || dossier.Intent.Rev != binding.IntentRev {
+			continue
+		}
+		if !slices.ContainsFunc(dossier.RepoTargets, func(target domain.RepoTarget) bool { return target.RepoID == repoID }) {
 			continue
 		}
 		if target != nil {
@@ -295,19 +338,4 @@ func (p processor) recordArtifact(ctx context.Context, tx store.Tx, artifact dom
 	}
 	event := p.event(actor, now, domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(artifact.SHA256))
 	return tx.InsertArtifact(ctx, artifact, event)
-}
-
-func (p processor) link(ctx context.Context, tx store.Tx, lifecycle Lifecycle, dossier domain.Dossier, observation domain.Observation, actor domain.Principal, now time.Time) error {
-	link := domain.ArtifactLink{
-		ID: p.ids.NewID(), ArtifactSHA256: observation.ArtifactSHA256, DossierID: dossier.ID,
-		IntentRev: dossier.Intent.Rev, ObservationID: &observation.ID, LinkedAt: now,
-	}
-	event := p.event(actor, now, domain.EventArtifactLinked, domain.EntityLink, link.ID)
-	event.DossierID = &dossier.ID
-	event.Detail.RelatedIDs = []domain.ID{observation.ID}
-	event.Detail.ArtifactHashes = []domain.Hash{link.ArtifactSHA256}
-	if err := tx.InsertArtifactLink(ctx, link, event); err != nil {
-		return err
-	}
-	return lifecycle.TryDeliverObserved(ctx, tx, actor, link, now)
 }

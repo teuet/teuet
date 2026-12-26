@@ -14,6 +14,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil"
 	runtimecli "github.com/teuet/teuet/plugins/runtime/internal"
 )
 
@@ -462,7 +463,6 @@ func TestGrokAdapterWithFakeCLI(t *testing.T) {
 }
 
 func assertProcessGone(t *testing.T, pidFile string) {
-	requireUnixFixture(t)
 	t.Helper()
 	raw, err := os.ReadFile(pidFile)
 	if err != nil {
@@ -474,7 +474,7 @@ func assertProcessGone(t *testing.T, pidFile string) {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if fakeProcessGone(pid) {
+		if testutil.ProcessGone(pid) {
 			return
 		}
 		// A killed child that is not yet reaped by its new parent is a zombie.

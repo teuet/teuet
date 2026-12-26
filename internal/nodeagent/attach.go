@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -29,10 +30,11 @@ type ActiveRun struct {
 	// When the node was killed, its next start ends the processes with Mark and removes TempDir.
 	TempDir string `json:"temp_dir,omitempty"`
 	Mark    string `json:"mark,omitempty"`
+	Ended   bool   `json:"ended,omitempty"`
 }
 
 func activeRunAlive(r ActiveRun) bool {
-	return r.NodePID <= 0 || processIdentityAlive(r.NodePID, r.NodeStartTime)
+	return !r.Ended && (r.NodePID <= 0 || processIdentityAlive(r.NodePID, r.NodeStartTime))
 }
 
 // activeRunsFileName is the node-local record of runs this node is currently
@@ -98,6 +100,10 @@ func openRunStream(stateDir string, runID domain.ID) (*runStream, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := cas.RestrictAccess(path); err != nil {
+		f.Close()
+		return nil, err
+	}
 	return &runStream{f: f}, nil
 }
 
@@ -125,7 +131,7 @@ func removeRunStream(stateDir string, runID domain.ID) error {
 	if path == "" {
 		return nil
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if err := cas.RetrySharing(func() error { return os.Remove(path) }); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil

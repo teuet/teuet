@@ -2377,9 +2377,8 @@ func (c command) holdForMerge(id domain.ID, reason string) error {
 	return c.tell(domain.AskTopic(reason).Key(mergeStop(d)), d.Owner, message, d.ID)
 }
 
-// withdrawMergeAsks closes as obsolete the open questions about the merge or operation of the item:
-// a goal change gives it a new intent revision to try.
-func (c command) withdrawMergeAsks(id domain.ID) error {
+// withdrawSupersededAsks closes questions that belonged to the delivery being replaced.
+func (c command) withdrawSupersededAsks(id domain.ID) error {
 	asks, err := c.tx.Asks(c.ctx, &id)
 	if err != nil {
 		return err

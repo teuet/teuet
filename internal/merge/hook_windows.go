@@ -1,7 +1,52 @@
 package merge
 
-import "errors"
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
 
-func repositoryProtectionSupported() error {
-	return errors.New("Git worktree protection is not yet supported on Windows")
+// Git for Windows uses MSYS sh for its hooks. The shell's PPID is 1
+// when its parent is native Git, so query the shell's native parent PID.
+const verifyHookParent = `        read -r native <"/proc/$$/winpid" || reject "$ref"
+        parent=$(powershell.exe -NoProfile -NonInteractive -Command "(Get-CimInstance Win32_Process -Filter 'ProcessId=$native').ParentProcessId" | tr -d '\r')
+        [ "$pid" = "$parent" ] || reject "$ref"`
+
+// Git for Windows puts a launcher in PATH. Start the actual Git executable so
+// the PID written in the permit is the PID the reference hook will see.
+func usePermitGit(cmd *exec.Cmd) error {
+	if cmd.Err != nil {
+		return cmd.Err
+	}
+	probe := exec.Command(cmd.Path, "--exec-path")
+	probe.Env = cmd.Env
+	out, err := probe.Output()
+	if err != nil {
+		return fmt.Errorf("locate Git for Windows: %w", err)
+	}
+	execPath := strings.TrimSpace(string(out))
+	native := filepath.Join(execPath, "..", "..", "bin", "git.exe")
+	if _, err := os.Stat(native); err != nil {
+		return fmt.Errorf("locate native Git for Windows: %w", err)
+	}
+	cmd.Path = native
+	return nil
+}
+
+const hookAbsolutePattern = "/*|[a-zA-Z]:/*"
+const normalizeHookDirectory = `case "$dir" in
+    *\\*) dir=$(printf '%s' "$dir" | tr '\\' '/') || exit 1 ;;
+esac
+`
+
+func samePath(a, b string) bool       { return strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) }
+func hookExecutable(os.FileInfo) bool { return true }
+func tempEnv(dir string) []string {
+	return []string{"TMPDIR=" + dir, "GOTMPDIR=" + dir, "TMP=" + dir, "TEMP=" + dir}
+}
+
+func gitDirectoryArgs(dir string) []string {
+	return []string{"--no-pager", "-c", "core.longpaths=true", "-C", filepath.ToSlash(dir)}
 }

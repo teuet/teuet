@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/teuet/teuet/internal/audit"
@@ -337,7 +339,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		if err != nil {
 			return domain.DossierView{}, err
 		}
-		holds, err := s.runHolds(ctx, r, allRuns, nil, asOf)
+		holds, err := s.runHolds(ctx, r, group, allRuns, nil, asOf)
 		if err != nil {
 			return domain.DossierView{}, err
 		}
@@ -858,12 +860,73 @@ func heldPredicates(sideEffects []domain.SideEffect) map[domain.ID]string {
 // LimitWaitPrefix precedes the scope and the number of the limit that holds an item's worker.
 const LimitWaitPrefix = "limit:"
 
-// runHolds uses the whole queue even for one item. Earlier choices consume room.
-func (s *service) runHolds(ctx context.Context, r store.Reader, runs []domain.Run, facts map[domain.ID]*dossierFacts, now time.Time) (map[domain.ID]domain.DossierWait, error) {
-	if !slices.ContainsFunc(runs, func(run domain.Run) bool { return run.LeaseEpoch == 0 && run.EndedAt == nil }) {
-		return nil, nil
+// WindowsWaitPrefix identifies a repository wait that needs an item capability change.
+const WindowsWaitPrefix = "Only Windows nodes have this repository"
+
+func windowsHolds(ctx context.Context, r store.Reader, dossiers []domain.Dossier, runs []domain.Run, retired func() (map[domain.ID]*time.Time, error)) (map[domain.ID]domain.DossierWait, error) {
+	queued := map[domain.ID]bool{}
+	for _, run := range runs {
+		if run.DossierID != nil && run.EndedAt == nil && run.LeaseEpoch == 0 && run.Role.UsesWindowsCapability() {
+			queued[*run.DossierID] = true
+		}
 	}
-	retired, err := retiredNodes(ctx, r)
+	holds := map[domain.ID]domain.DossierWait{}
+	var nodes []domain.Node
+	for _, d := range dossiers {
+		if len(d.RepoTargets) == 0 || slices.Contains(d.RequiredCapabilities, domain.WindowsCapability) ||
+			d.State != domain.DossierOpen && d.WaitingOn != domain.WaitNode && !queued[d.ID] {
+			continue
+		}
+		if nodes == nil {
+			all, err := r.Nodes(ctx)
+			if err != nil {
+				return nil, err
+			}
+			retiredNodes, err := retired()
+			if err != nil {
+				return nil, err
+			}
+			nodes = slices.DeleteFunc(slices.Clone(all), func(n domain.Node) bool { return retiredNodes[n.ID] != nil })
+		}
+		for _, target := range d.RepoTargets {
+			var windows, other bool
+			for _, n := range nodes {
+				if (slices.Contains(n.Repos, target.RepoID) || slices.Contains(n.Repos, "*")) &&
+					dispatch.AcceptsOwner(n.Owner, n.QuotaSharing, n.AcceptFrom, d.Owner) {
+					if slices.Contains(n.Capabilities, domain.WindowsCapability) {
+						windows = true
+					} else {
+						other = true
+					}
+				}
+			}
+			if !windows || other {
+				continue
+			}
+			command := "teuet route " + string(d.ID) + " --"
+			for _, cap := range d.RequiredCapabilities {
+				command += " " + domain.ShellQuote(cap)
+			}
+			command += " windows"
+			reason := fmt.Sprintf("%s (%s) for the owner of this item, so add --capability windows with `%s`.", WindowsWaitPrefix, target.RepoID, command)
+			holds[d.ID] = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: reason}}
+			break
+		}
+	}
+	return holds, nil
+}
+
+// runHolds uses the whole queue even for one item. Earlier choices consume room.
+func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domain.Dossier, runs []domain.Run, facts map[domain.ID]*dossierFacts, now time.Time) (map[domain.ID]domain.DossierWait, error) {
+	retired := sync.OnceValues(func() (map[domain.ID]*time.Time, error) { return retiredNodes(ctx, r) })
+	out, err := windowsHolds(ctx, r, dossiers, runs, retired)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(runs, func(run domain.Run) bool { return run.LeaseEpoch == 0 && run.EndedAt == nil }) {
+		return out, nil
+	}
+	retiredByID, err := retired()
 	if err != nil {
 		return nil, err
 	}
@@ -871,11 +934,10 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, runs []domain.Ru
 	if err != nil {
 		return nil, err
 	}
-	waits, err := s.cfg.Dispatch.Waits(ctx, r, dispatch.PullRequest{Now: now, Retired: retired, Pools: activeNodePools(pools, retired)})
+	waits, err := s.cfg.Dispatch.Waits(ctx, r, dispatch.PullRequest{Now: now, Retired: retiredByID, Pools: activeNodePools(pools, retiredByID)})
 	if err != nil {
 		return nil, err
 	}
-	out := map[domain.ID]domain.DossierWait{}
 	for _, run := range runs {
 		wait := waits[run.ID]
 		if wait.Detail == nil || run.DossierID == nil || run.Kind.In(domain.KindShadow, domain.KindSample) {
@@ -943,7 +1005,9 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 		wait.Evidence = evidence
 		if hold := holds[d.ID]; hold.Detail != nil && facts.Held == "" {
 			free := wait.WaitingOn == domain.WaitNone || wait.WaitingOn == domain.WaitQuota
-			if free || d.State == domain.DossierDelivered && strings.HasPrefix(hold.Detail.Token, dispatch.VendorWaitPrefix) && wait.Detail != nil && wait.Detail.Token == domain.HumanDecisionWait {
+			windows := strings.HasPrefix(hold.Detail.Token, WindowsWaitPrefix)
+			if free || windows && wait.WaitingOn == domain.WaitNode ||
+				d.State == domain.DossierDelivered && strings.HasPrefix(hold.Detail.Token, dispatch.VendorWaitPrefix) && wait.Detail != nil && wait.Detail.Token == domain.HumanDecisionWait {
 				wait.WaitingOn, wait.Detail, wait.DetailUnavailable, wait.For, wait.Ask = hold.WaitingOn, hold.Detail, "", "", nil
 			}
 		}

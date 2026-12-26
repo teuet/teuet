@@ -193,6 +193,100 @@ func TestObservedWork(t *testing.T) {
 	checkSQLPairs(t, db)
 }
 
+func TestBoundScanDeliversTip(t *testing.T) {
+	for _, wait := range []bool{false, true} {
+		name := "ready"
+		if wait {
+			name = "waiting for dependency"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newLedger(t)
+			draft := f.draft("Deliver manual commits")
+			var dep domain.Dossier
+			if wait {
+				prerequisite := f.draft("Complete the prerequisite")
+				prerequisite.Intent.Acceptance = []domain.Check{{ID: "sample-check", Kind: domain.CheckProbe, Required: true, Spec: "Validate the prerequisite"}}
+				dep = f.create(prerequisite)
+				draft.DependsOn = []domain.ID{dep.ID}
+			}
+			g := newGitRepo(t)
+			anchor := g.commitAt("Anchor", epoch)
+			repo := f.register(g)
+			f.ingest(repo.ID)
+			item := f.create(draft)
+			_, err := f.l0.BindRef(t.Context(), owner, work.BindRequest{
+				RepoID: repo.ID, RepoRev: f.repository(repo.ID).Rev, Ref: "refs/heads/main",
+				BaseOID: anchor, DossierID: item.ID, BaseRev: item.Rev,
+			})
+			check(t, err)
+
+			parent := g.commitAt("First change", epoch.Add(time.Second))
+			var tip string
+			for i := range 128 {
+				g.run("reset", "--hard", parent)
+				tip = g.commitAt(fmt.Sprintf("Finish the change %d", i), epoch.Add(2*time.Second))
+				if tip < parent {
+					break
+				}
+			}
+			if tip >= parent {
+				t.Fatal("fixture needs a tip whose object ID sorts before its parent")
+			}
+			f.ingest(repo.ID)
+			parentObs, _ := f.observed(repo.ID, parent)
+			tipObs, _ := f.observed(repo.ID, tip)
+			f.link(item, parentObs)
+			f.link(item, tipObs)
+			if wait {
+				equal(t, "delivery while blocked", f.dossier(item.ID).Delivery, nil)
+				f.probe(f.deliver(dep, "prerequisite delivery"), domain.VerificationPass)
+			}
+			got := f.dossier(item.ID)
+			if got.State != domain.DossierDelivered || got.Delivery == nil {
+				t.Fatalf("state = %s, want a delivery", got.State)
+			}
+			equal(t, "delivery hash", got.Delivery.ArtifactSHA256, tipObs.ArtifactSHA256)
+			rows, err := f.l0.Audit(t.Context(), store.AuditFilter{
+				DossierID: &item.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged},
+			})
+			check(t, err)
+			for _, row := range rows {
+				if row.Detail.ReasonCode == "observed_commit" && slices.Contains(row.Detail.ArtifactHashes, parentObs.ArtifactSHA256) {
+					t.Fatal("parent commit was promoted to delivery")
+				}
+			}
+		})
+	}
+}
+
+func TestBoundScanOnlyLinksTargetRepository(t *testing.T) {
+	f := newLedger(t)
+	target := newGitRepo(t)
+	target.commit("Target starting point")
+	targetRepo := f.register(target)
+	f.ingest(targetRepo.ID)
+
+	other := newGitRepo(t)
+	anchor := other.commit("Other checkout starting point")
+	otherRepo := f.register(other)
+	f.ingest(otherRepo.ID)
+
+	draft := f.draft("Change the target repository")
+	draft.RepoTargets = []domain.RepoTarget{{RepoID: targetRepo.ID}}
+	item := f.create(draft)
+	_, err := f.l0.BindRef(t.Context(), owner, work.BindRequest{
+		RepoID: otherRepo.ID, RepoRev: f.repository(otherRepo.ID).Rev,
+		Ref: "refs/heads/main", BaseOID: anchor, DossierID: item.ID, BaseRev: item.Rev,
+	})
+	check(t, err)
+
+	oid := other.commit("Unrelated checkout change")
+	f.ingest(otherRepo.ID)
+	obs, _ := f.observed(otherRepo.ID, oid)
+	equal(t, "delivery from the other repository", f.dossier(item.ID).Delivery, nil)
+	equal(t, "link to the item", obs.AutoLinkedDossierID, nil)
+}
+
 func TestBoundCommitWaitsForDependencies(t *testing.T) {
 	f := newLedger(t)
 	g := newGitRepo(t)

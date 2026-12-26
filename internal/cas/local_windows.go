@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -27,5 +28,18 @@ func OpenNoFollow(root *os.Root, name string) (*os.File, error) {
 }
 
 func SyncDir(string) error {
-	return errors.New("directory sync is not yet supported on Windows")
+	return nil // The closed, flushed file is published by a same-volume hard link.
+}
+
+// RetrySharing retries a filesystem operation while another Windows handle
+// temporarily prevents access or deletion.
+func RetrySharing(fn func() error) error {
+	for attempt := 0; ; attempt++ {
+		err := fn()
+		if attempt == 5 || !(errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
+			errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED)) {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }

@@ -2,7 +2,6 @@ package plugin
 
 import (
 	"crypto/rand"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -31,12 +30,4 @@ func marksIn(env []string) []string {
 		}
 	}
 	return nil
-}
-
-// endLeft ends what the returned command of a run left. Without marks on this system it ends the
-// process group. A command without a mark belongs to no run, and what it started stays.
-func endLeft(cmd *exec.Cmd) {
-	if marks := marksIn(cmd.Env); len(marks) > 0 && !EndMarked(marks[len(marks)-1]) {
-		killProcessGroup(cmd)
-	}
 }

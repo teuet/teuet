@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
 )
@@ -20,8 +22,27 @@ import (
 type gitWorktreeManager struct {
 	baseDir string
 
-	mu      sync.Mutex
-	baseOID map[string]string
+	mu             sync.Mutex
+	baseOID        map[string]string
+	blockedRemoval map[string]bool
+}
+
+type copyWorkspaceKey struct{}
+
+// Stock bundled adapters disable their own permission gates and rely on host
+// isolation outside the adapter; custom commands and wrappers can confine the
+// CLI more narrowly than the node and keep private object copies.
+func workspaceContext(ctx context.Context, spec RuntimeSpec) context.Context {
+	if len(spec.Args) == 0 {
+		if spec.Command == "" {
+			return ctx
+		}
+		switch filepath.Base(spec.Command) {
+		case "teuet-runtime-claude", "teuet-runtime-codex", "teuet-runtime-agy", "teuet-runtime-grok":
+			return ctx
+		}
+	}
+	return context.WithValue(ctx, copyWorkspaceKey{}, true)
 }
 
 // NewGitWorktreeManager constructs a local Git worktree manager that isolates worker/reviewer
@@ -38,7 +59,7 @@ func NewGitWorktreeManager(baseDir string) WorktreeManager {
 // from the ledger's IDs without L0 ever learning the node-local base directory.
 func worktreeDir(absBase, absRepo string, dossierID, runID domain.ID) string {
 	return filepath.Join(absBase, domain.FleetPathSegment(string(dossierID)), domain.FleetPathSegment(string(runID)),
-		fmt.Sprintf("%x", sha256.Sum256([]byte(absRepo))))
+		fmt.Sprintf("%x", sha256.Sum256([]byte(worktreePathKey(absRepo)))))
 }
 
 // resume reports whether the worktree a predecessor run prepared for dossierID is still
@@ -73,6 +94,11 @@ func (m *gitWorktreeManager) resume(ctx context.Context, repoRoot string, dossie
 	if !filepath.IsAbs(commonDir) {
 		commonDir = filepath.Join(wtDir, commonDir)
 	}
+	if ctx.Value(copyWorkspaceKey{}) != nil {
+		if err := merge.PrivatizeWorkspace(ctx, commonDir); err != nil {
+			return Worktree{}, false
+		}
+	}
 	target := cmp.Or(strings.TrimSpace(baseRef), "HEAD")
 	if _, err := merge.RunGit(ctx, wtDir, "fetch", "--no-tags", "--no-write-fetch-head", "--", absRepo, target); err != nil {
 		return Worktree{}, false
@@ -81,7 +107,7 @@ func (m *gitWorktreeManager) resume(ctx context.Context, repoRoot string, dossie
 	if ref, err := merge.RunGit(ctx, wtDir, "symbolic-ref", "--quiet", "HEAD"); err == nil {
 		branch = strings.TrimPrefix(strings.TrimSpace(ref), "refs/heads/")
 	}
-	return Worktree{Path: wtDir, CommonGitDir: commonDir, Branch: branch}, true
+	return Worktree{Path: filepath.ToSlash(wtDir), CommonGitDir: filepath.ToSlash(commonDir), Branch: branch}, true
 }
 
 func (m *gitWorktreeManager) Prepare(ctx context.Context, repoRoot string, dossierID, runID domain.ID, readOnly bool, baseRef string) (Worktree, error) {
@@ -105,6 +131,9 @@ func (m *gitWorktreeManager) Prepare(ctx context.Context, repoRoot string, dossi
 	}
 	if err := os.MkdirAll(absBase, 0o700); err != nil {
 		return Worktree{}, fmt.Errorf("create worktree base directory: %w", err)
+	}
+	if err := cas.RestrictAccess(absBase); err != nil {
+		return Worktree{}, err
 	}
 
 	// A worktree based on the dossier's merge target can fast-forward that target.
@@ -158,9 +187,9 @@ func (m *gitWorktreeManager) Prepare(ctx context.Context, repoRoot string, dossi
 	}
 
 	m.mu.Lock()
-	m.baseOID[wtDir] = strings.TrimSpace(baseOID)
+	m.baseOID[worktreePathKey(wtDir)] = strings.TrimSpace(baseOID)
 	m.mu.Unlock()
-	return Worktree{Path: wtDir, CommonGitDir: commonDir, Branch: branch}, nil
+	return Worktree{Path: filepath.ToSlash(wtDir), CommonGitDir: filepath.ToSlash(commonDir), Branch: branch}, nil
 }
 
 // releaseVerifierWorktree removes an isolated checkout once its revoked lease unwinds.
@@ -171,7 +200,7 @@ func (a *agent) releaseVerifierWorktree(ctx context.Context, path string) {
 	if m, ok := a.worktrees.(*gitWorktreeManager); ok {
 		_ = removeTree(path)
 		m.mu.Lock()
-		delete(m.baseOID, path)
+		delete(m.baseOID, worktreePathKey(path))
 		m.mu.Unlock()
 	}
 }
@@ -204,8 +233,19 @@ func (m *gitWorktreeManager) reclaim(dossierID domain.ID, busy map[domain.ID]boo
 		if procs, err := rootProcesses([]string{wtPath}); err == nil && len(procs) > 0 {
 			continue
 		}
-		_ = removeTree(wtPath)
-		removed = append(removed, runID)
+		err := removeTree(wtPath)
+		m.mu.Lock()
+		if err == nil {
+			delete(m.blockedRemoval, wtPath)
+			removed = append(removed, runID)
+		} else if !m.blockedRemoval[wtPath] {
+			if m.blockedRemoval == nil {
+				m.blockedRemoval = make(map[string]bool)
+			}
+			m.blockedRemoval[wtPath] = true
+			log.Printf("nodeagent: remove worktree directory %s: %v", filepath.ToSlash(wtPath), filepath.ToSlash(err.Error()))
+		}
+		m.mu.Unlock()
 	}
 	_ = os.Remove(dir) // only succeeds once empty
 	return removed
@@ -217,11 +257,7 @@ func fleetBranch(dossierID, runID domain.ID) string {
 }
 
 func cloneWorkspace(ctx context.Context, source, path string) error {
-	if _, err := merge.RunGit(ctx, source, "clone", "--no-hardlinks", "--no-checkout", "--", source, path); err != nil {
-		return err
-	}
-	_, err := merge.RunGit(ctx, path, "remote", "remove", "origin")
-	return err
+	return merge.CloneWorkspace(ctx, source, path, ctx.Value(copyWorkspaceKey{}) == nil, cloneConfig...)
 }
 
 // publishWorker force-updates the worker's fleet branch from its worktree. Fleet branches are
@@ -248,7 +284,7 @@ func (m *gitWorktreeManager) ChangedPaths(ctx context.Context, worktreePath stri
 	}
 
 	m.mu.Lock()
-	baseOID := m.baseOID[absWT]
+	baseOID := m.baseOID[worktreePathKey(absWT)]
 	m.mu.Unlock()
 
 	seen := make(map[string]bool)

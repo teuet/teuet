@@ -8,6 +8,14 @@ import (
 
 const routingNot = "not:"
 
+// WindowsCapability reserves Windows nodes for items that request them.
+const WindowsCapability = "windows"
+
+// UsesWindowsCapability reports whether this role matches the item's Windows requirement.
+func (r RunRole) UsesWindowsCapability() bool {
+	return r == RunWorker || r == RunVerifier || r == RunMerge
+}
+
 // RoutingEntry is one parsed entry of required_capabilities (SPEC §2.1). A plain name
 // (Runtime only, Not unset) is a runtime name or a node capability; the caller knows
 // which, because only the fleet does.

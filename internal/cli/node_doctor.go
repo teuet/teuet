@@ -108,7 +108,14 @@ func checkRuntime(spec nodeagent.RuntimeSpec) doctorCheck {
 }
 
 func checkPathTool(name string) doctorCheck {
-	path, err := exec.LookPath(name)
+	resolve := exec.LookPath
+	if name == "sh" {
+		resolve = func(string) (string, error) { return plugin.ShellPath() }
+	}
+	path, err := resolve(name)
+	if errors.Is(err, plugin.ErrShellUnsupported) {
+		return doctorCheck{Name: "tool " + name, Hint: err.Error()}
+	}
 	if err != nil {
 		return doctorCheck{Name: "tool " + name, Hint: fmt.Sprintf("install %s and add it to PATH; acceptance probes inherit this process's PATH", name)}
 	}

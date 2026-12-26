@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -254,7 +255,7 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 			run = func(home string) error { return runNodeAgent(ctx, home, cfg, stderr, defaultNodeRunDeps()) }
 		}
 	case args[0] == "join":
-		cfg, err := parseJoinArgs(args[1:])
+		cfg, err := parseJoinArgs(args[1:], runtime.GOOS)
 		if err != nil {
 			return optionResult(err, stdout, stderr)
 		}
@@ -418,7 +419,7 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 			return runNodeUpgrade(ctx, home, cfg, stdout)
 		}
 	case args[0] == "node" && args[1] == "register":
-		cfg, err := parseNodeRegisterArgs(args[2:])
+		cfg, err := parseNodeRegisterArgs(args[2:], runtime.GOOS)
 		if err != nil {
 			return optionResult(err, stdout, stderr)
 		}

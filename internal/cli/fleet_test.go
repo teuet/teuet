@@ -261,13 +261,13 @@ func TestBudgetSetCommand(t *testing.T) {
 // router only ever matches a node to work through runtimes/repos, so registering
 // with neither would silently create a real node that can never be dispatched to.
 func TestNodeRegisterRequiresRuntimeOrRepo(t *testing.T) {
-	if _, err := parseNodeRegisterArgs([]string{"--id", "node-empty"}); err == nil {
+	if _, err := parseNodeRegisterArgs([]string{"--id", "node-empty"}, "linux"); err == nil {
 		t.Fatal("register with no --runtime and no --repo should be rejected")
 	}
-	if _, err := parseNodeRegisterArgs([]string{"--id", "node-rt", "--runtime", "fake"}); err != nil {
+	if _, err := parseNodeRegisterArgs([]string{"--id", "node-rt", "--runtime", "fake"}, "linux"); err != nil {
 		t.Fatalf("register with --runtime only should be accepted: %v", err)
 	}
-	if _, err := parseNodeRegisterArgs([]string{"--id", "node-repo", "--repo", "aaaa1111"}); err != nil {
+	if _, err := parseNodeRegisterArgs([]string{"--id", "node-repo", "--repo", "aaaa1111"}, "linux"); err != nil {
 		t.Fatalf("register with --repo only should be accepted: %v", err)
 	}
 }

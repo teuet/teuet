@@ -20,7 +20,7 @@ func TestL3DocsCommandsParse(t *testing.T) {
 					replaced[i] = "https://team.invalid"
 				}
 			}
-			_, err = parseJoinArgs(replaced)
+			_, err = parseJoinArgs(replaced, "linux")
 		case "node run":
 			cfg, parseErr := parseNodeRunArgs(args)
 			if parseErr != nil {

@@ -65,7 +65,7 @@ func TestAgyStartAndResume(t *testing.T) {
 			op = adapter.Resume
 			wantArgv = append(wantArgv, "--conversation", strings.TrimSpace(req.SessionID))
 		}
-		wantArgv = append(wantArgv, "-p", prompt)
+		wantArgv, _ = agyPrompt(append(wantArgv, "-p", prompt))
 		var events []plugin.Event
 		if err := op(context.Background(), req, func(event plugin.Event) error {
 			events = append(events, event)
@@ -93,7 +93,9 @@ func TestAgyStartAndResume(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := string(readFile(t, envPath)); got != realWorktree+"\n0\n" {
+		got := string(readFile(t, envPath))
+		cwd, prompt, _ := strings.Cut(got, "\n")
+		if filepath.Clean(cwd) != realWorktree || prompt != "0\n" {
 			t.Fatalf("unexpected CWD and GIT_TERMINAL_PROMPT: %q", got)
 		}
 	}

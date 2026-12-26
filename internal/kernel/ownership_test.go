@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -553,6 +554,40 @@ func TestStrangerRemarkIsolatedFromWorkerAndBrief(t *testing.T) {
 	if strings.Contains(pull2.Brief, secondRemark) {
 		t.Fatalf("stranger remark leaked into brief of idle item: %s", pull2.Brief)
 	}
+}
+
+func TestTransferKeepsUntransferredItemsQuestionWithItsOwner(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	bob := domain.Principal{Kind: domain.PrincipalHuman, ID: "bob"}
+	unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: bob.ID, Timezone: "UTC"}))(t)
+	first, second := f.create(), f.create()
+	ask := unwrap(f.svc.OpenAsk(ctx, owner, AskRequest{
+		Kind: domain.AskProductTradeoff, DossierIDs: []domain.ID{first.ID, second.ID},
+		RootCauseKey: "rollout:format", Question: "Which format should we use?", Options: []string{"compact", "expanded"},
+	}))(t)
+	unwrap(f.svc.TransferDossier(ctx, owner, first.ID, bob.ID, "Bob owns the first rollout"))(t)
+
+	kept := unwrap(f.svc.Ask(ctx, ask.ID))(t)
+	equal(t, "retained addressee", kept.Addressee, owner.ID)
+	equal(t, "retained links", slices.Equal(kept.DossierIDs, []domain.ID{second.ID}), true)
+	asks := unwrap(f.db.tx.Asks(ctx, &first.ID))(t)
+	equal(t, "one question for the transferred item", len(asks), 1)
+	split := asks[0]
+	equal(t, "separate question", split.ID != ask.ID, true)
+	equal(t, "new addressee", split.Addressee, bob.ID)
+	equal(t, "transferred link", slices.Equal(split.DossierIDs, []domain.ID{first.ID}), true)
+	equal(t, "question", split.Question, ask.Question)
+	equal(t, "deadline", split.Deadline, ask.Deadline)
+	rows := unwrap(f.svc.Audit(ctx, store.AuditFilter{EntityID: &split.ID, Kinds: []domain.EventKind{domain.EventAskOpened}}))(t)
+	equal(t, "one opening event", len(rows), 1)
+	equal(t, "history names the original question", slices.Contains(rows[0].Detail.RelatedIDs, ask.ID), true)
+
+	answered := unwrap(f.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "compact"}))(t)
+	equal(t, "retained answer", *answered.AnswerOption, "compact")
+	equal(t, "separate question still open", unwrap(f.svc.Ask(ctx, split.ID))(t).State, domain.AskOpen)
+	answered = unwrap(f.svc.AnswerAsk(ctx, bob, AskAnswer{AskID: split.ID, Option: "expanded"}))(t)
+	equal(t, "transferred answer", *answered.AnswerOption, "expanded")
 }
 
 func TestTransferDossier(t *testing.T) {

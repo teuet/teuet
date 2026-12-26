@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -117,22 +118,35 @@ func (s *service) TransferDossier(ctx context.Context, actor domain.Principal, i
 			return domain.Dossier{}, err
 		}
 		for _, a := range asks {
-			if a.State != domain.AskOpen || a.Addressee != d.Owner {
+			shared := len(a.DossierIDs) > 1
+			if a.State != domain.AskOpen || (!shared && a.Addressee != d.Owner) {
 				continue
 			}
-			moved := a
-			moved.Addressee = to
+			updated := a
+			if shared {
+				updated.DossierIDs = slices.DeleteFunc(slices.Clone(a.DossierIDs), func(id domain.ID) bool { return id == d.ID })
+			} else {
+				updated.Addressee = to
+			}
 			ev := c.event(domain.EventDossierTransferred, domain.EntityAsk, a.ID, &d.ID)
 			ev.Detail.ReasonCode = reason
 			ev.Detail.RelatedIDs = []domain.ID{d.Owner, to}
-			if err := c.tx.UpdateAsk(ctx, domain.AskOpen, moved, ev); err != nil {
+			if err := c.tx.UpdateAsk(ctx, domain.AskOpen, updated, ev); err != nil {
 				return domain.Dossier{}, err
+			}
+			if shared {
+				source := a.ID
+				a.DossierIDs = []domain.ID{d.ID}
+				a.Addressee, a.OpenedAt = to, c.at
+				if _, err := c.insertAskWithDetails(a, nil, source); err != nil {
+					return domain.Dossier{}, err
+				}
 			}
 		}
 		msg := fmt.Sprintf("Item %s transferred to you by %s: %s", next.Handle.Handle, actor.ID, reason)
 		if err := c.notifyMember(to, domain.EntityDossier, next.ID, &next.ID, msg); err != nil {
 			return domain.Dossier{}, err
 		}
-		return next, nil
+		return c.tx.Dossier(ctx, d.ID)
 	})
 }

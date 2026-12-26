@@ -11,7 +11,10 @@ import (
 )
 
 func TestWindowsFileLock(t *testing.T) {
-	home := t.TempDir()
+	home := filepath.Join(t.TempDir(), "home")
+	if err := ensurePrivateDir(home); err != nil {
+		t.Fatal(err)
+	}
 	first, err := acquireWriter(home)
 	if err != nil {
 		t.Fatal(err)
@@ -74,5 +77,23 @@ func TestWindowsServerCommandUnavailable(t *testing.T) {
 				t.Fatalf("exit %d: %s", code, stderr.String())
 			}
 		})
+	}
+}
+
+func TestWindowsNodeTokenACL(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	path := filepath.Join(home, "node.token")
+	if err := writePrivateLine(path, "test-token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPrivateFile(path, os.O_RDONLY); err != nil {
+		t.Fatal(err)
+	}
+	loose := filepath.Join(t.TempDir(), "node.token")
+	if err := os.WriteFile(loose, []byte("test-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPrivateFile(loose, os.O_RDONLY); err == nil {
+		t.Fatal("accepted a token that inherits the broader temp-directory ACL")
 	}
 }

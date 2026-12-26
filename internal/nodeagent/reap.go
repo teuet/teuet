@@ -8,19 +8,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"time"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
 )
-
-// reapGrace is how long a reaped process group is given to exit after SIGTERM before
-// it is SIGKILLed. It is a var so tests can shorten it; there is no runtime knob.
-var reapGrace = 10 * time.Second
-
-// reapPollInterval is how often terminateGroup checks whether a signaled group has
-// exited, while waiting out reapGrace.
-var reapPollInterval = 20 * time.Millisecond
 
 // processIdentityAlive reports whether pid is still the recorded process.
 // When startTime is non-zero, it requires the kernel-reported start time to match so
@@ -69,7 +61,7 @@ func reapOrphans(reg *processRegistry) error {
 			continue
 		}
 		if rowAdapterAlive(row) {
-			terminateGroup(row.PGID)
+			terminateRecorded(row)
 		}
 		drop[rowKey{row.RunID, row.PID, row.StartTime}] = true
 	}
@@ -85,49 +77,12 @@ func reapOrphans(reg *processRegistry) error {
 	})
 }
 
-// terminateGroup sends SIGTERM to pgid, waits up to reapGrace for it to exit, and
-// SIGKILLs it if it has not.
-func terminateGroup(pgid int) {
-	signalGroup(pgid, signalTerm)
-	deadline := time.Now().Add(reapGrace)
-	for time.Now().Before(deadline) {
-		if !processGroupAlive(pgid) {
-			return
-		}
-		time.Sleep(reapPollInterval)
-	}
-	signalGroup(pgid, signalKill)
-}
-
-// groupSignal is the small, OS-independent set of signals terminateGroup sends; the
-// unix and non-unix builds map it to their own signal type (or a no-op).
-type groupSignal int
-
-const (
-	signalTerm groupSignal = iota
-	signalKill
-)
-
 // A run's directory holds the record of its owner and, beside it, the directory the run sees as
 // TMPDIR. So a run that empties or removes its TMPDIR neither loses the record nor frees the name.
 const (
 	runOwnerName = "owner"
 	runTempName  = "tmp"
 )
-
-// Unix socket paths have at most 103 bytes on macOS and 107 on Linux, and a run's tools bind sockets
-// with names up to socketNameLen bytes inside TMPDIR.
-const (
-	maxTmpdirSocketPath = 103
-	socketNameLen       = 40
-)
-
-func shortRunDir(dir string) string {
-	if len(filepath.Join(dir, runTempName))+1+socketNameLen <= maxTmpdirSocketPath {
-		return dir
-	}
-	return "/tmp/t-" + string(domain.SHA256Hex([]byte(dir)))[:16]
-}
 
 // makeRunDir makes a 0700 directory below the node's TMPDIR, reusing the lowest free number.
 // Go caches a test result with the TMPDIR it saw, so checks must see few different ones.
@@ -146,7 +101,10 @@ func makeRunDir(run domain.Run) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		err = os.WriteFile(filepath.Join(dir, runOwnerName), []byte(run.ID), 0o600)
+		err = cas.RestrictAccess(dir)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, runOwnerName), []byte(run.ID), 0o600)
+		}
 		if err == nil {
 			err = os.Mkdir(filepath.Join(dir, runTempName), 0o700)
 		}
@@ -154,7 +112,7 @@ func makeRunDir(run domain.Run) (string, error) {
 			err = os.Symlink(dir, short)
 		}
 		if err != nil {
-			_ = os.RemoveAll(dir)
+			_ = removeTree(dir)
 			return "", err
 		}
 		return dir, nil
@@ -163,34 +121,81 @@ func makeRunDir(run domain.Run) (string, error) {
 
 // endRun ends the processes that carry the mark of a run and then removes its directory. It leaves
 // alone what is no directory or does not name the run as its owner.
-func endRun(dir string, runID domain.ID, mark string) {
+func endRun(dir string, runID domain.ID, mark string) error {
 	plugin.EndMarked(mark)
 	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() {
-		return
+	if errors.Is(err, os.ErrNotExist) || err == nil && !info.IsDir() {
+		return nil
 	}
-	owner, err := os.ReadFile(filepath.Join(dir, runOwnerName))
-	if err != nil || string(owner) != string(runID) {
-		return
+	if err != nil {
+		return err
+	}
+	ownerPath := filepath.Join(dir, runOwnerName)
+	owner, err := os.ReadFile(ownerPath)
+	if errors.Is(err, os.ErrNotExist) || err == nil && string(owner) != string(runID) {
+		return nil
+	}
+	if err != nil {
+		return err
 	}
 	short := shortRunDir(dir)
 	if target, _ := os.Readlink(short); short != dir && target == dir {
 		_ = os.Remove(short)
 	}
-	if err := removeTree(dir); err != nil {
-		log.Printf("nodeagent: remove the directory %s of run %s: %v", dir, runID, err)
-	}
+	return removeRunDir(dir)
 }
 
-// reapLeftovers clears, before the first lease, what a killed process of this node left: its
-// adapters, then the processes and directories of its runs (SPEC §9.11).
+// reapLeftovers clears, before the first lease, what a killed process of this node left.
 func (a *agent) reapLeftovers() {
 	_ = reapOrphans(a.registry)
+	a.sweepEndedRuns()
+}
+
+func (a *agent) sweepEndedRuns() {
 	rows, _ := a.activeRuns.load()
 	for _, row := range rows {
 		if !activeRunAlive(row) {
-			endRun(row.TempDir, row.RunID, row.Mark)
-			_ = a.activeRuns.forget(row.RunID)
+			a.cleanEndedRun(row)
 		}
+	}
+}
+
+func (a *agent) cleanEndedRun(row ActiveRun) {
+	clean := func() bool {
+		if err := endRun(row.TempDir, row.RunID, row.Mark); err != nil {
+			if !row.Ended {
+				log.Printf("nodeagent: remove the directory %s of run %s: %v", filepath.ToSlash(row.TempDir), row.RunID, filepath.ToSlash(err.Error()))
+			}
+			return false
+		}
+		return true
+	}
+	if a.activeRuns == nil {
+		clean()
+		return
+	}
+	checked := false
+	err := a.activeRuns.mutate(func(rows []ActiveRun) ([]ActiveRun, bool) {
+		checked = true
+		i := slices.IndexFunc(rows, func(r ActiveRun) bool { return r.RunID == row.RunID })
+		if i >= 0 && (rows[i].Mark != row.Mark || rows[i].NodePID != row.NodePID || rows[i].NodeStartTime != row.NodeStartTime) {
+			return rows, false
+		}
+		if i < 0 {
+			if clean() {
+				return rows, false
+			}
+			row.Ended = true
+			return append(rows, row), true
+		}
+		row.Ended = rows[i].Ended
+		if clean() {
+			return slices.Delete(rows, i, i+1), true
+		}
+		rows[i].Ended = true
+		return rows, !row.Ended
+	})
+	if err != nil && !checked {
+		clean()
 	}
 }

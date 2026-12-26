@@ -19,7 +19,7 @@ func streamEvents(t *testing.T, rows []string) (progress []string, output string
 		t.Fatal(err)
 	}
 	bin := filepath.Join(dir, "claude")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat "+data+"\n"), 0o700); err != nil {
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat rows\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	adapter := &claudeAdapter{binary: bin, newID: func() string { return "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" }}
@@ -81,7 +81,7 @@ func TestToolArgumentsNeverAffectTheRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(dir, "claude")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat "+data+"\n"), 0o700); err != nil {
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat rows\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	var progress []string

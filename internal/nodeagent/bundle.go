@@ -368,5 +368,5 @@ func removeTree(dir string) error {
 		}
 		return nil
 	})
-	return os.RemoveAll(dir)
+	return cas.RetrySharing(func() error { return os.RemoveAll(dir) })
 }

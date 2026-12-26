@@ -19,7 +19,7 @@ func streamEvents(t *testing.T, rows []string) (progress []string, output string
 		t.Fatal(err)
 	}
 	bin := filepath.Join(dir, "codex")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat "+data+"\n"), 0o700); err != nil {
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat rows\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	adapter := &codexAdapter{binary: bin}

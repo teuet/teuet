@@ -413,6 +413,8 @@ The same decision explains each wait on the item and in Now: account and known r
 
 A pool whose quota is read for one model family refuses another by name with a working alternative. A model the vendor refuses (`unknown_model`) holds the item with an `unknown_model:` Ask to whoever named it, with the vendor's words, until the routing changes, without retry or L2. A runtime whose vendor's platform refused the item in a role (§8.5) is avoided for that role across goal revisions, except for coordinators.
 
+**Windows.** Workers, verifiers and merges use a node with the `windows` capability exactly when the item requires it. Review and audit ignore this capability. If only Windows nodes have a target repository, `teuet do` and `teuet status` tell the owner to add `--capability windows`.
+
 **Runs without a model.** Verifier and merge runs use no pool and record no routing observation. Any live node that passes data policy, node acceptance and capabilities takes them, also without quota.
 
 **What a lease names.** Only the item's repositories with a checkout; for an item without one, reviewer and verifier get the bundle hash and its paths. A node reads an artifact from its own store, then once from `GET /node/artifacts/{sha256}`, and checks the hash. L0 allows that only while the node holds a live lease on an item linked to it, or on a direct dependent of the item that delivered it in a bundle. An artifact its store does not take goes to the ledger's; failure of both is an `environment` failure.
@@ -479,7 +481,7 @@ An answer under a grant needs `--reason`, is audited with the grant and stands i
 
 **Post-merge regression.** A required probe that fails on a merged delivery is repeated once, without charge. If it fails again the merge stands, and a `confirmed` item is reopened (§3.2).
 - `patch` and `redesign` take the next round in the same item, in a new intent revision with the regression as its finding when the delivery landed completely; the failure stays on record until a new delivery or authorized acceptance.
-- When L2 escalates, stops (which parks the item), has no budget left or is unavailable, L0 opens one Ask to the owner per check, delivery and failing receipt, with `rerun_check` (runs every failed check of the item) and `no_action` (records a disposition). It holds other roles, never the verifier run that can answer it.
+- When L2 escalates, stops (which parks the item), has no budget left or is unavailable, L0 opens one Ask to the owner per check, delivery and failing receipt, with `rerun_check` (runs every failed check of the item) and `no_action` (records a disposition). It holds other roles, never the verifier run that can answer it. A goal revision withdraws open and timed-out regression Asks about the superseded delivery as obsolete. The failure and the Ask stay in history, and the new goal keeps its own checks.
 - The first run after the merge tests the merged commit. Each repetition tests the head of the item's branch, which must contain it, else the result is `inconclusive`; an item with several repositories keeps the merged commit. On main `fail_on_base` runs no base leg. The evidence names the tested commit (`tested=`). A pass confirms the item by the usual rules and withdraws that check's regression Asks.
 
 **One evaluation.** A verdict, dismissed finding, receipt, sweep, or answer that releases a hold or settles a check is recorded first; then L0 evaluates the item once, from ledger facts alone. The first matching row applies; after "continue" the delivered rows follow. *Full approval* is by the human, relayed, or delegated under an `acceptance` grant; *any approval* adds one under a `verdict` grant. *Now* means recorded in the same transaction. A decision on a delivered item also queues what the delivery still owes.
@@ -521,7 +523,7 @@ These do not: `environment` (infra, network, sandbox) and `quota` (402, 429, aut
 
 ### 4.7 Observation
 - An in-process Git scan observes repositories. One that is a repository's first, records a commit, moves a tip or suspends a binding writes `repository.scanned`; an unchanged one only refreshes the freshness (§14.2).
-- `teuet repo bind` gives a branch to an item for work done by hand: new commits on it become the item's delivery. A branch has one binding, and L0 MUST refuse to take it from an open item. The scan never delivers a commit on a branch with a publisher (§4.10) or for an item without a repository.
+- `teuet repo bind` gives a branch to an item for work done by hand. The scan links eligible new commits from the item's repository and takes the branch tip as the delivery when that tip is among them. A branch has one binding, and L0 MUST refuse to take it from an open item. The scan never delivers a commit on a branch with a publisher (§4.10) or for an item without a repository.
 - Acceptance uses verifier evidence and human verdicts (T4), not the worker's self-report.
 
 ### 4.8 Commits outside an item
@@ -752,7 +754,7 @@ Observations record from ledger seeding, from which the **2-week** shadow window
 
 **Remarks.** A `teuet say` from anybody else is kept with the item under its author, enters no brief and reaches no running worker. The owner's supervisor, or without one the owner, is told once.
 
-**Transfer.** `teuet dossier transfer <item> --to <member> --reason "..."`: only by the owner in person, or by any human member when the owner left the team. The item, its runs and evidence stay, open questions move, and the new owner and their supervisor are told.
+**Transfer.** `teuet dossier transfer <item> --to <member> --reason "..."`: only by the owner in person, or by any human member when the owner left the team. The item, its runs and evidence stay, open questions move, and the new owner and their supervisor are told. For a shared open question, the items that stay keep the original question and its addressee. The transferred item gets its own question for the new owner in the same transaction, with a history link to the original. Both questions can be answered independently.
 
 **State-mutating steers (CAS).** L0 applies one iff `base_rev == dossier.rev`; otherwise it rejects with `base_rev → rev`. When owner and supervisor change the same scope, L0 records `steer.override_notified`. An `approach` steer on an item that waits on L2 settles its rework decision and queues the worker.
 
@@ -1004,7 +1006,7 @@ With a custom `core.hooksPath`, teuet MUST use an absolute path in the common Gi
 | Viewer | A read-only demo link (`teuet token mint --kind viewer`, by any person) | `GET /api/v1/auth/me`, `DELETE /api/v1/auth/session`, `GET /api/v1/views/*`, the SSE stream, `GET /healthz`, static UI assets — nothing else (§14.4) |
 
 ### 9.3 Node acceptance declarations
-A node declares `{accept_from: [principals|team], repos: [...], runtimes: [...], quota_sharing ∈ {own_only, team_pool}}`: capabilities, not permissions, which the router MUST honor. `quota_sharing` defaults to `own_only`. The node reports `runtimes` and, as `repos`, the keys of `repo_roots`; an unregistered repository is refused. A human sets `accept_from`, `quota_sharing` and the capabilities at registration, and a node cannot change them.
+A node declares `{accept_from: [principals|team], repos: [...], runtimes: [...], capabilities: [...], quota_sharing ∈ {own_only, team_pool}}`: capabilities, not permissions, which the router MUST honor. `quota_sharing` defaults to `own_only`. The node reports `runtimes` and, as `repos`, the keys of `repo_roots`; an unregistered repository is refused. A human sets `accept_from`, `quota_sharing` and the capabilities at registration. On Windows, `join` and `node register` add `windows` when registering the node. A registered node keeps its capabilities.
 
 **`<home>/node.json`** is the only place for a node's settings; nodes of one home share it. Unknown keys or invalid values refuse the whole file, and `teuet node doctor` validates it.
 
@@ -1026,7 +1028,9 @@ The node checks the file on every heartbeat, but not while it drains, and report
 **User configuration.** By default a worker runs with the node owner's own agent install: instructions, memory, skills, hooks and MCP servers. An adapter MAY report a digest and a file list of it, never contents; the pool's report and each receipt carry the digest. A `team_pool` node with a non-empty one warns that teammates' runs load it. `isolate_user_config` requests project-only settings; credentials, tools and sessions stay available.
 
 ### 9.4 Sandboxing
-Repository runs use Git worktrees. Operators MUST enforce filesystem isolation on the host (§12.2).
+Repository rounds use standalone local clones. On the same filesystem, local checks and the stock bundled adapters share Git object files by hard link. Across filesystems, on Windows, and for custom runtime commands or wrappers whose filesystem access the node cannot establish, the objects are copied. Before such a runtime resumes a workspace that may share objects, the node copies the objects in place. The clone keeps its own refs and hooks and does not use alternates. If a source repack disrupts cloning, the node retries with a copy.
+
+Operators MUST enforce filesystem isolation on the host (§12.2). Read-only object permissions do not prevent a process that owns an object from changing its permissions through a hard link. If an external sandbox or container hides the source or mounts it read-only while allowing workspace writes, use a custom runtime command or put the workspace on a separate filesystem.
 
 ### 9.5 Secret scanning
 Artifacts and logs MUST be secret-scanned before CAS acknowledges storage. The artifact type decides which rules hold, the same on the node, at the upload and in L0:

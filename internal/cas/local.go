@@ -45,6 +45,9 @@ func NewLocal(cfg LocalConfig) (Store, error) {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, fmt.Errorf("create local cas root: %w", err)
 	}
+	if err := RestrictAccess(root); err != nil {
+		return nil, fmt.Errorf("restrict local cas root: %w", err)
+	}
 	return &localStore{
 		root:          root,
 		baseURL:       baseURL,
@@ -84,7 +87,11 @@ func PublishLocalFile(path string, content []byte) (published bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	defer os.Remove(temp.Name())
+	defer RetrySharing(func() error { return os.Remove(temp.Name()) })
+	if err := RestrictAccess(temp.Name()); err != nil {
+		temp.Close()
+		return false, err
+	}
 
 	_, err = temp.Write(content)
 	if err == nil {
@@ -93,7 +100,7 @@ func PublishLocalFile(path string, content []byte) (published bool, err error) {
 	if err := errors.Join(err, temp.Close()); err != nil {
 		return false, err
 	}
-	if err := os.Link(temp.Name(), path); err != nil {
+	if err := RetrySharing(func() error { return os.Link(temp.Name(), path) }); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return false, verifyLocalFile(path, content)
 		}
@@ -156,7 +163,7 @@ func (s *localStore) Delete(ctx context.Context, digest domain.Hash) error {
 	if !domain.ValidDigest(digest) {
 		return ErrInvalidRef
 	}
-	err := os.Remove(filepath.Join(s.root, string(digest)))
+	err := RetrySharing(func() error { return os.Remove(filepath.Join(s.root, string(digest))) })
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -77,10 +78,11 @@ func serveDo(ctx context.Context, home string, deps watchDeps) error {
 const doNodeID domain.ID = "this-machine"
 
 // doOnline reports whether a healthy worker takes the items of owner (anyone when empty) in the
-// repository and, when an item names a model, has its runtime.
-func doOnline(view domain.NowView, owner, repo, skip domain.ID, machine, runtime string) bool {
+// repository, matches its Windows requirement and, when an item names a model, has its runtime.
+func doOnline(view domain.NowView, owner, repo, skip domain.ID, machine, runtime string, windows bool) bool {
 	return view.Nodes.Value != nil && slices.ContainsFunc(*view.Nodes.Value, func(n domain.NodeStatus) bool {
 		return n.ID != skip && n.Healthy && len(n.Runtimes) != 0 &&
+			windows == slices.Contains(n.Capabilities, domain.WindowsCapability) &&
 			(owner == "" || dispatch.AcceptsOwner(n.Owner, n.QuotaSharing, n.AcceptFrom, owner)) &&
 			(repo == "" || slices.Contains(n.Repos, repo)) &&
 			(runtime == "" || slices.Contains(n.Runtimes, runtime)) &&
@@ -88,11 +90,11 @@ func doOnline(view domain.NowView, owner, repo, skip domain.ID, machine, runtime
 	})
 }
 
-func serveDoNode(ctx, interruptCtx context.Context, home, root string, owner, repo domain.ID, client commandClient, machine, runtime string, joinedNode domain.ID) error {
+func serveDoNode(ctx, interruptCtx context.Context, home, root string, owner, repo domain.ID, client commandClient, machine, runtime string, joinedNode domain.ID, windows bool) error {
 	nodeID := cmp.Or(joinedNode, doNodeID)
 	for {
 		view, err := client.Now(ctx)
-		if err == nil && !doOnline(view, owner, repo, nodeID, machine, runtime) && (machine == "" || machine == string(nodeID)) {
+		if err == nil && !doOnline(view, owner, repo, nodeID, machine, runtime, windows) && (machine == "" || machine == string(nodeID)) {
 			lock, err := lockNodeWorker(home, nodeID, true)
 			if err == nil {
 				err = runDoNode(ctx, interruptCtx, home, root, repo, view, joinedNode)
@@ -117,9 +119,9 @@ func serveDoNode(ctx, interruptCtx context.Context, home, root string, owner, re
 // registerDoNode makes a runtime of this machine known before an item names a model of it, unless
 // an online worker serves it. The workers of one home share node.json, so a running one takes the
 // runtime over.
-func registerDoNode(ctx context.Context, home, root string, owner, repo domain.ID, client commandClient, machine, runtime string, local domain.ID) error {
+func registerDoNode(ctx context.Context, home, root string, owner, repo domain.ID, client commandClient, machine, runtime string, local domain.ID, windows bool) error {
 	view, err := client.Now(ctx)
-	if err != nil || doOnline(view, owner, repo, "", machine, runtime) {
+	if err != nil || doOnline(view, owner, repo, "", machine, runtime, windows) {
 		return err
 	}
 	settings, err := readNodeConfig(home)
@@ -128,7 +130,7 @@ func registerDoNode(ctx context.Context, home, root string, owner, repo domain.I
 	}
 	installed, _ := detectRuntimes()
 	if !hasRuntime(settings.Runtimes, runtime) && !hasRuntime(installed, runtime) &&
-		(len(settings.Runtimes)+len(installed) == 0 || doOnline(view, owner, repo, "", machine, "")) {
+		(len(settings.Runtimes)+len(installed) == 0 || doOnline(view, owner, repo, "", machine, "", windows)) {
 		return nil // L0 refuses the name with the runtimes that exist
 	}
 	var nodes []domain.NodeStatus
@@ -189,7 +191,7 @@ func runDoNode(ctx, interruptCtx context.Context, home, root string, repo domain
 
 // configureDoNode writes node.json, with runtime added when it is installed and missing, and
 // declares it for node.
-func configureDoNode(ctx context.Context, home, root string, repo domain.ID, view domain.NowView, node domain.ID, runtime string) error {
+func configureDoNode(ctx context.Context, home, root string, repo domain.ID, view domain.NowView, node domain.ID, runtimeName string) error {
 	settings, err := readNodeConfig(home)
 	if err != nil {
 		return err
@@ -197,7 +199,7 @@ func configureDoNode(ctx context.Context, home, root string, repo domain.ID, vie
 	candidates, _ := detectRuntimes()
 	if len(settings.Runtimes) != 0 {
 		candidates = slices.DeleteFunc(candidates, func(spec nodeagent.RuntimeSpec) bool {
-			return spec.Name != runtime || hasRuntime(settings.Runtimes, runtime)
+			return spec.Name != runtimeName || hasRuntime(settings.Runtimes, runtimeName)
 		})
 	}
 	discovered, err := nodeagent.DiscoverRuntimes(ctx, plugin.NewHost(), candidates)
@@ -224,7 +226,7 @@ func configureDoNode(ctx context.Context, home, root string, repo domain.ID, vie
 		}
 	}
 	// Adding a runtime keeps the checkout a running worker already serves.
-	if repo != "" && (runtime == "" || declared == nil || !slices.Contains(declared.Repos, repo)) {
+	if repo != "" && (runtimeName == "" || declared == nil || !slices.Contains(declared.Repos, repo)) {
 		if settings.RepoRoots == nil {
 			settings.RepoRoots = make(map[domain.ID]string)
 		}
@@ -234,13 +236,16 @@ func configureDoNode(ctx context.Context, home, root string, repo domain.ID, vie
 		return err
 	}
 	if declared == nil {
-		reg := nodeRegistration{ID: node, Repos: slices.Sorted(maps.Keys(settings.RepoRoots)), QuotaSharing: domain.QuotaOwnOnly}
+		reg := nodeRegistration{
+			ID: node, Repos: slices.Sorted(maps.Keys(settings.RepoRoots)),
+			Capabilities: registrationCapabilities(nil, runtime.GOOS), QuotaSharing: domain.QuotaOwnOnly,
+		}
 		for _, spec := range settings.Runtimes {
 			reg.Runtimes = append(reg.Runtimes, spec.Name)
 		}
 		return runNodeRegisterClient(ctx, home, nodeRegisterConfig{registration: reg}, io.Discard, false)
 	}
-	if !hasRuntime(settings.Runtimes, runtime) {
+	if !hasRuntime(settings.Runtimes, runtimeName) {
 		return nil
 	}
 	_, target, err := resolveNodeRunTarget(home, nodeRunConfig{NodeID: node})
@@ -256,7 +261,7 @@ func configureDoNode(ctx context.Context, home, root string, repo domain.ID, vie
 		repos = append(repos, repo)
 	}
 	_, err = client.SyncNodeDeclaration(ctx, kernel.SyncNodeDeclarationRequest{
-		NodeID: node, Runtimes: append(slices.Clone(declared.Runtimes), runtime), Repos: domain.NonNilSlice(repos),
+		NodeID: node, Runtimes: append(slices.Clone(declared.Runtimes), runtimeName), Repos: domain.NonNilSlice(repos),
 	})
 	return err
 }

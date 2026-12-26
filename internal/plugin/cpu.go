@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -23,8 +24,8 @@ func CapCPU(env map[string]string, cpus, concurrency int) {
 
 // envValue returns the value of key in a KEY=value environment slice, or "".
 func envValue(env []string, key string) string {
-	for _, kv := range env {
-		if k, v, ok := strings.Cut(kv, "="); ok && k == key {
+	for _, kv := range slices.Backward(env) {
+		if k, v, ok := strings.Cut(kv, "="); ok && envKey(k) == envKey(key) {
 			return v
 		}
 	}

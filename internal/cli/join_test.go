@@ -357,7 +357,9 @@ func TestJoinSkipReasonTruncated(t *testing.T) {
 // Joining again discovers runtimes without their models. The declaration the owner wrote stays.
 func TestSecondJoinKeepsDeclaredModels(t *testing.T) {
 	home := t.TempDir()
+	registrations := 0
 	fake := &teamClientFake{join: func(req kernel.JoinRequest) (kernel.JoinResult, error) {
+		registrations++
 		return kernel.JoinResult{Member: domain.TeamMember{ID: req.MemberID}, L3Token: &domain.PrincipalToken{},
 			Node: &domain.Node{ID: req.Node.ID}}, nil
 	}}
@@ -378,6 +380,9 @@ func TestSecondJoinKeepsDeclaredModels(t *testing.T) {
 		t.Fatal(err)
 	}
 	join()
+	if registrations != 1 {
+		t.Fatalf("two joins sent %d registrations, want one so the node keeps its capabilities", registrations)
+	}
 	cfg, err := parseNodeRunArgs([]string{"--once"})
 	if err != nil {
 		t.Fatal(err)
@@ -571,5 +576,32 @@ func TestJoinLostAnswerKeepsPendingAndSuggestsRetry(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, pendingJoin, remoteName)); err != nil {
 		t.Fatalf("lost answer should keep %s for retry: %v", pendingJoin, err)
+	}
+}
+
+func TestWindowsRegistrationCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		goos           string
+		declared, want []string
+	}{
+		{"windows", nil, []string{"windows"}},
+		{"windows", []string{"git"}, []string{"git", "windows"}},
+		{"windows", []string{"windows"}, []string{"windows"}},
+		{"linux", []string{"git"}, []string{"git"}},
+	} {
+		args := []string{"--runtime", "fake"}
+		joinArgs := []string{"--runtime", "fake=fake"}
+		for _, cap := range tc.declared {
+			args = append(args, "--capability", cap)
+			joinArgs = append(joinArgs, "--capability", cap)
+		}
+		join, err := parseJoinArgs(joinArgs, tc.goos)
+		if err != nil || !slices.Equal(join.request.Node.Capabilities, tc.want) {
+			t.Fatalf("%s join %v: got %+v, error %v, want %v", tc.goos, tc.declared, join.request.Node, err, tc.want)
+		}
+		register, err := parseNodeRegisterArgs(args, tc.goos)
+		if err != nil || !slices.Equal(register.registration.Capabilities, tc.want) {
+			t.Fatalf("%s node register %v: got %v, error %v, want %v", tc.goos, tc.declared, register.registration.Capabilities, err, tc.want)
+		}
 	}
 }
