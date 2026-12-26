@@ -322,11 +322,10 @@ func makeReadOnly(dir string) error {
 		if err != nil {
 			return err
 		}
-		mode := fs.FileMode(0o400)
 		if d.IsDir() {
-			mode = 0o500
+			return makeDirectoryReadOnly(path)
 		}
-		return os.Chmod(path, mode)
+		return os.Chmod(path, 0o400)
 	})
 }
 

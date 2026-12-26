@@ -100,7 +100,7 @@ func TestFetchSharedBranchUsesUserInsteadOfAndRespectsDivergedLocalMain(t *testi
 
 	// Configure url.<bare>.insteadOf in a global Git config to verify user Git config applies.
 	globalCfg := filepath.Join(dir, "gitconfig")
-	writeFile(t, globalCfg, "[url \""+bare+"\"]\n\tinsteadOf = https://example.invalid/alice/project.git\n")
+	runTestGit(t, dir, "config", "--file", globalCfg, "url."+filepath.ToSlash(bare)+".insteadOf", "https://example.invalid/alice/project.git")
 	t.Setenv("GIT_CONFIG_GLOBAL", globalCfg)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 
@@ -147,7 +147,7 @@ func TestPushInsteadOfDivergenceStopsAsEnvironmentError(t *testing.T) {
 	newOID := strings.TrimSpace(runTestGit(t, checkout, "rev-parse", "HEAD"))
 
 	globalCfg := filepath.Join(dir, "gitconfig")
-	writeFile(t, globalCfg, "[url \""+bare2+"\"]\n\tpushInsteadOf = "+bare1+"\n")
+	runTestGit(t, dir, "config", "--file", globalCfg, "url."+filepath.ToSlash(bare2)+".pushInsteadOf", bare1)
 	t.Setenv("GIT_CONFIG_GLOBAL", globalCfg)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 
@@ -226,12 +226,13 @@ func TestRemoteGitSSHBatchModeAndNoPrompt(t *testing.T) {
 
 	// Custom GIT_SSH_COMMAND: BatchMode=yes is placed directly after the SSH program, before user options.
 	argsFile := filepath.Join(dir, "ssh-args")
-	fakeSSH := filepath.Join(dir, "fake-ssh")
-	writeFile(t, fakeSSH, "#!/bin/sh\necho \"$@\" > "+argsFile+"\nexit 1\n")
+	fakeSSH := filepath.Join(dir, "fake ssh")
+	writeFile(t, fakeSSH, "#!/bin/sh\necho \"$@\" > "+hookQuote(filepath.ToSlash(argsFile))+"\nexit 1\n")
 	if err := os.Chmod(fakeSSH, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("GIT_SSH_COMMAND", fakeSSH+" -o BatchMode=no -i /tmp/alice-key")
+	sshProgram := hookQuote(filepath.ToSlash(fakeSSH))
+	t.Setenv("GIT_SSH_COMMAND", sshProgram+" -o BatchMode=no -i /tmp/alice-key")
 	_, _, err = FetchSharedBranch(t.Context(), checkout, "ssh://example.invalid/alice/project.git", "main", "refs/heads/main")
 	if !errors.Is(err, ErrEnvironment) {
 		t.Fatalf("FetchSharedBranch(ssh) err = %v, want ErrEnvironment", err)
@@ -250,7 +251,7 @@ func TestRemoteGitSSHBatchModeAndNoPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	sshCfg := filepath.Join(dir, "ssh-gitconfig")
-	writeFile(t, sshCfg, "[core]\n\tsshCommand = "+fakeSSH+" -o BatchMode=no -p 2222\n")
+	runTestGit(t, dir, "config", "--file", sshCfg, "core.sshCommand", sshProgram+" -o BatchMode=no -p 2222")
 	t.Setenv("GIT_CONFIG_GLOBAL", sshCfg)
 	_, _, err = FetchSharedBranch(t.Context(), checkout, "ssh://example.invalid/alice/project.git", "main", "refs/heads/main")
 	if !errors.Is(err, ErrEnvironment) {

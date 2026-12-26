@@ -111,26 +111,18 @@ func TestProtectedRefDetectsTargetMoveDuringPrepare(t *testing.T) {
 	base := commitFile(t, root, "f", "before", "base")
 	tip := branchFrom(t, root, "main", "fleet/delivery", "f", "after", "delivery")
 	other := branchFrom(t, root, "main", "fleet/other", "f", "other", "other delivery")
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("TEUET_TEST_GIT", git)
-	t.Setenv("TEUET_TEST_ADVANCED_OID", other)
-	script := `#!/bin/sh
-if [ "$6" = update-ref ] && [ "$8" = --stdin ]; then
-    "$TEUET_TEST_GIT" -C "$3" -c core.hooksPath=/dev/null update-ref refs/heads/main "$TEUET_TEST_ADVANCED_OID" || exit 1
-fi
-exec "$TEUET_TEST_GIT" "$@"
-`
-	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	const target = "refs/heads/main"
+	noHooks := t.TempDir()
+	var moveErr error
+	beforeRefPrepare = func() {
+		_, moveErr = RunGit(t.Context(), root, "-c", "core.hooksPath="+noHooks, "update-ref", target, other, base)
+	}
+	t.Cleanup(func() { beforeRefPrepare = nil })
 	op := domain.SideEffectOpID("stale", 1, domain.ActionMerge, target)
-	err = UpdateProtectedRef(t.Context(), root, target, base, tip, op, nil, func() error { return nil })
+	err := UpdateProtectedRef(t.Context(), root, target, base, tip, op, nil, func() error { return nil })
+	if moveErr != nil {
+		t.Fatalf("move target during prepare: %v", moveErr)
+	}
 	if !errors.Is(err, ErrStaleBase) {
 		t.Fatalf("prepare after target move = %v, want stale base", err)
 	}
@@ -279,8 +271,9 @@ func TestProtectedRefHookExplainsRejection(t *testing.T) {
 // chaining to it would abort every protected-ref update even with full authorization.
 func TestProtectedRefHookUpgradeOverwritesOwnTemplate(t *testing.T) {
 	marked := strings.Replace(referenceTransaction, "is protected", "is protected (old build)", 1)
-	// Pre-marker builds carried no marker line, only the permit check.
+	// The pre-marker hook used the Unix parent check, even if the checkout is now on Windows.
 	legacy := strings.Replace(marked, hookMarker+"\n", "", 1)
+	legacy = strings.Replace(legacy, verifyHookParent, `        [ "$pid" = "$PPID" ] || reject "$ref"`, 1)
 	for name, old := range map[string]string{"marked": marked, "legacy": legacy} {
 		t.Run(name, func(t *testing.T) {
 			if old == referenceTransaction || !ownHook([]byte(old)) {

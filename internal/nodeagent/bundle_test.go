@@ -2,10 +2,12 @@ package nodeagent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -197,20 +199,38 @@ func TestEmptyOutputIsNotADelivery(t *testing.T) {
 
 func TestReviewerAndVerifierSeeTheBundle(t *testing.T) {
 	n := newBundleNode(t)
-	hash := putBundle(t, n.cas, map[string]string{"letter.md": "Dear bob", "data/photo": "pixels"})
+	deepDir := "data/" + strings.Repeat(strings.Repeat("a", 72)+"/", 3) + "detail"
+	files := map[string]string{"letter.md": "Dear bob", "data/photo": "pixels", deepDir + "/note": "detail"}
+	hash := putBundle(t, n.cas, files)
 	answer := "data/photo is fine.\nReview-Disposition: approve"
 	n.work = func(req plugin.StartRequest) string {
-		for name, want := range map[string]string{"letter.md": "Dear bob", "data/photo": "pixels"} {
+		for name, want := range files {
 			path := filepath.Join(req.CWD, name)
 			if got, err := os.ReadFile(path); err != nil || string(got) != want {
 				t.Errorf("%s = %q, %v", name, got, err)
 			}
-			if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o400 {
+			if runtime.GOOS == "windows" {
+				f, err := os.OpenFile(path, os.O_WRONLY, 0)
+				if err == nil {
+					_ = f.Close()
+				}
+				if !errors.Is(err, os.ErrPermission) {
+					t.Errorf("open %s for writing = %v, want permission denied", name, err)
+				}
+			} else if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o400 {
 				t.Errorf("%s has mode %v, %v", name, info, err)
 			}
 		}
-		for _, dir := range []string{".", "data"} {
-			if info, err := os.Stat(filepath.Join(req.CWD, dir)); err != nil || info.Mode().Perm() != 0o500 {
+		for _, dir := range []string{".", "data", deepDir} {
+			path := filepath.Join(req.CWD, dir)
+			if runtime.GOOS == "windows" {
+				if err := os.Mkdir(filepath.Join(path, "new"), 0o700); !errors.Is(err, os.ErrPermission) {
+					t.Errorf("create a directory in %s = %v, want permission denied", dir, err)
+				}
+				if err := os.WriteFile(filepath.Join(path, "new-file"), nil, 0o600); !errors.Is(err, os.ErrPermission) {
+					t.Errorf("create a file in %s = %v, want permission denied", dir, err)
+				}
+			} else if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o500 {
 				t.Errorf("directory %s has mode %v, %v", dir, info, err)
 			}
 		}
@@ -364,7 +384,7 @@ func TestRefusedReceiptEndsRun(t *testing.T) {
 
 func TestRefusedReceiptPreservesSessionUsageScope(t *testing.T) {
 	ctx := t.Context()
-	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
+	db, err := store.OpenSQLite(ctx, ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
