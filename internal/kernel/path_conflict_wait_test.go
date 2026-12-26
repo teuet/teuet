@@ -1,6 +1,8 @@
 package kernel
 
 import (
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,6 +49,36 @@ func TestPathConflictHoldNamesConflictingDossier(t *testing.T) {
 		t.Fatalf("detail token = %q, want it to name item %q", detail.Token, running.ID)
 	}
 
+	// A reopening leaves a Feedback mark in the pipeline while the new delivery waits.
+	check(t, ff.db.tx.AppendEvent(ctx, processorEvent(ff.ids, domain.EventDossierReopened, domain.EntityDossier, held.ID, &held.ID, ff.clock.at)))
+	status := statusFixture{fleetFixture: ff}
+	line := status.line(held.ID)
+	equal(t, "merge wait group", line.Group, domain.StatusWaiting)
+	equal(t, "merge wait why", line.Why, "waiting")
+	equal(t, "what follows the wait", line.Next, "merge")
+	equal(t, "wait reason", line.Reason, "")
+	equal(t, "wait reason unavailable", line.ReasonUnavailable, "")
+	if len(line.WaitsFor) != 1 || line.WaitsFor[0].DossierID != running.ID || line.WaitsFor[0].Title == "" {
+		t.Errorf("merge blockers = %+v, want the running item %s by name", line.WaitsFor, running.ID)
+	}
+	brief := unwrap(ff.svc.L3Brief(ctx, owner, owner.ID))(t)
+	if len(brief.Waiting) != 1 || !reflect.DeepEqual(brief.Waiting[0], line) {
+		t.Errorf("brief status = %+v, want %+v", brief.Waiting, line)
+	}
+
+	board := unwrap(ff.svc.BoardView(ctx, owner.ID))(t)
+	for _, lane := range board.Lanes {
+		for _, kr := range lane.KeyResults {
+			if i := slices.IndexFunc(kr.Rows, func(c domain.BoardCell) bool { return c.DossierID == held.ID }); i >= 0 {
+				h := kr.Rows[i].Headline
+				if h.Stage != domain.StageMerge || h.Status != domain.PipelinePending || h.MergeWait == nil ||
+					len(line.WaitsFor) != 1 || *h.MergeWait != line.WaitsFor[0].Title {
+					t.Errorf("merge headline = %+v, want the pending merge and the blocking item", h)
+				}
+			}
+		}
+	}
+
 	// Once the running item's merge finishes, the held item's wait detail clears.
 	req := RunReceipt{RunID: runningRun.ID, LeaseEpoch: runningRun.LeaseEpoch, Outcome: domain.RunSucceeded,
 		Cost: ptr(0.0), CostBasis: ptr(domain.BasisMeasured)}
@@ -56,4 +88,17 @@ func TestPathConflictHoldNamesConflictingDossier(t *testing.T) {
 	if cleared.Wait != nil && cleared.Wait.Detail != nil && strings.HasPrefix(cleared.Wait.Detail.Token, "merge_busy:") {
 		t.Fatalf("expected the merge_busy detail to clear once the running merge finished, got %+v", cleared.Wait.Detail)
 	}
+	// Once it has a turn, a merge that fails reports the reason of that run.
+	const reason = "git could not update the target"
+	merge := pullReviewFixtureRole(t, ff, domain.RunMerge)
+	equal(t, "leased the waiting item", ptrID(merge.Run.DossierID), held.ID)
+	unwrap(ff.svc.RecordReceipt(ctx, actorFor(*merge.Run), RunReceipt{
+		RunID: merge.Run.ID, LeaseEpoch: merge.Run.LeaseEpoch, Outcome: domain.RunFailed,
+		ErrorClass: "failure", ErrorMessage: reason,
+	}))(t)
+	line = status.line(held.ID)
+	equal(t, "failed stage", line.Stage, domain.StageMerge)
+	equal(t, "failed why", line.Why, "failed")
+	equal(t, "failure reason", line.Reason, reason)
+	equal(t, "failure reason unavailable", line.ReasonUnavailable, "")
 }

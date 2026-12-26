@@ -193,7 +193,16 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 		}
 	case "waiting":
 		why = "waits for " + cmp.Or(waitingOnWords[l.WaitingOn], string(l.WaitingOn))
-		if len(l.WaitsFor) > 0 {
+		if l.Detail.MergeBusy() {
+			title := shortID(l.Detail.Ref)
+			if len(l.WaitsFor) > 0 {
+				title = cmp.Or(l.WaitsFor[0].Title, title)
+			}
+			why = "waits for the preceding merge to finish"
+			if title != "" {
+				why = fmt.Sprintf("waits for %q to finish merging", title)
+			}
+		} else if len(l.WaitsFor) > 0 {
 			why = "waits for " + strings.Join(mapList(l.WaitsFor, func(b domain.StatusBlocker) string {
 				return fmt.Sprintf("%q (%s)", b.Title, cmp.Or(string(b.State), "not in this ledger"))
 			}), ", ")

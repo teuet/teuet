@@ -151,14 +151,14 @@ func (c command) earlierConclusions(runs []domain.Run, proposals []domain.Propos
 	if err != nil {
 		return "", err
 	}
-	messages := runMessages(rows)
+	receipts := runStopReasons(rows)
 	var b strings.Builder
 	b.WriteString("\nEarlier runs for the same cause, oldest first. Do not propose again what did not help or was refused:\n")
 	for _, run := range runs[max(0, len(runs)-earlierRunsShown):] {
 		end := "ended without a result"
 		if run.Outcome != nil && *run.Outcome == domain.RunSucceeded {
 			end = "found no change justified"
-		} else if message := messages[run.ID]; message != "" {
+		} else if message := receipts[run.ID].message; message != "" {
 			end = "failed: " + reasonText(message)
 		}
 		for _, p := range proposals {

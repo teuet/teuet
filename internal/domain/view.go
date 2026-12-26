@@ -494,6 +494,7 @@ type CellHeadline struct {
 	Since              time.Time      `json:"since,omitzero"`
 	WaitingOn          WaitingOn      `json:"waiting_on"`
 	BlockedBy          []string       `json:"blocked_by"`
+	MergeWait          *string        `json:"merge_wait,omitempty"` // blocking item title or ID, empty if unknown
 }
 
 // TreeProgress is the one progress definition of the Work tree. Scope excludes cancelled items;

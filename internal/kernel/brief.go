@@ -217,7 +217,10 @@ func (s *service) buildBrief(ctx context.Context, r store.Reader, owner domain.I
 		brief.Objectives = append(brief.Objectives, briefObjective(o, limit))
 	}
 
-	waiting := waitsForMember(statusLines(w, owner), owner)
+	waiting := slices.DeleteFunc(statusLines(w, owner), func(line domain.StatusLine) bool {
+		mergeWait := line.Group == domain.StatusWaiting && line.Detail.MergeBusy() && w.byID[line.DossierID].Owner == owner
+		return !line.WaitsForMember(owner) && !mergeWait
+	})
 	brief.Totals.Waiting = cappedCount(len(waiting), limit)
 	brief.Waiting = cappedList(waiting, limit)
 	for i := range brief.Waiting {

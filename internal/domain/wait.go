@@ -3,6 +3,7 @@ package domain
 import (
 	"cmp"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -14,6 +15,14 @@ const (
 	// ApprovalWait is the reason of a delivered item that no required check can confirm (SPEC §3.2 T4).
 	ApprovalWait = "no required check: a person has to approve or reject the delivery"
 )
+
+// MergeBusyPrefix marks a queued merge whose repository already has an active merge.
+const MergeBusyPrefix = "merge_busy:"
+
+// MergeBusy reports whether another item holds the repository's merge slot.
+func (d *WaitDetail) MergeBusy() bool {
+	return d != nil && strings.HasPrefix(d.Token, MergeBusyPrefix)
+}
 
 // WaitFacts is what Wait has to know besides the item. A reader without a fact leaves it empty:
 // the recorded answer in Dossier.WaitingOn then stands for it.

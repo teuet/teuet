@@ -89,6 +89,11 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) 
 	if err = markCapabilityWaits(ctx, r, w.waits, w.byID); err != nil {
 		return w, err
 	}
+	for _, wait := range w.waits {
+		if f := w.facts[wait.DossierID]; f != nil && wait.Detail.MergeBusy() {
+			f.mergeWait = &wait
+		}
+	}
 	if w.members, err = r.TeamMembers(ctx); err != nil {
 		return w, err
 	}
@@ -109,7 +114,7 @@ func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 	for _, wait := range w.waits {
 		waits[wait.DossierID] = wait
 	}
-	messages := runMessages(w.rows)
+	receipts := runStopReasons(w.rows)
 	tokens := domain.TokensByItem(w.dossiers, w.runs, w.rows)
 	var lines []*domain.StatusLine
 	items := map[domain.ID]*domain.StatusLine{}
@@ -128,7 +133,7 @@ func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 		}
 		line := add(d)
 		f := cmp.Or(w.facts[d.ID], &dossierFacts{})
-		place(line, d, waits[d.ID], f, messages)
+		place(line, d, waits[d.ID], f, receipts)
 		if line.Group == domain.StatusNeedsYou || line.Group == domain.StatusStopped {
 			line.Member = cmp.Or(waits[d.ID].For, d.Owner)
 			if audit.Unowned(line.Member) {
@@ -139,7 +144,7 @@ func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 			dep, known := w.byID[id]
 			if !known {
 				line.WaitsFor = append(line.WaitsFor, domain.StatusBlocker{DossierID: id, Title: string(id)})
-			} else if w.open[id] != "" {
+			} else if line.Detail.MergeBusy() || w.open[id] != "" {
 				line.WaitsFor = append(line.WaitsFor, domain.StatusBlocker{DossierID: id, Handle: dep.Handle.Handle, Title: title(dep), State: dep.State})
 			}
 		}
@@ -232,14 +237,20 @@ func waitsForMember(lines []domain.StatusLine, member domain.ID) []domain.Status
 }
 
 // place decides the group of a live item from its own state, before the inbox speaks.
-func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f *dossierFacts, messages map[domain.ID]string) {
+func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f *dossierFacts, receipts map[domain.ID]runStopReason) {
 	line.WaitingOn, line.Detail = cmp.Or(wait.WaitingOn, d.WaitingOn), wait.Detail
 	if !wait.Since.IsZero() {
 		line.Since = wait.Since
 	}
+	if line.Detail.MergeBusy() {
+		line.Group, line.Why, line.Stage, line.Next = domain.StatusWaiting, "waiting", domain.StageMerge, string(domain.StageMerge)
+		return
+	}
 	steps := pipeline(d.State, d.WaitingOn, f)
-	failed := slices.IndexFunc(steps, func(s domain.PipelineStep) bool { return s.Status == domain.PipelineFailed })
-	stopped := failed >= 0 && explainStep(line, d, steps[failed], f, messages)
+	failed := slices.IndexFunc(steps, func(s domain.PipelineStep) bool {
+		return s.Stage != domain.StageFeedback && s.Status == domain.PipelineFailed
+	})
+	stopped := failed >= 0 && explainStep(line, d, steps[failed], f, receipts)
 	active := activeRuns(f.runs)
 	queued := slices.ContainsFunc(f.runs, func(r domain.Run) bool { return r.EndedAt == nil && r.LeaseEpoch == 0 })
 
@@ -310,7 +321,7 @@ func blockers(line domain.StatusLine, d domain.Dossier) []domain.ID {
 
 // explainStep says why a failed step stopped the item. It reports false for a failure that an
 // earlier goal revision left behind.
-func explainStep(line *domain.StatusLine, d domain.Dossier, step domain.PipelineStep, f *dossierFacts, messages map[domain.ID]string) bool {
+func explainStep(line *domain.StatusLine, d domain.Dossier, step domain.PipelineStep, f *dossierFacts, receipts map[domain.ID]runStopReason) bool {
 	var text string
 	if step.Stage == domain.StageReview && step.ReviewDecision != "" {
 		vs := verdictsBy(f, false)
@@ -323,7 +334,7 @@ func explainStep(line *domain.StatusLine, d domain.Dossier, step domain.Pipeline
 		if i := slices.IndexFunc(f.runs, func(r domain.Run) bool { return r.ID == step.RunID }); i >= 0 && f.runs[i].IntentRev != d.Intent.Rev {
 			return false
 		}
-		text = conclusion(messages[step.RunID])
+		text = conclusion(receipts[step.RunID].message)
 	}
 	switch step.Stage {
 	case domain.StageVerify:
@@ -347,26 +358,33 @@ func explainStep(line *domain.StatusLine, d domain.Dossier, step domain.Pipeline
 			}
 		}
 	}
-	line.Stage, line.Reason = step.Stage, reasonText(text)
+	line.Stage, line.Reason = step.Stage, cmp.Or(reasonText(text), reasonText(receipts[step.RunID].code))
 	if line.Reason == "" {
 		line.ReasonUnavailable = "stop_reason_not_recorded"
 	}
 	return true
 }
 
-// runMessages maps each finished run to the error message of its receipt.
-func runMessages(rows []domain.AuditRow) map[domain.ID]string {
-	out := map[domain.ID]string{}
+type runStopReason struct {
+	message string
+	code    string
+}
+
+// runStopReasons maps each finished run to the reason recorded with its receipt.
+func runStopReasons(rows []domain.AuditRow) map[domain.ID]runStopReason {
+	out := map[domain.ID]runStopReason{}
 	for _, row := range rows {
 		if row.Kind != domain.EventRunCompleted {
 			continue
 		}
+		reason := runStopReason{code: row.Detail.ReasonCode}
 		for _, change := range row.Detail.Changes {
 			var message string
 			if change.Field == domain.ReceiptErrorMessageField && json.Unmarshal(change.After, &message) == nil {
-				out[row.EntityID] = message
+				reason.message = message
 			}
 		}
+		out[row.EntityID] = reason
 	}
 	return out
 }

@@ -322,7 +322,7 @@ type L3Brief struct {
 	Owner           ID               `json:"owner"`
 	Cursor          int64            `json:"cursor"` // the outbox position it was read at; news after it is not in it
 	Objectives      []BriefObjective `json:"objectives"`
-	Waiting         []StatusLine     `json:"waiting"` // what waits for the owner or this supervisor, as in the status
+	Waiting         []StatusLine     `json:"waiting"` // status lines for what needs the member or supervisor and the member's merge waits
 	RecentRelayed   []TeamVerdictRow `json:"recent_relayed"`
 	Totals          BriefTotals      `json:"totals"`
 	ActiveRouterVer string           `json:"active_router_ver,omitempty"`

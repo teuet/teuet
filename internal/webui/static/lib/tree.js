@@ -2,7 +2,7 @@
 // Objective rail. Everything here renders what L0 sent (progress, outcome, headline); nothing is recomputed (K4).
 // Each part has a create function and a patch function so a live update keeps every surviving node (R1).
 
-import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken, waitDetailText, waitOnLabel, askRoutingText } from "./components.js";
+import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken, mergeWaitText, mergeWaitDetail, waitDetailText, waitOnLabel, askRoutingText } from "./components.js";
 import { t, hasMessage } from "./i18n.js";
 import { fmtDurationSec, fmtRelative, shortID } from "./format.js";
 import { tick, pulse, enter, leave, flip, reduced, animate } from "./motion.js";
@@ -227,6 +227,7 @@ export function headlineKind(c) {
   if (c.state === "cancelled") return "cancelled";
   const h = c.headline || {};
   if (c.state === "parked") return "parked";
+  if (h.merge_wait != null) return "waiting";
   if (c.needs_human) return "needs";
   if (h.status === "failed") return h.failure_disposition || "failed";
   if (c.state === "open") {
@@ -266,7 +267,7 @@ export function phrase(c) {
     case "waitingOn":
       return t("work.phrase.waitingOn", { on: (h.blocked_by || []).map(lastSeg).join(", ") });
     case "waiting":
-      return t("work.phrase.waiting");
+      return h.merge_wait != null ? mergeWaitText(h.merge_wait) : t("work.phrase.waiting");
     default:
       return t("work.phrase.running", { stage });
   }
@@ -714,6 +715,8 @@ export function whyText(l) {
 }
 
 function waitText(l) {
+  const mergeWait = mergeWaitDetail(l);
+  if (mergeWait) return mergeWait;
   const items = (l.waits_for || []).map((b) => t("work.blocker", { title: b.title, state: b.state ? humanToken("status", b.state) : t("work.blocker.unknown") }));
   if (items.length) return t("work.waitsFor", { items: items.join(", ") });
   if (l.why !== "waiting") return "";
