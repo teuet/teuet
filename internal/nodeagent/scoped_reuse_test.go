@@ -172,16 +172,30 @@ func TestDeclaredScopedCheckReusesReplayPass(t *testing.T) {
 	if plainRuns() != 3 {
 		t.Fatalf("repeated combined test: plain runs = %d, want 3 (reused earlier pass)", plainRuns())
 	}
+
+	verify.BaseRef = "refs/heads/main"
+	verify.Published = nil
+	verify.Replay = true
+	held := execute("held-merge", domain.RunVerifier, verify)
+	if len(held.Probes) == 0 {
+		t.Fatal("replayed verifier reported no probes")
+	}
+	tree := testGit(t, m.repo, "rev-parse", other+"^{tree}")
+	for _, probe := range held.Probes {
+		if probe.TestedCommit == "" || probe.TestedTree != tree {
+			t.Fatalf("probe %s checked commit %q tree %q, want a commit on tree %s", probe.CheckID, probe.TestedCommit, probe.TestedTree, tree)
+		}
+	}
 }
 
-func TestCombinedPassCannotStandForVerifierContext(t *testing.T) {
+func TestHeldProofDoesNotReuseCombinedPass(t *testing.T) {
 	m := newCombinedModule(t)
 	head := testGit(t, m.repo, "rev-parse", "HEAD")
 	cas := t.TempDir()
 	check := domain.Check{ID: "release-validation", Kind: domain.CheckProbe, Required: true,
-		Spec: `case "$TEUET_CHECK_ID" in release-validation) test -f release.manifest;; *) true;; esac`}
+		Spec: `case "$TEUET_DOSSIER_ID" in item-1) test -f release.manifest;; *) true;; esac`}
 	request := plugin.VerifyRequest{RunID: "verify-1", LeaseEpoch: 1, DossierID: "item-1",
-		IntentRev: 1, Worktree: m.repo, Check: check}
+		IntentRev: 1, Worktree: m.repo, Check: check, Fresh: true}
 	fresh, err := plugin.NewCommandVerifier(cas).Verify(t.Context(), request)
 	if err != nil || fresh.Result != domain.VerificationFail {
 		t.Fatalf("fresh verifier = %s, %v; want fail", fresh.Result, err)
@@ -190,6 +204,7 @@ func TestCombinedPassCannotStandForVerifierContext(t *testing.T) {
 		record: func(ctx context.Context, dir string, check domain.Check, result plugin.RunCommandResult) {
 			combinedReq := request
 			combinedReq.Worktree = dir
+			combinedReq.Fresh = false
 			plugin.RecordPass(ctx, cas, combinedReq, result)
 		},
 	})

@@ -235,6 +235,15 @@ type IntentRevision struct {
 	ChangedAt  time.Time `json:"changed_at"`
 }
 
+type HeldMergeSummary struct {
+	RunID        ID     `json:"run_id"`
+	Members      []ID   `json:"members"`
+	Tree         string `json:"tree,omitempty"`
+	Failed       []ID   `json:"failed,omitempty"`
+	Conflicts    []ID   `json:"conflicts,omitempty"`
+	FailedChecks []ID   `json:"failed_checks,omitempty"`
+}
+
 // DossierView is the L0-computed drill-down read model for a single dossier (SPEC §1.3 K4, §14.1–§14.2).
 type DossierView struct {
 	Comments        []JudgedComment `json:"comments,omitempty"`
@@ -268,6 +277,9 @@ type DossierView struct {
 	ArtifactLinks []ArtifactLink `json:"artifact_links"`
 	ProbeResults  []ProbeResult  `json:"probe_results"`
 	CurrentProbes []ProbeResult  `json:"current_probes"`
+
+	HeldMergeBatches []HeldMergeSummary `json:"held_merge_batches,omitempty"`
+
 	// ProbeCommits names the commit a probe result ran on, when recorded.
 	ProbeCommits map[ID]string     `json:"probe_commits,omitempty"`
 	ProbeMerges  map[ID]ProbeMerge `json:"probe_merges,omitempty"`

@@ -388,6 +388,11 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		}
 		seen := dispatch.SeenByL3(d, rows, verdicts) != nil
 		commits, merges := probeCommits(rows)
+
+		batches, err := heldMergeSummaries(ctx, r, rows)
+		if err != nil {
+			return domain.DossierView{}, err
+		}
 		return domain.DossierView{
 			Comments:        comments,
 			ContractVersion: domain.ReadContractVersion,
@@ -427,6 +432,8 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Change:          change,
 			Evidence:        evidence,
 			StageArtifacts:  stageArtifacts,
+
+			HeldMergeBatches: batches,
 		}, nil
 	})
 }

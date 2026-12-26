@@ -487,6 +487,22 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		}
 		b.WriteByte('\n')
 	})
+	dossierSection(&b, "Held merge batches", view.HeldMergeBatches, func(batch domain.HeldMergeSummary) {
+		fmt.Fprintf(&b, "    - %s  %s", batch.RunID, domain.JoinIDs(batch.Members))
+		if batch.Tree != "" {
+			fmt.Fprintf(&b, "  checked tree %s", batch.Tree)
+		}
+		if len(batch.Failed) > 0 {
+			fmt.Fprintf(&b, "  failed %s", domain.JoinIDs(batch.Failed))
+		}
+		if len(batch.FailedChecks) > 0 {
+			fmt.Fprintf(&b, "  checks %s", domain.JoinIDs(batch.FailedChecks))
+		}
+		if len(batch.Conflicts) > 0 {
+			fmt.Fprintf(&b, "  conflicts %s", domain.JoinIDs(batch.Conflicts))
+		}
+		b.WriteByte('\n')
+	})
 	dossierSection(&b, "External comments", view.Comments, func(comment domain.JudgedComment) {
 		fmt.Fprintf(&b, "    - %q: %q (%s %s) %q\n", comment.Author, comment.Text, cmp.Or(comment.Decision, "pending"), comment.Delivery, comment.Reason)
 	})

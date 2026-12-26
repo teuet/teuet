@@ -177,13 +177,25 @@ var beforeRefPrepare func()
 // UpdateProtectedRef applies a branch CAS and creates its operation marker in
 // one Git transaction. The caller holds the kernel writer fence until Git exits.
 func UpdateProtectedRef(ctx context.Context, root, target, oldOID, newOID string, opID domain.Hash, writerLock *os.File, beforeCommit func() error) error {
+	return UpdateProtectedBatch(ctx, root, target, oldOID, newOID, []domain.Hash{opID}, writerLock, beforeCommit)
+}
+
+// UpdateProtectedBatch advances the branch and writes every landing marker in one Git transaction.
+func UpdateProtectedBatch(ctx context.Context, root, target, oldOID, newOID string, opIDs []domain.Hash, writerLock *os.File, beforeCommit func() error) error {
 	if !strings.HasPrefix(target, "refs/") {
 		target = "refs/heads/" + target
 	}
 	if !strings.HasPrefix(target, "refs/heads/") || IsFleetBranch(target) ||
 		!domain.ValidOID(oldOID) || !domain.ValidOID(newOID) ||
-		len(opID) != 64 || !domain.ValidOID(string(opID)) {
+		len(opIDs) == 0 {
 		return ErrPushRejected
+	}
+	seen := make(map[domain.Hash]bool, len(opIDs))
+	for _, opID := range opIDs {
+		if len(opID) != 64 || !domain.ValidOID(string(opID)) || seen[opID] {
+			return ErrPushRejected
+		}
+		seen[opID] = true
 	}
 	if _, err := RunGit(ctx, root, "check-ref-format", target); err != nil {
 		return ErrPushRejected
@@ -192,13 +204,16 @@ func UpdateProtectedRef(ctx context.Context, root, target, oldOID, newOID string
 	if err != nil {
 		return err
 	}
+	// Ordinary merges can run while a held batch is checked. Serialize their
+	// short local publication transactions around the shared recovery record.
+	defer lockRepositoryPath(common)()
 	// Reconcile before checking for dirt from an interrupted checkout.
 	record := filepath.Join(common, checkoutRecoveryName)
 	applied, rec, err := reconcileCheckoutRecovery(ctx, root, record)
 	if err != nil {
 		return err
 	}
-	if applied && rec.OpID == string(opID) && rec.Target == target && rec.NewOID == newOID {
+	if applied && rec.OpID == string(opIDs[0]) && rec.Target == target && rec.NewOID == newOID {
 		return nil
 	}
 	if _, err := RunGit(ctx, root, "merge-base", "--is-ancestor", oldOID, newOID); err != nil {
@@ -222,17 +237,22 @@ func UpdateProtectedRef(ctx context.Context, root, target, oldOID, newOID string
 		return err
 	}
 
-	marker := OperationRef(opID)
-	permission := fmt.Sprintf("%s %s %s\n%s %s %s\n",
-		oldOID, newOID, target, strings.Repeat("0", len(newOID)), newOID, marker)
-	updates := fmt.Sprintf("update %s %s %s\ncreate %s %s\n", target, newOID, oldOID, marker, newOID)
+	var permission, updates strings.Builder
+	fmt.Fprintf(&permission, "%s %s %s\n", oldOID, newOID, target)
+	fmt.Fprintf(&updates, "update %s %s %s\n", target, newOID, oldOID)
+	zero := strings.Repeat("0", len(newOID))
+	for _, opID := range opIDs {
+		marker := OperationRef(opID)
+		fmt.Fprintf(&permission, "%s %s %s\n", zero, newOID, marker)
+		fmt.Fprintf(&updates, "create %s %s\n", marker, newOID)
+	}
 	cmd := gitCommand(ctx, root, forwardHookEnv("TEUET_REF_PERMIT="+filepath.Base(file.Name())),
 		"-c", "core.hooksPath="+hookDir, "update-ref", "--no-deref", "--stdin")
 	if writerLock != nil {
 		cmd.ExtraFiles = []*os.File{writerLock}
 	}
 	var checkout checkoutRecovery
-	err = commitRefTransaction(cmd, updates, file, permission, func() error {
+	err = commitRefTransaction(cmd, updates.String(), file, permission.String(), func() error {
 		if err := beforeCommit(); err != nil {
 			return err
 		}
@@ -244,7 +264,7 @@ func UpdateProtectedRef(ctx context.Context, root, target, oldOID, newOID string
 		if err != nil || path == "" {
 			return err
 		}
-		checkout = checkoutRecovery{OpID: string(opID), Target: target, OldOID: oldOID, NewOID: newOID, Worktree: path}
+		checkout = checkoutRecovery{OpID: string(opIDs[0]), Target: target, OldOID: oldOID, NewOID: newOID, Worktree: path}
 		// Persist the recovery record before committing the ref and marker.
 		if err := writeCheckoutRecovery(record, checkout); err != nil {
 			return fmt.Errorf("%w: cannot record checkout recovery: %w", ErrPushRejected, err)

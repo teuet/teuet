@@ -2767,7 +2767,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		return 0
 	})
 
-	var baseOID, protectedTipOID, testedCommit, checkedOut, unavailable string
+	var baseOID, protectedTipOID, testedCommit, testedTree, checkedOut, unavailable string
 	var probeMerge *domain.ProbeMerge
 	baseTips := map[domain.ID]string{} // the protected branch of each repository of an unmerged delivery over several
 	worktreePath := cmp.Or(payload.Worktree, run.WorktreePath)
@@ -2892,13 +2892,28 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 					}
 				}
 			}
-			if payload.Replay && protectedTipOID != "" {
-				// A delivery that conflicts has no merged tree: it is checked as it is and names no commit.
+			if payload.Replay {
+				if protectedTipOID == "" {
+					return environmentFailure("held merge verifier lacks a protected branch tip")
+				}
 				replayed, err := replayedDelivery(ctx, worktreePath, protectedTipOID, oid)
-				if err == nil {
-					oid, testedCommit = replayed, replayed
-				} else if !errors.Is(err, merge.ErrApplyFailed) {
+				var conflict *merge.TextConflict
+				if errors.Is(err, merge.ErrApplyFailed) {
+					var paths []string
+					if errors.As(err, &conflict) {
+						paths = conflict.Paths
+					}
+					return kernel.RunReceipt{Outcome: domain.RunSucceeded, ReplayConflict: &kernel.ReplayConflict{
+						DeliverySHA256: payload.DeliverySHA256, BaseOID: protectedTipOID, Paths: paths,
+					}}
+				}
+				if err != nil {
 					return environmentFailure("replay verifier delivery: %v", err)
+				}
+				oid, testedCommit = replayed, replayed
+				testedTree, err = resolveLocalRef(ctx, worktreePath, replayed+"^{tree}")
+				if err != nil {
+					return environmentFailure("resolve verifier replay tree: %v", err)
 				}
 			}
 			if _, err := merge.RunGit(ctx, worktreePath, "checkout", "--detach", oid, "--"); err != nil {
@@ -2980,6 +2995,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			DeliverySHA256: payload.DeliverySHA256,
 			Check:          check,
 			ReuseScoped:    declaredScope,
+			Fresh:          payload.Replay,
 			Worktree:       worktreePath,
 			Bundle:         payload.BundleSHA256 != "",
 			BaseOID:        checkBaseOID,
@@ -3022,6 +3038,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			ReusedFrom:       res.ReusedFrom,
 			TestedCommit:     testedCommit,
 			Merge:            probeMerge,
+			TestedTree:       testedTree,
 			DurationMs:       res.DurationMs,
 			PackageDurations: res.PackageDurations,
 		})
@@ -3211,7 +3228,7 @@ func (a *agent) executeMergeRun(ctx context.Context, run domain.Run, brief strin
 		}
 	}
 	for _, batch := range batches {
-		if receipt := a.executeMergeBatch(ctx, run, batch, roots[batch.RepoID]); receipt.Outcome != domain.RunSucceeded {
+		if receipt := a.executeMergeBatch(ctx, run, batch, roots[batch.RepoID]); len(batches) == 1 || receipt.Outcome != domain.RunSucceeded {
 			return receipt
 		}
 	}
@@ -3220,8 +3237,11 @@ func (a *agent) executeMergeRun(ctx context.Context, run domain.Run, brief strin
 
 func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload mergeBatchInput, repoRoot string) kernel.RunReceipt {
 	batch := payload.Batch
+	if len(batch.Candidates) > 1 {
+		return a.executeHeldMergeBatch(ctx, run, payload, repoRoot)
+	}
 	if len(batch.Candidates) != 1 {
-		return environmentFailure("merge brief requires one candidate, got %d", len(batch.Candidates))
+		return environmentFailure("merge brief is empty")
 	}
 	if payload.DeliverySHA256 != "" {
 		if payload.PublishTo != "" && batch.TargetRef == "" {

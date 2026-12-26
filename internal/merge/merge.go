@@ -30,6 +30,8 @@ var (
 	ErrEnvironment = errors.New("merge: git environment failure")
 	// ErrVerifyFailed means the temporary ref failed verification.
 	ErrVerifyFailed = errors.New("merge: temporary ref failed verification")
+	// ErrAuthorizationRequired means the final fence recorded a new hold.
+	ErrAuthorizationRequired = errors.New("merge: authorization required")
 	// ErrPushRejected means the protected ref refused the update and the result is known.
 	ErrPushRejected = errors.New("merge: protected ref rejected update")
 	// ErrOutcomeUnknown means the op_id could not be found or ruled out on the target.
@@ -160,6 +162,8 @@ type Candidate struct {
 	RunID                 domain.ID
 	Branch                string
 	CommitOID             string
+	DeliverySHA256        domain.Hash `json:",omitempty"`
+	LeaseRunID            domain.ID   `json:",omitempty"`
 	TargetRef             string
 	OperationTarget       string `json:",omitempty"`
 	PreserveDirtyCheckout bool   `json:",omitempty"`
@@ -167,8 +171,7 @@ type Candidate struct {
 	Checks []domain.Check `json:",omitempty"`
 }
 
-// Batch is the merge brief of one repository. It carries exactly one candidate; the list is
-// kept so that a ledger and a node one version apart read each other's briefs (SPEC §4.9).
+// Batch is an ordered merge brief for one repository and branch (SPEC §4.9).
 type Batch struct {
 	RepoID     domain.ID
 	TargetRef  string

@@ -346,6 +346,7 @@ type VerifyRequest struct {
 	Check          domain.Check    `json:"check"`
 	// ReuseScoped says that the item declares the scoped check, so a pass of it may be reused.
 	ReuseScoped bool   `json:"reuse_scoped,omitempty"`
+	Fresh       bool   `json:"fresh,omitempty"`
 	Worktree    string `json:"worktree"`
 	BaseOID     string `json:"base_oid,omitempty"`
 	// Commit names what Worktree has checked out, for the evidence only.

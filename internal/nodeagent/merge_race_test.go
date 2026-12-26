@@ -59,6 +59,10 @@ func TestMergeRaceRecordsNotApplied(t *testing.T) {
 	if len(client.recordSideEffect) != 1 || client.recordSideEffect[0].State != domain.SideEffectCommitted {
 		t.Fatalf("recorded = %+v, want exactly one committed outcome and no stale-base rejection", client.recordSideEffect)
 	}
+	last := client.checkRequests[len(client.checkRequests)-1].Publish
+	if last == nil || last.NotAppliedOID != tip || last.OldOID != moved || last.NewOID != res.PublishedOID {
+		t.Fatalf("final publication = %+v, want the stale candidate %s and rebuilt base %s", last, tip, moved)
+	}
 }
 
 // A failure before any ref update (here: the temporary ref cannot be built) is not applied.

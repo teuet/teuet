@@ -311,6 +311,16 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 	if len(req.Probes) > 0 && (run.Role != domain.RunVerifier || req.Outcome != domain.RunSucceeded) {
 		return receiptEvidence{}, invalid("probe evidence requires a completed verifier")
 	}
+	if conflict := req.ReplayConflict; conflict != nil &&
+		(run.Role != domain.RunVerifier || run.Kind != domain.KindItem || run.DossierID == nil ||
+			req.Outcome != domain.RunSucceeded || req.ErrorClass != "" || len(req.Probes) != 0 ||
+			!domain.ValidDigest(conflict.DeliverySHA256) || !domain.ValidOID(conflict.BaseOID) ||
+			len(conflict.Paths) > merge.MaxConflictPaths+1) {
+		return receiptEvidence{}, invalid("invalid held merge replay conflict")
+	}
+	if req.BatchChecked && (run.Role != domain.RunMerge || run.Kind != domain.KindItem || run.DossierID == nil || req.Outcome != domain.RunSucceeded) {
+		return receiptEvidence{}, invalid("batch check completion requires a successful held merge run")
+	}
 	if req.DeliverySHA256 == nil && len(req.RepoDeliveries) > 0 {
 		if req.Outcome != domain.RunFailed {
 			return receiptEvidence{}, invalid("repository commits require a delivery manifest")
@@ -603,6 +613,9 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 			(p.TestedCommit != m.Commit && p.TestedCommit != m.BranchHead)) {
 			return invalid("probe merge or branch head does not match the tested commit")
 		}
+		if p.TestedTree != "" && (p.TestedCommit == "" || !domain.ValidOID(p.TestedTree)) {
+			return invalid("probe tested tree requires a tested commit and a valid tree ID")
+		}
 		if p.ScopedBase != "" && (p.CheckID != domain.ScopedCheckID || !domain.ValidOID(p.ScopedBase)) {
 			return invalid("probe scoped base is not valid for the check")
 		}
@@ -688,7 +701,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			// audit event instead (SPEC §4, requirement 2): the receipt still shows it.
 			ev.Detail.ReasonCode = "reused_from:" + string(input.ReusedFrom)
 		}
-		if input.TestedCommit != "" {
+		if input.TestedCommit != "" && (input.ReusedFrom == "" || input.Merge != nil) {
 			// Like reused_from, the commit is a diagnostic of this result, kept on its audit event.
 			raw, _ := json.Marshal(input.TestedCommit)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TestedCommitField, After: raw})
@@ -696,6 +709,10 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if input.Merge != nil {
 			raw, _ := json.Marshal(input.Merge)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ProbeMergeField, After: raw})
+		}
+		if input.TestedTree != "" && input.ReusedFrom == "" {
+			raw, _ := json.Marshal(input.TestedTree)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TestedTreeField, After: raw})
 		}
 		if input.ScopedBase != "" {
 			raw, _ := json.Marshal(input.ScopedBase)
@@ -790,6 +807,14 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	}
 	if err := c.releaseRunPathClaims(run.ID, "run_completed"); err != nil {
 		return domain.Run{}, err
+	}
+	if req.ReplayConflict != nil {
+		return run, c.recordReplayConflict(d, run, *req.ReplayConflict)
+	}
+	if req.BatchChecked {
+		if d, err = c.completeHeldBatchCheck(d, run); err != nil {
+			return domain.Run{}, err
+		}
 	}
 	if len(evidence.paths) > 0 && len(d.RepoTargets) == 1 && !d.Bundled() {
 		merged := append(slices.Clone(d.RepoTargets[0].PathsHint), evidence.paths...)
@@ -1676,6 +1701,17 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 			continue
 		}
 		active[run.Role] = active[run.Role] || run.EndedAt == nil
+		if proving && run.Role == domain.RunMerge && run.EndedAt == nil && run.LeasedAt != nil {
+			row, err := c.heldBatchLease(run)
+			if err != nil {
+				return d, err
+			}
+			if slices.ContainsFunc(row.Detail.Changes, func(change domain.FieldChange) bool {
+				return change.Field == domain.HeldMergeBatchField
+			}) {
+				return d, nil
+			}
+		}
 	}
 	// The observer can see a worker commit before its receipt arrives.
 	if active[domain.RunWorker] {

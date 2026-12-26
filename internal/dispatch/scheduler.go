@@ -1156,12 +1156,26 @@ queue:
 				leased.ResumeBriefDelta = liveNotes + "\n\n" + leased.ResumeBriefDelta
 			}
 		}
+		var heldBatch leaseMergeBatch
+		if req.Target == nil && !publicationComplete && leased.Role == domain.RunVerifier && dossierPtr != nil &&
+			len(dossierPtr.RepoTargets) == 1 {
+			heldBatch, err = heldMergeBatch(ctx, tx, run, queued, dossierByID, krByID, selected.node)
+			if err != nil {
+				return PullResult{}, err
+			}
+			if len(heldBatch.Candidates) > 1 {
+				leased.Role = domain.RunMerge
+				if err := leaseHeldMergeBatch(ctx, tx, heldBatch, queued, leased, &leaseEv, s.ids); err != nil {
+					return PullResult{}, err
+				}
+			}
+		}
 		if err := tx.UpdateRun(ctx, 0, leased, leaseEv); err != nil {
 			return PullResult{}, err
 		}
 
 		var claims []domain.PathClaim
-		if leased.Kind == domain.KindItem && (leased.Role == domain.RunWorker || leased.Role == domain.RunMerge) {
+		if len(heldBatch.Candidates) == 0 && leased.Kind == domain.KindItem && (leased.Role == domain.RunWorker || leased.Role == domain.RunMerge) {
 			if leased.Role == domain.RunMerge && len(dossierPtr.RepoTargets) == 1 {
 				if changed, err = DeliveredPaths(ctx, tx, *dossierPtr); err != nil {
 					return PullResult{}, err
@@ -1241,6 +1255,9 @@ queue:
 		var brief string
 		if selfContained != "" {
 			brief, err = selfContainedBrief(ctx, tx, dossierPtr, leased, selfContained)
+		} else if len(heldBatch.Candidates) > 1 {
+			raw, encodeErr := json.Marshal(heldBatch)
+			brief, err = string(raw), encodeErr
 		} else {
 			brief, err = s.renderLeaseBrief(ctx, tx, dossierPtr, leased, baseRefs, publishedTargets, reviewChangedPaths)
 		}
@@ -2543,10 +2560,15 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				if err != nil {
 					return "", err
 				}
+				matches, err := PinnedDeliveryRuns(ctx, tx, *d)
+				if err != nil {
+					return "", err
+				}
 				// A held merge is judged on the tree it would make (SPEC §9.10).
 				verifier.Replay = slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
 					return se.Action == domain.ActionMerge && se.IntentRev == d.Intent.Rev &&
-						se.State == domain.SideEffectFenceRejected && se.Reason == domain.SideEffectAuthorizationRequired
+						se.State == domain.SideEffectFenceRejected && se.Reason == domain.SideEffectAuthorizationRequired &&
+						strings.Contains(se.HeldPredicate, domain.DefectMergeHold) && matches[se.RunID]
 				})
 			} else if verifier.CommitSHA256 != "" {
 				// After the merge the protected ref already contains the delivery, so the brief

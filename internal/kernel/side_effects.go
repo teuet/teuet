@@ -56,8 +56,9 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 		if actor.Kind != domain.PrincipalNode || req.Action != domain.ActionMerge {
 			return CheckSideEffectResult{}, ErrForbidden
 		}
-		if !domain.ValidOID(req.Publish.NewOID) {
-			return CheckSideEffectResult{}, invalid("a publication names its commit")
+		if !domain.ValidOID(req.Publish.NewOID) || (req.Publish.TreeOID != "" && !domain.ValidOID(req.Publish.TreeOID)) ||
+			(req.Publish.NotAppliedOID != "" && !domain.ValidOID(req.Publish.NotAppliedOID)) {
+			return CheckSideEffectResult{}, invalid("a publication names valid commit and tree IDs")
 		}
 		// A disconnected node cannot release the writer while Git can still commit.
 		if err := ctx.Err(); err != nil {
@@ -73,6 +74,9 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 		d, err := c.tx.Dossier(ctx, req.DossierID)
 		if err != nil {
 			return CheckSideEffectResult{}, err
+		}
+		if req.Publish != nil && req.Publish.Batch != nil {
+			return c.authorizeHeldBatch(run, req)
 		}
 		if run.Kind.In(domain.KindShadow, domain.KindAudit) || run.Role == domain.RunProposer {
 			ev := c.event(domain.EventSideEffectFenceRejected, domain.EntitySideEffect, domain.ID(req.OpID), &req.DossierID)
@@ -127,7 +131,7 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 			return CheckSideEffectResult{}, err
 		}
 		var decision *domain.DecisionLog
-		rejectReason, held, err := c.sideEffectGuardFailure(d, run, req, fenced, &decision)
+		rejectReason, held, err := c.sideEffectGuardFailure(d, run, req, fenced, false, &decision)
 		if err != nil {
 			return CheckSideEffectResult{}, err
 		}
@@ -136,6 +140,8 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 			return CheckSideEffectResult{Reason: rejectReason}, nil
 		}
 		if rejectReason != "" {
+			// The preliminary check reserves the operation but names no commit.
+			// A denied final check can replace that reservation with a hold.
 			se, err := c.persistSideEffectCheck(existing, d, run, req, fenced, rejectReason, held, decision)
 			if err != nil {
 				return CheckSideEffectResult{}, err
@@ -199,7 +205,7 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 // sideEffectGuardFailure reports why req is rejected, if at all. held is set only alongside
 // authorizationRequired: the autonomy policy's held-predicate wait reason (SPEC §2.1, §9.10).
 // When the policy function runs, its full decision is left in *decision for the caller to commit with the effect.
-func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req CheckSideEffectRequest, fenced bool, decision **domain.DecisionLog) (reason, held string, err error) {
+func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req CheckSideEffectRequest, fenced, checkedBatch bool, decision **domain.DecisionLog) (reason, held string, err error) {
 	switch {
 	case run.EndedAt != nil:
 		return "run_ended", "", nil
@@ -291,7 +297,7 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 				return "prior_outcome_requested", "", nil
 			}
 		}
-		logged, err := c.policyDisposition(d, req)
+		logged, err := c.effectDisposition(d, req, checkedBatch)
 		if err != nil {
 			return "", "", err
 		}
@@ -499,7 +505,11 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 	}
 
 	// A denied check records the denial without erasing a grant whose outcome may still arrive.
-	if existing != nil && state == domain.SideEffectFenceRejected && (existing.State == domain.SideEffectRequested || existing.State == domain.SideEffectSubmitted || reason == staleLeaseEpoch) {
+	unapplied := existing != nil && existing.State == domain.SideEffectRequested && req.Publish != nil &&
+		(existing.ResultRef == "" || existing.ResultRef == req.Publish.NotAppliedOID) &&
+		sameSideEffectLease(*existing, run) && strings.Contains(heldPredicate, defectHoldMark)
+	if existing != nil && state == domain.SideEffectFenceRejected && !unapplied &&
+		(existing.State == domain.SideEffectRequested || existing.State == domain.SideEffectSubmitted || reason == staleLeaseEpoch) {
 		return *existing, c.tx.AppendEvent(c.ctx, ev)
 	}
 
@@ -630,6 +640,11 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 	d, err := c.tx.Dossier(c.ctx, next.DossierID)
 	if err != nil {
 		return domain.SideEffect{}, err
+	}
+	if state == domain.SideEffectCommitted && next.Action == domain.ActionMerge {
+		if err := c.recordPublishedBatchProbes(d, next); err != nil {
+			return domain.SideEffect{}, err
+		}
 	}
 	// An unconfirmed speculative rejection (merge.ReasonSpeculativeRejected, Conflict false)
 	// means the target moved out from under this candidate, not a proven content conflict:
@@ -854,6 +869,36 @@ func irreversibleAskResolution(ask domain.Ask, option string) (domain.Hash, doma
 	default:
 		return "", "", false
 	}
+}
+
+func (c command) recordReplayConflict(d domain.Dossier, run domain.Run, conflict ReplayConflict) error {
+	if d.State != domain.DossierDelivered || !provableMerge(d) || d.Delivery == nil ||
+		d.Delivery.ArtifactSHA256 != conflict.DeliverySHA256 {
+		return store.ErrConflict
+	}
+	matches, err := dispatch.PinnedDeliveryRuns(c.ctx, c.tx, d)
+	if err != nil {
+		return err
+	}
+	if !matches[run.ID] {
+		return store.ErrConflict
+	}
+	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	if err != nil {
+		return err
+	}
+	for _, se := range effects {
+		if !matches[se.RunID] || !awaitingSideEffectAuthorization(se, d) || !strings.Contains(se.HeldPredicate, defectHoldMark) {
+			continue
+		}
+		if err := c.withdrawEffectAsks(se, domain.AboutAuthorization); err != nil {
+			return err
+		}
+		se.HeldPredicate = ""
+		_, err := c.saveSideEffectOutcome(se, domain.SideEffectFenceRejected, conflict.BaseOID, merge.ReasonRebaseConflict, true, conflict.Paths)
+		return err
+	}
+	return store.ErrConflict
 }
 
 // reworkMergeConflict sends a delivery whose merge no longer applies back to work, so a conflict

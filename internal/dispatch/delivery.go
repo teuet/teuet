@@ -270,7 +270,7 @@ func PublishedVerifierRuns(ctx context.Context, tx store.Reader, d domain.Dossie
 	if oid == "" {
 		return nil, nil
 	}
-	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventRunLeased}})
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventRunLeased, domain.EventHeldMergeChecked}})
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +281,7 @@ func PublishedVerifierRuns(ctx context.Context, tx store.Reader, d domain.Dossie
 		}
 		for _, change := range row.Detail.Changes {
 			var recorded string
-			if change.Field == verifierPublishedOID && json.Unmarshal(change.After, &recorded) == nil && recorded == oid {
+			if (change.Field == verifierPublishedOID || change.Field == domain.BatchPublishedCommitField) && json.Unmarshal(change.After, &recorded) == nil && recorded == oid {
 				runs[row.EntityID] = true
 			}
 		}

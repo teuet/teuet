@@ -75,3 +75,17 @@ func TestDossierShowsRepeatedCheckCommits(t *testing.T) {
 		}
 	}
 }
+
+func TestDossierShowsHeldMergeBatch(t *testing.T) {
+	tree := strings.Repeat("1", 40)
+	got := formatDossierView(encodeDossier(domain.DossierView{HeldMergeBatches: []domain.HeldMergeSummary{
+		{RunID: "batch-1", Members: []domain.ID{"item-1", "item-2"}, Tree: tree,
+			Failed: []domain.ID{"item-2"}, FailedChecks: []domain.ID{"full-suite"}},
+	}}), time.Unix(0, 0))
+	for _, want := range []string{"Held merge batches", domain.JoinIDs([]domain.ID{"item-1", "item-2"}),
+		"checked tree " + tree, "failed item-2", "checks full-suite"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("view lacks %q:\n%s", want, got)
+		}
+	}
+}

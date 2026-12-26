@@ -139,7 +139,7 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 	// package to test there is nothing to reuse. A bundle has no Git tree of its own: a .git
 	// directory in it says nothing about its files.
 	scoped := req.Check.ID == domain.ScopedCheckID
-	reusable := req.Unavailable == "" && !req.Bundle && reusableCheck(req.Check, req.ReuseScoped)
+	reusable := req.Unavailable == "" && !req.Bundle && !req.Fresh && reusableCheck(req.Check, req.ReuseScoped)
 	var probeTree string
 	if reusable {
 		probeTree = probeTreeSHA(ctx, req.Worktree, "HEAD")

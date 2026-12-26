@@ -578,6 +578,26 @@ type ProbeMerge struct {
 	BranchHead string `json:"branch_head"`
 }
 
+// TestedTreeField identifies the tree checked by a verifier replaying a held merge.
+const TestedTreeField = "tested_tree"
+
+// EventHeldMergeChecked records the checked trees and the search for a failing delivery.
+const EventHeldMergeChecked EventKind = "merge.held_batch_checked"
+
+// HeldMergeBatchField pins the ordered deliveries at lease and records their check results.
+const HeldMergeBatchField = "held_merge_batch"
+
+const (
+	HeldMergeCheckAlone       = "held_merge_check_alone"
+	HeldMergeInheritedFailure = "held_merge_inherited_failure"
+)
+
+// BatchPublishedCommitField names the commit proved by the batch verifier.
+const BatchPublishedCommitField = "batch_published_commit"
+
+// DefectMergeHold identifies the defect in the breaker's human-readable predicate.
+const DefectMergeHold = " had a defect found at "
+
 // ProbeFailureField names the audit change that records what failed in a failed check, from its
 // evidence. The briefs of whoever decides about the check carry it (SPEC §4.1, §4.2).
 const ProbeFailureField = "failure"
