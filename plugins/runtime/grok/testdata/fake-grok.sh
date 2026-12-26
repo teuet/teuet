@@ -47,7 +47,7 @@ fi
 if [ -n "$FAKE_GROK_ENV" ]; then
   {
     printf 'GIT_TERMINAL_PROMPT=%s\n' "$GIT_TERMINAL_PROMPT"
-    printf 'PWD=%s\n' "$(pwd -P)"
+    printf 'PWD=%s\n' "$(pwd -W 2>/dev/null || pwd -P)"
   } > "$FAKE_GROK_ENV"
 fi
 

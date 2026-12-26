@@ -15,6 +15,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	"github.com/teuet/teuet/plugins/runtime/internal"
 )
 
@@ -615,9 +616,9 @@ func TestCodexExplicitEffortFlag(t *testing.T) {
 
 func TestCodexAdapterBinaryQualifyViaHost(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "codex-adapter")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("go build codex adapter: %v: %s", err, string(out))
+	bin, err := testcmd.Build(dir, "codex-adapter", ".")
+	if err != nil {
+		t.Fatal(err)
 	}
 	mockCodex := writeScript(t, dir, "mock-codex-qualify", `#!/bin/sh
 if [ "$1" = "exec" ] && [ "$2" = "--help" ]; then

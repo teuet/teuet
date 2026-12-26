@@ -3,12 +3,12 @@ package runtime_test
 import (
 	_ "embed"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 //go:embed codex/testdata/final.jsonl
@@ -33,9 +33,9 @@ func TestEveryAdapterEmitsApproach(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			adapter := filepath.Join(dir, "adapter")
-			if out, err := exec.Command("go", "build", "-o", adapter, "./"+tc.name).CombinedOutput(); err != nil {
-				t.Fatalf("build: %v: %s", err, out)
+			adapter, err := testcmd.Build(dir, tc.name+"-adapter", "./"+tc.name)
+			if err != nil {
+				t.Fatal(err)
 			}
 			rt, err := plugin.NewHost().StartRuntime(t.Context(), adapter)
 			if err != nil {
@@ -108,6 +108,7 @@ if [ "$1" = "--help" ]; then
   cat <<'EOF'
 Usage: agy [OPTIONS]
   --output-format <FORMAT>
+  --input-format <FORMAT>
   --model <MODEL>
   --mode <MODE>
   --dangerously-skip-permissions
@@ -155,9 +156,9 @@ func TestProbeNeverStartsAModelTurn(t *testing.T) {
 	for name, script := range probeOnlyFakeCLI {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			adapter := filepath.Join(dir, "adapter")
-			if out, err := exec.Command("go", "build", "-o", adapter, "./"+name).CombinedOutput(); err != nil {
-				t.Fatalf("build: %v: %s", err, out)
+			adapter, err := testcmd.Build(dir, name+"-adapter", "./"+name)
+			if err != nil {
+				t.Fatal(err)
 			}
 			rt, err := plugin.NewHost().StartRuntime(t.Context(), adapter)
 			if err != nil {
@@ -185,7 +186,7 @@ func TestProbeNeverStartsAModelTurn(t *testing.T) {
 				t.Fatalf("Probe: %v", err)
 			}
 			if !resp.OK || resp.Error != nil {
-				t.Fatalf("Probe() = %+v, want a healthy probe from this fake CLI's read-only answers", resp)
+				t.Fatalf("Probe() = %+v, error = %+v, want a healthy probe from this fake CLI's read-only answers", resp, resp.Error)
 			}
 			if recorded, readErr := os.ReadFile(record); readErr == nil && len(recorded) > 0 {
 				t.Fatalf("probe reached a non-read-only invocation: %q", recorded)

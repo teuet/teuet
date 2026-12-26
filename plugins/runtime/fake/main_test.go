@@ -12,14 +12,14 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func TestFakeAdapterBinaryEndToEnd(t *testing.T) {
 	t.Setenv("TEUET_RUN_ROLE", "")
-	bin := filepath.Join(t.TempDir(), "fake-adapter.exe")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build fake adapter: %v: %s", err, string(out))
+	bin, err := testcmd.Build(t.TempDir(), "fake-adapter", ".")
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	h := plugin.NewHost()

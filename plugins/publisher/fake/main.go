@@ -52,6 +52,22 @@ func (s store) path(parts ...string) string {
 	return filepath.Join(append([]string{string(s)}, parts...)...)
 }
 
+// lock keeps concurrent calls from overwriting each other's changes.
+func (s store) lock() (func(), error) {
+	if err := os.MkdirAll(s.path(), 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(s.path("lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(f); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return func() { _ = f.Close() }, nil
+}
+
 func refFor(target, opID string) string {
 	sum := sha256.Sum256([]byte(target + "\x00" + opID))
 	return "change-" + hex.EncodeToString(sum[:6])

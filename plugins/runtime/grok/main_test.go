@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -15,6 +14,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	runtimecli "github.com/teuet/teuet/plugins/runtime/internal"
 )
 
@@ -271,9 +271,13 @@ func TestGrokAdapterWithFakeCLI(t *testing.T) {
 		if !strings.Contains(envGot, "GIT_TERMINAL_PROMPT=0\n") {
 			t.Fatalf("expected GIT_TERMINAL_PROMPT=0, got %q", envGot)
 		}
-		realWork, _ := filepath.EvalSymlinks(workDir)
-		if !strings.Contains(envGot, "PWD="+realWork+"\n") {
-			t.Fatalf("expected child working directory %q, got %q", realWork, envGot)
+		_, cwd, _ := strings.Cut(envGot, "PWD=")
+		wantDir, err := os.Stat(workDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotDir, err := os.Stat(strings.TrimSuffix(cwd, "\n")); err != nil || !os.SameFile(gotDir, wantDir) {
+			t.Fatalf("expected child working directory %q, got %q", workDir, envGot)
 		}
 	})
 
@@ -519,9 +523,9 @@ func TestGrokClassifyHelpers(t *testing.T) {
 
 func TestGrokAdapterBinaryQualifyViaHost(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "grok-adapter")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("go build grok adapter: %v: %s", err, string(out))
+	bin, err := testcmd.Build(dir, "grok-adapter", ".")
+	if err != nil {
+		t.Fatal(err)
 	}
 	fake := installFake(t, dir)
 
