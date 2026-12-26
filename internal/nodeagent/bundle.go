@@ -208,7 +208,7 @@ func (a *agent) putCommit(oid string) (domain.Artifact, error) {
 	if !domain.ValidOID(oid) {
 		return domain.Artifact{}, errors.New("invalid commit ID for CAS envelope")
 	}
-	content, digest := cas.Envelope(domain.ArtifactCommit, 1, []byte(oid+"\n"))
+	content, digest := cas.CommitEnvelope(oid)
 	return a.putArtifact(domain.ArtifactCommit, content, digest, "evidence", domain.ScanClean)
 }
 

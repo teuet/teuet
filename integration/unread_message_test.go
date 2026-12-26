@@ -120,6 +120,8 @@ func TestUnreadMessageHoldsDelivery(t *testing.T) {
 				equal(t, "message in the reviewer's brief", strings.Contains(reviewBrief, forReviewer), true)
 			}
 
+			// Advance main so the delivery is replayed and still has a post-merge check.
+			g.commit("advance main", "-c", "core.hooksPath="+os.DevNull)
 			_, err := f.runner(node.ID).Execute(f.leaseContext(mergeRun), g.root, mergeRun.ID, mergeRun.LeaseEpoch, "", mergeCandidate(d, mergeRun, tip))
 			check(t, err)
 			landed, err := os.ReadFile(filepath.Join(g.root, "delivery.txt"))

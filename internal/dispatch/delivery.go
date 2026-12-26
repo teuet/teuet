@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
@@ -639,41 +640,33 @@ func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, ma
 	return out, nil
 }
 
-// SamePublishedTree reports whether every published repository's protected commit is the exact
-// commit a pre-merge verifier already checked for this delivery: the merge runner only ever
-// fast-forwards (SPEC §4.9), so a published commit identical to the delivered one proves the
-// runner moved the ref straight to it, with no rebase changing the tree. A post-merge verifier
-// adds nothing in that case -- the tree it would check is the one already verified -- which is
-// the dossier goal's "skip the post-merge verifier on a fast-forward of the exact tree the
-// pre-merge verifier passed" rule. Any repository published onto a different commit (a rebase)
-// means the tree changed, so the rule does not apply and a fresh post-merge verifier is still
-// owed. False, never an error, when nothing has published yet.
+// SamePublishedTree reports whether a single-repository publication proves the delivery is
+// unchanged. A matching commit proves tree identity using only the recorded publication and
+// delivery. Several repositories and mutation checks keep their usual verification path.
 func SamePublishedTree(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (bool, error) {
-	if len(d.RepoTargets) == 0 || d.Delivery == nil {
+	if len(d.RepoTargets) != 1 || d.Delivery == nil || d.Intent.HasMutationCheck() {
 		return false, nil
 	}
 	published, err := PublishedTargets(ctx, tx, d, matches)
-	if err != nil || len(published) != len(d.RepoTargets) {
+	if err != nil {
 		return false, err
 	}
-	delivered := map[domain.ID]domain.Hash{d.RepoTargets[0].RepoID: d.Delivery.ArtifactSHA256}
-	if len(d.RepoTargets) > 1 {
-		repos, err := RepositoryDeliveries(ctx, tx, d)
-		if err != nil {
-			return false, err
-		}
-		delivered = make(map[domain.ID]domain.Hash, len(repos))
-		for _, rd := range repos {
-			delivered[rd.RepoID] = rd.CommitSHA256
-		}
+	repoID := d.RepoTargets[0].RepoID
+	oid := published[repoID]
+	if oid == "" {
+		return false, nil
 	}
-	for _, target := range d.RepoTargets {
-		want, ok := delivered[target.RepoID]
-		if !ok || want == "" || domain.Hash(published[target.RepoID]) != want {
-			return false, nil
-		}
+	want := d.Delivery.ArtifactSHA256
+	_, digest := cas.CommitEnvelope(oid)
+	if digest == want {
+		return true, nil
 	}
-	return true, nil
+	// PublishedTargets represents an external place by its already-compared delivery digest.
+	if oid == string(want) {
+		repo, err := tx.Repository(ctx, repoID)
+		return repo.External(), err
+	}
+	return false, nil
 }
 
 // deliveryChange returns the raw field recorded on the run_completed row that produced

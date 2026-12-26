@@ -228,7 +228,7 @@ func PutCommit(casRoot, oid string) (domain.Artifact, error) {
 	if !domain.ValidOID(oid) {
 		return domain.Artifact{}, errors.New("invalid commit ID for CAS envelope")
 	}
-	content, digest := cas.Envelope(domain.ArtifactCommit, 1, []byte(oid+"\n"))
+	content, digest := cas.CommitEnvelope(oid)
 	return publishCASArtifact(casRoot, domain.ArtifactCommit, content, digest, domain.ScanClean)
 }
 

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/api"
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -171,15 +172,20 @@ func TestFirstViewResponsesWithinBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		for j := range liveItems / liveObjectives {
+			repoCount := j % 4
+			fastForward := repoCount == 3
+			if fastForward {
+				repoCount = 1
+			}
 			d, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{KRID: kr.ID, Owner: alice.ID,
-				RepoTargets: targets[:j%3],
+				RepoTargets: targets[:repoCount],
 				Intent: domain.IntentDraft{Goal: fmt.Sprintf("Finish work item %d", j+1),
 					Acceptance: []domain.Check{{ID: "verify", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}}}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			err = db.Update(ctx, func(tx store.Tx) error {
-				return seedConfirmedFirstView(ctx, tx, d, ids, event, evidence.SHA256, verifyRuns)
+				return seedConfirmedFirstView(ctx, tx, d, ids, event, evidence.SHA256, verifyRuns, fastForward)
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -227,10 +233,12 @@ func TestFirstViewResponsesWithinBudget(t *testing.T) {
 
 func seedConfirmedFirstView(ctx context.Context, tx store.Tx, d domain.Dossier, ids coldIDs,
 	event func(domain.EventKind, domain.EntityKind, domain.ID) domain.AuditRow, evidence domain.Hash,
-	verifyRuns map[domain.ID]domain.ID,
+	verifyRuns map[domain.ID]domain.ID, fastForward bool,
 ) error {
 	now := d.CreatedAt
-	artifact := domain.Artifact{SHA256: domain.SHA256Hex([]byte(d.ID)), Type: domain.ArtifactCommit, SchemaVer: 1, SecretScan: domain.ScanClean}
+	deliveredOID := string(domain.SHA256Hex([]byte(d.ID)))[:40]
+	_, digest := cas.CommitEnvelope(deliveredOID)
+	artifact := domain.Artifact{SHA256: digest, Type: domain.ArtifactCommit, SchemaVer: 1, SecretScan: domain.ScanClean}
 	if err := tx.InsertArtifact(ctx, artifact, event(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(artifact.SHA256))); err != nil {
 		return err
 	}
@@ -293,11 +301,11 @@ func seedConfirmedFirstView(ctx context.Context, tx store.Tx, d domain.Dossier, 
 		if err != nil {
 			return err
 		}
-		ref, oid := "refs/heads/main", string(artifact.SHA256)
+		ref, oid := "refs/heads/main", deliveredOID
 		if len(d.RepoTargets) > 1 {
 			ref = merge.RepositoryTarget(target.RepoID, ref)
-		} else {
-			oid = strings.Repeat("a", 64)
+		} else if !fastForward {
+			oid = strings.Repeat("a", 40)
 		}
 		op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, ref)
 		if err := tx.InsertSideEffect(ctx, domain.SideEffect{OpID: op, DossierID: d.ID, RunID: run, LeaseEpoch: 1,
@@ -307,7 +315,7 @@ func seedConfirmedFirstView(ctx context.Context, tx store.Tx, d domain.Dossier, 
 		}
 		published[target.RepoID] = oid
 	}
-	if len(published) > 0 {
+	if len(published) > 0 && !fastForward {
 		marker, err := json.Marshal(dispatch.PublishedMarker(d, published))
 		if err != nil {
 			return err
@@ -316,12 +324,8 @@ func seedConfirmedFirstView(ctx context.Context, tx store.Tx, d domain.Dossier, 
 		if err != nil {
 			return err
 		}
-		result := domain.VerificationFail // Same-tree publications keep the pre-merge receipt.
-		if len(d.RepoTargets) == 1 {
-			result = domain.VerificationPass
-			verifyRuns[d.ID] = post
-		}
-		if err := recordProbe(post, result); err != nil {
+		verifyRuns[d.ID] = post
+		if err := recordProbe(post, domain.VerificationPass); err != nil {
 			return err
 		}
 	}

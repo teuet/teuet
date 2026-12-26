@@ -88,6 +88,11 @@ func Envelope(artifactType domain.ArtifactType, schemaVer int, body []byte) ([]b
 	return framed, domain.Hash(hex.EncodeToString(sum[:]))
 }
 
+// CommitEnvelope frames a Git object ID in the canonical commit artifact format.
+func CommitEnvelope(oid string) ([]byte, domain.Hash) {
+	return Envelope(domain.ArtifactCommit, 1, []byte(oid+"\n"))
+}
+
 var privateKeyHeaderRe = domain.PrivateKeyHeader
 
 // ScanContent scans artifact bytes for credentials and returns sanitized bytes plus the scan classification (SPEC §9.5).

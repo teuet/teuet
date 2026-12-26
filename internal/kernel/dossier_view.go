@@ -151,7 +151,8 @@ func compareProbeRecency(a, b domain.ProbeResult) int {
 
 func publishedProbeBasis(ctx context.Context, r store.Reader, d domain.Dossier) (map[domain.ID]bool, bool, error) {
 	published, err := dispatch.PublishedVerifierRuns(ctx, r, d)
-	if err != nil || published == nil {
+	// Keep using published evidence once a verifier has been leased for it.
+	if err != nil || published == nil || len(published) > 0 {
 		return published, false, err
 	}
 	matches, err := dispatch.DeliveryRuns(ctx, r, d)

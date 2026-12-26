@@ -147,7 +147,8 @@ func TestDesignFirstApprovalAndCodeReview(t *testing.T) {
 	}
 
 	// Worker delivers code; code review sees the design and asks about departures.
-	commit := putCASArtifact(t, objects, domain.ArtifactCommit, "code-delivery")
+	const gitOID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	commit := putCASArtifact(t, objects, domain.ArtifactCommit, gitOID+"\n")
 	w2Req := receipt(*w2.Run, commit)
 	w2Req.ChangedPaths = []string{"internal/dispatch/design.go"}
 	w2Req.FileStats = []domain.FileStat{{Path: "internal/dispatch/design.go", Added: 250}}
@@ -177,12 +178,12 @@ func TestDesignFirstApprovalAndCodeReview(t *testing.T) {
 	preVerifier := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 	passProbe(*preVerifier.Run)
 	mergePull := pullReviewFixtureRole(t, ff, domain.RunMerge)
-	pubReq := reviewPublicationRequest(ff.dossier(d.ID), mergePull, commit.SHA256)
+	pubReq := reviewPublicationRequest(ff.dossier(d.ID), mergePull, domain.Hash(gitOID))
 	permit := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, pubReq))(t)
 	equal(t, "merge permitted", permit.Allowed, true)
 	unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
 		OpID: pubReq.OpID, RunID: pubReq.RunID, LeaseEpoch: pubReq.LeaseEpoch, LeaseNonce: pubReq.LeaseNonce,
-		State: domain.SideEffectCommitted, ResultRef: string(commit.SHA256),
+		State: domain.SideEffectCommitted, ResultRef: gitOID,
 	}))(t)
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: mergePull.Run.ID, LeaseEpoch: mergePull.Run.LeaseEpoch, Outcome: domain.RunSucceeded,

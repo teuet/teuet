@@ -1729,17 +1729,12 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 			eligible := matches
 			sameTree := false
 			if beforeMerge {
-				if review.RetainedFrom == "" {
-					sameTree, err = dispatch.SamePublishedTree(c.ctx, c.tx, d, matches)
-					if err != nil {
-						return d, err
-					}
+				publishedRuns, same, err := publishedProbeBasis(c.ctx, c.tx, d)
+				if err != nil {
+					return d, err
 				}
+				sameTree = same && review.RetainedFrom == ""
 				if !sameTree {
-					publishedRuns, err := dispatch.PublishedVerifierRuns(c.ctx, c.tx, d)
-					if err != nil {
-						return d, err
-					}
 					eligible = publishedRuns
 				}
 			}
