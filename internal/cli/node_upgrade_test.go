@@ -95,6 +95,7 @@ func TestParseNodeUpgradeArgs(t *testing.T) {
 }
 
 func TestNodeUpgradeDoctorArgumentsParse(t *testing.T) {
+	requirePOSIXUpgradeCandidate(t)
 	const version = "v0.2.0"
 	release := doctorArgumentRelease(t, version)
 	home := t.TempDir()

@@ -19,6 +19,14 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
+      - name: Verify Windows worker paths
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+          TEUET_CI_WINDOWS_TASK: '1'
+        run: |
+          go test ./cmd/teuet ./internal/cli ./internal/nodeagent -run '^Test(CommandExit|WindowsNode|WindowsScheduledTaskLifecycle|WindowsUpgradeRunningImages|NodeAttachInput|NodeDoctorWindows|JoinStagesHashOnlyCredentialsAndPersistsTarget|JoinLostAnswerKeepsPendingAndSuggestsRetry|NodeUpgradeDoctorArguments|NodeRetireCLI|AutoUpgradeReplacesOwnProcess|UpgradeKeepsOldProcessWhenNewOneFails)'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and test each node package
         continue-on-error: ${{ env.WINDOWS_NODE_TESTS_REQUIRED != 'true' }}
         shell: pwsh
@@ -71,3 +79,7 @@ jobs:
             exit 1
           }
           'Windows node build and tests passed.' >> $env:GITHUB_STEP_SUMMARY
+      - name: Run the local Windows node trial
+        continue-on-error: ${{ env.WINDOWS_NODE_TESTS_REQUIRED != 'true' }}
+        shell: pwsh
+        run: ./scripts/windows-trial.ps1 -Local

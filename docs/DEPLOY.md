@@ -223,6 +223,95 @@ To add a repository to a node that already exists, register it with
 `teuet repo add` and add its ID to `repo_roots` in `node.json`. The running node
 applies the change on its next heartbeat.
 
+### Windows 11 worker
+
+Install [Git for Windows](https://gitforwindows.org/) and an authenticated
+agent CLI such as Codex. From Windows PowerShell 5.1 or PowerShell 7, run
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod -UseBasicParsing 'https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.ps1')))
+```
+
+In your Windows checkout, run `teuet join --no-service`, paste the server's
+invitation, then run `teuet node service install` and
+`teuet node service status`.
+The server and the tmux-hosted supervisor do not run on Windows, and the
+native worker does not run on Windows 10.
+
+### One Windows 11 machine with WSL
+
+Run the server and [hosted supervisor](L3.md#hosted) in WSL 2 with localhost
+forwarding enabled. The native worker uses its own checkout on the Windows
+disk. Use a drive path such as `C:\…` in Windows. Never use `\\wsl$` as
+a working directory. Install the Windows worker as above.
+
+Without a public remote, put a bare repository on the Windows disk and
+register its `main` as the shared target. In WSL, substitute your existing
+Linux checkout for `~/src/project`. Its `main` must already have a commit.
+
+```sh
+cd ~/src/project
+windows_profile=$(cd /mnt/c && cmd.exe /d /c 'echo %USERPROFILE%' | tr -d '\r')
+shared="$(wslpath -u "$windows_profile")/teuet-local/project.git"
+git init --bare --initial-branch=main "$shared"
+git config --local "url.$shared.insteadOf" file:///teuet-shared/project.git
+git push file:///teuet-shared/project.git main
+server_home="$HOME/.teuet-wsl-server"
+teuet --home "$server_home" init --owner owner
+teuet --home "$server_home" serve --listen 127.0.0.1:8080 --interval 5s
+```
+
+In another WSL terminal, register the checkout and mint the worker invite.
+Copy the full repository ID from the JSON and the entire invitation link.
+
+```sh
+cd ~/src/project
+server_home="$HOME/.teuet-wsl-server"
+teuet --home "$server_home" --json repo add --path "$PWD" --target 'main:git=file:///teuet-shared/project.git#main'
+teuet --home "$server_home" token mint --invite --member alice
+```
+
+In native PowerShell, clone the bare repository and map the same target URL
+to its Windows path. Replace `REPO_ID` with the ID printed above and paste
+the invitation when prompted. Its loopback address reaches the WSL server
+through Windows localhost forwarding.
+
+```powershell
+$Shared = (Join-Path $env:USERPROFILE 'teuet-local\project.git').Replace('\', '/')
+$Checkout = Join-Path $env:USERPROFILE 'teuet-local\project'
+$NodeHome = Join-Path $env:USERPROFILE '.teuet-windows-node'
+git clone $Shared $Checkout
+Set-Location -LiteralPath $Checkout
+git config --local "url.$Shared.insteadOf" 'file:///teuet-shared/project.git'
+git ls-remote 'file:///teuet-shared/project.git' refs/heads/main
+teuet --home $NodeHome join --no-service --repo "REPO_ID=$Checkout"
+teuet --home $NodeHome node service install
+teuet --home $NodeHome node service status
+```
+
+The repository-local Git rewrites let both checkouts fetch and push the
+same registered branch from their own worktrees.
+
+For the supervisor, install tmux and Python 3 and sign in to its agent CLI
+inside WSL. Join a separate WSL home as the same member using the human token
+from the directory recorded in the Windows profile's `remote.json`.
+
+```sh
+windows_profile=$(cd /mnt/c && cmd.exe /d /c 'echo %USERPROFILE%' | tr -d '\r')
+node_home="$(wslpath -u "$windows_profile")/.teuet-windows-node"
+token_dir=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["token_dir"])' < "$node_home/remote.json")
+host_home="$HOME/.teuet-wsl-supervisor"
+install -d -m 700 "$host_home"
+human_token="$host_home/from-windows.token"
+install -m 600 "$node_home/$token_dir/human.token" "$human_token"
+server=http://127.0.0.1:8080
+teuet --home "$host_home" join http://127.0.0.1:8080 --token-file "$human_token" --member alice --no-service
+```
+
+Use these `server`, `human_token`, and `host_home` values to
+[switch to hosted mode and start the supervisor](L3.md#hosted), with
+`~/src/project` as its trusted checkout.
+
 ### Upgrade a node
 
 Use `teuet node upgrade --to <version>` and restart the node, or set

@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"errors"
+	"github.com/teuet/teuet/internal/plugin"
 	"os"
 	"os/exec"
 
@@ -33,6 +35,34 @@ func projectFileID(path string) (device, inode uint64, err error) {
 // The demo server is unavailable on Windows.
 func statFileID(os.FileInfo) (device, inode uint64) { return 0, 0 }
 
-func resolveExecutable(cmd string) (string, error) { return exec.LookPath(cmd) }
+func resolveExecutable(cmd string) (string, error) {
+	if cmd == "sh" {
+		return plugin.ShellPath()
+	}
+	return exec.LookPath(cmd)
+}
 
 func tempPathTooLong(string) bool { return false }
+
+func nodeOptionsSupported(host, tmux bool) error {
+	if host {
+		return errors.New("The hosted supervisor does not run on Windows.")
+	}
+	if tmux {
+		return errors.New("The tmux options do not run on Windows.")
+	}
+	return nil
+}
+
+// hideTerminalInput turns off the echo of the console on stdin until restore runs.
+func hideTerminalInput() (restore func(), err error) {
+	console := windows.Handle(os.Stdin.Fd())
+	var mode uint32
+	if err := windows.GetConsoleMode(console, &mode); err != nil {
+		return nil, errNoTerminal
+	}
+	if err := windows.SetConsoleMode(console, mode&^windows.ENABLE_ECHO_INPUT); err != nil {
+		return nil, errors.New("could not turn off terminal echo")
+	}
+	return func() { windows.SetConsoleMode(console, mode) }, nil
+}

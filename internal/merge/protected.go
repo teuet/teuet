@@ -171,6 +171,9 @@ func ReadOperation(ctx context.Context, root string, opID domain.Hash) (string, 
 // The interrupted-checkout drill exits the process here. Production leaves it nil.
 var beforeCheckoutReadTree func()
 
+// beforeRefPrepare lets tests move the target after Git starts and before it locks the refs.
+var beforeRefPrepare func()
+
 // UpdateProtectedRef applies a branch CAS and creates its operation marker in
 // one Git transaction. The caller holds the kernel writer fence until Git exits.
 func UpdateProtectedRef(ctx context.Context, root, target, oldOID, newOID string, opID domain.Hash, writerLock *os.File, beforeCommit func() error) error {
@@ -351,6 +354,9 @@ func commitRefTransaction(cmd *exec.Cmd, updates string, permit *os.File, permis
 		err = send("start\n", "start: ok")
 	}
 	if err == nil {
+		if beforeRefPrepare != nil {
+			beforeRefPrepare()
+		}
 		// A failed "prepare" means Git refused the transaction before anything moved
 		// (CAS mismatch or the reference-transaction hook rejecting it): nothing was
 		// applied, so this is a clean, known rejection (SPEC §4.10), not a lost receipt.

@@ -15,6 +15,13 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
+func requireHostedSupervisor(t *testing.T) {
+	t.Helper()
+	if err := hostedL3Supported(); err != nil {
+		t.Skip(err)
+	}
+}
+
 func hostedContextFixture(t *testing.T, panePID int) string {
 	t.Helper()
 	home := t.TempDir()
@@ -61,6 +68,7 @@ func writeClaudeRegistration(t *testing.T, root, cwd, session string, pid int, p
 }
 
 func TestHostedContextReadsOwnSession(t *testing.T) {
+	requireHostedSupervisor(t)
 	pid := os.Getpid()
 	root := hostedContextFixture(t, pid)
 	registerClaudeSession(t, root, "/srv/.alice", "alice", pid)
@@ -113,6 +121,7 @@ func TestHostedContextIgnoresStaleRegistration(t *testing.T) {
 
 func hostedContextLauncherFixture(t *testing.T) (string, hostL3ContextProbe) {
 	t.Helper()
+	requireHostedSupervisor(t)
 	// The pane PID is the launcher. Its child stays alive on an open pipe until cleanup.
 	child := exec.Command("/bin/cat")
 	stdin, err := child.StdinPipe()
@@ -172,6 +181,7 @@ func TestHostedContextNeedsDeclaredWindow(t *testing.T) {
 }
 
 func TestHostedContextReportsUnavailableReason(t *testing.T) {
+	requireHostedSupervisor(t)
 	pid := os.Getpid()
 	root := hostedContextFixture(t, pid)
 	usage := []byte(`{"message":{"usage":{"input_tokens":950000}}}`)
@@ -197,6 +207,7 @@ func TestHostedContextReportsUnavailableReason(t *testing.T) {
 }
 
 func TestHostedUsageTracksUnavailableTranscriptBySession(t *testing.T) {
+	requireHostedSupervisor(t)
 	pid := os.Getpid()
 	root := hostedContextFixture(t, pid)
 	h := &hostL3Supervisor{}
@@ -222,6 +233,7 @@ func TestHostedUsageTracksUnavailableTranscriptBySession(t *testing.T) {
 }
 
 func TestHostedHeartbeatNamesRuntimeSessionBeforeUsage(t *testing.T) {
+	requireHostedSupervisor(t)
 	pid := os.Getpid()
 	root := hostedContextFixture(t, pid)
 	h := newTestHostL3Supervisor(t, nil)
@@ -289,6 +301,7 @@ func TestCompactBoundaryReplacesStaleUsage(t *testing.T) {
 }
 
 func TestRegistrationStatusMarksSessionIdle(t *testing.T) {
+	requireHostedSupervisor(t)
 	for _, tc := range []struct {
 		name   string
 		status string

@@ -251,6 +251,9 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 			if err != nil {
 				return optionResult(err, stdout, stderr)
 			}
+			if err := nodeOptionsSupported(cfg.Hosting, false); err != nil {
+				return printError(stderr, err, 1)
+			}
 			cfg.Target = targetFlags
 			run = func(home string) error { return runNodeAgent(ctx, home, cfg, stderr, defaultNodeRunDeps()) }
 		}
@@ -391,6 +394,9 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 		cfg, err := parseNodeServiceArgs(args[2:])
 		if err != nil {
 			return optionResult(err, stdout, stderr)
+		}
+		if err := nodeOptionsSupported(cfg.HostL3, false); err != nil {
+			return printError(stderr, err, 1)
 		}
 		run = func(home string) error { return runNodeService(home, cfg, stdout) }
 	case args[0] == "node" && args[1] == "doctor":

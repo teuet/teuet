@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -14,6 +15,9 @@ import (
 // agent CLIs and go are found, and restarts on failure. It never touches the real
 // system: only the text renderSystemdUnit produces is checked.
 func TestNodeServiceRendersSystemdUnit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix service fixture")
+	}
 	spec, err := buildServiceSpec(nodeServiceConfig{}, "/opt/teuet/teuet", "/usr/bin:/opt/bin", "/home/alice/.teuet")
 	if err != nil {
 		t.Fatalf("buildServiceSpec: %v", err)
@@ -51,6 +55,9 @@ func TestNodeServiceRendersSystemdUnit(t *testing.T) {
 // ProgramArguments entry per element, records PATH, and is kept alive. It never touches
 // the real system: only the text renderLaunchdPlist produces is checked.
 func TestNodeServiceRendersLaunchdPlist(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix service fixture")
+	}
 	spec, err := buildServiceSpec(nodeServiceConfig{}, "/usr/local/bin/teuet", "/usr/bin:/opt/bin", "/Users/alice/.teuet")
 	if err != nil {
 		t.Fatalf("buildServiceSpec: %v", err)
@@ -91,6 +98,9 @@ func TestNodeServiceRendersLaunchdPlist(t *testing.T) {
 }
 
 func TestNodeServiceReinstallRestarts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix service fixture")
+	}
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
 
@@ -138,6 +148,9 @@ func TestNodeServiceReinstallRestarts(t *testing.T) {
 }
 
 func TestNodeServiceSeparatesProfiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix service fixture")
+	}
 	bob, err := buildServiceSpec(nodeServiceConfig{}, "/bin/teuet", "/bin", "/tmp/bob/.teuet")
 	if err != nil {
 		t.Fatal(err)
@@ -152,6 +165,9 @@ func TestNodeServiceSeparatesProfiles(t *testing.T) {
 }
 
 func TestNodeServiceKeepsHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix service fixture")
+	}
 	absHome := filepath.Join(t.TempDir(), "alice-home")
 	for _, tc := range []struct {
 		name   string

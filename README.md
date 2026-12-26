@@ -32,6 +32,9 @@ binaries for amd64 and arm64 that are built and format-checked, but nobody on
 the project has run them on a Mac yet, and reports are welcome through
 [GitHub issues](https://github.com/teuet/teuet/issues).
 
+**New:** Windows 11 (amd64 and arm64) can run a native worker node.
+Follow the [Windows 11 setup](docs/SETUP.md#windows-11-worker).
+
 Download and verify a prebuilt binary, no Go toolchain or sudo required:
 
 ```sh

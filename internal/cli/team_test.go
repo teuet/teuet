@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -314,8 +315,12 @@ func TestJoinStagesHashOnlyCredentialsAndPersistsTarget(t *testing.T) {
 			path := joinedTokenPath(home, filepath.Base(dir[0]), kind)
 			token, err := readTokenFile(path)
 			info, statErr := os.Stat(path)
-			if err != nil || statErr != nil || info.Mode().Perm() != 0o600 || len(token) != 64 || api.TokenHash(token) != hash {
+			if err != nil || statErr != nil || len(token) != 64 || api.TokenHash(token) != hash {
 				t.Fatalf("invalid staged %s credential: %v, %v", kind, err, statErr)
+			}
+			// readTokenFile checks the Windows ACL. Unix also has a fixed mode.
+			if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+				t.Fatalf("staged %s credential mode = %o, want 600", kind, info.Mode().Perm())
 			}
 		}
 		if req.MemberID != "member-1" || req.Node.ID != "node-1" || req.Node.AcceptFrom[0] != "member-1" ||

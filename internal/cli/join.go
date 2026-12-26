@@ -234,23 +234,17 @@ func inviteLink(raw string) (server, member, token string, err error) {
 	return "", "", "", errors.New("invalid invitation link")
 }
 
+var errNoTerminal = errors.New("read the invitation on a terminal or use --link-file")
+
 func readInvitation(file string) (string, error) {
 	if file != "" {
 		return readTokenFile(file)
 	}
-	stty := func(args ...string) ([]byte, error) {
-		cmd := exec.Command("stty", args...)
-		cmd.Stdin = os.Stdin
-		return cmd.Output()
-	}
-	state, err := stty("-g")
+	restore, err := hideTerminalInput()
 	if err != nil {
-		return "", errors.New("read the invitation on a terminal or use --link-file")
+		return "", err
 	}
-	if _, err := stty("-echo"); err != nil {
-		return "", errors.New("could not turn off terminal echo")
-	}
-	defer stty(strings.TrimSpace(string(state)))
+	defer restore()
 	fmt.Fprint(os.Stderr, "Invitation link: ")
 	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	fmt.Fprintln(os.Stderr)

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -210,37 +211,50 @@ func TestDeadmanWithoutAStateFile(t *testing.T) {
 	x.reports("no state file", "does not answer")
 }
 
-// outageScript writes an executable notify command, as deadman_notifier names one without arguments.
-func outageScript(t *testing.T, inbox string) string {
-	path := filepath.Join(t.TempDir(), "notify")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\ncat > '"+inbox+".new' && mv '"+inbox+".new' '"+inbox+"'\n"), 0o700); err != nil {
-		t.Fatal(err)
+const testOutageInbox = "TEUET_TEST_OUTAGE_INBOX"
+
+// deadman_notifier takes only a command. The test executable reads its inbox path from the environment.
+func outageCommand(t *testing.T, inbox string) string {
+	t.Helper()
+	t.Setenv(testOutageInbox, inbox)
+	return testExecutable(t)
+}
+
+func runTestOutageNotifier(inbox string) int {
+	payload, err := io.ReadAll(os.Stdin)
+	if err == nil {
+		err = writeAtomicFile(inbox, payload, false)
 	}
-	return path
+	if err != nil {
+		return 1
+	}
+	return 0
 }
 
 func TestNodeRunReportsAnOutage(t *testing.T) {
 	x := newDeadmanDrill(t)
 	x.server.http.Close()
-	home, cfg := nodeConfigFixture(t, `{"deadman_notifier":"`+outageScript(t, x.inbox)+`"}`)
+	home, cfg := nodeConfigFixture(t, `{"deadman_notifier":`+strconv.Quote(outageCommand(t, x.inbox))+`}`)
 	cfg.Target.server = x.server.http.URL
 	// The server was already gone when the previous process of this node ended.
 	if err := writePrivateLine(filepath.Join(home, deadmanStateFile), `{"server":{"since":"2026-01-01T00:00:00Z","reported":false}}`); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
+	defer cancel()
+	done := make(chan error, 1)
 	go func() {
-		defer close(done)
-		_ = runNodeAgent(ctx, home, cfg, io.Discard, defaultNodeRunDeps())
+		done <- runNodeAgent(ctx, home, cfg, io.Discard, defaultNodeRunDeps())
 	}()
 	for {
 		if _, err := os.Stat(x.inbox); err == nil {
 			break
 		}
 		select {
-		case <-done:
-			t.Fatal("the node ended without a report")
+		case err := <-done:
+			t.Fatalf("the node ended without a report: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -251,7 +265,7 @@ func TestNodeRunReportsAnOutage(t *testing.T) {
 
 func TestDeadmanCommand(t *testing.T) {
 	x := newDeadmanDrill(t)
-	home, cfg := nodeConfigFixture(t, `{"deadman_notifier":"`+outageScript(t, x.inbox)+`"}`)
+	home, cfg := nodeConfigFixture(t, `{"deadman_notifier":`+strconv.Quote(outageCommand(t, x.inbox))+`}`)
 	x.server.digest = time.Now()
 	run := func(args ...string) (int, string) {
 		var out bytes.Buffer

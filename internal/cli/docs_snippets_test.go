@@ -27,7 +27,7 @@ func readRepoFile(t *testing.T, relPath string) string {
 	if err != nil {
 		t.Fatalf("read %s: %v", relPath, err)
 	}
-	return string(data)
+	return strings.ReplaceAll(string(data), "\r\n", "\n")
 }
 
 // --- shell-ish extraction of fenced `teuet …` command lines -------------------------------
@@ -326,7 +326,10 @@ func runDocsCommandSafely(t *testing.T, cmdline string, tokens []string) {
 	home := t.TempDir()
 	args := make([]string, 0, len(tokens))
 	hasHome := false
-	for _, tok := range tokens[1:] {
+	for i, tok := range tokens[1:] {
+		if i > 0 && tokens[i] == "--home" {
+			tok = home
+		}
 		if tok == "--home" {
 			hasHome = true
 		}

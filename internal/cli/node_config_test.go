@@ -75,7 +75,7 @@ func (h *configHost) QualifyRuntime(_ context.Context, rt plugin.Runtime, _ plug
 
 func writeNodeConfig(t *testing.T, home, content string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(home, nodeagent.NodeConfigName), []byte(content), 0o600); err != nil {
+	if err := writePrivateLine(filepath.Join(home, nodeagent.NodeConfigName), content); err != nil {
 		t.Fatal(err)
 	}
 }

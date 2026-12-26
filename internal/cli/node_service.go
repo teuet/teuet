@@ -3,8 +3,8 @@ package cli
 // node_service.go implements `teuet node service install|uninstall|status` (SPEC §8.3):
 // a per-user background service that keeps `teuet node run` alive without a terminal
 // attached — a systemd --user unit on Linux (including WSL once systemd is enabled
-// there), a launchd LaunchAgent on macOS, and a printed WSL instruction on native
-// Windows, which has neither. `--host-l3` installs a second, separate service (its own
+// there), a launchd LaunchAgent on macOS, and a scheduled task on native
+// Windows. On Unix, `--host-l3` installs a second service (its own
 // unit/plist name) that runs `teuet node run --host-l3` instead, so a machine can
 // deploy its worker and its one hosted L3 session independently of each other.
 //

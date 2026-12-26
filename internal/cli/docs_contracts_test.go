@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http/httptest"
 	"os"
 	"reflect"
@@ -35,18 +37,9 @@ type contractExample struct {
 	Artifact         json.RawMessage `json:"artifact"`
 }
 
-func contractDoc(t *testing.T, name string) string {
-	t.Helper()
-	data, err := os.ReadFile("../../docs/" + name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
-}
-
 func readContractExamples(t *testing.T) map[string]contractExample {
 	t.Helper()
-	docs := contractDoc(t, "EXTENSIONS.md")
+	docs := readRepoFile(t, "docs/EXTENSIONS.md")
 	block := regexp.MustCompile("(?m)^### ([^\n]+)\n[^#]*?^```json\n([\\s\\S]*?)^```$")
 	examples := make(map[string]contractExample)
 	for _, match := range block.FindAllStringSubmatch(docs, -1) {
@@ -70,7 +63,7 @@ func contractJSON[T any](t *testing.T, data []byte) T {
 
 func TestContractExamplesPresentPerContract(t *testing.T) {
 	examples := readContractExamples(t)
-	_, section, found := strings.Cut(contractDoc(t, "SPEC.md"), "### 12.3 Extension contracts\n")
+	_, section, found := strings.Cut(readRepoFile(t, "docs/SPEC.md"), "### 12.3 Extension contracts\n")
 	if !found {
 		t.Fatal("missing SPEC extension contracts section")
 	}
@@ -121,14 +114,14 @@ func TestContractExamplesMatchCode(t *testing.T) {
 				if err := json.Compact(&request, e.Request); err != nil {
 					t.Fatal(err)
 				}
-				const command = `read -r line && [ "$line" = "$1" ] && printf '%s\n' "$2" "$3" || exit 1`
-				notifier := plugin.NewCommandNotifier("sh", "-c", command, "notifier", request.String(), string(e.Handshake), string(e.Failure))
+				notifier := plugin.NewCommandNotifier(testExecutable(t), "test-wire-command", request.String(), string(e.Handshake), string(e.Failure))
 				got, err := notifier.Notify(t.Context(), req)
 				if err != nil || got != want || got.Accepted || got.Reason == "" || req.Recipient != "alice" {
 					t.Fatalf("notifier decline = %+v, %v", got, err)
 				}
 			case "Message verifier and verifier scripts":
-				checkDocsVerifiers(t, e)
+				t.Run("message", func(t *testing.T) { checkDocsMessageVerifier(t, e) })
+				t.Run("probe", func(t *testing.T) { checkDocsProbe(t, e) })
 			case "Policy pack":
 				archive := contractJSON[genome.PolicyPackArchive](t, e.Reply)
 				if _, err := genome.DecodePolicyPackArchive(e.Reply); err != nil {
@@ -191,6 +184,21 @@ func TestContractExamplesMatchCode(t *testing.T) {
 	}
 }
 
+func runTestWireCommand(args []string) int {
+	if len(args) < 2 {
+		return 1
+	}
+	input, err := io.ReadAll(os.Stdin)
+	if err != nil || string(input) != args[0]+"\n" {
+		fmt.Fprintln(os.Stderr, "stdin does not match the documented request")
+		return 1
+	}
+	for _, reply := range args[1:] {
+		fmt.Println(reply)
+	}
+	return 0
+}
+
 func checkDocsHandshake(t *testing.T, data []byte, kind plugin.Kind) {
 	t.Helper()
 	h := contractJSON[plugin.Handshake](t, data)
@@ -202,7 +210,7 @@ func checkDocsHandshake(t *testing.T, data []byte, kind plugin.Kind) {
 	}
 }
 
-func checkDocsVerifiers(t *testing.T, e contractExample) {
+func checkDocsMessageVerifier(t *testing.T, e contractExample) {
 	t.Helper()
 	member := domain.ID("alice")
 	id := "msg-1"
@@ -212,12 +220,14 @@ func checkDocsVerifiers(t *testing.T, e contractExample) {
 	if err := json.Compact(&request, e.Request); err != nil {
 		t.Fatal(err)
 	}
-	const command = `read -r line && [ "$line" = "$1" ] && printf '%s\n' "$2"`
-	verify := commandMessageVerifier("sh", []string{"-c", command, "verifier", request.String(), string(e.Failure)})
+	verify := commandMessageVerifier(testExecutable(t), []string{"test-wire-command", request.String(), string(e.Failure)})
 	if verified, err := verify(t.Context(), member, id, "", at); err == nil || !strings.HasSuffix(err.Error(), ": mismatch") || verified {
 		t.Fatalf("message verifier decline = %t, %v", verified, err)
 	}
+}
 
+func checkDocsProbe(t *testing.T, e contractExample) {
+	t.Helper()
 	probe := contractJSON[struct {
 		Command string                    `json:"command"`
 		Result  domain.VerificationResult `json:"result"`

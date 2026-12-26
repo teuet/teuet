@@ -173,6 +173,7 @@ func startDemo(t *testing.T, home string) (string, func()) {
 }
 
 func TestDemoViewsUseSnapshotClock(t *testing.T) {
+	requireTestServer(t)
 	ctx, home := t.Context(), t.TempDir()
 	path := filepath.Join(home, ledgerName)
 	if err := checkPrivateFile(path, os.O_CREATE|os.O_RDWR); err != nil {

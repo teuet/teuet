@@ -15,7 +15,6 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -193,10 +192,6 @@ func (u *Upgrader) upgrade(ctx context.Context, currentVersion, targetVersion st
 		return false, nil
 	}
 
-	if err := upgradeSupported(); err != nil {
-		return false, err
-	}
-
 	tmp, err := os.MkdirTemp("", "teuet-upgrade-*")
 	if err != nil {
 		return false, err
@@ -228,7 +223,7 @@ func (u *Upgrader) upgrade(ctx context.Context, currentVersion, targetVersion st
 	if err := extractTarGz(archivePath, extractDir); err != nil {
 		return false, fmt.Errorf("extract %s: %w", asset, err)
 	}
-	newBinary := filepath.Join(extractDir, "teuet")
+	newBinary := filepath.Join(extractDir, releaseBinaryName)
 	if err := os.Chmod(newBinary, 0o755); err != nil {
 		return false, fmt.Errorf("prepare candidate binary: %w", err)
 	}
@@ -244,37 +239,9 @@ func (u *Upgrader) upgrade(ctx context.Context, currentVersion, targetVersion st
 		return false, err
 	}
 
-	names, err := adapterNames(extractDir)
-	if err != nil {
+	if err := installUpgrade(u.Target, newBinary, extractDir, tmp, confirm); err != nil {
 		return false, err
 	}
-	prev := filepath.Join(tmp, "prev")
-	names, err = backupChangedAdapters(u.Target, names, extractDir, prev)
-	if err != nil {
-		return false, fmt.Errorf("back up installed adapters: %w", err)
-	}
-	binaryChanged, err := backupIfChanged(newBinary, u.Target.BinaryPath, u.Target.BinaryPath+".prev")
-	if err != nil {
-		return false, fmt.Errorf("%w: keep previous binary: %w", errUpgradeInstall, err)
-	}
-	err = installAdapters(u.Target, names, extractDir)
-	if err == nil && binaryChanged {
-		err = copyFile(newBinary, u.Target.BinaryPath)
-	}
-	if err != nil {
-		return false, withRestoreError(fmt.Errorf("%w: install candidate: %w", errUpgradeInstall, err),
-			restoreInstalled(u.Target, names, prev))
-	}
-	if confirm != nil {
-		if err := confirm(); err != nil {
-			restoreErr := restoreInstalled(u.Target, names, prev)
-			if binaryChanged {
-				restoreErr = errors.Join(restoreErr, Rollback(u.Target))
-			}
-			return false, withRestoreError(err, restoreErr)
-		}
-	}
-
 	return true, nil
 }
 
@@ -283,19 +250,6 @@ func withRestoreError(err, restoreErr error) error {
 		return err
 	}
 	return errors.Join(err, fmt.Errorf("%w: %w", errUpgradeRestore, restoreErr))
-}
-
-// Rollback restores target.BinaryPath from the ".prev" backup Upgrade kept at its last
-// successful upgrade (the manual `node upgrade --rollback` path, requirement 3).
-func Rollback(target UpgradeTarget) error {
-	if err := upgradeSupported(); err != nil {
-		return err
-	}
-	backup := target.BinaryPath + ".prev"
-	if _, err := os.Stat(backup); err != nil {
-		return fmt.Errorf("no previous binary to roll back to at %s: %w", backup, err)
-	}
-	return copyFile(backup, target.BinaryPath)
 }
 
 func copyFile(src, dst string) error {
@@ -324,7 +278,7 @@ func copyExecutable(in io.Reader, dst string) error {
 	if err := out.Close(); err != nil {
 		return err
 	}
-	return cas.RetrySharing(func() error { return os.Rename(out.Name(), dst) })
+	return replaceExecutable(out.Name(), dst)
 }
 
 func backupIfChanged(candidate, installed, backup string) (bool, error) {

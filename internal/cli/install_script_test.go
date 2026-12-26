@@ -6,6 +6,8 @@ package cli
 // install.sh itself still lives in scripts/.
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,7 +29,7 @@ func installScriptPath(t *testing.T) string {
 
 func runInstallScript(t *testing.T, env []string, args ...string) (string, string, error) {
 	t.Helper()
-	cmd := exec.Command("sh", append([]string{installScriptPath(t)}, args...)...)
+	cmd := exec.Command("sh", append([]string{filepath.ToSlash(installScriptPath(t))}, args...)...)
 	cmd.Env = append(os.Environ(), env...)
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
@@ -101,11 +103,11 @@ func TestInstallScriptRejectsBadChecksum(t *testing.T) {
 		t.Fatalf("tar fake asset: %v\n%s", err, out)
 	}
 
-	goodSum, err := exec.Command("sha256sum", tarPath).Output()
+	archive, err := os.ReadFile(tarPath)
 	if err != nil {
-		t.Fatalf("sha256sum fake asset: %v", err)
+		t.Fatalf("read fake asset: %v", err)
 	}
-	sumLine := strings.Fields(string(goodSum))[0] + "  " + asset + "\n"
+	sumLine := fmt.Sprintf("%x  %s\n", sha256.Sum256(archive), asset)
 	sumsPath := filepath.Join(src, "SHA256SUMS")
 	if err := os.WriteFile(sumsPath, []byte(sumLine), 0o644); err != nil {
 		t.Fatalf("write SHA256SUMS: %v", err)
@@ -114,11 +116,11 @@ func TestInstallScriptRejectsBadChecksum(t *testing.T) {
 	env := []string{
 		"TEUET_INSTALL_UNAME_S=Linux",
 		"TEUET_INSTALL_UNAME_M=x86_64",
-		"TEUET_INSTALL_SOURCE_DIR=" + src,
+		"TEUET_INSTALL_SOURCE_DIR=" + filepath.ToSlash(src),
 	}
 
 	// Control path: a correct checksum installs the binary.
-	if _, stderr, err := runInstallScript(t, env, "--version", version, "--prefix", prefix); err != nil {
+	if _, stderr, err := runInstallScript(t, env, "--version", version, "--prefix", filepath.ToSlash(prefix)); err != nil {
 		t.Fatalf("install.sh with a correct checksum failed: %v\nstderr: %s", err, stderr)
 	}
 	if _, err := os.Stat(filepath.Join(prefix, "teuet")); err != nil {
@@ -130,7 +132,7 @@ func TestInstallScriptRejectsBadChecksum(t *testing.T) {
 		t.Fatalf("corrupt SHA256SUMS: %v", err)
 	}
 	badPrefix := t.TempDir()
-	_, stderr, err := runInstallScript(t, env, "--version", version, "--prefix", badPrefix)
+	_, stderr, err := runInstallScript(t, env, "--version", version, "--prefix", filepath.ToSlash(badPrefix))
 	if err == nil {
 		t.Fatalf("expected install.sh to fail on a bad checksum, it succeeded")
 	}

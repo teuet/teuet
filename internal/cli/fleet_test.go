@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -764,7 +765,7 @@ func TestNodeRunWithRepoAgainstOldWatcher(t *testing.T) {
 	if err := writePrivateLine(tokenFile, "node-fixture"); err != nil {
 		t.Fatal(err)
 	}
-	writeNodeConfig(t, home, `{"repo_roots":{"repo-1":"`+repo+`"}}`)
+	writeNodeConfig(t, home, `{"repo_roots":{"repo-1":`+strconv.Quote(repo)+`}}`)
 	cfg := nodeRunConfig{NodeID: "node-1", Target: targetOptions{server.URL, tokenFile}, Once: true}
 	err := runNodeAgent(t.Context(), home, cfg, io.Discard, defaultNodeRunDeps())
 	if !errors.Is(err, kernel.ErrStaleEpoch) {
@@ -1023,8 +1024,9 @@ func TestNewCommandsHelpAndParseErrors(t *testing.T) {
 		t.Fatalf("parseRuntimeSpec = (%+v, %v)", spec, err)
 	}
 	// Verify repo mapping parsing.
-	mapping, err := parseRepoMapping("repo-1=/tmp/myrepo")
-	if err != nil || mapping.repoID != "repo-1" || mapping.root != filepath.Clean("/tmp/myrepo") {
+	repo := t.TempDir()
+	mapping, err := parseRepoMapping("repo-1=" + repo)
+	if err != nil || mapping.repoID != "repo-1" || mapping.root != repo {
 		t.Fatalf("parseRepoMapping = (%+v, %v)", mapping, err)
 	}
 

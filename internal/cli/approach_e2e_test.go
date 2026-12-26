@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 
 	"github.com/teuet/teuet/internal/api"
@@ -86,8 +85,7 @@ func (c directKernelClient) RepositoryIDs(ctx context.Context) ([]domain.ID, err
 // (dossier id-VEGFAQMLCZ7O5LV4ROHU7NL64Z).
 func TestWorkerApproachEndToEndFakeRuntime(t *testing.T) {
 	ctx := t.Context()
-	home := t.TempDir()
-	db, err := store.OpenSQLite(ctx, filepath.Join(home, "approach-e2e.sqlite"))
+	db, err := store.OpenSQLite(ctx, ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}

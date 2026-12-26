@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,7 +30,7 @@ import (
 // content (see fakeReleaseServerFiles).
 func fakeReleaseServer(t *testing.T, version, asset string, binaryContent []byte) (*httptest.Server, string) {
 	t.Helper()
-	return fakeReleaseServerFiles(t, version, asset, map[string][]byte{"teuet": binaryContent})
+	return fakeReleaseServerFiles(t, version, asset, map[string][]byte{releaseBinaryName: binaryContent})
 }
 
 // fakeReleaseServerFiles builds a release tarball ("teuet-<ver>-<os>-<arch>.tar.gz") holding
@@ -75,7 +76,7 @@ func fakeReleaseServerFiles(t *testing.T, version, asset string, files map[strin
 func newTestUpgrader(t *testing.T, releaseURL string) (*Upgrader, string) {
 	t.Helper()
 	dir := t.TempDir()
-	binPath := filepath.Join(dir, "teuet")
+	binPath := filepath.Join(dir, releaseBinaryName)
 	if err := os.WriteFile(binPath, []byte("old binary"), 0o755); err != nil {
 		t.Fatalf("seed current binary: %v", err)
 	}
@@ -88,13 +89,11 @@ func newTestUpgrader(t *testing.T, releaseURL string) (*Upgrader, string) {
 
 func TestRollbackRestoresPreviousBinary(t *testing.T) {
 	dir := t.TempDir()
-	binPath := filepath.Join(dir, "teuet")
+	binPath := filepath.Join(dir, releaseBinaryName)
 	if err := os.WriteFile(binPath, []byte("current"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(binPath+".prev", []byte("previous"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	seedPreviousUpgrade(t, binPath)
 	if err := Rollback(UpgradeTarget{BinaryPath: binPath}); err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
@@ -109,7 +108,7 @@ const upgradeAsset = "teuet-v0.2.0-linux-amd64.tar.gz"
 
 func TestUpgradeKeepsRollbackWhenTargetInstalled(t *testing.T) {
 	srv, _ := fakeReleaseServerFiles(t, upgradeVersion, upgradeAsset, map[string][]byte{
-		"teuet": []byte("candidate"), "teuet-runtime-alice": []byte("alice"), "teuet-runtime-bob": []byte("bob"),
+		releaseBinaryName: []byte("candidate"), "teuet-runtime-alice": []byte("alice"), "teuet-runtime-bob": []byte("bob"),
 	})
 	u, bin := newTestUpgrader(t, srv.URL)
 	u.Target.AdapterDir = filepath.Dir(bin)
@@ -126,7 +125,7 @@ func TestUpgradeKeepsRollbackWhenTargetInstalled(t *testing.T) {
 		t.Fatal(err)
 	}
 	unchanged := make(map[string]os.FileInfo)
-	for _, path := range []string{bin, bin + ".prev", alice} {
+	for _, path := range []string{bin, alice} {
 		info, err := os.Stat(path)
 		if err != nil {
 			t.Fatal(err)
@@ -142,20 +141,20 @@ func TestUpgradeKeepsRollbackWhenTargetInstalled(t *testing.T) {
 			t.Errorf("%s was replaced: %v", filepath.Base(path), err)
 		}
 	}
+	if got, err := os.ReadFile(bob); err != nil || string(got) != "bob" {
+		t.Fatalf("changed adapter = %q, %v, want bob", got, err)
+	}
 	if err := Rollback(u.Target); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(bin); err != nil || string(got) != "old binary" {
 		t.Fatalf("rollback restored %q, %v, want old binary", got, err)
 	}
-	if got, err := os.ReadFile(bob); err != nil || string(got) != "bob" {
-		t.Fatalf("changed adapter = %q, %v, want bob", got, err)
-	}
 }
 
 func TestAutoUpgradeReplacesOwnProcess(t *testing.T) {
 	srv, _ := fakeReleaseServerFiles(t, upgradeVersion, upgradeAsset, map[string][]byte{
-		"teuet": []byte("candidate"), "teuet-runtime-alice": []byte("adapter"),
+		releaseBinaryName: []byte("candidate"), "teuet-runtime-alice": []byte("adapter"),
 	})
 	u, bin := newTestUpgrader(t, srv.URL)
 	u.Target.AdapterDir = filepath.Dir(bin)
@@ -181,7 +180,7 @@ func TestAutoUpgradeReplacesOwnProcess(t *testing.T) {
 	if started != bin {
 		t.Fatalf("started binary = %q, want %q", started, bin)
 	}
-	for path, want := range map[string]string{bin: "candidate", bin + ".prev": "old binary", filepath.Join(filepath.Dir(bin), "teuet-runtime-alice"): "adapter"} {
+	for path, want := range map[string]string{bin: "candidate", previousUpgradeBinary(bin): "old binary", filepath.Join(filepath.Dir(bin), "teuet-runtime-alice"): "adapter"} {
 		got, err := os.ReadFile(path)
 		if err != nil || string(got) != want {
 			t.Fatalf("%s = %q, %v, want %q", filepath.Base(path), got, err, want)
@@ -217,7 +216,7 @@ func (c *advancingUpgradeClient) Heartbeat(ctx context.Context, req kernel.Heart
 func TestUpgradeKeepsOldProcessWhenNewOneFails(t *testing.T) {
 	const changed, added = "teuet-runtime-alice", "teuet-runtime-bob"
 	srv, _ := fakeReleaseServerFiles(t, upgradeVersion, upgradeAsset, map[string][]byte{
-		"teuet": []byte("candidate"), changed: []byte("new adapter"), added: []byte("added adapter"),
+		releaseBinaryName: []byte("candidate"), changed: []byte("new adapter"), added: []byte("added adapter"),
 	})
 	u, bin := newTestUpgrader(t, srv.URL)
 	u.Target.AdapterDir = filepath.Dir(bin)
@@ -320,6 +319,9 @@ type upgradeHeartbeatClient struct {
 }
 
 func TestAutoUpgradeReportsUnwritableInstall(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX directory permissions")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("requires an unprivileged user")
 	}
@@ -408,6 +410,30 @@ func TestFailedUpgradeKeepsRunningNode(t *testing.T) {
 			}
 			if _, err := os.Stat(bin + ".prev"); !os.IsNotExist(err) {
 				t.Fatalf("upgrade touched previous binary: %v", err)
+			}
+		})
+	}
+}
+
+func TestUpgradeNotifyAndPinnedReportWithoutInstalling(t *testing.T) {
+	for _, test := range []struct {
+		policy, want string
+	}{
+		{"notify", upgradeVersion},
+		{"pinned " + upgradeVersion, upgradeVersion},
+		{"pinned v0.1.0", ""},
+	} {
+		t.Run(test.policy, func(t *testing.T) {
+			var policy UpgradePolicy
+			if err := policy.UnmarshalText([]byte(test.policy)); err != nil {
+				t.Fatal(err)
+			}
+			a := &agent{targetVersion: upgradeVersion}
+			a.cfg.Version = "v0.1.0"
+			a.cfg.UpgradePolicy = policy
+			a.cfg.Upgrader = &Upgrader{Fetcher: ReleaseFetcher{ReleaseURL: "http://127.0.0.1:1"}}
+			if a.checkUpgrade(t.Context()) || a.upgradeAvailable != test.want {
+				t.Fatalf("upgrade available = %q, want %q", a.upgradeAvailable, test.want)
 			}
 		})
 	}
