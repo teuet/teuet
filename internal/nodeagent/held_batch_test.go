@@ -200,6 +200,106 @@ func TestHeldBatchCandidate(t *testing.T) {
 	}
 }
 
+func TestHeldBatchReusesScopedChecksAfterTargetMoves(t *testing.T) {
+	for _, scenario := range []struct {
+		name   string
+		during string
+		after  string
+		opaque bool
+		stops  bool
+	}{
+		{name: "documentation during checks", during: "README.md"},
+		{name: "same package", during: "b/b.go", stops: true},
+		{name: "two unrelated moves", during: "c/c.go", after: "README.md"},
+		{name: "reverse dependency", during: "a/a.go", stops: true},
+		{name: "related move after an unrelated one", during: "README.md", after: "a/a.go", stops: true},
+		{name: "replay conflict", during: "notes.md", stops: true},
+		{name: "unknown command", during: "README.md", opaque: true, stops: true},
+		{name: "unscoped Go input", during: "go.sum", stops: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			repo := newCombinedModule(t)
+			casRoot := t.TempDir()
+			const target = "refs/heads/main"
+			base := testGit(t, repo.repo, "rev-parse", target)
+			batch := merge.Batch{RepoID: "repo-1", TargetRef: target}
+			var members []domain.ID
+			for i, files := range []map[string]string{
+				{"b/extra.go": "package b\n"}, {"notes.md": "member notes\n"},
+				{"first.md": "first\n"}, {"second.md": "second\n"},
+			} {
+				id := domain.ID(fmt.Sprintf("item-%d", i))
+				oid := repo.branch(t, string(id), "add "+string(id), files)
+				check := domain.Check{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Spec: domain.ScopedCheckSpec, Required: true}
+				if scenario.opaque {
+					check = domain.Check{ID: "reads-docs", Kind: domain.CheckProbe, Spec: "test -f README.md", Required: true}
+				}
+				batch.Candidates = append(batch.Candidates, merge.Candidate{DossierID: id, IntentRev: 1, TargetRef: target,
+					LeaseRunID: id + "-run", DeliverySHA256: storeCommitEnvelope(t, casRoot, oid), Branch: "fleet/" + string(id),
+					Checks: []domain.Check{check}})
+				members = append(members, id)
+			}
+			var intervening []string
+			move := func(path string) {
+				body, err := os.ReadFile(filepath.Join(repo.repo, path))
+				if err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				intervening = append(intervening, repo.commit(t, "advance "+path, map[string]string{path: string(body) + "\n"}))
+			}
+			verifier := &heldTestVerifier{onCheck: func(req plugin.VerifyRequest) {
+				if len(intervening) == 0 {
+					move(scenario.during)
+				}
+			}}
+			client := &heldTestClient{fakeKernelClient: fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}}}
+			if scenario.after != "" {
+				client.beforePublish = func() {
+					move(scenario.after)
+					client.beforePublish = nil
+				}
+			}
+			a := New(Config{NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo.repo}},
+				client, nil, NewGitWorktreeManager(t.TempDir()), merge.NewRunner(NewLocalGit(client), NewFence(client)), verifier, fixedClock{baseTime}).(*agent)
+			lead := batch.Candidates[0]
+			run := domain.Run{ID: lead.LeaseRunID, DossierID: &lead.DossierID, IntentRev: lead.IntentRev, Role: domain.RunMerge, LeaseEpoch: 1}
+			raw, err := json.Marshal(batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipt := a.executeRun(t.Context(), run, kernel.PullLeaseResult{Brief: string(raw), LeaseNonce: "nonce"})
+			if receipt.Outcome != domain.RunSucceeded || len(client.checkRequests) == 0 {
+				t.Fatalf("receipt %+v, reports %d", receipt, len(client.checkRequests))
+			}
+			result := client.checkRequests[len(client.checkRequests)-1].Publish.Batch
+			tip := testGit(t, repo.repo, "rev-parse", target)
+			moved := intervening[len(intervening)-1]
+			if !scenario.opaque && len(verifier.calls) != 1 {
+				t.Fatalf("checks ran %d times, want one", len(verifier.calls))
+			}
+			if scenario.after != "" && len(intervening) != 2 {
+				t.Fatalf("the first move stopped the batch: %+v", result)
+			}
+			if scenario.stops {
+				if receipt.BatchChecked || result.MovedTo != moved || len(result.Accepted) != 0 || tip != moved {
+					t.Fatalf("move did not stop the batch: %+v, %+v, tip %s", receipt, result, tip)
+				}
+				return
+			}
+			landedTree := testGit(t, repo.repo, "rev-parse", target+"^{tree}")
+			if !receipt.BatchChecked || result.BaseOID != base || !slices.Equal(result.Accepted, members) ||
+				result.Replay == nil || result.Replay.Tree != landedTree || result.Tree == landedTree ||
+				result.Replay.Commit != tip || result.Replay.BaseOID != moved || result.Replay.Reason == "" ||
+				!slices.Equal(result.Replay.Commits, intervening) {
+				t.Fatalf("batch did not land with the checked evidence: %+v, %+v, replay %+v", receipt, result, result.Replay)
+			}
+			if got := testGit(t, repo.repo, "rev-list", "--count", moved+".."+target); got != "4" {
+				t.Fatalf("published %s members, want 4", got)
+			}
+		})
+	}
+}
+
 func TestHeldBatchUsesVerifierCapacity(t *testing.T) {
 	for _, limit := range []int{1, 2} {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {

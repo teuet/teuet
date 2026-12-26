@@ -496,6 +496,12 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		if batch.Tree != "" {
 			fmt.Fprintf(&b, "  checked tree %s", batch.Tree)
 		}
+		if batch.ReuseReason != "" {
+			if batch.LandedTree != "" {
+				fmt.Fprintf(&b, "  landed tree %s", batch.LandedTree)
+			}
+			fmt.Fprintf(&b, "  reused checks across %s (%s)", strings.Join(batch.SkippedCommits, ", "), batch.ReuseReason)
+		}
 		if len(batch.Failed) > 0 {
 			fmt.Fprintf(&b, "  failed %s", domain.JoinIDs(batch.Failed))
 		}

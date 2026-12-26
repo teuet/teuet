@@ -557,7 +557,12 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 	bad := ids[len(ids)-1]
 	good := ids[:len(ids)-1]
 	failed := artifact(domain.ArtifactLog, "shared tests failed")
+	const landed = "2222222222222222222222222222222222222222"
+	const landedTree = "3333333333333333333333333333333333333333"
+	const advanced = "4444444444444444444444444444444444444444"
 	batchResult := &merge.BatchResult{Members: ids, BaseOID: newHead, Commit: replayed, Tree: tree, Accepted: good, Failed: []domain.ID{bad},
+		Replay: &merge.BatchReplay{BaseOID: advanced, Commit: landed, Tree: landedTree,
+			Commits: []string{advanced}, Reason: "no changes outside documentation"},
 		Attempts: []merge.BatchAttempt{
 			{Members: ids, Commit: tree, Tree: tree, Checks: []merge.BatchCheck{
 				{Check: first.Checks[0], Result: domain.VerificationFail, Evidence: failed.SHA256},
@@ -568,12 +573,12 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 		}}
 	req = CheckSideEffectRequest{RunID: pull.Run.ID, DossierID: first.DossierID, IntentRev: first.IntentRev,
 		LeaseEpoch: pull.Run.LeaseEpoch, LeaseNonce: pull.LeaseNonce, Action: domain.ActionMerge, Target: target,
-		Publish: &MergeRefUpdate{RepoID: "repo-1", OldOID: newHead, NewOID: replayed, TreeOID: tree, Batch: batchResult, BatchEvidence: []domain.Artifact{log, failed}}}
-	req.Publish.TreeOID = replayed
+		Publish: &MergeRefUpdate{RepoID: "repo-1", OldOID: advanced, NewOID: landed, TreeOID: landedTree, Batch: batchResult, BatchEvidence: []domain.Artifact{log, failed}}}
+	req.Publish.TreeOID = tree
 	if _, err := f.svc.CheckSideEffect(ctx, f.node, req); err == nil {
 		t.Fatal("batch proof authorized a different tree")
 	}
-	req.Publish.TreeOID = tree
+	req.Publish.TreeOID = landedTree
 	granted := unwrap(f.svc.CheckSideEffect(ctx, f.node, req))(t)
 	equal(t, "batch authorized", granted.Allowed, true)
 	for _, member := range batch.Candidates {
@@ -582,11 +587,14 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 		}
 		op := domain.SideEffectOpID(member.DossierID, member.IntentRev, domain.ActionMerge, target)
 		effect := unwrap(f.svc.RecordSideEffect(ctx, f.node, RecordSideEffectRequest{RunID: member.LeaseRunID,
-			OpID: op, LeaseEpoch: pull.Run.LeaseEpoch, LeaseNonce: pull.LeaseNonce, State: domain.SideEffectCommitted, ResultRef: replayed}))(t)
-		equal(t, "same checked commit", effect.ResultRef, replayed)
+			OpID: op, LeaseEpoch: pull.Run.LeaseEpoch, LeaseNonce: pull.LeaseNonce, State: domain.SideEffectCommitted, ResultRef: landed}))(t)
+		equal(t, "landed replay", effect.ResultRef, landed)
 		unwrap(f.svc.RecordReceipt(ctx, f.node, RunReceipt{RunID: member.LeaseRunID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunSucceeded, BatchChecked: true}))(t)
 		view := unwrap(f.svc.DossierView(ctx, member.DossierID))(t)
 		later := view.HeldMergeBatches[len(view.HeldMergeBatches)-1]
+		equal(t, "checked tree shown", later.Tree, tree)
+		equal(t, "landed tree shown", later.LandedTree, landedTree)
+		equal(t, "intervening commits shown", slices.Equal(later.SkippedCommits, []string{advanced}), true)
 		equal(t, "split check shown", slices.Equal(later.FailedChecks, []domain.ID{first.Checks[0].ID}), true)
 		equal(t, "proof uses the checked commit", view.ProbeCommits[view.CurrentProbes[0].ID], replayed)
 		for _, run := range view.Runs {

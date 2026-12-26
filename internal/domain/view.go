@@ -236,15 +236,18 @@ type IntentRevision struct {
 }
 
 type HeldMergeSummary struct {
-	TargetRef    string `json:"target_ref,omitempty"`
-	BaseOID      string `json:"base_oid,omitempty"`
-	MovedTo      string `json:"moved_to,omitempty"`
-	RunID        ID     `json:"run_id"`
-	Members      []ID   `json:"members"`
-	Tree         string `json:"tree,omitempty"`
-	Failed       []ID   `json:"failed,omitempty"`
-	Conflicts    []ID   `json:"conflicts,omitempty"`
-	FailedChecks []ID   `json:"failed_checks,omitempty"`
+	LandedTree     string   `json:"landed_tree,omitempty"`
+	SkippedCommits []string `json:"skipped_commits,omitempty"`
+	ReuseReason    string   `json:"reuse_reason,omitempty"`
+	TargetRef      string   `json:"target_ref,omitempty"`
+	BaseOID        string   `json:"base_oid,omitempty"`
+	MovedTo        string   `json:"moved_to,omitempty"`
+	RunID          ID       `json:"run_id"`
+	Members        []ID     `json:"members"`
+	Tree           string   `json:"tree,omitempty"`
+	Failed         []ID     `json:"failed,omitempty"`
+	Conflicts      []ID     `json:"conflicts,omitempty"`
+	FailedChecks   []ID     `json:"failed_checks,omitempty"`
 }
 
 // DossierView is the L0-computed drill-down read model for a single dossier (SPEC §1.3 K4, §14.1–§14.2).

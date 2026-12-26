@@ -33,9 +33,10 @@ func (c command) authorizeHeldBatch(lead domain.Run, req CheckSideEffectRequest)
 		}
 	}
 	update, result := req.Publish, req.Publish.Batch
+	base, commit, tree := result.Publication()
 	if len(manifest.Candidates) < 2 || manifest.Candidates[0].LeaseRunID != lead.ID ||
-		manifest.RepoID != update.RepoID || update.OldOID != result.BaseOID ||
-		update.NewOID != result.Commit || update.TreeOID != result.Tree || !domain.ValidOID(update.OldOID) ||
+		manifest.RepoID != update.RepoID || update.OldOID != base ||
+		update.NewOID != commit || update.TreeOID != tree || !domain.ValidOID(update.OldOID) ||
 		!batchAccountsForMembers(manifest, *result) {
 		return CheckSideEffectResult{}, invalid("batch proof differs from the leased merge")
 	}
@@ -181,6 +182,7 @@ func (c command) restoreMovedBatchHold(run domain.Run, op domain.Hash) error {
 
 func (c command) recordHeldBatchResult(lead domain.ID, manifest merge.Batch, result merge.BatchResult) error {
 	result.TargetRef = manifest.TargetRef
+	_, published, _ := result.Publication()
 	raw, err := json.Marshal(result)
 	if err != nil {
 		return err
@@ -193,7 +195,7 @@ func (c command) recordHeldBatchResult(lead domain.ID, manifest merge.Batch, res
 			ev.Detail.Changes = []domain.FieldChange{{Field: domain.HeldMergeBatchField, After: raw}}
 		}
 		if slices.Contains(result.Accepted, member.DossierID) {
-			commit, _ := json.Marshal(result.Commit)
+			commit, _ := json.Marshal(published)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.BatchPublishedCommitField, After: commit})
 		}
 		if result.MovedTo != "" {
@@ -218,7 +220,7 @@ func batchFailedAttempt(result merge.BatchResult, member domain.ID) merge.BatchA
 }
 
 // completeHeldBatchCheck applies a failed search result after the node confirms
-// that the batch's base did not change before publication.
+// that the failed check still applies at the publication base.
 func (c command) completeHeldBatchCheck(item domain.Dossier, run domain.Run) (domain.Dossier, error) {
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{EntityID: &run.ID, Kinds: []domain.EventKind{domain.EventHeldMergeChecked}})
 	if err != nil {
@@ -273,6 +275,21 @@ func (c command) heldMergeInheritedFailure(d domain.Dossier) (bool, error) {
 }
 
 func batchAccountsForMembers(batch merge.Batch, result merge.BatchResult) bool {
+	if replay := result.Replay; replay != nil {
+		if result.MovedTo != "" || result.Unavailable || replay.BaseOID == result.BaseOID ||
+			!domain.ValidOID(result.BaseOID) || !domain.ValidOID(replay.BaseOID) || !domain.ValidOID(replay.Commit) ||
+			replay.Reason == "" || len(replay.Commits) == 0 || replay.Commits[len(replay.Commits)-1] != replay.BaseOID ||
+			slices.ContainsFunc(replay.Commits, func(oid string) bool { return !domain.ValidOID(oid) || oid == result.BaseOID }) {
+			return false
+		}
+		if len(result.Accepted) == 0 {
+			if replay.Commit != replay.BaseOID || replay.Tree != "" {
+				return false
+			}
+		} else if !domain.ValidOID(replay.Tree) {
+			return false
+		}
+	}
 	if len(result.Members) != len(batch.Candidates) {
 		return false
 	}
@@ -336,7 +353,7 @@ func (c command) heldBatchLease(run domain.Run) (domain.AuditRow, error) {
 }
 
 // recordPublishedBatchProbes attaches the passing proof only after Git lands
-// the very commit it checked. Recovery through the operation marker uses this
+// the commit authorized by the check. Recovery through the operation marker uses this
 // same path if the reporting node disappeared after the ref update.
 func (c command) recordPublishedBatchProbes(d domain.Dossier, effect domain.SideEffect) error {
 	if d.Delivery == nil || d.Intent.Rev != effect.IntentRev {
@@ -354,11 +371,12 @@ func (c command) recordPublishedBatchProbes(d domain.Dossier, effect domain.Side
 		if err != nil {
 			return err
 		}
-		if result.Commit != effect.ResultRef || !slices.Contains(result.Accepted, d.ID) {
+		_, published, _ := result.Publication()
+		if published != effect.ResultRef || !slices.Contains(result.Accepted, d.ID) {
 			continue
 		}
 		for _, attempt := range slices.Backward(result.Attempts) {
-			if attempt.Commit == result.Commit && slices.Equal(attempt.Members, result.Accepted) {
+			if attempt.Commit == result.Commit && attempt.Tree == result.Tree && slices.Equal(attempt.Members, result.Accepted) {
 				return c.recordBatchProbes(d, effect, attempt, domain.VerificationPass)
 			}
 		}
@@ -420,8 +438,11 @@ func heldBatchResult(ctx context.Context, r store.Reader, row domain.AuditRow) (
 
 func heldMergeSummaries(ctx context.Context, r store.Reader, rows []domain.AuditRow) ([]domain.HeldMergeSummary, error) {
 	var summaries []domain.HeldMergeSummary
-	seen := make(map[domain.ID]bool)
+	seen, landed := make(map[domain.ID]bool), make(map[domain.ID]bool)
 	for _, row := range slices.Backward(rows) {
+		if row.Kind == domain.EventSideEffectCommitted && len(row.Detail.RelatedIDs) > 0 {
+			landed[row.Detail.RelatedIDs[0]] = true
+		}
 		if row.Kind != domain.EventHeldMergeChecked || len(row.Detail.RelatedIDs) == 0 {
 			continue
 		}
@@ -438,6 +459,12 @@ func heldMergeSummaries(ctx context.Context, r store.Reader, rows []domain.Audit
 			Tree: batch.Tree, Failed: batch.Failed, Conflicts: batch.Conflicts}
 		if batch.MovedTo != "" {
 			summary.TargetRef, summary.BaseOID, summary.MovedTo = batch.TargetRef, batch.BaseOID, batch.MovedTo
+		}
+		if batch.Replay != nil {
+			if landed[row.EntityID] {
+				summary.LandedTree = batch.Replay.Tree
+			}
+			summary.SkippedCommits, summary.ReuseReason = batch.Replay.Commits, batch.Replay.Reason
 		}
 		if row.DossierID != nil && slices.Contains(batch.Failed, *row.DossierID) {
 			summary.Tree = batchFailedAttempt(batch, *row.DossierID).Tree

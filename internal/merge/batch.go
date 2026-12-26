@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -22,6 +23,15 @@ type BatchCheck struct {
 	Evidence domain.Hash `json:",omitempty"`
 }
 
+// BatchReplay records the publication built after the checked base advanced.
+type BatchReplay struct {
+	BaseOID string
+	Commit  string
+	Tree    string
+	Commits []string
+	Reason  string
+}
+
 type BatchResult struct {
 	TargetRef   string `json:",omitempty"`
 	Members     []domain.ID
@@ -34,19 +44,29 @@ type BatchResult struct {
 	Failed      []domain.ID
 	Unavailable bool
 	Attempts    []BatchAttempt
+	Replay      *BatchReplay `json:",omitempty"`
 }
 
-// CheckBatch checks the candidates in queue order on a snapshot of the target.
-// finish runs while the checked commit is still reachable. It can publish that
-// commit using BaseOID as the expected old value.
+// Publication returns the ref update covered by the checked result.
+func (r BatchResult) Publication() (base, commit, tree string) {
+	if r.Replay != nil {
+		return r.Replay.BaseOID, r.Replay.Commit, r.Replay.Tree
+	}
+	return r.BaseOID, r.Commit, r.Tree
+}
+
+// CheckBatch checks a snapshot in queue order. unaffected returns the reason a
+// move preserves an attempt's checks, or an empty string when it cannot tell.
 func CheckBatch(ctx context.Context, git Git, root string, batch Batch,
 	verify func(context.Context, string, string, []Candidate, func() error) (string, []BatchCheck, error),
+	unaffected func(context.Context, string, string, string, []Candidate) string,
 	finish func(BatchResult) error,
 ) error {
 	if !validRef(batch.TargetRef) || IsFleetBranch(batch.TargetRef) {
 		return ErrInvalidRef
 	}
-	base, err := git.FetchRef(ctx, root, batch.TargetRef)
+	fetch := func() (string, error) { return git.FetchRef(ctx, root, batch.TargetRef) }
+	base, err := fetch()
 	if err != nil {
 		return err
 	}
@@ -54,20 +74,38 @@ func CheckBatch(ctx context.Context, git Git, root string, batch Batch,
 		return errEmptyTip
 	}
 	result := BatchResult{BaseOID: base, Commit: base}
-	checkBase := func() error {
-		var current string
-		var err error
+	tip, reason := base, ""
+	var scopes []func(string) string
+	judged := 0
+	readTip := func() (string, error) {
 		if shared, ok := SharedTargetFrom(ctx); ok {
-			current, err = sharedBranchHead(ctx, root, shared)
-		} else {
-			current, err = git.FetchRef(ctx, root, batch.TargetRef)
+			current, err := sharedBranchHead(ctx, root, shared)
+			if err != nil || current == tip {
+				return current, err
+			}
 		}
+		return fetch()
+	}
+	checkBase := func() error {
+		current, err := readTip()
 		if err != nil {
 			return err
 		}
-		if current != base {
-			result.MovedTo = current
-			return ErrStaleBase
+		if current != tip {
+			tip, judged = current, 0
+			if tip != base {
+				if _, err := RunGit(ctx, root, "merge-base", "--is-ancestor", base, tip); err != nil {
+					return ErrStaleBase
+				}
+			}
+		}
+		if tip != base {
+			for ; judged < len(scopes); judged++ {
+				reason = scopes[judged](tip)
+				if reason == "" {
+					return ErrStaleBase
+				}
+			}
 		}
 		return nil
 	}
@@ -75,26 +113,25 @@ func CheckBatch(ctx context.Context, git Git, root string, batch Batch,
 		result.Members = append(result.Members, candidate.DossierID)
 	}
 	var accepted []Candidate
-	var kept string
+	var refs []string
 	defer func() {
-		if kept != "" {
-			_ = git.DeleteTempRef(ctx, root, kept)
+		for _, ref := range refs {
+			_ = git.DeleteTempRef(context.WithoutCancel(ctx), root, ref)
 		}
 	}()
+	newRef := func(oid string) (string, error) {
+		ref, err := createCandidateRef(ctx, git, root, batch.TargetRef, oid)
+		if err == nil {
+			refs = append(refs, ref)
+		}
+		return ref, err
+	}
 	var check func([]Candidate) error
 	check = func(pending []Candidate) error {
-		if err := checkBase(); err != nil {
-			return err
-		}
-		temp, err := createCandidateRef(ctx, git, root, batch.TargetRef, result.Commit)
+		temp, err := newRef(result.Commit)
 		if err != nil {
 			return err
 		}
-		defer func() {
-			if temp != kept {
-				_ = git.DeleteTempRef(ctx, root, temp)
-			}
-		}()
 		oid := result.Commit
 		var applied []Candidate
 		for _, candidate := range pending {
@@ -116,6 +153,12 @@ func CheckBatch(ctx context.Context, git Git, root string, batch Batch,
 			return nil
 		}
 		members := slices.Concat(accepted, applied)
+		scopes = append(scopes, func(current string) string {
+			return unaffected(ctx, temp, base, current, members)
+		})
+		if err := checkBase(); err != nil {
+			return err
+		}
 		tree, checks, err := verify(ctx, temp, base, members, checkBase)
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -135,10 +178,7 @@ func CheckBatch(ctx context.Context, git Git, root string, batch Batch,
 			return nil
 		}
 		if !slices.ContainsFunc(checks, func(c BatchCheck) bool { return c.Result == domain.VerificationFail }) {
-			if kept != "" {
-				_ = git.DeleteTempRef(ctx, root, kept)
-			}
-			kept, accepted = temp, members
+			accepted = members
 			result.Commit, result.Tree, result.Accepted = oid, tree, ids
 			return nil
 		}
@@ -157,23 +197,77 @@ func CheckBatch(ctx context.Context, git Git, root string, batch Batch,
 		}
 		return check(applied[mid:])
 	}
-	err = check(batch.Candidates)
-	if err == nil {
-		err = checkBase()
+	stop := func(current string) error {
+		stopped := BatchResult{Members: result.Members, BaseOID: base, Commit: base, MovedTo: current, Attempts: result.Attempts}
+		return finish(stopped)
 	}
-	if err != nil && !errors.Is(err, ErrStaleBase) {
+	if err := check(batch.Candidates); err != nil {
+		if errors.Is(err, ErrStaleBase) {
+			return stop(tip)
+		}
 		return err
 	}
-	if result.MovedTo == "" {
-		if result.Unavailable {
-			result.Commit, result.Tree, result.Accepted = base, "", nil
+	if result.Unavailable {
+		result.Commit, result.Tree, result.Accepted = base, "", nil
+	}
+	for attempt := 0; ; attempt++ {
+		if err := checkBase(); err != nil {
+			if errors.Is(err, ErrStaleBase) {
+				return stop(tip)
+			}
+			return err
 		}
-		err = finish(result)
-		if !errors.Is(err, ErrStaleBase) || !errors.Is(checkBase(), ErrStaleBase) {
+		publication := result
+		if tip != base {
+			if result.Unavailable || reason == "" {
+				return stop(tip)
+			}
+			replayed, err := replayBatch(ctx, git, root, tip, base, reason, accepted, newRef)
+			if errors.Is(err, ErrApplyFailed) {
+				return stop(tip)
+			}
+			if err != nil {
+				return err
+			}
+			publication.Replay = replayed
+		}
+		err := finish(publication)
+		if !errors.Is(err, ErrStaleBase) {
+			return err
+		}
+		publishedBase := tip
+		moveErr := checkBase()
+		if tip == publishedBase || tip == base {
+			return errors.Join(err, moveErr)
+		}
+		// Release the stale grant before another guarded update can be authorized.
+		if err := stop(tip); !errors.Is(err, ErrStaleBase) || moveErr != nil || attempt == maxAutoRebase {
 			return err
 		}
 	}
-	result.Commit, result.Tree = base, ""
-	result.Accepted, result.Conflicts, result.Failed = nil, nil, nil
-	return finish(result)
+}
+
+func replayBatch(ctx context.Context, git Git, root, tip, base, reason string, accepted []Candidate,
+	newRef func(string) (string, error),
+) (*BatchReplay, error) {
+	commits, err := RunGit(ctx, root, "rev-list", "--reverse", "--topo-order", base+".."+tip)
+	if err != nil {
+		return nil, err
+	}
+	result := &BatchReplay{BaseOID: tip, Commit: tip, Commits: strings.Fields(commits), Reason: reason}
+	if len(accepted) == 0 {
+		return result, nil
+	}
+	temp, err := newRef(tip)
+	if err != nil {
+		return nil, err
+	}
+	for _, candidate := range accepted {
+		result.Commit, err = applyCandidate(ctx, git, root, temp, candidate)
+		if err != nil {
+			return nil, err
+		}
+	}
+	result.Tree, err = resolveRef(ctx, root, temp+"^{tree}")
+	return result, err
 }

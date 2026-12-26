@@ -31,9 +31,7 @@ func (cache combinedCache) commandEnv(check domain.Check) []string {
 // the command checks of the item, and with go test in a Go module when the item declares the
 // scoped check or has no other. A repository with neither is not tested, and the landing says so.
 func testCombined(ctx context.Context, repoRoot, tempRef, tip, commit string, checks []domain.Check) error {
-	commands := slices.DeleteFunc(slices.Clone(checks), func(check domain.Check) bool {
-		return check.ID == domain.ScopedCheckID && check.Spec == domain.ScopedCheckSpec
-	})
+	commands := slices.DeleteFunc(slices.Clone(checks), isScopedCheck)
 	if len(commands) > 0 {
 		err := testChecks(ctx, repoRoot, tempRef, tip, commands)
 		if err != nil || len(commands) == len(checks) {
@@ -105,7 +103,7 @@ func testChecks(ctx context.Context, repoRoot, tempRef, tip string, checks []dom
 // share no package cannot fail together through a test. A failure is judged like a scoped
 // verifier run (plugin.JudgeScoped): only a package that fails twice here in the same test,
 // or without naming one, and passes on the tip rejects the delivery, with
-// *merge.CombinedFailure. A delivery or tip without Go changes runs nothing.
+// *merge.CombinedFailure. A delivery without Go changes or a tip with only documentation changes runs nothing.
 func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, declared bool) error {
 	base, err := merge.RunGit(ctx, repoRoot, "merge-base", tip, commit)
 	if err != nil {
@@ -120,7 +118,7 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 	if err != nil {
 		return fmt.Errorf("%w: read main diff: %w", merge.ErrEnvironment, err)
 	}
-	if !hasGoFile(delivery) || !hasGoFile(moved) {
+	if !hasGoFile(delivery) || documentationOnly(moved) {
 		return nil
 	}
 	scratch, remove, err := scratchWorktree(ctx, repoRoot, tempRef)
@@ -133,11 +131,10 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 	if err != nil {
 		return fmt.Errorf("%w: delivery packages: %w", merge.ErrEnvironment, err)
 	}
-	movedPkgs, err := ScopedTestPackages(ctx, scratch, moved)
+	common, err := overlappingPackages(ctx, scratch, deliveryPkgs, moved)
 	if err != nil {
 		return fmt.Errorf("%w: main packages: %w", merge.ErrEnvironment, err)
 	}
-	common := slices.DeleteFunc(slices.Clone(deliveryPkgs), func(p string) bool { return !slices.Contains(movedPkgs, p) })
 	if len(common) == 0 {
 		return nil
 	}
@@ -152,11 +149,11 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 		if err != nil {
 			return fmt.Errorf("%w: read diff since tested tip: %w", merge.ErrEnvironment, err)
 		}
-		sincePkgs, err := ScopedTestPackages(ctx, scratch, since)
+		overlap, err := overlappingPackages(ctx, scratch, common, since)
 		if err != nil {
 			return fmt.Errorf("%w: packages since tested tip: %w", merge.ErrEnvironment, err)
 		}
-		if !slices.ContainsFunc(common, func(p string) bool { return slices.Contains(sincePkgs, p) }) {
+		if len(overlap) == 0 {
 			tested.Tip = tip
 			return nil
 		}
@@ -214,4 +211,26 @@ func verifierEnv() []string {
 
 func hasGoFile(files []string) bool {
 	return slices.ContainsFunc(files, func(f string) bool { return strings.HasSuffix(f, ".go") })
+}
+
+func isScopedCheck(check domain.Check) bool {
+	return check.ID == domain.ScopedCheckID && check.Spec == domain.ScopedCheckSpec
+}
+
+func documentationOnly(paths []string) bool {
+	return !slices.ContainsFunc(paths, func(path string) bool { return !domain.IsDocFile(path) })
+}
+
+// overlappingPackages uses the same reverse dependencies as the scoped verifier.
+// Changes besides Go and documentation files may affect any package.
+func overlappingPackages(ctx context.Context, dir string, scope, paths []string) ([]string, error) {
+	paths = slices.DeleteFunc(slices.Clone(paths), domain.IsDocFile)
+	if slices.ContainsFunc(paths, func(path string) bool { return !strings.HasSuffix(path, ".go") }) {
+		return scope, nil
+	}
+	if len(paths) == 0 || len(scope) == 0 {
+		return nil, nil
+	}
+	packages, err := ScopedTestPackages(ctx, dir, paths)
+	return slices.DeleteFunc(slices.Clone(scope), func(pkg string) bool { return !slices.Contains(packages, pkg) }), err
 }

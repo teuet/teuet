@@ -51,7 +51,7 @@ func (a *agent) executeHeldMergeBatch(ctx context.Context, run domain.Run, input
 	err := merge.CheckBatch(ctx, NewLocalGit(a.client), root, batch,
 		func(ctx context.Context, ref, base string, candidates []merge.Candidate, checkBase func() error) (string, []merge.BatchCheck, error) {
 			return a.verifyHeldMergeBatch(ctx, run, root, ref, base, candidates, batch.Candidates, evidence, checkBase)
-		}, func(result merge.BatchResult) error {
+		}, heldBatchUnaffected(root), func(result merge.BatchResult) error {
 			err := a.publishHeldMergeBatch(ctx, run, input, root, result, evidence)
 			receipt.BatchChecked = err == nil && !result.Unavailable && result.MovedTo == ""
 			return err
@@ -60,6 +60,44 @@ func (a *agent) executeHeldMergeBatch(ctx context.Context, run domain.Run, input
 		receipt = environmentFailure("held merge batch: %v", err)
 	}
 	return receipt
+}
+
+// An arbitrary probe or mutation can read any file or inspect the base commit.
+func heldBatchUnaffected(root string) func(context.Context, string, string, string, []merge.Candidate) string {
+	return func(ctx context.Context, ref, base, tip string, members []merge.Candidate) string {
+		for _, member := range members {
+			for _, check := range member.Checks {
+				if !isScopedCheck(check) || check.FailOnBase || check.Kind != domain.CheckProbe {
+					return ""
+				}
+			}
+		}
+		moved, err := changedFiles(ctx, root, base, tip)
+		if err != nil {
+			return ""
+		}
+		if documentationOnly(moved) {
+			return "no changes outside documentation"
+		}
+		worktree, cleanup, err := scratchWorktree(ctx, root, ref)
+		if err != nil {
+			return ""
+		}
+		defer cleanup()
+		delivery, err := changedFiles(ctx, root, base, ref)
+		if err != nil {
+			return ""
+		}
+		scope, err := ScopedTestPackages(ctx, worktree, delivery)
+		if err != nil || len(scope) == 0 {
+			return ""
+		}
+		overlap, err := overlappingPackages(ctx, worktree, scope, moved)
+		if err != nil || len(overlap) != 0 {
+			return ""
+		}
+		return "no shared Go packages or reverse dependencies"
+	}
 }
 
 func (a *agent) verifyHeldMergeBatch(ctx context.Context, run domain.Run, root, ref, base string,
@@ -273,11 +311,12 @@ func sameBatchCommand(a, b domain.Check) bool {
 }
 
 func (a *agent) publishHeldMergeBatch(ctx context.Context, run domain.Run, input mergeBatchInput, root string, result merge.BatchResult, evidence map[domain.Hash]domain.Artifact) error {
+	base, commit, tree := result.Publication()
 	lead := input.Candidates[0]
 	fence := merge.FenceRequest(run.ID, run.LeaseEpoch, lead)
 	req := kernelFenceRequest(ctx, fence)
-	req.Publish = &kernel.MergeRefUpdate{RepoID: input.RepoID, Root: root, OldOID: result.BaseOID,
-		NewOID: result.Commit, TreeOID: result.Tree, PublishTo: input.PublishTo, Batch: &result}
+	req.Publish = &kernel.MergeRefUpdate{RepoID: input.RepoID, Root: root, OldOID: base,
+		NewOID: commit, TreeOID: tree, PublishTo: input.PublishTo, Batch: &result}
 	var artifacts []domain.Artifact
 	for _, attempt := range result.Attempts {
 		for _, check := range attempt.Checks {
@@ -327,7 +366,7 @@ func (a *agent) publishHeldMergeBatch(ctx context.Context, run domain.Run, input
 			if err != nil {
 				return err
 			}
-			if current != result.BaseOID {
+			if current != base {
 				return merge.ErrStaleBase
 			}
 		}
@@ -354,11 +393,11 @@ func (a *agent) publishHeldMergeBatch(ctx context.Context, run domain.Run, input
 	}
 	var err error
 	if shared, ok := merge.SharedTargetFrom(ctx); ok {
-		err = merge.PushSharedBranch(publish, root, shared.URL, shared.Branch, result.BaseOID, result.Commit, input.TargetRef)
+		err = merge.PushSharedBranch(publish, root, shared.URL, shared.Branch, base, commit, input.TargetRef)
 	} else {
-		err = merge.UpdateProtectedBatch(publish, root, input.TargetRef, result.BaseOID, result.Commit, ops, nil, func() error { return nil })
+		err = merge.UpdateProtectedBatch(publish, root, input.TargetRef, base, commit, ops, nil, func() error { return nil })
 	}
-	state, reason, oid := domain.SideEffectCommitted, "held merge batch published", result.Commit
+	state, reason, oid := domain.SideEffectCommitted, "held merge batch published", commit
 	if err != nil {
 		state, reason, oid = domain.SideEffectOutcomeUnknown, "held merge batch outcome undetermined", ""
 		if errors.Is(err, merge.ErrStaleBase) {
@@ -366,13 +405,13 @@ func (a *agent) publishHeldMergeBatch(ctx context.Context, run domain.Run, input
 		}
 		// The ref transaction can succeed before a checkout or remote transport fails.
 		if shared, ok := merge.SharedTargetFrom(ctx); ok {
-			contains, known, _, readErr := merge.SharedBranchContains(publish, root, shared.URL, shared.Branch, input.TargetRef, result.Commit)
+			contains, known, _, readErr := merge.SharedBranchContains(publish, root, shared.URL, shared.Branch, input.TargetRef, commit)
 			if readErr == nil && known && contains {
-				state, reason, oid = domain.SideEffectCommitted, "held merge batch observed on target", result.Commit
+				state, reason, oid = domain.SideEffectCommitted, "held merge batch observed on target", commit
 			}
 		} else if marker, readErr := merge.ReadOperation(publish, root, ops[0]); readErr == nil {
-			if marker == result.Commit {
-				state, reason, oid = domain.SideEffectCommitted, "held merge batch observed on target", result.Commit
+			if marker == commit {
+				state, reason, oid = domain.SideEffectCommitted, "held merge batch observed on target", commit
 			} else if marker == "" && !errors.Is(err, merge.ErrStaleBase) {
 				state, reason = domain.SideEffectFenceRejected, "held merge batch did not update target"
 			}

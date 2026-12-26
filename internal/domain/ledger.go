@@ -593,7 +593,7 @@ const (
 	HeldMergeInheritedFailure = "held_merge_inherited_failure"
 )
 
-// BatchPublishedCommitField names the commit proved by the batch verifier.
+// BatchPublishedCommitField names the commit authorized by the batch check.
 const BatchPublishedCommitField = "batch_published_commit"
 
 // DefectMergeHold identifies the defect in the breaker's human-readable predicate.
