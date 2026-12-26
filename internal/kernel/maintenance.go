@@ -71,6 +71,7 @@ func (s *service) Sweep(ctx context.Context) error {
 	var expiry []domain.Hash
 	retention := int64(-1)
 	err := s.update(ctx, l0, func(c command) error {
+		c.tx = &sweepTx{Tx: c.tx}
 		for _, step := range []func() error{c.sweepExpiry, c.sweepProbes, c.sweepUnleasable, c.sweepStoppedCommits, c.sweepCoalesce, c.sweepPostMergeInvariant, c.sweepBatchSuite} {
 			if err := step(); err != nil {
 				return err

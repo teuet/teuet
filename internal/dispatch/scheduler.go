@@ -411,7 +411,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	if err != nil {
 		return EnqueueResult{}, err
 	}
-	budget, err := loadBudgetFacts(ctx, tx, dossierVal, now)
+	budget, err := loadEnqueueBudget(ctx, tx, dossierVal, now)
 	if err != nil {
 		return EnqueueResult{}, err
 	}
@@ -461,7 +461,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 			return EnqueueResult{WaitReason: domain.WaitL3, Cause: PlatformRefused}, nil
 		}
 	}
-	filtered := filterArms(servingNodes(nodes, asRun), pools, dossierPtr, role, raised, budget.capReached(dossierVal, role, beside), countInFlight(active), now, exclude, nil)
+	filtered := filterArms(servingNodes(nodes, asRun), pools, dossierPtr, role, raised, budget.capReached(dossierVal.Budget, role, beside), countInFlight(active), now, exclude, nil)
 	if len(filtered.survivors) == 0 && !(kind.In(domain.KindSample, domain.KindRuleReview) && filtered.waitReason == domain.WaitQuota) {
 		cause := filtered.cause
 		if len(filtered.missing) > 0 {
@@ -540,7 +540,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		RouterStateVer:   RouterStateVer,
 		PolicyPackVer:    policyVer,
 		IntentRev:        dossierVal.Intent.Rev,
-		ReservedCost:     budget.reservation(dossierVal, role, reservedTier),
+		ReservedCost:     budget.reservation(role, reservedTier),
 		QueuedAt:         now,
 		FailoverFrom:     req.FailoverFrom,
 		Provenance:       &prov,
@@ -959,7 +959,7 @@ queue:
 				}
 				budget = NewBudgetFacts([]domain.Dossier{dossier}, dossierRuns, now, run.ID)
 			}
-			if budget.capReached(dossier, run.Role, run.Kind.In(domain.KindShadow, domain.KindSample)) != "" {
+			if budget.Dossier(dossier).capReached(dossier.Budget, run.Role, run.Kind.In(domain.KindShadow, domain.KindSample)) != "" {
 				continue
 			}
 		}
@@ -1039,7 +1039,7 @@ queue:
 		expires := now.Add(LeaseTTL)
 		leased := run
 		if priced {
-			leased.ReservedCost = budget.reservation(dossier, run.Role, selected.tier)
+			leased.ReservedCost = budget.Dossier(dossier).reservation(run.Role, selected.tier)
 		}
 		leased.RouterStateVer = selected.routerVersion()
 		leased.NodeID = req.NodeID

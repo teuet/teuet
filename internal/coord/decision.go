@@ -152,7 +152,7 @@ func (w waker) retryWake(ctx context.Context, tx store.Tx, d domain.Dossier, tri
 }
 
 func (w waker) requeueTriggers(ctx context.Context, tx store.Tx, dossier domain.Dossier, consumed []domain.WakeTrigger, now time.Time, reason string) error {
-	key, err := w.assignShard(ctx, tx, dossier, now)
+	key, err := w.assignShard(ctx, tx, dossier, now, activeShardCounts(ctx, tx))
 	if err != nil {
 		return err
 	}
@@ -260,7 +260,7 @@ func (w waker) releaseShard(ctx context.Context, tx store.Tx, run domain.Run, no
 	if err != nil || !found || lock.HolderRunID == nil {
 		return err
 	}
-	held, err := shardHasWork(ctx, tx, run.ShardKey)
+	held, err := activeShardWork(ctx, tx)(run.ShardKey)
 	if err != nil || held {
 		return err
 	}

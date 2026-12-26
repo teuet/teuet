@@ -628,7 +628,7 @@ func WorkerEligibility(d domain.Dossier, nodes []domain.Node, pools []domain.Poo
 		for _, p := range pools {
 			returning[p.ID] = returns(p)
 		}
-		return filterArms(nodes, pools, &d, role, false, budget.capReached(d, role, false), nil, now, nil, returning).rejection
+		return filterArms(nodes, pools, &d, role, false, budget.Dossier(d).capReached(d.Budget, role, false), nil, now, nil, returning).rejection
 	}
 	rejection := eligible(func(p domain.PoolSnapshot) bool { return resetKnown(p, now) })
 	if rejection == RejectModelTier && eligible(func(domain.PoolSnapshot) bool { return true }) == "" {

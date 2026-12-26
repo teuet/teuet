@@ -54,7 +54,7 @@ func (w waker) NoteTrigger(ctx context.Context, tx store.Tx, req TriggerRequest)
 		return NoteResult{}, fmt.Errorf("coord: dossier %s has no intent revision: %w", dossier.ID, ErrInvalidTrigger)
 	}
 
-	key, err := w.assignShard(ctx, tx, dossier, now)
+	key, err := w.assignShard(ctx, tx, dossier, now, activeShardCounts(ctx, tx))
 	if err != nil {
 		return NoteResult{}, err
 	}
@@ -110,7 +110,7 @@ func (w waker) CloseWindow(ctx context.Context, tx store.Tx, objects cas.Store, 
 		return CloseWindowResult{}, err
 	}
 	if shardKey != "" {
-		return w.closeOne(ctx, tx, objects, shardKey, at)
+		return w.closeOne(ctx, tx, objects, shardKey, at, activeShardWork(ctx, tx), wakeCursorRange(ctx, tx))
 	}
 	return w.closeReady(ctx, tx, objects, at)
 }
@@ -125,9 +125,11 @@ func (w waker) closeReady(ctx context.Context, tx store.Tx, objects cas.Store, n
 		keys[trigger.ShardKey] = struct{}{}
 	}
 
+	hasWork := activeShardWork(ctx, tx)
+	cursors := wakeCursorRange(ctx, tx)
 	var result, deferred CloseWindowResult
 	for _, key := range slices.Sorted(maps.Keys(keys)) {
-		one, err := w.closeOne(ctx, tx, objects, key, now)
+		one, err := w.closeOne(ctx, tx, objects, key, now, hasWork, cursors)
 		if err != nil {
 			return CloseWindowResult{}, err
 		}
@@ -155,7 +157,8 @@ func (w waker) closeReady(ctx context.Context, tx store.Tx, objects cas.Store, n
 	return result, nil
 }
 
-func (w waker) closeOne(ctx context.Context, tx store.Tx, objects cas.Store, shardKey string, now time.Time) (CloseWindowResult, error) {
+func (w waker) closeOne(ctx context.Context, tx store.Tx, objects cas.Store, shardKey string, now time.Time,
+	hasWork func(string) (bool, error), cursors func(string) (int64, int64, error)) (CloseWindowResult, error) {
 	result := CloseWindowResult{ShardKey: shardKey}
 	// A closed key result or objective never gets a run; its triggers stay pending.
 	if closed, err := ShardClosed(ctx, tx, shardKey); err != nil || closed {
@@ -180,7 +183,7 @@ func (w waker) closeOne(ctx context.Context, tx store.Tx, objects cas.Store, sha
 		return CloseWindowResult{}, err
 	}
 	result.ShardEpoch = lock.Epoch
-	held, err := shardHasWork(ctx, tx, shardKey)
+	held, err := hasWork(shardKey)
 	if err != nil {
 		return CloseWindowResult{}, err
 	}
@@ -194,7 +197,7 @@ func (w waker) closeOne(ctx context.Context, tx store.Tx, objects cas.Store, sha
 	if err != nil || len(units) == 0 {
 		return CloseWindowResult{}, err
 	}
-	from, through, err := cursorRange(ctx, tx, shardKey)
+	from, through, err := cursors(shardKey)
 	if err != nil {
 		return CloseWindowResult{}, err
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -22,22 +23,21 @@ const (
 // has exactly one objective. Hot shards become KR:<id>#<bucket> (SPEC §4.2, §11.5).
 // Existing trigger rows keep the key they were written with. A closed item is no load and always
 // uses the base key, so that its findings stay in one batch.
-func (w waker) assignShard(ctx context.Context, tx store.Tx, dossier domain.Dossier, now time.Time) (string, error) {
-	base, objectiveMode, err := baseShardKey(ctx, tx, dossier)
+func (w waker) assignShard(ctx context.Context, tx store.Tx, dossier domain.Dossier, now time.Time, counts func() (map[domain.ID]int, error)) (string, error) {
+	base, err := baseShardKey(ctx, tx, dossier)
 	if err != nil || domain.TerminalState(dossier.State) {
 		return base, err
 	}
-	dossiers, err := tx.Dossiers(ctx)
+	active, err := counts()
 	if err != nil {
-		return "", fmt.Errorf("coord: list dossiers: %w", err)
+		return "", err
 	}
-	active := countActive(dossiers, dossier.KRID, objectiveMode)
 	locks, err := tx.ShardLocks(ctx)
 	if err != nil {
 		return "", fmt.Errorf("coord: list shard locks: %w", err)
 	}
 	currentN, under := readHotState(base, locks)
-	desired, nextUnder, changed := nextHotState(currentN, under, active, now)
+	desired, nextUnder, changed := nextHotState(currentN, under, active[dossier.KRID], now)
 	if changed {
 		if err := w.persistHotState(ctx, tx, base, locks, currentN, desired, nextUnder, now); err != nil {
 			return "", err
@@ -49,37 +49,35 @@ func (w waker) assignShard(ctx context.Context, tx store.Tx, dossier domain.Doss
 	return fmt.Sprintf("%s#%d", base, bucketIndex(dossier.ID, desired)), nil
 }
 
-func baseShardKey(ctx context.Context, tx store.Tx, dossier domain.Dossier) (string, bool, error) {
+func baseShardKey(ctx context.Context, tx store.Tx, dossier domain.Dossier) (string, error) {
 	if dossier.KRID != "" {
-		return krShardPrefix + string(dossier.KRID), false, nil
+		return krShardPrefix + string(dossier.KRID), nil
 	}
 	objectives, err := tx.Objectives(ctx)
 	if err != nil {
-		return "", false, fmt.Errorf("coord: list objectives: %w", err)
+		return "", fmt.Errorf("coord: list objectives: %w", err)
 	}
 	if len(objectives) != 1 || objectives[0].ID == "" {
-		return "", false, fmt.Errorf("coord: dossier %s has no KR: %w", dossier.ID, ErrInvalidTrigger)
+		return "", fmt.Errorf("coord: dossier %s has no KR: %w", dossier.ID, ErrInvalidTrigger)
 	}
-	return objectiveShardPrefix + string(objectives[0].ID), true, nil
+	return objectiveShardPrefix + string(objectives[0].ID), nil
 }
 
-func countActive(dossiers []domain.Dossier, krID domain.ID, objectiveMode bool) int {
-	n := 0
-	for _, dossier := range dossiers {
-		if domain.TerminalState(dossier.State) {
-			continue
+// Rehoming changes triggers and locks, so the active counts stay valid for the pass.
+func activeShardCounts(ctx context.Context, tx store.Reader) func() (map[domain.ID]int, error) {
+	return sync.OnceValues(func() (map[domain.ID]int, error) {
+		dossiers, err := tx.Dossiers(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("coord: list dossiers: %w", err)
 		}
-		if objectiveMode {
-			if dossier.KRID == "" {
-				n++
+		counts := make(map[domain.ID]int)
+		for _, d := range dossiers {
+			if !domain.TerminalState(d.State) {
+				counts[d.KRID]++
 			}
-			continue
 		}
-		if dossier.KRID == krID {
-			n++
-		}
-	}
-	return n
+		return counts, nil
+	})
 }
 
 // readHotState trusts the base lock's bucket count once that row exists.
@@ -294,15 +292,23 @@ func readLock(ctx context.Context, tx store.Tx, shardKey string) (domain.ShardLo
 	return lock, true, nil
 }
 
-func shardHasWork(ctx context.Context, tx store.Reader, shardKey string) (bool, error) {
-	runs, err := tx.Runs(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	for _, run := range runs {
-		if run.Role == domain.RunCoordinator && run.ShardKey == shardKey && run.EndedAt == nil {
-			return true, nil
+// Closing a window only adds runs to its own shard, and each key is visited once.
+func activeShardWork(ctx context.Context, tx store.Reader) func(string) (bool, error) {
+	load := sync.OnceValues(func() (map[string]bool, error) {
+		runs, err := tx.ActiveRuns(ctx)
+		if err != nil {
+			return nil, err
 		}
+		held := make(map[string]bool)
+		for _, run := range runs {
+			if run.Role == domain.RunCoordinator {
+				held[run.ShardKey] = true
+			}
+		}
+		return held, nil
+	})
+	return func(key string) (bool, error) {
+		held, err := load()
+		return held[key], err
 	}
-	return false, nil
 }

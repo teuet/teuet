@@ -1186,6 +1186,9 @@ func TestCloseWindowAcrossShards(t *testing.T) {
 	if closed.Packs[0].ShardKey != "KR:kr-a" || closed.Packs[1].ShardKey != "KR:kr-b" {
 		t.Fatalf("pack order = %s %s", closed.Packs[0].ShardKey, closed.Packs[1].ShardKey)
 	}
+	if closed.Packs[0].ThroughCursor != 3 || closed.Packs[1].ThroughCursor != 6 {
+		t.Fatalf("through cursors = %d %d, want 3 and 6", closed.Packs[0].ThroughCursor, closed.Packs[1].ThroughCursor)
+	}
 	if len(ready.triggers("KR:kr-c", true)) != 1 {
 		t.Fatal("young shard was closed")
 	}
