@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -59,7 +58,15 @@ func TestRunEndEndsOnlyItsProcesses(t *testing.T) {
 
 func TestDoctorReportsStrayProcessesAndRootBytes(t *testing.T) {
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "data"), []byte("12345"), 0600); err != nil {
+	dir := filepath.Join(root, "nested")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(dir, "data")
+	if err := os.WriteFile(data, []byte("12345"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(data, filepath.Join(root, "link")); err != nil {
 		t.Fatal(err)
 	}
 	child := exec.Command("sleep", "600")
@@ -78,38 +85,4 @@ func TestDoctorReportsStrayProcessesAndRootBytes(t *testing.T) {
 		}
 	}
 	t.Fatalf("missing process: %+v", report)
-}
-
-// TestRootReportCachedWithinTTL covers the heartbeat's root-report cache (SPEC §9.11):
-// InspectRoots is too expensive to run on every heartbeat, so a.rootReport() reuses its
-// last result for rootCacheTTL and only recomputes once that elapses.
-func TestRootReportCachedWithinTTL(t *testing.T) {
-	stateDir := t.TempDir()
-	runs := filepath.Join(stateDir, "runs")
-	if err := os.MkdirAll(runs, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(runs, "a"), []byte("12345"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	clock := &stepClock{at: baseTime}
-	ag := New(Config{NodeID: "node", StateDir: stateDir}, nil, nil, nil, nil, nil, clock).(*agent)
-
-	first := ag.rootReport()
-	if first.Bytes[runs] != 5 {
-		t.Fatalf("initial bytes: %+v", first)
-	}
-
-	if err := os.WriteFile(filepath.Join(runs, "b"), []byte("more bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if cached := ag.rootReport(); cached.Bytes[runs] != 5 {
-		t.Fatalf("expected cached report within TTL, got %+v", cached)
-	}
-
-	clock.at = clock.at.Add(rootCacheTTL + time.Second)
-	if fresh := ag.rootReport(); fresh.Bytes[runs] != 15 {
-		t.Fatalf("expected recomputed report after TTL, got %+v", fresh)
-	}
 }

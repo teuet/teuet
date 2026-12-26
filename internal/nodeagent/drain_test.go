@@ -548,6 +548,7 @@ func testDrainingNodeReportsNoPool(t *testing.T, ledger string) {
 	check(next.sendHeartbeat(ctx))
 	pass(20 * time.Second) // the old process hears of the new one
 	reserve(10, 10)
+	check(next.checkHeartbeatConfig(ctx))
 	check(next.sendHeartbeat(ctx))
 	before = oldClient.reports.Load()
 	pass(time.Minute)

@@ -111,6 +111,7 @@ func TestNodeConfigFile(t *testing.T) {
 		} {
 			writeConfigFile(t, path, step.file)
 			for range 2 {
+				_ = a.checkHeartbeatConfig(t.Context())
 				if err := a.sendHeartbeat(t.Context()); err != nil {
 					t.Fatal(err)
 				}
@@ -228,6 +229,7 @@ func configuredNode(x *externalDrill, path string) *agent {
 		a.waitHookChecks()
 	})
 	x.ok(a.Qualify(x.ctx))
+	a.capacity() // normally sampled by the lease poller
 	x.ok(a.sendHeartbeat(x.ctx))
 	return a
 }
@@ -294,6 +296,7 @@ func TestNodeReportsItsRepositories(t *testing.T) {
 	// The same change replaces the pool, whose first probe comes before the new list applies.
 	roots := checkout + fmt.Sprintf(`,%q:""`, place.ID)
 	writeConfigFile(t, path, `{"repo_roots":{`+roots+`},`+strings.Replace(aliceRuntime, "pool-alice", "pool-bob", 1)+`}`)
+	x.ok(a.checkHeartbeatConfig(x.ctx))
 	x.ok(a.sendHeartbeat(x.ctx))
 	a.reloads.Wait()
 	x.ok(a.sendHeartbeat(x.ctx)) // declares the new pool
@@ -309,6 +312,7 @@ func TestNodeReportsItsRepositories(t *testing.T) {
 	served := node()
 	configure(checkout + `,"bob-repo":""`)
 	for range 2 {
+		x.ok(a.checkHeartbeatConfig(x.ctx))
 		x.ok(a.sendHeartbeat(x.ctx))
 		a.reloads.Wait()
 		if !strings.Contains(a.configError, `"bob-repo" is not registered`) {
@@ -319,6 +323,7 @@ func TestNodeReportsItsRepositories(t *testing.T) {
 		t.Fatalf("a refused report changed the node to %+v", got)
 	}
 	configure(checkout)
+	x.ok(a.checkHeartbeatConfig(x.ctx))
 	x.ok(a.sendHeartbeat(x.ctx))
 	a.reloads.Wait()
 	got := node()
@@ -339,6 +344,7 @@ func TestDrainingNodeKeepsItsConfig(t *testing.T) {
 	writeConfigFile(t, path, `{`+base+`}`)
 	old := configuredNode(x, path)
 	writeConfigFile(t, path, `{`+base+`,"concurrency":-1}`)
+	x.ok(old.checkHeartbeatConfig(x.ctx))
 	x.ok(old.sendHeartbeat(x.ctx))
 	x.equal("told about the refused change", len(x.waiting()), 1)
 
@@ -351,8 +357,10 @@ func TestDrainingNodeKeepsItsConfig(t *testing.T) {
 	recorder := &heartbeatRecorder{KernelClient: old.client}
 	old.client = recorder
 	for range 3 {
+		x.ok(next.checkHeartbeatConfig(x.ctx))
 		x.ok(next.sendHeartbeat(x.ctx))
 		next.reloads.Wait()
+		x.ok(old.checkHeartbeatConfig(x.ctx))
 		x.ok(old.sendHeartbeat(x.ctx))
 		x.equal("told while the old process drains", len(x.waiting()), 0)
 	}
