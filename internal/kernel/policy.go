@@ -260,9 +260,14 @@ func (c command) defectHoldProof(d domain.Dossier, se domain.SideEffect, runs []
 		if err != nil {
 			return false, nil, "", err
 		}
-		missing := passesWithoutTree(d, required, results, probeTrees(rows), runs)
+		missing := passesWithoutReplay(d, required, results, probeOIDs(rows, domain.TestedTreeField), probeOIDs(rows, domain.TargetCommitField), runs)
 		switch len(missing) {
 		case 0:
+			// A coherent proof that no longer matches the target can be replaced
+			// by another verifier, without asking for authorization.
+			if probesPassOnTree(d, required, results, rows, runs, time.Time{}, "") {
+				return true, nil, "", nil
+			}
 			return false, nil, ask, nil
 		case 1:
 			if d.WaitingOn == domain.WaitNode {
@@ -271,7 +276,7 @@ func (c command) defectHoldProof(d domain.Dossier, se domain.SideEffect, runs []
 			retryFrom = &missing[0]
 		default:
 			return false, nil, mergeQuestion(se.Target, se.HeldPredicate) +
-				" The node does not report the checked tree and should be upgraded.", nil
+				" The node does not report the checked tree and target commit and should be upgraded.", nil
 		}
 	}
 	failed := slices.ContainsFunc(results, func(p domain.ProbeResult) bool {
@@ -296,7 +301,7 @@ func (c command) proofRuns(d domain.Dossier, runs []domain.Run, since time.Time)
 		if run.LeasedAt.Equal(since) {
 			if afterHold == nil {
 				rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Window: domain.TimeRange{From: since},
-					Kinds: []domain.EventKind{domain.EventSideEffectFenceRejected, domain.EventRunLeased}})
+					Kinds: []domain.EventKind{domain.EventSideEffectRequested, domain.EventSideEffectFenceRejected, domain.EventRunLeased}})
 				if err != nil {
 					return nil, err
 				}
@@ -306,7 +311,7 @@ func (c command) proofRuns(d domain.Dossier, runs []domain.Run, since time.Time)
 					if !row.At.Equal(since) {
 						continue
 					}
-					if row.Kind == domain.EventSideEffectFenceRejected && row.Detail.ReasonCode == authorizationRequired &&
+					if row.Detail.ReasonCode == authorizationRequired &&
 						slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256) {
 						held = true
 					}
@@ -324,23 +329,23 @@ func (c command) proofRuns(d domain.Dossier, runs []domain.Run, since time.Time)
 	return fresh, nil
 }
 
-// passesWithoutTree counts complete passes by fresh verifier runs for this hold and delivery.
-func passesWithoutTree(d domain.Dossier, required []domain.ID, results []domain.ProbeResult, trees map[domain.ID]string, runs []domain.Run) (missing []domain.ID) {
+// passesWithoutReplay counts complete passes that lack tree or base evidence.
+func passesWithoutReplay(d domain.Dossier, required []domain.ID, results []domain.ProbeResult, trees, bases map[domain.ID]string, runs []domain.Run) (missing []domain.ID) {
 	for _, run := range runs {
 		if run.EndedAt == nil {
 			continue
 		}
 		passed := make(map[domain.ID]bool)
-		lacksTree := false
+		lacksReplay := false
 		for _, p := range results {
 			tree, recorded := trees[p.ID]
 			if recorded && p.RunID == run.ID && p.IntentRev == d.Intent.Rev && p.DeliverySHA256 == d.Delivery.ArtifactSHA256 &&
 				p.Result == domain.VerificationPass && slices.Contains(required, p.CheckID) {
 				passed[p.CheckID] = true
-				lacksTree = lacksTree || tree == ""
+				lacksReplay = lacksReplay || tree == "" || bases[p.ID] == ""
 			}
 		}
-		if lacksTree && len(passed) == len(required) {
+		if lacksReplay && len(passed) == len(required) {
 			missing = append(missing, run.ID)
 		}
 	}
@@ -568,7 +573,15 @@ func (c command) probesPassedSince(d domain.Dossier, since time.Time, merged boo
 		if err != nil {
 			return false, err
 		}
-		return probesPassOnTree(d, required, results, rows, runs, time.Time{}, tree), nil
+		passed := probesPassOnTree(d, required, results, rows, runs, time.Time{}, tree)
+		if tree != "" || !passed {
+			return passed, nil
+		}
+		results, err = c.probesOnTarget(d, rows, runs, results)
+		if err != nil {
+			return false, err
+		}
+		return probesPassOnTree(d, required, results, rows, runs, time.Time{}, ""), nil
 	}
 	return probesPassed(d, required, results, runs, since), nil
 }
@@ -586,10 +599,92 @@ func probesPassed(d domain.Dossier, required []domain.ID, results []domain.Probe
 	})
 }
 
-// probesPassOnTree requires one verifier to have passed every required probe on
-// the candidate tree. An empty tree checks readiness before the candidate is built.
+// probesOnTarget drops passes whose replay base has been superseded. A verifier
+// reads the protected ref after leasing, so it can also observe an advance
+// that has not reached the ledger yet.
+func (c command) probesOnTarget(d domain.Dossier, rows []domain.AuditRow, runs []domain.Run, results []domain.ProbeResult) ([]domain.ProbeResult, error) {
+	if len(d.RepoTargets) != 1 {
+		return nil, nil
+	}
+	first := *runs[0].LeasedAt
+	for _, run := range runs[1:] {
+		if run.LeasedAt.Before(first) {
+			first = *run.LeasedAt
+		}
+	}
+	head, observedAt, err := c.mergeProofHead(d, first)
+	if err != nil {
+		return nil, err
+	}
+	bases := probeOIDs(rows, domain.TargetCommitField)
+	newer := make(map[domain.ID]bool)
+	for _, run := range runs {
+		newer[run.ID] = run.LeasedAt.After(observedAt)
+	}
+	return slices.DeleteFunc(results, func(p domain.ProbeResult) bool {
+		base := bases[p.ID]
+		return base == "" || (head != "" && base != head && !newer[p.RunID])
+	}), nil
+}
+
+// mergeProofHead combines the observer's protected ref with subsequent fleet
+// publications. Shared Git is observed by the publishing node, since the
+// observer's local ref need not track the remote branch.
+func (c command) mergeProofHead(d domain.Dossier, since time.Time) (string, time.Time, error) {
+	repo, err := c.tx.Repository(c.ctx, d.RepoTargets[0].RepoID)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	ref, err := dispatch.ProtectedRef(repo, d)
+	if err != nil {
+		return "", time.Time{}, nil
+	}
+	entry, err := repo.Target(ref)
+	if err != nil || entry.External() != "" {
+		return "", time.Time{}, nil
+	}
+	var head string
+	var observedAt time.Time
+	if entry.PublishTo == "" {
+		for _, tip := range repo.RefTips {
+			if tip.Ref == ref && domain.ValidOID(tip.OID) {
+				head, observedAt = tip.OID, repo.RegisteredAt
+				if repo.LastScanAt != nil {
+					observedAt = *repo.LastScanAt
+				}
+				break
+			}
+		}
+	}
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventSideEffectCommitted},
+		Window: domain.TimeRange{From: later(since, observedAt)}})
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	for _, row := range slices.Backward(rows) {
+		se, err := c.tx.SideEffect(c.ctx, domain.Hash(row.EntityID))
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if se.State != domain.SideEffectCommitted || se.Action != domain.ActionMerge || !domain.ValidOID(se.ResultRef) {
+			continue
+		}
+		landed, err := c.tx.Dossier(c.ctx, se.DossierID)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if _, branch, ok := effectBranch([]domain.Repository{repo}, landed.RepoTargets, se); !ok || branch != ref {
+			continue
+		}
+		return se.ResultRef, row.At, nil
+	}
+	return head, observedAt, nil
+}
+
+// probesPassOnTree requires one verifier to have passed every required probe
+// on the same tree, and on the publication tree when provided.
 func probesPassOnTree(d domain.Dossier, required []domain.ID, results []domain.ProbeResult, rows []domain.AuditRow, runs []domain.Run, since time.Time, tree string) bool {
-	trees := probeTrees(rows)
+	trees := probeOIDs(rows, domain.TestedTreeField)
 	for _, run := range runs {
 		if run.Role != domain.RunVerifier || run.LeasedAt == nil || !run.LeasedAt.After(since) {
 			continue
@@ -614,33 +709,35 @@ func probesPassOnTree(d domain.Dossier, required []domain.ID, results []domain.P
 	return false
 }
 
-// probeTrees records the tree of each probe that ran, with an empty value when it reported none.
-func probeTrees(rows []domain.AuditRow) map[domain.ID]string {
-	trees := make(map[domain.ID]string)
+// probeOIDs includes each probe that ran, with an empty value when it reported no OID for field.
+func probeOIDs(rows []domain.AuditRow, field string) map[domain.ID]string {
+	oids := make(map[domain.ID]string)
 	for _, row := range rows {
 		if strings.HasPrefix(row.Detail.ReasonCode, "reused_from:") {
 			continue
 		}
-		trees[row.EntityID] = ""
+		oids[row.EntityID] = ""
 		for _, change := range row.Detail.Changes {
 			var oid string
-			if change.Field == domain.TestedTreeField && json.Unmarshal(change.After, &oid) == nil && domain.ValidOID(oid) {
-				trees[row.EntityID] = oid
+			if change.Field == field && json.Unmarshal(change.After, &oid) == nil && domain.ValidOID(oid) {
+				oids[row.EntityID] = oid
 				break
 			}
 		}
 	}
-	return trees
+	return oids
 }
 
 // publicationDefect keeps an existing hold tied to this delivery when its
 // original breaker window has expired. A renewed hold must get fresh proof.
 func (c command) publicationDefect(d domain.Dossier, next domain.SideEffect, window time.Duration, proofSince time.Time, publish *MergeRefUpdate) (hold string, proved bool, err error) {
 	defect, proved, err := c.escapedDefect(d, next, window, proofSince, publish)
-	if err != nil || defect != "" || (publish == nil && proofSince.IsZero()) {
+	if err != nil || defect != "" || next.Action != domain.ActionMerge {
 		return defect, proved, err
 	}
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventSideEffectFenceRejected}})
+	op := domain.ID(next.OpID)
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{EntityID: &op,
+		Kinds: []domain.EventKind{domain.EventSideEffectRequested, domain.EventSideEffectFenceRejected}})
 	if err != nil || len(rows) == 0 {
 		return "", proved, err
 	}
@@ -650,7 +747,7 @@ func (c command) publicationDefect(d domain.Dossier, next domain.SideEffect, win
 	}
 	for _, row := range slices.Backward(rows) {
 		decision := row.Detail.Decision
-		if row.EntityID != domain.ID(next.OpID) || decision == nil ||
+		if decision == nil ||
 			!strings.Contains(decision.Disposition.HeldPredicate, defectHoldMark) ||
 			len(row.Detail.RelatedIDs) == 0 || !matches[row.Detail.RelatedIDs[0]] {
 			continue

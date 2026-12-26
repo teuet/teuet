@@ -766,7 +766,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 			objective = math.MaxInt
 		}
 		key := newQueueKey(r, d, objective, started, weekly(r))
-		origin, err := mergeQueueOrigin(ctx, tx, d, r)
+		origin, err := MergeQueueOrigin(ctx, tx, d, r)
 		if err != nil {
 			return PullResult{}, err
 		}

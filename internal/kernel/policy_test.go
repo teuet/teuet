@@ -316,6 +316,7 @@ func TestBreakerAsksForChecksOnTheMergedTree(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff := newFleetFixture(t)
+			ff.db.tx.repositories = []domain.Repository{{ID: "repo-1"}}
 			defect, d := ff.create(), ff.create()
 			target := []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/a"}}}
 			defect.RepoTargets, d.RepoTargets = target, target
@@ -336,6 +337,7 @@ func TestBreakerAsksForChecksOnTheMergedTree(t *testing.T) {
 			}
 			if tc.tree != "" {
 				recorded.Detail.Changes = unwrap(fieldChange(recorded.Detail.Changes, domain.TestedTreeField, "", tc.tree))(t)
+				recorded.Detail.Changes = unwrap(fieldChange(recorded.Detail.Changes, domain.TargetCommitField, "", commit))(t)
 			}
 			check(t, ff.db.tx.AppendEvent(t.Context(), recorded))
 			equal(t, "disposition", mergeDisposition(t, ff, t.Context(), d).Kind, tc.want)
@@ -379,6 +381,7 @@ func TestBreakerRejectsMovedPublicationTree(t *testing.T) {
 				event := processorEvent(ff.ids, domain.EventProbeRecorded, domain.EntityProbe, probeID, &d.ID, ff.clock.at)
 				event.Detail.Changes = unwrap(fieldChange(nil, domain.TestedCommitField, "", checked))(t)
 				event.Detail.Changes = unwrap(fieldChange(event.Detail.Changes, domain.TestedTreeField, "", tree))(t)
+				event.Detail.Changes = unwrap(fieldChange(event.Detail.Changes, domain.TargetCommitField, "", checked))(t)
 				if reused {
 					event.Detail.ReasonCode = "reused_from:" + string(d.Delivery.ArtifactSHA256)
 				}

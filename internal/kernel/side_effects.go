@@ -286,15 +286,23 @@ func (c command) prepareMergeLease(d domain.Dossier, run domain.Run, pools []dom
 	if err != nil || reason != authorizationRequired {
 		return false, err
 	}
-	if err := c.revokeRun(run, authorizationRequired); err != nil {
-		return false, err
-	}
-	// Use the revoked epoch to bind the denial to the queued run in the ledger.
-	run, err = c.tx.Run(c.ctx, run.ID)
+	origin, err := dispatch.MergeQueueOrigin(c.ctx, c.tx, d, run)
 	if err != nil {
 		return false, err
 	}
-	req.LeaseEpoch = run.LeaseEpoch
+	if err := c.revokeRun(run, authorizationRequired); err != nil {
+		return false, err
+	}
+	// A proof renewed before leasing keeps the original queue place.
+	if origin.ID != "" && origin.LeasedAt == nil {
+		run = origin
+	} else {
+		run, err = c.tx.Run(c.ctx, run.ID)
+		if err != nil {
+			return false, err
+		}
+	}
+	req.RunID, req.LeaseEpoch = run.ID, run.LeaseEpoch
 	if _, err := c.persistSideEffectCheck(existing, d, run, req, true, reason, predicate, decision); err != nil {
 		return false, err
 	}
@@ -597,6 +605,9 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 	if reason != "" {
 		state = domain.SideEffectFenceRejected
 		kind = domain.EventSideEffectFenceRejected
+		if reason == authorizationRequired && run.LeasedAt == nil && run.EndedAt != nil {
+			kind = domain.EventSideEffectRequested // a policy hold with no publication attempt
+		}
 	} else if existing != nil && existing.State == domain.SideEffectRequested && sameSideEffectLease(*existing, run) && existing.Irreversible == fenced && (pendingOID == "" || existing.ResultRef == pendingOID) {
 		return *existing, nil
 	}

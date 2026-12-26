@@ -1003,7 +1003,7 @@ func PinnedDeliveryRuns(ctx context.Context, tx store.Reader, d domain.Dossier) 
 
 func deliveryRuns(ctx context.Context, tx store.Reader, d domain.Dossier, pinned bool) (map[domain.ID]bool, error) {
 	rows, err := tx.Audit(ctx, store.AuditFilter{
-		DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventRunLeased, domain.EventSideEffectFenceRejected},
+		DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventRunLeased, domain.EventSideEffectRequested, domain.EventSideEffectFenceRejected},
 	})
 	if err != nil {
 		return nil, err
@@ -1029,7 +1029,8 @@ func deliveryRunMatches(rows []domain.AuditRow, artifact domain.Hash, pinned boo
 			(slices.Contains(ev.Detail.ArtifactHashes, artifact) || (!pinned && len(ev.Detail.ArtifactHashes) == 0)) {
 			matches[ev.EntityID] = true
 		}
-		if ev.Kind == domain.EventSideEffectFenceRejected && seenDelivery && len(ev.Detail.RelatedIDs) == 1 &&
+		if (ev.Kind == domain.EventSideEffectRequested || ev.Kind == domain.EventSideEffectFenceRejected) &&
+			seenDelivery && len(ev.Detail.RelatedIDs) == 1 &&
 			slices.Contains(ev.Detail.ArtifactHashes, artifact) {
 			matches[ev.Detail.RelatedIDs[0]] = true
 		}

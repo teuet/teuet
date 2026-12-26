@@ -12,6 +12,7 @@ import (
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -126,11 +127,15 @@ func (f heldFixture) verifyTree(result domain.VerificationResult, commit, tree s
 }
 
 func (f heldFixture) recordProof(lease PullLeaseResult, result domain.VerificationResult, commit, tree string) {
+	f.recordProofOnBase(lease, result, commit, tree, replayed)
+}
+
+func (f heldFixture) recordProofOnBase(lease PullLeaseResult, result domain.VerificationResult, commit, tree, base string) {
 	f.t.Helper()
 	d, _, _ := f.item()
 	log := artifact(domain.ArtifactLog, "log of "+string(lease.Run.ID))
 	unwrap(f.svc.RecordReceipt(f.t.Context(), f.node, RunReceipt{RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{log}, Probes: []ProbeEvidence{{DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "probe-1", EvidenceSHA256: log.SHA256, Result: result, TestedCommit: commit, TestedTree: tree}}}))(f.t)
+		Artifacts: []domain.Artifact{log}, Probes: []ProbeEvidence{{DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "probe-1", EvidenceSHA256: log.SHA256, Result: result, TestedCommit: commit, TestedTree: tree, TargetCommit: base}}}))(f.t)
 	f.sweep()
 }
 
@@ -218,6 +223,144 @@ func TestHeldMergesJoinStackWithoutOrdinaryLease(t *testing.T) {
 		return nil
 	}))
 	f.pullMerge(f.queueLaterMerge())
+}
+
+func TestHeldMergeProofsFollowBranchHead(t *testing.T) {
+	for _, name := range []string{"pre-merge passes", "released hold proofs", "branch scan during proof"} {
+		t.Run(name, func(t *testing.T) {
+			f := queuedFaultFixture(t)
+			ctx := t.Context()
+			unused, _, _ := f.item()
+			unwrap(f.svc.ApplySteer(ctx, owner, steer.Request{DossierID: unused.ID, BaseRev: &unused.Rev,
+				Kind: domain.SteerStateMutating, Scope: domain.SteerPark,
+				Payload: domain.SteerPayload{Park: &domain.ParkReason{Text: "Separate delivery"}}}))(t)
+			const target = "refs/heads/main"
+			const oldHead = "1111111111111111111111111111111111111111"
+			const newHead = "2222222222222222222222222222222222222222"
+			const tree = "3333333333333333333333333333333333333333"
+			check(t, f.svc.ReportDefect(ctx, owner, DefectReport{DossierID: f.faulty}))
+			var ids []domain.ID
+			priorLeases := map[domain.ID]bool{}
+			var inFlight PullLeaseResult
+			for _, id := range []domain.ID{"first", "second", "third"} {
+				f.clock.at = f.clock.at.Add(time.Second)
+				held := name != "pre-merge passes"
+				var d domain.Dossier
+				if held {
+					d = f.queueItem(id, false)
+				} else {
+					d = f.queueItemWithProof(id, false, oldHead)
+				}
+				ids = append(ids, d.ID)
+				if held {
+					f.waiting = d.ID
+					f.op = domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target)
+					f.write(func(c command) {
+						for _, run := range unwrap(c.tx.Runs(ctx, &d.ID))(t) {
+							if run.Role == domain.RunMerge && run.EndedAt == nil {
+								prepared := unwrap(c.prepareMergeLease(d, run, nil))(t)
+								equal(t, "initial hold prepared", prepared, true)
+							}
+						}
+					})
+					lease := f.leaseVerifier()
+					if name == "branch scan during proof" && id == "third" {
+						inFlight = lease
+					} else {
+						f.recordProofOnBase(lease, domain.VerificationPass, replayed, replayed, oldHead)
+						f.goesOn("")
+					}
+				}
+				check(t, f.db.View(ctx, func(r store.Reader) error {
+					runs, err := r.Runs(ctx, &d.ID)
+					for _, run := range runs {
+						priorLeases[run.ID] = run.LeasedAt != nil
+					}
+					return err
+				}))
+			}
+
+			f.clock.at = f.clock.at.Add(time.Second)
+			advance := f.confirmed("branch-advance", f.clock.at, domain.RepoTarget{RepoID: "repo-1"})
+			f.write(func(c command) {
+				if inFlight.Leased {
+					repo := unwrap(c.tx.Repository(ctx, "repo-1"))(t)
+					repo.Rev++
+					repo.RefTips = []domain.GitTip{{Ref: target, OID: newHead}}
+					repo.LastScanAt = &c.at
+					check(t, c.tx.UpdateRepository(ctx, repo.Rev-1, repo,
+						c.event(domain.EventRepoScanned, domain.EntityRepository, repo.ID, nil)))
+					return
+				}
+				run := domain.Run{ID: f.ids.NewID(), DossierID: &advance.ID, Role: domain.RunMerge,
+					IntentRev: 1, LeaseEpoch: 1, QueuedAt: c.at, EndedAt: &c.at, Outcome: ptr(domain.RunSucceeded)}
+				check(t, c.tx.InsertRun(ctx, run, c.event(domain.EventRunLeased, domain.EntityRun, run.ID, &advance.ID)))
+				effect := domain.SideEffect{OpID: domain.SideEffectOpID(advance.ID, 1, domain.ActionMerge, target),
+					DossierID: advance.ID, RunID: run.ID, LeaseEpoch: 1, IntentRev: 1, Action: domain.ActionMerge,
+					Target: target, State: domain.SideEffectCommitted, ResultRef: newHead, RequestedAt: c.at, UpdatedAt: c.at}
+				check(t, c.tx.InsertSideEffect(ctx, effect, c.event(domain.EventSideEffectCommitted, domain.EntitySideEffect, domain.ID(effect.OpID), &advance.ID)))
+			})
+
+			if inFlight.Leased {
+				f.recordProofOnBase(inFlight, domain.VerificationPass, replayed, replayed, oldHead)
+				_, ask, active := f.item()
+				equal(t, "stale receipt needs no authorization", ask.State, "")
+				if !slices.Contains(active, domain.RunVerifier) || slices.Contains(active, domain.RunMerge) {
+					t.Fatalf("active runs after a stale receipt = %v, want a verifier and no merge", active)
+				}
+			}
+			pull := f.pull()
+			var batch merge.Batch
+			check(t, json.Unmarshal([]byte(pull.Brief), &batch))
+			var members []domain.ID
+			for _, candidate := range batch.Candidates {
+				members = append(members, candidate.DossierID)
+			}
+			if !slices.Equal(members, ids) {
+				t.Fatalf("first lease after the branch moved contained %v, want one stack with %v", members, ids)
+			}
+
+			log := artifact(domain.ArtifactLog, "checked stack")
+			proof := &merge.BatchResult{Members: ids, Accepted: ids, BaseOID: newHead, Commit: replayed, Tree: tree,
+				Attempts: []merge.BatchAttempt{{Members: ids, Commit: replayed, Tree: tree,
+					Checks: []merge.BatchCheck{{Check: batch.Candidates[0].Checks[0], Result: domain.VerificationPass, Evidence: log.SHA256}}}}}
+			grant := unwrap(f.svc.CheckSideEffect(ctx, f.node, CheckSideEffectRequest{
+				DossierID: ids[0], RunID: pull.Run.ID, LeaseEpoch: pull.Run.LeaseEpoch, LeaseNonce: pull.LeaseNonce,
+				IntentRev: 1, Action: domain.ActionMerge, Target: target,
+				Publish: &MergeRefUpdate{RepoID: batch.RepoID, OldOID: newHead, NewOID: replayed,
+					TreeOID: tree, Batch: proof, BatchEvidence: []domain.Artifact{log}},
+			}))(t)
+			equal(t, "one check authorizes the stack", grant.Allowed, true)
+			for _, member := range batch.Candidates {
+				op := domain.SideEffectOpID(member.DossierID, member.IntentRev, domain.ActionMerge, target)
+				effect := unwrap(f.svc.RecordSideEffect(ctx, f.node, RecordSideEffectRequest{RunID: member.LeaseRunID,
+					OpID: op, LeaseEpoch: pull.Run.LeaseEpoch, LeaseNonce: pull.LeaseNonce,
+					State: domain.SideEffectCommitted, ResultRef: replayed}))(t)
+				equal(t, "member landed in the checked stack", effect.ResultRef, replayed)
+				unwrap(f.svc.RecordReceipt(ctx, f.node, RunReceipt{RunID: member.LeaseRunID, LeaseEpoch: pull.Run.LeaseEpoch,
+					Outcome: domain.RunSucceeded, BatchChecked: true}))(t)
+				check(t, f.db.View(ctx, func(r store.Reader) error {
+					runs, err := r.Runs(ctx, &member.DossierID)
+					for _, run := range runs {
+						if !priorLeases[run.ID] && run.LeasedAt != nil && run.ID != member.LeaseRunID {
+							t.Fatalf("unexpected lease for %s: %s %s", member.DossierID, run.Role, run.ID)
+						}
+					}
+					if err != nil {
+						return err
+					}
+					rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &member.DossierID,
+						Kinds: []domain.EventKind{domain.EventSideEffectFenceRejected}})
+					for _, row := range rows {
+						if row.Detail.ReasonCode == authorizationRequired {
+							t.Fatalf("%s hit the publication fence before its stack", member.DossierID)
+						}
+					}
+					return err
+				}))
+			}
+		})
+	}
 }
 
 func TestHeldMergeQueueOrder(t *testing.T) {
@@ -421,7 +564,7 @@ func TestHeldMergeGoesOnByItself(t *testing.T) {
 			equal(t, "question", ask.State, domain.AskOpen)
 			equal(t, "no third verifier is queued", slices.Contains(active, domain.RunVerifier), false)
 			equal(t, "no merge is queued", slices.Contains(active, domain.RunMerge), false)
-			if !strings.HasSuffix(ask.Question, "The node does not report the checked tree and should be upgraded.") {
+			if !strings.HasSuffix(ask.Question, "The node does not report the checked tree and target commit and should be upgraded.") {
 				t.Errorf("the question reads %q", ask.Question)
 			}
 			check(t, f.db.View(t.Context(), func(r store.Reader) error {
@@ -563,6 +706,10 @@ func TestHeldOperationGoesOnByItself(t *testing.T) {
 }
 
 func (f heldFixture) queueItem(id domain.ID, held bool, paths ...string) domain.Dossier {
+	return f.queueItemWithProof(id, held, "", paths...)
+}
+
+func (f heldFixture) queueItemWithProof(id domain.ID, held bool, base string, paths ...string) domain.Dossier {
 	t, ctx := f.t, f.t.Context()
 	t.Helper()
 	const target = "refs/heads/main"
@@ -588,6 +735,12 @@ func (f heldFixture) queueItem(id domain.ID, held bool, paths ...string) domain.
 					DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "probe-1", EvidenceSHA256: d.Delivery.ArtifactSHA256,
 					Result: domain.VerificationPass, RecordedAt: c.at}
 				e := c.event(domain.EventProbeRecorded, domain.EntityProbe, p.ID, &d.ID)
+				if base != "" {
+					rawBase, _ := json.Marshal(base)
+					rawTree, _ := json.Marshal(replayed)
+					e.Detail.Changes = []domain.FieldChange{{Field: domain.TargetCommitField, After: rawBase},
+						{Field: domain.TestedTreeField, After: rawTree}}
+				}
 				check(t, c.tx.InsertProbeResult(ctx, p, e))
 			} else {
 				op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target)
@@ -854,7 +1007,7 @@ func TestHeldMergeRechecksLegacyScopedQuestion(t *testing.T) {
 			equal(t, "checked by itself", lease.Run.Role, domain.RunVerifier)
 			log := artifact(domain.ArtifactLog, "current check")
 			probe := ProbeEvidence{DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "probe-1",
-				EvidenceSHA256: log.SHA256, Result: domain.VerificationPass, TestedCommit: replayed, TestedTree: replayed}
+				EvidenceSHA256: log.SHA256, Result: domain.VerificationPass, TestedCommit: replayed, TestedTree: replayed, TargetCommit: replayed}
 			probes := []ProbeEvidence{probe}
 			if tc.fails {
 				probe.CheckID, probe.Result = domain.ScopedCheckID, domain.VerificationFail
