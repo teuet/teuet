@@ -56,7 +56,12 @@ func (r *rowRegistry[T]) load() ([]T, error) {
 	if r == nil {
 		return nil, nil
 	}
-	data, err := os.ReadFile(r.path)
+	var data []byte
+	err := cas.RetrySharing(func() error {
+		var err error
+		data, err = os.ReadFile(r.path)
+		return err
+	})
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
