@@ -25,7 +25,7 @@ func newWakeFixture(t *testing.T) *wakeFixture {
 
 func (f *wakeFixture) update(fn func(ctx context.Context, tx store.Tx) error) {
 	f.t.Helper()
-	check(f.t, f.db.Update(f.t.Context(), func(tx store.Tx) error { return fn(f.t.Context(), tx) }))
+	check(f.t, f.backingStore().Update(f.t.Context(), func(tx store.Tx) error { return fn(f.t.Context(), tx) }))
 }
 
 func (f *wakeFixture) wake(d domain.Dossier) {

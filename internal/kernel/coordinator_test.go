@@ -80,6 +80,93 @@ func TestDefaultPolicyPackCarriesIntentGuidance(t *testing.T) {
 	}
 }
 
+func TestCoordinatorLeasesAfterHotShardSplit(t *testing.T) {
+	ctx := t.Context()
+	db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
+	t.Cleanup(func() { check(t, db.Close()) })
+	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
+	ids := &sequentialIDs{}
+	svc := New(db, clock, ids, Config{}, nil, nil)
+	o := unwrap(svc.CreateObjective(ctx, owner, "Objective", 2))(t)
+	kr := unwrap(svc.CreateKeyResult(ctx, owner, o.ID, "Result"))(t)
+	f := &wakeFixture{
+		fixture: &fixture{t: t, store: db, clock: clock, ids: ids, svc: svc, kr: kr},
+		coord:   svc.(*service).cfg.Coord,
+	}
+	f.online()
+
+	plain := "KR:" + string(kr.ID)
+	alice := f.create()
+	f.wake(alice)
+	f.sweep()
+	readPlainLock := func() (lock domain.ShardLock) {
+		t.Helper()
+		check(t, db.View(ctx, func(r store.Reader) (err error) {
+			lock, err = r.ShardLock(ctx, plain)
+			return err
+		}))
+		if lock.HolderRunID == nil || lock.LeaseExpiresAt == nil {
+			t.Fatalf("plain lock is missing its holder or expiry: %+v", lock)
+		}
+		return lock
+	}
+	oldRunID := *readPlainLock().HolderRunID
+
+	var bob domain.Dossier
+	for range coord.HotShardActiveLimit {
+		bob = f.create()
+	}
+	clock.at = clock.at.Add(3 * time.Hour)
+	f.wake(bob)
+	f.sweep()
+
+	lock := readPlainLock()
+	equal(t, "split bucket count", lock.Buckets, 2)
+	equal(t, "plain lock holder after split", *lock.HolderRunID, oldRunID)
+	if clock.at.Before(*lock.LeaseExpiresAt) {
+		t.Fatalf("plain lock expires at %s, after test time %s", lock.LeaseExpiresAt, clock.at)
+	}
+	check(t, db.View(ctx, func(r store.Reader) error {
+		run := unwrap(r.Run(ctx, oldRunID))(t)
+		equal(t, "plain run lease epoch before pull", run.LeaseEpoch, int64(0))
+		equal(t, "plain run end time before pull", run.EndedAt, nil)
+		return nil
+	}))
+
+	node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}
+	pull := func() PullLeaseResult {
+		t.Helper()
+		return unwrap(svc.PullLease(ctx, node, PullLeaseRequest{NodeID: node.ID}))(t)
+	}
+	clock.at = clock.at.Add(dispatch.LeaseTTL)
+	equal(t, "lease with a stale node heartbeat", pull().Leased, false)
+	unwrap(svc.Heartbeat(ctx, node, HeartbeatRequest{NodeID: node.ID}))(t)
+
+	for _, item := range []domain.Dossier{alice, bob} {
+		lease := pull()
+		if !lease.Leased || lease.Run == nil || lease.Run.Role != domain.RunCoordinator {
+			t.Fatalf("expected a coordinator lease for item %s", item.ID)
+		}
+		run := lease.Run
+		if item.ID == alice.ID {
+			equal(t, "plain run leased after split", run.ID, oldRunID)
+		} else if !strings.HasPrefix(run.ShardKey, plain+"#") {
+			t.Fatalf("expected a bucket lease, got %q", run.ShardKey)
+		}
+		decision := unwrap(svc.ApplyCoordinatorDecision(ctx, node, ApplyCoordinatorDecisionRequest{
+			RunID: run.ID, LeaseEpoch: run.LeaseEpoch,
+			Decision: domain.CoordinatorDecision{
+				DossierID: item.ID, BaseRev: f.dossier(item.ID).Rev,
+				Decision: domain.CoordNoAction, Brief: "No change needed.",
+			},
+		}))(t)
+		equal(t, "coordinator decision applied", decision.Applied, true)
+		unwrap(svc.RecordReceipt(ctx, node, RunReceipt{
+			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded,
+		}))(t)
+	}
+}
+
 func TestCoordinatorSeesWhyTheWorkerStopped(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
