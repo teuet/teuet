@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -143,6 +144,8 @@ func ClassifyRuntimeError(exitCode int, text string, now time.Time) *RuntimeErro
 	var class ErrorClass
 	var fallback string
 	switch {
+	case isWindowsDLLInitFailure(runtime.GOOS, exitCode):
+		return &RuntimeError{Class: ErrorEnvironment, Message: "Windows could not start the program (0xC0000142)"}
 	case exitCode == 4 || reQuotaHTTP.MatchString(msg) || reQuotaText.MatchString(msg):
 		class, fallback = ErrorQuota, "rate limited (exit %d)"
 	case reUnknownModel.MatchString(msg):

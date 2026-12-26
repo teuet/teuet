@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"time"
 
@@ -261,28 +262,64 @@ func ExchangeDetachedCommand(ctx context.Context, dir string, env []string, exch
 }
 
 // StreamDetachedCommand passes nonempty stdout lines to onLine and captures stderr.
+// On Windows it retries silent DLL initialization failures twice.
 func StreamDetachedCommand(ctx context.Context, dir string, env []string, stdinBytes []byte, onLine func([]byte) error, name string, args ...string) (stderr string, exitCode int, err error) {
-	if err := ctx.Err(); err != nil {
-		return "", -1, err
+	return streamDetachedCommand(ctx, runtime.GOOS, startWithOutput, dir, env, stdinBytes, onLine, name, args...)
+}
+
+func streamDetachedCommand(ctx context.Context, goos string, start func(*exec.Cmd) (*process, *os.File, error), dir string, env []string, stdinBytes []byte, onLine func([]byte) error, name string, args ...string) (stderr string, exitCode int, err error) {
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", -1, err
+		}
+		cmd := detachedCommand(dir, slices.Concat(env, merge.CommandEnv(ctx)), name, args...)
+		stderr, code, err, silent := streamDetachedAttempt(ctx, cmd, start, stdinBytes, onLine)
+		if attempt == 2 || !silent || ctx.Err() != nil || !isWindowsDLLInitFailure(goos, code) {
+			return stderr, code, err
+		}
+		select {
+		case <-ctx.Done():
+			return stderr, code, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
-	cmd := detachedCommand(dir, slices.Concat(env, merge.CommandEnv(ctx)), name, args...)
+}
+
+func isWindowsDLLInitFailure(goos string, code int) bool {
+	status := uint32(0xc0000142)
+	return goos == "windows" && code == int(status)
+}
+
+func streamDetachedAttempt(ctx context.Context, cmd *exec.Cmd, start func(*exec.Cmd) (*process, *os.File, error), stdinBytes []byte, onLine func([]byte) error) (stderr string, code int, err error, silent bool) {
 	buf := boundedBuffer{limit: 1 << 20}
 	cmd.Stdin, cmd.Stderr = bytes.NewReader(stdinBytes), &buf
-	p, stdout, err := startWithOutput(cmd)
+	p, stdout, err := start(cmd)
 	if err != nil {
-		return "", -1, err
+		return "", -1, err, false
 	}
 	defer stdout.Close()
 	defer p.watch(ctx)()
-	readErr := readLines(stdout, onLine)
+	output := outputReader{Reader: stdout}
+	readErr := readLines(&output, onLine)
 	if readErr != nil {
 		p.group.kill()
 	}
-	code, err := p.wait(ctx)
+	code, err = p.wait(ctx)
 	if ctx.Err() == nil && readErr != nil {
 		err = readErr
 	}
-	return commandOutput(buf.String()), code, err
+	return commandOutput(buf.String()), code, err, readErr == nil && !output.seen && len(buf.buf) == 0
+}
+
+type outputReader struct {
+	io.Reader
+	seen bool
+}
+
+func (r *outputReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.seen = r.seen || n > 0
+	return n, err
 }
 
 func readLines(src io.Reader, onLine func([]byte) error) error {
