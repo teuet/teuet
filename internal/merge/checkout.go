@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -87,11 +88,11 @@ func writeCheckoutRecovery(path string, rec checkoutRecovery) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return cas.RetrySharing(func() error { return os.Rename(tmp, path) })
 }
 
 func clearCheckoutRecovery(path string) error {
-	err := os.Remove(path)
+	err := cas.RetrySharing(func() error { return os.Remove(path) })
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

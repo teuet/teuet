@@ -2,11 +2,13 @@ package nodeagent
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -90,7 +92,7 @@ func (r *rowRegistry[T]) rewrite(rows []T) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := errors.Join(tmp.Chmod(0o600), cas.RestrictAccess(tmp.Name())); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -101,7 +103,7 @@ func (r *rowRegistry[T]) rewrite(rows []T) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), r.path)
+	return cas.RetrySharing(func() error { return os.Rename(tmp.Name(), r.path) })
 }
 
 // mutate serializes a read-modify-write across goroutines and node processes sharing

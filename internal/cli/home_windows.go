@@ -7,6 +7,7 @@ import (
 	"os"
 	"unsafe"
 
+	"github.com/teuet/teuet/internal/cas"
 	"golang.org/x/sys/windows"
 )
 
@@ -20,7 +21,22 @@ func privateDirectory(path string) error {
 }
 
 func openPrivate(path string, flags int) (*os.File, error) {
-	file, err := os.OpenFile(path, flags|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0o600)
+	flags |= windows.FILE_FLAG_OPEN_REPARSE_POINT
+	var file *os.File
+	var err error
+	if flags&os.O_CREATE != 0 {
+		file, err = os.OpenFile(path, flags|os.O_EXCL, 0o600)
+		if err == nil {
+			if err := cas.RestrictAccess(path); err != nil {
+				file.Close()
+				return nil, err
+			}
+		} else if errors.Is(err, os.ErrExist) && flags&os.O_EXCL == 0 {
+			file, err = os.OpenFile(path, flags&^os.O_CREATE, 0o600)
+		}
+	} else {
+		file, err = os.OpenFile(path, flags, 0o600)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +74,7 @@ func checkPrivateHandle(file *os.File, directoryAttribute uint32) error {
 		return err
 	}
 	if owner.Equals(user.User.Sid) {
-		return nil
+		return cas.CheckPrivateACL(file)
 	}
 	// An elevated token can create objects owned by its default owner group.
 	defaultOwner, err := tokenDefaultOwner(token)
@@ -66,7 +82,7 @@ func checkPrivateHandle(file *os.File, directoryAttribute uint32) error {
 		return err
 	}
 	if owner.Equals(defaultOwner) {
-		return nil
+		return cas.CheckPrivateACL(file)
 	}
 	return fmt.Errorf("%s must be owned by the current user or the token's default owner", file.Name())
 }

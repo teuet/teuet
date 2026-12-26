@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -185,7 +186,7 @@ func scratchWorktree(ctx context.Context, repoRoot, oid string) (string, func() 
 		if _, e := merge.RunGit(cleanup, repoRoot, "worktree", "prune"); e != nil {
 			cleanupErr = errors.Join(cleanupErr, e)
 		}
-		if e := os.RemoveAll(scratch); e != nil {
+		if e := removeTree(scratch); e != nil {
 			cleanupErr = errors.Join(cleanupErr, e)
 		}
 		if cleanupErr != nil {
@@ -198,11 +199,15 @@ func scratchWorktree(ctx context.Context, repoRoot, oid string) (string, func() 
 	if err := os.Remove(scratch); err != nil {
 		return "", nil, errors.Join(fmt.Errorf("reserve scratch worktree path: %w", err), remove())
 	}
-	if _, err := merge.RunGit(ctx, repoRoot, "worktree", "add", "--detach", scratch, oid); err != nil {
+	if _, err := merge.RunGit(ctx, repoRoot, append(slices.Clone(scratchConfig), "worktree", "add", "--detach", scratch, oid)...); err != nil {
 		return "", nil, errors.Join(fmt.Errorf("worktree add: %w", err), remove())
 	}
 	added = true
 	return scratch, remove, nil
+}
+
+func runScratchGit(ctx context.Context, scratch string, args ...string) (string, error) {
+	return merge.RunGit(ctx, scratch, slices.Concat(scratchConfig, args)...)
 }
 
 // candidateCommit is the delivery commit of candidate, or "" for a zero candidate.
@@ -251,7 +256,7 @@ func replay(ctx context.Context, repoRoot, baseOID, commitOID string) (headOID s
 		oid := strings.TrimPrefix(lines[i], "commit ")
 		// Local hooks, cleanup, and signing settings must not rewrite or stall the replay.
 		// Empty commits are kept, not dropped.
-		_, pickErr := merge.RunGit(ctx, scratch, "-c", "core.hooksPath="+os.DevNull,
+		_, pickErr := runScratchGit(ctx, scratch, "-c", "core.hooksPath="+os.DevNull,
 			"-c", "committer.name="+lines[i+1], "-c", "committer.email="+lines[i+2],
 			"cherry-pick", "--keep-redundant-commits", "--cleanup=verbatim", "--no-gpg-sign", oid)
 		if pickErr == nil {
@@ -289,13 +294,13 @@ func mergedTree(ctx context.Context, repoRoot, baseOID, commitOID string) (trees
 	}
 	defer func() { err = errors.Join(err, remove()) }()
 	// Git asks for a committer even though nothing is committed.
-	if _, err := merge.RunGit(ctx, scratch, "-c", "core.hooksPath="+os.DevNull,
+	if _, err := runScratchGit(ctx, scratch, "-c", "core.hooksPath="+os.DevNull,
 		"-c", "committer.name=teuet", "-c", "committer.email=teuet@localhost",
 		"merge", "--no-commit", "--no-ff", commitOID); err != nil {
 		return nil, conflictOr(ctx, scratch, fmt.Errorf("merge %s: %w", commitOID, err))
 	}
-	tree, err := gitLine(ctx, scratch, "write-tree")
-	return []string{tree}, err
+	tree, err := runScratchGit(ctx, scratch, "write-tree")
+	return []string{strings.TrimSpace(tree)}, err
 }
 
 // CommitMessage returns the full raw message (subject and body, trailers included) of

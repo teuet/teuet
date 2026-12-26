@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -80,6 +81,9 @@ func TestApplyCandidateRejectsUnrelatedHistory(t *testing.T) {
 }
 
 func TestCancelledReplayCleansWorktree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("The Git shim is a Unix executable shell script.")
+	}
 	root := testRepository(t)
 	base := testGit(t, root, "rev-parse", "HEAD")
 	testGit(t, root, "commit", "--allow-empty", "-m", "candidate")

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -58,7 +59,7 @@ if [ "$1" = prepared ]; then
         esac
         permit="$common/teuet-permits/$TEUET_REF_PERMIT"
         read -r pid <"$permit" || reject "$ref"
-        [ "$pid" = "$PPID" ] || reject "$ref"
+` + verifyHookParent + `
         grep -Fxq -- "$old $new $ref" "$permit" || reject "$ref"
     done <<EOF
 $updates
@@ -97,7 +98,7 @@ func installDefaultHook(hook string) error {
 		if err != nil {
 			return err
 		}
-		if string(existing) == template && info.Mode()&0o100 != 0 {
+		if string(existing) == template && hookExecutable(info) {
 			return nil
 		}
 		backup := hook + ".teuet-original"
@@ -137,7 +138,7 @@ func writeHook(hook, contents string) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), hook)
+	return cas.RetrySharing(func() error { return os.Rename(file.Name(), hook) })
 }
 
 // OperationRef is the durable marker written with a protected ref update.
@@ -212,8 +213,11 @@ func UpdateProtectedRef(ctx context.Context, root, target, oldOID, newOID string
 	if err != nil {
 		return err
 	}
-	defer file.Close()
 	defer os.Remove(file.Name())
+	defer file.Close()
+	if err := cas.RestrictAccess(file.Name()); err != nil {
+		return err
+	}
 
 	marker := OperationRef(opID)
 	permission := fmt.Sprintf("%s %s %s\n%s %s %s\n",
@@ -286,8 +290,11 @@ func fastForwardProtectedRef(ctx context.Context, root, target, oldOID, newOID s
 	if err != nil {
 		return err
 	}
-	defer file.Close()
 	defer os.Remove(file.Name())
+	defer file.Close()
+	if err := cas.RestrictAccess(file.Name()); err != nil {
+		return err
+	}
 
 	permission := fmt.Sprintf("%s %s %s\n", oldOID, newOID, target)
 	updates := fmt.Sprintf("update %s %s %s\n", target, newOID, oldOID)
@@ -314,6 +321,9 @@ func fastForwardProtectedRef(ctx context.Context, root, target, oldOID, newOID s
 func commitRefTransaction(cmd *exec.Cmd, updates string, permit *os.File, permission string, beforeCommit func() error) error {
 	// A hook can write a path or credential to stderr. That text stays in this
 	// process; callers persist ReasonRefTransactionRejected instead (K5).
+	if err := usePermitGit(cmd); err != nil {
+		return err
+	}
 	cmd.Stderr = io.Discard
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -336,7 +346,8 @@ func commitRefTransaction(cmd *exec.Cmd, updates string, permit *os.File, permis
 		}
 		return nil
 	}
-	if _, err = fmt.Fprintf(permit, "%d\n%s", cmd.Process.Pid, permission); err == nil {
+	_, err = fmt.Fprintf(permit, "%d\n%s", cmd.Process.Pid, permission)
+	if err = errors.Join(err, permit.Close()); err == nil {
 		err = send("start\n", "start: ok")
 	}
 	if err == nil {
@@ -348,7 +359,7 @@ func commitRefTransaction(cmd *exec.Cmd, updates string, permit *os.File, permis
 		}
 	}
 	if err == nil {
-		if err = os.Remove(permit.Name()); err == nil {
+		if err = cas.RetrySharing(func() error { return os.Remove(permit.Name()) }); err == nil {
 			err = beforeCommit()
 		}
 		if err != nil {

@@ -28,7 +28,11 @@ func TestProtectedRefRecoversInterruptedCheckout(t *testing.T) {
 	if _, err := RunGit(t.Context(), root, "checkout", "main"); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestProtectedRefRecoversInterruptedCheckout$")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestProtectedRefRecoversInterruptedCheckout$")
 	cmd.Env = append(os.Environ(), "TEUET_TEST_INTERRUPTED_ROOT="+root)
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
@@ -135,17 +139,22 @@ exec "$TEUET_TEST_GIT" "$@"
 func TestProtectRepositoryPreservesForeignPermitHook(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	for _, backup := range []bool{false, true} {
-		t.Run(map[bool]string{false: "installed", true: "chained"}[backup], func(t *testing.T) {
+	for _, layout := range []string{"installed", "chained", "absolute hooks path"} {
+		t.Run(layout, func(t *testing.T) {
 			root := initRepo(t)
 			base := commitFile(t, root, "f", "before", "base")
 			tip := branchFrom(t, root, "main", "fleet/delivery", "f", "after", "delivery")
-			hook := filepath.Join(root, ".git", "hooks", "reference-transaction")
-			if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
+			dir := filepath.Join(root, ".git", "hooks")
+			if layout == "absolute hooks path" {
+				dir = t.TempDir()
+				gitRun(t, root, "config", "--local", "core.hooksPath", dir)
+			}
+			hook := filepath.Join(dir, referenceHook)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
 				t.Fatal(err)
 			}
 			foreign := "#!/bin/sh\n# audit TEUET_REF_PERMIT and # teuet:reference-transaction-hook\ncat >/dev/null\n[ \"$1\" != prepared ]\n"
-			if backup {
+			if layout == "chained" {
 				if err := os.WriteFile(hook, []byte(strings.Replace(referenceTransaction, "is protected", "was protected", 1)), 0o755); err != nil {
 					t.Fatal(err)
 				}

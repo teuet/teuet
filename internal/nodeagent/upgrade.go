@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -200,7 +201,7 @@ func (u *Upgrader) upgrade(ctx context.Context, currentVersion, targetVersion st
 	if err != nil {
 		return false, err
 	}
-	defer os.RemoveAll(tmp)
+	defer removeTree(tmp)
 
 	asset := u.Target.assetName(targetVersion)
 	sums, err := u.Fetcher.Checksums(ctx, targetVersion)
@@ -323,7 +324,7 @@ func copyExecutable(in io.Reader, dst string) error {
 	if err := out.Close(); err != nil {
 		return err
 	}
-	return os.Rename(out.Name(), dst)
+	return cas.RetrySharing(func() error { return os.Rename(out.Name(), dst) })
 }
 
 func backupIfChanged(candidate, installed, backup string) (bool, error) {

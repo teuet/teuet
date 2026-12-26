@@ -1,4 +1,4 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package nodeagent
 
@@ -9,6 +9,10 @@ func processGroupAlive(int) bool { return false }
 
 func processAlive(int) bool { return false }
 
-func signalGroup(int, groupSignal) {}
+func terminateRecorded(registryRow) {}
+
+func shortRunDir(dir string) string { return dir }
+
+func removeRunDir(dir string) error { return removeTree(dir) }
 
 func lockFile(string) (func(), error) { return func() {}, nil }

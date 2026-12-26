@@ -75,6 +75,9 @@ func ensurePrivateDir(path string) error {
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		return err
 	}
+	if err := cas.RestrictAccess(path); err != nil {
+		return err
+	}
 	return privateDirectory(path)
 }
 
@@ -100,7 +103,7 @@ func writeAtomicFile(path string, data []byte, credential bool) error {
 	}
 	defer os.Remove(tmp.Name())
 	if credential {
-		err = tmp.Chmod(0o600)
+		err = errors.Join(tmp.Chmod(0o600), cas.RestrictAccess(tmp.Name()))
 	}
 	if err == nil {
 		_, err = tmp.Write(data)
@@ -111,7 +114,7 @@ func writeAtomicFile(path string, data []byte, credential bool) error {
 	if err := errors.Join(err, tmp.Close()); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return cas.RetrySharing(func() error { return os.Rename(tmp.Name(), path) })
 }
 
 func validateOwner(owner domain.ID) error {
