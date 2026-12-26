@@ -2,6 +2,8 @@ package nodeagent
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -272,20 +275,56 @@ func TestFilesThatCannotBeStoredGoToAWorker(t *testing.T) {
 // them, and reports nothing while it cannot.
 func TestObservedFilesAreUploadedFirst(t *testing.T) {
 	x := newPlaceDrill(t)
-	code, uploads := http.StatusForbidden, 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		uploads++
-		w.WriteHeader(code)
+	var mu sync.Mutex
+	code := http.StatusForbidden
+	uploaded := make(map[domain.Hash][]byte)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Query().Get("sig") != "observed-files-test" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		mu.Lock()
+		status := code
+		if status >= 200 && status < 300 {
+			hash := domain.Hash(strings.TrimPrefix(r.URL.Path, "/"))
+			uploaded[hash] = body
+		}
+		mu.Unlock()
+		w.WriteHeader(status)
 	}))
 	defer server.Close()
 	x.node.cfg.HTTPClient = server.Client()
 	x.node.cfg.CASPresigner = presignFunc(func(_ context.Context, hash domain.Hash, _ int64) (cas.PresignedURL, error) {
-		return cas.PresignedURL{Method: http.MethodPut, URL: server.URL + "/" + string(hash)}, nil
+		return cas.PresignedURL{Method: http.MethodPut, URL: server.URL + "/" + string(hash) + "?sig=observed-files-test"}, nil
 	})
 	d, bundle := x.landed(func(dir string) { writeOutput(t, dir, "notes.md", "Dear alice\n") })
 	x.equal("delivery without the upload", x.dossier(d).Delivery.ArtifactSHA256, bundle)
-	code, uploads = http.StatusNoContent, 0
+	mu.Lock()
+	code = http.StatusNoContent
+	mu.Unlock()
 	x.pass(x.node, askDue)
-	x.equal("uploads", uploads, 2)
-	x.equal("a new delivery", x.dossier(d).Delivery.ArtifactSHA256 != bundle, true)
+	newBundle := x.dossier(d).Delivery.ArtifactSHA256
+	x.equal("a new delivery", newBundle != bundle, true)
+	unpackDir := t.TempDir()
+	files, err := plugin.UnpackBundleFrom(func(h domain.Hash) ([]byte, error) {
+		mu.Lock()
+		body, ok := uploaded[h]
+		mu.Unlock()
+		if !ok {
+			return nil, fmt.Errorf("missing uploaded object %s", h)
+		}
+		return body, nil
+	}, newBundle, unpackDir)
+	x.ok(err)
+	if len(files) != 1 || files[0] != "notes.md" {
+		t.Fatalf("unpacked files = %v, want [notes.md]", files)
+	}
+	got, err := os.ReadFile(filepath.Join(unpackDir, "notes.md"))
+	x.ok(err)
+	x.equal("uploaded notes.md", string(got), "Dear alice\n")
 }

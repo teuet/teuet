@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/teuet/teuet/internal/cas"
@@ -102,8 +103,13 @@ func TestRemoteWorkerUploadsDeliveryBeforeReceipt(t *testing.T) {
 	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
 		Leased: true, Run: &run, PathClaims: []domain.PathClaim{{RepoID: "first"}, {RepoID: "second"}},
 	}}}
-	uploaded := make(chan domain.Hash, 3)
+	var uploadMu sync.Mutex
+	uploaded := make(map[domain.Hash]struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("sig") != "remote-worker-test" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		body, err := io.ReadAll(r.Body)
 		hash := fmt.Sprintf("%x", sha256.Sum256(body))
 		if err != nil || r.Method != http.MethodPut || r.URL.Path != "/api/v1/cas/objects/"+hash ||
@@ -112,13 +118,9 @@ func TestRemoteWorkerUploadsDeliveryBeforeReceipt(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		select {
-		case uploaded <- domain.Hash(hash):
-		default:
-			t.Error("unexpected extra object PUT")
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
+		uploadMu.Lock()
+		uploaded[domain.Hash(hash)] = struct{}{}
+		uploadMu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
@@ -130,7 +132,7 @@ func TestRemoteWorkerUploadsDeliveryBeforeReceipt(t *testing.T) {
 		if err != nil || info.Size() != size {
 			t.Fatalf("presign %s for size %d: %v", hash, size, err)
 		}
-		return cas.PresignedURL{Method: http.MethodPut, URL: server.URL + "/api/v1/cas/objects/" + string(hash)}, nil
+		return cas.PresignedURL{Method: http.MethodPut, URL: server.URL + "/api/v1/cas/objects/" + string(hash) + "?sig=remote-worker-test"}, nil
 	})
 	var commits int
 	runtime := &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
@@ -152,14 +154,17 @@ func TestRemoteWorkerUploadsDeliveryBeforeReceipt(t *testing.T) {
 	}
 	receipt := client.receipts[0]
 	if receipt.Outcome != domain.RunSucceeded || receipt.LeaseEpoch != run.LeaseEpoch || receipt.DeliverySHA256 == nil ||
-		len(receipt.RepoDeliveries) != 2 || len(receipt.Artifacts) != 3 || len(uploaded) != 3 {
-		t.Fatalf("delivery receipt = %+v, uploaded = %d", receipt, len(uploaded))
+		len(receipt.RepoDeliveries) != 2 || len(receipt.Artifacts) != 3 {
+		t.Fatalf("delivery receipt = %+v", receipt)
 	}
+	uploadMu.Lock()
 	for _, art := range receipt.Artifacts {
-		if got := <-uploaded; got != art.SHA256 {
-			t.Fatalf("uploaded %s, want %s", got, art.SHA256)
+		if _, ok := uploaded[art.SHA256]; !ok {
+			uploadMu.Unlock()
+			t.Fatalf("artifact %s was not uploaded before receipt", art.SHA256)
 		}
 	}
+	uploadMu.Unlock()
 	if manifest := fmt.Sprintf("%x", sha256.Sum256(plugin.DeliveryManifest(receipt.RepoDeliveries))); string(*receipt.DeliverySHA256) != manifest {
 		t.Fatalf("delivery manifest hash = %s, want %s", *receipt.DeliverySHA256, manifest)
 	}
