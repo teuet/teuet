@@ -362,7 +362,7 @@ Each run or delivery counts once per cause as `rule.applied`. An end that a pers
 
 **Protocol**
 1. L0 adds the trigger to the shard's pending set and opens a coalescing window.
-2. When it closes, L0 takes the shard lock and enqueues one `coordinator` run on the **triggered items only**: intents, attempt summaries, failed checks, steers, the last 10 actions with reasons, and the reference (§4.1). Input over the context cap is split, never truncated; a single larger item is sent whole.
+2. When it closes, L0 takes the shard lock and enqueues one `coordinator` run on the **triggered items only**: intents, attempt summaries, failed checks, steers, the last 10 actions with reasons, and the reference (§4.1). Input over the context cap is split, never truncated; a single larger item is sent whole. With configured coordinator pools, L0 also splits the input when adding an item would leave no pool eligible (§4.3).
 3. L2 rebuilds its context **only** from that input and returns for each item `{dossier_id, base_rev, decision, brief, failure_class?, hypothesis?}` and the fields the decision names.
 4. The lock is released. Triggers that arrived meanwhile open a new window.
 

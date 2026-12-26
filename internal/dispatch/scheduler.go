@@ -442,7 +442,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	}
 	var exclude []string
 	if dossierPtr == nil {
-		if exclude, err = triggeredExclusions(ctx, tx, asRun, pools); err != nil {
+		if exclude, err = TriggeredExclusions(ctx, tx, asRun, pools); err != nil {
 			return EnqueueResult{}, err
 		}
 	} else if !isDeterministicRole(role) {
@@ -3411,7 +3411,7 @@ func RefusedVendors(ctx context.Context, r store.Reader, id domain.ID, role doma
 // of a vendor that refused the item in this role, or what a coordinator run's items exclude.
 func runExclusions(ctx context.Context, r store.Reader, run domain.Run, pools []domain.PoolSnapshot) ([]string, error) {
 	if run.DossierID == nil {
-		return triggeredExclusions(ctx, r, run, pools)
+		return TriggeredExclusions(ctx, r, run, pools)
 	}
 	if isDeterministicRole(run.Role) {
 		return nil, nil
@@ -3456,10 +3456,10 @@ func vendorLeft(ctx context.Context, r store.Reader, nodes []domain.Node, pools 
 	return len(arms) > 0 || filtered.rejection == RejectNoPool, nil
 }
 
-// triggeredExclusions is the union of the not: entries of the items whose triggers built
+// TriggeredExclusions is the union of the not: entries of the items whose triggers built
 // a coordinator run's pack, so the run avoids runtimes those items exclude (SPEC §4.3).
 // Every consumed trigger counts, even if its item has since started waiting on a human.
-func triggeredExclusions(ctx context.Context, r store.Reader, run domain.Run, pools []domain.PoolSnapshot) ([]string, error) {
+func TriggeredExclusions(ctx context.Context, r store.Reader, run domain.Run, pools []domain.PoolSnapshot) ([]string, error) {
 	if id := run.RuleReview(); id != "" {
 		return ruleReviewExclusions(ctx, r, id, pools)
 	}
@@ -3482,14 +3482,19 @@ func triggeredExclusions(ctx context.Context, r store.Reader, run domain.Run, po
 		if err != nil {
 			return nil, err
 		}
-		for _, e := range routingEntries(d.RequiredCapabilities) {
-			if e.Not {
-				out = append(out, e.String())
-			}
-		}
+		out = appendRoutingExclusions(out, d.RequiredCapabilities)
 	}
 	slices.Sort(out)
 	return slices.Compact(out), nil
+}
+
+func appendRoutingExclusions(out, required []string) []string {
+	for _, entry := range routingEntries(required) {
+		if entry.Not {
+			out = append(out, entry.String())
+		}
+	}
+	return out
 }
 
 // loadSpaceContext renders the page of what is known. A worker gets its newest entries that fit.

@@ -388,3 +388,41 @@ func TestL3BriefReportsTruncation(t *testing.T) {
 	equal(t, "empty list total", brief.Totals.Waiting.Total, len(brief.Waiting))
 	equal(t, "empty list complete", brief.Totals.Waiting.HasMore, false)
 }
+
+func TestRelayedVerdictSurvivesNotifierOutage(t *testing.T) {
+	f := newFixture(t)
+	f.clock.at = time.Date(2030, 6, 1, 9, 0, 0, 0, time.UTC)
+	s := f.svc.(*service)
+	s.cfg.VerifyMessage = func(context.Context, domain.ID, string, string, time.Time) (bool, error) {
+		return true, nil
+	}
+	d := f.deliver(f.create())
+	req := verdict(d, "relay-reject", domain.DecisionReject)
+	req.Provenance, req.OnBehalfOf = domain.VerdictHumanRelayed, &owner.ID
+	req.SourceMsgID, req.Quote = "review-message", "Please reject this delivery"
+	v := unwrap(f.svc.RecordVerdict(t.Context(), teamL3, req))(t)
+
+	available, attempts, deliveries := false, 0, 0
+	s.cfg.Notifier = func(_ context.Context, _ domain.InboxTier, message string) (bool, string, error) {
+		if strings.Contains(message, "Verdict "+string(v.ID)+" on dossier ") {
+			attempts++
+			if available {
+				deliveries++
+			}
+		}
+		return available, "offline", nil
+	}
+	check(t, s.Sweep(t.Context()))
+	if attempts != 1 || deliveries != 0 {
+		t.Fatalf("first sweep: attempts=%d deliveries=%d", attempts, deliveries)
+	}
+	available = true
+	f.clock.at = f.clock.at.Add(24 * time.Hour)
+	check(t, s.Sweep(t.Context()))
+	if deliveries != 1 {
+		t.Fatalf("next daily period: relayed verdict deliveries=%d, want 1 (total attempts=%d)", deliveries, attempts)
+	}
+	f.clock.at = f.clock.at.Add(24 * time.Hour)
+	check(t, s.Sweep(t.Context()))
+	equal(t, "delivered verdict is absent from later digests", attempts, 2)
+}

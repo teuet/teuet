@@ -71,9 +71,10 @@ func (w waker) loadUnits(ctx context.Context, tx store.Tx, pending []domain.Wake
 	return units, nil
 }
 
-func splitPacks(shardKey string, units []unit) ([]ContextPack, error) {
+func splitPacks(shardKey string, units []unit, canRoute func(...[]string) bool) ([]ContextPack, error) {
 	const envelope = len(`{"dossiers":[],"trigger_details":[]}`)
 	var packs []ContextPack
+	var requirements [][]string
 	cur, size := ContextPack{ShardKey: shardKey}, envelope
 	for _, item := range units {
 		raw, err := json.Marshal(item.ctx)
@@ -87,9 +88,12 @@ func splitPacks(shardKey string, units []unit) ([]ContextPack, error) {
 		detailJSON, _ := json.Marshal(details)
 		itemBytes := len(raw) + len(detailJSON) - 2 // The envelope already includes brackets.
 		next := size + itemBytes + 2                // One comma each for dossiers and trigger details.
-		if len(cur.Triggered) > 0 && tokens(next) > DefaultContextCapTokens {
+		required := item.ctx.Dossier.RequiredCapabilities
+		requirements = append(requirements, required)
+		if len(cur.Triggered) > 0 && (tokens(next) > DefaultContextCapTokens || canRoute != nil && !canRoute(requirements...)) {
 			packs = append(packs, cur)
 			cur, size = ContextPack{ShardKey: shardKey}, envelope
+			requirements = append(requirements[:0], required)
 		}
 		if len(cur.Triggered) == 0 {
 			next = size + itemBytes

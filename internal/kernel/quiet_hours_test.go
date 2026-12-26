@@ -410,3 +410,33 @@ func TestNotifierGatedDigestsAndPushes(t *testing.T) {
 		equal(t, "expired daily closed as period_expired", expiredDaily.Unavailable, digestPeriodExpired)
 	})
 }
+
+func TestAuditP0FindingCopiesAwakeDeputy(t *testing.T) {
+	ctx := t.Context()
+	f := newFixture(t)
+	unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: "deputy", Timezone: "UTC"}))(t)
+	unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{
+		MemberID: owner.ID, Timezone: "UTC", DeputyID: ptr(domain.ID("deputy")),
+	}))(t)
+	d := f.create()
+	run := f.start(d, domain.RunAuditor)
+
+	var recipients []domain.ID
+	f.svc.(*service).cfg.Notifier = func(ctx context.Context, tier domain.InboxTier, text string) (bool, string, error) {
+		if tier == domain.InboxP0 && strings.Contains(text, "P0 audit finding") {
+			recipients = append(recipients, inbox.Recipient(ctx))
+		}
+		return true, "", nil
+	}
+	findings := unwrap(f.svc.SubmitAuditFindings(ctx, l0, SubmitAuditFindingsRequest{
+		RunID: run.ID, LeaseEpoch: run.LeaseEpoch,
+		Findings: []audit.FindingDraft{{
+			DossierID: d.ID, Category: domain.AuditOverBuilding, Severity: domain.SeverityP0,
+			Scope: "delivery", EvidenceRefs: []string{"review-evidence"}, RecommendedAction: "Check the delivery.",
+		}},
+	}))(t)
+	equal(t, "finding addressee", findings[0].Addressee, owner.ID)
+	if want := []domain.ID{owner.ID, "deputy"}; !slices.Equal(recipients, want) {
+		t.Fatalf("P0 finding recipients=%v, want %v", recipients, want)
+	}
+}

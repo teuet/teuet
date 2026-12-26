@@ -134,7 +134,7 @@ func (h *harness) close(shard string, at time.Time) CloseWindowResult {
 	var result CloseWindowResult
 	h.do(func(tx *ledgerTx) error {
 		var err error
-		result, err = h.w.CloseWindow(h.ctx(), tx, h.objects, shard, at)
+		result, err = h.w.CloseWindow(h.ctx(), tx, h.objects, shard, at, nil)
 		return err
 	})
 	return result
@@ -1313,7 +1313,7 @@ func TestInvalidWakeAndDecision(t *testing.T) {
 		t.Fatalf("finished run err = %v", err)
 	}
 	err = h.db.transact(h.ctx(), func(tx *ledgerTx) error {
-		_, err := h.w.CloseWindow(canceled, tx, nil, "KR:kr-1", epoch)
+		_, err := h.w.CloseWindow(canceled, tx, nil, "KR:kr-1", epoch, nil)
 		return err
 	})
 	if !errors.Is(err, context.Canceled) {

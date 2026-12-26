@@ -6,6 +6,7 @@ import (
 
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -197,4 +198,85 @@ func TestWakeFollowsMovedItem(t *testing.T) {
 		equal(t, "runs stay flat", len(f.coordinatorRuns()), runs)
 		equal(t, "journal stays flat", f.journalLen(), journal)
 	})
+}
+
+func TestMixedRuntimeExclusionsDoNotStrandCoordinatorShard(t *testing.T) {
+	f := newWakeFixture(t)
+	ctx := t.Context()
+	other := unwrap(f.svc.RegisterNode(ctx, owner, RegisterNodeRequest{
+		ID: "second", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte(t.Name())), Runtimes: []string{"other"},
+	}))(t)
+	second := domain.Principal{ID: other.ID, Kind: domain.PrincipalNode}
+	unwrap(f.svc.ReportProbe(ctx, second, ReportProbeRequest{
+		NodeID: other.ID, PoolID: "second-pool", Runtime: "other", OK: true, Models: []string{"model"},
+	}))(t)
+	queue := func(exclusion string) domain.Dossier {
+		t.Helper()
+		draft := f.draft()
+		draft.RequiredCapabilities = []string{exclusion}
+		d := unwrap(f.svc.CreateDossier(ctx, owner, draft))(t)
+		f.wake(d)
+		return d
+	}
+	a := queue("not:fake")
+	b := queue("not:other")
+	f.sweep()
+
+	first := domain.Principal{ID: "node", Kind: domain.PrincipalNode}
+	for _, tc := range []struct {
+		node domain.Principal
+		item domain.Dossier
+	}{{first, b}, {second, a}} {
+		node := tc.node
+		lease := unwrap(f.svc.PullLease(ctx, node, PullLeaseRequest{NodeID: node.ID}))(t)
+		if !lease.Leased || lease.Run.Role != domain.RunCoordinator {
+			t.Fatalf("node %s did not lease a coordinator for %s", node.ID, tc.item.ID)
+		}
+		decision := unwrap(f.svc.ApplyCoordinatorDecision(ctx, node, ApplyCoordinatorDecisionRequest{
+			RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch,
+			Decision: domain.CoordinatorDecision{
+				DossierID: tc.item.ID, BaseRev: f.dossier(tc.item.ID).Rev,
+				Decision: domain.CoordNoAction, Brief: "No change needed.",
+			},
+		}))(t)
+		equal(t, "coordinator applied a decision for its item", decision.Applied, true)
+		unwrap(f.svc.RecordReceipt(ctx, node, RunReceipt{
+			RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+		}))(t)
+	}
+
+	c := f.create()
+	f.wake(c)
+	f.sweep()
+	equal(t, "later wake is queued", f.queuedOn("KR:"+string(f.kr.ID)), 1)
+	equal(t, "later wake consumed", f.pendingOn("KR:"+string(f.kr.ID), c), 0)
+}
+
+func TestQueuedCoordinatorReleasesShardWhenRoutingExcludesItsPool(t *testing.T) {
+	f := newWakeFixture(t)
+	ctx := t.Context()
+	blocked := f.create()
+	check(t, f.svc.(*service).update(ctx, l0, func(c command) error {
+		return c.noteWakeTrigger(blocked, domain.WakeAcceptanceFailure, "acceptance failed")
+	}))
+	f.sweep()
+	shard := "KR:" + string(f.kr.ID)
+	equal(t, "initial coordinator queued", f.queuedOn(shard), 1)
+
+	res := f.steer(f.dossier(blocked.ID), domain.SteerGoalAcceptance, domain.SteerPayload{
+		RequiredCapabilities: ptr([]string{"not:fake"}),
+	})
+	equal(t, "routing change applied", res.Outcome, steer.Applied)
+	f.sweep()
+	equal(t, "blocked coordinator cancelled", f.cancelled(), 1)
+	events := unwrap(f.svc.Audit(ctx, store.AuditFilter{
+		DossierID: &blocked.ID, Kinds: []domain.EventKind{domain.EventL3Escalated},
+	}))(t)
+	equal(t, "blocked item handed to L3", len(events), 1)
+
+	later := f.create()
+	f.wake(later)
+	f.sweep()
+	equal(t, "later coordinator queued", f.queuedOn(shard), 1)
+	equal(t, "later wake consumed", f.pendingOn(shard, later), 0)
 }

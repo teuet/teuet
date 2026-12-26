@@ -362,15 +362,27 @@ func (c command) sweepCoalesce() error {
 	if err := coord.CancelStrandedRuns(c.ctx, c.tx, c.s.ids, c.at); err != nil {
 		return err
 	}
-	if _, err := c.s.cfg.Coord.CloseWindow(c.ctx, c.tx, c.s.cfg.CAS, "", c.at); err != nil {
+	nodes, err := c.tx.Nodes(c.ctx)
+	if err != nil {
 		return err
 	}
-	return c.escalateBlockedWakes()
+	pools, err := c.activeNodePools()
+	if err != nil {
+		return err
+	}
+	configured := dispatch.CoordinatorPoolConfigured(nodes, pools)
+	canRoute := func(requirements ...[]string) bool {
+		return !configured || dispatch.CoordinatorPoolConfigured(nodes, pools, requirements...)
+	}
+	if _, err := c.s.cfg.Coord.CloseWindow(c.ctx, c.tx, c.s.cfg.CAS, "", c.at, canRoute); err != nil {
+		return err
+	}
+	return c.escalateBlockedWakes(nodes, pools)
 }
 
 // escalateBlockedWakes cancels queued coordinator wakes no pool can ever serve and
 // escalates their dossiers to L3 instead of leaving them waiting on L2.
-func (c command) escalateBlockedWakes() error {
+func (c command) escalateBlockedWakes(nodes []domain.Node, pools []domain.PoolSnapshot) error {
 	runs, err := c.tx.Runs(c.ctx, nil)
 	if err != nil {
 		return err
@@ -381,16 +393,22 @@ func (c command) escalateBlockedWakes() error {
 	if len(queued) == 0 {
 		return nil
 	}
-	configured, err := c.coordinatorPoolConfigured()
-	if err != nil || configured {
-		return err
-	}
 	blocked := make(map[domain.ID]bool, len(queued))
 	for _, run := range queued {
+		exclusions, err := dispatch.TriggeredExclusions(c.ctx, c.tx, run, pools)
+		if err != nil {
+			return err
+		}
+		if dispatch.CoordinatorPoolConfigured(nodes, pools, exclusions) {
+			continue
+		}
 		if err := coord.CancelQueuedRun(c.ctx, c.tx, c.s.ids, run, c.at, coordinatorUnavailable); err != nil {
 			return err
 		}
 		blocked[run.ID] = true
+	}
+	if len(blocked) == 0 {
+		return nil
 	}
 	triggers, err := c.tx.WakeTriggers(c.ctx, "", false)
 	if err != nil {

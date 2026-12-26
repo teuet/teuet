@@ -30,33 +30,64 @@ func (c command) sweepRelayedDigests() error {
 	if err != nil {
 		return err
 	}
-	sent := make(map[domain.ID]bool)
-	for _, row := range rows {
-		if row.Kind == domain.EventDigestRelayedSent {
-			for _, id := range row.Detail.RelatedIDs {
-				sent[id] = true
-			}
-		}
-	}
-	type item = digestItem
-	items := make(map[domain.ID][]item)
-	verdicts := make(map[domain.ID][]domain.Verdict)
-	steers := make(map[domain.ID][]domain.Steer)
-	repeated, err := c.repeatedRules(rows, sent)
+	existing, err := c.tx.Digests(c.ctx, domain.DigestRelayedDaily)
 	if err != nil {
 		return err
 	}
-	if len(repeated) > 0 {
+	period := c.at.Format("2006-01-02")
+	sentToday := make(map[domain.ID]bool)
+	delivered := make(map[domain.ID]domain.ID)
+	for _, digest := range existing {
+		if digest.PeriodKey == period {
+			sentToday[digest.Addressee] = true
+		}
+		if digest.Delivered {
+			delivered[digest.ID] = digest.Addressee
+		}
+	}
+	// The audit event records the queued contents. Only acknowledgement marks them sent.
+	sent := make(map[domain.ID]map[domain.ID]bool)
+	for _, row := range rows {
+		human, ok := delivered[row.EntityID]
+		if row.Kind != domain.EventDigestRelayedSent || !ok {
+			continue
+		}
+		if sent[human] == nil {
+			sent[human] = make(map[domain.ID]bool)
+		}
+		for _, id := range row.Detail.RelatedIDs {
+			sent[human][id] = true
+		}
+	}
+	items := make(map[domain.ID][]digestItem)
+	add := func(human domain.ID, item digestItem) {
+		if !sentToday[human] && !sent[human][item.id] {
+			items[human] = append(items[human], item)
+		}
+	}
+	verdicts := make(map[domain.ID][]domain.Verdict)
+	steers := make(map[domain.ID][]domain.Steer)
+	if slices.ContainsFunc(rows, func(row domain.AuditRow) bool { return row.Kind == domain.EventRuleRepeated }) {
 		owners, err := c.digestAddressees()
 		if err != nil {
 			return err
 		}
 		for _, human := range owners {
-			items[human] = slices.Clone(repeated)
+			if sentToday[human] {
+				continue
+			}
+			repeated, err := c.repeatedRules(rows, sent[human])
+			if err != nil {
+				return err
+			}
+			if len(repeated) > 0 {
+				items[human] = repeated
+			}
 		}
 	}
+	seen := make(map[domain.ID]bool)
 	for _, row := range rows {
-		if sent[row.EntityID] || row.Kind == domain.EventRuleRepeated {
+		if seen[row.EntityID] || row.Kind == domain.EventRuleRepeated {
 			continue
 		}
 		if row.Kind == domain.EventPolicyPromoted && (row.Actor.Kind == domain.PrincipalL3 || row.Actor.Kind == domain.PrincipalKernel || row.Detail.ReasonCode == "owner_veto") && row.Detail.ReasonCode != "seed" {
@@ -69,9 +100,9 @@ func (c command) sweepRelayedDigests() error {
 				summary += " (" + row.Detail.ReasonCode + ")"
 			}
 			for _, human := range owners {
-				items[human] = append(items[human], item{row.EntityID, summary})
+				add(human, digestItem{row.EntityID, summary})
 			}
-			sent[row.EntityID] = true
+			seen[row.EntityID] = true
 			continue
 		}
 		if row.DossierID == nil || row.Actor.Kind != domain.PrincipalL3 {
@@ -95,7 +126,7 @@ func (c command) sweepRelayedDigests() error {
 					return err
 				}
 				if human != "" {
-					items[human] = append(items[human], item{v.ID, fmt.Sprintf("Verdict %s on dossier %s (%s)", v.ID, dossierID, v.Decision)})
+					add(human, digestItem{v.ID, fmt.Sprintf("Verdict %s on dossier %s (%s)", v.ID, dossierID, v.Decision)})
 				}
 			}
 		case domain.EventAskAnswered:
@@ -106,7 +137,7 @@ func (c command) sweepRelayedDigests() error {
 			if err != nil {
 				return err
 			}
-			items[grant.HumanID] = append(items[grant.HumanID], item{row.EntityID, fmt.Sprintf("Ask %s on dossier %s answered by L3 under grant %s", row.EntityID, dossierID, grant.ID)})
+			add(grant.HumanID, digestItem{row.EntityID, fmt.Sprintf("Ask %s on dossier %s answered by L3 under grant %s", row.EntityID, dossierID, grant.ID)})
 		case domain.EventSteerApplied:
 			if _, ok := steers[dossierID]; !ok {
 				steers[dossierID], err = c.tx.Steers(c.ctx, dossierID)
@@ -117,34 +148,17 @@ func (c command) sweepRelayedDigests() error {
 			for _, steer := range steers[dossierID] {
 				if steer.ID == row.EntityID && steer.OnBehalfOf != nil {
 					human := *steer.OnBehalfOf
-					items[human] = append(items[human], item{steer.ID, fmt.Sprintf("Steer %s on dossier %s (%s)", steer.ID, dossierID, steer.Scope)})
+					add(human, digestItem{steer.ID, fmt.Sprintf("Steer %s on dossier %s (%s)", steer.ID, dossierID, steer.Scope)})
 				}
 			}
 		}
-		sent[row.EntityID] = true
-	}
-	if len(items) == 0 {
-		return nil
-	}
-	existing, err := c.tx.Digests(c.ctx, domain.DigestRelayedDaily)
-	if err != nil {
-		return err
-	}
-	period := c.at.Format("2006-01-02")
-	sentToday := make(map[domain.ID]bool)
-	for _, digest := range existing {
-		if digest.PeriodKey == period {
-			sentToday[digest.Addressee] = true
-		}
+		seen[row.EntityID] = true
 	}
 	var addressees []domain.ID
 	for id := range items {
 		addressees = append(addressees, id)
 	}
 	for _, human := range domain.OrderedIDs(addressees) {
-		if sentToday[human] {
-			continue
-		}
 		ev := c.event(domain.EventDigestRelayedSent, domain.EntityDigest, c.s.ids.NewID(), nil)
 		lines := []string{fmt.Sprintf("Relayed activity for %s", human)}
 		for _, item := range items[human] {
