@@ -100,6 +100,17 @@ when its repository is served only by Windows workers.
 Run the server and hosted supervisor in WSL or on another machine. The native
 worker requires Windows 11 and its own checkout. See [Deployment](DEPLOY.md#one-windows-11-machine-with-wsl).
 
+#### When it does not install or is blocked
+
+The Windows release programs are unsigned. Smart App Control can block them
+if Microsoft cannot determine they are safe. It offers no exception for a single app.
+SmartScreen or PowerShell's execution policy can block a browser-downloaded
+installer script. The PowerShell command above runs it without saving a script file.
+On a company-managed computer, ask your administrator to approve a blocked install
+before proceeding.
+Run the node as a standard user. The bundled agents can use your account's
+permissions without asking at each step.
+
 ## Stay current
 
 A release build of `teuet node run` checks the target version L0 advertises.

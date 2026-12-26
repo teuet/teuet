@@ -105,7 +105,7 @@ func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, repo
 }
 
 // continueUnread takes a delivery back before its review or merge while a `teuet say` message
-// waits for a run, and continues the worker session, whose lease carries every such message
+// waits for a run, and continues the worker session, whose lease carries the unread corrections
 // (SPEC §2.7).
 func (c command) continueUnread(d domain.Dossier) (domain.Dossier, error) {
 	if d.State != domain.DossierDelivered {
@@ -140,7 +140,17 @@ func (c command) continueUnread(d domain.Dossier) (domain.Dossier, error) {
 	if err := c.withdrawSupersededAsks(d.ID); err != nil {
 		return d, err
 	}
-	if d, err = c.setState(d, domain.DossierRunning, dispatch.UnreadMessageCode); err != nil {
+	detail := domain.EventDetail{ReasonCode: dispatch.UnreadMessageCode}
+	if !reviewerAhead {
+		for _, note := range pending {
+			if dispatch.ForReviewer(note) {
+				detail.RelatedIDs = append(detail.RelatedIDs, note.ID)
+			}
+		}
+	}
+	next := d
+	next.State = domain.DossierRunning
+	if d, err = c.save(d, next, domain.EventDossierStateChanged, detail); err != nil {
 		return d, err
 	}
 	if _, err := c.enqueueRun(&d, dispatch.EnqueueRequest{
@@ -381,6 +391,16 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 			result.EndedRuns, result.ContinuingRuns = effects.ended, effects.continuing
 			result.Checks = effects.checks
 			result.OldRouting, result.NewRouting = effects.oldRouting, effects.newRouting
+			if req.Payload.RequiredCapabilities != nil || req.Payload.MinModelTier != nil || req.Payload.RepoTargets != nil {
+				d, err := c.tx.Dossier(ctx, d.ID)
+				if err != nil {
+					return steer.Result{}, err
+				}
+				_, result.RoutingWarnings, err = dossierRouting(ctx, c.tx, d, c.at)
+				if err != nil {
+					return steer.Result{}, err
+				}
+			}
 			if !req.Now && len(effects.continuing) > 0 {
 				result.RunNotice = "Listed continuing runs finish their current round. Use --now to end affected leased runs immediately."
 			}

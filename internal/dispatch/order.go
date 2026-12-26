@@ -68,9 +68,9 @@ const (
 	DefectHoldEndedCode  = "defect_hold_ended"
 )
 
-// mergeQueueOrigin returns the queued merge whose age the current run can use.
+// MergeQueueOrigin returns the queued merge whose age the current run can use.
 // Resolve the target at pull time because a branch binding can change while queued.
-func mergeQueueOrigin(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) (domain.Run, error) {
+func MergeQueueOrigin(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) (domain.Run, error) {
 	if (run.Role != domain.RunMerge && run.Role != domain.RunVerifier) || run.Kind == domain.KindShadow || len(d.RepoTargets) != 1 ||
 		d.Delivery == nil || run.IntentRev != d.Intent.Rev || d.Delivery.IntentRev != run.IntentRev {
 		return domain.Run{}, nil

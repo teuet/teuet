@@ -55,8 +55,14 @@ func TestCommandVerifierProbeSelectingNoTestsIsNotPass(t *testing.T) {
 	repo := setupNoTestsModule(t)
 	casRoot := t.TempDir()
 
+	t.Run("text", func(t *testing.T) { checkNoTestsProbe(t, repo, casRoot, "") })
+	t.Run("json", func(t *testing.T) { checkNoTestsProbe(t, repo, casRoot, "-json ") })
+}
+
+func checkNoTestsProbe(t *testing.T, repo, casRoot, flags string) {
+	t.Helper()
 	result, err := NewCommandVerifier(casRoot).Verify(t.Context(), VerifyRequest{
-		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: `go test ./... -run '^TestDoesNotExist$'`},
+		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: `go test ` + flags + `./... -run '^TestDoesNotExist$'`},
 		Worktree: repo,
 	})
 	if err != nil || result.Result != domain.VerificationInconclusive || len(result.Evidence) != 1 {
@@ -75,8 +81,14 @@ func TestCommandVerifierRunFilterAcrossPackagesStillPasses(t *testing.T) {
 	repo := setupNoTestsModule(t)
 	casRoot := t.TempDir()
 
+	t.Run("text", func(t *testing.T) { checkMixedTestsProbe(t, repo, casRoot, "") })
+	t.Run("json", func(t *testing.T) { checkMixedTestsProbe(t, repo, casRoot, "-json ") })
+}
+
+func checkMixedTestsProbe(t *testing.T, repo, casRoot, flags string) {
+	t.Helper()
 	result, err := NewCommandVerifier(casRoot).Verify(t.Context(), VerifyRequest{
-		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: `go test ./... -run '^TestA$'`},
+		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: `go test ` + flags + `./... -run '^TestA$'`},
 		Worktree: repo,
 	})
 	if err != nil || result.Result != domain.VerificationPass || len(result.Evidence) != 1 {
@@ -101,7 +113,7 @@ func TestVerifyFailOnBaseDeliveryNoTestsToRunIsNotPass(t *testing.T) {
 	casRoot := t.TempDir()
 
 	result, err := NewCommandVerifier(casRoot).Verify(t.Context(), VerifyRequest{
-		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: `go test ./... -run '^TestWrongName$' -v`, FailOnBase: true},
+		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: `go test -json ./... -run '^TestWrongName$'`, FailOnBase: true},
 		Worktree: repo, BaseOID: base,
 	})
 	if err != nil || result.Result != domain.VerificationInconclusive || len(result.Evidence) != 1 {

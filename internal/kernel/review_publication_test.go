@@ -359,3 +359,28 @@ func TestSameIntentReplacementNeedsFreshReview(t *testing.T) {
 	fresh := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	equal(t, "fresh review is a different run", fresh.Run.ID == review.Run.ID, false)
 }
+
+func TestRetryAtReworkCapKeepsReviewFindings(t *testing.T) {
+	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+	ctx := t.Context()
+	ff.svc.(*service).cfg.Coord = coord.New(ff.ids)
+	times := domain.WakeRules[domain.WakeReviewBlock].Times
+	d = ff.dossier(d.ID)
+	d.ReworkCount, d.Attempts = times, countedAttempts(d, times)
+	put(&ff.db.tx.dossiers, d.ID, d)
+	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+	completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
+	req := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionReject)
+	req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "synthetic review transcript")}
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+
+	ask := openAskFor(t, ff.svc, ctx, d.ID)
+	unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "retry", Reason: "Fix only this."}))(t)
+	worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	for _, want := range []string{"Approach: Reviewer requested changes:\npkg/example.go:1 is wrong", ask.Question, "Reason given with retry: Fix only this."} {
+		if !strings.Contains(worker.Brief, want) {
+			t.Errorf("retry brief lacks %q: %s", want, worker.Brief)
+		}
+	}
+}

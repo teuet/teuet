@@ -90,7 +90,20 @@ func TestHostWithItsOwnHomeWaitsForItsMember(t *testing.T) {
 	path := t.TempDir()
 	check(t, os.Symlink(bin, filepath.Join(path, "teuet")))
 	launched := filepath.Join(path, "launched")
-	check(t, os.WriteFile(filepath.Join(path, "tmux"), []byte("#!/bin/sh\nif [ \"$1\" = new-session ]; then touch \"$LAUNCHED\"; fi\n"), 0o700))
+	check(t, os.WriteFile(filepath.Join(path, "tmux"), []byte(`#!/bin/sh
+if [ "$1" = -u ]; then shift; fi
+case "$1" in
+new-session)
+    [ "$3 $4 $5 $6" = '-P -F #{pane_pid} -s' ] || exit 1
+    pane_pid=2147483647
+    printf '$0\t%s\t%s\tbash -lc "%s"\n' "$7" "$pane_pid" "${10}" > "$LAUNCHED"
+    printf '%s\n' "$pane_pid"
+    ;;
+list-panes)
+    if [ -f "$LAUNCHED" ]; then cat "$LAUNCHED"; fi
+    ;;
+esac
+`), 0o700))
 	node := host.startProcess("host", []string{"TEUET_HOME=" + other.home, "PATH=" + path + ":" + os.Getenv("PATH"), "LAUNCHED=" + launched},
 		"node", "run", "--host-l3", "--heartbeat-interval", "100ms")
 	host.watcherLog = node.logPath

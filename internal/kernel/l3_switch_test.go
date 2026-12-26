@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -171,6 +172,9 @@ func TestL3MemberSwitchFence(t *testing.T) {
 	journal := kernel.L3JournalRequest{Content: "initial", ExpectedVersion: new(0)}
 	f.call("alice", old, "l3/journal", journal, "")
 	journal.Content, journal.ExpectedVersion = "stale", new(1)
+	release := a.Request(t)
+	release.Release = true
+	require(f.svc.RequestHostL3(ctx, domain.Principal{ID: a.NodeID, Kind: domain.PrincipalNode}, release))(t)
 	beat(a.NodeID, "replacement")
 	f.pull(a, kernel.ErrStaleEpoch)
 	f.call("alice", old, "l3/journal", journal, "stale_epoch")
@@ -446,10 +450,13 @@ func TestHostRegistrationRacesSelection(t *testing.T) {
 	if register("empty", "") != 0 || f.pull(host, nil) != host.Epoch {
 		t.Fatal("late registration interrupted the selected host")
 	}
-	if register("replacement", host.Runtime) != host.Epoch+1 {
-		t.Fatal("selected replacement did not fence the previous grant")
+	_, err := f.svc.Heartbeat(t.Context(), node, kernel.HeartbeatRequest{
+		NodeID: node.ID, Instance: "replacement", Hosting: true, HostRuntime: &host.Runtime,
+	})
+	if err != kernel.ErrHostL3LeaseHeld {
+		t.Fatalf("registration against the live selection: %v", err)
 	}
-	f.pull(host, kernel.ErrStaleEpoch)
+	f.pull(host, nil)
 }
 
 func TestDesktopHeartbeatAfterQualification(t *testing.T) {
@@ -577,6 +584,10 @@ func TestHostedWorkerHeartbeats(t *testing.T) {
 	plan("")
 	host.Draining = true
 	beat(host)
+	f.pull(pull, nil) // A draining worker heartbeat cannot release a supervisor grant.
+	release := pull.Request(t)
+	release.Release = true
+	require(f.svc.RequestHostL3(ctx, node, release))(t)
 	beat(worker)
 	f.pull(pull, kernel.ErrStaleEpoch)
 	plan("stale_epoch")
@@ -636,6 +647,9 @@ func TestHostedReportFence(t *testing.T) {
 				case "expiry":
 					f.at = f.at.Add(dispatch.LeaseTTL)
 				case "instance":
+					release := host.Request(t)
+					release.Release = true
+					require(f.svc.RequestHostL3(ctx, node, release))(t)
 					beat("replacement", "", nil)
 				case "switch":
 					f.call("alice", "", "l3/switch", choice(host.Epoch, "hosted", "alpha", ""), "")
@@ -679,5 +693,162 @@ func TestHostedReportFence(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestLiveHostedLeaseSurvivesSecondRegistration(t *testing.T) {
+	f := newPlannerFixture(t)
+	ctx := t.Context()
+	node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}
+	require(f.svc.RegisterNode(ctx, alice, kernel.RegisterNodeRequest{ID: node.ID, TokenHash: api.TokenHash("node")}))(t)
+	beat := kernel.HeartbeatRequest{NodeID: node.ID, Instance: "first", Hosting: true, HostRuntime: new("alpha")}
+	require(f.svc.Heartbeat(ctx, node, beat))(t)
+	pull := kernel.HostPullForTest{NodeID: node.ID, MemberID: alice.ID, Runtime: "alpha", Instance: beat.Instance, Acquire: true, ProofHash: api.TokenHash("first")}
+	pull.Epoch, pull.Acquire = f.pull(pull, nil), false
+
+	f.at = f.at.Add(time.Minute)
+	if again := require(f.svc.Heartbeat(ctx, node, beat))(t); again.L3Epoch != pull.Epoch {
+		t.Fatalf("repeat registration changed the grant epoch to %d", again.L3Epoch)
+	}
+	if err := f.View(ctx, func(r store.Reader) error {
+		hb, err := r.NodeHeartbeat(ctx, node.ID)
+		if err == nil && !hb.HostSeenAt.Equal(f.at) {
+			t.Fatalf("repeat registration did not refresh the host heartbeat: %v", hb.HostSeenAt)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	second := beat
+	second.Instance = "second"
+	reply, registrationErr := f.svc.Heartbeat(ctx, node, second)
+	if registrationErr == nil {
+		replacement := pull
+		replacement.Instance, replacement.Acquire, replacement.Epoch, replacement.ProofHash = second.Instance, true, reply.L3Epoch, api.TokenHash("second")
+		grant, acquireErr := f.svc.RequestHostL3(ctx, node, replacement.Request(t))
+		_, renewErr := f.svc.RequestHostL3(ctx, node, pull.Request(t))
+		t.Fatalf("second registration returned epoch %d; second acquire returned epoch %d (%v); first renewal returned %v", reply.L3Epoch, grant.Epoch, acquireErr, renewErr)
+	}
+	if registrationErr != kernel.ErrHostL3LeaseHeld {
+		t.Fatal(registrationErr)
+	}
+	f.pull(pull, nil)
+
+	release := pull.Request(t)
+	release.Release = true
+	require(f.svc.RequestHostL3(ctx, node, release))(t)
+	reply = require(f.svc.Heartbeat(ctx, node, second))(t)
+	pull.Instance, pull.Acquire, pull.Epoch, pull.ProofHash = second.Instance, true, reply.L3Epoch, api.TokenHash("second")
+	if got := f.pull(pull, nil); got != reply.L3Epoch+1 {
+		t.Fatalf("takeover after orderly drain returned epoch %d", got)
+	}
+	pull.Epoch, pull.Acquire = reply.L3Epoch+1, false
+	paused := f.call("alice", "", "l3/switch", choice(pull.Epoch, "paused", "", ""), "")
+	f.pull(pull, kernel.ErrHostL3LeaseHeld)
+	second.Instance = "after-pause"
+	reply = require(f.svc.Heartbeat(ctx, node, second))(t)
+	pull.Instance, pull.Epoch, pull.Acquire = second.Instance, reply.L3Epoch, true
+	pull.ProofHash = api.TokenHash("after-pause")
+	f.pull(pull, kernel.ErrStaleEpoch)
+	if got := f.call("alice", "", "l3/status", nil, ""); got != paused {
+		t.Fatal("a restarted host changed the paused selection")
+	}
+}
+
+func TestHostedLeaseConcurrentAcquireAndReleaseFence(t *testing.T) {
+	f := newPlannerFixture(t)
+	ctx := t.Context()
+	pulls := [2]kernel.HostL3Request{}
+	for i, id := range []domain.ID{"node-a", "node-b"} {
+		require(f.svc.RegisterNode(ctx, alice, kernel.RegisterNodeRequest{ID: id, TokenHash: api.TokenHash(string(id))}))(t)
+		node := domain.Principal{ID: id, Kind: domain.PrincipalNode}
+		instance := string(id)
+		reg := require(f.svc.Heartbeat(ctx, node, kernel.HeartbeatRequest{
+			NodeID: id, Instance: instance, Hosting: true, HostRuntime: new("alpha"),
+		}))(t)
+		pulls[i] = kernel.HostL3Request{NodeID: id, MemberID: alice.ID, Runtime: "alpha",
+			Instance: instance, Acquire: true, Epoch: reg.L3Epoch, ProofHash: api.TokenHash(instance)}
+	}
+	pull := func(req kernel.HostL3Request) (domain.HostedL3Lease, error) {
+		return f.svc.RequestHostL3(ctx, domain.Principal{ID: req.NodeID, Kind: domain.PrincipalNode}, req)
+	}
+	type result struct {
+		i   int
+		err error
+	}
+	start := make(chan struct{})
+	results := make(chan result, len(pulls))
+	for i, req := range pulls {
+		go func() {
+			<-start
+			_, err := pull(req)
+			results <- result{i, err}
+		}()
+	}
+	close(start)
+	winner := -1
+	for range pulls {
+		res := <-results
+		switch res.err {
+		case nil:
+			if winner != -1 {
+				t.Fatal("two hosts acquired the lease")
+			}
+			winner = res.i
+		case kernel.ErrStaleEpoch, kernel.ErrHostL3LeaseHeld:
+		default:
+			t.Fatalf("acquisition error: %v", res.err)
+		}
+	}
+	if winner == -1 {
+		t.Fatal("no host acquired the lease")
+	}
+
+	prior := require(f.svc.L3Status(ctx, alice))(t)
+	grant := pulls[winner]
+	grant.Acquire, grant.Release, grant.Epoch = false, true, prior.Epoch
+	rejected := []kernel.HostL3Request{grant, grant, grant, grant}
+	rejected[0].NodeID = pulls[1-winner].NodeID
+	rejected[1].Instance = "other"
+	rejected[2].Epoch--
+	rejected[3].ProofHash = api.TokenHash("other")
+	cursor := func() (at int64) {
+		if err := f.View(ctx, func(r store.Reader) error {
+			at = require(r.LatestCursor(ctx))(t)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	before := cursor()
+	for _, req := range rejected {
+		if _, err := pull(req); err != kernel.ErrStaleEpoch {
+			t.Fatalf("release by stale holder: %v", err)
+		}
+	}
+	if got := require(f.svc.L3Status(ctx, alice))(t); got != prior || cursor() != before {
+		t.Fatal("a rejected release changed the lease or ledger")
+	}
+	released := require(pull(grant))(t)
+	if released.Epoch != prior.Epoch+1 || released.NodeID != "" || released.Mode != prior.Mode || released.Runtime != prior.Runtime || released.ExpiresAt != f.at {
+		t.Fatalf("released selection: %+v", released)
+	}
+	if _, err := pull(grant); err != kernel.ErrStaleEpoch {
+		t.Fatalf("replayed release: %v", err)
+	}
+	if err := f.View(ctx, func(r store.Reader) error {
+		outbox := require(r.Outbox(ctx, before, 10))(t)
+		if len(outbox) != 1 || outbox[0].Event.Kind != domain.EventHostL3Leased || outbox[0].Event.Actor.ID != grant.NodeID {
+			t.Fatalf("release outbox: %+v", outbox)
+		}
+		audit := require(r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventHostL3Leased}}))(t)
+		if !slices.ContainsFunc(audit, func(row domain.AuditRow) bool { return row.EventID == outbox[0].Event.EventID }) {
+			t.Fatal("release was not audited")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -633,6 +633,9 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 				return invalid("probe replay must identify its repository, tree and base")
 			}
 		}
+		if p.TargetCommit != "" && !domain.ValidOID(p.TargetCommit) {
+			return invalid("probe target commit is not a commit ID")
+		}
 		if p.ScopedBase != "" && (p.CheckID != domain.ScopedCheckID || !domain.ValidOID(p.ScopedBase)) {
 			return invalid("probe scoped base is not valid for the check")
 		}
@@ -734,6 +737,10 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if len(input.ReplayBasis) > 0 {
 			raw, _ := json.Marshal(input.ReplayBasis)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ReplayBasisField, After: raw})
+		}
+		if input.TargetCommit != "" {
+			raw, _ := json.Marshal(input.TargetCommit)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TargetCommitField, After: raw})
 		}
 		if input.ScopedBase != "" {
 			raw, _ := json.Marshal(input.ScopedBase)
@@ -1706,30 +1713,27 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	proving := false
 	var retryProofFrom *domain.ID
 	for _, se := range effects {
-		released, held, err := c.releaseDefectHold(d, se)
+		if !review.Matches[se.RunID] {
+			continue
+		}
+		hold, _, err := c.settleDefectHold(d, se)
 		if err != nil {
 			return d, err
 		}
-		if held && review.Matches[se.RunID] {
-			unproven, retry, question, err := c.defectHoldProof(d, se, review.Runs)
-			if err != nil {
-				return d, err
-			}
-			proving = proving || unproven
-			if retry != nil {
-				retryProofFrom = retry
-			}
-			if question != "" {
-				if d, err = c.askForHeldMerge(d, se, question); err != nil {
-					return d, err
-				}
-			}
-		}
-		if released {
+		if hold.over {
 			if d, err = c.tx.Dossier(c.ctx, d.ID); err != nil {
 				return d, err
 			}
 			return c.reconcileDelivery(d, pools)
+		}
+		proving = proving || hold.retry
+		if hold.retryFrom != nil {
+			retryProofFrom = hold.retryFrom
+		}
+		if hold.question != "" {
+			if d, err = c.askForHeldMerge(d, se, hold.question); err != nil {
+				return d, err
+			}
 		}
 	}
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
@@ -1833,19 +1837,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 			return (check.Kind == domain.CheckMutation && !beforeMerge) ||
 				(check.Required && (check.Kind == domain.CheckProbe || check.Kind == ""))
 		}) {
-			eligible := matches
-			sameTree := false
-			if beforeMerge {
-				publishedRuns, same, err := publishedProbeBasis(c.ctx, c.tx, d)
-				if err != nil {
-					return d, err
-				}
-				sameTree = same && review.RetainedFrom == ""
-				if !sameTree {
-					eligible = publishedRuns
-				}
-			}
-			verified, err := dispatch.RequiredCommandChecksPass(c.ctx, c.tx, d, eligible, beforeMerge && !sameTree)
+			verified, sameTree, err := publishedChecksPass(c.ctx, c.tx, d, review)
 			if err != nil {
 				return d, err
 			}

@@ -1,11 +1,13 @@
 package plugin
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
 )
@@ -48,6 +50,32 @@ func readCounter(t *testing.T, path string) int {
 		t.Fatal(err)
 	}
 	return len(strings.Split(strings.TrimRight(string(data), "\n"), "\n"))
+}
+
+func TestLegacyJSONProbePassIsNotReused(t *testing.T) {
+	const spec = "go test -json -run '^TestRenamed$' ./..."
+	casRoot := t.TempDir()
+	tree := probeTreeSHA(t.Context(), setupReuseRepo(t), "HEAD")
+	if tree == "" {
+		t.Fatal("missing fixture tree")
+	}
+	dir := filepath.Join(casRoot, "probe-cache")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := json.Marshal(probeCacheEntry{
+		Result: domain.VerificationPass, Artifact: domain.Artifact{SHA256: domain.Hash(tree)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, key := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, []byte(tree+"\x00"+spec))
+	if err := os.WriteFile(filepath.Join(dir, string(key)), entry, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, reused := reusedProbeResult(casRoot, tree, spec, false); reused {
+		t.Fatal("reused legacy JSON probe pass")
+	}
 }
 
 // TestProbeResultReusedForSameTreeAndCommand proves a probe result keyed by (tree

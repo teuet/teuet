@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/teuet/teuet/internal/audit"
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/store"
@@ -86,6 +87,9 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) 
 		return w, err
 	}
 	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.krs, w.effects, holds, w.open)
+	if w.waits, err = overlayRoutingWaits(ctx, r, w.dossiers, w.waits, w.runs, asOf); err != nil {
+		return w, err
+	}
 	if err = markCapabilityWaits(ctx, r, w.waits, w.byID); err != nil {
 		return w, err
 	}
@@ -186,7 +190,8 @@ func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 	}
 	for _, g := range groups {
 		for _, a := range g.Alerts {
-			if strings.HasPrefix(a.RootCauseKey, metrics.SupervisorTokensRoot) {
+			if strings.HasPrefix(a.RootCauseKey, metrics.SupervisorTokensRoot) ||
+				dispatch.RoutingRuleBlock(a.Message) {
 				continue // the item's line carries it as a note
 			}
 			line := entry(a.ID, "alert", "look", cmp.Or(a.Message, string(a.Kind)), a.OpenedAt, a.DossierIDs...)
@@ -259,6 +264,9 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 	queued := slices.ContainsFunc(f.runs, func(r domain.Run) bool { return r.EndedAt == nil && r.LeaseEpoch == 0 })
 
 	switch on := line.WaitingOn; {
+	case wait.Detail != nil && dispatch.RoutingRuleBlock(wait.Detail.Token):
+		line.Group, line.Why, line.Next = domain.StatusNeedsYou, "waiting", ""
+		line.Reason, line.ReasonUnavailable, line.Evidence = wait.Detail.Token, "", ""
 	case on == domain.WaitHuman && d.State == domain.DossierDelivered:
 		line.Group, line.Why, line.Next = domain.StatusNeedsYou, "decision", "approve"
 	case on == domain.WaitHuman || on == domain.WaitL3:
@@ -345,10 +353,18 @@ func explainStep(line *domain.StatusLine, d domain.Dossier, step domain.Pipeline
 	switch step.Stage {
 	case domain.StageVerify:
 		var failed []domain.ProbeResult
+		older := false
 		for _, p := range f.probes {
 			if p.RunID == step.RunID && p.Result != domain.VerificationPass {
+				if d.Delivery == nil || p.DeliverySHA256 != d.Delivery.ArtifactSHA256 || p.IntentRev != d.Intent.Rev {
+					older = true
+					continue
+				}
 				failed = append(failed, p)
 			}
+		}
+		if len(failed) == 0 && older {
+			return false
 		}
 		if len(failed) > 0 {
 			first := slices.MinFunc(failed, func(a, b domain.ProbeResult) int { return cmp.Compare(a.CheckID, b.CheckID) })

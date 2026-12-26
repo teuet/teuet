@@ -27,25 +27,22 @@ func (f *ruleTestFixture) probe(runtime, vendor string) {
 func (f *ruleTestFixture) superviseWith(member domain.ID, mode string, runtime string) context.Context {
 	f.t.Helper()
 	ctx, proof := f.t.Context(), domain.SHA256Hex([]byte("session"))
-	var epoch int64
-	host := HostingForTest(f.t, "host")
-	host.NodeID = f.node.ID
-	if mode == domain.L3Hosted {
-		unwrap(f.svc.Heartbeat(ctx, f.node, host))(f.t)
+	person := domain.Principal{ID: member, Kind: domain.PrincipalHuman}
+	prior := unwrap(f.svc.L3Status(ctx, person))(f.t)
+	switchReq := L3SwitchRequest{ExpectedEpoch: &prior.Epoch, Mode: mode, Runtime: runtime}
+	if mode == domain.L3Manual {
+		switchReq.ProofHash = proof
 	}
-	check(f.t, f.db.Update(ctx, func(tx store.Tx) error {
-		c := command{s: f.svc.(*service), ctx: ctx, tx: tx, actor: f.owner, at: f.clock.at}
-		prior, err := l3Lease(ctx, tx, member)
-		if err != nil {
-			return err
-		}
-		epoch = prior.Epoch + 1
-		_, err = c.saveL3(prior, domain.HostedL3Lease{
-			MemberID: member, Mode: mode, Runtime: runtime, Epoch: epoch, ProofHash: proof, NodeID: f.node.ID, Instance: host.Instance,
-		})
-		return err
-	}))
-	return WithL3Session(ctx, epoch, proof)
+	lease := unwrap(f.svc.SwitchL3(ctx, person, switchReq))(f.t)
+	if mode == domain.L3Hosted {
+		host := HeartbeatRequest{NodeID: f.node.ID, Instance: "host", Hosting: true, HostRuntime: &runtime}
+		registered := unwrap(f.svc.Heartbeat(ctx, f.node, host))(f.t)
+		lease = unwrap(f.svc.RequestHostL3(ctx, f.node, HostL3Request{
+			Acquire: true, NodeID: host.NodeID, MemberID: member, Runtime: runtime,
+			Instance: host.Instance, Epoch: registered.L3Epoch, ProofHash: proof,
+		}))(f.t)
+	}
+	return WithL3Session(ctx, lease.Epoch, proof)
 }
 
 // promote writes diff into the policy pack as the owner.

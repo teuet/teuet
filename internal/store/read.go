@@ -382,6 +382,10 @@ func scanSteer(row scanner) (domain.Steer, error) {
 	return d, err
 }
 
+func (r *ledgerReader) Steer(ctx context.Context, id domain.ID) (domain.Steer, error) {
+	return readOne(ctx, r.tx, scanSteer, "SELECT "+steerColumns+" FROM steers WHERE id = ?", id)
+}
+
 func (r *ledgerReader) Steers(ctx context.Context, dossier domain.ID) ([]domain.Steer, error) {
 	return readList(ctx, r.tx, scanSteer, "SELECT "+steerColumns+" FROM steers WHERE dossier_id = ? ORDER BY created_at, id", dossier)
 }
@@ -470,6 +474,10 @@ func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
 	if filter.DossierID != nil {
 		predicate += " AND dossier_id = ?"
 		args = append(args, *filter.DossierID)
+	}
+	if len(filter.DossierIDs) > 0 {
+		predicate += " AND dossier_id IN (SELECT trim(value, '\"') FROM json_each(?, '$'))"
+		args = append(args, jsonArray(filter.DossierIDs))
 	}
 	if len(filter.Kinds) > 0 {
 		predicate += " AND kind IN (" + placeholders(len(filter.Kinds)) + ")"

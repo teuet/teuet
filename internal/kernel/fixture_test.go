@@ -13,6 +13,7 @@ import (
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/reference"
 )
 
 var owner = domain.Principal{ID: "owner", Kind: domain.PrincipalHuman}
@@ -560,6 +561,15 @@ func (tx *testTx) Asks(_ context.Context, dossier *domain.ID) ([]domain.Ask, err
 	}), nil
 }
 
+func (tx *testTx) Steer(_ context.Context, id domain.ID) (domain.Steer, error) {
+	for _, s := range tx.steers {
+		if s.ID == id {
+			return s, nil
+		}
+	}
+	return domain.Steer{}, store.ErrNotFound
+}
+
 func (tx *testTx) PendingLiveMessages(_ context.Context, dossier domain.ID) ([]domain.Steer, error) {
 	var out []domain.Steer
 	for _, s := range tx.steers {
@@ -617,6 +627,7 @@ func (tx *testTx) Audit(_ context.Context, f store.AuditFilter) ([]domain.AuditR
 	}
 	return slices.DeleteFunc(slices.Clone(tx.events), func(ev domain.AuditRow) bool {
 		return (f.EntityID != nil && *f.EntityID != ev.EntityID) || (f.DossierID != nil && !sameOptional(f.DossierID, ev.DossierID)) ||
+			(len(f.DossierIDs) > 0 && (ev.DossierID == nil || !slices.Contains(f.DossierIDs, *ev.DossierID))) ||
 			(len(f.Kinds) != 0 && !slices.Contains(f.Kinds, ev.Kind)) ||
 			(f.AfterRev != nil && (ev.DossierRev == nil || *ev.DossierRev <= *f.AfterRev)) ||
 			(f.ThroughRev != nil && (ev.DossierRev == nil || *ev.DossierRev > *f.ThroughRev)) ||
@@ -791,6 +802,16 @@ func (tx *testTx) Pools(_ context.Context, nodeID *domain.ID) ([]domain.PoolSnap
 func (tx *testTx) PathClaims(_ context.Context, repoID *domain.ID) ([]domain.PathClaim, error) {
 	rows := ordered(tx.pathClaims)
 	return slices.DeleteFunc(rows, func(c domain.PathClaim) bool { return repoID != nil && c.RepoID != *repoID }), nil
+}
+
+func (tx *testTx) ActivePathClaims(ctx context.Context) ([]domain.PathClaim, error) {
+	rows, err := tx.PathClaims(ctx, nil)
+	return slices.DeleteFunc(rows, func(c domain.PathClaim) bool { return c.ReleasedAt != nil }), err
+}
+
+func (tx *testTx) DossierPathClaims(ctx context.Context, id domain.ID) ([]domain.PathClaim, error) {
+	rows, err := tx.PathClaims(ctx, nil)
+	return slices.DeleteFunc(rows, func(c domain.PathClaim) bool { return c.DossierID != id }), err
 }
 
 func (tx *testTx) SideEffect(_ context.Context, opID domain.Hash) (domain.SideEffect, error) {
@@ -1241,4 +1262,18 @@ func (tx *testTx) SetRunLimit(ctx context.Context, scope domain.ID, limit *domai
 		put(&tx.limits, scope, *limit)
 	}
 	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) RecallDossiers(ctx context.Context, terms []string, limit int) ([]domain.Dossier, error) {
+	rows, err := tx.Dossiers(ctx)
+	return reference.RecallDossiers(rows, terms, limit), err
+}
+
+func (tx *testTx) RecallChanges(ctx context.Context, after time.Time, except domain.ID, files []string, limit int) ([]domain.AuditRow, error) {
+	rows, err := tx.Dossiers(ctx)
+	return reference.RecallChanges(rows, tx.events, after, except, files, limit), err
+}
+
+func (tx *testTx) ReferenceDecisions(_ context.Context, items, upstream, krs []domain.ID, limit int) ([]domain.Steer, error) {
+	return reference.ReferenceDecisions(tx.dossiers, tx.steers, items, upstream, krs, limit), nil
 }

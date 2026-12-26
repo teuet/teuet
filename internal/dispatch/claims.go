@@ -91,7 +91,7 @@ func MergeRunIDs(runs []domain.Run) map[domain.ID]bool {
 // known changed paths claims exactly those instead: the delivery touches nothing else, however
 // broad the hint has grown. Claims held by merge runs (mergeRunIDs) are never inherited: a rework
 // claim starts from the hint again, not from what an earlier merge happened to deliver.
-func predictedPaths(dossierID domain.ID, target domain.RepoTarget, allClaims []domain.PathClaim, changed []string, mergeRunIDs map[domain.ID]bool) []string {
+func predictedPaths(target domain.RepoTarget, priorClaims []domain.PathClaim, changed []string, mergeRunIDs map[domain.ID]bool) []string {
 	if len(changed) > 0 {
 		return normalizePaths(changed)
 	}
@@ -100,8 +100,8 @@ func predictedPaths(dossierID domain.ID, target domain.RepoTarget, allClaims []d
 		return []string{}
 	}
 	combined := hint
-	for _, c := range allClaims {
-		if c.DossierID != dossierID || c.RepoID != target.RepoID || mergeRunIDs[c.RunID] {
+	for _, c := range priorClaims {
+		if c.RepoID != target.RepoID || mergeRunIDs[c.RunID] {
 			continue
 		}
 		// Historical whole-repository claims keep the current hint.

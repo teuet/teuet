@@ -3,100 +3,165 @@ package dispatch
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
 )
 
-// countingTx wraps a *fakeTx and counts every row Runs, ActiveRuns, Dossiers, and
-// ActiveDossiers hand back, so a test can pin how much of the ledger scheduler.Pull
-// actually reads per call, independent of how big the team's terminal history is.
+// countingTx counts list reads of runs, dossiers, and claims during a lease.
 type countingTx struct {
 	*fakeTx
-	rows *int
+	reads *ledgerReads
 }
 
 func (c countingTx) Runs(ctx context.Context, dossier *domain.ID) ([]domain.Run, error) {
 	rs, err := c.fakeTx.Runs(ctx, dossier)
-	*c.rows += len(rs)
+	c.reads.add(len(rs))
 	return rs, err
 }
 
 func (c countingTx) ActiveRuns(ctx context.Context) ([]domain.Run, error) {
 	rs, err := c.fakeTx.ActiveRuns(ctx)
-	*c.rows += len(rs)
+	c.reads.add(len(rs))
 	return rs, err
 }
 
 func (c countingTx) Dossiers(ctx context.Context) ([]domain.Dossier, error) {
 	ds, err := c.fakeTx.Dossiers(ctx)
-	*c.rows += len(ds)
+	c.reads.add(len(ds))
 	return ds, err
 }
 
 func (c countingTx) ActiveDossiers(ctx context.Context) ([]domain.Dossier, error) {
 	ds, err := c.fakeTx.ActiveDossiers(ctx)
-	*c.rows += len(ds)
+	c.reads.add(len(ds))
 	return ds, err
 }
 
-// TestPullReadsOnlyLiveRuns pins scheduler.Pull to reading O(live) rows, not the
-// ledger's full terminal history (SPEC §4.3): with 1,000 already-ended runs sitting
-// in the ledger (none belonging to the dossier being pulled) and 2 runs actually
-// queued, Pull must read a small, bounded number of rows regardless of how large the
-// team's terminal history has grown.
+type ledgerReads struct {
+	rows, queries int
+}
+
+func (r *ledgerReads) add(rows int) {
+	r.rows += rows
+	r.queries++
+}
+
+func (c countingTx) PathClaims(ctx context.Context, repo *domain.ID) ([]domain.PathClaim, error) {
+	claims, err := c.fakeTx.PathClaims(ctx, repo)
+	c.reads.add(len(claims))
+	return claims, err
+}
+
+func (c countingTx) ActivePathClaims(ctx context.Context) ([]domain.PathClaim, error) {
+	claims, err := c.fakeTx.ActivePathClaims(ctx)
+	c.reads.add(len(claims))
+	return claims, err
+}
+
+func (c countingTx) DossierPathClaims(ctx context.Context, id domain.ID) ([]domain.PathClaim, error) {
+	claims, err := c.fakeTx.DossierPathClaims(ctx, id)
+	c.reads.add(len(claims))
+	return claims, err
+}
+
+func (c countingTx) Audit(ctx context.Context, filter store.AuditFilter) ([]domain.AuditRow, error) {
+	rows, err := c.fakeTx.Audit(ctx, filter)
+	c.reads.add(len(rows))
+	return rows, err
+}
+
+func (c countingTx) RecallDossiers(ctx context.Context, terms []string, limit int) ([]domain.Dossier, error) {
+	rows, err := c.fakeTx.RecallDossiers(ctx, terms, limit)
+	c.reads.add(len(rows))
+	return rows, err
+}
+
+func (c countingTx) RecallChanges(ctx context.Context, after time.Time, except domain.ID, files []string, limit int) ([]domain.AuditRow, error) {
+	rows, err := c.fakeTx.RecallChanges(ctx, after, except, files, limit)
+	c.reads.add(len(rows))
+	return rows, err
+}
+
+func (c countingTx) AllSteers(ctx context.Context) ([]domain.Steer, error) {
+	rows, err := c.fakeTx.AllSteers(ctx)
+	c.reads.add(len(rows))
+	return rows, err
+}
+
+func (c countingTx) ReferenceDecisions(ctx context.Context, items, upstream, krs []domain.ID, limit int) ([]domain.Steer, error) {
+	rows, err := c.fakeTx.ReferenceDecisions(ctx, items, upstream, krs, limit)
+	c.reads.add(len(rows))
+	return rows, err
+}
+
 func TestPullReadsOnlyLiveRuns(t *testing.T) {
-	ctx := context.Background()
+	small := pullLedgerReads(t, 100)
+	large := pullLedgerReads(t, 10_000)
+	t.Logf("100 finished runs: %+v; 10,000 finished runs: %+v", small, large)
+	if large != small || large.rows > 60 {
+		t.Fatal("lease reads grew with finished history")
+	}
+}
+
+func pullLedgerReads(t *testing.T, finished int) ledgerReads {
+	t.Helper()
+	ctx := t.Context()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	tx, dos, node, pool := seedBasicFixture(now)
-
-	// 1,000 ended runs, dossier-less, standing in for the team's accumulated terminal
-	// history (SPEC §4.3's "thousands of terminal rows"). None are queued or leased,
-	// and none belong to the dossier under test, so a live-only read must skip them all.
+	const conclusion = "internal/dispatch/cache.go keeps the path bounded"
+	const decision = "Retain prior worker paths"
+	recalled := dos
+	recalled.ID, recalled.State = "a-recalled", domain.DossierConfirmed
+	recalled.Attempts = []domain.Attempt{{Approach: "Learned: " + conclusion}}
+	tx.dossiers[recalled.ID] = recalled
+	tx.steers = append(tx.steers, referenceSteer("local-decision", dos.ID, decision, 1))
+	mergeItem := dos
+	mergeItem.ID = "merge-item"
+	tx.dossiers[mergeItem.ID] = mergeItem
+	// A queued merge makes Pull check for active repository owners before leasing the worker.
+	tx.runs["queued-merge"] = domain.Run{
+		ID: "queued-merge", DossierID: &mergeItem.ID, Role: domain.RunMerge,
+		IntentRev: mergeItem.Intent.Rev, QueuedAt: now,
+	}
 	ended := now.Add(-time.Hour)
 	outcome := domain.RunSucceeded
-	for i := range 1000 {
-		id := domain.ID(fmt.Sprintf("hist-%04d", i))
+	for i := range finished {
+		id := domain.ID(fmt.Sprintf("hist-%05d", i))
+		closed := dos
+		closed.ID, closed.State, closed.KRID = id, domain.DossierConfirmed, "other-kr"
+		closed.Attempts = []domain.Attempt{{Approach: "Learned: internal/dispatch/cache.go is generated"}}
+		tx.dossiers[id] = closed
+		tx.audit = append(tx.audit, domain.AuditRow{Kind: domain.EventRunCompleted, DossierID: &closed.ID})
+		tx.steers = append(tx.steers, referenceSteer(id, id, "Keep generated files", 1))
 		tx.runs[id] = domain.Run{
-			ID: id, Role: domain.RunWorker, Runtime: "codex", NodeID: "node-1", LeaseEpoch: 1,
-			IntentRev: 1, QueuedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &outcome,
+			ID: id, DossierID: &closed.ID, Role: domain.RunWorker, Runtime: "codex", NodeID: node.ID,
+			LeaseEpoch: 1, IntentRev: 1, QueuedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &outcome,
 			RouterStateVer: RouterStateVer, PolicyPackVer: PolicyPackVer,
 		}
+		tx.claims[id] = domain.PathClaim{
+			ID: id, DossierID: id, RepoID: "repo-1", RunID: id, ClaimedAt: ended.Add(-time.Minute), ReleasedAt: &ended,
+		}
 	}
-
 	s := New(&seqIDs{prefix: "lr"})
-	res, err := s.Enqueue(ctx, tx, EnqueueRequest{DossierID: dos.ID, Role: domain.RunWorker, Pools: []domain.PoolSnapshot{pool}, Now: now})
+	pools := []domain.PoolSnapshot{pool}
+	res, err := s.Enqueue(ctx, tx, EnqueueRequest{DossierID: dos.ID, Role: domain.RunWorker, Pools: pools, Now: now})
 	if err != nil || !res.Queued {
-		t.Fatalf("seed Enqueue failed: err=%v res=%+v", err, res)
+		t.Fatalf("Enqueue: err=%v result=%+v", err, res)
 	}
-	// A second queued run for a different dossier, seeded directly rather than through
-	// Enqueue, since only one active worker run is allowed per dossier/intent revision.
-	dos2 := dos
-	dos2.ID = "dos-2"
-	tx.dossiers[dos2.ID] = dos2
-	second := domain.Run{
-		ID: "lr-0002", DossierID: &dos2.ID, Role: domain.RunWorker, Runtime: "codex",
-		IntentRev: dos2.Intent.Rev, QueuedAt: now, RouterStateVer: RouterStateVer, PolicyPackVer: PolicyPackVer,
-	}
-	tx.runs[second.ID] = second
 
-	var rows int
-	wrapped := countingTx{fakeTx: tx, rows: &rows}
-	pull, err := s.Pull(ctx, wrapped, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
-	if err != nil {
-		t.Fatalf("Pull error: %v", err)
+	var reads ledgerReads
+	pull, err := s.Pull(ctx, countingTx{tx, &reads}, PullRequest{NodeID: node.ID, Pools: pools, Now: now})
+	if err != nil || !pull.Leased || pull.Run.ID != res.Run.ID || len(pull.PathClaims) != 1 {
+		t.Fatalf("Pull: err=%v result=%+v", err, pull)
 	}
-	if !pull.Leased {
-		t.Fatalf("Pull did not lease from a queue of 2, want a lease")
+	if !strings.Contains(pull.Reference.Text, conclusion) || !strings.Contains(pull.Reference.Text, decision) {
+		t.Fatalf("missing recalled conclusion or decision: %s", pull.Reference.Text)
 	}
-	const liveBound = 20 // generous headroom over the handful of live/targeted rows this call needs
-	if rows >= 1000 {
-		t.Fatalf("Pull read %d rows, scanned the terminal history (SPEC §4.3 wants O(live))", rows)
-	}
-	if rows > liveBound {
-		t.Fatalf("Pull read %d rows, want <= %d (O(live), not O(ledger history))", rows, liveBound)
-	}
+	return reads
 }
 
 // TestPullLeasesSameRunAsBefore guards the live-reads refactor: on a fixture mixing
@@ -171,10 +236,10 @@ func TestQuietPullWith200WaitingItems(t *testing.T) {
 		f.queue(domain.ID(fmt.Sprint(i)))
 	}
 	f.tx.limits = []domain.RunLimit{{Scope: f.d.KRID, Max: 0}}
-	rows := 0
-	result, err := f.s.Pull(t.Context(), countingTx{f.tx, &rows}, PullRequest{NodeID: "bob", Now: f.now})
+	var reads ledgerReads
+	result, err := f.s.Pull(t.Context(), countingTx{f.tx, &reads}, PullRequest{NodeID: "bob", Now: f.now})
 	// One active queue, one live item set (including the fixture), one history per item.
-	if err != nil || result.Leased || rows > 601 {
-		t.Fatalf("quiet pull: leased=%v, rows=%d, err=%v", result.Leased, rows, err)
+	if err != nil || result.Leased || reads.rows > 601 {
+		t.Fatalf("quiet pull: leased=%v, rows=%d, err=%v", result.Leased, reads.rows, err)
 	}
 }

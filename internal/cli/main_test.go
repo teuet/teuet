@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/teuet/teuet/internal/nodeagent"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // TestMain pins a restrictive umask for the whole package. The ledger home must be exactly
@@ -35,6 +36,7 @@ func TestMain(m *testing.M) {
 	nodeagent.CurrentMachine = func() nodeagent.Machine { // whatever the host is doing
 		return nodeagent.Machine{Cores: 16, MemoryTotal: 64 << 30, MemoryAvailable: 60 << 30}
 	}
+	testcmd.IsolateGitConfig()
 	setTestUmask()
 	for _, key := range []string{"TEUET_L3_SESSION", "TEUET_HOME", "TEUET_HOST_L3_MEMBER"} {
 		if err := os.Unsetenv(key); err != nil {

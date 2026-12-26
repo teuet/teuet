@@ -24,7 +24,8 @@ func TestProtectedRefRecoversInterruptedCheckout(t *testing.T) {
 	}
 	root := initRepo(t)
 	base := commitFile(t, root, "f", "before", "base")
-	tip := branchFrom(t, root, "main", "fleet/delivery", "f", "after", "delivery")
+	branchFrom(t, root, "main", "fleet/delivery", "f", "after", "delivery")
+	tip := commitFile(t, root, "settings", "tracked", "add settings")
 	if _, err := RunGit(t.Context(), root, "checkout", "main"); err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +59,26 @@ func TestProtectedRefRecoversInterruptedCheckout(t *testing.T) {
 	}
 	if file, err := os.ReadFile(filepath.Join(root, "f")); err != nil || string(file) != "before" {
 		t.Fatalf("checkout updated before read-tree: %q, %v", file, err)
+	}
+	excludes := filepath.Join(root, ".git", "info", "exclude")
+	if err := os.MkdirAll(filepath.Dir(excludes), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(excludes, []byte("/settings\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(root, "settings")
+	if err := os.WriteFile(local, []byte("local edits"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateProtectedRef(t.Context(), root, target, base, tip, op, nil, func() error { return nil }); !errors.Is(err, ErrDirtyCheckout) {
+		t.Fatalf("retry with ignored obstruction: %v", err)
+	}
+	if content, err := os.ReadFile(local); err != nil || string(content) != "local edits" {
+		t.Fatalf("local file = %q, err = %v, want local edits", content, err)
+	}
+	if err := os.Remove(local); err != nil {
+		t.Fatal(err)
 	}
 	if err := UpdateProtectedRef(t.Context(), root, target, base, tip, op, nil, func() error { return nil }); err != nil {
 		t.Fatalf("retry after interruption: %v", err)
@@ -159,6 +180,65 @@ func TestProtectRepositoryPreservesForeignPermitHook(t *testing.T) {
 			op := domain.SideEffectOpID("foreign", 1, domain.ActionMerge, target)
 			if err := UpdateProtectedRef(t.Context(), root, target, base, tip, op, nil, func() error { return nil }); !errors.Is(err, ErrPushRejected) {
 				t.Fatalf("foreign policy was bypassed: %v", err)
+			}
+		})
+	}
+}
+
+func TestProtectedRefPreservesIgnoredLocalFiles(t *testing.T) {
+	for _, tt := range []struct {
+		name, local, delivered string
+		reject                 bool
+	}{
+		{"same path", "settings", "settings", true},
+		{"file in the way", "settings", "settings/default", true},
+		{"directory in the way", "settings/local", "settings", true},
+		{"unrelated", "settings-local", "settings", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const target = "refs/heads/main"
+			ctx := t.Context()
+			root := initRepo(t)
+			base := commitFile(t, root, "README", "base", "base")
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(root, tt.delivered)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			tip := branchFrom(t, root, "main", "fleet/delivery", tt.delivered, "tracked", "delivery")
+			excludes := filepath.Join(root, ".git", "local-excludes")
+			if _, err := RunGit(ctx, root, "checkout", "main"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RunGit(ctx, root, "config", "core.excludesFile", excludes); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(excludes, []byte("/"+tt.local+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			local := filepath.Join(root, tt.local)
+			if err := os.MkdirAll(filepath.Dir(local), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(local, []byte("local edits"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			op := domain.SideEffectOpID("ignored-file", 1, domain.ActionMerge, target)
+			err := UpdateProtectedRef(ctx, root, target, base, tip, op, nil, func() error { return nil })
+			if tt.reject && !errors.Is(err, ErrPushRejected) || !tt.reject && err != nil {
+				t.Errorf("publication error = %v, want rejection = %t", err, tt.reject)
+			}
+			wantRef, wantMarker := tip, tip
+			if tt.reject {
+				wantRef, wantMarker = base, ""
+			}
+			if got := rev(t, root, target); got != wantRef {
+				t.Errorf("branch = %s, want %s", got, wantRef)
+			}
+			if marker, err := ReadOperation(ctx, root, op); err != nil || marker != wantMarker {
+				t.Errorf("operation marker = %q, err = %v, want %q", marker, err, wantMarker)
+			}
+			if content, err := os.ReadFile(local); err != nil || string(content) != "local edits" {
+				t.Errorf("local file = %q, err = %v, want local edits", content, err)
 			}
 		})
 	}

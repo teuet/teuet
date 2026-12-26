@@ -32,6 +32,7 @@ func TestClaudeStreamParsesRealCapture(t *testing.T) {
 
 	var gotOutput string
 	var gotTokens *int64
+	var peakTokens int64
 	var measured *plugin.Usage
 	var gotCost *float64
 	err := adapter.Start(context.Background(), plugin.StartRequest{CWD: dir}, func(ev plugin.Event) error {
@@ -41,6 +42,7 @@ func TestClaudeStreamParsesRealCapture(t *testing.T) {
 		if ev.Usage != nil {
 			if ev.Usage.Tokens != nil {
 				gotTokens = ev.Usage.Tokens
+				peakTokens = max(peakTokens, *gotTokens)
 				measured = ev.Usage
 			}
 			if ev.Usage.Cost != nil {
@@ -60,11 +62,39 @@ func TestClaudeStreamParsesRealCapture(t *testing.T) {
 	if gotTokens == nil || *gotTokens != 39110 {
 		t.Errorf("Tokens = %v, want 39110", gotTokens)
 	}
+	if peakTokens != 39110 {
+		t.Errorf("peak tokens = %d, want 39110", peakTokens)
+	}
 	if measured == nil || measured.Input == nil || *measured.Input != 27249 || measured.CacheRead == nil || *measured.CacheRead != 11843 || measured.Output == nil || *measured.Output != 18 {
 		t.Fatalf("token parts = %+v", measured)
 	}
 	if gotCost == nil || *gotCost != 0.2208414 {
 		t.Errorf("Cost = %v, want 0.2208414", gotCost)
+	}
+}
+
+func TestClaudeRevisedMessageUsageBeforeFirstWrite(t *testing.T) {
+	const stream = `{"type":"assistant","message":{"id":"one","usage":{"input_tokens":10,"output_tokens":2},"content":[{"type":"thinking"}]}}
+{"type":"assistant","message":{"usage":{"input_tokens":3,"output_tokens":1}}}
+{"type":"assistant","message":{"id":"one","usage":{"input_tokens":10,"output_tokens":4},"content":[{"type":"tool_use","name":"Write"}]}}
+`
+	dir := t.TempDir()
+	bin := writeScript(t, dir, "claude", "#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n"+stream+"EOF\n")
+	adapter := &claudeAdapter{binary: bin, newID: func() string { return "test-session" }}
+
+	var got *plugin.Usage
+	if err := adapter.Start(t.Context(), plugin.StartRequest{CWD: dir}, func(ev plugin.Event) error {
+		if ev.Usage != nil {
+			got = ev.Usage
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.Tokens == nil || *got.Tokens != 18 ||
+		got.Input == nil || *got.Input != 13 || got.Output == nil || *got.Output != 5 ||
+		got.BeforeFirstWrite == nil || *got.BeforeFirstWrite != 18 {
+		t.Fatalf("usage = %+v, want 18 tokens (13 input, 5 output) before first write", got)
 	}
 }
 

@@ -31,10 +31,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: sh scripts/macos-gate.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
-      - name: Windows node job completed or had no machine
+      - name: Windows node parts passed or had no machine
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: sh scripts/macos-gate.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" windows Windows
+        run: sh scripts/macos-gate.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" 'windows / native ' Windows 5
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod

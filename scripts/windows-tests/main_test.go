@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -29,6 +30,8 @@ func TestWindowsPackageGate(t *testing.T) {
 		{"remove passing exception", "pass", child, 0, 5, 4, 1, pkg + " " + child + " passed. Remove " + exceptionFile + ":2."},
 		{"panic even with failing tests listed", "panic", child + " TestStops", 1, 4, 0, 1, early},
 		{"exit after listed failure", "exit", child, 1, 4, 0, 1, early},
+		{"time limit", "timeout", "", 1, 4, 0, 1, pkg + " TestFailed failed\n" +
+			pkg + " ended early (time limit: 20m0s, running TestParent, TestParent/child). Subsequent tests may not have run."},
 		{"test build failed", "build", "", 1, 0, 0, 0, pkg + ": build failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -60,7 +63,35 @@ func TestWindowsPackageGate(t *testing.T) {
 			if !strings.Contains(summary.String(), wantCounts) {
 				t.Errorf("summary = %q, want %q", summary.String(), wantCounts)
 			}
+			if tc.skipped > 0 && !strings.Contains(summary.String(), pkg+" TestSkipped skipped") {
+				t.Errorf("summary omitted skipped test: %s", summary.String())
+			}
 		})
+	}
+}
+
+func TestWindowsPartPattern(t *testing.T) {
+	const list = "TestThird\r\nExample_worker\r\nFuzzParser\r\nTestFirst\r\nTestThird\r\nBenchmarkOnly\r\nok  \texample.invalid/worker\t0.010s"
+	for _, input := range []string{list, "TestNew\r\n" + list} {
+		for _, name := range []string{"TestFirst", "TestThird", "Example_worker", "FuzzParser", "TestNew", "BenchmarkOnly", "TestFirstExtra"} {
+			matches := 0
+			for part := 1; part <= 4; part++ {
+				pattern := partPattern(input, part, 4)
+				if pattern == "" {
+					t.Fatalf("part %d is empty", part)
+				}
+				if regexp.MustCompile(pattern).MatchString(name) {
+					matches++
+				}
+			}
+			want := 0
+			if strings.Contains("\n"+input, "\n"+name+"\r\n") && name != "BenchmarkOnly" {
+				want = 1
+			}
+			if matches != want {
+				t.Errorf("%s belongs to %d parts, want %d", name, matches, want)
+			}
+		}
 	}
 }
 

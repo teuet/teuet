@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 const ownProgramBrief = `{"cursor":7}`
@@ -21,6 +22,7 @@ const ownProgramBrief = `{"cursor":7}`
 // this, a command of the host would run the whole suite again.
 func TestMain(m *testing.M) {
 	if len(os.Args) == 1 || strings.HasPrefix(os.Args[1], "-test.") {
+		testcmd.IsolateGitConfig()
 		code := m.Run()
 		_ = os.RemoveAll(fakePublisherDir)
 		os.Exit(code)

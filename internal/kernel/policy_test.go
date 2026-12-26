@@ -303,19 +303,22 @@ func TestBreakerKeepsRepositoriesApart(t *testing.T) {
 func TestBreakerAsksForChecksOnTheMergedTree(t *testing.T) {
 	const commit = "0123456789012345678901234567890123456789"
 	for _, tc := range []struct {
-		name   string
-		commit string
-		tree   string
-		leased time.Duration // after the faulty code landed
-		want   domain.DispositionKind
+		name         string
+		commit       string
+		tree         string
+		leased       time.Duration // after the faulty code landed
+		laterFailure bool
+		want         domain.DispositionKind
 	}{
-		{"on the worker's own commit", "", "", time.Minute, domain.DispositionHold},
-		{"on a commit without the tree", commit, "", time.Minute, domain.DispositionHold},
-		{"before the faulty code landed", commit, commit, -time.Minute, domain.DispositionHold},
-		{"on the merged tree", commit, commit, time.Minute, domain.DispositionProceed},
+		{"on the worker's own commit", "", "", time.Minute, false, domain.DispositionHold},
+		{"on a commit without the tree", commit, "", time.Minute, false, domain.DispositionHold},
+		{"before the faulty code landed", commit, commit, -time.Minute, false, domain.DispositionHold},
+		{"on the merged tree", commit, commit, time.Minute, false, domain.DispositionProceed},
+		{"a later failure on this delivery", commit, commit, time.Minute, true, domain.DispositionHold},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff := newFleetFixture(t)
+			ff.db.tx.repositories = []domain.Repository{{ID: "repo-1"}}
 			defect, d := ff.create(), ff.create()
 			target := []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/a"}}}
 			defect.RepoTargets, d.RepoTargets = target, target
@@ -327,7 +330,7 @@ func TestBreakerAsksForChecksOnTheMergedTree(t *testing.T) {
 			d.Intent.Acceptance = []domain.Check{{ID: "check-1", Kind: domain.CheckProbe, Required: true, Spec: "go test ./..."}}
 			d = recordDelivery(t, ff, d, "waiting", dispatch.ChangedPathsField, `["pkg/a/x.go"]`)
 			leased := ff.clock.at.Add(tc.leased)
-			put(&ff.db.tx.runs, "run-1", domain.Run{ID: "run-1", DossierID: &d.ID, Role: domain.RunVerifier, IntentRev: d.Intent.Rev, LeasedAt: &leased})
+			put(&ff.db.tx.runs, "run-1", domain.Run{ID: "run-1", DossierID: &d.ID, Role: domain.RunVerifier, IntentRev: d.Intent.Rev, LeasedAt: &leased, EndedAt: &leased, Outcome: ptr(domain.RunSucceeded)})
 			ff.db.tx.probes = append(ff.db.tx.probes, domain.ProbeResult{ID: "probe-1", DossierID: d.ID, IntentRev: d.Intent.Rev,
 				DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "check-1", RunID: "run-1", Result: domain.VerificationPass, RecordedAt: leased})
 			recorded := processorEvent(ff.ids, domain.EventProbeRecorded, domain.EntityProbe, "probe-1", &d.ID, leased)
@@ -336,8 +339,18 @@ func TestBreakerAsksForChecksOnTheMergedTree(t *testing.T) {
 			}
 			if tc.tree != "" {
 				recorded.Detail.Changes = unwrap(fieldChange(recorded.Detail.Changes, domain.TestedTreeField, "", tc.tree))(t)
+				recorded.Detail.Changes = unwrap(fieldChange(recorded.Detail.Changes, domain.TargetCommitField, "", commit))(t)
 			}
 			check(t, ff.db.tx.AppendEvent(t.Context(), recorded))
+			if tc.laterFailure {
+				put(&ff.db.tx.runs, "run-2", domain.Run{ID: "run-2", DossierID: &d.ID, Role: domain.RunVerifier,
+					IntentRev: d.Intent.Rev, LeasedAt: &leased, EndedAt: &leased, Outcome: ptr(domain.RunSucceeded)})
+				failed := ff.db.tx.probes[len(ff.db.tx.probes)-1]
+				failed.ID, failed.RunID, failed.Result = "probe-2", "run-2", domain.VerificationFail
+				ff.db.tx.probes = append(ff.db.tx.probes, failed)
+				check(t, ff.db.tx.AppendEvent(t.Context(), processorEvent(ff.ids, domain.EventProbeRecorded,
+					domain.EntityProbe, failed.ID, &d.ID, leased)))
+			}
 			equal(t, "disposition", mergeDisposition(t, ff, t.Context(), d).Kind, tc.want)
 		})
 	}
@@ -371,7 +384,7 @@ func TestBreakerRejectsMovedPublicationTree(t *testing.T) {
 				ff.clock.at = ff.clock.at.Add(time.Minute)
 				runID := ff.ids.NewID()
 				put(&ff.db.tx.runs, runID, domain.Run{ID: runID, DossierID: &d.ID, Role: domain.RunVerifier,
-					IntentRev: d.Intent.Rev, LeasedAt: ptr(ff.clock.at)})
+					IntentRev: d.Intent.Rev, LeasedAt: ptr(ff.clock.at), EndedAt: ptr(ff.clock.at), Outcome: ptr(domain.RunSucceeded)})
 				probeID := ff.ids.NewID()
 				ff.db.tx.probes = append(ff.db.tx.probes, domain.ProbeResult{ID: probeID, DossierID: d.ID,
 					IntentRev: d.Intent.Rev, DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "check-1",
@@ -379,6 +392,7 @@ func TestBreakerRejectsMovedPublicationTree(t *testing.T) {
 				event := processorEvent(ff.ids, domain.EventProbeRecorded, domain.EntityProbe, probeID, &d.ID, ff.clock.at)
 				event.Detail.Changes = unwrap(fieldChange(nil, domain.TestedCommitField, "", checked))(t)
 				event.Detail.Changes = unwrap(fieldChange(event.Detail.Changes, domain.TestedTreeField, "", tree))(t)
+				event.Detail.Changes = unwrap(fieldChange(event.Detail.Changes, domain.TargetCommitField, "", checked))(t)
 				if reused {
 					event.Detail.ReasonCode = "reused_from:" + string(d.Delivery.ArtifactSHA256)
 				}
@@ -391,10 +405,14 @@ func TestBreakerRejectsMovedPublicationTree(t *testing.T) {
 			ff.clock.at = ff.clock.at.Add(tc.advance)
 			preflight := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
 			equal(t, "preliminary reservation", preflight.Allowed, true)
-			req.Publish = &MergeRefUpdate{RepoID: "repo-1", NewOID: checked, TreeOID: checked}
+			req.Publish = &MergeRefUpdate{RepoID: "repo-1", OldOID: moved, NewOID: checked, TreeOID: checked}
+			cmd := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: l0, at: ff.clock.at}
+			disposition := unwrap(cmd.policyDisposition(d, req))(t).Disposition
+			equal(t, "the checked tree on a different base still needs proof", disposition.Kind, domain.DispositionHold)
+			req.Publish.OldOID = checked
 			first := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
 			equal(t, "checked tree reserved", first.SideEffect.ResultRef, checked)
-			req.Publish = &MergeRefUpdate{RepoID: "repo-1", NewOID: moved, TreeOID: moved, NotAppliedOID: moved}
+			req.Publish = &MergeRefUpdate{RepoID: "repo-1", OldOID: checked, NewOID: moved, TreeOID: moved, NotAppliedOID: moved}
 			unmatched := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
 			equal(t, "mismatched stale candidate preserves the grant", unmatched.SideEffect.State, domain.SideEffectRequested)
 			equal(t, "mismatched stale candidate cannot publish", unmatched.Allowed, false)
@@ -403,10 +421,9 @@ func TestBreakerRejectsMovedPublicationTree(t *testing.T) {
 			equal(t, "moved tree denied", denied.Allowed, false)
 			equal(t, "operation held again", denied.SideEffect.State, domain.SideEffectFenceRejected)
 			equal(t, "waiting for fresh proof", denied.SideEffect.Reason, authorizationRequired)
-			cmd := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: l0, at: ff.clock.at}
-			_, over, _, err := cmd.defectHoldOver(d, denied.SideEffect)
+			hold, err := cmd.decideDefectHold(d, denied.SideEffect)
 			check(t, err)
-			equal(t, "previous evidence does not release the hold", over, false)
+			equal(t, "previous evidence does not release the hold", hold.over, false)
 
 			recordPass(moved, true)
 			reused := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)

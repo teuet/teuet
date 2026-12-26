@@ -249,6 +249,11 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 				repo = item.RepoTargets[0].RepoID
 			}
 			emit("created", item, "%s created. Inspect with %s show %s", item.Handle.Handle, inspect, item.ID)
+			if view, err := s.l0.DossierView(ctx, item.ID); err == nil {
+				for _, warning := range view.RoutingWarnings {
+					emit("routing_warning", warning, "%s", warning)
+				}
+			}
 			if target.BaseURL == "" || target.profile.NodeID != "" && !*detach {
 				if err := writePrivateLine(filepath.Join(home, "last-do"), string(item.ID)); err != nil {
 					return printError(stderr, err, 1)
@@ -358,7 +363,8 @@ func followDo(ctx context.Context, client commandClient, ids []domain.ID, nodeEr
 				emit("progress", map[string]any{"item": id, "state": item.State}, "%s", report)
 			}
 			stoppedAtReview := waitForVendor && view.Wait != nil && view.Wait.Detail != nil &&
-				strings.HasPrefix(view.Wait.Detail.Token, dispatch.VendorWaitPrefix)
+				(strings.HasPrefix(view.Wait.Detail.Token, dispatch.VendorWaitPrefix) ||
+					strings.HasPrefix(view.Wait.Detail.Token, dispatch.VendorBlockPrefix))
 			if item.State != domain.DossierConfirmed && item.State != domain.DossierCancelled && item.State != domain.DossierParked && !stoppedAtReview {
 				continue
 			}
@@ -417,6 +423,9 @@ func doProgress(view domain.DossierView) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s %s", item.Handle.Handle, item.State)
 	if view.Wait != nil && view.Wait.WaitingOn != domain.WaitNone {
+		if view.Wait.Detail != nil && strings.HasPrefix(view.Wait.Detail.Token, dispatch.RoutingBlockPrefix) {
+			return out.String() + " · " + view.Wait.Detail.Token
+		}
 		reason := waitingOnWords[view.Wait.WaitingOn]
 		if view.Wait.Detail != nil {
 			reason = cmp.Or(routingWaitText(view.Wait), view.Wait.Detail.Token, reason)

@@ -214,6 +214,18 @@ func TestL3HostPullHTTP(t *testing.T) {
 	}
 	plan(lease.Epoch, proof, 409)
 	plan(lease.Epoch, fresh, 200)
+	release := kernel.HostL3Request{
+		NodeID: node.ID, MemberID: f.owner.ID, Instance: "first", Runtime: "alpha",
+		Epoch: lease.Epoch, ProofHash: digest, Release: true,
+	}
+	released, err := host.RequestHostL3(ctx, release)
+	if err != nil || released.Epoch != lease.Epoch+1 || released.Mode != domain.L3Hosted || released.Runtime != "alpha" || released.NodeID != "" {
+		t.Fatalf("release: %+v, %v", released, err)
+	}
+	plan(lease.Epoch, fresh, 409)
+	if _, err := host.RequestHostL3(ctx, release); !errors.Is(err, kernel.ErrStaleEpoch) {
+		t.Fatalf("repeat release: %v", err)
+	}
 }
 
 func TestDueDateAndWaitOwnershipHTTP(t *testing.T) {

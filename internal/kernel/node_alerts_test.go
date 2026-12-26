@@ -1,13 +1,17 @@
 package kernel
 
 import (
+	"context"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -617,4 +621,68 @@ func TestDrainingInstanceOnlyRenewsItsLeases(t *testing.T) {
 		}
 		return nil
 	}))
+}
+
+func TestNodeOrHostLossReachesOwner(t *testing.T) {
+	for _, workerAlive := range []bool{false, true} {
+		t.Run(map[bool]string{false: "node lost", true: "host lost while worker lives"}[workerAlive], func(t *testing.T) {
+			f := newNodeAlertsFixture(t)
+			ctx := t.Context()
+			node := f.registerNode("team-node")
+			message := "Node team-node lost"
+			if workerAlive {
+				message = "Hosted supervisor for " + string(owner.ID) + " on node team-node lost"
+			}
+			var recipients []domain.ID
+			f.svc.(*service).cfg.LocalOwner = owner.ID
+			f.svc.(*service).cfg.Notifier = func(ctx context.Context, tier domain.InboxTier, text string) (bool, string, error) {
+				if tier == domain.InboxP1 && strings.HasPrefix(text, message) {
+					recipients = append(recipients, inbox.Recipient(ctx))
+				}
+				return true, "", nil
+			}
+			check(t, f.heartbeat(node.ID, "worker", false))
+			actor := domain.Principal{Kind: domain.PrincipalNode, ID: node.ID}
+			reg := HeartbeatRequest{NodeID: node.ID, Instance: "host", Hosting: true, HostRuntime: new("alpha")}
+			unwrap(f.svc.Heartbeat(ctx, actor, reg))(t)
+			pull := HostL3Request{NodeID: node.ID, MemberID: node.Owner, Instance: reg.Instance, Runtime: *reg.HostRuntime,
+				Acquire: true, ProofHash: domain.SHA256Hex([]byte("first"))}
+			lease := unwrap(f.svc.RequestHostL3(ctx, actor, pull))(t)
+
+			f.clock.at = lease.ExpiresAt
+			if workerAlive {
+				check(t, f.heartbeat(node.ID, "worker", false))
+			}
+			check(t, f.svc.Sweep(ctx))
+			f.clock.at = f.clock.at.Add(audit.NodeLostGrace)
+			if workerAlive {
+				check(t, f.heartbeat(node.ID, "worker", false))
+			}
+			check(t, f.svc.Sweep(ctx))
+			check(t, f.svc.Sweep(ctx))
+			alert, ok := f.openAlert(domain.AlertNodeLost, "node_lost:"+string(node.ID))
+			if !ok || alert.Addressee != owner.ID || !strings.HasPrefix(alert.Message, message) {
+				t.Fatalf("owner alert: %+v", alert)
+			}
+			me := unwrap(f.svc.Now(ctx, owner.ID))(t)
+			other := unwrap(f.svc.Now(ctx, "bob"))(t)
+			hasAlert := func(line domain.StatusLine) bool { return line.Ref == alert.ID }
+			if !slices.ContainsFunc(me.Status, hasAlert) || slices.ContainsFunc(other.Status, hasAlert) {
+				t.Fatal("alert did not appear in the owner's status only")
+			}
+			if !slices.Equal(recipients, []domain.ID{owner.ID}) {
+				t.Fatalf("P1 push recipients = %v, want [%s]", recipients, owner.ID)
+			}
+
+			check(t, f.heartbeat(node.ID, "worker", false))
+			reg.Instance = "replacement"
+			reply := unwrap(f.svc.Heartbeat(ctx, actor, reg))(t)
+			pull.Instance, pull.Epoch, pull.ProofHash = reg.Instance, reply.L3Epoch, domain.SHA256Hex([]byte("replacement"))
+			unwrap(f.svc.RequestHostL3(ctx, actor, pull))(t)
+			check(t, f.svc.Sweep(ctx))
+			if _, ok := f.openAlert(domain.AlertNodeLost, "node_lost:"+string(node.ID)); ok {
+				t.Fatal("loss alert stayed open after recovery")
+			}
+		})
+	}
 }

@@ -76,7 +76,10 @@ func (c command) branchMerges() (map[domain.RepoBranch][]domain.SideEffect, erro
 
 // effectBranch returns the repository and branch a merge landed on, for the targets of its item.
 func effectBranch(repos []domain.Repository, targets []domain.RepoTarget, se domain.SideEffect) (domain.Repository, string, bool) {
-	target, _, _ := strings.Cut(se.Target, "@")
+	target := se.Target
+	if at := strings.LastIndexByte(target, '@'); at >= 0 && domain.ValidDigest(domain.Hash(target[at+1:])) {
+		target = target[:at]
+	}
 	id, ref, named := strings.Cut(target, ":")
 	named = named && strings.HasPrefix(ref, "refs/heads/")
 	for _, repo := range repos {

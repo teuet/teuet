@@ -8,10 +8,12 @@ package cli
 // unit/plist name) that runs `teuet node run --host-l3` instead, so a machine can
 // deploy its worker and its one hosted L3 session independently of each other.
 //
-// Install/uninstall/status call out to the service manager (systemctl, launchctl).
+// Install, uninstall and status call the service manager. The tests use a fake
+// systemctl and check the rendered unit and plist without touching the system.
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -61,6 +63,7 @@ func parseNodeServiceArgs(args []string) (nodeServiceConfig, error) {
 // the worker and hosted-L3 services distinct names (and so distinct unit/plist files),
 // which is what lets one be installed, started, or removed without touching the other.
 type serviceSpec struct {
+	HostL3      bool
 	Name        string
 	Description string
 	Args        []string // full argv; Args[0] is the resolved teuet binary's own path
@@ -74,7 +77,7 @@ func buildServiceSpec(cfg nodeServiceConfig, teuetPath, path, home string) (serv
 		return serviceSpec{}, err
 	}
 	spec := serviceSpec{
-		Name: "teuet-node", Description: "teuet pull-only worker node",
+		HostL3: cfg.HostL3, Name: "teuet-node", Description: "teuet pull-only worker node",
 		Args: []string{teuetPath, "--home", absHome, "node", "run"}, Path: path,
 	}
 	if cfg.HostL3 {
@@ -125,6 +128,7 @@ func systemdExecStart(args []string) string {
 // KillMode=mixed sends the stop signal to the node only: the default also signals the agent
 // CLIs, which would end the runs the node is waiting for.
 func renderSystemdUnit(spec serviceSpec) string {
+	killMode := pick(spec.HostL3, "process", "mixed")
 	return fmt.Sprintf(`[Unit]
 Description=%s
 After=network-online.target
@@ -136,14 +140,14 @@ Environment="PATH=%s"
 ExecStart=%s
 Restart=on-failure
 RestartSec=5
-KillMode=mixed
+KillMode=%s
 TimeoutStopSec=%d
 StandardOutput=append:%s
 StandardError=append:%s
 
 [Install]
 WantedBy=default.target
-`, spec.Description, spec.Path, systemdExecStart(spec.Args), int(serviceStopTimeout.Seconds()), spec.LogPath, spec.LogPath)
+`, spec.Description, spec.Path, systemdExecStart(spec.Args), killMode, int(serviceStopTimeout.Seconds()), spec.LogPath, spec.LogPath)
 }
 
 func xmlEscape(s string) string {
@@ -165,6 +169,10 @@ func renderLaunchdPlist(spec serviceSpec) string {
 	for _, a := range spec.Args {
 		fmt.Fprintf(&args, "\t\t<string>%s</string>\n", xmlEscape(a))
 	}
+	var abandonGroup string
+	if spec.HostL3 {
+		abandonGroup = "\t<key>AbandonProcessGroup</key>\n\t<true/>\n"
+	}
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -183,7 +191,7 @@ func renderLaunchdPlist(spec serviceSpec) string {
 	<true/>
 	<key>KeepAlive</key>
 	<true/>
-	<key>ExitTimeOut</key>
+%s	<key>ExitTimeOut</key>
 	<integer>%d</integer>
 	<key>StandardOutPath</key>
 	<string>%s</string>
@@ -191,7 +199,7 @@ func renderLaunchdPlist(spec serviceSpec) string {
 	<string>%s</string>
 </dict>
 </plist>
-`, xmlEscape(launchdLabel(spec.Name)), args.String(), xmlEscape(spec.Path), int(serviceStopTimeout.Seconds()), xmlEscape(spec.LogPath), xmlEscape(spec.LogPath))
+`, xmlEscape(launchdLabel(spec.Name)), args.String(), xmlEscape(spec.Path), abandonGroup, int(serviceStopTimeout.Seconds()), xmlEscape(spec.LogPath), xmlEscape(spec.LogPath))
 }
 
 func nodeServiceUnitPath(name string) (string, error) {
@@ -232,8 +240,15 @@ func runNodeService(home string, cfg nodeServiceConfig, stdout io.Writer) error 
 	if err != nil {
 		return err
 	}
-
-	return runPlatformService(cfg, spec, stdout)
+	err = runPlatformService(cfg, spec, stdout)
+	if err != nil || !cfg.HostL3 || cfg.Action != "uninstall" {
+		return err
+	}
+	ended, err := nodeagent.EndHostedL3(context.Background(), filepath.Join(spec.Args[2], stateName))
+	if ended {
+		fmt.Fprintln(stdout, "ended hosted L3 session")
+	}
+	return err
 }
 
 func runSystemdService(action string, spec serviceSpec, stdout io.Writer) error {
@@ -278,7 +293,10 @@ func runSystemdService(action string, spec serviceSpec, stdout io.Writer) error 
 	case "uninstall":
 		// disable --now on a unit that was never installed just fails harmlessly; what
 		// matters for idempotency is that the unit file itself ends up absent either way.
-		_ = exec.Command("systemctl", "--user", "disable", "--now", unit).Run()
+		if out, err := exec.Command("systemctl", "--user", "disable", "--now", unit).CombinedOutput(); err != nil &&
+			spec.HostL3 && exec.Command("systemctl", "--user", "is-active", "--quiet", unit).Run() == nil {
+			return fmt.Errorf("stop %s: %w: %s", unit, err, out)
+		}
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -337,7 +355,10 @@ func runLaunchdService(action string, spec serviceSpec, stdout io.Writer) error 
 		fmt.Fprintf(stdout, "installed and started %s (%s)\n", spec.Name, path)
 		return nil
 	case "uninstall":
-		_ = exec.Command("launchctl", "unload", path).Run()
+		if out, err := exec.Command("launchctl", "unload", path).CombinedOutput(); err != nil &&
+			spec.HostL3 && exec.Command("launchctl", "print", "gui/"+strconv.Itoa(os.Getuid())+"/"+label).Run() == nil {
+			return fmt.Errorf("stop %s: %w: %s", label, err, out)
+		}
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}

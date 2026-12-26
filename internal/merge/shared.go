@@ -297,6 +297,31 @@ func FetchSharedBranch(ctx context.Context, repoRoot, url, remoteBranch, localRe
 	return oid, trackingRef, nil
 }
 
+// FetchSharedInto fetches remoteBranch (or commit OID) from url directly into dstDir
+// without modifying any other repository. When targetRef is non-empty, it force-updates
+// targetRef in dstDir; otherwise it fetches objects only.
+func FetchSharedInto(ctx context.Context, dstDir, url, remoteBranch, targetRef string) error {
+	remoteRef := remoteBranch
+	if !domain.ValidOID(remoteRef) {
+		remoteRef = normalizeBranchRef(remoteRef)
+	}
+	refspec := remoteRef
+	if targetRef != "" {
+		refspec = "+" + remoteRef + ":" + targetRef
+	}
+	if _, stderr, err := runRemoteGit(ctx, dstDir, url, "fetch", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--", url, refspec); err != nil {
+		if errors.Is(err, ErrEnvironment) {
+			return err
+		}
+		detail := strings.TrimSpace(stderr)
+		if detail != "" {
+			return fmt.Errorf("%w: fetch %s#%s: %w: %s", ErrEnvironment, url, remoteBranch, err, detail)
+		}
+		return fmt.Errorf("%w: fetch %s#%s: %w", ErrEnvironment, url, remoteBranch, err)
+	}
+	return nil
+}
+
 // FastForwardLocalRef brings localRef forward to oid when that is a clean fast-forward;
 // otherwise it leaves localRef alone and logs one line.
 func FastForwardLocalRef(ctx context.Context, repoRoot, localRef, oid string) {

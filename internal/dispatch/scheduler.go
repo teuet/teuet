@@ -722,11 +722,6 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		return r.Kind == domain.KindSample && r.DossierID != nil && krByID[dossierByID[*r.DossierID].KRID].Recheck == ""
 	}
 
-	allClaims, err := tx.PathClaims(ctx, nil)
-	if err != nil {
-		return PullResult{}, err
-	}
-
 	// loadDossierRuns is the targeted, by-dossier-id lookup for the history Pull truly
 	// needs per dossier (attempt numbering inputs, budget facts, merge retry/path-claim
 	// history): a dossier accumulates a handful of attempts, never the ledger's full
@@ -771,7 +766,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 			objective = math.MaxInt
 		}
 		key := newQueueKey(r, d, objective, started, weekly(r))
-		origin, err := mergeQueueOrigin(ctx, tx, d, r)
+		origin, err := MergeQueueOrigin(ctx, tx, d, r)
 		if err != nil {
 			return PullResult{}, err
 		}
@@ -851,7 +846,16 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 			return s.schedule(ctx, tx, req, grant, waits)
 		}
 	}
-	merging := mergeOwners(allClaims, allRuns)
+	merging := map[domain.ID]domain.ID{}
+	if slices.ContainsFunc(queued, func(r domain.Run) bool {
+		return r.Role == domain.RunMerge && r.Kind != domain.KindShadow
+	}) {
+		claims, err := tx.ActivePathClaims(ctx)
+		if err != nil {
+			return PullResult{}, err
+		}
+		merging = mergeOwners(claims, allRuns)
+	}
 	var busyHeldChecks HeldChecks
 	sampleBusy := slices.ContainsFunc(allRuns, func(r domain.Run) bool {
 		return weekly(r) && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
@@ -1277,14 +1281,22 @@ queue:
 					return PullResult{}, err
 				}
 			}
-			dossierRuns, err := loadDossierRuns(dossierPtr.ID)
-			if err != nil {
-				return PullResult{}, err
-			}
-			mergeRunIDs := MergeRunIDs(dossierRuns)
 			targets, err := openTargets(ctx, tx, *dossierPtr, leased)
 			if err != nil {
 				return PullResult{}, err
+			}
+			var priorClaims []domain.PathClaim
+			var mergeRunIDs map[domain.ID]bool
+			if len(targets) != 0 {
+				priorClaims, err = tx.DossierPathClaims(ctx, dossierPtr.ID)
+				if err != nil {
+					return PullResult{}, err
+				}
+				dossierRuns, err := loadDossierRuns(dossierPtr.ID)
+				if err != nil {
+					return PullResult{}, err
+				}
+				mergeRunIDs = MergeRunIDs(dossierRuns)
 			}
 			for _, target := range targets {
 				claim := domain.PathClaim{
@@ -1292,7 +1304,7 @@ queue:
 					RepoID:    target.RepoID,
 					DossierID: dossierPtr.ID,
 					RunID:     leased.ID,
-					Paths:     predictedPaths(dossierPtr.ID, target, allClaims, changed, mergeRunIDs),
+					Paths:     predictedPaths(target, priorClaims, changed, mergeRunIDs),
 					ClaimedAt: now,
 				}
 				claimEv := domain.AuditRow{
@@ -1399,6 +1411,13 @@ queue:
 				return PullResult{}, err
 			}
 		}
+		var failedTargetCommits map[domain.ID]string
+		if dossierPtr != nil {
+			failedTargetCommits, err = failedMergedTargets(ctx, tx, *dossierPtr, leased)
+			if err != nil {
+				return PullResult{}, err
+			}
+		}
 		var wallCap *time.Duration
 		if dossierPtr != nil {
 			wallCap = dossierPtr.Budget.WallCap
@@ -1430,6 +1449,7 @@ queue:
 			DesignReview:            isDesignReview,
 			DesignArtifact:          design.Artifact,
 			Transfer:                transfer,
+			FailedTargetCommits:     failedTargetCommits,
 		}, nil
 	}
 
@@ -2526,8 +2546,8 @@ const reviewFactsNote = "State each problem as one finding with these facts and 
 // takePendingLiveMessages returns a dossier's still-undelivered `teuet say` notes and marks
 // them delivered in the same transaction as the lease that carries them (SPEC §2.7): the
 // fallback for a live message that never reached a running adapter, because none was active,
-// the runtime declared no CapabilityInject, or the run ended first. A reviewer takes only the
-// notes addressed to it. Order is send order, oldest first.
+// the runtime declared no CapabilityInject, or the run ended first. Reviewer notes wait
+// for review unless they were sent too late and the delivery was taken back for them.
 func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.ID, role domain.RunRole, now time.Time) (string, error) {
 	pending, err := tx.PendingLiveMessages(ctx, dossierID)
 	if err != nil {
@@ -2535,6 +2555,20 @@ func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 	}
 	if role == domain.RunReviewer {
 		pending = slices.DeleteFunc(pending, func(m domain.Steer) bool { return !ForReviewer(m) })
+	} else if slices.ContainsFunc(pending, ForReviewer) {
+		rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &dossierID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
+		if err != nil {
+			return "", err
+		}
+		returned := map[domain.ID]bool{}
+		for _, row := range rows {
+			if row.Detail.ReasonCode == UnreadMessageCode {
+				for _, id := range row.Detail.RelatedIDs {
+					returned[id] = true
+				}
+			}
+		}
+		pending = slices.DeleteFunc(pending, func(m domain.Steer) bool { return ForReviewer(m) && !returned[m.ID] })
 	}
 	if len(pending) == 0 {
 		return "", nil

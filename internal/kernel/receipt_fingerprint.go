@@ -64,6 +64,7 @@ type receiptFingerprintProbe struct {
 	Result           domain.VerificationResult
 	ReusedFrom       domain.Hash
 	TestedCommit     string                           `json:",omitempty"`
+	TargetCommit     string                           `json:",omitempty"`
 	Merge            *domain.ProbeMerge               `json:",omitempty"`
 	TestedTree       string                           `json:",omitempty"`
 	ScopedBase       string                           `json:",omitempty"`

@@ -10,15 +10,18 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
 )
 
@@ -1018,13 +1021,15 @@ func nonEmptyLines(s string) []string {
 
 func TestHostedLeaseLossStopsOwnSession(t *testing.T) {
 	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Fatal(err)
-	}
 	bin := t.TempDir()
-	if err := os.Symlink(bash, filepath.Join(bin, "bash")); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"bash", "ps"} {
+		program, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(program, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", bin)
 	for _, loss := range []error{kernel.ErrStaleEpoch, kernel.ErrHostL3LeaseHeld, kernel.ErrForbidden} {
@@ -1053,7 +1058,13 @@ func TestHostedLeaseLossStopsOwnSession(t *testing.T) {
 			if beat(context.DeadlineExceeded) == nil || !h.alive() || beat(nil) == nil {
 				t.Fatal("transient error interrupted hosting")
 			}
-			if beat(loss) != nil || beat(loss) != nil || beat(nil) != nil || client.hostRequests != 4 {
+			client.hostL3Err = loss
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if err := a.Run(ctx, ctx); !errors.Is(err, loss) {
+				t.Fatalf("host run returned %v after losing its lease, want %v", err, loss)
+			}
+			if last := client.heartbeats[len(client.heartbeats)-1]; last.HostedL3 != nil || last.Draining || client.hostRequests != 4 {
 				t.Fatal("continued reporting or requesting a lost lease")
 			}
 			if strings.Count(log.String(), loss.Error()) != 1 {
@@ -1273,6 +1284,196 @@ func TestHostRestartResumesSession(t *testing.T) {
 	launch(0, false)
 }
 
+type hostedRunClient struct {
+	fakeKernelClient
+	service   kernel.Service
+	node      domain.Principal
+	onRelease func(context.Context) error
+}
+
+func (c *hostedRunClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
+	if c.service == nil {
+		return c.fakeKernelClient.Heartbeat(ctx, req)
+	}
+	return c.service.Heartbeat(ctx, c.node, req)
+}
+
+func (c *hostedRunClient) RequestHostL3(ctx context.Context, req kernel.HostL3Request) (domain.HostedL3Lease, error) {
+	if req.Release && c.onRelease != nil {
+		if err := c.onRelease(ctx); err != nil {
+			return domain.HostedL3Lease{}, err
+		}
+	}
+	if c.service == nil {
+		return c.fakeKernelClient.RequestHostL3(ctx, req)
+	}
+	return c.service.RequestHostL3(ctx, c.node, req)
+}
+
+func TestHostedRunStopAndResume(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
+	for _, transport := range []string{"tmux", "child"} {
+		t.Run(transport, func(t *testing.T) {
+			if transport == "tmux" {
+				if !hasTmux() {
+					t.Skip("tmux not on PATH")
+				}
+				dir, err := os.MkdirTemp(testutil.ShortTempDir(), "teuet-tmux-*")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.RemoveAll(dir) })
+				t.Setenv("TMUX_TMPDIR", dir)
+				// A service has neither TMUX nor necessarily a UTF-8 locale.
+				t.Setenv("TMUX", "")
+				os.Unsetenv("TMUX")
+				t.Setenv("LC_ALL", "C")
+				t.Cleanup(func() { _ = tmuxCommand(context.Background(), "kill-server").Run() })
+			} else {
+				bin := t.TempDir()
+				for _, name := range []string{"bash", "ps"} {
+					program, err := exec.LookPath(name)
+					if err != nil {
+						t.Skip(err)
+					}
+					if err := os.Symlink(program, filepath.Join(bin, name)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Setenv("PATH", bin)
+			}
+			state := filepath.Join(t.TempDir(), "zoë")
+			if err := os.Mkdir(state, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			clock := fixedClock{at: baseTime}
+			db, err := store.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "ledger.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			svc := kernel.New(db, clock, &atomicIDs{}, kernel.Config{}, nil, nil)
+			owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+			node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}
+			if _, err := svc.RegisterNode(t.Context(), owner, kernel.RegisterNodeRequest{ID: node.ID, TokenHash: domain.SHA256Hex([]byte("node"))}); err != nil {
+				t.Fatal(err)
+			}
+			client := &hostedRunClient{service: svc, node: node}
+			started := filepath.Join(state, "started")
+			script := `/bin/sleep 60 & printf '%s\n' "$$" "$TEUET_L3_SESSION" "$0" >> ` + domain.ShellQuote(started) + "; wait"
+			spec := HostL3Spec{Member: owner.ID, Runtime: "/bin/sh",
+				ExtraArgs: []string{"-c", script, "fresh"}, ResumeArgs: []string{"-c", script, "resume"}}
+			cfg := Config{NodeID: node.ID, StateDir: state, HostL3: &spec}
+			newHost := func() *agent {
+				a := New(cfg, client, nil, nil, nil, nil, clock).(*agent)
+				a.hostL3.brief, a.hostL3.journal, a.hostL3.probe = nil, nil, nil
+				return a
+			}
+			var pid int
+			client.onRelease = func(ctx context.Context) error {
+				if live, err := hostedGroupRunning(ctx, pid); live || err != nil {
+					return fmt.Errorf("runtime group still up at release: live=%t, %w", live, err)
+				}
+				return nil
+			}
+			first := newHost()
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			done := make(chan error, 1)
+			go func() { done <- first.Run(ctx, t.Context()) }()
+			var path string
+			waitUntil(t, "runtime launch", func() bool {
+				data, _ := os.ReadFile(started)
+				fields := strings.Split(string(data), "\n")
+				if len(fields) != 4 || fields[2] != "fresh" {
+					return false
+				}
+				pid, _ = strconv.Atoi(fields[0])
+				path = fields[1]
+				_, err := os.Stat(first.hostL3.launchRecord())
+				return pid > 0 && err == nil
+			})
+			process, err := os.FindProcess(pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer process.Release()
+			defer process.Kill()
+			stop()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) || first.hostL3.alive() {
+				t.Fatalf("orderly stop left the runtime or its authority in place: %v", err)
+			}
+			second := newHost()
+			if err := second.sendHeartbeat(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			defer second.hostL3.stopSession()
+			if lease, err := svc.L3Status(t.Context(), owner); err != nil || lease.NodeID != node.ID || lease.Epoch != 3 || !lease.ExpiresAt.After(clock.Now()) {
+				t.Fatalf("replacement grant at fixed clock: %+v, %v", lease, err)
+			}
+			waitUntil(t, "runtime resume", func() bool {
+				data, _ := os.ReadFile(started)
+				return strings.HasSuffix(string(data), "\nresume\n")
+			})
+		})
+	}
+}
+
+func TestHostedShutdownKeepsLeaseOnFailure(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
+	for _, failedStop := range []bool{true, false} {
+		name := "l0_unavailable"
+		if failedStop {
+			name = "cleanup_failed"
+		}
+		t.Run(name, func(t *testing.T) {
+			state := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				client := &hostedRunClient{}
+				released := false
+				client.onRelease = func(ctx context.Context) error {
+					released = true
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				var log bytes.Buffer
+				cfg := Config{NodeID: "node", StateDir: state, Stderr: &log, HostL3: &HostL3Spec{Member: "alice", Runtime: "alpha"}}
+				a := New(cfg, client, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
+				h := a.hostL3
+				h.brief, h.journal, h.probe = nil, nil, nil
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				h.launchOverride = func(context.Context, string) error {
+					if failedStop {
+						if err := os.Remove(h.sessionPath); err != nil {
+							return err
+						}
+						if err := os.Mkdir(h.sessionPath, 0o700); err != nil {
+							return err
+						}
+					}
+					stop()
+					return nil
+				}
+				start := time.Now()
+				if err := a.Run(ctx, t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if failedStop {
+					if released || !strings.Contains(log.String(), "stop hosted session") {
+						t.Fatalf("cleanup failure attempted release or went unreported: %s", &log)
+					}
+				} else if !released || time.Since(start) != 5*time.Second || !strings.Contains(log.String(), context.DeadlineExceeded.Error()) {
+					t.Fatalf("release request did not time out after five seconds of simulated time: %s", &log)
+				}
+			})
+		})
+	}
+}
+
 func TestHostedRejectsAmbiguousMemberName(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
@@ -1318,7 +1519,7 @@ func TestHostedTmuxTargetIsExact(t *testing.T) {
 	h.spec.ExtraArgs = []string{"-c", "exec /bin/sleep 60"}
 	// The server created the session but the launch reply was lost.
 	h.launchOverride = func(ctx context.Context, line string) error {
-		if err := tmuxCommand(ctx, "new-session", "-d", "-s", name, "sh", "-c", line).Run(); err != nil {
+		if err := tmuxCommand(ctx, "new-session", "-d", "-s", name, "bash", "-lc", line).Run(); err != nil {
 			t.Fatal(err)
 		}
 		return context.DeadlineExceeded
@@ -1672,4 +1873,37 @@ func waitFor(t *testing.T, want string, cond func() bool) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+func TestCombinedNodeKeepsWorkingAfterHostedLeaseLoss(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
+	client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}, hbCh: make(chan struct{}, 1)}
+	cfg := Config{NodeID: "node", StateDir: t.TempDir(), Stderr: new(bytes.Buffer),
+		HeartbeatInterval: time.Millisecond, PollInterval: time.Millisecond, NodeConfig: NodeConfig{
+			HostL3: &HostL3Spec{Member: "alice", Runtime: "alpha"}, Runtimes: []RuntimeSpec{{Name: "worker"}}, Concurrency: 1,
+		}}
+	a := New(cfg, client, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
+	a.runtimes["worker"] = &fakeRuntime{}
+	a.hostL3.brief, a.hostL3.journal = nil, nil
+	a.hostL3.launchOverride = func(context.Context, string) error { return nil }
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(a.sendHeartbeat(t.Context()))
+	client.hostL3Err = kernel.ErrStaleEpoch
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx, t.Context()) }()
+	waitUntil(t, "worker heartbeat and polls after hosting stopped", func() bool {
+		beat := client.lastHeartbeat()
+		return beat.HostedL3 == nil && strings.Contains(beat.ConfigError, "hosting stopped: stale lease epoch") &&
+			slices.Contains(beat.Runtimes, "worker") && client.pullCount.Load() > 0
+	})
+	stop()
+	check(<-done)
 }

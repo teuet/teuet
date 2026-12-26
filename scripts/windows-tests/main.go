@@ -9,15 +9,19 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const exceptionFile = ".github/windows-test-exceptions.txt"
+const nodeagent = "github.com/teuet/teuet/internal/nodeagent"
 
 type report struct {
 	ran, passed, skipped, listed int
-	failures                     []string
+	failures, notes              []string
 }
 
 func (r *report) fail(format string, args ...any) {
@@ -31,10 +35,13 @@ func (r report) write(w io.Writer) {
 	for _, failure := range r.failures {
 		fmt.Fprintf(w, "- %s\n", failure)
 	}
+	for _, note := range r.notes {
+		fmt.Fprintf(w, "- %s\n", note)
+	}
 }
 
 func main() {
-	r := checkWindows()
+	r := checkWindows(os.Args[1:])
 	r.write(os.Stdout)
 	if path := os.Getenv("GITHUB_STEP_SUMMARY"); path != "" {
 		var summary bytes.Buffer
@@ -49,7 +56,7 @@ func main() {
 	}
 }
 
-func checkWindows() report {
+func checkWindows(args []string) report {
 	var r report
 	data, err := os.ReadFile(exceptionFile)
 	if err != nil {
@@ -63,13 +70,27 @@ func checkWindows() report {
 	}
 	r.listed = len(exceptions)
 
+	if len(args) != 0 {
+		if len(args) != 1 {
+			r.fail("Usage: windows-tests [part/total]")
+			return r
+		}
+		pattern, err := discoverPart(args[0])
+		if err != nil {
+			r.fail("%v", err)
+			return r
+		}
+		r.runPackage(nodeagent, exceptions, "-run", pattern)
+		return r
+	}
+
 	build := exec.Command("go", "build", "./cmd/teuet", "./plugins/runtime/...")
 	build.Stdout, build.Stderr = os.Stdout, os.Stderr
 	if err := build.Run(); err != nil {
 		r.fail("Worker and adapter build failed: %v", err)
 	}
 
-	list := exec.Command("go", "list", "./internal/plugin/...", "./internal/nodeagent/...",
+	list := exec.Command("go", "list", "./cmd/teuet", "./internal/plugin/...", "./internal/nodeagent/...",
 		"./internal/merge/...", "./internal/cas/...", "./internal/cli/...", "./plugins/runtime/...")
 	list.Stderr = os.Stderr
 	out, err := list.Output()
@@ -82,20 +103,69 @@ func checkWindows() report {
 		r.fail("Go listed no worker packages")
 	}
 	for _, pkg := range packages {
-		fmt.Printf("::group::%s\n", pkg)
-		var events bytes.Buffer
-		// The native nodeagent Git and ledger drills can outlast the default test timeout.
-		test := exec.Command("go", "test", "-count=1", "-timeout=20m", "-json", pkg)
-		test.Stdout, test.Stderr = io.MultiWriter(os.Stdout, &events), os.Stderr
-		err := test.Run()
-		fmt.Println("::endgroup::")
-		if err != nil && test.ProcessState == nil {
-			r.fail("%s: could not run go test: %v", pkg, err)
-			continue
+		// The nodeagent package runs in the numbered matrix jobs.
+		if pkg != nodeagent {
+			r.runPackage(pkg, exceptions)
 		}
-		r.checkPackage(pkg, &events, test.ProcessState.ExitCode(), exceptions)
 	}
 	return r
+}
+
+func discoverPart(spec string) (string, error) {
+	index, total, _ := strings.Cut(spec, "/")
+	part, partErr := strconv.Atoi(index)
+	parts, partsErr := strconv.Atoi(total)
+	if partErr != nil || partsErr != nil || part < 1 || part > parts {
+		return "", fmt.Errorf("Expected part/total, got %q", spec)
+	}
+	list := exec.Command("go", "test", "-list", ".", nodeagent)
+	list.Stderr = os.Stderr
+	out, err := list.Output()
+	if err != nil {
+		return "", fmt.Errorf("%s: could not list tests: %w\n%s", nodeagent, err, out)
+	}
+	pattern := partPattern(string(out), part, parts)
+	if pattern == "" {
+		return "", fmt.Errorf("%s: no tests found for part %s", nodeagent, spec)
+	}
+	return pattern, nil
+}
+
+var testName = regexp.MustCompile(`^(Test|Fuzz|Example)[\pL\p{Nd}_]*$`)
+
+// As in test-part.sh, every parts-th name in the sorted list belongs to the
+// same part. Go's -run selects all subtests of each selected top-level name.
+func partPattern(list string, part, parts int) string {
+	var names []string
+	for line := range strings.SplitSeq(list, "\n") {
+		if name := strings.TrimSuffix(line, "\r"); testName.MatchString(name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	var selected []string
+	for i := part - 1; i < len(names); i += parts {
+		selected = append(selected, names[i])
+	}
+	if len(selected) == 0 {
+		return ""
+	}
+	return "^(" + strings.Join(selected, "|") + ")$"
+}
+
+func (r *report) runPackage(pkg string, exceptions map[string]int, flags ...string) {
+	fmt.Printf("::group::%s\n", pkg)
+	var events bytes.Buffer
+	test := exec.Command("go", append([]string{"test", "-count=1", "-timeout=20m", "-json", pkg}, flags...)...)
+	test.Stdout, test.Stderr = io.MultiWriter(os.Stdout, &events), os.Stderr
+	err := test.Run()
+	fmt.Println("::endgroup::")
+	if test.ProcessState == nil {
+		r.fail("%s: could not run go test: %v", pkg, err)
+		return
+	}
+	r.checkPackage(pkg, &events, test.ProcessState.ExitCode(), exceptions)
 }
 
 func readExceptions(data string) (map[string]int, error) {
@@ -122,6 +192,7 @@ func (r *report) checkPackage(pkg string, input io.Reader, exitCode int, excepti
 	tests := make(map[string]string)
 	diagnostic := make(map[string]bool)
 	var outcome, completed string
+	var limit time.Duration
 	var buildFailed bool
 	dec := json.NewDecoder(input)
 	for {
@@ -142,6 +213,11 @@ func (r *report) checkPackage(pkg string, input io.Reader, exitCode int, excepti
 		if event.Package != pkg {
 			continue
 		}
+		if event.Action == "output" {
+			if duration, ok := strings.CutPrefix(event.Output, "panic: test timed out after "); ok {
+				limit, _ = time.ParseDuration(strings.TrimSpace(duration))
+			}
+		}
 		if event.Test == "" {
 			switch event.Action {
 			case "output":
@@ -157,8 +233,10 @@ func (r *report) checkPackage(pkg string, input io.Reader, exitCode int, excepti
 			continue
 		}
 		switch event.Action {
-		case "run", "pass", "skip", "fail":
+		case "run", "pause", "pass", "skip", "fail":
 			tests[event.Test] = event.Action
+		case "cont":
+			tests[event.Test] = "run"
 		case "output":
 			if event.OutputType == "error" {
 				diagnostic[event.Test] = true
@@ -179,6 +257,7 @@ func (r *report) checkPackage(pkg string, input io.Reader, exitCode int, excepti
 		}
 	}
 	unfinished := false
+	var running []string
 	for _, name := range slices.Sorted(maps.Keys(tests)) {
 		r.ran++
 		key := pkg + " " + name
@@ -191,11 +270,19 @@ func (r *report) checkPackage(pkg string, input io.Reader, exitCode int, excepti
 			}
 		case "skip":
 			r.skipped++
+			r.notes = append(r.notes, key+" skipped")
 		case "fail":
-			if line == 0 && (!ancestors[name] || diagnostic[name]) {
-				r.fail("%s failed", key)
+			if !ancestors[name] || diagnostic[name] {
+				if line == 0 {
+					r.fail("%s failed", key)
+				} else {
+					r.notes = append(r.notes, key+" failed (listed exception)")
+				}
 			}
 		case "run":
+			running = append(running, name)
+			unfinished = true
+		case "pause":
 			unfinished = true
 		}
 	}
@@ -203,6 +290,12 @@ func (r *report) checkPackage(pkg string, input io.Reader, exitCode int, excepti
 	switch {
 	case buildFailed:
 		r.fail("%s: build failed", pkg)
+	case limit > 0 && exitCode != 0:
+		detail := "time limit: " + limit.String()
+		if len(running) != 0 {
+			detail += ", running " + strings.Join(running, ", ")
+		}
+		r.fail("%s ended early (%s). Subsequent tests may not have run.", pkg, detail)
 	case unfinished || outcome == "" ||
 		(outcome == "pass" && completed != "PASS") ||
 		(outcome == "fail" && completed != "FAIL"):

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -47,6 +48,9 @@ func checkedOutWorktree(ctx context.Context, root, target, oldOID, newOID string
 	if err != nil || strings.TrimSuffix(head, "\n") != target {
 		return "", fmt.Errorf("%w: the worktree for %s changed branches", ErrPushRejected, target)
 	}
+	if err := checkCheckoutObstructions(ctx, path, oldOID, newOID); err != nil {
+		return "", fmt.Errorf("%w: cannot update the worktree for %s: %w", ErrPushRejected, target, err)
+	}
 	return path, nil
 }
 
@@ -57,6 +61,46 @@ func runCheckoutGit(ctx context.Context, path string, args ...string) (string, e
 		return runHookGit(ctx, path, args...)
 	}
 	return RunGit(ctx, path, args...)
+}
+
+// Unlike status, ls-files without exclusion rules also lists ignored files.
+// read-tree can overwrite them, including across file/directory replacements.
+func checkCheckoutObstructions(ctx context.Context, worktree, oldOID, newOID string) error {
+	incoming, err := runCheckoutGit(ctx, worktree, "diff-tree", "-r", "--no-commit-id", "--no-renames",
+		"--ignore-submodules=none", "--diff-filter=AT", "--name-only", "-z", oldOID, newOID, "--")
+	if err != nil || incoming == "" {
+		return err
+	}
+	local, err := runCheckoutGit(ctx, worktree, "ls-files", "--others", "-z")
+	if err != nil || local == "" {
+		return err
+	}
+	ignoreCase, err := runCheckoutGit(ctx, worktree, "config", "--type=bool", "--default=false", "core.ignoreCase")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(ignoreCase) == "true" {
+		local, incoming = strings.ToLower(local), strings.ToLower(incoming)
+	}
+	files, dirs := map[string]bool{}, map[string]bool{}
+	for name := range strings.SplitSeq(strings.TrimSuffix(incoming, "\x00"), "\x00") {
+		files[name] = true
+		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+			dirs[dir] = true
+		}
+	}
+	for name := range strings.SplitSeq(strings.TrimSuffix(local, "\x00"), "\x00") {
+		name = strings.TrimSuffix(name, "/")
+		if dirs[name] {
+			return fmt.Errorf("%w: untracked path %q obstructs checkout", ErrDirtyCheckout, name)
+		}
+		for candidate := name; candidate != "."; candidate = path.Dir(candidate) {
+			if files[candidate] {
+				return fmt.Errorf("%w: untracked path %q obstructs checkout", ErrDirtyCheckout, name)
+			}
+		}
+	}
+	return nil
 }
 
 // checkoutRecovery is the record written before the ref commit. It means the
@@ -72,6 +116,9 @@ type checkoutRecovery struct {
 const checkoutRecoveryName = "teuet-checkout-recovery"
 
 func (rec checkoutRecovery) updateWorktree(ctx context.Context) error {
+	if err := checkCheckoutObstructions(ctx, rec.Worktree, rec.OldOID, rec.NewOID); err != nil {
+		return err
+	}
 	_, err := runCheckoutGit(ctx, rec.Worktree, "read-tree", "-m", "-u", rec.OldOID, rec.NewOID)
 	return err
 }

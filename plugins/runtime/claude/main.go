@@ -378,7 +378,6 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 
 	var (
 		assistantTokens int64
-		hasAssistant    bool
 		resultTokens    int64
 		hasResultTokens bool
 		resultCost      float64
@@ -396,6 +395,8 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 	// the summed assistant usage, and skip a second copy of the same total.
 	var totals runtimecli.CumulativeUsage
 	var assistantParts, resultParts domain.TokenParts
+	var assistantUsage []plugin.Usage
+	assistantMessages := map[string]int{}
 	var turns *int64
 	var beforeFirstWrite, sessionContext *int64
 	var sawFileWrite bool
@@ -404,7 +405,7 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 		if hasResultTokens {
 			tokens := resultTokens
 			usage.Tokens, usage.TokenParts = &tokens, resultParts
-		} else if hasAssistant {
+		} else if len(assistantUsage) > 0 {
 			tokens := assistantTokens
 			usage.Tokens, usage.TokenParts = &tokens, assistantParts
 		}
@@ -444,20 +445,33 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 					if row.ParentToolUseID == "" {
 						sessionContext = u.Tokens
 					}
-					if hasAssistant {
-						assistantParts = assistantParts.Add(u.TokenParts)
+					start := len(assistantUsage)
+					id := row.Message.ID
+					if index, seen := assistantMessages[id]; seen {
+						// A later block can revise the usage for the same message.
+						assistantUsage[index] = u
+						start, assistantTokens = 0, 0
 					} else {
-						assistantParts = u.TokenParts
+						if id != "" {
+							assistantMessages[id] = start
+						}
+						assistantUsage = append(assistantUsage, u)
 					}
-					if u.Tokens != nil {
-						assistantTokens += *u.Tokens
+					for index, usage := range assistantUsage[start:] {
+						if start+index == 0 {
+							assistantParts = usage.TokenParts
+						} else {
+							assistantParts = assistantParts.Add(usage.TokenParts)
+						}
+						if usage.Tokens != nil {
+							assistantTokens += *usage.Tokens
+						}
 					}
-					hasAssistant = true
 				}
 				for _, block := range row.Message.Content {
 					if !sawFileWrite && block.Type == "tool_use" && runtimecli.IsFileWriteTool(block.Name) {
 						sawFileWrite = true
-						if hasAssistant {
+						if len(assistantUsage) > 0 {
 							beforeFirstWrite = new(assistantTokens)
 						}
 					}
@@ -568,6 +582,7 @@ type claudeStreamRow struct {
 	// ParentToolUseID names the call that started the subagent a row belongs to.
 	ParentToolUseID string `json:"parent_tool_use_id"`
 	Message         *struct {
+		ID          string `json:"id"`
 		StopReason  string `json:"stop_reason"`
 		StopDetails *struct {
 			Type        string `json:"type"`

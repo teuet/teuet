@@ -93,10 +93,19 @@ func TestClosedItemAlertsResolveOnOrdinarySweep(t *testing.T) {
 		State:      domain.AlertOpen, OpenedAt: f.clock.at,
 	})
 
+	put(&f.db.tx.alerts, "routing-alert", domain.Alert{
+		ID: "routing-alert", Kind: domain.AlertReadyUnrunnable,
+		RootCauseKey: "ready_unrunnable:routing:" + string(closed1.ID),
+		Addressee:    owner.ID, Tier: domain.InboxP1, DossierIDs: []domain.ID{closed1.ID},
+		Message: "No registered candidate to review because routing rules exclude every runtime",
+		State:   domain.AlertOpen, OpenedAt: f.clock.at,
+	})
+
 	check(t, f.svc.Sweep(ctx))
 
 	open := domain.AlertOpen
 	equal(t, "no open alerts after one ordinary sweep", len(unwrap(f.db.tx.Alerts(ctx, &open))(t)), 0)
+	equal(t, "routing alert resolved", f.db.tx.alerts["routing-alert"].State, domain.AlertResolved)
 	equal(t, "upstream alert resolved", f.db.tx.alerts["up-alert"].State, domain.AlertResolved)
 	equal(t, "token_waste alert resolved", f.db.tx.alerts["tw-alert"].State, domain.AlertResolved)
 }

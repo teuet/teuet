@@ -3,11 +3,14 @@ package kernel
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/store"
 )
 
 func TestVendorWaitShowsOnItemAndNow(t *testing.T) {
@@ -45,10 +48,11 @@ func TestVendorWaitShowsOnItemAndNow(t *testing.T) {
 		}
 		return out
 	}
+	const reason = dispatch.VendorBlockPrefix + "alice"
 	got := waits()
 	for _, view := range []string{"item", "now"} {
 		w := got[view]
-		if w == nil || w.WaitingOn != domain.WaitNode || w.Detail == nil || w.Detail.Token != "waiting for a reviewer of another vendor than alice" {
+		if w == nil || w.WaitingOn != domain.WaitNode || w.Detail == nil || !strings.HasPrefix(w.Detail.Token, reason) {
 			t.Fatalf("%s wait = %+v", view, w)
 		}
 	}
@@ -56,7 +60,7 @@ func TestVendorWaitShowsOnItemAndNow(t *testing.T) {
 	review.EndedAt = ptr(ff.clock.at)
 	put(&ff.db.tx.runs, review.ID, review)
 	for view, w := range waits() {
-		if w == nil || w.Detail == nil || w.Detail.Token != domain.AcceptanceReview {
+		if w == nil || w.Detail == nil || !strings.HasPrefix(w.Detail.Token, reason) {
 			t.Fatalf("%s wait after the review ended = %+v", view, w)
 		}
 	}
@@ -78,12 +82,12 @@ func TestCapabilityWaitNamesWhatNoNodeOffers(t *testing.T) {
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))
 
-	const want = CapabilityWaitPrefix + "gpu"
-	if w := unwrap(ff.svc.DossierView(ctx, d.ID))(t).Wait; w == nil || w.WaitingOn != domain.WaitNode || w.Detail == nil || w.Detail.Token != want {
+	const want = dispatch.RoutingBlockPrefix + "write because routing rules gpu exclude fake on "
+	if w := unwrap(ff.svc.DossierView(ctx, d.ID))(t).Wait; w == nil || w.WaitingOn != domain.WaitNode || w.Detail == nil || !strings.HasPrefix(w.Detail.Token, want) {
 		t.Errorf("item wait = %+v", w)
 	}
 	waits := *unwrap(ff.svc.Now(ctx, owner.ID))(t).Waiting.Value
-	if len(waits) != 1 || waits[0].Detail == nil || waits[0].Detail.Token != want {
+	if len(waits) != 1 || waits[0].Detail == nil || !strings.HasPrefix(waits[0].Detail.Token, want) {
 		t.Errorf("now waits = %+v", waits)
 	}
 }
@@ -138,11 +142,11 @@ func TestVendorWaitFollowsAutonomy(t *testing.T) {
 	}
 	unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, bundleReceipt(t, *pull(domain.RunWorker), "result")))(t)
 
-	const reason = dispatch.VendorWaitPrefix + "alice"
+	const reason = dispatch.VendorBlockPrefix + "alice"
 	held := func() bool {
 		t.Helper()
 		wait := unwrap(f.svc.DossierView(f.ctx, d.ID))(t).Wait
-		return wait != nil && wait.Detail != nil && wait.Detail.Token == reason
+		return wait != nil && wait.Detail != nil && strings.HasPrefix(wait.Detail.Token, reason)
 	}
 	row := func() domain.BoardCell {
 		t.Helper()
@@ -175,6 +179,21 @@ func TestVendorWaitFollowsAutonomy(t *testing.T) {
 	if run := pull(domain.RunReviewer); run != nil {
 		t.Fatalf("the author's vendor was offered the review: %+v", run)
 	}
+	clock := f.svc.(*service).clock.(*manualClock)
+	clock.at = clock.at.Add(20 * time.Minute)
+	check(t, f.svc.Sweep(f.ctx))
+	rows := unwrap(f.svc.Audit(f.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAlertOpened}}))(t)
+	var routingAlerts int
+	for _, row := range rows {
+		switch row.Detail.ReasonCode {
+		case "dispatch_stall:reviewer":
+			t.Fatal("the held review also raised a dispatch stall")
+		case "ready_unrunnable:routing:" + string(d.ID):
+			routingAlerts++
+		}
+	}
+	equal(t, "one alert for the held review", routingAlerts, 1)
+
 	set(0)
 	equal(t, "held after the reset", held(), false)
 	equal(t, "headline after the reset", row().Headline.Stage, domain.StageVerify)
@@ -227,7 +246,7 @@ func TestWindowsOnlyRepositoryWaitBeforeDispatch(t *testing.T) {
 	}
 	other := unwrap(ff.svc.RegisterNode(ctx, owner, RegisterNodeRequest{
 		ID: "node-other", TokenHash: domain.SHA256Hex([]byte("other-node-token")),
-		Capabilities: []string{"git"}, Repos: []domain.ID{"repo-2"},
+		Capabilities: []string{"git"}, Repos: []domain.ID{"repo-2"}, Runtimes: []string{"fake"},
 	}))(t)
 	if got := wait(); got == nil || got.Detail == nil || got.Detail.Token != want {
 		t.Fatalf("item wait with another repository = %+v, want %q", got, want)
@@ -247,4 +266,58 @@ func TestWindowsOnlyRepositoryWaitBeforeDispatch(t *testing.T) {
 	if got := wait(); got == nil || got.Detail == nil || got.Detail.Token != want {
 		t.Fatalf("item wait after the other builder retired = %+v, want %q", got, want)
 	}
+}
+
+func TestRoutingBlockOnUnqueuedReviewClearsWhenRoutingChanges(t *testing.T) {
+	f := newL3HoldFixture(t)
+	unwrap(f.svc.ReportProbe(f.ctx, f.nodeActor, ReportProbeRequest{
+		NodeID: f.node.ID, PoolID: "pool", Runtime: "test", Vendor: "alice", OK: true, Models: []string{"test-model"},
+	}))(t)
+	d := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Ship a report"}}))(t)
+	check(t, f.svc.Sweep(f.ctx))
+	pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, acceptancePull(f.node.ID, d, domain.RunWorker)))(t)
+	if pull.Run == nil {
+		t.Fatal("no worker leased")
+	}
+	revise := func(caps ...string) {
+		t.Helper()
+		d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
+		unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
+			DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+			Payload: domain.SteerPayload{RequiredCapabilities: &caps},
+		}))(t)
+	}
+	revise("not:test")
+	unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, bundleReceipt(t, *pull.Run, "report")))(t)
+
+	view := unwrap(f.svc.DossierView(f.ctx, d.ID))(t)
+	if view.Wait == nil || view.Wait.Detail == nil || !strings.Contains(view.Wait.Detail.Token, "candidate to review because routing rules not:test exclude test on ") {
+		t.Fatalf("review wait = %+v", view.Wait)
+	}
+	reason := view.Wait.Detail.Token
+	equal(t, "review never queued", slices.ContainsFunc(view.Runs, func(run domain.Run) bool {
+		return run.Role == domain.RunReviewer
+	}), false)
+	check(t, f.svc.Sweep(f.ctx))
+	check(t, f.svc.Sweep(f.ctx))
+	brief := unwrap(f.svc.L3Brief(f.ctx, owner, owner.ID))(t)
+	var reasons []string
+	for _, line := range brief.Waiting {
+		if line.DossierID == d.ID {
+			reasons = append(reasons, line.Reason)
+		}
+	}
+	equal(t, "one brief line", len(reasons), 1)
+	equal(t, "brief reason", reasons[0], reason)
+	rows := unwrap(f.svc.Audit(f.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAlertOpened}}))(t)
+	count := 0
+	for _, row := range rows {
+		if strings.Contains(string(row.Detail.ReasonCode), "ready_unrunnable") {
+			count++
+		}
+	}
+	equal(t, "one ready-unrunnable alert", count, 1)
+	revise()
+	view = unwrap(f.svc.DossierView(f.ctx, d.ID))(t)
+	equal(t, "routing warnings cleared", len(view.RoutingWarnings), 0)
 }

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
 )
@@ -183,12 +184,12 @@ func (a *agent) initConfigWatch() {
 	if a.cfg.ConfigFile == "" {
 		return
 	}
-	data, err := os.ReadFile(a.cfg.ConfigFile)
+	data, err := a.readConfigFile()
 	if err == nil {
 		a.lastConfigBytes = data
 		a.lastConfigExists = true
 		if start, err := ParseNodeConfig(data); err == nil {
-			a.startConfig, _ = start.ForProcess(a.cfg.HostL3 != nil)
+			a.startConfig, _ = a.processConfig(start)
 		}
 	}
 }
@@ -240,20 +241,40 @@ func (a *agent) setJoining(specs []RuntimeSpec) {
 	a.joining = specs
 }
 
+func (a *agent) readConfigFile() ([]byte, error) {
+	var data []byte
+	err := cas.RetrySharing(func() error {
+		var err error
+		data, err = os.ReadFile(a.cfg.ConfigFile)
+		return err
+	})
+	return data, err
+}
+
 // readConfig returns the part of ConfigFile this process uses. data is nil if it cannot be read.
 func (a *agent) readConfig() ([]byte, NodeConfig, error) {
-	data, err := os.ReadFile(a.cfg.ConfigFile)
+	data, err := a.readConfigFile()
 	if err != nil {
 		return nil, NodeConfig{}, fmt.Errorf("read %s: %w", NodeConfigName, err)
 	}
 	next, err := ParseNodeConfig(data)
 	if err == nil {
-		next, err = next.ForProcess(a.cfg.HostL3 != nil)
+		next, err = a.processConfig(next)
 	}
 	if err == nil {
 		err = a.startConfig.needsRestart(next)
 	}
 	return data, next, err
+}
+
+func (a *agent) processConfig(cfg NodeConfig) (NodeConfig, error) {
+	if a.cfg.HostL3 != nil && !a.hostOnly() {
+		if cfg.HostL3 == nil {
+			return NodeConfig{}, fmt.Errorf("%s declares no host_l3", NodeConfigName)
+		}
+		return cfg, nil
+	}
+	return cfg.ForProcess(a.hostOnly())
 }
 
 // applyRunLimits applies the limits on new runs. Lowering one lets running work finish.

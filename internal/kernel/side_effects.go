@@ -223,11 +223,16 @@ func (c command) prepareMergeLease(d domain.Dossier, run domain.Run, pools []dom
 			if !matches[effect.RunID] {
 				continue
 			}
-			released, _, err := c.releaseDefectHold(d, effect)
+			hold, changed, err := c.settleDefectHold(d, effect)
 			if err != nil {
 				return false, err
 			}
-			if released {
+			if !hold.over && hold.question != "" {
+				if _, err := c.askForHeldMerge(d, effect, hold.question); err != nil {
+					return false, err
+				}
+			}
+			if changed {
 				d, err := c.tx.Dossier(c.ctx, d.ID)
 				if err != nil {
 					return false, err
@@ -286,15 +291,23 @@ func (c command) prepareMergeLease(d domain.Dossier, run domain.Run, pools []dom
 	if err != nil || reason != authorizationRequired {
 		return false, err
 	}
-	if err := c.revokeRun(run, authorizationRequired); err != nil {
-		return false, err
-	}
-	// Use the revoked epoch to bind the denial to the queued run in the ledger.
-	run, err = c.tx.Run(c.ctx, run.ID)
+	origin, err := dispatch.MergeQueueOrigin(c.ctx, c.tx, d, run)
 	if err != nil {
 		return false, err
 	}
-	req.LeaseEpoch = run.LeaseEpoch
+	if err := c.revokeRun(run, authorizationRequired); err != nil {
+		return false, err
+	}
+	// A proof renewed before leasing keeps the original queue place.
+	if origin.ID != "" && origin.LeasedAt == nil {
+		run = origin
+	} else {
+		run, err = c.tx.Run(c.ctx, run.ID)
+		if err != nil {
+			return false, err
+		}
+	}
+	req.RunID, req.LeaseEpoch = run.ID, run.LeaseEpoch
 	if _, err := c.persistSideEffectCheck(existing, d, run, req, true, reason, predicate, decision); err != nil {
 		return false, err
 	}
@@ -498,13 +511,27 @@ func heldMergeQuestion(d domain.Dossier, se domain.SideEffect) string {
 	return question
 }
 
-// askForHeldMerge opens the question about a merge held for a defect, unless it was put already.
+// askForHeldMerge keeps one question for this hold and updates it when proof has a specific blocker.
 func (c command) askForHeldMerge(d domain.Dossier, se domain.SideEffect, question string) (domain.Dossier, error) {
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
-	if err != nil || slices.ContainsFunc(asks, func(ask domain.Ask) bool {
-		return isSideEffectAuthorizationAsk(ask, d.Owner, se.OpID) && (ask.State == domain.AskOpen || ask.State == domain.AskTimedOut)
-	}) {
+	if err != nil {
 		return d, err
+	}
+	for _, ask := range asks {
+		if !isSideEffectAuthorizationAsk(ask, d.Owner, se.OpID) || (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) {
+			continue
+		}
+		if ask.Question == question || question == heldMergeQuestion(d, se) {
+			return d, nil
+		}
+		c.actor = l0
+		ev := c.event(domain.EventHeldMergeChecked, domain.EntityAsk, ask.ID, &d.ID)
+		ev.Detail.Changes, err = fieldChange(nil, "question", ask.Question, question)
+		if err != nil {
+			return d, err
+		}
+		ask.Question = question
+		return d, c.tx.UpdateAsk(c.ctx, ask.State, ask, ev)
 	}
 	if err := c.openAuthorizationAsk(d, se.OpID, question); err != nil {
 		return d, err
@@ -597,6 +624,9 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 	if reason != "" {
 		state = domain.SideEffectFenceRejected
 		kind = domain.EventSideEffectFenceRejected
+		if reason == authorizationRequired && run.LeasedAt == nil && run.EndedAt != nil {
+			kind = domain.EventSideEffectRequested // a policy hold with no publication attempt
+		}
 	} else if existing != nil && existing.State == domain.SideEffectRequested && sameSideEffectLease(*existing, run) && existing.Irreversible == fenced && (pendingOID == "" || existing.ResultRef == pendingOID) {
 		return *existing, nil
 	}
@@ -1151,8 +1181,8 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, con
 	if err != nil || handled[se.RunID] != "" {
 		return d, err
 	}
-	ev := ruleEvent{domain.WakeMergeConflict, se.RunID,
-		"The delivery conflicts with main again: " + conflictFiles(d, conflictPaths)}
+	files := conflictFiles(d, conflictPaths)
+	ev := ruleEvent{domain.WakeMergeConflict, se.RunID, "The delivery conflicts with main again: " + files}
 	if _, final := dispatch.Failures(domain.WakeMergeConflict, d, nil); final {
 		if d.State == domain.DossierDelivered {
 			if d, err = c.setState(d, domain.DossierRunning, "merge_conflict"); err != nil {
@@ -1162,7 +1192,15 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, con
 				return d, err
 			}
 		}
-		if err := c.escalateReworkCap(d, ev.detail); err != nil {
+		target := cmp.Or(se.Target, "the target branch")
+		question := fmt.Sprintf("The delivery conflicts with %s. %s. Rebase onto the latest %s first. The rework budget is exhausted.", target, files, target)
+		// The approach so far led to the delivery that conflicts; as in sendBack, the conflict replaces it.
+		next := d
+		next.Approach = redact(question)
+		if d, err = c.save(d, next, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "merge_conflict"}); err != nil {
+			return d, err
+		}
+		if err := c.holdAtReworkCap(d, question); err != nil {
 			return d, err
 		}
 		d, err = c.tx.Dossier(c.ctx, d.ID)
@@ -1278,10 +1316,10 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, conflictPaths 
 		finding = fmt.Sprintf(
 			"Combined failure, not a mechanical rebase. The previous delivery commit %s passed its checks "+
 				"alone and fails together with main at %s. Failing packages and tests: %s. "+
-				"Adapt the change on the current main (%s): keep its intent, and change the code, the tests "+
-				"or both so they work with what main now has. Then run the failing tests by name "+
-				"and commit the result.",
-			prevCommit, tip, failures, base)
+				"Rebase onto %s first, then repair. Adapt the change on the current main (%s): keep its intent, "+
+				"and change the code, the tests or both so they work with what main now has. Then run the "+
+				"failing tests by name and commit the result.",
+			prevCommit, tip, strings.ReplaceAll(failures, "\n", " "), tip, base)
 		lowest = false
 	}
 	if external {

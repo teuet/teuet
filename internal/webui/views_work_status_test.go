@@ -12,6 +12,41 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
+func TestWorkPhoneShowsRowsBelowRoutingBlocks(t *testing.T) {
+	var items []wItem
+	for i := range 8 {
+		items = append(items, wItem{state: domain.DossierOpen, title: fmt.Sprintf("Prepare release component %d", i+1)})
+	}
+	view := workBoard([]wObj{{title: "Release", krs: []wKR{{title: "Prepare components", items: items}}}})
+	for _, row := range view.Lanes[0].KeyResults[0].Rows {
+		view.Status = append(view.Status, domain.StatusLine{
+			DossierID: row.DossierID, Handle: row.Handle, Title: row.Title, Since: view.AsOf,
+			Group: domain.StatusNeedsYou, Why: "waiting", WaitingOn: domain.WaitNode,
+			Reason: "No registered candidate to write because routing rules exclude every runtime. Change it with `teuet steer " +
+				string(row.DossierID) + " --scope goal_acceptance --capability none`",
+		})
+	}
+	h := newWorkShell(t, view)
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 390, 844, true)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.WaitSelector(t, ".w-row a.w-title")
+	page.Eval(t, "document.fonts.ready.then(() => true)")
+	if top := page.Eval(t, `document.querySelector(".w-row a.w-title").getBoundingClientRect().top`).(float64); top >= 844 {
+		t.Errorf("first work row starts at %.0fpx, below the phone viewport", top)
+	}
+	if got := page.Eval(t, `(() => {
+		const groups = document.querySelector(".now-groups");
+		groups.scrollTop = groups.scrollHeight;
+		const reason = groups.querySelector(".now-row:last-child .now-detail");
+		return groups.scrollTop > 0 && reason.getBoundingClientRect().bottom <= groups.getBoundingClientRect().bottom
+			&& reason.textContent.includes("--capability none");
+	})()`); got != true {
+		t.Errorf("last routing reason cannot be read by scrolling Now")
+	}
+}
+
 // TestWorkStripShowsStatusLines: the Work page shows the lines `teuet status` prints, group by
 // group, with the reason of each stop, in both languages and at both widths.
 func TestWorkStripShowsStatusLines(t *testing.T) {

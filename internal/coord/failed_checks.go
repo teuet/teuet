@@ -46,11 +46,19 @@ func FailedChecks(ctx context.Context, r store.Reader, d domain.Dossier, evidenc
 		return "", fmt.Errorf("coord: load check events %s: %w", d.ID, err)
 	}
 	output := map[domain.ID]string{}
+	target := map[domain.ID]string{}
 	for _, row := range rows {
 		for _, change := range row.Detail.Changes {
 			var text string
-			if change.Field == domain.ProbeFailureField && json.Unmarshal(change.After, &text) == nil {
-				output[row.EntityID] = text
+			switch change.Field {
+			case domain.ProbeFailureField:
+				if json.Unmarshal(change.After, &text) == nil {
+					output[row.EntityID] = text
+				}
+			case domain.TargetCommitField:
+				if json.Unmarshal(change.After, &text) == nil && domain.ValidOID(text) {
+					target[row.EntityID] = text
+				}
 			}
 		}
 	}
@@ -70,7 +78,11 @@ func FailedChecks(ctx context.Context, r store.Reader, d domain.Dossier, evidenc
 		} else {
 			shown[text] = p.CheckID
 		}
-		fmt.Fprintf(&out, "Failed check %s: %s\n  %s\n", p.CheckID, spec, strings.ReplaceAll(text, "\n", "\n  "))
+		if oid := target[p.ID]; oid != "" {
+			fmt.Fprintf(&out, "Failed check %s: %s (on merged code with %s; rebase onto %s first, then repair)\n  %s\n", p.CheckID, spec, oid, oid, strings.ReplaceAll(text, "\n", "\n  "))
+		} else {
+			fmt.Fprintf(&out, "Failed check %s: %s\n  %s\n", p.CheckID, spec, strings.ReplaceAll(text, "\n", "\n  "))
+		}
 	}
 	return strings.TrimSuffix(out.String(), "\n"), nil
 }

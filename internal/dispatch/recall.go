@@ -3,13 +3,11 @@ package dispatch
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
@@ -19,8 +17,9 @@ import (
 const RecallCap = 2 << 10
 
 const (
-	recallTextCap = 500
-	recallHead    = "Conclusions of other items about the files of this item. Where they differ from the code, the code decides. More: teuet recall <file|symbol|word>...\n"
+	recallTextCap          = 500
+	workerRecallCandidates = 12
+	recallHead             = "Sample of conclusions from other items about these files. Where they differ from the code, the code decides. More: teuet recall <file|symbol|word>...\n"
 )
 
 var conclusionKinds = []domain.EventKind{domain.EventRunQueued, domain.EventRunFailover, domain.EventRunCompleted}
@@ -108,21 +107,6 @@ func mechanicalRuns(rows []domain.AuditRow) map[domain.ID]bool {
 	return out
 }
 
-// recallTokens splits text into words and paths. Spellings of one name that differ only in case,
-// "_" or "-" give the same token.
-func recallTokens(s string) []string {
-	s = strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(s))
-	var out []string
-	for _, t := range strings.FieldsFunc(s, func(r rune) bool {
-		return r != '.' && r != '/' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}) {
-		if t = strings.Trim(t, "."); strings.Trim(t, "/") != "" {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
 // names reports whether a token of a text names the word itself: the same name, its last part,
 // or for a path the file name alone.
 func names(token, word string) bool {
@@ -155,19 +139,33 @@ type recalled struct {
 // was later reopened or judged wrong stands last. Texts of the skipped items are left out, also
 // where another item repeats them; domain.KnownMemberID skips the page.
 func Recall(ctx context.Context, r store.Reader, words []string, limit int, skip ...domain.ID) (string, error) {
-	words = recallTokens(strings.Join(words, " "))
+	return recall(ctx, r, words, limit, 0, skip...)
+}
+
+func recall(ctx context.Context, r store.Reader, words []string, limit, candidates int, skip ...domain.ID) (string, error) {
+	words = domain.RecallTokens(strings.Join(words, " "))
 	slices.Sort(words)
 	if words = slices.Compact(words); len(words) == 0 {
 		return "", nil
 	}
-	dossiers, err := r.Dossiers(ctx)
+	terms := slices.Clone(words)
+	for _, word := range words {
+		for suffix := word; strings.Contains(suffix, "/"); {
+			_, suffix, _ = strings.Cut(suffix, "/")
+			if strings.Contains(suffix, ".") {
+				terms = append(terms, suffix)
+			}
+		}
+	}
+	slices.Sort(terms)
+	dossiers, err := r.RecallDossiers(ctx, slices.Compact(terms), candidates)
 	if err != nil {
 		return "", err
 	}
 	var found []recalled
 	seen := map[string]bool{}
 	add := func(id domain.ID, e recalled) {
-		tokens := recallTokens(e.text)
+		tokens := domain.RecallTokens(e.text)
 		if e.score = relevance(tokens, words); e.score == 0 || !domain.Said(e.text) {
 			return
 		}
@@ -191,27 +189,31 @@ func Recall(ctx context.Context, r store.Reader, words []string, limit int, skip
 		add(domain.KnownMemberID, recalled{kind: "What holds now, " + e.ID, text: e.Text, at: at})
 	}
 
-	matching := slices.DeleteFunc(slices.Clone(dossiers), func(d domain.Dossier) bool {
+	dossiers = slices.DeleteFunc(dossiers, func(d domain.Dossier) bool {
 		return !slices.ContainsFunc(d.Attempts, func(a domain.Attempt) bool {
-			return ownWords(a) && relevance(recallTokens(a.Approach), words) > 0
+			return ownWords(a) && relevance(domain.RecallTokens(a.Approach), words) > 0
 		})
 	})
-	history := map[domain.ID][]domain.AuditRow{}
-	if len(matching) > 0 {
-		rows, err := r.Audit(ctx, store.AuditFilter{Kinds: append(slices.Clone(conclusionKinds),
+	if len(dossiers) > 0 {
+		ids := make([]domain.ID, 0, len(dossiers))
+		for _, d := range dossiers {
+			ids = append(ids, d.ID)
+		}
+		rows, err := r.Audit(ctx, store.AuditFilter{DossierIDs: ids, Kinds: append(slices.Clone(conclusionKinds),
 			domain.EventDossierReopened, domain.EventDossierStateChanged, domain.EventBlindSampleReviewed)})
 		if err != nil {
 			return "", err
 		}
+		byDossier := make(map[domain.ID][]domain.AuditRow, len(ids))
 		for _, row := range rows {
 			if row.DossierID != nil {
-				history[*row.DossierID] = append(history[*row.DossierID], row)
+				byDossier[*row.DossierID] = append(byDossier[*row.DossierID], row)
 			}
 		}
-	}
-	for _, d := range matching {
-		for _, e := range conclusionsOf(d, history[d.ID]) {
-			add(d.ID, e)
+		for _, d := range dossiers {
+			for _, e := range conclusionsOf(d, byDossier[d.ID]) {
+				add(d.ID, e)
+			}
 		}
 	}
 
@@ -219,16 +221,23 @@ func Recall(ctx context.Context, r store.Reader, words []string, limit int, skip
 		return cmp.Or(cmp.Compare(min(1, len(a.doubt)), min(1, len(b.doubt))), cmp.Compare(b.score, a.score), b.at.Compare(a.at))
 	})
 	found = slices.DeleteFunc(found, func(e recalled) bool {
-		key := strings.Join(recallTokens(e.text), " ")
+		key := strings.Join(domain.RecallTokens(e.text), " ")
 		defer func() { seen[key] = true }()
 		return seen[key]
 	})
 	const more = "%d more; name more words or raise --limit\n"
 	var b strings.Builder
 	for i, e := range found {
-		line := e.render(dossiers, history)
+		line, err := e.render(ctx, r, len(dossiers) > 0, candidates)
+		if err != nil {
+			return "", err
+		}
 		if b.Len()+len(line)+len(more)+8 > limit {
-			fmt.Fprintf(&b, more, len(found)-i)
+			if candidates > 0 {
+				b.WriteString("More may match; use teuet recall.\n")
+			} else {
+				fmt.Fprintf(&b, more, len(found)-i)
+			}
 			break
 		}
 		b.WriteString(line)
@@ -280,36 +289,38 @@ func doubt(rows []domain.AuditRow) (how string, at time.Time) {
 	return how, at
 }
 
-func (e recalled) render(dossiers []domain.Dossier, history map[domain.ID][]domain.AuditRow) string {
+func (e recalled) render(ctx context.Context, r store.Reader, matched bool, candidates int) (string, error) {
 	source := e.kind
 	if e.item.ID != "" {
 		source += fmt.Sprintf(", item %s (%s) %s", e.item.ID, e.item.State, cut(quoted(e.item.Intent.Title), 80, "..."))
 	}
 	source += ", " + e.at.UTC().Format(time.DateOnly)
-	if n := e.laterChanges(dossiers, history); n > 0 {
-		source += fmt.Sprintf("; its file changed in %d later items", n)
+	if matched {
+		n, err := e.laterChanges(ctx, r, candidates)
+		if err != nil {
+			return "", err
+		}
+		if n > 0 {
+			count := fmt.Sprint(n)
+			if candidates > 0 {
+				count = "at least " + count
+			}
+			source += "; its file changed in " + count + " later items"
+		}
 	}
-	return fmt.Sprintf("- %s [%s%s]\n", cut(quoted(e.text), recallTextCap, "..."), source, e.doubt)
+	return fmt.Sprintf("- %s [%s%s]\n", cut(quoted(e.text), recallTextCap, "..."), source, e.doubt), nil
 }
 
 // laterChanges counts the items confirmed since that changed a file the text names.
-func (e recalled) laterChanges(dossiers []domain.Dossier, history map[domain.ID][]domain.AuditRow) (n int) {
-	files := slices.DeleteFunc(recallTokens(e.text), func(t string) bool { return !strings.ContainsAny(t, "./") })
-	for _, d := range dossiers {
-		if len(files) == 0 || d.ID == e.item.ID || d.ConfirmedAt == nil || !d.ConfirmedAt.After(e.at) || d.Delivery == nil {
-			continue
-		}
-		raw := deliveryChangeFromHistory(history[d.ID], d.Delivery.ArtifactSHA256, ChangedPathsField)
-		var paths []string
-		_ = json.Unmarshal(raw, &paths) // unknown paths count as no change
-		changed := recallTokens(strings.Join(paths, "\n"))
-		if slices.ContainsFunc(files, func(f string) bool {
-			return slices.ContainsFunc(changed, func(p string) bool { return p == f || strings.HasSuffix(p, "/"+f) })
-		}) {
-			n++
-		}
+func (e recalled) laterChanges(ctx context.Context, r store.Reader, candidates int) (int, error) {
+	files := slices.DeleteFunc(domain.RecallTokens(e.text), func(t string) bool { return !strings.ContainsAny(t, "./") })
+	if len(files) == 0 {
+		return 0, nil
 	}
-	return n
+	slices.Sort(files)
+	files = slices.Compact(files)
+	rows, err := r.RecallChanges(ctx, e.at, e.item.ID, files, candidates)
+	return len(rows), err
 }
 
 // recallForItem renders what other items concluded about the files of an item, for its worker.
@@ -327,7 +338,7 @@ func recallForItem(ctx context.Context, tx store.Reader, d domain.Dossier) (stri
 			files[i] += "/" // a directory at the root, not every use of its word
 		}
 	}
-	text, err := Recall(ctx, tx, files, workerRecallCap-len(recallHead), append(slices.Clone(d.DependsOn), d.ID, domain.KnownMemberID)...)
+	text, err := recall(ctx, tx, files, workerRecallCap-len(recallHead), workerRecallCandidates, append(slices.Clone(d.DependsOn), d.ID, domain.KnownMemberID)...)
 	if text == "" || err != nil {
 		return "", err
 	}

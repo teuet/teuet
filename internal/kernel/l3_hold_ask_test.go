@@ -310,6 +310,11 @@ func TestGrantedL3RetriesReworkBudget(t *testing.T) {
 		pull1 := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
 		equal(t, "first retry queues a worker run", pull1.Leased, true)
 		equal(t, "first retry run role", pull1.Run.Role, domain.RunWorker)
+		for _, want := range []string{"worker run exited cleanly but produced no new commit", "transient failure, try again"} {
+			if !strings.Contains(pull1.Brief, want) {
+				t.Errorf("retry brief lacks %q: %s", want, pull1.Brief)
+			}
+		}
 
 		var row domain.AuditRow
 		for _, r := range unwrap(f.svc.Audit(f.ctx, store.AuditFilter{

@@ -6,6 +6,7 @@ param(
     [string]$Repository,
     [string]$KeyResult,
     [switch]$Local,
+    [switch]$SkipGoTests,
     [switch]$Codex,
     [switch]$Keep
 )
@@ -319,11 +320,11 @@ try {
         Step 'local shell check, fake runtime and process cleanup' {
             $null = Invoke-Native $script:go @('test', './internal/plugin', './plugins/runtime/fake', '-run',
                 '^(TestWindowsJobTree|TestCommandVerifier|TestFakeAdapterBinaryEndToEnd)$', '-count=1') 300
-        } $(if (!$script:built) { 'build failed' })
+        } $(if ($SkipGoTests) { 'Go tests run in the Windows gate' } elseif (!$script:built) { 'build failed' })
         Step 'local worktree, protected merge, rollback and node doctor' {
             $null = Invoke-Native $script:go @('test', './internal/nodeagent', './internal/cli', './internal/cas', './internal/merge', '-run',
                 '^(TestWindowsWorktreePreservesLFModeAndLongPaths|TestUpgradeKeepsRollbackWhenTargetInstalled|TestWindowsUpgradeRunningImages|TestNodeDoctorWindowsGitShell|TestWindowsLocalArtifactACLAndLongPath|TestUpdateProtectedRefWithCheckedOutBranch)$', '-count=1') 300
-        } $(if (!$script:built) { 'build failed' })
+        } $(if ($SkipGoTests) { 'Go tests run in the Windows gate' } elseif (!$script:built) { 'build failed' })
         Step 'query isolated node service' {
             $status = Invoke-Teuet @('node', 'service', 'status')
             if ($status -notmatch 'not installed') { throw 'The isolated service name is already registered.' }
@@ -331,7 +332,7 @@ try {
         Step 'local scheduled task and release ZIP installer' {
             $null = Invoke-Native $script:go @('test', './internal/cli', '-run',
                 '^(TestWindowsScheduledTaskLifecycle|TestWindowsInstallScript)$', '-count=1') 300
-        } $(if (!$script:built) { 'build failed' } elseif ($env:TEUET_CI_WINDOWS_TASK -ne '1') { 'scheduled task and installer tests run only in Windows CI' })
+        } $(if ($SkipGoTests) { 'Go tests run in the Windows gate' } elseif (!$script:built) { 'build failed' } elseif ($env:TEUET_CI_WINDOWS_TASK -ne '1') { 'scheduled task and installer tests run only in Windows CI' })
         foreach ($name in 'join and connected doctor', 'take, write, check, deliver and merge an item on the server',
             'start and remove the joined node service', 'interrupt a leased run and attach',
             'download and verify an upgrade against the joined home', 'optional real Codex round') {

@@ -48,6 +48,7 @@ func (c *heldTestClient) CheckSideEffect(ctx context.Context, req kernel.CheckSi
 }
 
 func TestHeldBatchCandidate(t *testing.T) {
+	module := newCombinedModule(t)
 	for _, scenario := range []struct {
 		name                                            string
 		bad, conflict, moved, dirty, advanceDuringCheck bool
@@ -62,7 +63,7 @@ func TestHeldBatchCandidate(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			ctx := t.Context()
-			repo := newCombinedModule(t)
+			repo := copyHeldTestModule(t, module)
 			casRoot := t.TempDir()
 			const target = "refs/heads/main"
 			batch := merge.Batch{RepoID: "repo-1", TargetRef: target}
@@ -201,6 +202,7 @@ func TestHeldBatchCandidate(t *testing.T) {
 }
 
 func TestHeldBatchReusesScopedChecksAfterTargetMoves(t *testing.T) {
+	module := newCombinedModule(t)
 	for _, scenario := range []struct {
 		name   string
 		during string
@@ -218,7 +220,7 @@ func TestHeldBatchReusesScopedChecksAfterTargetMoves(t *testing.T) {
 		{name: "unscoped Go input", during: "go.sum", stops: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			repo := newCombinedModule(t)
+			repo := copyHeldTestModule(t, module)
 			casRoot := t.TempDir()
 			const target = "refs/heads/main"
 			base := testGit(t, repo.repo, "rev-parse", target)
@@ -300,6 +302,18 @@ func TestHeldBatchReusesScopedChecksAfterTargetMoves(t *testing.T) {
 	}
 }
 
+func copyHeldTestModule(t *testing.T, module combinedModule) combinedModule {
+	t.Helper()
+	// Each scenario mutates its own Git state. The stub verifier never runs
+	// the fixture tests that write to the module's marker.
+	source := module.repo
+	module.repo = t.TempDir()
+	if err := os.CopyFS(module.repo, os.DirFS(source)); err != nil {
+		t.Fatal(err)
+	}
+	return module
+}
+
 func TestHeldBatchUsesVerifierCapacity(t *testing.T) {
 	for _, limit := range []int{1, 2} {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {
@@ -311,7 +325,7 @@ func TestHeldBatchUsesVerifierCapacity(t *testing.T) {
 			}}}
 			a := New(Config{VerifierConcurrency: limit, Machine: func() Machine { return Machine{Cores: 8} }},
 				client, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
-			_, _, done, err := a.claimRun(ctx, "", nil)
+			_, _, done, err := a.claimRun(ctx, ctx, "", nil)
 			if err != nil || done == nil {
 				t.Fatalf("claim batch: %v", err)
 			}

@@ -664,6 +664,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			DesignRun:               pulled.DesignRun,
 			DesignReview:            pulled.DesignReview,
 			Transfer:                pulled.Transfer,
+			FailedTargetCommits:     pulled.FailedTargetCommits,
 		}, nil
 	})
 	if err == nil && result.Leased && designArtifact != "" && s.cfg.CAS != nil {
@@ -708,7 +709,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 			priorHB, hadHB = hb, true
 		}
 		boundHost := req.Instance != "" && req.Instance == priorHB.HostInstance
-		hostUpdate = req.Hosting || req.HostedL3 != nil || boundHost && (req.Draining || req.HostRuntime != nil)
+		hostUpdate = req.Hosting || req.HostedL3 != nil || boundHost && req.HostRuntime != nil
 		observer = (hostUpdate || req.HostRuntime != nil) && req.Runtimes == nil && req.PoolIDs == nil && len(req.Leases) == 0
 		drainingSuperseded = !observer && req.Draining && hadHB && hasText(priorHB.Instance) && hasText(req.Instance) && req.Instance != priorHB.Instance
 		if drainingSuperseded || observer && priorHB.Instance != "" {
@@ -792,7 +793,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 		// An ordinary node with neither a superseded instance nor an open alert never pays for
 		// this check.
 		if _, err := write(ctx, s, actor, func(c command) (struct{}, error) {
-			return struct{}{}, c.resolveNodeDuplicateAlert(req.NodeID)
+			return struct{}{}, c.resolveOperationalAlert(domain.AlertNodeDuplicate, "node_duplicate:"+string(req.NodeID), "single_instance")
 		}); err != nil {
 			return HeartbeatResult{}, err
 		}
@@ -851,7 +852,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 }
 
 // Only registration returns the selection epoch. A report can refresh its
-// own live instance but cannot register a replacement or revive a drain.
+// own live instance. A worker drain grants no authority over the supervisor.
 func (c command) hostHeartbeat(req HeartbeatRequest, owner domain.ID) (int64, error) {
 	if !hasText(req.Instance) {
 		return 0, invalid("hosting requires a process instance")
@@ -875,10 +876,10 @@ func (c command) hostHeartbeat(req HeartbeatRequest, owner domain.ID) (int64, er
 			return 0, err
 		}
 	}
-	if !runtimeAllowed || req.Draining && hb.HostInstance != req.Instance {
+	if !runtimeAllowed || req.Draining {
 		return 0, nil
 	}
-	if !req.Draining && !req.Hosting {
+	if !req.Hosting {
 		// A migrated lease has no runtime. While waiting for its expiry the
 		// registered host can signal liveness but has no grant to report.
 		if lease.Mode != domain.L3Hosted || lease.Runtime != "" || !c.hostLive(hb, req.Instance) {
@@ -888,19 +889,14 @@ func (c command) hostHeartbeat(req HeartbeatRequest, owner domain.ID) (int64, er
 		return 0, c.tx.RecordHostInstance(c.ctx, hb)
 	}
 
-	// A lost binding cannot be restored by registering the old instance again.
-	if lease.NodeID == req.NodeID && lease.Instance != "" && c.at.Before(lease.ExpiresAt) &&
-		(req.Draining || lease.Instance != req.Instance || !c.hostLive(hb, req.Instance)) {
-		lease, err = c.saveL3(lease, domain.HostedL3Lease{
-			MemberID: owner, Mode: lease.Mode, Runtime: lease.Runtime, Epoch: lease.Epoch + 1,
-		})
-		if err != nil {
-			return 0, err
+	// A registration cannot revoke a grant.
+	if lease.NodeID == req.NodeID && lease.Instance != "" && c.at.Before(lease.ExpiresAt) {
+		if lease.Instance != req.Instance {
+			return 0, ErrHostL3LeaseHeld
 		}
-	}
-	if req.Draining {
-		hb.HostInstance, hb.HostSeenAt = "", time.Time{}
-		return 0, c.tx.RecordHostInstance(c.ctx, hb)
+		if hb.HostInstance != req.Instance {
+			return 0, ErrStaleEpoch
+		}
 	}
 	hb.HostInstance, hb.HostSeenAt = req.Instance, c.at
 	return lease.Epoch, c.tx.RecordHostInstance(c.ctx, hb)
@@ -958,12 +954,17 @@ func (c command) recordHostedL3Report(req HeartbeatRequest, node domain.NodeHear
 		prior = domain.HostedL3Heartbeat{}
 	}
 	hb, failed := applyHostedL3Report(prior, req.NodeID, report, later(c.at, prior.LastSeenAt))
+	key := "hosted_l3_failed:" + string(report.MemberID)
 	if failed {
-		_, err := c.upsertOperationalAlert(domain.AlertHostedL3Failed, "hosted_l3_failed:"+string(report.MemberID),
+		_, err := c.upsertOperationalAlert(domain.AlertHostedL3Failed, key,
 			report.MemberID, domain.InboxP0,
 			fmt.Sprintf("teuet could not restart %s's hosted L3 on node %s after %d consecutive attempts", report.MemberID, req.NodeID, hb.RestartCount),
 			nil, nil)
 		if err != nil {
+			return err
+		}
+	} else if !report.Exited && hb.Unavailable == "" {
+		if err := c.resolveOperationalAlert(domain.AlertHostedL3Failed, key, "condition_cleared"); err != nil {
 			return err
 		}
 	}
@@ -987,7 +988,7 @@ func (s *service) LiveMessages(ctx context.Context, actor domain.Principal, req 
 	}
 	if len(req.Ack) > 0 {
 		if _, err := write(ctx, s, actor, func(c command) (struct{}, error) {
-			return struct{}{}, c.tx.MarkLiveMessagesDelivered(ctx, req.Ack, c.at)
+			return struct{}{}, c.ackLiveMessages(req.NodeID, req.Ack)
 		}); err != nil {
 			return LiveMessagesResult{}, err
 		}
@@ -997,7 +998,8 @@ func (s *service) LiveMessages(ctx context.Context, actor domain.Principal, req 
 	}
 	result := LiveMessagesResult{Messages: map[domain.ID][]domain.Steer{}}
 	if err := s.db.View(ctx, func(r store.Reader) error {
-		dossierOf := map[domain.ID]domain.ID{}
+		at := s.clock.Now()
+		workers := map[domain.ID]domain.Run{}
 		for _, runID := range req.RunIDs {
 			run, err := r.Run(ctx, runID)
 			switch {
@@ -1005,18 +1007,19 @@ func (s *service) LiveMessages(ctx context.Context, actor domain.Principal, req 
 				continue
 			case err != nil:
 				return err
-			case run.EndedAt != nil:
-				if run.NodeID == req.NodeID {
-					result.EndedRunIDs = append(result.EndedRunIDs, runID)
-				}
+			case run.NodeID == "" || run.NodeID != req.NodeID:
 				continue
-			case run.DossierID == nil:
+			case run.EndedAt != nil:
+				result.EndedRunIDs = append(result.EndedRunIDs, runID)
+				continue
+			case run.DossierID == nil || run.Role != domain.RunWorker || leaseExpired(run, at):
 				continue
 			}
-			dossierOf[runID] = *run.DossierID
+			workers[runID] = run
 		}
 		pendingByDossier := map[domain.ID][]domain.Steer{}
-		for runID, dossierID := range dossierOf {
+		for runID, run := range workers {
+			dossierID := *run.DossierID
 			pending, ok := pendingByDossier[dossierID]
 			if !ok {
 				var err error
@@ -1027,7 +1030,7 @@ func (s *service) LiveMessages(ctx context.Context, actor domain.Principal, req 
 				pendingByDossier[dossierID] = pending
 			}
 			for _, msg := range pending {
-				if msg.TargetRunID != nil && *msg.TargetRunID == runID {
+				if liveMessageForWorker(msg, run) {
 					result.Messages[runID] = append(result.Messages[runID], msg)
 				}
 			}
@@ -1037,6 +1040,38 @@ func (s *service) LiveMessages(ctx context.Context, actor domain.Principal, req 
 		return LiveMessagesResult{}, err
 	}
 	return result, nil
+}
+
+func liveMessageForWorker(msg domain.Steer, run domain.Run) bool {
+	return msg.TargetRunID != nil && *msg.TargetRunID == run.ID &&
+		run.Role == domain.RunWorker && run.DossierID != nil && *run.DossierID == msg.DossierID &&
+		!dispatch.ForReviewer(msg)
+}
+
+// A node may acknowledge an injection that completed just before its run ended.
+func (c command) ackLiveMessages(nodeID domain.ID, ids []domain.ID) error {
+	var delivered []domain.ID
+	for _, id := range ids {
+		msg, err := c.tx.Steer(c.ctx, id)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			continue
+		case err != nil:
+			return err
+		case !msg.Live || msg.DeliveredAt != nil || msg.TargetRunID == nil:
+			continue
+		}
+		run, err := c.tx.Run(c.ctx, *msg.TargetRunID)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			continue
+		case err != nil:
+			return err
+		case run.NodeID != "" && run.NodeID == nodeID && liveMessageForWorker(msg, run):
+			delivered = append(delivered, id)
+		}
+	}
+	return c.tx.MarkLiveMessagesDelivered(c.ctx, delivered, c.at)
 }
 
 // normalizeLeaseEvents translates each lease's node-clock LastEventAt to the kernel
@@ -1627,21 +1662,16 @@ func (c command) resolvePoolAlerts(poolID domain.ID, reason string) error {
 	return c.endStoredNotices(func(ask domain.Ask) bool { return ask.RootCauseKey == key })
 }
 
-// resolveNodeDuplicateAlert clears this node's open node_duplicate, if any (SPEC §5.1,
-// requirement 3): its caller has already confirmed one instance heartbeated alone for a full
-// lease TTL.
-func (c command) resolveNodeDuplicateAlert(nodeID domain.ID) error {
+func (c command) resolveOperationalAlert(kind domain.AlertKind, key, reason string) error {
 	open := domain.AlertOpen
 	alerts, err := c.tx.Alerts(c.ctx, &open)
 	if err != nil {
 		return err
 	}
-	key := "node_duplicate:" + string(nodeID)
 	for _, a := range alerts {
-		if a.Kind != domain.AlertNodeDuplicate || a.RootCauseKey != key {
-			continue
+		if a.Kind == kind && a.RootCauseKey == key {
+			return audit.ResolveAlert(c.ctx, c.tx, c.s.ids, c.actor, a, c.at, reason)
 		}
-		return audit.ResolveAlert(c.ctx, c.tx, c.s.ids, c.actor, a, c.at, "single_instance")
 	}
 	return nil
 }
@@ -1945,11 +1975,24 @@ func (c command) coordinatorPoolConfigured() (bool, error) {
 	return err == nil && dispatch.CoordinatorPoolConfigured(nodes, pools), err
 }
 
-// escalateReworkCap records the §4.5 escalation to L3. It does not spend another
-// rework, append an attempt, or open an L2 wake. A dossier already waiting
-// on L3 is left as it is so a replayed receipt does not emit a second event. The Ask names
-// the run's final message, the latest human reject reason and the delivery already on main.
+// escalateReworkCap gives the supervisor the triggering message and previous human rejection.
 func (c command) escalateReworkCap(d domain.Dossier, detail string) error {
+	question := strings.TrimSpace(fmt.Sprintf("Rework budget exhausted without a confirmed delivery for %q.", d.Intent.Goal))
+	if msg := strings.TrimSpace(detail); msg != "" {
+		question = fmt.Sprintf("%s Run's final message: %s.", question, msg)
+	}
+	reason, sha := c.latestHumanRejectReason(d)
+	if reason != "" {
+		question = fmt.Sprintf("%s Latest human reject reason: %s.", question, reason)
+	}
+	if sha != "" {
+		question = fmt.Sprintf("%s Previous delivery %s %s.", question, sha, deliveryPlace(d))
+	}
+	return c.holdAtReworkCap(d, question)
+}
+
+// holdAtReworkCap escalates once without spending another rework or opening an L2 wake.
+func (c command) holdAtReworkCap(d domain.Dossier, question string) error {
 	if domain.TerminalState(d.State) || d.State == domain.DossierParked || d.WaitingOn == domain.WaitL3 {
 		return nil
 	}
@@ -1961,17 +2004,6 @@ func (c command) escalateReworkCap(d domain.Dossier, detail string) error {
 	}
 	if _, err := c.setWaiting(d, domain.WaitL3, "rework_cap"); err != nil {
 		return err
-	}
-	question := strings.TrimSpace(fmt.Sprintf("Rework budget exhausted without a confirmed delivery for %q.", d.Intent.Goal))
-	if msg := strings.TrimSpace(detail); msg != "" {
-		question = fmt.Sprintf("%s Run's final message: %s.", question, msg)
-	}
-	reason, sha := c.latestHumanRejectReason(d)
-	if reason != "" {
-		question = fmt.Sprintf("%s Latest human reject reason: %s.", question, reason)
-	}
-	if sha != "" {
-		question = fmt.Sprintf("%s Previous delivery %s %s.", question, sha, deliveryPlace(d))
 	}
 	return c.openHoldAsk(d, domain.AboutReworkCap.Key(string(d.ID)), question, "retry", "cancel")
 }
@@ -2167,16 +2199,29 @@ func (c command) openHoldAsk(d domain.Dossier, key, question string, options ...
 	return err
 }
 
-// retryHeld releases an L3 hold and runs one more attempt on the existing approach. The
+// retryHeld releases an L3 hold and adds the question and answer to the approach of the next worker. The
 // l3_retry reason resets the wake budget of the intent revision (SPEC §4.2).
-func (c command) retryHeld(d domain.Dossier) error {
+func (c command) retryHeld(d domain.Dossier, ask domain.Ask, reason string) error {
 	if d.WaitingOn != domain.WaitL3 || d.State == domain.DossierParked {
 		return nil
 	}
 	if err := c.closeHoldAsks(d.ID, nil); err != nil {
 		return err
 	}
-	d, err := c.setWaiting(d, domain.WaitNone, domain.L3RetryReason)
+	next := d
+	next.WaitingOn = domain.WaitNone
+	if d.State != domain.DossierDelivered {
+		// Approach may already hold this round's cause, such as the findings of a review.
+		if question := redact(ask.Question); !strings.Contains(question, d.Approach) {
+			next.Approach += "\n" + question
+		} else {
+			next.Approach = question
+		}
+		if hasText(reason) {
+			next.Approach += "\nReason given with retry: " + redact(reason)
+		}
+	}
+	d, err := c.save(d, next, domain.EventDossierWaitingChanged, domain.EventDetail{ReasonCode: domain.L3RetryReason})
 	if err != nil || d.WaitingOn != domain.WaitNone {
 		return err
 	}

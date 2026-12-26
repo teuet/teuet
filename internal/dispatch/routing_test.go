@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -416,5 +417,29 @@ func TestWindowsCapabilityRoutesOnlyWorkVerifyAndMerge(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRoutingBlocksIgnoreTemporaryAvailability(t *testing.T) {
+	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
+	tx, d, node, pool := seedBasicFixture(now)
+	node.LostAt = &now
+	pool.Circuit = domain.CircuitOpen
+	pool.RemainingUnits = domain.Measured(0, now)
+	pool.Unavailable = domain.PoolUnavailableAwaitingProbe
+	nodes, pools := []domain.Node{node}, []domain.PoolSnapshot{pool}
+	blocks, err := RoutingBlocks(t.Context(), tx, d, nodes, pools, now)
+	if err != nil || len(blocks) != 0 {
+		t.Fatalf("offline and out of quota still counts as possible, got %v, %v", blocks, err)
+	}
+
+	d.RequiredCapabilities = []string{"not:codex", "not:claude", "gpu"}
+	blocks, err = RoutingBlocks(t.Context(), tx, d, nodes, pools, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if why := blocks[domain.RunVerifier]; !strings.Contains(why, "candidate to check because routing rules gpu exclude node-1") ||
+		strings.Contains(why, "not:") || !strings.Contains(why, "--capability none") {
+		t.Fatalf("check block = %q", why)
 	}
 }

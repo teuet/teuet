@@ -307,12 +307,20 @@ func (s *service) Findings(ctx context.Context, dossierID *domain.ID) ([]domain.
 	})
 }
 
-// currentWaits says what each live item waits for, as the views do. The detectors need neither its
-// reason nor its age, so the audit history is not read.
+// currentWaits reads the live holds and checks which ones the registered fleet can resolve.
 func (c command) currentWaits() (map[domain.ID]domain.DossierWait, error) {
 	w, err := readWaitFacts(c.ctx, c.tx)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := c.tx.Runs(c.ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	current, err := overlayRoutingWaits(c.ctx, c.tx, w.dossiers,
+		dossierWaits(w.dossiers, nil, w.asks, w.krs, w.effects, nil, w.open), runs, c.at)
 	waits := make(map[domain.ID]domain.DossierWait)
-	for _, wait := range dossierWaits(w.dossiers, nil, w.asks, w.krs, w.effects, nil, w.open) {
+	for _, wait := range current {
 		waits[wait.DossierID] = wait
 	}
 	return waits, err

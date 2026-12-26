@@ -72,6 +72,7 @@ type AuditFilter struct {
 	Window     domain.TimeRange
 	EntityID   *domain.ID
 	DossierID  *domain.ID
+	DossierIDs []domain.ID
 	Kinds      []domain.EventKind
 	AfterRev   *domain.Revision
 	ThroughRev *domain.Revision
@@ -85,6 +86,10 @@ type Reader interface {
 	KeyResult(context.Context, domain.ID) (domain.KeyResult, error)
 	Dossier(context.Context, domain.ID) (domain.Dossier, error)
 	Dossiers(context.Context) ([]domain.Dossier, error)
+	// Positive limits bound the index postings examined per term and the total candidate dossiers.
+	RecallDossiers(context.Context, []string, int) ([]domain.Dossier, error)
+	RecallChanges(context.Context, time.Time, domain.ID, []string, int) ([]domain.AuditRow, error)
+	ReferenceDecisions(context.Context, []domain.ID, []domain.ID, []domain.ID, int) ([]domain.Steer, error)
 	// ActiveDossiers returns only dossiers not yet in a terminal state (SPEC §4.3): the
 	// live set a dispatch sweep like scheduler.Pull needs, without scanning the full
 	// (potentially large) history of confirmed and cancelled dossiers.
@@ -105,6 +110,7 @@ type Reader interface {
 	VerdictByKey(context.Context, domain.ID, string) (domain.Verdict, error)
 	Ask(context.Context, domain.ID) (domain.Ask, error)
 	Asks(context.Context, *domain.ID) ([]domain.Ask, error)
+	Steer(context.Context, domain.ID) (domain.Steer, error)
 	Steers(context.Context, domain.ID) ([]domain.Steer, error)
 	// PendingLiveMessages returns a dossier's undelivered live steer notes (`teuet say`,
 	// SPEC §2.7), in send order.
@@ -138,6 +144,8 @@ type Reader interface {
 	Pool(context.Context, domain.ID) (domain.PoolSnapshot, error)
 	Pools(ctx context.Context, nodeID *domain.ID) ([]domain.PoolSnapshot, error)
 	PathClaims(ctx context.Context, repoID *domain.ID) ([]domain.PathClaim, error)
+	ActivePathClaims(context.Context) ([]domain.PathClaim, error)
+	DossierPathClaims(context.Context, domain.ID) ([]domain.PathClaim, error)
 	SideEffect(context.Context, domain.Hash) (domain.SideEffect, error)
 	SideEffects(ctx context.Context, dossierID *domain.ID) ([]domain.SideEffect, error)
 	Alert(context.Context, domain.ID) (domain.Alert, error)

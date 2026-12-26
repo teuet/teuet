@@ -2,12 +2,39 @@ package nodeagent
 
 import (
 	"context"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
 )
+
+func TestL3AttentionReplacesFileWhileOpenForReading(t *testing.T) {
+	dir := t.TempDir()
+	const member = "alice"
+	if err := WriteL3Attention(dir, member, domain.L3AttentionAwaitingInput); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(l3AttentionFile(dir, member))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// On Windows this read handle blocks replacement until it closes.
+	closed := make(chan error, 1)
+	time.AfterFunc(50*time.Millisecond, func() { closed <- reader.Close() })
+	t.Cleanup(func() {
+		if err := <-closed; err != nil {
+			t.Error(err)
+		}
+	})
+	if err := WriteL3Attention(dir, member, domain.L3AttentionAwaitingApproval); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadL3Attention(dir, member); got != domain.L3AttentionAwaitingApproval {
+		t.Fatalf("attention = %q, want %q", got, domain.L3AttentionAwaitingApproval)
+	}
+}
 
 // TestAttentionNeverAutoAnswers verifies that across the full hosted-L3 attention flow
 // (hook signal -> repeated heartbeats past 5 min -> activity resumed), the hosting node

@@ -8,7 +8,6 @@ import (
 
 	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -144,19 +143,8 @@ func (c command) transferAsk(a domain.Ask, reason string) (domain.Ask, error) {
 // The normal digest may already have run for this period. Queue one delivery
 // for the newly routed question, subject to the recipient's quiet hours.
 func (c command) notifyRoutedAsk(a domain.Ask) error {
-	if c.s.cfg.Notifier == nil {
-		return nil
-	}
-	member, err := c.notificationMember(a.Addressee)
-	if err != nil {
-		return err
-	}
-	quiet, err := memberInQuietHours(member, c.at)
-	if err != nil || quiet {
-		return err
-	}
-	ev := c.event(domain.EventInboxPushRequested, domain.EntityAsk, a.ID, domain.FirstIDPtr(a.DossierIDs))
-	return inbox.QueuePush(c.ctx, c.tx, ev, domain.InboxP1, fmt.Sprintf("%s\n%s", a.Question, a.OwnerReason), member.ID)
+	return c.queueP1Push(domain.EntityAsk, a.ID, domain.FirstIDPtr(a.DossierIDs), a.Addressee,
+		fmt.Sprintf("%s\n%s", a.Question, a.OwnerReason))
 }
 
 func (c command) sweepAskRouting() error {

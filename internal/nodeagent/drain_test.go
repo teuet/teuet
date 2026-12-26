@@ -32,16 +32,26 @@ func (c *countingPullClient) PullLease(ctx context.Context, req kernel.PullLease
 	return c.fakeKernelClient.PullLease(ctx, req)
 }
 
-// TestNodeDrainFinishesInFlightRunAndStopsClaiming is the dossier's required test
-// for node draining (SPEC §8.1): the first cancellation of the node's claim
-// context must stop new leases immediately, while a run already leased keeps
-// running on the separate run context, reports succeeded normally, and Run
-// returns nil once draining completes.
-func TestNodeDrainFinishesInFlightRunAndStopsClaiming(t *testing.T) {
+func TestDrainStopsPullAfterCapacitySample(t *testing.T) {
+	claimCtx, drain := context.WithCancel(t.Context())
+	client := &countingPullClient{fakeKernelClient: &fakeKernelClient{}}
+	ag := New(Config{NodeID: "node-1", Machine: func() Machine {
+		drain()
+		return Machine{Cores: 8}
+	}}, client, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+	ag.pollLeases(claimCtx, t.Context(), nil)
+	if got := client.pulls.Load(); got != 0 {
+		t.Fatalf("PullLease called %d times after drain started during capacity sampling", got)
+	}
+}
+
+// TestNodeDrainFinishesInFlightRun verifies that the leased run succeeds and Run
+// returns nil once draining completes (SPEC §8.1).
+func TestNodeDrainFinishesInFlightRun(t *testing.T) {
 	run := domain.Run{ID: "run-1", Role: domain.RunWorker, Runtime: "fake", WorktreePath: t.TempDir(), LeaseEpoch: 1}
-	client := &countingPullClient{fakeKernelClient: &fakeKernelClient{
+	client := &fakeKernelClient{
 		pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}}},
-	}}
+	}
 
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -76,14 +86,7 @@ func TestNodeDrainFinishesInFlightRunAndStopsClaiming(t *testing.T) {
 		t.Fatal("timed out waiting for the run to start")
 	}
 
-	// First signal: drain. Claiming must stop immediately; the in-flight run must not.
 	cancelClaim()
-
-	pullsAtDrain := client.pulls.Load()
-	time.Sleep(50 * time.Millisecond) // several poll intervals
-	if got := client.pulls.Load(); got != pullsAtDrain {
-		t.Fatalf("PullLease called again after drain started: %d -> %d", pullsAtDrain, got)
-	}
 
 	select {
 	case <-done:
@@ -107,9 +110,6 @@ func TestNodeDrainFinishesInFlightRunAndStopsClaiming(t *testing.T) {
 	client.mu.Unlock()
 	if len(receipts) != 1 || receipts[0].Outcome != domain.RunSucceeded {
 		t.Fatalf("receipts = %+v, want one succeeded receipt for the in-flight run", receipts)
-	}
-	if got := client.pulls.Load(); got != pullsAtDrain {
-		t.Fatalf("PullLease called again during shutdown: %d -> %d", pullsAtDrain, got)
 	}
 }
 

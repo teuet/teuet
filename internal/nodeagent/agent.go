@@ -1220,7 +1220,7 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 	// responsibility, and it must not start claiming work while one might still be
 	// running unsupervised.
 	a.reapOnce.Do(a.reapLeftovers)
-	capacity, pull, done, err := a.claimRun(ctx, "", target)
+	capacity, pull, done, err := a.claimRun(ctx, ctx, "", target)
 	if err != nil {
 		return false, err
 	}
@@ -1749,6 +1749,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		repoID, repoRoot = reviews[0].repoID, reviews[0].root
 	}
 	var wt Worktree
+	var targetCommit string
 	var preparedBase, priorDeliveryOID, replayedOID, outputDir string
 	var exposed []domain.Hit // what the reviewer must judge before the files leave for pull.Place
 	if run.SelfContained() {
@@ -1807,18 +1808,28 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		prompt += bases
 	} else if a.worktrees != nil && repoRoot != "" {
 		dossierID, baseRef := worktreeOwner(run), pull.BaseRefs[repoID]
+		localTargetRef := baseRef
 		resumeRef := baseRef
+		if !readOnly {
+			targetCommit = strings.TrimSpace(pull.FailedTargetCommits[repoID])
+		}
+		var sharedURL, sharedBranch string
 		if raw, ok := pull.SharedTargets[repoID]; ok {
 			if url, branch, ok := domain.ParseSharedGit(raw); ok {
-				fetchedOID, trackingRef, err := merge.FetchSharedBranch(ctx, repoRoot, url, branch, baseRef)
-				if err != nil {
-					return environmentFailure("fetch shared branch: %v", err)
+				if targetCommit != "" {
+					// Fetch directly into the worktree so the user's repository refs stay untouched.
+					sharedURL, sharedBranch = url, branch
+				} else {
+					fetchedOID, trackingRef, err := merge.FetchSharedBranch(ctx, repoRoot, url, branch, baseRef)
+					if err != nil {
+						return environmentFailure("fetch shared branch: %v", err)
+					}
+					baseRef, resumeRef = fetchedOID, trackingRef
 				}
-				baseRef, resumeRef = fetchedOID, trackingRef
 			}
 		}
 		if resumeEligible {
-			if prepared, ok := a.resumeWorktree(ctx, repoRoot, dossierID, candidates, resumeRef); ok {
+			if prepared, ok := a.resumeWorktree(ctx, repoRoot, dossierID, candidates, resumeRef, localTargetRef, targetCommit, sharedURL, sharedBranch); ok {
 				wt, resumed = prepared, true
 			}
 		}
@@ -1842,6 +1853,15 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			if !readOnly && wt.Path != "" {
 				if h, err := merge.RunGit(ctx, wt.Path, "rev-parse", "HEAD"); err == nil {
 					preparedBase = strings.TrimSpace(h)
+				}
+				if targetCommit != "" {
+					absRepo, err := filepath.Abs(repoRoot)
+					if err != nil {
+						return environmentFailure("resolve repository root: %v", err)
+					}
+					if err := ensureWorktreeTarget(ctx, absRepo, wt.Path, wt.Branch, resumeRef, localTargetRef, targetCommit, sharedURL, sharedBranch); err != nil {
+						return environmentFailure("fetch failed target commit %s: %v", targetCommit, err)
+					}
 				}
 				if priorDeliveryOID != "" && preparedBase != "" {
 					replayedOID = a.replayEarlierDelivery(ctx, repoRoot, wt.Path, preparedBase, priorDeliveryOID, pull.CommitBundles)
@@ -2162,7 +2182,17 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 
 	commitRoot, commitRef := wt.Path, "HEAD"
 	if !readOnly && !bundled && a.worktrees != nil && wt.Path != "" {
-		if paths, err := a.worktrees.ChangedPaths(ctx, wt.Path); err == nil {
+		changedPaths := a.worktrees.ChangedPaths
+		if targetCommit != "" {
+			// Once the worker rebases, the tested target is part of the base, not the delivery.
+			if _, err := merge.RunGit(ctx, wt.Path, "merge-base", "--is-ancestor", targetCommit, "HEAD"); err == nil {
+				patchBase = targetCommit
+				changedPaths = func(ctx context.Context, path string) ([]string, error) {
+					return changedPathsFrom(ctx, path, targetCommit)
+				}
+			}
+		}
+		if paths, err := changedPaths(ctx, wt.Path); err == nil {
 			receipt.ChangedPaths = paths
 		}
 		if manager, ok := a.worktrees.(*gitWorktreeManager); ok && repoRoot != "" {
@@ -2795,7 +2825,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		return 0
 	})
 
-	var baseOID, protectedTipOID, testedCommit, testedTree, checkedOut, unavailable string
+	var baseOID, protectedTipOID, testedCommit, targetCommit, testedTree, checkedOut, unavailable string
 	var probeMerge *domain.ProbeMerge
 	replayBasis := map[domain.ID]domain.ReplayBasis{}
 	join := func(id domain.ID, dir, tip, oid string) (string, *kernel.RunReceipt) {
@@ -2975,7 +3005,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 				if failure != nil {
 					return *failure
 				}
-				oid, testedCommit = replayed, replayed
+				oid, testedCommit, targetCommit = replayed, replayed, protectedTipOID
 				testedTree = replayBasis[payload.RepoID].Tree
 			}
 			if _, err := merge.RunGit(ctx, worktreePath, "checkout", "--detach", oid, "--"); err != nil {
@@ -3110,6 +3140,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			ScopedTimeout:    res.ScopedTimeout,
 			ReusedFrom:       res.ReusedFrom,
 			TestedCommit:     testedCommit,
+			TargetCommit:     targetCommit,
 			Merge:            probeMerge,
 			TestedTree:       testedTree,
 			ReplayBasis:      replayBasis,
@@ -3720,13 +3751,13 @@ func resolveRepo(roots map[domain.ID]string, claims []domain.PathClaim, repoIDs 
 // same scheme Prepare used to create it (SPEC K2, §8.7). It only ever applies to
 // the real git worktree manager; any other WorktreeManager (including every test fake) has
 // no node-local directory to resume, so the caller falls back to a fresh Prepare.
-func (a *agent) resumeWorktree(ctx context.Context, repoRoot string, dossierID domain.ID, candidates []domain.ID, baseRef string) (Worktree, bool) {
+func (a *agent) resumeWorktree(ctx context.Context, repoRoot string, dossierID domain.ID, candidates []domain.ID, baseRef, targetRef, targetCommit, sharedURL, sharedBranch string) (Worktree, bool) {
 	m, ok := a.worktrees.(*gitWorktreeManager)
 	if !ok {
 		return Worktree{}, false
 	}
 	for _, id := range candidates {
-		if wt, ok := m.resume(ctx, repoRoot, dossierID, id, baseRef); ok {
+		if wt, ok := m.resume(ctx, repoRoot, dossierID, id, baseRef, targetRef, targetCommit, sharedURL, sharedBranch); ok {
 			return wt, true
 		}
 	}
@@ -3862,6 +3893,10 @@ func (a *agent) heartbeatRuntimesLocked() []string {
 // is empty (SPEC §4.3, §8.1, §8.3).
 func (a *agent) QualifiedRuntimes() []string { return a.qualifiedRuntimes() }
 
+func (a *agent) hostOnly() bool {
+	return a.cfg.HostL3 != nil && len(a.cfg.Runtimes) == 0
+}
+
 func (a *agent) sendHeartbeat(ctx context.Context) error {
 	if a.client == nil {
 		return nil
@@ -3871,7 +3906,6 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	var hostRuntime *string
 	var register bool
 	if h != nil {
-		// A hosted L3 is supervised by a separate process with no worker leases.
 		h.heartbeatMu.Lock()
 		defer h.heartbeatMu.Unlock()
 		_ = a.checkHeartbeatConfig(ctx)
@@ -3893,7 +3927,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	heartbeat := a.heartbeats
 	var poolIDs []domain.ID
 	var runtimes []string
-	if hostRuntime == nil {
+	if !a.hostOnly() {
 		poolIDs = make([]domain.ID, 0, len(a.specs))
 		for _, name := range slices.Sorted(maps.Keys(a.specs)) {
 			if id := a.specs[name].PoolID; id != "" {
@@ -3912,6 +3946,9 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	if a.leaseError != "" {
 		configErr = strings.TrimPrefix(configErr+"; "+a.leaseError, "; ")
 	}
+	if h != nil && h.stopErr != nil && !a.hostOnly() {
+		configErr = strings.TrimPrefix(configErr+"; "+problemText(h.stopErr), "; ")
+	}
 	if a.supersededLocked() {
 		configErr = "" // the process that took over reports its own
 	}
@@ -3926,7 +3963,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		}
 	}
 	var room *domain.NodeCapacity
-	if hostRuntime == nil && !draining {
+	if !a.hostOnly() && !draining {
 		_, room = a.capacityLocked()
 	}
 	a.mu.Unlock()
@@ -3951,6 +3988,9 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	}
 	res, err := a.client.Heartbeat(ctx, req)
 	if err != nil {
+		if register {
+			h.logError(err)
+		}
 		return err
 	}
 	if hostedL3 != nil {
@@ -4237,7 +4277,7 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	defer stopClaimOnExit()
 
 	var runs sync.WaitGroup
-	if a.cfg.HostL3 == nil {
+	if !a.hostOnly() {
 		runs.Go(func() { a.pollLeases(claimCtx, runCtx, &runs) })
 	}
 	go func() {
@@ -4264,16 +4304,25 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	}()
 
 	var wg sync.WaitGroup
-	if a.cfg.HostL3 == nil {
+	if !a.hostOnly() {
 		wg.Go(func() { runPeriodic(runCtx, memorySampleInterval, a.sampleRunMemory) })
 	}
 	firstHeartbeat := make(chan struct{})
 	wg.Go(func() { a.runHeartbeatConfig(runCtx) })
 	wg.Go(func() { a.runRootReports(claimCtx) })
+	var hostingErr error
 	wg.Go(func() {
-		_ = a.sendHeartbeat(runCtx)
+		beat := func(ctx context.Context) error {
+			err := a.sendHeartbeat(ctx)
+			if a.hostOnly() && a.hostL3.stopErr != nil {
+				hostingErr = a.hostL3.stopErr
+				cancelClaim()
+			}
+			return err
+		}
+		_ = beat(runCtx)
 		close(firstHeartbeat)
-		runPeriodic(runCtx, a.cfg.HeartbeatInterval, a.sendHeartbeat)
+		runPeriodic(runCtx, a.cfg.HeartbeatInterval, beat)
 	})
 	wg.Go(func() {
 		_ = a.deliverLiveMessages(runCtx)
@@ -4327,6 +4376,12 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	wg.Wait()
 	a.reloads.Wait()
 	a.waitHookChecks()
+	if hostingErr != nil {
+		return hostingErr
+	}
+	if h := a.hostL3; h != nil && h.leaseEpoch > 0 && h.stopErr == nil {
+		h.logError(h.shutdown())
+	}
 	if initialQualifyErr != nil {
 		return initialQualifyErr
 	}
@@ -4475,8 +4530,7 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGrou
 	a.reapOnce.Do(a.reapLeftovers)
 	backoff := time.Second
 	for claimCtx.Err() == nil {
-		// A drain waits for the answer: L0 may have granted the lease already.
-		_, pull, done, err := a.claimRun(runCtx, a.instance, nil)
+		_, pull, done, err := a.claimRun(claimCtx, runCtx, a.instance, nil)
 		if err == nil && done != nil {
 			if runCtx.Err() != nil && context.Cause(runCtx) != ErrInterrupted {
 				done()
@@ -4501,11 +4555,15 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGrou
 }
 
 // claimRun counts a held batch as one verifier before advertising capacity again.
-func (a *agent) claimRun(ctx context.Context, instance string, target *dispatch.AcceptanceTarget) (RunCapacity, kernel.PullLeaseResult, func(), error) {
+func (a *agent) claimRun(claimCtx, runCtx context.Context, instance string, target *dispatch.AcceptanceTarget) (RunCapacity, kernel.PullLeaseResult, func(), error) {
 	a.checkAdmission.Lock()
 	defer a.checkAdmission.Unlock()
 	capacity, room := a.capacity()
-	pull, err := a.pullLease(ctx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: instance, Target: target, Capacity: room})
+	if err := claimCtx.Err(); err != nil {
+		return capacity, kernel.PullLeaseResult{}, nil, err
+	}
+	// A drain waits for the answer because L0 may have granted the lease already.
+	pull, err := a.pullLease(runCtx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: instance, Target: target, Capacity: room})
 	if err != nil || !pull.Leased || pull.Run == nil {
 		return capacity, pull, nil, err
 	}
