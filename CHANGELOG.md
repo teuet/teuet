@@ -50,7 +50,7 @@ There are no new database migrations. SQLite and Postgres stay at schema `202612
 - A branch bound to an item delivers the eligible new tip from that item's repository. Repeated item folds keep earlier attempts and runs in history.
 - When an item moves to a new owner, a question shared with other items gets a separate copy for the transferred item. A revised goal can proceed without answering a regression question about its superseded delivery.
 - Policy rollback preserves the current checks on personal rules. Audit findings about behavior survive citations to requirements, and rewritten reviewer rules reach a reviewer from another vendor.
-- Windows workers end whole command trees, launch npm-installed agents and use the shell from Git for Windows for existing shell checks. Deliveries preserve file bytes and executable modes, and cleanup retries when files are busy.
+- Windows workers end whole command trees, launch npm-installed agents and use the shell from Git for Windows for existing shell checks. Deliveries preserve file bytes and executable modes, cleanup retries when files are busy, and an idle worker can start one run with 2 GiB available.
 
 ### Changed
 
