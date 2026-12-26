@@ -1,1 +1,1 @@
-ALTER TABLE runs ADD COLUMN check_progress TEXT;
+ALTER TABLE runs ADD COLUMN check_progress TEXT COLLATE "C";
