@@ -413,6 +413,8 @@ The same decision explains each wait on the item and in Now: account and known r
 
 A pool whose quota is read for one model family refuses another by name with a working alternative. A model the vendor refuses (`unknown_model`) holds the item with an `unknown_model:` Ask to whoever named it, with the vendor's words, until the routing changes, without retry or L2. A runtime whose vendor's platform refused the item in a role (§8.5) is avoided for that role across goal revisions, except for coordinators.
 
+**Windows.** Workers, verifiers and merges use a node with the `windows` capability exactly when the item requires it. Review and audit ignore this capability. If only Windows nodes have a target repository, `teuet do` and `teuet status` tell the owner to add `--capability windows`.
+
 **Runs without a model.** Verifier and merge runs use no pool and record no routing observation. Any live node that passes data policy, node acceptance and capabilities takes them, also without quota.
 
 **What a lease names.** Only the item's repositories with a checkout; for an item without one, reviewer and verifier get the bundle hash and its paths. A node reads an artifact from its own store, then once from `GET /node/artifacts/{sha256}`, and checks the hash. L0 allows that only while the node holds a live lease on an item linked to it, or on a direct dependent of the item that delivered it in a bundle. An artifact its store does not take goes to the ledger's; failure of both is an `environment` failure.
@@ -1004,7 +1006,7 @@ With a custom `core.hooksPath`, teuet MUST use an absolute path in the common Gi
 | Viewer | A read-only demo link (`teuet token mint --kind viewer`, by any person) | `GET /api/v1/auth/me`, `DELETE /api/v1/auth/session`, `GET /api/v1/views/*`, the SSE stream, `GET /healthz`, static UI assets — nothing else (§14.4) |
 
 ### 9.3 Node acceptance declarations
-A node declares `{accept_from: [principals|team], repos: [...], runtimes: [...], quota_sharing ∈ {own_only, team_pool}}`: capabilities, not permissions, which the router MUST honor. `quota_sharing` defaults to `own_only`. The node reports `runtimes` and, as `repos`, the keys of `repo_roots`; an unregistered repository is refused. A human sets `accept_from`, `quota_sharing` and the capabilities at registration, and a node cannot change them.
+A node declares `{accept_from: [principals|team], repos: [...], runtimes: [...], capabilities: [...], quota_sharing ∈ {own_only, team_pool}}`: capabilities, not permissions, which the router MUST honor. `quota_sharing` defaults to `own_only`. The node reports `runtimes` and, as `repos`, the keys of `repo_roots`; an unregistered repository is refused. A human sets `accept_from`, `quota_sharing` and the capabilities at registration. On Windows, `join` and `node register` add `windows` when registering the node. A registered node keeps its capabilities.
 
 **`<home>/node.json`** is the only place for a node's settings; nodes of one home share it. Unknown keys or invalid values refuse the whole file, and `teuet node doctor` validates it.
 

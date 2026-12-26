@@ -55,7 +55,7 @@ func parseJoinRepo(raw string) (joinRepo, error) {
 	return joinRepo{id: id}, err
 }
 
-func parseJoinArgs(args []string) (joinConfig, error) {
+func parseJoinArgs(args []string, goos string) (joinConfig, error) {
 	p := newOperatorOptions("join")
 	p.positionalUsage, p.maxPositional = "<url>", 1
 	link := p.String("link-file", "", "private file containing the invitation link")
@@ -90,7 +90,7 @@ func parseJoinArgs(args []string) (joinConfig, error) {
 	}
 	id := domain.ID(strings.TrimSpace(*member))
 	reg := nodeRegistration{
-		ID: domain.ID(strings.TrimSpace(*nodeID)), AcceptFrom: *accept, Capabilities: *caps,
+		ID: domain.ID(strings.TrimSpace(*nodeID)), AcceptFrom: *accept, Capabilities: registrationCapabilities(*caps, goos),
 		QuotaSharing: domain.QuotaSharing(*quota),
 	}
 	if err := reg.validateQuotaSharing(); err != nil {

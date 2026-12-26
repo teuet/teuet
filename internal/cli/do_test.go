@@ -56,3 +56,11 @@ func TestDoOutsideACheckoutSaysWhereToStart(t *testing.T) {
 		t.Fatalf("code %d, stderr %q", code, &stderr)
 	}
 }
+
+func TestDoOnlineMatchesWindowsCapability(t *testing.T) {
+	node := domain.NodeStatus{ID: "builder", Healthy: true, Runtimes: []string{"fake"}, Capabilities: []string{"windows"}}
+	view := domain.NowView{Nodes: domain.Measured([]domain.NodeStatus{node}, testTime)}
+	if doOnline(view, "", "", "", "", "", false) || !doOnline(view, "", "", "", "", "", true) {
+		t.Fatal("only a Windows item should see the Windows worker as ready")
+	}
+}

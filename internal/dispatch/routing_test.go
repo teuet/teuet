@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -372,4 +373,48 @@ func TestRequiredRuntimeRestrictsWorkers(t *testing.T) {
 			t.Fatalf("reviewer leased = %s/%s, want alice-rt/pool-alice", pull.Run.Runtime, pull.Run.PoolID)
 		}
 	})
+}
+
+func TestWindowsCapabilityRoutesOnlyWorkVerifyAndMerge(t *testing.T) {
+	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
+	_, d, linux, linuxPool := seedBasicFixture(now)
+	linux.Capabilities = []string{"git", "gpu"}
+	windows, windowsPool := linux, linuxPool
+	windows.ID, windows.Capabilities = "node-win", []string{"git", "windows"}
+	windowsPool.ID, windowsPool.NodeID = "pool-win", windows.ID
+	nodes, pools := []domain.Node{linux, windows}, []domain.PoolSnapshot{linuxPool, windowsPool}
+	for _, role := range []domain.RunRole{domain.RunWorker, domain.RunVerifier, domain.RunMerge, domain.RunReviewer, domain.RunAuditor} {
+		t.Run(string(role), func(t *testing.T) {
+			for _, tc := range []struct {
+				caps       []string
+				work, read []domain.ID
+			}{
+				{nil, []domain.ID{linux.ID}, []domain.ID{linux.ID, windows.ID}},
+				{[]string{"git", "windows"}, []domain.ID{windows.ID}, []domain.ID{linux.ID, windows.ID}},
+				{[]string{"gpu"}, []domain.ID{linux.ID}, []domain.ID{linux.ID}},
+			} {
+				d.RequiredCapabilities = tc.caps
+				result := filterArms(nodes, pools, &d, role, false, "", nil, now, nil, nil)
+				var got []domain.ID
+				for _, arm := range result.survivors {
+					got = append(got, arm.node.ID)
+				}
+				want := tc.work
+				if role == domain.RunReviewer || role == domain.RunAuditor {
+					want = tc.read
+				}
+				slices.Sort(got)
+				slices.Sort(want)
+				if !slices.Equal(slices.Compact(got), want) {
+					t.Errorf("capabilities %v allow %v, want %v", tc.caps, got, want)
+				}
+				for _, node := range nodes {
+					run := domain.Run{Role: role, NodeID: node.ID, LeaseEpoch: 1}
+					if !slices.Contains(tc.caps, "gpu") && RunForbidden(d, run, nodes, pools) == slices.Contains(want, node.ID) {
+						t.Errorf("capabilities %v disagree on whether a lease on %s is allowed", tc.caps, node.ID)
+					}
+				}
+			}
+		})
+	}
 }

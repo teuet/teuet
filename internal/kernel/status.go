@@ -81,7 +81,7 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) 
 	if w.facts, err = collectFacts(ctx, r, w.dossiers, w.runs); err != nil {
 		return w, err
 	}
-	holds, err := s.runHolds(ctx, r, w.runs, w.facts, asOf)
+	holds, err := s.runHolds(ctx, r, w.dossiers, w.runs, w.facts, asOf)
 	if err != nil {
 		return w, err
 	}
@@ -288,7 +288,9 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 		}
 	default:
 		line.Group, line.Why, line.Next = domain.StatusWaiting, "waiting", "start"
-		if stopped {
+		if wait.Detail != nil && strings.HasPrefix(wait.Detail.Token, WindowsWaitPrefix) {
+			line.Next = ""
+		} else if stopped {
 			line.Why, line.Next = "failed", "retry"
 		} else if d.State == domain.DossierDelivered {
 			line.Next = nextStage(steps)

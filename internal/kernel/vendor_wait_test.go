@@ -209,3 +209,42 @@ func TestHeadlinePrefersHeldStage(t *testing.T) {
 		equal(t, name, headline(tc.state, steps, domain.WaitNone, nil, nil).Stage, tc.want)
 	}
 }
+
+func TestWindowsOnlyRepositoryWaitBeforeDispatch(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	node := ff.node
+	node.Capabilities = []string{"git", "windows"}
+	put(&ff.db.tx.nodes, node.ID, node)
+	draft := ff.repoDraft()
+	draft.RequiredCapabilities = []string{"git"}
+	item := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
+	wait := func() *domain.DossierWait { return unwrap(ff.svc.DossierView(ctx, item.ID))(t).Wait }
+	want := "Only Windows nodes have this repository (repo-1) for the owner of this item, so add --capability windows with `teuet route " +
+		string(item.ID) + " -- 'git' windows`."
+	if got := wait(); got == nil || got.Detail == nil || got.Detail.Token != want {
+		t.Fatalf("initial item wait = %+v, want %q", got, want)
+	}
+	other := unwrap(ff.svc.RegisterNode(ctx, owner, RegisterNodeRequest{
+		ID: "node-other", TokenHash: domain.SHA256Hex([]byte("other-node-token")),
+		Capabilities: []string{"git"}, Repos: []domain.ID{"repo-2"},
+	}))(t)
+	if got := wait(); got == nil || got.Detail == nil || got.Detail.Token != want {
+		t.Fatalf("item wait with another repository = %+v, want %q", got, want)
+	}
+	other.Repos = []domain.ID{"repo-1"}
+	private := other
+	private.Owner, private.AcceptFrom, private.QuotaSharing = "alice", []domain.ID{"alice"}, domain.QuotaOwnOnly
+	put(&ff.db.tx.nodes, private.ID, private)
+	if got := wait(); got == nil || got.Detail == nil || got.Detail.Token != want {
+		t.Fatalf("item wait with a node that refuses its owner = %+v, want %q", got, want)
+	}
+	put(&ff.db.tx.nodes, other.ID, other)
+	if got := wait(); got != nil {
+		t.Fatalf("item wait with another node serving the repository = %+v", got)
+	}
+	check(t, ff.svc.RetireNode(ctx, owner, RetireNodeRequest{NodeID: other.ID, Reason: "Retire the other builder"}))
+	if got := wait(); got == nil || got.Detail == nil || got.Detail.Token != want {
+		t.Fatalf("item wait after the other builder retired = %+v, want %q", got, want)
+	}
+}

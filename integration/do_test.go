@@ -967,3 +967,26 @@ func TestDoRefusesUnknownRuntimeWithNothingInstalled(t *testing.T) {
 	f.watcher(t).run("node", "register", "--id", "builder", "--repo", string(repo), "--runtime", "agy")
 	refused("available runtimes: agy")
 }
+
+func TestDoAndStatusExplainWindowsOnlyRepository(t *testing.T) {
+	t.Parallel()
+	g := newGitRepo(t)
+	g.commit("base")
+	f := newDoFixture(t)
+	first := doEventItem(t, f.run(t, g, "do", "--detach", "--capability", "windows", "Set up the repository"), "created")
+	p := f.watcher(t)
+	p.run("node", "register", "--id", "builder", "--repo", string(first.RepoTargets[0].RepoID), "--capability", "windows")
+	out := f.run(t, g, "do", "--detach", "Update the repository")
+	item := doEventItem(t, out, "created")
+	command := "teuet route " + string(item.ID) + " -- windows"
+	reason := "Only Windows nodes have this repository"
+	for surface, output := range map[string][]byte{"do": out, "status": p.run("status", "--text")} {
+		if bytes.Count(output, []byte(reason)) != 1 || !bytes.Contains(output, []byte(command)) {
+			t.Errorf("%s should explain the wait and show the steer command once: %s", surface, output)
+		}
+	}
+	p.run(strings.Fields(strings.TrimPrefix(command, "teuet "))...)
+	if status := p.run("status", "--text"); bytes.Contains(status, []byte(reason)) {
+		t.Errorf("status still asks for the capability after the route change: %s", status)
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
+	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/observer"
@@ -199,6 +200,7 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 	waitForVendor := policy.Autonomy.OtherVendorWaitMinutes < 0
 	var ids []domain.ID
 	named, _ := domain.NamedWorkerModel(*draft.capabilities)
+	windows := slices.Contains(*draft.capabilities, domain.WindowsCapability)
 	if *resume {
 		if len(goals) == 0 {
 			goals = []string{""}
@@ -212,6 +214,7 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 			return printError(stderr, err, 1)
 		}
 		named, _ = domain.NamedWorkerModel(item.RequiredCapabilities)
+		windows = slices.Contains(item.RequiredCapabilities, domain.WindowsCapability)
 		ids = append(ids, id)
 	} else {
 		if waitForVendor {
@@ -230,7 +233,7 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 			*draft.tags = append(*draft.tags, domain.TagDetached)
 		}
 		if named != "" && !*detach && (target.BaseURL == "" || target.profile.NodeID != "") {
-			if err := registerDoNode(ctx, home, root, target.profile.MemberID, repo, client, *machine, named, localNode); err != nil {
+			if err := registerDoNode(ctx, home, root, target.profile.MemberID, repo, client, *machine, named, localNode, windows); err != nil {
 				return printError(stderr, err, 1)
 			}
 		}
@@ -255,7 +258,14 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 	}
 	if *detach {
 		view, _ := client.Now(ctx)
-		if !doOnline(view, target.profile.MemberID, repo, "", *machine, named) {
+		warned := false
+		for _, line := range view.Status {
+			if slices.Contains(ids, line.DossierID) && line.Detail != nil && strings.HasPrefix(line.Detail.Token, kernel.WindowsWaitPrefix) {
+				emit("waiting", line.DossierID, "%s · %s", line.Handle, line.Detail.Token)
+				warned = true
+			}
+		}
+		if !warned && !doOnline(view, target.profile.MemberID, repo, "", *machine, named, windows) {
 			emit("waiting", ids, "Created, starts when a machine can take it. Use %s do --continue %s to follow and serve it.", inspect, ids[len(ids)-1])
 		}
 		return 0
@@ -266,7 +276,7 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			nodeErr <- serveDoNode(workerCtx, ctx, home, root, target.profile.MemberID, repo, client, *machine, named, target.profile.NodeID)
+			nodeErr <- serveDoNode(workerCtx, ctx, home, root, target.profile.MemberID, repo, client, *machine, named, target.profile.NodeID, windows)
 		}()
 		defer func() { cancel(); <-done }()
 	}
@@ -410,6 +420,9 @@ func doProgress(view domain.DossierView) string {
 		reason := waitingOnWords[view.Wait.WaitingOn]
 		if view.Wait.Detail != nil {
 			reason = cmp.Or(routingWaitText(view.Wait), view.Wait.Detail.Token, reason)
+		}
+		if strings.HasPrefix(reason, kernel.WindowsWaitPrefix) {
+			return out.String() + " · " + reason
 		}
 		reason = strings.NewReplacer("no eligible node or pool", "a machine that can take this work",
 			"lease lost", "another place took over this work", "node", "machine", "pool", "runtime").Replace(reason)
