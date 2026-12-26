@@ -921,7 +921,7 @@ func DeliveredRepoPatchIdentities(ctx context.Context, tx store.Reader, d domain
 }
 
 // ChangedPathsField names the run_completed change that records the paths a delivery changed.
-const ChangedPathsField = "changed_paths"
+const ChangedPathsField = domain.ChangedPathsField
 
 // FileStatsField names the run_completed change that records per-file numstat for a delivery.
 const FileStatsField = "file_stats"

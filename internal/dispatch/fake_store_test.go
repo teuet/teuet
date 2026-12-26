@@ -12,6 +12,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil/reference"
 )
 
 type seqIDs struct {
@@ -283,6 +284,12 @@ func (f *fakeTx) Observations(_ context.Context, repo *domain.ID) ([]domain.Obse
 	return out, nil
 }
 func (f *fakeTx) Audit(_ context.Context, filter store.AuditFilter) ([]domain.AuditRow, error) {
+	if len(filter.DossierIDs) > 0 {
+		return slices.DeleteFunc(slices.Clone(f.audit), func(row domain.AuditRow) bool {
+			return row.DossierID == nil || !slices.Contains(filter.DossierIDs, *row.DossierID) ||
+				(len(filter.Kinds) > 0 && !slices.Contains(filter.Kinds, row.Kind))
+		}), nil
+	}
 	if filter.DossierID == nil {
 		return slices.Clone(f.audit), nil
 	}
@@ -365,6 +372,16 @@ func (f *fakeTx) PathClaims(_ context.Context, repoID *domain.ID) ([]domain.Path
 	}
 	slices.SortFunc(out, func(a, b domain.PathClaim) int { return strings.Compare(string(a.ID), string(b.ID)) })
 	return out, nil
+}
+
+func (f *fakeTx) ActivePathClaims(ctx context.Context) ([]domain.PathClaim, error) {
+	rows, err := f.PathClaims(ctx, nil)
+	return slices.DeleteFunc(rows, func(c domain.PathClaim) bool { return c.ReleasedAt != nil }), err
+}
+
+func (f *fakeTx) DossierPathClaims(ctx context.Context, id domain.ID) ([]domain.PathClaim, error) {
+	rows, err := f.PathClaims(ctx, nil)
+	return slices.DeleteFunc(rows, func(c domain.PathClaim) bool { return c.DossierID != id }), err
 }
 
 func (f *fakeTx) SideEffects(_ context.Context, _ *domain.ID) ([]domain.SideEffect, error) {
@@ -643,4 +660,18 @@ func enqueueRouted(t *testing.T, s Scheduler, tx *fakeTx, req EnqueueRequest) (E
 	}
 	res.Run = &run
 	return res, nil
+}
+
+func (f *fakeTx) RecallDossiers(ctx context.Context, terms []string, limit int) ([]domain.Dossier, error) {
+	rows, err := f.Dossiers(ctx)
+	return reference.RecallDossiers(rows, terms, limit), err
+}
+
+func (f *fakeTx) RecallChanges(ctx context.Context, after time.Time, except domain.ID, files []string, limit int) ([]domain.AuditRow, error) {
+	rows, err := f.Dossiers(ctx)
+	return reference.RecallChanges(rows, f.audit, after, except, files, limit), err
+}
+
+func (f *fakeTx) ReferenceDecisions(_ context.Context, items, upstream, krs []domain.ID, limit int) ([]domain.Steer, error) {
+	return reference.ReferenceDecisions(f.dossiers, f.steers, items, upstream, krs, limit), nil
 }

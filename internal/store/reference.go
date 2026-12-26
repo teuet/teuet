@@ -1,0 +1,134 @@
+package store
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+)
+
+// recallCandidates drives the search from lookup terms on both engines. Postgres's
+// lateral subquery keeps each prefix probe an index range rather than a corpus join.
+func recallCandidates(postgres, paths, bounded bool) string {
+	kind, match := "'path'", "term = word"
+	if !paths {
+		kind, match = "'attempt'", "term >= word AND term < word || '\U0010ffff'"
+	}
+	match = "bucket = substr(word, 1, 1) AND " + match
+	words := "(SELECT trim(value, '\"') AS word FROM json_each(?, '$')) AS words"
+	if postgres {
+		match = strings.ReplaceAll(match, "word", "(word COLLATE \"C\")")
+	}
+	probe := "SELECT dossier_id FROM recall_terms WHERE kind = " + kind + " AND " + match + " ORDER BY term, dossier_id"
+	if bounded {
+		// Limit each index probe before deduplicating hits or looking up dossiers.
+		probe += " LIMIT ?"
+	} else {
+		probe += " OFFSET 0"
+	}
+	if postgres {
+		return "SELECT hit.dossier_id FROM " + words + " CROSS JOIN LATERAL (" + probe + ") AS hit"
+	}
+	if bounded {
+		return "SELECT hit.value AS dossier_id FROM " + words +
+			" CROSS JOIN json_each((SELECT json_group_array(dossier_id) FROM (" + probe + ") AS probe), '$') AS hit"
+	}
+	return "SELECT dossier_id FROM " + words + " CROSS JOIN recall_terms WHERE kind = " + kind + " AND " + match
+}
+
+// Keep the candidate set on the outer side of dossier lookups, including when
+// an empty candidate set makes a scan of another small table look cheap.
+func recallSources(postgres, paths, bounded bool) string {
+	source := " FROM (SELECT DISTINCT dossier_id FROM (" + recallCandidates(postgres, paths, bounded) + ") AS hits"
+	if bounded {
+		source += " ORDER BY dossier_id LIMIT ?"
+	}
+	source += ") AS candidates"
+	if postgres {
+		return source + " CROSS JOIN LATERAL (SELECT * FROM dossiers WHERE id = candidates.dossier_id OFFSET 0) AS dossiers"
+	}
+	return source + " CROSS JOIN dossiers"
+}
+
+func recallDossiersQuery(postgres, bounded bool) string {
+	columns := columnsWithMembers("dossiers", dossierColumns, dependencies, mergeDependencies)
+	return "SELECT " + columns + recallSources(postgres, false, bounded) + " WHERE dossiers.id = candidates.dossier_id ORDER BY dossiers.id"
+}
+
+func (r *ledgerReader) RecallDossiers(ctx context.Context, terms []string, limit int) ([]domain.Dossier, error) {
+	return readList(ctx, r.tx, scanDossier, recallDossiersQuery(r.tx.postgres, limit > 0), recallArgs(terms, limit)...)
+}
+
+func recallArgs(terms []string, limit int) []any {
+	args := []any{jsonColumn{value: recallPrefixes(terms)}}
+	if limit > 0 {
+		args = append(args, limit, limit)
+	}
+	return args
+}
+
+func recallPrefixes(terms []string) []string {
+	terms = slices.Clone(terms)
+	for i, term := range terms {
+		terms[i] = recallPrefix(term)
+	}
+	return terms
+}
+
+func recallChangesQuery(postgres, bounded bool) string {
+	match := ` FROM audit_events AS event
+		WHERE event.dossier_id = dossiers.id AND event.kind = 'run.completed'
+		AND EXISTS (SELECT 1 FROM json_each(event.detail_json, '$.artifact_hashes') AS hash
+			WHERE trim(hash.value, '"') = dossiers.delivery_sha256)
+		ORDER BY event.rowid DESC LIMIT 1`
+	query := "SELECT " + qualifyFields("audit_events", auditColumns) + recallSources(postgres, true, bounded)
+	if postgres {
+		query += " CROSS JOIN LATERAL (SELECT " + qualifyFields("event", auditColumns) + ", event.rowid" + match + ") AS audit_events"
+	} else {
+		query += " CROSS JOIN audit_events ON audit_events.rowid = (SELECT event.rowid" + match + ")"
+	}
+	return query + " WHERE dossiers.id = candidates.dossier_id AND dossiers.confirmed_at > ? AND dossiers.id <> ? ORDER BY audit_events.rowid"
+}
+
+// RecallChanges selects the last completion of each current delivery that might name the files.
+func (r *ledgerReader) RecallChanges(ctx context.Context, after time.Time, except domain.ID, files []string, limit int) ([]domain.AuditRow, error) {
+	args := append(recallArgs(files, limit), after.UnixMicro(), except)
+	rows, err := readList(ctx, r.tx, scanAudit, recallChangesQuery(r.tx.postgres, limit > 0), args...)
+	return slices.DeleteFunc(rows, func(event domain.AuditRow) bool { return !domain.RecallTouches(event, files) }), err
+}
+
+const decisionSteer = "scope = 'info' AND CAST(json_extract(payload_json, '$.decision') AS TEXT) IN ('1', 'true')"
+
+func (r *ledgerReader) ReferenceDecisions(ctx context.Context, items, upstream, krs []domain.ID, limit int) ([]domain.Steer, error) {
+	in := func(column string, ids []domain.ID) string {
+		if len(ids) == 0 {
+			return "FALSE"
+		}
+		return column + " IN (" + placeholders(len(ids)) + ")"
+	}
+	direct := in("dossiers.id", items)
+	parent := in("dossiers.id", upstream)
+	group := in("dossiers.kr_id", krs)
+	const whitespace = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+	var args []any
+	appendIDs := func(groups ...[]domain.ID) {
+		for _, ids := range groups {
+			for _, id := range ids {
+				args = append(args, id)
+			}
+		}
+	}
+	appendIDs(items, upstream, krs)
+	args = append(args, whitespace)
+	appendIDs(items, upstream)
+	args = append(args, limit)
+	query := "SELECT " + qualifyFields("steers", steerColumns) + " FROM dossiers JOIN steers ON steers.dossier_id = dossiers.id" +
+		" WHERE (" + direct + " OR " + parent + " OR " + group + ") AND " + decisionSteer +
+		" AND trim(json_extract(steers.payload_json, '$.note'), ?) <> ''" +
+		" AND NOT EXISTS (SELECT 1 FROM steers AS replacement WHERE " + decisionSteer +
+		" AND json_extract(replacement.payload_json, '$.replaces') = steers.id)" +
+		" ORDER BY CASE WHEN " + direct + " THEN 1 WHEN " + parent + " THEN 2 ELSE 3 END, steers.created_at DESC, steers.id DESC LIMIT ?"
+	return readList(ctx, r.tx, scanSteer, query, args...)
+}

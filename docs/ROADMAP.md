@@ -106,7 +106,6 @@ Operators can spot a blocker quickly and small changes land with little overhead
   Fleet at 1514 ms and Insights at 1373 ms.
 - Show ownership, estimates, wait causes, coverage gaps and complete delivery evidence.
 - Measure and reduce delays from dispatch through confirmation.
-- Before a ledger grows to ten times today's size of about 7000 runs, a lease must stop reading the whole history (`PullLease` reads all path claims).
 
 **Exit** — All four views meet the budget, a small item's median delivery time is at most 25 minutes and review, verification and audit consume at most 15% of fleet time.
 

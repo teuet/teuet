@@ -243,6 +243,14 @@ func (r *ledgerReader) PathClaims(ctx context.Context, repoID *domain.ID) ([]dom
 	return readFilteredList(ctx, r.tx, scanPathClaim, "SELECT "+pathClaimColumns+" FROM path_claims", "repo_id = ?", "id", repoID)
 }
 
+func (r *ledgerReader) ActivePathClaims(ctx context.Context) ([]domain.PathClaim, error) {
+	return readList(ctx, r.tx, scanPathClaim, "SELECT "+pathClaimColumns+" FROM path_claims WHERE released_at IS NULL ORDER BY repo_id, id")
+}
+
+func (r *ledgerReader) DossierPathClaims(ctx context.Context, id domain.ID) ([]domain.PathClaim, error) {
+	return readList(ctx, r.tx, scanPathClaim, "SELECT "+pathClaimColumns+" FROM path_claims WHERE dossier_id = ? ORDER BY id", id)
+}
+
 const sideEffectColumns = `op_id, dossier_id, run_id, lease_epoch, intent_rev, action, target,
 	irreversible, state, result_ref, reason, requested_at, updated_at, lease_nonce_hash, node_id, held_predicate`
 

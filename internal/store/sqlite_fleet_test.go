@@ -827,7 +827,7 @@ func TestFleetPathClaimsLifecycle(t *testing.T) { onBothStores(t, testFleetPathC
 func testFleetPathClaimsLifecycle(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
 	db := open()
-	d1, _, repo, node1 := seedFleetBase(t, db, testTime)
+	d1, d2, repo, node1 := seedFleetBase(t, db, testTime)
 
 	run := domain.Run{
 		ID: "run-claim", DossierID: &d1.ID, Role: domain.RunWorker, Runtime: "codex",
@@ -853,6 +853,10 @@ func testFleetPathClaimsLifecycle(t *testing.T, open func() *ledgerDB) {
 	claim.ReleasedAt = &releasedAt
 	claims := readValue(t, db, func(r Reader) ([]domain.PathClaim, error) { return r.PathClaims(ctx, &repo.ID) })
 	equal(t, claims, []domain.PathClaim{claim})
+	byDossier := func(r Reader) ([]domain.PathClaim, error) { return r.DossierPathClaims(ctx, d1.ID) }
+	active := func(r Reader) ([]domain.PathClaim, error) { return r.ActivePathClaims(ctx) }
+	equal(t, readValue(t, db, byDossier), []domain.PathClaim{claim})
+	equal(t, len(readValue(t, db, active)), 0)
 	afterRelease := readEvents(t, db)
 
 	// Releasing again or releasing a missing claim fails with ErrConflict.
@@ -883,6 +887,11 @@ func testFleetPathClaimsLifecycle(t *testing.T, open func() *ledgerDB) {
 	must(t, db.Update(ctx, func(tx Tx) error {
 		return tx.InsertPathClaim(ctx, claim2, event("ev-pc-2", domain.EventPathClaimed, domain.EntityPathClaim, claim2.ID))
 	}))
+	equal(t, readValue(t, db, active), []domain.PathClaim{claim2})
+	equal(t, readValue(t, db, byDossier), []domain.PathClaim{claim, claim2})
+	equal(t, len(readValue(t, db, func(r Reader) ([]domain.PathClaim, error) {
+		return r.DossierPathClaims(ctx, d2.ID)
+	})), 0)
 	err := db.Update(ctx, func(tx Tx) error {
 		return tx.ReleasePathClaim(ctx, claim2.ID, testTime.Add(-time.Second), event("ev-pc-2-bad", domain.EventPathReleased, domain.EntityPathClaim, claim2.ID))
 	})

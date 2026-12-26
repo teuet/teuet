@@ -1,13 +1,11 @@
 package dispatch
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -224,30 +222,25 @@ func referenceItem(ctx context.Context, tx store.Reader, u domain.Dossier, withF
 // referenceDecisions lists the valid decisions of the ranked items, then those of the key
 // results, each newest first.
 func referenceDecisions(ctx context.Context, tx store.Reader, rank map[domain.ID]int, krs map[domain.ID]bool, limit int) (string, error) {
-	steers, err := tx.AllSteers(ctx)
-	if err != nil {
-		return "", err
-	}
-	valid := domain.ValidDecisions(steers)
-	if len(valid) == 0 {
-		return "", nil
-	}
-	all, err := tx.Dossiers(ctx)
-	if err != nil {
-		return "", err
-	}
-	order := map[domain.ID]int{}
-	for _, d := range all {
-		if order[d.ID] = rank[d.ID]; order[d.ID] == 0 && krs[d.KRID] {
-			order[d.ID] = 3
+	var items, upstream, groups []domain.ID
+	for id, priority := range rank {
+		if priority == 1 {
+			items = append(items, id)
+		} else {
+			upstream = append(upstream, id)
 		}
 	}
-	valid = slices.DeleteFunc(valid, func(s domain.Steer) bool { return order[s.DossierID] == 0 })
-	if len(valid) == 0 {
-		return "", nil
+	for id, present := range krs {
+		if present {
+			groups = append(groups, id)
+		}
 	}
-	slices.Reverse(valid)
-	slices.SortStableFunc(valid, func(a, b domain.Steer) int { return cmp.Compare(order[a.DossierID], order[b.DossierID]) })
+	// The date, separators, and newline take 21 bytes before any decision text.
+	const minDecisionLineBytes = 21
+	valid, err := tx.ReferenceDecisions(ctx, domain.OrderedIDs(items), domain.OrderedIDs(upstream), domain.OrderedIDs(groups), limit/minDecisionLineBytes+1)
+	if err != nil || len(valid) == 0 {
+		return "", err
+	}
 	var b strings.Builder
 	b.WriteString("Decisions:\n")
 	for _, s := range valid {

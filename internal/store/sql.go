@@ -47,10 +47,14 @@ func (tx ledgerSQL) ExecContext(ctx context.Context, query string, args ...any) 
 }
 
 func withMembers(table, columns string, relations ...memberTable) string {
+	return "SELECT " + columnsWithMembers(table, columns, relations...) + " FROM " + table
+}
+
+func columnsWithMembers(table, columns string, relations ...memberTable) string {
 	for _, relation := range relations {
 		columns += ", (" + selectIDs(relation, table+".id") + ")"
 	}
-	return "SELECT " + columns + " FROM " + table
+	return columns
 }
 
 // owner is a fixed column reference or a placeholder.

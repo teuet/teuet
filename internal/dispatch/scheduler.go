@@ -722,11 +722,6 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		return r.Kind == domain.KindSample && r.DossierID != nil && krByID[dossierByID[*r.DossierID].KRID].Recheck == ""
 	}
 
-	allClaims, err := tx.PathClaims(ctx, nil)
-	if err != nil {
-		return PullResult{}, err
-	}
-
 	// loadDossierRuns is the targeted, by-dossier-id lookup for the history Pull truly
 	// needs per dossier (attempt numbering inputs, budget facts, merge retry/path-claim
 	// history): a dossier accumulates a handful of attempts, never the ledger's full
@@ -851,7 +846,16 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 			return s.schedule(ctx, tx, req, grant, waits)
 		}
 	}
-	merging := mergeOwners(allClaims, allRuns)
+	merging := map[domain.ID]domain.ID{}
+	if slices.ContainsFunc(queued, func(r domain.Run) bool {
+		return r.Role == domain.RunMerge && r.Kind != domain.KindShadow
+	}) {
+		claims, err := tx.ActivePathClaims(ctx)
+		if err != nil {
+			return PullResult{}, err
+		}
+		merging = mergeOwners(claims, allRuns)
+	}
 	var busyHeldChecks HeldChecks
 	sampleBusy := slices.ContainsFunc(allRuns, func(r domain.Run) bool {
 		return weekly(r) && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
@@ -1277,14 +1281,22 @@ queue:
 					return PullResult{}, err
 				}
 			}
-			dossierRuns, err := loadDossierRuns(dossierPtr.ID)
-			if err != nil {
-				return PullResult{}, err
-			}
-			mergeRunIDs := MergeRunIDs(dossierRuns)
 			targets, err := openTargets(ctx, tx, *dossierPtr, leased)
 			if err != nil {
 				return PullResult{}, err
+			}
+			var priorClaims []domain.PathClaim
+			var mergeRunIDs map[domain.ID]bool
+			if len(targets) != 0 {
+				priorClaims, err = tx.DossierPathClaims(ctx, dossierPtr.ID)
+				if err != nil {
+					return PullResult{}, err
+				}
+				dossierRuns, err := loadDossierRuns(dossierPtr.ID)
+				if err != nil {
+					return PullResult{}, err
+				}
+				mergeRunIDs = MergeRunIDs(dossierRuns)
 			}
 			for _, target := range targets {
 				claim := domain.PathClaim{
@@ -1292,7 +1304,7 @@ queue:
 					RepoID:    target.RepoID,
 					DossierID: dossierPtr.ID,
 					RunID:     leased.ID,
-					Paths:     predictedPaths(dossierPtr.ID, target, allClaims, changed, mergeRunIDs),
+					Paths:     predictedPaths(target, priorClaims, changed, mergeRunIDs),
 					ClaimedAt: now,
 				}
 				claimEv := domain.AuditRow{

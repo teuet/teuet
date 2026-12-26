@@ -196,7 +196,7 @@ func (t *ledgerTx) appendPair(ctx context.Context, e domain.AuditRow) (bool, err
 		return false, fmt.Errorf("insert outbox event %q: %w", e.EventID, err)
 	}
 	t.appended = true
-	return true, nil
+	return true, addRecallChanges(ctx, t.tx, e)
 }
 
 func (t *ledgerTx) AppendEvent(ctx context.Context, e domain.AuditRow) error {
@@ -473,7 +473,19 @@ func dossierValues(d domain.Dossier) []any {
 	for i := range targets {
 		targets[i].PathsHint = nonNilSlice(targets[i].PathsHint)
 	}
-	attempts := slices.Clone(d.Attempts)
+
+	return []any{d.ID, d.KRID, d.Owner, d.Rev, d.Intent.Rev, d.Intent.Goal, d.Intent.Title, jsonArray(d.Intent.Acceptance), d.Intent.SHA256, d.Intent.DesignFirst,
+		"standard", d.ComplexityTier, nullString(d.TaskType), jsonArray(d.Tags), jsonArray(targets), d.State, d.WaitingOn, jsonArray(dossierAttempts(d.Attempts)), d.ReworkCount,
+		d.PolicyPackVer, d.Budget.TokensCap, d.Budget.CostCap, d.Budget.WallCap,
+		d.MinModelTier, jsonColumn{value: d.RequiredCapabilities, nullable: true},
+		parkKind, parkText, reactivate,
+		d.Approach, d.Priority, deliveryHash, deliveryRev, delivered, unixMicro(d.ConfirmedAt), d.ConfirmBasis,
+		d.CreatedBy.ID, d.CreatedBy.Kind, d.CreatedAt.UnixMicro(), d.Ordinal, d.Handle.Handle, d.FoldedInto, nullString(d.DueOn),
+		jsonColumn{value: d.Order, nullable: true}, jsonColumn{value: d.First, nullable: true}, d.LastEventAt.UnixMicro()}
+}
+
+func dossierAttempts(attempts []domain.Attempt) []domain.Attempt {
+	attempts = slices.Clone(attempts)
 	for i := range attempts {
 		attempt := &attempts[i]
 		attempt.RunIDs = nonNilSlice(attempt.RunIDs)
@@ -481,14 +493,7 @@ func dossierValues(d domain.Dossier) []any {
 		attempt.Verification.EvidenceRefs = nonNilSlice(attempt.Verification.EvidenceRefs)
 	}
 
-	return []any{d.ID, d.KRID, d.Owner, d.Rev, d.Intent.Rev, d.Intent.Goal, d.Intent.Title, jsonArray(d.Intent.Acceptance), d.Intent.SHA256, d.Intent.DesignFirst,
-		"standard", d.ComplexityTier, nullString(d.TaskType), jsonArray(d.Tags), jsonArray(targets), d.State, d.WaitingOn, jsonArray(attempts), d.ReworkCount,
-		d.PolicyPackVer, d.Budget.TokensCap, d.Budget.CostCap, d.Budget.WallCap,
-		d.MinModelTier, jsonColumn{value: d.RequiredCapabilities, nullable: true},
-		parkKind, parkText, reactivate,
-		d.Approach, d.Priority, deliveryHash, deliveryRev, delivered, unixMicro(d.ConfirmedAt), d.ConfirmBasis,
-		d.CreatedBy.ID, d.CreatedBy.Kind, d.CreatedAt.UnixMicro(), d.Ordinal, d.Handle.Handle, d.FoldedInto, nullString(d.DueOn),
-		jsonColumn{value: d.Order, nullable: true}, jsonColumn{value: d.First, nullable: true}, d.LastEventAt.UnixMicro()}
+	return attempts
 }
 
 type memberTable struct{ table, owner, member, filter string }
@@ -547,6 +552,11 @@ func (t *ledgerTx) InsertDossier(ctx context.Context, d domain.Dossier, e domain
 		if err != nil {
 			return false, err
 		}
+		if inserted {
+			if err := addRecallTerms(ctx, t.tx, "attempt", d.ID, attemptTerms(d.Attempts)); err != nil {
+				return false, err
+			}
+		}
 		return inserted, t.syncMergeKind(ctx, d, inserted)
 	})
 }
@@ -556,6 +566,11 @@ func (t *ledgerTx) UpdateDossier(ctx context.Context, base domain.Revision, d do
 		if d.Rev <= base || d.Rev-1 != base {
 			return false, ErrConflict
 		}
+		var attemptsChanged bool
+		if err := t.tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM dossiers WHERE id = ? AND rev = ? AND attempts_json <> ?)",
+			d.ID, base, jsonArray(dossierAttempts(d.Attempts))).Scan(&attemptsChanged); err != nil {
+			return false, err
+		}
 		values := dossierValues(d)
 		// A same-revision timeline touch may have advanced activity since the
 		// business state was read.
@@ -564,6 +579,14 @@ func (t *ledgerTx) UpdateDossier(ctx context.Context, base domain.Revision, d do
 			append(values[1:], d.ID, base)...)
 		if err != nil {
 			return false, err
+		}
+		if attemptsChanged {
+			if _, err := t.tx.ExecContext(ctx, "DELETE FROM recall_terms WHERE dossier_id = ? AND kind = 'attempt'", d.ID); err != nil {
+				return false, err
+			}
+			if err := addRecallTerms(ctx, t.tx, "attempt", d.ID, attemptTerms(d.Attempts)); err != nil {
+				return false, err
+			}
 		}
 		if _, err = t.syncMembers(ctx, dependencies, d.ID, d.DependsOn, true); err != nil {
 			return false, err

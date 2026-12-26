@@ -156,6 +156,11 @@ func applyMigrations(ctx context.Context, tx ledgerSQL, scripts fs.FS, dir strin
 		if _, err := tx.Tx.ExecContext(ctx, string(script)); err != nil {
 			return false, fmt.Errorf("apply %s: %w", file.name, err)
 		}
+		if file.version == 202612260109 {
+			if err := backfillRecallTerms(ctx, tx); err != nil {
+				return false, fmt.Errorf("backfill %s: %w", file.name, err)
+			}
+		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations (version) VALUES (?)", file.version); err != nil {
 			return false, fmt.Errorf("record %s: %w", file.name, err)
 		}

@@ -475,6 +475,10 @@ func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
 		predicate += " AND dossier_id = ?"
 		args = append(args, *filter.DossierID)
 	}
+	if len(filter.DossierIDs) > 0 {
+		predicate += " AND dossier_id IN (SELECT trim(value, '\"') FROM json_each(?, '$'))"
+		args = append(args, jsonArray(filter.DossierIDs))
+	}
 	if len(filter.Kinds) > 0 {
 		predicate += " AND kind IN (" + placeholders(len(filter.Kinds)) + ")"
 		for _, kind := range filter.Kinds {
