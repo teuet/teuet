@@ -60,8 +60,10 @@ func (f *statusFixture) failCheck(d domain.Dossier, evidence map[string]any, sto
 		a = casArtifact(f.t, f.objects, domain.ArtifactAcceptanceReceipt, body)
 	}
 	put(&f.db.tx.artifacts, a.SHA256, a)
+	d.Delivery = &domain.Delivery{ArtifactSHA256: domain.SHA256Hex([]byte("fixture delivery")), IntentRev: d.Intent.Rev, DeliveredAt: f.clock.at.Add(-time.Hour)}
+	put(&f.db.tx.dossiers, d.ID, d)
 	f.db.tx.probes = append(f.db.tx.probes, domain.ProbeResult{ID: run, DossierID: d.ID, IntentRev: 1, CheckID: "suite",
-		RunID: run, EvidenceSHA256: a.SHA256, Result: domain.VerificationFail, RecordedAt: f.clock.at.Add(-time.Minute)})
+		RunID: run, DeliverySHA256: d.Delivery.ArtifactSHA256, EvidenceSHA256: a.SHA256, Result: domain.VerificationFail, RecordedAt: f.clock.at.Add(-time.Minute)})
 }
 
 func (f *statusFixture) line(id domain.ID) domain.StatusLine {

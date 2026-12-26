@@ -754,7 +754,7 @@ func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
 			err = fmt.Errorf("no failed required check of the delivery can run again now: %w", store.ErrConflict)
 		}
 	case option == "retry":
-		err = c.retryHeld(d)
+		err = c.retryHeld(d, ask, reason)
 	case option == "cancel":
 		_, err = c.cancel(d, domain.EventDetail{ReasonCode: "cancelled"})
 	}

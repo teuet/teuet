@@ -345,10 +345,18 @@ func explainStep(line *domain.StatusLine, d domain.Dossier, step domain.Pipeline
 	switch step.Stage {
 	case domain.StageVerify:
 		var failed []domain.ProbeResult
+		older := false
 		for _, p := range f.probes {
 			if p.RunID == step.RunID && p.Result != domain.VerificationPass {
+				if d.Delivery == nil || p.DeliverySHA256 != d.Delivery.ArtifactSHA256 || p.IntentRev != d.Intent.Rev {
+					older = true
+					continue
+				}
 				failed = append(failed, p)
 			}
+		}
+		if len(failed) == 0 && older {
+			return false
 		}
 		if len(failed) > 0 {
 			first := slices.MinFunc(failed, func(a, b domain.ProbeResult) int { return cmp.Compare(a.CheckID, b.CheckID) })

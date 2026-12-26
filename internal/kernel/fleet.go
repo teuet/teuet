@@ -1980,11 +1980,24 @@ func (c command) coordinatorPoolConfigured() (bool, error) {
 	return err == nil && dispatch.CoordinatorPoolConfigured(nodes, pools), err
 }
 
-// escalateReworkCap records the §4.5 escalation to L3. It does not spend another
-// rework, append an attempt, or open an L2 wake. A dossier already waiting
-// on L3 is left as it is so a replayed receipt does not emit a second event. The Ask names
-// the run's final message, the latest human reject reason and the delivery already on main.
+// escalateReworkCap gives the supervisor the triggering message and previous human rejection.
 func (c command) escalateReworkCap(d domain.Dossier, detail string) error {
+	question := strings.TrimSpace(fmt.Sprintf("Rework budget exhausted without a confirmed delivery for %q.", d.Intent.Goal))
+	if msg := strings.TrimSpace(detail); msg != "" {
+		question = fmt.Sprintf("%s Run's final message: %s.", question, msg)
+	}
+	reason, sha := c.latestHumanRejectReason(d)
+	if reason != "" {
+		question = fmt.Sprintf("%s Latest human reject reason: %s.", question, reason)
+	}
+	if sha != "" {
+		question = fmt.Sprintf("%s Previous delivery %s %s.", question, sha, deliveryPlace(d))
+	}
+	return c.holdAtReworkCap(d, question)
+}
+
+// holdAtReworkCap escalates once without spending another rework or opening an L2 wake.
+func (c command) holdAtReworkCap(d domain.Dossier, question string) error {
 	if domain.TerminalState(d.State) || d.State == domain.DossierParked || d.WaitingOn == domain.WaitL3 {
 		return nil
 	}
@@ -1996,17 +2009,6 @@ func (c command) escalateReworkCap(d domain.Dossier, detail string) error {
 	}
 	if _, err := c.setWaiting(d, domain.WaitL3, "rework_cap"); err != nil {
 		return err
-	}
-	question := strings.TrimSpace(fmt.Sprintf("Rework budget exhausted without a confirmed delivery for %q.", d.Intent.Goal))
-	if msg := strings.TrimSpace(detail); msg != "" {
-		question = fmt.Sprintf("%s Run's final message: %s.", question, msg)
-	}
-	reason, sha := c.latestHumanRejectReason(d)
-	if reason != "" {
-		question = fmt.Sprintf("%s Latest human reject reason: %s.", question, reason)
-	}
-	if sha != "" {
-		question = fmt.Sprintf("%s Previous delivery %s %s.", question, sha, deliveryPlace(d))
 	}
 	return c.openHoldAsk(d, domain.AboutReworkCap.Key(string(d.ID)), question, "retry", "cancel")
 }
@@ -2202,16 +2204,24 @@ func (c command) openHoldAsk(d domain.Dossier, key, question string, options ...
 	return err
 }
 
-// retryHeld releases an L3 hold and runs one more attempt on the existing approach. The
+// retryHeld releases an L3 hold and carries the question and answer into the next worker brief. The
 // l3_retry reason resets the wake budget of the intent revision (SPEC §4.2).
-func (c command) retryHeld(d domain.Dossier) error {
+func (c command) retryHeld(d domain.Dossier, ask domain.Ask, reason string) error {
 	if d.WaitingOn != domain.WaitL3 || d.State == domain.DossierParked {
 		return nil
 	}
 	if err := c.closeHoldAsks(d.ID, nil); err != nil {
 		return err
 	}
-	d, err := c.setWaiting(d, domain.WaitNone, domain.L3RetryReason)
+	next := d
+	next.WaitingOn = domain.WaitNone
+	if d.State != domain.DossierDelivered {
+		next.Approach = redact(ask.Question)
+		if hasText(reason) {
+			next.Approach += "\nReason given with retry: " + redact(reason)
+		}
+	}
+	d, err := c.save(d, next, domain.EventDossierWaitingChanged, domain.EventDetail{ReasonCode: domain.L3RetryReason})
 	if err != nil || d.WaitingOn != domain.WaitNone {
 		return err
 	}

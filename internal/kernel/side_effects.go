@@ -1151,8 +1151,9 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, con
 	if err != nil || handled[se.RunID] != "" {
 		return d, err
 	}
+	target := cmp.Or(se.Target, "the target branch")
 	ev := ruleEvent{domain.WakeMergeConflict, se.RunID,
-		"The delivery conflicts with main again: " + conflictFiles(d, conflictPaths)}
+		fmt.Sprintf("The delivery conflicts with %s. %s.", target, conflictFiles(d, conflictPaths))}
 	if _, final := dispatch.Failures(domain.WakeMergeConflict, d, nil); final {
 		if d.State == domain.DossierDelivered {
 			if d, err = c.setState(d, domain.DossierRunning, "merge_conflict"); err != nil {
@@ -1162,7 +1163,8 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, con
 				return d, err
 			}
 		}
-		if err := c.escalateReworkCap(d, ev.detail); err != nil {
+		question := fmt.Sprintf("%s Rebase onto the latest %s first. The rework budget is exhausted.", ev.detail, target)
+		if err := c.holdAtReworkCap(d, question); err != nil {
 			return d, err
 		}
 		d, err = c.tx.Dossier(c.ctx, d.ID)
