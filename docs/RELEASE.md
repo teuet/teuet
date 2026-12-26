@@ -65,7 +65,7 @@ review.
    5 and 6 by hand only to build or inspect artifacts without publishing (e.g. a local
    sanity check before tagging).
 
-5. **Build the artifacts:**
+5. **Build the artifacts** on a host with `tar`, `zip`, and `sha256sum`.
 
    ```sh
    make release VERSION=vX.Y.Z
@@ -80,22 +80,28 @@ review.
      plugin (`teuet-runtime-claude`, `teuet-runtime-codex`,
      `teuet-runtime-agy`, `teuet-runtime-grok`; `plugins/runtime/README.md`).
      A model-backed worker requires an adapter to launch the vendor CLI.
-   - `SHA256SUMS`, covering every tarball above.
+
+   The same command adds `teuet-vX.Y.Z-windows-amd64.zip` and
+   `teuet-vX.Y.Z-windows-arm64.zip`. Each contains `teuet.exe` and the
+   four `teuet-runtime-*.exe` adapters at the archive root. `SHA256SUMS`
+   covers all six archives.
 
    `teuet version` prints the version stamped into the binary by this build
    (falls back to `dev` when built without `make`, e.g. a plain `go build`).
-   `make cross` builds the same binaries unpackaged (flat, no tarball); CI's
-   quick cross-compile check uses that form, release publishing uses this one.
+   CI's quick Unix cross-compile check uses the unpackaged binaries from
+   `make cross`.
 
 6. **Publish.** Create the GitHub release for the tag and attach every
-   `dist/teuet-*.tar.gz` together with `dist/SHA256SUMS` (the release
-   workflow does this on tag push; otherwise `gh release create vX.Y.Z
-   dist/*.tar.gz dist/SHA256SUMS`). Paste the changelog section for this
+   `dist/teuet-*.tar.gz` and `dist/teuet-*.zip` together with
+   `dist/SHA256SUMS` (the release workflow does this on tag push; otherwise
+   `gh release create vX.Y.Z dist/*.tar.gz dist/*.zip dist/SHA256SUMS`).
+   Paste the changelog section for this
    version into the release notes. Point operators at
    [scripts/install.sh](../scripts/install.sh) (`README.md` Install) for a
-   one-line install of `teuet` and the adapters into `~/.local/bin`; an
-   operator who wants a single adapter elsewhere can still extract the
-   tarball by hand and pass its path when joining:
+   one-line install of `teuet` and the adapters into `~/.local/bin` and
+   [scripts/install.ps1](../scripts/install.ps1) ([Windows setup](SETUP.md#windows-11-worker))
+   for a per-user Windows install. To use an adapter from another directory,
+   extract the archive by hand and pass its path when joining.
 
    ```sh
    teuet join <server> --runtime claude=/path/to/teuet-runtime-claude ...
@@ -110,3 +116,5 @@ review.
 7. Verify: run `scripts/install.sh` against the published tag in a scratch
    `$HOME` (or `--prefix`), confirm it rejects a deliberately-corrupted
    `SHA256SUMS`, and that the installed `teuet version` reports `vX.Y.Z`.
+   On Windows 11, repeat with `install.ps1 -Version vX.Y.Z -Prefix DIR`
+   and check that running it twice leaves a single user PATH entry for `DIR`.

@@ -38,8 +38,8 @@ Use `teuet dossier move ITEM --kr KR` to file work or `--kr none` to unfile it.
 curl -fsSL https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.sh | sh
 ```
 
-On Windows, run the installer in WSL with systemd enabled. See the
-[README](../README.md#install) for platform support and source builds.
+For a native Windows node, follow [Windows 11 worker](#windows-11-worker).
+See the [README](../README.md#install) for platform support and source builds.
 
 ## 2. Join
 
@@ -69,6 +69,34 @@ must be able to reach that address; you set nothing for it yourself.
 
 See [Deployment](DEPLOY.md#4-onboard-a-node-you-or-a-teammate) for operating
 the background service and running multiple profiles.
+
+### Windows 11 worker
+
+Install [Git for Windows](https://gitforwindows.org/) and sign in to a
+supported agent CLI such as Claude Code or Codex. Open Windows PowerShell
+5.1 or PowerShell 7 with Git and the agent CLI on PATH, then run
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod -UseBasicParsing 'https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.ps1')))
+```
+
+The installer verifies the release ZIP and adds
+`%LOCALAPPDATA%\Programs\teuet` to your user PATH. To choose a release or
+directory, download the script and run `.\install.ps1 -Version vX.Y.Z -Prefix 'C:\path\to\bin'`.
+
+In your own Windows checkout, run these commands and paste the whole team
+invitation when prompted.
+
+```powershell
+teuet join --no-service
+teuet node service install
+teuet node service status
+```
+
+The server and the tmux-hosted supervisor do not run on Windows, and the
+native worker does not run on Windows 10.
+See [Deployment](DEPLOY.md#one-windows-11-machine-with-wsl) to run the
+server and supervisor in WSL on the same machine.
 
 ## Stay current
 

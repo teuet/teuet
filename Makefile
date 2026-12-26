@@ -15,6 +15,7 @@ GO_BUILD = CGO_ENABLED=0 $(GO) build -trimpath
 BIN = ./bin/teuet
 CMD = ./cmd/teuet
 PLATFORMS = linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
+RELEASE_PLATFORMS = $(PLATFORMS) windows/amd64 windows/arm64
 # Runtime adapter plugins (SPEC §12, plugins/runtime/README.md): a node needs
 # one of these on disk to run real work; `teuet` alone cannot run a worker.
 RUNTIMES = claude codex agy grok
@@ -65,29 +66,38 @@ cross:
 	done
 	@cd $(DIST) && sha256sum teuet-* > SHA256SUMS && echo "wrote $(DIST)/SHA256SUMS"
 
-# release packages the same binaries as `cross` into one tarball per
-# platform (teuet plus every runtime adapter), which is what
-# scripts/install.sh downloads and docs/RELEASE.md publishes. `cross` stays
-# as the flat-binary form CI's quick cross-compile check uses.
+# release packages teuet and its runtime adapters into the archives downloaded
+# by the installers. The flat binaries from cross are for the quick CI check.
 .PHONY: release
 release:
 	$(GO) test $(LDFLAGS) ./internal/cli -run '^TestUnmarkedContractsPinnedToRelease$$'
 	@rm -rf $(DIST) && mkdir -p $(DIST)
-	@for p in $(PLATFORMS); do \
+	@set -e; \
+	stage=$$(mktemp -d); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	for p in $(RELEASE_PLATFORMS); do \
 		os=$${p%/*}; arch=$${p#*/}; \
-		stage=$$(mktemp -d); \
+		suffix=; if [ "$$os" = windows ]; then suffix=.exe; fi; \
+		files="teuet$$suffix"; \
 		echo "building teuet $$os/$$arch"; \
-		GOOS=$$os GOARCH=$$arch $(GO_BUILD) $(LDFLAGS) -o "$$stage/teuet" $(CMD) || exit 1; \
+		GOOS=$$os GOARCH=$$arch $(GO_BUILD) $(LDFLAGS) -o "$$stage/teuet$$suffix" $(CMD); \
 		for rt in $(RUNTIMES); do \
+			name="teuet-runtime-$$rt$$suffix"; \
 			echo "building runtime $$rt $$os/$$arch"; \
-			GOOS=$$os GOARCH=$$arch $(GO_BUILD) -o "$$stage/teuet-runtime-$$rt" ./plugins/runtime/$$rt || exit 1; \
+			GOOS=$$os GOARCH=$$arch $(GO_BUILD) -o "$$stage/$$name" ./plugins/runtime/$$rt; \
+			files="$$files $$name"; \
 		done; \
-		tar="$(DIST)/teuet-$(VERSION)-$$os-$$arch.tar.gz"; \
-		echo "packaging $$tar"; \
-		tar -czf "$$tar" -C "$$stage" teuet $$(for rt in $(RUNTIMES); do echo teuet-runtime-$$rt; done) || exit 1; \
-		rm -rf "$$stage"; \
+		asset="teuet-$(VERSION)-$$os-$$arch"; \
+		if [ "$$os" = windows ]; then \
+			asset="$$asset.zip"; \
+			(cd "$$stage" && zip -q "$(abspath $(DIST))/$$asset" $$files); \
+		else \
+			asset="$$asset.tar.gz"; \
+			tar -czf "$(DIST)/$$asset" -C "$$stage" $$files; \
+		fi; \
+		echo "packaged $$asset"; \
+		(cd "$(DIST)" && sha256sum "$$asset") >> "$(DIST)/SHA256SUMS"; \
 	done
-	@cd $(DIST) && sha256sum teuet-*.tar.gz > SHA256SUMS && echo "wrote $(DIST)/SHA256SUMS"
 
 .PHONY: help
 help:
@@ -98,7 +108,7 @@ help:
 	@echo '  test-race  go test -race ./..., or one part of it, e.g. PART=2/4'
 	@echo '  lint       gofmt -l + go vet ./...'
 	@echo '  cross      teuet + runtime adapters ($(RUNTIMES)) for $(PLATFORMS) into ./dist + SHA256SUMS'
-	@echo '  release    like cross, but one tarball per platform (what install.sh downloads)'
+	@echo '  release    Unix tarballs and Windows ZIP archives for the installers'
 	@echo '  size       production line counts per package'
 	@echo 'Set GO= to pick a toolchain, e.g. make build GO="$$HOME/.local/go/bin/go".'
 	@echo 'Set VERSION= to stamp a specific version, e.g. make cross VERSION=v0.2.0.'
