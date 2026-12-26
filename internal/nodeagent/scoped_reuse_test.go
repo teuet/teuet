@@ -137,15 +137,9 @@ func TestDeclaredScopedCheckReusesReplayPass(t *testing.T) {
 	if len(after.Probes) != 2 || after.Probes[0].Result != domain.VerificationPass || after.Probes[1].Result != domain.VerificationPass {
 		t.Fatalf("post-merge probes = %+v, want two passes", after.Probes)
 	}
-	// The post-merge verifier must not reuse the plain check's combined-test pass,
-	// because combined tests run without the verifier's TEUET_* environment.
-	if plainRuns() != 3 || after.Probes[0].ReusedFrom != "" {
-		t.Fatalf("plain runs = %d, reused_from = %q, want 3 total and a fresh verifier pass", plainRuns(), after.Probes[0].ReusedFrom)
-	}
-	// A later verifier on the same merged tree reuses the earlier verifier pass.
-	after2 := execute("after-merge-2", domain.RunVerifier, verify)
-	if plainRuns() != 3 || after2.Probes[0].Result != domain.VerificationPass || after2.Probes[0].ReusedFrom != after.Probes[0].EvidenceSHA256 {
-		t.Fatalf("second post-merge verifier: plain runs = %d, probe = %+v, want reuse of %s", plainRuns(), after2.Probes[0], after.Probes[0].EvidenceSHA256)
+	// The post-merge verifier reuses the plain check's combined-test pass on the same tree.
+	if plainRuns() != 2 || after.Probes[0].ReusedFrom == "" || after.Probes[0].ReusedFrom == before.Probes[0].EvidenceSHA256 {
+		t.Fatalf("plain runs = %d, reused_from = %q, want 2 total and reuse of the replay pass", plainRuns(), after.Probes[0].ReusedFrom)
 	}
 	probe := after.Probes[1]
 	if m.runs(t) != 2 || probe.ReusedFrom == "" || probe.ReusedFrom == before.Probes[1].EvidenceSHA256 {
@@ -156,11 +150,11 @@ func TestDeclaredScopedCheckReusesReplayPass(t *testing.T) {
 	other := m.commit(t, "change c", map[string]string{"c/c.go": "package c\n\nfunc One() int { return 3 - 2 }\n"})
 	verify.Published = map[domain.ID]string{"repo-1": other}
 	again := execute("other-tree", domain.RunVerifier, verify)
-	if plainRuns() != 4 || again.Probes[0].Result != domain.VerificationPass || again.Probes[0].ReusedFrom != "" {
+	if plainRuns() != 3 || again.Probes[0].Result != domain.VerificationPass || again.Probes[0].ReusedFrom != "" {
 		t.Fatalf("other tree: plain runs = %d, probe = %+v, want a fresh pass", plainRuns(), again.Probes[0])
 	}
 
-	// A later combined test reuses the pass of an earlier combined test on the same tree.
+	// A later combined test reuses the recorded pass on the same tree.
 	combined := context.WithValue(t.Context(), combinedCacheKey{}, combinedCache{
 		has: func(ctx context.Context, repoRoot, ref string, check domain.Check) bool {
 			return plugin.HasPlainPass(ctx, casRoot, repoRoot, ref, check)
@@ -175,8 +169,8 @@ func TestDeclaredScopedCheckReusesReplayPass(t *testing.T) {
 	if err := testChecks(combined, m.repo, landed.ResultRef, landed.ResultRef, checks[:1]); err != nil {
 		t.Fatalf("repeated combined test: %v", err)
 	}
-	if plainRuns() != 4 {
-		t.Fatalf("repeated combined test: plain runs = %d, want 4 (reused earlier combined pass)", plainRuns())
+	if plainRuns() != 3 {
+		t.Fatalf("repeated combined test: plain runs = %d, want 3 (reused earlier pass)", plainRuns())
 	}
 }
 
@@ -205,5 +199,71 @@ func TestCombinedPassCannotStandForVerifierContext(t *testing.T) {
 	after, err := plugin.NewCommandVerifier(cas).Verify(t.Context(), request)
 	if err != nil || after.Result != domain.VerificationFail {
 		t.Fatalf("fresh verifier = %s, verifier after combined = %s (reused=%t), err=%v; want fail", fresh.Result, after.Result, after.ReusedFrom != "", err)
+	}
+}
+
+func TestCombinedTestTipLegReusesRecordedPass(t *testing.T) {
+	m := newCombinedModule(t)
+	tip := testGit(t, m.repo, "rev-parse", "HEAD")
+	tipTree := testGit(t, m.repo, "rev-parse", tip+"^{tree}")
+	broken := m.branch(t, "broken", "add failing marker", map[string]string{"fail": "1\n"})
+	brokenTree := testGit(t, m.repo, "rev-parse", broken+"^{tree}")
+
+	marker := filepath.Join(t.TempDir(), "tip-runs")
+	runsFor := func(tree string) int {
+		t.Helper()
+		raw, err := os.ReadFile(marker)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return strings.Count(string(raw), tree+"\n")
+	}
+	check := domain.Check{
+		ID: "check-ok", Kind: domain.CheckProbe, Required: true,
+		Spec: fmt.Sprintf(`git rev-parse HEAD^{tree} >> %q && test ! -f fail`, marker),
+	}
+	casRoot := t.TempDir()
+	combined := context.WithValue(t.Context(), combinedCacheKey{}, combinedCache{
+		has: func(ctx context.Context, repoRoot, ref string, check domain.Check) bool {
+			return plugin.HasPlainPass(ctx, casRoot, repoRoot, ref, check)
+		},
+		record: func(ctx context.Context, dir string, check domain.Check, result plugin.RunCommandResult) {
+			plugin.RecordPass(ctx, casRoot, plugin.VerifyRequest{
+				RunID: "merge-1", LeaseEpoch: 1, DossierID: "bob", IntentRev: 1,
+				Worktree: dir, Check: check,
+			}, result)
+		},
+	})
+
+	// First failure comparison runs tip once and records its pass.
+	err := testChecks(combined, m.repo, broken, tip, []domain.Check{check})
+	if cf, ok := err.(*merge.CombinedFailure); !ok || cf.Tip != tip {
+		t.Fatalf("first testChecks = %v, want *merge.CombinedFailure for tip %s", err, tip)
+	}
+	if runsFor(brokenTree) != 2 || runsFor(tipTree) != 1 {
+		t.Fatalf("after first comparison: broken runs = %d, tip runs = %d; want 2 and 1", runsFor(brokenTree), runsFor(tipTree))
+	}
+
+	// Second failure comparison against the same tip reuses the recorded tip pass.
+	err = testChecks(combined, m.repo, broken, tip, []domain.Check{check})
+	if cf, ok := err.(*merge.CombinedFailure); !ok || cf.Tip != tip {
+		t.Fatalf("second testChecks = %v, want *merge.CombinedFailure for tip %s", err, tip)
+	}
+	if runsFor(brokenTree) != 4 || runsFor(tipTree) != 1 {
+		t.Fatalf("after second comparison: broken runs = %d, tip runs = %d; want 4 and 1", runsFor(brokenTree), runsFor(tipTree))
+	}
+
+	// A pass recorded on a new tip by an earlier combined test is reused by the tip leg.
+	tip2 := m.commit(t, "advance tip", map[string]string{"note.txt": "ok\n"})
+	tip2Tree := testGit(t, m.repo, "rev-parse", tip2+"^{tree}")
+	if err := testChecks(combined, m.repo, tip2, tip2, []domain.Check{check}); err != nil {
+		t.Fatalf("seed tip2 combined test: %v", err)
+	}
+	err = testChecks(combined, m.repo, broken, tip2, []domain.Check{check})
+	if cf, ok := err.(*merge.CombinedFailure); !ok || cf.Tip != tip2 {
+		t.Fatalf("tip2 comparison = %v, want *merge.CombinedFailure for tip %s", err, tip2)
+	}
+	if runsFor(tip2Tree) != 1 {
+		t.Fatalf("tip2 runs = %d, want 1 (reused earlier combined pass)", runsFor(tip2Tree))
 	}
 }

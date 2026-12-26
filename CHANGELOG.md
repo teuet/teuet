@@ -58,6 +58,8 @@ There are no new database migrations. SQLite and Postgres stay at schema `202612
 - On the same filesystem outside Windows, stock adapters and local checks can share Git objects across round directories, saving disk space. Custom runtime commands and wrappers keep their own copies.
 - SQLite sweeps and status views write far less temporary data when reading audit history.
 - A [disposable Windows trial](docs/SPEC.md#83-leases-and-fencing-epochs) walks through joining, delivery, merge, interrupted-run cleanup, upgrade and rollback using a separate node home.
+- SQLite sweeps and status views write far less to disk when reading audit history.
+- Plain required checks now reuse recorded passes in the combined test before a merge and across the post-merge check on the same tree.
 
 ## [0.7.0] - 2026-12-26
 
@@ -110,7 +112,6 @@ Works for both SQLite and Postgres ledgers; 0.7.0 adds no database migrations.
 
 ### Changed
 
-- Plain required checks now reuse recorded passes across combined tests on the same tree, kept separate from verifier passes.
 - Login and quota alerts from a failing run now go to the owner of the node that ran it rather than the owner of the item (falling back to the item's owner when the node has none).
 - A second rework no longer starts an audit; audits at half of the budget, at delivery, and by random sample stay. Stored runs with the earlier `second_rework` trigger remain readable.
 

@@ -16,6 +16,7 @@ type combinedCacheKey struct{}
 
 type combinedCache struct {
 	has    func(ctx context.Context, repoRoot, ref string, check domain.Check) bool
+	env    func(check domain.Check) []string
 	record func(ctx context.Context, dir string, check domain.Check, result plugin.RunCommandResult)
 }
 
@@ -45,29 +46,35 @@ func testCombined(ctx context.Context, repoRoot, tempRef, tip, commit string, ch
 // tip rejects the delivery, with *merge.CombinedFailure.
 func testChecks(ctx context.Context, repoRoot, tempRef, tip string, checks []domain.Check) error {
 	cache, _ := ctx.Value(combinedCacheKey{}).(combinedCache)
-	run := func(oid string, check domain.Check, record bool) (code int, err error) {
+	run := func(oid string, check domain.Check) (code int, err error) {
+		if cache.has != nil && cache.has(ctx, repoRoot, oid, check) {
+			return 0, nil
+		}
 		scratch, remove, err := scratchWorktree(ctx, repoRoot, oid)
 		if err != nil {
 			return 0, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
 		}
 		defer func() { _ = remove() }()
-		res, err := plugin.RunShellCommand(ctx, scratch, verifierEnv(), 0, check.Spec)
+		env := verifierEnv()
+		if cache.env != nil {
+			env = cache.env(check)
+		} else {
+			env = plugin.MergeEnv(env, map[string]string{"TEUET_CHECK_ID": string(check.ID)})
+		}
+		res, err := plugin.RunShellCommand(ctx, scratch, env, 0, check.Spec)
 		if errors.Is(err, plugin.ErrShellUnsupported) {
 			return 0, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
 		}
-		if ctx.Err() == nil && res.ExitCode == 0 && record && cache.record != nil {
+		if ctx.Err() == nil && res.ExitCode == 0 && cache.record != nil {
 			cache.record(ctx, scratch, check, res)
 		}
 		return res.ExitCode, ctx.Err()
 	}
 	var failures []string
 	for _, check := range checks {
-		if cache.has != nil && cache.has(ctx, repoRoot, tempRef, check) {
-			continue
-		}
-		code, err := run(tempRef, check, true)
+		code, err := run(tempRef, check)
 		if err == nil && code != 0 {
-			code, err = run(tempRef, check, true)
+			code, err = run(tempRef, check)
 		}
 		if err != nil {
 			return err
@@ -78,7 +85,7 @@ func testChecks(ctx context.Context, repoRoot, tempRef, tip string, checks []dom
 		if code == 0 {
 			continue
 		}
-		if code, err = run(tip, check, false); err != nil {
+		if code, err = run(tip, check); err != nil {
 			return err
 		}
 		if code == 0 {

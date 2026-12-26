@@ -3250,16 +3250,25 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 
 	candidate := batch.Candidates[0]
 	candidate.TargetRef = batch.TargetRef
+	baseReq := plugin.VerifyRequest{
+		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: candidate.DossierID, IntentRev: run.IntentRev,
+		DeliverySHA256: payload.DeliverySHA256, Env: a.cpuEnv(),
+	}
 	ctx = context.WithValue(ctx, combinedCacheKey{}, combinedCache{
 		has: func(ctx context.Context, repoRoot, ref string, check domain.Check) bool {
 			return plugin.HasPlainPass(ctx, a.cfg.CASRoot, repoRoot, ref, check)
 		},
+		env: func(check domain.Check) []string {
+			req := baseReq
+			req.Check = check
+			return plugin.VerifyEnv(req)
+		},
 		record: func(ctx context.Context, dir string, check domain.Check, result plugin.RunCommandResult) {
-			plugin.RecordPass(ctx, a.cfg.CASRoot, plugin.VerifyRequest{
-				RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: candidate.DossierID, IntentRev: run.IntentRev,
-				DeliverySHA256: payload.DeliverySHA256, Worktree: dir, Check: check,
-				ReuseScoped: check.ID == domain.ScopedCheckID,
-			}, result)
+			req := baseReq
+			req.Worktree = dir
+			req.Check = check
+			req.ReuseScoped = check.ID == domain.ScopedCheckID
+			plugin.RecordPass(ctx, a.cfg.CASRoot, req, result)
 		},
 	})
 	res, execErr := a.mergeRunner.Execute(ctx, repoRoot, run.ID, run.LeaseEpoch, batch.RepoID, candidate)
