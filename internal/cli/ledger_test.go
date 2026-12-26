@@ -19,6 +19,7 @@ import (
 )
 
 func newTestLedgerHome(t *testing.T) string {
+	requireTestServer(t)
 	t.Helper()
 	home := testutil.SocketDir(t)
 	if err := initialize(t.Context(), home, testActor.ID, store.OpenSQLite); err != nil {

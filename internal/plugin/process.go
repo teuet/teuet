@@ -53,7 +53,7 @@ func detachedCommand(dir string, env []string, name string, args ...string) *exe
 }
 
 func startProcess(cmd *exec.Cmd) (*process, error) {
-	if err := cmd.Start(); err != nil {
+	if err := startDetachedProcess(cmd); err != nil {
 		return nil, err
 	}
 	deprioritizeProcess(cmd)
@@ -128,6 +128,14 @@ func RunDetachedCommand(ctx context.Context, dir string, env []string, stdinByte
 	return runDetachedCommand(ctx, dir, env, stdinBytes, maxOutputBytes, nil, name, args...)
 }
 
+// ErrShellUnsupported is returned before any command check is started on Windows.
+var ErrShellUnsupported = errors.New("shell checks are not yet supported on Windows")
+
+// RunShellCommand runs a check specification through the platform shell.
+func RunShellCommand(ctx context.Context, dir string, env []string, maxOutputBytes int, spec string) (RunCommandResult, error) {
+	return runShellCommand(ctx, dir, env, maxOutputBytes, nil, spec)
+}
+
 func runDetachedCommand(ctx context.Context, dir string, env []string, stdinBytes []byte, maxOutputBytes int, onOutput func(), name string, args ...string) (RunCommandResult, error) {
 	if err := ctx.Err(); err != nil {
 		return RunCommandResult{ExitCode: -1}, err
@@ -164,7 +172,7 @@ func ExchangeDetachedCommand(ctx context.Context, dir string, env []string, exch
 		return err
 	}
 	defer stdout.Close()
-	if err := cmd.Start(); err != nil {
+	if err := startDetachedProcess(cmd); err != nil {
 		return err
 	}
 

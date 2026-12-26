@@ -1,5 +1,3 @@
-//go:build unix
-
 // Package cdp drives headless Chromium through its local debugging pipe in tests.
 package cdp
 
@@ -21,7 +19,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -35,6 +32,7 @@ const maxConcurrentBrowsers = 4
 
 func RequireChromium(t testing.TB) string {
 	t.Helper()
+	requireBrowserPlatform(t)
 	// CI runners ship a browser that cannot launch cleanly (no sandbox, no D-Bus), so the
 	// browser end-to-end tests are opt-in there: they run locally when Chromium is present
 	// and skip under CI unless explicitly required.
@@ -247,7 +245,7 @@ func startBrowser(bin string) (*browserProcess, error) {
 	cmd.Stderr = logFile
 	// Own process group: renderer/zygote children must die with Chrome, or they keep
 	// writing into the profile while cleanup removes it.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureBrowserProcess(cmd)
 	err = cmd.Start()
 	_ = chromeRead.Close()
 	_ = chromeWrite.Close()
@@ -332,7 +330,7 @@ func (b *browserProcess) pipeError(method string, err error) error {
 func (b *browserProcess) kill(t testing.TB) {
 	_ = b.in.Close()
 	_ = b.out.Close()
-	_ = syscall.Kill(-b.cmd.Process.Pid, syscall.SIGKILL)
+	killBrowserProcess(b.cmd)
 	<-b.exited
 	if t != nil && t.Failed() {
 		data, _ := os.ReadFile(b.logPath)
@@ -449,6 +447,7 @@ type netTiming struct {
 }
 
 func Start(t testing.TB, ctx context.Context, bin string) *Page {
+	requireBrowserPlatform(t)
 	t.Helper()
 	proc, slots := acquireBrowser(t, ctx, bin)
 	page := &Page{ctx: ctx, proc: proc, owner: t.Name(), slots: slots}
@@ -513,7 +512,7 @@ func (p *Page) onContextDone() {
 	p.disposed = true
 	if err != nil {
 		p.disposeErr = err
-		_ = syscall.Kill(-p.proc.cmd.Process.Pid, syscall.SIGKILL)
+		killBrowserProcess(p.proc.cmd)
 	}
 }
 

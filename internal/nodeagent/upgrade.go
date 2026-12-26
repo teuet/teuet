@@ -192,6 +192,10 @@ func (u *Upgrader) upgrade(ctx context.Context, currentVersion, targetVersion st
 		return false, nil
 	}
 
+	if err := upgradeSupported(); err != nil {
+		return false, err
+	}
+
 	tmp, err := os.MkdirTemp("", "teuet-upgrade-*")
 	if err != nil {
 		return false, err
@@ -283,6 +287,9 @@ func withRestoreError(err, restoreErr error) error {
 // Rollback restores target.BinaryPath from the ".prev" backup Upgrade kept at its last
 // successful upgrade (the manual `node upgrade --rollback` path, requirement 3).
 func Rollback(target UpgradeTarget) error {
+	if err := upgradeSupported(); err != nil {
+		return err
+	}
 	backup := target.BinaryPath + ".prev"
 	if _, err := os.Stat(backup); err != nil {
 		return fmt.Errorf("no previous binary to roll back to at %s: %w", backup, err)

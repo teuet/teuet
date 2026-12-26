@@ -17,6 +17,7 @@ import (
 )
 
 func TestInitSQLite(t *testing.T) {
+	requireTestServer(t)
 	home := filepath.Join(t.TempDir(), "ledger")
 	openErr := errors.New("test open failure")
 	if err := initialize(t.Context(), home, testActor.ID, func(context.Context, string) (store.Database, error) {
@@ -69,6 +70,7 @@ func TestInitSQLite(t *testing.T) {
 }
 
 func TestLock(t *testing.T) {
+	requireTestServer(t)
 	home := t.TempDir()
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestLockHelper$")
 	// The killed helper cannot remove what its TestMain made.
@@ -159,6 +161,7 @@ func TestLockHelper(t *testing.T) {
 }
 
 func TestPrivatePaths(t *testing.T) {
+	requireTestServer(t)
 	for _, name := range []string{"home", "lock-regular", "lock-symlink", "socket-regular", "socket-symlink"} {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()

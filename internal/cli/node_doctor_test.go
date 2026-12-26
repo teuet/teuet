@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -42,6 +43,9 @@ func TestNodeDoctorReportsMissingGoAndLongTmpdir(t *testing.T) {
 	}
 
 	t.Run("go missing from PATH is reported as fail with a hint when a bound repo is a Go module", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("this PATH fixture requires Unix executable symlinks")
+		}
 		bin := t.TempDir()
 		for _, real := range []string{sh, git} {
 			if err := os.Symlink(real, filepath.Join(bin, filepath.Base(real))); err != nil {
@@ -73,6 +77,9 @@ func TestNodeDoctorReportsMissingGoAndLongTmpdir(t *testing.T) {
 	})
 
 	t.Run("a 120-byte TMPDIR is reported as fail with a hint", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("native Windows workers do not use a Unix socket")
+		}
 		t.Setenv("TMPDIR", strings.Repeat("a", 120))
 
 		check := checkTmpdir()

@@ -118,6 +118,9 @@ func CheckRepositoryProtection(ctx context.Context, root string) error {
 }
 
 func repositoryProtection(ctx context.Context, root string, install bool) (common, dir string, err error) {
+	if err := repositoryProtectionSupported(); err != nil {
+		return "", "", fmt.Errorf("%w: %w", ErrUnprotectedRepository, err)
+	}
 	defer func() {
 		if err != nil && ctx.Err() == nil {
 			err = fmt.Errorf("%w: %w; repair with `teuet repo add --path %s`", ErrUnprotectedRepository, err, hookQuote(root))

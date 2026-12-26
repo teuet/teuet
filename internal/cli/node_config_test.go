@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -242,6 +243,12 @@ func TestHostProcessTakesNoWorkerSettings(t *testing.T) {
 		t.Fatalf("worker config = %+v, %v", worker.NodeConfig, err)
 	}
 	cfg.Hosting = true
+	if runtime.GOOS == "windows" {
+		if _, _, err := resolveNodeRunTarget(home, cfg); err == nil || !strings.Contains(err.Error(), "hosted supervisor does not run on Windows") {
+			t.Fatalf("host on Windows: %v", err)
+		}
+		return
+	}
 	if _, _, err := resolveNodeRunTarget(t.TempDir(), cfg); err == nil || !strings.Contains(err.Error(), "host_l3") {
 		t.Fatalf("host without a declared session: %v", err)
 	}

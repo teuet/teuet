@@ -112,6 +112,29 @@ jobs:
           name: teuet-binaries
           path: dist/
 
+  windows:
+    uses: ./.github/workflows/windows.yml
+
+  windows-cross:
+    name: Windows build and vet (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    env:
+      GOOS: windows
+      GOARCH: ${{ matrix.arch }}
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - run: go build ./...
+      - run: go vet ./...
+
   postgres:
     name: postgres integration
     runs-on: ubuntu-latest

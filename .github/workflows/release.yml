@@ -10,15 +10,18 @@ on:
 
 permissions:
   contents: write
-  actions: read # scripts/macos-gate.sh reads the macOS job
+  actions: read # scripts/macos-gate.sh reads the native jobs
   checks: read # and GitHub's messages on it
 
 jobs:
   macos:
     uses: ./.github/workflows/macos.yml
 
+  windows:
+    uses: ./.github/workflows/windows.yml
+
   release:
-    needs: macos
+    needs: [macos, windows]
     # Also without a pass, because scripts/macos-gate.sh decides; never in a cancelled run.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -28,6 +31,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: sh scripts/macos-gate.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+      - name: Windows node job completed or had no machine
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: sh scripts/macos-gate.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" windows Windows
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod

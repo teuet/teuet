@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -463,6 +462,7 @@ func TestGrokAdapterWithFakeCLI(t *testing.T) {
 }
 
 func assertProcessGone(t *testing.T, pidFile string) {
+	requireUnixFixture(t)
 	t.Helper()
 	raw, err := os.ReadFile(pidFile)
 	if err != nil {
@@ -474,7 +474,7 @@ func assertProcessGone(t *testing.T, pidFile string) {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+		if fakeProcessGone(pid) {
 			return
 		}
 		// A killed child that is not yet reaped by its new parent is a zombie.

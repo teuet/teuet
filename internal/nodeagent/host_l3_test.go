@@ -1648,3 +1648,21 @@ func TestHostedCompactRecoveryRefreshesBriefFileAndRetriesOnError(t *testing.T) 
 		t.Fatalf("unexpected repeat recovery wake: %q", messages)
 	}
 }
+
+// waitFor polls cond until it is true or a bounded deadline passes, for a condition driven by
+// a real external process's own scheduling rather than a timing budget under test (no
+// wall-clock assertion: the deadline only bounds a flaky real-infra wait, it proves nothing by
+// itself).
+func waitFor(t *testing.T, want string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if cond() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for: %s", want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

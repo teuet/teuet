@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -43,13 +42,12 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	if !serverTestPlatform() {
+		return
+	}
 	nodeagent.CurrentMachine = func() nodeagent.Machine { // whatever the host is doing
 		return nodeagent.Machine{Cores: 16, MemoryTotal: 64 << 30, MemoryAvailable: 60 << 30}
 	}
-	// The ledger home must be exactly 0700 (internal/cli/home.go). t.TempDir honors the
-	// ambient umask, so a permissive CI umask (022) would create 0755 homes and fail that
-	// check. Pin a restrictive umask so private-home tests are environment-independent.
-	syscall.Umask(0o077)
 	var err error
 	// Keep runtime sockets short.
 	binaryDir, err = os.MkdirTemp(testutil.ShortTempDir(), "teuet-integration-")
@@ -232,33 +230,6 @@ func (f *cliFixture) startProcess(name string, env []string, args ...string) tes
 	})
 	f.t.Cleanup(stop)
 	return testProcess{done: done, logPath: log.Name(), stop: stop}
-}
-
-func waitWriterLock(t *testing.T, home string) {
-	t.Helper()
-	lock, err := os.Open(filepath.Join(home, "writer.lock"))
-	if err != nil {
-		t.Errorf("open writer.lock: %v", err)
-		return
-	}
-	defer func() {
-		if err := lock.Close(); err != nil {
-			t.Errorf("close writer.lock: %v", err)
-		}
-	}()
-	for {
-		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
-		if err == nil {
-			break
-		}
-		if err != syscall.EINTR {
-			t.Errorf("lock writer.lock: %v", err)
-			return
-		}
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
-		t.Errorf("unlock writer.lock: %v", err)
-	}
 }
 
 func (f *cliFixture) startNode(id, runtime, pool string, models []domain.ModelCapability, env []string, repo domain.ID, g gitRepo, flags ...string) testProcess {

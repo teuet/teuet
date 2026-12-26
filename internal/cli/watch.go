@@ -172,6 +172,9 @@ func defaultWatchDeps() watchDeps {
 }
 
 func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, deps watchDeps) (err error) {
+	if err := serverSupported(); err != nil {
+		return err
+	}
 	lock, err := acquireWriter(home)
 	if err != nil {
 		return err

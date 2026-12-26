@@ -656,7 +656,7 @@ function patch(root, [view, team]) {
   const wallTime = Date.now();
   const now = parseDate(view.as_of) || getSnapshotTime() || new Date(wallTime);
   const skew = now.getTime() - wallTime;
-  root._now = getSnapshotTime() ? () => now : () => new Date(Date.now() + skew);
+  root._now = () => getSnapshotTime() ? now : new Date(Date.now() + skew);
   patchSentence(root.querySelector(".fleet-sentence"), view);
   patchBudget(root.querySelector(".fleet-budget"), view);
   const retry = () => refresh(root);

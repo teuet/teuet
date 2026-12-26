@@ -92,6 +92,7 @@ func (w *readyWriter) Write(p []byte) (int, error) {
 // server host over its local Unix socket (without --server) still prints `join: <public-url>/join#...`
 // using the listen or --cas-url public URL recorded by `teuet serve`.
 func TestLocalInviteMintPrintsJoinURL(t *testing.T) {
+	requireTestServer(t)
 	for _, tc := range []struct {
 		name      string
 		extraArgs []string

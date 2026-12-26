@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/teuet/teuet/internal/api"
@@ -108,22 +107,6 @@ func checkRuntime(spec nodeagent.RuntimeSpec) doctorCheck {
 	return check
 }
 
-// resolveExecutable reports the resolved path of cmd if it both resolves (via PATH when
-// it is a bare name) and is executable, matching what os/exec will actually run.
-func resolveExecutable(cmd string) (string, error) {
-	if !strings.Contains(cmd, string(os.PathSeparator)) {
-		return exec.LookPath(cmd)
-	}
-	info, err := os.Stat(cmd)
-	if err != nil {
-		return "", err
-	}
-	if info.IsDir() || info.Mode()&0o111 == 0 {
-		return "", fmt.Errorf("%s is not executable", cmd)
-	}
-	return cmd, nil
-}
-
 func checkPathTool(name string) doctorCheck {
 	path, err := exec.LookPath(name)
 	if err != nil {
@@ -162,7 +145,7 @@ func checkGoTool() doctorCheck {
 // so a long TMPDIR fails every such test inconclusively instead of with a clear cause.
 func checkTmpdir() doctorCheck {
 	dir := os.TempDir()
-	if len(dir)+socketHeadroom >= unixSocketPathLimit {
+	if tempPathTooLong(dir) {
 		return doctorCheck{Name: "tmpdir", Detail: fmt.Sprintf("%s (path %d bytes)", dir, len(dir)),
 			Hint: "set TMPDIR (or the default temp dir) to a short path; AF_UNIX socket paths are capped at 108 bytes"}
 	}
@@ -213,14 +196,6 @@ func checkRepoRoot(ctx context.Context, id domain.ID, root string, registered []
 	default:
 		return doctorCheck{Name: name, OK: true, Detail: fmt.Sprintf("%s (%.1f GiB free)%s", root, float64(free)/(1<<30), originNote)}
 	}
-}
-
-func freeDiskBytes(path string) (uint64, error) {
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(path, &stat); err != nil {
-		return 0, err
-	}
-	return stat.Bavail * uint64(stat.Bsize), nil
 }
 
 func checkServerReachable(regErr error) doctorCheck {

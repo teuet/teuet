@@ -22,19 +22,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/nodeagent"
 )
-
-// windowsWSLInstruction is printed instead of installing anything on native Windows
-// (GOOS "windows"; a WSL guest reports GOOS "linux" and is handled like any other Linux
-// box), which has neither systemd nor launchd.
-const windowsWSLInstruction = "teuet node service is not supported on native Windows. Install WSL (`wsl --install`), enable systemd there " +
-	"(add `systemd=true` under `[boot]` in /etc/wsl.conf, then `wsl --shutdown` and reopen it), and run `teuet node service install` inside that WSL distribution instead."
 
 // nodeServiceLogDirName holds service log files under the teuet home directory.
 const nodeServiceLogDirName = "service-logs"
@@ -232,8 +225,7 @@ func hasSystemdUser() error {
 }
 
 // runNodeService implements `teuet node service install|uninstall|status` (SPEC §8.3,
-// requirements 1-4): one resolved serviceSpec per call, dispatched to the systemd,
-// launchd, or Windows-without-WSL path for cfg.Action.
+// requirements 1-4): one resolved serviceSpec per call, dispatched to the platform service manager.
 func runNodeService(home string, cfg nodeServiceConfig, stdout io.Writer) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -243,20 +235,8 @@ func runNodeService(home string, cfg nodeServiceConfig, stdout io.Writer) error 
 	if err != nil {
 		return err
 	}
-	switch runtime.GOOS {
-	case "linux":
-		return runSystemdService(cfg.Action, spec, stdout)
-	case "darwin":
-		return runLaunchdService(cfg.Action, spec, stdout)
-	case "windows":
-		if cfg.Action == "ensure" {
-			return errors.New(windowsWSLInstruction)
-		}
-		fmt.Fprintln(stdout, windowsWSLInstruction)
-		return nil
-	default:
-		return fmt.Errorf("teuet node service is not supported on %s", runtime.GOOS)
-	}
+
+	return runPlatformService(cfg, spec, stdout)
 }
 
 func runSystemdService(action string, spec serviceSpec, stdout io.Writer) error {

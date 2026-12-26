@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -169,8 +168,8 @@ func runL3Wait(ctx context.Context, cfg waitConfig, stdout io.Writer, jsonOut bo
 }
 
 func tryFileLock(file *os.File) (bool, error) {
-	err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-	if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+	err := lockHandle(file, true)
+	if errors.Is(err, errWriterActive) {
 		return false, nil
 	}
 	return err == nil, err

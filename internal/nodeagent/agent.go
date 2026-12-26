@@ -4127,6 +4127,11 @@ var ErrUpgraded = errors.New("node upgraded")
 // Run stops pulling on claimCtx cancellation. Heartbeats and in-flight runs
 // continue until they finish, runCtx is cancelled or the drain timeout expires.
 func (a *agent) Run(claimCtx, runCtx context.Context) error {
+	if a.cfg.HostL3 != nil {
+		if err := hostedL3Supported(); err != nil {
+			return err
+		}
+	}
 	if a.client == nil {
 		return errors.New("kernel client is required")
 	}

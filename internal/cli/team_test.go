@@ -610,6 +610,7 @@ func TestS3BucketAndPrefixAreNoOptions(t *testing.T) {
 type watchCASFake struct{ cas.Store }
 
 func TestWatchComposition(t *testing.T) {
+	requireTestServer(t)
 	for _, objects := range []string{"local", "s3"} {
 		t.Run(objects, func(t *testing.T) {
 			s3 := objects == "s3"

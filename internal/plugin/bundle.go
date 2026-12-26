@@ -12,7 +12,6 @@ import (
 	"os"
 	"path"
 	"slices"
-	"syscall"
 
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
@@ -220,7 +219,7 @@ func readBundleDir(dir string) ([]bundleEntry, error) {
 // because the directory may change during the walk, and a file that grows meanwhile is read only
 // one byte past room, enough for the caller to notice.
 func readBundleFile(root *os.Root, name string, room int64) ([]byte, error) {
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := cas.OpenNoFollow(root, name)
 	if err != nil {
 		return nil, err
 	}
