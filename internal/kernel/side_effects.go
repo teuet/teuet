@@ -845,8 +845,26 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 		}
 
 		// Close any open outcome_unknown Ask now that external state has been resolved.
-		return next, c.withdrawEffectAsks(next, domain.AboutUnknownOutcome)
+		if err := c.withdrawEffectAsks(next, domain.AboutUnknownOutcome); err != nil {
+			return next, err
+		}
+		return next, c.settleResolvedMerge(next)
 	})
+}
+
+// settleResolvedMerge follows the normal acceptance path after the outcome Ask is closed.
+func (c command) settleResolvedMerge(se domain.SideEffect) error {
+	if c.actor.Kind != domain.PrincipalHuman || se.Action != domain.ActionMerge ||
+		se.State != domain.SideEffectCommitted || merge.IsExternal(se) ||
+		!domain.ValidOID(se.ResultRef) {
+		return nil
+	}
+	d, err := c.tx.Dossier(c.ctx, se.DossierID)
+	if err != nil || d.Intent.Rev != se.IntentRev {
+		return err
+	}
+	_, err = c.settle(d, "")
+	return err
 }
 
 // resolveSideEffect applies a verified outcome to an irreversible side effect, the single
@@ -859,6 +877,15 @@ func (c command) resolveSideEffect(opID domain.Hash, state domain.SideEffectStat
 	se, err := c.tx.SideEffect(c.ctx, opID)
 	if err != nil {
 		return domain.SideEffect{}, err
+	}
+	if c.actor.Kind == domain.PrincipalHuman {
+		d, err := c.tx.Dossier(c.ctx, se.DossierID)
+		if err != nil {
+			return domain.SideEffect{}, err
+		}
+		if c.actor.ID != d.Owner {
+			return domain.SideEffect{}, fmt.Errorf("%w: only the item owner %s can resolve this outcome", ErrForbidden, d.Owner)
+		}
 	}
 	if se.State == state && se.ResultRef == resultRef && se.Reason == reason {
 		return se, nil

@@ -480,11 +480,44 @@ func DeliveryPublished(ctx context.Context, tx store.Reader, d domain.Dossier, r
 	if !d.HasMerge() {
 		return true, nil
 	}
+	lost := make(map[domain.ID]bool)
 	for _, run := range review.Runs {
-		if run.Role == domain.RunMerge && run.IntentRev == d.Intent.Rev && run.Kind != domain.KindShadow &&
-			run.Outcome != nil && *run.Outcome == domain.RunSucceeded && review.Matches[run.ID] {
+		if run.Role != domain.RunMerge || run.IntentRev != d.Intent.Rev || run.Kind == domain.KindShadow ||
+			!review.Matches[run.ID] || run.Outcome == nil {
+			continue
+		}
+		switch *run.Outcome {
+		case domain.RunSucceeded:
 			results, err := PublishedTargets(ctx, tx, d, review.Matches)
 			return len(results) == len(d.RepoTargets), err
+		case domain.RunOutcomeUnknown, domain.RunLeaseLost:
+			lost[run.ID] = true
+		}
+	}
+	if len(lost) == 0 {
+		return false, nil
+	}
+	return ownerSettledPublication(ctx, tx, d, review.Matches, lost)
+}
+
+// An owner's recorded commit substitutes for the lost merge receipt. Automatic read-back
+// still lets a successor record a successful run for the operation it found committed.
+func ownerSettledPublication(ctx context.Context, tx store.Reader, d domain.Dossier, matches, lost map[domain.ID]bool) (bool, error) {
+	effects, err := PublishedSideEffects(ctx, tx, d, matches)
+	if err != nil || len(publishedTargets(ctx, tx, d, effects)) != len(d.RepoTargets) {
+		return false, err
+	}
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventSideEffectCommitted}})
+	if err != nil {
+		return false, err
+	}
+	byHuman := make(map[domain.ID]bool)
+	for _, row := range rows {
+		byHuman[row.EntityID] = row.Actor.Kind == domain.PrincipalHuman
+	}
+	for _, se := range effects {
+		if lost[se.RunID] && byHuman[domain.ID(se.OpID)] {
+			return true, nil
 		}
 	}
 	return false, nil
@@ -728,6 +761,10 @@ func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, ma
 	if err != nil || len(effects) == 0 {
 		return nil, err
 	}
+	return publishedTargets(ctx, tx, d, effects), nil
+}
+
+func publishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, effects map[domain.ID]domain.SideEffect) map[domain.ID]string {
 	out := make(map[domain.ID]string, len(effects))
 	for id, se := range effects {
 		landed := se.ResultRef
@@ -740,7 +777,7 @@ func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, ma
 			out[id] = landed
 		}
 	}
-	return out, nil
+	return out
 }
 
 // PublishedTreeField records the commit and tree named by a publication grant.
