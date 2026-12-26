@@ -102,6 +102,10 @@ const replayed = "0123456789012345678901234567890123456789"
 
 // verify leases the verifier of the waiting delivery and reports result, tested on commit.
 func (f heldFixture) verify(result domain.VerificationResult, commit string) {
+	f.verifyTree(result, commit, commit)
+}
+
+func (f heldFixture) verifyTree(result domain.VerificationResult, commit, tree string) *domain.Run {
 	f.t.Helper()
 	f.clock.at = f.clock.at.Add(time.Second)
 	d, _, _ := f.item()
@@ -112,8 +116,9 @@ func (f heldFixture) verify(result domain.VerificationResult, commit string) {
 	equal(f.t, "the checks run on the merged tree", strings.Contains(lease.Brief, `"replay":true`), true)
 	log := artifact(domain.ArtifactLog, "log of "+string(lease.Run.ID))
 	unwrap(f.svc.RecordReceipt(f.t.Context(), f.node, RunReceipt{RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{log}, Probes: []ProbeEvidence{{DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "probe-1", EvidenceSHA256: log.SHA256, Result: result, TestedCommit: commit, TestedTree: commit}}}))(f.t)
+		Artifacts: []domain.Artifact{log}, Probes: []ProbeEvidence{{DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "probe-1", EvidenceSHA256: log.SHA256, Result: result, TestedCommit: commit, TestedTree: tree}}}))(f.t)
 	f.sweep()
+	return lease.Run
 }
 
 // goesOn wants the merge queued, and its question in the state asked: none was opened when that is "".
@@ -160,14 +165,45 @@ func TestHeldMergeGoesOnByItself(t *testing.T) {
 		f.verify(domain.VerificationPass, replayed)
 		f.goesOn("")
 	})
-	t.Run("its checks pass only on the worker's own commit", func(t *testing.T) {
-		f := newHeldFixture(t)
-		f.verify(domain.VerificationPass, "")
-		_, ask, active := f.item()
-		equal(t, "question", ask.State, domain.AskOpen)
-		equal(t, "the checks are not repeated", slices.Contains(active, domain.RunVerifier), false)
-		equal(t, "no merge", slices.Contains(active, domain.RunMerge), false)
-	})
+	for _, tree := range []string{"", replayed} {
+		name := "the repetition reports the tree"
+		if tree == "" {
+			name = "both passes lack the tree"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newHeldFixture(t)
+			first := f.verifyTree(domain.VerificationPass, replayed, "")
+			f.sweep()
+			_, ask, active := f.item()
+			equal(t, "nobody is asked", ask.State, "")
+			equal(t, "no merge is queued", slices.Contains(active, domain.RunMerge), false)
+			equal(t, "one verifier is queued", len(slices.DeleteFunc(active, func(role domain.RunRole) bool {
+				return role != domain.RunVerifier
+			})), 1)
+
+			retry := f.verifyTree(domain.VerificationPass, replayed, tree)
+			if retry.FailoverFrom == nil || *retry.FailoverFrom != first.ID {
+				t.Fatalf("expected retry to avoid the node from run %s", first.ID)
+			}
+			if tree != "" {
+				f.goesOn("")
+				return
+			}
+			f.sweep()
+			_, ask, active = f.item()
+			equal(t, "question", ask.State, domain.AskOpen)
+			equal(t, "no third verifier is queued", slices.Contains(active, domain.RunVerifier), false)
+			equal(t, "no merge is queued", slices.Contains(active, domain.RunMerge), false)
+			if !strings.HasSuffix(ask.Question, "The node does not report the checked tree and should be upgraded.") {
+				t.Errorf("the question reads %q", ask.Question)
+			}
+			check(t, f.db.View(t.Context(), func(r store.Reader) error {
+				asks := unwrap(r.Asks(t.Context(), &f.waiting))(t)
+				equal(t, "one question", len(asks), 1)
+				return nil
+			}))
+		})
+	}
 	t.Run("its checks fail", func(t *testing.T) {
 		f := newHeldFixture(t)
 		f.verify(domain.VerificationFail, replayed)

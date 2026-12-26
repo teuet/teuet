@@ -228,27 +228,72 @@ func provableMerge(d domain.Dossier) bool {
 	return len(d.RepoTargets) == 1 && len(requiredProbes(d)) > 0
 }
 
-// defectHoldProof says of a merge held for a defect whether its checks still have to run on the merged
-// tree (proving), and whether a person has to be asked: they failed there or cannot run. When they
-// passed without naming that tree (an old node, a replay conflict), another run would say the same.
-func (c command) defectHoldProof(d domain.Dossier, se domain.SideEffect) (proving, ask bool, err error) {
+// defectHoldProof decides whether to keep checking a held merge and what to ask if proof is missing.
+// A complete pass without tree evidence gets one retry, preferably away from the node that ran it.
+func (c command) defectHoldProof(d domain.Dossier, se domain.SideEffect, runs []domain.Run) (proving bool, retryFrom *domain.ID, question string, err error) {
+	ask := heldMergeQuestion(d, se)
 	if !provableMerge(d) {
-		return false, true, nil
+		return false, nil, ask, nil
 	}
 	if inherited, err := c.heldMergeInheritedFailure(d); inherited || err != nil {
-		return false, inherited, err
-	}
-	checked, err := c.probesPassedSince(d, se.UpdatedAt, false, nil)
-	if err != nil || checked {
-		return false, true, err
+		return false, nil, ask, err
 	}
 	results, err := c.tx.ProbeResults(c.ctx, d.ID)
+	if err != nil {
+		return false, nil, "", err
+	}
 	required := requiredProbes(d)
+	if probesPassed(d, required, results, runs, se.UpdatedAt) {
+		rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeRecorded}})
+		if err != nil {
+			return false, nil, "", err
+		}
+		missing := passesWithoutTree(d, required, results, probeTrees(rows), runs, se.UpdatedAt)
+		switch len(missing) {
+		case 0:
+			return false, nil, ask, nil
+		case 1:
+			if d.WaitingOn == domain.WaitNode {
+				return false, nil, ask, nil
+			}
+			retryFrom = &missing[0]
+		default:
+			return false, nil, mergeQuestion(se.Target, se.HeldPredicate) +
+				" The node does not report the checked tree and should be upgraded.", nil
+		}
+	}
 	failed := slices.ContainsFunc(results, func(p domain.ProbeResult) bool {
 		return p.Result == domain.VerificationFail && p.RecordedAt.After(se.UpdatedAt) && p.IntentRev == d.Intent.Rev &&
 			p.DeliverySHA256 == d.Delivery.ArtifactSHA256 && slices.Contains(required, p.CheckID)
 	})
-	return true, failed || d.WaitingOn == domain.WaitNode, err
+	if failed || d.WaitingOn == domain.WaitNode {
+		return true, retryFrom, ask, nil
+	}
+	return true, retryFrom, "", nil
+}
+
+// passesWithoutTree counts complete passes by fresh verifier runs for this hold and delivery.
+func passesWithoutTree(d domain.Dossier, required []domain.ID, results []domain.ProbeResult, trees map[domain.ID]string, runs []domain.Run, since time.Time) (missing []domain.ID) {
+	for _, run := range runs {
+		if run.Role != domain.RunVerifier || run.Kind == domain.KindShadow || run.EndedAt == nil ||
+			run.LeasedAt == nil || !run.LeasedAt.After(since) {
+			continue
+		}
+		passed := make(map[domain.ID]bool)
+		lacksTree := false
+		for _, p := range results {
+			tree, recorded := trees[p.ID]
+			if recorded && p.RunID == run.ID && p.IntentRev == d.Intent.Rev && p.DeliverySHA256 == d.Delivery.ArtifactSHA256 &&
+				p.Result == domain.VerificationPass && slices.Contains(required, p.CheckID) {
+				passed[p.CheckID] = true
+				lacksTree = lacksTree || tree == ""
+			}
+		}
+		if lacksTree && len(passed) == len(required) {
+			missing = append(missing, run.ID)
+		}
+	}
+	return missing
 }
 
 // defectHold names what the effect waits for, the defect and how long it holds, worded to follow
@@ -431,6 +476,10 @@ func (c command) probesPassedSince(d domain.Dossier, since time.Time, merged boo
 		}
 		return probesPassOnTree(d, required, results, rows, runs, since, tree), nil
 	}
+	return probesPassed(d, required, results, runs, since), nil
+}
+
+func probesPassed(d domain.Dossier, required []domain.ID, results []domain.ProbeResult, runs []domain.Run, since time.Time) bool {
 	fresh := map[domain.ID]bool{}
 	for _, run := range runs {
 		fresh[run.ID] = run.LeasedAt != nil && run.LeasedAt.After(since)
@@ -440,34 +489,22 @@ func (c command) probesPassedSince(d domain.Dossier, since time.Time, merged boo
 			return p.CheckID == checkID && p.IntentRev == d.Intent.Rev && p.DeliverySHA256 == d.Delivery.ArtifactSHA256 &&
 				p.Result == domain.VerificationPass && (since.IsZero() || fresh[p.RunID])
 		})
-	}), nil
+	})
 }
 
 // probesPassOnTree requires one verifier to have passed every required probe on
 // the candidate tree. An empty tree checks readiness before the candidate is built.
 func probesPassOnTree(d domain.Dossier, required []domain.ID, results []domain.ProbeResult, rows []domain.AuditRow, runs []domain.Run, since time.Time, tree string) bool {
-	matches := make(map[domain.ID]string)
-	for _, row := range rows {
-		if strings.HasPrefix(row.Detail.ReasonCode, "reused_from:") {
-			continue
-		}
-		for _, change := range row.Detail.Changes {
-			var oid string
-			if change.Field == domain.TestedTreeField && json.Unmarshal(change.After, &oid) == nil &&
-				domain.ValidOID(oid) && (tree == "" || oid == tree) {
-				matches[row.EntityID] = oid
-			}
-		}
-	}
+	trees := probeTrees(rows)
 	for _, run := range runs {
 		if run.Role != domain.RunVerifier || run.LeasedAt == nil || !run.LeasedAt.After(since) {
 			continue
 		}
 		passed := make(map[string]map[domain.ID]bool)
 		for _, p := range results {
-			oid := matches[p.ID]
+			oid := trees[p.ID]
 			if p.RunID == run.ID && p.IntentRev == d.Intent.Rev && p.DeliverySHA256 == d.Delivery.ArtifactSHA256 &&
-				p.Result == domain.VerificationPass && oid != "" {
+				p.Result == domain.VerificationPass && oid != "" && (tree == "" || oid == tree) {
 				if passed[oid] == nil {
 					passed[oid] = make(map[domain.ID]bool)
 				}
@@ -481,6 +518,25 @@ func probesPassOnTree(d domain.Dossier, required []domain.ID, results []domain.P
 		}
 	}
 	return false
+}
+
+// probeTrees records the tree of each probe that ran, with an empty value when it reported none.
+func probeTrees(rows []domain.AuditRow) map[domain.ID]string {
+	trees := make(map[domain.ID]string)
+	for _, row := range rows {
+		if strings.HasPrefix(row.Detail.ReasonCode, "reused_from:") {
+			continue
+		}
+		trees[row.EntityID] = ""
+		for _, change := range row.Detail.Changes {
+			var oid string
+			if change.Field == domain.TestedTreeField && json.Unmarshal(change.After, &oid) == nil && domain.ValidOID(oid) {
+				trees[row.EntityID] = oid
+				break
+			}
+		}
+	}
+	return trees
 }
 
 // publicationDefect keeps an existing hold tied to this delivery when its

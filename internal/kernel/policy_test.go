@@ -305,12 +305,14 @@ func TestBreakerAsksForChecksOnTheMergedTree(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		commit string
+		tree   string
 		leased time.Duration // after the faulty code landed
 		want   domain.DispositionKind
 	}{
-		{"on the worker's own commit", "", time.Minute, domain.DispositionHold},
-		{"before the faulty code landed", commit, -time.Minute, domain.DispositionHold},
-		{"on the merged tree", commit, time.Minute, domain.DispositionProceed},
+		{"on the worker's own commit", "", "", time.Minute, domain.DispositionHold},
+		{"on a commit without the tree", commit, "", time.Minute, domain.DispositionHold},
+		{"before the faulty code landed", commit, commit, -time.Minute, domain.DispositionHold},
+		{"on the merged tree", commit, commit, time.Minute, domain.DispositionProceed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff := newFleetFixture(t)
@@ -331,7 +333,9 @@ func TestBreakerAsksForChecksOnTheMergedTree(t *testing.T) {
 			recorded := processorEvent(ff.ids, domain.EventProbeRecorded, domain.EntityProbe, "probe-1", &d.ID, leased)
 			if tc.commit != "" {
 				recorded.Detail.Changes = unwrap(fieldChange(nil, domain.TestedCommitField, "", tc.commit))(t)
-				recorded.Detail.Changes = unwrap(fieldChange(recorded.Detail.Changes, domain.TestedTreeField, "", tc.commit))(t)
+			}
+			if tc.tree != "" {
+				recorded.Detail.Changes = unwrap(fieldChange(recorded.Detail.Changes, domain.TestedTreeField, "", tc.tree))(t)
 			}
 			check(t, ff.db.tx.AppendEvent(t.Context(), recorded))
 			equal(t, "disposition", mergeDisposition(t, ff, t.Context(), d).Kind, tc.want)

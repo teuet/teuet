@@ -1674,19 +1674,23 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	// A merge held for a defect goes on once its own checks pass on the merged tree, so they run there
 	// now. A person is asked only when they failed or cannot run.
 	proving := false
+	var retryProofFrom *domain.ID
 	for _, se := range effects {
 		released, held, err := c.releaseDefectHold(d, se)
 		if err != nil {
 			return d, err
 		}
 		if held && review.Matches[se.RunID] {
-			unproven, ask, err := c.defectHoldProof(d, se)
+			unproven, retry, question, err := c.defectHoldProof(d, se, review.Runs)
 			if err != nil {
 				return d, err
 			}
 			proving = proving || unproven
-			if ask {
-				if d, err = c.askForHeldMerge(d, se); err != nil {
+			if retry != nil {
+				retryProofFrom = retry
+			}
+			if question != "" {
+				if d, err = c.askForHeldMerge(d, se, question); err != nil {
 					return d, err
 				}
 			}
@@ -1865,6 +1869,9 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 					return c.leaveTrial(d, *trial, false) // the one node with the commit cannot check it
 				}
 				return d, err
+			}
+			if failoverFrom == nil {
+				failoverFrom = retryProofFrom
 			}
 		}
 		if _, err := c.tryEnqueue(d, role, failoverFrom, domain.RunFromScheduled, pools); err != nil {

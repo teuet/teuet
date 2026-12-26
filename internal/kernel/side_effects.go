@@ -388,17 +388,21 @@ func mergeQuestion(target, held string) string {
 	return question
 }
 
+func heldMergeQuestion(d domain.Dossier, se domain.SideEffect) string {
+	question := mergeQuestion(se.Target, se.HeldPredicate)
+	if provableMerge(d) {
+		question += " These checks failed or cannot run."
+	}
+	return question
+}
+
 // askForHeldMerge opens the question about a merge held for a defect, unless it was put already.
-func (c command) askForHeldMerge(d domain.Dossier, se domain.SideEffect) (domain.Dossier, error) {
+func (c command) askForHeldMerge(d domain.Dossier, se domain.SideEffect, question string) (domain.Dossier, error) {
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
 	if err != nil || slices.ContainsFunc(asks, func(ask domain.Ask) bool {
 		return isSideEffectAuthorizationAsk(ask, d.Owner, se.OpID) && (ask.State == domain.AskOpen || ask.State == domain.AskTimedOut)
 	}) {
 		return d, err
-	}
-	question := mergeQuestion(se.Target, se.HeldPredicate)
-	if provableMerge(d) {
-		question += " These checks failed or cannot run."
 	}
 	if err := c.openAuthorizationAsk(d, se.OpID, question); err != nil {
 		return d, err

@@ -196,7 +196,7 @@ func (c command) completeHeldBatchCheck(item domain.Dossier, run domain.Run) (do
 		if err := c.recordBatchProbes(item, evidence, attempt, domain.VerificationFail); err != nil {
 			return item, err
 		}
-		return c.askForHeldMerge(item, effect)
+		return c.askForHeldMerge(item, effect, heldMergeQuestion(item, effect))
 	}
 	return item, nil
 }
