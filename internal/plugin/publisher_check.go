@@ -224,7 +224,7 @@ func (r *publisherRun) prepareCommits(ctx context.Context, source string, conten
 	if err != nil {
 		return err
 	}
-	if _, err := merge.RunGit(ctx, r.dir, "clone", "-q", "--no-checkout", source, r.repository); err != nil {
+	if err := merge.CloneWorkspace(ctx, source, r.repository, false); err != nil {
 		return err
 	}
 	git := func(args ...string) (string, error) {
@@ -236,7 +236,6 @@ func (r *publisherRun) prepareCommits(ctx context.Context, source string, conten
 		return err
 	}
 	for _, args := range [][]string{
-		{"remote", "remove", "origin"},
 		{"config", "user.name", "teuet publisher check"},
 		{"config", "user.email", "check@example.invalid"},
 		{"read-tree", "HEAD"},

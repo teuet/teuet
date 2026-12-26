@@ -27,6 +27,24 @@ type gitWorktreeManager struct {
 	blockedRemoval map[string]bool
 }
 
+type copyWorkspaceKey struct{}
+
+// Stock bundled adapters disable their own permission gates and rely on host
+// isolation outside the adapter; custom commands and wrappers can confine the
+// CLI more narrowly than the node and keep private object copies.
+func workspaceContext(ctx context.Context, spec RuntimeSpec) context.Context {
+	if len(spec.Args) == 0 {
+		if spec.Command == "" {
+			return ctx
+		}
+		switch filepath.Base(spec.Command) {
+		case "teuet-runtime-claude", "teuet-runtime-codex", "teuet-runtime-agy", "teuet-runtime-grok":
+			return ctx
+		}
+	}
+	return context.WithValue(ctx, copyWorkspaceKey{}, true)
+}
+
 // NewGitWorktreeManager constructs a local Git worktree manager that isolates worker/reviewer
 // sandboxes under baseDir without contacting any remote (SPEC §9.4, §9.6).
 func NewGitWorktreeManager(baseDir string) WorktreeManager {
@@ -75,6 +93,11 @@ func (m *gitWorktreeManager) resume(ctx context.Context, repoRoot string, dossie
 	commonDir := strings.TrimSpace(commonRaw)
 	if !filepath.IsAbs(commonDir) {
 		commonDir = filepath.Join(wtDir, commonDir)
+	}
+	if ctx.Value(copyWorkspaceKey{}) != nil {
+		if err := merge.PrivatizeWorkspace(ctx, commonDir); err != nil {
+			return Worktree{}, false
+		}
 	}
 	target := cmp.Or(strings.TrimSpace(baseRef), "HEAD")
 	if _, err := merge.RunGit(ctx, wtDir, "fetch", "--no-tags", "--no-write-fetch-head", "--", absRepo, target); err != nil {
@@ -234,12 +257,7 @@ func fleetBranch(dossierID, runID domain.ID) string {
 }
 
 func cloneWorkspace(ctx context.Context, source, path string) error {
-	args := slices.Concat([]string{"clone", "--no-hardlinks", "--no-checkout"}, cloneConfig, []string{"--", source, path})
-	if _, err := merge.RunGit(ctx, source, args...); err != nil {
-		return err
-	}
-	_, err := merge.RunGit(ctx, path, "remote", "remove", "origin")
-	return err
+	return merge.CloneWorkspace(ctx, source, path, ctx.Value(copyWorkspaceKey{}) == nil, cloneConfig...)
 }
 
 // publishWorker force-updates the worker's fleet branch from its worktree. Fleet branches are

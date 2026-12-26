@@ -1028,7 +1028,9 @@ The node checks the file on every heartbeat, but not while it drains, and report
 **User configuration.** By default a worker runs with the node owner's own agent install: instructions, memory, skills, hooks and MCP servers. An adapter MAY report a digest and a file list of it, never contents; the pool's report and each receipt carry the digest. A `team_pool` node with a non-empty one warns that teammates' runs load it. `isolate_user_config` requests project-only settings; credentials, tools and sessions stay available.
 
 ### 9.4 Sandboxing
-Repository runs use Git worktrees. Operators MUST enforce filesystem isolation on the host (§12.2).
+Repository rounds use standalone local clones. On the same filesystem, local checks and the stock bundled adapters share Git object files by hard link. Across filesystems, on Windows, and for custom runtime commands or wrappers whose filesystem access the node cannot establish, the objects are copied. Before such a runtime resumes a workspace that may share objects, the node copies the objects in place. The clone keeps its own refs and hooks and does not use alternates. If a source repack disrupts cloning, the node retries with a copy.
+
+Operators MUST enforce filesystem isolation on the host (§12.2). Read-only object permissions do not prevent a process that owns an object from changing its permissions through a hard link. If an external sandbox or container hides the source or mounts it read-only while allowing workspace writes, use a custom runtime command or put the workspace on a separate filesystem.
 
 ### 9.5 Secret scanning
 Artifacts and logs MUST be secret-scanned before CAS acknowledges storage. The artifact type decides which rules hold, the same on the node, at the upload and in L0:

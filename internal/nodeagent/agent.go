@@ -1676,6 +1676,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	if rt == nil {
 		return refusedRuntime(run.Runtime, a.cfg.NodeID)
 	}
+	ctx = workspaceContext(ctx, spec)
 	isShadow := run.Kind == domain.KindShadow
 	liveReview := run.Role == domain.RunReviewer && !isShadow
 	readOnly := run.Role != domain.RunWorker || isShadow
