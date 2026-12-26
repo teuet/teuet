@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -1273,6 +1274,114 @@ func TestHostRestartResumesSession(t *testing.T) {
 	launch(0, false)
 }
 
+func TestHostedRunStopAndAdopt(t *testing.T) {
+	for _, transport := range []string{"tmux", "child"} {
+		t.Run(transport, func(t *testing.T) {
+			if transport == "tmux" {
+				if !hasTmux() {
+					t.Skip("tmux not on PATH")
+				}
+				dir, err := os.MkdirTemp(testutil.ShortTempDir(), "teuet-tmux-*")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.RemoveAll(dir) })
+				t.Setenv("TMUX_TMPDIR", dir)
+				// A service has neither TMUX nor necessarily a UTF-8 locale.
+				t.Setenv("TMUX", "")
+				os.Unsetenv("TMUX")
+				t.Setenv("LC_ALL", "C")
+				t.Cleanup(func() { _ = tmuxCommand(context.Background(), "kill-server").Run() })
+			} else {
+				bin := t.TempDir()
+				for _, name := range []string{"bash", "ps"} {
+					program, err := exec.LookPath(name)
+					if err != nil {
+						t.Skip(err)
+					}
+					if err := os.Symlink(program, filepath.Join(bin, name)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Setenv("PATH", bin)
+			}
+			state := filepath.Join(t.TempDir(), "zoë")
+			if err := os.Mkdir(state, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			started := filepath.Join(state, "started")
+			spec := HostL3Spec{Member: "alice", Runtime: "/bin/sh", ExtraArgs: []string{
+				"-c", "printf '%s\n' \"$$\" \"$TEUET_L3_SESSION\" >> " + domain.ShellQuote(started) + "; exec /bin/sleep 60",
+			}}
+			cfg := Config{NodeID: "node", StateDir: state, HostL3: &spec}
+			newHost := func() *agent {
+				a := New(cfg, &fakeKernelClient{}, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
+				a.hostL3.brief, a.hostL3.journal = nil, nil
+				a.hostL3.probe = nil
+				return a
+			}
+			first := newHost()
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			done := make(chan error, 1)
+			go func() { done <- first.Run(ctx, t.Context()) }()
+			var pid int
+			var path string
+			waitUntil(t, "runtime launch", func() bool {
+				data, _ := os.ReadFile(started)
+				fields := strings.Split(string(data), "\n")
+				if len(fields) != 3 || fields[1] == "" {
+					return false
+				}
+				pid, _ = strconv.Atoi(fields[0])
+				path = fields[1]
+				_, err := os.Stat(first.hostL3.launchRecord())
+				return pid > 0 && err == nil
+			})
+			process, err := os.FindProcess(pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer process.Release()
+			defer process.Kill()
+			stop()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if err := process.Signal(syscall.Signal(0)); err != nil {
+				t.Fatalf("host stop ended the runtime: %v", err)
+			}
+
+			second := newHost()
+			if err := second.sendHeartbeat(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			host := second.hostL3
+			if host.sessionPath != path || !host.alive() {
+				t.Fatal("new host did not adopt the running session")
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != "1."+host.proof {
+				t.Fatal("running session did not receive the new host's authority")
+			}
+			if transport == "tmux" {
+				out, err := tmuxCommand(t.Context(), "list-panes", "-t", "=teuet-l3-alice:", "-F", "#{pane_pid}").Output()
+				if err != nil || strings.TrimSpace(string(out)) != strconv.Itoa(pid) {
+					t.Fatalf("new host replaced the tmux pane: %q, %v", out, err)
+				}
+			} else if host.child.pid != pid {
+				t.Fatal("new host replaced the child process")
+			}
+			if err := first.hostL3.stopSession(); err != nil || !host.alive() {
+				t.Fatalf("old host stopped the adopted session: %v", err)
+			}
+			ended, err := EndHostedL3(t.Context(), state)
+			if err != nil || !ended {
+				t.Fatalf("end hosted session: ended=%t, %v", ended, err)
+			}
+		})
+	}
+}
+
 func TestHostedRejectsAmbiguousMemberName(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
@@ -1318,7 +1427,7 @@ func TestHostedTmuxTargetIsExact(t *testing.T) {
 	h.spec.ExtraArgs = []string{"-c", "exec /bin/sleep 60"}
 	// The server created the session but the launch reply was lost.
 	h.launchOverride = func(ctx context.Context, line string) error {
-		if err := tmuxCommand(ctx, "new-session", "-d", "-s", name, "sh", "-c", line).Run(); err != nil {
+		if err := tmuxCommand(ctx, "new-session", "-d", "-s", name, "bash", "-lc", line).Run(); err != nil {
 			t.Fatal(err)
 		}
 		return context.DeadlineExceeded

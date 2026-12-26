@@ -3,10 +3,13 @@ package cli
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/teuet/teuet/internal/domain"
 )
 
 // TestNodeServiceRendersSystemdUnit covers `teuet node service install` on Linux
@@ -45,7 +48,7 @@ func TestNodeServiceRendersSystemdUnit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildServiceSpec host-l3: %v", err)
 	}
-	if unit := renderSystemdUnit(host); !strings.HasPrefix(host.Name, "teuet-node-l3-") || !containsLine(unit, "ExecStart=/opt/teuet/teuet --home /home/alice/.teuet node run --host-l3\n") {
+	if unit := renderSystemdUnit(host); !strings.HasPrefix(host.Name, "teuet-node-l3-") || !containsLine(unit, "ExecStart=/opt/teuet/teuet --home /home/alice/.teuet node run --host-l3\n") || !containsLine(unit, "KillMode=process\n") {
 		t.Errorf("hosted-L3 unit %s:\n%s", host.Name, unit)
 	}
 }
@@ -90,7 +93,7 @@ func TestNodeServiceRendersLaunchdPlist(t *testing.T) {
 		t.Fatalf("buildServiceSpec host-l3: %v", err)
 	}
 	host := renderLaunchdPlist(hostSpec)
-	for _, want := range []string{"<string>" + launchdLabel(hostSpec.Name) + "</string>", "<string>--home</string>", "<string>/Users/alice/.teuet</string>", "<string>--host-l3</string>"} {
+	for _, want := range []string{"<string>" + launchdLabel(hostSpec.Name) + "</string>", "<string>--home</string>", "<string>/Users/alice/.teuet</string>", "<string>--host-l3</string>", "<key>AbandonProcessGroup</key>\n\t<true/>"} {
 		if !containsLine(host, want) {
 			t.Errorf("hosted-L3 plist missing %q; got:\n%s", want, host)
 		}
@@ -144,6 +147,69 @@ func TestNodeServiceReinstallRestarts(t *testing.T) {
 	}, "\n")
 	if got != want {
 		t.Fatalf("systemctl calls:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestNodeServiceUninstallEndsOnlyHostedSession(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses a fake systemctl")
+	}
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not on PATH")
+	}
+	socket, err := os.MkdirTemp("/tmp", "teuet-service-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(socket) })
+	t.Setenv("TMUX_TMPDIR", socket)
+	// A service has neither TMUX nor necessarily a UTF-8 locale.
+	t.Setenv("TMUX", "")
+	os.Unsetenv("TMUX")
+	t.Setenv("LC_ALL", "C")
+	t.Cleanup(func() { _ = exec.Command("tmux", "kill-server").Run() })
+
+	home := filepath.Join(t.TempDir(), "zoë's profile")
+	bin := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(home, stateName)
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range []struct{ member, state string }{
+		{"alice", state}, {"alice2", state + "-other"}, {"bob", ""},
+	} {
+		line := "exec sleep 60"
+		if session.state != "" {
+			path := filepath.Join(session.state, "l3-session-123")
+			line = "TEUET_HOST_L3_MEMBER='" + session.member + "' TEUET_L3_SESSION=" + domain.ShellQuote(path) + " " + line
+		}
+		if out, err := exec.Command("tmux", "-f", "/dev/null", "new-session", "-d", "-s", "teuet-l3-"+session.member, "bash", "-lc", line).CombinedOutput(); err != nil {
+			t.Fatalf("tmux new-session: %v: %s", err, out)
+		}
+	}
+	alive := func(member string) bool {
+		return exec.Command("tmux", "has-session", "-t", "=teuet-l3-"+member).Run() == nil
+	}
+	var out bytes.Buffer
+	if err := runNodeService(home, nodeServiceConfig{Action: "uninstall"}, &out); err != nil || !alive("alice") {
+		t.Fatalf("worker uninstall affected hosted session: %v", err)
+	}
+	cfg := nodeServiceConfig{Action: "uninstall", HostL3: true}
+	out.Reset()
+	if err := runNodeService(home, cfg, &out); err != nil {
+		t.Fatal(err)
+	}
+	if alive("alice") || !alive("alice2") || !alive("bob") || !strings.Contains(out.String(), "ended hosted L3 session") {
+		t.Fatalf("hosted uninstall left the wrong sessions or output: %q", out.String())
+	}
+	out.Reset()
+	if err := runNodeService(home, cfg, &out); err != nil || strings.Contains(out.String(), "ended hosted L3 session") {
+		t.Fatalf("repeated uninstall: %v, %q", err, out.String())
 	}
 }
 

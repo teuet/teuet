@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -218,7 +220,7 @@ type hostL3Supervisor struct {
 	stopped       bool
 	leaseEpoch    int64
 	sessionPath   string
-	cancelCleanup func() bool
+	child         hostedSession
 	startedAt     time.Time
 	stable        bool
 	resumedFirst  bool // The latest launch resumed a predecessor process's session.
@@ -308,13 +310,17 @@ func (h *hostL3Supervisor) alive() bool {
 	}
 	h.mu.Lock()
 	useTmux := h.useTmux
-	started := h.sessionPath != ""
+	path := h.sessionPath
 	h.mu.Unlock()
-	if !started {
+	if path == "" {
 		return false
 	}
 	if useTmux {
-		return tmuxCommand(context.Background(), "has-session", "-t", "="+tmuxWindowName(h.spec.Member)).Run() == nil
+		sessions, _ := hostedTmuxSessions(context.Background(), h.cfg.StateDir)
+		return slices.ContainsFunc(sessions, func(s hostedSession) bool { return s.path == path })
+	}
+	if h.cmd == nil {
+		return h.child.childAlive(context.Background())
 	}
 	return !h.exited.Load()
 }
@@ -322,7 +328,7 @@ func (h *hostL3Supervisor) alive() bool {
 // launchRecord marks that a session was launched for this member, so a restarted
 // hosting process can resume it (SPEC §7.8).
 func (h *hostL3Supervisor) launchRecord() string {
-	return filepath.Join(h.cfg.StateDir, "l3-launched-"+string(h.spec.Member))
+	return filepath.Join(h.cfg.StateDir, hostedLaunchPrefix+string(h.spec.Member))
 }
 
 // resumes reports whether the next launch uses resume_args. A resumed first launch
@@ -364,9 +370,7 @@ func (h *hostL3Supervisor) commandLine(briefPath string, rotating bool) string {
 		" If required context is missing, conflicting or unreadable, report the gap and hold dispatch." +
 		" Dispatch only when authorized and unpaused. When nothing is left to do, end your turn: the host waits for news and wakes you with it."
 	cmd := shellQuoteAll(args)
-	envPrefix := "TEUET_HOST_L3_MEMBER=" + domain.ShellQuote(string(h.spec.Member)) + " "
-	envPrefix += "TEUET_L3_SESSION=" + domain.ShellQuote(h.sessionPath) + " "
-	return envPrefix + "exec " + cmd + " " + domain.ShellQuote(prompt)
+	return hostedEnvironment(h.spec.Member, h.sessionPath) + "exec " + cmd + " " + domain.ShellQuote(prompt)
 }
 
 // Hosted tmux commands use POSIX shell quoting, while ExecStart arguments use systemd quoting.
@@ -415,14 +419,37 @@ func (h *hostL3Supervisor) stopSession() error {
 	if h.sessionPath == "" {
 		return nil
 	}
-	h.cancelCleanup()
+	// A replacement can adopt the live runtime and refresh this same path.
+	if data, err := os.ReadFile(h.sessionPath); err == nil && string(data) != h.sessionAuthority() {
+		h.sessionPath, h.cmd, h.child = "", nil, hostedSession{}
+		return nil
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	ctx := context.Background()
 	if h.useTmux {
-		_ = tmuxCommand(context.Background(), "kill-session", "-t", "="+tmuxWindowName(h.spec.Member)).Run()
+		sessions, err := hostedTmuxSessions(ctx, h.cfg.StateDir)
+		if err != nil {
+			return err
+		}
+		for _, s := range sessions {
+			if s.path == h.sessionPath {
+				if _, err := s.end(ctx); err != nil {
+					return err
+				}
+				break
+			}
+		}
 	} else if h.cmd != nil {
 		_ = h.cmd.Process.Kill()
 		h.wait.Wait()
 		h.cmd = nil
+	} else if h.child.pid != 0 {
+		if _, err := h.child.end(ctx); err != nil {
+			return err
+		}
 	}
+	h.child = hostedSession{}
 	h.finishUsage()
 	if err := os.Remove(h.sessionPath); err != nil && !os.IsNotExist(err) {
 		return err
@@ -498,22 +525,37 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 	if err := h.stopSession(); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(h.cfg.StateDir, "l3-session-*")
-	if err != nil {
+	var adopted hostedSession
+	if h.startedAt.IsZero() && h.launchOverride == nil {
+		adopted, err = h.findSession(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	path := adopted.path
+	if path == "" {
+		file, err := os.CreateTemp(h.cfg.StateDir, hostedAuthorityPrefix+"*")
+		if err != nil {
+			return err
+		}
+		path = file.Name()
+		if err := file.Close(); err != nil {
+			_ = os.Remove(path)
+			return err
+		}
+	}
+	if err := writePrivateFile(path, []byte(h.sessionAuthority())); err != nil {
+		if adopted.path == "" {
+			_ = os.Remove(path)
+		}
 		return err
 	}
-	path := file.Name()
 	h.sessionPath = path
-	h.cancelCleanup = context.AfterFunc(ctx, func() { _ = os.Remove(path) })
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, h.stopSession())
 		}
 	}()
-	_, err = fmt.Fprintf(file, "%d.%s", h.leaseEpoch, h.proof)
-	if err = errors.Join(err, file.Close()); err != nil {
-		return err
-	}
 	baselineVersion, baselineKnown := 0, true
 	if h.journal != nil {
 		if j, jerr := h.journal(ctx); jerr == nil {
@@ -528,7 +570,14 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 	h.mu.Lock()
 	h.lastCmdline = cmdline
 	h.mu.Unlock()
-	if h.launchOverride != nil {
+	if adopted.path != "" {
+		h.mu.Lock()
+		h.useTmux = adopted.tmuxID != ""
+		h.mu.Unlock()
+		if !h.useTmux {
+			h.child = adopted
+		}
+	} else if h.launchOverride != nil {
 		if err := h.launchOverride(ctx, cmdline); err != nil {
 			return err
 		}
@@ -538,9 +587,6 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 		h.useTmux = useTmux
 		h.mu.Unlock()
 		if useTmux {
-			if h.startedAt.IsZero() {
-				_ = tmuxCommand(context.Background(), "kill-session", "-t", "="+name).Run()
-			}
 			args := []string{"new-session", "-d", "-s", name}
 			if h.spec.Dir != "" {
 				args = append(args, "-c", h.spec.Dir)
@@ -558,6 +604,7 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 			}
 			h.exited.Store(false)
 			h.cmd = cmd
+			h.child = hostedSession{path: path, member: h.spec.Member, pid: cmd.Process.Pid}
 			h.wait.Go(func() {
 				_ = cmd.Wait()
 				h.exited.Store(true)
@@ -578,11 +625,35 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 	h.hardWokenAt = time.Time{}
 	h.mu.Unlock()
 	_ = ClearL3Attention(h.cfg.StateDir, h.spec.Member)
-	// The session is already running, so a failed record must not stop it.
-	if err := writePrivateFile(h.launchRecord(), nil); err != nil {
+	var record []byte
+	if h.child.pid != 0 {
+		record = []byte(strconv.Itoa(h.child.pid) + " " + filepath.Base(path))
+	}
+	if err := writePrivateFile(h.launchRecord(), record); err != nil {
 		h.logError(fmt.Errorf("record l3 launch: %w", err))
 	}
 	return nil
+}
+
+func (h *hostL3Supervisor) sessionAuthority() string {
+	return fmt.Sprintf("%d.%s", h.leaseEpoch, h.proof)
+}
+
+func (h *hostL3Supervisor) findSession(ctx context.Context) (hostedSession, error) {
+	sessions, err := hostedTmuxSessions(ctx, h.cfg.StateDir)
+	if err != nil {
+		return hostedSession{}, err
+	}
+	for _, s := range sessions {
+		if s.member == h.spec.Member {
+			return s, nil
+		}
+	}
+	child, err := recordedHostedChild(h.cfg.StateDir, h.spec.Member)
+	if child.childAlive(ctx) {
+		return child, err
+	}
+	return hostedSession{}, err
 }
 
 // logError writes a hosted-L3 tick error to stderr once per distinct consecutive error
