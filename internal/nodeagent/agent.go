@@ -202,7 +202,7 @@ type agent struct {
 	// host_l3.go. nil when the node is not hosting an L3 for anyone.
 	hostL3 *hostL3Supervisor
 
-	inspectRootUsage func(context.Context, ...string) RootReport
+	inspectRootUsage func(context.Context, ...string) RootReport // nil uses the package function
 	rootScan         sync.Mutex
 	roots            atomic.Pointer[RootReport]
 	machine          Machine // last lease-poll reading, guarded by mu
@@ -274,7 +274,6 @@ func New(
 		verifier:           verifier,
 		clock:              clock,
 		scanContent:        cas.ScanContent,
-		inspectRootUsage:   inspectRootUsage,
 		specs:              specs,
 		runtimes:           make(map[string]plugin.Runtime),
 		inUse:              make(map[plugin.Runtime]int),
@@ -4095,7 +4094,9 @@ func (a *agent) maybeStartRunHeartbeat(ctx context.Context) func() {
 	hbCtx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { runPeriodic(hbCtx, a.cfg.HeartbeatInterval, a.sendHeartbeat) })
-	wg.Go(func() { a.runHeartbeatConfig(hbCtx) })
+	if a.hostL3 == nil {
+		wg.Go(func() { runPeriodic(hbCtx, a.cfg.HeartbeatInterval, a.checkHeartbeatConfig) })
+	}
 	wg.Go(func() { a.runRootReports(hbCtx) })
 	wg.Go(func() { runPeriodic(hbCtx, a.cfg.HeartbeatInterval, a.deliverLiveMessages) })
 	return func() {

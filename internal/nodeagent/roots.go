@@ -130,9 +130,13 @@ func (a *agent) runRootReports(ctx context.Context) {
 	if a.cfg.StateDir != "" {
 		runs = filepath.Join(a.cfg.StateDir, "runs")
 	}
+	inspect := a.inspectRootUsage
+	if inspect == nil {
+		inspect = inspectRootUsage
+	}
 	for ctx.Err() == nil {
 		if a.rootScan.TryLock() {
-			report := a.inspectRootUsage(ctx, worktrees, runs, a.cfg.CASRoot)
+			report := inspect(ctx, worktrees, runs, a.cfg.CASRoot)
 			if ctx.Err() == nil {
 				a.roots.Store(&report)
 			}

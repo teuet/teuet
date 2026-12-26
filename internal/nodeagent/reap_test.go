@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -85,4 +87,21 @@ func TestDoctorReportsStrayProcessesAndRootBytes(t *testing.T) {
 		}
 	}
 	t.Fatalf("missing process: %+v", report)
+}
+
+func TestPartlySetUpNodeReportsMissingRoot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		state := filepath.Join(t.TempDir(), "missing")
+		a := &agent{cfg: Config{StateDir: state, HeartbeatInterval: time.Second}}
+		stop := a.maybeStartRunHeartbeat(t.Context())
+		defer stop()
+		synctest.Wait()
+		report := a.roots.Load()
+		if report == nil || report.Unavailable != "" {
+			t.Fatalf("root report = %+v", report)
+		}
+		if size, ok := report.Bytes[filepath.Join(state, "runs")]; !ok || size != 0 {
+			t.Fatalf("missing root = %d, %v", size, ok)
+		}
+	})
 }
