@@ -399,7 +399,7 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 	}
 	checks, err := runNodeDoctor(ctx, home, nodeDoctorConfig{}, defaultNodeRunDeps())
 	hint := "this machine is ready"
-	homeArg := "teuet --home " + domain.ShellQuote(home)
+	homeArg := "teuet --home " + quoteJoinHome(home)
 	if err != nil {
 		hint = "this machine needs a configuration check. Run `" + homeArg + " node doctor`"
 	} else if i := slices.IndexFunc(checks, func(c doctorCheck) bool { return !c.OK }); i >= 0 {

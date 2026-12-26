@@ -10,7 +10,11 @@ import (
 	"os/exec"
 	"strings"
 	"syscall"
+
+	"github.com/teuet/teuet/internal/domain"
 )
+
+func quoteJoinHome(home string) string { return domain.ShellQuote(home) }
 
 func freeDiskBytes(path string) (uint64, error) {
 	var stat syscall.Statfs_t

@@ -6,9 +6,39 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
+
+func TestWindowsTokenDefaultOwner(t *testing.T) {
+	token := windows.GetCurrentProcessToken()
+	var size uint32
+	if err := windows.GetTokenInformation(token, windows.TokenOwner, nil, 0, &size); !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) {
+		t.Fatal(err)
+	}
+	buffer := make([]byte, size)
+	if err := windows.GetTokenInformation(token, windows.TokenOwner, &buffer[0], size, &size); err != nil {
+		t.Fatal(err)
+	}
+	want := (*(**windows.SID)(unsafe.Pointer(&buffer[0]))).String()
+	runtime.KeepAlive(buffer)
+	if want == "" {
+		t.Fatal("token returned an invalid default owner")
+	}
+
+	owner, err := tokenDefaultOwner(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.GC()
+	if got := owner.String(); got != want {
+		t.Fatal("returned SID does not match the token's default owner")
+	}
+}
 
 func TestWindowsFileLock(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")

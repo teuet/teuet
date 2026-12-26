@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -15,6 +17,12 @@ import (
 // CI umask (022) would create 0755 homes and fail that check. Pinning 0077 makes the
 // private-home tests environment-independent.
 func TestMain(m *testing.M) {
+	if os.Getenv(testUpgradeDoctor) == "1" && len(os.Args) > 1 && os.Args[1] == "--home" {
+		for _, arg := range os.Args[1:] {
+			fmt.Fprintln(os.Stderr, arg)
+		}
+		os.Exit(1)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "test-wire-command" {
 		os.Exit(runTestWireCommand(os.Args[2:]))
 	}
@@ -71,12 +79,20 @@ func testExecutable(t *testing.T) string {
 
 func requireTestServer(t *testing.T) {
 	t.Helper()
-	if err := serverSupported(); err != nil {
-		t.Skip(err)
+	skipOnWindows(t, "the teuet server does not run on Windows")
+}
+
+func skipOnWindows(t *testing.T, reason string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip(reason)
 	}
 }
 
 func TestGoCachesSurviveTheTestHome(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("the Go cache fixture requires go on PATH")
+	}
 	home := filepath.Clean(os.Getenv("HOME"))
 	if home == "" || home == "." {
 		t.Fatalf("HOME is unset or empty: %q", home)

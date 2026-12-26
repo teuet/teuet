@@ -43,6 +43,7 @@ func runInstallScript(t *testing.T, env []string, args ...string) (string, strin
 // darwin/amd64, darwin/arm64) maps to the matching release asset platform
 // string, and that an unsupported uname fails instead of guessing.
 func TestInstallScriptMapsPlatforms(t *testing.T) {
+	skipOnWindows(t, "install.sh is the Unix installer")
 	cases := []struct {
 		unameS, unameM string
 		want           string
@@ -86,6 +87,7 @@ func TestInstallScriptMapsPlatforms(t *testing.T) {
 // control path (a correct SHA256SUMS entry installs the binaries), then
 // corrupts the checksum and asserts install.sh refuses to install anything.
 func TestInstallScriptRejectsBadChecksum(t *testing.T) {
+	skipOnWindows(t, "install.sh is the Unix installer")
 	const version = "v0.0.0-test"
 	asset := "teuet-" + version + "-linux-amd64.tar.gz"
 

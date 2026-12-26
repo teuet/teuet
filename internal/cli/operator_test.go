@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -521,9 +520,12 @@ func TestRepoBindDefaults(t *testing.T) {
 		subRepoFull domain.ID = "id-repo000055667788"
 		dossierFull domain.ID = "id-doss0000aabbccdd"
 	)
+	root := t.TempDir()
+	app := filepath.Join(root, "work", "app")
+	sub := filepath.Join(app, "sub")
 	repos := []domain.Repository{
-		{ID: repoFull, Rev: 5, Root: "/work/app"},
-		{ID: subRepoFull, Rev: 2, Root: "/work/app/sub"},
+		{ID: repoFull, Rev: 5, Root: app},
+		{ID: subRepoFull, Rev: 2, Root: sub},
 	}
 	dossiers := map[domain.ID]domain.Dossier{
 		dossierFull: {ID: dossierFull, Rev: 6, State: domain.DossierOpen},
@@ -547,7 +549,7 @@ func TestRepoBindDefaults(t *testing.T) {
 		{
 			name:   "all defaults inferred from cwd subdirectory and dossier",
 			args:   []string{"repo", "bind", "--dossier", "aabbccdd"},
-			cwd:    "/work/app/pkg/foo",
+			cwd:    filepath.Join(app, "pkg", "foo"),
 			branch: "refs/heads/feat-ux",
 			wantReq: work.BindRequest{
 				RepoID: repoFull, RepoRev: 5, Ref: "refs/heads/feat-ux",
@@ -558,7 +560,7 @@ func TestRepoBindDefaults(t *testing.T) {
 		{
 			name:   "deepest nested registered repo wins",
 			args:   []string{"repo", "bind", "--dossier", "aabbccdd"},
-			cwd:    "/work/app/sub/deep",
+			cwd:    filepath.Join(sub, "deep"),
 			branch: "refs/heads/main",
 			wantReq: work.BindRequest{
 				RepoID: subRepoFull, RepoRev: 2, Ref: "refs/heads/main",
@@ -569,9 +571,9 @@ func TestRepoBindDefaults(t *testing.T) {
 		{
 			name:        "linked worktree inferred via git.Discover",
 			args:        []string{"repo", "bind", "--dossier", "aabbccdd"},
-			cwd:         "/work/wt-feature",
+			cwd:         filepath.Join(root, "wt-feature"),
 			branch:      "refs/heads/wt-branch",
-			discoverOut: "/work/app",
+			discoverOut: app,
 			wantReq: work.BindRequest{
 				RepoID: repoFull, RepoRev: 5, Ref: "refs/heads/wt-branch",
 				BaseOID: "git-oid", DossierID: dossierFull, BaseRev: 6,
@@ -581,7 +583,7 @@ func TestRepoBindDefaults(t *testing.T) {
 		{
 			name:   "explicit base-rev does not state defaulted",
 			args:   []string{"repo", "bind", "--repo", "11223344", "--ref", "refs/heads/main", "--dossier", "aabbccdd", "--base-rev", "4"},
-			cwd:    "/elsewhere",
+			cwd:    filepath.Join(root, "elsewhere"),
 			branch: "refs/heads/ignored",
 			wantReq: work.BindRequest{
 				RepoID: repoFull, RepoRev: 5, Ref: "refs/heads/main",
@@ -593,14 +595,14 @@ func TestRepoBindDefaults(t *testing.T) {
 		{
 			name:        "cwd outside registered repos errors",
 			args:        []string{"repo", "bind", "--dossier", "aabbccdd"},
-			cwd:         "/unregistered/place",
+			cwd:         filepath.Join(root, "unregistered"),
 			discoverErr: errors.New("not a git repository"),
 			wantErr:     "no registered repository contains the current directory",
 		},
 		{
 			name:      "detached HEAD errors when ref omitted",
 			args:      []string{"repo", "bind", "--dossier", "aabbccdd"},
-			cwd:       "/work/app",
+			cwd:       app,
 			branchErr: errors.New("HEAD is detached; pass --ref explicitly"),
 			wantErr:   "HEAD is detached",
 		},
@@ -886,6 +888,9 @@ func TestParseAndUsage(t *testing.T) {
 		"status --json --text", "--json status --text", "--json init --owner alice", "--text watch",
 	} {
 		t.Run(args, func(t *testing.T) {
+			if args == "init --owner l0" {
+				requireTestServer(t)
+			}
 			var stderr bytes.Buffer
 			if status := Run(t.Context(), strings.Fields(args), nil, io.Discard, &stderr); status != 2 || stderr.Len() == 0 {
 				t.Fatalf("status = %d, error = %q", status, &stderr)
@@ -1229,7 +1234,7 @@ func TestSteerOptionsKeepWhatTheyDoNotName(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	svc := kernel.New(db, fixedClock{}, localIDs{}, kernel.Config{}, steer.New(localIDs{}), work.New(localIDs{}))
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	repo, err := svc.RegisterRepository(ctx, alice, "/repo-a")
+	repo, err := svc.RegisterRepository(ctx, alice, t.TempDir())
 	fatal(err)
 	o, err := svc.CreateObjective(ctx, alice, "Publish", 1)
 	fatal(err)
@@ -1353,7 +1358,7 @@ func TestSteerClearNamesTheOnlyCheckARuleKeeps(t *testing.T) {
 	const kept = "check still required by a rule: rule-check-tests (probe: go test ./...)"
 
 	tokenFile := filepath.Join(t.TempDir(), "alice")
-	fatal(os.WriteFile(tokenFile, []byte(secret), 0o600))
+	fatal(writePrivateLine(tokenFile, secret))
 	var out, errOut bytes.Buffer
 	code := Run(ctx, []string{"--server", srv.URL, "--token-file", tokenFile, "--text", "steer", string(d.ID), "--scope", "goal_acceptance", "--check", "none"}, nil, &out, &errOut)
 	if code == 0 || !strings.Contains(errOut.String(), kept) {

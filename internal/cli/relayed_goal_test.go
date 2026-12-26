@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -59,7 +58,7 @@ func TestCLIRelayedGoalsRemoteSupervisorAndRevert(t *testing.T) {
 
 	writeTok := func(name, tok string) string {
 		p := filepath.Join(t.TempDir(), name)
-		if err := os.WriteFile(p, []byte(tok+"\n"), 0o600); err != nil {
+		if err := writePrivateLine(p, tok); err != nil {
 			t.Fatal(err)
 		}
 		return p

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,13 +12,14 @@ import (
 
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func TestPublisherCheckCommand(t *testing.T) {
 	dir := t.TempDir()
-	fake := filepath.Join(dir, "fake")
-	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", fake, "../../plugins/publisher/fake").CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
+	fake, err := testcmd.Build(dir, "fake", "../../plugins/publisher/fake")
+	if err != nil {
+		t.Fatal(err)
 	}
 	repo := filepath.Join(dir, "repo")
 	for _, args := range [][]string{
@@ -40,7 +40,7 @@ func TestPublisherCheckCommand(t *testing.T) {
 		t.Helper()
 		state := t.TempDir()
 		command := filepath.Join(state, "publisher")
-		body := fmt.Sprintf("#!/bin/sh\nexport TEUET_FAKE_PUBLISHER_DIR='%s' S='%s' FAKE='%s'\n%s\n", state, state, fake, script)
+		body := fmt.Sprintf("#!/bin/sh\nexport TEUET_FAKE_PUBLISHER_DIR='%s' S='%s' FAKE='%s'\n%s\n", filepath.ToSlash(state), filepath.ToSlash(state), filepath.ToSlash(fake), script)
 		if err := os.WriteFile(command, []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
