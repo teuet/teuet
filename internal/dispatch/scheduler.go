@@ -847,21 +847,32 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		}
 	}
 	merging := map[domain.ID]domain.ID{}
+	var roundQueue mergeRoundQueue
 	if slices.ContainsFunc(queued, func(r domain.Run) bool {
-		return r.Role == domain.RunMerge && r.Kind != domain.KindShadow
+		return (r.Role == domain.RunMerge || r.Role == domain.RunVerifier) && r.Kind != domain.KindShadow
 	}) {
 		claims, err := tx.ActivePathClaims(ctx)
 		if err != nil {
 			return PullResult{}, err
 		}
 		merging = mergeOwners(claims, allRuns)
+		roundQueue, err = planMergeRounds(ctx, tx, queued, allRuns, dossierByID, merging, now)
+		if err != nil {
+			return PullResult{}, err
+		}
 	}
+	plannedHeld := make(map[heldMergeTarget]bool)
 	var busyHeldChecks HeldChecks
 	sampleBusy := slices.ContainsFunc(allRuns, func(r domain.Run) bool {
 		return weekly(r) && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
 	})
 queue:
 	for _, run := range queued {
+		// A checked single delivery publishes through the ordinary fenced path
+		// while keeping the held round's branch turn and deadline.
+		heldPublication := slices.ContainsFunc(roundQueue.ordinary[run.ID], func(branch heldMergeTarget) bool {
+			return roundQueue.rounds[branch].handsOffTo(run)
+		})
 		var dossierPtr *domain.Dossier
 		var vendor vendorRule
 		var pinned *domain.Run // the only node that has the commit of this run
@@ -951,6 +962,13 @@ queue:
 					return PullResult{}, err
 				}
 				if heldTarget.TargetRef != "" {
+					if req.Target != nil && roundQueue.draining(heldTarget, allRuns) {
+						continue
+					}
+					if roundQueue.merging[heldTarget] || roundQueue.rounds[heldTarget].live &&
+						roundQueue.rounds[heldTarget].run.EndedAt != nil {
+						continue
+					}
 					if busyHeldChecks == nil {
 						busyHeldChecks, err = ActiveHeldChecks(ctx, tx, allRuns, now)
 						if err != nil {
@@ -997,8 +1015,29 @@ queue:
 					continue
 				}
 			}
-			// At most one merge run per repository is leased at a time (SPEC §4.9).
-			if run.Kind != domain.KindShadow && run.Role == domain.RunMerge {
+			if branches := roundQueue.ordinary[run.ID]; len(branches) > 0 {
+				wait, err := ordinaryRoundWait(ctx, tx, run, branches, roundQueue.rounds)
+				if err != nil {
+					return PullResult{}, err
+				}
+				if wait.Detail != nil {
+					if waits != nil {
+						waits[run.ID] = wait
+					}
+					continue
+				}
+				if slices.ContainsFunc(branches, func(branch heldMergeTarget) bool { return plannedHeld[branch] }) {
+					faults, err := repairFaults(ctx, tx, d.ID)
+					if err != nil {
+						return PullResult{}, err
+					}
+					if len(faults) == 0 {
+						continue
+					}
+				}
+			}
+			// At most one ordinary merge per repository is leased at a time (SPEC §4.9).
+			if run.Kind != domain.KindShadow && run.Role == domain.RunMerge && !heldPublication {
 				for _, target := range d.RepoTargets {
 					if owner := merging[target.RepoID]; owner != "" {
 						if waits != nil {
@@ -1110,9 +1149,15 @@ queue:
 			continue
 		}
 		if selected.node.ID != req.NodeID || grant == nil {
+			if heldTarget.TargetRef != "" {
+				plannedHeld[heldTarget] = true
+			}
 			used.start(run.Role, selected.node.ID, dossier.KRID, selected.pool.Runtime)
 			sampleBusy = sampleBusy || weekly(run)
-			if run.Role == domain.RunMerge && run.Kind != domain.KindShadow {
+			if run.Role == domain.RunMerge && run.Kind != domain.KindShadow && !heldPublication {
+				for _, branch := range roundQueue.ordinary[run.ID] {
+					roundQueue.merging[branch] = true
+				}
 				for _, target := range dossier.RepoTargets {
 					merging[target.RepoID] = dossier.ID
 				}
@@ -1275,7 +1320,7 @@ queue:
 		}
 
 		var claims []domain.PathClaim
-		if len(heldBatch.Candidates) == 0 && leased.Kind == domain.KindItem && (leased.Role == domain.RunWorker || leased.Role == domain.RunMerge) {
+		if len(heldBatch.Candidates) == 0 && !heldPublication && leased.Kind == domain.KindItem && (leased.Role == domain.RunWorker || leased.Role == domain.RunMerge) {
 			if leased.Role == domain.RunMerge && len(dossierPtr.RepoTargets) == 1 {
 				if changed, err = DeliveredPaths(ctx, tx, *dossierPtr); err != nil {
 					return PullResult{}, err

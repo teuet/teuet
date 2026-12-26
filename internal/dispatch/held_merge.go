@@ -44,8 +44,7 @@ func heldCheckTarget(ctx context.Context, tx store.Reader, run domain.Run, d dom
 	if err != nil {
 		return heldMergeTarget{}, err
 	}
-	entry, _ := repo.Target(ref)
-	if ref == "" || entry.External() != "" {
+	if !ReplayBranch(repo, ref) {
 		return heldMergeTarget{}, nil
 	}
 	return heldMergeTarget{RepoID: repo.ID, TargetRef: ref}, nil
@@ -70,24 +69,41 @@ func ActiveHeldChecks(ctx context.Context, tx store.Reader, runs []domain.Run, n
 		if len(rows) == 0 {
 			continue
 		}
-		for _, change := range rows[len(rows)-1].Detail.Changes {
-			if change.Field != heldMergeTargetField && change.Field != domain.HeldMergeBatchField {
-				continue
-			}
-			var batch merge.Batch
-			if err := json.Unmarshal(change.After, &batch); err != nil {
-				return nil, err
-			}
-			target := heldMergeTarget{RepoID: batch.RepoID, TargetRef: batch.TargetRef}
-			wait := busy[target]
-			if change.Field == domain.HeldMergeBatchField && len(batch.Candidates) > 0 && batch.Candidates[0].LeaseRunID == run.ID {
+		target, members, err := heldRoundTarget(rows[len(rows)-1])
+		if err != nil {
+			return nil, err
+		}
+		if target.TargetRef != "" {
+			wait := domain.DossierWait{}
+			if len(members) > 0 {
 				wait = domain.DossierWait{WaitingOn: domain.WaitNone, Since: *run.LeasedAt,
-					Detail: &domain.WaitDetail{Token: domain.HeldStackWait, Ref: batch.Candidates[0].DossierID}}
+					Detail: &domain.WaitDetail{Token: domain.HeldStackWait, Ref: *run.DossierID}}
 			}
 			busy[target] = wait
 		}
 	}
 	return busy, nil
+}
+
+// heldRoundTarget reads the lead lease of a stack or the lease of a single check.
+func heldRoundTarget(row domain.AuditRow) (heldMergeTarget, []merge.Candidate, error) {
+	for _, change := range row.Detail.Changes {
+		switch change.Field {
+		case heldMergeTargetField:
+			var target heldMergeTarget
+			err := json.Unmarshal(change.After, &target)
+			return target, nil, err
+		case domain.HeldMergeBatchField:
+			var batch merge.Batch
+			if err := json.Unmarshal(change.After, &batch); err != nil {
+				return heldMergeTarget{}, nil, err
+			}
+			if len(batch.Candidates) > 0 && batch.Candidates[0].LeaseRunID == row.EntityID {
+				return heldMergeTarget{RepoID: batch.RepoID, TargetRef: batch.TargetRef}, batch.Candidates, nil
+			}
+		}
+	}
+	return heldMergeTarget{}, nil, nil
 }
 
 // StackWait checks whether the scheduler would defer this queued verifier to a running stack.

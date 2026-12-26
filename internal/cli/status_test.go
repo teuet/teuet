@@ -78,6 +78,25 @@ func TestHeldStackWaitText(t *testing.T) {
 	}
 }
 
+func TestHeldRoundWaitText(t *testing.T) {
+	deadline := testTime.Add(10 * time.Minute)
+	detail := &domain.WaitDetail{Token: domain.HeldRoundWait, Ref: "id-dossier-lead-001", RunID: "id-run-test-002", Until: &deadline}
+	line := domain.StatusLine{Group: domain.StatusWaiting, Why: "waiting", Detail: detail, Since: testTime}
+	view := encodeDossier(domain.DossierView{Wait: &domain.DossierWait{Detail: detail, Since: testTime}})
+	view.Status = &line
+	reason := "waits for held merge round " + shortID(detail.RunID) + " led by " + shortID(detail.Ref) +
+		" until " + deadline.UTC().Format(time.RFC3339) + " at the latest"
+	home := statusLedger(t, line)
+	for surface, text := range map[string]string{
+		"status": runRenderCommand(t, home, "status", "--text"),
+		"show":   formatDossierView(view, testTime),
+	} {
+		if strings.Count(text, reason) != 1 {
+			t.Errorf("%s should identify the round and deadline once:\n%s", surface, text)
+		}
+	}
+}
+
 func TestStatusLines(t *testing.T) {
 	ago := func(d time.Duration) time.Time { return testTime.Add(-d) }
 	lines := []domain.StatusLine{

@@ -738,3 +738,11 @@ type OutboxRow struct {
 	Cursor int64    `json:"cursor"`
 	Event  AuditRow `json:"event"`
 }
+
+// DefectRepair returns the item named as the repair in a defect report.
+func DefectRepair(row AuditRow) ID {
+	if row.Kind != EventDefectReported || row.Detail.ReasonCode != "" || len(row.Detail.RelatedIDs) == 0 {
+		return ""
+	}
+	return row.Detail.RelatedIDs[0]
+}

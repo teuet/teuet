@@ -222,7 +222,7 @@ func TestHeldMergesJoinStackWithoutOrdinaryLease(t *testing.T) {
 		}
 		return nil
 	}))
-	f.pullMerge(f.queueLaterMerge())
+	f.mergeWaits(f.queueLaterMerge())
 }
 
 func TestHeldMergeProofsFollowBranchHead(t *testing.T) {
@@ -269,6 +269,18 @@ func TestHeldMergeProofsFollowBranchHead(t *testing.T) {
 					} else {
 						f.recordProofOnBase(lease, domain.VerificationPass, replayed, replayed, oldHead)
 						f.goesOn("")
+						// Keep the proofs on the old head and postpone publication
+						// while setting up the next receipt on that head.
+						f.clock.at = lease.Run.LeasedAt.Add(30 * time.Minute)
+						f.write(func(c command) {
+							for _, id := range ids {
+								for _, run := range unwrap(c.tx.Runs(ctx, &id))(t) {
+									if run.Role == domain.RunMerge && run.EndedAt == nil {
+										check(t, c.revokeRun(run, "postpone publication"))
+									}
+								}
+							}
+						})
 					}
 				}
 				check(t, f.db.View(ctx, func(r store.Reader) error {
@@ -309,6 +321,7 @@ func TestHeldMergeProofsFollowBranchHead(t *testing.T) {
 					t.Fatalf("active runs after a stale receipt = %v, want a verifier and no merge", active)
 				}
 			}
+			f.sweep()
 			pull := f.pull()
 			var batch merge.Batch
 			check(t, json.Unmarshal([]byte(pull.Brief), &batch))
@@ -371,10 +384,10 @@ func TestHeldMergeQueueOrder(t *testing.T) {
 		lease := f.pullMerge(f.waiting)
 		equal(t, "merge brief still carries the required check", strings.Contains(lease.Brief, "go test ./pkg"), true)
 	})
-	t.Run("waiting leaves the queue open", func(t *testing.T) {
+	t.Run("a single check protects its branch", func(t *testing.T) {
 		f := newHeldFixture(t)
 		f.leaseVerifier()
-		f.pullMerge(f.queueLaterMerge())
+		f.mergeWaits(f.queueLaterMerge())
 	})
 }
 
@@ -965,10 +978,7 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 	equal(t, "lease expiry check rolled back", errors.Is(err, rollback), true)
 
 	ordinary := f.queueItem("ordinary", false, "pkg/other.go")
-	ordinaryPull := f.pull()
-	if !ordinaryPull.Leased || ordinaryPull.Run.Role != domain.RunMerge || *ordinaryPull.Run.DossierID != ordinary.ID {
-		t.Fatalf("ordinary merge waits for a held batch: %+v", ordinaryPull)
-	}
+	f.mergeWaits(ordinary.ID)
 
 	first := batch.Candidates[0]
 	const newHead = "1111111111111111111111111111111111111111"
@@ -998,6 +1008,8 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 		t.Fatalf("verifier stalls after the stack ended = %v, want %s", stalled, late.ID)
 	}
 	f.sweep()
+	ordinaryPull := f.pullMerge(ordinary.ID)
+	f.landOrdinaryMerge(ordinaryPull, newHead)
 	pull = f.pull()
 	if !pull.Leased || pull.Run.Role != domain.RunMerge {
 		t.Fatalf("wanted a fresh batch after branch movement, got %+v", pull)

@@ -47,7 +47,7 @@ func mergeCheckAlerts(ctx context.Context, tx store.Reader, dossiers []domain.Do
 		default:
 			continue
 		}
-		if wait.Detail != nil && dispatch.RoutingRuleBlock(wait.Detail.Token) {
+		if wait.Detail.HeldRound() || wait.Detail != nil && dispatch.RoutingRuleBlock(wait.Detail.Token) {
 			continue
 		}
 		beforeMerge := dispatch.VerifierBeforeMerge(d)

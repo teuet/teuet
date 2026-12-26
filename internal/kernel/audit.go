@@ -343,7 +343,7 @@ func (c command) currentWaits() (map[domain.ID]domain.DossierWait, error) {
 		dossierWaits(w.dossiers, nil, w.asks, w.krs, w.effects, nil, w.open), runs, c.at)
 	waits := make(map[domain.ID]domain.DossierWait)
 	for _, wait := range current {
-		if hold := holds[wait.DossierID]; (hold.Detail.HeldStack() || hold.Detail.MergeBusy()) &&
+		if hold := holds[wait.DossierID]; (hold.Detail.HeldStack() || hold.Detail.HeldRound() || hold.Detail.MergeBusy()) &&
 			(wait.WaitingOn == domain.WaitNone || wait.WaitingOn == domain.WaitNode) {
 			if wait.Detail != nil {
 				hold.Detail.HeldPredicate = wait.Detail.HeldPredicate

@@ -360,6 +360,18 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 	stalledByRole := make(map[string][]domain.ID)
 	stalledCount := make(map[string]int)
 	var heldChecks dispatch.HeldChecks
+	mergeStalls := func(r domain.Run) bool {
+		return r.Role == domain.RunMerge && r.Kind == domain.KindItem && r.DossierID != nil &&
+			r.LeaseEpoch == 0 && r.EndedAt == nil && at.Sub(r.QueuedAt) >= DispatchStallAfter
+	}
+	var mergeWaits map[domain.ID]bool
+	if slices.ContainsFunc(runs, mergeStalls) {
+		queued := slices.DeleteFunc(slices.Clone(runs), func(r domain.Run) bool { return !mergeStalls(r) })
+		mergeWaits, err = dispatch.MergeRoundWaits(ctx, tx, queued, dossierByID, at)
+		if err != nil {
+			return DetectorResult{}, err
+		}
+	}
 	for _, r := range runs {
 		if r.LeaseEpoch == 0 && r.EndedAt == nil && r.Kind != domain.KindSample && at.Sub(r.QueuedAt) >= DispatchStallAfter {
 			if providerWait[r.ID] {
@@ -386,6 +398,9 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 				if waiting {
 					continue
 				}
+			}
+			if mergeWaits[r.ID] {
+				continue
 			}
 			// A run that was never leased has no runtime yet; its role says what is stuck.
 			role := string(r.Role)
