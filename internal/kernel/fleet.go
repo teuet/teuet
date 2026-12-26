@@ -2204,7 +2204,7 @@ func (c command) openHoldAsk(d domain.Dossier, key, question string, options ...
 	return err
 }
 
-// retryHeld releases an L3 hold and carries the question and answer into the next worker brief. The
+// retryHeld releases an L3 hold and adds the question and answer to the approach of the next worker. The
 // l3_retry reason resets the wake budget of the intent revision (SPEC §4.2).
 func (c command) retryHeld(d domain.Dossier, ask domain.Ask, reason string) error {
 	if d.WaitingOn != domain.WaitL3 || d.State == domain.DossierParked {
@@ -2216,7 +2216,12 @@ func (c command) retryHeld(d domain.Dossier, ask domain.Ask, reason string) erro
 	next := d
 	next.WaitingOn = domain.WaitNone
 	if d.State != domain.DossierDelivered {
-		next.Approach = redact(ask.Question)
+		// Approach may already hold this round's cause, such as the findings of a review.
+		if question := redact(ask.Question); !strings.Contains(question, d.Approach) {
+			next.Approach += "\n" + question
+		} else {
+			next.Approach = question
+		}
 		if hasText(reason) {
 			next.Approach += "\nReason given with retry: " + redact(reason)
 		}

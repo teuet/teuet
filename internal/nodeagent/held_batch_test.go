@@ -311,7 +311,7 @@ func TestHeldBatchUsesVerifierCapacity(t *testing.T) {
 			}}}
 			a := New(Config{VerifierConcurrency: limit, Machine: func() Machine { return Machine{Cores: 8} }},
 				client, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
-			_, _, done, err := a.claimRun(ctx, "", nil)
+			_, _, done, err := a.claimRun(ctx, ctx, "", nil)
 			if err != nil || done == nil {
 				t.Fatalf("claim batch: %v", err)
 			}

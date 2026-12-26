@@ -1220,7 +1220,7 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 	// responsibility, and it must not start claiming work while one might still be
 	// running unsupervised.
 	a.reapOnce.Do(a.reapLeftovers)
-	capacity, pull, done, err := a.claimRun(ctx, "", target)
+	capacity, pull, done, err := a.claimRun(ctx, ctx, "", target)
 	if err != nil {
 		return false, err
 	}
@@ -4506,8 +4506,7 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGrou
 	a.reapOnce.Do(a.reapLeftovers)
 	backoff := time.Second
 	for claimCtx.Err() == nil {
-		// A drain waits for the answer: L0 may have granted the lease already.
-		_, pull, done, err := a.claimRun(runCtx, a.instance, nil)
+		_, pull, done, err := a.claimRun(claimCtx, runCtx, a.instance, nil)
 		if err == nil && done != nil {
 			if runCtx.Err() != nil && context.Cause(runCtx) != ErrInterrupted {
 				done()
@@ -4532,11 +4531,15 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGrou
 }
 
 // claimRun counts a held batch as one verifier before advertising capacity again.
-func (a *agent) claimRun(ctx context.Context, instance string, target *dispatch.AcceptanceTarget) (RunCapacity, kernel.PullLeaseResult, func(), error) {
+func (a *agent) claimRun(claimCtx, runCtx context.Context, instance string, target *dispatch.AcceptanceTarget) (RunCapacity, kernel.PullLeaseResult, func(), error) {
 	a.checkAdmission.Lock()
 	defer a.checkAdmission.Unlock()
 	capacity, room := a.capacity()
-	pull, err := a.pullLease(ctx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: instance, Target: target, Capacity: room})
+	if err := claimCtx.Err(); err != nil {
+		return capacity, kernel.PullLeaseResult{}, nil, err
+	}
+	// A drain waits for the answer because L0 may have granted the lease already.
+	pull, err := a.pullLease(runCtx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: instance, Target: target, Capacity: room})
 	if err != nil || !pull.Leased || pull.Run == nil {
 		return capacity, pull, nil, err
 	}

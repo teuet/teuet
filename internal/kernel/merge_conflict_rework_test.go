@@ -132,6 +132,9 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 	unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: asks[0].ID, Option: "retry", Reason: "Keep both edits."}))(t)
 	equal(t, "retry queues a worker", reworkRuns(), 3)
 	retry := ff.dossier(d.ID)
+	if strings.Contains(retry.Approach, "Rebase-only rework") {
+		t.Errorf("retry approach keeps the previous conflict: %s", retry.Approach)
+	}
 	for _, want := range []string{"Rebase onto the latest refs/heads/main first", reportedPath, "Keep both edits."} {
 		if !strings.Contains(retry.Approach, want) {
 			t.Errorf("retry approach lacks %q: %s", want, retry.Approach)
