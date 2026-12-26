@@ -407,6 +407,6 @@ func formatBrief(b domain.L3Brief) string {
 	text += formatRows("Objectives", b.Objectives, func(o domain.BriefObjective) string {
 		return fmt.Sprintf("%s %s", shortID(o.ID), o.Title)
 	})
-	text += formatRows("Waiting for you", b.Waiting, func(l domain.StatusLine) string { return statusText(l, b.AsOf) })
+	text += formatRows("Status", b.Waiting, func(l domain.StatusLine) string { return statusText(l, b.AsOf) })
 	return text + formatRows("Recent relayed verdicts", b.RecentRelayed, formatTeamVerdict)
 }

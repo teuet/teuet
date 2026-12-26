@@ -202,19 +202,13 @@ type agent struct {
 	// host_l3.go. nil when the node is not hosting an L3 for anyone.
 	hostL3 *hostL3Supervisor
 
-	// rootCacheMu guards rootCache/rootCacheAt: InspectRoots walks every file under
-	// the node's roots and scans all of /proc, so the heartbeat (every
-	// HeartbeatInterval, inside the call that renews leases) reuses a cached report
-	// and recomputes it at most once per rootCacheTTL. `node doctor` calls
-	// InspectRoots directly and always gets a fresh report.
-	rootCacheMu sync.Mutex
-	rootCache   RootReport
-	rootCacheAt time.Time
+	inspectRootUsage func(context.Context, ...string) RootReport // nil uses the package function
+	rootScan         sync.Mutex
+	roots            atomic.Pointer[RootReport]
+	machine          Machine // last lease-poll reading, guarded by mu
+	machineRead      bool
+	machineStarts    int // starting runs when that reading began
 }
-
-// rootCacheTTL bounds how often sendHeartbeat recomputes the root report (SPEC §9.11):
-// InspectRoots is too expensive to run on every heartbeat.
-const rootCacheTTL = 5 * time.Minute
 
 // failedRuntime tracks one runtime spec awaiting qualification or requalification.
 // backoff == 0 means the runtime has not been checked yet; backoff > 0 means it
@@ -3764,14 +3758,12 @@ func (a *agent) qualifiedRuntimes() []string {
 	return names
 }
 
-// heartbeatRuntimes reports the runtimes advertised on the node's heartbeat:
+// heartbeatRuntimesLocked reports the runtimes advertised on the node's heartbeat:
 // every qualified runtime, plus any configured runtime still awaiting its first
 // qualification check so the first heartbeat reports configured runtimes and
 // never marks existing pools unavailable during a rolling restart (SPEC §8.1, §12.2).
 // A completely reserved runtime stays listed, so that work waits for its quota (SPEC §8.5).
-func (a *agent) heartbeatRuntimes() []string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+func (a *agent) heartbeatRuntimesLocked() []string {
 	names := append([]string{}, a.uncheckedRuntimesLocked()...)
 	for name, spec := range a.specs {
 		if a.runtimes[name] != nil || spec.fullyReserved() {
@@ -3794,52 +3786,47 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		return nil
 	}
 	h := a.hostL3
-	if h != nil {
-		h.heartbeatMu.Lock()
-		defer h.heartbeatMu.Unlock()
-	}
-	draining := a.Draining() || a.upgradePending.Load()
-	if !draining {
-		a.maybeReloadConfig(ctx)
-		a.checkRepositoryHooks(ctx)
-	}
 	var hostedL3 *domain.HostedL3Report
 	var hostRuntime *string
+	var register bool
 	if h != nil {
+		// A hosted L3 is supervised by a separate process with no worker leases.
+		h.heartbeatMu.Lock()
+		defer h.heartbeatMu.Unlock()
+		_ = a.checkHeartbeatConfig(ctx)
 		hostRuntime = &h.spec.Runtime
-	}
-	// A refused pull leaves no report. It must not trigger another registration.
-	register := h != nil && h.instance == ""
-	if h != nil && !register {
-		restartAttempted, restartOK, rotated, err := h.tick(ctx)
-		h.logError(err)
-		report := h.report(restartAttempted, restartOK, rotated)
-		if report.Epoch > 0 {
-			hostedL3 = &report
+		// A refused pull leaves no report. It must not trigger another registration.
+		register = h.instance == ""
+		if !register {
+			restartAttempted, restartOK, rotated, err := h.tick(ctx)
+			h.logError(err)
+			report := h.report(restartAttempted, restartOK, rotated)
+			if report.Epoch > 0 {
+				hostedL3 = &report
+			}
 		}
 	}
+	draining := a.Draining() || a.upgradePending.Load()
 	a.mu.Lock()
 	a.heartbeats++
 	heartbeat := a.heartbeats
-	// A reload may already have probed a new pool. Sending the old set
-	// would retire it and erase its probe before the next heartbeat.
 	var poolIDs []domain.ID
-	if a.reloadMu.TryLock() {
-		a.reloadMu.Unlock()
+	var runtimes []string
+	if hostRuntime == nil {
 		poolIDs = make([]domain.ID, 0, len(a.specs))
 		for _, name := range slices.Sorted(maps.Keys(a.specs)) {
 			if id := a.specs[name].PoolID; id != "" {
 				poolIDs = append(poolIDs, id)
 			}
 		}
-	}
-	// L0 retires a pool that is missing here and forgets its probe.
-	for _, spec := range a.joining {
-		if spec.PoolID != "" && !slices.Contains(poolIDs, spec.PoolID) {
-			poolIDs = append(poolIDs, spec.PoolID)
+		// Keep both the current pools and the ones a reload may already have probed.
+		for _, spec := range a.joining {
+			if spec.PoolID != "" && !slices.Contains(poolIDs, spec.PoolID) {
+				poolIDs = append(poolIDs, spec.PoolID)
+			}
 		}
+		runtimes = a.heartbeatRuntimesLocked()
 	}
-	hosting := a.cfg.HostL3 != nil
 	configErr := a.configError
 	if a.leaseError != "" {
 		configErr = strings.TrimPrefix(configErr+"; "+a.leaseError, "; ")
@@ -3857,16 +3844,12 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 			upgrade.RollbackReason = *failure
 		}
 	}
-	a.mu.Unlock()
-	runtimes := a.heartbeatRuntimes()
 	var room *domain.NodeCapacity
-	if hosting {
-		// The separate hosted service cannot declare the worker's pools unavailable.
-		poolIDs, runtimes = nil, nil
-	} else if !draining {
-		_, room = a.capacity()
+	if hostRuntime == nil && !draining {
+		_, room = a.capacityLocked()
 	}
-	res, err := a.client.Heartbeat(ctx, kernel.HeartbeatRequest{
+	a.mu.Unlock()
+	req := kernel.HeartbeatRequest{
 		PoolIDs:     poolIDs,
 		NodeID:      a.cfg.NodeID,
 		Build:       buildID(),
@@ -3878,11 +3861,14 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		Hosting:     register,
 		HostRuntime: hostRuntime,
 		HostedL3:    hostedL3,
-		Roots:       a.rootReport(),
 		Upgrade:     upgrade,
 		ConfigError: configErr,
 		Capacity:    room,
-	})
+	}
+	if roots := a.roots.Load(); roots != nil {
+		req.Roots = roots
+	}
+	res, err := a.client.Heartbeat(ctx, req)
 	if err != nil {
 		return err
 	}
@@ -3946,7 +3932,7 @@ func (a *agent) waitForNewProcessHeartbeat(ctx context.Context) bool {
 // checkUpgrade reports availability or installs the advertised release. Under auto policy
 // it starts the new process first, waits for it to report a heartbeat within one lease TTL,
 // and only then returns true so Run drains this old process. If the new process fails to
-// start or does not report a heartbeat in time, the old binary is restored and this process
+// start or does not report a heartbeat in time, the previous installation is restored and this process
 // keeps running.
 func (a *agent) checkUpgrade(ctx context.Context) bool {
 	if a.cfg.Version == "" || ctx.Err() != nil {
@@ -3965,53 +3951,55 @@ func (a *agent) checkUpgrade(ctx context.Context) bool {
 	if target == "" || policy.Mode != UpgradeModeAuto || a.cfg.Upgrader == nil {
 		return false
 	}
-	upgraded, err := a.cfg.Upgrader.Upgrade(ctx, a.cfg.Version, target)
-	if err != nil {
-		if ctx.Err() == nil {
-			if a.cfg.Stderr != nil {
-				fmt.Fprintf(a.cfg.Stderr, "node upgrade check to %s failed: %v\n", target, err)
-			}
-			// Doctor output and transport errors may contain local paths or credentials.
-			switch {
-			case errors.Is(err, errUpgradeChecksum):
-				a.setUpgradeFailure(errUpgradeChecksum.Error())
-			case errors.Is(err, errUpgradeDoctor):
-				a.setUpgradeFailure(errUpgradeDoctor.Error())
-			}
+	upgrader := a.cfg.Upgrader
+	upgraded, err := upgrader.upgrade(ctx, a.cfg.Version, target, func() error {
+		if upgrader.Start == nil {
+			return errUpgradeStart
 		}
-		return false
-	}
-	if !upgraded {
-		return false
-	}
-	if a.cfg.Upgrader.Start == nil {
-		_ = Rollback(a.cfg.Upgrader.Target)
-		a.setUpgradeFailure("new process failed to start")
-		return false
-	}
-	stopNew, err := a.cfg.Upgrader.Start(a.cfg.Upgrader.Target.BinaryPath)
-	if err != nil {
-		if a.cfg.Stderr != nil {
-			fmt.Fprintf(a.cfg.Stderr, "node upgrade start %s failed: %v\n", target, err)
+		stopNew, err := upgrader.Start(upgrader.Target.BinaryPath)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errUpgradeStart, err)
 		}
-		_ = Rollback(a.cfg.Upgrader.Target)
-		a.setUpgradeFailure("new process failed to start")
-		return false
-	}
-	a.upgradePending.Store(true)
-	if a.waitForNewProcessHeartbeat(ctx) {
-		return true
+		a.upgradePending.Store(true)
+		if a.waitForNewProcessHeartbeat(ctx) {
+			return nil
+		}
+		if stopNew != nil {
+			stopNew()
+		}
+		return errUpgradeHeartbeat
+	})
+	if err == nil {
+		return upgraded
 	}
 	a.upgradePending.Store(false)
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && !errors.Is(err, errUpgradeRestore) {
 		return false
 	}
-	if stopNew != nil {
-		stopNew()
+	if a.cfg.Stderr != nil {
+		fmt.Fprintf(a.cfg.Stderr, "node upgrade to %s failed: %v\n", target, err)
 	}
-	_ = Rollback(a.cfg.Upgrader.Target)
-	a.setUpgradeFailure("new process did not report a heartbeat")
-	_ = a.sendHeartbeat(ctx)
+	// The owner notice must not carry raw diagnostics, which can contain secrets.
+	reason := "upgrade failed. See the node log for details."
+	switch {
+	case errors.Is(err, errUpgradeChecksum):
+		reason = errUpgradeChecksum.Error()
+	case errors.Is(err, errUpgradeDoctor):
+		reason = errUpgradeDoctor.Error()
+	case errors.Is(err, errUpgradeStart):
+		reason = errUpgradeStart.Error()
+	case errors.Is(err, errUpgradeHeartbeat):
+		reason = errUpgradeHeartbeat.Error()
+	case errors.Is(err, errUpgradeInstall) && errors.Is(err, os.ErrPermission):
+		reason = "install directory is not writable"
+	}
+	if errors.Is(err, errUpgradeRestore) {
+		reason = strings.TrimSuffix(reason, ".") + ". The previous installation could not be restored."
+	}
+	a.setUpgradeFailure(reason)
+	if errors.Is(err, errUpgradeHeartbeat) {
+		_ = a.sendHeartbeat(ctx)
+	}
 	return false
 }
 
@@ -4104,19 +4092,35 @@ func (a *agent) maybeStartRunHeartbeat(ctx context.Context) func() {
 		return func() {}
 	}
 	hbCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runPeriodic(hbCtx, a.cfg.HeartbeatInterval, func(ctx context.Context) error {
-			return errors.Join(a.sendHeartbeat(ctx), a.deliverLiveMessages(ctx))
-		})
-	}()
+	var wg sync.WaitGroup
+	wg.Go(func() { runPeriodic(hbCtx, a.cfg.HeartbeatInterval, a.sendHeartbeat) })
+	if a.hostL3 == nil {
+		wg.Go(func() { runPeriodic(hbCtx, a.cfg.HeartbeatInterval, a.checkHeartbeatConfig) })
+	}
+	wg.Go(func() { a.runRootReports(hbCtx) })
+	wg.Go(func() { runPeriodic(hbCtx, a.cfg.HeartbeatInterval, a.deliverLiveMessages) })
 	return func() {
 		cancel()
-		<-done
+		wg.Wait()
 		a.reloads.Wait()
 		a.waitHookChecks()
 	}
+}
+
+// Configuration reads and hook checks run on the heartbeat cadence, independently of renewal.
+func (a *agent) runHeartbeatConfig(ctx context.Context) {
+	if a.hostL3 == nil {
+		_ = a.checkHeartbeatConfig(ctx)
+		runPeriodic(ctx, a.cfg.HeartbeatInterval, a.checkHeartbeatConfig)
+	}
+}
+
+func (a *agent) checkHeartbeatConfig(ctx context.Context) error {
+	if !a.Draining() && !a.upgradePending.Load() {
+		a.maybeReloadConfig(ctx)
+		a.checkRepositoryHooks(ctx)
+	}
+	return nil
 }
 
 // ErrUpgraded signals that the node installed an upgrade and drained its runs.
@@ -4125,6 +4129,11 @@ var ErrUpgraded = errors.New("node upgraded")
 // Run stops pulling on claimCtx cancellation. Heartbeats and in-flight runs
 // continue until they finish, runCtx is cancelled or the drain timeout expires.
 func (a *agent) Run(claimCtx, runCtx context.Context) error {
+	if a.cfg.HostL3 != nil {
+		if err := hostedL3Supported(); err != nil {
+			return err
+		}
+	}
 	if a.client == nil {
 		return errors.New("kernel client is required")
 	}
@@ -4175,6 +4184,8 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 
 	var wg sync.WaitGroup
 	firstHeartbeat := make(chan struct{})
+	wg.Go(func() { a.runHeartbeatConfig(runCtx) })
+	wg.Go(func() { a.runRootReports(claimCtx) })
 	wg.Go(func() {
 		_ = a.sendHeartbeat(runCtx)
 		close(firstHeartbeat)
@@ -4275,20 +4286,35 @@ func (a *agent) readMachine() Machine {
 	return CurrentMachine()
 }
 
-// Read memory and outstanding starts together so a new grant cannot slip between them.
+// Sample before pulling a lease. Keep the starting charge from before the read
+// until a newer sample can account for those processes in system memory.
 func (a *agent) capacity() (RunCapacity, *domain.NodeCapacity) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	starts := a.inFlightWorkers - len(a.settledRuns)
+	a.mu.Unlock()
 	machine := a.readMachine()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.machine, a.machineRead, a.machineStarts = machine, true, starts
+	return a.capacityLocked()
+}
+
+func (a *agent) capacityLocked() (RunCapacity, *domain.NodeCapacity) {
+	machine := a.machine
 	c := CheckRunCapacity(RunCapacityInput{
-		Configured: a.concurrency, Active: a.inFlightWorkers, Starting: max(0, a.inFlightWorkers-len(a.settledRuns)),
+		Configured: a.concurrency, Active: a.inFlightWorkers, Starting: max(0, a.machineStarts, a.inFlightWorkers-len(a.settledRuns)),
 		Machine: machine, PoolUnavailable: a.poolUnavailableLocked(), HostingL3: a.cfg.HostL3 != nil,
 	})
 	if len(a.specs) > 0 && len(a.runtimes) == 0 && c.Allowed {
 		c = RunCapacity{Reason: "waiting for runtime qualification"}
 	}
+	verifiers := max(0, effectiveVerifierLimit(a.verifierConfigured, machine.UsableCores())-a.activeVerifiers)
+	if !a.machineRead {
+		c = RunCapacity{Reason: "waiting for machine capacity"}
+		verifiers = 0
+	}
 	return c, &domain.NodeCapacity{Active: a.inFlightWorkers, More: c.More, Reason: c.Reason, Checking: a.uncheckedRuntimesLocked(),
-		Verifying: a.activeVerifiers, Verifiers: max(0, effectiveVerifierLimit(a.verifierConfigured, machine.UsableCores())-a.activeVerifiers)}
+		Verifying: a.activeVerifiers, Verifiers: verifiers}
 }
 
 // Count the grant before the next pull, including while the goroutine is starting.
@@ -4469,32 +4495,6 @@ func setDefaultEnv(env map[string]string, key, value string) {
 	if _, exists := env[key]; !exists {
 		env[key] = value
 	}
-}
-
-// rootReport returns the node's root usage/stray-process report for the heartbeat,
-// caching it for rootCacheTTL since InspectRoots walks every file under the node's
-// roots and scans all of /proc (SPEC §9.11). `node doctor` calls InspectRoots
-// directly instead, so its report is always fresh.
-func (a *agent) rootReport() RootReport {
-	now := a.now()
-
-	a.rootCacheMu.Lock()
-	defer a.rootCacheMu.Unlock()
-	if !a.rootCacheAt.IsZero() && now.Sub(a.rootCacheAt) < rootCacheTTL {
-		return a.rootCache
-	}
-
-	var wt string
-	if m, ok := a.worktrees.(*gitWorktreeManager); ok {
-		wt = m.baseDir
-	}
-	var runs string
-	if a.cfg.StateDir != "" {
-		runs = filepath.Join(a.cfg.StateDir, "runs")
-	}
-	a.rootCache = InspectRoots(wt, runs, a.cfg.CASRoot)
-	a.rootCacheAt = now
-	return a.rootCache
 }
 
 // resolveMergeTarget resolves a brief's merge target ref in the source repository so the

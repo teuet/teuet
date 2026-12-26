@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/teuet/teuet/internal/nodeagent"
@@ -19,7 +18,7 @@ func TestMain(m *testing.M) {
 	nodeagent.CurrentMachine = func() nodeagent.Machine { // whatever the host is doing
 		return nodeagent.Machine{Cores: 16, MemoryTotal: 64 << 30, MemoryAvailable: 60 << 30}
 	}
-	syscall.Umask(0o077)
+	setTestUmask()
 	for _, key := range []string{"TEUET_L3_SESSION", "TEUET_HOME", "TEUET_HOST_L3_MEMBER"} {
 		if err := os.Unsetenv(key); err != nil {
 			panic(err)
@@ -44,12 +43,19 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	if err := os.Setenv("HOME", home); err != nil {
+	if err := setTestHome(home); err != nil {
 		panic(err)
 	}
 	code := m.Run()
 	_ = os.RemoveAll(home)
 	os.Exit(code)
+}
+
+func requireTestServer(t *testing.T) {
+	t.Helper()
+	if err := serverSupported(); err != nil {
+		t.Skip(err)
+	}
 }
 
 func TestGoCachesSurviveTheTestHome(t *testing.T) {

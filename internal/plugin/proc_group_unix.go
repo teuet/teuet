@@ -32,3 +32,5 @@ func deprioritizeProcess(cmd *exec.Cmd) {
 	}
 	_ = syscall.Setpriority(syscall.PRIO_PGRP, cmd.Process.Pid, min(19, nice+10))
 }
+
+func startDetachedProcess(cmd *exec.Cmd) error { return cmd.Start() }

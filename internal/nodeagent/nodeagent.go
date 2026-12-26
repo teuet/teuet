@@ -131,7 +131,7 @@ func (s RuntimeSpec) MarshalJSON() ([]byte, error) {
 
 func (s *RuntimeSpec) UnmarshalJSON(data []byte) error {
 	var raw runtimeJSON
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if err := domain.DecodeJSON(data, &raw, json.DefaultOptionsV1(), domain.RejectUnknownFields); err != nil {
 		return err
 	}
 	*s = RuntimeSpec(raw.runtimeSpecFields)

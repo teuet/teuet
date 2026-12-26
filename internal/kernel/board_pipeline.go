@@ -23,6 +23,7 @@ type dossierFacts struct {
 	confirmedAt   *time.Time
 	noMerge       bool   // an item without a merge run has no merge stage
 	mergeName     string // domain.Dossier.MergeName
+	mergeWait     *domain.DossierWait
 	outcome       *domain.Outcome
 	probed        bool // the intent declares probe checks, so a verify stage applies
 	requirement   noteFacts
@@ -758,7 +759,14 @@ func auditStep(f *dossierFacts) domain.PipelineStep {
 
 func mergeStep(f *dossierFacts) domain.PipelineStep {
 	runs := roleRuns(f, domain.RunMerge)
-	st := step(domain.StageMerge, domain.PipelinePending, max(len(runs), len(f.effects)), lastRun(runs))
+	run := lastRun(runs)
+	if run != nil && run.LeaseEpoch == 0 && run.EndedAt == nil && len(runs) > 1 {
+		previous := &runs[len(runs)-2]
+		if previous.IntentRev == run.IntentRev && runFailed(previous) {
+			run = previous
+		}
+	}
+	st := step(domain.StageMerge, domain.PipelinePending, max(len(runs), len(f.effects)), run)
 	st.Name = f.mergeName
 	if len(f.effects) > 0 {
 		e := slices.MaxFunc(f.effects, func(a, b domain.SideEffect) int {
@@ -777,9 +785,9 @@ func mergeStep(f *dossierFacts) domain.PipelineStep {
 		switch {
 		case anyActive(runs):
 			st.Status = domain.PipelineRunning
-		case runFailed(lastRun(runs)):
+		case runFailed(run):
 			st.Status = domain.PipelineFailed
-		case runCancelled(lastRun(runs)):
+		case runCancelled(run):
 			st.Status, st.SkipReason = domain.PipelineSkipped, "run_cancelled"
 		case st.EndedAt != nil:
 			st.Status = domain.PipelinePassed
@@ -822,7 +830,7 @@ func headline(state domain.DossierState, steps []domain.PipelineStep, wait domai
 		at = slices.IndexFunc(steps, func(s domain.PipelineStep) bool { return s.Stage == domain.StageConfirm })
 	}
 	for _, status := range candidates {
-		if i := slices.IndexFunc(steps, func(s domain.PipelineStep) bool { return s.Status == status }); i >= 0 {
+		if i := slices.IndexFunc(steps, func(s domain.PipelineStep) bool { return s.Stage != domain.StageFeedback && s.Status == status }); i >= 0 {
 			at = i
 			break
 		}
@@ -872,7 +880,7 @@ func treeProgress(cells []domain.BoardCell, asOf time.Time) domain.TreeProgress 
 			p.Parked++
 		case c.NeedsHuman:
 			p.NeedsHuman++
-		case c.State == domain.DossierOpen:
+		case c.State == domain.DossierOpen || c.Headline.MergeWait != nil:
 			p.Waiting++
 		default:
 			p.Running++

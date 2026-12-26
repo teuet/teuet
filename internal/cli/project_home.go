@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/teuet/teuet/internal/observer"
@@ -48,8 +47,8 @@ func selectHome(ctx context.Context, explicit, reason, command string) (string, 
 }
 
 func selectProject(ctx context.Context, base, common string, create, join bool, requested ...string) (string, string, error) {
-	var stat syscall.Stat_t
-	if err := syscall.Stat(common, &stat); err != nil {
+	device, inode, err := projectFileID(common)
+	if err != nil {
 		return "", "", err
 	}
 	if create {
@@ -85,7 +84,7 @@ func selectProject(ctx context.Context, base, common string, create, join bool, 
 			continue
 		}
 		_, oldErr := os.Stat(entry.GitDir)
-		if entry.Home == dir || (entry.Device == uint64(stat.Dev) && entry.Inode == uint64(stat.Ino)) ||
+		if entry.Home == dir || (entry.Device == device && entry.Inode == inode) ||
 			(origin != "" && entry.Origin == origin && errors.Is(oldErr, os.ErrNotExist)) {
 			return "", "", fmt.Errorf("repository assignment conflicts between %s and %s", entry.GitDir, common)
 		}
@@ -111,7 +110,7 @@ func selectProject(ctx context.Context, base, common string, create, join bool, 
 		}
 		dir = matches[0]
 		if !slices.Contains(owners, dir) {
-			err = saveProjectHome(path, entries, projectHome{common, dir, origin, uint64(stat.Dev), uint64(stat.Ino)})
+			err = saveProjectHome(path, entries, projectHome{common, dir, origin, device, inode})
 		}
 		return dir, "project space", err
 	}
@@ -145,7 +144,7 @@ func selectProject(ctx context.Context, base, common string, create, join bool, 
 	if !create {
 		return "", "", errNoProjectHome
 	}
-	return dir, "project space", saveProjectHome(path, entries, projectHome{common, dir, origin, uint64(stat.Dev), uint64(stat.Ino)})
+	return dir, "project space", saveProjectHome(path, entries, projectHome{common, dir, origin, device, inode})
 }
 
 func existingHome(ctx context.Context, home, common string, checkLedger bool) (string, error) {

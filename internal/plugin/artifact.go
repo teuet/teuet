@@ -7,8 +7,8 @@ import (
 	"errors"
 	"io"
 	"os"
-	"syscall"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -28,7 +28,7 @@ func VerifyCASArtifact(casRoot string, a domain.Artifact) error {
 	}
 	defer root.Close()
 	name := string(a.SHA256)
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := cas.OpenNoFollow(root, name)
 	if err != nil {
 		return errors.New("cannot read CAS object")
 	}

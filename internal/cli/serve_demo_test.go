@@ -149,6 +149,7 @@ func replaceLedger(t *testing.T, home string, newBytes []byte) {
 // notice — without demoServe ever returning — reopen a new read-only connection, and serve the
 // replaced data; no request made throughout, including the ones racing the swap, ever fails.
 func TestDemoServeSwapsToReplacedLedgerWithoutRestart(t *testing.T) {
+	requireTestServer(t)
 	before, after := t.TempDir(), t.TempDir()
 	seedLedger(t, before, "Objective before refresh")
 	seedLedger(t, after, "Objective after refresh")
@@ -234,6 +235,7 @@ func TestDemoServeSwapsToReplacedLedgerWithoutRestart(t *testing.T) {
 // demoServe to reopen it, whether the check is driven by the periodic ticker or by a request —
 // only a replaced file (TestDemoServeSwapsToReplacedLedgerWithoutRestart) does.
 func TestDemoServeIgnoresUnchangedLedger(t *testing.T) {
+	requireTestServer(t)
 	home := t.TempDir()
 	seedLedger(t, home, "Stable objective")
 

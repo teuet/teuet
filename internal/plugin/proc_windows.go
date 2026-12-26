@@ -1,8 +1,9 @@
-//go:build !unix
-
 package plugin
 
-import "os/exec"
+import (
+	"errors"
+	"os/exec"
+)
 
 func configureDetachedProcess(_ *exec.Cmd) {}
 
@@ -16,3 +17,7 @@ func killProcessGroup(cmd *exec.Cmd) {
 func terminateProcessGroup(_ *exec.Cmd) bool { return false }
 
 func deprioritizeProcess(_ *exec.Cmd) {}
+
+func startDetachedProcess(*exec.Cmd) error {
+	return errors.New("detached process management is not yet supported on Windows")
+}

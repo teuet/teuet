@@ -862,7 +862,7 @@ func mutationBase(ctx context.Context, dir, delivery, base string) (string, erro
 }
 
 func (req VerifyRequest) runCommand(ctx context.Context, dir string, env []string, spec string) (RunCommandResult, error) {
-	return runDetachedCommand(ctx, dir, env, nil, verifierOutputLimit, req.OnOutput, "sh", "-c", spec)
+	return runShellCommand(ctx, dir, env, verifierOutputLimit, req.OnOutput, spec)
 }
 
 func (req VerifyRequest) runMutationCommand(ctx context.Context, dir string, env []string, spec string) *commandEvidence {

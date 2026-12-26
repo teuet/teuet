@@ -249,6 +249,7 @@ func TestReserveOfHundredTakesNoWork(t *testing.T) {
 			}
 			heartbeat := func() {
 				t.Helper()
+				_ = ag.checkHeartbeatConfig(t.Context())
 				if err := ag.sendHeartbeat(t.Context()); err != nil {
 					t.Fatal(err)
 				}

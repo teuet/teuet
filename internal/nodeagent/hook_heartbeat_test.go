@@ -41,6 +41,7 @@ func TestHeartbeatRestoresRepositoryHooks(t *testing.T) {
 		&fakeKernelClient{}, &fakeHost{}, nil, nil, nil, fixedClock{baseTime}).(*agent)
 	heartbeat := func() {
 		t.Helper()
+		_ = a.checkHeartbeatConfig(t.Context())
 		if err := a.sendHeartbeat(t.Context()); err != nil {
 			t.Fatal(err)
 		}

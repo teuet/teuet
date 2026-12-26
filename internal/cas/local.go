@@ -245,7 +245,7 @@ func readLocalFile(casRoot, name string, size int64) ([]byte, error) {
 	if !linfo.Mode().IsRegular() {
 		return nil, fmt.Errorf("%w: non-regular cas object", ErrInvalidRef)
 	}
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := OpenNoFollow(root, name)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, ErrNotFound
@@ -282,17 +282,4 @@ func verifyLocalFile(path string, content []byte) error {
 		return ErrDigestMismatch
 	}
 	return nil
-}
-
-// SyncDir fsyncs a directory so renames and unlinks inside it are durable.
-func SyncDir(path string) error {
-	dir, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	syncErr := dir.Sync()
-	if errors.Is(syncErr, syscall.EINVAL) {
-		syncErr = nil
-	}
-	return errors.Join(syncErr, dir.Close())
 }

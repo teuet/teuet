@@ -18,10 +18,7 @@ export const messages = {
   "join.goHome": { en: "Go to the app", zh: "前往应用" },
   "join.platform.macos": { en: "macOS", zh: "macOS" },
   "join.platform.linux": { en: "Linux", zh: "Linux" },
-  // Native Windows has no shell to run the installer in and no service manager `teuet` can use
-  // (SPEC §8.3; internal/cli/node_service.go's windowsWSLInstruction): a Windows machine always
-  // joins from inside WSL, so the tab says so rather than offering a "Windows" path that would
-  // fail at the first command.
+  // The Windows installation flow currently uses WSL.
   "join.platform.wsl": { en: "WSL (Windows)", zh: "WSL（Windows）" },
   "join.step.install": { en: "1. Install the CLI", zh: "1. 安装命令行工具" },
   "join.step.join": { en: "2. Join the team", zh: "2. 加入团队" },

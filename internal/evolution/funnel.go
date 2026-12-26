@@ -161,10 +161,6 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 			return domain.Proposal{}, err
 		}
 	}
-	draft.Diff.AddGlobalRules = slices.Clone(draft.Diff.AddGlobalRules)
-	for i := range draft.Diff.AddGlobalRules {
-		draft.Diff.AddGlobalRules[i].AuthorRuntime = draft.AuthorRuntime
-	}
 	if draft.Track != domain.TrackPolicyPack || !draft.Layer.Valid() || strings.TrimSpace(draft.Title) == "" {
 		return domain.Proposal{}, fmt.Errorf("proposal requires a policy pack, layer and title")
 	}
@@ -175,6 +171,10 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 		if err := prepareAnswer(&draft, payload); err != nil {
 			return domain.Proposal{}, err
 		}
+	}
+	draft.Diff.AddGlobalRules = slices.Clone(draft.Diff.AddGlobalRules)
+	for i := range draft.Diff.AddGlobalRules {
+		draft.Diff.AddGlobalRules[i].AuthorRuntime = draft.AuthorRuntime
 	}
 	th := thresholds(payload.Thresholds)
 	now = domain.UTC(now)

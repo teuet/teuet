@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 
 	"github.com/teuet/teuet/internal/api"
@@ -166,7 +165,11 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 		if newPID == 0 {
 			t.Fatal("no new process is running the installed binary")
 		}
-		t.Cleanup(func() { _ = syscall.Kill(newPID, syscall.SIGKILL) })
+		t.Cleanup(func() {
+			if proc, err := os.FindProcess(newPID); err == nil {
+				_ = proc.Kill()
+			}
+		})
 	}
 	check(t, node.Wait())
 }

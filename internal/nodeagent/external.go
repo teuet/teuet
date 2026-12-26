@@ -267,8 +267,15 @@ func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) 
 		name, _, _ := strings.Cut(change.PublishTo, "=")
 		return answer, 0, localFailure{err, fmt.Sprintf("it does not find the command teuet-publisher-%s. Install it on the PATH of the node, then restart the node.", name)}
 	}
-	if change.LocalRef != "" && root == "" {
-		return answer, 0, localFailure{fmt.Errorf("repository %q is not served", change.RepoID), noCheckout}
+	if change.LocalRef != "" {
+		if root == "" {
+			return answer, 0, localFailure{fmt.Errorf("repository %q is not served", change.RepoID), noCheckout}
+		}
+		// The checkout may vanish before the independent hook check has removed it.
+		info, statErr := os.Stat(root)
+		if os.IsNotExist(statErr) || statErr == nil && !info.IsDir() {
+			return answer, 0, localFailure{fmt.Errorf("repository %q checkout is missing", change.RepoID), noCheckout}
+		}
 	}
 	call.ExternalRef = change.ExternalRef
 	if change.Answers != nil {

@@ -192,6 +192,7 @@ func (x *externalDrill) restart(id domain.ID, casRoot string) *agent {
 	})
 	a.runtimes["fake"] = &fakeRuntime{}
 	delete(a.failed, "fake") // its first check passed
+	a.capacity()             // sample the machine as the lease poller would
 	return a
 }
 

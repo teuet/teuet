@@ -40,6 +40,29 @@ func TestStatusShowsExternalPublishWaitWhileWorking(t *testing.T) {
 	}
 }
 
+func TestMergeWaitText(t *testing.T) {
+	line := domain.StatusLine{
+		Group: domain.StatusWaiting, Why: "waiting", Next: "merge",
+		DossierID: "d-1", Title: "Export", Since: testTime,
+		Detail:   &domain.WaitDetail{Token: "merge_busy:d-2:repo-1", Ref: "d-2"},
+		WaitsFor: []domain.StatusBlocker{{DossierID: "d-2", Title: "Import"}},
+	}
+	home := statusLedger(t, line)
+	for surface, text := range map[string]string{
+		"status": runRenderCommand(t, home, "status", "--text"),
+		"show":   formatDossierView(dossierJSON{Status: &line}, testTime),
+		"brief":  formatBrief(domain.L3Brief{Waiting: []domain.StatusLine{line}, AsOf: testTime}),
+	} {
+		if !strings.Contains(text, `waits for "Import" to finish merging`) || strings.Contains(text, "failed") {
+			t.Errorf("%s = %q", surface, text)
+		}
+	}
+	line.WaitsFor, line.Detail = nil, &domain.WaitDetail{Token: "merge_busy::repo-1"}
+	if got := statusText(line, testTime); !strings.Contains(got, "waits for the preceding merge to finish") {
+		t.Error(got)
+	}
+}
+
 func TestStatusLines(t *testing.T) {
 	ago := func(d time.Duration) time.Time { return testTime.Add(-d) }
 	lines := []domain.StatusLine{

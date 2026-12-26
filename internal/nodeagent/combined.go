@@ -2,6 +2,7 @@ package nodeagent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -50,7 +51,10 @@ func testChecks(ctx context.Context, repoRoot, tempRef, tip string, checks []dom
 			return 0, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
 		}
 		defer func() { _ = remove() }()
-		res, _ := plugin.RunDetachedCommand(ctx, scratch, verifierEnv(), nil, 0, "sh", "-c", check.Spec)
+		res, err := plugin.RunShellCommand(ctx, scratch, verifierEnv(), 0, check.Spec)
+		if errors.Is(err, plugin.ErrShellUnsupported) {
+			return 0, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
+		}
 		if ctx.Err() == nil && res.ExitCode == 0 && record && cache.record != nil {
 			cache.record(ctx, scratch, check, res)
 		}
@@ -151,7 +155,10 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 
 	spec := "go test -count=1 " + strings.Join(deliveryPkgs, " ")
 	env := verifierEnv()
-	res, err := plugin.RunDetachedCommand(ctx, scratch, env, nil, 0, "sh", "-c", spec)
+	res, err := plugin.RunShellCommand(ctx, scratch, env, 0, spec)
+	if errors.Is(err, plugin.ErrShellUnsupported) {
+		return fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

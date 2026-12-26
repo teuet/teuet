@@ -16,18 +16,26 @@ import (
 // demoLoginFixture fakes a `teuet serve --demo` server for the real web SPA: unauthenticated
 // until POST /api/v1/auth/demo is called, then every read behaves as a viewer session.
 type demoLoginFixture struct {
-	siteKey string
-	entered atomic.Bool
-	early   atomic.Int32
-	health  atomic.Bool
-	mu      sync.Mutex
-	demoHit int
+	siteKey     string
+	entered     atomic.Bool
+	early       atomic.Int32
+	health      atomic.Bool
+	healthReady <-chan struct{}
+	mu          sync.Mutex
+	demoHit     int
 }
 
 func (f *demoLoginFixture) start(t *testing.T) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
+		if f.healthReady != nil {
+			select {
+			case <-f.healthReady:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		f.health.Store(true)
 		writeTestJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "demo", "is_leader": true, "contract_version": 3, "as_of": fleetFixture(true).AsOf, "build": "x"})
 	})
@@ -189,7 +197,8 @@ func TestDemoLandingShowsNoAuthErrors(t *testing.T) {
 
 func TestDemoShowsSnapshotTime(t *testing.T) {
 	t.Parallel()
-	f := &demoLoginFixture{}
+	healthReady := make(chan struct{})
+	f := &demoLoginFixture{healthReady: healthReady}
 	f.entered.Store(true)
 	srv := f.start(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -197,17 +206,26 @@ func TestDemoShowsSnapshotTime(t *testing.T) {
 	b := cdp.Start(t, ctx, cdp.RequireChromium(t))
 	b.Call(t, "Emulation.setTimezoneOverride", map[string]any{"timezoneId": "UTC"}, nil)
 	b.Navigate(t, srv.URL+"/#/fleet")
-	b.WaitSelector(t, ".fleet-sentence")
+	// Health and the Fleet view load independently. Let Fleet render first.
+	b.WaitSelector(t, ".fleet-band-heartbeat time")
+	close(healthReady)
+	b.Wait(t, `document.getElementById("viewer-notice")?.innerText.includes("Snapshot as of 09:00")`)
 	got := b.EvalString(t, `document.getElementById("viewer-notice").innerText`)
 	if !strings.Contains(got, "Read-only view") || !strings.Contains(got, "Snapshot as of 09:00") || !strings.Contains(got, "(refreshed every few minutes)") {
 		t.Fatalf("viewer notice = %q", got)
 	}
-	// Fleet normally advances the heartbeat every second.
-	b.WaitSelector(t, ".fleet-band-heartbeat time")
-	age := b.EvalString(t, `new Promise(resolve => setTimeout(() =>
-		resolve(document.querySelector(".fleet-band-heartbeat time").textContent), 1200))`)
-	if age != "26s ago" {
-		t.Fatalf("snapshot heartbeat age = %q", age)
+	b.Wait(t, `document.querySelector(".fleet-band-heartbeat time").textContent === "26s ago"`)
+	clock := b.EvalString(t, `(() => {
+		const wallTime = Date.now;
+		Date.now = () => wallTime() + 10000;
+		try {
+			return document.querySelector(".fleet-band-heartbeat time").closest(".page.fleet")._now().toISOString();
+		} finally {
+			Date.now = wallTime;
+		}
+	})()`)
+	if want := fleetFixture(true).AsOf.Format("2006-01-02T15:04:05.000Z07:00"); clock != want {
+		t.Fatalf("fleet clock advanced to %q from snapshot %q", clock, want)
 	}
 }
 

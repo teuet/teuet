@@ -127,6 +127,9 @@ func (c NodeConfig) ForProcess(hosting bool) (NodeConfig, error) {
 		c.HostL3 = nil
 		return c, nil
 	}
+	if err := hostedL3Supported(); err != nil {
+		return NodeConfig{}, err
+	}
 	if c.HostL3 == nil {
 		return NodeConfig{}, fmt.Errorf("%s declares no host_l3", NodeConfigName)
 	}

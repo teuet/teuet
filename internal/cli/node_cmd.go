@@ -267,11 +267,7 @@ func checkRepoRoots(ctx context.Context, roots map[domain.ID]string, registered 
 // Background workers share the lock so an upgrade can start its replacement.
 // A foreground worker needs exclusive use of the node and its process registry.
 func lockNodeWorker(home string, node domain.ID, foreground bool) (*os.File, error) {
-	mode := syscall.LOCK_SH
-	if foreground {
-		mode = syscall.LOCK_EX
-	}
-	return lockFile(filepath.Join(home, "worker-"+sanitizeFileToken(string(node))+".lock"), mode)
+	return lockFile(filepath.Join(home, "worker-"+sanitizeFileToken(string(node))+".lock"), foreground)
 }
 
 func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io.Writer, deps nodeRunDeps) error {

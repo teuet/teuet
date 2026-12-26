@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"syscall"
 
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
@@ -133,7 +132,7 @@ func readStagedArtifact(casRoot string, artifact domain.Artifact) ([]byte, error
 		return nil, fmt.Errorf("open CAS staging directory: %w", err)
 	}
 	defer root.Close()
-	file, err := root.OpenFile(digest, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	file, err := cas.OpenNoFollow(root, digest)
 	if err != nil {
 		return nil, fmt.Errorf("open staged object: %w", err)
 	}

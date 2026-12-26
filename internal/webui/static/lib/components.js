@@ -27,8 +27,18 @@ export const waitOnLabel = (on) => humanToken("wait.on", on || "none");
 // Mirrors dispatch.VendorWaitPrefix; the author's vendor follows it.
 const VENDOR_WAIT_PREFIX = "waiting for a reviewer of another vendor than ";
 
+export function mergeWaitText(title) {
+  return title ? t("wait.mergeBusy.item", { title }) : t("wait.mergeBusy");
+}
+
+export function mergeWaitDetail(w) {
+  return w?.detail?.token?.startsWith("merge_busy:") ? mergeWaitText(w.waits_for?.[0]?.title || w.detail.ref) : "";
+}
+
 // Plain sentence for a kernel-derived wait; ask kinds, dependency states, and reason codes are translated.
 export function waitDetailText(w) {
+  const mergeWait = mergeWaitDetail(w);
+  if (mergeWait) return mergeWait;
   const { token, held_predicate: held } = w.detail;
   if (held) return t("wait.waitingFor", { what: held });
   if (token?.startsWith("limit:")) {

@@ -885,6 +885,7 @@ func TestReloadKeepsTheRestWhenARuntimeHasNoQuota(t *testing.T) {
 	beat := func(step string, concurrency int, refused string, qualifications int, runtimes ...string) {
 		t.Helper()
 		for range 2 {
+			_ = a.checkHeartbeatConfig(t.Context())
 			if err := a.sendHeartbeat(t.Context()); err != nil {
 				t.Fatal(err)
 			}

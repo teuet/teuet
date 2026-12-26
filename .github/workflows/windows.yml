@@ -1,0 +1,73 @@
+name: Windows node
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  WINDOWS_NODE_TESTS_REQUIRED: 'false'
+
+jobs:
+  windows-node:
+    name: node build and tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Build and test each node package
+        continue-on-error: ${{ env.WINDOWS_NODE_TESTS_REQUIRED != 'true' }}
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $failures = @()
+          go build ./cmd/teuet ./plugins/runtime/...
+          if ($LASTEXITCODE -ne 0) {
+            $failures += 'go build ./cmd/teuet ./plugins/runtime/...'
+          }
+
+          $roots = @('./internal/plugin/...', './internal/nodeagent/...', './internal/merge/...', './internal/cas/...', './internal/cli/...', './plugins/runtime/...')
+          $packages = go list @roots
+          if ($LASTEXITCODE -ne 0) {
+            $failures += 'go list for node packages'
+          }
+          foreach ($package in $packages) {
+            Write-Host "::group::$package"
+            $failedTests = @()
+            go test -count=1 -json $package | ForEach-Object {
+              Write-Host $_
+              $event = ConvertFrom-Json -InputObject $_ -ErrorAction SilentlyContinue
+              if ($event.Action -eq 'fail' -and $event.Test) {
+                $failedTests += $event.Test
+              }
+            }
+            $testExit = $LASTEXITCODE
+            Write-Host '::endgroup::'
+            if ($testExit -ne 0) {
+              $tests = $failedTests | Where-Object {
+                # Parent failures are redundant when a subtest failed.
+                $parent = $_
+                -not ($failedTests | Where-Object { $_.StartsWith("$parent/") })
+              }
+              if ($tests) {
+                $failures += $tests | ForEach-Object { "$package $_" }
+              } else {
+                $failures += "$package (build or package failure)"
+              }
+            }
+          }
+
+          if ($failures.Count -gt 0) {
+            $summary = @("### Windows node build and test failures", "") +
+              @($failures | ForEach-Object { ("- " + $_) })
+            $summary | ForEach-Object { Write-Host $_ }
+            $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            exit 1
+          }
+          'Windows node build and tests passed.' >> $env:GITHUB_STEP_SUMMARY

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -158,6 +159,47 @@ func TestBusyHostedSessionGetsAllNewsTogether(t *testing.T) {
 	h.status = claudeIdle
 	h.ticks(2 * time.Minute)
 	h.woken([]string{"First", "Second landed", "Third"})
+}
+
+func TestHostedWakeKeepsWordsPastItsLimit(t *testing.T) {
+	h := newNewsHost(t)
+	h.status = "busy"
+	h.say("say-1", "First part. "+strings.Repeat("界", l3NewsMaxBytes)+" Last part.")
+	h.say("say-2", "Second word.")
+	h.ticks(3 * time.Minute)
+	h.status = claudeIdle
+	h.ticks(30 * time.Second)
+	if len(h.wakes) != 1 || !strings.Contains(h.wakes[0], "First part.") || !strings.Contains(h.wakes[0], "more lines") {
+		t.Fatal("the first wake did not reach the message limit")
+	}
+	first := h.wakes[0]
+	h.wakes = nil
+
+	h.start(h.cfg.StateDir)
+	h.ticks(5 * time.Minute)
+	joined := strings.Join(h.wakes, "\n")
+	if strings.Contains(joined, "First part.") || !strings.Contains(joined, "Last part.") || !strings.Contains(joined, "Second word.") {
+		t.Fatal("the host did not resume the first word and deliver the second after restart")
+	}
+	if got := strings.Count(first+joined, "界"); got != l3NewsMaxBytes {
+		t.Errorf("the first delivery sent %d of %d runes", got, l3NewsMaxBytes)
+	}
+	h.wakes = nil
+	h.ticks(time.Hour)
+	joined = strings.Join(h.wakes, "\n")
+	for _, phrase := range []string{"First part.", "Last part.", "Second word."} {
+		if strings.Count(joined, phrase) != 1 {
+			t.Errorf("the repeat did not deliver %q exactly once", phrase)
+		}
+	}
+	if got := strings.Count(joined, "界"); got != l3NewsMaxBytes {
+		t.Errorf("the repeat delivered %d of %d runes", got, l3NewsMaxBytes)
+	}
+	for _, wake := range h.wakes {
+		if len(wake) > l3NewsMaxBytes || !utf8.ValidString(wake) {
+			t.Errorf("repeat was %d bytes or broke a UTF-8 character", len(wake))
+		}
+	}
 }
 
 func alertLine(item domain.ID, text string) domain.StatusLine {
@@ -538,22 +580,26 @@ func TestNewsMessageLimits(t *testing.T) {
 	for i := range 100 {
 		lines = append(lines, fmt.Sprintf("  line %d.", i))
 	}
-	text, kept := newsMessage(l3NewsHeader, lines)
+	text, kept := newsMessage(l3NewsHeader, lines, "")
 	got := strings.Split(text, "\n")
 	if len(got) != l3NewsMaxLines || kept != 58 || !strings.Contains(got[59], "42 more lines") || got[58] != "  line 57." {
 		t.Fatalf("%d lines, end %q", len(got), got[len(got)-2:])
 	}
-	text, kept = newsMessage(l3NewsHeader, lines[:59])
+	text, kept = newsMessage(l3NewsHeader, lines[:59], "")
 	if got := strings.Split(text, "\n"); len(got) != 60 || kept != 59 || got[59] != "  line 58." {
 		t.Fatalf("59 lines are cut: %q", got[len(got)-1])
 	}
-	long, _ := newsMessage(l3NewsHeader, []string{strings.Repeat("ü", 20_000), "next"})
+	long, _ := newsMessage(l3NewsHeader, []string{strings.Repeat("ü", 20_000), "next"}, "")
 	if len(long) > l3NewsMaxBytes+100 || !strings.Contains(long, "…") {
 		t.Fatalf("long line gives %d bytes", len(long))
 	}
 	secret := "AKIA" + strings.Repeat("A", 16)
-	if text, _ := newsMessage(l3NewsHeader, []string{"key " + secret}); strings.Contains(text, secret) {
+	if text, _ := newsMessage(l3NewsHeader, []string{"key " + secret}, ""); strings.Contains(text, secret) {
 		t.Fatal("the message carries a secret")
+	}
+	text, kept = newsMessage(l3NewsHeader, lines, "\n"+contextPayHintMessage)
+	if strings.Count(text, "\n") != l3NewsMaxLines-1 || kept != 57 || !strings.HasSuffix(text, contextPayHintMessage) {
+		t.Fatal("the wake did not leave a line for the context hint")
 	}
 }
 

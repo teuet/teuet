@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/teuet/teuet/internal/api"
@@ -83,9 +82,7 @@ type demoFileID struct {
 
 func demoFileIDOf(info os.FileInfo) demoFileID {
 	id := demoFileID{mtimeNano: info.ModTime().UnixNano(), size: info.Size()}
-	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
-		id.dev, id.ino = uint64(stat.Dev), uint64(stat.Ino)
-	}
+	id.dev, id.ino = statFileID(info)
 	return id
 }
 
@@ -179,6 +176,9 @@ func (h *demoSwapHandler) maybeSwap() {
 // API Server, gated so every request authenticates as the anonymous viewer (internal/api/auth.go's
 // Config.Demo).
 func demoServe(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, deps watchDeps) error {
+	if err := serverSupported(); err != nil {
+		return err
+	}
 	if err := requireLedgerHome(home); err != nil {
 		return err
 	}

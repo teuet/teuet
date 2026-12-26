@@ -2,6 +2,7 @@ package nodeagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -368,9 +369,7 @@ func TestAutomaticConcurrencyMemoryPoolAndCPUCap(t *testing.T) {
 	})
 }
 
-// TestHeartbeatsContinueWhileRunsActive verifies without wall-clock thresholds that
-// heartbeats keep firing and renewing all active leases while the node is at full load.
-func TestHeartbeatsContinueWhileRunsActive(t *testing.T) {
+func TestLeasesRenewWhileRootScanStalls(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const gib = uint64(1 << 30)
 		started := make(chan domain.ID, 2)
@@ -392,43 +391,140 @@ func TestHeartbeatsContinueWhileRunsActive(t *testing.T) {
 			{Leased: true, Run: &domain.Run{ID: "run-1", DossierID: ptr(domain.ID("d-1")), Role: domain.RunCoordinator, Runtime: "alice", PoolID: "pool-alice", LeaseEpoch: 1}, Brief: "{}"},
 			{Leased: true, Run: &domain.Run{ID: "run-2", DossierID: ptr(domain.ID("d-2")), Role: domain.RunCoordinator, Runtime: "alice", PoolID: "pool-alice", LeaseEpoch: 2}, Brief: "{}"},
 		}}
+		const interval = 10 * time.Second
+		var holdMachine atomic.Bool
+		machineBlocked := make(chan struct{}, 1)
+		releaseMachine := make(chan struct{})
+		machine := func() Machine {
+			if holdMachine.Load() {
+				select {
+				case machineBlocked <- struct{}{}:
+				default:
+				}
+				<-releaseMachine
+			}
+			return Machine{Cores: 2, CPUSet: 2, MemoryTotal: 16 * gib, MemoryAvailable: 12 * gib}
+		}
 		ag := New(Config{
-			NodeID: "node-alice", HeartbeatInterval: 10 * time.Second, PollInterval: time.Second,
+			NodeID: "node-alice", HeartbeatInterval: interval, PollInterval: time.Second,
 			NodeConfig: NodeConfig{Concurrency: 2, Runtimes: []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}}},
-			Machine:    func() Machine { return Machine{Cores: 2, CPUSet: 2, MemoryTotal: 16 * gib, MemoryAvailable: 12 * gib} },
-		}, client, host, nil, nil, nil, fixedClock{baseTime})
+			Machine:    machine,
+		}, client, host, nil, nil, nil, wallClock{}).(*agent)
+		scans := 0
+		releaseScan := make(chan struct{})
+		scanStopped := make(chan struct{})
+		ag.inspectRootUsage = func(ctx context.Context, _ ...string) RootReport {
+			scans++
+			select {
+			case <-releaseScan:
+				return RootReport{Bytes: map[string]int64{"runs": 5}}
+			case <-ctx.Done():
+				close(scanStopped)
+				return RootReport{}
+			}
+		}
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- ag.Run(ctx, ctx) }()
+		claimCtx, stopClaim := context.WithCancel(ctx)
+		defer stopClaim()
+		done := make(chan struct{})
+		var runErr error
+		go func() {
+			defer close(done)
+			runErr = ag.Run(claimCtx, ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
 
 		<-started
 		<-started
 		synctest.Wait()
+		if scans != 1 {
+			t.Fatalf("started %d scans, want one", scans)
+		}
 
-		// Advance fake time by three heartbeat intervals while both runs occupy the node.
-		time.Sleep(35 * time.Second)
-		synctest.Wait()
-
-		client.mu.Lock()
-		renewedBoth := 0
-		for _, hb := range client.heartbeats {
-			if len(hb.Leases) == 2 {
-				renewedBoth++
+		// Model the ledger deadline using the last successful heartbeat before each expiry.
+		checkRenewals := func(after time.Time, wantRoots bool) {
+			t.Helper()
+			expiry := after.Add(dispatch.LeaseTTL)
+			count := 0
+			for _, hb := range client.heartbeats {
+				if !hb.NodeNow.After(after) {
+					continue
+				}
+				if !hb.NodeNow.Before(expiry) || len(hb.Leases) != 2 ||
+					hb.Leases[0].RunID != "run-1" || hb.Leases[0].LeaseEpoch != 1 ||
+					hb.Leases[1].RunID != "run-2" || hb.Leases[1].LeaseEpoch != 2 {
+					t.Fatalf("missed renewal before %s: %+v", expiry, hb)
+				}
+				expiry = hb.NodeNow.Add(dispatch.LeaseTTL)
+				count++
+				if wantRoots {
+					if roots, ok := hb.Roots.(*RootReport); !ok || roots.Bytes["runs"] != 5 {
+						t.Fatalf("last finished report = %+v", hb.Roots)
+					}
+				} else if hb.Roots != nil {
+					t.Fatalf("reported an unfinished measurement: %+v", hb.Roots)
+				}
+			}
+			if want := int(time.Since(after) / interval); count != want || !time.Now().Before(expiry) {
+				t.Fatalf("renewed both runs %d times, want %d by %s", count, want, expiry)
 			}
 		}
-		client.mu.Unlock()
-		if renewedBoth < 3 {
-			t.Fatalf("heartbeats renewing both active leases = %d, want at least 3", renewedBoth)
+
+		before := time.Now()
+		time.Sleep(rootReportInterval + 3*interval)
+		synctest.Wait()
+		checkRenewals(before, false)
+		body, err := json.Marshal(client.lastHeartbeat())
+		if err != nil || strings.Contains(string(body), `"roots"`) {
+			t.Fatalf("initial heartbeat should omit roots: %s (%v)", body, err)
+		}
+		if scans != 1 {
+			t.Fatalf("started %d scans while the first was blocked", scans)
 		}
 
-		close(release)
-		cancel()
+		// Finish the first scan and let the second block. The first result stays visible.
+		close(releaseScan)
 		synctest.Wait()
-		if err := <-done; err != nil {
-			t.Fatalf("Run = %v", err)
+		releaseScan = nil
+		holdMachine.Store(true)
+		defer func() {
+			if holdMachine.Load() {
+				close(releaseMachine)
+			}
+		}()
+		before = time.Now()
+		time.Sleep(rootReportInterval + 3*interval)
+		synctest.Wait()
+		checkRenewals(before, true)
+		if len(machineBlocked) == 0 {
+			t.Fatal("the lease poller did not reach the blocked machine sample")
+		}
+		if scans != 2 {
+			t.Fatalf("started %d scans, want one refresh", scans)
+		}
+
+		stopClaim()
+		synctest.Wait()
+		select {
+		case <-scanStopped:
+		default:
+			t.Fatal("scan still running while the node drains")
+		}
+		holdMachine.Store(false)
+		close(releaseMachine)
+		close(release)
+		<-done
+		if runErr != nil {
+			t.Fatalf("Run = %v", runErr)
+		}
+		if got := len(client.receipts); got != 2 {
+			t.Fatalf("finished %d runs, want two", got)
 		}
 	})
 }

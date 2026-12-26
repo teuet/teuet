@@ -8,7 +8,7 @@ import { cached } from "./swr.js";
 import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
-import { el, oneLine, principal, renderInlineCode, askRoutingText } from "./components.js";
+import { el, oneLine, principal, renderInlineCode, askRoutingText, mergeWaitText, mergeWaitDetail } from "./components.js";
 import { t } from "./i18n.js";
 import { fmtDurationSec, fmtRelative, fmtUSD, shortHash } from "./format.js";
 import { actionBar } from "./action-bar.js";
@@ -154,24 +154,30 @@ function latestSideEffect(effects) {
   });
 }
 
-// stageFailureReason names why a stage that ran failed, from the run the kernel already attributes to it
-// (K4): a technical failure (the auditor crashed) must say so, never read as if the stage simply found nothing
-// or gave no decision (goal item 3: "a failed stage states its reason"). Verify, merge and work already state
-// their own failure in their own case below (probe counts, the rejected side effect, a failed run); only
-// audit's and review's case logic reads identically whether the stage ran clean or crashed, so only those two
-// read this instead.
 const STAGE_ROLE = { audit: "auditor", review: "reviewer" };
-function stageFailureReason(view, stage) {
-  const role = STAGE_ROLE[stage];
-  const runs = role ? (view?.runs || []).filter((r) => r.role === role) : [];
-  const run = runs[runs.length - 1];
-  const reason = run?.error_message || run?.outcome;
+function stageFailureReason(view, step) {
+  const stage = step.stage;
+  const runs = view.runs || [];
+  let reason;
+  if (stage === "merge") {
+    const run = runs.find((r) => r.id === step.run_id);
+    const effect = latestSideEffect((view.side_effects || []).filter((e) => e.run_id === step.run_id));
+    reason = run?.error_message || effect?.reason || run?.error_class;
+  } else {
+    const run = runs.filter((r) => r.role === STAGE_ROLE[stage]).at(-1);
+    reason = run?.error_message || run?.outcome;
+  }
   return reason ? t("detail.failed.reason", { reason: oneLine(String(reason), 100) }) : t("detail.failed.unknown");
 }
 
 function summaryText(view, stage, cell) {
   const d = view?.dossier;
   if (!d) return "";
+  if (stage === "merge") {
+    const title = cell?.headline?.merge_wait;
+    const wait = title != null ? mergeWaitText(title) : mergeWaitDetail(view.wait);
+    if (wait) return wait;
+  }
   const step = (cell?.pipeline || []).find((p) => p.stage === stage);
   const status = step?.status || "pending";
   if (status === "skipped") return step.skip_reason ? t(`detail.skip.${step.skip_reason}`) : word(status);
@@ -181,7 +187,7 @@ function summaryText(view, stage, cell) {
   // A stage the pipeline has not reached yet carries no result to report; a stage whose run failed states why
   // it failed, not whatever zero-evidence phrasing its own case below would otherwise print (goal item 3).
   if (status === "pending") return t("detail.notReached") + why;
-  if (status === "failed" && stage in STAGE_ROLE && !step?.review_decision) return stageFailureReason(view, stage) + why;
+  if (status === "failed" && (stage === "merge" || stage in STAGE_ROLE) && !step?.review_decision) return stageFailureReason(view, step) + why;
   const last = (list) => list[list.length - 1];
   switch (stage) {
     case "work": {

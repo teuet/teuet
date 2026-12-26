@@ -46,6 +46,7 @@ func TestBuildKernelConfigProposerCheckInterval(t *testing.T) {
 }
 
 func startTestWatcher(t *testing.T, home string, s *operator, ticks <-chan time.Time) func() {
+	requireTestServer(t)
 	t.Helper()
 	lock, err := acquireWriter(home)
 	if err != nil {
@@ -208,6 +209,7 @@ func receive[T any](t *testing.T, c <-chan T) T {
 }
 
 func TestWatch(t *testing.T) {
+	requireTestServer(t)
 	home := t.TempDir()
 	k := &scanKernel{
 		repos:   []domain.Repository{{ID: "repo-old", Root: "/fixture/old", Rev: 4, RefTips: []domain.GitTip{{Ref: "HEAD", OID: "checkpoint"}}}},
@@ -522,6 +524,7 @@ func TestIdleCycleWritesNoEventsAndStaysFresh(t *testing.T) {
 }
 
 func TestAnnounceWatch(t *testing.T) {
+	requireTestServer(t)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

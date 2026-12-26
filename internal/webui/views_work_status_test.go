@@ -17,6 +17,7 @@ func TestWorkStripShowsStatusLines(t *testing.T) {
 	view := workBoard([]wObj{{title: "Objective", krs: []wKR{{title: "KR", items: []wItem{
 		{state: domain.DossierDelivered, title: "Import"}, {state: domain.DossierRunning, title: "Search"},
 		{state: domain.DossierRunning, title: "Index"}, {state: domain.DossierRunning, title: "Login"}, {state: domain.DossierOpen, title: "Logout"},
+		{state: domain.DossierDelivered, title: "Export"},
 	}}}}})
 	rows := view.Lanes[0].KeyResults[0].Rows
 	line := func(group domain.StatusGroup, i int, why, next string) domain.StatusLine {
@@ -25,46 +26,52 @@ func TestWorkStripShowsStatusLines(t *testing.T) {
 	decide := line(domain.StatusNeedsYou, 0, "decision", "approve")
 	fleet := domain.StatusLine{Group: domain.StatusNeedsYou, Ref: "ask-1", Title: "Is the fleet ready?", Why: "ask", Next: "answer", OwnerReason: "The supervisor is absent.", Since: view.AsOf.Add(-time.Hour)}
 	failed := line(domain.StatusStopped, 1, "failed", "decide")
-	failed.Stage, failed.Reason = domain.StageVerify, "suite: TestAlice: "+strings.Repeat("a_test.go:12: got 1, want 2 ", 9)
+	failed.Stage, failed.Reason = domain.StageMerge, "git could not update the target: "+strings.Repeat("a_test.go:12: got 1, want 2 ", 9)
 	missing := line(domain.StatusStopped, 2, "failed", "coordinate")
 	missing.Stage, missing.Reason, missing.ReasonUnavailable = domain.StageVerify, "suite", "evidence_unavailable"
 	running := line(domain.StatusRunning, 3, "running", "verify")
 	running.Stage = domain.StageWork
 	waiting := line(domain.StatusWaiting, 4, "waiting", "start")
 	waiting.WaitingOn, waiting.WaitsFor = domain.WaitDeps, []domain.StatusBlocker{{Title: "Login", State: domain.DossierRunning}}
+	mergeWait := line(domain.StatusWaiting, 5, "waiting", "merge")
+	mergeWait.Detail = &domain.WaitDetail{Ref: rows[3].DossierID, Token: "merge_busy:" + string(rows[3].DossierID) + ":repo-1"}
+	mergeWait.WaitsFor = waiting.WaitsFor
+	rows[5].Headline = domain.CellHeadline{Stage: domain.StageMerge, Status: domain.PipelinePending, MergeWait: new("Login")}
 	quota := domain.StatusLine{Group: domain.StatusQuota, Ref: "pool-1", Title: "codex", Why: "quota_left", Left: "40%", Since: view.AsOf}
-	view.Status = []domain.StatusLine{decide, fleet, failed, missing, running, waiting, quota}
+	view.Status = []domain.StatusLine{decide, fleet, failed, missing, running, waiting, mergeWait, quota}
 
-	h := newWorkShell(t, view)
+	h := newWorkShellWith(t, view, false)
 	page, cancel := workBrowser(t)
 	defer cancel()
 	setViewport(t, page, 1280, 900, false)
 	page.Navigate(t, h.srv.URL+"/#/work")
-	page.Wait(t, `document.querySelectorAll(".now-row").length === 7`)
+	page.Wait(t, `document.querySelectorAll(".now-row").length === 8`)
 	reason := strings.TrimSpace(failed.Reason)
 	for lang, want := range map[string]string{
 		"en": `Needs you · 2
 Import|Decision · 3h ago|Next: approve or reject
 Is the fleet ready?|Question · 1h ago|The supervisor is absent. · Next: answer it
 Stopped · 2
-Search|Failed · Verify · 3h ago|` + reason + ` · Next: decide how it goes on
+Search|Failed · Merge · 3h ago|` + reason + ` · Next: decide how it goes on
 Index|Failed · Verify · 3h ago|suite · the evidence cannot be read · Next: the coordinator decides
 Running · 1
 Login|Running · Build · 3h ago|Next: Verify
-Waiting · 1
+Waiting · 2
 Logout|Waiting · 3h ago|Waits for “Login” (Running) · Next: starts by itself
+Export|Waiting · 3h ago|Waits for “Login” to finish merging · Next: Merge
 Quota · 1
 codex|40% left · just now|`,
 		"zh": `等你 · 2
 Import|待决策 · 3h ago|下一步：批准或驳回
 Is the fleet ready?|提问 · 1h ago|主管当前不在线。 · 下一步：回答
 已停下 · 2
-Search|失败 · 验证 · 3h ago|` + reason + ` · 下一步：决定如何继续
+Search|失败 · 合并 · 3h ago|` + reason + ` · 下一步：决定如何继续
 Index|失败 · 验证 · 3h ago|suite · 无法读取证据 · 下一步：由协调者决定
 进行中 · 1
 Login|运行中 · 构建 · 3h ago|下一步：验证
-等待中 · 1
+等待中 · 2
 Logout|等待中 · 3h ago|等待 “Login”（进行中） · 下一步：自动开始
+Export|等待中 · 3h ago|等待 “Login” 完成合并 · 下一步：合并
 配额 · 1
 codex|剩余 40% · just now|`,
 	} {
@@ -74,12 +81,32 @@ codex|剩余 40% · just now|`,
 			page.Eval(t, fmt.Sprintf(`localStorage.setItem("teuet.lang", %q)`, lang))
 			page.Navigate(t, "about:blank")
 			page.Navigate(t, h.srv.URL+"/#/work")
-			page.Wait(t, `document.querySelectorAll(".now-row").length === 7`)
+			page.Wait(t, `document.querySelectorAll(".now-row").length === 8`)
 			page.AssertClean(t)
 			if got := page.EvalString(t, `[...document.querySelectorAll(".now-group")].flatMap((g) => [g.querySelector("summary").textContent,
 				...[...g.querySelectorAll(".now-row")].map((r) => [".now-title", ".now-phrase", ".now-detail"].map((s) => r.querySelector(s).textContent.replace(/\s+/g, " ").trim()).join("|"))]).join("\n")`); got != want {
 				t.Errorf("%s: strip =\n%s\nwant\n%s", name, got, want)
 			}
+			wantWait := map[string]string{"en": "Waits for “Login” to finish merging", "zh": "等待 “Login” 完成合并"}[lang]
+			if got := page.EvalString(t, fmt.Sprintf(`document.querySelector('[data-key="w:%s"] .w-phrase').textContent`, mergeWait.DossierID)); got != wantWait {
+				t.Errorf("%s: merge row phrase = %q, want %q", name, got, wantWait)
+			}
+			page.Eval(t, fmt.Sprintf(`import(%q).then(({stageSummary}) => {
+				const cell = { pipeline: [{ stage: "merge", status: "failed", run_id: "merge-run" }] };
+				const view = { dossier: {}, runs: [{ id: "merge-run", error_message: "target update refused" }] };
+				window.mergeFailure = stageSummary(view, "merge", cell).textContent;
+				cell.headline = { merge_wait: "Login" };
+				window.mergeWait = stageSummary(view, "merge", cell).textContent;
+			})`, bundledModuleURL("/lib/item-detail.js")))
+			page.Wait(t, `typeof window.mergeFailure === "string"`)
+			if got := page.EvalString(t, `window.mergeWait`); got != wantWait {
+				t.Errorf("%s: waiting merge detail = %q, want %q", name, got, wantWait)
+			}
+			wantFailure := map[string]string{"en": "Failed: target update refused", "zh": "失败：target update refused"}[lang]
+			if got := page.EvalString(t, `window.mergeFailure`); got != wantFailure {
+				t.Errorf("%s: merge detail = %q, want %q", name, got, wantFailure)
+			}
+
 			if got := page.EvalString(t, `[...document.querySelectorAll(".now-group[open]")].map((g) => g.dataset.group).join()`); got != "needs_you,stopped,running" {
 				t.Errorf("%s: open groups = %s", name, got)
 			}
@@ -99,7 +126,7 @@ codex|剩余 40% · just now|`,
 	}
 
 	page.Eval(t, `document.querySelector('.now-group[data-group="stopped"] .now-row').click()`)
-	page.Wait(t, `location.hash === "#/work/`+failed.Handle+`?stage=verify"`)
+	page.Wait(t, `location.hash === "#/work/`+failed.Handle+`?stage=merge"`)
 	page.Eval(t, `document.querySelector('.now-row[data-key="now:ask-1"]').click()`)
 	page.Wait(t, `location.hash.includes("ask=ask-1")`)
 }

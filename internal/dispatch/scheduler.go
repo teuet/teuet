@@ -905,7 +905,7 @@ queue:
 				for _, target := range d.RepoTargets {
 					if owner := merging[target.RepoID]; owner != "" {
 						if waits != nil {
-							waits[run.ID] = domain.DossierWait{WaitingOn: domain.WaitNone, Detail: &domain.WaitDetail{Ref: owner, Token: fmt.Sprintf("merge_busy:%s:%s", owner, target.RepoID)}}
+							waits[run.ID] = domain.DossierWait{WaitingOn: domain.WaitNone, Detail: &domain.WaitDetail{Ref: owner, Token: fmt.Sprintf("%s%s:%s", domain.MergeBusyPrefix, owner, target.RepoID)}}
 						}
 						continue queue
 					}

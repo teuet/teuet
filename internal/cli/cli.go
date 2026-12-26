@@ -221,6 +221,9 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 			if err := p.parse(args[1:]); err != nil {
 				return optionResult(err, stdout, stderr)
 			}
+			if err := serverSupported(); err != nil {
+				return printError(stderr, err, 1)
+			}
 			if err := validateOwner(domain.ID(*owner)); err != nil {
 				return printError(stderr, err, 2)
 			}
@@ -232,6 +235,9 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 			cfg, err := parseWatchArgs(args[0], args[1:])
 			if err != nil {
 				return optionResult(err, stdout, stderr)
+			}
+			if err := serverSupported(); err != nil {
+				return printError(stderr, err, 1)
 			}
 			run = func(home string) error {
 				if cfg.demo {

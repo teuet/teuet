@@ -910,8 +910,7 @@ func checkRuleCap(rules []domain.GlobalRule) error {
 	return nil
 }
 
-// keepPersonRules returns the payload a rollback restores: target with the rules of persons as they
-// stand in active, because only the person takes back their own rule.
+// keepPersonRules restores the target with the current rules of persons and their checks.
 func keepPersonRules(active, target domain.GenomeVersion) (string, error) {
 	_, current, err := decodePolicyPack(active, nil)
 	if err != nil {
@@ -922,8 +921,23 @@ func keepPersonRules(active, target domain.GenomeVersion) (string, error) {
 		return "", err
 	}
 	ofPerson := func(r domain.GlobalRule) bool { return r.Person() != "" }
-	if !slices.ContainsFunc(slices.Concat(current.GlobalRules, next.GlobalRules), ofPerson) {
+	rules := slices.Concat(current.GlobalRules, next.GlobalRules)
+	if !slices.ContainsFunc(rules, ofPerson) {
 		return target.PayloadJSON, nil
+	}
+	personCheck := func(v domain.VerifierScript, rules []domain.GlobalRule) bool {
+		return v.RuleID != nil && slices.ContainsFunc(rules, func(r domain.GlobalRule) bool {
+			return r.ID == *v.RuleID && ofPerson(r)
+		})
+	}
+	next.VerifierScripts = slices.DeleteFunc(next.VerifierScripts, func(v domain.VerifierScript) bool {
+		return personCheck(v, rules)
+	})
+	verifierID := func(v domain.VerifierScript) domain.ID { return v.ID }
+	for _, v := range current.VerifierScripts {
+		if personCheck(v, current.GlobalRules) {
+			next.VerifierScripts = upsertByID(next.VerifierScripts, v, verifierID)
+		}
 	}
 	next.GlobalRules = slices.DeleteFunc(next.GlobalRules, ofPerson)
 	for _, r := range current.GlobalRules {

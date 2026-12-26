@@ -38,6 +38,7 @@ var demoWriteRoutes = []string{
 // view route, the SSE stream, and a POST to every write route above, then asserts the ledger
 // file's bytes never changed and every write attempt was refused.
 func TestDemoModeNeverWritesTheLedger(t *testing.T) {
+	requireTestServer(t)
 	home := t.TempDir()
 	if err := initialize(t.Context(), home, testActor.ID, store.OpenSQLite); err != nil {
 		t.Fatal(err)

@@ -171,27 +171,24 @@ type FindingDraft struct {
 // or requirement traceability, not a behavior or requirement gap (SPEC §5.3, §5.5).
 const ReportFormatReasonCode = "approach_report_format"
 
-// approachReportFormatPattern matches a draft's scope or recommended action naming the
-// delivery's own "Approach:" close-out presentation (format, missing Changed/Decision/
-// Evidence/Risk lines) or its requirement-to-test traceability, rather than a behavior or
-// requirement gap in the work itself. This is the single largest source of false-positive P2
-// intent_deviation findings: an L3 script auto-acknowledges every one of them on sight, so they
-// carry no owner decision and only erode precision (SPEC §5.5).
-var approachReportFormatPattern = regexp.MustCompile(
-	`(?i)approach[- ]report|approach:? section|close-?out (?:format|line|section)|` +
-		`requirement[- ]traceab|traceability|numbered requirement|requirement[- ]mapping`)
+const approachReportSection = `approach[- ]report(?: format)?|approach:? (?:close-?out )?section|close-?out (?:format|line|section)`
+const requirementTraceability = `requirement[- ](?:traceability|mapping)`
 
-// IsApproachReportFormatDraft reports whether draft is report-format/traceability noise about
-// the delivery's own "Approach:" close-out rather than a behavior or requirement gap in the
-// work (SPEC §5.3, §5.5): a P2 intent_deviation draft whose scope or recommended action names
-// the approach-report format or requirement traceability, and nothing else. SubmitFindings
-// routes these to an audit note instead of a finding. This is a plain deterministic text match
-// over the auditor's own draft text, never a model call (K2).
+var approachReportFormatScope = regexp.MustCompile(`(?i)^(?:` + approachReportSection + `|` + requirementTraceability + `)\.?$`)
+var approachReportFormatAction = regexp.MustCompile(`(?i)^(?:` +
+	`(?:fix|correct|update|reformat) (?:the )?(?:` + approachReportSection + `|` + requirementTraceability + `)|` +
+	`(?:add|restore|include) (?:a |the )?(?:missing )?(?:changed|decision|evidence|risk) line (?:to|in) (?:the )?(?:` + approachReportSection + `)|` +
+	`(?:map|link) (?:each change|(?:the )?changes) (?:back )?to (?:its |the )?numbered requirements?(?: for traceability)?` +
+	`)\.?$`)
+
+// IsApproachReportFormatDraft requires both fields to describe only report format or
+// requirement traceability (SPEC §5.3). Ambiguous or mixed drafts follow the finding path.
 func IsApproachReportFormatDraft(d FindingDraft) bool {
 	if d.Category != domain.AuditIntentDeviation || d.Severity != domain.SeverityP2 {
 		return false
 	}
-	return approachReportFormatPattern.MatchString(d.Scope) || approachReportFormatPattern.MatchString(d.RecommendedAction)
+	return approachReportFormatScope.MatchString(strings.TrimSpace(d.Scope)) &&
+		approachReportFormatAction.MatchString(strings.TrimSpace(d.RecommendedAction))
 }
 
 // FindingDecision updates a finding through acknowledged, acted, or dismissed (SPEC §5.3).

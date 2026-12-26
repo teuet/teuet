@@ -47,6 +47,8 @@ export const messages = {
   "wait.waitingFor": { en: "Waiting for {what}", zh: "等待{what}" },
   "wait.limit": { en: "Limit of {max} on {scope} set by {by}", zh: "{by} 为 {scope} 设置的上限为 {max}" },
   "wait.otherVendor": { en: "Waiting for a reviewer of another vendor than {vendor}", zh: "等待 {vendor} 以外厂商的审阅者" },
+  "wait.mergeBusy.item": { en: "Waits for “{title}” to finish merging", zh: "等待 “{title}” 完成合并" },
+  "wait.mergeBusy": { en: "Waits for the preceding merge to finish", zh: "等待前一项完成合并" },
   "wait.detail.review": { en: "Delivered; being reviewed", zh: "已交付，审核中" },
   "wait.detail.human": { en: "Waiting for a decision ({token})", zh: "等待决策（{token}）" },
   "wait.detail.deps": { en: "Waiting for a dependency ({token})", zh: "等待依赖（{token}）" },
