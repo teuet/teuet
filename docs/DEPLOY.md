@@ -337,10 +337,12 @@ When upgrading from a release with a shared service name, use the previous
 binary to uninstall that service before installing the profile's service.
 
 A plain restart or stop of the service drains the node first: it takes no new
-work and finishes the runs and checks it has started. This can take up to 75
-minutes, and no new process takes work in the meantime. Checks not yet started
-stay queued for other nodes. `systemctl --user restart` and a
-repeated `teuet node service install` on Linux wait until the drain is over.
+work and finishes the runs and checks it has started. A drain waits up to the
+run wall limit (2 hours by default, or the longest per-run wall cap in flight
+when higher) plus 5 minutes to end, deliver, and report, and no new process
+takes work in the meantime. Checks not yet started stay queued for other nodes.
+`systemctl --user restart` and a repeated `teuet node service install` on Linux
+wait until the drain is over.
 
 A second signal ends the node at once and cancels its runs:
 
@@ -349,10 +351,11 @@ systemctl --user kill <unit>                      # Linux
 launchctl kill SIGTERM gui/$(id -u)/<label>      # macOS
 ```
 
-The service definition gives the node 80 minutes to stop before the service
-manager kills it. Run `teuet node service install` once after upgrading from
-0.3.0 or earlier to write this limit; older definitions have none and use the
-much shorter default of the service manager.
+The service definition sets its stop limit to the default drain limit plus
+5 minutes (130 minutes under the 2-hour default run limit) before the service
+manager kills the node. If a service was installed earlier with the old
+80-minute limit (or none, from 0.3.0 or earlier), run `teuet node service install`
+once after upgrading to rewrite the service definition with the new stop limit.
 
 ### How a node lands a merge
 

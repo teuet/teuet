@@ -43,9 +43,17 @@ const (
 	defaultPollInterval      = 1 * time.Second
 )
 
-// DefaultDrainTimeout is how long a draining node waits for its runs. It is longer than the
-// longest worker run measured (70 minutes), so a version change does not cut work.
-const DefaultDrainTimeout = 75 * time.Minute
+// DefaultRunWall bounds one run when the dossier sets no wall cap, so a wedged
+// run cannot hold its lease (and be heartbeated) forever.
+const DefaultRunWall = 2 * time.Hour
+
+// drainGrace is the margin past a run's wall limit for it to end, deliver, and
+// report its receipt before a draining node cancels it.
+const drainGrace = 5 * time.Minute
+
+// DefaultDrainTimeout is how long a draining node waits for runs under the default
+// wall limit: one run limit plus margin to end, deliver, and report.
+const DefaultDrainTimeout = DefaultRunWall + drainGrace
 
 // defaultRequalifyBackoff is the fallback retry delay for a runtime that failed
 // startup qualification and has no pool circuit retry_at to schedule against
@@ -77,10 +85,8 @@ var probeTimeout = 2 * time.Minute
 // shorten it.
 var probeReportTimeout = 30 * time.Second
 
-// defaultRunWall bounds one runtime run when the dossier sets no wall cap, so a
-// wedged run cannot hold its lease (and be heartbeated) forever. It is a var so
-// tests can shorten it; there is no runtime knob.
-var defaultRunWall = 2 * time.Hour
+// defaultRunWall is DefaultRunWall; a var so tests can shorten it without a runtime knob.
+var defaultRunWall = DefaultRunWall
 
 // runSilentLimit bounds inactivity after a worker has reported Progress (SPEC §8.3).
 // A var so tests can shorten it; there is no runtime knob.
@@ -161,6 +167,7 @@ type agent struct {
 	probeSync  chan struct{}
 
 	draining       atomic.Bool
+	drainUpdate    chan struct{}
 	upgradePending atomic.Bool
 
 	// Dynamic worker and verifier concurrency limits, guarded by mu (SPEC §4, §9.3).
@@ -247,9 +254,6 @@ func New(
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = defaultPollInterval
 	}
-	if cfg.DrainTimeout <= 0 {
-		cfg.DrainTimeout = DefaultDrainTimeout
-	}
 	if cfg.UpgradeCheckInterval <= 0 {
 		cfg.UpgradeCheckInterval = defaultUpgradeCheckInterval
 	}
@@ -287,6 +291,7 @@ func New(
 		failed:             failed,
 		concurrency:        cfg.Concurrency,
 		verifierConfigured: cfg.VerifierConcurrency,
+		drainUpdate:        make(chan struct{}, 1),
 		workReady:          make(chan struct{}, 1),
 		pools:              make(map[domain.ID]domain.PoolSnapshot),
 		probeSync:          make(chan struct{}, 1),
@@ -1278,6 +1283,7 @@ var errRunEnded = errors.New("run ended in the ledger")
 type activeRuntime struct {
 	stop context.CancelCauseFunc
 	done chan struct{}
+	wall time.Duration
 }
 
 // runLeasedRun executes one already-leased run to a receipt. ctx bounds the run
@@ -1285,13 +1291,19 @@ type activeRuntime struct {
 // aborts a run in progress.
 func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) (kernel.RunReceipt, error) {
 	runCtx, stop := context.WithCancelCause(ctx)
-	active := activeRuntime{stop: stop, done: make(chan struct{})}
+	active := activeRuntime{stop: stop, done: make(chan struct{}), wall: runWallLimit(run, pull)}
 	a.mu.Lock()
 	if a.activeRuntimes == nil {
 		a.activeRuntimes = make(map[domain.ID]activeRuntime)
 	}
 	a.activeRuntimes[run.ID] = active
 	a.mu.Unlock()
+	if a.drainUpdate != nil {
+		select {
+		case a.drainUpdate <- struct{}{}:
+		default:
+		}
+	}
 	defer a.trackLease(run)()
 
 	stopHB := a.maybeStartRunHeartbeat(ctx)
@@ -1358,6 +1370,29 @@ func runWall(limit *time.Duration) time.Duration {
 		return *limit
 	}
 	return defaultRunWall
+}
+
+func runWallLimit(run domain.Run, pull kernel.PullLeaseResult) time.Duration {
+	wall := runWall(pull.WallCap)
+	if run.Role == domain.RunWorker && !pull.DesignRun && len(pull.PathClaims) > 1 {
+		return wall * time.Duration(len(pull.PathClaims))
+	}
+	return wall
+}
+
+func (a *agent) drainWait() time.Duration {
+	if a.cfg.DrainTimeout > 0 {
+		return a.cfg.DrainTimeout
+	}
+	wall := defaultRunWall
+	a.mu.Lock()
+	for _, active := range a.activeRuntimes {
+		if active.wall > wall {
+			wall = active.wall
+		}
+	}
+	a.mu.Unlock()
+	return wall + drainGrace
 }
 
 // executeRun does the work of a run of any role in a temporary directory of its own. When it
@@ -4322,12 +4357,34 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 			return
 		}
 		a.draining.Store(true)
-		timer := time.NewTimer(a.cfg.DrainTimeout)
+		started := time.Now()
+		wait := a.drainWait()
+		timer := time.NewTimer(wait)
 		defer timer.Stop()
-		select {
-		case <-timer.C:
-			cancelRun()
-		case <-runCtx.Done():
+		for {
+			select {
+			case <-timer.C:
+				cancelRun()
+				return
+			case <-a.drainUpdate:
+				if next := a.drainWait(); next > wait {
+					wait = next
+					remaining := wait - time.Since(started)
+					if remaining <= 0 {
+						cancelRun()
+						return
+					}
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					timer.Reset(remaining)
+				}
+			case <-runCtx.Done():
+				return
+			}
 		}
 	}()
 

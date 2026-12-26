@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/nodeagent"
 )
 
 // TestNodeServiceRendersSystemdUnit covers `teuet node service install` on Linux
@@ -27,6 +29,14 @@ func TestNodeServiceRendersSystemdUnit(t *testing.T) {
 	}
 	unit := renderSystemdUnit(spec)
 
+	if nodeagent.DefaultDrainTimeout <= nodeagent.DefaultRunWall {
+		t.Fatalf("DefaultDrainTimeout (%v) must exceed DefaultRunWall (%v)", nodeagent.DefaultDrainTimeout, nodeagent.DefaultRunWall)
+	}
+	if serviceStopTimeout <= nodeagent.DefaultDrainTimeout {
+		t.Fatalf("serviceStopTimeout (%v) must exceed DefaultDrainTimeout (%v)", serviceStopTimeout, nodeagent.DefaultDrainTimeout)
+	}
+	wantStop := fmt.Sprintf("TimeoutStopSec=%d\n", int(serviceStopTimeout.Seconds()))
+
 	for _, want := range []string{
 		"[Unit]",
 		"[Service]",
@@ -35,7 +45,7 @@ func TestNodeServiceRendersSystemdUnit(t *testing.T) {
 		`Environment="PATH=/usr/bin:/opt/bin"`,
 		"Restart=on-failure",
 		"KillMode=mixed\n",
-		"TimeoutStopSec=4800\n", // the 75-minute drain limit and 5 minutes to report
+		wantStop,
 		"WantedBy=default.target",
 	} {
 		if !containsLine(unit, want) {
@@ -81,7 +91,7 @@ func TestNodeServiceRendersLaunchdPlist(t *testing.T) {
 		"<string>/usr/bin:/opt/bin</string>",
 		"<key>RunAtLoad</key>",
 		"<key>KeepAlive</key>",
-		"<key>ExitTimeOut</key>\n\t<integer>4800</integer>\n",
+		fmt.Sprintf("<key>ExitTimeOut</key>\n\t<integer>%d</integer>\n", int(serviceStopTimeout.Seconds())),
 	} {
 		if !containsLine(plist, want) {
 			t.Errorf("rendered launchd plist missing %q; got:\n%s", want, plist)

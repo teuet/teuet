@@ -286,7 +286,9 @@ type Config struct {
 	PollInterval      time.Duration
 	// DrainTimeout bounds how long Run waits, once claimCtx is cancelled, for
 	// in-flight runs to finish on their own before cancelling them too (the
-	// lease_lost path). Values at or below zero use DefaultDrainTimeout.
+	// lease_lost path). Values at or below zero derive the wait from the active
+	// runs' wall limits (at least DefaultRunWall) plus margin to end, deliver,
+	// and report (DefaultDrainTimeout under the default wall limit).
 	DrainTimeout time.Duration
 	// StateDir holds the node-local 0600 adapter process registry (SPEC §9.11): one
 	// row per run currently executing through an adapter, so a node restarted after a
@@ -345,7 +347,7 @@ type Agent interface {
 	// cancelled (SIGTERM/SIGINT), the node drains: it stops claiming new leases
 	// immediately but keeps heartbeating and lets runs already leased finish and
 	// report normally. A run is cancelled, exactly as today (lease_lost), only once
-	// runCtx itself is cancelled or Config.DrainTimeout elapses. Run returns nil once
+	// runCtx itself is cancelled or the drain limit elapses. Run returns nil once
 	// draining is complete (SPEC §8.1, §8.3).
 	Run(claimCtx, runCtx context.Context) error
 	// Draining reports whether the node has entered the drain state above.

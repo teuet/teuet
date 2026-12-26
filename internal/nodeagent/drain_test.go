@@ -590,3 +590,184 @@ func TestDrainKeepsTheLeaseOfAPullOnItsWay(t *testing.T) {
 		t.Fatalf("receipts = %+v, want one for the granted lease", client.receipts)
 	}
 }
+
+// TestDrainWaitsForRunWithinWallLimit verifies that a run with 100 minutes left until the
+// default 2-hour wall limit finishes and delivers after drain begins, and that a run with
+// a longer per-run WallCap is also allowed to finish (SPEC §8.1).
+func TestDrainWaitsForRunWithinWallLimit(t *testing.T) {
+	cases := []struct {
+		name           string
+		wallCap        *time.Duration
+		beforeDrain    time.Duration
+		afterDrainWait time.Duration
+		drainOnPull    bool
+	}{
+		{
+			name:           "default wall with 100m left",
+			beforeDrain:    20 * time.Minute,
+			afterDrainWait: 99 * time.Minute,
+		},
+		{
+			name:           "custom wall longer than default",
+			wallCap:        ptr(3 * time.Hour),
+			beforeDrain:    10 * time.Minute,
+			afterDrainWait: 2*time.Hour + 30*time.Minute,
+		},
+		{
+			name:           "custom wall leased as drain begins",
+			wallCap:        ptr(3 * time.Hour),
+			afterDrainWait: 2*time.Hour + 30*time.Minute,
+			drainOnPull:    true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wtDir := t.TempDir()
+			casDir := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				run := domain.Run{
+					ID: "run-1", DossierID: ptr(domain.ID("dossier-1")),
+					Role: domain.RunWorker, Runtime: "fake", LeaseEpoch: 1,
+				}
+				baseClient := &fakeKernelClient{
+					pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, WallCap: tc.wallCap}},
+				}
+				claimCtx, drain := context.WithCancel(t.Context())
+				defer drain()
+				var client KernelClient = baseClient
+				if tc.drainOnPull {
+					client = drainDuringPull{baseClient, drain}
+				}
+				started := make(chan struct{})
+				release := make(chan struct{})
+				rt := &fakeRuntime{startHandler: func(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+					close(started)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+					if err := os.WriteFile(filepath.Join(req.CWD, "output", "result.txt"), []byte("delivered\n"), 0o600); err != nil {
+						return err
+					}
+					return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+				}}
+				host := &fakeHost{
+					runtimes:   map[string]*fakeRuntime{"cmd": rt},
+					qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+				}
+				ag := New(Config{
+					NodeID: "node-1", CASRoot: casDir, Concurrency: 1,
+					Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
+				}, client, host, NewGitWorktreeManager(wtDir), nil, nil, wallClock{})
+				if err := ag.Qualify(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+
+				done := make(chan error, 1)
+				go func() { done <- ag.Run(claimCtx, t.Context()) }()
+				<-started
+
+				if !tc.drainOnPull {
+					time.Sleep(tc.beforeDrain)
+					drain()
+				}
+				time.Sleep(tc.afterDrainWait)
+				synctest.Wait()
+
+				select {
+				case err := <-done:
+					t.Fatalf("node stopped before the run finished (err=%v, receipts=%+v)", err, baseClient.receipts)
+				default:
+				}
+
+				close(release)
+				if err := <-done; err != nil {
+					t.Fatalf("Run = %v, want nil", err)
+				}
+				if len(baseClient.receipts) != 1 {
+					t.Fatalf("receipts = %+v, want one receipt", baseClient.receipts)
+				}
+				r := baseClient.receipts[0]
+				if r.Outcome != domain.RunSucceeded || r.DeliverySHA256 == nil || *r.DeliverySHA256 == "" ||
+					!slices.ContainsFunc(r.BundleFiles, func(f domain.BundleFile) bool { return f.Path == "result.txt" }) {
+					t.Fatalf("receipt = %+v, want succeeded delivery with result.txt bundle", r)
+				}
+			})
+		})
+	}
+}
+
+// TestDrainStopsIdleNodeImmediatelyAndSecondSignalCancelsRuns verifies that draining with no
+// runs returns immediately and cancelling runCtx (the second signal) ends an active run at once.
+func TestDrainStopsIdleNodeImmediatelyAndSecondSignalCancelsRuns(t *testing.T) {
+	t.Run("idle stops at once", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			client := &fakeKernelClient{}
+			ag := New(Config{NodeID: "node-1", Concurrency: 1}, client, nil, nil, nil, nil, wallClock{})
+			claimCtx, drain := context.WithCancel(t.Context())
+			defer drain()
+			done := make(chan error, 1)
+			go func() { done <- ag.Run(claimCtx, t.Context()) }()
+			synctest.Wait()
+
+			start := time.Now()
+			drain()
+			if err := <-done; err != nil {
+				t.Fatalf("Run = %v, want nil", err)
+			}
+			if elapsed := time.Since(start); elapsed >= time.Second {
+				t.Fatalf("idle drain took %v, want immediate stop", elapsed)
+			}
+		})
+	})
+
+	t.Run("second signal cancels active run", func(t *testing.T) {
+		worktree := t.TempDir()
+		synctest.Test(t, func(t *testing.T) {
+			run := domain.Run{ID: "run-1", Role: domain.RunWorker, Runtime: "fake", WorktreePath: worktree, LeaseEpoch: 1}
+			client := &fakeKernelClient{
+				pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}}},
+			}
+			started := make(chan struct{})
+			cancelled := make(chan struct{})
+			rt := &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, _ func(plugin.Event) error) error {
+				close(started)
+				<-ctx.Done()
+				close(cancelled)
+				return ctx.Err()
+			}}
+			host := &fakeHost{
+				runtimes:   map[string]*fakeRuntime{"cmd": rt},
+				qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+			}
+			ag := New(Config{
+				NodeID: "node-1", Concurrency: 1,
+				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
+			}, client, host, nil, nil, nil, wallClock{})
+			if err := ag.Qualify(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+
+			claimCtx, drain := context.WithCancel(t.Context())
+			defer drain()
+			runCtx, cancelRuns := context.WithCancel(t.Context())
+			defer cancelRuns()
+			done := make(chan error, 1)
+			go func() { done <- ag.Run(claimCtx, runCtx) }()
+			<-started
+
+			drain()
+			synctest.Wait()
+			start := time.Now()
+			cancelRuns()
+			<-cancelled
+			if err := <-done; err != nil {
+				t.Fatalf("Run = %v, want nil", err)
+			}
+			if elapsed := time.Since(start); elapsed >= time.Second {
+				t.Fatalf("second signal took %v, want immediate cancellation", elapsed)
+			}
+		})
+	})
+}
