@@ -96,10 +96,11 @@ type ProbeEvidence struct {
 	TestedCommit string             `json:",omitempty"`
 	Merge        *domain.ProbeMerge `json:",omitempty"`
 	// TestedTree is the replayed tree, independent of the replay commit's metadata.
-	TestedTree       string           `json:",omitempty"`
-	ScopedBase       string           `json:",omitempty"`
-	DurationMs       *int64           `json:"duration_ms,omitempty"`
-	PackageDurations map[string]int64 `json:"package_durations,omitempty"`
+	TestedTree       string                `json:",omitempty"`
+	ScopedBase       string                `json:",omitempty"`
+	DurationMs       *int64                `json:"duration_ms,omitempty"`
+	PackageDurations map[string]int64      `json:"package_durations,omitempty"`
+	ScopedTimeout    *domain.ScopedTimeout `json:"scoped_timeout,omitempty"`
 }
 
 // ReviewDisposition records the final decision on the delivery pinned by a reviewer lease.

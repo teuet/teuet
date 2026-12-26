@@ -1352,6 +1352,13 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 	return receipt, nil
 }
 
+func runWall(limit *time.Duration) time.Duration {
+	if limit != nil && *limit > 0 {
+		return *limit
+	}
+	return defaultRunWall
+}
+
 // executeRun does the work of a run of any role in a temporary directory of its own. When it
 // returns, the processes of the run have ended and the directory is gone (SPEC §9.11).
 func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) (receipt kernel.RunReceipt) {
@@ -1366,6 +1373,11 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 	defer a.recordActiveRun(run, dir, mark)()
 	defer func() { receipt.WorktreePath = filepath.ToSlash(receipt.WorktreePath) }()
 	ctx = merge.WithMark(merge.WithTempDir(ctx, filepath.Join(shortRunDir(dir), runTempName)), entry)
+	if run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, runWall(pull.WallCap))
+		defer cancel()
+	}
 	switch run.Role {
 	case domain.RunWorker:
 		return a.executeWorkerRun(ctx, run, pull)
@@ -1993,10 +2005,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	defer stopRun()
 	// A run past its wall budget is stopped and stops being heartbeated, so its lease
 	// lapses even if the adapter never returns.
-	wall := defaultRunWall
-	if pull.WallCap != nil && *pull.WallCap > 0 {
-		wall = *pull.WallCap
-	}
+	wall := runWall(pull.WallCap)
 	var wallExceeded atomic.Bool
 	wallTimer := time.AfterFunc(wall, func() {
 		wallExceeded.Store(true)
@@ -3024,7 +3033,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			return environmentFailure("verify check %s: %v", check.ID, err)
 		}
 		brokenOnBase = append(brokenOnBase, res.BrokenOnBase...)
-		if check.Kind != domain.CheckMutation && check.Required && res.Result != domain.VerificationPass {
+		if res.ScopedTimeout != nil || check.Kind != domain.CheckMutation && check.Required && res.Result != domain.VerificationPass {
 			probesPassed = false
 		}
 		var evidenceHash domain.Hash
@@ -3037,11 +3046,11 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 				artifacts = append(artifacts, art)
 			}
 		}
-		if check.ID == domain.ScopedCheckID && !declaredScope && res.Result != domain.VerificationPass && !reportsRegression(check, res) {
+		if check.ID == domain.ScopedCheckID && !declaredScope && res.Result != domain.VerificationPass && res.ScopedTimeout == nil && !reportsRegression(check, res) {
 			// The scoped check is the verifier's own addition, not a declared acceptance
 			// check (SPEC §4.11, requirement 1): its evidence is uploaded above, and it is
-			// reported as a probe when it passes (for timing) or reports a regression,
-			// never for a non-regression failure.
+			// reported as a probe when it passes (for timing), reports a regression,
+			// or reaches its time limit.
 			continue
 		}
 		probes = append(probes, kernel.ProbeEvidence{
@@ -3049,6 +3058,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			CheckID:          check.ID,
 			EvidenceSHA256:   evidenceHash,
 			Result:           res.Result,
+			ScopedTimeout:    res.ScopedTimeout,
 			ReusedFrom:       res.ReusedFrom,
 			TestedCommit:     testedCommit,
 			Merge:            probeMerge,

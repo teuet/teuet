@@ -672,7 +672,7 @@ func (t *ledgerTx) InsertProbeResult(ctx context.Context, d domain.ProbeResult, 
 	}
 	return t.insertRecord(ctx, e, domain.EntityProbe, d.ID, "probe_results", probeColumns,
 		d.ID, d.DossierID, d.IntentRev, d.DeliverySHA256, d.CheckID, d.RunID, d.EvidenceSHA256, d.Result, d.RecordedAt.UnixMicro(),
-		d.DurationMs, jsonColumn{value: pkgDurs, nullable: true})
+		d.DurationMs, jsonColumn{value: pkgDurs, nullable: true}, jsonColumn{value: d.ScopedTimeout, nullable: true})
 }
 
 func (t *ledgerTx) InsertVerdict(ctx context.Context, d domain.Verdict, e domain.AuditRow) error {

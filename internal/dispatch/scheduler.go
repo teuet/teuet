@@ -1940,7 +1940,8 @@ func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier
 					continue
 				}
 			case fence.Detail.ReasonCode == merge.ReasonStaleBase || fence.Detail.ReasonCode == merge.ReasonSpeculativeRejected ||
-				fence.Detail.ReasonCode == merge.ReasonTargetChanged || fence.Detail.ReasonCode == merge.ReasonRebaseConflict:
+				fence.Detail.ReasonCode == merge.ReasonTargetChanged || fence.Detail.ReasonCode == merge.ReasonRebaseConflict ||
+				merge.ParseCombinedTimeout(fence.Detail.ReasonCode) != nil:
 				// The target moved out from under this candidate or its registration changed;
 				// none of these ever counts toward the merge retry limit (SPEC §4.9).
 				// A conflict has its own rule and wake budget (domain.WakeRules).

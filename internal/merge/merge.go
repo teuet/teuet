@@ -5,6 +5,7 @@ package merge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -123,6 +124,30 @@ func (e *CombinedFailure) Reason() string {
 		detail = detail[:1000]
 	}
 	return ReasonCombinedFailure + " tip=" + e.Tip + " " + string(detail)
+}
+
+// CombinedTimeout records an inconclusive scoped Go check on a replayed tree.
+type CombinedTimeout struct {
+	Tip     string               `json:"tip"`
+	Timeout domain.ScopedTimeout `json:"timeout"`
+}
+
+func (e *CombinedTimeout) Error() string {
+	return "combined scoped Go tests reached their time limit"
+}
+
+func (e *CombinedTimeout) Reason() string {
+	raw, _ := json.Marshal(e)
+	return domain.ReasonScopedTimeout + " " + string(raw)
+}
+
+func ParseCombinedTimeout(reason string) *CombinedTimeout {
+	raw, ok := strings.CutPrefix(reason, domain.ReasonScopedTimeout+" ")
+	var e CombinedTimeout
+	if !ok || json.Unmarshal([]byte(raw), &e) != nil || !domain.ValidOID(e.Tip) {
+		return nil
+	}
+	return &e
 }
 
 // IsCombinedFailure reports whether a ledger reason was written by CombinedFailure.Reason.

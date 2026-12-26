@@ -584,6 +584,25 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 			req.State == domain.SideEffectSubmitted && !merge.IsExternal(se) {
 			return domain.SideEffect{}, ErrForbidden
 		}
+		var tellTimeout func() error
+		if timeout := merge.ParseCombinedTimeout(req.Reason); req.State == domain.SideEffectFenceRejected && timeout != nil {
+			d, err := c.tx.Dossier(ctx, se.DossierID)
+			if err != nil {
+				return domain.SideEffect{}, err
+			}
+			previous, err := c.previousCombinedTimeout(d, se)
+			if err != nil {
+				return domain.SideEffect{}, err
+			}
+			hang := sharedTimedOutTests(previous, &timeout.Timeout)
+			if len(hang) > 0 {
+				failure := merge.CombinedFailure{Tip: timeout.Tip, Failures: []string{"Likely hung Go tests: " + strings.Join(hang, ", ")}}
+				req.Reason = failure.Reason()
+			}
+			tellTimeout = func() error {
+				return c.tellScopedTimeout(d, previous, &timeout.Timeout, hang, "combined test")
+			}
+		}
 		if se.State == req.State && se.ResultRef == req.ResultRef && (se.Reason == req.Reason || se.State == domain.SideEffectCommitted) {
 			return se, nil
 		}
@@ -599,6 +618,11 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 				return domain.SideEffect{}, err
 			}
 			if _, err := c.recordComments(d, se, *req.Comments); err != nil {
+				return domain.SideEffect{}, err
+			}
+		}
+		if tellTimeout != nil {
+			if err := tellTimeout(); err != nil {
 				return domain.SideEffect{}, err
 			}
 		}

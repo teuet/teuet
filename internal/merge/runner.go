@@ -182,6 +182,12 @@ func (r *runner) attemptLand(ctx context.Context, repoRoot string, req FenceChec
 			acc.State = domain.SideEffectFenceRejected
 			return false, false, r.recordNotApplied(ctx, repoRoot, req, c.TargetRef, ReasonForbiddenCommitMessage)
 		}
+		var timeout *CombinedTimeout
+		if errors.As(err, &timeout) {
+			acc.State = domain.SideEffectFenceRejected
+			acc.RejectionReason = timeout.Error()
+			return false, false, r.recordNotApplied(ctx, repoRoot, req, c.TargetRef, timeout.Reason())
+		}
 		var combined *CombinedFailure
 		if errors.As(err, &combined) {
 			acc.State = domain.SideEffectFenceRejected

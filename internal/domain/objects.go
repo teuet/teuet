@@ -240,7 +240,16 @@ type ProbeResult struct {
 	RecordedAt       time.Time          `json:"recorded_at"`
 	DurationMs       *int64             `json:"duration_ms,omitempty"`
 	PackageDurations map[string]int64   `json:"package_durations,omitempty"`
+	ScopedTimeout    *ScopedTimeout     `json:"scoped_timeout,omitempty"`
 }
+
+// ScopedTimeout records a scoped Go check whose only failure was the test deadline.
+type ScopedTimeout struct {
+	Tests []string `json:"tests,omitempty"`
+}
+
+const ReasonScopedTimeout = "scoped_go_timeout"
+const ReasonScopedHang = "scoped_go_likely_hang"
 
 // Decision is a verdict's judgment (SPEC §2.4).
 type Decision string

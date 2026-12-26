@@ -46,9 +46,10 @@ type verifyEvidenceEnvelope struct {
 	CheckSpec      string                    `json:"check_spec"`
 	Result         domain.VerificationResult `json:"result"`
 	*commandEvidence
-	Mutation   *mutationEvidence   `json:"mutation,omitempty"`
-	FailOnBase *failOnBaseEvidence `json:"fail_on_base,omitempty"`
-	Scoped     *scopedEvidence     `json:"scoped,omitempty"`
+	Mutation      *mutationEvidence     `json:"mutation,omitempty"`
+	FailOnBase    *failOnBaseEvidence   `json:"fail_on_base,omitempty"`
+	Scoped        *scopedEvidence       `json:"scoped,omitempty"`
+	ScopedTimeout *domain.ScopedTimeout `json:"scoped_timeout,omitempty"`
 }
 
 // failOnBaseEvidence records a probe's run on the dossier's base commit and on the delivery,
@@ -172,13 +173,16 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 			return VerifyResult{Result: domain.VerificationInconclusive}, ctx.Err()
 		}
 		evidence.Result = domain.VerificationFail
+		if scoped {
+			evidence.ScopedTimeout = ScopedGoTimeout(cmdRes)
+		}
 		// A probe that exits 0 having selected zero tests everywhere (a -run filter that
 		// matches nothing, or a stale test name) proves nothing: it is a defect in the
 		// check itself, not a passing probe. A filter that matches in some packages and
 		// not others still ran real tests, so it keeps the ordinary pass path.
 		noTests := runErr == nil && cmdRes.ExitCode == 0 && goTestSelectedNoTests(cmdRes.Stdout)
 		switch {
-		case noTests:
+		case noTests || evidence.ScopedTimeout != nil:
 			evidence.Result = domain.VerificationInconclusive
 		case runErr == nil && cmdRes.ExitCode == 0:
 			evidence.Result = domain.VerificationPass
@@ -188,6 +192,9 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 		evidence.commandEvidence = &commandEvidence{ExitCode: cmdRes.ExitCode, Stdout: cmdRes.Stdout, Stderr: cmdRes.Stderr}
 		if evidence.Result == domain.VerificationInconclusive {
 			evidence.commandEvidence.FailureClass = domain.FailureEnvironment
+			if evidence.ScopedTimeout != nil {
+				evidence.commandEvidence.Error = "Scoped Go tests reached their time limit without a failed test."
+			}
 			if noTests {
 				evidence.commandEvidence.FailureClass = domain.FailureVerificationDefect
 			}
@@ -215,7 +222,7 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 	if reusable && probeTree != "" && evidence.Result == domain.VerificationPass {
 		recordProbeResult(v.casRoot, probeTree, req.Check.Spec, scoped, evidence.Result, art)
 	}
-	result := VerifyResult{Result: evidence.Result, Evidence: []domain.Artifact{art}, Regression: regression}
+	result := VerifyResult{Result: evidence.Result, Evidence: []domain.Artifact{art}, Regression: regression, ScopedTimeout: evidence.ScopedTimeout}
 	if req.Unavailable == "" {
 		ms := max(int64(0), time.Since(start).Milliseconds())
 		result.DurationMs = &ms
@@ -860,6 +867,9 @@ func mutationBase(ctx context.Context, dir, delivery, base string) (string, erro
 }
 
 func (req VerifyRequest) runCommand(ctx context.Context, dir string, env []string, spec string) (RunCommandResult, error) {
+	if req.Check.ID == domain.ScopedCheckID && strings.HasPrefix(spec, "go test ") {
+		return RunScopedGoTest(ctx, dir, env, spec, req.OnOutput)
+	}
 	return runShellCommand(ctx, dir, env, verifierOutputLimit, req.OnOutput, spec)
 }
 

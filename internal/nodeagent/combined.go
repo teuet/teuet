@@ -162,7 +162,7 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 
 	spec := "go test -count=1 " + strings.Join(deliveryPkgs, " ")
 	env := verifierEnv()
-	res, err := plugin.RunShellCommand(ctx, scratch, env, 0, spec)
+	res, err := plugin.RunScopedGoTest(ctx, scratch, env, spec, nil)
 	if errors.Is(err, plugin.ErrShellUnsupported) {
 		return fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
 	}
@@ -175,6 +175,9 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 		}
 		tested.Tip = tip
 		return nil
+	}
+	if timeout := plugin.ScopedGoTimeout(res); timeout != nil {
+		return &merge.CombinedTimeout{Tip: tip, Timeout: *timeout}
 	}
 	regressions, runnable := plugin.JudgeScoped(ctx, scratch, tip, spec, env, res)
 	if ctx.Err() != nil {

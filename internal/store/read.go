@@ -312,11 +312,11 @@ func (r *ledgerReader) AllArtifactLinks(ctx context.Context) ([]domain.ArtifactL
 	return readList(ctx, r.tx, scanArtifactLink, "SELECT "+artifactLinkColumns+" FROM artifact_links ORDER BY id")
 }
 
-const probeColumns = "id, dossier_id, intent_rev, delivery_sha256, check_id, run_id, evidence_sha256, result, recorded_at, duration_ms, package_durations_json"
+const probeColumns = "id, dossier_id, intent_rev, delivery_sha256, check_id, run_id, evidence_sha256, result, recorded_at, duration_ms, package_durations_json, scoped_timeout_json"
 
 func scanProbe(row scanner) (domain.ProbeResult, error) {
 	var d domain.ProbeResult
-	err := row.Scan(&d.ID, &d.DossierID, &d.IntentRev, &d.DeliverySHA256, &d.CheckID, &d.RunID, &d.EvidenceSHA256, &d.Result, timestampColumn{&d.RecordedAt}, &d.DurationMs, jsonColumn{value: &d.PackageDurations, nullable: true})
+	err := row.Scan(&d.ID, &d.DossierID, &d.IntentRev, &d.DeliverySHA256, &d.CheckID, &d.RunID, &d.EvidenceSHA256, &d.Result, timestampColumn{&d.RecordedAt}, &d.DurationMs, jsonColumn{value: &d.PackageDurations, nullable: true}, jsonColumn{value: &d.ScopedTimeout, nullable: true})
 	return d, err
 }
 

@@ -35,7 +35,7 @@ func MutationAllowsMerge(ctx context.Context, tx store.Reader, d domain.Dossier)
 	if !hasGatingCheck(d) {
 		return verifierSucceeded(ctx, tx, d)
 	}
-	results, err := latestCommandResults(ctx, tx, d, nil)
+	results, err := LatestCommandResults(ctx, tx, d, nil)
 	if err != nil {
 		return false, err
 	}
@@ -51,7 +51,7 @@ func MutationAllowsMerge(ctx context.Context, tx store.Reader, d domain.Dossier)
 	}
 	prev := d
 	prev.Delivery = &domain.Delivery{ArtifactSHA256: review.RetainedFrom, IntentRev: d.Intent.Rev}
-	prevResults, err := latestCommandResults(ctx, tx, prev, nil)
+	prevResults, err := LatestCommandResults(ctx, tx, prev, nil)
 	if err != nil {
 		return false, err
 	}
@@ -71,9 +71,12 @@ func verifierSucceeded(ctx context.Context, tx store.Reader, d domain.Dossier) (
 	}), err
 }
 
-func checksAllowMerge(d domain.Dossier, results map[domain.ID]domain.VerificationResult) bool {
+func checksAllowMerge(d domain.Dossier, results map[domain.ID]domain.ProbeResult) bool {
+	if p := results[domain.ScopedCheckID]; p.ScopedTimeout != nil && p.Result == domain.VerificationInconclusive {
+		return false
+	}
 	for _, check := range d.Intent.Acceptance {
-		result := results[check.ID]
+		result := results[check.ID].Result
 		if (check.Kind == domain.CheckMutation && result == "") ||
 			(check.Kind.IsCommand() && check.Required && result != domain.VerificationPass) {
 			return false
@@ -130,12 +133,12 @@ func DependencyReleased(ctx context.Context, r store.Reader, dep domain.Dossier)
 	return DeliveryPublished(ctx, r, dep, review)
 }
 
-// latestCommandResults returns, for the dossier's current delivery, each command check's most
+// LatestCommandResults returns, for the dossier's current delivery, each command check's most
 // recent probe result among the runs matched by keep (nil matches every run), keyed by check ID.
 // Rows are read in commit order (store.Reader.Audit) so a later result for a check overwrites an
 // earlier one from a different run: completeness is judged from a check's most recent applicable
 // receipt, never from whether some one run as a whole completed (SPEC K7).
-func latestCommandResults(ctx context.Context, tx store.Reader, d domain.Dossier, keep func(domain.ID) bool) (map[domain.ID]domain.VerificationResult, error) {
+func LatestCommandResults(ctx context.Context, tx store.Reader, d domain.Dossier, keep func(domain.ID) bool) (map[domain.ID]domain.ProbeResult, error) {
 	probes, err := tx.ProbeResults(ctx, d.ID)
 	if err != nil {
 		return nil, err
@@ -154,10 +157,10 @@ func latestCommandResults(ctx context.Context, tx store.Reader, d domain.Dossier
 	if err != nil {
 		return nil, err
 	}
-	results := make(map[domain.ID]domain.VerificationResult)
+	results := make(map[domain.ID]domain.ProbeResult)
 	for _, row := range rows {
 		if p, ok := byID[row.EntityID]; ok {
-			results[p.CheckID] = p.Result
+			results[p.CheckID] = p
 		}
 	}
 	return results, nil
@@ -174,15 +177,18 @@ func RequiredCommandChecksPass(ctx context.Context, tx store.Reader, d domain.Do
 	if eligible != nil {
 		keep = func(id domain.ID) bool { return eligible[id] }
 	}
-	results, err := latestCommandResults(ctx, tx, d, keep)
+	results, err := LatestCommandResults(ctx, tx, d, keep)
 	if err != nil {
 		return false, err
+	}
+	if p := results[domain.ScopedCheckID]; p.ScopedTimeout != nil && p.Result == domain.VerificationInconclusive {
+		return false, nil
 	}
 	for _, check := range d.Intent.Acceptance {
 		if skipMutation && check.Kind == domain.CheckMutation {
 			continue
 		}
-		if check.Required && check.Kind.IsCommand() && results[check.ID] != domain.VerificationPass {
+		if check.Required && check.Kind.IsCommand() && results[check.ID].Result != domain.VerificationPass {
 			return false, nil
 		}
 	}
@@ -907,13 +913,13 @@ func checksToRepeat(ctx context.Context, r store.Reader, d domain.Dossier, check
 	}) {
 		return checks, nil
 	}
-	results, err := latestCommandResults(ctx, r, d, nil)
+	results, err := LatestCommandResults(ctx, r, d, nil)
 	if err != nil {
 		return nil, err
 	}
 	small := d.ComplexityTier != nil && *d.ComplexityTier == domain.ComplexityS
 	return slices.DeleteFunc(slices.Clone(checks), func(check domain.Check) bool {
-		return results[check.ID] == domain.VerificationPass && check.ID != domain.ScopedCheckID && !(small && check.FailOnBase)
+		return results[check.ID].Result == domain.VerificationPass && check.ID != domain.ScopedCheckID && !(small && check.FailOnBase)
 	}), nil
 }
 
