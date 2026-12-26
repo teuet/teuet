@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- SQLite sweeps and status views write far less to disk when reading audit history.
+
 ## [0.7.0] - 2026-12-26
 
 ### What changes for you

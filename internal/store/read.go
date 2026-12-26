@@ -439,50 +439,54 @@ func auditBound(value time.Time) int64 {
 	return micros
 }
 
-// auditQuery builds the Audit() SQL and its args. It is also used directly by tests that pin
-// the query plan to the kind and dossier_id+kind indexes (store/migrations 0027): a
-// fresh node_retired or delivery-run audit read runs on every lease pull and sweep, so a full
-// table scan here is the kernel's dominant cost on a 66k-row ledger.
-func auditQuery(filter AuditFilter) (string, []any) {
-	query := "SELECT " + auditColumns + " FROM audit_events WHERE TRUE"
+// auditQuery uses the audit kind and dossier indexes to find matching rows.
+func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
+	predicate := " WHERE TRUE"
 	var args []any
 	if !filter.Window.From.IsZero() {
-		query += " AND at >= ?"
+		predicate += " AND at >= ?"
 		args = append(args, auditBound(filter.Window.From))
 	}
 	if !filter.Window.To.IsZero() {
-		query += " AND at < ?"
+		predicate += " AND at < ?"
 		args = append(args, auditBound(filter.Window.To))
 	}
 	if filter.EntityID != nil {
-		query += " AND entity_id = ?"
+		predicate += " AND entity_id = ?"
 		args = append(args, *filter.EntityID)
 	}
 	if filter.DossierID != nil {
-		query += " AND dossier_id = ?"
+		predicate += " AND dossier_id = ?"
 		args = append(args, *filter.DossierID)
 	}
 	if len(filter.Kinds) > 0 {
-		query += " AND kind IN (" + placeholders(len(filter.Kinds)) + ")"
+		predicate += " AND kind IN (" + placeholders(len(filter.Kinds)) + ")"
 		for _, kind := range filter.Kinds {
 			args = append(args, kind)
 		}
 	}
 	if filter.AfterRev != nil {
-		query += " AND dossier_rev > ?"
+		predicate += " AND dossier_rev > ?"
 		args = append(args, *filter.AfterRev)
 	}
 	if filter.ThroughRev != nil {
-		query += " AND dossier_rev <= ?"
+		predicate += " AND dossier_rev <= ?"
 		args = append(args, *filter.ThroughRev)
+	}
+	// SQLite can spill a sort of full audit rows to disk. Collect only the matching rowids
+	// and let SQLite look up their payloads in rowid order. A single kind without time or
+	// revision bounds is already ordered by rowid in the kind (or dossier+kind) index.
+	hasRange := !filter.Window.From.IsZero() || !filter.Window.To.IsZero() || filter.AfterRev != nil || filter.ThroughRev != nil
+	if !postgres && len(args) > 0 && (len(filter.Kinds) != 1 || hasRange) {
+		predicate = " WHERE rowid IN (SELECT rowid FROM audit_events" + predicate + ")"
 	}
 	// Audit rows read in commit order. The append-only table's rowid keeps it, so history
 	// outlives pruned outbox rows (SPEC §11.2).
-	return query + " ORDER BY rowid", args
+	return "SELECT " + auditColumns + " FROM audit_events" + predicate + " ORDER BY rowid", args
 }
 
 func (r *ledgerReader) Audit(ctx context.Context, filter AuditFilter) ([]domain.AuditRow, error) {
-	query, args := auditQuery(filter)
+	query, args := auditQuery(filter, r.tx.postgres)
 	return readList(ctx, r.tx, scanAudit, query, args...)
 }
 
