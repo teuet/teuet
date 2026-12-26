@@ -83,8 +83,9 @@ review.
 
    The same command adds `teuet-vX.Y.Z-windows-amd64.zip` and
    `teuet-vX.Y.Z-windows-arm64.zip`. Each contains `teuet.exe` and the
-   four `teuet-runtime-*.exe` adapters at the archive root. `SHA256SUMS`
-   covers all six archives.
+   four `teuet-runtime-*.exe` adapters at the archive root. The Windows
+   tarballs contain the same files for node upgrades and trials. `SHA256SUMS`
+   covers every archive.
 
    `teuet version` prints the version stamped into the binary by this build
    (falls back to `dev` when built without `make`, e.g. a plain `go build`).

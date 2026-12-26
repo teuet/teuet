@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -74,6 +76,9 @@ func parseNodeAttachArgs(args []string) (nodeAttachConfig, error) {
 		return nodeAttachConfig{}, err
 	}
 	cfg := nodeAttachConfig{All: *all, Tmux: *tmux}
+	if err := nodeOptionsSupported(false, cfg.All || cfg.Tmux); err != nil {
+		return nodeAttachConfig{}, err
+	}
 	switch {
 	case cfg.All && len(p.positionals) > 0:
 		return nodeAttachConfig{}, errors.New("node attach --all takes no run argument")
@@ -219,4 +224,38 @@ func runNodeAttach(ctx context.Context, home string, target clientTarget, dial c
 		fmt.Fprintf(stderr, "teuet node attach: input: %s\n", redactedError(inputErr))
 	}
 	return <-followDone
+}
+
+func acquireAttachInput(stateDir string, runID domain.ID) (*os.File, string, error) {
+	// Serialize acquisition and PID publication so a read-only attach can name
+	// the holder even when it arrives while that holder is starting.
+	dir, err := lockAttachPublication(stateDir)
+	if err != nil {
+		return nil, "", err
+	}
+	defer dir.Close()
+	path := filepath.Join(stateDir, "attach-"+url.PathEscape(string(runID))+".lock")
+	lock, err := openPrivate(path, os.O_CREATE|os.O_RDWR)
+	if err != nil {
+		return nil, "", err
+	}
+	acquired, err := tryAttachInputLock(lock)
+	if err != nil {
+		lock.Close()
+		return nil, "", err
+	}
+	if !acquired {
+		pid, err := io.ReadAll(lock)
+		lock.Close()
+		return nil, string(pid), err
+	}
+	if err := lock.Truncate(0); err != nil {
+		lock.Close()
+		return nil, "", err
+	}
+	if _, err := fmt.Fprint(lock, os.Getpid()); err != nil {
+		lock.Close()
+		return nil, "", err
+	}
+	return lock, "", nil
 }

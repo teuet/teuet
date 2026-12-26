@@ -8,11 +8,9 @@ import (
 	"io"
 	"maps"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/teuet/teuet/internal/api"
@@ -270,10 +268,34 @@ func lockNodeWorker(home string, node domain.ID, foreground bool) (*os.File, err
 	return lockFile(filepath.Join(home, "worker-"+sanitizeFileToken(string(node))+".lock"), foreground)
 }
 
+func runNodeWithDrain(ctx context.Context, home string, run func(context.Context, context.Context) error) error {
+	claimCtx, runCtx, stop, err := nodeDrainContexts(ctx, home)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	return run(claimCtx, runCtx)
+}
+
 func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io.Writer, deps nodeRunDeps) error {
+	err := nodeRunLifecycle(ctx, home, cfg.foreground, func(claimCtx, runCtx context.Context) error {
+		return runNodeAgentContexts(claimCtx, runCtx, home, cfg, stderr, deps)
+	})
+	if errors.Is(err, nodeagent.ErrUpgraded) {
+		return nil
+	}
+	return err
+}
+
+func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunConfig, stderr io.Writer, deps nodeRunDeps) error {
 	cfg, target, err := resolveNodeRunTarget(home, cfg)
 	if err != nil {
 		return err
+	}
+	if !cfg.Hosting && cfg.foreground == nil {
+		if exe, err := os.Executable(); err == nil {
+			nodeagent.CleanupUpgrade(exe)
+		}
 	}
 	if cfg.foreground == nil && !cfg.Hosting {
 		lock, err := lockNodeWorker(home, cfg.NodeID, false)
@@ -396,53 +418,10 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 		}
 		return nil
 	}
-	if cfg.foreground != nil {
-		return ag.Run(ctx, cfg.foreground)
+	if runCtx != nil {
+		return ag.Run(ctx, runCtx)
 	}
-	claimCtx, runCtx, stopSignals := nodeDrainContexts(ctx)
-	err = ag.Run(claimCtx, runCtx)
-	stopSignals()
-	if errors.Is(err, nodeagent.ErrUpgraded) {
-		return nil
-	}
-	return err
-}
-
-// nodeDrainContexts gives the node's steady-state Run loop its claim and run
-// lifetimes (SPEC §8.1): the first SIGINT/SIGTERM cancels claimCtx so the node stops
-// leasing new runs immediately but keeps heartbeating and lets runs already leased finish
-// normally, bounded by Config.DrainTimeout; a second signal cancels runCtx too, cancelling
-// any run still in flight exactly like a lost lease. cmd/teuet/main.go leaves ctx itself
-// uncancelled by signals for `node run` so those two stages are independent of its
-// single-stage signal.NotifyContext.
-func nodeDrainContexts(ctx context.Context) (claimCtx, runCtx context.Context, stop func()) {
-	claimCtx, cancelClaim := context.WithCancel(ctx)
-	runCtx, cancelRun := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		first, stopFirst := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		select {
-		case <-first.Done():
-		case <-done:
-			stopFirst()
-			return
-		}
-		stopFirst()
-		cancelClaim()
-
-		second, stopSecond := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stopSecond()
-		select {
-		case <-second.Done():
-			cancelRun()
-		case <-done:
-		}
-	}()
-	return claimCtx, runCtx, func() {
-		close(done)
-		cancelClaim()
-		cancelRun()
-	}
+	return runNodeWithDrain(ctx, home, ag.Run)
 }
 
 // nodeRegistration contains the operator's declaration and a token hash.

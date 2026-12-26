@@ -8,6 +8,10 @@ import (
 )
 
 func TestCommandExit(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		arg, text string
 		status    int
@@ -24,7 +28,7 @@ func TestCommandExit(t *testing.T) {
 		{"unexpected", "unknown operator command", 2},
 	} {
 		t.Run(test.arg, func(t *testing.T) {
-			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMainHelper$", "--", test.arg)
+			cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestMainHelper$", "--", test.arg)
 			cmd.Env = append(os.Environ(), "TEUET_TEST_MAIN=1")
 			output, err := cmd.CombinedOutput()
 			status := 0

@@ -173,7 +173,7 @@ func FollowRunStream(ctx context.Context, stateDir string, runID domain.ID, out 
 	}()
 	drain := func() error {
 		if f == nil {
-			opened, err := os.Open(path)
+			opened, err := openRunStreamReader(path)
 			if err != nil {
 				if os.IsNotExist(err) {
 					return nil // the node hasn't created the stream file yet

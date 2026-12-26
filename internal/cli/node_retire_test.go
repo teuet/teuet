@@ -15,6 +15,7 @@ import (
 )
 
 func TestNodeRetireCLIAndViews(t *testing.T) {
+	requireTestServer(t)
 	ctx := t.Context()
 	home := t.TempDir()
 	db, err := store.OpenSQLite(ctx, filepath.Join(home, "retirement.sqlite"))

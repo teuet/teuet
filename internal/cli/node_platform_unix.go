@@ -3,6 +3,8 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -51,3 +53,28 @@ func resolveExecutable(cmd string) (string, error) {
 }
 
 func tempPathTooLong(dir string) bool { return len(dir)+socketHeadroom >= unixSocketPathLimit }
+
+func nodeOptionsSupported(bool, bool) error { return nil }
+
+func platformToolChecks(context.Context, nodeRunConfig) []doctorCheck {
+	return []doctorCheck{checkPathTool("sh"), checkPathTool("git")}
+}
+
+func platformWriteChecks(string, nodeRunConfig) []doctorCheck { return nil }
+
+// hideTerminalInput turns off the echo of the terminal on stdin until restore runs.
+func hideTerminalInput() (restore func(), err error) {
+	stty := func(args ...string) ([]byte, error) {
+		cmd := exec.Command("stty", args...)
+		cmd.Stdin = os.Stdin
+		return cmd.Output()
+	}
+	state, err := stty("-g")
+	if err != nil {
+		return nil, errNoTerminal
+	}
+	if _, err := stty("-echo"); err != nil {
+		return nil, errors.New("could not turn off terminal echo")
+	}
+	return func() { stty(strings.TrimSpace(string(state))) }, nil
+}

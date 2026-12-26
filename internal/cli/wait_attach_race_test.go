@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -180,16 +179,13 @@ type attachReaderFunc func([]byte) (int, error)
 func (f attachReaderFunc) Read(p []byte) (int, error) { return f(p) }
 
 func TestNodeAttachSingleInputHolder(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("interactive node attach is not yet supported on Windows")
-	}
 	home := t.TempDir()
 	state := filepath.Join(home, stateName)
 	if err := os.MkdirAll(filepath.Join(state, "runs"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for path, contents := range map[string]string{
-		"active-runs.json":  `[{"run_id":"run-1","dossier_id":"dossier-1"}]`,
+		"active-runs.json":  fmt.Sprintf(`[{"run_id":"run-1","dossier_id":"dossier-1","node_pid":%d}]`, os.Getpid()),
 		"runs/run-1.stream": "run output\n",
 	} {
 		if err := os.WriteFile(filepath.Join(state, path), []byte(contents), 0o600); err != nil {

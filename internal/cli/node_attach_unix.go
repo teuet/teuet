@@ -4,52 +4,26 @@ package cli
 
 import (
 	"fmt"
-	"io"
-	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func acquireAttachInput(stateDir string, runID domain.ID) (*os.File, string, error) {
-	// Serialize acquisition and PID publication so a read-only attach can name
-	// the holder even when it arrives while that holder is starting.
+func tryAttachInputLock(file *os.File) (bool, error) { return tryFileLock(file) }
+
+func lockAttachPublication(stateDir string) (*os.File, error) {
 	dir, err := os.Open(stateDir)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	defer dir.Close()
 	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
-		return nil, "", err
+		dir.Close()
+		return nil, err
 	}
-	path := filepath.Join(stateDir, "attach-"+url.PathEscape(string(runID))+".lock")
-	lock, err := openPrivate(path, os.O_CREATE|os.O_RDWR)
-	if err != nil {
-		return nil, "", err
-	}
-	acquired, err := tryFileLock(lock)
-	if err != nil {
-		lock.Close()
-		return nil, "", err
-	}
-	if !acquired {
-		pid, err := io.ReadAll(lock)
-		lock.Close()
-		return nil, string(pid), err
-	}
-	if err := lock.Truncate(0); err != nil {
-		lock.Close()
-		return nil, "", err
-	}
-	if _, err := fmt.Fprint(lock, os.Getpid()); err != nil {
-		lock.Close()
-		return nil, "", err
-	}
-	return lock, "", nil
+	return dir, nil
 }
 
 // openAttachTmuxWindow opens runID's `teuet node attach` in a named tmux window

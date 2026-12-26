@@ -67,7 +67,7 @@ func nodeDoctorChecks(ctx context.Context, cfg nodeRunConfig, registered []domai
 	for _, spec := range cfg.Runtimes {
 		checks = append(checks, checkRuntime(spec))
 	}
-	checks = append(checks, checkPathTool("sh"), checkPathTool("git"))
+	checks = append(checks, platformToolChecks(ctx, cfg)...)
 	// go is only required when a bound repo is itself a Go module (acceptance probes run
 	// `go build`/`go vet`/`go test` there); a non-Go team binding non-Go repos must not be
 	// told to stop over a tool their repos never need.
@@ -324,6 +324,7 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 		}
 	}
 	checks := append(nodeDoctorChecks(ctx, cfg, registered, regErr, true), checkOutageReport(cfg.DeadmanNotifier))
+	checks = append(checks, platformWriteChecks(home, cfg)...)
 	if regErr == nil {
 		if note, ok := checkServerNotifier(ctx, client); ok {
 			checks = append(checks, note)

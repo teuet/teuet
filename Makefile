@@ -89,12 +89,11 @@ release:
 		done; \
 		asset="teuet-$(VERSION)-$$os-$$arch"; \
 		if [ "$$os" = windows ]; then \
-			asset="$$asset.zip"; \
-			(cd "$$stage" && zip -q "$(abspath $(DIST))/$$asset" $$files); \
-		else \
-			asset="$$asset.tar.gz"; \
-			tar -czf "$(DIST)/$$asset" -C "$$stage" $$files; \
+			(cd "$$stage" && zip -q "$(abspath $(DIST))/$$asset.zip" $$files); \
+			(cd "$(DIST)" && sha256sum "$$asset.zip") >> "$(DIST)/SHA256SUMS"; \
 		fi; \
+		asset="$$asset.tar.gz"; \
+		tar -czf "$(DIST)/$$asset" -C "$$stage" $$files; \
 		echo "packaged $$asset"; \
 		(cd "$(DIST)" && sha256sum "$$asset") >> "$(DIST)/SHA256SUMS"; \
 	done
@@ -108,7 +107,7 @@ help:
 	@echo '  test-race  go test -race ./..., or one part of it, e.g. PART=2/4'
 	@echo '  lint       gofmt -l + go vet ./...'
 	@echo '  cross      teuet + runtime adapters ($(RUNTIMES)) for $(PLATFORMS) into ./dist + SHA256SUMS'
-	@echo '  release    Unix tarballs and Windows ZIP archives for the installers'
+	@echo '  release    release tarballs and Windows installer ZIP archives'
 	@echo '  size       production line counts per package'
 	@echo 'Set GO= to pick a toolchain, e.g. make build GO="$$HOME/.local/go/bin/go".'
 	@echo 'Set VERSION= to stamp a specific version, e.g. make cross VERSION=v0.2.0.'
