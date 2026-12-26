@@ -24,7 +24,6 @@ $homeDir = Join-Path $root 'home'
 $repo = Join-Path $root 'repo'
 $bin = Join-Path $root 'bin'
 $teuet = Join-Path $bin 'teuet.exe'
-$fakeAdapter = Join-Path $bin 'teuet-runtime-fake.exe'
 $releaseRuntimes = 'claude', 'codex', 'agy', 'grok'
 $lines = [Collections.Generic.List[string]]::new()
 $children = [Collections.Generic.List[Diagnostics.Process]]::new()
@@ -75,6 +74,26 @@ function Invoke-Native([string]$File, [string[]]$Arguments, [int]$Timeout = 120,
 
 function Invoke-Teuet([string[]]$Arguments) {
     Invoke-Native $teuet (@('--home', $homeDir) + $Arguments) -Directory $repo
+}
+
+function New-TrialRuntime([string]$Name, [string]$Model) {
+    @{
+        name = $Name
+        command = Join-Path $bin "teuet-runtime-$Name.exe"
+        pool_id = "$nodeId-$Name"
+        models = @($Model)
+    }
+}
+
+function Assert-TrialDoctor {
+    try {
+        $null = Invoke-Teuet @('node', 'doctor', '--text')
+    } catch {
+        $hint = Select-String -LiteralPath $script:log -SimpleMatch 'gets no work yet' -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty Line
+        if ($hint) { throw $hint }
+        throw
+    }
 }
 
 function Start-Child([string]$File, [string[]]$Arguments, [string]$Name) {
@@ -317,6 +336,7 @@ try {
         }
     } else {
         $joined = $false
+        $doctorPassed = $false
         $nodeId = "windows-trial-$tag"
         $invitePath = Join-Path $root 'invite'
         $env:TEUET_FAKE_SCRIPT = Join-Path $root 'agent.sh'
@@ -325,14 +345,17 @@ try {
             [IO.File]::WriteAllText($invitePath, $Invitation)
             $agent = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'windows-trial-agent.sh'))
             [IO.File]::WriteAllText($env:TEUET_FAKE_SCRIPT, $agent.Replace("`r`n", "`n"))
-            $runtime = @{name = 'fake'; command = $fakeAdapter} | ConvertTo-Json -Compress
+            $runtime = New-TrialRuntime 'fake' 'fake-model' | ConvertTo-Json -Compress
             $null = Invoke-Teuet @('join', $Server, '--no-service', '--member', 'trial', '--node', $nodeId,
                 '--token-file', $invitePath, '--install-hooks', '--repo', "$Repository=$repo", '--runtime', $runtime)
             Remove-Item -LiteralPath $invitePath
             $script:joined = $true
         } $(if (!$script:built -or !$script:repoReady) { 'node or repository setup failed' })
         $node = $null
-        Step 'doctor' { $null = Invoke-Teuet @('node', 'doctor') } $(if (!$script:joined) { 'join failed' })
+        Step 'doctor' {
+            Assert-TrialDoctor
+            $script:doctorPassed = $true
+        } $(if (!$script:joined) { 'join failed' })
         Step 'install and start isolated node service' {
             $script:serviceInstalled = $true
             $null = Invoke-Teuet @('node', 'service', 'install')
@@ -349,7 +372,7 @@ try {
             if ($status -notmatch 'not installed') { throw 'The isolated scheduled task is still registered.' }
             $script:serviceInstalled = $false
         } $(if (!$script:serviceInstalled) { 'service installation was not attempted' })
-        Step 'start fake node' { $script:node = Start-Node 'fake-node' } $(if (!$script:joined) { 'join failed' } elseif ($script:serviceInstalled) { 'service removal failed' })
+        Step 'start fake node' { $script:node = Start-Node 'fake-node' } $(if (!$script:doctorPassed) { 'doctor did not pass' } elseif ($script:serviceInstalled) { 'service removal failed' })
         Run-Round 'fake' 'trial.txt' $script:node
 
         $interrupt = $null
@@ -456,8 +479,9 @@ try {
                 $null = Invoke-Native $cli @('login', 'status')
                 $configPath = Join-Path $homeDir 'node.json'
                 $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
-                $config.runtimes = @(@{name = 'codex'; vendor = 'codex'; command = (Join-Path $bin 'teuet-runtime-codex.exe')})
+                $config.runtimes = @(New-TrialRuntime 'codex' 'gpt-6.2-sol')
                 [IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 32))
+                Assert-TrialDoctor
                 $script:codexNode = Start-Node 'codex-node'
             } $(if (!$script:joined) { 'join failed' })
             Run-Round 'codex' 'codex-trial.txt' $script:codexNode

@@ -3,10 +3,66 @@ package cli
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"regexp"
 	"slices"
 	"testing"
 )
+
+func TestWindowsTrialRuntimeReadiness(t *testing.T) {
+	shell, err := exec.LookPath("pwsh")
+	if err != nil {
+		shell, err = exec.LookPath("powershell")
+		if err != nil {
+			t.Skip("PowerShell is required to exercise the trial helpers")
+		}
+	}
+	cmd := exec.Command(shell, "-NoProfile", "-NonInteractive", "-Command", `
+		$ErrorActionPreference = 'Stop'
+		$trial = [Management.Automation.Language.Parser]::ParseFile(
+			(Join-Path (Get-Location) '../../scripts/windows-trial.ps1'), [ref]$null, [ref]$null)
+		$helpers = $trial.FindAll({
+			param($ast)
+			$ast -is [Management.Automation.Language.FunctionDefinitionAst] -and
+				$ast.Name -in 'New-TrialRuntime', 'Assert-TrialDoctor'
+		}, $false)
+		foreach ($helper in $helpers) { . ([scriptblock]::Create($helper.Extent.Text)) }
+		$bin = (Get-Location).Path
+		$nodeId = 'trial-node'
+		$declarations = $trial.FindAll({
+			param($ast)
+			$ast -is [Management.Automation.Language.CommandAst] -and $ast.GetCommandName() -eq 'New-TrialRuntime'
+		}, $true) | ForEach-Object { & ([scriptblock]::Create($_.Extent.Text)) }
+		foreach ($name in 'fake', 'codex') {
+			$runtime = $declarations | Where-Object { $_.name -eq $name }
+			if ($runtime.command -ne (Join-Path $bin "teuet-runtime-$name.exe") -or
+				$runtime.pool_id -ne "trial-node-$name" -or !$runtime.models[0]) {
+				throw "Incomplete runtime for $name"
+			}
+		}
+
+		$script:log = (New-TemporaryFile).FullName
+		try {
+			function Invoke-Teuet($Arguments) {
+				if (($Arguments -join ' ') -ne 'node doctor --text') { throw 'Expected plain-text node doctor' }
+				if ($missingModel) {
+					Set-Content -LiteralPath $log 'runtime fake fail - it gets no work yet; set "models"'
+					throw 'node doctor exited with code 1'
+				}
+			}
+			$missingModel = $false
+			Assert-TrialDoctor
+			$missingModel = $true
+			$reason = try { Assert-TrialDoctor } catch { $_.Exception.Message }
+			if ($reason -notmatch 'runtime fake fail.*gets no work yet.*models') {
+				throw "Expected the doctor hint, got: $reason"
+			}
+		} finally { Remove-Item -LiteralPath $log }
+	`)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("trial runtime readiness: %v\n%s", err, out)
+	}
+}
 
 // A Windows node works only on items that require every capability it registers for Windows.
 func TestWindowsTrialItemsReachItsNode(t *testing.T) {
