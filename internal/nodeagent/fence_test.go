@@ -21,9 +21,7 @@ import (
 
 func TestMergePublishesWithBuiltBase(t *testing.T) {
 	root := testRepository(t)
-	testGit(t, root, "checkout", "-b", "fleet/delivery")
-	testGit(t, root, "commit", "--allow-empty", "-m", "delivery")
-	tip := testGit(t, root, "rev-parse", "HEAD")
+	tip := deliver(t, root, "fleet/delivery", "main", "delivery.txt", "delivery\n", "Ada <ada@example.invalid>")
 	testGit(t, root, "checkout", "main")
 	client := &fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}}
 	var moved string
@@ -232,6 +230,79 @@ func TestPublishIsLinearAndKeepsAuthorship(t *testing.T) {
 	})
 }
 
+func TestPublishReplaysOnlyUnlandedChanges(t *testing.T) {
+	for _, landing := range []string{"unchanged", "repaired", "already contained"} {
+		t.Run(landing, func(t *testing.T) {
+			root := testRepository(t)
+			base := testGit(t, root, "rev-parse", "main")
+			const author = "Ada <ada@example.invalid>"
+			first := deliver(t, root, "fleet/first", base, "first.txt", "first\n", author)
+			inherited := deliver(t, root, "fleet/first", "", "second.txt", "second\n", author)
+			tip := inherited
+			wantCount := "0"
+			if landing != "already contained" {
+				tip = deliver(t, root, "fleet/next", inherited, "next.txt", "next\n", author)
+				wantCount = "1"
+			}
+
+			testGit(t, root, "checkout", "main")
+			deliver(t, root, "main", "", "other.txt", "other\n", author)
+			testGit(t, root, "cherry-pick", first)
+			if landing == "unchanged" {
+				testGit(t, root, "cherry-pick", inherited)
+			} else {
+				// The first patch landed with a new commit ID. The repair then changed
+				// that file and included the second patch in a larger commit.
+				writeFile(t, root, "first.txt", "repaired\n")
+				deliver(t, root, "main", "", "second.txt", "second\n", author)
+				testGit(t, root, "add", "first.txt")
+				testGit(t, root, "commit", "--amend", "--no-edit")
+			}
+			main := testGit(t, root, "rev-parse", "main")
+			client := &fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}}
+			res, err := merge.NewRunner(NewLocalGit(client), NewFence(client)).Execute(t.Context(), root, "merge", 1, "", merge.Candidate{
+				DossierID: "next", RunID: "worker", IntentRev: 1, Branch: "fleet/next", CommitOID: tip, TargetRef: "refs/heads/main",
+			})
+			if err != nil || res.State != domain.SideEffectCommitted {
+				t.Fatalf("publish = %+v, %v", res, err)
+			}
+			if got := testGit(t, root, "rev-list", "--count", main+"..main"); got != wantCount {
+				t.Fatalf("published %s commits, want %s", got, wantCount)
+			}
+			if wantCount == "1" {
+				if got := testGit(t, root, "diff", "--name-only", main, "main"); got != "next.txt" {
+					t.Fatalf("changed files = %q, want next.txt", got)
+				}
+				if got := testGit(t, root, "show", "main:next.txt"); got != "next" {
+					t.Fatalf("published next.txt = %q, want next", got)
+				}
+			}
+		})
+	}
+}
+
+func TestPublishDropsEmptyCommitOnCurrentBase(t *testing.T) {
+	root := testRepository(t)
+	base := testGit(t, root, "rev-parse", "main")
+	testGit(t, root, "checkout", "-b", "fleet/delivery")
+	testGit(t, root, "commit", "--allow-empty", "-m", "empty")
+	tip := deliver(t, root, "fleet/delivery", "", "delivery.txt", "delivery\n", "Ada <ada@example.invalid>")
+	testGit(t, root, "checkout", "main")
+	client := &fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}}
+	res, err := merge.NewRunner(NewLocalGit(client), NewFence(client)).Execute(t.Context(), root, "merge", 1, "", merge.Candidate{
+		DossierID: "delivery", RunID: "worker", IntentRev: 1, Branch: "fleet/delivery", CommitOID: tip, TargetRef: "refs/heads/main",
+	})
+	if err != nil || res.State != domain.SideEffectCommitted {
+		t.Fatalf("publish = %+v, %v", res, err)
+	}
+	if got := testGit(t, root, "rev-parse", "main^"); got != base {
+		t.Fatalf("published parent = %s, want %s", got, base)
+	}
+	if got, want := authorship(t, root, "main"), authorship(t, root, tip); got != want {
+		t.Fatalf("published commit = %q, want %q", got, want)
+	}
+}
+
 // A rejected replay reports exactly the files Git left unmerged, by their real names, and at
 // most one more than a correction shows.
 func TestConflictingReplayReportsGitPaths(t *testing.T) {
@@ -324,9 +395,7 @@ func TestApplyCandidateEnvironmentFailure(t *testing.T) {
 
 func TestPublishRetriesTransientFenceError(t *testing.T) {
 	root := testRepository(t)
-	testGit(t, root, "checkout", "-b", "fleet/delivery")
-	testGit(t, root, "commit", "--allow-empty", "-m", "delivery")
-	tip := testGit(t, root, "rev-parse", "HEAD")
+	tip := deliver(t, root, "fleet/delivery", "main", "delivery.txt", "delivery\n", "Ada <ada@example.invalid>")
 	testGit(t, root, "checkout", "main")
 	client := &transientPublishClient{
 		fakeKernelClient: &fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}},

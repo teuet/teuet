@@ -133,9 +133,8 @@ func (g *localMergeGit) CreateTempRef(ctx context.Context, repoRoot, baseOID str
 	return tempRef, nil
 }
 
-// ApplyCandidate only ever fast-forwards tempRef: to the delivery commit itself when it
-// descends from the tip, otherwise to the delivery commits replayed onto the tip. The
-// published history stays linear, with no merge commit (SPEC §4.9).
+// ApplyCandidate fast-forwards tempRef to a delivery that descends from the tip
+// without empty commits, or to the result of replaying it (SPEC §4.9).
 func (g *localMergeGit) ApplyCandidate(ctx context.Context, repoRoot, tempRef string, candidate merge.Candidate) (string, error) {
 	baseOID, err := resolveLocalRef(ctx, repoRoot, tempRef)
 	if err != nil {
@@ -149,8 +148,12 @@ func (g *localMergeGit) ApplyCandidate(ctx context.Context, repoRoot, tempRef st
 		return "", errors.New("merge candidate lacks commit oid and branch")
 	}
 
+	fastForward, err := canFastForward(ctx, repoRoot, baseOID, commitOID)
+	if err != nil {
+		return "", fmt.Errorf("%w: inspect candidate %s: %w", merge.ErrEnvironment, candidate.DossierID, err)
+	}
 	newOID := commitOID
-	if _, notAncestor := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", baseOID, commitOID); notAncestor != nil {
+	if !fastForward {
 		newOID, err = replay(ctx, repoRoot, baseOID, commitOID)
 		if errors.Is(err, merge.ErrApplyFailed) {
 			return "", err
@@ -163,6 +166,24 @@ func (g *localMergeGit) ApplyCandidate(ctx context.Context, repoRoot, tempRef st
 		return "", err
 	}
 	return newOID, nil
+}
+
+func canFastForward(ctx context.Context, repoRoot, baseOID, commitOID string) (bool, error) {
+	if _, err := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", baseOID, commitOID); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return false, nil
+		}
+		return false, err
+	}
+	span := baseOID + ".." + commitOID
+	all, err := merge.RunGit(ctx, repoRoot, "rev-list", "--count", span)
+	if err != nil {
+		return false, err
+	}
+	// The whole-tree pathspec makes Git omit commits that changed no paths.
+	changed, err := merge.RunGit(ctx, repoRoot, "rev-list", "--count", "--full-history", span, "--", ":/")
+	return all == changed, err
 }
 
 // scratchWorktree checks oid out, detached, in a fresh linked worktree of repoRoot and
@@ -218,13 +239,10 @@ func (g *localMergeGit) candidateCommit(ctx context.Context, repoRoot string, ca
 	return candidate.CommitOID, nil
 }
 
-// replay cherry-picks the delivery commits in baseOID..commitOID, oldest first, onto
-// baseOID in a scratch, detached linked worktree, then discards it. Each commit keeps
-// its author, committer identity, and message byte for byte, trailers included; only
-// its parent, tree, and commit time change. Merge commits are dropped, as `git rebase`
-// drops them. Unlike `git replay` (Git >= 2.44) this runs on teuet's Git 2.30. A content
-// conflict returns merge.ErrApplyFailed; any other error means the Git invocation
-// itself failed (environment, not a rejected candidate).
+// replay cherry-picks the delivery commits, oldest first, onto baseOID in a scratch
+// worktree. It drops patch equivalents, empty commits and merge commits. Each
+// retained commit keeps its author, committer identity and full message. A content
+// conflict returns merge.ErrApplyFailed. Other errors are environment failures.
 func replay(ctx context.Context, repoRoot, baseOID, commitOID string) (headOID string, err error) {
 	// Unrelated histories have no common ancestor, which is a property of the
 	// candidate, not of the host. Exit 128 is a Git failure and stays an environment error.
@@ -237,9 +255,12 @@ func replay(ctx context.Context, repoRoot, baseOID, commitOID string) (headOID s
 	}
 	// rev-list prints "commit <oid>" and then the committer name and email per commit.
 	listed, err := merge.RunGit(ctx, repoRoot, "rev-list", "--reverse", "--topo-order", "--no-merges",
-		"--format=%cn%n%ce", baseOID+".."+commitOID)
+		"--right-only", "--cherry-pick", "--format=%cn%n%ce", baseOID+"..."+commitOID)
 	if err != nil {
 		return "", fmt.Errorf("list delivery commits: %w", err)
+	}
+	if listed == "" {
+		return baseOID, nil
 	}
 	lines := strings.Split(strings.TrimSuffix(listed, "\n"), "\n")
 	scratch, remove, err := scratchWorktree(ctx, repoRoot, baseOID)
@@ -255,14 +276,23 @@ func replay(ctx context.Context, repoRoot, baseOID, commitOID string) (headOID s
 	for i := 0; i+2 < len(lines); i += 3 {
 		oid := strings.TrimPrefix(lines[i], "commit ")
 		// Local hooks, cleanup, and signing settings must not rewrite or stall the replay.
-		// Empty commits are kept, not dropped.
 		_, pickErr := runScratchGit(ctx, scratch, "-c", "core.hooksPath="+os.DevNull,
 			"-c", "committer.name="+lines[i+1], "-c", "committer.email="+lines[i+2],
 			"cherry-pick", "--keep-redundant-commits", "--cleanup=verbatim", "--no-gpg-sign", oid)
-		if pickErr == nil {
-			continue
+		if pickErr != nil {
+			return "", conflictOr(ctx, scratch, fmt.Errorf("cherry-pick %s: %w", oid, pickErr))
 		}
-		return "", conflictOr(ctx, scratch, fmt.Errorf("cherry-pick %s: %w", oid, pickErr))
+		// Git 2.30 can keep redundant picks. Drop them here by comparing their trees.
+		trees, err := runScratchGit(ctx, scratch, "rev-parse", "HEAD^{tree}", "HEAD^1^{tree}")
+		if err != nil {
+			return "", err
+		}
+		tree, parentTree, _ := strings.Cut(strings.TrimSpace(trees), "\n")
+		if tree == parentTree {
+			if _, err := runScratchGit(ctx, scratch, "reset", "--soft", "HEAD^"); err != nil {
+				return "", err
+			}
+		}
 	}
 	head, headErr := merge.RunGit(ctx, scratch, "rev-parse", "--verify", "HEAD")
 	if headErr != nil {
@@ -315,9 +345,13 @@ func gitTree(ctx context.Context, repoRoot, ref string) (string, error) {
 }
 
 // VerifyTempRef checks tempRef holds a commit, then tests a delivery that was replayed onto
-// a moved tip (testCombined). A delivery that descends from the tip runs nothing.
+// a moved tip (testCombined). A delivery based on or already contained in the tip runs nothing.
 func (g *localMergeGit) VerifyTempRef(ctx context.Context, repoRoot, tempRef, tip string, candidate merge.Candidate) error {
-	tree, err := gitTree(ctx, repoRoot, tempRef)
+	oid, err := resolveLocalRef(ctx, repoRoot, tempRef+"^{commit}")
+	if err != nil || oid == tip {
+		return err
+	}
+	tree, err := gitTree(ctx, repoRoot, oid)
 	if err != nil {
 		return err
 	}
