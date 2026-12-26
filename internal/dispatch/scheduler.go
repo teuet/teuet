@@ -820,7 +820,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		return offline[n.ID] || req.Retired[n.ID] != nil || len(room) != 0 && !reported
 	})
 	merging := mergeOwners(allClaims, allRuns)
-	var busyHeldChecks map[heldMergeTarget]bool
+	var busyHeldChecks HeldChecks
 	sampleBusy := slices.ContainsFunc(allRuns, func(r domain.Run) bool {
 		return weekly(r) && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
 	})
@@ -910,21 +910,25 @@ queue:
 					continue
 				}
 				publicationComplete = published
-				if !published && run.Role == domain.RunVerifier && run.Kind == domain.KindItem && len(d.RepoTargets) == 1 {
-					heldTarget, err = heldCheckTarget(ctx, tx, d, review.Matches)
-					if err != nil {
-						return PullResult{}, err
+				heldTarget, err = heldCheckTarget(ctx, tx, run, d, review, published)
+				if err != nil {
+					return PullResult{}, err
+				}
+				if heldTarget.TargetRef != "" {
+					if busyHeldChecks == nil {
+						busyHeldChecks, err = ActiveHeldChecks(ctx, tx, allRuns, now)
+						if err != nil {
+							return PullResult{}, err
+						}
 					}
-					if heldTarget.TargetRef != "" {
-						if busyHeldChecks == nil {
-							busyHeldChecks, err = activeHeldCheckTargets(ctx, tx, allRuns, now)
-							if err != nil {
-								return PullResult{}, err
+					if wait, busy := busyHeldChecks[heldTarget]; busy {
+						if waits != nil && wait.Detail != nil {
+							if run.QueuedAt.After(wait.Since) {
+								wait.Since = run.QueuedAt
 							}
+							waits[run.ID] = wait
 						}
-						if busyHeldChecks[heldTarget] {
-							continue
-						}
+						continue
 					}
 				}
 				if run.Role == domain.RunMerge {

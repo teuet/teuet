@@ -28,8 +28,11 @@ func heldMergeProof(ctx context.Context, tx store.Reader, d domain.Dossier, matc
 	}), err
 }
 
-func heldCheckTarget(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (heldMergeTarget, error) {
-	held, err := heldMergeProof(ctx, tx, d, matches)
+func heldCheckTarget(ctx context.Context, tx store.Reader, run domain.Run, d domain.Dossier, review DeliveryReviewStatus, published bool) (heldMergeTarget, error) {
+	if published || run.Role != domain.RunVerifier || run.Kind != domain.KindItem || len(d.RepoTargets) != 1 {
+		return heldMergeTarget{}, nil
+	}
+	held, err := heldMergeProof(ctx, tx, d, review.Matches)
 	if err != nil || !held {
 		return heldMergeTarget{}, err
 	}
@@ -48,10 +51,14 @@ func heldCheckTarget(ctx context.Context, tx store.Reader, d domain.Dossier, mat
 	return heldMergeTarget{RepoID: repo.ID, TargetRef: ref}, nil
 }
 
-func activeHeldCheckTargets(ctx context.Context, tx store.Reader, runs []domain.Run, now time.Time) (map[heldMergeTarget]bool, error) {
-	busy := make(map[heldMergeTarget]bool)
+// HeldChecks records busy targets. Only a live stack lead gives a stack wait.
+type HeldChecks map[heldMergeTarget]domain.DossierWait
+
+// ActiveHeldChecks reads the reservations recorded on live held check leases.
+func ActiveHeldChecks(ctx context.Context, tx store.Reader, runs []domain.Run, now time.Time) (HeldChecks, error) {
+	busy := make(HeldChecks)
 	for _, run := range runs {
-		if run.LeasedAt == nil || run.LeaseExpiresAt == nil || !now.Before(*run.LeaseExpiresAt) ||
+		if run.EndedAt != nil || run.LeaseEpoch == 0 || run.LeasedAt == nil || run.LeaseExpiresAt == nil || !now.Before(*run.LeaseExpiresAt) ||
 			run.Kind != domain.KindItem || (run.Role != domain.RunMerge && run.Role != domain.RunVerifier) {
 			continue
 		}
@@ -67,14 +74,42 @@ func activeHeldCheckTargets(ctx context.Context, tx store.Reader, runs []domain.
 			if change.Field != heldMergeTargetField && change.Field != domain.HeldMergeBatchField {
 				continue
 			}
-			var target heldMergeTarget
-			if err := json.Unmarshal(change.After, &target); err != nil {
+			var batch merge.Batch
+			if err := json.Unmarshal(change.After, &batch); err != nil {
 				return nil, err
 			}
-			busy[target] = true
+			target := heldMergeTarget{RepoID: batch.RepoID, TargetRef: batch.TargetRef}
+			wait := busy[target]
+			if change.Field == domain.HeldMergeBatchField && len(batch.Candidates) > 0 && batch.Candidates[0].LeaseRunID == run.ID {
+				wait = domain.DossierWait{WaitingOn: domain.WaitNone, Since: *run.LeasedAt,
+					Detail: &domain.WaitDetail{Token: domain.HeldStackWait, Ref: batch.Candidates[0].DossierID}}
+			}
+			busy[target] = wait
 		}
 	}
 	return busy, nil
+}
+
+// StackWait checks whether the scheduler would defer this queued verifier to a running stack.
+func (busy HeldChecks) StackWait(ctx context.Context, tx store.Reader, run domain.Run, d domain.Dossier, kr domain.KeyResult) (bool, error) {
+	if len(busy) == 0 || !isQueued(run) || run.Role != domain.RunVerifier || run.Kind != domain.KindItem || d.State != domain.DossierDelivered ||
+		d.Delivery == nil || d.Intent.Rev != run.IntentRev || len(d.RepoTargets) != 1 || !VerifierBeforeMerge(d) {
+		return false, nil
+	}
+	hold, err := itemHold(ctx, tx, d, kr, run.Role, false)
+	if err != nil || hold.Detail != nil {
+		return false, err
+	}
+	review, err := DeliveryReview(ctx, tx, d)
+	if err != nil {
+		return false, err
+	}
+	published, err := DeliveryPublished(ctx, tx, d, review)
+	if err != nil {
+		return false, err
+	}
+	target, err := heldCheckTarget(ctx, tx, run, d, review, published)
+	return busy[target].Detail != nil, err
 }
 
 // heldMergeBatch uses the existing queue order and only includes verifier runs

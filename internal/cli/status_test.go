@@ -63,6 +63,21 @@ func TestMergeWaitText(t *testing.T) {
 	}
 }
 
+func TestHeldStackWaitText(t *testing.T) {
+	const reason = "waits for the stack led by lead-001 to finish"
+	since := testTime.Add(-16 * time.Minute)
+	detail := &domain.WaitDetail{Token: domain.HeldStackWait, Ref: "id-dossier-lead-001"}
+	line := domain.StatusLine{Group: domain.StatusWaiting, Why: "waiting", Detail: detail, Since: since}
+	home := statusLedger(t, line)
+	if got := runRenderCommand(t, home, "status", "--text"); !strings.Contains(got, reason+"  16m ago") {
+		t.Errorf("status omits the stack wait and its age:\n%s", got)
+	}
+	view := domain.DossierView{Wait: &domain.DossierWait{Detail: detail, Since: since}}
+	if got := formatDossierView(encodeDossier(view), testTime); !strings.Contains(got, reason+" since "+since.UTC().Format(time.RFC3339)) {
+		t.Errorf("show omits the stack wait and its start:\n%s", got)
+	}
+}
+
 func TestStatusLines(t *testing.T) {
 	ago := func(d time.Duration) time.Time { return testTime.Add(-d) }
 	lines := []domain.StatusLine{

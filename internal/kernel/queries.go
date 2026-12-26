@@ -956,7 +956,8 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 				facts[id].auditNot = vendor
 			}
 		}
-		if run.Role != domain.RunAuditor && (out[id].Detail == nil || run.Role == domain.RunReviewer) {
+		if wait.Detail.HeldStack() || run.Role != domain.RunAuditor && !out[id].Detail.HeldStack() &&
+			(out[id].Detail == nil || run.Role == domain.RunReviewer) {
 			out[id] = wait
 		}
 	}
@@ -1008,7 +1009,12 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 			}
 		}
 		wait.Evidence = evidence
-		if hold := holds[d.ID]; hold.Detail != nil && facts.Held == "" {
+		if hold := holds[d.ID]; hold.Detail.HeldStack() {
+			detail := *hold.Detail
+			detail.HeldPredicate = facts.Held
+			wait.WaitingOn, wait.Detail, wait.Since = hold.WaitingOn, &detail, hold.Since
+			wait.DetailUnavailable, wait.For, wait.Ask = "", "", nil
+		} else if hold.Detail != nil && facts.Held == "" {
 			free := wait.WaitingOn == domain.WaitNone || wait.WaitingOn == domain.WaitQuota
 			windows := strings.HasPrefix(hold.Detail.Token, WindowsWaitPrefix)
 			if free || windows && wait.WaitingOn == domain.WaitNode ||

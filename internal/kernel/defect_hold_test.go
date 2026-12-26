@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -505,6 +506,59 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 	late := queueItem("late", true)
 	waiting := unwrap(f.svc.PullLease(ctx, f.node, acceptancePull(f.node.ID, late, domain.RunVerifier)))(t)
 	equal(t, "late held verifier waits for the batch", waiting.Leased, false)
+	waitSince := f.clock.at
+	var leases []domain.LeaseHeartbeat
+	for _, member := range batch.Candidates {
+		leases = append(leases, domain.LeaseHeartbeat{RunID: member.LeaseRunID, LeaseEpoch: pull.Run.LeaseEpoch})
+	}
+	check(t, f.db.RecordHeartbeat(ctx, domain.NodeHeartbeat{NodeID: f.node.ID, LastSeenAt: f.clock.at},
+		f.clock.at.Add(time.Hour), leases))
+	f.clock.at = f.clock.at.Add(16 * time.Minute)
+	check(t, f.db.RecordHeartbeat(ctx, domain.NodeHeartbeat{NodeID: f.node.ID, LastSeenAt: f.clock.at},
+		f.clock.at.Add(dispatch.LeaseTTL), leases))
+	verifierStalls := func() []domain.ID {
+		f.write(func(c command) { check(t, c.sweepDetectors()) })
+		var ids []domain.ID
+		check(t, f.db.View(ctx, func(r store.Reader) error {
+			alerts, err := r.Alerts(ctx, ptr(domain.AlertOpen))
+			for _, a := range alerts {
+				if a.RootCauseKey == "dispatch_stall:verifier" {
+					ids = append(ids, a.DossierIDs...)
+				}
+			}
+			return err
+		}))
+		return ids
+	}
+	if stalled := verifierStalls(); len(stalled) != 0 {
+		t.Fatalf("verifier stall during a live stack: %v", stalled)
+	}
+	view := unwrap(f.svc.DossierView(ctx, late.ID))(t)
+	if view.Wait == nil || view.Wait.Detail == nil || view.Wait.Detail.Ref != lead.ID || !view.Wait.Since.Equal(waitSince) {
+		t.Fatalf("show wait = %+v, want lead %s since %s", view.Wait, lead.ID, waitSince)
+	}
+	now := unwrap(f.svc.Now(ctx, owner.ID))(t)
+	i := slices.IndexFunc(now.Status, func(line domain.StatusLine) bool { return line.DossierID == late.ID })
+	if i < 0 || now.Status[i].Detail == nil || now.Status[i].Detail.Ref != lead.ID ||
+		!now.Status[i].Since.Equal(waitSince) || now.Status[i].Group != domain.StatusWaiting {
+		t.Fatalf("status has no wait for %s naming lead %s since %s", late.ID, lead.ID, waitSince)
+	}
+	// Evaluate the expired lease before the sweep records its loss. Roll back
+	// the alert so the rest of the test can finish the live stack.
+	rollback := errors.New("roll back the lease expiry check")
+	err := f.db.Update(ctx, func(tx store.Tx) error {
+		result, err := f.svc.cfg.Audit.RunDetectors(ctx, tx, nil, nil, waitSince.Add(time.Hour))
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(result.Opened, func(a domain.Alert) bool {
+			return a.RootCauseKey == "dispatch_stall:verifier" && slices.Equal(a.DossierIDs, []domain.ID{late.ID})
+		}) {
+			t.Error("queued verifier did not raise a stall when the stack lease expired")
+		}
+		return rollback
+	})
+	equal(t, "lease expiry check rolled back", errors.Is(err, rollback), true)
 
 	ordinary := queueItem("ordinary", false)
 	ordinaryPull := f.pull()
@@ -535,6 +589,9 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 		unwrap(f.svc.RecordReceipt(ctx, f.node, RunReceipt{RunID: member.LeaseRunID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
 		view := unwrap(f.svc.DossierView(ctx, member.DossierID))(t)
 		equal(t, "new head shown", view.HeldMergeBatches[0].MovedTo, newHead)
+	}
+	if stalled := verifierStalls(); !slices.Equal(stalled, []domain.ID{late.ID}) {
+		t.Fatalf("verifier stalls after the stack ended = %v, want %s", stalled, late.ID)
 	}
 	f.sweep()
 	pull = f.pull()

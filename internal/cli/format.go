@@ -193,7 +193,9 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 		}
 	case "waiting":
 		why = "waits for " + cmp.Or(waitingOnWords[l.WaitingOn], string(l.WaitingOn))
-		if l.Detail.MergeBusy() {
+		if l.Detail.HeldStack() {
+			why = heldStackWaitText(l.Detail)
+		} else if l.Detail.MergeBusy() {
 			title := shortID(l.Detail.Ref)
 			if len(l.WaitsFor) > 0 {
 				title = cmp.Or(l.WaitsFor[0].Title, title)
@@ -440,6 +442,9 @@ func routingWaitText(w *domain.DossierWait) string {
 		return ""
 	}
 	token := w.Detail.Token
+	if w.Detail.HeldStack() {
+		return heldStackWaitText(w.Detail) + " since " + w.Since.UTC().Format(time.RFC3339)
+	}
 	if w.WaitingOn == domain.WaitDeps && w.Detail.Ref != "" && !w.CancelledDependency() {
 		return orderText(w.State, w.Detail)
 	}
@@ -463,6 +468,10 @@ func routingWaitText(w *domain.DossierWait) string {
 		return "Model tier unavailable (" + detail + ")"
 	}
 	return ""
+}
+
+func heldStackWaitText(detail *domain.WaitDetail) string {
+	return "waits for the stack led by " + shortID(detail.Ref) + " to finish"
 }
 
 func formatDossierView(view dossierJSON, now time.Time) string {
