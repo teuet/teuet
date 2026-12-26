@@ -99,7 +99,7 @@ Exactly five core objects exist. Adding a sixth REQUIRES removing one (§15).
 | `depends_on` | []ref<Dossier> | DAG; MAY cross KRs, Os and repositories; see below. |
 | `repo_targets` | []{repo_id, branch?, paths_hint?, place?, publishes?} | One or more repositories, or none; see below. |
 | `min_model_tier` | enum{low, mid, high, strong}? | Floor for the worker's model tier (§4.3). |
-| `required_capabilities` | []string | Hard filter (§4.3): a node capability, `codex`, `codex/gpt-6.2-sol`, or either runtime form after `not:`. A list with a contradiction or an empty part is refused. |
+| `required_capabilities` | []string | Routing entries (§4.3): node capabilities, runtime/model constraints, preferences, and `machine:<node-id>`. A list with a contradiction or an empty part is refused. |
 | `state` | enum{open, running, delivered, confirmed, parked, cancelled} | §3. |
 | `waiting_on` | enum{none, deps, node, quota, budget, l2, l3, human, time, external}? | See below. |
 | `attempts`, `rework_count` | []Attempt, int | §4.6; the count holds only failures that consume budget (§4.5). |
@@ -322,7 +322,7 @@ Each delivery is confirmed on its own evidence under T4, never by batch or by sa
 ### 4.1 Fast path
 1. An item becomes ready (T2).
 2. L0 enqueues a run; a node pulls its lease with runtime and model (§4.3), executes in a sandbox, uploads artifacts to CAS and submits a receipt.
-3. A deterministic verifier or merge run (§4.9) re-checks the lease epoch, delivers (T3) and runs the acceptance probes (T4).
+3. L0 records the delivery from the worker receipt (T3). Any required review, publication and acceptance probes follow according to the item's targets and checks, and L0 confirms the item when T4 is satisfied.
 
 Dispatch MUST NOT require L2: L0 renders the brief from the `policy_pack` template and the intent.
 
@@ -409,6 +409,7 @@ The same decision explains each wait on the item and in Now: account and known r
 - `runtime/model`: the name goes unchanged to any eligible pool, listed or not, and wins over the tier and `min_model_tier`. An unlisted model shows tier and cost as unavailable (K7).
 - `prefer:` only ranks, once the runtime's first check on a node ended; `teuet do --runtime` writes it for a bare runtime.
 - `not:` keeps every worker, reviewer, auditor and shadow off that runtime or model (not its vendor). A coordinator takes only pools that none of its items exclude; a proposer omits such items.
+- `machine:<node-id>`: restricts worker leases to that node (`teuet do --on <machine>` resolves the machine to its node ID and writes this); other roles ignore it.
 
 A pool whose quota is read for one model family refuses another by name with a working alternative. A model the vendor refuses (`unknown_model`) holds the item with an `unknown_model:` Ask to whoever named it, with the vendor's words, until the routing changes, without retry or L2. A runtime whose vendor's platform refused the item in a role (§8.5) is avoided for that role across goal revisions, except for coordinators.
 
@@ -540,7 +541,7 @@ A commit that no binding gives to an item is an observation without a link and n
   - Every worker, check and merge worktree starts from a fresh fetch of it, without any prompt; a failed fetch, or a `pushInsteadOf` that splits fetch and push, is an environment failure. The local branch of that name is fast-forwarded when clean and never decides what lands.
   - After a refused push the node fetches the tip. A tip that contains the candidate means landed; a moved tip is a stale base; an unmoved one (rights, protection, hook) is not landed and holds the item at once, with the remote's text in the alert.
   - Checks after the merge read the target recorded with the merge, never the present registration, and are inconclusive unless the fetched tip contains the recorded commit.
-- **Combined test.** A replayed delivery is tested on the replayed tree before it is published, with the item's required `probe` checks that are not `fail_on_base`. When the item declares `scoped-go-test`, has no such check or changes several repositories, a Go module is tested with `go test` for the affected packages (§4.11), beside the other checks; a repository with neither skips the test, and the reason of the merge says so.
+- **Combined test.** Before publication, a replayed single-repository delivery runs the item's required probes other than `fail_on_base` on the replayed tree; if the item declares `scoped-go-test` or has no qualifying command probe, a Go module also runs `go test` for the affected packages (§4.11). A replay of one repository in a multi-repository item uses that Go fallback, while the item's command checks run in the verifier. With neither a Go module nor a qualifying command probe, the test is skipped and the merge says so.
   - Nothing runs when the delivery descends from the tip; nor `go test` when the delivery and the commits on main since the merge base affect no common package. When main moves meanwhile, the test repeats, `go test` only if the new commits affect a common package; after a bounded number of rebuilds the merge is a stale base.
   - A regression against the protected tip, judged as in §4.11, rejects the delivery as `combined_failure`; a test that cannot run is an environment failure. The rework's brief names the tip and the failed tests or checks. It is ordinary work, not a mechanical rebase.
 
@@ -582,7 +583,7 @@ Every external side effect (push, merge, deploy, publish, delete, message on beh
    - The receipt lists at most 20 packages that fail on the base. They feed the `base_broken` alert (§5.1) and never change the result of an undeclared check.
    - With several repositories the node runs this check before the merge in each, against its merge base, only to list such packages by repository, at most 20 together; a regression is not reported, because one repository may not build without the others. Such an item therefore merges only after a verifier run completed on its delivery, also without a command check. A repository without a base, or where the check cannot run, is left out, and packages without a repository are dropped.
 2. **Probe result reuse.** A `pass` of a plain probe is reused on the node that ran it for the same Git tree and check text, even if it calls an outside script, within verifiers or within combined tests separately (a combined test runs without the verifier's environment and never stands for a verifier check); the verifier receipt sets `reused_from`. A declared `scoped-go-test` reuses a `pass` on the same tree that tested every package it would test now, including one from a combined test. Not for `mutation`, `fail_on_base`, an undeclared scoped probe, a bundle or an item with several repositories.
-3. **Batch suite.** L0 counts merges for each repository and branch. After **5** since its last batch run, or when one is unverified and the last is **15 min** old, L0 schedules the policy pack's `verifier_scripts` (§6.1), if any, once against the head of that branch, as a `verifier` run tied to no item. It names repository and branch and goes to a node with that repository; while none is online it stays due. Each branch has at most one open run.
+3. **Batch suite.** L0 counts merges for each repository and branch. After **5** merges since its last counted batch run, or when at least one merge is pending and **15 min** have elapsed since the latest merge, L0 schedules the policy pack's `verifier_scripts` (§6.1), if any, once against the head of that branch, as a `verifier` run tied to no item. It names repository and branch and goes to a node with that repository; while none is online it stays due. Each branch has at most one open run.
    - What is due is read from the committed merges and the batch runs in the ledger. A run that was cancelled or lost its lease does not count.
    - A failure is reported to the team's notifier with the repository, the branch, the failed checks and the merges since the last green run there (the newest 20). It is never an item's probe result.
 4. **Capacity.** Verifiers use a separate machine limit of `max(1, cores/8)` unless `verifier_concurrency` is positive (§9.3). Merges need neither model nor verifier capacity. Reviews share the model total.
@@ -621,7 +622,7 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 ### 5.2 Auditor
 - An auditor is a run that only reads, preferably on another vendor than the work it audits.
 - It judges **process semantics only**: deviation from OKR or intent, over-building, misprioritization. It does not review code and MUST NOT duplicate detector checks.
-- **Triggers**, in priority order: the item crosses 50% of its token or wall-time cap; it enters `delivered`; a random sample of active items (default **5%** per day).
+- **Triggers**, in priority order: the item crosses 50% of its token or wall-time cap; it is `delivered` and, if it has a required `probe` or `mutation` check, the verifier has reported its first result for that delivery; a random sample of active items (default **5%** per day).
 - Auditors MUST NOT steer L1/L2.
 
 ### 5.3 Finding lifecycle
@@ -821,10 +822,10 @@ Delivery runs the notifier command (§12.1); each request names the `recipient` 
 
 **Which ledger.** `--home` overrides `TEUET_HOME`. Otherwise the repository's common Git directory is its identity across worktrees. `--space NAME` picks an existing space; without it the joined space that serves the repository or the assigned one is used, else `do` creates a local one. Several assignments require an explicit choice. The assignment file is locked, replaced atomically and kept outside the worktree; `teuet home` lists the spaces.
 
-**`teuet join`** takes the invitation at a hidden prompt or with `--link-file`, or `teuet join <server> --member <member> --token-file <file>`; links that carry member and token keep working. It never prints an invitation secret or passes it as a process argument. In order it
+**`teuet join`** takes a new member's invitation at a hidden prompt or with `--link-file`, or a credential via `teuet join <server> --member <member> --token-file <file>` (links carrying member and token keep working); a second home for an existing member uses a separate `--home` and that member's own human credential with `--token-file`. It never prints an invitation secret or passes it as a process argument. In order it
 1. qualifies the bundled adapters of the installed vendor CLIs, or the `--runtime` candidates, keeps existing runtime declarations and saves new ones; without any qualified runtime it says how to fix that;
 2. registers the machine and issues its human, L3 and machine credentials;
-3. matches the checkout's normalized, credential-free origin to a registered repository and installs branch protection; for an unregistered one it tells the contributor to ask a team owner;
+3. installs branch protection in the current checkout when explicitly mapped or matched to a registered repository by its normalized, credential-free origin (for an unregistered origin it says to ask a team owner); pass `--install-hooks` with `--repo ID=/path` to protect other checkouts during join;
 4. starts the background service unless `--no-service` was given, and reports readiness with the doctor checks.
 
 Repeating it repairs incomplete steps with the existing profile or the credentials staged before the request.
@@ -956,7 +957,7 @@ The supervisor's lease, session and journal stand in §7.8.
 **Node service.** `teuet node service install|uninstall|status [--host-l3]` manages a per-user service that runs `teuet node run` for the joined profile: a systemd `--user` unit on Linux and WSL, a LaunchAgent on macOS; on native Windows it prints the WSL instruction. It records the resolved home and the PATH at install time. `--host-l3` is a second, independent service. The stop signal goes to the node process only, and the stop limit of 80 minutes exceeds the drain limit (§8.1). Install rewrites and restarts; both commands are idempotent. Elsewhere than on Windows `status` prints the service name, its state and the command to follow its logs.
 
 ### 8.4 Orphan reclaim
-On lease expiry the kernel increments the epoch, marks the run `lease_lost`, and re-queues the work (class `environment`). The old run is stopped (§8.3) and its side effects are fenced (§4.10).
+On lease expiry the kernel increments the epoch, marks the run `lease_lost` (class `environment`), and re-queues eligible work within the retry limits (§4.2). At the environment limit it excludes the failing pool until a successful probe and reroutes if possible, otherwise parks the item with a retry backoff; repeated worker losses without a recorded session or usage also hit a per-item limit across pools. The old run is stopped (§8.3) and its side effects are fenced (§4.10).
 
 ### 8.5 Failover herd control
 - **Circuit.** One breaker per credential pool, opened once per incident. Before the vendor's `retry_at` a successful probe closes it only with a measured positive quota. The pool is probed once right after a known reset. Without one it is retried after a random delay of at most 4 s, drawn once per incident.
@@ -973,7 +974,7 @@ An item with an `outcome_unknown` action (§4.10) MUST NOT take further irrevers
 The next round of the same role on the same item goes on in the session of its last round when runtime and model are the same, the session holds at most 200,000 tokens (the context of its last step), stopped less than an hour ago, and did not end by silence or a platform refusal. Otherwise, also when the size is unknown, a new session starts in the same directory with the story of the item. L0 decides at the lease. A session belongs to its directory: with several repositories, to that of the first one still open.
 - Blind checks, audits, shadow runs and the first review after the goal changed always start new.
 - A continued worker receives only what is new (finding, answer, design decision, failed check, changed goal), never an empty task; a continued reviewer its brief with the new commit and what changed since the one it saw.
-- When the resume fails before any Output, Progress or Usage event, except by a refusal, the node starts a new session in the same run.
+- When the resume fails before any Output, Progress or Usage event, except by a refusal or `unknown_model`, the node starts a new session in the same run.
 
 **Directory.** A worker keeps that of the last leased worker run as it is; a reviewer gets the same path, clean, at the new commit. The node first stops an active predecessor and waits for its cleanup, and fetches the target's objects without touching a worker's refs or files. A new worker session there gets the full brief and a redacted transfer note, for reference only: the prior runtime and model, why it changed, changed and uncommitted files, and the end of the stream. A worker gets a fresh directory when the delivery has landed in all its repositories, after two environment failures in a row there, when the item is reopened, and for a design run. Without the directory (another node, or reclaimed) the node prepares a new one and replays an unmerged single-repository delivery of the current goal onto its base when that applies cleanly.
 
@@ -1101,7 +1102,7 @@ Each node keeps a 0600 registry file with one row per run in an adapter: `{run_i
 - `active-runs.json` (§9.12) names the directory. At startup, after the processes above, the node removes those of runs whose node process is gone. It removes only a directory whose `owner` file, beside `tmp`, names that run, follows no link, and leaves everything else alone. A node without a state directory removes none at startup.
 
 ### 9.12 Run attach
-`teuet node runs` lists the runs active on this node, from a 0600 `active-runs.json`. `teuet node attach <run>` follows the run's stream, a node-local 0600 append-only file that is removed with the run's worktree; it refuses a run that is not active here. It never writes to the adapter's stdin: each line typed goes through `teuet say` (§2.7) to the run's item, and one that starts with `?` is a question. Several people may attach at once. `--tmux` opens a window `teuet:<run>`, with `--all` one for each active run.
+`teuet node runs` lists the runs active on this node, from a 0600 `active-runs.json`. `teuet node attach <run>` follows the run's stream, a node-local 0600 append-only file that is removed with the run's worktree; it refuses a run that is not active here. Several people may follow the stream at once. While one attachment holds the input lock, the others are read-only. The lock holder sends each line through `teuet say` (§2.7) to the run's item and never writes to the adapter's stdin. A line starting with `?` is a question. `--tmux` opens a window `teuet:<run>`, with `--all` one for each active run.
 
 ---
 
@@ -1137,7 +1138,7 @@ One L0 process serves one project space, for one person or a team. It runs the s
 - `--pg-replica DSN` (`TEUET_PG_REPLICA`) serves views and metrics from a read replica, which may lag; decisions always read the primary.
 
 ### 11.2 Outbox notifications
-Every mutation writes an outbox row in its transaction (K3) and wakes the waiting readers, with Postgres on every server (`NOTIFY`); polling covers a missed wakeup. Delivery is at-least-once; consumers deduplicate by event id. SSE streams resume from a `Last-Event-ID` cursor. An hourly sweep prunes outbox rows older than **30 days**, never audit history; a consumer with a pruned cursor continues at the oldest retained row.
+Every mutation writes an outbox row in its transaction (K3) and wakes the waiting readers, with Postgres on every server (`NOTIFY`); polling covers a missed wakeup. Delivery is at-least-once; consumers deduplicate by event id. SSE streams resume from a `Last-Event-ID` cursor. A server allows **4** simultaneous SSE streams per credential by default (`teuet serve --sse-limit`) and returns HTTP 429 with `Retry-After: 1` above that. An hourly sweep prunes outbox rows older than **30 days**, never audit history; a consumer with a pruned cursor continues at the oldest retained row.
 
 ### 11.3 CAS
 Objects are keyed by SHA-256; the ledger stores hashes and metadata. `teuet serve --cas-url` chooses where they live, and any other address is refused:
@@ -1201,8 +1202,8 @@ Artifacts stay where they are. There is no way from Postgres to SQLite.
 The artifact stores (directory, S3) are built in, not plugins.
 
 ### 12.2 Process model and contract outline
-- **Transport.** Runtime adapters run out of process and speak JSON lines on stdio. HTTP is not a plugin transport. Errors map to `{quota, auth, environment, failure, refused}`.
-- **Handshake:** `{kind, contract_version, capabilities[], default_models[]?, usage_scope?}`. Unknown kinds, unknown `usage_scope`, invalid `default_models`, and any contract version other than `1.0` are refused.
+- **Transport.** Runtime adapters run out of process and speak JSON lines on stdio. HTTP is not a plugin transport. Errors map to `{quota, auth, environment, failure, refused, unknown_model}` (`unknown_model` when the vendor does not recognize the requested model).
+- **Handshake:** `{kind, contract_version, capabilities[], default_models[]?, usage_scope?, cache_write_read_ratio?, cache_write_read_ratio_1h?}` (optional default/5-min and 1-h cache-write-to-read price ratios; omit when unknown or unused). Unknown kinds, unknown `usage_scope`, invalid `default_models`, and any contract version other than `1.0` are refused.
 - **Usage** fields are optional (K7). With `usage_scope` `session` (default `run`) L0 subtracts the preceding run's total; a smaller total starts a new count, and an unknown baseline makes usage unavailable. A late receipt adds nothing that a later run already charged.
 - **`login`** (optional capability): a credential refresh without a person, tried when a probe or run fails `auth`; if it completes, the node probes again. If it needs a person, the adapter returns a device-login URL and expiry, never credential material. L0 forwards the URL to the node's owner once as a P0 push and stores only its hash, in a notice (K5). It ends when the URL expires or a probe passes.
 - **`inject`** (optional capability): takes one more turn (`teuet say`) into the running run; a reply comes in its event stream.
@@ -1280,7 +1281,7 @@ All metrics carry `metric_def_ver`. It and the definitions are forbidden-zone (h
 |---|---|
 | **Active corrections per confirmed dossier** | `count(active corrections in W) / count(dossiers confirmed in W)`. An *active correction* is a `human` or `human-relayed` state-mutating steer outside routing-only changes (§2.7), or a `reject`/`modify` verdict on agent output, with `unsolicited=true`, i.e. not answering an Ask or a blind-sample request (§5.6), or a rule a person adds or says again (§6.5). Denied relayed entries are excluded. |
 | **Post-confirmation defect rate** | `count(mature confirmed dossiers with ≥1 defect.reported in [confirmed_at, confirmed_at+D)) / count(mature confirmed dossiers)`. D default **30 days**. Mature means `confirmed_at` is in `[W.from−D, W.to−D)` and `confirmed_at+D` is at or before `asOf`. |
-| **Cost per confirmed dossier** | Settled measured cost of non-shadow runs whose end falls in W, divided by dossiers confirmed in W. Cost counts only when it is finite, non-negative, and `measured`. A run whose lifetime overlaps W and is not settled that way makes the reading unavailable, never zero. Per-dossier attributable cost is reported alongside. Execution roles are worker, reviewer, verifier, and merge. Meta roles are coordinator, auditor, and proposer. |
+| **Cost per confirmed dossier** | Settled measured cost of non-shadow runs whose end falls in W, divided by dossiers confirmed in W. Cost counts only when it is finite, non-negative, and `measured`. When some overlapping non-shadow runs have settled measured cost in W, use that cost and report the settled-to-overlapping run count if partial; the reading is unavailable with no confirmations or when overlapping non-shadow runs have no settled measured cost in W. Per-dossier attributable cost is reported alongside. Execution roles are worker, reviewer, verifier, and merge. Meta roles are coordinator, auditor, and proposer. |
 
 Only `confirmed` dossiers appear in rate denominators. Reports split confirmations by `confirm_basis`.
 
@@ -1293,7 +1294,7 @@ Only `confirmed` dossiers appear in rate denominators. Reports split confirmatio
 - **Controlled comparison** of direct and coordinated work (OPTIONAL, not yet implemented).
 
 ### 13.3 Weight metrics
-- **Meta-overhead share** = `(coordinator + auditor + proposer + shadow settled measured cost) / settled measured cost in W`. Unavailable when the total is zero or a run that overlaps W is not settled measured.
+- **Meta-overhead share** = `(coordinator + auditor + proposer + shadow settled measured cost) / settled measured cost in W`. Unavailable without a positive settled measured total in W; unsettled overlapping runs are excluded and reported with the settled-to-overlapping run count.
 - **Linkage rate** = commits linked to an item when first seen / observed Git commits on registered repositories. Excluded are baseline commits from before the registration, unlinked fleet-only commits, and unlinked commits recorded as any delivery or as the landed result of a committed merge or publication. Work that produces no commit is out of scope.
 - **Structure:** `active_global_rule_count` (unavailable without an active policy pack) and `core_object_count` (the constant 5). Kernel lines are `make size`, not a metric.
 
@@ -1344,7 +1345,7 @@ The daily digest begins with one line for its addressee: median tokens and count
 - K4 and K7 apply: missing data renders as "unavailable" with a reason.
 - Every number drills down to the underlying event ids and artifact hashes.
 - Freshness is shown. The natural bounds of K7 are a heartbeat or lease, a probe interval, or three scan intervals. Stale is visually distinct from current and from "unavailable", an estimate from a measurement.
-- Views read a **versioned internal data contract**, version **5**, without a promise of external compatibility. Each value is `{value | unavailable(reason), freshness, basis ∈ {measured, estimated}, stale}`.
+- Views read a **versioned internal data contract**, version **6**, without a promise of external compatibility. Each value is `{value | unavailable(reason), freshness, basis ∈ {measured, estimated}, stale}`.
 
 ### 14.3 Redaction
 Text for a viewer (§14.4) is redacted for private keys, bearer tokens, known secret prefixes, URLs, credential assignments, emails, local paths, IP addresses and internal hostnames.
@@ -1462,7 +1463,7 @@ The audit events the kernel writes. An event states a fact once and does not rep
 | Artifacts & verdicts | `artifact.recorded`, `artifact.linked`, `artifact.scan_blocked`, `artifact.expiry_requested`, `artifact.expired`, `verdict.recorded`, `verdict.rejected_provenance`, `verdict.denied` |
 | Asks & inbox | `ask.opened`, `ask.routed_to_owner`, `ask.answered`, `ask.timed_out`, `ask.withdrawn`, `inbox.aggregated`, `inbox.pushed`, `inbox.push_requested`, `inbox.push_failed`, `digest.sent`, `digest.relayed_sent` |
 | Side effects | `side_effect.requested`, `side_effect.fence_rejected`, `side_effect.committed`, `side_effect.submitted`, `side_effect.outcome_unknown`, `publication.comments`, `path_claim.claimed`, `path_claim.released`, `shard.locked`, `shard.released`, `alert.opened`, `alert.resolved` |
-| Audit | `detector.alert`, `detector.started`, `finding.opened`, `finding.acknowledged`, `finding.acted`, `finding.dismissed`, `finding.noted` (§5.3), `blindsample.selected`, `blindsample.reviewed`, `eval_case.recorded`. An active correction is `detail.active_correction` on `steer.applied` or `verdict.recorded` |
+| Audit | `detector.alert`, `detector.started`, `finding.opened`, `finding.acknowledged`, `finding.acted`, `finding.dismissed`, `finding.noted` (§5.3), `blindsample.selected`, `blindsample.reviewed`, `eval_case.recorded`. Active corrections carry `detail.active_correction` on events including `steer.applied`, `verdict.recorded`, `policy.promoted` (for a person's rule), and `rule.repeated` (§13.1) |
 | Evolution | `router.updated`, `router.rolled_back`, `proposal.created`, `proposal.stage_changed`, `proposal.expired`, `policy.promoted`, `policy.rolled_back`, `rule.repeated`, `shadow.recorded`, `forbidden_zone.blocked` |
 | Cost | `budget.set` |
 | Team | `token.issued`, `token.revoked`, `member.updated`, `member.joined`, `grant.created`, `grant.revoked` |
