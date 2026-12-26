@@ -67,9 +67,11 @@ func worktreeDir(absBase, absRepo string, dossierID, runID domain.ID) string {
 // checkout): the adapter session being resumed is tied to that working directory, so a
 // fresh worktree would not let it resume anything. The clone has no remote and may predate
 // the target's current commit, so resume fetches baseRef's objects from repoRoot without
-// touching refs, index or files. False means the directory was reclaimed, never existed
-// here, or could not fetch the target; the caller falls back to a fresh Prepare (SPEC §8.7).
-func (m *gitWorktreeManager) resume(ctx context.Context, repoRoot string, dossierID, priorRunID domain.ID, baseRef string) (Worktree, bool) {
+// touching refs, index or files. When targetCommit is set (a check failed on the merged
+// code), it also updates the worktree's targetRef (never HEAD or repoRoot) and verifies
+// targetCommit is present. False means the directory was reclaimed, never existed here,
+// or could not fetch the target; the caller falls back to a fresh Prepare (SPEC §8.7).
+func (m *gitWorktreeManager) resume(ctx context.Context, repoRoot string, dossierID, priorRunID domain.ID, baseRef, targetRef, targetCommit, sharedURL, sharedBranch string) (Worktree, bool) {
 	absRepo, err := filepath.Abs(repoRoot)
 	if err != nil {
 		return Worktree{}, false
@@ -99,15 +101,59 @@ func (m *gitWorktreeManager) resume(ctx context.Context, repoRoot string, dossie
 			return Worktree{}, false
 		}
 	}
-	target := cmp.Or(strings.TrimSpace(baseRef), "HEAD")
-	if _, err := merge.RunGit(ctx, wtDir, "fetch", "--no-tags", "--no-write-fetch-head", "--", absRepo, target); err != nil {
-		return Worktree{}, false
-	}
 	var branch string
 	if ref, err := merge.RunGit(ctx, wtDir, "symbolic-ref", "--quiet", "HEAD"); err == nil {
 		branch = strings.TrimPrefix(strings.TrimSpace(ref), "refs/heads/")
 	}
+	if err := ensureWorktreeTarget(ctx, absRepo, wtDir, branch, baseRef, targetRef, targetCommit, sharedURL, sharedBranch); err != nil {
+		return Worktree{}, false
+	}
 	return Worktree{Path: filepath.ToSlash(wtDir), CommonGitDir: filepath.ToSlash(commonDir), Branch: branch}, true
+}
+
+// ensureWorktreeTarget fetches sourceRef into wtDir. When targetCommit is set (a check
+// failed on the merged code), it also updates targetRef inside wtDir (never HEAD, fleet
+// branches, or any ref in absRepo), fetches directly from the shared remote when one is
+// configured so absRepo stays untouched, and verifies targetCommit is present as an object.
+func ensureWorktreeTarget(ctx context.Context, absRepo, wtDir, headBranch, sourceRef, targetRef, targetCommit, sharedURL, sharedBranch string) error {
+	source := cmp.Or(strings.TrimSpace(sourceRef), "HEAD")
+	targetRef = strings.TrimSpace(targetRef)
+	targetCommit = strings.TrimSpace(targetCommit)
+	updateRef := ""
+	if targetCommit != "" && strings.HasPrefix(targetRef, "refs/heads/") &&
+		targetRef != "refs/heads/"+headBranch && !merge.IsFleetBranch(targetRef) {
+		updateRef = targetRef
+	}
+	if targetCommit != "" && sharedURL != "" && sharedBranch != "" {
+		if err := merge.FetchSharedInto(ctx, wtDir, sharedURL, sharedBranch, updateRef); err != nil {
+			return err
+		}
+	} else {
+		refspec := source
+		if updateRef != "" {
+			refspec = "+" + source + ":" + updateRef
+		}
+		if _, err := merge.RunGit(ctx, wtDir, "fetch", "--no-tags", "--no-write-fetch-head", "--", absRepo, refspec); err != nil {
+			return err
+		}
+	}
+	if targetCommit == "" {
+		return nil
+	}
+	if _, err := merge.RunGit(ctx, wtDir, "cat-file", "-e", targetCommit+"^{commit}"); err == nil {
+		return nil
+	}
+	if _, err := merge.RunGit(ctx, wtDir, "fetch", "--no-tags", "--no-write-fetch-head",
+		"--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack", "--", absRepo, targetCommit); err == nil {
+		if _, err := merge.RunGit(ctx, wtDir, "cat-file", "-e", targetCommit+"^{commit}"); err == nil {
+			return nil
+		}
+	}
+	if sharedURL != "" {
+		_ = merge.FetchSharedInto(ctx, wtDir, sharedURL, targetCommit, "")
+	}
+	_, err := merge.RunGit(ctx, wtDir, "cat-file", "-e", targetCommit+"^{commit}")
+	return err
 }
 
 func (m *gitWorktreeManager) Prepare(ctx context.Context, repoRoot string, dossierID, runID domain.ID, readOnly bool, baseRef string) (Worktree, error) {
@@ -286,7 +332,10 @@ func (m *gitWorktreeManager) ChangedPaths(ctx context.Context, worktreePath stri
 	m.mu.Lock()
 	baseOID := m.baseOID[worktreePathKey(absWT)]
 	m.mu.Unlock()
+	return changedPathsFrom(ctx, absWT, cmp.Or(baseOID, "HEAD~1"))
+}
 
+func changedPathsFrom(ctx context.Context, wtPath, baseOID string) ([]string, error) {
 	seen := make(map[string]bool)
 	addPath := func(p string) {
 		if p != "" {
@@ -294,16 +343,13 @@ func (m *gitWorktreeManager) ChangedPaths(ctx context.Context, worktreePath stri
 		}
 	}
 
-	if baseOID == "" {
-		baseOID = "HEAD~1"
-	}
-	if out, err := merge.RunGit(ctx, absWT, "diff", "--name-only", "-z", "--no-renames", baseOID+"..HEAD", "--"); err == nil {
+	if out, err := merge.RunGit(ctx, wtPath, "diff", "--name-only", "-z", "--no-renames", baseOID+"..HEAD", "--"); err == nil {
 		for path := range strings.SplitSeq(out, "\x00") {
 			addPath(path)
 		}
 	}
 
-	statusOut, err := merge.RunGit(ctx, absWT, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
+	statusOut, err := merge.RunGit(ctx, wtPath, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
 	if err != nil {
 		return nil, fmt.Errorf("read worktree status: %w", err)
 	}

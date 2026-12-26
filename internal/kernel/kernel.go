@@ -93,7 +93,9 @@ type ProbeEvidence struct {
 	ReusedFrom domain.Hash `json:",omitempty"`
 	// TestedCommit is the commit a repeated post-merge check ran on (SPEC §4.5), or the
 	// delivery replayed on that head for a held merge (SPEC §9.10).
-	TestedCommit string             `json:",omitempty"`
+	TestedCommit string `json:",omitempty"`
+	// TargetCommit is the target branch commit a pre-merge check replayed the delivery onto.
+	TargetCommit string             `json:",omitempty"`
 	Merge        *domain.ProbeMerge `json:",omitempty"`
 	// TestedTree is the replayed tree, independent of the replay commit's metadata.
 	TestedTree       string                           `json:",omitempty"`
@@ -389,6 +391,9 @@ type PullLeaseResult struct {
 	DesignReview bool `json:",omitempty"`
 	// Transfer carries predecessor metadata and worktree history for a reused worker directory.
 	Transfer dispatch.Transfer `json:",omitzero"`
+	// FailedTargetCommits maps each repository whose merged check failed to the target
+	// branch commit that check ran against (SPEC §8.7).
+	FailedTargetCommits map[domain.ID]string `json:",omitempty"`
 }
 
 // HostL3Request compares Epoch with the observed selection for an acquisition

@@ -1278,10 +1278,10 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, conflictPaths 
 		finding = fmt.Sprintf(
 			"Combined failure, not a mechanical rebase. The previous delivery commit %s passed its checks "+
 				"alone and fails together with main at %s. Failing packages and tests: %s. "+
-				"Adapt the change on the current main (%s): keep its intent, and change the code, the tests "+
-				"or both so they work with what main now has. Then run the failing tests by name "+
-				"and commit the result.",
-			prevCommit, tip, failures, base)
+				"Rebase onto %s first, then repair. Adapt the change on the current main (%s): keep its intent, "+
+				"and change the code, the tests or both so they work with what main now has. Then run the "+
+				"failing tests by name and commit the result.",
+			prevCommit, tip, strings.ReplaceAll(failures, "\n", " "), tip, base)
 		lowest = false
 	}
 	if external {

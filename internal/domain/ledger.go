@@ -607,6 +607,10 @@ type ReplayBasis struct {
 
 const ReplayBasisField = "replay_basis"
 
+// TargetCommitField names the audit change that records the target branch commit a pre-merge
+// probe replayed the delivery onto (SPEC §8.7, §9.10).
+const TargetCommitField = "target_commit"
+
 // ProbeFailureField names the audit change that records what failed in a failed check, from its
 // evidence. The briefs of whoever decides about the check carry it (SPEC §4.1, §4.2).
 const ProbeFailureField = "failure"

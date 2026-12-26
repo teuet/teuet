@@ -633,6 +633,9 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 				return invalid("probe replay must identify its repository, tree and base")
 			}
 		}
+		if p.TargetCommit != "" && !domain.ValidOID(p.TargetCommit) {
+			return invalid("probe target commit is not a commit ID")
+		}
 		if p.ScopedBase != "" && (p.CheckID != domain.ScopedCheckID || !domain.ValidOID(p.ScopedBase)) {
 			return invalid("probe scoped base is not valid for the check")
 		}
@@ -734,6 +737,10 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if len(input.ReplayBasis) > 0 {
 			raw, _ := json.Marshal(input.ReplayBasis)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ReplayBasisField, After: raw})
+		}
+		if input.TargetCommit != "" {
+			raw, _ := json.Marshal(input.TargetCommit)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TargetCommitField, After: raw})
 		}
 		if input.ScopedBase != "" {
 			raw, _ := json.Marshal(input.ScopedBase)

@@ -1399,6 +1399,13 @@ queue:
 				return PullResult{}, err
 			}
 		}
+		var failedTargetCommits map[domain.ID]string
+		if dossierPtr != nil {
+			failedTargetCommits, err = failedMergedTargets(ctx, tx, *dossierPtr, leased)
+			if err != nil {
+				return PullResult{}, err
+			}
+		}
 		var wallCap *time.Duration
 		if dossierPtr != nil {
 			wallCap = dossierPtr.Budget.WallCap
@@ -1430,6 +1437,7 @@ queue:
 			DesignReview:            isDesignReview,
 			DesignArtifact:          design.Artifact,
 			Transfer:                transfer,
+			FailedTargetCommits:     failedTargetCommits,
 		}, nil
 	}
 

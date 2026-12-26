@@ -63,6 +63,12 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		scopeNote := "\n\nFor this run, implement only the changes for repository " + string(claim.RepoID) + "."
 		one := pull
 		one.ReviewArtifact = earlier
+		for id, oid := range pull.FailedTargetCommits {
+			if id != claim.RepoID {
+				one.Brief = omitCombinedFailure(one.Brief, oid)
+				partRun.ResumeBriefDelta = omitCombinedFailure(partRun.ResumeBriefDelta, oid)
+			}
+		}
 		one.Brief += scopeNote
 		if partRun.ResumeBriefDelta != "" {
 			partRun.ResumeBriefDelta += scopeNote
@@ -192,6 +198,14 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		receipt.RepoPatchIdentities = patches
 	}
 	return receipt
+}
+
+func omitCombinedFailure(brief, oid string) string {
+	instruction := "Rebase onto " + oid + " first, then repair."
+	lines := slices.DeleteFunc(strings.Split(brief, "\n"), func(line string) bool {
+		return strings.Contains(line, instruction)
+	})
+	return strings.Join(lines, "\n")
 }
 
 // commitPatchIdentity computes the patch identity of a single-parent kept or landed commit.

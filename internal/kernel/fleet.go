@@ -664,6 +664,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			DesignRun:               pulled.DesignRun,
 			DesignReview:            pulled.DesignReview,
 			Transfer:                pulled.Transfer,
+			FailedTargetCommits:     pulled.FailedTargetCommits,
 		}, nil
 	})
 	if err == nil && result.Leased && designArtifact != "" && s.cfg.CAS != nil {

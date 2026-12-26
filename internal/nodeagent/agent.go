@@ -1749,6 +1749,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		repoID, repoRoot = reviews[0].repoID, reviews[0].root
 	}
 	var wt Worktree
+	var targetCommit string
 	var preparedBase, priorDeliveryOID, replayedOID, outputDir string
 	var exposed []domain.Hit // what the reviewer must judge before the files leave for pull.Place
 	if run.SelfContained() {
@@ -1807,18 +1808,28 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		prompt += bases
 	} else if a.worktrees != nil && repoRoot != "" {
 		dossierID, baseRef := worktreeOwner(run), pull.BaseRefs[repoID]
+		localTargetRef := baseRef
 		resumeRef := baseRef
+		if !readOnly {
+			targetCommit = strings.TrimSpace(pull.FailedTargetCommits[repoID])
+		}
+		var sharedURL, sharedBranch string
 		if raw, ok := pull.SharedTargets[repoID]; ok {
 			if url, branch, ok := domain.ParseSharedGit(raw); ok {
-				fetchedOID, trackingRef, err := merge.FetchSharedBranch(ctx, repoRoot, url, branch, baseRef)
-				if err != nil {
-					return environmentFailure("fetch shared branch: %v", err)
+				if targetCommit != "" {
+					// Fetch directly into the worktree so the user's repository refs stay untouched.
+					sharedURL, sharedBranch = url, branch
+				} else {
+					fetchedOID, trackingRef, err := merge.FetchSharedBranch(ctx, repoRoot, url, branch, baseRef)
+					if err != nil {
+						return environmentFailure("fetch shared branch: %v", err)
+					}
+					baseRef, resumeRef = fetchedOID, trackingRef
 				}
-				baseRef, resumeRef = fetchedOID, trackingRef
 			}
 		}
 		if resumeEligible {
-			if prepared, ok := a.resumeWorktree(ctx, repoRoot, dossierID, candidates, resumeRef); ok {
+			if prepared, ok := a.resumeWorktree(ctx, repoRoot, dossierID, candidates, resumeRef, localTargetRef, targetCommit, sharedURL, sharedBranch); ok {
 				wt, resumed = prepared, true
 			}
 		}
@@ -1842,6 +1853,15 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			if !readOnly && wt.Path != "" {
 				if h, err := merge.RunGit(ctx, wt.Path, "rev-parse", "HEAD"); err == nil {
 					preparedBase = strings.TrimSpace(h)
+				}
+				if targetCommit != "" {
+					absRepo, err := filepath.Abs(repoRoot)
+					if err != nil {
+						return environmentFailure("resolve repository root: %v", err)
+					}
+					if err := ensureWorktreeTarget(ctx, absRepo, wt.Path, wt.Branch, resumeRef, localTargetRef, targetCommit, sharedURL, sharedBranch); err != nil {
+						return environmentFailure("fetch failed target commit %s: %v", targetCommit, err)
+					}
 				}
 				if priorDeliveryOID != "" && preparedBase != "" {
 					replayedOID = a.replayEarlierDelivery(ctx, repoRoot, wt.Path, preparedBase, priorDeliveryOID, pull.CommitBundles)
@@ -2162,7 +2182,17 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 
 	commitRoot, commitRef := wt.Path, "HEAD"
 	if !readOnly && !bundled && a.worktrees != nil && wt.Path != "" {
-		if paths, err := a.worktrees.ChangedPaths(ctx, wt.Path); err == nil {
+		changedPaths := a.worktrees.ChangedPaths
+		if targetCommit != "" {
+			// Once the worker rebases, the tested target is part of the base, not the delivery.
+			if _, err := merge.RunGit(ctx, wt.Path, "merge-base", "--is-ancestor", targetCommit, "HEAD"); err == nil {
+				patchBase = targetCommit
+				changedPaths = func(ctx context.Context, path string) ([]string, error) {
+					return changedPathsFrom(ctx, path, targetCommit)
+				}
+			}
+		}
+		if paths, err := changedPaths(ctx, wt.Path); err == nil {
 			receipt.ChangedPaths = paths
 		}
 		if manager, ok := a.worktrees.(*gitWorktreeManager); ok && repoRoot != "" {
@@ -2795,7 +2825,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		return 0
 	})
 
-	var baseOID, protectedTipOID, testedCommit, testedTree, checkedOut, unavailable string
+	var baseOID, protectedTipOID, testedCommit, targetCommit, testedTree, checkedOut, unavailable string
 	var probeMerge *domain.ProbeMerge
 	replayBasis := map[domain.ID]domain.ReplayBasis{}
 	join := func(id domain.ID, dir, tip, oid string) (string, *kernel.RunReceipt) {
@@ -2975,7 +3005,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 				if failure != nil {
 					return *failure
 				}
-				oid, testedCommit = replayed, replayed
+				oid, testedCommit, targetCommit = replayed, replayed, protectedTipOID
 				testedTree = replayBasis[payload.RepoID].Tree
 			}
 			if _, err := merge.RunGit(ctx, worktreePath, "checkout", "--detach", oid, "--"); err != nil {
@@ -3110,6 +3140,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			ScopedTimeout:    res.ScopedTimeout,
 			ReusedFrom:       res.ReusedFrom,
 			TestedCommit:     testedCommit,
+			TargetCommit:     targetCommit,
 			Merge:            probeMerge,
 			TestedTree:       testedTree,
 			ReplayBasis:      replayBasis,
@@ -3720,13 +3751,13 @@ func resolveRepo(roots map[domain.ID]string, claims []domain.PathClaim, repoIDs 
 // same scheme Prepare used to create it (SPEC K2, §8.7). It only ever applies to
 // the real git worktree manager; any other WorktreeManager (including every test fake) has
 // no node-local directory to resume, so the caller falls back to a fresh Prepare.
-func (a *agent) resumeWorktree(ctx context.Context, repoRoot string, dossierID domain.ID, candidates []domain.ID, baseRef string) (Worktree, bool) {
+func (a *agent) resumeWorktree(ctx context.Context, repoRoot string, dossierID domain.ID, candidates []domain.ID, baseRef, targetRef, targetCommit, sharedURL, sharedBranch string) (Worktree, bool) {
 	m, ok := a.worktrees.(*gitWorktreeManager)
 	if !ok {
 		return Worktree{}, false
 	}
 	for _, id := range candidates {
-		if wt, ok := m.resume(ctx, repoRoot, dossierID, id, baseRef); ok {
+		if wt, ok := m.resume(ctx, repoRoot, dossierID, id, baseRef, targetRef, targetCommit, sharedURL, sharedBranch); ok {
 			return wt, true
 		}
 	}
