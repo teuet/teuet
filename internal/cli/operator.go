@@ -196,14 +196,18 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			if report.Applied {
 				verb = "removed"
 			}
-			if len(report.Removed) == 0 {
-				return summary(report, "okr prune: nothing to remove"), nil
+			result := summary(report, "okr prune: nothing to remove")
+			if len(report.Removed) > 0 {
+				names := make([]string, len(report.Removed))
+				for i, rec := range report.Removed {
+					names[i] = string(rec.Kind) + " " + rec.Handle + " (" + rec.Title + ")"
+				}
+				result = summary(report, "okr prune: %s %d record(s): %s", verb, len(report.Removed), strings.Join(names, ", "))
 			}
-			names := make([]string, len(report.Removed))
-			for i, rec := range report.Removed {
-				names[i] = string(rec.Kind) + " " + rec.Handle + " (" + rec.Title + ")"
+			for _, rec := range report.Kept {
+				result.text += fmt.Sprintf("kept %s %s (%s): %s\n", rec.Kind, rec.Handle, rec.Title, rec.Reason)
 			}
-			return summary(report, "okr prune: %s %d record(s): %s", verb, len(report.Removed), strings.Join(names, ", ")), nil
+			return result, nil
 		}
 	case "kr add":
 		fields := goalFlags(p, true)

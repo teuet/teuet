@@ -3,7 +3,6 @@ package kernel
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -31,19 +30,6 @@ func makeIntent(draft domain.IntentDraft, rev domain.Revision, targets []domain.
 		return domain.Intent{}, err
 	}
 	draft.Title = title
-	type check struct {
-		ID         domain.ID        `json:"id"`
-		Kind       domain.CheckKind `json:"kind"`
-		Spec       string           `json:"spec"`
-		Required   bool             `json:"required"`
-		FailOnBase bool             `json:"fail_on_base,omitempty"`
-		RuleID     domain.ID        `json:"rule_id,omitempty"`
-	}
-	canonical := struct {
-		Goal        string  `json:"goal"`
-		Acceptance  []check `json:"acceptance"`
-		DesignFirst bool    `json:"design_first,omitempty"`
-	}{Goal: draft.Goal, Acceptance: make([]check, 0, len(draft.Acceptance)), DesignFirst: draft.DesignFirst}
 	seen := make(map[domain.ID]bool)
 	oneRepository := len(targets) == 1 && targets[0].Place == ""
 	for _, item := range draft.Acceptance {
@@ -75,14 +61,13 @@ func makeIntent(draft domain.IntentDraft, rev domain.Revision, targets []domain.
 			return domain.Intent{}, invalid("unknown acceptance check kind")
 		}
 		seen[item.ID] = true
-		canonical.Acceptance = append(canonical.Acceptance, check(item))
 	}
-	data, err := json.Marshal(canonical)
+	hash, err := draft.ContentHash()
 	if err != nil {
 		return domain.Intent{}, err
 	}
 	draft.Acceptance = append([]domain.Check{}, draft.Acceptance...)
-	return domain.Intent{IntentDraft: draft, Rev: rev, SHA256: domain.SHA256Hex(data)}, nil
+	return domain.Intent{IntentDraft: draft, Rev: rev, SHA256: hash}, nil
 }
 
 func (c command) validateReferences(targets []domain.RepoTarget, deps []domain.ID) error {

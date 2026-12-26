@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -391,4 +392,52 @@ func TestOKRPruneTreatsKRUnderClosedObjectiveAsClosed(t *testing.T) {
 
 	plan := unwrap(svc.OKRPrune(ctx, owner, false))(t)
 	assertPruneLists(t, plan, kr.ID, obj.ID)
+}
+
+func TestOKRPruneKeepsDependenciesOfSurvivingItems(t *testing.T) {
+	ctx := t.Context()
+	f := casFixture(t, retentionLedger(t), nil)
+	svc := f.svc
+	upstream := f.create()
+	middleKR := unwrap(svc.CreateKeyResult(ctx, owner, f.kr.ObjectiveID, "Middle result"))(t)
+	draft := f.draft(upstream.ID)
+	draft.KRID = middleKR.ID
+	middle := unwrap(svc.CreateDossier(ctx, owner, draft))(t)
+
+	survivingObj := unwrap(svc.CreateObjective(ctx, owner, "Surviving objective", 1))(t)
+	survivingKR := unwrap(svc.CreateKeyResult(ctx, owner, survivingObj.ID, "Surviving result"))(t)
+	draft = f.draft(middle.ID)
+	draft.KRID = survivingKR.ID
+	survivor := unwrap(svc.CreateDossier(ctx, owner, draft))(t)
+
+	for _, d := range []domain.Dossier{upstream, middle} {
+		f.steer(f.dossier(d.ID), domain.SteerCancel, domain.SteerPayload{})
+	}
+	check(t, svc.SetObjectiveClosed(ctx, owner, f.kr.ObjectiveID, true))
+	preview := unwrap(svc.OKRPrune(ctx, owner, false))(t)
+	report := unwrap(svc.OKRPrune(ctx, owner, true))(t)
+	for _, d := range []domain.Dossier{upstream, middle} {
+		if _, err := svc.Dossier(ctx, d.ID); err != nil {
+			t.Fatalf("prune removed %d record(s) and lost dependency %s: %v", len(report.Removed), d.Handle.Handle, err)
+		}
+	}
+	equal(t, "surviving dependency", f.dossier(survivor.ID).DependsOn[0], middle.ID)
+	equal(t, "preview removed records", len(preview.Removed), 0)
+	equal(t, "apply removed records", len(report.Removed), 0)
+	equal(t, "kept goals", len(report.Kept), 3)
+	if !reflect.DeepEqual(report.Kept, preview.Kept) {
+		t.Fatalf("preview kept %v, apply kept %v", preview.Kept, report.Kept)
+	}
+	for _, rec := range report.Kept {
+		if rec.Reason == "" {
+			t.Errorf("missing reason for keeping %s", rec.Handle)
+		}
+	}
+
+	// Once every dependent is eligible too, the entire set can be pruned together.
+	f.steer(f.dossier(survivor.ID), domain.SteerCancel, domain.SteerPayload{})
+	check(t, svc.SetObjectiveClosed(ctx, owner, survivingObj.ID, true))
+	report = unwrap(svc.OKRPrune(ctx, owner, true))(t)
+	equal(t, "all closed goals removed together", len(report.Removed), 5)
+	equal(t, "remaining kept goals", len(report.Kept), 0)
 }

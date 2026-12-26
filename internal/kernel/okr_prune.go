@@ -3,6 +3,7 @@ package kernel
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"slices"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -16,8 +17,8 @@ var krDossierMovedKind = domain.EventDossierMoved
 
 // OKRPrune lists (apply false) or removes (apply true) closed Objectives and Key Results that
 // currently hold zero dossiers, or hold only cancelled dossiers with nothing open — no Ask,
-// finding, or alert — pointing at any of them; every one of those names a dossier, never a KR or
-// Objective directly (SPEC §2.6). A confirmed or delivered dossier always blocks pruning; an open
+// finding, alert, or surviving dependency — pointing at any of them (SPEC §2.6).
+// A confirmed or delivered dossier always blocks pruning; an open
 // or running one already blocked closing the KR (requireNoOpenWork), so a closed KR's dossiers are
 // always confirmed, cancelled, or parked — only all-cancelled (including none at all) ever
 // qualifies. Removing such a Key Result also removes its cancelled dossiers and every row that
@@ -140,6 +141,7 @@ type okrPruneResult struct {
 	krsByObj        map[domain.ID][]domain.KeyResult
 	movedOut        map[domain.ID][]domain.ID
 	removedDossiers map[domain.ID][]domain.Dossier
+	kept            []domain.OKRPruneRecord
 }
 
 func (p okrPruneResult) removedForObjective(objID domain.ID) []domain.Dossier {
@@ -164,13 +166,12 @@ func (p okrPruneResult) report(applied bool) domain.OKRPruneReport {
 			MovedDossierIDs: p.movedOut[o.ID], RemovedDossiers: prunedDossiers(p.removedForObjective(o.ID)),
 		})
 	}
-	return domain.OKRPruneReport{Removed: removed, Applied: applied}
+	return domain.OKRPruneReport{Removed: removed, Kept: p.kept, Applied: applied}
 }
 
 // okrPrunePlan lists the closed Objectives and Key Results eligible for removal: a Key Result
 // qualifies when it (or its Objective) is closed and every dossier it currently holds, if any, is cancelled and named
-// by no open Ask, finding, or alert (SPEC §2.6) — open or running work would already have blocked
-// closing the KR, and a confirmed or delivered dossier always blocks pruning; an Objective
+// by no open Ask, finding, alert, or surviving dependency (SPEC §2.6). An Objective
 // qualifies when it is closed and every Key Result currently under it qualifies too (so removing
 // both in the same transaction never orphans a live Key Result). movedOut reports, for every
 // prunable record, the dossiers an audit trail shows were once moved out of it.
@@ -205,15 +206,25 @@ func okrPrunePlan(ctx context.Context, r store.Reader) (okrPruneResult, error) {
 	for _, o := range objs {
 		closedObj[o.ID] = o.Closed
 	}
-	var prunableKRs []domain.KeyResult
 	krPrunable := make(map[domain.ID]bool, len(krs))
-	removedDossiers := make(map[domain.ID][]domain.Dossier, len(krs))
 	for _, kr := range krs {
 		// A KR under a closed Objective is closed with it, whether or not its own flag was set.
-		if !(kr.Closed || closedObj[kr.ObjectiveID]) || !onlyCancelledAndClear(dossiersByKR[kr.ID], blocked) {
+		krPrunable[kr.ID] = (kr.Closed || closedObj[kr.ObjectiveID]) && onlyCancelledAndClear(dossiersByKR[kr.ID], blocked)
+	}
+	dependencyReasons := keepPruneDependencies(dossiers, dossiersByKR, krPrunable)
+
+	var kept []domain.OKRPruneRecord
+	var prunableKRs []domain.KeyResult
+	removedDossiers := make(map[domain.ID][]domain.Dossier, len(krs))
+	for _, kr := range krs {
+		if reason := dependencyReasons[kr.ID]; reason != "" {
+			kept = append(kept, domain.OKRPruneRecord{
+				ID: kr.ID, Kind: domain.EntityKeyResult, Handle: kr.Handle.Handle, Title: kr.Title, Reason: reason,
+			})
+		}
+		if !krPrunable[kr.ID] {
 			continue
 		}
-		krPrunable[kr.ID] = true
 		prunableKRs = append(prunableKRs, kr)
 		if cancelled := dossiersByKR[kr.ID]; len(cancelled) > 0 {
 			slices.SortFunc(cancelled, func(a, b domain.Dossier) int { return cmp.Compare(a.ID, b.ID) })
@@ -226,11 +237,15 @@ func okrPrunePlan(ctx context.Context, r store.Reader) (okrPruneResult, error) {
 			continue
 		}
 		eligible := true
+		var reason string
 		for _, kr := range krsByObj[o.ID] {
-			if !krPrunable[kr.ID] {
-				eligible = false
-				break
-			}
+			eligible = eligible && krPrunable[kr.ID]
+			reason = cmp.Or(reason, dependencyReasons[kr.ID])
+		}
+		if reason != "" {
+			kept = append(kept, domain.OKRPruneRecord{
+				ID: o.ID, Kind: domain.EntityObjective, Handle: o.Handle.Handle, Title: o.Title, Reason: reason,
+			})
 		}
 		if eligible {
 			prunableObjs = append(prunableObjs, o)
@@ -239,11 +254,41 @@ func okrPrunePlan(ctx context.Context, r store.Reader) (okrPruneResult, error) {
 	slices.SortFunc(prunableKRs, func(a, b domain.KeyResult) int { return cmp.Compare(a.ID, b.ID) })
 	slices.SortFunc(prunableObjs, func(a, b domain.Objective) int { return cmp.Compare(a.ID, b.ID) })
 
+	slices.SortFunc(kept, func(a, b domain.OKRPruneRecord) int { return cmp.Compare(a.ID, b.ID) })
+
 	movedOut, err := okrPruneMovedOut(ctx, r, prunableObjs, prunableKRs)
 	if err != nil {
 		return okrPruneResult{}, err
 	}
-	return okrPruneResult{objs: prunableObjs, krs: prunableKRs, krsByObj: krsByObj, movedOut: movedOut, removedDossiers: removedDossiers}, nil
+	return okrPruneResult{objs: prunableObjs, krs: prunableKRs, krsByObj: krsByObj, movedOut: movedOut, removedDossiers: removedDossiers, kept: kept}, nil
+}
+
+// A surviving item keeps each upstream KR it depends on. All items in a kept
+// KR then survive too, so follow their dependencies before pruning anything.
+func keepPruneDependencies(dossiers []domain.Dossier, dossiersByKR map[domain.ID][]domain.Dossier, prunable map[domain.ID]bool) map[domain.ID]string {
+	byID := make(map[domain.ID]domain.Dossier, len(dossiers))
+	var survivors []domain.Dossier
+	for _, d := range dossiers {
+		byID[d.ID] = d
+		if !prunable[d.KRID] {
+			survivors = append(survivors, d)
+		}
+	}
+	reasons := make(map[domain.ID]string)
+	for i := 0; i < len(survivors); i++ {
+		d := survivors[i]
+		for _, id := range d.DependsOn {
+			upstream := byID[id]
+			if !prunable[upstream.KRID] {
+				continue
+			}
+			prunable[upstream.KRID] = false
+			reasons[upstream.KRID] = fmt.Sprintf("item %s is required by item %s",
+				cmp.Or(upstream.Handle.Handle, string(upstream.ID)), cmp.Or(d.Handle.Handle, string(d.ID)))
+			survivors = append(survivors, dossiersByKR[upstream.KRID]...)
+		}
+	}
+	return reasons
 }
 
 // onlyCancelledAndClear reports whether every dossier in ds is cancelled and named by no open Ask,
@@ -257,9 +302,7 @@ func onlyCancelledAndClear(ds []domain.Dossier, blocked map[domain.ID]bool) bool
 	return true
 }
 
-// openWorkDossiers names every dossier an open Ask, finding, or alert points at: those are the
-// only three kinds that ever name a dossier directly (SPEC §2.6), so this is exactly what "nothing
-// open points at it" means for a cancelled dossier's prune eligibility.
+// openWorkDossiers names every dossier with an open Ask, finding, or alert (SPEC §2.6).
 func openWorkDossiers(ctx context.Context, r store.Reader) (map[domain.ID]bool, error) {
 	blocked := make(map[domain.ID]bool)
 	asks, err := r.Asks(ctx, nil)

@@ -247,9 +247,14 @@ func (t *ledgerTx) InsertKeyResult(ctx context.Context, d domain.KeyResult, e do
 // exceeds every live ordinal and every former handle's, so a handle is never reissued after a move.
 func (t *ledgerTx) NextOrdinal(ctx context.Context, kind domain.EntityKind, parent domain.ID) (int, error) {
 	if kind == domain.EntityObjective {
-		var n int
-		err := t.tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM objectives").Scan(&n)
-		return n + 1, err
+		// Creation events stay in the ledger after prune and reserve those ordinals.
+		var max int
+		err := t.tx.QueryRowContext(ctx, `SELECT MAX(n) FROM (
+			SELECT COUNT(*) AS n FROM audit_events WHERE kind = ? AND entity_kind = ?
+			UNION ALL SELECT MAX(ordinal) FROM objectives
+			UNION ALL SELECT MAX(ordinal) FROM former_handles WHERE kind = ? AND parent_id = ''
+		) AS ordinals`, domain.EventOKREntered, kind, kind).Scan(&max)
+		return max + 1, err
 	}
 	live := "SELECT MAX(ordinal) AS m FROM dossiers WHERE kr_id = ?"
 	if kind == domain.EntityKeyResult {
@@ -476,7 +481,7 @@ func dossierValues(d domain.Dossier) []any {
 		attempt.Verification.EvidenceRefs = nonNilSlice(attempt.Verification.EvidenceRefs)
 	}
 
-	return []any{d.ID, d.KRID, d.Owner, d.Rev, d.Intent.Rev, d.Intent.Goal, d.Intent.Title, jsonArray(d.Intent.Acceptance), d.Intent.SHA256,
+	return []any{d.ID, d.KRID, d.Owner, d.Rev, d.Intent.Rev, d.Intent.Goal, d.Intent.Title, jsonArray(d.Intent.Acceptance), d.Intent.SHA256, d.Intent.DesignFirst,
 		"standard", d.ComplexityTier, nullString(d.TaskType), jsonArray(d.Tags), jsonArray(targets), d.State, d.WaitingOn, jsonArray(attempts), d.ReworkCount,
 		d.PolicyPackVer, d.Budget.TokensCap, d.Budget.CostCap, d.Budget.WallCap,
 		d.MinModelTier, jsonColumn{value: d.RequiredCapabilities, nullable: true},

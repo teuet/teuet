@@ -485,3 +485,32 @@ func testDeleteDossierReleasesRecordedClaim(t *testing.T, open func() *ledgerDB)
 	must(t, db.db.QueryRowContext(ctx, "SELECT count(*) FROM unclaimed_work WHERE claimed_dossier_id IS NULL").Scan(&kept))
 	equal(t, kept, 1)
 }
+
+func TestDesignFirstSurvivesLedgerRoundTrip(t *testing.T) {
+	onBothStores(t, func(t *testing.T, open func() *ledgerDB) {
+		db := open()
+		d := makeDossier("design-first")
+		d.Intent.DesignFirst = true
+		d.Intent.Acceptance = []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Spec: "check", Required: true, FailOnBase: true}}
+		d.Intent.SHA256 = domain.SHA256Hex([]byte(`{"goal":"Deliver example","acceptance":[{"id":"probe","kind":"probe","spec":"check","required":true,"fail_on_base":true}],"design_first":true}`))
+		plain := makeDossier("plain")
+		plain.Intent.SHA256 = domain.SHA256Hex([]byte(`{"goal":"Deliver example","acceptance":[]}`))
+		insertDossiers(t, db, d, plain)
+		equal(t, readDossier(t, db, d.ID).Intent.DesignFirst, true)
+
+		// A row from before the migration has only its intent hash.
+		_, err := db.db.ExecContext(t.Context(), "UPDATE dossiers SET intent_design_first = NULL")
+		must(t, err)
+		equal(t, readDossier(t, db, d.ID).Intent.DesignFirst, true)
+		equal(t, readDossier(t, db, plain.ID).Intent.DesignFirst, false)
+
+		d.Rev++
+		d.Intent.Rev++
+		d.Intent.IntentDraft = plain.Intent.IntentDraft
+		d.Intent.SHA256 = plain.Intent.SHA256
+		must(t, db.Update(t.Context(), func(tx Tx) error {
+			return tx.UpdateDossier(t.Context(), d.Rev-1, d, dossierEvent("revised", domain.EventIntentRevised, d))
+		}))
+		equal(t, readDossier(t, db, d.ID).Intent.DesignFirst, false)
+	})
+}

@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -48,11 +49,8 @@ type PrunedDossier struct {
 	Title string `json:"title"`
 }
 
-// OKRPruneRecord names one closed Objective or Key Result removed by `teuet okr prune` (SPEC §2.6):
-// its handle and title, any dossier IDs an audit trail shows were once moved out of it, and any
-// cancelled dossiers removed along with it, are carried on the audit event that records the
-// removal, so the shell's history — including the work that was re-homed out of it or cancelled
-// inside it — survives in the audit log once the record itself is gone (K3).
+// OKRPruneRecord names a closed Objective or Key Result in the prune plan (SPEC §2.6).
+// Removed records keep their history in the audit log (K3). Kept records give the reason.
 type OKRPruneRecord struct {
 	ID              ID              `json:"id"`
 	Kind            EntityKind      `json:"kind"`
@@ -60,13 +58,15 @@ type OKRPruneRecord struct {
 	Title           string          `json:"title"`
 	MovedDossierIDs []ID            `json:"moved_dossier_ids,omitempty"`
 	RemovedDossiers []PrunedDossier `json:"removed_dossiers,omitempty"`
+	Reason          string          `json:"reason,omitempty"`
 }
 
 // OKRPruneReport lists the closed Objectives and Key Results that currently hold no dossier, or
-// hold only cancelled dossiers with nothing open pointing at them (SPEC §2.6). Applied is false
-// for a dry-run listing and true once `--apply` removed them.
+// hold only unprotected, cancelled dossiers (SPEC §2.6), and which closed goals
+// surviving dependencies keep. Applied is true when `--apply` ran the plan.
 type OKRPruneReport struct {
 	Removed []OKRPruneRecord `json:"removed"`
+	Kept    []OKRPruneRecord `json:"kept,omitempty"`
 	Applied bool             `json:"applied"`
 }
 
@@ -183,6 +183,31 @@ type IntentDraft struct {
 	Title       string  `json:"title,omitempty"`
 	Acceptance  []Check `json:"acceptance"`
 	DesignFirst bool    `json:"design_first,omitempty"`
+}
+
+// ContentHash hashes the goal, acceptance and design flag in their original wire format.
+func (d IntentDraft) ContentHash() (Hash, error) {
+	type check struct {
+		ID         ID        `json:"id"`
+		Kind       CheckKind `json:"kind"`
+		Spec       string    `json:"spec"`
+		Required   bool      `json:"required"`
+		FailOnBase bool      `json:"fail_on_base,omitempty"`
+		RuleID     ID        `json:"rule_id,omitempty"`
+	}
+	canonical := struct {
+		Goal        string  `json:"goal"`
+		Acceptance  []check `json:"acceptance"`
+		DesignFirst bool    `json:"design_first,omitempty"`
+	}{Goal: d.Goal, Acceptance: make([]check, 0, len(d.Acceptance)), DesignFirst: d.DesignFirst}
+	for _, item := range d.Acceptance {
+		canonical.Acceptance = append(canonical.Acceptance, check(item))
+	}
+	data, err := json.Marshal(canonical)
+	if err != nil {
+		return "", err
+	}
+	return SHA256Hex(data), nil
 }
 
 // HasMutationCheck reports whether the author opted in to mutation verification.

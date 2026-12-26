@@ -51,3 +51,33 @@ func testKeyResultMoveRehomesHandlesAndNeverReissuesOrdinals(t *testing.T, open 
 		return nil
 	}))
 }
+
+func TestPrunedObjectiveDoesNotReuseHandle(t *testing.T) {
+	onBothStores(t, func(t *testing.T, open func() *ledgerDB) {
+		ctx := t.Context()
+		db := open()
+		add := func(id domain.ID, want int) {
+			t.Helper()
+			must(t, db.Update(ctx, func(tx Tx) error {
+				n, err := tx.NextOrdinal(ctx, domain.EntityObjective, "")
+				must(t, err)
+				equal(t, n, want)
+				o := domain.Objective{ID: id, Title: string(id), CreatedBy: testActor, CreatedAt: testTime,
+					Handle: domain.NewHandle("", "O", n), Closed: true}
+				return tx.InsertObjective(ctx, o, event(id+"-added", domain.EventOKREntered, domain.EntityObjective, id))
+			}))
+		}
+		prune := func(id domain.ID) {
+			t.Helper()
+			must(t, db.Update(ctx, func(tx Tx) error {
+				return tx.DeleteObjective(ctx, id, event(id+"-pruned", domain.EventOKRPruned, domain.EntityObjective, id))
+			}))
+		}
+		add("first", 1)
+		add("second", 2)
+		prune("first")
+		add("third", 3)
+		prune("third")
+		add("fourth", 4)
+	})
+}

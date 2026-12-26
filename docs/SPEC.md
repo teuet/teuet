@@ -226,7 +226,7 @@ Humans add and edit Objectives and Key Results directly. An L3 does so (title, o
 | `objective edit`, `kr edit` | `okr.edited` | `kr edit --recheck <percent>\|none` sets how often closing items are checked again (§5.6) |
 | `objective close\|reopen`, `kr close\|reopen` | `okr.closed`, `okr.reopened` | Refused with the list while an item beneath is open, running or delivered. Nothing new or moved goes under a closed goal; closed goals leave the active lists |
 | `kr move <KR> --objective <O>` | `okr.moved` | Takes the next KR ordinal there; the handles of its items follow |
-| `okr prune [--apply]` | `okr.pruned` | Human or L3. Lists or removes closed goals whose items are all `cancelled` without an open Ask, finding or alert. Refused as a whole when the ownership check (§7.1) fails for any item. Audit history stays, and the event records removed handles, titles and IDs |
+| `okr prune [--apply]` | `okr.pruned` | Human or L3. Lists or removes closed goals whose items are all `cancelled` and have no open Ask, finding, alert, or surviving dependent. Refused as a whole when the ownership check (§7.1) fails for any item. Audit history stays, and the event records removed handles, titles and IDs |
 | `dossier move <D> --kr <KR> [--base-rev N]` | `dossier.moved` | In any state; takes the next W ordinal there. Leases, claims, runs and evidence stay |
 | `dossier retitle <D> --title` | `dossier.retitled` | Human or L3; at most 80 runes, outside the intent hash. Without a title L0 derives one from the goal |
 
