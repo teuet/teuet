@@ -336,6 +336,35 @@ func TestCodexResumeArgvAcceptedByCLI(t *testing.T) {
 	}
 }
 
+func TestCodexLoginStatus(t *testing.T) {
+	const loggedIn = "Logged in using ChatGPT"
+	for _, tt := range []struct {
+		name    string
+		output  string
+		exit    int
+		wantErr string
+	}{
+		{name: "warning before status", output: "WARNING: example warning\n" + loggedIn},
+		{name: "status only", output: loggedIn},
+		{name: "signed out", output: "Not logged in", exit: 1, wantErr: "Not logged in"},
+		{name: "other exit code", output: loggedIn, exit: 2, wantErr: loggedIn},
+		{name: "status inside warning", output: "WARNING: expected " + loggedIn, wantErr: "WARNING: expected " + loggedIn},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			body := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' '%s' >&2\nexit %d\n", tt.output, tt.exit)
+			bin := writeScript(t, t.TempDir(), "mock-codex", body)
+			got := checkCodexLoginStatus(context.Background(), bin, nil)
+			if tt.wantErr == "" {
+				if got != nil {
+					t.Fatalf("expected signed in, got %+v", got)
+				}
+			} else if got == nil || got.Class != plugin.ErrorAuth || got.Message != tt.wantErr {
+				t.Fatalf("expected auth error %q, got %+v", tt.wantErr, got)
+			}
+		})
+	}
+}
+
 func TestCodexProbeAndExecution(t *testing.T) {
 	dir := t.TempDir()
 	fixedNow := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)

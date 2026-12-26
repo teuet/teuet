@@ -249,19 +249,20 @@ func (a *codexAdapter) Probe(ctx context.Context, req plugin.ProbeRequest) (plug
 
 // checkCodexLoginStatus runs the codex CLI's own read-only "login status" subcommand and
 // reports an auth-class RuntimeError when it is not logged in. "codex login status" prints
-// "Logged in ..." or "Not logged in" on stderr and exits 0 or 1 either way (verified directly against
-// the installed CLI, dossier id-23EOEEXZ43R4372C6G3IG6HVAZ); a run error or any
-// output not starting with "Logged in" is treated as the same logged-out signal.
+// "Logged in ..." or "Not logged in" on stderr and exits 0 or 1, respectively.
+// A warning may precede the status line.
 func checkCodexLoginStatus(ctx context.Context, bin string, env []string) *plugin.RuntimeError {
 	res, err := plugin.RunDetachedCommand(ctx, "", env, nil, 64<<10, bin, "login", "status")
 	if ctx.Err() != nil {
 		return nil
 	}
-	// The real CLI prints its status line on stderr ("Logged in using ChatGPT", exit 0),
-	// so both streams are checked.
-	if err == nil && (strings.HasPrefix(strings.TrimSpace(res.Stdout), "Logged in") ||
-		strings.HasPrefix(strings.TrimSpace(res.Stderr), "Logged in")) {
-		return nil
+	if err == nil {
+		output := strings.TrimSpace(res.Stdout) + "\n" + strings.TrimSpace(res.Stderr)
+		for line := range strings.SplitSeq(output, "\n") {
+			if strings.HasPrefix(line, "Logged in") {
+				return nil
+			}
+		}
 	}
 	msg := strings.TrimSpace(runtimecli.FirstText(res.Stdout, res.Stderr))
 	if msg == "" {

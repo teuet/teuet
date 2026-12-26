@@ -44,6 +44,7 @@ There are no new database migrations. SQLite and Postgres stay at schema `202612
 
 ### Fixed
 
+- Workers recognize a successful Codex sign-in status even when a warning appears first.
 - A busy disk no longer delays lease heartbeats while the node scans repository usage. Standalone workers still check repository hooks on their normal schedule, and the node reports a missing checkout when it sees it during an external-change scan.
 - Hosted supervisors receive long messages over as many bounded wakes as needed. An automatic node upgrade reports installation failures to the owner and restores the previous binary and adapters if the replacement fails to start or report in.
 - A branch bound to an item delivers the eligible new tip from that item's repository. Repeated item folds keep earlier attempts and runs in history.
