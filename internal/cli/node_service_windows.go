@@ -1,9 +1,8 @@
 package cli
 
 import (
+	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
@@ -14,10 +13,11 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/teuet/teuet/internal/powershell"
 )
 
 const taskSchedulerScript = `
-$ErrorActionPreference = 'Stop'
 $scheduler = New-Object -ComObject Schedule.Service
 $scheduler.Connect()
 $folder = $scheduler.GetFolder('\')
@@ -31,11 +31,11 @@ catch {
 }
 switch ($env:TEUET_TASK_ACTION) {
     'status' {
-        if ($null -eq $task) { 'not installed' }
-        else { @('unknown', 'disabled', 'queued', 'ready', 'running')[[int]$task.State] }
+        if ($null -eq $task) { $result = 'not installed' }
+        else { $result = @('unknown', 'disabled', 'queued', 'ready', 'running')[[int]$task.State] }
     }
     'drain' {
-        if ($null -eq $task) { return }
+        if ($null -eq $task) { break }
         $task.Enabled = $false
         $deadline = [DateTime]::UtcNow.AddMinutes(80)
         while ($task.GetInstances(0).Count -gt 0) {
@@ -84,33 +84,20 @@ if ($code -eq 0) {
 exit $code
 `
 
-func encodePowerShell(s string) string {
-	return base64.StdEncoding.EncodeToString(utf16Bytes(s))
-}
-
-func utf16Bytes(s string) []byte {
-	words := syscall.StringToUTF16(s)
-	raw := make([]byte, 2*(len(words)-1))
-	for i, word := range words[:len(words)-1] {
-		binary.LittleEndian.PutUint16(raw[2*i:], word)
-	}
-	return raw
-}
-
 func quotePowerShell(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
 
-func renderTaskWorker(spec serviceSpec, powershell string) []byte {
+func renderTaskWorker(spec serviceSpec, shell string) []byte {
 	worker := strings.NewReplacer(
 		"@PATH@", quotePowerShell(spec.Path),
 		"@STOP@", quotePowerShell(spec.LogPath+".stop"),
 		"@EXECUTABLE@", quotePowerShell(spec.Args[0]),
 		"@ARGUMENTS@", quotePowerShell(windows.ComposeCommandLine(spec.Args[1:])),
 	).Replace(taskWorkerScript)
-	cmd := windows.ComposeCommandLine([]string{powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(worker)})
+	cmd := windows.ComposeCommandLine(append([]string{shell}, powershell.Args(worker)...))
 	vbs := "On Error Resume Next\r\n" +
 		"code = CreateObject(\"WScript.Shell\").Run(\"" + strings.ReplaceAll(cmd, `"`, `""`) + "\", 0, True)\r\n" +
 		"If Err.Number <> 0 Then WScript.Quit 1\r\nWScript.Quit code\r\n"
-	return append([]byte{0xff, 0xfe}, utf16Bytes(vbs)...)
+	return append([]byte{0xff, 0xfe}, powershell.UTF16LE(vbs)...)
 }
 
 func renderWindowsTask(spec serviceSpec, sid, script, wscript string) string {
@@ -141,7 +128,7 @@ func runPlatformService(cfg nodeServiceConfig, spec serviceSpec, stdout io.Write
 	if err != nil {
 		return err
 	}
-	powershell := filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
+	shell := filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return err
@@ -158,17 +145,20 @@ func runPlatformService(cfg nodeServiceConfig, spec serviceSpec, stdout io.Write
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(taskSchedulerScript))
+		cmd := exec.CommandContext(ctx, shell, powershell.QueryArgs(taskSchedulerScript)...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 		cmd.Env = append(os.Environ(), "TEUET_TASK_NAME="+spec.Name, "TEUET_TASK_ACTION="+action, "TEUET_TASK_USER="+sid, "TEUET_TASK_XML="+xml)
-		out, err := cmd.CombinedOutput()
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("Task Scheduler %s: %w", action, ctx.Err())
 		}
+		state, err := powershell.Result(string(out), stderr.String(), err)
 		if err != nil {
-			return "", fmt.Errorf("Task Scheduler %s: %w: %s", action, err, strings.TrimSpace(string(out)))
+			return "", fmt.Errorf("Task Scheduler %s: %w", action, err)
 		}
-		return strings.TrimSpace(string(out)), nil
+		return state, nil
 	}
 	state, err := taskCommand("status")
 	if err != nil {
@@ -204,7 +194,7 @@ func runPlatformService(cfg nodeServiceConfig, spec serviceSpec, stdout io.Write
 		fmt.Fprintf(stdout, "uninstalled %s\n", spec.Name)
 		return nil
 	}
-	if err := writeAtomicFile(script, renderTaskWorker(spec, powershell), false); err != nil {
+	if err := writeAtomicFile(script, renderTaskWorker(spec, shell), false); err != nil {
 		return err
 	}
 	if err := writeAtomicFile(xml, []byte(renderWindowsTask(spec, sid, script, filepath.Join(system, "wscript.exe"))), false); err != nil {

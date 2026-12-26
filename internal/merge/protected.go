@@ -23,7 +23,7 @@ const hookMarker = "# teuet:reference-transaction-hook"
 // The target grants a permit only while L0 holds its writer transaction. Ordinary
 // Git invocations can update fleet branches but cannot move a protected branch
 // or write its operation marker. The worker has no write access to this Git dir.
-const referenceTransaction = "#!/bin/sh\n" + hookMarker + `
+var referenceTransaction = "#!/bin/sh\n" + hookMarker + `
 updates=$(cat && printf .) || exit 1
 updates=${updates%.}
 reject() {

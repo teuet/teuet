@@ -6,13 +6,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/teuet/teuet/internal/powershell"
 )
 
 // Git for Windows uses MSYS sh for its hooks. The shell's PPID is 1
 // when its parent is native Git, so query the shell's native parent PID.
-const verifyHookParent = `        read -r native <"/proc/$$/winpid" || reject "$ref"
-        parent=$(powershell.exe -NoProfile -NonInteractive -Command "(Get-CimInstance Win32_Process -Filter 'ProcessId=$native').ParentProcessId" | tr -d '\r')
-        [ "$pid" = "$parent" ] || reject "$ref"`
+var verifyHookParent = `        read -r native <"/proc/$$/winpid" || reject "$ref"
+        reply=$(TEUET_HOOK_PID="$native" powershell.exe ` + strings.Join(powershell.QueryArgs(`
+$native = [int]$env:TEUET_HOOK_PID
+$result = (Get-CimInstance Win32_Process -Filter "ProcessId=$native").ParentProcessId
+`), " ") + `) || reject "$ref"
+        parent=$(printf '%s\n' "$reply" | sed -n 's/^` + powershell.ResultPrefix + `//p' | tr -d '\r')
+        [ -n "$parent" ] && [ "$pid" = "$parent" ] || reject "$ref"`
 
 // Git for Windows puts a launcher in PATH. Start the actual Git executable so
 // the PID written in the permit is the PID the reference hook will see.
