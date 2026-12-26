@@ -250,6 +250,9 @@ func TestParseNodeServiceArgs(t *testing.T) {
 }
 
 func TestSystemdStatusDistinguishesInactiveFromManagerFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("systemctl fixture requires a Unix shell")
+	}
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
 	t.Setenv("HOME", t.TempDir())
