@@ -887,6 +887,7 @@ type Queries interface {
 	NotifierStatus(ctx context.Context) (domain.NotifierStatus, error)
 	Audit(context.Context, store.AuditFilter) ([]domain.AuditRow, error)
 	Outbox(ctx context.Context, afterCursor int64, limit int) ([]domain.OutboxRow, error)
+	LatestCursor(context.Context) (int64, error)
 }
 
 // Service is the in-process L0 boundary (SPEC §1.3, §11.1).

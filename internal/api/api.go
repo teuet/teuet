@@ -46,6 +46,7 @@ type AuthMeResponse struct {
 	Auth      domain.AuthenticatedPrincipal `json:"auth"`
 	Member    *domain.TeamMember            `json:"member,omitempty"`
 	PublicURL string                        `json:"public_url,omitempty"`
+	Cursor    int64                         `json:"cursor,omitempty"`
 }
 
 // PresignCASRequest asks L0 for a short-lived direct CAS upload URL (SPEC §4.1, §11.3).

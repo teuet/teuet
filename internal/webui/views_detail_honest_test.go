@@ -163,6 +163,41 @@ func krRouteFixture() domain.BoardView {
 	})
 }
 
+// TestColdKRAndObjectiveRoutesLandOnTarget opens each address in a fresh document on a board that takes several
+// slices to paint: the rows above the target must not push it away after the scroll.
+func TestColdKRAndObjectiveRoutesLandOnTarget(t *testing.T) {
+	t.Parallel()
+	h := newWorkShell(t, workBoard([]wObj{
+		{title: "First objective", krs: []wKR{{title: "Long", items: landed(90)}, {title: "Target", items: landed(8)}}},
+		{title: "Second objective", krs: []wKR{{title: "Last", items: landed(30)}}},
+	}))
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, browser, 390, 844, true)
+	for _, tc := range []struct{ handle, key string }{{"O1.KR2", "kr:kr-1-2"}, {"O2", "o:o2"}} {
+		browser.Navigate(t, h.srv.URL+"/styles.css")
+		browser.Eval(t, `sessionStorage.clear()`) // a remembered board would paint whole at once
+		browser.Navigate(t, h.srv.URL+"/?cold="+tc.handle+"#/work/"+tc.handle)
+		browser.Wait(t, `document.querySelectorAll(".w-row").length === 128 && !document.querySelector(".kr-rows-tail .skeleton")`)
+		// Read the place only once it has held still for 30 frames, past any slice still queued.
+		top := browser.EvalString(t, fmt.Sprintf(`new Promise((done) => {
+			let last, still = 0;
+			const look = () => {
+				const top = Math.round(document.querySelector('.work-tree [data-key=%q]').getBoundingClientRect().top);
+				still = top === last ? still + 1 : 0;
+				last = top;
+				if (still >= 30) done(top >= -200 && top < innerHeight / 2 ? "in view" : "top " + top);
+				else requestAnimationFrame(look);
+			};
+			look();
+		})`, tc.key))
+		if top != "in view" {
+			t.Errorf("cold open of %s: %s, want the target in view", tc.handle, top)
+		}
+	}
+	browser.AssertClean(t)
+}
+
 // TestKRAndObjectiveRoutesResolve covers requirement 2: #/work/<objective handle> and #/work/<KR handle> are
 // real routes that scroll to and highlight that node instead of erroring, and the open item panel's own
 // breadcrumbs carry those routes (not href="#" with a raw id hidden in data-target).

@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io/fs"
@@ -28,6 +29,74 @@ const (
 	cspHeader          = "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 	turnstileCSPHeader = "default-src 'self'; style-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 )
+
+// Inline the route selection so the first view module can download with the
+// stylesheet. The CSP permits only these fixed bytes.
+//
+//go:embed static/lib/efficiency-window.js
+var efficiencyWindow string
+
+var selectView = strings.ReplaceAll(efficiencyWindow, "\nexport ", "\n") + `const entry = document.currentScript;
+const [path, query] = location.hash.slice(1).split("?", 2);
+const [first = "", section] = path.split("/").filter(Boolean);
+const head = first.toLowerCase();
+const view = {team:"activity", efficiency:"insights", evolution:"insights"}[head] || head;
+const url = new URL(entry.dataset.startup, location.href);
+const paths = {
+  work: ["board"],
+  now: new URLSearchParams(query).has("ask") ? [] : ["board"],
+  activity: section === "decisions" ? [] : ["team"],
+  fleet: ["now", "team"],
+  insights: head === "evolution" || section === "evolution" ? [] : ["goals"],
+};
+if (location.pathname !== "/join") {
+  const reads = new Map();
+  globalThis.portalReads = reads;
+  const get = (path) => fetch(path, { credentials: "include", headers: { Accept: "application/json" } });
+  const me = get("/api/v1/auth/me");
+  me.catch(() => {});
+  reads.set("/api/v1/auth/me", me);
+  addEventListener("hashchange", () => reads.clear(), { once: true });
+  for (const name of paths[view] || paths.work) {
+    const path = "/api/v1/views/" + name;
+    const result = me.then((res) => res.ok ? get(path) : null);
+    result.catch(() => {});
+    reads.set(path, result);
+    if (name === "goals") {
+      const efficiency = result.then(async (res) => {
+        if (!res?.ok) return null;
+        const goals = await res.clone().json();
+        const to = new Date(goals.as_of);
+        if (!Number.isFinite(to.getTime())) return null;
+        const requested = Number(new URLSearchParams(query).get("days"));
+        const days = WINDOWS.includes(requested) ? requested : DEFAULT_DAYS;
+        const effective = Math.min(days, allowedWindows(historyDays(goals)).at(-1));
+        const path = "/api/v1/views/efficiency?" + new URLSearchParams(efficiencyRange(effective, to));
+        const response = get(path);
+        response.catch(() => {});
+        return { path, response };
+      });
+      efficiency.catch(() => {});
+      reads.set("efficiency", efficiency);
+    }
+  }
+}
+if (["activity", "fleet", "insights"].includes(view)) url.searchParams.set("view", view);
+const script = document.createElement("script");
+script.id = "app-entry";
+script.type = "module";
+script.fetchPriority = "high";
+script.src = url;
+entry.replaceWith(script);`
+
+var selectViewCSP = func() string {
+	hash := sha256.Sum256([]byte(selectView))
+	return " 'sha256-" + base64.StdEncoding.EncodeToString(hash[:]) + "'"
+}()
+
+func portalCSP(policy string) string {
+	return strings.Replace(policy, "script-src 'self'", "script-src 'self'"+selectViewCSP, 1)
+}
 
 var mimeByExt = map[string]string{
 	".html": "text/html; charset=utf-8",
@@ -88,7 +157,7 @@ func Handler() http.Handler {
 		}
 
 		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-		if clean == startupAsset {
+		if clean == startupAsset || clean == portalStylesAsset {
 			serveEmbeddedFile(w, r, root, clean, false)
 			return
 		}
@@ -113,7 +182,7 @@ func Handler() http.Handler {
 
 func setSecurityHeaders(w http.ResponseWriter) {
 	h := w.Header()
-	h.Set("Content-Security-Policy", cspHeader)
+	h.Set("Content-Security-Policy", portalCSP(cspHeader))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 }
@@ -137,7 +206,7 @@ func (w *cspWriter) WriteHeader(code int) {
 	if !w.wroteHeader {
 		w.wroteHeader = true
 		if w.Header().Get("Content-Security-Policy") != "" {
-			w.Header().Set("Content-Security-Policy", w.csp)
+			w.Header().Set("Content-Security-Policy", portalCSP(w.csp))
 		}
 	}
 	w.ResponseWriter.WriteHeader(code)
@@ -168,7 +237,7 @@ func shouldNotFallback(clean string) bool {
 var (
 	// A relative .js specifier after `from`, a bare `import`, or `import(`.
 	jsSpecifier = regexp.MustCompile(`(\bfrom\s*|\bimport\s*\(\s*|(?m:^\s*)import\s*)(["'])(\.{1,2}/[^"'?#]*\.js)(["'])`)
-	entryModule = regexp.MustCompile(`(<script\b[^>]*\bsrc=")(/startup\.js)(")`)
+	entryModule = regexp.MustCompile(`(<script\b[^>]*\bdata-startup=")(/startup\.js)(">)</script>`)
 	assetLink   = regexp.MustCompile(`(<link\b[^>]*\bhref="/[^"?]*\.(?:css|woff2|png))(")`)
 )
 
@@ -179,7 +248,7 @@ func versionModules(name string, data []byte) []byte {
 	v := "?v=" + AssetsVersion()
 	switch path.Ext(name) {
 	case ".html":
-		data = entryModule.ReplaceAll(data, []byte("${1}${2}"+v+"${3}"))
+		data = entryModule.ReplaceAll(data, []byte("${1}${2}"+v+"${3}"+selectView+"</script>"))
 		return assetLink.ReplaceAll(data, []byte("${1}"+v+"${2}"))
 	case ".js":
 		return jsSpecifier.ReplaceAll(data, []byte("${1}${2}${3}"+v+"${4}"))
@@ -190,8 +259,18 @@ func versionModules(name string, data []byte) []byte {
 // Text assets are compressed when the client accepts gzip.
 var textExt = map[string]bool{".html": true, ".css": true, ".js": true, ".mjs": true, ".json": true}
 
-var compressedStartup = sync.OnceValue(func() []byte {
-	return gzipAsset(startupBundle().script, gzip.BestCompression)
+var compressedStartup = func() map[string]func() []byte {
+	out := make(map[string]func() []byte, len(startupBundles))
+	for view, startup := range startupBundles {
+		out[view] = sync.OnceValue(func() []byte {
+			return gzipAsset(startup().script, gzip.BestCompression)
+		})
+	}
+	return out
+}()
+
+var compressedPortalStyles = sync.OnceValue(func() []byte {
+	return gzipAsset(portalStyles(), gzip.BestCompression)
 })
 
 func gzipAsset(data []byte, level int) []byte {
@@ -209,20 +288,28 @@ func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, root fs.FS, name 
 		http.Error(w, "asset version changed", http.StatusConflict)
 		return
 	}
+	view := r.URL.Query().Get("view")
+	if startupBundles[view] == nil {
+		view = ""
+	}
 	var data []byte
-	if name != startupAsset {
+	switch name {
+	case startupAsset:
+		data = startupBundles[view]().script
+	case portalStylesAsset:
+		data = portalStyles()
+	default:
 		var err error
 		data, err = fs.ReadFile(root, name)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
-	}
-	switch {
-	case name == startupAsset, deferred:
-		data = startupBundle().module(name, data)
-	default:
-		data = versionModules(name, data)
+		if deferred {
+			data = startupBundles[view]().module(name, data)
+		} else {
+			data = versionModules(name, data)
+		}
 	}
 	if ct, ok := mimeByExt[strings.ToLower(path.Ext(name))]; ok {
 		w.Header().Set("Content-Type", ct)
@@ -233,6 +320,11 @@ func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, root fs.FS, name 
 		// bfcache: a restored page would keep running the pre-deploy modules.
 		// Forbid proxy transformations that inject scripts the content security policy blocks.
 		w.Header().Set("Cache-Control", "no-store, no-transform")
+		if r.Method == http.MethodGet && r.URL.Path != "/join" {
+			for _, endpoint := range []string{"/api/v1/auth/me", "/api/v1/auth/demo/config"} {
+				w.Header().Add("Link", "<"+endpoint+">; rel=preload; as=fetch; crossorigin=use-credentials")
+			}
+		}
 	case path.Ext(name) == ".woff2":
 		w.Header().Set("Cache-Control", "public, max-age=300")
 	case r.URL.Query().Get("v") == AssetsVersion():
@@ -256,9 +348,12 @@ func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, root fs.FS, name 
 	}
 	body := data
 	if textExt[strings.ToLower(path.Ext(name))] && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
-		if name == startupAsset {
-			body = compressedStartup()
-		} else {
+		switch name {
+		case startupAsset:
+			body = compressedStartup[view]()
+		case portalStylesAsset:
+			body = compressedPortalStyles()
+		default:
 			body = gzipAsset(data, gzip.DefaultCompression)
 		}
 		w.Header().Set("Content-Encoding", "gzip")

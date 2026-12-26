@@ -86,33 +86,6 @@ function meta(...parts) {
 const when = (ts, asOf) => el('span', { title: fmtTime(ts) }, fmtRelative(ts, asOf));
 const mono = (v) => el('span', { class: 'mono' }, v);
 
-// One Goals call for dossier_id -> {handle, title}, only when the lower sections need it (K7: a
-// failure means short ids). DAG nodes carry Title, not the full Goal text, off the wire
-// (live-budget requirement 2).
-async function loadHandles() {
-  try {
-    const goals = await api.getGoals();
-    return list(goals?.dag).map((n) => [n.dossier_id, { handle: n.handle, title: n.title }]);
-  } catch (_) {
-    return [];
-  }
-}
-
-// One Board call for dossier_id -> {title, state}, the same read the Work view already loads for handles
-// (K7: a failure just means entries print without a title, and never read as landed).
-async function loadTitles() {
-  try {
-    const board = await api.getBoard();
-    const out = [];
-    const take = (lane) => { for (const kr of list(lane.key_results)) for (const row of list(kr.rows)) out.push([row.dossier_id, { title: row.title, state: row.state }]); };
-    for (const lane of list(board?.lanes)) take(lane);
-    for (const lane of list(board?.archived)) take(lane);
-    return out;
-  } catch (_) {
-    return [];
-  }
-}
-
 // unpagePage replaces one TeamView history field with its own page's items (the server's capped
 // first screen, SPEC §14.1), keeping the page's total and next_cursor alongside it under
 // "<field>Page" for callers that want to fetch further pages ("Show more").
@@ -125,12 +98,7 @@ function unpagePage(view, field) {
 async function load() {
   const view = await getTeam({});
   for (const field of ['steers', 'decisions', 'relayed_verdicts']) unpagePage(view, field);
-  const extra = list(view.relayed_verdicts).length || list(view.relayed_goals).length;
-  const [handles, titles] = await Promise.all([
-    extra ? loadHandles() : Promise.resolve([]),
-    list(view.decisions).length ? loadTitles() : Promise.resolve([]),
-  ]);
-  return { view, handles, titles };
+  return { view };
 }
 
 // loadMoreDecisions fetches the Decisions list's next page (SPEC §14.1 "Show more") and appends
@@ -185,18 +153,13 @@ function handleLink(ctx, item) {
 // so a handle's column lines up across every entry regardless of a neighbouring entry's longer or shorter
 // handle; each cell after the first still opens with a literal space so the merged line still reads as a plain
 // sentence to a test (or a screen reader) that only looks at textContent.
-function itemLine(ctx, st, it, glyphChild, isKnown = false) {
+function itemLine(ctx, it, glyphChild, isKnown = false) {
   if (isKnown) {
     const text = (it.text || '').replace(/\s+/g, ' ').trim();
     const titleSpan = text ? el('span', { class: 'feed-title-wrap muted' }, ' ' + text) : null;
     return el('div', { class: 'feed-item-line' }, ...[glyphChild, titleSpan].filter(Boolean));
   }
-  // it.title is the dossier's own DisplayTitle, set once by L0 (K4): the same title the Board and the Now
-  // strip show. It wins over the Board's own title lookup (kept for servers that predate the field) and
-  // over it.text, the steer's rationale -- never a title, and never shown as if it were one, so a goal
-  // change's own goal text and a priority bump's short rationale no longer read as two registers of "title"
-  // on the same line (SPEC review: mixed titles).
-  const title = it.title || titleFor(st, it.dossier_id) || it.text || '';
+  const title = it.title || it.text || '';
   const handle = handleLink(ctx, it);
   if (handle) handle.prepend(' ');
   const titleSpan = title ? el('span', { class: 'feed-title muted' }, ' ' + oneLine(title, TEXT_MAX)) : null;
@@ -210,23 +173,13 @@ const glyphSpacer = () => el('span', { class: 'feed-glyph', 'aria-hidden': 'true
 // column row1/row2 already stack in), never as a sibling of it, so it drops below the verb/time line instead of
 // becoming a second flex column beside it; the "+N more" link that opened it hides until it is folded back, so
 // there is never a visible way to "open" an already-open entry a second time (SPEC review: a-d-more.png).
-function toggleExpand(node, ctx, st, items, isKnown = false) {
+function toggleExpand(node, ctx, items, isKnown = false) {
   const main = node.querySelector('.feed-entry-main');
   const more = node.querySelector('.feed-more');
   const open = main.querySelector('.feed-expand');
   if (open) { open.remove(); more?.removeAttribute('hidden'); return; }
-  main.appendChild(el('div', { class: 'feed-expand stack-xs' }, ...items.map((it) => itemLine(ctx, st, it, glyphSpacer(), isKnown))));
+  main.appendChild(el('div', { class: 'feed-expand stack-xs' }, ...items.map((it) => itemLine(ctx, it, glyphSpacer(), isKnown))));
   more?.setAttribute('hidden', '');
-}
-
-// titleFor is the item's title from the Board read (empty when the item is not on the board, e.g. an Objective).
-function titleFor(st, dossierID) {
-  return (dossierID && st.titles?.get(dossierID)?.title) || '';
-}
-
-// stateFor is the item's current Board lifecycle state, when known.
-function stateFor(st, dossierID) {
-  return dossierID ? st.titles?.get(dossierID)?.state : undefined;
 }
 
 // isLandedApproval: a plain "approve" verdict (DecisionApprove) whose every named item is already
@@ -234,10 +187,10 @@ function stateFor(st, dossierID) {
 // a bare verdict, so it never borrows the ◆ reserved for KR/objective changes (SPEC review #3). The
 // kernel already folds an approval into "approve_landed" when it lands within the pairing window; this
 // covers the item still showing confirmed once that window has passed.
-function isLandedApproval(st, kind, decisionItems) {
+function isLandedApproval(kind, decisionItems) {
   if (kind !== 'approve') return false;
   const items = list(decisionItems);
-  return items.length > 0 && items.every((it) => it.dossier_id && stateFor(st, it.dossier_id) === 'confirmed');
+  return items.length > 0 && items.every((it) => it.dossier_id && it.state === 'confirmed');
 }
 
 // effectiveKind is the one kind every other read (glyph, verb, day summary, filter) agrees on for a raw decision:
@@ -245,15 +198,15 @@ function isLandedApproval(st, kind, decisionItems) {
 // this once here, instead of re-deriving the raw kind in each reader, is what keeps the day summary's tally, the
 // filter chips, and the entry's own glyph/verb from disagreeing on the same event (SPEC review: filters vs day
 // headers).
-function effectiveKind(st, d) {
-  return isLandedApproval(st, d.kind, d.items) ? 'landed' : (VERB_ALIAS[d.kind] || d.kind);
+function effectiveKind(d) {
+  return isLandedApproval(d.kind, d.items) ? 'landed' : (VERB_ALIAS[d.kind] || d.kind);
 }
 
 // categoriesOf is every filter bucket a burst's raw decisions touch -- never just the newest member's bucket, so
 // a burst that merges a goal change into a later landing (or an approval that lands) still counts under every
 // filter an event inside it belongs to, matching the day header's per-event tally.
-function categoriesOf(st, burst) {
-  return new Set(burst.decisions.map((d) => categoryOfKind(effectiveKind(st, d))));
+function categoriesOf(burst) {
+  return new Set(burst.decisions.map((d) => categoryOfKind(effectiveKind(d))));
 }
 
 // burstsOf folds consecutive (newest-first) single-item lines that name the same item, the same day, within
@@ -291,14 +244,14 @@ function buildEntry(st, burst) {
   const total = Math.max(newest.total || 0, items.length);
   const bulk = total > 1;
   const item = items[0];
-  const isKnown = effectiveKind(st, newest) === 'known';
-  const glyph = glyphFor(effectiveKind(st, newest));
+  const isKnown = effectiveKind(newest) === 'known';
+  const glyph = glyphFor(effectiveKind(newest));
   const showActor = Boolean(newest.actor) && newest.actor !== st.principal;
   // Consecutive identical verbs (e.g. a plain approve and its later confirmation both reading as "Landed") fold
   // into one: the sentence names each distinct thing that happened, never the same word twice in a row.
   const verbs = chronological.map((d) => {
     const n = Math.max(d.total || 0, list(d.items).length, 1);
-    const kind = effectiveKind(st, d);
+    const kind = effectiveKind(d);
     return t(n > 1 ? `team.did.${kind}N` : `team.did.${kind}`, { n });
   });
   const verbText = verbs.filter((v, i) => v !== verbs[i - 1]).join(' · ');
@@ -307,7 +260,7 @@ function buildEntry(st, burst) {
   if (bulk) {
     const shown = items.slice(0, HANDLES_SHOWN);
     rest = items.slice(shown.length);
-    const itemLines = shown.map((it, i) => itemLine(ctx, st, it, i === 0 ? el('span', { class: 'feed-glyph', 'aria-hidden': 'true' }, glyph) : glyphSpacer(), isKnown));
+    const itemLines = shown.map((it, i) => itemLine(ctx, it, i === 0 ? el('span', { class: 'feed-glyph', 'aria-hidden': 'true' }, glyph) : glyphSpacer(), isKnown));
     if (rest.length) {
       // The label is its own element, not a bare text node: a grid item built from a lone text
       // run (as every other engine's inline-content auto-placement does it too) has no reliable
@@ -331,7 +284,7 @@ function buildEntry(st, burst) {
     if (soloHandle) soloHandle.prepend(' ');
     // Same rule as itemLine: the dossier's own title (item.title, set once by L0) wins over the Board's
     // own lookup and over item.text, the steer's rationale (SPEC review: mixed titles).
-    const soloTitle = item ? (() => { const title = item.title || titleFor(st, item.dossier_id); return title ? el('span', { class: 'feed-title muted' }, ' ' + oneLine(title, TEXT_MAX)) : null; })() : null;
+    const soloTitle = item ? (() => { const title = item.title; return title ? el('span', { class: 'feed-title muted' }, ' ' + oneLine(title, TEXT_MAX)) : null; })() : null;
     row1 = el('div', { class: 'feed-entry-line1' }, ...[
       el('span', { class: 'feed-glyph', 'aria-hidden': 'true' }, glyph),
       soloHandle,
@@ -350,11 +303,11 @@ function buildEntry(st, burst) {
   const node = el('div', { class: 'feed-entry', 'data-key': `decision:${newest.id}`, 'data-entry': '', tabindex: '0', role: 'button' },
     el('div', { class: 'feed-entry-main' }, row1, row2));
   if (bulk && rest.length) {
-    row1.querySelector('.feed-more').addEventListener('click', (e) => { e.stopPropagation(); toggleExpand(node, ctx, st, rest, isKnown); });
+    row1.querySelector('.feed-more').addEventListener('click', (e) => { e.stopPropagation(); toggleExpand(node, ctx, rest, isKnown); });
   }
   node.addEventListener('click', (e) => {
     if (e.target.closest('a,button')) return;
-    if (bulk) { if (rest.length) toggleExpand(node, ctx, st, rest, isKnown); }
+    if (bulk) { if (rest.length) toggleExpand(node, ctx, rest, isKnown); }
     else if (item && (item.handle || item.dossier_id)) gotoItem(ctx, item.handle || item.dossier_id);
   });
   node.addEventListener('keydown', (e) => {
@@ -379,11 +332,11 @@ function dayLabel(day, asOf) {
 // the same effectiveKind every filter chip reads: a plain approve that already landed counts as landed here too,
 // so the header's count never exceeds what the Landed filter can actually show (SPEC review: filters vs day
 // headers).
-function daySummary(st, dayLines) {
+function daySummary(dayLines) {
   let landed = 0, rejected = 0, findings = 0, goals = 0;
   for (const d of dayLines) {
     const n = Math.max(d.total || 0, list(d.items).length, 1);
-    const kind = effectiveKind(st, d);
+    const kind = effectiveKind(d);
     if (LANDED_KINDS.has(kind)) landed += n;
     else if (kind === 'reject') rejected += n;
     else if (kind === 'finding_acted' || kind === 'finding_dismissed') findings += n;
@@ -397,10 +350,10 @@ function daySummary(st, dayLines) {
   ].filter(Boolean).join(' · ');
 }
 
-function dayHeader(st, day, asOf, dayLines) {
+function dayHeader(day, asOf, dayLines) {
   return el('div', { class: 'feed-day', 'data-key': `day:${day}` },
     el('h3', { class: 'feed-day-label subsection-title' }, dayLabel(day, asOf)),
-    el('div', { class: 'feed-day-summary muted small' }, daySummary(st, dayLines)));
+    el('div', { class: 'feed-day-summary muted small' }, daySummary(dayLines)));
 }
 
 // The desired children of the feed, in order: {key, sig, build}. A line's sig changes only when its content does.
@@ -417,7 +370,7 @@ function wanted(st) {
   const filter = st.filter || 'all';
   // "filter on event type, not the summary line" (SPEC review): a burst matches when any of its raw decisions
   // falls in the chosen bucket, not only the newest one the burst's own line is built from.
-  const filtered = filter === 'all' ? bursts : bursts.filter((b) => categoriesOf(st, b).has(filter));
+  const filtered = filter === 'all' ? bursts : bursts.filter((b) => categoriesOf(b).has(filter));
   const out = [];
   let prevDay = '';
   // A burst already on screen stays until L0 drops it, so a live insert never pulls one off the bottom.
@@ -427,7 +380,7 @@ function wanted(st) {
     if (b.day !== prevDay) {
       prevDay = b.day;
       const dayLines = byDay.get(b.day) || [];
-      out.push({ key: `day:${b.day}`, sig: `${b.day}|${dayLines.length}`, build: () => dayHeader(st, b.day, st.data.view.as_of, dayLines) });
+      out.push({ key: `day:${b.day}`, sig: `${b.day}|${dayLines.length}`, build: () => dayHeader(b.day, st.data.view.as_of, dayLines) });
     }
     const newest = b.decisions[0];
     out.push({
@@ -514,21 +467,12 @@ function revealHeld(st) {
 
 function extras(st) {
   const { view } = st.data;
-  const handles = new Map(st.data.handles);
   const asOf = view.as_of;
-  const handleOf = (id) => handles.get(id)?.handle || shortID(id);
-  const goalOf = (id, goal) => goal || handles.get(id)?.title || '';
-  const ref = (id, goal) => {
-    const text = goal || handles.get(id)?.title;
-    const wrap = el('span', { class: 'row wrap' }, handleLink(st.ctx, { dossier_id: id, handle: handles.get(id)?.handle }));
-    if (text) wrap.appendChild(el('span', { class: 'muted small' }, text));
-    return wrap;
-  };
   const box = el('div', { class: 'stack', 'data-key': 'extras' });
   const relayed = list(view.relayed_verdicts);
   const relayedGoals = list(view.relayed_goals);
   if (relayedGoals.length) box.appendChild(relayedGoalsSection(st, relayedGoals, asOf));
-  if (relayed.length) box.appendChild(relayedSection(relayed, asOf, ref, handleOf, goalOf));
+  if (relayed.length) box.appendChild(relayedSection(relayed, asOf, st.ctx));
   return box;
 }
 
@@ -536,7 +480,6 @@ function applyFeed(fs, data) {
   const animate = fs.painted;
   fs.data = data;
   fs.principal = isHuman(fs.ctx?.me) ? fs.ctx.me.auth.principal.id : '';
-  fs.titles = new Map(data.titles);
   fs.page.removeAttribute('data-updating');
   fs.page.querySelector('[data-region="error"]')?.remove();
   fs.page.querySelector('[data-skeleton]')?.remove();
@@ -589,7 +532,7 @@ function buildFeed(ctx) {
   const feed = el('div', { class: 'feed stack-sm', 'data-key': 'feed' });
   const extra = el('div', { 'data-key': 'extras' });
   const page = el('div', { class: 'view view-activity-feed', 'data-view': 'activity-feed' }, pill, filters, feed, extra);
-  const fs = { ctx, page, feed, filters, extras: extra, pill, data: null, all: false, painted: false, filter: filterOf(), principal: '', titles: new Map() };
+  const fs = { ctx, page, feed, filters, extras: extra, pill, data: null, all: false, painted: false, filter: filterOf(), principal: '' };
   buildFilters(fs);
   pill.addEventListener('click', () => revealHeld(fs));
   pullToRefresh(page, () => (ctx?.refresh ? ctx.refresh() : updateFeed(fs, ctx)));
@@ -656,15 +599,17 @@ function relayedGoalsSection(fs, goals, asOf) {
   return sec;
 }
 
-function relayedSection(relayed, asOf, ref, handleOf, goalOf) {
+function relayedSection(relayed, asOf, ctx) {
   const rows = relayed.map((v) => {
     const denied = Boolean(v.denied_at);
+    const title = v.dossier_title || v.dossier_goal;
+    const item = { dossier_id: v.dossier_id, handle: v.handle };
     return renderWorkRow({
       key: `verdict:${v.id}`,
-      handle: handleOf(v.dossier_id),
+      handle: v.handle || shortID(v.dossier_id),
       status: v.decision,
       tone: denied ? 'danger' : v.spot_checked ? 'ok' : 'warn',
-      summary: v.quote ? `“${v.quote}”` : goalOf(v.dossier_id, v.dossier_title || v.dossier_goal) || shortID(v.id),
+      summary: v.quote ? `“${v.quote}”` : title || shortID(v.id),
       meta: meta(
         renderStatusPill(v.provenance || 'relayed', 'relayed'),
         v.spot_checked
@@ -697,7 +642,8 @@ function relayedSection(relayed, asOf, ref, handleOf, goalOf) {
           denied_at: v.denied_at ? fmtTime(v.denied_at) : '',
           created_at: fmtTime(v.created_at),
         }), t('team.inset.verdict')),
-        ref(v.dossier_id, v.dossier_title || v.dossier_goal),
+        el('span', { class: 'row wrap' }, handleLink(ctx, item),
+          title ? el('span', { class: 'muted small' }, title) : null),
       ],
     });
   });

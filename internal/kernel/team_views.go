@@ -594,7 +594,7 @@ func verdictHumanFromGrants(v domain.Verdict, grants map[domain.ID]domain.Author
 func teamVerdict(v domain.Verdict, d domain.Dossier, at time.Time, grants map[domain.ID]domain.AuthorizationGrant) domain.TeamVerdictRow {
 	human := verdictHumanFromGrants(v, grants)
 	row := domain.TeamVerdictRow{
-		ID: v.ID, DossierID: v.DossierID, DossierGoal: redact(d.Intent.Goal), DossierTitle: redact(d.DisplayTitle()), ArtifactSHA256: v.ArtifactSHA256,
+		ID: v.ID, DossierID: v.DossierID, DossierGoal: redact(d.Intent.Goal), DossierTitle: redact(d.DisplayTitle()), Handle: d.Handle.Handle, ArtifactSHA256: v.ArtifactSHA256,
 		Decision: v.Decision, Provenance: v.Provenance, Principal: v.Principal,
 		SourceMsgID: redact(v.SourceMsgID), Quote: redact(v.Quote), GrantRef: redact(v.GrantRef),
 		SpotChecked: v.SpotChecked, DeniedAt: v.DeniedAt, CreatedAt: v.CreatedAt,
@@ -736,6 +736,9 @@ func teamDecisions(ctx context.Context, r store.Reader, rows []domain.AuditRow, 
 		switch row.Kind {
 		case domain.EventVerdictRecorded:
 			kind = string(decisions[row.EntityID])
+			if kind == string(domain.DecisionApprove) {
+				item.State = byID[dossierID].State
+			}
 		case domain.EventFindingActed:
 			kind = "finding_acted"
 		case domain.EventFindingDismissed:

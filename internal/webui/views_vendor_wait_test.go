@@ -106,13 +106,13 @@ func TestHeldReviewNamesVendor(t *testing.T) {
 				"":                                 want.node,
 			} {
 				eq(fmt.Sprintf("wait %q", reason), fmt.Sprintf(`import(%q).then((m) =>
-					m.waitDetailText({ waiting_on: "node", detail: { token: %q } }))`, bundledModuleURL("/lib/components.js"), reason), want)
+					m.waitDetailText({ waiting_on: "node", detail: { token: %q } }))`, bundledModuleURL(t, browser, "/lib/components.js"), reason), want)
 			}
 
 			eq("machine limit", fmt.Sprintf(`import(%q).then((m) =>
-                m.waitDetailText({ waiting_on: "none", detail: { token: "limit:node/bob:2", ref: "alice" } }))`, bundledModuleURL("/lib/components.js")), want.limit)
+                m.waitDetailText({ waiting_on: "none", detail: { token: "limit:node/bob:2", ref: "alice" } }))`, bundledModuleURL(t, browser, "/lib/components.js")), want.limit)
 			eq("held effect", fmt.Sprintf(`import(%q).then((m) => String(
-				m.waitDetailText({ waiting_on: "none", detail: { token: "an answer", held_predicate: "an answer" } }).endsWith("an answer")))`, bundledModuleURL("/lib/components.js")), "true")
+				m.waitDetailText({ waiting_on: "none", detail: { token: "an answer", held_predicate: "an answer" } }).endsWith("an answer")))`, bundledModuleURL(t, browser, "/lib/components.js")), "true")
 
 			open := func(item int, stage, want string) {
 				t.Helper()

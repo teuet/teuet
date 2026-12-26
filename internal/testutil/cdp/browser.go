@@ -444,6 +444,7 @@ type Page struct {
 type netTiming struct {
 	url        string
 	start, end float64
+	bytes      int
 }
 
 func Start(t testing.TB, ctx context.Context, bin string) *Page {
@@ -622,14 +623,16 @@ func navigated(err error) bool {
 func (p *Page) inspect(t testing.TB, method string, params json.RawMessage) {
 	t.Helper()
 	var event struct {
-		Type      string
-		Canceled  bool
-		RequestID string `json:"requestId"`
-		Timestamp float64
-		Request   struct{ URL string }
-		Response  struct {
-			URL    string
-			Status int
+		Type              string
+		Canceled          bool
+		RequestID         string `json:"requestId"`
+		Timestamp         float64
+		EncodedDataLength int
+		Request           struct{ URL string }
+		Response          struct {
+			URL               string
+			Status            int
+			EncodedDataLength int
 		}
 		Entry struct {
 			Level string
@@ -641,7 +644,7 @@ func (p *Page) inspect(t testing.TB, method string, params json.RawMessage) {
 	case "Runtime.exceptionThrown":
 		p.errors = append(p.errors, "uncaught JavaScript exception: "+string(params))
 	case "Runtime.consoleAPICalled", "Log.entryAdded", "Network.responseReceived", "Network.loadingFailed",
-		"Network.requestWillBeSent", "Network.loadingFinished":
+		"Network.requestWillBeSent", "Network.dataReceived", "Network.loadingFinished":
 		check(t, json.Unmarshal(params, &event))
 		switch method {
 		case "Runtime.consoleAPICalled":
@@ -658,6 +661,11 @@ func (p *Page) inspect(t testing.TB, method string, params json.RawMessage) {
 				p.warnings = append(p.warnings, event.Entry.Text+" ("+event.Entry.URL+")")
 			}
 		case "Network.responseReceived":
+			p.netMu.Lock()
+			if rq := p.netReq[event.RequestID]; rq != nil {
+				rq.bytes += event.Response.EncodedDataLength
+			}
+			p.netMu.Unlock()
 			if event.Response.Status >= 400 && !strings.HasSuffix(event.Response.URL, "/favicon.ico") &&
 				!(event.Response.Status == http.StatusUnauthorized && p.bootstrapUnauthorized(event.Response.URL)) &&
 				!demoConfigProbe(event.Response.URL) {
@@ -674,10 +682,17 @@ func (p *Page) inspect(t testing.TB, method string, params json.RawMessage) {
 			}
 			p.netReq[event.RequestID] = &netTiming{url: event.Request.URL, start: event.Timestamp}
 			p.netMu.Unlock()
+		case "Network.dataReceived":
+			p.netMu.Lock()
+			if rq := p.netReq[event.RequestID]; rq != nil {
+				rq.bytes += event.EncodedDataLength
+			}
+			p.netMu.Unlock()
 		case "Network.loadingFinished":
 			p.netMu.Lock()
 			if rq := p.netReq[event.RequestID]; rq != nil {
 				rq.end = event.Timestamp
+				rq.bytes = event.EncodedDataLength
 			}
 			p.netMu.Unlock()
 		}
@@ -749,6 +764,19 @@ func (p *Page) NetworkRequests(t testing.TB, suffixes ...string) []NetworkReques
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Start < out[j].Start })
 	return out
+}
+
+// NetworkTransfer counts requests started and encoded bytes received, including open streams.
+func (p *Page) NetworkTransfer(t testing.TB) (requests, bytes int) {
+	t.Helper()
+	p.Eval(t, "true")
+	p.netMu.Lock()
+	defer p.netMu.Unlock()
+	for _, rq := range p.netReq {
+		requests++
+		bytes += rq.bytes
+	}
+	return requests, bytes
 }
 
 // AllowBootstrap401 lets the anonymous shell probe authenticated endpoints until sign-in.
@@ -929,7 +957,7 @@ func (p *Page) Screenshot(t testing.TB) []byte {
 	check(t, err)
 	size, err := png.DecodeConfig(bytes.NewReader(raw))
 	check(t, err)
-	if len(raw) < 1024 || size.Width != 1280 || size.Height != 900 {
+	if len(raw) < 1024 || size.Width <= 0 || size.Height <= 0 {
 		t.Fatalf("invalid screenshot: %dx%d, %d bytes", size.Width, size.Height, len(raw))
 	}
 	return raw

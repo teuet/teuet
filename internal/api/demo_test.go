@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -160,7 +162,7 @@ func TestDemoTurnstileCSPAllowsChallengeOrigin(t *testing.T) {
 	const baseCSP = "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 	const cfOrigin = "https://challenges.cloudflare.com"
 
-	getCSP := func(t *testing.T, cfg Config) string {
+	assertCSP := func(t *testing.T, cfg Config, policy string) {
 		t.Helper()
 		cfg.Service = newTestKernel()
 		cfg.WebUI = webui.Handler()
@@ -170,37 +172,31 @@ func TestDemoTurnstileCSPAllowsChallengeOrigin(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET /: status=%d, want 200", rec.Code)
 		}
-		return rec.Header().Get("Content-Security-Policy")
+		_, script, found := strings.Cut(rec.Body.String(), `<script data-startup="`)
+		_, script, opened := strings.Cut(script, `">`)
+		script, _, closed := strings.Cut(script, "</script>")
+		if !found || !opened || !closed || script == "" {
+			t.Fatal("portal startup script missing")
+		}
+		hash := sha256.Sum256([]byte(script))
+		want := strings.Replace(policy, "script-src 'self'", "script-src 'self' 'sha256-"+base64.StdEncoding.EncodeToString(hash[:])+"'", 1)
+		if got := rec.Header().Get("Content-Security-Policy"); got != want {
+			t.Errorf("CSP = %q, want %q", got, want)
+		}
 	}
 
 	t.Run("demo with site key allows Cloudflare Turnstile script and frame", func(t *testing.T) {
-		csp := getCSP(t, Config{Demo: true, TurnstileSiteKey: "site-key-1"})
-		for _, want := range []string{
-			"default-src 'self'",
-			"script-src 'self' " + cfOrigin,
-			"frame-src " + cfOrigin,
-			"connect-src 'self'",
-			"frame-ancestors 'none'",
-		} {
-			if !strings.Contains(csp, want) {
-				t.Errorf("demo+sitekey CSP %q missing %q", csp, want)
-			}
-		}
+		policy := strings.Replace(baseCSP, "script-src 'self';", "script-src 'self' "+cfOrigin+"; frame-src "+cfOrigin+";", 1)
+		assertCSP(t, Config{Demo: true, TurnstileSiteKey: "site-key-1"}, policy)
 	})
 
-	t.Run("demo without site key keeps strict CSP unchanged", func(t *testing.T) {
-		if got := getCSP(t, Config{Demo: true}); got != baseCSP {
-			t.Errorf("demo without site key CSP = %q, want %q", got, baseCSP)
-		}
+	t.Run("demo without site key requires strict CSP", func(t *testing.T) {
+		assertCSP(t, Config{Demo: true}, baseCSP)
 	})
 
-	t.Run("normal mode keeps strict CSP unchanged", func(t *testing.T) {
-		if got := getCSP(t, Config{}); got != baseCSP {
-			t.Errorf("normal mode CSP = %q, want %q", got, baseCSP)
-		}
-		if got := getCSP(t, Config{TurnstileSiteKey: "site-key-1"}); got != baseCSP {
-			t.Errorf("normal mode with site key CSP = %q, want %q", got, baseCSP)
-		}
+	t.Run("normal mode requires strict CSP", func(t *testing.T) {
+		assertCSP(t, Config{}, baseCSP)
+		assertCSP(t, Config{TurnstileSiteKey: "site-key-1"}, baseCSP)
 	})
 }
 

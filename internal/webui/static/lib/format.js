@@ -32,11 +32,14 @@ export function shortHash(hash) {
   return s.length <= 12 ? s : s.slice(0, 12);
 }
 
+let zoneFormat;
+
 // zoneAbbr is the viewer's own time zone, short form ("GMT+8", "UTC", "EST"): every absolute time in the
 // app reads in this same zone, with this same label, so a reader is never left guessing whether a stamp is
 // local or UTC (SPEC review: mixed zones across views).
 export function zoneAbbr(d = new Date()) {
-  const part = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" }).formatToParts(d).find((p) => p.type === "timeZoneName");
+  zoneFormat ??= new Intl.DateTimeFormat("en-US", { timeZoneName: "short" });
+  const part = zoneFormat.formatToParts(d).find((p) => p.type === "timeZoneName");
   return part?.value || "";
 }
 
@@ -89,15 +92,21 @@ export function fmtPct(fraction, digits = 1) {
   return `${(n * 100).toFixed(digits)}%`;
 }
 
+const numberFormats = new Map();
+
 export function fmtNum(value, digits) {
   if (value === undefined || value === null || value === "") return "—";
   const n = Number(value);
   if (!Number.isFinite(n)) return "—";
-  if (typeof digits === "number") {
-    return n.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  const places = typeof digits === "number" ? digits : undefined;
+  let format = numberFormats.get(places);
+  if (!format) {
+    const options = places === undefined
+      ? { maximumFractionDigits: 2 }
+      : { minimumFractionDigits: places, maximumFractionDigits: places };
+    numberFormats.set(places, (format = new Intl.NumberFormat("en-US", options)));
   }
-  if (Number.isInteger(n)) return n.toLocaleString("en-US");
-  return n.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  return format.format(n);
 }
 
 export function fmtDurationSec(seconds) {

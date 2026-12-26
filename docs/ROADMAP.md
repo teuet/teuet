@@ -103,6 +103,8 @@ Operators can recover failed work and maintain nodes without custom supervision.
 Operators can spot a blocker quickly and small changes land with little overhead.
 
 - Render all four cold views in under two seconds on a throttled 390 px phone.
+  The latest run under host load measured Work at 1714 ms, Activity at 1616 ms,
+  Fleet at 1514 ms and Insights at 1373 ms.
 - Show ownership, estimates, wait causes, coverage gaps and complete delivery evidence.
 - Measure and reduce delays from dispatch through confirmation.
 - Before a ledger grows to ten times today's size of about 7000 runs, a lease must stop reading the whole history (`PullLease` reads all path claims).

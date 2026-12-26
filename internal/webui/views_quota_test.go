@@ -74,7 +74,7 @@ func TestFleetPoolShowsQuotaOrReason(t *testing.T) {
 	failed.Store(true)
 	browser.Eval(t, fmt.Sprintf(`(async () => {
 		await (await import(%q)).update(document.querySelector('.page[data-view="fleet"]'));
-	})()`, bundledModuleURL("/views/fleet.js")))
+	})()`, bundledModuleURL(t, browser, "/views/fleet.js")))
 	row := browser.EvalString(t, `document.querySelector('[data-key="pool-codex"]').textContent`)
 	if !strings.Contains(row, "the quota check failed") || strings.Contains(row, "100") || strings.Contains(row, "resets") || strings.Contains(row, "90m") {
 		t.Errorf("failed probe row retained quota or omitted the failure reason: %q", row)

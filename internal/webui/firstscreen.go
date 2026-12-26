@@ -2,11 +2,9 @@ package webui
 
 // FirstScreenViews lists the L0 read-contract paths, in the order the browser requests
 // them, that the first screen of each page needs: Work (static/views/work.js) loads the
-// board; Activity's feed (static/views/activity.js) loads the team read, which carries
-// the decision and steer feed itself, and loads goals or board (already cached by Work)
-// only when there is something — a conflict, dissent, or relayed verdict — to resolve a
-// handle for, so those two are not this page's own first-screen cost; Fleet
-// (static/views/fleet.js) loads now; Insights' default section, efficiency
+// board; Activity's feed (static/views/activity.js) loads team, which includes the
+// decision and steer feed with its item references; Fleet (static/views/fleet.js)
+// loads now and team; Insights' default section, efficiency
 // (static/views/insights.js, static/views/efficiency.js), loads efficiency and goals.
 //
 // TestFirstScreenPayloadBudget reads this list rather than one typed into the test, so a

@@ -8,6 +8,7 @@ import { cached } from '../lib/swr.js';
 import { skeleton, whenSlow, tick } from '../lib/motion.js';
 import { pullToRefresh } from '../lib/gesture.js';
 import { sync } from '../lib/live.js';
+import { WINDOWS, DEFAULT_DAYS, historyDays, allowedWindows } from '../lib/efficiency-window.js';
 import * as efficiency from './efficiency.js';
 import * as evolution from './evolution.js';
 
@@ -21,16 +22,16 @@ const shells = new WeakMap();
 const sectionOf = (ctx) => (ctx?.route?.params?.section === 'evolution' ? 'evolution' : 'efficiency');
 const daysOf = (ctx) => {
   const d = Number(ctx?.route?.query?.get('days'));
-  return efficiency.WINDOWS.includes(d) ? d : efficiency.DEFAULT_DAYS;
+  return WINDOWS.includes(d) ? d : DEFAULT_DAYS;
 };
-const hashOf = (s) => `#/insights/${s.section}${s.section === 'efficiency' && s.days !== efficiency.DEFAULT_DAYS ? `?days=${s.days}` : ''}`;
+const hashOf = (s) => `#/insights/${s.section}${s.section === 'efficiency' && s.days !== DEFAULT_DAYS ? `?days=${s.days}` : ''}`;
 
 export async function render(root, ctx = {}) {
   const s = { section: sectionOf(ctx), days: daysOf(ctx), seq: 0 };
   shells.set(root, s);
 
   s.windows = el('div', { class: 'btn-group row', role: 'group', 'aria-label': t('efficiency.windowLabel') },
-    ...efficiency.WINDOWS.map((d) => el('button', {
+    ...WINDOWS.map((d) => el('button', {
       class: 'btn btn-sm btn-ghost', type: 'button', 'data-days': d,
       onclick: () => { s.days = d; mark(s); history.replaceState(null, '', hashOf(s)); show(root, ctx, 'window'); },
     }, `${d}d`)));
@@ -88,27 +89,24 @@ function mark(s) {
 
 // Disable windows that extend past recorded history and select the largest available one.
 function boundWindows(s, data) {
-  const since = s.section === 'efficiency' ? data?.view?.history_since : null;
-  const asOf = data?.view?.as_of;
-  const historyDays = since && asOf ? Math.ceil((Date.parse(asOf) - Date.parse(since)) / 86400000) : null;
-  const cap = historyDays != null ? Math.max(historyDays, efficiency.WINDOWS[0]) : null;
-  const enabled = cap == null ? efficiency.WINDOWS : efficiency.WINDOWS.filter((d) => d <= cap);
-  const largestEnabled = enabled[enabled.length - 1];
-  const limited = cap != null && largestEnabled < efficiency.WINDOWS[efficiency.WINDOWS.length - 1];
-  const reselected = cap != null && s.days > cap;
+  const span = historyDays(s.section === 'efficiency' ? data?.view : undefined);
+  const enabled = allowedWindows(span);
+  const largestEnabled = enabled.at(-1);
+  const limited = largestEnabled < WINDOWS.at(-1);
+  const reselected = !enabled.includes(s.days);
   if (reselected) s.days = largestEnabled;
   for (const b of s.windows.children) {
     const days = Number(b.dataset.days);
-    const disabled = cap != null && days > cap;
+    const disabled = !enabled.includes(days);
     b.disabled = disabled;
     b.title = disabled ? t('efficiency.windowBeyondHistory')
-      : (days === s.days && limited && days === largestEnabled) ? t('efficiency.windowLimitedToHistory', { days: historyDays }) : '';
+      : (days === s.days && limited && days === largestEnabled) ? t('efficiency.windowLimitedToHistory', { days: span }) : '';
   }
   // The active window's own effective reach, stated once in visible text (never only a tooltip):
   // when it reaches further back than the recorded history, say so in the page itself rather than
   // leaving a reader to notice the number never changes across windows (SPEC §5.2 item 7).
   if (s.section === 'efficiency') {
-    s.windowNote.textContent = limited && largestEnabled === s.days ? t('efficiency.windowEffective', { days: historyDays }) : '';
+    s.windowNote.textContent = limited && largestEnabled === s.days ? t('efficiency.windowEffective', { days: span }) : '';
   }
   return reselected;
 }
@@ -131,8 +129,10 @@ async function show(root, ctx, mode) {
   }
   const my = ++s.seq;
   const { section, body } = s;
+  let asOf;
   if (section === 'efficiency') {
     const goals = await efficiency.loadGoals();
+    if (mode === 'first') asOf = goals.as_of;
     if (my !== s.seq) return;
     if (boundWindows(s, { view: goals })) { mark(s); history.replaceState(null, '', hashOf(s)); }
   }
@@ -141,7 +141,7 @@ async function show(root, ctx, mode) {
   // Evolution's data does not vary with the efficiency window, so it keeps one cache key instead
   // of a fresh one per `days` value — switching windows on efficiency must never cause Evolution
   // to refetch its own (multi-second) view.
-  const { stale, fresh } = cached(`insights/${section}${section === 'efficiency' ? `/${days}` : ''}`, () => mod.fetchData(days));
+  const { stale, fresh } = cached(`insights/${section}${section === 'efficiency' ? `/${days}` : ''}`, () => mod.fetchData(days, asOf));
   const current = () => my === s.seq;
   const shown = body.firstElementChild?.dataset.view === section;
   const reselect = () => { mark(s); history.replaceState(null, '', hashOf(s)); };
@@ -176,10 +176,11 @@ async function show(root, ctx, mode) {
 }
 
 function paint(s, mod, data, ctx) {
-  const next = mod.build(data, ctx);
   const cur = s.body.firstElementChild;
+  const next = mod.build(data, ctx, !cur?.dataset.view);
   if (cur?.dataset.view === next.dataset.view) return morph(cur, next);
   s.body.replaceChildren(next);
+  if (!cur?.dataset.view) return; // Expose the first result as soon as it is ready.
   s.body.classList.remove('insights-fade');
   void s.body.offsetWidth;
   s.body.classList.add('insights-fade'); // 120ms cross-fade, opacity only
@@ -204,6 +205,7 @@ function morph(live, next) {
 
 // An error replaces only the body, in place, with the reason and Retry; a good page already shown is kept.
 function fail(s, ctx, err, retry) {
+  ctx?.setFreshness?.();
   if (s.body.firstElementChild?.dataset.view === s.section) return ctx?.toast?.(t(`${s.section}.loadFailed`, { error: err.message || err }), 'error');
   s.body.replaceChildren(el('div', { class: 'error-state', role: 'alert' },
     el('span', {}, t(`${s.section}.loadFailed`, { error: err.message || err })), ' ',

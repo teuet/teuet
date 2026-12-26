@@ -124,8 +124,8 @@ func TestPortalNeverShowsLoadingTextAndHonoursReducedMotion(t *testing.T) {
 			t.Errorf("%s has a transition with a hard-coded duration: %s", name, hardTransition.FindString(src))
 		}
 	}
-	if !strings.Contains(staticSource(t, "index.html"), `href="/css/motion.css"`) {
-		t.Error("index.html does not link motion.css")
+	if !strings.Contains(staticSource(t, "index.html"), `href="/portal.css"`) {
+		t.Error("index.html does not link the portal stylesheet")
 	}
 
 	p := newPortalServer(t)

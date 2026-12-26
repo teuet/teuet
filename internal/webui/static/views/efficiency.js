@@ -1,7 +1,9 @@
 // Insights section: Efficiency — a verdict strip (are we saving effort, what is off target), then health groups as compact tables, predictability, paired audit health (SPEC §13, §14.1–§14.2).
 // insights.js owns the page chrome (header, switch, window buttons, live morph); this module fetches and builds the body. Raw evidence opens in the drawer, never inline.
+import { DEFAULT_DAYS, efficiencyRange } from '../lib/efficiency-window.js';
 import * as api from '../lib/api.js';
 import { t } from '../lib/i18n.js';
+import { frame } from '../lib/motion.js';
 import { getSnapshotTime, shortID, fmtTime, fmtRelative, fmtUSD, fmtPct, fmtNum, fmtDurationSec } from '../lib/format.js';
 import {
   el,
@@ -65,8 +67,6 @@ const THEMES = [
   { key: 'cost', metrics: ['cost_per_confirmed_dossier', 'meta_overhead_share', 'active_global_rule_count', 'core_object_count'] },
 ];
 
-export const WINDOWS = [7, 14, 28, 90];
-export const DEFAULT_DAYS = 28;
 const STALE_AFTER_MS = 5 * 60 * 1000; // a reading older than this shows its age
 const NEAR_CAP = 0.8; // a capped metric turns "near cap" at 80% of its cap
 
@@ -362,14 +362,14 @@ export async function loadGoals() {
 
 // Every preset (28d included) sends an explicit window so all presets are computed the same way.
 // The result is plain JSON so insights.js can cache it.
-export async function fetchData(days = DEFAULT_DAYS) {
-  const to = getSnapshotTime() || new Date();
-  const from = new Date(to.getTime() - days * 86400 * 1000);
-  const [view, goals] = await Promise.all([api.getEfficiency({ from: from.toISOString(), to: to.toISOString() }), loadGoals()]);
+export async function fetchData(days = DEFAULT_DAYS, asOf) {
+  const firstSnapshot = asOf && new Date(asOf);
+  const to = firstSnapshot && Number.isFinite(firstSnapshot.getTime()) ? firstSnapshot : getSnapshotTime() || new Date();
+  const [view, goals] = await Promise.all([api.getEfficiency(efficiencyRange(days, to)), loadGoals()]);
   return { view, ...goals };
 }
 
-export function build({ view, handles: handleMap, objectives }, ctx) {
+export function build({ view, handles: handleMap, objectives }, ctx, firstPaint = false) {
   const handles = new Map(Object.entries(handleMap));
   ctx?.setFreshness?.(view);
   const asOf = view.as_of;
@@ -388,43 +388,52 @@ export function build({ view, handles: handleMap, objectives }, ctx) {
 
   // Verdict first — it sits right under the chrome; every provenance line moves to the footer (SPEC §4.3).
   page.appendChild(verdictSection(all, days, anyPrior));
-  const byName = (name) => all.find((m) => m.name === name);
-  const groups = THEMES.map((th) => th.metrics.map(byName).filter(Boolean));
-  const placed = new Set(groups.flat());
-  groups[groups.length - 1].push(...all.filter((m) => !placed.has(m)));
-  THEMES.forEach((th, i) => {
-    // Audit precision and catch rate are always reported together, inside the quality group; the
-    // pair shares that table's own Delta/Target columns, so it is passed as data here, not a
-    // pre-built tbody -- themeSection decides those columns from the whole table's rows, pair included.
-    const extraMetrics = th.key === 'quality' && ah ? auditPair : [];
-    page.appendChild(themeSection(th, groups[i], asOf, ctx, handles, days, anyPrior, extraMetrics));
-  });
-  page.appendChild(el('p', { class: 'muted small', 'data-key': 'scope' }, t('efficiency.weight.scope')));
-  if (!ah) page.appendChild(renderUnavailable(t('efficiency.audit.unavailable')));
+  const fill = () => {
+    const byName = (name) => all.find((m) => m.name === name);
+    const groups = THEMES.map((th) => th.metrics.map(byName).filter(Boolean));
+    const placed = new Set(groups.flat());
+    groups[groups.length - 1].push(...all.filter((m) => !placed.has(m)));
+    THEMES.forEach((th, i) => {
+      // Audit precision and catch rate are always reported together, inside the quality group; the
+      // pair shares that table's own Delta/Target columns, so it is passed as data here, not a
+      // pre-built tbody -- themeSection decides those columns from the whole table's rows, pair included.
+      const extraMetrics = th.key === 'quality' && ah ? auditPair : [];
+      page.appendChild(themeSection(th, groups[i], asOf, ctx, handles, days, anyPrior, extraMetrics));
+    });
+    page.appendChild(el('p', { class: 'muted small', 'data-key': 'scope' }, t('efficiency.weight.scope')));
+    if (!ah) page.appendChild(renderUnavailable(t('efficiency.audit.unavailable')));
 
-  if (view.token_report) page.appendChild(tokenReportSection(view.token_report, ctx, handles));
-  if (view.model_use) page.appendChild(modelUseSection(view.model_use));
-  if (view.profiles) page.appendChild(profilesSection(view.profiles, view.profiles_total));
-  page.appendChild(el('h2', { class: 'section-title', 'data-key': 'drill' }, t('efficiency.drill.title')));
-  page.appendChild(auditDetails(ah, asOf, ctx, handles, days, anyPrior));
-  page.appendChild(predictabilitySection(arr(view.predictability), ctx, handles));
-  page.appendChild(costsSection(arr(view.dossier_costs), arr(objectives), handles, days, view.meta_overhead_totals));
+    if (view.token_report) page.appendChild(tokenReportSection(view.token_report, ctx, handles));
+    if (view.model_use) page.appendChild(modelUseSection(view.model_use));
+    if (view.profiles) page.appendChild(profilesSection(view.profiles, view.profiles_total));
+    page.appendChild(el('h2', { class: 'section-title', 'data-key': 'drill' }, t('efficiency.drill.title')));
+    page.appendChild(auditDetails(ah, asOf, ctx, handles, days, anyPrior));
+    page.appendChild(predictabilitySection(arr(view.predictability), ctx, handles));
+    page.appendChild(costsSection(arr(view.dossier_costs), arr(objectives), handles, days, view.meta_overhead_totals));
 
-  // One footer line: window range, metric definition version, basis chips, the page's own evidence (SPEC §4.3).
-  // When the ledger is younger than this window, every wider window reads back only to
-  // history_since and so shows the same numbers as a shorter one; naming the start date once here
-  // explains that instead of leaving the windows looking stuck (SPEC §5.2 item 7).
-  const basisEntries = Object.entries(view.confirmed_by_basis || {}).sort(([a], [b]) => a.localeCompare(b));
-  page.appendChild(el('footer', { class: 'insights-footer row wrap small', 'data-key': 'footer' },
-    el('span', { class: 'mono muted' }, t('efficiency.window', { from: win.from ? fmtTime(win.from) : dash, to: win.to ? fmtTime(win.to) : dash })),
-    view.history_since ? el('span', { class: 'muted', 'data-key': 'history-since' }, t('efficiency.historySince', { date: fmtTime(view.history_since) })) : null,
-    el('span', { class: 'row wrap' },
-      ...(basisEntries.length > 0
-        ? basisEntries.map(([basis, count]) => renderChip(`${count} ${humanToken('efficiency.basis', basis)}`))
-        : [el('span', { class: 'muted' }, t('efficiency.noneInWindow'))])),
-    renderChip(t('efficiency.metricDef', { ver: view.metric_def_ver ?? 1 })),
-    anyPrior ? null : el('span', { class: 'muted', 'data-key': 'no-prior' }, t('efficiency.noPriorWindow')),
-    evidenceLink(view.evidence, ctx, t('efficiency.viewEvidence'), {}, 'efficiency', windowOf(asOf, days))));
+    // One footer line: window range, metric definition version, basis chips, the page's own evidence (SPEC §4.3).
+    // When the ledger is younger than this window, every wider window reads back only to
+    // history_since and so shows the same numbers as a shorter one; naming the start date once here
+    // explains that instead of leaving the windows looking stuck (SPEC §5.2 item 7).
+    const basisEntries = Object.entries(view.confirmed_by_basis || {}).sort(([a], [b]) => a.localeCompare(b));
+    page.appendChild(el('footer', { class: 'insights-footer row wrap small', 'data-key': 'footer' },
+      el('span', { class: 'mono muted' }, t('efficiency.window', { from: win.from ? fmtTime(win.from) : dash, to: win.to ? fmtTime(win.to) : dash })),
+      view.history_since ? el('span', { class: 'muted', 'data-key': 'history-since' }, t('efficiency.historySince', { date: fmtTime(view.history_since) })) : null,
+      el('span', { class: 'row wrap' },
+        ...(basisEntries.length > 0
+          ? basisEntries.map(([basis, count]) => renderChip(`${count} ${humanToken('efficiency.basis', basis)}`))
+          : [el('span', { class: 'muted' }, t('efficiency.noneInWindow'))])),
+      renderChip(t('efficiency.metricDef', { ver: view.metric_def_ver ?? 1 })),
+      anyPrior ? null : el('span', { class: 'muted', 'data-key': 'no-prior' }, t('efficiency.noPriorWindow')),
+      evidenceLink(view.evidence, ctx, t('efficiency.viewEvidence'), {}, 'efficiency', windowOf(asOf, days))));
+  };
+  if (firstPaint) {
+    // The verdict is real content. Attach the remaining readings after it has a
+    // frame, unless a concurrent refresh has already filled this page.
+    frame(() => frame(() => {
+      if (page.isConnected && page.childElementCount === 1) fill();
+    }));
+  } else fill();
   return page;
 }
 

@@ -42,7 +42,7 @@ func TestInsightsRendersModelProfiles(t *testing.T) {
 	}{{1280, false}, {390, true}} {
 		setViewport(t, browser, tc.width, 900, tc.mobile)
 		browser.Navigate(t, srv.URL+"/#/insights/efficiency")
-		browser.WaitSelector(t, `[data-view="efficiency"]`)
+		browser.WaitSelector(t, `[data-section="model-profiles"]`)
 		// One row per (profile, task type): the all-types summary, build, and review.
 		if got := browser.EvalInt(t, `document.querySelectorAll('.profile-table tbody tr').length`); got != 3 {
 			t.Fatalf("at %d px, profile rows = %d, want 3 (all, build, review)", tc.width, got)

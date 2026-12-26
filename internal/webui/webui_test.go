@@ -91,7 +91,7 @@ func TestWebShellHandlerHeadersAndFallback(t *testing.T) {
 		wantType   string
 		wantBody   string
 	}{
-		{"root index", http.MethodGet, "/", http.StatusOK, "text/html", `<script id="app-entry" type="module" src="/startup.js?v=` + webui.AssetsVersion() + `"></script>`},
+		{"root index", http.MethodGet, "/", http.StatusOK, "text/html", `<script data-startup="/startup.js?v=` + webui.AssetsVersion() + `">`},
 		{"explicit index", http.MethodGet, "/index.html", http.StatusOK, "text/html", `id="evidence-drawer"`},
 		{"head index", http.MethodHead, "/", http.StatusOK, "text/html", ""},
 		{"styles css", http.MethodGet, "/styles.css", http.StatusOK, "text/css", "--bg: #f7f8fa;"},

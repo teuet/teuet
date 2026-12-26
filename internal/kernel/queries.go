@@ -1106,7 +1106,7 @@ func effCacheKeyOf(window domain.TimeRange) effCacheKey {
 func (s *service) cachedEfficiencyView(ctx context.Context, window domain.TimeRange) (domain.EfficiencyView, error) {
 	window = alignWindow(window)
 	key := effCacheKeyOf(window)
-	cursor, err := s.latestCursor(ctx)
+	cursor, err := s.LatestCursor(ctx)
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}
@@ -1188,7 +1188,7 @@ func indexDossiers(dossiers []domain.Dossier) map[domain.ID]domain.Dossier {
 	return byID
 }
 
-func (s *service) latestCursor(ctx context.Context) (int64, error) {
+func (s *service) LatestCursor(ctx context.Context) (int64, error) {
 	return read(ctx, s.cfg.ReadDB, func(r store.Reader) (int64, error) { return r.LatestCursor(ctx) })
 }
 

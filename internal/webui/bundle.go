@@ -11,14 +11,46 @@ import (
 	"sync"
 )
 
-const startupAsset = "startup.js"
+const (
+	startupAsset      = "startup.js"
+	portalStylesAsset = "portal.css"
+)
 
-var startupBundle = sync.OnceValue(func() bundle {
-	return buildBundle(StaticFS(), []string{"app.js", "views/work.js", "views/activity.js", "views/fleet.js", "views/insights.js"})
+var portalStyles = sync.OnceValue(func() []byte {
+	root := StaticFS()
+	var styles strings.Builder
+	for _, name := range []string{
+		"styles.css", "css/shell.css", "css/tree.css", "css/detail.css",
+		"css/attention.css", "css/activity.css", "css/fleet.css", "css/insights.css", "css/motion.css",
+	} {
+		data, err := fs.ReadFile(root, name)
+		if err != nil {
+			panic(err)
+		}
+		styles.Write(data)
+		styles.WriteByte('\n')
+	}
+	return []byte(styles.String())
 })
+
+// The browser selects the first view from the hash. Deferred imports carry
+// that same selection so they share the shell's module instances.
+var startupBundles = map[string]func() bundle{
+	"":         startupBundle("work"),
+	"activity": startupBundle("activity"),
+	"fleet":    startupBundle("fleet"),
+	"insights": startupBundle("insights"),
+}
+
+func startupBundle(view string) func() bundle {
+	return sync.OnceValue(func() bundle {
+		return buildBundle(StaticFS(), view)
+	})
+}
 
 type bundle struct {
 	script  []byte
+	query   string
 	exports map[string][]string
 }
 
@@ -40,16 +72,13 @@ func moduleBinding(binding, name string) string {
 	return fmt.Sprintf("const %s = loadModule(%q);", binding, name)
 }
 
-func bundleVersion() string {
-	return "?v=" + AssetsVersion() + "&bundle"
-}
-
-// A hash route is visible only to the browser. Send the shell and the four view
-// graphs together, and evaluate each view's factory only when it is opened.
 // Source modules use named/namespace imports and immutable exported bindings.
-func buildBundle(root fs.FS, entries []string) bundle {
+func buildBundle(root fs.FS, view string) bundle {
 	var script strings.Builder
-	out := bundle{exports: map[string][]string{}}
+	out := bundle{query: "?v=" + AssetsVersion(), exports: map[string][]string{}}
+	if view != "work" {
+		out.query += "&view=" + view
+	}
 	fmt.Fprintln(&script, "const factories = Object.create(null), modules = Object.create(null);")
 	fmt.Fprintln(&script, "export function loadModule(name) { return modules[name] ??= factories[name](); }")
 
@@ -86,16 +115,15 @@ func buildBundle(root fs.FS, entries []string) bundle {
 		delete(active, name)
 		sources[name] = source
 	}
-	for _, entry := range entries {
-		add(entry)
-	}
+	add("app.js")
+	add("views/" + view + ".js")
 	for _, name := range slices.Sorted(maps.Keys(sources)) {
 		source := dynamicJS.ReplaceAllStringFunc(sources[name], func(expr string) string {
 			dep := localModule(name, dynamicJS.FindStringSubmatch(expr)[1])
 			if _, bundled := out.exports[dep]; bundled {
 				return fmt.Sprintf("Promise.resolve().then(() => loadModule(%q))", dep)
 			}
-			return fmt.Sprintf("importDeferred(%q)", "/"+dep+bundleVersion())
+			return fmt.Sprintf("importDeferred(%q)", "/"+dep+out.query+"&bundle")
 		})
 		fmt.Fprintf(&script, "\n// %s\nfactories[%q] = () => {\n%s\nreturn Object.freeze({%s});\n};\n",
 			name, name, source, strings.Join(out.exports[name], ", "))
@@ -114,8 +142,9 @@ async function importDeferred(url) {
 if (globalThis.document?.getElementById("app-entry")?.src === import.meta.url) {
   const app = loadModule("app.js");
   const requested = new URL(import.meta.url).searchParams.get("v");
-  if (requested === build) app.start();
-  else app.checkBuild({ build }, requested);
+  if (requested !== build) app.checkBuild({ build }, requested);
+  else if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", app.start, { once: true });
+  else app.start();
 }
 `, AssetsVersion())
 	out.script = []byte(script.String())
@@ -123,10 +152,7 @@ if (globalThis.document?.getElementById("app-entry")?.src === import.meta.url) {
 }
 
 func (b bundle) module(name string, data []byte) []byte {
-	if name == startupAsset {
-		return b.script
-	}
-	entryImport := fmt.Sprintf("import { loadModule } from %q;\n", "/"+startupAsset+"?v="+AssetsVersion())
+	entryImport := fmt.Sprintf("import { loadModule } from %q;\n", "/"+startupAsset+b.query)
 	if names, ok := b.exports[name]; ok {
 		return []byte(entryImport + fmt.Sprintf("export const { %s } = loadModule(%q);\n", strings.Join(names, ", "), name))
 	}
@@ -145,5 +171,5 @@ func (b bundle) module(name string, data []byte) []byte {
 	if usesBundle {
 		source = entryImport + source
 	}
-	return []byte(jsSpecifier.ReplaceAllString(source, "${1}${2}${3}"+bundleVersion()+"${4}"))
+	return []byte(jsSpecifier.ReplaceAllString(source, "${1}${2}${3}"+b.query+"&bundle"+"${4}"))
 }

@@ -206,10 +206,11 @@ type TeamSteerRow struct {
 // Activity feed and the Now strip alike — shows the same title it would read off the Board, never the
 // steer's own rationale text (Text) standing in for a title it never was.
 type TeamDecisionItem struct {
-	DossierID ID     `json:"dossier_id,omitempty"`
-	Handle    string `json:"handle"`
-	Title     string `json:"title,omitempty"`
-	Text      string `json:"text,omitempty"`
+	DossierID ID           `json:"dossier_id,omitempty"`
+	Handle    string       `json:"handle"`
+	Title     string       `json:"title,omitempty"`
+	Text      string       `json:"text,omitempty"`
+	State     DossierState `json:"state,omitempty"`
 }
 
 // TeamDecision is one line of the Activity feed: a delivery that landed or what one human decided, newest first. L0 merges runs of the
@@ -230,6 +231,7 @@ type TeamVerdictRow struct {
 	DossierID      ID                `json:"dossier_id"`
 	DossierGoal    string            `json:"dossier_goal"`
 	DossierTitle   string            `json:"dossier_title"`
+	Handle         string            `json:"handle,omitempty"`
 	ArtifactSHA256 Hash              `json:"artifact_sha256"`
 	Decision       Decision          `json:"decision"`
 	Provenance     VerdictProvenance `json:"provenance"`

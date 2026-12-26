@@ -47,6 +47,7 @@ func TestWorkStripShowsStatusLines(t *testing.T) {
 	page.Navigate(t, h.srv.URL+"/#/work")
 	page.Wait(t, `document.querySelectorAll(".now-row").length === 8`)
 	reason := strings.TrimSpace(failed.Reason)
+	mergePhrase := fmt.Sprintf(`[data-key="w:%s"] .w-phrase`, mergeWait.DossierID)
 	for lang, want := range map[string]string{
 		"en": `Needs you · 2
 Import|Decision · 3h ago|Next: approve or reject
@@ -88,7 +89,8 @@ codex|剩余 40% · just now|`,
 				t.Errorf("%s: strip =\n%s\nwant\n%s", name, got, want)
 			}
 			wantWait := map[string]string{"en": "Waits for “Login” to finish merging", "zh": "等待 “Login” 完成合并"}[lang]
-			if got := page.EvalString(t, fmt.Sprintf(`document.querySelector('[data-key="w:%s"] .w-phrase').textContent`, mergeWait.DossierID)); got != wantWait {
+			page.WaitSelector(t, mergePhrase)
+			if got := page.EvalString(t, fmt.Sprintf(`document.querySelector(%q).textContent`, mergePhrase)); got != wantWait {
 				t.Errorf("%s: merge row phrase = %q, want %q", name, got, wantWait)
 			}
 			page.Eval(t, fmt.Sprintf(`import(%q).then(({stageSummary}) => {
@@ -97,7 +99,7 @@ codex|剩余 40% · just now|`,
 				window.mergeFailure = stageSummary(view, "merge", cell).textContent;
 				cell.headline = { merge_wait: "Login" };
 				window.mergeWait = stageSummary(view, "merge", cell).textContent;
-			})`, bundledModuleURL("/lib/item-detail.js")))
+			})`, bundledModuleURL(t, page, "/lib/item-detail.js")))
 			page.Wait(t, `typeof window.mergeFailure === "string"`)
 			if got := page.EvalString(t, `window.mergeWait`); got != wantWait {
 				t.Errorf("%s: waiting merge detail = %q, want %q", name, got, wantWait)

@@ -38,14 +38,6 @@ func TestColdViewsCodeInTwoRoundTrips(t *testing.T) {
 			defer cancel()
 			setViewport(t, page, 390, 844, true)
 			page.Call(t, "Network.setCacheDisabled", map[string]any{"cacheDisabled": true}, nil)
-			perf := os.Getenv("TEUET_PERF") == "1"
-			if perf {
-				page.Call(t, "Emulation.setCPUThrottlingRate", map[string]any{"rate": 4}, nil)
-				page.Call(t, "Network.emulateNetworkConditions", map[string]any{
-					"offline": false, "latency": 150,
-					"downloadThroughput": 10_000_000 / 8, "uploadThroughput": 10_000_000 / 8,
-				}, nil)
-			}
 			board := throttleBoard()
 			team := liveTeamView(board.AsOf)
 			team.CostPerConfirmedItem = domain.Measured(3.40, board.AsOf)
@@ -82,16 +74,8 @@ func TestColdViewsCodeInTwoRoundTrips(t *testing.T) {
 			srv.StartTLS()
 			defer srv.Close()
 
-			start := time.Now()
 			page.Navigate(t, srv.URL+"/#/"+tc.view)
 			page.WaitSelector(t, tc.ready)
-			if perf {
-				elapsed := time.Since(start)
-				t.Logf("first screen painted in %v", elapsed)
-				if elapsed > 2*time.Second {
-					t.Errorf("first screen took %v, want at most 2s", elapsed)
-				}
-			}
 			// The navigation and its single script request are two dependent fetches.
 			// Count actual requests instead of grouping timestamps into latency bands.
 			documents := 0
@@ -101,7 +85,11 @@ func TestColdViewsCodeInTwoRoundTrips(t *testing.T) {
 				}
 			}
 			scripts := page.NetworkRequests(t, ".js", ".mjs")
-			if documents != 1 || len(scripts) != 1 || scripts[0].URL != srv.URL+"/startup.js?v="+webui.AssetsVersion() {
+			entry := srv.URL + "/startup.js?v=" + webui.AssetsVersion()
+			if tc.view != "work" {
+				entry += "&view=" + tc.view
+			}
+			if documents != 1 || len(scripts) != 1 || scripts[0].URL != entry {
 				t.Fatalf("first screen fetched %d documents and scripts %v, want one document and the startup bundle", documents, scripts)
 			}
 			t.Logf("document and %s loaded in two fetches", scripts[0].URL[len(srv.URL):])

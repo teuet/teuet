@@ -24,6 +24,7 @@ const KNOWN_STAGES = [...STAGES, ...EARLY_STAGES, ...LATE_STAGES];
 primeBoard();
 
 const KEY = "work";
+const FIRST_SLICE = 4;
 const SLICE = 20; // rows revealed per idle slice, split across KRs as needed (R2: no slice's own task exceeds ~200ms even under CPU throttling)
 
 // The panel and the optimistic action path belong to sibling modules; a missing one only removes its feature,
@@ -65,14 +66,14 @@ function unfoldTo(c) {
 
 // selectCell reveals cell c's row: unfold its KR, mark it current, and scroll instantly if off-screen.
 function selectCell(c, resame) {
-  unfoldTo(c);
+  const row = rowOf(c);
+  if (row) unfoldTo(c);
   markSelected();
-  if (resame) return;
+  if (!row || resame) return;
   const reveal = () => {
-    const row = rowOf(c);
-    if (row && !onScreen(row)) scrollToAndFlash(row, { instant: true });
+    if (row.isConnected && !onScreen(row)) scrollToAndFlash(row, { instant: true });
   };
-  if (rowOf(c)?.isConnected) reveal();
+  if (row.isConnected) reveal();
   else frame(reveal);
 }
 
@@ -221,9 +222,18 @@ function syncExpandAllLabel() {
 const openLanes = (view) => [...(view.lanes || []), ...(view.unfiled ? [view.unfiled] : [])];
 const lanesOf = (view) => W.scope === "archived" ? (view.archived || []) : openLanes(view);
 
+// paintAll finishes a sliced load at once, so no later slice moves what the reader is taken to.
+function paintAll() {
+  settle();
+  if (!W.view || W.painted) return;
+  paint(W.view, Infinity, makeFx(false));
+  W.painted = true;
+}
+
 // scrollToKR brings a Key Result's block into view (from a meter segment or the rail), unfolding it first.
 function scrollToKR(id) {
   if (W.viewMode === "people") setViewMode("goal");
+  paintAll();
   const blk = W.tree.querySelector(`.kr[data-kr-id="${CSS.escape(String(id))}"]`);
   if (!blk) return;
   unfoldKR(blk);
@@ -232,8 +242,7 @@ function scrollToKR(id) {
 
 function jumpTo(target) {
   if (W.viewMode === "people") setViewMode("goal");
-  settle();
-  if (W.view) paint(W.view, Infinity, makeFx(false));
+  paintAll();
   const obj = W.tree.querySelector(`[data-key="${CSS.escape(target)}"]`);
   if (obj) scrollToAndFlash(obj);
 }
@@ -307,6 +316,8 @@ function paint(view, budget, fx) {
     if (!plan.every(rowsComplete)) complete = false;
     return { lane, rows: plan };
   });
+  const selected = W.cells.get(W.selected);
+  const existingRow = rowOf(selected);
   patchList(W.tree, plans, {
     key: ({ lane }) => `o:${lane.objective.id}`,
     create: () => {
@@ -320,7 +331,9 @@ function paint(view, budget, fx) {
     },
     fx,
   });
-  markSelected();
+  // The panel can open before a later slice adds the selected row.
+  if (!existingRow && rowOf(selected)) selectCell(selected);
+  else markSelected();
   clearLanded();
   syncExpandAllLabel();
   return complete;
@@ -408,19 +421,28 @@ function setViewMode(mode) {
 // showProgressive paints a board: headers, figures and the Now strip for every Objective at once (cheap
 // regardless of size), then real rows in SLICE-sized chunks, a KR too big for one chunk spilling into the
 // next, so row 1350 never delays row 1 and no one KR's size decides how long a chunk takes. The very first
-// chunk paints synchronously with the rest of this call (a board within SLICE rows needs no idle wait at
+// chunk paints synchronously with the rest of this call (a board within FIRST_SLICE rows needs no idle wait at
 // all); every chunk after it waits for an idle slice.
 function showProgressive(view) {
   const w = W;
-  let budget = SLICE;
-  const more = () => {
-    if (W !== w || w.view !== view) return;
+  let budget = FIRST_SLICE;
+  const paintSlice = () => {
+    if (budget !== FIRST_SLICE && (W !== w || w.view !== view)) return;
+    if (paint(view, budget, makeFx(false))) {
+      w.painted = true;
+      return;
+    }
+    const schedule = () => {
+      if (W !== w || w.view !== view || w.painted) return;
+      w.slice = (window.requestIdleCallback || ((f) => setTimeout(f, 0)))(paintSlice);
+    };
+    if (budget === FIRST_SLICE) {
+      // Give the first rows a frame before the remaining tree takes idle slices.
+      frame(() => frame(schedule));
+    } else schedule();
     budget += SLICE;
-    if (paint(view, budget, makeFx(false))) w.painted = true;
-    else w.slice = (window.requestIdleCallback || ((f) => setTimeout(f, 0)))(more);
   };
-  if (paint(view, budget, makeFx(false))) w.painted = true;
-  else more();
+  paintSlice();
 }
 
 function settle() {
@@ -453,6 +475,7 @@ function apply(view, force = false) {
 
 function fail(err) {
   const w = W;
+  w.ctx.setFreshness?.();
   w.root.querySelector(".work-failed")?.remove();
   w.main.prepend(el("div", { class: "work-failed", role: "alert" }, el("span", {}, t("work.failed", { reason: err?.message || "unavailable" })),
     el("button", { type: "button", class: "btn", on: { click: () => refresh(true).catch(fail) } }, t("common.retry"))));
@@ -652,7 +675,7 @@ export async function render(root, ctx = {}) {
   };
   if (stale) {
     root.dataset.updating = "true";
-    showProgressive(stale);
+    w.painted = paint(stale, Infinity, makeFx(false));
     followHash();
     fresh.then(land, fail).finally(() => delete root.dataset.updating);
     return;

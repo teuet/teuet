@@ -55,7 +55,7 @@ func TestEfficiencyVerdictStripAndCollapse(t *testing.T) {
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/efficiency")
-	browser.WaitSelector(t, `[data-view="efficiency"]`)
+	browser.WaitSelector(t, `[data-view="efficiency"] [data-key="footer"]`)
 	browser.AssertClean(t)
 
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
