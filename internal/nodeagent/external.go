@@ -258,7 +258,7 @@ func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) 
 	}
 	observe, err := os.MkdirTemp("", "teuet-observed-*")
 	if err != nil {
-		return answer, 0, localFailure{err, "it cannot create a temporary directory. Free space on its disk or set TMPDIR, then restart the node."}
+		return answer, 0, localFailure{err, "it cannot create a temporary directory. Free space on its disk or set " + nodeTempDirEnv + ", then restart the node."}
 	}
 	defer removeTree(observe)
 	root := a.repoRoots()[change.RepoID]

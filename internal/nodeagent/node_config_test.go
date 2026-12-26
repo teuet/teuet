@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,15 +23,16 @@ import (
 // TestNodeConfigFile covers node.json as the only place for the settings of a node (SPEC §9.3):
 // what the parser accepts, and what a running worker applies or refuses.
 func TestNodeConfigFile(t *testing.T) {
+	repo, otherRepo := t.TempDir(), t.TempDir()
 	for _, tc := range []struct {
 		name, file string
 		want       NodeConfig
 		err        string // names the setting; empty accepts the file
 	}{
 		{name: "empty", file: `{}`, want: NodeConfig{}},
-		{name: "every setting", file: `{"repo_roots":{"repo":"/alice/repo"},"concurrency":4,"verifier_concurrency":2,
+		{name: "every setting", file: `{"repo_roots":{"repo":` + strconv.Quote(repo) + `},"concurrency":4,"verifier_concurrency":2,
 			"upgrade_policy":"pinned v0.9.0","isolate_user_config":true,"deadman_notifier":"/bin/notify"}`,
-			want: NodeConfig{RepoRoots: map[domain.ID]string{"repo": "/alice/repo"}, Concurrency: 4, VerifierConcurrency: 2,
+			want: NodeConfig{RepoRoots: map[domain.ID]string{"repo": repo}, Concurrency: 4, VerifierConcurrency: 2,
 				UpgradePolicy: UpgradePolicy{Mode: UpgradeModePinned, Pinned: "v0.9.0"}, IsolateUserConfig: true, DeadmanNotifier: "/bin/notify"}},
 		{name: "auto", file: `{"upgrade_policy":"auto"}`, want: NodeConfig{UpgradePolicy: UpgradePolicy{Mode: UpgradeModeAuto}}},
 		{name: "notify", file: `{"upgrade_policy":"notify"}`, want: NodeConfig{UpgradePolicy: UpgradePolicy{Mode: UpgradeModeNotify}}},
@@ -73,7 +75,7 @@ func TestNodeConfigFile(t *testing.T) {
 	// Each step changes the file of one running worker and sends one heartbeat.
 	t.Run("live", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), NodeConfigName)
-		const base = `"repo_roots":{"repo":"/alice/repo"},"concurrency":2`
+		base := `"repo_roots":{"repo":` + strconv.Quote(repo) + `},"concurrency":2`
 		start := `{` + base + `,"host_l3":{"member":"alice","runtime":"claude"}}`
 		writeConfigFile(t, path, start)
 		cfg, err := ParseNodeConfig([]byte(start))
@@ -101,11 +103,11 @@ func TestNodeConfigFile(t *testing.T) {
 				concurrency: 2, policy: "pinned v0.9.0", isolate: true},
 			{name: "another supervisor does not concern workers", file: `{` + base + `,"upgrade_policy":"pinned v0.9.0","isolate_user_config":true,"host_l3":{"member":"bob","runtime":"codex"}}`,
 				concurrency: 2, policy: "pinned v0.9.0", isolate: true},
-			{name: "a new checkout", file: `{"repo_roots":{"repo":"/bob/repo"},"concurrency":5}`,
+			{name: "a new checkout", file: `{"repo_roots":{"repo":` + strconv.Quote(otherRepo) + `},"concurrency":5}`,
 				concurrency: 5, policy: "notify"},
 			{name: "a new notifier applies nothing", file: `{` + base + `,"deadman_notifier":"/bin/notify"}`,
 				concurrency: 5, policy: "notify", refused: "deadman_notifier"},
-			{name: "omitted keys return to their defaults", file: `{"repo_roots":{"repo":"/alice/repo"},"runtimes":[{"name":"alice","command":"cmd-alice"}]}`,
+			{name: "omitted keys return to their defaults", file: `{"repo_roots":{"repo":` + strconv.Quote(repo) + `},"runtimes":[{"name":"alice","command":"cmd-alice"}]}`,
 				concurrency: 0, policy: "notify", runtimes: 1},
 			{name: "the start file", file: start, concurrency: 2, policy: "notify"},
 		} {
@@ -135,6 +137,7 @@ func TestNodeConfigFile(t *testing.T) {
 // TestHostAppliesLiveSettings changes host_l3 beside a live session (SPEC §7.8). The context settings
 // apply at once, the launch settings when the session next starts, and another identity is refused.
 func TestHostAppliesLiveSettings(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
 	socket := filepath.Join(t.TempDir(), "tmux")
 	previous := tmuxSocketArgs
 	tmuxSocketArgs = func() []string { return []string{"-S", socket} }

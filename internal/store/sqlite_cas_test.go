@@ -110,8 +110,13 @@ func TestSQLiteFileURI(t *testing.T) {
 
 func TestReadOnlyLedgerRefusesWrites(t *testing.T) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "ledger.sqlite")
+	path := filepath.Join(t.TempDir(), "ledger #%.sqlite")
 	insertDossiers(t, openTestLedger(t, path), makeDossier("d1"))
+	_, err := SQLiteSchemaVersion(ctx, path)
+	must(t, err)
+	problem, err := SQLiteIntegrityCheck(ctx, path)
+	must(t, err)
+	equal(t, problem, "")
 	db, err := OpenSQLiteReadOnly(ctx, path)
 	must(t, err)
 	defer db.Close()

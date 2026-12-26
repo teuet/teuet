@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -113,7 +114,7 @@ func (g *gitObserver) Scan(ctx context.Context, repo domain.Repository) (Scan, e
 			Baseline:      repo.RetroSince != nil && known && committedAt.Before(*repo.RetroSince),
 		})
 	}
-	if err := syncDirectory(g.casRoot); err != nil {
+	if err := cas.SyncDir(g.casRoot); err != nil {
 		return Scan{}, err
 	}
 	if err := ctx.Err(); err != nil {

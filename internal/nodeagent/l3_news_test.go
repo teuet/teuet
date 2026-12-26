@@ -606,6 +606,7 @@ func TestNewsMessageLimits(t *testing.T) {
 // fakeTeuet returns the path of a shell script that stands in for the program of the host.
 func fakeTeuet(t *testing.T, script string) string {
 	t.Helper()
+	skipOnWindows(t, "the hosted supervisor fixture uses a Unix shell")
 	path := filepath.Join(t.TempDir(), "teuet")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
 		t.Fatal(err)

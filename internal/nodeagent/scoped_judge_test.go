@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -324,7 +325,7 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 	// Log a per-run string in clean_test.go so Go's test cache does not turn the duration into "(cached)".
 	gitIn(t, repo, "checkout", "-q", "-b", "alice-pass", "main")
 	writeFiles(t, repo, map[string]string{
-		"clean/clean_test.go": "package clean\n\nimport \"testing\"\n\nfunc TestPass(t *testing.T) { t.Log(\"" + t.TempDir() + "\") }\n",
+		"clean/clean_test.go": fmt.Sprintf("package clean\n\nimport \"testing\"\n\nfunc TestPass(t *testing.T) { t.Log(%q) }\n", t.TempDir()),
 	})
 	gitIn(t, repo, "add", "-A")
 	gitIn(t, repo, "commit", "-q", "-m", "alice clean change")

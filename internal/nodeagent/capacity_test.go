@@ -373,7 +373,7 @@ func TestAutomaticConcurrencyMemoryPoolAndCPUCap(t *testing.T) {
 	})
 
 	t.Run("hosted L3 takes no worker runs when concurrency is 0", func(t *testing.T) {
-		requireHostedSupervisor(t)
+		skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
 		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{
 			{Leased: true, Run: &domain.Run{ID: "run-1", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker, Runtime: "alice", PoolID: "pool-alice", LeaseEpoch: 1}},
 		}}

@@ -84,7 +84,8 @@ func checkWindows() report {
 	for _, pkg := range packages {
 		fmt.Printf("::group::%s\n", pkg)
 		var events bytes.Buffer
-		test := exec.Command("go", "test", "-count=1", "-json", pkg)
+		// The native nodeagent Git and ledger drills can outlast the default test timeout.
+		test := exec.Command("go", "test", "-count=1", "-timeout=20m", "-json", pkg)
 		test.Stdout, test.Stderr = io.MultiWriter(os.Stdout, &events), os.Stderr
 		err := test.Run()
 		fmt.Println("::endgroup::")

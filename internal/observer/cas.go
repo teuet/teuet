@@ -3,7 +3,6 @@ package observer
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/teuet/teuet/internal/cas"
@@ -42,12 +41,4 @@ func PutCAS(path string, content []byte) error {
 	default:
 		return err
 	}
-}
-
-func syncDirectory(path string) error {
-	dir, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	return errors.Join(dir.Sync(), dir.Close())
 }

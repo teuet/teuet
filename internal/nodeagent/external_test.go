@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -39,13 +41,13 @@ var fakePublisherBin = sync.OnceValues(func() (string, error) {
 		return "", err
 	}
 	fakePublisherDir = dir
-	fake := filepath.Join(dir, "teuet-publisher-fake")
-	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", fake, "../../plugins/publisher/fake").CombinedOutput(); err != nil {
-		return "", errors.New(string(out))
+	fake, err := testcmd.Build(dir, "teuet-publisher-fake", "../../plugins/publisher/fake")
+	if err != nil || runtime.GOOS == "windows" {
+		return fake, err
 	}
 	keep := "#!/bin/sh\n'" + fake + "' | while read -r line; do printf '%s\\n' \"$line\" | sed 's/,\"withdraw\"//'; done\n"
 	drop := "#!/bin/sh\n'" + fake + "'\ngrep -ls withdrawn \"$TEUET_FAKE_PUBLISHER_DIR\"/changes/* | xargs rm -f\n"
-	return dir, errors.Join(os.WriteFile(filepath.Join(dir, "teuet-publisher-keep"), []byte(keep), 0o755),
+	return fake, errors.Join(os.WriteFile(filepath.Join(dir, "teuet-publisher-keep"), []byte(keep), 0o755),
 		os.WriteFile(filepath.Join(dir, "teuet-publisher-drop"), []byte(drop), 0o755))
 })
 
@@ -103,14 +105,14 @@ func newExternalDrill(t *testing.T, publisher string) *externalDrill {
 // newLedgerDrill is a drill without a repository and without a node.
 func newLedgerDrill(t *testing.T) *externalDrill {
 	t.Helper()
-	bin, err := fakePublisherBin()
+	fake, err := fakePublisherBin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", filepath.Dir(fake)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("TEUET_FAKE_PUBLISHER_DIR", t.TempDir())
 	x := &externalDrill{
-		t: t, ctx: t.Context(), fake: filepath.Join(bin, "teuet-publisher-fake"),
+		t: t, ctx: t.Context(), fake: fake,
 		clock: &drillClock{baseTime}, owner: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman},
 	}
 	ledger, err := emptyLedger()
@@ -717,6 +719,7 @@ func TestExternalLostReceiptAndRepeat(t *testing.T) {
 }
 
 func TestExternalRecoveryQueryRecordsComments(t *testing.T) {
+	skipOnWindows(t, "the comments publisher fixture is a Unix executable shell script")
 	x := newExternalDrill(t, "comments")
 	bin := t.TempDir()
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -931,6 +934,9 @@ func TestExternalParkAndResume(t *testing.T) {
 
 func TestExternalWithdraw(t *testing.T) {
 	cancelled := func(t *testing.T, publisher string) (*externalDrill, domain.Dossier) {
+		if publisher != "fake" {
+			skipOnWindows(t, "the "+publisher+" publisher fixture is a Unix executable shell script")
+		}
 		x := newExternalDrill(t, publisher)
 		d := x.submitted(x.commit(x.main(), "a.txt=1"))
 		x.steer(d, domain.SteerCancel, domain.SteerPayload{})
@@ -1052,11 +1058,11 @@ func TestExternalLocalCause(t *testing.T) {
 				x.node = x.restart("node-1", x.node.cfg.CASRoot)
 			}},
 		"publisher is missing": {func(x *externalDrill) {
-			x.t.Setenv("PATH", strings.TrimPrefix(os.Getenv("PATH"), filepath.Dir(x.fake)+":"))
+			x.t.Setenv("PATH", strings.TrimPrefix(os.Getenv("PATH"), filepath.Dir(x.fake)+string(os.PathListSeparator)))
 		},
 			"does not find the command teuet-publisher-fake",
 			func(x *externalDrill) {
-				x.t.Setenv("PATH", filepath.Dir(x.fake)+":"+os.Getenv("PATH"))
+				x.t.Setenv("PATH", filepath.Dir(x.fake)+string(os.PathListSeparator)+os.Getenv("PATH"))
 			}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1089,11 +1095,11 @@ func TestExternalLocalCause(t *testing.T) {
 			if tc.repair != nil {
 				tc.repair(x)
 			} else {
-				cmd := exec.Command("sh", "-c", strings.Split(question, "`")[1])
-				cmd.Dir = x.root
-				cmd.Env = append(os.Environ(), "GIT_COMMITTER_NAME=alice", "GIT_COMMITTER_EMAIL=alice@example.invalid")
-				if out, err := cmd.CombinedOutput(); err != nil {
-					t.Fatalf("%s: %v\n%s", question, err, out)
+				env := append(os.Environ(), "GIT_COMMITTER_NAME=alice", "GIT_COMMITTER_EMAIL=alice@example.invalid")
+				command := strings.Split(question, "`")[1]
+				out, err := plugin.RunShellCommand(x.ctx, x.root, env, 0, command)
+				if err != nil || out.ExitCode != 0 {
+					t.Fatalf("%s: exit %d, %v\n%s\n%s", question, out.ExitCode, err, out.Stdout, out.Stderr)
 				}
 			}
 			x.pass(x.node, askDue)
@@ -1132,10 +1138,10 @@ func TestExternalLocalCauseChanges(t *testing.T) {
 		t.Fatalf("questions after cancelling = %+v, want one that names the branch", told)
 	}
 
-	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "gone"))
+	t.Setenv(nodeTempDirEnv, filepath.Join(t.TempDir(), "gone"))
 	x.pass(x.node, askDue)
 	told = x.told(d, "external_change:")
-	if len(told) != 1 || !strings.Contains(told[0].Message, "temporary directory") {
+	if len(told) != 1 || !strings.Contains(told[0].Message, "temporary directory") || !strings.Contains(told[0].Message, "set "+nodeTempDirEnv) {
 		t.Fatalf("questions after the next cause = %+v, want one that names the directory", told)
 	}
 }

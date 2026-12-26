@@ -50,6 +50,13 @@ func TestLeaseTrackingStartsWithoutProgress(t *testing.T) {
 }
 
 func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
+	// Git's shell can emit a startup warning before it runs a silent command.
+	// Account for that output at the start of the simulated lease.
+	startup, err := plugin.RunShellCommand(t.Context(), "", nil, 0, ":")
+	if err != nil || startup.ExitCode != 0 {
+		t.Fatalf("start verifier shell: exit %d, %v\n%s", startup.ExitCode, err, startup.Stderr)
+	}
+	startsWithOutput := startup.Stdout != "" || startup.Stderr != ""
 	for _, tc := range []struct {
 		name, command string
 		silent        bool
@@ -110,7 +117,10 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 				clock.minutes.Store(minute)
 				switch minute {
 				case 0:
-					waitVerifierProgress(t, ctx, func() bool { return len(a.snapshotLeases()) == 1 })
+					waitVerifierProgress(t, ctx, func() bool {
+						leases := a.snapshotLeases()
+						return len(leases) == 1 && (!startsWithOutput || leases[0].LastEventAt.Equal(baseTime))
+					})
 				case 10, 21:
 					signal(fmt.Sprintf("go-%d", minute))
 					waitVerifierProgress(t, ctx, func() bool {

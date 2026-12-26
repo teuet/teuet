@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -30,14 +31,15 @@ func newPlaceDrill(t *testing.T) *externalDrill {
 	x.repo = place
 	x.node = x.join("node-1")
 	x.node.verifier = plugin.NewCommandVerifier(x.node.cfg.CASRoot)
-	// From here on the node finds its publisher and a shell, but no git.
-	bin, err := fakePublisherBin()
-	x.ok(err)
+	// On Unix exercise a node with no Git installation. Windows uses the shell bundled with Git.
+	if runtime.GOOS == "windows" {
+		return x
+	}
 	sh, err := exec.LookPath("sh")
 	x.ok(err)
 	tools := t.TempDir()
 	x.ok(os.Symlink(sh, filepath.Join(tools, "sh")))
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+tools)
+	t.Setenv("PATH", filepath.Dir(x.fake)+string(os.PathListSeparator)+tools)
 	if _, err := exec.LookPath("git"); err == nil {
 		t.Fatal("git is still on the PATH of the node")
 	}
@@ -96,7 +98,7 @@ func (x *externalDrill) publish(d domain.Dossier) {
 func TestBundleIsPublishedAndCompared(t *testing.T) {
 	x := newPlaceDrill(t)
 	scratch := t.TempDir()
-	t.Setenv("TMPDIR", scratch)
+	t.Setenv(nodeTempDirEnv, scratch)
 	d := x.createBundle()
 	_, bundle := x.handIn("Dear bob\n")
 	x.clear(bundle)
