@@ -419,6 +419,12 @@ type Order struct {
 	Setting
 }
 
+// OrderResult includes the saved item and why any of its orders do not hold now.
+type OrderResult struct {
+	Dossier
+	Released map[ID]string `json:"released,omitempty"`
+}
+
 // RunLimit caps model runs of a node or worker runs of one key result or runtime at the same time (SPEC §7.3).
 type RunLimit struct {
 	Scope ID  `json:"scope"` // key result ID, runtime name or node/<id>

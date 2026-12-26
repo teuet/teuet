@@ -787,7 +787,7 @@ type Commands interface {
 	// dossier has ever referenced; human or L3 principal only (SPEC §2.6).
 	OKRPrune(ctx context.Context, actor domain.Principal, apply bool) (domain.OKRPruneReport, error)
 	CreateDossier(context.Context, domain.Principal, domain.DossierDraft) (domain.Dossier, error)
-	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
+	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.OrderResult, error)
 	SetFirst(ctx context.Context, actor domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
 	AwaitDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID) (domain.Dossier, error)
 	RecordItemRead(ctx context.Context, actor domain.Principal, dossierID domain.ID) error

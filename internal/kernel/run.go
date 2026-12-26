@@ -1137,11 +1137,11 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 		if run.Role == domain.RunMerge {
 			if d.State == domain.DossierDelivered {
-				released, err := dispatch.DependencyReleased(c.ctx, c.tx, d)
+				released, err := dispatch.DependencyRelease(c.ctx, c.tx, d, false)
 				if err != nil {
 					return domain.Run{}, err
 				}
-				if released {
+				if released != "" {
 					if err := c.reconcileDependents(d.ID); err != nil {
 						return domain.Run{}, err
 					}

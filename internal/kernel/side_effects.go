@@ -241,7 +241,7 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 		return "shard_paused", "", nil
 	}
 	if fenced {
-		open, err := dispatch.OpenDependencies(c.ctx, c.tx, d.DependsOn, nil)
+		open, err := dispatch.ItemDependencies(c.ctx, c.tx, d, d.DependsOn)
 		if err != nil {
 			return "", "", err
 		}
@@ -685,6 +685,13 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 	if state == domain.SideEffectCommitted && next.Action == domain.ActionMerge {
 		if err := c.recordPublishedBatchProbes(d, next); err != nil {
 			return domain.SideEffect{}, err
+		}
+		if landed, err := dispatch.DeliveryLanded(c.ctx, c.tx, d); err != nil {
+			return domain.SideEffect{}, err
+		} else if landed {
+			if err := c.reconcileDependents(d.ID); err != nil {
+				return domain.SideEffect{}, err
+			}
 		}
 	}
 	// An unconfirmed speculative rejection (merge.ReasonSpeculativeRejected, Conflict false)

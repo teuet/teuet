@@ -112,7 +112,7 @@ func (rt router) writes() {
 		return svc.CreateKeyResult(ctx, actor, req.ObjectiveID, req.Title, req.GoalFields)
 	}, nil)
 	command(rt, "POST /api/v1/dossiers", planners, svc.CreateDossier, nil)
-	post(rt, "POST /api/v1/dossiers/{id}/dependencies", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req dependenciesRequest) (domain.Dossier, error) {
+	post(rt, "POST /api/v1/dossiers/{id}/dependencies", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req dependenciesRequest) (domain.OrderResult, error) {
 		return svc.SetDependencies(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.BaseRev,
 			domain.Order{After: req.Dependencies, AtMerge: req.AtMerge, Setting: req.setting()})
 	})

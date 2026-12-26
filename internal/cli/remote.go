@@ -175,7 +175,7 @@ type operatorLedger interface {
 	FoldDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error)
 	TransferDossier(ctx context.Context, actor domain.Principal, dossierID, to domain.ID, reason string) (domain.Dossier, error)
 	CreateDossier(ctx context.Context, actor domain.Principal, draft domain.DossierDraft) (domain.Dossier, error)
-	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
+	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.OrderResult, error)
 	SetFirst(ctx context.Context, actor domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
 	AwaitDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID) (domain.Dossier, error)
 	RecordItemRead(ctx context.Context, actor domain.Principal, dossierID domain.ID) error
@@ -251,7 +251,7 @@ type commandClient interface {
 	FoldDossier(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error)
 	TransferDossier(ctx context.Context, dossierID, to domain.ID, reason string) (domain.Dossier, error)
 	CreateDossier(ctx context.Context, draft domain.DossierDraft) (domain.Dossier, error)
-	SetDependencies(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
+	SetDependencies(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.OrderResult, error)
 	SetFirst(ctx context.Context, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
 	AwaitDossier(ctx context.Context, dossierID domain.ID) (domain.Dossier, error)
 	RecordItemRead(ctx context.Context, dossierID domain.ID) error
@@ -372,7 +372,7 @@ func (r remoteLedger) CreateDossier(ctx context.Context, _ domain.Principal, dra
 	return r.commandClient.CreateDossier(ctx, draft)
 }
 
-func (r remoteLedger) SetDependencies(ctx context.Context, _ domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error) {
+func (r remoteLedger) SetDependencies(ctx context.Context, _ domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.OrderResult, error) {
 	return r.commandClient.SetDependencies(ctx, dossierID, baseRev, order)
 }
 

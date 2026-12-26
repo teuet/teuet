@@ -240,12 +240,13 @@ func equalBoards(a, b domain.BoardView) bool {
 
 // goalsOf builds the goals view of items whose dependencies hold until they are confirmed.
 func goalsOf(objs []domain.Objective, krs []domain.KeyResult, ds []domain.Dossier, rows []domain.AuditRow, at time.Time) domain.GoalsView {
-	open := map[domain.ID]domain.DossierState{}
+	open := map[domain.ID]map[domain.ID]domain.DossierState{}
 	byID := indexDossiers(ds)
 	for _, d := range ds {
+		open[d.ID] = map[domain.ID]domain.DossierState{}
 		for _, id := range d.DependsOn {
 			if state := byID[id].State; state != domain.DossierConfirmed {
-				open[id] = state
+				open[d.ID][id] = state
 			}
 		}
 	}

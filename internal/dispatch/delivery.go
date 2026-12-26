@@ -85,14 +85,33 @@ func checksAllowMerge(d domain.Dossier, results map[domain.ID]domain.ProbeResult
 	return true
 }
 
-// DependencyReleased reports whether dep releases items that depend on it: when confirmed; when
-// it was confirmed once and reopened (its first landing stands, SPEC §3.2); or once its local
-// merge has landed after its required pre-merge checks passed, provided it needs no human
-// acceptance, has no external publication, and every repository target has landed.
-func DependencyReleased(ctx context.Context, r store.Reader, dep domain.Dossier) (bool, error) {
-	if dep.State == domain.DossierConfirmed {
-		return true, nil
+// DependencyRelease returns why an order is met or cannot hold. An empty reason means it waits.
+func DependencyRelease(ctx context.Context, r store.Reader, dep domain.Dossier, atMerge bool) (string, error) {
+	if atMerge && dep.State == domain.DossierCancelled {
+		return "cancelled", nil
 	}
+	if atMerge && !dep.HasMerge() {
+		return "has nothing to merge", nil
+	}
+	if dep.State == domain.DossierConfirmed {
+		return "already confirmed", nil
+	}
+	if atMerge {
+		landed, err := DeliveryLanded(ctx, r, dep)
+		if landed {
+			return "current delivery already merged", err
+		}
+		return "", err
+	}
+	released, err := startDependencyReleased(ctx, r, dep)
+	if released {
+		return "already released", err
+	}
+	return "", err
+}
+
+// A reopening leaves an earlier confirmation valid for start orders (SPEC §3.2).
+func startDependencyReleased(ctx context.Context, r store.Reader, dep domain.Dossier) (bool, error) {
 	reopened, err := r.Audit(ctx, store.AuditFilter{DossierID: &dep.ID, Kinds: []domain.EventKind{domain.EventDossierReopened}})
 	if err != nil || len(reopened) > 0 {
 		return len(reopened) > 0, err
@@ -687,6 +706,19 @@ func PublishedSideEffects(ctx context.Context, tx store.Reader, d domain.Dossier
 		}
 	}
 	return out, nil
+}
+
+// DeliveryLanded reports whether every target carries the delivery on d's intent revision.
+func DeliveryLanded(ctx context.Context, r store.Reader, d domain.Dossier) (bool, error) {
+	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || len(d.RepoTargets) == 0 {
+		return false, nil
+	}
+	runs, err := DeliveryRuns(ctx, r, d)
+	if err != nil {
+		return false, err
+	}
+	published, err := PublishedTargets(ctx, r, d, runs)
+	return len(published) == len(d.RepoTargets), err
 }
 
 // PublishedTargets maps every published repository to its protected commit for this delivery,

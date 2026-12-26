@@ -72,6 +72,9 @@ func (d Dossier) Wait(f WaitFacts) DossierWait {
 	parkOn, park := d.parkWait()
 	open := openDependency(d.Holding(), f.Open)
 	recorded := cmp.Or(d.WaitingOn, WaitNone)
+	if recorded == WaitDeps && f.Open != nil && open == nil {
+		recorded = WaitNone
+	}
 	kept := recorded == WaitQuota || recorded == WaitL3 // an outside wait stands second to these
 	delivered := d.State == DossierDelivered
 	judged := delivered && !recorded.Fleet()

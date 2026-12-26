@@ -195,7 +195,7 @@ func (c command) closeAsRight(d domain.Dossier, reason string, evidence []string
 			return domain.Dossier{}, err
 		}
 	}
-	return saved, nil
+	return saved, c.reconcileDependents(saved.ID)
 }
 
 func (c command) markSampleWronglyJudged(sampleID, dossierID domain.ID) error {

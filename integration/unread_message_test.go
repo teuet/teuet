@@ -492,7 +492,7 @@ func TestInformationNoteLeavesTenDeliveriesReady(t *testing.T) {
 	node := f.registerNode("node-alice", []domain.ID{repo.ID})
 	f.reportProbe(node.ID, "pool-1", 99, true, "", nil)
 	f.heartbeat(node.ID, nil)
-	blocker := f.openDossier("Wait for release", nil, nil, nil)
+	blocker := f.openDossier("Wait for release", nil, []domain.RepoTarget{{RepoID: repo.ID}}, nil)
 	_, err := f.l0.ApplySteer(f.ctx(), owner, parkRequest(blocker))
 	check(t, err)
 	const info = "The release announcement went out"

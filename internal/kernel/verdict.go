@@ -346,16 +346,11 @@ func (c command) endWakes(d domain.Dossier, related []domain.ID) error {
 // mergedDelivery reports whether every target of the item carries its current delivery (SPEC
 // §4.5). It reads at the revision of the delivery, which a held goal steer leaves behind.
 func (c command) mergedDelivery(d domain.Dossier) (bool, error) {
-	if d.Delivery == nil || len(d.RepoTargets) == 0 {
+	if d.Delivery == nil {
 		return false, nil
 	}
 	d.Intent.Rev = d.Delivery.IntentRev
-	runs, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
-	if err != nil {
-		return false, err
-	}
-	published, err := dispatch.PublishedTargets(c.ctx, c.tx, d, runs)
-	return len(published) == len(d.RepoTargets), err
+	return dispatch.DeliveryLanded(c.ctx, c.tx, d)
 }
 
 func (c command) authorizeAgentVerdict(d domain.Dossier, hash domain.Hash, ownArtifact bool) error {

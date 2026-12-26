@@ -48,6 +48,7 @@ type routes struct {
 	kernel.Service
 	invoked     []any
 	steerResult steer.Result
+	released    map[domain.ID]string
 	registerErr error
 	dossiers    map[domain.ID]domain.Dossier
 	repos       []domain.Repository
@@ -66,9 +67,9 @@ func (r *routes) SetObjectivePriority(_ context.Context, p domain.Principal, id 
 	return nil
 }
 
-func (r *routes) SetDependencies(_ context.Context, p domain.Principal, id domain.ID, base domain.Revision, order domain.Order) (domain.Dossier, error) {
+func (r *routes) SetDependencies(_ context.Context, p domain.Principal, id domain.ID, base domain.Revision, order domain.Order) (domain.OrderResult, error) {
 	r.record("order", p, id, base, order)
-	return domain.Dossier{ID: id}, nil
+	return domain.OrderResult{Dossier: domain.Dossier{ID: id}, Released: r.released}, nil
 }
 
 func (r *routes) SetFirst(_ context.Context, p domain.Principal, id domain.ID, set domain.Setting) (domain.Dossier, error) {
@@ -1430,5 +1431,34 @@ func TestShowRecordsWhatASupervisorRead(t *testing.T) {
 		if len(reads.read) != want {
 			t.Fatalf("%s: recorded %v", kind, reads.read)
 		}
+	}
+}
+
+func TestOrderNamesReleasedDependencies(t *testing.T) {
+	for _, tc := range []struct {
+		name, args, want string
+		released         map[domain.ID]string
+	}{
+		{"all released", "order d-1 --at merge --after d-2 --after d-3 --after d-4",
+			"d-1: the order holds nothing. No wait for d-2 (cancelled), d-3 (has nothing to merge), d-4 (current delivery already merged)\n",
+			map[domain.ID]string{"d-2": "cancelled", "d-3": "has nothing to merge", "d-4": "current delivery already merged"}},
+		{"one still waits", "order d-1 --at merge --after d-2 --after d-3",
+			"d-1: its merge waits for d-3. No wait for d-2 (already confirmed)\n",
+			map[domain.ID]string{"d-2": "already confirmed"}},
+		{"start is met", "order d-1 --after d-2",
+			"d-1: the order holds nothing. No wait for d-2 (already released)\n",
+			map[domain.ID]string{"d-2": "already released"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed, err := parseOperator(strings.Fields(tc.args))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &operator{l0: &routes{released: tc.released}, actor: testActor}
+			result, err := parsed.run(t.Context(), s, "")
+			if err != nil || result.text != tc.want {
+				t.Fatalf("order output = %q, error = %v, want %q", result.text, err, tc.want)
+			}
+		})
 	}
 }

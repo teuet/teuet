@@ -244,7 +244,7 @@ func countChecks(view *domain.GoalsView, dossiers []domain.Dossier, samples []do
 	}
 }
 
-func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossiers []domain.Dossier, rows []domain.AuditRow, asOf time.Time, open map[domain.ID]domain.DossierState) domain.GoalsView {
+func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossiers []domain.Dossier, rows []domain.AuditRow, asOf time.Time, open map[domain.ID]map[domain.ID]domain.DossierState) domain.GoalsView {
 	sortedObjs := slices.Clone(objectives)
 	slices.SortFunc(sortedObjs, func(a, b domain.Objective) int {
 		return cmp.Or(cmp.Compare(a.Priority, b.Priority), cmp.Compare(a.ID, b.ID))
@@ -291,7 +291,7 @@ func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossi
 	for _, d := range visibleDossiers {
 		blockers := []domain.ID{}
 		for _, depID := range domain.OrderedIDs(d.DependsOn) {
-			if _, holds := open[depID]; holds {
+			if _, holds := open[d.ID][depID]; holds {
 				blockers = append(blockers, depID)
 			}
 		}

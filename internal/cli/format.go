@@ -306,8 +306,12 @@ func formatDossier(view domain.DossierView, now time.Time) string {
 	if d.Handle.Handle != "" {
 		fmt.Fprintf(&b, "  Handle:     %s\n", d.Handle.Handle)
 	}
-	if d.WaitingOn != "" && d.WaitingOn != domain.WaitNone {
-		fmt.Fprintf(&b, "  State:      %s (waiting_on: %s)\n", d.State, d.WaitingOn)
+	waiting := d.WaitingOn
+	if view.Wait != nil {
+		waiting = view.Wait.WaitingOn
+	}
+	if waiting != "" && waiting != domain.WaitNone {
+		fmt.Fprintf(&b, "  State:      %s (waiting_on: %s)\n", d.State, waiting)
 	} else {
 		fmt.Fprintf(&b, "  State:      %s\n", d.State)
 	}
@@ -364,7 +368,7 @@ func formatDossier(view domain.DossierView, now time.Time) string {
 		fmt.Fprintf(&b, "  Depends on: %s\n", formatShortIDs(d.DependsOn))
 	}
 	if len(d.MergeAfter) > 0 {
-		fmt.Fprintf(&b, "  Only the merge waits for: %s\n", formatShortIDs(d.MergeAfter))
+		fmt.Fprintf(&b, "  Merge after: %s\n", formatShortIDs(d.MergeAfter))
 	}
 	if len(d.RepoTargets) > 0 {
 		targets := mapList(d.RepoTargets, func(t domain.RepoTarget) string {

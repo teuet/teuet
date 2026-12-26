@@ -275,8 +275,8 @@ func (c *Client) CreateDossier(ctx context.Context, draft domain.DossierDraft) (
 	return send[domain.Dossier](ctx, c, "/api/v1/dossiers", draft)
 }
 
-func (c *Client) SetDependencies(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error) {
-	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", dossierID, "/dependencies"),
+func (c *Client) SetDependencies(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.OrderResult, error) {
+	return send[domain.OrderResult](ctx, c, idPath("/api/v1/dossiers/", dossierID, "/dependencies"),
 		dependenciesRequest{BaseRev: baseRev, Dependencies: order.After, AtMerge: order.AtMerge, settingRequest: settingRequest{order.Reason, order.Pin}})
 }
 

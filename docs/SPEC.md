@@ -114,7 +114,7 @@ Exactly five core objects exist. Adding a sixth REQUIRES removing one (§15).
 
 **Checks.** Use `probe` for all that a command can check and `human` only when the owner asked to judge the item. `mutation` is opt-in, needs exactly one repository and a parseable spec, and passes like a probe. `fail_on_base` (default `false`) needs a `probe` and exactly one repository: before the merge the verifier requires the check to fail on the protected branch and to pass on the delivery; an unobtainable base commit is inconclusive. After the merge the probe on the merged commit alone decides. Only L0 sets `rule_id`, on checks it adds for a rule (§6.5).
 
-**Dependencies.** A cycle is refused with its path. A dependency holds the start, or only the merge (`merge_after`), until the named item is `confirmed` or its local merge has landed after its required pre-merge checks and combined test passed. An item that needs human acceptance, an incomplete publication to several repositories or an external publication releases dependents only at closing. A post-merge failure emits `upstream_changed`. The status names the unreleased dependency and its state, and the owner's L3 brief a cancelled one.
+**Dependencies.** A cycle is refused with its path. A start dependency holds the start until the named item is `confirmed` or its local merge has landed after its required pre-merge checks and combined test passed. Human acceptance and external publication hold the start until confirmation, as does an incomplete multi-repository publication. A merge dependency (`merge_after`) holds only the merge until the named item is `confirmed` or its current delivery has landed on all its targets for the current goal. A cancelled item or an item without a merge cannot hold a merge order. A post-merge failure emits `upstream_changed`. The status names the unreleased dependency and its state, and the owner's L3 brief a cancelled one.
 
 **Targets.** `branch` is the branch the item lands on; a short name means `refs/heads/<name>`, and several items may name the same one. L0 refuses a fleet branch, a branch on an external place, and one missing from the repository's target list (§4.10) or, when that list is empty, one the last scan did not find; before the first scan it accepts any. No steer changes the branch.
 
@@ -306,7 +306,7 @@ Board lanes sort `in_progress`, `idle`, `next`, `done`.
 - Who: the owner, their deputy or L3; L0 after a blind sample that finds an error still on the target, an audit finding that L2 judged to hold (§5.3), or a required check that fails twice after the merge. Never L2 or a worker. Any person and the owner's L3 may report a defect, and name the item that repairs it (§9.10).
 - It starts a new intent revision with the same goal and checks, and fresh verdicts, merges, attempts and L2 budgets. The first worker starts fresh from the present target. The reason stands ahead of the goal in every worker and reviewer brief until the round lands or the item closes.
 - When the earlier result was right, L2 (`close_as_right`) or the owner or L3 (`teuet reopen --close`) closes the item unchanged, and a blind sample that caused it is marked `wrongly_judged`.
-- Dependents, closed ones too, hear `upstream_changed:reopened` once; their dependency stays met. External publications, deployments and operations need a new human authorization. Reopenings are counted per item, KR and fleet.
+- Dependents, closed ones too, hear `upstream_changed:reopened` once. Start dependencies stay met. Merge dependencies wait again until the present round lands or is confirmed. External publications, deployments and operations need a new human authorization. Reopenings are counted per item, KR and fleet.
 
 An escalation to L3 or an open Ask does **not** change the state; it sets `waiting_on`.
 
@@ -801,7 +801,7 @@ Humans set a total order over Objectives; ready work is served in the order of �
 
 | Command | Effect |
 |---|---|
-| `teuet order` | Replaces what an item waits for (§2.1); not its start while its worker runs |
+| `teuet order` | Replaces what an item waits for (§2.1) and names each order that holds nothing with its reason. An order cannot change the start while its worker runs. `teuet show` names the item that holds the wait. |
 | `teuet limit` | Caps the workers of a KR or runtime; `node/<ID>` caps all model runs of a machine from the next heartbeat. 0 stops new starts, `none` lifts |
 | `teuet first` | Puts an item before the others of its Objective and priority: those a person put first lead, then the latest |
 

@@ -474,69 +474,87 @@ func (c command) setting(held *domain.Setting, kr domain.ID, set domain.Setting)
 	return &domain.Setting{By: c.actor, At: c.at, Reason: reason, Pin: set.Pin}, nil
 }
 
-func (s *service) SetDependencies(ctx context.Context, actor domain.Principal, id domain.ID, base domain.Revision, order domain.Order) (domain.Dossier, error) {
-	return plannerWrite(ctx, s, actor, func(c command) (domain.Dossier, error) { return c.setDependencies(id, base, order) })
+func (s *service) SetDependencies(ctx context.Context, actor domain.Principal, id domain.ID, base domain.Revision, order domain.Order) (domain.OrderResult, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.OrderResult, error) { return c.setDependencies(id, base, order) })
 }
 
-func (c command) setDependencies(id domain.ID, base domain.Revision, order domain.Order) (domain.Dossier, error) {
+func (c command) setDependencies(id domain.ID, base domain.Revision, order domain.Order) (domain.OrderResult, error) {
 	d, err := c.openDossier(id)
 	if err != nil {
-		return domain.Dossier{}, err
+		return domain.OrderResult{}, err
 	}
 	if err := c.requireMayChangeItem(d.Owner); err != nil {
-		return domain.Dossier{}, err
+		return domain.OrderResult{}, err
 	}
 	if d.Rev != base {
-		return domain.Dossier{}, store.StaleRevision(d.ID, d.Rev)
+		return domain.OrderResult{}, store.StaleRevision(d.ID, d.Rev)
 	}
 	next := d
 	next.DependsOn, next.MergeAfter = domain.OrderedIDs(order.After), nil
 	if err := c.validateReferences(nil, next.DependsOn); err != nil {
-		return domain.Dossier{}, err
+		return domain.OrderResult{}, err
 	}
 	by, err := c.setting(d.Order, d.KRID, order.Setting)
 	if err != nil {
-		return domain.Dossier{}, err
+		return domain.OrderResult{}, err
 	}
 	next.Order = by
+	upstreams := make([]domain.Dossier, 0, len(next.DependsOn))
 	for _, dep := range next.DependsOn {
-		if upstream, err := c.tx.Dossier(c.ctx, dep); err != nil {
-			return domain.Dossier{}, err
-		} else if !canPlan(c.actor) && upstream.KRID != d.KRID {
-			return domain.Dossier{}, ErrForbidden
+		upstream, err := c.tx.Dossier(c.ctx, dep)
+		if err != nil {
+			return domain.OrderResult{}, err
 		}
+		if !canPlan(c.actor) && upstream.KRID != d.KRID {
+			return domain.OrderResult{}, ErrForbidden
+		}
+		upstreams = append(upstreams, upstream)
 	}
 	switch {
 	case len(next.DependsOn) == 0:
 		next.Order = nil
 	case order.AtMerge && !d.HasMerge():
-		return domain.Dossier{}, invalid("the item has no merge to hold: order its start")
+		return domain.OrderResult{}, invalid("the item has no merge to hold: order its start")
 	case order.AtMerge:
 		next.MergeAfter = next.DependsOn
 	}
 	if len(next.After(domain.RunWorker)) > 0 {
 		runs, err := c.tx.Runs(c.ctx, &id)
 		if err != nil {
-			return domain.Dossier{}, err
+			return domain.OrderResult{}, err
 		}
 		if slices.ContainsFunc(runs, func(r domain.Run) bool {
 			return r.Role == domain.RunWorker && r.Kind != domain.KindShadow && r.LeaseEpoch > 0 && r.EndedAt == nil
 		}) {
-			return domain.Dossier{}, invalid("a worker is already running: order the merge instead (--at merge)")
+			return domain.OrderResult{}, invalid("a worker is already running: order the merge instead (--at merge)")
 		}
 	}
 	if _, err := c.dependencyDepth(id, next.DependsOn); err != nil {
-		return domain.Dossier{}, err
+		return domain.OrderResult{}, err
+	}
+	result := domain.OrderResult{}
+	for _, upstream := range upstreams {
+		reason, err := dispatch.DependencyRelease(c.ctx, c.tx, upstream, order.AtMerge)
+		if err != nil {
+			return domain.OrderResult{}, err
+		}
+		if reason != "" {
+			if result.Released == nil {
+				result.Released = make(map[domain.ID]string)
+			}
+			result.Released[upstream.ID] = reason
+		}
 	}
 	var detail domain.EventDetail
 	if detail.Changes, err = fieldChange(nil, "reason", "", by.Reason); err != nil {
-		return domain.Dossier{}, err
+		return domain.OrderResult{}, err
 	}
 	next, err = c.save(d, next, domain.EventDependencyChanged, detail)
 	if err != nil {
-		return domain.Dossier{}, err
+		return domain.OrderResult{}, err
 	}
-	return c.reconcile(next, false)
+	result.Dossier, err = c.reconcile(next, false)
+	return result, err
 }
 
 func (c command) openDossier(id domain.ID) (domain.Dossier, error) {

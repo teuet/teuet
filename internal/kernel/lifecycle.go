@@ -971,7 +971,10 @@ func (c command) cancel(d domain.Dossier, detail domain.EventDetail) (domain.Dos
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	return saved, c.withdrawEndedAsks(&saved.ID)
+	if err := c.withdrawEndedAsks(&saved.ID); err != nil {
+		return domain.Dossier{}, err
+	}
+	return saved, c.reconcileDependents(saved.ID)
 }
 
 func (c command) reactivate(d domain.Dossier, detail domain.EventDetail) (domain.Dossier, error) {

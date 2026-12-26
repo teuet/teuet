@@ -55,28 +55,58 @@ func confirmedPostMergeVerifier(ctx context.Context, r store.Reader, d domain.Do
 	return published, err
 }
 
-// OpenDependencies maps those of ids that still hold their dependents to their state, and those
-// the ledger does not know to none.
-func OpenDependencies(ctx context.Context, r store.Reader, ids []domain.ID, known map[domain.ID]domain.Dossier) (map[domain.ID]domain.DossierState, error) {
-	open := make(map[domain.ID]domain.DossierState)
-	for _, id := range ids {
-		dep, released := known[id], false
-		var err error
-		if known == nil {
-			if dep, err = r.Dossier(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
-				return nil, err
+// OpenDependencies maps each item's unmet orders to upstream states. An unknown item has no state.
+func OpenDependencies(ctx context.Context, r store.Reader, items []domain.Dossier, known map[domain.ID]domain.Dossier) (map[domain.ID]map[domain.ID]domain.DossierState, error) {
+	type edge struct {
+		id      domain.ID
+		atMerge bool
+	}
+	type status struct {
+		state domain.DossierState
+		waits bool
+	}
+	cache := make(map[edge]status)
+	open := make(map[domain.ID]map[domain.ID]domain.DossierState)
+	for _, d := range items {
+		if len(d.DependsOn) == 0 {
+			continue
+		}
+		waiting := make(map[domain.ID]domain.DossierState)
+		for _, id := range d.DependsOn {
+			key := edge{id, slices.Contains(d.MergeAfter, id)}
+			st, ok := cache[key]
+			if !ok {
+				dep := known[id]
+				if known == nil {
+					var err error
+					if dep, err = r.Dossier(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+						return nil, err
+					}
+				}
+				st = status{state: dep.State, waits: true}
+				if dep.ID != "" {
+					reason, err := DependencyRelease(ctx, r, dep, key.atMerge)
+					if err != nil {
+						return nil, err
+					}
+					st.waits = reason == ""
+				}
+				cache[key] = st
+			}
+			if st.waits {
+				waiting[id] = st.state
 			}
 		}
-		if dep.ID != "" {
-			if released, err = DependencyReleased(ctx, r, dep); err != nil {
-				return nil, err
-			}
-		}
-		if !released {
-			open[id] = dep.State
-		}
+		open[d.ID] = waiting
 	}
 	return open, nil
+}
+
+// ItemDependencies reads unmet orders for an item's given dependencies.
+func ItemDependencies(ctx context.Context, r store.Reader, d domain.Dossier, ids []domain.ID) (map[domain.ID]domain.DossierState, error) {
+	d.DependsOn = ids
+	open, err := OpenDependencies(ctx, r, []domain.Dossier{d}, nil)
+	return open[d.ID], err
 }
 
 // WaitFacts reads what holds d whatever its state: the questions, dependencies and key result.
@@ -84,7 +114,7 @@ func WaitFacts(ctx context.Context, r store.Reader, d domain.Dossier) (f domain.
 	if f.Asks, err = r.Asks(ctx, &d.ID); err != nil {
 		return f, err
 	}
-	if f.Open, err = OpenDependencies(ctx, r, d.DependsOn, nil); err != nil {
+	if f.Open, err = ItemDependencies(ctx, r, d, d.DependsOn); err != nil {
 		return f, err
 	}
 	kr, err := r.KeyResult(ctx, d.KRID)
@@ -165,7 +195,7 @@ func itemHold(ctx context.Context, r store.Reader, d domain.Dossier, kr domain.K
 			return a.State != domain.AskOpen || !domain.AskBlocksRun(a, role, d)
 		})
 	}
-	if facts.Open, err = OpenDependencies(ctx, r, d.After(role), nil); err != nil {
+	if facts.Open, err = ItemDependencies(ctx, r, d, d.After(role)); err != nil {
 		return domain.DossierWait{}, err
 	}
 	return d.Hold(role, facts), nil

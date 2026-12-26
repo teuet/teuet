@@ -845,15 +845,8 @@ func (s *service) buildFleetBudgetReading(ctx context.Context, r store.Reader, r
 	return domain.Unavailable[float64]("no cap", asOf), false, nil
 }
 
-// openDependencies maps each dependency that dossiers name and that still holds them to its state,
-// and one the ledger does not know to none.
-func openDependencies(ctx context.Context, r store.Reader, dossiers []domain.Dossier) (map[domain.ID]domain.DossierState, error) {
-	var ids []domain.ID
-	for _, d := range dossiers {
-		ids = append(ids, d.DependsOn...)
-	}
-	slices.Sort(ids)
-	return dispatch.OpenDependencies(ctx, r, slices.Compact(ids), indexDossiers(dossiers))
+func openDependencies(ctx context.Context, r store.Reader, dossiers []domain.Dossier) (map[domain.ID]map[domain.ID]domain.DossierState, error) {
+	return dispatch.OpenDependencies(ctx, r, dossiers, indexDossiers(dossiers))
 }
 
 // heldPredicates maps each dossier to the predicate of its current fence-rejected Hold, if any
@@ -972,7 +965,7 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 
 // dossierWaits lists the live items that wait, with what the ledger recorded about it. holds says
 // why a queued run cannot start now, which shows on an item that waits for nobody.
-func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []domain.Ask, krs []domain.KeyResult, sideEffects []domain.SideEffect, holds map[domain.ID]domain.DossierWait, open map[domain.ID]domain.DossierState) []domain.DossierWait {
+func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []domain.Ask, krs []domain.KeyResult, sideEffects []domain.SideEffect, holds map[domain.ID]domain.DossierWait, open map[domain.ID]map[domain.ID]domain.DossierState) []domain.DossierWait {
 	byDossier := make(map[domain.ID][]domain.AuditRow)
 	for _, ev := range rows {
 		if ev.DossierID != nil && ev.DossierRev != nil {
@@ -986,7 +979,7 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 			continue
 		}
 		facts := domain.WaitFacts{
-			Asks: asks, Open: open, Ordered: map[domain.ID]time.Time{}, Held: heldByDossier[d.ID], Submitted: submittedRef(d, sideEffects), Since: d.CreatedAt,
+			Asks: asks, Open: open[d.ID], Ordered: map[domain.ID]time.Time{}, Held: heldByDossier[d.ID], Submitted: submittedRef(d, sideEffects), Since: d.CreatedAt,
 			Paused: slices.ContainsFunc(krs, func(kr domain.KeyResult) bool { return kr.ID == d.KRID && kr.Paused }),
 		}
 		var causes []domain.AuditRow // what can have begun the wait

@@ -30,7 +30,7 @@ type workFacts struct {
 	goals    domain.GoalsView
 	krs      []domain.KeyResult
 	facts    map[domain.ID]*dossierFacts
-	open     map[domain.ID]domain.DossierState // dependencies that hold their dependents
+	open     map[domain.ID]map[domain.ID]domain.DossierState // dependencies that hold their dependents
 	waits    []domain.DossierWait
 	groups   []domain.InboxGroup
 	members  []domain.TeamMember
@@ -144,7 +144,7 @@ func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 			dep, known := w.byID[id]
 			if !known {
 				line.WaitsFor = append(line.WaitsFor, domain.StatusBlocker{DossierID: id, Title: string(id)})
-			} else if line.Detail.MergeBusy() || w.open[id] != "" {
+			} else if line.Detail.MergeBusy() || w.open[d.ID][id] != "" {
 				line.WaitsFor = append(line.WaitsFor, domain.StatusBlocker{DossierID: id, Handle: dep.Handle.Handle, Title: title(dep), State: dep.State})
 			}
 		}
@@ -542,7 +542,7 @@ func peopleLines(w workFacts) []domain.PersonStatus {
 			if seen[depID] {
 				continue
 			}
-			if dep := w.byID[depID]; w.open[depID] != "" {
+			if dep := w.byID[depID]; w.open[id][depID] != "" {
 				seen[depID] = true
 				fn(dep)
 				walkDeps(depID, seen, fn)
@@ -571,7 +571,7 @@ func peopleLines(w workFacts) []domain.PersonStatus {
 			}
 		}
 		for _, depID := range d.Holding() {
-			if dep := w.byID[depID]; w.open[depID] != "" {
+			if dep := w.byID[depID]; w.open[d.ID][depID] != "" {
 				addWait(d.Owner, dep.Owner)
 			}
 		}
