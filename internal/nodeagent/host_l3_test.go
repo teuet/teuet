@@ -1275,6 +1275,7 @@ func TestHostRestartResumesSession(t *testing.T) {
 }
 
 func TestHostedRunStopAndAdopt(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
 	for _, transport := range []string{"tmux", "child"} {
 		t.Run(transport, func(t *testing.T) {
 			if transport == "tmux" {
