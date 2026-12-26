@@ -15,6 +15,15 @@ import (
 // CI umask (022) would create 0755 homes and fail that check. Pinning 0077 makes the
 // private-home tests environment-independent.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "test-wire-command" {
+		os.Exit(runTestWireCommand(os.Args[2:]))
+	}
+	if len(os.Args) == 1 {
+		if inbox := os.Getenv(testOutageInbox); inbox != "" {
+			os.Exit(runTestOutageNotifier(inbox))
+		}
+	}
+
 	nodeagent.CurrentMachine = func() nodeagent.Machine { // whatever the host is doing
 		return nodeagent.Machine{Cores: 16, MemoryTotal: 64 << 30, MemoryAvailable: 60 << 30}
 	}
@@ -49,6 +58,15 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	_ = os.RemoveAll(home)
 	os.Exit(code)
+}
+
+func testExecutable(t *testing.T) string {
+	t.Helper()
+	path, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func requireTestServer(t *testing.T) {

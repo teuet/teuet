@@ -267,6 +267,7 @@ func TestWatch(t *testing.T) {
 
 func startCommandSocket(t *testing.T, home string, s *operator) {
 	t.Helper()
+	requireTestServer(t)
 	lock, err := acquireWriter(home)
 	if err != nil {
 		t.Fatal(err)

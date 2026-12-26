@@ -17,6 +17,7 @@ import (
 )
 
 func TestDeadlineCLIAndExistingLedger(t *testing.T) {
+	requireTestServer(t)
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "ledger.sqlite")
 	clock := fixedClock{}

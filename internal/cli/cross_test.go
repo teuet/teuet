@@ -36,10 +36,14 @@ func TestCrossBuildsTeuetAndEveryRuntimeAdapter(t *testing.T) {
 	}
 
 	dist := t.TempDir()
+	if runtime.GOOS == "windows" {
+		// Make passes these paths to a POSIX shell.
+		goBin = "'" + filepath.ToSlash(goBin) + "'"
+	}
 	plat := runtime.GOOS + "/" + runtime.GOARCH
 	cmd := exec.CommandContext(t.Context(), makeBin, "cross",
 		"PLATFORMS="+plat,
-		"DIST="+dist,
+		"DIST="+filepath.ToSlash(dist),
 		"GO="+goBin,
 	)
 	cmd.Dir = repoRoot

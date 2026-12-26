@@ -2,7 +2,6 @@ package cli
 
 import (
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,7 +14,6 @@ import (
 
 func TestDecisionsCLILocalAndRemote(t *testing.T) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "ledger.sqlite")
 	clock := fixedClock{}
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
@@ -26,7 +24,7 @@ func TestDecisionsCLILocalAndRemote(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	db, err := store.OpenSQLite(ctx, path)
+	db, err := store.OpenSQLite(ctx, ":memory:")
 	fail(err)
 	t.Cleanup(func() { fail(db.Close()) })
 	svc := kernel.New(db, clock, ids, kernel.Config{}, steer.New(ids), nil)
