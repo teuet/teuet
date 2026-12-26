@@ -345,10 +345,11 @@ type VerifyRequest struct {
 	DeliverySHA256 domain.Hash     `json:"delivery_sha256"`
 	Check          domain.Check    `json:"check"`
 	// ReuseScoped says that the item declares the scoped check, so a pass of it may be reused.
-	ReuseScoped bool   `json:"reuse_scoped,omitempty"`
-	Fresh       bool   `json:"fresh,omitempty"`
-	Worktree    string `json:"worktree"`
-	BaseOID     string `json:"base_oid,omitempty"`
+	ReuseScoped bool `json:"reuse_scoped,omitempty"`
+	// Fresh runs the check without reading or recording a cached pass.
+	Fresh    bool   `json:"fresh,omitempty"`
+	Worktree string `json:"worktree"`
+	BaseOID  string `json:"base_oid,omitempty"`
 	// Commit names what Worktree has checked out, for the evidence only.
 	Commit string `json:"commit,omitempty"`
 	// Bundle says that Worktree holds an unpacked bundle, not a Git checkout.

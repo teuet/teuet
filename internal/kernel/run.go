@@ -131,14 +131,15 @@ func validateArtifact(a domain.Artifact) error {
 }
 
 type receiptEvidence struct {
-	redelivery  bool
-	delivery    *domain.Hash
-	artifacts   map[domain.Hash]domain.Artifact
-	hashes      []domain.Hash
-	paths       []string
-	fileStats   []domain.FileStat
-	fingerprint domain.Hash
-	stopped     domain.Hash // the commit of a worker that ended without a delivery
+	redelivery    bool
+	delivery      *domain.Hash
+	artifacts     map[domain.Hash]domain.Artifact
+	hashes        []domain.Hash
+	paths         []string
+	fileStats     []domain.FileStat
+	fingerprint   domain.Hash
+	batchFailures []batchFailureRecord
+	stopped       domain.Hash // the commit of a worker that ended without a delivery
 	// repairRefusal is why L0 did not take the reviewer's repair, empty when it did.
 	repairRefusal string
 }
@@ -321,6 +322,9 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 	if req.BatchChecked && (run.Role != domain.RunMerge || run.Kind != domain.KindItem || run.DossierID == nil || req.Outcome != domain.RunSucceeded) {
 		return receiptEvidence{}, invalid("batch check completion requires a successful held merge run")
 	}
+	if err := validateBatchEvidence(run, req.Probes, evidence.artifacts); err != nil {
+		return receiptEvidence{}, err
+	}
 	if req.DeliverySHA256 == nil && len(req.RepoDeliveries) > 0 {
 		if req.Outcome != domain.RunFailed {
 			return receiptEvidence{}, invalid("repository commits require a delivery manifest")
@@ -387,8 +391,10 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		return domain.Run{}, ErrForbidden
 	}
 	var blocked error
+	var batchNotice string
 	result, err := write(ctx, s, actor, func(c command) (domain.Run, error) {
 		blocked = nil
+		batchNotice = ""
 		run, err := c.submissionRun(req.RunID)
 		if err != nil {
 			return domain.Run{}, err
@@ -462,14 +468,15 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			enrichFileStatTests(ctx, s.cfg.CAS, &evidence)
 		}
 		if isolated {
+			if batchSuite {
+				batchNotice, err = c.batchSuiteResult(run, req, &evidence)
+				if err != nil {
+					return domain.Run{}, err
+				}
+			}
 			saved, err := c.completeIsolatedRun(run, req, evidence)
 			if err != nil {
 				return saved, err
-			}
-			if batchSuite {
-				if err := c.notifyBatchSuiteResult(saved, req.Probes); err != nil {
-					return domain.Run{}, err
-				}
 			}
 			if dossierless {
 				return saved, c.recordRuleReview(saved, req)
@@ -579,6 +586,9 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 	})
 	if err != nil {
 		return domain.Run{}, err
+	}
+	if blocked == nil && batchNotice != "" && s.cfg.Notifier != nil {
+		_, _, _ = s.cfg.Notifier(ctx, domain.InboxP1, batchNotice)
 	}
 	return result, blocked
 }
@@ -1353,9 +1363,19 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		raw, _ := json.Marshal(req.RepoPackagesBrokenOnBase)
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.RepoPackagesBrokenOnBaseField, After: raw})
 	}
-	if failed := failedChecks(req.Probes); len(failed) > 0 && run.Kind == domain.KindBatchSuite {
-		raw, _ := json.Marshal(failed)
-		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: failedChecksField, After: raw})
+	if run.Kind == domain.KindBatchSuite {
+		if head := batchHead(req.Probes); head != "" {
+			raw, _ := json.Marshal(head)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: batchHeadField, After: raw})
+		}
+		if failed := failedChecks(req.Probes); len(failed) > 0 {
+			raw, _ := json.Marshal(failed)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: failedChecksField, After: raw})
+		}
+		if len(evidence.batchFailures) > 0 {
+			raw, _ := json.Marshal(evidence.batchFailures)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: batchFailuresField, After: raw})
+		}
 	}
 	if len(req.RepoDeliveries) > 0 {
 		raw, err := json.Marshal(req.RepoDeliveries)

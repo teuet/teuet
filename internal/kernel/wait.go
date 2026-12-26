@@ -131,9 +131,11 @@ type waitNoticeRef struct {
 	at        time.Time
 }
 
-// waitNotice reads a remark or a transfer from one outbox event.
+// waitNotice reads an item-linked notice from one outbox event.
 func waitNotice(ev domain.AuditRow) (waitNoticeRef, bool) {
 	switch {
+	case ev.Kind == domain.EventBatchCulprit && ev.DossierID != nil:
+		return waitNoticeRef{kind: "batch failure", dossierID: *ev.DossierID, author: ev.Actor, text: ev.Detail.ReasonCode, at: ev.At}, true
 	case ev.EntityKind == domain.EntitySteer && ev.Kind == domain.EventSteerApplied && ev.Detail.ReasonCode == "remark" && ev.DossierID != nil:
 		return waitNoticeRef{kind: "remark", dossierID: *ev.DossierID, steerID: ev.EntityID, author: ev.Actor, at: ev.At}, true
 	case ev.EntityKind == domain.EntityDossier && ev.Kind == domain.EventDossierTransferred:

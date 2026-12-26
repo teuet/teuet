@@ -60,6 +60,7 @@ There are no new database migrations. SQLite and Postgres stay at schema `202612
 - A [disposable Windows trial](docs/SPEC.md#83-leases-and-fencing-epochs) walks through joining, delivery, merge, interrupted-run cleanup, upgrade and rollback using a separate node home.
 - SQLite sweeps and status views write far less to disk when reading audit history.
 - Plain required checks now reuse recorded passes in the combined test before a merge and across the post-merge check on the same tree.
+- Failed batch checks now name verified culprit merges and send their owners one linked notice per affected item.
 
 ## [0.7.0] - 2026-12-26
 

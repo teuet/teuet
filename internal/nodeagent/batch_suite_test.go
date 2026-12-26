@@ -89,7 +89,11 @@ func TestBatchSuiteVerifierRunChecksOutMainHead(t *testing.T) {
 			if len(got.Probes) != 1 || got.Probes[0].CheckID != "full-suite" || got.Probes[0].Result != want || got.Probes[0].TestedCommit != strings.TrimSpace(mainOID) {
 				t.Fatalf("probes = %+v, want full-suite=%s", got.Probes, want)
 			}
-			if len(ver.heads) != 1 || ver.heads[0] != strings.TrimSpace(mainOID) {
+			calls := 1
+			if want == domain.VerificationFail {
+				calls = 2 // retry the failed head before reporting the missing baseline
+			}
+			if len(ver.heads) != calls || strings.Join(ver.heads, "") != strings.Repeat(strings.TrimSpace(mainOID), calls) {
 				t.Fatalf("suite ran at %v, want main's head %s", ver.heads, strings.TrimSpace(mainOID))
 			}
 		})

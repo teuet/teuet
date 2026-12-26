@@ -613,6 +613,12 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 		}
 		run := pulled.Run
 		designArtifact = pulled.DesignArtifact
+		if run.Kind == domain.KindBatchSuite {
+			pulled.Brief, err = c.addBatchBaseline(*run, pulled.Brief)
+			if err != nil {
+				return PullLeaseResult{}, err
+			}
+		}
 		// Transition ready dossier open -> running on first worker lease grant (T2).
 		if run.DossierID != nil && !run.Kind.In(domain.KindShadow, domain.KindSample) {
 			d, err := c.tx.Dossier(ctx, *run.DossierID)

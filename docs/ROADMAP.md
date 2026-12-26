@@ -93,7 +93,6 @@ Independent authors can test a release and connect existing apps safely.
 
 Operators can recover failed work and maintain nodes without custom supervision.
 
-- Trace batch failures to a verified culprit.
 - Exercise release upgrades, rollback, backup verification and recovery on a live node.
 
 **Exit** — A seeded regression produces one linked repair, isolation passes with working credentials and a node upgrades without an external watcher.

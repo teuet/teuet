@@ -2732,17 +2732,19 @@ func stageCASBytes(casRoot string, digest domain.Hash, data []byte) error {
 
 // verifyBriefPayload is the structured JSON brief accepted by RunVerifier leases.
 type verifyBriefPayload struct {
-	DeliverySHA256 domain.Hash               `json:"delivery_sha256"`
-	CommitSHA256   domain.Hash               `json:"commit_sha256,omitempty"`
-	BundleSHA256   domain.Hash               `json:"bundle_sha256,omitempty"`
-	RepoID         domain.ID                 `json:"repo_id,omitempty"`
-	Worktree       string                    `json:"worktree,omitempty"`
-	Check          *domain.Check             `json:"check,omitempty"`
-	Checks         []domain.Check            `json:"checks,omitempty"`
-	Published      map[domain.ID]string      `json:"published,omitempty"`
-	Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
-	BaseRef        string                    `json:"base_ref,omitempty"`
-	ScopedBase     string                    `json:"scoped_base,omitempty"`
+	DeliverySHA256    domain.Hash               `json:"delivery_sha256"`
+	CommitSHA256      domain.Hash               `json:"commit_sha256,omitempty"`
+	BundleSHA256      domain.Hash               `json:"bundle_sha256,omitempty"`
+	RepoID            domain.ID                 `json:"repo_id,omitempty"`
+	Worktree          string                    `json:"worktree,omitempty"`
+	Check             *domain.Check             `json:"check,omitempty"`
+	Checks            []domain.Check            `json:"checks,omitempty"`
+	Published         map[domain.ID]string      `json:"published,omitempty"`
+	Deliveries        map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
+	BaseRef           string                    `json:"base_ref,omitempty"`
+	BatchGreenCommit  string                    `json:"batch_green_commit,omitempty"`
+	BatchMergeCommits []string                  `json:"batch_merge_commits,omitempty"`
+	ScopedBase        string                    `json:"scoped_base,omitempty"`
 	// BaseRefs names the protected branch of each repository in Deliveries.
 	BaseRefs map[domain.ID]string `json:"base_refs,omitempty"`
 	Landed   map[domain.ID]string `json:"landed,omitempty"`
@@ -3035,6 +3037,18 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	probes := make([]kernel.ProbeEvidence, 0, len(checks))
 	probesPassed := true
 	var brokenOnBase []string
+	addEvidence := func(res plugin.VerifyResult) domain.Hash {
+		for _, art := range res.Evidence {
+			if !seenArtifacts[art.SHA256] {
+				seenArtifacts[art.SHA256] = true
+				artifacts = append(artifacts, art)
+			}
+		}
+		if len(res.Evidence) > 0 {
+			return res.Evidence[0].SHA256
+		}
+		return ""
+	}
 	for _, check := range checks {
 		previous := payload.PreviousPasses[check.ID]
 		if len(previous) > 0 && maps.EqualFunc(previous, replayBasis, func(old, current domain.ReplayBasis) bool {
@@ -3053,7 +3067,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		if check.ID == domain.ScopedCheckID {
 			checkBaseOID = scopedBaseOID
 		}
-		res, err := a.verifier.Verify(ctx, plugin.VerifyRequest{
+		req := plugin.VerifyRequest{
 			RunID:          run.ID,
 			LeaseEpoch:     run.LeaseEpoch,
 			DossierID:      dossierID,
@@ -3061,7 +3075,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			DeliverySHA256: payload.DeliverySHA256,
 			Check:          check,
 			ReuseScoped:    declaredScope,
-			Fresh:          payload.Replay,
+			Fresh:          payload.Replay || batchSuite,
 			Worktree:       worktreePath,
 			Bundle:         payload.BundleSHA256 != "",
 			BaseOID:        checkBaseOID,
@@ -3071,24 +3085,19 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			OnOutput: func() {
 				a.touchLastEvent(run.ID, run.LeaseEpoch, a.now())
 			},
-		})
+		}
+		res, err := a.verifier.Verify(ctx, req)
 		if err != nil {
-			return environmentFailure("verify check %s: %v", check.ID, err)
+			if !batchSuite || ctx.Err() != nil {
+				return environmentFailure("verify check %s: %v", check.ID, err)
+			}
+			res.Result = domain.VerificationInconclusive
 		}
 		brokenOnBase = append(brokenOnBase, res.BrokenOnBase...)
 		if res.ScopedTimeout != nil || check.Kind != domain.CheckMutation && check.Required && res.Result != domain.VerificationPass {
 			probesPassed = false
 		}
-		var evidenceHash domain.Hash
-		for _, art := range res.Evidence {
-			if evidenceHash == "" {
-				evidenceHash = art.SHA256
-			}
-			if !seenArtifacts[art.SHA256] {
-				seenArtifacts[art.SHA256] = true
-				artifacts = append(artifacts, art)
-			}
-		}
+		evidenceHash := addEvidence(res)
 		if check.ID == domain.ScopedCheckID && !declaredScope && res.Result != domain.VerificationPass && res.ScopedTimeout == nil && !reportsRegression(check, res) {
 			// The scoped check is the verifier's own addition, not a declared acceptance
 			// check (SPEC §4.11, requirement 1): its evidence is uploaded above, and it is
@@ -3113,6 +3122,9 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		if declaredScope && check.ID == domain.ScopedCheckID {
 			probes[len(probes)-1].ScopedBase = scopedBaseOID
 		}
+	}
+	if batchSuite {
+		a.traceBatchFailures(ctx, payload, testedCommit, worktreePath, root, run, checks, probes, addEvidence)
 	}
 
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: artifacts, Probes: probes, WorktreePath: worktreePath,

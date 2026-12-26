@@ -102,6 +102,30 @@ type ProbeEvidence struct {
 	PackageDurations map[string]int64                 `json:"package_durations,omitempty"`
 	ScopedTimeout    *domain.ScopedTimeout            `json:"scoped_timeout,omitempty"`
 	ReplayBasis      map[domain.ID]domain.ReplayBasis `json:",omitempty"`
+	BatchFailure     *BatchFailure                    `json:"batch_failure,omitempty"`
+}
+
+// BatchFailure records a failed batch check's search on the branch's first-parent history.
+type BatchFailure struct {
+	Culprit string       `json:"culprit,omitempty"`
+	Reason  string       `json:"reason,omitempty"`
+	Trials  []BatchTrial `json:"trials,omitempty"`
+}
+
+const (
+	BatchNoGreen     = "there is no recorded green commit"
+	BatchHistoryLost = "the last green commit is missing from the branch history"
+	BatchAlreadyRed  = "the check also fails on the last green commit"
+	BatchFlaky       = "the check passed on a retry"
+	BatchCannotRun   = "the check could not run"
+	BatchParentRed   = "the check also fails on the preceding commit"
+)
+
+// BatchTrial records a fresh invocation of the failed check, in execution order.
+type BatchTrial struct {
+	Commit   string                    `json:"commit"`
+	Result   domain.VerificationResult `json:"result"`
+	Evidence domain.Hash               `json:"evidence,omitempty"`
 }
 
 // ReviewDisposition records the final decision on the delivery pinned by a reviewer lease.
