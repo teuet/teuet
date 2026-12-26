@@ -15,11 +15,13 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
 )
 
@@ -1019,13 +1021,15 @@ func nonEmptyLines(s string) []string {
 
 func TestHostedLeaseLossStopsOwnSession(t *testing.T) {
 	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Fatal(err)
-	}
 	bin := t.TempDir()
-	if err := os.Symlink(bash, filepath.Join(bin, "bash")); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"bash", "ps"} {
+		program, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(program, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", bin)
 	for _, loss := range []error{kernel.ErrStaleEpoch, kernel.ErrHostL3LeaseHeld, kernel.ErrForbidden} {
@@ -1280,7 +1284,33 @@ func TestHostRestartResumesSession(t *testing.T) {
 	launch(0, false)
 }
 
-func TestHostedRunStopAndAdopt(t *testing.T) {
+type hostedRunClient struct {
+	fakeKernelClient
+	service   kernel.Service
+	node      domain.Principal
+	onRelease func(context.Context) error
+}
+
+func (c *hostedRunClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
+	if c.service == nil {
+		return c.fakeKernelClient.Heartbeat(ctx, req)
+	}
+	return c.service.Heartbeat(ctx, c.node, req)
+}
+
+func (c *hostedRunClient) RequestHostL3(ctx context.Context, req kernel.HostL3Request) (domain.HostedL3Lease, error) {
+	if req.Release && c.onRelease != nil {
+		if err := c.onRelease(ctx); err != nil {
+			return domain.HostedL3Lease{}, err
+		}
+	}
+	if c.service == nil {
+		return c.fakeKernelClient.RequestHostL3(ctx, req)
+	}
+	return c.service.RequestHostL3(ctx, c.node, req)
+}
+
+func TestHostedRunStopAndResume(t *testing.T) {
 	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
 	for _, transport := range []string{"tmux", "child"} {
 		t.Run(transport, func(t *testing.T) {
@@ -1316,28 +1346,46 @@ func TestHostedRunStopAndAdopt(t *testing.T) {
 			if err := os.Mkdir(state, 0o700); err != nil {
 				t.Fatal(err)
 			}
+			clock := fixedClock{at: baseTime}
+			db, err := store.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "ledger.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			svc := kernel.New(db, clock, &atomicIDs{}, kernel.Config{}, nil, nil)
+			owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+			node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}
+			if _, err := svc.RegisterNode(t.Context(), owner, kernel.RegisterNodeRequest{ID: node.ID, TokenHash: domain.SHA256Hex([]byte("node"))}); err != nil {
+				t.Fatal(err)
+			}
+			client := &hostedRunClient{service: svc, node: node}
 			started := filepath.Join(state, "started")
-			spec := HostL3Spec{Member: "alice", Runtime: "/bin/sh", ExtraArgs: []string{
-				"-c", "printf '%s\n' \"$$\" \"$TEUET_L3_SESSION\" >> " + domain.ShellQuote(started) + "; exec /bin/sleep 60",
-			}}
-			cfg := Config{NodeID: "node", StateDir: state, HostL3: &spec}
+			script := `/bin/sleep 60 & printf '%s\n' "$$" "$TEUET_L3_SESSION" "$0" >> ` + domain.ShellQuote(started) + "; wait"
+			spec := HostL3Spec{Member: owner.ID, Runtime: "/bin/sh",
+				ExtraArgs: []string{"-c", script, "fresh"}, ResumeArgs: []string{"-c", script, "resume"}}
+			cfg := Config{NodeID: node.ID, StateDir: state, HostL3: &spec}
 			newHost := func() *agent {
-				a := New(cfg, &fakeKernelClient{}, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
-				a.hostL3.brief, a.hostL3.journal = nil, nil
-				a.hostL3.probe = nil
+				a := New(cfg, client, nil, nil, nil, nil, clock).(*agent)
+				a.hostL3.brief, a.hostL3.journal, a.hostL3.probe = nil, nil, nil
 				return a
+			}
+			var pid int
+			client.onRelease = func(ctx context.Context) error {
+				if live, err := hostedGroupRunning(ctx, pid); live || err != nil {
+					return fmt.Errorf("runtime group still up at release: live=%t, %w", live, err)
+				}
+				return nil
 			}
 			first := newHost()
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
 			done := make(chan error, 1)
 			go func() { done <- first.Run(ctx, t.Context()) }()
-			var pid int
 			var path string
 			waitUntil(t, "runtime launch", func() bool {
 				data, _ := os.ReadFile(started)
 				fields := strings.Split(string(data), "\n")
-				if len(fields) != 3 || fields[1] == "" {
+				if len(fields) != 4 || fields[2] != "fresh" {
 					return false
 				}
 				pid, _ = strconv.Atoi(fields[0])
@@ -1355,36 +1403,73 @@ func TestHostedRunStopAndAdopt(t *testing.T) {
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
-			if err := process.Signal(syscall.Signal(0)); err != nil {
-				t.Fatalf("host stop ended the runtime: %v", err)
+			if _, err := os.Stat(path); !os.IsNotExist(err) || first.hostL3.alive() {
+				t.Fatalf("orderly stop left the runtime or its authority in place: %v", err)
 			}
-
 			second := newHost()
 			if err := second.sendHeartbeat(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			host := second.hostL3
-			if host.sessionPath != path || !host.alive() {
-				t.Fatal("new host did not adopt the running session")
+			defer second.hostL3.stopSession()
+			if lease, err := svc.L3Status(t.Context(), owner); err != nil || lease.NodeID != node.ID || lease.Epoch != 3 || !lease.ExpiresAt.After(clock.Now()) {
+				t.Fatalf("replacement grant at fixed clock: %+v, %v", lease, err)
 			}
-			if data, err := os.ReadFile(path); err != nil || string(data) != "1."+host.proof {
-				t.Fatal("running session did not receive the new host's authority")
-			}
-			if transport == "tmux" {
-				out, err := tmuxCommand(t.Context(), "list-panes", "-t", "=teuet-l3-alice:", "-F", "#{pane_pid}").Output()
-				if err != nil || strings.TrimSpace(string(out)) != strconv.Itoa(pid) {
-					t.Fatalf("new host replaced the tmux pane: %q, %v", out, err)
+			waitUntil(t, "runtime resume", func() bool {
+				data, _ := os.ReadFile(started)
+				return strings.HasSuffix(string(data), "\nresume\n")
+			})
+		})
+	}
+}
+
+func TestHostedShutdownKeepsLeaseOnFailure(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
+	for _, failedStop := range []bool{true, false} {
+		name := "l0_unavailable"
+		if failedStop {
+			name = "cleanup_failed"
+		}
+		t.Run(name, func(t *testing.T) {
+			state := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				client := &hostedRunClient{}
+				released := false
+				client.onRelease = func(ctx context.Context) error {
+					released = true
+					<-ctx.Done()
+					return ctx.Err()
 				}
-			} else if host.child.pid != pid {
-				t.Fatal("new host replaced the child process")
-			}
-			if err := first.hostL3.stopSession(); err != nil || !host.alive() {
-				t.Fatalf("old host stopped the adopted session: %v", err)
-			}
-			ended, err := EndHostedL3(t.Context(), state)
-			if err != nil || !ended {
-				t.Fatalf("end hosted session: ended=%t, %v", ended, err)
-			}
+				var log bytes.Buffer
+				cfg := Config{NodeID: "node", StateDir: state, Stderr: &log, HostL3: &HostL3Spec{Member: "alice", Runtime: "alpha"}}
+				a := New(cfg, client, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
+				h := a.hostL3
+				h.brief, h.journal, h.probe = nil, nil, nil
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				h.launchOverride = func(context.Context, string) error {
+					if failedStop {
+						if err := os.Remove(h.sessionPath); err != nil {
+							return err
+						}
+						if err := os.Mkdir(h.sessionPath, 0o700); err != nil {
+							return err
+						}
+					}
+					stop()
+					return nil
+				}
+				start := time.Now()
+				if err := a.Run(ctx, t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if failedStop {
+					if released || !strings.Contains(log.String(), "stop hosted session") {
+						t.Fatalf("cleanup failure attempted release or went unreported: %s", &log)
+					}
+				} else if !released || time.Since(start) != 5*time.Second || !strings.Contains(log.String(), context.DeadlineExceeded.Error()) {
+					t.Fatalf("release request did not time out after five seconds of simulated time: %s", &log)
+				}
+			})
 		})
 	}
 }

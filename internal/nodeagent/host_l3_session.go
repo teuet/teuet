@@ -39,7 +39,7 @@ func hostedTmuxSessions(ctx context.Context, stateDir string) ([]hostedSession, 
 		return nil, nil
 	}
 	// Without -u and a UTF-8 locale, tmux replaces tabs and non-ASCII characters with "_".
-	out, err := tmuxCommand(ctx, "-u", "list-panes", "-a", "-F", "#{session_id}\t#{session_name}\t#{pane_start_command}").CombinedOutput()
+	out, err := tmuxCommand(ctx, "-u", "list-panes", "-a", "-F", "#{session_id}\t#{session_name}\t#{pane_pid}\t#{pane_start_command}").CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if tmuxServerAbsent(msg) {
@@ -49,8 +49,8 @@ func hostedTmuxSessions(ctx context.Context, stateDir string) ([]hostedSession, 
 	}
 	var sessions []hostedSession
 	for line := range strings.SplitSeq(string(out), "\n") {
-		fields := strings.SplitN(line, "\t", 3)
-		if len(fields) != 3 {
+		fields := strings.SplitN(line, "\t", 4)
+		if len(fields) != 4 {
 			continue
 		}
 		member, ok := strings.CutPrefix(fields[1], tmuxWindowName(""))
@@ -59,14 +59,18 @@ func hostedTmuxSessions(ctx context.Context, stateDir string) ([]hostedSession, 
 		}
 		env := hostedEnvironment(domain.ID(member), filepath.Join(stateDir, hostedAuthorityPrefix))
 		prefix := "bash -lc \"" + tmuxCommandEscapes.Replace(strings.TrimSuffix(env, "' "))
-		cmd, ok := strings.CutPrefix(fields[2], prefix)
+		cmd, ok := strings.CutPrefix(fields[3], prefix)
 		if !ok {
 			continue
 		}
 		number, rest, _ := strings.Cut(cmd, "'")
 		name := hostedAuthorityPrefix + number
 		if hostedAuthorityName.FindString(name) == name && strings.HasPrefix(rest, " exec ") {
-			sessions = append(sessions, hostedSession{path: filepath.Join(stateDir, name), member: domain.ID(member), tmuxID: fields[0]})
+			pid, err := strconv.Atoi(fields[2])
+			if err != nil || pid <= 0 {
+				return nil, errors.New("tmux did not report the hosted pane's process ID")
+			}
+			sessions = append(sessions, hostedSession{path: filepath.Join(stateDir, name), member: domain.ID(member), tmuxID: fields[0], pid: pid})
 		}
 	}
 	return sessions, nil
@@ -93,34 +97,42 @@ func recordedHostedChild(stateDir string, member domain.ID) (hostedSession, erro
 	return hostedSession{path: filepath.Join(stateDir, name), member: member, pid: pid}, nil
 }
 
-func (s hostedSession) childAlive(ctx context.Context) bool {
+func (s hostedSession) childAlive(ctx context.Context) (bool, error) {
 	if s.pid == 0 {
-		return false
+		return false, nil
 	}
 	// The runtime inherits the unique authority path. Check it before treating
 	// a recorded PID as ours, since the OS may have reused the number.
 	out, err := exec.CommandContext(ctx, "ps", "eww", "-p", strconv.Itoa(s.pid), "-o", "command=").Output()
-	return err == nil && strings.Contains(strings.TrimSpace(string(out))+" ", " TEUET_L3_SESSION="+s.path+" ")
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 && len(exit.Stderr) == 0 {
+			return false, nil // ps found no matching process
+		}
+		return false, fmt.Errorf("inspect hosted child: %w", err)
+	}
+	return strings.Contains(strings.TrimSpace(string(out))+" ", " TEUET_L3_SESSION="+s.path+" "), nil
 }
 
 func (s hostedSession) end(ctx context.Context) (bool, error) {
 	ended := false
 	if s.tmuxID != "" {
+		if err := stopHostedGroup(ctx, s.pid); err != nil {
+			return false, err
+		}
 		if out, err := tmuxCommand(ctx, "kill-session", "-t", s.tmuxID).CombinedOutput(); err != nil {
 			if msg := strings.TrimSpace(string(out)); !strings.HasPrefix(msg, "can't find session:") && !tmuxServerAbsent(msg) {
 				return false, fmt.Errorf("end tmux session: %w: %s", err, out)
 			}
-		} else {
-			ended = true
 		}
-	} else if s.childAlive(ctx) {
-		p, err := os.FindProcess(s.pid)
+		ended = true
+	} else {
+		live, err := s.childAlive(ctx)
 		if err != nil {
 			return false, err
 		}
-		defer p.Release()
-		if s.childAlive(ctx) {
-			if err := p.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		if live {
+			if err := stopHostedGroup(ctx, s.pid); err != nil {
 				return false, err
 			}
 			ended = true
@@ -164,4 +176,20 @@ func EndHostedL3(ctx context.Context, stateDir string) (bool, error) {
 		}
 	}
 	return ended, nil
+}
+
+// A reparented zombie may retain its group until reaped, but cannot write.
+func hostedGroupRunning(ctx context.Context, pgid int) (bool, error) {
+	out, err := exec.CommandContext(ctx, "ps", "-ax", "-o", "pgid=,stat=").Output()
+	if err != nil {
+		return false, fmt.Errorf("inspect hosted process group: %w", err)
+	}
+	group := strconv.Itoa(pgid)
+	for line := range strings.SplitSeq(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == group && !strings.HasPrefix(fields[1], "Z") {
+			return true, nil
+		}
+	}
+	return false, nil
 }

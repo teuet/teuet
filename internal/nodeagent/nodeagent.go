@@ -48,8 +48,7 @@ type DiscoveredRuntime struct {
 type KernelClient interface {
 	PullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error)
 	// RequestHostL3 asks L0 for the epoch-fenced lease to host a member's L3 (SPEC
-	// §7.8, requirement 2), called once at `node run --host-l3` startup and
-	// again on each heartbeat cadence to renew it.
+	// §7.8), renews it on the heartbeat cadence and releases it after an orderly stop.
 	RequestHostL3(ctx context.Context, req kernel.HostL3Request) (domain.HostedL3Lease, error)
 	Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error)
 	// LiveMessages pulls pending `teuet say` notes for the node's active leases and

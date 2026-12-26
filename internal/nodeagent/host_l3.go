@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/teuet/teuet/internal/cas"
@@ -255,8 +254,7 @@ type hostL3Supervisor struct {
 	lastContextLeftPct           *float64
 	lastContextUnavailableReason string
 
-	wait   sync.WaitGroup
-	exited atomic.Bool
+	exited chan struct{}
 
 	// Test-only seams (nil in production): a real `start`/`alive` spawns and inspects tmux
 	// or a child process, which a unit test should not have to do to exercise tick()'s
@@ -287,16 +285,47 @@ func (h *hostL3Supervisor) acquireLease(ctx context.Context) error {
 	if acquire {
 		epoch = h.selectionEpoch
 	}
-	lease, err := h.client.RequestHostL3(ctx, kernel.HostL3Request{
-		NodeID: h.cfg.NodeID, MemberID: h.spec.Member, Runtime: h.spec.Runtime,
-		Instance: h.instance, Acquire: acquire, Epoch: epoch, ProofHash: domain.SHA256Hex([]byte(h.proof)),
-	})
+	req := h.leaseRequest(epoch)
+	req.Acquire = acquire
+	lease, err := h.client.RequestHostL3(ctx, req)
 	if err != nil {
 		return err
 	}
 	h.mu.Lock()
 	h.leaseEpoch = lease.Epoch
 	h.mu.Unlock()
+	return nil
+}
+
+func (h *hostL3Supervisor) leaseRequest(epoch int64) kernel.HostL3Request {
+	return kernel.HostL3Request{
+		NodeID: h.cfg.NodeID, MemberID: h.spec.Member, Runtime: h.spec.Runtime,
+		Instance: h.instance, Epoch: epoch, ProofHash: domain.SHA256Hex([]byte(h.proof)),
+	}
+}
+
+func (h *hostL3Supervisor) shutdown() error {
+	if h.cancelWait != nil {
+		h.cancelWait()
+	}
+	if err := h.stopSession(); err != nil {
+		return fmt.Errorf("stop hosted session: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if h.waitAnswer != nil {
+		select {
+		case <-h.waitAnswer:
+		case <-ctx.Done():
+			return fmt.Errorf("stop hosted news wait: %w", ctx.Err())
+		}
+	}
+	req := h.leaseRequest(h.leaseEpoch)
+	req.Release = true
+	_, err := h.client.RequestHostL3(ctx, req)
+	if err != nil {
+		return fmt.Errorf("release hosting lease: %w", err)
+	}
 	return nil
 }
 
@@ -318,9 +347,15 @@ func (h *hostL3Supervisor) alive() bool {
 		return slices.ContainsFunc(sessions, func(s hostedSession) bool { return s.path == path })
 	}
 	if h.cmd == nil {
-		return h.child.childAlive(context.Background())
+		alive, _ := h.child.childAlive(context.Background())
+		return alive
 	}
-	return !h.exited.Load()
+	select {
+	case <-h.exited:
+		return false
+	default:
+		return true
+	}
 }
 
 // launchRecord marks that a session was launched for this member, so a restarted
@@ -419,31 +454,47 @@ func (h *hostL3Supervisor) stopSession() error {
 	}
 	// A replacement can adopt the live runtime and refresh this same path.
 	if data, err := os.ReadFile(h.sessionPath); err == nil && string(data) != h.sessionAuthority() {
-		h.sessionPath, h.cmd, h.child = "", nil, hostedSession{}
-		return nil
+		return errors.New("hosted session authority changed")
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	child := h.child
 	if h.useTmux {
+		if !hasTmux() {
+			return errors.New("tmux is unavailable")
+		}
 		sessions, err := hostedTmuxSessions(ctx, h.cfg.StateDir)
 		if err != nil {
 			return err
 		}
+		// A remembered process group can outlive the pane. Session IDs
+		// are only valid on the tmux server that issued them.
+		child.tmuxID = ""
 		for _, s := range sessions {
 			if s.path == h.sessionPath {
-				if _, err := s.end(ctx); err != nil {
-					return err
-				}
+				child = s
 				break
 			}
 		}
-	} else if h.cmd != nil {
-		_ = h.cmd.Process.Kill()
-		h.wait.Wait()
+	}
+	if h.cmd != nil {
+		if err := stopHostedGroup(ctx, h.cmd.Process.Pid); err != nil {
+			return err
+		}
+		select {
+		case <-h.exited:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 		h.cmd = nil
-	} else if h.child.pid != 0 {
-		if _, err := h.child.end(ctx); err != nil {
+	} else if child.tmuxID != "" || !h.useTmux && child.pid != 0 {
+		if _, err := child.end(ctx); err != nil {
+			return err
+		}
+	} else if child.pid != 0 {
+		if err := stopHostedGroup(ctx, child.pid); err != nil {
 			return err
 		}
 	}
@@ -572,9 +623,7 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 		h.mu.Lock()
 		h.useTmux = adopted.tmuxID != ""
 		h.mu.Unlock()
-		if !h.useTmux {
-			h.child = adopted
-		}
+		h.child = adopted
 	} else if h.launchOverride != nil {
 		if err := h.launchOverride(ctx, cmdline); err != nil {
 			return err
@@ -585,28 +634,35 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 		h.useTmux = useTmux
 		h.mu.Unlock()
 		if useTmux {
-			args := []string{"new-session", "-d", "-s", name}
+			args := []string{"new-session", "-d", "-P", "-F", "#{pane_pid}", "-s", name}
 			if h.spec.Dir != "" {
 				args = append(args, "-c", h.spec.Dir)
 			}
 			args = append(args, "bash", "-lc", cmdline)
-			if err := tmuxCommand(ctx, args...).Run(); err != nil {
+			out, err := tmuxCommand(ctx, args...).Output()
+			if err != nil {
 				return fmt.Errorf("start tmux session %s: %w", name, err)
 			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+			if err != nil || pid <= 0 {
+				return errors.New("tmux did not return the hosted pane's process ID")
+			}
+			h.child = hostedSession{pid: pid}
 		} else {
 			// A detached context: the session must outlive this one heartbeat-cycle call.
 			cmd := exec.Command("bash", "-lc", cmdline)
 			cmd.Dir = h.spec.Dir
+			isolateHostedChild(cmd)
 			if err := cmd.Start(); err != nil {
 				return fmt.Errorf("start hosted l3 process: %w", err)
 			}
-			h.exited.Store(false)
-			h.cmd = cmd
+			exited := make(chan struct{})
+			h.exited, h.cmd = exited, cmd
 			h.child = hostedSession{path: path, member: h.spec.Member, pid: cmd.Process.Pid}
-			h.wait.Go(func() {
+			go func() {
 				_ = cmd.Wait()
-				h.exited.Store(true)
-			})
+				close(exited)
+			}()
 		}
 	}
 	h.mu.Lock()
@@ -624,7 +680,7 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 	h.mu.Unlock()
 	_ = ClearL3Attention(h.cfg.StateDir, h.spec.Member)
 	var record []byte
-	if h.child.pid != 0 {
+	if h.child.pid != 0 && !h.useTmux {
 		record = []byte(strconv.Itoa(h.child.pid) + " " + filepath.Base(path))
 	}
 	if err := writePrivateFile(h.launchRecord(), record); err != nil {
@@ -648,10 +704,13 @@ func (h *hostL3Supervisor) findSession(ctx context.Context) (hostedSession, erro
 		}
 	}
 	child, err := recordedHostedChild(h.cfg.StateDir, h.spec.Member)
-	if child.childAlive(ctx) {
-		return child, err
+	if err != nil {
+		return hostedSession{}, err
 	}
-	return hostedSession{}, err
+	if alive, err := child.childAlive(ctx); !alive {
+		return hostedSession{}, err
+	}
+	return child, nil
 }
 
 // logError writes a hosted-L3 tick error to stderr once per distinct consecutive error

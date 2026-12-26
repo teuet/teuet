@@ -4380,14 +4380,7 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 		return hostingErr
 	}
 	if h := a.hostL3; h != nil && h.leaseEpoch > 0 && h.stopErr == nil {
-		// Leave the runtime available for adoption, but release its grant
-		// before letting the service manager start the replacement.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(runCtx), 5*time.Second)
-		defer cancel()
-		_, err := a.client.Heartbeat(ctx, kernel.HeartbeatRequest{
-			NodeID: a.cfg.NodeID, Instance: h.instance, HostRuntime: &h.spec.Runtime, Draining: true,
-		})
-		h.logError(err)
+		h.logError(h.shutdown())
 	}
 	if initialQualifyErr != nil {
 		return initialQualifyErr

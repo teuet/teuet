@@ -709,7 +709,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 			priorHB, hadHB = hb, true
 		}
 		boundHost := req.Instance != "" && req.Instance == priorHB.HostInstance
-		hostUpdate = req.Hosting || req.HostedL3 != nil || boundHost && (req.Draining || req.HostRuntime != nil)
+		hostUpdate = req.Hosting || req.HostedL3 != nil || boundHost && req.HostRuntime != nil
 		observer = (hostUpdate || req.HostRuntime != nil) && req.Runtimes == nil && req.PoolIDs == nil && len(req.Leases) == 0
 		drainingSuperseded = !observer && req.Draining && hadHB && hasText(priorHB.Instance) && hasText(req.Instance) && req.Instance != priorHB.Instance
 		if drainingSuperseded || observer && priorHB.Instance != "" {
@@ -852,7 +852,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 }
 
 // Only registration returns the selection epoch. A report can refresh its
-// own live instance but cannot register a replacement or revive a drain.
+// own live instance. A worker drain grants no authority over the supervisor.
 func (c command) hostHeartbeat(req HeartbeatRequest, owner domain.ID) (int64, error) {
 	if !hasText(req.Instance) {
 		return 0, invalid("hosting requires a process instance")
@@ -876,10 +876,10 @@ func (c command) hostHeartbeat(req HeartbeatRequest, owner domain.ID) (int64, er
 			return 0, err
 		}
 	}
-	if !runtimeAllowed || req.Draining && hb.HostInstance != req.Instance {
+	if !runtimeAllowed || req.Draining {
 		return 0, nil
 	}
-	if !req.Draining && !req.Hosting {
+	if !req.Hosting {
 		// A migrated lease has no runtime. While waiting for its expiry the
 		// registered host can signal liveness but has no grant to report.
 		if lease.Mode != domain.L3Hosted || lease.Runtime != "" || !c.hostLive(hb, req.Instance) {
@@ -889,27 +889,14 @@ func (c command) hostHeartbeat(req HeartbeatRequest, owner domain.ID) (int64, er
 		return 0, c.tx.RecordHostInstance(c.ctx, hb)
 	}
 
-	// A registration cannot revoke a grant. Only the bound instance can
-	// release its grant on an orderly drain.
-	if !req.Draining && lease.NodeID == req.NodeID && lease.Instance != "" && c.at.Before(lease.ExpiresAt) {
+	// A registration cannot revoke a grant.
+	if lease.NodeID == req.NodeID && lease.Instance != "" && c.at.Before(lease.ExpiresAt) {
 		if lease.Instance != req.Instance {
 			return 0, ErrHostL3LeaseHeld
 		}
 		if hb.HostInstance != req.Instance {
 			return 0, ErrStaleEpoch
 		}
-	}
-	if req.Draining && lease.NodeID == req.NodeID && lease.Instance == req.Instance {
-		lease, err = c.saveL3(lease, domain.HostedL3Lease{
-			MemberID: owner, Mode: lease.Mode, Runtime: lease.Runtime, Epoch: lease.Epoch + 1,
-		})
-		if err != nil {
-			return 0, err
-		}
-	}
-	if req.Draining {
-		hb.HostInstance, hb.HostSeenAt = "", time.Time{}
-		return 0, c.tx.RecordHostInstance(c.ctx, hb)
 	}
 	hb.HostInstance, hb.HostSeenAt = req.Instance, c.at
 	return lease.Epoch, c.tx.RecordHostInstance(c.ctx, hb)

@@ -397,9 +397,10 @@ type PullLeaseResult struct {
 }
 
 // HostL3Request compares Epoch with the observed selection for an acquisition
-// or with the granted epoch for a renewal. A renewal can never acquire.
+// or with the granted epoch for a renewal or release.
 type HostL3Request struct {
 	Acquire   bool
+	Release   bool `json:",omitempty"`
 	NodeID    domain.ID
 	MemberID  domain.ID
 	Runtime   string

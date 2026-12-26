@@ -94,7 +94,10 @@ func TestHostWithItsOwnHomeWaitsForItsMember(t *testing.T) {
 if [ "$1" = -u ]; then shift; fi
 case "$1" in
 new-session)
-    printf '$0\t%s\tbash -lc "%s"\n' "$4" "$7" > "$LAUNCHED"
+    [ "$3 $4 $5 $6" = '-P -F #{pane_pid} -s' ] || exit 1
+    pane_pid=2147483647
+    printf '$0\t%s\t%s\tbash -lc "%s"\n' "$7" "$pane_pid" "${10}" > "$LAUNCHED"
+    printf '%s\n' "$pane_pid"
     ;;
 list-panes)
     if [ -f "$LAUNCHED" ]; then cat "$LAUNCHED"; fi

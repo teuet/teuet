@@ -271,16 +271,26 @@ func (s *service) RequestHostL3(ctx context.Context, actor domain.Principal, req
 	if !hasText(req.Runtime) || !validHash(req.ProofHash) || !memberID(req.MemberID) {
 		return domain.HostedL3Lease{}, invalid("host L3 requires a member, runtime and session digest")
 	}
+	if req.Acquire && req.Release {
+		return domain.HostedL3Lease{}, invalid("cannot acquire and release a hosted L3 lease together")
+	}
 	return write(ctx, s, actor, func(c command) (domain.HostedL3Lease, error) {
 		prior, err := l3Lease(ctx, c.tx, req.MemberID)
 		if err != nil {
 			return domain.HostedL3Lease{}, err
 		}
-		// L0 can be away for longer than the lease, during an upgrade for example. An unchanged
-		// epoch and instance show that nobody took over meanwhile, so the session goes on.
-		renews := !req.Acquire && prior.Mode == domain.L3Hosted && prior.Epoch == req.Epoch && prior.NodeID == req.NodeID &&
+		holder := prior.Mode == domain.L3Hosted && prior.Epoch == req.Epoch && prior.NodeID == req.NodeID &&
 			prior.Instance == req.Instance && prior.ProofHash == req.ProofHash
-		if renews {
+		if req.Release {
+			if !holder {
+				return domain.HostedL3Lease{}, ErrStaleEpoch
+			}
+			return c.saveL3(prior, domain.HostedL3Lease{
+				MemberID: prior.MemberID, Mode: prior.Mode, Runtime: prior.Runtime, Epoch: prior.Epoch + 1,
+			})
+		}
+		// An unchanged grant can be renewed even after L0 has been away past expiry.
+		if !req.Acquire && holder {
 			hb, err := c.tx.NodeHeartbeat(ctx, req.NodeID)
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return domain.HostedL3Lease{}, err
@@ -302,7 +312,7 @@ func (s *service) RequestHostL3(ctx context.Context, actor domain.Principal, req
 			return domain.HostedL3Lease{}, ErrStaleEpoch
 		}
 		if !req.Acquire {
-			if !renews {
+			if !holder {
 				return domain.HostedL3Lease{}, ErrStaleEpoch
 			}
 			return c.saveL3(prior, prior)
