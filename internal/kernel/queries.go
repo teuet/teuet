@@ -762,6 +762,9 @@ func buildNodeHealth(nodes []domain.Node, hbs []domain.NodeHeartbeat, asOf time.
 		var limit string
 		if healthy && !hb.Draining && hb.Capacity != nil {
 			limit = hb.Capacity.Reason
+			if hb.Capacity.Memory != "" {
+				limit += " · " + hb.Capacity.Memory
+			}
 		}
 		statuses = append(statuses, domain.NodeStatus{RunLimit: limit,
 			ID:            n.ID,

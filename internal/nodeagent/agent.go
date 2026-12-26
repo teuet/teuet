@@ -166,7 +166,10 @@ type agent struct {
 	concurrency        int
 	verifierConfigured int
 	inFlightWorkers    int
-	settledRuns        map[domain.ID]bool // active model runs whose memory use a reading shows
+	runMemory          map[domain.ID]*runMemory // counted runs from grant through completion
+	memoryHistory      map[domain.RunRole][]memoryPeak
+	memoryError        error
+	memorySampleMu     sync.Mutex // serializes process snapshots
 	activeVerifiers    int
 	workReady          chan struct{}
 	pools              map[domain.ID]domain.PoolSnapshot // L0's answer to the last probe of each pool
@@ -1227,7 +1230,17 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 		}
 		return false, nil
 	}
-	defer a.countRun(pull.Run.Role)()
+	defer a.countRun(*pull.Run)()
+	sampleCtx, stopSampling := context.WithCancel(ctx)
+	sampled := make(chan struct{})
+	go func() {
+		defer close(sampled)
+		runPeriodic(sampleCtx, memorySampleInterval, a.sampleRunMemory)
+	}()
+	defer func() {
+		stopSampling()
+		<-sampled
+	}()
 	return true, a.runClaimedLease(ctx, pull)
 }
 
@@ -1349,6 +1362,7 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 		return receipt
 	}
 	entry, mark := plugin.NewMark(os.Environ())
+	a.markRunMemory(run.ID, mark)
 	defer a.recordActiveRun(run, dir, mark)()
 	defer func() { receipt.WorktreePath = filepath.ToSlash(receipt.WorktreePath) }()
 	ctx = merge.WithMark(merge.WithTempDir(ctx, filepath.Join(shortRunDir(dir), runTempName)), entry)
@@ -1360,7 +1374,7 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 	case domain.RunVerifier:
 		receipt = a.executeVerifierWithTargets(ctx, run, pull.Brief, pull.PathClaims, pull.SharedTargets)
 	case domain.RunMerge:
-		receipt = a.executeMergeRun(WithLeaseNonce(ctx, pull.LeaseNonce), run, pull.Brief)
+		receipt = a.executeMergeRun(WithLeaseNonce(ctx, pull.LeaseNonce), run, pull.Brief, mark)
 	default:
 		return environmentFailure("unsupported run role %q", run.Role)
 	}
@@ -3205,7 +3219,7 @@ type mergeBatchInput struct {
 	PublishTo      string      `json:"publish_to"`
 }
 
-func (a *agent) executeMergeRun(ctx context.Context, run domain.Run, brief string) kernel.RunReceipt {
+func (a *agent) executeMergeRun(ctx context.Context, run domain.Run, brief, mark string) kernel.RunReceipt {
 	if a.mergeRunner == nil {
 		return environmentFailure("merge runner is not configured")
 	}
@@ -3228,17 +3242,17 @@ func (a *agent) executeMergeRun(ctx context.Context, run domain.Run, brief strin
 		}
 	}
 	for _, batch := range batches {
-		if receipt := a.executeMergeBatch(ctx, run, batch, roots[batch.RepoID]); len(batches) == 1 || receipt.Outcome != domain.RunSucceeded {
+		if receipt := a.executeMergeBatch(ctx, run, batch, roots[batch.RepoID], mark); len(batches) == 1 || receipt.Outcome != domain.RunSucceeded {
 			return receipt
 		}
 	}
 	return kernel.RunReceipt{Outcome: domain.RunSucceeded}
 }
 
-func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload mergeBatchInput, repoRoot string) kernel.RunReceipt {
+func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload mergeBatchInput, repoRoot, mark string) kernel.RunReceipt {
 	batch := payload.Batch
 	if len(batch.Candidates) > 1 {
-		return a.executeHeldMergeBatch(ctx, run, payload, repoRoot)
+		return a.executeHeldMergeBatch(ctx, run, payload, repoRoot, mark)
 	}
 	if len(batch.Candidates) != 1 {
 		return environmentFailure("merge brief is empty")
@@ -3677,19 +3691,14 @@ func (a *agent) untrackLease(id domain.ID) {
 	delete(a.lastEvent, id)
 	delete(a.sessionID, id)
 	delete(a.runtimeOf, id)
-	delete(a.settledRuns, id)
 	a.mu.Unlock()
 }
 
-// settleRun ends the memory charge of a starting run. The model's first answer proves that its
-// CLI is loaded, so every later memory reading shows its use.
+// settleRun ends the startup charge when process memory cannot be measured.
 func (a *agent) settleRun(id domain.ID) {
 	a.mu.Lock()
-	if _, active := a.activeLeases[id]; active && !a.settledRuns[id] {
-		if a.settledRuns == nil {
-			a.settledRuns = make(map[domain.ID]bool)
-		}
-		a.settledRuns[id] = true
+	if run := a.runMemory[id]; run != nil && !run.settled {
+		run.settled = true
 		a.wakePoll()
 	}
 	a.mu.Unlock()
@@ -4191,6 +4200,9 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	}()
 
 	var wg sync.WaitGroup
+	if a.cfg.HostL3 == nil {
+		wg.Go(func() { runPeriodic(runCtx, memorySampleInterval, a.sampleRunMemory) })
+	}
 	firstHeartbeat := make(chan struct{})
 	wg.Go(func() { a.runHeartbeatConfig(runCtx) })
 	wg.Go(func() { a.runRootReports(claimCtx) })
@@ -4298,9 +4310,17 @@ func (a *agent) readMachine() Machine {
 // until a newer sample can account for those processes in system memory.
 func (a *agent) capacity() (RunCapacity, *domain.NodeCapacity) {
 	a.mu.Lock()
-	starts := a.inFlightWorkers - len(a.settledRuns)
+	starts := a.startingRunsLocked()
 	a.mu.Unlock()
+
 	machine := a.readMachine()
+	if machine.runMemory != nil {
+		// Read host memory after refreshing process use so the host reading
+		// accounts for allocations already reflected in the process sample.
+		a.readRunMemory(machine.runMemory)
+		machine = a.readMachine()
+	}
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.machine, a.machineRead, a.machineStarts = machine, true, starts
@@ -4308,40 +4328,74 @@ func (a *agent) capacity() (RunCapacity, *domain.NodeCapacity) {
 }
 
 func (a *agent) capacityLocked() (RunCapacity, *domain.NodeCapacity) {
-	machine := a.machine
-	c := CheckRunCapacity(RunCapacityInput{
-		Configured: a.concurrency, Active: a.inFlightWorkers, Starting: max(0, a.machineStarts, a.inFlightWorkers-len(a.settledRuns)),
-		Machine: machine, PoolUnavailable: a.poolUnavailableLocked(), HostingL3: a.cfg.HostL3 != nil,
-	})
-	if len(a.specs) > 0 && len(a.runtimes) == 0 && c.Allowed {
-		c = RunCapacity{Reason: "waiting for runtime qualification"}
-	}
-	verifiers := max(0, effectiveVerifierLimit(a.verifierConfigured, machine.UsableCores())-a.activeVerifiers)
 	if !a.machineRead {
-		c = RunCapacity{Reason: "waiting for machine capacity"}
-		verifiers = 0
+		c := RunCapacity{Reason: "waiting for machine capacity"}
+		return c, &domain.NodeCapacity{Active: a.inFlightWorkers, Reason: c.Reason,
+			Checking: a.uncheckedRuntimesLocked(), Verifying: a.activeVerifiers}
 	}
-	return c, &domain.NodeCapacity{Active: a.inFlightWorkers, More: c.More, Reason: c.Reason, Checking: a.uncheckedRuntimesLocked(),
-		Verifying: a.activeVerifiers, Verifiers: verifiers}
+	machine := a.machine
+	expected, reserved, memory := a.memoryCapacity(machine)
+	starting := 0
+	if expected == nil && machine.MemoryTotal > 0 {
+		starting = max(a.machineStarts, a.startingRunsLocked())
+	}
+	input := RunCapacityInput{
+		Configured: a.concurrency, Active: a.inFlightWorkers, Starting: starting,
+		Machine: machine, PoolUnavailable: a.poolUnavailableLocked(), HostingL3: a.cfg.HostL3 != nil,
+		ExpectedMemory: expected[domain.RunWorker], UnallocatedMemory: reserved, AllowFirstRun: len(a.runMemory) == 0,
+	}
+	c := CheckRunCapacity(input)
+	input.ExpectedMemory = expected[domain.RunReviewer]
+	review := CheckRunCapacity(input)
+	if len(a.specs) > 0 && len(a.runtimes) == 0 && (c.Allowed || review.Allowed) {
+		c = RunCapacity{Reason: "waiting for runtime qualification"}
+		review = c
+	}
+	verifierLimit := effectiveVerifierLimit(a.verifierConfigured, machine.UsableCores())
+	verifiers := max(0, verifierLimit-a.activeVerifiers)
+	if expected != nil {
+		verifiers = CheckRunCapacity(RunCapacityInput{
+			Configured: verifierLimit, Active: a.activeVerifiers, Machine: machine,
+			ExpectedMemory: expected[domain.RunVerifier], UnallocatedMemory: reserved, AllowFirstRun: input.AllowFirstRun,
+		}).More
+	}
+	room := &domain.NodeCapacity{Active: a.inFlightWorkers, More: c.More, Reason: c.Reason, Memory: memory,
+		Checking: a.uncheckedRuntimesLocked(), Verifying: a.activeVerifiers, Verifiers: verifiers}
+	if review.More != c.More {
+		room.ReviewMore = new(review.More)
+	}
+	return c, room
 }
 
 // Count the grant before the next pull, including while the goroutine is starting.
-func (a *agent) countRun(role domain.RunRole) func() {
+func (a *agent) countRun(run domain.Run) func() {
+	if run.Role == domain.RunMerge {
+		return a.wakePoll
+	}
 	count := &a.inFlightWorkers
-	if role == domain.RunVerifier {
+	if run.Role == domain.RunVerifier {
 		count = &a.activeVerifiers
 	}
-	if role != domain.RunMerge {
-		a.mu.Lock()
-		*count++
-		a.mu.Unlock()
+	memory := &runMemory{role: memoryRole(run.Role)}
+	a.mu.Lock()
+	if a.runMemory == nil {
+		a.runMemory = make(map[domain.ID]*runMemory)
 	}
+	a.runMemory[run.ID] = memory
+	*count++
+	a.mu.Unlock()
 	return func() {
-		if role != domain.RunMerge {
-			a.mu.Lock()
-			*count--
-			a.mu.Unlock()
+		a.mu.Lock()
+		*count--
+		delete(a.runMemory, run.ID)
+		if memory.peak > 0 {
+			if a.memoryHistory == nil {
+				a.memoryHistory = make(map[domain.RunRole][]memoryPeak)
+			}
+			peaks := append(a.memoryHistory[memory.role], memoryPeak{at: a.now(), bytes: memory.peak})
+			a.memoryHistory[memory.role] = peaks[max(0, len(peaks)-memoryHistorySize):]
 		}
+		a.mu.Unlock()
 		a.wakePoll()
 	}
 }
@@ -4361,7 +4415,7 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGrou
 		// A drain waits for the answer: L0 may have granted the lease already.
 		pull, err := a.pullLease(runCtx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: a.instance, Capacity: room})
 		if err == nil && pull.Leased && pull.Run != nil && (runCtx.Err() == nil || context.Cause(runCtx) == ErrInterrupted) {
-			done := a.countRun(pull.Run.Role)
+			done := a.countRun(*pull.Run)
 			runs.Go(func() {
 				defer done()
 				_ = a.runClaimedLease(runCtx, pull)

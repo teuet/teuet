@@ -192,6 +192,17 @@ func TestNoRoomUntilTheNextReport(t *testing.T) {
 	f.leases("alice", "run-1", 0)
 }
 
+func TestReviewUsesItsOwnMemoryRoom(t *testing.T) {
+	f := newChoiceFleet(t)
+	f.online("alice", false)
+	room := &domain.NodeCapacity{More: 1, ReviewMore: new(0)}
+	f.tx.beats = []domain.NodeHeartbeat{{NodeID: "bob", LastSeenAt: f.now, Capacity: room}}
+	f.review("review")
+	f.waits("bob", 0)
+	room.More, room.ReviewMore = 0, new(1)
+	f.leases("bob", "review", 0)
+}
+
 func TestFullPoolDoesNotHoldRuns(t *testing.T) {
 	t.Run("exclusion never expires", func(t *testing.T) {
 		f := newChoiceFleet(t)

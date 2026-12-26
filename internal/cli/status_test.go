@@ -20,10 +20,10 @@ func statusLedger(t *testing.T, lines ...domain.StatusLine) string {
 }
 
 func TestStatusMachineLimit(t *testing.T) {
-	nodes := []domain.NodeStatus{{ID: "alice", RunLimit: "memory (3 runs at once)"}}
+	nodes := []domain.NodeStatus{{ID: "alice", RunLimit: "memory (3 runs at once) · worker 4.00 GiB (recent process tree peaks)"}}
 	wait := domain.StatusLine{Group: domain.StatusWaiting, Why: "waiting", Detail: &domain.WaitDetail{Token: "limit:node/bob:2", Ref: "alice"}}
 	got := formatStatus([]domain.StatusLine{wait}, nil, testTime, false, &nodes)
-	if !strings.Contains(got, "alice  memory (3 runs at once)") || !strings.Contains(got, "limit 2 of node/bob reached (set by alice)") {
+	if !strings.Contains(got, "alice  memory (3 runs at once) · worker 4.00 GiB (recent process tree peaks)") || !strings.Contains(got, "limit 2 of node/bob reached (set by alice)") {
 		t.Fatal(got)
 	}
 }

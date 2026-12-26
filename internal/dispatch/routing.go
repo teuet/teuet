@@ -795,6 +795,7 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 	for _, a := range ranked {
 		id := a.node.ID
 		c, known := room[id]
+		more := c.ModelRoom(run.Role)
 		var reason string
 		switch {
 		case run.Role == domain.RunMerge:
@@ -812,8 +813,12 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 			if wait.Detail == nil {
 				wait = limitWait(u.reached["node/"+id])
 			}
-		case known && (c.More <= 0 || u.busy["node/"+id] >= c.Active+c.More):
-			reason = fmt.Sprintf("waiting for %s on %s (%s/%s)", cmp.Or(c.Reason, "capacity"), id, a.pool.Runtime, modelName(a.model))
+		case known && (more <= 0 || u.busy["node/"+id] >= c.Active+more):
+			limit := c.Reason
+			if more == 0 && c.More > 0 {
+				limit = "memory"
+			}
+			reason = fmt.Sprintf("waiting for %s on %s (%s/%s)", cmp.Or(limit, "capacity"), id, a.pool.Runtime, modelName(a.model))
 		case slices.Contains(c.Checking, a.pool.Runtime): // its pool can still be open from before a restart
 			reason = "waiting for the first check of " + a.pool.Runtime
 		default:

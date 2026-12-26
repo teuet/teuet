@@ -13,12 +13,13 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 )
 
-func (a *agent) executeHeldMergeBatch(ctx context.Context, run domain.Run, input mergeBatchInput, root string) kernel.RunReceipt {
+func (a *agent) executeHeldMergeBatch(ctx context.Context, run domain.Run, input mergeBatchInput, root, mark string) kernel.RunReceipt {
 	batch := input.Batch
 	if run.DossierID == nil || batch.Candidates[0].LeaseRunID != run.ID || a.verifier == nil || root == "" {
 		return environmentFailure("held merge batch lacks a lease, repository or verifier")
 	}
-	defer a.countRun(domain.RunVerifier)()
+	defer a.countRun(domain.Run{ID: run.ID, Role: domain.RunVerifier})()
+	a.markRunMemory(run.ID, mark)
 	env := a.cpuEnv()
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}
 	for _, candidate := range batch.Candidates[1:] {

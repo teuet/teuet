@@ -245,8 +245,12 @@ func readNodeHealth(ctx context.Context, r store.Reader, asOf time.Time, retired
 	}
 	for _, l := range limits {
 		for i, hb := range heartbeats {
-			if l.Scope == "node/"+hb.NodeID && (hb.Capacity == nil || l.Max <= hb.Capacity.Active+hb.Capacity.More) {
-				heartbeats[i].Capacity = &domain.NodeCapacity{Reason: fmt.Sprintf("limit of %d runs at once set by %s", l.Max, l.By)}
+			if l.Scope == "node/"+hb.NodeID && (hb.Capacity == nil || l.Max <= hb.Capacity.Active+max(hb.Capacity.More, hb.Capacity.ModelRoom(domain.RunReviewer))) {
+				capacity := domain.NodeCapacity{Reason: fmt.Sprintf("limit of %d runs at once set by %s", l.Max, l.By)}
+				if hb.Capacity != nil {
+					capacity.Memory = hb.Capacity.Memory
+				}
+				heartbeats[i].Capacity = &capacity
 			}
 		}
 	}

@@ -207,16 +207,26 @@ type Node struct {
 	LostAt       *time.Time   `json:"lost_at,omitempty"`
 }
 
-// NodeCapacity reports room beyond the model runs the process already counts.
-// Verifiers is the independent room from the node's CPU set.
+// NodeCapacity reports room beyond the runs the process already counts.
+// Verifiers is also bounded by the node's CPU set.
 type NodeCapacity struct {
-	Active    int    `json:"active"`
-	More      int    `json:"more"`
-	Verifying int    `json:"verifying"`
-	Verifiers int    `json:"verifiers"`
-	Reason    string `json:"reason"`
+	Active     int    `json:"active"`
+	More       int    `json:"more"`
+	ReviewMore *int   `json:"review_more,omitempty"` // other model roles, when different from workers
+	Verifying  int    `json:"verifying"`
+	Verifiers  int    `json:"verifiers"`
+	Reason     string `json:"reason"`
+	Memory     string `json:"memory,omitempty"`
 	// Checking names the runtimes whose first check has not ended.
 	Checking []string `json:"checking,omitempty"`
+}
+
+// ModelRoom reports room for another model run of the given role.
+func (c NodeCapacity) ModelRoom(role RunRole) int {
+	if role != RunWorker && role != "" && c.ReviewMore != nil {
+		return *c.ReviewMore
+	}
+	return c.More
 }
 
 // NodeHeartbeat records the latest kernel-clock heartbeat for one node outside the audit log (SPEC §8.3).

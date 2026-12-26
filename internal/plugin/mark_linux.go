@@ -64,6 +64,10 @@ func signalMarked(mark string, sig syscall.Signal) (found bool, err error) {
 }
 
 func hasMark(pid int, mark string) bool {
-	env, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
-	return slices.Contains(marksIn(strings.Split(string(env), "\x00")), mark)
+	return slices.Contains(processMarks("/proc/"+strconv.Itoa(pid)), mark)
+}
+
+func processMarks(dir string) []string {
+	env, _ := os.ReadFile(dir + "/environ")
+	return marksIn(strings.Split(string(env), "\x00"))
 }
