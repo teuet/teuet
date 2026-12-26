@@ -19,17 +19,19 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func initTestRepo(t *testing.T) (string, string) {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
-	for _, args := range [][]string{
+	setup := [][]string{
 		{"init", "-b", "main"},
 		{"config", "user.email", "test@example.com"},
 		{"config", "user.name", "Test User"},
-	} {
+	}
+	for _, args := range append(setup, testcmd.GitMaintenanceConfigCommands()...) {
 		if _, err := merge.RunGit(ctx, dir, args...); err != nil {
 			t.Fatalf("git %v: %v", args, err)
 		}
@@ -48,6 +50,19 @@ func initTestRepo(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	return dir, strings.TrimSpace(baseOID)
+}
+
+func TestInitTestRepoDisablesGitMaintenance(t *testing.T) {
+	dir, _ := initTestRepo(t)
+	for _, config := range []struct{ key, want string }{
+		{"maintenance.auto", "false"},
+		{"gc.auto", "0"},
+	} {
+		out, err := merge.RunGit(t.Context(), dir, "config", "--local", "--get", config.key)
+		if got := strings.TrimSpace(out); err != nil || got != config.want {
+			t.Errorf("local Git config %s = %q, want %q (error: %v)", config.key, got, config.want, err)
+		}
+	}
 }
 
 func TestNodeCollectWorkerChangePatchAndNumstat(t *testing.T) {

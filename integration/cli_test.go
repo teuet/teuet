@@ -25,6 +25,7 @@ import (
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 type cliFixture struct {
@@ -76,7 +77,6 @@ func configureFixtures() {
 		log.Fatal(err)
 	}
 	for key, value := range map[string]string{
-		"GIT_CONFIG_NOSYSTEM":                  "1",
 		"GIT_CONFIG_GLOBAL":                    filepath.Join(binaryDir, "unused-gitconfig"),
 		"GIT_AUTHOR_NAME":                      "alice",
 		"GIT_AUTHOR_EMAIL":                     "alice@example.invalid",
@@ -90,6 +90,7 @@ func configureFixtures() {
 			log.Fatal(err)
 		}
 	}
+	testcmd.IsolateGitConfig()
 }
 
 func buildBinary(name, pkg string) (string, error) {

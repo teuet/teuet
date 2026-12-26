@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -306,12 +307,50 @@ func copyHeldTestModule(t *testing.T, module combinedModule) combinedModule {
 	t.Helper()
 	// Each scenario mutates its own Git state. The stub verifier never runs
 	// the fixture tests that write to the module's marker.
-	source := module.repo
-	module.repo = t.TempDir()
-	if err := os.CopyFS(module.repo, os.DirFS(source)); err != nil {
-		t.Fatal(err)
+	source := filepath.ToSlash(module.repo)
+	if !strings.HasPrefix(source, "/") {
+		source = "/" + source
 	}
+	module.repo = t.TempDir()
+	testGit(t, filepath.Dir(module.repo), "clone", "--quiet", "file://"+source, module.repo)
+	testGit(t, module.repo, "remote", "remove", "origin")
 	return module
+}
+
+func TestCopyHeldTestModuleIgnoresConcurrentLockFile(t *testing.T) {
+	module := newCombinedModule(t)
+	lockPath := filepath.Join(module.repo, ".git", "objects", "maintenance.lock")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ready := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		signaled := false
+		for ctx.Err() == nil {
+			if err := os.WriteFile(lockPath, nil, 0o600); err == nil {
+				_ = os.Remove(lockPath)
+			}
+			if !signaled {
+				close(ready)
+				signaled = true
+			}
+		}
+	}()
+	<-ready
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	for range 10 {
+		copied := copyHeldTestModule(t, module)
+		if got := testGit(t, copied.repo, "rev-parse", "--abbrev-ref", "HEAD"); got != "main" {
+			t.Fatalf("copied branch = %q, want main", got)
+		}
+	}
 }
 
 func TestHeldBatchUsesVerifierCapacity(t *testing.T) {

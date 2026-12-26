@@ -848,6 +848,7 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	testcmd.IsolateGitConfig()
 	code := m.Run()
 	if fakeBinDir != "" {
 		_ = os.RemoveAll(fakeBinDir)
