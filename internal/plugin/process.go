@@ -20,12 +20,16 @@ type boundedBuffer struct {
 	next     int
 	limit    int
 	onOutput func()
+	check    *checkOutput
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
 	written := len(p)
 	if len(p) > 0 && b.onOutput != nil {
 		b.onOutput()
+	}
+	if b.check != nil {
+		b.check.write(p)
 	}
 	if !b.cut {
 		n := min(len(p), b.limit-len(b.buf))
@@ -192,6 +196,9 @@ func runDetachedCommand(ctx context.Context, dir string, env []string, stdinByte
 	}
 	cmd := detachedCommand(dir, slices.Concat(env, merge.CommandEnv(ctx)), name, args...)
 	stdout, stderr := boundedBuffer{limit: maxOutputBytes, onOutput: onOutput}, boundedBuffer{limit: maxOutputBytes, onOutput: onOutput}
+	if line, ok := ctx.Value(checkOutputKey{}).(func(string)); ok {
+		stdout.check, stderr.check = &checkOutput{line: line}, &checkOutput{line: line}
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(stdinBytes), &stdout, &stderr
 	start := time.Now()
 	p, err := startProcess(cmd)
@@ -200,6 +207,12 @@ func runDetachedCommand(ctx context.Context, dir string, env []string, stdinByte
 	}
 	defer p.watch(ctx)()
 	code, err := p.wait(ctx)
+	if stdout.check != nil {
+		stdout.check.flush()
+		stdout.check.emit()
+		stderr.check.flush()
+		stderr.check.emit()
+	}
 	result := RunCommandResult{Stdout: commandOutput(stdout.String()), Stderr: commandOutput(stderr.String()),
 		ExitCode: code, Duration: time.Since(start)}
 	if deadline, ok := ctx.Deadline(); ok && errors.Is(err, context.DeadlineExceeded) {

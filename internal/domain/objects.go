@@ -78,6 +78,7 @@ type Run struct {
 	// output, or worker process CPU activity. It is normalized to the kernel clock
 	// and feeds the silence and loop detectors (SPEC §5.1, §8.3).
 	LastEventAt          *time.Time           `json:"last_event_at,omitempty"`
+	Checks               []CheckProgress      `json:"-"`
 	SessionID            string               `json:"session_id,omitempty"`
 	PoolID               ID                   `json:"pool_id,omitempty"`
 	ShardKey             string               `json:"shard_key,omitempty"`

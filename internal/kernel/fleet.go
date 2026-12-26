@@ -1091,6 +1091,27 @@ func normalizeLeaseEvents(leases []domain.LeaseHeartbeat, nodeNow, at time.Time)
 	out := make([]domain.LeaseHeartbeat, len(leases))
 	for i, lease := range leases {
 		out[i] = lease
+		out[i].Checks = nil
+		for _, check := range lease.Checks {
+			if nodeNow.IsZero() || check.Since.IsZero() || !hasText(string(check.ID)) {
+				continue
+			}
+			check.Since = check.Since.Add(offset)
+			if check.Since.After(at) {
+				check.Since = at
+			}
+			id, _ := domain.RedactText(string(check.ID))
+			check.ID = domain.ID(id)
+			line, _, _ := strings.Cut(check.LastLine, "\n")
+			check.LastLine = ""
+			if len(line) <= 1024 {
+				if cleaned := domain.RedactJSONCredentials([]byte(line)); cleaned != nil {
+					line = string(cleaned)
+				}
+				check.LastLine, _ = domain.RedactText(strings.TrimSpace(line))
+			}
+			out[i].Checks = append(out[i].Checks, check)
+		}
 		if lease.LastEventAt.IsZero() || nodeNow.IsZero() {
 			out[i].LastEventAt = time.Time{}
 			continue

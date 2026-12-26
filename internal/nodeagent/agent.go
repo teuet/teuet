@@ -122,6 +122,7 @@ type agent struct {
 	// lastEvent is the node-clock time of each active lease's last observed activity
 	// (SPEC §5.1 run_silent, §8.3).
 	lastEvent map[domain.ID]time.Time
+	checks    map[domain.ID][]*domain.CheckProgress
 	// sessionID is the adapter-reported runtime session id of each active lease, once seen
 	// (SPEC §8.3, §8.7): reported on the next heartbeat so L0 records it on the
 	// run before any receipt, surviving a later revoke or crash.
@@ -3116,7 +3117,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 				a.touchLastEvent(run.ID, run.LeaseEpoch, a.now())
 			},
 		}
-		res, err := a.verifier.Verify(ctx, req)
+		res, err := a.verifyCheck(ctx, run, req)
 		if err != nil {
 			if !batchSuite || ctx.Err() != nil {
 				return environmentFailure("verify check %s: %v", check.ID, err)
@@ -3162,7 +3163,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: dossierID, IntentRev: run.IntentRev,
 			DeliverySHA256: payload.DeliverySHA256, Worktree: worktreePath, Env: a.cpuEnv(),
 			OnOutput: func() { a.touchLastEvent(run.ID, run.LeaseEpoch, a.now()) },
-		}, baseTips, &receipt)
+		}, run, baseTips, &receipt)
 	}
 	return receipt
 }
@@ -3171,7 +3172,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 // the packages that also fail on that repository's base. It never judges the item, since one
 // repository of a change may not build without what the others publish: what cannot be checked is
 // left out (SPEC §4.11).
-func (a *agent) findBrokenBases(ctx context.Context, req plugin.VerifyRequest, tips map[domain.ID]string, receipt *kernel.RunReceipt) {
+func (a *agent) findBrokenBases(ctx context.Context, req plugin.VerifyRequest, run domain.Run, tips map[domain.ID]string, receipt *kernel.RunReceipt) {
 	root, room := req.Worktree, domain.MaxPackagesBrokenOnBase
 	for _, id := range slices.Sorted(maps.Keys(tips)) {
 		req.Worktree = filepath.Join(root, domain.FleetPathSegment(string(id)))
@@ -3189,7 +3190,7 @@ func (a *agent) findBrokenBases(ctx context.Context, req plugin.VerifyRequest, t
 			continue
 		}
 		req.Check = *check
-		res, err := a.verifier.Verify(ctx, req)
+		res, err := a.verifyCheck(ctx, run, req)
 		if err != nil {
 			continue
 		}
@@ -3402,6 +3403,7 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 			checkArtifacts = append(checkArtifacts, art)
 			return art.SHA256
 		},
+		observe: func(ctx context.Context, id domain.ID) (context.Context, func()) { return a.observeCheck(ctx, run, id) },
 		has: func(ctx context.Context, repoRoot, ref string, check domain.Check) bool {
 			return plugin.HasPlainPass(ctx, a.cfg.CASRoot, repoRoot, ref, check)
 		},
@@ -3791,6 +3793,7 @@ func (a *agent) trackLease(run domain.Run) func() {
 	}
 	// Keep the kernel's grant timestamp until this lease observes progress.
 	delete(a.lastEvent, run.ID)
+	delete(a.checks, run.ID)
 	if a.runtimeOf == nil {
 		a.runtimeOf = make(map[domain.ID]string)
 	}
@@ -3803,6 +3806,7 @@ func (a *agent) untrackLease(id domain.ID) {
 	a.mu.Lock()
 	delete(a.activeLeases, id)
 	delete(a.lastEvent, id)
+	delete(a.checks, id)
 	delete(a.sessionID, id)
 	delete(a.runtimeOf, id)
 	a.mu.Unlock()
@@ -3855,8 +3859,13 @@ func (a *agent) snapshotLeases() []domain.LeaseHeartbeat {
 	defer a.mu.Unlock()
 	leases := make([]domain.LeaseHeartbeat, 0, len(a.activeLeases))
 	for _, id := range slices.Sorted(maps.Keys(a.activeLeases)) {
+		var checks []domain.CheckProgress
+		for _, check := range a.checks[id] {
+			checks = append(checks, *check)
+		}
 		leases = append(leases, domain.LeaseHeartbeat{
-			RunID: id, LeaseEpoch: a.activeLeases[id], LastEventAt: a.lastEvent[id], SessionID: a.sessionID[id],
+			Checks: checks,
+			RunID:  id, LeaseEpoch: a.activeLeases[id], LastEventAt: a.lastEvent[id], SessionID: a.sessionID[id],
 			ProcessGone: a.processGoneLocked(id),
 		})
 	}

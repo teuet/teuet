@@ -642,7 +642,8 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 | `credential_invalid` | Probe failure on a credential pool (§8.1) |
 | `ready_unrunnable` | Ready for 15 min without an eligible node or runtime, unless waiting for a known quota reset. A routing rule that blocks the current step alerts on the next sweep (§4.3). It MUST name the cause |
 | `dispatch_stall` | A run queued for 15 min without a lease, one alert per role. Suppressed while every pool for it has a scheduled retry or one returns soon (§8.5), while a verifier waits for a live held stack (§9.10), or while the step has a routing-rule alert |
-| `run_silent` | A leased, heartbeating run without an adapter event, verifier output, or reported process CPU activity for 20 min, unless its pool is in a retry window (§8.5); one alert per pool |
+| `run_silent` | A leased, heartbeating run without an adapter event, verifier output, or reported process CPU activity for 20 min, unless its pool is in a retry window (§8.5); one alert per pool. Pre-merge checks use the next detector |
+| `merge_check_slow` | An approved delivery has spent more than 30 min since its first pre-merge check lease, including repeats. One P1 wake to each affected owner’s L3, naming all items checked together, the start time, and the current check, elapsed time and last cleaned output line, or what the check is waiting for. Resolves when checking ends. Human waits and deliberate holds do not page. The alert changes no run |
 | `l3_absent` | A person has an open P0/P1 Ask, and their L3 has made no authenticated call for 2 h; one never seen counts once the oldest such Ask is 2 h old. Only for persons who ever had an L3 token. A hosted session seen within 2 h, started and without an unavailable reason, counts as present; §7.6 uses the same rule. P0 to the person, and P1 to their deputy |
 | `node_lost` | `node.lost` for 10 min, not draining. Also a hosted grant expired for 10 min, even if workers still heartbeat. P1 in the owner's status, with a push outside quiet hours |
 | `node_flapping` | `node.lost` 3 or more times within 1 h. P1 to the node's owner |
@@ -983,6 +984,7 @@ The supervisor's lease, session and journal stand in §7.8.
 **Leases.** Appendix A gives heartbeat interval and lease TTL.
 - Lease record: `{run_id, node_id, lease_epoch, lease_nonce_hash, expires_at, last_event_at, session_id}`. A node without a heartbeat for one TTL is `node.lost` (reason `drained` or `heartbeat_expired`) and leases nothing; a fresh heartbeat brings `node.recovered`. Heartbeats are not audit events and write no outbox row.
 - Heartbeats and lease requests report active and additional model and verifier runs and what limits the machine. Once machines report capacity, a registration alone cannot take work.
+- On heartbeats the node reports each running check’s ID, start time and last cleaned output line. L0 uses its own clock to measure the wait.
 - `last_event_at` starts at the grant and advances with adapter events, verifier output, or meaningful worker process CPU activity reported by the node, on the kernel's clock. It feeds `run_silent` and `loop` (§5.1). The node samples CPU time across the worker's process tree, including children, where the platform provides it. After a Progress event, 20 min without adapter events or meaningful CPU activity ends the worker run with class `environment` and a message that starts with `run_silent`. The run's wall limit still applies.
 - `session_id` comes with the first heartbeat after the node has seen it and is never overwritten, so it survives a crash before any receipt (§8.7).
 - A heartbeat carries `instance`, random per `node run` process, and `draining`; `node_duplicate` (§5.1) uses them. A draining heartbeat of a superseded instance renews only its own leases.
@@ -1460,6 +1462,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Supervisor-first Ask window | 4 h | — |
 | Detector thresholds | §5.1 | H (visibility) |
 | `run_silent` threshold | 20 min | — |
+| Pre-merge check wake | >30 min from first lease | — |
 | Audit triggers | §5.2 | H |
 | Finding cooldown / caps | 4 h per (dossier, category) / 10 non-P0 a day per L3, 3 an hour per shard | H |
 | Hit window / precision target | 24 h / ≥0.8 | H |

@@ -306,7 +306,15 @@ type LeaseHeartbeat struct {
 	// steer, rework, or wall/lease-loss resume hint can still copy it forward (SPEC §8.3).
 	SessionID string `json:"session_id,omitempty"`
 	// ProcessGone reports that the runtime process of a worker run no longer lives.
-	ProcessGone bool `json:"process_gone,omitempty"`
+	ProcessGone bool            `json:"process_gone,omitempty"`
+	Checks      []CheckProgress `json:"checks,omitempty"`
+}
+
+// CheckProgress describes a command still running under a verifier or merge lease.
+type CheckProgress struct {
+	ID       ID        `json:"id"`
+	Since    time.Time `json:"since"`
+	LastLine string    `json:"last_line,omitempty"`
 }
 
 const (
@@ -648,7 +656,8 @@ const (
 	// AlertRunSilent fires on a leased, heartbeating run whose lease has had no reported
 	// activity for RunSilentAfter, unless its pool sits in an accepted RetryAt/backoff
 	// window (SPEC §5.1, §8.3).
-	AlertRunSilent AlertKind = "run_silent"
+	AlertRunSilent      AlertKind = "run_silent"
+	AlertMergeCheckSlow AlertKind = "merge_check_slow"
 	// AlertL3Absent fires when a team member's L3 has not been seen for
 	// L3AbsentAfter while that member has an open P0/P1 Ask addressed to them: their L3 is not
 	// picking up work (SPEC §5.1, §7.6).

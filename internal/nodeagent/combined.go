@@ -15,11 +15,19 @@ import (
 type combinedCacheKey struct{}
 
 type combinedCache struct {
+	observe   func(context.Context, domain.ID) (context.Context, func())
 	has       func(ctx context.Context, repoRoot, ref string, check domain.Check) bool
 	env       func(check domain.Check) []string
 	record    func(ctx context.Context, dir string, check domain.Check, result plugin.RunCommandResult)
 	failure   func(ctx context.Context, ref string, check domain.Check, result plugin.RunCommandResult) domain.Hash
 	artifacts *[]domain.Artifact
+}
+
+func (cache combinedCache) observeCheck(ctx context.Context, id domain.ID) (context.Context, func()) {
+	if cache.observe == nil {
+		return ctx, func() {}
+	}
+	return cache.observe(ctx, id)
 }
 
 func (cache combinedCache) commandEnv(check domain.Check) []string {
@@ -71,6 +79,8 @@ func testChecks(ctx context.Context, repoRoot, tempRef, tip string, checks []dom
 			return plugin.RunCommandResult{}, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
 		}
 		defer func() { _ = remove() }()
+		ctx, done := cache.observeCheck(ctx, check.ID)
+		defer done()
 		res, err := plugin.RunShellCommand(ctx, scratch, cache.commandEnv(check), 0, check.Spec)
 		if errors.Is(err, plugin.ErrShellUnsupported) {
 			return res, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
@@ -177,6 +187,8 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 	spec := "go test -count=1 " + strings.Join(deliveryPkgs, " ")
 	check := domain.Check{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Spec: spec}
 	cache, _ := ctx.Value(combinedCacheKey{}).(combinedCache)
+	ctx, done := cache.observeCheck(ctx, check.ID)
+	defer done()
 	env := cache.commandEnv(check)
 	res, err := plugin.RunScopedGoTest(ctx, scratch, env, spec, nil)
 	if errors.Is(err, plugin.ErrShellUnsupported) {

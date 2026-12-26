@@ -167,7 +167,7 @@ func (a *agent) verifyHeldMergeBatch(ctx context.Context, run domain.Run, root, 
 		if err := ctx.Err(); err != nil {
 			return plugin.VerifyResult{}, err
 		}
-		return a.verifier.Verify(ctx, plugin.VerifyRequest{
+		return a.verifyCheck(ctx, run, plugin.VerifyRequest{
 			RunID: run.ID, LeaseEpoch: run.LeaseEpoch,
 			Check: check, Worktree: dir, BaseOID: base, Commit: oid, Env: a.cpuEnv(), Fresh: true,
 			OnOutput: func() {

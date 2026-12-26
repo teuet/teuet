@@ -411,12 +411,18 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 		})
 	}
 
+	slowChecks, preMergeRuns, err := mergeCheckAlerts(ctx, tx, orderedDossiers, runs, waits, at)
+	if err != nil {
+		return DetectorResult{}, err
+	}
+	desired = append(desired, slowChecks...)
+
 	// 9. run_silent (SPEC §5.1, §8.3): a live lease with no recent activity.
 	// An accepted retry window on the assigned pool can explain the silence.
 	silentRunsByPool := make(map[domain.ID][]domain.ID)
 	silentDossiersByPool := make(map[domain.ID][]domain.ID)
 	for _, r := range runs {
-		if !Silent(r, pools, at) {
+		if preMergeRuns[r.ID] || !Silent(r, pools, at) {
 			continue
 		}
 		poolID := cmp.Or(r.PoolID, domain.ID("unknown"))

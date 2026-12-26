@@ -2,6 +2,7 @@ package webui_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -28,14 +29,24 @@ func TestInsightsEfficiencyRefreshAtMostPerMinuteLive(t *testing.T) {
 		t.Fatalf("cold load issued %d efficiency requests, want 1", got)
 	}
 
-	deadline := time.Now().Add(30 * time.Second)
+	const liveWindow = 30 * time.Second
+	const settle = 2500 * time.Millisecond
+	deadline := time.Now().Add(liveWindow)
 	for time.Now().Before(deadline) {
 		events <- struct{}{}
 		time.Sleep(3 * time.Second)
 	}
-	time.Sleep(2500 * time.Millisecond) // let the last debounced refresh settle
-	if got := efficiencyRequests.Load(); got != 1 {
-		t.Fatalf("live events over 30s issued %d efficiency requests in total, want 1 (cold load only)", got)
+	time.Sleep(settle)
+	// Use the browser's request start times so a pause on a loaded runner
+	// cannot count a refresh started after the observation window.
+	got := browser.EvalInt(t, fmt.Sprintf(`(() => {
+		const requests = performance.getEntriesByType("resource")
+			.filter(entry => new URL(entry.name).pathname === "/api/v1/views/efficiency");
+		const end = requests[0]?.startTime + %d;
+		return requests.filter(entry => entry.startTime <= end).length;
+	})()`, (liveWindow+settle).Milliseconds()))
+	if got != 1 {
+		t.Fatalf("efficiency requests started in the live window = %d, want 1 (cold load only)", got)
 	}
 	browser.AssertClean(t)
 }
