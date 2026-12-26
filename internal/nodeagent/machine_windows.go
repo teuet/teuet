@@ -1,6 +1,7 @@
 package nodeagent
 
 import (
+	"fmt"
 	"runtime"
 	"unsafe"
 
@@ -16,8 +17,10 @@ func hostMachine() Machine {
 		Total, Available, TotalPage, AvailablePage, TotalVirtual, AvailableVirtual, AvailableExtended uint64
 	}
 	status.Length = uint32(unsafe.Sizeof(status))
-	if ok, _, _ := memoryStatus.Call(uintptr(unsafe.Pointer(&status))); ok != 0 {
+	if ok, _, err := memoryStatus.Call(uintptr(unsafe.Pointer(&status))); ok != 0 {
 		m.MemoryTotal, m.MemoryAvailable = status.Total, status.Available
+	} else {
+		m.MemoryUnavailable = fmt.Sprintf("GlobalMemoryStatusEx: %v", err)
 	}
 	return m
 }

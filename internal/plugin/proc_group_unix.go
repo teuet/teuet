@@ -3,6 +3,7 @@
 package plugin
 
 import (
+	"os"
 	"os/exec"
 	"runtime"
 	"syscall"
@@ -33,4 +34,42 @@ func deprioritizeProcess(cmd *exec.Cmd) {
 	_ = syscall.Setpriority(syscall.PRIO_PGRP, cmd.Process.Pid, min(19, nice+10))
 }
 
-func startDetachedProcess(cmd *exec.Cmd) error { return cmd.Start() }
+type processGroup struct{ cmd *exec.Cmd }
+
+func platformCommand(env []string, name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	cmd.Env = env
+	configureDetachedProcess(cmd)
+	return cmd
+}
+
+func startDetachedProcess(cmd *exec.Cmd) (*processGroup, error) {
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	deprioritizeProcess(cmd)
+	return &processGroup{cmd}, nil
+}
+
+func (g *processGroup) pid() int        { return g.cmd.Process.Pid }
+func (g *processGroup) terminate() bool { return terminateProcessGroup(g.cmd) }
+func (g *processGroup) kill()           { killProcessGroup(g.cmd) }
+func (g *processGroup) abortExchange(stdin *os.File) {
+	g.kill()
+	_ = stdin.Close()
+}
+func (g *processGroup) wait() (int, error) {
+	err := g.cmd.Wait()
+	endLeft(g.cmd)
+	return g.cmd.ProcessState.ExitCode(), err
+}
+
+func commandOutput(text string) string { return text }
+
+// endLeft ends what the returned command of a run left. Without marks on this system it ends the
+// process group. A command without a mark belongs to no run, and what it started stays.
+func endLeft(cmd *exec.Cmd) {
+	if marks := marksIn(cmd.Env); len(marks) > 0 && !EndMarked(marks[len(marks)-1]) {
+		killProcessGroup(cmd)
+	}
+}

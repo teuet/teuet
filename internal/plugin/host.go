@@ -58,13 +58,14 @@ func (h *host) StartRuntime(ctx context.Context, command string, args ...string)
 		return nil, errors.New("runtime command is required")
 	}
 	cmd := detachedCommand("", append(MergeEnv(nil, nil), merge.CommandEnv(ctx)...), command, args...)
-	stdin, err := cmd.StdinPipe()
+	in, stdin, err := commandInput(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("runtime stdin pipe: %w", err)
 	}
 	stderr := &boundedBuffer{limit: 16 << 10}
 	cmd.Stderr = stderr
 	p, stdout, err := startWithOutput(cmd)
+	_ = in.Close()
 	if err != nil {
 		_ = stdin.Close()
 		return nil, fmt.Errorf("start runtime %q: %w", command, err)
@@ -312,14 +313,14 @@ func (r *hostRuntime) Closed() bool {
 // Pgid reports the adapter leader's own pid, which detachedCommand's Setpgid also makes
 // its process group ID. It is unknown once the process has exited.
 func (r *hostRuntime) Pgid() (int, bool) {
-	if r.process == nil || r.process.cmd == nil || r.process.cmd.Process == nil {
+	if r.process == nil {
 		return 0, false
 	}
 	select {
 	case <-r.process.done:
 		return 0, false
 	default:
-		return r.process.cmd.Process.Pid, true
+		return r.process.group.pid(), true
 	}
 }
 
@@ -335,7 +336,7 @@ func (r *hostRuntime) shutdown(force bool) {
 			}
 		}
 		if force {
-			killProcessGroup(r.process.cmd)
+			r.process.group.kill()
 		}
 		_ = r.stdout.Close()
 		<-r.process.done

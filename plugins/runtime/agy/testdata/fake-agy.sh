@@ -24,6 +24,7 @@ fi
 if [ "$1" = "--help" ]; then
   help='Usage: agy [OPTIONS]
   --output-format <FORMAT>
+  --input-format <FORMAT>
   --model <MODEL>
   --mode <MODE>
   --dangerously-skip-permissions
@@ -42,7 +43,7 @@ if [ -n "$FAKE_AGY_ARGV" ]; then
   printf '%s\000' "$@" > "$FAKE_AGY_ARGV"
 fi
 if [ -n "$FAKE_AGY_ENV" ]; then
-  printf '%s\n%s\n' "$(pwd -P)" "$GIT_TERMINAL_PROMPT" > "$FAKE_AGY_ENV"
+  printf '%s\n%s\n' "$(pwd -W 2>/dev/null || pwd -P)" "$GIT_TERMINAL_PROMPT" > "$FAKE_AGY_ENV"
 fi
 
 conversation=2ea6424d-1dcc-4c03-b4cf-65de909869c0

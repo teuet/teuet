@@ -115,7 +115,11 @@ case "$FAKE_GROK_SCENARIO" in
   hang)
     sleep 30 &
     if [ -n "$FAKE_GROK_CHILD_PID" ]; then
-      printf '%s' "$!" > "$FAKE_GROK_CHILD_PID"
+      if [ -r "/proc/$!/winpid" ]; then
+        cat "/proc/$!/winpid" > "$FAKE_GROK_CHILD_PID"
+      else
+        printf '%s' "$!" > "$FAKE_GROK_CHILD_PID"
+      fi
     fi
     wait
     ;;

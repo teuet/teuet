@@ -255,6 +255,7 @@ func handleRuntimeRequest(ctx context.Context, req wireRequest, handler RuntimeH
 		if req.Probe == nil {
 			return send(wireResponse{ID: req.ID, Type: "probe_result", Error: "missing probe payload"})
 		}
+		req.Probe.Env = canonicalEnv(req.Probe.Env)
 		resp, err := handler.Probe(ctx, *req.Probe)
 		if err != nil {
 			return send(wireResponse{ID: req.ID, Type: "probe_result", Error: err.Error()})
@@ -268,6 +269,7 @@ func handleRuntimeRequest(ctx context.Context, req wireRequest, handler RuntimeH
 		if !ok {
 			return send(wireResponse{ID: req.ID, Type: "login_result", Error: "login not supported"})
 		}
+		req.Login.Env = canonicalEnv(req.Login.Env)
 		resp, err := lh.Login(ctx, *req.Login)
 		if err != nil {
 			return send(wireResponse{ID: req.ID, Type: "login_result", Error: err.Error()})
@@ -277,6 +279,7 @@ func handleRuntimeRequest(ctx context.Context, req wireRequest, handler RuntimeH
 		if req.Start == nil {
 			return sendDone(req.ID, fmt.Errorf("missing %s payload", req.Op), send)
 		}
+		req.Start.Env = canonicalEnv(req.Start.Env)
 		run := handler.Start
 		if req.Op == "resume" {
 			if strings.TrimSpace(req.Start.SessionID) == "" {

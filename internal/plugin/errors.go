@@ -17,13 +17,19 @@ func MergeEnv(baseEnv []string, extra map[string]string) []string {
 	if baseEnv == nil {
 		baseEnv = os.Environ()
 	}
+	return mergeEnv(baseEnv, extra)
+}
+
+func mergeEnv(baseEnv []string, extra map[string]string) []string {
 	merged := make(map[string]string, len(baseEnv)+len(extra)+1)
 	for _, entry := range baseEnv {
 		if k, v, ok := strings.Cut(entry, "="); ok {
-			merged[k] = v
+			merged[envKey(k)] = v
 		}
 	}
-	maps.Copy(merged, extra)
+	for _, k := range slices.Sorted(maps.Keys(extra)) {
+		merged[envKey(k)] = extra[k]
+	}
 	merged["GIT_TERMINAL_PROMPT"] = "0"
 	out := make([]string, 0, len(merged))
 	for _, k := range slices.Sorted(maps.Keys(merged)) {

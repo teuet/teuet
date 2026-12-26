@@ -19,10 +19,11 @@ const (
 
 // Machine is a snapshot of host CPU and memory resources available to this process.
 type Machine struct {
-	Cores           int    // total machine cores
-	CPUSet          int    // cores this process may actually use; 0 falls back to Cores
-	MemoryTotal     uint64 // total RAM in bytes; 0 means unavailable
-	MemoryAvailable uint64 // currently available RAM in bytes
+	Cores             int    // total machine cores
+	CPUSet            int    // cores this process may actually use; 0 falls back to Cores
+	MemoryTotal       uint64 // total RAM in bytes; 0 means unavailable
+	MemoryAvailable   uint64 // currently available RAM in bytes
+	MemoryUnavailable string // reason when the platform could not read memory
 }
 
 // CurrentMachine reads the host. It is a variable so that tests do not depend on the host's load.
@@ -100,7 +101,11 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 	if in.Active+room < ceiling {
 		mode = "memory"
 	}
-	return RunCapacity{Allowed: true, More: room, Reason: fmt.Sprintf("%s (up to %d runs at once)", mode, in.Active+room)}
+	reason := fmt.Sprintf("%s (up to %d runs at once)", mode, in.Active+room)
+	if why := in.Machine.MemoryUnavailable; why != "" {
+		reason += ", memory unavailable: " + why
+	}
+	return RunCapacity{Allowed: true, More: room, Reason: reason}
 }
 
 // parseCPUList counts CPUs in a Linux kernel cpuset list such as "0-3,8-11,15".

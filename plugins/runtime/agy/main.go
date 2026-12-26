@@ -23,7 +23,7 @@ import (
 var (
 	requiredAgyFlags = []string{
 		"--output-format", "--model", "--mode", "--dangerously-skip-permissions",
-		"--add-dir", "-p", "--conversation",
+		"--add-dir", agyPromptFlag, "--conversation",
 	}
 	conversationID = regexp.MustCompile(`"conversation_id"\s*:\s*"([0-9a-f-]{36})"`)
 	shellSafePath  = regexp.MustCompile(`^[a-zA-Z0-9_./-]+$`)
@@ -259,7 +259,8 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 	var emitErr error
 	emitUsage := func() error { return totals.Emit(usage, emit) }
 
-	stderr, exitCode, err := plugin.StreamDetachedCommand(ctx, runtimecli.WorkDir(req), env, nil, func(raw []byte) error {
+	args, stdin := agyPrompt(args)
+	stderr, exitCode, err := plugin.StreamDetachedCommand(ctx, runtimecli.WorkDir(req), env, stdin, func(raw []byte) error {
 		if tokens, fileWrite := agyStepAccount(raw); tokens != nil {
 			stepTokens += *tokens
 			usage.Context = tokens
