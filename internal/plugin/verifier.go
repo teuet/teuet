@@ -550,13 +550,18 @@ func parseGoTestPackageDurations(outputs ...string) map[string]int64 {
 	return totals
 }
 
-// goTestSelectedNoTests reports whether a "go test" run's text output shows every reported
+// goTestSelectedNoTests reports whether plain or JSON "go test" output shows every reported
 // package selecting zero tests (each "ok" line carries the "[no tests to run]" marker), the
 // shape left by a -run filter that matches nothing anywhere, or a stale test name. A filter
 // that matches real tests in some packages and not others leaves at least one "ok" line
 // without the marker, so it is not treated as selecting no tests.
 func goTestSelectedNoTests(stdout string) bool {
 	lines := goTestResultLine.FindAllString(stdout, -1)
+	for event := range goTestEvents(stdout) {
+		if event.Action == "output" && event.Package != "" && event.Test == "" {
+			lines = append(lines, goTestResultLine.FindAllString(event.Output, -1)...)
+		}
+	}
 	if len(lines) == 0 {
 		return false
 	}
@@ -580,8 +585,13 @@ type probeCacheEntry struct {
 // probeCachePath locates a probe's cache entry: content-addressed on the delivery
 // tree and the exact command text, so two different commands or trees never collide.
 func probeCachePath(casRoot, tree, spec string) string {
+	key := tree + "\x00" + spec
+	if spec != domain.ScopedCheckSpec {
+		// Older command receipts could pass a JSON Go probe that selected no tests.
+		key = "probe-v2\x00" + key
+	}
 	// Use the receipt frame in the cache key so stale unframed receipts are recomputed.
-	_, digest := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, []byte(tree+"\x00"+spec))
+	_, digest := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, []byte(key))
 	return filepath.Join(casRoot, "probe-cache", string(digest))
 }
 
