@@ -375,7 +375,7 @@ func TestMergedCheckFailureGivesNextWriterTargetCommit(t *testing.T) {
 
 	t.Run("writer on another node", func(t *testing.T) {
 		bare := filepath.Join(t.TempDir(), "shared.git")
-		testGit(t, filepath.Dir(bare), "init", "--bare", bare)
+		testGit(t, filepath.Dir(bare), "init", "--bare", "--initial-branch=main", bare)
 
 		// Clone node-2's checkout BEFORE M1 is committed and pushed to bare so M1 is not
 		// present in node-2's object database when the rework starts.
