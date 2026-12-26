@@ -387,6 +387,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			comments = append(comments, historyComments.Entries[id].JudgedComment)
 		}
 		seen := dispatch.SeenByL3(d, rows, verdicts) != nil
+		commits, merges := probeCommits(rows)
 		return domain.DossierView{
 			Comments:        comments,
 			ContractVersion: domain.ReadContractVersion,
@@ -412,7 +413,8 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			ArtifactLinks:   domain.NonNilSlice(links),
 			ProbeResults:    domain.NonNilSlice(probes),
 			CurrentProbes:   domain.NonNilSlice(current),
-			ProbeCommits:    probeCommits(rows),
+			ProbeCommits:    commits,
+			ProbeMerges:     merges,
 			Verdicts:        domain.NonNilSlice(verdicts),
 			Risk:            domain.DeriveRisk(d, hasIrreversibleEffect(sideEffects)),
 			SideEffects:     domain.NonNilSlice(sideEffects),

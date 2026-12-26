@@ -90,13 +90,13 @@ type ProbeEvidence struct {
 	// reused instead of re-running the command, keyed by (tree, command) (SPEC §4,
 	// requirement 2: verification that scales). Empty means the command ran.
 	ReusedFrom domain.Hash `json:",omitempty"`
-	// TestedCommit is the commit the check ran on when the node chose it instead of the
-	// merged commit: the head of main for a repeated post-merge check (SPEC §4.5), or the
+	// TestedCommit is the commit a repeated post-merge check ran on (SPEC §4.5), or the
 	// delivery replayed on that head for a held merge (SPEC §9.10).
-	TestedCommit     string           `json:",omitempty"`
-	ScopedBase       string           `json:",omitempty"`
-	DurationMs       *int64           `json:"duration_ms,omitempty"`
-	PackageDurations map[string]int64 `json:"package_durations,omitempty"`
+	TestedCommit     string             `json:",omitempty"`
+	Merge            *domain.ProbeMerge `json:",omitempty"`
+	ScopedBase       string             `json:",omitempty"`
+	DurationMs       *int64             `json:"duration_ms,omitempty"`
+	PackageDurations map[string]int64   `json:"package_durations,omitempty"`
 }
 
 // ReviewDisposition records the final decision on the delivery pinned by a reviewer lease.

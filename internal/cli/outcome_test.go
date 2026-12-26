@@ -49,3 +49,29 @@ func TestDossierShowsEachRepository(t *testing.T) {
 		}
 	}
 }
+
+func TestDossierShowsRepeatedCheckCommits(t *testing.T) {
+	mergeCommit := strings.Repeat("a", 40)
+	branchHead := strings.Repeat("b", 40)
+	view := domain.DossierView{
+		ProbeResults: []domain.ProbeResult{
+			{ID: "first", CheckID: "check-1", Result: domain.VerificationPass},
+			{ID: "second", CheckID: "check-2", Result: domain.VerificationFail},
+		},
+		ProbeCommits: map[domain.ID]string{"first": branchHead, "second": mergeCommit},
+		ProbeMerges: map[domain.ID]domain.ProbeMerge{
+			"first":  {Commit: mergeCommit, BranchHead: branchHead},
+			"second": {Commit: mergeCommit, BranchHead: branchHead},
+		},
+	}
+	got := formatDossierView(encodeDossier(view), time.Unix(0, 0))
+	for _, want := range []string{
+		"tested=" + shortHash(domain.Hash(branchHead)) + "  merge=" + shortHash(domain.Hash(mergeCommit)) + "\n",
+		"tested=" + shortHash(domain.Hash(mergeCommit)) + "  merge=" + shortHash(domain.Hash(mergeCommit)) +
+			"  branch head " + shortHash(domain.Hash(branchHead)) + " no longer contains the merge",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("view lacks %q:\n%s", want, got)
+		}
+	}
+}

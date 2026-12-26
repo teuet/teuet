@@ -414,7 +414,8 @@ func (c command) probesPassedSince(d domain.Dossier, since time.Time, merged boo
 	if err != nil {
 		return false, err
 	}
-	commits, fresh := probeCommits(rows), map[domain.ID]bool{}
+	commits, _ := probeCommits(rows)
+	fresh := map[domain.ID]bool{}
 	for _, run := range runs {
 		fresh[run.ID] = run.LeasedAt != nil && run.LeasedAt.After(since)
 	}

@@ -134,15 +134,25 @@ func auditTestedCommit(row domain.AuditRow) string {
 	return ""
 }
 
-// probeCommits maps each probe result to the commit it was tested on, where one was recorded.
-func probeCommits(rows []domain.AuditRow) map[domain.ID]string {
-	out := map[domain.ID]string{}
+// probeCommits extracts the recorded checkout and merge evidence of each probe.
+func probeCommits(rows []domain.AuditRow) (map[domain.ID]string, map[domain.ID]domain.ProbeMerge) {
+	commits := map[domain.ID]string{}
+	merges := map[domain.ID]domain.ProbeMerge{}
 	for _, row := range rows {
-		if oid := auditTestedCommit(row); oid != "" && row.Kind == domain.EventProbeRecorded {
-			out[row.EntityID] = oid
+		if row.Kind != domain.EventProbeRecorded {
+			continue
+		}
+		if oid := auditTestedCommit(row); oid != "" {
+			commits[row.EntityID] = oid
+		}
+		for _, change := range row.Detail.Changes {
+			var m domain.ProbeMerge
+			if change.Field == domain.ProbeMergeField && json.Unmarshal(change.After, &m) == nil {
+				merges[row.EntityID] = m
+			}
 		}
 	}
-	return out
+	return commits, merges
 }
 
 func compareProbeRecency(a, b domain.ProbeResult) int {

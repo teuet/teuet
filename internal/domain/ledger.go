@@ -566,9 +566,17 @@ const RepoPackagesBrokenOnBaseField = "repo_packages_broken_on_base"
 // MaxPackagesBrokenOnBase bounds the packages of one receipt.
 const MaxPackagesBrokenOnBase = 20
 
-// TestedCommitField names the audit change that records the commit a probe result was run on
-// when that is not the merged commit of the item (SPEC §4.5).
+// TestedCommitField names the audit change that records the commit a probe ran on.
 const TestedCommitField = "tested_commit"
+
+// ProbeMergeField records the branch and merge evidence of a repeated post-merge check.
+const ProbeMergeField = "probe_merge"
+
+// ProbeMerge names the merge and the branch head seen when its check was repeated.
+type ProbeMerge struct {
+	Commit     string `json:"commit"`
+	BranchHead string `json:"branch_head"`
+}
 
 // ProbeFailureField names the audit change that records what failed in a failed check, from its
 // evidence. The briefs of whoever decides about the check carry it (SPEC §4.1, §4.2).

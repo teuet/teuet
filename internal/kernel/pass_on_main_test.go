@@ -27,7 +27,6 @@ func (ff *fleetFixture) regressionAsks(d domain.Dossier, checkID domain.ID, stat
 // real scheduler, after copying the Ask as n still-open Asks (later regressions of the same check open such Asks).
 func (ff *fleetFixture) requestRerun(ask domain.Ask, n int) {
 	ff.t.Helper()
-	ff.useScheduler()
 	for i := range n {
 		sibling := ask
 		sibling.ID += domain.ID("-again-" + strconv.Itoa(i))
@@ -49,11 +48,25 @@ func (ff *fleetFixture) useScheduler() {
 	}))(ff.t)
 }
 
-// postMergeResults records one published verifier run that reports its result for each check,
-// ids, tested on tested when it is not empty.
-func (ff *fleetFixture) postMergeResults(commit domain.Artifact, tested string, results map[domain.ID]domain.VerificationResult) {
+// postMergeResults leases a published verifier and records the supplied results.
+func (ff *fleetFixture) postMergeResults(commit domain.Artifact, tested, head string, results map[domain.ID]domain.VerificationResult) {
 	ff.t.Helper()
-	lease := ff.leasePublishedVerifier(strings.Repeat("a", 40))
+	lease := unwrap(ff.svc.PullLease(ff.t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(ff.t)
+	equal(ff.t, "post-merge run role", lease.Run.Role, domain.RunVerifier)
+	var brief struct {
+		MainHead  bool                 `json:"main_head"`
+		BaseRef   string               `json:"base_ref"`
+		Published map[domain.ID]string `json:"published"`
+	}
+	check(ff.t, json.Unmarshal([]byte(lease.Brief), &brief))
+	merged := brief.Published["repo-1"]
+	equal(ff.t, "merge pinned in verifier brief", merged, strings.Repeat("a", 40))
+	equal(ff.t, "only a repeat follows the branch", brief.MainHead, tested != "")
+	var probeMerge *domain.ProbeMerge
+	if brief.MainHead {
+		equal(ff.t, "branch named in retry brief", brief.BaseRef, "refs/heads/main")
+		probeMerge = &domain.ProbeMerge{Commit: merged, BranchHead: head}
+	}
 	evidence := artifact(domain.ArtifactLog, "post-merge-result-"+string(lease.Run.ID))
 	receipt := RunReceipt{
 		RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -61,7 +74,7 @@ func (ff *fleetFixture) postMergeResults(commit domain.Artifact, tested string, 
 	}
 	for id, result := range results {
 		receipt.Probes = append(receipt.Probes, ProbeEvidence{
-			DeliverySHA256: commit.SHA256, CheckID: id, EvidenceSHA256: evidence.SHA256, Result: result, TestedCommit: tested,
+			DeliverySHA256: commit.SHA256, CheckID: id, EvidenceSHA256: evidence.SHA256, Result: result, TestedCommit: tested, Merge: probeMerge,
 		})
 	}
 	unwrap(ff.svc.RecordReceipt(ff.t.Context(), ff.nodeAct, receipt))(ff.t)
@@ -74,15 +87,27 @@ func TestPassOnMainConfirmsAndClosesAsks(t *testing.T) {
 	mainHead := strings.Repeat("b", 40)
 	fail, pass := domain.VerificationFail, domain.VerificationPass
 
+	t.Run("the automatic retry confirms", func(t *testing.T) {
+		ff, d, commit := postMergeFixture(t)
+		ff.useScheduler()
+		ff.postMergeResults(commit, "", "", map[domain.ID]domain.VerificationResult{"probe-1": fail})
+		ff.postMergeResults(commit, mainHead, mainHead, map[domain.ID]domain.VerificationResult{"probe-1": pass})
+		equal(t, "the pass confirms the item", ff.dossier(d.ID).State, domain.DossierConfirmed)
+	})
+
 	t.Run("confirms and closes both Asks", func(t *testing.T) {
 		ff, d, commit := postMergeFixture(t)
-		for range 2 {
-			ff.postMergeResults(commit, "", map[domain.ID]domain.VerificationResult{"probe-1": fail})
-		}
-		ff.requestRerun(ff.regressionAsks(d, "probe-1", domain.AskOpen)[0], 2)
+		ff.useScheduler()
+		check(t, ff.svc.SwitchL2(t.Context(), owner, d.ID, false, domain.Setting{Reason: "owner handles the regression"}))
+		failed := map[domain.ID]domain.VerificationResult{"probe-1": fail}
+		ff.postMergeResults(commit, "", "", failed)
+		ff.postMergeResults(commit, strings.Repeat("a", 40), mainHead, failed)
+		asks := ff.regressionAsks(d, "probe-1", domain.AskOpen)
+		equal(t, "the owner gets a regression Ask", len(asks), 1)
+		ff.requestRerun(asks[0], 2)
 		equal(t, "two open Asks for the check", len(ff.regressionAsks(d, "probe-1", domain.AskOpen)), 2)
 
-		ff.postMergeResults(commit, mainHead, map[domain.ID]domain.VerificationResult{"probe-1": pass})
+		ff.postMergeResults(commit, mainHead, mainHead, map[domain.ID]domain.VerificationResult{"probe-1": pass})
 
 		equal(t, "no open Ask is left", len(ff.regressionAsks(d, "probe-1", domain.AskOpen)), 0)
 		withdrawn := ff.regressionAsks(d, "probe-1", domain.AskWithdrawn)
@@ -99,8 +124,7 @@ func TestPassOnMainConfirmsAndClosesAsks(t *testing.T) {
 		}))(t)
 		var onProbe, onConfirm int
 		for _, row := range rows {
-			if got := auditTestedCommit(row); got != "" {
-				equal(t, "recorded commit", got, mainHead)
+			if auditTestedCommit(row) == mainHead {
 				if row.Kind == domain.EventProbeRecorded {
 					onProbe++
 				} else {
@@ -112,21 +136,26 @@ func TestPassOnMainConfirmsAndClosesAsks(t *testing.T) {
 		equal(t, "the confirmation evidence names the commit", onConfirm, 1)
 
 		view := unwrap(ff.svc.DossierView(t.Context(), d.ID))(t)
-		raw, _ := json.Marshal(view.ProbeCommits)
-		if !strings.Contains(string(raw), mainHead) {
-			t.Fatalf("dossier view probe commits = %s, want %s", raw, mainHead)
-		}
+		passID := view.CurrentProbes[0].ID
+		equal(t, "view shows tested commit", view.ProbeCommits[passID], mainHead)
+		equal(t, "view shows merge and branch head", view.ProbeMerges[passID], domain.ProbeMerge{
+			Commit: strings.Repeat("a", 40), BranchHead: mainHead,
+		})
 	})
 
 	t.Run("a check that still fails keeps its Ask", func(t *testing.T) {
 		ff, d, commit := postMergeFixtureChecks(t, "probe-1", "probe-2")
 		both := map[domain.ID]domain.VerificationResult{"probe-1": fail, "probe-2": fail}
-		ff.postMergeResults(commit, "", both)
-		ff.postMergeResults(commit, "", both)
-		ff.requestRerun(ff.regressionAsks(d, "probe-1", domain.AskOpen)[0], 1)
+		ff.useScheduler()
+		check(t, ff.svc.SwitchL2(t.Context(), owner, d.ID, false, domain.Setting{Reason: "owner handles the regression"}))
+		ff.postMergeResults(commit, "", "", both)
+		ff.postMergeResults(commit, mainHead, mainHead, both)
+		asks := ff.regressionAsks(d, "probe-1", domain.AskOpen)
+		equal(t, "the owner gets a regression Ask", len(asks), 1)
+		ff.requestRerun(asks[0], 1)
 		equal(t, "probe-1 has an Ask", len(ff.regressionAsks(d, "probe-1", domain.AskOpen)), 1)
 
-		ff.postMergeResults(commit, mainHead, map[domain.ID]domain.VerificationResult{"probe-1": pass, "probe-2": fail})
+		ff.postMergeResults(commit, mainHead, mainHead, map[domain.ID]domain.VerificationResult{"probe-1": pass, "probe-2": fail})
 
 		equal(t, "the passing check's Ask is closed", len(ff.regressionAsks(d, "probe-1", domain.AskOpen)), 0)
 		equal(t, "the failing check keeps its Asks", len(ff.regressionAsks(d, "probe-2", domain.AskOpen)) > 0, true)

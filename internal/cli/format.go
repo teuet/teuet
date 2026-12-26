@@ -585,6 +585,12 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 			p.CheckID, p.Result, shortHash(p.DeliverySHA256), shortHash(p.EvidenceSHA256))
 		if oid := view.ProbeCommits[p.ID]; oid != "" {
 			fmt.Fprintf(&b, "  tested=%s", shortHash(domain.Hash(oid)))
+			if m, ok := view.ProbeMerges[p.ID]; ok {
+				fmt.Fprintf(&b, "  merge=%s", shortHash(domain.Hash(m.Commit)))
+				if oid != m.BranchHead {
+					fmt.Fprintf(&b, "  branch head %s no longer contains the merge", shortHash(domain.Hash(m.BranchHead)))
+				}
+			}
 		}
 		b.WriteByte('\n')
 	})

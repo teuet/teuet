@@ -599,6 +599,10 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 		if p.TestedCommit != "" && !domain.ValidOID(p.TestedCommit) {
 			return invalid("probe tested commit is not a commit ID")
 		}
+		if m := p.Merge; m != nil && (!domain.ValidOID(m.Commit) || !domain.ValidOID(m.BranchHead) ||
+			(p.TestedCommit != m.Commit && p.TestedCommit != m.BranchHead)) {
+			return invalid("probe merge or branch head does not match the tested commit")
+		}
 		if p.ScopedBase != "" && (p.CheckID != domain.ScopedCheckID || !domain.ValidOID(p.ScopedBase)) {
 			return invalid("probe scoped base is not valid for the check")
 		}
@@ -688,6 +692,10 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			// Like reused_from, the commit is a diagnostic of this result, kept on its audit event.
 			raw, _ := json.Marshal(input.TestedCommit)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TestedCommitField, After: raw})
+		}
+		if input.Merge != nil {
+			raw, _ := json.Marshal(input.Merge)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ProbeMergeField, After: raw})
 		}
 		if input.ScopedBase != "" {
 			raw, _ := json.Marshal(input.ScopedBase)

@@ -2768,6 +2768,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	})
 
 	var baseOID, protectedTipOID, testedCommit, checkedOut, unavailable string
+	var probeMerge *domain.ProbeMerge
 	baseTips := map[domain.ID]string{} // the protected branch of each repository of an unmerged delivery over several
 	worktreePath := cmp.Or(payload.Worktree, run.WorktreePath)
 	commits := payload.Published
@@ -2787,7 +2788,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	}
 	if batchSuite {
 		var err error
-		if worktreePath, testedCommit, err = a.checkoutMainContaining(ctx, payload, "", claims, roots, sharedTargets, root); err != nil {
+		if worktreePath, testedCommit, _, err = a.checkoutVerifyBranch(ctx, payload, "", claims, roots, sharedTargets, root); err != nil {
 			return environmentFailure("check out the branch for the batch suite: %v", err)
 		}
 	} else if payload.BundleSHA256 != "" {
@@ -2799,15 +2800,20 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		}
 		worktreePath = root
 	} else if payload.MainHead && len(commits) == 1 {
-		// A head that cannot be resolved, or that does not contain the merged commit, proves
-		// nothing about the item: the checks report inconclusive without running. A fetch failure
-		// is an environment failure, never an old state.
-		var err error
-		if worktreePath, testedCommit, err = a.checkoutMainContaining(ctx, payload, commits[payload.RepoID], claims, roots, sharedTargets, root); err != nil {
+		merged := commits[payload.RepoID]
+		if !domain.ValidOID(merged) {
+			unavailable = "the merged commit is unknown"
+		} else {
+			path, oid, head, err := a.checkoutVerifyBranch(ctx, payload, merged, claims, roots, sharedTargets, root)
 			if errors.Is(err, merge.ErrEnvironment) {
 				return environmentFailure("%v", err)
 			}
-			unavailable = err.Error()
+			if err != nil {
+				unavailable = err.Error()
+			} else {
+				worktreePath, testedCommit = path, oid
+				probeMerge = &domain.ProbeMerge{Commit: merged, BranchHead: head}
+			}
 		}
 	} else if len(commits) > 1 {
 		for _, id := range slices.Sorted(maps.Keys(commits)) {
@@ -3015,6 +3021,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			Result:           res.Result,
 			ReusedFrom:       res.ReusedFrom,
 			TestedCommit:     testedCommit,
+			Merge:            probeMerge,
 			DurationMs:       res.DurationMs,
 			PackageDurations: res.PackageDurations,
 		})
@@ -3084,46 +3091,43 @@ func brokenPackages(packages []string, limit int) []string {
 	return packages[:min(len(packages), limit)]
 }
 
-// checkoutMainContaining clones the repository of the brief into a scratch directory under root,
-// detached at the head of its base ref, or main, and returns the checkout's path and that head.
-// With MainHead it requires merged to be an ancestor of the head.
-func (a *agent) checkoutMainContaining(ctx context.Context, payload verifyBriefPayload, merged string, claims []domain.PathClaim, roots map[domain.ID]string, sharedTargets map[domain.ID]string, root string) (string, string, error) {
+// checkoutVerifyBranch checks out the target branch head in a scratch clone. For a retry,
+// it checks out merged if the head no longer contains it.
+func (a *agent) checkoutVerifyBranch(ctx context.Context, payload verifyBriefPayload, merged string, claims []domain.PathClaim, roots map[domain.ID]string, sharedTargets map[domain.ID]string, root string) (path, checked, head string, err error) {
 	repoID, repoRoot := payload.RepoID, roots[payload.RepoID]
 	if repoID == "" {
 		repoID, repoRoot = resolveRepo(roots, claims, nil)
 	}
 	if repoRoot == "" {
-		return "", "", fmt.Errorf("repository %q is not configured on node %s", repoID, a.cfg.NodeID)
+		return "", "", "", fmt.Errorf("repository %q is not configured on node %s", repoID, a.cfg.NodeID)
 	}
 	ref := cmp.Or(payload.BaseRef, "refs/heads/main")
-	checkPublished := ""
-	if payload.MainHead {
-		checkPublished = merged
-	}
-	oid, err := fetchSharedForVerify(ctx, repoID, repoRoot, sharedTargets, ref, checkPublished)
+	head, err = fetchSharedForVerify(ctx, repoID, repoRoot, sharedTargets, ref, "")
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	if oid == "" {
+	if head == "" {
 		out, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 		if err != nil {
-			return "", "", fmt.Errorf("resolve %s: %w", ref, err)
+			return "", "", "", fmt.Errorf("resolve %s: %w", ref, err)
 		}
-		oid = strings.TrimSpace(out)
-		if payload.MainHead {
-			if !domain.ValidOID(merged) {
-				return "", "", errors.New("the merged commit is unknown")
+		head = strings.TrimSpace(out)
+	}
+	checked = head
+	if merged != "" {
+		if _, err := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", merged, head); err != nil {
+			exit, ok := errors.AsType[*exec.ExitError](err)
+			if !ok || exit.ExitCode() != 1 {
+				return "", "", "", fmt.Errorf("check whether %s contains merge %s: %w", head, merged, err)
 			}
-			if _, err := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", merged, oid); err != nil {
-				return "", "", fmt.Errorf("merged commit %s is not an ancestor of %s", merged, oid)
-			}
+			checked = merged
 		}
 	}
-	path := filepath.Join(root, "main")
-	if err := checkoutPublished(ctx, repoRoot, path, oid); err != nil {
-		return "", "", err
+	path = filepath.Join(root, "main")
+	if err := checkoutPublished(ctx, repoRoot, path, checked); err != nil {
+		return "", "", "", err
 	}
-	return path, oid, nil
+	return path, checked, head, nil
 }
 
 // fetchSharedForVerify fetches a repository's shared Git branch (when sharedTargets names one)
