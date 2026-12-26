@@ -958,6 +958,8 @@ The supervisor's lease, session and journal stand in §7.8.
 
 The server and hosted supervisor do not run on Windows, and Windows 10 is unsupported.
 
+**Windows node trial.** On Linux or WSL, run `scripts/windows-trial-server.sh` and keep it running while you run the printed PowerShell command on Windows 11 with Git for Windows. The trial uses a disposable project and node home, reports each step, and removes its files unless you pass `-Keep`. Pass `-Codex` to add a round with the signed-in Codex CLI 0.180.0. The Windows CI job runs `scripts/windows-trial.ps1 -Local`, which reports which connected steps it skips.
+
 **Node service.** `teuet node service install|uninstall|status [--host-l3]` manages a per-user service that runs `teuet node run` for the joined profile: a systemd `--user` unit on Linux and WSL, a LaunchAgent on macOS. Native Windows node service is not yet supported. It records the resolved home and the PATH at install time. `--host-l3` is a second, independent service. The stop signal goes to the node process only, and the stop limit of 80 minutes exceeds the drain limit (§8.1). Install rewrites and restarts; both commands are idempotent. Elsewhere than on Windows `status` prints the service name, its state and the command to follow its logs.
 
 ### 8.4 Orphan reclaim

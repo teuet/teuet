@@ -71,3 +71,7 @@ jobs:
             exit 1
           }
           'Windows node build and tests passed.' >> $env:GITHUB_STEP_SUMMARY
+      - name: Run the local Windows node trial
+        continue-on-error: ${{ env.WINDOWS_NODE_TESTS_REQUIRED != 'true' }}
+        shell: pwsh
+        run: ./scripts/windows-trial.ps1 -Local
