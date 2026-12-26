@@ -101,7 +101,9 @@ func renderTaskWorker(spec serviceSpec, shell string) []byte {
 }
 
 func renderWindowsTask(spec serviceSpec, sid, script, wscript string) string {
-	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+	// PowerShell decodes the file as UTF-8 before passing it to RegisterTask as
+	// a UTF-16 COM string. Leave the encoding unspecified across that boundary.
+	return fmt.Sprintf(`<?xml version="1.0"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>%s</Description></RegistrationInfo>
   <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>%s</UserId></LogonTrigger></Triggers>
