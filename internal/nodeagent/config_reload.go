@@ -188,7 +188,7 @@ func (a *agent) initConfigWatch() {
 		a.lastConfigBytes = data
 		a.lastConfigExists = true
 		if start, err := ParseNodeConfig(data); err == nil {
-			a.startConfig, _ = start.ForProcess(a.cfg.HostL3 != nil)
+			a.startConfig, _ = a.processConfig(start)
 		}
 	}
 }
@@ -248,12 +248,22 @@ func (a *agent) readConfig() ([]byte, NodeConfig, error) {
 	}
 	next, err := ParseNodeConfig(data)
 	if err == nil {
-		next, err = next.ForProcess(a.cfg.HostL3 != nil)
+		next, err = a.processConfig(next)
 	}
 	if err == nil {
 		err = a.startConfig.needsRestart(next)
 	}
 	return data, next, err
+}
+
+func (a *agent) processConfig(cfg NodeConfig) (NodeConfig, error) {
+	if a.cfg.HostL3 != nil && !a.hostOnly() {
+		if cfg.HostL3 == nil {
+			return NodeConfig{}, fmt.Errorf("%s declares no host_l3", NodeConfigName)
+		}
+		return cfg, nil
+	}
+	return cfg.ForProcess(a.hostOnly())
 }
 
 // applyRunLimits applies the limits on new runs. Lowering one lets running work finish.

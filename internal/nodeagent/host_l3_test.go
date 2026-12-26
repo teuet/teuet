@@ -1054,7 +1054,13 @@ func TestHostedLeaseLossStopsOwnSession(t *testing.T) {
 			if beat(context.DeadlineExceeded) == nil || !h.alive() || beat(nil) == nil {
 				t.Fatal("transient error interrupted hosting")
 			}
-			if beat(loss) != nil || beat(loss) != nil || beat(nil) != nil || client.hostRequests != 4 {
+			client.hostL3Err = loss
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if err := a.Run(ctx, ctx); !errors.Is(err, loss) {
+				t.Fatalf("host run returned %v after losing its lease, want %v", err, loss)
+			}
+			if last := client.heartbeats[len(client.heartbeats)-1]; last.HostedL3 != nil || last.Draining || client.hostRequests != 4 {
 				t.Fatal("continued reporting or requesting a lost lease")
 			}
 			if strings.Count(log.String(), loss.Error()) != 1 {
@@ -1782,4 +1788,37 @@ func waitFor(t *testing.T, want string, cond func() bool) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+func TestCombinedNodeKeepsWorkingAfterHostedLeaseLoss(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
+	client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}, hbCh: make(chan struct{}, 1)}
+	cfg := Config{NodeID: "node", StateDir: t.TempDir(), Stderr: new(bytes.Buffer),
+		HeartbeatInterval: time.Millisecond, PollInterval: time.Millisecond, NodeConfig: NodeConfig{
+			HostL3: &HostL3Spec{Member: "alice", Runtime: "alpha"}, Runtimes: []RuntimeSpec{{Name: "worker"}}, Concurrency: 1,
+		}}
+	a := New(cfg, client, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
+	a.runtimes["worker"] = &fakeRuntime{}
+	a.hostL3.brief, a.hostL3.journal = nil, nil
+	a.hostL3.launchOverride = func(context.Context, string) error { return nil }
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(a.sendHeartbeat(t.Context()))
+	client.hostL3Err = kernel.ErrStaleEpoch
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx, t.Context()) }()
+	waitUntil(t, "worker heartbeat and polls after hosting stopped", func() bool {
+		beat := client.lastHeartbeat()
+		return beat.HostedL3 == nil && strings.Contains(beat.ConfigError, "hosting stopped: stale lease epoch") &&
+			slices.Contains(beat.Runtimes, "worker") && client.pullCount.Load() > 0
+	})
+	stop()
+	check(<-done)
 }

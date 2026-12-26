@@ -889,9 +889,15 @@ func (c command) hostHeartbeat(req HeartbeatRequest, owner domain.ID) (int64, er
 		return 0, c.tx.RecordHostInstance(c.ctx, hb)
 	}
 
-	// A lost binding cannot be restored by registering the old instance again.
-	if lease.NodeID == req.NodeID && lease.Instance != "" && c.at.Before(lease.ExpiresAt) &&
-		(req.Draining || lease.Instance != req.Instance || !c.hostLive(hb, req.Instance)) {
+	// A registration cannot revoke a grant. Only the bound instance can
+	// release its grant on an orderly drain.
+	if !req.Draining && lease.NodeID == req.NodeID && lease.Instance != "" && c.at.Before(lease.ExpiresAt) {
+		if lease.Instance != req.Instance {
+			return 0, ErrHostL3LeaseHeld
+		}
+		return lease.Epoch, nil
+	}
+	if req.Draining && lease.NodeID == req.NodeID && lease.Instance == req.Instance {
 		lease, err = c.saveL3(lease, domain.HostedL3Lease{
 			MemberID: owner, Mode: lease.Mode, Runtime: lease.Runtime, Epoch: lease.Epoch + 1,
 		})

@@ -653,11 +653,8 @@ const (
 	// L3AbsentAfter while that member has an open P0/P1 Ask addressed to them: their L3 is not
 	// picking up work (SPEC §5.1, §7.6).
 	AlertL3Absent AlertKind = "l3_absent"
-	// AlertNodeLost fires when a node has sat node.lost (no heartbeat) for more than
-	// NodeLostGrace without its last heartbeat reporting it draining: a drained node's own
-	// final heartbeat marks the reason "drained" and this never fires for it, so a rolling
-	// restart (drain -> exit -> new instance) never pages (SPEC §5.1, §8.3, §9.3). Resolves
-	// on node.recovered.
+	// AlertNodeLost fires after NodeLostGrace when a node goes quiet without draining
+	// or its hosted supervisor's grant expires without being released.
 	AlertNodeLost AlertKind = "node_lost"
 	// AlertNodeFlapping fires when a node has gone node.lost three or more times within
 	// NodeFlappingWindow: repeated short-lived loss/recovery cycles, not one grace-period

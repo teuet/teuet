@@ -270,6 +270,32 @@ func lockNodeWorker(home string, node domain.ID, foreground bool) (*os.File, err
 	return lockFile(filepath.Join(home, "worker-"+sanitizeFileToken(string(node))+".lock"), foreground)
 }
 
+func lockNodeHost(home string, member domain.ID) (*os.File, error) {
+	path := filepath.Join(home, "host-l3-"+string(domain.SHA256Hex([]byte(member)))+".lock")
+	lock, err := acquireFileLock(path)
+	if errors.Is(err, errWriterActive) {
+		// The PID is stored beyond the first byte, which Windows locks.
+		file, readErr := openPrivate(path, os.O_RDONLY)
+		if readErr == nil {
+			var pid [20]byte
+			_, readErr = file.ReadAt(pid[:], 1)
+			file.Close()
+			if readErr == nil {
+				return nil, fmt.Errorf("the supervisor for %s is already hosted by teuet process PID %s", member, strings.TrimSpace(string(pid[:])))
+			}
+		}
+		return nil, fmt.Errorf("another teuet process is starting the supervisor for %s", member)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err := lock.WriteAt(fmt.Appendf(nil, "%20d", os.Getpid()), 1); err != nil {
+		lock.Close()
+		return nil, fmt.Errorf("record supervisor host PID: %w", err)
+	}
+	return lock, nil
+}
+
 func runNodeWithDrain(ctx context.Context, home string, run func(context.Context, context.Context) error) error {
 	claimCtx, runCtx, stop, err := nodeDrainContexts(ctx, home)
 	if err != nil {
@@ -299,7 +325,13 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 			nodeagent.CleanupUpgrade(exe)
 		}
 	}
-	if cfg.foreground == nil && !cfg.Hosting {
+	if cfg.Hosting {
+		lock, err := lockNodeHost(home, cfg.HostL3.Member)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+	} else if cfg.foreground == nil {
 		lock, err := lockNodeWorker(home, cfg.NodeID, false)
 		if errors.Is(err, errWriterActive) {
 			return errors.New("this machine is already serving work through teuet do")

@@ -171,6 +171,8 @@ func TestL3MemberSwitchFence(t *testing.T) {
 	journal := kernel.L3JournalRequest{Content: "initial", ExpectedVersion: new(0)}
 	f.call("alice", old, "l3/journal", journal, "")
 	journal.Content, journal.ExpectedVersion = "stale", new(1)
+	drain := kernel.HeartbeatRequest{NodeID: a.NodeID, Instance: a.Instance, Draining: true}
+	require(f.svc.Heartbeat(ctx, domain.Principal{ID: a.NodeID, Kind: domain.PrincipalNode}, drain))(t)
 	beat(a.NodeID, "replacement")
 	f.pull(a, kernel.ErrStaleEpoch)
 	f.call("alice", old, "l3/journal", journal, "stale_epoch")
@@ -446,10 +448,13 @@ func TestHostRegistrationRacesSelection(t *testing.T) {
 	if register("empty", "") != 0 || f.pull(host, nil) != host.Epoch {
 		t.Fatal("late registration interrupted the selected host")
 	}
-	if register("replacement", host.Runtime) != host.Epoch+1 {
-		t.Fatal("selected replacement did not fence the previous grant")
+	_, err := f.svc.Heartbeat(t.Context(), node, kernel.HeartbeatRequest{
+		NodeID: node.ID, Instance: "replacement", Hosting: true, HostRuntime: &host.Runtime,
+	})
+	if err != kernel.ErrHostL3LeaseHeld {
+		t.Fatalf("registration against the live selection: %v", err)
 	}
-	f.pull(host, kernel.ErrStaleEpoch)
+	f.pull(host, nil)
 }
 
 func TestDesktopHeartbeatAfterQualification(t *testing.T) {
@@ -636,6 +641,7 @@ func TestHostedReportFence(t *testing.T) {
 				case "expiry":
 					f.at = f.at.Add(dispatch.LeaseTTL)
 				case "instance":
+					require(f.svc.Heartbeat(ctx, node, kernel.HeartbeatRequest{NodeID: node.ID, Instance: host.Instance, Draining: true}))(t)
 					beat("replacement", "", nil)
 				case "switch":
 					f.call("alice", "", "l3/switch", choice(host.Epoch, "hosted", "alpha", ""), "")
@@ -679,5 +685,50 @@ func TestHostedReportFence(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestLiveHostedLeaseSurvivesSecondRegistration(t *testing.T) {
+	f := newPlannerFixture(t)
+	ctx := t.Context()
+	node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}
+	require(f.svc.RegisterNode(ctx, alice, kernel.RegisterNodeRequest{ID: node.ID, TokenHash: api.TokenHash("node")}))(t)
+	beat := kernel.HeartbeatRequest{NodeID: node.ID, Instance: "first", Hosting: true, HostRuntime: new("alpha")}
+	require(f.svc.Heartbeat(ctx, node, beat))(t)
+	pull := kernel.HostPullForTest{NodeID: node.ID, MemberID: alice.ID, Runtime: "alpha", Instance: beat.Instance, Acquire: true, ProofHash: api.TokenHash("first")}
+	pull.Epoch, pull.Acquire = f.pull(pull, nil), false
+
+	second := beat
+	second.Instance = "second"
+	reply, registrationErr := f.svc.Heartbeat(ctx, node, second)
+	if registrationErr == nil {
+		replacement := pull
+		replacement.Instance, replacement.Acquire, replacement.Epoch, replacement.ProofHash = second.Instance, true, reply.L3Epoch, api.TokenHash("second")
+		grant, acquireErr := f.svc.RequestHostL3(ctx, node, replacement.Request(t))
+		_, renewErr := f.svc.RequestHostL3(ctx, node, pull.Request(t))
+		t.Fatalf("second registration returned epoch %d; second acquire returned epoch %d (%v); first renewal returned %v", reply.L3Epoch, grant.Epoch, acquireErr, renewErr)
+	}
+	if registrationErr != kernel.ErrHostL3LeaseHeld {
+		t.Fatal(registrationErr)
+	}
+	f.pull(pull, nil)
+
+	beat.Hosting, beat.Draining = false, true
+	require(f.svc.Heartbeat(ctx, node, beat))(t)
+	reply = require(f.svc.Heartbeat(ctx, node, second))(t)
+	pull.Instance, pull.Acquire, pull.Epoch, pull.ProofHash = second.Instance, true, reply.L3Epoch, api.TokenHash("second")
+	if got := f.pull(pull, nil); got != reply.L3Epoch+1 {
+		t.Fatalf("takeover after orderly drain returned epoch %d", got)
+	}
+	pull.Epoch, pull.Acquire = reply.L3Epoch+1, false
+	paused := f.call("alice", "", "l3/switch", choice(pull.Epoch, "paused", "", ""), "")
+	f.pull(pull, kernel.ErrHostL3LeaseHeld)
+	second.Instance = "after-pause"
+	reply = require(f.svc.Heartbeat(ctx, node, second))(t)
+	pull.Instance, pull.Epoch, pull.Acquire = second.Instance, reply.L3Epoch, true
+	pull.ProofHash = api.TokenHash("after-pause")
+	f.pull(pull, kernel.ErrStaleEpoch)
+	if got := f.call("alice", "", "l3/status", nil, ""); got != paused {
+		t.Fatal("a restarted host changed the paused selection")
 	}
 }

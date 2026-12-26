@@ -215,9 +215,9 @@ type hostL3Supervisor struct {
 	instance       string
 	selectionEpoch int64
 	proof          string
+	stopErr        error
 
 	mu            sync.Mutex
-	stopped       bool
 	leaseEpoch    int64
 	sessionPath   string
 	child         hostedSession
@@ -277,10 +277,7 @@ func (h *hostL3Supervisor) now() time.Time {
 	return h.clock.Now()
 }
 
-// acquireLease asks L0 for the epoch-fenced hosting lease (SPEC §7.8,
-// requirement 2), called once at startup and again on every tick to keep it renewed. A
-// refusal (another node already hosts this member) is returned to the caller unchanged so
-// `node run --host-l3` fails loudly at startup instead of silently fighting another host.
+// acquireLease pulls or renews the epoch-fenced hosting lease (SPEC §7.8).
 func (h *hostL3Supervisor) acquireLease(ctx context.Context) error {
 	h.mu.Lock()
 	epoch := h.leaseEpoch
@@ -1136,20 +1133,23 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 // tick renews the lease, keeps the session running, and applies the context policy
 // to each live probe reading. The next heartbeat reports restarts and rotations.
 func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartOK, rotated bool, err error) {
-	if h.stopped {
+	if h.stopErr != nil {
 		return false, false, false, nil
 	}
 	if strings.ContainsAny(string(h.spec.Member), ".:") {
 		return false, false, false, fmt.Errorf("hosted L3 member %q cannot contain tmux target separators '.' or ':'", h.spec.Member)
 	}
 	if err := h.acquireLease(ctx); err != nil {
+		if h.leaseEpoch == 0 && errors.Is(err, kernel.ErrStaleEpoch) {
+			h.instance = "" // Observe the current selection before the next pull.
+		}
 		if h.leaseEpoch > 0 && (errors.Is(err, kernel.ErrStaleEpoch) || errors.Is(err, kernel.ErrHostL3LeaseHeld) || errors.Is(err, kernel.ErrForbidden)) {
 			// Keep the session's epoch for reporting its final usage.
-			h.stopped = true
 			if h.cancelWait != nil {
 				h.cancelWait()
 			}
-			return false, false, false, fmt.Errorf("hosting stopped: %w", errors.Join(err, h.stopSession()))
+			h.stopErr = fmt.Errorf("hosting stopped: %w", errors.Join(err, h.stopSession()))
+			return false, false, false, h.stopErr
 		}
 		return false, false, false, err
 	}
@@ -1225,7 +1225,7 @@ func (h *hostL3Supervisor) report(restartAttempted, restartOK, rotated bool) dom
 	// during backoff and until the replacement has stayed up for ten minutes.
 	recovering := h.restartCount > 0
 	usage := append([]domain.HostedTokenUsage{}, h.finishedUsage...)
-	if h.stopped {
+	if h.stopErr != nil {
 		if len(usage) == 0 {
 			return domain.HostedL3Report{}
 		}

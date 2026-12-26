@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -272,4 +275,72 @@ func TestRemovedNodeFlagsAreRefused(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestNodeHostLockRejectsSecondStartAndSurvivesCrash(t *testing.T) {
+	const homeEnv = "TEUET_TEST_HOST_LOCK_HOME"
+	if home := os.Getenv(homeEnv); home != "" {
+		lock, err := lockNodeHost(home, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+		fmt.Fprintln(os.Stdout, "ready")
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
+	}
+
+	home, cfg := nodeConfigFixture(t, `{"host_l3":{"member":"alice","runtime":"alpha"}}`)
+	cfg.Hosting = true
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestNodeHostLockRejectsSecondStartAndSurvivesCrash$")
+	child.Env = append(os.Environ(), homeEnv+"="+home)
+	out, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	child.Stderr = os.Stderr
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = child.Process.Kill()
+		_ = child.Wait()
+	}()
+	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || strings.TrimSpace(line) != "ready" {
+		t.Fatalf("first process did not acquire the host lock: %q, %v", line, err)
+	}
+
+	want := fmt.Sprintf("teuet process PID %d", child.Process.Pid)
+	if runtime.GOOS == "windows" {
+		// The lock is also usable by the Windows build.
+		lock, err := lockNodeHost(home, "alice")
+		if lock != nil || err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("duplicate lock: %v", err)
+		}
+	} else {
+		deps := defaultNodeRunDeps()
+		deps.newClient = func(api.ClientConfig) (nodeagent.KernelClient, error) {
+			t.Fatal("duplicate host reached the ledger client")
+			return nil, nil
+		}
+		err := runNodeAgent(t.Context(), home, cfg, io.Discard, deps)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("second host: %v", err)
+		}
+	}
+
+	if err := child.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = child.Wait()
+	lock, err := lockNodeHost(home, "alice")
+	if err != nil {
+		t.Fatalf("lock left by dead process blocked the next start: %v", err)
+	}
+	lock.Close()
 }

@@ -14,8 +14,27 @@ import (
 const digestPeriodExpired = "period_expired"
 
 func (c command) queueAlertPush(alert domain.Alert) error {
+	if alert.Kind == domain.AlertNodeLost {
+		return c.queueP1Push(domain.EntityAlert, alert.ID, nil, alert.Addressee, alert.Message)
+	}
 	return c.queueP0Push(domain.EntityAlert, alert.ID, domain.FirstIDPtr(alert.DossierIDs),
 		alert.Addressee, alert.Tier, alert.Message)
+}
+
+func (c command) queueP1Push(kind domain.EntityKind, id domain.ID, dossierID *domain.ID, addressee domain.ID, message string) error {
+	if c.s.cfg.Notifier == nil {
+		return nil
+	}
+	member, err := c.notificationMember(addressee)
+	if err != nil {
+		return err
+	}
+	quiet, err := memberInQuietHours(member, c.at)
+	if err != nil || quiet {
+		return err
+	}
+	ev := c.event(domain.EventInboxPushRequested, kind, id, dossierID)
+	return inbox.QueuePush(c.ctx, c.tx, ev, domain.InboxP1, message, member.ID)
 }
 
 func (c command) notificationMember(addressee domain.ID) (domain.TeamMember, error) {

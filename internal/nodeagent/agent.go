@@ -3893,6 +3893,10 @@ func (a *agent) heartbeatRuntimesLocked() []string {
 // is empty (SPEC §4.3, §8.1, §8.3).
 func (a *agent) QualifiedRuntimes() []string { return a.qualifiedRuntimes() }
 
+func (a *agent) hostOnly() bool {
+	return a.cfg.HostL3 != nil && len(a.cfg.Runtimes) == 0
+}
+
 func (a *agent) sendHeartbeat(ctx context.Context) error {
 	if a.client == nil {
 		return nil
@@ -3902,7 +3906,6 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	var hostRuntime *string
 	var register bool
 	if h != nil {
-		// A hosted L3 is supervised by a separate process with no worker leases.
 		h.heartbeatMu.Lock()
 		defer h.heartbeatMu.Unlock()
 		_ = a.checkHeartbeatConfig(ctx)
@@ -3924,7 +3927,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	heartbeat := a.heartbeats
 	var poolIDs []domain.ID
 	var runtimes []string
-	if hostRuntime == nil {
+	if !a.hostOnly() {
 		poolIDs = make([]domain.ID, 0, len(a.specs))
 		for _, name := range slices.Sorted(maps.Keys(a.specs)) {
 			if id := a.specs[name].PoolID; id != "" {
@@ -3943,6 +3946,9 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	if a.leaseError != "" {
 		configErr = strings.TrimPrefix(configErr+"; "+a.leaseError, "; ")
 	}
+	if h != nil && h.stopErr != nil && !a.hostOnly() {
+		configErr = strings.TrimPrefix(configErr+"; "+problemText(h.stopErr), "; ")
+	}
 	if a.supersededLocked() {
 		configErr = "" // the process that took over reports its own
 	}
@@ -3957,7 +3963,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		}
 	}
 	var room *domain.NodeCapacity
-	if hostRuntime == nil && !draining {
+	if !a.hostOnly() && !draining {
 		_, room = a.capacityLocked()
 	}
 	a.mu.Unlock()
@@ -3982,6 +3988,9 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	}
 	res, err := a.client.Heartbeat(ctx, req)
 	if err != nil {
+		if register {
+			h.logError(err)
+		}
 		return err
 	}
 	if hostedL3 != nil {
@@ -4268,7 +4277,7 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	defer stopClaimOnExit()
 
 	var runs sync.WaitGroup
-	if a.cfg.HostL3 == nil {
+	if !a.hostOnly() {
 		runs.Go(func() { a.pollLeases(claimCtx, runCtx, &runs) })
 	}
 	go func() {
@@ -4295,16 +4304,25 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	}()
 
 	var wg sync.WaitGroup
-	if a.cfg.HostL3 == nil {
+	if !a.hostOnly() {
 		wg.Go(func() { runPeriodic(runCtx, memorySampleInterval, a.sampleRunMemory) })
 	}
 	firstHeartbeat := make(chan struct{})
 	wg.Go(func() { a.runHeartbeatConfig(runCtx) })
 	wg.Go(func() { a.runRootReports(claimCtx) })
+	var hostingErr error
 	wg.Go(func() {
-		_ = a.sendHeartbeat(runCtx)
+		beat := func(ctx context.Context) error {
+			err := a.sendHeartbeat(ctx)
+			if a.hostOnly() && a.hostL3.stopErr != nil {
+				hostingErr = a.hostL3.stopErr
+				cancelClaim()
+			}
+			return err
+		}
+		_ = beat(runCtx)
 		close(firstHeartbeat)
-		runPeriodic(runCtx, a.cfg.HeartbeatInterval, a.sendHeartbeat)
+		runPeriodic(runCtx, a.cfg.HeartbeatInterval, beat)
 	})
 	wg.Go(func() {
 		_ = a.deliverLiveMessages(runCtx)
@@ -4358,6 +4376,19 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	wg.Wait()
 	a.reloads.Wait()
 	a.waitHookChecks()
+	if hostingErr != nil {
+		return hostingErr
+	}
+	if h := a.hostL3; h != nil && h.leaseEpoch > 0 && h.stopErr == nil {
+		// Leave the runtime available for adoption, but release its grant
+		// before letting the service manager start the replacement.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(runCtx), 5*time.Second)
+		defer cancel()
+		_, err := a.client.Heartbeat(ctx, kernel.HeartbeatRequest{
+			NodeID: a.cfg.NodeID, Instance: h.instance, HostRuntime: &h.spec.Runtime, Draining: true,
+		})
+		h.logError(err)
+	}
 	if initialQualifyErr != nil {
 		return initialQualifyErr
 	}
