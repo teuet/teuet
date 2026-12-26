@@ -1,6 +1,8 @@
 package kernel
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -15,20 +17,23 @@ func TestPostMergeVerifierSkippedOnSameTree(t *testing.T) {
 		published string
 		mutation  bool
 		opaque    bool
+		tree      string
 		wantSkip  bool
 	}{
 		{name: "fast-forward", published: gitOID, wantSkip: true},
 		{name: "replayed", published: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
 		{name: "missing commit mapping", published: gitOID, opaque: true},
 		{name: "mutation", published: gitOID, mutation: true},
+		{name: "same replay tree with a different commit", published: strings.Repeat("b", 40), tree: strings.Repeat("c", 40), wantSkip: true},
+		{name: "changed tree after replay", published: gitOID, tree: strings.Repeat("d", 40)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checkPostMergeVerifier(t, gitOID, tc.published, tc.mutation, tc.opaque, tc.wantSkip)
+			checkPostMergeVerifier(t, gitOID, tc.published, tc.tree, tc.mutation, tc.opaque, tc.wantSkip)
 		})
 	}
 }
 
-func checkPostMergeVerifier(t *testing.T, gitOID, published string, mutation, opaque, wantSkip bool) {
+func checkPostMergeVerifier(t *testing.T, gitOID, published, publishedTree string, mutation, opaque, wantSkip bool) {
 	t.Helper()
 	ff := newFleetFixture(t)
 	ctx := t.Context()
@@ -67,23 +72,39 @@ func checkPostMergeVerifier(t *testing.T, gitOID, published string, mutation, op
 			DeliverySHA256: commit.SHA256, CheckID: "mutation", EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,
 		})
 	}
+	testedTree, testedBase := strings.Repeat("c", 40), strings.Repeat("e", 40)
+	if publishedTree != "" {
+		verified.Probes[0].TestedCommit = strings.Repeat("f", 40)
+		verified.Probes[0].ReplayBasis = map[domain.ID]domain.ReplayBasis{"repo-1": {Tree: testedTree, Base: testedBase}}
+	}
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, verified))(t)
+	if publishedTree != "" {
+		rows := unwrap(ff.db.tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeRecorded}}))(t)
+		var basis map[domain.ID]domain.ReplayBasis
+		for _, change := range rows[0].Detail.Changes {
+			if change.Field == domain.ReplayBasisField {
+				check(t, json.Unmarshal(change.After, &basis))
+			}
+		}
+		equal(t, "tree and target tip recorded", basis["repo-1"], domain.ReplayBasis{Tree: testedTree, Base: testedBase})
+	}
 
-	merge := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	equal(t, "merge role", merge.Run.Role, domain.RunMerge)
+	mergeLease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+	equal(t, "merge role", mergeLease.Run.Role, domain.RunMerge)
+
 	opID := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
 	fence := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, CheckSideEffectRequest{
-		OpID: opID, DossierID: d.ID, RunID: merge.Run.ID, LeaseEpoch: merge.Run.LeaseEpoch, LeaseNonce: merge.LeaseNonce,
+		OpID: opID, DossierID: d.ID, RunID: mergeLease.Run.ID, LeaseEpoch: mergeLease.Run.LeaseEpoch, LeaseNonce: mergeLease.LeaseNonce,
 		IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: "refs/heads/main",
-		Publish: &MergeRefUpdate{RepoID: "repo-1", NewOID: published},
+		Publish: &MergeRefUpdate{RepoID: "repo-1", NewOID: published, TreeOID: publishedTree},
 	}))(t)
 	equal(t, "merge fence allowed", fence.Allowed, true)
 	unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
-		OpID: opID, RunID: merge.Run.ID, LeaseEpoch: merge.Run.LeaseEpoch, LeaseNonce: merge.LeaseNonce,
+		OpID: opID, RunID: mergeLease.Run.ID, LeaseEpoch: mergeLease.Run.LeaseEpoch, LeaseNonce: mergeLease.LeaseNonce,
 		State: domain.SideEffectCommitted, ResultRef: published,
 	}))(t)
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-		RunID: merge.Run.ID, LeaseEpoch: merge.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+		RunID: mergeLease.Run.ID, LeaseEpoch: mergeLease.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 	}))(t)
 
 	verifiers := 0

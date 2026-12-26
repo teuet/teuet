@@ -192,6 +192,7 @@ type Candidate struct {
 	TargetRef             string
 	OperationTarget       string `json:",omitempty"`
 	PreserveDirtyCheckout bool   `json:",omitempty"`
+	VerifiedTree          string `json:",omitempty"`
 	// Checks are the item's commands for the combined test; without one a Go module has a default (SPEC §4.9).
 	Checks []domain.Check `json:",omitempty"`
 }

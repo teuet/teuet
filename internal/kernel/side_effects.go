@@ -3,6 +3,7 @@ package kernel
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -504,6 +505,11 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 		}
 	}
 
+	if pendingOID != "" && req.Publish.TreeOID != "" {
+		raw, _ := json.Marshal([2]string{pendingOID, req.Publish.TreeOID})
+		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: dispatch.PublishedTreeField, After: raw})
+	}
+
 	// A denied check records the denial without erasing a grant whose outcome may still arrive.
 	unapplied := existing != nil && existing.State == domain.SideEffectRequested && req.Publish != nil &&
 		(existing.ResultRef == "" || existing.ResultRef == req.Publish.NotAppliedOID) &&
@@ -896,7 +902,7 @@ func irreversibleAskResolution(ask domain.Ask, option string) (domain.Hash, doma
 }
 
 func (c command) recordReplayConflict(d domain.Dossier, run domain.Run, conflict ReplayConflict) error {
-	if d.State != domain.DossierDelivered || !provableMerge(d) || d.Delivery == nil ||
+	if d.State != domain.DossierDelivered || d.Delivery == nil ||
 		d.Delivery.ArtifactSHA256 != conflict.DeliverySHA256 {
 		return store.ErrConflict
 	}
@@ -907,22 +913,66 @@ func (c command) recordReplayConflict(d domain.Dossier, run domain.Run, conflict
 	if !matches[run.ID] {
 		return store.ErrConflict
 	}
-	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	if provableMerge(d) && (conflict.RepoID == "" || conflict.RepoID == d.RepoTargets[0].RepoID) {
+		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+		if err != nil {
+			return err
+		}
+		for _, se := range effects {
+			if !matches[se.RunID] || !awaitingSideEffectAuthorization(se, d) || !strings.Contains(se.HeldPredicate, defectHoldMark) {
+				continue
+			}
+			if err := c.withdrawEffectAsks(se, domain.AboutAuthorization); err != nil {
+				return err
+			}
+			se.HeldPredicate = ""
+			_, err := c.saveSideEffectOutcome(se, domain.SideEffectFenceRejected, conflict.BaseOID, merge.ReasonRebaseConflict, true, conflict.Paths)
+			return err
+		}
+	}
+	if conflict.RepoID == "" {
+		return store.ErrConflict
+	}
+	d, err = c.reworkVerifierConflict(d, run, conflict)
 	if err != nil {
 		return err
 	}
-	for _, se := range effects {
-		if !matches[se.RunID] || !awaitingSideEffectAuthorization(se, d) || !strings.Contains(se.HeldPredicate, defectHoldMark) {
-			continue
-		}
-		if err := c.withdrawEffectAsks(se, domain.AboutAuthorization); err != nil {
-			return err
-		}
-		se.HeldPredicate = ""
-		_, err := c.saveSideEffectOutcome(se, domain.SideEffectFenceRejected, conflict.BaseOID, merge.ReasonRebaseConflict, true, conflict.Paths)
-		return err
+	return c.touch(d)
+}
+
+// reworkVerifierConflict applies the merge conflict policy to a current, unlanded delivery.
+func (c command) reworkVerifierConflict(d domain.Dossier, run domain.Run, conflict ReplayConflict) (domain.Dossier, error) {
+	matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
+	if err != nil {
+		return d, err
 	}
-	return store.ErrConflict
+	if !dispatch.VerifierBeforeMerge(d) ||
+		!slices.ContainsFunc(d.RepoTargets, func(target domain.RepoTarget) bool { return target.RepoID == conflict.RepoID }) {
+		return d, store.ErrConflict
+	}
+	published, err := dispatch.PublishedSideEffects(c.ctx, c.tx, d, matches)
+	if err != nil {
+		return d, err
+	}
+	if _, landed := published[conflict.RepoID]; landed {
+		return d, store.ErrConflict
+	}
+	repo, err := c.tx.Repository(c.ctx, conflict.RepoID)
+	if err != nil {
+		return d, err
+	}
+	ref, _ := dispatch.ItemBranch(repo, d)
+	if !dispatch.ReplayBranch(repo, ref) {
+		return d, store.ErrConflict
+	}
+	target, err := dispatch.PublicationTarget(c.ctx, c.tx, d, repo, ref)
+	if err != nil {
+		return d, err
+	}
+	return c.reworkMergeConflict(d, domain.SideEffect{
+		RunID: run.ID, IntentRev: run.IntentRev, Action: domain.ActionMerge, Target: target,
+		ResultRef: conflict.BaseOID, Reason: merge.ReasonRebaseConflict,
+	}, conflict.Paths)
 }
 
 // reworkMergeConflict sends a delivery whose merge no longer applies back to work, so a conflict

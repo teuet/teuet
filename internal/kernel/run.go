@@ -316,7 +316,7 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 			req.Outcome != domain.RunSucceeded || req.ErrorClass != "" || len(req.Probes) != 0 ||
 			!domain.ValidDigest(conflict.DeliverySHA256) || !domain.ValidOID(conflict.BaseOID) ||
 			len(conflict.Paths) > merge.MaxConflictPaths+1) {
-		return receiptEvidence{}, invalid("invalid held merge replay conflict")
+		return receiptEvidence{}, invalid("invalid verifier replay conflict")
 	}
 	if req.BatchChecked && (run.Role != domain.RunMerge || run.Kind != domain.KindItem || run.DossierID == nil || req.Outcome != domain.RunSucceeded) {
 		return receiptEvidence{}, invalid("batch check completion requires a successful held merge run")
@@ -617,6 +617,12 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 		if p.TestedTree != "" && (p.TestedCommit == "" || !domain.ValidOID(p.TestedTree)) {
 			return invalid("probe tested tree requires a tested commit and a valid tree ID")
 		}
+		for id, basis := range p.ReplayBasis {
+			if !domain.ValidOID(basis.Tree) || !domain.ValidOID(basis.Base) ||
+				!slices.ContainsFunc(d.RepoTargets, func(target domain.RepoTarget) bool { return target.RepoID == id }) {
+				return invalid("probe replay must identify its repository, tree and base")
+			}
+		}
 		if p.ScopedBase != "" && (p.CheckID != domain.ScopedCheckID || !domain.ValidOID(p.ScopedBase)) {
 			return invalid("probe scoped base is not valid for the check")
 		}
@@ -714,6 +720,10 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if input.TestedTree != "" && input.ReusedFrom == "" {
 			raw, _ := json.Marshal(input.TestedTree)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TestedTreeField, After: raw})
+		}
+		if len(input.ReplayBasis) > 0 {
+			raw, _ := json.Marshal(input.ReplayBasis)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ReplayBasisField, After: raw})
 		}
 		if input.ScopedBase != "" {
 			raw, _ := json.Marshal(input.ScopedBase)
@@ -1808,9 +1818,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 			if !verified {
 				roles = append(roles, domain.RunVerifier)
 			} else if sameTree {
-				// The merge fast-forwarded to the exact tree the pre-merge verifier already
-				// passed (SPEC §4.9): no rebase, no combined batch, so the post-merge verifier
-				// this branch would otherwise queue is skipped (dossier goal #2).
+				// The published tree already passed pre-merge verification (SPEC §4.9).
 				if err := c.noteDecision(d, reasonPostMergeVerifierSkippedSameTree); err != nil {
 					return d, err
 				}

@@ -309,11 +309,20 @@ func (g *localMergeGit) CommitMessage(ctx context.Context, repoRoot, oid string)
 	return merge.RunGit(ctx, repoRoot, "log", "-1", "--format=%B", oid)
 }
 
+func gitTree(ctx context.Context, repoRoot, ref string) (string, error) {
+	out, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}^{tree}")
+	return strings.TrimSpace(out), err
+}
+
 // VerifyTempRef checks tempRef holds a commit, then tests a delivery that was replayed onto
 // a moved tip (testCombined). A delivery that descends from the tip runs nothing.
 func (g *localMergeGit) VerifyTempRef(ctx context.Context, repoRoot, tempRef, tip string, candidate merge.Candidate) error {
-	if _, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", tempRef+"^{commit}"); err != nil {
+	tree, err := gitTree(ctx, repoRoot, tempRef)
+	if err != nil {
 		return err
+	}
+	if tree == candidate.VerifiedTree {
+		return nil
 	}
 	commit, err := g.candidateCommit(ctx, repoRoot, candidate)
 	if err != nil {

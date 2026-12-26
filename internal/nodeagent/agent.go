@@ -2745,10 +2745,13 @@ type verifyBriefPayload struct {
 	ScopedBase     string                    `json:"scoped_base,omitempty"`
 	// BaseRefs names the protected branch of each repository in Deliveries.
 	BaseRefs map[domain.ID]string `json:"base_refs,omitempty"`
+	Landed   map[domain.ID]string `json:"landed,omitempty"`
 	// MainHead runs the checks on the head of BaseRef, or main, instead of the merged commit (SPEC §4.5).
 	MainHead bool `json:"main_head,omitempty"`
-	// Replay runs the checks on the delivery replayed on the head of BaseRef, as a merge would (SPEC §9.10).
+	// Replay runs the checks on the delivery replayed on the head of BaseRef (SPEC §4.11).
 	Replay bool `json:"replay,omitempty"`
+
+	PreviousPasses map[domain.ID]map[domain.ID]domain.ReplayBasis `json:"previous_passes,omitempty"`
 }
 
 func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim, sharedTargets map[domain.ID]string) kernel.RunReceipt {
@@ -2792,6 +2795,28 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 
 	var baseOID, protectedTipOID, testedCommit, testedTree, checkedOut, unavailable string
 	var probeMerge *domain.ProbeMerge
+	replayBasis := map[domain.ID]domain.ReplayBasis{}
+	join := func(id domain.ID, dir, tip, oid string) (string, *kernel.RunReceipt) {
+		replayed, err := replayedDelivery(ctx, dir, tip, oid)
+		if errors.Is(err, merge.ErrApplyFailed) {
+			conflict := &merge.TextConflict{}
+			errors.As(err, &conflict)
+			return "", &kernel.RunReceipt{Outcome: domain.RunSucceeded, ReplayConflict: &kernel.ReplayConflict{
+				RepoID: id, DeliverySHA256: payload.DeliverySHA256, BaseOID: tip, Paths: conflict.Paths,
+			}}
+		}
+		if err != nil {
+			failure := environmentFailure("replay verifier delivery in %s: %v", id, err)
+			return "", &failure
+		}
+		tree, err := gitTree(ctx, dir, replayed)
+		if err != nil {
+			failure := environmentFailure("resolve verifier tree in %s: %v", id, err)
+			return "", &failure
+		}
+		replayBasis[id] = domain.ReplayBasis{Tree: tree, Base: tip}
+		return replayed, nil
+	}
 	baseTips := map[domain.ID]string{} // the protected branch of each repository of an unmerged delivery over several
 	worktreePath := cmp.Or(payload.Worktree, run.WorktreePath)
 	commits := payload.Published
@@ -2843,7 +2868,11 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			if !domain.ValidOID(commits[id]) || roots[id] == "" {
 				return environmentFailure("verifier lacks the published commit for repository %q", id)
 			}
-			tip, err := fetchSharedForVerify(ctx, id, roots[id], sharedTargets, "", payload.Published[id])
+			published := payload.Published[id]
+			if payload.Replay {
+				published = payload.Landed[id]
+			}
+			tip, err := fetchSharedForVerify(ctx, id, roots[id], sharedTargets, "", published)
 			if err != nil {
 				if errors.Is(err, merge.ErrEnvironment) {
 					return environmentFailure("fetch shared branch for repository %q: %v", id, err)
@@ -2851,11 +2880,30 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 				unavailable = err.Error()
 				break
 			}
-			if err := checkoutPublished(ctx, roots[id], filepath.Join(root, domain.FleetPathSegment(string(id))), commits[id]); err != nil {
-				return environmentFailure("checkout published repository %q: %v", id, err)
+			base := cmp.Or(tip, payload.BaseRefs[id])
+			if payload.Replay {
+				base, err = resolveLocalRef(ctx, roots[id], cmp.Or(published, base))
+				if err != nil {
+					return environmentFailure("resolve verifier base for repository %q: %v", id, err)
+				}
+			}
+			dir := filepath.Join(root, domain.FleetPathSegment(string(id)))
+			oid := cmp.Or(published, commits[id])
+			if err := checkoutPublished(ctx, roots[id], dir, oid); err != nil {
+				return environmentFailure("check out repository %q: %v", id, err)
 			}
 			if len(payload.Published) == 0 {
-				baseTips[id] = cmp.Or(tip, payload.BaseRefs[id])
+				baseTips[id] = base
+			}
+			if payload.Replay {
+				replayed, failure := join(id, dir, base, oid)
+				if failure != nil {
+					return *failure
+				}
+				if _, err := merge.RunGit(ctx, dir, "checkout", "--detach", replayed, "--"); err != nil {
+					return environmentFailure("checkout replayed repository %q: %v", id, err)
+				}
+				commits[id] = replayed
 			}
 		}
 		if unavailable == "" {
@@ -2900,7 +2948,9 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 				}
 				baseOID = strings.TrimSpace(base)
 				if len(payload.Published) == 0 {
-					if fetchedTip != "" {
+					if payload.Replay {
+						protectedTipOID = baseOID
+					} else if fetchedTip != "" {
 						protectedTipOID = fetchedTip
 					} else {
 						protectedRef := "refs/heads/main"
@@ -2917,27 +2967,14 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			}
 			if payload.Replay {
 				if protectedTipOID == "" {
-					return environmentFailure("held merge verifier lacks a protected branch tip")
+					return environmentFailure("verifier lacks a protected branch tip")
 				}
-				replayed, err := replayedDelivery(ctx, worktreePath, protectedTipOID, oid)
-				var conflict *merge.TextConflict
-				if errors.Is(err, merge.ErrApplyFailed) {
-					var paths []string
-					if errors.As(err, &conflict) {
-						paths = conflict.Paths
-					}
-					return kernel.RunReceipt{Outcome: domain.RunSucceeded, ReplayConflict: &kernel.ReplayConflict{
-						DeliverySHA256: payload.DeliverySHA256, BaseOID: protectedTipOID, Paths: paths,
-					}}
-				}
-				if err != nil {
-					return environmentFailure("replay verifier delivery: %v", err)
+				replayed, failure := join(payload.RepoID, worktreePath, protectedTipOID, oid)
+				if failure != nil {
+					return *failure
 				}
 				oid, testedCommit = replayed, replayed
-				testedTree, err = resolveLocalRef(ctx, worktreePath, replayed+"^{tree}")
-				if err != nil {
-					return environmentFailure("resolve verifier replay tree: %v", err)
-				}
+				testedTree = replayBasis[payload.RepoID].Tree
 			}
 			if _, err := merge.RunGit(ctx, worktreePath, "checkout", "--detach", oid, "--"); err != nil {
 				return environmentFailure("checkout verifier delivery: %v", err)
@@ -2999,6 +3036,12 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	probesPassed := true
 	var brokenOnBase []string
 	for _, check := range checks {
+		previous := payload.PreviousPasses[check.ID]
+		if len(previous) > 0 && maps.EqualFunc(previous, replayBasis, func(old, current domain.ReplayBasis) bool {
+			return old.Tree == current.Tree && (!check.FailOnBase || old.Base == current.Base)
+		}) {
+			continue
+		}
 		if declaredScope && check.ID == domain.ScopedCheckID && check.Spec == domain.ScopedCheckSpec &&
 			(worktreePath == "" || !domain.ValidOID(scopedBaseOID)) {
 			return environmentFailure("cannot identify the delivery base for scoped Go tests")
@@ -3063,6 +3106,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			TestedCommit:     testedCommit,
 			Merge:            probeMerge,
 			TestedTree:       testedTree,
+			ReplayBasis:      replayBasis,
 			DurationMs:       res.DurationMs,
 			PackageDurations: res.PackageDurations,
 		})

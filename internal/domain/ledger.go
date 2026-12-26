@@ -598,6 +598,14 @@ const BatchPublishedCommitField = "batch_published_commit"
 // DefectMergeHold identifies the defect in the breaker's human-readable predicate.
 const DefectMergeHold = " had a defect found at "
 
+// ReplayBasis identifies a checked tree and the target branch commit it was built on.
+type ReplayBasis struct {
+	Tree string
+	Base string
+}
+
+const ReplayBasisField = "replay_basis"
+
 // ProbeFailureField names the audit change that records what failed in a failed check, from its
 // evidence. The briefs of whoever decides about the check carry it (SPEC §4.1, §4.2).
 const ProbeFailureField = "failure"

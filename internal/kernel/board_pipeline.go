@@ -154,7 +154,7 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 }
 
 func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []domain.Dossier, facts map[domain.ID]*dossierFacts, effects []domain.SideEffect) error {
-	reader := pipelineProbeReader{history: make(map[domain.ID][]domain.AuditRow)}
+	reader := pipelineProbeReader{history: make(map[domain.ID][]domain.AuditRow), probes: make(map[domain.ID][]domain.ProbeResult)}
 	needsPublication := false
 	for _, d := range dossiers {
 		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
@@ -167,6 +167,7 @@ func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []doma
 		f.currentProbes = []domain.ProbeResult{}
 		if len(f.probes) > 0 && d.Delivery.IntentRev == d.Intent.Rev {
 			reader.history[d.ID] = nil
+			reader.probes[d.ID] = f.probes
 			needsPublication = needsPublication || dispatch.VerifierBeforeMerge(d)
 		}
 	}
@@ -175,7 +176,7 @@ func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []doma
 		kinds = append(kinds, domain.EventProbeRecorded)
 	}
 	if needsPublication {
-		kinds = append(kinds, domain.EventDossierStateChanged, domain.EventRunLeased, domain.EventRunCompleted)
+		kinds = append(kinds, domain.EventDossierStateChanged, domain.EventRunLeased, domain.EventRunCompleted, domain.EventSideEffectRequested)
 		repos, err := r.Repositories(ctx)
 		if err != nil {
 			return err
@@ -242,6 +243,7 @@ func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []doma
 type pipelineProbeReader struct {
 	store.Reader
 	history map[domain.ID][]domain.AuditRow
+	probes  map[domain.ID][]domain.ProbeResult
 	effects map[domain.ID][]domain.SideEffect
 	ops     map[domain.Hash]domain.SideEffect
 	repos   map[domain.ID]domain.Repository
@@ -255,6 +257,10 @@ func (r pipelineProbeReader) Audit(_ context.Context, filter store.AuditFilter) 
 		}
 	}
 	return rows, nil
+}
+
+func (r pipelineProbeReader) ProbeResults(_ context.Context, id domain.ID) ([]domain.ProbeResult, error) {
+	return r.probes[id], nil
 }
 
 func (r pipelineProbeReader) SideEffects(_ context.Context, id *domain.ID) ([]domain.SideEffect, error) {

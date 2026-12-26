@@ -143,7 +143,7 @@ func (x *sharedGitFixture) onlyNode(nodeID domain.ID) func() {
 	}
 }
 
-func (x *sharedGitFixture) deliverItemWithCheck(goal string, node domain.Node, checkout, baseOID, file, body, probeSpec string) (domain.Dossier, string) {
+func (x *sharedGitFixture) deliverItemWithCheck(goal string, node domain.Node, checkout, baseOID, file, body, probeSpec string, beforeVerify ...func()) (domain.Dossier, string) {
 	x.t.Helper()
 	defer x.onlyNode(node.ID)()
 	d, err := x.f.l0.CreateDossier(x.f.ctx(), owner, domain.DossierDraft{
@@ -191,11 +191,18 @@ func (x *sharedGitFixture) deliverItemWithCheck(goal string, node domain.Node, c
 	reviewer := pull(domain.RunReviewer)
 	x.f.approveReview(node.ID, reviewer, art.SHA256, nil)
 
-	verifier := pull(domain.RunVerifier)
-	evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "pass "+string(d.ID))
-	x.f.succeed(node.ID, verifier, []domain.Artifact{evidence}, nil, []kernel.ProbeEvidence{{
-		DeliverySHA256: art.SHA256, CheckID: "probe", EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,
-	}}, 0)
+	if len(beforeVerify) > 0 {
+		beforeVerify[0]()
+		worked, err := x.newAgent(node, checkout, nil).RunOnce(x.f.ctx())
+		check(x.t, err)
+		equal(x.t, "verifier ran", worked, true)
+	} else {
+		verifier := pull(domain.RunVerifier)
+		evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "pass "+string(d.ID))
+		x.f.succeed(node.ID, verifier, []domain.Artifact{evidence}, nil, []kernel.ProbeEvidence{{
+			DeliverySHA256: art.SHA256, CheckID: "probe", EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,
+		}}, 0)
+	}
 
 	x.authorizeOp(d, "refs/heads/main")
 	x.f.sweep()
@@ -241,6 +248,33 @@ func (x *sharedGitFixture) runRecoveryOn(node domain.Node, checkout string) {
 	if err := ag.Run(runCtx, runCtx); err != nil && !errors.Is(err, context.Canceled) {
 		x.t.Fatalf("node %s recovery Run() = %v", node.ID, err)
 	}
+}
+
+func TestSharedBranchVerifierUsesRepairAndReusesTree(t *testing.T) {
+	x := newSharedGitFixture(t, true)
+	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
+	counter := filepath.ToSlash(filepath.Join(t.TempDir(), "runs"))
+	d, original := x.deliverItemWithCheck("Add delivery", x.nodeA, x.alice, base, "delivery.txt", "delivery\n",
+		"echo run >> '"+counter+"'; grep -qx 'advance shared main' fixture.txt && test -f delivery.txt",
+		x.advanceSharedMain)
+	x.runMergeOn(x.nodeA, x.alice, nil)
+	equal(t, "confirmed without another verifier", x.f.dossier(d.ID).State, domain.DossierConfirmed)
+	board, err := x.f.l0.BoardView(x.f.ctx(), "")
+	check(t, err)
+	steps := board.Lanes[0].KeyResults[0].Rows[0].Pipeline
+	verify := slices.IndexFunc(steps, func(step domain.PipelineStep) bool { return step.Stage == domain.StageVerify })
+	if verify < 0 {
+		t.Fatal("board is missing verification")
+	}
+	equal(t, "board shows the reused pass", steps[verify].Status, domain.PipelinePassed)
+	runs, err := os.ReadFile(counter)
+	check(t, err)
+	equal(t, "command ran once", string(runs), "run\n")
+	tip := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
+	if tip == original {
+		t.Fatal("expected a replayed delivery on the shared branch")
+	}
+	equal(t, "repair landed with delivery", gitIn(t, x.bare, "show", tip+":fixture.txt"), "advance shared main")
 }
 
 // TestSharedBranchTwoNodesLinearAndCrossNodeVerify covers:
@@ -793,7 +827,7 @@ func TestSharedBranchSeveralRepositoriesInOneItem(t *testing.T) {
 		KRID: f.kr(), Owner: owner.ID,
 		Intent: domain.IntentDraft{
 			Goal:       "Update both services",
-			Acceptance: []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Spec: "true", Required: true}},
+			Acceptance: []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Spec: "grep -qx repair */fixture.txt && test -f */a.txt && test -f */b.txt", Required: true}},
 		},
 		RepoTargets: []domain.RepoTarget{{RepoID: repo1.ID}, {RepoID: repo2.ID}},
 	})
@@ -841,12 +875,6 @@ func TestSharedBranchSeveralRepositoriesInOneItem(t *testing.T) {
 	reviewer := pull(domain.RunReviewer)
 	f.approveReview(nodeA.ID, reviewer, manifest.SHA256, nil)
 
-	verifier := pull(domain.RunVerifier)
-	evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "pass multi")
-	f.succeed(nodeA.ID, verifier, []domain.Artifact{evidence}, nil, []kernel.ProbeEvidence{{
-		DeliverySHA256: manifest.SHA256, CheckID: "probe", EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,
-	}}, 0)
-
 	// Authorize both repositories.
 	for _, id := range []domain.ID{repo1.ID, repo2.ID} {
 		target := merge.RepositoryTarget(id, "refs/heads/main")
@@ -871,7 +899,14 @@ func TestSharedBranchSeveralRepositoriesInOneItem(t *testing.T) {
 		merge.NewRunner(nodeagent.NewLocalGit(clientA), nodeagent.NewFence(clientA)),
 		plugin.NewCommandVerifier(cas), f.clock)
 
+	(gitRepo{t: t, root: bob1}).commit("repair", "-c", "core.hooksPath="+os.DevNull)
+	gitIn(t, bob1, "push", bare1, "HEAD:refs/heads/main")
+
 	worked, err := agA.RunOnce(f.ctx())
+	check(t, err)
+	equal(t, "multi-repo verifier ran", worked, true)
+
+	worked, err = agA.RunOnce(f.ctx())
 	check(t, err)
 	if !worked {
 		t.Fatal("expected nodeA to run multi-repo merge")
@@ -884,17 +919,16 @@ func TestSharedBranchSeveralRepositoriesInOneItem(t *testing.T) {
 		t.Fatalf("bare2 missing b.txt: %v", err)
 	}
 
-	// Post-merge verifier runs on nodeB (the OTHER machine) fetching both bare remotes if queued.
+	equal(t, "awaits verification of both published checkouts", f.dossier(d.ID).State, domain.DossierDelivered)
 	clientB := kernelClient{f: f, node: nodePrincipal(nodeB.ID)}
 	agB := nodeagent.New(nodeagent.Config{
 		NodeID: nodeB.ID, CASRoot: cas,
 		RepoRoots: map[domain.ID]string{repo1.ID: bob1, repo2.ID: bob2},
 		StateDir:  t.TempDir(),
-	}, clientB, nil, nodeagent.NewGitWorktreeManager(t.TempDir()),
-		merge.NewRunner(nodeagent.NewLocalGit(clientB), nodeagent.NewFence(clientB)),
-		plugin.NewCommandVerifier(cas), f.clock)
-	_, err = agB.RunOnce(f.ctx())
+	}, clientB, nil, nodeagent.NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(cas), f.clock)
+	worked, err = agB.RunOnce(f.ctx())
 	check(t, err)
+	equal(t, "published workspace verifier ran", worked, true)
 
 	got := f.dossier(d.ID)
 	if got.State != domain.DossierConfirmed {

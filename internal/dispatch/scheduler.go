@@ -2502,10 +2502,13 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			ScopedBase     string                    `json:"scoped_base,omitempty"`
 			// BaseRefs names the protected branch of each repository in Deliveries.
 			BaseRefs map[domain.ID]string `json:"base_refs,omitempty"`
+			Landed   map[domain.ID]string `json:"landed,omitempty"`
 			// MainHead tells the node to run a repeated post-merge check on the head of BaseRef.
 			MainHead bool `json:"main_head,omitempty"`
-			// Replay tells the node to run the checks on the delivery replayed on the head of BaseRef.
+			// Replay tells the node to test the delivery on the branch tip it reads at startup.
 			Replay bool `json:"replay,omitempty"`
+
+			PreviousPasses map[domain.ID]map[domain.ID]domain.ReplayBasis `json:"previous_passes,omitempty"`
 		}
 		if d != nil {
 			mutationOnWorker := VerifierBeforeMerge(*d)
@@ -2525,7 +2528,13 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 						verifier.CommitSHA256 = verifier.DeliverySHA256
 					}
 				} else if beforeMerge {
-					// Several repositories: the verifier checks out each worker commit.
+					// Verify the repositories together, preserving any already published entry.
+					landed, err := Landed(ctx, tx, *d)
+					if err != nil {
+						return "", err
+					}
+					verifier.Landed = make(map[domain.ID]string, len(landed))
+					verifier.Replay = true
 					repos, err := RepositoryDeliveries(ctx, tx, *d)
 					if err != nil {
 						return "", err
@@ -2537,7 +2546,12 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 						if err != nil {
 							return "", err
 						}
-						verifier.BaseRefs[repo.ID], _ = ItemBranch(repo, *d) // without one the node finds no base
+						ref, _ := ItemBranch(repo, *d)
+						verifier.BaseRefs[repo.ID] = ref
+						verifier.Replay = verifier.Replay && ReplayBranch(repo, ref)
+						if se, ok := landed[repo.ID]; ok {
+							verifier.Landed[repo.ID] = se.ResultRef
+						}
 					}
 				}
 			}
@@ -2549,6 +2563,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 					verifier.Checks = append(verifier.Checks, check)
 				}
 			}
+			heldReplay := false
 			if beforeMerge && verifier.CommitSHA256 != "" {
 				repo, err := tx.Repository(ctx, verifier.RepoID)
 				if err != nil {
@@ -2557,20 +2572,22 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				if verifier.BaseRef, err = ProtectedRef(repo, *d); err != nil {
 					return "", err
 				}
-				effects, err := tx.SideEffects(ctx, &d.ID)
-				if err != nil {
-					return "", err
+				verifier.Replay = ReplayBranch(repo, verifier.BaseRef)
+				if verifier.Replay {
+					effects, err := tx.SideEffects(ctx, &d.ID)
+					if err != nil {
+						return "", err
+					}
+					matches, err := PinnedDeliveryRuns(ctx, tx, *d)
+					if err != nil {
+						return "", err
+					}
+					heldReplay = slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+						return se.Action == domain.ActionMerge && se.IntentRev == d.Intent.Rev &&
+							se.State == domain.SideEffectFenceRejected && se.Reason == domain.SideEffectAuthorizationRequired &&
+							strings.Contains(se.HeldPredicate, domain.DefectMergeHold) && matches[se.RunID]
+					})
 				}
-				matches, err := PinnedDeliveryRuns(ctx, tx, *d)
-				if err != nil {
-					return "", err
-				}
-				// A held merge is judged on the tree it would make (SPEC §9.10).
-				verifier.Replay = slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-					return se.Action == domain.ActionMerge && se.IntentRev == d.Intent.Rev &&
-						se.State == domain.SideEffectFenceRejected && se.Reason == domain.SideEffectAuthorizationRequired &&
-						strings.Contains(se.HeldPredicate, domain.DefectMergeHold) && matches[se.RunID]
-				})
 			} else if verifier.CommitSHA256 != "" {
 				// After the merge the protected ref already contains the delivery, so the brief
 				// names no base: fail_on_base runs on the delivery alone (SPEC §2.1). A repetition
@@ -2595,9 +2612,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 					}
 				}
 			}
-			if (beforeMerge || !d.HasMerge()) && verifier.DeliverySHA256 != "" && !verifier.Replay {
+			if (beforeMerge || !d.HasMerge()) && verifier.DeliverySHA256 != "" && !heldReplay {
 				var err error
-				if verifier.Checks, err = checksToRepeat(ctx, tx, *d, verifier.Checks); err != nil {
+				if verifier.Checks, verifier.PreviousPasses, err = checksToRepeat(ctx, tx, *d, verifier.Checks, verifier.Replay); err != nil {
 					return "", err
 				}
 			}
@@ -3657,6 +3674,16 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 	if err != nil {
 		return nil, err
 	}
+	var tree string
+	if len(d.RepoTargets) == 1 && VerifierBeforeMerge(*d) {
+		matches, err := DeliveryRuns(ctx, tx, *d)
+		if err != nil {
+			return nil, err
+		}
+		if tree, _, err = verifiedTree(ctx, tx, *d, matches); err != nil {
+			return nil, err
+		}
+	}
 	build := func(repoID domain.ID, delivery domain.Hash) (leaseMergeBatch, error) {
 		ref := "refs/heads/main"
 		var repo domain.Repository
@@ -3673,7 +3700,7 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 		}
 		candidate := merge.Candidate{
 			DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: worker,
-			Branch: fleetWorkerBranch(d.ID, worker), TargetRef: ref,
+			Branch: fleetWorkerBranch(d.ID, worker), TargetRef: ref, VerifiedTree: tree,
 		}
 		for _, t := range d.RepoTargets {
 			if t.RepoID == repoID {

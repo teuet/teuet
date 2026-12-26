@@ -96,11 +96,12 @@ type ProbeEvidence struct {
 	TestedCommit string             `json:",omitempty"`
 	Merge        *domain.ProbeMerge `json:",omitempty"`
 	// TestedTree is the replayed tree, independent of the replay commit's metadata.
-	TestedTree       string                `json:",omitempty"`
-	ScopedBase       string                `json:",omitempty"`
-	DurationMs       *int64                `json:"duration_ms,omitempty"`
-	PackageDurations map[string]int64      `json:"package_durations,omitempty"`
-	ScopedTimeout    *domain.ScopedTimeout `json:"scoped_timeout,omitempty"`
+	TestedTree       string                           `json:",omitempty"`
+	ScopedBase       string                           `json:",omitempty"`
+	DurationMs       *int64                           `json:"duration_ms,omitempty"`
+	PackageDurations map[string]int64                 `json:"package_durations,omitempty"`
+	ScopedTimeout    *domain.ScopedTimeout            `json:"scoped_timeout,omitempty"`
+	ReplayBasis      map[domain.ID]domain.ReplayBasis `json:",omitempty"`
 }
 
 // ReviewDisposition records the final decision on the delivery pinned by a reviewer lease.
@@ -165,8 +166,9 @@ type RunReceipt struct {
 	InstructionSurfaceDigest string
 }
 
-// ReplayConflict reports the delivery and target tip of a held merge that Git could not apply.
+// ReplayConflict reports the delivery and target tip of a delivery that Git could not apply.
 type ReplayConflict struct {
+	RepoID         domain.ID `json:",omitempty"`
 	DeliverySHA256 domain.Hash
 	BaseOID        string
 	Paths          []string

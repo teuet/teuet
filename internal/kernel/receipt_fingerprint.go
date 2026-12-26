@@ -63,13 +63,14 @@ type receiptFingerprintProbe struct {
 	EvidenceSHA256   domain.Hash
 	Result           domain.VerificationResult
 	ReusedFrom       domain.Hash
-	TestedCommit     string                `json:",omitempty"`
-	Merge            *domain.ProbeMerge    `json:",omitempty"`
-	TestedTree       string                `json:",omitempty"`
-	ScopedBase       string                `json:",omitempty"`
-	DurationMs       *int64                `json:"duration_ms,omitempty"`
-	PackageDurations map[string]int64      `json:"package_durations,omitempty"`
-	ScopedTimeout    *domain.ScopedTimeout `json:"scoped_timeout,omitempty"`
+	TestedCommit     string                           `json:",omitempty"`
+	Merge            *domain.ProbeMerge               `json:",omitempty"`
+	TestedTree       string                           `json:",omitempty"`
+	ScopedBase       string                           `json:",omitempty"`
+	DurationMs       *int64                           `json:"duration_ms,omitempty"`
+	PackageDurations map[string]int64                 `json:"package_durations,omitempty"`
+	ScopedTimeout    *domain.ScopedTimeout            `json:"scoped_timeout,omitempty"`
+	ReplayBasis      map[domain.ID]domain.ReplayBasis `json:",omitempty"`
 }
 
 // fingerprintReceipt receives the validated, normalized receipt.
