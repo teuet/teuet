@@ -509,6 +509,13 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 		}
 	}
 
+	if pendingOID != "" && req.Publish.Batch != nil && existing != nil && awaitingSideEffectAuthorization(*existing, d) {
+		raw, err := json.Marshal(existing)
+		if err != nil {
+			return domain.SideEffect{}, err
+		}
+		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: batchHoldField, Before: raw})
+	}
 	if pendingOID != "" && req.Publish.TreeOID != "" {
 		raw, _ := json.Marshal([2]string{pendingOID, req.Publish.TreeOID})
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: dispatch.PublishedTreeField, After: raw})

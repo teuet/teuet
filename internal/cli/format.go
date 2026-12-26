@@ -496,7 +496,10 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 			fmt.Fprintf(&b, "  failed %s", domain.JoinIDs(batch.Failed))
 		}
 		if len(batch.FailedChecks) > 0 {
-			fmt.Fprintf(&b, "  checks %s", domain.JoinIDs(batch.FailedChecks))
+			fmt.Fprintf(&b, "  stopped at checks %s", domain.JoinIDs(batch.FailedChecks))
+		}
+		if batch.MovedTo != "" {
+			fmt.Fprintf(&b, "  branch %s moved from %s to %s", batch.TargetRef, batch.BaseOID, batch.MovedTo)
 		}
 		if len(batch.Conflicts) > 0 {
 			fmt.Fprintf(&b, "  conflicts %s", domain.JoinIDs(batch.Conflicts))

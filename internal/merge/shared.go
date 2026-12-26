@@ -255,6 +255,20 @@ func normalizeBranchRef(branch string) string {
 	return "refs/heads/" + branch
 }
 
+// sharedBranchHead reads the remote tip without updating tracking or local refs.
+func sharedBranchHead(ctx context.Context, root string, target SharedTarget) (string, error) {
+	ref := normalizeBranchRef(target.Branch)
+	out, _, err := runRemoteGit(ctx, root, target.URL, "ls-remote", "--exit-code", "--refs", "--", target.URL, ref)
+	if err != nil {
+		return "", fmt.Errorf("%w: read shared branch %s: %w", ErrEnvironment, ref, err)
+	}
+	oid, gotRef, ok := strings.Cut(strings.TrimSpace(out), "\t")
+	if !ok || gotRef != ref || !domain.ValidOID(oid) {
+		return "", fmt.Errorf("%w: invalid tip for shared branch %s", ErrEnvironment, ref)
+	}
+	return oid, nil
+}
+
 // FetchSharedBranch fetches remoteBranch from url into a private tracking ref, brings
 // localRef forward when that is a fast-forward (otherwise leaving it alone with one log
 // line), and returns the fetched commit OID and tracking ref.

@@ -340,14 +340,19 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 	const target = "refs/heads/main"
 	lead, _, _ := f.item()
 	ids := []domain.ID{lead.ID}
-	for i := range 9 {
-		id := domain.ID(fmt.Sprintf("queued-%d", i))
+	queueItem := func(id domain.ID, held bool) domain.Dossier {
 		d := f.confirmed(id, f.clock.at, domain.RepoTarget{RepoID: "repo-1"})
 		f.write(func(c command) {
 			d.State, d.ConfirmedAt, d.ConfirmBasis = domain.DossierDelivered, nil, nil
 			d = f.delivery(c, d, string(id), "pool-strong", "", "patch", false)
 			f.review(c, d, domain.DecisionApprove)
-			for _, role := range []domain.RunRole{domain.RunVerifier, domain.RunMerge} {
+			roles := []domain.RunRole{domain.RunVerifier}
+			next := domain.RunMerge
+			if held {
+				roles = append(roles, domain.RunMerge)
+				next = domain.RunVerifier
+			}
+			for _, role := range roles {
 				run := domain.Run{ID: f.ids.NewID(), DossierID: &d.ID, IntentRev: d.Intent.Rev,
 					Role: role, LeaseEpoch: 1, QueuedAt: c.at, LeasedAt: &c.at, EndedAt: &c.at, Outcome: ptr(domain.RunSucceeded)}
 				ev := c.event(domain.EventRunLeased, domain.EntityRun, run.ID, &d.ID)
@@ -367,10 +372,14 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 					check(t, c.tx.InsertSideEffect(ctx, effect, c.event(domain.EventSideEffectFenceRejected, domain.EntitySideEffect, domain.ID(op), &d.ID)))
 				}
 			}
-			queued := domain.Run{ID: f.ids.NewID(), DossierID: &d.ID, IntentRev: d.Intent.Rev, Role: domain.RunVerifier, QueuedAt: c.at}
+			queued := domain.Run{ID: f.ids.NewID(), DossierID: &d.ID, IntentRev: d.Intent.Rev, Role: next, QueuedAt: c.at}
 			check(t, c.tx.InsertRun(ctx, queued, c.event(domain.EventRunQueued, domain.EntityRun, queued.ID, &d.ID)))
 		})
-		ids = append(ids, id)
+		return d
+	}
+	for i := range 9 {
+		d := queueItem(domain.ID(fmt.Sprintf("queued-%d", i)), true)
+		ids = append(ids, d.ID)
 	}
 	pull := f.pull()
 	if pull.Run == nil || pull.Run.Role != domain.RunMerge {
@@ -386,12 +395,63 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 		t.Fatalf("queued order = %v, want %v", members, ids)
 	}
 	const tree = "9876543210987654321098765432109876543210"
-	log := artifact(domain.ArtifactLog, "shared tests passed")
+	f.clock.at = f.clock.at.Add(time.Second)
+	late := queueItem("late", true)
+	waiting := unwrap(f.svc.PullLease(ctx, f.node, acceptancePull(f.node.ID, late, domain.RunVerifier)))(t)
+	equal(t, "late held verifier waits for the batch", waiting.Leased, false)
+
+	ordinary := queueItem("ordinary", false)
+	ordinaryPull := f.pull()
+	if !ordinaryPull.Leased || ordinaryPull.Run.Role != domain.RunMerge || *ordinaryPull.Run.DossierID != ordinary.ID {
+		t.Fatalf("ordinary merge waits for a held batch: %+v", ordinaryPull)
+	}
+
 	first := batch.Candidates[0]
+	const newHead = "1111111111111111111111111111111111111111"
+	proof := merge.BatchResult{Members: ids, BaseOID: tree, Commit: replayed, Tree: tree, Accepted: ids,
+		Attempts: []merge.BatchAttempt{{Members: ids, Commit: replayed, Tree: tree, Checks: []merge.BatchCheck{
+			{Check: first.Checks[0], Result: domain.VerificationPass},
+		}}}}
+	req := CheckSideEffectRequest{RunID: pull.Run.ID, DossierID: first.DossierID, IntentRev: first.IntentRev,
+		LeaseEpoch: pull.Run.LeaseEpoch, LeaseNonce: pull.LeaseNonce, Action: domain.ActionMerge, Target: target,
+		Publish: &MergeRefUpdate{RepoID: batch.RepoID, OldOID: tree, NewOID: replayed, TreeOID: tree, Batch: &proof}}
+	equal(t, "the original batch was permitted", unwrap(f.svc.CheckSideEffect(ctx, f.node, req))(t).Allowed, true)
+	for _, member := range batch.Candidates {
+		op := domain.SideEffectOpID(member.DossierID, member.IntentRev, domain.ActionMerge, target)
+		unwrap(f.svc.RecordSideEffect(ctx, f.node, RecordSideEffectRequest{RunID: member.LeaseRunID,
+			OpID: op, LeaseEpoch: pull.Run.LeaseEpoch, LeaseNonce: pull.LeaseNonce,
+			State: domain.SideEffectFenceRejected, Reason: merge.ReasonStaleBase}))(t)
+	}
+	moved := merge.BatchResult{Members: ids, BaseOID: tree, Commit: tree, MovedTo: newHead}
+	req.Publish = &MergeRefUpdate{RepoID: batch.RepoID, OldOID: tree, NewOID: tree, Batch: &moved}
+	equal(t, "branch movement recorded", unwrap(f.svc.CheckSideEffect(ctx, f.node, req))(t).Allowed, true)
+	for _, member := range batch.Candidates {
+		unwrap(f.svc.RecordReceipt(ctx, f.node, RunReceipt{RunID: member.LeaseRunID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
+		view := unwrap(f.svc.DossierView(ctx, member.DossierID))(t)
+		equal(t, "new head shown", view.HeldMergeBatches[0].MovedTo, newHead)
+	}
+	f.sweep()
+	pull = f.pull()
+	if !pull.Leased || pull.Run.Role != domain.RunMerge {
+		t.Fatalf("wanted a fresh batch after branch movement, got %+v", pull)
+	}
+	batch = merge.Batch{}
+	check(t, json.Unmarshal([]byte(pull.Brief), &batch))
+	ids = append([]domain.ID{late.ID}, ids...)
+	members = nil
+	for _, member := range batch.Candidates {
+		members = append(members, member.DossierID)
+	}
+	if !slices.Equal(members, ids) {
+		t.Fatalf("fresh batch order = %v, want %v", members, ids)
+	}
+
+	log := artifact(domain.ArtifactLog, "shared tests passed")
+	first = batch.Candidates[0]
 	bad := ids[len(ids)-1]
 	good := ids[:len(ids)-1]
 	failed := artifact(domain.ArtifactLog, "shared tests failed")
-	batchResult := &merge.BatchResult{Members: ids, BaseOID: tree, Commit: replayed, Tree: tree, Accepted: good, Failed: []domain.ID{bad},
+	batchResult := &merge.BatchResult{Members: ids, BaseOID: newHead, Commit: replayed, Tree: tree, Accepted: good, Failed: []domain.ID{bad},
 		Attempts: []merge.BatchAttempt{
 			{Members: ids, Commit: tree, Tree: tree, Checks: []merge.BatchCheck{
 				{Check: first.Checks[0], Result: domain.VerificationFail, Evidence: failed.SHA256},
@@ -400,9 +460,9 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 				{Check: first.Checks[0], Result: domain.VerificationPass, Evidence: log.SHA256},
 			}},
 		}}
-	req := CheckSideEffectRequest{RunID: pull.Run.ID, DossierID: first.DossierID, IntentRev: first.IntentRev,
+	req = CheckSideEffectRequest{RunID: pull.Run.ID, DossierID: first.DossierID, IntentRev: first.IntentRev,
 		LeaseEpoch: pull.Run.LeaseEpoch, LeaseNonce: pull.LeaseNonce, Action: domain.ActionMerge, Target: target,
-		Publish: &MergeRefUpdate{RepoID: "repo-1", OldOID: tree, NewOID: replayed, TreeOID: tree, Batch: batchResult, BatchEvidence: []domain.Artifact{log, failed}}}
+		Publish: &MergeRefUpdate{RepoID: "repo-1", OldOID: newHead, NewOID: replayed, TreeOID: tree, Batch: batchResult, BatchEvidence: []domain.Artifact{log, failed}}}
 	req.Publish.TreeOID = replayed
 	if _, err := f.svc.CheckSideEffect(ctx, f.node, req); err == nil {
 		t.Fatal("batch proof authorized a different tree")
@@ -420,7 +480,8 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 		equal(t, "same checked commit", effect.ResultRef, replayed)
 		unwrap(f.svc.RecordReceipt(ctx, f.node, RunReceipt{RunID: member.LeaseRunID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunSucceeded, BatchChecked: true}))(t)
 		view := unwrap(f.svc.DossierView(ctx, member.DossierID))(t)
-		equal(t, "batch is shown", len(view.HeldMergeBatches), 1)
+		later := view.HeldMergeBatches[len(view.HeldMergeBatches)-1]
+		equal(t, "split check shown", slices.Equal(later.FailedChecks, []domain.ID{first.Checks[0].ID}), true)
 		equal(t, "proof uses the checked commit", view.ProbeCommits[view.CurrentProbes[0].ID], replayed)
 		for _, run := range view.Runs {
 			if run.Role == domain.RunVerifier && run.EndedAt == nil {
@@ -445,5 +506,5 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 	after := unwrap(f.svc.DossierView(ctx, bad))(t)
 	equal(t, "bad merge stays held after good ones land", effect().Reason, authorizationRequired)
 	equal(t, "failed check recorded", after.CurrentProbes[0].EvidenceSHA256, failed.SHA256)
-	equal(t, "failed item shown", slices.Equal(after.HeldMergeBatches[0].Failed, []domain.ID{bad}), true)
+	equal(t, "failed item shown", slices.Equal(after.HeldMergeBatches[len(after.HeldMergeBatches)-1].Failed, []domain.ID{bad}), true)
 }

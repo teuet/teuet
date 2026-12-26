@@ -23,8 +23,10 @@ type BatchCheck struct {
 }
 
 type BatchResult struct {
+	TargetRef   string `json:",omitempty"`
 	Members     []domain.ID
 	BaseOID     string
+	MovedTo     string `json:",omitempty"`
 	Commit      string
 	Tree        string
 	Accepted    []domain.ID
@@ -38,7 +40,7 @@ type BatchResult struct {
 // finish runs while the checked commit is still reachable. It can publish that
 // commit using BaseOID as the expected old value.
 func CheckBatch(ctx context.Context, git Git, root string, batch Batch,
-	verify func(context.Context, string, string, []Candidate) (string, []BatchCheck, error),
+	verify func(context.Context, string, string, []Candidate, func() error) (string, []BatchCheck, error),
 	finish func(BatchResult) error,
 ) error {
 	if !validRef(batch.TargetRef) || IsFleetBranch(batch.TargetRef) {
@@ -52,6 +54,23 @@ func CheckBatch(ctx context.Context, git Git, root string, batch Batch,
 		return errEmptyTip
 	}
 	result := BatchResult{BaseOID: base, Commit: base}
+	checkBase := func() error {
+		var current string
+		var err error
+		if shared, ok := SharedTargetFrom(ctx); ok {
+			current, err = sharedBranchHead(ctx, root, shared)
+		} else {
+			current, err = git.FetchRef(ctx, root, batch.TargetRef)
+		}
+		if err != nil {
+			return err
+		}
+		if current != base {
+			result.MovedTo = current
+			return ErrStaleBase
+		}
+		return nil
+	}
 	for _, candidate := range batch.Candidates {
 		result.Members = append(result.Members, candidate.DossierID)
 	}
@@ -64,7 +83,7 @@ func CheckBatch(ctx context.Context, git Git, root string, batch Batch,
 	}()
 	var check func([]Candidate) error
 	check = func(pending []Candidate) error {
-		if err := ctx.Err(); err != nil {
+		if err := checkBase(); err != nil {
 			return err
 		}
 		temp, err := createCandidateRef(ctx, git, root, batch.TargetRef, result.Commit)
@@ -97,7 +116,7 @@ func CheckBatch(ctx context.Context, git Git, root string, batch Batch,
 			return nil
 		}
 		members := slices.Concat(accepted, applied)
-		tree, checks, err := verify(ctx, temp, base, members)
+		tree, checks, err := verify(ctx, temp, base, members, checkBase)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -106,6 +125,9 @@ func CheckBatch(ctx context.Context, git Git, root string, batch Batch,
 			ids = append(ids, member.DossierID)
 		}
 		result.Attempts = append(result.Attempts, BatchAttempt{Members: ids, Commit: oid, Tree: tree, Checks: checks})
+		if errors.Is(err, ErrStaleBase) {
+			return err
+		}
 		if err != nil || len(checks) == 0 || !domain.ValidOID(tree) || slices.ContainsFunc(checks, func(c BatchCheck) bool {
 			return c.Result != domain.VerificationPass && c.Result != domain.VerificationFail
 		}) {
@@ -135,12 +157,23 @@ func CheckBatch(ctx context.Context, git Git, root string, batch Batch,
 		}
 		return check(applied[mid:])
 	}
-	if err := check(batch.Candidates); err != nil {
+	err = check(batch.Candidates)
+	if err == nil {
+		err = checkBase()
+	}
+	if err != nil && !errors.Is(err, ErrStaleBase) {
 		return err
 	}
-	if result.Unavailable {
-		result.Commit, result.Tree, result.Accepted = base, "", nil
-		return finish(result)
+	if result.MovedTo == "" {
+		if result.Unavailable {
+			result.Commit, result.Tree, result.Accepted = base, "", nil
+		}
+		err = finish(result)
+		if !errors.Is(err, ErrStaleBase) || !errors.Is(checkBase(), ErrStaleBase) {
+			return err
+		}
 	}
+	result.Commit, result.Tree = base, ""
+	result.Accepted, result.Conflicts, result.Failed = nil, nil, nil
 	return finish(result)
 }

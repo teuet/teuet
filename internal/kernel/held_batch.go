@@ -12,6 +12,8 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
+const batchHoldField = "held_merge_prior_hold"
+
 func (c command) authorizeHeldBatch(lead domain.Run, req CheckSideEffectRequest) (CheckSideEffectResult, error) {
 	if lead.Role != domain.RunMerge || lead.DossierID == nil || *lead.DossierID != req.DossierID ||
 		lead.LeasedAt == nil || lead.EndedAt != nil || leaseExpired(lead, c.at) ||
@@ -37,17 +39,19 @@ func (c command) authorizeHeldBatch(lead domain.Run, req CheckSideEffectRequest)
 		!batchAccountsForMembers(manifest, *result) {
 		return CheckSideEffectResult{}, invalid("batch proof differs from the leased merge")
 	}
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRunLeased, domain.EventDefectReported, domain.EventDossierReopened},
-		Window: domain.TimeRange{From: lease.At}})
-	if err != nil {
-		return CheckSideEffectResult{}, err
-	}
-	afterLease := false
-	for _, row := range rows {
-		if row.EventID == lease.EventID {
-			afterLease = true
-		} else if afterLease && row.Kind != domain.EventRunLeased {
-			return CheckSideEffectResult{Reason: "defect_reported_during_batch"}, nil
+	if result.MovedTo == "" {
+		rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRunLeased, domain.EventDefectReported, domain.EventDossierReopened},
+			Window: domain.TimeRange{From: lease.At}})
+		if err != nil {
+			return CheckSideEffectResult{}, err
+		}
+		afterLease := false
+		for _, row := range rows {
+			if row.EventID == lease.EventID {
+				afterLease = true
+			} else if afterLease && row.Kind != domain.EventRunLeased {
+				return CheckSideEffectResult{Reason: "defect_reported_during_batch"}, nil
+			}
 		}
 	}
 	type grant struct {
@@ -73,7 +77,7 @@ func (c command) authorizeHeldBatch(lead domain.Run, req CheckSideEffectRequest)
 		if !ownsLease(run, req.LeaseEpoch, req.LeaseNonce) || run.EndedAt != nil || leaseExpired(run, c.at) {
 			return CheckSideEffectResult{}, ErrStaleEpoch
 		}
-		if !slices.Contains(result.Accepted, member.DossierID) {
+		if result.MovedTo == "" && !slices.Contains(result.Accepted, member.DossierID) {
 			continue
 		}
 		check := req
@@ -83,6 +87,10 @@ func (c command) authorizeHeldBatch(lead domain.Run, req CheckSideEffectRequest)
 			check.Target = manifest.TargetRef
 		}
 		check.OpID = domain.SideEffectOpID(check.DossierID, check.IntentRev, check.Action, check.Target)
+		if result.MovedTo != "" {
+			grants = append(grants, grant{run: run, req: check})
+			continue
+		}
 		var decision *domain.DecisionLog
 		reason, _, err := c.sideEffectGuardFailure(d, run, check, true, true, &decision)
 		if err != nil || reason != "" {
@@ -119,33 +127,85 @@ func (c command) authorizeHeldBatch(lead domain.Run, req CheckSideEffectRequest)
 		}
 	}
 	for _, g := range grants {
-		if _, err := c.persistSideEffectCheck(g.old, g.item, g.run, g.req, true, "", "", g.decision); err != nil {
+		if result.MovedTo != "" {
+			if err := c.restoreMovedBatchHold(g.run, g.req.OpID); err != nil {
+				return CheckSideEffectResult{}, err
+			}
+		} else if _, err := c.persistSideEffectCheck(g.old, g.item, g.run, g.req, true, "", "", g.decision); err != nil {
 			return CheckSideEffectResult{}, err
 		}
 	}
+	if err := c.recordHeldBatchResult(lead.ID, manifest, *result); err != nil {
+		return CheckSideEffectResult{}, err
+	}
+	return CheckSideEffectResult{Allowed: true}, nil
+}
+
+// A target can still move between authorization and the guarded ref update.
+// Restore the original hold, including when it took effect, for a fresh round.
+func (c command) restoreMovedBatchHold(run domain.Run, op domain.Hash) error {
+	effect, err := c.tx.SideEffect(c.ctx, op)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil || !sameSideEffectLease(effect, run) ||
+		(effect.State != domain.SideEffectRequested && (effect.State != domain.SideEffectFenceRejected || effect.Reason != merge.ReasonStaleBase)) {
+		return err
+	}
+	id := domain.ID(op)
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{EntityID: &id, Kinds: []domain.EventKind{domain.EventSideEffectRequested},
+		Window: domain.TimeRange{From: *run.LeasedAt}})
+	if err != nil {
+		return err
+	}
+	for _, row := range slices.Backward(rows) {
+		if !slices.Contains(row.Detail.RelatedIDs, run.ID) {
+			continue
+		}
+		for _, change := range row.Detail.Changes {
+			if change.Field != batchHoldField {
+				continue
+			}
+			var held domain.SideEffect
+			if err := json.Unmarshal(change.Before, &held); err != nil {
+				return err
+			}
+			ev := c.event(domain.EventSideEffectFenceRejected, domain.EntitySideEffect, id, run.DossierID)
+			ev.Detail.ReasonCode = merge.ReasonStaleBase
+			ev.Detail.RelatedIDs = []domain.ID{run.ID}
+			return c.tx.UpdateSideEffect(c.ctx, effect.State, held, ev)
+		}
+	}
+	return nil
+}
+
+func (c command) recordHeldBatchResult(lead domain.ID, manifest merge.Batch, result merge.BatchResult) error {
+	result.TargetRef = manifest.TargetRef
 	raw, err := json.Marshal(result)
 	if err != nil {
-		return CheckSideEffectResult{}, err
+		return err
 	}
 	for _, member := range manifest.Candidates {
 		ev := c.event(domain.EventHeldMergeChecked, domain.EntityRun, member.LeaseRunID, &member.DossierID)
-		ev.Detail.RelatedIDs = []domain.ID{lead.ID}
+		ev.Detail.RelatedIDs = []domain.ID{lead}
 		ev.Detail.ArtifactHashes = []domain.Hash{member.DeliverySHA256}
-		if member.LeaseRunID == lead.ID {
+		if member.LeaseRunID == lead {
 			ev.Detail.Changes = []domain.FieldChange{{Field: domain.HeldMergeBatchField, After: raw}}
 		}
 		if slices.Contains(result.Accepted, member.DossierID) {
 			commit, _ := json.Marshal(result.Commit)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.BatchPublishedCommitField, After: commit})
 		}
-		if result.Unavailable || slices.Contains(result.Failed, member.DossierID) || slices.Contains(result.Conflicts, member.DossierID) {
+		if result.MovedTo != "" {
+			ev.Detail.ReasonCode = merge.ReasonStaleBase
+		} else if result.Unavailable || slices.Contains(result.Failed, member.DossierID) || slices.Contains(result.Conflicts, member.DossierID) {
 			ev.Detail.ReasonCode = domain.HeldMergeCheckAlone
 		}
 		if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
-			return CheckSideEffectResult{}, err
+			return err
 		}
 	}
-	return CheckSideEffectResult{Allowed: true}, nil
+	return nil
 }
 
 func batchFailedAttempt(result merge.BatchResult, member domain.ID) merge.BatchAttempt {
@@ -220,6 +280,10 @@ func batchAccountsForMembers(batch merge.Batch, result merge.BatchResult) bool {
 		if result.Members[i] != member.DossierID {
 			return false
 		}
+	}
+	if result.MovedTo != "" {
+		return domain.ValidOID(result.MovedTo) && result.MovedTo != result.BaseOID &&
+			len(result.Accepted)+len(result.Conflicts)+len(result.Failed) == 0 && result.Commit == result.BaseOID && result.Tree == ""
 	}
 	if result.Unavailable {
 		return len(result.Accepted) == 0 && result.Commit == result.BaseOID && result.Tree == ""
@@ -340,6 +404,9 @@ func heldBatchResult(ctx context.Context, r store.Reader, row domain.AuditRow) (
 		}
 	}
 	for _, event := range slices.Backward(rows) {
+		if event.At.After(row.At) || (event.Detail.ReasonCode == merge.ReasonStaleBase) != (row.Detail.ReasonCode == merge.ReasonStaleBase) {
+			continue
+		}
 		for _, change := range event.Detail.Changes {
 			if change.Field == domain.HeldMergeBatchField {
 				var result merge.BatchResult
@@ -353,26 +420,37 @@ func heldBatchResult(ctx context.Context, r store.Reader, row domain.AuditRow) (
 
 func heldMergeSummaries(ctx context.Context, r store.Reader, rows []domain.AuditRow) ([]domain.HeldMergeSummary, error) {
 	var summaries []domain.HeldMergeSummary
-	for _, row := range rows {
+	seen := make(map[domain.ID]bool)
+	for _, row := range slices.Backward(rows) {
 		if row.Kind != domain.EventHeldMergeChecked || len(row.Detail.RelatedIDs) == 0 {
 			continue
 		}
+		lead := row.Detail.RelatedIDs[0]
+		if seen[lead] {
+			continue
+		}
+		seen[lead] = true
 		batch, err := heldBatchResult(ctx, r, row)
 		if err != nil {
 			return nil, err
 		}
-		summary := domain.HeldMergeSummary{RunID: row.Detail.RelatedIDs[0], Members: batch.Members,
+		summary := domain.HeldMergeSummary{RunID: lead, Members: batch.Members,
 			Tree: batch.Tree, Failed: batch.Failed, Conflicts: batch.Conflicts}
+		if batch.MovedTo != "" {
+			summary.TargetRef, summary.BaseOID, summary.MovedTo = batch.TargetRef, batch.BaseOID, batch.MovedTo
+		}
 		if row.DossierID != nil && slices.Contains(batch.Failed, *row.DossierID) {
-			attempt := batchFailedAttempt(batch, *row.DossierID)
-			summary.Tree = attempt.Tree
+			summary.Tree = batchFailedAttempt(batch, *row.DossierID).Tree
+		}
+		for _, attempt := range batch.Attempts {
 			for _, check := range attempt.Checks {
-				if check.Result == domain.VerificationFail {
+				if check.Result == domain.VerificationFail && !slices.Contains(summary.FailedChecks, check.Check.ID) {
 					summary.FailedChecks = append(summary.FailedChecks, check.Check.ID)
 				}
 			}
 		}
 		summaries = append(summaries, summary)
 	}
+	slices.Reverse(summaries)
 	return summaries, nil
 }

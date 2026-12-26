@@ -782,6 +782,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		return offline[n.ID] || req.Retired[n.ID] != nil || len(room) != 0 && !reported
 	})
 	merging := mergeOwners(allClaims, allRuns)
+	var busyHeldChecks map[heldMergeTarget]bool
 	sampleBusy := slices.ContainsFunc(allRuns, func(r domain.Run) bool {
 		return weekly(r) && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
 	})
@@ -793,6 +794,7 @@ queue:
 		runPools := allPools
 		var changed []string // delivered paths a merge run claims instead of the hint
 		var publicationComplete bool
+		var heldTarget heldMergeTarget
 		if run.DossierID != nil {
 			d, ok := dossierByID[*run.DossierID]
 			if !ok && (run.Kind == domain.KindShadow || run.Role == domain.RunVerifier) {
@@ -870,6 +872,23 @@ queue:
 					continue
 				}
 				publicationComplete = published
+				if !published && run.Role == domain.RunVerifier && run.Kind == domain.KindItem && len(d.RepoTargets) == 1 {
+					heldTarget, err = heldCheckTarget(ctx, tx, d, review.Matches)
+					if err != nil {
+						return PullResult{}, err
+					}
+					if heldTarget.TargetRef != "" {
+						if busyHeldChecks == nil {
+							busyHeldChecks, err = activeHeldCheckTargets(ctx, tx, allRuns, now)
+							if err != nil {
+								return PullResult{}, err
+							}
+						}
+						if busyHeldChecks[heldTarget] {
+							continue
+						}
+					}
+				}
 				if run.Role == domain.RunMerge {
 					dossierRuns, err := loadDossierRuns(d.ID)
 					if err != nil {
@@ -1157,8 +1176,7 @@ queue:
 			}
 		}
 		var heldBatch leaseMergeBatch
-		if req.Target == nil && !publicationComplete && leased.Role == domain.RunVerifier && dossierPtr != nil &&
-			len(dossierPtr.RepoTargets) == 1 {
+		if req.Target == nil && heldTarget.TargetRef != "" {
 			heldBatch, err = heldMergeBatch(ctx, tx, run, queued, dossierByID, krByID, selected.node)
 			if err != nil {
 				return PullResult{}, err
@@ -1169,6 +1187,10 @@ queue:
 					return PullResult{}, err
 				}
 			}
+		}
+		if heldTarget.TargetRef != "" && len(heldBatch.Candidates) == 0 {
+			raw, _ := json.Marshal(heldTarget)
+			leaseEv.Detail.Changes = append(leaseEv.Detail.Changes, domain.FieldChange{Field: heldMergeTargetField, After: raw})
 		}
 		if err := tx.UpdateRun(ctx, 0, leased, leaseEv); err != nil {
 			return PullResult{}, err
@@ -2574,19 +2596,14 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				}
 				verifier.Replay = ReplayBranch(repo, verifier.BaseRef)
 				if verifier.Replay {
-					effects, err := tx.SideEffects(ctx, &d.ID)
-					if err != nil {
-						return "", err
-					}
 					matches, err := PinnedDeliveryRuns(ctx, tx, *d)
 					if err != nil {
 						return "", err
 					}
-					heldReplay = slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-						return se.Action == domain.ActionMerge && se.IntentRev == d.Intent.Rev &&
-							se.State == domain.SideEffectFenceRejected && se.Reason == domain.SideEffectAuthorizationRequired &&
-							strings.Contains(se.HeldPredicate, domain.DefectMergeHold) && matches[se.RunID]
-					})
+					heldReplay, err = heldMergeProof(ctx, tx, *d, matches)
+					if err != nil {
+						return "", err
+					}
 				}
 			} else if verifier.CommitSHA256 != "" {
 				// After the merge the protected ref already contains the delivery, so the brief

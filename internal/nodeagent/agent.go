@@ -171,6 +171,7 @@ type agent struct {
 	memoryError        error
 	memorySampleMu     sync.Mutex // serializes process snapshots
 	activeVerifiers    int
+	checkAdmission     sync.Mutex // keeps check reservations and pull capacity in step
 	workReady          chan struct{}
 	pools              map[domain.ID]domain.PoolSnapshot // L0's answer to the last probe of each pool
 
@@ -1219,8 +1220,7 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 	// responsibility, and it must not start claiming work while one might still be
 	// running unsupervised.
 	a.reapOnce.Do(a.reapLeftovers)
-	capacity, room := a.capacity()
-	pull, err := a.pullLease(ctx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Target: target, Capacity: room})
+	capacity, pull, done, err := a.claimRun(ctx, "", target)
 	if err != nil {
 		return false, err
 	}
@@ -1230,7 +1230,7 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 		}
 		return false, nil
 	}
-	defer a.countRun(*pull.Run)()
+	defer done()
 	sampleCtx, stopSampling := context.WithCancel(ctx)
 	sampled := make(chan struct{})
 	go func() {
@@ -4466,11 +4466,13 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGrou
 	a.reapOnce.Do(a.reapLeftovers)
 	backoff := time.Second
 	for claimCtx.Err() == nil {
-		_, room := a.capacity()
 		// A drain waits for the answer: L0 may have granted the lease already.
-		pull, err := a.pullLease(runCtx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: a.instance, Capacity: room})
-		if err == nil && pull.Leased && pull.Run != nil && (runCtx.Err() == nil || context.Cause(runCtx) == ErrInterrupted) {
-			done := a.countRun(*pull.Run)
+		_, pull, done, err := a.claimRun(runCtx, a.instance, nil)
+		if err == nil && done != nil {
+			if runCtx.Err() != nil && context.Cause(runCtx) != ErrInterrupted {
+				done()
+				return
+			}
 			runs.Go(func() {
 				defer done()
 				_ = a.runClaimedLease(runCtx, pull)
@@ -4487,6 +4489,25 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGrou
 			backoff = min(2*backoff, dispatch.HeartbeatInterval)
 		}
 	}
+}
+
+// claimRun counts a held batch as one verifier before advertising capacity again.
+func (a *agent) claimRun(ctx context.Context, instance string, target *dispatch.AcceptanceTarget) (RunCapacity, kernel.PullLeaseResult, func(), error) {
+	a.checkAdmission.Lock()
+	defer a.checkAdmission.Unlock()
+	capacity, room := a.capacity()
+	pull, err := a.pullLease(ctx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: instance, Target: target, Capacity: room})
+	if err != nil || !pull.Leased || pull.Run == nil {
+		return capacity, pull, nil, err
+	}
+	run := *pull.Run
+	if run.Role == domain.RunMerge {
+		var batch mergeBatchInput
+		if json.Unmarshal([]byte(pull.Brief), &batch) == nil && len(batch.Candidates) > 1 {
+			run.Role = domain.RunVerifier
+		}
+	}
+	return capacity, pull, a.countRun(run), nil
 }
 
 // pullLease asks L0 for a lease. An answer it cannot read is logged once per cause and reported on
@@ -4602,7 +4623,8 @@ func (a *agent) closeRuntimes() {
 func (a *agent) cpuEnv() map[string]string {
 	cores := a.readMachine().UsableCores()
 	a.mu.Lock()
-	active := max(1, max(a.inFlightWorkers+a.activeVerifiers, len(a.activeLeases)))
+	// Batch peers have leases for their receipts but do not run commands.
+	active := max(1, a.inFlightWorkers+a.activeVerifiers, len(a.activeRuntimes))
 	a.mu.Unlock()
 	env := map[string]string{}
 	plugin.CapCPU(env, cores, active)

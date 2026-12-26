@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -16,10 +17,16 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 )
 
-type heldTestVerifier struct{ calls int }
+type heldTestVerifier struct {
+	calls   []plugin.VerifyRequest
+	onCheck func(plugin.VerifyRequest)
+}
 
 func (v *heldTestVerifier) Verify(_ context.Context, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
-	v.calls++
+	v.calls = append(v.calls, req)
+	if v.onCheck != nil {
+		v.onCheck(req)
+	}
 	if _, err := os.Stat(filepath.Join(req.Worktree, "broken")); err == nil {
 		return plugin.VerifyResult{Result: domain.VerificationFail}, nil
 	} else if !os.IsNotExist(err) {
@@ -34,7 +41,7 @@ type heldTestClient struct {
 }
 
 func (c *heldTestClient) CheckSideEffect(ctx context.Context, req kernel.CheckSideEffectRequest) (kernel.CheckSideEffectResult, error) {
-	if c.beforePublish != nil && req.Publish != nil {
+	if c.beforePublish != nil && req.Publish != nil && req.Publish.Batch.MovedTo == "" {
 		c.beforePublish()
 	}
 	return c.fakeKernelClient.CheckSideEffect(ctx, req)
@@ -42,8 +49,8 @@ func (c *heldTestClient) CheckSideEffect(ctx context.Context, req kernel.CheckSi
 
 func TestHeldBatchCandidate(t *testing.T) {
 	for _, scenario := range []struct {
-		name                        string
-		bad, conflict, moved, dirty bool
+		name                                            string
+		bad, conflict, moved, dirty, advanceDuringCheck bool
 	}{
 		{name: "ten deliveries one check"},
 		{name: "one broken delivery", bad: true},
@@ -51,6 +58,7 @@ func TestHeldBatchCandidate(t *testing.T) {
 		{name: "protected branch advanced", moved: true},
 		{name: "protected branch advanced during failure search", bad: true, moved: true},
 		{name: "uncommitted change in the checkout", dirty: true},
+		{name: "target moves during first check", advanceDuringCheck: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -78,6 +86,11 @@ func TestHeldBatchCandidate(t *testing.T) {
 					want = append(want, id)
 				}
 			}
+			if scenario.bad || scenario.advanceDuringCheck {
+				batch.Candidates[0].Checks = append(batch.Candidates[0].Checks, domain.Check{
+					ID: "second", Kind: domain.CheckProbe, Required: true, Spec: "second suite",
+				})
+			}
 			var movedOID string
 			client := &heldTestClient{fakeKernelClient: fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}}}
 			if scenario.moved {
@@ -86,6 +99,12 @@ func TestHeldBatchCandidate(t *testing.T) {
 				}
 			}
 			verifier := &heldTestVerifier{}
+			if scenario.advanceDuringCheck {
+				verifier.onCheck = func(plugin.VerifyRequest) {
+					movedOID = repo.commit(t, "move branch", map[string]string{"advance": "new tip"})
+					verifier.onCheck = nil
+				}
+			}
 			a := New(Config{NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo.repo}},
 				client, nil, NewGitWorktreeManager(t.TempDir()), merge.NewRunner(NewLocalGit(client), NewFence(client)), verifier, fixedClock{baseTime}).(*agent)
 			lead := batch.Candidates[0]
@@ -102,11 +121,31 @@ func TestHeldBatchCandidate(t *testing.T) {
 				}
 			}
 			receipt := a.executeRun(ctx, run, kernel.PullLeaseResult{Brief: string(raw), LeaseNonce: "nonce"})
-			if receipt.Outcome != domain.RunSucceeded || len(client.checkRequests) != 1 {
-				t.Fatalf("receipt %+v, grants %d", receipt, len(client.checkRequests))
+			grants := 1
+			if scenario.moved {
+				grants = 2
 			}
-			if receipt.BatchChecked == scenario.moved {
-				t.Fatalf("batch verified on current target = %v, target advanced = %v", receipt.BatchChecked, scenario.moved)
+			if receipt.Outcome != domain.RunSucceeded || len(client.checkRequests) != grants {
+				t.Fatalf("receipt %+v, reports %d", receipt, len(client.checkRequests))
+			}
+			if scenario.moved || scenario.advanceDuringCheck {
+				stopped := client.checkRequests[grants-1].Publish.Batch
+				if receipt.BatchChecked || stopped.MovedTo != movedOID || len(stopped.Accepted) != 0 {
+					t.Fatalf("advanced target did not stop the batch: %+v, %+v", receipt, stopped)
+				}
+			}
+			if scenario.advanceDuringCheck {
+				if len(verifier.calls) != 1 || testGit(t, repo.repo, "rev-parse", target) != movedOID {
+					t.Fatalf("stale round ran %d checks or changed the target", len(verifier.calls))
+				}
+				receipt = a.executeRun(ctx, run, kernel.PullLeaseResult{Brief: string(raw), LeaseNonce: "nonce"})
+				if !receipt.BatchChecked || len(verifier.calls) != 3 || verifier.calls[1].BaseOID != movedOID {
+					t.Fatalf("next round did not check both commands on %s: %+v, %+v", movedOID, receipt, verifier.calls)
+				}
+				return
+			}
+			if !scenario.moved && !receipt.BatchChecked {
+				t.Fatalf("batch was not verified: %+v", receipt)
 			}
 			if scenario.dirty {
 				if got, err := os.ReadFile(edited); err != nil || string(got) != uncommitted {
@@ -117,14 +156,22 @@ func TestHeldBatchCandidate(t *testing.T) {
 			if !slices.Equal(result.Accepted, want) {
 				t.Fatalf("accepted %v, want %v", result.Accepted, want)
 			}
-			if scenario.bad && (!slices.Equal(result.Failed, []domain.ID{"item-4"}) || verifier.calls < 2 || verifier.calls >= 10) {
-				t.Fatalf("failure search = %v in %d attempts", result.Failed, verifier.calls)
+			if scenario.bad {
+				if !slices.Equal(result.Failed, []domain.ID{"item-4"}) || len(result.Attempts) < 2 {
+					t.Fatalf("failure search = %v in %d attempts", result.Failed, len(result.Attempts))
+				}
+				initial, half := result.Attempts[0], result.Attempts[1]
+				if slices.ContainsFunc(verifier.calls, func(req plugin.VerifyRequest) bool {
+					return req.Commit == initial.Commit && req.Check.ID == "second"
+				}) || !slices.Equal(half.Members, initial.Members[:len(initial.Members)/2]) {
+					t.Fatalf("first failure did not stop and halve the round: %+v, %+v", initial, half)
+				}
 			}
 			if scenario.conflict && !slices.Equal(result.Conflicts, []domain.ID{"item-4"}) {
 				t.Fatalf("conflicts = %v", result.Conflicts)
 			}
-			if !scenario.bad && verifier.calls != 1 {
-				t.Fatalf("checks = %d, want one", verifier.calls)
+			if !scenario.bad && len(verifier.calls) != 1 {
+				t.Fatalf("checks = %d, want one", len(verifier.calls))
 			}
 			if scenario.moved {
 				if testGit(t, repo.repo, "rev-parse", target) != movedOID {
@@ -148,6 +195,60 @@ func TestHeldBatchCandidate(t *testing.T) {
 				if err != nil || (oid != "") != (!scenario.moved && slices.Contains(want, id)) {
 					t.Fatalf("operation %s = %q, %v", id, oid, err)
 				}
+			}
+		})
+	}
+}
+
+func TestHeldBatchUsesVerifierCapacity(t *testing.T) {
+	for _, limit := range []int{1, 2} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			run := domain.Run{ID: "lead", Role: domain.RunMerge}
+			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+				Leased: true, Run: &run, Brief: `{"Candidates":[{},{}]}`,
+			}}}
+			a := New(Config{VerifierConcurrency: limit, Machine: func() Machine { return Machine{Cores: 8} }},
+				client, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+			_, _, done, err := a.claimRun(ctx, "", nil)
+			if err != nil || done == nil {
+				t.Fatalf("claim batch: %v", err)
+			}
+			firstDone, secondStarted := make(chan struct{}), make(chan struct{})
+			groups := [][]domain.Check{{{ID: "first"}}, {{ID: "second"}}}
+			rows, passed, err := a.runHeldChecks(ctx, groups, func(ctx context.Context, check domain.Check) (plugin.VerifyResult, error) {
+				if check.ID == "first" {
+					defer close(firstDone)
+					if limit == 2 {
+						select {
+						case <-secondStarted:
+							return plugin.VerifyResult{Result: domain.VerificationPass}, nil
+						case <-ctx.Done():
+							return plugin.VerifyResult{}, ctx.Err()
+						}
+					}
+				} else if limit == 1 {
+					select {
+					case <-firstDone:
+					default:
+						return plugin.VerifyResult{}, fmt.Errorf("second check started before the first finished")
+					}
+				} else {
+					defer close(secondStarted)
+				}
+				_, room := a.capacity()
+				if room.Verifiers != 0 {
+					return plugin.VerifyResult{}, fmt.Errorf("advertised %d free places while capacity was in use", room.Verifiers)
+				}
+				return plugin.VerifyResult{Result: domain.VerificationPass}, nil
+			}, func() error { return nil }, nil, nil)
+			done()
+			if err != nil || !passed || len(rows) != 2 {
+				t.Fatalf("limit %d: rows %+v, passed %t, error %v", limit, rows, passed, err)
+			}
+			if _, room := a.capacity(); room.Verifiers != limit {
+				t.Fatalf("places after batch = %d, want %d", room.Verifiers, limit)
 			}
 		})
 	}

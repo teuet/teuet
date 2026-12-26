@@ -236,6 +236,9 @@ type IntentRevision struct {
 }
 
 type HeldMergeSummary struct {
+	TargetRef    string `json:"target_ref,omitempty"`
+	BaseOID      string `json:"base_oid,omitempty"`
+	MovedTo      string `json:"moved_to,omitempty"`
 	RunID        ID     `json:"run_id"`
 	Members      []ID   `json:"members"`
 	Tree         string `json:"tree,omitempty"`

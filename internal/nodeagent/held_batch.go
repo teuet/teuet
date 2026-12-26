@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -18,9 +19,7 @@ func (a *agent) executeHeldMergeBatch(ctx context.Context, run domain.Run, input
 	if run.DossierID == nil || batch.Candidates[0].LeaseRunID != run.ID || a.verifier == nil || root == "" {
 		return environmentFailure("held merge batch lacks a lease, repository or verifier")
 	}
-	defer a.countRun(domain.Run{ID: run.ID, Role: domain.RunVerifier})()
 	a.markRunMemory(run.ID, mark)
-	env := a.cpuEnv()
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}
 	for _, candidate := range batch.Candidates[1:] {
 		peer := domain.Run{ID: candidate.LeaseRunID, LeaseEpoch: run.LeaseEpoch, Runtime: run.Runtime}
@@ -50,11 +49,11 @@ func (a *agent) executeHeldMergeBatch(ctx context.Context, run domain.Run, input
 	}
 	evidence := map[domain.Hash]domain.Artifact{}
 	err := merge.CheckBatch(ctx, NewLocalGit(a.client), root, batch,
-		func(ctx context.Context, ref, base string, candidates []merge.Candidate) (string, []merge.BatchCheck, error) {
-			return a.verifyHeldMergeBatch(ctx, run, root, ref, base, candidates, batch.Candidates, evidence, env)
+		func(ctx context.Context, ref, base string, candidates []merge.Candidate, checkBase func() error) (string, []merge.BatchCheck, error) {
+			return a.verifyHeldMergeBatch(ctx, run, root, ref, base, candidates, batch.Candidates, evidence, checkBase)
 		}, func(result merge.BatchResult) error {
 			err := a.publishHeldMergeBatch(ctx, run, input, root, result, evidence)
-			receipt.BatchChecked = err == nil && !result.Unavailable
+			receipt.BatchChecked = err == nil && !result.Unavailable && result.MovedTo == ""
 			return err
 		})
 	if err != nil && !errors.Is(err, merge.ErrStaleBase) {
@@ -64,7 +63,7 @@ func (a *agent) executeHeldMergeBatch(ctx context.Context, run domain.Run, input
 }
 
 func (a *agent) verifyHeldMergeBatch(ctx context.Context, run domain.Run, root, ref, base string,
-	members, leases []merge.Candidate, evidence map[domain.Hash]domain.Artifact, env map[string]string,
+	members, leases []merge.Candidate, evidence map[domain.Hash]domain.Artifact, checkBase func() error,
 ) (string, []merge.BatchCheck, error) {
 	oid, err := resolveLocalRef(ctx, root, ref)
 	if err != nil {
@@ -79,75 +78,192 @@ func (a *agent) verifyHeldMergeBatch(ctx context.Context, run domain.Run, root, 
 		return "", nil, err
 	}
 	defer cleanup()
-	var checks []domain.Check
-	for _, member := range members {
-		for _, check := range member.Checks {
-			if !slices.Contains(checks, check) {
-				checks = append(checks, check)
-			}
-		}
-	}
-	slices.SortStableFunc(checks, func(a, b domain.Check) int {
-		if a.Kind == b.Kind {
-			return 0
-		}
-		if a.Kind == domain.CheckMutation {
-			return 1
-		}
-		if b.Kind == domain.CheckMutation {
-			return -1
-		}
-		return 0
-	})
 	scoped, err := ScopedVerifyCheck(ctx, worktree, base)
 	if err != nil {
 		return "", nil, err
 	}
-	if scoped != nil && !slices.ContainsFunc(checks, func(c domain.Check) bool { return c.ID == domain.ScopedCheckID }) {
-		checks = append([]domain.Check{*scoped}, checks...)
+
+	var probes, mutations [][]domain.Check
+	for _, member := range members {
+		for _, check := range member.Checks {
+			groups := &probes
+			if check.Kind == domain.CheckMutation {
+				groups = &mutations
+			}
+			i := slices.IndexFunc(*groups, func(group []domain.Check) bool {
+				return sameBatchCommand(group[0], check)
+			})
+			if i < 0 {
+				*groups = append(*groups, []domain.Check{check})
+			} else if !slices.Contains((*groups)[i], check) {
+				(*groups)[i] = append((*groups)[i], check)
+			}
+		}
 	}
-	verified := make([]merge.BatchCheck, 0, len(checks))
-	for _, check := range checks {
-		if check.Kind == domain.CheckMutation && slices.ContainsFunc(verified, func(row merge.BatchCheck) bool {
-			return row.Result != domain.VerificationPass
-		}) {
-			break
+	if scoped != nil && !slices.ContainsFunc(probes, func(group []domain.Check) bool { return group[0].ID == domain.ScopedCheckID }) {
+		probes = append([][]domain.Check{{*scoped}}, probes...)
+	}
+
+	var prepared sync.Once
+	verify := func(ctx context.Context, check domain.Check) (plugin.VerifyResult, error) {
+		if err := ctx.Err(); err != nil {
+			return plugin.VerifyResult{}, err
 		}
-		// One command can satisfy checks named differently by the member items.
-		if prior := slices.IndexFunc(verified, func(row merge.BatchCheck) bool {
-			return sameBatchCommand(row.Check, check)
-		}); prior >= 0 {
-			row := verified[prior]
-			row.Check = check
-			verified = append(verified, row)
-			continue
+		var dir string
+		prepared.Do(func() { dir = worktree })
+		if dir == "" {
+			var cleanup func() error
+			var err error
+			dir, cleanup, err = scratchWorktree(ctx, root, oid)
+			if err != nil {
+				return plugin.VerifyResult{}, err
+			}
+			defer cleanup()
 		}
-		command := check
 		if check.ID == domain.ScopedCheckID && scoped != nil {
-			command = *scoped
+			check = *scoped
 		}
-		res, err := a.verifier.Verify(ctx, plugin.VerifyRequest{
+		if err := ctx.Err(); err != nil {
+			return plugin.VerifyResult{}, err
+		}
+		return a.verifier.Verify(ctx, plugin.VerifyRequest{
 			RunID: run.ID, LeaseEpoch: run.LeaseEpoch,
-			Check: command, Worktree: worktree, BaseOID: base, Commit: oid, Env: env, Fresh: true,
+			Check: check, Worktree: dir, BaseOID: base, Commit: oid, Env: a.cpuEnv(), Fresh: true,
 			OnOutput: func() {
 				for _, peer := range leases {
 					a.touchLastEvent(peer.LeaseRunID, run.LeaseEpoch, a.now())
 				}
 			},
 		})
-		if err != nil {
-			return "", nil, err
+	}
+	var rows []merge.BatchCheck
+	for _, groups := range [][][]domain.Check{probes, mutations} {
+		var err error
+		var passed bool
+		rows, passed, err = a.runHeldChecks(ctx, groups, verify, checkBase, rows, evidence)
+		if err != nil || !passed {
+			return tree, rows, err
 		}
-		row := merge.BatchCheck{Check: check, Result: res.Result}
-		for _, artifact := range res.Evidence {
-			evidence[artifact.SHA256] = artifact
-			if row.Evidence == "" {
-				row.Evidence = artifact.SHA256
+	}
+	return tree, rows, nil
+}
+
+// runHeldChecks gives each command a fresh checkout. The lease reserves the
+// first verifier place, and other places are shared with ordinary verifiers.
+func (a *agent) runHeldChecks(ctx context.Context, groups [][]domain.Check,
+	verify func(context.Context, domain.Check) (plugin.VerifyResult, error), checkBase func() error,
+	rows []merge.BatchCheck, evidence map[domain.Hash]domain.Artifact,
+) ([]merge.BatchCheck, bool, error) {
+	if len(groups) == 0 {
+		return rows, true, nil
+	}
+	type completion struct {
+		index   int
+		result  plugin.VerifyResult
+		err     error
+		release func()
+	}
+	commands, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan completion, len(groups))
+	finished := make([]*completion, len(groups))
+	var firstStop *completion
+	var stop sync.Once
+	baseBusy := false
+	next, running := 0, 0
+	var moved error
+	for next < len(groups) || running > 0 {
+		if commands.Err() == nil {
+			moved = checkBase()
+			if moved != nil {
+				cancel()
 			}
 		}
-		verified = append(verified, row)
+		for next < len(groups) && commands.Err() == nil {
+			var release func()
+			if baseBusy {
+				release = a.tryHeldCheckSlot()
+				if release == nil {
+					break
+				}
+			} else {
+				baseBusy = true
+			}
+			index := next
+			next++
+			running++
+			go func() {
+				result, err := verify(commands, groups[index][0])
+				done := completion{index: index, result: result, err: err, release: release}
+				if (err != nil || result.Result != domain.VerificationPass) && commands.Err() == nil {
+					stop.Do(func() {
+						firstStop = &done
+						cancel()
+					})
+				}
+				results <- done
+			}()
+		}
+		if running == 0 {
+			break
+		}
+		done := <-results
+		running--
+		if done.release == nil {
+			baseBusy = false
+		} else {
+			done.release()
+		}
+		if done.err == nil && done.result.Result == domain.VerificationPass {
+			finished[done.index] = &done
+		}
 	}
-	return tree, verified, nil
+	if firstStop != nil {
+		finished[firstStop.index] = firstStop
+	}
+	for i, done := range finished {
+		if done == nil || done.err != nil {
+			continue
+		}
+		var hash domain.Hash
+		for _, artifact := range done.result.Evidence {
+			evidence[artifact.SHA256] = artifact
+			if hash == "" {
+				hash = artifact.SHA256
+			}
+		}
+		for _, check := range groups[i] {
+			rows = append(rows, merge.BatchCheck{Check: check, Result: done.result.Result, Evidence: hash})
+		}
+	}
+	if moved != nil {
+		return rows, false, moved
+	}
+	if firstStop != nil {
+		return rows, false, firstStop.err
+	}
+	return rows, ctx.Err() == nil, ctx.Err()
+}
+
+func (a *agent) tryHeldCheckSlot() func() {
+	if !a.checkAdmission.TryLock() {
+		return nil
+	}
+	defer a.checkAdmission.Unlock()
+	a.mu.Lock()
+	_, room := a.capacityLocked()
+	if room.Verifiers == 0 {
+		a.mu.Unlock()
+		return nil
+	}
+	a.activeVerifiers++
+	a.mu.Unlock()
+	return func() {
+		a.mu.Lock()
+		a.activeVerifiers--
+		a.mu.Unlock()
+		a.wakePoll()
+	}
 }
 
 func sameBatchCommand(a, b domain.Check) bool {
@@ -202,6 +318,9 @@ func (a *agent) publishHeldMergeBatch(ctx context.Context, run domain.Run, input
 	if !response.Allowed {
 		return fmt.Errorf("authorization refused: %s", response.Reason)
 	}
+	if result.MovedTo != "" {
+		return merge.ErrStaleBase
+	}
 	if len(result.Accepted) == 0 {
 		if len(result.Failed) > 0 {
 			current, err := NewLocalGit(a.client).FetchRef(ctx, root, input.TargetRef)
@@ -254,7 +373,7 @@ func (a *agent) publishHeldMergeBatch(ctx context.Context, run domain.Run, input
 		} else if marker, readErr := merge.ReadOperation(publish, root, ops[0]); readErr == nil {
 			if marker == result.Commit {
 				state, reason, oid = domain.SideEffectCommitted, "held merge batch observed on target", result.Commit
-			} else if marker == "" {
+			} else if marker == "" && !errors.Is(err, merge.ErrStaleBase) {
 				state, reason = domain.SideEffectFenceRejected, "held merge batch did not update target"
 			}
 		}
