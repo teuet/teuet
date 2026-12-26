@@ -404,7 +404,7 @@ func TestBreakerRejectsMovedPublicationTree(t *testing.T) {
 			equal(t, "operation held again", denied.SideEffect.State, domain.SideEffectFenceRejected)
 			equal(t, "waiting for fresh proof", denied.SideEffect.Reason, authorizationRequired)
 			cmd := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: l0, at: ff.clock.at}
-			_, over, err := cmd.defectHoldOver(d, denied.SideEffect)
+			_, over, _, err := cmd.defectHoldOver(d, denied.SideEffect)
 			check(t, err)
 			equal(t, "previous evidence does not release the hold", over, false)
 
@@ -705,7 +705,8 @@ func TestBreakerHoldsOtherEffectsOfRelatedWork(t *testing.T) {
 				Action: domain.ActionDeploy, Target: "place", State: domain.SideEffectCommitted, RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at})
 			defectEvent(t, ff, defect)
 			c := command{s: ff.svc.(*service), ctx: t.Context(), tx: &ff.db.tx, actor: l0, at: ff.clock.at}
-			got := unwrap(c.escapedDefect(d, domain.SideEffect{DossierID: d.ID, Action: domain.ActionDeploy, Target: "place"}, time.Hour, time.Time{}, nil))(t)
+			got, _, err := c.escapedDefect(d, domain.SideEffect{DossierID: d.ID, Action: domain.ActionDeploy, Target: "place"}, time.Hour, time.Time{}, nil)
+			check(t, err)
 			equal(t, "held", got != "", tc.shared != "")
 			if !strings.Contains(got, tc.shared) {
 				t.Errorf("%q does not name %s", got, tc.shared)

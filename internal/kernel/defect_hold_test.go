@@ -107,6 +107,17 @@ func (f heldFixture) verify(result domain.VerificationResult, commit string) {
 
 func (f heldFixture) verifyTree(result domain.VerificationResult, commit, tree string) *domain.Run {
 	f.t.Helper()
+	d, _, _ := f.item()
+	lease := f.leaseVerifier()
+	log := artifact(domain.ArtifactLog, "log of "+string(lease.Run.ID))
+	unwrap(f.svc.RecordReceipt(f.t.Context(), f.node, RunReceipt{RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+		Artifacts: []domain.Artifact{log}, Probes: []ProbeEvidence{{DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "probe-1", EvidenceSHA256: log.SHA256, Result: result, TestedCommit: commit, TestedTree: tree}}}))(f.t)
+	f.sweep()
+	return lease.Run
+}
+
+func (f heldFixture) leaseVerifier() PullLeaseResult {
+	f.t.Helper()
 	f.clock.at = f.clock.at.Add(time.Second)
 	d, _, _ := f.item()
 	lease := unwrap(f.svc.PullLease(f.t.Context(), f.node, acceptancePull(f.node.ID, d, domain.RunVerifier)))(f.t)
@@ -114,11 +125,7 @@ func (f heldFixture) verifyTree(result domain.VerificationResult, commit, tree s
 		f.t.Fatal("the held merge has no verifier")
 	}
 	equal(f.t, "the checks run on the merged tree", strings.Contains(lease.Brief, `"replay":true`), true)
-	log := artifact(domain.ArtifactLog, "log of "+string(lease.Run.ID))
-	unwrap(f.svc.RecordReceipt(f.t.Context(), f.node, RunReceipt{RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{log}, Probes: []ProbeEvidence{{DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "probe-1", EvidenceSHA256: log.SHA256, Result: result, TestedCommit: commit, TestedTree: tree}}}))(f.t)
-	f.sweep()
-	return lease.Run
+	return lease
 }
 
 // goesOn wants the merge queued, and its question in the state asked: none was opened when that is "".
@@ -127,6 +134,104 @@ func (f heldFixture) goesOn(asked domain.AskState) {
 	_, ask, active := f.item()
 	equal(f.t, "question", ask.State, asked)
 	equal(f.t, "the merge is queued", slices.Contains(active, domain.RunMerge), true)
+}
+
+func (f heldFixture) queueLaterMerge() domain.ID {
+	f.t.Helper()
+	f.clock.at = f.clock.at.Add(time.Second)
+	d := f.confirmed("later-item", f.clock.at, domain.RepoTarget{RepoID: "repo-1"})
+	f.write(func(c command) {
+		d.State, d.ConfirmedAt, d.ConfirmBasis = domain.DossierDelivered, nil, nil
+		d.Intent.Acceptance = nil
+		d = f.delivery(c, d, "later patch", "pool-strong", "", "another patch", false)
+		f.review(c, d, domain.DecisionApprove)
+	})
+	f.sweep()
+	return d.ID
+}
+
+func (f heldFixture) pullMerge(want domain.ID) PullLeaseResult {
+	f.t.Helper()
+	lease := unwrap(f.svc.PullLease(f.t.Context(), f.node, PullLeaseRequest{NodeID: f.node.ID, Capacity: &domain.NodeCapacity{Verifiers: 2}}))(f.t)
+	if !lease.Leased || lease.Run.Role != domain.RunMerge {
+		f.t.Fatalf("want merge for %s, got %+v", want, lease.Run)
+	}
+	equal(f.t, "next merge", *lease.Run.DossierID, want)
+	return lease
+}
+
+func TestHeldMergeQueueOrder(t *testing.T) {
+	t.Run("proof restores the older place", func(t *testing.T) {
+		f := newHeldFixture(t)
+		f.queueLaterMerge()
+		f.verify(domain.VerificationPass, replayed)
+		lease := f.pullMerge(f.waiting)
+		equal(t, "merge brief still carries the required check", strings.Contains(lease.Brief, "go test ./pkg"), true)
+	})
+	t.Run("waiting leaves the queue open", func(t *testing.T) {
+		f := newHeldFixture(t)
+		f.leaseVerifier()
+		f.pullMerge(f.queueLaterMerge())
+	})
+}
+
+func TestHeldMergeQueueOrderRequiresSameWork(t *testing.T) {
+	for _, changed := range []string{"delivery", "goal revision", "target branch"} {
+		t.Run(changed, func(t *testing.T) {
+			f := newHeldFixture(t)
+			later := f.queueLaterMerge()
+			f.verify(domain.VerificationPass, replayed)
+			f.clock.at = f.clock.at.Add(time.Second)
+			f.write(func(c command) {
+				d := unwrap(c.tx.Dossier(c.ctx, f.waiting))(t)
+				if changed == "target branch" {
+					d.RepoTargets[0].Branch = "refs/heads/next"
+					d.Rev++
+					ev := c.event(domain.EventDossierStateChanged, domain.EntityDossier, d.ID, &d.ID)
+					ev.DossierRev = &d.Rev
+					check(t, c.tx.UpdateDossier(c.ctx, d.Rev-1, d, ev))
+					return
+				}
+				check(t, c.revokeRuns(d.ID, "test"))
+				name := "revised delivery"
+				if changed == "goal revision" {
+					d.Intent.Rev++
+					d.Intent.Goal = "Preserve the input after review"
+					name = "replayed" // same artifact, new goal
+				}
+				d = f.delivery(c, d, name, "pool-strong", "", "patch", false)
+				f.review(c, d, domain.DecisionApprove)
+			})
+			if changed != "target branch" {
+				f.sweep()
+				f.verify(domain.VerificationPass, replayed)
+				f.goesOn("")
+			}
+			f.pullMerge(later)
+		})
+	}
+}
+
+func TestProofReleasedMergeChecksNewDefect(t *testing.T) {
+	f := newHeldFixture(t)
+	f.verify(domain.VerificationPass, replayed)
+	f.clock.at = f.clock.at.Add(time.Minute)
+	fault := f.confirmed("new-fault", f.clock.at, domain.RepoTarget{RepoID: "repo-1", PathsHint: []string{"pkg/example.go"}})
+	f.write(func(c command) {
+		run := domain.Run{ID: f.ids.NewID(), DossierID: &fault.ID, Role: domain.RunMerge, IntentRev: fault.Intent.Rev,
+			LeaseEpoch: 1, QueuedAt: c.at, EndedAt: &c.at, Outcome: ptr(domain.RunSucceeded)}
+		check(t, c.tx.InsertRun(c.ctx, run, c.event(domain.EventRunLeased, domain.EntityRun, run.ID, &fault.ID)))
+		se := domain.SideEffect{OpID: domain.SideEffectOpID(fault.ID, fault.Intent.Rev, domain.ActionMerge, "refs/heads/main"),
+			DossierID: fault.ID, RunID: run.ID, LeaseEpoch: 1, IntentRev: fault.Intent.Rev, Action: domain.ActionMerge,
+			Target: "refs/heads/main", State: domain.SideEffectCommitted, RequestedAt: c.at, UpdatedAt: c.at}
+		check(t, c.tx.InsertSideEffect(c.ctx, se, c.event(domain.EventSideEffectRequested, domain.EntitySideEffect, domain.ID(se.OpID), &fault.ID)))
+	})
+	check(t, f.svc.ReportDefect(t.Context(), owner, DefectReport{DossierID: fault.ID}))
+	lease := f.pullMerge(f.waiting)
+	run := lease.Run
+	held := unwrap(f.svc.CheckSideEffect(t.Context(), f.node, CheckSideEffectRequest{OpID: f.op, DossierID: f.waiting, RunID: run.ID,
+		LeaseEpoch: run.LeaseEpoch, LeaseNonce: lease.LeaseNonce, IntentRev: run.IntentRev, Action: domain.ActionMerge, Target: "refs/heads/main"}))(t)
+	equal(t, "new defect holds the released merge", held.Reason, authorizationRequired)
 }
 
 func TestHeldMergeGoesOnByItself(t *testing.T) {
@@ -207,7 +312,8 @@ func TestHeldMergeGoesOnByItself(t *testing.T) {
 	t.Run("its checks fail", func(t *testing.T) {
 		f := newHeldFixture(t)
 		f.verify(domain.VerificationFail, replayed)
-		_, ask, _ := f.item()
+		_, ask, active := f.item()
+		equal(t, "no merge after failure", slices.Contains(active, domain.RunMerge), false)
 		equal(t, "a failure is asked about", ask.State, domain.AskOpen)
 		if !strings.HasSuffix(ask.Question, "These checks failed or cannot run.") {
 			t.Errorf("the question reads %q", ask.Question)

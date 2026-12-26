@@ -112,7 +112,7 @@ func (f sampleFixture) confirmed(id domain.ID, at time.Time, repos ...domain.Rep
 // and allow a mechanical rebase to retain approval for identical file transitions.
 func (f sampleFixture) delivery(c command, d domain.Dossier, name string, pool domain.ID, rework, patch string, replaced bool) domain.Dossier {
 	a := artifact(domain.ArtifactCommit, name)
-	check(f.t, c.tx.InsertArtifact(c.ctx, a, c.event(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(a.SHA256), nil)))
+	check(f.t, c.recordReceiptArtifact(a, &d.ID))
 	run := domain.Run{ID: f.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev,
 		Runtime: "fake", PoolID: pool, QueuedAt: c.at, EndedAt: &c.at, Outcome: ptr(domain.RunSucceeded)}
 	if rework != "" {

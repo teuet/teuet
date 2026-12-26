@@ -6,6 +6,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- A merge released by verifier evidence regains its queue age for the same delivery, goal revision and target branch, leaving other merges free to proceed while it waits.
+
 ## [0.8.0] - 2026-12-26
 
 ### What changes for you

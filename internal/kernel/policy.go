@@ -137,10 +137,10 @@ func (c command) fleetExposure(window time.Duration, self domain.Hash) (domain.I
 // d's own required probe checks have not all passed since, for a merge on the delivery replayed on a
 // branch that contains the faulty code. A defect is repaired once the item that its report, or a later
 // one with the same evidence, names as the repair is closed. The latest such defect is named. The breaker is derived from the ledger as of c.at on every check and writes no policy.
-func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window time.Duration, proofSince time.Time, publish *MergeRefUpdate) (string, error) {
+func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window time.Duration, proofSince time.Time, publish *MergeRefUpdate) (hold string, proved bool, err error) {
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDefectReported, domain.EventDossierReopened}})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	var delivery domain.Hash
 	if d.Delivery != nil {
@@ -148,7 +148,7 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 	}
 	waiting, err := c.changedFiles(d, next, delivery)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	seen, repaired := map[domain.ID]bool{}, map[string]bool{}
 	if next.Action == domain.ActionMerge {
@@ -163,7 +163,7 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 		if repair := defectRepair(row); repair != "" && !repaired[fault] {
 			item, err := c.tx.Dossier(c.ctx, repair)
 			if err != nil {
-				return "", err
+				return "", false, err
 			}
 			repaired[fault] = item.State == domain.DossierConfirmed
 		}
@@ -173,18 +173,18 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 		seen[*row.DossierID] = true
 		named, err := c.tx.Dossier(c.ctx, *row.DossierID)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		if named.State == domain.DossierConfirmed && named.ConfirmedAt != nil && named.ConfirmedAt.After(row.At) {
 			continue
 		}
 		effects, err := c.tx.SideEffects(c.ctx, row.DossierID)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		deliveries, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: row.DossierID, Kinds: []domain.EventKind{domain.EventRunLeased, domain.EventDossierStateChanged}})
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		for _, se := range effects {
 			if se.Action != next.Action || se.State != domain.SideEffectCommitted || se.UpdatedAt.After(c.at) {
@@ -194,7 +194,7 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 			if next.Action == domain.ActionMerge {
 				landed, err := c.changedFiles(named, se, publishedDelivery(deliveries, se.RunID))
 				if err != nil {
-					return "", err
+					return "", false, err
 				}
 				shared = sharedFile(landed, waiting)
 			}
@@ -206,12 +206,12 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 				cleared, err = c.probesPassedSince(d, later(se.UpdatedAt, proofSince), true, publish)
 			}
 			if err != nil || cleared {
-				return "", err
+				return "", err == nil && next.Action == domain.ActionMerge, err
 			}
-			return defectHold(named, row, shared, next.Action, next.Action == domain.ActionMerge && provableMerge(d), window), nil
+			return defectHold(named, row, shared, next.Action, next.Action == domain.ActionMerge && provableMerge(d), window), false, nil
 		}
 	}
-	return "", nil
+	return "", false, nil
 }
 
 // defectRepair is the item that the report of a defect names as its repair, or "".
@@ -326,24 +326,24 @@ func defectHold(named domain.Dossier, row domain.AuditRow, shared string, action
 // was d's own defect that an earlier release did not spare. The breaker is asked as of the hold, so
 // neither the end of a window nor a defect found later changes the answer. held is false for another
 // hold and once a person has answered this one.
-func (c command) defectHoldOver(d domain.Dossier, se domain.SideEffect) (held, over bool, err error) {
+func (c command) defectHoldOver(d domain.Dossier, se domain.SideEffect) (held, over, proved bool, err error) {
 	if se.HeldPredicate != breakerPredicate && !strings.Contains(se.HeldPredicate, defectHoldMark) {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
 	if err != nil || slices.ContainsFunc(asks, func(ask domain.Ask) bool {
 		return isSideEffectAuthorizationAsk(ask, d.Owner, se.OpID) && ask.State == domain.AskAnswered &&
 			ask.ClosedAt != nil && !ask.ClosedAt.Before(se.UpdatedAt)
 	}) {
-		return false, false, err
+		return false, false, false, err
 	}
 	_, ap, err := genome.ReadAutonomyPolicy(c.ctx, c.tx, d.PolicyPackVer)
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	c.at = se.UpdatedAt
-	defect, err := c.publicationDefect(d, se, time.Duration(ap.Params.BreakerClearSeconds)*time.Second, se.UpdatedAt, nil)
-	return true, defect == "", err
+	defect, proved, err := c.publicationDefect(d, se, time.Duration(ap.Params.BreakerClearSeconds)*time.Second, se.UpdatedAt, nil)
+	return true, defect == "", proved, err
 }
 
 // releaseDefectHold ends the hold of a merge when defectHoldOver says so; the ordinary merge then
@@ -356,12 +356,16 @@ func (c command) releaseDefectHold(d domain.Dossier, se domain.SideEffect) (rele
 	if err != nil || run.EndedAt == nil {
 		return false, false, err
 	}
-	held, over, err := c.defectHoldOver(d, se)
+	held, over, proved, err := c.defectHoldOver(d, se)
 	if err != nil || !over {
 		return false, held, err
 	}
+	reason := "defect_hold_ended"
+	if proved {
+		reason = dispatch.DefectHoldProvedCode
+	}
 	se.HeldPredicate = ""
-	if se, err = c.saveSideEffectOutcome(se, se.State, "", "defect_hold_ended", false, nil); err != nil {
+	if se, err = c.saveSideEffectOutcome(se, se.State, "", reason, false, nil); err != nil {
 		return false, false, err
 	}
 	return true, false, c.withdrawEffectAsks(se, domain.AboutAuthorization)
@@ -541,18 +545,18 @@ func probeTrees(rows []domain.AuditRow) map[domain.ID]string {
 
 // publicationDefect keeps an existing hold tied to this delivery when its
 // original breaker window has expired. A renewed hold must get fresh proof.
-func (c command) publicationDefect(d domain.Dossier, next domain.SideEffect, window time.Duration, proofSince time.Time, publish *MergeRefUpdate) (string, error) {
-	defect, err := c.escapedDefect(d, next, window, proofSince, publish)
+func (c command) publicationDefect(d domain.Dossier, next domain.SideEffect, window time.Duration, proofSince time.Time, publish *MergeRefUpdate) (hold string, proved bool, err error) {
+	defect, proved, err := c.escapedDefect(d, next, window, proofSince, publish)
 	if err != nil || defect != "" || (publish == nil && proofSince.IsZero()) {
-		return defect, err
+		return defect, proved, err
 	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventSideEffectFenceRejected}})
 	if err != nil || len(rows) == 0 {
-		return "", err
+		return "", proved, err
 	}
 	matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	for _, row := range slices.Backward(rows) {
 		decision := row.Detail.Decision
@@ -562,12 +566,13 @@ func (c command) publicationDefect(d domain.Dossier, next domain.SideEffect, win
 			continue
 		}
 		c.at = row.At
-		defect, err := c.escapedDefect(d, next, window, later(row.At, proofSince), publish)
+		defect, passed, err := c.escapedDefect(d, next, window, later(row.At, proofSince), publish)
 		if err != nil || defect != "" {
-			return defect, err
+			return defect, false, err
 		}
+		proved = proved || passed
 	}
-	return "", nil
+	return "", proved, nil
 }
 
 // policyDisposition evaluates the side effect at the L0 boundary against the dossier's pinned policy pack.
@@ -597,7 +602,7 @@ func (c command) effectDisposition(d domain.Dossier, req CheckSideEffectRequest,
 	next := domain.SideEffect{OpID: req.OpID, DossierID: d.ID, IntentRev: d.Intent.Rev, Action: req.Action, Target: req.Target}
 	var defect string
 	if !checkedBatch {
-		defect, err = c.publicationDefect(d, next, time.Duration(ap.Params.BreakerClearSeconds)*time.Second, time.Time{}, req.Publish)
+		defect, _, err = c.publicationDefect(d, next, time.Duration(ap.Params.BreakerClearSeconds)*time.Second, time.Time{}, req.Publish)
 		if err != nil {
 			return domain.DecisionLog{}, err
 		}

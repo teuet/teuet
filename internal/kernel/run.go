@@ -1691,8 +1691,8 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if err != nil {
 		return d, err
 	}
-	// A merge held for a defect goes on once its own checks pass on the merged tree, so they run there
-	// now. A person is asked only when they failed or cannot run.
+	// A held merge can go on after the separate verifier proves the delivery on the merged tree.
+	// A person is asked when the proof fails or cannot be obtained.
 	proving := false
 	var retryProofFrom *domain.ID
 	for _, se := range effects {

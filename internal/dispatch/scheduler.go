@@ -770,7 +770,15 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		if !ok {
 			objective = math.MaxInt
 		}
-		keys[r.ID] = newQueueKey(r, d, objective, started, weekly(r))
+		key := newQueueKey(r, d, objective, started, weekly(r))
+		refused, err := releasedMerge(ctx, tx, d, r)
+		if err != nil {
+			return PullResult{}, err
+		}
+		if refused.ID != "" {
+			key.queuedAt, key.id = refused.QueuedAt, refused.ID
+		}
+		keys[r.ID] = key
 	}
 	slices.SortFunc(queued, func(a, b domain.Run) int { return keys[a.ID].compare(keys[b.ID]) })
 
