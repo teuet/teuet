@@ -1713,30 +1713,27 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	proving := false
 	var retryProofFrom *domain.ID
 	for _, se := range effects {
-		released, held, err := c.releaseDefectHold(d, se)
+		if !review.Matches[se.RunID] {
+			continue
+		}
+		hold, _, err := c.settleDefectHold(d, se)
 		if err != nil {
 			return d, err
 		}
-		if held && review.Matches[se.RunID] {
-			unproven, retry, question, err := c.defectHoldProof(d, se, review.Runs)
-			if err != nil {
-				return d, err
-			}
-			proving = proving || unproven
-			if retry != nil {
-				retryProofFrom = retry
-			}
-			if question != "" {
-				if d, err = c.askForHeldMerge(d, se, question); err != nil {
-					return d, err
-				}
-			}
-		}
-		if released {
+		if hold.over {
 			if d, err = c.tx.Dossier(c.ctx, d.ID); err != nil {
 				return d, err
 			}
 			return c.reconcileDelivery(d, pools)
+		}
+		proving = proving || hold.retry
+		if hold.retryFrom != nil {
+			retryProofFrom = hold.retryFrom
+		}
+		if hold.question != "" {
+			if d, err = c.askForHeldMerge(d, se, hold.question); err != nil {
+				return d, err
+			}
 		}
 	}
 	asks, err := c.tx.Asks(c.ctx, &d.ID)

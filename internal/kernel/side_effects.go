@@ -223,11 +223,16 @@ func (c command) prepareMergeLease(d domain.Dossier, run domain.Run, pools []dom
 			if !matches[effect.RunID] {
 				continue
 			}
-			released, _, err := c.releaseDefectHold(d, effect)
+			hold, changed, err := c.settleDefectHold(d, effect)
 			if err != nil {
 				return false, err
 			}
-			if released {
+			if !hold.over && hold.question != "" {
+				if _, err := c.askForHeldMerge(d, effect, hold.question); err != nil {
+					return false, err
+				}
+			}
+			if changed {
 				d, err := c.tx.Dossier(c.ctx, d.ID)
 				if err != nil {
 					return false, err
@@ -506,13 +511,27 @@ func heldMergeQuestion(d domain.Dossier, se domain.SideEffect) string {
 	return question
 }
 
-// askForHeldMerge opens the question about a merge held for a defect, unless it was put already.
+// askForHeldMerge keeps one question for this hold and updates it when proof has a specific blocker.
 func (c command) askForHeldMerge(d domain.Dossier, se domain.SideEffect, question string) (domain.Dossier, error) {
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
-	if err != nil || slices.ContainsFunc(asks, func(ask domain.Ask) bool {
-		return isSideEffectAuthorizationAsk(ask, d.Owner, se.OpID) && (ask.State == domain.AskOpen || ask.State == domain.AskTimedOut)
-	}) {
+	if err != nil {
 		return d, err
+	}
+	for _, ask := range asks {
+		if !isSideEffectAuthorizationAsk(ask, d.Owner, se.OpID) || (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) {
+			continue
+		}
+		if ask.Question == question || question == heldMergeQuestion(d, se) {
+			return d, nil
+		}
+		c.actor = l0
+		ev := c.event(domain.EventHeldMergeChecked, domain.EntityAsk, ask.ID, &d.ID)
+		ev.Detail.Changes, err = fieldChange(nil, "question", ask.Question, question)
+		if err != nil {
+			return d, err
+		}
+		ask.Question = question
+		return d, c.tx.UpdateAsk(c.ctx, ask.State, ask, ev)
 	}
 	if err := c.openAuthorizationAsk(d, se.OpID, question); err != nil {
 		return d, err

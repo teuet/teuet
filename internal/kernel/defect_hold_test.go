@@ -499,6 +499,132 @@ func TestHeldMergeResumesWhenDefectIsRepairedBeforeStack(t *testing.T) {
 	equal(t, "the old verifier is no longer queued", slices.Contains(active, domain.RunVerifier), false)
 }
 
+func TestHeldMergeReleasesAfterOldNodeFailure(t *testing.T) {
+	f := newHeldFixture(t)
+	ctx := t.Context()
+	d, _, _ := f.item()
+	const target = "refs/heads/main"
+	const oldBase = "1111111111111111111111111111111111111111"
+	const newBase = "2222222222222222222222222222222222222222"
+	f.write(func(c command) {
+		repo := unwrap(c.tx.Repository(ctx, "repo-1"))(t)
+		repo.Rev++
+		repo.RefTips = []domain.GitTip{{Ref: target, OID: oldBase}}
+		repo.LastScanAt = &c.at
+		check(t, c.tx.UpdateRepository(ctx, repo.Rev-1, repo,
+			c.event(domain.EventRepoScanned, domain.EntityRepository, repo.ID, nil)))
+	})
+	record := func(lease PullLeaseResult, result domain.VerificationResult, base string) {
+		t.Helper()
+		log := artifact(domain.ArtifactLog, "check "+string(lease.Run.ID))
+		var basis map[domain.ID]domain.ReplayBasis
+		if base != "" {
+			basis = map[domain.ID]domain.ReplayBasis{"repo-1": {Tree: replayed, Base: base}}
+		}
+		unwrap(f.svc.RecordReceipt(ctx, f.node, RunReceipt{
+			RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+			Artifacts: []domain.Artifact{log}, Probes: []ProbeEvidence{{
+				DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "probe-1", EvidenceSHA256: log.SHA256,
+				Result: result, TestedCommit: replayed, TestedTree: replayed, TargetCommit: base,
+				ReplayBasis: basis,
+			}},
+		}))(t)
+	}
+	record(f.leaseVerifier(), domain.VerificationFail, "")
+	_, question, _ := f.item()
+	equal(t, "old node's failure opens a question", question.State, domain.AskOpen)
+
+	f.clock.at = f.clock.at.Add(time.Second)
+	advance := f.confirmed("branch-advance", f.clock.at, domain.RepoTarget{RepoID: "repo-1"})
+	f.write(func(c command) {
+		run := domain.Run{ID: f.ids.NewID(), DossierID: &advance.ID, Role: domain.RunMerge,
+			IntentRev: 1, LeaseEpoch: 1, QueuedAt: c.at, EndedAt: &c.at, Outcome: ptr(domain.RunSucceeded)}
+		check(t, c.tx.InsertRun(ctx, run, c.event(domain.EventRunLeased, domain.EntityRun, run.ID, &advance.ID)))
+		effect := domain.SideEffect{OpID: domain.SideEffectOpID(advance.ID, 1, domain.ActionMerge, target),
+			DossierID: advance.ID, RunID: run.ID, LeaseEpoch: 1, IntentRev: 1, Action: domain.ActionMerge,
+			Target: target, State: domain.SideEffectCommitted, ResultRef: newBase, RequestedAt: c.at, UpdatedAt: c.at}
+		check(t, c.tx.InsertSideEffect(ctx, effect, c.event(domain.EventSideEffectCommitted, domain.EntitySideEffect, domain.ID(effect.OpID), &advance.ID)))
+	})
+	lease := f.leaseVerifier()
+	f.clock.at = f.clock.at.Add(time.Second)
+	f.write(func(c command) {
+		check(t, c.tx.TouchRepository(ctx, "repo-1", c.at))
+	})
+	otherOp := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionDeploy, "example.invalid")
+	f.write(func(c command) {
+		check(t, c.openAuthorizationAsk(d, otherOp, "Authorize the deployment?"))
+	})
+	record(lease, domain.VerificationPass, newBase)
+	_, withdrawn, active := f.item()
+	equal(t, "the same question was withdrawn", withdrawn.ID, question.ID)
+	equal(t, "the merge question was withdrawn", withdrawn.State, domain.AskWithdrawn)
+	if slices.Contains(active, domain.RunVerifier) {
+		t.Fatalf("proven delivery still has a verifier queued: %v", active)
+	}
+	check(t, f.db.View(ctx, func(r store.Reader) error {
+		effect := unwrap(r.SideEffect(ctx, f.op))(t)
+		equal(t, "the merge hold was released", effect.Reason, dispatch.DefectHoldProvedCode)
+		asks := unwrap(r.Asks(ctx, &d.ID))(t)
+		for _, ask := range asks {
+			if isSideEffectAuthorizationAsk(ask, d.Owner, otherOp) {
+				equal(t, "the unrelated question stays open", ask.State, domain.AskOpen)
+				return nil
+			}
+		}
+		t.Fatal("the unrelated question is missing")
+		return nil
+	}))
+}
+
+func TestHeldMergeWithProofOnWrongBaseYieldsTheBranch(t *testing.T) {
+	f := newFaultFixture(t, func(f heldFixture) {
+		check(t, f.svc.ReportDefect(t.Context(), owner, DefectReport{DossierID: f.faulty}))
+	})
+	ctx := t.Context()
+	const head = "1111111111111111111111111111111111111111"
+	setHead := func(oid string) {
+		t.Helper()
+		f.clock.at = f.clock.at.Add(time.Second)
+		f.write(func(c command) {
+			repo := unwrap(c.tx.Repository(ctx, "repo-1"))(t)
+			repo.Rev++
+			repo.RefTips = []domain.GitTip{{Ref: "refs/heads/main", OID: oid}}
+			repo.LastScanAt = &c.at
+			check(t, c.tx.UpdateRepository(ctx, repo.Rev-1, repo,
+				c.event(domain.EventRepoScanned, domain.EntityRepository, repo.ID, nil)))
+		})
+	}
+	setHead(head)
+	f.verify(domain.VerificationPass, replayed)
+	_, blocked, active := f.item()
+	equal(t, "the mismatch opens a question", blocked.State, domain.AskOpen)
+	equal(t, "the question names the target head", strings.Contains(blocked.Question, head), true)
+	equal(t, "no repeat on the same base", slices.Contains(active, domain.RunVerifier), false)
+
+	first := f.queueItem("first-ready", false)
+	second := f.queueItem("second-ready", false)
+	f.sweep()
+	f.sweep()
+	_, stillBlocked, active := f.item()
+	equal(t, "the question is only shown once", stillBlocked.ID, blocked.ID)
+	equal(t, "sweeps do not repeat the checks", slices.Contains(active, domain.RunVerifier), false)
+	pull := unwrap(f.svc.PullLease(ctx, f.node, PullLeaseRequest{NodeID: f.node.ID,
+		Capacity: &domain.NodeCapacity{Verifiers: 2}}))(t)
+	var batch merge.Batch
+	check(t, json.Unmarshal([]byte(pull.Brief), &batch))
+	var members []domain.ID
+	for _, candidate := range batch.Candidates {
+		members = append(members, candidate.DossierID)
+	}
+	if !slices.Equal(members, []domain.ID{first.ID, second.ID}) {
+		t.Fatalf("next stack = %v (lease %v), want %v and %v", members, pull.Run, first.ID, second.ID)
+	}
+
+	setHead(replayed)
+	f.sweep()
+	f.goesOn(domain.AskWithdrawn)
+}
+
 func TestHeldMergeGoesOnByItself(t *testing.T) {
 	t.Run("conflict with the current tip returns to rebase", func(t *testing.T) {
 		f := newHeldFixture(t)
@@ -1007,7 +1133,7 @@ func TestHeldMergeRechecksLegacyScopedQuestion(t *testing.T) {
 			equal(t, "checked by itself", lease.Run.Role, domain.RunVerifier)
 			log := artifact(domain.ArtifactLog, "current check")
 			probe := ProbeEvidence{DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "probe-1",
-				EvidenceSHA256: log.SHA256, Result: domain.VerificationPass, TestedCommit: replayed, TestedTree: replayed, TargetCommit: replayed}
+				EvidenceSHA256: log.SHA256, Result: domain.VerificationPass, TestedCommit: replayed, TestedTree: replayed, TargetCommit: "1111111111111111111111111111111111111111"}
 			probes := []ProbeEvidence{probe}
 			if tc.fails {
 				probe.CheckID, probe.Result = domain.ScopedCheckID, domain.VerificationFail

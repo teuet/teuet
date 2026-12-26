@@ -267,28 +267,28 @@ const (
 )
 
 func (c command) heldMergeFailure(d domain.Dossier) (domain.AuditRow, error) {
-	if d.Delivery == nil {
-		return domain.AuditRow{}, nil
-	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID,
-		Kinds: []domain.EventKind{domain.EventHeldMergeChecked}, Window: domain.TimeRange{From: d.Delivery.DeliveredAt}})
+		Kinds: []domain.EventKind{domain.EventHeldMergeChecked}})
+	return heldMergeFailure(d, rows), err
+}
+
+func heldMergeFailure(d domain.Dossier, rows []domain.AuditRow) domain.AuditRow {
+	if d.Delivery == nil {
+		return domain.AuditRow{}
+	}
 	for _, row := range slices.Backward(rows) {
-		if !slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256) {
+		if row.Kind != domain.EventHeldMergeChecked || row.At.Before(d.Delivery.DeliveredAt) ||
+			!slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256) {
 			continue
 		}
 		switch row.Detail.ReasonCode {
 		case domain.HeldMergeInheritedFailure, heldScopedRecheckFailed:
-			return row, err
+			return row
 		case heldScopedRecheckPassed:
-			return domain.AuditRow{}, err
+			return domain.AuditRow{}
 		}
 	}
-	return domain.AuditRow{}, err
-}
-
-func (c command) heldMergeInheritedFailure(d domain.Dossier) (bool, error) {
-	row, err := c.heldMergeFailure(d)
-	return row.EventID != "", err
+	return domain.AuditRow{}
 }
 
 // Old batch rows recorded raw failures. Retry an unanswered question only when
@@ -387,12 +387,7 @@ func (c command) recordHeldScopedRecheck(d domain.Dossier, effect domain.SideEff
 	c.actor = l0
 	ev := c.event(domain.EventHeldMergeChecked, domain.EntityRun, run.ID, &d.ID)
 	ev.Detail.ArtifactHashes = []domain.Hash{d.Delivery.ArtifactSHA256}
-	var required []domain.ID
-	for _, check := range d.Intent.Acceptance {
-		if check.Required && (check.Kind.IsCommand() || check.Kind == "") {
-			required = append(required, check.ID)
-		}
-	}
+	required := requiredMergeChecks(d)
 	var failures []string
 	var commit string
 	for _, probe := range req.Probes {
@@ -406,7 +401,7 @@ func (c command) recordHeldScopedRecheck(d domain.Dossier, effect domain.SideEff
 		if err != nil {
 			return err
 		}
-		if probesPassOnTree(d, required, probes, rows, []domain.Run{run}, effect.UpdatedAt, "") {
+		if probesPassOnTree(d, required, probes, rows, []domain.Run{run}, "", "") {
 			ev.Detail.ReasonCode = heldScopedRecheckPassed
 			return c.tx.AppendEvent(c.ctx, ev)
 		}

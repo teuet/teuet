@@ -65,7 +65,7 @@ func (c command) holdOperation(d domain.Dossier) (bool, error) {
 }
 
 // releaseOperationHold withdraws the question about d's operation once the defect that held it no
-// longer does (defectHoldOver). The hold stands in the event that opened the question.
+// longer does (decideDefectHold). The hold stands in the event that opened the question.
 func (c command) releaseOperationHold(d domain.Dossier) (bool, error) {
 	if d.Operation() == "" {
 		return false, nil
@@ -80,8 +80,8 @@ func (c command) releaseOperationHold(d domain.Dossier) (bool, error) {
 		}
 		se := domain.SideEffect{OpID: d.OperationID(), DossierID: d.ID, IntentRev: d.Intent.Rev, Action: domain.ActionDeploy,
 			Target: d.Operation(), HeldPredicate: row.Detail.Decision.Disposition.HeldPredicate, UpdatedAt: row.At}
-		_, over, _, err := c.defectHoldOver(d, se)
-		if err != nil || !over {
+		hold, err := c.decideDefectHold(d, se)
+		if err != nil || !hold.over {
 			return false, err
 		}
 		return true, c.withdrawEffectAsks(se, domain.AboutAuthorization)
