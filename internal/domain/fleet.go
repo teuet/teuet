@@ -283,8 +283,8 @@ type L3Heartbeat struct {
 }
 
 // LeaseHeartbeat identifies one active run lease renewed by a node heartbeat (SPEC §8.3).
-// LastEventAt is the node-clock time of the adapter's last stream event for this lease
-// (zero when the adapter has not emitted one since the node's own last heartbeat send).
+// LastEventAt is the node-clock time of the last observed activity for this lease
+// (adapter events, verifier output, or worker process CPU activity), or zero if none.
 // L0 normalizes it to the kernel clock offset before storing it on the run (SPEC §8.3, §5.1 run_silent).
 type LeaseHeartbeat struct {
 	RunID       ID        `json:"run_id"`
@@ -635,8 +635,8 @@ const (
 	// Nothing opens these two any more; the detector sweep resolves those an older ledger holds.
 	AlertDeliveredUnconfirmed AlertKind = "delivered_unconfirmed"
 	AlertZombie               AlertKind = "zombie"
-	// AlertRunSilent fires on a leased, heartbeating run whose lease has had no runtime
-	// event for RunSilentAfter, unless its pool sits in an accepted RetryAt/backoff
+	// AlertRunSilent fires on a leased, heartbeating run whose lease has had no reported
+	// activity for RunSilentAfter, unless its pool sits in an accepted RetryAt/backoff
 	// window (SPEC §5.1, §8.3).
 	AlertRunSilent AlertKind = "run_silent"
 	// AlertL3Absent fires when a team member's L3 has not been seen for

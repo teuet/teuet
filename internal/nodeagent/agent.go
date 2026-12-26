@@ -82,9 +82,8 @@ var probeReportTimeout = 30 * time.Second
 // tests can shorten it; there is no runtime knob.
 var defaultRunWall = 2 * time.Hour
 
-// runSilentLimit ends a worker run that has reported Progress and then emits no adapter
-// event for this long: a runtime retrying a dead request forever never returns on its own
-// (SPEC §8.3). A var so tests can shorten it; there is no runtime knob.
+// runSilentLimit bounds inactivity after a worker has reported Progress (SPEC §8.3).
+// A var so tests can shorten it; there is no runtime knob.
 var runSilentLimit = 20 * time.Minute
 
 // worktreeGCInterval is how often the node reclaims worktrees of terminal dossiers.
@@ -120,9 +119,8 @@ type agent struct {
 	hadProcess     map[domain.ID]bool // the adapter of the run named a process when it started
 	activeLeases   map[domain.ID]int64
 	activeRuntimes map[domain.ID]activeRuntime
-	// lastEvent is the node-clock time of each active lease's last adapter stream
-	// event (SPEC §5.1 run_silent, §8.3), seeded at lease start so a run that never
-	// streams an event still ages toward the threshold.
+	// lastEvent is the node-clock time of each active lease's last observed activity
+	// (SPEC §5.1 run_silent, §8.3).
 	lastEvent map[domain.ID]time.Time
 	// sessionID is the adapter-reported runtime session id of each active lease, once seen
 	// (SPEC §8.3, §8.7): reported on the next heartbeat so L0 records it on the
@@ -1992,38 +1990,14 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		stopRun()
 	})
 	defer wallTimer.Stop()
-	// A worker that has reported Progress and then goes quiet is stopped the same way.
-	// Adapters that never report Progress cannot be judged by silence.
 	silentLimit := runSilentLimit
 	var silent atomic.Bool
-	var silentMu sync.Mutex
-	var silentTimer *time.Timer
-	defer func() {
-		silentMu.Lock()
-		defer silentMu.Unlock()
-		if silentTimer != nil {
-			silentTimer.Stop()
-		}
-	}()
-	watchSilence := func(ev plugin.Event) {
-		if run.Role != domain.RunWorker {
-			return
-		}
-		silentMu.Lock()
-		defer silentMu.Unlock()
-		if ev.Progress == "" && silentTimer == nil {
-			return
-		}
-		if silentTimer != nil {
-			silentTimer.Reset(silentLimit)
-			return
-		}
-		silentTimer = time.AfterFunc(silentLimit, func() {
-			silent.Store(true)
-			a.untrackLease(run.ID)
-			stopRun()
-		})
-	}
+	watchSilence, stopWatching := a.watchRunSilence(runCtx, run, rt, silentLimit, func() {
+		silent.Store(true)
+		a.untrackLease(run.ID)
+		stopRun()
+	})
+	defer stopWatching()
 	// tee bounds a node-local copy of the adapter's event stream — output text,
 	// tool-call summaries, and errors — for upload as a log artifact regardless of
 	// how the run ends (SPEC §9.1, §11.3).
@@ -2184,7 +2158,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		case wallExceeded.Load():
 			failReceipt(&receipt, plugin.ErrorFailure, "run_wall_exceeded: run exceeded its %s wall budget and was terminated", wall)
 		case silent.Load():
-			failReceipt(&receipt, plugin.ErrorEnvironment, "%s: no adapter event for %s; run ended", domain.RunSilentPrefix, silentLimit)
+			failReceipt(&receipt, plugin.ErrorEnvironment, "%s: no activity for %s; run ended", domain.RunSilentPrefix, silentLimit)
 		case rtErr != nil:
 			receipt.Outcome = domain.RunFailed
 			receipt.ErrorClass = string(rtErr.Class)

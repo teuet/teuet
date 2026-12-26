@@ -382,7 +382,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 		})
 	}
 
-	// 9. run_silent (SPEC §5.1, §8.3): a live lease with no recent runtime event.
+	// 9. run_silent (SPEC §5.1, §8.3): a live lease with no recent activity.
 	// An accepted retry window on the assigned pool can explain the silence.
 	silentRunsByPool := make(map[domain.ID][]domain.ID)
 	silentDossiersByPool := make(map[domain.ID][]domain.ID)
@@ -407,7 +407,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			Kind:         domain.AlertRunSilent,
 			RootCauseKey: "run_silent:" + string(poolID),
 			Tier:         domain.InboxP1,
-			Message: fmt.Sprintf("Run(s) %s on pool %s heartbeating with no runtime event for >=%s",
+			Message: fmt.Sprintf("Run(s) %s on pool %s heartbeating with no reported activity for >=%s",
 				domain.JoinIDs(runIDs), poolID, RunSilentAfter),
 			DossierIDs: domain.OrderedIDs(silentDossiersByPool[poolID]),
 		})

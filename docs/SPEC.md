@@ -636,7 +636,7 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 | `credential_invalid` | Probe failure on a credential pool (§8.1) |
 | `ready_unrunnable` | Ready for 15 min without an eligible node or runtime, unless waiting for a known quota reset; it MUST name the cause |
 | `dispatch_stall` | A run queued for 15 min without a lease, one alert per role; not while every pool for it has a scheduled retry or one returns soon (§8.5) |
-| `run_silent` | A leased, heartbeating run without a runtime event or verifier output for 20 min, unless its pool is in a retry window (§8.5); one alert per pool |
+| `run_silent` | A leased, heartbeating run without an adapter event, verifier output, or reported process CPU activity for 20 min, unless its pool is in a retry window (§8.5); one alert per pool |
 | `l3_absent` | A person has an open P0/P1 Ask, and their L3 has made no authenticated call for 2 h; one never seen counts once the oldest such Ask is 2 h old. Only for persons who ever had an L3 token. A hosted session seen within 2 h, started and without an unavailable reason, counts as present; §7.6 uses the same rule. P0 to the person, and P1 to their deputy |
 | `node_lost` | `node.lost` for 10 min, not draining. P1 to the node's owner |
 | `node_flapping` | `node.lost` 3 or more times within 1 h. P1 to the node's owner |
@@ -975,7 +975,7 @@ The supervisor's lease, session and journal stand in §7.8.
 **Leases.** Appendix A gives heartbeat interval and lease TTL.
 - Lease record: `{run_id, node_id, lease_epoch, lease_nonce_hash, expires_at, last_event_at, session_id}`. A node without a heartbeat for one TTL is `node.lost` (reason `drained` or `heartbeat_expired`) and leases nothing; a fresh heartbeat brings `node.recovered`. Heartbeats are not audit events and write no outbox row.
 - Heartbeats and lease requests report active and additional model and verifier runs and what limits the machine. Once machines report capacity, a registration alone cannot take work.
-- `last_event_at` starts at the grant and advances with adapter events or verifier output, on the kernel's clock. It feeds `run_silent` and `loop` (§5.1). A worker run without an adapter event for 20 min after a Progress event is ended by its node with class `environment` and a message that starts with `run_silent`.
+- `last_event_at` starts at the grant and advances with adapter events, verifier output, or meaningful worker process CPU activity reported by the node, on the kernel's clock. It feeds `run_silent` and `loop` (§5.1). The node samples CPU time across the worker's process tree, including children, where the platform provides it. After a Progress event, 20 min without adapter events or meaningful CPU activity ends the worker run with class `environment` and a message that starts with `run_silent`. The run's wall limit still applies.
 - `session_id` comes with the first heartbeat after the node has seen it and is never overwritten, so it survives a crash before any receipt (§8.7).
 - A heartbeat carries `instance`, random per `node run` process, and `draining`; `node_duplicate` (§5.1) uses them. A draining heartbeat of a superseded instance renews only its own leases.
 - A node that cannot read the answer to its lease request reports the field and what was expected, never the value, on its heartbeats until it has read one.
