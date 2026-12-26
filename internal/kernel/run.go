@@ -845,6 +845,16 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	if err := c.releaseRunPathClaims(run.ID, "run_completed"); err != nil {
 		return domain.Run{}, err
 	}
+	if rechecked, err := c.completeHeldScopedRecheck(d, run, req, probes); err != nil || rechecked {
+		if err != nil {
+			return run, err
+		}
+		d, err = c.reconcileDelivery(d, nil)
+		if err != nil {
+			return run, err
+		}
+		return run, c.touch(d)
+	}
 	if req.ReplayConflict != nil {
 		return run, c.recordReplayConflict(d, run, *req.ReplayConflict)
 	}

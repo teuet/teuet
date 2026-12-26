@@ -1,9 +1,11 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -24,13 +26,9 @@ func (c command) authorizeHeldBatch(lead domain.Run, req CheckSideEffectRequest)
 	if err != nil {
 		return CheckSideEffectResult{}, err
 	}
-	var manifest merge.Batch
-	for _, change := range lease.Detail.Changes {
-		if change.Field == domain.HeldMergeBatchField {
-			if err := json.Unmarshal(change.After, &manifest); err != nil {
-				return CheckSideEffectResult{}, err
-			}
-		}
+	manifest, err := heldBatchManifest(lease)
+	if err != nil {
+		return CheckSideEffectResult{}, err
 	}
 	update, result := req.Publish, req.Publish.Batch
 	base, commit, tree := result.Publication()
@@ -263,15 +261,178 @@ func (c command) completeHeldBatchCheck(item domain.Dossier, run domain.Run) (do
 	return item, nil
 }
 
-func (c command) heldMergeInheritedFailure(d domain.Dossier) (bool, error) {
+const (
+	heldScopedRecheckPassed = "held_scoped_recheck_passed"
+	heldScopedRecheckFailed = "held_scoped_recheck_failed"
+)
+
+func (c command) heldMergeFailure(d domain.Dossier) (domain.AuditRow, error) {
 	if d.Delivery == nil {
-		return false, nil
+		return domain.AuditRow{}, nil
 	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID,
 		Kinds: []domain.EventKind{domain.EventHeldMergeChecked}, Window: domain.TimeRange{From: d.Delivery.DeliveredAt}})
-	return slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
-		return row.Detail.ReasonCode == domain.HeldMergeInheritedFailure && slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256)
-	}), err
+	for _, row := range slices.Backward(rows) {
+		if !slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256) {
+			continue
+		}
+		switch row.Detail.ReasonCode {
+		case domain.HeldMergeInheritedFailure, heldScopedRecheckFailed:
+			return row, err
+		case heldScopedRecheckPassed:
+			return domain.AuditRow{}, err
+		}
+	}
+	return domain.AuditRow{}, err
+}
+
+func (c command) heldMergeInheritedFailure(d domain.Dossier) (bool, error) {
+	row, err := c.heldMergeFailure(d)
+	return row.EventID != "", err
+}
+
+// Old batch rows recorded raw failures. Retry an unanswered question only when
+// its isolated failure came from the generated scoped check. Older nodes marked
+// this check required, so the leased manifest distinguishes it from a declared one.
+func (c command) legacyHeldScopedQuestion(d domain.Dossier, effect domain.SideEffect, failure domain.AuditRow) (domain.Ask, error) {
+	if failure.Detail.ReasonCode != domain.HeldMergeInheritedFailure || failure.At.Before(effect.UpdatedAt) {
+		return domain.Ask{}, nil
+	}
+	asks, err := c.tx.Asks(c.ctx, &d.ID)
+	if err != nil {
+		return domain.Ask{}, err
+	}
+	i := slices.IndexFunc(asks, func(ask domain.Ask) bool {
+		return isSideEffectAuthorizationAsk(ask, d.Owner, effect.OpID) && !ask.OpenedAt.Before(failure.At) &&
+			(ask.State == domain.AskOpen || ask.State == domain.AskTimedOut)
+	})
+	if i < 0 {
+		return domain.Ask{}, nil
+	}
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{EntityID: &failure.EntityID, Kinds: []domain.EventKind{domain.EventHeldMergeChecked}})
+	if err != nil {
+		return domain.Ask{}, err
+	}
+	iBatch := slices.IndexFunc(rows, func(row domain.AuditRow) bool {
+		return row.Detail.ReasonCode == domain.HeldMergeCheckAlone && len(row.Detail.RelatedIDs) != 0
+	})
+	if iBatch < 0 {
+		return domain.Ask{}, nil
+	}
+	row := rows[iBatch]
+	result, err := heldBatchResult(c.ctx, c.tx, row)
+	if err != nil || !slices.Contains(result.Failed, d.ID) {
+		return domain.Ask{}, err
+	}
+	attempt := batchFailedAttempt(result, d.ID)
+	failed := slices.DeleteFunc(slices.Clone(attempt.Checks), func(check merge.BatchCheck) bool {
+		return check.Result == domain.VerificationPass
+	})
+	if len(failed) != 1 || failed[0].Check.ID != domain.ScopedCheckID ||
+		failed[0].Result != domain.VerificationFail || !failed[0].Check.Required {
+		return domain.Ask{}, nil
+	}
+	lead, err := c.tx.Run(c.ctx, row.Detail.RelatedIDs[0])
+	if err != nil {
+		return domain.Ask{}, err
+	}
+	lease, err := c.heldBatchLease(lead)
+	if err != nil {
+		return domain.Ask{}, err
+	}
+	manifest, err := heldBatchManifest(lease)
+	if err != nil || len(manifest.Candidates) == 0 {
+		return domain.Ask{}, err
+	}
+	for _, member := range manifest.Candidates {
+		if slices.Contains(attempt.Members, member.DossierID) && slices.Contains(member.Checks, failed[0].Check) {
+			return domain.Ask{}, nil
+		}
+	}
+	return asks[i], nil
+}
+
+func (c command) completeHeldScopedRecheck(d domain.Dossier, run domain.Run, req RunReceipt, probes []domain.ProbeResult) (bool, error) {
+	if run.Role != domain.RunVerifier || run.Kind == domain.KindShadow || run.LeasedAt == nil ||
+		d.State != domain.DossierDelivered || !provableMerge(d) {
+		return false, nil
+	}
+	failure, err := c.heldMergeFailure(d)
+	if err != nil || failure.Detail.ReasonCode != domain.HeldMergeInheritedFailure || run.LeasedAt.Before(failure.At) {
+		return false, err
+	}
+	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, effect := range effects {
+		if !awaitingSideEffectAuthorization(effect, d) || !strings.Contains(effect.HeldPredicate, defectHoldMark) {
+			continue
+		}
+		ask, err := c.legacyHeldScopedQuestion(d, effect, failure)
+		if err != nil {
+			return false, err
+		}
+		if ask.ID == "" || run.LeasedAt.Before(ask.OpenedAt) {
+			continue
+		}
+		return true, c.recordHeldScopedRecheck(d, effect, ask, run, req, probes)
+	}
+	return false, nil
+}
+
+func (c command) recordHeldScopedRecheck(d domain.Dossier, effect domain.SideEffect, ask domain.Ask,
+	run domain.Run, req RunReceipt, probes []domain.ProbeResult,
+) error {
+	c.actor = l0
+	ev := c.event(domain.EventHeldMergeChecked, domain.EntityRun, run.ID, &d.ID)
+	ev.Detail.ArtifactHashes = []domain.Hash{d.Delivery.ArtifactSHA256}
+	var required []domain.ID
+	for _, check := range d.Intent.Acceptance {
+		if check.Required && (check.Kind.IsCommand() || check.Kind == "") {
+			required = append(required, check.ID)
+		}
+	}
+	var failures []string
+	var commit string
+	for _, probe := range req.Probes {
+		commit = cmp.Or(probe.TestedCommit, commit)
+		if probe.Result != domain.VerificationPass && (probe.CheckID == domain.ScopedCheckID || slices.Contains(required, probe.CheckID)) {
+			failures = append(failures, fmt.Sprintf("%s returned %s", probe.CheckID, probe.Result))
+		}
+	}
+	if len(failures) == 0 && req.Outcome == domain.RunSucceeded && req.ReplayConflict == nil {
+		rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeRecorded}})
+		if err != nil {
+			return err
+		}
+		if probesPassOnTree(d, required, probes, rows, []domain.Run{run}, effect.UpdatedAt, "") {
+			ev.Detail.ReasonCode = heldScopedRecheckPassed
+			return c.tx.AppendEvent(c.ctx, ev)
+		}
+	}
+	result := "the checks did not prove the merged tree"
+	switch {
+	case req.ReplayConflict != nil:
+		result = fmt.Sprintf("replay onto %s conflicted in %s", req.ReplayConflict.BaseOID, strings.Join(req.ReplayConflict.Paths, ", "))
+	case len(failures) != 0:
+		result = strings.Join(failures, ", ")
+		if commit != "" {
+			result += " on " + commit
+		}
+	case req.Outcome != domain.RunSucceeded:
+		result = fmt.Sprintf("the verifier run %s ended as %s", run.ID, req.Outcome)
+	}
+	ev.EntityKind, ev.EntityID = domain.EntityAsk, ask.ID
+	ev.Detail.ReasonCode = heldScopedRecheckFailed
+	question := mergeQuestion(effect.Target, effect.HeldPredicate) + " The latest verification reported that " + result + "."
+	changes, err := fieldChange(nil, "question", ask.Question, question)
+	if err != nil {
+		return err
+	}
+	ev.Detail.Changes = changes
+	ask.Question = question
+	return c.tx.UpdateAsk(c.ctx, ask.State, ask, ev)
 }
 
 func batchAccountsForMembers(batch merge.Batch, result merge.BatchResult) bool {
@@ -350,6 +511,17 @@ func (c command) heldBatchLease(run domain.Run) (domain.AuditRow, error) {
 		}
 	}
 	return domain.AuditRow{}, nil
+}
+
+func heldBatchManifest(lease domain.AuditRow) (merge.Batch, error) {
+	var batch merge.Batch
+	for _, change := range lease.Detail.Changes {
+		if change.Field == domain.HeldMergeBatchField {
+			err := json.Unmarshal(change.After, &batch)
+			return batch, err
+		}
+	}
+	return batch, nil
 }
 
 // recordPublishedBatchProbes attaches the passing proof only after Git lands
@@ -471,11 +643,14 @@ func heldMergeSummaries(ctx context.Context, r store.Reader, rows []domain.Audit
 		}
 		for _, attempt := range batch.Attempts {
 			for _, check := range attempt.Checks {
+				summary.BrokenOnBase = append(summary.BrokenOnBase, check.BrokenOnBase...)
 				if check.Result == domain.VerificationFail && !slices.Contains(summary.FailedChecks, check.Check.ID) {
 					summary.FailedChecks = append(summary.FailedChecks, check.Check.ID)
 				}
 			}
 		}
+		slices.Sort(summary.BrokenOnBase)
+		summary.BrokenOnBase = slices.Compact(summary.BrokenOnBase)
 		summaries = append(summaries, summary)
 	}
 	slices.Reverse(summaries)

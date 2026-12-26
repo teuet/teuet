@@ -18,9 +18,10 @@ type BatchAttempt struct {
 }
 
 type BatchCheck struct {
-	Check    domain.Check
-	Result   domain.VerificationResult
-	Evidence domain.Hash `json:",omitempty"`
+	Check        domain.Check
+	Result       domain.VerificationResult
+	Evidence     domain.Hash `json:",omitempty"`
+	BrokenOnBase []string    `json:",omitempty"`
 }
 
 // BatchReplay records the publication built after the checked base advanced.

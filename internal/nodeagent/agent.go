@@ -3094,22 +3094,19 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			res.Result = domain.VerificationInconclusive
 		}
 		brokenOnBase = append(brokenOnBase, res.BrokenOnBase...)
-		if res.ScopedTimeout != nil || check.Kind != domain.CheckMutation && check.Required && res.Result != domain.VerificationPass {
+		verdict, report := checkVerdict(check, res, declaredScope)
+		if res.ScopedTimeout != nil || check.Kind != domain.CheckMutation && check.Required && verdict != domain.VerificationPass {
 			probesPassed = false
 		}
 		evidenceHash := addEvidence(res)
-		if check.ID == domain.ScopedCheckID && !declaredScope && res.Result != domain.VerificationPass && res.ScopedTimeout == nil && !reportsRegression(check, res) {
-			// The scoped check is the verifier's own addition, not a declared acceptance
-			// check (SPEC §4.11, requirement 1): its evidence is uploaded above, and it is
-			// reported as a probe when it passes (for timing), reports a regression,
-			// or reaches its time limit.
+		if !report {
 			continue
 		}
 		probes = append(probes, kernel.ProbeEvidence{
 			DeliverySHA256:   payload.DeliverySHA256,
 			CheckID:          check.ID,
 			EvidenceSHA256:   evidenceHash,
-			Result:           res.Result,
+			Result:           verdict,
 			ScopedTimeout:    res.ScopedTimeout,
 			ReusedFrom:       res.ReusedFrom,
 			TestedCommit:     testedCommit,

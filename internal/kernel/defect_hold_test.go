@@ -626,6 +626,7 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 			}},
 			{Members: good, Commit: replayed, Tree: tree, Checks: []merge.BatchCheck{
 				{Check: first.Checks[0], Result: domain.VerificationPass, Evidence: log.SHA256},
+				{Check: domain.Check{ID: domain.ScopedCheckID}, Result: domain.VerificationPass, BrokenOnBase: []string{"example.invalid/m/b"}},
 			}},
 		}}
 	req = CheckSideEffectRequest{RunID: pull.Run.ID, DossierID: first.DossierID, IntentRev: first.IntentRev,
@@ -652,6 +653,7 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 		equal(t, "checked tree shown", later.Tree, tree)
 		equal(t, "landed tree shown", later.LandedTree, landedTree)
 		equal(t, "intervening commits shown", slices.Equal(later.SkippedCommits, []string{advanced}), true)
+		equal(t, "broken base package shown", slices.Equal(later.BrokenOnBase, []string{"example.invalid/m/b"}), true)
 		equal(t, "split check shown", slices.Equal(later.FailedChecks, []domain.ID{first.Checks[0].ID}), true)
 		equal(t, "proof uses the checked commit", view.ProbeCommits[view.CurrentProbes[0].ID], replayed)
 		for _, run := range view.Runs {
@@ -678,4 +680,89 @@ func TestHeldMergeBatchGrantAndEvidence(t *testing.T) {
 	equal(t, "bad merge stays held after good ones land", effect().Reason, authorizationRequired)
 	equal(t, "failed check recorded", after.CurrentProbes[0].EvidenceSHA256, failed.SHA256)
 	equal(t, "failed item shown", slices.Equal(after.HeldMergeBatches[len(after.HeldMergeBatches)-1].Failed, []domain.ID{bad}), true)
+}
+
+func TestHeldMergeRechecksLegacyScopedQuestion(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		legacy, fails bool
+	}{
+		{name: "passes", legacy: true},
+		{name: "fails", legacy: true, fails: true},
+		{name: "current failures do not get the upgrade retry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newHeldFixture(t)
+			d, _, _ := f.item()
+			old := *f.leaseVerifier().Run
+			f.clock.at = f.clock.at.Add(time.Second)
+			const target = "refs/heads/main"
+			f.write(func(c command) {
+				old.Role, old.EndedAt, old.Outcome = domain.RunMerge, &c.at, ptr(domain.RunSucceeded)
+				check(t, c.tx.UpdateRun(c.ctx, old.LeaseEpoch, old, c.event(domain.EventRunCompleted, domain.EntityRun, old.ID, &d.ID)))
+				scoped := domain.Check{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Spec: "go test ./old", Required: tc.legacy}
+				manifest := merge.Batch{TargetRef: target, Candidates: []merge.Candidate{
+					{DossierID: d.ID, LeaseRunID: old.ID, DeliverySHA256: d.Delivery.ArtifactSHA256, Checks: d.Intent.Acceptance},
+				}}
+				raw, err := json.Marshal(manifest)
+				check(t, err)
+				ev := c.event(domain.EventRunLeased, domain.EntityRun, old.ID, &d.ID)
+				ev.Detail.Changes = []domain.FieldChange{{Field: domain.HeldMergeBatchField, After: raw}}
+				check(t, c.tx.AppendEvent(c.ctx, ev))
+				check(t, c.recordHeldBatchResult(old.ID, manifest, merge.BatchResult{Failed: []domain.ID{d.ID},
+					Attempts: []merge.BatchAttempt{{Members: []domain.ID{d.ID}, Checks: []merge.BatchCheck{
+						{Check: scoped, Result: domain.VerificationFail},
+					}}}}))
+				unwrap(c.completeHeldBatchCheck(d, old))(t)
+			})
+			_, original, _ := f.item()
+			equal(t, "legacy question is open", original.State, domain.AskOpen)
+			f.sweep()
+			f.sweep()
+			_, _, active := f.item()
+			if !tc.legacy {
+				equal(t, "current failure still waits for authorization", slices.Contains(active, domain.RunVerifier) || slices.Contains(active, domain.RunMerge), false)
+				return
+			}
+			equal(t, "one verifier queued", slices.Equal(active, []domain.RunRole{domain.RunVerifier}), true)
+			lease := f.leaseVerifier()
+			equal(t, "checked by itself", lease.Run.Role, domain.RunVerifier)
+			log := artifact(domain.ArtifactLog, "current check")
+			probe := ProbeEvidence{DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "probe-1",
+				EvidenceSHA256: log.SHA256, Result: domain.VerificationPass, TestedCommit: replayed, TestedTree: replayed}
+			probes := []ProbeEvidence{probe}
+			if tc.fails {
+				probe.CheckID, probe.Result = domain.ScopedCheckID, domain.VerificationFail
+				probes = append(probes, probe)
+			}
+			req := RunReceipt{RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+				Artifacts: []domain.Artifact{log}, Probes: probes}
+			unwrap(f.svc.RecordReceipt(t.Context(), f.node, req))(t)
+			unwrap(f.svc.RecordReceipt(t.Context(), f.node, req))(t)
+			f.sweep()
+			f.sweep()
+			_, ask, active := f.item()
+			equal(t, "same question", ask.ID, original.ID)
+			equal(t, "no human answer", ask.AnswerOption == nil && ask.AnswerVerdict == nil, true)
+			if tc.fails {
+				equal(t, "question remains open", ask.State, domain.AskOpen)
+				equal(t, "current failure named", strings.Contains(ask.Question, "scoped-go-test") && strings.Contains(ask.Question, replayed), true)
+				equal(t, "no second check or merge", slices.Contains(active, domain.RunVerifier) || slices.Contains(active, domain.RunMerge), false)
+				return
+			}
+			f.goesOn(domain.AskWithdrawn)
+			mergeLease := f.pullMerge(d.ID)
+			granted := unwrap(f.svc.CheckSideEffect(t.Context(), f.node, CheckSideEffectRequest{
+				OpID: f.op, DossierID: d.ID, RunID: mergeLease.Run.ID, LeaseEpoch: mergeLease.Run.LeaseEpoch,
+				LeaseNonce: mergeLease.LeaseNonce, IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: target,
+				Publish: &MergeRefUpdate{RepoID: "repo-1", OldOID: "1111111111111111111111111111111111111111", NewOID: replayed, TreeOID: replayed},
+			}))(t)
+			equal(t, "merge is authorized by current proof", granted.Allowed, true)
+			landed := unwrap(f.svc.RecordSideEffect(t.Context(), f.node, RecordSideEffectRequest{
+				OpID: f.op, RunID: mergeLease.Run.ID, LeaseEpoch: mergeLease.Run.LeaseEpoch, LeaseNonce: mergeLease.LeaseNonce,
+				State: domain.SideEffectCommitted, ResultRef: replayed,
+			}))(t)
+			equal(t, "the checked commit lands", landed.ResultRef, replayed)
+		})
+	}
 }

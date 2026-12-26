@@ -235,8 +235,13 @@ func (c command) defectHoldProof(d domain.Dossier, se domain.SideEffect, runs []
 	if !provableMerge(d) {
 		return false, nil, ask, nil
 	}
-	if inherited, err := c.heldMergeInheritedFailure(d); inherited || err != nil {
-		return false, nil, ask, err
+	failure, err := c.heldMergeFailure(d)
+	if err != nil {
+		return false, nil, "", err
+	}
+	if failure.EventID != "" {
+		oldQuestion, err := c.legacyHeldScopedQuestion(d, se, failure)
+		return oldQuestion.ID != "", nil, ask, err
 	}
 	results, err := c.tx.ProbeResults(c.ctx, d.ID)
 	if err != nil {
@@ -343,7 +348,16 @@ func (c command) defectHoldOver(d domain.Dossier, se domain.SideEffect) (held, o
 	}
 	c.at = se.UpdatedAt
 	defect, proved, err := c.publicationDefect(d, se, time.Duration(ap.Params.BreakerClearSeconds)*time.Second, se.UpdatedAt, nil)
-	return true, defect == "", proved, err
+	if err != nil || defect != "" || se.Action != domain.ActionMerge || !provableMerge(d) {
+		return true, defect == "", proved, err
+	}
+	failure, err := c.heldMergeFailure(d)
+	if err != nil || failure.Detail.ReasonCode == heldScopedRecheckFailed && !failure.At.Before(se.UpdatedAt) {
+		return true, false, false, err
+	}
+	// An existing question still needs its upgrade recheck if the defect clears first.
+	ask, err := c.legacyHeldScopedQuestion(d, se, failure)
+	return true, ask.ID == "", proved, err
 }
 
 // releaseDefectHold ends the hold of a merge when defectHoldOver says so; the ordinary merge then

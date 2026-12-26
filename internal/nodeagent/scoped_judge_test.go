@@ -116,7 +116,7 @@ func TestScopedRegressionIsReported(t *testing.T) {
 			t.Fatalf("evidence does not name regression %s:\n%s", pkg, ev)
 		}
 	}
-	if !reportsRegression(domain.Check{ID: domain.ScopedCheckID}, res) {
+	if verdict, report := checkVerdict(domain.Check{ID: domain.ScopedCheckID}, res, false); verdict != domain.VerificationFail || !report {
 		t.Fatal("the node does not report the regression as a probe")
 	}
 }
@@ -129,7 +129,8 @@ func TestScopedFailureWithoutRegressionIsNotReported(t *testing.T) {
 			map[string]string{"a/a.go": "package a\n", "a/a_test.go": pkgFile(passingTest, "a")},
 			map[string]string{"a/a_test.go": flaky})
 		res := f.verify(t)
-		if res.Result != domain.VerificationFail || res.Regression || reportsRegression(domain.Check{ID: domain.ScopedCheckID}, res) {
+		verdict, report := checkVerdict(domain.Check{ID: domain.ScopedCheckID}, res, false)
+		if res.Result != domain.VerificationFail || res.Regression || verdict != domain.VerificationPass || report {
 			t.Fatalf("result = %v regression = %v, want an unreported failure", res.Result, res.Regression)
 		}
 	})

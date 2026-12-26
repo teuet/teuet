@@ -353,3 +353,62 @@ func TestHeldBatchUsesVerifierCapacity(t *testing.T) {
 		})
 	}
 }
+
+func TestHeldBatchScopedBrokenMain(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change string
+		want   []domain.ID
+	}{
+		{"unchanged failure", "package c\nfunc One() int { return 1 }\nfunc Two() int { return 2 }\n", []domain.ID{"good", "other"}},
+		{"new regression", "package c\nfunc One() int { return 2 }\n", []domain.ID{"good"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newCombinedModule(t)
+			repo.commit(t, "break main", map[string]string{"b/b.go": "package b\nfunc Double() int { return missing }\n"})
+			root := t.TempDir()
+			const target = "refs/heads/main"
+			batch := merge.Batch{RepoID: "repo-1", TargetRef: target}
+			for _, item := range []struct {
+				id         domain.ID
+				file, body string
+			}{
+				{"good", "b/extra.go", "package b\n"},
+				{"other", "c/c.go", tc.change},
+			} {
+				files := map[string]string{item.file: item.body}
+				oid := repo.branch(t, string(item.id), "add "+string(item.id), files)
+				batch.Candidates = append(batch.Candidates, merge.Candidate{DossierID: item.id, IntentRev: 1, TargetRef: target,
+					LeaseRunID: item.id + "-run", DeliverySHA256: storeCommitEnvelope(t, root, oid), Branch: "fleet/" + string(item.id)})
+			}
+			client := &fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}}
+			a := New(Config{NodeID: "node-1", CASRoot: root, RepoRoots: map[domain.ID]string{"repo-1": repo.repo}},
+				client, nil, NewGitWorktreeManager(t.TempDir()), merge.NewRunner(NewLocalGit(client), NewFence(client)),
+				plugin.NewCommandVerifier(root), fixedClock{baseTime}).(*agent)
+			lead := batch.Candidates[0]
+			run := domain.Run{ID: lead.LeaseRunID, DossierID: &lead.DossierID, IntentRev: 1, Role: domain.RunMerge, LeaseEpoch: 1}
+			brief, err := json.Marshal(batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipt := a.executeRun(t.Context(), run, kernel.PullLeaseResult{Brief: string(brief), LeaseNonce: "nonce"})
+			if !receipt.BatchChecked || len(client.checkRequests) != 1 {
+				t.Fatalf("batch receipt = %+v, publication checks = %d", receipt, len(client.checkRequests))
+			}
+			result := client.checkRequests[0].Publish.Batch
+			if !slices.Equal(result.Accepted, tc.want) {
+				t.Fatalf("accepted = %v, failed = %v, want accepted = %v", result.Accepted, result.Failed, tc.want)
+			}
+			row := result.Attempts[0].Checks[0]
+			if !slices.Equal(row.BrokenOnBase, []string{"example.invalid/m/b"}) {
+				t.Fatalf("broken base packages = %v, want [example.invalid/m/b]", row.BrokenOnBase)
+			}
+			if len(tc.want) == 1 && !slices.Equal(result.Failed, []domain.ID{"other"}) {
+				t.Fatalf("isolated failures = %v, want [other]", result.Failed)
+			}
+			if tip := testGit(t, repo.repo, "rev-parse", target); tip != result.Commit {
+				t.Fatalf("landed %s, want %s", tip, result.Commit)
+			}
+		})
+	}
+}

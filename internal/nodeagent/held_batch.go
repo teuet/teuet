@@ -139,7 +139,10 @@ func (a *agent) verifyHeldMergeBatch(ctx context.Context, run domain.Run, root, 
 		}
 	}
 	if scoped != nil && !slices.ContainsFunc(probes, func(group []domain.Check) bool { return group[0].ID == domain.ScopedCheckID }) {
-		probes = append([][]domain.Check{{*scoped}}, probes...)
+		// Every check in the lease manifest is required. Mark the verifier addition separately.
+		implicit := *scoped
+		implicit.Required = false
+		probes = append([][]domain.Check{{implicit}}, probes...)
 	}
 
 	var prepared sync.Once
@@ -198,6 +201,7 @@ func (a *agent) runHeldChecks(ctx context.Context, groups [][]domain.Check,
 	type completion struct {
 		index   int
 		result  plugin.VerifyResult
+		verdict domain.VerificationResult
 		err     error
 		release func()
 	}
@@ -231,9 +235,11 @@ func (a *agent) runHeldChecks(ctx context.Context, groups [][]domain.Check,
 			next++
 			running++
 			go func() {
-				result, err := verify(commands, groups[index][0])
-				done := completion{index: index, result: result, err: err, release: release}
-				if (err != nil || result.Result != domain.VerificationPass) && commands.Err() == nil {
+				check := groups[index][0]
+				result, err := verify(commands, check)
+				verdict, _ := checkVerdict(check, result, check.Required)
+				done := completion{index: index, result: result, verdict: verdict, err: err, release: release}
+				if (err != nil || verdict != domain.VerificationPass) && commands.Err() == nil {
 					stop.Do(func() {
 						firstStop = &done
 						cancel()
@@ -252,7 +258,7 @@ func (a *agent) runHeldChecks(ctx context.Context, groups [][]domain.Check,
 		} else {
 			done.release()
 		}
-		if done.err == nil && done.result.Result == domain.VerificationPass {
+		if done.err == nil && done.verdict == domain.VerificationPass {
 			finished[done.index] = &done
 		}
 	}
@@ -271,7 +277,8 @@ func (a *agent) runHeldChecks(ctx context.Context, groups [][]domain.Check,
 			}
 		}
 		for _, check := range groups[i] {
-			rows = append(rows, merge.BatchCheck{Check: check, Result: done.result.Result, Evidence: hash})
+			rows = append(rows, merge.BatchCheck{Check: check, Result: done.verdict, Evidence: hash,
+				BrokenOnBase: brokenPackages(done.result.BrokenOnBase, domain.MaxPackagesBrokenOnBase)})
 		}
 	}
 	if moved != nil {

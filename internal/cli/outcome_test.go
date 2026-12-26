@@ -83,11 +83,11 @@ func TestDossierShowsHeldMergeBatch(t *testing.T) {
 	got := formatDossierView(encodeDossier(domain.DossierView{HeldMergeBatches: []domain.HeldMergeSummary{
 		{RunID: "batch-1", Members: []domain.ID{"item-1", "item-2"}, Tree: tree,
 			LandedTree: replayed, SkippedCommits: []string{commit}, ReuseReason: "no changes outside documentation",
-			Failed: []domain.ID{"item-2"}, FailedChecks: []domain.ID{"full-suite"}},
+			Failed: []domain.ID{"item-2"}, FailedChecks: []domain.ID{"full-suite"}, BrokenOnBase: []string{"example.invalid/m/b"}},
 		{RunID: "batch-2", TargetRef: "refs/heads/main", BaseOID: tree, MovedTo: strings.Repeat("2", 40)},
 	}}), time.Unix(0, 0))
 	for _, want := range []string{"Held merge batches", domain.JoinIDs([]domain.ID{"item-1", "item-2"}),
-		"checked tree " + tree + "  landed tree " + replayed + "  reused checks across " + commit + " (no changes outside documentation)", "failed item-2", "stopped at checks full-suite", "branch refs/heads/main moved from " + tree + " to " + strings.Repeat("2", 40)} {
+		"checked tree " + tree + "  landed tree " + replayed + "  reused checks across " + commit + " (no changes outside documentation)", "failed item-2", "stopped at checks full-suite", "packages already broken on the target branch (example.invalid/m/b)", "branch refs/heads/main moved from " + tree + " to " + strings.Repeat("2", 40)} {
 		if !strings.Contains(got, want) {
 			t.Errorf("view lacks %q:\n%s", want, got)
 		}

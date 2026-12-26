@@ -248,6 +248,7 @@ type HeldMergeSummary struct {
 	Failed         []ID     `json:"failed,omitempty"`
 	Conflicts      []ID     `json:"conflicts,omitempty"`
 	FailedChecks   []ID     `json:"failed_checks,omitempty"`
+	BrokenOnBase   []string `json:"broken_on_base,omitempty"`
 }
 
 // DossierView is the L0-computed drill-down read model for a single dossier (SPEC §1.3 K4, §14.1–§14.2).

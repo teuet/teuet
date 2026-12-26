@@ -201,8 +201,16 @@ func scopedVerifyBase(ctx context.Context, worktree, protectedTip, head string) 
 	return oid, nil
 }
 
-// reportsRegression says whether a check's result goes into the receipt as a probe
-// although the item does not declare it: only the scoped check, only a regression.
-func reportsRegression(check domain.Check, res plugin.VerifyResult) bool {
-	return check.ID == domain.ScopedCheckID && res.Regression
+// checkVerdict omits an undeclared scoped failure when the package comparison
+// found no regression. The command's raw result remains in its evidence.
+func checkVerdict(check domain.Check, res plugin.VerifyResult, declared bool) (result domain.VerificationResult, report bool) {
+	if check.ID == domain.ScopedCheckID && !declared && res.ScopedTimeout == nil {
+		switch {
+		case res.Result == domain.VerificationFail && !res.Regression:
+			return domain.VerificationPass, false
+		case res.Result == domain.VerificationInconclusive:
+			return res.Result, false
+		}
+	}
+	return res.Result, true
 }
