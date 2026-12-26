@@ -188,15 +188,154 @@ func TestPolicyPackImportStagesExecutionBeforeAudit(t *testing.T) {
 	dest.update(func(tx store.Tx) error {
 		draft := evolution.ProposalDraft{PolicyPackArchive: archive}
 		p, err := dest.eng.CreateProposal(ctx, tx, human, draft, now)
-		if err != nil || p.Layer != domain.LayerPolicy || len(p.Diff.AddVerifierScripts) != 1 || len(p.Diff.UpsertLenses) != 0 {
-			return fmt.Errorf("first import should stage only execution: %+v, %v", p, err)
-		}
-		if _, err := dest.gm.PromotePolicyPack(ctx, tx, human, genome.ProposalPromotion(p), now); err != nil {
-			return err
+		if err != nil || p.State != domain.ProposalPromoted || p.Layer != domain.LayerPolicy || len(p.Diff.AddVerifierScripts) != 1 || len(p.Diff.UpsertLenses) != 0 {
+			return fmt.Errorf("first import should apply only the verifier scripts: %+v, %v", p, err)
 		}
 		p, err = dest.eng.CreateProposal(ctx, tx, human, draft, now.Add(time.Minute))
 		if err != nil || p.Layer != domain.LayerAudit || len(p.Diff.UpsertLenses) != 1 || len(p.Diff.AddVerifierScripts) != 0 {
 			return fmt.Errorf("next import should stage only audit: %+v, %v", p, err)
+		}
+		return nil
+	})
+}
+
+func verifierArchive(tx store.Reader, t *testing.T, scripts ...domain.VerifierScript) ([]byte, error) {
+	t.Helper()
+	v, pack, err := genome.ReadPolicyPack(t.Context(), tx, "")
+	if err != nil {
+		return nil, err
+	}
+	pack.VerifierScripts = scripts
+	content, err := json.Marshal(pack)
+	if err != nil {
+		return nil, err
+	}
+	v.PayloadJSON, v.SHA256 = string(content), domain.SHA256Hex(content)
+	// Source provenance does not authorize the import.
+	v.CreatedBy = human
+	v.DiffJSON = `{"reason":"Check the merged branch"}`
+	return genome.ExportPolicyPack(v)
+}
+
+func TestManualVerifierImportSurvivesPolicyRollback(t *testing.T) {
+	f := newEvoFixture(t)
+	ctx, now := t.Context(), baseTime.Add(time.Hour)
+	check := domain.VerifierScript{ID: "suite", Name: "Suite", Spec: "true"}
+	supervisor := domain.Principal{ID: human.ID, Kind: domain.PrincipalL3}
+	f.update(func(tx store.Tx) error {
+		base, err := tx.ActiveGenome(ctx, domain.TrackPolicyPack)
+		if err != nil {
+			return err
+		}
+		var firstManualVersion int64
+		for i, actor := range []domain.Principal{proposer, human, supervisor, supervisor} {
+			at := now.Add(time.Duration(i) * time.Minute)
+			scripts := []domain.VerifierScript{check}
+			if i == 2 {
+				check.Spec = "test -f go.mod"
+				scripts = []domain.VerifierScript{check}
+			}
+			if i == 3 {
+				scripts = nil
+			}
+			raw, err := verifierArchive(tx, t, scripts...)
+			if err != nil {
+				return err
+			}
+			draft := evolution.ProposalDraft{PolicyPackArchive: raw}
+			if actor == proposer {
+				draft.ProposerRunID = &actor.ID
+			}
+			p, err := f.eng.CreateProposal(ctx, tx, actor, draft, at)
+			if actor == proposer {
+				if !errors.Is(err, evolution.ErrProposalThrottled) || !strings.Contains(err.Error(), "3 occurrences of the same failure across at least 2 items") {
+					return fmt.Errorf("proposer imported a human archive without evidence: %+v, %v", p, err)
+				}
+				continue
+			}
+			if err != nil || p.State != domain.ProposalPromoted || p.CreatedBy != actor || p.Diff.Reason != "Check the merged branch" ||
+				p.PromotedGenomeVer == nil || !p.ExpiresAt.IsZero() || len(p.NamedFailures) != 0 {
+				return fmt.Errorf("manual import %d: %+v, %v", i, p, err)
+			}
+			recorded, err := tx.Proposal(ctx, p.ID)
+			if err != nil || !recorded.ExpiresAt.IsZero() || !recorded.CreatedAt.Equal(at) || recorded.CreatedBy != actor || recorded.Diff.Reason != p.Diff.Reason {
+				return fmt.Errorf("manual import history %d: %+v, %v", i, recorded, err)
+			}
+			// Roll back to the seed after addition and replacement, and to the
+			// original active check after removal.
+			target := base.Version
+			if i == 1 {
+				firstManualVersion = *p.PromotedGenomeVer
+			} else if i == 3 {
+				target = firstManualVersion
+			}
+			if _, err := f.gm.PromotePolicyPack(ctx, tx, human, genome.PromotePolicyRequest{
+				Layer: domain.LayerPolicy, LadderRung: domain.LadderProbe,
+				Diff: domain.PolicyDiff{AddVerifierScripts: []domain.VerifierScript{{ID: "other", Name: "Other", Spec: "true"}}},
+			}, at); err != nil {
+				return err
+			}
+			if _, err := f.gm.Rollback(ctx, tx, human, genome.RollbackRequest{Track: domain.TrackPolicyPack, ToVersion: &target}, at); err != nil {
+				return err
+			}
+			_, got, err := genome.ReadPolicyPack(ctx, tx, "")
+			if err != nil || len(got.VerifierScripts) != len(scripts) {
+				return fmt.Errorf("rollback after import %d: %+v, %v", i, got.VerifierScripts, err)
+			}
+			if len(scripts) > 0 {
+				v := got.VerifierScripts[0]
+				if v.ID != check.ID || v.Spec != check.Spec || !v.AddedAt.Equal(at) || v.SourceProposalID == nil || *v.SourceProposalID != p.ID {
+					return fmt.Errorf("rollback restored a different script: %+v", v)
+				}
+			}
+		}
+		return nil
+	})
+}
+
+func TestManualVerifierImportRespectsPersonCheckApproval(t *testing.T) {
+	f := newEvoFixture(t)
+	ctx, now := t.Context(), baseTime.Add(time.Hour)
+	rule := domain.GlobalRule{ID: "check-tests", Text: "Check the tests", Role: domain.RunReviewer,
+		Relay: &domain.MessageRelay{OnBehalfOf: human.ID}, State: domain.RuleActive}
+	script := domain.VerifierScript{ID: "tests", Name: "Tests", Spec: "go test ./...", RuleID: &rule.ID}
+	f.update(func(tx store.Tx) error {
+		_, err := f.gm.PromotePolicyPack(ctx, tx, human, genome.PromotePolicyRequest{
+			Layer: domain.LayerPolicy, LadderRung: domain.LadderGlobalRule, SkipJustification: "Record the review rule and its check.",
+			Diff: domain.PolicyDiff{AddGlobalRules: []domain.GlobalRule{rule}, AddVerifierScripts: []domain.VerifierScript{script}, RuleID: &rule.ID},
+		}, baseTime)
+		return err
+	})
+	for _, tc := range []struct {
+		name    string
+		scripts []domain.VerifierScript
+	}{
+		{name: "remove"},
+		{name: "loosen", scripts: []domain.VerifierScript{{ID: script.ID, Name: script.Name, Spec: "true"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := f.db.Update(ctx, func(tx store.Tx) error {
+				raw, err := verifierArchive(tx, t, tc.scripts...)
+				if err != nil {
+					return err
+				}
+				_, err = f.eng.CreateProposal(ctx, tx, domain.Principal{ID: human.ID, Kind: domain.PrincipalL3},
+					evolution.ProposalDraft{PolicyPackArchive: raw}, now)
+				return err
+			})
+			if !errors.Is(err, store.ErrConflict) || !strings.Contains(err.Error(), "alice, who must approve") {
+				t.Fatalf("supervisor import error = %v, want person's approval", err)
+			}
+		})
+	}
+	f.update(func(tx store.Tx) error {
+		raw, err := verifierArchive(tx, t)
+		if err != nil {
+			return err
+		}
+		p, err := f.eng.CreateProposal(ctx, tx, human, evolution.ProposalDraft{PolicyPackArchive: raw}, now)
+		if err != nil || p.State != domain.ProposalPromoted || len(p.Diff.RemoveVerifierIDs) != 1 {
+			return fmt.Errorf("person's removal = %+v, %v", p, err)
 		}
 		return nil
 	})

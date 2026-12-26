@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -113,23 +116,58 @@ func TestBatchSuiteOfTwoRepositoriesOnOneNode(t *testing.T) {
 		RepoRoots: map[domain.ID]string{repoA.ID: a.root, repoB.ID: b.root},
 	}, kernelClient{f: f.fleet, node: nodePrincipal(node.ID)}, nil,
 		nodeagent.NewGitWorktreeManager(t.TempDir()), merge.Runner(nil), plugin.NewCommandVerifier(cas), f.clock)
-	pack, err := json.Marshal(domain.PolicyPackPayload{VerifierScripts: []domain.VerifierScript{{
-		ID: "full-suite", Name: "full suite", Spec: "git rev-parse HEAD >> " + f.heads + " && test ! -f broken.txt",
-	}}})
-	check(t, err)
-	f.sweep() // creates the first genome versions
-	check(t, f.db.Update(t.Context(), func(tx store.Tx) error {
-		return tx.InsertGenomeVersion(t.Context(), domain.GenomeVersion{Track: domain.TrackPolicyPack, Version: 100, Label: "with-suite", SHA256: domain.SHA256Hex(pack),
-			PayloadJSON: string(pack), DiffJSON: "{}", Active: true, CreatedBy: owner, CreatedAt: f.clock.at}, domain.AuditRow{EventID: f.ids.NewID(),
-			Kind: domain.EventPolicyPromoted, EntityKind: domain.EntityGenome, EntityID: "with-suite", Actor: owner, At: f.clock.at})
-	}))
 	f.restart()
 
 	_, headA := f.land(a, repoA, "one.txt")
 	f.sweep()
-	equal(t, "batch runs right after the merge", len(f.batches()), 0)
-	f.restart()
 	f.advance(15 * time.Minute)
+	f.sweep()
+	equal(t, "batch runs before installing a suite", len(f.batches()), 0)
+
+	const token = "fixture-batch-token"
+	issueTeamToken(t, f.l0, owner, owner.ID, token, domain.TokenScope{})
+	server := teamServer(t, api.Config{Service: f.l0, Clock: f.clock})
+	bin, err := buildTeuet()
+	check(t, err)
+	dir := t.TempDir()
+	tokenPath, archivePath := filepath.Join(dir, "operator.token"), filepath.Join(dir, "policy.json")
+	check(t, os.WriteFile(tokenPath, []byte(token+"\n"), 0o600))
+	runCLI := func(args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), bin, append([]string{"--server", server.URL, "--token-file", tokenPath, "--json", "genome"}, args...)...)
+		cmd.Dir = a.root
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("genome %v: %v\n%s", args, err, out)
+		}
+		return out
+	}
+	runCLI("export", "--track", "policy_pack", "--out", archivePath)
+	raw, err := os.ReadFile(archivePath)
+	check(t, err)
+	archive, err := genome.DecodePolicyPackArchive(raw)
+	check(t, err)
+	var pack domain.PolicyPackPayload
+	check(t, json.Unmarshal(archive.Content, &pack))
+	pack.VerifierScripts = []domain.VerifierScript{{
+		ID: "full-suite", Name: "full suite", Spec: "git rev-parse HEAD >> " + f.heads + " && test ! -f broken.txt",
+	}}
+	archive.Content, err = json.Marshal(pack)
+	check(t, err)
+	archive.SHA256 = domain.SHA256Hex(archive.Content)
+	archive.Diff = json.RawMessage(`{"reason":"Run the full suite after merges"}`)
+	raw, err = json.Marshal(archive)
+	check(t, err)
+	check(t, os.WriteFile(archivePath, raw, 0o600))
+	var proposal domain.Proposal
+	check(t, json.Unmarshal(runCLI("import", archivePath), &proposal))
+	equal(t, "verifier-only import takes effect", proposal.State, domain.ProposalPromoted)
+	equal(t, "recorded reason", proposal.Diff.Reason, "Run the full suite after merges")
+	equal(t, "recorded caller", proposal.CreatedBy, owner)
+	equal(t, "recorded time", proposal.CreatedAt, f.clock.at)
+	equal(t, "no expiry", proposal.ExpiresAt.IsZero(), true)
+	equal(t, "no evidence", len(proposal.NamedFailures), 0)
+
 	f.sweep()
 	f.restart()
 	f.sweep()

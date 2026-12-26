@@ -588,6 +588,33 @@ Every external side effect (push, merge, deploy, publish, delete, message on beh
 3. **Batch suite.** L0 counts merges for each repository and branch. After **5** merges since its last counted batch run, or when at least one merge is pending and **15 min** have elapsed since the latest merge, L0 schedules the policy pack's `verifier_scripts` (§6.1), if any, once against the head of that branch, as a `verifier` run tied to no item. It names repository and branch and goes to a node with that repository; while none is online it stays due. Each branch has at most one open run.
    - What is due is read from the committed merges and the batch runs in the ledger. A run that was cancelled or lost its lease does not count.
    - A failure is reported to the team's notifier with the repository, the branch, the failed checks and the merges since the last green run there (the newest 20). It is never an item's probe result.
+   - To set up the suite, export the active pack, add a script and import it as a person or supervisor. This example runs the full Go suite on the next due batch:
+
+     ```sh
+     teuet genome export --track policy_pack --out policy.json
+     python3 - <<'PY'
+     import hashlib, json
+     from pathlib import Path
+
+     path = Path("policy.json")
+     pack = json.loads(path.read_text())
+     pack["content"]["verifier_scripts"] += [
+         {"id": "full-suite", "name": "Full suite", "spec": "go test -race ./..."}
+     ]
+     pack["diff"] = {"reason": "Run the full suite after a batch of merges"}
+
+     def encode(value):
+         raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+         return raw.translate({ord(c): f"\\u{ord(c):04x}" for c in "<>&\u2028\u2029"}).encode()
+
+     pack["sha256"] = hashlib.sha256(encode(pack["content"])).hexdigest()
+     path.write_bytes(encode(pack))
+     PY
+     teuet genome import policy.json
+     ```
+
+     To replace or remove the script, edit its entry in a fresh export and import the updated pack the same way. The branch needs a pending merge for its first run.
+
 4. **Capacity.** Verifiers use a separate machine limit of `max(1, cores/8)` unless `verifier_concurrency` is positive (§9.3). Merges need neither model nor verifier capacity. Reviews share the model total.
 
 Worker and verifier runs append `-trimpath` to `GOFLAGS`; mutation tests override it with `-trimpath=false`.
@@ -673,14 +700,18 @@ Evolution changes the harness — routing, templates, lenses, rules — never mo
 | Track | Contents | Attribution | Change path |
 |---|---|---|---|
 | `router_state` (fast) | Routing table, capability posteriors, reviewer weights | Per run | Online bandit within bounds, auto-rollback |
-| `policy_pack` (slow) | Brief templates, review and audit lenses, rules, tag-scoped anti-patterns, non-forbidden thresholds, verifier scripts | Per item (pinned at creation) | Comparison (§6.5) or human approval (§6.7) |
+| `policy_pack` (slow) | Brief templates, review and audit lenses, rules, tag-scoped anti-patterns, non-forbidden thresholds, verifier scripts | Per item (pinned at creation) | Comparison (§6.5), human approval (§6.7), or manual verifier import |
 
 Each version: `{track, ver (monotonic), sha256, parent_ver, created_by, created_at, diff}`. The team shares one lineage; individuals MAY override only notification and authorization preferences. `policy_pack` versions SHOULD be exportable.
+
+A verifier-only change from `teuet genome import` by an authenticated person or supervisor applies at once. The proposal records the caller, time and reason. Policy rollback keeps these edits, including removals. Changes to a person's rule checks still require that person's approval (§6.5).
 
 ### 6.2 Signals
 Verdicts (relayed ones weighted, §7.5), overturned AI decisions, active corrections, audit misses and false positives, recurring attempt failures, post-confirmation defects, `router_state` step-cap overflow (§6.7).
 
 ### 6.3 Proposal generation and throttling
+Manual verifier imports (§6.1) skip recurrence, the weekly limit, comparison and expiry. The following gates apply to proposer runs and other imports.
+
 - Proposals are signal-triggered, never scheduled: **≥3** occurrences across **≥2** items, or a rule not followed for the **2nd** time (§6.5).
 - A proposer run starts only when its cause has evidence that no earlier run of that cause has seen; its brief shows what earlier runs concluded.
 - Rule-type proposals are disabled until **50** confirmed items exist. At most **3** proposals per week, not counting those for a repeated rule; they expire after **14 days**.

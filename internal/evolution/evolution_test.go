@@ -207,6 +207,15 @@ func TestCollectSignalsWeightingAndProposerTriggers(t *testing.T) {
 		}
 	}
 
+	// A manual import leaves all three weekly places available to the proposer.
+	f.update(func(tx store.Tx) error {
+		raw, err := verifierArchive(tx, t, domain.VerifierScript{ID: "manual", Name: "Manual", Spec: "true"})
+		if err != nil {
+			return err
+		}
+		_, err = f.eng.CreateProposal(t.Context(), tx, human, evolution.ProposalDraft{PolicyPackArchive: raw}, now)
+		return err
+	})
 	// Weekly cap (3 proposals within 7 days) throttles CheckProposerTriggers and CreateProposal.
 	for i := 1; i <= 3; i++ {
 		f.update(func(tx store.Tx) error {
@@ -227,12 +236,20 @@ func TestCollectSignalsWeightingAndProposerTriggers(t *testing.T) {
 			Diff: domain.PolicyDiff{
 				AddVerifierScripts: []domain.VerifierScript{{ID: "v-4", Name: "check", Tags: []string{"go"}, Spec: "go test ./..."}},
 			},
-		}, now.Add(4*time.Minute)); !errors.Is(err, evolution.ErrProposalThrottled) {
+		}, now.Add(4*time.Minute)); !errors.Is(err, evolution.ErrProposalThrottled) || !strings.Contains(err.Error(), "limit of 3 proposals in seven days") {
 			return fmt.Errorf("4th weekly proposal err = %v, want ErrProposalThrottled", err)
 		}
 		trigs, err := f.eng.CheckProposerTriggers(t.Context(), tx, now.Add(5*time.Minute))
 		if err != nil || len(trigs) != 0 {
 			return fmt.Errorf("expected 0 triggers when weekly cap hit, got %+v err=%v", trigs, err)
+		}
+		raw, err := verifierArchive(tx, t)
+		if err != nil {
+			return err
+		}
+		p, err := f.eng.CreateProposal(t.Context(), tx, human, evolution.ProposalDraft{PolicyPackArchive: raw}, now.Add(5*time.Minute))
+		if err != nil || p.State != domain.ProposalPromoted {
+			return fmt.Errorf("manual import after reaching the weekly cap: %+v, %v", p, err)
 		}
 		return nil
 	})

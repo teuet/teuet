@@ -356,8 +356,12 @@ func formatEvolutionView(view domain.EvolutionView, now time.Time) string {
 	if len(view.Proposals) > 0 {
 		fmt.Fprintf(&b, "\nProposals (%d)\n", len(view.Proposals))
 		for _, p := range view.Proposals {
-			fmt.Fprintf(&b, "  %s  [%s]  %s/%s  rung=%d  %q  failures=%d  expires %s\n",
-				shortID(p.ID), p.State, p.Track, p.Layer, p.LadderRung, p.Title, len(p.NamedFailures), relativeTime(p.ExpiresAt, asOf))
+			fmt.Fprintf(&b, "  %s  [%s]  %s/%s  rung=%d  %q  failures=%d",
+				shortID(p.ID), p.State, p.Track, p.Layer, p.LadderRung, p.Title, len(p.NamedFailures))
+			if !p.ExpiresAt.IsZero() {
+				fmt.Fprintf(&b, "  expires %s", relativeTime(p.ExpiresAt, asOf))
+			}
+			fmt.Fprintln(&b)
 		}
 	}
 
@@ -441,10 +445,15 @@ func formatProposal(p domain.Proposal, now time.Time) string {
 	if p.DeletesRuleID != nil {
 		fmt.Fprintf(&b, "  Deletes:    %s\n", shortID(*p.DeletesRuleID))
 	}
-	if p.DecisionReason != "" {
+	if p.DecisionReason == domain.ManualVerifierImport {
+		fmt.Fprintf(&b, "  Applied:    %s by %s\n", p.CreatedAt.Format(time.RFC3339), p.CreatedBy)
+		fmt.Fprintf(&b, "  Reason:     %s\n", p.Diff.Reason)
+	} else if p.DecisionReason != "" {
 		fmt.Fprintf(&b, "  Reason:     %s\n", p.DecisionReason)
 	}
-	fmt.Fprintf(&b, "  Expires:    %s\n", relativeTime(p.ExpiresAt, now))
+	if !p.ExpiresAt.IsZero() {
+		fmt.Fprintf(&b, "  Expires:    %s\n", relativeTime(p.ExpiresAt, now))
+	}
 	if rr := p.ReplayReport; rr != nil {
 		fmt.Fprintf(&b, "  Replay:     %s (cases=%d, baseline_blocked=%d, candidate_blocked=%d, fp=%d)\n",
 			pick(rr.Passed, "passed", "failed"), rr.TotalCases, rr.BaselineBlocked, rr.CandidateBlocked, rr.FalsePositives)

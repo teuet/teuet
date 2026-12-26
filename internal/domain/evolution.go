@@ -367,6 +367,17 @@ type PolicyDiff struct {
 	RouterWeightAdjustments []RouterWeightAdjustment `json:"router_weight_adjustments,omitempty"`
 }
 
+// VerifierOnly reports a change limited to standalone verifier scripts.
+func (d PolicyDiff) VerifierOnly() bool {
+	return len(d.AddVerifierScripts)+len(d.RemoveVerifierIDs) > 0 && d.RuleID == nil &&
+		len(d.AddAntiPatterns)+len(d.RemoveAntiPatternIDs)+len(d.AddGlobalRules)+len(d.RemoveGlobalRuleIDs)+
+			len(d.UpsertLenses)+len(d.RemoveLensIDs)+len(d.BriefTemplates)+len(d.RouterWeightAdjustments) == 0 &&
+		d.Thresholds == nil && d.Autonomy == nil && d.RouterOverrides == nil
+}
+
+// ManualVerifierImport is the recorded decision for a verifier-only operator import.
+const ManualVerifierImport = "manual_verifier_import"
+
 // ReplayReport summarizes stage-1 offline replay against the human-curated evaluation set (SPEC §6.4).
 type ReplayReport struct {
 	TotalCases         int                      `json:"total_cases"`
@@ -426,7 +437,7 @@ type Proposal struct {
 	State             ProposalState  `json:"state"`
 	DecisionReason    string         `json:"decision_reason,omitempty"`
 	CreatedAt         time.Time      `json:"created_at"`
-	ExpiresAt         time.Time      `json:"expires_at"`
+	ExpiresAt         time.Time      `json:"expires_at,omitzero"`
 	UpdatedAt         time.Time      `json:"updated_at"`
 }
 

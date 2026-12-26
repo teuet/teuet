@@ -383,8 +383,13 @@ func (m *manager) ValidatePolicyDiff(current domain.PolicyPackPayload, actor dom
 		item := vs
 		item.Tags = normalizeTags(vs.Tags)
 		item.RuleID = req.Diff.RuleID
-		if item.ID == "" {
-			item.ID = derivedItemID("verifier", item.Name+"|"+item.Spec)
+		item.ID = verifierID(item)
+		if manualVerifierImport(req) {
+			item.SourceProposalID = req.ProposalID
+			item.AddedAt = time.Time{}
+			if i := slices.IndexFunc(current.VerifierScripts, func(old domain.VerifierScript) bool { return old.ID == item.ID }); i >= 0 {
+				item.RuleID = current.VerifierScripts[i].RuleID
+			}
 		}
 		if item.SourceProposalID == nil && req.ProposalID != nil {
 			pid := *req.ProposalID
@@ -796,7 +801,16 @@ func canPromotePolicy(actor domain.Principal, req PromotePolicyRequest) bool {
 		return false
 	}
 	return actor.Kind == domain.PrincipalHuman || actor.Kind == domain.PrincipalKernel ||
-		actor.Kind == domain.PrincipalL3 && (isComparableOnlyDiff(req.Diff) || req.Diff.RuleID != nil && slices.Equal(Rungs(req.Diff), []domain.LadderRung{domain.LadderProbe}))
+		actor.Kind == domain.PrincipalL3 && (manualVerifierImport(req) || isComparableOnlyDiff(req.Diff) ||
+			req.Diff.RuleID != nil && slices.Equal(Rungs(req.Diff), []domain.LadderRung{domain.LadderProbe}))
+}
+
+func manualVerifierImport(req PromotePolicyRequest) bool {
+	return req.ReasonCode == domain.ManualVerifierImport && req.ProposalID != nil && req.Diff.VerifierOnly()
+}
+
+func verifierID(v domain.VerifierScript) domain.ID {
+	return cmp.Or(v.ID, derivedItemID("verifier", v.Name+"|"+v.Spec))
 }
 
 // Wording returns the rule of a person that r words differently while both wordings are compared.
@@ -838,7 +852,7 @@ func OnlyStricter(current domain.PolicyPackPayload, d domain.PolicyDiff) bool {
 	case slices.Equal(Rungs(d), []domain.LadderRung{domain.LadderProbe}):
 		return !slices.ContainsFunc(d.AddVerifierScripts, func(v domain.VerifierScript) bool {
 			return slices.ContainsFunc(current.VerifierScripts, func(old domain.VerifierScript) bool {
-				return old.ID == cmp.Or(v.ID, derivedItemID("verifier", v.Name+"|"+v.Spec))
+				return old.ID == verifierID(v)
 			})
 		})
 	case isComparableOnlyDiff(d) && len(d.AddAntiPatterns)+len(d.AddGlobalRules) == 1 &&
@@ -874,7 +888,7 @@ func guardPersonRules(current, next domain.PolicyPackPayload, actor domain.Princ
 		})
 		unchecked := slices.ContainsFunc(current.VerifierScripts, func(v domain.VerifierScript) bool {
 			return v.RuleID != nil && *v.RuleID == old.ID && !slices.ContainsFunc(next.VerifierScripts, func(n domain.VerifierScript) bool {
-				return n.ID == v.ID && n.Spec == v.Spec && slices.Equal(n.Tags, v.Tags)
+				return n.ID == v.ID && n.RuleID != nil && *n.RuleID == old.ID && n.Spec == v.Spec && slices.Equal(n.Tags, v.Tags)
 			})
 		})
 		if !kept || compared || unchecked {
@@ -910,8 +924,8 @@ func checkRuleCap(rules []domain.GlobalRule) error {
 	return nil
 }
 
-// keepPersonRules restores the target with the current rules of persons and their checks.
-func keepPersonRules(active, target domain.GenomeVersion) (string, error) {
+// keepPersonPolicy restores the target with current person rules and manually imported checks.
+func keepPersonPolicy(active, target domain.GenomeVersion, proposals []domain.Proposal) (string, error) {
 	_, current, err := decodePolicyPack(active, nil)
 	if err != nil {
 		return "", err
@@ -922,7 +936,19 @@ func keepPersonRules(active, target domain.GenomeVersion) (string, error) {
 	}
 	ofPerson := func(r domain.GlobalRule) bool { return r.Person() != "" }
 	rules := slices.Concat(current.GlobalRules, next.GlobalRules)
-	if !slices.ContainsFunc(rules, ofPerson) {
+	manual := make(map[domain.ID]bool)
+	for _, p := range proposals {
+		if p.State != domain.ProposalPromoted || p.DecisionReason != domain.ManualVerifierImport {
+			continue
+		}
+		for _, v := range p.Diff.AddVerifierScripts {
+			manual[verifierID(v)] = true
+		}
+		for _, id := range p.Diff.RemoveVerifierIDs {
+			manual[id] = true
+		}
+	}
+	if len(manual) == 0 && !slices.ContainsFunc(rules, ofPerson) {
 		return target.PayloadJSON, nil
 	}
 	personCheck := func(v domain.VerifierScript, rules []domain.GlobalRule) bool {
@@ -931,12 +957,11 @@ func keepPersonRules(active, target domain.GenomeVersion) (string, error) {
 		})
 	}
 	next.VerifierScripts = slices.DeleteFunc(next.VerifierScripts, func(v domain.VerifierScript) bool {
-		return personCheck(v, rules)
+		return manual[v.ID] || personCheck(v, rules)
 	})
-	verifierID := func(v domain.VerifierScript) domain.ID { return v.ID }
 	for _, v := range current.VerifierScripts {
-		if personCheck(v, current.GlobalRules) {
-			next.VerifierScripts = upsertByID(next.VerifierScripts, v, verifierID)
+		if manual[v.ID] || personCheck(v, current.GlobalRules) {
+			next.VerifierScripts = upsertByID(next.VerifierScripts, v, func(v domain.VerifierScript) domain.ID { return v.ID })
 		}
 	}
 	next.GlobalRules = slices.DeleteFunc(next.GlobalRules, ofPerson)
