@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"image/png"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +26,11 @@ import (
 
 // WaitTimeout is the single limit for waiting on a page condition or CDP call.
 const WaitTimeout = 45 * time.Second
+
+const (
+	networkChanged = "net::ERR_NETWORK_CHANGED"
+	maxLoadRetries = 2
+)
 
 // maxConcurrentBrowsers caps how many Chromium processes run at once in a test
 // binary so parallel tests do not starve a busy host.
@@ -238,6 +244,9 @@ func startBrowser(bin string) (*browserProcess, error) {
 		"cdp-browser", bin,
 		"--headless", "--no-sandbox", "--disable-gpu",
 		"--disable-dev-shm-usage", "--remote-debugging-pipe",
+		"--disable-background-networking", "--disable-component-update", "--no-first-run",
+		// Resolve loopback fixtures and the origin explicitly requested by the demo page.
+		"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.*, EXCLUDE [::1], EXCLUDE localhost, EXCLUDE *.localhost, EXCLUDE challenges.cloudflare.com",
 		"--user-data-dir="+profile, "about:blank",
 	)
 	cmd.Env = append(os.Environ(), "TEUET_CDP_PROFILE="+profile)
@@ -433,6 +442,12 @@ type Page struct {
 	allowBootstrap bool
 	errors         []string
 	warnings       []string
+	loadAddress    string
+	loadRetries    int
+	loadLogStart   int
+	loadSequence   int
+	loadErr        loadFailure
+	abandoningLoad bool
 
 	netMu  sync.Mutex
 	netReq map[string]*netTiming // requestId -> timing, while in flight or finished
@@ -445,6 +460,7 @@ type netTiming struct {
 	url        string
 	start, end float64
 	bytes      int
+	load       int
 }
 
 func Start(t testing.TB, ctx context.Context, bin string) *Page {
@@ -560,9 +576,11 @@ func (p *Page) close(t testing.TB) {
 
 func (p *Page) Call(t testing.TB, method string, params map[string]any, result any) {
 	t.Helper()
+	p.endLoad(t)
 	if err := p.call(t, method, params, result); err != nil {
 		t.Fatal(err)
 	}
+	p.checkLoad(t)
 }
 
 func (p *Page) call(t testing.TB, method string, params map[string]any, result any) error {
@@ -625,6 +643,8 @@ func (p *Page) inspect(t testing.TB, method string, params json.RawMessage) {
 	var event struct {
 		Type              string
 		Canceled          bool
+		ErrorText         string
+		BlockedReason     string
 		RequestID         string `json:"requestId"`
 		Timestamp         float64
 		EncodedDataLength int
@@ -669,18 +689,37 @@ func (p *Page) inspect(t testing.TB, method string, params json.RawMessage) {
 			if event.Response.Status >= 400 && !strings.HasSuffix(event.Response.URL, "/favicon.ico") &&
 				!(event.Response.Status == http.StatusUnauthorized && p.bootstrapUnauthorized(event.Response.URL)) &&
 				!demoConfigProbe(event.Response.URL) {
-				p.errors = append(p.errors, fmt.Sprintf("HTTP %d from %s", event.Response.Status, event.Response.URL))
+				reason := fmt.Sprintf("HTTP %d", event.Response.Status)
+				resource := event.Type
+				// The portal uses a conflict on a deferred bundle to initiate its own reload.
+				if event.Response.Status == http.StatusConflict && resource == "Script" {
+					if u, err := url.Parse(event.Response.URL); err == nil && strings.HasSuffix(u.Path, ".js") && u.Query().Has("bundle") {
+						resource = ""
+					}
+				}
+				p.recordLoadFailure(resource, event.Response.URL, reason)
 			}
 		case "Network.loadingFailed":
 			if !event.Canceled {
-				p.errors = append(p.errors, "failed browser request: "+string(params))
+				address := event.RequestID
+				p.netMu.Lock()
+				if rq := p.netReq[event.RequestID]; rq != nil {
+					address = rq.url
+				}
+				p.netMu.Unlock()
+				resource := event.Type
+				if event.BlockedReason == "inspector" {
+					// Network.setBlockedURLs lets a caller exercise the page's error handling.
+					resource = ""
+				}
+				p.recordLoadFailure(resource, address, event.ErrorText)
 			}
 		case "Network.requestWillBeSent":
 			p.netMu.Lock()
 			if p.netReq == nil {
 				p.netReq = map[string]*netTiming{}
 			}
-			p.netReq[event.RequestID] = &netTiming{url: event.Request.URL, start: event.Timestamp}
+			p.netReq[event.RequestID] = &netTiming{url: event.Request.URL, start: event.Timestamp, load: p.loadSequence}
 			p.netMu.Unlock()
 		case "Network.dataReceived":
 			p.netMu.Lock()
@@ -814,6 +853,7 @@ func (p *Page) AssertClean(t testing.TB) {
 
 func (p *Page) ResetErrors() {
 	p.errors = nil
+	p.loadLogStart = 0
 }
 
 // Warnings returns every console warning (CDP Log.entryAdded at level "warning") recorded since
@@ -828,23 +868,98 @@ func (p *Page) Warnings(t testing.TB) []string {
 
 func (p *Page) Navigate(t testing.TB, address string) {
 	t.Helper()
-	// Reload the document even when the new route changes only the hash.
-	if p.navigated {
-		p.navigate(t, "about:blank")
-	}
-	p.navigate(t, address)
-	p.navigated = true
+	p.endLoad(t)
+	p.loadAddress = address
+	p.loadRetries = 0
+	p.loadPage(t, time.Now().Add(WaitTimeout))
 }
 
-func (p *Page) navigate(t testing.TB, address string) {
+type loadFailure struct{ address, reason string }
+
+func (p *Page) recordLoadFailure(resource, address, reason string) {
+	if reason == networkChanged && p.abandoningLoad {
+		return
+	}
+	// The demo page owns failures from the Turnstile script and its iframe.
+	if reason != networkChanged && strings.HasPrefix(address, "https://challenges.cloudflare.com/") {
+		resource = ""
+	}
+	switch resource {
+	case "Document", "Script", "Stylesheet":
+		// A permanent error takes precedence if both arrive in the same CDP call.
+		if p.loadErr.reason == "" || p.loadErr.reason == networkChanged {
+			p.loadErr = loadFailure{address, reason}
+		}
+	default:
+		p.errors = append(p.errors, fmt.Sprintf("%s from %s", reason, address))
+	}
+}
+
+func (p *Page) endLoad(t testing.TB) {
+	t.Helper()
+	p.loadAddress = ""
+	p.checkLoad(t)
+}
+
+func (p *Page) checkLoad(t testing.TB) {
+	t.Helper()
+	if p.loadErr.reason != "" {
+		t.Fatalf("load %s: %s", p.loadErr.address, p.loadErr.reason)
+	}
+}
+
+func (p *Page) retryLoad(t testing.TB, deadline time.Time) {
+	t.Helper()
+	if p.loadAddress == "" || p.loadErr.reason != networkChanged ||
+		p.loadRetries == maxLoadRetries || !time.Now().Before(deadline) {
+		p.checkLoad(t)
+	}
+	p.loadRetries++
+	p.loadErr = loadFailure{}
+}
+
+func (p *Page) loadPage(t testing.TB, deadline time.Time) {
+	t.Helper()
+	for {
+		// Force a fresh document even when the URL changes only in its hash.
+		if p.navigated {
+			p.abandoningLoad = p.loadRetries != 0
+			p.navigate(t, "about:blank", deadline)
+			p.abandoningLoad = false
+			p.checkLoad(t)
+		}
+		if p.loadRetries != 0 {
+			// Measure the page under test without traffic and console errors
+			// from the abandoned copy.
+			p.errors = p.errors[:p.loadLogStart]
+			p.netMu.Lock()
+			for id, request := range p.netReq {
+				if request.load == p.loadSequence {
+					delete(p.netReq, id)
+				}
+			}
+			p.netMu.Unlock()
+		}
+		p.loadLogStart = len(p.errors)
+		p.loadSequence++
+		p.navigated = true
+		p.navigate(t, p.loadAddress, deadline)
+		if p.loadErr.reason == "" {
+			return
+		}
+		p.retryLoad(t, deadline)
+	}
+}
+
+func (p *Page) navigate(t testing.TB, address string, deadline time.Time) {
 	t.Helper()
 	var nav struct{ ErrorText string }
-	p.Call(t, "Page.navigate", map[string]any{"url": address}, &nav)
+	check(t, p.call(t, "Page.navigate", map[string]any{"url": address}, &nav))
 	if nav.ErrorText != "" {
-		t.Fatalf("navigate to %s: %s", address, nav.ErrorText)
+		p.recordLoadFailure("Document", address, nav.ErrorText)
 	}
 	// The portal may rewrite the hash (legacy routes redirect), so only the document must match.
-	p.Wait(t, fmt.Sprintf("location.href.split('#')[0] === %s.split('#')[0] && document.readyState === 'complete'", jsString(address)))
+	p.waitUntil(t, fmt.Sprintf("location.href.split('#')[0] === %s.split('#')[0] && document.readyState === 'complete'", jsString(address)), deadline)
 }
 
 func (p *Page) evaluate(t testing.TB, expr string) (any, string) {
@@ -872,7 +987,9 @@ func (p *Page) evaluate(t testing.TB, expr string) (any, string) {
 
 func (p *Page) Eval(t testing.TB, expr string) any {
 	t.Helper()
+	p.endLoad(t)
 	value, exception := p.evaluate(t, expr)
+	p.checkLoad(t)
 	if exception != "" {
 		t.Fatalf("eval %q: %s", expr, exception)
 	}
@@ -905,11 +1022,29 @@ func (p *Page) Wait(t testing.TB, expr string) {
 func (p *Page) wait(t testing.TB, expr string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
+	for {
+		p.waitUntil(t, expr, deadline)
+		if p.loadErr.reason == "" {
+			// The first readiness check can observe async startup imports.
+			// Subsequent actions and waits must keep the document's state.
+			p.endLoad(t)
+			return
+		}
+		p.retryLoad(t, deadline)
+		p.loadPage(t, deadline)
+	}
+}
+
+func (p *Page) waitUntil(t testing.TB, expr string, deadline time.Time) {
+	t.Helper()
+	if p.loadErr.reason != "" {
+		return
+	}
 	var exception string
 	for {
 		var value any
 		value, exception = p.evaluate(t, "Boolean("+expr+")")
-		if value == true {
+		if value == true || p.loadErr.reason != "" {
 			return
 		}
 		if !time.Now().Before(deadline) {
