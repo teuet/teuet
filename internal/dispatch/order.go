@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -62,13 +63,15 @@ func newQueueKey(run domain.Run, d domain.Dossier, objective int, started, weekl
 	return key
 }
 
-// DefectHoldProvedCode marks a merge hold released by verifier evidence.
-const DefectHoldProvedCode = "defect_hold_proved"
+const (
+	DefectHoldProvedCode = "defect_hold_proved"
+	DefectHoldEndedCode  = "defect_hold_ended"
+)
 
-// releasedMerge returns the refused run whose age the current merge can use.
+// mergeQueueOrigin returns the queued merge whose age the current run can use.
 // Resolve the target at pull time because a branch binding can change while queued.
-func releasedMerge(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) (domain.Run, error) {
-	if run.Role != domain.RunMerge || run.Kind == domain.KindShadow || len(d.RepoTargets) != 1 ||
+func mergeQueueOrigin(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) (domain.Run, error) {
+	if (run.Role != domain.RunMerge && run.Role != domain.RunVerifier) || run.Kind == domain.KindShadow || len(d.RepoTargets) != 1 ||
 		d.Delivery == nil || run.IntentRev != d.Intent.Rev || d.Delivery.IntentRev != run.IntentRev {
 		return domain.Run{}, nil
 	}
@@ -77,9 +80,19 @@ func releasedMerge(ctx context.Context, tx store.Reader, d domain.Dossier, run d
 		return domain.Run{}, err
 	}
 	for _, se := range effects {
-		if se.Action != domain.ActionMerge || se.Reason != DefectHoldProvedCode || se.IntentRev != run.IntentRev ||
-			run.QueuedAt.Before(se.UpdatedAt) || merge.IsExternal(se) {
+		if se.Action != domain.ActionMerge || se.IntentRev != run.IntentRev || run.QueuedAt.Before(se.UpdatedAt) || merge.IsExternal(se) {
 			continue
+		}
+		switch run.Role {
+		case domain.RunMerge:
+			if se.Reason != DefectHoldProvedCode && se.Reason != DefectHoldEndedCode {
+				continue
+			}
+		case domain.RunVerifier:
+			if se.State != domain.SideEffectFenceRejected || se.Reason != domain.SideEffectAuthorizationRequired ||
+				!strings.Contains(se.HeldPredicate, domain.DefectMergeHold) {
+				continue
+			}
 		}
 		repo, err := tx.Repository(ctx, d.RepoTargets[0].RepoID)
 		if errors.Is(err, store.ErrNotFound) {
@@ -103,7 +116,11 @@ func releasedMerge(ctx context.Context, tx store.Reader, d domain.Dossier, run d
 		if err != nil || !matches[se.RunID] {
 			return domain.Run{}, err
 		}
-		return tx.Run(ctx, se.RunID)
+		origin, err := tx.Run(ctx, se.RunID)
+		if (run.Role == domain.RunVerifier || se.Reason == DefectHoldEndedCode) && origin.LeasedAt != nil {
+			continue
+		}
+		return origin, err
 	}
 	return domain.Run{}, nil
 }

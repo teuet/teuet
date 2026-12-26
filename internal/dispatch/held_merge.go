@@ -113,7 +113,7 @@ func (busy HeldChecks) StackWait(ctx context.Context, tx store.Reader, run domai
 }
 
 // heldMergeBatch uses the existing queue order and only includes verifier runs
-// waiting on proof for a delivery that has already reached the merge fence.
+// waiting on proof for a delivery whose merge is held.
 func heldMergeBatch(ctx context.Context, tx store.Reader, lead domain.Run, queue []domain.Run,
 	items map[domain.ID]domain.Dossier, krs map[domain.ID]domain.KeyResult, node domain.Node,
 ) (leaseMergeBatch, error) {

@@ -83,6 +83,7 @@ func deliveryReviewHistory(ctx context.Context, tx store.Reader, id domain.ID) (
 	return tx.Audit(ctx, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{
 		domain.EventDossierStateChanged, domain.EventRunLeased, domain.EventRunCompleted,
 		domain.EventVerdictRecorded, domain.EventRunQueued, domain.EventRunFailover, domain.EventReworkDecided,
+		domain.EventSideEffectFenceRejected,
 	}})
 }
 

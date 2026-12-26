@@ -110,7 +110,7 @@ func (f sampleFixture) confirmed(id domain.ID, at time.Time, repos ...domain.Rep
 
 // delivery records the historical receipt facts that pin the checkout, identify its author,
 // and allow a mechanical rebase to retain approval for identical file transitions.
-func (f sampleFixture) delivery(c command, d domain.Dossier, name string, pool domain.ID, rework, patch string, replaced bool) domain.Dossier {
+func (f sampleFixture) delivery(c command, d domain.Dossier, name string, pool domain.ID, rework, patch string, replaced bool, paths ...string) domain.Dossier {
 	a := artifact(domain.ArtifactCommit, name)
 	check(f.t, c.recordReceiptArtifact(a, &d.ID))
 	run := domain.Run{ID: f.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev,
@@ -139,9 +139,14 @@ func (f sampleFixture) delivery(c command, d domain.Dossier, name string, pool d
 	done.Detail.ArtifactHashes = []domain.Hash{a.SHA256}
 	patchHash, err := json.Marshal(domain.SHA256Hex([]byte(patch)))
 	check(f.t, err)
+	if len(paths) == 0 {
+		paths = []string{"pkg/example.go"}
+	}
+	changed, err := json.Marshal(paths)
+	check(f.t, err)
 	done.Detail.Changes = []domain.FieldChange{
 		{Field: dispatch.PatchIdentityField, After: patchHash},
-		{Field: dispatch.ChangedPathsField, After: json.RawMessage(`["pkg/example.go"]`)},
+		{Field: dispatch.ChangedPathsField, After: changed},
 	}
 	check(f.t, c.tx.AppendEvent(c.ctx, done))
 	link := domain.ArtifactLink{ID: f.ids.NewID(), DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: &run.ID, ArtifactSHA256: a.SHA256, LinkedAt: c.at}

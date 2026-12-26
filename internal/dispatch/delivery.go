@@ -989,20 +989,21 @@ func EntryFiles(ctx context.Context, tx store.Reader, d domain.Dossier, entry do
 	return nil, nil
 }
 
-// DeliveryRuns identifies work leased for the current delivery. Old lease rows
-// use their position after the delivery event when they have no artifact hash.
+// DeliveryRuns identifies work bound to the current delivery by a lease or
+// a merge hold recorded before leasing. Old lease rows without an artifact hash
+// use their position after the delivery event.
 func DeliveryRuns(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.ID]bool, error) {
 	return deliveryRuns(ctx, tx, d, false)
 }
 
-// PinnedDeliveryRuns requires the lease itself to name the artifact.
+// PinnedDeliveryRuns requires the event binding the run to name the artifact.
 func PinnedDeliveryRuns(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.ID]bool, error) {
 	return deliveryRuns(ctx, tx, d, true)
 }
 
 func deliveryRuns(ctx context.Context, tx store.Reader, d domain.Dossier, pinned bool) (map[domain.ID]bool, error) {
 	rows, err := tx.Audit(ctx, store.AuditFilter{
-		DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventRunLeased},
+		DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventRunLeased, domain.EventSideEffectFenceRejected},
 	})
 	if err != nil {
 		return nil, err
@@ -1027,6 +1028,10 @@ func deliveryRunMatches(rows []domain.AuditRow, artifact domain.Hash, pinned boo
 		if ev.Kind == domain.EventRunLeased && seenDelivery &&
 			(slices.Contains(ev.Detail.ArtifactHashes, artifact) || (!pinned && len(ev.Detail.ArtifactHashes) == 0)) {
 			matches[ev.EntityID] = true
+		}
+		if ev.Kind == domain.EventSideEffectFenceRejected && seenDelivery && len(ev.Detail.RelatedIDs) == 1 &&
+			slices.Contains(ev.Detail.ArtifactHashes, artifact) {
+			matches[ev.Detail.RelatedIDs[0]] = true
 		}
 	}
 	return matches

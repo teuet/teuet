@@ -771,12 +771,12 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 			objective = math.MaxInt
 		}
 		key := newQueueKey(r, d, objective, started, weekly(r))
-		refused, err := releasedMerge(ctx, tx, d, r)
+		origin, err := mergeQueueOrigin(ctx, tx, d, r)
 		if err != nil {
 			return PullResult{}, err
 		}
-		if refused.ID != "" {
-			key.queuedAt, key.id = refused.QueuedAt, refused.ID
+		if origin.ID != "" {
+			key.queuedAt, key.id = origin.QueuedAt, origin.ID
 		}
 		keys[r.ID] = key
 	}
@@ -819,6 +819,38 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		_, reported := room[n.ID]
 		return offline[n.ID] || req.Retired[n.ID] != nil || len(room) != 0 && !reported
 	})
+	pullingNode := slices.IndexFunc(fleetNodes, func(n domain.Node) bool { return n.ID == req.NodeID })
+	if grant != nil && req.PrepareMerge != nil && pullingNode >= 0 {
+		changed := false
+		for _, run := range queued {
+			if run.Kind != domain.KindItem || run.DossierID == nil || (run.Role != domain.RunMerge && run.Role != domain.RunVerifier) {
+				continue
+			}
+			d := dossierByID[*run.DossierID]
+			if d.State != domain.DossierDelivered || d.Delivery == nil || d.Intent.Rev != run.IntentRev ||
+				!nodeAcceptsDossier(fleetNodes[pullingNode], &d, "") ||
+				(req.Target != nil && d.Delivery.ArtifactSHA256 != req.Target.ArtifactSHA256) {
+				continue
+			}
+			hold, err := itemHold(ctx, tx, d, krByID[d.KRID], run.Role, false)
+			if err != nil {
+				return PullResult{}, err
+			}
+			if hold.Detail != nil {
+				continue
+			}
+			prepared, err := req.PrepareMerge(d, run)
+			if err != nil {
+				return PullResult{}, err
+			}
+			changed = changed || prepared
+		}
+		if changed {
+			// Rebuild the queue once so all newly held deliveries can enter the same stack.
+			req.PrepareMerge = nil
+			return s.schedule(ctx, tx, req, grant, waits)
+		}
+	}
 	merging := mergeOwners(allClaims, allRuns)
 	var busyHeldChecks HeldChecks
 	sampleBusy := slices.ContainsFunc(allRuns, func(r domain.Run) bool {
