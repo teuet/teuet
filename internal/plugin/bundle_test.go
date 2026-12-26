@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -59,8 +60,15 @@ func TestBundleRoundTrip(t *testing.T) {
 		if err != nil || string(body) != want {
 			t.Fatalf("%s = %q, %v, want %q", name, body, err, want)
 		}
-		if info, err := os.Stat(filepath.Join(out, name)); err != nil || info.Mode() != 0o600 {
-			t.Fatalf("%s has mode %v, %v", name, info.Mode(), err)
+		// Windows file modes do not expose Unix owner-only permissions.
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(filepath.Join(out, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode() != 0o600 {
+				t.Fatalf("%s has mode %v, want 0600", name, info.Mode())
+			}
 		}
 	}
 	hashDir := func() domain.Hash {

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -1247,7 +1246,7 @@ func TestCLIRemotePersonRule(t *testing.T) {
 	run := func(who domain.Principal, want string, args ...string) string {
 		t.Helper()
 		file := filepath.Join(dir, string(who.Kind))
-		if err := os.WriteFile(file, []byte(secrets[who]), 0o600); err != nil {
+		if err := writePrivateLine(file, secrets[who]); err != nil {
 			t.Fatal(err)
 		}
 		var out, errOut bytes.Buffer
@@ -1349,7 +1348,7 @@ func TestCLIRemoteRulesSupervisorAndOwner(t *testing.T) {
 	runRemote := func(token string, args ...string) (int, string, string) {
 		t.Helper()
 		tf := filepath.Join(tokenDir, token[:8]+".tok")
-		if err := os.WriteFile(tf, []byte(token), 0o600); err != nil {
+		if err := writePrivateLine(tf, token); err != nil {
 			t.Fatal(err)
 		}
 		var out, errBuf bytes.Buffer
@@ -1616,10 +1615,10 @@ func TestCLIRulesDecideAutoChanges(t *testing.T) {
 				tokenDir := t.TempDir()
 				aliceTok := filepath.Join(tokenDir, "alice.tok")
 				bobTok := filepath.Join(tokenDir, "bob.tok")
-				if err := os.WriteFile(aliceTok, []byte(aliceSecret), 0o600); err != nil {
+				if err := writePrivateLine(aliceTok, aliceSecret); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(bobTok, []byte(bobSecret), 0o600); err != nil {
+				if err := writePrivateLine(bobTok, bobSecret); err != nil {
 					t.Fatal(err)
 				}
 				runCLI = func(asHuman bool, args ...string) (int, string, string) {

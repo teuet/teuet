@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/merge"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 const (
@@ -41,10 +42,7 @@ func fakePublisherBinary(t *testing.T) string {
 			return
 		}
 		fakePubDir = dir
-		fakePubBin = filepath.Join(dir, "fake-publisher")
-		if raw, err := exec.Command("go", "build", "-o", fakePubBin, "../../plugins/publisher/fake").CombinedOutput(); err != nil {
-			fakePubErr = fmt.Errorf("go build fake publisher: %w: %s", err, raw)
-		}
+		fakePubBin, fakePubErr = testcmd.Build(dir, "fake-publisher", "../../plugins/publisher/fake")
 	})
 	if fakePubErr != nil {
 		t.Fatal(fakePubErr)
@@ -86,7 +84,7 @@ func newPubBackend(t *testing.T, form, repo string) *pubBackend {
 	if form == DeliveryFiles {
 		target = pubSite
 	}
-	check := PublisherCheck{Client: NewCommandPublisher("env", b.env, b.bin), Target: target, Repository: repo, OpID: "op-alice", Publish: true}
+	check := PublisherCheck{Client: NewCommandPublisher("sh", "-c", `export "$1"; exec "$2"`, "publisher", b.env, b.bin), Target: target, Repository: repo, OpID: "op-alice", Publish: true}
 	run, err := check.prepare(t.Context(), t.TempDir(), form)
 	if err != nil {
 		t.Fatal(err)
@@ -358,7 +356,11 @@ func replayPublisherTranscript(t *testing.T, file string, b *pubBackend) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	subst := strings.NewReplacer("$REPO", b.repository, "$COMMIT", b.deliveries[0].Commit.ID, "$BASE", b.deliveries[0].Commit.Base)
+	repo, err := json.Marshal(b.repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subst := strings.NewReplacer(`"$REPO"`, string(repo), "$COMMIT", b.deliveries[0].Commit.ID, "$BASE", b.deliveries[0].Commit.Base)
 	for _, line := range lines {
 		var step struct {
 			Control []string        `json:"control"`
@@ -398,9 +400,16 @@ func TestPublisherClientRejectsBadReplies(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	req := PublisherRequest{OpID: "op-alice-1", Target: pubTarget, Delivery: &PublisherDelivery{
 		SHA256: pubDigest, Commit: &PublisherCommit{Repository: t.TempDir(), ID: commit, Base: commit}}}
-	script := func(stdout string) *CommandPublisher {
-		return NewCommandPublisher("sh", "-c", `printf '%s' "$1"; cat >/dev/null`, "publisher", stdout)
+
+	script := func(t *testing.T, stdout string) *CommandPublisher {
+		t.Helper()
+		reply := filepath.Join(t.TempDir(), "reply")
+		if err := os.WriteFile(reply, []byte(stdout), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return NewCommandPublisher("sh", "-c", `cat "$1"; cat >/dev/null`, "publisher", reply)
 	}
+
 	for _, tc := range []struct {
 		name   string
 		stdout string
@@ -422,7 +431,7 @@ func TestPublisherClientRejectsBadReplies(t *testing.T) {
 		{"oversized reply", good + "\n" + `{"state":"rejected","reason":"` + strings.Repeat("a", publisherReplyLimit) + `"}` + "\n", ErrBadPublisherReply},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := script(tc.stdout).Publish(t.Context(), req)
+			got, err := script(t, tc.stdout).Publish(t.Context(), req)
 			if !errors.Is(err, tc.want) || got.State != "" {
 				t.Fatalf("Publish = (%+v, %v), want %v", got, err, tc.want)
 			}
@@ -454,15 +463,15 @@ func TestPublisherClientRejectsBadReplies(t *testing.T) {
 	t.Run("files carry no observed commit", func(t *testing.T) {
 		query := PublisherRequest{OpID: "op-alice-1", Target: pubTarget, ObservePath: t.TempDir()}
 		reply := `{"state":"committed","external_ref":"r","result_ref":"v1"`
-		if _, err := script(good+"\n"+reply+"}\n").Query(t.Context(), query); err != nil {
+		if _, err := script(t, good+"\n"+reply+"}\n").Query(t.Context(), query); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := script(good+"\n"+reply+`,"observed_commit":"`+commit+`"}`+"\n").Query(t.Context(), query); !errors.Is(err, ErrBadPublisherReply) {
+		if _, err := script(t, good+"\n"+reply+`,"observed_commit":"`+commit+`"}`+"\n").Query(t.Context(), query); !errors.Is(err, ErrBadPublisherReply) {
 			t.Fatalf("error = %v", err)
 		}
 	})
 	t.Run("error reply is an error", func(t *testing.T) {
-		_, err := script(good+"\n"+`{"error":{"class":"auth","message":"no credentials"},"retry_after_seconds":5}`+"\n").Publish(t.Context(), req)
+		_, err := script(t, good+"\n"+`{"error":{"class":"auth","message":"no credentials"},"retry_after_seconds":5}`+"\n").Publish(t.Context(), req)
 		var pe *PublisherError
 		if !errors.As(err, &pe) || pe.Class != "auth" || pe.RetryAfterSeconds != 5 {
 			t.Fatalf("error = %v", err)

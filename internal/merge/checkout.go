@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/teuet/teuet/internal/cas"
@@ -35,7 +36,7 @@ func checkedOutWorktree(ctx context.Context, root, target, oldOID, newOID string
 	if strings.Count(worktrees, "\nbranch "+target+"\n") > 1 {
 		return "", fmt.Errorf("%w: %s is checked out in multiple worktrees", ErrPushRejected, target)
 	}
-	status, err := RunGit(ctx, path, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
+	status, err := runCheckoutGit(ctx, path, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
 	if err != nil {
 		return "", fmt.Errorf("%w: cannot inspect the worktree for %s: %w", ErrPushRejected, target, err)
 	}
@@ -47,6 +48,15 @@ func checkedOutWorktree(ctx context.Context, root, target, oldOID, newOID string
 		return "", fmt.Errorf("%w: the worktree for %s changed branches", ErrPushRejected, target)
 	}
 	return path, nil
+}
+
+// A Windows checkout can use Git for Windows' system core.autocrlf setting.
+// Inspect and update that checkout with the same configuration as its owner.
+func runCheckoutGit(ctx context.Context, path string, args ...string) (string, error) {
+	if runtime.GOOS == "windows" {
+		return runHookGit(ctx, path, args...)
+	}
+	return RunGit(ctx, path, args...)
 }
 
 // checkoutRecovery is the record written before the ref commit. It means the
@@ -62,7 +72,7 @@ type checkoutRecovery struct {
 const checkoutRecoveryName = "teuet-checkout-recovery"
 
 func (rec checkoutRecovery) updateWorktree(ctx context.Context) error {
-	_, err := RunGit(ctx, rec.Worktree, "read-tree", "-m", "-u", rec.OldOID, rec.NewOID)
+	_, err := runCheckoutGit(ctx, rec.Worktree, "read-tree", "-m", "-u", rec.OldOID, rec.NewOID)
 	return err
 }
 
@@ -148,13 +158,13 @@ func checkoutMatches(ctx context.Context, worktree, oid string) bool {
 	if worktree == "" || !domain.ValidOID(oid) {
 		return false
 	}
-	if _, err := RunGit(ctx, worktree, "diff", "--quiet", oid); err != nil {
+	if _, err := runCheckoutGit(ctx, worktree, "diff", "--quiet", oid); err != nil {
 		return false
 	}
-	if _, err := RunGit(ctx, worktree, "diff", "--cached", "--quiet", oid); err != nil {
+	if _, err := runCheckoutGit(ctx, worktree, "diff", "--cached", "--quiet", oid); err != nil {
 		return false
 	}
-	status, err := RunGit(ctx, worktree, "status", "--porcelain=v1", "--untracked-files=normal")
+	status, err := runCheckoutGit(ctx, worktree, "status", "--porcelain=v1", "--untracked-files=normal")
 	if err != nil || strings.Contains(status, "??") {
 		return false
 	}

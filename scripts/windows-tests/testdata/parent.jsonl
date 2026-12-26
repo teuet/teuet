@@ -1,0 +1,15 @@
+{"Action":"start","Package":"example.invalid/worker"}
+{"Action":"run","Package":"example.invalid/worker","Test":"TestParent"}
+{"Action":"run","Package":"example.invalid/worker","Test":"TestParent/child"}
+{"Action":"fail","Package":"example.invalid/worker","Test":"TestParent/child"}
+{"Action":"output","Package":"example.invalid/worker","Test":"TestParent","Output":"    worker_test.go:15: parent fixture failed\n","OutputType":"error"}
+{"Action":"fail","Package":"example.invalid/worker","Test":"TestParent"}
+{"Action":"run","Package":"example.invalid/worker","Test":"TestSkipped"}
+{"Action":"skip","Package":"example.invalid/worker","Test":"TestSkipped"}
+{"Action":"run","Package":"example.invalid/worker","Test":"TestStops"}
+{"Action":"pass","Package":"example.invalid/worker","Test":"TestStops"}
+{"Action":"run","Package":"example.invalid/worker","Test":"TestAfter"}
+{"Action":"pass","Package":"example.invalid/worker","Test":"TestAfter"}
+{"Action":"output","Package":"example.invalid/worker","Output":"FAIL\n","OutputType":"frame"}
+{"Action":"output","Package":"example.invalid/worker","Output":"FAIL\texample.invalid/worker\t0.009s\n","OutputType":"frame"}
+{"Action":"fail","Package":"example.invalid/worker"}

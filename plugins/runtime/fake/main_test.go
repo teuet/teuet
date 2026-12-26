@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -12,14 +13,42 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
+
+func TestWindowsTrialAgentStreamsBeforeExit(t *testing.T) {
+	script, err := os.ReadFile("../../../scripts/windows-trial-agent.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent.sh")
+	if err := os.WriteFile(path, bytes.ReplaceAll(script, []byte("\r\n"), []byte("\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	req := plugin.StartRequest{
+		Prompt: "WINDOWS_TRIAL_INTERRUPT",
+		Env:    map[string]string{"TEUET_RUN_ROLE": "worker", "TEUET_TRIAL_SLEEP": "600.000123"},
+	}
+	adapter := fakeAdapter{}
+	err = adapter.runScript(ctx, path, dir, req, func(ev plugin.Event) error {
+		if ev.Output == "Trial worker waiting for cancellation" {
+			cancel()
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected to cancel on the startup line, got %v", err)
+	}
+}
 
 func TestFakeAdapterBinaryEndToEnd(t *testing.T) {
 	t.Setenv("TEUET_RUN_ROLE", "")
-	bin := filepath.Join(t.TempDir(), "fake-adapter")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build fake adapter: %v: %s", err, string(out))
+	bin, err := testcmd.Build(t.TempDir(), "fake-adapter", ".")
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	h := plugin.NewHost()

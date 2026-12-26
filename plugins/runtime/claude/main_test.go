@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	"github.com/teuet/teuet/plugins/runtime/internal"
 )
 
@@ -546,9 +546,9 @@ func TestClaudeExplicitEffortFlag(t *testing.T) {
 
 func TestClaudeAdapterBinaryQualifyViaHost(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "claude-adapter")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("go build claude adapter: %v: %s", err, string(out))
+	bin, err := testcmd.Build(dir, "claude-adapter", ".")
+	if err != nil {
+		t.Fatal(err)
 	}
 	mockClaude := writeScript(t, dir, "mock-claude-qualify", `#!/bin/sh
 if [ "$1" = "--help" ]; then

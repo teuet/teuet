@@ -35,7 +35,7 @@ func setupReuseRepo(t *testing.T) string {
 // countedProbe returns a check spec that appends one line to counterPath each time it
 // actually runs, so the test can tell a reused result apart from a re-executed one.
 func countedProbe(counterPath string) string {
-	return "echo run >> " + counterPath
+	return "echo run >> " + domain.ShellQuote(filepath.ToSlash(counterPath))
 }
 
 func readCounter(t *testing.T, path string) int {
@@ -147,10 +147,10 @@ func TestFailedProbeIsNotReused(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("#!/bin/sh\necho run >> " + counter + "\nexit 1\n")
+	write(countedProbe(counter) + "\nexit 1\n")
 	verifier := NewCommandVerifier(t.TempDir())
 	req := VerifyRequest{
-		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: script},
+		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: "sh " + domain.ShellQuote(filepath.ToSlash(script))},
 		Worktree: repo,
 	}
 	verify := func(want domain.VerificationResult, runs int, reused bool) {
@@ -166,7 +166,7 @@ func TestFailedProbeIsNotReused(t *testing.T) {
 	}
 	verify(domain.VerificationFail, 1, false)
 	verify(domain.VerificationFail, 2, false)
-	write("#!/bin/sh\necho run >> " + counter + "\nexit 0\n")
+	write(countedProbe(counter) + "\nexit 0\n")
 	verify(domain.VerificationPass, 3, false)
 	verify(domain.VerificationPass, 3, true)
 }

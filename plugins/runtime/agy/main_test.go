@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	runtimecli "github.com/teuet/teuet/plugins/runtime/internal"
 )
 
@@ -89,13 +89,13 @@ func TestAgyStartAndResume(t *testing.T) {
 		if !slices.Equal(gotArgv, wantArgv) {
 			t.Fatalf("argv = %q, want %q", gotArgv, wantArgv)
 		}
-		realWorktree, err := filepath.EvalSymlinks(worktree)
+		wantDir, err := os.Stat(worktree)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := string(readFile(t, envPath))
 		cwd, prompt, _ := strings.Cut(got, "\n")
-		if filepath.Clean(cwd) != realWorktree || prompt != "0\n" {
+		if gotDir, err := os.Stat(cwd); err != nil || !os.SameFile(gotDir, wantDir) || prompt != "0\n" {
 			t.Fatalf("unexpected CWD and GIT_TERMINAL_PROMPT: %q", got)
 		}
 	}
@@ -564,9 +564,9 @@ func TestAgyStepUpdatesEmitProgressEvents(t *testing.T) {
 }
 
 func TestAgyQualifiesViaHost(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "agy-adapter")
-	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build agy adapter: %v: %s", err, out)
+	binary, err := testcmd.Build(t.TempDir(), "agy-adapter", ".")
+	if err != nil {
+		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

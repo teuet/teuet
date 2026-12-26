@@ -1,7 +1,6 @@
 package plugin
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -22,11 +21,11 @@ func TestNotifierReplyFormsAndExitFallback(t *testing.T) {
 		{"silent failure", "", "7", NotifyResult{Reason: "notifier exited with code 7"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := os.DevNull
+			var fixture string
 			if tc.fixture != "" {
 				fixture = filepath.Join(transcriptDir, tc.fixture)
 			}
-			n := NewCommandNotifier("sh", "-c", `cat >/dev/null && cat "$1" && exit "$2"`, "notifier", fixture, tc.status)
+			n := NewCommandNotifier("sh", "-c", `cat >/dev/null; if [ -n "$1" ]; then cat "$1" || exit; fi; exit "$2"`, "notifier", fixture, tc.status)
 			got, err := n.Notify(t.Context(), NotifyRequest{Tier: domain.InboxP0, Text: "example alert"})
 			if err != nil || got != tc.want {
 				t.Fatalf("Notify = (%+v, %v), want (%+v, nil)", got, err, tc.want)

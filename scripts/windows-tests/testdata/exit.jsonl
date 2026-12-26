@@ -1,0 +1,10 @@
+{"Action":"start","Package":"example.invalid/worker"}
+{"Action":"run","Package":"example.invalid/worker","Test":"TestParent"}
+{"Action":"run","Package":"example.invalid/worker","Test":"TestParent/child"}
+{"Action":"fail","Package":"example.invalid/worker","Test":"TestParent/child"}
+{"Action":"fail","Package":"example.invalid/worker","Test":"TestParent"}
+{"Action":"run","Package":"example.invalid/worker","Test":"TestSkipped"}
+{"Action":"skip","Package":"example.invalid/worker","Test":"TestSkipped"}
+{"Action":"run","Package":"example.invalid/worker","Test":"TestStops"}
+{"Action":"output","Package":"example.invalid/worker","Output":"FAIL\texample.invalid/worker\t0.026s\n","OutputType":"frame"}
+{"Action":"fail","Package":"example.invalid/worker"}

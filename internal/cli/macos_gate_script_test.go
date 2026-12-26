@@ -11,6 +11,7 @@ import (
 // TestMacOSGateScript runs scripts/macos-gate.sh, which decides whether a release is published,
 // against answers in the form GitHub gives for the macOS job and its annotations.
 func TestMacOSGateScript(t *testing.T) {
+	skipOnWindows(t, "the macOS release gate uses a Unix shell")
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq is not installed")
 	}

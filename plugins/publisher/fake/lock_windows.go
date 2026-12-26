@@ -1,7 +1,11 @@
 package main
 
-import "errors"
+import (
+	"os"
 
-func (store) lock() (func(), error) {
-	return nil, errors.New("the fake publisher is not yet supported on Windows")
+	"golang.org/x/sys/windows"
+)
+
+func lockFile(f *os.File) error {
+	return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &windows.Overlapped{})
 }

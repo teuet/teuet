@@ -409,6 +409,7 @@ func (summaryRoutes) Outbox(context.Context, int64, int) ([]domain.OutboxRow, er
 }
 
 func TestOperatorTextSummaries(t *testing.T) {
+	requireTestServer(t)
 	tests := []struct {
 		args  []string
 		steer steer.Result

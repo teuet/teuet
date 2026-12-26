@@ -96,8 +96,8 @@ func tokenDefaultOwner(token windows.Token) (*windows.SID, error) {
 	if err := windows.GetTokenInformation(token, windows.TokenOwner, &data[0], uint32(len(data)), &size); err != nil {
 		return nil, fmt.Errorf("read token owner: %w", err)
 	}
-	// TOKEN_OWNER holds a pointer to the SID returned in the same buffer.
-	return *(**windows.SID)(unsafe.Pointer(&data[0])), nil
+	// TOKEN_OWNER points into data. Copy the SID before that buffer goes out of scope.
+	return (*(**windows.SID)(unsafe.Pointer(&data[0]))).Copy()
 }
 
 func lockHandle(file *os.File, exclusive bool) error {

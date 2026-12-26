@@ -2,12 +2,15 @@ package cli
 
 import (
 	"errors"
-	"github.com/teuet/teuet/internal/plugin"
 	"os"
 	"os/exec"
+	_ "time/tzdata" // Windows has no system IANA time zone database.
 
+	"github.com/teuet/teuet/internal/plugin"
 	"golang.org/x/sys/windows"
 )
+
+func quoteJoinHome(home string) string { return quotePowerShell(home) }
 
 func freeDiskBytes(path string) (uint64, error) {
 	name, err := windows.UTF16PtrFromString(path)

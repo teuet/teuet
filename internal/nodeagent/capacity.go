@@ -85,9 +85,21 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 		ceiling, mode = in.Configured, "given limit"
 	}
 	room := ceiling - in.Active
-	if m := in.Machine; m.MemoryTotal > 0 {
+	m := in.Machine
+	firstRunOnly := false
+	if m.MemoryTotal > 0 {
 		spare := float64(m.MemoryAvailable) - float64(m.MemoryTotal)*minFreeMemoryFraction
-		room = min(room, int(max(0, spare)/float64(MemoryPerRun))-in.Starting)
+		memoryRoom := int(max(0, spare)/float64(MemoryPerRun)) - in.Starting
+		if in.Active == 0 {
+			switch {
+			case m.MemoryAvailable < 2*MemoryPerRun:
+				memoryRoom = 0
+			case memoryRoom < 1:
+				memoryRoom = 1
+				firstRunOnly = true
+			}
+		}
+		room = min(room, memoryRoom)
 	}
 	switch {
 	case in.Active >= ceiling:
@@ -95,8 +107,14 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 	case in.PoolUnavailable:
 		return RunCapacity{Limit: LimitPool, Reason: "pool (at reserve or unavailable; 0 more runs at once)"}
 	case room < 1:
-		return RunCapacity{Limit: LimitMemory, Reason: fmt.Sprintf("memory (%d runs at once, %d of them starting; %.1f GiB available)",
-			in.Active, in.Starting, float64(in.Machine.MemoryAvailable)/(1<<30))}
+		runs := "runs"
+		if in.Active == 1 {
+			runs = "run"
+		}
+		return RunCapacity{Limit: LimitMemory, Reason: fmt.Sprintf("memory (%d %s at once, %d starting; %.1f GiB available)",
+			in.Active, runs, in.Starting, float64(m.MemoryAvailable)/(1<<30))}
+	case firstRunOnly:
+		return RunCapacity{Allowed: true, More: room, Reason: fmt.Sprintf("memory (up to 1 run at once; %.1f GiB available)", float64(m.MemoryAvailable)/(1<<30))}
 	}
 	if in.Active+room < ceiling {
 		mode = "memory"

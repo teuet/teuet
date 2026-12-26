@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -44,14 +45,26 @@ func TestHelpHasNoBacktickPlaceholdersOrTestHooks(t *testing.T) {
 	}
 }
 
+const testUpgradeDoctor = "TEUET_TEST_UPGRADE_DOCTOR"
+
 func doctorArgumentRelease(t *testing.T, version string) *httptest.Server {
 	t.Helper()
 	asset := fmt.Sprintf("teuet-%s-%s-%s.tar.gz", version, runtime.GOOS, runtime.GOARCH)
 	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tw := tar.NewWriter(gz)
-	content := []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" >&2\nexit 1\n")
-	if err := tw.WriteHeader(&tar.Header{Name: "teuet", Mode: 0o755, Size: int64(len(content))}); err != nil {
+	content, err := os.ReadFile(testExecutable(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "teuet"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(content))}); err != nil {
 		t.Fatalf("tar header: %v", err)
 	}
 	if _, err := tw.Write(content); err != nil {
@@ -95,7 +108,7 @@ func TestParseNodeUpgradeArgs(t *testing.T) {
 }
 
 func TestNodeUpgradeDoctorArgumentsParse(t *testing.T) {
-	requirePOSIXUpgradeCandidate(t)
+	t.Setenv(testUpgradeDoctor, "1")
 	const version = "v0.2.0"
 	release := doctorArgumentRelease(t, version)
 	home := t.TempDir()

@@ -239,6 +239,10 @@ func TestWindowsGitShell(t *testing.T) {
 	if err != nil || result.Stdout != "check \"quote\"\n" {
 		t.Fatalf("output %+v: %v", result, err)
 	}
+	result, err = RunDetachedCommand(t.Context(), dir, env, []byte("stdin\n"), 0, "sh", "-c", "cat | grep stdin")
+	if err != nil || result.Stdout != "stdin\n" {
+		t.Fatalf("sh with only Git on PATH: %+v: %v", result, err)
+	}
 }
 
 func TestWindowsExchangeClosesInput(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -170,6 +171,7 @@ func TestDeployConfigExampleParses(t *testing.T) {
 	if !ok || !closed {
 		t.Fatal("DEPLOY.md is missing a fenced JSON node config example")
 	}
+	example = strings.Replace(example, `"/path/to/checkout"`, strconv.Quote(t.TempDir()), 1)
 	home, cfg := nodeConfigFixture(t, example)
 	cfg, _, err := resolveNodeRunTarget(home, cfg)
 	if err != nil {
@@ -238,7 +240,7 @@ func TestNodeConfigReachesRunAndDoctor(t *testing.T) {
 
 // A host leaves work, runtimes and the dead-man watcher to the worker process that shares the file.
 func TestHostProcessTakesNoWorkerSettings(t *testing.T) {
-	home, cfg := nodeConfigFixture(t, `{"concurrency":4,"repo_roots":{"repo":"/repo"},"deadman_notifier":"notify","host_l3":{"member":"alice","runtime":"claude"},"runtimes":[`+codexDeclaration+`]}`)
+	home, cfg := nodeConfigFixture(t, `{"concurrency":4,"repo_roots":{"repo":`+strconv.Quote(t.TempDir())+`},"deadman_notifier":"notify","host_l3":{"member":"alice","runtime":"claude"},"runtimes":[`+codexDeclaration+`]}`)
 	if worker, _, err := resolveNodeRunTarget(home, cfg); err != nil || worker.HostL3 != nil || worker.Concurrency != 4 {
 		t.Fatalf("worker config = %+v, %v", worker.NodeConfig, err)
 	}

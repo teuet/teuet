@@ -49,11 +49,14 @@ func envKey(key string) string { return strings.ToUpper(key) }
 
 func platformCommand(env []string, name string, args ...string) *exec.Cmd {
 	path, err := windowsCommandPath(env, name)
-	if filepath.IsAbs(name) && (err != nil || strings.EqualFold(filepath.Ext(name), ".sh")) && hasShellShebang(name) {
+	script := filepath.IsAbs(name) && (err != nil || strings.EqualFold(filepath.Ext(name), ".sh")) && hasShellShebang(name)
+	if name == "sh" || script {
 		path, err = shellPath(env)
 		if err == nil {
 			env = shellEnvironment(path, env)
 		}
+	}
+	if script {
 		args = append([]string{"--", name}, args...)
 	}
 	if err != nil {

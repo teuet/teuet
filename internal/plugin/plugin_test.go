@@ -10,14 +10,15 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func TestRuntimeErrorRedactsCredentialLikeOutput(t *testing.T) {
@@ -524,11 +525,12 @@ sleep 30
 
 type qualifyRuntime struct {
 	Runtime
-	beforeStart func(StartRequest) func()
+	beforeStart func(context.Context, StartRequest) (context.Context, func())
 }
 
 func (rt qualifyRuntime) Start(ctx context.Context, req StartRequest, emit func(Event) error) error {
-	defer rt.beforeStart(req)()
+	ctx, cleanup := rt.beforeStart(ctx, req)
+	defer cleanup()
 	return rt.Runtime.Start(ctx, req, emit)
 }
 
@@ -537,8 +539,7 @@ func TestQualifyRuntimeWithFakeBinaryAndFailureModes(t *testing.T) {
 	tests := []struct {
 		name        string
 		env         map[string]string
-		timeout     time.Duration
-		beforeStart func(*testing.T, StartRequest) func()
+		beforeStart func(*testing.T, context.Context, StartRequest) (context.Context, func())
 		check       func(*testing.T, ProbeSuiteResult, error)
 	}{
 		{
@@ -581,18 +582,23 @@ func TestQualifyRuntimeWithFakeBinaryAndFailureModes(t *testing.T) {
 			},
 		},
 		{
-			name:    "cancels a stalled approval",
-			env:     map[string]string{"TEUET_FAKE_MODE": "approval_prompt"},
-			timeout: 300 * time.Millisecond,
+			name: "cancels a stalled approval",
+			env:  map[string]string{"TEUET_FAKE_MODE": "approval_prompt"},
+			beforeStart: func(_ *testing.T, ctx context.Context, _ StartRequest) (context.Context, func()) {
+				return context.WithTimeout(ctx, 300*time.Millisecond)
+			},
 			check: func(t *testing.T, res ProbeSuiteResult, err error) {
-				if !errors.Is(err, ErrProbeFailed) || res.Passed {
+				if !errors.Is(err, ErrProbeFailed) || res.Passed || !strings.Contains(res.FailureReason, "start error: context deadline exceeded") {
 					t.Fatalf("qualification = %+v, %v", res, err)
 				}
 			},
 		},
 		{
 			name: "fails when the common Git directory is read-only",
-			beforeStart: func(t *testing.T, req StartRequest) func() {
+			beforeStart: func(t *testing.T, ctx context.Context, req StartRequest) (context.Context, func()) {
+				if runtime.GOOS == "windows" {
+					t.Skip("Windows chmod lacks Unix directory write permissions")
+				}
 				if os.Geteuid() == 0 {
 					t.Skip("chmod read-only does not block root")
 				}
@@ -612,7 +618,7 @@ func TestQualifyRuntimeWithFakeBinaryAndFailureModes(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				return restore
+				return ctx, restore
 			},
 			check: func(t *testing.T, res ProbeSuiteResult, err error) {
 				if !errors.Is(err, ErrProbeFailed) || res.Passed || res.GitCommit || !res.WorkspaceWrite || !res.CompoundCommand {
@@ -630,13 +636,11 @@ func TestQualifyRuntimeWithFakeBinaryAndFailureModes(t *testing.T) {
 			}
 			defer rt.Close()
 			if tc.beforeStart != nil {
-				rt = qualifyRuntime{Runtime: rt, beforeStart: func(req StartRequest) func() { return tc.beforeStart(t, req) }}
+				rt = qualifyRuntime{Runtime: rt, beforeStart: func(ctx context.Context, req StartRequest) (context.Context, func()) {
+					return tc.beforeStart(t, ctx, req)
+				}}
 			}
-			timeout := tc.timeout
-			if timeout == 0 {
-				timeout = 15 * time.Second
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), timeout)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			res, err := h.QualifyRuntime(ctx, rt, ProbeRequest{Env: tc.env})
 			tc.check(t, res, err)
@@ -856,13 +860,7 @@ func buildFakeAdapterBinary(t *testing.T) string {
 			return
 		}
 		fakeBinDir = dir
-		out := filepath.Join(dir, "fake-adapter")
-		cmd := exec.Command("go", "build", "-o", out, "../../plugins/runtime/fake")
-		if raw, err := cmd.CombinedOutput(); err != nil {
-			fakeBinErr = fmt.Errorf("go build fake adapter: %w: %s", err, string(raw))
-			return
-		}
-		fakeBinPath = out
+		fakeBinPath, fakeBinErr = testcmd.Build(dir, "fake-adapter", "../../plugins/runtime/fake")
 	})
 	if fakeBinErr != nil {
 		t.Fatalf("%v", fakeBinErr)

@@ -79,6 +79,9 @@ func TestWindowsNodeServiceDefinition(t *testing.T) {
 	}
 	const sid = "S-1-5-21-123-456-789-1000"
 	raw := renderWindowsTask(spec, sid, filepath.Join(dir, "task.vbs"), `C:\Windows\System32\wscript.exe`)
+	if header, _, _ := strings.Cut(raw, "\n"); header != `<?xml version="1.0"?>` {
+		t.Errorf("task XML passed as a COM string must leave its encoding unspecified, got %q", header)
+	}
 	dec := xml.NewDecoder(strings.NewReader(raw))
 	for {
 		if _, err := dec.Token(); err != nil {

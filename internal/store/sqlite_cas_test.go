@@ -85,10 +85,38 @@ func testCursorOrderAcrossHandles(t *testing.T, open func() *ledgerDB) {
 	equal(t, events[1].Event.EventID, domain.ID("second"))
 }
 
+func TestSQLiteFileURI(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "ledger #1.sqlite")
+	ledger, err := OpenSQLite(ctx, path)
+	must(t, err)
+	must(t, ledger.Close())
+
+	reader, err := OpenSQLiteReadOnly(ctx, path)
+	must(t, err)
+	must(t, reader.Close())
+
+	version, err := SQLiteSchemaVersion(ctx, path)
+	must(t, err)
+	if version == 0 {
+		t.Fatal("ledger has no applied migrations")
+	}
+	integrity, err := SQLiteIntegrityCheck(ctx, path)
+	must(t, err)
+	if integrity != "" {
+		t.Fatalf("ledger integrity: %s", integrity)
+	}
+}
+
 func TestReadOnlyLedgerRefusesWrites(t *testing.T) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "ledger.sqlite")
+	path := filepath.Join(t.TempDir(), "ledger #%.sqlite")
 	insertDossiers(t, openTestLedger(t, path), makeDossier("d1"))
+	_, err := SQLiteSchemaVersion(ctx, path)
+	must(t, err)
+	problem, err := SQLiteIntegrityCheck(ctx, path)
+	must(t, err)
+	equal(t, problem, "")
 	db, err := OpenSQLiteReadOnly(ctx, path)
 	must(t, err)
 	defer db.Close()

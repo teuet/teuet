@@ -394,6 +394,7 @@ func TestSocketRouting(t *testing.T) {
 }
 
 func TestNoWatcher(t *testing.T) {
+	requireTestServer(t)
 	home := t.TempDir()
 	var stderr bytes.Buffer
 	if status := Run(t.Context(), []string{"--home", home, "status"}, nil, io.Discard, &stderr); status != 1 || !strings.Contains(stderr.String(), "start teuet watch") {
@@ -455,6 +456,7 @@ func TestScanContinuesAfterGitFailure(t *testing.T) {
 // The serve loop's idle cycle (sweep, then scan) adds no audit or outbox rows,
 // yet repository freshness keeps advancing. The first and each changed scan are audited.
 func TestIdleCycleWritesNoEventsAndStaysFresh(t *testing.T) {
+	requireTestServer(t)
 	ctx := t.Context()
 	home, checkout := t.TempDir(), t.TempDir()
 	path := filepath.Join(home, ledgerName)

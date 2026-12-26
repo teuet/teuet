@@ -1,0 +1,6 @@
+{"ImportPath":"example.invalid/worker [example.invalid/worker.test]","Action":"build-output","Output":"# example.invalid/worker [example.invalid/worker.test]\n"}
+{"ImportPath":"example.invalid/worker [example.invalid/worker.test]","Action":"build-output","Output":"./worker.go:3:9: undefined: missing\n"}
+{"ImportPath":"example.invalid/worker [example.invalid/worker.test]","Action":"build-fail"}
+{"Action":"start","Package":"example.invalid/worker"}
+{"Action":"output","Package":"example.invalid/worker","Output":"FAIL\texample.invalid/worker [build failed]\n","OutputType":"frame"}
+{"Action":"fail","Package":"example.invalid/worker","FailedBuild":"example.invalid/worker [example.invalid/worker.test]"}

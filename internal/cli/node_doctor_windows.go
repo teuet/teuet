@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 	"golang.org/x/sys/windows"
 )
@@ -53,12 +53,17 @@ func platformToolChecks(ctx context.Context, cfg nodeRunConfig) []doctorCheck {
 
 func checkGitLongPaths(ctx context.Context, root string) doctorCheck {
 	check := doctorCheck{Name: "Git long paths", Detail: root}
-	dir, scope := root, "--local"
+	args := []string{"config"}
+	scope := "--local"
 	if root == "" {
-		dir, scope = ".", "--global"
+		// An unbound worker needs the global setting regardless of its current directory.
+		scope = "--global"
+		args = append(args, scope)
 	}
-	value, err := merge.RunGit(ctx, dir, "config", "--type=bool", "--get", "core.longpaths")
-	check.OK = err == nil && strings.TrimSpace(value) == "true"
+	cmd := exec.CommandContext(ctx, "git", append(args, "--type=bool", "--get", "core.longpaths")...)
+	cmd.Dir = root
+	value, err := cmd.Output()
+	check.OK = err == nil && strings.TrimSpace(string(value)) == "true"
 	if !check.OK {
 		prefix := "git"
 		if root != "" {

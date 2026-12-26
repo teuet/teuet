@@ -18,6 +18,22 @@ import (
 	"github.com/teuet/teuet/internal/nodeagent"
 )
 
+// Windows doctor checks for a vendor CLI and the user's Git long-path setting.
+func setDoctorTestTools(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return
+	}
+	path := os.Getenv("PATH")
+	putFakeExecutables(t, "claude")
+	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+path)
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(config, []byte("[core]\nlongpaths = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+}
+
 func findDoctorCheck(t *testing.T, checks []doctorCheck, name string) doctorCheck {
 	t.Helper()
 	for _, check := range checks {
@@ -33,26 +49,8 @@ func findDoctorCheck(t *testing.T, checks []doctorCheck, name string) doctorChec
 // machine hit on 2026-12-15 (go not on PATH, a TMPDIR too long for a Unix socket): both must
 // surface as a failed check with a fix hint, and a healthy environment must report all ok.
 func TestNodeDoctorReportsMissingGoAndLongTmpdir(t *testing.T) {
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("sh not found on this machine's PATH")
-	}
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git not found on this machine's PATH")
-	}
-
 	t.Run("go missing from PATH is reported as fail with a hint when a bound repo is a Go module", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("this PATH fixture requires Unix executable symlinks")
-		}
-		bin := t.TempDir()
-		for _, real := range []string{sh, git} {
-			if err := os.Symlink(real, filepath.Join(bin, filepath.Base(real))); err != nil {
-				t.Fatal(err)
-			}
-		}
-		t.Setenv("PATH", bin)
+		t.Setenv("PATH", t.TempDir())
 
 		goRepo := t.TempDir()
 		if err := os.WriteFile(filepath.Join(goRepo, "go.mod"), []byte("module example.invalid\n"), 0o644); err != nil {
@@ -77,9 +75,7 @@ func TestNodeDoctorReportsMissingGoAndLongTmpdir(t *testing.T) {
 	})
 
 	t.Run("a 120-byte TMPDIR is reported as fail with a hint", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("native Windows workers do not use a Unix socket")
-		}
+		skipOnWindows(t, "native Windows workers do not use a Unix socket")
 		t.Setenv("TMPDIR", strings.Repeat("a", 120))
 
 		check := checkTmpdir()
@@ -92,6 +88,7 @@ func TestNodeDoctorReportsMissingGoAndLongTmpdir(t *testing.T) {
 	})
 
 	t.Run("a healthy environment reports every check ok", func(t *testing.T) {
+		setDoctorTestTools(t)
 		for _, check := range nodeDoctorChecks(t.Context(), nodeRunConfig{}, nil, nil, false) {
 			if !check.OK {
 				t.Fatalf("check %q unexpectedly failed: %+v", check.Name, check)
@@ -195,6 +192,7 @@ func TestDoctorReportsModelTiers(t *testing.T) {
 
 // The connection flags are global, so doctor checks the server and credential node run would use.
 func TestGlobalTargetReachesNodeDoctor(t *testing.T) {
+	setDoctorTestTools(t)
 	var authorization string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/node/repositories" {
@@ -267,6 +265,7 @@ func TestUnprotectedRepoIsNotServed(t *testing.T) {
 }
 
 func TestDoctorReportsLearnedRouting(t *testing.T) {
+	setDoctorTestTools(t)
 	for _, tc := range []struct {
 		name     string
 		status   int
@@ -352,13 +351,14 @@ func TestDoctorReportsLearnedRouting(t *testing.T) {
 }
 
 func TestNodeDoctorChecksOutageReport(t *testing.T) {
+	executable := testExecutable(t)
 	for _, tc := range []struct {
 		file string
 		ok   bool
 		want []string
 	}{
 		{file: `{}`, ok: true, want: []string{" warn ", "no notify command is set", "tells nobody when the server stops", `"deadman_notifier": "/path/to/command"`, "node.json"}},
-		{file: `{"deadman_notifier":"sh"}`, ok: true, want: []string{" ok ", "reported once", "/sh"}},
+		{file: fmt.Sprintf(`{"deadman_notifier":%q}`, executable), ok: true, want: []string{" ok ", "reported once", executable}},
 		{file: `{"deadman_notifier":"/no/such/command"}`, want: []string{" fail ", "/no/such/command", "nobody is told"}},
 	} {
 		home, cfg := nodeConfigFixture(t, tc.file)
@@ -379,6 +379,7 @@ func TestNodeDoctorChecksOutageReport(t *testing.T) {
 }
 
 func TestNodeDoctorNotesUnconfiguredNotifier(t *testing.T) {
+	setDoctorTestTools(t)
 	run := func(t *testing.T, configured bool) (int, string) {
 		t.Helper()
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -432,6 +433,7 @@ func TestNodeDoctorNotesUnconfiguredNotifier(t *testing.T) {
 	})
 
 	t.Run("local unix-socket watcher through defaultNodeRunDeps", func(t *testing.T) {
+		requireTestServer(t)
 		runSocket := func(t *testing.T, handler http.HandlerFunc) (int, string) {
 			t.Helper()
 			home, err := os.MkdirTemp("", "teuet-doc-")

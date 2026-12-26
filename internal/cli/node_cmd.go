@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/teuet/teuet/internal/api"
@@ -333,8 +334,14 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 			return err
 		}
 		watchCtx, stop := context.WithCancel(ctx)
-		defer stop()
-		go watchServer(watchCtx, home, cfg.DeadmanNotifier, server, stderr)
+		var watcher sync.WaitGroup
+		defer func() {
+			stop()
+			watcher.Wait()
+		}()
+		watcher.Go(func() {
+			watchServer(watchCtx, home, cfg.DeadmanNotifier, server, stderr)
+		})
 	}
 	// One authenticated GET serves both the doctor's server-reachability/repo-registration
 	// checks (logged as warnings, never blocking) and the registered-repository validation below.

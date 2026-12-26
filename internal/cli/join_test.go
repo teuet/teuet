@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -299,12 +300,16 @@ func TestJoinNextCommandRuns(t *testing.T) {
 		t.Fatalf("next_command = %q, want one quoted command", out.NextCommand)
 	}
 	// Run the hint in a shell with a fake teuet to inspect the arguments it receives.
-	output, err := exec.CommandContext(t.Context(), "sh", "-c", `teuet() { printf '%s\n' "$@"; }
-`+cmds[0]).CombinedOutput()
+	shell, args := "sh", []string{"-c", `teuet() { printf '%s\n' "$@"; }` + "\n" + cmds[0]}
+	if runtime.GOOS == "windows" {
+		shell = "powershell.exe"
+		args = []string{"-NoProfile", "-NonInteractive", "-Command", `function teuet { $args | ForEach-Object { [Console]::WriteLine($_) } }; ` + cmds[0]}
+	}
+	output, err := exec.CommandContext(t.Context(), shell, args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("run hint: %v: %s", err, output)
 	}
-	fields := strings.Split(strings.TrimSuffix(string(output), "\n"), "\n")
+	fields := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(output), "\r\n", "\n")), "\n")
 	if !slices.Equal(fields, []string{"--home", home, "node", "doctor"}) {
 		t.Fatalf("repair command arguments = %q", fields)
 	}
@@ -451,6 +456,9 @@ func TestJoinedRuntimeGetsPoolAndNamesMissingModels(t *testing.T) {
 // TestJoinOnServerNamesOwnHome: the home of a running server is taken, and the error says what to run.
 func TestJoinOnServerNamesOwnHome(t *testing.T) {
 	home := t.TempDir()
+	if err := ensurePrivateDir(home); err != nil {
+		t.Fatal(err)
+	}
 	lock, err := acquireWriter(home)
 	if err != nil {
 		t.Fatal(err)

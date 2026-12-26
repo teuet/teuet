@@ -392,6 +392,7 @@ func TestHostedL3ContextCompactionGates(t *testing.T) {
 }
 
 func TestHostedL3CustomRuntimeNameAndOneHourCacheRatio(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
 	t.Run("custom_runtime_name_loads_claude_adapter_and_retries_after_failure", func(t *testing.T) {
 		bin := t.TempDir()
 		adapterPath := filepath.Join(bin, "teuet-runtime-claude")
@@ -967,6 +968,7 @@ func TestHostedL3StartErrorIsLogged(t *testing.T) {
 // TestHostedL3ZeroConcurrencyTakesNoWorkerLeases verifies that a node configured with
 // Concurrency 0 and HostL3 stays alive heartbeating until cancelled and never calls PullLease.
 func TestHostedL3ZeroConcurrencyTakesNoWorkerLeases(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
 	client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}, hbCh: make(chan struct{}, 1)}
 	ag := New(Config{
 		NodeID:            "node-l3-only",
@@ -1015,6 +1017,7 @@ func nonEmptyLines(s string) []string {
 }
 
 func TestHostedLeaseLossStopsOwnSession(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Fatal(err)
@@ -1211,6 +1214,7 @@ func TestHostedRestartUsesResumeArgs(t *testing.T) {
 }
 
 func TestHostRestartResumesSession(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
 	clock := &movingClock{at: baseTime}
 	spec := HostL3Spec{Member: "alice", Runtime: "alpha", ExtraArgs: []string{"--fresh"}, ResumeArgs: []string{"--continue"}, ContextPolicy: HostL3ContextRotate}
 	dir := t.TempDir()
@@ -1334,6 +1338,7 @@ func TestHostedTmuxTargetIsExact(t *testing.T) {
 }
 
 func TestHostedSessionReceivesAuthorityFile(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
 	client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}}
 	spec := HostL3Spec{Member: "alice", Runtime: "/bin/sh", ExtraArgs: []string{"-c", `printf '%s' "$TEUET_HOST_L3_MEMBER:$TEUET_L3_SESSION"`}}
 	cfg := Config{NodeID: "node", StateDir: filepath.Join(t.TempDir(), "alice's state"), HostL3: &spec}
@@ -1387,6 +1392,7 @@ func TestHostedSessionReceivesAuthorityFile(t *testing.T) {
 }
 
 func TestHostedWakeCommandReceivesMessage(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
 	sup := newTestHostL3Supervisor(t, nil)
 	sup.spec.Dir = t.TempDir()
 	sup.spec.WakeCommand = []string{"/bin/sh", "-c", `printf '%s\n' "$TEUET_HOST_L3_MEMBER" "$TEUET_L3_SESSION" "$#" "$@" > received`, "bob", "fixed"}
@@ -1404,6 +1410,7 @@ func TestHostedWakeCommandReceivesMessage(t *testing.T) {
 }
 
 func TestHostedFailedWakeIsRetried(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
 	clock := &movingClock{at: baseTime}
 	pct := 12.0
 	sup := newTestHostL3SupervisorWithClock(t, clock,

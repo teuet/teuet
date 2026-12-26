@@ -142,6 +142,14 @@ exec "$TEUET_TEST_GIT" "$@"
 // onto the tip with their authorship and messages intact. This runs against the host's
 // installed Git (F2, dogfood 2026-12-11).
 func TestPublishIsLinearAndKeepsAuthorship(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Git for Windows commonly applies CRLF conversion outside the repository.
+		config := filepath.Join(t.TempDir(), "gitconfig")
+		if err := os.WriteFile(config, []byte("[core]\n\tautocrlf = true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GIT_CONFIG_GLOBAL", config)
+	}
 	root := testRepository(t)
 	writeFile(t, root, "shared.txt", "one\ntwo\nthree\n")
 	testGit(t, root, "add", "shared.txt")
@@ -170,6 +178,15 @@ func TestPublishIsLinearAndKeepsAuthorship(t *testing.T) {
 		res, rec := publish("a", a)
 		if got := testGit(t, root, "rev-parse", "main"); got != a || res.State != domain.SideEffectCommitted {
 			t.Fatalf("main = %s, want delivery commit %s itself (%+v)", got, a, res)
+		}
+		if runtime.GOOS == "windows" {
+			content := readFile(t, root, "shared.txt")
+			if content != "one from a\r\ntwo\r\nthree\r\n" {
+				t.Fatalf("published checkout content = %q, want CRLF line endings", content)
+			}
+		}
+		if status := testGit(t, root, "status", "--porcelain"); status != "" {
+			t.Fatalf("published checkout is dirty: %q", status)
 		}
 		if rec.State != domain.SideEffectCommitted || rec.ResultRef != a {
 			t.Fatalf("recorded %+v, want committed %s", rec, a)

@@ -1,0 +1,14 @@
+{"Action":"start","Package":"example.invalid/worker"}
+{"Action":"run","Package":"example.invalid/worker","Test":"TestParent"}
+{"Action":"run","Package":"example.invalid/worker","Test":"TestParent/child"}
+{"Action":"pass","Package":"example.invalid/worker","Test":"TestParent/child"}
+{"Action":"pass","Package":"example.invalid/worker","Test":"TestParent"}
+{"Action":"run","Package":"example.invalid/worker","Test":"TestSkipped"}
+{"Action":"skip","Package":"example.invalid/worker","Test":"TestSkipped"}
+{"Action":"run","Package":"example.invalid/worker","Test":"TestStops"}
+{"Action":"pass","Package":"example.invalid/worker","Test":"TestStops"}
+{"Action":"run","Package":"example.invalid/worker","Test":"TestAfter"}
+{"Action":"pass","Package":"example.invalid/worker","Test":"TestAfter"}
+{"Action":"output","Package":"example.invalid/worker","Output":"PASS\n","OutputType":"frame"}
+{"Action":"output","Package":"example.invalid/worker","Output":"ok  \texample.invalid/worker\t0.019s\n"}
+{"Action":"pass","Package":"example.invalid/worker"}

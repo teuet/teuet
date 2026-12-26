@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +26,13 @@ import (
 	"github.com/teuet/teuet/internal/observer"
 	"github.com/teuet/teuet/internal/plugin"
 )
+
+func skipOnWindows(t *testing.T, reason string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip(reason)
+	}
+}
 
 var baseTime = time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
 
@@ -1624,7 +1632,7 @@ func TestGitWorktreeManagerAndLocalMergeGit(t *testing.T) {
 		t.Fatalf("branch = %q, want fleet/dos-1/run-1", wt.Branch)
 	}
 	wantCommon := filepath.Join(wt.Path, ".git")
-	if wt.CommonGitDir != wantCommon {
+	if filepath.Clean(wt.CommonGitDir) != wantCommon {
 		t.Fatalf("CommonGitDir = %q, want %q", wt.CommonGitDir, wantCommon)
 	}
 
@@ -1639,14 +1647,18 @@ func TestGitWorktreeManagerAndLocalMergeGit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt.Path, "untracked.txt"), []byte("wip\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(wt.Path, "design -> notes.txt"), []byte("wip\n"), 0o600); err != nil {
+	notes := "design -> notes.txt"
+	if runtime.GOOS == "windows" {
+		notes = "design notes.txt"
+	}
+	if err := os.WriteFile(filepath.Join(wt.Path, notes), []byte("wip\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	changed, err := wm.ChangedPaths(t.Context(), wt.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(changed, []string{"committed.txt", "design -> notes.txt", "untracked.txt"}) {
+	if !reflect.DeepEqual(changed, []string{"committed.txt", notes, "untracked.txt"}) {
 		t.Fatalf("ChangedPaths = %v", changed)
 	}
 

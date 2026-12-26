@@ -14,6 +14,15 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
+// sqliteURIPath keeps a Windows drive letter in the path component of a file URI.
+func sqliteURIPath(absolute string) string {
+	path := filepath.ToSlash(absolute)
+	if volume := filepath.VolumeName(absolute); len(volume) == 2 && volume[1] == ':' {
+		return "/" + path
+	}
+	return path
+}
+
 // OpenSQLite opens a local ledger and applies embedded migrations before returning (SPEC §11.1).
 func OpenSQLite(ctx context.Context, path string) (Database, error) {
 	inMemory := path == ":memory:"
@@ -29,7 +38,7 @@ func OpenSQLite(ctx context.Context, path string) (Database, error) {
 		if err != nil {
 			return nil, fmt.Errorf("resolve ledger path: %w", err)
 		}
-		dsn.Path = filepath.ToSlash(absolute)
+		dsn.Path = sqliteURIPath(absolute)
 		if err := createSQLite(absolute); err != nil {
 			return nil, fmt.Errorf("create ledger: %w", err)
 		}
@@ -91,7 +100,7 @@ func openSQLiteReadOnly(ctx context.Context, path string, immutable bool) (Datab
 	if err != nil {
 		return nil, fmt.Errorf("resolve ledger path: %w", err)
 	}
-	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(absolute)}
+	dsn := url.URL{Scheme: "file", Path: sqliteURIPath(absolute)}
 	dsn.RawQuery = url.Values{
 		"mode":          {"ro"},
 		"immutable":     {strconv.FormatBool(immutable)},
@@ -118,7 +127,7 @@ func SQLiteSchemaVersion(ctx context.Context, path string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("resolve ledger path: %w", err)
 	}
-	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(absolute), RawQuery: url.Values{"mode": {"ro"}}.Encode()}
+	dsn := url.URL{Scheme: "file", Path: sqliteURIPath(absolute), RawQuery: url.Values{"mode": {"ro"}}.Encode()}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return 0, fmt.Errorf("open ledger snapshot: %w", err)
@@ -139,7 +148,7 @@ func SQLiteIntegrityCheck(ctx context.Context, path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve ledger path: %w", err)
 	}
-	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(absolute), RawQuery: url.Values{"mode": {"ro"}}.Encode()}
+	dsn := url.URL{Scheme: "file", Path: sqliteURIPath(absolute), RawQuery: url.Values{"mode": {"ro"}}.Encode()}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return "", fmt.Errorf("open ledger snapshot: %w", err)

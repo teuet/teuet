@@ -290,7 +290,7 @@ func TestTextHeldAtErrorOrCutoffIsNotLost(t *testing.T) {
 				t.Fatal(err)
 			}
 			bin := filepath.Join(dir, "grok")
-			script := "#!/bin/sh\ncat " + data + "\nexit " + string(rune('0'+tc.exitCode)) + "\n"
+			script := "#!/bin/sh\ncat " + domain.ShellQuote(filepath.ToSlash(data)) + "\nexit " + string(rune('0'+tc.exitCode)) + "\n"
 			if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -349,7 +349,7 @@ func TestLongAnswerReportsProgressWhileRunning(t *testing.T) {
 	if err := os.WriteFile(firstRows, []byte(strings.Join(textRows(firstHalf...), "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\ncat " + firstRows + `
+	script := "#!/bin/sh\ncat " + domain.ShellQuote(filepath.ToSlash(firstRows)) + `
 while [ ! -f "$PROGRESS_ACK" ]; do sleep 0.01; done
 printf '%s\n' '{"type":"text","data":"done."}' '{"type":"end","stopReason":"end_turn"}'
 `
