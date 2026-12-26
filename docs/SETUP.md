@@ -82,7 +82,7 @@ supported agent CLI such as Claude Code or Codex. Open Windows PowerShell
 
 The installer verifies the release ZIP and adds
 `%LOCALAPPDATA%\Programs\teuet` to your user PATH. To choose a release or
-directory, download the script and run `.\install.ps1 -Version vX.Y.Z -Prefix 'C:\path\to\bin'`.
+directory, download the script and run `.\install.ps1 -Version v0.8.0 -Prefix 'C:\path\to\bin'`.
 
 In your own Windows checkout, run these commands and paste the whole team
 invitation when prompted.
@@ -93,10 +93,12 @@ teuet node service install
 teuet node service status
 ```
 
-The server and the tmux-hosted supervisor do not run on Windows, and the
-native worker does not run on Windows 10.
-See [Deployment](DEPLOY.md#one-windows-11-machine-with-wsl) to run the
-server and supervisor in WSL on the same machine.
+Use `teuet do --capability windows` with your goal to send work to a Windows
+worker. For an existing item, use the routing command shown by `teuet status`
+when its repository is served only by Windows workers.
+
+Run the server and hosted supervisor in WSL or on another machine. The native
+worker requires Windows 11 and its own checkout. See [Deployment](DEPLOY.md#one-windows-11-machine-with-wsl).
 
 ## Stay current
 
@@ -116,17 +118,23 @@ item.
 To override policy and upgrade by hand:
 
 ```sh
-teuet node upgrade --to v0.7.0
+teuet node upgrade --to v0.8.0
 ```
 
-Restart the node after a manual upgrade. Auto drains in-flight work after
-installing the binary, then replaces its process with the same arguments and
-environment. On systems without process replacement, configure the service
-manager to restart the node after a clean exit.
+Restart the node after a manual upgrade. An automatic upgrade starts a
+replacement process and waits for its heartbeat before draining the old
+process. If the replacement fails to report in time, the old process keeps
+running and the installation is restored.
 
-If the new binary fails after installation, use
+If the new binary fails after a manual upgrade, use
 `teuet node upgrade --rollback` to restore the previous binary, then restart
-the node.
+the node. On Windows this also restores the adapters replaced by the upgrade.
+On Linux and macOS, reinstall the previous release with
+`install.sh --version vX.Y.Z` to get its adapters back.
+
+### Upgrade from v0.7.0
+
+Follow the steps in the [changelog](../CHANGELOG.md#upgrade-from-v070).
 
 ### Upgrade from v0.6.0
 

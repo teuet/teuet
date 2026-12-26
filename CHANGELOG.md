@@ -6,7 +6,57 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- SQLite sweeps and status views write far less to disk when reading audit history.
+## [0.8.0] - 2026-12-26
+
+### What changes for you
+
+- **Join a team with a native Windows 11 worker.** It can take an item, write changes, run checks, deliver and merge. Run the server and hosted supervisor in WSL or on another machine. Use `install.ps1` to verify and install the x64 or Arm64 release ZIP, then join from the worker's own Windows checkout. Install the per-user logon service with `teuet node service install`. Use `teuet node upgrade --to VERSION` and `teuet node upgrade --rollback` to manage the worker and bundled adapters. See [Windows setup](docs/SETUP.md#windows-11-worker).
+- **See what a merge is waiting for.** Status, item details, the web views and the supervisor brief identify the preceding merge when known. A failed merge shows the recorded reason.
+
+### Known limits
+
+- The server and hosted supervisor do not run natively on Windows. Windows 10 is unsupported.
+- A fresh round on Windows copies the repository's Git history. Allow disk space for each new copy.
+
+### Breaking
+
+- **Unknown keys inside `node.json` runtime entries now cause the file to be refused.** Fix or remove any extra keys in `runtimes` before starting 0.8.0. For example, change `resreve` to `reserve` if you intended to set a quota reserve. Run `teuet node doctor` to find invalid keys.
+- **Extension contracts are pinned to v0.8.0.** The runtime handshake still uses `1.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
+
+No v0.7.0 command, option, supported settings key, HTTP route or JSON field was removed or renamed.
+
+### Upgrade from v0.7.0
+
+There are no new database migrations. SQLite and Postgres stay at schema `202612241907`.
+
+1. **Back up the server ledger and each `node.json`.** For SQLite, use `teuet ledger backup --to DIR` and `teuet ledger verify DIR`. The backup directory must be new or have mode `0700`. For Postgres, use `pg_dump` and check the dump.
+2. **Stop the workers and hosted supervisors, then the server.** Use `teuet node service uninstall` for a worker service and `teuet node service uninstall --host-l3` for a hosted supervisor service. Allow up to 75 minutes for worker runs to drain. Stop any standalone `teuet deadman` as well. Take the final ledger backup with the server stopped if you need all writes up to the upgrade.
+3. **Fix extra keys in `node.json` runtime entries and install v0.8.0** on the server, workers, supervisor hosts and command lines. Update the bundled runtime adapters with the workers.
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.sh | sh -s -- --version v0.8.0
+   ```
+
+4. **Start the server, then the workers and supervisors.** For services, use `teuet node service install` and `teuet node service install --host-l3`, respectively. Follow [Windows setup](docs/SETUP.md#windows-11-worker) to add a native worker.
+5. **Check the upgrade.** `teuet version` prints `v0.8.0` and the server's `GET /healthz` reports `"contract_version":6`. Run `teuet node doctor` on workers and check node and pool health with `teuet status --all --json`. Use `teuet l3 status` to check the supervisor.
+
+**The way back.** Stop the services and server as above, reinstall v0.7.0 and restart the server, then the workers and supervisors on their supported platforms. The older server can open the current ledger. To discard writes since the upgrade, restore the backup with the server stopped. Move the current SQLite file and any `-wal` and `-shm` files aside before restoring `ledger.sqlite` with mode `0600`, or restore the Postgres dump. Keep native Windows workers stopped and update any pending item's routing that requires `windows` before resuming it on another platform.
+
+### Fixed
+
+- A busy disk no longer delays lease heartbeats while the node scans repository usage. Standalone workers still check repository hooks on their normal schedule, and the node reports a missing checkout when it sees it during an external-change scan.
+- Hosted supervisors receive long messages over as many bounded wakes as needed. An automatic node upgrade reports installation failures to the owner and restores the previous binary and adapters if the replacement fails to start or report in.
+- A branch bound to an item delivers the eligible new tip from that item's repository. Repeated item folds keep earlier attempts and runs in history.
+- When an item moves to a new owner, a question shared with other items gets a separate copy for the transferred item. A revised goal can proceed without answering a regression question about its superseded delivery.
+- Policy rollback preserves the current checks on personal rules. Audit findings about behavior survive citations to requirements, and rewritten reviewer rules reach a reviewer from another vendor.
+- Windows workers end whole command trees, launch npm-installed agents and use the shell from Git for Windows for existing shell checks. Deliveries preserve file bytes and executable modes, and cleanup retries when files are busy.
+
+### Changed
+
+- Windows nodes register the `windows` capability automatically. Workers, verifiers and merges use those nodes only for items that request it. File those items with `teuet do --capability windows`. If the repository is served only by Windows nodes, `teuet do` and `teuet status` show the routing command to update an existing item. Review and audit ignore this capability.
+- On the same filesystem outside Windows, stock adapters and local checks can share Git objects across round directories, saving disk space. Custom runtime commands and wrappers keep their own copies.
+- SQLite sweeps and status views write far less temporary data when reading audit history.
+- A [disposable Windows trial](docs/SPEC.md#83-leases-and-fencing-epochs) walks through joining, delivery, merge, interrupted-run cleanup, upgrade and rollback using a separate node home.
 
 ## [0.7.0] - 2026-12-26
 
@@ -840,7 +890,8 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
-[Unreleased]: https://github.com/teuet/teuet/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/teuet/teuet/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/teuet/teuet/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/teuet/teuet/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/teuet/teuet/compare/v0.4.0...v0.5.0

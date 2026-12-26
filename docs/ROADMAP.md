@@ -64,6 +64,13 @@ Efficiency reports break down confirmed tokens by task type, plain required chec
 across combined and post-merge tests, `grok` joins streamed text cleanly for reviews and audits,
 and alerts route to node owners and clear when their items close. See [CHANGELOG](../CHANGELOG.md).
 
+## Shipped in v0.8.0
+
+Windows 11 can run a native worker that joins a team, runs checks, delivers and
+merges work, starts at logon, and can upgrade or roll back. Status shows which
+merge is ahead of an item, and repository scans and SQLite sweeps put less
+pressure on workers and the server. See [CHANGELOG](../CHANGELOG.md).
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel
