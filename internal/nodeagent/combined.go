@@ -20,6 +20,13 @@ type combinedCache struct {
 	record func(ctx context.Context, dir string, check domain.Check, result plugin.RunCommandResult)
 }
 
+func (cache combinedCache) commandEnv(check domain.Check) []string {
+	if cache.env != nil {
+		return cache.env(check)
+	}
+	return plugin.MergeEnv(verifierEnv(), map[string]string{"TEUET_CHECK_ID": string(check.ID)})
+}
+
 // testCombined tests a delivery replayed onto a tip that moved past its base (SPEC §4.9): with
 // the command checks of the item, and with go test in a Go module when the item declares the
 // scoped check or has no other. A repository with neither is not tested, and the landing says so.
@@ -55,12 +62,7 @@ func testChecks(ctx context.Context, repoRoot, tempRef, tip string, checks []dom
 			return 0, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
 		}
 		defer func() { _ = remove() }()
-		env := verifierEnv()
-		if cache.env != nil {
-			env = cache.env(check)
-		} else {
-			env = plugin.MergeEnv(env, map[string]string{"TEUET_CHECK_ID": string(check.ID)})
-		}
+		env := cache.commandEnv(check)
 		res, err := plugin.RunShellCommand(ctx, scratch, env, 0, check.Spec)
 		if errors.Is(err, plugin.ErrShellUnsupported) {
 			return 0, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
@@ -161,7 +163,9 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 	}
 
 	spec := "go test -count=1 " + strings.Join(deliveryPkgs, " ")
-	env := verifierEnv()
+	check := domain.Check{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Spec: spec}
+	cache, _ := ctx.Value(combinedCacheKey{}).(combinedCache)
+	env := cache.commandEnv(check)
 	res, err := plugin.RunScopedGoTest(ctx, scratch, env, spec, nil)
 	if errors.Is(err, plugin.ErrShellUnsupported) {
 		return fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
@@ -170,8 +174,8 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 		return ctx.Err()
 	}
 	if res.ExitCode == 0 && err == nil {
-		if cache, ok := ctx.Value(combinedCacheKey{}).(combinedCache); declared && ok && cache.record != nil {
-			cache.record(ctx, scratch, domain.Check{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Spec: spec}, res)
+		if declared && cache.record != nil {
+			cache.record(ctx, scratch, check, res)
 		}
 		tested.Tip = tip
 		return nil

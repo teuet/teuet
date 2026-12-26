@@ -50,7 +50,7 @@ exec "$REAL_GO" "$@"
 	return logPath
 }
 
-func assertScopedGoArgs(t *testing.T, path string, wall time.Duration, vet bool) {
+func assertScopedGoArgs(t *testing.T, path string, wall time.Duration, vet bool) time.Duration {
 	t.Helper()
 	log := strings.Split(strings.TrimSpace(readFile(t, filepath.Dir(path), filepath.Base(path))), "\n")
 	if vet {
@@ -68,10 +68,11 @@ func assertScopedGoArgs(t *testing.T, path string, wall time.Duration, vet bool)
 			if err != nil || limit <= 0 || limit >= wall {
 				t.Fatalf("test timeout %q must fit within run wall budget %s", value, wall)
 			}
-			return
+			return limit
 		}
 	}
 	t.Fatalf("no test timeout in %q", log[0])
+	return 0
 }
 
 func TestVerifierReportsDeclaredAndUndeclaredScopedTimeout(t *testing.T) {
@@ -125,16 +126,23 @@ func TestCombinedScopedGoTimeoutDoesNotPublish(t *testing.T) {
 	m := newCombinedModule(t)
 	tip, delivery := m.timeline(t)
 	logPath := scopedTimeoutGo(t)
-	const wall = 5 * time.Minute
+	const wall = 2 * time.Hour
 	ctx, cancel := context.WithTimeout(t.Context(), wall)
 	defer cancel()
 	client := &fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}}
 	candidate := merge.Candidate{
 		DossierID: "item", RunID: "worker", IntentRev: 1, Branch: "fleet/bob", CommitOID: delivery, TargetRef: "refs/heads/main",
 	}
-	res, err := merge.NewRunner(NewLocalGit(client), NewFence(client)).Execute(ctx, m.repo, "merge-1", 1, "", candidate)
-	if err != nil || res.State != domain.SideEffectFenceRejected || len(client.recordSideEffect) != 1 {
-		t.Fatalf("combined replay = %+v, %v; side effects %+v", res, err, client.recordSideEffect)
+	a := New(Config{NodeID: "node", Machine: func() Machine { return Machine{Cores: 16, CPUSet: 16} }},
+		client, nil, nil, merge.NewRunner(NewLocalGit(client), NewFence(client)), nil, fixedClock{baseTime}).(*agent)
+	a.inFlightWorkers = 7
+	run := domain.Run{ID: "merge-1", Role: domain.RunMerge, LeaseEpoch: 1, IntentRev: 1}
+	receipt := a.executeMergeBatch(ctx, run, mergeBatchInput{Batch: merge.Batch{
+		RepoID: "repo", TargetRef: candidate.TargetRef, Candidates: []merge.Candidate{candidate},
+	}}, m.repo, "")
+	if receipt.Outcome != domain.RunFailed || len(client.recordSideEffect) != 1 ||
+		client.recordSideEffect[0].State != domain.SideEffectFenceRejected {
+		t.Fatalf("combined replay = %+v; side effects %+v", receipt, client.recordSideEffect)
 	}
 	timeout := merge.ParseCombinedTimeout(client.recordSideEffect[0].Reason)
 	if timeout == nil || timeout.Tip != tip || !slices.Equal(timeout.Timeout.Tests, []string{"example.invalid/m/b: TestDouble"}) {
@@ -143,5 +151,7 @@ func TestCombinedScopedGoTimeoutDoesNotPublish(t *testing.T) {
 	if got := testGit(t, m.repo, "rev-parse", "main"); got != tip {
 		t.Fatalf("main changed to %s, want %s", got, tip)
 	}
-	assertScopedGoArgs(t, logPath, wall, false)
+	if got := assertScopedGoArgs(t, logPath, wall, false); got != 40*time.Minute {
+		t.Fatalf("timeout on a two-CPU share = %s, want 40m", got)
+	}
 }

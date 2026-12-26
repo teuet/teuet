@@ -3296,7 +3296,7 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 	candidate.TargetRef = batch.TargetRef
 	baseReq := plugin.VerifyRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: candidate.DossierID, IntentRev: run.IntentRev,
-		DeliverySHA256: payload.DeliverySHA256, Env: a.cpuEnv(),
+		DeliverySHA256: payload.DeliverySHA256,
 	}
 	ctx = context.WithValue(ctx, combinedCacheKey{}, combinedCache{
 		has: func(ctx context.Context, repoRoot, ref string, check domain.Check) bool {
@@ -3305,6 +3305,7 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 		env: func(check domain.Check) []string {
 			req := baseReq
 			req.Check = check
+			req.Env = a.cpuEnv()
 			return plugin.VerifyEnv(req)
 		},
 		record: func(ctx context.Context, dir string, check domain.Check, result plugin.RunCommandResult) {
