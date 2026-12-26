@@ -1,6 +1,7 @@
 package nodeagent
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
@@ -253,16 +255,24 @@ func storeCommitEnvelope(t *testing.T, casRoot, oid string) domain.Hash {
 func scopedEvidenceForReceipt(t *testing.T, casRoot string, receipt kernel.RunReceipt) (spec string, evidence string) {
 	t.Helper()
 	for _, art := range receipt.Artifacts {
+		if art.Type != domain.ArtifactAcceptanceReceipt {
+			continue
+		}
 		raw, err := os.ReadFile(filepath.Join(casRoot, string(art.SHA256)))
 		if err != nil {
 			t.Fatal(err)
+		}
+		prefix, _ := cas.Envelope(art.Type, art.SchemaVer, nil)
+		body, ok := bytes.CutPrefix(raw, prefix)
+		if !ok {
+			t.Fatalf("acceptance receipt %s lacks its CAS envelope", art.SHA256)
 		}
 		var hdr struct {
 			CheckID   domain.ID `json:"check_id"`
 			CheckSpec string    `json:"check_spec"`
 		}
-		if err := json.Unmarshal(raw, &hdr); err == nil && hdr.CheckID == domain.ScopedCheckID {
-			return hdr.CheckSpec, string(raw)
+		if err := json.Unmarshal(body, &hdr); err == nil && hdr.CheckID == domain.ScopedCheckID {
+			return hdr.CheckSpec, string(body)
 		}
 	}
 	t.Fatalf("no scoped evidence artifact in receipt: %+v", receipt.Artifacts)

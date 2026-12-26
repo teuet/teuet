@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
 )
@@ -123,10 +125,7 @@ func TestExisting(t *testing.T) {
 			if err != nil || len(result.Evidence) != 1 {
 				t.Fatalf("verify result %+v, error %v", result, err)
 			}
-			raw, err := os.ReadFile(filepath.Join(casRoot, string(result.Evidence[0].SHA256)))
-			if err != nil {
-				t.Fatal(err)
-			}
+			raw := readVerifierBody(t, casRoot, result.Evidence[0].SHA256)
 			var receipt verifyEvidenceEnvelope
 			if err := json.Unmarshal(raw, &receipt); err != nil {
 				t.Fatal(err)
@@ -155,4 +154,49 @@ func TestExisting(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCommandVerifierRedactsJSONCredentialOutput(t *testing.T) {
+	root := t.TempDir()
+	value := strings.Repeat("sample", 3)
+	ordinary := `{"token_report":{"input_tokens":4},"password":"Password"}`
+	spec := `printf '%s\n' 'started' '{"password":"` + value + `"}' '` + ordinary + `'`
+	result, err := NewCommandVerifier(root).Verify(t.Context(), VerifyRequest{
+		Check: domain.Check{ID: "suite", Kind: domain.CheckProbe, Spec: spec, Required: true},
+	})
+	if err != nil || result.Result != domain.VerificationPass || len(result.Evidence) != 1 {
+		t.Fatalf("verify result = %s, evidence count = %d, err = %v", result.Result, len(result.Evidence), err)
+	}
+	art := result.Evidence[0]
+	raw := readVerifierBody(t, root, art.SHA256)
+	receipt := verifyEvidenceEnvelope{commandEvidence: &commandEvidence{}}
+	if err := json.Unmarshal(raw, &receipt); err != nil {
+		t.Fatalf("stored evidence is invalid JSON: %v", err)
+	}
+	want := "started\n" + `{"password":"[REDACTED_CREDENTIAL]"}` + "\n" + ordinary + "\n"
+	if art.SecretScan != domain.ScanRedacted || strings.Contains(string(raw), value) ||
+		receipt.Stdout != want {
+		t.Fatalf("stored verifier evidence has scan %s or unexpected output", art.SecretScan)
+	}
+	store, err := cas.NewLocal(cas.LocalConfig{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Verify(t.Context(), art); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readVerifierBody(t *testing.T, root string, hash domain.Hash) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, string(hash)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix, _ := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, nil)
+	body, ok := bytes.CutPrefix(raw, prefix)
+	if !ok {
+		t.Fatal("verifier evidence is missing its CAS envelope")
+	}
+	return body
 }

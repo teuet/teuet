@@ -3,6 +3,7 @@ package domain
 import (
 	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -17,13 +18,76 @@ type redactionRule struct {
 	replacement string
 }
 
+const credentialName = `(?:api[_-]?key|token|secret|password|passwd)`
+
+const redactedCredential = "[REDACTED_CREDENTIAL]"
+
+var credentialField = regexp.MustCompile(`(?i)\b` + credentialName + `$`)
+
+// The closing quote ends a JSON value, so no character inside it does.
+var credentialValue = regexp.MustCompile(`(?s)^.{6,}$`)
+
+// Match quoted pairs in plain output, and strings that may wrap escaped JSON.
+const jsonStringChar = `(?:[^"\\\x00-\x1f]|\\.)`
+
+var jsonCredentialCandidate = regexp.MustCompile(
+	`("` + jsonStringChar + `*")[ \t\r\n]*:[ \t\r\n]*("` + jsonStringChar + `*")|"` +
+		jsonStringChar + `*\\["u]` + jsonStringChar + `*"`)
+
+// RedactJSONCredentials returns nil for unchanged content and preserves bytes
+// outside matching values or their containing JSON strings.
+func RedactJSONCredentials(content []byte) []byte {
+	return redactJSONCredentials(content, nil)
+}
+
+func redactJSONCredentials(content []byte, hit func(int)) []byte {
+	var out []byte
+	copied := 0
+	for _, match := range jsonCredentialCandidate.FindAllSubmatchIndex(content, -1) {
+		start, end := match[0], match[1]
+		var name string
+		if match[2] >= 0 {
+			if json.Unmarshal(content[match[2]:match[3]], &name) != nil {
+				continue
+			}
+			start, end = match[4], match[5]
+		}
+		var value string
+		if json.Unmarshal(content[start:end], &value) != nil {
+			continue
+		}
+		var replacement []byte
+		// An address as a name that ends in /token names no credential.
+		if credentialField.MatchString(name) && !strings.Contains(name, "://") && credentialValue.MatchString(value) &&
+			!strings.HasSuffix(strings.ToLower(name), strings.ToLower(value)) && value != redactedCredential {
+			replacement = []byte(`"` + redactedCredential + `"`)
+		} else if strings.Contains(value, `"`) {
+			if nested := RedactJSONCredentials([]byte(value)); nested != nil {
+				replacement, _ = json.Marshal(string(nested))
+			}
+		}
+		if replacement != nil {
+			if hit != nil {
+				hit(start)
+			}
+			out = append(out, content[copied:start]...)
+			out = append(out, replacement...)
+			copied = end
+		}
+	}
+	if out == nil {
+		return nil
+	}
+	return append(out, content[copied:]...)
+}
+
 // Ordered from most specific (private keys, credentials, URLs) to generic (paths, IPs, emails).
 var redactionRules = []redactionRule{
 	{kind: "private_key", re: regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`), replacement: "[REDACTED_KEY]"},
 	{kind: "token", re: regexp.MustCompile(`(?i)\b(?:authorization:\s*bearer|bearer)\s+[A-Za-z0-9._\-+/=]{8,}`), replacement: "[REDACTED_TOKEN]"},
 	{kind: "secret", re: regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_\-]{12,}|sk-[A-Za-z0-9_\-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9\-]{10,}|AKIA[0-9A-Z]{16})\b`), replacement: "[REDACTED_SECRET]"},
 	{kind: "url", re: regexp.MustCompile(`(?i)\b(?:postgres(?:ql)?|https?|s3|ssh)://[^\s"'<>]+`), replacement: "[REDACTED_URL]"},
-	{kind: "credential", re: regexp.MustCompile(`(?i)\b(?:api[_-]?key|token|secret|password|passwd)\s*[:=]\s*["']?[^\s"',;]{6,}["']?`), replacement: "[REDACTED_CREDENTIAL]"},
+	{kind: "credential", re: regexp.MustCompile(`(?i)\b` + credentialName + `\s*[:=]\s*["']?[^\s"',;]{6,}["']?`), replacement: redactedCredential},
 	{kind: "email", re: regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`), replacement: "[REDACTED_EMAIL]"},
 	{kind: "path", re: regexp.MustCompile(`(^|[\s"'(\[=])/(?:home|Users|root|var|tmp|etc|opt|srv|mnt|private)/[^\s"'<>)\],;]+`), replacement: "${1}[REDACTED_PATH]"},
 	{kind: "path", re: regexp.MustCompile(`[A-Za-z]:\\(?:Users|Windows|ProgramData|Temp)\\[^\s"'<>)\],;]+`), replacement: "[REDACTED_PATH]"},
@@ -72,18 +136,30 @@ const (
 )
 
 // SecretHits lists the real secrets in the content of file name, by line.
-func SecretHits(name string, content []byte) []Hit { return findHits(secretRules, name, content) }
+func SecretHits(name string, content []byte) []Hit {
+	var offsets []int
+	redactJSONCredentials(content, func(offset int) { offsets = append(offsets, offset) })
+	return findHits(secretRules, name, content, offsets)
+}
 
 // ExposureHits lists the email addresses, IP addresses, internal host names and absolute local
 // paths in the content of file name, by line.
-func ExposureHits(name string, content []byte) []Hit { return findHits(exposureRules, name, content) }
+func ExposureHits(name string, content []byte) []Hit {
+	return findHits(exposureRules, name, content, nil)
+}
 
-func findHits(rules []redactionRule, name string, content []byte) []Hit {
+func findHits(rules []redactionRule, name string, content []byte, credentialOffsets []int) []Hit {
 	type found struct {
 		line int
 		what string
 	}
 	var all []found
+	line, counted := 1, 0
+	for _, start := range credentialOffsets {
+		line += bytes.Count(content[counted:start], []byte("\n"))
+		counted = start
+		all = append(all, found{line, plainKind["credential"]})
+	}
 	for _, rule := range rules {
 		line, counted := 1, 0
 		for _, m := range rule.re.FindAllIndex(content, -1) {

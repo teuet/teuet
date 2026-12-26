@@ -80,7 +80,7 @@ type S3Config struct {
 
 // Envelope builds the canonical framed CAS content "<type>\x00<schema_ver>\x00<body>" and its lowercase SHA-256 digest (SPEC §2.3).
 func Envelope(artifactType domain.ArtifactType, schemaVer int, body []byte) ([]byte, domain.Hash) {
-	prefix := fmt.Sprintf("%s\x00%d\x00", artifactType, schemaVer)
+	prefix := envelopePrefix(artifactType, schemaVer)
 	framed := make([]byte, 0, len(prefix)+len(body))
 	framed = append(framed, prefix...)
 	framed = append(framed, body...)
@@ -93,13 +93,16 @@ func CommitEnvelope(oid string) ([]byte, domain.Hash) {
 	return Envelope(domain.ArtifactCommit, 1, []byte(oid+"\n"))
 }
 
+func envelopePrefix(artifactType domain.ArtifactType, schemaVer int) string {
+	return fmt.Sprintf("%s\x00%d\x00", artifactType, schemaVer)
+}
+
 var privateKeyHeaderRe = domain.PrivateKeyHeader
 
 // ScanContent scans artifact bytes for credentials and returns sanitized bytes plus the scan classification (SPEC §9.5).
 // The files of a bundle and its path list are never changed: a real secret blocks them and
-// everything else passes. In all other types every rule redacts. Raw redaction runs first; only
-// when it invalidates a valid JSON body does redaction fall back to decoded string values and
-// object keys, re-encode, and re-verify against the raw byte scan.
+// everything else passes. Other artifacts have JSON credential fields redacted before the raw
+// text scan. When raw redaction invalidates JSON, it falls back to decoded strings and keys.
 func ScanContent(artifactType domain.ArtifactType, body []byte) ([]byte, domain.SecretScan) {
 	if artifactType == domain.ArtifactOther || artifactType == domain.ArtifactBundle {
 		if len(domain.SecretHits("", body)) > 0 {
@@ -110,9 +113,14 @@ func ScanContent(artifactType domain.ArtifactType, body []byte) ([]byte, domain.
 	if privateKeyHeaderRe.Match(body) {
 		return nil, domain.ScanBlocked
 	}
+	status := domain.ScanClean
+	if sanitized := domain.RedactJSONCredentials(body); sanitized != nil {
+		body = sanitized
+		status = domain.ScanRedacted
+	}
 	redacted, count := domain.RedactText(string(body))
 	if count == 0 {
-		return bytes.Clone(body), domain.ScanClean
+		return bytes.Clone(body), status
 	}
 	out := []byte(redacted)
 	if !json.Valid(body) || json.Valid(out) {
@@ -133,6 +141,9 @@ func SecretRuleKind(body []byte) string {
 	}
 	if kind := domain.RedactionRuleKind(string(body)); kind != "" {
 		return kind
+	}
+	if domain.RedactJSONCredentials(body) != nil {
+		return "credential"
 	}
 	if json.Valid(body) {
 		dec := json.NewDecoder(bytes.NewReader(body))
@@ -342,7 +353,15 @@ func verifyObject(ctx context.Context, s Store, artifact domain.Artifact) error 
 	if int64(len(data)) != artifact.Size {
 		return fmt.Errorf("%w: size %d does not match declared %d", ErrDigestMismatch, len(data), artifact.Size)
 	}
-	if _, scan := ScanContent(artifact.Type, data); scan != domain.ScanClean {
+	body, ok := bytes.CutPrefix(data, []byte(envelopePrefix(artifact.Type, artifact.SchemaVer)))
+	if !ok && artifact.Type == domain.ArtifactCommit && artifact.SchemaVer == 1 {
+		// The canonical multi-repository delivery uses its own version 1 frame.
+		body, ok = bytes.CutPrefix(data, []byte(envelopePrefix("commit-set", 1)))
+	}
+	if !ok {
+		return ErrDigestMismatch
+	}
+	if _, scan := ScanContent(artifact.Type, body); scan != domain.ScanClean {
 		return fmt.Errorf("%w: stored object contains unredacted secrets (%s)", ErrSecretBlocked, scan)
 	}
 	if artifact.SecretScan == domain.ScanRedacted && !bytes.Contains(data, []byte("[REDACTED")) {

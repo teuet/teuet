@@ -284,3 +284,19 @@ func TestBundleRefusals(t *testing.T) {
 		t.Error("UnpackBundle wrote through a symlink to the outside")
 	}
 }
+
+func TestBundleJSONCredentialLocations(t *testing.T) {
+	ordinary := `{"password":"Password","properties":{"password":{"type":"string"}},"token":null}`
+	_, _, _, err := PutBundle(t.TempDir(), bundleDir(t, map[string]string{"locale.json": ordinary}))
+	if err != nil {
+		t.Fatalf("ordinary bundle JSON: %v", err)
+	}
+	value := strings.Repeat("sample", 3)
+	_, _, _, err = PutBundle(t.TempDir(), bundleDir(t, map[string]string{
+		"config.json": "{\n  " + `"password":"` + value + `"` + "\n}\n",
+	}))
+	if !errors.Is(err, cas.ErrSecretBlocked) || !strings.Contains(err.Error(), "config.json:2 a password-like value") ||
+		strings.Contains(err.Error(), value) {
+		t.Fatalf("expected bundle refusal with file, line and kind")
+	}
+}

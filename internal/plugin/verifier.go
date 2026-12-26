@@ -212,7 +212,8 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 	if redacted {
 		scanStatus = domain.ScanRedacted
 	}
-	art, err := writeCASArtifact(v.casRoot, domain.ArtifactAcceptanceReceipt, scanned, scanStatus)
+	framed, digest := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, scanned)
+	art, err := publishCASArtifact(v.casRoot, domain.ArtifactAcceptanceReceipt, framed, digest, scanStatus)
 	if err != nil {
 		return VerifyResult{}, fmt.Errorf("store verifier evidence: %w", err)
 	}
@@ -251,7 +252,8 @@ func DeliveryManifest(repos []domain.RepositoryDelivery) []byte {
 
 // PutDelivery stores the manifest that binds every target to its commit artifact.
 func PutDelivery(casRoot string, repos []domain.RepositoryDelivery) (domain.Artifact, error) {
-	return writeCASArtifact(casRoot, domain.ArtifactCommit, DeliveryManifest(repos), domain.ScanClean)
+	content := DeliveryManifest(repos)
+	return publishCASArtifact(casRoot, domain.ArtifactCommit, content, domain.SHA256Hex(content), domain.ScanClean)
 }
 
 // ReadCommit verifies a commit envelope before returning the pinned Git object ID.
@@ -283,11 +285,6 @@ func ParseCommit(hash domain.Hash, body []byte) (string, error) {
 		return "", errors.New("invalid commit artifact envelope")
 	}
 	return oid, nil
-}
-
-func writeCASArtifact(casRoot string, artType domain.ArtifactType, content []byte, scan domain.SecretScan) (domain.Artifact, error) {
-	sum := sha256.Sum256(content)
-	return publishCASArtifact(casRoot, artType, content, domain.Hash(hex.EncodeToString(sum[:])), scan)
 }
 
 func publishCASArtifact(casRoot string, artType domain.ArtifactType, content []byte, digest domain.Hash, scan domain.SecretScan) (domain.Artifact, error) {
@@ -583,8 +580,9 @@ type probeCacheEntry struct {
 // probeCachePath locates a probe's cache entry: content-addressed on the delivery
 // tree and the exact command text, so two different commands or trees never collide.
 func probeCachePath(casRoot, tree, spec string) string {
-	sum := sha256.Sum256([]byte(tree + "\x00" + spec))
-	return filepath.Join(casRoot, "probe-cache", hex.EncodeToString(sum[:]))
+	// Use the receipt frame in the cache key so stale unframed receipts are recomputed.
+	_, digest := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, []byte(tree+"\x00"+spec))
+	return filepath.Join(casRoot, "probe-cache", string(digest))
 }
 
 // probeTreeSHA reports the Git tree object for ref in worktree, or ""

@@ -164,10 +164,7 @@ func gitHelper(t *testing.T, dir string) func(args ...string) string {
 
 func readFailOnBaseReceipt(t *testing.T, casRoot string, hash domain.Hash) verifyEvidenceEnvelope {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(casRoot, string(hash)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw := readVerifierBody(t, casRoot, hash)
 	var receipt verifyEvidenceEnvelope
 	if err := json.Unmarshal(raw, &receipt); err != nil {
 		t.Fatal(err)
