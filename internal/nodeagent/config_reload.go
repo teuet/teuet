@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
 )
@@ -183,7 +184,7 @@ func (a *agent) initConfigWatch() {
 	if a.cfg.ConfigFile == "" {
 		return
 	}
-	data, err := os.ReadFile(a.cfg.ConfigFile)
+	data, err := a.readConfigFile()
 	if err == nil {
 		a.lastConfigBytes = data
 		a.lastConfigExists = true
@@ -240,9 +241,19 @@ func (a *agent) setJoining(specs []RuntimeSpec) {
 	a.joining = specs
 }
 
+func (a *agent) readConfigFile() ([]byte, error) {
+	var data []byte
+	err := cas.RetrySharing(func() error {
+		var err error
+		data, err = os.ReadFile(a.cfg.ConfigFile)
+		return err
+	})
+	return data, err
+}
+
 // readConfig returns the part of ConfigFile this process uses. data is nil if it cannot be read.
 func (a *agent) readConfig() ([]byte, NodeConfig, error) {
-	data, err := os.ReadFile(a.cfg.ConfigFile)
+	data, err := a.readConfigFile()
 	if err != nil {
 		return nil, NodeConfig{}, fmt.Errorf("read %s: %w", NodeConfigName, err)
 	}

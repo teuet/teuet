@@ -24,11 +24,7 @@ func withRepo(config, root string) string {
 
 func writeConfigFile(t *testing.T, path, content string) {
 	t.Helper()
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := writePrivateFile(path, []byte(content)); err != nil {
 		t.Fatal(err)
 	}
 }

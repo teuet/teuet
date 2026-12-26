@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 )
@@ -153,7 +154,7 @@ func writePrivateFile(path string, data []byte) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return cas.RetrySharing(func() error { return os.Rename(tmp, path) })
 }
 
 // ClearL3Attention removes any pending node-local attention signal for member.
