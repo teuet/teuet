@@ -12,46 +12,57 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
-if ([Environment]::OSVersion.Platform -ne 'Win32NT' -or [Environment]::OSVersion.Version.Build -lt 22000) {
+if ([Environment]::OSVersion.Platform -ne 'Win32NT' -or
+    [int](Get-CimInstance Win32_OperatingSystem -Property BuildNumber | Select-Object -First 1 -ExpandProperty BuildNumber) -lt 22000) {
     throw 'The native node trial runs on Windows 11 or newer.'
 }
 
 $source = Split-Path -Parent $PSScriptRoot
 $tag = [guid]::NewGuid().ToString('N').Substring(0, 12)
-$root = Join-Path ([IO.Path]::GetTempPath()) "teuet-trial-$tag"
+$root = Join-Path ([IO.Path]::GetTempPath()) "teuet trial-$tag"
 $homeDir = Join-Path $root 'home'
 $repo = Join-Path $root 'repo'
 $bin = Join-Path $root 'bin'
 $teuet = Join-Path $bin 'teuet.exe'
+$fakeAdapter = Join-Path $bin 'teuet-runtime-fake.exe'
+$releaseRuntimes = 'claude', 'codex', 'agy', 'grok'
 $lines = [Collections.Generic.List[string]]::new()
 $children = [Collections.Generic.List[Diagnostics.Process]]::new()
 $failed = $false
 $sequence = 0
+
+function Find-Application([string]$Name) {
+    Get-Command $Name -CommandType Application -All -ErrorAction SilentlyContinue |
+        Select-Object -First 1 -ExpandProperty Source
+}
 
 function Quote-Argument([string]$Value) {
     # Windows CRT argv removes one level of quoting and doubles slashes before a quote.
     '"' + (($Value -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
 }
 
-function Invoke-Native([string]$File, [string[]]$Arguments, [int]$Timeout = 120) {
+function Invoke-Native([string]$File, [string[]]$Arguments, [int]$Timeout = 120, [string]$Directory = $source) {
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $File
     $info.Arguments = ($Arguments | ForEach-Object { Quote-Argument $_ }) -join ' '
-    $info.WorkingDirectory = (Get-Location).Path
+    $info.WorkingDirectory = $Directory
     $info.UseShellExecute = $false
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $info.StandardErrorEncoding = [Text.Encoding]::UTF8
     $info.CreateNoWindow = $true
     $process = [Diagnostics.Process]::Start($info)
     try {
         $out = $process.StandardOutput.ReadToEndAsync()
         $err = $process.StandardError.ReadToEndAsync()
         if (!$process.WaitForExit($Timeout * 1000)) {
-            & taskkill.exe /PID $process.Id /T /F 2>&1 | Out-Null
+            $ErrorActionPreference = 'Continue'
+            & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
             throw "$(Split-Path -Leaf $File) timed out after ${Timeout}s"
         }
-        if ($err.Result) { Add-Content -LiteralPath $script:log -Value $err.Result }
-        if ($out.Result) { Add-Content -LiteralPath $script:log -Value $out.Result }
+        if ($err.Result) { Add-Content -LiteralPath $script:log -Value $err.Result -Encoding UTF8 }
+        if ($out.Result) { Add-Content -LiteralPath $script:log -Value $out.Result -Encoding UTF8 }
         if ($process.ExitCode -ne 0) {
             $reason = ($err.Result.Trim() -split '\r?\n')[-1]
             throw "$(Split-Path -Leaf $File) exited with code $($process.ExitCode) $reason"
@@ -63,7 +74,7 @@ function Invoke-Native([string]$File, [string[]]$Arguments, [int]$Timeout = 120)
 }
 
 function Invoke-Teuet([string[]]$Arguments) {
-    Invoke-Native $teuet (@('--home', $homeDir) + $Arguments)
+    Invoke-Native $teuet (@('--home', $homeDir) + $Arguments) -Directory $repo
 }
 
 function Start-Child([string]$File, [string[]]$Arguments, [string]$Name) {
@@ -97,10 +108,11 @@ function Step([string]$Name, [scriptblock]$Body, [string]$Skip = '') {
         } catch {
             $script:failed = $true
             $line = 'FAILED {0} ({1:N1}s) - {2} [log {3}]' -f $Name, $watch.Elapsed.TotalSeconds, $_.Exception.Message, $script:log
+            Add-Content -LiteralPath $script:log -Value $_.Exception.Message -Encoding UTF8 -ErrorAction SilentlyContinue
             foreach ($path in @($script:log) + @(Get-ChildItem -LiteralPath $root -Filter '*.err.log' -ErrorAction SilentlyContinue | ForEach-Object FullName)) {
                 if (Test-Path -LiteralPath $path) {
                     Write-Host "--- $path"
-                    Get-Content -LiteralPath $path -Tail 20 | ForEach-Object { Write-Host $_ }
+                    Get-Content -LiteralPath $path -Tail 20 -Encoding UTF8 | ForEach-Object { Write-Host $_ }
                 }
             }
         }
@@ -155,9 +167,11 @@ function Run-Round([string]$Runtime, [string]$File, $Node) {
         $script:item = New-TrialItem "Write one line containing Windows trial in $File and commit only that file as Trial Worker with email trial@example.invalid." $check $Runtime
         $null = Wait-For 'the worker lease' {
             if ($Node.HasExited) { throw "Node exited with code $($Node.ExitCode)" }
-            (Get-TrialItem $script:item).runs | Where-Object { $_.role -eq 'worker' -and $_.node_id -eq $script:nodeId -and $_.leased_at } | Select-Object -First 1
+            (Get-TrialItem $script:item).runs | Where-Object {
+                $_.role -eq 'worker' -and $_.node_id -eq $script:nodeId -and $_.runtime -eq $Runtime -and $_.leased_at
+            } | Select-Object -First 1
         }
-    }
+    } $(if (!$Node) { 'node did not start' })
     Step "$Runtime write" {
         $null = Wait-For 'the trial file in the worker worktree' {
             $worker = (Get-TrialItem $script:item).runs | Where-Object { $_.role -eq 'worker' -and $_.node_id -eq $script:nodeId } | Select-Object -Last 1
@@ -194,13 +208,24 @@ function Start-Node([string]$Name) {
 
 $settings = @{}
 foreach ($key in @('PATH', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_DATE', 'CGO_ENABLED',
-        'GOCACHE', 'GOMODCACHE', 'TEUET_FAKE_SCRIPT', 'CODEX_HOME', 'TEUET_CODEX_BIN')) {
+        'TEMP', 'TMP', 'GOCACHE', 'GOMODCACHE', 'TEUET_FAKE_SCRIPT', 'CODEX_HOME', 'TEUET_CODEX_BIN')) {
     $settings[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
 }
 
-$null = New-Item -ItemType Directory -Path $root, $homeDir, $repo, $bin
 Push-Location $source
 try {
+    $ready = $false
+    Step 'create private trial directory' {
+        $null = New-Item -ItemType Directory -Path $root
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+        Set-Acl -LiteralPath $root -AclObject $acl
+        $null = New-Item -ItemType Directory -Path $homeDir, $repo, $bin
+        $env:TEMP = $env:TMP = $root
+        $script:ready = $true
+    }
     $env:GIT_CONFIG_GLOBAL = Join-Path $root 'gitconfig'
     $env:GIT_CONFIG_NOSYSTEM = '1'
     $env:CGO_ENABLED = '0'
@@ -210,35 +235,51 @@ try {
     }
     $built = $false
     Step 'build node and runtime adapters' {
-        $script:git = (Get-Command git.exe -CommandType Application).Source
-        $gitBin = Join-Path (Split-Path -Parent (Split-Path -Parent $script:git)) 'bin'
-        if (!(Test-Path -LiteralPath (Join-Path $gitBin 'sh.exe'))) { throw 'Git for Windows with its bin/sh.exe is required.' }
+        $script:git = Find-Application git.exe
+        if (!$script:git) { throw 'Git for Windows is required on PATH.' }
+        $gitRoot = Split-Path -Parent $script:git
+        $gitBin = $null
+        for ($i = 0; $i -lt 3 -and $gitRoot; $i++) {
+            $candidate = Join-Path $gitRoot 'bin'
+            if (Test-Path -LiteralPath (Join-Path $candidate 'sh.exe') -PathType Leaf) {
+                $gitBin = $candidate
+                break
+            }
+            $gitRoot = Split-Path -Parent $gitRoot
+        }
+        if (!$gitBin) { throw 'Git for Windows with its bin/sh.exe is required.' }
         $env:PATH = "$bin;$gitBin;$env:PATH"
-        $script:go = (Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue).Source
+        $script:go = Find-Application go.exe
         if (!$script:go) {
-            $version = 'go' + ((Select-String -Path go.mod -Pattern '^go (\S+)$').Matches[0].Groups[1].Value)
+            $goVersion = Select-String -LiteralPath go.mod -Pattern '^go (\S+)$' | Select-Object -First 1
+            if (!$goVersion) { throw 'The checkout does not declare a Go version in go.mod.' }
+            $version = 'go' + $goVersion.Matches[0].Groups[1].Value
             $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
             $zip = "$version.windows-$arch.zip"
-            $release = Invoke-RestMethod 'https://go.dev/dl/?mode=json&include=all' |
-                Where-Object version -EQ $version | ForEach-Object files | Where-Object filename -EQ $zip
+            $catalog = Invoke-RestMethod 'https://go.dev/dl/?mode=json&include=all'
+            $release = $catalog |
+                Where-Object version -EQ $version | ForEach-Object files |
+                Where-Object filename -EQ $zip | Select-Object -First 1
             if (!$release) { throw "The Go download catalog has no $zip" }
             $download = Join-Path $root $zip
             Invoke-WebRequest -UseBasicParsing -Uri "https://go.dev/dl/$zip" -OutFile $download
-            if ((Get-FileHash $download -Algorithm SHA256).Hash -ne $release.sha256) { throw 'Go download checksum mismatch.' }
+            if ((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash -ne $release.sha256) { throw 'Go download checksum mismatch.' }
             Expand-Archive -LiteralPath $download -DestinationPath $root
             $script:go = Join-Path $root 'go/bin/go.exe'
         }
+        $env:PATH = "$(Split-Path -Parent $script:go);$env:PATH"
         $null = Invoke-Native $script:go @('build', '-o', $teuet, './cmd/teuet') 600
-        foreach ($runtime in 'fake', 'codex', 'claude', 'agy', 'grok') {
+        foreach ($runtime in (@('fake') + $releaseRuntimes)) {
             $null = Invoke-Native $script:go @('build', '-o', (Join-Path $bin "teuet-runtime-$runtime.exe"), "./plugins/runtime/$runtime") 300
         }
         $script:built = $true
-    }
+    } $(if (!$script:ready) { 'private directory setup failed' })
     $repoReady = $false
     Step 'create isolated repository' {
         $null = Invoke-Native $script:git @('init', '-q', '--object-format=sha1', '-b', 'main', $repo)
         $null = Invoke-Native $script:git @('-C', $repo, 'config', 'user.name', 'Trial Worker')
         $null = Invoke-Native $script:git @('-C', $repo, 'config', 'user.email', 'trial@example.invalid')
+        $null = Invoke-Native $script:git @('-C', $repo, 'config', 'core.longpaths', 'true')
         $env:GIT_AUTHOR_DATE = $env:GIT_COMMITTER_DATE = '2000-01-01T00:00:00Z'
         try { $null = Invoke-Native $script:git @('-C', $repo, 'commit', '-q', '--allow-empty', '-m', 'Trial base') }
         finally {
@@ -251,6 +292,7 @@ try {
         $script:repoReady = $true
     } $(if (!$script:git) { 'Git unavailable' })
 
+    $serviceInstalled = $false
     if ($Local) {
         Step 'local shell check, fake runtime and process cleanup' {
             $null = Invoke-Native $script:go @('test', './internal/plugin', './plugins/runtime/fake', '-run',
@@ -258,31 +300,19 @@ try {
         } $(if (!$script:built) { 'build failed' })
         Step 'local worktree, protected merge, rollback and node doctor' {
             $null = Invoke-Native $script:go @('test', './internal/nodeagent', './internal/cli', './internal/cas', './internal/merge', '-run',
-                '^(TestGitWorktreeManagerAndLocalMergeGit|TestWindowsWorktreePreservesLFModeAndLongPaths|TestUpgradeKeepsRollbackWhenTargetInstalled|TestGlobalTargetReachesNodeDoctor|TestWindowsLocalArtifactACLAndLongPath|TestProtectedRefHookUpgradeOverwritesOwnTemplate)$', '-count=1') 300
+                '^(TestWindowsWorktreePreservesLFModeAndLongPaths|TestUpgradeKeepsRollbackWhenTargetInstalled|TestWindowsUpgradeRunningImages|TestNodeDoctorWindowsGitShell|TestWindowsLocalArtifactACLAndLongPath|TestUpdateProtectedRefWithCheckedOutBranch)$', '-count=1') 300
         } $(if (!$script:built) { 'build failed' })
-    }
-
-    $serviceInstalled = $false
-    Step 'install and query isolated node service' {
-        $script:serviceInstalled = $true
-        $null = Invoke-Teuet @('node', 'service', 'install')
-        $status = Invoke-Teuet @('node', 'service', 'status')
-        if ($status -match 'not installed') { throw 'The isolated scheduled task was not registered.' }
-        $null = Wait-For 'the scheduled node to write its log' {
-            Get-ChildItem -LiteralPath (Join-Path $homeDir 'service-logs') -Filter '*.log' |
-                Where-Object Length -GT 3 | Select-Object -First 1
-        } 20
-    } $(if (!$script:built) { 'build failed' })
-    Step 'remove isolated node service' {
-        $null = Invoke-Teuet @('node', 'service', 'uninstall')
-        $status = Invoke-Teuet @('node', 'service', 'status')
-        if ($status -notmatch 'not installed') { throw 'The isolated scheduled task is still registered.' }
-        $script:serviceInstalled = $false
-    } $(if (!$script:built) { 'build failed' })
-
-    if ($Local) {
+        Step 'query isolated node service' {
+            $status = Invoke-Teuet @('node', 'service', 'status')
+            if ($status -notmatch 'not installed') { throw 'The isolated service name is already registered.' }
+        } $(if (!$script:built) { 'build failed' })
+        Step 'local scheduled task and release ZIP installer' {
+            $null = Invoke-Native $script:go @('test', './internal/cli', '-run',
+                '^(TestWindowsScheduledTaskLifecycle|TestWindowsInstallScript)$', '-count=1') 300
+        } $(if (!$script:built) { 'build failed' } elseif ($env:TEUET_CI_WINDOWS_TASK -ne '1') { 'scheduled task and installer tests run only in Windows CI' })
         foreach ($name in 'join and connected doctor', 'take, write, check, deliver and merge an item on the server',
-            'interrupt a leased run and attach', 'download and verify an upgrade against the joined home', 'optional real Codex round') {
+            'start and remove the joined node service', 'interrupt a leased run and attach',
+            'download and verify an upgrade against the joined home', 'optional real Codex round') {
             Step $name {} '-Local has no server or invitation'
         }
     } else {
@@ -293,20 +323,34 @@ try {
         Step 'join' {
             if (!$Server -or !$Invitation -or !$Repository -or !$KeyResult) { throw 'Pass the options printed by scripts/windows-trial-server.sh.' }
             [IO.File]::WriteAllText($invitePath, $Invitation)
-            Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-trial-agent.sh') -Destination $env:TEUET_FAKE_SCRIPT
+            $agent = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'windows-trial-agent.sh'))
+            [IO.File]::WriteAllText($env:TEUET_FAKE_SCRIPT, $agent.Replace("`r`n", "`n"))
+            $runtime = @{name = 'fake'; command = $fakeAdapter} | ConvertTo-Json -Compress
             $null = Invoke-Teuet @('join', $Server, '--no-service', '--member', 'trial', '--node', $nodeId,
-                '--token-file', $invitePath, '--install-hooks', '--repo', "$Repository=$repo", '--runtime', "fake=$(Join-Path $bin 'teuet-runtime-fake.exe')")
+                '--token-file', $invitePath, '--install-hooks', '--repo', "$Repository=$repo", '--runtime', $runtime)
             Remove-Item -LiteralPath $invitePath
             $script:joined = $true
         } $(if (!$script:built -or !$script:repoReady) { 'node or repository setup failed' })
         $node = $null
         Step 'doctor' { $null = Invoke-Teuet @('node', 'doctor') } $(if (!$script:joined) { 'join failed' })
-        Step 'start fake node' { $script:node = Start-Node 'fake-node' } $(if (!$script:joined) { 'join failed' })
-        if ($script:node) {
-            Run-Round 'fake' 'trial.txt' $script:node
-        } else {
-            foreach ($name in 'take item', 'write', 'check', 'deliver', 'merge') { Step "fake $name" {} 'node did not start' }
-        }
+        Step 'install and start isolated node service' {
+            $script:serviceInstalled = $true
+            $null = Invoke-Teuet @('node', 'service', 'install')
+            $status = Invoke-Teuet @('node', 'service', 'status')
+            if ($status -match 'not installed') { throw 'The isolated scheduled task was not registered.' }
+            $null = Wait-For 'the scheduled node process' {
+                Get-CimInstance Win32_Process -Filter "Name = 'teuet.exe'" |
+                    Where-Object { $_.CommandLine -like "*$tag*" } | Select-Object -First 1
+            } 20
+        } $(if (!$script:joined) { 'join failed' })
+        Step 'remove isolated node service' {
+            $null = Invoke-Teuet @('node', 'service', 'uninstall')
+            $status = Invoke-Teuet @('node', 'service', 'status')
+            if ($status -notmatch 'not installed') { throw 'The isolated scheduled task is still registered.' }
+            $script:serviceInstalled = $false
+        } $(if (!$script:serviceInstalled) { 'service installation was not attempted' })
+        Step 'start fake node' { $script:node = Start-Node 'fake-node' } $(if (!$script:joined) { 'join failed' } elseif ($script:serviceInstalled) { 'service removal failed' })
+        Run-Round 'fake' 'trial.txt' $script:node
 
         $interrupt = $null
         $processes = @()
@@ -315,9 +359,13 @@ try {
             $script:interrupt = New-TrialItem 'WINDOWS_TRIAL_INTERRUPT: wait for cancellation.' $check 'fake'
             $script:interruptRun = Wait-For 'the running fake process tree' {
                 if ($script:node.HasExited) { throw "Node exited with code $($script:node.ExitCode)" }
+                $worker = (Get-TrialItem $script:interrupt).runs | Where-Object {
+                    $_.role -eq 'worker' -and $_.node_id -eq $nodeId -and $_.leased_at -and !$_.ended_at
+                } | Select-Object -First 1
+                if (!$worker) { return }
                 $script:processes = @(Get-Descendants $script:node.Id)
                 if ($script:processes | Where-Object ProcessName -EQ 'sleep') {
-                    (Get-TrialItem $script:interrupt).runs | Where-Object { $_.role -eq 'worker' -and $_.node_id -eq $nodeId -and $_.leased_at -and !$_.ended_at } | Select-Object -First 1
+                    return $worker
                 } else {
                     $script:processes | ForEach-Object Dispose
                     $script:processes = @()
@@ -335,11 +383,9 @@ try {
         } $(if (!$script:interruptRun) { 'no live run was observed' })
         Step 'kill node and verify the run left no process' {
             Stop-Child $script:node
-            try {
-                foreach ($process in $script:processes) {
-                    if (!$process.WaitForExit(10000)) { throw "Descendant $($process.ProcessName) ($($process.Id)) survived" }
-                }
-            } finally { $script:processes | ForEach-Object Dispose }
+            foreach ($process in $script:processes) {
+                if (!$process.WaitForExit(10000)) { throw "Descendant $($process.ProcessName) ($($process.Id)) survived" }
+            }
         } $(if (!$script:processes) { 'no live run was observed' })
 
         $upgraded = $false
@@ -356,7 +402,14 @@ try {
             $arch = (Invoke-Native $script:go @('env', 'GOARCH')).Trim()
             $asset = "teuet-$version-windows-$arch.tar.gz"
             $archive = Join-Path $releaseDir $asset
-            $null = Invoke-Native 'tar.exe' @('-czf', $archive, '-C', $stage, 'teuet.exe')
+            $tar = Find-Application tar.exe
+            if (!$tar) { throw 'The Windows tar.exe is required to pack the upgrade.' }
+            $adapters = foreach ($runtime in $releaseRuntimes) {
+                $name = "teuet-runtime-$runtime.exe"
+                Copy-Item -LiteralPath (Join-Path $bin $name) -Destination $stage
+                $name
+            }
+            $null = Invoke-Native $tar (@('-czf', $archive, '-C', $stage, 'teuet.exe') + $adapters)
             $hash = (Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()
             [IO.File]::WriteAllText((Join-Path $releaseDir 'SHA256SUMS'), "$hash  $asset`n")
             $releaseServer = Join-Path $bin 'release-server.exe'
@@ -377,13 +430,16 @@ try {
         if ($Codex) {
             Step 'start Codex 0.180.0 round' {
                 Stop-Child $script:node
-                $cli = (Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue).Source
+                $cli = Find-Application codex.exe
                 if (!$cli) {
                     # The npm shim installs the native CLI under its package directory.
-                    $shim = (Get-Command codex.cmd -CommandType Application -ErrorAction SilentlyContinue).Source
+                    $shim = Find-Application codex.cmd
                     if ($shim) {
-                        $package = Join-Path (Split-Path -Parent $shim) 'node_modules/@openai/codex'
-                        $cli = Get-ChildItem -LiteralPath $package -Filter codex.exe -Recurse -File |
+                        $packages = Join-Path (Split-Path -Parent $shim) 'node_modules/@openai'
+                        $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+                        $cli = @('codex', "codex-win32-$arch") | ForEach-Object {
+                            Get-ChildItem -LiteralPath (Join-Path $packages $_) -Filter codex.exe -Recurse -File -ErrorAction SilentlyContinue
+                        } |
                             Select-Object -First 1 -ExpandProperty FullName
                     }
                 }
@@ -404,12 +460,15 @@ try {
                 [IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 32))
                 $script:codexNode = Start-Node 'codex-node'
             } $(if (!$script:joined) { 'join failed' })
-            if ($script:codexNode) { Run-Round 'codex' 'codex-trial.txt' $script:codexNode }
+            Run-Round 'codex' 'codex-trial.txt' $script:codexNode
+        } else {
+            Step 'optional real Codex round' {} '-Codex was omitted'
         }
     }
 } finally {
     Step 'cleanup' {
         $cleanupErrors = @()
+        $script:processes | ForEach-Object { if ($_) { $_.Dispose() } }
         foreach ($process in $children) {
             try { Stop-Child $process } catch { $cleanupErrors += $_.Exception.Message } finally { $process.Dispose() }
         }
@@ -423,7 +482,9 @@ try {
             } catch { $cleanupErrors += $_.Exception.Message }
         }
         if (!$Keep) {
-            try { Remove-Item -LiteralPath $root -Recurse -Force } catch { $cleanupErrors += $_.Exception.Message }
+            try {
+                if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+            } catch { $cleanupErrors += $_.Exception.Message }
         }
         if ($cleanupErrors) { throw ($cleanupErrors -join ', ') }
     }
@@ -433,5 +494,6 @@ try {
 $footer = if ($Keep) { "Files kept at $root" } else { 'Step logs were printed on failure.' }
 $summary = (@("Windows node trial $tag") + $lines.ToArray() + @($footer)) -join [Environment]::NewLine
 Write-Host "`n$summary"
-if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "````text`n$summary`n````" }
+if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "````text`n$summary`n````" -Encoding UTF8 }
 if ($failed) { exit 1 }
+exit 0

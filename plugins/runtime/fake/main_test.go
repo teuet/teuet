@@ -16,7 +16,7 @@ import (
 
 func TestFakeAdapterBinaryEndToEnd(t *testing.T) {
 	t.Setenv("TEUET_RUN_ROLE", "")
-	bin := filepath.Join(t.TempDir(), "fake-adapter")
+	bin := filepath.Join(t.TempDir(), "fake-adapter.exe")
 	build := exec.Command("go", "build", "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build fake adapter: %v: %s", err, string(out))

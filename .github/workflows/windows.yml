@@ -23,9 +23,8 @@ jobs:
         shell: pwsh
         env:
           CGO_ENABLED: '0'
-          TEUET_CI_WINDOWS_TASK: '1'
         run: |
-          go test ./cmd/teuet ./internal/cli ./internal/nodeagent -run '^Test(CommandExit|WindowsNode|WindowsScheduledTaskLifecycle|WindowsUpgradeRunningImages|NodeAttachInput|NodeDoctorWindows|JoinStagesHashOnlyCredentialsAndPersistsTarget|JoinLostAnswerKeepsPendingAndSuggestsRetry|NodeUpgradeDoctorArguments|NodeRetireCLI|AutoUpgradeReplacesOwnProcess|UpgradeKeepsOldProcessWhenNewOneFails)'
+          go test ./cmd/teuet ./internal/cli ./internal/nodeagent -run '^Test(CommandExit|WindowsNode|WindowsUpgradeRunningImages|NodeAttachInput|NodeDoctorWindows|JoinStagesHashOnlyCredentialsAndPersistsTarget|JoinLostAnswerKeepsPendingAndSuggestsRetry|NodeUpgradeDoctorArguments|NodeRetireCLI|AutoUpgradeReplacesOwnProcess|UpgradeKeepsOldProcessWhenNewOneFails)'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and test each node package
         continue-on-error: ${{ env.WINDOWS_NODE_TESTS_REQUIRED != 'true' }}
@@ -80,6 +79,23 @@ jobs:
           }
           'Windows node build and tests passed.' >> $env:GITHUB_STEP_SUMMARY
       - name: Run the local Windows node trial
-        continue-on-error: ${{ env.WINDOWS_NODE_TESTS_REQUIRED != 'true' }}
-        shell: pwsh
-        run: ./scripts/windows-trial.ps1 -Local
+        shell: powershell
+        env:
+          TEUET_CI_WINDOWS_TASK: '1'
+        run: |
+          # Exercise PATH lookup with multiple Git and Go executables.
+          $extra = Join-Path $env:RUNNER_TEMP "trial tools $([guid]::NewGuid())"
+          $null = New-Item -ItemType Directory -Path $extra
+          $savedPath = $env:Path
+          try {
+            foreach ($name in 'git.exe', 'go.exe') {
+              $exe = Get-Command $name -CommandType Application -All | Select-Object -First 1 -ExpandProperty Source
+              Copy-Item -LiteralPath $exe -Destination $extra
+            }
+            $env:Path = "$savedPath;$extra"
+            ./scripts/windows-trial.ps1 -Local
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            $env:Path = $savedPath
+            Remove-Item -LiteralPath $extra -Recurse -Force
+          }
