@@ -331,6 +331,7 @@ type PullLeaseResult struct {
 	MayRepair bool `json:",omitempty"`
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories.
 	ReviewArtifact domain.Hash `json:",omitempty"`
+	CanRedeliver   bool        `json:",omitempty"`
 	// CommitBundles lists CAS bundle artifacts carrying git objects for stopped-worker commits.
 	CommitBundles []domain.Hash `json:",omitempty"`
 	// ChangedPaths is the current delivery's recorded changed-path list (reviewer leases

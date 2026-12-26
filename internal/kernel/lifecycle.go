@@ -104,9 +104,6 @@ func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, repo
 	return c.evaluateAcceptance(next, "")
 }
 
-// unreadMessage is the reason of a delivery taken back because no run has read a message.
-const unreadMessage = "unread_message"
-
 // continueUnread takes a delivery back before its review or merge while a `teuet say` message
 // waits for a run, and continues the worker session, whose lease carries every such message
 // (SPEC §2.7).
@@ -137,13 +134,13 @@ func (c command) continueUnread(d domain.Dossier) (domain.Dossier, error) {
 	if landing, err := c.landing(d); err != nil || landing {
 		return d, err
 	}
-	if err := c.revokeRunsWhere(d.ID, unreadMessage, func(run domain.Run) bool { return run.Kind == domain.KindShadow }); err != nil {
+	if err := c.revokeRunsWhere(d.ID, dispatch.UnreadMessageCode, func(run domain.Run) bool { return run.Kind == domain.KindShadow }); err != nil {
 		return d, err
 	}
 	if err := c.withdrawSupersededAsks(d.ID); err != nil {
 		return d, err
 	}
-	if d, err = c.setState(d, domain.DossierRunning, unreadMessage); err != nil {
+	if d, err = c.setState(d, domain.DossierRunning, dispatch.UnreadMessageCode); err != nil {
 		return d, err
 	}
 	if _, err := c.enqueueRun(&d, dispatch.EnqueueRequest{

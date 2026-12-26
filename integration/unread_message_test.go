@@ -1,6 +1,8 @@
 package integration
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -285,4 +287,284 @@ func TestUnreadMessageSurvivesLostReviewer(t *testing.T) {
 			f.pullRole(node.ID, domain.RunMerge)
 		})
 	}
+}
+
+func TestUnreadMessageRedeliversSameCommit(t *testing.T) {
+	t.Parallel()
+	for _, afterReview := range []bool{false, true} {
+		t.Run(fmt.Sprintf("review complete=%t", afterReview), func(t *testing.T) {
+			f := newFleet(t)
+			f.setCap(1000)
+			g := newGitRepo(t)
+			g.commit("base")
+			repo := f.registerRepo(g)
+			node := f.registerNode("node-alice", []domain.ID{repo.ID})
+			f.reportProbe(node.ID, "pool-1", 99, true, "", nil)
+			f.heartbeat(node.ID, nil)
+			count := filepath.Join(t.TempDir(), "runs")
+			tier := domain.ComplexityM
+			d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{
+				KRID: f.kr(), Owner: owner.ID, ComplexityTier: &tier,
+				RepoTargets: []domain.RepoTarget{{RepoID: repo.ID}},
+				Intent: domain.IntentDraft{Goal: "Write the result", Acceptance: []domain.Check{{
+					ID: "probe", Kind: domain.CheckProbe, Required: true,
+					Spec: fmt.Sprintf("test -f delivery.txt && echo pass >> %q", count),
+				}}},
+			})
+			check(t, err)
+			const note = "Check whether the result needs a change after all"
+			var tip, tree string
+			rt := &scriptRuntime{handler: func(ctx context.Context, req plugin.StartRequest, _ bool, emit func(plugin.Event) error) error {
+				output := "The result stands."
+				switch domain.RunRole(req.Env["TEUET_RUN_ROLE"]) {
+				case domain.RunWorker:
+					work := gitRepo{t: t, root: req.CWD}
+					if tip == "" {
+						check(t, runSh(ctx, req.CWD, "echo result > delivery.txt && git add delivery.txt && git commit -qm 'write result'"))
+						tip = work.run("rev-parse", "HEAD")
+						tree = work.run("rev-parse", "HEAD^{tree}")
+					} else {
+						equal(t, "worker receives the message", strings.Contains(req.Prompt, note), true)
+						equal(t, "worktree contains the earlier result", work.run("rev-parse", "HEAD^{tree}"), tree)
+					}
+					check(t, emit(plugin.Event{SessionID: "alice-session"}))
+					check(t, emit(plugin.Event{Usage: &plugin.Usage{Context: new(int64(1000))}}))
+				case domain.RunReviewer:
+					output = "Checked delivery.txt:1.\nReview-Disposition: approve"
+				default:
+					return fmt.Errorf("unexpected role %q", req.Env["TEUET_RUN_ROLE"])
+				}
+				check(t, emit(plugin.Event{Output: output}))
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{}})
+			}}
+			ag := newTransferAgent(t, f, node.ID, map[domain.ID]string{repo.ID: g.root}, rt)
+			step := func() {
+				t.Helper()
+				f.advance(time.Second)
+				f.sweep()
+				worked, err := ag.RunOnce(f.ctx())
+				check(t, err)
+				equal(t, "node ran", worked, true)
+			}
+			step()
+			first := f.dossier(d.ID)
+			equal(t, "first delivery", first.State, domain.DossierDelivered)
+			if afterReview {
+				step()
+				step()
+				checks, err := os.ReadFile(count)
+				check(t, err)
+				equal(t, "one check already passed", string(checks), "pass\n")
+				equal(t, "review already passed", len(rt.callsOf(domain.RunReviewer)), 1)
+			}
+			_, err = f.l0.ApplySteer(f.ctx(), owner, steer.Request{
+				DossierID: d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
+				Payload: domain.SteerPayload{Note: new(note)},
+			})
+			check(t, err)
+			equal(t, "delivery taken back", f.dossier(d.ID).State, domain.DossierRunning)
+			f.restart()
+			if !afterReview {
+				ag = newTransferAgent(t, f, node.ID, map[domain.ID]string{repo.ID: g.root}, rt)
+			}
+			step()
+			again := f.dossier(d.ID)
+			equal(t, "delivered again", again.State, domain.DossierDelivered)
+			equal(t, "same delivery record", *again.Delivery, *first.Delivery)
+			equal(t, "attempt count", len(again.Attempts), len(first.Attempts))
+			for range 4 {
+				if f.dossier(d.ID).State == domain.DossierConfirmed {
+					break
+				}
+				step()
+			}
+			equal(t, "confirmed", f.dossier(d.ID).State, domain.DossierConfirmed)
+			equal(t, "the original commit landed", g.run("rev-parse", "main"), tip)
+			equal(t, "worker invocations", len(rt.workerCalls()), 2)
+			equal(t, "review invocations", len(rt.callsOf(domain.RunReviewer)), 1)
+			checks, err := os.ReadFile(count)
+			check(t, err)
+			equal(t, "check executions", string(checks), "pass\n")
+			for _, run := range f.runs(d.ID) {
+				if run.Role == domain.RunWorker {
+					equal(t, "worker outcome", *run.Outcome, domain.RunSucceeded)
+				}
+			}
+		})
+	}
+}
+
+func TestUnreadMessageRedeliversSameBundle(t *testing.T) {
+	t.Parallel()
+	f := newFleet(t)
+	f.setCap(1000)
+	node := f.registerNode("node-alice", nil)
+	f.reportProbe(node.ID, "pool-1", 99, true, "", nil)
+	f.heartbeat(node.ID, nil)
+	count := filepath.Join(t.TempDir(), "runs")
+	tier := domain.ComplexityM
+	d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{
+		KRID: f.kr(), Owner: owner.ID, ComplexityTier: &tier,
+		Intent: domain.IntentDraft{Goal: "Write the report", Acceptance: []domain.Check{{
+			ID: "probe", Kind: domain.CheckProbe, Required: true,
+			Spec: fmt.Sprintf("test -f report.txt && echo pass >> %q", count),
+		}}},
+	})
+	check(t, err)
+	const note = "Check whether the report needs a change after all"
+	wrote := false
+	rt := &scriptRuntime{handler: func(ctx context.Context, req plugin.StartRequest, _ bool, emit func(plugin.Event) error) error {
+		output := "The report stands."
+		switch domain.RunRole(req.Env["TEUET_RUN_ROLE"]) {
+		case domain.RunWorker:
+			outFile := filepath.Join(req.Env["TEUET_OUTPUT_DIR"], "report.txt")
+			if !wrote {
+				check(t, os.WriteFile(outFile, []byte("report\n"), 0o600))
+				wrote = true
+			} else {
+				equal(t, "worker receives the message", strings.Contains(req.Prompt, note), true)
+				data, err := os.ReadFile(outFile)
+				check(t, err)
+				equal(t, "output retains earlier bundle", string(data), "report\n")
+			}
+			check(t, emit(plugin.Event{SessionID: "alice-session"}))
+			check(t, emit(plugin.Event{Usage: &plugin.Usage{Context: new(int64(1000))}}))
+		case domain.RunReviewer:
+			t.Cleanup(func() { _ = os.Chmod(req.CWD, 0o700) })
+			output = "Checked report.txt:1.\nReview-Disposition: approve"
+		default:
+			return fmt.Errorf("unexpected role %q", req.Env["TEUET_RUN_ROLE"])
+		}
+		check(t, emit(plugin.Event{Output: output}))
+		return emit(plugin.Event{Exit: &plugin.ExitEvent{}})
+	}}
+	ag := newTransferAgent(t, f, node.ID, nil, rt)
+	step := func() {
+		t.Helper()
+		f.advance(time.Second)
+		f.sweep()
+		worked, err := ag.RunOnce(f.ctx())
+		check(t, err)
+		equal(t, "node ran", worked, true)
+	}
+	step()
+	first := f.dossier(d.ID)
+	equal(t, "first delivery", first.State, domain.DossierDelivered)
+	_, err = f.l0.ApplySteer(f.ctx(), owner, steer.Request{
+		DossierID: d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
+		Payload: domain.SteerPayload{Note: new(note)},
+	})
+	check(t, err)
+	equal(t, "delivery taken back", f.dossier(d.ID).State, domain.DossierRunning)
+	step()
+	again := f.dossier(d.ID)
+	equal(t, "delivered again", again.State, domain.DossierDelivered)
+	equal(t, "same delivery record", *again.Delivery, *first.Delivery)
+	equal(t, "attempt count", len(again.Attempts), len(first.Attempts))
+	for range 3 {
+		if f.dossier(d.ID).State == domain.DossierConfirmed {
+			break
+		}
+		step()
+	}
+	equal(t, "confirmed", f.dossier(d.ID).State, domain.DossierConfirmed)
+	equal(t, "worker invocations", len(rt.workerCalls()), 2)
+	equal(t, "review invocations", len(rt.callsOf(domain.RunReviewer)), 1)
+	checks, err := os.ReadFile(count)
+	check(t, err)
+	equal(t, "check executions", string(checks), "pass\n")
+	for _, run := range f.runs(d.ID) {
+		if run.Role == domain.RunWorker {
+			equal(t, "worker outcome", *run.Outcome, domain.RunSucceeded)
+		}
+	}
+}
+
+func TestInformationNoteLeavesTenDeliveriesReady(t *testing.T) {
+	t.Parallel()
+	f := newFleet(t)
+	f.setCap(1000)
+	g := newGitRepo(t)
+	g.commit("base")
+	repo := f.registerRepo(g)
+	node := f.registerNode("node-alice", []domain.ID{repo.ID})
+	f.reportProbe(node.ID, "pool-1", 99, true, "", nil)
+	f.heartbeat(node.ID, nil)
+	blocker := f.openDossier("Wait for release", nil, nil, nil)
+	_, err := f.l0.ApplySteer(f.ctx(), owner, parkRequest(blocker))
+	check(t, err)
+	const info = "The release announcement went out"
+	const say = "Check the result before publication"
+	var items []domain.Dossier
+	tier := domain.ComplexityM
+	for i := range 10 {
+		d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{
+			KRID: f.kr(), Owner: owner.ID, ComplexityTier: &tier,
+			RepoTargets: []domain.RepoTarget{{RepoID: repo.ID}},
+			Intent:      domain.IntentDraft{Goal: fmt.Sprintf("Write result %d", i+1)},
+		})
+		check(t, err)
+		f.order(d, blocker, true)
+		items = append(items, d)
+	}
+	rt := &scriptRuntime{handler: func(ctx context.Context, req plugin.StartRequest, resumed bool, emit func(plugin.Event) error) error {
+		output := "Result ready."
+		switch domain.RunRole(req.Env["TEUET_RUN_ROLE"]) {
+		case domain.RunWorker:
+			check(t, emit(plugin.Event{SessionID: "session-" + req.Env["TEUET_DOSSIER_ID"]}))
+			check(t, emit(plugin.Event{Usage: &plugin.Usage{Context: new(int64(1000))}}))
+			if resumed {
+				equal(t, "live message reached worker", strings.Contains(req.Prompt, say), true)
+				equal(t, "information reached resumed worker", strings.Contains(req.Prompt, info), true)
+			} else {
+				check(t, runSh(ctx, req.CWD, "echo result > delivery.txt && git add delivery.txt && git commit -qm 'write result'"))
+			}
+		case domain.RunReviewer:
+			output = "Checked delivery.txt:1.\nReview-Disposition: approve"
+		default:
+			return fmt.Errorf("unexpected role %q", req.Env["TEUET_RUN_ROLE"])
+		}
+		check(t, emit(plugin.Event{Output: output}))
+		return emit(plugin.Event{Exit: &plugin.ExitEvent{}})
+	}}
+	ag := newTransferAgent(t, f, node.ID, map[domain.ID]string{repo.ID: g.root}, rt)
+	step := func(want bool) {
+		t.Helper()
+		f.advance(time.Second)
+		f.sweep()
+		worked, err := ag.RunOnce(f.ctx())
+		check(t, err)
+		equal(t, "node ran", worked, want)
+	}
+	for range 20 {
+		step(true)
+	}
+	equal(t, "finished workers", len(rt.workerCalls()), 10)
+	equal(t, "finished reviewers", len(rt.callsOf(domain.RunReviewer)), 10)
+	for _, d := range items {
+		equal(t, "delivery before announcement", f.dossier(d.ID).State, domain.DossierDelivered)
+		_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{
+			DossierID: d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly,
+			Payload: domain.SteerPayload{Note: new(info)},
+		})
+		check(t, err)
+	}
+	f.restart()
+	step(false)
+	for _, d := range items {
+		equal(t, "delivery after announcement", f.dossier(d.ID).State, domain.DossierDelivered)
+	}
+	d := items[0]
+	_, err = f.l0.ApplySteer(f.ctx(), owner, steer.Request{
+		DossierID: d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
+		Payload: domain.SteerPayload{Note: new(say)},
+	})
+	check(t, err)
+	equal(t, "live message holds the delivery", f.dossier(d.ID).State, domain.DossierRunning)
+	step(true)
+	workers := rt.workerCalls()
+	equal(t, "only the addressed worker ran again", len(workers), 11)
+	equal(t, "worker continued its session", workers[10].resumed, true)
+	equal(t, "addressed delivery ready again", f.dossier(d.ID).State, domain.DossierDelivered)
+	step(false)
 }

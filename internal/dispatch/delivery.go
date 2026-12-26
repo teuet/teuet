@@ -867,6 +867,28 @@ func DeliveryEvent(row domain.AuditRow) bool {
 		slices.Contains([]string{"run_receipt", "observed_commit", ExternalCommitCode}, row.Detail.ReasonCode)
 }
 
+const UnreadMessageCode = "unread_message"
+const MessageReadCode = "message_read"
+
+// DeliveryTakenBackForMessage reports whether the current worker is continuing a delivery
+// held for unread words. Read the transition from the ledger so a replacement lease can use it.
+func DeliveryTakenBackForMessage(ctx context.Context, r store.Reader, d domain.Dossier, run domain.Run) (bool, error) {
+	if run.Kind != domain.KindItem || run.Role != domain.RunWorker || d.State != domain.DossierRunning ||
+		d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
+		return false, nil
+	}
+	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
+	if err != nil {
+		return false, err
+	}
+	for _, row := range slices.Backward(rows) {
+		if slices.ContainsFunc(row.Detail.Changes, func(change domain.FieldChange) bool { return change.Field == "state" }) {
+			return row.Detail.ReasonCode == UnreadMessageCode, nil
+		}
+	}
+	return false, nil
+}
+
 // ChecksRepeatedCode marks the return of an item to its delivery so that the checks that failed
 // on it run again without a worker (SPEC §4.5).
 const ChecksRepeatedCode = "checks_repeated"
@@ -883,8 +905,14 @@ func ChecksRepeatedEvent(row domain.AuditRow, delivery domain.Hash) bool {
 // item rests on each run proving its fail_on_base check (SPEC §4.4).
 func checksToRepeat(ctx context.Context, r store.Reader, d domain.Dossier, checks []domain.Check) ([]domain.Check, error) {
 	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
-	if err != nil || !slices.ContainsFunc(rows, func(row domain.AuditRow) bool { return ChecksRepeatedEvent(row, d.Delivery.ArtifactSHA256) }) {
-		return checks, err
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
+		return ChecksRepeatedEvent(row, d.Delivery.ArtifactSHA256) ||
+			row.Detail.ReasonCode == MessageReadCode && slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256)
+	}) {
+		return checks, nil
 	}
 	results, err := latestCommandResults(ctx, r, d, nil)
 	if err != nil {

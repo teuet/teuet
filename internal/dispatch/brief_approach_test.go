@@ -304,8 +304,12 @@ func TestLaterWordsStandOverTheGoal(t *testing.T) {
 			t.Errorf("%s brief: words after the goal = %q, want %q", role, got, want)
 		}
 	}
-	if !strings.Contains(ExtractWorkerHistory(brief(domain.Run{Role: domain.RunWorker})), "- print a total\n") {
+	history := ExtractWorkerHistory(brief(domain.Run{Role: domain.RunWorker}))
+	if !strings.Contains(history, "- print a total\n") {
 		t.Error("a resumed session does not get the words said after the goal")
+	}
+	if !strings.Contains(history, infoNotesHead+"- print to 11\n- print to 3\n"+infoNotesTail) {
+		t.Error("a resumed session does not get the earlier info notes")
 	}
 	tx.audit = append(slices.Clone(tx.audit), goal(domain.EventIntentRevised, 40, 4, "print to 5", "print to 8"))
 	if got := ExtractLaterWords(brief(domain.Run{Role: domain.RunReviewer})); got != "" {

@@ -1255,6 +1255,7 @@ queue:
 			brief = liveNotes + "\n\n" + brief
 		}
 		var reviewArtifact domain.Hash
+		var canRedeliver bool
 		if isDesignReview {
 			reviewArtifact = design.Artifact
 		} else if leased.Role == domain.RunReviewer && dossierPtr != nil && dossierPtr.Delivery != nil {
@@ -1266,6 +1267,13 @@ queue:
 				return PullResult{}, err
 			}
 			commitBundles = append(commitBundles, singleBundles...)
+			canRedeliver, err = DeliveryTakenBackForMessage(ctx, tx, *dossierPtr, leased)
+			if err != nil {
+				return PullResult{}, err
+			}
+			if canRedeliver && len(repoIDs) == 1 {
+				reviewArtifact = dossierPtr.Delivery.ArtifactSHA256
+			}
 		}
 		var transfer Transfer
 		if dossierPtr != nil && leased.ResumeRunID != "" {
@@ -1299,6 +1307,7 @@ queue:
 			ReviewedSHA256s:         reviewed,
 			MayRepair:               mayRepair,
 			ReviewArtifact:          reviewArtifact,
+			CanRedeliver:            canRedeliver,
 			CommitBundles:           commitBundles,
 			ChangedPaths:            reviewChangedPaths,
 			WallCap:                 wallCap,
@@ -2563,7 +2572,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 					}
 				}
 			}
-			if beforeMerge && verifier.DeliverySHA256 != "" && !verifier.Replay {
+			if (beforeMerge || !d.HasMerge()) && verifier.DeliverySHA256 != "" && !verifier.Replay {
 				var err error
 				if verifier.Checks, err = checksToRepeat(ctx, tx, *d, verifier.Checks); err != nil {
 					return "", err
@@ -2673,10 +2682,11 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		b.WriteString(laterWordsTail)
 	}
 	if len(notes) > 0 && run.Role != domain.RunReviewer {
-		b.WriteString("Info notes (newest first):\n")
+		b.WriteString(infoNotesHead)
 		for _, note := range notes {
 			fmt.Fprintf(&b, "- %s\n", note)
 		}
+		b.WriteString(infoNotesTail)
 	}
 	if place := d.Operation(); place != "" {
 		fmt.Fprintf(&b, "Place: %s (an outside system, no repository)\n", place)

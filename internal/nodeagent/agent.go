@@ -2386,7 +2386,11 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				a.attachDesignArtifact(designText, &receipt)
 				break
 			}
-			a.deliverBundle(outputDir, pull.ReviewArtifact, output, &receipt)
+			previous := pull.ReviewArtifact
+			if pull.CanRedeliver {
+				previous = ""
+			}
+			a.deliverBundle(outputDir, previous, output, &receipt)
 			break
 		}
 		tip, err := merge.RunGit(ctx, commitRoot, "rev-parse", "--verify", commitRef+"^{commit}")
@@ -2405,6 +2409,13 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				break
 			}
 		}
+		unchanged := false
+		if errors.Is(err, errNoNewCommit) && pull.CanRedeliver && (tip == priorDeliveryOID || tip == replayedOID) {
+			status, statusErr := merge.RunGit(ctx, wt.Path, "status", "--porcelain")
+			if statusErr == nil && strings.TrimSpace(status) == "" {
+				tip, err, unchanged = priorDeliveryOID, nil, true
+			}
+		}
 		var art domain.Artifact
 		if err == nil {
 			art, err = a.putCommit(tip)
@@ -2416,12 +2427,16 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			failReceipt(&receipt, plugin.ErrorEnvironment, "record worker HEAD: %v", err)
 		default:
 			receipt.Artifacts = []domain.Artifact{art}
+			receipt.DeliverySHA256 = &art.SHA256
+			if unchanged {
+				receipt.ChangedPaths = nil
+				break
+			}
 			if len(pull.RepoIDs) > 1 {
 				if bundleArt, err := a.putCommitBundle(ctx, commitRoot, patchBase, commitRef); err == nil {
 					receipt.Artifacts = append(receipt.Artifacts, bundleArt)
 				}
 			}
-			receipt.DeliverySHA256 = &art.SHA256
 			receipt.PatchIdentity = merge.PatchIdentity(ctx, commitRoot, patchBase, tip)
 			a.describeChange(ctx, commitRoot, tip, patchBase, &receipt)
 		}

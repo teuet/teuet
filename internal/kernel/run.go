@@ -131,6 +131,7 @@ func validateArtifact(a domain.Artifact) error {
 }
 
 type receiptEvidence struct {
+	redelivery  bool
 	delivery    *domain.Hash
 	artifacts   map[domain.Hash]domain.Artifact
 	hashes      []domain.Hash
@@ -507,6 +508,12 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			}
 			if err := validateRepositoryDelivery(d, req.RepoDeliveries, evidence, landed); err != nil {
 				return domain.Run{}, err
+			}
+			if d.Delivery != nil && *evidence.delivery == d.Delivery.ArtifactSHA256 {
+				evidence.redelivery, err = dispatch.DeliveryTakenBackForMessage(ctx, c.tx, d, run)
+				if err != nil {
+					return domain.Run{}, err
+				}
 			}
 			if err := c.refuseRepeatedBundle(d, evidence); err != nil {
 				return domain.Run{}, err
@@ -990,7 +997,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 		return run, c.touch(d)
 	}
-	if run.Role == domain.RunWorker && req.Outcome == domain.RunSucceeded {
+	if run.Role == domain.RunWorker && req.Outcome == domain.RunSucceeded && !evidence.redelivery {
 		var err error
 		// A worker's own success receipt and artifact hashes are never sufficient evidence
 		// by themselves (SPEC K7): verification is derived only from the probe results
@@ -1011,7 +1018,15 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return domain.Run{}, err
 		}
 	}
-	if evidence.delivery != nil {
+	if evidence.redelivery {
+		d, err = c.returnToDelivered(d, dispatch.MessageReadCode, nil)
+		if err == nil {
+			d, err = c.continueUnread(d)
+		}
+		if err == nil {
+			d, err = c.evaluateAcceptance(d, "")
+		}
+	} else if evidence.delivery != nil {
 		if run.Role == domain.RunReviewer {
 			// The author's delivery was rejected, and its checks prove nothing about the repair.
 			if err := c.observeAcceptance(d, false); err != nil {
@@ -1098,15 +1113,8 @@ func validateBundle(req RunReceipt, evidence receiptEvidence) error {
 // goal revision from counting again for the same bundle. An approval belongs to the content, so
 // an approved bundle may return after another delivery replaced it.
 func (c command) refuseRepeatedBundle(d domain.Dossier, evidence receiptEvidence) error {
-	if evidence.artifacts[*evidence.delivery].Type != domain.ArtifactBundle {
+	if evidence.redelivery || evidence.artifacts[*evidence.delivery].Type != domain.ArtifactBundle {
 		return nil
-	}
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
-	if err != nil {
-		return err
-	}
-	if len(rows) > 0 && rows[len(rows)-1].Detail.ReasonCode == unreadMessage {
-		return nil // taken back for a message, not for its content
 	}
 	links, err := c.tx.ArtifactLinks(c.ctx, d.ID)
 	if err != nil {
