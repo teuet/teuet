@@ -43,7 +43,7 @@ func (s *service) OpenAsk(ctx context.Context, actor domain.Principal, req AskRe
 			if err != nil {
 				return domain.Ask{}, err
 			}
-			return c.insertAskWithChanges(ask, changes)
+			return c.insertAskWithDetails(ask, changes)
 		})
 	}
 	if !canPlan(actor) && actor.Kind != domain.PrincipalRun && actor != l0 {
@@ -218,13 +218,14 @@ func (c command) openAsk(ask domain.Ask) (domain.Ask, error) {
 }
 
 func (c command) insertAsk(ask domain.Ask) (domain.Ask, error) {
-	return c.insertAskWithChanges(ask, nil)
+	return c.insertAskWithDetails(ask, nil)
 }
 
-func (c command) insertAskWithChanges(ask domain.Ask, changes []domain.FieldChange) (domain.Ask, error) {
+func (c command) insertAskWithDetails(ask domain.Ask, changes []domain.FieldChange, related ...domain.ID) (domain.Ask, error) {
 	ask.ID = c.s.ids.NewID()
 	ev := c.askEvent(ask, domain.EventAskOpened, "")
 	ev.Detail.Changes = changes
+	ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, related...)
 	if err := c.tx.InsertAsk(c.ctx, ask, ev); err != nil {
 		return domain.Ask{}, err
 	}

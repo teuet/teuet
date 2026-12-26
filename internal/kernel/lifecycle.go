@@ -140,7 +140,7 @@ func (c command) continueUnread(d domain.Dossier) (domain.Dossier, error) {
 	if err := c.revokeRunsWhere(d.ID, unreadMessage, func(run domain.Run) bool { return run.Kind == domain.KindShadow }); err != nil {
 		return d, err
 	}
-	if err := c.withdrawMergeAsks(d.ID); err != nil {
+	if err := c.withdrawSupersededAsks(d.ID); err != nil {
 		return d, err
 	}
 	if d, err = c.setState(d, domain.DossierRunning, unreadMessage); err != nil {
@@ -727,7 +727,7 @@ func (c *steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossi
 		if err := c.revokeRunList(plan.revokeRuns, plan.revokeReason); err != nil {
 			return domain.Dossier{}, err
 		}
-		if err := c.withdrawMergeAsks(d.ID); err != nil {
+		if err := c.withdrawSupersededAsks(d.ID); err != nil {
 			return domain.Dossier{}, err
 		}
 		saved, err := c.save(d, plan.next, domain.EventIntentRevised, detail)

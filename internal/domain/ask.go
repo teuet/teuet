@@ -53,7 +53,7 @@ var askRules = map[AskTopic]AskRule{
 	AboutPlatformRefusal:  {Reserved: true, Informs: true, Hold: true, RetryNeedsGrant: true},
 	AboutUnknownModel:     {Reserved: true, Informs: true, Hold: true},
 	AboutL2Unavailable:    {Reserved: true},
-	AboutRegression:       {Reserved: true, SupervisorFirst: true, AllowsVerifier: true},
+	AboutRegression:       {Reserved: true, SupervisorFirst: true, AllowsVerifier: true, EndsWithRevision: true},
 	AboutAuthorization:    {AllowsVerifier: true, EndsWithRevision: true}, // prepareAsk checks who opens it
 	AboutHumanContext:     {},                                             // validateEscalation checks what it names
 	AboutUnknownOutcome:   {Reserved: true},
