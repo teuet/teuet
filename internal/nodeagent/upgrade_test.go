@@ -213,10 +213,18 @@ func (c *advancingUpgradeClient) Heartbeat(ctx context.Context, req kernel.Heart
 
 // TestUpgradeKeepsOldProcessWhenNewOneFails covers SPEC §8.3: under auto policy, if the
 // newly started process does not report a heartbeat within one lease TTL, the old process
-// stops it, restores the previous binary, clears draining, and keeps taking work.
+// stops it, restores the previous installation, clears draining, and keeps taking work.
 func TestUpgradeKeepsOldProcessWhenNewOneFails(t *testing.T) {
-	srv, _ := fakeReleaseServer(t, upgradeVersion, upgradeAsset, []byte("candidate"))
+	const changed, added = "teuet-runtime-alice", "teuet-runtime-bob"
+	srv, _ := fakeReleaseServerFiles(t, upgradeVersion, upgradeAsset, map[string][]byte{
+		"teuet": []byte("candidate"), changed: []byte("new adapter"), added: []byte("added adapter"),
+	})
 	u, bin := newTestUpgrader(t, srv.URL)
+	u.Target.AdapterDir = filepath.Dir(bin)
+	adapter := filepath.Join(u.Target.AdapterDir, changed)
+	if err := os.WriteFile(adapter, []byte("old adapter"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	u.Doctor = func(context.Context, string, []string) error { return nil }
 
 	var started, stopped atomic.Bool
@@ -271,6 +279,12 @@ func TestUpgradeKeepsOldProcessWhenNewOneFails(t *testing.T) {
 	if got, err := os.ReadFile(bin); err != nil || string(got) != "old binary" {
 		t.Fatalf("binary after failed start = %q, %v, want old binary restored", got, err)
 	}
+	if got, err := os.ReadFile(adapter); err != nil || string(got) != "old adapter" {
+		t.Errorf("adapter after failed start = %q, %v, want old adapter restored", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(u.Target.AdapterDir, added)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("candidate-only adapter still present: %v", err)
+	}
 
 	client.mu.Lock()
 	hbs := append([]kernel.HeartbeatRequest(nil), client.heartbeats...)
@@ -303,6 +317,40 @@ func TestUpgradeKeepsOldProcessWhenNewOneFails(t *testing.T) {
 type upgradeHeartbeatClient struct {
 	fakeKernelClient
 	inFlight func()
+}
+
+func TestAutoUpgradeReportsUnwritableInstall(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires an unprivileged user")
+	}
+	srv, _ := fakeReleaseServer(t, upgradeVersion, upgradeAsset, []byte("candidate"))
+	u, bin := newTestUpgrader(t, srv.URL)
+	u.Doctor = func(context.Context, string, []string) error { return nil }
+	dir := filepath.Dir(bin)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	client := &upgradeHeartbeatClient{}
+	client.heartbeatResult.TargetVersion = upgradeVersion
+	var logs bytes.Buffer
+	a := New(Config{NodeID: "alice", Version: "v0.1.0", Upgrader: u, Stderr: &logs,
+		UpgradePolicy: UpgradePolicy{Mode: UpgradeModeAuto}}, client, nil, nil, nil, nil, nil).(*agent)
+	a.targetVersion = upgradeVersion
+	if a.checkUpgrade(t.Context()) || !strings.Contains(logs.String(), "permission denied") {
+		t.Fatalf("expected install permission failure, log = %q", logs.String())
+	}
+	if err := a.sendHeartbeat(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	status := client.heartbeats[0].Upgrade
+	if status == nil || status.RollbackReason != "install directory is not writable" {
+		t.Fatalf("heartbeat upgrade = %+v, want an install permission failure", status)
+	}
 }
 
 func (c *upgradeHeartbeatClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {

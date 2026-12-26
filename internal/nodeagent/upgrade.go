@@ -166,8 +166,12 @@ type Upgrader struct {
 }
 
 var (
-	errUpgradeChecksum = errors.New("release checksum verification failed")
-	errUpgradeDoctor   = errors.New("doctor failed on candidate")
+	errUpgradeChecksum  = errors.New("release checksum verification failed")
+	errUpgradeDoctor    = errors.New("doctor failed on candidate")
+	errUpgradeInstall   = errors.New("install failed")
+	errUpgradeRestore   = errors.New("restore failed")
+	errUpgradeStart     = errors.New("new process failed to start")
+	errUpgradeHeartbeat = errors.New("new process did not report a heartbeat")
 )
 
 func defaultDoctor(ctx context.Context, binaryPath string, args []string) error {
@@ -179,6 +183,11 @@ func defaultDoctor(ctx context.Context, binaryPath string, args []string) error 
 }
 
 func (u *Upgrader) Upgrade(ctx context.Context, currentVersion, targetVersion string) (bool, error) {
+	return u.upgrade(ctx, currentVersion, targetVersion, nil)
+}
+
+// upgrade keeps the install backups until the new process is confirmed.
+func (u *Upgrader) upgrade(ctx context.Context, currentVersion, targetVersion string, confirm func() error) (bool, error) {
 	if targetVersion == "" || targetVersion == currentVersion {
 		return false, nil
 	}
@@ -241,20 +250,34 @@ func (u *Upgrader) Upgrade(ctx context.Context, currentVersion, targetVersion st
 	}
 	binaryChanged, err := backupIfChanged(newBinary, u.Target.BinaryPath, u.Target.BinaryPath+".prev")
 	if err != nil {
-		return false, fmt.Errorf("keep previous binary: %w", err)
+		return false, fmt.Errorf("%w: keep previous binary: %w", errUpgradeInstall, err)
 	}
 	err = installAdapters(u.Target, names, extractDir)
 	if err == nil && binaryChanged {
 		err = copyFile(newBinary, u.Target.BinaryPath)
 	}
 	if err != nil {
-		if rerr := restoreInstalled(u.Target, names, prev); rerr != nil {
-			return false, fmt.Errorf("install candidate: %v; restore: %w", err, rerr)
+		return false, withRestoreError(fmt.Errorf("%w: install candidate: %w", errUpgradeInstall, err),
+			restoreInstalled(u.Target, names, prev))
+	}
+	if confirm != nil {
+		if err := confirm(); err != nil {
+			restoreErr := restoreInstalled(u.Target, names, prev)
+			if binaryChanged {
+				restoreErr = errors.Join(restoreErr, Rollback(u.Target))
+			}
+			return false, withRestoreError(err, restoreErr)
 		}
-		return false, fmt.Errorf("install candidate: %w", err)
 	}
 
 	return true, nil
+}
+
+func withRestoreError(err, restoreErr error) error {
+	if restoreErr == nil {
+		return err
+	}
+	return errors.Join(err, fmt.Errorf("%w: %w", errUpgradeRestore, restoreErr))
 }
 
 // Rollback restores target.BinaryPath from the ".prev" backup Upgrade kept at its last
@@ -374,23 +397,27 @@ func installAdapters(t UpgradeTarget, names []string, extractDir string) error {
 	return nil
 }
 
-// restoreInstalled restores adapters after an incomplete install. The binary is swapped last.
+// restoreInstalled restores changed adapters and removes adapters added by the failed install.
 func restoreInstalled(t UpgradeTarget, names []string, backupDir string) error {
-	if t.AdapterDir == "" {
-		return nil
-	}
+	var restoreErr error
 	for _, name := range names {
 		dst := filepath.Join(t.AdapterDir, name)
 		src := filepath.Join(backupDir, name)
-		if _, err := os.Stat(src); err == nil {
-			if err := copyFile(src, dst); err != nil {
-				return err
+		_, err := os.Stat(src)
+		switch {
+		case err == nil:
+			err = copyFile(src, dst)
+		case errors.Is(err, os.ErrNotExist):
+			err = os.Remove(dst)
+			if errors.Is(err, os.ErrNotExist) {
+				err = nil
 			}
-		} else if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
-			return err
+		}
+		if err != nil {
+			restoreErr = errors.Join(restoreErr, fmt.Errorf("restore %s: %w", name, err))
 		}
 	}
-	return nil
+	return restoreErr
 }
 
 // extractTarGz extracts a .tar.gz archive (the release tarball install.sh unpacks) into dir,

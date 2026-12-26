@@ -42,6 +42,7 @@ func TestNodeConfigFile(t *testing.T) {
 		{name: "unknown context policy", file: `{"host_l3":{"member":"alice","runtime":"claude","context_policy":"shrink"}}`, err: "context_policy"},
 		{name: "unknown supervisor key", file: `{"host_l3":{"member":"alice","runtime":"claude","modle":"opus"}}`, err: "modle"},
 		{name: "unknown key", file: `{"concurency":2}`, err: "concurency"},
+		{name: "misspelled runtime reserve", file: `{"runtimes":[{"name":"alice","command":"adapter","pool_id":"pool-alice","resreve":100}]}`, err: "resreve"},
 		{name: "two values", file: `{} {}`, err: NodeConfigName},
 		{name: "runtime without command", file: `{"runtimes":[{"name":"alice"}]}`, err: "requires name and command"},
 		{name: "duplicate runtime", file: `{"runtimes":[{"name":"alice","command":"a"},{"name":"alice","command":"b"}]}`, err: `duplicate runtime "alice"`},

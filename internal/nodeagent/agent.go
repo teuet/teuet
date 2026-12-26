@@ -3946,7 +3946,7 @@ func (a *agent) waitForNewProcessHeartbeat(ctx context.Context) bool {
 // checkUpgrade reports availability or installs the advertised release. Under auto policy
 // it starts the new process first, waits for it to report a heartbeat within one lease TTL,
 // and only then returns true so Run drains this old process. If the new process fails to
-// start or does not report a heartbeat in time, the old binary is restored and this process
+// start or does not report a heartbeat in time, the previous installation is restored and this process
 // keeps running.
 func (a *agent) checkUpgrade(ctx context.Context) bool {
 	if a.cfg.Version == "" || ctx.Err() != nil {
@@ -3965,53 +3965,55 @@ func (a *agent) checkUpgrade(ctx context.Context) bool {
 	if target == "" || policy.Mode != UpgradeModeAuto || a.cfg.Upgrader == nil {
 		return false
 	}
-	upgraded, err := a.cfg.Upgrader.Upgrade(ctx, a.cfg.Version, target)
-	if err != nil {
-		if ctx.Err() == nil {
-			if a.cfg.Stderr != nil {
-				fmt.Fprintf(a.cfg.Stderr, "node upgrade check to %s failed: %v\n", target, err)
-			}
-			// Doctor output and transport errors may contain local paths or credentials.
-			switch {
-			case errors.Is(err, errUpgradeChecksum):
-				a.setUpgradeFailure(errUpgradeChecksum.Error())
-			case errors.Is(err, errUpgradeDoctor):
-				a.setUpgradeFailure(errUpgradeDoctor.Error())
-			}
+	upgrader := a.cfg.Upgrader
+	upgraded, err := upgrader.upgrade(ctx, a.cfg.Version, target, func() error {
+		if upgrader.Start == nil {
+			return errUpgradeStart
 		}
-		return false
-	}
-	if !upgraded {
-		return false
-	}
-	if a.cfg.Upgrader.Start == nil {
-		_ = Rollback(a.cfg.Upgrader.Target)
-		a.setUpgradeFailure("new process failed to start")
-		return false
-	}
-	stopNew, err := a.cfg.Upgrader.Start(a.cfg.Upgrader.Target.BinaryPath)
-	if err != nil {
-		if a.cfg.Stderr != nil {
-			fmt.Fprintf(a.cfg.Stderr, "node upgrade start %s failed: %v\n", target, err)
+		stopNew, err := upgrader.Start(upgrader.Target.BinaryPath)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errUpgradeStart, err)
 		}
-		_ = Rollback(a.cfg.Upgrader.Target)
-		a.setUpgradeFailure("new process failed to start")
-		return false
-	}
-	a.upgradePending.Store(true)
-	if a.waitForNewProcessHeartbeat(ctx) {
-		return true
+		a.upgradePending.Store(true)
+		if a.waitForNewProcessHeartbeat(ctx) {
+			return nil
+		}
+		if stopNew != nil {
+			stopNew()
+		}
+		return errUpgradeHeartbeat
+	})
+	if err == nil {
+		return upgraded
 	}
 	a.upgradePending.Store(false)
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && !errors.Is(err, errUpgradeRestore) {
 		return false
 	}
-	if stopNew != nil {
-		stopNew()
+	if a.cfg.Stderr != nil {
+		fmt.Fprintf(a.cfg.Stderr, "node upgrade to %s failed: %v\n", target, err)
 	}
-	_ = Rollback(a.cfg.Upgrader.Target)
-	a.setUpgradeFailure("new process did not report a heartbeat")
-	_ = a.sendHeartbeat(ctx)
+	// The owner notice must not carry raw diagnostics, which can contain secrets.
+	reason := "upgrade failed. See the node log for details."
+	switch {
+	case errors.Is(err, errUpgradeChecksum):
+		reason = errUpgradeChecksum.Error()
+	case errors.Is(err, errUpgradeDoctor):
+		reason = errUpgradeDoctor.Error()
+	case errors.Is(err, errUpgradeStart):
+		reason = errUpgradeStart.Error()
+	case errors.Is(err, errUpgradeHeartbeat):
+		reason = errUpgradeHeartbeat.Error()
+	case errors.Is(err, errUpgradeInstall) && errors.Is(err, os.ErrPermission):
+		reason = "install directory is not writable"
+	}
+	if errors.Is(err, errUpgradeRestore) {
+		reason = strings.TrimSuffix(reason, ".") + ". The previous installation could not be restored."
+	}
+	a.setUpgradeFailure(reason)
+	if errors.Is(err, errUpgradeHeartbeat) {
+		_ = a.sendHeartbeat(ctx)
+	}
 	return false
 }
 
