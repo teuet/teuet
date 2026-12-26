@@ -70,8 +70,8 @@ func (s *service) FoldDossier(ctx context.Context, actor domain.Principal, child
 	})
 }
 
-// foldedAttempts collects the attempts and runs of every dossier folded into parentID, oldest
-// fold first, each attempt tagged with the folded dossier's handle for the detail panel's
+// foldedAttempts collects the attempts and runs of every dossier folded into parentID, in ordinal
+// order, each attempt tagged with the folded dossier's handle for the detail panel's
 // "attempt N (folded from <handle>)" label (SPEC §2.6, §14.1). Returned in the order they
 // should precede the parent's own attempts: earlier retries first. Items without folded
 // children return without reading runs.
@@ -80,11 +80,15 @@ func foldedAttempts(ctx context.Context, r store.Reader, parentID domain.ID) ([]
 	if err != nil {
 		return nil, nil, err
 	}
-	children := slices.DeleteFunc(slices.Clone(all), func(d domain.Dossier) bool {
-		return d.FoldedInto == nil || *d.FoldedInto != parentID
-	})
-	if len(children) == 0 {
-		return nil, nil, nil
+	byParent := make(map[domain.ID][]domain.Dossier)
+	for _, d := range all {
+		if d.FoldedInto != nil {
+			byParent[*d.FoldedInto] = append(byParent[*d.FoldedInto], d)
+		}
+	}
+	children := byParent[parentID]
+	for i := 0; i < len(children); i++ {
+		children = append(children, byParent[children[i].ID]...)
 	}
 	slices.SortFunc(children, func(a, b domain.Dossier) int { return cmp.Compare(a.Ordinal, b.Ordinal) })
 	var out []domain.Attempt

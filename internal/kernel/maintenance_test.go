@@ -370,6 +370,11 @@ func TestNowReturnsMeasuredEmptyAndUnavailableBudget(t *testing.T) {
 }
 
 func TestObservedCommitReconcilesAfterDependencyConfirmation(t *testing.T) {
+	t.Run("target repository", func(t *testing.T) { testPendingObservation(t, false) })
+	t.Run("foreign repository", func(t *testing.T) { testPendingObservation(t, true) })
+}
+
+func testPendingObservation(t *testing.T, foreign bool) {
 	f := newFixture(t)
 	ctx := t.Context()
 	dep := f.create()
@@ -382,9 +387,18 @@ func TestObservedCommitReconcilesAfterDependencyConfirmation(t *testing.T) {
 	got = f.dossier(got.ID)
 	equal(t, "blocked item remains open", got.State, domain.DossierOpen)
 	equal(t, "blocked item wait", got.WaitingOn, domain.WaitDeps)
+	if foreign {
+		// Simulate a link left in the ledger by an older scan.
+		f.db.tx.observations[0].RepoID = "repo-2"
+	}
 	dep = f.deliver(dep)
 	unwrap(f.svc.RecordVerdict(ctx, owner, verdict(dep, "approve-dependency", domain.DecisionApprove)))(t)
 	d := f.dossier(got.ID)
+	if foreign {
+		equal(t, "foreign observation leaves the item open", d.State, domain.DossierOpen)
+		equal(t, "foreign observation does not deliver", d.Delivery, nil)
+		return
+	}
 	equal(t, "linked observation takes T3", d.State, domain.DossierDelivered)
 	equal(t, "observed delivery hash", d.Delivery.ArtifactSHA256, commit.SHA256)
 	equal(t, "observed delivery did not create a run", len(unwrap(f.db.tx.Runs(ctx, &d.ID))(t)), 0)

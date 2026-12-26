@@ -42,6 +42,10 @@ func (c command) deliverObserved(d domain.Dossier, link domain.ArtifactLink) (do
 	if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev && d.Delivery.ArtifactSHA256 == link.ArtifactSHA256 {
 		return d, nil
 	}
+	match, err := c.observedInRepository(link, d.RepoTargets[0].RepoID)
+	if err != nil || !match {
+		return d, err
+	}
 	ready, err := c.readyForDelivery(d)
 	if err != nil {
 		return domain.Dossier{}, err
@@ -244,6 +248,11 @@ func (c command) reconcile(d domain.Dossier, reactivated bool) (domain.Dossier, 
 	return c.evaluateAcceptance(d, "")
 }
 
+func (c command) observedInRepository(link domain.ArtifactLink, repoID domain.ID) (bool, error) {
+	observation, err := c.tx.Observation(c.ctx, *link.ObservationID)
+	return observation.RepoID == repoID, err
+}
+
 // Select a pending observation by link-event order. In particular, a dependency
 // change or a sweep must not redeliver the same commit after T5.
 func (c command) pendingObservation(d domain.Dossier) (*domain.ArtifactLink, error) {
@@ -276,9 +285,17 @@ func (c command) pendingObservation(d domain.Dossier) (*domain.ArtifactLink, err
 			break
 		}
 		if link, ok := byID[row.EntityID]; row.Kind == domain.EventArtifactLinked && ok {
-			if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || d.Delivery.ArtifactSHA256 != link.ArtifactSHA256 {
-				return &link, nil
+			match, err := c.observedInRepository(link, d.RepoTargets[0].RepoID)
+			if err != nil {
+				return nil, err
 			}
+			if !match {
+				continue
+			}
+			if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev && d.Delivery.ArtifactSHA256 == link.ArtifactSHA256 {
+				break
+			}
+			return &link, nil
 		}
 	}
 	return nil, nil

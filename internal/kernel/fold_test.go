@@ -141,3 +141,34 @@ func TestFoldedAttemptsCarryTheirRuns(t *testing.T) {
 		}
 	}
 }
+
+func TestFoldOfRetryRetainsEarlierAttemptsAndRuns(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	first, second, third := f.create(), f.create(), f.create()
+	var wantRuns []domain.ID
+	var wantHandles []string
+	for _, pair := range [][2]domain.Dossier{{first, second}, {second, third}} {
+		child, parent := pair[0], pair[1]
+		run := f.start(child, domain.RunWorker)
+		unwrap(f.svc.RecordReceipt(ctx, actorFor(run), workReceipt(t, child, run, "retry delivery")))(t)
+		f.steer(f.dossier(child.ID), domain.SteerCancel, domain.SteerPayload{})
+		child = f.dossier(child.ID)
+		unwrap(f.svc.FoldDossier(ctx, owner, child.ID, child.Rev, parent.ID))(t)
+		wantRuns = append(wantRuns, run.ID)
+		wantHandles = append(wantHandles, child.Handle.Handle)
+
+		view := unwrap(f.svc.DossierView(ctx, parent.ID))(t)
+		var runs []domain.ID
+		for _, run := range view.FoldedRuns {
+			runs = append(runs, run.ID)
+		}
+		var handles []string
+		for _, attempt := range view.Attempts {
+			handles = append(handles, attempt.FoldedFrom)
+		}
+		if !slices.Equal(runs, wantRuns) || !slices.Equal(handles, wantHandles) {
+			t.Fatalf("folded runs and handles = %v, %v, want %v, %v", runs, handles, wantRuns, wantHandles)
+		}
+	}
+}

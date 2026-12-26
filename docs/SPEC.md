@@ -523,7 +523,7 @@ These do not: `environment` (infra, network, sandbox) and `quota` (402, 429, aut
 
 ### 4.7 Observation
 - An in-process Git scan observes repositories. One that is a repository's first, records a commit, moves a tip or suspends a binding writes `repository.scanned`; an unchanged one only refreshes the freshness (§14.2).
-- `teuet repo bind` gives a branch to an item for work done by hand: new commits on it become the item's delivery. A branch has one binding, and L0 MUST refuse to take it from an open item. The scan never delivers a commit on a branch with a publisher (§4.10) or for an item without a repository.
+- `teuet repo bind` gives a branch to an item for work done by hand. The scan links eligible new commits from the item's repository and takes the branch tip as the delivery when that tip is among them. A branch has one binding, and L0 MUST refuse to take it from an open item. The scan never delivers a commit on a branch with a publisher (§4.10) or for an item without a repository.
 - Acceptance uses verifier evidence and human verdicts (T4), not the worker's self-report.
 
 ### 4.8 Commits outside an item

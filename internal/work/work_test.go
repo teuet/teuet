@@ -55,13 +55,14 @@ func (f *fixture) repository(id domain.ID) domain.Repository {
 	return repo
 }
 
-func (f *fixture) dossier() domain.Dossier {
+func (f *fixture) dossier(repoID domain.ID) domain.Dossier {
 	f.t.Helper()
 	var d domain.Dossier
 	f.write(func(tx sqliteTx) error {
 		var err error
 		d, err = f.lifecycle.createDossier(f.t.Context(), tx, testHuman, domain.DossierDraft{
 			KRID: "kr", Owner: testHuman.ID, Intent: domain.IntentDraft{Goal: "Example goal"},
+			RepoTargets: []domain.RepoTarget{{RepoID: repoID}},
 		}, domain.UTC(f.clock.Now()))
 		return err
 	})
@@ -92,7 +93,7 @@ func (f *fixture) ingest(repo domain.Repository, at time.Time, tips []domain.Git
 func TestRegisterAndBind(t *testing.T) {
 	f := newFixture(t)
 	initial := f.register()
-	d := f.dossier()
+	d := f.dossier(initial.ID)
 	f.write(func(tx sqliteTx) error {
 		again, err := f.processor.RegisterWithOptions(t.Context(), tx, testHuman, RegisterRequest{Root: initial.Root}, f.clock.Now().Add(time.Hour))
 		if !reflect.DeepEqual(initial, again) {
@@ -172,7 +173,7 @@ func TestIntakeBindingEligibility(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			repo := f.register()
-			first, second := f.dossier(), f.dossier()
+			first, second := f.dossier(repo.ID), f.dossier(repo.ID)
 			if tc.sameTarget {
 				second = first
 			}
@@ -294,7 +295,8 @@ func TestIntakeRollsBackCheckpointAndEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			repo, d := f.register(), f.dossier()
+			repo := f.register()
+			d := f.dossier(repo.ID)
 			repo = f.bind(repo, d, mainRef, "")
 			first := commitWithOID(strings.Repeat("a", 40), mainRef)
 			second := commitWithOID(strings.Repeat("b", 40))
@@ -356,7 +358,8 @@ func TestCommitContentSpansRepositories(t *testing.T) {
 
 func TestBrokenAnchorRequiresRebinding(t *testing.T) {
 	f := newFixture(t)
-	repo, d := f.register(), f.dossier()
+	repo := f.register()
+	d := f.dossier(repo.ID)
 	anchor := strings.Repeat("a", 40)
 	repo = f.bind(repo, d, mainRef, anchor)
 
