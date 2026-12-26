@@ -346,16 +346,11 @@ func (c command) endWakes(d domain.Dossier, related []domain.ID) error {
 // mergedDelivery reports whether every target of the item carries its current delivery (SPEC
 // §4.5). It reads at the revision of the delivery, which a held goal steer leaves behind.
 func (c command) mergedDelivery(d domain.Dossier) (bool, error) {
-	if d.Delivery == nil || len(d.RepoTargets) == 0 {
+	if d.Delivery == nil {
 		return false, nil
 	}
 	d.Intent.Rev = d.Delivery.IntentRev
-	runs, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
-	if err != nil {
-		return false, err
-	}
-	published, err := dispatch.PublishedTargets(c.ctx, c.tx, d, runs)
-	return len(published) == len(d.RepoTargets), err
+	return dispatch.DeliveryLanded(c.ctx, c.tx, d)
 }
 
 func (c command) authorizeAgentVerdict(d domain.Dossier, hash domain.Hash, ownArtifact bool) error {
@@ -689,6 +684,12 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	}
 	// A scoped regression (SPEC §4.11) already failed twice on the delivery and passed on the
 	// base, so like a failed required check it reworks the item without another re-run.
+	for _, p := range []domain.ProbeResult{probe[domain.ScopedCheckID], publishedProbe[domain.ScopedCheckID]} {
+		if p.Result == domain.VerificationInconclusive && p.ScopedTimeout != nil {
+			pending = true
+			miss("scoped Go tests reached their time limit")
+		}
+	}
 	if p := probe[domain.ScopedCheckID]; p.Result == domain.VerificationFail {
 		result.failed, result.probeFailed = true, true
 		result.scopedRegression = !slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {

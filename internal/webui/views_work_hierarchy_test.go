@@ -166,6 +166,13 @@ func TestWorkEveryKRExpandedByDefaultAndManualCollapseRemembered(t *testing.T) {
 	if got := js(`return document.querySelector('.w-row[aria-current="true"]')?.dataset.key`); got != "w:d-O1.KR1.W5" {
 		t.Errorf("selected row = %s, want w:d-O1.KR1.W5", got)
 	}
+
+	// On a cold deep link, the fifth row arrives after the first slice.
+	browser.Eval(t, `document.querySelector('[data-key="kr:kr-1-1"] .kr-band').click()`)
+	browser.Wait(t, `document.querySelector('[data-key="kr:kr-1-1"]').getAttribute("aria-expanded") === "false"`)
+	browser.Navigate(t, h.srv.URL+"/?cold=1#/work/O1.KR1.W5")
+	browser.WaitSelector(t, `[data-key="kr:kr-1-1"][aria-expanded="true"] .w-row[data-key="w:d-O1.KR1.W5"][aria-current="true"]`)
+	browser.AssertClean(t)
 }
 
 // TestWorkQuietTrackNowStripAndRailAgreeWithTree pins SPEC §2.5, §2.6: a landed row carries no superscript, flag

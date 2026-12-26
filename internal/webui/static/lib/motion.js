@@ -141,19 +141,14 @@ export function skeleton(shape) {
   return stack(el("skeleton skeleton-line"), ...lines(8, "skeleton-row")); // table
 }
 
-// whenSlow shows a skeleton only if promise outlasts delay, keeps it at least min, and passes the promise's outcome through.
-// showSkeleton() may return a function that removes the skeleton.
-export async function whenSlow(promise, showSkeleton, { delay = 120, min = 300 } = {}) {
-  let shown = null;
-  const timer = setTimeout(() => { shown = { at: now(), hide: showSkeleton() }; }, delay);
+// Show a skeleton only for a slow read and remove it as soon as the result arrives.
+export async function whenSlow(promise, showSkeleton, { delay = 120 } = {}) {
+  let hide;
+  const timer = setTimeout(() => { hide = showSkeleton(); }, delay);
   try {
     return await promise;
   } finally {
     clearTimeout(timer);
-    if (shown) {
-      const left = min - (now() - shown.at);
-      if (left > 0) await new Promise((r) => setTimeout(r, left));
-      if (typeof shown.hide === "function") shown.hide();
-    }
+    if (typeof hide === "function") hide();
   }
 }

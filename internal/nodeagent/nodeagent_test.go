@@ -82,7 +82,7 @@ func canStart(req kernel.PullLeaseRequest, r *domain.Run) bool {
 	if r.Role == domain.RunVerifier {
 		return c.Verifiers > 0
 	}
-	return c.More > 0
+	return c.ModelRoom(r.Role) > 0
 }
 
 func (c *fakeKernelClient) PullLease(_ context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {

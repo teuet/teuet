@@ -133,14 +133,19 @@ func (l *ledgerTx) Run(ctx context.Context, id domain.ID) (domain.Run, error) {
 	return run, err
 }
 
+func (l *ledgerTx) ActiveRuns(ctx context.Context) ([]domain.Run, error) {
+	return l.readRuns(ctx, ` WHERE ended_at IS NULL`)
+}
+
 func (l *ledgerTx) Runs(ctx context.Context, dossier *domain.ID) ([]domain.Run, error) {
-	query := `SELECT ` + runSelect + ` FROM runs`
-	var args []any
 	if dossier != nil {
-		query += ` WHERE dossier_id = ?`
-		args = append(args, *dossier)
+		return l.readRuns(ctx, ` WHERE dossier_id = ?`, *dossier)
 	}
-	query += ` ORDER BY id`
+	return l.readRuns(ctx, "")
+}
+
+func (l *ledgerTx) readRuns(ctx context.Context, where string, args ...any) ([]domain.Run, error) {
+	query := `SELECT ` + runSelect + ` FROM runs` + where + ` ORDER BY id`
 	rows, err := l.tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -248,6 +253,12 @@ func (l *ledgerTx) ShardLocks(ctx context.Context) ([]domain.ShardLock, error) {
 		out = append(out, lock)
 	}
 	return out, rows.Err()
+}
+
+func (l *ledgerTx) LatestOutboxCursor(ctx context.Context) (int64, error) {
+	var cursor int64
+	err := l.tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(cursor), 0) FROM outbox").Scan(&cursor)
+	return cursor, err
 }
 
 func (l *ledgerTx) Outbox(ctx context.Context, afterCursor int64, limit int) ([]domain.OutboxRow, error) {

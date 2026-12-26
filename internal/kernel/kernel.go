@@ -18,6 +18,7 @@ import (
 	"github.com/teuet/teuet/internal/evolution"
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/inbox"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/observer"
 	"github.com/teuet/teuet/internal/steer"
@@ -90,13 +91,41 @@ type ProbeEvidence struct {
 	// reused instead of re-running the command, keyed by (tree, command) (SPEC §4,
 	// requirement 2: verification that scales). Empty means the command ran.
 	ReusedFrom domain.Hash `json:",omitempty"`
-	// TestedCommit is the commit the check ran on when the node chose it instead of the
-	// merged commit: the head of main for a repeated post-merge check (SPEC §4.5), or the
+	// TestedCommit is the commit a repeated post-merge check ran on (SPEC §4.5), or the
 	// delivery replayed on that head for a held merge (SPEC §9.10).
-	TestedCommit     string           `json:",omitempty"`
-	ScopedBase       string           `json:",omitempty"`
-	DurationMs       *int64           `json:"duration_ms,omitempty"`
-	PackageDurations map[string]int64 `json:"package_durations,omitempty"`
+	TestedCommit string             `json:",omitempty"`
+	Merge        *domain.ProbeMerge `json:",omitempty"`
+	// TestedTree is the replayed tree, independent of the replay commit's metadata.
+	TestedTree       string                           `json:",omitempty"`
+	ScopedBase       string                           `json:",omitempty"`
+	DurationMs       *int64                           `json:"duration_ms,omitempty"`
+	PackageDurations map[string]int64                 `json:"package_durations,omitempty"`
+	ScopedTimeout    *domain.ScopedTimeout            `json:"scoped_timeout,omitempty"`
+	ReplayBasis      map[domain.ID]domain.ReplayBasis `json:",omitempty"`
+	BatchFailure     *BatchFailure                    `json:"batch_failure,omitempty"`
+}
+
+// BatchFailure records a failed batch check's search on the branch's first-parent history.
+type BatchFailure struct {
+	Culprit string       `json:"culprit,omitempty"`
+	Reason  string       `json:"reason,omitempty"`
+	Trials  []BatchTrial `json:"trials,omitempty"`
+}
+
+const (
+	BatchNoGreen     = "there is no recorded green commit"
+	BatchHistoryLost = "the last green commit is missing from the branch history"
+	BatchAlreadyRed  = "the check also fails on the last green commit"
+	BatchFlaky       = "the check passed on a retry"
+	BatchCannotRun   = "the check could not run"
+	BatchParentRed   = "the check also fails on the preceding commit"
+)
+
+// BatchTrial records a fresh invocation of the failed check, in execution order.
+type BatchTrial struct {
+	Commit   string                    `json:"commit"`
+	Result   domain.VerificationResult `json:"result"`
+	Evidence domain.Hash               `json:"evidence,omitempty"`
 }
 
 // ReviewDisposition records the final decision on the delivery pinned by a reviewer lease.
@@ -126,8 +155,10 @@ type RunReceipt struct {
 	DeliverySHA256 *domain.Hash
 	RepoDeliveries []domain.RepositoryDelivery `json:",omitempty"`
 	// BundleFiles lists the files of a bundle delivery; DeliverySHA256 is the hash of its manifest.
-	BundleFiles []domain.BundleFile `json:"bundle_files,omitempty"`
-	Probes      []ProbeEvidence
+	BundleFiles    []domain.BundleFile `json:"bundle_files,omitempty"`
+	Probes         []ProbeEvidence
+	ReplayConflict *ReplayConflict `json:",omitempty"`
+	BatchChecked   bool            `json:",omitempty"` // the checked batch landed, or its unchanged base was observed
 	// PackagesBrokenOnBase is a verifier's sorted list of at most MaxPackagesBrokenOnBase
 	// packages its scoped check skipped because they also fail on the base commit.
 	PackagesBrokenOnBase []string `json:"packages_broken_on_base,omitempty"`
@@ -157,6 +188,14 @@ type RunReceipt struct {
 	// would load outside the project (dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). Empty means the
 	// adapter reported none.
 	InstructionSurfaceDigest string
+}
+
+// ReplayConflict reports the delivery and target tip of a delivery that Git could not apply.
+type ReplayConflict struct {
+	RepoID         domain.ID `json:",omitempty"`
+	DeliverySHA256 domain.Hash
+	BaseOID        string
+	Paths          []string
 }
 
 // VerdictRequest anchors a judgment to a known artifact in the current intent. It may
@@ -331,6 +370,7 @@ type PullLeaseResult struct {
 	MayRepair bool `json:",omitempty"`
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories.
 	ReviewArtifact domain.Hash `json:",omitempty"`
+	CanRedeliver   bool        `json:",omitempty"`
 	// CommitBundles lists CAS bundle artifacts carrying git objects for stopped-worker commits.
 	CommitBundles []domain.Hash `json:",omitempty"`
 	// ChangedPaths is the current delivery's recorded changed-path list (reviewer leases
@@ -475,11 +515,15 @@ type CheckSideEffectRequest struct {
 
 // MergeRefUpdate asks the local target proxy to apply a protected fast-forward under the lease fence.
 type MergeRefUpdate struct {
-	RepoID    domain.ID
-	Root      string
-	OldOID    string
-	NewOID    string
-	PublishTo string `json:",omitempty"`
+	RepoID        domain.ID
+	Root          string
+	OldOID        string
+	NewOID        string
+	TreeOID       string             `json:",omitempty"`
+	NotAppliedOID string             `json:",omitempty"` // preceding candidate rejected by the ref update
+	Batch         *merge.BatchResult `json:",omitempty"`
+	BatchEvidence []domain.Artifact  `json:",omitempty"`
+	PublishTo     string             `json:",omitempty"`
 }
 
 // CheckSideEffectResult reports whether L0 authorized the side effect and the persisted record (SPEC §4.10).
@@ -743,7 +787,7 @@ type Commands interface {
 	// dossier has ever referenced; human or L3 principal only (SPEC §2.6).
 	OKRPrune(ctx context.Context, actor domain.Principal, apply bool) (domain.OKRPruneReport, error)
 	CreateDossier(context.Context, domain.Principal, domain.DossierDraft) (domain.Dossier, error)
-	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
+	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.OrderResult, error)
 	SetFirst(ctx context.Context, actor domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
 	AwaitDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID) (domain.Dossier, error)
 	RecordItemRead(ctx context.Context, actor domain.Principal, dossierID domain.ID) error
@@ -870,6 +914,7 @@ type Queries interface {
 	NotifierStatus(ctx context.Context) (domain.NotifierStatus, error)
 	Audit(context.Context, store.AuditFilter) ([]domain.AuditRow, error)
 	Outbox(ctx context.Context, afterCursor int64, limit int) ([]domain.OutboxRow, error)
+	LatestCursor(context.Context) (int64, error)
 }
 
 // Service is the in-process L0 boundary (SPEC §1.3, §11.1).

@@ -152,6 +152,7 @@ func (a PolicyPackArchive) Delta(current domain.PolicyPackPayload) (*domain.Poli
 		return nil, nil
 	}
 	diff.TargetFields = recorded.TargetFields
+	diff.Reason = recorded.Reason
 	return &diff, nil
 }
 
@@ -178,6 +179,7 @@ func policyItemEqual(current, next any) bool {
 	case domain.VerifierScript:
 		nxt := next.(domain.VerifierScript)
 		cur.SourceProposalID, nxt.SourceProposalID = nil, nil
+		cur.AddedAt, nxt.AddedAt = time.Time{}, time.Time{}
 		return reflect.DeepEqual(cur, nxt)
 	case domain.AntiPattern:
 		nxt := next.(domain.AntiPattern)

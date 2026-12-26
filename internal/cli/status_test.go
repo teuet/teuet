@@ -20,10 +20,10 @@ func statusLedger(t *testing.T, lines ...domain.StatusLine) string {
 }
 
 func TestStatusMachineLimit(t *testing.T) {
-	nodes := []domain.NodeStatus{{ID: "alice", RunLimit: "memory (3 runs at once)"}}
+	nodes := []domain.NodeStatus{{ID: "alice", RunLimit: "memory (3 runs at once) · worker 4.00 GiB (recent process tree peaks)"}}
 	wait := domain.StatusLine{Group: domain.StatusWaiting, Why: "waiting", Detail: &domain.WaitDetail{Token: "limit:node/bob:2", Ref: "alice"}}
 	got := formatStatus([]domain.StatusLine{wait}, nil, testTime, false, &nodes)
-	if !strings.Contains(got, "alice  memory (3 runs at once)") || !strings.Contains(got, "limit 2 of node/bob reached (set by alice)") {
+	if !strings.Contains(got, "alice  memory (3 runs at once) · worker 4.00 GiB (recent process tree peaks)") || !strings.Contains(got, "limit 2 of node/bob reached (set by alice)") {
 		t.Fatal(got)
 	}
 }
@@ -60,6 +60,21 @@ func TestMergeWaitText(t *testing.T) {
 	line.WaitsFor, line.Detail = nil, &domain.WaitDetail{Token: "merge_busy::repo-1"}
 	if got := statusText(line, testTime); !strings.Contains(got, "waits for the preceding merge to finish") {
 		t.Error(got)
+	}
+}
+
+func TestHeldStackWaitText(t *testing.T) {
+	const reason = "waits for the stack led by lead-001 to finish"
+	since := testTime.Add(-16 * time.Minute)
+	detail := &domain.WaitDetail{Token: domain.HeldStackWait, Ref: "id-dossier-lead-001"}
+	line := domain.StatusLine{Group: domain.StatusWaiting, Why: "waiting", Detail: detail, Since: since}
+	home := statusLedger(t, line)
+	if got := runRenderCommand(t, home, "status", "--text"); !strings.Contains(got, reason+"  16m ago") {
+		t.Errorf("status omits the stack wait and its age:\n%s", got)
+	}
+	view := domain.DossierView{Wait: &domain.DossierWait{Detail: detail, Since: since}}
+	if got := formatDossierView(encodeDossier(view), testTime); !strings.Contains(got, reason+" since "+since.UTC().Format(time.RFC3339)) {
+		t.Errorf("show omits the stack wait and its start:\n%s", got)
 	}
 }
 

@@ -291,7 +291,7 @@ func recentProposalCount(proposals []domain.Proposal, now time.Time) int {
 	cutoff := now.Add(-proposalThrottleWindow)
 	count := 0
 	for _, p := range proposals {
-		if p.Diff.RuleID == nil && !p.CreatedAt.Before(cutoff) && !p.CreatedAt.After(now) {
+		if p.Diff.RuleID == nil && p.DecisionReason != domain.ManualVerifierImport && !p.CreatedAt.Before(cutoff) && !p.CreatedAt.After(now) {
 			count++
 		}
 	}

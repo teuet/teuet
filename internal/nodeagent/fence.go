@@ -309,11 +309,20 @@ func (g *localMergeGit) CommitMessage(ctx context.Context, repoRoot, oid string)
 	return merge.RunGit(ctx, repoRoot, "log", "-1", "--format=%B", oid)
 }
 
+func gitTree(ctx context.Context, repoRoot, ref string) (string, error) {
+	out, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}^{tree}")
+	return strings.TrimSpace(out), err
+}
+
 // VerifyTempRef checks tempRef holds a commit, then tests a delivery that was replayed onto
 // a moved tip (testCombined). A delivery that descends from the tip runs nothing.
 func (g *localMergeGit) VerifyTempRef(ctx context.Context, repoRoot, tempRef, tip string, candidate merge.Candidate) error {
-	if _, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", tempRef+"^{commit}"); err != nil {
+	tree, err := gitTree(ctx, repoRoot, tempRef)
+	if err != nil {
 		return err
+	}
+	if tree == candidate.VerifiedTree {
+		return nil
 	}
 	commit, err := g.candidateCommit(ctx, repoRoot, candidate)
 	if err != nil {
@@ -344,13 +353,18 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 	if err != nil {
 		return "", err
 	}
+	treeOID, err := resolveLocalRef(ctx, repoRoot, newOID+"^{tree}")
+	if err != nil {
+		return "", err
+	}
 	target, isShared := merge.SharedTargetFrom(ctx)
 	publishTo := ""
 	if isShared {
 		publishTo = domain.SharedGitPrefix + target.URL + "#" + target.Branch
 	}
 	req := kernelFenceRequest(ctx, token)
-	req.Publish = &kernel.MergeRefUpdate{RepoID: repoID, Root: repoRoot, OldOID: oldOID, NewOID: newOID, PublishTo: publishTo}
+	req.Publish = &kernel.MergeRefUpdate{RepoID: repoID, Root: repoRoot, OldOID: oldOID, NewOID: newOID, TreeOID: treeOID,
+		NotAppliedOID: merge.PublicationNotApplied(ctx), PublishTo: publishTo}
 	// L0 only authorizes the publish from ledger state and performs no Git work, so a
 	// dropped connection (e.g. a watcher restart) is idempotent to resubmit before
 	// anything is applied locally.
@@ -363,6 +377,9 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 		return "", err
 	}
 	if !res.Allowed {
+		if res.Reason == domain.SideEffectAuthorizationRequired && res.SideEffect.State == domain.SideEffectFenceRejected {
+			return "", merge.ErrAuthorizationRequired
+		}
 		if res.Reason == merge.ReasonStaleBase {
 			return "", fmt.Errorf("%w", merge.ErrStaleBase)
 		}

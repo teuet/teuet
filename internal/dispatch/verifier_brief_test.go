@@ -15,6 +15,7 @@ func TestVerifierBriefNamesBranches(t *testing.T) {
 	type brief struct {
 		RepoID   domain.ID            `json:"repo_id"`
 		BaseRef  string               `json:"base_ref"`
+		Replay   bool                 `json:"replay"`
 		BaseRefs map[domain.ID]string `json:"base_refs"`
 	}
 	manifest := hashHex("manifest")
@@ -39,14 +40,14 @@ func TestVerifierBriefNamesBranches(t *testing.T) {
 	}{
 		{"batch run", nil, domain.Run{Role: domain.RunVerifier, TriggerKind: domain.BatchSuiteKind(release)}.Classified(), brief{RepoID: "repo-2", BaseRef: "refs/heads/release"}},
 		{"several repositories", several, domain.Run{Role: domain.RunVerifier, DossierID: &id, IntentRev: 1}.Classified(),
-			brief{BaseRefs: map[domain.ID]string{"repo-1": "refs/heads/main", "repo-2": "refs/heads/release"}}},
+			brief{Replay: true, BaseRefs: map[domain.ID]string{"repo-1": "refs/heads/main", "repo-2": "refs/heads/release"}}},
 	} {
 		text, err := (&scheduler{}).renderLeaseBrief(t.Context(), tx, tc.d, tc.run, nil, nil, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		var got brief
-		if err := json.Unmarshal([]byte(text), &got); err != nil || got.RepoID != tc.want.RepoID || got.BaseRef != tc.want.BaseRef || !maps.Equal(got.BaseRefs, tc.want.BaseRefs) {
+		if err := json.Unmarshal([]byte(text), &got); err != nil || got.RepoID != tc.want.RepoID || got.BaseRef != tc.want.BaseRef || got.Replay != tc.want.Replay || !maps.Equal(got.BaseRefs, tc.want.BaseRefs) {
 			t.Fatalf("%s: brief = %s, %v", tc.name, text, err)
 		}
 	}

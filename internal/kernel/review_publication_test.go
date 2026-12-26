@@ -9,8 +9,11 @@ import (
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
 )
+
+const reviewDeliveryOID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 func reviewFixture(t *testing.T, tier domain.ComplexityTier, lines int) (*fleetFixture, domain.Dossier, domain.Artifact) {
 	ff := newFleetFixture(t)
@@ -27,7 +30,7 @@ func reviewFixture(t *testing.T, tier domain.ComplexityTier, lines int) (*fleetF
 	d := unwrap(ff.svc.CreateDossier(t.Context(), owner, draft))(t)
 	check(t, ff.svc.Sweep(t.Context()))
 	worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
-	commit := artifact(domain.ArtifactCommit, "synthetic delivery")
+	commit := unwrap(plugin.PutCommit(t.TempDir(), reviewDeliveryOID))(t)
 	req := receipt(*worker.Run, commit)
 	req.ChangedPaths = []string{"pkg/example.go"}
 	if lines > 0 {
@@ -305,14 +308,14 @@ func TestApprovedAndExemptDeliveryPublication(t *testing.T) {
 			}
 			completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
 			merge := pullReviewFixtureRole(t, ff, domain.RunMerge)
-			req := reviewPublicationRequest(d, merge, commit.SHA256)
+			req := reviewPublicationRequest(d, merge, domain.Hash(reviewDeliveryOID))
 			permit := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, req))(t)
 			if !permit.Allowed {
 				t.Fatalf("publication blocked: %s", permit.Reason)
 			}
 			unwrap(ff.svc.RecordSideEffect(t.Context(), ff.nodeAct, RecordSideEffectRequest{
 				OpID: req.OpID, RunID: req.RunID, LeaseEpoch: req.LeaseEpoch, LeaseNonce: req.LeaseNonce,
-				State: domain.SideEffectCommitted, ResultRef: string(commit.SHA256),
+				State: domain.SideEffectCommitted, ResultRef: reviewDeliveryOID,
 			}))(t)
 			unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, RunReceipt{
 				RunID: req.RunID, LeaseEpoch: req.LeaseEpoch, Outcome: domain.RunSucceeded,

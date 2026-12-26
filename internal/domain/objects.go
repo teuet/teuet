@@ -74,8 +74,8 @@ type Run struct {
 	LeaseEpoch     int64      `json:"lease_epoch"`
 	LeaseNonceHash Hash       `json:"-"`
 	LeaseExpiresAt *time.Time `json:"lease_expires_at,omitempty"`
-	// LastEventAt starts at lease grant and advances with runtime events or verifier
-	// command output reported by the node. It is normalized to the kernel clock
+	// LastEventAt starts at lease grant and advances with runtime events, verifier
+	// output, or worker process CPU activity. It is normalized to the kernel clock
 	// and feeds the silence and loop detectors (SPEC §5.1, §8.3).
 	LastEventAt          *time.Time           `json:"last_event_at,omitempty"`
 	SessionID            string               `json:"session_id,omitempty"`
@@ -240,7 +240,16 @@ type ProbeResult struct {
 	RecordedAt       time.Time          `json:"recorded_at"`
 	DurationMs       *int64             `json:"duration_ms,omitempty"`
 	PackageDurations map[string]int64   `json:"package_durations,omitempty"`
+	ScopedTimeout    *ScopedTimeout     `json:"scoped_timeout,omitempty"`
 }
+
+// ScopedTimeout records a scoped Go check whose only failure was the test deadline.
+type ScopedTimeout struct {
+	Tests []string `json:"tests,omitempty"`
+}
+
+const ReasonScopedTimeout = "scoped_go_timeout"
+const ReasonScopedHang = "scoped_go_likely_hang"
 
 // Decision is a verdict's judgment (SPEC §2.4).
 type Decision string

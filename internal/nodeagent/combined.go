@@ -16,16 +16,22 @@ type combinedCacheKey struct{}
 
 type combinedCache struct {
 	has    func(ctx context.Context, repoRoot, ref string, check domain.Check) bool
+	env    func(check domain.Check) []string
 	record func(ctx context.Context, dir string, check domain.Check, result plugin.RunCommandResult)
+}
+
+func (cache combinedCache) commandEnv(check domain.Check) []string {
+	if cache.env != nil {
+		return cache.env(check)
+	}
+	return plugin.MergeEnv(verifierEnv(), map[string]string{"TEUET_CHECK_ID": string(check.ID)})
 }
 
 // testCombined tests a delivery replayed onto a tip that moved past its base (SPEC §4.9): with
 // the command checks of the item, and with go test in a Go module when the item declares the
 // scoped check or has no other. A repository with neither is not tested, and the landing says so.
 func testCombined(ctx context.Context, repoRoot, tempRef, tip, commit string, checks []domain.Check) error {
-	commands := slices.DeleteFunc(slices.Clone(checks), func(check domain.Check) bool {
-		return check.ID == domain.ScopedCheckID && check.Spec == domain.ScopedCheckSpec
-	})
+	commands := slices.DeleteFunc(slices.Clone(checks), isScopedCheck)
 	if len(commands) > 0 {
 		err := testChecks(ctx, repoRoot, tempRef, tip, commands)
 		if err != nil || len(commands) == len(checks) {
@@ -45,29 +51,30 @@ func testCombined(ctx context.Context, repoRoot, tempRef, tip, commit string, ch
 // tip rejects the delivery, with *merge.CombinedFailure.
 func testChecks(ctx context.Context, repoRoot, tempRef, tip string, checks []domain.Check) error {
 	cache, _ := ctx.Value(combinedCacheKey{}).(combinedCache)
-	run := func(oid string, check domain.Check, record bool) (code int, err error) {
+	run := func(oid string, check domain.Check) (code int, err error) {
+		if cache.has != nil && cache.has(ctx, repoRoot, oid, check) {
+			return 0, nil
+		}
 		scratch, remove, err := scratchWorktree(ctx, repoRoot, oid)
 		if err != nil {
 			return 0, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
 		}
 		defer func() { _ = remove() }()
-		res, err := plugin.RunShellCommand(ctx, scratch, verifierEnv(), 0, check.Spec)
+		env := cache.commandEnv(check)
+		res, err := plugin.RunShellCommand(ctx, scratch, env, 0, check.Spec)
 		if errors.Is(err, plugin.ErrShellUnsupported) {
 			return 0, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
 		}
-		if ctx.Err() == nil && res.ExitCode == 0 && record && cache.record != nil {
+		if ctx.Err() == nil && res.ExitCode == 0 && cache.record != nil {
 			cache.record(ctx, scratch, check, res)
 		}
 		return res.ExitCode, ctx.Err()
 	}
 	var failures []string
 	for _, check := range checks {
-		if cache.has != nil && cache.has(ctx, repoRoot, tempRef, check) {
-			continue
-		}
-		code, err := run(tempRef, check, true)
+		code, err := run(tempRef, check)
 		if err == nil && code != 0 {
-			code, err = run(tempRef, check, true)
+			code, err = run(tempRef, check)
 		}
 		if err != nil {
 			return err
@@ -78,7 +85,7 @@ func testChecks(ctx context.Context, repoRoot, tempRef, tip string, checks []dom
 		if code == 0 {
 			continue
 		}
-		if code, err = run(tip, check, false); err != nil {
+		if code, err = run(tip, check); err != nil {
 			return err
 		}
 		if code == 0 {
@@ -96,7 +103,7 @@ func testChecks(ctx context.Context, repoRoot, tempRef, tip string, checks []dom
 // share no package cannot fail together through a test. A failure is judged like a scoped
 // verifier run (plugin.JudgeScoped): only a package that fails twice here in the same test,
 // or without naming one, and passes on the tip rejects the delivery, with
-// *merge.CombinedFailure. A delivery or tip without Go changes runs nothing.
+// *merge.CombinedFailure. A delivery without Go changes or a tip with only documentation changes runs nothing.
 func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, declared bool) error {
 	base, err := merge.RunGit(ctx, repoRoot, "merge-base", tip, commit)
 	if err != nil {
@@ -111,7 +118,7 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 	if err != nil {
 		return fmt.Errorf("%w: read main diff: %w", merge.ErrEnvironment, err)
 	}
-	if !hasGoFile(delivery) || !hasGoFile(moved) {
+	if !hasGoFile(delivery) || documentationOnly(moved) {
 		return nil
 	}
 	scratch, remove, err := scratchWorktree(ctx, repoRoot, tempRef)
@@ -124,11 +131,10 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 	if err != nil {
 		return fmt.Errorf("%w: delivery packages: %w", merge.ErrEnvironment, err)
 	}
-	movedPkgs, err := ScopedTestPackages(ctx, scratch, moved)
+	common, err := overlappingPackages(ctx, scratch, deliveryPkgs, moved)
 	if err != nil {
 		return fmt.Errorf("%w: main packages: %w", merge.ErrEnvironment, err)
 	}
-	common := slices.DeleteFunc(slices.Clone(deliveryPkgs), func(p string) bool { return !slices.Contains(movedPkgs, p) })
 	if len(common) == 0 {
 		return nil
 	}
@@ -143,19 +149,21 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 		if err != nil {
 			return fmt.Errorf("%w: read diff since tested tip: %w", merge.ErrEnvironment, err)
 		}
-		sincePkgs, err := ScopedTestPackages(ctx, scratch, since)
+		overlap, err := overlappingPackages(ctx, scratch, common, since)
 		if err != nil {
 			return fmt.Errorf("%w: packages since tested tip: %w", merge.ErrEnvironment, err)
 		}
-		if !slices.ContainsFunc(common, func(p string) bool { return slices.Contains(sincePkgs, p) }) {
+		if len(overlap) == 0 {
 			tested.Tip = tip
 			return nil
 		}
 	}
 
 	spec := "go test -count=1 " + strings.Join(deliveryPkgs, " ")
-	env := verifierEnv()
-	res, err := plugin.RunShellCommand(ctx, scratch, env, 0, spec)
+	check := domain.Check{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Spec: spec}
+	cache, _ := ctx.Value(combinedCacheKey{}).(combinedCache)
+	env := cache.commandEnv(check)
+	res, err := plugin.RunScopedGoTest(ctx, scratch, env, spec, nil)
 	if errors.Is(err, plugin.ErrShellUnsupported) {
 		return fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
 	}
@@ -163,11 +171,14 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 		return ctx.Err()
 	}
 	if res.ExitCode == 0 && err == nil {
-		if cache, ok := ctx.Value(combinedCacheKey{}).(combinedCache); declared && ok && cache.record != nil {
-			cache.record(ctx, scratch, domain.Check{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Spec: spec}, res)
+		if declared && cache.record != nil {
+			cache.record(ctx, scratch, check, res)
 		}
 		tested.Tip = tip
 		return nil
+	}
+	if timeout := plugin.ScopedGoTimeout(res); timeout != nil {
+		return &merge.CombinedTimeout{Tip: tip, Timeout: *timeout}
 	}
 	regressions, runnable := plugin.JudgeScoped(ctx, scratch, tip, spec, env, res)
 	if ctx.Err() != nil {
@@ -200,4 +211,26 @@ func verifierEnv() []string {
 
 func hasGoFile(files []string) bool {
 	return slices.ContainsFunc(files, func(f string) bool { return strings.HasSuffix(f, ".go") })
+}
+
+func isScopedCheck(check domain.Check) bool {
+	return check.ID == domain.ScopedCheckID && check.Spec == domain.ScopedCheckSpec
+}
+
+func documentationOnly(paths []string) bool {
+	return !slices.ContainsFunc(paths, func(path string) bool { return !domain.IsDocFile(path) })
+}
+
+// overlappingPackages uses the same reverse dependencies as the scoped verifier.
+// Changes besides Go and documentation files may affect any package.
+func overlappingPackages(ctx context.Context, dir string, scope, paths []string) ([]string, error) {
+	paths = slices.DeleteFunc(slices.Clone(paths), domain.IsDocFile)
+	if slices.ContainsFunc(paths, func(path string) bool { return !strings.HasSuffix(path, ".go") }) {
+		return scope, nil
+	}
+	if len(paths) == 0 || len(scope) == 0 {
+		return nil, nil
+	}
+	packages, err := ScopedTestPackages(ctx, dir, paths)
+	return slices.DeleteFunc(slices.Clone(scope), func(pkg string) bool { return !slices.Contains(packages, pkg) }), err
 }

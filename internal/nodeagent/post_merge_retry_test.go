@@ -15,12 +15,9 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 )
 
-// TestPostMergeRetryRunsOnMainHead covers a repeated post-merge check: it runs on the head of
-// main, names that commit on its receipt, and is inconclusive when the merged commit is not in
-// main. A fail_on_base check runs its plain command there, without a base.
-func TestPostMergeRetryRunsOnMainHead(t *testing.T) {
+func TestPostMergeRetryRunsOnTargetHead(t *testing.T) {
 	ctx := context.Background()
-	repo, _ := initTestRepo(t)
+	repo, base := initTestRepo(t)
 	git := func(args ...string) string {
 		t.Helper()
 		out, err := merge.RunGit(ctx, repo, args...)
@@ -38,32 +35,35 @@ func TestPostMergeRetryRunsOnMainHead(t *testing.T) {
 		git("commit", "-m", msg)
 		return git("rev-parse", "HEAD")
 	}
-	// The merged commit lacks repaired.txt; a later commit on main adds it.
+	// The merged commit lacks repaired.txt, and the first update does not fix it.
 	merged := commit("merged.txt", "merged")
-	head := commit("repaired.txt", "repair")
-	git("checkout", "-q", "-b", "side", "HEAD~2")
-	aside := commit("aside.txt", "aside")
+	broken := commit("later.txt", "later")
+	repaired := commit("repaired.txt", "repair")
+	git("checkout", "-q", "-b", "side", base)
+	rewritten := commit("repaired.txt", "unrelated repair")
 	git("checkout", "-q", "main")
+	const branch = "refs/heads/target"
+	cas := t.TempDir()
 
 	checks := []domain.Check{
 		{ID: "plain", Kind: domain.CheckProbe, Required: true, Spec: "test -f repaired.txt"},
 		{ID: "fob", Kind: domain.CheckProbe, Required: true, Spec: "test -f repaired.txt", FailOnBase: true},
 	}
-	run := func(t *testing.T, mergedOID string, mainHead bool) kernel.RunReceipt {
+	run := func(t *testing.T, mergedOID string, sharedTargets map[domain.ID]string) kernel.RunReceipt {
 		t.Helper()
 		brief, err := json.Marshal(verifyBriefPayload{
 			DeliverySHA256: domain.Hash(strings.Repeat("d", 64)), RepoID: "repo-1", Checks: checks,
-			Published: map[domain.ID]string{"repo-1": mergedOID}, MainHead: mainHead,
+			Published: map[domain.ID]string{"repo-1": mergedOID}, MainHead: true, BaseRef: branch,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
-			Leased: true,
-			Run:    &domain.Run{ID: "run-1", DossierID: ptr(domain.ID("item-1")), Role: domain.RunVerifier, LeaseEpoch: 1},
-			Brief:  string(brief),
+			Leased:        true,
+			Run:           &domain.Run{ID: "run-1", DossierID: ptr(domain.ID("item-1")), Role: domain.RunVerifier, LeaseEpoch: 1},
+			Brief:         string(brief),
+			SharedTargets: sharedTargets,
 		}}}
-		cas := t.TempDir()
 		ag := New(Config{NodeID: "node-1", CASRoot: cas, RepoRoots: map[domain.ID]string{"repo-1": repo}},
 			client, nil, nil, nil, plugin.NewCommandVerifier(cas), fixedClock{time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)})
 		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
@@ -75,29 +75,41 @@ func TestPostMergeRetryRunsOnMainHead(t *testing.T) {
 		return client.receipts[0]
 	}
 
-	t.Run("passes on main and names its head", func(t *testing.T) {
-		got := run(t, merged, true)
-		if len(got.Probes) != len(checks) {
-			t.Fatalf("probes = %+v", got.Probes)
-		}
-		for _, p := range got.Probes {
-			if p.Result != domain.VerificationPass || p.TestedCommit != head {
-				t.Fatalf("probe %s = %s on %q, want pass on %s", p.CheckID, p.Result, p.TestedCommit, head)
+	for _, tc := range []struct {
+		name, head, tested string
+		merged             string
+		result             domain.VerificationResult
+		shared             bool
+	}{
+		{"still broken", broken, broken, merged, domain.VerificationFail, false},
+		{"branch repaired", repaired, repaired, merged, domain.VerificationPass, false},
+		{"rewritten branch", rewritten, merged, merged, domain.VerificationFail, false},
+		{"rewritten shared branch", rewritten, merged, merged, domain.VerificationFail, true},
+		{"unknown merge", repaired, "", "", domain.VerificationInconclusive, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sharedTargets map[domain.ID]string
+			if tc.shared {
+				git("update-ref", branch, repaired)
+				sharedTargets = map[domain.ID]string{"repo-1": "git=" + repo + "#side"}
+			} else {
+				git("update-ref", branch, tc.head)
 			}
-		}
-	})
-	t.Run("a merged commit outside main is inconclusive", func(t *testing.T) {
-		for _, p := range run(t, aside, true).Probes {
-			if p.Result != domain.VerificationInconclusive || p.TestedCommit != "" {
-				t.Fatalf("probe %s = %s on %q, want inconclusive without a commit", p.CheckID, p.Result, p.TestedCommit)
+			got := run(t, tc.merged, sharedTargets)
+			if len(got.Probes) != len(checks) {
+				t.Fatalf("probes = %+v", got.Probes)
 			}
-		}
-	})
-	t.Run("an unknown merged commit is inconclusive", func(t *testing.T) {
-		for _, p := range run(t, "", true).Probes {
-			if p.Result != domain.VerificationInconclusive {
-				t.Fatalf("probe %s = %s, want inconclusive", p.CheckID, p.Result)
+			for _, p := range got.Probes {
+				if p.Result != tc.result || p.TestedCommit != tc.tested || p.ReusedFrom != "" {
+					t.Fatalf("probe %s = %s on %q (reused %q), want %s on %q", p.CheckID, p.Result, p.TestedCommit, p.ReusedFrom, tc.result, tc.tested)
+				}
+				if tc.tested != "" {
+					want := domain.ProbeMerge{Commit: tc.merged, BranchHead: tc.head}
+					if p.Merge == nil || *p.Merge != want {
+						t.Fatalf("merge evidence = %+v, want %+v", p.Merge, want)
+					}
+				}
 			}
-		}
-	})
+		})
+	}
 }

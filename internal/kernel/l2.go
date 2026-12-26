@@ -88,7 +88,8 @@ func (c command) applyL2Action(d domain.Dossier, dec domain.CoordinatorDecision)
 	case domain.CoordRoute:
 		return c.routeForL2(d, dec)
 	case domain.CoordOrder:
-		return c.setDependencies(d.ID, d.Rev, domain.Order{After: dec.After, AtMerge: dec.AtMerge, Setting: domain.Setting{Reason: dec.Brief}})
+		result, err := c.setDependencies(d.ID, d.Rev, domain.Order{After: dec.After, AtMerge: dec.AtMerge, Setting: domain.Setting{Reason: dec.Brief}})
+		return result.Dossier, err
 	case domain.CoordLimit:
 		if dec.Limit == nil {
 			return d, invalid("the decision names no limit")

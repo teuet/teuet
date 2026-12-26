@@ -3,14 +3,19 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -98,38 +103,88 @@ func (f *batchFixture) runBatches() []string {
 	return slices.Sorted(slices.Values(strings.Fields(string(raw))))
 }
 
+func (f *batchFixture) start(roots map[domain.ID]string, scripts ...domain.VerifierScript) {
+	t := f.t
+	t.Helper()
+	f.setCap(1000)
+	node := f.registerNode("node-both", slices.Sorted(maps.Keys(roots)))
+	cas := filepath.Join(filepath.Dir(f.path), "cas")
+	f.agent = nodeagent.New(nodeagent.Config{NodeID: node.ID, CASRoot: cas, RepoRoots: roots},
+		kernelClient{f: f.fleet, node: nodePrincipal(node.ID)}, nil,
+		nodeagent.NewGitWorktreeManager(t.TempDir()), merge.Runner(nil), plugin.NewCommandVerifier(cas), f.clock)
+	if len(scripts) > 0 {
+		pack, err := json.Marshal(domain.PolicyPackPayload{VerifierScripts: scripts})
+		check(t, err)
+		f.sweep()
+		check(t, f.db.Update(t.Context(), func(tx store.Tx) error {
+			return tx.InsertGenomeVersion(t.Context(), domain.GenomeVersion{Track: domain.TrackPolicyPack, Version: 100, Label: "with-suite", SHA256: domain.SHA256Hex(pack),
+				PayloadJSON: string(pack), DiffJSON: "{}", Active: true, CreatedBy: owner, CreatedAt: f.clock.at}, domain.AuditRow{EventID: f.ids.NewID(),
+				Kind: domain.EventPolicyPromoted, EntityKind: domain.EntityGenome, EntityID: "with-suite", Actor: owner, At: f.clock.at})
+		}))
+	}
+	f.restart()
+}
+
 func TestBatchSuiteOfTwoRepositoriesOnOneNode(t *testing.T) {
 	t.Parallel()
 	f := &batchFixture{fleet: newFleet(t), heads: filepath.Join(t.TempDir(), "heads")}
-	f.setCap(1000)
 	a, b := newGitRepo(t), newGitRepo(t)
 	a.commit("alice base")
 	b.commit("bob base")
 	repoA, repoB := f.registerRepo(a), f.registerRepo(b)
-	node := f.registerNode("node-both", []domain.ID{repoA.ID, repoB.ID})
+	f.start(map[domain.ID]string{repoA.ID: a.root, repoB.ID: b.root})
 	f.registerNode("node-other", []domain.ID{"repo-other"})
-	cas := filepath.Join(filepath.Dir(f.path), "cas")
-	f.agent = nodeagent.New(nodeagent.Config{NodeID: node.ID, CASRoot: cas,
-		RepoRoots: map[domain.ID]string{repoA.ID: a.root, repoB.ID: b.root},
-	}, kernelClient{f: f.fleet, node: nodePrincipal(node.ID)}, nil,
-		nodeagent.NewGitWorktreeManager(t.TempDir()), merge.Runner(nil), plugin.NewCommandVerifier(cas), f.clock)
-	pack, err := json.Marshal(domain.PolicyPackPayload{VerifierScripts: []domain.VerifierScript{{
-		ID: "full-suite", Name: "full suite", Spec: "git rev-parse HEAD >> " + f.heads + " && test ! -f broken.txt",
-	}}})
-	check(t, err)
-	f.sweep() // creates the first genome versions
-	check(t, f.db.Update(t.Context(), func(tx store.Tx) error {
-		return tx.InsertGenomeVersion(t.Context(), domain.GenomeVersion{Track: domain.TrackPolicyPack, Version: 100, Label: "with-suite", SHA256: domain.SHA256Hex(pack),
-			PayloadJSON: string(pack), DiffJSON: "{}", Active: true, CreatedBy: owner, CreatedAt: f.clock.at}, domain.AuditRow{EventID: f.ids.NewID(),
-			Kind: domain.EventPolicyPromoted, EntityKind: domain.EntityGenome, EntityID: "with-suite", Actor: owner, At: f.clock.at})
-	}))
-	f.restart()
 
 	_, headA := f.land(a, repoA, "one.txt")
 	f.sweep()
-	equal(t, "batch runs right after the merge", len(f.batches()), 0)
-	f.restart()
 	f.advance(15 * time.Minute)
+	f.sweep()
+	equal(t, "batch runs before installing a suite", len(f.batches()), 0)
+
+	const token = "fixture-batch-token"
+	issueTeamToken(t, f.l0, owner, owner.ID, token, domain.TokenScope{})
+	server := teamServer(t, api.Config{Service: f.l0, Clock: f.clock})
+	bin, err := buildTeuet()
+	check(t, err)
+	dir := t.TempDir()
+	tokenPath, archivePath := filepath.Join(dir, "operator.token"), filepath.Join(dir, "policy.json")
+	check(t, os.WriteFile(tokenPath, []byte(token+"\n"), 0o600))
+	runCLI := func(args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), bin, append([]string{"--server", server.URL, "--token-file", tokenPath, "--json", "genome"}, args...)...)
+		cmd.Dir = a.root
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("genome %v: %v\n%s", args, err, out)
+		}
+		return out
+	}
+	runCLI("export", "--track", "policy_pack", "--out", archivePath)
+	raw, err := os.ReadFile(archivePath)
+	check(t, err)
+	archive, err := genome.DecodePolicyPackArchive(raw)
+	check(t, err)
+	var pack domain.PolicyPackPayload
+	check(t, json.Unmarshal(archive.Content, &pack))
+	pack.VerifierScripts = []domain.VerifierScript{{
+		ID: "full-suite", Name: "full suite", Spec: "git rev-parse HEAD >> " + f.heads + " && test ! -f broken.txt",
+	}}
+	archive.Content, err = json.Marshal(pack)
+	check(t, err)
+	archive.SHA256 = domain.SHA256Hex(archive.Content)
+	archive.Diff = json.RawMessage(`{"reason":"Run the full suite after merges"}`)
+	raw, err = json.Marshal(archive)
+	check(t, err)
+	check(t, os.WriteFile(archivePath, raw, 0o600))
+	var proposal domain.Proposal
+	check(t, json.Unmarshal(runCLI("import", archivePath), &proposal))
+	equal(t, "verifier-only import takes effect", proposal.State, domain.ProposalPromoted)
+	equal(t, "recorded reason", proposal.Diff.Reason, "Run the full suite after merges")
+	equal(t, "recorded caller", proposal.CreatedBy, owner)
+	equal(t, "recorded time", proposal.CreatedAt, f.clock.at)
+	equal(t, "no expiry", proposal.ExpiresAt.IsZero(), true)
+	equal(t, "no evidence", len(proposal.NamedFailures), 0)
+
 	f.sweep()
 	f.restart()
 	f.sweep()
@@ -154,7 +209,7 @@ func TestBatchSuiteOfTwoRepositoriesOnOneNode(t *testing.T) {
 	if got := f.batches(); !slices.Equal(got, want) {
 		t.Fatalf("batch runs after merges in both = %v, want %v", got, want)
 	}
-	heads := []string{headA, headB}
+	heads := []string{headA, headB, headB}
 	slices.Sort(heads)
 	if got := f.runBatches(); !slices.Equal(got, heads) {
 		t.Fatalf("suite ran on %v, want %v", got, heads)
@@ -164,7 +219,7 @@ func TestBatchSuiteOfTwoRepositoriesOnOneNode(t *testing.T) {
 	f.sweep()
 	equal(t, "batch runs without a new merge", len(f.batches()), 3)
 	red := "batch suite is red on checkout (" + string(repoB.ID) + ") refs/heads/main at " + headB[:12] +
-		": full-suite failed; merges since its last green run: " + itemB.Handle.Handle + " (" + headB[:12] + ")"
+		": full-suite failed; merges since its last green run: " + itemB.Handle.Handle + " (" + headB[:12] + "). full-suite: no merge identified because there is no recorded green commit"
 	if !slices.Equal(f.told, []string{red}) {
 		t.Fatalf("notifier got %q, want %q", f.told, red)
 	}
@@ -174,8 +229,162 @@ func TestBatchSuiteOfTwoRepositoriesOnOneNode(t *testing.T) {
 	f.advance(15 * time.Minute)
 	f.sweep()
 	f.runBatches()
-	if last := f.told[len(f.told)-1]; len(f.told) != 2 || !strings.HasSuffix(last, "green run: "+itemA2.Handle.Handle+" ("+headA2[:12]+")") ||
+	if last := f.told[len(f.told)-1]; len(f.told) != 2 || !strings.Contains(last, "green run: "+itemA2.Handle.Handle+" ("+headA2[:12]+"). full-suite failed at "+itemA2.Handle.Handle+" ("+headA2+")") ||
 		strings.Contains(last, itemA.Handle.Handle+" ") {
 		t.Fatalf("notifier got %q", f.told)
 	}
+}
+
+func TestBatchSuiteTracesFiveMerges(t *testing.T) {
+	t.Parallel()
+	f := &batchFixture{fleet: newFleet(t), heads: filepath.Join(t.TempDir(), "heads")}
+	g := newGitRepo(t)
+	g.commit("initial")
+	repo := f.registerRepo(g)
+	flaky := filepath.Join(t.TempDir(), "flake")
+	armed := filepath.Join(t.TempDir(), "armed")
+	script := func(id, spec string) domain.VerifierScript {
+		return domain.VerifierScript{ID: domain.ID(id), Name: id, Spec: fmt.Sprintf("echo %s >> %q && git rev-parse HEAD >> %q && %s", id, f.heads, f.heads, spec)}
+	}
+	f.start(map[domain.ID]string{repo.ID: g.root},
+		script("regression", "test ! -f broken.txt"),
+		script("second-regression", "test ! -e ./broken.txt"),
+		script("flaky", fmt.Sprintf("if test -f %[1]q; then rm %[1]q; exit 1; fi", flaky)),
+		script("already-red", fmt.Sprintf("test ! -f %q", armed)),
+		script("unavailable", "if test -f broken.txt; then exit 127; fi"),
+		script("healthy", "true"),
+	)
+	_, baseline := f.land(g, repo, "baseline.txt")
+	f.advance(15 * time.Minute)
+	f.sweep()
+	f.runBatches()
+	equal(t, "green batch notifications", len(f.told), 0)
+	f.restart()
+
+	var items []domain.Dossier
+	var commits []string
+	for _, file := range []string{"one.txt", "two.txt", "broken.txt", "four.txt", "five.txt"} {
+		f.advance(time.Minute)
+		item, commit := f.land(g, repo, file)
+		items, commits = append(items, item), append(commits, commit)
+		if file == "one.txt" {
+			g.commit("unrecorded branch commit")
+		}
+	}
+	check(t, os.WriteFile(flaky, nil, 0o600))
+	check(t, os.WriteFile(armed, nil, 0o600))
+	f.sweep()
+	var cursor int64
+	f.view(func(r store.Reader) error {
+		var err error
+		cursor, err = r.LatestCursor(t.Context())
+		return err
+	})
+	f.runBatches()
+
+	raw, err := os.ReadFile(f.heads)
+	check(t, err)
+	log := strings.Fields(string(raw))
+	runs := map[string][]string{}
+	for i := 0; i < len(log); i += 2 {
+		runs[log[i]] = append(runs[log[i]], log[i+1])
+	}
+	head, culprit, parent := commits[4], commits[2], commits[1]
+	// Between green and red the midpoint is merge two, then merge three. The
+	// node confirms merge three again and reruns its parent after the search.
+	wantRuns := []string{head, head, baseline, parent, culprit, culprit, parent}
+	for _, id := range []string{"regression", "second-regression", "flaky", "already-red", "unavailable", "healthy"} {
+		want := wantRuns
+		switch id {
+		case "flaky":
+			want = []string{head, head}
+		case "already-red":
+			want = []string{head, head, baseline}
+		case "unavailable", "healthy":
+			want = []string{head}
+		}
+		if !slices.Equal(runs[id], want) {
+			t.Errorf("%s ran on %v, want %v", id, runs[id], want)
+		}
+	}
+	if len(f.told) != 1 {
+		t.Fatalf("batch notices = %q, want one", f.told)
+	}
+	for _, want := range []string{
+		"regression failed at " + items[2].Handle.Handle + " (" + culprit + ")",
+		"second-regression failed at " + items[2].Handle.Handle + " (" + culprit + ")",
+		"flaky: no merge identified because the check passed on a retry",
+		"already-red: no merge identified because the check also fails on the last green commit",
+		"unavailable: no merge identified because the check could not run",
+	} {
+		if !strings.Contains(f.told[0], want) {
+			t.Errorf("notice = %q, missing %q", f.told[0], want)
+		}
+	}
+
+	waitCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	wait, err := f.l0.WaitInbox(waitCtx, owner, kernel.WaitInboxRequest{Cursor: cursor})
+	check(t, err)
+	if len(wait.Notices) != 1 || wait.Notices[0].DossierID != items[2].ID ||
+		!strings.Contains(wait.Notices[0].Text, "second-regression") || !strings.Contains(wait.Notices[0].Text, culprit) {
+		t.Fatalf("owner news = %+v, want both checks in one notice linked to %s", wait.Notices, items[2].ID)
+	}
+
+	f.view(func(r store.Reader) error {
+		rows, err := r.Audit(t.Context(), store.AuditFilter{Kinds: []domain.EventKind{domain.EventRunCompleted}})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			for _, change := range row.Detail.Changes {
+				if change.Field != "batch_failures" {
+					continue
+				}
+				var recorded []struct {
+					CheckID   domain.ID `json:"check_id"`
+					DossierID domain.ID `json:"dossier_id"`
+					Culprit   string    `json:"culprit"`
+					Trials    []struct {
+						Commit   string
+						Result   domain.VerificationResult
+						Evidence domain.Hash
+					}
+				}
+				check(t, json.Unmarshal(change.After, &recorded))
+				equal(t, "failed checks recorded", len(recorded), 5)
+				for _, diagnosis := range recorded {
+					switch diagnosis.CheckID {
+					case "regression", "second-regression":
+						equal(t, "culprit commit", diagnosis.Culprit, culprit)
+						equal(t, "culprit item", diagnosis.DossierID, items[2].ID)
+						trials := diagnosis.Trials
+						if len(trials) != len(wantRuns)-1 ||
+							trials[len(trials)-3].Commit != culprit || trials[len(trials)-3].Result != domain.VerificationFail ||
+							trials[len(trials)-2].Commit != culprit || trials[len(trials)-2].Result != domain.VerificationFail ||
+							trials[len(trials)-1].Commit != parent || trials[len(trials)-1].Result != domain.VerificationPass {
+							t.Fatalf("unexpected evidence for %s: %+v", diagnosis.CheckID, trials)
+						}
+						for _, trial := range trials {
+							if _, err := r.Artifact(t.Context(), trial.Evidence); err != nil {
+								return err
+							}
+						}
+					default:
+						equal(t, "no culprit commit", diagnosis.Culprit, "")
+						equal(t, "no culprit item", diagnosis.DossierID, "")
+					}
+				}
+				return nil
+			}
+		}
+		t.Fatal("missing batch failure evidence")
+		return nil
+	})
+	for _, item := range items {
+		got := f.dossier(item.ID)
+		equal(t, "item state", got.State, item.State)
+		equal(t, "intent revision", got.Intent.Rev, item.Intent.Rev)
+	}
+	equal(t, "main tip", g.run("rev-parse", "refs/heads/main"), head)
 }

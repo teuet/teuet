@@ -16,10 +16,11 @@ func TestRunLimitFollowsTheWorkerHeartbeat(t *testing.T) {
 		equal(t, "limit in Now", (*unwrap(ff.svc.Now(t.Context(), owner.ID))(t).Nodes.Value)[0].RunLimit, want)
 		equal(t, "limit in Team", unwrap(ff.svc.TeamView(t.Context(), TeamFilter{}))(t).Nodes[0].RunLimit, want)
 	}
-	worker := HeartbeatRequest{Instance: "worker", Runtimes: []string{"alpha"}, Capacity: &domain.NodeCapacity{Reason: "given limit (1 runs at once)"}}
-	beat(worker, worker.Capacity.Reason)
+	worker := HeartbeatRequest{Instance: "worker", Runtimes: []string{"alpha"}, Capacity: &domain.NodeCapacity{Reason: "given limit (1 runs at once)", Memory: "worker 4.00 GiB (recent process tree peaks)"}}
+	want := worker.Capacity.Reason + " · " + worker.Capacity.Memory
+	beat(worker, want)
 	host := "alpha"
-	beat(HeartbeatRequest{Instance: "host", HostRuntime: &host}, worker.Capacity.Reason)
+	beat(HeartbeatRequest{Instance: "host", HostRuntime: &host}, want)
 	worker.Capacity, worker.Draining = nil, true
 	beat(worker, "")
 }

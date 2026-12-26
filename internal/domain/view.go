@@ -235,6 +235,22 @@ type IntentRevision struct {
 	ChangedAt  time.Time `json:"changed_at"`
 }
 
+type HeldMergeSummary struct {
+	LandedTree     string   `json:"landed_tree,omitempty"`
+	SkippedCommits []string `json:"skipped_commits,omitempty"`
+	ReuseReason    string   `json:"reuse_reason,omitempty"`
+	TargetRef      string   `json:"target_ref,omitempty"`
+	BaseOID        string   `json:"base_oid,omitempty"`
+	MovedTo        string   `json:"moved_to,omitempty"`
+	RunID          ID       `json:"run_id"`
+	Members        []ID     `json:"members"`
+	Tree           string   `json:"tree,omitempty"`
+	Failed         []ID     `json:"failed,omitempty"`
+	Conflicts      []ID     `json:"conflicts,omitempty"`
+	FailedChecks   []ID     `json:"failed_checks,omitempty"`
+	BrokenOnBase   []string `json:"broken_on_base,omitempty"`
+}
+
 // DossierView is the L0-computed drill-down read model for a single dossier (SPEC §1.3 K4, §14.1–§14.2).
 type DossierView struct {
 	Comments        []JudgedComment `json:"comments,omitempty"`
@@ -268,12 +284,16 @@ type DossierView struct {
 	ArtifactLinks []ArtifactLink `json:"artifact_links"`
 	ProbeResults  []ProbeResult  `json:"probe_results"`
 	CurrentProbes []ProbeResult  `json:"current_probes"`
-	// ProbeCommits names the commit a probe result ran on when that was not the merged commit.
-	ProbeCommits map[ID]string    `json:"probe_commits,omitempty"`
-	Verdicts     []Verdict        `json:"verdicts"`
-	SideEffects  []SideEffect     `json:"side_effects"`
-	Decisions    []EffectDecision `json:"decisions"`
-	Asks         []Ask            `json:"asks"`
+
+	HeldMergeBatches []HeldMergeSummary `json:"held_merge_batches,omitempty"`
+
+	// ProbeCommits names the commit a probe result ran on, when recorded.
+	ProbeCommits map[ID]string     `json:"probe_commits,omitempty"`
+	ProbeMerges  map[ID]ProbeMerge `json:"probe_merges,omitempty"`
+	Verdicts     []Verdict         `json:"verdicts"`
+	SideEffects  []SideEffect      `json:"side_effects"`
+	Decisions    []EffectDecision  `json:"decisions"`
+	Asks         []Ask             `json:"asks"`
 	// LiveMessages lists the dossier's `teuet say` notes (Steer.Live), newest last, each
 	// with any reply the running adapter gave it: the Detail pane shows the reply beside
 	// its message (SPEC §2.7).

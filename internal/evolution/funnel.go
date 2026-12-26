@@ -200,7 +200,12 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 			}
 		}
 	}
-	if p.Diff.RuleID == nil {
+	manual := importing && p.ProposerRunID == nil && p.Diff.VerifierOnly() &&
+		(actor.Kind == domain.PrincipalHuman || actor.Kind == domain.PrincipalL3)
+	if manual {
+		p.NamedFailures = nil
+		p.Diff.Reason = cmp.Or(strings.TrimSpace(p.Diff.Reason), p.Title)
+	} else if p.Diff.RuleID == nil {
 		triggers, rulesEnabled, err := e.proposerTriggers(ctx, tx, now, th)
 		if err != nil {
 			return domain.Proposal{}, err
@@ -211,7 +216,7 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 		if (len(p.Diff.AddGlobalRules) > 0 && !rulesEnabled) ||
 			(p.DeletesRuleID == nil && len(p.NamedFailures) < th.minDossiers) ||
 			!slices.ContainsFunc(triggers, func(t ProposerTrigger) bool { return t.MatchesProposal(p) }) {
-			return domain.Proposal{}, ErrProposalThrottled
+			return domain.Proposal{}, proposalEvidenceError(ctx, tx, p, triggers, rulesEnabled, now, th)
 		}
 	}
 	if waitsForApproval(payload, p) {
@@ -221,12 +226,47 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 	if err := tx.InsertProposal(ctx, p, ev); err != nil {
 		return domain.Proposal{}, err
 	}
+	if manual {
+		promo := genome.ProposalPromotion(p)
+		promo.ReasonCode = domain.ManualVerifierImport
+		v, err := e.genome.PromotePolicyPack(ctx, tx, actor, promo, now)
+		if err != nil {
+			return domain.Proposal{}, err
+		}
+		p.PromotedGenomeVer = &v.Version
+		p.ExpiresAt = time.Time{}
+		return e.updateProposal(ctx, tx, p, domain.ProposalPromoted, domain.ManualVerifierImport, actor, now)
+	}
 	if started, err := e.tryStartComparison(ctx, tx, p, now); err != nil {
 		return domain.Proposal{}, err
 	} else if started != nil {
 		return *started, nil
 	}
 	return p, nil
+}
+
+func proposalEvidenceError(ctx context.Context, tx store.Reader, p domain.Proposal, triggers []ProposerTrigger, rulesEnabled bool, now time.Time, th resolvedThresholds) error {
+	if len(triggers) == 0 {
+		rows, err := tx.Proposals(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if recentProposalCount(rows, now) >= th.weeklyCap {
+			return fmt.Errorf("%w: the limit of %d proposals in seven days is reached; wait until an earlier proposal is more than seven days old", ErrProposalThrottled, th.weeklyCap)
+		}
+	}
+	if len(p.Diff.AddGlobalRules) > 0 && !rulesEnabled {
+		return fmt.Errorf("%w: proposing a rule requires %d confirmed items; wait until the project reaches that count", ErrProposalThrottled, th.ruleMinConfirmed)
+	}
+	if p.DeletesRuleID != nil {
+		return fmt.Errorf("%w: rule %s is not eligible for a stale-rule proposal; wait for a deletion trigger for that rule", ErrProposalThrottled, *p.DeletesRuleID)
+	}
+	for _, trigger := range triggers {
+		if trigger.DeletesRuleID == nil {
+			return fmt.Errorf("%w: name at least %d failed items from one eligible recurrence, such as %v", ErrProposalThrottled, th.minDossiers, trigger.Cluster.DossierIDs)
+		}
+	}
+	return fmt.Errorf("%w: wait for at least %d occurrences of the same failure across at least %d items, then name those items", ErrProposalThrottled, th.minOccurrences, th.minDossiers)
 }
 
 func (e *engine) updateProposal(ctx context.Context, tx store.Tx, p domain.Proposal, state domain.ProposalState, reason string, actor domain.Principal, now time.Time) (domain.Proposal, error) {

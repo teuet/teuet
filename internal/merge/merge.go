@@ -5,6 +5,7 @@ package merge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -30,6 +31,8 @@ var (
 	ErrEnvironment = errors.New("merge: git environment failure")
 	// ErrVerifyFailed means the temporary ref failed verification.
 	ErrVerifyFailed = errors.New("merge: temporary ref failed verification")
+	// ErrAuthorizationRequired means the final fence recorded a new hold.
+	ErrAuthorizationRequired = errors.New("merge: authorization required")
 	// ErrPushRejected means the protected ref refused the update and the result is known.
 	ErrPushRejected = errors.New("merge: protected ref rejected update")
 	// ErrOutcomeUnknown means the op_id could not be found or ruled out on the target.
@@ -123,6 +126,30 @@ func (e *CombinedFailure) Reason() string {
 	return ReasonCombinedFailure + " tip=" + e.Tip + " " + string(detail)
 }
 
+// CombinedTimeout records an inconclusive scoped Go check on a replayed tree.
+type CombinedTimeout struct {
+	Tip     string               `json:"tip"`
+	Timeout domain.ScopedTimeout `json:"timeout"`
+}
+
+func (e *CombinedTimeout) Error() string {
+	return "combined scoped Go tests reached their time limit"
+}
+
+func (e *CombinedTimeout) Reason() string {
+	raw, _ := json.Marshal(e)
+	return domain.ReasonScopedTimeout + " " + string(raw)
+}
+
+func ParseCombinedTimeout(reason string) *CombinedTimeout {
+	raw, ok := strings.CutPrefix(reason, domain.ReasonScopedTimeout+" ")
+	var e CombinedTimeout
+	if !ok || json.Unmarshal([]byte(raw), &e) != nil || !domain.ValidOID(e.Tip) {
+		return nil
+	}
+	return &e
+}
+
 // IsCombinedFailure reports whether a ledger reason was written by CombinedFailure.Reason.
 func IsCombinedFailure(reason string) bool {
 	_, _, ok := ParseCombinedFailure(reason)
@@ -160,15 +187,17 @@ type Candidate struct {
 	RunID                 domain.ID
 	Branch                string
 	CommitOID             string
+	DeliverySHA256        domain.Hash `json:",omitempty"`
+	LeaseRunID            domain.ID   `json:",omitempty"`
 	TargetRef             string
 	OperationTarget       string `json:",omitempty"`
 	PreserveDirtyCheckout bool   `json:",omitempty"`
+	VerifiedTree          string `json:",omitempty"`
 	// Checks are the item's commands for the combined test; without one a Go module has a default (SPEC §4.9).
 	Checks []domain.Check `json:",omitempty"`
 }
 
-// Batch is the merge brief of one repository. It carries exactly one candidate; the list is
-// kept so that a ledger and a node one version apart read each other's briefs (SPEC §4.9).
+// Batch is an ordered merge brief for one repository and branch (SPEC §4.9).
 type Batch struct {
 	RepoID     domain.ID
 	TargetRef  string

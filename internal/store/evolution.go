@@ -227,10 +227,18 @@ func scanProposal(row scanner) (domain.Proposal, error) {
 		jsonColumn{value: &d.ShadowReport, nullable: true},
 		&d.State, &d.DecisionReason,
 		timestampColumn{&d.CreatedAt}, timestampColumn{&d.ExpiresAt}, timestampColumn{&d.UpdatedAt})
+	if d.DecisionReason == domain.ManualVerifierImport {
+		d.ExpiresAt = time.Time{}
+	}
 	return d, err
 }
 
 func proposalValues(d domain.Proposal) []any {
+	expiry := d.ExpiresAt.UnixMicro()
+	if d.DecisionReason == domain.ManualVerifierImport {
+		// The ledger column requires a timestamp after creation even for a terminal decision.
+		expiry = d.CreatedAt.UnixMicro() + 1
+	}
 	return []any{d.ID, d.Track, d.Layer, d.LadderRung, d.SkipJustification, d.Title,
 		jsonColumn{value: normalizePolicyDiff(d.Diff)}, jsonArray(d.NamedFailures),
 		d.ReplaceRuleID, d.DeletesRuleID, d.ProposerRunID, d.CreatedBy.ID, d.CreatedBy.Kind,
@@ -238,7 +246,7 @@ func proposalValues(d domain.Proposal) []any {
 		jsonColumn{value: normalizeReplayReport(d.ReplayReport), nullable: true},
 		jsonColumn{value: normalizeShadowReport(d.ShadowReport), nullable: true},
 		d.State, d.DecisionReason,
-		d.CreatedAt.UnixMicro(), d.ExpiresAt.UnixMicro(), d.UpdatedAt.UnixMicro()}
+		d.CreatedAt.UnixMicro(), expiry, d.UpdatedAt.UnixMicro()}
 }
 
 func (r *ledgerReader) Proposal(ctx context.Context, id domain.ID) (domain.Proposal, error) {

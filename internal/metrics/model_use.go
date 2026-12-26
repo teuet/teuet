@@ -272,16 +272,17 @@ func ModelUse(dossiers []domain.Dossier, runs []domain.Run, passes map[domain.ID
 		}
 
 		cs := confByKey[key]
-		if cs == nil || len(cs.dossiers) == 0 {
+		switch {
+		case cs == nil || len(cs.dossiers) == 0:
 			row.TokensPerConfirmed = domain.Unavailable[float64]("no confirmed items", asOf)
 			row.CostPerConfirmed = domain.Unavailable[float64]("no confirmed items", asOf)
-		} else {
+		case cs.reported*5 < cs.runs*4:
+			reason := usageCoverageReason(cs.reported, cs.runs)
+			row.TokensPerConfirmed = domain.Unavailable[float64](reason, asOf)
+			row.CostPerConfirmed = domain.Unavailable[float64](reason, asOf)
+		default:
 			n := float64(len(cs.dossiers))
-			if cs.reported*5 < cs.runs*4 {
-				row.TokensPerConfirmed = domain.Unavailable[float64](usageCoverageReason(cs.reported, cs.runs), asOf)
-			} else {
-				row.TokensPerConfirmed = domain.Measured(float64(cs.tokens)/n, asOf)
-			}
+			row.TokensPerConfirmed = domain.Measured(float64(cs.tokens)/n, asOf)
 			if cs.costCount == 0 {
 				row.CostPerConfirmed = domain.Unavailable[float64]("no measured cost", asOf)
 			} else {

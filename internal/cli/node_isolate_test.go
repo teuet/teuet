@@ -121,7 +121,7 @@ func doctorForNode(t *testing.T, isolate bool, fields string) []doctorCheck {
 // the readings of the pools belong to the agent.
 func TestDoctorRepeatsTheRunningAgentsLimit(t *testing.T) {
 	for _, tc := range []struct{ name, node, want string }{
-		{"one active run", `"healthy":true,"run_limit":"given limit (1 runs at once)"`, "limited by given limit (1 runs at once)"},
+		{"one active run", `"healthy":true,"run_limit":"given limit (1 runs at once) · worker 4.00 GiB (recent process tree peaks)"`, "limited by given limit (1 runs at once) · worker 4.00 GiB (recent process tree peaks)"},
 		{"pool at its reserve", `"healthy":true,"run_limit":"pool (at reserve or unavailable; 0 more runs at once)"`, "limited by pool (at reserve or unavailable; 0 more runs at once)"},
 		{"no running agent", `"healthy":false`, "limit unknown: no running agent reports it"},
 		{"agent reports no limit", `"healthy":true`, "limit unknown: no running agent reports it"},

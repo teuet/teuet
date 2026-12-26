@@ -32,14 +32,14 @@ function buildQuery(params = {}) {
 // later call after it settles always gets a fresh fetch -- this is request coalescing, not a cache.
 const inFlightGETs = new Map();
 
-async function requestJSON(path, { method = "GET", body, headers = {}, signal } = {}) {
+async function requestJSON(path, { method = "GET", body, headers = {}, signal, credentials = "same-origin" } = {}) {
   if (method === "GET" && !signal && Object.keys(headers).length === 0 && inFlightGETs.has(path)) {
     return inFlightGETs.get(path);
   }
 
   const init = {
     method,
-    credentials: "same-origin",
+    credentials,
     headers: { Accept: "application/json", ...headers },
     signal,
   };
@@ -48,10 +48,14 @@ async function requestJSON(path, { method = "GET", body, headers = {}, signal } 
     init.body = JSON.stringify(body);
   }
 
+  const plainGET = method === "GET" && !signal && Object.keys(headers).length === 0;
   const run = async () => {
     let res;
     try {
-      res = await fetch(path, init);
+      const reads = globalThis.portalReads;
+      const early = plainGET && reads?.get(path);
+      if (early) reads.delete(path);
+      res = (early && await early) || await fetch(path, init);
     } catch (err) {
       throw new APIError(err?.message || "network request failed", { status: 0, code: "network_error" });
     }
@@ -59,7 +63,7 @@ async function requestJSON(path, { method = "GET", body, headers = {}, signal } 
   };
 
   let promise;
-  if (method === "GET" && !signal && Object.keys(headers).length === 0) {
+  if (plainGET) {
     promise = run();
     inFlightGETs.set(path, promise);
     // .then(cleanup, cleanup), not .finally(cleanup): .finally() re-throws into a derived promise
@@ -114,10 +118,11 @@ export function getHealth(opts) {
 }
 
 export function getMe(opts) {
-  return requestJSON("/api/v1/auth/me", opts);
+  return requestJSON("/api/v1/auth/me", { ...opts, credentials: "include" });
 }
 
 export function loginSession(token) {
+  globalThis.portalReads?.clear();
   const trimmed = String(token || "").trim();
   return requestJSON("/api/v1/auth/session", {
     method: "POST",
@@ -127,16 +132,18 @@ export function loginSession(token) {
 }
 
 export function logoutSession() {
+  globalThis.portalReads?.clear();
   return requestJSON("/api/v1/auth/session", { method: "DELETE" });
 }
 
 // --- Demo mode (SPEC §14.4): anonymous read-only entry ---
 
 export function getDemoConfig(opts) {
-  return requestJSON("/api/v1/auth/demo/config", opts);
+  return requestJSON("/api/v1/auth/demo/config", { ...opts, credentials: "include" });
 }
 
 export function loginDemo(turnstileToken) {
+  globalThis.portalReads?.clear();
   return requestJSON("/api/v1/auth/demo", { method: "POST", body: { turnstile_token: turnstileToken || "" } });
 }
 
@@ -197,9 +204,19 @@ export function getTeam({ member_id, dossier_id, from, to, cursors } = {}, opts)
   return requestJSON(`/api/v1/views/team${qs}`, opts);
 }
 
-export function getEfficiency({ from, to } = {}, opts) {
-  const qs = buildQuery({ from, to });
-  return requestJSON(`/api/v1/views/efficiency${qs}`, opts);
+export async function getEfficiency({ from, to } = {}, opts) {
+  const path = `/api/v1/views/efficiency${buildQuery({ from, to })}`;
+  const reads = globalThis.portalReads;
+  if (!opts && reads?.has("efficiency")) {
+    const early = reads.get("efficiency");
+    reads.delete("efficiency");
+    const started = await early.catch(() => null);
+    if (started?.path === path) {
+      const response = await started.response.catch(() => null);
+      if (response) return finishJSON(response);
+    }
+  }
+  return requestJSON(path, opts);
 }
 
 // getViewEvidence answers the full event/artifact ids a first-screen view's summarized Evidence

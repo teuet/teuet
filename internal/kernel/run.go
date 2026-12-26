@@ -131,13 +131,15 @@ func validateArtifact(a domain.Artifact) error {
 }
 
 type receiptEvidence struct {
-	delivery    *domain.Hash
-	artifacts   map[domain.Hash]domain.Artifact
-	hashes      []domain.Hash
-	paths       []string
-	fileStats   []domain.FileStat
-	fingerprint domain.Hash
-	stopped     domain.Hash // the commit of a worker that ended without a delivery
+	redelivery    bool
+	delivery      *domain.Hash
+	artifacts     map[domain.Hash]domain.Artifact
+	hashes        []domain.Hash
+	paths         []string
+	fileStats     []domain.FileStat
+	fingerprint   domain.Hash
+	batchFailures []batchFailureRecord
+	stopped       domain.Hash // the commit of a worker that ended without a delivery
 	// repairRefusal is why L0 did not take the reviewer's repair, empty when it did.
 	repairRefusal string
 }
@@ -310,6 +312,19 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 	if len(req.Probes) > 0 && (run.Role != domain.RunVerifier || req.Outcome != domain.RunSucceeded) {
 		return receiptEvidence{}, invalid("probe evidence requires a completed verifier")
 	}
+	if conflict := req.ReplayConflict; conflict != nil &&
+		(run.Role != domain.RunVerifier || run.Kind != domain.KindItem || run.DossierID == nil ||
+			req.Outcome != domain.RunSucceeded || req.ErrorClass != "" || len(req.Probes) != 0 ||
+			!domain.ValidDigest(conflict.DeliverySHA256) || !domain.ValidOID(conflict.BaseOID) ||
+			len(conflict.Paths) > merge.MaxConflictPaths+1) {
+		return receiptEvidence{}, invalid("invalid verifier replay conflict")
+	}
+	if req.BatchChecked && (run.Role != domain.RunMerge || run.Kind != domain.KindItem || run.DossierID == nil || req.Outcome != domain.RunSucceeded) {
+		return receiptEvidence{}, invalid("batch check completion requires a successful held merge run")
+	}
+	if err := validateBatchEvidence(run, req.Probes, evidence.artifacts); err != nil {
+		return receiptEvidence{}, err
+	}
 	if req.DeliverySHA256 == nil && len(req.RepoDeliveries) > 0 {
 		if req.Outcome != domain.RunFailed {
 			return receiptEvidence{}, invalid("repository commits require a delivery manifest")
@@ -376,8 +391,10 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		return domain.Run{}, ErrForbidden
 	}
 	var blocked error
+	var batchNotice string
 	result, err := write(ctx, s, actor, func(c command) (domain.Run, error) {
 		blocked = nil
+		batchNotice = ""
 		run, err := c.submissionRun(req.RunID)
 		if err != nil {
 			return domain.Run{}, err
@@ -451,14 +468,15 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			enrichFileStatTests(ctx, s.cfg.CAS, &evidence)
 		}
 		if isolated {
+			if batchSuite {
+				batchNotice, err = c.batchSuiteResult(run, req, &evidence)
+				if err != nil {
+					return domain.Run{}, err
+				}
+			}
 			saved, err := c.completeIsolatedRun(run, req, evidence)
 			if err != nil {
 				return saved, err
-			}
-			if batchSuite {
-				if err := c.notifyBatchSuiteResult(saved, req.Probes); err != nil {
-					return domain.Run{}, err
-				}
 			}
 			if dossierless {
 				return saved, c.recordRuleReview(saved, req)
@@ -507,6 +525,12 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			}
 			if err := validateRepositoryDelivery(d, req.RepoDeliveries, evidence, landed); err != nil {
 				return domain.Run{}, err
+			}
+			if d.Delivery != nil && *evidence.delivery == d.Delivery.ArtifactSHA256 {
+				evidence.redelivery, err = dispatch.DeliveryTakenBackForMessage(ctx, c.tx, d, run)
+				if err != nil {
+					return domain.Run{}, err
+				}
 			}
 			if err := c.refuseRepeatedBundle(d, evidence); err != nil {
 				return domain.Run{}, err
@@ -563,6 +587,9 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 	if err != nil {
 		return domain.Run{}, err
 	}
+	if blocked == nil && batchNotice != "" && s.cfg.Notifier != nil {
+		_, _, _ = s.cfg.Notifier(ctx, domain.InboxP1, batchNotice)
+	}
 	return result, blocked
 }
 
@@ -579,9 +606,10 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 		declared := slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
 			return check.ID == p.CheckID && check.Kind.IsCommand()
 		})
-		// The scoped check (SPEC §4.11) is the one undeclared check L0 accepts: pass records
-		// timing without changing acceptance, and fail reports a regression.
-		if !declared && (p.CheckID != domain.ScopedCheckID || (p.Result != domain.VerificationPass && p.Result != domain.VerificationFail)) {
+		if p.ScopedTimeout != nil && (p.CheckID != domain.ScopedCheckID || p.Result != domain.VerificationInconclusive || p.ReusedFrom != "") {
+			return invalid("scoped timeout requires an inconclusive scoped Go check")
+		}
+		if !declared && (p.CheckID != domain.ScopedCheckID || p.Result == domain.VerificationInconclusive && p.ScopedTimeout == nil) {
 			return invalid("probe check is absent from the current intent")
 		}
 		switch p.Result {
@@ -591,6 +619,19 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 		}
 		if p.TestedCommit != "" && !domain.ValidOID(p.TestedCommit) {
 			return invalid("probe tested commit is not a commit ID")
+		}
+		if m := p.Merge; m != nil && (!domain.ValidOID(m.Commit) || !domain.ValidOID(m.BranchHead) ||
+			(p.TestedCommit != m.Commit && p.TestedCommit != m.BranchHead)) {
+			return invalid("probe merge or branch head does not match the tested commit")
+		}
+		if p.TestedTree != "" && (p.TestedCommit == "" || !domain.ValidOID(p.TestedTree)) {
+			return invalid("probe tested tree requires a tested commit and a valid tree ID")
+		}
+		for id, basis := range p.ReplayBasis {
+			if !domain.ValidOID(basis.Tree) || !domain.ValidOID(basis.Base) ||
+				!slices.ContainsFunc(d.RepoTargets, func(target domain.RepoTarget) bool { return target.RepoID == id }) {
+				return invalid("probe replay must identify its repository, tree and base")
+			}
 		}
 		if p.ScopedBase != "" && (p.CheckID != domain.ScopedCheckID || !domain.ValidOID(p.ScopedBase)) {
 			return invalid("probe scoped base is not valid for the check")
@@ -665,7 +706,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		p := domain.ProbeResult{
 			ID: c.s.ids.NewID(), DossierID: d.ID, IntentRev: run.IntentRev, DeliverySHA256: input.DeliverySHA256,
 			CheckID: input.CheckID, RunID: run.ID, EvidenceSHA256: input.EvidenceSHA256,
-			Result: input.Result, RecordedAt: c.at,
+			Result: input.Result, RecordedAt: c.at, ScopedTimeout: input.ScopedTimeout,
 			DurationMs: input.DurationMs, PackageDurations: input.PackageDurations,
 		}
 		ev := c.event(domain.EventProbeRecorded, domain.EntityProbe, p.ID, &d.ID)
@@ -677,16 +718,44 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			// audit event instead (SPEC §4, requirement 2): the receipt still shows it.
 			ev.Detail.ReasonCode = "reused_from:" + string(input.ReusedFrom)
 		}
-		if input.TestedCommit != "" {
+		if input.TestedCommit != "" && (input.ReusedFrom == "" || input.Merge != nil) {
 			// Like reused_from, the commit is a diagnostic of this result, kept on its audit event.
 			raw, _ := json.Marshal(input.TestedCommit)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TestedCommitField, After: raw})
+		}
+		if input.Merge != nil {
+			raw, _ := json.Marshal(input.Merge)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ProbeMergeField, After: raw})
+		}
+		if input.TestedTree != "" && input.ReusedFrom == "" {
+			raw, _ := json.Marshal(input.TestedTree)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TestedTreeField, After: raw})
+		}
+		if len(input.ReplayBasis) > 0 {
+			raw, _ := json.Marshal(input.ReplayBasis)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ReplayBasisField, After: raw})
 		}
 		if input.ScopedBase != "" {
 			raw, _ := json.Marshal(input.ScopedBase)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ScopedBaseField, After: raw})
 		}
-		if p.Result == domain.VerificationFail && c.s.cfg.CAS != nil {
+		if p.ScopedTimeout != nil {
+			ev.Detail.ReasonCode = domain.ReasonScopedTimeout
+			previous, err := c.previousScopedTimeout(d)
+			if err != nil {
+				return domain.Run{}, err
+			}
+			hang := sharedTimedOutTests(previous, p.ScopedTimeout)
+			if err := c.tellScopedTimeout(d, previous, p.ScopedTimeout, hang, "verifier"); err != nil {
+				return domain.Run{}, err
+			}
+			if len(hang) > 0 {
+				p.Result = domain.VerificationFail
+				ev.Detail.ReasonCode = domain.ReasonScopedHang
+				raw, _ := json.Marshal("Likely hung Go tests: " + strings.Join(hang, ", "))
+				ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ProbeFailureField, After: raw})
+			}
+		} else if p.Result == domain.VerificationFail && c.s.cfg.CAS != nil {
 			// Without its evidence the failure still counts; the briefs then say that it is missing.
 			if body, err := storedBody(c.ctx, c.s.cfg.CAS, evidence.artifacts[p.EvidenceSHA256]); err == nil {
 				raw, _ := json.Marshal(failedOutput(body))
@@ -775,6 +844,24 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	}
 	if err := c.releaseRunPathClaims(run.ID, "run_completed"); err != nil {
 		return domain.Run{}, err
+	}
+	if rechecked, err := c.completeHeldScopedRecheck(d, run, req, probes); err != nil || rechecked {
+		if err != nil {
+			return run, err
+		}
+		d, err = c.reconcileDelivery(d, nil)
+		if err != nil {
+			return run, err
+		}
+		return run, c.touch(d)
+	}
+	if req.ReplayConflict != nil {
+		return run, c.recordReplayConflict(d, run, *req.ReplayConflict)
+	}
+	if req.BatchChecked {
+		if d, err = c.completeHeldBatchCheck(d, run); err != nil {
+			return domain.Run{}, err
+		}
 	}
 	if len(evidence.paths) > 0 && len(d.RepoTargets) == 1 && !d.Bundled() {
 		merged := append(slices.Clone(d.RepoTargets[0].PathsHint), evidence.paths...)
@@ -907,7 +994,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			}
 		case held:
 			// It goes on with its release (reconcileDelivery), also while no question is open.
-		case hold:
+		case hold || slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+			return se.RunID == run.ID && merge.ParseCombinedTimeout(se.Reason) != nil
+		}):
 			// The backoff has not elapsed; the maintenance sweep's reconcileDelivery
 			// pass requeues the merge once it has, the same path a speculative rejection
 			// used before this inline requeue existed.
@@ -990,7 +1079,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 		return run, c.touch(d)
 	}
-	if run.Role == domain.RunWorker && req.Outcome == domain.RunSucceeded {
+	if run.Role == domain.RunWorker && req.Outcome == domain.RunSucceeded && !evidence.redelivery {
 		var err error
 		// A worker's own success receipt and artifact hashes are never sufficient evidence
 		// by themselves (SPEC K7): verification is derived only from the probe results
@@ -1011,7 +1100,15 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return domain.Run{}, err
 		}
 	}
-	if evidence.delivery != nil {
+	if evidence.redelivery {
+		d, err = c.returnToDelivered(d, dispatch.MessageReadCode, nil)
+		if err == nil {
+			d, err = c.continueUnread(d)
+		}
+		if err == nil {
+			d, err = c.evaluateAcceptance(d, "")
+		}
+	} else if evidence.delivery != nil {
 		if run.Role == domain.RunReviewer {
 			// The author's delivery was rejected, and its checks prove nothing about the repair.
 			if err := c.observeAcceptance(d, false); err != nil {
@@ -1050,11 +1147,11 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 		if run.Role == domain.RunMerge {
 			if d.State == domain.DossierDelivered {
-				released, err := dispatch.DependencyReleased(c.ctx, c.tx, d)
+				released, err := dispatch.DependencyRelease(c.ctx, c.tx, d, false)
 				if err != nil {
 					return domain.Run{}, err
 				}
-				if released {
+				if released != "" {
 					if err := c.reconcileDependents(d.ID); err != nil {
 						return domain.Run{}, err
 					}
@@ -1098,15 +1195,8 @@ func validateBundle(req RunReceipt, evidence receiptEvidence) error {
 // goal revision from counting again for the same bundle. An approval belongs to the content, so
 // an approved bundle may return after another delivery replaced it.
 func (c command) refuseRepeatedBundle(d domain.Dossier, evidence receiptEvidence) error {
-	if evidence.artifacts[*evidence.delivery].Type != domain.ArtifactBundle {
+	if evidence.redelivery || evidence.artifacts[*evidence.delivery].Type != domain.ArtifactBundle {
 		return nil
-	}
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
-	if err != nil {
-		return err
-	}
-	if len(rows) > 0 && rows[len(rows)-1].Detail.ReasonCode == unreadMessage {
-		return nil // taken back for a message, not for its content
 	}
 	links, err := c.tx.ArtifactLinks(c.ctx, d.ID)
 	if err != nil {
@@ -1283,9 +1373,19 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		raw, _ := json.Marshal(req.RepoPackagesBrokenOnBase)
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.RepoPackagesBrokenOnBaseField, After: raw})
 	}
-	if failed := failedChecks(req.Probes); len(failed) > 0 && run.Kind == domain.KindBatchSuite {
-		raw, _ := json.Marshal(failed)
-		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: failedChecksField, After: raw})
+	if run.Kind == domain.KindBatchSuite {
+		if head := batchHead(req.Probes); head != "" {
+			raw, _ := json.Marshal(head)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: batchHeadField, After: raw})
+		}
+		if failed := failedChecks(req.Probes); len(failed) > 0 {
+			raw, _ := json.Marshal(failed)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: failedChecksField, After: raw})
+		}
+		if len(evidence.batchFailures) > 0 {
+			raw, _ := json.Marshal(evidence.batchFailures)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: batchFailuresField, After: raw})
+		}
 	}
 	if len(req.RepoDeliveries) > 0 {
 		raw, err := json.Marshal(req.RepoDeliveries)
@@ -1418,7 +1518,7 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 				return se.RunID == run.ID && se.Action == domain.ActionMerge && se.State == domain.SideEffectFenceRejected &&
 					(se.Reason == merge.ReasonRebaseConflict || se.Reason == merge.ReasonSpeculativeRejected ||
 						se.Reason == merge.ReasonStaleBase || se.Reason == merge.ReasonTargetChanged ||
-						merge.IsCombinedFailure(se.Reason) || merge.NeedsNewDelivery(se))
+						merge.IsCombinedFailure(se.Reason) || merge.ParseCombinedTimeout(se.Reason) != nil || merge.NeedsNewDelivery(se))
 			}) {
 				return c.tx.Dossier(c.ctx, d.ID)
 			}
@@ -1601,22 +1701,26 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if err != nil {
 		return d, err
 	}
-	// A merge held for a defect goes on once its own checks pass on the merged tree, so they run there
-	// now. A person is asked only when they failed or cannot run.
+	// A held merge can go on after the separate verifier proves the delivery on the merged tree.
+	// A person is asked when the proof fails or cannot be obtained.
 	proving := false
+	var retryProofFrom *domain.ID
 	for _, se := range effects {
 		released, held, err := c.releaseDefectHold(d, se)
 		if err != nil {
 			return d, err
 		}
 		if held && review.Matches[se.RunID] {
-			unproven, ask, err := c.defectHoldProof(d, se)
+			unproven, retry, question, err := c.defectHoldProof(d, se, review.Runs)
 			if err != nil {
 				return d, err
 			}
 			proving = proving || unproven
-			if ask {
-				if d, err = c.askForHeldMerge(d, se); err != nil {
+			if retry != nil {
+				retryProofFrom = retry
+			}
+			if question != "" {
+				if d, err = c.askForHeldMerge(d, se, question); err != nil {
 					return d, err
 				}
 			}
@@ -1660,6 +1764,17 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 			continue
 		}
 		active[run.Role] = active[run.Role] || run.EndedAt == nil
+		if proving && run.Role == domain.RunMerge && run.EndedAt == nil && run.LeasedAt != nil {
+			row, err := c.heldBatchLease(run)
+			if err != nil {
+				return d, err
+			}
+			if slices.ContainsFunc(row.Detail.Changes, func(change domain.FieldChange) bool {
+				return change.Field == domain.HeldMergeBatchField
+			}) {
+				return d, nil
+			}
+		}
 	}
 	// The observer can see a worker commit before its receipt arrives.
 	if active[domain.RunWorker] {
@@ -1721,17 +1836,12 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 			eligible := matches
 			sameTree := false
 			if beforeMerge {
-				if review.RetainedFrom == "" {
-					sameTree, err = dispatch.SamePublishedTree(c.ctx, c.tx, d, matches)
-					if err != nil {
-						return d, err
-					}
+				publishedRuns, same, err := publishedProbeBasis(c.ctx, c.tx, d)
+				if err != nil {
+					return d, err
 				}
+				sameTree = same && review.RetainedFrom == ""
 				if !sameTree {
-					publishedRuns, err := dispatch.PublishedVerifierRuns(c.ctx, c.tx, d)
-					if err != nil {
-						return d, err
-					}
 					eligible = publishedRuns
 				}
 			}
@@ -1742,9 +1852,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 			if !verified {
 				roles = append(roles, domain.RunVerifier)
 			} else if sameTree {
-				// The merge fast-forwarded to the exact tree the pre-merge verifier already
-				// passed (SPEC §4.9): no rebase, no combined batch, so the post-merge verifier
-				// this branch would otherwise queue is skipped (dossier goal #2).
+				// The published tree already passed pre-merge verification (SPEC §4.9).
 				if err := c.noteDecision(d, reasonPostMergeVerifierSkippedSameTree); err != nil {
 					return d, err
 				}
@@ -1759,6 +1867,12 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	}
 	for _, role := range roles {
 		if role == domain.RunMerge {
+			if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+				return matches[se.RunID] && merge.ParseCombinedTimeout(se.Reason) != nil &&
+					c.at.Before(se.UpdatedAt.Add(environmentRetryBackoff[0]))
+			}) {
+				continue
+			}
 			stop, err := dispatch.MergeRetryStopReason(c.ctx, c.tx, d, runs)
 			if err != nil {
 				return d, err
@@ -1785,6 +1899,9 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 					return c.leaveTrial(d, *trial, false) // the one node with the commit cannot check it
 				}
 				return d, err
+			}
+			if failoverFrom == nil {
+				failoverFrom = retryProofFrom
 			}
 		}
 		if _, err := c.tryEnqueue(d, role, failoverFrom, domain.RunFromScheduled, pools); err != nil {
@@ -1830,13 +1947,14 @@ func probesRunning(runs []domain.Run, d domain.Dossier) bool {
 // probe round; after len(environmentRetryBackoff) consecutive rounds the dossier is held on its node.
 var environmentRetryBackoff = []time.Duration{2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
 
-// inconclusiveVerifiers maps each verifier run with an inconclusive probe on a required check of
-// the current delivery to when it was recorded. A probe is inconclusive only when its command
-// could not run (exit 126/127, no checkout), so these runs say something about the node, not
-// about the delivery. An optional (required:false) check's result never decides completion (SPEC
-// K7): it must not affect a verifier's completeness or its eligibility for an environment retry,
-// so an inconclusive result tied to one is excluded here.
-func (c command) inconclusiveVerifiers(d domain.Dossier) (map[domain.ID]time.Time, error) {
+type inconclusiveProbe struct {
+	at            time.Time
+	scopedTimeout bool
+}
+
+// inconclusiveVerifiers identifies runs that must be retried. An optional probe
+// qualifies only when the scoped Go command reached its time limit.
+func (c command) inconclusiveVerifiers(d domain.Dossier) (map[domain.ID]inconclusiveProbe, error) {
 	required := make(map[domain.ID]bool, len(d.Intent.Acceptance))
 	for _, check := range d.Intent.Acceptance {
 		if check.Required && check.Kind.IsCommand() {
@@ -1847,11 +1965,11 @@ func (c command) inconclusiveVerifiers(d domain.Dossier) (map[domain.ID]time.Tim
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[domain.ID]time.Time)
+	out := make(map[domain.ID]inconclusiveProbe)
 	for _, p := range probes {
 		if p.Result == domain.VerificationInconclusive && p.IntentRev == d.Intent.Rev &&
-			p.DeliverySHA256 == d.Delivery.ArtifactSHA256 && required[p.CheckID] {
-			out[p.RunID] = p.RecordedAt
+			p.DeliverySHA256 == d.Delivery.ArtifactSHA256 && (required[p.CheckID] || p.ScopedTimeout != nil) {
+			out[p.RunID] = inconclusiveProbe{at: p.RecordedAt, scopedTimeout: p.ScopedTimeout != nil || out[p.RunID].scopedTimeout}
 		}
 	}
 	return out, nil
@@ -1859,8 +1977,8 @@ func (c command) inconclusiveVerifiers(d domain.Dossier) (map[domain.ID]time.Tim
 
 // environmentRetry decides whether a verifier may be leased now. Consecutive environment-
 // inconclusive runs are retried after a backoff on a different node when one exists (failoverFrom);
-// the third holds the dossier with waiting_on=node instead of escalating (K7: the reason is recorded).
-func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclusive map[domain.ID]time.Time) (hold bool, failoverFrom *domain.ID, err error) {
+// the third holds the dossier with waiting_on=node. Scoped timeouts keep backing off and retrying.
+func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclusive map[domain.ID]inconclusiveProbe) (hold bool, failoverFrom *domain.ID, err error) {
 	var verifiers []domain.Run
 	for _, run := range runs {
 		if run.Role == domain.RunVerifier && run.Kind != domain.KindShadow && run.IntentRev == d.Intent.Rev && run.EndedAt != nil {
@@ -1879,6 +1997,11 @@ func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclus
 		return false, nil, nil
 	}
 	last := verifiers[len(verifiers)-1]
+	probe := inconclusive[last.ID]
+	if probe.scopedTimeout {
+		backoff := environmentRetryBackoff[min(n, len(environmentRetryBackoff))-1]
+		return c.at.Before(probe.at.Add(backoff)), &last.ID, nil
+	}
 	if n >= len(environmentRetryBackoff) {
 		if exempt, err := c.postMergeFailOnBase(d, last.ID); err != nil || exempt {
 			return false, nil, err
@@ -1888,7 +2011,7 @@ func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclus
 		}
 		return true, nil, err
 	}
-	return c.at.Before(inconclusive[last.ID].Add(environmentRetryBackoff[n-1])), &last.ID, nil
+	return c.at.Before(probe.at.Add(environmentRetryBackoff[n-1])), &last.ID, nil
 }
 
 func sameOptional[T comparable](a, b *T) bool {

@@ -215,8 +215,16 @@ function renderHealthBar() {
   dom.healthBanner.hidden = !message;
 }
 
-// Views report the as-of of what they show; the shell no longer draws it.
-function setFreshness() {}
+function enablePortalFonts() {
+  document.documentElement.dataset.portalReady = "";
+}
+
+// Leave the first rows or readings a frame before the font swap changes their layout.
+function setFreshness() {
+  if (!document.documentElement.hasAttribute("data-portal-ready")) {
+    requestAnimationFrame(() => requestAnimationFrame(enablePortalFonts));
+  }
+}
 
 // --- Auth Bar & Session Login Modal (SPEC §9.2, K5) ---
 
@@ -804,19 +812,16 @@ function stopPolling() {
   }
 }
 
-// A burst of SSE events (a run moving through several stages in under a second) used to refetch
-// the whole board and attention view once per event; one quiet window now coalesces the burst
-// into a single refetch. 2s is long enough to absorb a realistic burst and short enough that a
-// human waiting on a live update never notices the wait.
-const LIVE_REFRESH_DEBOUNCE_MS = 2000;
+// Coalesce SSE events for 2s from the first event so a steady stream still refreshes the view.
+const LIVE_REFRESH_DELAY_MS = 2000;
 
 function scheduleRefresh() {
-  if (state.refreshTimer) clearTimeout(state.refreshTimer);
+  if (state.refreshTimer) return;
   state.refreshTimer = setTimeout(() => {
     state.refreshTimer = null;
     refreshHealth();
     renderActiveRoute({ silent: true });
-  }, LIVE_REFRESH_DEBOUNCE_MS);
+  }, LIVE_REFRESH_DELAY_MS);
 }
 
 function connectSSE() {
@@ -896,9 +901,15 @@ async function loadDemoConfig() {
 
 async function startSession() {
   state.me = await bootOnce("me", api.getMe).catch(() => null);
-  if (!state.me) return state.demoConfig ? showDemoLanding() : showSignInLanding();
+  if (!state.me) {
+    enablePortalFonts();
+    return state.demoConfig ? showDemoLanding() : showSignInLanding();
+  }
   renderAuthBar();
   state.loaded = true;
+  // The session read captured this cursor before any view read starts. Resume here
+  // so the stream covers concurrent changes without replaying the previous history.
+  state.lastCursor = state.me.cursor ?? 0;
   connectSSE();
   // Health/attention and the active route's own module+data load race each other (W70
   // requirement 1), not one after the other: the view module decides for itself what data it
@@ -911,8 +922,10 @@ async function startSession() {
   // demo session's health check coming back 401) is already handled by renderActiveRoute()'s own
   // renderSeq guard, the same one a live refresh or a second navigation relies on, so running the
   // two concurrently needs nothing new.
-  mountActions();
-  await Promise.all([refreshHealth(), renderActiveRoute()]);
+  await Promise.all([
+    refreshHealth(),
+    renderActiveRoute().then(mountActions),
+  ]);
   return state.loaded;
 }
 
@@ -1008,6 +1021,7 @@ async function renderActiveRoute({ silent = false } = {}) {
   if (!state.loaded) return;
   const seq = ++state.renderSeq;
   const route = parseHash(window.location.hash);
+  if (route.view !== "work" && route.view !== "insights") enablePortalFonts();
   if (route.hash !== window.location.hash) history.replaceState(null, "", route.hash); // legacy hash: land on the new route, no reload
   // A route change (not a refresh of the one shown) remembers where the reader leaves it and restores where it
   // lands; a refresh of the same route leaves the scroll position exactly where the reader had it.
@@ -1058,6 +1072,7 @@ async function renderActiveRoute({ silent = false } = {}) {
     }
   } catch (err) {
     if (seq !== state.renderSeq) return;
+    enablePortalFonts();
     dom.viewRoot.textContent = "";
     if (err?.status === 401) {
       if (state.demoConfig) return showDemoLanding();
@@ -1123,8 +1138,8 @@ export async function start() {
   if (state.started) return;
   state.started = true;
   bindDOM();
-
   if (window.location.pathname === "/join") {
+    enablePortalFonts();
     return startJoinPage();
   }
 

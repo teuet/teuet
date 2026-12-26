@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -337,5 +338,39 @@ func TestRejectWhileParkedCarriesReasonIntoReworkBrief(t *testing.T) {
 	equal(t, "rework lease", rework.Leased, true)
 	if !strings.Contains(rework.Brief, rejectReason) {
 		t.Fatalf("rework worker brief missing reject reason; got %q", rework.Brief)
+	}
+}
+
+func TestRoutingNowMovesWorkerToPinnedMachine(t *testing.T) {
+	ctx := t.Context()
+	svc, _, kr, node, nodeActor := newSteerReachFixture(t, time.Date(2030, 5, 1, 0, 0, 0, 0, time.UTC))
+	d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+		KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Ship the feature"},
+	}))(t)
+	check(t, svc.Sweep(ctx))
+	first := unwrap(svc.PullLease(ctx, nodeActor, PullLeaseRequest{NodeID: node.ID}))(t)
+	if !first.Leased || first.Run.Role != domain.RunWorker {
+		t.Fatal("expected the initial worker lease")
+	}
+	other := unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
+		ID: "second", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte(t.Name())), Runtimes: []string{"test"},
+	}))(t)
+	otherActor := domain.Principal{ID: other.ID, Kind: domain.PrincipalNode}
+	unwrap(svc.ReportProbe(ctx, otherActor, ReportProbeRequest{
+		NodeID: other.ID, PoolID: "second-pool", Runtime: "test", OK: true, Models: []string{"test-model"},
+	}))(t)
+
+	d = unwrap(svc.Dossier(ctx, d.ID))(t)
+	result := unwrap(svc.ApplySteer(ctx, owner, steer.Request{
+		DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, Now: true,
+		Payload: domain.SteerPayload{RequiredCapabilities: ptr([]string{"machine:" + string(other.ID)})},
+	}))(t)
+	if result.Outcome != steer.Applied || !slices.Contains(result.EndedRuns, first.Run.ID) {
+		t.Fatalf("steer outcome %s, ended runs %v, continuing runs %v; want worker %s ended",
+			result.Outcome, result.EndedRuns, result.ContinuingRuns, first.Run.ID)
+	}
+	next := unwrap(svc.PullLease(ctx, otherActor, PullLeaseRequest{NodeID: other.ID}))(t)
+	if !next.Leased || next.Run.DossierID == nil || *next.Run.DossierID != d.ID {
+		t.Fatal("the pinned machine did not receive the replacement worker")
 	}
 }

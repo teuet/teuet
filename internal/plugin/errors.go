@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/teuet/teuet/internal/domain"
 )
 
 // MergeEnv overlays extra entries onto baseEnv (os.Environ() when nil),
@@ -191,6 +193,9 @@ var secretPatterns = []*regexp.Regexp{
 func scanAndRedactSecrets(content []byte) ([]byte, bool) {
 	redacted := false
 	out := content
+	if sanitized := domain.RedactJSONCredentials(content); sanitized != nil {
+		out, redacted = sanitized, true
+	}
 	for _, re := range secretPatterns {
 		if re.Match(out) {
 			redacted = true

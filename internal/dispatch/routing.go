@@ -410,13 +410,10 @@ func namedModelArm(arm armCandidate, model string, target int, desired, workTags
 }
 
 func armHasCapabilities(arm armCandidate, entries []domain.RoutingEntry, role domain.RunRole, rebase bool, fleetRuntimes map[string]bool) bool {
-	if !matchesWindows(arm.node, entries, role) {
+	if !matchesWindows(arm.node, entries, role) || !machineAllows(entries, role, arm.node.ID) {
 		return false
 	}
 	for _, e := range entries {
-		if e.Machine != "" && role == domain.RunWorker && arm.node.ID != e.Machine {
-			return false
-		}
 		if e.Plain() && e.Runtime != domain.WindowsCapability && !fleetRuntimes[e.Runtime] && !slices.Contains(arm.node.Capabilities, e.Runtime) {
 			return false
 		}
@@ -442,6 +439,12 @@ func matchesWindows(node domain.Node, entries []domain.RoutingEntry, role domain
 	return required == slices.Contains(node.Capabilities, domain.WindowsCapability)
 }
 
+func machineAllows(entries []domain.RoutingEntry, role domain.RunRole, nodeID domain.ID) bool {
+	return role != domain.RunWorker || nodeID == "" || !slices.ContainsFunc(entries, func(e domain.RoutingEntry) bool {
+		return e.Machine != "" && e.Machine != nodeID
+	})
+}
+
 // RunForbidden reports whether the dossier's routing entries no longer allow a leased
 // run, so a routing steer can replace it. A queued run is routed when a node asks for it.
 func RunForbidden(d domain.Dossier, run domain.Run, nodes []domain.Node, pools []domain.PoolSnapshot) bool {
@@ -455,7 +458,8 @@ func RunForbidden(d domain.Dossier, run domain.Run, nodes []domain.Node, pools [
 		}
 	}
 	return run.LeaseEpoch > 0 &&
-		(!entriesAllow(entries, run.Role, run.Runtime, modelName(run.Model), fleet) ||
+		(!machineAllows(entries, run.Role, run.NodeID) ||
+			!entriesAllow(entries, run.Role, run.Runtime, modelName(run.Model), fleet) ||
 			named == "" && run.Role == domain.RunWorker && d.MinModelTier != nil && run.ModelTier != nil &&
 				tierRank(domain.ModelTier(*run.ModelTier)) < tierRank(*d.MinModelTier))
 }
@@ -628,7 +632,7 @@ func WorkerEligibility(d domain.Dossier, nodes []domain.Node, pools []domain.Poo
 		for _, p := range pools {
 			returning[p.ID] = returns(p)
 		}
-		return filterArms(nodes, pools, &d, role, false, budget.capReached(d, role, false), nil, now, nil, returning).rejection
+		return filterArms(nodes, pools, &d, role, false, budget.Dossier(d).capReached(d.Budget, role, false), nil, now, nil, returning).rejection
 	}
 	rejection := eligible(func(p domain.PoolSnapshot) bool { return resetKnown(p, now) })
 	if rejection == RejectModelTier && eligible(func(domain.PoolSnapshot) bool { return true }) == "" {
@@ -687,8 +691,14 @@ func WorkerStateReady(d domain.Dossier) bool {
 }
 
 // CoordinatorPoolConfigured checks the static requirements for the system-scoped
-// coordinator lease. Transient quota and node outages can recover on their own.
-func CoordinatorPoolConfigured(nodes []domain.Node, pools []domain.PoolSnapshot) bool {
+// coordinator lease, including the exclusions of each triggered item. Transient
+// quota and node outages can recover on their own.
+func CoordinatorPoolConfigured(nodes []domain.Node, pools []domain.PoolSnapshot, requirements ...[]string) bool {
+	var exclude []string
+	for _, required := range requirements {
+		exclude = appendRoutingExclusions(exclude, required)
+	}
+	entries := routingEntries(exclude)
 	for _, pool := range pools {
 		if !slices.ContainsFunc(nodes, func(node domain.Node) bool {
 			return node.ID == pool.NodeID && nodeAcceptsDossier(node, nil, pool.Runtime)
@@ -696,7 +706,9 @@ func CoordinatorPoolConfigured(nodes []domain.Node, pools []domain.PoolSnapshot)
 			continue
 		}
 		mid := tierRank(domain.TierMid)
-		if len(modelArms(armCandidate{pool: pool}, mid, mid, nil, nil, false)) > 0 {
+		if slices.ContainsFunc(modelArms(armCandidate{pool: pool}, mid, mid, nil, nil, false), func(arm armCandidate) bool {
+			return entriesAllow(entries, domain.RunCoordinator, pool.Runtime, modelName(arm.model), nil)
+		}) {
 			return true
 		}
 	}
@@ -783,6 +795,7 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 	for _, a := range ranked {
 		id := a.node.ID
 		c, known := room[id]
+		more := c.ModelRoom(run.Role)
 		var reason string
 		switch {
 		case run.Role == domain.RunMerge:
@@ -800,8 +813,12 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 			if wait.Detail == nil {
 				wait = limitWait(u.reached["node/"+id])
 			}
-		case known && (c.More <= 0 || u.busy["node/"+id] >= c.Active+c.More):
-			reason = fmt.Sprintf("waiting for %s on %s (%s/%s)", cmp.Or(c.Reason, "capacity"), id, a.pool.Runtime, modelName(a.model))
+		case known && (more <= 0 || u.busy["node/"+id] >= c.Active+more):
+			limit := c.Reason
+			if more == 0 && c.More > 0 {
+				limit = "memory"
+			}
+			reason = fmt.Sprintf("waiting for %s on %s (%s/%s)", cmp.Or(limit, "capacity"), id, a.pool.Runtime, modelName(a.model))
 		case slices.Contains(c.Checking, a.pool.Runtime): // its pool can still be open from before a restart
 			reason = "waiting for the first check of " + a.pool.Runtime
 		default:

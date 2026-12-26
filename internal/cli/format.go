@@ -193,7 +193,9 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 		}
 	case "waiting":
 		why = "waits for " + cmp.Or(waitingOnWords[l.WaitingOn], string(l.WaitingOn))
-		if l.Detail.MergeBusy() {
+		if l.Detail.HeldStack() {
+			why = heldStackWaitText(l.Detail)
+		} else if l.Detail.MergeBusy() {
 			title := shortID(l.Detail.Ref)
 			if len(l.WaitsFor) > 0 {
 				title = cmp.Or(l.WaitsFor[0].Title, title)
@@ -306,8 +308,12 @@ func formatDossier(view domain.DossierView, now time.Time) string {
 	if d.Handle.Handle != "" {
 		fmt.Fprintf(&b, "  Handle:     %s\n", d.Handle.Handle)
 	}
-	if d.WaitingOn != "" && d.WaitingOn != domain.WaitNone {
-		fmt.Fprintf(&b, "  State:      %s (waiting_on: %s)\n", d.State, d.WaitingOn)
+	waiting := d.WaitingOn
+	if view.Wait != nil {
+		waiting = view.Wait.WaitingOn
+	}
+	if waiting != "" && waiting != domain.WaitNone {
+		fmt.Fprintf(&b, "  State:      %s (waiting_on: %s)\n", d.State, waiting)
 	} else {
 		fmt.Fprintf(&b, "  State:      %s\n", d.State)
 	}
@@ -364,7 +370,7 @@ func formatDossier(view domain.DossierView, now time.Time) string {
 		fmt.Fprintf(&b, "  Depends on: %s\n", formatShortIDs(d.DependsOn))
 	}
 	if len(d.MergeAfter) > 0 {
-		fmt.Fprintf(&b, "  Only the merge waits for: %s\n", formatShortIDs(d.MergeAfter))
+		fmt.Fprintf(&b, "  Merge after: %s\n", formatShortIDs(d.MergeAfter))
 	}
 	if len(d.RepoTargets) > 0 {
 		targets := mapList(d.RepoTargets, func(t domain.RepoTarget) string {
@@ -436,6 +442,9 @@ func routingWaitText(w *domain.DossierWait) string {
 		return ""
 	}
 	token := w.Detail.Token
+	if w.Detail.HeldStack() {
+		return heldStackWaitText(w.Detail) + " since " + w.Since.UTC().Format(time.RFC3339)
+	}
 	if w.WaitingOn == domain.WaitDeps && w.Detail.Ref != "" && !w.CancelledDependency() {
 		return orderText(w.State, w.Detail)
 	}
@@ -461,6 +470,10 @@ func routingWaitText(w *domain.DossierWait) string {
 	return ""
 }
 
+func heldStackWaitText(detail *domain.WaitDetail) string {
+	return "waits for the stack led by " + shortID(detail.Ref) + " to finish"
+}
+
 func formatDossierView(view dossierJSON, now time.Time) string {
 	var b strings.Builder
 	asOf := view.AsOf
@@ -484,6 +497,34 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		}
 		if repo.Reason != "" {
 			fmt.Fprintf(&b, "  reason=%q", repo.Reason)
+		}
+		b.WriteByte('\n')
+	})
+	dossierSection(&b, "Held merge batches", view.HeldMergeBatches, func(batch domain.HeldMergeSummary) {
+		fmt.Fprintf(&b, "    - %s  %s", batch.RunID, domain.JoinIDs(batch.Members))
+		if batch.Tree != "" {
+			fmt.Fprintf(&b, "  checked tree %s", batch.Tree)
+		}
+		if batch.ReuseReason != "" {
+			if batch.LandedTree != "" {
+				fmt.Fprintf(&b, "  landed tree %s", batch.LandedTree)
+			}
+			fmt.Fprintf(&b, "  reused checks across %s (%s)", strings.Join(batch.SkippedCommits, ", "), batch.ReuseReason)
+		}
+		if len(batch.Failed) > 0 {
+			fmt.Fprintf(&b, "  failed %s", domain.JoinIDs(batch.Failed))
+		}
+		if len(batch.FailedChecks) > 0 {
+			fmt.Fprintf(&b, "  stopped at checks %s", domain.JoinIDs(batch.FailedChecks))
+		}
+		if len(batch.BrokenOnBase) > 0 {
+			fmt.Fprintf(&b, "  packages already broken on the target branch (%s)", strings.Join(batch.BrokenOnBase, ", "))
+		}
+		if batch.MovedTo != "" {
+			fmt.Fprintf(&b, "  branch %s moved from %s to %s", batch.TargetRef, batch.BaseOID, batch.MovedTo)
+		}
+		if len(batch.Conflicts) > 0 {
+			fmt.Fprintf(&b, "  conflicts %s", domain.JoinIDs(batch.Conflicts))
 		}
 		b.WriteByte('\n')
 	})
@@ -585,6 +626,12 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 			p.CheckID, p.Result, shortHash(p.DeliverySHA256), shortHash(p.EvidenceSHA256))
 		if oid := view.ProbeCommits[p.ID]; oid != "" {
 			fmt.Fprintf(&b, "  tested=%s", shortHash(domain.Hash(oid)))
+			if m, ok := view.ProbeMerges[p.ID]; ok {
+				fmt.Fprintf(&b, "  merge=%s", shortHash(domain.Hash(m.Commit)))
+				if oid != m.BranchHead {
+					fmt.Fprintf(&b, "  branch head %s no longer contains the merge", shortHash(domain.Hash(m.BranchHead)))
+				}
+			}
 		}
 		b.WriteByte('\n')
 	})

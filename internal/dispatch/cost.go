@@ -51,7 +51,7 @@ func floatPtr(v float64) *float64 {
 // reservation estimates a run's cost until it reports one: the dossier's complexity-tier
 // median scaled to the run's model tier once the tier has enough samples, otherwise the
 // model tier's fixed default. Deterministic roles spend nothing.
-func (b BudgetFacts) reservation(d domain.Dossier, role domain.RunRole, tier domain.ModelTier) float64 {
+func (b DossierBudget) reservation(role domain.RunRole, tier domain.ModelTier) float64 {
 	if isDeterministicRole(role) || tier == "" {
 		return 0
 	}
@@ -61,7 +61,7 @@ func (b BudgetFacts) reservation(d domain.Dossier, role domain.RunRole, tier dom
 	}
 	reserve := [...]float64{0.05, 0.10, 0.25, 0.50}
 	scale := [...]float64{0.5, 1, 2, 3}
-	if median := b.Dossier(d).median; median != nil && *median > 0 {
+	if median := b.median; median != nil && *median > 0 {
 		return roundUSD(*median * scale[rank])
 	}
 	return roundUSD(reserve[rank])
@@ -70,24 +70,29 @@ func (b BudgetFacts) reservation(d domain.Dossier, role domain.RunRole, tier dom
 // capReached names the dossier cap that holds a candidate run back, or "" when it may
 // dispatch. Meta and shadow runs are not the dossier's execution, and verifier and merge
 // runs use no model: none of them is ever held.
-func (b BudgetFacts) capReached(d domain.Dossier, role domain.RunRole, shadow bool) string {
+func (b DossierBudget) capReached(caps domain.Budget, role domain.RunRole, shadow bool) string {
 	if domain.MetaRole(role) || isDeterministicRole(role) || shadow {
 		return ""
 	}
-	return b.Dossier(d).CapReached(d.Budget)
+	return b.CapReached(caps)
 }
 
-func loadBudgetFacts(ctx context.Context, r store.Reader, dossier domain.Dossier, now time.Time) (BudgetFacts, error) {
+func loadEnqueueBudget(ctx context.Context, r store.Reader, dossier domain.Dossier, now time.Time) (DossierBudget, error) {
+	if sweep, ok := r.(interface {
+		EnqueueBudget(context.Context, domain.Dossier, time.Time) (DossierBudget, error)
+	}); ok {
+		return sweep.EnqueueBudget(ctx, dossier, now)
+	}
 	runs, err := r.Runs(ctx, nil)
 	if err != nil {
-		return BudgetFacts{}, err
+		return DossierBudget{}, err
 	}
 	dossiers, err := r.Dossiers(ctx)
 	if err != nil {
-		return BudgetFacts{}, err
+		return DossierBudget{}, err
 	}
 	if dossier.ID != "" {
 		dossiers = append(dossiers, dossier)
 	}
-	return NewBudgetFacts(dossiers, runs, now, ""), nil
+	return NewBudgetFacts(dossiers, runs, now, "").Dossier(dossier), nil
 }

@@ -70,8 +70,7 @@ func WithL3Session(ctx context.Context, epoch int64, hash domain.Hash) context.C
 
 type browserHumanKey struct{}
 
-// Keep the same fencing error for planner commands that give no verdict-specific guidance.
-var errHostedL3OnDuty = fmt.Errorf("%w", ErrStaleEpoch)
+var errHostedL3OnDuty = fmt.Errorf("%w: your hosted supervisor is on duty and plans for you, so send your request with teuet say --to <member>", ErrStaleEpoch)
 
 // WithBrowserHuman marks a human authenticated by the portal session.
 func WithBrowserHuman(ctx context.Context) context.Context {

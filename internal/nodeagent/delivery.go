@@ -76,7 +76,8 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		} else {
 			tokenParts = tokenParts.Add(part.TokenParts)
 		}
-		repeated := earlier != "" && strings.HasPrefix(part.ErrorMessage, domain.NoCommitMessage)
+		repeated := earlier != "" && strings.HasPrefix(part.ErrorMessage, domain.NoCommitMessage) && !pull.CanRedeliver
+		unchanged := pull.CanRedeliver && part.DeliverySHA256 != nil && *part.DeliverySHA256 == earlier
 		if part.Tokens == nil {
 			tokensKnown = false
 		} else {
@@ -131,6 +132,9 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		receipt.RepoDeliveries = append(receipt.RepoDeliveries, domain.RepositoryDelivery{
 			RepoID: claim.RepoID, CommitSHA256: *part.DeliverySHA256,
 		})
+		if unchanged {
+			part.PatchIdentity = pull.DeliveryPatchIdentities[claim.RepoID]
+		}
 		if part.PatchIdentity != "" {
 			patches[claim.RepoID] = part.PatchIdentity
 		} else {
@@ -141,7 +145,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		for _, p := range part.ChangedPaths {
 			receipt.ChangedPaths = append(receipt.ChangedPaths, path.Join(pull.RepoDirs[claim.RepoID], p))
 		}
-		statsKnown = statsKnown && (repeated || len(part.FileStats) > 0)
+		statsKnown = statsKnown && (repeated || unchanged || len(part.FileStats) > 0)
 		for _, stat := range part.FileStats {
 			stat.Path = path.Join(pull.RepoDirs[claim.RepoID], stat.Path)
 			receipt.FileStats = append(receipt.FileStats, stat)

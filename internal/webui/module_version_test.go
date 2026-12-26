@@ -20,7 +20,7 @@ func serve(t *testing.T, url string) string {
 }
 
 func TestEntryModuleCarriesBuildVersion(t *testing.T) {
-	want := `src="/startup.js?v=` + AssetsVersion() + `"`
+	want := `data-startup="/startup.js?v=` + AssetsVersion() + `"`
 	if !strings.Contains(serve(t, "/"), want) {
 		t.Fatalf("index.html lacks %s", want)
 	}
@@ -85,8 +85,8 @@ func TestStylesheetAndFontLinksCarryBuildVersion(t *testing.T) {
 	v := "?v=" + AssetsVersion()
 	html := serve(t, "/")
 	links := regexp.MustCompile(`<link\b[^>]*\bhref="(/[^"]*\.(?:css|woff2)[^"]*)"`).FindAllStringSubmatch(html, -1)
-	if len(links) < 2 {
-		t.Fatalf("want stylesheet and font links, got %v", links)
+	if len(links) != 1 {
+		t.Fatalf("want one bundled stylesheet link, got %v", links)
 	}
 	for _, m := range links {
 		if !strings.HasSuffix(m[1], v) {

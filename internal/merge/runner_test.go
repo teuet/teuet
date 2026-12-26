@@ -133,18 +133,18 @@ func TestRunnerInputGuards(t *testing.T) {
 func TestRunnerFenceRejectsBeforeFetch(t *testing.T) {
 	h := newHarness()
 	h.fence.decide = func(int, FenceCheckRequest) FenceCheckResult {
-		return FenceCheckResult{Allowed: false, State: domain.SideEffectFenceRejected, Reason: "stale lease epoch"}
+		return FenceCheckResult{Allowed: false, State: domain.SideEffectFenceRejected, Reason: domain.SideEffectAuthorizationRequired}
 	}
 	res, err := h.run(t.Context(), cand("d1", 2))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.State != domain.SideEffectFenceRejected || res.RejectionReason != "stale lease epoch" ||
+	if res.State != domain.SideEffectFenceRejected || res.RejectionReason != domain.SideEffectAuthorizationRequired ||
 		len(h.git.pushes) != 0 || h.git.tip != oidN(1) {
 		t.Fatalf("result %+v tip %s", res, h.git.tip)
 	}
-	if countPrefix(h.tr.lines, "fetch ") != 0 || countPrefix(h.tr.lines, "push ") != 0 {
-		t.Fatalf("git ran after rejection:\n%s", strings.Join(h.tr.lines, "\n"))
+	if len(h.tr.lines) != 1 {
+		t.Fatalf("expected only the preliminary fence:\n%s", strings.Join(h.tr.lines, "\n"))
 	}
 	if len(h.fence.outcomes) != 0 {
 		t.Fatalf("runner recorded a fence rejection itself: %+v", h.fence.outcomes)

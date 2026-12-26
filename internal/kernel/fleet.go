@@ -604,6 +604,9 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			Now:      c.at,
 			Capacity: req.Capacity, Instance: req.Instance, Retired: retired,
 			CAS: s.cfg.CAS,
+			PrepareMerge: func(d domain.Dossier, run domain.Run) (bool, error) {
+				return c.prepareMergeLease(d, run, pools)
+			},
 		})
 		if err != nil {
 			return PullLeaseResult{}, err
@@ -613,6 +616,12 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 		}
 		run := pulled.Run
 		designArtifact = pulled.DesignArtifact
+		if run.Kind == domain.KindBatchSuite {
+			pulled.Brief, err = c.addBatchBaseline(*run, pulled.Brief)
+			if err != nil {
+				return PullLeaseResult{}, err
+			}
+		}
 		// Transition ready dossier open -> running on first worker lease grant (T2).
 		if run.DossierID != nil && !run.Kind.In(domain.KindShadow, domain.KindSample) {
 			d, err := c.tx.Dossier(ctx, *run.DossierID)
@@ -646,6 +655,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			ReviewedSHA256s:         pulled.ReviewedSHA256s,
 			MayRepair:               pulled.MayRepair,
 			ReviewArtifact:          pulled.ReviewArtifact,
+			CanRedeliver:            pulled.CanRedeliver,
 			CommitBundles:           pulled.CommitBundles,
 			ChangedPaths:            pulled.ChangedPaths,
 			WallCap:                 pulled.WallCap,

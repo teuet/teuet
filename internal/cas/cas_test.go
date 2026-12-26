@@ -741,6 +741,11 @@ func TestS3StorePathStyleAndPresignedRoundTrip(t *testing.T) {
 	if err := store.Verify(ctx, directArt); err != nil {
 		t.Fatalf("Verify after presigned upload: %v", err)
 	}
+	staleArt := directArt
+	staleArt.SchemaVer++
+	if err := store.Verify(ctx, staleArt); !errors.Is(err, ErrDigestMismatch) {
+		t.Errorf("Verify presigned object with mismatched schema = %v, want ErrDigestMismatch", err)
+	}
 
 	dlURL, err := store.PresignDownload(ctx, directDigest, 2*time.Minute)
 	if err != nil {
@@ -756,24 +761,46 @@ func TestS3StorePathStyleAndPresignedRoundTrip(t *testing.T) {
 		t.Fatalf("presigned GET status=%d bytes=%q", getResp.StatusCode, dlBytes)
 	}
 
-	// Direct presigned upload of unredacted secret is caught by Verify.
-	leakedFramed, leakedDigest := Envelope(domain.ArtifactLog, 1, []byte("token=supersecretvalue999"))
-	leakedUp, err := store.PresignUpload(ctx, leakedDigest, int64(len(leakedFramed)), 5*time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leakReq, _ := http.NewRequestWithContext(ctx, leakedUp.Method, leakedUp.URL, bytes.NewReader(leakedFramed))
-	leakResp, err := srv.Client().Do(leakReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leakResp.Body.Close()
-	if err := store.Verify(ctx, domain.Artifact{
-		SHA256: leakedDigest, Type: domain.ArtifactLog, SchemaVer: 1,
-		CASRef: "cas:sha256:" + string(leakedDigest), Size: int64(len(leakedFramed)),
-		RetentionClass: "log", SecretScan: domain.ScanClean,
-	}); !errors.Is(err, ErrSecretBlocked) {
-		t.Fatalf("Verify unredacted presigned object = %v, want ErrSecretBlocked", err)
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "text assignment", body: "token=supersecretvalue999"},
+		{name: "JSON credential field", body: `{"token":"samplevalue123"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			framed, digest := Envelope(domain.ArtifactLog, 1, []byte(tc.body))
+			if err := store.PutRaw(ctx, digest, framed); !errors.Is(err, ErrSecretBlocked) {
+				t.Errorf("PutRaw unredacted object = %v, want ErrSecretBlocked", err)
+			}
+			if _, err := store.Get(ctx, digest); !errors.Is(err, ErrNotFound) {
+				t.Errorf("Get after refused PutRaw = %v, want ErrNotFound", err)
+			}
+
+			upload, err := store.PresignUpload(ctx, digest, int64(len(framed)), 5*time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := http.NewRequestWithContext(ctx, upload.Method, upload.URL, bytes.NewReader(framed))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := srv.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("presigned PUT status = %d, want 200", resp.StatusCode)
+			}
+			if err := store.Verify(ctx, domain.Artifact{
+				SHA256: digest, Type: domain.ArtifactLog, SchemaVer: 1,
+				CASRef: "cas:sha256:" + string(digest), Size: int64(len(framed)),
+				RetentionClass: "log", SecretScan: domain.ScanClean,
+			}); !errors.Is(err, ErrSecretBlocked) {
+				t.Fatalf("Verify unredacted presigned object = %v, want ErrSecretBlocked", err)
+			}
+		})
 	}
 
 	// Expired presigned download URL rejected by mock S3.
@@ -1058,6 +1085,29 @@ func TestRedactJSONEvidence(t *testing.T) {
 		}
 	})
 
+	t.Run("ordinary token and key result evidence survives storage", func(t *testing.T) {
+		// A sanitized runtime usage event and excerpts from the efficiency and progress views.
+		for _, raw := range []string{
+			`{"type": "assistant", "message": {"role": "assistant", "usage": {"input_tokens": 2, "cache_creation_input_tokens": 14283, "cache_read_input_tokens": 15355, "output_tokens": 2870}}}` + "\n",
+			`{"token_report": {"total_tokens": 500, "stages": [{"name": "rework", "cache_read": 500}]}}`,
+			`{"password":"Password","properties":{"password":{"type":"string"}},"token":null,"secret":"","api_key":"short","passwd":123}`,
+			`{"key_results": [{"key_result": {"title": "Keep the checks green"}, "confirmed_count": 2}]}`,
+		} {
+			art, err := store.Put(ctx, domain.ArtifactTestReceipt, 1, "", []byte(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, err := store.Get(ctx, art.SHA256)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, _ := Envelope(domain.ArtifactTestReceipt, 1, []byte(raw))
+			if art.SecretScan != domain.ScanClean || !bytes.Equal(stored, want) {
+				t.Fatalf("ordinary evidence changed (scan=%s): %s", art.SecretScan, raw)
+			}
+		}
+	})
+
 	t.Run("two path keys in one object", func(t *testing.T) {
 		pgPass := "s3cr3t" + "Pass99"
 		pgHost := "db." + "internal:5432"
@@ -1246,4 +1296,164 @@ func TestRedactJSONEvidence(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestEvidenceJSONRedactsCredentialField(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	store, err := NewLocal(LocalConfig{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := strings.Repeat("sample", 3)
+	raw := []byte(`{"password":"` + value + `","password":"[REDACTED_CREDENTIAL]","entries":[{"API\u005fKEY":"` + value + `"}]}`)
+	art, err := store.Put(ctx, domain.ArtifactTestReceipt, 1, "", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := store.Get(ctx, art.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := Envelope(domain.ArtifactTestReceipt, 1, []byte(`{"password":"[REDACTED_CREDENTIAL]","password":"[REDACTED_CREDENTIAL]","entries":[{"API\u005fKEY":"[REDACTED_CREDENTIAL]"}]}`))
+	if art.SecretScan != domain.ScanRedacted || !bytes.Equal(stored, want) {
+		t.Fatalf("stored JSON credential fields were not redacted correctly (scan=%s)", art.SecretScan)
+	}
+	if err := store.Verify(ctx, art); err != nil {
+		t.Fatalf("verify redacted evidence: %v", err)
+	}
+
+	framed, digest := Envelope(art.Type, art.SchemaVer, raw)
+	if err := store.PutRaw(ctx, digest, framed); !errors.Is(err, ErrSecretBlocked) {
+		t.Fatalf("raw upload = %v, want ErrSecretBlocked", err)
+	}
+	if _, err := store.Get(ctx, digest); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("get refused upload = %v, want ErrNotFound", err)
+	}
+	if _, err := store.Put(ctx, domain.ArtifactOther, 1, "", raw); !errors.Is(err, ErrSecretBlocked) {
+		t.Fatalf("bundle file = %v, want ErrSecretBlocked", err)
+	}
+
+	// Match a pre-existing object, or one uploaded directly to object storage.
+	if err := os.WriteFile(filepath.Join(root, string(digest)), framed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	art.SHA256, art.CASRef, art.Size, art.SecretScan = digest, casRef(digest), int64(len(framed)), domain.ScanClean
+	if err := store.Verify(ctx, art); !errors.Is(err, ErrSecretBlocked) {
+		t.Fatalf("verify unredacted evidence = %v, want ErrSecretBlocked", err)
+	}
+}
+
+func TestVerifyRejectsStaleArtifactSchema(t *testing.T) {
+	ctx := t.Context()
+	store, err := NewLocal(LocalConfig{Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	art, err := store.Put(ctx, domain.ArtifactReview, 1, "", []byte("Review complete."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Verify(ctx, art); err != nil {
+		t.Fatalf("verify original metadata: %v", err)
+	}
+	wrongType := art
+	wrongType.Type = domain.ArtifactLog
+	if err := store.Verify(ctx, wrongType); !errors.Is(err, ErrDigestMismatch) {
+		t.Errorf("verify mismatched type = %v, want ErrDigestMismatch", err)
+	}
+	art.SchemaVer++
+	if err := store.Verify(ctx, art); !errors.Is(err, ErrDigestMismatch) {
+		t.Errorf("verify mismatched schema = %v, want ErrDigestMismatch", err)
+	}
+
+	// Multi-repository deliveries have an existing commit-set frame.
+	manifest, digest := Envelope("commit-set", 1, []byte(`[]`))
+	if err := store.PutRaw(ctx, digest, manifest); err != nil {
+		t.Fatal(err)
+	}
+	commitSet := domain.Artifact{
+		Type: domain.ArtifactCommit, SchemaVer: 1, SHA256: digest,
+		CASRef: casRef(digest), Size: int64(len(manifest)), SecretScan: domain.ScanClean,
+	}
+	if err := store.Verify(ctx, commitSet); err != nil {
+		t.Fatalf("verify commit-set: %v", err)
+	}
+	commitSet.SchemaVer++
+	if err := store.Verify(ctx, commitSet); !errors.Is(err, ErrDigestMismatch) {
+		t.Errorf("verify mismatched commit-set schema = %v, want ErrDigestMismatch", err)
+	}
+}
+
+func TestLogRedactsJSONCredentialFieldsAmongOutput(t *testing.T) {
+	store, err := NewLocal(LocalConfig{Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := strings.Repeat("sample", 3)
+	raw := "started\n" + `{"token":"` + value + `","token_report":{"count":4}}` + "\n" +
+		`output: {"password":"` + value + `"}` + "\ndone\n"
+	body := []byte(raw)
+	wrapped, err := json.Marshal(map[string]string{"stdout": raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	framedReceipt, receiptDigest := Envelope(domain.ArtifactAcceptanceReceipt, 1, wrapped)
+	if err := store.PutRaw(t.Context(), receiptDigest, framedReceipt); !errors.Is(err, ErrSecretBlocked) {
+		t.Errorf("PutRaw verifier output = %v, want ErrSecretBlocked", err)
+	}
+	framed, digest := Envelope(domain.ArtifactLog, 1, body)
+	if err := store.PutRaw(t.Context(), digest, framed); !errors.Is(err, ErrSecretBlocked) {
+		t.Errorf("PutRaw mixed output = %v, want ErrSecretBlocked", err)
+	}
+	art, err := store.Put(t.Context(), domain.ArtifactLog, 1, "", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := store.Get(t.Context(), art.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := Envelope(domain.ArtifactLog, 1, []byte(strings.ReplaceAll(raw, value, "[REDACTED_CREDENTIAL]")))
+	if art.SecretScan != domain.ScanRedacted || !bytes.Equal(stored, want) {
+		t.Fatalf("mixed output credential scan = %s or changed unrelated content", art.SecretScan)
+	}
+}
+
+func TestJSONCredentialNamesAndWholeValues(t *testing.T) {
+	store, err := NewLocal(LocalConfig{Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "[REDACTED_CREDENTIAL]"
+	for _, tc := range []struct{ name, value, want string }{
+		{"password", "samplevalue,9xK2", marker},
+		{"password", "sample value 9xK2", marker},
+		{"password", "sample;value", marker},
+		{"password", `sample"value'9xK2`, marker},
+		{"x-api-key", "samplevalue123", marker},
+		{"db.password", "samplevalue123", marker},
+		{"client-secret", "samplevalue123", marker},
+		{"login.password", "Password", "Password"},
+		{"token_report", "four, five and six", "four, five and six"},
+		{"input_tokens", "samplevalue123", "samplevalue123"},
+		{"key_results", "samplevalue123", "samplevalue123"},
+	} {
+		t.Run(tc.name+"/"+tc.value, func(t *testing.T) {
+			raw, _ := json.Marshal(map[string]string{tc.name: tc.value})
+			body, _ := json.Marshal(map[string]string{tc.name: tc.want})
+			art, err := store.Put(t.Context(), domain.ArtifactTestReceipt, 1, "", raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, err := store.Get(t.Context(), art.SHA256)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, _ := Envelope(domain.ArtifactTestReceipt, 1, body)
+			if !bytes.Equal(stored, want) || (art.SecretScan == domain.ScanRedacted) != (tc.want == marker) {
+				t.Fatalf("stored %q (scan=%s), want %q", stored, art.SecretScan, want)
+			}
+		})
+	}
 }

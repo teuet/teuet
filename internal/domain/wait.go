@@ -12,6 +12,7 @@ const (
 	// AcceptanceReview is the wait of a delivered item that nothing more specific holds.
 	AcceptanceReview  = "acceptance_review"
 	HumanDecisionWait = "human_decision"
+	HeldStackWait     = "held_stack"
 	// ApprovalWait is the reason of a delivered item that no required check can confirm (SPEC §3.2 T4).
 	ApprovalWait = "no required check: a person has to approve or reject the delivery"
 )
@@ -22,6 +23,11 @@ const MergeBusyPrefix = "merge_busy:"
 // MergeBusy reports whether another item holds the repository's merge slot.
 func (d *WaitDetail) MergeBusy() bool {
 	return d != nil && strings.HasPrefix(d.Token, MergeBusyPrefix)
+}
+
+// HeldStack reports whether a live stack is using the branch's held verification slot.
+func (d *WaitDetail) HeldStack() bool {
+	return d != nil && d.Token == HeldStackWait
 }
 
 // WaitFacts is what Wait has to know besides the item. A reader without a fact leaves it empty:
@@ -72,6 +78,9 @@ func (d Dossier) Wait(f WaitFacts) DossierWait {
 	parkOn, park := d.parkWait()
 	open := openDependency(d.Holding(), f.Open)
 	recorded := cmp.Or(d.WaitingOn, WaitNone)
+	if recorded == WaitDeps && f.Open != nil && open == nil {
+		recorded = WaitNone
+	}
 	kept := recorded == WaitQuota || recorded == WaitL3 // an outside wait stands second to these
 	delivered := d.State == DossierDelivered
 	judged := delivered && !recorded.Fleet()

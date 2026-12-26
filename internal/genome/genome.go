@@ -288,7 +288,11 @@ func (m *manager) Rollback(ctx context.Context, tx store.Tx, actor domain.Princi
 
 	payload := target.PayloadJSON
 	if req.Track == domain.TrackPolicyPack {
-		if payload, err = keepPersonRules(active, target); err != nil {
+		proposals, err := tx.Proposals(ctx, nil)
+		if err != nil {
+			return domain.GenomeVersion{}, err
+		}
+		if payload, err = keepPersonPolicy(active, target, proposals); err != nil {
 			return domain.GenomeVersion{}, err
 		}
 	}

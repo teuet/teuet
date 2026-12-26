@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -77,16 +78,35 @@ func settingOperation(p *options, name string, args []string) (parsedOp, error) 
 			return opResult{}, err
 		}
 		d, err := s.l0.Dossier(ctx, id)
-		if err == nil {
-			d, err = s.l0.SetDependencies(ctx, s.actor, id, d.Rev, domain.Order{After: firsts, AtMerge: *at == "merge", Setting: set})
-		}
 		if err != nil {
 			return opResult{}, notFound(domain.EntityDossier, id, err)
 		}
-		if len(firsts) == 0 {
-			return summary(d, "%s waits for no other item", shortID(id)), nil
+		result, err := s.l0.SetDependencies(ctx, s.actor, id, d.Rev, domain.Order{After: firsts, AtMerge: *at == "merge", Setting: set})
+		if err != nil {
+			return opResult{}, notFound(domain.EntityDossier, id, err)
 		}
-		return summary(d, "%s: its %s waits for %s", shortID(id), *at, formatShortIDs(firsts)), nil
+		var waiting []domain.ID
+		var released []string
+		for _, upstream := range domain.OrderedIDs(firsts) {
+			if reason := result.Released[upstream]; reason != "" {
+				released = append(released, fmt.Sprintf("%s (%s)", shortID(upstream), reason))
+			} else {
+				waiting = append(waiting, upstream)
+			}
+		}
+		var answer string
+		switch {
+		case len(firsts) == 0:
+			answer = fmt.Sprintf("%s waits for no other item", shortID(id))
+		case len(waiting) == 0:
+			answer = fmt.Sprintf("%s: the order holds nothing", shortID(id))
+		default:
+			answer = fmt.Sprintf("%s: its %s waits for %s", shortID(id), *at, formatShortIDs(waiting))
+		}
+		if len(released) > 0 {
+			answer += ". No wait for " + strings.Join(released, ", ")
+		}
+		return summary(result, "%s", answer), nil
 	})
 }
 

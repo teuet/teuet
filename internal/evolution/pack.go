@@ -26,6 +26,7 @@ func prepareImportDraft(draft *ProposalDraft, current domain.PolicyPackPayload) 
 	}
 	draft.Track = domain.TrackPolicyPack
 	draft.Title = fmt.Sprintf("Import policy pack v%d (%s)", archive.Version, archive.SHA256)
+	staged.Reason = diff.Reason
 	draft.Diff = staged
 	draft.Layer = layer
 	draft.LadderRung = importLadder(staged)

@@ -114,13 +114,22 @@ func TestProbeResultReusedForSameTreeAndCommand(t *testing.T) {
 		t.Fatalf("different-command probe ran %d times, want 1", got)
 	}
 
-	// Verifier passes live in a separate namespace from combined-test passes.
-	if HasPlainPass(t.Context(), casRoot, repo, "HEAD", req.Check) {
-		t.Fatal("HasPlainPass = true for a verifier-only pass, want false")
-	}
-	RecordPass(t.Context(), casRoot, req, RunCommandResult{ExitCode: 0})
+	// HasPlainPass sees the verifier's recorded plain pass, and RecordPass is reused by Verify.
 	if !HasPlainPass(t.Context(), casRoot, repo, "HEAD", req.Check) {
-		t.Fatal("HasPlainPass = false for a recorded combined plain pass, want true")
+		t.Fatal("HasPlainPass = false for a recorded plain pass, want true")
+	}
+	recordedCounter := filepath.Join(t.TempDir(), "recorded-counter")
+	recordedReq := VerifyRequest{
+		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: countedProbe(recordedCounter)},
+		Worktree: repo,
+	}
+	RecordPass(t.Context(), casRoot, recordedReq, RunCommandResult{ExitCode: 0})
+	if !HasPlainPass(t.Context(), casRoot, repo, "HEAD", recordedReq.Check) {
+		t.Fatal("HasPlainPass = false after RecordPass, want true")
+	}
+	reused, err := verifier.Verify(t.Context(), recordedReq)
+	if err != nil || reused.Result != domain.VerificationPass || reused.ReusedFrom == "" || readCounter(t, recordedCounter) != 0 {
+		t.Fatalf("Verify after RecordPass = %+v, err=%v, runs=%d; want reused pass with 0 runs", reused, err, readCounter(t, recordedCounter))
 	}
 	for _, nonPlain := range []domain.Check{
 		{ID: "fob", Kind: domain.CheckProbe, Required: true, Spec: spec, FailOnBase: true},

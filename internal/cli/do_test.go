@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,45 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 )
+
+func TestDoPriorityFlag(t *testing.T) {
+	for _, tc := range []struct{ value, want string }{
+		{"", ""},
+		{"0", "0"},
+		{"-1", "-1"},
+		{"0x2", "2"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			p := newOperatorOptions("do")
+			_, validate, create := createItemOptions(p)
+			args := []string{"--goal", "Add a file"}
+			if tc.value != "" {
+				args = append(args, "--priority", tc.value)
+			}
+			if err := p.parse(args); err != nil {
+				t.Fatal(err)
+			}
+			if err := validate(); err != nil {
+				t.Fatal(err)
+			}
+			l0 := new(routes)
+			if _, err := create(t.Context(), &operator{l0: l0, actor: testActor}, ""); err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(l0.invoked[2].(domain.DossierDraft))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if string(fields["priority"]) != tc.want {
+				t.Fatalf("unexpected priority in %s", body)
+			}
+		})
+	}
+}
 
 // L0 adds the check of a rule, so it must not take the place of the default check.
 func TestDoChecksKeepTheDefaultBesideACheckOfARule(t *testing.T) {

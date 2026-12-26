@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
@@ -34,7 +35,7 @@ func MutationAllowsMerge(ctx context.Context, tx store.Reader, d domain.Dossier)
 	if !hasGatingCheck(d) {
 		return verifierSucceeded(ctx, tx, d)
 	}
-	results, err := latestCommandResults(ctx, tx, d, nil)
+	results, err := LatestCommandResults(ctx, tx, d, nil)
 	if err != nil {
 		return false, err
 	}
@@ -50,7 +51,7 @@ func MutationAllowsMerge(ctx context.Context, tx store.Reader, d domain.Dossier)
 	}
 	prev := d
 	prev.Delivery = &domain.Delivery{ArtifactSHA256: review.RetainedFrom, IntentRev: d.Intent.Rev}
-	prevResults, err := latestCommandResults(ctx, tx, prev, nil)
+	prevResults, err := LatestCommandResults(ctx, tx, prev, nil)
 	if err != nil {
 		return false, err
 	}
@@ -70,9 +71,12 @@ func verifierSucceeded(ctx context.Context, tx store.Reader, d domain.Dossier) (
 	}), err
 }
 
-func checksAllowMerge(d domain.Dossier, results map[domain.ID]domain.VerificationResult) bool {
+func checksAllowMerge(d domain.Dossier, results map[domain.ID]domain.ProbeResult) bool {
+	if p := results[domain.ScopedCheckID]; p.ScopedTimeout != nil && p.Result == domain.VerificationInconclusive {
+		return false
+	}
 	for _, check := range d.Intent.Acceptance {
-		result := results[check.ID]
+		result := results[check.ID].Result
 		if (check.Kind == domain.CheckMutation && result == "") ||
 			(check.Kind.IsCommand() && check.Required && result != domain.VerificationPass) {
 			return false
@@ -81,14 +85,33 @@ func checksAllowMerge(d domain.Dossier, results map[domain.ID]domain.Verificatio
 	return true
 }
 
-// DependencyReleased reports whether dep releases items that depend on it: when confirmed; when
-// it was confirmed once and reopened (its first landing stands, SPEC §3.2); or once its local
-// merge has landed after its required pre-merge checks passed, provided it needs no human
-// acceptance, has no external publication, and every repository target has landed.
-func DependencyReleased(ctx context.Context, r store.Reader, dep domain.Dossier) (bool, error) {
-	if dep.State == domain.DossierConfirmed {
-		return true, nil
+// DependencyRelease returns why an order is met or cannot hold. An empty reason means it waits.
+func DependencyRelease(ctx context.Context, r store.Reader, dep domain.Dossier, atMerge bool) (string, error) {
+	if atMerge && dep.State == domain.DossierCancelled {
+		return "cancelled", nil
 	}
+	if atMerge && !dep.HasMerge() {
+		return "has nothing to merge", nil
+	}
+	if dep.State == domain.DossierConfirmed {
+		return "already confirmed", nil
+	}
+	if atMerge {
+		landed, err := DeliveryLanded(ctx, r, dep)
+		if landed {
+			return "current delivery already merged", err
+		}
+		return "", err
+	}
+	released, err := startDependencyReleased(ctx, r, dep)
+	if released {
+		return "already released", err
+	}
+	return "", err
+}
+
+// A reopening leaves an earlier confirmation valid for start orders (SPEC §3.2).
+func startDependencyReleased(ctx context.Context, r store.Reader, dep domain.Dossier) (bool, error) {
 	reopened, err := r.Audit(ctx, store.AuditFilter{DossierID: &dep.ID, Kinds: []domain.EventKind{domain.EventDossierReopened}})
 	if err != nil || len(reopened) > 0 {
 		return len(reopened) > 0, err
@@ -129,12 +152,41 @@ func DependencyReleased(ctx context.Context, r store.Reader, dep domain.Dossier)
 	return DeliveryPublished(ctx, r, dep, review)
 }
 
-// latestCommandResults returns, for the dossier's current delivery, each command check's most
+// LatestCommandResults returns, for the dossier's current delivery, each command check's most
 // recent probe result among the runs matched by keep (nil matches every run), keyed by check ID.
 // Rows are read in commit order (store.Reader.Audit) so a later result for a check overwrites an
 // earlier one from a different run: completeness is judged from a check's most recent applicable
 // receipt, never from whether some one run as a whole completed (SPEC K7).
-func latestCommandResults(ctx context.Context, tx store.Reader, d domain.Dossier, keep func(domain.ID) bool) (map[domain.ID]domain.VerificationResult, error) {
+func LatestCommandResults(ctx context.Context, tx store.Reader, d domain.Dossier, keep func(domain.ID) bool) (map[domain.ID]domain.ProbeResult, error) {
+	evidence, err := latestCommandEvidence(ctx, tx, d, keep)
+	if err != nil {
+		return nil, err
+	}
+	results := make(map[domain.ID]domain.ProbeResult, len(evidence))
+	for id, check := range evidence {
+		results[id] = check.ProbeResult
+	}
+	return results, nil
+}
+
+type commandEvidence struct {
+	domain.ProbeResult
+	changes []domain.FieldChange
+}
+
+func (p commandEvidence) replayBasis() map[domain.ID]domain.ReplayBasis {
+	for _, change := range p.changes {
+		if change.Field == domain.ReplayBasisField {
+			var basis map[domain.ID]domain.ReplayBasis
+			if json.Unmarshal(change.After, &basis) == nil {
+				return basis
+			}
+		}
+	}
+	return nil
+}
+
+func latestCommandEvidence(ctx context.Context, tx store.Reader, d domain.Dossier, keep func(domain.ID) bool) (map[domain.ID]commandEvidence, error) {
 	probes, err := tx.ProbeResults(ctx, d.ID)
 	if err != nil {
 		return nil, err
@@ -153,13 +205,43 @@ func latestCommandResults(ctx context.Context, tx store.Reader, d domain.Dossier
 	if err != nil {
 		return nil, err
 	}
-	results := make(map[domain.ID]domain.VerificationResult)
+	results := make(map[domain.ID]commandEvidence)
 	for _, row := range rows {
 		if p, ok := byID[row.EntityID]; ok {
-			results[p.CheckID] = p.Result
+			results[p.CheckID] = commandEvidence{p, row.Detail.Changes}
 		}
 	}
 	return results, nil
+}
+
+// verifiedTree returns the single repository tree on which all required commands passed,
+// and whether the latest required command evidence includes a replay.
+func verifiedTree(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (tree string, replay bool, err error) {
+	if len(d.RepoTargets) != 1 || !VerifierBeforeMerge(d) {
+		return "", false, nil
+	}
+	evidence, err := latestCommandEvidence(ctx, tx, d, func(id domain.ID) bool { return matches[id] })
+	if err != nil {
+		return "", false, err
+	}
+	repoID := d.RepoTargets[0].RepoID
+	complete := true
+	for _, check := range d.Intent.Acceptance {
+		if !check.Required || !(check.Kind.IsCommand() || check.Kind == "") {
+			continue
+		}
+		p := evidence[check.ID]
+		checked := p.replayBasis()[repoID].Tree
+		replay = replay || checked != ""
+		if tree == "" {
+			tree = checked
+		}
+		complete = complete && p.Result == domain.VerificationPass && checked != "" && checked == tree
+	}
+	if !complete {
+		tree = ""
+	}
+	return tree, replay, nil
 }
 
 // RequiredCommandChecksPass reports whether every required command check (probe or mutation) in
@@ -173,15 +255,18 @@ func RequiredCommandChecksPass(ctx context.Context, tx store.Reader, d domain.Do
 	if eligible != nil {
 		keep = func(id domain.ID) bool { return eligible[id] }
 	}
-	results, err := latestCommandResults(ctx, tx, d, keep)
+	results, err := LatestCommandResults(ctx, tx, d, keep)
 	if err != nil {
 		return false, err
+	}
+	if p := results[domain.ScopedCheckID]; p.ScopedTimeout != nil && p.Result == domain.VerificationInconclusive {
+		return false, nil
 	}
 	for _, check := range d.Intent.Acceptance {
 		if skipMutation && check.Kind == domain.CheckMutation {
 			continue
 		}
-		if check.Required && check.Kind.IsCommand() && results[check.ID] != domain.VerificationPass {
+		if check.Required && check.Kind.IsCommand() && results[check.ID].Result != domain.VerificationPass {
 			return false, nil
 		}
 	}
@@ -269,7 +354,7 @@ func PublishedVerifierRuns(ctx context.Context, tx store.Reader, d domain.Dossie
 	if oid == "" {
 		return nil, nil
 	}
-	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventRunLeased}})
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventRunLeased, domain.EventHeldMergeChecked}})
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +365,7 @@ func PublishedVerifierRuns(ctx context.Context, tx store.Reader, d domain.Dossie
 		}
 		for _, change := range row.Detail.Changes {
 			var recorded string
-			if change.Field == verifierPublishedOID && json.Unmarshal(change.After, &recorded) == nil && recorded == oid {
+			if (change.Field == verifierPublishedOID || change.Field == domain.BatchPublishedCommitField) && json.Unmarshal(change.After, &recorded) == nil && recorded == oid {
 				runs[row.EntityID] = true
 			}
 		}
@@ -395,11 +480,44 @@ func DeliveryPublished(ctx context.Context, tx store.Reader, d domain.Dossier, r
 	if !d.HasMerge() {
 		return true, nil
 	}
+	lost := make(map[domain.ID]bool)
 	for _, run := range review.Runs {
-		if run.Role == domain.RunMerge && run.IntentRev == d.Intent.Rev && run.Kind != domain.KindShadow &&
-			run.Outcome != nil && *run.Outcome == domain.RunSucceeded && review.Matches[run.ID] {
+		if run.Role != domain.RunMerge || run.IntentRev != d.Intent.Rev || run.Kind == domain.KindShadow ||
+			!review.Matches[run.ID] || run.Outcome == nil {
+			continue
+		}
+		switch *run.Outcome {
+		case domain.RunSucceeded:
 			results, err := PublishedTargets(ctx, tx, d, review.Matches)
 			return len(results) == len(d.RepoTargets), err
+		case domain.RunOutcomeUnknown, domain.RunLeaseLost:
+			lost[run.ID] = true
+		}
+	}
+	if len(lost) == 0 {
+		return false, nil
+	}
+	return ownerSettledPublication(ctx, tx, d, review.Matches, lost)
+}
+
+// An owner's recorded commit substitutes for the lost merge receipt. Automatic read-back
+// still lets a successor record a successful run for the operation it found committed.
+func ownerSettledPublication(ctx context.Context, tx store.Reader, d domain.Dossier, matches, lost map[domain.ID]bool) (bool, error) {
+	effects, err := PublishedSideEffects(ctx, tx, d, matches)
+	if err != nil || len(publishedTargets(ctx, tx, d, effects)) != len(d.RepoTargets) {
+		return false, err
+	}
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventSideEffectCommitted}})
+	if err != nil {
+		return false, err
+	}
+	byHuman := make(map[domain.ID]bool)
+	for _, row := range rows {
+		byHuman[row.EntityID] = row.Actor.Kind == domain.PrincipalHuman
+	}
+	for _, se := range effects {
+		if lost[se.RunID] && byHuman[domain.ID(se.OpID)] {
+			return true, nil
 		}
 	}
 	return false, nil
@@ -542,6 +660,12 @@ func ItemBranch(repo domain.Repository, d domain.Dossier) (ref string, selected 
 	return "refs/heads/main", false
 }
 
+// ReplayBranch reports whether the target lands on a Git branch.
+func ReplayBranch(repo domain.Repository, ref string) bool {
+	entry, _ := repo.Target(ref)
+	return strings.HasPrefix(ref, "refs/heads/") && entry.External() == ""
+}
+
 // SideEffectPublishToField is the EventSideEffectRequested change key that records the
 // granted publication target ("git=<URL>#<branch>") with the merge operation.
 const SideEffectPublishToField = "publish_to"
@@ -617,6 +741,19 @@ func PublishedSideEffects(ctx context.Context, tx store.Reader, d domain.Dossier
 	return out, nil
 }
 
+// DeliveryLanded reports whether every target carries the delivery on d's intent revision.
+func DeliveryLanded(ctx context.Context, r store.Reader, d domain.Dossier) (bool, error) {
+	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || len(d.RepoTargets) == 0 {
+		return false, nil
+	}
+	runs, err := DeliveryRuns(ctx, r, d)
+	if err != nil {
+		return false, err
+	}
+	published, err := PublishedTargets(ctx, r, d, runs)
+	return len(published) == len(d.RepoTargets), err
+}
+
 // PublishedTargets maps every published repository to its protected commit for this delivery,
 // and an external place to the delivery itself: the node compared what the place holds with it.
 func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (map[domain.ID]string, error) {
@@ -624,6 +761,10 @@ func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, ma
 	if err != nil || len(effects) == 0 {
 		return nil, err
 	}
+	return publishedTargets(ctx, tx, d, effects), nil
+}
+
+func publishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, effects map[domain.ID]domain.SideEffect) map[domain.ID]string {
 	out := make(map[domain.ID]string, len(effects))
 	for id, se := range effects {
 		landed := se.ResultRef
@@ -636,44 +777,78 @@ func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, ma
 			out[id] = landed
 		}
 	}
-	return out, nil
+	return out
 }
 
-// SamePublishedTree reports whether every published repository's protected commit is the exact
-// commit a pre-merge verifier already checked for this delivery: the merge runner only ever
-// fast-forwards (SPEC §4.9), so a published commit identical to the delivered one proves the
-// runner moved the ref straight to it, with no rebase changing the tree. A post-merge verifier
-// adds nothing in that case -- the tree it would check is the one already verified -- which is
-// the dossier goal's "skip the post-merge verifier on a fast-forward of the exact tree the
-// pre-merge verifier passed" rule. Any repository published onto a different commit (a rebase)
-// means the tree changed, so the rule does not apply and a fresh post-merge verifier is still
-// owed. False, never an error, when nothing has published yet.
+// PublishedTreeField records the commit and tree named by a publication grant.
+const PublishedTreeField = "published_tree"
+
+// SamePublishedTree reports whether a single repository publication can use pre-merge checks.
+// An item with several repositories checks the published workspace as a whole.
 func SamePublishedTree(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (bool, error) {
-	if len(d.RepoTargets) == 0 || d.Delivery == nil {
+	if len(d.RepoTargets) != 1 || d.Delivery == nil {
 		return false, nil
 	}
-	published, err := PublishedTargets(ctx, tx, d, matches)
-	if err != nil || len(published) != len(d.RepoTargets) {
+	repoID := d.RepoTargets[0].RepoID
+	tree, replay, err := verifiedTree(ctx, tx, d, matches)
+	if err != nil {
 		return false, err
 	}
-	delivered := map[domain.ID]domain.Hash{d.RepoTargets[0].RepoID: d.Delivery.ArtifactSHA256}
-	if len(d.RepoTargets) > 1 {
-		repos, err := RepositoryDeliveries(ctx, tx, d)
+	if replay {
+		if tree == "" {
+			return false, nil
+		}
+		effects, err := PublishedSideEffects(ctx, tx, d, matches)
 		if err != nil {
 			return false, err
 		}
-		delivered = make(map[domain.ID]domain.Hash, len(repos))
-		for _, rd := range repos {
-			delivered[rd.RepoID] = rd.CommitSHA256
-		}
-	}
-	for _, target := range d.RepoTargets {
-		want, ok := delivered[target.RepoID]
-		if !ok || want == "" || domain.Hash(published[target.RepoID]) != want {
+		se, ok := effects[repoID]
+		if !ok {
 			return false, nil
 		}
+		rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventSideEffectRequested}})
+		if err != nil {
+			return false, err
+		}
+		return tree == publishedTree(rows, se), nil
 	}
-	return true, nil
+	if d.Intent.HasMutationCheck() {
+		return false, nil
+	}
+	published, err := PublishedTargets(ctx, tx, d, matches)
+	if err != nil {
+		return false, err
+	}
+	oid := published[repoID]
+	if oid == "" {
+		return false, nil
+	}
+	want := d.Delivery.ArtifactSHA256
+	_, digest := cas.CommitEnvelope(oid)
+	if digest == want {
+		return true, nil
+	}
+	// PublishedTargets represents an external place by its already-compared delivery digest.
+	if oid == string(want) {
+		repo, err := tx.Repository(ctx, repoID)
+		return repo.External(), err
+	}
+	return false, nil
+}
+
+func publishedTree(rows []domain.AuditRow, se domain.SideEffect) string {
+	for _, row := range slices.Backward(rows) {
+		if row.EntityID != domain.ID(se.OpID) || !slices.Contains(row.Detail.RelatedIDs, se.RunID) {
+			continue
+		}
+		for _, change := range row.Detail.Changes {
+			var published [2]string
+			if change.Field == PublishedTreeField && json.Unmarshal(change.After, &published) == nil && published[0] == se.ResultRef {
+				return published[1]
+			}
+		}
+	}
+	return ""
 }
 
 // deliveryChange returns the raw field recorded on the run_completed row that produced
@@ -814,20 +989,21 @@ func EntryFiles(ctx context.Context, tx store.Reader, d domain.Dossier, entry do
 	return nil, nil
 }
 
-// DeliveryRuns identifies work leased for the current delivery. Old lease rows
-// use their position after the delivery event when they have no artifact hash.
+// DeliveryRuns identifies work bound to the current delivery by a lease or
+// a merge hold recorded before leasing. Old lease rows without an artifact hash
+// use their position after the delivery event.
 func DeliveryRuns(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.ID]bool, error) {
 	return deliveryRuns(ctx, tx, d, false)
 }
 
-// PinnedDeliveryRuns requires the lease itself to name the artifact.
+// PinnedDeliveryRuns requires the event binding the run to name the artifact.
 func PinnedDeliveryRuns(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.ID]bool, error) {
 	return deliveryRuns(ctx, tx, d, true)
 }
 
 func deliveryRuns(ctx context.Context, tx store.Reader, d domain.Dossier, pinned bool) (map[domain.ID]bool, error) {
 	rows, err := tx.Audit(ctx, store.AuditFilter{
-		DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventRunLeased},
+		DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventRunLeased, domain.EventSideEffectFenceRejected},
 	})
 	if err != nil {
 		return nil, err
@@ -853,6 +1029,10 @@ func deliveryRunMatches(rows []domain.AuditRow, artifact domain.Hash, pinned boo
 			(slices.Contains(ev.Detail.ArtifactHashes, artifact) || (!pinned && len(ev.Detail.ArtifactHashes) == 0)) {
 			matches[ev.EntityID] = true
 		}
+		if ev.Kind == domain.EventSideEffectFenceRejected && seenDelivery && len(ev.Detail.RelatedIDs) == 1 &&
+			slices.Contains(ev.Detail.ArtifactHashes, artifact) {
+			matches[ev.Detail.RelatedIDs[0]] = true
+		}
 	}
 	return matches
 }
@@ -867,6 +1047,28 @@ func DeliveryEvent(row domain.AuditRow) bool {
 		slices.Contains([]string{"run_receipt", "observed_commit", ExternalCommitCode}, row.Detail.ReasonCode)
 }
 
+const UnreadMessageCode = "unread_message"
+const MessageReadCode = "message_read"
+
+// DeliveryTakenBackForMessage reports whether the current worker is continuing a delivery
+// held for unread words. Read the transition from the ledger so a replacement lease can use it.
+func DeliveryTakenBackForMessage(ctx context.Context, r store.Reader, d domain.Dossier, run domain.Run) (bool, error) {
+	if run.Kind != domain.KindItem || run.Role != domain.RunWorker || d.State != domain.DossierRunning ||
+		d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
+		return false, nil
+	}
+	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
+	if err != nil {
+		return false, err
+	}
+	for _, row := range slices.Backward(rows) {
+		if slices.ContainsFunc(row.Detail.Changes, func(change domain.FieldChange) bool { return change.Field == "state" }) {
+			return row.Detail.ReasonCode == UnreadMessageCode, nil
+		}
+	}
+	return false, nil
+}
+
 // ChecksRepeatedCode marks the return of an item to its delivery so that the checks that failed
 // on it run again without a worker (SPEC §4.5).
 const ChecksRepeatedCode = "checks_repeated"
@@ -877,23 +1079,40 @@ func ChecksRepeatedEvent(row domain.AuditRow, delivery domain.Hash) bool {
 		slices.Contains(row.Detail.ArtifactHashes, delivery)
 }
 
-// checksToRepeat leaves out of checks those that passed on the current delivery when its failed
-// checks were opened again. A check with a reason to run beside them stays: the node tests the
-// scope of a delivery anyway and reuses a pass only for a declared check, and the review of a small
-// item rests on each run proving its fail_on_base check (SPEC §4.4).
-func checksToRepeat(ctx context.Context, r store.Reader, d domain.Dossier, checks []domain.Check) ([]domain.Check, error) {
+// checksToRepeat omits checks that already passed on the delivery. For a prior replay,
+// the node compares the recorded basis with the checkout before skipping the check.
+// The scoped check and a small item's fail_on_base check stay in the brief (SPEC §4.4).
+func checksToRepeat(ctx context.Context, r store.Reader, d domain.Dossier, checks []domain.Check, replay bool) ([]domain.Check, map[domain.ID]map[domain.ID]domain.ReplayBasis, error) {
 	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
-	if err != nil || !slices.ContainsFunc(rows, func(row domain.AuditRow) bool { return ChecksRepeatedEvent(row, d.Delivery.ArtifactSHA256) }) {
-		return checks, err
-	}
-	results, err := latestCommandResults(ctx, r, d, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if !slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
+		return ChecksRepeatedEvent(row, d.Delivery.ArtifactSHA256) ||
+			row.Detail.ReasonCode == MessageReadCode && slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256)
+	}) {
+		return checks, nil, nil
+	}
+	results, err := latestCommandEvidence(ctx, r, d, nil)
+	if err != nil {
+		return nil, nil, err
 	}
 	small := d.ComplexityTier != nil && *d.ComplexityTier == domain.ComplexityS
-	return slices.DeleteFunc(slices.Clone(checks), func(check domain.Check) bool {
-		return results[check.ID] == domain.VerificationPass && check.ID != domain.ScopedCheckID && !(small && check.FailOnBase)
-	}), nil
+	previous := make(map[domain.ID]map[domain.ID]domain.ReplayBasis)
+	checks = slices.DeleteFunc(slices.Clone(checks), func(check domain.Check) bool {
+		p := results[check.ID]
+		if p.Result != domain.VerificationPass || check.ID == domain.ScopedCheckID || small && check.FailOnBase {
+			return false
+		}
+		if replay {
+			if basis := p.replayBasis(); len(basis) != 0 {
+				previous[check.ID] = basis
+			}
+			return false
+		}
+		return true
+	})
+	return checks, previous, nil
 }
 
 // DeliveredOutside reports whether the last delivery in rows was changed on the external system.

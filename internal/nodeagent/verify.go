@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -26,7 +27,8 @@ import (
 // run to the packages the change could actually affect.
 //
 // changedFiles are repository-relative paths (forward slashes); non-Go files are
-// ignored. A package left without Go files is not returned, but what still depends on it
+// ignored. Changed Go fixtures select their nearest enclosing package above testdata.
+// A package left without Go files is not returned, but what still depends on it
 // is; a package that dropped its import has a changed file itself. A delivery that touches
 // no Go file, or leaves nothing to test, returns no packages, so the caller falls back to
 // the dossier's own required probes alone.
@@ -35,8 +37,8 @@ func ScopedTestPackages(ctx context.Context, moduleDir string, changedFiles []st
 	if err != nil {
 		return nil, err
 	}
-	changed := changedFilePackages(modulePath, changedFiles)
-	if len(changed) == 0 {
+	changed, fixtures := changedFilePackages(modulePath, changedFiles)
+	if len(changed) == 0 && len(fixtures) == 0 {
 		return nil, nil
 	}
 	all, err := goList(ctx, moduleDir, "./...")
@@ -49,8 +51,21 @@ func ScopedTestPackages(ctx context.Context, moduleDir string, changedFiles []st
 			scope[pkg] = true
 		}
 	}
+	for dir := range fixtures {
+		for {
+			pkg := path.Join(modulePath, dir)
+			if slices.Contains(all, pkg) {
+				scope[pkg] = true
+				break
+			}
+			if dir == "." {
+				break
+			}
+			dir = path.Dir(dir)
+		}
+	}
 	for _, pkg := range all {
-		if scope[pkg] {
+		if len(changed) == 0 || scope[pkg] {
 			continue
 		}
 		deps, err := goList(ctx, moduleDir, "-deps", "-test", pkg)
@@ -72,11 +87,12 @@ func ScopedTestPackages(ctx context.Context, moduleDir string, changedFiles []st
 	return out, nil
 }
 
-// changedFilePackages maps changed Go files to their package import paths: a Go
-// package is one directory, so every file in the same directory maps to the same
-// import path.
-func changedFilePackages(modulePath string, changedFiles []string) map[string]bool {
-	pkgs := make(map[string]bool)
+// changedFilePackages returns changed package paths and directories to search for fixture owners.
+// The first directory Go skips determines whether a path belongs to a fixture tree.
+func changedFilePackages(modulePath string, changedFiles []string) (packages, fixtures map[string]bool) {
+	packages = make(map[string]bool)
+	fixtures = make(map[string]bool)
+files:
 	for _, f := range changedFiles {
 		f = filepath.ToSlash(f)
 		if !strings.HasSuffix(f, ".go") {
@@ -84,12 +100,22 @@ func changedFilePackages(modulePath string, changedFiles []string) map[string]bo
 		}
 		dir := path.Dir(f)
 		if dir == "." {
-			pkgs[modulePath] = true
+			packages[modulePath] = true
 			continue
 		}
-		pkgs[modulePath+"/"+dir] = true
+		parts := strings.Split(dir, "/")
+		for i, part := range parts {
+			switch {
+			case part == "testdata":
+				fixtures[path.Clean(strings.Join(parts[:i], "/"))] = true
+				continue files
+			case strings.HasPrefix(part, "_") || strings.HasPrefix(part, "."):
+				continue files
+			}
+		}
+		packages[modulePath+"/"+dir] = true
 	}
-	return pkgs
+	return packages, fixtures
 }
 
 // readModulePath reads the module directive from moduleDir's go.mod: the minimal
@@ -201,8 +227,16 @@ func scopedVerifyBase(ctx context.Context, worktree, protectedTip, head string) 
 	return oid, nil
 }
 
-// reportsRegression says whether a check's result goes into the receipt as a probe
-// although the item does not declare it: only the scoped check, only a regression.
-func reportsRegression(check domain.Check, res plugin.VerifyResult) bool {
-	return check.ID == domain.ScopedCheckID && res.Regression
+// checkVerdict omits an undeclared scoped failure when the package comparison
+// found no regression. The command's raw result remains in its evidence.
+func checkVerdict(check domain.Check, res plugin.VerifyResult, declared bool) (result domain.VerificationResult, report bool) {
+	if check.ID == domain.ScopedCheckID && !declared && res.ScopedTimeout == nil {
+		switch {
+		case res.Result == domain.VerificationFail && !res.Regression:
+			return domain.VerificationPass, false
+		case res.Result == domain.VerificationInconclusive:
+			return res.Result, false
+		}
+	}
+	return res.Result, true
 }

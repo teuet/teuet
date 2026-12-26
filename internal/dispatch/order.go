@@ -2,10 +2,15 @@ package dispatch
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
+	"github.com/teuet/teuet/internal/store"
 )
 
 // queueKey orders queued runs, field by field and lowest first (SPEC §4.3). Item
@@ -56,4 +61,66 @@ func newQueueKey(run domain.Run, d domain.Dossier, objective int, started, weekl
 		key.rank = 2
 	}
 	return key
+}
+
+const (
+	DefectHoldProvedCode = "defect_hold_proved"
+	DefectHoldEndedCode  = "defect_hold_ended"
+)
+
+// mergeQueueOrigin returns the queued merge whose age the current run can use.
+// Resolve the target at pull time because a branch binding can change while queued.
+func mergeQueueOrigin(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) (domain.Run, error) {
+	if (run.Role != domain.RunMerge && run.Role != domain.RunVerifier) || run.Kind == domain.KindShadow || len(d.RepoTargets) != 1 ||
+		d.Delivery == nil || run.IntentRev != d.Intent.Rev || d.Delivery.IntentRev != run.IntentRev {
+		return domain.Run{}, nil
+	}
+	effects, err := tx.SideEffects(ctx, &d.ID)
+	if err != nil {
+		return domain.Run{}, err
+	}
+	for _, se := range effects {
+		if se.Action != domain.ActionMerge || se.IntentRev != run.IntentRev || run.QueuedAt.Before(se.UpdatedAt) || merge.IsExternal(se) {
+			continue
+		}
+		switch run.Role {
+		case domain.RunMerge:
+			if se.Reason != DefectHoldProvedCode && se.Reason != DefectHoldEndedCode {
+				continue
+			}
+		case domain.RunVerifier:
+			if se.State != domain.SideEffectFenceRejected || se.Reason != domain.SideEffectAuthorizationRequired ||
+				!strings.Contains(se.HeldPredicate, domain.DefectMergeHold) {
+				continue
+			}
+		}
+		repo, err := tx.Repository(ctx, d.RepoTargets[0].RepoID)
+		if errors.Is(err, store.ErrNotFound) {
+			return domain.Run{}, nil
+		}
+		if err != nil {
+			return domain.Run{}, err
+		}
+		ref, err := ProtectedRef(repo, d)
+		if err != nil {
+			return domain.Run{}, nil // the normal merge path reports a missing branch
+		}
+		target, err := PublicationTarget(ctx, tx, d, repo, ref)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		if target != se.Target {
+			continue
+		}
+		matches, err := PinnedDeliveryRuns(ctx, tx, d)
+		if err != nil || !matches[se.RunID] {
+			return domain.Run{}, err
+		}
+		origin, err := tx.Run(ctx, se.RunID)
+		if (run.Role == domain.RunVerifier || se.Reason == DefectHoldEndedCode) && origin.LeasedAt != nil {
+			continue
+		}
+		return origin, err
+	}
+	return domain.Run{}, nil
 }

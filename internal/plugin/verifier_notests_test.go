@@ -20,10 +20,7 @@ type flatCommandReceipt struct {
 
 func readFlatCommandReceipt(t *testing.T, casRoot string, hash domain.Hash) flatCommandReceipt {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(casRoot, string(hash)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw := readVerifierBody(t, casRoot, hash)
 	var receipt flatCommandReceipt
 	if err := json.Unmarshal(raw, &receipt); err != nil {
 		t.Fatal(err)

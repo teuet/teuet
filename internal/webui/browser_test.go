@@ -427,6 +427,8 @@ func serveSourceEntry(w http.ResponseWriter, _ *http.Request) {
 	fmt.Fprintf(w, "import { start } from %q;\nstart();\n", "/app.js?v="+webui.AssetsVersion())
 }
 
-func bundledModuleURL(name string) string {
-	return name + "?v=" + webui.AssetsVersion() + "&bundle"
+func bundledModuleURL(t *testing.T, browser *cdp.Page, name string) string {
+	t.Helper()
+	query := browser.EvalString(t, `new URL(document.getElementById("app-entry").src).search`)
+	return name + query + "&bundle"
 }

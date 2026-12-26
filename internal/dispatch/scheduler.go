@@ -55,28 +55,58 @@ func confirmedPostMergeVerifier(ctx context.Context, r store.Reader, d domain.Do
 	return published, err
 }
 
-// OpenDependencies maps those of ids that still hold their dependents to their state, and those
-// the ledger does not know to none.
-func OpenDependencies(ctx context.Context, r store.Reader, ids []domain.ID, known map[domain.ID]domain.Dossier) (map[domain.ID]domain.DossierState, error) {
-	open := make(map[domain.ID]domain.DossierState)
-	for _, id := range ids {
-		dep, released := known[id], false
-		var err error
-		if known == nil {
-			if dep, err = r.Dossier(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
-				return nil, err
+// OpenDependencies maps each item's unmet orders to upstream states. An unknown item has no state.
+func OpenDependencies(ctx context.Context, r store.Reader, items []domain.Dossier, known map[domain.ID]domain.Dossier) (map[domain.ID]map[domain.ID]domain.DossierState, error) {
+	type edge struct {
+		id      domain.ID
+		atMerge bool
+	}
+	type status struct {
+		state domain.DossierState
+		waits bool
+	}
+	cache := make(map[edge]status)
+	open := make(map[domain.ID]map[domain.ID]domain.DossierState)
+	for _, d := range items {
+		if len(d.DependsOn) == 0 {
+			continue
+		}
+		waiting := make(map[domain.ID]domain.DossierState)
+		for _, id := range d.DependsOn {
+			key := edge{id, slices.Contains(d.MergeAfter, id)}
+			st, ok := cache[key]
+			if !ok {
+				dep := known[id]
+				if known == nil {
+					var err error
+					if dep, err = r.Dossier(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+						return nil, err
+					}
+				}
+				st = status{state: dep.State, waits: true}
+				if dep.ID != "" {
+					reason, err := DependencyRelease(ctx, r, dep, key.atMerge)
+					if err != nil {
+						return nil, err
+					}
+					st.waits = reason == ""
+				}
+				cache[key] = st
+			}
+			if st.waits {
+				waiting[id] = st.state
 			}
 		}
-		if dep.ID != "" {
-			if released, err = DependencyReleased(ctx, r, dep); err != nil {
-				return nil, err
-			}
-		}
-		if !released {
-			open[id] = dep.State
-		}
+		open[d.ID] = waiting
 	}
 	return open, nil
+}
+
+// ItemDependencies reads unmet orders for an item's given dependencies.
+func ItemDependencies(ctx context.Context, r store.Reader, d domain.Dossier, ids []domain.ID) (map[domain.ID]domain.DossierState, error) {
+	d.DependsOn = ids
+	open, err := OpenDependencies(ctx, r, []domain.Dossier{d}, nil)
+	return open[d.ID], err
 }
 
 // WaitFacts reads what holds d whatever its state: the questions, dependencies and key result.
@@ -84,7 +114,7 @@ func WaitFacts(ctx context.Context, r store.Reader, d domain.Dossier) (f domain.
 	if f.Asks, err = r.Asks(ctx, &d.ID); err != nil {
 		return f, err
 	}
-	if f.Open, err = OpenDependencies(ctx, r, d.DependsOn, nil); err != nil {
+	if f.Open, err = ItemDependencies(ctx, r, d, d.DependsOn); err != nil {
 		return f, err
 	}
 	kr, err := r.KeyResult(ctx, d.KRID)
@@ -165,7 +195,7 @@ func itemHold(ctx context.Context, r store.Reader, d domain.Dossier, kr domain.K
 			return a.State != domain.AskOpen || !domain.AskBlocksRun(a, role, d)
 		})
 	}
-	if facts.Open, err = OpenDependencies(ctx, r, d.After(role), nil); err != nil {
+	if facts.Open, err = ItemDependencies(ctx, r, d, d.After(role)); err != nil {
 		return domain.DossierWait{}, err
 	}
 	return d.Hold(role, facts), nil
@@ -411,7 +441,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	if err != nil {
 		return EnqueueResult{}, err
 	}
-	budget, err := loadBudgetFacts(ctx, tx, dossierVal, now)
+	budget, err := loadEnqueueBudget(ctx, tx, dossierVal, now)
 	if err != nil {
 		return EnqueueResult{}, err
 	}
@@ -442,7 +472,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	}
 	var exclude []string
 	if dossierPtr == nil {
-		if exclude, err = triggeredExclusions(ctx, tx, asRun, pools); err != nil {
+		if exclude, err = TriggeredExclusions(ctx, tx, asRun, pools); err != nil {
 			return EnqueueResult{}, err
 		}
 	} else if !isDeterministicRole(role) {
@@ -461,7 +491,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 			return EnqueueResult{WaitReason: domain.WaitL3, Cause: PlatformRefused}, nil
 		}
 	}
-	filtered := filterArms(servingNodes(nodes, asRun), pools, dossierPtr, role, raised, budget.capReached(dossierVal, role, beside), countInFlight(active), now, exclude, nil)
+	filtered := filterArms(servingNodes(nodes, asRun), pools, dossierPtr, role, raised, budget.capReached(dossierVal.Budget, role, beside), countInFlight(active), now, exclude, nil)
 	if len(filtered.survivors) == 0 && !(kind.In(domain.KindSample, domain.KindRuleReview) && filtered.waitReason == domain.WaitQuota) {
 		cause := filtered.cause
 		if len(filtered.missing) > 0 {
@@ -540,7 +570,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		RouterStateVer:   RouterStateVer,
 		PolicyPackVer:    policyVer,
 		IntentRev:        dossierVal.Intent.Rev,
-		ReservedCost:     budget.reservation(dossierVal, role, reservedTier),
+		ReservedCost:     budget.reservation(role, reservedTier),
 		QueuedAt:         now,
 		FailoverFrom:     req.FailoverFrom,
 		Provenance:       &prov,
@@ -740,7 +770,15 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		if !ok {
 			objective = math.MaxInt
 		}
-		keys[r.ID] = newQueueKey(r, d, objective, started, weekly(r))
+		key := newQueueKey(r, d, objective, started, weekly(r))
+		origin, err := mergeQueueOrigin(ctx, tx, d, r)
+		if err != nil {
+			return PullResult{}, err
+		}
+		if origin.ID != "" {
+			key.queuedAt, key.id = origin.QueuedAt, origin.ID
+		}
+		keys[r.ID] = key
 	}
 	slices.SortFunc(queued, func(a, b domain.Run) int { return keys[a.ID].compare(keys[b.ID]) })
 
@@ -781,7 +819,40 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		_, reported := room[n.ID]
 		return offline[n.ID] || req.Retired[n.ID] != nil || len(room) != 0 && !reported
 	})
+	pullingNode := slices.IndexFunc(fleetNodes, func(n domain.Node) bool { return n.ID == req.NodeID })
+	if grant != nil && req.PrepareMerge != nil && pullingNode >= 0 {
+		changed := false
+		for _, run := range queued {
+			if run.Kind != domain.KindItem || run.DossierID == nil || (run.Role != domain.RunMerge && run.Role != domain.RunVerifier) {
+				continue
+			}
+			d := dossierByID[*run.DossierID]
+			if d.State != domain.DossierDelivered || d.Delivery == nil || d.Intent.Rev != run.IntentRev ||
+				!nodeAcceptsDossier(fleetNodes[pullingNode], &d, "") ||
+				(req.Target != nil && d.Delivery.ArtifactSHA256 != req.Target.ArtifactSHA256) {
+				continue
+			}
+			hold, err := itemHold(ctx, tx, d, krByID[d.KRID], run.Role, false)
+			if err != nil {
+				return PullResult{}, err
+			}
+			if hold.Detail != nil {
+				continue
+			}
+			prepared, err := req.PrepareMerge(d, run)
+			if err != nil {
+				return PullResult{}, err
+			}
+			changed = changed || prepared
+		}
+		if changed {
+			// Rebuild the queue once so all newly held deliveries can enter the same stack.
+			req.PrepareMerge = nil
+			return s.schedule(ctx, tx, req, grant, waits)
+		}
+	}
 	merging := mergeOwners(allClaims, allRuns)
+	var busyHeldChecks HeldChecks
 	sampleBusy := slices.ContainsFunc(allRuns, func(r domain.Run) bool {
 		return weekly(r) && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
 	})
@@ -793,6 +864,7 @@ queue:
 		runPools := allPools
 		var changed []string // delivered paths a merge run claims instead of the hint
 		var publicationComplete bool
+		var heldTarget heldMergeTarget
 		if run.DossierID != nil {
 			d, ok := dossierByID[*run.DossierID]
 			if !ok && (run.Kind == domain.KindShadow || run.Role == domain.RunVerifier) {
@@ -870,6 +942,27 @@ queue:
 					continue
 				}
 				publicationComplete = published
+				heldTarget, err = heldCheckTarget(ctx, tx, run, d, review, published)
+				if err != nil {
+					return PullResult{}, err
+				}
+				if heldTarget.TargetRef != "" {
+					if busyHeldChecks == nil {
+						busyHeldChecks, err = ActiveHeldChecks(ctx, tx, allRuns, now)
+						if err != nil {
+							return PullResult{}, err
+						}
+					}
+					if wait, busy := busyHeldChecks[heldTarget]; busy {
+						if waits != nil && wait.Detail != nil {
+							if run.QueuedAt.After(wait.Since) {
+								wait.Since = run.QueuedAt
+							}
+							waits[run.ID] = wait
+						}
+						continue
+					}
+				}
 				if run.Role == domain.RunMerge {
 					dossierRuns, err := loadDossierRuns(d.ID)
 					if err != nil {
@@ -959,7 +1052,7 @@ queue:
 				}
 				budget = NewBudgetFacts([]domain.Dossier{dossier}, dossierRuns, now, run.ID)
 			}
-			if budget.capReached(dossier, run.Role, run.Kind.In(domain.KindShadow, domain.KindSample)) != "" {
+			if budget.Dossier(dossier).capReached(dossier.Budget, run.Role, run.Kind.In(domain.KindShadow, domain.KindSample)) != "" {
 				continue
 			}
 		}
@@ -1039,7 +1132,7 @@ queue:
 		expires := now.Add(LeaseTTL)
 		leased := run
 		if priced {
-			leased.ReservedCost = budget.reservation(dossier, run.Role, selected.tier)
+			leased.ReservedCost = budget.Dossier(dossier).reservation(run.Role, selected.tier)
 		}
 		leased.RouterStateVer = selected.routerVersion()
 		leased.NodeID = req.NodeID
@@ -1156,12 +1249,29 @@ queue:
 				leased.ResumeBriefDelta = liveNotes + "\n\n" + leased.ResumeBriefDelta
 			}
 		}
+		var heldBatch leaseMergeBatch
+		if req.Target == nil && heldTarget.TargetRef != "" {
+			heldBatch, err = heldMergeBatch(ctx, tx, run, queued, dossierByID, krByID, selected.node)
+			if err != nil {
+				return PullResult{}, err
+			}
+			if len(heldBatch.Candidates) > 1 {
+				leased.Role = domain.RunMerge
+				if err := leaseHeldMergeBatch(ctx, tx, heldBatch, queued, leased, &leaseEv, s.ids); err != nil {
+					return PullResult{}, err
+				}
+			}
+		}
+		if heldTarget.TargetRef != "" && len(heldBatch.Candidates) == 0 {
+			raw, _ := json.Marshal(heldTarget)
+			leaseEv.Detail.Changes = append(leaseEv.Detail.Changes, domain.FieldChange{Field: heldMergeTargetField, After: raw})
+		}
 		if err := tx.UpdateRun(ctx, 0, leased, leaseEv); err != nil {
 			return PullResult{}, err
 		}
 
 		var claims []domain.PathClaim
-		if leased.Kind == domain.KindItem && (leased.Role == domain.RunWorker || leased.Role == domain.RunMerge) {
+		if len(heldBatch.Candidates) == 0 && leased.Kind == domain.KindItem && (leased.Role == domain.RunWorker || leased.Role == domain.RunMerge) {
 			if leased.Role == domain.RunMerge && len(dossierPtr.RepoTargets) == 1 {
 				if changed, err = DeliveredPaths(ctx, tx, *dossierPtr); err != nil {
 					return PullResult{}, err
@@ -1241,6 +1351,9 @@ queue:
 		var brief string
 		if selfContained != "" {
 			brief, err = selfContainedBrief(ctx, tx, dossierPtr, leased, selfContained)
+		} else if len(heldBatch.Candidates) > 1 {
+			raw, encodeErr := json.Marshal(heldBatch)
+			brief, err = string(raw), encodeErr
 		} else {
 			brief, err = s.renderLeaseBrief(ctx, tx, dossierPtr, leased, baseRefs, publishedTargets, reviewChangedPaths)
 		}
@@ -1255,6 +1368,7 @@ queue:
 			brief = liveNotes + "\n\n" + brief
 		}
 		var reviewArtifact domain.Hash
+		var canRedeliver bool
 		if isDesignReview {
 			reviewArtifact = design.Artifact
 		} else if leased.Role == domain.RunReviewer && dossierPtr != nil && dossierPtr.Delivery != nil {
@@ -1266,6 +1380,13 @@ queue:
 				return PullResult{}, err
 			}
 			commitBundles = append(commitBundles, singleBundles...)
+			canRedeliver, err = DeliveryTakenBackForMessage(ctx, tx, *dossierPtr, leased)
+			if err != nil {
+				return PullResult{}, err
+			}
+			if canRedeliver && len(repoIDs) == 1 {
+				reviewArtifact = dossierPtr.Delivery.ArtifactSHA256
+			}
 		}
 		var transfer Transfer
 		if dossierPtr != nil && leased.ResumeRunID != "" {
@@ -1299,6 +1420,7 @@ queue:
 			ReviewedSHA256s:         reviewed,
 			MayRepair:               mayRepair,
 			ReviewArtifact:          reviewArtifact,
+			CanRedeliver:            canRedeliver,
 			CommitBundles:           commitBundles,
 			ChangedPaths:            reviewChangedPaths,
 			WallCap:                 wallCap,
@@ -1914,7 +2036,8 @@ func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier
 					continue
 				}
 			case fence.Detail.ReasonCode == merge.ReasonStaleBase || fence.Detail.ReasonCode == merge.ReasonSpeculativeRejected ||
-				fence.Detail.ReasonCode == merge.ReasonTargetChanged || fence.Detail.ReasonCode == merge.ReasonRebaseConflict:
+				fence.Detail.ReasonCode == merge.ReasonTargetChanged || fence.Detail.ReasonCode == merge.ReasonRebaseConflict ||
+				merge.ParseCombinedTimeout(fence.Detail.ReasonCode) != nil:
 				// The target moved out from under this candidate or its registration changed;
 				// none of these ever counts toward the merge retry limit (SPEC §4.9).
 				// A conflict has its own rule and wake budget (domain.WakeRules).
@@ -2475,10 +2598,13 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			ScopedBase     string                    `json:"scoped_base,omitempty"`
 			// BaseRefs names the protected branch of each repository in Deliveries.
 			BaseRefs map[domain.ID]string `json:"base_refs,omitempty"`
+			Landed   map[domain.ID]string `json:"landed,omitempty"`
 			// MainHead tells the node to run a repeated post-merge check on the head of BaseRef.
 			MainHead bool `json:"main_head,omitempty"`
-			// Replay tells the node to run the checks on the delivery replayed on the head of BaseRef.
+			// Replay tells the node to test the delivery on the branch tip it reads at startup.
 			Replay bool `json:"replay,omitempty"`
+
+			PreviousPasses map[domain.ID]map[domain.ID]domain.ReplayBasis `json:"previous_passes,omitempty"`
 		}
 		if d != nil {
 			mutationOnWorker := VerifierBeforeMerge(*d)
@@ -2498,7 +2624,13 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 						verifier.CommitSHA256 = verifier.DeliverySHA256
 					}
 				} else if beforeMerge {
-					// Several repositories: the verifier checks out each worker commit.
+					// Verify the repositories together, preserving any already published entry.
+					landed, err := Landed(ctx, tx, *d)
+					if err != nil {
+						return "", err
+					}
+					verifier.Landed = make(map[domain.ID]string, len(landed))
+					verifier.Replay = true
 					repos, err := RepositoryDeliveries(ctx, tx, *d)
 					if err != nil {
 						return "", err
@@ -2510,7 +2642,12 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 						if err != nil {
 							return "", err
 						}
-						verifier.BaseRefs[repo.ID], _ = ItemBranch(repo, *d) // without one the node finds no base
+						ref, _ := ItemBranch(repo, *d)
+						verifier.BaseRefs[repo.ID] = ref
+						verifier.Replay = verifier.Replay && ReplayBranch(repo, ref)
+						if se, ok := landed[repo.ID]; ok {
+							verifier.Landed[repo.ID] = se.ResultRef
+						}
 					}
 				}
 			}
@@ -2522,6 +2659,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 					verifier.Checks = append(verifier.Checks, check)
 				}
 			}
+			heldReplay := false
 			if beforeMerge && verifier.CommitSHA256 != "" {
 				repo, err := tx.Repository(ctx, verifier.RepoID)
 				if err != nil {
@@ -2530,15 +2668,17 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				if verifier.BaseRef, err = ProtectedRef(repo, *d); err != nil {
 					return "", err
 				}
-				effects, err := tx.SideEffects(ctx, &d.ID)
-				if err != nil {
-					return "", err
+				verifier.Replay = ReplayBranch(repo, verifier.BaseRef)
+				if verifier.Replay {
+					matches, err := PinnedDeliveryRuns(ctx, tx, *d)
+					if err != nil {
+						return "", err
+					}
+					heldReplay, err = heldMergeProof(ctx, tx, *d, matches)
+					if err != nil {
+						return "", err
+					}
 				}
-				// A held merge is judged on the tree it would make (SPEC §9.10).
-				verifier.Replay = slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-					return se.Action == domain.ActionMerge && se.IntentRev == d.Intent.Rev &&
-						se.State == domain.SideEffectFenceRejected && se.Reason == domain.SideEffectAuthorizationRequired
-				})
 			} else if verifier.CommitSHA256 != "" {
 				// After the merge the protected ref already contains the delivery, so the brief
 				// names no base: fail_on_base runs on the delivery alone (SPEC §2.1). A repetition
@@ -2563,9 +2703,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 					}
 				}
 			}
-			if beforeMerge && verifier.DeliverySHA256 != "" && !verifier.Replay {
+			if (beforeMerge || !d.HasMerge()) && verifier.DeliverySHA256 != "" && !heldReplay {
 				var err error
-				if verifier.Checks, err = checksToRepeat(ctx, tx, *d, verifier.Checks); err != nil {
+				if verifier.Checks, verifier.PreviousPasses, err = checksToRepeat(ctx, tx, *d, verifier.Checks, verifier.Replay); err != nil {
 					return "", err
 				}
 			}
@@ -2673,10 +2813,11 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		b.WriteString(laterWordsTail)
 	}
 	if len(notes) > 0 && run.Role != domain.RunReviewer {
-		b.WriteString("Info notes (newest first):\n")
+		b.WriteString(infoNotesHead)
 		for _, note := range notes {
 			fmt.Fprintf(&b, "- %s\n", note)
 		}
+		b.WriteString(infoNotesTail)
 	}
 	if place := d.Operation(); place != "" {
 		fmt.Fprintf(&b, "Place: %s (an outside system, no repository)\n", place)
@@ -3401,7 +3542,7 @@ func RefusedVendors(ctx context.Context, r store.Reader, id domain.ID, role doma
 // of a vendor that refused the item in this role, or what a coordinator run's items exclude.
 func runExclusions(ctx context.Context, r store.Reader, run domain.Run, pools []domain.PoolSnapshot) ([]string, error) {
 	if run.DossierID == nil {
-		return triggeredExclusions(ctx, r, run, pools)
+		return TriggeredExclusions(ctx, r, run, pools)
 	}
 	if isDeterministicRole(run.Role) {
 		return nil, nil
@@ -3446,10 +3587,10 @@ func vendorLeft(ctx context.Context, r store.Reader, nodes []domain.Node, pools 
 	return len(arms) > 0 || filtered.rejection == RejectNoPool, nil
 }
 
-// triggeredExclusions is the union of the not: entries of the items whose triggers built
+// TriggeredExclusions is the union of the not: entries of the items whose triggers built
 // a coordinator run's pack, so the run avoids runtimes those items exclude (SPEC §4.3).
 // Every consumed trigger counts, even if its item has since started waiting on a human.
-func triggeredExclusions(ctx context.Context, r store.Reader, run domain.Run, pools []domain.PoolSnapshot) ([]string, error) {
+func TriggeredExclusions(ctx context.Context, r store.Reader, run domain.Run, pools []domain.PoolSnapshot) ([]string, error) {
 	if id := run.RuleReview(); id != "" {
 		return ruleReviewExclusions(ctx, r, id, pools)
 	}
@@ -3472,14 +3613,19 @@ func triggeredExclusions(ctx context.Context, r store.Reader, run domain.Run, po
 		if err != nil {
 			return nil, err
 		}
-		for _, e := range routingEntries(d.RequiredCapabilities) {
-			if e.Not {
-				out = append(out, e.String())
-			}
-		}
+		out = appendRoutingExclusions(out, d.RequiredCapabilities)
 	}
 	slices.Sort(out)
 	return slices.Compact(out), nil
+}
+
+func appendRoutingExclusions(out, required []string) []string {
+	for _, entry := range routingEntries(required) {
+		if entry.Not {
+			out = append(out, entry.String())
+		}
+	}
+	return out
 }
 
 // loadSpaceContext renders the page of what is known. A worker gets its newest entries that fit.
@@ -3619,6 +3765,16 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 	if err != nil {
 		return nil, err
 	}
+	var tree string
+	if len(d.RepoTargets) == 1 && VerifierBeforeMerge(*d) {
+		matches, err := DeliveryRuns(ctx, tx, *d)
+		if err != nil {
+			return nil, err
+		}
+		if tree, _, err = verifiedTree(ctx, tx, *d, matches); err != nil {
+			return nil, err
+		}
+	}
 	build := func(repoID domain.ID, delivery domain.Hash) (leaseMergeBatch, error) {
 		ref := "refs/heads/main"
 		var repo domain.Repository
@@ -3635,7 +3791,7 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 		}
 		candidate := merge.Candidate{
 			DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: worker,
-			Branch: fleetWorkerBranch(d.ID, worker), TargetRef: ref,
+			Branch: fleetWorkerBranch(d.ID, worker), TargetRef: ref, VerifiedTree: tree,
 		}
 		for _, t := range d.RepoTargets {
 			if t.RepoID == repoID {

@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -140,6 +139,22 @@ func runLedgerBackup(ctx context.Context, home, toDir string, keep int, clock do
 	snapshotPath := filepath.Join(toDir, stem+backupSnapshotSuffix)
 	manifestPath := filepath.Join(toDir, stem+backupManifestSuffix)
 
+	previous, err := latestManifest(toDir, manifestPath)
+	if err != nil {
+		return result, err
+	}
+	var previousCAS map[domain.Hash]struct{}
+	if previous != nil {
+		if !filepath.IsLocal(previous.SnapshotFile) || filepath.Base(previous.SnapshotFile) != previous.SnapshotFile {
+			return result, fmt.Errorf("invalid previous snapshot filename %q", previous.SnapshotFile)
+		}
+		path := filepath.Join(toDir, previous.SnapshotFile)
+		previousCAS, err = snapshotCAS(ctx, path)
+		if err != nil {
+			return result, fmt.Errorf("inspect previous ledger snapshot %s: %w", path, err)
+		}
+	}
+
 	dsn := url.URL{Scheme: "file", Path: source, RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}
 	conn, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
@@ -163,7 +178,7 @@ func runLedgerBackup(ctx context.Context, home, toDir string, keep int, clock do
 	}
 
 	var chain store.AuditChainReport
-	var current []string
+	var newCAS []string
 	db, err := store.OpenSQLiteReadOnly(ctx, snapshotPath)
 	if err != nil {
 		return result, err
@@ -179,29 +194,16 @@ func runLedgerBackup(ctx context.Context, home, toDir string, keep int, clock do
 			return viewErr
 		}
 		for _, a := range artifacts {
-			current = append(current, string(a.SHA256))
+			if _, exists := previousCAS[a.SHA256]; !exists {
+				newCAS = append(newCAS, string(a.SHA256))
+			}
 		}
 		return nil
 	})
 	if err := errors.Join(err, db.Close()); err != nil {
 		return result, fmt.Errorf("inspect ledger snapshot: %w", err)
 	}
-	sort.Strings(current)
-
-	previous, err := latestManifest(toDir, manifestPath)
-	if err != nil {
-		return result, err
-	}
-	var previousCAS []string
-	if previous != nil {
-		previousCAS = previous.CASObjects
-	}
-	newCAS := current[:0:0]
-	for _, digest := range current {
-		if !slices.Contains(previousCAS, digest) {
-			newCAS = append(newCAS, digest)
-		}
-	}
+	sort.Strings(newCAS)
 
 	manifest := backupManifest{
 		SchemaVersion:      schemaVersion,
@@ -232,6 +234,25 @@ func runLedgerBackup(ctx context.Context, home, toDir string, keep int, clock do
 		Removed:      removed,
 	}
 	return result, nil
+}
+
+func snapshotCAS(ctx context.Context, path string) (map[domain.Hash]struct{}, error) {
+	db, err := store.OpenSQLiteReadOnly(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	digests := make(map[domain.Hash]struct{})
+	err = db.View(ctx, func(r store.Reader) error {
+		artifacts, err := r.Artifacts(ctx)
+		if err != nil {
+			return err
+		}
+		for _, a := range artifacts {
+			digests[a.SHA256] = struct{}{}
+		}
+		return nil
+	})
+	return digests, errors.Join(err, db.Close())
 }
 
 // manifestFiles lists a backup directory's manifests, oldest first: the timestamp-prefixed

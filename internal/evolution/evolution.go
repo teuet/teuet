@@ -150,10 +150,8 @@ type Engine interface {
 	// CheckProposerTriggers finds clusters meeting >=3 occurrences across >=2 dossiers (and 30-day stale rule
 	// deletions), respecting <=3/week throttling and the 50-confirmed-dossier gate for global rules (SPEC §6.3, §6.9, §6.11).
 	CheckProposerTriggers(ctx context.Context, r store.Reader, now time.Time) ([]ProposerTrigger, error)
-	// CreateProposal validates forbidden zone, ladder rung, named failures, rule cap, weekly cap, and cold-start gate,
-	// persisting a draft with a 14-day expiry (SPEC §6.3, §6.9–§6.11). A proposal whose diff names a repeated
-	// rule needs no recurrence and does not count toward the weekly cap. Automatic comparable proposals enter the active
-	// policy_pack under comparison immediately when one of the two comparison slots is free.
+	// CreateProposal validates and records policy changes. Manual verifier imports apply at once.
+	// Other proposals use the evidence and expiry rules in SPEC §6.3, §6.9–§6.11.
 	CreateProposal(ctx context.Context, tx store.Tx, actor domain.Principal, draft ProposalDraft, now time.Time) (domain.Proposal, error)
 	// TryStartWaiting places eligible waiting automatic proposals into the active policy_pack under comparison when a slot is free.
 	TryStartWaiting(ctx context.Context, tx store.Tx, now time.Time) error

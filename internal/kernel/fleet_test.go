@@ -322,7 +322,7 @@ type fakeCoord struct {
 	closeWindowFn func(context.Context, store.Tx, string, time.Time) (coord.CloseWindowResult, error)
 }
 
-func (c *fakeCoord) CloseWindow(ctx context.Context, tx store.Tx, _ cas.Store, shardKey string, now time.Time) (coord.CloseWindowResult, error) {
+func (c *fakeCoord) CloseWindow(ctx context.Context, tx store.Tx, _ cas.Store, shardKey string, now time.Time, _ func(...[]string) bool) (coord.CloseWindowResult, error) {
 	if c.calls != nil {
 		*c.calls = append(*c.calls, "coalesce")
 	}

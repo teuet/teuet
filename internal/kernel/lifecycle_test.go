@@ -334,7 +334,7 @@ func TestDependenciesAcrossKRs(t *testing.T) {
 	a = f.deliver(a)
 	unwrap(f.svc.RecordVerdict(ctx, owner, verdict(a, "accept-a", domain.DecisionApprove)))(t)
 	b = f.dossier(b.ID)
-	b = unwrap(f.svc.SetDependencies(ctx, owner, b.ID, b.Rev, domain.Order{After: []domain.ID{a.ID, a.ID}}))(t)
+	b = unwrap(f.svc.SetDependencies(ctx, owner, b.ID, b.Rev, domain.Order{After: []domain.ID{a.ID, a.ID}}))(t).Dossier
 	equal(t, "dependency set size", len(b.DependsOn), 1)
 	equal(t, "dependency wait cleared", b.WaitingOn, domain.WaitNone)
 	f.start(b, domain.RunWorker)

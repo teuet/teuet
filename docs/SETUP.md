@@ -230,13 +230,13 @@ client's config file:
 
 Omit `--server`/`--token-file` once joined: `teuet mcp` then resolves this
 machine's joined profile the same way every other node command does. It
-exposes four tools: `next_item` (lease one work item; returns the brief and
+exposes three tools: `next_item` (lease one work item; returns the brief and
 available repository IDs and base refs), `heartbeat` (renew the lease),
-`submit` (submit the run receipt for node-side verification), and `ask` (open an Ask). A human token gets the operator tools instead
+`submit` (submit the run receipt for node-side verification). A human token gets the operator tools instead
 (`progress`, `dispatch`, `steer`, `answer`, `findings`, `node_health`, `attention`).
 
-**Verify:** your MCP client lists `next_item`, `heartbeat`, `submit`, and
-`ask` as available tools once it connects.
+**Verify:** your MCP client lists `next_item`, `heartbeat`, and `submit` as
+available tools once it connects.
 
 ## Optional settings of an item
 

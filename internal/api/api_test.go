@@ -87,6 +87,8 @@ func (f *testKernel) AuthenticateToken(_ context.Context, hash domain.Hash) (dom
 	return auth, nil
 }
 
+func (f *testKernel) LatestCursor(context.Context) (int64, error) { return 0, nil }
+
 func (f *testKernel) Outbox(context.Context, int64, int) ([]domain.OutboxRow, error) {
 	return nil, nil
 }

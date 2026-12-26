@@ -289,3 +289,32 @@ func TestDeadmanCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestDeadmanRetriesLedgerAlertAfterLocalDelivery(t *testing.T) {
+	x := newDeadmanDrill(t)
+	x.at = time.Date(2026, time.January, 1, 23, 44, 0, 0, time.UTC)
+	x.server.digest = x.at.Add(-26 * time.Hour)
+	var periods []string
+	serve := x.server.http.Config.Handler
+	x.server.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/deadman/alert" {
+			var req struct{ PeriodKey string }
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			periods = append(periods, req.PeriodKey)
+			if len(periods) == 1 {
+				http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		serve.ServeHTTP(w, r)
+	})
+
+	x.minutes(20)
+	x.reports("local delivery across watcher restarts", "no daily digest")
+	if x.server.alerts != 1 || len(periods) != 2 || periods[0] != "2026-01-01" || periods[1] != periods[0] {
+		t.Fatalf("ledger alerts=%d, attempt periods=%v", x.server.alerts, periods)
+	}
+}

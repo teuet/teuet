@@ -97,6 +97,10 @@ func writePrivateLine(path, value string) error {
 }
 
 func writeAtomicFile(path string, data []byte, credential bool) error {
+	return publishAtomicFile(path, data, credential, os.Rename)
+}
+
+func publishAtomicFile(path string, data []byte, credential bool, publish func(string, string) error) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
 	if err != nil {
 		return err
@@ -114,7 +118,7 @@ func writeAtomicFile(path string, data []byte, credential bool) error {
 	if err := errors.Join(err, tmp.Close()); err != nil {
 		return err
 	}
-	return cas.RetrySharing(func() error { return os.Rename(tmp.Name(), path) })
+	return cas.RetrySharing(func() error { return publish(tmp.Name(), path) })
 }
 
 func validateOwner(owner domain.ID) error {

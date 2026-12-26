@@ -1064,3 +1064,39 @@ func TestNodeRegisterRejectsUnregisteredRepo(t *testing.T) {
 func (f *fleetKernelStub) GoalsView(context.Context) (domain.GoalsView, error) {
 	return domain.GoalsView{}, nil
 }
+
+func TestNodeRegisterDuplicatePreservesCredential(t *testing.T) {
+	home := t.TempDir()
+	k := newFleetKernelStub()
+	startTestWatcher(t, home, &operator{l0: k, casRoot: filepath.Join(home, casName), git: &scanGit{tip: "tip"}, actor: testActor, clock: fixedClock{}}, nil)
+
+	args := []string{"--home", home, "node", "register", "--id", "node-alpha", "--runtime", "fake"}
+	var stderr bytes.Buffer
+	if code := Run(t.Context(), args, nil, io.Discard, &stderr); code != 0 {
+		t.Fatalf("register exit=%d: %s", code, &stderr)
+	}
+	path := defaultNodeTokenPath(home, "node-alpha")
+	before, err := readTokenFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := Run(t.Context(), args, nil, io.Discard, &stderr); code == 0 {
+		t.Fatal("duplicate registration succeeded")
+	}
+	after, err := readTokenFile(path)
+	if err != nil || after != before {
+		t.Fatalf("duplicate registration changed the saved credential: %v", err)
+	}
+	if !strings.Contains(stderr.String(), path) {
+		t.Fatalf("registration error omitted credential path: %s", &stderr)
+	}
+
+	alternate := filepath.Join(t.TempDir(), "alternate.token")
+	stderr.Reset()
+	if code := Run(t.Context(), append(args, "--token-file", alternate), nil, io.Discard, &stderr); code == 0 {
+		t.Fatal("duplicate registration with a new destination succeeded")
+	}
+	if _, err := os.Stat(alternate); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused registration left a credential: %v", err)
+	}
+}

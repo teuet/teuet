@@ -3,6 +3,10 @@ package cli
 import (
 	"bytes"
 	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -71,3 +75,72 @@ var errAttachSayTest = errAttachSayTestError{}
 type errAttachSayTestError struct{}
 
 func (errAttachSayTestError) Error() string { return "say failed" }
+
+func TestNodeAttachTmuxUsesListedRunIDAndSelectedHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("tmux is unavailable on Windows")
+	}
+	home := filepath.Join(t.TempDir(), "alice's node")
+	state := filepath.Join(home, stateName)
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const runID = "id-example-ABCDEFGH"
+	runsFile := filepath.Join(state, "active-runs.json")
+	if err := os.WriteFile(runsFile, []byte(`[{"run_id":"`+runID+`","dossier_id":"dossier-1"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	capture := filepath.Join(bin, "pane")
+	t.Setenv("PATH", bin)
+	t.Setenv("TEUET_HOME", t.TempDir())
+	t.Setenv("TEUET_L3_SESSION", "")
+	t.Setenv("ATTACH_PANE", capture)
+	tmux := `#!/bin/sh
+case "$1" in
+  has-session) exit 0 ;;
+  new-window)
+    for arg do last="$arg"; done
+    printf '%s\n' "$last" > "$ATTACH_PANE"
+    ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(tmux), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if code := Run(t.Context(), []string{"--home", home, "--text", "node", "runs"}, nil, &out, &stderr); code != 0 {
+		t.Fatalf("node runs exit=%d: %s", code, &stderr)
+	}
+	printed, _, _ := strings.Cut(out.String(), " ")
+	if printed == "" || printed == runID {
+		t.Fatalf("node runs did not print a short ID: %q", &out)
+	}
+	for _, id := range []string{runID, printed, "--all"} {
+		t.Run(id, func(t *testing.T) {
+			stderr.Reset()
+			args := []string{"--home", home, "node", "attach", id, "--tmux"}
+			if code := Run(t.Context(), args, nil, io.Discard, &stderr); code != 0 {
+				t.Fatalf("node attach exit=%d: %s", code, &stderr)
+			}
+			pane, err := os.ReadFile(capture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := " --home " + domain.ShellQuote(home) + " node attach " + domain.ShellQuote(runID) + "\n"
+			if !strings.HasSuffix(string(pane), want) {
+				t.Fatalf("pane command = %q, want suffix %q", pane, want)
+			}
+		})
+	}
+
+	if err := os.WriteFile(runsFile, []byte(`[{"run_id":"`+runID+`"},{"run_id":"id-other-ABCDEFGH"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	if code := Run(t.Context(), []string{"--home", home, "node", "attach", printed, "--tmux"}, nil, io.Discard, &stderr); code == 0 ||
+		!strings.Contains(stderr.String(), "ambiguous run ID") {
+		t.Fatalf("ambiguous attach exit=%d: %s", code, &stderr)
+	}
+}

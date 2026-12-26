@@ -154,7 +154,7 @@ func JudgeScoped(ctx context.Context, worktree, baseOID, spec string, env []stri
 	if Unrunnable(first.ExitCode) {
 		return nil, false
 	}
-	req := VerifyRequest{Worktree: worktree, BaseOID: baseOID, Check: domain.Check{Spec: spec}}
+	req := VerifyRequest{Worktree: worktree, BaseOID: baseOID, Check: domain.Check{ID: domain.ScopedCheckID, Spec: spec}}
 	e, _ := (&commandVerifier{}).judgeScoped(ctx, req, env, first)
 	return e.Regressions, true
 }

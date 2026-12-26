@@ -112,7 +112,7 @@ func TestWebGovBrowserViews(t *testing.T) {
 	t.Run("EfficiencyViewStatsK7AndPairedAudit", func(t *testing.T) {
 		browser.ResetErrors()
 		browser.Navigate(t, srv.URL+"/#/efficiency")
-		browser.WaitSelector(t, `[data-view="efficiency"]`)
+		browser.WaitSelector(t, `[data-view="efficiency"] [data-key="footer"]`)
 		browser.AssertClean(t)
 
 		// Verify SPEC §13.4: n<10 shows raw fraction + named dossiers and NEVER a percentage.
@@ -823,6 +823,7 @@ func (m *govMockState) handler(t *testing.T) http.Handler {
 	mux.Handle("/lib/motion.js", webui.Handler())
 	mux.Handle("/lib/gesture.js", webui.Handler())
 	mux.Handle("/lib/swr.js", webui.Handler())
+	mux.Handle("/lib/efficiency-window.js", webui.Handler())
 	mux.Handle("/css/", webui.Handler())
 	mux.Handle("/lib/i18n.js", webui.Handler())
 	mux.Handle("/lib/messages/", webui.Handler())

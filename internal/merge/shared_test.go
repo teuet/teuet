@@ -104,6 +104,14 @@ func TestFetchSharedBranchUsesUserInsteadOfAndRespectsDivergedLocalMain(t *testi
 	t.Setenv("GIT_CONFIG_GLOBAL", globalCfg)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 
+	head, err := sharedBranchHead(t.Context(), checkout, SharedTarget{URL: "https://example.invalid/alice/project.git", Branch: "main"})
+	if err != nil || head != remoteOID {
+		t.Fatalf("shared head = %s, error %v, want %s", head, err, remoteOID)
+	}
+	if _, err := resolveRef(t.Context(), checkout, "refs/teuet-remote/main"); err == nil {
+		t.Fatal("reading the shared head created a tracking ref")
+	}
+
 	gotOID, _, err := FetchSharedBranch(t.Context(), checkout, "https://example.invalid/alice/project.git", "main", "refs/heads/main")
 	if err != nil {
 		t.Fatalf("FetchSharedBranch() error = %v", err)

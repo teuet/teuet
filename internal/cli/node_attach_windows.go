@@ -31,4 +31,4 @@ func lockAttachPublication(stateDir string) (*os.File, error) {
 	return file, nil
 }
 
-func openAttachTmuxWindow(domain.ID) error { return nodeOptionsSupported(false, true) }
+func openAttachTmuxWindow(string, domain.ID) error { return nodeOptionsSupported(false, true) }

@@ -123,6 +123,7 @@ func TestInsightsVerdictComesFirstAndRowsCarryNoFiller(t *testing.T) {
 		}
 	}
 
+	browser.WaitSelector(t, `[data-key="footer"]`)
 	text := browser.EvalString(t, `document.querySelector('[data-view="efficiency"]').innerText`)
 	for _, unwanted := range []string{"named items", "lower is better", "higher is better", "Repository Scan Freshness"} {
 		if strings.Contains(text, unwanted) {
@@ -263,6 +264,7 @@ func TestInsightsNoPriorDataSaidOnceNotPerRow(t *testing.T) {
 	srv2 := insightsServer(t, func(int) domain.EfficiencyView { return eff2 })
 	browser.Navigate(t, srv2.URL+"/?c=mixed#/insights/efficiency")
 	browser.WaitSelector(t, `[data-verdict="human_interventions_per_confirmed"] .metric-delta`)
+	browser.WaitSelector(t, `[data-view="efficiency"] [data-key="footer"]`)
 
 	if got := js(`return document.querySelector('[data-verdict="human_interventions_per_confirmed"] .metric-delta').dataset.delta`); got != "good" {
 		t.Errorf("the metric with prior data should show its delta, dataset.delta = %q", got)
@@ -347,7 +349,7 @@ func TestInsightsUnavailableIsPlainMutedLine(t *testing.T) {
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
 
 	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
-	browser.WaitSelector(t, `[data-verdict="post_confirmation_defect_rate"] .reading-unavail`)
+	browser.WaitSelector(t, `[data-key="footer"]`)
 
 	for _, sel := range []string{
 		`[data-verdict="post_confirmation_defect_rate"] .reading-unavail`,
@@ -430,7 +432,7 @@ func TestInsightsUnavailableReasonSpacedAndBodySized(t *testing.T) {
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
 
 	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
-	browser.WaitSelector(t, `[data-verdict="post_confirmation_defect_rate"] .reading-unavail`)
+	browser.WaitSelector(t, `[data-key="footer"]`)
 
 	tileText := browser.EvalString(t, `document.querySelector('[data-verdict="post_confirmation_defect_rate"] .reading-unavail').textContent`)
 	if strings.Contains(tileText, "Unavailableno") {

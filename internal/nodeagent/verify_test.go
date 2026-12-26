@@ -64,3 +64,36 @@ func TestScopedTestPackagesNoGoFilesChanged(t *testing.T) {
 		t.Fatalf("scoped packages = %v, want none", pkgs)
 	}
 }
+
+func TestScopedTestPackagesGoFixtures(t *testing.T) {
+	for _, tc := range []struct {
+		name, file string
+		root       bool
+		want       []string
+	}{
+		{name: "top level without owner", file: "testdata/input.go"},
+		{name: "top level with owner", file: "testdata/input.go", root: true, want: []string{"example.invalid/scoped"}},
+		{name: "nested without owner", file: "scripts/testdata/nested/input.go"},
+		{name: "beside package", file: "a/testdata/input.go", want: []string{"example.invalid/scoped/a"}},
+		{name: "ancestor package", file: "a/helpers/testdata/nested/input.go", root: true, want: []string{"example.invalid/scoped/a"}},
+		{name: "underscore directory", file: "a/_hidden/nested/input.go"},
+		{name: "dot directory", file: "a/.hidden/nested/input.go"},
+		{name: "package name contains testdata", file: "testdata-tools/input.go", want: []string{"example.invalid/scoped/testdata-tools"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeScopedFixtureModule(t)
+			files := map[string]string{tc.file: "package input\n"}
+			if tc.root {
+				files["root.go"] = "package root\n"
+			}
+			writeFiles(t, dir, files)
+			got, err := ScopedTestPackages(t.Context(), dir, []string{tc.file})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("scoped packages = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

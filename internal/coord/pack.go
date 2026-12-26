@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
@@ -70,9 +71,10 @@ func (w waker) loadUnits(ctx context.Context, tx store.Tx, pending []domain.Wake
 	return units, nil
 }
 
-func splitPacks(shardKey string, units []unit) ([]ContextPack, error) {
+func splitPacks(shardKey string, units []unit, canRoute func(...[]string) bool) ([]ContextPack, error) {
 	const envelope = len(`{"dossiers":[],"trigger_details":[]}`)
 	var packs []ContextPack
+	var requirements [][]string
 	cur, size := ContextPack{ShardKey: shardKey}, envelope
 	for _, item := range units {
 		raw, err := json.Marshal(item.ctx)
@@ -86,9 +88,12 @@ func splitPacks(shardKey string, units []unit) ([]ContextPack, error) {
 		detailJSON, _ := json.Marshal(details)
 		itemBytes := len(raw) + len(detailJSON) - 2 // The envelope already includes brackets.
 		next := size + itemBytes + 2                // One comma each for dossiers and trigger details.
-		if len(cur.Triggered) > 0 && tokens(next) > DefaultContextCapTokens {
+		required := item.ctx.Dossier.RequiredCapabilities
+		requirements = append(requirements, required)
+		if len(cur.Triggered) > 0 && (tokens(next) > DefaultContextCapTokens || canRoute != nil && !canRoute(requirements...)) {
 			packs = append(packs, cur)
 			cur, size = ContextPack{ShardKey: shardKey}, envelope
+			requirements = append(requirements[:0], required)
 		}
 		if len(cur.Triggered) == 0 {
 			next = size + itemBytes
@@ -117,29 +122,33 @@ func sortSteers(steers []domain.Steer) {
 	})
 }
 
-func cursorRange(ctx context.Context, tx store.Tx, shardKey string) (int64, int64, error) {
-	rows, err := readOutbox(ctx, tx)
-	if err != nil {
-		return 0, 0, err
-	}
-	var through int64
-	var from int64
-	for _, row := range rows {
-		if row.Cursor > through {
-			through = row.Cursor
-		}
-		if row.Event.Kind != domain.EventL2Woken {
-			continue
-		}
-		run, err := tx.Run(ctx, row.Event.EntityID)
+// Each shard is closed at most once per pass, so only the upper cursor must
+// include the events from earlier closes in the same transaction.
+func wakeCursorRange(ctx context.Context, tx store.Tx) func(string) (int64, int64, error) {
+	load := sync.OnceValues(func() (map[string]int64, error) {
+		rows, err := readOutbox(ctx, tx)
 		if err != nil {
-			continue
+			return nil, err
 		}
-		if run.ShardKey == shardKey && row.Cursor > from {
-			from = row.Cursor
+		cursors := make(map[string]int64)
+		for _, row := range rows {
+			if row.Event.Kind != domain.EventL2Woken {
+				continue
+			}
+			if run, err := tx.Run(ctx, row.Event.EntityID); err == nil {
+				cursors[run.ShardKey] = max(cursors[run.ShardKey], row.Cursor)
+			}
 		}
+		return cursors, nil
+	})
+	return func(key string) (int64, int64, error) {
+		cursors, err := load()
+		if err != nil {
+			return 0, 0, err
+		}
+		through, err := tx.LatestOutboxCursor(ctx)
+		return cursors[key], through, err
 	}
-	return from, through, nil
 }
 
 func readOutbox(ctx context.Context, tx store.Tx) ([]domain.OutboxRow, error) {

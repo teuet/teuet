@@ -70,14 +70,14 @@ func (c command) releaseNodeHold(d domain.Dossier, force bool) (domain.Dossier, 
 		}
 	}
 	if !force {
-		due := !c.at.Before(recorded.Add(nodeHoldRetry))
+		due := !c.at.Before(recorded.at.Add(nodeHoldRetry))
 		if !due {
 			beats, err := c.tx.NodeHeartbeats(c.ctx)
 			if err != nil {
 				return d, err
 			}
 			due = slices.ContainsFunc(beats, func(hb domain.NodeHeartbeat) bool {
-				return hb.BuildChangedAt != nil && hb.BuildChangedAt.After(recorded)
+				return hb.BuildChangedAt != nil && hb.BuildChangedAt.After(recorded.at)
 			})
 		}
 		if !due {

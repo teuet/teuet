@@ -31,7 +31,17 @@ func TestInsightsFetchesEfficiencyOnce(t *testing.T) {
 	var efficiencyRequests atomic.Int64
 	var requestedDays atomic.Int64
 	mux := http.NewServeMux()
-	mux.Handle("/", webui.Handler())
+	started := make(chan struct{})
+	ui := webui.Handler()
+	mux.Handle("/", ui)
+	mux.HandleFunc("/startup.js", func(w http.ResponseWriter, r *http.Request) {
+		// The data read must begin even with the portal module still in flight.
+		select {
+		case <-started:
+			ui.ServeHTTP(w, r)
+		case <-r.Context().Done():
+		}
+	})
 	mux.Handle("/api/", mock.handler(t))
 	mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
 		writeTestJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "team", "is_leader": true, "contract_version": domain.ReadContractVersion, "as_of": "2026-12-15T09:00:00Z", "build": "x"})
@@ -52,7 +62,9 @@ func TestInsightsFetchesEfficiencyOnce(t *testing.T) {
 		writeTestJSON(w, http.StatusOK, map[string]any{"as_of": eff.AsOf, "history_since": since})
 	})
 	mux.HandleFunc("/api/v1/views/efficiency", func(w http.ResponseWriter, r *http.Request) {
-		efficiencyRequests.Add(1)
+		if efficiencyRequests.Add(1) == 1 {
+			close(started)
+		}
 		from, _ := time.Parse(time.RFC3339Nano, r.URL.Query().Get("from"))
 		to, _ := time.Parse(time.RFC3339Nano, r.URL.Query().Get("to"))
 		requestedDays.Store(int64(to.Sub(from).Hours() / 24))

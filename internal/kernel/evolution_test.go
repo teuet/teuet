@@ -1,7 +1,9 @@
 package kernel
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,7 +26,16 @@ func TestProposalSubmissionFencesBeforeBootstrap(t *testing.T) {
 	}
 	check(t, db.Update(ctx, func(tx store.Tx) error {
 		c := command{s: svc.(*service), ctx: ctx, actor: l0, at: clock.at}
-		return tx.InsertRun(ctx, run, c.event(domain.EventRunStarted, domain.EntityRun, run.ID, nil))
+		for _, role := range []domain.RunRole{domain.RunProposer, domain.RunWorker, domain.RunReviewer} {
+			r := run
+			if role != run.Role {
+				r.ID, r.Role = domain.ID(role), role
+			}
+			if err := tx.InsertRun(ctx, r, c.event(domain.EventRunStarted, domain.EntityRun, r.ID, nil)); err != nil {
+				return err
+			}
+		}
+		return nil
 	}))
 	node := domain.Principal{Kind: domain.PrincipalNode, ID: run.NodeID}
 	wrongNode := domain.Principal{Kind: domain.PrincipalNode, ID: "other"}
@@ -48,6 +59,17 @@ func TestProposalSubmissionFencesBeforeBootstrap(t *testing.T) {
 			_, err := svc.SubmitProposal(ctx, tc.actor, req)
 			equal(t, "error class", errors.Is(err, tc.want), true)
 		})
+	}
+	for _, id := range []domain.ID{"worker", "reviewer"} {
+		actor := domain.Principal{Kind: domain.PrincipalRun, ID: id}
+		for _, runID := range []*domain.ID{nil, &id} {
+			req := SubmitProposalRequest{RunID: runID, LeaseEpoch: run.LeaseEpoch}
+			req.Draft.PolicyPackArchive = json.RawMessage(`{"provenance":{"created_by_kind":"human"}}`)
+			_, err := svc.SubmitProposal(ctx, actor, req)
+			if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "use a person or supervisor credential") {
+				t.Fatalf("%s import with run ID %v: %v", id, runID, err)
+			}
+		}
 	}
 	view := unwrap(svc.EvolutionView(ctx))(t)
 	equal(t, "failed submissions left the ledger unseeded", len(view.PolicyVersions)+len(view.RouterTrajectory), 0)

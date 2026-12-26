@@ -121,6 +121,8 @@ type PullRequest struct {
 	Instance string
 	Retired  map[domain.ID]*time.Time
 	CAS      cas.Store // holds the briefs of self-contained runs
+	// PrepareMerge lets L0 reconcile merge holds before choosing the next lease.
+	PrepareMerge func(domain.Dossier, domain.Run) (changed bool, err error)
 }
 
 // PullResult returns the granted lease, deterministic default brief, and soft path claims (SPEC §4.1, §4.9, §8.3).
@@ -162,6 +164,8 @@ type PullResult struct {
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories
 	// on reviewer leases, and the unmerged single-repository delivery on eligible worker leases.
 	ReviewArtifact domain.Hash `json:",omitempty"`
+	// CanRedeliver lets a worker hand in the delivery held for an unread message unchanged.
+	CanRedeliver bool
 	// CommitBundles lists CAS bundle artifacts (ArtifactOther) carrying git objects for
 	// stopped-worker commits so another node can unbundle before replaying.
 	CommitBundles []domain.Hash `json:",omitempty"`

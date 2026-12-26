@@ -930,18 +930,20 @@ func TestWorkItemOpensFromEveryEntryPoint(t *testing.T) {
 	browser.Wait(t, `location.hash === "#/work/O1.KR1.W2"`)
 	assertRevealed(t, browser, "O1.KR1.W2")
 
-	// (d) search / the command palette, by handle, crossing into the other Objective.
+	// (d) Search by handle for a row in another Objective that arrives after the first slice.
 	openPalette()
 	typeQuery("O2.KR1.W1")
+	release := h.holdBoard()
 	runOpen("O2.KR1.W1")
 	browser.Wait(t, `location.hash === "#/work/O2.KR1.W1"`)
 	assertRevealed(t, browser, "O2.KR1.W1")
+	release()
 
 	// (e) an Activity link: a silent history push (so the SPA router never tears the page down, same as
 	// activity.js's own gotoItem) followed by a direct openItem call with no known board lookup of its own,
 	// exactly as the Activity feed and the attention queue call it.
 	// Share the panel instance the bundled startup loads.
-	itemDetailURL := bundledModuleURL("/lib/item-detail.js")
+	itemDetailURL := bundledModuleURL(t, browser, "/lib/item-detail.js")
 	activityHandle := board.Lanes[0].KeyResults[1].Rows[1].Handle
 	activityRoute := "#/work/" + activityHandle
 	browser.Eval(t, fmt.Sprintf(`(() => { history.pushState(null, "", %q); return import(%q).then((m) => m.openItem({}, %q)); })()`, activityRoute, itemDetailURL, activityHandle))

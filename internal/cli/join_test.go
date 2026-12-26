@@ -360,7 +360,7 @@ func TestJoinSkipReasonTruncated(t *testing.T) {
 }
 
 // Joining again discovers runtimes without their models. The declaration the owner wrote stays.
-func TestSecondJoinKeepsDeclaredModels(t *testing.T) {
+func TestSecondJoinKeepsIdentityAndDeclaredModels(t *testing.T) {
 	home := t.TempDir()
 	registrations := 0
 	fake := &teamClientFake{join: func(req kernel.JoinRequest) (kernel.JoinResult, error) {
@@ -372,21 +372,30 @@ func TestSecondJoinKeepsDeclaredModels(t *testing.T) {
 	discover := joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
 		return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
 	})
-	join := func() {
+	join := func(args ...string) kernel.JoinResult {
 		t.Helper()
-		var stderr bytes.Buffer
-		if code := runCLI(t.Context(), []string{"--home", home, "join", "https://team.invalid", "--no-service", "--token-file", joinTokenFile(t, "invite-fixture"), "--member", "alice",
-			"--node", "alice-node", "--runtime", "grok=sh grok"}, io.Discard, &stderr, dial, watchDeps{}, discover); code != 0 {
+		args = append([]string{"--home", home, "join", "--no-service", "--json"}, args...)
+		var stdout, stderr bytes.Buffer
+		if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
 			t.Fatalf("join exit=%d stderr=%s", code, &stderr)
 		}
+		var result kernel.JoinResult
+		if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
 	}
-	join()
+	join("https://team.invalid", "--token-file", joinTokenFile(t, "invite-fixture"), "--member", "alice",
+		"--node", "alice-node", "--runtime", "grok=sh grok")
 	if err := os.WriteFile(filepath.Join(home, nodeagent.NodeConfigName), []byte(`{"concurrency":3,"runtimes":[`+grokDeclaration+`]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	join()
+	result := join("--runtime", "grok=sh grok")
 	if registrations != 1 {
 		t.Fatalf("two joins sent %d registrations, want one so the node keeps its capabilities", registrations)
+	}
+	if result.Member.ID != "alice" || result.Node == nil || result.Node.ID != "alice-node" {
+		t.Fatalf("repeat join identity: member=%q, node present=%t", result.Member.ID, result.Node != nil)
 	}
 	cfg, err := parseNodeRunArgs([]string{"--once"})
 	if err != nil {
@@ -472,10 +481,8 @@ func TestJoinOnServerNamesOwnHome(t *testing.T) {
 	}
 }
 
-// TestJoinSecondHomeUsesOwnTokenAndRefusalExplainsWhy walks through the documented flow:
-// invitation for the first home, refusal with reason and cleanup on a second invitation,
-// and success on the second home with the member's own human.token.
-func TestJoinSecondHomeUsesOwnTokenAndRefusalExplainsWhy(t *testing.T) {
+func joinTestServer(t *testing.T) (string, func() string) {
+	t.Helper()
 	ctx := t.Context()
 	db, err := store.OpenSQLite(ctx, ":memory:")
 	if err != nil {
@@ -489,7 +496,7 @@ func TestJoinSecondHomeUsesOwnTokenAndRefusalExplainsWhy(t *testing.T) {
 		t.Fatal(err)
 	}
 	httpServer := httptest.NewServer(srv.Handler(api.TransportHTTP))
-	defer httpServer.Close()
+	t.Cleanup(httpServer.Close)
 
 	mintInvite := func() string {
 		t.Helper()
@@ -504,6 +511,15 @@ func TestJoinSecondHomeUsesOwnTokenAndRefusalExplainsWhy(t *testing.T) {
 		}
 		return joinTokenFile(t, raw)
 	}
+	return httpServer.URL, mintInvite
+}
+
+// TestJoinSecondHomeUsesOwnTokenAndRefusalExplainsWhy walks through the documented flow:
+// invitation for the first home, refusal with reason and cleanup on a second invitation,
+// and success on the second home with the member's own human.token.
+func TestJoinSecondHomeUsesOwnTokenAndRefusalExplainsWhy(t *testing.T) {
+	ctx := t.Context()
+	server, mintInvite := joinTestServer(t)
 	discover := joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
 		return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
 	})
@@ -511,7 +527,7 @@ func TestJoinSecondHomeUsesOwnTokenAndRefusalExplainsWhy(t *testing.T) {
 	// First home joins with an invitation.
 	home1 := t.TempDir()
 	var stdout, stderr bytes.Buffer
-	args1 := []string{"--home", home1, "join", httpServer.URL, "--no-service",
+	args1 := []string{"--home", home1, "join", server, "--no-service",
 		"--token-file", mintInvite(), "--member", "alice", "--runtime", "qualified=fake", "--text"}
 	if code := runCLI(ctx, args1, &stdout, &stderr, dialCommand, watchDeps{}, discover); code != 0 {
 		t.Fatalf("first join exit=%d stderr=%s", code, &stderr)
@@ -527,7 +543,7 @@ func TestJoinSecondHomeUsesOwnTokenAndRefusalExplainsWhy(t *testing.T) {
 	home2 := t.TempDir()
 	stdout.Reset()
 	stderr.Reset()
-	args2Invite := []string{"--home", home2, "join", httpServer.URL, "--no-service",
+	args2Invite := []string{"--home", home2, "join", server, "--no-service",
 		"--token-file", mintInvite(), "--member", "alice", "--runtime", "qualified=fake", "--text"}
 	if code := runCLI(ctx, args2Invite, &stdout, &stderr, dialCommand, watchDeps{}, discover); code == 0 {
 		t.Fatalf("second join with invite unexpectedly succeeded: stdout=%s", &stdout)
@@ -548,7 +564,7 @@ func TestJoinSecondHomeUsesOwnTokenAndRefusalExplainsWhy(t *testing.T) {
 	// Second home succeeds immediately with alice's own human.token from home1.
 	stdout.Reset()
 	stderr.Reset()
-	args2Own := []string{"--home", home2, "join", httpServer.URL, "--no-service",
+	args2Own := []string{"--home", home2, "join", server, "--no-service",
 		"--token-file", humanToken, "--member", "alice", "--runtime", "qualified=fake", "--text"}
 	if code := runCLI(ctx, args2Own, &stdout, &stderr, dialCommand, watchDeps{}, discover); code != 0 {
 		t.Fatalf("second join with human.token exit=%d stderr=%s", code, &stderr)
@@ -611,5 +627,47 @@ func TestWindowsRegistrationCapabilities(t *testing.T) {
 		if err != nil || !slices.Equal(register.registration.Capabilities, tc.want) {
 			t.Fatalf("%s node register %v: got %v, error %v, want %v", tc.goos, tc.declared, register.registration.Capabilities, err, tc.want)
 		}
+	}
+}
+
+func TestJoinWithoutRuntimeRegistersButIsUnready(t *testing.T) {
+	bin := t.TempDir()
+	if runtime.GOOS != "windows" {
+		for _, tool := range []string{"git", "sh"} {
+			exe, err := exec.LookPath(tool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(exe, filepath.Join(bin, tool)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Setenv("PATH", bin)
+	home := t.TempDir()
+	server, mintInvite := joinTestServer(t)
+	args := []string{"--home", home, "join", server, "--no-service", "--json",
+		"--token-file", mintInvite(), "--member", "alice", "--node", "alice-node"}
+	var stdout, stderr bytes.Buffer
+	if code := Run(t.Context(), args, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("join exit=%d: %s", code, &stderr)
+	}
+	var joined joinOutput
+	if err := json.Unmarshal(stdout.Bytes(), &joined); err != nil {
+		t.Fatal(err)
+	}
+	if joined.Node == nil || joined.Node.ID != "alice-node" {
+		t.Fatal("join did not register the node")
+	}
+	if joined.NodeDoctor.OK || !strings.Contains(joined.NextCommand, "install a supported vendor CLI") {
+		t.Fatalf("join readiness=%t, hint=%q", joined.NodeDoctor.OK, joined.NextCommand)
+	}
+
+	stdout.Reset()
+	if code := Run(t.Context(), []string{"--home", home, "join", "--no-service", "--text"}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("repeat join exit=%d: %s", code, &stderr)
+	}
+	if !strings.Contains(stdout.String(), joined.NextCommand) || strings.Contains(stdout.String(), "this machine is ready") {
+		t.Fatalf("join text does not explain the missing runtime: %s", &stdout)
 	}
 }

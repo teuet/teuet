@@ -228,22 +228,22 @@ func runRemoteGit(ctx context.Context, root, url string, args ...string) (string
 }
 
 var (
-	sharedFetchMu    sync.Mutex
-	sharedFetchLocks = map[string]*sync.Mutex{}
+	repositoryPathMu    sync.Mutex
+	repositoryPathLocks = map[string]*sync.Mutex{}
 )
 
-func lockRepoFetch(repoRoot string) func() {
+func lockRepositoryPath(repoRoot string) func() {
 	key, err := filepath.Abs(repoRoot)
 	if err != nil {
 		key = repoRoot
 	}
-	sharedFetchMu.Lock()
-	mu := sharedFetchLocks[key]
+	repositoryPathMu.Lock()
+	mu := repositoryPathLocks[key]
 	if mu == nil {
 		mu = &sync.Mutex{}
-		sharedFetchLocks[key] = mu
+		repositoryPathLocks[key] = mu
 	}
-	sharedFetchMu.Unlock()
+	repositoryPathMu.Unlock()
 	mu.Lock()
 	return mu.Unlock
 }
@@ -255,11 +255,25 @@ func normalizeBranchRef(branch string) string {
 	return "refs/heads/" + branch
 }
 
+// sharedBranchHead reads the remote tip without updating tracking or local refs.
+func sharedBranchHead(ctx context.Context, root string, target SharedTarget) (string, error) {
+	ref := normalizeBranchRef(target.Branch)
+	out, _, err := runRemoteGit(ctx, root, target.URL, "ls-remote", "--exit-code", "--refs", "--", target.URL, ref)
+	if err != nil {
+		return "", fmt.Errorf("%w: read shared branch %s: %w", ErrEnvironment, ref, err)
+	}
+	oid, gotRef, ok := strings.Cut(strings.TrimSpace(out), "\t")
+	if !ok || gotRef != ref || !domain.ValidOID(oid) {
+		return "", fmt.Errorf("%w: invalid tip for shared branch %s", ErrEnvironment, ref)
+	}
+	return oid, nil
+}
+
 // FetchSharedBranch fetches remoteBranch from url into a private tracking ref, brings
 // localRef forward when that is a fast-forward (otherwise leaving it alone with one log
 // line), and returns the fetched commit OID and tracking ref.
 func FetchSharedBranch(ctx context.Context, repoRoot, url, remoteBranch, localRef string) (oid, trackingRef string, err error) {
-	unlock := lockRepoFetch(repoRoot)
+	unlock := lockRepositoryPath(repoRoot)
 	defer unlock()
 
 	remoteRef := normalizeBranchRef(remoteBranch)
@@ -311,8 +325,17 @@ func FastForwardLocalRef(ctx context.Context, repoRoot, localRef, oid string) {
 // other failure returns ErrOutcomeUnknown so the caller queries before acting again.
 func PushSharedBranch(ctx context.Context, repoRoot, url, remoteBranch, oldOID, newOID, localRef string) error {
 	remoteRef := normalizeBranchRef(remoteBranch)
-	stdout, stderr, err := runRemoteGit(ctx, repoRoot, url, "-c", "push.pushOption=", "push", "--porcelain",
-		"--no-follow-tags", "--recurse-submodules=no", "--", url, newOID+":"+remoteRef)
+	args := []string{"-c", "push.pushOption=", "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no"}
+	if oldOID != "" {
+		if !domain.ValidOID(oldOID) || !domain.ValidOID(newOID) {
+			return ErrPushRejected
+		}
+		if _, err := RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", oldOID, newOID); err != nil {
+			return ErrPushRejected
+		}
+		args = append(args, "--force-with-lease="+remoteRef+":"+oldOID)
+	}
+	stdout, stderr, err := runRemoteGit(ctx, repoRoot, url, append(args, "--", url, newOID+":"+remoteRef)...)
 	if err != nil {
 		if errors.Is(err, ErrEnvironment) {
 			return err
@@ -342,7 +365,7 @@ func classifyPushError(stdout, stderr string, err error, tipUnmoved bool) error 
 			continue
 		}
 		low := strings.ToLower(line)
-		if strings.Contains(low, "[rejected]") && (strings.Contains(low, "non-fast-forward") || strings.Contains(low, "fetch first")) {
+		if strings.Contains(low, "[rejected]") && (strings.Contains(low, "non-fast-forward") || strings.Contains(low, "fetch first") || strings.Contains(low, "stale info")) {
 			return ErrStaleBase
 		}
 		if strings.Contains(low, "[remote rejected]") {

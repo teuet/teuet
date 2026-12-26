@@ -54,7 +54,7 @@ func TestUnifiedViewVocabulary(t *testing.T) {
 	browser := cdp.Start(t, ctx, chromeBin)
 
 	cases := []struct{ name, view, url, ready string }{
-		{"efficiency", "efficiency", gov.URL + "/#/efficiency", `[data-view="efficiency"]`},
+		{"efficiency", "efficiency", gov.URL + "/#/efficiency", `[data-view="efficiency"] [data-key="footer"]`},
 		{"activity", "activity", gov.URL + "/#/team", `[data-view="activity"] [data-key^="decision:"]`},
 		{"evolution", "evolution", gov.URL + "/#/evolution", `[data-view="evolution"]`},
 	}

@@ -55,7 +55,7 @@ func RehomeDossier(ctx context.Context, tx store.Tx, ids domain.IDGenerator, dos
 		return err
 	}
 	pending = slices.DeleteFunc(pending, func(t domain.WakeTrigger) bool { return t.DossierID != dossier.ID })
-	return waker{ids: ids}.rehome(ctx, tx, dossier, pending, now)
+	return waker{ids: ids}.rehome(ctx, tx, dossier, pending, now, activeShardCounts(ctx, tx))
 }
 
 // rehomePending applies rehome to every item with an unconsumed trigger.
@@ -68,12 +68,13 @@ func (w waker) rehomePending(ctx context.Context, tx store.Tx, now time.Time) er
 	for _, trigger := range pending {
 		byDossier[trigger.DossierID] = append(byDossier[trigger.DossierID], trigger)
 	}
+	counts := activeShardCounts(ctx, tx)
 	for _, id := range domain.OrderedIDs(slices.Collect(maps.Keys(byDossier))) {
 		dossier, err := tx.Dossier(ctx, id)
 		if err != nil {
 			return err
 		}
-		if err := w.rehome(ctx, tx, dossier, byDossier[id], now); err != nil {
+		if err := w.rehome(ctx, tx, dossier, byDossier[id], now, counts); err != nil {
 			return err
 		}
 	}
@@ -97,7 +98,7 @@ func outdated(d domain.Dossier, t domain.WakeTrigger) bool {
 
 // rehome drops the stale and outdated pending triggers of an item and moves the rest to the shard of its
 // current key result. Triggers already in that key result stay put.
-func (w waker) rehome(ctx context.Context, tx store.Tx, dossier domain.Dossier, pending []domain.WakeTrigger, now time.Time) error {
+func (w waker) rehome(ctx context.Context, tx store.Tx, dossier domain.Dossier, pending []domain.WakeTrigger, now time.Time, counts func() (map[domain.ID]int, error)) error {
 	if len(pending) == 0 {
 		return nil
 	}
@@ -105,7 +106,7 @@ func (w waker) rehome(ctx context.Context, tx store.Tx, dossier domain.Dossier, 
 	var key, base string
 	if len(kept) > 0 {
 		var err error
-		if key, err = w.assignShard(ctx, tx, dossier, now); err != nil {
+		if key, err = w.assignShard(ctx, tx, dossier, now, counts); err != nil {
 			return err
 		}
 		base, _, _ = strings.Cut(key, "#")

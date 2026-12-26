@@ -8,10 +8,7 @@ package cli
 // unit/plist name) that runs `teuet node run --host-l3` instead, so a machine can
 // deploy its worker and its one hosted L3 session independently of each other.
 //
-// Install/uninstall/status call out to the real service manager (systemctl, launchctl)
-// and are not unit-tested. The rendering functions (renderSystemdUnit, renderLaunchdPlist)
-// are pure and produce the unit/plist text; node_service_test.go covers those without
-// touching the system.
+// Install/uninstall/status call out to the service manager (systemctl, launchctl).
 
 import (
 	"bytes"
@@ -289,10 +286,19 @@ func runSystemdService(action string, spec serviceSpec, stdout io.Writer) error 
 		fmt.Fprintf(stdout, "uninstalled %s\n", spec.Name)
 		return nil
 	default: // status
-		out, _ := exec.Command("systemctl", "--user", "is-active", unit).Output()
+		cmd := exec.Command("systemctl", "--user", "is-active", unit)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
 		state := strings.TrimSpace(string(out))
 		if state == "" {
-			state = "inactive"
+			if diagnostic := strings.TrimSpace(stderr.String()); diagnostic != "" && err != nil {
+				return fmt.Errorf("systemctl --user is-active %s: %w: %s", unit, err, diagnostic)
+			}
+			if err != nil {
+				return fmt.Errorf("systemctl --user is-active %s: %w", unit, err)
+			}
+			return fmt.Errorf("systemctl --user is-active %s returned no state", unit)
 		}
 		fmt.Fprintf(stdout, "%s: %s\nlog: journalctl --user -u %s -f\n", spec.Name, state, unit)
 		return nil

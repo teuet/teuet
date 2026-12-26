@@ -86,11 +86,17 @@ func importGenomePack(ctx context.Context, client commandClient, file string) (o
 		Draft: evolution.ProposalDraft{PolicyPackArchive: data},
 	})
 	if err != nil {
+		if errors.Is(err, kernel.ErrForbidden) {
+			return opResult{}, fmt.Errorf("use a person or supervisor credential to import a policy pack: %w", err)
+		}
 		return opResult{}, err
 	}
 	if proposal.ID == "" {
 		const message = "Policy pack already matches the active version."
 		return summary(map[string]string{"message": message}, "%s", message), nil
+	}
+	if proposal.DecisionReason == domain.ManualVerifierImport {
+		return summary(proposal, "Applied verifier scripts from policy_pack proposal %s", shortID(proposal.ID)), nil
 	}
 	return summary(proposal, "Created policy_pack proposal %s (%s)", shortID(proposal.ID), proposal.State), nil
 }

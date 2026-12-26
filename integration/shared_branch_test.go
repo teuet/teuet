@@ -143,7 +143,7 @@ func (x *sharedGitFixture) onlyNode(nodeID domain.ID) func() {
 	}
 }
 
-func (x *sharedGitFixture) deliverItemWithCheck(goal string, node domain.Node, checkout, baseOID, file, body, probeSpec string) (domain.Dossier, string) {
+func (x *sharedGitFixture) deliverItemWithCheck(goal string, node domain.Node, checkout, baseOID, file, body, probeSpec string, beforeVerify ...func()) (domain.Dossier, string) {
 	x.t.Helper()
 	defer x.onlyNode(node.ID)()
 	d, err := x.f.l0.CreateDossier(x.f.ctx(), owner, domain.DossierDraft{
@@ -191,11 +191,18 @@ func (x *sharedGitFixture) deliverItemWithCheck(goal string, node domain.Node, c
 	reviewer := pull(domain.RunReviewer)
 	x.f.approveReview(node.ID, reviewer, art.SHA256, nil)
 
-	verifier := pull(domain.RunVerifier)
-	evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "pass "+string(d.ID))
-	x.f.succeed(node.ID, verifier, []domain.Artifact{evidence}, nil, []kernel.ProbeEvidence{{
-		DeliverySHA256: art.SHA256, CheckID: "probe", EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,
-	}}, 0)
+	if len(beforeVerify) > 0 {
+		beforeVerify[0]()
+		worked, err := x.newAgent(node, checkout, nil).RunOnce(x.f.ctx())
+		check(x.t, err)
+		equal(x.t, "verifier ran", worked, true)
+	} else {
+		verifier := pull(domain.RunVerifier)
+		evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "pass "+string(d.ID))
+		x.f.succeed(node.ID, verifier, []domain.Artifact{evidence}, nil, []kernel.ProbeEvidence{{
+			DeliverySHA256: art.SHA256, CheckID: "probe", EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,
+		}}, 0)
+	}
 
 	x.authorizeOp(d, "refs/heads/main")
 	x.f.sweep()
@@ -210,6 +217,13 @@ func (x *sharedGitFixture) runMergeOn(node domain.Node, checkout string, client 
 	if !worked {
 		x.t.Fatalf("expected node %s to lease a merge run", node.ID)
 	}
+}
+
+func (x *sharedGitFixture) advanceSharedMain() {
+	x.t.Helper()
+	bob := gitRepo{t: x.t, root: x.bob}
+	bob.commit("advance shared main", "-c", "core.hooksPath="+os.DevNull)
+	gitIn(x.t, x.bob, "push", x.bare, "HEAD:refs/heads/main")
 }
 
 func (x *sharedGitFixture) runRecoveryOn(node domain.Node, checkout string) {
@@ -234,6 +248,33 @@ func (x *sharedGitFixture) runRecoveryOn(node domain.Node, checkout string) {
 	if err := ag.Run(runCtx, runCtx); err != nil && !errors.Is(err, context.Canceled) {
 		x.t.Fatalf("node %s recovery Run() = %v", node.ID, err)
 	}
+}
+
+func TestSharedBranchVerifierUsesRepairAndReusesTree(t *testing.T) {
+	x := newSharedGitFixture(t, true)
+	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
+	counter := filepath.ToSlash(filepath.Join(t.TempDir(), "runs"))
+	d, original := x.deliverItemWithCheck("Add delivery", x.nodeA, x.alice, base, "delivery.txt", "delivery\n",
+		"echo run >> '"+counter+"'; grep -qx 'advance shared main' fixture.txt && test -f delivery.txt",
+		x.advanceSharedMain)
+	x.runMergeOn(x.nodeA, x.alice, nil)
+	equal(t, "confirmed without another verifier", x.f.dossier(d.ID).State, domain.DossierConfirmed)
+	board, err := x.f.l0.BoardView(x.f.ctx(), "")
+	check(t, err)
+	steps := board.Lanes[0].KeyResults[0].Rows[0].Pipeline
+	verify := slices.IndexFunc(steps, func(step domain.PipelineStep) bool { return step.Stage == domain.StageVerify })
+	if verify < 0 {
+		t.Fatal("board is missing verification")
+	}
+	equal(t, "board shows the reused pass", steps[verify].Status, domain.PipelinePassed)
+	runs, err := os.ReadFile(counter)
+	check(t, err)
+	equal(t, "command ran once", string(runs), "run\n")
+	tip := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
+	if tip == original {
+		t.Fatal("expected a replayed delivery on the shared branch")
+	}
+	equal(t, "repair landed with delivery", gitIn(t, x.bare, "show", tip+":fixture.txt"), "advance shared main")
 }
 
 // TestSharedBranchTwoNodesLinearAndCrossNodeVerify covers:
@@ -309,22 +350,10 @@ func TestSharedBranchTwoNodesLinearAndCrossNodeVerify(t *testing.T) {
 		t.Fatalf("recorded committed OIDs = (%s, %s), want (%s, %s) (base=%s)", se1.ResultRef, se2.ResultRef, commit1, bareTip, base)
 	}
 
-	// Post-merge verifier for d1 (merged by nodeA) runs on nodeB, and for d2 (merged by
-	// nodeB) runs on nodeA — each on the OTHER machine than the merge — checking the landed
-	// files in a single pass (no failed probe).
-	_, err = x.f.l0.SetFirst(x.f.ctx(), owner, d1.ID, domain.Setting{})
-	check(t, err)
-	x.f.advance(time.Second)
-	agB := x.newAgent(x.nodeB, x.bob, nil)
+	// Alice's fast-forward reuses her verifier. Bob's replay is checked on nodeA.
+	equal(t, "fast-forward state", x.f.dossier(d1.ID).State, domain.DossierConfirmed)
 	agA := x.newAgent(x.nodeA, x.alice, nil)
-	restore := x.onlyNode(x.nodeB.ID)
-	worked, err := agB.RunOnce(x.f.ctx())
-	restore()
-	check(t, err)
-	if !worked {
-		t.Fatal("expected nodeB to run post-merge verifier")
-	}
-	worked, err = agA.RunOnce(x.f.ctx())
+	worked, err := agA.RunOnce(x.f.ctx())
 	check(t, err)
 	if !worked {
 		t.Fatal("expected nodeA to run post-merge verifier")
@@ -343,7 +372,7 @@ func TestSharedBranchTwoNodesLinearAndCrossNodeVerify(t *testing.T) {
 		})
 		raw1, _ := json.Marshal(runs1)
 		raw2, _ := json.Marshal(runs2)
-		t.Fatalf("dossiers = (%s, %s), want both confirmed on first post-merge verify (d1 runs: %s; d2 runs: %s)", got1.State, got2.State, raw1, raw2)
+		t.Fatalf("dossiers = (%s, %s), want both confirmed after verifying Bob's replay (d1 runs: %s; d2 runs: %s)", got1.State, got2.State, raw1, raw2)
 	}
 }
 
@@ -798,7 +827,7 @@ func TestSharedBranchSeveralRepositoriesInOneItem(t *testing.T) {
 		KRID: f.kr(), Owner: owner.ID,
 		Intent: domain.IntentDraft{
 			Goal:       "Update both services",
-			Acceptance: []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Spec: "true", Required: true}},
+			Acceptance: []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Spec: "grep -qx repair */fixture.txt && test -f */a.txt && test -f */b.txt", Required: true}},
 		},
 		RepoTargets: []domain.RepoTarget{{RepoID: repo1.ID}, {RepoID: repo2.ID}},
 	})
@@ -846,12 +875,6 @@ func TestSharedBranchSeveralRepositoriesInOneItem(t *testing.T) {
 	reviewer := pull(domain.RunReviewer)
 	f.approveReview(nodeA.ID, reviewer, manifest.SHA256, nil)
 
-	verifier := pull(domain.RunVerifier)
-	evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "pass multi")
-	f.succeed(nodeA.ID, verifier, []domain.Artifact{evidence}, nil, []kernel.ProbeEvidence{{
-		DeliverySHA256: manifest.SHA256, CheckID: "probe", EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,
-	}}, 0)
-
 	// Authorize both repositories.
 	for _, id := range []domain.ID{repo1.ID, repo2.ID} {
 		target := merge.RepositoryTarget(id, "refs/heads/main")
@@ -876,7 +899,14 @@ func TestSharedBranchSeveralRepositoriesInOneItem(t *testing.T) {
 		merge.NewRunner(nodeagent.NewLocalGit(clientA), nodeagent.NewFence(clientA)),
 		plugin.NewCommandVerifier(cas), f.clock)
 
+	(gitRepo{t: t, root: bob1}).commit("repair", "-c", "core.hooksPath="+os.DevNull)
+	gitIn(t, bob1, "push", bare1, "HEAD:refs/heads/main")
+
 	worked, err := agA.RunOnce(f.ctx())
+	check(t, err)
+	equal(t, "multi-repo verifier ran", worked, true)
+
+	worked, err = agA.RunOnce(f.ctx())
 	check(t, err)
 	if !worked {
 		t.Fatal("expected nodeA to run multi-repo merge")
@@ -889,17 +919,16 @@ func TestSharedBranchSeveralRepositoriesInOneItem(t *testing.T) {
 		t.Fatalf("bare2 missing b.txt: %v", err)
 	}
 
-	// Post-merge verifier runs on nodeB (the OTHER machine) fetching both bare remotes if queued.
+	equal(t, "awaits verification of both published checkouts", f.dossier(d.ID).State, domain.DossierDelivered)
 	clientB := kernelClient{f: f, node: nodePrincipal(nodeB.ID)}
 	agB := nodeagent.New(nodeagent.Config{
 		NodeID: nodeB.ID, CASRoot: cas,
 		RepoRoots: map[domain.ID]string{repo1.ID: bob1, repo2.ID: bob2},
 		StateDir:  t.TempDir(),
-	}, clientB, nil, nodeagent.NewGitWorktreeManager(t.TempDir()),
-		merge.NewRunner(nodeagent.NewLocalGit(clientB), nodeagent.NewFence(clientB)),
-		plugin.NewCommandVerifier(cas), f.clock)
-	_, err = agB.RunOnce(f.ctx())
+	}, clientB, nil, nodeagent.NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(cas), f.clock)
+	worked, err = agB.RunOnce(f.ctx())
 	check(t, err)
+	equal(t, "published workspace verifier ran", worked, true)
 
 	got := f.dossier(d.ID)
 	if got.State != domain.DossierConfirmed {
@@ -1248,9 +1277,11 @@ func TestSharedBranchRewrittenBeforeVerifyNotConfirmed(t *testing.T) {
 	t.Run("single_repo", func(t *testing.T) {
 		x := newSharedGitFixture(t, true)
 		base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
-		d, landedOID := x.deliverItemWithCheck("Alice change", x.nodeA, x.alice, base, "alice.txt", "alice\n", "test -f alice.txt")
+		d, _ := x.deliverItemWithCheck("Alice change", x.nodeA, x.alice, base, "alice.txt", "alice\n", "test -f alice.txt")
 
+		x.advanceSharedMain()
 		x.runMergeOn(x.nodeA, x.alice, nil)
+		landedOID := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 		// Bob fetches bare main so Bob still has landedOID locally even after rewrite.
 		gitIn(t, x.bob, "fetch", "--no-tags", x.bare, "refs/heads/main")
 
@@ -1521,6 +1552,7 @@ func TestSharedBranchPostMergeVerifyUsesRecordedTargetNotCurrentRegistration(t *
 		gitIn(t, t.TempDir(), "clone", "--bare", x.bare, bare2)
 		d, _ := x.deliverItemWithCheck("Alice change", x.nodeA, x.alice, base, "alice.txt", "alice\n", "test -f alice.txt")
 
+		x.advanceSharedMain()
 		x.runMergeOn(x.nodeA, x.alice, nil)
 
 		// Replace registration to bare2 (which does not have Alice's commit) before Bob verifies.
@@ -1543,9 +1575,11 @@ func TestSharedBranchPostMergeVerifyUsesRecordedTargetNotCurrentRegistration(t *
 	t.Run("shared_landed_then_changed_to_local_and_rewritten", func(t *testing.T) {
 		x := newSharedGitFixture(t, true)
 		base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
-		d, landedOID := x.deliverItemWithCheck("Alice change", x.nodeA, x.alice, base, "alice.txt", "alice\n", "test -f alice.txt")
+		d, _ := x.deliverItemWithCheck("Alice change", x.nodeA, x.alice, base, "alice.txt", "alice\n", "test -f alice.txt")
 
+		x.advanceSharedMain()
 		x.runMergeOn(x.nodeA, x.alice, nil)
+		landedOID := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 		// Bob caches landedOID locally, then bare1 is rewritten to drop it, and registration changes to local.
 		gitIn(t, x.bob, "fetch", "--no-tags", x.bare, "refs/heads/main")
 		rewriteWT := filepath.Join(t.TempDir(), "rewrite")
@@ -1577,6 +1611,8 @@ func TestSharedBranchPostMergeVerifyUsesRecordedTargetNotCurrentRegistration(t *
 		base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 		d, _ := x.deliverItemWithCheck("Alice local change", x.nodeA, x.alice, base, "alice.txt", "alice\n", "test -f alice.txt")
 
+		alice := gitRepo{t: t, root: x.alice}
+		alice.commit("advance local main", "-c", "core.hooksPath="+os.DevNull)
 		x.runMergeOn(x.nodeA, x.alice, nil)
 
 		// Register bare1 AFTER the local merge landed (bare1 does not have Alice's commit).

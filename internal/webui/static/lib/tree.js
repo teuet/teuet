@@ -124,11 +124,14 @@ export function patchList(parent, items, { key, create, update, fx }) {
       else parent.insertBefore(node, ref);
     }
   };
-  const kept = next.filter((n) => !fresh.includes(n));
-  const at = new Map(next.map((n, i) => [n, i]));
-  const inOrder = [...parent.children].filter((n) => at.has(n) && !fresh.includes(n)).every((n, i, all) => i === 0 || at.get(all[i - 1]) < at.get(n));
-  if (!inOrder && fx.on) flip(kept, order);
-  else order();
+  if (fx.on) {
+    const added = new Set(fresh);
+    const kept = next.filter((n) => !added.has(n));
+    const at = new Map(kept.map((n, i) => [n, i]));
+    const inOrder = [...parent.children].filter((n) => at.has(n)).every((n, i, all) => i === 0 || at.get(all[i - 1]) < at.get(n));
+    if (inOrder) order();
+    else flip(kept, order);
+  } else order();
   for (const gone of have.values()) {
     if (fx.take()) {
       gone.dataset.leaving = "true";

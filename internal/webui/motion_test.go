@@ -65,8 +65,14 @@ if (process.argv[3] === "motion") {
   check("40 concurrent enters at most", crowd.filter((x) => x.anims.length).length === 40, String(crowd.filter((x) => x.anims.length).length));
   let shown = 0; await m.whenSlow(sleep(50), () => shown++);
   check("whenSlow quiet for fast promise", shown === 0);
-  let hidden = 0; const t3 = Date.now(); const v = await m.whenSlow(sleep(200), () => { shown++; return () => hidden++; });
-  check("whenSlow keeps skeleton 300ms", shown === 1 && hidden === 1 && v === undefined && Date.now() - t3 >= 290, String(Date.now() - t3));
+  let hidden = 0, resolve;
+  const pending = new Promise((r) => { resolve = r; });
+  const v = await m.whenSlow(pending, () => {
+    shown++;
+    resolve("ready");
+    return () => hidden++;
+  });
+  check("whenSlow removes the skeleton when the data arrives", shown === 1 && hidden === 1 && v === "ready");
   reducedMotion = true; const r = new El(); r.textContent = "45"; m.tick(r, 48);
   check("tick synchronous under reduced motion", r.textContent === "48");
   const q = new El(); await m.enter(q); check("reduced enter is a 120ms fade", q.anims[0].opts.duration === 120);

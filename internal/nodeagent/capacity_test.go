@@ -840,3 +840,157 @@ func TestLeasesRenewWhileAReloadQualifies(t *testing.T) {
 		})
 	}
 }
+
+func TestRunMemoryCapacity(t *testing.T) {
+	const gib = MemoryPerRun
+	clock := &fixedClock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	var memoryErr error
+	var use uint64
+	machine := Machine{Cores: 32, MemoryTotal: 20 * gib, MemoryAvailable: 13 * gib,
+		runMemory: func(marks []string) (map[string]uint64, error) {
+			samples := map[string]uint64{}
+			for _, mark := range marks {
+				samples[mark] = use
+			}
+			return samples, memoryErr
+		}}
+	a := &agent{cfg: Config{Machine: func() Machine { return machine }}, clock: clock}
+	finishRun := func(role domain.RunRole, peak uint64) {
+		t.Helper()
+		run := domain.Run{ID: "example", Role: role}
+		finish := a.countRun(run)
+		a.markRunMemory(run.ID, "mark")
+		use = peak
+		if err := a.sampleRunMemory(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		use = gib / 4
+		a.sampleRunMemory(t.Context())
+		finish()
+	}
+	for _, peak := range []uint64{3 * gib, 4 * gib, 4 * gib, 18 * gib} {
+		finishRun(domain.RunWorker, peak)
+	}
+	finishRun(domain.RunReviewer, 2*gib)
+	finishRun(domain.RunVerifier, 6*gib)
+	_, room := a.capacity()
+	if room.More != 2 || room.ModelRoom(domain.RunReviewer) != 5 || room.Verifiers != 1 {
+		t.Fatalf("room with learned estimates = %+v", room)
+	}
+	for _, want := range []string{"worker 4.00 GiB", "review 2.00 GiB", "check 6.00 GiB", "recent process tree peaks"} {
+		if !strings.Contains(room.Memory, want) {
+			t.Fatalf("memory report %q lacks %q", room.Memory, want)
+		}
+	}
+
+	run := domain.Run{ID: "growing", Role: domain.RunWorker}
+	finish := a.countRun(run)
+	a.markRunMemory(run.ID, "growing-mark")
+	a.settleRun(run.ID)
+	use = gib
+	machine.MemoryAvailable = 10 * gib // 3 GiB are still owed by the worker, plus one estimate kept free.
+	_, room = a.capacity()
+	if room.More != 0 || room.ModelRoom(domain.RunReviewer) != 2 || room.Verifiers != 0 {
+		t.Fatalf("room while worker grows = %+v", room)
+	}
+	use = 5 * gib
+	machine.MemoryAvailable = 6 * gib // nothing further is owed once the worker is above its estimate
+	_, room = a.capacity()
+	if room.More != 0 || room.ModelRoom(domain.RunReviewer) != 2 {
+		t.Fatalf("room above the expected use = %+v", room)
+	}
+	memoryErr = errors.New("cannot read process PSS")
+	_, room = a.capacity()
+	if room.More != 2 || room.Verifiers != 4 || !strings.Contains(room.Memory, "cannot read process PSS") {
+		t.Fatalf("room and reason on measurement failure = %+v", room)
+	}
+	memoryErr = nil
+	finish()
+
+	_, room = a.capacity()
+	if room.More != 1 || room.Verifiers != 1 {
+		t.Fatalf("idle node should admit one run on the previous memory rule: %+v", room)
+	}
+	clock.at = clock.at.Add(memoryHistoryAge)
+	_, room = a.capacity()
+	if room.More != 5 || !strings.Contains(room.Memory, "no recent samples") {
+		t.Fatalf("room after old peaks expire = %+v", room)
+	}
+}
+
+func TestRunOnceSamplesMemoryBetweenPullAndReceipt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var use atomic.Uint64
+		sampled := make(chan struct{}, 1)
+		started, finish := make(chan struct{}), make(chan struct{})
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{modelRun("run-1")}}
+		a := aliceNode(t, Config{Machine: func() Machine {
+			machine := roomForOne()
+			machine.runMemory = func(marks []string) (map[string]uint64, error) {
+				if len(marks) == 0 {
+					return nil, nil
+				}
+				select {
+				case sampled <- struct{}{}:
+				default:
+				}
+				return map[string]uint64{marks[0]: use.Load()}, nil
+			}
+			return machine
+		}}, client, &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, _ func(plugin.Event) error) error {
+			close(started)
+			<-finish
+			return nil
+		}})
+		done := make(chan error, 1)
+		go func() {
+			_, err := a.RunOnce(t.Context())
+			done <- err
+		}()
+		<-started
+		use.Store(4 * MemoryPerRun)
+		time.Sleep(memorySampleInterval)
+		synctest.Wait()
+		select {
+		case <-sampled:
+		default:
+			t.Error("no process memory sample while the run was active")
+		}
+		close(finish)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		_, room := a.capacity()
+		if !strings.Contains(room.Memory, "review 4.00 GiB (recent process tree peaks)") {
+			t.Fatalf("completed run peak missing from memory report: %q", room.Memory)
+		}
+	})
+}
+
+func TestRunMemoryReserveIgnoresMachineSize(t *testing.T) {
+	const gib = MemoryPerRun
+	large := Machine{Cores: 32, MemoryTotal: 128 * gib, MemoryAvailable: 13 * gib}
+	// On a 128 GiB host with 13 GiB available, 20% of total (25.6 GiB) would block
+	// concurrent runs, but measured estimates derive the reserve from run need.
+	got := CheckRunCapacity(RunCapacityInput{
+		Machine: large, ExpectedMemory: 4 * gib, AllowFirstRun: true,
+	})
+	if !got.Allowed || got.More != 2 {
+		t.Fatalf("128 GiB host with 13 GiB available and 4 GiB need = %+v, want Allowed=true More=2", got)
+	}
+	// Once one worker is granted (4 GiB reserved, none allocated yet), one more still fits.
+	got = CheckRunCapacity(RunCapacityInput{
+		Active: 1, Machine: large, ExpectedMemory: 4 * gib, UnallocatedMemory: 4 * gib,
+	})
+	if !got.Allowed || got.More != 1 {
+		t.Fatalf("128 GiB host with 1 active worker (4 GiB reserved) = %+v, want Allowed=true More=1", got)
+	}
+	// A machine that is really short starts none.
+	short := Machine{Cores: 32, MemoryTotal: 128 * gib, MemoryAvailable: gib + gib/2}
+	got = CheckRunCapacity(RunCapacityInput{
+		Machine: short, ExpectedMemory: 4 * gib, AllowFirstRun: true,
+	})
+	if got.Allowed || got.More != 0 || got.Limit != LimitMemory {
+		t.Fatalf("short host with 1.5 GiB available = %+v, want Allowed=false More=0 Limit=memory", got)
+	}
+}

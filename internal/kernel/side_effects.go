@@ -3,6 +3,7 @@ package kernel
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -56,8 +57,9 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 		if actor.Kind != domain.PrincipalNode || req.Action != domain.ActionMerge {
 			return CheckSideEffectResult{}, ErrForbidden
 		}
-		if !domain.ValidOID(req.Publish.NewOID) {
-			return CheckSideEffectResult{}, invalid("a publication names its commit")
+		if !domain.ValidOID(req.Publish.NewOID) || (req.Publish.TreeOID != "" && !domain.ValidOID(req.Publish.TreeOID)) ||
+			(req.Publish.NotAppliedOID != "" && !domain.ValidOID(req.Publish.NotAppliedOID)) {
+			return CheckSideEffectResult{}, invalid("a publication names valid commit and tree IDs")
 		}
 		// A disconnected node cannot release the writer while Git can still commit.
 		if err := ctx.Err(); err != nil {
@@ -73,6 +75,9 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 		d, err := c.tx.Dossier(ctx, req.DossierID)
 		if err != nil {
 			return CheckSideEffectResult{}, err
+		}
+		if req.Publish != nil && req.Publish.Batch != nil {
+			return c.authorizeHeldBatch(run, req)
 		}
 		if run.Kind.In(domain.KindShadow, domain.KindAudit) || run.Role == domain.RunProposer {
 			ev := c.event(domain.EventSideEffectFenceRejected, domain.EntitySideEffect, domain.ID(req.OpID), &req.DossierID)
@@ -127,7 +132,7 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 			return CheckSideEffectResult{}, err
 		}
 		var decision *domain.DecisionLog
-		rejectReason, held, err := c.sideEffectGuardFailure(d, run, req, fenced, &decision)
+		rejectReason, held, err := c.sideEffectGuardFailure(d, run, req, fenced, false, &decision)
 		if err != nil {
 			return CheckSideEffectResult{}, err
 		}
@@ -136,6 +141,8 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 			return CheckSideEffectResult{Reason: rejectReason}, nil
 		}
 		if rejectReason != "" {
+			// The preliminary check reserves the operation but names no commit.
+			// A denied final check can replace that reservation with a hold.
 			se, err := c.persistSideEffectCheck(existing, d, run, req, fenced, rejectReason, held, decision)
 			if err != nil {
 				return CheckSideEffectResult{}, err
@@ -196,10 +203,112 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 	return result, err
 }
 
+// prepareMergeLease records a policy hold against the queued merge and lets
+// reconciliation schedule the proof or ask. A queued verifier can also be released
+// here if its defect was repaired since the last reconciliation.
+func (c command) prepareMergeLease(d domain.Dossier, run domain.Run, pools []domain.PoolSnapshot) (bool, error) {
+	if run.Role == domain.RunVerifier {
+		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+		if err != nil {
+			return false, err
+		}
+		for _, effect := range effects {
+			if !awaitingSideEffectAuthorization(effect, d) || !strings.Contains(effect.HeldPredicate, defectHoldMark) {
+				continue
+			}
+			matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
+			if err != nil {
+				return false, err
+			}
+			if !matches[effect.RunID] {
+				continue
+			}
+			released, _, err := c.releaseDefectHold(d, effect)
+			if err != nil {
+				return false, err
+			}
+			if released {
+				d, err := c.tx.Dossier(c.ctx, d.ID)
+				if err != nil {
+					return false, err
+				}
+				_, err = c.reconcileDelivery(d, pools)
+				return true, err
+			}
+		}
+		return false, nil
+	}
+
+	if len(d.RepoTargets) == 0 {
+		return false, nil
+	}
+	repoID := d.RepoTargets[0].RepoID
+	if len(d.RepoTargets) > 1 {
+		landed, err := dispatch.Landed(c.ctx, c.tx, d)
+		if err != nil {
+			return false, err
+		}
+		for _, entry := range d.RepoTargets {
+			repoID = entry.RepoID
+			if _, done := landed[repoID]; !done {
+				break
+			}
+		}
+	}
+	repo, err := c.tx.Repository(c.ctx, repoID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	ref, err := dispatch.ProtectedRef(repo, d)
+	if err != nil {
+		return false, nil // the ordinary path reports an invalid target
+	}
+	target, err := dispatch.PublicationTarget(c.ctx, c.tx, d, repo, ref)
+	if err != nil {
+		return false, err
+	}
+	op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target)
+	var existing *domain.SideEffect
+	if effect, err := c.tx.SideEffect(c.ctx, op); err == nil {
+		if effect.State != domain.SideEffectFenceRejected {
+			return false, nil // an existing grant or outcome belongs to the ordinary fence
+		}
+		existing = &effect
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return false, err
+	}
+	req := CheckSideEffectRequest{OpID: op, DossierID: d.ID, RunID: run.ID, IntentRev: run.IntentRev, Action: domain.ActionMerge, Target: target}
+	var decision *domain.DecisionLog
+	reason, predicate, err := c.sideEffectGuardFailure(d, run, req, true, false, &decision)
+	if err != nil || reason != authorizationRequired {
+		return false, err
+	}
+	if err := c.revokeRun(run, authorizationRequired); err != nil {
+		return false, err
+	}
+	// Use the revoked epoch to bind the denial to the queued run in the ledger.
+	run, err = c.tx.Run(c.ctx, run.ID)
+	if err != nil {
+		return false, err
+	}
+	req.LeaseEpoch = run.LeaseEpoch
+	if _, err := c.persistSideEffectCheck(existing, d, run, req, true, reason, predicate, decision); err != nil {
+		return false, err
+	}
+	if !strings.Contains(predicate, defectHoldMark) || !provableMerge(d) {
+		return true, c.openAuthorizationAsk(d, op, mergeQuestion(target, predicate))
+	}
+	_, err = c.reconcileDelivery(d, pools)
+	return true, err
+}
+
 // sideEffectGuardFailure reports why req is rejected, if at all. held is set only alongside
 // authorizationRequired: the autonomy policy's held-predicate wait reason (SPEC §2.1, §9.10).
 // When the policy function runs, its full decision is left in *decision for the caller to commit with the effect.
-func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req CheckSideEffectRequest, fenced bool, decision **domain.DecisionLog) (reason, held string, err error) {
+func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req CheckSideEffectRequest, fenced, checkedBatch bool, decision **domain.DecisionLog) (reason, held string, err error) {
 	switch {
 	case run.EndedAt != nil:
 		return "run_ended", "", nil
@@ -234,7 +343,7 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 		return "shard_paused", "", nil
 	}
 	if fenced {
-		open, err := dispatch.OpenDependencies(c.ctx, c.tx, d.DependsOn, nil)
+		open, err := dispatch.ItemDependencies(c.ctx, c.tx, d, d.DependsOn)
 		if err != nil {
 			return "", "", err
 		}
@@ -259,7 +368,7 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 		if d.Delivery == nil || !review.Cleared {
 			return "delivery_review_not_cleared", "", nil
 		}
-		if run.DossierID != nil && !review.Matches[run.ID] {
+		if run.LeaseEpoch != 0 && run.DossierID != nil && !review.Matches[run.ID] {
 			return "stale_delivery", "", nil
 		}
 		ready, err := dispatch.MutationAllowsMerge(c.ctx, c.tx, d)
@@ -291,7 +400,7 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 				return "prior_outcome_requested", "", nil
 			}
 		}
-		logged, err := c.policyDisposition(d, req)
+		logged, err := c.effectDisposition(d, req, checkedBatch)
 		if err != nil {
 			return "", "", err
 		}
@@ -381,17 +490,21 @@ func mergeQuestion(target, held string) string {
 	return question
 }
 
+func heldMergeQuestion(d domain.Dossier, se domain.SideEffect) string {
+	question := mergeQuestion(se.Target, se.HeldPredicate)
+	if provableMerge(d) {
+		question += " These checks failed or cannot run."
+	}
+	return question
+}
+
 // askForHeldMerge opens the question about a merge held for a defect, unless it was put already.
-func (c command) askForHeldMerge(d domain.Dossier, se domain.SideEffect) (domain.Dossier, error) {
+func (c command) askForHeldMerge(d domain.Dossier, se domain.SideEffect, question string) (domain.Dossier, error) {
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
 	if err != nil || slices.ContainsFunc(asks, func(ask domain.Ask) bool {
 		return isSideEffectAuthorizationAsk(ask, d.Owner, se.OpID) && (ask.State == domain.AskOpen || ask.State == domain.AskTimedOut)
 	}) {
 		return d, err
-	}
-	question := mergeQuestion(se.Target, se.HeldPredicate)
-	if provableMerge(d) {
-		question += " These checks failed or cannot run."
 	}
 	if err := c.openAuthorizationAsk(d, se.OpID, question); err != nil {
 		return d, err
@@ -491,6 +604,9 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 	ev.Detail.RelatedIDs = []domain.ID{req.RunID}
 	ev.Detail.ReasonCode = reason
 	ev.Detail.Decision = decision
+	if reason == authorizationRequired && run.NodeID == "" && run.LeasedAt == nil && run.EndedAt != nil {
+		ev.Detail.ArtifactHashes = []domain.Hash{d.Delivery.ArtifactSHA256}
+	}
 	if reason == "" && req.Publish != nil && req.Publish.PublishTo != "" {
 		var err error
 		if ev.Detail.Changes, err = fieldChange(ev.Detail.Changes, dispatch.SideEffectPublishToField, "", req.Publish.PublishTo); err != nil {
@@ -498,8 +614,26 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 		}
 	}
 
-	// A denied check records the denial without erasing a grant whose outcome may still arrive.
-	if existing != nil && state == domain.SideEffectFenceRejected && (existing.State == domain.SideEffectRequested || existing.State == domain.SideEffectSubmitted || reason == staleLeaseEpoch) {
+	if pendingOID != "" && req.Publish.Batch != nil && existing != nil && awaitingSideEffectAuthorization(*existing, d) {
+		raw, err := json.Marshal(existing)
+		if err != nil {
+			return domain.SideEffect{}, err
+		}
+		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: batchHoldField, Before: raw})
+	}
+	if pendingOID != "" && req.Publish.TreeOID != "" {
+		raw, _ := json.Marshal([2]string{pendingOID, req.Publish.TreeOID})
+		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: dispatch.PublishedTreeField, After: raw})
+	}
+
+	// A local preliminary grant names no commit and cannot publish. Keep any
+	// grant whose outcome may still arrive.
+	unapplied := existing != nil && existing.State == domain.SideEffectRequested &&
+		sameSideEffectLease(*existing, run) && strings.Contains(heldPredicate, defectHoldMark) &&
+		(existing.ResultRef == "" && !merge.IsExternal(*existing) ||
+			req.Publish != nil && (existing.ResultRef == "" || existing.ResultRef == req.Publish.NotAppliedOID))
+	if existing != nil && state == domain.SideEffectFenceRejected && !unapplied &&
+		(existing.State == domain.SideEffectRequested || existing.State == domain.SideEffectSubmitted || reason == staleLeaseEpoch) {
 		return *existing, c.tx.AppendEvent(c.ctx, ev)
 	}
 
@@ -574,6 +708,25 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 			req.State == domain.SideEffectSubmitted && !merge.IsExternal(se) {
 			return domain.SideEffect{}, ErrForbidden
 		}
+		var tellTimeout func() error
+		if timeout := merge.ParseCombinedTimeout(req.Reason); req.State == domain.SideEffectFenceRejected && timeout != nil {
+			d, err := c.tx.Dossier(ctx, se.DossierID)
+			if err != nil {
+				return domain.SideEffect{}, err
+			}
+			previous, err := c.previousCombinedTimeout(d, se)
+			if err != nil {
+				return domain.SideEffect{}, err
+			}
+			hang := sharedTimedOutTests(previous, &timeout.Timeout)
+			if len(hang) > 0 {
+				failure := merge.CombinedFailure{Tip: timeout.Tip, Failures: []string{"Likely hung Go tests: " + strings.Join(hang, ", ")}}
+				req.Reason = failure.Reason()
+			}
+			tellTimeout = func() error {
+				return c.tellScopedTimeout(d, previous, &timeout.Timeout, hang, "combined test")
+			}
+		}
 		if se.State == req.State && se.ResultRef == req.ResultRef && (se.Reason == req.Reason || se.State == domain.SideEffectCommitted) {
 			return se, nil
 		}
@@ -589,6 +742,11 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 				return domain.SideEffect{}, err
 			}
 			if _, err := c.recordComments(d, se, *req.Comments); err != nil {
+				return domain.SideEffect{}, err
+			}
+		}
+		if tellTimeout != nil {
+			if err := tellTimeout(); err != nil {
 				return domain.SideEffect{}, err
 			}
 		}
@@ -630,6 +788,18 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 	d, err := c.tx.Dossier(c.ctx, next.DossierID)
 	if err != nil {
 		return domain.SideEffect{}, err
+	}
+	if state == domain.SideEffectCommitted && next.Action == domain.ActionMerge {
+		if err := c.recordPublishedBatchProbes(d, next); err != nil {
+			return domain.SideEffect{}, err
+		}
+		if landed, err := dispatch.DeliveryLanded(c.ctx, c.tx, d); err != nil {
+			return domain.SideEffect{}, err
+		} else if landed {
+			if err := c.reconcileDependents(d.ID); err != nil {
+				return domain.SideEffect{}, err
+			}
+		}
 	}
 	// An unconfirmed speculative rejection (merge.ReasonSpeculativeRejected, Conflict false)
 	// means the target moved out from under this candidate, not a proven content conflict:
@@ -782,8 +952,26 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 		}
 
 		// Close any open outcome_unknown Ask now that external state has been resolved.
-		return next, c.withdrawEffectAsks(next, domain.AboutUnknownOutcome)
+		if err := c.withdrawEffectAsks(next, domain.AboutUnknownOutcome); err != nil {
+			return next, err
+		}
+		return next, c.settleResolvedMerge(next)
 	})
+}
+
+// settleResolvedMerge follows the normal acceptance path after the outcome Ask is closed.
+func (c command) settleResolvedMerge(se domain.SideEffect) error {
+	if c.actor.Kind != domain.PrincipalHuman || se.Action != domain.ActionMerge ||
+		se.State != domain.SideEffectCommitted || merge.IsExternal(se) ||
+		!domain.ValidOID(se.ResultRef) {
+		return nil
+	}
+	d, err := c.tx.Dossier(c.ctx, se.DossierID)
+	if err != nil || d.Intent.Rev != se.IntentRev {
+		return err
+	}
+	_, err = c.settle(d, "")
+	return err
 }
 
 // resolveSideEffect applies a verified outcome to an irreversible side effect, the single
@@ -796,6 +984,15 @@ func (c command) resolveSideEffect(opID domain.Hash, state domain.SideEffectStat
 	se, err := c.tx.SideEffect(c.ctx, opID)
 	if err != nil {
 		return domain.SideEffect{}, err
+	}
+	if c.actor.Kind == domain.PrincipalHuman {
+		d, err := c.tx.Dossier(c.ctx, se.DossierID)
+		if err != nil {
+			return domain.SideEffect{}, err
+		}
+		if c.actor.ID != d.Owner {
+			return domain.SideEffect{}, fmt.Errorf("%w: only the item owner %s can resolve this outcome", ErrForbidden, d.Owner)
+		}
 	}
 	if se.State == state && se.ResultRef == resultRef && se.Reason == reason {
 		return se, nil
@@ -854,6 +1051,80 @@ func irreversibleAskResolution(ask domain.Ask, option string) (domain.Hash, doma
 	default:
 		return "", "", false
 	}
+}
+
+func (c command) recordReplayConflict(d domain.Dossier, run domain.Run, conflict ReplayConflict) error {
+	if d.State != domain.DossierDelivered || d.Delivery == nil ||
+		d.Delivery.ArtifactSHA256 != conflict.DeliverySHA256 {
+		return store.ErrConflict
+	}
+	matches, err := dispatch.PinnedDeliveryRuns(c.ctx, c.tx, d)
+	if err != nil {
+		return err
+	}
+	if !matches[run.ID] {
+		return store.ErrConflict
+	}
+	if provableMerge(d) && (conflict.RepoID == "" || conflict.RepoID == d.RepoTargets[0].RepoID) {
+		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+		if err != nil {
+			return err
+		}
+		for _, se := range effects {
+			if !matches[se.RunID] || !awaitingSideEffectAuthorization(se, d) || !strings.Contains(se.HeldPredicate, defectHoldMark) {
+				continue
+			}
+			if err := c.withdrawEffectAsks(se, domain.AboutAuthorization); err != nil {
+				return err
+			}
+			se.HeldPredicate = ""
+			_, err := c.saveSideEffectOutcome(se, domain.SideEffectFenceRejected, conflict.BaseOID, merge.ReasonRebaseConflict, true, conflict.Paths)
+			return err
+		}
+	}
+	if conflict.RepoID == "" {
+		return store.ErrConflict
+	}
+	d, err = c.reworkVerifierConflict(d, run, conflict)
+	if err != nil {
+		return err
+	}
+	return c.touch(d)
+}
+
+// reworkVerifierConflict applies the merge conflict policy to a current, unlanded delivery.
+func (c command) reworkVerifierConflict(d domain.Dossier, run domain.Run, conflict ReplayConflict) (domain.Dossier, error) {
+	matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
+	if err != nil {
+		return d, err
+	}
+	if !dispatch.VerifierBeforeMerge(d) ||
+		!slices.ContainsFunc(d.RepoTargets, func(target domain.RepoTarget) bool { return target.RepoID == conflict.RepoID }) {
+		return d, store.ErrConflict
+	}
+	published, err := dispatch.PublishedSideEffects(c.ctx, c.tx, d, matches)
+	if err != nil {
+		return d, err
+	}
+	if _, landed := published[conflict.RepoID]; landed {
+		return d, store.ErrConflict
+	}
+	repo, err := c.tx.Repository(c.ctx, conflict.RepoID)
+	if err != nil {
+		return d, err
+	}
+	ref, _ := dispatch.ItemBranch(repo, d)
+	if !dispatch.ReplayBranch(repo, ref) {
+		return d, store.ErrConflict
+	}
+	target, err := dispatch.PublicationTarget(c.ctx, c.tx, d, repo, ref)
+	if err != nil {
+		return d, err
+	}
+	return c.reworkMergeConflict(d, domain.SideEffect{
+		RunID: run.ID, IntentRev: run.IntentRev, Action: domain.ActionMerge, Target: target,
+		ResultRef: conflict.BaseOID, Reason: merge.ReasonRebaseConflict,
+	}, conflict.Paths)
 }
 
 // reworkMergeConflict sends a delivery whose merge no longer applies back to work, so a conflict

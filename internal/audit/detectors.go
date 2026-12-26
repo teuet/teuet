@@ -353,10 +353,27 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 	// 8. dispatch_stall (SPEC §5.1).
 	stalledByRole := make(map[string][]domain.ID)
 	stalledCount := make(map[string]int)
+	var heldChecks dispatch.HeldChecks
 	for _, r := range runs {
 		if r.LeaseEpoch == 0 && r.EndedAt == nil && r.Kind != domain.KindSample && at.Sub(r.QueuedAt) >= DispatchStallAfter {
 			if providerWait[r.ID] {
 				continue // idle is not stalled: the run waits on provider capacity
+			}
+			if r.Role == domain.RunVerifier && r.Kind == domain.KindItem && r.DossierID != nil {
+				if heldChecks == nil {
+					heldChecks, err = dispatch.ActiveHeldChecks(ctx, tx, runs, at)
+					if err != nil {
+						return DetectorResult{}, err
+					}
+				}
+				d := dossierByID[*r.DossierID]
+				waiting, err := heldChecks.StackWait(ctx, tx, r, d, krByID[d.KRID])
+				if err != nil {
+					return DetectorResult{}, err
+				}
+				if waiting {
+					continue
+				}
 			}
 			// A run that was never leased has no runtime yet; its role says what is stuck.
 			role := string(r.Role)
@@ -382,7 +399,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 		})
 	}
 
-	// 9. run_silent (SPEC §5.1, §8.3): a live lease with no recent runtime event.
+	// 9. run_silent (SPEC §5.1, §8.3): a live lease with no recent activity.
 	// An accepted retry window on the assigned pool can explain the silence.
 	silentRunsByPool := make(map[domain.ID][]domain.ID)
 	silentDossiersByPool := make(map[domain.ID][]domain.ID)
@@ -407,7 +424,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			Kind:         domain.AlertRunSilent,
 			RootCauseKey: "run_silent:" + string(poolID),
 			Tier:         domain.InboxP1,
-			Message: fmt.Sprintf("Run(s) %s on pool %s heartbeating with no runtime event for >=%s",
+			Message: fmt.Sprintf("Run(s) %s on pool %s heartbeating with no reported activity for >=%s",
 				domain.JoinIDs(runIDs), poolID, RunSilentAfter),
 			DossierIDs: domain.OrderedIDs(silentDossiersByPool[poolID]),
 		})

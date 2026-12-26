@@ -387,6 +387,12 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			comments = append(comments, historyComments.Entries[id].JudgedComment)
 		}
 		seen := dispatch.SeenByL3(d, rows, verdicts) != nil
+		commits, merges := probeCommits(rows)
+
+		batches, err := heldMergeSummaries(ctx, r, rows)
+		if err != nil {
+			return domain.DossierView{}, err
+		}
 		return domain.DossierView{
 			Comments:        comments,
 			ContractVersion: domain.ReadContractVersion,
@@ -412,7 +418,8 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			ArtifactLinks:   domain.NonNilSlice(links),
 			ProbeResults:    domain.NonNilSlice(probes),
 			CurrentProbes:   domain.NonNilSlice(current),
-			ProbeCommits:    probeCommits(rows),
+			ProbeCommits:    commits,
+			ProbeMerges:     merges,
 			Verdicts:        domain.NonNilSlice(verdicts),
 			Risk:            domain.DeriveRisk(d, hasIrreversibleEffect(sideEffects)),
 			SideEffects:     domain.NonNilSlice(sideEffects),
@@ -425,6 +432,8 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Change:          change,
 			Evidence:        evidence,
 			StageArtifacts:  stageArtifacts,
+
+			HeldMergeBatches: batches,
 		}, nil
 	})
 }
@@ -753,6 +762,9 @@ func buildNodeHealth(nodes []domain.Node, hbs []domain.NodeHeartbeat, asOf time.
 		var limit string
 		if healthy && !hb.Draining && hb.Capacity != nil {
 			limit = hb.Capacity.Reason
+			if hb.Capacity.Memory != "" {
+				limit += " · " + hb.Capacity.Memory
+			}
 		}
 		statuses = append(statuses, domain.NodeStatus{RunLimit: limit,
 			ID:            n.ID,
@@ -833,15 +845,8 @@ func (s *service) buildFleetBudgetReading(ctx context.Context, r store.Reader, r
 	return domain.Unavailable[float64]("no cap", asOf), false, nil
 }
 
-// openDependencies maps each dependency that dossiers name and that still holds them to its state,
-// and one the ledger does not know to none.
-func openDependencies(ctx context.Context, r store.Reader, dossiers []domain.Dossier) (map[domain.ID]domain.DossierState, error) {
-	var ids []domain.ID
-	for _, d := range dossiers {
-		ids = append(ids, d.DependsOn...)
-	}
-	slices.Sort(ids)
-	return dispatch.OpenDependencies(ctx, r, slices.Compact(ids), indexDossiers(dossiers))
+func openDependencies(ctx context.Context, r store.Reader, dossiers []domain.Dossier) (map[domain.ID]map[domain.ID]domain.DossierState, error) {
+	return dispatch.OpenDependencies(ctx, r, dossiers, indexDossiers(dossiers))
 }
 
 // heldPredicates maps each dossier to the predicate of its current fence-rejected Hold, if any
@@ -951,7 +956,8 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 				facts[id].auditNot = vendor
 			}
 		}
-		if run.Role != domain.RunAuditor && (out[id].Detail == nil || run.Role == domain.RunReviewer) {
+		if wait.Detail.HeldStack() || run.Role != domain.RunAuditor && !out[id].Detail.HeldStack() &&
+			(out[id].Detail == nil || run.Role == domain.RunReviewer) {
 			out[id] = wait
 		}
 	}
@@ -960,7 +966,7 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 
 // dossierWaits lists the live items that wait, with what the ledger recorded about it. holds says
 // why a queued run cannot start now, which shows on an item that waits for nobody.
-func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []domain.Ask, krs []domain.KeyResult, sideEffects []domain.SideEffect, holds map[domain.ID]domain.DossierWait, open map[domain.ID]domain.DossierState) []domain.DossierWait {
+func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []domain.Ask, krs []domain.KeyResult, sideEffects []domain.SideEffect, holds map[domain.ID]domain.DossierWait, open map[domain.ID]map[domain.ID]domain.DossierState) []domain.DossierWait {
 	byDossier := make(map[domain.ID][]domain.AuditRow)
 	for _, ev := range rows {
 		if ev.DossierID != nil && ev.DossierRev != nil {
@@ -974,7 +980,7 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 			continue
 		}
 		facts := domain.WaitFacts{
-			Asks: asks, Open: open, Ordered: map[domain.ID]time.Time{}, Held: heldByDossier[d.ID], Submitted: submittedRef(d, sideEffects), Since: d.CreatedAt,
+			Asks: asks, Open: open[d.ID], Ordered: map[domain.ID]time.Time{}, Held: heldByDossier[d.ID], Submitted: submittedRef(d, sideEffects), Since: d.CreatedAt,
 			Paused: slices.ContainsFunc(krs, func(kr domain.KeyResult) bool { return kr.ID == d.KRID && kr.Paused }),
 		}
 		var causes []domain.AuditRow // what can have begun the wait
@@ -1003,7 +1009,12 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 			}
 		}
 		wait.Evidence = evidence
-		if hold := holds[d.ID]; hold.Detail != nil && facts.Held == "" {
+		if hold := holds[d.ID]; hold.Detail.HeldStack() {
+			detail := *hold.Detail
+			detail.HeldPredicate = facts.Held
+			wait.WaitingOn, wait.Detail, wait.Since = hold.WaitingOn, &detail, hold.Since
+			wait.DetailUnavailable, wait.For, wait.Ask = "", "", nil
+		} else if hold.Detail != nil && facts.Held == "" {
 			free := wait.WaitingOn == domain.WaitNone || wait.WaitingOn == domain.WaitQuota
 			windows := strings.HasPrefix(hold.Detail.Token, WindowsWaitPrefix)
 			if free || windows && wait.WaitingOn == domain.WaitNode ||
@@ -1094,7 +1105,7 @@ func effCacheKeyOf(window domain.TimeRange) effCacheKey {
 func (s *service) cachedEfficiencyView(ctx context.Context, window domain.TimeRange) (domain.EfficiencyView, error) {
 	window = alignWindow(window)
 	key := effCacheKeyOf(window)
-	cursor, err := s.latestCursor(ctx)
+	cursor, err := s.LatestCursor(ctx)
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}
@@ -1176,7 +1187,7 @@ func indexDossiers(dossiers []domain.Dossier) map[domain.ID]domain.Dossier {
 	return byID
 }
 
-func (s *service) latestCursor(ctx context.Context) (int64, error) {
+func (s *service) LatestCursor(ctx context.Context) (int64, error) {
 	return read(ctx, s.cfg.ReadDB, func(r store.Reader) (int64, error) { return r.LatestCursor(ctx) })
 }
 

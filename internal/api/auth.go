@@ -340,7 +340,12 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request, auth domain.Authenti
 		writeError(w, r, err)
 		return
 	}
-	result := AuthMeResponse{Auth: auth, PublicURL: s.cfg.PublicURL}
+	cursor, err := s.cfg.Service.LatestCursor(r.Context())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	result := AuthMeResponse{Auth: auth, PublicURL: s.cfg.PublicURL, Cursor: cursor}
 	for _, member := range members {
 		if member.ID == auth.Owner {
 			result.Member = &member

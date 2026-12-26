@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	// MemoryPerRun is the assumed memory need of one model run.
+	// MemoryPerRun is the fallback memory need of one run.
 	MemoryPerRun uint64 = 1 << 30 // 1 GiB
 	// minFreeMemoryFraction is the share of total machine memory kept free so
 	// the host stays responsive under load.
@@ -24,6 +24,7 @@ type Machine struct {
 	MemoryTotal       uint64 // total RAM in bytes; 0 means unavailable
 	MemoryAvailable   uint64 // currently available RAM in bytes
 	MemoryUnavailable string // reason when the platform could not read memory
+	runMemory         func([]string) (map[string]uint64, error)
 }
 
 // CurrentMachine reads the host. It is a variable so that tests do not depend on the host's load.
@@ -54,12 +55,14 @@ const (
 type RunCapacityInput struct {
 	Configured int // concurrency from node.json; 0 means automatic
 	Active     int // model runs that have been granted and have not ended
-	// Starting counts the active runs whose memory use Machine does not show yet. Each is
-	// charged MemoryPerRun.
-	Starting        int
-	Machine         Machine // host cores, CPU set, and memory
-	PoolUnavailable bool    // true when no configured pool can take work (at reserve or circuit open)
-	HostingL3       bool    // true when this process only hosts an L3 supervisor
+	// Starting counts model runs that have not answered when process memory cannot be measured.
+	Starting          int
+	ExpectedMemory    uint64  // estimate for the next run; zero uses MemoryPerRun
+	UnallocatedMemory uint64  // outstanding reservations beyond measured use
+	AllowFirstRun     bool    // apply the idle-node exception when using measured estimates
+	Machine           Machine // host cores, CPU set, and memory
+	PoolUnavailable   bool    // true when no configured pool can take work (at reserve or circuit open)
+	HostingL3         bool    // true when this process only hosts an L3 supervisor
 }
 
 // RunCapacity is the single decision shared by node run, its heartbeat, and `teuet do`.
@@ -88,9 +91,15 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 	m := in.Machine
 	firstRunOnly := false
 	if m.MemoryTotal > 0 {
-		spare := float64(m.MemoryAvailable) - float64(m.MemoryTotal)*minFreeMemoryFraction
-		memoryRoom := int(max(0, spare)/float64(MemoryPerRun)) - in.Starting
-		if in.Active == 0 {
+		expected := in.ExpectedMemory
+		reserve := float64(expected)
+		if expected == 0 {
+			expected = MemoryPerRun
+			reserve = float64(m.MemoryTotal) * minFreeMemoryFraction
+		}
+		spare := float64(m.MemoryAvailable) - reserve - float64(in.UnallocatedMemory) - float64(in.Starting)*float64(MemoryPerRun)
+		memoryRoom := int(min(float64(ceiling), max(0, spare)/float64(expected)))
+		if in.Active == 0 && (in.ExpectedMemory == 0 || in.AllowFirstRun) {
 			switch {
 			case m.MemoryAvailable < 2*MemoryPerRun:
 				memoryRoom = 0
@@ -111,10 +120,14 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 		if in.Active == 1 {
 			runs = "run"
 		}
-		return RunCapacity{Limit: LimitMemory, Reason: fmt.Sprintf("memory (%d %s at once, %d starting; %.1f GiB available)",
-			in.Active, runs, in.Starting, float64(m.MemoryAvailable)/(1<<30))}
+		charge := fmt.Sprintf("%d starting", in.Starting)
+		if in.ExpectedMemory > 0 {
+			charge = fmt.Sprintf("%.1f GiB reserved for active runs", float64(in.UnallocatedMemory)/float64(MemoryPerRun))
+		}
+		return RunCapacity{Limit: LimitMemory, Reason: fmt.Sprintf("memory (%d %s at once, %s; %.1f GiB available)",
+			in.Active, runs, charge, float64(m.MemoryAvailable)/float64(MemoryPerRun))}
 	case firstRunOnly:
-		return RunCapacity{Allowed: true, More: room, Reason: fmt.Sprintf("memory (up to 1 run at once; %.1f GiB available)", float64(m.MemoryAvailable)/(1<<30))}
+		return RunCapacity{Allowed: true, More: room, Reason: fmt.Sprintf("memory (up to 1 run at once; %.1f GiB available)", float64(m.MemoryAvailable)/float64(MemoryPerRun))}
 	}
 	if in.Active+room < ceiling {
 		mode = "memory"

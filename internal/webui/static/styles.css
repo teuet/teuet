@@ -8,6 +8,11 @@
 @font-face { font-family: "IBM Plex Mono"; font-weight: 500; font-style: normal; font-display: swap; src: url("/fonts/ibm-plex-mono-latin-500-normal.woff2") format("woff2"); }
 @font-face { font-family: "IBM Plex Mono"; font-weight: 600; font-style: normal; font-display: swap; src: url("/fonts/ibm-plex-mono-latin-600-normal.woff2") format("woff2"); }
 
+:root[data-portal-ready] {
+  --plex-sans: "IBM Plex Sans";
+  --plex-mono: "IBM Plex Mono";
+}
+
 :root,
 :root[data-theme="light"] {
   /* Outline scale: Objective, Key Result, work item (SPEC 3.1) */
@@ -74,8 +79,8 @@
   --l0-fill-hover: #4a4ac2;
   --shadow-float: 0 12px 32px rgba(26, 34, 48, 0.18);
 
-  --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-sans: var(--plex-sans, system-ui), -apple-system, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --font-mono: var(--plex-mono, ui-monospace), SFMono-Regular, Menlo, Consolas, monospace;
 
   --r-tag: 3px;      /* pills, badges */
   --r-ctl: 6px;      /* buttons, inputs */

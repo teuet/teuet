@@ -178,7 +178,7 @@ func runNodeAttach(ctx context.Context, home string, target clientTarget, dial c
 			return nil
 		}
 		for _, r := range runs {
-			if err := openAttachTmuxWindow(r.RunID); err != nil {
+			if err := openAttachTmuxWindow(home, r.RunID); err != nil {
 				return fmt.Errorf("open tmux window for run %s: %w", shortID(r.RunID), err)
 			}
 		}
@@ -189,14 +189,22 @@ func runNodeAttach(ctx context.Context, home string, target clientTarget, dial c
 	if err != nil {
 		return err
 	}
-	idx := slices.IndexFunc(runs, func(r nodeagent.ActiveRun) bool { return r.RunID == cfg.RunID })
+	var ids []domain.ID
+	for _, run := range runs {
+		ids = append(ids, run.RunID)
+	}
+	runID, err := matchID(domain.EntityRun, cfg.RunID, ids)
+	if err != nil {
+		return err
+	}
+	idx := slices.Index(ids, runID)
 	if idx < 0 {
 		return fmt.Errorf("run %s is not active on this node", cfg.RunID)
 	}
 	run := runs[idx]
 
 	if cfg.Tmux {
-		return openAttachTmuxWindow(run.RunID)
+		return openAttachTmuxWindow(home, run.RunID)
 	}
 
 	lock, holder, err := acquireAttachInput(stateDir, run.RunID)

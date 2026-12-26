@@ -213,7 +213,7 @@ func TestFleetUpdatesRowsInPlace(t *testing.T) {
 			const offline = page.querySelector('.fleet-offline-label').textContent;
 			const blocks = page.querySelectorAll('.fleet-online > .blk:not([data-leaving]), .fleet-offline-body > .blk:not([data-leaving])').length;
 			return [online.join(","), offline.includes("node-1"), offline.includes("node-2"), blocks].join("|");
-		})()`, bundledModuleURL("/views/fleet.js")))
+		})()`, bundledModuleURL(t, browser, "/views/fleet.js")))
 		if got != "node-3|true|true|3" {
 			t.Errorf("node going offline: %q, want node-1 to leave the online area and both offline nodes named in the collapsed line", got)
 		}
@@ -227,7 +227,7 @@ func TestFleetUpdatesRowsInPlace(t *testing.T) {
 			const area = page.querySelector('[data-section="nodes"]');
 			const note = area.querySelector('.fleet-pools-note');
 			return [note.querySelectorAll("button").length, note.textContent.includes("pool feed down"), area.querySelectorAll('.blk:not([data-leaving])').length].join("|");
-		})()`, bundledModuleURL("/views/fleet.js")))
+		})()`, bundledModuleURL(t, browser, "/views/fleet.js")))
 		if got != "1|true|3" {
 			t.Errorf("failed pools read: %q, want Retry and the reason noted with node blocks intact", got)
 		}
@@ -477,7 +477,7 @@ func TestFleetRetryClockBoundaries(t *testing.T) {
 				}
 				browser.Eval(t, fmt.Sprintf(`(async () => {
 					await (await import(%q)).update(document.querySelector('.page[data-view="fleet"]'));
-				})()`, bundledModuleURL("/views/fleet.js")))
+				})()`, bundledModuleURL(t, browser, "/views/fleet.js")))
 				assertRetry("unchanged view refreshed at as_of", locale.seven)
 				if !browser.Eval(t, fmt.Sprintf(`
 					retryPill === document.querySelector('[data-key="pool-2"] .fleet-pool-tail .pill') &&

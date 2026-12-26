@@ -25,6 +25,9 @@ func (s *service) SubmitProposal(ctx context.Context, actor domain.Principal, re
 			return domain.Proposal{}, invalid("proposer submission requires run ID and positive lease epoch")
 		}
 	} else if !canPlan(actor) && actor != l0 {
+		if len(req.Draft.PolicyPackArchive) > 0 {
+			return domain.Proposal{}, fmt.Errorf("%w: use a person or supervisor credential to import verifier scripts by hand", ErrForbidden)
+		}
 		return domain.Proposal{}, ErrForbidden
 	}
 	proposerActor := actor
@@ -37,7 +40,7 @@ func (s *service) SubmitProposal(ctx context.Context, actor domain.Principal, re
 				return domain.Proposal{}, err
 			}
 			if run.Role != domain.RunProposer {
-				return domain.Proposal{}, ErrForbidden
+				return domain.Proposal{}, fmt.Errorf("%w: only a leased proposer run may submit a proposal; use a person or supervisor credential to import verifier scripts by hand", ErrForbidden)
 			}
 			if err := c.requireLiveSubmission(run, req.LeaseEpoch, "proposer"); err != nil {
 				return domain.Proposal{}, err

@@ -95,3 +95,28 @@ func TestOrderRefusals(t *testing.T) {
 	equal(t, "a running worker keeps its delivery", errors.Is(err, ErrInvalid), true)
 	equal(t, "unknown limit scope", errors.Is(f.svc.SetRunLimit(ctx, owner, "nothing", new(1), domain.Setting{}), ErrInvalid), true)
 }
+
+func TestMergeOrderReportsWhatCannotHold(t *testing.T) {
+	f := newFleetFixture(t)
+	ctx := t.Context()
+	draft := f.repoDraft()
+	later := unwrap(f.svc.CreateDossier(ctx, owner, draft))(t)
+	waiting := unwrap(f.svc.CreateDossier(ctx, owner, draft))(t)
+	cancelled := unwrap(f.svc.CreateDossier(ctx, owner, draft))(t)
+	f.steer(cancelled, domain.SteerCancel, domain.SteerPayload{Note: ptr("no longer needed")})
+	noMerge := unwrap(f.svc.CreateDossier(ctx, owner, domain.DossierDraft{
+		KRID: f.kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Write a report"},
+		RepoTargets: []domain.RepoTarget{},
+	}))(t)
+
+	result := unwrap(f.svc.SetDependencies(ctx, owner, later.ID, later.Rev, domain.Order{
+		After: []domain.ID{cancelled.ID, noMerge.ID, waiting.ID}, AtMerge: true,
+	}))(t)
+	equal(t, "cancelled order", result.Released[cancelled.ID], "cancelled")
+	equal(t, "order on an item without a merge", result.Released[noMerge.ID], "has nothing to merge")
+	equal(t, "active order has no release reason", len(result.Released), 2)
+	_, err := f.svc.SetDependencies(ctx, owner, waiting.ID, waiting.Rev, domain.Order{
+		After: []domain.ID{later.ID}, AtMerge: true,
+	})
+	equal(t, "mutual merge orders are refused", errors.Is(err, ErrInvalid), true)
+}

@@ -4,27 +4,47 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// reportChecks leases the verifier that is due and reports results, which must be exactly the
-// checks its brief names.
+// reportChecks reports the commands the verifier runs on the fixture's replayed tree.
 func (ff *fleetFixture) reportChecks(commit domain.Artifact, name string, results map[domain.ID]domain.VerificationResult) {
 	ff.t.Helper()
 	lease := ff.leasePreMergeVerifier()
-	var brief struct{ Checks []domain.Check }
+	var brief struct {
+		Checks         []domain.Check
+		Replay         bool
+		PreviousPasses map[domain.ID]map[domain.ID]domain.ReplayBasis `json:"previous_passes"`
+	}
 	check(ff.t, json.Unmarshal([]byte(lease.Brief), &brief))
+	equal(ff.t, "verifier replays the delivery", brief.Replay, true)
+	basis := map[domain.ID]domain.ReplayBasis{
+		"repo-1": {Tree: strings.Repeat("a", 40), Base: strings.Repeat("b", 40)},
+	}
+	if _, runs := results["probe-2"]; runs {
+		equal(ff.t, "both commands run", len(brief.PreviousPasses), 0)
+	} else {
+		equal(ff.t, "one prior pass may be reused", len(brief.PreviousPasses), 1)
+		previous := brief.PreviousPasses["probe-2"]
+		equal(ff.t, "prior pass names the repository", len(previous), len(basis))
+		equal(ff.t, "prior pass names the checked tree and base", previous["repo-1"], basis["repo-1"])
+	}
+	equal(ff.t, "brief keeps both commands for the tree comparison", len(brief.Checks), 2)
 	evidence := artifact(domain.ArtifactLog, name)
 	req := RunReceipt{RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{evidence}}
 	for _, c := range brief.Checks {
+		if len(brief.PreviousPasses[c.ID]) != 0 {
+			continue
+		}
 		result, ok := results[c.ID]
 		if !ok {
 			ff.t.Fatalf("%s: check %s runs, want only %v", name, c.ID, results)
 		}
-		req.Probes = append(req.Probes, ProbeEvidence{DeliverySHA256: commit.SHA256, CheckID: c.ID, EvidenceSHA256: evidence.SHA256, Result: result})
+		req.Probes = append(req.Probes, ProbeEvidence{DeliverySHA256: commit.SHA256, CheckID: c.ID, EvidenceSHA256: evidence.SHA256, Result: result, ReplayBasis: basis})
 	}
 	equal(ff.t, name+": checks run", len(req.Probes), len(results))
 	unwrap(ff.svc.RecordReceipt(ff.t.Context(), ff.nodeAct, req))(ff.t)

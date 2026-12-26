@@ -441,9 +441,11 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 		if err := c.answerVerdictSpotCheck(ask, option); err != nil {
 			return domain.Ask{}, err
 		}
+		var resolved domain.SideEffect
 		if option != nil {
 			if opID, state, ok := irreversibleAskResolution(ask, *option); ok {
-				if _, err := c.resolveSideEffect(opID, state, "", "ask_answered:"+*option); err != nil {
+				resolved, err = c.resolveSideEffect(opID, state, "", "ask_answered:"+*option)
+				if err != nil {
 					return domain.Ask{}, err
 				}
 			}
@@ -465,6 +467,9 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 		// re-evaluated there even over the cap, and a new run is still refused.
 		closed, err := c.closeAsk(ask, domain.AskAnswered, option, req.VerdictID, req.VerdictID == nil && grant == nil, skip)
 		if err != nil {
+			return domain.Ask{}, err
+		}
+		if err := c.settleResolvedMerge(resolved); err != nil {
 			return domain.Ask{}, err
 		}
 		if c.work != nil {
@@ -567,6 +572,9 @@ func (c command) requireWorkRequestNotTransferred(ask domain.Ask) error {
 func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswer, error) {
 	if c.actor.Kind == domain.PrincipalHuman {
 		if c.actor.ID != ask.Addressee {
+			if ask.Is(domain.AboutUnknownOutcome) {
+				return nil, fmt.Errorf("%w: only the item owner %s can resolve this outcome", ErrForbidden, ask.Addressee)
+			}
 			return nil, ErrForbidden
 		}
 		if c.planner != nil && domain.WorkRequestAsk(ask) {

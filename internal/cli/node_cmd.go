@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -535,15 +536,32 @@ func runNodeRegisterClient(ctx context.Context, home string, cfg nodeRegisterCon
 			return err
 		}
 	}
+	var dest string
 	if rawToken != "" {
-		dest := cmp.Or(cfg.tokenFile, defaultNodeTokenPath(home, reg.ID))
-		if err := writePrivateLine(dest, rawToken); err != nil {
+		dest = cmp.Or(cfg.tokenFile, defaultNodeTokenPath(home, reg.ID))
+		if err := ensurePrivateDir(filepath.Dir(dest)); err != nil {
+			return fmt.Errorf("write node token: %w", err)
+		}
+		if err := publishAtomicFile(dest, []byte(rawToken+"\n"), true, os.Link); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return fmt.Errorf("token file for node %s already exists at %q", nodeDisplayID(reg.ID), dest)
+			}
 			return fmt.Errorf("write node token: %w", err)
 		}
 	}
-	msg, err := commandResponse(ctx, home, request{Directory: cwd, Registration: &reg})
+	msg, status, err := postSocket(ctx, home, "/command", "", request{Directory: cwd, Registration: &reg})
 	if err != nil {
+		// A dial failure is safe to retry. A lost reply may follow a committed registration.
+		if dest != "" && errors.Is(err, errWatcherUnavailable) {
+			err = errors.Join(err, os.Remove(dest))
+		}
 		return err
+	}
+	if dest != "" && status >= http.StatusBadRequest && status < http.StatusInternalServerError && msg.Error != "" {
+		return errors.Join(writeCallOutput(msg, stdout, jsonOut), os.Remove(dest))
+	}
+	if msg.Error == "" && status != http.StatusOK {
+		return errors.New("invalid response from watcher")
 	}
 	return writeCallOutput(msg, stdout, jsonOut)
 }

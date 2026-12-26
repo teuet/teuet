@@ -46,9 +46,10 @@ type verifyEvidenceEnvelope struct {
 	CheckSpec      string                    `json:"check_spec"`
 	Result         domain.VerificationResult `json:"result"`
 	*commandEvidence
-	Mutation   *mutationEvidence   `json:"mutation,omitempty"`
-	FailOnBase *failOnBaseEvidence `json:"fail_on_base,omitempty"`
-	Scoped     *scopedEvidence     `json:"scoped,omitempty"`
+	Mutation      *mutationEvidence     `json:"mutation,omitempty"`
+	FailOnBase    *failOnBaseEvidence   `json:"fail_on_base,omitempty"`
+	Scoped        *scopedEvidence       `json:"scoped,omitempty"`
+	ScopedTimeout *domain.ScopedTimeout `json:"scoped_timeout,omitempty"`
 }
 
 // failOnBaseEvidence records a probe's run on the dossier's base commit and on the delivery,
@@ -74,13 +75,24 @@ func RecordPass(ctx context.Context, casRoot string, req VerifyRequest, result R
 	_, _ = v.verify(ctx, req, &result)
 }
 
-// HasPlainPass reports whether a combined-test pass of a plain probe is cached for ref's tree and check's text.
+// HasPlainPass reports whether a pass of a plain probe is cached for ref's tree and check's text.
 func HasPlainPass(ctx context.Context, casRoot, repoRoot, ref string, check domain.Check) bool {
 	if casRoot == "" || strings.TrimSpace(check.Spec) == "" || !reusableCheck(check, false) {
 		return false
 	}
-	_, ok := reusedProbeResult(casRoot, probeTreeSHA(ctx, repoRoot, ref), check.Spec, false, true)
+	_, ok := reusedProbeResult(casRoot, probeTreeSHA(ctx, repoRoot, ref), check.Spec, false)
 	return ok
+}
+
+// VerifyEnv returns the environment a command verifier passes to a probe.
+func VerifyEnv(req VerifyRequest) []string {
+	extra := map[string]string{
+		"TEUET_RUN_ID": string(req.RunID), "TEUET_LEASE_EPOCH": strconv.FormatInt(req.LeaseEpoch, 10),
+		"TEUET_DOSSIER_ID": string(req.DossierID), "TEUET_INTENT_REV": strconv.FormatInt(int64(req.IntentRev), 10),
+		"TEUET_DELIVERY_SHA256": string(req.DeliverySHA256), "TEUET_CHECK_ID": string(req.Check.ID),
+	}
+	maps.Copy(extra, req.Env)
+	return MergeEnv(nil, extra)
 }
 
 func reusableCheck(check domain.Check, reuseScoped bool) bool {
@@ -109,13 +121,7 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 		}
 	}
 
-	extra := map[string]string{
-		"TEUET_RUN_ID": string(req.RunID), "TEUET_LEASE_EPOCH": strconv.FormatInt(req.LeaseEpoch, 10),
-		"TEUET_DOSSIER_ID": string(req.DossierID), "TEUET_INTENT_REV": strconv.FormatInt(int64(req.IntentRev), 10),
-		"TEUET_DELIVERY_SHA256": string(req.DeliverySHA256), "TEUET_CHECK_ID": string(req.Check.ID),
-	}
-	maps.Copy(extra, req.Env)
-	env := MergeEnv(nil, extra)
+	env := VerifyEnv(req)
 	evidence := verifyEvidenceEnvelope{
 		RunID: req.RunID, LeaseEpoch: req.LeaseEpoch, DossierID: req.DossierID,
 		IntentRev: req.IntentRev, DeliverySHA256: req.DeliverySHA256, Commit: req.Commit,
@@ -134,12 +140,11 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 	// package to test there is nothing to reuse. A bundle has no Git tree of its own: a .git
 	// directory in it says nothing about its files.
 	scoped := req.Check.ID == domain.ScopedCheckID
-	combined := completed != nil && !scoped
-	reusable := req.Unavailable == "" && !req.Bundle && reusableCheck(req.Check, req.ReuseScoped)
+	reusable := req.Unavailable == "" && !req.Bundle && !req.Fresh && reusableCheck(req.Check, req.ReuseScoped)
 	var probeTree string
 	if reusable {
 		probeTree = probeTreeSHA(ctx, req.Worktree, "HEAD")
-		if cached, ok := reusedProbeResult(v.casRoot, probeTree, req.Check.Spec, scoped, combined); ok {
+		if cached, ok := reusedProbeResult(v.casRoot, probeTree, req.Check.Spec, scoped); ok {
 			return cached, nil
 		}
 	}
@@ -168,13 +173,16 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 			return VerifyResult{Result: domain.VerificationInconclusive}, ctx.Err()
 		}
 		evidence.Result = domain.VerificationFail
+		if scoped {
+			evidence.ScopedTimeout = ScopedGoTimeout(cmdRes)
+		}
 		// A probe that exits 0 having selected zero tests everywhere (a -run filter that
 		// matches nothing, or a stale test name) proves nothing: it is a defect in the
 		// check itself, not a passing probe. A filter that matches in some packages and
 		// not others still ran real tests, so it keeps the ordinary pass path.
 		noTests := runErr == nil && cmdRes.ExitCode == 0 && goTestSelectedNoTests(cmdRes.Stdout)
 		switch {
-		case noTests:
+		case noTests || evidence.ScopedTimeout != nil:
 			evidence.Result = domain.VerificationInconclusive
 		case runErr == nil && cmdRes.ExitCode == 0:
 			evidence.Result = domain.VerificationPass
@@ -184,6 +192,9 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 		evidence.commandEvidence = &commandEvidence{ExitCode: cmdRes.ExitCode, Stdout: cmdRes.Stdout, Stderr: cmdRes.Stderr}
 		if evidence.Result == domain.VerificationInconclusive {
 			evidence.commandEvidence.FailureClass = domain.FailureEnvironment
+			if evidence.ScopedTimeout != nil {
+				evidence.commandEvidence.Error = "Scoped Go tests reached their time limit without a failed test."
+			}
 			if noTests {
 				evidence.commandEvidence.FailureClass = domain.FailureVerificationDefect
 			}
@@ -201,7 +212,8 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 	if redacted {
 		scanStatus = domain.ScanRedacted
 	}
-	art, err := writeCASArtifact(v.casRoot, domain.ArtifactAcceptanceReceipt, scanned, scanStatus)
+	framed, digest := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, scanned)
+	art, err := publishCASArtifact(v.casRoot, domain.ArtifactAcceptanceReceipt, framed, digest, scanStatus)
 	if err != nil {
 		return VerifyResult{}, fmt.Errorf("store verifier evidence: %w", err)
 	}
@@ -209,9 +221,9 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 	// script, which can live outside the tree and be repaired later, so the retry that
 	// L0 grants a failed check must run the command again.
 	if reusable && probeTree != "" && evidence.Result == domain.VerificationPass {
-		recordProbeResult(v.casRoot, probeTree, req.Check.Spec, scoped, combined, evidence.Result, art)
+		recordProbeResult(v.casRoot, probeTree, req.Check.Spec, scoped, evidence.Result, art)
 	}
-	result := VerifyResult{Result: evidence.Result, Evidence: []domain.Artifact{art}, Regression: regression}
+	result := VerifyResult{Result: evidence.Result, Evidence: []domain.Artifact{art}, Regression: regression, ScopedTimeout: evidence.ScopedTimeout}
 	if req.Unavailable == "" {
 		ms := max(int64(0), time.Since(start).Milliseconds())
 		result.DurationMs = &ms
@@ -228,7 +240,7 @@ func PutCommit(casRoot, oid string) (domain.Artifact, error) {
 	if !domain.ValidOID(oid) {
 		return domain.Artifact{}, errors.New("invalid commit ID for CAS envelope")
 	}
-	content, digest := cas.Envelope(domain.ArtifactCommit, 1, []byte(oid+"\n"))
+	content, digest := cas.CommitEnvelope(oid)
 	return publishCASArtifact(casRoot, domain.ArtifactCommit, content, digest, domain.ScanClean)
 }
 
@@ -240,7 +252,8 @@ func DeliveryManifest(repos []domain.RepositoryDelivery) []byte {
 
 // PutDelivery stores the manifest that binds every target to its commit artifact.
 func PutDelivery(casRoot string, repos []domain.RepositoryDelivery) (domain.Artifact, error) {
-	return writeCASArtifact(casRoot, domain.ArtifactCommit, DeliveryManifest(repos), domain.ScanClean)
+	content := DeliveryManifest(repos)
+	return publishCASArtifact(casRoot, domain.ArtifactCommit, content, domain.SHA256Hex(content), domain.ScanClean)
 }
 
 // ReadCommit verifies a commit envelope before returning the pinned Git object ID.
@@ -272,11 +285,6 @@ func ParseCommit(hash domain.Hash, body []byte) (string, error) {
 		return "", errors.New("invalid commit artifact envelope")
 	}
 	return oid, nil
-}
-
-func writeCASArtifact(casRoot string, artType domain.ArtifactType, content []byte, scan domain.SecretScan) (domain.Artifact, error) {
-	sum := sha256.Sum256(content)
-	return publishCASArtifact(casRoot, artType, content, domain.Hash(hex.EncodeToString(sum[:])), scan)
 }
 
 func publishCASArtifact(casRoot string, artType domain.ArtifactType, content []byte, digest domain.Hash, scan domain.SecretScan) (domain.Artifact, error) {
@@ -570,16 +578,11 @@ type probeCacheEntry struct {
 }
 
 // probeCachePath locates a probe's cache entry: content-addressed on the delivery
-// tree and the exact command text (and kept in a separate namespace for combined-test
-// passes, which run without the verifier's TEUET_* environment), so two different
-// commands, trees, or execution contexts never collide.
-func probeCachePath(casRoot, tree, spec string, combined bool) string {
-	key := tree + "\x00" + spec
-	if combined {
-		key = "combined\x00" + key
-	}
-	sum := sha256.Sum256([]byte(key))
-	return filepath.Join(casRoot, "probe-cache", hex.EncodeToString(sum[:]))
+// tree and the exact command text, so two different commands or trees never collide.
+func probeCachePath(casRoot, tree, spec string) string {
+	// Use the receipt frame in the cache key so stale unframed receipts are recomputed.
+	_, digest := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, []byte(tree+"\x00"+spec))
+	return filepath.Join(casRoot, "probe-cache", string(digest))
 }
 
 // probeTreeSHA reports the Git tree object for ref in worktree, or ""
@@ -601,13 +604,13 @@ func probeTreeSHA(ctx context.Context, worktree, ref string) string {
 // records the reuse (SPEC §4, requirement 2) without the command running again. Only a pass
 // is reused: a failure may be a script defect that has since been repaired, so entries stored
 // as failures by earlier versions are ignored.
-func reusedProbeResult(casRoot, tree, spec string, scoped, combined bool) (VerifyResult, bool) {
+func reusedProbeResult(casRoot, tree, spec string, scoped bool) (VerifyResult, bool) {
 	if casRoot == "" || tree == "" {
 		return VerifyResult{}, false
 	}
-	paths := []string{probeCachePath(casRoot, tree, spec, combined)}
+	paths := []string{probeCachePath(casRoot, tree, spec)}
 	if scoped {
-		dir := probeCachePath(casRoot, tree, domain.ScopedCheckSpec, false)
+		dir := probeCachePath(casRoot, tree, domain.ScopedCheckSpec)
 		files, _ := os.ReadDir(dir)
 		paths = nil
 		for _, file := range files {
@@ -639,14 +642,14 @@ func coversPackages(passed, spec string) bool {
 // recordProbeResult stores a fresh probe result for reuse by a later verify of the
 // same tree. Best-effort: a write failure only costs a future reuse,
 // never the already-computed and already-stored result this call is given.
-func recordProbeResult(casRoot, tree, spec string, scoped, combined bool, result domain.VerificationResult, artifact domain.Artifact) {
+func recordProbeResult(casRoot, tree, spec string, scoped bool, result domain.VerificationResult, artifact domain.Artifact) {
 	if casRoot == "" || tree == "" {
 		return
 	}
-	entry, path := probeCacheEntry{Result: result, Artifact: artifact}, probeCachePath(casRoot, tree, spec, combined)
+	entry, path := probeCacheEntry{Result: result, Artifact: artifact}, probeCachePath(casRoot, tree, spec)
 	if scoped {
 		entry.Spec = spec
-		path = filepath.Join(probeCachePath(casRoot, tree, domain.ScopedCheckSpec, false), string(artifact.SHA256))
+		path = filepath.Join(probeCachePath(casRoot, tree, domain.ScopedCheckSpec), string(artifact.SHA256))
 	}
 	raw, err := json.Marshal(entry)
 	if err != nil {
@@ -862,6 +865,9 @@ func mutationBase(ctx context.Context, dir, delivery, base string) (string, erro
 }
 
 func (req VerifyRequest) runCommand(ctx context.Context, dir string, env []string, spec string) (RunCommandResult, error) {
+	if req.Check.ID == domain.ScopedCheckID && strings.HasPrefix(spec, "go test ") {
+		return RunScopedGoTest(ctx, dir, env, spec, req.OnOutput)
+	}
 	return runShellCommand(ctx, dir, env, verifierOutputLimit, req.OnOutput, spec)
 }
 

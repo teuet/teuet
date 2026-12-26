@@ -149,3 +149,29 @@ func TestCombinedFailureLimitAsks(t *testing.T) {
 	equal(t, "second conflict tells nothing more", len(openNotices(t, ff.fixture, dispatch.MergeRetryLimit)), 1)
 	equal(t, "questions", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
 }
+
+func TestVerifierConflictSchedulesRebaseRework(t *testing.T) {
+	ff, d, commit := preMergeFixture(t, domain.RepoTarget{RepoID: "repo-1"})
+	ctx := t.Context()
+	lease := ff.leasePreMergeVerifier()
+	run := lease.Run
+	base := strings.Repeat("a", 40)
+	req := RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded,
+		ReplayConflict: &ReplayConflict{RepoID: "repo-1", DeliverySHA256: commit.SHA256, BaseOID: base, Paths: []string{"common.txt"}}}
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+	got := ff.dossier(d.ID)
+	equal(t, "sent back to work", got.State, domain.DossierRunning)
+	equal(t, "delivery preserved", got.Delivery.ArtifactSHA256, commit.SHA256)
+	equal(t, "recorded check results", len(unwrap(ff.db.tx.ProbeResults(ctx, d.ID))(t)), 0)
+	runs := 0
+	for _, next := range ff.db.tx.runs {
+		if next.Role == domain.RunWorker && next.LowestEffort {
+			runs++
+		}
+	}
+	equal(t, "one rebase-only worker", runs, 1)
+	if !strings.Contains(got.Approach, "onto "+base) || !strings.Contains(got.Approach, "common.txt") {
+		t.Fatalf("rework approach = %q, want target tip and path", got.Approach)
+	}
+}

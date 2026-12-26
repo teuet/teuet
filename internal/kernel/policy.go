@@ -19,7 +19,7 @@ import (
 const breakerPredicate = "no further defect reported within the breaker window, or a human authorizes the effect"
 
 // defectHoldMark stands in what defectHold says, and in no other held predicate.
-const defectHoldMark = " had a defect found at "
+const defectHoldMark = domain.DefectMergeHold
 
 // policy is the single autonomy evaluator (SPEC §9.10). It is pure: it reads only recorded facts
 // and the autonomy policy, makes no model call, and defaults to Proceed. It holds only for
@@ -137,10 +137,10 @@ func (c command) fleetExposure(window time.Duration, self domain.Hash) (domain.I
 // d's own required probe checks have not all passed since, for a merge on the delivery replayed on a
 // branch that contains the faulty code. A defect is repaired once the item that its report, or a later
 // one with the same evidence, names as the repair is closed. The latest such defect is named. The breaker is derived from the ledger as of c.at on every check and writes no policy.
-func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window time.Duration) (string, error) {
+func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window time.Duration, proofSince time.Time, publish *MergeRefUpdate) (hold string, proved bool, err error) {
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDefectReported, domain.EventDossierReopened}})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	var delivery domain.Hash
 	if d.Delivery != nil {
@@ -148,7 +148,7 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 	}
 	waiting, err := c.changedFiles(d, next, delivery)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	seen, repaired := map[domain.ID]bool{}, map[string]bool{}
 	if next.Action == domain.ActionMerge {
@@ -163,7 +163,7 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 		if repair := defectRepair(row); repair != "" && !repaired[fault] {
 			item, err := c.tx.Dossier(c.ctx, repair)
 			if err != nil {
-				return "", err
+				return "", false, err
 			}
 			repaired[fault] = item.State == domain.DossierConfirmed
 		}
@@ -173,18 +173,18 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 		seen[*row.DossierID] = true
 		named, err := c.tx.Dossier(c.ctx, *row.DossierID)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		if named.State == domain.DossierConfirmed && named.ConfirmedAt != nil && named.ConfirmedAt.After(row.At) {
 			continue
 		}
 		effects, err := c.tx.SideEffects(c.ctx, row.DossierID)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		deliveries, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: row.DossierID, Kinds: []domain.EventKind{domain.EventRunLeased, domain.EventDossierStateChanged}})
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		for _, se := range effects {
 			if se.Action != next.Action || se.State != domain.SideEffectCommitted || se.UpdatedAt.After(c.at) {
@@ -194,7 +194,7 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 			if next.Action == domain.ActionMerge {
 				landed, err := c.changedFiles(named, se, publishedDelivery(deliveries, se.RunID))
 				if err != nil {
-					return "", err
+					return "", false, err
 				}
 				shared = sharedFile(landed, waiting)
 			}
@@ -203,15 +203,15 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 			}
 			cleared, err := c.probesAllPassed(d)
 			if next.Action == domain.ActionMerge {
-				cleared, err = c.probesPassedSince(d, se.UpdatedAt, true)
+				cleared, err = c.probesPassedSince(d, later(se.UpdatedAt, proofSince), true, publish)
 			}
 			if err != nil || cleared {
-				return "", err
+				return "", err == nil && next.Action == domain.ActionMerge, err
 			}
-			return defectHold(named, row, shared, next.Action, next.Action == domain.ActionMerge && provableMerge(d), window), nil
+			return defectHold(named, row, shared, next.Action, next.Action == domain.ActionMerge && provableMerge(d), window), false, nil
 		}
 	}
-	return "", nil
+	return "", false, nil
 }
 
 // defectRepair is the item that the report of a defect names as its repair, or "".
@@ -228,24 +228,123 @@ func provableMerge(d domain.Dossier) bool {
 	return len(d.RepoTargets) == 1 && len(requiredProbes(d)) > 0
 }
 
-// defectHoldProof says of a merge held for a defect whether its checks still have to run on the merged
-// tree (proving), and whether a person has to be asked: they failed there or cannot run. When they
-// passed without naming that tree (an old node, a replay conflict), another run would say the same.
-func (c command) defectHoldProof(d domain.Dossier, se domain.SideEffect) (proving, ask bool, err error) {
+// defectHoldProof decides whether to keep checking a held merge and what to ask if proof is missing.
+// A complete pass without tree evidence gets one retry, preferably away from the node that ran it.
+func (c command) defectHoldProof(d domain.Dossier, se domain.SideEffect, runs []domain.Run) (proving bool, retryFrom *domain.ID, question string, err error) {
+	ask := heldMergeQuestion(d, se)
 	if !provableMerge(d) {
-		return false, true, nil
+		return false, nil, ask, nil
 	}
-	checked, err := c.probesPassedSince(d, se.UpdatedAt, false)
-	if err != nil || checked {
-		return false, true, err
+	failure, err := c.heldMergeFailure(d)
+	if err != nil {
+		return false, nil, "", err
+	}
+	if failure.EventID != "" {
+		oldQuestion, err := c.legacyHeldScopedQuestion(d, se, failure)
+		return oldQuestion.ID != "", nil, ask, err
 	}
 	results, err := c.tx.ProbeResults(c.ctx, d.ID)
+	if err != nil {
+		return false, nil, "", err
+	}
+	runs, err = c.proofRuns(d, runs, se.UpdatedAt)
+	if err != nil {
+		return false, nil, "", err
+	}
+	results = slices.DeleteFunc(results, func(p domain.ProbeResult) bool {
+		return !slices.ContainsFunc(runs, func(run domain.Run) bool { return run.ID == p.RunID })
+	})
 	required := requiredProbes(d)
+	if probesPassed(d, required, results, nil, time.Time{}) {
+		rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeRecorded}})
+		if err != nil {
+			return false, nil, "", err
+		}
+		missing := passesWithoutTree(d, required, results, probeTrees(rows), runs)
+		switch len(missing) {
+		case 0:
+			return false, nil, ask, nil
+		case 1:
+			if d.WaitingOn == domain.WaitNode {
+				return false, nil, ask, nil
+			}
+			retryFrom = &missing[0]
+		default:
+			return false, nil, mergeQuestion(se.Target, se.HeldPredicate) +
+				" The node does not report the checked tree and should be upgraded.", nil
+		}
+	}
 	failed := slices.ContainsFunc(results, func(p domain.ProbeResult) bool {
-		return p.Result == domain.VerificationFail && p.RecordedAt.After(se.UpdatedAt) && p.IntentRev == d.Intent.Rev &&
+		return p.Result == domain.VerificationFail && p.IntentRev == d.Intent.Rev &&
 			p.DeliverySHA256 == d.Delivery.ArtifactSHA256 && slices.Contains(required, p.CheckID)
 	})
-	return true, failed || d.WaitingOn == domain.WaitNode, err
+	if failed || d.WaitingOn == domain.WaitNode {
+		return true, retryFrom, ask, nil
+	}
+	return true, retryFrom, "", nil
+}
+
+// proofRuns includes verifier leases recorded after the hold, even when the
+// hold and the lease were written by the same pull at the same clock time.
+func (c command) proofRuns(d domain.Dossier, runs []domain.Run, since time.Time) ([]domain.Run, error) {
+	var fresh []domain.Run
+	var afterHold map[domain.ID]bool
+	for _, run := range runs {
+		if run.Role != domain.RunVerifier || run.Kind == domain.KindShadow || run.LeasedAt == nil || run.LeasedAt.Before(since) {
+			continue
+		}
+		if run.LeasedAt.Equal(since) {
+			if afterHold == nil {
+				rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Window: domain.TimeRange{From: since},
+					Kinds: []domain.EventKind{domain.EventSideEffectFenceRejected, domain.EventRunLeased}})
+				if err != nil {
+					return nil, err
+				}
+				afterHold = make(map[domain.ID]bool)
+				held := false
+				for _, row := range rows {
+					if !row.At.Equal(since) {
+						continue
+					}
+					if row.Kind == domain.EventSideEffectFenceRejected && row.Detail.ReasonCode == authorizationRequired &&
+						slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256) {
+						held = true
+					}
+					if held && row.Kind == domain.EventRunLeased {
+						afterHold[row.EntityID] = true
+					}
+				}
+			}
+			if !afterHold[run.ID] {
+				continue
+			}
+		}
+		fresh = append(fresh, run)
+	}
+	return fresh, nil
+}
+
+// passesWithoutTree counts complete passes by fresh verifier runs for this hold and delivery.
+func passesWithoutTree(d domain.Dossier, required []domain.ID, results []domain.ProbeResult, trees map[domain.ID]string, runs []domain.Run) (missing []domain.ID) {
+	for _, run := range runs {
+		if run.EndedAt == nil {
+			continue
+		}
+		passed := make(map[domain.ID]bool)
+		lacksTree := false
+		for _, p := range results {
+			tree, recorded := trees[p.ID]
+			if recorded && p.RunID == run.ID && p.IntentRev == d.Intent.Rev && p.DeliverySHA256 == d.Delivery.ArtifactSHA256 &&
+				p.Result == domain.VerificationPass && slices.Contains(required, p.CheckID) {
+				passed[p.CheckID] = true
+				lacksTree = lacksTree || tree == ""
+			}
+		}
+		if lacksTree && len(passed) == len(required) {
+			missing = append(missing, run.ID)
+		}
+	}
+	return missing
 }
 
 // defectHold names what the effect waits for, the defect and how long it holds, worded to follow
@@ -278,24 +377,33 @@ func defectHold(named domain.Dossier, row domain.AuditRow, shared string, action
 // was d's own defect that an earlier release did not spare. The breaker is asked as of the hold, so
 // neither the end of a window nor a defect found later changes the answer. held is false for another
 // hold and once a person has answered this one.
-func (c command) defectHoldOver(d domain.Dossier, se domain.SideEffect) (held, over bool, err error) {
+func (c command) defectHoldOver(d domain.Dossier, se domain.SideEffect) (held, over, proved bool, err error) {
 	if se.HeldPredicate != breakerPredicate && !strings.Contains(se.HeldPredicate, defectHoldMark) {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
 	if err != nil || slices.ContainsFunc(asks, func(ask domain.Ask) bool {
 		return isSideEffectAuthorizationAsk(ask, d.Owner, se.OpID) && ask.State == domain.AskAnswered &&
 			ask.ClosedAt != nil && !ask.ClosedAt.Before(se.UpdatedAt)
 	}) {
-		return false, false, err
+		return false, false, false, err
 	}
 	_, ap, err := genome.ReadAutonomyPolicy(c.ctx, c.tx, d.PolicyPackVer)
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	c.at = se.UpdatedAt
-	defect, err := c.escapedDefect(d, se, time.Duration(ap.Params.BreakerClearSeconds)*time.Second)
-	return true, defect == "", err
+	defect, proved, err := c.publicationDefect(d, se, time.Duration(ap.Params.BreakerClearSeconds)*time.Second, se.UpdatedAt, nil)
+	if err != nil || defect != "" || se.Action != domain.ActionMerge || !provableMerge(d) {
+		return true, defect == "", proved, err
+	}
+	failure, err := c.heldMergeFailure(d)
+	if err != nil || failure.Detail.ReasonCode == heldScopedRecheckFailed && !failure.At.Before(se.UpdatedAt) {
+		return true, false, false, err
+	}
+	// An existing question still needs its upgrade recheck if the defect clears first.
+	ask, err := c.legacyHeldScopedQuestion(d, se, failure)
+	return true, ask.ID == "", proved, err
 }
 
 // releaseDefectHold ends the hold of a merge when defectHoldOver says so; the ordinary merge then
@@ -308,15 +416,45 @@ func (c command) releaseDefectHold(d domain.Dossier, se domain.SideEffect) (rele
 	if err != nil || run.EndedAt == nil {
 		return false, false, err
 	}
-	held, over, err := c.defectHoldOver(d, se)
+	held, over, proved, err := c.defectHoldOver(d, se)
 	if err != nil || !over {
 		return false, held, err
 	}
+	reason := dispatch.DefectHoldEndedCode
+	if proved {
+		reason = dispatch.DefectHoldProvedCode
+	}
 	se.HeldPredicate = ""
-	if se, err = c.saveSideEffectOutcome(se, se.State, "", "defect_hold_ended", false, nil); err != nil {
+	if se, err = c.saveSideEffectOutcome(se, se.State, "", reason, false, nil); err != nil {
 		return false, false, err
 	}
-	return true, false, c.withdrawEffectAsks(se, domain.AboutAuthorization)
+	if err := c.withdrawEffectAsks(se, domain.AboutAuthorization); err != nil {
+		return false, false, err
+	}
+	if run.LeasedAt != nil || proved || !provableMerge(d) {
+		return true, false, nil
+	}
+	matches, err := dispatch.PinnedDeliveryRuns(c.ctx, c.tx, d)
+	if err != nil || !matches[se.RunID] {
+		return true, false, err
+	}
+	ready, err := dispatch.MutationAllowsMerge(c.ctx, c.tx, d)
+	if err != nil || !ready {
+		return true, false, err
+	}
+	runs, err := c.tx.Runs(c.ctx, &d.ID)
+	if err != nil {
+		return false, false, err
+	}
+	for _, run := range runs {
+		if run.Role == domain.RunVerifier && run.Kind == domain.KindItem && run.IntentRev == d.Intent.Rev &&
+			run.EndedAt == nil && run.LeaseEpoch == 0 {
+			if err := c.revokeRun(run, reason); err != nil {
+				return false, false, err
+			}
+		}
+	}
+	return true, false, nil
 }
 
 // changedFiles narrows the targets of d to what se publishes of delivery: its repository, with the
@@ -391,22 +529,22 @@ func requiredProbes(d domain.Dossier) (ids []domain.ID) {
 // probesAllPassed reports whether every required probe check on d's current intent has a passing
 // result recorded against d's current delivery.
 func (c command) probesAllPassed(d domain.Dossier) (bool, error) {
-	return c.probesPassedSince(d, time.Time{}, false)
+	return c.probesPassedSince(d, time.Time{}, false, nil)
 }
 
-// probesPassedSince is probesAllPassed for the verifiers leased after since, when it is set. With
-// merged, only a result that names its commit counts: before the merge, that is the delivery
-// replayed on the head of its branch, while a result on the worker's own commit names none.
-func (c command) probesPassedSince(d domain.Dossier, since time.Time, merged bool) (bool, error) {
+// probesPassedSince looks for passes after since. Merged proof needs one fresh verifier
+// run on a replayed tree, which the publication fence matches to the candidate tree.
+func (c command) probesPassedSince(d domain.Dossier, since time.Time, merged bool, publish *MergeRefUpdate) (bool, error) {
 	required := requiredProbes(d)
 	if len(required) == 0 || d.Delivery == nil {
 		return false, nil
 	}
-	results, err := c.tx.ProbeResults(c.ctx, d.ID)
-	if err != nil {
-		return false, err
+	if merged {
+		if inherited, err := c.heldMergeInheritedFailure(d); inherited || err != nil {
+			return false, err
+		}
 	}
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeRecorded}})
+	results, err := c.tx.ProbeResults(c.ctx, d.ID)
 	if err != nil {
 		return false, err
 	}
@@ -414,20 +552,125 @@ func (c command) probesPassedSince(d domain.Dossier, since time.Time, merged boo
 	if err != nil {
 		return false, err
 	}
-	commits, fresh := probeCommits(rows), map[domain.ID]bool{}
+	if merged {
+		rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeRecorded}})
+		if err != nil {
+			return false, err
+		}
+		var tree string
+		if publish != nil {
+			tree = publish.TreeOID
+			if !domain.ValidOID(tree) {
+				return false, nil
+			}
+		}
+		runs, err = c.proofRuns(d, runs, since)
+		if err != nil {
+			return false, err
+		}
+		return probesPassOnTree(d, required, results, rows, runs, time.Time{}, tree), nil
+	}
+	return probesPassed(d, required, results, runs, since), nil
+}
+
+func probesPassed(d domain.Dossier, required []domain.ID, results []domain.ProbeResult, runs []domain.Run, since time.Time) bool {
+	fresh := map[domain.ID]bool{}
 	for _, run := range runs {
 		fresh[run.ID] = run.LeasedAt != nil && run.LeasedAt.After(since)
 	}
 	return !slices.ContainsFunc(required, func(checkID domain.ID) bool {
 		return !slices.ContainsFunc(results, func(p domain.ProbeResult) bool {
 			return p.CheckID == checkID && p.IntentRev == d.Intent.Rev && p.DeliverySHA256 == d.Delivery.ArtifactSHA256 &&
-				p.Result == domain.VerificationPass && (since.IsZero() || fresh[p.RunID]) && (!merged || commits[p.ID] != "")
+				p.Result == domain.VerificationPass && (since.IsZero() || fresh[p.RunID])
 		})
-	}), nil
+	})
+}
+
+// probesPassOnTree requires one verifier to have passed every required probe on
+// the candidate tree. An empty tree checks readiness before the candidate is built.
+func probesPassOnTree(d domain.Dossier, required []domain.ID, results []domain.ProbeResult, rows []domain.AuditRow, runs []domain.Run, since time.Time, tree string) bool {
+	trees := probeTrees(rows)
+	for _, run := range runs {
+		if run.Role != domain.RunVerifier || run.LeasedAt == nil || !run.LeasedAt.After(since) {
+			continue
+		}
+		passed := make(map[string]map[domain.ID]bool)
+		for _, p := range results {
+			oid := trees[p.ID]
+			if p.RunID == run.ID && p.IntentRev == d.Intent.Rev && p.DeliverySHA256 == d.Delivery.ArtifactSHA256 &&
+				p.Result == domain.VerificationPass && oid != "" && (tree == "" || oid == tree) {
+				if passed[oid] == nil {
+					passed[oid] = make(map[domain.ID]bool)
+				}
+				passed[oid][p.CheckID] = true
+			}
+		}
+		for _, checks := range passed {
+			if !slices.ContainsFunc(required, func(id domain.ID) bool { return !checks[id] }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// probeTrees records the tree of each probe that ran, with an empty value when it reported none.
+func probeTrees(rows []domain.AuditRow) map[domain.ID]string {
+	trees := make(map[domain.ID]string)
+	for _, row := range rows {
+		if strings.HasPrefix(row.Detail.ReasonCode, "reused_from:") {
+			continue
+		}
+		trees[row.EntityID] = ""
+		for _, change := range row.Detail.Changes {
+			var oid string
+			if change.Field == domain.TestedTreeField && json.Unmarshal(change.After, &oid) == nil && domain.ValidOID(oid) {
+				trees[row.EntityID] = oid
+				break
+			}
+		}
+	}
+	return trees
+}
+
+// publicationDefect keeps an existing hold tied to this delivery when its
+// original breaker window has expired. A renewed hold must get fresh proof.
+func (c command) publicationDefect(d domain.Dossier, next domain.SideEffect, window time.Duration, proofSince time.Time, publish *MergeRefUpdate) (hold string, proved bool, err error) {
+	defect, proved, err := c.escapedDefect(d, next, window, proofSince, publish)
+	if err != nil || defect != "" || (publish == nil && proofSince.IsZero()) {
+		return defect, proved, err
+	}
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventSideEffectFenceRejected}})
+	if err != nil || len(rows) == 0 {
+		return "", proved, err
+	}
+	matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
+	if err != nil {
+		return "", false, err
+	}
+	for _, row := range slices.Backward(rows) {
+		decision := row.Detail.Decision
+		if row.EntityID != domain.ID(next.OpID) || decision == nil ||
+			!strings.Contains(decision.Disposition.HeldPredicate, defectHoldMark) ||
+			len(row.Detail.RelatedIDs) == 0 || !matches[row.Detail.RelatedIDs[0]] {
+			continue
+		}
+		c.at = row.At
+		defect, passed, err := c.escapedDefect(d, next, window, later(row.At, proofSince), publish)
+		if err != nil || defect != "" {
+			return defect, false, err
+		}
+		proved = proved || passed
+	}
+	return "", proved, nil
 }
 
 // policyDisposition evaluates the side effect at the L0 boundary against the dossier's pinned policy pack.
 func (c command) policyDisposition(d domain.Dossier, req CheckSideEffectRequest) (domain.DecisionLog, error) {
+	return c.effectDisposition(d, req, false)
+}
+
+func (c command) effectDisposition(d domain.Dossier, req CheckSideEffectRequest, checkedBatch bool) (domain.DecisionLog, error) {
 	if err := c.ensureGenome(); err != nil {
 		return domain.DecisionLog{}, err
 	}
@@ -446,9 +689,13 @@ func (c command) policyDisposition(d domain.Dossier, req CheckSideEffectRequest)
 	if err != nil {
 		return domain.DecisionLog{}, err
 	}
-	defect, err := c.escapedDefect(d, domain.SideEffect{DossierID: d.ID, IntentRev: d.Intent.Rev, Action: req.Action, Target: req.Target}, time.Duration(ap.Params.BreakerClearSeconds)*time.Second)
-	if err != nil {
-		return domain.DecisionLog{}, err
+	next := domain.SideEffect{OpID: req.OpID, DossierID: d.ID, IntentRev: d.Intent.Rev, Action: req.Action, Target: req.Target}
+	var defect string
+	if !checkedBatch {
+		defect, _, err = c.publicationDefect(d, next, time.Duration(ap.Params.BreakerClearSeconds)*time.Second, time.Time{}, req.Publish)
+		if err != nil {
+			return domain.DecisionLog{}, err
+		}
 	}
 	facts.EscapedDefect = defect != ""
 	disposition := policy(facts, ap, label, fleet)

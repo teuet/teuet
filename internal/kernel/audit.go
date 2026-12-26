@@ -11,7 +11,6 @@ import (
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
-	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -38,14 +37,9 @@ func (s *service) SubmitAuditFindings(ctx context.Context, actor domain.Principa
 			return nil, err
 		}
 		for _, f := range findings {
-			if f.Severity == domain.SeverityP0 && !f.HeldFromDigest && c.s.cfg.Notifier != nil {
+			if f.Severity == domain.SeverityP0 && !f.HeldFromDigest {
 				msg := fmt.Sprintf("P0 audit finding (%s) on dossier %s: %s", f.Category, f.DossierID, f.RecommendedAction)
-				event := c.event(domain.EventInboxPushRequested, domain.EntityFinding, f.ID, &f.DossierID)
-				member, err := c.notificationMember(f.Addressee)
-				if err != nil {
-					return nil, err
-				}
-				if err := inbox.QueuePush(ctx, c.tx, event, domain.InboxP0, msg, member.ID); err != nil {
+				if err := c.queueP0Push(domain.EntityFinding, f.ID, &f.DossierID, f.Addressee, domain.InboxP0, msg); err != nil {
 					return nil, err
 				}
 			}

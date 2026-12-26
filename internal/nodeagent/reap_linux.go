@@ -15,18 +15,7 @@ import (
 // reapOrphans tells its own process apart from a later, unrelated one with the same
 // pid (SPEC §9.11).
 func processStartTime(pid int) (uint64, bool) {
-	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-	if err != nil {
-		return 0, false
-	}
-	// comm (field 2) is parenthesized and may itself contain spaces or parens; the
-	// remaining fields start right after its last closing ')'.
-	line := string(data)
-	close := strings.LastIndexByte(line, ')')
-	if close < 0 || close+2 >= len(line) {
-		return 0, false
-	}
-	fields := strings.Fields(line[close+2:])
+	fields := processStat(pid)
 	const starttimeField = 19 // field 22 overall, 0-based after dropping pid and comm
 	if len(fields) <= starttimeField || fields[0] == "Z" || fields[0] == "X" {
 		return 0, false
@@ -36,6 +25,21 @@ func processStartTime(pid int) (uint64, bool) {
 		return 0, false
 	}
 	return v, true
+}
+
+func processStat(pid int) []string {
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return nil
+	}
+	// comm (field 2) is parenthesized and may itself contain spaces or parens; the
+	// remaining fields start right after its last closing ')'.
+	line := string(data)
+	close := strings.LastIndexByte(line, ')')
+	if close < 0 || close+2 >= len(line) {
+		return nil
+	}
+	return strings.Fields(line[close+2:])
 }
 
 // rootProcesses finds the processes that run in one of roots or were started from it. It reads

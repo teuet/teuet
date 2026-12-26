@@ -82,9 +82,8 @@ var probeReportTimeout = 30 * time.Second
 // tests can shorten it; there is no runtime knob.
 var defaultRunWall = 2 * time.Hour
 
-// runSilentLimit ends a worker run that has reported Progress and then emits no adapter
-// event for this long: a runtime retrying a dead request forever never returns on its own
-// (SPEC §8.3). A var so tests can shorten it; there is no runtime knob.
+// runSilentLimit bounds inactivity after a worker has reported Progress (SPEC §8.3).
+// A var so tests can shorten it; there is no runtime knob.
 var runSilentLimit = 20 * time.Minute
 
 // worktreeGCInterval is how often the node reclaims worktrees of terminal dossiers.
@@ -120,9 +119,8 @@ type agent struct {
 	hadProcess     map[domain.ID]bool // the adapter of the run named a process when it started
 	activeLeases   map[domain.ID]int64
 	activeRuntimes map[domain.ID]activeRuntime
-	// lastEvent is the node-clock time of each active lease's last adapter stream
-	// event (SPEC §5.1 run_silent, §8.3), seeded at lease start so a run that never
-	// streams an event still ages toward the threshold.
+	// lastEvent is the node-clock time of each active lease's last observed activity
+	// (SPEC §5.1 run_silent, §8.3).
 	lastEvent map[domain.ID]time.Time
 	// sessionID is the adapter-reported runtime session id of each active lease, once seen
 	// (SPEC §8.3, §8.7): reported on the next heartbeat so L0 records it on the
@@ -168,8 +166,12 @@ type agent struct {
 	concurrency        int
 	verifierConfigured int
 	inFlightWorkers    int
-	settledRuns        map[domain.ID]bool // active model runs whose memory use a reading shows
+	runMemory          map[domain.ID]*runMemory // counted runs from grant through completion
+	memoryHistory      map[domain.RunRole][]memoryPeak
+	memoryError        error
+	memorySampleMu     sync.Mutex // serializes process snapshots
 	activeVerifiers    int
+	checkAdmission     sync.Mutex // keeps check reservations and pull capacity in step
 	workReady          chan struct{}
 	pools              map[domain.ID]domain.PoolSnapshot // L0's answer to the last probe of each pool
 
@@ -1218,8 +1220,7 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 	// responsibility, and it must not start claiming work while one might still be
 	// running unsupervised.
 	a.reapOnce.Do(a.reapLeftovers)
-	capacity, room := a.capacity()
-	pull, err := a.pullLease(ctx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Target: target, Capacity: room})
+	capacity, pull, done, err := a.claimRun(ctx, "", target)
 	if err != nil {
 		return false, err
 	}
@@ -1229,7 +1230,17 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 		}
 		return false, nil
 	}
-	defer a.countRun(pull.Run.Role)()
+	defer done()
+	sampleCtx, stopSampling := context.WithCancel(ctx)
+	sampled := make(chan struct{})
+	go func() {
+		defer close(sampled)
+		runPeriodic(sampleCtx, memorySampleInterval, a.sampleRunMemory)
+	}()
+	defer func() {
+		stopSampling()
+		<-sampled
+	}()
 	return true, a.runClaimedLease(ctx, pull)
 }
 
@@ -1341,6 +1352,13 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 	return receipt, nil
 }
 
+func runWall(limit *time.Duration) time.Duration {
+	if limit != nil && *limit > 0 {
+		return *limit
+	}
+	return defaultRunWall
+}
+
 // executeRun does the work of a run of any role in a temporary directory of its own. When it
 // returns, the processes of the run have ended and the directory is gone (SPEC §9.11).
 func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) (receipt kernel.RunReceipt) {
@@ -1351,9 +1369,15 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 		return receipt
 	}
 	entry, mark := plugin.NewMark(os.Environ())
+	a.markRunMemory(run.ID, mark)
 	defer a.recordActiveRun(run, dir, mark)()
 	defer func() { receipt.WorktreePath = filepath.ToSlash(receipt.WorktreePath) }()
 	ctx = merge.WithMark(merge.WithTempDir(ctx, filepath.Join(shortRunDir(dir), runTempName)), entry)
+	if run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, runWall(pull.WallCap))
+		defer cancel()
+	}
 	switch run.Role {
 	case domain.RunWorker:
 		return a.executeWorkerRun(ctx, run, pull)
@@ -1362,7 +1386,7 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 	case domain.RunVerifier:
 		receipt = a.executeVerifierWithTargets(ctx, run, pull.Brief, pull.PathClaims, pull.SharedTargets)
 	case domain.RunMerge:
-		receipt = a.executeMergeRun(WithLeaseNonce(ctx, pull.LeaseNonce), run, pull.Brief)
+		receipt = a.executeMergeRun(WithLeaseNonce(ctx, pull.LeaseNonce), run, pull.Brief, mark)
 	default:
 		return environmentFailure("unsupported run role %q", run.Role)
 	}
@@ -1981,10 +2005,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	defer stopRun()
 	// A run past its wall budget is stopped and stops being heartbeated, so its lease
 	// lapses even if the adapter never returns.
-	wall := defaultRunWall
-	if pull.WallCap != nil && *pull.WallCap > 0 {
-		wall = *pull.WallCap
-	}
+	wall := runWall(pull.WallCap)
 	var wallExceeded atomic.Bool
 	wallTimer := time.AfterFunc(wall, func() {
 		wallExceeded.Store(true)
@@ -1992,38 +2013,14 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		stopRun()
 	})
 	defer wallTimer.Stop()
-	// A worker that has reported Progress and then goes quiet is stopped the same way.
-	// Adapters that never report Progress cannot be judged by silence.
 	silentLimit := runSilentLimit
 	var silent atomic.Bool
-	var silentMu sync.Mutex
-	var silentTimer *time.Timer
-	defer func() {
-		silentMu.Lock()
-		defer silentMu.Unlock()
-		if silentTimer != nil {
-			silentTimer.Stop()
-		}
-	}()
-	watchSilence := func(ev plugin.Event) {
-		if run.Role != domain.RunWorker {
-			return
-		}
-		silentMu.Lock()
-		defer silentMu.Unlock()
-		if ev.Progress == "" && silentTimer == nil {
-			return
-		}
-		if silentTimer != nil {
-			silentTimer.Reset(silentLimit)
-			return
-		}
-		silentTimer = time.AfterFunc(silentLimit, func() {
-			silent.Store(true)
-			a.untrackLease(run.ID)
-			stopRun()
-		})
-	}
+	watchSilence, stopWatching := a.watchRunSilence(runCtx, run, rt, silentLimit, func() {
+		silent.Store(true)
+		a.untrackLease(run.ID)
+		stopRun()
+	})
+	defer stopWatching()
 	// tee bounds a node-local copy of the adapter's event stream — output text,
 	// tool-call summaries, and errors — for upload as a log artifact regardless of
 	// how the run ends (SPEC §9.1, §11.3).
@@ -2184,7 +2181,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		case wallExceeded.Load():
 			failReceipt(&receipt, plugin.ErrorFailure, "run_wall_exceeded: run exceeded its %s wall budget and was terminated", wall)
 		case silent.Load():
-			failReceipt(&receipt, plugin.ErrorEnvironment, "%s: no adapter event for %s; run ended", domain.RunSilentPrefix, silentLimit)
+			failReceipt(&receipt, plugin.ErrorEnvironment, "%s: no activity for %s; run ended", domain.RunSilentPrefix, silentLimit)
 		case rtErr != nil:
 			receipt.Outcome = domain.RunFailed
 			receipt.ErrorClass = string(rtErr.Class)
@@ -2386,7 +2383,11 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				a.attachDesignArtifact(designText, &receipt)
 				break
 			}
-			a.deliverBundle(outputDir, pull.ReviewArtifact, output, &receipt)
+			previous := pull.ReviewArtifact
+			if pull.CanRedeliver {
+				previous = ""
+			}
+			a.deliverBundle(outputDir, previous, output, &receipt)
 			break
 		}
 		tip, err := merge.RunGit(ctx, commitRoot, "rev-parse", "--verify", commitRef+"^{commit}")
@@ -2405,6 +2406,13 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				break
 			}
 		}
+		unchanged := false
+		if errors.Is(err, errNoNewCommit) && pull.CanRedeliver && (tip == priorDeliveryOID || tip == replayedOID) {
+			status, statusErr := merge.RunGit(ctx, wt.Path, "status", "--porcelain")
+			if statusErr == nil && strings.TrimSpace(status) == "" {
+				tip, err, unchanged = priorDeliveryOID, nil, true
+			}
+		}
 		var art domain.Artifact
 		if err == nil {
 			art, err = a.putCommit(tip)
@@ -2416,12 +2424,16 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			failReceipt(&receipt, plugin.ErrorEnvironment, "record worker HEAD: %v", err)
 		default:
 			receipt.Artifacts = []domain.Artifact{art}
+			receipt.DeliverySHA256 = &art.SHA256
+			if unchanged {
+				receipt.ChangedPaths = nil
+				break
+			}
 			if len(pull.RepoIDs) > 1 {
 				if bundleArt, err := a.putCommitBundle(ctx, commitRoot, patchBase, commitRef); err == nil {
 					receipt.Artifacts = append(receipt.Artifacts, bundleArt)
 				}
 			}
-			receipt.DeliverySHA256 = &art.SHA256
 			receipt.PatchIdentity = merge.PatchIdentity(ctx, commitRoot, patchBase, tip)
 			a.describeChange(ctx, commitRoot, tip, patchBase, &receipt)
 		}
@@ -2720,23 +2732,28 @@ func stageCASBytes(casRoot string, digest domain.Hash, data []byte) error {
 
 // verifyBriefPayload is the structured JSON brief accepted by RunVerifier leases.
 type verifyBriefPayload struct {
-	DeliverySHA256 domain.Hash               `json:"delivery_sha256"`
-	CommitSHA256   domain.Hash               `json:"commit_sha256,omitempty"`
-	BundleSHA256   domain.Hash               `json:"bundle_sha256,omitempty"`
-	RepoID         domain.ID                 `json:"repo_id,omitempty"`
-	Worktree       string                    `json:"worktree,omitempty"`
-	Check          *domain.Check             `json:"check,omitempty"`
-	Checks         []domain.Check            `json:"checks,omitempty"`
-	Published      map[domain.ID]string      `json:"published,omitempty"`
-	Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
-	BaseRef        string                    `json:"base_ref,omitempty"`
-	ScopedBase     string                    `json:"scoped_base,omitempty"`
+	DeliverySHA256    domain.Hash               `json:"delivery_sha256"`
+	CommitSHA256      domain.Hash               `json:"commit_sha256,omitempty"`
+	BundleSHA256      domain.Hash               `json:"bundle_sha256,omitempty"`
+	RepoID            domain.ID                 `json:"repo_id,omitempty"`
+	Worktree          string                    `json:"worktree,omitempty"`
+	Check             *domain.Check             `json:"check,omitempty"`
+	Checks            []domain.Check            `json:"checks,omitempty"`
+	Published         map[domain.ID]string      `json:"published,omitempty"`
+	Deliveries        map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
+	BaseRef           string                    `json:"base_ref,omitempty"`
+	BatchGreenCommit  string                    `json:"batch_green_commit,omitempty"`
+	BatchMergeCommits []string                  `json:"batch_merge_commits,omitempty"`
+	ScopedBase        string                    `json:"scoped_base,omitempty"`
 	// BaseRefs names the protected branch of each repository in Deliveries.
 	BaseRefs map[domain.ID]string `json:"base_refs,omitempty"`
+	Landed   map[domain.ID]string `json:"landed,omitempty"`
 	// MainHead runs the checks on the head of BaseRef, or main, instead of the merged commit (SPEC §4.5).
 	MainHead bool `json:"main_head,omitempty"`
-	// Replay runs the checks on the delivery replayed on the head of BaseRef, as a merge would (SPEC §9.10).
+	// Replay runs the checks on the delivery replayed on the head of BaseRef (SPEC §4.11).
 	Replay bool `json:"replay,omitempty"`
+
+	PreviousPasses map[domain.ID]map[domain.ID]domain.ReplayBasis `json:"previous_passes,omitempty"`
 }
 
 func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim, sharedTargets map[domain.ID]string) kernel.RunReceipt {
@@ -2778,7 +2795,30 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		return 0
 	})
 
-	var baseOID, protectedTipOID, testedCommit, checkedOut, unavailable string
+	var baseOID, protectedTipOID, testedCommit, testedTree, checkedOut, unavailable string
+	var probeMerge *domain.ProbeMerge
+	replayBasis := map[domain.ID]domain.ReplayBasis{}
+	join := func(id domain.ID, dir, tip, oid string) (string, *kernel.RunReceipt) {
+		replayed, err := replayedDelivery(ctx, dir, tip, oid)
+		if errors.Is(err, merge.ErrApplyFailed) {
+			conflict := &merge.TextConflict{}
+			errors.As(err, &conflict)
+			return "", &kernel.RunReceipt{Outcome: domain.RunSucceeded, ReplayConflict: &kernel.ReplayConflict{
+				RepoID: id, DeliverySHA256: payload.DeliverySHA256, BaseOID: tip, Paths: conflict.Paths,
+			}}
+		}
+		if err != nil {
+			failure := environmentFailure("replay verifier delivery in %s: %v", id, err)
+			return "", &failure
+		}
+		tree, err := gitTree(ctx, dir, replayed)
+		if err != nil {
+			failure := environmentFailure("resolve verifier tree in %s: %v", id, err)
+			return "", &failure
+		}
+		replayBasis[id] = domain.ReplayBasis{Tree: tree, Base: tip}
+		return replayed, nil
+	}
 	baseTips := map[domain.ID]string{} // the protected branch of each repository of an unmerged delivery over several
 	worktreePath := cmp.Or(payload.Worktree, run.WorktreePath)
 	commits := payload.Published
@@ -2798,7 +2838,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	}
 	if batchSuite {
 		var err error
-		if worktreePath, testedCommit, err = a.checkoutMainContaining(ctx, payload, "", claims, roots, sharedTargets, root); err != nil {
+		if worktreePath, testedCommit, _, err = a.checkoutVerifyBranch(ctx, payload, "", claims, roots, sharedTargets, root); err != nil {
 			return environmentFailure("check out the branch for the batch suite: %v", err)
 		}
 	} else if payload.BundleSHA256 != "" {
@@ -2810,22 +2850,31 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		}
 		worktreePath = root
 	} else if payload.MainHead && len(commits) == 1 {
-		// A head that cannot be resolved, or that does not contain the merged commit, proves
-		// nothing about the item: the checks report inconclusive without running. A fetch failure
-		// is an environment failure, never an old state.
-		var err error
-		if worktreePath, testedCommit, err = a.checkoutMainContaining(ctx, payload, commits[payload.RepoID], claims, roots, sharedTargets, root); err != nil {
+		merged := commits[payload.RepoID]
+		if !domain.ValidOID(merged) {
+			unavailable = "the merged commit is unknown"
+		} else {
+			path, oid, head, err := a.checkoutVerifyBranch(ctx, payload, merged, claims, roots, sharedTargets, root)
 			if errors.Is(err, merge.ErrEnvironment) {
 				return environmentFailure("%v", err)
 			}
-			unavailable = err.Error()
+			if err != nil {
+				unavailable = err.Error()
+			} else {
+				worktreePath, testedCommit = path, oid
+				probeMerge = &domain.ProbeMerge{Commit: merged, BranchHead: head}
+			}
 		}
 	} else if len(commits) > 1 {
 		for _, id := range slices.Sorted(maps.Keys(commits)) {
 			if !domain.ValidOID(commits[id]) || roots[id] == "" {
 				return environmentFailure("verifier lacks the published commit for repository %q", id)
 			}
-			tip, err := fetchSharedForVerify(ctx, id, roots[id], sharedTargets, "", payload.Published[id])
+			published := payload.Published[id]
+			if payload.Replay {
+				published = payload.Landed[id]
+			}
+			tip, err := fetchSharedForVerify(ctx, id, roots[id], sharedTargets, "", published)
 			if err != nil {
 				if errors.Is(err, merge.ErrEnvironment) {
 					return environmentFailure("fetch shared branch for repository %q: %v", id, err)
@@ -2833,11 +2882,30 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 				unavailable = err.Error()
 				break
 			}
-			if err := checkoutPublished(ctx, roots[id], filepath.Join(root, domain.FleetPathSegment(string(id))), commits[id]); err != nil {
-				return environmentFailure("checkout published repository %q: %v", id, err)
+			base := cmp.Or(tip, payload.BaseRefs[id])
+			if payload.Replay {
+				base, err = resolveLocalRef(ctx, roots[id], cmp.Or(published, base))
+				if err != nil {
+					return environmentFailure("resolve verifier base for repository %q: %v", id, err)
+				}
+			}
+			dir := filepath.Join(root, domain.FleetPathSegment(string(id)))
+			oid := cmp.Or(published, commits[id])
+			if err := checkoutPublished(ctx, roots[id], dir, oid); err != nil {
+				return environmentFailure("check out repository %q: %v", id, err)
 			}
 			if len(payload.Published) == 0 {
-				baseTips[id] = cmp.Or(tip, payload.BaseRefs[id])
+				baseTips[id] = base
+			}
+			if payload.Replay {
+				replayed, failure := join(id, dir, base, oid)
+				if failure != nil {
+					return *failure
+				}
+				if _, err := merge.RunGit(ctx, dir, "checkout", "--detach", replayed, "--"); err != nil {
+					return environmentFailure("checkout replayed repository %q: %v", id, err)
+				}
+				commits[id] = replayed
 			}
 		}
 		if unavailable == "" {
@@ -2882,7 +2950,9 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 				}
 				baseOID = strings.TrimSpace(base)
 				if len(payload.Published) == 0 {
-					if fetchedTip != "" {
+					if payload.Replay {
+						protectedTipOID = baseOID
+					} else if fetchedTip != "" {
 						protectedTipOID = fetchedTip
 					} else {
 						protectedRef := "refs/heads/main"
@@ -2897,14 +2967,16 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 					}
 				}
 			}
-			if payload.Replay && protectedTipOID != "" {
-				// A delivery that conflicts has no merged tree: it is checked as it is and names no commit.
-				replayed, err := replayedDelivery(ctx, worktreePath, protectedTipOID, oid)
-				if err == nil {
-					oid, testedCommit = replayed, replayed
-				} else if !errors.Is(err, merge.ErrApplyFailed) {
-					return environmentFailure("replay verifier delivery: %v", err)
+			if payload.Replay {
+				if protectedTipOID == "" {
+					return environmentFailure("verifier lacks a protected branch tip")
 				}
+				replayed, failure := join(payload.RepoID, worktreePath, protectedTipOID, oid)
+				if failure != nil {
+					return *failure
+				}
+				oid, testedCommit = replayed, replayed
+				testedTree = replayBasis[payload.RepoID].Tree
 			}
 			if _, err := merge.RunGit(ctx, worktreePath, "checkout", "--detach", oid, "--"); err != nil {
 				return environmentFailure("checkout verifier delivery: %v", err)
@@ -2965,7 +3037,25 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	probes := make([]kernel.ProbeEvidence, 0, len(checks))
 	probesPassed := true
 	var brokenOnBase []string
+	addEvidence := func(res plugin.VerifyResult) domain.Hash {
+		for _, art := range res.Evidence {
+			if !seenArtifacts[art.SHA256] {
+				seenArtifacts[art.SHA256] = true
+				artifacts = append(artifacts, art)
+			}
+		}
+		if len(res.Evidence) > 0 {
+			return res.Evidence[0].SHA256
+		}
+		return ""
+	}
 	for _, check := range checks {
+		previous := payload.PreviousPasses[check.ID]
+		if len(previous) > 0 && maps.EqualFunc(previous, replayBasis, func(old, current domain.ReplayBasis) bool {
+			return old.Tree == current.Tree && (!check.FailOnBase || old.Base == current.Base)
+		}) {
+			continue
+		}
 		if declaredScope && check.ID == domain.ScopedCheckID && check.Spec == domain.ScopedCheckSpec &&
 			(worktreePath == "" || !domain.ValidOID(scopedBaseOID)) {
 			return environmentFailure("cannot identify the delivery base for scoped Go tests")
@@ -2977,7 +3067,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 		if check.ID == domain.ScopedCheckID {
 			checkBaseOID = scopedBaseOID
 		}
-		res, err := a.verifier.Verify(ctx, plugin.VerifyRequest{
+		req := plugin.VerifyRequest{
 			RunID:          run.ID,
 			LeaseEpoch:     run.LeaseEpoch,
 			DossierID:      dossierID,
@@ -2985,6 +3075,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			DeliverySHA256: payload.DeliverySHA256,
 			Check:          check,
 			ReuseScoped:    declaredScope,
+			Fresh:          payload.Replay || batchSuite,
 			Worktree:       worktreePath,
 			Bundle:         payload.BundleSHA256 != "",
 			BaseOID:        checkBaseOID,
@@ -2994,44 +3085,43 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			OnOutput: func() {
 				a.touchLastEvent(run.ID, run.LeaseEpoch, a.now())
 			},
-		})
+		}
+		res, err := a.verifier.Verify(ctx, req)
 		if err != nil {
-			return environmentFailure("verify check %s: %v", check.ID, err)
+			if !batchSuite || ctx.Err() != nil {
+				return environmentFailure("verify check %s: %v", check.ID, err)
+			}
+			res.Result = domain.VerificationInconclusive
 		}
 		brokenOnBase = append(brokenOnBase, res.BrokenOnBase...)
-		if check.Kind != domain.CheckMutation && check.Required && res.Result != domain.VerificationPass {
+		verdict, report := checkVerdict(check, res, declaredScope)
+		if res.ScopedTimeout != nil || check.Kind != domain.CheckMutation && check.Required && verdict != domain.VerificationPass {
 			probesPassed = false
 		}
-		var evidenceHash domain.Hash
-		for _, art := range res.Evidence {
-			if evidenceHash == "" {
-				evidenceHash = art.SHA256
-			}
-			if !seenArtifacts[art.SHA256] {
-				seenArtifacts[art.SHA256] = true
-				artifacts = append(artifacts, art)
-			}
-		}
-		if check.ID == domain.ScopedCheckID && !declaredScope && res.Result != domain.VerificationPass && !reportsRegression(check, res) {
-			// The scoped check is the verifier's own addition, not a declared acceptance
-			// check (SPEC §4.11, requirement 1): its evidence is uploaded above, and it is
-			// reported as a probe when it passes (for timing) or reports a regression,
-			// never for a non-regression failure.
+		evidenceHash := addEvidence(res)
+		if !report {
 			continue
 		}
 		probes = append(probes, kernel.ProbeEvidence{
 			DeliverySHA256:   payload.DeliverySHA256,
 			CheckID:          check.ID,
 			EvidenceSHA256:   evidenceHash,
-			Result:           res.Result,
+			Result:           verdict,
+			ScopedTimeout:    res.ScopedTimeout,
 			ReusedFrom:       res.ReusedFrom,
 			TestedCommit:     testedCommit,
+			Merge:            probeMerge,
+			TestedTree:       testedTree,
+			ReplayBasis:      replayBasis,
 			DurationMs:       res.DurationMs,
 			PackageDurations: res.PackageDurations,
 		})
 		if declaredScope && check.ID == domain.ScopedCheckID {
 			probes[len(probes)-1].ScopedBase = scopedBaseOID
 		}
+	}
+	if batchSuite {
+		a.traceBatchFailures(ctx, payload, testedCommit, worktreePath, root, run, checks, probes, addEvidence)
 	}
 
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: artifacts, Probes: probes, WorktreePath: worktreePath,
@@ -3095,46 +3185,43 @@ func brokenPackages(packages []string, limit int) []string {
 	return packages[:min(len(packages), limit)]
 }
 
-// checkoutMainContaining clones the repository of the brief into a scratch directory under root,
-// detached at the head of its base ref, or main, and returns the checkout's path and that head.
-// With MainHead it requires merged to be an ancestor of the head.
-func (a *agent) checkoutMainContaining(ctx context.Context, payload verifyBriefPayload, merged string, claims []domain.PathClaim, roots map[domain.ID]string, sharedTargets map[domain.ID]string, root string) (string, string, error) {
+// checkoutVerifyBranch checks out the target branch head in a scratch clone. For a retry,
+// it checks out merged if the head no longer contains it.
+func (a *agent) checkoutVerifyBranch(ctx context.Context, payload verifyBriefPayload, merged string, claims []domain.PathClaim, roots map[domain.ID]string, sharedTargets map[domain.ID]string, root string) (path, checked, head string, err error) {
 	repoID, repoRoot := payload.RepoID, roots[payload.RepoID]
 	if repoID == "" {
 		repoID, repoRoot = resolveRepo(roots, claims, nil)
 	}
 	if repoRoot == "" {
-		return "", "", fmt.Errorf("repository %q is not configured on node %s", repoID, a.cfg.NodeID)
+		return "", "", "", fmt.Errorf("repository %q is not configured on node %s", repoID, a.cfg.NodeID)
 	}
 	ref := cmp.Or(payload.BaseRef, "refs/heads/main")
-	checkPublished := ""
-	if payload.MainHead {
-		checkPublished = merged
-	}
-	oid, err := fetchSharedForVerify(ctx, repoID, repoRoot, sharedTargets, ref, checkPublished)
+	head, err = fetchSharedForVerify(ctx, repoID, repoRoot, sharedTargets, ref, "")
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	if oid == "" {
+	if head == "" {
 		out, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 		if err != nil {
-			return "", "", fmt.Errorf("resolve %s: %w", ref, err)
+			return "", "", "", fmt.Errorf("resolve %s: %w", ref, err)
 		}
-		oid = strings.TrimSpace(out)
-		if payload.MainHead {
-			if !domain.ValidOID(merged) {
-				return "", "", errors.New("the merged commit is unknown")
+		head = strings.TrimSpace(out)
+	}
+	checked = head
+	if merged != "" {
+		if _, err := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", merged, head); err != nil {
+			exit, ok := errors.AsType[*exec.ExitError](err)
+			if !ok || exit.ExitCode() != 1 {
+				return "", "", "", fmt.Errorf("check whether %s contains merge %s: %w", head, merged, err)
 			}
-			if _, err := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", merged, oid); err != nil {
-				return "", "", fmt.Errorf("merged commit %s is not an ancestor of %s", merged, oid)
-			}
+			checked = merged
 		}
 	}
-	path := filepath.Join(root, "main")
-	if err := checkoutPublished(ctx, repoRoot, path, oid); err != nil {
-		return "", "", err
+	path = filepath.Join(root, "main")
+	if err := checkoutPublished(ctx, repoRoot, path, checked); err != nil {
+		return "", "", "", err
 	}
-	return path, oid, nil
+	return path, checked, head, nil
 }
 
 // fetchSharedForVerify fetches a repository's shared Git branch (when sharedTargets names one)
@@ -3195,7 +3282,7 @@ type mergeBatchInput struct {
 	PublishTo      string      `json:"publish_to"`
 }
 
-func (a *agent) executeMergeRun(ctx context.Context, run domain.Run, brief string) kernel.RunReceipt {
+func (a *agent) executeMergeRun(ctx context.Context, run domain.Run, brief, mark string) kernel.RunReceipt {
 	if a.mergeRunner == nil {
 		return environmentFailure("merge runner is not configured")
 	}
@@ -3218,17 +3305,20 @@ func (a *agent) executeMergeRun(ctx context.Context, run domain.Run, brief strin
 		}
 	}
 	for _, batch := range batches {
-		if receipt := a.executeMergeBatch(ctx, run, batch, roots[batch.RepoID]); receipt.Outcome != domain.RunSucceeded {
+		if receipt := a.executeMergeBatch(ctx, run, batch, roots[batch.RepoID], mark); len(batches) == 1 || receipt.Outcome != domain.RunSucceeded {
 			return receipt
 		}
 	}
 	return kernel.RunReceipt{Outcome: domain.RunSucceeded}
 }
 
-func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload mergeBatchInput, repoRoot string) kernel.RunReceipt {
+func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload mergeBatchInput, repoRoot, mark string) kernel.RunReceipt {
 	batch := payload.Batch
+	if len(batch.Candidates) > 1 {
+		return a.executeHeldMergeBatch(ctx, run, payload, repoRoot, mark)
+	}
 	if len(batch.Candidates) != 1 {
-		return environmentFailure("merge brief requires one candidate, got %d", len(batch.Candidates))
+		return environmentFailure("merge brief is empty")
 	}
 	if payload.DeliverySHA256 != "" {
 		if payload.PublishTo != "" && batch.TargetRef == "" {
@@ -3257,16 +3347,26 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 
 	candidate := batch.Candidates[0]
 	candidate.TargetRef = batch.TargetRef
+	baseReq := plugin.VerifyRequest{
+		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: candidate.DossierID, IntentRev: run.IntentRev,
+		DeliverySHA256: payload.DeliverySHA256,
+	}
 	ctx = context.WithValue(ctx, combinedCacheKey{}, combinedCache{
 		has: func(ctx context.Context, repoRoot, ref string, check domain.Check) bool {
 			return plugin.HasPlainPass(ctx, a.cfg.CASRoot, repoRoot, ref, check)
 		},
+		env: func(check domain.Check) []string {
+			req := baseReq
+			req.Check = check
+			req.Env = a.cpuEnv()
+			return plugin.VerifyEnv(req)
+		},
 		record: func(ctx context.Context, dir string, check domain.Check, result plugin.RunCommandResult) {
-			plugin.RecordPass(ctx, a.cfg.CASRoot, plugin.VerifyRequest{
-				RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: candidate.DossierID, IntentRev: run.IntentRev,
-				DeliverySHA256: payload.DeliverySHA256, Worktree: dir, Check: check,
-				ReuseScoped: check.ID == domain.ScopedCheckID,
-			}, result)
+			req := baseReq
+			req.Worktree = dir
+			req.Check = check
+			req.ReuseScoped = check.ID == domain.ScopedCheckID
+			plugin.RecordPass(ctx, a.cfg.CASRoot, req, result)
 		},
 	})
 	res, execErr := a.mergeRunner.Execute(ctx, repoRoot, run.ID, run.LeaseEpoch, batch.RepoID, candidate)
@@ -3655,19 +3755,14 @@ func (a *agent) untrackLease(id domain.ID) {
 	delete(a.lastEvent, id)
 	delete(a.sessionID, id)
 	delete(a.runtimeOf, id)
-	delete(a.settledRuns, id)
 	a.mu.Unlock()
 }
 
-// settleRun ends the memory charge of a starting run. The model's first answer proves that its
-// CLI is loaded, so every later memory reading shows its use.
+// settleRun ends the startup charge when process memory cannot be measured.
 func (a *agent) settleRun(id domain.ID) {
 	a.mu.Lock()
-	if _, active := a.activeLeases[id]; active && !a.settledRuns[id] {
-		if a.settledRuns == nil {
-			a.settledRuns = make(map[domain.ID]bool)
-		}
-		a.settledRuns[id] = true
+	if run := a.runMemory[id]; run != nil && !run.settled {
+		run.settled = true
 		a.wakePoll()
 	}
 	a.mu.Unlock()
@@ -4169,6 +4264,9 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	}()
 
 	var wg sync.WaitGroup
+	if a.cfg.HostL3 == nil {
+		wg.Go(func() { runPeriodic(runCtx, memorySampleInterval, a.sampleRunMemory) })
+	}
 	firstHeartbeat := make(chan struct{})
 	wg.Go(func() { a.runHeartbeatConfig(runCtx) })
 	wg.Go(func() { a.runRootReports(claimCtx) })
@@ -4276,9 +4374,17 @@ func (a *agent) readMachine() Machine {
 // until a newer sample can account for those processes in system memory.
 func (a *agent) capacity() (RunCapacity, *domain.NodeCapacity) {
 	a.mu.Lock()
-	starts := a.inFlightWorkers - len(a.settledRuns)
+	starts := a.startingRunsLocked()
 	a.mu.Unlock()
+
 	machine := a.readMachine()
+	if machine.runMemory != nil {
+		// Read host memory after refreshing process use so the host reading
+		// accounts for allocations already reflected in the process sample.
+		a.readRunMemory(machine.runMemory)
+		machine = a.readMachine()
+	}
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.machine, a.machineRead, a.machineStarts = machine, true, starts
@@ -4286,40 +4392,74 @@ func (a *agent) capacity() (RunCapacity, *domain.NodeCapacity) {
 }
 
 func (a *agent) capacityLocked() (RunCapacity, *domain.NodeCapacity) {
-	machine := a.machine
-	c := CheckRunCapacity(RunCapacityInput{
-		Configured: a.concurrency, Active: a.inFlightWorkers, Starting: max(0, a.machineStarts, a.inFlightWorkers-len(a.settledRuns)),
-		Machine: machine, PoolUnavailable: a.poolUnavailableLocked(), HostingL3: a.cfg.HostL3 != nil,
-	})
-	if len(a.specs) > 0 && len(a.runtimes) == 0 && c.Allowed {
-		c = RunCapacity{Reason: "waiting for runtime qualification"}
-	}
-	verifiers := max(0, effectiveVerifierLimit(a.verifierConfigured, machine.UsableCores())-a.activeVerifiers)
 	if !a.machineRead {
-		c = RunCapacity{Reason: "waiting for machine capacity"}
-		verifiers = 0
+		c := RunCapacity{Reason: "waiting for machine capacity"}
+		return c, &domain.NodeCapacity{Active: a.inFlightWorkers, Reason: c.Reason,
+			Checking: a.uncheckedRuntimesLocked(), Verifying: a.activeVerifiers}
 	}
-	return c, &domain.NodeCapacity{Active: a.inFlightWorkers, More: c.More, Reason: c.Reason, Checking: a.uncheckedRuntimesLocked(),
-		Verifying: a.activeVerifiers, Verifiers: verifiers}
+	machine := a.machine
+	expected, reserved, memory := a.memoryCapacity(machine)
+	starting := 0
+	if expected == nil && machine.MemoryTotal > 0 {
+		starting = max(a.machineStarts, a.startingRunsLocked())
+	}
+	input := RunCapacityInput{
+		Configured: a.concurrency, Active: a.inFlightWorkers, Starting: starting,
+		Machine: machine, PoolUnavailable: a.poolUnavailableLocked(), HostingL3: a.cfg.HostL3 != nil,
+		ExpectedMemory: expected[domain.RunWorker], UnallocatedMemory: reserved, AllowFirstRun: len(a.runMemory) == 0,
+	}
+	c := CheckRunCapacity(input)
+	input.ExpectedMemory = expected[domain.RunReviewer]
+	review := CheckRunCapacity(input)
+	if len(a.specs) > 0 && len(a.runtimes) == 0 && (c.Allowed || review.Allowed) {
+		c = RunCapacity{Reason: "waiting for runtime qualification"}
+		review = c
+	}
+	verifierLimit := effectiveVerifierLimit(a.verifierConfigured, machine.UsableCores())
+	verifiers := max(0, verifierLimit-a.activeVerifiers)
+	if expected != nil {
+		verifiers = CheckRunCapacity(RunCapacityInput{
+			Configured: verifierLimit, Active: a.activeVerifiers, Machine: machine,
+			ExpectedMemory: expected[domain.RunVerifier], UnallocatedMemory: reserved, AllowFirstRun: input.AllowFirstRun,
+		}).More
+	}
+	room := &domain.NodeCapacity{Active: a.inFlightWorkers, More: c.More, Reason: c.Reason, Memory: memory,
+		Checking: a.uncheckedRuntimesLocked(), Verifying: a.activeVerifiers, Verifiers: verifiers}
+	if review.More != c.More {
+		room.ReviewMore = new(review.More)
+	}
+	return c, room
 }
 
 // Count the grant before the next pull, including while the goroutine is starting.
-func (a *agent) countRun(role domain.RunRole) func() {
+func (a *agent) countRun(run domain.Run) func() {
+	if run.Role == domain.RunMerge {
+		return a.wakePoll
+	}
 	count := &a.inFlightWorkers
-	if role == domain.RunVerifier {
+	if run.Role == domain.RunVerifier {
 		count = &a.activeVerifiers
 	}
-	if role != domain.RunMerge {
-		a.mu.Lock()
-		*count++
-		a.mu.Unlock()
+	memory := &runMemory{role: memoryRole(run.Role)}
+	a.mu.Lock()
+	if a.runMemory == nil {
+		a.runMemory = make(map[domain.ID]*runMemory)
 	}
+	a.runMemory[run.ID] = memory
+	*count++
+	a.mu.Unlock()
 	return func() {
-		if role != domain.RunMerge {
-			a.mu.Lock()
-			*count--
-			a.mu.Unlock()
+		a.mu.Lock()
+		*count--
+		delete(a.runMemory, run.ID)
+		if memory.peak > 0 {
+			if a.memoryHistory == nil {
+				a.memoryHistory = make(map[domain.RunRole][]memoryPeak)
+			}
+			peaks := append(a.memoryHistory[memory.role], memoryPeak{at: a.now(), bytes: memory.peak})
+			a.memoryHistory[memory.role] = peaks[max(0, len(peaks)-memoryHistorySize):]
 		}
+		a.mu.Unlock()
 		a.wakePoll()
 	}
 }
@@ -4335,11 +4475,13 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGrou
 	a.reapOnce.Do(a.reapLeftovers)
 	backoff := time.Second
 	for claimCtx.Err() == nil {
-		_, room := a.capacity()
 		// A drain waits for the answer: L0 may have granted the lease already.
-		pull, err := a.pullLease(runCtx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: a.instance, Capacity: room})
-		if err == nil && pull.Leased && pull.Run != nil && (runCtx.Err() == nil || context.Cause(runCtx) == ErrInterrupted) {
-			done := a.countRun(pull.Run.Role)
+		_, pull, done, err := a.claimRun(runCtx, a.instance, nil)
+		if err == nil && done != nil {
+			if runCtx.Err() != nil && context.Cause(runCtx) != ErrInterrupted {
+				done()
+				return
+			}
 			runs.Go(func() {
 				defer done()
 				_ = a.runClaimedLease(runCtx, pull)
@@ -4356,6 +4498,25 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGrou
 			backoff = min(2*backoff, dispatch.HeartbeatInterval)
 		}
 	}
+}
+
+// claimRun counts a held batch as one verifier before advertising capacity again.
+func (a *agent) claimRun(ctx context.Context, instance string, target *dispatch.AcceptanceTarget) (RunCapacity, kernel.PullLeaseResult, func(), error) {
+	a.checkAdmission.Lock()
+	defer a.checkAdmission.Unlock()
+	capacity, room := a.capacity()
+	pull, err := a.pullLease(ctx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: instance, Target: target, Capacity: room})
+	if err != nil || !pull.Leased || pull.Run == nil {
+		return capacity, pull, nil, err
+	}
+	run := *pull.Run
+	if run.Role == domain.RunMerge {
+		var batch mergeBatchInput
+		if json.Unmarshal([]byte(pull.Brief), &batch) == nil && len(batch.Candidates) > 1 {
+			run.Role = domain.RunVerifier
+		}
+	}
+	return capacity, pull, a.countRun(run), nil
 }
 
 // pullLease asks L0 for a lease. An answer it cannot read is logged once per cause and reported on
@@ -4471,7 +4632,8 @@ func (a *agent) closeRuntimes() {
 func (a *agent) cpuEnv() map[string]string {
 	cores := a.readMachine().UsableCores()
 	a.mu.Lock()
-	active := max(1, max(a.inFlightWorkers+a.activeVerifiers, len(a.activeLeases)))
+	// Batch peers have leases for their receipts but do not run commands.
+	active := max(1, a.inFlightWorkers+a.activeVerifiers, len(a.activeRuntimes))
 	a.mu.Unlock()
 	env := map[string]string{}
 	plugin.CapCPU(env, cores, active)

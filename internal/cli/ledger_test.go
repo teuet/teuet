@@ -6,11 +6,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
@@ -214,5 +216,54 @@ func TestLedgerBackupRetentionKeepsNewestN(t *testing.T) {
 	}
 	if len(entries) != 2*keep {
 		t.Fatalf("directory has %d entries, want %d (snapshot+manifest per kept backup)", len(entries), 2*keep)
+	}
+}
+
+func TestLedgerBackupListsOnlyNewCASDigests(t *testing.T) {
+	ctx := t.Context()
+	home, dest := newTestLedgerHome(t), t.TempDir()
+	db, err := store.OpenSQLite(ctx, filepath.Join(home, ledgerName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	insert := func(payload string) string {
+		t.Helper()
+		hash := domain.SHA256Hex([]byte(payload))
+		artifact := domain.Artifact{SHA256: hash, Type: domain.ArtifactOther, SchemaVer: 1,
+			CASRef: string(hash), Size: int64(len(payload)), SecretScan: domain.ScanClean}
+		event := domain.AuditRow{EventID: domain.ID(hash), Kind: domain.EventArtifactRecorded,
+			EntityKind: domain.EntityArtifact, EntityID: domain.ID(hash), Actor: testActor, At: testTime}
+		if err := db.Update(ctx, func(tx store.Tx) error { return tx.InsertArtifact(ctx, artifact, event) }); err != nil {
+			t.Fatal(err)
+		}
+		return string(hash)
+	}
+
+	var previous backupResult
+	for i, payload := range []string{"first artifact", "", "later artifact", ""} {
+		var want []string
+		if payload != "" {
+			want = append(want, insert(payload))
+		}
+		backup, err := runLedgerBackup(ctx, home, dest, 1, stubClock{at: testTime.Add(time.Duration(i) * time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifest, err := readManifest(backup.ManifestFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(manifest.CASObjects, want) {
+			t.Fatalf("backup %d digests = %v, want %v", i+1, manifest.CASObjects, want)
+		}
+		previous = backup
+	}
+	if err := os.Remove(previous.SnapshotFile); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runLedgerBackup(ctx, home, dest, 1, stubClock{at: testTime.Add(4 * time.Hour)}); err == nil ||
+		!strings.Contains(err.Error(), previous.SnapshotFile) {
+		t.Fatalf("backup with missing previous snapshot: %v", err)
 	}
 }

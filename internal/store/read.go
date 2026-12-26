@@ -169,7 +169,7 @@ func (r *ledgerReader) FormerHandles(ctx context.Context) ([]domain.FormerHandle
 }
 
 // The weight was removed: every row is written as standard, and an older light one reads the same.
-const dossierFields = `kr_id, owner, rev, intent_rev, intent_goal, intent_title, acceptance_json, intent_sha256,
+const dossierFields = `kr_id, owner, rev, intent_rev, intent_goal, intent_title, acceptance_json, intent_sha256, intent_design_first,
 	weight, complexity_tier, task_type, tags_json, repo_targets_json, state, waiting_on, attempts_json, rework_count,
 	policy_pack_ver, tokens_cap, cost_cap, wall_cap, min_model_tier, required_capabilities_json,
 	park_kind, park_text, reactivate_when,
@@ -180,13 +180,14 @@ const dossierColumns = "id, " + dossierFields + ", last_event_at"
 
 func scanDossier(row scanner) (domain.Dossier, error) {
 	var d domain.Dossier
+	var designFirst sql.NullBool
 	var park domain.ParkReason
 	var deliveryHash *domain.Hash
 	var deliveryRev *domain.Revision
 	var delivered *time.Time
 
 	err := row.Scan(&d.ID, &d.KRID, &d.Owner, &d.Rev, &d.Intent.Rev, &d.Intent.Goal, &d.Intent.Title,
-		jsonColumn{value: &d.Intent.Acceptance}, &d.Intent.SHA256, new(string), &d.ComplexityTier,
+		jsonColumn{value: &d.Intent.Acceptance}, &d.Intent.SHA256, &designFirst, new(string), &d.ComplexityTier,
 		textColumn(&d.TaskType), jsonColumn{value: &d.Tags},
 		jsonColumn{value: &d.RepoTargets}, &d.State, &d.WaitingOn, jsonColumn{value: &d.Attempts}, &d.ReworkCount,
 		&d.PolicyPackVer, &d.Budget.TokensCap, &d.Budget.CostCap, &d.Budget.WallCap,
@@ -198,6 +199,17 @@ func scanDossier(row scanner) (domain.Dossier, error) {
 		timestampColumn{&d.LastEventAt}, jsonColumn{value: &d.DependsOn}, jsonColumn{value: &d.MergeAfter})
 	if err != nil {
 		return d, err
+	}
+	d.Intent.DesignFirst = designFirst.Bool
+	if !designFirst.Valid {
+		// Older rows lost the flag but kept the hash of the original intent.
+		draft := d.Intent.IntentDraft
+		draft.DesignFirst = true
+		hash, err := draft.ContentHash()
+		if err != nil {
+			return d, err
+		}
+		d.Intent.DesignFirst = hash == d.Intent.SHA256
 	}
 	if len(d.Tags) == 0 {
 		d.Tags = nil
@@ -300,11 +312,11 @@ func (r *ledgerReader) AllArtifactLinks(ctx context.Context) ([]domain.ArtifactL
 	return readList(ctx, r.tx, scanArtifactLink, "SELECT "+artifactLinkColumns+" FROM artifact_links ORDER BY id")
 }
 
-const probeColumns = "id, dossier_id, intent_rev, delivery_sha256, check_id, run_id, evidence_sha256, result, recorded_at, duration_ms, package_durations_json"
+const probeColumns = "id, dossier_id, intent_rev, delivery_sha256, check_id, run_id, evidence_sha256, result, recorded_at, duration_ms, package_durations_json, scoped_timeout_json"
 
 func scanProbe(row scanner) (domain.ProbeResult, error) {
 	var d domain.ProbeResult
-	err := row.Scan(&d.ID, &d.DossierID, &d.IntentRev, &d.DeliverySHA256, &d.CheckID, &d.RunID, &d.EvidenceSHA256, &d.Result, timestampColumn{&d.RecordedAt}, &d.DurationMs, jsonColumn{value: &d.PackageDurations, nullable: true})
+	err := row.Scan(&d.ID, &d.DossierID, &d.IntentRev, &d.DeliverySHA256, &d.CheckID, &d.RunID, &d.EvidenceSHA256, &d.Result, timestampColumn{&d.RecordedAt}, &d.DurationMs, jsonColumn{value: &d.PackageDurations, nullable: true}, jsonColumn{value: &d.ScopedTimeout, nullable: true})
 	return d, err
 }
 

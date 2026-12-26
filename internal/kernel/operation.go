@@ -80,7 +80,7 @@ func (c command) releaseOperationHold(d domain.Dossier) (bool, error) {
 		}
 		se := domain.SideEffect{OpID: d.OperationID(), DossierID: d.ID, IntentRev: d.Intent.Rev, Action: domain.ActionDeploy,
 			Target: d.Operation(), HeldPredicate: row.Detail.Decision.Disposition.HeldPredicate, UpdatedAt: row.At}
-		_, over, err := c.defectHoldOver(d, se)
+		_, over, _, err := c.defectHoldOver(d, se)
 		if err != nil || !over {
 			return false, err
 		}

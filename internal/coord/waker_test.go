@@ -134,7 +134,7 @@ func (h *harness) close(shard string, at time.Time) CloseWindowResult {
 	var result CloseWindowResult
 	h.do(func(tx *ledgerTx) error {
 		var err error
-		result, err = h.w.CloseWindow(h.ctx(), tx, h.objects, shard, at)
+		result, err = h.w.CloseWindow(h.ctx(), tx, h.objects, shard, at, nil)
 		return err
 	})
 	return result
@@ -1186,6 +1186,9 @@ func TestCloseWindowAcrossShards(t *testing.T) {
 	if closed.Packs[0].ShardKey != "KR:kr-a" || closed.Packs[1].ShardKey != "KR:kr-b" {
 		t.Fatalf("pack order = %s %s", closed.Packs[0].ShardKey, closed.Packs[1].ShardKey)
 	}
+	if closed.Packs[0].ThroughCursor != 3 || closed.Packs[1].ThroughCursor != 6 {
+		t.Fatalf("through cursors = %d %d, want 3 and 6", closed.Packs[0].ThroughCursor, closed.Packs[1].ThroughCursor)
+	}
 	if len(ready.triggers("KR:kr-c", true)) != 1 {
 		t.Fatal("young shard was closed")
 	}
@@ -1310,7 +1313,7 @@ func TestInvalidWakeAndDecision(t *testing.T) {
 		t.Fatalf("finished run err = %v", err)
 	}
 	err = h.db.transact(h.ctx(), func(tx *ledgerTx) error {
-		_, err := h.w.CloseWindow(canceled, tx, nil, "KR:kr-1", epoch)
+		_, err := h.w.CloseWindow(canceled, tx, nil, "KR:kr-1", epoch, nil)
 		return err
 	})
 	if !errors.Is(err, context.Canceled) {

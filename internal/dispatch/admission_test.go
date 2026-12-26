@@ -28,7 +28,7 @@ func TestBudgetFactsUseMeasuredMedianAndReplaceReservation(t *testing.T) {
 		})
 	}
 	facts := NewBudgetFacts([]domain.Dossier{d}, runs[:9], now, "")
-	if got := facts.reservation(d, domain.RunWorker, domain.TierHigh); got != 0.25 {
+	if got := facts.Dossier(d).reservation(domain.RunWorker, domain.TierHigh); got != 0.25 {
 		t.Fatalf("nine measured costs: reservation %g, want the high-tier default", got)
 	}
 	runs = append(runs,
@@ -37,7 +37,7 @@ func TestBudgetFactsUseMeasuredMedianAndReplaceReservation(t *testing.T) {
 		domain.Run{DossierID: &d.ID, Role: domain.RunWorker, ShadowProposalID: new(domain.ID("shadow")), ReservedCost: 1, QueuedAt: now}.Classified(),
 	)
 	facts = NewBudgetFacts([]domain.Dossier{d}, runs, now, "replace")
-	if got := facts.reservation(d, domain.RunWorker, domain.TierHigh); got != 4 {
+	if got := facts.Dossier(d).reservation(domain.RunWorker, domain.TierHigh); got != 4 {
 		t.Fatalf("ten measured costs: reservation %g, want the $2 median scaled to the high tier", got)
 	}
 	if got := facts.TeamSpend(); got != 2 {

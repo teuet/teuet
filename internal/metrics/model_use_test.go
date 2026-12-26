@@ -82,6 +82,7 @@ func TestModelUse(t *testing.T) {
 	//    Total claude tokens = 160k + 40k = 200k => opus share = 0.80, sonnet reviewer share = 0.20.
 	// 3. codex / gpt-5@low / worker:
 	//    - 4 runs, only 3 with usage (75% < 80%) => Tokens and RuntimeTokenShare unavailable with K7 reason.
+	//    - 2 runs on the confirmed item, only 1 with usage.
 	// 4. Verifier and merge runs (must be excluded).
 	// 5. Run outside window (must be excluded from window runs).
 	runs := []domain.Run{
@@ -94,7 +95,7 @@ func TestModelUse(t *testing.T) {
 		mkRun("r7", &d2, "codex", "gpt-5", "low", domain.RunWorker, succeeded, t2, i64(10_000), f64(0.1)),
 		mkRun("r8", &dOpen, "codex", "gpt-5", "low", domain.RunWorker, succeeded, t2, i64(10_000), f64(0.1)),
 		mkRun("r9", &dOpen, "codex", "gpt-5", "low", domain.RunWorker, succeeded, t2, i64(10_000), f64(0.1)),
-		mkRun("r10", &dOpen, "codex", "gpt-5", "low", domain.RunWorker, failed, t2, nil, nil),
+		mkRun("r10", &d2, "codex", "gpt-5", "low", domain.RunWorker, failed, t2, nil, nil),
 		mkRun("rv", &d1, "local", "", "", domain.RunVerifier, succeeded, t2, i64(999_999), f64(9.9)),
 		mkRun("rm", &d1, "local", "", "", domain.RunMerge, succeeded, t2, i64(999_999), f64(9.9)),
 		mkRun("rold", &dOpen, "claude", "opus", "high", domain.RunWorker, succeeded, old, i64(500_000), f64(5.0)),
@@ -188,6 +189,15 @@ func TestModelUse(t *testing.T) {
 	if r2.RuntimeTokenShare.Value != nil || r2.RuntimeTokenShare.Unavailable == "" {
 		t.Errorf("row 2 runtime share = %+v, want unavailable with reason", r2.RuntimeTokenShare)
 	}
+	t.Run("cost requires confirmed usage coverage", func(t *testing.T) {
+		reason := r2.TokensPerConfirmed.Unavailable
+		if r2.TokensPerConfirmed.Value != nil || !strings.Contains(reason, "1 of 2") {
+			t.Fatalf("tokens per confirmed item = %+v, want unavailable citing 1 of 2 runs", r2.TokensPerConfirmed)
+		}
+		if r2.CostPerConfirmed.Value != nil || r2.CostPerConfirmed.Unavailable != reason {
+			t.Errorf("cost per confirmed item = %+v, want unavailable citing %q", r2.CostPerConfirmed, reason)
+		}
+	})
 }
 
 func assertNear(t *testing.T, label string, r domain.Reading[float64], want float64) {

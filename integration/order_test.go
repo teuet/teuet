@@ -8,7 +8,6 @@ import (
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
-	"github.com/teuet/teuet/internal/testutil"
 )
 
 // restart closes the ledger and starts another L0 on the same file.
@@ -34,11 +33,12 @@ func (f *fleet) pullItem(node domain.ID, role domain.RunRole, d domain.Dossier) 
 	return res.Run
 }
 
-func (f *fleet) order(d, after domain.Dossier, atMerge bool) {
+func (f *fleet) order(d, after domain.Dossier, atMerge bool) domain.OrderResult {
 	f.t.Helper()
-	_, err := f.l0.SetDependencies(f.ctx(), owner, d.ID, f.dossier(d.ID).Rev,
+	result, err := f.l0.SetDependencies(f.ctx(), owner, d.ID, f.dossier(d.ID).Rev,
 		domain.Order{After: []domain.ID{after.ID}, AtMerge: atMerge, Setting: domain.Setting{Reason: "shared files"}})
 	check(f.t, err)
+	return result
 }
 
 func (f *fleet) waitOf(d domain.Dossier) domain.DossierWait {
@@ -64,7 +64,8 @@ func TestOrderHoldsStartAndMergeAcrossRestart(t *testing.T) {
 	node := f.registerNode("node-alice", []domain.ID{repo.ID}).ID
 	f.reportProbe(node, "pool-alice", 8, true, "", nil)
 	targets := []domain.RepoTarget{{RepoID: repo.ID}}
-	first := f.openDossier("Agree on the format", nil, []domain.RepoTarget{}, nil)
+	checks := []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Spec: "true", Required: true}}
+	first := f.openDossier("Agree on the format", checks, targets, nil)
 	start := f.openDossier("Use the format", nil, targets, nil)
 	merged := f.openDossier("Document the format", []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Spec: "true", Required: true}}, targets, nil)
 	f.order(start, first, false)
@@ -92,16 +93,51 @@ func TestOrderHoldsStartAndMergeAcrossRestart(t *testing.T) {
 		t.Fatalf("the ordered merge started: %+v", held)
 	}
 
-	artifacts, files := testutil.Bundle(t, "the format")
-	f.receipt(node, *worker, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: artifacts, BundleFiles: files, DeliverySHA256: &artifacts[0].SHA256})
-	f.approveReview(node, *f.pullItem(node, domain.RunReviewer, first), artifacts[0].SHA256, nil)
-	_, err := f.l0.RecordVerdict(f.ctx(), owner, approval(f.dossier(first.ID), "accept-format"))
+	format := fixtureArtifact(domain.ArtifactCommit, "the format")
+	f.succeed(node, *worker, []domain.Artifact{format}, &format.SHA256, nil, 0)
+	f.approveReview(node, *f.pullItem(node, domain.RunReviewer, first), format.SHA256, nil)
+	f.passRequiredChecks(node, f.dossier(first.ID))
+	firstMerge := f.pullOnlyRole(node, domain.RunMerge)
+	oid := strings.Repeat("a", 40)
+	f.commitMerge(node, firstMerge, first, "refs/heads/main", oid)
+	f.receipt(node, *firstMerge.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded})
+	equal(t, "merge order cleared on landing", f.waitOf(merged).WaitingOn == domain.WaitDeps, false)
+	equal(t, "start order cleared on landing", f.waitOf(start).WaitingOn == domain.WaitDeps, false)
+	v := f.pullOnlyRole(node, domain.RunVerifier)
+	f.recordProbe(node, *v.Run, format.SHA256, "probe", domain.VerificationPass, "post-merge")
+	equal(t, "first confirmed", f.dossier(first.ID).State, domain.DossierConfirmed)
+
+	// This merge was ready when the order was met. Reopening must hold it again.
+	first, err := f.l0.ReopenDossier(f.ctx(), owner, kernel.ReopenRequest{
+		DossierID: first.ID, Reason: "format needs repair", Evidence: []string{"format.go:1"},
+	})
 	check(t, err)
-	equal(t, "first landed", f.dossier(first.ID).State, domain.DossierConfirmed)
-	f.sweep()
-	if f.pullItem(node, domain.RunMerge, merged) == nil || f.pullItem(node, domain.RunWorker, start) == nil {
-		t.Fatal("an item still waits after the first one landed")
-	}
+	lateStart := f.openDossier("Use the format in another report", nil, targets, nil)
+	startOrder := f.order(lateStart, first, false)
+	equal(t, "start order reports release", startOrder.Released[first.ID], "already released")
+	equal(t, "new start order is met", f.waitOf(lateStart).WaitingOn == domain.WaitDeps, false)
+	equal(t, "existing merge order holds again", f.waitOf(merged).WaitingOn, domain.WaitDeps)
+	mergeOrder := f.order(merged, first, true)
+	equal(t, "new merge order holds", len(mergeOrder.Released), 0)
+	f.restart()
+	wait = f.waitOf(merged)
+	equal(t, "merge waits again", wait.WaitingOn, domain.WaitDeps)
+	equal(t, "merge names the reopened item", wait.Detail.Ref, first.ID)
+
+	repairWorker := f.pullItem(node, domain.RunWorker, first)
+	repair := fixtureArtifact(domain.ArtifactCommit, "the corrected format")
+	f.succeed(node, *repairWorker, []domain.Artifact{repair}, &repair.SHA256, nil, 0)
+	f.approveReview(node, *f.pullItem(node, domain.RunReviewer, first), repair.SHA256, nil)
+	f.passRequiredChecks(node, f.dossier(first.ID))
+	wait = f.waitOf(merged)
+	equal(t, "new delivery still holds the merge", wait.WaitingOn, domain.WaitDeps)
+	repairMerge := f.pullOnlyRole(node, domain.RunMerge)
+	equal(t, "reopened item merges first", *repairMerge.Run.DossierID, first.ID)
+	f.commitMerge(node, repairMerge, first, "refs/heads/main", strings.Repeat("b", 40))
+	equal(t, "merge order clears on the new landing", f.waitOf(merged).WaitingOn == domain.WaitDeps, false)
+	equal(t, "current round still awaits confirmation", f.dossier(first.ID).State, domain.DossierDelivered)
+	landedOrder := f.order(merged, first, true)
+	equal(t, "merge order reports the current landing", landedOrder.Released[first.ID], "current delivery already merged")
 	for _, d := range []domain.Dossier{start, merged} {
 		equal(t, "goal revision", f.dossier(d.ID).Intent.Rev, d.Intent.Rev)
 	}
