@@ -792,7 +792,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 		// An ordinary node with neither a superseded instance nor an open alert never pays for
 		// this check.
 		if _, err := write(ctx, s, actor, func(c command) (struct{}, error) {
-			return struct{}{}, c.resolveNodeDuplicateAlert(req.NodeID)
+			return struct{}{}, c.resolveOperationalAlert(domain.AlertNodeDuplicate, "node_duplicate:"+string(req.NodeID), "single_instance")
 		}); err != nil {
 			return HeartbeatResult{}, err
 		}
@@ -958,12 +958,17 @@ func (c command) recordHostedL3Report(req HeartbeatRequest, node domain.NodeHear
 		prior = domain.HostedL3Heartbeat{}
 	}
 	hb, failed := applyHostedL3Report(prior, req.NodeID, report, later(c.at, prior.LastSeenAt))
+	key := "hosted_l3_failed:" + string(report.MemberID)
 	if failed {
-		_, err := c.upsertOperationalAlert(domain.AlertHostedL3Failed, "hosted_l3_failed:"+string(report.MemberID),
+		_, err := c.upsertOperationalAlert(domain.AlertHostedL3Failed, key,
 			report.MemberID, domain.InboxP0,
 			fmt.Sprintf("teuet could not restart %s's hosted L3 on node %s after %d consecutive attempts", report.MemberID, req.NodeID, hb.RestartCount),
 			nil, nil)
 		if err != nil {
+			return err
+		}
+	} else if !report.Exited && hb.Unavailable == "" {
+		if err := c.resolveOperationalAlert(domain.AlertHostedL3Failed, key, "condition_cleared"); err != nil {
 			return err
 		}
 	}
@@ -987,7 +992,7 @@ func (s *service) LiveMessages(ctx context.Context, actor domain.Principal, req 
 	}
 	if len(req.Ack) > 0 {
 		if _, err := write(ctx, s, actor, func(c command) (struct{}, error) {
-			return struct{}{}, c.tx.MarkLiveMessagesDelivered(ctx, req.Ack, c.at)
+			return struct{}{}, c.ackLiveMessages(req.NodeID, req.Ack)
 		}); err != nil {
 			return LiveMessagesResult{}, err
 		}
@@ -997,7 +1002,8 @@ func (s *service) LiveMessages(ctx context.Context, actor domain.Principal, req 
 	}
 	result := LiveMessagesResult{Messages: map[domain.ID][]domain.Steer{}}
 	if err := s.db.View(ctx, func(r store.Reader) error {
-		dossierOf := map[domain.ID]domain.ID{}
+		at := s.clock.Now()
+		workers := map[domain.ID]domain.Run{}
 		for _, runID := range req.RunIDs {
 			run, err := r.Run(ctx, runID)
 			switch {
@@ -1005,18 +1011,19 @@ func (s *service) LiveMessages(ctx context.Context, actor domain.Principal, req 
 				continue
 			case err != nil:
 				return err
-			case run.EndedAt != nil:
-				if run.NodeID == req.NodeID {
-					result.EndedRunIDs = append(result.EndedRunIDs, runID)
-				}
+			case run.NodeID == "" || run.NodeID != req.NodeID:
 				continue
-			case run.DossierID == nil:
+			case run.EndedAt != nil:
+				result.EndedRunIDs = append(result.EndedRunIDs, runID)
+				continue
+			case run.DossierID == nil || run.Role != domain.RunWorker || leaseExpired(run, at):
 				continue
 			}
-			dossierOf[runID] = *run.DossierID
+			workers[runID] = run
 		}
 		pendingByDossier := map[domain.ID][]domain.Steer{}
-		for runID, dossierID := range dossierOf {
+		for runID, run := range workers {
+			dossierID := *run.DossierID
 			pending, ok := pendingByDossier[dossierID]
 			if !ok {
 				var err error
@@ -1027,7 +1034,7 @@ func (s *service) LiveMessages(ctx context.Context, actor domain.Principal, req 
 				pendingByDossier[dossierID] = pending
 			}
 			for _, msg := range pending {
-				if msg.TargetRunID != nil && *msg.TargetRunID == runID {
+				if liveMessageForWorker(msg, run) {
 					result.Messages[runID] = append(result.Messages[runID], msg)
 				}
 			}
@@ -1037,6 +1044,38 @@ func (s *service) LiveMessages(ctx context.Context, actor domain.Principal, req 
 		return LiveMessagesResult{}, err
 	}
 	return result, nil
+}
+
+func liveMessageForWorker(msg domain.Steer, run domain.Run) bool {
+	return msg.TargetRunID != nil && *msg.TargetRunID == run.ID &&
+		run.Role == domain.RunWorker && run.DossierID != nil && *run.DossierID == msg.DossierID &&
+		!dispatch.ForReviewer(msg)
+}
+
+// A node may acknowledge an injection that completed just before its run ended.
+func (c command) ackLiveMessages(nodeID domain.ID, ids []domain.ID) error {
+	var delivered []domain.ID
+	for _, id := range ids {
+		msg, err := c.tx.Steer(c.ctx, id)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			continue
+		case err != nil:
+			return err
+		case !msg.Live || msg.DeliveredAt != nil || msg.TargetRunID == nil:
+			continue
+		}
+		run, err := c.tx.Run(c.ctx, *msg.TargetRunID)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			continue
+		case err != nil:
+			return err
+		case run.NodeID != "" && run.NodeID == nodeID && liveMessageForWorker(msg, run):
+			delivered = append(delivered, id)
+		}
+	}
+	return c.tx.MarkLiveMessagesDelivered(c.ctx, delivered, c.at)
 }
 
 // normalizeLeaseEvents translates each lease's node-clock LastEventAt to the kernel
@@ -1627,21 +1666,16 @@ func (c command) resolvePoolAlerts(poolID domain.ID, reason string) error {
 	return c.endStoredNotices(func(ask domain.Ask) bool { return ask.RootCauseKey == key })
 }
 
-// resolveNodeDuplicateAlert clears this node's open node_duplicate, if any (SPEC §5.1,
-// requirement 3): its caller has already confirmed one instance heartbeated alone for a full
-// lease TTL.
-func (c command) resolveNodeDuplicateAlert(nodeID domain.ID) error {
+func (c command) resolveOperationalAlert(kind domain.AlertKind, key, reason string) error {
 	open := domain.AlertOpen
 	alerts, err := c.tx.Alerts(c.ctx, &open)
 	if err != nil {
 		return err
 	}
-	key := "node_duplicate:" + string(nodeID)
 	for _, a := range alerts {
-		if a.Kind != domain.AlertNodeDuplicate || a.RootCauseKey != key {
-			continue
+		if a.Kind == kind && a.RootCauseKey == key {
+			return audit.ResolveAlert(c.ctx, c.tx, c.s.ids, c.actor, a, c.at, reason)
 		}
-		return audit.ResolveAlert(c.ctx, c.tx, c.s.ids, c.actor, a, c.at, "single_instance")
 	}
 	return nil
 }

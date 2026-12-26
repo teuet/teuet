@@ -21,6 +21,7 @@ import (
 func TestUnreadMessageHoldsDelivery(t *testing.T) {
 	t.Parallel()
 	const forReviewer = "For the reviewer: count the lines"
+	const forNextReviewer = "For the reviewer: check the final newline"
 	for _, tc := range []struct {
 		name   string
 		during domain.RunRole
@@ -84,6 +85,9 @@ func TestUnreadMessageHoldsDelivery(t *testing.T) {
 						for _, note := range tc.notes {
 							equal(t, "message in the brief and the resumed session", strings.Contains(res.Brief, note) && strings.Contains(run.ResumeBriefDelta, note), true)
 						}
+						if tc.name == "reviewer started" {
+							equal(t, "next reviewer note in the worker brief or session", strings.Contains(res.Brief, forNextReviewer) || strings.Contains(run.ResumeBriefDelta, forNextReviewer), false)
+						}
 					}
 				}
 				if run.Role == tc.during && !said {
@@ -93,6 +97,9 @@ func TestUnreadMessageHoldsDelivery(t *testing.T) {
 					}
 					if run.Role != domain.RunWorker && tc.again {
 						equal(t, "delivery taken back", f.dossier(d.ID).State, domain.DossierRunning)
+						if tc.name == "reviewer started" {
+							check(t, say(tc.author, forNextReviewer))
+						}
 						continue // the run has lost its lease
 					}
 				}
@@ -118,6 +125,9 @@ func TestUnreadMessageHoldsDelivery(t *testing.T) {
 			equal(t, "worker rounds", workers, want)
 			if tc.name == "reviewer not started" {
 				equal(t, "message in the reviewer's brief", strings.Contains(reviewBrief, forReviewer), true)
+			}
+			if tc.name == "reviewer started" {
+				equal(t, "message in the next reviewer's brief", strings.Contains(reviewBrief, forNextReviewer), true)
 			}
 
 			// Advance main so the delivery is replayed and still has a post-merge check.

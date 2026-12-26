@@ -10,6 +10,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/store"
 )
 
 func TestLiveMessagesReportsEndedRuns(t *testing.T) {
@@ -148,5 +149,118 @@ func TestLiveMessageFallsBackToNextBriefWhenUnsupported(t *testing.T) {
 	handed := unwrap(svc.LiveMessages(ctx, nodeActor, LiveMessagesRequest{NodeID: node.ID, RunIDs: []domain.ID{next.Run.ID}}))(t)
 	if len(handed.Messages[next.Run.ID]) != 0 {
 		t.Fatalf("say note still pending after it was folded into the brief: %+v", handed.Messages)
+	}
+}
+
+func TestLiveMessagesStayWithTheLeasedNode(t *testing.T) {
+	ctx := t.Context()
+	svc, db, kr, node, nodeActor := newSteerReachFixture(t, time.Date(2030, 5, 1, 0, 0, 0, 0, time.UTC))
+	other := domain.Principal{Kind: domain.PrincipalNode, ID: "other-node"}
+	unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
+		ID: other.ID, Owner: owner.ID, Runtimes: []string{"test"},
+		TokenHash: domain.SHA256Hex([]byte(other.ID)),
+	}))(t)
+	d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+		KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Ship the feature"},
+	}))(t)
+	check(t, svc.Sweep(ctx))
+	lease := unwrap(svc.PullLease(ctx, nodeActor, PullLeaseRequest{NodeID: node.ID}))(t)
+	equal(t, "worker leased", lease.Leased, true)
+	say := unwrap(svc.ApplySteer(ctx, owner, steer.Request{
+		DossierID: d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
+		Payload: domain.SteerPayload{Note: ptr("Check the rollout window")},
+	}))(t)
+	runIDs := []domain.ID{lease.Run.ID}
+	ack := []domain.ID{say.Steer.ID}
+	poll := func(actor domain.Principal, ack []domain.ID) int {
+		t.Helper()
+		result := unwrap(svc.LiveMessages(ctx, actor, LiveMessagesRequest{
+			NodeID: actor.ID, RunIDs: runIDs, Ack: ack,
+		}))(t)
+		return len(result.Messages[lease.Run.ID])
+	}
+	equal(t, "lease holder sees the note", poll(nodeActor, nil), 1)
+	if poll(other, nil) != 0 {
+		t.Error("another node received the note")
+	}
+	poll(other, ack)
+	if poll(nodeActor, nil) != 1 {
+		t.Error("another node acknowledged the note")
+	}
+
+	svc.(*service).clock.(*manualClock).at = *lease.Run.LeaseExpiresAt
+	if poll(nodeActor, nil) != 0 {
+		t.Error("an expired lease received the note")
+	}
+	check(t, svc.Sweep(ctx))
+	check(t, db.View(ctx, func(r store.Reader) error {
+		run := unwrap(r.Run(ctx, lease.Run.ID))(t)
+		if run.EndedAt == nil {
+			t.Fatal("the expired lease should have ended")
+		}
+		return nil
+	}))
+	unwrap(svc.LiveMessages(ctx, nodeActor, LiveMessagesRequest{NodeID: node.ID, Ack: ack}))(t)
+	check(t, db.View(ctx, func(r store.Reader) error {
+		pending := unwrap(r.PendingLiveMessages(ctx, d.ID))(t)
+		equal(t, "lease holder can acknowledge an injection after the run ends", len(pending), 0)
+		return nil
+	}))
+}
+
+func TestReviewerOnlySayWaitsForReviewer(t *testing.T) {
+	for _, timing := range []string{"before worker lease", "after worker lease"} {
+		t.Run(timing, func(t *testing.T) {
+			ctx := t.Context()
+			svc, db, kr, node, nodeActor := newSteerReachFixture(t, time.Date(2030, 5, 1, 0, 0, 0, 0, time.UTC))
+			d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+				KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{
+					Goal: "Ship the feature", Acceptance: []domain.Check{{ID: "review", Kind: domain.CheckReview, Spec: "Review the delivery", Required: true}},
+				},
+			}))(t)
+			check(t, svc.Sweep(ctx))
+			pull := func(role domain.RunRole) PullLeaseResult {
+				t.Helper()
+				lease := unwrap(svc.PullLease(ctx, nodeActor, acceptancePull(node.ID, d, role)))(t)
+				equal(t, "leased", lease.Leased, true)
+				equal(t, "role", lease.Run.Role, role)
+				return lease
+			}
+			var worker PullLeaseResult
+			if timing == "after worker lease" {
+				worker = pull(domain.RunWorker)
+			}
+			const note = "For the reviewer, check the boundary condition."
+			say := unwrap(svc.ApplySteer(ctx, owner, steer.Request{
+				DossierID: d.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Live: true,
+				Payload: domain.SteerPayload{Note: ptr(note)},
+			}))(t)
+			if timing == "before worker lease" {
+				worker = pull(domain.RunWorker)
+			}
+			if strings.Contains(worker.Brief, note) {
+				t.Error("worker brief contains the reviewer note")
+			}
+			req := LiveMessagesRequest{NodeID: node.ID, RunIDs: []domain.ID{worker.Run.ID}}
+			if result := unwrap(svc.LiveMessages(ctx, nodeActor, req))(t); len(result.Messages[worker.Run.ID]) != 0 {
+				t.Error("worker live poll returned the reviewer note")
+			}
+			req.Ack = []domain.ID{say.Steer.ID}
+			unwrap(svc.LiveMessages(ctx, nodeActor, req))(t)
+			check(t, db.View(ctx, func(r store.Reader) error {
+				pending := unwrap(r.PendingLiveMessages(ctx, d.ID))(t)
+				if len(pending) != 1 || pending[0].ID != say.Steer.ID {
+					t.Error("reviewer note should still be pending")
+				}
+				return nil
+			}))
+
+			unwrap(svc.RecordReceipt(ctx, actorFor(*worker.Run), bundleReceipt(t, *worker.Run, "feature bundle")))(t)
+			d = unwrap(svc.Dossier(ctx, d.ID))(t)
+			reviewer := pull(domain.RunReviewer)
+			if !strings.Contains(reviewer.Brief, note) {
+				t.Error("reviewer brief is missing the note")
+			}
+		})
 	}
 }

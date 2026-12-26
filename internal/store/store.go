@@ -105,6 +105,7 @@ type Reader interface {
 	VerdictByKey(context.Context, domain.ID, string) (domain.Verdict, error)
 	Ask(context.Context, domain.ID) (domain.Ask, error)
 	Asks(context.Context, *domain.ID) ([]domain.Ask, error)
+	Steer(context.Context, domain.ID) (domain.Steer, error)
 	Steers(context.Context, domain.ID) ([]domain.Steer, error)
 	// PendingLiveMessages returns a dossier's undelivered live steer notes (`teuet say`,
 	// SPEC §2.7), in send order.

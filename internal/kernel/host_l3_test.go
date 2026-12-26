@@ -320,3 +320,38 @@ func TestStatusSaysWhatIsWrongWithTheSupervisor(t *testing.T) {
 	f.clock.at = f.clock.at.Add(time.Hour)
 	shown("")
 }
+
+func TestHostedL3RestartAlertClearsOnRecovery(t *testing.T) {
+	f := newHostL3Fixture(t)
+	node := f.registerNode("node-a")
+	lease := unwrap(f.requestHostL3(node.ID, owner.ID))(t)
+	report := domain.HostedL3Report{
+		MemberID: owner.ID, Epoch: lease.Epoch, RestartAttempted: true,
+	}
+	for i := range HostL3RestartP0Threshold {
+		f.clock.at = f.clock.at.Add(HostL3Backoff(i))
+		check(t, f.heartbeatHostL3(node.ID, report))
+	}
+	key := "hosted_l3_failed:" + string(owner.ID)
+	alert, ok := f.openAlert(domain.AlertHostedL3Failed, key)
+	equal(t, "restart alert open", ok, true)
+
+	f.clock.at = f.clock.at.Add(time.Minute)
+	report.RestartAttempted, report.Exited = false, true
+	check(t, f.heartbeatHostL3(node.ID, report))
+	_, ok = f.openAlert(domain.AlertHostedL3Failed, key)
+	equal(t, "exited session leaves alert open", ok, true)
+
+	report.Exited = false
+	stale := report
+	stale.Epoch++
+	check(t, f.heartbeatHostL3(node.ID, stale))
+	_, ok = f.openAlert(domain.AlertHostedL3Failed, key)
+	equal(t, "wrong epoch leaves alert open", ok, true)
+
+	check(t, f.heartbeatHostL3(node.ID, report))
+	hb := unwrap(f.db.tx.HostedL3Heartbeat(t.Context(), owner.ID))(t)
+	equal(t, "recovered restart count", hb.RestartCount, 0)
+	resolved := unwrap(f.db.tx.Alert(t.Context(), alert.ID))(t)
+	equal(t, "restart alert state", resolved.State, domain.AlertResolved)
+}

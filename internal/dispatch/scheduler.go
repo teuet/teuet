@@ -2526,8 +2526,8 @@ const reviewFactsNote = "State each problem as one finding with these facts and 
 // takePendingLiveMessages returns a dossier's still-undelivered `teuet say` notes and marks
 // them delivered in the same transaction as the lease that carries them (SPEC §2.7): the
 // fallback for a live message that never reached a running adapter, because none was active,
-// the runtime declared no CapabilityInject, or the run ended first. A reviewer takes only the
-// notes addressed to it. Order is send order, oldest first.
+// the runtime declared no CapabilityInject, or the run ended first. Reviewer notes wait
+// for review unless they were sent too late and the delivery was taken back for them.
 func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.ID, role domain.RunRole, now time.Time) (string, error) {
 	pending, err := tx.PendingLiveMessages(ctx, dossierID)
 	if err != nil {
@@ -2535,6 +2535,20 @@ func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 	}
 	if role == domain.RunReviewer {
 		pending = slices.DeleteFunc(pending, func(m domain.Steer) bool { return !ForReviewer(m) })
+	} else if slices.ContainsFunc(pending, ForReviewer) {
+		rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &dossierID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
+		if err != nil {
+			return "", err
+		}
+		returned := map[domain.ID]bool{}
+		for _, row := range rows {
+			if row.Detail.ReasonCode == UnreadMessageCode {
+				for _, id := range row.Detail.RelatedIDs {
+					returned[id] = true
+				}
+			}
+		}
+		pending = slices.DeleteFunc(pending, func(m domain.Steer) bool { return ForReviewer(m) && !returned[m.ID] })
 	}
 	if len(pending) == 0 {
 		return "", nil

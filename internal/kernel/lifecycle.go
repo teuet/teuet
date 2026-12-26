@@ -105,7 +105,7 @@ func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, repo
 }
 
 // continueUnread takes a delivery back before its review or merge while a `teuet say` message
-// waits for a run, and continues the worker session, whose lease carries every such message
+// waits for a run, and continues the worker session, whose lease carries the unread corrections
 // (SPEC §2.7).
 func (c command) continueUnread(d domain.Dossier) (domain.Dossier, error) {
 	if d.State != domain.DossierDelivered {
@@ -140,7 +140,17 @@ func (c command) continueUnread(d domain.Dossier) (domain.Dossier, error) {
 	if err := c.withdrawSupersededAsks(d.ID); err != nil {
 		return d, err
 	}
-	if d, err = c.setState(d, domain.DossierRunning, dispatch.UnreadMessageCode); err != nil {
+	detail := domain.EventDetail{ReasonCode: dispatch.UnreadMessageCode}
+	if !reviewerAhead {
+		for _, note := range pending {
+			if dispatch.ForReviewer(note) {
+				detail.RelatedIDs = append(detail.RelatedIDs, note.ID)
+			}
+		}
+	}
+	next := d
+	next.State = domain.DossierRunning
+	if d, err = c.save(d, next, domain.EventDossierStateChanged, detail); err != nil {
 		return d, err
 	}
 	if _, err := c.enqueueRun(&d, dispatch.EnqueueRequest{

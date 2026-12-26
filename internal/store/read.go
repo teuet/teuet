@@ -382,6 +382,10 @@ func scanSteer(row scanner) (domain.Steer, error) {
 	return d, err
 }
 
+func (r *ledgerReader) Steer(ctx context.Context, id domain.ID) (domain.Steer, error) {
+	return readOne(ctx, r.tx, scanSteer, "SELECT "+steerColumns+" FROM steers WHERE id = ?", id)
+}
+
 func (r *ledgerReader) Steers(ctx context.Context, dossier domain.ID) ([]domain.Steer, error) {
 	return readList(ctx, r.tx, scanSteer, "SELECT "+steerColumns+" FROM steers WHERE dossier_id = ? ORDER BY created_at, id", dossier)
 }

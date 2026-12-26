@@ -560,6 +560,15 @@ func (tx *testTx) Asks(_ context.Context, dossier *domain.ID) ([]domain.Ask, err
 	}), nil
 }
 
+func (tx *testTx) Steer(_ context.Context, id domain.ID) (domain.Steer, error) {
+	for _, s := range tx.steers {
+		if s.ID == id {
+			return s, nil
+		}
+	}
+	return domain.Steer{}, store.ErrNotFound
+}
+
 func (tx *testTx) PendingLiveMessages(_ context.Context, dossier domain.ID) ([]domain.Steer, error) {
 	var out []domain.Steer
 	for _, s := range tx.steers {
