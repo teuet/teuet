@@ -17,8 +17,13 @@ func TestUnmarkedContractsPinnedToRelease(t *testing.T) {
 		}
 		release = "v" + match[1]
 	}
-	pin := regexp.MustCompile("(?m)^Unmarked contracts are tested against teuet `([^`]+)`\\.$").FindStringSubmatch(guide)
-	if pin == nil || pin[1] != release {
-		t.Fatalf("EXTENSIONS.md release pin = %q, want %q", pin, release)
+	for _, pattern := range []string{
+		"(?m)^Unmarked contracts are tested against teuet `([^`]+)`\\.$",
+		"(?m)^  Pin teuet `([^`]+)` for this contract\\.",
+	} {
+		pin := regexp.MustCompile(pattern).FindStringSubmatch(guide)
+		if pin == nil || pin[1] != release {
+			t.Errorf("EXTENSIONS.md release pin for %q = %q, want %q", pattern, pin, release)
+		}
 	}
 }

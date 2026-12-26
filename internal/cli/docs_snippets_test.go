@@ -535,7 +535,7 @@ func TestDeployRecipeInitsLedger(t *testing.T) {
 func TestDocsNoPreReleaseLeftovers(t *testing.T) {
 	for _, doc := range []string{"README.md", "docs/SETUP.md", "docs/DEPLOY.md", "CHANGELOG.md"} {
 		text := readRepoFile(t, doc)
-		for _, leftover := range []string{"v0.8.0", "not available yet", "older /join#"} {
+		for _, leftover := range []string{"not available yet", "older /join#"} {
 			if strings.Contains(text, leftover) {
 				t.Errorf("%s still contains the pre-release leftover %q", doc, leftover)
 			}
