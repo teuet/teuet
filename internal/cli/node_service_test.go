@@ -248,3 +248,34 @@ func TestParseNodeServiceArgs(t *testing.T) {
 		t.Fatal("parseNodeServiceArgs accepted a hosted session outside node.json")
 	}
 }
+
+func TestSystemdStatusDistinguishesInactiveFromManagerFailure(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("HOME", t.TempDir())
+	systemctl := filepath.Join(bin, "systemctl")
+	spec := serviceSpec{Name: "teuet-node-test"}
+	for _, tc := range []struct {
+		name, command, want string
+		fail                bool
+	}{
+		{"inactive", "echo inactive; exit 3", "inactive", false},
+		{"missing unit", "echo unknown; exit 4", "unknown", false},
+		{"unreachable manager", "echo 'Failed to connect to bus' >&2; exit 1", "Failed to connect to bus", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(systemctl, []byte("#!/bin/sh\n"+tc.command+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			err := runSystemdService("status", spec, &out)
+			if tc.fail {
+				if err == nil || !strings.Contains(err.Error(), tc.want) || out.Len() != 0 {
+					t.Fatalf("status output=%q, error=%v", &out, err)
+				}
+			} else if err != nil || !strings.Contains(out.String(), spec.Name+": "+tc.want+"\n") {
+				t.Fatalf("status output=%q, error=%v", &out, err)
+			}
+		})
+	}
+}

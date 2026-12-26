@@ -373,6 +373,9 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 		if err != nil {
 			return err
 		}
+	} else {
+		result.Member.ID = profile.MemberID
+		result.Node = &domain.Node{ID: profile.NodeID}
 	}
 	target, err := resolveTarget(home, targetOptions{}, domain.PrincipalNode)
 	if err != nil {
@@ -400,7 +403,9 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 	checks, err := runNodeDoctor(ctx, home, nodeDoctorConfig{}, defaultNodeRunDeps())
 	hint := "this machine is ready"
 	homeArg := "teuet --home " + quoteJoinHome(home)
-	if err != nil {
+	if len(settings.Runtimes) == 0 {
+		hint = "this machine is not ready: install a supported vendor CLI and its teuet-runtime-<name> adapter, then run `" + homeArg + " join`"
+	} else if err != nil {
 		hint = "this machine needs a configuration check. Run `" + homeArg + " node doctor`"
 	} else if i := slices.IndexFunc(checks, func(c doctorCheck) bool { return !c.OK }); i >= 0 {
 		hint = fmt.Sprintf("this machine needs attention for %s. Run `%s node doctor`", checks[i].Name, homeArg)

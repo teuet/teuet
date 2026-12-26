@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -295,24 +297,44 @@ func TestMCPToolsMapToSingleEndpoints(t *testing.T) {
 	}
 }
 
-// TestSetupDocsHaveMCPSection checks docs/SETUP.md documents `teuet mcp` and its node tools
-// (SPEC goal O8.KR1 requirement 4), so onboarding a desktop or IDE agent has a written recipe.
-func TestSetupDocsHaveMCPSection(t *testing.T) {
-	path := filepath.Join("..", "..", "docs", "SETUP.md") // go test runs in this package's directory
-	data, err := os.ReadFile(path)
+func TestSetupDocumentsAvailableNodeMCPTools(t *testing.T) {
+	raw, digest, err := api.GenerateToken()
 	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
+		t.Fatal(err)
+	}
+	fk := newFakeKernel()
+	fk.auth[digest] = domain.AuthenticatedPrincipal{
+		Principal: domain.Principal{ID: nodeID, Kind: domain.PrincipalNode}, Owner: ownerID,
+	}
+	server, err := NewServer(t.Context(), newFakeServer(t, fk, raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "SETUP.md"))
+	if err != nil {
+		t.Fatal(err)
 	}
 	doc := string(data)
-	if !strings.Contains(doc, "teuet mcp") {
-		t.Error("docs/SETUP.md does not mention `teuet mcp`")
+	_, section, found := strings.Cut(doc, "## Use teuet from your agent\n")
+	if !found {
+		t.Fatal("setup guide has no agent section")
 	}
-	for _, tool := range []string{"next_item", "heartbeat", "submit"} {
-		if !strings.Contains(doc, tool) {
-			t.Errorf("docs/SETUP.md does not mention the %q tool", tool)
-		}
+	section, _, _ = strings.Cut(section, "\n## ")
+	if !strings.Contains(section, "teuet mcp") || !strings.Contains(strings.ToLower(section), "mcp client") {
+		t.Fatal("setup guide does not describe configuring an MCP client")
 	}
-	if !strings.Contains(strings.ToLower(doc), "mcp client") {
-		t.Error("docs/SETUP.md does not describe configuring an MCP client")
+	_, verify, found := strings.Cut(section, "**Verify:**")
+	if !found {
+		t.Fatal("setup guide has no MCP verification step")
+	}
+	var documented []string
+	for _, match := range regexp.MustCompile("`([a-z_]+)`").FindAllStringSubmatch(verify, -1) {
+		documented = append(documented, match[1])
+	}
+	got := listedTools(t, server)
+	slices.Sort(documented)
+	slices.Sort(got)
+	if !slices.Equal(documented, got) {
+		t.Fatalf("setup documents %v, node tools/list returned %v", documented, got)
 	}
 }

@@ -30,13 +30,13 @@ func lockAttachPublication(stateDir string) (*os.File, error) {
 // `teuet:<run>` (SPEC; dossier id-SIDWNWIYLIMY7PIE2QH4MKX4NZ), creating the `teuet`
 // session first if it does not already exist, so a person can keep a wall of runs
 // open across multiple attach sessions.
-func openAttachTmuxWindow(runID domain.ID) error {
+func openAttachTmuxWindow(home string, runID domain.ID) error {
 	window := shortID(runID)
 	exe, err := os.Executable()
 	if err != nil {
 		exe = "teuet"
 	}
-	attachCmd := fmt.Sprintf("%s node attach %s", domain.ShellQuote(exe), domain.ShellQuote(string(runID)))
+	attachCmd := fmt.Sprintf("%s --home %s node attach %s", domain.ShellQuote(exe), domain.ShellQuote(home), domain.ShellQuote(string(runID)))
 	if err := exec.Command("tmux", "has-session", "-t", "teuet").Run(); err != nil {
 		if out, err := exec.Command("tmux", "new-session", "-d", "-s", "teuet", "-n", window, attachCmd).CombinedOutput(); err != nil {
 			return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))

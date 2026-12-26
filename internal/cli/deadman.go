@@ -82,8 +82,10 @@ func parseDeadmanArgs(args []string) (deadmanConfig, error) {
 
 // deadmanFault is one entry of the state file. A fault that is over has no entry.
 type deadmanFault struct {
-	Since    time.Time `json:"since"`
-	Reported bool      `json:"reported"`
+	Since          time.Time `json:"since"`
+	Reported       bool      `json:"reported"`
+	LedgerPeriod   string    `json:"ledger_period,omitempty"`
+	LedgerRecorded bool      `json:"ledger_recorded,omitempty"`
 }
 
 type deadmanFinding struct {
@@ -132,8 +134,20 @@ func (d *deadman) check(ctx context.Context) (deadmanResult, error) {
 		broken := !status.Configured || status.ConsecutiveFailures >= notifierBrokenThreshold
 		d.track(ctx, &res, faultChannel, broken, "The teuet server runs but cannot send messages: its notify command is not set or keeps failing.")
 		message := "The teuet server runs but delivered no daily digest for more than a day."
-		if d.track(ctx, &res, faultDigest, !broken && !inbox.DigestDelivered(digests, res.CheckedAt), message) {
-			err = d.recordMissingDigest(ctx, res.CheckedAt, message)
+		d.track(ctx, &res, faultDigest, !broken && !inbox.DigestDelivered(digests, res.CheckedAt), message)
+		if fault, present := d.faults[faultDigest]; present && !fault.LedgerRecorded &&
+			(fault.LedgerPeriod != "" || fault.Reported || res.CheckedAt.Sub(fault.Since) >= d.wait) {
+			if fault.LedgerPeriod == "" {
+				dueAt := res.CheckedAt
+				if before[faultDigest].Reported {
+					// Older state files only kept local delivery. Retry the original due day.
+					dueAt = fault.Since.Add(d.wait)
+				}
+				fault.LedgerPeriod = dueAt.Format(time.DateOnly)
+			}
+			err = d.recordMissingDigest(ctx, fault.LedgerPeriod, message)
+			fault.LedgerRecorded = err == nil
+			d.faults[faultDigest] = fault
 		}
 	}
 	if d.unsaved || !maps.Equal(before, d.faults) {
@@ -153,12 +167,11 @@ func (d *deadman) ask(ctx context.Context) (digests []domain.Digest, status doma
 	return digests, status, err
 }
 
-// track opens or ends one fault and tells whether its report was due. A report that the notify
-// command does not take stays due.
-func (d *deadman) track(ctx context.Context, res *deadmanResult, name string, present bool, message string) bool {
+// track opens or ends one fault. A report that the notify command does not take stays due.
+func (d *deadman) track(ctx context.Context, res *deadmanResult, name string, present bool, message string) {
 	if !present {
 		delete(d.faults, name)
-		return false
+		return
 	}
 	fault, known := d.faults[name]
 	if !known {
@@ -172,7 +185,6 @@ func (d *deadman) track(ctx context.Context, res *deadmanResult, name string, pr
 	finding.Reported = fault.Reported
 	d.faults[name] = fault
 	res.Findings = append(res.Findings, finding)
-	return due
 }
 
 func (d *deadman) notify(ctx context.Context, text string) (sent bool, unsent string) {
@@ -188,10 +200,10 @@ func (d *deadman) notify(ctx context.Context, text string) (sent bool, unsent st
 	return res.Accepted, res.Reason
 }
 
-func (d *deadman) recordMissingDigest(ctx context.Context, at time.Time, message string) error {
+func (d *deadman) recordMissingDigest(ctx context.Context, period, message string) error {
 	ctx, cancel := context.WithTimeout(ctx, deadmanCallTimeout)
 	defer cancel()
-	_, err := d.api.RecordDeadmanAlert(ctx, kernel.DeadmanAlertRequest{PeriodKey: at.Format(time.DateOnly), Message: message})
+	_, err := d.api.RecordDeadmanAlert(ctx, kernel.DeadmanAlertRequest{PeriodKey: period, Message: message})
 	return err
 }
 
