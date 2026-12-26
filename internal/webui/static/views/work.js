@@ -92,7 +92,9 @@ function pick(c, stage = "") {
   const resame = W.selected === c.dossier_id;
   W.selected = c.dossier_id;
   selectCell(c, resame);
-  modules().then((m) => m.openItem?.(W.ctx, c.handle, stage, false, m.locate?.(W.view, c.handle)));
+  modules().then((m) => {
+    if (window.location.hash === hash) m.openItem?.(W.ctx, c.handle, stage, false, m.locate?.(W.view, c.handle));
+  });
 }
 
 // pickLine opens what a status line is about: its item (at the stage that stopped it), its Ask, the fleet for quota, else what waits for the reader.

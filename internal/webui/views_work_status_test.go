@@ -127,10 +127,17 @@ codex|剩余 40% · just now|`,
 		}
 	}
 
-	page.Eval(t, `document.querySelector('.now-group[data-group="stopped"] .now-row').click()`)
-	page.Wait(t, `location.hash === "#/work/`+failed.Handle+`?stage=merge"`)
-	page.Eval(t, `document.querySelector('.now-row[data-key="now:ask-1"]').click()`)
-	page.Wait(t, `location.hash.includes("ask=ask-1")`)
+	// Follow the Ask before the deferred item panel can open.
+	itemHash := page.EvalString(t, `(() => {
+		document.querySelector('.now-group[data-group="stopped"] .now-row').click();
+		const hash = location.hash;
+		document.querySelector('.now-row[data-key="now:ask-1"]').click();
+		return hash;
+	})()`)
+	if want := "#/work/" + failed.Handle + "?stage=merge"; itemHash != want {
+		t.Fatalf("stopped item hash = %q, want %q", itemHash, want)
+	}
+	page.Wait(t, `location.hash === "#/now?ask=ask-1" && document.querySelector("[data-ask-status]") !== null`)
 }
 
 // TestWorkPeopleView: the Work page's People view sits beside the default order by goal, shows the
