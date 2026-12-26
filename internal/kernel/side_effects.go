@@ -57,6 +57,9 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 		if actor.Kind != domain.PrincipalNode || req.Action != domain.ActionMerge {
 			return CheckSideEffectResult{}, ErrForbidden
 		}
+		if req.Publish.CheckReplay != nil && (req.Publish.Batch != nil || !domain.ValidOID(req.Publish.TreeOID)) {
+			return CheckSideEffectResult{}, invalid("single merge proof requires a publication tree")
+		}
 		if !domain.ValidOID(req.Publish.NewOID) || (req.Publish.TreeOID != "" && !domain.ValidOID(req.Publish.TreeOID)) ||
 			(req.Publish.NotAppliedOID != "" && !domain.ValidOID(req.Publish.NotAppliedOID)) {
 			return CheckSideEffectResult{}, invalid("a publication names valid commit and tree IDs")
@@ -128,6 +131,20 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 			}
 		}
 
+		if req.Publish != nil && req.Publish.CheckReplay != nil {
+			proof := req.Publish.CheckReplay
+			matches, err := dispatch.DeliveryRuns(ctx, c.tx, d)
+			if err != nil {
+				return CheckSideEffectResult{}, err
+			}
+			basis, _, err := dispatch.VerifiedBasis(ctx, c.tx, d, matches)
+			if err != nil {
+				return CheckSideEffectResult{}, err
+			}
+			if basis.Tree == "" || proof.Checked != basis || !proof.ValidFor(req.Publish.OldOID) {
+				return CheckSideEffectResult{}, invalid("publication replay does not match the delivery proof and target")
+			}
+		}
 		if err := c.declareUncertainties(d, run, req); err != nil {
 			return CheckSideEffectResult{}, err
 		}
@@ -654,6 +671,10 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 	if pendingOID != "" && req.Publish.TreeOID != "" {
 		raw, _ := json.Marshal([2]string{pendingOID, req.Publish.TreeOID})
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: dispatch.PublishedTreeField, After: raw})
+		if req.Publish.CheckReplay != nil {
+			raw, _ := json.Marshal(req.Publish.CheckReplay)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.CheckReplayField, After: raw})
+		}
 	}
 
 	// A local preliminary grant names no commit and cannot publish. Keep any

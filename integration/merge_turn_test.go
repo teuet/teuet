@@ -18,9 +18,8 @@ import (
 
 // TestDisjointMergesLandInTurn exercises the real node merge path on a Go module where five
 // ready deliveries touch different files in the same package and a sixth conflicts with main.
-// While each merge runs, no second merge on that repository can lease; all five disjoint
-// deliveries land one after another, each runs the combined test once, none ends as a stale
-// base, and the sixth goes back to its worker.
+// No second merge can lease during publication. Each replay is tested once in a
+// verifier, and the conflicting delivery goes back to its worker.
 func TestDisjointMergesLandInTurn(t *testing.T) {
 	t.Parallel()
 	f := newFleet(t)
@@ -118,7 +117,7 @@ func TestShared(t *testing.T) {
 			KRID: f.kr(), Owner: owner.ID,
 			Intent: domain.IntentDraft{
 				Goal:       "Land " + specs[i].name,
-				Acceptance: []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Spec: "go test -count=1 ./...", Required: true}},
+				Acceptance: []domain.Check{{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Spec: domain.ScopedCheckSpec, Required: true}},
 			},
 			RepoTargets: []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{specs[i].file}}},
 		})
@@ -141,7 +140,7 @@ func TestShared(t *testing.T) {
 		verifier := pullOnly(domain.RunVerifier)
 		evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "required checks pass "+string(d.ID))
 		f.succeed(node.ID, verifier, []domain.Artifact{evidence}, nil, []kernel.ProbeEvidence{{
-			DeliverySHA256: art.SHA256, CheckID: "probe", EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,
+			DeliverySHA256: art.SHA256, CheckID: domain.ScopedCheckID, EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,
 		}}, 0)
 		op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
 		ask, err := f.l0.OpenAsk(f.ctx(), owner, kernel.AskRequest{
@@ -189,10 +188,16 @@ func TestShared(t *testing.T) {
 		_, err := f.l0.SetFirst(f.ctx(), owner, specs[i].item.ID, domain.Setting{})
 		check(t, err)
 		f.advance(time.Second)
-		worked, err := agent.RunOnce(f.ctx())
-		check(t, err)
-		if !worked {
-			t.Fatalf("merge round %d did not lease a run", i+1)
+		runs := 3 // the initial replay defers to a verifier, then publishes
+		if i == len(specs)-1 {
+			runs = 1 // the conflict is found before any check starts
+		}
+		for range runs {
+			worked, err := agent.RunOnce(f.ctx())
+			check(t, err)
+			if !worked {
+				t.Fatalf("merge round %d did not lease a run", i+1)
+			}
 		}
 	}
 	if blockedChecks == 0 {

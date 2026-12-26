@@ -477,7 +477,10 @@ func routingWaitText(w *domain.DossierWait) string {
 }
 
 func heldRoundWaitText(detail *domain.WaitDetail) string {
-	text := "waits for held merge round " + shortID(detail.RunID) + " led by " + shortID(detail.Ref)
+	text := "waits for merge checks " + shortID(detail.RunID) + " led by " + shortID(detail.Ref)
+	if detail.Reason != "" {
+		text += " because " + detail.Reason
+	}
 	if detail.Until != nil {
 		text += " until " + detail.Until.UTC().Format(time.RFC3339) + " at the latest"
 	}

@@ -556,11 +556,8 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			return domain.Run{}, err
 		}
 		if len(req.Probes) > 0 {
-			// The pre-merge verifier runs concurrently with review, not after it (dossier
-			// goal: run the reviewer and the pre-merge verifier concurrently), so its probe
-			// receipt no longer needs `reviewed` -- only that something actually gates
-			// verification: either a required check pending pre-merge, or a commit already
-			// published that a post-merge verifier is checking.
+			// A verifier receipt needs a published commit, a pre-merge check,
+			// or a replay that the merge deferred to verification.
 			matches, err := dispatch.DeliveryRuns(ctx, c.tx, d)
 			if err != nil {
 				return domain.Run{}, err
@@ -575,7 +572,13 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 					return domain.Run{}, err
 				}
 				if !published {
-					return domain.Run{}, invalid("check requires completed delivery prerequisites")
+					deferred, _, err := dispatch.MergeVerification(ctx, c.tx, d)
+					if err != nil {
+						return domain.Run{}, err
+					}
+					if !deferred {
+						return domain.Run{}, invalid("check requires completed delivery prerequisites")
+					}
 				}
 			}
 			if run.LeaseExpiresAt != nil && !matches[run.ID] {
@@ -632,6 +635,10 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 				!slices.ContainsFunc(d.RepoTargets, func(target domain.RepoTarget) bool { return target.RepoID == id }) {
 				return invalid("probe replay must identify its repository, tree and base")
 			}
+		}
+		if replay := p.CheckReplay; replay != nil &&
+			(p.Result != domain.VerificationPass || len(p.ReplayBasis) != 1 || !replay.ValidFor(p.TargetCommit)) {
+			return invalid("invalid proof reused over branch moves")
 		}
 		if p.TargetCommit != "" && !domain.ValidOID(p.TargetCommit) {
 			return invalid("probe target commit is not a commit ID")
@@ -737,6 +744,10 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if len(input.ReplayBasis) > 0 {
 			raw, _ := json.Marshal(input.ReplayBasis)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ReplayBasisField, After: raw})
+		}
+		if input.CheckReplay != nil {
+			raw, _ := json.Marshal(input.CheckReplay)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.CheckReplayField, After: raw})
 		}
 		if input.TargetCommit != "" {
 			raw, _ := json.Marshal(input.TargetCommit)
@@ -997,6 +1008,13 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 				break
 			}
 			if d, err = c.reworkMergeConflict(d, effects[idx], nil); err != nil {
+				return domain.Run{}, err
+			}
+		case slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+			return se.RunID == run.ID && se.Reason == merge.ReasonVerifyReplay
+		}):
+			d, err = c.reconcileDelivery(d, nil)
+			if err != nil {
 				return domain.Run{}, err
 			}
 		case held:
@@ -1525,7 +1543,8 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 				return se.RunID == run.ID && se.Action == domain.ActionMerge && se.State == domain.SideEffectFenceRejected &&
 					(se.Reason == merge.ReasonRebaseConflict || se.Reason == merge.ReasonSpeculativeRejected ||
 						se.Reason == merge.ReasonStaleBase || se.Reason == merge.ReasonTargetChanged ||
-						merge.IsCombinedFailure(se.Reason) || merge.ParseCombinedTimeout(se.Reason) != nil || merge.NeedsNewDelivery(se))
+						merge.IsCombinedFailure(se.Reason) || merge.ParseCombinedTimeout(se.Reason) != nil ||
+						merge.DeferredVerification(se.Reason) || merge.NeedsNewDelivery(se))
 			}) {
 				return c.tx.Dossier(c.ctx, d.ID)
 			}

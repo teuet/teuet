@@ -352,28 +352,64 @@ func gitTree(ctx context.Context, repoRoot, ref string) (string, error) {
 	return strings.TrimSpace(out), err
 }
 
-// VerifyTempRef checks tempRef holds a commit, then tests a delivery that was replayed onto
-// a moved tip (testCombined). A delivery based on or already contained in the tip runs nothing.
+// VerifyTempRef checks the private replay before the publication fence. A
+// single branch delivery that needs new checks returns to the verifier.
 func (g *localMergeGit) VerifyTempRef(ctx context.Context, repoRoot, tempRef, tip string, candidate merge.Candidate) error {
 	oid, err := resolveLocalRef(ctx, repoRoot, tempRef+"^{commit}")
 	if err != nil || oid == tip {
 		return err
 	}
+	merge.Tested(ctx).Replay = nil
+	if len(candidate.Checking) > 0 {
+		if reason := roundCheckChange(ctx, repoRoot, tip, oid, candidate.Checking); reason != "" {
+			return &merge.CheckRoundWait{RunID: candidate.Checking[0].LeaseRunID, Reason: reason}
+		}
+	}
 	tree, err := gitTree(ctx, repoRoot, oid)
 	if err != nil {
 		return err
 	}
-	if tree == candidate.VerifiedTree {
+	if tree == candidate.VerifiedTree && (candidate.VerifiedBase == "" || tip == candidate.VerifiedBase ||
+		!slices.ContainsFunc(candidate.Checks, func(check domain.Check) bool { return check.FailOnBase })) {
 		return nil
 	}
 	commit, err := g.candidateCommit(ctx, repoRoot, candidate)
 	if err != nil {
 		return err
 	}
-	if _, notAncestor := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", tip, commit); notAncestor == nil {
+	if candidate.VerifyOnReplay && candidate.VerifiedBase != "" && tip != candidate.VerifiedBase {
+		checked, err := replayedDelivery(ctx, repoRoot, candidate.VerifiedBase, commit)
+		if err == nil {
+			checkedTree, err := gitTree(ctx, repoRoot, checked)
+			if err == nil && checkedTree == candidate.VerifiedTree {
+				basis := domain.ReplayBasis{Tree: checkedTree, Base: candidate.VerifiedBase}
+				if proof := checkReplay(ctx, repoRoot, checked, basis, oid, tip, candidate.Checks); proof != nil {
+					merge.Tested(ctx).Replay = proof
+					return nil
+				}
+			}
+		}
+	}
+	if _, notAncestor := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", tip, commit); notAncestor == nil &&
+		candidate.VerifiedBase == "" {
 		return nil
 	}
-	return testCombined(ctx, repoRoot, tempRef, tip, commit, candidate.Checks)
+	if !candidate.VerifyOnReplay {
+		return testCombined(ctx, repoRoot, tempRef, tip, commit, candidate.Checks)
+	}
+	if len(candidate.Checks) > 0 {
+		return merge.ErrVerifyReplay
+	}
+	if _, err := merge.RunGit(ctx, repoRoot, "cat-file", "-e", oid+":go.mod"); err == nil {
+		paths, err := changedFiles(ctx, repoRoot, tip, oid)
+		if err != nil {
+			return fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
+		}
+		if hasGoFile(paths) {
+			return merge.ErrVerifyReplay
+		}
+	}
+	return nil
 }
 
 func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, targetRef string, opID domain.Hash) (string, error) {
@@ -406,7 +442,7 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 	}
 	req := kernelFenceRequest(ctx, token)
 	req.Publish = &kernel.MergeRefUpdate{RepoID: repoID, Root: repoRoot, OldOID: oldOID, NewOID: newOID, TreeOID: treeOID,
-		NotAppliedOID: merge.PublicationNotApplied(ctx), PublishTo: publishTo}
+		NotAppliedOID: merge.PublicationNotApplied(ctx), PublishTo: publishTo, CheckReplay: merge.Tested(ctx).Replay}
 	// L0 only authorizes the publish from ledger state and performs no Git work, so a
 	// dropped connection (e.g. a watcher restart) is idempotent to resubmit before
 	// anything is applied locally.

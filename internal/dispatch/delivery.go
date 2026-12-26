@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,10 +30,20 @@ func hasGatingCheck(d domain.Dossier) bool {
 // A delivery that retained approval from an identical patch whose pre-merge checks already
 // passed skips the pre-merge verifier and is tested once, on the merged result (SPEC §4.4).
 func MutationAllowsMerge(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
-	if !VerifierBeforeMerge(d) {
+	recheck, pending, err := MergeVerification(ctx, tx, d)
+	if err != nil || pending {
+		return false, err
+	}
+	if !VerifierBeforeMerge(d) && !recheck {
 		return true, nil
 	}
 	if !hasGatingCheck(d) {
+		if recheck {
+			results, err := LatestCommandResults(ctx, tx, d, nil)
+			if err != nil || results[domain.ScopedCheckID].Result != domain.VerificationPass {
+				return false, err
+			}
+		}
 		return verifierSucceeded(ctx, tx, d)
 	}
 	results, err := LatestCommandResults(ctx, tx, d, nil)
@@ -214,34 +225,84 @@ func latestCommandEvidence(ctx context.Context, tx store.Reader, d domain.Dossie
 	return results, nil
 }
 
-// verifiedTree returns the single repository tree on which all required commands passed,
-// and whether the latest required command evidence includes a replay.
+// MergeVerification reports whether publication deferred this delivery to a
+// verifier, and whether a successful pre-merge verifier is still owed.
+func MergeVerification(ctx context.Context, tx store.Reader, d domain.Dossier) (deferred, pending bool, err error) {
+	if len(d.RepoTargets) != 1 || d.Delivery == nil {
+		return false, false, nil
+	}
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID,
+		Kinds:  []domain.EventKind{domain.EventRunLeased, domain.EventRunCompleted, domain.EventSideEffectFenceRejected},
+		Window: domain.TimeRange{From: d.Delivery.DeliveredAt}})
+	if err != nil {
+		return false, false, err
+	}
+	if !slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
+		return row.Kind == domain.EventSideEffectFenceRejected && row.Detail.ReasonCode == merge.ReasonVerifyReplay
+	}) {
+		return false, false, nil
+	}
+	leased := make(map[domain.ID]bool)
+	for _, row := range rows {
+		switch row.Kind {
+		case domain.EventRunLeased:
+			leased[row.EntityID] = slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256)
+		case domain.EventSideEffectFenceRejected:
+			if row.Detail.ReasonCode == merge.ReasonVerifyReplay && len(row.Detail.RelatedIDs) > 0 && leased[row.Detail.RelatedIDs[0]] {
+				deferred, pending = true, true
+			}
+		case domain.EventRunCompleted:
+			if !pending || !leased[row.EntityID] {
+				continue
+			}
+			run, err := tx.Run(ctx, row.EntityID)
+			if err != nil {
+				return false, false, err
+			}
+			pending = !(run.Role == domain.RunVerifier && run.IntentRev == d.Intent.Rev && run.Outcome != nil && *run.Outcome == domain.RunSucceeded)
+		}
+	}
+	return deferred, pending, nil
+}
+
 func verifiedTree(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (tree string, replay bool, err error) {
-	if len(d.RepoTargets) != 1 || !VerifierBeforeMerge(d) {
-		return "", false, nil
+	basis, replay, err := VerifiedBasis(ctx, tx, d, matches)
+	return basis.Tree, replay, err
+}
+
+// VerifiedBasis returns the shared replay snapshot of the latest passing required commands.
+func VerifiedBasis(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (basis domain.ReplayBasis, replay bool, err error) {
+	if len(d.RepoTargets) != 1 {
+		return basis, false, nil
 	}
 	evidence, err := latestCommandEvidence(ctx, tx, d, func(id domain.ID) bool { return matches[id] })
 	if err != nil {
-		return "", false, err
+		return basis, false, err
 	}
 	repoID := d.RepoTargets[0].RepoID
 	complete := true
+	var required bool
 	for _, check := range d.Intent.Acceptance {
 		if !check.Required || !(check.Kind.IsCommand() || check.Kind == "") {
 			continue
 		}
+		required = true
 		p := evidence[check.ID]
-		checked := p.replayBasis()[repoID].Tree
-		replay = replay || checked != ""
-		if tree == "" {
-			tree = checked
+		checked := p.replayBasis()[repoID]
+		replay = replay || checked.Tree != ""
+		if basis.Tree == "" {
+			basis = checked
 		}
-		complete = complete && p.Result == domain.VerificationPass && checked != "" && checked == tree
+		complete = complete && p.Result == domain.VerificationPass && checked.Tree != "" && checked == basis
+	}
+	if !required && evidence[domain.ScopedCheckID].Result == domain.VerificationPass {
+		basis = evidence[domain.ScopedCheckID].replayBasis()[repoID]
+		replay = basis.Tree != ""
 	}
 	if !complete {
-		tree = ""
+		basis = domain.ReplayBasis{}
 	}
-	return tree, replay, nil
+	return basis, replay, nil
 }
 
 // RequiredCommandChecksPass reports whether every required command check (probe or mutation) in
@@ -841,11 +902,19 @@ func publishedTree(rows []domain.AuditRow, se domain.SideEffect) string {
 		if row.EntityID != domain.ID(se.OpID) || !slices.Contains(row.Detail.RelatedIDs, se.RunID) {
 			continue
 		}
+		var tree string
+		var proof domain.CheckReplay
 		for _, change := range row.Detail.Changes {
 			var published [2]string
 			if change.Field == PublishedTreeField && json.Unmarshal(change.After, &published) == nil && published[0] == se.ResultRef {
-				return published[1]
+				tree = published[1]
 			}
+			if change.Field == domain.CheckReplayField {
+				_ = json.Unmarshal(change.After, &proof)
+			}
+		}
+		if tree != "" {
+			return cmp.Or(proof.Checked.Tree, tree)
 		}
 	}
 	return ""

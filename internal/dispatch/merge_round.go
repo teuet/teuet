@@ -2,22 +2,27 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
 )
 
 const heldRoundLimit = 30 * time.Minute
+const checkRoundTargetField = "check_round_target"
 
 type mergeRound struct {
 	run     domain.Run
 	members []domain.ID
+	checks  []merge.Candidate
 	until   time.Time // while protected, the hard deadline; afterwards, the drain cutoff
 	live    bool
+	held    bool
 }
 
 func (round mergeRound) handsOffTo(run domain.Run) bool {
@@ -39,6 +44,15 @@ func mergeRounds(ctx context.Context, tx store.Reader, now, earliest time.Time) 
 		if err != nil {
 			return nil, err
 		}
+		ordinary := false
+		for _, change := range row.Detail.Changes {
+			if change.Field == checkRoundTargetField {
+				if err := json.Unmarshal(change.After, &target); err != nil {
+					return nil, err
+				}
+				ordinary = true
+			}
+		}
 		if target.TargetRef == "" || row.DossierID == nil || row.At.After(now) || rounds[target].run.ID != "" {
 			continue
 		}
@@ -46,7 +60,19 @@ func mergeRounds(ctx context.Context, tx store.Reader, now, earliest time.Time) 
 		if err != nil {
 			return nil, err
 		}
-		round := mergeRound{run: run}
+		round := mergeRound{run: run, held: !ordinary}
+		if len(candidates) == 0 && len(row.Detail.ArtifactHashes) == 1 {
+			item, err := tx.Dossier(ctx, *row.DossierID)
+			if err != nil {
+				return nil, err
+			}
+			if item.Intent.Rev == run.IntentRev && item.Delivery != nil && item.Delivery.ArtifactSHA256 == row.Detail.ArtifactHashes[0] {
+				round.checks = []merge.Candidate{{DossierID: item.ID, LeaseRunID: run.ID,
+					DeliverySHA256: item.Delivery.ArtifactSHA256, Checks: roundChecks(item)}}
+			}
+		} else {
+			round.checks = candidates
+		}
 		end := row.At.Add(heldRoundLimit)
 		leaseEnd := end
 		if run.LeaseExpiresAt != nil {
@@ -77,12 +103,13 @@ func mergeRounds(ctx context.Context, tx store.Reader, now, earliest time.Time) 
 		}
 		finished := *run.EndedAt
 		if len(candidates) == 0 && run.Outcome != nil && *run.Outcome == domain.RunSucceeded {
-			publishing, at, err := singleRoundPublication(ctx, tx, run, target, now)
+			publishing, at, err := singleRoundPublication(ctx, tx, run, target, now, ordinary)
 			if err != nil {
 				return nil, err
 			}
 			if publishing && now.Before(end) {
-				rounds[target] = mergeRound{run: run, until: end, live: true}
+				round.until, round.live = end, true
+				rounds[target] = round
 				continue
 			}
 			if publishing {
@@ -108,7 +135,7 @@ func minTime(a, b time.Time) time.Time {
 
 // A single verifier hands its checked tree to the ordinary merge path. Keep its
 // turn through publication while the current delivery can use the proof.
-func singleRoundPublication(ctx context.Context, tx store.Reader, check domain.Run, target heldMergeTarget, now time.Time) (bool, time.Time, error) {
+func singleRoundPublication(ctx context.Context, tx store.Reader, check domain.Run, target heldMergeTarget, now time.Time, ordinary bool) (bool, time.Time, error) {
 	id := *check.DossierID
 	d, err := tx.Dossier(ctx, id)
 	if err != nil || d.Intent.Rev != check.IntentRev || d.Delivery == nil {
@@ -148,6 +175,10 @@ func singleRoundPublication(ctx context.Context, tx store.Reader, check domain.R
 	ref, _ := ItemBranch(repo, d)
 	if ref != target.TargetRef {
 		return false, time.Time{}, nil
+	}
+	if ordinary {
+		passed, err := RequiredCommandChecksPass(ctx, tx, d, map[domain.ID]bool{check.ID: true}, false)
+		return passed, time.Time{}, err
 	}
 	effects, err := tx.SideEffects(ctx, &id)
 	if err != nil {
@@ -249,27 +280,62 @@ func (round mergeRound) repairedBy(ctx context.Context, tx store.Reader, id doma
 	return false, nil
 }
 
+func roundChecks(item domain.Dossier) []domain.Check {
+	return slices.DeleteFunc(slices.Clone(item.Intent.Acceptance), func(check domain.Check) bool {
+		return !check.Kind.IsCommand() && check.Kind != ""
+	})
+}
+
 // ordinaryRoundWait is shared with the stall detector so an intentional wait
-// is not charged as dispatch delay.
-func ordinaryRoundWait(ctx context.Context, tx store.Reader, run domain.Run, branches []heldMergeTarget, rounds map[heldMergeTarget]mergeRound) (domain.DossierWait, error) {
+// is not charged as dispatch delay. A comparable round is sent to the node to
+// judge against the actual replay, unless that node already found a relation.
+func ordinaryRoundWait(ctx context.Context, tx store.Reader, run domain.Run, item domain.Dossier, branches []heldMergeTarget, rounds map[heldMergeTarget]mergeRound) (domain.DossierWait, []merge.Candidate, error) {
+	var checking []merge.Candidate
 	for _, branch := range branches {
 		round := rounds[branch]
-		if !round.live || round.handsOffTo(run) {
+		if !round.live || *round.run.DossierID == *run.DossierID || run.Role == domain.RunVerifier && !round.held {
 			continue
 		}
 		repair, err := round.repairedBy(ctx, tx, *run.DossierID)
 		if err != nil {
-			return domain.DossierWait{}, err
+			return domain.DossierWait{}, nil, err
 		}
-		if !repair {
-			return domain.DossierWait{WaitingOn: domain.WaitNone, Since: run.QueuedAt,
-				Detail: &domain.WaitDetail{Token: domain.HeldRoundWait, Ref: *round.run.DossierID, RunID: round.run.ID, Until: &round.until}}, nil
+		if repair {
+			continue
 		}
+		reason := "check inputs may change"
+		comparable := !round.held && len(item.RepoTargets) == 1 && len(round.checks) > 0 && !slices.ContainsFunc(round.checks, func(c merge.Candidate) bool {
+			return slices.ContainsFunc(c.Checks, func(check domain.Check) bool { return !check.CanCompareReach() })
+		})
+		if comparable {
+			effects, err := tx.SideEffects(ctx, run.DossierID)
+			if err != nil {
+				return domain.DossierWait{}, nil, err
+			}
+			deferred := ""
+			prefix := merge.CheckRoundWaitPrefix + string(round.run.ID) + " "
+			for _, effect := range effects {
+				if effect.IntentRev == run.IntentRev && effect.State == domain.SideEffectFenceRejected &&
+					!effect.UpdatedAt.Before(item.Delivery.DeliveredAt) {
+					if why, ok := strings.CutPrefix(effect.Reason, prefix); ok {
+						deferred = why
+						break
+					}
+				}
+			}
+			if deferred == "" {
+				checking = round.checks
+				continue
+			}
+			reason = deferred
+		}
+		return domain.DossierWait{WaitingOn: domain.WaitNone, Since: run.QueuedAt,
+			Detail: &domain.WaitDetail{Token: domain.HeldRoundWait, Ref: *round.run.DossierID, RunID: round.run.ID, Until: &round.until, Reason: reason}}, nil, nil
 	}
-	return domain.DossierWait{}, nil
+	return domain.DossierWait{}, checking, nil
 }
 
-// MergeRoundWaits reads the waits that can exempt queued merges from the stall detector.
+// MergeRoundWaits reads the waits that can exempt queued runs from the stall detector.
 func MergeRoundWaits(ctx context.Context, tx store.Reader, runs []domain.Run, items map[domain.ID]domain.Dossier, now time.Time) (map[domain.ID]bool, error) {
 	rounds, err := mergeRounds(ctx, tx, now, now)
 	if err != nil || len(rounds) == 0 {
@@ -281,11 +347,14 @@ func MergeRoundWaits(ctx context.Context, tx store.Reader, runs []domain.Run, it
 		if item.State != domain.DossierDelivered || item.Delivery == nil || item.Intent.Rev != run.IntentRev {
 			continue
 		}
+		if run.Role == domain.RunVerifier && len(item.RepoTargets) != 1 {
+			continue
+		}
 		branches, err := mergeBranches(ctx, tx, item)
 		if err != nil {
 			return nil, err
 		}
-		wait, err := ordinaryRoundWait(ctx, tx, run, branches, rounds)
+		wait, _, err := ordinaryRoundWait(ctx, tx, run, item, branches, rounds)
 		if err != nil {
 			return nil, err
 		}
@@ -351,7 +420,12 @@ func planMergeRounds(ctx context.Context, tx store.Reader, queued, runs []domain
 		}
 	}
 	if earliest.IsZero() {
-		return plan, nil
+		if !slices.ContainsFunc(queued, func(run domain.Run) bool { return run.Role == domain.RunVerifier && run.Kind == domain.KindItem }) {
+			return plan, nil
+		}
+		var err error
+		plan.rounds, err = mergeRounds(ctx, tx, now, now)
+		return plan, err
 	}
 	held := make(map[domain.ID]bool)
 	competing := make(map[heldMergeTarget]bool)

@@ -581,7 +581,11 @@ func (c command) probesPassedSince(d domain.Dossier, since time.Time, merged boo
 			if !domain.ValidOID(publish.TreeOID) || !domain.ValidOID(publish.OldOID) {
 				return false, nil
 			}
-			return probesPassOnTree(d, required, results, rows, runs, publish.TreeOID, publish.OldOID), nil
+			tree, base := publish.TreeOID, publish.OldOID
+			if publish.CheckReplay != nil {
+				tree, base = publish.CheckReplay.Checked.Tree, publish.CheckReplay.Checked.Base
+			}
+			return probesPassOnTree(d, required, results, rows, runs, tree, base), nil
 		}
 		head, err := c.mergeProofHead(d)
 		return err == nil && head.provedBy(d, required, results, rows, runs), err

@@ -14,6 +14,7 @@ import (
 
 func TestOrdinaryMergeWaitsForHeldRound(t *testing.T) {
 	f := newHeldFixture(t)
+	f.unknownRoundReach()
 	second := f.queueItem("second-held", true)
 	round := f.pullMerge(f.waiting)
 	var batch merge.Batch
@@ -60,6 +61,7 @@ func TestOrdinaryMergeWaitEnds(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f := newHeldFixture(t)
+			f.unknownRoundReach()
 			round := f.leaseVerifier()
 			ordinary := f.queueLaterMerge()
 			deadline := round.Run.LeasedAt.Add(30 * time.Minute)
@@ -110,6 +112,7 @@ func TestHeldRoundLetsRepairAndOtherBranchesMerge(t *testing.T) {
 	f := newFaultFixture(t, func(f heldFixture) {
 		check(t, f.svc.ReportDefect(t.Context(), owner, DefectReport{DossierID: f.faulty}))
 	})
+	f.unknownRoundReach()
 	f.queueItem("second-held", true)
 	round := f.pullMerge(f.waiting)
 	f.clock.at = f.clock.at.Add(time.Second)
@@ -129,10 +132,21 @@ func TestHeldRoundLetsRepairAndOtherBranchesMerge(t *testing.T) {
 	repair := f.queueItem("repair", false, "pkg/example.go")
 	check(t, f.svc.ReportDefect(t.Context(), owner, DefectReport{DossierID: f.faulty, RepairedBy: &repair.ID}))
 	f.pullMerge(repair.ID)
+
+	d := f.queueItem("ordinary-verifier", false)
+	f.write(func(c command) {
+		run := domain.Run{ID: f.ids.NewID(), DossierID: &d.ID, IntentRev: d.Intent.Rev, Role: domain.RunVerifier, QueuedAt: c.at}
+		check(t, c.tx.InsertRun(c.ctx, run, c.event(domain.EventRunQueued, domain.EntityRun, run.ID, &d.ID)))
+	})
+	req := acceptancePull(f.node.ID, d, domain.RunVerifier)
+	req.Capacity = &domain.NodeCapacity{Verifiers: 2}
+	targeted := unwrap(f.svc.PullLease(t.Context(), f.node, req))(t)
+	equal(t, "ordinary verifier waits for the held round", targeted.Leased, false)
 }
 
 func TestSingleHeldRoundKeepsTurnThroughPublication(t *testing.T) {
 	f := newHeldFixture(t)
+	f.unknownRoundReach()
 	round := f.leaseVerifier()
 	ordinary := f.queueLaterMerge()
 	f.recordProof(round, domain.VerificationPass, replayed, replayed)
@@ -142,6 +156,20 @@ func TestSingleHeldRoundKeepsTurnThroughPublication(t *testing.T) {
 	equal(t, "held publication leaves the ordinary merge slot free", len(publication.PathClaims), 0)
 	f.landOrdinaryMerge(publication, replayed)
 	f.pullMerge(ordinary)
+}
+
+// These ledger-only fixtures exercise an unconditional wait. The Git-backed
+// integration checks cover commands whose reach can be compared on the node.
+func (f heldFixture) unknownRoundReach() {
+	f.t.Helper()
+	f.write(func(c command) {
+		d := unwrap(c.tx.Dossier(c.ctx, f.waiting))(f.t)
+		d.Rev++
+		d.Intent.Acceptance[0].Spec = "go test ./pkg/..."
+		ev := c.event(domain.EventDossierStateChanged, domain.EntityDossier, d.ID, &d.ID)
+		ev.DossierRev = &d.Rev
+		check(f.t, c.tx.UpdateDossier(c.ctx, d.Rev-1, d, ev))
+	})
 }
 
 func (f heldFixture) checkRoundWait(id domain.ID, round *domain.Run) {
@@ -178,7 +206,7 @@ func (f heldFixture) landHeldRound(round PullLeaseResult, batch merge.Batch) {
 	for _, member := range batch.Candidates {
 		ids = append(ids, member.DossierID)
 		for _, command := range member.Checks {
-			if !slices.ContainsFunc(checks, func(c merge.BatchCheck) bool { return c.Check.ID == command.ID }) {
+			if !slices.ContainsFunc(checks, func(c merge.BatchCheck) bool { return c.Check == command }) {
 				checks = append(checks, merge.BatchCheck{Check: command, Result: domain.VerificationPass, Evidence: log.SHA256})
 			}
 		}

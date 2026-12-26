@@ -219,6 +219,34 @@ func (x *sharedGitFixture) runMergeOn(node domain.Node, checkout string, client 
 	}
 }
 
+// finishReplayMerge checks that publication deferred to a separate verifier lease.
+func (x *sharedGitFixture) finishReplayMerge(node domain.Node, checkout string, item domain.Dossier) {
+	x.t.Helper()
+	op := domain.SideEffectOpID(item.ID, item.Intent.Rev, domain.ActionMerge, "refs/heads/main")
+	var effect domain.SideEffect
+	x.f.view(func(r store.Reader) error {
+		var err error
+		effect, err = r.SideEffect(x.f.ctx(), op)
+		return err
+	})
+	equal(x.t, "publication deferred", effect.Reason, merge.ReasonVerifyReplay)
+	equal(x.t, "publication state", effect.State, domain.SideEffectFenceRejected)
+	x.runMergeOn(node, checkout, nil) // verifier of the new replay
+	x.runMergeOn(node, checkout, nil) // guarded publication of the checked tree
+}
+
+// emptyDeliveryBase makes the landed commit differ from the delivery commit
+// without moving the target. Dropping the empty commit leaves the tree intact,
+// and a receipt without a tree still needs post-merge verification.
+func (x *sharedGitFixture) emptyDeliveryBase() string {
+	x.t.Helper()
+	gitIn(x.t, x.alice, "checkout", "--detach", "main")
+	gitIn(x.t, x.alice, "-c", "user.name=alice", "-c", "user.email=alice@example.invalid", "commit", "--allow-empty", "-m", "empty delivery parent")
+	oid := gitIn(x.t, x.alice, "rev-parse", "HEAD")
+	gitIn(x.t, x.alice, "checkout", "main")
+	return oid
+}
+
 func (x *sharedGitFixture) advanceSharedMain() {
 	x.t.Helper()
 	bob := gitRepo{t: x.t, root: x.bob}
@@ -282,7 +310,7 @@ func TestSharedBranchVerifierUsesRepairAndReusesTree(t *testing.T) {
 //   - two merges at once (second node blocked while first holds the repo merge lease);
 //   - post-merge verification running on the OTHER machine than the merge, with checks
 //     that require the landed files.
-func TestSharedBranchTwoNodesLinearAndCrossNodeVerify(t *testing.T) {
+func TestSharedBranchTwoNodesLinearReplay(t *testing.T) {
 	t.Parallel()
 	x := newSharedGitFixture(t, true)
 	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
@@ -318,6 +346,7 @@ func TestSharedBranchTwoNodesLinearAndCrossNodeVerify(t *testing.T) {
 	check(t, err)
 	x.f.advance(time.Second)
 	x.runMergeOn(x.nodeB, x.bob, nil)
+	x.finishReplayMerge(x.nodeB, x.bob, d2)
 
 	// Bare main must contain both commits in one linear history (no merge commits).
 	bareTip := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
@@ -350,30 +379,8 @@ func TestSharedBranchTwoNodesLinearAndCrossNodeVerify(t *testing.T) {
 		t.Fatalf("recorded committed OIDs = (%s, %s), want (%s, %s) (base=%s)", se1.ResultRef, se2.ResultRef, commit1, bareTip, base)
 	}
 
-	// Alice's fast-forward reuses her verifier. Bob's replay is checked on nodeA.
 	equal(t, "fast-forward state", x.f.dossier(d1.ID).State, domain.DossierConfirmed)
-	agA := x.newAgent(x.nodeA, x.alice, nil)
-	worked, err := agA.RunOnce(x.f.ctx())
-	check(t, err)
-	if !worked {
-		t.Fatal("expected nodeA to run post-merge verifier")
-	}
-	got1, got2 := x.f.dossier(d1.ID), x.f.dossier(d2.ID)
-	if got1.State != domain.DossierConfirmed || got2.State != domain.DossierConfirmed {
-		var runs1, runs2 []domain.Run
-		x.f.view(func(r store.Reader) error {
-			var err error
-			runs1, err = r.Runs(x.f.ctx(), &d1.ID)
-			if err != nil {
-				return err
-			}
-			runs2, err = r.Runs(x.f.ctx(), &d2.ID)
-			return err
-		})
-		raw1, _ := json.Marshal(runs1)
-		raw2, _ := json.Marshal(runs2)
-		t.Fatalf("dossiers = (%s, %s), want both confirmed after verifying Bob's replay (d1 runs: %s; d2 runs: %s)", got1.State, got2.State, raw1, raw2)
-	}
+	equal(t, "replayed state", x.f.dossier(d2.ID).State, domain.DossierConfirmed)
 }
 
 // TestSharedBranchHandPushBetweenFetchAndPush covers somebody pushing by hand between fetch and push.
@@ -406,13 +413,11 @@ func TestSharedBranchHandPushBetweenFetchAndPush(t *testing.T) {
 		t.Fatal("expected hand push hook to trigger")
 	}
 
+	x.finishReplayMerge(x.nodeA, x.alice, d)
 	bareTip := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 	if count := gitIn(t, x.bare, "rev-list", "--count", base+".."+bareTip); count != "2" {
 		t.Fatalf("expected hand push + replayed item (2 commits), got %s", count)
 	}
-	// Run post-merge verifier on nodeB to confirm.
-	_, err := x.newAgent(x.nodeB, x.bob, nil).RunOnce(x.f.ctx())
-	check(t, err)
 	if got := x.f.dossier(d.ID); got.State != domain.DossierConfirmed {
 		t.Fatalf("dossier state = %s, want confirmed", got.State)
 	}
@@ -1229,6 +1234,7 @@ func TestSharedBranchReceiveLockRaceReplays(t *testing.T) {
 	if _, err := os.Stat(sentinel); err != nil {
 		t.Fatalf("expected pre-receive race hook to run: %v", err)
 	}
+	x.finishReplayMerge(x.nodeA, x.alice, d)
 	bareTip := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 	if merges := gitIn(t, x.bare, "rev-list", "--merges", base+".."+bareTip); merges != "" {
 		t.Fatalf("expected linear history, got merge commits: %s", merges)
@@ -1242,9 +1248,6 @@ func TestSharedBranchReceiveLockRaceReplays(t *testing.T) {
 	if _, err := exec.Command("git", "-C", x.bare, "show", bareTip+":alice.txt").Output(); err != nil {
 		t.Fatalf("bare main missing alice.txt: %v", err)
 	}
-	// Confirm cross-node on Bob.
-	_, err := x.newAgent(x.nodeB, x.bob, nil).RunOnce(x.f.ctx())
-	check(t, err)
 	if got := x.f.dossier(d.ID); got.State != domain.DossierConfirmed {
 		t.Fatalf("dossier state = %s, want confirmed", got.State)
 	}
@@ -1277,9 +1280,8 @@ func TestSharedBranchRewrittenBeforeVerifyNotConfirmed(t *testing.T) {
 	t.Run("single_repo", func(t *testing.T) {
 		x := newSharedGitFixture(t, true)
 		base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
-		d, _ := x.deliverItemWithCheck("Alice change", x.nodeA, x.alice, base, "alice.txt", "alice\n", "test -f alice.txt")
+		d, _ := x.deliverItemWithCheck("Alice change", x.nodeA, x.alice, x.emptyDeliveryBase(), "alice.txt", "alice\n", "test -f alice.txt")
 
-		x.advanceSharedMain()
 		x.runMergeOn(x.nodeA, x.alice, nil)
 		landedOID := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 		// Bob fetches bare main so Bob still has landedOID locally even after rewrite.
@@ -1547,12 +1549,10 @@ func TestSharedBranchPostMergeVerifyUsesRecordedTargetNotCurrentRegistration(t *
 	t.Parallel()
 	t.Run("shared_landed_then_changed_to_other_remote", func(t *testing.T) {
 		x := newSharedGitFixture(t, true)
-		base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 		bare2 := filepath.Join(t.TempDir(), "remote2.git")
 		gitIn(t, t.TempDir(), "clone", "--bare", x.bare, bare2)
-		d, _ := x.deliverItemWithCheck("Alice change", x.nodeA, x.alice, base, "alice.txt", "alice\n", "test -f alice.txt")
+		d, _ := x.deliverItemWithCheck("Alice change", x.nodeA, x.alice, x.emptyDeliveryBase(), "alice.txt", "alice\n", "test -f alice.txt")
 
-		x.advanceSharedMain()
 		x.runMergeOn(x.nodeA, x.alice, nil)
 
 		// Replace registration to bare2 (which does not have Alice's commit) before Bob verifies.
@@ -1575,9 +1575,8 @@ func TestSharedBranchPostMergeVerifyUsesRecordedTargetNotCurrentRegistration(t *
 	t.Run("shared_landed_then_changed_to_local_and_rewritten", func(t *testing.T) {
 		x := newSharedGitFixture(t, true)
 		base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
-		d, _ := x.deliverItemWithCheck("Alice change", x.nodeA, x.alice, base, "alice.txt", "alice\n", "test -f alice.txt")
+		d, _ := x.deliverItemWithCheck("Alice change", x.nodeA, x.alice, x.emptyDeliveryBase(), "alice.txt", "alice\n", "test -f alice.txt")
 
-		x.advanceSharedMain()
 		x.runMergeOn(x.nodeA, x.alice, nil)
 		landedOID := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 		// Bob caches landedOID locally, then bare1 is rewritten to drop it, and registration changes to local.
@@ -1608,11 +1607,8 @@ func TestSharedBranchPostMergeVerifyUsesRecordedTargetNotCurrentRegistration(t *
 
 	t.Run("local_landed_then_changed_to_shared", func(t *testing.T) {
 		x := newSharedGitFixture(t, false)
-		base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
-		d, _ := x.deliverItemWithCheck("Alice local change", x.nodeA, x.alice, base, "alice.txt", "alice\n", "test -f alice.txt")
+		d, _ := x.deliverItemWithCheck("Alice local change", x.nodeA, x.alice, x.emptyDeliveryBase(), "alice.txt", "alice\n", "test -f alice.txt")
 
-		alice := gitRepo{t: t, root: x.alice}
-		alice.commit("advance local main", "-c", "core.hooksPath="+os.DevNull)
 		x.runMergeOn(x.nodeA, x.alice, nil)
 
 		// Register bare1 AFTER the local merge landed (bare1 does not have Alice's commit).

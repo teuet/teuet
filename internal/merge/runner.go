@@ -24,7 +24,10 @@ type publicationKey struct{}
 // CombinedTest is what one landing knows about the combined test. Tip is the protected tip the
 // candidate last passed it on, so a rebuild after main moved retests only what the move affects;
 // Skipped says why a replayed candidate was not tested.
-type CombinedTest struct{ Tip, Skipped string }
+type CombinedTest struct {
+	Tip, Skipped string
+	Replay       *domain.CheckReplay
+}
 
 type testedKey struct{}
 
@@ -465,9 +468,14 @@ func (r *runner) failNotApplied(ctx context.Context, repoRoot string, req FenceC
 
 // notAppliedReason is the stable ledger reason for a failure that changed nothing (K5).
 func notAppliedReason(err error) string {
+	if wait := new(CheckRoundWait); errors.As(err, &wait) {
+		return wait.Error()
+	}
 	switch {
 	case errors.Is(err, ErrStaleBase):
 		return ReasonStaleBase
+	case errors.Is(err, ErrVerifyReplay):
+		return ReasonVerifyReplay
 	case errors.Is(err, ErrRemoteRefused):
 		detail := strings.TrimPrefix(err.Error(), ErrRemoteRefused.Error())
 		detail = strings.TrimSpace(strings.TrimPrefix(detail, ":"))

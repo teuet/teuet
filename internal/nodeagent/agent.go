@@ -2817,12 +2817,22 @@ type verifyBriefPayload struct {
 	// MainHead runs the checks on the head of BaseRef, or main, instead of the merged commit (SPEC §4.5).
 	MainHead bool `json:"main_head,omitempty"`
 	// Replay runs the checks on the delivery replayed on the head of BaseRef (SPEC §4.11).
-	Replay bool `json:"replay,omitempty"`
+	Replay       bool `json:"replay,omitempty"`
+	VerifyReplay bool `json:"verify_replay,omitempty"`
 
 	PreviousPasses map[domain.ID]map[domain.ID]domain.ReplayBasis `json:"previous_passes,omitempty"`
 }
 
 func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim, sharedTargets map[domain.ID]string) kernel.RunReceipt {
+	for attempt := 0; ; attempt++ {
+		receipt := a.verifyDelivery(ctx, run, brief, claims, sharedTargets)
+		if receipt.ErrorMessage != merge.ReasonStaleBase || attempt >= 2 {
+			return receipt
+		}
+	}
+}
+
+func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim, sharedTargets map[domain.ID]string) kernel.RunReceipt {
 	if a.verifier == nil {
 		return environmentFailure("verifier plugin is not configured")
 	}
@@ -2846,7 +2856,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	if payload.Check != nil && !slices.ContainsFunc(checks, func(c domain.Check) bool { return c.ID == payload.Check.ID }) {
 		checks = append([]domain.Check{*payload.Check}, checks...)
 	}
-	if len(checks) == 0 && len(payload.Deliveries) < 2 { // several repositories are looked at without a check too
+	if len(checks) == 0 && !payload.VerifyReplay && len(payload.Deliveries) < 2 {
 		return environmentFailure("verifier brief contains no acceptance checks")
 	}
 	// Keep probe order within each kind and run mutation after required probes.
@@ -2898,9 +2908,12 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			commits[id] = oid
 		}
 	}
-	root := filepath.Join(merge.TempDir(ctx), "checkout")
-	if err := os.Mkdir(root, 0o700); err != nil {
+	root, err := os.MkdirTemp(merge.TempDir(ctx), "checkout-")
+	if err != nil {
 		return environmentFailure("prepare verifier workspace: %v", err)
+	}
+	if merge.TempDir(ctx) == "" {
+		defer os.RemoveAll(root)
 	}
 	if batchSuite {
 		var err error
@@ -3087,10 +3100,14 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	} else if declaredScope {
 		for i, check := range checks {
 			if check.ID == domain.ScopedCheckID && scoped != nil {
+				scoped.Reads = check.Reads
 				checks[i] = *scoped
 			}
 		}
-	} else if scoped != nil {
+	} else if scoped != nil || payload.VerifyReplay {
+		if scoped == nil {
+			scoped = &domain.Check{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Spec: domain.ScopedCheckSpec}
+		}
 		index := slices.IndexFunc(checks, func(c domain.Check) bool { return c.Kind == domain.CheckMutation })
 		if index < 0 {
 			index = len(checks)
@@ -3165,7 +3182,10 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			probesPassed = false
 		}
 		evidenceHash := addEvidence(res)
-		if !report {
+		if payload.VerifyReplay && !report && verdict == domain.VerificationInconclusive {
+			return environmentFailure("scoped replay check was inconclusive")
+		}
+		if !report && !(payload.VerifyReplay && verdict == domain.VerificationPass) {
 			continue
 		}
 		probes = append(probes, kernel.ProbeEvidence{
@@ -3187,6 +3207,49 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			probes[len(probes)-1].ScopedBase = scopedBaseOID
 		}
 	}
+	if payload.Replay && len(payload.PreviousPasses) == 0 && targetCommit != "" && len(probes) > 0 {
+		repoRoot := roots[payload.RepoID]
+		tip, err := fetchSharedForVerify(ctx, payload.RepoID, repoRoot, sharedTargets, payload.BaseRef, "")
+		if err == nil && tip == "" {
+			tip, err = resolveLocalRef(ctx, repoRoot, payload.BaseRef)
+		}
+		if err != nil {
+			return environmentFailure("read target after verification: %v", err)
+		}
+		if tip != targetCommit {
+			if _, err := merge.RunGit(ctx, worktreePath, "fetch", "--no-tags", "--no-write-fetch-head", "--", repoRoot, tip); err != nil {
+				return environmentFailure("fetch new verifier target: %v", err)
+			}
+			delivery, err := a.readCommit(ctx, payload.CommitSHA256)
+			if err != nil {
+				return environmentFailure("read verifier delivery: %v", err)
+			}
+			checkedBasis := replayBasis
+			replayBasis = make(map[domain.ID]domain.ReplayBasis, 1)
+			replayed, failure := join(payload.RepoID, worktreePath, tip, delivery)
+			if failure != nil {
+				return *failure
+			}
+			proof := checkReplay(ctx, worktreePath, testedCommit, domain.ReplayBasis{Tree: testedTree, Base: targetCommit}, replayed, tip, payload.Checks)
+			if proof == nil {
+				if err := a.discardVerifierWorktree(worktreePath); err != nil {
+					return environmentFailure("discard stale verifier checkout: %v", err)
+				}
+				return kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: string(plugin.ErrorEnvironment), ErrorMessage: merge.ReasonStaleBase}
+			}
+			for i := range probes {
+				if probes[i].Result != domain.VerificationPass {
+					probes[i].ReplayBasis = checkedBasis
+					continue
+				}
+				probes[i].ReplayBasis = replayBasis
+				probes[i].CheckReplay = proof
+				probes[i].TestedCommit, probes[i].TargetCommit = replayed, tip
+				probes[i].TestedTree = replayBasis[payload.RepoID].Tree
+			}
+		}
+	}
+
 	if batchSuite {
 		a.traceBatchFailures(ctx, payload, testedCommit, worktreePath, root, run, checks, probes, addEvidence)
 	}
@@ -3414,6 +3477,10 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 
 	candidate := batch.Candidates[0]
 	candidate.TargetRef = batch.TargetRef
+	for i := range candidate.Checking {
+		checking := &candidate.Checking[i]
+		checking.CommitOID, _ = a.readCommit(ctx, checking.DeliverySHA256)
+	}
 	baseReq := plugin.VerifyRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: candidate.DossierID, IntentRev: run.IntentRev,
 		DeliverySHA256: payload.DeliverySHA256,

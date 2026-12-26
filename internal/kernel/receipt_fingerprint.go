@@ -72,6 +72,7 @@ type receiptFingerprintProbe struct {
 	PackageDurations map[string]int64                 `json:"package_durations,omitempty"`
 	ScopedTimeout    *domain.ScopedTimeout            `json:"scoped_timeout,omitempty"`
 	ReplayBasis      map[domain.ID]domain.ReplayBasis `json:",omitempty"`
+	CheckReplay      *domain.CheckReplay              `json:",omitempty"`
 	BatchFailure     *BatchFailure                    `json:"batch_failure,omitempty"`
 }
 

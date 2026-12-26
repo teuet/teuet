@@ -3,6 +3,7 @@ package domain
 import (
 	"encoding/json"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -156,6 +157,8 @@ type Check struct {
 	// FailOnBase asks the verifier to prove the probe fails on the dossier's base commit
 	// and passes on the delivery; valid only for kind=probe (SPEC §2.1, §3.4).
 	FailOnBase bool `json:"fail_on_base,omitempty"`
+	// Reads lists repository-relative glob patterns, one per line. Empty means unknown.
+	Reads string `json:"reads,omitempty"`
 	// RuleID names the rule L0 added the check for; it is empty on a check of the item's own.
 	RuleID ID `json:"rule_id,omitempty"`
 }
@@ -167,6 +170,20 @@ func (c Check) Validate() error {
 	}
 	if c.FailOnBase && c.Kind != CheckProbe {
 		return fmt.Errorf("fail_on_base is only valid for probe checks, not kind %q", c.Kind)
+	}
+	if c.Reads != "" {
+		if c.Kind != CheckProbe {
+			return fmt.Errorf("reads is only valid for probe checks")
+		}
+		for pattern := range strings.SplitSeq(c.Reads, "\n") {
+			if pattern == "" || path.IsAbs(pattern) || path.Clean(pattern) != pattern ||
+				pattern == ".." || strings.HasPrefix(pattern, "../") {
+				return fmt.Errorf("invalid repository-relative reads pattern %q", pattern)
+			}
+			if _, err := path.Match(pattern, ""); err != nil {
+				return fmt.Errorf("invalid reads pattern %q: %w", pattern, err)
+			}
+		}
 	}
 	return nil
 }
@@ -193,6 +210,7 @@ func (d IntentDraft) ContentHash() (Hash, error) {
 		Spec       string    `json:"spec"`
 		Required   bool      `json:"required"`
 		FailOnBase bool      `json:"fail_on_base,omitempty"`
+		Reads      string    `json:"reads,omitempty"`
 		RuleID     ID        `json:"rule_id,omitempty"`
 	}
 	canonical := struct {

@@ -12,7 +12,7 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 )
 
-func TestMutationRequiresProbeOnPublishedCommit(t *testing.T) {
+func TestMutationRequiresProbeOnReplay(t *testing.T) {
 	t.Setenv("PATH", filepath.Join(runtime.GOROOT(), "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GOWORK", "off")
 	f := newFleet(t)
@@ -75,17 +75,13 @@ func TestAnswer(t *testing.T) {
 	check(t, err)
 	worked, err = agent.RunOnce(f.ctx())
 	check(t, err)
-	equal(t, "delivery published", worked, true)
-	equal(t, "publication replayed the delivery onto the concurrent tip",
-		g.run("log", "-1", "--format=%P %an %s", "HEAD"), concurrent+" alice delivery")
-	equal(t, "worker probe cannot confirm the published tree", f.dossier(d.ID).State, domain.DossierDelivered)
-	// The merge already landed, so the published probe's failure never reworks the dossier: it
-	// earns one re-run, and the failed re-run wakes L2 instead.
+	equal(t, "merge considered the replay", worked, true)
+	equal(t, "unverified replay did not publish", g.run("rev-parse", "HEAD"), concurrent)
 	for range 2 {
 		worked, err = agent.RunOnce(f.ctx())
 		check(t, err)
-		equal(t, "published commit verified", worked, true)
-		equal(t, "published probe detects the incompatibility", f.dossier(d.ID).State, domain.DossierDelivered)
+		equal(t, "replay verifier ran", worked, true)
+		equal(t, "incompatible replay did not publish", g.run("rev-parse", "HEAD"), concurrent)
 	}
-	equal(t, "L2 decides about the regression before the owner is asked", f.dossier(d.ID).WaitingOn, domain.WaitL2)
+	equal(t, "failed replay returned the delivery for rework", f.dossier(d.ID).State, domain.DossierRunning)
 }

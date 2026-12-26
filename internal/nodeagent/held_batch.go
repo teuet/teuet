@@ -62,41 +62,22 @@ func (a *agent) executeHeldMergeBatch(ctx context.Context, run domain.Run, input
 	return receipt
 }
 
-// An arbitrary probe or mutation can read any file or inspect the base commit.
 func heldBatchUnaffected(root string) func(context.Context, string, string, string, []merge.Candidate) string {
 	return func(ctx context.Context, ref, base, tip string, members []merge.Candidate) string {
+		var checks []domain.Check
+		replayed := tip
 		for _, member := range members {
-			for _, check := range member.Checks {
-				if !isScopedCheck(check) || check.FailOnBase || check.Kind != domain.CheckProbe {
-					return ""
-				}
+			var err error
+			replayed, err = replayedDelivery(ctx, root, replayed, member.CommitOID)
+			if err != nil {
+				return ""
 			}
+			checks = append(checks, member.Checks...)
 		}
-		moved, err := changedFiles(ctx, root, base, tip)
-		if err != nil {
+		if replayCheckChange(ctx, root, ref, base, replayed, tip, checks) != "" {
 			return ""
 		}
-		if documentationOnly(moved) {
-			return "no changes outside documentation"
-		}
-		worktree, cleanup, err := scratchWorktree(ctx, root, ref)
-		if err != nil {
-			return ""
-		}
-		defer cleanup()
-		delivery, err := changedFiles(ctx, root, base, ref)
-		if err != nil {
-			return ""
-		}
-		scope, err := ScopedTestPackages(ctx, worktree, delivery)
-		if err != nil || len(scope) == 0 {
-			return ""
-		}
-		overlap, err := overlappingPackages(ctx, worktree, scope, moved)
-		if err != nil || len(overlap) != 0 {
-			return ""
-		}
-		return "no shared Go packages or reverse dependencies"
+		return unaffectedChecks
 	}
 }
 

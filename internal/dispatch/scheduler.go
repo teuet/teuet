@@ -871,7 +871,8 @@ queue:
 		// A checked single delivery publishes through the ordinary fenced path
 		// while keeping the held round's branch turn and deadline.
 		heldPublication := slices.ContainsFunc(roundQueue.ordinary[run.ID], func(branch heldMergeTarget) bool {
-			return roundQueue.rounds[branch].handsOffTo(run)
+			round := roundQueue.rounds[branch]
+			return round.held && round.handsOffTo(run)
 		})
 		var dossierPtr *domain.Dossier
 		var vendor vendorRule
@@ -879,7 +880,8 @@ queue:
 		runPools := allPools
 		var changed []string // delivered paths a merge run claims instead of the hint
 		var publicationComplete bool
-		var heldTarget heldMergeTarget
+		var heldTarget, checkTarget heldMergeTarget
+		var checking []merge.Candidate
 		if run.DossierID != nil {
 			d, ok := dossierByID[*run.DossierID]
 			if !ok && (run.Kind == domain.KindShadow || run.Role == domain.RunVerifier) {
@@ -954,7 +956,13 @@ queue:
 					continue
 				}
 				if run.Role == domain.RunVerifier && !published && !VerifierBeforeMerge(d) {
-					continue
+					deferred, _, err := MergeVerification(ctx, tx, d)
+					if err != nil {
+						return PullResult{}, err
+					}
+					if !deferred {
+						continue
+					}
 				}
 				publicationComplete = published
 				heldTarget, err = heldCheckTarget(ctx, tx, run, d, review, published)
@@ -983,6 +991,33 @@ queue:
 							waits[run.ID] = wait
 						}
 						continue
+					}
+				}
+				if run.Role == domain.RunVerifier && !published && heldTarget.TargetRef == "" && len(d.RepoTargets) == 1 {
+					branches, err := mergeBranches(ctx, tx, d)
+					if err != nil {
+						return PullResult{}, err
+					}
+					if len(branches) == 1 {
+						branch := branches[0]
+						round := roundQueue.rounds[branch]
+						if round.held {
+							wait, _, err := ordinaryRoundWait(ctx, tx, run, d, branches, roundQueue.rounds)
+							if err != nil {
+								return PullResult{}, err
+							}
+							if wait.Detail != nil {
+								if waits != nil {
+									waits[run.ID] = wait
+								}
+								continue
+							}
+						}
+						// Only one round holds a turn. Other ordinary verifiers can
+						// still check private replays and recheck if their inputs move.
+						if !round.live && !roundQueue.merging[branch] && !roundQueue.draining(branch, allRuns) {
+							checkTarget = branch
+						}
 					}
 				}
 				if run.Role == domain.RunMerge {
@@ -1016,7 +1051,7 @@ queue:
 				}
 			}
 			if branches := roundQueue.ordinary[run.ID]; len(branches) > 0 {
-				wait, err := ordinaryRoundWait(ctx, tx, run, branches, roundQueue.rounds)
+				wait, roundChecks, err := ordinaryRoundWait(ctx, tx, run, d, branches, roundQueue.rounds)
 				if err != nil {
 					return PullResult{}, err
 				}
@@ -1026,6 +1061,7 @@ queue:
 					}
 					continue
 				}
+				checking = roundChecks
 				if slices.ContainsFunc(branches, func(branch heldMergeTarget) bool { return plannedHeld[branch] }) {
 					faults, err := repairFaults(ctx, tx, d.ID)
 					if err != nil {
@@ -1315,6 +1351,10 @@ queue:
 			raw, _ := json.Marshal(heldTarget)
 			leaseEv.Detail.Changes = append(leaseEv.Detail.Changes, domain.FieldChange{Field: heldMergeTargetField, After: raw})
 		}
+		if checkTarget.TargetRef != "" {
+			raw, _ := json.Marshal(checkTarget)
+			leaseEv.Detail.Changes = append(leaseEv.Detail.Changes, domain.FieldChange{Field: checkRoundTargetField, After: raw})
+		}
 		if err := tx.UpdateRun(ctx, 0, leased, leaseEv); err != nil {
 			return PullResult{}, err
 		}
@@ -1412,7 +1452,7 @@ queue:
 			raw, encodeErr := json.Marshal(heldBatch)
 			brief, err = string(raw), encodeErr
 		} else {
-			brief, err = s.renderLeaseBrief(ctx, tx, dossierPtr, leased, baseRefs, publishedTargets, reviewChangedPaths)
+			brief, err = s.renderLeaseBrief(ctx, tx, dossierPtr, leased, baseRefs, publishedTargets, reviewChangedPaths, checking...)
 		}
 		if err != nil {
 			return PullResult{}, err
@@ -2102,7 +2142,8 @@ func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier
 				}
 			case fence.Detail.ReasonCode == merge.ReasonStaleBase || fence.Detail.ReasonCode == merge.ReasonSpeculativeRejected ||
 				fence.Detail.ReasonCode == merge.ReasonTargetChanged || fence.Detail.ReasonCode == merge.ReasonRebaseConflict ||
-				merge.ParseCombinedTimeout(fence.Detail.ReasonCode) != nil:
+				merge.ParseCombinedTimeout(fence.Detail.ReasonCode) != nil ||
+				merge.DeferredVerification(fence.Detail.ReasonCode):
 				// The target moved out from under this candidate or its registration changed;
 				// none of these ever counts toward the merge retry limit (SPEC §4.9).
 				// A conflict has its own rule and wake budget (domain.WakeRules).
@@ -2651,7 +2692,7 @@ func selfContainedBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 	return queued, nil
 }
 
-func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, published map[domain.ID]string, reviewChangedPaths []string) (string, error) {
+func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, published map[domain.ID]string, reviewChangedPaths []string, checking ...merge.Candidate) (string, error) {
 	var knownText string
 	if run.Role == domain.RunWorker || run.Role == domain.RunReviewer {
 		var err error
@@ -2681,12 +2722,21 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			// MainHead tells the node to run a repeated post-merge check on the head of BaseRef.
 			MainHead bool `json:"main_head,omitempty"`
 			// Replay tells the node to test the delivery on the branch tip it reads at startup.
-			Replay bool `json:"replay,omitempty"`
+			Replay       bool `json:"replay,omitempty"`
+			VerifyReplay bool `json:"verify_replay,omitempty"`
 
 			PreviousPasses map[domain.ID]map[domain.ID]domain.ReplayBasis `json:"previous_passes,omitempty"`
 		}
 		if d != nil {
 			mutationOnWorker := VerifierBeforeMerge(*d)
+			if len(published) == 0 {
+				deferred, _, err := MergeVerification(ctx, tx, *d)
+				if err != nil {
+					return "", err
+				}
+				mutationOnWorker = mutationOnWorker || deferred
+				verifier.VerifyReplay = deferred
+			}
 			beforeMerge := mutationOnWorker && len(published) == 0
 			if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 				verifier.DeliverySHA256 = d.Delivery.ArtifactSHA256
@@ -2806,7 +2856,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		}
 		payload = verifier
 	case domain.RunMerge:
-		batch, err := mergeLeaseBrief(ctx, tx, d)
+		batch, err := mergeLeaseBrief(ctx, tx, d, checking...)
 		if err != nil {
 			return "", err
 		}
@@ -3836,7 +3886,7 @@ func combinedChecks(d domain.Dossier) []domain.Check {
 	})
 }
 
-func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (any, error) {
+func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, checking ...merge.Candidate) (any, error) {
 	if d == nil {
 		return leaseMergeBatch{Batch: merge.Batch{TargetRef: "refs/heads/main"}}, nil
 	}
@@ -3844,13 +3894,13 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 	if err != nil {
 		return nil, err
 	}
-	var tree string
-	if len(d.RepoTargets) == 1 && VerifierBeforeMerge(*d) {
+	var basis domain.ReplayBasis
+	if len(d.RepoTargets) == 1 {
 		matches, err := DeliveryRuns(ctx, tx, *d)
 		if err != nil {
 			return nil, err
 		}
-		if tree, _, err = verifiedTree(ctx, tx, *d, matches); err != nil {
+		if basis, _, err = VerifiedBasis(ctx, tx, *d, matches); err != nil {
 			return nil, err
 		}
 	}
@@ -3870,14 +3920,16 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 		}
 		candidate := merge.Candidate{
 			DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: worker,
-			Branch: fleetWorkerBranch(d.ID, worker), TargetRef: ref, VerifiedTree: tree,
+			Branch: fleetWorkerBranch(d.ID, worker), TargetRef: ref, VerifiedTree: basis.Tree, VerifiedBase: basis.Base, Checking: checking,
 		}
 		for _, t := range d.RepoTargets {
 			if t.RepoID == repoID {
 				candidate.PreserveDirtyCheckout = t.PreserveDirtyCheckout
 			}
 		}
-		if len(d.RepoTargets) <= 1 { // a check of several repositories does not run in one of them
+		if candidate.VerifyOnReplay = len(d.RepoTargets) == 1 && ReplayBranch(repo, ref); candidate.VerifyOnReplay {
+			candidate.Checks = roundChecks(*d)
+		} else if len(d.RepoTargets) <= 1 {
 			candidate.Checks = combinedChecks(*d)
 		}
 		target, err := PublicationTarget(ctx, tx, *d, repo, ref)

@@ -386,6 +386,7 @@ func TestHeldMergeQueueOrder(t *testing.T) {
 	})
 	t.Run("a single check protects its branch", func(t *testing.T) {
 		f := newHeldFixture(t)
+		f.unknownRoundReach()
 		f.leaseVerifier()
 		f.mergeWaits(f.queueLaterMerge())
 	})
