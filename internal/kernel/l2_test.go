@@ -567,7 +567,7 @@ func TestUpstreamChangedWakesL2AndSupervisor(t *testing.T) {
 	closedRev := closed.Rev
 	unwrap(f.svc.ApplySteer(f.ctx, alice, steer.Request{DossierID: closed.ID, BaseRev: &closedRev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel}))(t)
 
-	// Trigger several changes on Auth API (f.d): new_goal, new_decision (qualify), plus new_date, held (activity only).
+	// Trigger several changes on Auth API (f.d): new_goal, new_decision, held (parked) qualify; new_date stays activity only.
 	rev := f.item().Rev
 	unwrap(f.svc.ApplySteer(f.ctx, alice, steer.Request{
 		DossierID: f.d.ID, BaseRev: &rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
@@ -610,7 +610,7 @@ func TestUpstreamChangedWakesL2AndSupervisor(t *testing.T) {
 	equal(t, "leased", pull.Leased, true)
 	coordRun := *pull.Run
 	equal(t, "role", coordRun.Role, domain.RunCoordinator)
-	for _, want := range []string{"new_goal", "new_decision"} {
+	for _, want := range []string{"new_goal", "new_decision", "held"} {
 		if !strings.Contains(pull.Brief, want) {
 			t.Fatalf("coordinator brief %q missing %q", pull.Brief, want)
 		}
@@ -635,20 +635,18 @@ func TestUpstreamChangedWakesL2AndSupervisor(t *testing.T) {
 
 	unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{RunID: coordRun.ID, LeaseEpoch: coordRun.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
 
-	// First cursor wake for alice contains both affected titles and qualifying changes (not held/new_date).
+	// First cursor wake for alice contains both affected titles and qualifying changes (not new_date).
 	wake := f.waitInboxCheck(alice.ID, aliceCursor)
 	equal(t, "alice wake count", wake.Count, 1)
 	equal(t, "alice alerts", len(wake.Alerts), 1)
 	msg := wake.Alerts[0].Message
-	for _, want := range []string{"Auth API", "new_goal", "new_decision", "Login Flow", "Session Cache"} {
+	for _, want := range []string{"Auth API", "new_goal", "new_decision", "held", "Login Flow", "Session Cache"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("alice alert %q missing %q", msg, want)
 		}
 	}
-	for _, unwanted := range []string{"held", "new_date"} {
-		if strings.Contains(msg, unwanted) {
-			t.Fatalf("alice alert %q should not include %q", msg, unwanted)
-		}
+	if strings.Contains(msg, "new_date") {
+		t.Fatalf("alice alert %q should not include new_date", msg)
 	}
 	// No second wake for alice (no wall-clock timeout).
 	equal(t, "no second wake for alice", f.waitInboxCheck(alice.ID, wake.Cursor).Count, 0)

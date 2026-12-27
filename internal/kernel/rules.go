@@ -431,6 +431,8 @@ func (c command) upstreamCanMatter(up domain.Dossier, prevDelivery *domain.Deliv
 	switch change {
 	case "new_goal", "new_decision", "cancelled", "reopened":
 		return true, nil
+	case "held":
+		return up.State == domain.DossierParked && dep.State != domain.DossierParked, nil
 	case "rework", "delivery_replaced", string(domain.WakePostMergeFailure):
 		return c.dependentBuiltOn(up, prevDelivery, lastBriefAt)
 	default:

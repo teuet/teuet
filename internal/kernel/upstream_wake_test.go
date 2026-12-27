@@ -101,7 +101,7 @@ func TestUpstreamWakeOnlyWhenChangeCanMatter(t *testing.T) {
 		}
 	})
 
-	t.Run("started dependent ignores held, new_date, and unlanded rework", func(t *testing.T) {
+	t.Run("started dependent ignores WaitL3 hold, new_date, and unlanded rework", func(t *testing.T) {
 		f := newL2Fixture(t)
 		repoID := f.addRepo()
 		// Make upstream a repo item so unlanded rework has no commit in dep's base.
@@ -145,18 +145,68 @@ func TestUpstreamWakeOnlyWhenChangeCanMatter(t *testing.T) {
 			cur, _ = c.tx.Dossier(c.ctx, f.d.ID)
 			rework := cur
 			rework.State = domain.DossierRunning
-			_, err = c.save(cur, rework, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "rework"})
+			if _, err := c.save(cur, rework, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "rework"}); err != nil {
+				return err
+			}
+			// Waiting on L3 (not parked) records held in activity without waking L2.
+			cur, _ = c.tx.Dossier(c.ctx, f.d.ID)
+			_, err = c.setWaiting(cur, domain.WaitL3, "asked_l3")
 			return err
 		})
 		unwrap(f.svc.RetitleDossier(f.ctx, owner, f.d.ID, "", domain.GoalFields{DueOn: ptr("2030-06-01"), Reason: "date"}))(t)
-		f.steer(owner, domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Text: "held"}})
 
-		equal(t, "no wake triggers for held/new_date/unlanded rework", len(pendingTriggers(t, f, dep.ID)), 0)
+		equal(t, "no wake triggers for WaitL3/new_date/unlanded rework", len(pendingTriggers(t, f, dep.ID)), 0)
 		equal(t, "no alerts", len(openUpstreamAlerts(t, f)), 0)
 		reasons := activityReasons(t, f, dep.ID)
 		for _, want := range []string{"upstream_changed:rework", "upstream_changed:new_date", "upstream_changed:held"} {
 			if !slices.Contains(reasons, want) {
 				t.Fatalf("activity reasons = %v, want %q", reasons, want)
+			}
+		}
+	})
+
+	t.Run("parked upstream wakes started active dependent, not parked or unstarted ones", func(t *testing.T) {
+		f := newL2Fixture(t)
+		repoID := f.addRepo()
+		activeDep := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
+			KRID: f.d.KRID, Owner: owner.ID, RepoTargets: []domain.RepoTarget{{RepoID: repoID}},
+			DependsOn: []domain.ID{f.d.ID},
+			Intent:    domain.IntentDraft{Title: "Active Dep", Goal: "Running dependent"},
+		}))(t)
+		unwrap(f.svc.SetDependencies(f.ctx, owner, activeDep.ID, activeDep.Rev, domain.Order{After: []domain.ID{f.d.ID}, AtMerge: true}))(t)
+		parkedDep := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
+			KRID: f.d.KRID, Owner: owner.ID, RepoTargets: []domain.RepoTarget{{RepoID: repoID}},
+			DependsOn: []domain.ID{f.d.ID},
+			Intent:    domain.IntentDraft{Title: "Parked Dep", Goal: "Already parked dependent"},
+		}))(t)
+		unwrap(f.svc.SetDependencies(f.ctx, owner, parkedDep.ID, parkedDep.Rev, domain.Order{After: []domain.ID{f.d.ID}, AtMerge: true}))(t)
+		unstartedDep := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
+			KRID: f.d.KRID, Owner: owner.ID, DependsOn: []domain.ID{f.d.ID},
+			Intent: domain.IntentDraft{Title: "Unstarted Dep", Goal: "Not started yet"},
+		}))(t)
+
+		_ = f.lease() // upstream worker
+		_ = f.lease() // activeDep worker
+		_ = f.lease() // parkedDep worker
+		parkedRev := unwrap(f.svc.Dossier(f.ctx, parkedDep.ID))(t).Rev
+		unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
+			DossierID: parkedDep.ID, BaseRev: &parkedRev, Kind: domain.SteerStateMutating, Scope: domain.SteerPark,
+			Payload: domain.SteerPayload{Park: &domain.ParkReason{Text: "already paused"}},
+		}))(t)
+
+		// Parking upstream must wake the started active dependent, but not the parked or unstarted ones.
+		f.steer(owner, domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Text: "paused upstream"}})
+
+		trigs := pendingTriggers(t, f, activeDep.ID)
+		equal(t, "active started dependent woken on upstream park", len(trigs), 1)
+		if !strings.Contains(trigs[0].Detail, "held") {
+			t.Fatalf("trigger detail = %q, want held", trigs[0].Detail)
+		}
+		equal(t, "parked dependent not woken", len(pendingTriggers(t, f, parkedDep.ID)), 0)
+		equal(t, "unstarted dependent not woken", len(pendingTriggers(t, f, unstartedDep.ID)), 0)
+		for _, id := range []domain.ID{parkedDep.ID, unstartedDep.ID} {
+			if !slices.Contains(activityReasons(t, f, id), "upstream_changed:held") {
+				t.Fatalf("dependent %s missing upstream_changed:held activity", id)
 			}
 		}
 	})
