@@ -301,6 +301,14 @@ func (f *fakeTx) Audit(_ context.Context, filter store.AuditFilter) ([]domain.Au
 	}
 	return out, nil
 }
+func (tx *fakeTx) ReviewDurations(context.Context, time.Time, time.Time) ([]float64, error) {
+	return nil, nil
+}
+
+func (tx *fakeTx) CheckDurations(context.Context, domain.Check, time.Time, time.Time) ([]float64, error) {
+	return nil, nil
+}
+
 func (f *fakeTx) ProbeResults(_ context.Context, _ domain.ID) ([]domain.ProbeResult, error) {
 	return slices.Clone(f.probes), nil
 }

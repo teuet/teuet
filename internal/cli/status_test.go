@@ -549,3 +549,19 @@ func TestSupervisorTokensText(t *testing.T) {
 		t.Errorf("efficiency: %s", b.String())
 	}
 }
+
+func TestReviewCheckWaitText(t *testing.T) {
+	detail := &domain.WaitDetail{Token: domain.ReviewWaitingForChecks}
+	line := domain.StatusLine{Group: domain.StatusRunning, Why: "running", Stage: domain.StageVerify,
+		Role: domain.RunVerifier, Detail: detail, Since: testTime}
+	view := encodeDossier(domain.DossierView{Wait: &domain.DossierWait{Detail: detail, Since: testTime}})
+	view.Status = &line
+	for surface, got := range map[string]string{
+		"show":   formatDossierView(view, testTime),
+		"status": runRenderCommand(t, statusLedger(t, line), "status", "--text"),
+	} {
+		if strings.Count(got, detail.Token) != 1 {
+			t.Errorf("%s should show the review wait once:\n%s", surface, got)
+		}
+	}
+}

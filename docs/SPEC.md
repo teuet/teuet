@@ -333,6 +333,7 @@ Dispatch MUST NOT require L2: L0 renders the brief from the `policy_pack` templa
 |---|---|---|
 | Earlier rounds | Worker | 2 KiB, oldest cut first, never the last rejection or answer: the latest two rounds (runtime and model, rejection reasons, failed checks, closing lines, a failing actor's lesson as a hypothesis), older ones in one line, the item's questions |
 | Failed checks | Worker, coordinator | Checks whose last result on this delivery is a failure, or whose receipt opened the post-merge round: commit and failed tests with messages, else the end of the output. About 2 KiB each, recorded with the receipt; never output of passed tests |
+| Current check results | Delivery reviewer | One line per required check with its latest result, or its pending or running state. The node copies available receipt output into the run directory and the brief names those files as the only place to read it. |
 | Learned rules, claims, §1.4 entries; path hints | Worker | 1 KiB each; 0.25 KiB. A cut names the command that shows the rest |
 | Reference | Worker, reviewer, coordinator | Direct upstream items and the valid decisions of the item, its upstream and its KR, with title, owner, state, goal, delivery and conclusion. At most 16 KiB (worker 3.5, one item 4) |
 | Recall | Worker, in the reference | 0.5 KiB from a bounded sample of matching items for the item's files. Rank Decision, Risk and Learned matches by relevance and age, mark reopened or wrongly judged items and put them last, and give a lower bound for later file changes. The full `teuet recall <file\|symbol\|word>...` search covers all items and the §1.4 page. |
@@ -442,6 +443,8 @@ If none meets the target, the highest tier at or above the floor is used; withou
 
 ### 4.4 Review policy
 One reviewer run judges the whole delivery, once.
+
+At delivery, L0 compares the sum of median durations of the required command checks with the median duration of a completed item review. It uses up to 30 recent measurements per check and review from the previous seven days. A check timing describes the same check ID, kind, command, and base requirement. If the predicted checks take no longer than review, L0 records the decision on the queued review and holds its lease until the checks pass. When either estimate is unavailable or checks take longer, the two can start side by side. Only checks that can finish before review can hold it. Status and show name this wait, and the review's dispatch stall clock starts when the hold clears.
 
 - **None is needed** for a complexity S delivery in one repository, with at most 200 recorded changed lines and a required `fail_on_base` check that failed on the base and passed on the delivery. The review waits for that check; if it passed on the base, was missing or inconclusive, only an approval clears it.
 - **Seen by the L3.** An `l3-delegated` approval under an `acceptance` grant replaces a report's review and withdraws reviews and audits until denial, redelivery or a changed goal. A run L0 saw a node start outside the L3's session gave a bundle or changed only files named singly in `paths_hint` at filing with task type `report`. No review rejected it; the item is no operation and has required checks, none `human`. Else the review stays; the answer says why. Shown as "seen by the L3, no separate review", it counts in no review rate.

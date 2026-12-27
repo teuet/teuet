@@ -607,6 +607,19 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		detail.RelatedIDs = append(detail.RelatedIDs, *run.FailoverFrom)
 		detail.ReasonCode = "failover"
 	}
+	if reviewsDelivery(run, dossierVal) && dossierVal.Intent.HasRequiredCommandCheck() {
+		after, err := reviewAfterChecks(ctx, tx, dossierVal)
+		if err != nil {
+			return EnqueueResult{}, err
+		}
+		if after {
+			hash, err := json.Marshal(dossierVal.Delivery.ArtifactSHA256)
+			if err != nil {
+				return EnqueueResult{}, err
+			}
+			detail.Changes = append(detail.Changes, domain.FieldChange{Field: reviewAfterChecksField, After: hash})
+		}
+	}
 	ev := domain.AuditRow{
 		EventID:    s.ids.NewID(),
 		Kind:       eventKind,
@@ -973,6 +986,17 @@ queue:
 			if run.Role == domain.RunMerge && d.Delivery == nil {
 				continue
 			}
+			waiting, _, err := ReviewCheckWait(ctx, tx, d, run)
+			if err != nil {
+				return PullResult{}, err
+			}
+			if waiting {
+				if waits != nil {
+					waits[run.ID] = domain.DossierWait{WaitingOn: domain.WaitNone, Since: run.QueuedAt,
+						Detail: &domain.WaitDetail{Token: domain.ReviewWaitingForChecks}}
+				}
+				continue
+			}
 			if pinned, err = PinnedTo(ctx, tx, d, run); err != nil {
 				return PullResult{}, err
 			}
@@ -1004,11 +1028,7 @@ queue:
 					}
 				}
 				if run.Role == domain.RunMerge && !reviewed {
-					// Merge waits for both the review and the pre-merge verifier (dossier goal:
-					// run the reviewer and the pre-merge verifier concurrently, merge waits for
-					// both). The verifier below is no longer gated on review -- it is leased as
-					// soon as it is queued, in parallel with the reviewer above -- only the
-					// merge itself still waits here.
+					// Publication waits for review. The verifier can lease as soon as queued.
 					continue
 				}
 				if run.Role == domain.RunVerifier && !published && !VerifierBeforeMerge(d) {
@@ -1578,6 +1598,11 @@ queue:
 		reference, err := leaseReference(ctx, tx, dossierPtr, leased, brief)
 		if err != nil {
 			return PullResult{}, err
+		}
+		if dossierPtr != nil && !isDesignReview && reviewsDelivery(leased, *dossierPtr) {
+			if err := addReviewChecks(ctx, tx, *dossierPtr, &reference); err != nil {
+				return PullResult{}, err
+			}
 		}
 		if liveNotes != "" {
 			brief = liveNotes + "\n\n" + brief

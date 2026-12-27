@@ -334,6 +334,21 @@ func makeReadOnly(dir string) error {
 // cannot be fetched.
 func (a *agent) stageReference(ctx context.Context, ref dispatch.Reference, dir string) string {
 	text := ref.Text
+	for _, hash := range ref.CheckOutputs {
+		place := "output unavailable on this run"
+		if domain.ValidDigest(hash) {
+			content, err := a.store.get(ctx, a.cfg.CASRoot, a.client, hash)
+			if err == nil {
+				_, rest, _ := bytes.Cut(content, []byte{0})
+				_, body, framed := bytes.Cut(rest, []byte{0})
+				path := filepath.Join(dir, "check-"+string(hash)+".txt")
+				if framed && os.WriteFile(path, body, 0o400) == nil {
+					place = "output in " + path
+				}
+			}
+		}
+		text = strings.ReplaceAll(text, dispatch.CheckOutputMark(hash), place)
+	}
 	for _, id := range slices.Sorted(maps.Keys(ref.Files)) {
 		dst := filepath.Join(dir, "upstream", domain.FleetPathSegment(string(id)))
 		err := removeTree(dst) // of the run's part for another repository

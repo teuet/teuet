@@ -26,7 +26,6 @@ import (
 // concurrently, skipping the post-merge verifier on a same-tree fast-forward, and skipping the
 // LLM reviewer for a small complexity-S delivery.
 const (
-	reasonReviewerVerifierConcurrent       = "reviewer_verifier_concurrent"
 	reasonPostMergeVerifierSkippedSameTree = "postmerge_verifier_skipped_same_tree"
 )
 
@@ -1816,8 +1815,8 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 
 	beforeMerge := dispatch.VerifierBeforeMerge(d)
 	var roles []domain.RunRole
-	// Review is queued unconditionally whenever it is still outstanding, except while a
-	// complexity-S delivery waits for its fail_on_base check to prove the change (SPEC §4.4).
+	// Queue the outstanding review. Dispatch may hold its lease for the checks.
+	// A small delivery awaiting proof that can replace review needs no review run yet.
 	if !reviewed && !review.SmallPending && trial == nil {
 		roles = append(roles, domain.RunReviewer)
 	}
@@ -1850,16 +1849,10 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 				}
 			}
 			// Not ready can only mean VerifierBeforeMerge(d): the function returns true
-			// immediately otherwise. Queuing it here, alongside the reviewer queued above
-			// when review is also outstanding, is what makes the two run concurrently.
+			// immediately otherwise. Queue the verifier as soon as it is owed.
 			roles = append(roles, domain.RunVerifier)
 		} else if reviewed && !externalHoldsMerge(d, effects, matches) {
 			roles = append(roles, domain.RunMerge)
-		}
-		if len(roles) > 1 {
-			if err := c.noteDecision(d, reasonReviewerVerifierConcurrent); err != nil {
-				return d, err
-			}
 		}
 	case reviewed || !d.HasMerge():
 		// What is left are the checks: after the merge, or beside the review of an item

@@ -40,6 +40,8 @@ type Reference struct {
 	// Files maps upstream items to the bundle they delivered. The node replaces FilesMark of each
 	// in Text with the place of its copy.
 	Files map[domain.ID]domain.Hash `json:",omitempty"`
+	// CheckOutputs names the receipts the node copies for a delivery reviewer.
+	CheckOutputs []domain.Hash `json:",omitempty"`
 }
 
 // FilesMark stands in Reference.Text for the place of the files of an upstream item.

@@ -377,6 +377,13 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 		if r.LeaseEpoch == 0 && r.EndedAt == nil && r.Kind != domain.KindSample && at.Sub(r.QueuedAt) >= DispatchStallAfter {
 			var detail *domain.WaitDetail
 			if r.DossierID != nil {
+				checkWait, readyAt, err := dispatch.ReviewCheckWait(ctx, tx, dossierByID[*r.DossierID], r)
+				if err != nil {
+					return DetectorResult{}, err
+				}
+				if checkWait || !readyAt.IsZero() && at.Sub(readyAt) < DispatchStallAfter {
+					continue
+				}
 				detail = waits[*r.DossierID].Detail
 				if detail != nil && dispatch.RoutingRuleBlocksRole(detail.Token, r.Role) {
 					continue

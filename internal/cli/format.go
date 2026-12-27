@@ -260,7 +260,7 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 		} else {
 			why = string(l.Stage) + " runs"
 		}
-		if l.WaitingOn == domain.WaitExternal {
+		if l.WaitingOn == domain.WaitExternal || l.Detail != nil && l.Detail.Token == domain.ReviewWaitingForChecks {
 			if reason := routingWaitText(&domain.DossierWait{Detail: l.Detail}); reason != "" {
 				why += ", " + reason
 			}
@@ -579,7 +579,7 @@ func routingWaitText(w *domain.DossierWait) string {
 	if strings.HasPrefix(token, "waiting for ") || token == "no machine online" || strings.HasPrefix(token, dispatch.RepoWaitPrefix) || strings.HasPrefix(token, dispatch.VendorWaitPrefix) ||
 		strings.HasPrefix(token, kernel.CapabilityWaitPrefix) || strings.HasPrefix(token, kernel.WindowsWaitPrefix) || token == kernel.NoModelWait ||
 		strings.HasPrefix(token, dispatch.RoutingBlockPrefix) ||
-		token == domain.ApprovalWait || strings.Contains(token, " does not know the model ") || strings.Contains(token, " reads quota for ") {
+		token == domain.ApprovalWait || token == domain.ReviewWaitingForChecks || strings.Contains(token, " does not know the model ") || strings.Contains(token, " reads quota for ") {
 		return token
 	}
 	if detail, ok := strings.CutPrefix(token, string(dispatch.RejectModelTier)+": "); ok {
@@ -656,15 +656,18 @@ func formatDossierViewMode(view dossierJSON, now time.Time, all bool) string {
 	if asOf.IsZero() {
 		asOf = now
 	}
+	var status string
 	if view.Status != nil {
-		fmt.Fprintf(&b, "%s\n", statusText(*view.Status, asOf))
+		status = statusText(*view.Status, asOf)
+		fmt.Fprintln(&b, status)
 		if view.Status.Evidence != "" {
 			fmt.Fprintf(&b, "  Evidence:   /api/v1/artifacts/%s\n", view.Status.Evidence)
 		}
 	}
 	b.WriteString(formatDossierHeader(view.DossierView))
 	if reason := routingWaitText(view.Wait); reason != "" &&
-		(view.Status == nil || view.Status.Reason != reason && !(view.Wait.Detail.HeldRound() && view.Status.Detail.HeldRound())) {
+		(view.Status == nil || view.Status.Reason != reason && !(view.Wait.Detail.HeldRound() && view.Status.Detail.HeldRound())) &&
+		(reason != domain.ReviewWaitingForChecks || !strings.Contains(status, reason)) {
 		fmt.Fprintf(&b, "  Reason:     %s\n", reason)
 	}
 	if also := alsoOrdered(view.Wait); also != "" {

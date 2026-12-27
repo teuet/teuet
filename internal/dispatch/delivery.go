@@ -346,18 +346,22 @@ func RequiredCommandChecksPass(ctx context.Context, tx store.Reader, d domain.Do
 	if err != nil {
 		return false, err
 	}
+	return requiredCommandChecksPass(d, results, skipMutation), nil
+}
+
+func requiredCommandChecksPass(d domain.Dossier, results map[domain.ID]domain.ProbeResult, skipMutation bool) bool {
 	if p := results[domain.ScopedCheckID]; p.ScopedTimeout != nil && p.Result == domain.VerificationInconclusive {
-		return false, nil
+		return false
 	}
 	for _, check := range d.Intent.Acceptance {
 		if skipMutation && check.Kind == domain.CheckMutation {
 			continue
 		}
 		if check.Required && check.Kind.IsCommand() && results[check.ID].Result != domain.VerificationPass {
-			return false, nil
+			return false
 		}
 	}
-	return true, nil
+	return true
 }
 
 // scopedProbeBase reuses the base measured by the pre-merge verifier, even after the target advances.
