@@ -1420,7 +1420,7 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 	case domain.RunReviewer, domain.RunCoordinator, domain.RunAuditor, domain.RunProposer:
 		return a.executeRuntimeRun(ctx, run, pull, a.repoRoots())
 	case domain.RunVerifier:
-		receipt = a.executeVerifierWithTargets(ctx, run, pull.Brief, pull.PathClaims, pull.SharedTargets)
+		receipt = a.verifyDelivery(ctx, run, pull.Brief, pull.PathClaims, pull.SharedTargets)
 	case domain.RunMerge:
 		receipt = a.executeMergeRun(WithLeaseNonce(ctx, pull.LeaseNonce), run, pull.Brief, mark)
 	default:
@@ -2851,15 +2851,6 @@ type verifyBriefPayload struct {
 	PreviousPasses map[domain.ID]map[domain.ID]domain.ReplayBasis `json:"previous_passes,omitempty"`
 }
 
-func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim, sharedTargets map[domain.ID]string) kernel.RunReceipt {
-	for attempt := 0; ; attempt++ {
-		receipt := a.verifyDelivery(ctx, run, brief, claims, sharedTargets)
-		if receipt.ErrorMessage != merge.ReasonStaleBase || attempt >= 2 {
-			return receipt
-		}
-	}
-}
-
 func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim, sharedTargets map[domain.ID]string) kernel.RunReceipt {
 	if a.verifier == nil {
 		return environmentFailure("verifier plugin is not configured")
@@ -3263,7 +3254,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 				if err := a.discardVerifierWorktree(worktreePath); err != nil {
 					return environmentFailure("discard stale verifier checkout: %v", err)
 				}
-				return kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: string(plugin.ErrorEnvironment), ErrorMessage: merge.ReasonStaleBase}
+				return kernel.RunReceipt{Outcome: domain.RunFailed, ErrorMessage: merge.ReasonStaleBase}
 			}
 			for i := range probes {
 				if probes[i].Result != domain.VerificationPass {

@@ -1087,6 +1087,13 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 		return run, c.touch(d)
 	}
+	if run.Role == domain.RunVerifier && req.Outcome == domain.RunFailed && req.ErrorMessage == merge.ReasonStaleBase {
+		d, err := c.reconcileDelivery(d, nil)
+		if err != nil {
+			return run, err
+		}
+		return run, c.touch(d)
+	}
 	if req.ErrorClass != "" {
 		d, err := c.handleFleetReceiptError(d, run, req, evidence)
 		if err != nil {

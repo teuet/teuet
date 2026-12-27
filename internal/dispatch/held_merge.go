@@ -176,6 +176,7 @@ func checkStack(ctx context.Context, tx store.Reader, lead domain.Run, queue []d
 		if published {
 			continue
 		}
+		repeat := false
 		if held {
 			ready, err := MutationAllowsMerge(ctx, tx, d)
 			if err != nil {
@@ -185,13 +186,14 @@ func checkStack(ctx context.Context, tx store.Reader, lead domain.Run, queue []d
 				continue
 			}
 		} else {
-			_, pending, err := MergeVerification(ctx, tx, d)
+			_, pending, moved, err := mergeVerification(ctx, tx, d)
 			if err != nil {
 				return leaseMergeBatch{}, err
 			}
 			if !pending {
 				continue
 			}
+			repeat = moved
 		}
 		rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventHeldMergeChecked}})
 		if err != nil {
@@ -229,6 +231,7 @@ func checkStack(ctx context.Context, tx store.Reader, lead domain.Run, queue []d
 		})
 		batch.Candidates = append(batch.Candidates, candidate)
 		batch.ordinary = batch.ordinary || !held
+		batch.protect = batch.protect || held || repeat
 	}
 	if len(batch.Candidates) == 1 && !batch.ordinary {
 		return leaseMergeBatch{}, nil

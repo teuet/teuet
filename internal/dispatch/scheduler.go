@@ -881,6 +881,7 @@ queue:
 		var changed []string // delivered paths a merge run claims instead of the hint
 		var publicationComplete bool
 		var heldTarget, checkTarget heldMergeTarget
+		var checkProtected bool
 		var checking []merge.Candidate
 		if run.DossierID != nil {
 			d, ok := dossierByID[*run.DossierID]
@@ -1011,10 +1012,17 @@ queue:
 							}
 							continue
 						}
-						// Only one round holds a turn. Other ordinary verifiers can
-						// still check private replays and recheck if their inputs move.
-						if !round.live && !roundQueue.merging[branch] && !roundQueue.draining(branch, allRuns) {
-							checkTarget = branch
+						if !round.live {
+							_, pending, repeat, err := mergeVerification(ctx, tx, d)
+							if err != nil {
+								return PullResult{}, err
+							}
+							if pending {
+								if roundQueue.merging[branch] || req.Target != nil && roundQueue.draining(branch, allRuns) {
+									continue
+								}
+								checkTarget, checkProtected = branch, repeat
+							}
 						}
 					}
 				}
@@ -1342,6 +1350,7 @@ queue:
 				leased.Role = domain.RunMerge
 				if stack.ordinary {
 					checkTarget = heldMergeTarget{RepoID: stack.RepoID, TargetRef: stack.TargetRef}
+					checkProtected = stack.protect
 				}
 				if err := leaseCheckStack(ctx, tx, stack, queued, leased, &leaseEv, s.ids); err != nil {
 					return PullResult{}, err
@@ -1352,8 +1361,8 @@ queue:
 			raw, _ := json.Marshal(heldTarget)
 			leaseEv.Detail.Changes = append(leaseEv.Detail.Changes, domain.FieldChange{Field: heldMergeTargetField, After: raw})
 		}
-		if checkTarget.TargetRef != "" {
-			raw, _ := json.Marshal(checkTarget)
+		if checkTarget.TargetRef != "" && (checkProtected || len(stack.Candidates) > 0) {
+			raw, _ := json.Marshal(checkRoundLease{heldMergeTarget: checkTarget, Protected: checkProtected})
 			leaseEv.Detail.Changes = append(leaseEv.Detail.Changes, domain.FieldChange{Field: checkRoundTargetField, After: raw})
 		}
 		if err := tx.UpdateRun(ctx, 0, leased, leaseEv); err != nil {
@@ -3881,6 +3890,7 @@ type leaseMergeBatch struct {
 	DeliverySHA256 domain.Hash `json:"delivery_sha256,omitempty"`
 	PublishTo      string      `json:"publish_to,omitempty"`
 	ordinary       bool
+	protect        bool
 }
 
 // combinedChecks returns the required probes of d that can judge a replayed delivery against the

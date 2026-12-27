@@ -225,44 +225,70 @@ func latestCommandEvidence(ctx context.Context, tx store.Reader, d domain.Dossie
 	return results, nil
 }
 
-// MergeVerification reports whether publication deferred this delivery to a
-// verifier, and whether a successful pre-merge verifier is still owed.
+// MergeVerification reports whether this delivery was sent for replay checks
+// and whether a successful replay check is still owed.
 func MergeVerification(ctx context.Context, tx store.Reader, d domain.Dossier) (deferred, pending bool, err error) {
+	deferred, pending, _, err = mergeVerification(ctx, tx, d)
+	return deferred, pending, err
+}
+
+// mergeVerification also reports whether branch movement invalidated earlier check work.
+func mergeVerification(ctx context.Context, tx store.Reader, d domain.Dossier) (deferred, pending, repeat bool, err error) {
 	if len(d.RepoTargets) != 1 || d.Delivery == nil {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID,
-		Kinds:  []domain.EventKind{domain.EventRunLeased, domain.EventRunCompleted, domain.EventSideEffectFenceRejected},
+		Kinds:  []domain.EventKind{domain.EventRunLeased, domain.EventRunCompleted, domain.EventSideEffectFenceRejected, domain.EventHeldMergeChecked},
 		Window: domain.TimeRange{From: d.Delivery.DeliveredAt}})
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	if !slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
-		return row.Kind == domain.EventSideEffectFenceRejected && row.Detail.ReasonCode == merge.ReasonVerifyReplay
+		switch row.Kind {
+		case domain.EventSideEffectFenceRejected:
+			return row.Detail.ReasonCode == merge.ReasonVerifyReplay
+		case domain.EventHeldMergeChecked:
+			return row.Detail.ReasonCode == merge.ReasonStaleBase
+		case domain.EventRunCompleted:
+			return auditString(row, domain.ReceiptErrorMessageField) == merge.ReasonStaleBase
+		}
+		return false
 	}) {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	leased := make(map[domain.ID]bool)
+	passed := false
 	for _, row := range rows {
 		switch row.Kind {
 		case domain.EventRunLeased:
 			leased[row.EntityID] = slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256)
 		case domain.EventSideEffectFenceRejected:
 			if row.Detail.ReasonCode == merge.ReasonVerifyReplay && len(row.Detail.RelatedIDs) > 0 && leased[row.Detail.RelatedIDs[0]] {
-				deferred, pending = true, true
+				deferred, pending, repeat = true, true, repeat || passed
+			}
+		case domain.EventHeldMergeChecked:
+			if deferred && row.Detail.ReasonCode == merge.ReasonStaleBase && leased[row.EntityID] {
+				pending, repeat = true, true
 			}
 		case domain.EventRunCompleted:
-			if !pending || !leased[row.EntityID] {
+			if !leased[row.EntityID] {
 				continue
 			}
 			run, err := tx.Run(ctx, row.EntityID)
 			if err != nil {
-				return false, false, err
+				return false, false, false, err
 			}
-			pending = !(run.Role == domain.RunVerifier && run.IntentRev == d.Intent.Rev && run.Outcome != nil && *run.Outcome == domain.RunSucceeded)
+			if run.Role != domain.RunVerifier || run.IntentRev != d.Intent.Rev || run.Outcome == nil {
+				continue
+			}
+			if *run.Outcome == domain.RunSucceeded {
+				passed, pending = true, false
+			} else if auditString(row, domain.ReceiptErrorMessageField) == merge.ReasonStaleBase {
+				deferred, pending, repeat = true, true, true
+			}
 		}
 	}
-	return deferred, pending, nil
+	return deferred, pending, repeat, nil
 }
 
 func verifiedTree(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (tree string, replay bool, err error) {
