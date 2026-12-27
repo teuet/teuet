@@ -61,7 +61,7 @@ func RoutingBlocks(ctx context.Context, r store.Reader, d domain.Dossier, nodes 
 	}
 	var workers []armCandidate
 	for _, role := range roles {
-		filtered := filterArms(registered, possiblePools, &d, role, false, "", nil, now, nil, returning)
+		filtered := filterArms(registered, possiblePools, &d, role, tierFacts{}, "", nil, now, nil, returning)
 		if role == domain.RunWorker {
 			workers = filtered.survivors
 		}

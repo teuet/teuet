@@ -418,7 +418,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		}
 	}
 
-	raised, err := tierFlag(ctx, tx, dossierPtr, domain.Run{Role: role, LowestEffort: req.LowestEffort}, dossierRuns)
+	tiers, err := readTierFacts(ctx, tx, dossierPtr, domain.Run{Role: role, LowestEffort: req.LowestEffort}, dossierRuns)
 	if err != nil {
 		return EnqueueResult{}, err
 	}
@@ -464,7 +464,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		exclude = vendorExclusions(vendors, pools)
 		left := len(vendors) < 2 // two refusals ask a person, whoever else could take it
 		if len(vendors) == 1 {
-			if left, err = vendorLeft(ctx, tx, nodes, pools, *dossierPtr, role, raised, now, exclude); err != nil {
+			if left, err = vendorLeft(ctx, tx, nodes, pools, *dossierPtr, role, tiers, now, exclude); err != nil {
 				return EnqueueResult{}, err
 			}
 		}
@@ -472,7 +472,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 			return EnqueueResult{WaitReason: domain.WaitL3, Cause: PlatformRefused}, nil
 		}
 	}
-	filtered := filterArms(servingNodes(nodes, asRun), pools, dossierPtr, role, raised, budget.capReached(dossierVal.Budget, role, beside), countInFlight(active), now, exclude, nil)
+	filtered := filterArms(servingNodes(nodes, asRun), pools, dossierPtr, role, tiers, budget.capReached(dossierVal.Budget, role, beside), countInFlight(active), now, exclude, nil)
 	if len(filtered.survivors) == 0 && !(kind.In(domain.KindSample, domain.KindRuleReview) && filtered.waitReason == domain.WaitQuota) {
 		cause := filtered.cause
 		if len(filtered.missing) > 0 {
@@ -537,7 +537,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		}
 	}
 
-	reservedTier := genome.RequestedTier(dossierVal, role, raised)
+	reservedTier := tiers.target(dossierVal, role)
 	if _, model := namedWorkerModel(routingEntries(dossierVal.RequiredCapabilities), role); model != "" && len(filtered.survivors) > 0 {
 		reservedTier = filtered.survivors[0].tier
 	}
@@ -1037,11 +1037,11 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 		}
 		dossier, dossierPtr = d, &dossier
 	}
-	raised, err := tierFlag(ctx, tx, dossierPtr, run, q.history[dossier.ID])
+	tiers, err := readTierFacts(ctx, tx, dossierPtr, run, q.history[dossier.ID])
 	if err != nil {
 		return leaseChoice{}, domain.DossierWait{}, err
 	}
-	run.LowestEffort = raised && run.Role == domain.RunWorker
+	run.LowestEffort = tiers.rebase
 	priced := dossierPtr != nil || run.SelfContained()
 	var budget DossierBudget
 	if dossierPtr != nil {
@@ -1059,7 +1059,7 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 		return leaseChoice{}, domain.DossierWait{}, err
 	}
 	filter := func(inFlight map[domain.ID]int, returning map[domain.ID]bool) filterOutcome {
-		out := filterArms(servingNodes(q.nodes, run), runPools, dossierPtr, run.Role, raised, "", inFlight, now, exclude, returning)
+		out := filterArms(servingNodes(q.nodes, run), runPools, dossierPtr, run.Role, tiers, "", inFlight, now, exclude, returning)
 		if pinned != nil {
 			out.survivors = slices.DeleteFunc(out.survivors, func(c armCandidate) bool { return c.node.ID != pinned.NodeID })
 		}
@@ -1070,7 +1070,11 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 		}
 		return out
 	}
-	filtered := filter(q.inFlight, q.returning)
+	returning := q.returning
+	if tiers.preferHigh {
+		returning = nil
+	}
+	filtered := filter(q.inFlight, returning)
 	var limit *domain.RunLimit
 	if run.Role == domain.RunWorker {
 		filtered.survivors, limit = limitArms(q.usage.reached, dossier.KRID, filtered.survivors)
@@ -1683,18 +1687,32 @@ func countInFlight(runs []domain.Run) map[domain.ID]int {
 	return out
 }
 
-// tierFlag reads the fact outside the item that moves a run's tier: a raised review for a
-// reviewer, the lowest effort of a rebase for a worker. The latter lives on the queued event,
-// not in a runs column. nil runs are read on demand.
-func tierFlag(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, runs []domain.Run) (bool, error) {
+// tierFacts holds the ledger facts that affect tier eligibility and ranking.
+type tierFacts struct {
+	rebase, irreversible, preferHigh bool
+}
+
+func (f tierFacts) target(d domain.Dossier, role domain.RunRole) domain.ModelTier {
+	if f.preferHigh {
+		return domain.TierHigh
+	}
+	return genome.RequestedTier(d, role, f.rebase || f.irreversible)
+}
+
+func readTierFacts(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, runs []domain.Run) (tierFacts, error) {
 	if run.Role == domain.RunReviewer && d != nil {
-		return reviewerRaised(ctx, tx, *d, runs)
+		irreversible, _, err := irreversible(ctx, tx, *d)
+		if err != nil || irreversible {
+			return tierFacts{irreversible: irreversible}, err
+		}
+		prefer, err := reviewerMiss(ctx, tx, *d, runs)
+		return tierFacts{preferHigh: prefer}, err
 	}
 	if run.Role != domain.RunWorker || run.LowestEffort || run.Provenance == nil || *run.Provenance != domain.RunFromRework {
-		return run.LowestEffort, nil
+		return tierFacts{rebase: run.Role == domain.RunWorker && run.LowestEffort}, nil
 	}
 	_, lowest, _, err := queuedBrief(ctx, tx, run)
-	return lowest, err
+	return tierFacts{rebase: lowest}, err
 }
 
 // Reap reasons recorded on a queued run the reaper ends.
@@ -1754,7 +1772,7 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 		if isDeterministicRole(run.Role) {
 			continue // any live node may take it
 		}
-		raised, err := tierFlag(ctx, tx, dossier, run, nil)
+		tiers, err := readTierFacts(ctx, tx, dossier, run, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -1762,7 +1780,7 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 		if err != nil {
 			return nil, err
 		}
-		filtered := filterArms(nodes, pools, dossier, run.Role, raised, "", inFlight, now, exclude, nil)
+		filtered := filterArms(nodes, pools, dossier, run.Role, tiers, "", inFlight, now, exclude, nil)
 		if len(filtered.survivors) == 0 && filtered.rejection != RejectNoPool && filtered.rejection != RejectQuota {
 			out = append(out, Unleasable{Run: run, Reason: ReapNoEligiblePool})
 		}
@@ -3410,12 +3428,12 @@ func vendorExclusions(vendors []string, pools []domain.PoolSnapshot) []string {
 
 // vendorLeft reports whether a pool outside exclude could take the run, now or after its quota
 // returns. Without any live pool it is true: the run then waits for a node.
-func vendorLeft(ctx context.Context, r store.Reader, nodes []domain.Node, pools []domain.PoolSnapshot, d domain.Dossier, role domain.RunRole, raised bool, now time.Time, exclude []string) (bool, error) {
+func vendorLeft(ctx context.Context, r store.Reader, nodes []domain.Node, pools []domain.PoolSnapshot, d domain.Dossier, role domain.RunRole, tiers tierFacts, now time.Time, exclude []string) (bool, error) {
 	all := make(map[domain.ID]bool, len(pools))
 	for _, p := range pools {
 		all[p.ID] = true
 	}
-	filtered := filterArms(nodes, pools, &d, role, raised, "", nil, now, exclude, all)
+	filtered := filterArms(nodes, pools, &d, role, tiers, "", nil, now, exclude, all)
 	arms := filtered.survivors
 	if role == domain.RunReviewer || role == domain.RunAuditor {
 		rule, err := authorVendorRule(ctx, r, d, role)

@@ -430,7 +430,7 @@ A pool whose quota is read for one model family refuses another by name with a w
 | Run | Target tier |
 |---|---|
 | Worker | Mid; low for complexity S and mechanical rebases. Each `capability` failure on the current intent adds one, up to strong. `min_model_tier` is a floor for workers only |
-| Reviewer | Mid; high when `DeriveRisk` says `irreversible`, or when a delivery that a reviewer approved on this goal has a required or scoped check whose latest result on it is a failure |
+| Reviewer | Mid, with a high floor when `DeriveRisk` says `irreversible`. A failed latest result for a required or scoped check on a reviewer-approved delivery of this goal makes high a preference until a later reviewer-approved delivery passes its checks. Choose among pools that can take the review now. A review limited to conflict resolution (§4.9) carries no preference from earlier checks. |
 | Coordinator, auditor, proposer | Mid |
 
 If none meets the target, the highest tier at or above the floor is used; without one the item waits on node with `filter_model_tier` and the offered models. Mechanical rebases add the work tag `rebase` and alone use `rebase`-only models.
@@ -541,7 +541,7 @@ A commit that no binding gives to an item is an observation without a link and n
   - Once every repository landed, a rejection queues no worker: the item waits for a new goal or an approval that accepts what landed.
   - Some can have landed and others not, also after a cancel. When each part has to stand alone, use one item for each repository, tied by dependencies.
   - The item view lists each repository as `not_started`, `submitted`, `landed`, `closed` or `outcome_unknown`.
-- **Publication.** Rebase the delivered commits with Git on the observed target tip and publish by guarded fast-forward. Only the registered branch may move, using one refspec, `--no-follow-tags`, `--recurse-submodules=no`, and no force. Preserve authors and full messages and omit merge commits, empty commits and patches already on the target. If the target moved, repeat the rebase and guarded update immediately in the same lease. A conflict reported by Git ends the merge and returns the item once with the target and conflicting files. The next delivery gets its own checks.
+- **Publication.** Rebase the delivered commits with Git on the observed target tip and publish by guarded fast-forward. Only the registered branch may move, using one refspec, `--no-follow-tags`, `--recurse-submodules=no`, and no force. Preserve authors and full messages and omit merge commits, empty commits and patches already on the target. If the target moved, repeat the rebase and guarded update immediately in the same lease. A conflict reported by Git ends the merge and returns the item once with the target and conflicting files. The next delivery gets its own checks. When its review is limited to the conflict resolution (§4.4), use the ordinary reviewer tier and vendor rule.
 - **Shared Git branch** (`git=<URL>#<branch>`).
   - Every worker, check and merge worktree starts from a fresh fetch of it, without any prompt; a failed fetch, or a `pushInsteadOf` that splits fetch and push, is an environment failure. The local branch of that name is fast-forwarded when clean and never decides what lands.
   - After a refused push the node fetches the tip. A tip that contains the candidate means landed; a moved tip is a stale base; an unmoved one (rights, protection, hook) is not landed and holds the item at once, with the remote's text in the alert.

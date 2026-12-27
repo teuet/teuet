@@ -395,7 +395,7 @@ func TestWindowsCapabilityRoutesOnlyWorkVerifyAndMerge(t *testing.T) {
 				{[]string{"gpu"}, []domain.ID{linux.ID}, []domain.ID{linux.ID}},
 			} {
 				d.RequiredCapabilities = tc.caps
-				result := filterArms(nodes, pools, &d, role, false, "", nil, now, nil, nil)
+				result := filterArms(nodes, pools, &d, role, tierFacts{}, "", nil, now, nil, nil)
 				var got []domain.ID
 				for _, arm := range result.survivors {
 					got = append(got, arm.node.ID)

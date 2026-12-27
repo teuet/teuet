@@ -20,7 +20,7 @@ func TestExcludedRuntimeGetsNoModelRun(t *testing.T) {
 
 	runtimes := func(role domain.RunRole, caps ...string) (got []string, out filterOutcome) {
 		d.RequiredCapabilities = caps
-		out = filterArms(nodes, pools, &d, role, false, "", nil, now, nil, nil)
+		out = filterArms(nodes, pools, &d, role, tierFacts{}, "", nil, now, nil, nil)
 		for _, arm := range out.survivors {
 			got = append(got, arm.pool.Runtime+"/"+modelName(arm.model))
 		}

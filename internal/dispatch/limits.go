@@ -95,7 +95,7 @@ func LimitHold(ctx context.Context, r store.Reader, reached map[domain.ID]domain
 	if len(reached) == 0 || run.Role != domain.RunWorker || !isQueued(run) {
 		return nil, nil
 	}
-	raised, err := tierFlag(ctx, r, &d, run, nil)
+	tiers, err := readTierFacts(ctx, r, &d, run, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +103,7 @@ func LimitHold(ctx context.Context, r store.Reader, reached map[domain.ID]domain
 	if err != nil {
 		return nil, err
 	}
-	open, hold := limitArms(reached, d.KRID, filterArms(nodes, pools, &d, run.Role, raised, "", nil, now, exclude, nil).survivors)
+	open, hold := limitArms(reached, d.KRID, filterArms(nodes, pools, &d, run.Role, tiers, "", nil, now, exclude, nil).survivors)
 	if len(open) > 0 {
 		return nil, nil
 	}
