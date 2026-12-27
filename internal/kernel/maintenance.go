@@ -69,7 +69,7 @@ func (s *service) ReportDefect(ctx context.Context, actor domain.Principal, req 
 
 // Sweep runs periodic maintenance and drains any resulting CAS expiry requests.
 func (s *service) Sweep(ctx context.Context) error {
-	var at time.Time
+	var retentionAt *time.Time
 	err := s.update(ctx, l0, func(c command) error {
 		c.tx = &sweepTx{Tx: c.tx}
 		for _, step := range []func() error{c.sweepExpiry, c.sweepProbes, c.sweepUnleasable, c.sweepStoppedCommits, c.sweepCoalesce, c.sweepPostMergeInvariant, c.sweepBatchSuite} {
@@ -142,35 +142,34 @@ func (s *service) Sweep(ctx context.Context) error {
 		if err := c.revokeDrainedNodeTokens(""); err != nil {
 			return err
 		}
-		at = c.at
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	hour := at.Unix() / 3600
-	if s.retentionHour.Load() == hour || !s.retentionMu.TryLock() {
-		return nil
-	}
-	defer s.retentionMu.Unlock()
-	if s.retentionHour.Load() == hour {
-		return nil
-	}
-	if err := s.update(ctx, l0, func(c command) error {
+		hour := c.at.Unix() / 3600
+		if s.retentionHour.Load() == hour || !s.retentionMu.TryLock() {
+			return nil
+		}
+		if s.retentionHour.Load() == hour {
+			s.retentionMu.Unlock()
+			return nil
+		}
+		retentionAt = &c.at
 		if err := c.sweepTokenWaste(); err != nil {
 			return err
 		}
-		return c.tx.PruneOutbox(ctx, at.Add(-outboxRetention))
-	}); err != nil {
+		return c.tx.PruneOutbox(ctx, c.at.Add(-outboxRetention))
+	})
+	if retentionAt == nil {
+		return err
+	}
+	defer s.retentionMu.Unlock()
+	if err != nil {
 		return err
 	}
 	if s.cfg.CAS != nil {
-		if err := s.updateArtifactExpiry(ctx, at); err != nil {
+		if err := s.updateArtifactExpiry(ctx, *retentionAt); err != nil {
 			return err
 		}
 	}
 	// A failed sweep or delete leaves the gate open for the next sweep.
-	s.retentionHour.Store(hour)
+	s.retentionHour.Store(retentionAt.Unix() / 3600)
 	return nil
 }
 

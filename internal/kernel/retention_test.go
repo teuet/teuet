@@ -320,7 +320,7 @@ func TestSweepRechecksReferencesAfterExpiryRequest(t *testing.T) {
 	other := f.create()
 	f.clock.at = f.clock.at.Add(cas.RetentionLogs)
 	var ask domain.Ask
-	db.afterWrite = 3 // Housekeeping, outbox pruning, then the durable expiry request.
+	db.afterWrite = 2 // Housekeeping, then the durable expiry request.
 	db.afterCommit = func() {
 		ask = unwrap(f.svc.OpenAsk(ctx, owner, AskRequest{Kind: domain.AskProductTradeoff,
 			DossierIDs: []domain.ID{other.ID}, Question: "Review " + a.CASRef,

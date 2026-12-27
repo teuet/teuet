@@ -27,8 +27,14 @@ func (s *service) updateArtifactExpiry(ctx context.Context, at time.Time) error 
 	if err != nil {
 		return err
 	}
+	// Sweep already flushed notifications after committing housekeeping.
+	update := func(apply func(command) error) error {
+		return s.db.Update(ctx, func(tx store.Tx) error {
+			return apply(command{s: s, ctx: ctx, tx: tx, actor: l0, at: utc(s.clock.Now())})
+		})
+	}
 	var hashes []domain.Hash
-	if err := s.update(ctx, l0, func(c command) error {
+	if err := update(func(c command) error {
 		if err := state.catchUp(ctx, c.tx); err != nil {
 			return err
 		}
@@ -46,7 +52,7 @@ func (s *service) updateArtifactExpiry(ctx context.Context, at time.Time) error 
 	}
 
 	var deleteErr error
-	err = s.update(ctx, l0, func(c command) error {
+	err = update(func(c command) error {
 		// The request is durable. Recheck new commitments with the writer
 		// reserved through deletion, including references added after the request.
 		if err := state.catchUp(ctx, c.tx); err != nil {

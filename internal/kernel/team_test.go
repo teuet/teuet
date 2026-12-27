@@ -390,6 +390,17 @@ func TestL3BriefReportsTruncation(t *testing.T) {
 }
 
 func TestRelayedVerdictSurvivesNotifierOutage(t *testing.T) {
+	t.Run("without CAS", func(t *testing.T) {
+		testRelayedVerdictSurvivesNotifierOutage(t, nil)
+	})
+	t.Run("with CAS", func(t *testing.T) {
+		objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
+		testRelayedVerdictSurvivesNotifierOutage(t, objects)
+	})
+}
+
+func testRelayedVerdictSurvivesNotifierOutage(t *testing.T, objects cas.Store) {
+	t.Helper()
 	f := newFixture(t)
 	f.clock.at = time.Date(2030, 6, 1, 9, 0, 0, 0, time.UTC)
 	s := f.svc.(*service)
@@ -401,6 +412,7 @@ func TestRelayedVerdictSurvivesNotifierOutage(t *testing.T) {
 	req.Provenance, req.OnBehalfOf = domain.VerdictHumanRelayed, &owner.ID
 	req.SourceMsgID, req.Quote = "review-message", "Please reject this delivery"
 	v := unwrap(f.svc.RecordVerdict(t.Context(), teamL3, req))(t)
+	s.cfg.CAS = objects
 
 	available, attempts, deliveries := false, 0, 0
 	s.cfg.Notifier = func(_ context.Context, _ domain.InboxTier, message string) (bool, string, error) {
