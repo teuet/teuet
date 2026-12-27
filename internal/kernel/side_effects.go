@@ -729,7 +729,7 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 						if next.State == domain.SideEffectFenceRejected {
 							_, err = c.reconcileDelivery(d, nil)
 						} else {
-							_, err = c.settle(d, "")
+							_, err = c.settle(d, "", nil, false)
 						}
 					}
 					if err != nil {
@@ -769,7 +769,7 @@ func (c command) settleResolvedMerge(se domain.SideEffect) error {
 	if err != nil || d.Intent.Rev != se.IntentRev {
 		return err
 	}
-	_, err = c.settle(d, "")
+	_, err = c.settle(d, "", nil, false)
 	return err
 }
 

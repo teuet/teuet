@@ -607,7 +607,7 @@ func (c command) sweepEnqueue() error {
 
 	for _, d := range dossiers {
 		if d.State == domain.DossierDelivered {
-			if _, err := c.reconcileDelivery(d, pools); err != nil {
+			if _, err := c.settle(d, "", pools, false); err != nil {
 				return err
 			}
 			continue

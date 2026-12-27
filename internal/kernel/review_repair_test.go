@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,7 +30,18 @@ func TestReviewerRepairLandsWithoutAnotherReview(t *testing.T) {
 	old := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 	repair := artifact(domain.ArtifactCommit, "repair")
 	files := []domain.FileStat{changed("pkg/example.go", domain.RepairMaxLines), changed("pkg/example_test.go", 80)}
+	firstEvent := len(ff.db.tx.events)
+	reads := ff.db.tx.acceptanceReads
 	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, repairReceipt(t, *review.Run, commit, repair, findings("alice gets an error"), files...)))(t)
+	events := ff.db.tx.events[firstEvent:]
+	equal(t, "one repair delivery event", countAuditRows(events, func(row domain.AuditRow) bool {
+		return dispatch.DeliveryEvent(row) && slices.Contains(row.Detail.ArtifactHashes, repair.SHA256)
+	}), 1)
+	equal(t, "one run queued for the repair", countAuditRows(events, func(row domain.AuditRow) bool {
+		return row.Kind == domain.EventRunQueued && row.DossierID != nil && *row.DossierID == d.ID
+	}), 1)
+	// Saving the delivery and updating its wait each read acceptance; settlement adds one read.
+	equal(t, "repair acceptance ledger reads", ff.db.tx.acceptanceReads-reads, 3)
 
 	d = ff.dossier(d.ID)
 	equal(t, "state", d.State, domain.DossierDelivered)

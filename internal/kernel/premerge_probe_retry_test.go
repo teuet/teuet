@@ -8,6 +8,16 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
+func countAuditRows(rows []domain.AuditRow, match func(domain.AuditRow) bool) int {
+	n := 0
+	for _, row := range rows {
+		if match(row) {
+			n++
+		}
+	}
+	return n
+}
+
 // preMergeFixture builds a dossier with one required probe check and optional repository targets, and
 // carries it through worker delivery. With no repository target, VerifierBeforeMerge is false
 // (SPEC §3.4), so there is no merge to gate and dispatch.PublishedVerifierRuns always reports
@@ -112,6 +122,7 @@ func TestPreMergeProbeFlakeRerunsOnceBeforeRework(t *testing.T) {
 			DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeFlakyNoted},
 		}))(t)
 		var flaky *domain.AuditRow
+		equal(t, "exactly one flaky-check event", len(rows), 1)
 		for i, row := range rows {
 			if strings.HasPrefix(row.Detail.ReasonCode, "pre_merge_probe_flaky:") {
 				flaky = &rows[i]
@@ -153,6 +164,9 @@ func TestPreMergeProbeFlakeRerunsOnceBeforeRework(t *testing.T) {
 			DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged},
 		}))(t)
 		var failedEvent *domain.AuditRow
+		equal(t, "exactly one acceptance failure event", countAuditRows(rows, func(row domain.AuditRow) bool {
+			return row.Detail.ReasonCode == "acceptance_failed"
+		}), 1)
 		for i := range rows {
 			if rows[i].Detail.ReasonCode == "acceptance_failed" {
 				failedEvent = &rows[i]
@@ -180,14 +194,13 @@ func TestPreMergeProbeFlakeRerunsOnceBeforeRework(t *testing.T) {
 		}
 		equal(t, "both receipts are carried into the rework brief evidence", carried, 2)
 
-		// No further verifier is left queued once the dossier reworks.
-		retryRuns := 0
+		verifierRuns := 0
 		for _, run := range ff.db.tx.runs {
-			if run.Role == domain.RunVerifier && run.IntentRev == d.Intent.Rev && run.EndedAt == nil {
-				retryRuns++
+			if run.Role == domain.RunVerifier && run.IntentRev == d.Intent.Rev {
+				verifierRuns++
 			}
 		}
-		equal(t, "no third verifier queued after rework", retryRuns, 0)
+		equal(t, "only the original verifier and its retry were queued", verifierRuns, 2)
 	})
 }
 

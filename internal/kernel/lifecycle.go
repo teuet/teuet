@@ -70,7 +70,7 @@ func (c command) deliverObserved(d domain.Dossier, link domain.ArtifactLink) (do
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	return c.reconcileDelivery(d, nil)
+	return c.settle(d, "", nil, false)
 }
 
 // deliver makes hash the delivery of d. A manifest that no receipt recorded comes as repos.
@@ -97,11 +97,7 @@ func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, repo
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	next, err = c.continueMessageRework(next)
-	if err != nil {
-		return domain.Dossier{}, err
-	}
-	return c.evaluateAcceptance(next, "")
+	return c.continueMessageRework(next)
 }
 
 // continueMessageRework returns a delivery to its worker while a rework request, or a
@@ -218,7 +214,11 @@ func (c command) reconcile(d domain.Dossier, reactivated bool) (domain.Dossier, 
 			if err != nil {
 				return domain.Dossier{}, err
 			}
-			return c.deliver(d, d.Delivery.ArtifactSHA256, "retained_delivery", nil)
+			d, err = c.deliver(d, d.Delivery.ArtifactSHA256, "retained_delivery", nil)
+			if err != nil {
+				return d, err
+			}
+			return c.settle(d, "", nil, false)
 		}
 		if decision.rejection != nil {
 			// reactivate() already left d.State outside Delivered (it reset to Open before

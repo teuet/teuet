@@ -278,8 +278,10 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 			return domain.SideEffect{}, err
 		}
 	}
+	delivered := false
 	if req.ObservedArtifact != nil {
-		taken, delivered, err := c.deliverExternal(d, se, req)
+		var taken bool
+		taken, delivered, err = c.deliverExternal(d, se, req)
 		if err == nil && !taken && landedUnwanted {
 			err = c.tellLanded(d, se, req.ResultRef)
 		}
@@ -328,7 +330,12 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 		d, err = c.refreshWait(d)
 	}
 	if err == nil {
-		_, err = c.settle(d, "")
+		if delivered {
+			// The new content was settled before this report changed the publication state.
+			_, err = c.reconcileDelivery(d, nil)
+		} else {
+			_, err = c.settle(d, "", nil, false)
+		}
 	}
 	return next, err
 }
@@ -406,10 +413,10 @@ func (c command) deliverExternal(d domain.Dossier, se domain.SideEffect, req Res
 	if d, err = c.returnToDelivered(d, "external_change", nil); err != nil {
 		return false, false, err
 	}
-	if d, err = c.deliver(d, content.SHA256, dispatch.ExternalCommitCode, req.RepoDeliveries, se.RunID, domain.ID(se.OpID)); err != nil {
-		return false, false, err
+	d, err = c.deliver(d, content.SHA256, dispatch.ExternalCommitCode, req.RepoDeliveries, se.RunID, domain.ID(se.OpID))
+	if err == nil {
+		_, err = c.settle(d, "", nil, false)
 	}
-	_, err = c.reconcileDelivery(d, nil)
 	return err == nil, err == nil, err
 }
 

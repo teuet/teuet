@@ -746,7 +746,7 @@ func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
 		if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
 			return err
 		}
-		_, err = c.settle(d, "")
+		_, err = c.settle(d, "", nil, false)
 	case rerun:
 		var repeated bool
 		if _, repeated, err = c.repeatFailedChecks(d, false); err == nil && !repeated {

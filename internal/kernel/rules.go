@@ -139,7 +139,7 @@ func (c command) workerStopped(d domain.Dossier, run domain.Run, commit domain.H
 		}
 		d, err := c.deliver(d, commit, "run_receipt", nil, run.ID)
 		if err == nil {
-			d, err = c.reconcileDelivery(d, nil)
+			d, err = c.settle(d, "", nil, false)
 		}
 		return d, ruleChecks, err
 	})

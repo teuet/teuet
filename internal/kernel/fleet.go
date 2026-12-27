@@ -2249,7 +2249,7 @@ func (c command) retryHeld(d domain.Dossier, ask domain.Ask, reason string) erro
 		return err
 	}
 	if d.State == domain.DossierDelivered {
-		_, err = c.settle(d, "")
+		_, err = c.settle(d, "", nil, false)
 		return err
 	}
 	pools, err := c.currentPools()

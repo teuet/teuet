@@ -214,7 +214,7 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) (bool,
 			return domain.Verdict{}, err
 		}
 	}
-	if d, err = c.settle(d, v.ID); err != nil {
+	if d, err = c.settle(d, v.ID, nil, false); err != nil {
 		return domain.Verdict{}, err
 	}
 	if req.AskID != nil {
@@ -262,13 +262,29 @@ func (c command) checkRelayedApprovalBinding(d domain.Dossier, req VerdictReques
 	return nil
 }
 
-// settle follows every recorded owner or L3 decision: evaluate, then queue the work still owed.
-func (c command) settle(d domain.Dossier, decision domain.ID) (domain.Dossier, error) {
+// settle applies acceptance, releases dependents at publication or confirmation, and queues the work still owed.
+func (c command) settle(d domain.Dossier, decision domain.ID, pools []domain.PoolSnapshot, mergeReceipt bool) (domain.Dossier, error) {
 	d, err := c.evaluateAcceptance(d, decision)
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	return c.reconcileDelivery(d, nil)
+	if mergeReceipt {
+		if err := c.resolveOperationalAlert(domain.AlertNotice, mergeRetryNotice(d), "merge_succeeded"); err != nil {
+			return d, err
+		}
+		if d.State == domain.DossierDelivered {
+			released, err := dispatch.DependencyRelease(c.ctx, c.tx, d, false)
+			if err != nil {
+				return d, err
+			}
+			if released != "" {
+				if err := c.reconcileDependents(d.ID); err != nil {
+					return d, err
+				}
+			}
+		}
+	}
+	return c.reconcileDelivery(d, pools)
 }
 
 // returnToDelivered takes an item out of rework and ends that rework's wakes and hold Asks.
@@ -313,7 +329,7 @@ func (c command) repeatFailedChecks(d domain.Dossier, once bool) (domain.Dossier
 	if d, err = c.returnToDelivered(d, dispatch.ChecksRepeatedCode, nil); err != nil {
 		return d, false, err
 	}
-	d, err = c.settle(d, "")
+	d, err = c.settle(d, "", nil, false)
 	return d, true, err
 }
 

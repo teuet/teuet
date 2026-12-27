@@ -862,7 +862,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			}
 			return run, c.touch(d)
 		}
-		d, err = c.settle(d, "")
+		d, err = c.settle(d, "", nil, false)
 		if err != nil {
 			return domain.Run{}, err
 		}
@@ -976,9 +976,6 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if err == nil {
 			d, err = c.continueMessageRework(d)
 		}
-		if err == nil {
-			d, err = c.evaluateAcceptance(d, "")
-		}
 	} else if evidence.delivery != nil {
 		if run.Role == domain.RunReviewer {
 			// The author's delivery was rejected, and its checks prove nothing about the repair.
@@ -998,37 +995,12 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		d, err = c.deliver(d, *evidence.delivery, "run_receipt", nil, run.ID)
 	} else {
 		d, err = c.refreshWait(d)
-		if err == nil && len(req.Probes) > 0 {
-			d, err = c.evaluateAcceptance(d, "")
-		}
 	}
 	if err != nil {
 		return domain.Run{}, err
 	}
 	if req.Outcome == domain.RunSucceeded {
-		if run.Role == domain.RunReviewer || run.Role == domain.RunMerge {
-			d, err = c.evaluateAcceptance(d, "")
-			if err != nil {
-				return domain.Run{}, err
-			}
-		}
-		if run.Role == domain.RunMerge {
-			if err := c.resolveOperationalAlert(domain.AlertNotice, mergeRetryNotice(d), "merge_succeeded"); err != nil {
-				return run, err
-			}
-			if d.State == domain.DossierDelivered {
-				released, err := dispatch.DependencyRelease(c.ctx, c.tx, d, false)
-				if err != nil {
-					return domain.Run{}, err
-				}
-				if released != "" {
-					if err := c.reconcileDependents(d.ID); err != nil {
-						return domain.Run{}, err
-					}
-				}
-			}
-		}
-		d, err = c.reconcileDelivery(d, nil)
+		d, err = c.settle(d, "", nil, run.Role == domain.RunMerge)
 		if err != nil {
 			return domain.Run{}, err
 		}
@@ -1511,7 +1483,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 		return d, err
 	}
 	if progress.Failed {
-		return c.evaluateAcceptance(d, "")
+		return d, nil
 	}
 	if d, err = c.continueMessageRework(d); err != nil || d.State != domain.DossierDelivered {
 		return d, err
@@ -1597,7 +1569,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 			}
 		}
 		if progress.Cleared {
-			return c.evaluateAcceptance(d, "")
+			return d, nil
 		}
 	}
 	if progress.SmallReason != "" {

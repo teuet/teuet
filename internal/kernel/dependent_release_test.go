@@ -71,12 +71,23 @@ func TestDependentReleasedOnLandingTransition(t *testing.T) {
 		OpID: opID, RunID: mergeRun.Run.ID, LeaseEpoch: 1, LeaseNonce: mergeRun.LeaseNonce,
 		State: domain.SideEffectCommitted, ResultRef: strings.Repeat("a", 40),
 	}))(t)
+	firstEvent := len(ff.db.tx.events)
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: mergeRun.Run.ID, LeaseEpoch: mergeRun.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 	}))(t)
 
 	equal(t, "upstream confirmed", ff.dossier(upstream.ID).State, domain.DossierConfirmed)
 	equal(t, "dependent released immediately on landing", ff.dossier(dep.ID).WaitingOn, domain.WaitNone)
+	events := ff.db.tx.events[firstEvent:]
+	confirmed := slices.IndexFunc(events, func(row domain.AuditRow) bool {
+		return row.EntityID == upstream.ID && row.Detail.ReasonCode == "acceptance_satisfied"
+	})
+	released := slices.IndexFunc(events, func(row domain.AuditRow) bool {
+		return row.EntityID == dep.ID && row.Kind == domain.EventDossierWaitingChanged
+	})
+	if confirmed < 0 || released <= confirmed {
+		t.Fatalf("expected confirmation before dependent release, got event indexes %d and %d", confirmed, released)
+	}
 }
 
 func TestDependentWaitsForHumanAcceptance(t *testing.T) {

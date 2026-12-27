@@ -439,6 +439,7 @@ type testTx struct {
 	failOn             domain.EventKind
 	err                error
 	auditCalls         int // counts Audit() calls filtered to EventNodeRetired, to pin retiredNodes' per-transaction cache
+	acceptanceReads    int
 	// teamScanCalls counts AllSteers/AllVerdicts/Audit calls, the full-history scans TeamView's
 	// bounded history pages (SPEC §14.1) must avoid once a cached aggregate or an indexed Recent*
 	// query covers the same read.
@@ -629,6 +630,9 @@ func (tx *testTx) Observations(_ context.Context, repo *domain.ID) ([]domain.Obs
 }
 
 func (tx *testTx) Audit(_ context.Context, f store.AuditFilter) ([]domain.AuditRow, error) {
+	if slices.Contains(f.Kinds, domain.EventPostMergeRegressionDisposed) {
+		tx.acceptanceReads++
+	}
 	if slices.Contains(f.Kinds, domain.EventNodeRetired) {
 		tx.auditCalls++
 	}
