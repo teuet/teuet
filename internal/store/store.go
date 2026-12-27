@@ -69,18 +69,23 @@ type Database interface {
 // AuditFilter selects events; empty fields are unbounded and nonempty fields are ANDed (SPEC §7.1, §14.2).
 // AfterRev is exclusive and ThroughRev inclusive. A revision bound selects only revision-bearing rows.
 type AuditFilter struct {
-	Window     domain.TimeRange
-	EntityID   *domain.ID
-	DossierID  *domain.ID
-	DossierIDs []domain.ID
-	Kinds      []domain.EventKind
-	AfterRev   *domain.Revision
-	ThroughRev *domain.Revision
+	Window        domain.TimeRange
+	TokenItem     domain.ID
+	EntityID      *domain.ID
+	DossierID     *domain.ID
+	DossierIDs    []domain.ID
+	Kinds         []domain.EventKind
+	AfterPosition int64 // exclusive audit position, independent of outbox retention
+	AfterRev      *domain.Revision
+	ThroughRev    *domain.Revision
 }
 
 // Reader reads one snapshot. Lists have deterministic order by primary key, except Audit and Outbox
 // which use cursor order. A nil list filter selects all rows (SPEC §7.1, §11.2, §13–§14).
 type Reader interface {
+	ArtifactAuditCursor(context.Context) (int64, error)
+	ArtifactAudit(context.Context, *int64) ([]ArtifactAuditRow, error)
+	GenomeVersionByLabel(context.Context, string) (domain.GenomeVersion, error)
 	TokenReport(context.Context, domain.TimeRange) (domain.TokenReport, error)
 	MemoryPeaks(ctx context.Context, node, repo domain.ID, role domain.RunRole) ([]uint64, error)
 	ResourceReport(context.Context, domain.TimeRange) (*domain.ResourceReport, error)
@@ -88,6 +93,10 @@ type Reader interface {
 	KeyResult(context.Context, domain.ID) (domain.KeyResult, error)
 	Dossier(context.Context, domain.ID) (domain.Dossier, error)
 	Dossiers(context.Context) ([]domain.Dossier, error)
+	DerivedTitlePeers(context.Context, domain.ID) ([]domain.DAGNode, error)
+	FoldedDossiers(context.Context, domain.ID) ([]domain.Dossier, error)
+	DossierHandleID(context.Context, domain.ID) (domain.ID, error)
+	DossierIDSuffix(context.Context, domain.ID) ([]domain.ID, error)
 	// RecallContext returns capped total and per-term item counts, plus the known page content.
 	RecallContext(context.Context, []string, int) (int, map[string]int, string, error)
 	// Positive limits bound the index postings examined per term and the total candidate dossiers.
@@ -115,6 +124,7 @@ type Reader interface {
 	VerdictByKey(context.Context, domain.ID, string) (domain.Verdict, error)
 	Ask(context.Context, domain.ID) (domain.Ask, error)
 	Asks(context.Context, *domain.ID) ([]domain.Ask, error)
+	OldestPressingAsk(context.Context, domain.ID) (time.Time, error)
 	Steer(context.Context, domain.ID) (domain.Steer, error)
 	Steers(context.Context, domain.ID) ([]domain.Steer, error)
 	// PendingLiveMessages returns a dossier's undelivered live steer notes (`teuet say`,
@@ -126,9 +136,11 @@ type Reader interface {
 	ObservationByKey(context.Context, domain.ID, string) (domain.Observation, error)
 	Observations(context.Context, *domain.ID) ([]domain.Observation, error)
 	Audit(context.Context, AuditFilter) ([]domain.AuditRow, error)
+	LatestAuditPosition(context.Context) (int64, error)
 	// ActionEntry is the first event the principal wrote under an action token, or ErrNotFound.
 	ActionEntry(ctx context.Context, principal domain.Principal, token string) (domain.AuditRow, error)
 	Outbox(context.Context, int64, int) ([]domain.OutboxRow, error)
+	OutboxRetentionCursor(context.Context, time.Time) (int64, error)
 	// LatestCursor is the greatest outbox cursor written so far, 0 for an empty ledger. It is a
 	// single indexed read (the outbox's own primary key), never a scan of audit history, so a
 	// cheap invalidation signal for an in-memory read cache: unchanged between two reads, the
@@ -155,6 +167,7 @@ type Reader interface {
 	SideEffects(ctx context.Context, dossierID *domain.ID) ([]domain.SideEffect, error)
 	Alert(context.Context, domain.ID) (domain.Alert, error)
 	Alerts(ctx context.Context, state *domain.AlertState) ([]domain.Alert, error)
+	DossierAlerts(context.Context, domain.ID) ([]domain.Alert, error)
 	Digests(ctx context.Context, kind string) ([]domain.Digest, error)
 	WakeTriggers(ctx context.Context, shardKey string, pendingOnly bool) ([]domain.WakeTrigger, error)
 	ShardLock(context.Context, string) (domain.ShardLock, error)
@@ -176,6 +189,7 @@ type Reader interface {
 	// Self-review and evolution reads (SPEC §5, §6).
 	AuditFinding(context.Context, domain.ID) (domain.AuditFinding, error)
 	AuditFindings(ctx context.Context, dossierID *domain.ID) ([]domain.AuditFinding, error)
+	InboxPeers(context.Context, []string, []string) ([]domain.Ask, []domain.Alert, []domain.AuditFinding, error)
 	BlindSample(context.Context, domain.ID) (domain.BlindSample, error)
 	BlindSamples(ctx context.Context, weekKey string) ([]domain.BlindSample, error)
 	EvalCase(context.Context, domain.ID) (domain.EvalCase, error)
@@ -202,6 +216,8 @@ type Reader interface {
 	// (SPEC §11.2, §14.1): the cheap fingerprint a cached read aggregate (e.g. TeamView's
 	// Decisions/Evidence scan) checks before reusing a prior computation instead of repeating it.
 	LatestOutboxCursor(context.Context) (int64, error)
+	// LatestWakeCursor returns the last retained L2 wake cursor for a shard, or zero.
+	LatestWakeCursor(context.Context, string) (int64, error)
 	// RecentSteers returns up to limit of the most recent steers (optionally scoped to one dossier),
 	// newest first, ties broken ascending by id — the same order TeamView sorts by — skipping offset
 	// rows first. It is the indexed query behind the Team view's capped Steers page (SPEC §14.1),
@@ -264,7 +280,7 @@ type Tx interface {
 	TouchRepository(ctx context.Context, id domain.ID, scannedAt time.Time) error
 	InsertObservation(context.Context, domain.Observation, domain.AuditRow) error
 	AppendEvent(context.Context, domain.AuditRow) error
-	PruneOutbox(ctx context.Context, horizon time.Time) error
+	PruneOutboxBefore(ctx context.Context, cursor int64) error
 
 	// RecordNodeHeartbeat records liveness and renews matching live lease epochs without audit rows.
 	// An observer only records liveness when no worker instance is present.

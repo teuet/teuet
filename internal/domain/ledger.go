@@ -669,6 +669,8 @@ func ItemActions(rows []AuditRow) []ItemAction {
 			action.Did = "l2_" + action.Did
 		case EventDependencyChanged:
 			action.Did = "order"
+		case EventBatchCulprit:
+			action.Did, action.Reason = "batch failure", row.Detail.ReasonCode
 		case EventDossierSteered:
 		default:
 			continue

@@ -173,7 +173,7 @@ type agent struct {
 	// Dynamic worker and verifier concurrency limits, guarded by mu (SPEC §4, §9.3).
 	concurrency        int
 	verifierConfigured int
-	inFlightWorkers    int
+	activeModels       int
 	mergeMemory        map[domain.ID]*runMemory
 	runMemory          map[domain.ID]*runMemory // counted runs from grant through completion
 	memoryEstimates    map[domain.ID]map[domain.RunRole]uint64
@@ -2987,7 +2987,7 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 				wave.requests[i].Check, wave.requests[i].CoveredBy = omitCoveredScopedPackages(wave.requests[i].Check, coveredPackages)
 			}
 		}
-		results, err := a.runChecks(ctx, len(wave.requests), prepare != nil, run.MemoryRepo, func(ctx context.Context, i int) (plugin.VerifyResult, error) {
+		results, err := a.runChecks(ctx, len(wave.requests), prepare != nil, run, func(ctx context.Context, i int) (plugin.VerifyResult, error) {
 			return a.verifyInCheckWorkspace(ctx, run, wave.requests[i], prepare)
 		}, func(done checkCompletion) bool { return !batchSuite && done.err != nil })
 		if err != nil {
@@ -3034,6 +3034,12 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 			})
 			if declaredScope && check.ID == domain.ScopedCheckID {
 				receipt.Probes[len(receipt.Probes)-1].ScopedBase = baseOID
+			}
+			if batchSuite && verdict == domain.VerificationInconclusive && res.Execution != nil {
+				switch res.Execution.ExitCode {
+				case 126, 127:
+					receipt.Probes[len(receipt.Probes)-1].BatchFailure = &kernel.BatchFailure{Reason: kernel.BatchCannotRun}
+				}
 			}
 		}
 	}
@@ -4333,60 +4339,51 @@ func (a *agent) capacityLocked() (RunCapacity, *domain.NodeCapacity) {
 func (a *agent) capacityForRepoLocked(repo domain.ID) (RunCapacity, *domain.NodeCapacity) {
 	if !a.machineRead {
 		c := RunCapacity{Reason: "waiting for machine capacity"}
-		return c, &domain.NodeCapacity{Active: a.inFlightWorkers, Reason: c.Reason,
+		return c, &domain.NodeCapacity{Active: a.activeModels, Reason: c.Reason,
 			Checking: a.uncheckedRuntimesLocked(), Verifying: a.activeVerifiers}
 	}
 	machine := a.machine
 	expected, reserved, memory := a.memoryCapacity(machine, repo)
+	workers := 0
+	for _, run := range a.runMemory {
+		if run.role == domain.RunWorker {
+			workers++
+		}
+	}
 	input := RunCapacityInput{
-		Configured: a.concurrency, Active: a.inFlightWorkers,
-		Machine: machine, PoolUnavailable: a.poolUnavailableLocked(), HostingL3: a.cfg.HostL3 != nil,
-		UnallocatedMemory: reserved, AllowFirstRun: a.inFlightWorkers+a.activeVerifiers == 0,
+		Machine: machine, HostingL3: a.cfg.HostL3 != nil,
+		UnallocatedMemory: reserved, AllowFirstRun: len(a.runMemory) == 0,
 	}
-	if expected == nil && machine.MemoryTotal > 0 {
-		input.Starting = max(a.machineStarts, a.startingRunsLocked())
+	if expected == nil {
+		input.Starting = max(a.machineStarts, a.startingRunsLocked()) + a.activeVerifiers
 	}
-	modelRoom := func(role domain.RunRole) RunCapacity {
-		input.ExpectedMemory = expected[role]
-		return CheckRunCapacity(input)
+	checkInput := input
+	checkInput.Configured, checkInput.Active, checkInput.CPUCeiling = a.verifierConfigured, a.activeVerifiers, 1
+	checkInput.ExpectedMemory, checkInput.Verifier = expected[domain.RunVerifier], true
+	check := CheckRunCapacity(checkInput)
+	input.PoolUnavailable = a.poolUnavailableLocked()
+	input.Configured, input.Active, input.CPUCeiling = a.concurrency, workers, max(2, machine.UsableCores()/8)
+	input.ExpectedMemory, input.Shared = expected[domain.RunWorker], a.activeModels-workers
+	c := CheckRunCapacity(input)
+	input.Configured, input.Active, input.CPUCeiling = 0, a.activeModels-workers, 0
+	input.ExpectedMemory, input.Shared = expected[domain.RunReviewer], 0
+	if a.concurrency == 0 {
+		input.Shared = workers
 	}
-	c, review := modelRoom(domain.RunWorker), modelRoom(domain.RunReviewer)
+	review := CheckRunCapacity(input)
 	unqualified := len(a.specs) > 0 && len(a.runtimes) == 0
 	if unqualified && (c.Allowed || review.Allowed) {
 		c = RunCapacity{Reason: "waiting for runtime qualification"}
 		review = c
 	}
-	verifierLimit := effectiveVerifierLimit(a.verifierConfigured, machine.UsableCores())
-	if machine.cpuStalled() {
-		verifierLimit = 1
-		workers := 0
-		for _, run := range a.runMemory {
-			if run.role == domain.RunWorker {
-				workers++
-			}
-		}
-		more := max(0, max(2, effectiveVerifierLimit(0, machine.UsableCores()))-workers)
-		if more < c.More {
-			c = RunCapacity{More: more, Allowed: more > 0, Limit: LimitCPU,
-				Reason: fmt.Sprintf("CPU pressure (%.2f%% some stalls over one minute; %d more workers at once)", *machine.cpuSome60, more)}
-		}
+	room := &domain.NodeCapacity{Active: a.activeModels, More: c.More, Reason: c.Reason, Memory: memory,
+		Checking: a.uncheckedRuntimesLocked(), Verifying: a.activeVerifiers, Verifiers: check.More, CheckMemoryLimited: check.Limit == LimitMemory}
+	if !review.Allowed && review.Reason != c.Reason {
+		room.Reason += domain.ReviewCapacitySeparator + review.Reason
 	}
-	if machine.memoryStalled() {
-		verifierLimit = 1
+	if !check.Allowed {
+		room.Reason += domain.CheckCapacitySeparator + check.Reason
 	}
-	verifiers := max(0, verifierLimit-a.activeVerifiers)
-	checkMemoryLimited := c.memoryStalled
-	if c.memoryStalled {
-		verifiers = 0
-	} else if expected != nil {
-		check := CheckRunCapacity(RunCapacityInput{
-			Configured: verifierLimit, Active: a.activeVerifiers, Machine: machine,
-			ExpectedMemory: expected[domain.RunVerifier], UnallocatedMemory: reserved, AllowFirstRun: input.AllowFirstRun,
-		})
-		verifiers, checkMemoryLimited = check.More, check.Limit == LimitMemory
-	}
-	room := &domain.NodeCapacity{Active: a.inFlightWorkers, More: c.More, Reason: c.Reason, Memory: memory,
-		Checking: a.uncheckedRuntimesLocked(), Verifying: a.activeVerifiers, Verifiers: verifiers, CheckMemoryLimited: checkMemoryLimited}
 	if review.More != c.More {
 		room.ReviewMore = new(review.More)
 	}
@@ -4394,7 +4391,8 @@ func (a *agent) capacityForRepoLocked(repo domain.ID) (RunCapacity, *domain.Node
 		if expected == nil || unqualified || role == domain.RunWorker || role == domain.RunReviewer || role == domain.RunVerifier {
 			continue
 		}
-		if more := modelRoom(role).More; more != review.More {
+		input.ExpectedMemory = expected[role]
+		if more := CheckRunCapacity(input).More; more != review.More {
 			if room.ByRole == nil {
 				room.ByRole = make(map[domain.RunRole]int)
 			}
@@ -4420,7 +4418,7 @@ func (a *agent) countRun(run domain.Run) func() {
 			a.wakePoll()
 		}
 	}
-	count := &a.inFlightWorkers
+	count := &a.activeModels
 	if run.Role == domain.RunVerifier {
 		count = &a.activeVerifiers
 	}

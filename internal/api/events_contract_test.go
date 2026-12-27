@@ -172,9 +172,7 @@ func TestEventsResumeAfterPrune(t *testing.T) {
 	}
 	h := contractEventsHandler(t, sqliteContractEvents{newTestKernel(), kernel.New(db, nil, nil, kernel.Config{}, nil, nil)})
 	assertContractEvents(t, contractEventsPage(t, h, "human-secret", 0, 10), rows)
-	if err := db.Update(ctx, func(tx store.Tx) error {
-		return tx.PruneOutbox(ctx, testTime.Add(-30*24*time.Hour))
-	}); err != nil {
+	if err := store.PruneOutbox(ctx, db, testTime.Add(-30*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	assertContractEvents(t, contractEventsPage(t, h, "human-secret", 0, 10), rows[4:])

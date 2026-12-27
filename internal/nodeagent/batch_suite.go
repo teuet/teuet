@@ -6,7 +6,6 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -111,7 +110,7 @@ func shortBatchChecks(ctx context.Context, checkout string, payload verifyBriefP
 		}
 	}
 	if len(tests) > 0 {
-		spec := batchGoTestCommand("go test ./...", tests, false)
+		spec := plugin.NarrowGoTest("go test ./...", tests, false)
 		if spec != "" {
 			checks = append(checks, domain.Check{ID: batchGoTests, Kind: domain.CheckProbe, Required: true, Spec: spec})
 		}
@@ -152,14 +151,11 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 	var searches []search
 	for i := range probes {
 		probe := &probes[i]
-		if probe.Result == domain.VerificationPass {
-			continue
-		}
-		failure := &kernel.BatchFailure{Reason: kernel.BatchCannotRun}
-		probe.BatchFailure = failure
 		if probe.Result != domain.VerificationFail {
 			continue
 		}
+		failure := &kernel.BatchFailure{Reason: kernel.BatchUnconfirmed}
+		probe.BatchFailure = failure
 		req := plugin.VerifyRequest{
 			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, IntentRev: run.IntentRev,
 			Fresh:    true,
@@ -174,26 +170,22 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 		spec, tests := req.Check.Spec, failedTests[probe.CheckID]
 		packages := len(tests)
 		dropUnnamedTests(tests)
-		unnamed := len(tests) < packages
-		if len(tests) != 0 {
+		if len(tests) > 0 && len(tests) == packages {
 			retrySpec := spec
 			if payload.BatchHead != "" {
 				retrySpec = "go test ./..."
 			}
-			req.Check.Spec = batchGoTestCommand(retrySpec, tests, true)
-			if req.Check.Spec == "" {
-				probe.Result = domain.VerificationInconclusive
-				continue
+			if narrowed := plugin.NarrowGoTest(retrySpec, tests, true); narrowed != "" {
+				req.Check.Spec = narrowed
 			}
+		}
+		if req.Check.Spec == spec {
+			tests = nil
 		}
 		retry, repeated := a.batchTrial(ctx, checkout, head, head, run, req, tests, addEvidence)
 		failure.Trials = append(failure.Trials, retry)
 		switch retry.Result {
 		case domain.VerificationPass:
-			if len(tests) != 0 && unnamed {
-				probe.Result = domain.VerificationInconclusive
-				continue
-			}
 			probe.Result = domain.VerificationPass
 			failure.Reason = kernel.BatchFlaky
 			continue
@@ -207,15 +199,11 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 			continue
 		}
 		failure.Reason = kernel.BatchKnown
-		addSearch := func(test string, target map[string][]string) {
-			if slices.Contains(payload.BatchKnownTests[probe.CheckID], test) {
-				return
-			}
-			failure.Reason = kernel.BatchCannotRun
-			failure.Tests = append(failure.Tests, test)
+		addSearch := func(target map[string][]string) {
+			failure.Reason = kernel.BatchUnconfirmed
 			request := req
 			if len(target) != 0 {
-				request.Check.Spec = batchGoTestCommand(spec, target, true)
+				request.Check.Spec = plugin.NarrowGoTest(spec, target, true)
 			}
 			trace := &kernel.BatchFailure{Trials: []kernel.BatchTrial{retry}}
 			trial := func(commit string) domain.VerificationResult {
@@ -225,13 +213,23 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 			}
 			searches = append(searches, search{probe: probe, failure: trace, trial: trial})
 		}
-		if len(tests) == 0 {
-			addSearch("", nil)
+		if len(repeated) == 0 {
+			repeated = map[string][]string{"": {""}}
 		}
 		for _, pkg := range slices.Sorted(maps.Keys(repeated)) {
 			for _, name := range slices.Compact(slices.Sorted(slices.Values(repeated[pkg]))) {
-				addSearch(pkg+" "+name, map[string][]string{pkg: {name}})
+				test := strings.TrimSpace(pkg + " " + name)
+				if slices.Contains(payload.BatchKnownTests[probe.CheckID], test) {
+					continue
+				}
+				failure.Tests = append(failure.Tests, test)
+				if len(tests) > 0 {
+					addSearch(map[string][]string{pkg: {name}})
+				}
 			}
+		}
+		if len(tests) == 0 && len(failure.Tests) > 0 {
+			addSearch(nil)
 		}
 	}
 	if len(searches) == 0 {
@@ -263,7 +261,8 @@ func (a *agent) batchTrial(ctx context.Context, checkout, head, commit string, r
 	}
 	trial.Result, trial.Evidence = res.Result, addEvidence(res)
 	if len(tests) == 0 {
-		return trial, nil
+		dropUnnamedTests(res.FailedTests)
+		return trial, res.FailedTests
 	}
 	if commit != head && (len(tests[res.MissingTestPackage]) != 0 ||
 		res.Result == domain.VerificationInconclusive && res.Execution != nil && res.Execution.ExitCode == 0) {
@@ -309,49 +308,6 @@ func repeatedBatchTests(first, second map[string][]string) map[string][]string {
 	return matches
 }
 
-// batchGoTestCommand narrows a Go probe to the exact top-level tests in each package.
-func batchGoTestCommand(spec string, tests map[string][]string, isolate bool) string {
-	var prefix string
-	if i := strings.LastIndex(spec, " && "); i >= 0 {
-		prefix, spec = spec[:i+4], spec[i+4:]
-	}
-	cmd, ok := domain.ParseGoTest(spec)
-	if !ok {
-		cmd, ok = domain.ParseGoTest(spec + " .")
-	}
-	if !ok {
-		return ""
-	}
-	args := append(slices.Clone(cmd.Env), "go", "test", "-count=1")
-	for _, flag := range cmd.Flags {
-		if flag != "-json" {
-			args = append(args, flag)
-		}
-	}
-	var commands []string
-	for _, pkg := range slices.Sorted(maps.Keys(tests)) {
-		target, ok := domain.ParseGoTest("go test " + pkg)
-		if !ok || target.Wildcard || len(target.Packages) != 1 || target.Packages[0] != pkg {
-			return ""
-		}
-		names := slices.Compact(slices.Sorted(slices.Values(tests[pkg])))
-		for i, name := range names {
-			names[i] = regexp.QuoteMeta(name)
-		}
-		if !isolate {
-			names = []string{"(" + strings.Join(names, "|") + ")"}
-		}
-		for _, name := range names {
-			selector := "-run=^" + name + "$"
-			commands = append(commands, strings.Join(args, " ")+" "+domain.ShellQuote(selector)+" "+domain.ShellQuote(pkg))
-		}
-	}
-	if len(commands) == 1 {
-		return prefix + commands[0]
-	}
-	return prefix + "{ status=0; " + strings.Join(commands, " || status=$?; ") + " || status=$?; exit \"$status\"; }"
-}
-
 // batchHistory orders the recorded merges by Git history between green and the tested head.
 func batchHistory(ctx context.Context, checkout, green, head string, merges []string) ([]string, string) {
 	if !domain.ValidOID(green) {
@@ -390,7 +346,7 @@ func traceBatchFailure(failure *kernel.BatchFailure, history []string, historyRe
 		return kernel.BatchAlreadyRed
 	case domain.VerificationPass:
 	default:
-		return kernel.BatchCannotRun
+		return kernel.BatchUnconfirmed
 	}
 
 	good, bad := 0, len(history)-1
@@ -402,7 +358,7 @@ func traceBatchFailure(failure *kernel.BatchFailure, history []string, historyRe
 		case domain.VerificationFail:
 			bad = mid
 		default:
-			return kernel.BatchCannotRun
+			return kernel.BatchUnconfirmed
 		}
 	}
 	// The failing observation is the head retry or a midpoint. Repeat the midpoint
@@ -413,7 +369,7 @@ func traceBatchFailure(failure *kernel.BatchFailure, history []string, historyRe
 			return kernel.BatchFlaky
 		case domain.VerificationFail:
 		default:
-			return kernel.BatchCannotRun
+			return kernel.BatchUnconfirmed
 		}
 	}
 	previous, err := parent(history[bad])
@@ -427,6 +383,6 @@ func traceBatchFailure(failure *kernel.BatchFailure, history []string, historyRe
 	case domain.VerificationFail:
 		return kernel.BatchParentRed
 	default:
-		return kernel.BatchCannotRun
+		return kernel.BatchUnconfirmed
 	}
 }

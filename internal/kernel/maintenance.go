@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/coord"
@@ -68,10 +69,21 @@ func (s *service) ReportDefect(ctx context.Context, actor domain.Principal, req 
 
 // Sweep runs periodic maintenance and drains any resulting CAS expiry requests.
 func (s *service) Sweep(ctx context.Context) error {
-	var expiry []domain.Hash
-	retention := int64(-1)
+	cursor, runs, err := readSweepRuns(ctx, s.db)
+	if err != nil {
+		return err
+	}
+	return s.sweep(ctx, cursor, runs)
+}
+
+func (s *service) sweep(ctx context.Context, cursor int64, runs []domain.Run) error {
+	var retentionAt *time.Time
 	err := s.update(ctx, l0, func(c command) error {
-		c.tx = &sweepTx{Tx: c.tx}
+		tx, err := newSweepTx(ctx, c.tx, cursor, runs)
+		if err != nil {
+			return err
+		}
+		c.tx = tx
 		for _, step := range []func() error{c.sweepExpiry, c.sweepProbes, c.sweepUnleasable, c.sweepStoppedCommits, c.sweepCoalesce, c.sweepPostMergeInvariant, c.sweepBatchSuite} {
 			if err := step(); err != nil {
 				return err
@@ -143,32 +155,36 @@ func (s *service) Sweep(ctx context.Context) error {
 			return err
 		}
 		hour := c.at.Unix() / 3600
-		if s.retentionHour.Load() == hour {
+		if s.retentionHour.Load() == hour || !s.retentionMu.TryLock() {
 			return nil
 		}
+		if s.retentionHour.Load() == hour {
+			s.retentionMu.Unlock()
+			return nil
+		}
+		retentionAt = &c.at
 		if err := c.sweepTokenWaste(); err != nil {
 			return err
 		}
-		retention = hour
-		if err := c.tx.PruneOutbox(ctx, c.at.Add(-outboxRetention)); err != nil || s.cfg.CAS == nil {
-			return err
-		}
-		expiry, err = c.requestArtifactExpiry()
-		return err
+		return nil
 	})
+	if retentionAt == nil {
+		return err
+	}
+	defer s.retentionMu.Unlock()
 	if err != nil {
 		return err
 	}
-	if len(expiry) > 0 {
-		if err := s.expireArtifacts(ctx, expiry); err != nil {
+	if err := store.PruneOutbox(ctx, s.db, retentionAt.Add(-outboxRetention)); err != nil {
+		return err
+	}
+	if s.cfg.CAS != nil {
+		if err := s.updateArtifactExpiry(ctx, *retentionAt); err != nil {
 			return err
 		}
 	}
-	// Close the hourly gate only after retention committed and drained, so a
-	// failed sweep or delete is retried on the next sweep.
-	if retention >= 0 {
-		s.retentionHour.Store(retention)
-	}
+	// A failed sweep or delete leaves the gate open for the next sweep.
+	s.retentionHour.Store(retentionAt.Unix() / 3600)
 	return nil
 }
 
@@ -388,7 +404,7 @@ func (c command) sweepCoalesce() error {
 // escalateBlockedWakes cancels queued coordinator wakes no pool can ever serve and
 // escalates their dossiers to L3 instead of leaving them waiting on L2.
 func (c command) escalateBlockedWakes(nodes []domain.Node, pools []domain.PoolSnapshot) error {
-	runs, err := c.tx.Runs(c.ctx, nil)
+	runs, err := c.tx.ActiveRuns(c.ctx)
 	if err != nil {
 		return err
 	}
@@ -595,7 +611,7 @@ func (c command) sweepEnqueue() error {
 	if len(dossiers) == 0 {
 		return nil
 	}
-	runs, err := c.tx.Runs(c.ctx, nil)
+	runs, err := c.tx.ActiveRuns(c.ctx)
 	if err != nil {
 		return err
 	}

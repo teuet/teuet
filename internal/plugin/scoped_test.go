@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -28,7 +29,18 @@ func TestMissingGoTestPackage(t *testing.T) {
 // fakeGo gives the delivery its prepared retry result and lets the base pass.
 const fakeGo = `#!/bin/sh
 if [ "$1" = list ]; then echo m; exit 0; fi
-if [ -f pkg_test.go ]; then cat "$RERUN_OUTPUT"; exit "$RERUN_CODE"; fi
+if [ -f pkg_test.go ]; then
+    selector=
+    for arg do
+        case "$arg" in -run=*) selector=$arg ;; esac
+    done
+    if [ "$selector" != "$RERUN_SELECTOR" ]; then
+        printf 'unexpected retry selector: %s\n' "$selector" >&2
+    fi
+    printf '%s' "$RERUN_OUTPUT"
+    exit "$RERUN_CODE"
+fi
+printf 'ok  \tm\t0.010s\n'
 `
 
 func TestScopedFailureNeedsTheSameTestTwice(t *testing.T) {
@@ -60,18 +72,23 @@ func TestScopedFailureNeedsTheSameTestTwice(t *testing.T) {
 		{"timeout without a test name", timeout, timeout, "1", domain.VerificationFail, true},
 		{"test then timeout without a test name", alice, timeout, "1", domain.VerificationFail, true},
 		{"retry could not complete", alice, bob, "127", domain.VerificationInconclusive, false},
+		{"retry exited cleanly without a package result", alice, "", "0", domain.VerificationInconclusive, false},
 		{"retry did not report a package result", alice, "--- FAIL: TestBob (0.00s)\n", "1", domain.VerificationInconclusive, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rerun := filepath.Join(t.TempDir(), "rerun")
-			if err := os.WriteFile(rerun, []byte(tc.second), 0o600); err != nil {
-				t.Fatal(err)
+			selector := ""
+			if tc.first == alice {
+				selector = "-run=^(TestAlice)$"
 			}
 			env := MergeEnv(nil, map[string]string{
-				"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH"), "RERUN_OUTPUT": rerun, "RERUN_CODE": tc.code,
+				"PATH":         bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"RERUN_OUTPUT": tc.second, "RERUN_CODE": tc.code, "RERUN_SELECTOR": selector,
 			})
-			req := VerifyRequest{Worktree: repo, BaseOID: base, Check: domain.Check{Spec: goTestCommand("m")}}
+			req := VerifyRequest{Worktree: repo, BaseOID: base, Check: domain.Check{Spec: "go test m"}}
 			e, result := (&commandVerifier{}).judgeScoped(t.Context(), req, env, RunCommandResult{ExitCode: 1, Stdout: tc.first})
+			if strings.Contains(e.Rerun.Stderr, "unexpected retry selector:") {
+				t.Fatal(e.Rerun.Stderr)
+			}
 			if result != tc.result || (len(e.Regressions) > 0) != tc.regression ||
 				slices.Contains(e.Unstable, "m") != (tc.result == domain.VerificationPass) {
 				t.Fatalf("result = %v, want %v; evidence %+v", result, tc.result, e)

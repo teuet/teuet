@@ -119,7 +119,7 @@ func TestBatchSuiteVerifierRunChecksOutMainHead(t *testing.T) {
 }
 
 func TestBatchSuiteRetriesOnlyFailedTests(t *testing.T) {
-	for _, scenario := range []string{"load", "repeated", "unnamed", "new-test", "new-package", "distinct", "known", "mixed"} {
+	for _, scenario := range []string{"load", "repeated", "unnamed", "new-test", "new-package", "distinct", "known", "mixed", "whole-red", "whole-flaky", "env-unset", "go-work", "vendor", "first-only", "unrunnable", "no-failing-test"} {
 		t.Run(scenario, func(t *testing.T) {
 			repo, green := initTestRepo(t)
 			if _, err := merge.RunGit(t.Context(), repo, "commit", "--allow-empty", "-m", "batch head"); err != nil {
@@ -139,6 +139,20 @@ func TestBatchSuiteRetriesOnlyFailedTests(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(bin, "go"), []byte(`#!/bin/sh
 commit=$(git rev-parse HEAD)
 echo "$commit $*" >> "$BATCH_CALLS"
+case "$BATCH_SCENARIO" in
+    unrunnable)
+        exit 127 ;;
+    no-failing-test)
+        case "$*" in
+            *-run=*) echo 'FAIL example.invalid/batch [build failed]'; exit 1 ;;
+        esac ;;
+    whole-flaky)
+        if [ "$(wc -l < "$BATCH_CALLS")" -gt 1 ]; then exit 0; fi ;;
+    env-unset)
+        if [ "${GOWORK+x}" ]; then exit 2; fi ;;
+    go-work)
+        if [ "$GOWORK" != off ]; then exit 2; fi ;;
+esac
 if [ "$commit" != "$BATCH_HEAD" ]; then
     case "$BATCH_SCENARIO" in
     new-test)
@@ -163,7 +177,7 @@ if [ "$BATCH_SCENARIO" = unnamed ]; then
 fi
 case "$*" in
     *-run=\^TestAlice\$*)
-        if { [ "$BATCH_SCENARIO" = distinct ] || [ "$BATCH_SCENARIO" = mixed ]; }; then
+        if { [ "$BATCH_SCENARIO" = distinct ] || [ "$BATCH_SCENARIO" = mixed ] || [ "$BATCH_SCENARIO" = first-only ]; }; then
             printf '%s\n' '--- FAIL: TestAlice (0.01s)' 'FAIL example.invalid/batch 0.01s'
             exit 1
         fi
@@ -171,7 +185,7 @@ case "$*" in
         exit 0
         ;;
     *-run=\^TestBob\$*)
-        if [ "$BATCH_SCENARIO" = load ]; then
+        if [ "$BATCH_SCENARIO" = load ] || [ "$BATCH_SCENARIO" = first-only ]; then
             echo 'ok  example.invalid/batch 0.01s'
             exit 0
         fi
@@ -194,6 +208,19 @@ exit 1
 `), 0o700); err != nil {
 				t.Fatal(err)
 			}
+			spec := "go test -race ./..."
+			switch scenario {
+			case "whole-red", "whole-flaky":
+				spec = "go test -short -race ./..."
+			case "env-unset":
+				t.Setenv("GOWORK", "off")
+				spec = "env -u GOWORK " + spec
+			case "go-work":
+				t.Setenv("GOWORK", "")
+				spec = "GOWORK=off " + spec
+			case "vendor":
+				spec = "go test -mod=vendor -race ./..."
+			}
 			var known map[domain.ID][]string
 			switch scenario {
 			case "known":
@@ -202,7 +229,7 @@ exit 1
 				known = map[domain.ID][]string{"full-suite": {"example.invalid/batch TestAlice"}}
 			}
 			brief, err := json.Marshal(verifyBriefPayload{
-				Checks: []domain.Check{{ID: "full-suite", Kind: domain.CheckProbe, Required: true, Spec: "go test -race ./..."}},
+				Checks: []domain.Check{{ID: "full-suite", Kind: domain.CheckProbe, Required: true, Spec: spec}},
 				RepoID: "repo-1", BaseRef: "refs/heads/main", BatchGreenCommit: green, BatchMergeCommits: []string{head}, BatchKnownTests: known,
 			})
 			if err != nil {
@@ -226,7 +253,7 @@ exit 1
 			const alice = " test -count=1 -race -run=^TestAlice$ example.invalid/batch\n"
 			const bob = " test -count=1 -race -run=^TestBob$ example.invalid/batch\n"
 			wantCalls, wantResult, wantReason, wantCulprit := head+full+head+alice+head+bob, domain.VerificationPass, kernel.BatchFlaky, ""
-			if scenario == "repeated" || scenario == "new-test" {
+			if slices.Contains([]string{"repeated", "new-test", "env-unset", "go-work", "vendor"}, scenario) {
 				wantCalls, wantResult, wantReason, wantCulprit = wantCalls+green+bob+green+bob, domain.VerificationFail, "", head
 			}
 			if scenario == "known" {
@@ -244,6 +271,22 @@ exit 1
 				wantCalls += green + newBob + green + newBob
 				wantResult, wantReason, wantCulprit = domain.VerificationFail, "", head
 			}
+			switch scenario {
+			case "whole-red":
+				whole := " test -short -race ./...\n"
+				wantCalls, wantResult, wantReason, wantCulprit = head+whole+head+whole+green+whole+green+whole, domain.VerificationFail, "", head
+			case "whole-flaky":
+				whole := " test -short -race ./...\n"
+				wantCalls = head + whole + head + whole
+			case "first-only":
+				wantCalls, wantResult, wantReason, wantCulprit = wantCalls+green+alice+green+alice, domain.VerificationFail, "", head
+			case "unrunnable":
+				wantCalls, wantResult, wantReason = head+full, domain.VerificationInconclusive, kernel.BatchCannotRun
+			case "no-failing-test":
+				wantResult, wantReason = domain.VerificationInconclusive, kernel.BatchUnconfirmed
+			case "vendor":
+				wantCalls = strings.ReplaceAll(wantCalls, " -race", " -mod=vendor -race")
+			}
 			if string(calls) != wantCalls {
 				t.Errorf("commands ran:\n%s\nwant:\n%s", calls, wantCalls)
 			}
@@ -260,6 +303,12 @@ exit 1
 				t.Fatalf("reported tests = %v, want only the new failure", probe.BatchFailure.Tests)
 			}
 			trials := probe.BatchFailure.Trials
+			if scenario == "unrunnable" {
+				if len(trials) != 0 {
+					t.Fatalf("unrunnable command recorded retries: %+v", trials)
+				}
+				return
+			}
 			if len(trials) == 0 || trials[0].Commit != head || trials[0].Result != wantResult || trials[0].Evidence == "" {
 				t.Fatalf("missing evidence for the %s retry at %s: %+v", wantResult, head, trials)
 			}

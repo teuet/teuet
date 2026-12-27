@@ -34,6 +34,7 @@ type service struct {
 	// retentionHour is the last UTC hour whose sweep ran retention: outbox pruning
 	// and CAS expiry are idempotent and day-scale, so once an hour bounds their scans.
 	retentionHour atomic.Int64
+	retentionMu   sync.Mutex
 	// proposerCheck is when the sweep last looked for proposer triggers (UnixNano). Collecting
 	// signals reads the whole audit log inside the sweep's write transaction, and signal
 	// clusters build over hours, so serve runs it at most once per cfg.ProposerCheckInterval.

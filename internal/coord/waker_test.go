@@ -1419,3 +1419,37 @@ func TestNoteTriggerCoalescesUpstreamChangesPerUpstream(t *testing.T) {
 		}
 	}
 }
+
+type wakeHistoryReadTx struct {
+	store.Tx
+	rows int
+}
+
+func (tx *wakeHistoryReadTx) Outbox(ctx context.Context, after int64, limit int) ([]domain.OutboxRow, error) {
+	rows, err := tx.Tx.Outbox(ctx, after, limit)
+	tx.rows += len(rows)
+	return rows, err
+}
+
+func TestWakeCursorIgnoresUnrelatedHistory(t *testing.T) {
+	h := newHarness(t)
+	h.do(func(tx *ledgerTx) error {
+		for history := 64; history <= 128; history *= 2 {
+			for range 64 {
+				ev := waker{ids: h.ids}.event(epoch, domain.EventDossierTouched, domain.EntityDossier, "unrelated")
+				if err := tx.AppendEvent(h.ctx(), ev); err != nil {
+					return err
+				}
+			}
+			counted := &wakeHistoryReadTx{Tx: tx}
+			from, through, err := wakeCursorRange(h.ctx(), counted)("missing-shard")
+			if err != nil {
+				return err
+			}
+			if from != 0 || through == 0 || counted.rows != 0 {
+				t.Errorf("history %d: from %d, through %d, read %d unrelated rows", history, from, through, counted.rows)
+			}
+		}
+		return nil
+	})
+}

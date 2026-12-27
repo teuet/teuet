@@ -132,6 +132,17 @@ func (tx *testTx) Steers(_ context.Context, dossier domain.ID) ([]domain.Steer, 
 	return slices.DeleteFunc(slices.Clone(tx.steers), func(s domain.Steer) bool { return s.DossierID != dossier }), nil
 }
 
+func (tx *testTx) LatestWakeCursor(ctx context.Context, shard string) (int64, error) {
+	for i, event := range slices.Backward(tx.events) {
+		if event.Kind == domain.EventL2Woken {
+			if run, err := tx.Run(ctx, event.EntityID); err == nil && run.ShardKey == shard {
+				return int64(i + 1), nil
+			}
+		}
+	}
+	return 0, nil
+}
+
 func (tx *testTx) LatestOutboxCursor(context.Context) (int64, error) {
 	return int64(len(tx.events)), nil
 }

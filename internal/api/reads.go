@@ -65,6 +65,9 @@ func (rt router) reads() {
 		}
 		return view, nil
 	})
+	query(rt, "GET /api/v1/views/dossiers/{id}/status", viewerReads, func(r *http.Request, auth domain.AuthenticatedPrincipal) (*domain.StatusLine, error) {
+		return svc.DossierStatus(r.Context(), member(auth), domain.ID(r.PathValue("id")))
+	})
 	query(rt, "GET /api/v1/views/attention", viewerReads, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.AttentionView, error) {
 		return svc.AttentionView(r.Context(), auth.Principal, auth.Owner)
 	})

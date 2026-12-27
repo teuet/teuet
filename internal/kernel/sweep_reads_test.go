@@ -21,17 +21,19 @@ type sweepReadCounts struct{ dossiers, runs int }
 type countedSweepStore struct {
 	store.Store
 	full sweepReadCounts
+	rows int
 }
 
 func (s *countedSweepStore) Update(ctx context.Context, fn func(store.Tx) error) error {
 	return s.Store.Update(ctx, func(tx store.Tx) error {
-		return fn(countedSweepTx{Tx: tx, full: &s.full})
+		return fn(countedSweepTx{Tx: tx, full: &s.full, rows: &s.rows})
 	})
 }
 
 type countedSweepTx struct {
 	store.Tx
 	full *sweepReadCounts
+	rows *int
 }
 
 func (tx countedSweepTx) Dossiers(ctx context.Context) ([]domain.Dossier, error) {
@@ -44,6 +46,43 @@ func (tx countedSweepTx) Runs(ctx context.Context, dossier *domain.ID) ([]domain
 		tx.full.runs++
 	}
 	return tx.Tx.Runs(ctx, dossier)
+}
+
+func (tx countedSweepTx) Audit(ctx context.Context, filter store.AuditFilter) ([]domain.AuditRow, error) {
+	rows, err := tx.Tx.Audit(ctx, filter)
+	*tx.rows += len(rows)
+	return rows, err
+}
+
+func TestSweepAuditReadsStayFlatWithClosedItemHistory(t *testing.T) {
+	run := func(history int) int {
+		ctx := t.Context()
+		db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
+		defer db.Close()
+		counted := &countedSweepStore{Store: db}
+		f := &fixture{t: t, clock: &manualClock{at: time.Date(2030, 1, 15, 12, 0, 0, 0, time.UTC)}, ids: &sequentialIDs{}}
+		f.svc = New(counted, f.clock, f.ids, Config{}, nil, nil)
+		o := unwrap(f.svc.CreateObjective(ctx, owner, "Objective", 2))(t)
+		f.kr = unwrap(f.svc.CreateKeyResult(ctx, owner, o.ID, "Result"))(t)
+		closed := f.create()
+		f.steer(closed, domain.SteerCancel, domain.SteerPayload{})
+		f.create()
+		check(t, db.Update(ctx, func(tx store.Tx) error {
+			for range history {
+				ev := processorEvent(f.ids, domain.EventAttemptRecorded, domain.EntityDossier,
+					closed.ID, &closed.ID, f.clock.at.Add(-60*24*time.Hour))
+				if err := tx.AppendEvent(ctx, ev); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		f.svc.(*service).retentionHour.Store(f.clock.at.Unix() / 3600)
+		counted.rows = 0
+		check(t, f.svc.Sweep(ctx))
+		return counted.rows
+	}
+	equal(t, "audit rows inside sweep with doubled closed history", run(128), run(64))
 }
 
 func TestSweepReadsLedgerOnce(t *testing.T) {
@@ -148,7 +187,7 @@ func testSweepReads(t *testing.T, db store.Store, wakes int) {
 
 	counted.full = sweepReadCounts{}
 	check(t, f.svc.Sweep(ctx))
-	equal(t, "full ledger reads", counted.full, sweepReadCounts{dossiers: 1, runs: 1})
+	equal(t, "full ledger reads", counted.full, sweepReadCounts{dossiers: 1})
 	check(t, db.View(ctx, func(r store.Reader) error {
 		triggers, err := r.WakeTriggers(ctx, "", false)
 		if err != nil {
@@ -170,7 +209,7 @@ func TestSweepBudgetSeesRunSettlement(t *testing.T) {
 	d.Budget.TokensCap = ptr(int64(10))
 	ctx := t.Context()
 	now := f.clock.at
-	tx := &sweepTx{Tx: &f.db.tx}
+	tx := &sweepTx{Tx: &f.db.tx, runs: sweepRows[domain.Run]{dirty: make(map[domain.ID]struct{})}}
 	run := domain.Run{ID: f.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, QueuedAt: now}
 	queued := processorEvent(f.ids, domain.EventRunQueued, domain.EntityRun, run.ID, &d.ID, now)
 	check(t, tx.InsertRun(ctx, run, queued))
@@ -183,4 +222,37 @@ func TestSweepBudgetSeesRunSettlement(t *testing.T) {
 
 	after := unwrap(tx.EnqueueBudget(ctx, d, now))(t)
 	equal(t, "cap after settlement", after.CapReached(d.Budget), "dossier token cap reached")
+}
+
+type writingSweepStore struct {
+	store.Store
+	reads int
+}
+
+func (s *writingSweepStore) View(ctx context.Context, fn func(store.Reader) error) error {
+	s.reads++
+	if s.reads > 4 {
+		return fmt.Errorf("sweep repeatedly restarted its read")
+	}
+	if err := s.Store.View(ctx, fn); err != nil {
+		return err
+	}
+	return s.Store.Update(ctx, func(tx store.Tx) error {
+		return tx.AppendEvent(ctx, domain.AuditRow{
+			EventID: domain.ID(fmt.Sprintf("intervening-%d", s.reads)),
+			Kind:    domain.EventOKRPrioritySet, EntityKind: domain.EntityObjective, EntityID: "example",
+			Actor: l0, At: time.Date(2030, 1, 15, 12, 0, 0, 0, time.UTC),
+		})
+	})
+}
+
+func TestSweepCompletesWithAnEventAfterEveryRead(t *testing.T) {
+	ctx := t.Context()
+	db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
+	t.Cleanup(func() { check(t, db.Close()) })
+	writing := &writingSweepStore{Store: db}
+	clock := &manualClock{at: time.Date(2030, 1, 15, 12, 0, 0, 0, time.UTC)}
+	svc := New(writing, clock, &sequentialIDs{}, Config{}, nil, nil)
+	check(t, svc.Sweep(ctx))
+	equal(t, "snapshot and retention reads", writing.reads, 2)
 }

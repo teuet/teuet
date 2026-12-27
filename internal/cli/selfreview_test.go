@@ -328,6 +328,10 @@ func (m *m2KernelStub) RollbackGenome(_ context.Context, actor domain.Principal,
 	}, nil
 }
 
+func (m *m2KernelStub) DossierStatus(context.Context, domain.ID, domain.ID) (*domain.StatusLine, error) {
+	return nil, nil
+}
+
 func (m *m2KernelStub) Now(context.Context, domain.ID) (domain.NowView, error) { return m.nowView, nil }
 func (m *m2KernelStub) GoalsView(context.Context) (domain.GoalsView, error) {
 	return m.goalsView, nil

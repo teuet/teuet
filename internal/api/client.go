@@ -126,6 +126,10 @@ func (c *Client) DossierView(ctx context.Context, id domain.ID) (domain.DossierV
 	return getVersionedView[domain.DossierView](ctx, c, idPath("/api/v1/views/dossiers/", id, ""), nil)
 }
 
+func (c *Client) DossierStatus(ctx context.Context, id domain.ID) (*domain.StatusLine, error) {
+	return get[*domain.StatusLine](ctx, c, idPath("/api/v1/views/dossiers/", id, "/status"), nil)
+}
+
 func (c *Client) TeamView(ctx context.Context, filter kernel.TeamFilter) (domain.TeamView, error) {
 	q := windowQuery(filter.Window)
 	setQueryID(q, "member_id", filter.MemberID)

@@ -207,8 +207,13 @@ type Node struct {
 	LostAt       *time.Time   `json:"lost_at,omitempty"`
 }
 
+// Keep role-specific reasons in the capacity string understood by older servers.
+const (
+	ReviewCapacitySeparator = " · reviews: "
+	CheckCapacitySeparator  = " · checks: "
+)
+
 // NodeCapacity reports room beyond the runs the process already counts.
-// Verifiers is also bounded by the node's CPU set.
 type NodeCapacity struct {
 	Active             int    `json:"active"`
 	More               int    `json:"more"`

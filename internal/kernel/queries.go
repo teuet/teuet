@@ -176,7 +176,11 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 	}
 	view, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.DossierView, error) {
 		asOf := utc(s.clock.Now())
-		d, err := r.Dossier(ctx, id)
+		resolved, err := dossierReference(ctx, r, id)
+		if err != nil {
+			return domain.DossierView{}, err
+		}
+		d, err := r.Dossier(ctx, resolved)
 		if err != nil {
 			return domain.DossierView{}, err
 		}
@@ -206,7 +210,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			return domain.DossierView{}, err
 		}
 		asks = append([]domain.Ask{}, asks...)
-		if err := routeAsks(ctx, r, asks, asOf); err != nil {
+		if err := routeAskDelivery(ctx, r, asks, asOf, true); err != nil {
 			return domain.DossierView{}, err
 		}
 		if err := attachWorkSummaries(ctx, r, asks); err != nil {
@@ -361,11 +365,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 				decisions = append(decisions, domain.EffectDecision{OpID: domain.Hash(row.EntityID), EventID: row.EventID, At: row.At, Decision: *row.Detail.Decision})
 			}
 		}
-		allRuns, err := r.Runs(ctx, nil)
-		if err != nil {
-			return domain.DossierView{}, err
-		}
-		holds, err := s.runHolds(ctx, r, group, allRuns, nil, asOf)
+		holds, err := s.runHolds(ctx, r, []domain.Dossier{d}, runs, nil, asOf)
 		if err != nil {
 			return domain.DossierView{}, err
 		}
@@ -407,7 +407,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 				return domain.DossierView{}, err
 			}
 		}
-		usage, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventHostedTokenUsage}})
+		usage, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventHostedTokenUsage}, TokenItem: d.ID})
 		if err != nil {
 			return domain.DossierView{}, err
 		}

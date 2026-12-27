@@ -181,12 +181,12 @@ func TestReviewWaitShowsWhatHoldsTheCheck(t *testing.T) {
 			}
 		}
 	}
-	beat := func(places int, memoryLimited bool) {
+	beat := func(places int, memoryLimited bool, reason string) {
 		t.Helper()
 		unwrap(svc.Heartbeat(ctx, node, HeartbeatRequest{NodeID: node.ID,
-			Capacity: &domain.NodeCapacity{More: 2, Verifiers: places, CheckMemoryLimited: memoryLimited}}))(t)
+			Capacity: &domain.NodeCapacity{More: 2, Verifiers: places, CheckMemoryLimited: memoryLimited, Reason: reason}}))(t)
 	}
-	beat(0, true)
+	beat(0, true, "memory")
 	check(t, svc.Sweep(ctx))
 	t.Run("memory", func(t *testing.T) {
 		show(t, "waiting for verification on "+string(node.ID), domain.WaitMemory)
@@ -208,7 +208,18 @@ func TestReviewWaitShowsWhatHoldsTheCheck(t *testing.T) {
 			return nil
 		}))
 	})
-	beat(1, false)
+	for _, tc := range []struct{ reason, cause string }{
+		{"memory (1.5 GiB available)", domain.WaitMemory},
+		{"CPU pressure (58.00% some stalls over one minute)", domain.WaitPressure},
+		{"memory pressure (11.00% full stalls over one minute)", domain.WaitPressure},
+		{"given limit (1 runs at once)", domain.WaitLimit},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			beat(0, tc.cause == domain.WaitMemory, "automatic"+domain.CheckCapacitySeparator+tc.reason)
+			show(t, "waiting for "+tc.reason+" on "+string(node.ID)+" (verification)", tc.cause)
+		})
+	}
+	beat(1, false, "automatic")
 	t.Run("ready", func(t *testing.T) { show(t, domain.ReviewWaitingForChecks, "") })
 	pull := unwrap(svc.PullLease(ctx, node, acceptancePull(node.ID, d, domain.RunVerifier)))(t)
 	equal(t, "check leased", pull.Leased, true)

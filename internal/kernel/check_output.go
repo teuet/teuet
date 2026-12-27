@@ -19,6 +19,7 @@ type checkOutput struct {
 	Result   string `json:"result"`
 	Scoped   *struct {
 		Reason            string
+		WaveringTests     []string `json:"wavering_tests"`
 		SkippedBrokenBase []string `json:"skipped_broken_base"`
 	} `json:"scoped"`
 }
@@ -378,15 +379,20 @@ func testFailures(tests []failedTest) string {
 		return ""
 	}
 	var names []string
-	for _, test := range tests[:min(len(tests), namedTests)] {
+	for _, test := range tests {
 		names = append(names, test.name)
 	}
-	text := strings.Join(names, ", ")
-	if len(tests) > namedTests {
-		text += fmt.Sprintf(" (+%d)", len(tests)-namedTests)
-	}
+	text := summarizeTestNames(names)
 	if detail := firstLines(tests[0].lines); detail != "" {
 		text += ": " + detail
+	}
+	return text
+}
+
+func summarizeTestNames(names []string) string {
+	text := strings.Join(names[:min(len(names), namedTests)], ", ")
+	if len(names) > namedTests {
+		text += fmt.Sprintf(" (+%d)", len(names)-namedTests)
 	}
 	return text
 }

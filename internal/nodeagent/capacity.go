@@ -16,9 +16,11 @@ const (
 	// The minute average smooths bursts. Leave room above ordinary busy hosts
 	// (15–20%) and pause before the sustained contention seen at 58%.
 	maxSomeCPUPressure = 40.0
-	// MaxAutomaticRuns bounds automatic model runs against a runaway; high enough
+	// MaxAutomaticRuns bounds automatic admission against a runaway; high enough
 	// that pools, memory, or the queue govern in normal use.
 	MaxAutomaticRuns = 32
+	// Limit automatic starts when the host cannot guide admission.
+	unmeasuredRuns = 2
 )
 
 // Machine is a snapshot of host CPU and memory resources available to this process.
@@ -70,9 +72,12 @@ const (
 
 // RunCapacityInput carries the live state needed to decide whether one more run may start.
 type RunCapacityInput struct {
-	Configured int // concurrency from node.json; 0 means automatic
-	Active     int // model runs that have been granted and have not ended
-	// Starting counts model runs that have not answered when process memory cannot be measured.
+	Configured int  // group limit from node.json; 0 means automatic
+	Active     int  // occupied places in the group being admitted
+	Shared     int  // other model runs that share its automatic ceiling
+	CPUCeiling int  // ceiling under CPU pressure; zero ignores CPU pressure
+	Verifier   bool // allows an idle check without process measurements
+	// Starting charges unsettled model runs and occupied check places without process measurements.
 	Starting          int
 	ExpectedMemory    uint64  // estimate for the next run; zero uses MemoryPerRun
 	UnallocatedMemory uint64  // outstanding reservations beyond measured use
@@ -108,14 +113,24 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 		return RunCapacity{Limit: LimitConfigured, Reason: "hosts L3 only (0 runs at once)"}
 	}
 	ceiling, mode := MaxAutomaticRuns, "automatic"
+	active, limit := in.Active+in.Shared, LimitConfigured
 	if in.Configured > 0 {
-		ceiling, mode = in.Configured, "given limit"
+		active, ceiling, mode = in.Active, in.Configured, "given limit"
+	} else if m.MemoryTotal == 0 || m.cpuSome60 == nil {
+		ceiling, mode = unmeasuredRuns, "safe default (CPU pressure unavailable)"
+		if m.MemoryTotal == 0 {
+			mode = "safe default (host memory unavailable)"
+		}
+	}
+	if m.cpuStalled() && in.CPUCeiling > 0 && in.CPUCeiling-in.Active < ceiling-active {
+		active, ceiling, limit = in.Active, in.CPUCeiling, LimitCPU
+		mode = fmt.Sprintf("CPU pressure (%.2f%% some stalls over one minute)", *m.cpuSome60)
 	}
 	if stalled {
 		ceiling = 1
 		mode = fmt.Sprintf("memory pressure (%.2f%% full stalls over one minute)", *m.memoryFull60)
 	}
-	room := ceiling - in.Active
+	room := ceiling - active
 	firstRunOnly := false
 	if m.MemoryTotal > 0 {
 		expected := in.ExpectedMemory
@@ -128,9 +143,9 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 		}
 		spare := float64(m.MemoryAvailable) - reserve - float64(in.UnallocatedMemory) - float64(in.Starting)*float64(MemoryPerRun)
 		memoryRoom := int(min(float64(ceiling), max(0, spare)/float64(expected)))
-		if in.Active == 0 && (in.ExpectedMemory == 0 || in.AllowFirstRun) {
+		if in.Active == 0 && in.AllowFirstRun {
 			switch {
-			case m.MemoryAvailable < 2*MemoryPerRun:
+			case m.MemoryAvailable < 2*MemoryPerRun && !(in.Verifier && in.ExpectedMemory == 0):
 				memoryRoom = 0
 			case memoryRoom < 1:
 				memoryRoom = 1
@@ -140,8 +155,8 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 		room = min(room, memoryRoom)
 	}
 	switch {
-	case in.Active >= ceiling:
-		return RunCapacity{Limit: LimitConfigured, Reason: fmt.Sprintf("given limit (%d runs at once)", ceiling)}
+	case active >= ceiling:
+		return RunCapacity{Limit: limit, Reason: fmt.Sprintf("%s (%d runs at once)", mode, ceiling)}
 	case in.PoolUnavailable:
 		return RunCapacity{Limit: LimitPool, Reason: "pool (at reserve or unavailable; 0 more runs at once)"}
 	case room < 1:
@@ -158,10 +173,10 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 	case firstRunOnly && !stalled:
 		return RunCapacity{Allowed: true, More: room, Reason: fmt.Sprintf("memory (up to 1 run at once; %.1f GiB available)", float64(m.MemoryAvailable)/float64(MemoryPerRun))}
 	}
-	if in.Active+room < ceiling {
+	if active+room < ceiling {
 		mode = "memory"
 	}
-	reason := fmt.Sprintf("%s (up to %d runs at once)", mode, in.Active+room)
+	reason := fmt.Sprintf("%s (up to %d runs at once)", mode, active+room)
 	if why := in.Machine.MemoryUnavailable; why != "" {
 		reason += ", memory unavailable: " + why
 	}

@@ -189,7 +189,7 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	if command := evidence.decidingCommand(); command != nil {
 		result.Execution = command.execution
 		if result.Result == domain.VerificationFail && req.Fresh && req.DossierID == "" {
-			result.FailedTests = goTestFailures(RunCommandResult{
+			result.FailedTests = GoTestFailures(RunCommandResult{
 				ExitCode: command.ExitCode, Stdout: command.Stdout, Stderr: command.Stderr,
 			})
 			if len(result.FailedTests) == 1 {

@@ -116,6 +116,7 @@ const (
 	BatchKnown       = "known failure"
 	BatchCombined    = "the combined head failed again"
 	BatchCannotRun   = "the check could not run"
+	BatchUnconfirmed = "the retry or history search did not confirm the failure"
 	BatchParentRed   = "the check also fails on the preceding commit"
 )
 
@@ -872,6 +873,7 @@ type Commands interface {
 type Queries interface {
 	// Now, NowAll and BoardView carry the status as it stands for member (SPEC §14.1).
 	Now(ctx context.Context, member domain.ID) (domain.NowView, error)
+	DossierStatus(ctx context.Context, member, id domain.ID) (*domain.StatusLine, error)
 	NowAll(ctx context.Context, member domain.ID) (domain.NowView, error)
 	Dossier(context.Context, domain.ID) (domain.Dossier, error)
 	DossierView(context.Context, domain.ID) (domain.DossierView, error)

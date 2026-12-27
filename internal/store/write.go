@@ -192,7 +192,13 @@ func (t *ledgerTx) appendPair(ctx context.Context, e domain.AuditRow) (bool, err
 	if !inserted {
 		return false, nil
 	}
-	if _, err := t.tx.ExecContext(ctx, insertSQL("outbox", "event_id", 1), e.EventID); err != nil {
+	if e.Kind == domain.EventL2Woken {
+		_, err = t.tx.ExecContext(ctx, `INSERT INTO outbox (event_id, wake_shard)
+			VALUES (?, (SELECT shard_key FROM runs WHERE id = ?))`, e.EventID, e.EntityID)
+	} else {
+		_, err = t.tx.ExecContext(ctx, insertSQL("outbox", "event_id", 1), e.EventID)
+	}
+	if err != nil {
 		return false, fmt.Errorf("insert outbox event %q: %w", e.EventID, err)
 	}
 	t.appended = true
@@ -210,14 +216,13 @@ func (t *ledgerTx) AppendEvent(ctx context.Context, e domain.AuditRow) error {
 	return t.poison(err)
 }
 
-func (t *ledgerTx) PruneOutbox(ctx context.Context, horizon time.Time) error {
+func (t *ledgerTx) PruneOutboxBefore(ctx context.Context, cursor int64) error {
 	if t.failed != nil {
 		return t.failed
 	}
-	// Event times need not grow with the cursor after a clock correction, so only the
-	// prefix before the first recent event goes and retained rows stay contiguous.
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM outbox WHERE cursor < (SELECT min(cursor) FROM outbox
-		JOIN audit_events USING (event_id) WHERE at >= ?)`, horizon.UnixMicro())
+	// If another prune removed this cursor, it also removed its whole prefix.
+	_, err := t.tx.ExecContext(ctx, `DELETE FROM outbox WHERE cursor < ?
+		AND EXISTS (SELECT 1 FROM outbox WHERE cursor = ?)`, cursor, cursor)
 	return t.poison(err)
 }
 

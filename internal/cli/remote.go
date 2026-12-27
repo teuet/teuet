@@ -139,6 +139,7 @@ func (t clientTarget) check(home string) error {
 // operatorLedger is the portion of the kernel boundary also available to a remote operator.
 type operatorLedger interface {
 	Now(ctx context.Context, member domain.ID) (domain.NowView, error)
+	DossierStatus(ctx context.Context, member, id domain.ID) (*domain.StatusLine, error)
 	NowAll(ctx context.Context, member domain.ID) (domain.NowView, error)
 	Dossier(context.Context, domain.ID) (domain.Dossier, error)
 	DossierView(context.Context, domain.ID) (domain.DossierView, error)
@@ -214,6 +215,7 @@ type commandClient interface {
 	deadmanAPI
 	Me(ctx context.Context) (api.AuthMeResponse, error)
 	Now(ctx context.Context) (domain.NowView, error)
+	DossierStatus(ctx context.Context, id domain.ID) (*domain.StatusLine, error)
 	NowAll(ctx context.Context) (domain.NowView, error)
 	RetireNode(context.Context, kernel.RetireNodeRequest) error
 	DossierView(ctx context.Context, id domain.ID) (domain.DossierView, error)
@@ -301,6 +303,10 @@ var _ operatorLedger = remoteLedger{}
 // The server knows from the credential whose status it is.
 func (r remoteLedger) Now(ctx context.Context, _ domain.ID) (domain.NowView, error) {
 	return r.commandClient.Now(ctx)
+}
+
+func (r remoteLedger) DossierStatus(ctx context.Context, _, id domain.ID) (*domain.StatusLine, error) {
+	return r.commandClient.DossierStatus(ctx, id)
 }
 
 func (r remoteLedger) NowAll(ctx context.Context, _ domain.ID) (domain.NowView, error) {

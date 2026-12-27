@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -59,6 +60,73 @@ func (r *router) Aggregate(ctx context.Context, rd store.Reader, now time.Time) 
 		return nil, err
 	}
 	return buildGroups(asks, alerts, findings, rows, alertAddressees, now.UTC()), nil
+}
+
+// ItemStatusGroups projects inbox entries that can decorate an item line. Group
+// evidence belongs to the inbox view and is not part of that line.
+func ItemStatusGroups(ctx context.Context, rd store.Reader, id domain.ID, itemAsks []domain.Ask, now time.Time) ([]domain.InboxGroup, error) {
+	alerts, err := rd.DossierAlerts(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	findings, err := rd.AuditFindings(ctx, &id)
+	if err != nil {
+		return nil, err
+	}
+	findings = slices.DeleteFunc(findings, func(f domain.AuditFinding) bool { return !f.ForSupervisor() })
+	asks := slices.DeleteFunc(slices.Clone(itemAsks), func(a domain.Ask) bool { return a.State != domain.AskOpen })
+	roots := make(map[string]bool)
+	routed := make(map[domain.ID]domain.Ask)
+	for _, a := range asks {
+		roots[a.RootCauseKey], routed[a.ID] = true, a
+	}
+	for _, a := range alerts {
+		roots[a.RootCauseKey] = true
+	}
+	for _, f := range findings {
+		roots[findingRootCauseKey(f)] = true
+	}
+	delete(roots, "")
+	if len(roots) > 0 {
+		keys := slices.Sorted(maps.Keys(roots))
+		var signIns []string
+		for _, root := range keys {
+			if pool, ok := strings.CutPrefix(root, string(domain.AlertCredentialInvalid)+":"); ok {
+				signIns = append(signIns, domain.SignInNoticeTopic+":"+pool+":")
+			}
+		}
+		otherAsks, otherAlerts, otherFindings, err := rd.InboxPeers(ctx, keys, signIns)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range otherAsks {
+			if _, ok := routed[a.ID]; !ok {
+				asks = append(asks, a)
+			}
+		}
+		alerts = mergeInboxRows(alerts, otherAlerts, func(a domain.Alert) domain.ID { return a.ID })
+		findings = mergeInboxRows(findings, otherFindings, func(f domain.AuditFinding) domain.ID { return f.ID })
+	}
+	recipients, err := sharedAlertAddressees(ctx, rd, alerts)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(buildGroups(asks, alerts, findings, nil, recipients, now.UTC()), func(g domain.InboxGroup) bool {
+		return !slices.Contains(g.DossierIDs, id)
+	}), nil
+}
+
+func mergeInboxRows[T any](item, peers []T, id func(T) domain.ID) []T {
+	seen := make(map[domain.ID]bool, len(item))
+	for _, row := range item {
+		seen[id(row)] = true
+	}
+	for _, row := range peers {
+		if !seen[id(row)] {
+			item = append(item, row)
+		}
+	}
+	return item
 }
 
 // sharedAlertAddressees resolves the affected item owners for shared base_broken alerts stored

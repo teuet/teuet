@@ -20,16 +20,38 @@ func supervisorQuestion(a domain.Ask) bool {
 
 // routeAsks projects delivery without changing the owner, deadlines or answer permissions.
 func routeAsks(ctx context.Context, r store.Reader, asks []domain.Ask, at time.Time) error {
+	return routeAskDelivery(ctx, r, asks, at, false)
+}
+
+func routeAskDelivery(ctx context.Context, r store.Reader, asks []domain.Ask, at time.Time, scoped bool) error {
 	if !slices.ContainsFunc(asks, supervisorQuestion) {
 		return nil
 	}
-	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskRoutedToOwner}})
-	if err != nil {
-		return err
+	routed := make(map[domain.ID]string)
+	filter := store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskRoutedToOwner}}
+	load := func() error {
+		rows, err := r.Audit(ctx, filter)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			routed[row.EntityID] = row.Detail.ReasonCode
+		}
+		return nil
 	}
-	routed := make(map[domain.ID]string, len(rows))
-	for _, row := range rows {
-		routed[row.EntityID] = row.Detail.ReasonCode
+	if !scoped {
+		if err := load(); err != nil {
+			return err
+		}
+	} else {
+		for _, a := range asks {
+			if a.State == domain.AskOpen {
+				filter.EntityID = &a.ID
+				if err := load(); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	tokens, err := r.Tokens(ctx, nil)
 	if err != nil {
@@ -57,17 +79,7 @@ func routeAsks(ctx context.Context, r store.Reader, asks []domain.Ask, at time.T
 			active[tok.Owner] = true
 		}
 	}
-	all, err := r.Asks(ctx, nil)
-	if err != nil {
-		return err
-	}
 	waitingSince := make(map[domain.ID]time.Time)
-	for _, a := range all {
-		if a.State == domain.AskOpen && (a.Tier == domain.InboxP0 || a.Tier == domain.InboxP1) &&
-			(waitingSince[a.Addressee].IsZero() || a.OpenedAt.Before(waitingSince[a.Addressee])) {
-			waitingSince[a.Addressee] = a.OpenedAt
-		}
-	}
 	for i := range asks {
 		a := &asks[i]
 		if a.State != domain.AskOpen {
@@ -84,7 +96,14 @@ func routeAsks(ctx context.Context, r store.Reader, asks []domain.Ask, at time.T
 		if irreversible {
 			continue
 		}
-		since := waitingSince[a.Addressee]
+		since, ok := waitingSince[a.Addressee]
+		if !ok {
+			since, err = r.OldestPressingAsk(ctx, a.Addressee)
+			if err != nil {
+				return err
+			}
+			waitingSince[a.Addressee] = since
+		}
 		if since.IsZero() {
 			since = a.OpenedAt
 		}

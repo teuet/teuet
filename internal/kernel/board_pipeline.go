@@ -3,6 +3,7 @@ package kernel
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -75,15 +76,11 @@ type noteFacts struct {
 func (n noteFacts) empty() bool { return len(n.hashes) == 0 && n.from == "" && n.by == "" }
 
 func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier, runs []domain.Run) (map[domain.ID]*dossierFacts, error) {
-	byID := make(map[domain.ID]domain.Dossier, len(dossiers))
-	for _, d := range dossiers {
-		byID[d.ID] = d
-	}
-	artifactTypes, err := artifactTypesByHash(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	allLinks, err := r.AllArtifactLinks(ctx)
+	return collectPipelineFacts(ctx, r, dossiers, runs, indexDossiers(dossiers), nil)
+}
+
+func collectPipelineFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier, runs []domain.Run, byID map[domain.ID]domain.Dossier, item *domain.ID) (map[domain.ID]*dossierFacts, error) {
+	allLinks, artifactTypes, err := pipelineArtifacts(ctx, r, byID, item)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +99,7 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 		f.design = noteStep(d, byID, links, artifactTypes, domain.ArtifactDesign, "design")
 		facts[d.ID] = f
 	}
-	probes, err := r.AllProbeResults(ctx)
+	probes, err := pipelineRows(ctx, item, r.AllProbeResults, r.ProbeResults)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +108,7 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 			f.probes = append(f.probes, probe)
 		}
 	}
-	verdicts, err := r.AllVerdicts(ctx)
+	verdicts, err := pipelineRows(ctx, item, r.AllVerdicts, r.Verdicts)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +122,7 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 			f.runs = append(f.runs, run)
 		}
 	}
-	effects, err := r.SideEffects(ctx, nil)
+	effects, err := r.SideEffects(ctx, item)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +135,7 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 		f := facts[d.ID]
 		enrichDesignStep(d, f, links[d.ID], artifactTypes)
 	}
-	findings, err := r.AuditFindings(ctx, nil)
+	findings, err := r.AuditFindings(ctx, item)
 	if err != nil {
 		return nil, err
 	}
@@ -147,13 +144,54 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 			f.findings = append(f.findings, af)
 		}
 	}
-	if err := collectPipelineHistory(ctx, r, dossiers, facts, effects); err != nil {
+	if err := collectPipelineHistory(ctx, r, dossiers, facts, effects, item); err != nil {
 		return nil, err
 	}
 	return facts, nil
 }
 
-func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []domain.Dossier, facts map[domain.ID]*dossierFacts, effects []domain.SideEffect) error {
+func pipelineRows[T any](ctx context.Context, item *domain.ID, all func(context.Context) ([]T, error), one func(context.Context, domain.ID) ([]T, error)) ([]T, error) {
+	if item == nil {
+		return all(ctx)
+	}
+	return one(ctx, *item)
+}
+
+func pipelineArtifacts(ctx context.Context, r store.Reader, dossiers map[domain.ID]domain.Dossier, item *domain.ID) ([]domain.ArtifactLink, map[domain.Hash]domain.ArtifactType, error) {
+	if item == nil {
+		types, err := artifactTypesByHash(ctx, r)
+		if err != nil {
+			return nil, nil, err
+		}
+		links, err := r.AllArtifactLinks(ctx)
+		return links, types, err
+	}
+	types := make(map[domain.Hash]domain.ArtifactType)
+	var links []domain.ArtifactLink
+	for _, d := range dossiers {
+		if d.ID != *item && !slices.Contains([]string{"requirement", "design"}, strings.ToLower(strings.TrimSpace(d.TaskType))) {
+			continue
+		}
+		got, err := r.ArtifactLinks(ctx, d.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		links = append(links, got...)
+		for _, l := range got {
+			if _, ok := types[l.ArtifactSHA256]; ok {
+				continue
+			}
+			a, err := r.Artifact(ctx, l.ArtifactSHA256)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, nil, err
+			}
+			types[l.ArtifactSHA256] = a.Type
+		}
+	}
+	return links, types, nil
+}
+
+func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []domain.Dossier, facts map[domain.ID]*dossierFacts, effects []domain.SideEffect, item *domain.ID) error {
 	reader := pipelineProbeReader{history: make(map[domain.ID][]domain.AuditRow), probes: make(map[domain.ID][]domain.ProbeResult)}
 	needsPublication := false
 	for _, d := range dossiers {
@@ -192,7 +230,7 @@ func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []doma
 			reader.ops[e.OpID] = e
 		}
 	}
-	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: kinds})
+	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: kinds, DossierID: item})
 	if err != nil {
 		return err
 	}
