@@ -113,7 +113,7 @@ func routingWait(ctx context.Context, r store.Reader, d domain.Dossier, runs []d
 	} else if leased(domain.RunReviewer) {
 		// A design review can run before delivery.
 		return wait, nil
-	} else if reviewBlock != "" && (d.Intent.DesignFirst || len(runs) > 0) {
+	} else if reviewBlock != "" && (d.Intent.DesignFirst || slices.ContainsFunc(runs, func(run domain.Run) bool { return ptrID(run.DossierID) == d.ID })) {
 		design, err := dispatch.DesignState(ctx, r, d)
 		if err != nil {
 			return wait, err

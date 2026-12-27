@@ -76,19 +76,16 @@ func (s *service) FoldDossier(ctx context.Context, actor domain.Principal, child
 // should precede the parent's own attempts: earlier retries first. Items without folded
 // children return without reading runs.
 func foldedAttempts(ctx context.Context, r store.Reader, parentID domain.ID) ([]domain.Attempt, []domain.Run, error) {
-	all, err := r.Dossiers(ctx)
+	children, err := r.FoldedDossiers(ctx, parentID)
 	if err != nil {
 		return nil, nil, err
 	}
-	byParent := make(map[domain.ID][]domain.Dossier)
-	for _, d := range all {
-		if d.FoldedInto != nil {
-			byParent[*d.FoldedInto] = append(byParent[*d.FoldedInto], d)
-		}
-	}
-	children := byParent[parentID]
 	for i := 0; i < len(children); i++ {
-		children = append(children, byParent[children[i].ID]...)
+		more, err := r.FoldedDossiers(ctx, children[i].ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		children = append(children, more...)
 	}
 	slices.SortFunc(children, func(a, b domain.Dossier) int { return cmp.Compare(a.Ordinal, b.Ordinal) })
 	var out []domain.Attempt

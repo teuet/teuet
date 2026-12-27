@@ -234,6 +234,38 @@ func (r *ledgerReader) Dossiers(ctx context.Context) ([]domain.Dossier, error) {
 	return readList(ctx, r.tx, scanDossier, withMembers("dossiers", dossierColumns, dependencies, mergeDependencies)+" ORDER BY id")
 }
 
+func (r *ledgerReader) FoldedDossiers(ctx context.Context, parent domain.ID) ([]domain.Dossier, error) {
+	return readList(ctx, r.tx, scanDossier, withMembers("dossiers", dossierColumns, dependencies, mergeDependencies)+
+		" WHERE folded_into = ? ORDER BY id", parent)
+}
+
+func scanID(row scanner) (domain.ID, error) {
+	var id domain.ID
+	err := row.Scan(&id)
+	return id, err
+}
+
+func (r *ledgerReader) DossierHandleID(ctx context.Context, handle domain.ID) (domain.ID, error) {
+	return readOne(ctx, r.tx, scanID, `SELECT COALESCE(
+		(SELECT entity_id FROM former_handles WHERE kind = 'dossier' AND lower(handle) = ? ORDER BY handle LIMIT 1),
+		(SELECT id FROM dossiers WHERE folded_into IS NULL AND lower(handle) = ? ORDER BY id LIMIT 1), '')`, handle, handle)
+}
+
+func (r *ledgerReader) DossierIDSuffix(ctx context.Context, suffix domain.ID) ([]domain.ID, error) {
+	return readList(ctx, r.tx, scanID, `SELECT DISTINCT entity_id FROM audit_events
+		WHERE kind = 'dossier.created' AND entity_kind = 'dossier'
+		AND (entity_id = ? OR (length(entity_id) > 8 AND substr(entity_id, length(entity_id) - 7) = ?))
+		ORDER BY entity_id`, suffix, suffix)
+}
+
+func (r *ledgerReader) DerivedTitlePeers(ctx context.Context, kr domain.ID) ([]domain.DAGNode, error) {
+	return readList(ctx, r.tx, func(row scanner) (domain.DAGNode, error) {
+		n := domain.DAGNode{KRID: kr}
+		err := row.Scan(&n.DossierID, &n.Handle, &n.Goal)
+		return n, err
+	}, "SELECT id, handle, intent_goal FROM dossiers WHERE kr_id = ? AND intent_title = '' AND folded_into IS NULL ORDER BY id", kr)
+}
+
 func (r *ledgerReader) ActiveDossiers(ctx context.Context) ([]domain.Dossier, error) {
 	return readList(ctx, r.tx, scanDossier,
 		withMembers("dossiers", dossierColumns, dependencies, mergeDependencies)+" WHERE state NOT IN ('confirmed', 'cancelled') ORDER BY id")
@@ -368,6 +400,14 @@ func (r *ledgerReader) Asks(ctx context.Context, dossier *domain.ID) ([]domain.A
 		"id IN (SELECT ask_id FROM ask_dossiers WHERE dossier_id = ?)", "id", dossier)
 }
 
+func (r *ledgerReader) OldestPressingAsk(ctx context.Context, owner domain.ID) (time.Time, error) {
+	return readOne(ctx, r.tx, func(row scanner) (time.Time, error) {
+		var at time.Time
+		err := row.Scan(timestampColumn{&at})
+		return at, err
+	}, "SELECT MIN(opened_at) FROM asks WHERE addressee = ? AND state = 'open' AND tier IN ('P0', 'P1')", owner)
+}
+
 const steerColumns = `id, dossier_id, author_id, author_kind, on_behalf_of, source_msg_id, kind, scope,
 	base_rev, applied_rev, overrides_json, payload_json, unsolicited, ask_id, disposition, created_at,
 	live, target_run_id, delivered_at, reply, replied_at`
@@ -478,6 +518,10 @@ func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
 	if len(filter.DossierIDs) > 0 {
 		predicate += " AND dossier_id IN (SELECT trim(value, '\"') FROM json_each(?, '$'))"
 		args = append(args, jsonArray(filter.DossierIDs))
+	}
+	if filter.TokenItem != "" {
+		predicate += " AND json_extract(detail_json, '$.token_increase.item') = ?"
+		args = append(args, filter.TokenItem)
 	}
 	if len(filter.Kinds) > 0 {
 		predicate += " AND kind IN (" + placeholders(len(filter.Kinds)) + ")"

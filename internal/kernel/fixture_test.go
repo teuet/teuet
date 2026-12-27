@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -494,6 +495,46 @@ func (tx *testTx) Dossiers(context.Context) ([]domain.Dossier, error) {
 	return ordered(tx.dossiers), nil
 }
 
+func (tx *testTx) FoldedDossiers(_ context.Context, parent domain.ID) ([]domain.Dossier, error) {
+	return slices.DeleteFunc(ordered(tx.dossiers), func(d domain.Dossier) bool {
+		return d.FoldedInto == nil || *d.FoldedInto != parent
+	}), nil
+}
+
+func (tx *testTx) DossierHandleID(_ context.Context, handle domain.ID) (domain.ID, error) {
+	for _, h := range tx.former {
+		if h.Kind == domain.EntityDossier && strings.EqualFold(h.Handle, string(handle)) {
+			return h.ID, nil
+		}
+	}
+	for _, d := range tx.dossiers {
+		if d.FoldedInto == nil && strings.EqualFold(d.Handle.Handle, string(handle)) {
+			return d.ID, nil
+		}
+	}
+	return "", nil
+}
+
+func (tx *testTx) DossierIDSuffix(_ context.Context, suffix domain.ID) ([]domain.ID, error) {
+	var candidates []domain.ID
+	for _, e := range tx.events {
+		if e.Kind == domain.EventDossierCreated && e.EntityKind == domain.EntityDossier && strings.HasSuffix(string(e.EntityID), string(suffix)) {
+			candidates = append(candidates, e.EntityID)
+		}
+	}
+	return domain.OrderedIDs(candidates), nil
+}
+
+func (tx *testTx) DerivedTitlePeers(_ context.Context, kr domain.ID) ([]domain.DAGNode, error) {
+	var nodes []domain.DAGNode
+	for _, d := range ordered(tx.dossiers) {
+		if d.KRID == kr && d.FoldedInto == nil && d.Intent.Title == "" {
+			nodes = append(nodes, domain.DAGNode{DossierID: d.ID, KRID: kr, Goal: d.Intent.Goal, Handle: d.Handle.Handle})
+		}
+	}
+	return nodes, nil
+}
+
 func (tx *testTx) ActiveDossiers(context.Context) ([]domain.Dossier, error) {
 	rows := ordered(tx.dossiers)
 	return slices.DeleteFunc(rows, func(d domain.Dossier) bool { return domain.TerminalState(d.State) }), nil
@@ -573,6 +614,17 @@ func (tx *testTx) Asks(_ context.Context, dossier *domain.ID) ([]domain.Ask, err
 	}), nil
 }
 
+func (tx *testTx) OldestPressingAsk(_ context.Context, owner domain.ID) (time.Time, error) {
+	var at time.Time
+	for _, a := range tx.asks {
+		if a.Addressee == owner && a.State == domain.AskOpen && (a.Tier == domain.InboxP0 || a.Tier == domain.InboxP1) &&
+			(at.IsZero() || a.OpenedAt.Before(at)) {
+			at = a.OpenedAt
+		}
+	}
+	return at, nil
+}
+
 func (tx *testTx) Steer(_ context.Context, id domain.ID) (domain.Steer, error) {
 	for _, s := range tx.steers {
 		if s.ID == id {
@@ -641,7 +693,8 @@ func (tx *testTx) Audit(_ context.Context, f store.AuditFilter) ([]domain.AuditR
 		tx.teamScanCalls++
 	}
 	return slices.DeleteFunc(slices.Clone(tx.events), func(ev domain.AuditRow) bool {
-		return (f.EntityID != nil && *f.EntityID != ev.EntityID) || (f.DossierID != nil && !sameOptional(f.DossierID, ev.DossierID)) ||
+		return (f.TokenItem != "" && (ev.Detail.TokenIncrease == nil || f.TokenItem != ev.Detail.TokenIncrease.Item)) ||
+			(f.EntityID != nil && *f.EntityID != ev.EntityID) || (f.DossierID != nil && !sameOptional(f.DossierID, ev.DossierID)) ||
 			(len(f.DossierIDs) > 0 && (ev.DossierID == nil || !slices.Contains(f.DossierIDs, *ev.DossierID))) ||
 			(len(f.Kinds) != 0 && !slices.Contains(f.Kinds, ev.Kind)) ||
 			(f.AfterRev != nil && (ev.DossierRev == nil || *ev.DossierRev <= *f.AfterRev)) ||
@@ -1146,6 +1199,12 @@ func (tx *testTx) AuditFindings(_ context.Context, dossierID *domain.ID) ([]doma
 		}
 	}
 	return out, nil
+}
+
+func (tx *testTx) DossierAlerts(_ context.Context, id domain.ID) ([]domain.Alert, error) {
+	return slices.DeleteFunc(ordered(tx.alerts), func(a domain.Alert) bool {
+		return a.State != domain.AlertOpen || !slices.Contains(a.DossierIDs, id)
+	}), nil
 }
 
 func (tx *testTx) NextOrdinal(_ context.Context, kind domain.EntityKind, parent domain.ID) (int, error) {

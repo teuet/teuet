@@ -298,6 +298,40 @@ func (r *ledgerReader) Alerts(ctx context.Context, state *domain.AlertState) ([]
 	return readFilteredList(ctx, r.tx, scanAlert, withMembers("alerts", alertColumns, alertMembers), "state = ?", "id", state)
 }
 
+func (r *ledgerReader) DossierAlerts(ctx context.Context, id domain.ID) ([]domain.Alert, error) {
+	return readList(ctx, r.tx, scanAlert, withMembers("alerts", alertColumns, alertMembers)+
+		" WHERE state = 'open' AND id IN (SELECT alert_id FROM alert_dossiers WHERE dossier_id = ?) ORDER BY id", id)
+}
+
+// InboxPeers reads live inputs that can affect the groups of the supplied roots.
+func (r *ledgerReader) InboxPeers(ctx context.Context, roots, signIns []string) ([]domain.Ask, []domain.Alert, []domain.AuditFinding, error) {
+	value := "value"
+	if r.tx.postgres {
+		value = "json_extract(value, '$')"
+	}
+	const values = " FROM json_each(?, '$')"
+	rootSet := " IN (SELECT " + value + values + ")"
+	keys := jsonArray(roots)
+	asks, err := readList(ctx, r.tx, scanAsk, withMembers("asks", askColumns, askMembers)+
+		" WHERE state = 'open' AND root_cause_key"+rootSet+" ORDER BY id", keys)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	alerts, err := readList(ctx, r.tx, scanAlert, withMembers("alerts", alertColumns, alertMembers)+
+		" WHERE state = 'open' AND (root_cause_key"+rootSet+" OR (kind = 'notice' AND EXISTS ("+
+		"SELECT 1"+values+" WHERE substr(root_cause_key, 1, length("+value+")) = "+value+"))) ORDER BY id",
+		keys, jsonArray(signIns))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	// The root expressions match inbox.findingRootCauseKey.
+	findings, err := readList(ctx, r.tx, scanAuditFinding, "SELECT "+auditFindingColumns+" FROM audit_findings"+`
+		WHERE (state = 'open' AND ('audit:' || category || ':' || dossier_id)`+rootSet+`)
+		   OR (state = 'acknowledged' AND decision_by_kind = 'kernel' AND ('closed_findings:' || shard_key)`+rootSet+`)
+		ORDER BY id`, keys, keys)
+	return asks, alerts, findings, err
+}
+
 const digestColumns = "id, kind, addressee, period_key, item_count, delivered, unavailable, sent_at"
 
 func scanDigest(row scanner) (domain.Digest, error) {

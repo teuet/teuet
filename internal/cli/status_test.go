@@ -444,8 +444,8 @@ func (m *multiShowKernel) DossierView(_ context.Context, id domain.ID) (domain.D
 	return domain.DossierView{}, fmt.Errorf("not found: %s", id)
 }
 
-func (m *multiShowKernel) Now(context.Context, domain.ID) (domain.NowView, error) {
-	return domain.NowView{ContractVersion: domain.ReadContractVersion, AsOf: testTime, Status: []domain.StatusLine{}}, nil
+func (m *multiShowKernel) DossierStatus(context.Context, domain.ID, domain.ID) (*domain.StatusLine, error) {
+	return nil, nil
 }
 
 func (m *multiShowKernel) ResolveID(_ context.Context, _ domain.EntityKind, prefix string) (domain.ID, error) {

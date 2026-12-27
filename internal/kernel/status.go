@@ -20,20 +20,23 @@ import (
 
 // workFacts is one ledger snapshot of the work, shared by every view that says where it stands.
 type workFacts struct {
-	asOf     time.Time
-	dossiers []domain.Dossier
-	byID     map[domain.ID]domain.Dossier
-	runs     []domain.Run
-	asks     []domain.Ask // with their routing
-	effects  []domain.SideEffect
-	rows     []domain.AuditRow
-	goals    domain.GoalsView
-	krs      []domain.KeyResult
-	facts    map[domain.ID]*dossierFacts
-	open     map[domain.ID]map[domain.ID]domain.DossierState // dependencies that hold their dependents
-	waits    []domain.DossierWait
-	groups   []domain.InboxGroup
-	members  []domain.TeamMember
+	asOf       time.Time
+	dossiers   []domain.Dossier
+	byID       map[domain.ID]domain.Dossier
+	runs       []domain.Run
+	asks       []domain.Ask // with their routing
+	effects    []domain.SideEffect
+	rows       []domain.AuditRow
+	goals      domain.GoalsView
+	krs        []domain.KeyResult
+	facts      map[domain.ID]*dossierFacts
+	open       map[domain.ID]map[domain.ID]domain.DossierState // dependencies that hold their dependents
+	waits      []domain.DossierWait
+	groups     []domain.InboxGroup
+	members    []domain.TeamMember
+	titles     map[domain.ID]string
+	mergeRuns  []domain.Run
+	mergeItems map[domain.ID]domain.Dossier
 }
 
 // readWaitFacts reads what the waits of all items follow from, without their history.
@@ -66,13 +69,7 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) 
 	if err = routeAsks(ctx, r, w.asks, asOf); err != nil {
 		return w, err
 	}
-	if w.rows, err = r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
-		domain.EventDossierCreated, domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,
-		domain.EventDossierAutoParked, domain.EventDossierSteered, domain.EventDependencyChanged, domain.EventDossierFirstSet,
-		domain.EventIntentRevised, domain.EventDossierReopened, domain.EventL2Decision, domain.EventAttemptRecorded,
-		domain.EventRunCompleted, domain.EventAskOpened,
-		domain.EventHostedTokenUsage,
-	}}); err != nil {
+	if w.rows, err = r.Audit(ctx, store.AuditFilter{Kinds: statusAuditKinds}); err != nil {
 		return w, err
 	}
 	if w.goals, err = loadGoals(ctx, r, w.dossiers, nil, asOf); err != nil {
@@ -81,27 +78,44 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) 
 	if w.facts, err = collectFacts(ctx, r, w.dossiers, w.runs); err != nil {
 		return w, err
 	}
-	holds, err := s.runHolds(ctx, r, w.dossiers, w.runs, w.facts, asOf)
-	if err != nil {
+	w.titles = dagTitles(w.goals.DAG)
+	if err = s.loadStatusWaits(ctx, r, &w); err != nil {
 		return w, err
-	}
-	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.krs, w.effects, holds, w.open)
-	if w.waits, err = overlayRoutingWaits(ctx, r, w.dossiers, w.waits, w.runs, asOf); err != nil {
-		return w, err
-	}
-	if err = markCapabilityWaits(ctx, r, w.waits, w.byID); err != nil {
-		return w, err
-	}
-	for _, wait := range w.waits {
-		if f := w.facts[wait.DossierID]; f != nil && wait.Detail.MergeBusy() {
-			f.mergeWait = &wait
-		}
 	}
 	if w.members, err = r.TeamMembers(ctx); err != nil {
 		return w, err
 	}
 	w.groups, err = s.cfg.Inbox.Aggregate(ctx, routedAsks{r, w.asks}, asOf)
 	return w, err
+}
+
+var statusAuditKinds = []domain.EventKind{
+	domain.EventDossierCreated, domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,
+	domain.EventDossierAutoParked, domain.EventDossierSteered, domain.EventDependencyChanged, domain.EventDossierFirstSet,
+	domain.EventIntentRevised, domain.EventDossierReopened, domain.EventL2Decision, domain.EventAttemptRecorded,
+	domain.EventRunCompleted, domain.EventAskOpened,
+	domain.EventHostedTokenUsage,
+}
+
+func (s *service) loadStatusWaits(ctx context.Context, r store.Reader, w *workFacts) (err error) {
+	asOf := w.asOf
+	holds, err := s.runHolds(ctx, r, w.dossiers, w.runs, w.facts, asOf)
+	if err != nil {
+		return err
+	}
+	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.krs, w.effects, holds, w.open)
+	if w.waits, err = overlayRoutingWaits(ctx, r, w.dossiers, w.waits, w.runs, asOf); err != nil {
+		return err
+	}
+	if err = markCapabilityWaits(ctx, r, w.waits, w.byID); err != nil {
+		return err
+	}
+	for _, wait := range w.waits {
+		if f := w.facts[wait.DossierID]; f != nil && wait.Detail.MergeBusy() {
+			f.mergeWait = &wait
+		}
+	}
+	return nil
 }
 
 // statusLines is the one place that decides what waits for a member and their supervisor, and why
@@ -111,8 +125,11 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) 
 // alerts and findings. Groups come in their order, the longest standing line first. explain
 // completes the reasons of failed checks.
 func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
-	titles := dagTitles(w.goals.DAG)
-	title := func(d domain.Dossier) string { return cmp.Or(titles[d.ID], d.DisplayTitle()) }
+	return projectStatus(w, member, "")
+}
+
+func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
+	title := func(d domain.Dossier) string { return cmp.Or(w.titles[d.ID], d.DisplayTitle()) }
 	waits := make(map[domain.ID]domain.DossierWait, len(w.waits))
 	for _, wait := range w.waits {
 		waits[wait.DossierID] = wait
@@ -154,6 +171,9 @@ func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 	}
 
 	entry := func(ref domain.ID, why, next, text string, since time.Time, dossiers ...domain.ID) *domain.StatusLine {
+		if item != "" && (len(dossiers) != 1 || dossiers[0] != item) {
+			return nil
+		}
 		var line *domain.StatusLine
 		if len(dossiers) == 1 {
 			if line = items[dossiers[0]]; line == nil {
@@ -181,7 +201,7 @@ func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 				if a.NeedsPerson() != needsPerson {
 					continue
 				}
-				if line := entry(a.ID, "ask", "answer", a.Question, a.OpenedAt, a.DossierIDs...); line.Ref == a.ID {
+				if line := entry(a.ID, "ask", "answer", a.Question, a.OpenedAt, a.DossierIDs...); line != nil && line.Ref == a.ID {
 					line.Ask, line.SupervisorSince, line.OwnerReason = &a, a.SupervisorSince, a.OwnerReason
 				}
 			}
@@ -190,6 +210,9 @@ func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 	for _, g := range groups {
 		for _, a := range g.Alerts {
 			if a.Kind == domain.AlertTokenWaste {
+				if item != "" {
+					continue
+				}
 				message := reasonText(a.Message)
 				if a.Answer != nil {
 					message += fmt.Sprintf(" — earlier answer (%s by %s): %q", a.Answer.Option, a.Answer.By, a.Answer.Reason)
@@ -202,21 +225,25 @@ func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 				continue // the item's line carries it as a note
 			}
 			line := entry(a.ID, "alert", "look", cmp.Or(a.Message, string(a.Kind)), a.OpenedAt, a.DossierIDs...)
-			if a.Kind == domain.AlertNotice && len(a.DossierIDs) == 0 {
+			if line != nil && a.Kind == domain.AlertNotice && len(a.DossierIDs) == 0 {
 				line.OwnerReason = "It concerns your machine or session."
 			}
 		}
 		if n := len(g.Findings); n > 0 && g.Findings[0].PassedOn() {
 			since := slices.MinFunc(g.Findings, func(a, b domain.AuditFinding) int { return a.CreatedAt.Compare(b.CreatedAt) }).CreatedAt
 			line := entry(g.Findings[0].ID, "finding", "decide", fmt.Sprintf("Audit findings on closed items that need a decision: %d", n), since, g.DossierIDs...)
-			line.Root = string(g.Addressee) + ":" + g.RootCauseKey
+			if line != nil {
+				line.Root = string(g.Addressee) + ":" + g.RootCauseKey
+			}
 			continue
 		}
 		for _, f := range g.Findings {
 			entry(f.ID, "finding", "acknowledge", cmp.Or(f.RecommendedAction, string(f.Category)), f.CreatedAt, f.DossierID)
 		}
 	}
-	lines = append(lines, krLandedLines(w.krs, w.dossiers)...)
+	if item == "" {
+		lines = append(lines, krLandedLines(w.krs, w.dossiers)...)
+	}
 	lines = slices.DeleteFunc(lines, func(l *domain.StatusLine) bool {
 		if (l.Group != domain.StatusNeedsYou && l.Group != domain.StatusStopped) || l.WaitsForMember(member) {
 			return false
@@ -224,7 +251,11 @@ func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 		l.Group = domain.StatusWaiting // for the other member
 		return l.DossierID == ""
 	})
-	fillMergeQueuePos(lines, w.runs, w.byID)
+	mergeRuns, mergeItems := w.runs, w.byID
+	if w.mergeRuns != nil {
+		mergeRuns, mergeItems = w.mergeRuns, w.mergeItems
+	}
+	fillMergeQueuePos(lines, mergeRuns, mergeItems)
 	slices.SortFunc(lines, func(a, b *domain.StatusLine) int {
 		return cmp.Or(cmp.Compare(slices.Index(domain.StatusGroups, a.Group), slices.Index(domain.StatusGroups, b.Group)),
 			a.Since.Compare(b.Since), cmp.Compare(a.DossierID, b.DossierID), cmp.Compare(a.Ref, b.Ref))
@@ -355,12 +386,16 @@ func queuedRunForStatus(runs []domain.Run, stage domain.PipelineStage) (domain.R
 	return best, best.ID != ""
 }
 
+func queuedMerge(r domain.Run) bool {
+	return r.EndedAt == nil && r.LeaseEpoch == 0 && r.Kind != domain.KindShadow && r.Role == domain.RunMerge && r.DossierID != nil
+}
+
 // fillMergeQueuePos fills MergeQueuePos for waiting merge runs that did not already receive one
 // from the scheduler's wait pass (for example when a node is free or in unit tests).
 func fillMergeQueuePos(lines []*domain.StatusLine, runs []domain.Run, byID map[domain.ID]domain.Dossier) {
 	var queued []domain.Run
 	for _, r := range runs {
-		if r.EndedAt == nil && r.LeaseEpoch == 0 && r.Kind != domain.KindShadow && r.Role == domain.RunMerge && r.DossierID != nil {
+		if queuedMerge(r) {
 			queued = append(queued, r)
 		}
 	}
@@ -624,8 +659,7 @@ func peopleLines(w workFacts) []domain.PersonStatus {
 	for _, n := range w.goals.DAG {
 		nodes[n.DossierID] = n
 	}
-	titles := dagTitles(w.goals.DAG)
-	title := func(d domain.Dossier) string { return cmp.Or(titles[d.ID], d.DisplayTitle()) }
+	title := func(d domain.Dossier) string { return cmp.Or(w.titles[d.ID], d.DisplayTitle()) }
 	type acc struct {
 		running              []domain.PersonItem
 		waitsFor, waitedBy   map[domain.ID]bool

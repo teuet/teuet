@@ -226,6 +226,11 @@ func (r *routes) CloseAsRight(_ context.Context, p domain.Principal, req kernel.
 	return domain.Dossier{ID: req.DossierID, Rev: 3, State: domain.DossierConfirmed}, nil
 }
 
+func (r *routes) DossierStatus(_ context.Context, _, id domain.ID) (*domain.StatusLine, error) {
+	r.record("dossier status", id)
+	return nil, nil
+}
+
 func (r *routes) Now(context.Context, domain.ID) (domain.NowView, error) {
 	r.record("now")
 	return domain.NowView{ContractVersion: 1, AsOf: testTime, Status: []domain.StatusLine{}}, nil
@@ -353,7 +358,7 @@ func TestOperatorRouting(t *testing.T) {
 		{args: "reopen d-1 --close --reason verified --evidence run:r-1", want: []any{"close as right", testActor, kernel.CloseAsRightRequest{DossierID: "d-1", Reason: "verified", Evidence: []string{"run:r-1"}}}},
 		{args: "status", want: []any{"now"}},
 		{args: "status --since 2h", want: []any{"now"}},
-		{args: "show d-1", want: []any{"now"}},
+		{args: "show d-1", want: []any{"dossier status", domain.ID("d-1")}},
 		{args: "events --after 120 --limit 5", want: []any{"events", int64(120), 5}},
 	}
 	for _, test := range tests {
@@ -1418,10 +1423,6 @@ type itemReads struct {
 func (r *itemReads) RecordItemRead(_ context.Context, _ domain.Principal, id domain.ID) error {
 	r.read = append(r.read, id)
 	return nil
-}
-
-func (r *itemReads) Now(context.Context, domain.ID) (domain.NowView, error) {
-	return domain.NowView{}, nil
 }
 
 func TestShowRecordsWhatASupervisorRead(t *testing.T) {

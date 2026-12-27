@@ -70,6 +70,7 @@ type Database interface {
 // AfterRev is exclusive and ThroughRev inclusive. A revision bound selects only revision-bearing rows.
 type AuditFilter struct {
 	Window     domain.TimeRange
+	TokenItem  domain.ID
 	EntityID   *domain.ID
 	DossierID  *domain.ID
 	DossierIDs []domain.ID
@@ -88,6 +89,10 @@ type Reader interface {
 	KeyResult(context.Context, domain.ID) (domain.KeyResult, error)
 	Dossier(context.Context, domain.ID) (domain.Dossier, error)
 	Dossiers(context.Context) ([]domain.Dossier, error)
+	DerivedTitlePeers(context.Context, domain.ID) ([]domain.DAGNode, error)
+	FoldedDossiers(context.Context, domain.ID) ([]domain.Dossier, error)
+	DossierHandleID(context.Context, domain.ID) (domain.ID, error)
+	DossierIDSuffix(context.Context, domain.ID) ([]domain.ID, error)
 	// RecallContext returns capped total and per-term item counts, plus the known page content.
 	RecallContext(context.Context, []string, int) (int, map[string]int, string, error)
 	// Positive limits bound the index postings examined per term and the total candidate dossiers.
@@ -115,6 +120,7 @@ type Reader interface {
 	VerdictByKey(context.Context, domain.ID, string) (domain.Verdict, error)
 	Ask(context.Context, domain.ID) (domain.Ask, error)
 	Asks(context.Context, *domain.ID) ([]domain.Ask, error)
+	OldestPressingAsk(context.Context, domain.ID) (time.Time, error)
 	Steer(context.Context, domain.ID) (domain.Steer, error)
 	Steers(context.Context, domain.ID) ([]domain.Steer, error)
 	// PendingLiveMessages returns a dossier's undelivered live steer notes (`teuet say`,
@@ -155,6 +161,7 @@ type Reader interface {
 	SideEffects(ctx context.Context, dossierID *domain.ID) ([]domain.SideEffect, error)
 	Alert(context.Context, domain.ID) (domain.Alert, error)
 	Alerts(ctx context.Context, state *domain.AlertState) ([]domain.Alert, error)
+	DossierAlerts(context.Context, domain.ID) ([]domain.Alert, error)
 	Digests(ctx context.Context, kind string) ([]domain.Digest, error)
 	WakeTriggers(ctx context.Context, shardKey string, pendingOnly bool) ([]domain.WakeTrigger, error)
 	ShardLock(context.Context, string) (domain.ShardLock, error)
@@ -176,6 +183,7 @@ type Reader interface {
 	// Self-review and evolution reads (SPEC §5, §6).
 	AuditFinding(context.Context, domain.ID) (domain.AuditFinding, error)
 	AuditFindings(ctx context.Context, dossierID *domain.ID) ([]domain.AuditFinding, error)
+	InboxPeers(context.Context, []string, []string) ([]domain.Ask, []domain.Alert, []domain.AuditFinding, error)
 	BlindSample(context.Context, domain.ID) (domain.BlindSample, error)
 	BlindSamples(ctx context.Context, weekKey string) ([]domain.BlindSample, error)
 	EvalCase(context.Context, domain.ID) (domain.EvalCase, error)

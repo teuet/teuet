@@ -219,15 +219,21 @@ func showOperation(p *options, args []string) (parsedOp, error) {
 	parsed, err := p.build(args, validate, func(ctx context.Context, s *operator, _ string) (opResult, error) {
 		showAll := all != nil && *all
 		items := make([]dossierJSON, 0, len(rawIDs))
+		blocks := make([]string, 0, len(rawIDs))
 		for _, rawID := range rawIDs {
-			id, err := resolveID(ctx, s, domain.EntityDossier, rawID)
-			if err != nil {
-				return opResult{}, err
+			id := rawID
+			if !multiple {
+				var err error
+				id, err = resolveID(ctx, s, domain.EntityDossier, rawID)
+				if err != nil {
+					return opResult{}, err
+				}
 			}
 			view, err := s.l0.DossierView(ctx, id)
 			if err != nil {
 				return opResult{}, notFound(domain.EntityDossier, id, err)
 			}
+			id = view.Dossier.ID
 			if s.supervised || s.actor.Kind == domain.PrincipalL3 {
 				if err := s.l0.RecordItemRead(ctx, s.actor, id); err != nil {
 					return opResult{}, err
@@ -237,24 +243,12 @@ func showOperation(p *options, args []string) (parsedOp, error) {
 			if !multiple { // JSON only; `teuet show` is for reading
 				return opResult{data: data}, nil
 			}
+			data.Status, err = s.l0.DossierStatus(ctx, s.actor.ID, id)
+			if err != nil {
+				return opResult{}, err
+			}
 			items = append(items, data)
-		}
-		now, err := s.l0.Now(ctx, s.actor.ID)
-		if err != nil {
-			return opResult{}, err
-		}
-		statusByID := make(map[domain.ID]domain.StatusLine, len(now.Status))
-		for _, l := range now.Status {
-			if l.DossierID != "" {
-				statusByID[l.DossierID] = l
-			}
-		}
-		blocks := make([]string, len(items))
-		for i := range items {
-			if line, ok := statusByID[items[i].Dossier.ID]; ok {
-				items[i].Status = &line
-			}
-			blocks[i] = formatDossierViewMode(items[i], s.now(), showAll)
+			blocks = append(blocks, formatDossierViewMode(data, s.now(), showAll))
 		}
 		if len(items) == 1 {
 			return opResult{data: items[0], text: blocks[0]}, nil

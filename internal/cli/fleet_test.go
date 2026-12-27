@@ -86,6 +86,15 @@ func (f *fleetKernelStub) SetRollingCap(_ context.Context, actor domain.Principa
 	return f.lastBudget, nil
 }
 
+func (f *fleetKernelStub) DossierStatus(_ context.Context, _, id domain.ID) (*domain.StatusLine, error) {
+	for _, line := range f.nowValue.Status {
+		if line.DossierID == id {
+			return &line, nil
+		}
+	}
+	return nil, nil
+}
+
 func (f *fleetKernelStub) Now(context.Context, domain.ID) (domain.NowView, error) {
 	return f.nowValue, nil
 }
