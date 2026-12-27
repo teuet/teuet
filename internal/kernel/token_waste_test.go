@@ -190,20 +190,15 @@ func TestTokenWasteAlertLifecycle(t *testing.T) {
 	open = sweep(domain.AlertOpen)
 	accepted.AlertID = open[alice.ID].ID
 	unwrap(svc.AnswerAlert(ctx, alice, accepted))(t)
-	original := items[alice.ID]
 	items[alice.ID] = unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
 		KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "More work"},
 	}))(t)
 	clock.at = clock.at.Add(time.Hour)
-	sample(alice.ID, 4, 1)
-	newScope := sweep(domain.AlertOpen)[alice.ID]
-	if newScope.ID == "" || newScope.ID == accepted.AlertID {
-		t.Fatalf("the new item needs its own answer: %+v", newScope)
-	}
-	items[alice.ID] = original
+	sample(alice.ID, 5, 1)
+	equal(t, "another item with a smaller share leaves the acceptance closed", sweep(domain.AlertOpen)[alice.ID].ID, domain.ID(""))
 	clock.at = clock.at.Add(24 * time.Hour)
-	sample(alice.ID, 4, 1)
-	equal(t, "the earlier acceptance still covers its item", sweep(domain.AlertOpen)[alice.ID].ID, domain.ID(""))
+	sample(alice.ID, 3, 2)
+	equal(t, "exceeding the accepted share reopens it", sweep(domain.AlertOpen)[alice.ID].ID, accepted.AlertID)
 
 }
 
