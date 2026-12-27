@@ -1368,10 +1368,10 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, conflictPaths 
 	// no new design or implementation decisions are needed (dossier goal).
 	lowest := true
 	if tip, failures, combined := merge.ParseCombinedFailure(se.Reason); combined {
-		// The change passed alone and fails together with main: it has to be adapted, so
-		// it keeps the item's normal tier.
+		// A check failure on the candidate requires adaptation, so it keeps the item's normal tier.
 		finding = fmt.Sprintf(
-			"Combined failure. The previous delivery commit %s failed checks on a candidate based on %s. "+
+			"Combined failure, not a mechanical rebase. The previous delivery commit %s "+
+				"failed checks on a candidate based on %s. "+
 				"Failed checks: %s. "+
 				"Rebase onto %s first, then repair. Adapt the change on the current main (%s): keep its intent, "+
 				"and change the code, the tests or both so they work with what main now has. Then run the "+
