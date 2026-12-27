@@ -19,6 +19,9 @@ import (
 const exceptionFile = ".github/windows-test-exceptions.txt"
 const nodeagent = "github.com/teuet/teuet/internal/nodeagent"
 
+var workerPackages = []string{"./cmd/teuet", "./internal/plugin/...", "./internal/nodeagent/...",
+	"./internal/merge/...", "./internal/cas/...", "./internal/cli/...", "./plugins/runtime/..."}
+
 type report struct {
 	ran, passed, skipped, listed int
 	failures, notes              []string
@@ -41,6 +44,9 @@ func (r report) write(w io.Writer) {
 }
 
 func main() {
+	if args := os.Args[1:]; len(args) != 0 && strings.HasPrefix(args[0], "-") {
+		os.Exit(scopedWindows(args))
+	}
 	r := checkWindows(os.Args[1:])
 	r.write(os.Stdout)
 	if path := os.Getenv("GITHUB_STEP_SUMMARY"); path != "" {
@@ -58,12 +64,7 @@ func main() {
 
 func checkWindows(args []string) report {
 	var r report
-	data, err := os.ReadFile(exceptionFile)
-	if err != nil {
-		r.fail("Read exceptions: %v", err)
-		return r
-	}
-	exceptions, err := readExceptions(string(data))
+	exceptions, err := loadExceptions()
 	if err != nil {
 		r.fail("%v", err)
 		return r
@@ -90,8 +91,7 @@ func checkWindows(args []string) report {
 		r.fail("Worker and adapter build failed: %v", err)
 	}
 
-	list := exec.Command("go", "list", "./cmd/teuet", "./internal/plugin/...", "./internal/nodeagent/...",
-		"./internal/merge/...", "./internal/cas/...", "./internal/cli/...", "./plugins/runtime/...")
+	list := exec.Command("go", append([]string{"list"}, workerPackages...)...)
 	list.Stderr = os.Stderr
 	out, err := list.Output()
 	if err != nil {
@@ -148,10 +148,14 @@ func partPattern(list string, part, parts int) string {
 	for i := part - 1; i < len(names); i += parts {
 		selected = append(selected, names[i])
 	}
-	if len(selected) == 0 {
+	return runPattern(selected)
+}
+
+func runPattern(names []string) string {
+	if len(names) == 0 {
 		return ""
 	}
-	return "^(" + strings.Join(selected, "|") + ")$"
+	return "^(" + strings.Join(names, "|") + ")$"
 }
 
 func (r *report) runPackage(pkg string, exceptions map[string]int, flags ...string) {
@@ -166,6 +170,14 @@ func (r *report) runPackage(pkg string, exceptions map[string]int, flags ...stri
 		return
 	}
 	r.checkPackage(pkg, &events, test.ProcessState.ExitCode(), exceptions)
+}
+
+func loadExceptions() (map[string]int, error) {
+	data, err := os.ReadFile(exceptionFile)
+	if err != nil {
+		return nil, fmt.Errorf("read exceptions: %w", err)
+	}
+	return readExceptions(string(data))
 }
 
 func readExceptions(data string) (map[string]int, error) {
@@ -188,7 +200,7 @@ func readExceptions(data string) (map[string]int, error) {
 	return exceptions, nil
 }
 
-func (r *report) checkPackage(pkg string, input io.Reader, exitCode int, exceptions map[string]int) {
+func (r *report) checkPackage(pkg string, input io.Reader, exitCode int, exceptions map[string]int) []string {
 	tests := make(map[string]string)
 	diagnostic := make(map[string]bool)
 	var outcome, completed string
@@ -257,7 +269,7 @@ func (r *report) checkPackage(pkg string, input io.Reader, exitCode int, excepti
 		}
 	}
 	unfinished := false
-	var running []string
+	var running, failedNames []string
 	for _, name := range slices.Sorted(maps.Keys(tests)) {
 		r.ran++
 		key := pkg + " " + name
@@ -275,6 +287,7 @@ func (r *report) checkPackage(pkg string, input io.Reader, exitCode int, excepti
 			if !ancestors[name] || diagnostic[name] {
 				if line == 0 {
 					r.fail("%s failed", key)
+					failedNames = append(failedNames, name)
 				} else {
 					r.notes = append(r.notes, key+" failed (listed exception)")
 				}
@@ -303,4 +316,5 @@ func (r *report) checkPackage(pkg string, input io.Reader, exitCode int, excepti
 	case (outcome == "fail" && (!failed || exitCode != 1)) || (outcome != "fail" && exitCode != 0):
 		r.fail("%s: unexpected go test exit %d with package result %s", pkg, exitCode, outcome)
 	}
+	return failedNames
 }
