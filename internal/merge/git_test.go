@@ -55,7 +55,7 @@ func (g *localGit) ApplyCandidate(ctx context.Context, repoRoot, tempRef string,
 		if pickErr != nil {
 			_, _ = gitOut(context.Background(), wt, "cherry-pick", "--abort")
 			if strings.Contains(out, "CONFLICT") {
-				return "", ErrApplyFailed
+				return "", &TextConflict{}
 			}
 			return "", pickErr
 		}
@@ -72,14 +72,6 @@ func (g *localGit) ApplyCandidate(ctx context.Context, repoRoot, tempRef string,
 
 func (g *localGit) CommitMessage(ctx context.Context, repoRoot, oid string) (string, error) {
 	return gitOut(ctx, repoRoot, "log", "-1", "--format=%B", "--end-of-options", oid)
-}
-
-func (g *localGit) VerifyTempRef(ctx context.Context, repoRoot, tempRef, _ string, _ Candidate) error {
-	kind, err := gitOut(ctx, repoRoot, "cat-file", "-t", "--end-of-options", tempRef)
-	if err != nil || kind != "commit" {
-		return ErrVerifyFailed
-	}
-	return nil
 }
 
 func (g *localGit) PushFastForward(ctx context.Context, repoRoot, tempRef, targetRef string, opID domain.Hash) (string, error) {

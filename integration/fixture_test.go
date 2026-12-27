@@ -318,11 +318,14 @@ func gitEnvKeys() []string {
 
 func newGitRepo(t *testing.T) gitRepo {
 	t.Helper()
+	return newGitRepoAt(t, t.TempDir())
+}
+
+func newGitRepoAt(t *testing.T, root string) gitRepo {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Fatalf("the Phase 0 release gate requires Git: %v", err)
 	}
-	root := t.TempDir()
-
 	g := gitRepo{t: t, root: filepath.Join(root, "checkout")}
 	check(t, os.Mkdir(g.root, 0o700))
 	g.run("init", "--quiet", "--initial-branch=main", "--object-format=sha1")

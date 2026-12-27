@@ -13,7 +13,7 @@
 - **White-box:** Every goal, item, decision, piece of evidence, and code change is visible live across Work, Activity, Fleet, and Insights — plus a read-only public demo mode.
 - **Recursive self-improvement:** Audits and human corrections turn recurring failures into harness proposals. A proposed rule is compared on half of the new items before it stays, other changes wait for approval, and one command rolls back.
 
-> **Status:** Current release: v0.8.0. The CLI implements the local ledger, fleet execution, audit, evolution, and team mode. Real-use proof is still maturing, so expect rough edges and breaking changes before 1.0; see [docs/ROADMAP.md](docs/ROADMAP.md). To run a shared server for remote collaborators, see [docs/DEPLOY.md](docs/DEPLOY.md).
+> **Status:** Current release: v0.9.0. The CLI implements the local ledger, fleet execution, audit, evolution, and team mode. Real-use proof is still maturing, so expect rough edges and breaking changes before 1.0; see [docs/ROADMAP.md](docs/ROADMAP.md). To run a shared server for remote collaborators, see [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Requirements
 
@@ -109,7 +109,7 @@ export TEUET_FAKE_OUTPUT="$(printf 'Reviewed delivery.txt:1.\nReview-Disposition
 teuet do --check 'test -s delivery.txt' "Write a file and merge it"
 ```
 
-`node.json` in the ledger home holds the node's settings ([Node configuration](docs/DEPLOY.md#node-configuration)). The command follows the item until it is merged and prints how to inspect it with `teuet show`, which lists the runs, the review and the probe. `teuet do` always adds a required `review` check, and `TEUET_FAKE_OUTPUT` supplies the answer of the fake reviewer. A protected merge is undone by a revert, so the autonomy policy lets the node fast-forward `main` without asking. When the policy does hold a merge, it opens an authorization Ask (see [Operating a dossier](#operating-a-dossier)). Run `unset TEUET_HOME` to return to your own ledger.
+`node.json` in the ledger home holds the node's settings ([Node configuration](docs/DEPLOY.md#node-configuration)). The command follows the item until it is merged and prints how to inspect it with `teuet show`, which lists the runs, the review and the probe. `teuet do` always adds a required `review` check, and `TEUET_FAKE_OUTPUT` supplies the answer of the fake reviewer. Run `unset TEUET_HOME` to return to your own ledger.
 
 Leave `TEUET_FAKE_MODE` unset for that path. Set it in the environment of `teuet do` to see a run end another way: `noop` (exit without writing files); `quota`, `auth`, `environment`, and `failure` (report that error class on the run); `hang` (block until the run is cancelled); `growing_usage` (report increasing usage for up to 1,000 steps by default). The node still qualifies the runtime at startup with these. `no_session`, `write_ledger`, and `approval_prompt` instead make that startup qualification fail, which is how a misbehaving runtime is refused.
 
@@ -189,23 +189,6 @@ Open `http://server.example.com:8080/` in a browser and paste the human token fr
 
 See what needs you, what stopped and why with `teuet status`; inspect one or more dossiers, including their runs timeline and check results, with `teuet show <dossier> ...` (`--all` for the full goal and history). Short IDs (last 8 characters) work everywhere. Without a server, `teuet status` and every answer need a running `teuet do` or `teuet watch` in another terminal.
 
-**Authorizing a merge.** A protected merge proceeds when the autonomy policy allows it ([SPEC §9.10](docs/SPEC.md)). When the policy holds it (an unaccepted key-decision assumption, or the circuit breaker after an escaped defect), L0 opens an `authorization` Ask ("Authorize the protected merge to <target>?") with options `approve` and `deny`. Answer it:
-
-```sh
-teuet ask answer --ask <ASK_ID> --option approve   # or --option deny
-```
-
-Approving a delivery directly with `teuet approve <dossier>` (or `teuet reject <dossier> --reason ...`) also records your authorization. An Ask left unanswered keeps waiting. Reopening a landed item counts as an escaped defect: for 24 hours, merges that change one of the same files ask you first, unless every command check they require has passed. Where the changed files are not recorded, the paths named for the item count.
-
-**"L2 unavailable".** L2 is the coordinator tier, which plans and decides for a dossier. "L2 unavailable: no mid-tier pool" means no node is registered with a mid-tier pool, so nothing can coordinate the dossier. L2 is woken only by exceptions, such as a required probe that fails twice before the merge, a blocking review, or an inconclusive probe; a check with spec `false` is the quickest way to see it. L0 then escalates to you with a `product_tradeoff` Ask ("Retry the dossier?"). Fix the cause first: make a mid-tier pool available on a registered node (`teuet node register --runtime NAME`, or `--runtime NAME=COMMAND` on `teuet join`) and keep `teuet node run` going. Then answer `teuet ask answer --ask <ASK_ID> --option retry`.
-
-**Why a run failed.** Each run records an outcome, `error_class`, and `error_message`. Read them under Runs:
-
-```sh
-teuet show <dossier>
-```
-
-`teuet events` pages through the ledger events if you need the surrounding sequence.
 
 ## Beyond the quickstart
 
@@ -241,7 +224,6 @@ Fields that show up on `teuet show`, `teuet status`, and `teuet metrics`:
 ## Troubleshooting
 
 - **"L2 unavailable".** No registered node has a mid-tier pool, so nothing can coordinate the dossier. Add one (`teuet node register --runtime NAME`), keep `teuet node run` going, then `teuet ask answer --ask <ASK_ID> --option retry`.
-- **Merge authorization Ask.** The autonomy policy held a protected merge. Answer with `teuet ask answer --ask <ASK_ID> --option approve` (or `--option deny`); `teuet approve <dossier>` also records it.
 - **Stale node.** A node with no heartbeat for one lease TTL (120 s) is marked lost and leases no work. Restart `teuet node run` on it; a fresh heartbeat clears the mark. Check the result with `teuet team`.
 - **"several repositories are registered" when adding a dossier.** Name the target with `--repo-target`, or pass `--no-repo` for an item without an outside target: it delivers files and ends with its review and checks.
 - **Ask with root cause `merge_scope_rejected:`.** A node of an earlier version refused the merge. Update the node, then revise the goal to try again.

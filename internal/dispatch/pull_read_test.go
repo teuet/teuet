@@ -74,6 +74,12 @@ func (c countingTx) Audit(ctx context.Context, filter store.AuditFilter) ([]doma
 	return rows, err
 }
 
+func (c countingTx) RecallContext(ctx context.Context, terms []string, cap int) (int, map[string]int, string, error) {
+	total, counts, known, err := c.fakeTx.RecallContext(ctx, terms, cap)
+	c.reads.add(len(terms) + 1)
+	return total, counts, known, err
+}
+
 func (c countingTx) RecallDossiers(ctx context.Context, terms []string, limit int) ([]domain.Dossier, error) {
 	rows, err := c.fakeTx.RecallDossiers(ctx, terms, limit)
 	c.reads.add(len(rows))
@@ -112,6 +118,8 @@ func pullLedgerReads(t *testing.T, finished int) ledgerReads {
 	ctx := t.Context()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	tx, dos, node, pool := seedBasicFixture(now)
+	dos.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"internal/dispatch/cache.go"}}}
+	tx.dossiers[dos.ID] = dos
 	const conclusion = "internal/dispatch/cache.go keeps the path bounded"
 	const decision = "Retain prior worker paths"
 	recalled := dos
@@ -133,7 +141,7 @@ func pullLedgerReads(t *testing.T, finished int) ledgerReads {
 		id := domain.ID(fmt.Sprintf("hist-%05d", i))
 		closed := dos
 		closed.ID, closed.State, closed.KRID = id, domain.DossierConfirmed, "other-kr"
-		closed.Attempts = []domain.Attempt{{Approach: "Learned: internal/dispatch/cache.go is generated"}}
+		closed.Attempts = []domain.Attempt{{Approach: "Learned: internal/dispatch/other.go is generated"}}
 		tx.dossiers[id] = closed
 		tx.audit = append(tx.audit, domain.AuditRow{Kind: domain.EventRunCompleted, DossierID: &closed.ID})
 		tx.steers = append(tx.steers, referenceSteer(id, id, "Keep generated files", 1))

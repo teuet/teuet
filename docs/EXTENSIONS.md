@@ -5,7 +5,7 @@ Pin a teuet release. Check its markers before processing work and report mismatc
 Keep implementation, secrets and state in your own project. Use the host app's existing
 channels, push service and scheduler. No installation in L0 is needed.
 
-Unmarked contracts are tested against teuet `v0.8.0`.
+Unmarked contracts are tested against teuet `v0.9.0`.
 This pin covers bare notifier replies, message verifiers, verifier scripts,
 event payloads, MCP tools, action tokens, and CAS backend behavior.
 
@@ -55,7 +55,7 @@ ends it at once and touches no other token.
 
 - **Runtime adapter.** Follow the [stdio protocol](../plugins/runtime/README.md#wire-protocol-v1).
   Start stdout with `{"kind":"runtime","contract_version":"1.0","capabilities":[]}`.
-  Pin teuet `v0.8.0` for this contract. The handshake keeps marker `1.0`,
+  Pin teuet `v0.9.0` for this contract. The handshake keeps marker `1.0`,
   uses `default_models`, and may report optional `cache_write_read_ratio` and
   `cache_write_read_ratio_1h` values. The node can send an optional
   `probe.effort` string with the model it is qualifying.
@@ -96,7 +96,7 @@ ends it at once and touches no other token.
 
 - **HTTP.** Use a bearer token or session under `/api/v1`. For example,
   `GET /api/v1/views/attention` returns the caller's attention view. Require
-  `contract_version: 6` on versioned views. Send only declared fields; a refused
+  `contract_version: 7` on versioned views. Send only declared fields; a refused
   body is answered with the field and what was expected, never its value. Durations
   are whole nanoseconds. Check status and `error`/`code` on failure. Some node
   and deadman POSTs wrap success in `result`.
@@ -374,7 +374,7 @@ Alice uses a human bearer credential to read her attention view at
 {
   "authority": "human bearer credential",
   "route": "GET /api/v1/views/attention",
-  "reply": {"contract_version":6,"as_of":"2026-01-01T00:00:00Z","owner":[],"l3":[]},
+  "reply": {"contract_version":7,"as_of":"2026-01-01T00:00:00Z","owner":[],"l3":[]},
   "failure": {"status":401,"code":"unauthorized"}
 }
 ```

@@ -321,9 +321,9 @@ try {
             $null = Invoke-Native $script:go @('test', './internal/plugin', './plugins/runtime/fake', '-run',
                 '^(TestWindowsJobTree|TestCommandVerifier|TestFakeAdapterBinaryEndToEnd)$', '-count=1') 300
         } $(if ($SkipGoTests) { 'Go tests run in the Windows gate' } elseif (!$script:built) { 'build failed' })
-        Step 'local worktree, protected merge, rollback and node doctor' {
+        Step 'local worktree, merge, rollback and node doctor' {
             $null = Invoke-Native $script:go @('test', './internal/nodeagent', './internal/cli', './internal/cas', './internal/merge', '-run',
-                '^(TestWindowsWorktreePreservesLFModeAndLongPaths|TestUpgradeKeepsRollbackWhenTargetInstalled|TestWindowsUpgradeRunningImages|TestNodeDoctorWindowsGitShell|TestWindowsLocalArtifactACLAndLongPath|TestUpdateProtectedRefWithCheckedOutBranch)$', '-count=1') 300
+                '^(TestWindowsWorktreePreservesLFModeAndLongPaths|TestUpgradeKeepsRollbackWhenTargetInstalled|TestWindowsUpgradeRunningImages|TestNodeDoctorWindowsGitShell|TestWindowsLocalArtifactACLAndLongPath|TestUpdateBranchWithCheckedOutBranch)$', '-count=1') 300
         } $(if ($SkipGoTests) { 'Go tests run in the Windows gate' } elseif (!$script:built) { 'build failed' })
         Step 'query isolated node service' {
             $status = Invoke-Teuet @('node', 'service', 'status')
@@ -352,7 +352,7 @@ try {
             [IO.File]::WriteAllText($env:TEUET_FAKE_SCRIPT, $agent.Replace("`r`n", "`n"))
             $runtime = New-TrialRuntime 'fake' 'fake-model' | ConvertTo-Json -Compress
             $null = Invoke-Teuet @('join', $Server, '--no-service', '--member', 'trial', '--node', $nodeId,
-                '--token-file', $invitePath, '--install-hooks', '--repo', "$Repository=$repo", '--runtime', $runtime)
+                '--token-file', $invitePath, '--repo', "$Repository=$repo", '--runtime', $runtime)
             Remove-Item -LiteralPath $invitePath
         } $(if (!$script:built -or !$script:repoReady) { 'node or repository setup failed' })
         $node = $null

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -47,26 +48,30 @@ func TestRoundCopiesAcrossFilesystems(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("requires a second filesystem at /dev/shm")
 	}
-	t.Setenv("TMPDIR", "/tmp")
-	t.Setenv("GOTMPDIR", "/tmp")
+	temp := os.TempDir()
 	repo := testRepository(t)
-	base, err := os.MkdirTemp("/dev/shm", "teuet-workspace-*")
-	if err != nil {
-		t.Skipf("cannot create workspace on /dev/shm: %v", err)
+	if !strings.HasPrefix(repo, temp+string(filepath.Separator)) {
+		t.Fatalf("source repository %q is outside TMPDIR %q", repo, temp)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
-	oid := testGit(t, repo, "rev-parse", "HEAD")
-	object := filepath.Join("objects", oid[:2], oid[2:])
-	source := filepath.Join(repo, ".git", object)
-	if err := os.Link(source, filepath.Join(base, "probe")); !errors.Is(err, syscall.EXDEV) {
-		t.Skipf("test requires cross-filesystem hard-link failure, got %v", err)
-	}
-	wt, err := NewGitWorktreeManager(base).Prepare(t.Context(), repo, "item", "check", true, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertWorkspaceFileIdentity(t, source, filepath.Join(wt.CommonGitDir, object), false)
-	testGit(t, wt.Path, "fsck", "--full")
+	t.Run("copy", func(t *testing.T) {
+		base, err := os.MkdirTemp("/dev/shm", "teuet-workspace-*")
+		if err != nil {
+			t.Skipf("cannot create workspace on /dev/shm: %v", err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(base) })
+		oid := testGit(t, repo, "rev-parse", "HEAD")
+		object := filepath.Join("objects", oid[:2], oid[2:])
+		source := filepath.Join(repo, ".git", object)
+		if err := os.Link(source, filepath.Join(base, "probe")); !errors.Is(err, syscall.EXDEV) {
+			t.Skipf("test requires cross-filesystem hard-link failure, got %v", err)
+		}
+		wt, err := NewGitWorktreeManager(base).Prepare(t.Context(), repo, "item", "check", true, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertWorkspaceFileIdentity(t, source, filepath.Join(wt.CommonGitDir, object), false)
+		testGit(t, wt.Path, "fsck", "--full")
+	})
 }
 
 func TestCustomRuntimeCopiesWorkspaceObjects(t *testing.T) {
@@ -80,7 +85,7 @@ func TestCustomRuntimeCopiesWorkspaceObjects(t *testing.T) {
 	oid := testGit(t, repo, "rev-parse", "HEAD")
 	object := filepath.Join("objects", oid[:2], oid[2:])
 	assertWorkspaceFileIdentity(t, filepath.Join(repo, ".git", object), filepath.Join(wt.CommonGitDir, object), false)
-	if _, ok := wm.resume(ctx, repo, "item", "private", "HEAD", "", "", "", ""); !ok {
+	if _, ok := wm.resume(ctx, repo, "item", "private", "HEAD"); !ok {
 		t.Fatal("custom runtime could not resume its private workspace")
 	}
 	if runtime.GOOS == "windows" {
@@ -101,7 +106,7 @@ func TestCustomRuntimeCopiesWorkspaceObjects(t *testing.T) {
 		}
 		assertWorkspaceFileIdentity(t, filepath.Join(repo, ".git", object), filepath.Join(shared.CommonGitDir, object), true)
 		if i == 0 {
-			if _, ok := wm.resume(ctx, repo, "item", runID, "HEAD", "", "", "", ""); !ok {
+			if _, ok := wm.resume(ctx, repo, "item", runID, "HEAD"); !ok {
 				t.Fatal("custom runtime could not resume the shared workspace with private objects")
 			}
 			assertWorkspaceFileIdentity(t, filepath.Join(repo, ".git", object), filepath.Join(shared.CommonGitDir, object), false)

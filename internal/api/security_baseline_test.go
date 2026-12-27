@@ -159,7 +159,7 @@ func newBaselineFixture(t *testing.T) *baselineFixture {
 
 // deliverRun creates an objective/KR/dossier, starts a worker run against it, and records a
 // successful receipt carrying errorMessage, returning the dossier ID.
-func (f *baselineFixture) deliverRun(errorMessage string) domain.ID {
+func (f *baselineFixture) deliverRun(errorMessage string, checks ...domain.Check) domain.ID {
 	f.t.Helper()
 	ctx := context.Background()
 	obj, err := f.svc.CreateObjective(ctx, f.owner, "Baseline objective", 1)
@@ -171,7 +171,7 @@ func (f *baselineFixture) deliverRun(errorMessage string) domain.ID {
 		f.t.Fatalf("create key result: %v", err)
 	}
 	dossier, err := f.svc.CreateDossier(ctx, f.owner, domain.DossierDraft{
-		KRID: kr.ID, Owner: f.owner.ID, Intent: domain.IntentDraft{Goal: "baseline delivery"},
+		KRID: kr.ID, Owner: f.owner.ID, Intent: domain.IntentDraft{Goal: "baseline delivery", Acceptance: checks},
 	})
 	if err != nil {
 		f.t.Fatalf("create dossier: %v", err)

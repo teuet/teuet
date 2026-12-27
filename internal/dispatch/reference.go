@@ -21,7 +21,7 @@ const (
 	// A worker pays for its brief at every step, so its blocks are smaller (SPEC §4.1).
 	workerReferenceCap = 7 << 9
 	workerItemMin      = 640
-	workerRecallCap    = 1 << 9
+	workerRecallCap    = 2 << 10
 	workerHistoryCap   = 2 << 10
 	workerClaimsCap    = 1 << 10
 	workerKnownCap     = 1 << 10
@@ -81,18 +81,18 @@ func leaseReference(ctx context.Context, tx store.Reader, d *domain.Dossier, run
 		for i, t := range pack.Triggered {
 			items[i] = t.Dossier
 		}
-		return renderReference(ctx, tx, items, run.Role)
+		return renderReference(ctx, tx, items, run.Role, "")
 	case d != nil && (run.Role == domain.RunWorker || run.Role == domain.RunReviewer):
 		queued, lowest, _, err := queuedBrief(ctx, tx, run)
 		if err != nil || rebaseOnly(run, queued, lowest) {
 			return Reference{}, err
 		}
-		return renderReference(ctx, tx, []domain.Dossier{*d}, run.Role)
+		return renderReference(ctx, tx, []domain.Dossier{*d}, run.Role, brief)
 	}
 	return Reference{}, nil
 }
 
-func renderReference(ctx context.Context, tx store.Reader, items []domain.Dossier, role domain.RunRole) (Reference, error) {
+func renderReference(ctx context.Context, tx store.Reader, items []domain.Dossier, role domain.RunRole, brief string) (Reference, error) {
 	limit, least, withFiles := referenceCap, referenceItemMin, role != domain.RunCoordinator
 	if role == domain.RunWorker {
 		limit, least = workerReferenceCap, workerItemMin
@@ -125,7 +125,7 @@ func renderReference(ctx context.Context, tx store.Reader, items []domain.Dossie
 		return Reference{}, err
 	}
 	if role == domain.RunWorker {
-		recalled, err := recallForItem(ctx, tx, items[0])
+		recalled, err := recallForItem(ctx, tx, items[0], brief)
 		if err != nil {
 			return Reference{}, err
 		}

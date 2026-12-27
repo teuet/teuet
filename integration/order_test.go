@@ -103,8 +103,6 @@ func TestOrderHoldsStartAndMergeAcrossRestart(t *testing.T) {
 	f.receipt(node, *firstMerge.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded})
 	equal(t, "merge order cleared on landing", f.waitOf(merged).WaitingOn == domain.WaitDeps, false)
 	equal(t, "start order cleared on landing", f.waitOf(start).WaitingOn == domain.WaitDeps, false)
-	v := f.pullOnlyRole(node, domain.RunVerifier)
-	f.recordProbe(node, *v.Run, format.SHA256, "probe", domain.VerificationPass, "post-merge")
 	equal(t, "first confirmed", f.dossier(first.ID).State, domain.DossierConfirmed)
 
 	// This merge was ready when the order was met. Reopening must hold it again.

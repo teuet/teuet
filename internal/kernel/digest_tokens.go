@@ -2,7 +2,6 @@ package kernel
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -95,9 +94,7 @@ func (c command) sweepTokenWaste() error {
 }
 
 func acceptanceCovers(alert domain.Alert, reading metrics.TokenWasteReading) bool {
-	return alert.Answer.Cause == reading.Cause && !slices.ContainsFunc(reading.DossierIDs, func(id domain.ID) bool {
-		return !slices.Contains(alert.DossierIDs, id)
-	})
+	return alert.Answer.Cause == reading.Cause
 }
 
 func acceptanceExceeded(answer *domain.AlertAnswer, reading metrics.TokenWasteReading) bool {

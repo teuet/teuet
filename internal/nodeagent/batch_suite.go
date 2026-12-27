@@ -59,6 +59,10 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 		default:
 			continue
 		}
+		if slices.Contains(payload.BatchKnownChecks, probe.CheckID) {
+			probe.BatchFailure = nil
+			continue
+		}
 		commits, reason := history()
 		parent := func(commit string) (string, error) {
 			return gitLine(ctx, checkout, "rev-parse", "--verify", commit+"^1")

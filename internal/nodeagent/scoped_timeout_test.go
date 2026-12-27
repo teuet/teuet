@@ -1,7 +1,6 @@
 package nodeagent
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
-	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
@@ -85,8 +83,10 @@ func TestVerifierReportsDeclaredAndUndeclaredScopedTimeout(t *testing.T) {
 			checks = append(checks, domain.Check{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Required: true, Spec: domain.ScopedCheckSpec})
 		}
 		t.Run(name, func(t *testing.T) {
-			m := newCombinedModule(t)
-			_, delivery := m.timeline(t)
+			m := newScopedTestModule(t)
+			delivery := m.branch(t, "probe", "change package b", map[string]string{
+				"b/extra.go": "package b\n",
+			})
 			logPath := scopedTimeoutGo(t)
 			casRoot := t.TempDir()
 			commit, err := plugin.PutCommit(casRoot, delivery)
@@ -120,43 +120,5 @@ func TestVerifierReportsDeclaredAndUndeclaredScopedTimeout(t *testing.T) {
 			}
 			assertScopedGoArgs(t, logPath, wall, true)
 		})
-	}
-}
-
-func TestCombinedScopedGoTimeoutDoesNotPublish(t *testing.T) {
-	m := newCombinedModule(t)
-	tip, delivery := m.timeline(t)
-	logPath := scopedTimeoutGo(t)
-	casRoot := t.TempDir()
-	const wall = 2 * time.Hour
-	ctx, cancel := context.WithTimeout(t.Context(), wall)
-	defer cancel()
-	client := &fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}}
-	candidate := merge.Candidate{
-		DossierID: "item", RunID: "worker", IntentRev: 1, Branch: "fleet/bob", CommitOID: delivery, TargetRef: "refs/heads/main",
-	}
-	a := New(Config{NodeID: "node", CASRoot: casRoot, Machine: func() Machine { return Machine{Cores: 16, CPUSet: 16} }},
-		client, nil, nil, merge.NewRunner(NewLocalGit(client), NewFence(client)), nil, fixedClock{baseTime}).(*agent)
-	a.inFlightWorkers = 7
-	run := domain.Run{ID: "merge-1", Role: domain.RunMerge, LeaseEpoch: 1, IntentRev: 1}
-	receipt := a.executeMergeBatch(ctx, run, mergeBatchInput{Batch: merge.Batch{
-		RepoID: "repo", TargetRef: candidate.TargetRef, Candidates: []merge.Candidate{candidate},
-	}}, m.repo, "")
-	if receipt.Outcome != domain.RunFailed || len(client.recordSideEffect) != 1 ||
-		client.recordSideEffect[0].State != domain.SideEffectFenceRejected {
-		t.Fatalf("combined replay = %+v; side effects %+v", receipt, client.recordSideEffect)
-	}
-	timeout := merge.ParseCombinedTimeout(client.recordSideEffect[0].Reason)
-	if timeout == nil || timeout.Tip != tip || !slices.Equal(timeout.Timeout.Tests, []string{"example.invalid/m/b: TestDouble"}) {
-		t.Fatalf("combined timeout = %+v", timeout)
-	}
-	if !strings.Contains(timeout.Check, "scoped-go-test: time limit 40m0s after ") || len(client.recordSideEffect[0].CheckArtifacts) != 1 {
-		t.Fatalf("timeout missing its duration, time limit or receipt: %+v", timeout)
-	}
-	if got := testGit(t, m.repo, "rev-parse", "main"); got != tip {
-		t.Fatalf("main changed to %s, want %s", got, tip)
-	}
-	if got := assertScopedGoArgs(t, logPath, wall, false); got != 40*time.Minute {
-		t.Fatalf("timeout on a two-CPU share = %s, want 40m", got)
 	}
 }

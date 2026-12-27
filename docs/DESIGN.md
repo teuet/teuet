@@ -208,7 +208,7 @@ The kernel holds no long-lived vendor or repository secrets. Runtimes and merges
 
 ### Cost Control and Scaling
 
-Cost is observed, never a gate. Every node runs on its operator's own subscription, so a shared dollar cap would govern nothing. Use is counted in tokens per run and L3 session, rolled up per dossier and team. Cost never stops, downgrades, or parks work. Runaway loops are bounded by a dossier's own token and wall-time caps when they are set, the rework cap, the environment circuit breaker, the merge retry limit, and L2 wake budgets. Meta overhead (L2, audit, and RSI) is reported as its own share of spend. At scale, the limits are merges into one repository, provider rate limits, and storms of alerts with one cause. One ordered merge at a time, paced failover, and root-cause grouping address them. (See SPEC §10.)
+Cost is observed, never a gate. Every node runs on its operator's own subscription, so a shared dollar cap would govern nothing. Use is counted in tokens per run and L3 session, rolled up per dossier and team. Cost never stops, downgrades, or parks work. Runaway loops are bounded by a dossier's own token and wall-time caps when they are set, the rework cap, the environment circuit breaker, and L2 wake budgets. Meta overhead (L2, audit, and RSI) is reported as its own share of spend. At scale, the limits are merges into one repository, provider rate limits, and storms of alerts with one cause. One ordered merge at a time, paced failover, and root-cause grouping address them. (See SPEC §10.)
 
 ## 13. Measuring Effectiveness
 

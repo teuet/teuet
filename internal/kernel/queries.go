@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -436,12 +435,8 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			return domain.DossierView{}, err
 		}
 		seen := review.Seen != nil
-		commits, merges := probeCommits(rows)
+		commits := probeCommits(rows)
 
-		batches, err := heldMergeSummaries(ctx, r, rows)
-		if err != nil {
-			return domain.DossierView{}, err
-		}
 		return domain.DossierView{
 			Comments:           comments,
 			ContractVersion:    domain.ReadContractVersion,
@@ -470,7 +465,6 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			ProbeResults:       domain.NonNilSlice(probes),
 			CurrentProbes:      domain.NonNilSlice(current),
 			ProbeCommits:       commits,
-			ProbeMerges:        merges,
 			Verdicts:           domain.NonNilSlice(verdicts),
 			Risk:               domain.DeriveRisk(d, hasIrreversibleEffect(sideEffects)),
 			SideEffects:        domain.NonNilSlice(sideEffects),
@@ -484,7 +478,6 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Evidence:           evidence,
 			StageArtifacts:     stageArtifacts,
 
-			HeldMergeBatches:   batches,
 			NotesAfterDelivery: notesAfterDelivery(d, rows, steers),
 		}, nil
 	})
@@ -995,15 +988,6 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 	if err != nil {
 		return nil, err
 	}
-	if slices.ContainsFunc(runs, func(run domain.Run) bool {
-		return run.Role == domain.RunMerge && run.Kind == domain.KindItem && run.EndedAt == nil && run.LeasedAt != nil
-	}) {
-		stack, err := dispatch.MergeStackWaits(ctx, r, now)
-		if err != nil {
-			return nil, err
-		}
-		maps.Copy(out, stack)
-	}
 	if !slices.ContainsFunc(runs, func(run domain.Run) bool { return run.LeaseEpoch == 0 && run.EndedAt == nil }) {
 		return out, nil
 	}
@@ -1032,11 +1016,7 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 				facts[id].auditNot = vendor
 			}
 		}
-		if out[id].Detail.HeldStack() && out[id].Detail.Reason != "" {
-			continue
-		}
-		if wait.Detail.HeldStack() || wait.Detail.HeldRound() || run.Role != domain.RunAuditor &&
-			!out[id].Detail.HeldStack() && !out[id].Detail.HeldRound() &&
+		if run.Role != domain.RunAuditor &&
 			(out[id].Detail == nil || dispatch.WorkerCapacityHold(wait.Detail) ||
 				run.Role == domain.RunReviewer && !dispatch.WorkerCapacityHold(out[id].Detail)) {
 			out[id] = wait
@@ -1090,12 +1070,7 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 			}
 		}
 		wait.Evidence = evidence
-		if hold := holds[d.ID]; hold.Detail.HeldStack() {
-			detail := *hold.Detail
-			detail.HeldPredicate = facts.Held
-			wait.WaitingOn, wait.Detail, wait.Since = hold.WaitingOn, &detail, hold.Since
-			wait.DetailUnavailable, wait.For, wait.Ask = "", "", nil
-		} else if hold.Detail != nil && facts.Held == "" {
+		if hold := holds[d.ID]; hold.Detail != nil && facts.Held == "" {
 			free := wait.WaitingOn == domain.WaitNone || wait.WaitingOn == domain.WaitQuota
 			nodeHold := strings.HasPrefix(hold.Detail.Token, WindowsWaitPrefix) || dispatch.WorkerCapacityHold(hold.Detail)
 			if free || nodeHold && wait.WaitingOn == domain.WaitNode ||

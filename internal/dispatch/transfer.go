@@ -277,12 +277,12 @@ func buildResumeDelta(ctx context.Context, tx store.Reader, d domain.Dossier, pr
 		if ending.errMsg != "" {
 			parts = append(parts, "Previous run stopped: "+ending.errMsg)
 		}
-		parts = append(parts, "Continue where the previous run stopped and commit the result.")
+		parts = append(parts, "Continue where the previous run stopped.")
 	}
 	return strings.Join(parts, "\n"), nil
 }
 
-// A post-merge failure can open a new revision before the worker reads the receipt.
+// A reopened item can cite check receipts from an earlier revision.
 func workerFailedChecks(ctx context.Context, tx store.Reader, d domain.Dossier) (string, error) {
 	var evidence []string
 	if d.Delivery != nil && d.Delivery.IntentRev != d.Intent.Rev {
@@ -470,104 +470,4 @@ func transferReason(leased, resumed domain.Run, ending runEnd, rows []domain.Aud
 	default:
 		return "previous round ended"
 	}
-}
-
-// failedMergedTargets maps each repository whose pre-merge check failed on the current
-// delivery joined with the target branch (a combined merge test or a replayed verifier)
-// to that target branch commit OID. Other send-backs return nil.
-func failedMergedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) (map[domain.ID]string, error) {
-	if run.Role != domain.RunWorker || run.Provenance == nil || *run.Provenance != domain.RunFromRework ||
-		d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
-		return nil, nil
-	}
-	effects, err := tx.SideEffects(ctx, &d.ID)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{
-		domain.EventDossierStateChanged, domain.EventRunLeased, domain.EventProbeRecorded,
-	}})
-	if err != nil {
-		return nil, err
-	}
-	var latestMerge *domain.SideEffect
-	for i := range effects {
-		se := &effects[i]
-		if se.Action != domain.ActionMerge || se.IntentRev != d.Intent.Rev {
-			continue
-		}
-		if del := leasedDelivery(se.RunID, rows); del != "" && del != d.Delivery.ArtifactSHA256 {
-			continue
-		} else if del == "" && se.UpdatedAt.Before(d.Delivery.DeliveredAt) {
-			continue
-		}
-		if latestMerge == nil || se.UpdatedAt.After(latestMerge.UpdatedAt) {
-			latestMerge = se
-		}
-	}
-	if latestMerge != nil && latestMerge.State == domain.SideEffectFenceRejected {
-		if tip, _, ok := merge.ParseCombinedFailure(latestMerge.Reason); ok && domain.ValidOID(tip) {
-			repoID, err := mergeEffectRepo(ctx, tx, d, *latestMerge)
-			if err != nil {
-				return nil, err
-			}
-			if repoID != "" {
-				return map[domain.ID]string{repoID: tip}, nil
-			}
-		}
-	}
-	probes, err := tx.ProbeResults(ctx, d.ID)
-	if err != nil {
-		return nil, err
-	}
-	slices.SortStableFunc(probes, func(a, b domain.ProbeResult) int {
-		return cmp.Or(a.RecordedAt.Compare(b.RecordedAt), cmp.Compare(a.ID, b.ID))
-	})
-	failed := map[domain.ID]domain.ID{}
-	for _, p := range probes {
-		if p.DeliverySHA256 != d.Delivery.ArtifactSHA256 || p.IntentRev != d.Delivery.IntentRev {
-			continue
-		}
-		delete(failed, p.CheckID)
-		if p.Result == domain.VerificationFail {
-			failed[p.CheckID] = p.ID
-		}
-	}
-	if len(failed) == 0 || len(d.RepoTargets) != 1 {
-		return nil, nil
-	}
-	targets := map[domain.ID]string{}
-	for _, row := range rows {
-		if row.Kind != domain.EventProbeRecorded {
-			continue
-		}
-		for _, ch := range row.Detail.Changes {
-			var oid string
-			if ch.Field == domain.TargetCommitField && json.Unmarshal(ch.After, &oid) == nil && domain.ValidOID(oid) {
-				targets[row.EntityID] = oid
-			}
-		}
-	}
-	for _, p := range slices.Backward(probes) {
-		if failed[p.CheckID] == p.ID && targets[p.ID] != "" {
-			return map[domain.ID]string{d.RepoTargets[0].RepoID: targets[p.ID]}, nil
-		}
-	}
-	return nil, nil
-}
-
-func mergeEffectRepo(ctx context.Context, tx store.Reader, d domain.Dossier, se domain.SideEffect) (domain.ID, error) {
-	if len(d.RepoTargets) == 1 {
-		return d.RepoTargets[0].RepoID, nil
-	}
-	for _, target := range d.RepoTargets {
-		repo, err := tx.Repository(ctx, target.RepoID)
-		if err != nil {
-			return "", err
-		}
-		if PublishesRepository(d, repo, se) {
-			return repo.ID, nil
-		}
-	}
-	return "", nil
 }

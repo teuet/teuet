@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"slices"
 
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -77,26 +76,13 @@ func groupStageArtifacts(runs []domain.Run, links []domain.ArtifactLink, artifac
 }
 
 // currentProbes selects the latest receipt per check for the current delivery.
-// Published checkout evidence takes precedence for probes that acceptance runs after merge.
 func currentProbes(ctx context.Context, r store.Reader, d domain.Dossier, probes []domain.ProbeResult, rows []domain.AuditRow) ([]domain.ProbeResult, error) {
 	if len(probes) == 0 || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
 		return nil, nil
 	}
-	published, sameTree, err := publishedProbeBasis(ctx, r, d)
-	if err != nil {
-		return nil, err
-	}
-	kinds := make(map[domain.ID]domain.CheckKind, len(d.Intent.Acceptance))
-	for _, c := range d.Intent.Acceptance {
-		kinds[c.ID] = c.Kind
-	}
 	eligible := make(map[domain.ID]domain.ProbeResult)
 	for _, p := range probes {
-		if p.IntentRev != d.Intent.Rev || p.DeliverySHA256 != d.Delivery.ArtifactSHA256 {
-			continue
-		}
-		postMerge := kinds[p.CheckID] == domain.CheckProbe && published != nil && !sameTree
-		if published[p.RunID] == postMerge {
+		if p.IntentRev == d.Intent.Rev && p.DeliverySHA256 == d.Delivery.ArtifactSHA256 {
 			eligible[p.ID] = p
 		}
 	}
@@ -104,6 +90,7 @@ func currentProbes(ctx context.Context, r store.Reader, d domain.Dossier, probes
 		return nil, nil
 	}
 	if rows == nil {
+		var err error
 		rows, err = r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeRecorded}})
 		if err != nil {
 			return nil, err
@@ -135,40 +122,19 @@ func auditTestedCommit(row domain.AuditRow) string {
 }
 
 // probeCommits extracts the recorded checkout and merge evidence of each probe.
-func probeCommits(rows []domain.AuditRow) (map[domain.ID]string, map[domain.ID]domain.ProbeMerge) {
+func probeCommits(rows []domain.AuditRow) map[domain.ID]string {
 	commits := map[domain.ID]string{}
-	merges := map[domain.ID]domain.ProbeMerge{}
 	for _, row := range rows {
-		if row.Kind != domain.EventProbeRecorded {
+		if row.EntityKind != domain.EntityProbe {
 			continue
 		}
 		if oid := auditTestedCommit(row); oid != "" {
 			commits[row.EntityID] = oid
 		}
-		for _, change := range row.Detail.Changes {
-			var m domain.ProbeMerge
-			if change.Field == domain.ProbeMergeField && json.Unmarshal(change.After, &m) == nil {
-				merges[row.EntityID] = m
-			}
-		}
 	}
-	return commits, merges
+	return commits
 }
 
 func compareProbeRecency(a, b domain.ProbeResult) int {
 	return cmp.Or(a.RecordedAt.Compare(b.RecordedAt), cmp.Compare(a.ID, b.ID))
-}
-
-func publishedProbeBasis(ctx context.Context, r store.Reader, d domain.Dossier) (map[domain.ID]bool, bool, error) {
-	published, err := dispatch.PublishedVerifierRuns(ctx, r, d)
-	// Keep using published evidence once a verifier has been leased for it.
-	if err != nil || published == nil || len(published) > 0 {
-		return published, false, err
-	}
-	matches, err := dispatch.DeliveryRuns(ctx, r, d)
-	if err != nil {
-		return nil, false, err
-	}
-	same, err := dispatch.SamePublishedTree(ctx, r, d, matches)
-	return published, same, err
 }

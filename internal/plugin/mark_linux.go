@@ -7,26 +7,15 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
-
-type procMarkEntry struct {
-	startTime uint64
-	exe       string
-	marks     []string
-}
 
 var (
 	myUID = uint32(os.Geteuid())
 
 	markMu      sync.Mutex
 	markStarted = map[string]uint64{}
-	procCache   = map[int]procMarkEntry{}
-
-	// environReads counts /proc/<pid>/environ reads for tests in this package.
-	environReads atomic.Int64
 )
 
 func recordMarkStart(mark string) {
@@ -117,51 +106,6 @@ func readProcStat(dir string) (state string, ppid int, startTime uint64, ok bool
 	return fields[0], ppid, startTime, true
 }
 
-func cachedProcessMarks(proc, dir string, pid int, startTime uint64) []string {
-	if proc != "/proc" || startTime == 0 {
-		return processMarks(dir)
-	}
-	exe, err := os.Readlink(dir + "/exe")
-	if err != nil || exe == "" {
-		return processMarks(dir)
-	}
-	markMu.Lock()
-	entry, ok := procCache[pid]
-	markMu.Unlock()
-	if ok && entry.startTime == startTime && entry.exe == exe {
-		return entry.marks
-	}
-	marks, nonEmpty := readProcessMarks(dir)
-	if nonEmpty {
-		markMu.Lock()
-		procCache[pid] = procMarkEntry{startTime: startTime, exe: exe, marks: marks}
-		markMu.Unlock()
-	}
-	return marks
-}
-
-func pruneProcCache(entries []os.DirEntry) {
-	markMu.Lock()
-	if len(procCache) < 4096 {
-		markMu.Unlock()
-		return
-	}
-	markMu.Unlock()
-	live := make(map[int]struct{}, len(entries))
-	for _, e := range entries {
-		if pid, err := strconv.Atoi(e.Name()); err == nil {
-			live[pid] = struct{}{}
-		}
-	}
-	markMu.Lock()
-	for pid := range procCache {
-		if _, ok := live[pid]; !ok {
-			delete(procCache, pid)
-		}
-	}
-	markMu.Unlock()
-}
-
 // EndMarked ends every process that carries any of marks: SIGTERM, and SIGKILL after 250 ms. It
 // returns when none is left, and reports false where processes cannot be found by their mark.
 func EndMarked(marks ...string) bool {
@@ -228,7 +172,7 @@ func signalMarked(want []string, minStart uint64, sig syscall.Signal) (found boo
 		if minStart > 0 && startTime > 0 && startTime < minStart {
 			continue
 		}
-		if !hasAnyMark(cachedProcessMarks("/proc", dir, pid, startTime), want) {
+		if !hasAnyMark(processMarks(dir), want) {
 			continue
 		}
 		// The handle stays with this process when its number is used again, so read the mark
@@ -243,7 +187,6 @@ func signalMarked(want []string, minStart uint64, sig syscall.Signal) (found boo
 		}
 		_ = p.Release()
 	}
-	pruneProcCache(entries)
 	return found, nil
 }
 
@@ -256,16 +199,11 @@ func hasAnyMark(marks, want []string) bool {
 	return false
 }
 
+// An exec can change the mark even when the PID, start time and executable stay the same.
 func processMarks(dir string) []string {
-	marks, _ := readProcessMarks(dir)
-	return marks
-}
-
-func readProcessMarks(dir string) ([]string, bool) {
-	environReads.Add(1)
 	env, err := os.ReadFile(dir + "/environ")
 	if err != nil || len(env) == 0 {
-		return nil, false
+		return nil
 	}
-	return marksIn(strings.Split(string(env), "\x00")), true
+	return marksIn(strings.Split(string(env), "\x00"))
 }

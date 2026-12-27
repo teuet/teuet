@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -678,6 +679,22 @@ func enqueueRouted(t *testing.T, s Scheduler, tx *fakeTx, req EnqueueRequest) (E
 	}
 	res.Run = &run
 	return res, nil
+}
+
+func (f *fakeTx) RecallContext(ctx context.Context, terms []string, cap int) (int, map[string]int, string, error) {
+	rows, err := f.Dossiers(ctx)
+	if err != nil {
+		return 0, nil, "", err
+	}
+	known, err := f.LatestL3Journal(ctx, domain.KnownMemberID)
+	if errors.Is(err, store.ErrNotFound) {
+		err = nil
+	}
+	total := len(rows)
+	if cap > 0 {
+		total = min(cap, total)
+	}
+	return total, reference.RecallFrequencies(rows, terms, cap), known.Content, err
 }
 
 func (f *fakeTx) RecallDossiers(ctx context.Context, terms []string, limit int) ([]domain.Dossier, error) {

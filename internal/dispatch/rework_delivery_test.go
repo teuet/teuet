@@ -126,12 +126,12 @@ func TestWorkerLeaseNamesUnmergedDelivery(t *testing.T) {
 			},
 		},
 		{
-			name: "combined failure rework carries delivery",
+			name: "external rejection rework carries delivery",
 			req: func(id domain.ID, pool domain.PoolSnapshot) EnqueueRequest {
 				return EnqueueRequest{
 					DossierID: id, Role: domain.RunWorker, Provenance: domain.RunFromRework,
 					Pools: []domain.PoolSnapshot{pool}, Now: now,
-					BriefOverride: "Combined failure rework.",
+					BriefOverride: "External rejection rework.",
 				}
 			},
 		},

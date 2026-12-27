@@ -267,11 +267,7 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 		}
 	case "waiting":
 		why = "waits for " + cmp.Or(waitingOnWords[l.WaitingOn], string(l.WaitingOn))
-		if l.Detail.HeldStack() {
-			why = heldStackWaitText(l.Detail)
-		} else if l.Detail.HeldRound() {
-			why = heldRoundWaitText(l.Detail)
-		} else if l.Detail.MergeBusy() {
+		if l.Detail.MergeBusy() {
 			title := shortID(l.Detail.Ref)
 			if len(l.WaitsFor) > 0 {
 				title = cmp.Or(l.WaitsFor[0].Title, title)
@@ -558,12 +554,6 @@ func routingWaitText(w *domain.DossierWait) string {
 		return ""
 	}
 	token := w.Detail.Token
-	if w.Detail.HeldRound() {
-		return heldRoundWaitText(w.Detail)
-	}
-	if w.Detail.HeldStack() {
-		return heldStackWaitText(w.Detail) + " since " + w.Since.UTC().Format(time.RFC3339)
-	}
 	if w.WaitingOn == domain.WaitDeps && w.Detail.Ref != "" && !w.CancelledDependency() {
 		return orderText(w.State, w.Detail)
 	}
@@ -588,28 +578,6 @@ func routingWaitText(w *domain.DossierWait) string {
 		return "Model tier unavailable (" + detail + ")"
 	}
 	return ""
-}
-
-func heldRoundWaitText(detail *domain.WaitDetail) string {
-	text := "waits for merge checks " + shortID(detail.RunID) + " led by " + shortID(detail.Ref)
-	if detail.Reason != "" {
-		text += " because " + detail.Reason
-	}
-	if detail.Until != nil {
-		text += " until " + detail.Until.UTC().Format(time.RFC3339) + " at the latest"
-	}
-	return text
-}
-
-func heldStackWaitText(detail *domain.WaitDetail) string {
-	if detail.Reason != "" {
-		return "waits for " + detail.Reason + " in merge stack " + shortID(detail.RunID)
-	}
-	text := "waits for the merge stack led by " + shortID(detail.Ref) + " to finish"
-	if detail.RunID != "" {
-		text += " (" + shortID(detail.RunID) + ")"
-	}
-	return text
 }
 
 func formatRunTime(t time.Time) string {
@@ -668,7 +636,7 @@ func formatDossierViewMode(view dossierJSON, now time.Time, all bool) string {
 	}
 	b.WriteString(formatDossierHeader(view.DossierView))
 	if reason := routingWaitText(view.Wait); reason != "" &&
-		(view.Status == nil || view.Status.Reason != reason && !(view.Wait.Detail.HeldRound() && view.Status.Detail.HeldRound())) &&
+		(view.Status == nil || view.Status.Reason != reason) &&
 		(reason != domain.ReviewWaitingForChecks || !strings.Contains(status, reason)) {
 		fmt.Fprintf(&b, "  Reason:     %s\n", reason)
 	}
@@ -761,37 +729,6 @@ func formatDossierViewMode(view dossierJSON, now time.Time, all bool) string {
 		}
 		b.WriteByte('\n')
 	})
-	dossierSection(&b, "Merge stacks", view.HeldMergeBatches, func(batch domain.HeldMergeSummary) {
-		fmt.Fprintf(&b, "    - %s  %s", batch.RunID, domain.JoinIDs(batch.Members))
-		if batch.Tree != "" {
-			fmt.Fprintf(&b, "  checked tree %s", batch.Tree)
-		}
-		if batch.ReuseReason != "" {
-			if batch.LandedTree != "" {
-				fmt.Fprintf(&b, "  landed tree %s", batch.LandedTree)
-			}
-			fmt.Fprintf(&b, "  reused checks across %s (%s)", strings.Join(batch.SkippedCommits, ", "), batch.ReuseReason)
-		}
-		if len(batch.Failed) > 0 {
-			fmt.Fprintf(&b, "  failed %s", domain.JoinIDs(batch.Failed))
-		}
-		if len(batch.FailedChecks) > 0 {
-			fmt.Fprintf(&b, "  stopped at checks %s", domain.JoinIDs(batch.FailedChecks))
-		}
-		if batch.Rejection != "" {
-			fmt.Fprintf(&b, "  %s", batch.Rejection)
-		}
-		if len(batch.BrokenOnBase) > 0 {
-			fmt.Fprintf(&b, "  packages already broken on the target branch (%s)", strings.Join(batch.BrokenOnBase, ", "))
-		}
-		if batch.MovedTo != "" {
-			fmt.Fprintf(&b, "  branch %s moved from %s to %s", batch.TargetRef, batch.BaseOID, batch.MovedTo)
-		}
-		if len(batch.Conflicts) > 0 {
-			fmt.Fprintf(&b, "  conflicts %s", domain.JoinIDs(batch.Conflicts))
-		}
-		b.WriteByte('\n')
-	})
 	dossierSection(&b, "External comments", view.Comments, func(comment domain.JudgedComment) {
 		fmt.Fprintf(&b, "    - %q: %q (%s %s) %q\n", comment.Author, comment.Text, cmp.Or(comment.Decision, "pending"), comment.Delivery, comment.Reason)
 	})
@@ -865,12 +802,6 @@ func formatDossierViewMode(view dossierJSON, now time.Time, all bool) string {
 			p.CheckID, p.Result, shortHash(p.DeliverySHA256), shortHash(p.EvidenceSHA256))
 		if oid := view.ProbeCommits[p.ID]; oid != "" {
 			fmt.Fprintf(&b, "  tested=%s", shortHash(domain.Hash(oid)))
-			if m, ok := view.ProbeMerges[p.ID]; ok {
-				fmt.Fprintf(&b, "  merge=%s", shortHash(domain.Hash(m.Commit)))
-				if oid != m.BranchHead {
-					fmt.Fprintf(&b, "  branch head %s no longer contains the merge", shortHash(domain.Hash(m.BranchHead)))
-				}
-			}
 		}
 		if p.Result != domain.VerificationPass {
 			if line := view.ProbeFailures[p.ID]; line != "" {

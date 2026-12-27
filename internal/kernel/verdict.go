@@ -214,7 +214,7 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) (bool,
 			return domain.Verdict{}, err
 		}
 	}
-	if d, err = c.settle(d, v.ID); err != nil {
+	if d, err = c.settle(d, v.ID, nil, false); err != nil {
 		return domain.Verdict{}, err
 	}
 	if req.AskID != nil {
@@ -262,13 +262,29 @@ func (c command) checkRelayedApprovalBinding(d domain.Dossier, req VerdictReques
 	return nil
 }
 
-// settle follows every recorded owner or L3 decision: evaluate, then queue the work still owed.
-func (c command) settle(d domain.Dossier, decision domain.ID) (domain.Dossier, error) {
+// settle applies acceptance, releases dependents at publication or confirmation, and queues the work still owed.
+func (c command) settle(d domain.Dossier, decision domain.ID, pools []domain.PoolSnapshot, mergeReceipt bool) (domain.Dossier, error) {
 	d, err := c.evaluateAcceptance(d, decision)
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	return c.reconcileDelivery(d, nil)
+	if mergeReceipt {
+		if err := c.resolveOperationalAlert(domain.AlertNotice, mergeRetryNotice(d), "merge_succeeded"); err != nil {
+			return d, err
+		}
+		if d.State == domain.DossierDelivered {
+			released, err := dispatch.DependencyRelease(c.ctx, c.tx, d, false)
+			if err != nil {
+				return d, err
+			}
+			if released != "" {
+				if err := c.reconcileDependents(d.ID); err != nil {
+					return d, err
+				}
+			}
+		}
+	}
+	return c.reconcileDelivery(d, pools)
 }
 
 // returnToDelivered takes an item out of rework and ends that rework's wakes and hold Asks.
@@ -313,7 +329,7 @@ func (c command) repeatFailedChecks(d domain.Dossier, once bool) (domain.Dossier
 	if d, err = c.returnToDelivered(d, dispatch.ChecksRepeatedCode, nil); err != nil {
 		return d, false, err
 	}
-	d, err = c.settle(d, "")
+	d, err = c.settle(d, "", nil, false)
 	return d, true, err
 }
 
@@ -417,12 +433,7 @@ type acceptanceDecision struct {
 	missing          string // the first thing still owed before the item closes; empty when nothing is
 	evidence         domain.EventDetail
 	rejection        *domain.Verdict // rejection to carry into the rework brief
-	// retryChecks lists required post-merge probe checks whose latest result is their first
-	// failure since the delivery merged: L0 owes them one flake-check retry, not rework.
-	retryChecks []domain.ID
-	// regressions lists required post-merge probe checks that failed again after that retry:
-	// the merge stands, the item stays delivered, and L3 decides on a fix-forward item.
-	regressions []postMergeRegression
+	regressions      []postMergeRegression
 	// preMergeRetryChecks lists required pre-merge probe checks whose latest result is their
 	// first failure on this delivery: L0 owes them one re-run before rework (SPEC §4.5, pre-merge leg).
 	preMergeRetryChecks []domain.ID
@@ -432,10 +443,6 @@ type acceptanceDecision struct {
 	// flakyReceipts carries, per flaky check id, the probe receipt ids (the earlier failure and
 	// the passing re-run) that the flaky note and confirm evidence both cite.
 	flakyReceipts map[domain.ID][]domain.ID
-	// samePublishedTreeSkip reports whether a post-merge verifier was skipped because the merge
-	// fast-forwarded to the exact tree the pre-merge verifier already checked (dossier goal #2);
-	// evaluateAcceptance notes this decision on the audit trail.
-	samePublishedTreeSkip bool
 }
 
 // postMergeRegression is one required check that failed twice in a row on a delivery already
@@ -491,19 +498,19 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	if err != nil {
 		return acceptanceDecision{}, err
 	}
-	var publishedRuns map[domain.ID]bool
-	samePublishedTree := false
-	publishedRuns, samePublishedTree, err = publishedProbeBasis(c.ctx, c.tx, d)
+	publishedRuns, err := dispatch.PublishedVerifierRuns(c.ctx, c.tx, d)
 	if err != nil {
 		return acceptanceDecision{}, err
-	}
-	if review.RetainedFrom != "" {
-		samePublishedTree = false
 	}
 	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
 	if err != nil {
 		return acceptanceDecision{}, err
 	}
+	publisherTargets, err := dispatch.PublisherVerificationTargets(c.ctx, c.tx, d, review.Matches)
+	if err != nil {
+		return acceptanceDecision{}, err
+	}
+	verifyPublished := len(publisherTargets) > 0 && !d.Bundled()
 	risk := domain.DeriveRisk(d, hasIrreversibleEffect(effects))
 	var human domain.Verdict
 	var dismissed []domain.ID
@@ -511,7 +518,6 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	probe := make(map[domain.ID]domain.ProbeResult)
 	retainedProbe := make(map[domain.ID]domain.ProbeResult)
 	publishedProbe := make(map[domain.ID]domain.ProbeResult)
-	publishedFails := make(map[domain.ID][]domain.ID)
 	testedCommit := make(map[domain.ID]string)
 	preMergeFailIDs := make(map[domain.ID][]domain.ID)
 	disposed := make(map[domain.ID]bool)
@@ -557,9 +563,6 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			testedCommit[p.ID] = auditTestedCommit(ev)
 			if publishedRuns[p.RunID] {
 				publishedProbe[p.CheckID] = p
-				if p.Result == domain.VerificationFail {
-					publishedFails[p.CheckID] = append(publishedFails[p.CheckID], p.ID)
-				}
 			} else {
 				probe[p.CheckID] = p
 				if p.Result == domain.VerificationFail {
@@ -571,16 +574,15 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		}
 	}
 	result := acceptanceDecision{
-		review:                review,
-		human:                 human,
-		dismissed:             dismissed,
-		merged:                merged,
-		repeated:              repeated,
-		workerActive:          activeWorkerRun(review.Runs, d.Intent.Rev) != nil,
-		rejection:             reviewReject,
-		evidence:              domain.EventDetail{ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256}},
-		flakyReceipts:         make(map[domain.ID][]domain.ID),
-		samePublishedTreeSkip: samePublishedTree,
+		review:        review,
+		human:         human,
+		dismissed:     dismissed,
+		merged:        merged,
+		repeated:      repeated,
+		workerActive:  activeWorkerRun(review.Runs, d.Intent.Rev) != nil,
+		rejection:     reviewReject,
+		evidence:      domain.EventDetail{ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256}},
+		flakyReceipts: make(map[domain.ID][]domain.ID),
 	}
 	result.workerSince = slices.ContainsFunc(review.Runs, func(run domain.Run) bool {
 		return run.Role == domain.RunWorker && run.IntentRev == d.Intent.Rev && run.Kind != domain.KindShadow && review.Matches[run.ID]
@@ -620,7 +622,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		case domain.CheckReview:
 		case domain.CheckProbe, domain.CheckMutation:
 			p := probe[check.ID]
-			postMerge := check.Kind == domain.CheckProbe && publishedRuns != nil && !samePublishedTree
+			postMerge := check.Kind == domain.CheckProbe && verifyPublished
 			if postMerge {
 				p = publishedProbe[check.ID]
 			} else if check.Kind == domain.CheckMutation && p.ID == "" && retainedProbe[check.ID].ID != "" &&
@@ -638,16 +640,11 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			disposedRegression := false
 			switch {
 			case p.Result == domain.VerificationFail && postMerge:
-				_, final := domain.WakePostMergeFailure.CountFailures(publishedFails[check.ID], 0)
 				switch {
 				case disposed[check.ID]:
 					// The owner already answered no_action for this check.
 					// The disposition is the evidence for the check on the merged delivery.
 					disposedRegression = true
-				case !final && !check.Final:
-					// First failure since this delivery merged: a flake check, not rework. The
-					// merge already happened and stands; L0 owes the check one retry.
-					result.retryChecks = append(result.retryChecks, check.ID)
 				default:
 					// A final failure is a post-merge regression. The item stays
 					// delivered; L3, not L0, decides whether to file a fix-forward item.
@@ -682,14 +679,17 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			needHuman = true
 		}
 	}
-	// A scoped regression (SPEC §4.11) already failed twice on the delivery and passed on the
-	// base, so like a failed required check it reworks the item without another re-run.
 	for _, p := range []domain.ProbeResult{probe[domain.ScopedCheckID], publishedProbe[domain.ScopedCheckID]} {
-		if p.Result == domain.VerificationInconclusive && p.ScopedTimeout != nil {
+		if p.Result == domain.VerificationInconclusive {
 			pending = true
-			miss("scoped Go tests reached their time limit")
+			if p.ScopedTimeout != nil {
+				miss("scoped Go tests reached their time limit")
+			} else {
+				miss("required check " + string(domain.ScopedCheckID))
+			}
 		}
 	}
+	// A scoped regression already failed twice on the delivery and passed on the base.
 	if p := probe[domain.ScopedCheckID]; p.Result == domain.VerificationFail {
 		result.failed, result.probeFailed = true, true
 		result.scopedRegression = !slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
@@ -867,19 +867,9 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 			return domain.Dossier{}, err
 		}
 	}
-	if result.samePublishedTreeSkip {
-		if err := c.noteDecision(d, reasonPostMergeVerifierSkippedSameTree); err != nil {
-			return domain.Dossier{}, err
-		}
-	}
-	if !result.failed && (len(result.retryChecks) > 0 || len(result.preMergeRetryChecks) > 0) {
+	if !result.failed && len(result.preMergeRetryChecks) > 0 {
 		if err := c.scheduleProbeRetry(d); err != nil {
 			return domain.Dossier{}, err
-		}
-		if len(result.retryChecks) > 0 {
-			if err := c.reconcileDependents(d.ID); err != nil {
-				return domain.Dossier{}, err
-			}
 		}
 	}
 	if len(result.regressions) > 0 {
@@ -1087,7 +1077,7 @@ func (c command) confirmationReady(d domain.Dossier, basis domain.ConfirmBasis) 
 }
 
 func (c command) confirmationReadyWithReview(d domain.Dossier, basis domain.ConfirmBasis, review dispatch.DeliveryReviewStatus) (bool, error) {
-	if review.Failed {
+	if review.Failed || d.WaitingOn == domain.WaitL2 || d.WaitingOn == domain.WaitL3 {
 		return false, nil
 	}
 	published, err := dispatch.DeliveryPublished(c.ctx, c.tx, d, review)
@@ -1161,7 +1151,7 @@ func (c command) ownDelivery(d domain.Dossier) (bool, error) {
 
 // hasIrreversibleEffect reports whether the ledger holds an irreversible effect that was not
 // fence-rejected. It asks the one reversibility classifier: SideEffect.Irreversible marks every
-// fenced effect, including a staged-reversible protected merge, so it cannot answer this.
+// fenced effect, including a staged-reversible merge, so it cannot answer this.
 func hasIrreversibleEffect(effects []domain.SideEffect) bool {
 	return slices.ContainsFunc(effects, func(e domain.SideEffect) bool {
 		return reversibilityOf(e.Action, e.Target) == domain.Irreversible && e.State != domain.SideEffectFenceRejected

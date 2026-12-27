@@ -190,7 +190,7 @@ func (x *externalDrill) restart(id domain.ID, casRoot string) *agent {
 		merge.NewRunner(NewLocalGit(client), NewFence(client)), nil, x.clock).(*agent)
 	x.t.Cleanup(func() {
 		a.reloads.Wait()
-		a.waitHookChecks()
+
 	})
 	a.runtimes["fake"] = &fakeRuntime{}
 	delete(a.failed, "fake") // its first check passed
@@ -865,8 +865,8 @@ func TestExternalRejection(t *testing.T) {
 	x.merge()
 	x.outside(x.effect(d), "reject", "bob is out of patience")
 	x.pass(x.node, askDue)
-	x.expect(d, domain.DossierDelivered, domain.WaitL3, domain.SideEffectFenceRejected)
-	x.equal("told", len(x.told(d, dispatch.MergeRetryLimit)), 1)
+	x.expect(d, domain.DossierRunning, domain.WaitL3, domain.SideEffectFenceRejected)
+	x.equal("rework question", len(x.asks(d, "rework_cap:")), 1)
 	x.ok(x.l0.Sweep(x.ctx))
 	x.idle(domain.RunMerge)
 	x.idle(domain.RunWorker)
@@ -1052,7 +1052,7 @@ func TestExternalLocalCause(t *testing.T) {
 			"the branch main has commits that did not land", nil},
 		"checkout is dirty": {func(x *externalDrill) { x.ok(os.WriteFile(filepath.Join(x.root, "draft.txt"), nil, 0o600)) },
 			"has uncommitted changes", nil},
-		"checkout is gone": {func(x *externalDrill) { x.ok(os.Rename(x.root, x.root+".away")) }, "serves no protected checkout",
+		"checkout is gone": {func(x *externalDrill) { x.ok(os.Rename(x.root, x.root+".away")) }, "serves no checkout",
 			func(x *externalDrill) {
 				x.ok(os.Rename(x.root+".away", x.root))
 				x.node = x.restart("node-1", x.node.cfg.CASRoot)
@@ -1097,7 +1097,7 @@ func TestExternalLocalCause(t *testing.T) {
 			} else {
 				env := append(os.Environ(), "GIT_COMMITTER_NAME=alice", "GIT_COMMITTER_EMAIL=alice@example.invalid")
 				command := strings.Split(question, "`")[1]
-				out, err := plugin.RunShellCommand(x.ctx, x.root, env, 0, command)
+				out, err := plugin.RunDetachedCommand(x.ctx, x.root, env, nil, 0, "sh", "-c", command)
 				if err != nil || out.ExitCode != 0 {
 					t.Fatalf("%s: exit %d, %v\n%s\n%s", question, out.ExitCode, err, out.Stdout, out.Stderr)
 				}
@@ -1204,7 +1204,7 @@ func TestExternalGateAndBinding(t *testing.T) {
 		}
 	}
 	// A node that does not know publishers cannot get a permit for its local branch.
-	update := &kernel.MergeRefUpdate{RepoID: x.repo.ID, Root: x.root, OldOID: base, NewOID: base}
+	update := &kernel.MergeRefUpdate{RepoID: x.repo.ID, Root: x.root, NewOID: base}
 	if res := check(externalProject, update); res.Allowed || !strings.Contains(res.Reason, "invalid_merge_target") {
 		t.Fatalf("local update of a bound repository = %+v", res)
 	}

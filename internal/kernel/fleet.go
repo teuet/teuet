@@ -18,7 +18,6 @@ import (
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/inbox"
-	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -604,9 +603,6 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			Now:      c.at,
 			Capacity: req.Capacity, Instance: req.Instance, Retired: retired,
 			CAS: s.cfg.CAS,
-			PrepareMerge: func(d domain.Dossier, run domain.Run) (bool, error) {
-				return c.prepareMergeLease(d, run, pools)
-			},
 		})
 		if err != nil {
 			return PullLeaseResult{}, err
@@ -622,11 +618,15 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 				return PullLeaseResult{}, err
 			}
 		}
+		var title string
 		// Transition ready dossier open -> running on first worker lease grant (T2).
 		if run.DossierID != nil && !run.Kind.In(domain.KindShadow, domain.KindSample) {
 			d, err := c.tx.Dossier(ctx, *run.DossierID)
 			if err != nil {
 				return PullLeaseResult{}, err
+			}
+			if run.Role == domain.RunWorker {
+				title = d.DisplayTitle()
 			}
 			if d.State == domain.DossierOpen && run.Role == domain.RunWorker {
 				d, err = c.setState(d, domain.DossierRunning, "lease_granted")
@@ -644,6 +644,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			LeaseNonce:              pulled.LeaseNonce,
 			Brief:                   pulled.Brief,
 			SpaceContext:            pulled.SpaceContext,
+			Title:                   title,
 			PathClaims:              append([]domain.PathClaim{}, pulled.PathClaims...),
 			RepoIDs:                 pulled.RepoIDs,
 			BaseRefs:                pulled.BaseRefs,
@@ -665,7 +666,6 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			DesignRun:               pulled.DesignRun,
 			DesignReview:            pulled.DesignReview,
 			Transfer:                pulled.Transfer,
-			FailedTargetCommits:     pulled.FailedTargetCommits,
 		}, nil
 	})
 	if err == nil && result.Leased && designArtifact != "" && s.cfg.CAS != nil {
@@ -2248,7 +2248,7 @@ func (c command) retryHeld(d domain.Dossier, ask domain.Ask, reason string) erro
 		return err
 	}
 	if d.State == domain.DossierDelivered {
-		_, err = c.settle(d, "")
+		_, err = c.settle(d, "", nil, false)
 		return err
 	}
 	pools, err := c.currentPools()
@@ -2420,38 +2420,14 @@ func (c command) inferRunCause(dp *domain.Dossier, req dispatch.EnqueueRequest) 
 	return domain.RunCauseFirst, nil
 }
 
-// holdForMerge holds an item whose merge is not tried again in this goal revision, and tells its
-// owner why. A new goal revision ends the hold (SPEC §4.5).
-func (c command) holdForMerge(id domain.ID, reason string) error {
-	d, err := c.tx.Dossier(c.ctx, id)
-	if err != nil || domain.TerminalState(d.State) || d.State == domain.DossierParked {
+func (c command) holdForMerge(d domain.Dossier, topic domain.AskTopic, question string) error {
+	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
+		return nil
+	}
+	if _, err := c.setWaiting(d, domain.WaitL3, string(topic)); err != nil {
 		return err
 	}
-	if d.WaitingOn != domain.WaitL3 {
-		if d, err = c.setWaiting(d, domain.WaitL3, reason); err != nil {
-			return err
-		}
-	}
-	message := "Merge retries are exhausted for this intent revision. Review the failed runs and revise the dossier intent to try again."
-	switch reason {
-	case dispatch.MergeScopeRejected:
-		message = "The broker rejected the credential scope for this run, so it will not be retried. Fix the repository, action, or branch grant, then revise the goal."
-	case dispatch.MergeRemoteRefused:
-		detail := ""
-		if effects, err := c.tx.SideEffects(c.ctx, &d.ID); err == nil {
-			for _, se := range effects {
-				if se.IntentRev == d.Intent.Rev && se.Action == domain.ActionMerge && strings.HasPrefix(se.Reason, merge.ReasonRemoteRefused) {
-					detail = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(se.Reason, merge.ReasonRemoteRefused), ":"))
-				}
-			}
-		}
-		message = "The remote refused the push and did not land it."
-		if detail != "" {
-			message = fmt.Sprintf("The remote refused the push and did not land it: %s.", detail)
-		}
-		message += " Fix the remote rights, branch protection, hook, or target, then revise the goal."
-	}
-	return c.tell(domain.AskTopic(reason).Key(mergeStop(d)), d.Owner, message, d.ID)
+	return c.openHoldAsk(d, topic.Key(string(d.ID)), question, "retry")
 }
 
 // withdrawSupersededAsks closes questions that belonged to the delivery being replaced.

@@ -354,7 +354,7 @@ func (c command) reconsiderDeniedVerdict(d domain.Dossier, v domain.Verdict) err
 			return err
 		}
 	}
-	_, err := c.settle(d, "")
+	_, err := c.settle(d, "", nil, false)
 	return err
 }
 

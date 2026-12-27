@@ -1,10 +1,10 @@
 package kernel
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -15,7 +15,11 @@ import (
 // the published (post-merge) verifier only.
 func postMergeFixture(t *testing.T) (*fleetFixture, domain.Dossier, domain.Artifact) {
 	t.Helper()
-	return postMergeFixtureChecks(t, "probe-1")
+	ff, d, commit := postMergeFixtureChecks(t, "probe-1")
+	// Older ledgers could still have a delivered item after publication.
+	d.State, d.ConfirmedAt, d.ConfirmBasis = domain.DossierDelivered, nil, nil
+	put(&ff.db.tx.dossiers, d.ID, d)
+	return ff, d, commit
 }
 
 // postMergeFixtureChecks is postMergeFixture with one required probe check per id.
@@ -73,33 +77,6 @@ func postMergeFixtureChecks(t *testing.T, ids ...domain.ID) (*fleetFixture, doma
 	return ff, ff.dossier(d.ID), commit
 }
 
-// markPublished patches run's most recent lease event with the verifier_published_oid marker
-// the real scheduler (internal/dispatch) sets when it leases a verifier against the already
-// published commit; the fake test dispatch used here does not.
-func (ff *fleetFixture) markPublished(run domain.Run, oid string) {
-	ff.t.Helper()
-	encoded, err := json.Marshal(oid)
-	check(ff.t, err)
-	for i := len(ff.db.tx.events) - 1; i >= 0; i-- {
-		ev := ff.db.tx.events[i]
-		if ev.Kind == domain.EventRunLeased && ev.EntityID == run.ID {
-			ff.db.tx.events[i].Detail.Changes = append(ff.db.tx.events[i].Detail.Changes,
-				domain.FieldChange{Field: "verifier_published_oid", After: encoded})
-			return
-		}
-	}
-	ff.t.Fatalf("no run_leased event found for run %s", run.ID)
-}
-
-func (ff *fleetFixture) leasePublishedVerifier(oid string) PullLeaseResult {
-	ff.t.Helper()
-	ctx := ff.t.Context()
-	lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(ff.t)
-	equal(ff.t, "a post-merge verifier is queued", lease.Run.Role, domain.RunVerifier)
-	ff.markPublished(*lease.Run, oid)
-	return lease
-}
-
 func probesFor(commit, evidence domain.Artifact, result domain.VerificationResult, ids ...domain.ID) []ProbeEvidence {
 	var probes []ProbeEvidence
 	for _, id := range ids {
@@ -118,46 +95,42 @@ func publishedProbeReceipt(lease PullLeaseResult, commit, evidence domain.Artifa
 	}
 }
 
-// A post-merge probe that fails once and then passes on retry (a flake) proceeds to
-// confirmation normally, and both probe receipts are kept in the ledger.
-func TestPostMergeProbeFlakePassesOnRerun(t *testing.T) {
+// A publisher still verifies the landed result and lets the owner dispose of a failed check.
+func TestPublisherRegressionNoActionConfirms(t *testing.T) {
 	ff, d, commit := postMergeFixture(t)
-	ctx := ff.t.Context()
-	oid := strings.Repeat("a", 40)
+	ctx := t.Context()
+	const target = "example.invalid/alice/project:main"
+	ff.db.tx.repositories[0].Targets = []domain.PublicationTarget{{
+		Branch: "refs/heads/main", PublishTo: "fake=" + target,
+	}}
+	local := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
+	effect := ff.db.tx.sideEffects[local]
+	delete(ff.db.tx.sideEffects, local)
+	effect.Target = target
+	effect.OpID = domain.SideEffectOpID(d.ID, d.Intent.Rev, effect.Action, target)
+	put(&ff.db.tx.sideEffects, effect.OpID, effect)
+	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
 
-	first := ff.leasePublishedVerifier(oid)
-	evFail := artifact(domain.ArtifactLog, "post-merge-probe-fail")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(first, commit, evFail, domain.VerificationFail)))(t)
+	check(t, ff.svc.Sweep(ctx))
+	lease := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+	log := artifact(domain.ArtifactLog, "publisher result failed the required check")
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(lease, commit, log, domain.VerificationFail)))(t)
+	runCmd(t, ff, func(c command) error {
+		_, _, err := c.askRegressions(ff.dossier(d.ID))
+		return err
+	})
 
-	d = ff.dossier(d.ID)
-	equal(t, "flake does not rework", d.State, domain.DossierDelivered)
-
-	second := ff.leasePublishedVerifier(oid)
-	evPass := artifact(domain.ArtifactLog, "post-merge-probe-pass")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(second, commit, evPass, domain.VerificationPass)))(t)
-
-	d = ff.dossier(d.ID)
-	equal(t, "a flake that passes on retry proceeds to confirmation", d.State, domain.DossierConfirmed)
-
-	view := unwrap(ff.svc.DossierView(ctx, d.ID))(t)
-	if len(view.CurrentProbes) != 1 || view.CurrentProbes[0].RunID != second.Run.ID || view.CurrentProbes[0].Result != domain.VerificationPass {
-		t.Fatalf("current probes must show the passing published checkout: %+v", view.CurrentProbes)
-	}
-
-	probes := unwrap(ff.db.tx.ProbeResults(ctx, d.ID))(t)
-	postMergeRuns := map[domain.ID]bool{first.Run.ID: true, second.Run.ID: true}
-	n := 0
-	for _, p := range probes {
-		if p.CheckID == "probe-1" && p.DeliverySHA256 == commit.SHA256 && postMergeRuns[p.RunID] {
-			n++
+	for _, ask := range unwrap(ff.db.tx.Asks(ctx, &d.ID))(t) {
+		if ask.State != domain.AskOpen || !ask.Is(domain.AboutRegression) {
+			continue
 		}
-	}
-	equal(t, "both the post-merge failing and passing probe receipts are recorded", n, 2)
-
-	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-	for _, ask := range asks {
-		if strings.HasPrefix(ask.RootCauseKey, "post_merge_regression:") {
-			t.Fatalf("a flake that recovers must not open a regression ask: %+v", ask)
+		unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "no_action"}))(t)
+		confirmed := ff.dossier(d.ID)
+		equal(t, "publisher delivery confirmed", confirmed.State, domain.DossierConfirmed)
+		if confirmed.ConfirmBasis == nil || *confirmed.ConfirmBasis != domain.ConfirmProbe {
+			t.Fatalf("publisher confirmation basis = %v, want probe", confirmed.ConfirmBasis)
 		}
+		return
 	}
+	t.Fatal("publisher regression did not open a question")
 }

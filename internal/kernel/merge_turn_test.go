@@ -98,12 +98,6 @@ func TestExpiredMergeFreesTheRepository(t *testing.T) {
 	if !first.Leased || first.Run == nil || first.Run.ID != firstRun.ID {
 		t.Fatalf("first lease = %+v, want %s", first, firstRun.ID)
 	}
-	// While the first merge holds the repository, the second cannot lease.
-	blocked := pullMerge()
-	if blocked.Leased {
-		t.Fatalf("second merge leased %s while first merge %s was still active", blocked.Run.ID, firstRun.ID)
-	}
-
 	// Advance past lease expiry without any heartbeat and run Sweep.
 	if first.Run.LeaseExpiresAt == nil {
 		t.Fatal("first merge lease has no LeaseExpiresAt")
@@ -111,7 +105,7 @@ func TestExpiredMergeFreesTheRepository(t *testing.T) {
 	ff.clock.at = first.Run.LeaseExpiresAt.Add(time.Second)
 	check(t, ff.svc.Sweep(ctx))
 
-	// The first merge is now lease_lost; the waiting second merge leases next.
+	// The first merge is now lease_lost.
 	expired := ff.db.tx.runs[firstRun.ID]
 	if expired.EndedAt == nil || expired.Outcome == nil || *expired.Outcome != domain.RunLeaseLost {
 		t.Fatalf("first merge after expiry = %+v, want lease_lost", expired)
@@ -122,9 +116,7 @@ func TestExpiredMergeFreesTheRepository(t *testing.T) {
 	}
 }
 
-// An external publication holds the repository only while its merge run is leased. Once the
-// change is submitted and the run ends, other merges of that repository proceed while the first
-// item waits on the external system (SPEC §4.9, §12.4).
+// A submitted external change keeps its own publication wait while other merges proceed.
 func TestSubmittedChangeDoesNotHoldMerges(t *testing.T) {
 	ff := newFleetFixture(t)
 	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
@@ -152,11 +144,6 @@ func TestSubmittedChangeDoesNotHoldMerges(t *testing.T) {
 	if !first.Leased || first.Run == nil || first.Run.ID != aliceRun.ID {
 		t.Fatalf("first lease = %+v, want %s", first, aliceRun.ID)
 	}
-	// While alice's merge run is still leased, bob's merge waits.
-	if blocked := pullMerge(); blocked.Leased {
-		t.Fatalf("bob leased %s while alice's merge was still running", blocked.Run.ID)
-	}
-
 	// Alice submits the external change and ends its merge run.
 	op := domain.SideEffectOpID(alice.ID, alice.Intent.Rev, domain.ActionMerge, target)
 	put(&ff.db.tx.sideEffects, op, domain.SideEffect{
@@ -195,9 +182,7 @@ func TestSubmittedChangeDoesNotHoldMerges(t *testing.T) {
 
 // Five stale-base rejections open no question, park nothing, record no environment-failure
 // streak, and leave the merge queued every time regardless of whether the node reports the
-// receipt as failure (current node) or environment (older node). A genuine environment failure
-// without a stale_base rejection for its own run still counts toward the streak even after an
-// earlier run of the item hit stale_base (SPEC §4.9).
+// receipt as failure or environment. Only genuine failures extend the retry delay (SPEC §4.9).
 func TestStaleBaseNeverStopsMerges(t *testing.T) {
 	setup := func(t *testing.T) (*fleetFixture, domain.Dossier) {
 		t.Helper()
@@ -281,53 +266,23 @@ func TestStaleBaseNeverStopsMerges(t *testing.T) {
 		})
 	}
 
-	t.Run("environment_without_stale_base_still_counts", func(t *testing.T) {
+	t.Run("stale base leaves the genuine failure streak unchanged", func(t *testing.T) {
 		ff, d := setup(t)
 		ctx := t.Context()
-
-		// Seed one earlier environment failure on the item so we can verify both that
-		// stale_base does not extend the streak and that two subsequent genuine merge
-		// environment failures extend it to the 3-failure parking threshold.
-		envFC := domain.FailureEnvironment
-		d.Attempts = []domain.Attempt{{
-			AttemptNo: 1, IntentRev: d.Intent.Rev, FailureClass: &envFC,
-			Verification: domain.Verification{Result: domain.VerificationFail},
-		}}
-		put(&ff.db.tx.dossiers, d.ID, d)
-
-		// An earlier merge run hits stale_base with an environment receipt: free retry,
-		// streak unchanged at 1.
-		run, nonce := leaseNextMerge(t, ff)
-		recordStaleBase(t, ff, d, run, nonce, 0)
-		unwrap(ff.svc.RecordReceipt(ctx, actorFor(run), RunReceipt{
-			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunFailed,
-			ErrorClass: "environment", ErrorMessage: "merge target advanced past delivery base",
-		}))(t)
-		d = ff.dossier(d.ID)
-		equal(t, "after stale base item stays delivered", d.State, domain.DossierDelivered)
-		equal(t, "after stale base attempts unchanged", len(d.Attempts), 1)
-		equal(t, "after stale base merge stays queued", queuedMergeRuns(ff, d.ID), 1)
-
-		// Subsequent runs fail with genuine environment errors (no stale_base recorded for
-		// those runs): the earlier stale_base does not excuse them, and the streak reaches
-		// 3 and parks the item.
-		for round := 1; round <= 2; round++ {
-			run, _ = leaseNextMerge(t, ff)
+		for round := range 4 {
+			run, nonce := leaseNextMerge(t, ff)
+			if round == 1 {
+				recordStaleBase(t, ff, d, run, nonce, round)
+			}
 			unwrap(ff.svc.RecordReceipt(ctx, actorFor(run), RunReceipt{
 				RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunFailed,
-				ErrorClass: "environment", ErrorMessage: "git binary failed on node",
+				ErrorClass: "environment",
 			}))(t)
-			d = ff.dossier(d.ID)
-			equal(t, "environment attempt count", len(d.Attempts), 1+round)
-			last := d.Attempts[len(d.Attempts)-1]
-			if last.FailureClass == nil || *last.FailureClass != domain.FailureEnvironment {
-				t.Fatalf("round %d: last attempt failure class = %v, want environment", round, last.FailureClass)
-			}
-			if round == 1 {
-				equal(t, "not parked before threshold", d.State, domain.DossierDelivered)
-			} else {
-				equal(t, "parked on third consecutive environment failure", d.State, domain.DossierParked)
-			}
+			equal(t, "item stays delivered", ff.dossier(d.ID).State, domain.DossierDelivered)
 		}
+		lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		equal(t, "third genuine failure delays the lease", lease.Leased, false)
+		ff.clock.at = ff.clock.at.Add(2 * time.Minute)
+		leaseNextMerge(t, ff)
 	})
 }

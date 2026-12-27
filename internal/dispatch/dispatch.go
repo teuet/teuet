@@ -121,8 +121,7 @@ type PullRequest struct {
 	Instance string
 	Retired  map[domain.ID]*time.Time
 	CAS      cas.Store // holds the briefs of self-contained runs
-	// PrepareMerge lets L0 reconcile merge holds before choosing the next lease.
-	PrepareMerge func(domain.Dossier, domain.Run) (changed bool, err error)
+
 }
 
 // PullResult returns the granted lease, deterministic default brief, and soft path claims (SPEC §4.1, §4.9, §8.3).
@@ -190,9 +189,6 @@ type PullResult struct {
 	DesignArtifact domain.Hash
 	// Transfer carries predecessor metadata and worktree history for a reused worker directory (SPEC §8.7).
 	Transfer Transfer
-	// FailedTargetCommits maps each repository whose merged check failed to the target
-	// branch commit that check ran against (SPEC §8.7).
-	FailedTargetCommits map[domain.ID]string `json:",omitempty"`
 }
 
 // LeaseNonceHash is the stored fingerprint of the nonce sent in a lease grant.
@@ -234,10 +230,9 @@ type KernelFailureRequest struct {
 
 // KernelFailureResult returns the attempt to persist and any replacement queued run (SPEC §4.5–§4.6).
 type KernelFailureResult struct {
-	Attempt        domain.Attempt
-	RequeuedRun    *domain.Run
-	OpenPoolID     *domain.ID
-	MergeRetryStop string
+	Attempt     domain.Attempt
+	RequeuedRun *domain.Run
+	OpenPoolID  *domain.ID
 	// PlatformRefused reports that a second vendor refused the item in this role, or that no
 	// other vendor can take it: the kernel asks the owner instead of queuing a run (SPEC §4.5).
 	PlatformRefused bool

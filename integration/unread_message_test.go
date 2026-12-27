@@ -131,7 +131,7 @@ func TestSayDuringDeliveryPipeline(t *testing.T) {
 				equal(t, "message in the next reviewer's brief", strings.Contains(reviewBrief, forNextReviewer), true)
 			}
 
-			// Advance main so the delivery is replayed and still has a post-merge check.
+			// Advance main after the delivery passed its checks.
 			g.commit("advance main", "-c", "core.hooksPath="+os.DevNull)
 			_, err := f.runner(node.ID).Execute(f.leaseContext(mergeRun), g.root, mergeRun.ID, mergeRun.LeaseEpoch, "", mergeCandidate(d, mergeRun, tip))
 			check(t, err)
@@ -147,8 +147,6 @@ func TestSayDuringDeliveryPipeline(t *testing.T) {
 			}
 			closed("before the merge receipt")
 			f.succeed(node.ID, mergeRun, nil, nil, nil, 0)
-			verifier, _ := f.pullRole(node.ID, domain.RunVerifier)
-			pass(verifier)
 			equal(t, "state", f.dossier(d.ID).State, domain.DossierConfirmed)
 			closed("after the landing")
 			check(t, say(owner, "The result was announced", false))

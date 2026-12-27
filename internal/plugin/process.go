@@ -188,11 +188,6 @@ var ErrShellUnsupported = errors.New("install Git for Windows to run shell check
 // ShellPath finds the shell used for checks in the node environment.
 func ShellPath() (string, error) { return shellPath(nil) }
 
-// RunShellCommand runs a check specification through the platform shell.
-func RunShellCommand(ctx context.Context, dir string, env []string, maxOutputBytes int, spec string) (RunCommandResult, error) {
-	return runShellCommand(ctx, dir, env, maxOutputBytes, nil, spec)
-}
-
 func runDetachedCommand(ctx context.Context, dir string, env []string, stdinBytes []byte, maxOutputBytes int, onOutput func(), name string, args ...string) (RunCommandResult, error) {
 	if err := ctx.Err(); err != nil {
 		return RunCommandResult{ExitCode: -1}, err

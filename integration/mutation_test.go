@@ -12,7 +12,7 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 )
 
-func TestMutationRequiresProbeOnReplay(t *testing.T) {
+func TestMutationAndProbeRunBeforeRebase(t *testing.T) {
 	t.Setenv("PATH", filepath.Join(runtime.GOROOT(), "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GOWORK", "off")
 	// Force a short alias for the run directory even with a short ambient TMPDIR.
@@ -43,7 +43,7 @@ func TestAnswer(t *testing.T) {
 	node := f.registerNode("node-mutation", []domain.ID{repo.ID})
 	f.reportProbe(node.ID, "pool-mutation", 8, true, "", nil)
 	f.heartbeat(node.ID, nil)
-	d := f.openDossier("Verify the published commit", []domain.Check{
+	d := f.openDossier("Verify the delivery commit", []domain.Check{
 		{ID: "probe", Kind: domain.CheckProbe, Spec: "test ! -f incompatible.txt", Required: true},
 		{ID: "mutation", Kind: domain.CheckMutation, Spec: `{"command":"go test ./...","assertion":"incorrect answer"}`, Required: true},
 	}, []domain.RepoTarget{{RepoID: repo.ID}}, nil)
@@ -77,13 +77,7 @@ func TestAnswer(t *testing.T) {
 	check(t, err)
 	worked, err = agent.RunOnce(f.ctx())
 	check(t, err)
-	equal(t, "merge considered the replay", worked, true)
-	equal(t, "unverified replay did not publish", g.run("rev-parse", "HEAD"), concurrent)
-	for range 2 {
-		worked, err = agent.RunOnce(f.ctx())
-		check(t, err)
-		equal(t, "replay verifier ran", worked, true)
-		equal(t, "incompatible replay did not publish", g.run("rev-parse", "HEAD"), concurrent)
-	}
-	equal(t, "failed replay returned the delivery for rework", f.dossier(d.ID).State, domain.DossierRunning)
+	equal(t, "merge ran", worked, true)
+	equal(t, "rebased delivery preserves the branch move", g.run("rev-parse", "HEAD^"), concurrent)
+	equal(t, "passes on the delivery confirm the item", f.dossier(d.ID).State, domain.DossierConfirmed)
 }

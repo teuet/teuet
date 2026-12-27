@@ -95,7 +95,7 @@ func (s *service) DecideFinding(ctx context.Context, actor domain.Principal, req
 		}
 		if d, err := c.tx.Dossier(ctx, finding.DossierID); err == nil {
 			if req.Action == domain.FindingDismissed {
-				if d, err = c.settle(d, finding.ID); err != nil {
+				if d, err = c.settle(d, finding.ID, nil, false); err != nil {
 					return domain.AuditFinding{}, err
 				}
 			}
@@ -352,7 +352,7 @@ func (c command) currentWaits() (map[domain.ID]domain.DossierWait, error) {
 		dossierWaits(w.dossiers, nil, w.asks, w.krs, w.effects, capacityHolds, w.open), runs, c.at)
 	waits := make(map[domain.ID]domain.DossierWait)
 	for _, wait := range current {
-		if hold := holds[wait.DossierID]; (hold.Detail.HeldStack() || hold.Detail.HeldRound() || hold.Detail.MergeBusy()) &&
+		if hold := holds[wait.DossierID]; hold.Detail.MergeBusy() &&
 			(wait.WaitingOn == domain.WaitNone || wait.WaitingOn == domain.WaitNode) {
 			if wait.Detail != nil {
 				hold.Detail.HeldPredicate = wait.Detail.HeldPredicate

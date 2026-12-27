@@ -28,18 +28,17 @@ import (
 )
 
 type operator struct {
-	l0                operatorLedger
-	casRoot           string
-	s3                cas.Store // set when artifacts live in S3; scanned commits are copied there from casRoot
-	git               observer.Observer
-	metrics           metrics.Reporter
-	actor             domain.Principal
-	supervised        bool // the command carries a supervisor's session proof
-	clock             domain.Clock
-	ids               domain.IDGenerator
-	currentBranch     func(context.Context, string) (string, error)
-	protectRepository func(context.Context, string) error
-	scanSoon          func()
+	l0            operatorLedger
+	casRoot       string
+	s3            cas.Store // set when artifacts live in S3; scanned commits are copied there from casRoot
+	git           observer.Observer
+	metrics       metrics.Reporter
+	actor         domain.Principal
+	supervised    bool // the command carries a supervisor's session proof
+	clock         domain.Clock
+	ids           domain.IDGenerator
+	currentBranch func(context.Context, string) (string, error)
+	scanSoon      func()
 }
 
 func (s *operator) local() kernel.Service { return s.l0.(kernel.Service) }
@@ -784,11 +783,6 @@ func repoAddOperation(p *options, args []string) (parsedOp, error) {
 			var err error
 			if canonical, err = s.git.Discover(ctx, root); err != nil {
 				return opResult{}, err
-			}
-			if s.protectRepository != nil {
-				if err := s.protectRepository(ctx, canonical); err != nil {
-					return opResult{}, err
-				}
 			}
 		}
 		var err error

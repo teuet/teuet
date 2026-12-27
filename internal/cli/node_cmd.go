@@ -256,7 +256,7 @@ func checkRepoRoots(ctx context.Context, roots map[domain.ID]string, registered 
 		if roots[id] == "" {
 			continue // an external place has no checkout
 		}
-		if err := merge.ProtectRepository(ctx, roots[id]); err != nil {
+		if _, err := merge.RunGit(ctx, roots[id], "rev-parse", "--show-toplevel"); err != nil {
 			fmt.Fprintf(stderr, "teuet node run: repository %s not served: %s\n", id, redactedError(err))
 			delete(served, id)
 		}

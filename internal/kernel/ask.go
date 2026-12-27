@@ -735,8 +735,7 @@ func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
 			err = c.applyAnswer(ask, option, reason)
 		}
 	case regression && rerun:
-		// No disposition: a pass confirms the item, another failure opens a new Ask.
-		err = c.scheduleProbeRetry(d)
+		return invalid("a landed delivery's checks cannot run again")
 	case regression:
 		// The disposition stands in for the failed check; the merge stands.
 		ev := c.event(domain.EventPostMergeRegressionDisposed, domain.EntityDossier, d.ID, &d.ID)
@@ -747,7 +746,7 @@ func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
 		if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
 			return err
 		}
-		_, err = c.settle(d, "")
+		_, err = c.settle(d, "", nil, false)
 	case rerun:
 		var repeated bool
 		if _, repeated, err = c.repeatFailedChecks(d, false); err == nil && !repeated {

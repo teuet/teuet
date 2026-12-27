@@ -39,14 +39,14 @@ func TestM1DeliveryKernel(t *testing.T) {
 	}
 	beforePublication, err := f.l0.PullLease(f.ctx(), nodePrincipal(node.ID), kernel.PullLeaseRequest{NodeID: node.ID})
 	check(t, err)
-	equal(t, "verifier cannot lease before publication", beforePublication.Leased, false)
-	equal(t, "unconfirmed before the probe", d.State, domain.DossierDelivered)
+	equal(t, "verification is complete before publication", beforePublication.Leased, false)
+	equal(t, "unconfirmed before publication", d.State, domain.DossierDelivered)
 
 	_, err = f.l0.RecordVerdict(f.ctx(), owner, approval(d, "m1-delivery-approve"))
 	check(t, err)
 	d = f.dossier(d.ID)
 	if d.ConfirmBasis != nil || d.State == domain.DossierConfirmed {
-		t.Fatalf("human approve must not confirm a pending probe: %+v", d)
+		t.Fatalf("human approve must not confirm before publication: %+v", d)
 	}
 
 	// A protected merge is reversible by a normal revert: the policy proceeds without an authorization Ask.
@@ -62,13 +62,6 @@ func TestM1DeliveryKernel(t *testing.T) {
 		t.Fatal("protected ref did not move")
 	}
 	f.succeed(node.ID, mergeRun, nil, nil, nil, 0)
-
-	verifier, _ := f.pullRole(node.ID, domain.RunVerifier)
-	evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "probe-1 pass")
-	f.succeed(node.ID, verifier, []domain.Artifact{evidence}, nil, []kernel.ProbeEvidence{{
-		DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "probe-1",
-		EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,
-	}}, 0)
 
 	d = f.dossier(d.ID)
 	equal(t, "confirmed", d.State, domain.DossierConfirmed)
@@ -315,7 +308,7 @@ func TestM1MultiRepoDelivery(t *testing.T) {
 	}
 	worked, err = agent.RunOnce(f.ctx())
 	check(t, err)
-	equal(t, "probe executed with both published checkouts", worked, true)
+	equal(t, "no repeat verifier after both repositories land", worked, false)
 	equal(t, "whole delivery confirmed", f.dossier(d.ID).State, domain.DossierConfirmed)
 }
 

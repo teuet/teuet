@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
 )
 
 func TestHardFilterOrder(t *testing.T) {
@@ -471,7 +472,7 @@ Round #1 (intent rev 1, class=wrong_approach, verification=fail):
 --- END ITEM HISTORY ---
 Stay lean: read docs/SPEC.md and docs/DESIGN.md by grepping for the sections you need, never load either whole. Run a long command once in the foreground with a time limit that covers it, redirect its output to a file, and read only the end with tail. If the tool returns before the command ends, wait with the longest wait it allows; never spend a step just to check progress. Give heavy reading to your own subagents, which bring back conclusions, and send commands that do not depend on each other at once. End a round at a natural point (understood, plan settled, written) and write there what the next agent needs: what you found out, what you decided and why, and what is left (a small item is one round).
 If you judge that a requirement or design note is needed before coding, write it and attach it as a ` + "`plan`" + ` or ` + "`design`" + ` artifact (or leave the repository untouched and end with one standalone final line: Design-Review: request to request one design review); otherwise go straight to the work.
-Commit your work to the current branch of the given worktree. Verify the commit with git log -1 before finishing.
+The node delivers the files you leave in the worktree.
 Finish with a section headed "Approach:" containing four one-sentence lines:
 Changed: <user-visible effect>
 Decision: <key choice and alternative rejected, if any>
@@ -486,7 +487,7 @@ Then at most five lines "Learned: <one fact with its place: file, symbol, addres
 		t.Fatalf("brief = %q, want %q", p1.Brief, wantBrief)
 	}
 	reviewerBrief, err := (&scheduler{}).renderLeaseBrief(ctx, tx, &d1, domain.Run{Role: domain.RunReviewer}, nil, nil, nil)
-	if err != nil || strings.Contains(reviewerBrief, "Commit your work") || strings.Contains(reviewerBrief, "git log -1") {
+	if err != nil || strings.Contains(reviewerBrief, "The node delivers the files") {
 		t.Fatalf("reviewer brief = %q, err = %v", reviewerBrief, err)
 	}
 
@@ -530,7 +531,7 @@ func TestWorkerBriefOffersPlanAndDesignArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("renderLeaseBrief(requirement): %v", err)
 	}
-	const wantRequirement = "This item's deliverable is a requirement note: write it and attach it as a `plan` artifact, then commit it where the repository keeps such notes."
+	const wantRequirement = "This item's deliverable is a requirement note: write it where the repository keeps such notes and attach it as a `plan` artifact."
 	if !strings.Contains(reqBrief, wantRequirement) {
 		t.Fatalf("requirement worker brief = %q, want it to contain %q", reqBrief, wantRequirement)
 	}
@@ -544,7 +545,7 @@ func TestWorkerBriefOffersPlanAndDesignArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("renderLeaseBrief(design): %v", err)
 	}
-	const wantDesign = "This item's deliverable is a design note: write it and attach it as a `design` artifact, then commit it where the repository keeps such notes."
+	const wantDesign = "This item's deliverable is a design note: write it where the repository keeps such notes and attach it as a `design` artifact."
 	if !strings.Contains(designBrief, wantDesign) {
 		t.Fatalf("design worker brief = %q, want it to contain %q", designBrief, wantDesign)
 	}
@@ -566,36 +567,6 @@ func TestWorkerBriefOffersPlanAndDesignArtifacts(t *testing.T) {
 func TestClassifyKernelFailure(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-
-	t.Run("merge failures stop even with different diagnostics", func(t *testing.T) {
-		tx, d, node, _ := seedBasicFixture(now)
-		node.Capabilities = append(node.Capabilities, "git")
-		tx.nodes[node.ID] = node
-		d = tx.smallDelivery(d, now)
-		s := New(&seqIDs{prefix: "merge"})
-		failed := domain.RunFailed
-		first := domain.Run{ID: "first-merge", DossierID: &d.ID, NodeID: node.ID, Role: domain.RunMerge, IntentRev: d.Intent.Rev, EndedAt: &now, Outcome: &failed}
-		tx.runs[first.ID] = first
-		tx.audit = append(tx.audit,
-			domain.AuditRow{Kind: domain.EventDossierStateChanged, DossierID: &d.ID, Detail: domain.EventDetail{ReasonCode: "run_receipt", ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256}}},
-			domain.AuditRow{Kind: domain.EventRunLeased, EntityID: first.ID, DossierID: &d.ID},
-		)
-		req := KernelFailureRequest{Run: first, Dossier: d, ErrorClass: "environment", Reason: "scratch disk unavailable", Now: now}
-		res, err := s.ClassifyKernelFailure(ctx, tx, req)
-		if err != nil || res.RequeuedRun == nil {
-			t.Fatalf("first merge environment retry = %+v, %v", res, err)
-		}
-		req.Run = *res.RequeuedRun
-		req.Run.NodeID = node.ID
-		req.Run.EndedAt, req.Run.Outcome = &now, first.Outcome
-		tx.runs[req.Run.ID] = req.Run
-		req.Reason = "worktree metadata unavailable"
-		req.Dossier.Attempts = append(req.Dossier.Attempts, res.Attempt)
-		res, err = s.ClassifyKernelFailure(ctx, tx, req)
-		if err != nil || res.RequeuedRun != nil || res.MergeRetryStop != MergeRetryLimit || res.Attempt.CountsAgainstBudget {
-			t.Fatalf("repeat merge environment failure = %+v, %v", res, err)
-		}
-	})
 
 	t.Run("consecutive environment failures trip the circuit breaker", func(t *testing.T) {
 		tx, d, node, _ := seedBasicFixture(now)
@@ -698,97 +669,6 @@ func TestClassifyKernelFailure(t *testing.T) {
 				Now:        now,
 			}); err == nil {
 				t.Fatalf("expected error for non-kernel class %q", cls)
-			}
-		}
-	})
-
-	// A scope rejection used to be labeled auth, mapped to quota, and requeued
-	// without a bound. Ninety-six identical receipts must stay one failed attempt.
-	t.Run("scope rejection is configuration and does not retry", func(t *testing.T) {
-		tx, d, node, _ := seedBasicFixture(now)
-		node.Capabilities = append(node.Capabilities, "git")
-		tx.nodes[node.ID] = node
-		d = tx.smallDelivery(d, now)
-		s := New(&seqIDs{prefix: "scope"})
-		reason := "mint merge credentials: credential scope rejected: repository and action are required"
-		req := KernelFailureRequest{
-			Run:        domain.Run{ID: "merge-1", DossierID: &d.ID, NodeID: node.ID, PoolID: "pool-a", Role: domain.RunMerge, IntentRev: d.Intent.Rev},
-			Dossier:    d,
-			ErrorClass: "auth",
-			Reason:     reason,
-			Now:        now,
-		}
-		for i := 0; i < 96; i++ {
-			res, err := s.ClassifyKernelFailure(ctx, tx, req)
-			if err != nil {
-				t.Fatalf("attempt %d: %v", i, err)
-			}
-			if res.RequeuedRun != nil {
-				t.Fatalf("attempt %d requeued a merge: %+v", i, res.RequeuedRun)
-			}
-			if res.OpenPoolID != nil {
-				t.Fatalf("attempt %d opened the pool circuit", i)
-			}
-			if res.Attempt.FailureClass == nil || *res.Attempt.FailureClass != domain.FailureEnvironment {
-				t.Fatalf("attempt %d class = %v, want environment", i, res.Attempt.FailureClass)
-			}
-			if res.Attempt.CountsAgainstBudget {
-				t.Fatalf("attempt %d consumed rework budget", i)
-			}
-			req.Dossier.Attempts = append(req.Dossier.Attempts, res.Attempt)
-			req.Run.ID = domain.ID("merge-" + string(rune('a'+i%26)))
-		}
-	})
-
-	t.Run("every merge failure class stops after one retry", func(t *testing.T) {
-		for _, class := range []string{"quota", "auth"} {
-			tx, d, node, pool := seedBasicFixture(now)
-			node.Capabilities = append(node.Capabilities, "git")
-			tx.nodes[node.ID] = node
-			// A second pool stays available after the first circuit opens, so a
-			// missing retry is the bound and not "nowhere left to run".
-			node2 := node
-			node2.ID = "node-2"
-			node2.TokenHash = hashHex("node-2-" + class)
-			tx.nodes[node2.ID] = node2
-			pool2 := pool
-			pool2.ID = "pool-b"
-			pool2.NodeID = node2.ID
-			tx.pools[pool2.ID] = pool2
-			d = tx.smallDelivery(d, now)
-			policy := tx.policies["team"]
-			policy.DailyCapUSD = 10000
-			tx.policies["team"] = policy
-			s := New(&seqIDs{prefix: "bound-" + class})
-			req := KernelFailureRequest{
-				Run:        domain.Run{ID: "merge-1", DossierID: &d.ID, NodeID: node.ID, PoolID: pool.ID, Role: domain.RunMerge, IntentRev: d.Intent.Rev},
-				Dossier:    d,
-				ErrorClass: class,
-				Reason:     "vendor refused the request",
-				Now:        now,
-			}
-			failed := domain.RunFailed
-			req.Run.EndedAt, req.Run.Outcome = &now, &failed
-			tx.runs[req.Run.ID] = req.Run
-			first, err := s.ClassifyKernelFailure(ctx, tx, req)
-			if err != nil || first.RequeuedRun == nil {
-				t.Fatalf("%s first merge = %+v, %v", class, first, err)
-			}
-			if class == "auth" && (first.Attempt.FailureClass == nil || *first.Attempt.FailureClass != domain.FailureQuota) {
-				t.Fatalf("auth still maps to quota, got %v", first.Attempt.FailureClass)
-			}
-			// The first failure opened pool A. Close it again so the second
-			// failure still has a pool it could have used.
-			pool.Circuit = domain.CircuitClosed
-			tx.pools[pool.ID] = pool
-			req.Dossier.Attempts = append(req.Dossier.Attempts, first.Attempt)
-			req.Run = *first.RequeuedRun
-			req.Run.NodeID = node2.ID
-			req.Run.EndedAt, req.Run.Outcome = &now, &failed
-			tx.runs[req.Run.ID] = req.Run
-			second, err := s.ClassifyKernelFailure(ctx, tx, req)
-			if err != nil || second.RequeuedRun != nil {
-				t.Fatalf("%s second merge = %+v, %v", class, second, err)
 			}
 		}
 	})
@@ -986,16 +866,6 @@ func queueDeliveredRun(t *testing.T, now time.Time, role domain.RunRole) (*fakeT
 	return tx, d, node, pool, run
 }
 
-func TestCombinedChecksAreTheRequiredCommandsOfTheItem(t *testing.T) {
-	probe := domain.Check{ID: "suite", Kind: domain.CheckProbe, Required: true, Spec: "make test"}
-	optional, onBase, empty, review := probe, probe, probe, probe
-	optional.Required, onBase.FailOnBase, empty.Spec, review.Kind = false, true, " ", domain.CheckReview
-	got := combinedChecks(domain.Dossier{Intent: domain.Intent{Acceptance: []domain.Check{optional, probe, onBase, empty, review}}})
-	if len(got) != 1 || got[0].ID != probe.ID || !got[0].Required || got[0].FailOnBase {
-		t.Fatalf("combined checks = %+v, want only the required command", got)
-	}
-}
-
 func TestPullLeaseBriefsAreStructuredForVerifierAndMerge(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -1007,6 +877,8 @@ func TestPullLeaseBriefsAreStructuredForVerifierAndMerge(t *testing.T) {
 
 	t.Run("verifier", func(t *testing.T) {
 		tx, _, node, pool, _ := queue(domain.RunVerifier)
+		delete(tx.runs, "done-merge")
+		tx.sideEffects, tx.probes = nil, nil
 		res, err := New(&seqIDs{prefix: "vf"}).Pull(ctx, tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
 		if err != nil || !res.Leased || res.Run.Role != domain.RunVerifier {
 			t.Fatalf("Pull verifier: err=%v res=%+v", err, res)
@@ -1036,32 +908,16 @@ func TestPullLeaseBriefsAreStructuredForVerifierAndMerge(t *testing.T) {
 		if err != nil || !res.Leased || res.Run.Role != domain.RunMerge {
 			t.Fatalf("Pull merge: err=%v res=%+v", err, res)
 		}
-		var batch struct {
-			RepoID         domain.ID
-			TargetRef      string
-			DeliverySHA256 domain.Hash `json:"delivery_sha256"`
-			Candidates     []struct {
-				DossierID domain.ID
-				IntentRev domain.Revision
-				RunID     domain.ID
-				Branch    string
-				CommitOID string
-				TargetRef string
-				Checks    []domain.Check
-			}
-		}
+		var batch merge.Delivery
 		if err := json.Unmarshal([]byte(res.Brief), &batch); err != nil {
 			t.Fatalf("merge brief is not JSON: %v\n%s", err, res.Brief)
 		}
-		if batch.RepoID != "repo-1" || batch.TargetRef != "refs/heads/release" || batch.DeliverySHA256 != delivery || len(batch.Candidates) != 1 {
+		if batch.RepoID != "repo-1" || batch.TargetRef != "refs/heads/release" || batch.DeliverySHA256 != delivery {
 			t.Fatalf("merge batch = %+v", batch)
 		}
-		cand := batch.Candidates[0]
+		cand := batch.Candidate
 		if cand.DossierID != d.ID || cand.RunID != "worker-1" || cand.Branch != "fleet/"+string(d.ID)+"/"+string("worker-1") || cand.TargetRef != batch.TargetRef {
 			t.Fatalf("merge candidate = %+v", cand)
-		}
-		if len(cand.Checks) != 1 || cand.Checks[0].ID != "chk-1" {
-			t.Fatalf("merge checks = %+v, want the required probe of the item", cand.Checks)
 		}
 	})
 
@@ -1074,7 +930,7 @@ func TestPullLeaseBriefsAreStructuredForVerifierAndMerge(t *testing.T) {
 		if err != nil || !res.Leased {
 			t.Fatalf("pull = %+v, %v", res, err)
 		}
-		var batch struct{ TargetRef string }
+		var batch merge.Delivery
 		if err := json.Unmarshal([]byte(res.Brief), &batch); err != nil || batch.TargetRef != "refs/heads/main" {
 			t.Fatalf("protected merge target = %q, %v", batch.TargetRef, err)
 		}
@@ -1090,7 +946,7 @@ func TestPullLeaseBriefsAreStructuredForVerifierAndMerge(t *testing.T) {
 		if err != nil || !res.Leased {
 			t.Fatalf("pull = %+v, %v", res, err)
 		}
-		var batch struct{ TargetRef string }
+		var batch merge.Delivery
 		if err := json.Unmarshal([]byte(res.Brief), &batch); err != nil || batch.TargetRef != "refs/heads/main" {
 			t.Fatalf("protected merge target = %q, %v", batch.TargetRef, err)
 		}

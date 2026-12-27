@@ -5,7 +5,7 @@ import "slices"
 // BaseTier returns the starting model tier before capability escalation.
 // For a reviewer, raise reports ledger facts outside the item row that require a
 // high-tier review: a recorded irreversible effect or an earlier approval on the current
-// goal that missed a required/scoped check, combined failure, or post-merge failure.
+// goal that missed a required or scoped check.
 func BaseTier(d *Dossier, role RunRole, rebase bool, raise ...bool) ModelTier {
 	switch role {
 	case RunVerifier, RunMerge:

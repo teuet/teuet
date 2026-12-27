@@ -21,14 +21,6 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// Reason codes recorded on a noteDecision audit row for each deterministic, lighter-pipeline
-// policy decision the dossier goal asks for: running the reviewer and the pre-merge verifier
-// concurrently, skipping the post-merge verifier on a same-tree fast-forward, and skipping the
-// LLM reviewer for a small complexity-S delivery.
-const (
-	reasonPostMergeVerifierSkippedSameTree = "postmerge_verifier_skipped_same_tree"
-)
-
 // noteDecision records a deterministic pipeline-latency policy decision on the dossier's audit
 // trail, keyed by reasonCode, reusing the existing activity-recorded event kind rather than
 // adding a new one (K2: the decision itself is already deterministic; this only makes it
@@ -311,16 +303,6 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 	if len(req.Probes) > 0 && (run.Role != domain.RunVerifier || req.Outcome != domain.RunSucceeded) {
 		return receiptEvidence{}, invalid("probe evidence requires a completed verifier")
 	}
-	if conflict := req.ReplayConflict; conflict != nil &&
-		(run.Role != domain.RunVerifier || run.Kind != domain.KindItem || run.DossierID == nil ||
-			req.Outcome != domain.RunSucceeded || req.ErrorClass != "" || len(req.Probes) != 0 ||
-			!domain.ValidDigest(conflict.DeliverySHA256) || !domain.ValidOID(conflict.BaseOID) ||
-			len(conflict.Paths) > merge.MaxConflictPaths+1) {
-		return receiptEvidence{}, invalid("invalid verifier replay conflict")
-	}
-	if req.BatchChecked && (run.Role != domain.RunMerge || run.Kind != domain.KindItem || run.DossierID == nil || req.Outcome != domain.RunSucceeded) {
-		return receiptEvidence{}, invalid("batch check completion requires a successful held merge run")
-	}
 	if err := validateBatchEvidence(run, req.Probes, evidence.artifacts); err != nil {
 		return receiptEvidence{}, err
 	}
@@ -390,10 +372,10 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		return domain.Run{}, ErrForbidden
 	}
 	var blocked error
-	var batchNotice string
+	var notice string
 	result, err := write(ctx, s, actor, func(c command) (domain.Run, error) {
 		blocked = nil
-		batchNotice = ""
+		notice = ""
 		run, err := c.submissionRun(req.RunID)
 		if err != nil {
 			return domain.Run{}, err
@@ -468,7 +450,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		}
 		if isolated {
 			if batchSuite {
-				batchNotice, err = c.batchSuiteResult(run, req, &evidence)
+				notice, err = c.batchSuiteResult(run, req, &evidence)
 				if err != nil {
 					return domain.Run{}, err
 				}
@@ -558,33 +540,15 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			return domain.Run{}, err
 		}
 		if len(req.Probes) > 0 {
-			// A verifier receipt needs a published commit, a pre-merge check,
-			// or a replay that the merge deferred to verification.
 			matches, err := dispatch.DeliveryRuns(ctx, c.tx, d)
 			if err != nil {
 				return domain.Run{}, err
 			}
-			if !dispatch.VerifierBeforeMerge(d) {
-				runs, err := c.tx.Runs(ctx, &d.ID)
-				if err != nil {
-					return domain.Run{}, err
-				}
-				published, err := dispatch.DeliveryPublished(ctx, c.tx, d, dispatch.DeliveryReviewStatus{Runs: runs, Matches: matches})
-				if err != nil {
-					return domain.Run{}, err
-				}
-				if !published {
-					deferred, _, err := dispatch.MergeVerification(ctx, c.tx, d)
-					if err != nil {
-						return domain.Run{}, err
-					}
-					if !deferred {
-						return domain.Run{}, invalid("check requires completed delivery prerequisites")
-					}
-				}
-			}
 			if run.LeaseExpiresAt != nil && !matches[run.ID] {
 				return domain.Run{}, store.ErrConflict
+			}
+			if waves := c.waveringChecks(req.Probes, &evidence); waves != "" {
+				notice = fmt.Sprintf("item %s: %s", d.ID, waves)
 			}
 		}
 		return c.completeRun(d, run, req, evidence)
@@ -592,8 +556,8 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 	if err != nil {
 		return domain.Run{}, err
 	}
-	if blocked == nil && batchNotice != "" && s.cfg.Notifier != nil {
-		_, _, _ = s.cfg.Notifier(ctx, domain.InboxP1, batchNotice)
+	if blocked == nil && notice != "" && s.cfg.Notifier != nil {
+		_, _, _ = s.cfg.Notifier(ctx, domain.InboxP1, notice)
 	}
 	return result, blocked
 }
@@ -614,7 +578,7 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 		if p.ScopedTimeout != nil && (p.CheckID != domain.ScopedCheckID || p.Result != domain.VerificationInconclusive || p.ReusedFrom != "") {
 			return invalid("scoped timeout requires an inconclusive scoped Go check")
 		}
-		if !declared && (p.CheckID != domain.ScopedCheckID || p.Result == domain.VerificationInconclusive && p.ScopedTimeout == nil) {
+		if !declared && p.CheckID != domain.ScopedCheckID {
 			return invalid("probe check is absent from the current intent")
 		}
 		switch p.Result {
@@ -624,26 +588,6 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 		}
 		if p.TestedCommit != "" && !domain.ValidOID(p.TestedCommit) {
 			return invalid("probe tested commit is not a commit ID")
-		}
-		if m := p.Merge; m != nil && (!domain.ValidOID(m.Commit) || !domain.ValidOID(m.BranchHead) ||
-			(p.TestedCommit != m.Commit && p.TestedCommit != m.BranchHead)) {
-			return invalid("probe merge or branch head does not match the tested commit")
-		}
-		if p.TestedTree != "" && (p.TestedCommit == "" || !domain.ValidOID(p.TestedTree)) {
-			return invalid("probe tested tree requires a tested commit and a valid tree ID")
-		}
-		for id, basis := range p.ReplayBasis {
-			if !domain.ValidOID(basis.Tree) || !domain.ValidOID(basis.Base) ||
-				!slices.ContainsFunc(d.RepoTargets, func(target domain.RepoTarget) bool { return target.RepoID == id }) {
-				return invalid("probe replay must identify its repository, tree and base")
-			}
-		}
-		if replay := p.CheckReplay; replay != nil &&
-			(p.Result != domain.VerificationPass || len(p.ReplayBasis) != 1 || !replay.ValidFor(p.TargetCommit)) {
-			return invalid("invalid proof reused over branch moves")
-		}
-		if p.TargetCommit != "" && !domain.ValidOID(p.TargetCommit) {
-			return invalid("probe target commit is not a commit ID")
 		}
 		if p.ScopedBase != "" && (p.CheckID != domain.ScopedCheckID || !domain.ValidOID(p.ScopedBase)) {
 			return invalid("probe scoped base is not valid for the check")
@@ -730,30 +674,10 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			// audit event instead (SPEC §4, requirement 2): the receipt still shows it.
 			ev.Detail.ReasonCode = "reused_from:" + string(input.ReusedFrom)
 		}
-		if input.TestedCommit != "" && (input.ReusedFrom == "" || input.Merge != nil) {
+		if input.TestedCommit != "" && input.ReusedFrom == "" {
 			// Like reused_from, the commit is a diagnostic of this result, kept on its audit event.
 			raw, _ := json.Marshal(input.TestedCommit)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TestedCommitField, After: raw})
-		}
-		if input.Merge != nil {
-			raw, _ := json.Marshal(input.Merge)
-			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ProbeMergeField, After: raw})
-		}
-		if input.TestedTree != "" && input.ReusedFrom == "" {
-			raw, _ := json.Marshal(input.TestedTree)
-			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TestedTreeField, After: raw})
-		}
-		if len(input.ReplayBasis) > 0 {
-			raw, _ := json.Marshal(input.ReplayBasis)
-			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ReplayBasisField, After: raw})
-		}
-		if input.CheckReplay != nil {
-			raw, _ := json.Marshal(input.CheckReplay)
-			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.CheckReplayField, After: raw})
-		}
-		if input.TargetCommit != "" {
-			raw, _ := json.Marshal(input.TargetCommit)
-			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TargetCommitField, After: raw})
 		}
 		if input.ScopedBase != "" {
 			raw, _ := json.Marshal(input.ScopedBase)
@@ -785,6 +709,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if err := c.tx.InsertProbeResult(c.ctx, p, ev); err != nil {
 			return domain.Run{}, err
 		}
+
 		if p.Result == domain.VerificationPass {
 			// The check passes now, so no regression Ask for it is still a question (SPEC §4.5).
 			if err := c.noteCheckClosed(d, p, input.TestedCommit); err != nil {
@@ -865,24 +790,6 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	if err := c.releaseRunPathClaims(run.ID, "run_completed"); err != nil {
 		return domain.Run{}, err
 	}
-	if rechecked, err := c.completeHeldScopedRecheck(d, run, req, probes); err != nil || rechecked {
-		if err != nil {
-			return run, err
-		}
-		d, err = c.reconcileDelivery(d, nil)
-		if err != nil {
-			return run, err
-		}
-		return run, c.touch(d)
-	}
-	if req.ReplayConflict != nil {
-		return run, c.recordReplayConflict(d, run, *req.ReplayConflict)
-	}
-	if req.BatchChecked {
-		if d, err = c.completeBatchCheck(d, run); err != nil {
-			return domain.Run{}, err
-		}
-	}
 	if len(evidence.paths) > 0 && len(d.RepoTargets) == 1 && !d.Bundled() {
 		merged := append(slices.Clone(d.RepoTargets[0].PathsHint), evidence.paths...)
 		slices.Sort(merged)
@@ -951,98 +858,31 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			}
 			return run, c.touch(d)
 		}
-		d, err = c.settle(d, "")
+		d, err = c.settle(d, "", nil, false)
 		if err != nil {
 			return domain.Run{}, err
 		}
 		return run, c.touch(d)
 	}
-	if run.Role == domain.RunMerge && req.Outcome == domain.RunFailed &&
-		req.ErrorClass == string(plugin.ErrorEnvironment) {
-		staleBase, err := c.hasStaleBaseRejection(d.ID, run.ID)
-		if err != nil {
-			return domain.Run{}, err
-		}
-		if staleBase {
-			req.ErrorClass = string(plugin.ErrorFailure)
-		}
-	}
-	if run.Role == domain.RunMerge && req.Outcome == domain.RunFailed &&
-		(req.ErrorClass == "" || req.ErrorClass == "failure") {
-		runs, err := c.tx.Runs(c.ctx, &d.ID)
-		if err != nil {
-			return domain.Run{}, err
-		}
-		stop, err := dispatch.MergeRetryStopReason(c.ctx, c.tx, d, runs)
-		if err != nil {
-			return domain.Run{}, err
-		}
-		if stop != "" {
-			return run, c.holdForMerge(d.ID, stop)
-		}
-		// A failed merge that does not trip the retry limit -- most often a speculative
-		// rejection, which MergeRetryStopReason never counts -- is requeued here instead
-		// of waiting on the maintenance sweep's own reconcileDelivery pass: the fresh merge
-		// run re-fetches the target tip and auto-rebases onto it, so the dossier never
-		// idles delivered with no queued run (dossier goal: a speculative rejection must
-		// requeue the merge, not stall). A speculative rejection streak is throttled with
-		// an exponential backoff, and once it runs long enough to trip
-		// dispatch.SpeculativeMergeRunsPerHourLimit the kernel stops trusting the node's
-		// race guess and routes the delivery to the existing merge-conflict rebase rework
-		// instead of requeuing again (dossier goal, requirements 1-3). tryEnqueue is a
-		// no-op once a worker rework or another merge run has already made this dossier
-		// (or role) ineligible.
-		hold, conflict, err := dispatch.SpeculativeMergeRequeueBackoff(c.ctx, c.tx, d, runs, c.at)
-		if err != nil {
-			return domain.Run{}, err
+	if run.Role == domain.RunMerge && req.Outcome != domain.RunSucceeded {
+		if req.Outcome == domain.RunFailed && strings.Contains(req.ErrorMessage, "credential scope rejected") {
+			return run, c.holdForMerge(d, domain.AboutMergeScope, "The broker rejected the credential scope. Fix the repository, action, or branch grant, then retry.")
 		}
 		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
 		if err != nil {
-			return domain.Run{}, err
+			return run, err
 		}
-		held := slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+		if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
 			return se.RunID == run.ID && awaitingSideEffectAuthorization(se, d)
-		})
-		switch {
-		case conflict:
-			idx := slices.IndexFunc(effects, func(se domain.SideEffect) bool { return se.RunID == run.ID })
-			if idx < 0 {
-				break
-			}
-			if d, err = c.reworkMergeConflict(d, effects[idx], nil); err != nil {
-				return domain.Run{}, err
-			}
-		case slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-			return se.RunID == run.ID && se.Reason == merge.ReasonVerifyReplay
-		}):
-			d, err = c.reconcileDelivery(d, nil)
-			if err != nil {
-				return domain.Run{}, err
-			}
-		case held:
-			// It goes on with its release (reconcileDelivery), also while no question is open.
-		case hold || slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-			return se.RunID == run.ID && merge.ParseCombinedTimeout(se.Reason) != nil
-		}):
-			// The backoff has not elapsed; the maintenance sweep's reconcileDelivery
-			// pass requeues the merge once it has, the same path a speculative rejection
-			// used before this inline requeue existed.
-		default:
-			if d.State != domain.DossierDelivered {
-				break
-			}
-			pools, err := c.currentPools()
-			if err != nil {
-				return domain.Run{}, err
-			}
-			if _, err := c.tryEnqueue(d, domain.RunMerge, nil, domain.RunFromScheduled, pools); err != nil {
-				return domain.Run{}, err
-			}
-			d, err = c.tx.Dossier(c.ctx, d.ID)
-			if err != nil {
-				return domain.Run{}, err
-			}
+		}) {
+			_, err = c.refreshWait(d)
+			return run, err
 		}
+		d, err = c.reconcileDelivery(d, nil)
+		if err != nil {
+			return run, err
+		}
+		return run, c.touch(d)
 	}
 	if operationUnknown && qualityReceipt(req.ErrorClass) {
 		return run, c.touch(d) // the owner has the question; a coordinator could not answer it
@@ -1089,13 +929,6 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 		return run, c.touch(d)
 	}
-	if run.Role == domain.RunVerifier && req.Outcome == domain.RunFailed && req.ErrorMessage == merge.ReasonStaleBase {
-		d, err := c.reconcileDelivery(d, nil)
-		if err != nil {
-			return run, err
-		}
-		return run, c.touch(d)
-	}
 	if req.ErrorClass != "" {
 		d, err := c.handleFleetReceiptError(d, run, req, evidence)
 		if err != nil {
@@ -1139,9 +972,6 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if err == nil {
 			d, err = c.continueMessageRework(d)
 		}
-		if err == nil {
-			d, err = c.evaluateAcceptance(d, "")
-		}
 	} else if evidence.delivery != nil {
 		if run.Role == domain.RunReviewer {
 			// The author's delivery was rejected, and its checks prove nothing about the repair.
@@ -1161,38 +991,12 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		d, err = c.deliver(d, *evidence.delivery, "run_receipt", nil, run.ID)
 	} else {
 		d, err = c.refreshWait(d)
-		if err == nil && len(req.Probes) > 0 {
-			if d.State == domain.DossierConfirmed {
-				d, err = c.reopenForPostMergeFailure(d)
-			} else {
-				d, err = c.evaluateAcceptance(d, "")
-			}
-		}
 	}
 	if err != nil {
 		return domain.Run{}, err
 	}
 	if req.Outcome == domain.RunSucceeded {
-		if run.Role == domain.RunReviewer || run.Role == domain.RunMerge {
-			d, err = c.evaluateAcceptance(d, "")
-			if err != nil {
-				return domain.Run{}, err
-			}
-		}
-		if run.Role == domain.RunMerge {
-			if d.State == domain.DossierDelivered {
-				released, err := dispatch.DependencyRelease(c.ctx, c.tx, d, false)
-				if err != nil {
-					return domain.Run{}, err
-				}
-				if released != "" {
-					if err := c.reconcileDependents(d.ID); err != nil {
-						return domain.Run{}, err
-					}
-				}
-			}
-		}
-		d, err = c.reconcileDelivery(d, nil)
+		d, err = c.settle(d, "", nil, run.Role == domain.RunMerge)
 		if err != nil {
 			return domain.Run{}, err
 		}
@@ -1469,24 +1273,7 @@ func (c command) receiptCompletion(run domain.Run) (domain.AuditRow, error) {
 	return domain.AuditRow{}, nil
 }
 
-func (c command) hasStaleBaseRejection(dossierID, runID domain.ID) (bool, error) {
-	effects, err := c.tx.SideEffects(c.ctx, &dossierID)
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-		return se.RunID == runID && se.Action == domain.ActionMerge &&
-			se.State == domain.SideEffectFenceRejected && se.Reason == merge.ReasonStaleBase
-	}), nil
-}
-
 func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req RunReceipt, evidence receiptEvidence) (domain.Dossier, error) {
-	// The broker's scope check is configuration. A node that still labels it auth
-	// must not open the credential circuit or take the quota retry path.
-	scopeRejected := dispatch.ScopeRejectedText(req.ErrorMessage)
-	if scopeRejected && req.ErrorClass != "failure" {
-		req.ErrorClass = string(plugin.ErrorEnvironment)
-	}
 	if req.ErrorClass == string(domain.FailureVerificationDefect) {
 		detail := "verification defect"
 		if msg := strings.TrimSpace(req.ErrorMessage); msg != "" {
@@ -1535,29 +1322,6 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 		return c.tx.Dossier(c.ctx, d.ID)
 	}
 	if req.ErrorClass == "failure" {
-		if run.Role == domain.RunMerge {
-			effects, err := c.tx.SideEffects(c.ctx, &d.ID)
-			if err != nil {
-				return domain.Dossier{}, err
-			}
-			if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-				return se.RunID == run.ID && awaitingSideEffectAuthorization(se, d)
-			}) {
-				return c.refreshWait(d)
-			}
-			// A rejection L0 already handled mechanically -- a conflict sent to rebase-only
-			// rework (reworkMergeConflict) or a transient one whose merge is requeued with
-			// backoff -- is not an acceptance failure, so it does not wake L2.
-			if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-				return se.RunID == run.ID && se.Action == domain.ActionMerge && se.State == domain.SideEffectFenceRejected &&
-					(se.Reason == merge.ReasonRebaseConflict || se.Reason == merge.ReasonSpeculativeRejected ||
-						se.Reason == merge.ReasonStaleBase || se.Reason == merge.ReasonTargetChanged ||
-						merge.IsCombinedFailure(se.Reason) || merge.ParseCombinedTimeout(se.Reason) != nil ||
-						merge.DeferredVerification(se.Reason) || merge.NeedsNewDelivery(se))
-			}) {
-				return c.tx.Dossier(c.ctx, d.ID)
-			}
-		}
 		detail := "runtime failure"
 		if msg := strings.TrimSpace(req.ErrorMessage); msg != "" {
 			redacted, _ := domain.RedactText(msg)
@@ -1577,18 +1341,11 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 	for _, h := range evidence.hashes {
 		evidenceRefs = append(evidenceRefs, string(h))
 	}
-	// Only a merge environment failure needs its cause on the attempt. Other classes
-	// keep the class name: an adapter diagnostic is not a hypothesis (K5).
 	class := plugin.ErrorClass(req.ErrorClass)
-	var reason string
-	if scopeRejected || (run.Role == domain.RunMerge && class == plugin.ErrorEnvironment) {
-		reason, _ = domain.RedactText(strings.TrimSpace(req.ErrorMessage))
-	}
 	res, err := c.s.cfg.Dispatch.ClassifyKernelFailure(c.ctx, c.tx, dispatch.KernelFailureRequest{
 		Run:        run,
 		Dossier:    d,
 		ErrorClass: req.ErrorClass,
-		Reason:     reason,
 		Evidence:   evidenceRefs,
 		Pools:      pools,
 		Now:        c.at,
@@ -1627,11 +1384,6 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 		return c.tx.Dossier(c.ctx, saved.ID)
 	case res.EnvironmentStop != "":
 		if err := c.stopForEnvironment(saved, res.EnvironmentStop); err != nil {
-			return domain.Dossier{}, err
-		}
-		return c.tx.Dossier(c.ctx, saved.ID)
-	case scopeRejected || res.MergeRetryStop != "":
-		if err := c.holdForMerge(saved.ID, res.MergeRetryStop); err != nil {
 			return domain.Dossier{}, err
 		}
 		return c.tx.Dossier(c.ctx, saved.ID)
@@ -1722,12 +1474,12 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	}) {
 		return d, nil
 	}
-	review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
+	progress, err := dispatch.DeliveryProgress(c.ctx, c.tx, d)
 	if err != nil {
 		return d, err
 	}
-	if review.Failed {
-		return c.evaluateAcceptance(d, "")
+	if progress.Failed {
+		return d, nil
 	}
 	if d, err = c.continueMessageRework(d); err != nil || d.State != domain.DossierDelivered {
 		return d, err
@@ -1736,36 +1488,35 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if err != nil {
 		return d, err
 	}
-	// A held merge can go on after the separate verifier proves the delivery on the merged tree.
-	// A person is asked when the proof fails or cannot be obtained.
-	proving := false
-	var retryProofFrom *domain.ID
-	for _, se := range effects {
-		if !review.Matches[se.RunID] {
+	asks, err := c.tx.Asks(c.ctx, &d.ID)
+	if err != nil {
+		return d, err
+	}
+	released := false
+	for i, se := range effects {
+		if deniedSideEffect(asks, d.Owner, se.OpID) {
 			continue
 		}
-		hold, _, err := c.settleDefectHold(d, se)
+		cleared, err := c.settleDefectHold(d, se)
 		if err != nil {
 			return d, err
 		}
-		if hold.over {
-			if d, err = c.tx.Dossier(c.ctx, d.ID); err != nil {
-				return d, err
-			}
-			return c.reconcileDelivery(d, pools)
-		}
-		proving = proving || hold.retry
-		if hold.retryFrom != nil {
-			retryProofFrom = hold.retryFrom
-		}
-		if hold.question != "" {
-			if d, err = c.askForHeldMerge(d, se, hold.question); err != nil {
-				return d, err
-			}
+		if cleared {
+			effects[i].HeldPredicate, effects[i].Reason = "", defectHoldEnded
+			released = true
 		}
 	}
-	asks, err := c.tx.Asks(c.ctx, &d.ID)
-	if err != nil || waitingForAsk(asks) && !proving {
+	if released {
+		d, err = c.tx.Dossier(c.ctx, d.ID)
+		if err != nil {
+			return d, err
+		}
+		asks, err = c.tx.Asks(c.ctx, &d.ID)
+		if err != nil {
+			return d, err
+		}
+	}
+	if waitingForAsk(asks) {
 		return d, err
 	}
 	if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
@@ -1774,9 +1525,9 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	}) {
 		return d, err
 	}
-	runs, matches := review.Runs, review.Matches
+	runs, matches := progress.Runs, progress.Matches
 	for _, se := range effects {
-		if !proving && matches[se.RunID] && awaitingSideEffectAuthorization(se, d) && !approvedSideEffect(asks, d.Owner, se.OpID) {
+		if matches[se.RunID] && awaitingSideEffectAuthorization(se, d) && !approvedSideEffect(asks, d.Owner, se.OpID) {
 			if needsReplacementAuthorization(asks, d.Owner, se.OpID) {
 				if err := c.openAuthorizationAsk(d, se.OpID, mergeQuestion(se.Target, se.HeldPredicate)); err != nil {
 					return d, err
@@ -1805,77 +1556,44 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if err != nil {
 		return d, err
 	}
-	reviewed := review.Cleared
-	published, err := dispatch.DeliveryPublished(c.ctx, c.tx, d, review)
-	if err != nil {
-		return d, err
+	if progress.LocalMergeLanded(d) {
+		for _, run := range runs {
+			if run.Role == domain.RunVerifier && run.Kind == domain.KindItem && run.EndedAt == nil && run.LeasedAt == nil {
+				if err := c.revokeRun(run, "delivery_landed"); err != nil {
+					return d, err
+				}
+			}
+		}
+		if progress.Cleared {
+			return d, nil
+		}
 	}
-	if review.SmallReason != "" {
-		if err := c.noteDecision(d, review.SmallReason); err != nil {
+	if progress.SmallReason != "" {
+		if err := c.noteDecision(d, progress.SmallReason); err != nil {
 			return d, err
 		}
 	}
 
-	beforeMerge := dispatch.VerifierBeforeMerge(d)
 	var roles []domain.RunRole
 	// Queue the outstanding review. Dispatch may hold its lease for the checks.
 	// A small delivery awaiting proof that can replace review needs no review run yet.
-	if !reviewed && !review.SmallPending && trial == nil {
+	if progress.ReviewOwed() && trial == nil {
 		roles = append(roles, domain.RunReviewer)
 	}
-	switch {
-	case !published:
-		// MutationAllowsMerge judges every required command check from its latest result on
-		// this delivery's pre-merge (worker) leg, including "no result yet" (SPEC K7): not
-		// ready covers both no verifier having run at all and a required check's latest
-		// result -- Fail or Inconclusive alike -- falling short, so either way a fresh
-		// verifier is still owed instead of merge silently never being retried.
-		ready, err := dispatch.MutationAllowsMerge(c.ctx, c.tx, d)
-		if err != nil {
-			return d, err
-		}
-		if !ready || proving {
-			// A stack already owns verification and publication for this delivery.
-			for _, run := range runs {
-				if run.Kind != domain.KindItem || run.Role != domain.RunMerge || run.IntentRev != d.Intent.Rev ||
-					run.EndedAt != nil || run.LeasedAt == nil {
-					continue
-				}
-				lease, err := c.heldBatchLease(run)
-				if err != nil {
+	if progress.ChecksOwed && (!progress.Published || progress.Cleared || !d.HasMerge()) {
+		roles = append(roles, domain.RunVerifier)
+	}
+	if !progress.Published && progress.MergeChecksPassed {
+		for _, run := range runs {
+			if d.HasMerge() && run.Role == domain.RunVerifier && run.Kind == domain.KindItem &&
+				run.EndedAt == nil && run.LeasedAt == nil && run.IntentRev == d.Intent.Rev {
+				if err := c.revokeRun(run, "delivery_checks_passed"); err != nil {
 					return d, err
 				}
-				if slices.ContainsFunc(lease.Detail.Changes, func(change domain.FieldChange) bool {
-					return change.Field == domain.HeldMergeBatchField
-				}) {
-					return d, nil
-				}
 			}
-			// Not ready can only mean VerifierBeforeMerge(d): the function returns true
-			// immediately otherwise. Queue the verifier as soon as it is owed.
-			roles = append(roles, domain.RunVerifier)
-		} else if reviewed && !externalHoldsMerge(d, effects, matches) {
+		}
+		if progress.Cleared && !externalHoldsMerge(d, effects, matches) {
 			roles = append(roles, domain.RunMerge)
-		}
-	case reviewed || !d.HasMerge():
-		// What is left are the checks: after the merge, or beside the review of an item
-		// that has no merge to wait for.
-		if slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
-			return (check.Kind == domain.CheckMutation && !beforeMerge) ||
-				(check.Required && (check.Kind == domain.CheckProbe || check.Kind == ""))
-		}) {
-			verified, sameTree, err := publishedChecksPass(c.ctx, c.tx, d, review)
-			if err != nil {
-				return d, err
-			}
-			if !verified {
-				roles = append(roles, domain.RunVerifier)
-			} else if sameTree {
-				// The published tree already passed pre-merge verification (SPEC §4.9).
-				if err := c.noteDecision(d, reasonPostMergeVerifierSkippedSameTree); err != nil {
-					return d, err
-				}
-			}
 		}
 	}
 	if len(roles) > 0 && pools == nil {
@@ -1886,21 +1604,14 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	}
 	for _, role := range roles {
 		if role == domain.RunMerge {
-			if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-				return matches[se.RunID] && merge.ParseCombinedTimeout(se.Reason) != nil &&
-					c.at.Before(se.UpdatedAt.Add(environmentRetryBackoff[0]))
-			}) {
-				continue
-			}
-			stop, err := dispatch.MergeRetryStopReason(c.ctx, c.tx, d, runs)
+			_, prolonged, err := dispatch.MergeRetryAt(c.ctx, c.tx, d, progress.DeliveryReviewStatus)
 			if err != nil {
 				return d, err
 			}
-			if stop != "" {
-				if err := c.holdForMerge(d.ID, stop); err != nil {
+			if prolonged {
+				if err := c.tell(mergeRetryNotice(d), d.Owner, "The merge keeps failing. It will retry automatically with the same delivery.", d.ID); err != nil {
 					return d, err
 				}
-				return c.tx.Dossier(c.ctx, d.ID)
 			}
 		}
 		if active[role] {
@@ -1918,9 +1629,6 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 					return c.leaveTrial(d, *trial, false) // the one node with the commit cannot check it
 				}
 				return d, err
-			}
-			if failoverFrom == nil {
-				failoverFrom = retryProofFrom
 			}
 		}
 		if _, err := c.tryEnqueue(d, role, failoverFrom, domain.RunFromScheduled, pools); err != nil {
@@ -1940,6 +1648,9 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 // covers the retry, so this is a no-op then. Enqueueing is itself a no-op without a configured
 // Dispatch.
 func (c command) scheduleProbeRetry(d domain.Dossier) error {
+	if landed, err := dispatch.DeliveryLanded(c.ctx, c.tx, d); err != nil || landed {
+		return err
+	}
 	runs, err := c.tx.Runs(c.ctx, &d.ID)
 	if err != nil {
 		return err
@@ -1987,7 +1698,7 @@ func (c command) inconclusiveVerifiers(d domain.Dossier) (map[domain.ID]inconclu
 	out := make(map[domain.ID]inconclusiveProbe)
 	for _, p := range probes {
 		if p.Result == domain.VerificationInconclusive && p.IntentRev == d.Intent.Rev &&
-			p.DeliverySHA256 == d.Delivery.ArtifactSHA256 && (required[p.CheckID] || p.ScopedTimeout != nil) {
+			p.DeliverySHA256 == d.Delivery.ArtifactSHA256 && (required[p.CheckID] || p.CheckID == domain.ScopedCheckID) {
 			out[p.RunID] = inconclusiveProbe{at: p.RecordedAt, scopedTimeout: p.ScopedTimeout != nil || out[p.RunID].scopedTimeout}
 		}
 	}
@@ -2022,9 +1733,6 @@ func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclus
 		return c.at.Before(probe.at.Add(backoff)), &last.ID, nil
 	}
 	if n >= len(environmentRetryBackoff) {
-		if exempt, err := c.postMergeFailOnBase(d, last.ID); err != nil || exempt {
-			return false, nil, err
-		}
 		if d.WaitingOn != domain.WaitNode {
 			_, err = c.setWaiting(d, domain.WaitNode, "environment_probe_inconclusive")
 		}

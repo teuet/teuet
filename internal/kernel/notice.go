@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/audit"
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -20,11 +19,11 @@ const HostL3AttentionAfter = 5 * time.Minute
 // landedNoticeFor is how long an unwanted landing is shown: nothing in the ledger ends it.
 const landedNoticeFor = 48 * time.Hour
 
-// What a notice is about, the head of its root cause key. One about a stopped merge starts with
-// the reason of the stop.
+// What a notice is about, the head of its root cause key.
 const (
 	noticeL3Attention     = "l3_attention" // <member>
 	noticeExternal        = "external_change"
+	noticeMergeDelayed    = "merge_delayed"
 	noticeNodeConfig      = "node_config" // <node>, as the two below
 	noticeUpgrade         = "upgrade_available"
 	noticeUpgradeRollback = "upgrade_rollback"
@@ -133,10 +132,10 @@ func (c command) sweepNotices() error {
 	if err != nil {
 		return err
 	}
-	held := map[string]bool{}
+	live := map[string]bool{}
 	for _, d := range dossiers {
-		if d.WaitingOn == domain.WaitL3 {
-			held[mergeStop(d)] = true
+		if !domain.TerminalState(d.State) {
+			live[mergeRetryNotice(d)] = true
 		}
 	}
 	return c.endNotices(func(topic, rest string, a domain.Alert) bool {
@@ -148,15 +147,16 @@ func (c command) sweepNotices() error {
 			return err == nil && c.at.Unix() >= expires
 		case noticeExternal:
 			return strings.HasSuffix(rest, ":landed") && c.at.Sub(a.OpenedAt) >= landedNoticeFor
-		case dispatch.MergeScopeRejected, dispatch.MergeRetryLimit, dispatch.MergeRemoteRefused:
-			return !held[rest]
+		case noticeMergeDelayed:
+			return !live[a.RootCauseKey]
 		}
 		return false
 	})
 }
 
-// mergeStop names the goal revision whose merge is not tried again.
-func mergeStop(d domain.Dossier) string { return fmt.Sprintf("%s:%d", d.ID, d.Intent.Rev) }
+func mergeRetryNotice(d domain.Dossier) string {
+	return fmt.Sprintf("%s:%s:%d", noticeMergeDelayed, d.ID, d.Intent.Rev)
+}
 
 // nodeNotices returns what a heartbeat changes in the notices about its node, by root cause key:
 // the new message, or none when the cause is over. Another service on the machine reports no

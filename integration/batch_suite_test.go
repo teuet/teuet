@@ -22,6 +22,7 @@ import (
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -418,9 +419,12 @@ func TestBatchSuiteReopensOnlyTheBrokenMerge(t *testing.T) {
 	base := g.commit("initial")
 	repo := f.registerRepo(g)
 	roots := map[domain.ID]string{repo.ID: g.root}
+	otherHeads := filepath.Join(t.TempDir(), "other-heads")
 	marker := filepath.Join(t.TempDir(), "flake")
 	f.start(roots, domain.VerifierScript{ID: "full-suite", Name: "full suite",
-		Spec: fmt.Sprintf("git rev-parse HEAD >> %q && BATCH_FLAKE=%q go test -count=1 .", f.heads, marker)})
+		Spec: fmt.Sprintf("git rev-parse HEAD >> %q && BATCH_FLAKE=%q go test -count=1 .", f.heads, marker)},
+		domain.VerifierScript{ID: "other-check", Name: "other check",
+			Spec: fmt.Sprintf("git rev-parse HEAD >> %q && test ! -f third.txt", otherHeads)})
 	const node = "node-both"
 	f.reportProbe(node, "pool-batch", 50, true, "", nil)
 	casRoot := filepath.Join(filepath.Dir(f.path), "cas")
@@ -450,13 +454,9 @@ func TestBatchSuiteReopensOnlyTheBrokenMerge(t *testing.T) {
 		g.run("checkout", "-q", "main")
 		return oid
 	}
-	land := func(file, oid string) domain.Dossier {
+	landDelivery := func(worker domain.Run, file, oid string) domain.Dossier {
 		t.Helper()
-		f.advance(time.Second)
-		d := f.openDossier("Change "+file, []domain.Check{{ID: "review", Kind: domain.CheckReview, Spec: "Review the delivery", Required: true}}, []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{file}}}, nil)
-		f.sweep()
-		worker, _ := f.pullRole(node, domain.RunWorker)
-		equal(t, "worker item", *worker.DossierID, d.ID)
+		d := f.dossier(*worker.DossierID)
 		art, err := plugin.PutCommit(casRoot, oid)
 		check(t, err)
 		f.receipt(node, worker, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{art},
@@ -473,6 +473,15 @@ func TestBatchSuiteReopensOnlyTheBrokenMerge(t *testing.T) {
 		d = f.dossier(d.ID)
 		equal(t, "merge confirmed", d.State, domain.DossierConfirmed)
 		return d
+	}
+	land := func(file, oid string) domain.Dossier {
+		t.Helper()
+		f.advance(time.Second)
+		d := f.openDossier("Change "+file, []domain.Check{{ID: "review", Kind: domain.CheckReview, Spec: "Review the delivery", Required: true}}, []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{file}}}, nil)
+		f.sweep()
+		worker, _ := f.pullRole(node, domain.RunWorker)
+		equal(t, "worker item", *worker.DossierID, d.ID)
+		return landDelivery(worker, file, oid)
 	}
 
 	green := commit(base, "flake_test.go", `package example
@@ -536,22 +545,74 @@ func TestWavers(t *testing.T) {
 			t.Errorf("repair brief lacks %q: %s", want, repair.Brief)
 		}
 	}
+	check(t, os.WriteFile(f.heads, nil, 0o600))
+	check(t, os.WriteFile(otherHeads, nil, 0o600))
+	head := g.run("rev-parse", "main")
 	runBatch()
 	raw, err = os.ReadFile(f.heads)
 	check(t, err)
-	head := g.run("rev-parse", "main")
-	if !strings.Contains(string(raw), head+"\n") {
-		t.Fatalf("catch-up suite did not test %s: %s", head, raw)
+	if want := []string{head, head}; !slices.Equal(strings.Fields(string(raw)), want) {
+		t.Errorf("known failure ran at %v, want only the head and retry at %s", strings.Fields(string(raw)), head)
+	}
+	raw, err = os.ReadFile(otherHeads)
+	check(t, err)
+	if want := []string{head, head, green, rename, broken, broken}; !slices.Equal(strings.Fields(string(raw)), want) {
+		t.Errorf("other check ran at %v, want search at %v", strings.Fields(string(raw)), want)
 	}
 	equal(t, "same failure keeps one repair revision", f.dossier(second.ID).Intent.Rev, second.Intent.Rev+1)
-	if len(f.told) != 3 || !strings.Contains(f.told[2], "full-suite failed at "+second.Handle.Handle+" ("+broken+")") {
-		t.Fatalf("catch-up batch did not report the same failure: %q", f.told)
+	equal(t, "other check reopens its own item", f.dossier(third.ID).Intent.Rev, third.Intent.Rev+1)
+	if len(f.told) != 3 || !strings.Contains(f.told[2], "full-suite: known failure") ||
+		!strings.Contains(f.told[2], second.Handle.Handle) || !strings.Contains(f.told[2], "other-check failed at "+third.Handle.Handle) {
+		t.Errorf("catch-up batch did not report both failures: %q", f.told)
 	}
-	// A later merge can edit the same path while the culprit's repair is open.
-	overlap := land("use.go", commit(head, "use.go", "package example\n\n// use calls the function.\nfunc use() { oldName() }\n"))
-	for _, item := range []domain.Dossier{first, third, overlap} {
-		got := f.dossier(item.ID)
-		equal(t, "other item state", got.State, domain.DossierConfirmed)
-		equal(t, "other item revision", got.Intent.Rev, item.Intent.Rev)
+	f.sweep()
+	equal(t, "no new merges, no new batch", len(f.batches()), 3)
+	for i := range 5 {
+		f.advance(time.Second)
+		_, head = f.land(g, repo, fmt.Sprintf("idle-%d.txt", i))
 	}
+	f.sweep()
+	equal(t, "no batch while every check awaits repair", len(f.batches()), 3)
+	f.restart()
+	otherRepair, _ := f.pullRole(node, domain.RunWorker)
+	equal(t, "other repair item", *otherRepair.DossierID, third.ID)
+	f.advance(time.Second)
+	fixed := commit(head, "use.go", "package example\n\nfunc use() { newName() }\n")
+	landDelivery(*repair.Run, "use.go", fixed)
+	equal(t, "repair landing immediately queues another batch", len(f.batches()), 4)
+
+	// A merge after queueing is covered when the batch starts on that newer head.
+	f.advance(time.Second)
+	overlap, newest := f.land(g, repo, "overlap.txt")
+	check(t, os.WriteFile(f.heads, nil, 0o600))
+	check(t, os.WriteFile(otherHeads, nil, 0o600))
+	runBatch()
+	raw, err = os.ReadFile(f.heads)
+	check(t, err)
+	equal(t, "repaired check runs once on the new head", string(raw), newest+"\n")
+	raw, err = os.ReadFile(otherHeads)
+	check(t, err)
+	equal(t, "other known failure only retries the head", string(raw), newest+"\n"+newest+"\n")
+	f.advance(time.Hour)
+	f.sweep()
+	equal(t, "no repeat batch for the head already tested", len(f.batches()), 4)
+
+	d := f.dossier(third.ID)
+	_, err = f.l0.ApplySteer(t.Context(), owner, steer.Request{
+		DossierID: d.ID, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel, BaseRev: &d.Rev,
+	})
+	check(t, err)
+	_, next := f.land(g, repo, "next.txt")
+	f.advance(15 * time.Minute)
+	f.sweep()
+	check(t, os.WriteFile(otherHeads, nil, 0o600))
+	runBatch()
+	raw, err = os.ReadFile(otherHeads)
+	check(t, err)
+	if got := strings.Fields(string(raw)); len(got) <= 2 || got[0] != next || !slices.Contains(got, green) {
+		t.Errorf("check did not search again after cancellation: %v", got)
+	}
+	equal(t, "cancelled item stays cancelled", f.dossier(third.ID).State, domain.DossierCancelled)
+	equal(t, "first item stays confirmed", f.dossier(first.ID).State, domain.DossierConfirmed)
+	equal(t, "other merge stays parked", f.dossier(overlap.ID).State, overlap.State)
 }

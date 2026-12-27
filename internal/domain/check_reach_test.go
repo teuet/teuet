@@ -47,10 +47,6 @@ func TestParseGoTest(t *testing.T) {
 			if cmd.Plain != tc.plain || cmd.Wildcard != tc.wildcard || !slices.Equal(cmd.Packages, tc.packages) {
 				t.Fatalf("ParseGoTest(%q) = %+v, want plain=%t wildcard=%t packages=%v", tc.spec, cmd, tc.plain, tc.wildcard, tc.packages)
 			}
-			_, _, namedPkgs := NamedGoTest(tc.spec)
-			if (len(namedPkgs) > 0) != tc.named {
-				t.Fatalf("NamedGoTest(%q) packages = %v, want named=%t", tc.spec, namedPkgs, tc.named)
-			}
 		})
 	}
 }

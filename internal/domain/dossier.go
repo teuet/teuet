@@ -3,7 +3,6 @@ package domain
 import (
 	"encoding/json"
 	"fmt"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -141,8 +140,7 @@ func (k CheckKind) IsCommand() bool {
 	return k == CheckProbe || k == CheckMutation
 }
 
-// ScopedCheckID names the verifier's own scoped go test check (SPEC §4.11). It is not a
-// declared acceptance check: L0 accepts it in a receipt only as a failed probe.
+// ScopedCheckID names the scoped go test check, which the verifier can add (SPEC §4.11).
 const ScopedCheckID ID = "scoped-go-test"
 
 // ScopedCheckSpec asks the verifier to select the affected Go packages at delivery time.
@@ -157,8 +155,6 @@ type Check struct {
 	// FailOnBase asks the verifier to prove the probe fails on the dossier's base commit
 	// and passes on the delivery; valid only for kind=probe (SPEC §2.1, §3.4).
 	FailOnBase bool `json:"fail_on_base,omitempty"`
-	// Reads lists repository-relative glob patterns, one per line. Empty means unknown.
-	Reads string `json:"reads,omitempty"`
 	// Final skips the automatic retry after a command check reports a failure.
 	Final bool `json:"final,omitempty"`
 	// RuleID names the rule L0 added the check for; it is empty on a check of the item's own.
@@ -175,20 +171,6 @@ func (c Check) Validate() error {
 	}
 	if c.Final && !c.Kind.IsCommand() {
 		return fmt.Errorf("final is only valid for command checks")
-	}
-	if c.Reads != "" {
-		if c.Kind != CheckProbe {
-			return fmt.Errorf("reads is only valid for probe checks")
-		}
-		for pattern := range strings.SplitSeq(c.Reads, "\n") {
-			if pattern == "" || path.IsAbs(pattern) || path.Clean(pattern) != pattern ||
-				pattern == ".." || strings.HasPrefix(pattern, "../") {
-				return fmt.Errorf("invalid repository-relative reads pattern %q", pattern)
-			}
-			if _, err := path.Match(pattern, ""); err != nil {
-				return fmt.Errorf("invalid reads pattern %q: %w", pattern, err)
-			}
-		}
 	}
 	return nil
 }
@@ -209,24 +191,11 @@ type IntentDraft struct {
 
 // ContentHash hashes the goal, acceptance and design flag in their original wire format.
 func (d IntentDraft) ContentHash() (Hash, error) {
-	type check struct {
-		ID         ID        `json:"id"`
-		Kind       CheckKind `json:"kind"`
-		Spec       string    `json:"spec"`
-		Required   bool      `json:"required"`
-		FailOnBase bool      `json:"fail_on_base,omitempty"`
-		Reads      string    `json:"reads,omitempty"`
-		Final      bool      `json:"final,omitempty"`
-		RuleID     ID        `json:"rule_id,omitempty"`
-	}
 	canonical := struct {
 		Goal        string  `json:"goal"`
-		Acceptance  []check `json:"acceptance"`
+		Acceptance  []Check `json:"acceptance"`
 		DesignFirst bool    `json:"design_first,omitempty"`
-	}{Goal: d.Goal, Acceptance: make([]check, 0, len(d.Acceptance)), DesignFirst: d.DesignFirst}
-	for _, item := range d.Acceptance {
-		canonical.Acceptance = append(canonical.Acceptance, check(item))
-	}
+	}{Goal: d.Goal, Acceptance: NonNilSlice(d.Acceptance), DesignFirst: d.DesignFirst}
 	data, err := json.Marshal(canonical)
 	if err != nil {
 		return "", err

@@ -131,9 +131,9 @@ func DesignState(ctx context.Context, r store.Reader, d domain.Dossier) (DesignS
 // DesignContinueDelta builds the resume delta sent to the worker after design review.
 func DesignContinueDelta(rev domain.Revision, decision domain.Decision, reason string) string {
 	if decision == domain.DecisionReject {
-		return fmt.Sprintf("Intent rev %d\nDesign review requested changes:\n%s\nWork these changes into the implementation and commit the result. Do not submit another design.", rev, strings.TrimSpace(reason))
+		return fmt.Sprintf("Intent rev %d\nDesign review requested changes:\n%s\nWork these changes into the implementation. Do not submit another design.", rev, strings.TrimSpace(reason))
 	}
-	return fmt.Sprintf("Intent rev %d\nDesign review approved. Implement the design and commit the result.", rev)
+	return fmt.Sprintf("Intent rev %d\nDesign review approved. Implement the design.", rev)
 }
 
 // InjectDesignText replaces the design text placeholder in a rendered brief with

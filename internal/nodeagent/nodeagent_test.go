@@ -1135,12 +1135,11 @@ func TestRunOnceVerifierAndMerge(t *testing.T) {
 			if repoID == "" {
 				repoID = "repo-1"
 			}
-			batchJSON, err := json.Marshal(merge.Batch{
-				RepoID:    repoID,
-				TargetRef: "refs/heads/main",
-				Candidates: []merge.Candidate{{
+			batchJSON, err := json.Marshal(merge.Delivery{
+				RepoID: repoID,
+				Candidate: merge.Candidate{
 					DossierID: "d-1", IntentRev: 1, RunID: "run-w1", Branch: "fleet/d-1/run-w1", TargetRef: "refs/heads/main",
-				}},
+				},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -1694,26 +1693,13 @@ func TestGitWorktreeManagerAndLocalMergeGit(t *testing.T) {
 	if err != nil || newOID != commitOID {
 		t.Fatalf("ApplyCandidate = (%q, %v), want %q", newOID, err, commitOID)
 	}
-	if err := mg.VerifyTempRef(t.Context(), repo, tempRef, baseOID, merge.Candidate{CommitOID: commitOID}); err != nil {
-		t.Fatal(err)
-	}
+
 	opID := domain.SideEffectOpID("dos-1", 1, domain.ActionMerge, "refs/heads/main")
 	committed, known, _, err := mg.QueryOpID(t.Context(), repo, "refs/heads/main", opID)
 	if err != nil || !known || committed {
 		t.Fatalf("pre-push QueryOpID = (%v, %v, %v)", committed, known, err)
 	}
-	if _, err := merge.RunGit(t.Context(), repo, "update-ref", "refs/heads/main", commitOID, baseOID); err == nil {
-		t.Fatal("uncredentialed Git command moved the protected branch")
-	}
-	if _, err := merge.RunGit(t.Context(), repo, "update-ref", merge.OperationRef(opID), commitOID); err == nil {
-		t.Fatal("uncredentialed Git command forged an operation marker")
-	}
-	expired := errors.New("lease expired while Git held the refs")
-	err = merge.UpdateProtectedRef(t.Context(), repo, "refs/heads/main", baseOID, commitOID, opID, nil, func() error { return expired })
-	if !errors.Is(err, expired) || testGit(t, repo, "rev-parse", "refs/heads/main") != baseOID {
-		t.Fatalf("prepared ref transaction committed after denial: %v", err)
-	}
-	if err := merge.UpdateProtectedRef(t.Context(), repo, "refs/heads/main", baseOID, commitOID, opID, nil, func() error { return nil }); err != nil {
+	if err := merge.UpdateBranch(t.Context(), repo, "refs/heads/main", baseOID, commitOID, opID); err != nil {
 		t.Fatal(err)
 	}
 	committed, known, gotOID, err := mg.QueryOpID(t.Context(), repo, "refs/heads/main", opID)
@@ -1728,7 +1714,7 @@ func TestGitWorktreeManagerAndLocalMergeGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	laterOID := testGit(t, wt.Path, "rev-parse", "HEAD")
-	err = merge.UpdateProtectedRef(t.Context(), repo, "refs/heads/main", commitOID, laterOID, opID, nil, func() error { return nil })
+	err = merge.UpdateBranch(t.Context(), repo, "refs/heads/main", commitOID, laterOID, opID)
 	if err == nil || testGit(t, repo, "rev-parse", "refs/heads/main") != commitOID {
 		t.Fatalf("duplicate operation changed the protected ref or succeeded: %v", err)
 	}

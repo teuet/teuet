@@ -83,11 +83,11 @@ func routingWait(ctx context.Context, r store.Reader, d domain.Dossier, runs []d
 			return wait, nil
 		}
 		reason = ""
-		review, err := dispatch.DeliveryReview(ctx, r, d)
+		progress, err := dispatch.DeliveryProgress(ctx, r, d)
 		if err != nil {
 			return wait, err
 		}
-		if reviewBlock != "" && !review.Cleared && !review.SmallPending && !leased(domain.RunReviewer) {
+		if reviewBlock != "" && progress.ReviewOwed() && !leased(domain.RunReviewer) {
 			trial, err := dispatch.OnTrial(ctx, r, d)
 			if err != nil {
 				return wait, err
@@ -96,24 +96,8 @@ func routingWait(ctx context.Context, r store.Reader, d domain.Dossier, runs []d
 				reason = reviewBlock
 			}
 		}
-		if reason == "" && checkBlock != "" && !leased(domain.RunVerifier) {
-			// Before publication, only the checks that gate it are owed.
-			published, err := dispatch.DeliveryPublished(ctx, r, d, review)
-			if err != nil {
-				return wait, err
-			}
-			var done bool
-			if published {
-				done, _, err = publishedChecksPass(ctx, r, d, review)
-			} else {
-				done, err = dispatch.MutationAllowsMerge(ctx, r, d)
-			}
-			if err != nil {
-				return wait, err
-			}
-			if !done {
-				reason = checkBlock
-			}
+		if reason == "" && checkBlock != "" && progress.ChecksOwed && !leased(domain.RunVerifier) {
+			reason = checkBlock
 		}
 	} else if leased(domain.RunReviewer) {
 		// A design review can run before delivery.
@@ -131,23 +115,6 @@ func routingWait(ctx context.Context, r store.Reader, d domain.Dossier, runs []d
 		wait.WaitingOn, wait.Detail, wait.DetailUnavailable = domain.WaitNode, &domain.WaitDetail{Token: reason}, ""
 	}
 	return wait, nil
-}
-
-func publishedChecksPass(ctx context.Context, r store.Reader, d domain.Dossier, review dispatch.DeliveryReviewStatus) (verified, sameTree bool, err error) {
-	eligible := review.Matches
-	beforeMerge := dispatch.VerifierBeforeMerge(d)
-	if beforeMerge {
-		publishedRuns, same, err := publishedProbeBasis(ctx, r, d)
-		if err != nil {
-			return false, false, err
-		}
-		sameTree = same && review.RetainedFrom == ""
-		if !sameTree {
-			eligible = publishedRuns
-		}
-	}
-	verified, err = dispatch.RequiredCommandChecksPass(ctx, r, d, eligible, beforeMerge && !sameTree)
-	return verified, sameTree, err
 }
 
 func overlayRoutingWaits(ctx context.Context, r store.Reader, dossiers []domain.Dossier, waits []domain.DossierWait, runs []domain.Run, now time.Time) ([]domain.DossierWait, error) {

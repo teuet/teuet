@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/steer"
@@ -386,7 +385,6 @@ func TestCLIReleaseGate(t *testing.T) {
 		t.Fatalf("dossier add should fail in one line naming teuet do --detach: err=%v stderr=%q", err, stderr)
 	}
 	repo := cliJSON[domain.Repository](f, "repo", "add", "--path", g.root, "--all")
-	check(t, merge.CheckRepositoryProtection(t.Context(), g.root))
 	target := add("Link evidence from the bound ref", "--check", `{"id":"human","kind":"human","spec":"Reviewed the current evidence","required":true}`)
 	waiting := add("Wait for a dependency", "--depends-on", string(target.ID))
 	parked := add("Keep this work parked")

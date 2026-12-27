@@ -106,14 +106,9 @@ type gitFake struct {
 	// and only the rebuild after a stale-base push hit a real conflict.
 	failApplyFrom map[domain.ID]int
 	applyCalls    map[domain.ID]int
-	// failVerifyFrom, keyed by dossier id, fails VerifyTempRef from that call number
-	// (1-indexed) onward for a temp ref built for that candidate, so a test can let the
-	// first build verify clean and only the rebuild after a stale-base push fail to verify.
-	failVerifyFrom map[domain.ID]int
-	verifyCalls    map[domain.ID]int
-	pushes         []domain.Hash
-	live           map[string]bool
-	seq            int
+	pushes        []domain.Hash
+	live          map[string]bool
+	seq           int
 	// messages, keyed by dossier id, forces the commit message ApplyCandidate's oid
 	// carries; a dossier not listed gets an ordinary publishable message.
 	messages   map[domain.ID]string
@@ -123,18 +118,16 @@ type gitFake struct {
 
 func newGitFake(tr *trace) *gitFake {
 	return &gitFake{
-		tr:             tr,
-		tip:            oidN(1),
-		ops:            map[domain.Hash]string{},
-		unknown:        map[domain.Hash]bool{},
-		failApply:      map[domain.ID]bool{},
-		failApplyFrom:  map[domain.ID]int{},
-		applyCalls:     map[domain.ID]int{},
-		failVerifyFrom: map[domain.ID]int{},
-		verifyCalls:    map[domain.ID]int{},
-		live:           map[string]bool{},
-		messages:       map[domain.ID]string{},
-		oidMessage:     map[string]string{},
+		tr:            tr,
+		tip:           oidN(1),
+		ops:           map[domain.Hash]string{},
+		unknown:       map[domain.Hash]bool{},
+		failApply:     map[domain.ID]bool{},
+		failApplyFrom: map[domain.ID]int{},
+		applyCalls:    map[domain.ID]int{},
+		live:          map[string]bool{},
+		messages:      map[domain.ID]string{},
+		oidMessage:    map[string]string{},
 	}
 }
 
@@ -170,10 +163,10 @@ func (g *gitFake) ApplyCandidate(_ context.Context, _, _ string, candidate Candi
 	g.tr.add("apply %s", candidate.DossierID)
 	g.applyCalls[candidate.DossierID]++
 	if g.failApply[candidate.DossierID] {
-		return "", ErrApplyFailed
+		return "", &TextConflict{Paths: []string{"shared.txt"}}
 	}
 	if from, ok := g.failApplyFrom[candidate.DossierID]; ok && g.applyCalls[candidate.DossierID] >= from {
-		return "", ErrApplyFailed
+		return "", &TextConflict{Paths: []string{"shared.txt"}}
 	}
 	oid := oidN(20 + g.seq)
 	msg, ok := g.messages[candidate.DossierID]
@@ -190,15 +183,6 @@ func (g *gitFake) CommitMessage(_ context.Context, _, oid string) (string, error
 		return "", g.messageErr
 	}
 	return g.oidMessage[oid], nil
-}
-
-func (g *gitFake) VerifyTempRef(_ context.Context, _, tempRef, _ string, c Candidate) error {
-	g.tr.add("verify %s", tempRef)
-	g.verifyCalls[c.DossierID]++
-	if from, ok := g.failVerifyFrom[c.DossierID]; ok && g.verifyCalls[c.DossierID] >= from {
-		return ErrVerifyFailed
-	}
-	return nil
 }
 
 func (g *gitFake) PushFastForward(_ context.Context, _, _, targetRef string, opID domain.Hash) (string, error) {

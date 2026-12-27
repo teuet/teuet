@@ -85,16 +85,8 @@ func kernelFenceRequest(ctx context.Context, req merge.FenceCheckRequest) kernel
 
 // RecordOutcome forwards the runner’s verdict to the kernel.
 func (f *clientFence) RecordOutcome(ctx context.Context, opID domain.Hash, runID domain.ID, leaseEpoch int64, state domain.SideEffectState, resultRef, reason string, conflictPaths ...string) error {
-	var artifacts []domain.Artifact
-	if cache, ok := ctx.Value(combinedCacheKey{}).(combinedCache); ok && cache.artifacts != nil {
-		for _, art := range *cache.artifacts {
-			if strings.Contains(reason, art.CASRef) {
-				artifacts = append(artifacts, art)
-			}
-		}
-	}
-	return f.record(ctx, kernel.RecordSideEffectRequest{CheckArtifacts: artifacts, OpID: opID, RunID: runID, LeaseEpoch: leaseEpoch,
-		LeaseNonce: leaseNonce(ctx), State: state, ResultRef: resultRef, Reason: reason, Conflict: reason == merge.ReasonRebaseConflict,
+	return f.record(ctx, kernel.RecordSideEffectRequest{OpID: opID, RunID: runID, LeaseEpoch: leaseEpoch,
+		LeaseNonce: leaseNonce(ctx), State: state, ResultRef: resultRef, Reason: reason,
 		ConflictPaths: conflictPaths})
 }
 
@@ -186,6 +178,10 @@ func canFastForward(ctx context.Context, repoRoot, baseOID, commitOID string) (b
 		return false, err
 	}
 	span := baseOID + ".." + commitOID
+	merges, err := merge.RunGit(ctx, repoRoot, "rev-list", "--merges", "--max-count=1", span)
+	if err != nil || merges != "" {
+		return false, err
+	}
 	all, err := merge.RunGit(ctx, repoRoot, "rev-list", "--count", span)
 	if err != nil {
 		return false, err
@@ -254,57 +250,31 @@ func (g *localMergeGit) candidateCommit(ctx context.Context, repoRoot string, ca
 // retained commit keeps its author, committer identity and full message. A content
 // conflict returns merge.ErrApplyFailed. Other errors are environment failures.
 func replay(ctx context.Context, repoRoot, baseOID, commitOID string) (string, error) {
-	// Unrelated histories have no common ancestor, which is a property of the
-	// candidate, not of the host. Exit 128 is a Git failure and stays an environment error.
-	if _, baseErr := merge.RunGit(ctx, repoRoot, "merge-base", baseOID, commitOID); baseErr != nil {
+	if _, err := merge.RunGit(ctx, repoRoot, "merge-base", baseOID, commitOID); err != nil {
 		var exit *exec.ExitError
-		if errors.As(baseErr, &exit) && exit.ExitCode() == 1 {
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
 			return "", merge.ErrApplyFailed
 		}
-		return "", baseErr
+		return "", err
 	}
-	// rev-list prints "commit <oid>" and then the committer name and email per commit.
-	listed, err := merge.RunGit(ctx, repoRoot, "rev-list", "--reverse", "--topo-order", "--no-merges",
-		"--right-only", "--cherry-pick", "--format=%cn%n%ce", baseOID+"..."+commitOID)
-	if err != nil {
-		return "", fmt.Errorf("list delivery commits: %w", err)
-	}
-	if listed == "" {
-		return baseOID, nil
-	}
-	lines := strings.Split(strings.TrimSuffix(listed, "\n"), "\n")
-	scratch, remove, err := scratchWorktree(ctx, repoRoot, baseOID)
+	scratch, remove, err := scratchWorktree(ctx, repoRoot, commitOID)
 	if err != nil {
 		return "", err
 	}
 	defer remove()
 
-	for i := 0; i+2 < len(lines); i += 3 {
-		oid := strings.TrimPrefix(lines[i], "commit ")
-		// Local hooks, cleanup, and signing settings must not rewrite or stall the replay.
-		_, pickErr := runScratchGit(ctx, scratch, "-c", "core.hooksPath="+os.DevNull,
-			"-c", "committer.name="+lines[i+1], "-c", "committer.email="+lines[i+2],
-			"cherry-pick", "--keep-redundant-commits", "--cleanup=verbatim", "--no-gpg-sign", oid)
-		if pickErr != nil {
-			return "", conflictOr(ctx, scratch, fmt.Errorf("cherry-pick %s: %w", oid, pickErr))
-		}
-		// Git 2.30 can keep redundant picks. Drop them here by comparing their trees.
-		trees, err := runScratchGit(ctx, scratch, "rev-parse", "HEAD^{tree}", "HEAD^1^{tree}")
-		if err != nil {
-			return "", err
-		}
-		tree, parentTree, _ := strings.Cut(strings.TrimSpace(trees), "\n")
-		if tree == parentTree {
-			if _, err := runScratchGit(ctx, scratch, "reset", "--soft", "HEAD^"); err != nil {
-				return "", err
-			}
-		}
+	identity, err := runScratchGit(ctx, scratch, "show", "-s", "--format=%cn%n%ce", "HEAD")
+	if err != nil {
+		return "", err
 	}
-	head, headErr := merge.RunGit(ctx, scratch, "rev-parse", "--verify", "HEAD")
-	if headErr != nil {
-		return "", fmt.Errorf("read replayed head: %w", headErr)
+	name, email, _ := strings.Cut(strings.TrimSpace(identity), "\n")
+	if _, err := runScratchGit(ctx, scratch, "-c", "committer.name="+name, "-c", "committer.email="+email,
+		"-c", "core.hooksPath="+os.DevNull, "-c", "rerere.enabled=false", "-c", "rebase.updateRefs=false", "-c", "commit.cleanup=verbatim", "rebase",
+		"--force-rebase", "--no-autosquash", "--no-autostash", "--no-fork-point", "--no-rebase-merges", "--no-reapply-cherry-picks",
+		"--no-keep-empty", "--empty=drop", "--no-gpg-sign", baseOID); err != nil {
+		return "", conflictOr(ctx, scratch, err)
 	}
-	return strings.TrimSpace(head), nil
+	return resolveLocalRef(ctx, scratch, "HEAD")
 }
 
 // conflictOr is a merge.TextConflict when the failed Git command left unmerged paths in
@@ -345,71 +315,6 @@ func (g *localMergeGit) CommitMessage(ctx context.Context, repoRoot, oid string)
 	return merge.RunGit(ctx, repoRoot, "log", "-1", "--format=%B", oid)
 }
 
-func gitTree(ctx context.Context, repoRoot, ref string) (string, error) {
-	out, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}^{tree}")
-	return strings.TrimSpace(out), err
-}
-
-// VerifyTempRef checks the private replay before the publication fence. A
-// single branch delivery that needs new checks returns to the verifier.
-func (g *localMergeGit) VerifyTempRef(ctx context.Context, repoRoot, tempRef, tip string, candidate merge.Candidate) error {
-	oid, err := resolveLocalRef(ctx, repoRoot, tempRef+"^{commit}")
-	if err != nil || oid == tip {
-		return err
-	}
-	merge.Tested(ctx).Replay = nil
-	if len(candidate.Checking) > 0 {
-		if reason := roundCheckChange(ctx, repoRoot, tip, oid, candidate.Checking); reason != "" {
-			return &merge.CheckRoundWait{RunID: candidate.Checking[0].LeaseRunID, Reason: reason}
-		}
-	}
-	tree, err := gitTree(ctx, repoRoot, oid)
-	if err != nil {
-		return err
-	}
-	if tree == candidate.VerifiedTree && (candidate.VerifiedBase == "" || tip == candidate.VerifiedBase ||
-		!slices.ContainsFunc(candidate.Checks, func(check domain.Check) bool { return check.FailOnBase })) {
-		return nil
-	}
-	commit, err := g.candidateCommit(ctx, repoRoot, candidate)
-	if err != nil {
-		return err
-	}
-	if candidate.VerifyOnReplay && candidate.VerifiedBase != "" && tip != candidate.VerifiedBase {
-		checked, err := replayedDelivery(ctx, repoRoot, candidate.VerifiedBase, commit)
-		if err == nil {
-			checkedTree, err := gitTree(ctx, repoRoot, checked)
-			if err == nil && checkedTree == candidate.VerifiedTree {
-				basis := domain.ReplayBasis{Tree: checkedTree, Base: candidate.VerifiedBase}
-				if proof := checkReplay(ctx, repoRoot, checked, basis, oid, tip, candidate.Checks); proof != nil {
-					merge.Tested(ctx).Replay = proof
-					return nil
-				}
-			}
-		}
-	}
-	if _, notAncestor := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", tip, commit); notAncestor == nil &&
-		candidate.VerifiedBase == "" {
-		return nil
-	}
-	if !candidate.VerifyOnReplay {
-		return testCombined(ctx, repoRoot, tempRef, tip, commit, candidate.Checks)
-	}
-	if len(candidate.Checks) > 0 {
-		return merge.ErrVerifyReplay
-	}
-	if _, err := merge.RunGit(ctx, repoRoot, "cat-file", "-e", oid+":go.mod"); err == nil {
-		paths, err := changedFiles(ctx, repoRoot, tip, oid)
-		if err != nil {
-			return fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
-		}
-		if hasGoFile(paths) {
-			return merge.ErrVerifyReplay
-		}
-	}
-	return nil
-}
-
 func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, targetRef string, opID domain.Hash) (string, error) {
 	token, repoID := merge.Publication(ctx)
 	if g.client == nil || !validOpID(opID) || token.OpID != opID {
@@ -429,18 +334,14 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 	if err != nil {
 		return "", err
 	}
-	treeOID, err := resolveLocalRef(ctx, repoRoot, newOID+"^{tree}")
-	if err != nil {
-		return "", err
-	}
 	target, isShared := merge.SharedTargetFrom(ctx)
 	publishTo := ""
 	if isShared {
 		publishTo = domain.SharedGitPrefix + target.URL + "#" + target.Branch
 	}
 	req := kernelFenceRequest(ctx, token)
-	req.Publish = &kernel.MergeRefUpdate{RepoID: repoID, Root: repoRoot, OldOID: oldOID, NewOID: newOID, TreeOID: treeOID,
-		NotAppliedOID: merge.PublicationNotApplied(ctx), PublishTo: publishTo, CheckReplay: merge.Tested(ctx).Replay}
+	req.Publish = &kernel.MergeRefUpdate{RepoID: repoID, Root: repoRoot, NewOID: newOID,
+		NotAppliedOID: merge.PublicationNotApplied(ctx), PublishTo: publishTo}
 	// L0 only authorizes the publish from ledger state and performs no Git work, so a
 	// dropped connection (e.g. a watcher restart) is idempotent to resubmit before
 	// anything is applied locally.
@@ -464,8 +365,8 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 		}
 		return "", fmt.Errorf("%w: %s", merge.ErrPushRejected, res.Reason)
 	}
-	// L0 authorized the publish from ledger state alone; apply the protected-ref
-	// update here, on this node's own checkout, under its permit fence. A stale or
+	// L0 authorized the publish from ledger state alone; apply the branch
+	// update here, on this node's own checkout, under the lease fence. A stale or
 	// rejected local apply surfaces to the runner exactly as before.
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -478,7 +379,7 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 		}
 		return newOID, nil
 	}
-	if err := merge.UpdateProtectedRef(applyCtx, repoRoot, targetRef, oldOID, newOID, opID, nil, func() error { return nil }); err != nil {
+	if err := merge.UpdateBranch(applyCtx, repoRoot, targetRef, oldOID, newOID, opID); err != nil {
 		return "", err
 	}
 	return newOID, nil

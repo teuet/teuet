@@ -22,23 +22,21 @@ import (
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
-	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/observer"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
 type joinConfig struct {
-	profile      remoteProfile
-	runtimes     []nodeagent.RuntimeSpec
-	repoRoots    map[domain.ID]string
-	bindIM       string
-	request      kernel.JoinRequest
-	linkFile     string
-	noService    bool
-	tokenFile    string
-	installHooks bool
-	output       outputMode
+	profile   remoteProfile
+	runtimes  []nodeagent.RuntimeSpec
+	repoRoots map[domain.ID]string
+	bindIM    string
+	request   kernel.JoinRequest
+	linkFile  string
+	noService bool
+	tokenFile string
+	output    outputMode
 }
 
 type joinRepo struct {
@@ -70,7 +68,7 @@ func parseJoinArgs(args []string, goos string) (joinConfig, error) {
 	accept := repeated(p, "accept-from", "accepted principal or team (repeatable, defaults to member)", nonempty[domain.ID])
 	caps := repeated(p, "capability", "declared node capability (repeatable)", nonempty[string])
 	quota := p.String("quota-sharing", string(domain.QuotaOwnOnly), "own_only or team_pool")
-	hooks := p.Bool("install-hooks", false, "install Git protection hooks for mapped checkouts")
+	hooks := p.Bool("install-hooks", false, "accepted for compatibility with older scripts")
 	bindL3 := p.Bool("bind-l3", false, "use the joined L3 credential for l3 brief")
 	bindIM := p.String("bind-im", "", "command this machine runs to report that the server is gone (deadman_notifier in node.json)")
 	if err := p.parse(args); err != nil {
@@ -126,7 +124,7 @@ func parseJoinArgs(args []string, goos string) (joinConfig, error) {
 				Repos: domain.OrderedIDs(reg.Repos), Capabilities: reg.Capabilities, QuotaSharing: reg.QuotaSharing},
 		},
 		linkFile: *link, tokenFile: strings.TrimSpace(*tokenFile), noService: *noService,
-		installHooks: *hooks, output: p.outputMode(),
+		output: p.outputMode(),
 	}, nil
 }
 
@@ -385,7 +383,7 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 	if err != nil {
 		return err
 	}
-	repoLine, err := joinRepository(ctx, client, settings.RepoRoots, cfg.repoRoots, cfg.installHooks)
+	repoLine, err := joinRepository(ctx, client, settings.RepoRoots, cfg.repoRoots)
 	if err != nil {
 		return err
 	}
@@ -542,14 +540,7 @@ func saveJoinSettings(home string, settings nodeagent.NodeConfig) error {
 	return writePrivateLine(path, string(data))
 }
 
-func joinRepository(ctx context.Context, client *api.Client, roots, explicit map[domain.ID]string, hooks bool) (string, error) {
-	if hooks {
-		for _, id := range slices.Sorted(maps.Keys(explicit)) {
-			if err := merge.ProtectRepository(ctx, explicit[id]); err != nil {
-				return "", fmt.Errorf("protect repository %s: %w", id, err)
-			}
-		}
-	}
+func joinRepository(ctx context.Context, client *api.Client, roots, explicit map[domain.ID]string) (string, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return "", err
@@ -560,10 +551,7 @@ func joinRepository(ctx context.Context, client *api.Client, roots, explicit map
 	}
 	for _, id := range slices.Sorted(maps.Keys(explicit)) {
 		if explicit[id] == root {
-			if err := merge.ProtectRepository(ctx, root); err != nil {
-				return "", fmt.Errorf("protect repository %s: %w", id, err)
-			}
-			return fmt.Sprintf("serving repository %s with branch protection", id), nil
+			return fmt.Sprintf("serving repository %s", id), nil
 		}
 	}
 	key := observer.OriginKey(observer.Origin(ctx, root))
@@ -583,9 +571,6 @@ func joinRepository(ctx context.Context, client *api.Client, roots, explicit map
 	case roots[ids[0]] != "" && roots[ids[0]] != root:
 		return fmt.Sprintf("repository %s already has a checkout. Use `--repo ID=/path` to change it", ids[0]), nil
 	}
-	if err := merge.ProtectRepository(ctx, root); err != nil {
-		return "", fmt.Errorf("protect repository %s: %w", ids[0], err)
-	}
 	roots[ids[0]] = root
-	return fmt.Sprintf("serving repository %s with branch protection", ids[0]), nil
+	return fmt.Sprintf("serving repository %s", ids[0]), nil
 }

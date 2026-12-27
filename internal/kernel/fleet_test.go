@@ -1335,7 +1335,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		ff.db.tx.repositories = []domain.Repository{{
 			ID: "repo-1", Root: resolved, RefTips: []domain.GitTip{{Ref: "refs/heads/other", OID: strings.Repeat("a", 40)}},
 		}}
-		req.Publish = &MergeRefUpdate{RepoID: "repo-1", Root: root, OldOID: strings.Repeat("a", 40), NewOID: strings.Repeat("b", 40)}
+		req.Publish = &MergeRefUpdate{RepoID: "repo-1", Root: root, NewOID: strings.Repeat("b", 40)}
 
 		c := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: owner, at: ff.clock.at}
 		err = c.authorizePublish(d, mergeRun, req)
@@ -1375,7 +1375,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		}}
 		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
 		put(&ff.db.tx.dossiers, d.ID, d)
-		req.Publish = &MergeRefUpdate{RepoID: "repo-1", Root: remoteRoot, OldOID: strings.Repeat("a", 40), NewOID: strings.Repeat("b", 40)}
+		req.Publish = &MergeRefUpdate{RepoID: "repo-1", Root: remoteRoot, NewOID: strings.Repeat("b", 40)}
 
 		c := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: owner, at: ff.clock.at}
 		if err := c.authorizePublish(d, mergeRun, req); err != nil {
@@ -1405,7 +1405,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		base := commitTree(t, root, "", "base")
 		tip := commitTree(t, root, base, "delivery")
 		mustGit(t, root, "update-ref", "refs/heads/main", base)
-		check(t, merge.UpdateProtectedRef(ctx, root, "refs/heads/main", base, tip, req.OpID, nil, func() error { return nil }))
+		check(t, merge.UpdateBranch(ctx, root, "refs/heads/main", base, tip, req.OpID))
 		check(t, os.Rename(root, filepath.Join(t.TempDir(), "offline")))
 		run.EndedAt = &ff.clock.at
 		ff.db.tx.runs[run.ID] = run
@@ -2260,155 +2260,6 @@ func TestCostIsObserveOnlyWhileWallCapStillStops(t *testing.T) {
 			t.Fatalf("observe-only cost raised a budget_stop alert: %+v", a)
 		}
 	}
-}
-
-// A broker scope rejection used to be labeled auth, mapped to quota, and requeued
-// on every sweep. Ninety-six sweeps after one such merge receipt must leave a
-// single merge run, one notice, and a closed pool circuit.
-func TestMergeRetryEscalation(t *testing.T) {
-	for _, tt := range []struct {
-		name     string
-		messages []string
-		class    string
-		rootKey  string
-	}{
-		{"credential scope", []string{"mint merge credentials: credential scope rejected: repository and action are required"}, "auth", dispatch.MergeScopeRejected},
-		{"varying failures", []string{"scratch disk unavailable", "worktree metadata unavailable"}, "environment", dispatch.MergeRetryLimit},
-	} {
-		t.Run(tt.name, func(t *testing.T) { testMergeRetryEscalation(t, tt.messages, tt.class, tt.rootKey) })
-	}
-}
-
-// failMerges drives a fresh item to its merge and fails one merge run per message.
-func failMerges(t *testing.T, messages []string, class string) (*fleetFixture, domain.Dossier) {
-	t.Helper()
-	ff := newFleetFixture(t)
-	ctx := t.Context()
-	// The fixture scheduler leases the merge. The receipt and the sweeps use the
-	// real scheduler, which is what retried the dogfood storm.
-	ff.db.tx.repositories = []domain.Repository{{ID: "repo-1"}}
-	draft := ff.draft()
-	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
-	if len(d.RepoTargets) != 1 || d.RepoTargets[0].RepoID != "repo-1" {
-		t.Fatalf("expected the sole repository, got %+v", d.RepoTargets)
-	}
-	check(t, ff.svc.Sweep(ctx))
-	worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	if worker.Run == nil || worker.Run.Role != domain.RunWorker {
-		t.Fatalf("worker lease = %+v", worker.Run)
-	}
-	commit := artifact(domain.ArtifactCommit, "scope-storm")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-		RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{commit}, DeliverySHA256: &commit.SHA256,
-	}))(t)
-	check(t, ff.svc.Sweep(ctx))
-	review := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	if review.Run == nil || review.Run.Role != domain.RunReviewer {
-		t.Fatalf("reviewer lease = %+v", review.Run)
-	}
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-		RunID: review.Run.ID, LeaseEpoch: review.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")},
-		Review:    &ReviewDisposition{ArtifactSHA256: commit.SHA256, Decision: domain.DecisionApprove},
-	}))(t)
-	check(t, ff.svc.Sweep(ctx))
-	mergeLease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	if mergeLease.Run == nil || mergeLease.Run.Role != domain.RunMerge {
-		t.Fatalf("merge lease = %+v", mergeLease.Run)
-	}
-	unwrap(ff.svc.SetRollingCap(ctx, owner, SetRollingCapRequest{Scope: "team", DailyCapUSD: 100}))(t)
-	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
-		PoolID: "pool-a", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"fake-mid"},
-		AllowedRepos: []domain.ID{"repo-1"}, OK: true, RemainingUnits: ptr(8), CapacityUnits: ptr(10),
-	}))(t)
-	stored := ff.db.tx.runs[mergeLease.Run.ID]
-	stored.PoolID = "pool-a"
-	ff.db.tx.runs[stored.ID] = stored
-	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
-	for i, message := range messages {
-		if i != 0 {
-			mergeLease = unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-			if mergeLease.Run == nil || mergeLease.Run.Role != domain.RunMerge {
-				t.Fatalf("merge retry lease = %+v", mergeLease.Run)
-			}
-		}
-		receipt := RunReceipt{
-			RunID: mergeLease.Run.ID, LeaseEpoch: mergeLease.Run.LeaseEpoch, Outcome: domain.RunFailed,
-			ErrorClass: class, ErrorMessage: message,
-		}
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt))(t)
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt))(t)
-	}
-	return ff, d
-}
-
-func testMergeRetryEscalation(t *testing.T, messages []string, class, rootKey string) {
-	t.Helper()
-	ff, d := failMerges(t, messages, class)
-	ctx := t.Context()
-	countRole := func(role domain.RunRole) int {
-		t.Helper()
-		n := 0
-		for _, run := range unwrap(ff.db.tx.Runs(ctx, &d.ID))(t) {
-			if run.Role == role {
-				n++
-			}
-		}
-		return n
-	}
-	equal(t, "only allowed merge attempts", countRole(domain.RunMerge), len(messages))
-	got := ff.dossier(d.ID)
-	last := got.Attempts[len(got.Attempts)-1]
-	if last.FailureClass == nil || *last.FailureClass != domain.FailureEnvironment || last.CountsAgainstBudget {
-		t.Fatalf("last attempt = %+v, want environment and no rework charge", last)
-	}
-	told := openNotices(t, ff.fixture, rootKey)
-	if len(told) != 1 || told[0].Addressee != d.Owner || !slices.Equal(told[0].DossierIDs, []domain.ID{d.ID}) {
-		t.Fatalf("notices = %+v", told)
-	}
-	equal(t, "held", got.WaitingOn, domain.WaitL3)
-	for _, alert := range unwrap(ff.db.tx.Alerts(ctx, ptr(domain.AlertOpen)))(t) {
-		if alert.Kind == domain.AlertCredentialInvalid {
-			t.Fatalf("scope rejection raised %s", alert.Kind)
-		}
-	}
-	for range 96 {
-		check(t, ff.svc.Sweep(ctx))
-	}
-	equal(t, "sweeps do not queue another merge", countRole(domain.RunMerge), len(messages))
-	lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	equal(t, "no further lease", lease.Leased, false)
-	equal(t, "still held", ff.dossier(d.ID).WaitingOn, domain.WaitL3)
-	again := openNotices(t, ff.fixture, rootKey)
-	equal(t, "told once", len(again) == 1 && again[0].ID == told[0].ID, true)
-	equal(t, "questions", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
-	pool := unwrap(ff.db.tx.Pool(ctx, "pool-a"))(t)
-	equal(t, "pool circuit stays closed", pool.Circuit, domain.CircuitClosed)
-
-	ff.steer(ff.dossier(d.ID), domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Another goal for alice"}})
-	equal(t, "held after a new goal", ff.dossier(d.ID).WaitingOn == domain.WaitL3, false)
-	check(t, ff.svc.Sweep(ctx))
-	equal(t, "told after a new goal", len(openNotices(t, ff.fixture, rootKey)), 0)
-}
-
-// A question about a stopped merge that an older version left open still holds the item. Once it is
-// acknowledged the item is held and told as today, not let go.
-func TestStoredMergeQuestionStaysAnswerable(t *testing.T) {
-	ff, d := failMerges(t, []string{"scratch disk unavailable", "worktree metadata unavailable"}, "environment")
-	d = ff.dossier(d.ID)
-	d.WaitingOn = domain.WaitHuman
-	put(&ff.db.tx.dossiers, d.ID, d)
-	clear(ff.db.tx.alerts)
-	put(&ff.db.tx.asks, "old", domain.Ask{ID: "old", Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
-		RootCauseKey: fmt.Sprintf("merge_retry_limit:%s:%d", d.ID, d.Intent.Rev), Question: "Merge retries are exhausted.", Options: []string{"acknowledge"},
-		OpenedAt: ff.clock.at, Deadline: ff.clock.at.Add(48 * time.Hour), TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen})
-	check(t, ff.svc.Sweep(t.Context()))
-	equal(t, "held by the question", ff.dossier(d.ID).WaitingOn, domain.WaitHuman)
-	unwrap(ff.svc.AnswerAsk(t.Context(), owner, AskAnswer{AskID: "old", Option: "acknowledge"}))(t)
-	check(t, ff.svc.Sweep(t.Context()))
-	equal(t, "held after the answer", ff.dossier(d.ID).WaitingOn, domain.WaitL3)
-	equal(t, "told after the answer", len(openNotices(t, ff.fixture, dispatch.MergeRetryLimit)), 1)
 }
 
 // A question an older version opened about an external change holds no work, is still shown to the

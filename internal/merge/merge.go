@@ -5,10 +5,8 @@ package merge
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -29,23 +27,21 @@ var (
 	// corrupt object, or a filesystem error). The node agent reports this as an environment
 	// failure rather than charging it as a merge rejection.
 	ErrEnvironment = errors.New("merge: git environment failure")
-	// ErrVerifyFailed means the temporary ref failed verification.
-	ErrVerifyFailed = errors.New("merge: temporary ref failed verification")
 	// ErrAuthorizationRequired means the final fence recorded a new hold.
 	ErrAuthorizationRequired = errors.New("merge: authorization required")
-	// ErrPushRejected means the protected ref refused the update and the result is known.
-	ErrPushRejected = errors.New("merge: protected ref rejected update")
+	// ErrPushRejected means the target ref refused the update and the result is known.
+	ErrPushRejected = errors.New("merge: target ref rejected update")
 	// ErrOutcomeUnknown means the op_id could not be found or ruled out on the target.
 	// The runner records outcome_unknown and does not push again (SPEC §4.10 step 4, §8.6).
 	ErrOutcomeUnknown = errors.New("merge: publish outcome unknown")
 	// ErrLostPushNotRetried means a publish response was lost, a query showed the op_id is
 	// absent, and the runner did not issue another push.
 	ErrLostPushNotRetried = errors.New("merge: lost publish was not retried")
-	// ErrStaleBase means the protected ref advanced past the delivery's base after it was
+	// ErrStaleBase means the target ref advanced past the delivery's base after it was
 	// built (SPEC §4.9, §8.4): a genuine fast-forward rejection distinct from a dead
-	// grant owner, resolved by rebuilding and requeuing rather than by a human steer.
+	// grant owner, resolved by rebuilding in the current merge lease.
 	// It satisfies errors.Is(err, ErrPushRejected).
-	ErrStaleBase = fmt.Errorf("%w: protected ref advanced past the delivery base", ErrPushRejected)
+	ErrStaleBase = fmt.Errorf("%w: target ref advanced past the delivery base", ErrPushRejected)
 	// ErrRefTransactionRejected means Git's reference transaction refused the update
 	// before anything moved (a hook rejection or a CAS mismatch whose ref did not
 	// actually change). The raw subprocess diagnostic stays on the node (K5).
@@ -71,27 +67,6 @@ var (
 // stable string, rather than the error itself, because it crosses the node/kernel RPC
 // boundary as a CheckSideEffectResult.Reason.
 const ReasonStaleBase = "stale_base"
-
-const CheckRoundWaitPrefix = "check_round_wait:"
-const ReasonVerifyReplay = "verify_replay"
-
-var ErrVerifyReplay = errors.New(ReasonVerifyReplay)
-
-func DeferredVerification(reason string) bool {
-	return reason == ReasonVerifyReplay || strings.HasPrefix(reason, CheckRoundWaitPrefix)
-}
-
-type CheckRoundWait struct {
-	RunID  domain.ID
-	Reason string
-}
-
-func (e *CheckRoundWait) Error() string {
-	return CheckRoundWaitPrefix + string(e.RunID) + " " + e.Reason
-}
-
-// ReasonSpeculativeRejected identifies an unconfirmed apply or verification rejection.
-const ReasonSpeculativeRejected = "speculative_merge_rejected"
 
 // ReasonRefTransactionRejected is the stable ledger reason for ErrRefTransactionRejected.
 const ReasonRefTransactionRejected = "ref_transaction_rejected"
@@ -119,124 +94,30 @@ type TextConflict struct{ Paths []string }
 func (e *TextConflict) Error() string { return ErrTextConflict.Error() }
 func (e *TextConflict) Unwrap() error { return ErrTextConflict }
 
-// ReasonCombinedFailure is the stable ledger reason of a candidate whose replayed tree fails
-// tests that pass on the candidate alone and on the protected tip (SPEC §4.9). The reason
-// continues with the tested tip and the failures, see CombinedFailure.Reason.
-const ReasonCombinedFailure = "combined_failure"
-
-// CombinedFailure is returned by Git.VerifyTempRef when the replayed delivery fails packages
-// that pass on the tip: the delivery and main each pass alone and fail together.
-type CombinedFailure struct {
-	Tip      string   // protected tip the replayed tree was tested against
-	Failures []string // package and test diagnostics
-	Checks   []BatchCheck
-}
-
-func (e *CombinedFailure) Error() string {
-	return "merge: replayed tree fails tests that pass on the protected tip"
-}
-
-// Reason is the ledger reason: ReasonCombinedFailure, the tip, then the failures.
-func (e *CombinedFailure) Reason() string {
-	detail := []rune(strings.Join(e.Failures, "; "))
-	if len(detail) > 1000 {
-		detail = detail[:1000]
-	}
-	parts := []string{ReasonCombinedFailure + " tip=" + e.Tip}
-	if len(detail) > 0 {
-		parts = append(parts, string(detail))
-	}
-	for _, check := range e.Checks {
-		parts = append(parts, check.FailureReason())
-	}
-	return strings.Join(parts, " ")
-}
-
-// CombinedTimeout records an inconclusive scoped Go check on a replayed tree.
-type CombinedTimeout struct {
-	Tip     string               `json:"tip"`
-	Timeout domain.ScopedTimeout `json:"timeout"`
-	Check   string               `json:"check,omitempty"`
-}
-
-func (e *CombinedTimeout) Error() string {
-	return "combined scoped Go tests reached their time limit"
-}
-
-func (e *CombinedTimeout) Reason() string {
-	raw, _ := json.Marshal(e)
-	return domain.ReasonScopedTimeout + " " + string(raw)
-}
-
-func ParseCombinedTimeout(reason string) *CombinedTimeout {
-	raw, ok := strings.CutPrefix(reason, domain.ReasonScopedTimeout+" ")
-	var e CombinedTimeout
-	if !ok || json.Unmarshal([]byte(raw), &e) != nil || !domain.ValidOID(e.Tip) {
-		return nil
-	}
-	return &e
-}
-
-// IsCombinedFailure reports whether a ledger reason was written by CombinedFailure.Reason.
-func IsCombinedFailure(reason string) bool {
-	_, _, ok := ParseCombinedFailure(reason)
-	return ok
-}
-
-// ParseCombinedFailure splits a ledger reason written by CombinedFailure.Reason.
-func ParseCombinedFailure(reason string) (tip, failures string, ok bool) {
-	rest, ok := strings.CutPrefix(reason, ReasonCombinedFailure)
-	if !ok {
-		return "", "", false
-	}
-	if rest != "" && rest[0] != ' ' {
-		return "", "", false
-	}
-	tip, failures, _ = strings.Cut(strings.TrimSpace(rest), " ")
-	return strings.TrimPrefix(tip, "tip="), failures, true
-}
-
-// maxAutoRebase bounds how many times the runner rebuilds and re-publishes a candidate
-// after a stale-base push before giving up and surfacing the rejection like any other
-// (SPEC §4.9: "a tip that advances after the replay is a stale base"). A clean auto-rebase
-// stays inside one Execute call and is never reported as a merge-run failure.
-const maxAutoRebase = 3
-
-// IsFleetBranch reports whether ref is a worker-writable fleet/* branch rather than a protected ref (SPEC §9.6).
+// IsFleetBranch reports whether ref is a worker-writable fleet/* branch rather than a target ref (SPEC §9.6).
 func IsFleetBranch(ref string) bool {
 	return domain.IsFleetBranch(ref)
 }
 
 // Candidate is one ready dossier delivery branch queued for merge onto TargetRef (SPEC §4.9).
 type Candidate struct {
-	DossierID             domain.ID
-	IntentRev             domain.Revision
-	RunID                 domain.ID
-	Branch                string
-	CommitOID             string
-	DeliverySHA256        domain.Hash `json:",omitempty"`
-	LeaseRunID            domain.ID   `json:",omitempty"`
+	DossierID domain.ID
+	IntentRev domain.Revision
+	RunID     domain.ID
+	Branch    string
+	CommitOID string
+
 	TargetRef             string
-	OperationTarget       string      `json:",omitempty"`
-	PreserveDirtyCheckout bool        `json:",omitempty"`
-	VerifyOnReplay        bool        `json:",omitempty"`
-	VerifiedBase          string      `json:",omitempty"`
-	VerifiedTree          string      `json:",omitempty"`
-	Checking              []Candidate `json:",omitempty"`
-	// Checks are the item's commands for the combined test; without one a Go module has a default (SPEC §4.9).
-	Checks []domain.Check `json:",omitempty"`
+	OperationTarget       string `json:",omitempty"`
+	PreserveDirtyCheckout bool   `json:",omitempty"`
 }
 
-// Batch is an ordered merge brief for one repository and branch (SPEC §4.9).
-type Batch struct {
-	RepoID     domain.ID
-	TargetRef  string
-	Candidates []Candidate
-}
-
-// IsStack reports whether the batch was leased as a check stack.
-func (b Batch) IsStack() bool {
-	return len(b.Candidates) > 0 && b.Candidates[0].LeaseRunID != ""
+// Delivery names the candidate and publication target of one repository.
+type Delivery struct {
+	Candidate
+	RepoID         domain.ID
+	DeliverySHA256 domain.Hash `json:"delivery_sha256,omitempty"`
+	PublishTo      string      `json:"publish_to,omitempty"`
 }
 
 // Git abstracts local/remote Git operations performed by the node-side merge runner (SPEC §4.9–§4.10, §9.6).
@@ -250,10 +131,6 @@ type Git interface {
 	// oid, so the runner's commit-message guard can inspect it before anything is
 	// pushed (AGENTS.md "Commits and history").
 	CommitMessage(ctx context.Context, repoRoot, oid string) (string, error)
-	// VerifyTempRef checks tempRef holds a commit. For a candidate replayed onto tip it also
-	// tests the combination: it returns a *CombinedFailure when the delivery and the commits
-	// on tip each pass alone and fail together (SPEC §4.9).
-	VerifyTempRef(ctx context.Context, repoRoot, tempRef, tip string, candidate Candidate) error
 	PushFastForward(ctx context.Context, repoRoot, tempRef, targetRef string, opID domain.Hash) (publishedOID string, err error)
 	// QueryOpID queries the target ref before any retry after a lost or timed-out publish (SPEC §4.10 step 4, §8.6).
 	QueryOpID(ctx context.Context, repoRoot, targetRef string, opID domain.Hash) (committed bool, known bool, publishedOID string, err error)
@@ -271,7 +148,7 @@ type FenceCheckRequest struct {
 	Target     string
 }
 
-// FenceCheckResult reports whether L0 authorized the protected-ref update (SPEC §4.10).
+// FenceCheckResult reports whether L0 authorized the branch update (SPEC §4.10).
 type FenceCheckResult struct {
 	Allowed    bool
 	State      domain.SideEffectState
@@ -279,7 +156,7 @@ type FenceCheckResult struct {
 	PendingOID string
 }
 
-// Fence is the kernel fencing client invoked before any protected-ref update and after completion or timeout (SPEC §4.10, §8.6).
+// Fence is the kernel fencing client invoked before any branch update and after completion or timeout (SPEC §4.10, §8.6).
 type Fence interface {
 	Check(ctx context.Context, req FenceCheckRequest) (FenceCheckResult, error)
 	RecordOutcome(ctx context.Context, opID domain.Hash, runID domain.ID, leaseEpoch int64, state domain.SideEffectState, resultRef, reason string, conflictPaths ...string) error
@@ -292,9 +169,6 @@ type RunResult struct {
 	State           domain.SideEffectState
 	PublishedOID    string
 	RejectionReason string
-	// StaleBase marks a rejection only because the target advanced past the delivery base,
-	// so the caller can requeue a rebuild instead of charging rework.
-	StaleBase bool
 }
 
 // Runner publishes one candidate with pre-publish fence checks and query-before-retry (SPEC §4.9–§4.10, §8.6).

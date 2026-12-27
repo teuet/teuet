@@ -11,8 +11,6 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// scopedEvidence records how a failed scoped go test check was judged package by
-// package (SPEC §4.11, requirement 1).
 type scopedEvidence struct {
 	Failed            []string         `json:"failed_packages"`
 	Rerun             *commandEvidence `json:"rerun,omitempty"`
@@ -44,11 +42,11 @@ func failedPackages(spec string, outputs ...string) []string {
 
 var (
 	failedTestLine = regexp.MustCompile(`^--- FAIL: (\S+)`)
-	packageResult  = regexp.MustCompile(`^(?:FAIL|ok)\s+(\S+)`)
+	packageResult  = regexp.MustCompile(`^(?:FAIL|ok|\?)\s+(\S+)`)
 )
 
 // FailingTests maps each package to the top-level tests `go test` printed as failed. The
-// output of one package is printed together and ends with its FAIL or ok line.
+// output of one package is printed together and ends with its result line.
 func FailingTests(output string) map[string][]string {
 	byPkg := map[string][]string{}
 	var pending []string
@@ -63,13 +61,6 @@ func FailingTests(output string) map[string][]string {
 	return byPkg
 }
 
-// unstable reports whether both runs of a package named failing tests and share none. A run
-// that failed without naming a test (build failure, panic, timeout) is never unstable.
-func unstable(first, second []string) bool {
-	return len(first) > 0 && len(second) > 0 &&
-		!slices.ContainsFunc(first, func(name string) bool { return slices.Contains(second, name) })
-}
-
 func goTestCommand(pkgs ...string) string {
 	return "go test -count=1 " + strings.Join(pkgs, " ")
 }
@@ -77,55 +68,56 @@ func goTestCommand(pkgs ...string) string {
 // Unrunnable reports whether an exit code says that the command itself could not run.
 func Unrunnable(code int) bool { return code == 126 || code == 127 || code < 0 }
 
-// judgeScoped decides whether a failed scoped check holds a regression: a package that
-// fails again on a second delivery run, in the same test or without naming one, and passes
-// on the base. A package whose two runs name different tests is unstable, not a regression.
-// A package that also fails on the base is skipped; a pass on the second run, a base that
-// cannot be obtained or run, and a failure naming no package stay evidence. A package with
-// no base counts as a regression once it fails twice. Reruns call runCommand directly, so
-// no cached result can stand in for them.
-func (v *commandVerifier) judgeScoped(ctx context.Context, req VerifyRequest, env []string, first RunCommandResult) (*scopedEvidence, bool) {
+// judgeScoped reruns failed packages without reuse and compares reproduced failures with the base.
+func (v *commandVerifier) judgeScoped(ctx context.Context, req VerifyRequest, env []string, first RunCommandResult) (*scopedEvidence, domain.VerificationResult) {
 	e := &scopedEvidence{Failed: failedPackages(req.Check.Spec, first.Stdout, first.Stderr)}
 	if len(e.Failed) == 0 {
 		e.Reason = "the failed command names no package"
-		return e, false
+		return e, domain.VerificationFail
 	}
 	spec := goTestCommand(e.Failed...)
 	rerun, err := req.runCommand(ctx, req.Worktree, env, spec)
-	e.Rerun = &commandEvidence{ExitCode: rerun.ExitCode, Stdout: rerun.Stdout, Stderr: rerun.Stderr}
+	e.Rerun = capturedCommand(rerun)
 	if err != nil {
 		e.Rerun.Error = err.Error()
 	}
-	if ctx.Err() != nil || Unrunnable(rerun.ExitCode) {
+	rerunTests := FailingTests(rerun.Stdout + "\n" + rerun.Stderr)
+	if ctx.Err() != nil || Unrunnable(rerun.ExitCode) || err != nil && rerun.ExitCode == 0 ||
+		rerun.ExitCode != 0 && slices.ContainsFunc(e.Failed, func(pkg string) bool { _, ok := rerunTests[pkg]; return !ok }) {
 		e.Reason = "the second run could not complete"
-		return e, false
+		return e, domain.VerificationInconclusive
 	}
 	repeated := failedPackages(spec, rerun.Stdout, rerun.Stderr)
-	if rerun.ExitCode == 0 || len(repeated) == 0 {
-		e.Reason = "no package failed on the second run"
-		return e, false
+	if rerun.ExitCode != 0 && len(repeated) == 0 {
+		e.Reason = "the second run failed without naming a package"
+		return e, domain.VerificationFail
 	}
-	firstTests := FailingTests(first.Stdout + first.Stderr)
-	rerunTests := FailingTests(rerun.Stdout + rerun.Stderr)
-	for _, pkg := range repeated {
-		if unstable(firstTests[pkg], rerunTests[pkg]) {
+	firstTests := FailingTests(first.Stdout + "\n" + first.Stderr)
+	for _, pkg := range e.Failed {
+		a, b := firstTests[pkg], rerunTests[pkg]
+		if !slices.Contains(repeated, pkg) || len(a) > 0 && len(b) > 0 &&
+			!slices.ContainsFunc(a, func(name string) bool { return slices.Contains(b, name) }) {
 			e.Unstable = append(e.Unstable, pkg)
 		}
 	}
+	if len(e.Unstable) == len(e.Failed) {
+		e.Reason = "no package reproduced its failure"
+		return e, domain.VerificationPass
+	}
 	if !domain.ValidOID(req.BaseOID) {
 		e.Reason = "no base commit to compare against"
-		return e, false
+		return e, domain.VerificationFail
 	}
 	scratch, cleanup, err := checkoutBase(ctx, req)
 	if err != nil {
 		e.Reason = "base unavailable: " + err.Error()
-		return e, false
+		return e, domain.VerificationFail
 	}
 	defer cleanup()
 	module, _ := req.runCommand(ctx, req.Worktree, env, "go list -m")
 	if module.ExitCode != 0 {
 		e.Reason = "module path unavailable"
-		return e, false
+		return e, domain.VerificationFail
 	}
 	modulePath := strings.TrimSpace(module.Stdout)
 	for _, pkg := range repeated {
@@ -143,20 +135,7 @@ func (v *commandVerifier) judgeScoped(ctx context.Context, req VerifyRequest, en
 		}
 	}
 	e.Reason = fmt.Sprintf("%d regression(s), %d unstable package(s), %d package(s) skipped because the base is broken", len(e.Regressions), len(e.Unstable), len(e.SkippedBrokenBase))
-	return e, len(e.Regressions) > 0
-}
-
-// JudgeScoped applies judgeScoped to a failed `go test` run the caller made itself in
-// worktree, against baseOID: it returns the packages judged a regression, so a caller
-// outside the verifier judges failures the same way. runnable is false when the command
-// could not run at all.
-func JudgeScoped(ctx context.Context, worktree, baseOID, spec string, env []string, first RunCommandResult) (regressions []string, runnable bool) {
-	if Unrunnable(first.ExitCode) {
-		return nil, false
-	}
-	req := VerifyRequest{Worktree: worktree, BaseOID: baseOID, Check: domain.Check{ID: domain.ScopedCheckID, Spec: spec}}
-	e, _ := (&commandVerifier{}).judgeScoped(ctx, req, env, first)
-	return e.Regressions, true
+	return e, domain.VerificationFail
 }
 
 // PackageExists reports whether the package's directory holds Go files in the checkout of

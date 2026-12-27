@@ -9,6 +9,23 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
+func RecallFrequencies(dossiers []domain.Dossier, terms []string, cap int) map[string]int {
+	counts := make(map[string]int, len(terms))
+	for _, d := range dossiers {
+		for _, term := range terms {
+			if (cap <= 0 || counts[term] < cap) && slices.ContainsFunc(d.Attempts, func(a domain.Attempt) bool {
+				return a.FailureClass == nil && a.Approach != domain.AttemptApproachNotReported &&
+					slices.ContainsFunc(domain.RecallTokens(a.Approach), func(token string) bool {
+						return strings.Contains(token, term)
+					})
+			}) {
+				counts[term]++
+			}
+		}
+	}
+	return counts
+}
+
 func RecallDossiers(dossiers []domain.Dossier, terms []string, limit int) []domain.Dossier {
 	dossiers = slices.DeleteFunc(dossiers, func(d domain.Dossier) bool {
 		return !slices.ContainsFunc(d.Attempts, func(a domain.Attempt) bool {

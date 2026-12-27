@@ -8,12 +8,7 @@ import (
 	"github.com/teuet/teuet/internal/steer"
 )
 
-// TestMultiRepoFailOnBaseNotSilentlyPassed covers requirement 4 of the dossier goal:
-// renderLeaseBrief only ever resolves a verifier's commit (and so its base) for a dossier with
-// exactly one repository target (internal/dispatch/scheduler.go renderLeaseBrief). A multi-repo
-// dossier with a required fail_on_base probe therefore never carries a base and would silently
-// take verifyFailOnBaseDeliveryOnly's post-merge-only path pre-merge too, passing without ever
-// testing the base. Reject it outright at dossier add and at a goal_acceptance steer instead.
+// A required fail_on_base check needs one repository so its base is unambiguous.
 func TestMultiRepoFailOnBaseNotSilentlyPassed(t *testing.T) {
 	failOnBase := domain.Check{ID: "check", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true, FailOnBase: true}
 	twoRepos := []domain.RepoTarget{{RepoID: "repo-a"}, {RepoID: "repo-b"}}

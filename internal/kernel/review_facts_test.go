@@ -246,33 +246,6 @@ func TestConflictReviewGetsOnlyConflictDelta(t *testing.T) {
 		}
 	})
 
-	t.Run("combined failure gets full review", func(t *testing.T) {
-		ff, d, _ := setupApprovedWithPatch(t, false)
-		unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
-			PoolID: "review-pool", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"fake-mid", "fake-high"},
-			ModelCapabilities: []domain.ModelCapability{
-				{Name: "fake-mid", Tier: domain.TierMid},
-				{Name: "fake-high", Tier: domain.TierHigh},
-			},
-			AllowedRepos: []domain.ID{"repo-1"},
-			OK:           true, RemainingUnits: ptr(8), CapacityUnits: ptr(10),
-		}))(t)
-		combined := (&merge.CombinedFailure{Tip: strings.Repeat("b", 40), Failures: []string{"test-check"}}).Reason()
-		failMerge(t, ff, d, combined, nil)
-
-		reworked := artifact(domain.ArtifactCommit, "combined failure fix")
-		req := receipt(*pullReviewFixtureRole(t, ff, domain.RunWorker).Run, reworked)
-		req.PatchIdentity = patchB
-		req.ChangedPaths, req.FileStats = []string{"pkg/conflict.go"}, []domain.FileStat{{Path: "pkg/conflict.go", Added: 250}}
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
-
-		rev := pullReviewFixtureRole(t, ff, domain.RunReviewer)
-		equal(t, "not a conflict-only review", rev.ConflictReview, false)
-		if strings.Contains(rev.Brief, "BEGIN EARLIER APPROVAL") {
-			t.Errorf("combined failure should get full review:\n%s", rev.Brief)
-		}
-	})
-
 	t.Run("changed goal in between gets full review", func(t *testing.T) {
 		ff, d, _ := setupApprovedWithPatch(t, false)
 		failMerge(t, ff, d, merge.ReasonRebaseConflict, []string{"pkg/conflict.go"})

@@ -61,7 +61,7 @@ var errForbiddenMessage = errors.New(merge.ReasonForbiddenCommitMessage)
 
 // publisherDelivery is the reviewed delivery in the form its target takes. The files of a bundle
 // are unpacked into dir, read-only.
-func (a *agent) publisherDelivery(ctx context.Context, batch mergeBatchInput, root, dir string) (*plugin.PublisherDelivery, error) {
+func (a *agent) publisherDelivery(ctx context.Context, batch merge.Delivery, root, dir string) (*plugin.PublisherDelivery, error) {
 	out := &plugin.PublisherDelivery{SHA256: string(batch.DeliverySHA256)}
 	if batch.TargetRef == "" {
 		out.Files = &plugin.PublisherFiles{Path: dir}
@@ -70,7 +70,7 @@ func (a *agent) publisherDelivery(ctx context.Context, batch mergeBatchInput, ro
 		}
 		return out, makeReadOnly(dir)
 	}
-	commit := batch.Candidates[0].CommitOID
+	commit := batch.Candidate.CommitOID
 	message, messageErr := merge.RunGit(ctx, root, "log", "-1", "--format=%B", commit)
 	base, baseErr := gitLine(ctx, root, "merge-base", batch.TargetRef, commit)
 	if err := errors.Join(messageErr, baseErr); err != nil {
@@ -85,13 +85,13 @@ func (a *agent) publisherDelivery(ctx context.Context, batch mergeBatchInput, ro
 
 // publishExternal hands the reviewed delivery to the publisher under the fence of a merge run
 // and records the reply. It never waits for people (SPEC §12.4).
-func (a *agent) publishExternal(ctx context.Context, run domain.Run, batch mergeBatchInput, root string) kernel.RunReceipt {
+func (a *agent) publishExternal(ctx context.Context, run domain.Run, batch merge.Delivery, root string) kernel.RunReceipt {
 	scratch, err := os.MkdirTemp(merge.TempDir(ctx), "teuet-publish-*")
 	if err != nil {
 		return environmentFailure("prepare publication: %v", err)
 	}
 	observe := filepath.Join(scratch, "observed")
-	req := merge.FenceRequest(run.ID, run.LeaseEpoch, batch.Candidates[0])
+	req := merge.FenceRequest(run.ID, run.LeaseEpoch, batch.Candidate)
 	publisher, call, lookErr := publisherFor(batch.PublishTo, batch.TargetRef, root, observe, req.OpID)
 	delivery, err := a.publisherDelivery(ctx, batch, root, filepath.Join(scratch, "delivery"))
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}
@@ -352,7 +352,7 @@ func (a *agent) externalOutcome(ctx context.Context, call plugin.PublisherReques
 		}
 		out.State, out.ResultRef, out.Reason = domain.SideEffectCommitted, reply.ObservedCommit, "external content compared"
 		err := containLanded(ctx, root, change.LocalRef, reply.ObservedCommit, change.OpID)
-		a.stopServingUnprotected(ctx, change.RepoID, root, err)
+
 		return out, err
 	}
 	return out, nil
@@ -377,7 +377,7 @@ func (a *agent) observedManifest(change kernel.ExternalChange, out *kernel.Resol
 	return err
 }
 
-const noCheckout = "it serves no protected checkout of the repository. Run `teuet repo add` in the checkout, then restart the node."
+const noCheckout = "it serves no checkout of the repository. Run `teuet repo add` in the checkout, then restart the node."
 
 // containLanded fast-forwards the local branch to landed unless it already contains it. The
 // repairs it names pass by teuet's own hook, which guards the branch.
@@ -391,7 +391,7 @@ func containLanded(ctx context.Context, root, ref, landed string, opID domain.Ha
 	if _, err := merge.RunGit(ctx, root, "merge-base", "--is-ancestor", landed, tip); err == nil {
 		return nil
 	}
-	err = merge.UpdateProtectedRef(ctx, root, ref, tip, landed, opID, nil, func() error { return nil })
+	err = merge.UpdateBranch(ctx, root, ref, tip, landed, opID)
 	if err == nil {
 		return nil
 	}
@@ -400,8 +400,6 @@ func containLanded(ctx context.Context, root, ref, landed string, opID domain.Ha
 		cause = fmt.Sprintf("the branch %s has commits that did not land. Run in the checkout: `%s rebase %s %s`", branch, git, landed, domain.ShellQuote(branch))
 	} else if errors.Is(err, merge.ErrDirtyCheckout) {
 		cause = fmt.Sprintf("the checkout of the branch %s has uncommitted changes. Run there: `git stash --include-untracked`", branch)
-	} else if errors.Is(err, merge.ErrUnprotectedRepository) {
-		cause = noCheckout
 	}
 	return localFailure{err, cause}
 }

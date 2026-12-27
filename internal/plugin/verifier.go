@@ -66,25 +66,6 @@ type failOnBaseEvidence struct {
 	Classification string `json:"classification,omitempty"`
 }
 
-func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error) {
-	return v.verify(ctx, req, nil)
-}
-
-// RecordPass puts a successful combined check through the verifier's evidence and cache path.
-func RecordPass(ctx context.Context, casRoot string, req VerifyRequest, result RunCommandResult) {
-	v := commandVerifier{casRoot: casRoot}
-	_, _ = v.verify(ctx, req, &result)
-}
-
-// HasPlainPass reports whether a pass of a plain probe is cached for ref's tree and check's text.
-func HasPlainPass(ctx context.Context, casRoot, repoRoot, ref string, check domain.Check) bool {
-	if casRoot == "" || strings.TrimSpace(check.Spec) == "" || !reusableCheck(check, false) {
-		return false
-	}
-	_, ok := reusedProbeResult(casRoot, probeTreeSHA(ctx, repoRoot, ref), check.Spec, false)
-	return ok
-}
-
 // VerifyEnv returns the environment a command verifier passes to a probe.
 func VerifyEnv(req VerifyRequest) []string {
 	extra := map[string]string{
@@ -106,7 +87,7 @@ func reusableCheck(check domain.Check, reuseScoped bool) bool {
 	return check.Kind == "" || check.Kind == domain.CheckProbe
 }
 
-func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, completed *RunCommandResult) (VerifyResult, error) {
+func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error) {
 	if err := ctx.Err(); err != nil {
 		return VerifyResult{}, err
 	}
@@ -168,13 +149,7 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 	case req.Check.Kind == domain.CheckProbe && req.Check.FailOnBase:
 		evidence.Result, evidence.FailOnBase = v.verifyFailOnBase(ctx, req, env)
 	default:
-		var cmdRes RunCommandResult
-		var runErr error
-		if completed == nil {
-			cmdRes, runErr = req.runCommand(ctx, req.Worktree, env, req.Check.Spec)
-		} else {
-			cmdRes = *completed
-		}
+		cmdRes, runErr := req.runCommand(ctx, req.Worktree, env, req.Check.Spec)
 		if ctx.Err() != nil {
 			return VerifyResult{Result: domain.VerificationInconclusive}, ctx.Err()
 		}
@@ -206,7 +181,8 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 			}
 		}
 		if req.Check.ID == domain.ScopedCheckID && evidence.Result == domain.VerificationFail {
-			evidence.Scoped, regression = v.judgeScoped(ctx, req, env, cmdRes)
+			evidence.Scoped, evidence.Result = v.judgeScoped(ctx, req, env, cmdRes)
+			regression = len(evidence.Scoped.Regressions) > 0
 		}
 	}
 	result := VerifyResult{Result: evidence.Result, Regression: regression, ScopedTimeout: evidence.ScopedTimeout}
@@ -244,16 +220,6 @@ func formatCoveredPackages(coveredBy map[string]domain.ID) string {
 	}
 	b.WriteString(". No command ran.")
 	return b.String()
-}
-
-// RecordFailedCheck stores a replay command that has already been judged.
-func RecordFailedCheck(casRoot string, req VerifyRequest, result RunCommandResult) (domain.Artifact, error) {
-	v := commandVerifier{casRoot: casRoot}
-	return v.storeEvidence(verifyEvidenceEnvelope{
-		RunID: req.RunID, LeaseEpoch: req.LeaseEpoch, DossierID: req.DossierID, IntentRev: req.IntentRev,
-		DeliverySHA256: req.DeliverySHA256, Commit: req.Commit, CheckID: req.Check.ID, CheckSpec: req.Check.Spec,
-		Result: domain.VerificationFail, commandEvidence: capturedCommand(result),
-	})
 }
 
 func (v *commandVerifier) storeEvidence(evidence verifyEvidenceEnvelope) (domain.Artifact, error) {
@@ -772,15 +738,6 @@ func checkoutBase(ctx context.Context, req VerifyRequest) (string, func(), error
 // as "compile"; one that builds and fails an assertion classifies as "test_fail"; "no tests to
 // run" can still occur (the probe's own selector does not match even the overlaid test) and
 // remains inconclusive rather than a base failure.
-//
-// Post-merge runs carry a recorded base only when renderLeaseBrief found the merge's pre-publish
-// target tip (SPEC §4.1). When none was recorded, this is never a pre-merge call (pre-merge
-// always carries a base, falling back to the protected ref): the base leg already ran, on this
-// same artifact, before the merge that published it, and that result is recorded there (K7). So
-// post-merge runs only the delivery leg here and its result alone decides the check, rather than
-// guessing the delivery's first parent, which for a multi-commit delivery replayed onto the
-// target would still be one of the delivery's own commits and could make the probe falsely pass
-// "on base".
 func (v *commandVerifier) verifyFailOnBase(ctx context.Context, req VerifyRequest, env []string) (domain.VerificationResult, *failOnBaseEvidence) {
 	ctx, cancel := context.WithTimeout(ctx, failOnBaseTimeout)
 	defer cancel()
@@ -796,7 +753,7 @@ func (v *commandVerifier) verifyFailOnBase(ctx context.Context, req VerifyReques
 		return unavailable("fail_on_base check requires a Git checkout of the delivery")
 	}
 	if !domain.ValidOID(req.BaseOID) {
-		return v.verifyFailOnBaseDeliveryOnly(ctx, req, env, e)
+		return unavailable("fail_on_base check requires a base commit")
 	}
 	scratch, cleanup, err := checkoutBase(ctx, req)
 	if err != nil {
@@ -844,30 +801,10 @@ func (v *commandVerifier) verifyFailOnBase(ctx context.Context, req VerifyReques
 	return result, e
 }
 
-// verifyFailOnBaseDeliveryOnly decides a post-merge fail_on_base check from its delivery leg
-// alone, with no base leg at all: the base leg already ran before the merge that published this
-// exact artifact (verifyFailOnBase's doc comment), so there is nothing left to prove against it.
-func (v *commandVerifier) verifyFailOnBaseDeliveryOnly(ctx context.Context, req VerifyRequest, env []string, e *failOnBaseEvidence) (domain.VerificationResult, *failOnBaseEvidence) {
-	result, err := v.runFailOnBaseDeliveryLeg(ctx, req, env, e)
-	if err != nil {
-		e.Reason = err.Error()
-		if ctx.Err() != nil {
-			e.Reason = "fail_on_base check interrupted: " + ctx.Err().Error()
-		}
-		return domain.VerificationInconclusive, e
-	}
-	if result == domain.VerificationPass {
-		e.Reason = "post-merge: base already proven before merge on this artifact; delivery leg alone decides"
-	} else {
-		e.Reason = "probe fails on delivery"
-	}
-	return result, e
-}
-
 // runFailOnBaseDeliveryLeg runs the probe on the delivery worktree and reports the resulting
 // VerificationResult (never Inconclusive on a nil error): the caller fills in e.Reason. An error
 // return means the leg could not run or proved nothing (exec failure, or a "no tests to run"
-// selector), which both callers surface as Inconclusive.
+// selector), which the caller surfaces as Inconclusive.
 func (v *commandVerifier) runFailOnBaseDeliveryLeg(ctx context.Context, req VerifyRequest, env []string, e *failOnBaseEvidence) (domain.VerificationResult, error) {
 	deliveryRun, deliveryErr := req.runCommand(ctx, req.Worktree, env, req.Check.Spec)
 	if ctx.Err() != nil {

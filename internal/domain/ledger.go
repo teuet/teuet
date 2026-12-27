@@ -577,60 +577,8 @@ const MaxPackagesBrokenOnBase = 20
 // TestedCommitField names the audit change that records the commit a probe ran on.
 const TestedCommitField = "tested_commit"
 
-// ProbeMergeField records the branch and merge evidence of a repeated post-merge check.
-const ProbeMergeField = "probe_merge"
-
-// ProbeMerge names the merge and the branch head seen when its check was repeated.
-type ProbeMerge struct {
-	Commit     string `json:"commit"`
-	BranchHead string `json:"branch_head"`
-}
-
-// TestedTreeField identifies the tree checked by a verifier replaying a held merge.
-const TestedTreeField = "tested_tree"
-
-// EventHeldMergeChecked records the checked trees and the search for a failing delivery.
-const EventHeldMergeChecked EventKind = "merge.held_batch_checked"
-
-// HeldMergeBatchField pins the ordered deliveries at lease and records their check results.
-const HeldMergeBatchField = "held_merge_batch"
-
-const (
-	HeldMergeCheckAlone       = "held_merge_check_alone"
-	HeldMergeInheritedFailure = "held_merge_inherited_failure"
-)
-
-// BatchPublishedCommitField names the commit authorized by the batch check.
-const BatchPublishedCommitField = "batch_published_commit"
-
-// DefectMergeHold identifies the defect in the breaker's human-readable predicate.
+// DefectMergeHold identifies a circuit-breaker hold in a recorded predicate.
 const DefectMergeHold = " had a defect found at "
-
-// ReplayBasis identifies a checked tree and the target branch commit it was built on.
-type ReplayBasis struct {
-	Tree string
-	Base string
-}
-
-const ReplayBasisField = "replay_basis"
-const CheckReplayField = "check_replay"
-
-// CheckReplay records the checked snapshot and the moves over which its proof applies.
-type CheckReplay struct {
-	Checked ReplayBasis
-	Commits []string
-	Reason  string
-}
-
-func (p CheckReplay) ValidFor(tip string) bool {
-	return ValidOID(p.Checked.Tree) && ValidOID(p.Checked.Base) && p.Checked.Base != tip &&
-		len(p.Commits) > 0 && p.Commits[len(p.Commits)-1] == tip &&
-		!slices.ContainsFunc(p.Commits, func(oid string) bool { return !ValidOID(oid) }) && p.Reason != ""
-}
-
-// TargetCommitField names the audit change that records the target branch commit a pre-merge
-// probe replayed the delivery onto (SPEC §8.7, §9.10).
-const TargetCommitField = "target_commit"
 
 // ProbeFailureField names the audit change that records what failed in a failed check, from its
 // evidence. The briefs of whoever decides about the check carry it (SPEC §4.1, §4.2).

@@ -2,7 +2,6 @@ package kernel
 
 import (
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -44,7 +43,6 @@ func redeliveredFixture(content string) func(*testing.T) (*fleetFixture, domain.
 		ff, d, _ := postMergeFixture(t)
 		d.WaitingOn = domain.WaitL2
 		put(&ff.db.tx.dossiers, d.ID, d)
-		pullReviewFixtureRole(t, ff, domain.RunVerifier)
 		approach := "bob tries again"
 		ff.steer(d, domain.SteerApproach, domain.SteerPayload{Approach: &approach})
 		commit := artifact(domain.ArtifactCommit, content)
@@ -88,8 +86,6 @@ func (ff *fleetFixture) finishChecks(commit domain.Artifact) {
 		if lease.Run.Role == domain.RunReviewer {
 			req = dispositionReceipt(ff.t, *lease.Run, commit.SHA256, domain.DecisionApprove)
 			req.Artifacts = []domain.Artifact{log}
-		} else {
-			ff.markPublished(*lease.Run, strings.Repeat("a", 40))
 		}
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(ff.t)
 	}
@@ -105,11 +101,6 @@ func TestAcceptanceTable(t *testing.T) {
 	humanCheck := func(ff *fleetFixture, d *domain.Dossier, _ domain.Artifact) {
 		d.Intent.Acceptance = append(slices.Clone(d.Intent.Acceptance),
 			domain.Check{ID: "human-1", Kind: domain.CheckHuman, Spec: "Approve the delivery", Required: true})
-	}
-	failedCheck := func(ff *fleetFixture, _ *domain.Dossier, commit domain.Artifact) {
-		lease := ff.leasePublishedVerifier(strings.Repeat("a", 40))
-		log := artifact(domain.ArtifactLog, "post-merge failure")
-		unwrap(ff.svc.RecordReceipt(ff.t.Context(), ff.nodeAct, publishedProbeReceipt(lease, commit, log, domain.VerificationFail)))(ff.t)
 	}
 	scopedRegression := func(ff *fleetFixture, d *domain.Dossier, commit domain.Artifact) {
 		p := domain.ProbeResult{ID: "scoped", DossierID: d.ID, RunID: "verifier", IntentRev: d.Intent.Rev, CheckID: domain.ScopedCheckID,
@@ -141,12 +132,10 @@ func TestAcceptanceTable(t *testing.T) {
 		{"reject with one of two targets merged", postMergeFixture, secondTarget, delivered, none, "reject", running, none, open, "acceptance_failed", ""},
 		{"merged review repeats for human", unreviewedFixture, humanCheck, running, l3, "human", delivered, none, closed, "review_reopened", confirmed},
 		{"merged review repeats for verdict grant", unreviewedFixture, humanCheck, running, l3, "verdict", delivered, none, closed, "review_reopened", delivered},
-		{"human waives a failed check of merged rework", postMergeFixture, failedCheck, running, l3, "human", confirmed, none, closed, "merged_rework_accepted", ""},
-		{"delegate leaves merged rework with checks owed", postMergeFixture, humanCheck, running, l3, "acceptance", delivered, none, closed, "merged_rework_accepted", confirmed},
-		{"human waives a failed check on L2 too", postMergeFixture, failedCheck, running, l2, "human", confirmed, none, closed, "merged_rework_accepted", ""},
+		{"delegate closes merged rework with passing checks", postMergeFixture, humanCheck, running, l3, "acceptance", confirmed, none, closed, "merged_rework_accepted", ""},
 		{"delegate leaves a scoped regression in rework", postMergeFixture, scopedRegression, running, l3, "acceptance", running, l3, open, "", ""},
-		{"sweep repairs merged rework", postMergeFixture, nil, running, l3, "sweep", delivered, none, closed, "post_merge_invariant_repair", confirmed},
-		{"human releases a delivered item from L3", postMergeFixture, nil, delivered, l3, "human", delivered, none, closed, "l3_accepted", confirmed},
+		{"sweep repairs merged rework", postMergeFixture, nil, running, l3, "sweep", confirmed, none, closed, "post_merge_invariant_repair", ""},
+		{"human releases a delivered item from L3", postMergeFixture, nil, delivered, l3, "human", confirmed, none, closed, "l3_accepted", ""},
 		{"verdict grant does not release from L3", postMergeFixture, nil, delivered, l3, "verdict", delivered, l3, open, "", ""},
 		{"approval does not release from L2", postMergeFixture, nil, delivered, l2, "human", delivered, l2, open, "", ""},
 	} {

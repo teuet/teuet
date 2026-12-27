@@ -52,16 +52,13 @@ func runMemory(proc string, marks []string) (map[string]uint64, error) {
 			continue
 		}
 		children[parent] = append(children[parent], pid)
-		for _, mark := range slices.Backward(cachedProcessMarks(proc, dir, pid, startTime)) {
+		for _, mark := range slices.Backward(processMarks(dir)) {
 			if _, tracked := totals[mark]; tracked {
 				owners[pid] = mark
 				queue = append(queue, pid)
 				break
 			}
 		}
-	}
-	if proc == "/proc" {
-		pruneProcCache(entries)
 	}
 	for i := 0; i < len(queue); i++ {
 		pid := queue[i]

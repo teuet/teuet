@@ -278,8 +278,10 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 			return domain.SideEffect{}, err
 		}
 	}
+	delivered := false
 	if req.ObservedArtifact != nil {
-		taken, delivered, err := c.deliverExternal(d, se, req)
+		var taken bool
+		taken, delivered, err = c.deliverExternal(d, se, req)
 		if err == nil && !taken && landedUnwanted {
 			err = c.tellLanded(d, se, req.ResultRef)
 		}
@@ -308,7 +310,7 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 	} else if change.Withdraw && strings.HasPrefix(req.Reason, merge.ReasonExternalClosed) {
 		req.Reason = merge.ReasonExternalWithdrawn
 	}
-	next, err := c.saveSideEffectOutcome(se, req.State, req.ResultRef, req.Reason, false, nil)
+	next, err := c.saveSideEffectOutcome(se, req.State, req.ResultRef, req.Reason, nil)
 	if err != nil || unknown {
 		return next, err
 	}
@@ -328,7 +330,12 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 		d, err = c.refreshWait(d)
 	}
 	if err == nil {
-		_, err = c.settle(d, "")
+		if delivered {
+			// The new content was settled before this report changed the publication state.
+			_, err = c.reconcileDelivery(d, nil)
+		} else {
+			_, err = c.settle(d, "", nil, false)
+		}
 	}
 	return next, err
 }
@@ -406,10 +413,10 @@ func (c command) deliverExternal(d domain.Dossier, se domain.SideEffect, req Res
 	if d, err = c.returnToDelivered(d, "external_change", nil); err != nil {
 		return false, false, err
 	}
-	if d, err = c.deliver(d, content.SHA256, dispatch.ExternalCommitCode, req.RepoDeliveries, se.RunID, domain.ID(se.OpID)); err != nil {
-		return false, false, err
+	d, err = c.deliver(d, content.SHA256, dispatch.ExternalCommitCode, req.RepoDeliveries, se.RunID, domain.ID(se.OpID))
+	if err == nil {
+		_, err = c.settle(d, "", nil, false)
 	}
-	_, err = c.reconcileDelivery(d, nil)
 	return err == nil, err == nil, err
 }
 
@@ -522,7 +529,7 @@ func repositoryPublications(ctx context.Context, r store.Reader, d domain.Dossie
 			status.State, status.Ref = string(last.State), last.ResultRef
 		case merge.ExternalOpen(last):
 			status.State, status.Ref = string(domain.SideEffectSubmitted), last.ResultRef
-		case merge.ExternalClosed(last) || last.Reason == merge.ReasonRebaseConflict || merge.IsCombinedFailure(last.Reason):
+		case merge.ExternalClosed(last) || last.Reason == merge.ReasonRebaseConflict:
 			status.State, status.Ref, status.Reason = "closed", last.ResultRef, last.Reason
 		}
 		out = append(out, status)

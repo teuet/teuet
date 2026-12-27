@@ -10,9 +10,9 @@ import (
 	"github.com/teuet/teuet/internal/merge"
 )
 
-// authorizePublish decides, from ledger state alone, whether a protected-ref
+// authorizePublish decides, from ledger state alone, whether a branch
 // merge may proceed. It performs no Git or filesystem work: the node that ran
-// the merge applies the ref under its own permit fence and reports the outcome
+// the merge applies the ref under the lease fence and reports the outcome
 // via RecordSideEffect, exactly like every other irreversible side effect
 // (SPEC §4.10, §9.7). Keeping the kernel free of filesystem I/O both honors K2
 // and lets a node on a different machine than L0 complete the merge.
@@ -59,7 +59,7 @@ func (c command) authorizePublish(d domain.Dossier, run domain.Run, req CheckSid
 }
 
 // publicationMatch counts canonical matches and reports whether any repository
-// could name a protected ref. Only a unique match binds the target to an ID.
+// could name a target ref. Only a unique match binds the target to an ID.
 func (c command) publicationMatch(d domain.Dossier, target string, repos []domain.Repository) (id domain.ID, matches int, hasProtectedRef bool, err error) {
 	for _, repo := range repos {
 		if !slices.ContainsFunc(d.RepoTargets, func(t domain.RepoTarget) bool { return t.RepoID == repo.ID }) {

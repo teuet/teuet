@@ -79,7 +79,7 @@ func ReviewCheckWait(ctx context.Context, tx store.Reader, d domain.Dossier, run
 		return false, time.Time{}, nil
 	}
 	results, err := LatestCommandResults(ctx, tx, d, nil)
-	if err != nil || !requiredCommandChecksPass(d, results, false) {
+	if err != nil || !commandChecksPass(d, results, false) {
 		return err == nil, time.Time{}, err
 	}
 	readyAt = run.QueuedAt
@@ -105,7 +105,7 @@ func addReviewChecks(ctx context.Context, tx store.Reader, d domain.Dossier, ref
 		if results, err = LatestCommandResults(ctx, tx, d, nil); err != nil {
 			return err
 		}
-		if !requiredCommandChecksPass(d, results, false) {
+		if !commandChecksPass(d, results, false) {
 			running, err = deliveryVerifierRunning(ctx, tx, d)
 			if err != nil {
 				return err

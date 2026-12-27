@@ -1,7 +1,6 @@
 package kernel
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -14,7 +13,6 @@ import (
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
-	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -117,11 +115,11 @@ func TestCircuitBreakerHoldsDefectClassTransiently(t *testing.T) {
 	defect.RepoTargets = d.RepoTargets
 	put(&ff.db.tx.dossiers, defect.ID, defect)
 	put(&ff.db.tx.sideEffects, "op-merge", domain.SideEffect{
-		OpID: "op-merge", DossierID: defect.ID, Action: domain.ActionMerge, State: domain.SideEffectCommitted, RequestedAt: ff.clock.at,
+		OpID: "op-merge", DossierID: defect.ID, Action: domain.ActionDeploy, State: domain.SideEffectCommitted, RequestedAt: ff.clock.at,
 	})
 	disposition := func(action domain.SideEffectAction) domain.Disposition {
 		c := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: l0, at: ff.clock.at}
-		return unwrap(c.policyDisposition(d, CheckSideEffectRequest{OpID: "op-next", Action: action}))(t).Disposition
+		return unwrap(c.policyDisposition(d, CheckSideEffectRequest{OpID: "op-next", Action: action, Target: "refs/heads/main"}))(t).Disposition
 	}
 	equal(t, "no defect: merge proceeds", disposition(domain.ActionMerge).Kind, domain.DispositionProceed)
 
@@ -129,7 +127,7 @@ func TestCircuitBreakerHoldsDefectClassTransiently(t *testing.T) {
 		return d, c.tx.AppendEvent(ctx, c.event(domain.EventDefectReported, domain.EntityDossier, defect.ID, &defect.ID))
 	}))(t)
 	before := maps.Clone(ff.db.tx.genomes)
-	got := disposition(domain.ActionMerge)
+	got := disposition(domain.ActionDeploy)
 	equal(t, "defect holds the affected class", got.Kind, domain.DispositionHold)
 	if got.HeldPredicate == "" || !strings.Contains(got.Reason, "circuit-breaker") {
 		t.Fatalf("breaker hold = %+v", got)
@@ -138,302 +136,11 @@ func TestCircuitBreakerHoldsDefectClassTransiently(t *testing.T) {
 	equal(t, "the breaker writes no policy", reflect.DeepEqual(before, ff.db.tx.genomes), true)
 }
 
-// reportDefect appends a defect.reported event naming dossier and a committed merge side effect
-// on it, so breakerTripped sees a defect-bearing dossier that already ran a merge.
-func reportDefect(t *testing.T, ff *fleetFixture, ctx context.Context, dossier domain.Dossier) {
-	t.Helper()
-	put(&ff.db.tx.sideEffects, domain.Hash("op-merge-"+dossier.ID), domain.SideEffect{
-		OpID: domain.Hash("op-merge-" + dossier.ID), DossierID: dossier.ID, Action: domain.ActionMerge,
-		State: domain.SideEffectCommitted, RequestedAt: ff.clock.at,
-	})
-	unwrap(write(ctx, ff.svc.(*service), l0, func(c command) (domain.Dossier, error) {
-		return dossier, c.tx.AppendEvent(ctx, c.event(domain.EventDefectReported, domain.EntityDossier, dossier.ID, &dossier.ID))
-	}))(t)
-}
-
-func mergeDisposition(t *testing.T, ff *fleetFixture, ctx context.Context, d domain.Dossier) domain.Disposition {
-	t.Helper()
-	c := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: l0, at: ff.clock.at}
-	return unwrap(c.policyDisposition(d, CheckSideEffectRequest{OpID: domain.Hash("op-next-" + d.ID), Action: domain.ActionMerge}))(t).Disposition
-}
-
-// recordDelivery makes commit the delivery of d, with the files that its run recorded.
-func recordDelivery(t *testing.T, ff *fleetFixture, d domain.Dossier, commit domain.Hash, field, files string, more ...domain.FieldChange) domain.Dossier {
-	t.Helper()
-	d.Delivery = &domain.Delivery{ArtifactSHA256: commit, IntentRev: d.Intent.Rev, DeliveredAt: ff.clock.at}
-	put(&ff.db.tx.dossiers, d.ID, d)
-	done := processorEvent(ff.ids, domain.EventRunCompleted, domain.EntityRun, ff.ids.NewID(), &d.ID, ff.clock.at)
-	done.Detail.ArtifactHashes = []domain.Hash{commit}
-	done.Detail.Changes = append(more, domain.FieldChange{Field: field, After: json.RawMessage(files)})
-	check(t, ff.db.tx.AppendEvent(t.Context(), done))
-	return d
-}
-
-// landDelivery records that the current delivery of d landed on target through a merge run of its own.
-func landDelivery(t *testing.T, ff *fleetFixture, d domain.Dossier, target string) {
-	t.Helper()
-	run := ff.ids.NewID()
-	leased := processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, run, &d.ID, ff.clock.at)
-	leased.Detail.ArtifactHashes = []domain.Hash{d.Delivery.ArtifactSHA256}
-	check(t, ff.db.tx.AppendEvent(t.Context(), leased))
-	op := domain.Hash("op-" + run)
-	put(&ff.db.tx.sideEffects, op, domain.SideEffect{OpID: op, DossierID: d.ID, RunID: run, IntentRev: d.Intent.Rev,
-		Action: domain.ActionMerge, Target: target, State: domain.SideEffectCommitted, RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at})
-}
-
 func defectEvent(t *testing.T, ff *fleetFixture, d domain.Dossier) {
 	t.Helper()
 	runCmd(t, ff, func(c command) error {
 		return c.tx.AppendEvent(c.ctx, c.event(domain.EventDefectReported, domain.EntityDossier, d.ID, &d.ID))
 	})
-}
-
-// TestBreakerHoldsOnlyTheSameFiles: both items are of one key result and one repository. Only a
-// file that both change holds the merge; paths_hint counts where no files are recorded.
-func TestBreakerHoldsOnlyTheSameFiles(t *testing.T) {
-	const main = "refs/heads/main"
-	for _, tc := range []struct {
-		name                 string
-		landedHint, landed   string // hint, then recorded files as JSON; empty when there are none
-		waitingHint, waiting string
-		shared               string // the file the hold names, empty when the merge proceeds
-	}{
-		{"other files under the same hint", "pkg/a", `["pkg/a/x.go"]`, "pkg/a", `["pkg/a/y.go"]`, ""},
-		{"the same file under other hints", "pkg/a", `["pkg/b/x.go","z.go"]`, "pkg/c", `["a.go","pkg/b/x.go"]`, "pkg/b/x.go"},
-		{"no hints, other files", "", `["x.go"]`, "", `["y.go"]`, ""},
-		{"a hinted directory covers a changed file", "pkg/a/", "", "", `["pkg/a/b/x.go"]`, "pkg/a/b/x.go"},
-		{"a changed file under the waiting hint", "", `["pkg/a/x.go"]`, "pkg/a", "", "pkg/a/x.go"},
-		{"a name that only begins the same", "pkg/a", "", "", `["pkg/ab/x.go"]`, ""},
-		{"the landed side is unknown", "", "", "pkg/a", `["pkg/a/x.go"]`, ""},
-		{"the waiting side is unknown", "pkg/a", `["pkg/a/x.go"]`, "", "", ""},
-		{"the same hint alone", "pkg/a", "", "pkg/a", "", "pkg/a"},
-		{"a hint of the whole repository", ".", "", "", `["x.go"]`, "x.go"},
-		{"only the change log and documents", "", `["CHANGELOG.md","docs/SPEC.md","x.go"]`, "", `["CHANGELOG.md","docs/SPEC.md","y.go"]`, ""},
-		{"code beside the change log", "", `["CHANGELOG.md","x.go"]`, "", `["CHANGELOG.md","x.go"]`, "x.go"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ff := newFleetFixture(t)
-			item := func(hint, files string, commit domain.Hash) domain.Dossier {
-				d := ff.create()
-				d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
-				if hint != "" {
-					d.RepoTargets[0].PathsHint = []string{hint}
-				}
-				if files == "" {
-					d.Delivery = &domain.Delivery{ArtifactSHA256: commit, IntentRev: d.Intent.Rev}
-					put(&ff.db.tx.dossiers, d.ID, d)
-					return d
-				}
-				return recordDelivery(t, ff, d, commit, dispatch.ChangedPathsField, files)
-			}
-			defect := item(tc.landedHint, tc.landed, "commit-1")
-			landDelivery(t, ff, defect, main)
-			defectEvent(t, ff, defect)
-			got := mergeDisposition(t, ff, t.Context(), item(tc.waitingHint, tc.waiting, "commit-2"))
-			equal(t, "held", got.Kind == domain.DispositionHold, tc.shared != "")
-			if tc.shared != "" && !strings.Contains(got.HeldPredicate, "which shares "+tc.shared+" with this one") {
-				t.Errorf("%q does not name %s", got.HeldPredicate, tc.shared)
-			}
-		})
-	}
-}
-
-// TestBreakerComparesWhatLanded: the repair of a reopened item is not on the target yet, so its
-// files hold nothing, while those of every landed round do. Committed files win over leftovers.
-func TestBreakerComparesWhatLanded(t *testing.T) {
-	ff := newFleetFixture(t)
-	ctx := t.Context()
-	defect := ff.create()
-	defect.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"first.go", "leftover.go", "repair.go", "second.go"}}}
-	defect = recordDelivery(t, ff, defect, "commit-1", dispatch.FileStatsField, `[{"path":"first.go","added":1}]`,
-		domain.FieldChange{Field: dispatch.ChangedPathsField, After: json.RawMessage(`["first.go","leftover.go"]`)})
-	landDelivery(t, ff, defect, "refs/heads/main")
-	defect = recordDelivery(t, ff, defect, "commit-2", dispatch.ChangedPathsField, `["second.go"]`)
-	landDelivery(t, ff, defect, "refs/heads/main")
-	defectEvent(t, ff, defect)
-	recordDelivery(t, ff, defect, "commit-3", dispatch.ChangedPathsField, `["repair.go"]`)
-
-	for file, want := range map[string]domain.DispositionKind{
-		"first.go": domain.DispositionHold, "second.go": domain.DispositionHold,
-		"repair.go": domain.DispositionProceed, "leftover.go": domain.DispositionProceed,
-	} {
-		d := ff.create()
-		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
-		d = recordDelivery(t, ff, d, domain.Hash("commit-"+file), dispatch.ChangedPathsField, `["`+file+`"]`)
-		equal(t, file, mergeDisposition(t, ff, ctx, d).Kind, want)
-	}
-}
-
-// TestBreakerKeepsRepositoriesApart lands an item over two repositories, whose last round kept the
-// commit of the first. The same path counts only in the repository where it changed.
-func TestBreakerKeepsRepositoriesApart(t *testing.T) {
-	ff := newFleetFixture(t)
-	defect, waiting := ff.create(), ff.create()
-	ff.db.tx.repositories = []domain.Repository{{ID: "repo-1", Root: "/srv/app"}, {ID: "repo-2", Root: "/srv/web"}}
-	defect.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}, {RepoID: "repo-2"}}
-	round := func(files, second string) {
-		manifest, repos := manifestOf(artifact(domain.ArtifactCommit, "one"), artifact(domain.ArtifactCommit, second))
-		defect = recordDelivery(t, ff, defect, manifest.SHA256, dispatch.FileStatsField, files,
-			domain.FieldChange{Field: dispatch.RepoDeliveriesField, After: unwrap(json.Marshal(repos))(t)})
-	}
-	round(`[{"path":"1-app/one.go"},{"path":"2-web/old.go"}]`, "two")
-	round(`[{"path":"2-web/two.go"}]`, "two again")
-	for _, repo := range []domain.ID{"repo-1", "repo-2"} {
-		landDelivery(t, ff, defect, merge.RepositoryTarget(repo, "refs/heads/main"))
-	}
-	defectEvent(t, ff, defect)
-
-	for _, tc := range []struct {
-		repo domain.ID
-		file string
-		want domain.DispositionKind
-	}{
-		{"repo-1", "one.go", domain.DispositionHold}, {"repo-2", "two.go", domain.DispositionHold},
-		{"repo-2", "one.go", domain.DispositionProceed}, {"repo-1", "two.go", domain.DispositionProceed},
-		{"repo-2", "old.go", domain.DispositionProceed},
-	} {
-		waiting.RepoTargets = []domain.RepoTarget{{RepoID: tc.repo}}
-		d := recordDelivery(t, ff, waiting, domain.Hash("commit-"+string(tc.repo)+tc.file), dispatch.ChangedPathsField, `["`+tc.file+`"]`)
-		equal(t, string(tc.repo)+" "+tc.file, mergeDisposition(t, ff, t.Context(), d).Kind, tc.want)
-	}
-}
-
-// TestBreakerAsksForChecksOnTheMergedTree: a merge on the code of a fault proceeds only when its
-// required probes passed on a tree that contains the faulty code, not on the worker's own commit.
-func TestBreakerAsksForChecksOnTheMergedTree(t *testing.T) {
-	const commit = "0123456789012345678901234567890123456789"
-	for _, tc := range []struct {
-		name         string
-		commit       string
-		tree         string
-		leased       time.Duration // after the faulty code landed
-		laterFailure bool
-		want         domain.DispositionKind
-	}{
-		{"on the worker's own commit", "", "", time.Minute, false, domain.DispositionHold},
-		{"on a commit without the tree", commit, "", time.Minute, false, domain.DispositionHold},
-		{"before the faulty code landed", commit, commit, -time.Minute, false, domain.DispositionHold},
-		{"on the merged tree", commit, commit, time.Minute, false, domain.DispositionProceed},
-		{"a later failure on this delivery", commit, commit, time.Minute, true, domain.DispositionHold},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ff := newFleetFixture(t)
-			ff.db.tx.repositories = []domain.Repository{{ID: "repo-1"}}
-			defect, d := ff.create(), ff.create()
-			target := []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/a"}}}
-			defect.RepoTargets, d.RepoTargets = target, target
-			put(&ff.db.tx.dossiers, defect.ID, defect)
-			defect = recordDelivery(t, ff, defect, "faulty", dispatch.ChangedPathsField, `["pkg/a/x.go"]`)
-			landDelivery(t, ff, defect, "refs/heads/main")
-			defectEvent(t, ff, defect)
-
-			d.Intent.Acceptance = []domain.Check{{ID: "check-1", Kind: domain.CheckProbe, Required: true, Spec: "go test ./..."}}
-			d = recordDelivery(t, ff, d, "waiting", dispatch.ChangedPathsField, `["pkg/a/x.go"]`)
-			leased := ff.clock.at.Add(tc.leased)
-			put(&ff.db.tx.runs, "run-1", domain.Run{ID: "run-1", DossierID: &d.ID, Role: domain.RunVerifier, IntentRev: d.Intent.Rev, LeasedAt: &leased, EndedAt: &leased, Outcome: ptr(domain.RunSucceeded)})
-			ff.db.tx.probes = append(ff.db.tx.probes, domain.ProbeResult{ID: "probe-1", DossierID: d.ID, IntentRev: d.Intent.Rev,
-				DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "check-1", RunID: "run-1", Result: domain.VerificationPass, RecordedAt: leased})
-			recorded := processorEvent(ff.ids, domain.EventProbeRecorded, domain.EntityProbe, "probe-1", &d.ID, leased)
-			if tc.commit != "" {
-				recorded.Detail.Changes = unwrap(fieldChange(nil, domain.TestedCommitField, "", tc.commit))(t)
-			}
-			if tc.tree != "" {
-				recorded.Detail.Changes = unwrap(fieldChange(recorded.Detail.Changes, domain.TestedTreeField, "", tc.tree))(t)
-				recorded.Detail.Changes = unwrap(fieldChange(recorded.Detail.Changes, domain.TargetCommitField, "", commit))(t)
-			}
-			check(t, ff.db.tx.AppendEvent(t.Context(), recorded))
-			if tc.laterFailure {
-				put(&ff.db.tx.runs, "run-2", domain.Run{ID: "run-2", DossierID: &d.ID, Role: domain.RunVerifier,
-					IntentRev: d.Intent.Rev, LeasedAt: &leased, EndedAt: &leased, Outcome: ptr(domain.RunSucceeded)})
-				failed := ff.db.tx.probes[len(ff.db.tx.probes)-1]
-				failed.ID, failed.RunID, failed.Result = "probe-2", "run-2", domain.VerificationFail
-				ff.db.tx.probes = append(ff.db.tx.probes, failed)
-				check(t, ff.db.tx.AppendEvent(t.Context(), processorEvent(ff.ids, domain.EventProbeRecorded,
-					domain.EntityProbe, failed.ID, &d.ID, leased)))
-			}
-			equal(t, "disposition", mergeDisposition(t, ff, t.Context(), d).Kind, tc.want)
-		})
-	}
-}
-
-func TestBreakerRejectsMovedPublicationTree(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		advance time.Duration
-	}{
-		{"during the breaker window", 0},
-		{"after the breaker window", 48 * time.Hour},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const checked = "0123456789012345678901234567890123456789"
-			const moved = "9876543210987654321098765432109876543210"
-			ff := newFleetFixture(t)
-			ctx := t.Context()
-			d, req := setupGreenMerge(t, ff, "")
-			req.Uncertainties = nil
-			d.RepoTargets[0].PathsHint = []string{"a.go"}
-			put(&ff.db.tx.dossiers, d.ID, d)
-			ff.db.tx.repositories[0].Targets = []domain.PublicationTarget{{Branch: req.Target}}
-			defect := ff.create()
-			defect.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"a.go"}}}
-			defect = recordDelivery(t, ff, defect, "faulty", dispatch.ChangedPathsField, `["a.go"]`)
-			landDelivery(t, ff, defect, req.Target)
-			defectEvent(t, ff, defect)
-
-			recordPass := func(tree string, reused bool) {
-				ff.clock.at = ff.clock.at.Add(time.Minute)
-				runID := ff.ids.NewID()
-				put(&ff.db.tx.runs, runID, domain.Run{ID: runID, DossierID: &d.ID, Role: domain.RunVerifier,
-					IntentRev: d.Intent.Rev, LeasedAt: ptr(ff.clock.at), EndedAt: ptr(ff.clock.at), Outcome: ptr(domain.RunSucceeded)})
-				probeID := ff.ids.NewID()
-				ff.db.tx.probes = append(ff.db.tx.probes, domain.ProbeResult{ID: probeID, DossierID: d.ID,
-					IntentRev: d.Intent.Rev, DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "check-1",
-					RunID: runID, Result: domain.VerificationPass, RecordedAt: ff.clock.at})
-				event := processorEvent(ff.ids, domain.EventProbeRecorded, domain.EntityProbe, probeID, &d.ID, ff.clock.at)
-				event.Detail.Changes = unwrap(fieldChange(nil, domain.TestedCommitField, "", checked))(t)
-				event.Detail.Changes = unwrap(fieldChange(event.Detail.Changes, domain.TestedTreeField, "", tree))(t)
-				event.Detail.Changes = unwrap(fieldChange(event.Detail.Changes, domain.TargetCommitField, "", checked))(t)
-				if reused {
-					event.Detail.ReasonCode = "reused_from:" + string(d.Delivery.ArtifactSHA256)
-				}
-				check(t, ff.db.tx.AppendEvent(ctx, event))
-			}
-
-			initial := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
-			equal(t, "initial hold", initial.SideEffect.Reason, authorizationRequired)
-			recordPass(checked, false)
-			ff.clock.at = ff.clock.at.Add(tc.advance)
-			preflight := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
-			equal(t, "preliminary reservation", preflight.Allowed, true)
-			req.Publish = &MergeRefUpdate{RepoID: "repo-1", OldOID: moved, NewOID: checked, TreeOID: checked}
-			cmd := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: l0, at: ff.clock.at}
-			disposition := unwrap(cmd.policyDisposition(d, req))(t).Disposition
-			equal(t, "the checked tree on a different base still needs proof", disposition.Kind, domain.DispositionHold)
-			req.Publish.OldOID = checked
-			first := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
-			equal(t, "checked tree reserved", first.SideEffect.ResultRef, checked)
-			req.Publish = &MergeRefUpdate{RepoID: "repo-1", OldOID: checked, NewOID: moved, TreeOID: moved, NotAppliedOID: moved}
-			unmatched := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
-			equal(t, "mismatched stale candidate preserves the grant", unmatched.SideEffect.State, domain.SideEffectRequested)
-			equal(t, "mismatched stale candidate cannot publish", unmatched.Allowed, false)
-			req.Publish.NotAppliedOID = checked
-			denied := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
-			equal(t, "moved tree denied", denied.Allowed, false)
-			equal(t, "operation held again", denied.SideEffect.State, domain.SideEffectFenceRejected)
-			equal(t, "waiting for fresh proof", denied.SideEffect.Reason, authorizationRequired)
-			hold, err := cmd.decideDefectHold(d, denied.SideEffect)
-			check(t, err)
-			equal(t, "previous evidence does not release the hold", hold.over, false)
-
-			recordPass(moved, true)
-			reused := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
-			equal(t, "reused proof cannot authorize publication", reused.Allowed, false)
-			recordPass(moved, false)
-			allowed := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
-			equal(t, "new tree authorized with fresh proof", allowed.Allowed, true)
-			equal(t, "permit names the checked candidate", allowed.SideEffect.ResultRef, moved)
-		})
-	}
 }
 
 // setupGreenMerge builds a dossier delivered with every required probe passing, a leased merge run
@@ -469,52 +176,13 @@ func setupGreenMerge(t *testing.T, ff *fleetFixture, authPrefs string) (domain.D
 	return d, req
 }
 
-// TestAutoWhenGreenAuthorizesMergeWithoutAsk requirement: a member who opted into
-// {"protected_merge":"auto_when_green"} gets a held protected merge authorized by L0, with no
-// authorization Ask opened, once the delivery's required probes all passed and no open P0/P1
-// finding names the dossier (SPEC §9.10).
-func TestAutoWhenGreenAuthorizesMergeWithoutAsk(t *testing.T) {
+func TestLegacyMergePreferenceIsIgnored(t *testing.T) {
 	ff := newFleetFixture(t)
-	ctx := t.Context()
 	d, req := setupGreenMerge(t, ff, `{"protected_merge":"auto_when_green"}`)
-
-	res := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
-	equal(t, "merge authorized without an Ask", res.Allowed, true)
-	equal(t, "no rejection reason", res.Reason, "")
-
-	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-	equal(t, "no authorization Ask opened", len(asks), 0)
-
-	rows := unwrap(ff.svc.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventSideEffectRequested}}))(t)
-	equal(t, "side effect requested row recorded", len(rows), 1)
-	decision := rows[0].Detail.Decision
-	if decision == nil {
-		t.Fatal("decision log not recorded with the effect")
-	}
-	equal(t, "decision carries the policy version", decision.PolicyVersion != "", true)
-	if !slices.Contains(decision.Facts.EvidenceRefs, autoWhenGreenEvidenceRef) {
-		t.Fatalf("decision facts = %+v, want the auto_when_green pref recorded", decision.Facts)
-	}
-}
-
-// TestAutoWhenGreenStillAsksWithOpenP1Finding requirement: an open P1 finding naming the dossier
-// still opens the usual authorization Ask, even though the owner opted into auto_when_green and
-// every required probe passed (SPEC §9.10).
-func TestAutoWhenGreenStillAsksWithOpenP1Finding(t *testing.T) {
-	ff := newFleetFixture(t)
-	ctx := t.Context()
-	d, req := setupGreenMerge(t, ff, `{"protected_merge":"auto_when_green"}`)
-	ff.db.tx.findings = append(ff.db.tx.findings, domain.AuditFinding{
-		ID: "finding-1", DossierID: d.ID, Severity: domain.SeverityP1, State: domain.FindingOpen,
-	})
-
-	res := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
-	equal(t, "merge still held", res.Allowed, false)
-	equal(t, "authorization required", res.Reason, authorizationRequired)
-
-	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-	equal(t, "authorization Ask opened", len(asks), 1)
-	equal(t, "ask kind", asks[0].Kind, domain.AskAuthorization)
+	result := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, req))(t)
+	equal(t, "authorization still required", result.Reason, authorizationRequired)
+	asks := unwrap(ff.db.tx.Asks(t.Context(), &d.ID))(t)
+	equal(t, "authorization question opened", len(asks), 1)
 }
 
 func TestHeldWaitDerivedFromLatestRejection(t *testing.T) {
@@ -635,61 +303,18 @@ func TestSetAutonomyIsHumanRatified(t *testing.T) {
 }
 
 func TestStandardMergeAuthorizationRequiresApprovedReview(t *testing.T) {
-	for _, tc := range []struct {
-		name                     string
-		noPreference, noApproval bool
-		severity                 domain.Severity
-	}{
-		{name: "approved and green"},
-		{name: "missing preference", noPreference: true},
-		{name: "missing approval", noApproval: true},
-		{name: "open P0", severity: domain.SeverityP0},
-		{name: "open P1", severity: domain.SeverityP1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
-			ctx := t.Context()
-			if !tc.noPreference {
-				put(&ff.db.tx.members, d.Owner, domain.TeamMember{ID: d.Owner, AuthorizationPrefs: json.RawMessage(`{"protected_merge":"auto_when_green"}`)})
-			}
-			reviewer := pullReviewFixtureRole(t, ff, domain.RunReviewer)
-			verifier := pullReviewFixtureRole(t, ff, domain.RunVerifier)
-			completeReviewProbe(t, ff, *verifier.Run, commit.SHA256)
-			if tc.noApproval {
-				pull := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{
-					NodeID: ff.node.ID,
-				}))(t)
-				equal(t, "merge leased", pull.Leased, false)
-				return
-			}
-			req := dispositionReceipt(t, *reviewer.Run, commit.SHA256, domain.DecisionApprove)
-			req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
-			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
-			lease := pullReviewFixtureRole(t, ff, domain.RunMerge)
-			if tc.severity != "" {
-				ff.db.tx.findings = append(ff.db.tx.findings, domain.AuditFinding{
-					ID: "finding", DossierID: d.ID, Severity: tc.severity, State: domain.FindingOpen,
-				})
-			}
-			request := reviewPublicationRequest(d, lease, commit.SHA256)
-			request.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDirectionIntent}
-			result := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, request))(t)
-			asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-			if tc.noPreference || tc.severity != "" {
-				equal(t, "permit", result.Allowed, false)
-				equal(t, "reason", result.Reason, authorizationRequired)
-				equal(t, "ask count", len(asks), 1)
-				equal(t, "ask kind", asks[0].Kind, domain.AskAuthorization)
-				return
-			}
-			equal(t, "permit", result.Allowed, true)
-			equal(t, "ask count", len(asks), 0)
-			rows := unwrap(ff.db.tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventSideEffectRequested}}))(t)
-			if len(rows) != 1 || rows[0].Detail.Decision == nil || !slices.Contains(rows[0].Detail.Decision.Facts.EvidenceRefs, autoWhenGreenEvidenceRef) {
-				t.Fatal("missing automatic authorization audit evidence")
-			}
-		})
-	}
+	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+	reviewer := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	verifier := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+	completeReviewProbe(t, ff, *verifier.Run, commit.SHA256)
+	pull := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+	equal(t, "merge waits for approval", pull.Leased, false)
+	req := dispositionReceipt(t, *reviewer.Run, commit.SHA256, domain.DecisionApprove)
+	req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
+	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
+	lease := pullReviewFixtureRole(t, ff, domain.RunMerge)
+	result := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, reviewPublicationRequest(d, lease, commit.SHA256)))(t)
+	equal(t, "reviewed and checked delivery gets a permit", result.Allowed, true)
 }
 
 // TestBreakerHoldsOtherEffectsOfRelatedWork: a deployment changes no file to compare, so after a
@@ -722,7 +347,7 @@ func TestBreakerHoldsOtherEffectsOfRelatedWork(t *testing.T) {
 				Action: domain.ActionDeploy, Target: "place", State: domain.SideEffectCommitted, RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at})
 			defectEvent(t, ff, defect)
 			c := command{s: ff.svc.(*service), ctx: t.Context(), tx: &ff.db.tx, actor: l0, at: ff.clock.at}
-			got, _, err := c.escapedDefect(d, domain.SideEffect{DossierID: d.ID, Action: domain.ActionDeploy, Target: "place"}, time.Hour, time.Time{}, nil)
+			got, err := c.escapedDefect(d, domain.SideEffect{DossierID: d.ID, Action: domain.ActionDeploy, Target: "place"}, time.Hour)
 			check(t, err)
 			equal(t, "held", got.predicate != "", tc.shared != "")
 			if !strings.Contains(got.predicate, tc.shared) {

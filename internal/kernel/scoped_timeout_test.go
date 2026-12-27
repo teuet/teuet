@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -17,6 +16,26 @@ func scopedTimeoutLease(t *testing.T, ff *fleetFixture, role domain.RunRole) Pul
 		t.Fatalf("lease = %+v, want %s", got.Run, role)
 	}
 	return got
+}
+
+func TestUndeclaredScopedInconclusiveRetriesBeforeMerge(t *testing.T) {
+	ff, _, commit := preMergeFixture(t, domain.RepoTarget{RepoID: "repo-1"})
+	ctx := t.Context()
+	for _, result := range []domain.VerificationResult{domain.VerificationInconclusive, domain.VerificationPass} {
+		lease := ff.leasePreMergeVerifier()
+		req := preMergeProbeReceipt(lease, commit, artifact(domain.ArtifactLog, "probe-pass"), domain.VerificationPass)
+		scoped := req.Probes[0]
+		scoped.CheckID, scoped.Result = domain.ScopedCheckID, result
+		req.Probes = append(req.Probes, scoped)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+		if result == domain.VerificationInconclusive {
+			next := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+			equal(t, "no merge or verifier lease during backoff", next.Leased, false)
+			ff.clock.at = ff.clock.at.Add(environmentRetryBackoff[0])
+			check(t, ff.svc.Sweep(ctx))
+		}
+	}
+	scopedTimeoutLease(t, ff, domain.RunMerge)
 }
 
 func TestScopedTimeoutRetriesAndRepeatedTestFails(t *testing.T) {
@@ -79,67 +98,5 @@ func TestScopedTimeoutRetriesAndRepeatedTestFails(t *testing.T) {
 				check(t, ff.svc.Sweep(ctx))
 			}
 		})
-	}
-}
-
-func TestCombinedTimeoutRetriesAndRepeatedTestFails(t *testing.T) {
-	ff := newFleetFixture(t)
-	ctx := t.Context()
-	ff.db.tx.repositories = append(ff.db.tx.repositories, domain.Repository{ID: "repo-1"})
-	draft := ff.draft()
-	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
-	draft.Intent.Acceptance = []domain.Check{{ID: "check", Kind: domain.CheckProbe, Spec: "go vet ./...", Required: true}}
-	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
-	check(t, ff.svc.Sweep(ctx))
-	worker := scopedTimeoutLease(t, ff, domain.RunWorker)
-	commit := artifact(domain.ArtifactCommit, "combined timeout work")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, commit)))(t)
-	ff.passReview()
-	verifier := scopedTimeoutLease(t, ff, domain.RunVerifier)
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, probeReceipt(*verifier.Run, ff.dossier(d.ID), domain.VerificationPass)))(t)
-
-	ref, tip := "refs/heads/main", strings.Repeat("a", 40)
-	opID := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, ref)
-	before := len(ff.dossier(d.ID).Attempts)
-	for i, test := range []string{"example.invalid/a: TestAlice", "example.invalid/a: TestBob", "example.invalid/a: TestBob"} {
-		pull := scopedTimeoutLease(t, ff, domain.RunMerge)
-		run := *pull.Run
-		put(&ff.db.tx.sideEffects, opID, domain.SideEffect{
-			OpID: opID, DossierID: d.ID, RunID: run.ID, LeaseEpoch: run.LeaseEpoch, IntentRev: d.Intent.Rev,
-			Action: domain.ActionMerge, Target: ref, State: domain.SideEffectRequested, NodeID: ff.node.ID,
-			RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at, LeaseNonceHash: run.LeaseNonceHash,
-		})
-		timeout := merge.CombinedTimeout{Tip: tip, Timeout: domain.ScopedTimeout{Tests: []string{test}}}
-		req := RecordSideEffectRequest{
-			OpID: opID, RunID: run.ID, LeaseEpoch: run.LeaseEpoch, LeaseNonce: pull.LeaseNonce,
-			State: domain.SideEffectFenceRejected, ResultRef: tip, Reason: timeout.Reason(),
-		}
-		se := unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, req))(t)
-		equal(t, "report is idempotent", unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, req))(t), se)
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunFailed, ErrorClass: "failure", ErrorMessage: timeout.Error(),
-		}))(t)
-		if i == 2 {
-			if _, failures, ok := merge.ParseCombinedFailure(se.Reason); !ok || !strings.Contains(failures, test) {
-				t.Fatalf("combined failure must name %s: %s", test, se.Reason)
-			}
-			equal(t, "combined hang goes back to work", ff.dossier(d.ID).State, domain.DossierRunning)
-			break
-		}
-		equal(t, "combined timeout reason", se.Reason, timeout.Reason())
-		got := ff.dossier(d.ID)
-		equal(t, "item stays delivered", got.State, domain.DossierDelivered)
-		equal(t, "no new rework", len(got.Attempts), before)
-		if i == 1 {
-			notices := openNotices(t, ff.fixture, domain.ReasonScopedTimeout)
-			if len(notices) != 1 || !strings.Contains(notices[0].Message, "TestAlice") || !strings.Contains(notices[0].Message, "TestBob") {
-				t.Fatalf("combined notice should name both tests: %+v", notices)
-			}
-		}
-		check(t, ff.svc.Sweep(ctx))
-		next := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		equal(t, "combined retry backs off", next.Leased, false)
-		ff.clock.at = ff.clock.at.Add(environmentRetryBackoff[0])
-		check(t, ff.svc.Sweep(ctx))
 	}
 }

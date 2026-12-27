@@ -3,24 +3,78 @@ package store
 import (
 	"context"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
 
+// recallTermMatch uses the same index range for candidate lookup and document frequency.
+func recallTermMatch(postgres, paths bool) string {
+	word := "word"
+	if postgres {
+		word = `(word COLLATE "C")`
+	}
+	match := "term >= " + word + " AND term < " + word + " || '\U0010ffff'"
+	if paths {
+		match = "term = " + word
+	}
+	return "bucket = substr(" + word + ", 1, 1) AND " + match
+}
+
+const recallWords = "(SELECT trim(value, '\"') AS word FROM json_each(?, '$')) AS words"
+
+func recallContextQuery(postgres, bounded bool) string {
+	limit := ""
+	if bounded {
+		limit = " LIMIT ?"
+	}
+	return "SELECT word, (SELECT count(*) FROM (SELECT DISTINCT dossier_id FROM recall_terms WHERE kind = 'attempt' AND " +
+		recallTermMatch(postgres, false) + limit + ") AS matching_items), '' FROM " + recallWords +
+		" UNION ALL SELECT '', (SELECT count(*) FROM (SELECT id FROM dossiers" + limit + ") AS items), COALESCE(" +
+		"(SELECT content FROM l3_journals WHERE member_id = ? ORDER BY version DESC LIMIT 1), '')"
+}
+
+// RecallContext reads document frequencies and the known page together for one recall.
+func (r *ledgerReader) RecallContext(ctx context.Context, terms []string, cap int) (int, map[string]int, string, error) {
+	prefixes := recallPrefixes(terms)
+	args := []any{jsonArray(prefixes), domain.KnownMemberID}
+	if cap > 0 {
+		args = []any{cap, jsonArray(prefixes), cap, domain.KnownMemberID}
+	}
+	rows, err := r.tx.QueryContext(ctx, recallContextQuery(r.tx.postgres, cap > 0), args...)
+	if err != nil {
+		return 0, nil, "", err
+	}
+	defer rows.Close()
+	counts := make(map[string]int, len(terms))
+	var total int
+	var known string
+	for rows.Next() {
+		var word, content string
+		var count int
+		if err := rows.Scan(&word, &count, &content); err != nil {
+			return 0, nil, "", err
+		}
+		if word == "" {
+			total, known = count, content
+		} else {
+			counts[word] = count
+		}
+	}
+	for i, word := range terms {
+		counts[word] = counts[prefixes[i]]
+	}
+	return total, counts, known, rows.Err()
+}
+
 // recallCandidates drives the search from lookup terms on both engines. Postgres's
 // lateral subquery keeps each prefix probe an index range rather than a corpus join.
 func recallCandidates(postgres, paths, bounded bool) string {
-	kind, match := "'path'", "term = word"
-	if !paths {
-		kind, match = "'attempt'", "term >= word AND term < word || '\U0010ffff'"
+	kind := "'attempt'"
+	if paths {
+		kind = "'path'"
 	}
-	match = "bucket = substr(word, 1, 1) AND " + match
-	words := "(SELECT trim(value, '\"') AS word FROM json_each(?, '$')) AS words"
-	if postgres {
-		match = strings.ReplaceAll(match, "word", "(word COLLATE \"C\")")
-	}
+	match := recallTermMatch(postgres, paths)
 	probe := "SELECT dossier_id FROM recall_terms WHERE kind = " + kind + " AND " + match + " ORDER BY term, dossier_id"
 	if bounded {
 		// Limit each index probe before deduplicating hits or looking up dossiers.
@@ -29,13 +83,13 @@ func recallCandidates(postgres, paths, bounded bool) string {
 		probe += " OFFSET 0"
 	}
 	if postgres {
-		return "SELECT hit.dossier_id FROM " + words + " CROSS JOIN LATERAL (" + probe + ") AS hit"
+		return "SELECT hit.dossier_id FROM " + recallWords + " CROSS JOIN LATERAL (" + probe + ") AS hit"
 	}
 	if bounded {
-		return "SELECT hit.value AS dossier_id FROM " + words +
+		return "SELECT hit.value AS dossier_id FROM " + recallWords +
 			" CROSS JOIN json_each((SELECT json_group_array(dossier_id) FROM (" + probe + ") AS probe), '$') AS hit"
 	}
-	return "SELECT dossier_id FROM " + words + " CROSS JOIN recall_terms WHERE kind = " + kind + " AND " + match
+	return "SELECT dossier_id FROM " + recallWords + " CROSS JOIN recall_terms WHERE kind = " + kind + " AND " + match
 }
 
 // Keep the candidate set on the outer side of dossier lookups, including when

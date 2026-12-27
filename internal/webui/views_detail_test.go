@@ -257,7 +257,7 @@ func (f *detailFixture) viewMergeFix(id string) map[string]any {
 		"probe_results": []any{}, "verdicts": []any{}, "asks": []any{}, "conflicts": []any{},
 		"side_effects": []any{
 			map[string]any{"op_id": "op-1", "action": "merge", "target": "refs/heads/main", "state": "committed", "result_ref": "4e17df5aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "updated_at": "2026-12-15T08:00:00Z"},
-			map[string]any{"op_id": "op-2", "action": "merge", "target": "refs/heads/main", "state": "fence_rejected", "reason": "combined_failure suite: exit code 3 after 2s (cas:sha256:" + mergeFailureSHA + ")", "updated_at": "2026-12-15T07:30:00Z"},
+			map[string]any{"op_id": "op-2", "action": "merge", "target": "refs/heads/main", "state": "fence_rejected", "reason": "Combined merge check failed suite: exit code 3 after 2s (cas:sha256:" + mergeFailureSHA + ")", "updated_at": "2026-12-15T07:30:00Z"},
 		},
 		"decisions": []any{map[string]any{"event_id": "ev3", "decision": map[string]any{"disposition": map[string]any{"kind": "Proceed", "reason": "within the envelope"}}}},
 		"findings":  []any{}, "cost": map[string]any{"value": 0.1},

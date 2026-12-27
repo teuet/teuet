@@ -25,7 +25,7 @@ const (
 func codexWaitInstructions() string {
 	return fmt.Sprintf(`Waiting for commands. Every step re-reads the whole history. Run any command that may take more than a few seconds (tests, builds, comparisons) in one exec call that returns only when it has ended. Make the // @exec directive the first line of the script. Without it, the tool can return a running cell after 30 seconds even if the script has a write_stdin loop. Keep that loop in the same script:
 // @exec: {"yield_time_ms": %d}
-let r = await tools.exec_command({cmd: "timeout %d YOUR_COMMAND > /tmp/x.log 2>&1; rc=$?; tail -40 /tmp/x.log; exit $rc", yield_time_ms: %d, max_output_tokens: 3000});
+let r = await tools.exec_command({cmd: "log=$(mktemp \"${TMPDIR:?set TMPDIR}/codex-command.XXXXXX\") || exit 1; trap 'rm -f \"$log\"' EXIT; timeout %d YOUR_COMMAND > \"$log\" 2>&1; rc=$?; tail -40 \"$log\"; exit $rc", yield_time_ms: %d, max_output_tokens: 3000});
 let out = r.output;
 while (r.session_id) {
   r = await tools.write_stdin({session_id: r.session_id, chars: "", yield_time_ms: %d, max_output_tokens: 3000});

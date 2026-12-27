@@ -47,11 +47,11 @@ func TestMergeRaceRecordsNotApplied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.StaleBase || res.State != domain.SideEffectCommitted {
+	if res.State != domain.SideEffectCommitted {
 		t.Fatalf("result = %+v, want a clean auto-rebased commit, no rejection", res)
 	}
 	// The delivery landed replayed onto the concurrent commit, not onto the base it was
-	// originally built from: the runner refetched, replayed, and re-verified before the
+	// originally built from: the runner refetched and replayed before the
 	// second push.
 	if got := testGit(t, root, "rev-parse", "main~1"); got != moved {
 		t.Fatalf("main~1 = %s, want the concurrent tip %s", got, moved)
@@ -60,8 +60,8 @@ func TestMergeRaceRecordsNotApplied(t *testing.T) {
 		t.Fatalf("recorded = %+v, want exactly one committed outcome and no stale-base rejection", client.recordSideEffect)
 	}
 	last := client.checkRequests[len(client.checkRequests)-1].Publish
-	if last == nil || last.NotAppliedOID != tip || last.OldOID != moved || last.NewOID != res.PublishedOID {
-		t.Fatalf("final publication = %+v, want the stale candidate %s and rebuilt base %s", last, tip, moved)
+	if last == nil || last.NotAppliedOID != tip || last.NewOID != res.PublishedOID {
+		t.Fatalf("final publication = %+v, want stale candidate %s and published head %s", last, tip, res.PublishedOID)
 	}
 }
 

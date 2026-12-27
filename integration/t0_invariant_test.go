@@ -54,6 +54,13 @@ func TestT0NoHumanGate(t *testing.T) {
 
 	mergeRun, d, _ := f.deliverThroughMerge(node.ID, d, 0.05)
 	noHumanWait("delivered")
+	f.view(func(r store.Reader) error {
+		probes, err := r.ProbeResults(f.ctx(), d.ID)
+		check(t, err)
+		equal(t, "one check before publication", len(probes), 1)
+		equal(t, "required check passed", probes[0].Result, domain.VerificationPass)
+		return nil
+	})
 
 	// An irreversible effect is the sharpest gate: the policy must still Proceed.
 	deploy, err := f.l0.CheckSideEffect(f.ctx(), nodePrincipal(node.ID), kernel.CheckSideEffectRequest{
@@ -78,12 +85,6 @@ func TestT0NoHumanGate(t *testing.T) {
 	f.succeed(node.ID, mergeRun, nil, nil, nil, 0)
 	noHumanWait("merged")
 
-	verifier, _ := f.pullRole(node.ID, domain.RunVerifier)
-	evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "probe-1 pass")
-	f.succeed(node.ID, verifier, []domain.Artifact{evidence}, nil, []kernel.ProbeEvidence{{
-		DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "probe-1",
-		EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,
-	}}, 0)
 	equal(t, "objective completed", f.dossier(d.ID).State, domain.DossierConfirmed)
 
 	// Zero human touch: nothing held, no Ask of any kind, no held-for-human wait.

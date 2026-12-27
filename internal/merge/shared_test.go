@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/teuet/teuet/internal/domain"
 )
 
 func TestClassifyPushErrorOlderAndNewerGit(t *testing.T) {
@@ -103,14 +105,6 @@ func TestFetchSharedBranchUsesUserInsteadOfAndRespectsDivergedLocalMain(t *testi
 	runTestGit(t, dir, "config", "--file", globalCfg, "url."+filepath.ToSlash(bare)+".insteadOf", "https://example.invalid/alice/project.git")
 	t.Setenv("GIT_CONFIG_GLOBAL", globalCfg)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-
-	head, err := sharedBranchHead(t.Context(), checkout, SharedTarget{URL: "https://example.invalid/alice/project.git", Branch: "main"})
-	if err != nil || head != remoteOID {
-		t.Fatalf("shared head = %s, error %v, want %s", head, err, remoteOID)
-	}
-	if _, err := resolveRef(t.Context(), checkout, "refs/teuet-remote/main"); err == nil {
-		t.Fatal("reading the shared head created a tracking ref")
-	}
 
 	gotOID, _, err := FetchSharedBranch(t.Context(), checkout, "https://example.invalid/alice/project.git", "main", "refs/heads/main")
 	if err != nil {
@@ -237,11 +231,11 @@ func TestRemoteGitSSHBatchModeAndNoPrompt(t *testing.T) {
 	// Custom GIT_SSH_COMMAND: BatchMode=yes is placed directly after the SSH program, before user options.
 	argsFile := filepath.Join(dir, "ssh-args")
 	fakeSSH := filepath.Join(dir, "fake ssh")
-	writeFile(t, fakeSSH, "#!/bin/sh\necho \"$@\" > "+hookQuote(filepath.ToSlash(argsFile))+"\nexit 1\n")
+	writeFile(t, fakeSSH, "#!/bin/sh\necho \"$@\" > "+domain.ShellQuote(filepath.ToSlash(argsFile))+"\nexit 1\n")
 	if err := os.Chmod(fakeSSH, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	sshProgram := hookQuote(filepath.ToSlash(fakeSSH))
+	sshProgram := domain.ShellQuote(filepath.ToSlash(fakeSSH))
 	t.Setenv("GIT_SSH_COMMAND", sshProgram+" -o BatchMode=no -i /tmp/alice-key")
 	_, _, err = FetchSharedBranch(t.Context(), checkout, "ssh://example.invalid/alice/project.git", "main", "refs/heads/main")
 	if !errors.Is(err, ErrEnvironment) {

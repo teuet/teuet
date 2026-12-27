@@ -26,7 +26,7 @@ func validRef(ref string) bool {
 	return true
 }
 
-// RepositoryTarget qualifies a protected ref for a multi-repository operation ID.
+// RepositoryTarget qualifies a target ref for a multi-repository operation ID.
 func RepositoryTarget(repoID domain.ID, ref string) string {
 	return string(repoID) + ":" + ref
 }

@@ -17,9 +17,7 @@ func TestProtectedRefRecoversInterruptedCheckout(t *testing.T) {
 	op := domain.SideEffectOpID("interrupted", 1, domain.ActionMerge, target)
 	if root := os.Getenv("TEUET_TEST_INTERRUPTED_ROOT"); root != "" {
 		beforeCheckoutReadTree = func() { os.Exit(42) }
-		err := UpdateProtectedRef(t.Context(), root, target, rev(t, root, "main"), rev(t, root, "fleet/delivery"), op, nil, func() error {
-			return nil
-		})
+		err := UpdateBranch(t.Context(), root, target, rev(t, root, "main"), rev(t, root, "fleet/delivery"), op)
 		t.Fatalf("crash point was not reached: %v", err)
 	}
 	root := initRepo(t)
@@ -71,7 +69,7 @@ func TestProtectedRefRecoversInterruptedCheckout(t *testing.T) {
 	if err := os.WriteFile(local, []byte("local edits"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := UpdateProtectedRef(t.Context(), root, target, base, tip, op, nil, func() error { return nil }); !errors.Is(err, ErrDirtyCheckout) {
+	if err := UpdateBranch(t.Context(), root, target, base, tip, op); !errors.Is(err, ErrDirtyCheckout) {
 		t.Fatalf("retry with ignored obstruction: %v", err)
 	}
 	if content, err := os.ReadFile(local); err != nil || string(content) != "local edits" {
@@ -80,7 +78,7 @@ func TestProtectedRefRecoversInterruptedCheckout(t *testing.T) {
 	if err := os.Remove(local); err != nil {
 		t.Fatal(err)
 	}
-	if err := UpdateProtectedRef(t.Context(), root, target, base, tip, op, nil, func() error { return nil }); err != nil {
+	if err := UpdateBranch(t.Context(), root, target, base, tip, op); err != nil {
 		t.Fatalf("retry after interruption: %v", err)
 	}
 	if status, err := RunGit(t.Context(), root, "status", "--porcelain"); err != nil || status != "" {
@@ -118,7 +116,7 @@ func TestProtectedRefRefusesCheckoutMatchingNeitherCommit(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	err = UpdateProtectedRef(t.Context(), root, target, base, tip, op, nil, func() error { return nil })
+	err = UpdateBranch(t.Context(), root, target, base, tip, op)
 	if !errors.Is(err, ErrPushRejected) || !strings.Contains(err.Error(), "does not match the recorded update") {
 		t.Fatalf("unmatched checkout = %v", err)
 	}
@@ -140,7 +138,7 @@ func TestProtectedRefDetectsTargetMoveDuringPrepare(t *testing.T) {
 	}
 	t.Cleanup(func() { beforeRefPrepare = nil })
 	op := domain.SideEffectOpID("stale", 1, domain.ActionMerge, target)
-	err := UpdateProtectedRef(t.Context(), root, target, base, tip, op, nil, func() error { return nil })
+	err := UpdateBranch(t.Context(), root, target, base, tip, op)
 	if moveErr != nil {
 		t.Fatalf("move target during prepare: %v", moveErr)
 	}
@@ -149,39 +147,26 @@ func TestProtectedRefDetectsTargetMoveDuringPrepare(t *testing.T) {
 	}
 }
 
-func TestProtectRepositoryPreservesForeignPermitHook(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	for _, layout := range []string{"installed", "chained", "absolute hooks path"} {
-		t.Run(layout, func(t *testing.T) {
-			root := initRepo(t)
-			base := commitFile(t, root, "f", "before", "base")
-			tip := branchFrom(t, root, "main", "fleet/delivery", "f", "after", "delivery")
-			dir := filepath.Join(root, ".git", "hooks")
-			if layout == "absolute hooks path" {
-				dir = t.TempDir()
-				gitRun(t, root, "config", "--local", "core.hooksPath", dir)
-			}
-			hook := filepath.Join(dir, referenceHook)
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			foreign := "#!/bin/sh\n# audit TEUET_REF_PERMIT and # teuet:reference-transaction-hook\ncat >/dev/null\n[ \"$1\" != prepared ]\n"
-			if layout == "chained" {
-				if err := os.WriteFile(hook, []byte(strings.Replace(referenceTransaction, "is protected", "was protected", 1)), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				hook += ".teuet-original"
-			}
-			if err := os.WriteFile(hook, []byte(foreign), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			const target = "refs/heads/main"
-			op := domain.SideEffectOpID("foreign", 1, domain.ActionMerge, target)
-			if err := UpdateProtectedRef(t.Context(), root, target, base, tip, op, nil, func() error { return nil }); !errors.Is(err, ErrPushRejected) {
-				t.Fatalf("foreign policy was bypassed: %v", err)
-			}
-		})
+func TestUpdateBranchRespectsUserHook(t *testing.T) {
+	root := initRepo(t)
+	base := commitFile(t, root, "f", "old", "base")
+	tip := branchFrom(t, root, "main", "fleet/delivery", "f", "new", "delivery")
+	hooks := t.TempDir()
+	if err := os.WriteFile(filepath.Join(hooks, "reference-transaction"), []byte("#!/bin/sh\ncat >/dev/null\n[ \"$1\" != prepared ]\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunGit(t.Context(), root, "config", "core.hooksPath", hooks); err != nil {
+		t.Fatal(err)
+	}
+	op := domain.SideEffectOpID("alice", 1, domain.ActionMerge, "refs/heads/main")
+	if err := UpdateBranch(t.Context(), root, "main", base, tip, op); !errors.Is(err, ErrRefTransactionRejected) {
+		t.Fatalf("update error = %v, want reference transaction rejection", err)
+	}
+	if got := rev(t, root, "main"); got != base {
+		t.Fatal("branch moved despite hook rejection")
+	}
+	if marker, err := ReadOperation(t.Context(), root, op); err != nil || marker != "" {
+		t.Fatalf("operation marker after rejection = %q, err = %v", marker, err)
 	}
 }
 
@@ -223,7 +208,7 @@ func TestProtectedRefPreservesIgnoredLocalFiles(t *testing.T) {
 			}
 
 			op := domain.SideEffectOpID("ignored-file", 1, domain.ActionMerge, target)
-			err := UpdateProtectedRef(ctx, root, target, base, tip, op, nil, func() error { return nil })
+			err := UpdateBranch(ctx, root, target, base, tip, op)
 			if tt.reject && !errors.Is(err, ErrPushRejected) || !tt.reject && err != nil {
 				t.Errorf("publication error = %v, want rejection = %t", err, tt.reject)
 			}
@@ -244,8 +229,8 @@ func TestProtectedRefPreservesIgnoredLocalFiles(t *testing.T) {
 	}
 }
 
-func TestUpdateProtectedRefWithCheckedOutBranch(t *testing.T) {
-	for _, name := range []string{"clean linked", "dirty staged", "dirty unstaged", "aborted publication"} {
+func TestUpdateBranchWithCheckedOutBranch(t *testing.T) {
+	for _, name := range []string{"clean linked", "dirty staged", "dirty unstaged"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			root := initRepo(t)
@@ -279,15 +264,7 @@ func TestUpdateProtectedRefWithCheckedOutBranch(t *testing.T) {
 			}
 			const target = "refs/heads/main"
 			opID := domain.SideEffectOpID("d1", 1, domain.ActionMerge, target)
-			lostFence := errors.New("lease expired")
-			checks := 0
-			err = UpdateProtectedRef(ctx, root, target, base, tip, opID, nil, func() error {
-				checks++
-				if name == "aborted publication" && checks == 1 {
-					return lostFence
-				}
-				return nil
-			})
+			err = UpdateBranch(ctx, root, target, base, tip, opID)
 			wantHead, wantFile, wantMarker := tip, "after", tip
 			switch {
 			case dirty:
@@ -295,11 +272,6 @@ func TestUpdateProtectedRefWithCheckedOutBranch(t *testing.T) {
 					t.Fatalf("dirty checkout error = %v", err)
 				}
 				wantHead, wantFile, wantMarker = base, "local edit", ""
-			case name == "aborted publication":
-				if !errors.Is(err, lostFence) {
-					t.Fatalf("aborted publication error = %v", err)
-				}
-				wantHead, wantFile, wantMarker = base, "before", ""
 			case err != nil:
 				t.Fatal(err)
 			}
@@ -319,80 +291,42 @@ func TestUpdateProtectedRefWithCheckedOutBranch(t *testing.T) {
 	}
 }
 
-// N4: the reference-transaction hook must explain itself instead of only letting Git print
-// its generic "ref updates aborted by hook", and it must name the real override (bypassing
-// hooks for one command), since a human cannot mint a TEUET_REF_PERMIT for themselves.
-func TestProtectedRefHookExplainsRejection(t *testing.T) {
+func TestUpdateBranchRestoresLegacyHooks(t *testing.T) {
 	root := initRepo(t)
-	base := commitFile(t, root, "f", "v1", "init")
-	head2 := branchFrom(t, root, "main", "fleet/d1/r1", "f", "v2", "second")
-	if err := ProtectRepository(t.Context(), root); err != nil {
-		t.Fatalf("ProtectRepository: %v", err)
+	ctx := t.Context()
+	base := commitFile(t, root, "f", "before", "base")
+	tip := branchFrom(t, root, "main", "fleet/delivery", "f", "after", "delivery")
+	common, err := gitCommonDir(ctx, root)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// A real move (distinct old and new values), not gc's harmless no-op re-announce.
-	out, err := gitWithHooks(t, root, "update-ref", "refs/heads/main", head2, base)
-	if err == nil {
-		t.Fatalf("protected ref update unexpectedly succeeded: %s", out)
+	userHooks := filepath.Join(root, "custom-hooks")
+	for key, value := range map[string]string{
+		"core.hooksPath":          filepath.ToSlash(filepath.Join(common, "teuet-hooks")),
+		"teuet.originalHooksPath": userHooks,
+	} {
+		if _, err := RunGit(ctx, root, "config", "--local", key, value); err != nil {
+			t.Fatal(err)
+		}
 	}
-	msg := out
-	if !strings.Contains(msg, "teuet:") || !strings.Contains(msg, "refs/heads/main is protected") {
-		t.Fatalf("hook rejection missing explanation: %q", msg)
+	hook := filepath.Join(common, "hooks", "reference-transaction")
+	if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(msg, "core.hooksPath") {
-		t.Fatalf("hook rejection missing the real override instructions: %q", msg)
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\n# teuet:reference-transaction-hook\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-}
-
-// M8: upgrading teuet's own hook must overwrite it in place, never chain to it. An older
-// build of this same template would apply the identical $PPID check, but as a pipeline
-// child of the new hook's shell rather than of git, so it could never match the permit:
-// chaining to it would abort every protected-ref update even with full authorization.
-func TestProtectedRefHookUpgradeOverwritesOwnTemplate(t *testing.T) {
-	marked := strings.Replace(referenceTransaction, "is protected", "is protected (old build)", 1)
-	// The pre-marker hook used the Unix parent check, even if the checkout is now on Windows.
-	legacy := strings.Replace(marked, hookMarker+"\n", "", 1)
-	legacy = strings.Replace(legacy, verifyHookParent, `        [ "$pid" = "$PPID" ] || reject "$ref"`, 1)
-	for name, old := range map[string]string{"marked": marked, "legacy": legacy} {
-		t.Run(name, func(t *testing.T) {
-			if old == referenceTransaction || !ownHook([]byte(old)) {
-				t.Fatal("fixture must differ from the template yet be recognisable as teuet's own")
-			}
-			root := initRepo(t)
-			head := commitFile(t, root, "f", "v1", "init")
-			hookPath, err := RunGit(t.Context(), root, "rev-parse", "--path-format=absolute", "--git-path", "hooks/reference-transaction")
-			if err != nil {
-				t.Fatal(err)
-			}
-			hook := strings.TrimSpace(hookPath)
-			if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			// An earlier buggy upgrade may have left a chained backup of our own hook.
-			for _, p := range []string{hook, hook + ".teuet-original"} {
-				if err := os.WriteFile(p, []byte(old), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
-
-			if err := ProtectRepository(t.Context(), root); err != nil {
-				t.Fatalf("ProtectRepository (upgrade): %v", err)
-			}
-			if _, err := os.Stat(hook + ".teuet-original"); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("upgrading teuet's own hook must not chain to it, found backup: %v", err)
-			}
-
-			head2 := branchFrom(t, root, "main", "fleet/d1/r1", "f", "v2", "second")
-			opID := domain.SideEffectOpID("d1", 1, domain.ActionMerge, "refs/heads/main")
-			if err := UpdateProtectedRef(t.Context(), root, "refs/heads/main", head, head2, opID, nil, func() error { return nil }); err != nil {
-				t.Fatalf("authorized update after hook upgrade: %v", err)
-			}
-			if got := rev(t, root, "refs/heads/main"); got != head2 {
-				t.Fatalf("main = %s, want %s", got, head2)
-			}
-			if out, err := gitWithHooks(t, root, "update-ref", "refs/heads/main", head, head2); err == nil {
-				t.Fatalf("unauthorized protected ref update unexpectedly succeeded: %s", out)
-			}
-		})
+	original := "#!/bin/sh\nexit 0\n"
+	if err := os.WriteFile(hook+".teuet-original", []byte(original), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateBranch(ctx, root, "main", base, tip, ""); err != nil {
+		t.Fatal(err)
+	}
+	if paths, err := RunGit(ctx, root, "config", "--local", "core.hooksPath"); err != nil || strings.TrimSpace(paths) != userHooks {
+		t.Fatalf("restored hooks path = %q, err = %v", paths, err)
+	}
+	if data, err := os.ReadFile(hook); err != nil || string(data) != original {
+		t.Fatalf("restored user hook = %q, err = %v", data, err)
 	}
 }

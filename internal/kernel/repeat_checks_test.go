@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -16,35 +15,18 @@ func (ff *fleetFixture) reportChecks(commit domain.Artifact, name string, result
 	ff.t.Helper()
 	lease := ff.leasePreMergeVerifier()
 	var brief struct {
-		Checks         []domain.Check
-		Replay         bool
-		PreviousPasses map[domain.ID]map[domain.ID]domain.ReplayBasis `json:"previous_passes"`
+		Checks []domain.Check
 	}
 	check(ff.t, json.Unmarshal([]byte(lease.Brief), &brief))
-	equal(ff.t, "verifier replays the delivery", brief.Replay, true)
-	basis := map[domain.ID]domain.ReplayBasis{
-		"repo-1": {Tree: strings.Repeat("a", 40), Base: strings.Repeat("b", 40)},
-	}
-	if _, runs := results["probe-2"]; runs {
-		equal(ff.t, "both commands run", len(brief.PreviousPasses), 0)
-	} else {
-		equal(ff.t, "one prior pass may be reused", len(brief.PreviousPasses), 1)
-		previous := brief.PreviousPasses["probe-2"]
-		equal(ff.t, "prior pass names the repository", len(previous), len(basis))
-		equal(ff.t, "prior pass names the checked tree and base", previous["repo-1"], basis["repo-1"])
-	}
-	equal(ff.t, "brief keeps both commands for the tree comparison", len(brief.Checks), 2)
+	equal(ff.t, "brief runs only outstanding checks", len(brief.Checks), len(results))
 	evidence := artifact(domain.ArtifactLog, name)
 	req := RunReceipt{RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{evidence}}
 	for _, c := range brief.Checks {
-		if len(brief.PreviousPasses[c.ID]) != 0 {
-			continue
-		}
 		result, ok := results[c.ID]
 		if !ok {
 			ff.t.Fatalf("%s: check %s runs, want only %v", name, c.ID, results)
 		}
-		req.Probes = append(req.Probes, ProbeEvidence{DeliverySHA256: commit.SHA256, CheckID: c.ID, EvidenceSHA256: evidence.SHA256, Result: result, ReplayBasis: basis})
+		req.Probes = append(req.Probes, ProbeEvidence{DeliverySHA256: commit.SHA256, CheckID: c.ID, EvidenceSHA256: evidence.SHA256, Result: result})
 	}
 	equal(ff.t, name+": checks run", len(req.Probes), len(results))
 	unwrap(ff.svc.RecordReceipt(ff.t.Context(), ff.nodeAct, req))(ff.t)
@@ -65,9 +47,10 @@ func failedCheckFixture(t *testing.T) (*fleetFixture, domain.Dossier, domain.Art
 		domain.Check{ID: "probe-2", Kind: domain.CheckProbe, Spec: "go vet ./...", Required: true})
 	stored.Attempts = append(stored.Attempts, countedAttempts(stored, domain.WakeRules[domain.WakeAcceptanceFailure].Times)...)
 	ff.db.tx.dossiers[d.ID] = stored
-	for _, name := range []string{"first", "second"} {
+	for _, name := range []string{"first"} {
 		ff.reportChecks(commit, name, map[domain.ID]domain.VerificationResult{"probe-1": domain.VerificationFail, "probe-2": domain.VerificationPass})
 	}
+	ff.reportChecks(commit, "second", map[domain.ID]domain.VerificationResult{"probe-1": domain.VerificationFail})
 	d = ff.dossier(d.ID)
 	equal(t, "the failed check sends the item back", d.State, domain.DossierRunning)
 	return ff, d, commit
@@ -231,31 +214,4 @@ func TestFinalCheckCanBeRerunAfterInconclusiveAndFailure(t *testing.T) {
 	third := ff.leasePreMergeVerifier()
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(third, commit, artifact(domain.ArtifactLog, "explicit pass"), domain.VerificationPass)))(t)
 	equal(t, "a person can rerun a final check", ff.dossier(d.ID).State, domain.DossierConfirmed)
-}
-
-func TestFinalPostMergeCheckGoesStraightToRegression(t *testing.T) {
-	ff, d, commit := postMergeFixture(t)
-	stored := ff.db.tx.dossiers[d.ID]
-	stored.Intent.Acceptance = slices.Clone(stored.Intent.Acceptance)
-	stored.Intent.Acceptance[0].Final = true
-	ff.db.tx.dossiers[d.ID] = stored
-
-	ctx := t.Context()
-	oid := strings.Repeat("a", 40)
-	first := ff.leasePublishedVerifier(oid)
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(first, commit, artifact(domain.ArtifactLog, "first failure"), domain.VerificationFail)))(t)
-	if roles := ff.openRunRoles(d.ID); slices.Contains(roles, domain.RunVerifier) {
-		t.Fatalf("a final failure queued another verifier: %v", roles)
-	}
-	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-	for _, ask := range asks {
-		if ask.Is(domain.AboutRegression) && ask.State == domain.AskOpen {
-			unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: domain.RerunCheckOption}))(t)
-			next := ff.leasePublishedVerifier(oid)
-			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(next, commit, artifact(domain.ArtifactLog, "explicit pass"), domain.VerificationPass)))(t)
-			equal(t, "published final check can run again on request", ff.dossier(d.ID).State, domain.DossierConfirmed)
-			return
-		}
-	}
-	t.Fatalf("no regression question after the first final failure: %+v", asks)
 }

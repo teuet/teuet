@@ -4,7 +4,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -64,12 +63,6 @@ func (c command) releaseNodeHold(d domain.Dossier, force bool) (domain.Dossier, 
 		return d, nil
 	}
 	if !force {
-		// A post-merge fail_on_base run never holds, so a hold on file for one is released at once.
-		if force, err = c.postMergeFailOnBase(d, last.ID); err != nil {
-			return d, err
-		}
-	}
-	if !force {
 		due := !c.at.Before(recorded.at.Add(nodeHoldRetry))
 		if !due {
 			beats, err := c.tx.NodeHeartbeats(c.ctx)
@@ -92,20 +85,4 @@ func (c command) releaseNodeHold(d domain.Dossier, force bool) (domain.Dossier, 
 		return d, err
 	}
 	return c.tx.Dossier(c.ctx, d.ID)
-}
-
-// postMergeFailOnBase reports whether runID checked the published commit of an item with a
-// required fail_on_base probe. Such a run has no base and runs only the delivery leg (SPEC §2.1),
-// so its inconclusive result never counts toward, or extends, a node-environment hold. A run
-// before the merge always has a base, so an inconclusive result there takes the ordinary backoff
-// and hold.
-func (c command) postMergeFailOnBase(d domain.Dossier, runID domain.ID) (bool, error) {
-	hasFailOnBase := slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
-		return check.Required && check.Kind == domain.CheckProbe && check.FailOnBase
-	})
-	if !hasFailOnBase {
-		return false, nil
-	}
-	published, err := dispatch.PublishedVerifierRuns(c.ctx, c.tx, d)
-	return published[runID], err
 }

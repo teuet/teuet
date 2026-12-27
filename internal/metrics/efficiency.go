@@ -652,9 +652,7 @@ func actionCounts(actions []domain.AuditRow, asks []domain.Ask, window domain.Ti
 				add("replay", domain.Principal{Kind: domain.PrincipalKernel})
 			}
 		case domain.EventL2Decision:
-			if ev.Detail.ReasonCode == string(domain.CoordCloseCheck) {
-				add("replay", ev.Actor)
-			} else if (ev.Detail.ReasonCode == string(domain.CoordPatch) || ev.Detail.ReasonCode == string(domain.CoordRedesign)) &&
+			if (ev.Detail.ReasonCode == string(domain.CoordPatch) || ev.Detail.ReasonCode == string(domain.CoordRedesign)) &&
 				l2CauseContains(ev, string(domain.WakeMergeConflict)) {
 				add("replay", ev.Actor)
 			}
@@ -664,7 +662,7 @@ func actionCounts(actions []domain.AuditRow, asks []domain.Ask, window domain.Ti
 			}
 			ask := askByID[ev.EntityID]
 			if ask.AnswerOption != nil && *ask.AnswerOption == "retry" {
-				if ask.Is(domain.AboutMergeRetries) {
+				if ask.Is(domain.AboutMergeRefused) || ask.Is(domain.AboutMergeScope) {
 					add("replay", ev.Actor)
 				} else {
 					add("restart", ev.Actor)

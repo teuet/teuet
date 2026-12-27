@@ -62,7 +62,7 @@ func TestItemWithoutRepositoryIsConfirmed(t *testing.T) {
 
 	check(t, f.svc.Sweep(f.ctx))
 	worker := pull(domain.RunWorker)
-	if strings.Contains(worker.Brief, "Commit your work") {
+	if strings.Contains(worker.Brief, "The node delivers the files") {
 		t.Fatalf("the worker is told to commit without a repository: %s", worker.Brief)
 	}
 	first := bundleReceipt(t, *worker.Run, "first draft")

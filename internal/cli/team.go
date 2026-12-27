@@ -174,7 +174,7 @@ func memberSetOperation(p *options, args []string) (parsedOp, error) {
 	id := p.text("member", "team member ID")
 	timezone := p.text("timezone", "IANA time zone")
 	deputy := optional(p, "deputy", "deputy member ID", nonempty[domain.ID])
-	authPrefs := optional(p, "authorization-prefs", `authorization preferences as a JSON object, e.g. {"protected_merge":"auto_when_green"}`, jsonObject)
+	authPrefs := optional(p, "authorization-prefs", `authorization preferences as a JSON object`, jsonObject)
 	return p.build(args, func() error {
 		if _, err := time.LoadLocation(*timezone); err != nil {
 			return errors.New("--timezone must be an IANA time zone")

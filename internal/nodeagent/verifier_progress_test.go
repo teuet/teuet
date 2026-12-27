@@ -52,7 +52,7 @@ func TestLeaseTrackingStartsWithoutProgress(t *testing.T) {
 func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 	// Git's shell can emit a startup warning before it runs a silent command.
 	// Account for that output at the start of the simulated lease.
-	startup, err := plugin.RunShellCommand(t.Context(), "", nil, 0, ":")
+	startup, err := plugin.RunDetachedCommand(t.Context(), "", nil, nil, 0, "sh", "-c", ":")
 	if err != nil || startup.ExitCode != 0 {
 		t.Fatalf("start verifier shell: exit %d, %v\n%s", startup.ExitCode, err, startup.Stderr)
 	}

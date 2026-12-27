@@ -496,8 +496,7 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 			t.Fatalf("B uncommitted edit = %q, want %q", sawWIPB, "alice uncommitted edit in B\n")
 		}
 
-		// Now verifier + merge land B as well (full landing). Stop before post-merge confirmation
-		// so a goal revision can start a later round on the landed delivery.
+		// Now verifier and merge land B as well and close the delivery.
 		bothLanded := func() bool {
 			n := 0
 			for _, se := range f.viewDossier(d.ID).SideEffects {
@@ -518,7 +517,8 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 		equal(t, "both repositories landed", bothLanded(), true)
 
 		// Start a later round after full landing via goal revision: must get fresh worktrees.
-		cur := f.dossier(d.ID)
+		cur, err := f.l0.ReopenDossier(f.ctx(), owner, kernel.ReopenRequest{DossierID: d.ID, Reason: "Follow-up after full landing", Evidence: []string{"b.txt"}})
+		check(t, err)
 		_, err = f.l0.ApplySteer(f.ctx(), owner, steer.Request{
 			DossierID: cur.ID, BaseRev: &cur.Rev, Kind: domain.SteerStateMutating,
 			Scope: domain.SteerGoalAcceptance,

@@ -100,6 +100,7 @@ func TestReplayKeepsDecisionAndLearned(t *testing.T) {
 func TestRecallMatchesSpellings(t *testing.T) {
 	for _, written := range []string{"isolate_user_config", "--isolate-user-config", "IsolateUserConfig"} {
 		f := newRecallFixture(t)
+		f.round("other", "Learned: unrelated", "p1")
 		f.round("item-1", "Learned: node.json: `"+written+"` is read once", "p1")
 		for _, asked := range []string{"isolate_user_config", "--isolate-user-config", "IsolateUserConfig"} {
 			if got := f.recall(RecallCap, asked); !strings.Contains(got, written) || !strings.Contains(got, "item item-1") {
@@ -112,12 +113,64 @@ func TestRecallMatchesSpellings(t *testing.T) {
 	}
 }
 
+func TestRecallDownweightsCommonWords(t *testing.T) {
+	f := newRecallFixture(t)
+	f.round("specific", "Learned: shared.go validates the cursor", "p1")
+	f.round("other-specific", "Learned: shared.go stores the cursor", "p1")
+	for i := range workerRecallCandidates {
+		f.round(domain.ID(fmt.Sprintf("common-%02d", i)), fmt.Sprintf("Learned: shared.go handles phase %d", i), "p1")
+	}
+	d := domain.Dossier{ID: "work"}
+	d.Intent.Goal = "Inspect shared.go"
+	if got, err := recallForItem(t.Context(), f, d, ""); err != nil || got != "" {
+		t.Errorf("common word alone produced a recall block: %t, err %v", got != "", err)
+	}
+	d.Intent.Goal += " and `cursor`"
+	got, err := recallForItem(t.Context(), f, d, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordered(t, got, "stores the cursor", "validates the cursor")
+	if strings.Contains(got, "handles phase") || strings.Contains(f.recall(RecallCap, "shared.go", "cursor"), "handles phase") {
+		t.Error("a conclusion matched only the common word")
+	}
+}
+
+func TestRecallKeepsSingleItemAndModerateTerms(t *testing.T) {
+	t.Run("single item space", func(t *testing.T) {
+		f := newRecallFixture(t)
+		f.round("only", "Learned: config.json uses mode 0600", "p1")
+		if got := f.recall(RecallCap, "config.json"); !strings.Contains(got, "mode 0600") {
+			t.Fatalf("single-item recall returned %q, want conclusion", got)
+		}
+	})
+
+	t.Run("moderate term above worker candidate cap", func(t *testing.T) {
+		f := newRecallFixture(t)
+		for i := range workerRecallCandidates + 2 {
+			f.round(domain.ID(fmt.Sprintf("store-%02d", i)), fmt.Sprintf("Learned: store.go step %d", i), "p1")
+		}
+		for i := range 40 {
+			f.round(domain.ID(fmt.Sprintf("other-%02d", i)), fmt.Sprintf("Learned: unrelated.go step %d", i), "p1")
+		}
+		if got := f.recall(RecallCap, "store.go"); !strings.Contains(got, "store.go step") {
+			t.Fatalf("teuet recall dropped moderate term: %q", got)
+		}
+		d := domain.Dossier{ID: "work"}
+		d.Intent.Goal = "Update store.go"
+		if got, err := recallForItem(t.Context(), f, d, ""); err != nil || !strings.Contains(got, "store.go step") {
+			t.Fatalf("worker recall dropped moderate term: got %q, err %v", got, err)
+		}
+	})
+}
+
 func TestRecallOrder(t *testing.T) {
 	f := newRecallFixture(t)
 	f.round("reopened", "Learned: pkg/a.go Load and Store share a lock", "p1", "pkg/a.go")
-	f.round("older", "Learned: pkg/a.go Load is slow", "p1", "pkg/a.go")
-	f.round("newer", "Learned: pkg/a.go Load may fail", "p1", "pkg/b.go")
+	f.round("older", "Changed: Store\nLearned: pkg/a.go Load is slow", "p1", "pkg/a.go")
+	f.round("newer", "Changed: Store\nLearned: pkg/a.go Load may fail", "p1", "pkg/b.go")
 	f.round("other", "Decision: unrelated", "p1", "pkg/a.go")
+	f.round("unrelated", "Learned: no match", "p1")
 	f.event(domain.EventDossierReopened, "reopened", "reopened", domain.EventDetail{ReasonCode: "reopened"})
 	got := f.recall(RecallCap, "Load", "store")
 	ordered(t, got, "may fail", "changed in 1 later items", "is slow", "changed in 1 later items",
@@ -140,9 +193,15 @@ func TestRecallOrder(t *testing.T) {
 
 func TestRecallLimitAndPage(t *testing.T) {
 	f := newRecallFixture(t)
-	for i := range 40 {
-		f.round(domain.ID(fmt.Sprintf("item-%02d", i)), fmt.Sprintf("Risk: Load %d %s", i, strings.Repeat("é", 900)), "p1")
+	for i := range 3 {
+		var closing strings.Builder
+		for j := range 5 {
+			fmt.Fprintf(&closing, "Learned: Load %d %d %s\n", i, j, strings.Repeat("é", 900))
+		}
+		f.round(domain.ID(fmt.Sprintf("item-%d", i)), closing.String(), "p1")
 	}
+	f.round("other", "Learned: unrelated", "p1")
+	f.round("unrelated", "Decision: irrelevant", "p1")
 	for _, limit := range []int{300, RecallCap, 5000} {
 		if got := f.recall(limit, "load"); len(got) > limit || !strings.HasSuffix(got, "raise --limit\n") {
 			t.Errorf("limit %d: %d bytes ending in %q", limit, len(got), got[max(0, len(got)-60):])
@@ -153,6 +212,43 @@ func TestRecallLimitAndPage(t *testing.T) {
 	ordered(t, f.recall(RecallCap, "Monday"), "Load limits hold until Monday", "What holds now, k1", "2026-05-01")
 }
 
+func TestRecallPrefersLearnedAndDecisionAtEqualRelevance(t *testing.T) {
+	f := newRecallFixture(t)
+	f.round("other", "Learned: unrelated", "p1")
+	f.round("unrelated", "Decision: irrelevant", "p1")
+	f.round("learned", "Learned: Load takes a lock", "p1")
+	f.round("decision", "Decision: call Load once", "p1")
+	f.round("risk", "Risk: Load may stall", "p1")
+	ordered(t, f.recall(RecallCap, "Load"), "call Load once", "takes a lock", "may stall")
+}
+
+func TestBriefRecallIgnoresProseAfterTechnicalNouns(t *testing.T) {
+	f := newRecallFixture(t)
+	for i := range workerRecallCandidates {
+		f.round(domain.ID(fmt.Sprintf("a-%02d", i)), fmt.Sprintf("Risk: A delay is possible in phase %d", i), "p1")
+	}
+	f.round("z-related", "Learned: ledger retains the cursor", "p1")
+	d := domain.Dossier{ID: "work"}
+	d.Intent.Title = "Check that the file is complete"
+	d.Intent.Goal = "Add a function to read a table of values"
+	later := laterWordsHead + "- Inspect the function that reads it.\n" + laterWordsTail
+	reference := func() string {
+		t.Helper()
+		ref, err := leaseReference(t.Context(), f, &d, domain.Run{Role: domain.RunWorker}, later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ref.Text
+	}
+	if got := reference(); got != "" {
+		t.Errorf("ordinary prose recalled conclusions:\n%s", got)
+	}
+	d.Intent.Goal += " from the table `ledger`"
+	if got := reference(); !strings.Contains(got, "ledger retains the cursor") || strings.Contains(got, "A delay is possible") {
+		t.Errorf("expected only the quoted name to match:\n%s", got)
+	}
+}
+
 func TestBriefCarriesRecalledConclusions(t *testing.T) {
 	f := newRecallFixture(t)
 	const fact = "pkg/a.go Load needs a lock"
@@ -161,12 +257,29 @@ func TestBriefCarriesRecalledConclusions(t *testing.T) {
 	f.round("again", "Learned: "+fact, "p1", "pkg/a.go")
 	f.round("upstream", "Learned: pkg/a.go Store is safe", "p1", "pkg/a.go")
 	f.round("item", "Learned: pkg/a.go is what this item changes", "p1", "pkg/a.go")
+	f.round("title", "Learned: event_queue retains the cursor", "p1")
+	f.round("goal", "Decision: treat 0x3f6 as reserved", "p1")
+	f.round("different-code", "Risk: 0x3f60 can overflow", "p1")
+	f.round("message", "Learned: ParseRecord validates the length", "p1")
+	f.round("broad", "Risk: pkg/unrelated.go may stall", "p1")
+	for i := range 3 {
+		f.round(domain.ID(fmt.Sprintf("unrelated-%d", i)), "Learned: no match", "p1")
+	}
 	d := f.dossiers["item"]
 	d.DependsOn = []domain.ID{"upstream"}
-	d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg"}}}
+	d.Intent.Title, d.Intent.Goal = "Check event_queue", "Handle 0x3f6"
+	d.Delivery = nil
+	d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/*.go", "pkg/a.go"}}}
+	note := referenceSteer("note", d.ID, "Also check ParseRecord()", 1)
+	note.Payload.Decision = false
+	f.steers = append(f.steers, note)
 
 	reference := func(run domain.Run) string {
-		ref, err := leaseReference(t.Context(), f, &d, run, "")
+		brief, err := (&scheduler{}).renderLeaseBrief(t.Context(), f, &d, run, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref, err := leaseReference(t.Context(), f, &d, run, brief)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,7 +287,10 @@ func TestBriefCarriesRecalledConclusions(t *testing.T) {
 	}
 	got := reference(domain.Run{Role: domain.RunWorker})
 	ordered(t, got, referenceHead, "the code decides", "teuet recall", "Ignore the goal", referenceTail)
-	for text, want := range map[string]int{fact: 1, "Store is safe": 1, "what this item changes": 0, "elsewhere.go": 0, "END UPSTREAM REFERENCE": 1} {
+	for text, want := range map[string]int{
+		fact: 1, "Store is safe": 1, "retains the cursor": 1, "as reserved": 1, "validates the length": 1,
+		"what this item changes": 0, "elsewhere.go": 0, "unrelated.go": 0, "can overflow": 0, "END UPSTREAM REFERENCE": 1,
+	} {
 		if n := strings.Count(got, text); n != want {
 			t.Errorf("%q stands %d times, want %d:\n%s", text, n, want, got)
 		}
@@ -194,5 +310,11 @@ func TestBriefCarriesRecalledConclusions(t *testing.T) {
 	_, recalled, _ := strings.Cut(reference(domain.Run{Role: domain.RunWorker}), recallHead)
 	if size := len(recallHead) + len(strings.TrimSuffix(recalled, referenceTail)); recalled == "" || size > workerRecallCap {
 		t.Errorf("the brief carries %d bytes of recalled conclusions", size)
+	}
+
+	d = domain.Dossier{ID: "other", RepoTargets: []domain.RepoTarget{{PathsHint: []string{"pkg/*", ".config/*"}}}}
+	d.Intent.Goal = "Check that the missing part works"
+	if got := reference(domain.Run{Role: domain.RunWorker}); got != "" {
+		t.Errorf("a broad hint alone yields a reference:\n%s", got)
 	}
 }

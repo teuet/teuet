@@ -86,6 +86,8 @@ type Reader interface {
 	KeyResult(context.Context, domain.ID) (domain.KeyResult, error)
 	Dossier(context.Context, domain.ID) (domain.Dossier, error)
 	Dossiers(context.Context) ([]domain.Dossier, error)
+	// RecallContext returns capped total and per-term item counts, plus the known page content.
+	RecallContext(context.Context, []string, int) (int, map[string]int, string, error)
 	// Positive limits bound the index postings examined per term and the total candidate dossiers.
 	RecallDossiers(context.Context, []string, int) ([]domain.Dossier, error)
 	RecallChanges(context.Context, time.Time, domain.ID, []string, int) ([]domain.AuditRow, error)

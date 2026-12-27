@@ -44,10 +44,6 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 	if err != nil {
 		return DetectorResult{}, fmt.Errorf("audit: read asks: %w", err)
 	}
-	krs, err := tx.KeyResults(ctx)
-	if err != nil {
-		return DetectorResult{}, fmt.Errorf("audit: read key results: %w", err)
-	}
 	nodes, err := tx.Nodes(ctx)
 	if err != nil {
 		return DetectorResult{}, fmt.Errorf("audit: read nodes: %w", err)
@@ -63,10 +59,6 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 	dossierByID := make(map[domain.ID]domain.Dossier, len(dossiers))
 	for _, d := range dossiers {
 		dossierByID[d.ID] = d
-	}
-	krByID := make(map[domain.ID]domain.KeyResult, len(krs))
-	for _, kr := range krs {
-		krByID[kr.ID] = kr
 	}
 	nodeByID := make(map[domain.ID]domain.Node, len(nodes))
 	for _, n := range nodes {
@@ -360,19 +352,6 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 	stalledByRole := make(map[string][]domain.ID)
 	stalledCount := make(map[string]int)
 	workerHolds := map[string]bool{}
-	var heldChecks dispatch.HeldChecks
-	roundStalls := func(r domain.Run) bool {
-		return (r.Role == domain.RunMerge || r.Role == domain.RunVerifier) && r.Kind == domain.KindItem && r.DossierID != nil &&
-			r.LeaseEpoch == 0 && r.EndedAt == nil && at.Sub(r.QueuedAt) >= DispatchStallAfter
-	}
-	var mergeWaits map[domain.ID]bool
-	if slices.ContainsFunc(runs, roundStalls) {
-		queued := slices.DeleteFunc(slices.Clone(runs), func(r domain.Run) bool { return !roundStalls(r) })
-		mergeWaits, err = dispatch.MergeRoundWaits(ctx, tx, queued, dossierByID, at)
-		if err != nil {
-			return DetectorResult{}, err
-		}
-	}
 	for _, r := range runs {
 		if r.LeaseEpoch == 0 && r.EndedAt == nil && r.Kind != domain.KindSample && at.Sub(r.QueuedAt) >= DispatchStallAfter {
 			var detail *domain.WaitDetail
@@ -392,25 +371,6 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			capacityHold := r.Role == domain.RunWorker && dispatch.WorkerCapacityHold(detail)
 			if providerWait[r.ID] && !capacityHold {
 				continue // idle is not stalled: the run waits on provider capacity
-			}
-			if r.Role == domain.RunVerifier && r.Kind == domain.KindItem && r.DossierID != nil {
-				if heldChecks == nil {
-					heldChecks, err = dispatch.ActiveHeldChecks(ctx, tx, runs, at)
-					if err != nil {
-						return DetectorResult{}, err
-					}
-				}
-				d := dossierByID[*r.DossierID]
-				waiting, err := heldChecks.StackWait(ctx, tx, r, d, krByID[d.KRID])
-				if err != nil {
-					return DetectorResult{}, err
-				}
-				if waiting {
-					continue
-				}
-			}
-			if mergeWaits[r.ID] {
-				continue
 			}
 			// A run that was never leased has no runtime yet; its role says what is stuck.
 			role := string(r.Role)

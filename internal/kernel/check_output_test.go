@@ -11,8 +11,30 @@ import (
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/store"
 )
+
+func TestScopedRetryReportsWaveringTest(t *testing.T) {
+	ff, d, commit := preMergeFixture(t)
+	cfg := &ff.svc.(*service).cfg
+	objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
+	cfg.CAS = objects
+	var notices []string
+	cfg.Notifier = func(_ context.Context, _ domain.InboxTier, message string) (bool, string, error) {
+		notices = append(notices, message)
+		return true, "", nil
+	}
+	evidence := casArtifact(t, objects, domain.ArtifactAcceptanceReceipt,
+		`{"result":"pass","exit_code":1,"stdout":"--- FAIL: TestAlice (0.00s)\nFAIL\nFAIL\texample.invalid/sample\t0.1s\n","scoped":{"rerun":{"exit_code":0}}}`)
+	req := preMergeProbeReceipt(ff.leasePreMergeVerifier(), commit, evidence, domain.VerificationPass)
+	req.Probes[0].CheckID = domain.ScopedCheckID
+	for range 2 {
+		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
+	}
+	want := fmt.Sprintf("item %s: wavering checks passed on retry: scoped-go-test (TestAlice)", d.ID)
+	if len(notices) != 1 || notices[0] != want {
+		t.Fatalf("notices = %q, want one %q", notices, want)
+	}
+}
 
 // thirtyPassed is the output of a suite in which thirty packages pass and one in their middle fails.
 func thirtyPassed(failure string) string {
@@ -303,59 +325,6 @@ func TestOutputEnd(t *testing.T) {
 			t.Errorf("TestAlice appeared %d times, want 1:\n%s", n, got)
 		}
 	})
-}
-
-func TestCombinedFailureReworkBriefNamesFailedTestsFirst(t *testing.T) {
-	ff := newFleetFixture(t)
-	ctx := t.Context()
-	objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
-	ff.svc.(*service).cfg.CAS = objects
-
-	var out strings.Builder
-	for i := range 20 {
-		fmt.Fprintf(&out, "--- FAIL: TestCase%02d (0.01s)\n    a_test.go:%d: %s\n", i, i+1, strings.Repeat("detail ", 30))
-	}
-	out.WriteString(strings.Repeat("trailing log line\n", 200))
-	out.WriteString("FAIL\texample.invalid/pkg\t1.2s\n")
-	rawEvidence := unwrap(json.Marshal(map[string]any{"exit_code": 1, "stdout": out.String()}))(t)
-	artifact := casArtifact(t, objects, domain.ArtifactAcceptanceReceipt, string(rawEvidence))
-
-	var brief string
-	plain := *ff.dispatch
-	ff.dispatch.enqueueFn = func(ctx context.Context, tx store.Tx, req dispatch.EnqueueRequest) (dispatch.EnqueueResult, error) {
-		if req.Role == domain.RunWorker && req.Provenance == domain.RunFromRework {
-			brief = req.BriefOverride
-		}
-		return plain.Enqueue(ctx, tx, req)
-	}
-	d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.repoDraft()))(t)
-	d.State, d.WaitingOn = domain.DossierDelivered, domain.WaitL2
-	put(&ff.db.tx.dossiers, d.ID, d)
-	nonce := string(ff.ids.NewID())
-	run := domain.Run{ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge", NodeID: ff.node.ID,
-		LeaseEpoch: 1, LeaseNonceHash: dispatch.LeaseNonceHash(nonce), RouterStateVer: dispatch.RouterStateVer,
-		PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, QueuedAt: ff.clock.at}
-	put(&ff.db.tx.runs, run.ID, run)
-	op := domain.Hash(strings.Repeat("b", 64))
-	put(&ff.db.tx.sideEffects, op, domain.SideEffect{OpID: op, DossierID: d.ID, RunID: run.ID, LeaseEpoch: 1,
-		IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: "refs/heads/main", State: domain.SideEffectRequested,
-		RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at, LeaseNonceHash: run.LeaseNonceHash, NodeID: ff.node.ID})
-	tip := strings.Repeat("c", 40)
-	reason := "combined_failure tip=" + tip + " scoped-go-test: exit code 1 after 2s (" + artifact.CASRef + ")"
-	req := RecordSideEffectRequest{OpID: op, RunID: run.ID, LeaseEpoch: 1, LeaseNonce: nonce,
-		State: domain.SideEffectFenceRejected, ResultRef: tip, Reason: reason, CheckArtifacts: []domain.Artifact{artifact}}
-	for range 2 {
-		unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, req))(t)
-	}
-	for i := range 20 {
-		name := fmt.Sprintf("--- FAIL: TestCase%02d", i)
-		if !strings.Contains(brief, name) {
-			t.Errorf("rework brief missing %q:\n%s", name, brief)
-		}
-	}
-	if !strings.Contains(brief, "FAIL\texample.invalid/pkg\t1.2s") {
-		t.Errorf("rework brief missing tail:\n%s", brief)
-	}
 }
 
 func TestCheckOutputReworkRegressions(t *testing.T) {

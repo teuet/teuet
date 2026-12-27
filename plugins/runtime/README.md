@@ -102,8 +102,7 @@ claude -p --resume <session-id> --effort <effort> --permission-mode bypassPermis
 
 Claude reads the prompt on stdin. The adapter assigns the start UUID. Resume uses
 the model from the session. Runs execute inside a node-managed worktree, so the
-adapter uses `bypassPermissions` rather than `acceptEdits`: edits alone are not
-enough, and a worker that cannot run `git commit` through Bash can never deliver.
+adapter uses `bypassPermissions`.
 
 ### Grok CLI
 

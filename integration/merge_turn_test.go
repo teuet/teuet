@@ -5,226 +5,139 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
-	"github.com/teuet/teuet/internal/merge"
-	"github.com/teuet/teuet/internal/nodeagent"
-	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/store"
 )
 
-// TestDisjointMergesLandInTurn exercises the real node merge path on a Go module where five
-// ready deliveries touch different files in the same package and a sixth conflicts with main.
-// A preliminary merge owns the repository while it evaluates its replay. The five
-// replays share one Go check, and the conflicting delivery goes back to its worker.
-func TestDisjointMergesLandInTurn(t *testing.T) {
+func TestCheckedDeliveriesRebaseInPlace(t *testing.T) {
 	t.Parallel()
-	f := newFleet(t)
-	f.setCap(1000)
-	cas := t.TempDir()
-	marker := filepath.Join(t.TempDir(), "combined-runs")
-
-	g := newGitRepo(t)
-	writeRepoFile := func(rel, content string) {
-		t.Helper()
-		full := filepath.Join(g.root, rel)
-		check(t, os.MkdirAll(filepath.Dir(full), 0o755))
-		check(t, os.WriteFile(full, []byte(content), 0o644))
+	x := newSharedGitFixture(t, true)
+	writer := filepath.Join(t.TempDir(), "writer")
+	gitIn(t, x.alice, "clone", "--branch", "main", x.bare, writer)
+	push := func(file, content string) {
+		writeTestFile(t, filepath.Join(writer, file), content)
+		gitIn(t, writer, "add", file)
+		gitIn(t, writer, "-c", "user.name=alice", "-c", "user.email=alice@example.invalid", "commit", "-m", "advance branch")
+		gitIn(t, writer, "push", "origin", "main")
 	}
-	writeRepoFile("go.mod", "module example.invalid/turn\n\ngo 1.21\n")
-	writeRepoFile("pkg/shared.go", "package pkg\n\nconst Base = \"v0\"\n")
-	writeRepoFile("pkg/shared_test.go", fmt.Sprintf(`package pkg
-
-import (
-	"os"
-	"testing"
-)
-
-func init() {
-	f, _ := os.OpenFile(%q, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	_, _ = f.WriteString("run\n")
-	_ = f.Close()
-}
-
-func TestShared(t *testing.T) {
-	if Base == "" {
-		t.Fatal("empty base")
+	push("function.go", "package example\n\nfunc Old() int { return 1 }\n")
+	gitIn(t, x.alice, "fetch", "origin", "main")
+	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
+	type change struct {
+		file, body, check string
 	}
-}
-`, marker))
-	g.run("add", ".")
-	g.run("commit", "-m", "initial module")
-	base := g.run("rev-parse", "HEAD")
-
-	// Cut five disjoint deliveries and a sixth conflicting delivery all from base.
-	type deliverySpec struct {
-		name string
-		file string
-		body string
-		oid  string
-		item domain.Dossier
+	var changes []change
+	for i := range 5 {
+		changes = append(changes, change{file: fmt.Sprintf("item-%d.txt", i), body: "delivered\n"})
 	}
-	specs := []deliverySpec{
-		{name: "alice-1", file: "pkg/alice_1.go", body: "package pkg\n\nconst Alice1 = 1\n"},
-		{name: "alice-2", file: "pkg/alice_2.go", body: "package pkg\n\nconst Alice2 = 2\n"},
-		{name: "alice-3", file: "pkg/alice_3.go", body: "package pkg\n\nconst Alice3 = 3\n"},
-		{name: "bob-1", file: "pkg/bob_1.go", body: "package pkg\n\nconst Bob1 = 1\n"},
-		{name: "bob-2", file: "pkg/bob_2.go", body: "package pkg\n\nconst Bob2 = 2\n"},
-		{name: "bob-conflict", file: "pkg/shared.go", body: "package pkg\n\nconst Base = \"conflict\"\n"},
-	}
-	for i := range specs {
-		branch := "fleet/" + specs[i].name
-		g.run("checkout", "-b", branch, base)
-		writeRepoFile(specs[i].file, specs[i].body)
-		g.run("add", ".")
-		g.run("commit", "-m", "add "+specs[i].name)
-		specs[i].oid = g.run("rev-parse", "HEAD")
-	}
-	// Advance main on pkg/shared.go so every delivery must replay onto main, runs the combined
-	// test on pkg, and the sixth conflicts on pkg/shared.go.
-	g.run("checkout", "main")
-	writeRepoFile("pkg/shared.go", "package pkg\n\nconst Base = \"v1\"\n")
-	g.run("add", ".")
-	g.run("commit", "-m", "advance main on shared")
-
-	repo := f.registerRepo(g)
-	node := f.registerNode("node-alice", []domain.ID{repo.ID})
-	peer := f.registerNode("node-bob", []domain.ID{repo.ID})
-	for _, id := range []domain.ID{node.ID, peer.ID} {
-		f.reportProbe(id, "pool-"+string(id), 8, true, "", nil)
-		f.heartbeat(id, nil)
-	}
-
-	pullOnly := func(role domain.RunRole) domain.Run {
-		t.Helper()
-		res, err := f.l0.PullLease(f.ctx(), nodePrincipal(node.ID), kernel.PullLeaseRequest{
-			NodeID: node.ID,
-		})
-		check(t, err)
-		if !res.Leased || res.Run == nil || res.Run.Role != role {
-			t.Fatalf("expected %s lease, got %+v", role, res.Run)
+	changes = append(changes,
+		change{"shared.txt", "first change\n", ""},
+		change{"shared.txt", "second change\n", ""},
+		change{"function.go", "package example\n\nfunc New() int { return 1 }\n", "grep -q 'func New' function.go"},
+		change{"caller.go", "package example\n\nvar value = Old()\n", "grep -q 'func Old' function.go"},
+	)
+	var items []domain.Dossier
+	marker := filepath.Join(t.TempDir(), "checks")
+	for i, c := range changes {
+		command := fmt.Sprintf("printf 'check-%d\\n' >> %q", i, marker)
+		if c.check != "" {
+			command += " && " + c.check
 		}
-		f.nonces[res.Run.ID] = res.LeaseNonce
-		return *res.Run
+		d, _ := x.deliverItemWithCheck(fmt.Sprintf("Deliver change %d", i), x.nodeA, x.alice, base, c.file, c.body, command, func() {})
+		items = append(items, d)
 	}
 
-	// Bring all six items to delivered, reviewed, verified, authorized, with queued merge runs.
-	for i := range specs {
-		d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{
-			KRID: f.kr(), Owner: owner.ID,
-			Intent: domain.IntentDraft{
-				Goal:       "Land " + specs[i].name,
-				Acceptance: []domain.Check{{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Spec: domain.ScopedCheckSpec, Required: true}},
+	for _, i := range []int{0, 1, 2, 3, 4, 5, 7, 8, 6} {
+		item := items[i]
+		x.firstForMerge(item.ID)
+		client := &movingTargetClient{
+			kernelClient: kernelClient{f: x.f, node: nodePrincipal(x.nodeA.ID)},
+			move: func(attempt int) {
+				gitIn(t, writer, "pull", "--ff-only", "origin", "main")
+				push(fmt.Sprintf("move-%d-%d.txt", i, attempt), "advance\n")
 			},
-			RepoTargets: []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{specs[i].file}}},
-		})
-		check(t, err)
-		specs[i].item = d
-		_, err = f.l0.SetFirst(f.ctx(), owner, d.ID, domain.Setting{})
-		check(t, err)
-		f.advance(time.Second)
-
-		f.sweep()
-		worker := pullOnly(domain.RunWorker)
-		art, err := plugin.PutCommit(cas, specs[i].oid)
-		check(t, err)
-		f.receipt(node.ID, worker, kernel.RunReceipt{
-			Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{art},
-			DeliverySHA256: &art.SHA256, ChangedPaths: []string{specs[i].file},
-		})
-		reviewer := pullOnly(domain.RunReviewer)
-		f.approveReview(node.ID, reviewer, art.SHA256, nil)
-		verifier := f.pullVerifier(node.ID, d, art.SHA256)
-		evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "required checks pass "+string(d.ID))
-		f.succeed(node.ID, verifier, []domain.Artifact{evidence}, nil, []kernel.ProbeEvidence{{
-			DeliverySHA256: art.SHA256, CheckID: domain.ScopedCheckID, EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,
-		}}, 0)
-		op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
-		ask, err := f.l0.OpenAsk(f.ctx(), owner, kernel.AskRequest{
-			Kind: domain.AskAuthorization, DossierIDs: []domain.ID{d.ID},
-			RootCauseKey: "side_effect_authorization:" + string(op),
-			Question:     "Approve merge for " + specs[i].name, Options: []string{"approve", "deny"},
-		})
-		check(t, err)
-		_, err = f.l0.AnswerAsk(f.ctx(), owner, kernel.AskAnswer{AskID: ask.ID, Option: "approve"})
-		check(t, err)
-	}
-	f.sweep()
-
-	// Wrap the node's kernel client so that while a merge is actively leased (at CheckSideEffect),
-	// a peer node attempting to pull another merge on the same repository is refused.
-	baseClient := kernelClient{f: f, node: nodePrincipal(node.ID)}
-	var blockedChecks int
-	client := &turnCheckingClient{
-		kernelClient: baseClient,
-		onCheckSideEffect: func(ctx context.Context) {
-			// Make the peer the only candidate for new leases while the first
-			// node's merge claim is active. Zero capacity leaves only merges eligible.
-			res, err := f.l0.PullLease(ctx, nodePrincipal(peer.ID), kernel.PullLeaseRequest{
-				NodeID:   peer.ID,
-				Capacity: &domain.NodeCapacity{},
-			})
-			check(t, err)
-			if res.Leased {
-				t.Fatalf("peer node leased merge %s while another merge was active on %s", res.Run.ID, repo.ID)
-			}
-			blockedChecks++
-		},
-	}
-	runner := merge.NewRunner(nodeagent.NewLocalGit(client), nodeagent.NewFence(client))
-	agent := nodeagent.New(nodeagent.Config{
-		NodeID:    node.ID,
-		CASRoot:   cas,
-		RepoRoots: map[domain.ID]string{repo.ID: g.root},
-		// Every merge outlasts this, as one on a slow machine outlasts the default interval.
-		HeartbeatInterval: time.Millisecond,
-	}, client, nil, nodeagent.NewGitWorktreeManager(t.TempDir()), runner, plugin.NewCommandVerifier(cas), f.clock)
-
-	// Keep the successful deliveries ahead of the conflict's rework worker.
-	for _, spec := range specs[:5] {
-		_, err := f.l0.SetFirst(f.ctx(), owner, spec.item.ID, domain.Setting{})
-		check(t, err)
-	}
-	// Classify each queued delivery, then check and publish the ready stack.
-	for i := range len(specs) + 1 {
-		worked, err := agent.RunOnce(f.ctx())
-		check(t, err)
-		if !worked {
-			t.Fatalf("merge step %d did not lease a run", i+1)
 		}
-	}
-	if blockedChecks == 0 {
-		t.Fatal("expected CheckSideEffect to verify peer merges were blocked while a merge was active")
-	}
-
-	// Verify all five disjoint deliveries landed on main, each tested once, and none ended as a stale base.
-	for _, spec := range specs[:5] {
-		full := filepath.Join(g.root, spec.file)
-		if _, err := os.Stat(full); err != nil {
-			t.Fatalf("expected %s to land on main: %v", spec.file, err)
+		x.runMergeOn(x.nodeA, x.alice, client)
+		if i == 6 {
+			equal(t, "conflicting delivery state", x.f.dossier(item.ID).State, domain.DossierRunning)
+			continue
 		}
+		equal(t, "publish attempts", client.attempts, 6)
+		equal(t, "landed delivery state", x.f.dossier(item.ID).State, domain.DossierConfirmed)
 	}
-	raw, err := os.ReadFile(marker)
+	lines, err := os.ReadFile(marker)
 	check(t, err)
-	if got := strings.Count(string(raw), "run\n"); got != 1 {
-		t.Fatalf("combined go test runs = %d, want one for the stack", got)
+	var want []string
+	for i := range items {
+		want = append(want, fmt.Sprintf("check-%d", i))
 	}
-	for _, ev := range f.audit() {
-		if ev.Kind == domain.EventSideEffectFenceRejected && ev.Detail.ReasonCode == merge.ReasonStaleBase {
-			t.Fatalf("unexpected stale_base rejection: %+v", ev)
+	equal(t, "each command runs on its own delivery once", strings.Join(strings.Fields(string(lines)), " "), strings.Join(want, " "))
+	equal(t, "first edit survives", gitIn(t, x.bare, "show", "main:shared.txt"), "first change")
+	equal(t, "rename lands", gitIn(t, x.bare, "show", "main:function.go"), strings.TrimSpace(changes[7].body))
+	equal(t, "old caller also lands", gitIn(t, x.bare, "show", "main:caller.go"), strings.TrimSpace(changes[8].body))
+	x.f.view(func(r store.Reader) error {
+		for i, item := range items {
+			d, err := r.Dossier(t.Context(), item.ID)
+			if err != nil {
+				return err
+			}
+			wantState := domain.DossierConfirmed
+			if i == 6 {
+				wantState = domain.DossierRunning
+			}
+			equal(t, fmt.Sprintf("delivery %d final state", i), d.State, wantState)
+			runs, err := r.Runs(t.Context(), &item.ID)
+			if err != nil {
+				return err
+			}
+			for _, role := range []domain.RunRole{domain.RunVerifier, domain.RunReviewer, domain.RunMerge} {
+				count := 0
+				for _, run := range runs {
+					if run.Role == role {
+						count++
+					}
+				}
+				equal(t, fmt.Sprintf("delivery %d %s runs", i, role), count, 1)
+			}
+		}
+		return nil
+	})
+	if !slices.ContainsFunc(x.f.audit(), func(row domain.AuditRow) bool {
+		return row.DossierID != nil && *row.DossierID == items[6].ID && row.Detail.ReasonCode == "merge_conflict" &&
+			slices.ContainsFunc(row.Detail.Changes, func(change domain.FieldChange) bool {
+				return strings.Contains(string(change.After), "shared.txt")
+			})
+	}) {
+		t.Fatal("missing conflicting file in rework evidence")
+	}
+}
+
+func (x *sharedGitFixture) firstForMerge(id domain.ID) {
+	x.t.Helper()
+	_, err := x.f.l0.SetFirst(x.f.ctx(), owner, id, domain.Setting{})
+	check(x.t, err)
+}
+
+type movingTargetClient struct {
+	kernelClient
+	move     func(int)
+	attempts int
+}
+
+func (c *movingTargetClient) CheckSideEffect(ctx context.Context, req kernel.CheckSideEffectRequest) (kernel.CheckSideEffectResult, error) {
+	result, err := c.kernelClient.CheckSideEffect(ctx, req)
+	if err == nil && result.Allowed && req.Publish != nil && c.move != nil {
+		c.attempts++
+		if c.attempts <= 5 {
+			c.move(c.attempts)
 		}
 	}
-
-	// Verify the sixth (conflicting) delivery went back to its worker for rework.
-	conflictItem := f.dossier(specs[5].item.ID)
-	equal(t, "conflicting item returned to running", conflictItem.State, domain.DossierRunning)
-	rework, _ := f.pullRole(node.ID, domain.RunWorker)
-	if rework.DossierID == nil || *rework.DossierID != conflictItem.ID {
-		t.Fatalf("rework worker run = %+v, want conflicting item %s", rework, conflictItem.ID)
-	}
+	return result, err
 }
 
 type turnCheckingClient struct {
@@ -233,7 +146,7 @@ type turnCheckingClient struct {
 }
 
 func (c *turnCheckingClient) CheckSideEffect(ctx context.Context, req kernel.CheckSideEffectRequest) (kernel.CheckSideEffectResult, error) {
-	if c.onCheckSideEffect != nil && (req.Publish == nil || req.Publish.Batch == nil) {
+	if c.onCheckSideEffect != nil {
 		c.onCheckSideEffect(ctx)
 	}
 	return c.kernelClient.CheckSideEffect(ctx, req)

@@ -90,19 +90,14 @@ func TestResolveMergeAfterLeaseLoss(t *testing.T) {
 		check(t, ff.svc.Sweep(ctx))
 		assertOnlyOriginalMerge(t, ff, d.ID, req.RunID)
 	})
-	t.Run("landed merge is checked", func(t *testing.T) {
+	t.Run("landed merge keeps its delivery check", func(t *testing.T) {
 		ff, d, req, ask := loseMergeLease(t, true)
 		ctx := t.Context()
 		unwrap(ff.svc.ResolveSideEffect(ctx, owner, ResolveSideEffectRequest{
 			OpID: req.OpID, State: domain.SideEffectCommitted,
 		}))(t)
 		equal(t, "Ask withdrawn", unwrap(ff.svc.Ask(ctx, ask.ID))(t).State, domain.AskWithdrawn)
-		verifier := pullReviewFixtureRole(t, ff, domain.RunVerifier)
-		if !strings.Contains(verifier.Brief, recoveredMergeOID) {
-			t.Fatalf("verifier brief does not name the landed commit: %s", verifier.Brief)
-		}
-		completeReviewProbe(t, ff, *verifier.Run, ff.dossier(d.ID).Delivery.ArtifactSHA256)
-		equal(t, "confirmed after checking", ff.dossier(d.ID).State, domain.DossierConfirmed)
+		equal(t, "confirmed using delivery evidence", ff.dossier(d.ID).State, domain.DossierConfirmed)
 		check(t, ff.svc.Sweep(ctx))
 		assertOnlyOriginalMerge(t, ff, d.ID, req.RunID)
 	})

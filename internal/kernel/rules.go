@@ -139,7 +139,7 @@ func (c command) workerStopped(d domain.Dossier, run domain.Run, commit domain.H
 		}
 		d, err := c.deliver(d, commit, "run_receipt", nil, run.ID)
 		if err == nil {
-			d, err = c.reconcileDelivery(d, nil)
+			d, err = c.settle(d, "", nil, false)
 		}
 		return d, ruleChecks, err
 	})
@@ -174,7 +174,7 @@ func (c command) continueStopped(d domain.Dossier, stopped domain.Run, here bool
 	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: domain.RunFromScheduled, Pools: pools}
 	if !design.AwaitingDesign() {
 		// A design-only run starts again with the full design brief (SPEC §8.7).
-		req.BriefOverride = ev.detail + "\nContinue where that run stopped and commit the result."
+		req.BriefOverride = ev.detail + "\nContinue where that run stopped."
 	}
 	if _, err := c.enqueueRun(&d, req); err != nil {
 		return d, err

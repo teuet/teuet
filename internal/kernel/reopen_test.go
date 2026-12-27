@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -36,13 +35,7 @@ func approveReceipt(run domain.Run, commit domain.Artifact) RunReceipt {
 
 func confirmPostMergeItem(t *testing.T) (*fleetFixture, domain.Dossier, domain.Artifact) {
 	t.Helper()
-	ff, d, commit := postMergeFixture(t)
-	ctx := t.Context()
-	oid := strings.Repeat("a", 40)
-	v := ff.leasePublishedVerifier(oid)
-	ev := artifact(domain.ArtifactLog, "post-merge-pass-1")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(v, commit, ev, domain.VerificationPass)))(t)
-	d = ff.dossier(d.ID)
+	ff, d, commit := postMergeFixtureChecks(t, "probe-1")
 	equal(t, "initial item confirmed", d.State, domain.DossierConfirmed)
 	return ff, d, commit
 }
@@ -180,10 +173,6 @@ func TestReopenFullRoundBothLandingsAndCounts(t *testing.T) {
 		RunID: mergeLease.Run.ID, LeaseEpoch: mergeLease.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 	}))(t)
 
-	// Post-merge check passes -> item confirms again.
-	v2 := ff.leasePublishedVerifier(oid2)
-	ev2 := artifact(domain.ArtifactLog, "post-merge-pass-2")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(v2, repairCommit, ev2, domain.VerificationPass)))(t)
 	equal(t, "re-confirmed", ff.dossier(d.ID).State, domain.DossierConfirmed)
 
 	// Counts rise again and reopened count stays 1; both landings and all rounds remain readable.
@@ -400,33 +389,6 @@ func TestReopenRecheckTriggersAndCloseAsRightMarksWronglyJudged(t *testing.T) {
 	equal(t, "wrongly_judged excluded from wrong", eff.AuditHealth.WrongShare.Wrong, 0)
 }
 
-// TestPostMergeFailureOnConfirmedItemReopensSameItem covers a required check that fails twice
-// after confirmation: L0 reopens the same item and creates no new follow-up item.
-func TestPostMergeFailureOnConfirmedItemReopensSameItem(t *testing.T) {
-	ff, d, commit := confirmPostMergeItem(t)
-	ctx := t.Context()
-	oid := strings.Repeat("a", 40)
-	objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
-	ff.svc.(*service).cfg.CAS = objects
-
-	// Queue a post-merge verifier check on the confirmed item and fail it twice.
-	runCmd(t, ff, func(c command) error { return c.scheduleProbeRetry(d) })
-	v1 := ff.leasePublishedVerifier(oid)
-	ev1 := postMergeFailureEvidence(t, objects, oid, "first failure")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(v1, commit, ev1, domain.VerificationFail)))(t)
-	equal(t, "first failure stays confirmed while retrying", ff.dossier(d.ID).State, domain.DossierConfirmed)
-
-	v2 := ff.leasePublishedVerifier(oid)
-	ev2 := postMergeFailureEvidence(t, objects, oid, "second failure")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(v2, commit, ev2, domain.VerificationFail)))(t)
-
-	after := ff.dossier(d.ID)
-	equal(t, "second failure reopens same item", after.State, domain.DossierRunning)
-	equal(t, "intent rev bumped", after.Intent.Rev, domain.Revision(2))
-	equal(t, "no new follow-up item created", len(ff.db.tx.dossiers), 1)
-	checkPostMergeWorkerBrief(t, ff, oid)
-}
-
 // TestReopenSeveralRepositories covers reopening an item with several repositories: Landed clears
 // on the new intent revision so both repositories can deliver and merge again.
 func TestReopenSeveralRepositories(t *testing.T) {
@@ -529,30 +491,8 @@ func TestBreakerSparesTheRepairOfItsOwnDefect(t *testing.T) {
 	draft.RepoTargets, draft.Intent.Acceptance = targets, nil
 	other := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))
-	held := land("other work")
-	equal(t, "another item with the same path is held", held.Reason, authorizationRequired)
-
-	wait, _ := nowWait(t, ff.fixture, other.ID)
-	asks := unwrap(ff.db.tx.Asks(ctx, &other.ID))(t)
-	equal(t, "one question", len(asks), 1)
-	for _, text := range []string{wait.Detail.Token, asks[0].Question} {
-		for _, want := range []string{
-			"a person to approve this merge", d.Handle.Handle, "which shares pkg/a with this one", "empty input crashes",
-			"found at 2030-06-01 10:00 UTC", "until 2030-06-02 10:00 UTC", "open question",
-		} {
-			if !strings.Contains(text, want) {
-				t.Errorf("%q does not say %q", text, want)
-			}
-		}
-		if strings.Contains(text, "predicate") || strings.Contains(text, "unmet") {
-			t.Errorf("evaluator words in %q", text)
-		}
-	}
-
-	// As the text says, the end of the window does not answer the question.
-	ff.clock.at = ff.clock.at.Add(25 * time.Hour)
-	check(t, ff.svc.Sweep(ctx))
-	equal(t, "still waits for the answer after the window", waitingForAsk(unwrap(ff.db.tx.Asks(ctx, &other.ID))(t)), true)
+	equal(t, "another merge on the same files proceeds", land("other work").Allowed, true)
+	equal(t, "the breaker raises no merge question", len(unwrap(ff.db.tx.Asks(ctx, &other.ID))(t)), 0)
 }
 
 // TestUpgradeReleasesHoldOfOwnDefect starts from a repair that an older L0 already held. Only a
@@ -565,7 +505,7 @@ func TestUpgradeReleasesHoldOfOwnDefect(t *testing.T) {
 		released bool
 	}{
 		{"own defect alone", "", "", true},
-		{"a defect of another item too", "before", "", false},
+		{"a defect of another item too", "before", "", true},
 		{"a defect of another item later", "after", "", true},
 		{"a person denied it", "", "deny", false},
 	} {
