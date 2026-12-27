@@ -30,8 +30,14 @@ func TestMissingGoTestPackage(t *testing.T) {
 const fakeGo = `#!/bin/sh
 if [ "$1" = list ]; then echo m; exit 0; fi
 if [ -f pkg_test.go ]; then
-    printf '%s\n' "$@" > "$RERUN_ARGS"
-    cat "$RERUN_OUTPUT"
+    selector=
+    for arg do
+        case "$arg" in -run=*) selector=$arg ;; esac
+    done
+    if [ "$selector" != "$RERUN_SELECTOR" ]; then
+        printf 'unexpected retry selector: %s\n' "$selector" >&2
+    fi
+    printf '%s' "$RERUN_OUTPUT"
     exit "$RERUN_CODE"
 fi
 printf 'ok  \tm\t0.010s\n'
@@ -70,23 +76,18 @@ func TestScopedFailureNeedsTheSameTestTwice(t *testing.T) {
 		{"retry did not report a package result", alice, "--- FAIL: TestBob (0.00s)\n", "1", domain.VerificationInconclusive, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rerun := filepath.Join(t.TempDir(), "rerun")
-			if err := os.WriteFile(rerun, []byte(tc.second), 0o600); err != nil {
-				t.Fatal(err)
+			selector := ""
+			if tc.first == alice {
+				selector = "-run=^(TestAlice)$"
 			}
-			argsFile := filepath.Join(filepath.Dir(rerun), "args")
 			env := MergeEnv(nil, map[string]string{
-				"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH"), "RERUN_OUTPUT": rerun, "RERUN_CODE": tc.code,
-				"RERUN_ARGS": argsFile,
+				"PATH":         bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"RERUN_OUTPUT": tc.second, "RERUN_CODE": tc.code, "RERUN_SELECTOR": selector,
 			})
 			req := VerifyRequest{Worktree: repo, BaseOID: base, Check: domain.Check{Spec: "go test m"}}
 			e, result := (&commandVerifier{}).judgeScoped(t.Context(), req, env, RunCommandResult{ExitCode: 1, Stdout: tc.first})
-			args, err := os.ReadFile(argsFile)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(string(args), "-run=") != (tc.first == alice) {
-				t.Fatalf("retry used unexpected arguments %q", args)
+			if strings.Contains(e.Rerun.Stderr, "unexpected retry selector:") {
+				t.Fatal(e.Rerun.Stderr)
 			}
 			if result != tc.result || (len(e.Regressions) > 0) != tc.regression ||
 				slices.Contains(e.Unstable, "m") != (tc.result == domain.VerificationPass) {
