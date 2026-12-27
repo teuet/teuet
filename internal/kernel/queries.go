@@ -1030,9 +1030,15 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 				facts[id].auditNot = vendor
 			}
 		}
+		current := out[id].Detail
+		// Use the review's dependency on checks as a fallback for the check's own wait.
+		if current != nil && wait.Detail.Token == domain.ReviewWaitingForChecks {
+			continue
+		}
 		if run.Role != domain.RunAuditor &&
-			(out[id].Detail == nil || dispatch.WorkerCapacityHold(wait.Detail) ||
-				run.Role == domain.RunReviewer && !dispatch.WorkerCapacityHold(out[id].Detail)) {
+			(current == nil || dispatch.WorkerCapacityHold(wait.Detail) ||
+				run.Role == domain.RunReviewer && !dispatch.WorkerCapacityHold(current) ||
+				run.Role == domain.RunVerifier && current.Token == domain.ReviewWaitingForChecks) {
 			out[id] = wait
 		}
 	}

@@ -2,12 +2,14 @@ package kernel
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
 )
 
 func TestReviewWaitsForRequiredChecks(t *testing.T) {
@@ -117,6 +119,74 @@ func TestReviewWaitsForRequiredChecks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReviewWaitShowsWhatHoldsTheCheck(t *testing.T) {
+	start := time.Date(2030, 2, 1, 0, 0, 0, 0, time.UTC)
+	svc, db, kr, _, node := newSteerReachFixture(t, start)
+	ctx := t.Context()
+	d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+		KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Check the change",
+			Acceptance: []domain.Check{{ID: "smoke", Kind: domain.CheckProbe, Required: true, Spec: "go test"}}},
+	}))(t)
+	d = DeliverForTest(t, db, svc, d, start)
+
+	show := func(t *testing.T, token, cause string) {
+		t.Helper()
+		view := unwrap(svc.DossierView(ctx, d.ID))(t)
+		if view.Wait == nil || view.Wait.Detail == nil {
+			t.Fatal("item has no wait")
+		}
+		equal(t, "item wait", view.Wait.Detail.Token, token)
+		now := unwrap(svc.Now(ctx, owner.ID))(t)
+		i := slices.IndexFunc(now.Status, func(line domain.StatusLine) bool { return line.DossierID == d.ID })
+		if i < 0 || now.Status[i].Detail == nil {
+			t.Fatal("status has no item wait")
+		}
+		equal(t, "status wait", now.Status[i].Detail.Token, token)
+		brief := unwrap(svc.L3Brief(ctx, owner, owner.ID))(t)
+		for _, shortage := range []*domain.CapacityShortages{now.Shortages, brief.Shortages} {
+			if cause == "" {
+				if shortage != nil {
+					t.Fatalf("shortage = %+v, want none", shortage)
+				}
+			} else if shortage == nil || len(shortage.Waiting) != 1 || shortage.Waiting[0].Cause != cause || shortage.Waiting[0].Items != 1 {
+				t.Fatalf("shortage = %+v, want one %s wait", shortage, cause)
+			}
+		}
+	}
+	beat := func(places int, memoryLimited bool) {
+		t.Helper()
+		unwrap(svc.Heartbeat(ctx, node, HeartbeatRequest{NodeID: node.ID,
+			Capacity: &domain.NodeCapacity{More: 2, Verifiers: places, CheckMemoryLimited: memoryLimited}}))(t)
+	}
+	beat(0, true)
+	check(t, svc.Sweep(ctx))
+	t.Run("memory", func(t *testing.T) {
+		show(t, "waiting for verification on "+string(node.ID), domain.WaitMemory)
+	})
+	t.Run("routing rules", func(t *testing.T) {
+		const block = dispatch.RoutingBlockPrefix + "check under the current rules"
+		blocks := map[domain.RunRole]string{
+			domain.RunReviewer: dispatch.RoutingBlockPrefix + "review under the current rules",
+			domain.RunVerifier: block,
+		}
+		check(t, db.View(ctx, func(r store.Reader) error {
+			for _, detail := range []*domain.WaitDetail{nil, {Token: domain.ReviewWaitingForChecks}} {
+				wait := unwrap(routingWait(ctx, r, d, nil, blocks, domain.DossierWait{Detail: detail}))(t)
+				if wait.Detail == nil {
+					t.Fatal("item has no routing wait")
+				}
+				equal(t, "routing wait", wait.Detail.Token, block)
+			}
+			return nil
+		}))
+	})
+	beat(1, false)
+	t.Run("ready", func(t *testing.T) { show(t, domain.ReviewWaitingForChecks, "") })
+	pull := unwrap(svc.PullLease(ctx, node, acceptancePull(node.ID, d, domain.RunVerifier)))(t)
+	equal(t, "check leased", pull.Leased, true)
+	t.Run("running", func(t *testing.T) { show(t, domain.ReviewWaitingForChecks, "") })
 }
 
 // A verifier explicitly queued again can return while the review is still live.

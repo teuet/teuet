@@ -47,7 +47,6 @@ func canShowRoutingWait(d domain.Dossier, wait domain.DossierWait) bool {
 	return (dispatch.WorkerStateReady(d) || d.State == domain.DossierDelivered) &&
 		(wait.Detail == nil || wait.Detail.HeldPredicate == "" &&
 			!strings.HasPrefix(wait.Detail.Token, dispatch.RepoWaitPrefix) &&
-			wait.Detail.Token != domain.ReviewWaitingForChecks &&
 			!strings.HasPrefix(wait.Detail.Token, WindowsWaitPrefix)) &&
 		(wait.WaitingOn == "" || wait.WaitingOn == domain.WaitNone || wait.WaitingOn == domain.WaitNode)
 }
@@ -79,6 +78,9 @@ func routingWait(ctx context.Context, r store.Reader, d domain.Dossier, runs []d
 	}
 	reviewBlock := ruleBlock(domain.RunReviewer)
 	if d.State == domain.DossierDelivered {
+		if wait.Detail != nil && wait.Detail.Token == domain.ReviewWaitingForChecks {
+			reviewBlock = ""
+		}
 		checkBlock := ruleBlock(domain.RunVerifier)
 		if reviewBlock == "" && checkBlock == "" {
 			return wait, nil
@@ -98,11 +100,11 @@ func routingWait(ctx context.Context, r store.Reader, d domain.Dossier, runs []d
 				if err != nil {
 					return wait, err
 				}
-				if checkWait {
+				if !checkWait {
+					reason = reviewBlock
+				} else if wait.Detail == nil || wait.Detail.Token == domain.AcceptanceReview {
 					wait.Detail = &domain.WaitDetail{Token: domain.ReviewWaitingForChecks}
-					return wait, nil
 				}
-				reason = reviewBlock
 			}
 		}
 		if reason == "" && checkBlock != "" && progress.ChecksOwed && !leased(domain.RunVerifier) {
