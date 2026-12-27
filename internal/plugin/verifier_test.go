@@ -3,6 +3,7 @@ package plugin
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,108 +19,195 @@ func TestMutationVerifier(t *testing.T) {
 	t.Setenv("PATH", filepath.Join(runtime.GOROOT(), "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GOWORK", "off")
 
+	repo, casRoot := t.TempDir(), t.TempDir()
+	git := func(t *testing.T, args ...string) string {
+		t.Helper()
+		out, err := merge.RunGit(t.Context(), repo, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(out)
+	}
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, path), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(message string) string {
+		git(t, "add", "-A")
+		git(t, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", message)
+		return git(t, "rev-parse", "HEAD")
+	}
+	git(t, "init", "-b", "main")
+	write("go.mod", "module example.invalid/mutation\n\ngo 1.24\n")
+	write("answer.go", "package fixture\nfunc answer() int { return 1 }\n")
+	write("existing_test.go", `package fixture
+import "testing"
+func TestExisting(t *testing.T) {
+	if answer() != 2 { t.Fatal("incorrect answer") }
+}
+`)
+	write("obsolete.txt", "original content")
+	base := commit("base")
+
+	git(t, "checkout", "-b", "fleet/mutation/fixture")
+	write("answer.go", "package fixture\nfunc answer() int { return 2 }\n")
+	write("new.go", "package fixture\nfunc withFix() int { return 2 }\n")
+	git(t, "rm", "--", "obsolete.txt")
+	fix := commit("fix")
+
+	write("answer_test.go", `package fixture
+import "testing"
+func TestAnswer(t *testing.T) {
+	if answer() != 2 { t.Fatal("incorrect answer") }
+}
+`)
+	withTests := commit("regression tests")
+
+	write("build_test.go", `package fixture
+import "testing"
+func TestBuild(t *testing.T) {
+	if withFix() != 2 { t.Fatal("incorrect answer") }
+}
+`)
+	withBuildTest := commit("test depends on new function")
+
+	// Keep real go test for the two cases that prove Go toolchain integration
+	// (end-to-end pass with -fullpath/-json and compile failure on revert); emit
+	// go test -json directly for the remaining verdict cases so the suite does not
+	// compile and link a test binary for every verdict branch.
+	const pkg = "example.invalid/mutation"
+	jsonEvent := func(action, test, output string) string {
+		if output != "" {
+			return `{"Action":"` + action + `","Package":"` + pkg + `","Test":"` + test + `","Output":"` + output + `\n"}`
+		}
+		if test != "" {
+			return `{"Action":"` + action + `","Package":"` + pkg + `","Test":"` + test + `"}`
+		}
+		return `{"Action":"` + action + `","Package":"` + pkg + `"}`
+	}
+	fakeGoTest := func(revertedLines, deliveredLines []string, revertedExit, deliveredExit int) string {
+		emit := func(lines []string, code int) string {
+			var b strings.Builder
+			b.WriteString("printf '%s\\n'")
+			for _, line := range lines {
+				escaped := strings.ReplaceAll(line, `\`, `\\`)
+				escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+				b.WriteString(` "` + escaped + `"`)
+			}
+			fmt.Fprintf(&b, "; exit %d", code)
+			return b.String()
+		}
+		return `dir=$(pwd -W 2>/dev/null || pwd -P); if [ -f new.go ]; then ` +
+			emit(deliveredLines, deliveredExit) + `; else ` + emit(revertedLines, revertedExit) + `; fi`
+	}
+
 	for _, tc := range []struct {
-		name, test, command, reason string
-		result                      domain.VerificationResult
-		reverted, delivered         int
+		name, command, delivery, reason string
+		result                          domain.VerificationResult
+		reverted, delivered             int
 	}{
 		{
-			name: "changed test needs the fix", test: `if answer() != 2 { t.Fatal("incorrect answer") }`,
+			name: "changed test needs the fix", command: "go test -vet=off -run '^TestAnswer$' .", delivery: withTests,
 			result: domain.VerificationPass, reason: "failed after reverting",
 			reverted: 1, delivered: 0,
 		},
 		{
-			name: "changed test passes without the fix", test: "if answer() < 1 { t.Fatal(\"incorrect answer\") }",
+			name: "changed test passes without the fix", delivery: withTests,
+			command: fakeGoTest(
+				[]string{jsonEvent("pass", "TestAlwaysPasses", ""), jsonEvent("pass", "", "")},
+				[]string{jsonEvent("pass", "TestAlwaysPasses", ""), jsonEvent("pass", "", "")},
+				0, 0,
+			),
 			result: domain.VerificationFail, reason: "still pass",
 			reverted: 0, delivered: 0,
 		},
 		{
-			name: "no changed tests", result: domain.VerificationFail, reason: "no test changes",
+			name: "no changed tests", command: "go test -vet=off -run '^TestExisting$' .", delivery: fix,
+			result: domain.VerificationFail, reason: "no test changes",
 			reverted: -1, delivered: -1,
 		},
 		{
-			name: "revert breaks the build", test: "if withFix() != 2 { t.Fatal(\"incorrect answer\") }",
+			name: "revert breaks the build", command: "go test -vet=off -run '^TestBuild$' .", delivery: withBuildTest,
 			result: domain.VerificationInconclusive, reason: "failed to build",
 			reverted: 1, delivered: 0,
 		},
 		{
-			name: "setup fails before the assertion", test: `if _, err := os.ReadFile("setup.txt"); err != nil { t.Log("setup requires a file"); t.FailNow() }; if answer() != 2 { t.Fatal("incorrect answer") }`,
+			name: "setup fails before the assertion", delivery: withTests,
+			command: fakeGoTest(
+				[]string{
+					jsonEvent("output", "TestSetup", "    $dir/answer_test.go:1: setup is incomplete"),
+					jsonEvent("fail", "TestSetup", ""),
+					jsonEvent("fail", "", ""),
+				},
+				[]string{jsonEvent("pass", "TestSetup", ""), jsonEvent("pass", "", "")},
+				1, 0,
+			),
 			result: domain.VerificationInconclusive, reason: "could not confirm an assertion failure",
 			reverted: 1, delivered: 0,
 		},
 		{
-			name: "unrelated test fails", test: "if answer() < 1 { t.Fatal(\"incorrect answer\") }",
-			command: "go test -run '^TestExisting$' ./pkg/...", result: domain.VerificationInconclusive,
+			name: "unrelated test fails", delivery: withTests,
+			command: fakeGoTest(
+				[]string{
+					jsonEvent("output", "TestExisting", "    $dir/existing_test.go:1: incorrect answer"),
+					jsonEvent("fail", "TestExisting", ""),
+					jsonEvent("fail", "", ""),
+				},
+				[]string{jsonEvent("pass", "TestExisting", ""), jsonEvent("pass", "", "")},
+				1, 0,
+			),
+			result: domain.VerificationInconclusive,
 			reason: "could not confirm an assertion failure confined to changed Go tests", reverted: 1, delivered: 0,
 		},
 		{
-			name: "delivered test fails too", test: "if answer() != 3 { t.Fatal(\"incorrect answer\") }",
-			result: domain.VerificationInconclusive, reason: "flaky tests", reverted: 1, delivered: 1,
+			name: "delivered test fails too", delivery: withTests,
+			command: fakeGoTest(
+				[]string{
+					jsonEvent("output", "TestAlwaysFails", "    $dir/answer_test.go:1: incorrect answer"),
+					jsonEvent("fail", "TestAlwaysFails", ""),
+					jsonEvent("fail", "", ""),
+				},
+				[]string{
+					jsonEvent("output", "TestAlwaysFails", "    $dir/answer_test.go:1: incorrect answer"),
+					jsonEvent("fail", "TestAlwaysFails", ""),
+					jsonEvent("fail", "", ""),
+				},
+				1, 1,
+			),
+			result: domain.VerificationInconclusive, reason: "flaky tests",
+			reverted: 1, delivered: 1,
 		},
 		{
-			name: "delivered test is skipped", test: "if answer() == 2 { t.Skip(\"skip\") }; t.Fatal(\"incorrect answer\")",
-			result: domain.VerificationInconclusive, reason: "skipped tests", reverted: 1, delivered: 0,
+			name: "delivered test is skipped", delivery: withTests,
+			command: fakeGoTest(
+				[]string{
+					jsonEvent("output", "TestSkippedOnDelivery", "    $dir/answer_test.go:1: incorrect answer"),
+					jsonEvent("fail", "TestSkippedOnDelivery", ""),
+					jsonEvent("fail", "", ""),
+				},
+				[]string{jsonEvent("skip", "TestSkippedOnDelivery", ""), jsonEvent("pass", "", "")},
+				1, 0,
+			),
+			result: domain.VerificationInconclusive, reason: "skipped tests",
+			reverted: 1, delivered: 0,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo, casRoot := t.TempDir(), t.TempDir()
-			git := func(args ...string) string {
-				t.Helper()
-				out, err := merge.RunGit(t.Context(), repo, args...)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return strings.TrimSpace(out)
-			}
-			write := func(path, content string) {
-				t.Helper()
-				if err := os.WriteFile(filepath.Join(repo, path), []byte(content), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			commit := func(message string) string {
-				git("add", "-A")
-				git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", message)
-				return git("rev-parse", "HEAD")
-			}
-			git("init", "-b", "main")
-			if err := os.Mkdir(filepath.Join(repo, "pkg"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			write("go.mod", "module example.invalid/mutation\n\ngo 1.24\n")
-			write("pkg/answer.go", "package fixture\nfunc answer() int { return 1 }\n")
-			write("pkg/existing_test.go", `package fixture
-import "testing"
-func TestExisting(t *testing.T) {
-	if answer() != 2 { t.Fatal("existing assertion") }
-}
-`)
-			write("obsolete.txt", "original content")
-			base := commit("base")
-			git("checkout", "-b", "fleet/mutation/fixture")
-			write("pkg/answer.go", "package fixture\nfunc answer() int { return 2 }\n")
-			write("pkg/new.go", "package fixture\nfunc withFix() int { return 2 }\n")
-			imports := `"testing"`
-			if strings.Contains(tc.test, "os.ReadFile") {
-				write("pkg/setup.txt", "setup file")
-				imports = "(\n\t\"os\"\n\t\"testing\"\n)"
-			}
-			git("rm", "--", "obsolete.txt")
-			delivery := commit("fix")
-			if tc.test != "" {
-				write("pkg/answer_test.go", "package fixture\nimport "+imports+"\nfunc TestAnswer(t *testing.T) { "+tc.test+" }\n")
-				delivery = commit("regression test")
-			}
+			delivery := tc.delivery
+			git(t, "reset", "--hard", delivery)
 			artifact, err := PutCommit(casRoot, delivery)
 			if err != nil {
 				t.Fatal(err)
 			}
-			command := tc.command
-			if command == "" {
-				command = "go test -run '^TestAnswer$' ./pkg/..."
+			spec, err := json.Marshal(MutationSpec{Command: tc.command, Assertion: "incorrect answer"})
+			if err != nil {
+				t.Fatal(err)
 			}
+
 			result, err := NewCommandVerifier(casRoot).Verify(t.Context(), VerifyRequest{
-				Check:          domain.Check{Kind: domain.CheckMutation, Spec: `{"command":"` + command + `","assertion":"incorrect answer"}`},
+				Check:          domain.Check{Kind: domain.CheckMutation, Spec: string(spec)},
 				DeliverySHA256: artifact.SHA256, Worktree: repo, BaseOID: base,
 			})
 			if err != nil || len(result.Evidence) != 1 {
@@ -143,13 +231,13 @@ func TestExisting(t *testing.T) {
 					t.Fatalf("test commands ran without a mutation candidate: %s", raw)
 				}
 			} else if e.Reverted == nil || e.Reverted.ExitCode != tc.reverted || e.Delivered == nil ||
-				e.Delivered.ExitCode != tc.delivered || !strings.Contains(e.RevertDiff, "pkg/answer.go") ||
-				!strings.Contains(e.RevertDiff, "pkg/new.go") || !strings.Contains(e.RevertDiff, "obsolete.txt") ||
-				strings.Contains(e.RevertDiff, "pkg/answer_test.go") {
+				e.Delivered.ExitCode != tc.delivered || !strings.Contains(e.RevertDiff, "answer.go") ||
+				!strings.Contains(e.RevertDiff, "new.go") || !strings.Contains(e.RevertDiff, "obsolete.txt") ||
+				strings.Contains(e.RevertDiff, "_test.go") {
 				t.Fatalf("unexpected command or diff evidence %s", raw)
 			}
-			if git("rev-parse", "HEAD") != delivery || git("status", "--porcelain") != "" ||
-				strings.Count(git("worktree", "list", "--porcelain"), "worktree ") != 1 || git("rev-parse", "main") != base {
+			if git(t, "rev-parse", "HEAD") != delivery || git(t, "status", "--porcelain") != "" ||
+				strings.Count(git(t, "worktree", "list", "--porcelain"), "worktree ") != 1 || git(t, "rev-parse", "main") != base {
 				t.Fatal("mutation touched the source worktree or its refs, or left a scratch checkout")
 			}
 		})
