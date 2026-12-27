@@ -248,8 +248,18 @@ func (s *detectorSweep) detectLoop(ctx context.Context, tx store.Tx) error {
 		}
 	}
 
+	var active []domain.ID
+	for _, d := range s.dossiers {
+		if activeItem(d) {
+			active = append(active, d.ID)
+		}
+	}
+	if len(active) == 0 {
+		return nil
+	}
 	loopRows, err := tx.Audit(ctx, store.AuditFilter{
-		Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventIntentRevised, domain.EventDossierReopened, domain.EventAttemptRecorded},
+		DossierIDs: active,
+		Kinds:      []domain.EventKind{domain.EventDossierStateChanged, domain.EventIntentRevised, domain.EventDossierReopened, domain.EventAttemptRecorded},
 	})
 	if err != nil {
 		return fmt.Errorf("audit: read loop history: %w", err)
