@@ -435,6 +435,9 @@ func TestMergeAutoRebasesOntoMovedMainAndPublishes(t *testing.T) {
 		countPrefix(h.tr.lines, "apply d1") != 2 {
 		t.Fatalf("pushes %d events\n%s", len(h.git.pushes), strings.Join(h.tr.lines, "\n"))
 	}
+	if events := strings.Join(h.tr.lines, "\n"); strings.Count(events, "check d1 true requested\npush refs/heads/main") != 2 {
+		t.Fatalf("each push must be fenced immediately before it:\n%s", events)
+	}
 	if len(h.git.live) != 0 {
 		t.Fatalf("temporary ref leaked: %#v", h.git.live)
 	}

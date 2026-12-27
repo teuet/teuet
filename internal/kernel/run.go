@@ -21,12 +21,6 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// Reason codes recorded on a noteDecision audit row for each deterministic, lighter-pipeline
-// policy decision the dossier goal asks for: running the reviewer and the pre-merge verifier
-// concurrently, skipping the post-merge verifier on a same-tree fast-forward, and skipping the
-// LLM reviewer for a small complexity-S delivery.
-const ()
-
 // noteDecision records a deterministic pipeline-latency policy decision on the dossier's audit
 // trail, keyed by reasonCode, reusing the existing activity-recorded event kind rather than
 // adding a new one (K2: the decision itself is already deterministic; this only makes it
