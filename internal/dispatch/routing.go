@@ -815,6 +815,8 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 			reason = fmt.Sprintf("waiting for verification on %s", id)
 			if c.CheckMemoryLimited {
 				resource = domain.WaitMemory
+			} else if run.DossierID != nil && u.busy["batch/"+id] > 0 {
+				reason += " (batch suite ahead)"
 			}
 		case a.returning:
 			if wait.WaitingOn != domain.WaitQuota {

@@ -23,17 +23,20 @@ func (u usage) charge(scope domain.ID) {
 	}
 }
 
-func (u usage) start(role domain.RunRole, node, kr, pool domain.ID, runtime string) {
-	if role == domain.RunVerifier {
+func (u usage) start(run domain.Run, node, kr, pool domain.ID, runtime string) {
+	if run.Role == domain.RunVerifier {
 		u.charge("verify/" + node)
+		if run.Kind == domain.KindBatchSuite {
+			u.busy["batch/"+node]++
+		}
 		return
 	}
-	if role == domain.RunMerge {
+	if run.Role == domain.RunMerge {
 		return
 	}
 	u.charge("node/" + node)
 	u.charge("pool/" + pool)
-	if role == domain.RunWorker {
+	if run.Role == domain.RunWorker {
 		u.charge(kr)
 		u.charge(domain.ID(runtime))
 	}
@@ -65,7 +68,7 @@ func runUsage(ctx context.Context, r store.Reader, runs []domain.Run, items map[
 				}
 			}
 		}
-		u.start(run.Role, run.NodeID, d.KRID, run.PoolID, run.Runtime)
+		u.start(run, run.NodeID, d.KRID, run.PoolID, run.Runtime)
 	}
 	return u, nil
 }

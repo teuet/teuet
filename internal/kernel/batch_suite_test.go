@@ -37,6 +37,93 @@ func TestBatchSuiteDue(t *testing.T) {
 	}
 }
 
+func TestBatchSuiteTakesNextCheckPlace(t *testing.T) {
+	at := time.Date(2030, 2, 1, 0, 0, 0, 0, time.UTC)
+	svc, db, kr, node, actor := newSteerReachFixture(t, at)
+	ctx := t.Context()
+	s := svc.(*service)
+	clock := s.clock.(*manualClock)
+	repo := unwrap(svc.RegisterRepository(ctx, owner, t.TempDir()))(t)
+	unwrap(svc.SyncNodeDeclaration(ctx, actor, SyncNodeDeclarationRequest{
+		NodeID: node.ID, Runtimes: node.Runtimes, Repos: []domain.ID{repo.ID},
+	}))(t)
+	beat := func(running, free int, memoryLimited bool) {
+		t.Helper()
+		unwrap(svc.Heartbeat(ctx, actor, HeartbeatRequest{NodeID: node.ID, Capacity: &domain.NodeCapacity{
+			Verifying: running, Verifiers: free, CheckMemoryLimited: memoryLimited,
+		}}))(t)
+	}
+	beat(0, 1, false)
+	var items []domain.Dossier
+	for _, goal := range []string{"Check the first change", "Check the second change"} {
+		item := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+			KRID: kr.ID, Owner: owner.ID, TaskType: "maintenance", Intent: domain.IntentDraft{Goal: goal,
+				Acceptance: []domain.Check{{ID: "smoke", Kind: domain.CheckProbe, Required: true, Spec: "go test"}}},
+		}))(t)
+		items = append(items, DeliverForTest(t, db, svc, item, clock.at))
+		clock.at = clock.at.Add(time.Second)
+	}
+	branch := domain.RepoBranch{RepoID: repo.ID, Branch: "refs/heads/main"}
+	check(t, s.update(ctx, l0, func(c command) error {
+		queued, err := s.cfg.Dispatch.Enqueue(ctx, c.tx, dispatch.EnqueueRequest{
+			Role: domain.RunVerifier, TriggerKind: domain.BatchSuiteKind(branch), Now: c.at,
+		})
+		check(t, err)
+		equal(t, "batch queued", queued.Queued, true)
+		return nil
+	}))
+	pull := func(target *dispatch.AcceptanceTarget) PullLeaseResult {
+		t.Helper()
+		return unwrap(svc.PullLease(ctx, actor, PullLeaseRequest{NodeID: node.ID, Target: target}))(t)
+	}
+	finish := func(run *domain.Run) {
+		t.Helper()
+		unwrap(svc.RecordReceipt(ctx, actor, RunReceipt{
+			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunFailed,
+		}))(t)
+	}
+	target := func(item domain.Dossier) *dispatch.AcceptanceTarget {
+		return &dispatch.AcceptanceTarget{Role: domain.RunVerifier, DossierID: item.ID,
+			IntentRev: item.Intent.Rev, ArtifactSHA256: item.Delivery.ArtifactSHA256}
+	}
+	// The suite is subject to the same memory and check-place admission.
+	beat(0, 0, true)
+	equal(t, "lease under memory pressure", pull(nil).Leased, false)
+	beat(0, 1, false)
+	equal(t, "targeted check passes queued batch", pull(target(items[0])).Leased, false)
+	waitShowsBatch := func() {
+		t.Helper()
+		now := unwrap(svc.Now(ctx, owner.ID))(t)
+		for _, item := range items {
+			i := slices.IndexFunc(now.Status, func(line domain.StatusLine) bool { return line.DossierID == item.ID })
+			if i < 0 || now.Status[i].Detail == nil || !strings.Contains(now.Status[i].Detail.Token, "batch suite") {
+				t.Fatalf("status for %s does not name the batch suite", item.Handle.Handle)
+			}
+			view := unwrap(svc.DossierView(ctx, item.ID))(t)
+			if view.Wait == nil || view.Wait.Detail == nil || !strings.Contains(view.Wait.Detail.Token, "batch suite") ||
+				view.Wait.ResourceCause() != domain.WaitCheckPlace {
+				t.Fatalf("show wait for %s = %+v, want a check place held by the batch suite", item.Handle.Handle, view.Wait)
+			}
+		}
+	}
+	waitShowsBatch()
+	suite := pull(nil)
+	equal(t, "batch leased", suite.Leased, true)
+	equal(t, "first check is the batch suite", suite.Run.BatchSuite(), branch)
+	beat(1, 0, false)
+	waitShowsBatch()
+	equal(t, "check starts with the suite still running", pull(nil).Leased, false)
+	finish(suite.Run)
+	for _, item := range items {
+		beat(0, 1, false)
+		checkRun := pull(nil)
+		equal(t, "item check leased", checkRun.Leased, true)
+		equal(t, "item check role", checkRun.Run.Role, domain.RunVerifier)
+		equal(t, "item check order", ptrID(checkRun.Run.DossierID), item.ID)
+		finish(checkRun.Run)
+	}
+}
+
 // TestSweepBatchSuiteCountsEachBranch lands merges by their recorded target and checks which
 // branches get a run.
 func TestSweepBatchSuiteCountsEachBranch(t *testing.T) {

@@ -685,7 +685,8 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		if choice.arm.node.ID == "" {
 			continue
 		}
-		if grant != nil && choice.arm.node.ID == req.NodeID {
+		// A targeted check still yields room to batch suites, but can only lease its target.
+		if grant != nil && choice.arm.node.ID == req.NodeID && (req.Target == nil || run.Kind != domain.KindBatchSuite) {
 			return s.recordLease(ctx, grant, &q, choice)
 		}
 		q.takePlace(choice, itemWorker(run) && key.rank == 2)
@@ -715,8 +716,8 @@ func (q *leaseQueue) loadQueue(ctx context.Context, req PullRequest) ([]domain.R
 	var queued []domain.Run
 	for _, r := range allRuns {
 		t := req.Target
-		if isQueued(r) && (t == nil || r.Role == t.Role && r.Kind != domain.KindShadow &&
-			r.DossierID != nil && *r.DossierID == t.DossierID && r.IntentRev == t.IntentRev) {
+		if isQueued(r) && (t == nil || r.Role == t.Role && (r.Kind == domain.KindBatchSuite ||
+			r.Kind != domain.KindShadow && r.DossierID != nil && *r.DossierID == t.DossierID && r.IntentRev == t.IntentRev)) {
 			queued = append(queued, r)
 		}
 	}
@@ -789,7 +790,7 @@ func (q *leaseQueue) loadQueue(ctx context.Context, req PullRequest) ([]domain.R
 		}
 		keys[r.ID] = newQueueKey(r, d, objective, started, q.weekly(r))
 	}
-	slices.SortFunc(queued, func(a, b domain.Run) int { return keys[a.ID].compare(keys[b.ID]) })
+	orderQueuedRuns(queued, keys)
 	return allRuns, queued, keys, nil
 }
 
@@ -889,7 +890,7 @@ func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, q
 				}
 				if !startedWorker(run, history) {
 					q.firstRuns[run.ID] = true
-					q.first.start(run.Role, run.NodeID, q.dossiers[*run.DossierID].KRID, run.PoolID, run.Runtime)
+					q.first.start(run, run.NodeID, q.dossiers[*run.DossierID].KRID, run.PoolID, run.Runtime)
 				}
 			}
 		}
@@ -908,9 +909,9 @@ func (q *leaseQueue) takePlace(choice leaseChoice, firstRound bool) {
 	if choice.dossier != nil {
 		krID = choice.dossier.KRID
 	}
-	q.usage.start(run.Role, arm.node.ID, krID, arm.pool.ID, arm.pool.Runtime)
+	q.usage.start(run, arm.node.ID, krID, arm.pool.ID, arm.pool.Runtime)
 	if firstRound {
-		q.first.start(run.Role, arm.node.ID, krID, arm.pool.ID, arm.pool.Runtime)
+		q.first.start(run, arm.node.ID, krID, arm.pool.ID, arm.pool.Runtime)
 	}
 	q.sampleBusy = q.sampleBusy || q.weekly(run)
 	q.inFlight[arm.pool.ID]++
@@ -1087,6 +1088,13 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 	ranked, held := vendor.hold(ranked, now.Sub(run.QueuedAt))
 	if req.Target != nil {
 		ranked = slices.DeleteFunc(ranked, func(a armCandidate) bool { return a.node.ID != req.NodeID })
+	} else if run.Kind == domain.KindBatchSuite {
+		// A place offered now takes precedence over a place another node might offer.
+		if i := slices.IndexFunc(ranked, func(a armCandidate) bool { return a.node.ID == req.NodeID }); i > 0 {
+			local := ranked[i]
+			copy(ranked[1:i+1], ranked[:i])
+			ranked[0] = local
+		}
 	}
 	var holdFirst func(armCandidate) string
 	if firstRound {

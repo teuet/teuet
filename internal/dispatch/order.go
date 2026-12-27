@@ -3,6 +3,7 @@ package dispatch
 import (
 	"cmp"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -56,4 +57,30 @@ func newQueueKey(run domain.Run, d domain.Dossier, objective int, started, weekl
 		key.rank = 2
 	}
 	return key
+}
+
+func orderQueuedRuns(queued []domain.Run, keys map[domain.ID]queueKey) {
+	slices.SortFunc(queued, func(a, b domain.Run) int { return keys[a.ID].compare(keys[b.ID]) })
+
+	// Reorder only verifier positions, keeping the ledger order within each group.
+	var verifiers []domain.Run
+	for _, run := range queued {
+		if run.Kind == domain.KindBatchSuite {
+			verifiers = append(verifiers, run)
+		}
+	}
+	if len(verifiers) == 0 {
+		return
+	}
+	for _, run := range queued {
+		if run.Role == domain.RunVerifier && run.Kind != domain.KindBatchSuite {
+			verifiers = append(verifiers, run)
+		}
+	}
+	for i, run := range queued {
+		if run.Role == domain.RunVerifier {
+			queued[i] = verifiers[0]
+			verifiers = verifiers[1:]
+		}
+	}
 }

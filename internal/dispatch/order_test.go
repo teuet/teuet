@@ -130,3 +130,34 @@ func TestQueueOrder(t *testing.T) {
 		}
 	})
 }
+
+func TestBatchSuiteOnlyMovesAheadOfItemChecks(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	tx, base, _, _ := seedBasicFixture(now)
+	add := func(id domain.ID, role domain.RunRole, priority int) {
+		d := base
+		d.ID, d.Priority = id, &priority
+		tx.dossiers[id] = d
+		tx.runs[id] = domain.Run{ID: id, Role: role, DossierID: &id, IntentRev: d.Intent.Rev, QueuedAt: now}
+	}
+	add("repair", domain.RunWorker, 0)
+	add("first-check", domain.RunVerifier, 1)
+	add("review", domain.RunReviewer, 2)
+	add("second-check", domain.RunVerifier, 3)
+	tx.runs["batch"] = domain.Run{ID: "batch", Role: domain.RunVerifier, QueuedAt: now.Add(time.Second),
+		TriggerKind: domain.BatchSuiteKind(domain.RepoBranch{RepoID: "repo-1", Branch: "refs/heads/main"})}
+
+	q := leaseQueue{reader: tx}
+	_, queued, _, err := q.loadQueue(t.Context(), PullRequest{Now: now.Add(time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []domain.ID
+	for _, run := range queued {
+		got = append(got, run.ID)
+	}
+	want := []domain.ID{"repair", "batch", "review", "first-check", "second-check"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+}
