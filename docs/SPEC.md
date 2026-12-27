@@ -138,7 +138,7 @@ Invariants: **D1** an item belongs to exactly one KR. **D2** unregistered reposi
 | `runtime`, `model`, `model_tier`, `pool_id` | | Chosen at the lease (§4.3); none before it, and none ever for `verifier` and `merge`. |
 | `node_id`, `lease_epoch` | ref, int | §8.3. |
 | `router_state_ver`, `policy_pack_ver`, `known_version`, `intent_rev` | | What the run was actually given: genome (§6.6), space page (§1.4, 0 when empty), goal revision. |
-| `tokens`, `cost`, `cost_basis` | | Of this run only; `cost_basis ∈ {measured, estimated}`. An interrupted run records what it used or marks it unavailable (K7). `tokens_before_first_write` is optional. |
+| `tokens`, `cost`, `cost_basis` | | Of this run only; `cost_basis ∈ {measured, estimated}`. An interrupted run records what it used or marks it unavailable (K7). `turns` counts observed model calls for Codex. `tokens_before_first_write` counts through the first call associated with an observed file write. The optional step measurements include median and peak tokens per call and tokens on wait-only calls. Absent measurements mean unavailable. |
 | `cause` | enum{first, rejected, conflict, failed_check, goal_changed, interrupted} | Why L0 queued it. |
 | `queued_at`, `leased_at?`, `ended_at?` | ts | `leased_at` is the first lease. Waiting ends there, working starts there. |
 | `outcome` | enum{succeeded, failed, cancelled, lease_lost, outcome_unknown} | |
@@ -652,7 +652,9 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 | `token_waste` | Hourly over 24 h, one alert per cause and owner; holds no run and wakes nobody on updates. See below |
 
 `token_waste` names the item (largest three), round, tokens and likely cause, and counts runs without a number. Its causes:
-- repeated rounds (`cause` rejected, conflict or failed_check), repeated reviews and rounds without a result take over 15% of a person's tokens, given 5 finished rounds;
+- repeated rounds (`cause` rejected, conflict or failed_check), repeated reviews, rounds without a result, waiting for commands and a long history together take over 15% of a person's tokens, given 5 finished rounds. The alert names the cause with the largest token count;
+- waiting for commands counts the tokens of confirmed wait-only calls when they exceed 10% of a run's tokens. A call is wait-only when its sole action polls an already running command without sending input. Ambiguous calls contribute no tokens to the measured share. When no wait is confirmed and one could not be classified, the share is unavailable;
+- a long history is suspected when the median model call uses over 64 000 tokens. Count cached input in that run after allowing one peak-sized call for the initial context and subtracting observed wait tokens. Attribute waiting and history first and count only the remaining tokens for a repeated round, repeated review or round without a result;
 - an item closed since the rule started took over 5 times the median of its work type and tier (at least 5 measured), or a worker reports over 30 000 tokens before its first write; neither for items delivered without a repeat;
 - the supervisor tokens assigned to an item (§7.8) pass 30% of its workers', once per item; resolves when the item closes.
 
@@ -1266,7 +1268,7 @@ The artifact stores (directory, S3) are built in, not plugins.
 ### 12.2 Process model and contract outline
 - **Transport.** Runtime adapters run out of process and speak JSON lines on stdio. HTTP is not a plugin transport. Errors map to `{quota, auth, environment, failure, refused, unknown_model}` (`unknown_model` when the vendor does not recognize the requested model).
 - **Handshake:** `{kind, contract_version, capabilities[], default_models[]?, usage_scope?, cache_write_read_ratio?, cache_write_read_ratio_1h?}` (optional default/5-min and 1-h cache-write-to-read price ratios; omit when unknown or unused). Unknown kinds, unknown `usage_scope`, invalid `default_models`, and any contract version other than `1.0` are refused.
-- **Usage** fields are optional (K7). With `usage_scope` `session` (default `run`) L0 subtracts the preceding run's total; a smaller total starts a new count, and an unknown baseline makes usage unavailable. A late receipt adds nothing that a later run already charged.
+- **Usage** fields are optional (K7). With `usage_scope` `session` (default `run`) L0 subtracts the preceding run's total; a smaller total starts a new count, and an unknown baseline makes usage unavailable. A late receipt adds nothing that a later run already charged. When step sizes are measured, the call count and step measurements describe the current run even with session-scoped spend.
 - **`login`** (optional capability): a credential refresh without a person, tried when a probe or run fails `auth`; if it completes, the node probes again. If it needs a person, the adapter returns a device-login URL and expiry, never credential material. L0 forwards the URL to the node's owner once as a P0 push and stores only its hash, in a notice (K5). It ends when the URL expires or a probe passes.
 - **`inject`** (optional capability): takes one more turn (`teuet say`) into the running run; a reply comes in its event stream.
 - **Qualification.** A runtime is routable only after its probe passes: workspace write, compound shell command, git commit, receipt delivery, a captured session id, and an unchanged ledger sentinel (K1). Merge and verifier runs may start before. A failed one is retried at its pool's retry time when known, otherwise after 10 min, doubling to at most 2 h; a node where none qualifies exits with the error.

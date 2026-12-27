@@ -1436,7 +1436,7 @@ func interruptedRunReceipt(run domain.Run, receipt kernel.RunReceipt) kernel.Run
 		Outcome: domain.RunCancelled, ErrorMessage: ErrInterrupted.Error(),
 		SessionID: cmp.Or(receipt.SessionID, run.SessionID), WorktreePath: cmp.Or(receipt.WorktreePath, run.WorktreePath), ContextTokens: receipt.ContextTokens,
 		UsageScope: receipt.UsageScope, Tokens: receipt.Tokens, TokenParts: receipt.TokenParts,
-		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
+		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, StepUsage: receipt.StepUsage, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
 		Artifacts: slices.DeleteFunc(receipt.Artifacts, func(a domain.Artifact) bool { return a.Type != domain.ArtifactLog }),
 	}
 }
@@ -1511,7 +1511,7 @@ func (a *agent) recordReceipt(ctx context.Context, receipt kernel.RunReceipt) er
 	failed := kernel.RunReceipt{
 		RunID: receipt.RunID, LeaseEpoch: receipt.LeaseEpoch, SessionID: receipt.SessionID, WorktreePath: receipt.WorktreePath, ContextTokens: receipt.ContextTokens,
 		UsageScope: receipt.UsageScope, TokenParts: receipt.TokenParts, Tokens: receipt.Tokens,
-		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
+		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, StepUsage: receipt.StepUsage, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
 		InstructionSurfaceDigest: receipt.InstructionSurfaceDigest,
 	}
 	failReceipt(&failed, plugin.ErrorFailure, "L0 refused the receipt: %v", err)
@@ -2082,6 +2082,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// how the run ends (SPEC §9.1, §11.3).
 	tee := &transcriptTee{}
 	var retryParts *domain.TokenParts
+	var retrySteps *domain.StepUsage
+	var retryTurns *int64
 	onEvent := func(ev plugin.Event) error {
 		a.touchLastEvent(run.ID, run.LeaseEpoch, a.now())
 		watchSilence(ev)
@@ -2115,14 +2117,37 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			tee.writeLine(ev.Progress)
 			stream.writeLine(ev.Progress)
 		case ev.Usage != nil:
-			if ev.Usage.BeforeFirstWrite != nil && receipt.TokensBeforeFirstWrite == nil {
-				receipt.TokensBeforeFirstWrite = new(*ev.Usage.BeforeFirstWrite)
+			if ev.Usage.BeforeFirstWrite != nil && receipt.TokensBeforeFirstWrite == nil &&
+				(retrySteps == nil || retryParts != nil) {
+				receipt.TokensBeforeFirstWrite = new(baseTokens + *ev.Usage.BeforeFirstWrite)
 			}
 			receipt.ContextTokens = ev.Usage.Context
+			receipt.StepUsage = ev.Usage.StepUsage
+			if retrySteps != nil {
+				// A median of all calls cannot be recovered from two medians.
+				receipt.MedianStepTokens = nil
+				if retrySteps.PeakStepTokens == nil || receipt.PeakStepTokens == nil {
+					receipt.PeakStepTokens = nil
+				} else {
+					receipt.PeakStepTokens = new(max(*retrySteps.PeakStepTokens, *receipt.PeakStepTokens))
+				}
+				if retrySteps.WaitingTokens == nil || receipt.WaitingTokens == nil {
+					receipt.WaitingTokens = nil
+				} else {
+					receipt.WaitingTokens = new(*retrySteps.WaitingTokens + *receipt.WaitingTokens)
+				}
+			}
 			if ev.Usage.Tokens != nil || ev.Usage.TokenParts != (domain.TokenParts{}) {
 				receipt.TokenParts = ev.Usage.TokenParts
 				if retryParts != nil {
 					receipt.TokenParts = retryParts.Add(receipt.TokenParts)
+				} else if retrySteps != nil && (retrySteps.PeakStepTokens != nil || ev.Usage.PeakStepTokens != nil) {
+					// Session spend is already cumulative, but measured calls are per invocation.
+					if receipt.PeakStepTokens != nil && retryTurns != nil && receipt.Turns != nil {
+						receipt.Turns = new(*retryTurns + *receipt.Turns)
+					} else {
+						receipt.Turns = nil
+					}
 				}
 			}
 			if ev.Usage.Tokens != nil {
@@ -2314,6 +2339,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// before the run fails.
 	// The follow-up stays inside this run and lease, so it adds no attempt and no rework.
 	again := func(retry plugin.StartRequest, note string) error {
+		retrySteps = new(receipt.StepUsage)
+		retryTurns = receipt.Turns
+		receipt.StepUsage = domain.StepUsage{}
 		if receipt.UsageScope != domain.UsageScopeSession || retry.SessionID == "" {
 			retryParts = new(receipt.TokenParts)
 			if receipt.Tokens != nil {

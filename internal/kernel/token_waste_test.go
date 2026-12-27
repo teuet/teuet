@@ -78,7 +78,7 @@ func TestTokenWasteAlertLifecycle(t *testing.T) {
 	}
 	headlines := 0
 	for _, text := range pushes {
-		if line, rest, _ := strings.Cut(text, "\n"); strings.HasSuffix(line, "repeated rounds, 24 h: 20% of tokens") && strings.HasPrefix(rest, "daily ") {
+		if line, rest, _ := strings.Cut(text, "\n"); strings.HasSuffix(line, "token waste, 24 h: 20% of tokens") && strings.HasPrefix(rest, "daily ") {
 			headlines++
 		}
 	}

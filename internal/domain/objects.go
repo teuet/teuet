@@ -57,6 +57,7 @@ const (
 // A nil LeaseExpiresAt on a leased Phase 0 run keeps it outside Phase 1 lease-expiry reclaim.
 type Run struct {
 	TokenParts
+	StepUsage
 	ID        ID      `json:"id"`
 	DossierID *ID     `json:"dossier_id,omitempty"`
 	Role      RunRole `json:"role"`

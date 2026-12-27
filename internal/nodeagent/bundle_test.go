@@ -451,6 +451,7 @@ func TestRefusedReceiptPreservesSessionUsageScope(t *testing.T) {
 		RunID: run2.ID, LeaseEpoch: 1, Outcome: domain.RunSucceeded,
 		SessionID: "sess-alice", UsageScope: domain.UsageScopeSession,
 		Tokens: ptr(int64(1_100_000)), TokensBeforeFirstWrite: ptr(int64(42_000)),
+		StepUsage:      domain.StepUsage{MedianStepTokens: new(int64(30_000)), WaitingTokens: new(int64(0))},
 		DeliverySHA256: &missing,
 	}); err != nil {
 		t.Fatalf("recordReceipt fallback failed: %v", err)
@@ -472,5 +473,8 @@ func TestRefusedReceiptPreservesSessionUsageScope(t *testing.T) {
 	}
 	if got.TokensBeforeFirstWrite == nil || *got.TokensBeforeFirstWrite != 42_000 {
 		t.Fatalf("run2 tokens_before_first_write = %v, want 42000", got.TokensBeforeFirstWrite)
+	}
+	if got.MedianStepTokens == nil || *got.MedianStepTokens != 30_000 || got.WaitingTokens == nil || *got.WaitingTokens != 0 {
+		t.Fatalf("run2 step usage = %+v, want median 30000, waiting 0", got.StepUsage)
 	}
 }

@@ -132,9 +132,7 @@ func testColdViews(t *testing.T, throttle bool, screenshots string) {
 
 			address := srv.URL + "/#/" + view.name
 			page.Navigate(t, address)
-			page.Wait(t, `document.querySelector('#sse-dot.pulse-live')`)
-			page.Wait(t, `window.mainPaint`)
-			page.Eval(t, "document.fonts.ready.then(() => true)")
+			page.Wait(t, `window.mainPaint && document.querySelector('#sse-dot.pulse-live') && document.fonts.status === 'loaded'`)
 			count, bytes := page.NetworkTransfer(t)
 			if throttle {
 				logColdPhoneTiming(t, page, count, bytes)

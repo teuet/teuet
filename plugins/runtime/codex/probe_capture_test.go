@@ -43,7 +43,7 @@ func TestCodexStreamParsesRealProbeCapture(t *testing.T) {
 			tid = id
 		}
 		if n, parts := extractCodexUsage([]byte(line)); n != nil {
-			if parts.Input == nil || *parts.Input != 3716 || parts.CacheRead == nil || *parts.CacheRead != 9472 || parts.Output == nil || *parts.Output != 5 || parts.Turns == nil || *parts.Turns != 1 {
+			if parts.Input == nil || *parts.Input != 3716 || parts.CacheRead == nil || *parts.CacheRead != 9472 || parts.Output == nil || *parts.Output != 5 || parts.Turns != nil {
 				t.Fatalf("parts = %+v", parts)
 			}
 			tokens += *n

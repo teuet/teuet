@@ -150,6 +150,7 @@ type ReviewDisposition struct {
 // RunReceipt is a terminal run receipt with scan-accepted artifacts and execution metadata.
 type RunReceipt struct {
 	domain.TokenParts
+	domain.StepUsage
 	Review         *ReviewDisposition `json:",omitempty"`
 	RunID          domain.ID
 	LeaseEpoch     int64

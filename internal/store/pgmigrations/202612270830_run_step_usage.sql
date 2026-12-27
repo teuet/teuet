@@ -1,0 +1,1 @@
+ALTER TABLE runs ADD COLUMN step_usage TEXT COLLATE "C";

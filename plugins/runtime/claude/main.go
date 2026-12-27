@@ -400,8 +400,9 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 	var turns *int64
 	var beforeFirstWrite, sessionContext *int64
 	var sawFileWrite bool
+	var steps domain.StepUsage
 	sendUsage := func() error {
-		usage := plugin.Usage{BeforeFirstWrite: beforeFirstWrite, Context: sessionContext}
+		usage := plugin.Usage{BeforeFirstWrite: beforeFirstWrite, Context: sessionContext, StepUsage: steps}
 		if hasResultTokens {
 			tokens := resultTokens
 			usage.Tokens, usage.TokenParts = &tokens, resultParts
@@ -410,6 +411,9 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 			usage.Tokens, usage.TokenParts = &tokens, assistantParts
 		}
 		usage.Turns = turns
+		if steps.MedianStepTokens != nil {
+			usage.Turns = new(int64(len(assistantUsage)))
+		}
 		if hasCost {
 			cost := resultCost
 			basis := domain.BasisMeasured
@@ -531,6 +535,18 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 		return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 127}})
 	}
 
+	// Result totals can cover calls that the assistant stream didn't expose.
+	if !hasResultTokens || resultTokens == assistantTokens {
+		sizes := make([]int64, 0, len(assistantUsage))
+		for _, usage := range assistantUsage {
+			if usage.Tokens == nil {
+				sizes = nil
+				break
+			}
+			sizes = append(sizes, *usage.Tokens)
+		}
+		steps = runtimecli.StepSummary(sizes)
+	}
 	if err := sendUsage(); err != nil {
 		return err
 	}

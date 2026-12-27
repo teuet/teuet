@@ -122,6 +122,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 			}
 			if ev.Usage != nil {
 				holds = ev.Usage.Context
+				if ev.Usage.Turns != nil || ev.Usage.MedianStepTokens != nil || ev.Usage.WaitingTokens != nil {
+					t.Errorf("unmatched stream and rollout totals produced step measurements: %+v", ev.Usage)
+				}
 			}
 			if ev.Error != nil {
 				t.Errorf("error event: %+v", ev.Error)

@@ -250,7 +250,7 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 	if err != nil {
 		return receiptEvidence{}, err
 	}
-	if !req.TokenParts.Valid() || (req.Tokens != nil && *req.Tokens < 0) || (req.TokensBeforeFirstWrite != nil && *req.TokensBeforeFirstWrite < 0) ||
+	if !req.TokenParts.Valid() || !req.StepUsage.Valid() || (req.Tokens != nil && *req.Tokens < 0) || (req.TokensBeforeFirstWrite != nil && *req.TokensBeforeFirstWrite < 0) ||
 		(req.ContextTokens != nil && *req.ContextTokens < 0) ||
 		(req.Cost == nil) != (req.CostBasis == nil) ||
 		(req.Cost != nil && (!validCost(*req.Cost) || (*req.CostBasis != domain.BasisMeasured && *req.CostBasis != domain.BasisEstimated))) {
@@ -2143,6 +2143,7 @@ func (c command) recordInterruptedUsage(run domain.Run, req RunReceipt) (domain.
 // when the runtime adapter reports cumulative session totals (SPEC §2.2, §12.2).
 func (c command) applyReceiptUsage(run *domain.Run, req RunReceipt) error {
 	run.TokensBeforeFirstWrite = req.TokensBeforeFirstWrite
+	run.StepUsage = req.StepUsage
 	if req.UsageScope == domain.UsageScopeSession && run.SessionID != "" {
 		runs, err := c.tx.Runs(c.ctx, run.DossierID)
 		if err != nil {
@@ -2237,6 +2238,9 @@ func subtractSessionUsage(run *domain.Run, req RunReceipt, earlier *domain.Sessi
 	run.CacheRead, _ = subInt(req.CacheRead, prevCache)
 	run.Output, _ = subInt(req.Output, prevOut)
 	run.Turns, _ = subInt(req.Turns, prevTurns)
+	if req.PeakStepTokens != nil {
+		run.Turns = req.Turns // Measured steps describe the current run even when spend is cumulative.
+	}
 	if req.Cost != nil && req.CostBasis != nil && prevCost != nil {
 		if *req.Cost < *prevCost {
 			run.Cost = new(*req.Cost)

@@ -64,11 +64,13 @@ const (
 	BaseBrokenWindow = 24 * time.Hour
 	// The token_waste rules (SPEC §5.1): the share of a person's tokens in the window, a closed
 	// item against the median of its kind, and a worker's tokens before its first write.
-	TokenWasteWindow    = 24 * time.Hour
-	TokenWastePercent   = 15
-	TokenWasteItemRatio = 5
-	TokenWasteFirstStep = 30_000
-	TokenWasteMinSample = 5
+	TokenWasteWindow        = 24 * time.Hour
+	TokenWastePercent       = 15
+	TokenWasteItemRatio     = 5
+	TokenWasteFirstStep     = 30_000
+	TokenWasteMinSample     = 5
+	TokenWasteHistoryMedian = 64_000
+	TokenWasteWaitDivisor   = 10
 	// RunSilentAfterDefault is the Appendix A default for run_silent (SPEC §5.1, §8.3):
 	// unlike the other detector thresholds above (visibility-only, human forbidden
 	// zone), it is held in a var (RunSilentAfter), which no operator flag sets yet.
