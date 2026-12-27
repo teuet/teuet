@@ -53,21 +53,16 @@ func TestScopedRegressionSendsItemToRework(t *testing.T) {
 		equal(t, "scoped duration", *probes[0].DurationMs, int64(750))
 		equal(t, "scoped package duration", probes[0].PackageDurations["example.invalid/alice"], int64(620))
 	})
-	t.Run("undeclared check ids are rejected", func(t *testing.T) {
-		for name, probe := range map[string]ProbeEvidence{
-			"other id":            {CheckID: "bob-check", Result: domain.VerificationFail},
-			"scoped inconclusive": {CheckID: domain.ScopedCheckID, Result: domain.VerificationInconclusive},
-		} {
-			ff, d, commit := preMergeFixture(t)
-			lease := ff.leasePreMergeVerifier()
-			ev := artifact(domain.ArtifactLog, "undeclared")
-			probe.DeliverySHA256, probe.EvidenceSHA256 = commit.SHA256, ev.SHA256
-			_, err := ff.svc.RecordReceipt(t.Context(), ff.nodeAct, scopedReceipt(lease, commit, []domain.Artifact{ev}, probe))
-			if !errors.Is(err, ErrInvalid) {
-				t.Fatalf("%s: err = %v, want ErrInvalid", name, err)
-			}
-			equal(t, name+": item unchanged", ff.dossier(d.ID).State, domain.DossierDelivered)
+	t.Run("other undeclared check ids are rejected", func(t *testing.T) {
+		ff, d, commit := preMergeFixture(t)
+		lease := ff.leasePreMergeVerifier()
+		ev := artifact(domain.ArtifactLog, "undeclared")
+		probe := ProbeEvidence{DeliverySHA256: commit.SHA256, CheckID: "bob-check", EvidenceSHA256: ev.SHA256, Result: domain.VerificationFail}
+		_, err := ff.svc.RecordReceipt(t.Context(), ff.nodeAct, scopedReceipt(lease, commit, []domain.Artifact{ev}, probe))
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatalf("err = %v, want ErrInvalid", err)
 		}
+		equal(t, "item unchanged", ff.dossier(d.ID).State, domain.DossierDelivered)
 	})
 }
 

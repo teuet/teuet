@@ -140,8 +140,7 @@ func (k CheckKind) IsCommand() bool {
 	return k == CheckProbe || k == CheckMutation
 }
 
-// ScopedCheckID names the verifier's own scoped go test check (SPEC §4.11). It is not a
-// declared acceptance check: L0 accepts it in a receipt only as a failed probe.
+// ScopedCheckID names the scoped go test check, which the verifier can add (SPEC §4.11).
 const ScopedCheckID ID = "scoped-go-test"
 
 // ScopedCheckSpec asks the verifier to select the affected Go packages at delivery time.

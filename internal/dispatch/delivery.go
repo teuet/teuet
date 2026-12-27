@@ -29,11 +29,14 @@ func MutationAllowsMerge(ctx context.Context, tx store.Reader, d domain.Dossier)
 	if !VerifierBeforeMerge(d) {
 		return true, nil
 	}
-	if !hasGatingCheck(d) {
-		return verifierSucceeded(ctx, tx, d)
-	}
 	results, err := LatestCommandResults(ctx, tx, d, nil)
-	return checksAllowMerge(d, results), err
+	if err != nil || !commandChecksPass(d, results, true) {
+		return false, err
+	}
+	if hasGatingCheck(d) {
+		return true, nil
+	}
+	return verifierSucceeded(ctx, tx, d)
 }
 
 // verifierSucceeded reports whether a verifier run completed on the current delivery.
@@ -47,20 +50,6 @@ func verifierSucceeded(ctx context.Context, tx store.Reader, d domain.Dossier) (
 		return run.Role == domain.RunVerifier && run.Kind != domain.KindShadow && matches[run.ID] &&
 			run.Outcome != nil && *run.Outcome == domain.RunSucceeded
 	}), err
-}
-
-func checksAllowMerge(d domain.Dossier, results map[domain.ID]domain.ProbeResult) bool {
-	if p := results[domain.ScopedCheckID]; p.ScopedTimeout != nil && p.Result == domain.VerificationInconclusive {
-		return false
-	}
-	for _, check := range d.Intent.Acceptance {
-		result := results[check.ID].Result
-		if (check.Kind == domain.CheckMutation && result == "") ||
-			(check.Kind.IsCommand() && check.Required && result != domain.VerificationPass) {
-			return false
-		}
-	}
-	return true
 }
 
 // DependencyRelease returns why an order is met or cannot hold. An empty reason means it waits.
@@ -163,13 +152,8 @@ func LatestCommandResults(ctx context.Context, tx store.Reader, d domain.Dossier
 	return results, nil
 }
 
-// RequiredCommandChecksPass reports whether every required command check (probe or mutation) in
-// d.Intent.Acceptance has Pass as its latest result among the runs named by eligible, for the
-// dossier's current delivery. Completeness comes from each check's most recent applicable
-// receipt, not from whether some one matching verifier run completed without being retried (SPEC
-// K7): a later retry that lands Inconclusive or Fail on a required check must not be masked by an
-// earlier Pass on that same check from a different run.
-func RequiredCommandChecksPass(ctx context.Context, tx store.Reader, d domain.Dossier, eligible map[domain.ID]bool, skipMutation bool) (bool, error) {
+// RequiredCommandChecksPass judges each check by its latest receipt among eligible runs.
+func RequiredCommandChecksPass(ctx context.Context, tx store.Reader, d domain.Dossier, eligible map[domain.ID]bool) (bool, error) {
 	var keep func(domain.ID) bool
 	if eligible != nil {
 		keep = func(id domain.ID) bool { return eligible[id] }
@@ -178,18 +162,38 @@ func RequiredCommandChecksPass(ctx context.Context, tx store.Reader, d domain.Do
 	if err != nil {
 		return false, err
 	}
-	return requiredCommandChecksPass(d, results, skipMutation), nil
+	return commandChecksPass(d, results, false), nil
 }
 
-func requiredCommandChecksPass(d domain.Dossier, results map[domain.ID]domain.ProbeResult, skipMutation bool) bool {
-	if p := results[domain.ScopedCheckID]; p.ScopedTimeout != nil && p.Result == domain.VerificationInconclusive {
+// PublishedChecksPass uses the checks sent to verifiers of publisher outcomes.
+func PublishedChecksPass(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
+	eligible, err := PublishedVerifierRuns(ctx, tx, d)
+	if err != nil {
+		return false, err
+	}
+	d.Intent.Acceptance = publishedChecks(d.Intent.Acceptance)
+	return RequiredCommandChecksPass(ctx, tx, d, eligible)
+}
+
+func publishedChecks(checks []domain.Check) []domain.Check {
+	var published []domain.Check
+	for _, check := range checks {
+		if check.Kind != domain.CheckMutation {
+			check.FailOnBase = false
+			published = append(published, check)
+		}
+	}
+	return published
+}
+
+func commandChecksPass(d domain.Dossier, results map[domain.ID]domain.ProbeResult, beforeMerge bool) bool {
+	if results[domain.ScopedCheckID].Result == domain.VerificationInconclusive {
 		return false
 	}
 	for _, check := range d.Intent.Acceptance {
-		if skipMutation && check.Kind == domain.CheckMutation {
-			continue
-		}
-		if check.Required && check.Kind.IsCommand() && results[check.ID].Result != domain.VerificationPass {
+		result := results[check.ID].Result
+		if check.Required && check.Kind.IsCommand() && result != domain.VerificationPass ||
+			beforeMerge && check.Kind == domain.CheckMutation && result == "" {
 			return false
 		}
 	}

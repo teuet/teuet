@@ -104,7 +104,7 @@ func routingWait(ctx context.Context, r store.Reader, d domain.Dossier, runs []d
 			}
 			var done bool
 			if published {
-				done, err = dispatch.RequiredCommandChecksPass(ctx, r, d, review.Matches, false)
+				done, err = dispatch.RequiredCommandChecksPass(ctx, r, d, review.Matches)
 			} else {
 				done, err = dispatch.MutationAllowsMerge(ctx, r, d)
 			}

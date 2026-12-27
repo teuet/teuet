@@ -18,6 +18,26 @@ func scopedTimeoutLease(t *testing.T, ff *fleetFixture, role domain.RunRole) Pul
 	return got
 }
 
+func TestUndeclaredScopedInconclusiveRetriesBeforeMerge(t *testing.T) {
+	ff, _, commit := preMergeFixture(t, domain.RepoTarget{RepoID: "repo-1"})
+	ctx := t.Context()
+	for _, result := range []domain.VerificationResult{domain.VerificationInconclusive, domain.VerificationPass} {
+		lease := ff.leasePreMergeVerifier()
+		req := preMergeProbeReceipt(lease, commit, artifact(domain.ArtifactLog, "probe-pass"), domain.VerificationPass)
+		scoped := req.Probes[0]
+		scoped.CheckID, scoped.Result = domain.ScopedCheckID, result
+		req.Probes = append(req.Probes, scoped)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+		if result == domain.VerificationInconclusive {
+			next := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+			equal(t, "no merge or verifier lease during backoff", next.Leased, false)
+			ff.clock.at = ff.clock.at.Add(environmentRetryBackoff[0])
+			check(t, ff.svc.Sweep(ctx))
+		}
+	}
+	scopedTimeoutLease(t, ff, domain.RunMerge)
+}
+
 func TestScopedTimeoutRetriesAndRepeatedTestFails(t *testing.T) {
 	for _, declared := range []bool{true, false} {
 		name := "undeclared"

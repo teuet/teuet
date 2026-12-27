@@ -2610,13 +2610,11 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 					}
 				}
 			}
-			for _, check := range d.Intent.Acceptance {
-				if len(published) > 0 && !d.Bundled() {
-					if check.Kind == domain.CheckMutation {
-						continue
-					}
-					check.FailOnBase = false
-				}
+			checks := d.Intent.Acceptance
+			if len(published) > 0 && !d.Bundled() {
+				checks = publishedChecks(checks)
+			}
+			for _, check := range checks {
 				if check.Kind.IsCommand() || check.Kind == "" {
 					verifier.Checks = append(verifier.Checks, check)
 				}

@@ -575,7 +575,7 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 		if p.ScopedTimeout != nil && (p.CheckID != domain.ScopedCheckID || p.Result != domain.VerificationInconclusive || p.ReusedFrom != "") {
 			return invalid("scoped timeout requires an inconclusive scoped Go check")
 		}
-		if !declared && (p.CheckID != domain.ScopedCheckID || p.Result == domain.VerificationInconclusive && p.ScopedTimeout == nil) {
+		if !declared && p.CheckID != domain.ScopedCheckID {
 			return invalid("probe check is absent from the current intent")
 		}
 		switch p.Result {
@@ -1706,14 +1706,12 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 			}
 		}
 	} else if reviewed || !d.HasMerge() {
-		eligible := matches
+		var verified bool
 		if len(publisherTargets) != 0 && !d.Bundled() {
-			eligible, err = dispatch.PublishedVerifierRuns(c.ctx, c.tx, d)
-			if err != nil {
-				return d, err
-			}
+			verified, err = dispatch.PublishedChecksPass(c.ctx, c.tx, d)
+		} else {
+			verified, err = dispatch.RequiredCommandChecksPass(c.ctx, c.tx, d, matches)
 		}
-		verified, err := dispatch.RequiredCommandChecksPass(c.ctx, c.tx, d, eligible, len(publisherTargets) != 0 && !d.Bundled())
 		if err != nil {
 			return d, err
 		}
@@ -1824,7 +1822,7 @@ func (c command) inconclusiveVerifiers(d domain.Dossier) (map[domain.ID]inconclu
 	out := make(map[domain.ID]inconclusiveProbe)
 	for _, p := range probes {
 		if p.Result == domain.VerificationInconclusive && p.IntentRev == d.Intent.Rev &&
-			p.DeliverySHA256 == d.Delivery.ArtifactSHA256 && (required[p.CheckID] || p.ScopedTimeout != nil) {
+			p.DeliverySHA256 == d.Delivery.ArtifactSHA256 && (required[p.CheckID] || p.CheckID == domain.ScopedCheckID) {
 			out[p.RunID] = inconclusiveProbe{at: p.RecordedAt, scopedTimeout: p.ScopedTimeout != nil || out[p.RunID].scopedTimeout}
 		}
 	}

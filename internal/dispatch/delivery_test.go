@@ -61,6 +61,10 @@ func TestRequiredProbeGatesMerge(t *testing.T) {
 			t.Fatalf("%s: allows=%v err=%v, want %v", tc.name, got, err, tc.want)
 		}
 	}
+	d.Intent.Acceptance = append(d.Intent.Acceptance, domain.Check{ID: "mutation", Kind: domain.CheckMutation})
+	if ok, err := MutationAllowsMerge(ctx, record(domain.VerificationPass), d); err != nil || ok {
+		t.Fatalf("optional mutation without a result: allows=%v err=%v", ok, err)
+	}
 }
 
 // TestSmallDeliveryReview covers the complexity-S reviewer skip conditions in SPEC §4.4:

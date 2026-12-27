@@ -240,13 +240,8 @@ func scopedVerifyBase(ctx context.Context, worktree, protectedTip, head string) 
 // checkVerdict omits an undeclared scoped failure when the package comparison
 // found no regression. The command's raw result remains in its evidence.
 func checkVerdict(check domain.Check, res plugin.VerifyResult, declared bool) (result domain.VerificationResult, report bool) {
-	if check.ID == domain.ScopedCheckID && !declared && res.ScopedTimeout == nil {
-		switch {
-		case res.Result == domain.VerificationFail && !res.Regression:
-			return domain.VerificationPass, false
-		case res.Result == domain.VerificationInconclusive:
-			return res.Result, false
-		}
+	if check.ID == domain.ScopedCheckID && !declared && res.Result == domain.VerificationFail && !res.Regression {
+		return domain.VerificationPass, false
 	}
 	return res.Result, true
 }

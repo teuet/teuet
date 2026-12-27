@@ -663,14 +663,17 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			needHuman = true
 		}
 	}
-	// A scoped regression (SPEC §4.11) already failed twice on the delivery and passed on the
-	// base, so like a failed required check it reworks the item without another re-run.
 	for _, p := range []domain.ProbeResult{probe[domain.ScopedCheckID], publishedProbe[domain.ScopedCheckID]} {
-		if p.Result == domain.VerificationInconclusive && p.ScopedTimeout != nil {
+		if p.Result == domain.VerificationInconclusive {
 			pending = true
-			miss("scoped Go tests reached their time limit")
+			if p.ScopedTimeout != nil {
+				miss("scoped Go tests reached their time limit")
+			} else {
+				miss("required check " + string(domain.ScopedCheckID))
+			}
 		}
 	}
+	// A scoped regression already failed twice on the delivery and passed on the base.
 	if p := probe[domain.ScopedCheckID]; p.Result == domain.VerificationFail {
 		result.failed, result.probeFailed = true, true
 		result.scopedRegression = !slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
