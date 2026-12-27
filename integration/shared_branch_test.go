@@ -163,7 +163,7 @@ func (x *sharedGitFixture) deliverItemWithCheck(goal string, node domain.Node, c
 	pull := func(role domain.RunRole) domain.Run {
 		res, err := x.f.l0.PullLease(x.f.ctx(), nodePrincipal(node.ID), kernel.PullLeaseRequest{NodeID: node.ID})
 		check(x.t, err)
-		if !res.Leased || res.Run == nil {
+		if !res.Leased || res.Run == nil || res.Run.Role != role {
 			x.t.Fatalf("expected %s lease for %s: %+v", role, goal, res)
 		}
 		x.f.nonces[res.Run.ID] = res.LeaseNonce
@@ -197,7 +197,7 @@ func (x *sharedGitFixture) deliverItemWithCheck(goal string, node domain.Node, c
 		check(x.t, err)
 		equal(x.t, "verifier ran", worked, true)
 	} else {
-		verifier := pull(domain.RunVerifier)
+		verifier := x.f.pullVerifier(node.ID, d, art.SHA256)
 		evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "pass "+string(d.ID))
 		x.f.succeed(node.ID, verifier, []domain.Artifact{evidence}, nil, []kernel.ProbeEvidence{{
 			DeliverySHA256: art.SHA256, CheckID: "probe", EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,

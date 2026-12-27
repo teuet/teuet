@@ -137,7 +137,7 @@ func TestShared(t *testing.T) {
 		})
 		reviewer := pullOnly(domain.RunReviewer)
 		f.approveReview(node.ID, reviewer, art.SHA256, nil)
-		verifier := pullOnly(domain.RunVerifier)
+		verifier := f.pullVerifier(node.ID, d, art.SHA256)
 		evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "required checks pass "+string(d.ID))
 		f.succeed(node.ID, verifier, []domain.Artifact{evidence}, nil, []kernel.ProbeEvidence{{
 			DeliverySHA256: art.SHA256, CheckID: domain.ScopedCheckID, EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,

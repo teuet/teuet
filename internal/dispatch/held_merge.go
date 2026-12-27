@@ -128,11 +128,19 @@ func (busy HeldChecks) StackWait(ctx context.Context, tx store.Reader, run domai
 	return busy[target].Detail != nil, err
 }
 
+// firstCheckCanStack reports whether a delivery can use the stack's required-command proof.
+func firstCheckCanStack(d domain.Dossier) bool {
+	return VerifierBeforeMerge(d) && !d.Bundled() && !slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
+		return check.Kind == domain.CheckMutation && !check.Required // even an optional mutation must run
+	})
+}
+
 // checkStack takes ready verifier runs in queue order once the lead has a slot.
 func checkStack(ctx context.Context, tx store.Reader, lead domain.Run, queue []domain.Run,
 	items map[domain.ID]domain.Dossier, krs map[domain.ID]domain.KeyResult, node domain.Node,
 ) (leaseMergeBatch, error) {
 	var batch leaseMergeBatch
+	var replayOnly bool
 	if lead.Role != domain.RunVerifier || lead.Kind != domain.KindItem || lead.DossierID == nil {
 		return batch, nil
 	}
@@ -176,7 +184,7 @@ func checkStack(ctx context.Context, tx store.Reader, lead domain.Run, queue []d
 		if published {
 			continue
 		}
-		repeat := false
+		pending, repeat := false, false
 		if held {
 			ready, err := MutationAllowsMerge(ctx, tx, d)
 			if err != nil {
@@ -186,14 +194,13 @@ func checkStack(ctx context.Context, tx store.Reader, lead domain.Run, queue []d
 				continue
 			}
 		} else {
-			_, pending, moved, err := mergeVerification(ctx, tx, d)
+			_, pending, repeat, err = mergeVerification(ctx, tx, d)
 			if err != nil {
 				return leaseMergeBatch{}, err
 			}
-			if !pending {
+			if !pending && !firstCheckCanStack(d) {
 				continue
 			}
-			repeat = moved
 		}
 		rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventHeldMergeChecked}})
 		if err != nil {
@@ -219,6 +226,7 @@ func checkStack(ctx context.Context, tx store.Reader, lead domain.Run, queue []d
 		}
 		if batch.RepoID == "" {
 			batch = one
+			replayOnly = pending
 			batch.Candidates = nil
 		} else if one.TargetRef != batch.TargetRef || one.PublishTo != batch.PublishTo {
 			continue
@@ -226,14 +234,14 @@ func checkStack(ctx context.Context, tx store.Reader, lead domain.Run, queue []d
 		candidate := one.Candidates[0]
 		candidate.DeliverySHA256 = one.DeliverySHA256
 		candidate.LeaseRunID = run.ID
-		candidate.Checks = slices.DeleteFunc(slices.Clone(d.Intent.Acceptance), func(check domain.Check) bool {
-			return !check.Required || (!check.Kind.IsCommand() && check.Kind != "")
+		candidate.Checks = slices.DeleteFunc(candidate.Checks, func(check domain.Check) bool {
+			return !check.Required
 		})
 		batch.Candidates = append(batch.Candidates, candidate)
 		batch.ordinary = batch.ordinary || !held
 		batch.protect = batch.protect || held || repeat
 	}
-	if len(batch.Candidates) == 1 && !batch.ordinary {
+	if len(batch.Candidates) == 1 && !replayOnly {
 		return leaseMergeBatch{}, nil
 	}
 	return batch, nil

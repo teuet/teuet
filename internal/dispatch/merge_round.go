@@ -331,7 +331,15 @@ func ordinaryRoundWait(ctx context.Context, tx store.Reader, run domain.Run, ite
 			if err != nil {
 				return domain.DossierWait{}, nil, err
 			}
-			if pending {
+			ready := pending
+			if !ready && len(round.members) > 1 && firstCheckCanStack(item) {
+				review, err := DeliveryReview(ctx, tx, item)
+				if err != nil {
+					return domain.DossierWait{}, nil, err
+				}
+				ready = review.Cleared
+			}
+			if ready {
 				token := domain.HeldStackWait
 				if len(round.members) == 0 {
 					token = domain.HeldRoundWait
@@ -513,7 +521,7 @@ func planMergeRounds(ctx context.Context, tx store.Reader, queued, runs []domain
 		if err != nil {
 			return plan, err
 		}
-		if pending && !published {
+		if !published && (pending || review.Cleared && firstCheckCanStack(item)) {
 			branch := branches[0]
 			checkRuns[run.ID] = true
 			if cutoff, present := competing[branch]; !present || !cutoff.IsZero() && run.QueuedAt.Before(cutoff) {
@@ -530,7 +538,7 @@ func planMergeRounds(ctx context.Context, tx store.Reader, queued, runs []domain
 		return plan, err
 	}
 
-	// Give the merges already queued when replay verification was requested
+	// Give the merges already queued when verification was requested
 	// a turn to publish or join it. Later arrivals cannot postpone that round.
 	type entry struct {
 		run  domain.Run

@@ -1092,10 +1092,10 @@ queue:
 							if err != nil {
 								return PullResult{}, err
 							}
-							if pending {
-								if roundQueue.merging[branch] || req.Target != nil && roundQueue.draining(branch, allRuns) {
-									continue
-								}
+							if (pending || repeat) && (roundQueue.merging[branch] || req.Target != nil && roundQueue.draining(branch, allRuns)) {
+								continue
+							}
+							if pending || reviewed && firstCheckCanStack(d) {
 								checkTarget, checkProtected = branch, repeat
 							}
 						}

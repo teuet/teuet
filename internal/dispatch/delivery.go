@@ -246,7 +246,7 @@ func mergeVerification(ctx context.Context, tx store.Reader, d domain.Dossier) (
 	if !slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
 		switch row.Kind {
 		case domain.EventSideEffectFenceRejected:
-			return row.Detail.ReasonCode == merge.ReasonVerifyReplay
+			return row.Detail.ReasonCode == merge.ReasonVerifyReplay || row.Detail.ReasonCode == merge.ReasonStaleBase
 		case domain.EventHeldMergeChecked:
 			return row.Detail.ReasonCode == merge.ReasonStaleBase
 		case domain.EventRunCompleted:
@@ -256,22 +256,41 @@ func mergeVerification(ctx context.Context, tx store.Reader, d domain.Dossier) (
 	}) {
 		return false, false, false, nil
 	}
-	leased := make(map[domain.ID]bool)
+	leased := make(map[domain.ID]domain.AuditRow)
 	passed := false
 	for _, row := range rows {
 		switch row.Kind {
 		case domain.EventRunLeased:
-			leased[row.EntityID] = slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256)
+			if slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256) {
+				leased[row.EntityID] = row
+			} else {
+				delete(leased, row.EntityID)
+			}
 		case domain.EventSideEffectFenceRejected:
-			if row.Detail.ReasonCode == merge.ReasonVerifyReplay && len(row.Detail.RelatedIDs) > 0 && leased[row.Detail.RelatedIDs[0]] {
+			if len(row.Detail.RelatedIDs) == 0 {
+				continue
+			}
+			lease, ok := leased[row.Detail.RelatedIDs[0]]
+			if !ok {
+				continue
+			}
+			switch row.Detail.ReasonCode {
+			case merge.ReasonVerifyReplay:
 				deferred, pending, repeat = true, true, repeat || passed
+			case merge.ReasonStaleBase:
+				// The guarded ref update can lose its base after the stack passed.
+				if slices.ContainsFunc(lease.Detail.Changes, func(change domain.FieldChange) bool {
+					return change.Field == domain.HeldMergeBatchField
+				}) {
+					pending, repeat = deferred, true
+				}
 			}
 		case domain.EventHeldMergeChecked:
-			if deferred && row.Detail.ReasonCode == merge.ReasonStaleBase && leased[row.EntityID] {
-				pending, repeat = true, true
+			if _, ok := leased[row.EntityID]; ok && row.Detail.ReasonCode == merge.ReasonStaleBase {
+				pending, repeat = deferred, true
 			}
 		case domain.EventRunCompleted:
-			if !leased[row.EntityID] {
+			if _, ok := leased[row.EntityID]; !ok {
 				continue
 			}
 			run, err := tx.Run(ctx, row.EntityID)
