@@ -241,9 +241,9 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 				run, err := tx.Run(t.Context(), rework.Run.ID)
 				check(t, err)
 				equal(t, "flag lives on queue event", run.LowestEffort, false)
-				reviewed, _, err := dispatch.DeliveryProgress(t.Context(), tx, current)
+				progress, err := dispatch.DeliveryProgress(t.Context(), tx, current)
 				check(t, err)
-				equal(t, "approval inherited", reviewed, retained)
+				equal(t, "approval inherited", progress.Cleared, retained)
 				return nil
 			})
 			equal(t, "fresh reviewer leased", pull(domain.RunReviewer).Leased, !retained)
@@ -527,9 +527,9 @@ func TestMechanicalRebaseMultiRepoReview(t *testing.T) {
 			deliverManifest(*rework.Run, rework.DeliveryPatchIdentities[repoA.ID], tipA, movedB, rebasedB)
 
 			f.view(func(tx store.Reader) error {
-				reviewed, _, err := dispatch.DeliveryProgress(t.Context(), tx, f.dossier(d.ID))
+				progress, err := dispatch.DeliveryProgress(t.Context(), tx, f.dossier(d.ID))
 				check(t, err)
-				equal(t, "multi-repo approval inherited", reviewed, same)
+				equal(t, "multi-repo approval inherited", progress.Cleared, same)
 				return nil
 			})
 			equal(t, "fresh reviewer leased", pull(domain.RunReviewer).Leased, !same)

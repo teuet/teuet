@@ -296,8 +296,8 @@ func (c command) deliveryLandedCompletely(d domain.Dossier) (bool, error) {
 	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || (!d.HasMerge() && d.Operation() == "") {
 		return false, nil
 	}
-	_, published, err := dispatch.DeliveryProgress(c.ctx, c.tx, d)
-	return published, err
+	progress, err := dispatch.DeliveryProgress(c.ctx, c.tx, d)
+	return progress.Published, err
 }
 
 func postMergeFinding(regressions []postMergeRegression) (string, []string) {

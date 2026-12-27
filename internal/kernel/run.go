@@ -1506,11 +1506,11 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	}) {
 		return d, nil
 	}
-	review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
+	progress, err := dispatch.DeliveryProgress(c.ctx, c.tx, d)
 	if err != nil {
 		return d, err
 	}
-	if review.Failed {
+	if progress.Failed {
 		return c.evaluateAcceptance(d, "")
 	}
 	if d, err = c.continueMessageRework(d); err != nil || d.State != domain.DossierDelivered {
@@ -1557,7 +1557,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	}) {
 		return d, err
 	}
-	runs, matches := review.Runs, review.Matches
+	runs, matches := progress.Runs, progress.Matches
 	for _, se := range effects {
 		if matches[se.RunID] && awaitingSideEffectAuthorization(se, d) && !approvedSideEffect(asks, d.Owner, se.OpID) {
 			if needsReplacementAuthorization(asks, d.Owner, se.OpID) {
@@ -1588,16 +1588,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if err != nil {
 		return d, err
 	}
-	reviewed := review.Cleared
-	published, err := dispatch.DeliveryPublished(c.ctx, c.tx, d, review)
-	if err != nil {
-		return d, err
-	}
-	publisherTargets, err := dispatch.PublisherVerificationTargets(c.ctx, c.tx, d, matches)
-	if err != nil {
-		return d, err
-	}
-	if published && d.HasMerge() && len(publisherTargets) == 0 {
+	if progress.LocalMergeLanded(d) {
 		for _, run := range runs {
 			if run.Role == domain.RunVerifier && run.Kind == domain.KindItem && run.EndedAt == nil && run.LeasedAt == nil {
 				if err := c.revokeRun(run, "delivery_landed"); err != nil {
@@ -1605,12 +1596,12 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 				}
 			}
 		}
-		if review.Cleared {
+		if progress.Cleared {
 			return c.evaluateAcceptance(d, "")
 		}
 	}
-	if review.SmallReason != "" {
-		if err := c.noteDecision(d, review.SmallReason); err != nil {
+	if progress.SmallReason != "" {
+		if err := c.noteDecision(d, progress.SmallReason); err != nil {
 			return d, err
 		}
 	}
@@ -1618,41 +1609,23 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	var roles []domain.RunRole
 	// Queue the outstanding review. Dispatch may hold its lease for the checks.
 	// A small delivery awaiting proof that can replace review needs no review run yet.
-	if !reviewed && !review.SmallPending && trial == nil {
+	if progress.ReviewOwed() && trial == nil {
 		roles = append(roles, domain.RunReviewer)
 	}
-	if !published {
-		ready, err := dispatch.MutationAllowsMerge(c.ctx, c.tx, d)
-		if err != nil {
-			return d, err
-		}
-		if !ready {
-			roles = append(roles, domain.RunVerifier)
-		} else {
-			for _, run := range runs {
-				if d.HasMerge() && run.Role == domain.RunVerifier && run.Kind == domain.KindItem &&
-					run.EndedAt == nil && run.LeasedAt == nil && run.IntentRev == d.Intent.Rev {
-					if err := c.revokeRun(run, "delivery_checks_passed"); err != nil {
-						return d, err
-					}
+	if progress.ChecksOwed && (!progress.Published || progress.Cleared || !d.HasMerge()) {
+		roles = append(roles, domain.RunVerifier)
+	}
+	if !progress.Published && progress.MergeChecksPassed {
+		for _, run := range runs {
+			if d.HasMerge() && run.Role == domain.RunVerifier && run.Kind == domain.KindItem &&
+				run.EndedAt == nil && run.LeasedAt == nil && run.IntentRev == d.Intent.Rev {
+				if err := c.revokeRun(run, "delivery_checks_passed"); err != nil {
+					return d, err
 				}
 			}
-			if reviewed && !externalHoldsMerge(d, effects, matches) {
-				roles = append(roles, domain.RunMerge)
-			}
 		}
-	} else if reviewed || !d.HasMerge() {
-		var verified bool
-		if len(publisherTargets) != 0 && !d.Bundled() {
-			verified, err = dispatch.PublishedChecksPass(c.ctx, c.tx, d)
-		} else {
-			verified, err = dispatch.RequiredCommandChecksPass(c.ctx, c.tx, d, matches)
-		}
-		if err != nil {
-			return d, err
-		}
-		if !verified {
-			roles = append(roles, domain.RunVerifier)
+		if progress.Cleared && !externalHoldsMerge(d, effects, matches) {
+			roles = append(roles, domain.RunMerge)
 		}
 	}
 	if len(roles) > 0 && pools == nil {
@@ -1663,7 +1636,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	}
 	for _, role := range roles {
 		if role == domain.RunMerge {
-			_, prolonged, err := dispatch.MergeRetryAt(c.ctx, c.tx, d, review)
+			_, prolonged, err := dispatch.MergeRetryAt(c.ctx, c.tx, d, progress.DeliveryReviewStatus)
 			if err != nil {
 				return d, err
 			}

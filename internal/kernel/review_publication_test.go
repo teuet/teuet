@@ -151,11 +151,11 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 			}
 			unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
 			unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
-			reviewed, _, err := dispatch.DeliveryProgress(t.Context(), &ff.db.tx, ff.dossier(d.ID))
+			progress, err := dispatch.DeliveryProgress(t.Context(), &ff.db.tx, ff.dossier(d.ID))
 			check(t, err)
 			pull := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-			if reviewed || pull.Run != nil && pull.Run.Role == domain.RunMerge {
-				t.Fatalf("unsafe review advanced publication: reviewed=%v run=%+v", reviewed, pull.Run)
+			if progress.Cleared || pull.Run != nil && pull.Run.Role == domain.RunMerge {
+				t.Fatalf("unsafe review advanced publication: reviewed=%v run=%+v", progress.Cleared, pull.Run)
 			}
 			if tc.decision == domain.DecisionReject {
 				equal(t, "review rejection enters rework", ff.dossier(d.ID).State, domain.DossierRunning)
@@ -353,9 +353,9 @@ func TestSameIntentReplacementNeedsFreshReview(t *testing.T) {
 	old := reviewPublicationRequest(d, lease, commit.SHA256)
 	permit := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, old))(t)
 	equal(t, "prior merge held", permit.Allowed, false)
-	reviewed, _, err := dispatch.DeliveryProgress(t.Context(), &ff.db.tx, current)
+	progress, err := dispatch.DeliveryProgress(t.Context(), &ff.db.tx, current)
 	check(t, err)
-	equal(t, "prior review does not clear replacement", reviewed, false)
+	equal(t, "prior review does not clear replacement", progress.Cleared, false)
 	fresh := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	equal(t, "fresh review is a different run", fresh.Run.ID == review.Run.ID, false)
 }

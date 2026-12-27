@@ -364,15 +364,59 @@ func smallDeliveryReview(ctx context.Context, tx store.Reader, d domain.Dossier,
 	return false, true, "", nil
 }
 
-// DeliveryProgress derives fleet acceptance prerequisites from the current delivery
-// and the completed runs and protected publications that belong to it.
-func DeliveryProgress(ctx context.Context, tx store.Reader, d domain.Dossier) (reviewed, published bool, err error) {
+type DeliveryStatus struct {
+	DeliveryReviewStatus
+	Published         bool
+	PublisherTargets  map[domain.ID]string
+	MergeChecksPassed bool
+	ChecksOwed        bool
+}
+
+func (p DeliveryStatus) ReviewOwed() bool { return !p.Cleared && !p.SmallPending }
+
+// DeliveryProgress derives what the current delivery owes from its ledger evidence.
+func DeliveryProgress(ctx context.Context, tx store.Reader, d domain.Dossier) (DeliveryStatus, error) {
+	var p DeliveryStatus
+	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
+		return p, nil
+	}
 	review, err := DeliveryReview(ctx, tx, d)
 	if err != nil {
-		return false, false, err
+		return p, err
 	}
-	published, err = DeliveryPublished(ctx, tx, d, review)
-	return review.Cleared, published, err
+	p.DeliveryReviewStatus = review
+	if p.Published, err = DeliveryPublished(ctx, tx, d, review); err != nil {
+		return p, err
+	}
+	if p.MergeChecksPassed, err = MutationAllowsMerge(ctx, tx, d); err != nil {
+		return p, err
+	}
+	if d.HasMerge() {
+		if p.PublisherTargets, err = PublisherVerificationTargets(ctx, tx, d, p.Matches); err != nil {
+			return p, err
+		}
+	}
+	if !p.Published || p.LocalMergeLanded(d) {
+		p.ChecksOwed = !p.Published && !p.MergeChecksPassed
+		return p, nil
+	}
+	var passed bool
+	if len(p.PublisherTargets) > 0 && !d.Bundled() {
+		passed, err = PublishedChecksPass(ctx, tx, d)
+	} else {
+		passed, err = RequiredCommandChecksPass(ctx, tx, d, p.Matches)
+	}
+	p.ChecksOwed = !passed
+	return p, err
+}
+
+func (p DeliveryStatus) LocalMergeLanded(d domain.Dossier) bool {
+	return p.Published && d.HasMerge() && len(p.PublisherTargets) == 0
+}
+
+// CanVerify reports whether a queued verifier can run at this stage, including explicit reruns.
+func (p DeliveryStatus) CanVerify(d domain.Dossier) bool {
+	return !d.HasMerge() || p.Published && len(p.PublisherTargets) > 0 || !p.Published && VerifierBeforeMerge(d)
 }
 
 // DeliveryPublished uses the leases already read for the delivery under review.

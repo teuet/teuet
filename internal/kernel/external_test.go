@@ -558,6 +558,23 @@ func (x *externalEdit) runs(role domain.RunRole) (n int) {
 	return n
 }
 
+func TestPublisherCheckWaitMatchesDispatch(t *testing.T) {
+	x := newExternalEdit(t)
+	ctx := t.Context()
+	x.report.State, x.report.ResultRef = domain.SideEffectCommitted, strings.Repeat("a", 40)
+	unwrap(x.svc.ResolveSideEffect(ctx, x.nodeAct, x.report))(t)
+
+	d := x.dossier(x.d.ID)
+	const block = dispatch.RoutingBlockPrefix + "check under the current rules"
+	wait := unwrap(routingWait(ctx, &x.db.tx, d, nil, map[domain.RunRole]string{domain.RunVerifier: block}, domain.DossierWait{}))(t)
+	verifier := pullReviewFixtureRole(t, x.fleetFixture, domain.RunVerifier)
+	if wait.WaitingOn != domain.WaitNode || wait.Detail == nil || wait.Detail.Token != block {
+		t.Fatalf("dispatch leased a verifier for the published result, but the routing wait was %+v", wait)
+	}
+	completeReviewProbe(t, x.fleetFixture, *verifier.Run, d.Delivery.ArtifactSHA256)
+	equal(t, "item after the published check", x.dossier(d.ID).State, domain.DossierConfirmed)
+}
+
 // TestExternalEditIsReviewedDirectly: bob solves a conflict and adds a commit outside, and one
 // review of that content is all the item needs.
 func TestExternalEditIsReviewedDirectly(t *testing.T) {

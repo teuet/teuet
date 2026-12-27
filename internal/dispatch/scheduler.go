@@ -863,6 +863,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		var vendor vendorRule
 		var pinned *domain.Run // the only node that has the commit of this run
 		runPools := allPools
+		var progress DeliveryStatus
 		var changed []string // delivered paths a merge run claims instead of the hint
 		if run.DossierID != nil {
 			d, ok := dossierByID[*run.DossierID]
@@ -912,16 +913,11 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 				return PullResult{}, err
 			}
 			if d.Delivery != nil && (run.Role == domain.RunMerge || run.Role == domain.RunVerifier) {
-				review, err := DeliveryReview(ctx, tx, d)
+				progress, err = DeliveryProgress(ctx, tx, d)
 				if err != nil {
 					return PullResult{}, err
 				}
-				published, err := DeliveryPublished(ctx, tx, d, review)
-				if err != nil {
-					return PullResult{}, err
-				}
-				reviewed := review.Cleared
-				if grant != nil && !reviewed && !review.SmallPending && run.Kind != domain.KindShadow && pinned == nil && d.State != domain.DossierConfirmed {
+				if grant != nil && progress.ReviewOwed() && run.Kind != domain.KindShadow && pinned == nil && d.State != domain.DossierConfirmed {
 					// Safety net: a queued verifier or merge stranded on
 					// an unreviewed delivery -- most often a rework the kernel's own queueing
 					// missed -- must not wait on a reviewer run that nothing ever queues. Queue
@@ -938,36 +934,18 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 						return PullResult{}, err
 					}
 				}
-				if run.Role == domain.RunMerge && !reviewed {
-					// Publication waits for review. The verifier can lease as soon as queued.
+				if run.Role == domain.RunVerifier && !progress.CanVerify(d) {
 					continue
 				}
-				if run.Role == domain.RunVerifier && d.HasMerge() {
-					if published {
-						targets, err := PublisherVerificationTargets(ctx, tx, d, review.Matches)
-						if err != nil {
-							return PullResult{}, err
-						}
-						if len(targets) == 0 {
-							continue
-						}
-					} else if !VerifierBeforeMerge(d) {
+				if run.Role == domain.RunMerge {
+					if !progress.Cleared || !progress.MergeChecksPassed {
 						continue
 					}
-				}
-				if run.Role == domain.RunMerge {
-					retryAt, _, err := MergeRetryAt(ctx, tx, d, review)
+					retryAt, _, err := MergeRetryAt(ctx, tx, d, progress.DeliveryReviewStatus)
 					if err != nil {
 						return PullResult{}, err
 					}
 					if now.Before(retryAt) {
-						continue
-					}
-					ready, err := MutationAllowsMerge(ctx, tx, d)
-					if err != nil {
-						return PullResult{}, err
-					}
-					if !ready {
 						continue
 					}
 				}
@@ -1245,16 +1223,8 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 			(leased.Role == domain.RunReviewer || leased.Role == domain.RunMerge || leased.Role == domain.RunVerifier) {
 			leaseEv.Detail.ArtifactHashes = []domain.Hash{dossierPtr.Delivery.ArtifactSHA256}
 		}
-		var publishedTargets map[domain.ID]string
-		if leased.Role == domain.RunVerifier && dossierPtr != nil && dossierPtr.Delivery != nil && dossierPtr.HasMerge() {
-			matches, err := DeliveryRuns(ctx, tx, *dossierPtr)
-			if err != nil {
-				return PullResult{}, err
-			}
-			publishedTargets, err = PublisherVerificationTargets(ctx, tx, *dossierPtr, matches)
-			if err != nil {
-				return PullResult{}, err
-			}
+		publishedTargets := progress.PublisherTargets
+		if leased.Role == domain.RunVerifier && len(publishedTargets) > 0 {
 			if oid := PublishedMarker(*dossierPtr, publishedTargets); oid != "" && oid != string(dossierPtr.Delivery.ArtifactSHA256) {
 				encoded, _ := json.Marshal(oid)
 				leaseEv.Detail.Changes = append(leaseEv.Detail.Changes, domain.FieldChange{Field: verifierPublishedOID, After: encoded})
@@ -3164,8 +3134,8 @@ func workerDeliveryArtifact(ctx context.Context, tx store.Reader, d domain.Dossi
 	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
 		return "", nil, nil
 	}
-	_, published, err := DeliveryProgress(ctx, tx, d)
-	if err != nil || published {
+	progress, err := DeliveryProgress(ctx, tx, d)
+	if err != nil || progress.Published {
 		return "", nil, err
 	}
 	return d.Delivery.ArtifactSHA256, nil, nil

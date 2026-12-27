@@ -261,21 +261,17 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 		}
 	}
 	if req.Action == domain.ActionMerge {
-		review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
+		progress, err := dispatch.DeliveryProgress(c.ctx, c.tx, d)
 		if err != nil {
 			return "", "", err
 		}
-		if d.Delivery == nil || !review.Cleared {
+		if !progress.Cleared {
 			return "delivery_review_not_cleared", "", nil
 		}
-		if run.LeaseEpoch != 0 && run.DossierID != nil && !review.Matches[run.ID] {
+		if run.LeaseEpoch != 0 && run.DossierID != nil && !progress.Matches[run.ID] {
 			return "stale_delivery", "", nil
 		}
-		ready, err := dispatch.MutationAllowsMerge(c.ctx, c.tx, d)
-		if err != nil {
-			return "", "", err
-		}
-		if !ready {
+		if !progress.MergeChecksPassed {
 			return "delivery_checks_not_cleared", "", nil
 		}
 		if reason, err := c.invalidMergeTarget(d, req.Target); err != nil {
