@@ -124,7 +124,7 @@ func TestQueueOrder(t *testing.T) {
 		for range 3 {
 			pull()
 		}
-		want := []domain.ID{"e-first-objective", "f-coordinator", "g-split-objective", "d-priority", "a-first", "c-continued", "b-shadow"}
+		want := []domain.ID{"f-coordinator", "g-split-objective", "c-continued", "e-first-objective", "a-first", "d-priority", "b-shadow"}
 		if !slices.Equal(got, want) {
 			t.Fatalf("order = %v, want %v", got, want)
 		}

@@ -286,7 +286,7 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 		t.Fatal("timed out waiting for old agent to start long run")
 	}
 
-	// Queue a second dossier for bob before starting the new process.
+	// Queue continued work for bob so the new process can use the reserved place.
 	dBob, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{
 		KRID:        kr.ID,
 		Owner:       alice.ID,
@@ -294,6 +294,19 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 		RepoTargets: []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"bob.txt"}}},
 	})
 	check(err)
+	ended := clock.Now()
+	prior := domain.Run{
+		ID: ids.NewID(), DossierID: &dBob.ID, IntentRev: dBob.Intent.Rev, Role: domain.RunWorker,
+		NodeID: nodeActor.ID, PoolID: spec.PoolID, Runtime: spec.Name, LeaseEpoch: 1,
+		QueuedAt: ended, LeasedAt: &ended, EndedAt: &ended, Outcome: new(domain.RunCancelled),
+	}
+	check(db.Update(ctx, func(tx store.Tx) error {
+		return tx.InsertRun(ctx, prior, domain.AuditRow{
+			EventID: ids.NewID(), Kind: domain.EventRunStarted, EntityKind: domain.EntityRun,
+			EntityID: prior.ID, DossierID: prior.DossierID, At: ended,
+			Actor: domain.Principal{ID: domain.L0ActorID, Kind: domain.PrincipalKernel},
+		})
+	}))
 	check(svc.Sweep(ctx))
 
 	newFinished := make(chan domain.ID, 1)

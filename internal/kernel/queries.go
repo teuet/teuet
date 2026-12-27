@@ -1005,7 +1005,8 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 		}
 		if wait.Detail.HeldStack() || wait.Detail.HeldRound() || run.Role != domain.RunAuditor &&
 			!out[id].Detail.HeldStack() && !out[id].Detail.HeldRound() &&
-			(out[id].Detail == nil || run.Role == domain.RunReviewer) {
+			(out[id].Detail == nil || dispatch.WorkerCapacityHold(wait.Detail) ||
+				run.Role == domain.RunReviewer && !dispatch.WorkerCapacityHold(out[id].Detail)) {
 			out[id] = wait
 		}
 	}
@@ -1064,8 +1065,8 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 			wait.DetailUnavailable, wait.For, wait.Ask = "", "", nil
 		} else if hold.Detail != nil && facts.Held == "" {
 			free := wait.WaitingOn == domain.WaitNone || wait.WaitingOn == domain.WaitQuota
-			windows := strings.HasPrefix(hold.Detail.Token, WindowsWaitPrefix)
-			if free || windows && wait.WaitingOn == domain.WaitNode ||
+			nodeHold := strings.HasPrefix(hold.Detail.Token, WindowsWaitPrefix) || dispatch.WorkerCapacityHold(hold.Detail)
+			if free || nodeHold && wait.WaitingOn == domain.WaitNode ||
 				d.State == domain.DossierDelivered && strings.HasPrefix(hold.Detail.Token, dispatch.VendorWaitPrefix) && wait.Detail != nil && wait.Detail.Token == domain.HumanDecisionWait {
 				wait.WaitingOn, wait.Detail, wait.DetailUnavailable, wait.For, wait.Ask = hold.WaitingOn, hold.Detail, "", "", nil
 				if !hold.Since.IsZero() {

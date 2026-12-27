@@ -748,14 +748,12 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		if r.DossierID != nil {
 			d = dossierByID[*r.DossierID]
 			kind, scope = "KR", string(d.KRID)
-			if r.Role == domain.RunWorker && r.Kind != domain.KindShadow {
+			if itemWorker(r) {
 				runs, err := loadDossierRuns(*r.DossierID)
 				if err != nil {
 					return PullResult{}, err
 				}
-				started = slices.ContainsFunc(runs, func(prev domain.Run) bool {
-					return prev.Role == domain.RunWorker && prev.Kind != domain.KindShadow && prev.LeaseEpoch > 0
-				})
+				started = startedWorker(r, runs)
 			}
 		}
 		if kind == "KR" {
@@ -887,8 +885,44 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 	sampleBusy := slices.ContainsFunc(allRuns, func(r domain.Run) bool {
 		return weekly(r) && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
 	})
+	first := usage{busy: map[domain.ID]int{}}
+	firstRuns := map[domain.ID]bool{}
+	var holders []domain.Run
+	if slices.ContainsFunc(queued, func(run domain.Run) bool {
+		return itemWorker(run) && (waits != nil || keys[run.ID].rank == 2)
+	}) {
+		for _, run := range allRuns {
+			if run.LeaseEpoch == 0 || run.EndedAt != nil {
+				continue
+			}
+			holders = append(holders, run)
+			if itemWorker(run) {
+				history, err := loadDossierRuns(*run.DossierID)
+				if err != nil {
+					return PullResult{}, err
+				}
+				if !startedWorker(run, history) {
+					firstRuns[run.ID] = true
+					first.start(run.Role, run.NodeID, dossierByID[*run.DossierID].KRID, run.PoolID, run.Runtime)
+				}
+			}
+		}
+	}
+	liveUsage := used
+	if waits != nil {
+		liveUsage.busy = maps.Clone(used.busy)
+	}
+	preview := previewWorkers(queued, keys)
+	candidates := queued
+	if len(preview) > 0 {
+		candidates = append(preview, queued...)
+	}
+	continued := map[domain.ID]int{}
 queue:
-	for _, run := range queued {
+	for index, run := range candidates {
+		key := keys[run.ID]
+		firstRound := itemWorker(run) && key.rank == 2
+		previewing := index < len(preview)
 		// A checked single delivery publishes through the ordinary fenced path
 		// while keeping the held round's branch turn and deadline.
 		heldPublication := slices.ContainsFunc(roundQueue.ordinary[run.ID], func(branch heldMergeTarget) bool {
@@ -1166,15 +1200,21 @@ queue:
 		if err != nil {
 			return PullResult{}, err
 		}
-		filtered := filterArms(servingNodes(fleetNodes, run), runPools, dossierPtr, run.Role, raised, "", inFlightByPool, now, exclude, returning)
-		if pinned != nil {
-			filtered.survivors = slices.DeleteFunc(filtered.survivors, func(c armCandidate) bool { return c.node.ID != pinned.NodeID })
+		filter := func(inFlight map[domain.ID]int, returning map[domain.ID]bool) filterOutcome {
+			out := filterArms(servingNodes(fleetNodes, run), runPools, dossierPtr, run.Role, raised, "", inFlight, now, exclude, returning)
+			if pinned != nil {
+				out.survivors = slices.DeleteFunc(out.survivors, func(c armCandidate) bool { return c.node.ID != pinned.NodeID })
+			}
+			if run.Role == domain.RunWorker {
+				if runtime := checkingPreference(dossier, fleetNodes, room, out.survivors); runtime != "" {
+					return filterOutcome{waitReason: domain.WaitNode, cause: "waiting for the first check of " + runtime}
+				}
+			}
+			return out
 		}
+		filtered := filter(inFlightByPool, returning)
 		var limit *domain.RunLimit
 		if run.Role == domain.RunWorker {
-			if runtime := checkingPreference(dossier, fleetNodes, room, filtered.survivors); runtime != "" {
-				filtered = filterOutcome{waitReason: domain.WaitNode, cause: "waiting for the first check of " + runtime}
-			}
 			filtered.survivors, limit = limitArms(used.reached, dossier.KRID, filtered.survivors)
 		}
 		if len(filtered.survivors) == 0 && waits == nil {
@@ -1194,7 +1234,35 @@ queue:
 		if req.Target != nil {
 			ranked = slices.DeleteFunc(ranked, func(a armCandidate) bool { return a.node.ID != req.NodeID })
 		}
-		selected, wait := used.choose(run, ranked, room)
+		var holdFirst func(armCandidate) string
+		if firstRound {
+			holdFirst = func(arm armCandidate) string {
+				switch {
+				case key.firstBy == 2 && used.neededByContinued(arm, room, continued, now):
+					return "waiting for continued work to take its turn"
+				case used.reservesWorker(arm, room, first.busy, now):
+					return "waiting for a place beyond the one reserved for continued work"
+				}
+				return ""
+			}
+		}
+		selected, wait := used.choose(run, ranked, room, holdFirst)
+		if previewing {
+			if selected.node.ID != "" {
+				scopes := map[domain.ID]bool{}
+				for _, arm := range ranked {
+					if choice, _ := used.choose(run, []armCandidate{arm}, room, nil); choice.node.ID != "" {
+						for _, limit := range used.workerLimits(arm, room, now) {
+							scopes[limit.scope] = true
+						}
+					}
+				}
+				for scope := range scopes {
+					continued[scope]++
+				}
+			}
+			continue
+		}
 		if selected.node.ID == "" {
 			if waits != nil {
 				switch {
@@ -1204,6 +1272,13 @@ queue:
 					wait = limitWait(*limit)
 				case filtered.cause != "":
 					wait = domain.DossierWait{WaitingOn: filtered.waitReason, Detail: &domain.WaitDetail{Token: filtered.cause}}
+				}
+				if itemWorker(run) && !firstRound && !held && used.reached[dossier.KRID].Scope == "" &&
+					(wait.WaitingOn != domain.WaitQuota || filtered.rejection == RejectQuota) {
+					fitting := filter(nil, nil)
+					if reason := liveUsage.workerCapacityWait(fitting.survivors, room, holders, firstRuns, now); reason != "" {
+						wait = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: reason}}
+					}
 				}
 				if wait.Detail != nil {
 					if !isDeterministicRole(run.Role) && len(ranked) > 0 {
@@ -1224,7 +1299,10 @@ queue:
 			if heldTarget.TargetRef != "" {
 				plannedHeld[heldTarget] = true
 			}
-			used.start(run.Role, selected.node.ID, dossier.KRID, selected.pool.Runtime)
+			used.start(run.Role, selected.node.ID, dossier.KRID, selected.pool.ID, selected.pool.Runtime)
+			if firstRound {
+				first.start(run.Role, selected.node.ID, dossier.KRID, selected.pool.ID, selected.pool.Runtime)
+			}
 			sampleBusy = sampleBusy || weekly(run)
 			if run.Role == domain.RunMerge && run.Kind != domain.KindShadow && !heldPublication {
 				for _, branch := range roundQueue.ordinary[run.ID] {
