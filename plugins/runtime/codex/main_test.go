@@ -747,6 +747,7 @@ func TestCodexStreamDiagnostics(t *testing.T) {
 		{"capacity", `{"type":"turn.completed"}`, "capacity", "0", "", ""},
 		{"rate limit", `{"type":"turn.completed"}`, "rate limit", "0", "", ""},
 		{"invalid token", `{"type":"turn.completed"}`, "invalid token", "0", "", ""},
+		{"missing terminal event", "", "", "0", plugin.ErrorFailure, ""},
 		{"last stderr line", "", "rate limit\nunauthorized\n  ", "1", plugin.ErrorAuth, ""},
 		{"event excludes stderr", `{"type":"turn.failed","error":{"message":"alice failed"}}`, "unauthorized", "1", plugin.ErrorFailure, ""},
 		{"401 beats text", `{"type":"error","error":{"code":401,"message":"rate limit"}}`, "", "1", plugin.ErrorAuth, ""},

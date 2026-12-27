@@ -97,3 +97,21 @@ func TestScopedTestPackagesGoFixtures(t *testing.T) {
 		})
 	}
 }
+
+func TestScopedTestPackagesIncludesRuntimeSuite(t *testing.T) {
+	dir := writeScopedFixtureModule(t)
+	const cmd = "plugins/runtime/codex/main.go"
+	const fixture = "plugins/runtime/codex/testdata/input.go"
+	writeFiles(t, dir, map[string]string{
+		"plugins/runtime/approach_test.go": "package runtime_test\n",
+		cmd:                                "package main\nfunc main() {}\n",
+		fixture:                            "package input\n",
+	})
+	want := []string{"example.invalid/scoped/plugins/runtime", "example.invalid/scoped/plugins/runtime/codex"}
+	for _, file := range []string{cmd, fixture} {
+		got, err := ScopedTestPackages(t.Context(), dir, []string{file})
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("scoped packages for %s = %v, %v, want %v", file, got, err, want)
+		}
+	}
+}

@@ -83,7 +83,7 @@ func TestCodexWaitFitsNodeSilenceLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	limit := regexp.MustCompile(`(?m)^var runSilentLimit = (.*)$`).FindSubmatch(src)
+	limit := regexp.MustCompile(`(?m)^var runSilentLimit = ([^\r\n]*)\r?$`).FindSubmatch(src)
 	if len(limit) != 2 || string(limit[1]) != fmt.Sprintf("%d * time.Minute", codexRunSilentMinutes) {
 		t.Fatalf("node runSilentLimit changed: %q; update the Codex waiting instructions", limit)
 	}

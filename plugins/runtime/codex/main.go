@@ -424,14 +424,13 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 	defer cleanupEnv()
 
 	instructions, err := codexInstructionOverride(ctx, workDir, bin, env)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		_ = emit(plugin.Event{Error: &plugin.RuntimeError{Class: plugin.ErrorEnvironment, Message: fmt.Sprintf("read Codex developer instructions: %v", err)}})
-		return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 1}})
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	args = slices.Insert(args, 1, "-c", instructions)
+	// Leave Codex's own instructions in effect if the optional read fails.
+	if err == nil {
+		args = slices.Insert(args, 1, "-c", instructions)
+	}
 
 	if len(req.OutputSchema) > 0 {
 		f, err := os.CreateTemp(req.Env["TMPDIR"], "teuet-codex-schema-*.json")
