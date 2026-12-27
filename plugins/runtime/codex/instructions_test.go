@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -89,5 +91,46 @@ func TestCodexWaitFitsNodeSilenceLimit(t *testing.T) {
 	}
 	if max(codexStartWait, codexPollWait, codexCommandLimit) >= codexExecWait || codexExecWait >= codexRunSilentMinutes*time.Minute {
 		t.Fatal("require nested waits and command limit < exec wait < node silence limit")
+	}
+}
+
+func TestCodexWaitExampleCleansLog(t *testing.T) {
+	if _, err := exec.LookPath("timeout"); err != nil {
+		t.Skip("requires timeout")
+	}
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires a POSIX shell")
+	}
+	dir := t.TempDir()
+	match := regexp.MustCompile(`cmd: ("(?:[^"\\]|\\.)*")`).FindStringSubmatch(codexWaitInstructions())
+	if match == nil {
+		t.Fatal("missing command example")
+	}
+	command, err := strconv.Unquote(match[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []int{0, 7} {
+		cmd := exec.CommandContext(t.Context(), shell, "-c",
+			strings.Replace(command, "YOUR_COMMAND", fmt.Sprintf("sh -c 'echo example; exit %d'", status), 1))
+		cmd.Env = append(os.Environ(), "TMPDIR="+dir)
+		out, err := cmd.CombinedOutput()
+		got := 0
+		if exit, ok := err.(*exec.ExitError); ok {
+			got = exit.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if got != status || strings.TrimSpace(string(out)) != "example" {
+			t.Fatalf("exit %d, output %q, want exit %d and example", got, out, status)
+		}
+		files, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files) != 0 {
+			t.Fatalf("command left files in TMPDIR: %v", files)
+		}
 	}
 }
