@@ -18,10 +18,7 @@ func streamEvents(t *testing.T, rows []string) (progress []string, output string
 	if err := os.WriteFile(data, []byte(strings.Join(rows, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(dir, "codex")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat rows\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	bin := writeScript(t, dir, "codex", "#!/bin/sh\ncat rows\n")
 	adapter := &codexAdapter{binary: bin}
 	err := adapter.Start(t.Context(), plugin.StartRequest{CWD: dir}, func(ev plugin.Event) error {
 		if ev.Progress != "" {

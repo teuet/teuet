@@ -632,6 +632,19 @@ func TestCodexOutputIsFinalAnswerOnly(t *testing.T) {
 
 func writeScript(t *testing.T, dir, name, body string) string {
 	t.Helper()
+	const configRPC = `if [ "$1 $2 $3" = "app-server --listen stdio://" ]; then
+  IFS= read -r init
+  printf '%s\n' '{"id":1,"result":{}}'
+  IFS= read -r ready
+  IFS= read -r request
+  case "$request" in *'"method":"config/read"'*) ;; *) exit 1 ;; esac
+  empty='{"id":2,"result":{"config":{}}}'
+  printf '%s\n' "${MOCK_CODEX_CONFIG:-$empty}"
+  exit 0
+fi
+`
+	header, script, _ := strings.Cut(body, "\n")
+	body = header + "\n" + configRPC + script
 	p := filepath.Join(dir, name)
 	if err := os.WriteFile(p, []byte(body), 0o700); err != nil {
 		t.Fatalf("write script: %v", err)
