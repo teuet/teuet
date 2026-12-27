@@ -658,7 +658,7 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 | `node_flapping` | `node.lost` 3 or more times within 1 h. P1 to the node's owner |
 | `node_duplicate` | A superseded instance of a node ID still heartbeats, not draining, beside a live current one more than 5 min after the first change (§8.1). P0 to the node's owner; ends once one instance has been alone for a full lease TTL |
 | `base_broken` | Receipts of the last 24 h named packages that also fail on the base (§4.11). One per repository, FYI to the owners of the items that reported it |
-| `token_waste` | Hourly over 24 h, one alert per cause and owner; holds no run and wakes nobody on updates. See below |
+| `token_waste` | Hourly over 24 h, one alert per cause and owner; holds no run and wakes nobody. See below |
 
 `token_waste` names the item (largest three), round, tokens and likely cause, and counts runs without a number. Its causes:
 - repeated rounds (`cause` rejected, conflict or failed_check), repeated reviews, rounds without a result, waiting for commands and a long history together take over 15% of a person's tokens, given 5 finished rounds. The alert names the cause with the largest token count;
@@ -666,6 +666,8 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 - a long history is suspected when the median model call uses over 64 000 tokens. Count cached input in that run after allowing one peak-sized call for the initial context and subtracting observed wait tokens. Attribute waiting and history first and count only the remaining tokens for a repeated round, repeated review or round without a result;
 - an item closed since the rule started took over 5 times the median of its work type and tier (at least 5 measured), or a worker reports over 30 000 tokens before its first write; neither for items delivered without a repeat;
 - the supervisor tokens assigned to an item (§7.8) pass 30% of its workers', once per item; resolves when the item closes.
+
+Each open alert gets one line in its addressee’s brief and `teuet status`. Unless the condition clears on its own, the addressee closes it with `teuet ask answer --alert ID --option OPTION --reason SENTENCE`. Use `changed` to say what changed or `accepted` to say why the waste is acceptable. The alert keeps the answer and author. The first hourly sweep at least 24 h after a change compares the same measure and reopens with the earlier answer if the number did not fall or either reading is unknown. For the size measures, a measured finish without a repeat counts as zero waste. After improvement, a different cause or a breach in a fresh 24 h window can open a new alert. Acceptance covers the named items and cause until the measure rises by more than 25% from the answer.
 
 ### 5.2 Auditor
 - An auditor is a run that only reads, preferably on another vendor than the work it audits.

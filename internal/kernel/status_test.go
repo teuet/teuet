@@ -394,8 +394,12 @@ func TestStatusKeepsTheLineOfAnItemWithASupervisorAlert(t *testing.T) {
 	put(&f.db.tx.alerts, "alert-1", domain.Alert{ID: "alert-1", Kind: domain.AlertTokenWaste, RootCauseKey: "token_waste:supervisor:alpha",
 		Addressee: owner.ID, Tier: domain.InboxP1, State: domain.AlertOpen, Message: "Too much", DossierIDs: []domain.ID{"alpha"}, OpenedAt: f.clock.at})
 	lines := unwrap(f.svc.Now(t.Context(), owner.ID))(t).Status
-	equal(t, "lines", len(lines), 1)
-	equal(t, "group", lines[0].Group, domain.StatusWaiting)
+	equal(t, "lines", len(lines), 2)
+	equal(t, "alert needs an answer", lines[0].Ref, domain.ID("alert-1"))
+	equal(t, "alert is on the to-do list", lines[0].Group, domain.StatusNeedsYou)
+	equal(t, "item still waits for a node", lines[1].Group, domain.StatusWaiting)
+	brief := unwrap(f.svc.L3Brief(t.Context(), owner, owner.ID))(t)
+	equal(t, "brief includes the alert", brief.Waiting[0].Ref, domain.ID("alert-1"))
 }
 
 func TestParkedItemWaitsForItsOwner(t *testing.T) {

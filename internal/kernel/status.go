@@ -15,7 +15,6 @@ import (
 	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -190,8 +189,16 @@ func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 	}
 	for _, g := range groups {
 		for _, a := range g.Alerts {
-			if strings.HasPrefix(a.RootCauseKey, metrics.SupervisorTokensRoot) ||
-				dispatch.RoutingRuleBlock(a.Message) {
+			if a.Kind == domain.AlertTokenWaste {
+				message := reasonText(a.Message)
+				if a.Answer != nil {
+					message += fmt.Sprintf(" — earlier answer (%s by %s): %q", a.Answer.Option, a.Answer.By, a.Answer.Reason)
+				}
+				lines = append(lines, &domain.StatusLine{Group: domain.StatusNeedsYou, Ref: a.ID,
+					Why: "alert", Title: "Token waste", Question: message, Next: "answer_alert", Since: a.OpenedAt, Member: member})
+				continue
+			}
+			if dispatch.RoutingRuleBlock(a.Message) {
 				continue // the item's line carries it as a note
 			}
 			line := entry(a.ID, "alert", "look", cmp.Or(a.Message, string(a.Kind)), a.OpenedAt, a.DossierIDs...)

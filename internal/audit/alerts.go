@@ -253,6 +253,9 @@ func (e *engine) writeAlert(ctx context.Context, tx store.Tx, actor domain.Princ
 	}
 
 	if reason != "" {
+		if current.Kind == domain.AlertTokenWaste {
+			reason = string(current.Kind) + ":" + reason
+		}
 		next = current
 		at = laterTime(at, current.OpenedAt)
 		next.State, next.ResolvedAt = domain.AlertResolved, &at

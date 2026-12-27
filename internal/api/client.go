@@ -330,6 +330,10 @@ func (c *Client) AnswerAsk(ctx context.Context, req kernel.AskAnswer) (domain.As
 	return send[domain.Ask](ctx, c, idPath("/api/v1/asks/", req.AskID, "/answer"), req)
 }
 
+func (c *Client) AnswerAlert(ctx context.Context, req kernel.AlertAnswerRequest) (domain.Alert, error) {
+	return send[domain.Alert](ctx, c, idPath("/api/v1/alerts/", req.AlertID, "/answer"), req)
+}
+
 func (c *Client) WithdrawAsk(ctx context.Context, askID domain.ID) (domain.Ask, error) {
 	return send[domain.Ask](ctx, c, idPath("/api/v1/asks/", askID, "/withdraw"), nil)
 }

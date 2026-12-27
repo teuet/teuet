@@ -174,6 +174,7 @@ var entityEventKinds = map[domain.EntityKind][]domain.EventKind{
 	domain.EntityKeyResult:   {domain.EventOKREntered},
 	domain.EntityDossier:     {domain.EventDossierCreated},
 	domain.EntityAsk:         {domain.EventAskOpened},
+	domain.EntityAlert:       {domain.EventAlertOpened},
 	domain.EntityVerdict:     {domain.EventVerdictRecorded},
 	domain.EntitySteer:       {domain.EventSteerApplied, domain.EventSteerOverrideNotified},
 	domain.EntityFinding:     {domain.EventFindingOpened},

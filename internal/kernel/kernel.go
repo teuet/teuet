@@ -250,6 +250,14 @@ type AskAnswer struct {
 	Checks      []domain.Check `json:"checks,omitempty"`
 }
 
+// AlertAnswerRequest answers a token-waste alert on behalf of its addressee.
+type AlertAnswerRequest struct {
+	AlertID     domain.ID `json:"alert_id"`
+	Option      string    `json:"option"`
+	Reason      string    `json:"reason"`
+	ActionToken string    `json:"action_token,omitempty"`
+}
+
 // DefectReport records evidence against a confirmed dossier (SPEC §13.1).
 type DefectReport struct {
 	DossierID      domain.ID
@@ -809,6 +817,7 @@ type Commands interface {
 	RecordVerdict(context.Context, domain.Principal, VerdictRequest) (domain.Verdict, error)
 	OpenAsk(context.Context, domain.Principal, AskRequest) (domain.Ask, error)
 	AnswerAsk(context.Context, domain.Principal, AskAnswer) (domain.Ask, error)
+	AnswerAlert(context.Context, domain.Principal, AlertAnswerRequest) (domain.Alert, error)
 	WithdrawAsk(ctx context.Context, actor domain.Principal, askID domain.ID) (domain.Ask, error)
 	ApplySteer(context.Context, domain.Principal, steer.Request) (steer.Result, error)
 	ActionResult(ctx context.Context, actor domain.Principal, token string) (ActionResult, error)

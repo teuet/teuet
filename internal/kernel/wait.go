@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -362,8 +361,8 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 					pressingIDs[a.ID] = true
 				}
 				for _, al := range g.Alerts {
-					if strings.HasPrefix(al.RootCauseKey, metrics.SupervisorTokensRoot) {
-						continue // the item's line carries it as a note
+					if al.Kind == domain.AlertTokenWaste {
+						continue
 					}
 					pressingIDs[al.ID] = al.Kind != domain.AlertUpstreamChanged
 				}
@@ -401,7 +400,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 			prev := scan
 			scan = row.Cursor
 			ev := row.Event
-			if repeatsAlert(ev) {
+			if repeatsAlert(ev) || ev.EntityKind == domain.EntityAlert && strings.HasPrefix(ev.Detail.ReasonCode, string(domain.AlertTokenWaste)+":") {
 				continue
 			}
 			if dossierID != "" && eventDossierID(ev) == dossierID {

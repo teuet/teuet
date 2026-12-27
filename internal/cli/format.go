@@ -228,7 +228,7 @@ var statusWhys = map[string]string{
 }
 
 var statusNexts = map[string]string{
-	"answer": "answer it", "approve": "approve or reject", "decide": "decide how it goes on", "look": "look into it",
+	"answer": "answer it", "answer_alert": "answer changed or accepted", "approve": "approve or reject", "decide": "decide how it goes on", "look": "look into it",
 	"acknowledge": "acknowledge or dismiss it", "close": "close it or add work", "coordinate": "the coordinator decides", "reactivate": "reactivate it",
 	"resume": "resumes", "start": "starts by itself", "retry": "tries again", "reset": "resets",
 }
@@ -355,6 +355,8 @@ func statusCommand(l domain.StatusLine) string {
 	switch {
 	case l.Group == domain.StatusWaiting: // for somebody else
 		return ""
+	case l.Next == "answer_alert":
+		return "teuet ask answer --alert " + ref + " --option OPTION --reason SENTENCE"
 	case l.Next == "answer":
 		return "teuet ask answer --ask " + ref + " --option OPTION"
 	case l.Next == "acknowledge":

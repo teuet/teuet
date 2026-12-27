@@ -229,72 +229,122 @@ func closedAlert(items []*tokenItem) string {
 // TokenWasteRoot begins the root cause of every token_waste alert.
 const TokenWasteRoot = "token_waste:"
 
-// Alerts returns the open conditions, one per cause and person. Items closed up to since, when
-// the rule took effect, are past.
-func (w TokenWaste) Alerts(since time.Time) []domain.Alert {
-	var alerts []domain.Alert
-	add := func(cause string, owner domain.ID, items []domain.ID, format string, args ...any) {
-		alerts = append(alerts, domain.Alert{Kind: domain.AlertTokenWaste, RootCauseKey: TokenWasteRoot + cause,
-			Addressee: owner, Tier: domain.InboxP1, DossierIDs: domain.OrderedIDs(items), Message: fmt.Sprintf(format, args...)})
+// TokenWasteReading carries the comparison number even below the alert threshold.
+type TokenWasteReading struct {
+	domain.Alert
+	Value *float64
+	Cause string
+}
+
+// Readings measures each cause for each person. A message marks an active condition.
+func (w TokenWaste) Readings(since time.Time) []TokenWasteReading {
+	var readings []TokenWasteReading
+	add := func(key string, owner domain.ID, value *float64, cause string, items []domain.ID, message string) {
+		readings = append(readings, TokenWasteReading{
+			Alert: domain.Alert{Kind: domain.AlertTokenWaste, RootCauseKey: TokenWasteRoot + key + ":" + string(owner),
+				Addressee: owner, Tier: domain.InboxP1, DossierIDs: domain.OrderedIDs(items), Message: message},
+			Value: value, Cause: cause,
+		})
 	}
 	medians := w.kindMedians()
 	closed := map[domain.ID][]*tokenItem{}
-	largeStart := map[domain.ID]*tokenRun{}
+	closedRatios := map[domain.ID]float64{}
+	largeStart := map[domain.ID]*tokenRun{} // a nil entry means only clean finishes were measured
 	startItems := map[domain.ID][]domain.ID{}
 	var owners []domain.ID
 	for _, d := range w.items {
 		owners = append(owners, d.Owner)
-		done := d.State == domain.DossierDelivered || d.State == domain.DossierConfirmed
-		if done && !d.repeated {
-			continue // delivered without a repeat: its size is no waste
-		}
+		clean := (d.State == domain.DossierDelivered || d.State == domain.DossierConfirmed) && !d.repeated
 		median, ok := medians[tokenKind(d.Dossier)]
-		if ok && d.State == domain.DossierConfirmed && w.recent(d.ConfirmedAt, audit.TokenWasteWindow) && d.ConfirmedAt.After(since) &&
-			float64(d.tokens) > audit.TokenWasteItemRatio*median {
-			closed[d.Owner] = append(closed[d.Owner], d)
+		if ok && d.State == domain.DossierConfirmed && w.recent(d.ConfirmedAt, audit.TokenWasteWindow) && d.ConfirmedAt.After(since) {
+			if len(d.runs) > 0 && d.missing == 0 {
+				ratio := float64(d.tokens) / median
+				if clean {
+					ratio = 0
+				}
+				closedRatios[d.Owner] = max(closedRatios[d.Owner], ratio)
+			}
+			if !clean && float64(d.tokens) > audit.TokenWasteItemRatio*median {
+				closed[d.Owner] = append(closed[d.Owner], d)
+			}
 		}
 		for i := range d.runs {
 			r := &d.runs[i]
 			if r.Role != domain.RunWorker || !w.recent(r.EndedAt, audit.TokenWasteWindow) ||
-				r.TokensBeforeFirstWrite == nil || *r.TokensBeforeFirstWrite <= audit.TokenWasteFirstStep {
+				r.TokensBeforeFirstWrite == nil {
 				continue
 			}
-			startItems[d.Owner] = append(startItems[d.Owner], d.ID)
-			if top := largeStart[d.Owner]; top == nil || *r.TokensBeforeFirstWrite > *top.TokensBeforeFirstWrite {
+			top, measured := largeStart[d.Owner]
+			if clean {
+				if !measured {
+					largeStart[d.Owner] = nil
+				}
+				continue
+			}
+			if *r.TokensBeforeFirstWrite > audit.TokenWasteFirstStep {
+				startItems[d.Owner] = append(startItems[d.Owner], d.ID)
+			}
+			if top == nil || *r.TokensBeforeFirstWrite > *top.TokensBeforeFirstWrite {
 				largeStart[d.Owner] = r
 			}
 		}
 	}
 	slices.Sort(owners)
 	for _, owner := range slices.Compact(owners) {
-		if s := w.share(owner); s.unavailable == "" && s.waste*100 > s.total*audit.TokenWastePercent {
-			cause := topCause(s.causes)
-			add("share:"+string(owner), owner, s.items,
-				"%d of %d tokens in 24 h counted as waste; largest: %s (%d tokens); likely cause: %s (%d tokens)%s",
+		s := w.share(owner)
+		var value *float64
+		var cause, message string
+		if s.unavailable == "" && len(s.missing) == 0 {
+			value = new(100 * float64(s.waste) / float64(s.total))
+		}
+		if s.unavailable == "" && s.waste*100 > s.total*audit.TokenWastePercent {
+			cause = topCause(s.causes)
+			message = fmt.Sprintf("%d of %d tokens in 24 h counted as waste; largest: %s (%d tokens); likely cause: %s (%d tokens)%s",
 				s.waste, s.total, s.largest.label, s.largestWaste, cause, s.causes[cause], s.missingRuns())
 		}
+		add("share", owner, value, cause, s.items, message)
+
+		message = ""
+		var ids []domain.ID
+		var ratio *float64
+		if n, ok := closedRatios[owner]; ok {
+			ratio = &n
+		}
 		if items := closed[owner]; len(items) > 0 {
-			ids := make([]domain.ID, len(items))
-			for i, d := range items {
-				ids[i] = d.ID
+			message = closedAlert(items)
+			for _, d := range items {
+				ids = append(ids, d.ID)
+				if d.missing > 0 {
+					ratio = nil
+				}
 			}
-			add("closed_items:"+string(owner), owner, ids, "%s", closedAlert(items))
+			cause = topCause(items[0].causes)
+		} else {
+			cause = ""
 		}
-		if r := largeStart[owner]; r != nil {
-			add("first_step:"+string(owner), owner, startItems[owner],
-				"%s used %d tokens before its first write, over %d; likely cause: a large brief, instruction set or search before the work",
-				r.label, *r.TokensBeforeFirstWrite, audit.TokenWasteFirstStep)
+		add("closed_items", owner, ratio, cause, ids, message)
+
+		const firstStepCause = "a large brief, instruction set or search before the work"
+		value, message = nil, ""
+		if r, measured := largeStart[owner]; r != nil {
+			value = new(float64(*r.TokensBeforeFirstWrite))
+			if len(startItems[owner]) > 0 {
+				message = fmt.Sprintf("%s used %d tokens before its first write, over %d; likely cause: %s",
+					r.label, *r.TokensBeforeFirstWrite, audit.TokenWasteFirstStep, firstStepCause)
+			}
+		} else if measured {
+			value = new(0.0)
 		}
+		add("first_step", owner, value, firstStepCause, startItems[owner], message)
 	}
-	return alerts
+	return readings
 }
 
 // SupervisorTokensRoot begins the root cause of the alert about one item's supervisor.
 const SupervisorTokensRoot = TokenWasteRoot + "supervisor:"
 
-// SupervisorAlerts returns one condition for each open item on which the supervisor spent too
-// much beside the workers.
-func (w TokenWaste) SupervisorAlerts(usage []domain.AuditRow) []domain.Alert {
+// SupervisorReadings measures supervisor spend relative to worker spend on open items.
+func (w TokenWaste) SupervisorReadings(usage []domain.AuditRow) []TokenWasteReading {
 	var dossiers []domain.Dossier
 	var runs []domain.Run
 	for _, item := range w.items {
@@ -304,17 +354,29 @@ func (w TokenWaste) SupervisorAlerts(usage []domain.AuditRow) []domain.Alert {
 		}
 	}
 	tokens := domain.TokensByItem(dossiers, runs, usage)
-	var alerts []domain.Alert
+	var readings []TokenWasteReading
 	for _, d := range dossiers {
-		if !tokens[d.ID].Over || domain.TerminalState(d.State) || d.FoldedInto != nil {
+		if domain.TerminalState(d.State) || d.FoldedInto != nil {
 			continue
 		}
-		alerts = append(alerts, domain.Alert{Kind: domain.AlertTokenWaste, RootCauseKey: SupervisorTokensRoot + string(d.ID),
-			Addressee: d.Owner, Tier: domain.InboxP1, DossierIDs: []domain.ID{d.ID},
-			Message: fmt.Sprintf("The supervisor spent over %d%% of the workers' tokens on %s: %s; likely cause: work that belongs to a worker",
-				domain.SupervisorTokenPercent, cmp.Or(d.Handle.Handle, string(d.ID)), tokens[d.ID])})
+		t := tokens[d.ID]
+		const cause = "work that belongs to a worker"
+		var value *float64
+		if t.Workers > 0 && t.WorkersMissing == 0 {
+			value = new(100 * float64(t.Supervisor) / float64(t.Workers))
+		}
+		var message string
+		if t.Over {
+			message = fmt.Sprintf("The supervisor spent over %d%% of the workers' tokens on %s: %s; likely cause: %s",
+				domain.SupervisorTokenPercent, cmp.Or(d.Handle.Handle, string(d.ID)), t, cause)
+		}
+		readings = append(readings, TokenWasteReading{
+			Alert: domain.Alert{Kind: domain.AlertTokenWaste, RootCauseKey: SupervisorTokensRoot + string(d.ID),
+				Addressee: d.Owner, Tier: domain.InboxP1, DossierIDs: []domain.ID{d.ID}, Message: message},
+			Value: value, Cause: cause,
+		})
 	}
-	return alerts
+	return readings
 }
 
 func tokenKind(d domain.Dossier) string {

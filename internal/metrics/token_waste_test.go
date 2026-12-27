@@ -43,8 +43,10 @@ func (l *wasteLedger) run(item domain.ID, role domain.RunRole, cause domain.RunC
 
 func (l *wasteLedger) alerts() map[string]domain.Alert {
 	byRoot := map[string]domain.Alert{}
-	for _, a := range NewTokenWaste(l.dossiers, l.runs, l.at).Alerts(l.since) {
-		byRoot[a.RootCauseKey] = a
+	for _, a := range NewTokenWaste(l.dossiers, l.runs, l.at).Readings(l.since) {
+		if a.Message != "" {
+			byRoot[a.RootCauseKey] = a.Alert
+		}
 	}
 	return byRoot
 }
@@ -131,6 +133,24 @@ func TestTokenWasteClosedItem(t *testing.T) {
 	long.runs[5].TokensBeforeFirstWrite = new(int64(500_000))
 	if got := long.alerts(); len(got) != 0 {
 		t.Fatalf("long item delivered in one round opened %+v", got)
+	}
+	values := func() map[string]*float64 {
+		out := map[string]*float64{}
+		for _, reading := range NewTokenWaste(long.dossiers, long.runs, long.at).Readings(long.since) {
+			out[reading.RootCauseKey] = reading.Value
+		}
+		return out
+	}
+	measured := values()
+	long.runs[5].Tokens, long.runs[5].TokensBeforeFirstWrite = nil, nil
+	missing := values()
+	for _, key := range []string{root, "token_waste:first_step:alice"} {
+		if v := measured[key]; v == nil || *v != 0 {
+			t.Errorf("%s: a measured clean finish should report zero waste, got %v", key, v)
+		}
+		if missing[key] != nil {
+			t.Errorf("%s: a finish without measurements should report unknown", key)
+		}
 	}
 	few := setup(501, domain.RunCauseRejected)
 	few.dossiers, few.runs = few.dossiers[2:], few.runs[2:]

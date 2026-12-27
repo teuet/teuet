@@ -388,16 +388,38 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			return summary(resolved, "side effect %s resolved as %s", resolved.OpID, *outcome), nil
 		}
 	case "ask answer":
-		id := p.text("ask", "Ask ID")
+		id := p.String("ask", "", "Ask ID")
+		alertID := p.String("alert", "", "token-waste alert ID")
 		option := p.String("option", "", "selected option (required when answering)")
 		verdict := optional(p, "verdict", "verdict ID anchoring the answer", nonempty[domain.ID])
-		reason := p.String("reason", "", "why the supervisor answers under a grant, transfers to the owner, refuses, or explains")
+		reason := p.String("reason", "", "one sentence for an alert, or the reason for an Ask answer, transfer, or refusal")
 		toOwner := p.Bool("to-owner", false, "transfer the question to its owner without answering")
 		kr := optional(p, "kr", "Key Result ID for an accepted work request", nonempty[domain.ID])
 		goal := p.String("goal", "", "changed goal for an accepted work request")
 		ansChecks := checks(p)
 		token := p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
+			if *alertID != "" {
+				if *id != "" || *toOwner || *verdict != nil || *kr != nil || *goal != "" || len(*ansChecks) != 0 {
+					return opResult{}, errors.New("--alert takes --option, --reason, and an optional --action-token")
+				}
+				ref, err := resolveID(ctx, s, domain.EntityAlert, domain.ID(*alertID))
+				if err != nil {
+					return opResult{}, err
+				}
+				a, err := s.l0.AnswerAlert(ctx, s.actor, kernel.AlertAnswerRequest{AlertID: ref, Option: *option, Reason: *reason, ActionToken: strings.TrimSpace(*token)})
+				if err != nil {
+					return opResult{}, err
+				}
+				note := ""
+				if a.Answer.Baseline == nil {
+					note = " (measurement unknown)"
+				}
+				return summary(a, "alert %s %s by %s: %q%s", shortID(a.ID), a.Answer.Option, a.Answer.By, a.Answer.Reason, note), nil
+			}
+			if strings.TrimSpace(*id) == "" {
+				return opResult{}, errors.New("--ask or --alert is required")
+			}
 			if !*toOwner && strings.TrimSpace(*option) == "" {
 				return opResult{}, errors.New("--option is required")
 			}

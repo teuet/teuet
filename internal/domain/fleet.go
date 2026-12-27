@@ -708,17 +708,29 @@ const (
 
 // Alert is a durable Phase 1 operational alert routed through the unified inbox (SPEC §7.4, §8.1, §8.5, §10.1).
 type Alert struct {
-	ID           ID         `json:"id"`
-	Kind         AlertKind  `json:"kind"`
-	RootCauseKey string     `json:"root_cause_key"`
-	Addressee    ID         `json:"addressee"`
-	Tier         InboxTier  `json:"tier"`
-	Message      string     `json:"message"`
-	DossierIDs   []ID       `json:"dossier_ids"`
-	PoolID       *ID        `json:"pool_id,omitempty"`
-	State        AlertState `json:"state"`
-	OpenedAt     time.Time  `json:"opened_at"`
-	ResolvedAt   *time.Time `json:"resolved_at,omitempty"`
+	ID           ID           `json:"id"`
+	Kind         AlertKind    `json:"kind"`
+	RootCauseKey string       `json:"root_cause_key"`
+	Addressee    ID           `json:"addressee"`
+	Tier         InboxTier    `json:"tier"`
+	Message      string       `json:"message"`
+	DossierIDs   []ID         `json:"dossier_ids"`
+	PoolID       *ID          `json:"pool_id,omitempty"`
+	State        AlertState   `json:"state"`
+	OpenedAt     time.Time    `json:"opened_at"`
+	ResolvedAt   *time.Time   `json:"resolved_at,omitempty"`
+	Answer       *AlertAnswer `json:"answer,omitempty"`
+}
+
+// AlertAnswer records the addressee's decision and the measurement it answered.
+type AlertAnswer struct {
+	Option     string     `json:"option"`
+	Reason     string     `json:"reason"`
+	By         Principal  `json:"by"`
+	At         time.Time  `json:"at"`
+	Baseline   *float64   `json:"baseline,omitempty"`
+	Cause      string     `json:"cause,omitempty"`
+	ImprovedAt *time.Time `json:"improved_at,omitempty"`
 }
 
 // Digest records a daily or P1 batched inbox digest emitted by L0 (SPEC §7.4, §8.2).
