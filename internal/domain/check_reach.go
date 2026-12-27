@@ -50,7 +50,8 @@ func ParseGoTest(spec string) (GoTestCommand, bool) {
 		case arg == "-race":
 			cmd.Flags = append(cmd.Flags, arg)
 			plain = false
-		case arg == "-v", checkPlainGoFlag.MatchString(arg):
+		case arg == "-v", arg == "-json", checkPlainGoFlag.MatchString(arg):
+			cmd.Flags = append(cmd.Flags, arg)
 		case checkFilterGoFlag.MatchString(arg):
 			plain = false
 		case arg == ".", arg == "./", arg == "./...", checkPackage.MatchString(arg) && !strings.HasSuffix(arg, ".go"):

@@ -116,3 +116,139 @@ func TestBatchSuiteVerifierRunChecksOutMainHead(t *testing.T) {
 		}
 	})
 }
+
+func TestBatchSuiteRetriesOnlyFailedTests(t *testing.T) {
+	for _, scenario := range []string{"load", "repeated", "unnamed", "new-test", "new-package", "distinct"} {
+		t.Run(scenario, func(t *testing.T) {
+			repo, green := initTestRepo(t)
+			if _, err := merge.RunGit(t.Context(), repo, "commit", "--allow-empty", "-m", "batch head"); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := merge.RunGit(t.Context(), repo, "rev-parse", "HEAD")
+			if err != nil {
+				t.Fatal(err)
+			}
+			head := strings.TrimSpace(raw)
+			bin := t.TempDir()
+			log := filepath.Join(bin, "calls")
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("BATCH_CALLS", log)
+			t.Setenv("BATCH_HEAD", head)
+			t.Setenv("BATCH_SCENARIO", scenario)
+			if err := os.WriteFile(filepath.Join(bin, "go"), []byte(`#!/bin/sh
+commit=$(git rev-parse HEAD)
+echo "$commit $*" >> "$BATCH_CALLS"
+if [ "$commit" != "$BATCH_HEAD" ]; then
+    case "$BATCH_SCENARIO" in
+    new-test)
+        echo 'ok example.invalid/batch 0.01s [no tests to run]'
+        exit 0 ;;
+    new-package|distinct)
+        case "$*" in
+            *TestAlice*) printf '%s\n' '--- FAIL: TestAlice (0.01s)' 'FAIL example.invalid/batch 0.01s'; exit 1 ;;
+            *TestBob*)
+                echo 'no required module provides package example.invalid/batch/newpkg; to add it:' >&2
+                echo 'FAIL example.invalid/batch/newpkg [setup failed]'
+                exit 1 ;;
+        esac
+        ;;
+    esac
+    echo 'ok  example.invalid/batch 0.01s'
+    exit 0
+fi
+if [ "$BATCH_SCENARIO" = unnamed ]; then
+    echo 'setup failed'
+    exit 1
+fi
+case "$*" in
+    *-run=\^TestAlice\$*)
+        if [ "$BATCH_SCENARIO" = distinct ]; then
+            printf '%s\n' '--- FAIL: TestAlice (0.01s)' 'FAIL example.invalid/batch 0.01s'
+            exit 1
+        fi
+        echo 'ok  example.invalid/batch 0.01s'
+        exit 0
+        ;;
+    *-run=\^TestBob\$*)
+        if [ "$BATCH_SCENARIO" = load ]; then
+            echo 'ok  example.invalid/batch 0.01s'
+            exit 0
+        fi
+        ;;
+    *)
+        echo '--- FAIL: TestAlice (0.01s)'
+        ;;
+esac
+if [ "$BATCH_SCENARIO" = new-package ] || [ "$BATCH_SCENARIO" = distinct ]; then
+    case "$*" in
+        *TestAlice*) exit 0 ;;
+        *TestBob*) ;;
+        *) echo 'FAIL example.invalid/batch 0.01s' ;;
+    esac
+    printf '%s\n' '--- FAIL: TestBob (0.01s)' 'FAIL example.invalid/batch/newpkg 0.01s'
+    exit 1
+fi
+printf '%s\n' '--- FAIL: TestBob (0.01s)' 'FAIL example.invalid/batch 0.01s'
+exit 1
+`), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			brief, err := json.Marshal(verifyBriefPayload{
+				Checks: []domain.Check{{ID: "full-suite", Kind: domain.CheckProbe, Required: true, Spec: "go test -race ./..."}},
+				RepoID: "repo-1", BaseRef: "refs/heads/main", BatchGreenCommit: green, BatchMergeCommits: []string{head},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+				Leased: true, Run: &domain.Run{ID: "run-batch", Role: domain.RunVerifier, Kind: domain.KindBatchSuite, LeaseEpoch: 1},
+				Brief: string(brief),
+			}}}
+			casRoot := t.TempDir()
+			ag := New(Config{NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo}},
+				client, nil, nil, nil, plugin.NewCommandVerifier(casRoot), fixedClock{time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)})
+			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+				t.Fatalf("RunOnce = (%v, %v)", worked, err)
+			}
+			calls, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const full = " test -race ./...\n"
+			const alice = " test -count=1 -race -run=^TestAlice$ example.invalid/batch\n"
+			const bob = " test -count=1 -race -run=^TestBob$ example.invalid/batch\n"
+			wantCalls, wantResult, wantReason, wantCulprit := head+full+head+alice+head+bob, domain.VerificationPass, kernel.BatchFlaky, ""
+			if scenario == "repeated" || scenario == "new-test" {
+				wantCalls, wantResult, wantReason, wantCulprit = wantCalls+green+bob+green+bob, domain.VerificationFail, "", head
+			}
+			if scenario == "unnamed" {
+				wantCalls, wantResult, wantReason, wantCulprit = head+full+head+full+green+full+green+full, domain.VerificationFail, "", head
+			}
+			if scenario == "new-package" || scenario == "distinct" {
+				newBob := strings.Replace(bob, "example.invalid/batch", "example.invalid/batch/newpkg", 1)
+				wantCalls = head + full + head + alice + head + newBob
+				if scenario == "distinct" {
+					wantCalls += green + alice
+				}
+				wantCalls += green + newBob + green + newBob
+				wantResult, wantReason, wantCulprit = domain.VerificationFail, "", head
+			}
+			if string(calls) != wantCalls {
+				t.Errorf("commands ran:\n%s\nwant:\n%s", calls, wantCalls)
+			}
+			if len(client.receipts) != 1 || len(client.receipts[0].Probes) != 1 {
+				t.Fatalf("receipts = %+v", client.receipts)
+			}
+			probe := client.receipts[0].Probes[0]
+			if probe.Result != wantResult || probe.BatchFailure == nil ||
+				probe.BatchFailure.Reason != wantReason || probe.BatchFailure.Culprit != wantCulprit {
+				t.Fatalf("probe = %+v, trace = %+v, want result %s, reason %q, culprit %q",
+					probe, probe.BatchFailure, wantResult, wantReason, wantCulprit)
+			}
+			trials := probe.BatchFailure.Trials
+			if len(trials) == 0 || trials[0].Commit != head || trials[0].Result != wantResult || trials[0].Evidence == "" {
+				t.Fatalf("missing evidence for the %s retry at %s: %+v", wantResult, head, trials)
+			}
+		})
+	}
+}

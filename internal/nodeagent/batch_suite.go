@@ -2,9 +2,10 @@ package nodeagent
 
 import (
 	"context"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -12,10 +13,13 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 )
 
-func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPayload, head, checkout string, run domain.Run, checks []domain.Check, probes []kernel.ProbeEvidence, addEvidence func(plugin.VerifyResult) domain.Hash) {
-	history := sync.OnceValues(func() ([]string, string) {
-		return batchHistory(ctx, checkout, payload.BatchGreenCommit, head, payload.BatchMergeCommits)
-	})
+func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPayload, head, checkout string, run domain.Run, checks []domain.Check, probes []kernel.ProbeEvidence, failedTests map[domain.ID]map[string][]string, addEvidence func(plugin.VerifyResult) domain.Hash) {
+	type search struct {
+		probe   *kernel.ProbeEvidence
+		failure *kernel.BatchFailure
+		trial   func(string) domain.VerificationResult
+	}
+	var searches []search
 	for i := range probes {
 		probe := &probes[i]
 		if probe.Result == domain.VerificationPass {
@@ -37,38 +41,164 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 				break
 			}
 		}
-		trial := func(commit string) domain.VerificationResult {
-			t := kernel.BatchTrial{Commit: commit, Result: domain.VerificationInconclusive}
-			// A fresh path lets each trial run even if earlier cleanup failed.
-			if path, cleanup, err := scratchWorktree(ctx, checkout, commit); err == nil {
-				defer cleanup()
-				req.Worktree, req.Commit = path, commit
-				if res, err := a.verifyCheck(ctx, run, req); err == nil && res.ReusedFrom == "" {
-					t.Result, t.Evidence = res.Result, addEvidence(res)
-				}
+		spec, tests := req.Check.Spec, failedTests[probe.CheckID]
+		packages := len(tests)
+		dropUnnamedTests(tests)
+		unnamed := len(tests) < packages
+		if len(tests) != 0 {
+			req.Check.Spec = batchGoTestCommand(spec, tests)
+			if req.Check.Spec == "" {
+				probe.Result = domain.VerificationInconclusive
+				continue
 			}
-			failure.Trials = append(failure.Trials, t)
-			return t.Result
 		}
-		switch trial(head) {
+		retry, repeated := a.batchTrial(ctx, checkout, head, head, run, req, tests, addEvidence)
+		failure.Trials = append(failure.Trials, retry)
+		switch retry.Result {
 		case domain.VerificationPass:
+			if len(tests) != 0 && unnamed {
+				probe.Result = domain.VerificationInconclusive
+				continue
+			}
 			probe.Result = domain.VerificationPass
 			failure.Reason = kernel.BatchFlaky
 			continue
 		case domain.VerificationFail:
 		default:
+			probe.Result = domain.VerificationInconclusive
 			continue
 		}
 		if slices.Contains(payload.BatchKnownChecks, probe.CheckID) {
 			probe.BatchFailure = nil
 			continue
 		}
-		commits, reason := history()
-		parent := func(commit string) (string, error) {
-			return gitLine(ctx, checkout, "rev-parse", "--verify", commit+"^1")
+		addSearch := func(target map[string][]string) {
+			request := req
+			if len(target) != 0 {
+				request.Check.Spec = batchGoTestCommand(spec, target)
+			}
+			trace := &kernel.BatchFailure{Trials: []kernel.BatchTrial{retry}}
+			trial := func(commit string) domain.VerificationResult {
+				result, _ := a.batchTrial(ctx, checkout, head, commit, run, request, target, addEvidence)
+				trace.Trials = append(trace.Trials, result)
+				return result.Result
+			}
+			searches = append(searches, search{probe: probe, failure: trace, trial: trial})
 		}
-		failure.Reason = traceBatchFailure(failure, commits, reason, head, trial, parent)
+		if len(tests) == 0 {
+			addSearch(nil)
+		}
+		for _, pkg := range slices.Sorted(maps.Keys(repeated)) {
+			for _, name := range slices.Compact(slices.Sorted(slices.Values(repeated[pkg]))) {
+				addSearch(map[string][]string{pkg: {name}})
+			}
+		}
 	}
+	if len(searches) == 0 {
+		return
+	}
+	commits, reason := batchHistory(ctx, checkout, payload.BatchGreenCommit, head, payload.BatchMergeCommits)
+	parent := func(commit string) (string, error) {
+		return gitLine(ctx, checkout, "rev-parse", "--verify", commit+"^1")
+	}
+	for _, s := range searches {
+		// The existing receipt names one boundary per check. Try each reproduced
+		// test independently until a boundary is verified.
+		if s.probe.BatchFailure.Culprit != "" {
+			continue
+		}
+		s.failure.Reason = traceBatchFailure(s.failure, commits, reason, head, s.trial, parent)
+		if s.failure.Culprit != "" || len(s.probe.BatchFailure.Trials) == 1 {
+			s.probe.BatchFailure = s.failure
+		}
+	}
+}
+
+func (a *agent) batchTrial(ctx context.Context, checkout, head, commit string, run domain.Run, req plugin.VerifyRequest, tests map[string][]string, addEvidence func(plugin.VerifyResult) domain.Hash) (kernel.BatchTrial, map[string][]string) {
+	trial := kernel.BatchTrial{Commit: commit, Result: domain.VerificationInconclusive}
+	res, err := a.verifyBatchTrial(ctx, checkout, commit, run, req)
+	if err != nil || res.ReusedFrom != "" {
+		return trial, nil
+	}
+	trial.Result, trial.Evidence = res.Result, addEvidence(res)
+	if len(tests) == 0 {
+		return trial, nil
+	}
+	if commit != head && (len(tests[res.MissingTestPackage]) != 0 ||
+		res.Result == domain.VerificationInconclusive && res.Execution != nil && res.Execution.ExitCode == 0) {
+		// A historical checkout may predate the selected test or its package.
+		trial.Result = domain.VerificationPass
+		return trial, nil
+	}
+	if res.Result != domain.VerificationFail {
+		return trial, nil
+	}
+	dropUnnamedTests(res.FailedTests)
+	repeated := repeatedBatchTests(tests, res.FailedTests)
+	switch {
+	case len(res.FailedTests) == 0:
+		trial.Result = domain.VerificationInconclusive
+	case len(repeated) == 0:
+		trial.Result = domain.VerificationPass
+	}
+	return trial, repeated
+}
+
+func (a *agent) verifyBatchTrial(ctx context.Context, checkout, commit string, run domain.Run, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
+	path, cleanup, err := scratchWorktree(ctx, checkout, commit)
+	if err != nil {
+		return plugin.VerifyResult{}, err
+	}
+	defer cleanup()
+	req.Worktree, req.Commit = path, commit
+	return a.verifyCheck(ctx, run, req)
+}
+
+func dropUnnamedTests(tests map[string][]string) {
+	maps.DeleteFunc(tests, func(_ string, names []string) bool { return len(names) == 0 })
+}
+
+func repeatedBatchTests(first, second map[string][]string) map[string][]string {
+	matches := make(map[string][]string)
+	for pkg, tests := range first {
+		if tests := plugin.MatchingTests(tests, second[pkg]); len(tests) > 0 {
+			matches[pkg] = tests
+		}
+	}
+	return matches
+}
+
+// batchGoTestCommand narrows a Go probe to the exact top-level tests in each package.
+func batchGoTestCommand(spec string, tests map[string][]string) string {
+	var prefix string
+	if i := strings.LastIndex(spec, " && "); i >= 0 {
+		prefix, spec = spec[:i+4], spec[i+4:]
+	}
+	cmd, ok := domain.ParseGoTest(spec)
+	if !ok {
+		cmd, ok = domain.ParseGoTest(spec + " .")
+	}
+	if !ok {
+		return ""
+	}
+	args := append(slices.Clone(cmd.Env), "go", "test", "-count=1")
+	args = append(args, cmd.Flags...)
+	var commands []string
+	for _, pkg := range slices.Sorted(maps.Keys(tests)) {
+		target, ok := domain.ParseGoTest("go test " + pkg)
+		if !ok || target.Wildcard || len(target.Packages) != 1 || target.Packages[0] != pkg {
+			return ""
+		}
+		names := slices.Sorted(slices.Values(tests[pkg]))
+		for _, name := range slices.Compact(names) {
+			selector := "-run=^" + regexp.QuoteMeta(name) + "$"
+			commands = append(commands, strings.Join(args, " ")+" "+domain.ShellQuote(selector)+" "+domain.ShellQuote(pkg))
+		}
+	}
+	if len(commands) == 1 {
+		return prefix + commands[0]
+	}
+	return prefix + "{ status=0; " + strings.Join(commands, " || status=$?; ") + " || status=$?; exit \"$status\"; }"
 }
 
 // batchHistory orders the recorded merges by Git history between green and the tested head.

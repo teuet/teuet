@@ -2845,6 +2845,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 	seenArtifacts := make(map[domain.Hash]bool)
 	var artifacts []domain.Artifact
 	probes := make([]kernel.ProbeEvidence, 0, len(checks))
+	batchTests := make(map[domain.ID]map[string][]string)
 	probesPassed := true
 	var brokenOnBase []string
 	addEvidence := func(res plugin.VerifyResult) domain.Hash {
@@ -2975,6 +2976,9 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 			if !report {
 				continue
 			}
+			if batchSuite && len(res.FailedTests) > 0 {
+				batchTests[check.ID] = res.FailedTests
+			}
 			probes = append(probes, kernel.ProbeEvidence{
 				DeliverySHA256:   payload.DeliverySHA256,
 				CheckID:          check.ID,
@@ -2993,7 +2997,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 	}
 
 	if batchSuite {
-		a.traceBatchFailures(ctx, payload, testedCommit, worktreePath, run, checks, probes, addEvidence)
+		a.traceBatchFailures(ctx, payload, testedCommit, worktreePath, run, checks, probes, batchTests, addEvidence)
 	}
 
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: artifacts, Probes: probes, WorktreePath: worktreePath,

@@ -9,6 +9,22 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
+func TestMissingGoTestPackage(t *testing.T) {
+	const pkg = "example.invalid/batch/newpkg"
+	const diagnostic = "no required module provides package " + pkg + "; to add it:"
+	for _, output := range []string{
+		"# " + pkg + "\n" + diagnostic,
+		`{"Action":"build-output","ImportPath":"` + pkg + `","Output":"` + diagnostic + `"}`,
+	} {
+		if !missingGoTestPackage(pkg, output) {
+			t.Errorf("missing package not recognized in %s", output)
+		}
+	}
+	if missingGoTestPackage(pkg, "test.go:3:8: "+diagnostic) {
+		t.Error("unresolved import mistaken for an absent test target")
+	}
+}
+
 // fakeGo gives the delivery its prepared retry result and lets the base pass.
 const fakeGo = `#!/bin/sh
 if [ "$1" = list ]; then echo m; exit 0; fi
