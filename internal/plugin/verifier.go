@@ -50,6 +50,7 @@ type verifyEvidenceEnvelope struct {
 	FailOnBase    *failOnBaseEvidence   `json:"fail_on_base,omitempty"`
 	Scoped        *scopedEvidence       `json:"scoped,omitempty"`
 	ScopedTimeout *domain.ScopedTimeout `json:"scoped_timeout,omitempty"`
+	CoveredBy     map[string]domain.ID  `json:"covered_by,omitempty"`
 }
 
 // failOnBaseEvidence records a probe's run on the dossier's base commit and on the delivery,
@@ -126,6 +127,7 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 		RunID: req.RunID, LeaseEpoch: req.LeaseEpoch, DossierID: req.DossierID,
 		IntentRev: req.IntentRev, DeliverySHA256: req.DeliverySHA256, Commit: req.Commit,
 		CheckID: req.Check.ID, CheckSpec: req.Check.Spec,
+		CoveredBy: req.CoveredBy,
 	}
 	if err := req.Check.Validate(); err != nil {
 		return VerifyResult{}, err
@@ -156,7 +158,11 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 		evidence.commandEvidence = &commandEvidence{Error: req.Unavailable, FailureClass: domain.FailureEnvironment}
 	case req.Check.ID == domain.ScopedCheckID && req.Check.Spec == domain.ScopedCheckSpec:
 		evidence.Result = domain.VerificationPass
-		evidence.commandEvidence = &commandEvidence{Stdout: "No affected Go packages. No command ran."}
+		if len(req.CoveredBy) > 0 {
+			evidence.commandEvidence = &commandEvidence{Stdout: formatCoveredPackages(req.CoveredBy)}
+		} else {
+			evidence.commandEvidence = &commandEvidence{Stdout: "No affected Go packages. No command ran."}
+		}
 	case req.Check.Kind == domain.CheckMutation:
 		evidence.Result, evidence.Mutation = v.verifyMutation(ctx, req, env)
 	case req.Check.Kind == domain.CheckProbe && req.Check.FailOnBase:
@@ -228,6 +234,16 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 		recordProbeResult(v.casRoot, probeTree, req.Check.Spec, scoped, evidence.Result, art)
 	}
 	return result, nil
+}
+
+func formatCoveredPackages(coveredBy map[string]domain.ID) string {
+	var b strings.Builder
+	b.WriteString("Covered by declared checks:")
+	for _, pkg := range slices.Sorted(maps.Keys(coveredBy)) {
+		fmt.Fprintf(&b, " %s (%s)", pkg, coveredBy[pkg])
+	}
+	b.WriteString(". No command ran.")
+	return b.String()
 }
 
 // RecordFailedCheck stores a replay command that has already been judged.

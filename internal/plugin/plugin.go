@@ -360,6 +360,9 @@ type VerifyRequest struct {
 	Unavailable string `json:"unavailable,omitempty"`
 	// Env carries the node's per-run environment (CPU cap) onto the check's process.
 	Env map[string]string `json:"env,omitempty"`
+	// CoveredBy maps scoped Go packages already passed on this tree by plain
+	// declared go test checks to the covering check ID.
+	CoveredBy map[string]domain.ID `json:"covered_by,omitempty"`
 	// OnOutput reports child stdout or stderr activity. It may be called concurrently.
 	OnOutput func() `json:"-"`
 }

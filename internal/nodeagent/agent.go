@@ -3159,12 +3159,32 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 		}
 		return ""
 	}
-	var probesToRun, mutations []plugin.VerifyRequest
+	var probesToRun, deferredScoped, mutations []plugin.VerifyRequest
+	hasUndeclaredScoped := !declaredScope && payload.BundleSHA256 == "" && worktreePath != "" &&
+		slices.ContainsFunc(checks, func(c domain.Check) bool {
+			return c.ID == domain.ScopedCheckID && strings.HasPrefix(c.Spec, "go test ")
+		})
+	hasPlainGoProbe := false
+	var coveredPackages map[string]domain.ID
+	recordCovered := func(check domain.Check) {
+		if !hasUndeclaredScoped {
+			return
+		}
+		for _, pkg := range coveredGoPackages(ctx, worktreePath, check) {
+			if coveredPackages == nil {
+				coveredPackages = make(map[string]domain.ID)
+			}
+			if _, exists := coveredPackages[pkg]; !exists {
+				coveredPackages[pkg] = check.ID
+			}
+		}
+	}
 	for _, check := range checks {
 		previous := payload.PreviousPasses[check.ID]
 		if len(previous) > 0 && maps.EqualFunc(previous, replayBasis, func(old, current domain.ReplayBasis) bool {
 			return old.Tree == current.Tree && (!check.FailOnBase || old.Base == current.Base)
 		}) {
+			recordCovered(check)
 			continue
 		}
 		if declaredScope && check.ID == domain.ScopedCheckID && check.Spec == domain.ScopedCheckSpec &&
@@ -3195,20 +3215,46 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 		}
 		if check.Kind == domain.CheckMutation {
 			mutations = append(mutations, req)
+		} else if hasUndeclaredScoped && check.ID == domain.ScopedCheckID {
+			if hasPlainGoProbe {
+				deferredScoped = append(deferredScoped, req)
+			} else {
+				req.Check, req.CoveredBy = omitCoveredScopedPackages(req.Check, coveredPackages)
+				probesToRun = append(probesToRun, req)
+			}
 		} else {
+			if hasUndeclaredScoped {
+				if cmd, ok := domain.ParseGoTest(check.Spec); ok && cmd.Plain {
+					hasPlainGoProbe = true
+				}
+			}
 			probesToRun = append(probesToRun, req)
 		}
 	}
 	var prepare func(context.Context, string) (string, error)
-	if ownedCheckout && unavailable == "" && worktreePath != "" && len(probesToRun)+len(mutations) > 1 {
+	if ownedCheckout && unavailable == "" && worktreePath != "" && len(probesToRun)+len(deferredScoped)+len(mutations) > 1 {
 		prepare = a.prepareCheckWorkspace(worktreePath, payload.BundleSHA256, commits)
 	}
-	for _, requests := range [][]plugin.VerifyRequest{probesToRun, mutations} {
-		if !probesPassed {
-			break
+	type checkWave struct {
+		requests      []plugin.VerifyRequest
+		requireProbes bool
+		narrowScoped  bool
+	}
+	for _, wave := range []checkWave{
+		{requests: probesToRun},
+		{requests: deferredScoped, narrowScoped: true},
+		{requests: mutations, requireProbes: true},
+	} {
+		if len(wave.requests) == 0 || wave.requireProbes && !probesPassed {
+			continue
 		}
-		results, err := a.runChecks(ctx, len(requests), prepare != nil, func(ctx context.Context, i int, env map[string]string) (plugin.VerifyResult, error) {
-			req := requests[i]
+		if wave.narrowScoped {
+			for i := range wave.requests {
+				wave.requests[i].Check, wave.requests[i].CoveredBy = omitCoveredScopedPackages(wave.requests[i].Check, coveredPackages)
+			}
+		}
+		results, err := a.runChecks(ctx, len(wave.requests), prepare != nil, func(ctx context.Context, i int, env map[string]string) (plugin.VerifyResult, error) {
+			req := wave.requests[i]
 			req.Env = env
 			return a.verifyInCheckWorkspace(ctx, run, req, prepare)
 		}, nil, func(done checkCompletion) bool { return !batchSuite && done.err != nil })
@@ -3216,7 +3262,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 			return environmentFailure("verify delivery: %v", err)
 		}
 		for i, done := range results {
-			check := requests[i].Check
+			check := wave.requests[i].Check
 			res, err := done.result, done.err
 			if err != nil {
 				if !batchSuite || ctx.Err() != nil {
@@ -3226,6 +3272,9 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 			}
 			brokenOnBase = append(brokenOnBase, res.BrokenOnBase...)
 			verdict, report := checkVerdict(check, res, declaredScope)
+			if verdict == domain.VerificationPass {
+				recordCovered(check)
+			}
 			if res.ScopedTimeout != nil || check.Kind != domain.CheckMutation && check.Required && verdict != domain.VerificationPass {
 				probesPassed = false
 			}
