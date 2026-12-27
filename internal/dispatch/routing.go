@@ -692,8 +692,9 @@ func WorkerStateReady(d domain.Dossier) bool {
 }
 
 // CoordinatorPoolConfigured checks the static requirements for the system-scoped
-// coordinator lease, including the exclusions of each triggered item. Transient
-// quota and node outages can recover on their own.
+// coordinator lease, including the exclusions of each triggered item. A pool
+// reserved at 100% needs a configuration change before it can serve a wake.
+// Transient quota and node outages can recover on their own.
 func CoordinatorPoolConfigured(nodes []domain.Node, pools []domain.PoolSnapshot, requirements ...[]string) bool {
 	var exclude []string
 	for _, required := range requirements {
@@ -701,6 +702,9 @@ func CoordinatorPoolConfigured(nodes []domain.Node, pools []domain.PoolSnapshot,
 	}
 	entries := routingEntries(exclude)
 	for _, pool := range pools {
+		if pool.Unavailable != "" || pool.ReservePercent != nil && *pool.ReservePercent == 100 {
+			continue
+		}
 		if !slices.ContainsFunc(nodes, func(node domain.Node) bool {
 			return node.ID == pool.NodeID && nodeAcceptsDossier(node, nil, pool.Runtime)
 		}) {
