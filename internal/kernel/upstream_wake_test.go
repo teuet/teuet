@@ -61,14 +61,12 @@ func TestUpstreamWakeOnlyWhenChangeCanMatter(t *testing.T) {
 		return out
 	}
 
-	t.Run("unstarted dependent gets activity only, no wake and no alert", func(t *testing.T) {
+	t.Run("unstarted dependent wakes on goal, decision, date, hold, and cancel without started gate", func(t *testing.T) {
 		f := newL2Fixture(t)
 		dep := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
 			KRID: f.d.KRID, Owner: owner.ID, DependsOn: []domain.ID{f.d.ID},
 			Intent: domain.IntentDraft{Title: "Unstarted Dep", Goal: "Wait for upstream"},
 		}))(t)
-		// Also test with L2 off so any alert would be raised immediately.
-		check(t, f.svc.SwitchL2(f.ctx, owner, dep.ID, false, domain.Setting{Reason: "off"}))
 
 		rev := f.item().Rev
 		unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
@@ -81,25 +79,27 @@ func TestUpstreamWakeOnlyWhenChangeCanMatter(t *testing.T) {
 			Payload: domain.SteerPayload{Note: &dec, Decision: true},
 		}))(t)
 		unwrap(f.svc.RetitleDossier(f.ctx, owner, f.d.ID, "", domain.GoalFields{DueOn: ptr("2030-05-01"), Reason: "date"}))(t)
+		f.write(t, func(c command) error {
+			cur, err := c.tx.Dossier(c.ctx, f.d.ID)
+			if err != nil {
+				return err
+			}
+			_, err = c.setWaiting(cur, domain.WaitL3, "asked_l3")
+			return err
+		})
+		f.steer(owner, domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Text: "held"}})
 		f.steer(owner, domain.SteerCancel, domain.SteerPayload{})
 
-		equal(t, "no wake triggers", len(pendingTriggers(t, f, dep.ID)), 0)
-		equal(t, "no owner alerts", len(openUpstreamAlerts(t, f)), 0)
-
-		reasons := activityReasons(t, f, dep.ID)
-		for _, want := range []string{
-			"upstream_changed:new_goal",
-			"upstream_changed:new_decision",
-			"upstream_changed:new_date",
-			"upstream_changed:cancelled",
-		} {
-			if !slices.Contains(reasons, want) {
-				t.Fatalf("activity reasons = %v, want %q", reasons, want)
+		trigs := pendingTriggers(t, f, dep.ID)
+		equal(t, "coalesced into one wake trigger", len(trigs), 1)
+		for _, want := range []string{"new_goal", "new_decision", "new_date", "held", "cancelled"} {
+			if !strings.Contains(trigs[0].Detail, want) {
+				t.Fatalf("trigger detail = %q, want %q", trigs[0].Detail, want)
 			}
 		}
 	})
 
-	t.Run("started dependent ignores new_date and unlanded rework", func(t *testing.T) {
+	t.Run("unlanded rework, delivery replacement, and post_merge_failure stay in activity only", func(t *testing.T) {
 		f := newL2Fixture(t)
 		repoID := f.addRepo()
 		// Make upstream a repo item so unlanded rework has no commit in dep's base.
@@ -113,104 +113,67 @@ func TestUpstreamWakeOnlyWhenChangeCanMatter(t *testing.T) {
 			_, err = c.save(cur, next, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "repo_target"})
 			return err
 		})
-		dep := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
+		startedDep := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
 			KRID: f.d.KRID, Owner: owner.ID, RepoTargets: []domain.RepoTarget{{RepoID: repoID}},
 			DependsOn: []domain.ID{f.d.ID},
 			Intent:    domain.IntentDraft{Title: "Parallel Dep", Goal: "Run in parallel"},
 		}))(t)
-		unwrap(f.svc.SetDependencies(f.ctx, owner, dep.ID, dep.Rev, domain.Order{After: []domain.ID{f.d.ID}, AtMerge: true}))(t)
+		unwrap(f.svc.SetDependencies(f.ctx, owner, startedDep.ID, startedDep.Rev, domain.Order{After: []domain.ID{f.d.ID}, AtMerge: true}))(t)
+		unstartedDep := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
+			KRID: f.d.KRID, Owner: owner.ID, DependsOn: []domain.ID{f.d.ID},
+			Intent: domain.IntentDraft{Title: "Unstarted Dep", Goal: "Wait for upstream"},
+		}))(t)
+		// Also test with L2 off on unstartedDep so any alert would be raised immediately.
+		check(t, f.svc.SwitchL2(f.ctx, owner, unstartedDep.ID, false, domain.Setting{Reason: "off"}))
+
 		_ = f.lease() // upstream worker
 		depWorker := f.lease()
-		equal(t, "dep worker leased", *depWorker.DossierID, dep.ID)
+		equal(t, "dep worker leased", *depWorker.DossierID, startedDep.ID)
 
-		// Unlanded delivery + rework on upstream: nothing landed in dep's base.
+		// Unlanded delivery, replacement, rework, and post_merge_failure: nothing landed in dep's base.
 		f.write(t, func(c command) error {
 			cur, err := c.tx.Dossier(c.ctx, f.d.ID)
 			if err != nil {
 				return err
 			}
-			sha := domain.Hash(strings.Repeat("b", 64))
-			art := domain.Artifact{SHA256: sha, Type: domain.ArtifactCommit, SchemaVer: 1, CASRef: "k", Size: 1, RetentionClass: "evidence", SecretScan: "clean"}
-			if err := c.tx.InsertArtifact(c.ctx, art, c.event(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(sha), nil)); err != nil {
-				return err
+			sha1 := domain.Hash(strings.Repeat("b", 64))
+			sha2 := domain.Hash(strings.Repeat("c", 64))
+			for _, sha := range []domain.Hash{sha1, sha2} {
+				art := domain.Artifact{SHA256: sha, Type: domain.ArtifactCommit, SchemaVer: 1, CASRef: "k-" + string(sha[:4]), Size: 1, RetentionClass: "evidence", SecretScan: "clean"}
+				if err := c.tx.InsertArtifact(c.ctx, art, c.event(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(sha), nil)); err != nil {
+					return err
+				}
 			}
 			delivered := cur
 			delivered.State = domain.DossierDelivered
-			delivered.Delivery = &domain.Delivery{IntentRev: cur.Intent.Rev, ArtifactSHA256: sha, DeliveredAt: c.at}
+			delivered.Delivery = &domain.Delivery{IntentRev: cur.Intent.Rev, ArtifactSHA256: sha1, DeliveredAt: c.at}
 			if _, err := c.save(cur, delivered, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "delivered"}); err != nil {
+				return err
+			}
+			cur, _ = c.tx.Dossier(c.ctx, f.d.ID)
+			replaced := cur
+			replaced.Delivery = &domain.Delivery{IntentRev: cur.Intent.Rev, ArtifactSHA256: sha2, DeliveredAt: c.at}
+			if _, err := c.save(cur, replaced, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "delivered"}); err != nil {
 				return err
 			}
 			cur, _ = c.tx.Dossier(c.ctx, f.d.ID)
 			rework := cur
 			rework.State = domain.DossierRunning
-			_, err = c.save(cur, rework, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "rework"})
-			return err
-		})
-		unwrap(f.svc.RetitleDossier(f.ctx, owner, f.d.ID, "", domain.GoalFields{DueOn: ptr("2030-06-01"), Reason: "date"}))(t)
-
-		equal(t, "no wake triggers for new_date/unlanded rework", len(pendingTriggers(t, f, dep.ID)), 0)
-		equal(t, "no alerts", len(openUpstreamAlerts(t, f)), 0)
-		reasons := activityReasons(t, f, dep.ID)
-		for _, want := range []string{"upstream_changed:rework", "upstream_changed:new_date"} {
-			if !slices.Contains(reasons, want) {
-				t.Fatalf("activity reasons = %v, want %q", reasons, want)
-			}
-		}
-	})
-
-	t.Run("held upstream wakes started and unstarted dependents for both WaitL3 and park", func(t *testing.T) {
-		f := newL2Fixture(t)
-		repoID := f.addRepo()
-		activeDep := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
-			KRID: f.d.KRID, Owner: owner.ID, RepoTargets: []domain.RepoTarget{{RepoID: repoID}},
-			DependsOn: []domain.ID{f.d.ID},
-			Intent:    domain.IntentDraft{Title: "Active Dep", Goal: "Running dependent"},
-		}))(t)
-		unwrap(f.svc.SetDependencies(f.ctx, owner, activeDep.ID, activeDep.Rev, domain.Order{After: []domain.ID{f.d.ID}, AtMerge: true}))(t)
-		parkedDep := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
-			KRID: f.d.KRID, Owner: owner.ID, RepoTargets: []domain.RepoTarget{{RepoID: repoID}},
-			DependsOn: []domain.ID{f.d.ID},
-			Intent:    domain.IntentDraft{Title: "Parked Dep", Goal: "Already parked dependent"},
-		}))(t)
-		unwrap(f.svc.SetDependencies(f.ctx, owner, parkedDep.ID, parkedDep.Rev, domain.Order{After: []domain.ID{f.d.ID}, AtMerge: true}))(t)
-		unstartedDep := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
-			KRID: f.d.KRID, Owner: owner.ID, DependsOn: []domain.ID{f.d.ID},
-			Intent: domain.IntentDraft{Title: "Unstarted Dep", Goal: "Not started yet"},
-		}))(t)
-
-		_ = f.lease() // upstream worker
-		_ = f.lease() // activeDep worker
-		_ = f.lease() // parkedDep worker
-		parkedRev := unwrap(f.svc.Dossier(f.ctx, parkedDep.ID))(t).Rev
-		unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
-			DossierID: parkedDep.ID, BaseRev: &parkedRev, Kind: domain.SteerStateMutating, Scope: domain.SteerPark,
-			Payload: domain.SteerPayload{Park: &domain.ParkReason{Text: "already paused"}},
-		}))(t)
-
-		// Waiting on L3 (question/hold for a person) wakes all direct dependents, including unstarted and parked.
-		f.write(t, func(c command) error {
-			cur, err := c.tx.Dossier(c.ctx, f.d.ID)
-			if err != nil {
+			if _, err := c.save(cur, rework, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "rework"}); err != nil {
 				return err
 			}
-			_, err = c.setWaiting(cur, domain.WaitL3, "asked_l3")
-			return err
+			return c.noteUpstream(rework, rework.Delivery, string(domain.WakePostMergeFailure))
 		})
-		for _, id := range []domain.ID{activeDep.ID, parkedDep.ID, unstartedDep.ID} {
-			trigs := pendingTriggers(t, f, id)
-			equal(t, "WaitL3 wakes dependent "+string(id), len(trigs), 1)
-			if !strings.Contains(trigs[0].Detail, "held") {
-				t.Fatalf("trigger detail = %q, want held", trigs[0].Detail)
-			}
-		}
 
-		// Parking upstream also wakes all direct dependents, coalescing with the pending held trigger.
-		f.steer(owner, domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Text: "paused upstream"}})
-		for _, id := range []domain.ID{activeDep.ID, parkedDep.ID, unstartedDep.ID} {
-			trigs := pendingTriggers(t, f, id)
-			equal(t, "park keeps one coalesced held trigger for "+string(id), len(trigs), 1)
-			if !strings.Contains(trigs[0].Detail, "held") {
-				t.Fatalf("trigger detail = %q, want held", trigs[0].Detail)
+		equal(t, "no wake triggers on started dep", len(pendingTriggers(t, f, startedDep.ID)), 0)
+		equal(t, "no wake triggers on unstarted dep", len(pendingTriggers(t, f, unstartedDep.ID)), 0)
+		equal(t, "no alerts", len(openUpstreamAlerts(t, f)), 0)
+		for _, id := range []domain.ID{startedDep.ID, unstartedDep.ID} {
+			reasons := activityReasons(t, f, id)
+			for _, want := range []string{"upstream_changed:delivery_replaced", "upstream_changed:rework", "upstream_changed:" + string(domain.WakePostMergeFailure)} {
+				if !slices.Contains(reasons, want) {
+					t.Fatalf("dep %s activity reasons = %v, want %q", id, reasons, want)
+				}
 			}
 		}
 	})

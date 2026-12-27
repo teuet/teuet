@@ -561,13 +561,12 @@ func TestUpstreamChangedWakesL2AndSupervisor(t *testing.T) {
 		_, err = c.setState(cur, domain.DossierRunning, "started")
 		return err
 	})
-	unstarted := dep(alice, "Waiting Dep", f.d.ID)
 	closed := dep(alice, "Old Auth", f.d.ID)
 	indirect := dep(alice, "Profile", d1.ID)
 	closedRev := closed.Rev
 	unwrap(f.svc.ApplySteer(f.ctx, alice, steer.Request{DossierID: closed.ID, BaseRev: &closedRev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel}))(t)
 
-	// Trigger several changes on Auth API (f.d): new_goal, new_decision qualify; new_date stays activity only.
+	// Trigger several changes on Auth API (f.d): new_goal, new_decision, new_date all qualify and coalesce.
 	rev := f.item().Rev
 	unwrap(f.svc.ApplySteer(f.ctx, alice, steer.Request{
 		DossierID: f.d.ID, BaseRev: &rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
@@ -584,18 +583,18 @@ func TestUpstreamChangedWakesL2AndSupervisor(t *testing.T) {
 	equal(t, "d1 waiting", unwrap(f.svc.Dossier(f.ctx, d1.ID))(t).WaitingOn, domain.WaitNone)
 	equal(t, "d1 worker alive", f.run(d1Worker.ID).EndedAt == nil, true)
 
-	// Unstarted, closed, and indirect dependents receive no triggers; each started dependent gets one coalesced trigger.
+	// Closed and indirect dependents receive no triggers; each direct dependent gets one coalesced trigger.
 	f.write(t, func(c command) error {
 		triggers, err := c.tx.WakeTriggers(c.ctx, "", false)
 		if err != nil {
 			return err
 		}
 		for _, tr := range triggers {
-			if tr.DossierID == unstarted.ID || tr.DossierID == closed.ID || tr.DossierID == indirect.ID {
+			if tr.DossierID == closed.ID || tr.DossierID == indirect.ID {
 				t.Fatalf("unexpected trigger on %s: %+v", tr.DossierID, tr)
 			}
 		}
-		equal(t, "one coalesced trigger per started dependent", len(triggers), 3)
+		equal(t, "one coalesced trigger per direct dependent", len(triggers), 3)
 		return nil
 	})
 
@@ -634,18 +633,15 @@ func TestUpstreamChangedWakesL2AndSupervisor(t *testing.T) {
 
 	unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{RunID: coordRun.ID, LeaseEpoch: coordRun.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
 
-	// First cursor wake for alice contains both affected titles and qualifying changes (not new_date).
+	// First cursor wake for alice contains both affected titles and coalesced changes.
 	wake := f.waitInboxCheck(alice.ID, aliceCursor)
 	equal(t, "alice wake count", wake.Count, 1)
 	equal(t, "alice alerts", len(wake.Alerts), 1)
 	msg := wake.Alerts[0].Message
-	for _, want := range []string{"Auth API", "new_goal", "new_decision", "Login Flow", "Session Cache"} {
+	for _, want := range []string{"Auth API", "new_goal", "new_decision", "new_date (2030-05-01)", "Login Flow", "Session Cache"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("alice alert %q missing %q", msg, want)
 		}
-	}
-	if strings.Contains(msg, "new_date") {
-		t.Fatalf("alice alert %q should not include new_date", msg)
 	}
 	// No second wake for alice (no wall-clock timeout).
 	equal(t, "no second wake for alice", f.waitInboxCheck(alice.ID, wake.Cursor).Count, 0)
