@@ -65,7 +65,7 @@ func TestSessionlessWorkerFailuresBackOffAndPark(t *testing.T) {
 		run.LeaseEpoch, run.LeaseExpiresAt, run.QueuedAt = 1, &expires, now
 		tx.runs[run.ID] = run
 
-		results, err := s.HeartbeatExpiry(ctx, tx, pools, expires)
+		results, err := s.HeartbeatExpiry(ctx, tx, pools, expires, nil)
 		if err != nil {
 			t.Fatalf("HeartbeatExpiry error: %v", err)
 		}
@@ -135,7 +135,7 @@ func TestSessionlessWorkerFailuresBackOffAndPark(t *testing.T) {
 		run.LeaseEpoch, run.LeaseExpiresAt, run.QueuedAt = 1, &expires, now
 		tx.runs[run.ID] = run
 
-		results, err := s.HeartbeatExpiry(ctx, tx, pools, expires)
+		results, err := s.HeartbeatExpiry(ctx, tx, pools, expires, nil)
 		if err != nil {
 			t.Fatalf("HeartbeatExpiry error: %v", err)
 		}

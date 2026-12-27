@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +54,11 @@ func openTestPostgres(t *testing.T, dsn string) *pgDB {
 func onBothStores(t *testing.T, test func(t *testing.T, open func() *ledgerDB)) {
 	t.Helper()
 	t.Run("SQLite", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "ledger #1?.sqlite")
+		name := "ledger #1?.sqlite"
+		if runtime.GOOS == "windows" {
+			name = "ledger #1%.sqlite"
+		}
+		path := filepath.Join(t.TempDir(), name)
 		test(t, func() *ledgerDB { return openTestLedger(t, path) })
 	})
 	t.Run("Postgres", func(t *testing.T) {

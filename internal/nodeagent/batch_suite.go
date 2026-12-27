@@ -2,16 +2,146 @@ package nodeagent
 
 import (
 	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 )
+
+const batchGoTests = "batch-go-tests"
+
+// goLandingBase records module ranges after publication, without running Go in the merge lease.
+func goLandingBase(ctx context.Context, head string) string {
+	root, delivery := merge.PublicationCheckout(ctx)
+	if root == "" || delivery == head {
+		return ""
+	}
+	raw, err := merge.RunGit(ctx, root, "ls-tree", "-rz", "--name-only", head)
+	if err != nil {
+		return ""
+	}
+	files := strings.Split(raw, "\x00")
+	if !slices.Contains(files, "go.mod") {
+		return ""
+	}
+	// Only files belonging to the root module can make the short pass due.
+	packages, _ := changedFilePackages("", files)
+	for _, file := range files {
+		if dir, ok := strings.CutSuffix(file, "/go.mod"); ok {
+			prefix := "/" + dir
+			maps.DeleteFunc(packages, func(pkg string, _ bool) bool {
+				return pkg == prefix || strings.HasPrefix(pkg, prefix+"/")
+			})
+		}
+	}
+	maps.DeleteFunc(packages, func(pkg string, _ bool) bool {
+		return pkg == "/vendor" || strings.HasPrefix(pkg, "/vendor/")
+	})
+	if len(packages) == 0 {
+		return ""
+	}
+	base, _ := gitLine(ctx, root, "merge-base", head, delivery)
+	return base
+}
+
+func shortBatchChecks(ctx context.Context, checkout string, payload verifyBriefPayload) ([]domain.Check, error) {
+	// Go still links every test binary when an executor is supplied. The
+	// executor exits successfully without starting the binaries.
+	checks := []domain.Check{{ID: "batch-go-build", Kind: domain.CheckProbe, Required: true,
+		Spec: "go test -exec=true ./..."}}
+	bases := slices.Compact(slices.Sorted(slices.Values(payload.BatchBases)))
+	if len(bases) == 0 {
+		return checks, nil
+	}
+	base := bases[0]
+	var err error
+	if len(bases) > 1 {
+		base, err = gitLine(ctx, checkout, append([]string{"merge-base", "--octopus"}, bases...)...)
+		if err != nil {
+			return nil, err
+		}
+	}
+	raw, err := merge.RunGit(ctx, checkout, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AMT", base, payload.BatchHead)
+	if err != nil {
+		return nil, err
+	}
+	files := slices.DeleteFunc(strings.Split(raw, "\x00"), func(file string) bool {
+		return !strings.HasSuffix(file, "_test.go")
+	})
+	if len(files) == 0 {
+		return checks, nil
+	}
+	module, err := readModulePath(checkout)
+	if err != nil {
+		return checks, nil // the compile check reports module errors
+	}
+	const testFiles = `{{range .TestGoFiles}}{{$.ImportPath}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$.ImportPath}}/{{.}}{{"\n"}}{{end}}`
+	active, err := goList(ctx, checkout, "-f", testFiles, "./...")
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(active)
+	tests := map[string][]string{}
+	for _, file := range files {
+		name := module + "/" + file
+		if _, ok := slices.BinarySearch(active, name); !ok {
+			continue
+		}
+		pkg := name[:strings.LastIndexByte(name, '/')]
+		before, _ := merge.RunGit(ctx, checkout, "show", base+":"+file)
+		after, err := merge.RunGit(ctx, checkout, "show", payload.BatchHead+":"+file)
+		if err != nil {
+			return nil, err
+		}
+		old := batchTestDeclarations(before)
+		for name, text := range batchTestDeclarations(after) {
+			if old[name] != text {
+				tests[pkg] = append(tests[pkg], name)
+			}
+		}
+	}
+	if len(tests) > 0 {
+		spec := batchGoTestCommand("go test ./...", tests, false)
+		if spec != "" {
+			checks = append(checks, domain.Check{ID: batchGoTests, Kind: domain.CheckProbe, Required: true, Spec: spec})
+		}
+	}
+	return checks, nil
+}
+
+func batchTestDeclarations(source string) map[string]string {
+	files := token.NewFileSet()
+	file, err := parser.ParseFile(files, "", source, parser.SkipObjectResolution)
+	tests := map[string]string{}
+	if err != nil {
+		return tests // the module compile reports malformed source
+	}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil {
+			continue
+		}
+		for _, prefix := range []string{"Test", "Example", "Fuzz"} {
+			if suffix, ok := strings.CutPrefix(fn.Name.Name, prefix); ok {
+				first, _ := utf8.DecodeRuneInString(suffix)
+				if !unicode.IsLower(first) && fn.Name.Name != "TestMain" {
+					tests[fn.Name.Name] = source[files.Position(fn.Pos()).Offset:files.Position(fn.End()).Offset]
+				}
+			}
+		}
+	}
+	return tests
+}
 
 func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPayload, head, checkout string, run domain.Run, checks []domain.Check, probes []kernel.ProbeEvidence, failedTests map[domain.ID]map[string][]string, addEvidence func(plugin.VerifyResult) domain.Hash) {
 	type search struct {
@@ -46,7 +176,11 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 		dropUnnamedTests(tests)
 		unnamed := len(tests) < packages
 		if len(tests) != 0 {
-			req.Check.Spec = batchGoTestCommand(spec, tests)
+			retrySpec := spec
+			if payload.BatchHead != "" {
+				retrySpec = "go test ./..."
+			}
+			req.Check.Spec = batchGoTestCommand(retrySpec, tests, true)
 			if req.Check.Spec == "" {
 				probe.Result = domain.VerificationInconclusive
 				continue
@@ -68,14 +202,20 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 			probe.Result = domain.VerificationInconclusive
 			continue
 		}
-		if slices.Contains(payload.BatchKnownChecks, probe.CheckID) {
-			probe.BatchFailure = nil
+		if payload.BatchHead != "" {
+			failure.Reason = kernel.BatchCombined
 			continue
 		}
-		addSearch := func(target map[string][]string) {
+		failure.Reason = kernel.BatchKnown
+		addSearch := func(test string, target map[string][]string) {
+			if slices.Contains(payload.BatchKnownTests[probe.CheckID], test) {
+				return
+			}
+			failure.Reason = kernel.BatchCannotRun
+			failure.Tests = append(failure.Tests, test)
 			request := req
 			if len(target) != 0 {
-				request.Check.Spec = batchGoTestCommand(spec, target)
+				request.Check.Spec = batchGoTestCommand(spec, target, true)
 			}
 			trace := &kernel.BatchFailure{Trials: []kernel.BatchTrial{retry}}
 			trial := func(commit string) domain.VerificationResult {
@@ -86,11 +226,11 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 			searches = append(searches, search{probe: probe, failure: trace, trial: trial})
 		}
 		if len(tests) == 0 {
-			addSearch(nil)
+			addSearch("", nil)
 		}
 		for _, pkg := range slices.Sorted(maps.Keys(repeated)) {
 			for _, name := range slices.Compact(slices.Sorted(slices.Values(repeated[pkg]))) {
-				addSearch(map[string][]string{pkg: {name}})
+				addSearch(pkg+" "+name, map[string][]string{pkg: {name}})
 			}
 		}
 	}
@@ -109,6 +249,7 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 		}
 		s.failure.Reason = traceBatchFailure(s.failure, commits, reason, head, s.trial, parent)
 		if s.failure.Culprit != "" || len(s.probe.BatchFailure.Trials) == 1 {
+			s.failure.Tests = s.probe.BatchFailure.Tests
 			s.probe.BatchFailure = s.failure
 		}
 	}
@@ -169,7 +310,7 @@ func repeatedBatchTests(first, second map[string][]string) map[string][]string {
 }
 
 // batchGoTestCommand narrows a Go probe to the exact top-level tests in each package.
-func batchGoTestCommand(spec string, tests map[string][]string) string {
+func batchGoTestCommand(spec string, tests map[string][]string, isolate bool) string {
 	var prefix string
 	if i := strings.LastIndex(spec, " && "); i >= 0 {
 		prefix, spec = spec[:i+4], spec[i+4:]
@@ -182,16 +323,26 @@ func batchGoTestCommand(spec string, tests map[string][]string) string {
 		return ""
 	}
 	args := append(slices.Clone(cmd.Env), "go", "test", "-count=1")
-	args = append(args, cmd.Flags...)
+	for _, flag := range cmd.Flags {
+		if flag != "-json" {
+			args = append(args, flag)
+		}
+	}
 	var commands []string
 	for _, pkg := range slices.Sorted(maps.Keys(tests)) {
 		target, ok := domain.ParseGoTest("go test " + pkg)
 		if !ok || target.Wildcard || len(target.Packages) != 1 || target.Packages[0] != pkg {
 			return ""
 		}
-		names := slices.Sorted(slices.Values(tests[pkg]))
-		for _, name := range slices.Compact(names) {
-			selector := "-run=^" + regexp.QuoteMeta(name) + "$"
+		names := slices.Compact(slices.Sorted(slices.Values(tests[pkg])))
+		for i, name := range names {
+			names[i] = regexp.QuoteMeta(name)
+		}
+		if !isolate {
+			names = []string{"(" + strings.Join(names, "|") + ")"}
+		}
+		for _, name := range names {
+			selector := "-run=^" + name + "$"
 			commands = append(commands, strings.Join(args, " ")+" "+domain.ShellQuote(selector)+" "+domain.ShellQuote(pkg))
 		}
 	}

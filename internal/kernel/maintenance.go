@@ -191,7 +191,9 @@ func (c command) sweepExpiry() error {
 	if err := c.sweepSilentRuns(pools); err != nil {
 		return err
 	}
-	expiries, err := c.s.cfg.Dispatch.HeartbeatExpiry(c.ctx, c.tx, pools, c.at)
+	expiries, err := c.s.cfg.Dispatch.HeartbeatExpiry(c.ctx, c.tx, pools, c.at, func(run domain.Run) bool {
+		return !c.leaseExpired(run)
+	})
 	if err != nil {
 		return err
 	}
@@ -281,7 +283,7 @@ func (c command) sweepLostNodes() error {
 		var kind domain.EventKind
 		var reason string
 		switch {
-		case node.LostAt == nil && ok && !fresh:
+		case node.LostAt == nil && ok && !fresh && !c.at.Before(c.s.pendingNodeExpiry(hb)):
 			next.LostAt = new(later(c.at, node.RegisteredAt))
 			kind = domain.EventNodeLost
 			if hb.Draining {

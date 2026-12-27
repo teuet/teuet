@@ -114,6 +114,7 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 			var artifact domain.Hash
 			if name == "reviewer repair" {
 				judged := deliver(worker, base, strings.Repeat("a", 40), paths, false)
+				f.passRequiredChecks(node.ID, f.dossier(d.ID))
 				reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
 				art, err := plugin.PutCommit(t.TempDir(), tip)
 				check(t, err)
@@ -126,13 +127,14 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 						Findings: []domain.ReviewFinding{{Location: "delivery.txt:1", Reach: domain.ReachOrdinary,
 							Effect: domain.EffectGoalUnmet, FixLines: new(1), Scenario: "alice misses a line"}}},
 				})
+				f.passRequiredChecks(node.ID, f.dossier(d.ID))
 			} else {
 				artifact = deliver(worker, base, tip, paths, true)
+				f.passRequiredChecks(node.ID, f.dossier(d.ID))
 				reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
 				f.approveReview(node.ID, reviewer, artifact, nil)
 			}
 			d = f.dossier(d.ID)
-			f.passRequiredChecks(node.ID, d)
 			m, _ := f.pullRole(node.ID, domain.RunMerge)
 			const ref = "refs/heads/main"
 			op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, ref)
@@ -246,10 +248,9 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 				equal(t, "approval inherited", progress.Cleared, retained)
 				return nil
 			})
+			f.passRequiredChecks(node.ID, f.dossier(d.ID))
 			equal(t, "fresh reviewer leased", pull(domain.RunReviewer).Leased, !retained)
 			if retained {
-				// The new delivery gets its own checks even when approval is retained.
-				f.passRequiredChecks(node.ID, f.dossier(d.ID))
 				merge2 := pull(domain.RunMerge)
 				equal(t, "merge leased directly", merge2.Leased, true)
 				permit2, err := f.l0.CheckSideEffect(t.Context(), actor, kernel.CheckSideEffectRequest{
@@ -325,9 +326,9 @@ func TestMechanicalRebaseMutationCheckCloses(t *testing.T) {
 			f.sweep()
 			worker, _ := f.pullRole(node.ID, domain.RunWorker)
 			art1 := deliver(worker, base, tip)
+			f.passRequiredChecks(node.ID, f.dossier(d.ID))
 			reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
 			f.approveReview(node.ID, reviewer, art1, nil)
-			f.passRequiredChecks(node.ID, f.dossier(d.ID))
 
 			m1, _ := f.pullRole(node.ID, domain.RunMerge)
 			const ref = "refs/heads/main"
@@ -364,8 +365,8 @@ func TestMechanicalRebaseMutationCheckCloses(t *testing.T) {
 			equal(t, "rework leased", rework.Leased, true)
 			deliver(*rework.Run, moved, rebased)
 
-			equal(t, "no fresh reviewer", pull(domain.RunReviewer).Leased, false)
 			f.passRequiredChecks(node.ID, f.dossier(d.ID))
+			equal(t, "no fresh reviewer", pull(domain.RunReviewer).Leased, false)
 			m2 := pull(domain.RunMerge)
 			equal(t, "merge leased directly", m2.Leased, true)
 			permit2, err := f.l0.CheckSideEffect(t.Context(), actor, kernel.CheckSideEffectRequest{
@@ -466,9 +467,9 @@ func TestMechanicalRebaseMultiRepoReview(t *testing.T) {
 				t.Fatalf("expected two-commit patch identity %q to differ from tip^..tip %q", fullPatchA, lastOnlyPatchA)
 			}
 			m1Hash := deliverManifest(worker, fullPatchA, tipA, baseB, tipB)
+			f.passRequiredChecks(node.ID, f.dossier(d.ID))
 			reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
 			f.approveReview(node.ID, reviewer, m1Hash, nil)
-			f.passRequiredChecks(node.ID, f.dossier(d.ID))
 
 			m1, _ := f.pullRole(node.ID, domain.RunMerge)
 			const ref = "refs/heads/main"
@@ -532,9 +533,9 @@ func TestMechanicalRebaseMultiRepoReview(t *testing.T) {
 				equal(t, "multi-repo approval inherited", progress.Cleared, same)
 				return nil
 			})
+			f.passRequiredChecks(node.ID, f.dossier(d.ID))
 			equal(t, "fresh reviewer leased", pull(domain.RunReviewer).Leased, !same)
 			if same {
-				f.passRequiredChecks(node.ID, f.dossier(d.ID))
 				m2 := pull(domain.RunMerge)
 				equal(t, "merge leased directly", m2.Leased, true)
 				permitB2, err := f.l0.CheckSideEffect(t.Context(), actor, kernel.CheckSideEffectRequest{

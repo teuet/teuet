@@ -431,9 +431,8 @@ func (f *fleet) sideEffect(actor domain.Principal, run domain.Run, d domain.Doss
 	return res
 }
 
-// deliverThroughMerge leases a worker, records a delivery, finishes the reviewer,
-// and returns the leased merge run. A required probe is held leased so it cannot
-// confirm the dossier before the merge receipt.
+// deliverThroughMerge records a delivery, passes its checks and review, and returns
+// the leased merge run.
 func (f *fleet) deliverThroughMerge(node domain.ID, d domain.Dossier, workerCost float64) (domain.Run, domain.Dossier, []domain.Run) {
 	f.t.Helper()
 	f.sweep()
@@ -442,12 +441,12 @@ func (f *fleet) deliverThroughMerge(node domain.ID, d domain.Dossier, workerCost
 	f.succeed(node, worker, []domain.Artifact{art}, &art.SHA256, nil, workerCost)
 	d = f.dossier(d.ID)
 	equal(f.t, "worker delivery", d.State, domain.DossierDelivered)
-	reviewer, held := f.pullRole(node, domain.RunReviewer)
-	note := fixtureArtifact(domain.ArtifactReview, "non-blocking review note "+string(d.ID))
-	f.approveReview(node, reviewer, d.Delivery.ArtifactSHA256, []domain.Artifact{note})
 	if dispatch.VerifierBeforeMerge(f.dossier(d.ID)) {
 		f.passRequiredChecks(node, f.dossier(d.ID))
 	}
+	reviewer, held := f.pullRole(node, domain.RunReviewer)
+	note := fixtureArtifact(domain.ArtifactReview, "non-blocking review note "+string(d.ID))
+	f.approveReview(node, reviewer, d.Delivery.ArtifactSHA256, []domain.Artifact{note})
 	mergeRun, more := f.pullRole(node, domain.RunMerge)
 	return mergeRun, f.dossier(d.ID), append(held, more...)
 }

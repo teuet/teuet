@@ -15,8 +15,7 @@ import (
 // rework that happens to touch the same paths. reworkRebaseKeepsReviewer must match the run
 // that produced the *current* delivery, not any earlier rebase rework in this intent revision,
 // or acceptance waits on a reviewer nothing ever queues (dossier goal). The pre-merge verifier
-// is queued alongside it, concurrently, since the required probe has not passed yet either
-// (dossier goal: review and the pre-merge verifier run concurrently).
+// is also queued, and review cannot lease until the probe passes.
 func TestReworkDeliveryQueuesReviewerNotVerifier(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()

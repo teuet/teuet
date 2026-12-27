@@ -131,7 +131,6 @@ func TestVendorWaitFollowsAutonomy(t *testing.T) {
 	}))(t)
 	o := unwrap(f.svc.CreateObjective(f.ctx, owner, "Ship the fixture", 1))(t)
 	kr := unwrap(f.svc.CreateKeyResult(f.ctx, owner, o.ID, "Meet acceptance"))(t)
-	// The check queues a verifier beside the review, so Verify is pending too.
 	d := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{
 		Goal: "Ship the change", Acceptance: []domain.Check{{ID: "suite", Kind: domain.CheckProbe, Spec: "true", Required: true}},
 	}}))(t)
@@ -141,6 +140,10 @@ func TestVendorWaitFollowsAutonomy(t *testing.T) {
 		return unwrap(f.svc.PullLease(f.ctx, f.nodeActor, acceptancePull(f.node.ID, unwrap(f.svc.Dossier(f.ctx, d.ID))(t), role)))(t).Run
 	}
 	unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, bundleReceipt(t, *pull(domain.RunWorker), "result")))(t)
+	d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
+	req := probeReceipt(*pull(domain.RunVerifier), d, domain.VerificationPass)
+	req.Probes[0].CheckID = "suite"
+	unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, req))(t)
 
 	const reason = dispatch.VendorBlockPrefix + "alice"
 	held := func() bool {
@@ -174,7 +177,7 @@ func TestVendorWaitFollowsAutonomy(t *testing.T) {
 		equal(t, string(stage)+" status", got.Status, domain.PipelinePending)
 		equal(t, string(stage)+" vendor", got.OtherVendorThan, "alice")
 	}
-	equal(t, "verify status beside the held review", step(domain.StageVerify).Status, domain.PipelinePending)
+	equal(t, "verify status beside the held review", step(domain.StageVerify).Status, domain.PipelinePassed)
 	equal(t, "headline while held", row().Headline.Stage, domain.StageReview)
 	if run := pull(domain.RunReviewer); run != nil {
 		t.Fatalf("the author's vendor was offered the review: %+v", run)
@@ -196,7 +199,7 @@ func TestVendorWaitFollowsAutonomy(t *testing.T) {
 
 	set(0)
 	equal(t, "held after the reset", held(), false)
-	equal(t, "headline after the reset", row().Headline.Stage, domain.StageVerify)
+	equal(t, "headline after the reset", row().Headline.Stage, domain.StageReview)
 	if pull(domain.RunReviewer) == nil {
 		t.Fatal("the queued review was not offered after the reset")
 	}

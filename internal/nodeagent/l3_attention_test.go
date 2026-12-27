@@ -65,9 +65,9 @@ func TestAttentionNeverAutoAnswers(t *testing.T) {
 	a.hostL3.launchOverride = func(context.Context, string) error { launches++; return nil }
 	a.hostL3.aliveOverride = func() bool { return true }
 
-	// Initial heartbeat starts the hosted session cleanly.
-	if err := a.sendHeartbeat(t.Context()); err != nil {
-		t.Fatalf("initial sendHeartbeat: %v", err)
+	// The hosted heartbeat starts the session independently of worker renewal.
+	if err := a.sendHostHeartbeat(t.Context()); err != nil {
+		t.Fatalf("initial sendHostHeartbeat: %v", err)
 	}
 	if launches != 1 {
 		t.Fatalf("launches = %d, want 1", launches)
@@ -78,12 +78,12 @@ func TestAttentionNeverAutoAnswers(t *testing.T) {
 		t.Fatalf("WriteL3Attention: %v", err)
 	}
 	clock.at = clock.at.Add(time.Minute)
-	if err := a.sendHeartbeat(t.Context()); err != nil {
-		t.Fatalf("attention sendHeartbeat 1: %v", err)
+	if err := a.sendHostHeartbeat(t.Context()); err != nil {
+		t.Fatalf("attention sendHostHeartbeat 1: %v", err)
 	}
 	clock.at = clock.at.Add(6 * time.Minute)
-	if err := a.sendHeartbeat(t.Context()); err != nil {
-		t.Fatalf("attention sendHeartbeat 2: %v", err)
+	if err := a.sendHostHeartbeat(t.Context()); err != nil {
+		t.Fatalf("attention sendHostHeartbeat 2: %v", err)
 	}
 
 	// Activity resumes (hook state cleared); node forwards empty AttentionKind.
@@ -91,8 +91,8 @@ func TestAttentionNeverAutoAnswers(t *testing.T) {
 		t.Fatalf("ClearL3Attention: %v", err)
 	}
 	clock.at = clock.at.Add(time.Minute)
-	if err := a.sendHeartbeat(t.Context()); err != nil {
-		t.Fatalf("activity sendHeartbeat: %v", err)
+	if err := a.sendHostHeartbeat(t.Context()); err != nil {
+		t.Fatalf("activity sendHostHeartbeat: %v", err)
 	}
 
 	if len(client.heartbeats) != 4 {

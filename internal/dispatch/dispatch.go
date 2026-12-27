@@ -158,7 +158,7 @@ type PullResult struct {
 	// ReviewedSHA256s maps each repository to its commit in the delivery that the review before
 	// this one judged and that was sent back; a bundle has the key "". The node shows what changed since.
 	ReviewedSHA256s map[domain.ID]domain.Hash
-	// ConflictReview reports that this review judges only what resolving a Git conflict changed
+	// ConflictReview reports that this review judges only the changes since an approved patch
 	// since the approved delivery in ReviewedSHA256s (SPEC §4.4).
 	ConflictReview bool
 	// MayRepair lets the reviewer repair a small problem itself (see MayRepair).
@@ -248,7 +248,7 @@ type Scheduler interface {
 	Waits(context.Context, store.Reader, PullRequest) (map[domain.ID]domain.DossierWait, error)
 	Enqueue(ctx context.Context, tx store.Tx, req EnqueueRequest) (EnqueueResult, error)
 	Pull(ctx context.Context, tx store.Tx, req PullRequest) (PullResult, error)
-	HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time) ([]ExpiryResult, error)
+	HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time, renewed func(domain.Run) bool) ([]ExpiryResult, error)
 	ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time) ([]Unleasable, error)
 	ClassifyKernelFailure(ctx context.Context, tx store.Tx, req KernelFailureRequest) (KernelFailureResult, error)
 }

@@ -587,6 +587,16 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 	if !hasText(string(req.NodeID)) {
 		return PullLeaseResult{}, invalid("lease pull requires a node ID")
 	}
+	if req.WantMemory {
+		memory, err := read(ctx, s.db, func(r store.Reader) (map[domain.ID]map[domain.RunRole]uint64, error) {
+			node, err := r.Node(ctx, req.NodeID)
+			if err != nil {
+				return nil, err
+			}
+			return nodeMemory(ctx, r, node)
+		})
+		return PullLeaseResult{Memory: memory}, err
+	}
 	var designArtifact domain.Hash
 	result, err := write(ctx, s, actor, func(c command) (PullLeaseResult, error) {
 		if _, err := c.tx.Node(ctx, req.NodeID); err != nil {
@@ -695,165 +705,145 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 			return HeartbeatResult{}, invalid("heartbeat lease requires a run ID and positive epoch")
 		}
 	}
-	var node domain.Node
-	var priorHB domain.NodeHeartbeat
-	var hadHB, hostUpdate, observer, drainingSuperseded, resolveDuplicate bool
-	var notices map[string]string
-	if err := s.db.View(ctx, func(r store.Reader) error {
-		n, err := r.Node(ctx, req.NodeID)
-		if err != nil {
-			return err
-		}
-		node = n
-		hb, err := r.NodeHeartbeat(ctx, req.NodeID)
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-		case err != nil:
-			return err
-		default:
-			priorHB, hadHB = hb, true
-		}
-		boundHost := req.Instance != "" && req.Instance == priorHB.HostInstance
-		hostUpdate = req.Hosting || req.HostedL3 != nil || boundHost && req.HostRuntime != nil
-		observer = (hostUpdate || req.HostRuntime != nil) && req.Runtimes == nil && req.PoolIDs == nil && len(req.Leases) == 0
-		drainingSuperseded = !observer && req.Draining && hadHB && hasText(priorHB.Instance) && hasText(req.Instance) && req.Instance != priorHB.Instance
-		if drainingSuperseded || observer && priorHB.Instance != "" {
-			return nil // nothing that tells of the node itself
-		}
-		open := domain.AlertOpen
-		alerts, err := r.Alerts(ctx, &open)
-		if err != nil {
-			return err
-		}
-		asks, err := r.Asks(ctx, nil)
-		if err != nil {
-			return err
-		}
-		notices = nodeNotices(req, observer, s.targetVersion(), alerts, asks)
-		if observer || drainingSuperseded || !hadHB || !hasText(priorHB.Instance) || req.Instance != priorHB.Instance {
-			return nil
-		}
-		if hasText(priorHB.SupersededInstance) {
-			resolveDuplicate = true
-			return nil
-		}
-		// Eligibility by age is checked after pool synchronization.
-		key := "node_duplicate:" + string(req.NodeID)
-		resolveDuplicate = slices.ContainsFunc(alerts, func(a domain.Alert) bool {
-			return a.Kind == domain.AlertNodeDuplicate && a.RootCauseKey == key
-		})
-		return nil
-	}); err != nil {
+	runtimes, err := orderedStrings(req.Runtimes)
+	if err != nil {
 		return HeartbeatResult{}, err
 	}
-	if !drainingSuperseded && (req.Runtimes != nil || req.PoolIDs != nil) {
-		runtimes := req.Runtimes
-		if runtimes != nil {
-			var err error
-			runtimes, err = orderedStrings(runtimes)
-			if err != nil {
-				return HeartbeatResult{}, err
-			}
-		}
-		if _, err := validateNonEmptyIDs(req.PoolIDs); err != nil {
-			return HeartbeatResult{}, err
-		}
-		if _, err := write(ctx, s, actor, func(c command) (struct{}, error) {
-			return struct{}{}, c.syncPoolAvailability(req.NodeID, runtimes, req.PoolIDs)
-		}); err != nil {
-			return HeartbeatResult{}, err
-		}
+	if req.Runtimes != nil {
+		req.Runtimes = runtimes
 	}
-	at := utc(s.clock.Now())
-	expiresAt := at.Add(dispatch.LeaseTTL)
-	overlapStart := priorHB.SupersededSince
-	if overlapStart.IsZero() {
-		overlapStart = priorHB.InstanceChangedAt
+	if _, err := validateNonEmptyIDs(req.PoolIDs); err != nil {
+		return HeartbeatResult{}, err
 	}
-	switch {
-	case observer || drainingSuperseded:
-		// Only live non-superseded workers participate in instance alternation.
-		// A draining superseded instance only renews its own leases (SPEC §8.1, §8.3).
-	case hasText(req.Instance) && !req.Draining && hadHB && !priorHB.Draining && hasText(priorHB.Instance) &&
-		priorHB.Instance != req.Instance && req.Instance == priorHB.SupersededInstance &&
-		at.Sub(priorHB.LastSeenAt) < dispatch.LeaseTTL && at.Sub(overlapStart) > audit.NodeDuplicateGrace:
-		// The instance this node's current one superseded still sends a non-draining
-		// heartbeat while the current one is live, more than NodeDuplicateGrace after the
-		// overlap began: two processes are genuinely alternating beyond a rolling swap, so
-		// raise node_duplicate (SPEC §5.1, §8.1, §8.3, §9.3). A restart where the old
-		// instance stops looks identical on its first replacement, and a rolling swap where
-		// the new process starts before the old one drains finishes within the grace window.
-		if _, err := write(ctx, s, actor, func(c command) (struct{}, error) {
-			_, err := c.upsertOperationalAlert(domain.AlertNodeDuplicate, "node_duplicate:"+string(req.NodeID), node.Owner,
-				domain.InboxP0, fmt.Sprintf("Node %s has two live, non-draining instances heartbeating concurrently", req.NodeID), nil, nil)
-			return struct{}{}, err
-		}); err != nil {
-			return HeartbeatResult{}, err
-		}
-	case resolveDuplicate && at.Sub(priorHB.InstanceChangedAt) >= dispatch.LeaseTTL:
-		// This instance has heartbeated alone for a full lease TTL since it last changed: any
-		// open node_duplicate for this node resolves on its own (SPEC §5.1, requirement 2),
-		// whether or not a superseded instance is recorded -- an alert raised before
-		// instance-alternation tracking existed carries none, and must still be able to clear.
-		// An ordinary node with neither a superseded instance nor an open alert never pays for
-		// this check.
-		if _, err := write(ctx, s, actor, func(c command) (struct{}, error) {
-			return struct{}{}, c.resolveOperationalAlert(domain.AlertNodeDuplicate, "node_duplicate:"+string(req.NodeID), "single_instance")
-		}); err != nil {
-			return HeartbeatResult{}, err
-		}
+	pending, previous := s.queueHeartbeat(req)
+	if previous != nil {
+		<-previous
 	}
-	if !observer || priorHB.Instance == "" {
-		var version, upgradePolicy string
-		if !drainingSuperseded {
-			if req.Upgrade != nil {
-				version, upgradePolicy = req.Upgrade.Version, req.Upgrade.Policy
-			}
-			if len(notices) > 0 {
-				if _, err := write(ctx, s, l0, func(c command) (struct{}, error) {
-					return struct{}{}, c.recordNodeNotices(node.Owner, notices)
-				}); err != nil {
-					return HeartbeatResult{}, err
+	var node domain.Node
+	var skipDetails bool
+	res := HeartbeatResult{TargetVersion: s.targetVersion()}
+	// The node can stop waiting for its answer while the writer is busy. Keep
+	// the authenticated report queued and commit it at its original arrival time.
+	writeCtx := context.WithoutCancel(ctx)
+	err = s.db.Update(writeCtx, func(tx store.Tx) error {
+		c := command{s: s, ctx: writeCtx, tx: tx, actor: actor, at: utc(s.clock.Now()), retired: &retiredNodesCache{}}
+		var err error
+		node, err = tx.Node(writeCtx, req.NodeID)
+		if err != nil {
+			return err
+		}
+		prior, err := tx.NodeHeartbeat(writeCtx, req.NodeID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		observer := heartbeatObserver(req)
+		drainingSuperseded := !observer && supersededDrain(req, prior)
+		skipDetails = observer || drainingSuperseded
+		res.Instance = prior.Instance
+		if !skipDetails {
+			res.Instance = req.Instance
+			if req.Runtimes != nil || req.PoolIDs != nil {
+				if err := c.syncPoolAvailability(req.NodeID, req.Runtimes, req.PoolIDs); err != nil {
+					return err
 				}
 			}
 		}
-		var err error
-		if observer {
-			err = s.db.RecordObserverHeartbeat(ctx, req.NodeID, req.Build, version, upgradePolicy, req.Draining, at)
-		} else {
-			hb := domain.NodeHeartbeat{
-				NodeID: req.NodeID, Build: req.Build, Instance: req.Instance, Version: version, UpgradePolicy: upgradePolicy,
-				Draining: req.Draining, LastSeenAt: at, Capacity: req.Capacity,
+		if !drainingSuperseded && (!observer || prior.Instance == "") {
+			open := domain.AlertOpen
+			alerts, err := tx.Alerts(writeCtx, &open)
+			if err != nil {
+				return err
 			}
-			err = s.db.RecordHeartbeat(ctx, hb, expiresAt, normalizeLeaseEvents(req.Leases, req.NodeNow, at))
+			asks, err := tx.Asks(writeCtx, nil)
+			if err != nil {
+				return err
+			}
+			if !observer {
+				if err := c.checkDuplicateNode(req, node, prior, pending.at, alerts); err != nil {
+					return err
+				}
+			}
+			if notices := nodeNotices(req, observer, res.TargetVersion, alerts, asks); len(notices) > 0 {
+				if err := c.recordNodeNotices(node.Owner, notices); err != nil {
+					return err
+				}
+			}
 		}
-		if err != nil {
-			return HeartbeatResult{}, err
+		if !observer || prior.Instance == "" {
+			hb := domain.NodeHeartbeat{NodeID: req.NodeID, Build: req.Build, Draining: req.Draining,
+				LastSeenAt: pending.at, Instance: req.Instance, Capacity: req.Capacity}
+			if observer {
+				hb.Instance, hb.Capacity = "", nil
+			}
+			if req.Upgrade != nil {
+				hb.Version, hb.UpgradePolicy = req.Upgrade.Version, req.Upgrade.Policy
+			}
+			leases := normalizeLeaseEvents(req.Leases, req.NodeNow, pending.at)
+			if err := tx.RecordNodeHeartbeat(writeCtx, hb, pending.at.Add(dispatch.LeaseTTL), leases, observer); err != nil {
+				return err
+			}
 		}
-	}
-	currentInstance := priorHB.Instance
-	if !observer && !drainingSuperseded {
-		currentInstance = req.Instance
-	}
-	res := HeartbeatResult{TargetVersion: s.targetVersion(), Instance: currentInstance}
-	if hostUpdate {
-		epoch, err := write(ctx, s, actor, func(c command) (int64, error) {
-			return c.hostHeartbeat(req, node.Owner)
-		})
-		if err != nil {
-			return HeartbeatResult{}, err
+		if req.Hosting || req.HostedL3 != nil || req.HostRuntime != nil && req.Instance != "" && req.Instance == prior.HostInstance {
+			res.L3Epoch, err = c.hostHeartbeat(req, node.Owner)
+			return err
 		}
-		res.L3Epoch = epoch
+		return nil
+	})
+	if err == nil && !skipDetails {
+		s.recordProcesses(req.NodeID, req.Leases)
 	}
-	if observer || drainingSuperseded {
+	s.finishHeartbeat(pending)
+	if err != nil {
+		return HeartbeatResult{}, err
+	}
+	s.flushNotifications(ctx)
+	if skipDetails {
 		return res, nil
 	}
-	s.recordProcesses(req.NodeID, req.Leases)
-	var err error
 	res.External, err = read(ctx, s.db, func(r store.Reader) ([]ExternalChange, error) {
+		if req.WantMemory && !req.Draining {
+			var err error
+			res.Memory, err = nodeMemory(ctx, r, node)
+			if err != nil {
+				return nil, err
+			}
+		}
 		return externalChanges(ctx, r, req.NodeID)
 	})
 	return res, err
+}
+
+func heartbeatObserver(req HeartbeatRequest) bool {
+	return (req.Hosting || req.HostedL3 != nil || req.HostRuntime != nil) &&
+		req.Runtimes == nil && req.PoolIDs == nil && len(req.Leases) == 0
+}
+
+func supersededDrain(req HeartbeatRequest, prior domain.NodeHeartbeat) bool {
+	return req.Draining && hasText(prior.Instance) && hasText(req.Instance) && req.Instance != prior.Instance
+}
+
+func (c command) checkDuplicateNode(req HeartbeatRequest, node domain.Node, prior domain.NodeHeartbeat, at time.Time, alerts []domain.Alert) error {
+	if !hasText(req.Instance) || !hasText(prior.Instance) {
+		return nil
+	}
+	key := "node_duplicate:" + string(req.NodeID)
+	overlapStart := prior.SupersededSince
+	if overlapStart.IsZero() {
+		overlapStart = prior.InstanceChangedAt
+	}
+	switch {
+	case !req.Draining && !prior.Draining && prior.Instance != req.Instance && req.Instance == prior.SupersededInstance &&
+		at.Sub(prior.LastSeenAt) < dispatch.LeaseTTL && at.Sub(overlapStart) > audit.NodeDuplicateGrace:
+		_, err := c.upsertOperationalAlert(domain.AlertNodeDuplicate, key, node.Owner, domain.InboxP0,
+			fmt.Sprintf("Node %s has two live, non-draining instances heartbeating concurrently", req.NodeID), nil, nil)
+		return err
+	case req.Instance == prior.Instance && at.Sub(prior.InstanceChangedAt) >= dispatch.LeaseTTL &&
+		(hasText(prior.SupersededInstance) || slices.ContainsFunc(alerts, func(a domain.Alert) bool {
+			return a.Kind == domain.AlertNodeDuplicate && a.RootCauseKey == key
+		})):
+		return c.resolveOperationalAlert(domain.AlertNodeDuplicate, key, "single_instance")
+	}
+	return nil
 }
 
 // Only registration returns the selection epoch. A report can refresh its

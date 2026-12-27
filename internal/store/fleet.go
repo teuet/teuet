@@ -37,109 +37,108 @@ func (t *ledgerTx) upsert(ctx context.Context, table, columns string, values []a
 }
 
 func (s *ledgerDB) RecordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error {
-	return s.recordHeartbeat(ctx, hb, leaseExpiresAt, leases, false)
+	return s.Update(ctx, func(tx Tx) error { return tx.RecordNodeHeartbeat(ctx, hb, leaseExpiresAt, leases, false) })
 }
 
 func (s *ledgerDB) RecordObserverHeartbeat(ctx context.Context, nodeID domain.ID, build, version, upgradePolicy string, draining bool, at time.Time) error {
 	hb := domain.NodeHeartbeat{NodeID: nodeID, Build: build, Version: version, UpgradePolicy: upgradePolicy, Draining: draining, LastSeenAt: at}
-	return s.recordHeartbeat(ctx, hb, time.Time{}, nil, true)
+	return s.Update(ctx, func(tx Tx) error { return tx.RecordNodeHeartbeat(ctx, hb, time.Time{}, nil, true) })
 }
 
-func (s *ledgerDB) recordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool) error {
+func (t *ledgerTx) RecordNodeHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool) error {
 	nodeID, at := hb.NodeID, hb.LastSeenAt
 	var buildChangedAt *time.Time
 	if hb.Build != "" {
 		buildChangedAt = &at
 	}
-	return s.write(ctx, func(tx ledgerSQL) error {
-		// instance_changed_at, superseded_instance, and superseded_since let the node_duplicate
-		// detector (SPEC §5.1, kernel.Heartbeat) tell a real duplicate (the instance it
-		// superseded heartbeats again while this one is still live, past the overlap grace) from
-		// an ordinary restart or rolling swap. SupersededInstance clears to '' and
-		// SupersededSince clears to NULL on a draining transfer; SupersededSince stays fixed
-		// while the same two instances alternate, while InstanceChangedAt moves whenever
-		// Instance changes so single-instance resolution still waits a full lease TTL. Both are
-		// pure functions of the stored row and this heartbeat's own (instance, draining, at).
-		// version and upgrade_policy (SPEC requirement 1-3) are plain last-reported facts, like
-		// instance: an empty report (an older node) leaves the stored value untouched rather
-		// than clearing it.
-		affected, err := execAffected(ctx, tx, `INSERT INTO node_heartbeats (node_id, last_seen_at, build, build_changed_at, instance, draining, instance_changed_at, superseded_instance, superseded_since, version, upgrade_policy, capacity)
-			SELECT id, ?, ?, ?, ?, ?, ?, '', NULL, ?, ?, ? FROM nodes WHERE id = ?
-			ON CONFLICT(node_id) DO UPDATE SET last_seen_at = max(node_heartbeats.last_seen_at, excluded.last_seen_at),
-				build = CASE WHEN excluded.build = '' THEN node_heartbeats.build ELSE excluded.build END,
-				build_changed_at = CASE WHEN excluded.build <> '' AND excluded.build <> node_heartbeats.build
-					THEN excluded.last_seen_at ELSE node_heartbeats.build_changed_at END,
-				instance = excluded.instance, draining = excluded.draining, capacity = excluded.capacity, legacy_host = FALSE,
-				instance_changed_at = CASE WHEN excluded.instance <> node_heartbeats.instance
-					THEN excluded.last_seen_at ELSE node_heartbeats.instance_changed_at END,
-				superseded_instance = CASE WHEN excluded.instance = node_heartbeats.instance THEN node_heartbeats.superseded_instance
-					WHEN node_heartbeats.draining THEN '' ELSE node_heartbeats.instance END,
-				superseded_since = CASE WHEN excluded.instance = node_heartbeats.instance THEN node_heartbeats.superseded_since
-					WHEN node_heartbeats.draining OR node_heartbeats.instance = '' THEN NULL
-					WHEN excluded.instance = node_heartbeats.superseded_instance AND node_heartbeats.superseded_since IS NOT NULL THEN node_heartbeats.superseded_since
-					ELSE excluded.last_seen_at END,
-				version = CASE WHEN excluded.version = '' THEN node_heartbeats.version ELSE excluded.version END,
-				upgrade_policy = CASE WHEN excluded.upgrade_policy = '' THEN node_heartbeats.upgrade_policy ELSE excluded.upgrade_policy END
-			WHERE (NOT ? OR node_heartbeats.instance = '')
-				AND NOT (excluded.draining AND node_heartbeats.instance <> '' AND excluded.instance <> '' AND node_heartbeats.instance <> excluded.instance)`,
-			at.UnixMicro(), hb.Build, unixMicro(buildChangedAt), hb.Instance, hb.Draining, at.UnixMicro(), hb.Version, hb.UpgradePolicy, jsonColumn{value: hb.Capacity, nullable: true}, nodeID, observer)
-		if err != nil {
-			return fmt.Errorf("record node heartbeat %q: %w", nodeID, err)
+	tx := t.tx
+	// instance_changed_at, superseded_instance, and superseded_since let the node_duplicate
+	// detector (SPEC §5.1, kernel.Heartbeat) tell a real duplicate (the instance it
+	// superseded heartbeats again while this one is still live, past the overlap grace) from
+	// an ordinary restart or rolling swap. SupersededInstance clears to '' and
+	// SupersededSince clears to NULL on a draining transfer; SupersededSince stays fixed
+	// while the same two instances alternate, while InstanceChangedAt moves whenever
+	// Instance changes so single-instance resolution still waits a full lease TTL. Both are
+	// pure functions of the stored row and this heartbeat's own (instance, draining, at).
+	// version and upgrade_policy (SPEC requirement 1-3) are plain last-reported facts, like
+	// instance: an empty report (an older node) leaves the stored value untouched rather
+	// than clearing it.
+	affected, err := execAffected(ctx, tx, `INSERT INTO node_heartbeats (node_id, last_seen_at, build, build_changed_at, instance, draining, instance_changed_at, superseded_instance, superseded_since, version, upgrade_policy, capacity)
+		SELECT id, ?, ?, ?, ?, ?, ?, '', NULL, ?, ?, ? FROM nodes WHERE id = ?
+		ON CONFLICT(node_id) DO UPDATE SET last_seen_at = max(node_heartbeats.last_seen_at, excluded.last_seen_at),
+			build = CASE WHEN excluded.build = '' THEN node_heartbeats.build ELSE excluded.build END,
+			build_changed_at = CASE WHEN excluded.build <> '' AND excluded.build <> node_heartbeats.build
+				THEN excluded.last_seen_at ELSE node_heartbeats.build_changed_at END,
+			instance = excluded.instance, draining = excluded.draining, capacity = excluded.capacity, legacy_host = FALSE,
+			instance_changed_at = CASE WHEN excluded.instance <> node_heartbeats.instance
+				THEN excluded.last_seen_at ELSE node_heartbeats.instance_changed_at END,
+			superseded_instance = CASE WHEN excluded.instance = node_heartbeats.instance THEN node_heartbeats.superseded_instance
+				WHEN node_heartbeats.draining THEN '' ELSE node_heartbeats.instance END,
+			superseded_since = CASE WHEN excluded.instance = node_heartbeats.instance THEN node_heartbeats.superseded_since
+				WHEN node_heartbeats.draining OR node_heartbeats.instance = '' THEN NULL
+				WHEN excluded.instance = node_heartbeats.superseded_instance AND node_heartbeats.superseded_since IS NOT NULL THEN node_heartbeats.superseded_since
+				ELSE excluded.last_seen_at END,
+			version = CASE WHEN excluded.version = '' THEN node_heartbeats.version ELSE excluded.version END,
+			upgrade_policy = CASE WHEN excluded.upgrade_policy = '' THEN node_heartbeats.upgrade_policy ELSE excluded.upgrade_policy END
+		WHERE (NOT ? OR node_heartbeats.instance = '')
+			AND NOT (excluded.draining AND node_heartbeats.instance <> '' AND excluded.instance <> '' AND node_heartbeats.instance <> excluded.instance)`,
+		at.UnixMicro(), hb.Build, unixMicro(buildChangedAt), hb.Instance, hb.Draining, at.UnixMicro(), hb.Version, hb.UpgradePolicy, jsonColumn{value: hb.Capacity, nullable: true}, nodeID, observer)
+	if err != nil {
+		return fmt.Errorf("record node heartbeat %q: %w", nodeID, err)
+	}
+	if affected == 0 {
+		// A worker may have registered since a standalone host saw an
+		// empty instance slot. Only an unknown node is an error.
+		r := ledgerReader{tx: tx}
+		if _, err := r.NodeHeartbeat(ctx, nodeID); err != nil {
+			return err
 		}
-		if affected == 0 {
-			// A worker may have registered since a standalone host saw an
-			// empty instance slot. Only an unknown node is an error.
-			r := ledgerReader{tx: tx}
-			if _, err := r.NodeHeartbeat(ctx, nodeID); err != nil {
-				return err
-			}
+	}
+	expiresMicros := leaseExpiresAt.UnixMicro()
+	for _, lease := range leases {
+		if lease.LeaseEpoch <= 0 {
+			continue
 		}
-		expiresMicros := leaseExpiresAt.UnixMicro()
-		for _, lease := range leases {
-			if lease.LeaseEpoch <= 0 {
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE runs
-				SET lease_expires_at = max(lease_expires_at, ?),
-				    check_progress = CASE WHEN role IN ('merge', 'verifier') THEN ? ELSE NULL END
-				WHERE id = ? AND node_id = ? AND lease_epoch = ? AND ended_at IS NULL AND lease_expires_at > ?`,
-				expiresMicros, jsonColumn{value: lease.Checks, nullable: true}, lease.RunID, nodeID, lease.LeaseEpoch, at.UnixMicro()); err != nil {
-				return fmt.Errorf("extend run lease %q: %w", lease.RunID, err)
-			}
-			// last_event_at only ever moves forward (SPEC §8.3, §5.1 run_silent); a lease
-			// reporting no event this heartbeat (zero LastEventAt) leaves the stored value
-			// alone. COALESCE covers a still-NULL column (a run leased before this field
-			// existed): SQLite's scalar max(), unlike its MAX() aggregate, returns NULL
-			// if either argument is NULL.
-			if lease.LastEventAt.IsZero() {
-				continue
-			}
-			eventMicros := lease.LastEventAt.UnixMicro()
-			if _, err := tx.ExecContext(ctx, `UPDATE runs
-				SET last_event_at = COALESCE(max(last_event_at, ?), ?)
-				WHERE id = ? AND node_id = ? AND lease_epoch = ? AND ended_at IS NULL`,
-				eventMicros, eventMicros, lease.RunID, nodeID, lease.LeaseEpoch); err != nil {
-				return fmt.Errorf("record run last event %q: %w", lease.RunID, err)
-			}
+		if _, err := tx.ExecContext(ctx, `UPDATE runs
+			SET lease_expires_at = max(lease_expires_at, ?),
+			    check_progress = CASE WHEN role IN ('merge', 'verifier') THEN ? ELSE NULL END
+			WHERE id = ? AND node_id = ? AND lease_epoch = ? AND ended_at IS NULL AND lease_expires_at > ?`,
+			expiresMicros, jsonColumn{value: lease.Checks, nullable: true}, lease.RunID, nodeID, lease.LeaseEpoch, at.UnixMicro()); err != nil {
+			return fmt.Errorf("extend run lease %q: %w", lease.RunID, err)
 		}
-		for _, lease := range leases {
-			// The runtime session id, once the adapter has emitted it, is recorded on the
-			// run the first heartbeat that carries it so it survives even if the run is
-			// later revoked or crashes before any receipt (SPEC §8.3, §8.7).
-			// Set-once: a later heartbeat never overwrites an already-recorded session.
-			if lease.LeaseEpoch <= 0 || lease.SessionID == "" {
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE runs
-				SET session_id = ?
-				WHERE id = ? AND node_id = ? AND lease_epoch = ? AND ended_at IS NULL
-					AND (session_id IS NULL OR session_id = '')`,
-				lease.SessionID, lease.RunID, nodeID, lease.LeaseEpoch); err != nil {
-				return fmt.Errorf("record run session %q: %w", lease.RunID, err)
-			}
+		// last_event_at only ever moves forward (SPEC §8.3, §5.1 run_silent); a lease
+		// reporting no event this heartbeat (zero LastEventAt) leaves the stored value
+		// alone. COALESCE covers a still-NULL column (a run leased before this field
+		// existed): SQLite's scalar max(), unlike its MAX() aggregate, returns NULL
+		// if either argument is NULL.
+		if lease.LastEventAt.IsZero() {
+			continue
 		}
-		return nil
-	})
+		eventMicros := lease.LastEventAt.UnixMicro()
+		if _, err := tx.ExecContext(ctx, `UPDATE runs
+			SET last_event_at = COALESCE(max(last_event_at, ?), ?)
+			WHERE id = ? AND node_id = ? AND lease_epoch = ? AND ended_at IS NULL`,
+			eventMicros, eventMicros, lease.RunID, nodeID, lease.LeaseEpoch); err != nil {
+			return fmt.Errorf("record run last event %q: %w", lease.RunID, err)
+		}
+	}
+	for _, lease := range leases {
+		// The runtime session id, once the adapter has emitted it, is recorded on the
+		// run the first heartbeat that carries it so it survives even if the run is
+		// later revoked or crashes before any receipt (SPEC §8.3, §8.7).
+		// Set-once: a later heartbeat never overwrites an already-recorded session.
+		if lease.LeaseEpoch <= 0 || lease.SessionID == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE runs
+			SET session_id = ?
+			WHERE id = ? AND node_id = ? AND lease_epoch = ? AND ended_at IS NULL
+				AND (session_id IS NULL OR session_id = '')`,
+			lease.SessionID, lease.RunID, nodeID, lease.LeaseEpoch); err != nil {
+			return fmt.Errorf("record run session %q: %w", lease.RunID, err)
+		}
+	}
+	return nil
 }
 
 func (r *ledgerReader) Objectives(ctx context.Context) ([]domain.Objective, error) {

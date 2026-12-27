@@ -98,6 +98,7 @@ func (f *clientFence) record(ctx context.Context, req kernel.RecordSideEffectReq
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
+		req.GoLandingBase = goLandingBase(ctx, req.ResultRef)
 	}
 	// Recording a known outcome is idempotent, so a dropped connection is resubmitted.
 	return retryTransient(ctx, func() error {

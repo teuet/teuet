@@ -970,13 +970,8 @@ func TestPullLeaseBriefsAreStructuredForVerifierAndMerge(t *testing.T) {
 	})
 }
 
-// TestStrandedVerifierRequeuesReviewer: a verifier is queued on a delivered dossier that nothing
-// else ever queued a reviewer for (most often a rework the kernel's own queueing missed).
-// scheduler.Pull now leases the verifier concurrently with the review it still owes (dossier
-// goal: run the reviewer and the pre-merge verifier concurrently, merge waits for both) --
-// only a RunMerge would still have to wait -- but it must also queue the missing reviewer
-// itself, deterministically, in the same Pull call, instead of leaving the dossier waiting on a
-// reviewer no one will ever create (SPEC §4.5).
+// A verifier can lease while its delivery owes review. If the review was never
+// queued, Pull repairs the queue so the review can lease when its checks pass.
 func TestStrandedVerifierRequeuesReviewer(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -1009,7 +1004,7 @@ func TestStrandedVerifierRequeuesReviewer(t *testing.T) {
 		t.Fatalf("Pull: %v", err)
 	}
 	if !res.Leased || res.Run.Role != domain.RunVerifier {
-		t.Fatalf("Pull = %+v, want the queued verifier leased concurrently with review", res)
+		t.Fatalf("Pull = %+v, want the verifier leased while review waits", res)
 	}
 
 	var reviewer *domain.Run
@@ -1048,63 +1043,6 @@ func TestStrandedVerifierRequeuesReviewer(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("reviewer runs queued = %d, want exactly 1", count)
-	}
-}
-
-// TestReviewerAndVerifierRunConcurrently covers dossier goal #1: the reviewer and the pre-merge
-// verifier are independent checks on the same delivery, so scheduler.Pull leases both without
-// either waiting on the other's outcome -- only a RunMerge still waits for both. A delivered,
-// unreviewed dossier with both a queued reviewer and a queued verifier must yield the verifier
-// on a Pull call made before the reviewer's own receipt is ever recorded.
-func TestReviewerAndVerifierRunConcurrently(t *testing.T) {
-	ctx := context.Background()
-	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	tx, d, node, pool := seedBasicFixture(now)
-
-	delivery := hashHex("concurrent-commit")
-	d.State = domain.DossierDelivered
-	d.Delivery = &domain.Delivery{ArtifactSHA256: delivery, IntentRev: d.Intent.Rev, DeliveredAt: now}
-	tx.dossiers[d.ID] = d
-	tx.artifacts[delivery] = domain.Artifact{SHA256: delivery, Type: domain.ArtifactCommit}
-	tx.repos["repo-1"] = domain.Repository{ID: "repo-1"}
-
-	reviewer := domain.Run{
-		ID: "queued-reviewer", DossierID: &d.ID, Role: domain.RunReviewer, IntentRev: d.Intent.Rev,
-		LeaseEpoch: 0, QueuedAt: now.Add(-time.Minute), RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer,
-	}
-	verifier := domain.Run{
-		ID: "queued-verifier", DossierID: &d.ID, Role: domain.RunVerifier, IntentRev: d.Intent.Rev,
-		LeaseEpoch: 0, QueuedAt: now.Add(-time.Minute), RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer,
-	}
-	tx.runs[reviewer.ID] = reviewer
-	tx.runs[verifier.ID] = verifier
-
-	s := New(&seqIDs{prefix: "cc"})
-
-	req := PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now, Capacity: &domain.NodeCapacity{More: 1}}
-	first, err := s.Pull(ctx, tx, req)
-	if err != nil || !first.Leased || first.Run.Role != domain.RunReviewer {
-		t.Fatalf("first Pull: err=%v res=%+v, want the reviewer leased first", err, first)
-	}
-
-	// Lease the verifier too, in the same cycle, before the reviewer's own receipt is
-	// recorded: proves the verifier does not wait on review (the old gate it used to wait on).
-	req.Capacity.More = 0
-	if blocked, err := s.Pull(ctx, tx, req); err != nil || blocked.Leased {
-		t.Fatalf("no verifier room: %+v, %v", blocked.Run, err)
-	}
-	req.Capacity.Verifiers = 1
-	second, err := s.Pull(ctx, tx, req)
-	if err != nil || !second.Leased || second.Run.Role != domain.RunVerifier {
-		t.Fatalf("second Pull: err=%v res=%+v, want the verifier leased concurrently with the still-unreviewed reviewer", err, second)
-	}
-
-	got := tx.runs["queued-verifier"]
-	if got.LeaseEpoch == 0 || got.NodeID == "" {
-		t.Fatalf("verifier should be leased, got %+v", got)
-	}
-	if other := tx.runs["queued-reviewer"]; other.Outcome != nil {
-		t.Fatalf("reviewer outcome recorded = %+v, want the verifier leased before it", other.Outcome)
 	}
 }
 
@@ -1224,7 +1162,7 @@ func TestReplacementKeepsBriefAndEffort(t *testing.T) {
 	t.Run("rebase run ends by lost lease", func(t *testing.T) {
 		tx, d, nodeB, poolB, run, s := setupRebase(t, true)
 		poolA := tx.pools["pool-a"]
-		expired, err := s.HeartbeatExpiry(ctx, tx, []domain.PoolSnapshot{poolA, poolB}, run.LeaseExpiresAt.Add(time.Second))
+		expired, err := s.HeartbeatExpiry(ctx, tx, []domain.PoolSnapshot{poolA, poolB}, run.LeaseExpiresAt.Add(time.Second), nil)
 		if err != nil || len(expired) != 1 {
 			t.Fatalf("HeartbeatExpiry = %+v, %v", expired, err)
 		}

@@ -176,8 +176,8 @@ func TestReopenDependentsLeaseFromProductionScheduler(t *testing.T) {
 		Artifacts: []domain.Artifact{cUp}, DeliverySHA256: &cUp.SHA256,
 	})
 	check(t, err)
-	f.approveRun("node-1", *f.pullOnlyRole("node-1", domain.RunReviewer).Run, cUp.SHA256)
 	f.recordProbe("node-1", *f.pullOnlyRole("node-1", domain.RunVerifier).Run, cUp.SHA256, "probe-1", domain.VerificationPass, "up-pre")
+	f.approveRun("node-1", *f.pullOnlyRole("node-1", domain.RunReviewer).Run, cUp.SHA256)
 	m := f.pullOnlyRole("node-1", domain.RunMerge)
 	f.commitMerge("node-1", m, f.dossier(upstream.ID), "refs/heads/main", strings.Repeat("a", 40))
 	_, err = f.l0.RecordReceipt(ctx, nodePrincipal("node-1"), kernel.RunReceipt{

@@ -37,9 +37,9 @@ func TestReviewWithoutConclusionIsRepeatedOnce(t *testing.T) {
 			ctx := t.Context()
 			ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 			ff.svc.(*service).cfg.Coord = coord.New(ff.ids)
-			first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 			completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
+			first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, tc.receipt(*first.Run)))(t)
 			equal(t, "state", ff.dossier(d.ID).State, domain.DossierDelivered)
 			equal(t, "no wake", len(unwrap(ff.db.tx.WakeTriggers(ctx, "", true))(t)), 0)
@@ -123,9 +123,9 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 			cur.Attempts = countedAttempts(cur, domain.WakeRules[domain.WakeAcceptanceFailure].Times)
 			put(&ff.db.tx.dossiers, d.ID, cur)
 		}
-		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 		completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
+		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: first.Run.ID, LeaseEpoch: first.Run.LeaseEpoch,
 			Outcome: domain.RunFailed, ErrorClass: "failure",
@@ -242,9 +242,9 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 		ctx := t.Context()
 		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 		ff.svc.(*service).cfg.Coord = coord.New(ff.ids)
-		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 		completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
+		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 
 		req := dispositionReceipt(t, *first.Run, commit.SHA256, domain.DecisionReject)
 		req.Review.Reason = "pkg/example.go:10 misses validation"
@@ -303,9 +303,9 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 		ctx := t.Context()
 		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 		ff.svc.(*service).cfg.Coord = coord.New(ff.ids)
-		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 		completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
+		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 
 		req := dispositionReceipt(t, *first.Run, commit.SHA256, domain.DecisionReject)
 		req.Review.Reason = "pkg/example.go:10 misses validation"
@@ -432,9 +432,9 @@ func TestRelayedApprovalIsBoundToDelivery(t *testing.T) {
 		// Record an earlier relayed approval for the same delivery (e.g. before an upgrade).
 		unwrap(relayApprove(ff, d, d.Intent.Rev, commit.SHA256, "msg-alice-same", "key-1"))(t)
 
-		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 		completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
+		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: first.Run.ID, LeaseEpoch: first.Run.LeaseEpoch, Outcome: domain.RunFailed, ErrorClass: "failure",
 		}))(t)
@@ -459,6 +459,7 @@ func TestRelayedApprovalIsBoundToDelivery(t *testing.T) {
 		unwrap(relayApprove(ff, d, d.Intent.Rev, commitA.SHA256, "msg-alice-art", "art-1"))(t)
 
 		// Send back to running and deliver a new artifact on the same intent rev.
+		passReviewProbe(t, ff, commitA.SHA256)
 		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		rejectReq := dispositionReceipt(t, *first.Run, commitA.SHA256, domain.DecisionReject)
 		rejectReq.Review.Reason = "pkg/example.go:1 needs fix"

@@ -751,7 +751,17 @@ func TestNodeRunRepoAcceptsShortID(t *testing.T) {
 
 func TestNodeRunWithRepoAgainstOldWatcher(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /node/pull-lease", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST /node/pull-lease", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if body["want_memory"] != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"code":"invalid","error":"invalid request: unknown field \"want_memory\""}`)
+			return
+		}
 		w.WriteHeader(http.StatusConflict)
 		_, _ = io.WriteString(w, `{"code":"stale_epoch","error":"pull lease fixture"}`)
 	})

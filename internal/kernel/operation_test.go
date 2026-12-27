@@ -251,6 +251,8 @@ func TestOperationIsConfirmedByItsEvidence(t *testing.T) {
 	equal(t, "result", effect().ResultRef, string(*first.DeliverySHA256))
 	f.state(t, string(domain.SideEffectCommitted))
 
+	verifier := f.lease(t, domain.RunVerifier)
+	f.record(t, probeReceipt(*verifier.Run, f.dossier(t), domain.VerificationPass))
 	// Rework corrects the evidence of the same operation.
 	review(*first.DeliverySHA256, domain.DecisionReject)
 	equal(t, "changes requested", f.dossier(t).State, domain.DossierRunning)
@@ -264,7 +266,7 @@ func TestOperationIsConfirmedByItsEvidence(t *testing.T) {
 	second := bundleReceipt(t, *worker.Run, "sent, with receipt")
 	f.record(t, second)
 
-	verifier := f.lease(t, domain.RunVerifier)
+	verifier = f.lease(t, domain.RunVerifier)
 	f.record(t, probeReceipt(*verifier.Run, f.dossier(t), domain.VerificationPass))
 	review(*second.DeliverySHA256, domain.DecisionApprove)
 	view := unwrap(f.svc.DossierView(f.ctx, f.id))(t)

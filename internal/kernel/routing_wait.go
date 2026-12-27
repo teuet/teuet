@@ -78,6 +78,9 @@ func routingWait(ctx context.Context, r store.Reader, d domain.Dossier, runs []d
 	}
 	reviewBlock := ruleBlock(domain.RunReviewer)
 	if d.State == domain.DossierDelivered {
+		if wait.Detail != nil && wait.Detail.Token == domain.ReviewWaitingForChecks {
+			reviewBlock = ""
+		}
 		checkBlock := ruleBlock(domain.RunVerifier)
 		if reviewBlock == "" && checkBlock == "" {
 			return wait, nil
@@ -93,7 +96,15 @@ func routingWait(ctx context.Context, r store.Reader, d domain.Dossier, runs []d
 				return wait, err
 			}
 			if trial == nil {
-				reason = reviewBlock
+				checkWait, _, err := dispatch.ReviewCheckWait(ctx, r, d)
+				if err != nil {
+					return wait, err
+				}
+				if !checkWait {
+					reason = reviewBlock
+				} else if wait.Detail == nil || wait.Detail.Token == domain.AcceptanceReview {
+					wait.Detail = &domain.WaitDetail{Token: domain.ReviewWaitingForChecks}
+				}
 			}
 		}
 		if reason == "" && checkBlock != "" && progress.ChecksOwed && !leased(domain.RunVerifier) {

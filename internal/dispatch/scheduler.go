@@ -588,19 +588,6 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		detail.RelatedIDs = append(detail.RelatedIDs, *run.FailoverFrom)
 		detail.ReasonCode = "failover"
 	}
-	if reviewsDelivery(run, dossierVal) && dossierVal.Intent.HasRequiredCommandCheck() {
-		after, err := reviewAfterChecks(ctx, tx, dossierVal)
-		if err != nil {
-			return EnqueueResult{}, err
-		}
-		if after {
-			hash, err := json.Marshal(dossierVal.Delivery.ArtifactSHA256)
-			if err != nil {
-				return EnqueueResult{}, err
-			}
-			detail.Changes = append(detail.Changes, domain.FieldChange{Field: reviewAfterChecksField, After: hash})
-		}
-	}
 	ev := domain.AuditRow{
 		EventID:    s.ids.NewID(),
 		Kind:       eventKind,
@@ -964,14 +951,18 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 			d.Delivery.ArtifactSHA256 != t.ArtifactSHA256) || run.Role == domain.RunMerge && d.Delivery == nil {
 			return leaseChoice{}, domain.DossierWait{}, nil
 		}
-		waiting, _, err := ReviewCheckWait(ctx, tx, d, run)
-		if err != nil {
-			return leaseChoice{}, domain.DossierWait{}, err
+		if ReviewsDelivery(run, d) {
+			waiting, _, err := ReviewCheckWait(ctx, tx, d)
+			if err != nil {
+				return leaseChoice{}, domain.DossierWait{}, err
+			}
+			if waiting {
+				return leaseChoice{}, domain.DossierWait{WaitingOn: domain.WaitNone, Since: run.QueuedAt,
+					Detail: &domain.WaitDetail{Token: domain.ReviewWaitingForChecks}}, nil
+			}
 		}
-		if waiting {
-			return leaseChoice{}, domain.DossierWait{WaitingOn: domain.WaitNone, Since: run.QueuedAt,
-				Detail: &domain.WaitDetail{Token: domain.ReviewWaitingForChecks}}, nil
-		}
+
+		var err error
 		if pinned, err = PinnedTo(ctx, tx, d, run); err != nil {
 			return leaseChoice{}, domain.DossierWait{}, err
 		}
@@ -1109,12 +1100,13 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 			return ""
 		}
 	}
-	selected, wait := q.usage.choose(run, ranked, q.room, holdFirst)
+	repo := cmp.Or(dossier.SingleRepo(), run.BatchSuite().RepoID)
+	selected, wait := q.usage.choose(run, ranked, q.room, holdFirst, repo)
 	if previewing {
 		if selected.node.ID != "" {
 			scopes := map[domain.ID]bool{}
 			for _, arm := range ranked {
-				if choice, _ := q.usage.choose(run, []armCandidate{arm}, q.room, nil); choice.node.ID == "" {
+				if choice, _ := q.usage.choose(run, []armCandidate{arm}, q.room, nil, repo); choice.node.ID == "" {
 					continue
 				}
 				for _, limit := range q.usage.workerLimits(arm, q.room, now) {
@@ -1185,6 +1177,7 @@ func (s *scheduler) recordLease(ctx context.Context, tx store.Tx, q *leaseQueue,
 	expires := now.Add(LeaseTTL)
 	leased.RouterStateVer = selected.routerVersion()
 	leased.NodeID = selected.node.ID
+	leased.MemoryRepo = cmp.Or(dossier.SingleRepo(), leased.BatchSuite().RepoID)
 	leased.LeaseEpoch = 1
 	if leased.LeasedAt == nil {
 		leased.LeasedAt = &now
@@ -1381,7 +1374,7 @@ func (s *scheduler) recordLease(ctx context.Context, tx store.Tx, q *leaseQueue,
 	if err != nil {
 		return PullResult{}, err
 	}
-	if dossierPtr != nil && !out.DesignReview && reviewsDelivery(leased, *dossierPtr) {
+	if dossierPtr != nil && !out.DesignReview && ReviewsDelivery(leased, *dossierPtr) {
 		if err := addReviewChecks(ctx, tx, *dossierPtr, &out.Reference); err != nil {
 			return PullResult{}, err
 		}
@@ -1471,7 +1464,7 @@ func (s *scheduler) releaseRunPathClaims(ctx context.Context, tx store.Tx, runID
 	return nil
 }
 
-func (s *scheduler) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time) ([]ExpiryResult, error) {
+func (s *scheduler) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time, renewed func(domain.Run) bool) ([]ExpiryResult, error) {
 	now = domain.UTC(now)
 	runs, err := tx.Runs(ctx, nil)
 	if err != nil {
@@ -1490,7 +1483,7 @@ func (s *scheduler) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []do
 		if run.EndedAt != nil || run.LeaseEpoch <= 0 || run.LeaseExpiresAt == nil {
 			continue
 		}
-		if now.Before(*run.LeaseExpiresAt) {
+		if now.Before(*run.LeaseExpiresAt) || renewed != nil && renewed(run) {
 			continue
 		}
 
@@ -2317,24 +2310,23 @@ func reviewerDeliveryCommits(ctx context.Context, tx store.Reader, d domain.Doss
 
 // reviewedCommits resolves the delivery that was reviewed before and sent back, or the one that a
 // continued session saw last, like reviewerDeliveryCommits does the present one. It is nil when this
-// is the first review. conflictOnly is true when the earlier delivery was approved and came back
-// only because Git reported a conflict (SPEC §4.4).
+// is the first review. The flag selects the patch delta when the earlier delivery was approved (SPEC §4.4).
 func reviewedCommits(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run, bases []domain.ID) (map[domain.ID]domain.Hash, bool, error) {
-	cr, err := conflictReview(ctx, tx, d)
+	cr, err := approvedReview(ctx, tx, d)
 	if err != nil {
 		return nil, false, err
 	}
 	var earlier domain.Hash
-	conflictOnly := false
+	approvedDelta := false
 	if cr != nil {
-		earlier, conflictOnly = cr.Approved, true
+		earlier, approvedDelta = cr.Approved, true
 	} else {
 		earlier, _, err = objections(ctx, tx, d)
 		if err != nil {
 			return nil, false, err
 		}
 	}
-	if !conflictOnly && run.SessionID != "" {
+	if !approvedDelta && run.SessionID != "" {
 		rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID})
 		if err != nil {
 			return nil, false, err
@@ -2350,13 +2342,13 @@ func reviewedCommits(ctx context.Context, tx store.Reader, d domain.Dossier, run
 		return nil, false, nil
 	}
 	if d.Bundled() {
-		return map[domain.ID]domain.Hash{"": earlier}, conflictOnly, nil
+		return map[domain.ID]domain.Hash{"": earlier}, false, nil
 	}
 	delivery := *d.Delivery
 	delivery.ArtifactSHA256 = earlier
 	d.Delivery = &delivery
 	commits, err := reviewerDeliveryCommits(ctx, tx, d, bases)
-	return commits, conflictOnly, err
+	return commits, approvedDelta, err
 }
 
 // leanReadingNote is a fixed section every worker brief carries so a worker session does not
@@ -2594,16 +2586,16 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		}
 	}
 	isDesignReview := run.Role == domain.RunReviewer && !run.CommentReview() && design.AwaitingReview()
-	var conflictRev *ConflictReviewContext
+	var delta *approvedReviewContext
 	if run.Role == domain.RunReviewer && !run.CommentReview() && !isDesignReview && run.Kind != domain.KindSample {
-		conflictRev, err = conflictReview(ctx, tx, *d)
+		delta, err = approvedReview(ctx, tx, *d)
 		if err != nil {
 			return "", err
 		}
 	}
 
 	if run.Role == domain.RunReviewer {
-		if err := writeReviewerBrief(ctx, tx, &b, *d, run, baseRefs, reviewChangedPaths, design, isDesignReview, conflictRev != nil); err != nil {
+		if err := writeReviewerBrief(ctx, tx, &b, *d, run, baseRefs, reviewChangedPaths, design, isDesignReview, delta != nil); err != nil {
 			return "", err
 		}
 	}
@@ -2624,8 +2616,8 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		}
 	}
 	if run.Role == domain.RunReviewer {
-		if conflictRev != nil {
-			b.WriteString(renderConflictReview(*conflictRev, d.ID))
+		if delta != nil {
+			b.WriteString(renderApprovedReview(*delta, d.ID))
 		} else {
 			objections, err := renderReviewObjections(ctx, tx, *d)
 			if err != nil {
@@ -2803,7 +2795,7 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 	return string(raw), err
 }
 
-func writeReviewerBrief(ctx context.Context, tx store.Reader, b *strings.Builder, d domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, reviewChangedPaths []string, design DesignStatus, isDesignReview, conflict bool) error {
+func writeReviewerBrief(ctx context.Context, tx store.Reader, b *strings.Builder, d domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, reviewChangedPaths []string, design DesignStatus, isDesignReview, delta bool) error {
 	if isDesignReview {
 		fmt.Fprintf(b, "Review this design artifact (%s) before any code is written. Judge whether the approach meets the goal, is simple enough, and leaves nothing out.%s"+
 			"Keep your review prose and findings. End with exactly one standalone final line: "+
@@ -2822,20 +2814,20 @@ func writeReviewerBrief(ctx context.Context, tx store.Reader, b *strings.Builder
 		}
 		b.WriteString(note + "\n")
 	}
-	if len(reviewChangedPaths) > 0 {
+	if !delta && len(reviewChangedPaths) > 0 {
 		b.WriteString("Changed files in this delivery:\n")
-	}
-	for _, p := range reviewChangedPaths {
-		fmt.Fprintf(b, "- %s\n", p)
+		for _, p := range reviewChangedPaths {
+			fmt.Fprintf(b, "- %s\n", p)
+		}
 	}
 	if run.CommentReview() {
 		return writeCommentReviewBrief(ctx, tx, b, d.ID, run)
 	}
-	if design.Artifact != "" && !conflict {
+	if design.Artifact != "" && !delta {
 		fmt.Fprintf(b, "Design (%s):%sSay where the delivery departs from this design without a reason.\n", design.Artifact, designTextMarker)
 	}
 	b.WriteString(reviewEvidenceNote)
-	if !conflict {
+	if !delta {
 		b.WriteString(reviewRealPathNote)
 	}
 	b.WriteString(reviewFactsNote)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,11 +52,13 @@ func TestSweepBatchSuiteCountsEachBranch(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		noScripts bool
+		replay    bool
 		landings  []landing
 		prior     *domain.RunOutcome // of a run queued after the merges; "" while it is open
 		want      []domain.RepoBranch
 	}{
 		{name: "no verifier scripts", noScripts: true, landings: []landing{{one, "refs/heads/main", 5}}},
+		{name: "Go replay without verifier scripts", noScripts: true, replay: true, landings: []landing{{one, "refs/heads/main", 1}}, want: []domain.RepoBranch{main1}},
 		{name: "one repository", landings: []landing{{one, "refs/heads/main", 4}, {one, "refs/heads/main" + delivery, 1}}, want: []domain.RepoBranch{main1}},
 		{name: "merges of two repositories do not add up", landings: []landing{{both, "repo-1:refs/heads/main", 3}, {both, "repo-2:refs/heads/main", 3}}},
 		{name: "nor do those of two branches", landings: []landing{{one, "refs/heads/main", 3}, {one, "refs/heads/release", 3}}},
@@ -89,6 +92,13 @@ func TestSweepBatchSuiteCountsEachBranch(t *testing.T) {
 					id := domain.SHA256Hex(fmt.Appendf(nil, "%d-%d", i, n))
 					put(&ff.db.tx.sideEffects, id, domain.SideEffect{OpID: id, DossierID: d.ID, Action: domain.ActionMerge,
 						Target: l.target, State: domain.SideEffectCommitted, UpdatedAt: ff.clock.at})
+					if tc.replay {
+						base := unwrap(json.Marshal(string(domain.SHA256Hex([]byte("base")))))(t)
+						check(t, ff.db.tx.AppendEvent(t.Context(), domain.AuditRow{
+							Kind: domain.EventSideEffectCommitted, EntityKind: domain.EntitySideEffect, EntityID: domain.ID(id),
+							Detail: domain.EventDetail{Changes: []domain.FieldChange{{Field: batchGoLandingField, After: base}}},
+						}))
+					}
 				}
 			}
 			ff.db.tx.repositories = []domain.Repository{{ID: "repo-1", Targets: []domain.PublicationTarget{
@@ -108,6 +118,114 @@ func TestSweepBatchSuiteCountsEachBranch(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBatchSuiteRunsAfterNamedItemIsParked(t *testing.T) {
+	ff := newFleetFixture(t)
+	branch := domain.RepoBranch{RepoID: "repo-1", Branch: "refs/heads/main"}
+	ff.db.tx.repositories = []domain.Repository{{ID: branch.RepoID}}
+	const checkID = "full-suite"
+	pack := domain.PolicyPackPayload{VerifierScripts: []domain.VerifierScript{{ID: checkID, Name: "full suite", Spec: "go test ./..."}}}
+	ff.db.tx.genomes[domain.TrackPolicyPack] = domain.GenomeVersion{
+		Track: domain.TrackPolicyPack, Version: 2, PayloadJSON: string(unwrap(json.Marshal(pack))(t)),
+	}
+	land := func(label string) (domain.Dossier, string) {
+		t.Helper()
+		ff.clock.at = ff.clock.at.Add(time.Second)
+		d := unwrap(ff.svc.CreateDossier(t.Context(), owner, ff.draft()))(t)
+		d.State, d.ConfirmBasis = domain.DossierConfirmed, new(domain.ConfirmHuman)
+		d.RepoTargets = []domain.RepoTarget{{RepoID: branch.RepoID}}
+		put(&ff.db.tx.dossiers, d.ID, d)
+		id, commit := domain.SHA256Hex([]byte(label)), string(domain.SHA256Hex([]byte("commit "+label)))
+		put(&ff.db.tx.sideEffects, id, domain.SideEffect{OpID: id, DossierID: d.ID, Action: domain.ActionMerge,
+			IntentRev: d.Intent.Rev, Target: branch.Branch, State: domain.SideEffectCommitted, ResultRef: commit, UpdatedAt: ff.clock.at})
+		return d, commit
+	}
+	var queued []domain.Run
+	ff.dispatch.enqueueFn = func(ctx context.Context, tx store.Tx, req dispatch.EnqueueRequest) (dispatch.EnqueueResult, error) {
+		run := (domain.Run{Role: req.Role, TriggerKind: req.TriggerKind, QueuedAt: req.Now}).Classified()
+		if run.BatchSuite() == branch {
+			run.ID = domain.ID(fmt.Sprintf("batch-%d", len(queued)))
+			ev := domain.AuditRow{Kind: domain.EventRunQueued, EntityID: run.ID, EntityKind: domain.EntityRun, At: run.QueuedAt}
+			if err := tx.InsertRun(ctx, run, ev); err != nil {
+				return dispatch.EnqueueResult{}, err
+			}
+			queued = append(queued, run)
+		}
+		return dispatch.EnqueueResult{}, nil
+	}
+	report := func(run domain.Run, head string, result domain.VerificationResult, trace *BatchFailure) string {
+		t.Helper()
+		ff.clock.at = ff.clock.at.Add(time.Second)
+		run.LeasedAt = new(run.QueuedAt)
+		req := RunReceipt{Outcome: domain.RunSucceeded, Probes: []ProbeEvidence{{
+			CheckID: checkID, Result: result, TestedCommit: head, EvidenceSHA256: domain.SHA256Hex([]byte("log")), BatchFailure: trace,
+		}}}
+		var notice string
+		runCmd(t, ff, func(c command) error {
+			var evidence receiptEvidence
+			var err error
+			notice, err = c.batchSuiteResult(run, req, &evidence)
+			if err != nil {
+				return err
+			}
+			_, err = c.completeIsolatedRun(run, req, evidence)
+			return err
+		})
+		return notice
+	}
+	sweep := func(want int) {
+		t.Helper()
+		check(t, ff.svc.Sweep(t.Context()))
+		equal(t, "queued batches", len(queued), want)
+	}
+	_, green := land("green")
+	ff.clock.at = ff.clock.at.Add(15 * time.Minute)
+	sweep(1)
+	report(queued[0], green, domain.VerificationPass, nil)
+	d, red := land("red")
+	ff.clock.at = ff.clock.at.Add(15 * time.Minute)
+	sweep(2)
+	hash := domain.SHA256Hex([]byte("log"))
+	report(queued[1], red, domain.VerificationFail, &BatchFailure{Culprit: red, Tests: []string{"example.invalid/batch TestRed"}, Trials: []BatchTrial{
+		{Commit: red, Result: domain.VerificationFail, Evidence: hash},
+		{Commit: green, Result: domain.VerificationPass, Evidence: hash},
+		{Commit: green, Result: domain.VerificationPass, Evidence: hash},
+	}})
+	d = unwrap(ff.db.tx.Dossier(t.Context(), d.ID))(t)
+	equal(t, "named item reopens", d.State, domain.DossierRunning)
+	ff.steer(d, domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Text: "Repair handled elsewhere"}})
+	var head string
+	for i := range 5 {
+		_, head = land(fmt.Sprintf("later-%d", i))
+	}
+	sweep(3)
+	sweep(3)
+	known := &BatchFailure{Reason: BatchKnown, Trials: []BatchTrial{{Commit: head, Result: domain.VerificationFail, Evidence: hash}}}
+	equal(t, "repeat notice", report(queued[2], head, domain.VerificationFail, known), "")
+	findings := unwrap(ff.svc.Audit(t.Context(), store.AuditFilter{Kinds: []domain.EventKind{domain.EventBatchCulprit}}))(t)
+	equal(t, "only the original finding", len(findings), 1)
+
+	_, fixed := land("fixed elsewhere")
+	ff.clock.at = ff.clock.at.Add(15 * time.Minute)
+	sweep(4)
+	report(queued[3], fixed, domain.VerificationPass, nil)
+	alerts := unwrap(ff.db.tx.Alerts(t.Context(), nil))(t)
+	if !slices.ContainsFunc(alerts, func(a domain.Alert) bool {
+		return a.Addressee == d.Owner && slices.Equal(a.DossierIDs, []domain.ID{d.ID}) && strings.Contains(a.Message, fixed)
+	}) {
+		t.Fatal("the owner's linked green notice is missing")
+	}
+	stillParked := unwrap(ff.db.tx.Dossier(t.Context(), d.ID))(t)
+	equal(t, "item stays parked", stillParked.State, domain.DossierParked)
+	equal(t, "same repair revision", stillParked.Intent.Rev, d.Intent.Rev)
+	runCmd(t, ff, func(c command) error {
+		brief, err := c.addBatchBaseline(queued[3], "{}")
+		if strings.Contains(brief, "batch_known_tests") || !strings.Contains(brief, fixed) {
+			t.Fatalf("brief after green = %s", brief)
+		}
+		return err
+	})
 }
 
 func TestPackagesBrokenOnBaseOfSeveralRepositories(t *testing.T) {

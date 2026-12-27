@@ -3,6 +3,7 @@ package nodeagent
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -265,12 +266,8 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 	designOnly := pull.DesignRun || (design && err == nil && !newCommit)
 	manager, realWorktree := a.worktrees.(*gitWorktreeManager)
 	if realWorktree && succeeded && err == nil && !designOnly {
-		message := commitDraft(wt.CommonGitDir)
-		if message == priorDraft {
-			message = ""
-		}
 		var captured string
-		captured, err = snapshotWorker(ctx, wt.Path, tip, cmp.Or(message, pull.Title, "Update worktree"))
+		captured, err = snapshotWorker(ctx, wt, repoRoot, tip, priorDraft, prior, replayed, pull.Title)
 		newCommit, tip = newCommit || captured != tip, captured
 	}
 	if a.worktrees != nil {
@@ -281,6 +278,10 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 			}
 		}
 		receipt.ChangedPaths, _ = changedPaths(ctx, wt.Path)
+	}
+	if errors.Is(err, errWorkerCommitMetadata) {
+		failReceipt(receipt, plugin.ErrorFailure, "record worker delivery: %v", err)
+		return
 	}
 	root := wt.Path
 	if realWorktree && repoRoot != "" && err == nil && !designOnly {
@@ -356,7 +357,8 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 
 // snapshotWorker keeps an existing commit when it already represents the files.
 // Plumbing commands also work when Git has a rebase or cherry-pick in progress.
-func snapshotWorker(ctx context.Context, worktree, head, message string) (string, error) {
+func snapshotWorker(ctx context.Context, wt Worktree, repoRoot, head, priorDraft, prior, replayed, title string) (string, error) {
+	worktree := wt.Path
 	hooks := "core.hooksPath=" + os.DevNull
 	if _, err := merge.RunGit(ctx, worktree, "-c", hooks, "add", "--all"); err != nil {
 		return head, err
@@ -369,21 +371,37 @@ func snapshotWorker(ctx context.Context, worktree, head, message string) (string
 	if err != nil || tree == headTree {
 		return head, err
 	}
-	oid, err := merge.RunGitInput(ctx, worktree, strings.NewReader(message+"\n"),
-		"-c", "user.name=teuet", "-c", "user.email=teuet@example.invalid",
-		"commit-tree", "--no-gpg-sign", strings.TrimSpace(tree), "-p", head, "-F", "-")
+	draft := commitDraft(wt.CommonGitDir)
+	if draft == priorDraft {
+		draft = ""
+	}
+	identity, err := workerCommitIdentity(ctx, repoRoot)
 	if err != nil {
 		return head, err
 	}
-	_, err = merge.RunGit(ctx, worktree, "-c", hooks, "update-ref", "HEAD", strings.TrimSpace(oid), head)
-	return strings.TrimSpace(oid), err
+	oid, err := writeWorkerCommit(ctx, worktree, strings.TrimSpace(tree), head, identity,
+		cleanCommitDraft(ctx, worktree, draft),
+		cleanCommitDraft(ctx, worktree, readCommitDraft(wt.CommonGitDir, "MERGE_MSG")),
+		workerCommitMessage(ctx, worktree, "REBASE_HEAD", "CHERRY_PICK_HEAD", prior),
+		workerCommitMessage(ctx, repoRoot, prior),
+		workerCommitMessage(ctx, worktree, replayed),
+		title)
+	if err != nil {
+		return head, err
+	}
+	_, err = merge.RunGit(ctx, worktree, "-c", hooks, "update-ref", "HEAD", oid, head)
+	return oid, err
 }
 
 func commitDraft(gitDir string) string {
+	return readCommitDraft(gitDir, "COMMIT_EDITMSG")
+}
+
+func readCommitDraft(gitDir, filename string) string {
 	if gitDir == "" {
 		return ""
 	}
-	draft := filepath.Join(gitDir, "COMMIT_EDITMSG")
+	draft := filepath.Join(gitDir, filename)
 	if info, err := os.Lstat(draft); err != nil || !info.Mode().IsRegular() {
 		return ""
 	}

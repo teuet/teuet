@@ -49,6 +49,7 @@ func TestReviewAnswersOpenFindings(t *testing.T) {
 			unwrap(ff.svc.ReportProbe(t.Context(), ff.nodeAct, ReportProbeRequest{
 				PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"strong"}, OK: true,
 			}))(t)
+			passReviewProbe(t, ff, commit.SHA256)
 			review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 			equal(t, "the review is asked about it", strings.Contains(review.Brief, "- claim-1 ("), tc.severity != domain.SeverityP0)
 			req := dispositionReceipt(t, *review.Run, commit.SHA256, tc.decision)

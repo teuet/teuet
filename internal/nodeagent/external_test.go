@@ -247,17 +247,32 @@ func (x *externalDrill) deliver(commit string) domain.Artifact {
 	x.finish(worker, kernel.RunReceipt{
 		Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{artifact}, DeliverySHA256: &artifact.SHA256,
 	})
+	d := x.dossier(domain.Dossier{ID: *worker.DossierID})
+	if d.Intent.HasRequiredCommandCheck() {
+		x.passProbe(d)
+	}
 	x.finish(x.pull(domain.RunReviewer).Run, kernel.RunReceipt{
 		Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{fixtureKernelArtifact(domain.ArtifactReview, "reviewed "+commit)},
 		Review: &kernel.ReviewDisposition{ArtifactSHA256: artifact.SHA256, Decision: domain.DecisionApprove},
 	})
-	d := x.dossier(domain.Dossier{ID: *worker.DossierID})
 	_, err = x.l0.RecordVerdict(x.ctx, x.owner, kernel.VerdictRequest{
 		DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: artifact.SHA256, Decision: domain.DecisionApprove,
 		Provenance: domain.VerdictHuman, IdempotencyKey: string(artifact.SHA256) + string(d.ID),
 	})
 	x.ok(err)
 	return artifact
+}
+
+// passProbe completes the fixture's command check and returns the verifier brief.
+func (x *externalDrill) passProbe(d domain.Dossier) string {
+	x.t.Helper()
+	x.idle(domain.RunMerge)
+	lease := x.pull(domain.RunVerifier)
+	log := fixtureKernelArtifact(domain.ArtifactLog, string(lease.Run.ID))
+	x.finish(lease.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{log}, Probes: []kernel.ProbeEvidence{{
+		DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: d.Intent.Acceptance[0].ID, EvidenceSHA256: log.SHA256, Result: domain.VerificationPass,
+	}}})
+	return lease.Brief
 }
 
 // merge runs the next queued merge run and returns it with its receipt.
@@ -1159,24 +1174,13 @@ func TestExternalProbeRunsOnLandedCommit(t *testing.T) {
 	x := newExternalDrill(t, "fake")
 	base := x.main()
 	d := x.create("Pass the probe", domain.Check{ID: "probe-1", Kind: domain.CheckProbe, Spec: "true", Required: true})
-	delivery := x.deliver(x.commit(base, "a.txt=1"))
-	x.idle(domain.RunMerge)
-	verify := func() string {
-		t.Helper()
-		lease := x.pull(domain.RunVerifier)
-		log := fixtureKernelArtifact(domain.ArtifactLog, string(lease.Run.ID))
-		x.finish(lease.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{log}, Probes: []kernel.ProbeEvidence{{
-			DeliverySHA256: delivery.SHA256, CheckID: d.Intent.Acceptance[0].ID, EvidenceSHA256: log.SHA256, Result: domain.VerificationPass,
-		}}})
-		return lease.Brief
-	}
-	verify()
+	x.deliver(x.commit(base, "a.txt=1"))
 	x.merge()
 	x.expect(d, domain.DossierDelivered, domain.WaitExternal, domain.SideEffectSubmitted)
 	x.outside(x.effect(d), "merge", "squash")
 	x.pass(x.node, askDue)
 	x.expect(d, domain.DossierDelivered, domain.WaitNone, domain.SideEffectCommitted)
-	if brief := verify(); !strings.Contains(brief, x.effect(d).ResultRef) {
+	if brief := x.passProbe(x.dossier(d)); !strings.Contains(brief, x.effect(d).ResultRef) {
 		t.Fatalf("the probe did not get the landed commit: %s", brief)
 	}
 	x.expect(d, domain.DossierConfirmed, domain.WaitNone, domain.SideEffectCommitted)

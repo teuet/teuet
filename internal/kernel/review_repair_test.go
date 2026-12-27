@@ -25,9 +25,9 @@ func repairReceipt(t *testing.T, run domain.Run, judged, repair domain.Artifact,
 
 func TestReviewerRepairLandsWithoutAnotherReview(t *testing.T) {
 	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+	passReviewProbe(t, ff, commit.SHA256)
 	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	equal(t, "the lease allows a repair", review.MayRepair, true)
-	old := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 	repair := artifact(domain.ArtifactCommit, "repair")
 	files := []domain.FileStat{changed("pkg/example.go", domain.RepairMaxLines), changed("pkg/example_test.go", 80)}
 	firstEvent := len(ff.db.tx.events)
@@ -46,7 +46,6 @@ func TestReviewerRepairLandsWithoutAnotherReview(t *testing.T) {
 	d = ff.dossier(d.ID)
 	equal(t, "state", d.State, domain.DossierDelivered)
 	equal(t, "delivery", d.Delivery.ArtifactSHA256, repair.SHA256)
-	equal(t, "the check of the author's commit ends", *unwrap(ff.db.tx.Run(t.Context(), old.Run.ID))(t).Outcome, domain.RunCancelled)
 	completeReviewProbe(t, ff, *pullReviewFixtureRole(t, ff, domain.RunVerifier).Run, repair.SHA256)
 	merge := pullReviewFixtureRole(t, ff, domain.RunMerge)
 	if !strings.Contains(merge.Brief, string(repair.SHA256)) || !strings.Contains(merge.Brief, "/"+domain.FleetPathSegment(string(review.Run.ID))) {
@@ -82,6 +81,7 @@ func TestReviewerRepairGoesBackToTheAuthor(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+			passReviewProbe(t, ff, commit.SHA256)
 			run := pullReviewFixtureRole(t, ff, domain.RunReviewer).Run
 			found := findings("alice gets an error")
 			unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, repairReceipt(t, *run, commit, artifact(domain.ArtifactCommit, "repair"), found, tc.files...)))(t)
@@ -94,6 +94,7 @@ func TestReviewerRepairGoesBackToTheAuthor(t *testing.T) {
 
 	t.Run("a failing check", func(t *testing.T) {
 		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+		passReviewProbe(t, ff, commit.SHA256)
 		run := pullReviewFixtureRole(t, ff, domain.RunReviewer).Run
 		repair, found := artifact(domain.ArtifactCommit, "repair"), findings("alice gets an error")
 		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, repairReceipt(t, *run, commit, repair, found, source, test)))(t)
@@ -115,6 +116,7 @@ func TestReviewerRepairGoesBackToTheAuthor(t *testing.T) {
 
 	t.Run("a lost reviewer", func(t *testing.T) {
 		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+		passReviewProbe(t, ff, commit.SHA256)
 		run := pullReviewFixtureRole(t, ff, domain.RunReviewer).Run
 		ff.clock.at = run.LeaseExpiresAt.Add(1)
 		req := repairReceipt(t, *run, commit, artifact(domain.ArtifactCommit, "repair"), findings("alice gets an error"), source, test)

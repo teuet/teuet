@@ -154,19 +154,7 @@ func TestDesignFirstApprovalAndCodeReview(t *testing.T) {
 	w2Req.FileStats = []domain.FileStat{{Path: "internal/dispatch/design.go", Added: 250}}
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, w2Req))(t)
 
-	codeRev := pullReviewFixtureRole(t, ff, domain.RunReviewer)
-	equal(t, "code review not design review", codeRev.DesignReview, false)
-	if !strings.Contains(codeRev.Brief, designText) || !strings.Contains(codeRev.Brief, "departs from this design") {
-		t.Fatalf("code review brief missing design reference: %q", codeRev.Brief)
-	}
-
-	// Approve code review, pass the required probe, and commit the merge so d confirms.
-	codeLog := putCASArtifact(t, objects, domain.ArtifactLog, "internal/dispatch/design.go:1 matches design.")
-	codeRevReq := dispositionReceipt(t, *codeRev.Run, commit.SHA256, domain.DecisionApprove)
-	codeRevReq.Artifacts = []domain.Artifact{codeLog}
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, codeRevReq))(t)
-
-	// Pass pre-merge probe, then pull merge run and commit merge so d confirms.
+	// Pass the required probe before leasing the code review.
 	passProbe := func(run domain.Run) {
 		ev := putCASArtifact(t, objects, domain.ArtifactLog, "probe passed "+string(run.ID))
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
@@ -177,6 +165,18 @@ func TestDesignFirstApprovalAndCodeReview(t *testing.T) {
 	}
 	preVerifier := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 	passProbe(*preVerifier.Run)
+	codeRev := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	equal(t, "code review not design review", codeRev.DesignReview, false)
+	if !strings.Contains(codeRev.Brief, designText) || !strings.Contains(codeRev.Brief, "departs from this design") {
+		t.Fatalf("code review brief missing design reference: %q", codeRev.Brief)
+	}
+
+	// Approve the code review before merging.
+	codeLog := putCASArtifact(t, objects, domain.ArtifactLog, "internal/dispatch/design.go:1 matches design.")
+	codeRevReq := dispositionReceipt(t, *codeRev.Run, commit.SHA256, domain.DecisionApprove)
+	codeRevReq.Artifacts = []domain.Artifact{codeLog}
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, codeRevReq))(t)
+
 	mergePull := pullReviewFixtureRole(t, ff, domain.RunMerge)
 	pubReq := reviewPublicationRequest(ff.dossier(d.ID), mergePull, domain.Hash(gitOID))
 	permit := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, pubReq))(t)

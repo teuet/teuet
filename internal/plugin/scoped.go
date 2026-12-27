@@ -2,7 +2,6 @@ package plugin
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -41,18 +40,22 @@ func failedPackages(spec string, outputs ...string) []string {
 }
 
 var (
-	failedTestLine = regexp.MustCompile(`^--- FAIL: (\S+)`)
+	failedTestLine = regexp.MustCompile(`^([ \t]*)--- FAIL: (\S+)`)
 	packageResult  = regexp.MustCompile(`^(?:FAIL|ok|\?)\s+(\S+)`)
 )
 
 // FailingTests maps each package to the top-level tests `go test` printed as failed. The
 // output of one package is printed together and ends with its result line.
 func FailingTests(output string) map[string][]string {
+	return failingTests(output, false)
+}
+
+func failingTests(output string, subtests bool) map[string][]string {
 	byPkg := map[string][]string{}
 	var pending []string
 	for line := range strings.SplitSeq(output, "\n") {
-		if m := failedTestLine.FindStringSubmatch(line); m != nil {
-			pending = append(pending, m[1])
+		if m := failedTestLine.FindStringSubmatch(line); m != nil && (subtests || m[1] == "") {
+			pending = append(pending, m[2])
 		} else if m := packageResult.FindStringSubmatch(line); m != nil {
 			byPkg[m[1]] = pending
 			pending = nil
@@ -171,22 +174,79 @@ func (v *commandVerifier) judgeScoped(ctx context.Context, req VerifyRequest, en
 		return e, domain.VerificationFail
 	}
 	modulePath := strings.TrimSpace(module.Stdout)
+	firstTests = failingTests(first.Stdout+"\n"+first.Stderr, true)
+	rerunTests = failingTests(rerun.Stdout+"\n"+rerun.Stderr, true)
+	var skipped, unavailable []string
+	unverified := false
 	for _, pkg := range repeated {
-		var base RunCommandResult // a package new in the delivery counts as passing
-		if PackageExists(scratch, modulePath, pkg) {
-			base, _ = req.runCommand(ctx, scratch, env, goTestCommand(pkg))
+		if slices.Contains(e.Unstable, pkg) {
+			continue
 		}
-		switch {
-		case ctx.Err() != nil || Unrunnable(base.ExitCode):
-			// The base could not be run for this package: evidence only.
-		case base.ExitCode != 0:
-			e.SkippedBrokenBase = append(e.SkippedBrokenBase, pkg)
-		case !slices.Contains(e.Unstable, pkg):
+		names := MatchingTests(firstTests[pkg], rerunTests[pkg])
+		var base RunCommandResult // a package new in the delivery counts as passing
+		var baseErr error
+		if PackageExists(scratch, modulePath, pkg) {
+			base, baseErr = req.runCommand(ctx, scratch, env, goTestCommand(pkg))
+		}
+		if ctx.Err() != nil || Unrunnable(base.ExitCode) || baseErr != nil && base.ExitCode == 0 {
+			unavailable = append(unavailable, pkg+" (base run could not complete)")
+			continue
+		}
+		if base.ExitCode == 0 && len(names) == 0 {
 			e.Regressions = append(e.Regressions, pkg)
+			continue
+		}
+		var baseNames []string
+		if base.ExitCode != 0 {
+			output := base.Stdout + "\n" + base.Stderr
+			baseNames = failingTests(output, true)[pkg]
+			e.SkippedBrokenBase = append(e.SkippedBrokenBase, pkg)
+			var reason string
+			switch {
+			case strings.Contains(output, "FAIL\t"+pkg+" [build failed]") || strings.Contains(output, "FAIL\t"+pkg+" [setup failed]"):
+				reason = "base did not build"
+			case len(baseNames) == 0:
+				reason = "base named no failing tests"
+			case len(names) == 0:
+				reason = "delivery named no failing tests in one run"
+			}
+			if reason != "" {
+				label := pkg
+				if len(names) > 0 {
+					label += " (" + strings.Join(names, ", ") + ")"
+				}
+				skipped = append(skipped, label+" (no verdict: "+reason+")")
+				unverified = true
+				continue
+			}
+		}
+		for _, name := range names {
+			if slices.Contains(baseNames, name) {
+				skipped = append(skipped, pkg+"."+name)
+			} else {
+				e.Regressions = append(e.Regressions, pkg+"."+name)
+			}
 		}
 	}
-	e.Reason = fmt.Sprintf("%d regression(s), %d unstable package(s), %d package(s) skipped because the base is broken", len(e.Regressions), len(e.Unstable), len(e.SkippedBrokenBase))
-	return e, domain.VerificationFail
+	var reasons []string
+	if len(e.Regressions) > 0 {
+		reasons = append(reasons, "regressions: "+strings.Join(e.Regressions, ", "))
+	}
+	if len(skipped) > 0 {
+		reasons = append(reasons, "red on the base already, skipped: "+strings.Join(skipped, ", "))
+	}
+	if len(unavailable) > 0 {
+		reasons = append(reasons, "no verdict: "+strings.Join(unavailable, ", "))
+	}
+	e.Reason = strings.Join(reasons, "\n")
+	switch {
+	case len(e.Regressions) > 0:
+		return e, domain.VerificationFail
+	case unverified || len(unavailable) > 0:
+		return e, domain.VerificationInconclusive
+	default:
+		return e, domain.VerificationPass
+	}
 }
 
 // PackageExists reports whether the package's directory holds Go files in the checkout of

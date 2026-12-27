@@ -304,9 +304,9 @@ func TestSetAutonomyIsHumanRatified(t *testing.T) {
 
 func TestStandardMergeAuthorizationRequiresApprovedReview(t *testing.T) {
 	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
-	reviewer := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	verifier := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 	completeReviewProbe(t, ff, *verifier.Run, commit.SHA256)
+	reviewer := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	pull := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 	equal(t, "merge waits for approval", pull.Leased, false)
 	req := dispositionReceipt(t, *reviewer.Run, commit.SHA256, domain.DecisionApprove)

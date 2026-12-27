@@ -263,7 +263,7 @@ Three statistical rules apply across all reports: missing data is shown as unava
 
 **10. Work first, then an agent**
 - *Alternatives:* Fixed slots for each vendor or machine that take the next dossier; a second execution path without leases.
-- *Why:* With slots, a dossier waits for a place although quota and memory are free. Leases stay underneath: they allow one writer at a time and make recovery safe.
+- *Why:* Leases keep one writer and make recovery safe. The ledger supplies memory estimates across restarts, and nodes read pressure locally.
 
 **11. One L0 for each project space, one L3 for each person**
 - *Alternatives:* A shared supervisor for the team; one ledger across project spaces.

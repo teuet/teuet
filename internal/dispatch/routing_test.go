@@ -348,6 +348,7 @@ func TestRequiredRuntimeRestrictsWorkers(t *testing.T) {
 		delivery := hashHex("delivery-1")
 		d.RequiredCapabilities = []string{"bob-rt"}
 		d.State = domain.DossierDelivered
+		d.Intent.Acceptance = nil
 		d.Delivery = &domain.Delivery{ArtifactSHA256: delivery, IntentRev: d.Intent.Rev, DeliveredAt: now}
 		tx.dossiers[d.ID] = d
 		tx.artifacts[delivery] = domain.Artifact{SHA256: delivery, Type: domain.ArtifactCommit}

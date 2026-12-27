@@ -330,6 +330,8 @@ func newGitRepoAt(t *testing.T, root string) gitRepo {
 	check(t, os.Mkdir(g.root, 0o700))
 	g.run("init", "--quiet", "--initial-branch=main", "--object-format=sha1")
 	g.run("config", "core.hooksPath", filepath.Join(root, "empty-hooks"))
+	g.run("config", "user.name", "alice")
+	g.run("config", "user.email", "alice@example.invalid")
 	return g
 }
 

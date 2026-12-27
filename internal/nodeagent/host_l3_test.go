@@ -1880,7 +1880,7 @@ func TestCombinedNodeKeepsWorkingAfterHostedLeaseLoss(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	check(a.sendHeartbeat(t.Context()))
+	check(a.sendHostHeartbeat(t.Context()))
 	client.hostL3Err = kernel.ErrStaleEpoch
 
 	ctx, stop := context.WithCancel(t.Context())

@@ -15,7 +15,7 @@ import (
 
 // TestItemWithoutRepositoryIsConfirmed takes a bundle item through the real scheduler, with
 // repositories registered that nobody named: a review that asks for changes, a second bundle,
-// approval, checks, confirmation.
+// checks, approval, confirmation.
 func TestItemWithoutRepositoryIsConfirmed(t *testing.T) {
 	f := newL3HoldFixture(t)
 	f.write(t, func(c command) error {
@@ -68,8 +68,7 @@ func TestItemWithoutRepositoryIsConfirmed(t *testing.T) {
 	first := bundleReceipt(t, *worker.Run, "first draft")
 	record(first)
 
-	// Review and checks are owed at once.
-	reviewer, verifier := pull(domain.RunReviewer), pull(domain.RunVerifier)
+	verifier := pull(domain.RunVerifier)
 	var brief map[string]any
 	check(t, json.Unmarshal([]byte(verifier.Brief), &brief))
 	equal(t, "delivery in the verifier's brief", brief["delivery_sha256"], any(string(*first.DeliverySHA256)))
@@ -77,7 +76,8 @@ func TestItemWithoutRepositoryIsConfirmed(t *testing.T) {
 	if _, ok := brief["repo_id"]; ok {
 		t.Fatalf("verifier's brief names a repository: %v", brief)
 	}
-	review(reviewer, *first.DeliverySHA256, domain.DecisionReject)
+	record(probeReceipt(*verifier.Run, unwrap(f.svc.Dossier(f.ctx, d.ID))(t), domain.VerificationPass))
+	review(pull(domain.RunReviewer), *first.DeliverySHA256, domain.DecisionReject)
 	reworked := unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
 	equal(t, "changes requested", reworked.State, domain.DossierRunning)
 

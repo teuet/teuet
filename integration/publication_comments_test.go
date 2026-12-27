@@ -63,11 +63,8 @@ func (x *commentDrill) publish() {
 	x.t.Helper()
 	d := x.dossier(x.item.ID)
 	node := nodePrincipal(x.node.ID)
-	verify := x.lease(domain.RunVerifier)
-	checkEvidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "check "+string(verify.Run.ID))
-	x.succeed(x.node.ID, *verify.Run, []domain.Artifact{checkEvidence}, nil, []kernel.ProbeEvidence{{
-		DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: "check", EvidenceSHA256: checkEvidence.SHA256, Result: domain.VerificationPass,
-	}}, 0)
+	x.passRequiredChecks(x.node.ID, d)
+	x.approveReview(x.node.ID, *x.lease(domain.RunReviewer).Run, d.Delivery.ArtifactSHA256, nil)
 	lease := x.lease(domain.RunMerge)
 	run := *lease.Run
 	op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, outsideProject+"main")
@@ -162,7 +159,6 @@ func (x *commentDrill) workers() int {
 func (x *commentDrill) deliverRework(worker kernel.PullLeaseResult) domain.Hash {
 	x.t.Helper()
 	commit := x.correct(worker)
-	x.approveReview(x.node.ID, *x.lease(domain.RunReviewer).Run, commit, nil)
 	x.publish()
 	return commit
 }
@@ -219,6 +215,7 @@ func (x *commentDrill) standsOverGoal(reason string) {
 		x.t.Errorf("the author's brief lacks the reason under its heading:\n%s", worker.Brief)
 	}
 	x.correct(worker)
+	x.passRequiredChecks(x.node.ID, x.dossier(x.item.ID))
 	if brief := x.lease(domain.RunReviewer).Brief; !strings.Contains(brief, want) {
 		x.t.Errorf("the reviewer's brief lacks the reason under its heading:\n%s", brief)
 	}

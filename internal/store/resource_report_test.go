@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -49,6 +50,38 @@ func TestResourceReportKeepsTotalsBeyondTheGroupLimit(t *testing.T) {
 		equal(t, *first.CPUSeconds.High, 11.0)
 		if first.PeakBytes.Median != nil || first.PeakBytes.Unavailable == "" {
 			t.Fatalf("peak memory reading = %+v", first.PeakBytes)
+		}
+	})
+}
+
+func TestMemoryPeaksUseNodeRoleAndRepository(t *testing.T) {
+	onBothStores(t, func(t *testing.T, open func() *ledgerDB) {
+		db := open()
+		ctx := t.Context()
+		must(t, db.Update(ctx, func(tx Tx) error {
+			for i, run := range []domain.Run{
+				{NodeID: "node", MemoryRepo: "repo-a", Role: domain.RunVerifier},
+				{NodeID: "node", MemoryRepo: "repo-b", Role: domain.RunVerifier},
+				{NodeID: "node", MemoryRepo: "repo-a", Role: domain.RunWorker},
+				{NodeID: "other", MemoryRepo: "repo-a", Role: domain.RunVerifier},
+			} {
+				run.ID = domain.ID(fmt.Sprintf("run-%d", i))
+				run.Runtime, run.QueuedAt, run.LeaseEpoch = "fake", testTime, 1
+				run.EndedAt, run.Outcome = new(testTime.Add(time.Duration(i)*time.Minute)), new(domain.RunSucceeded)
+				run.Resources = &domain.RunResources{Process: &domain.ProcessUsage{PeakBytes: new(uint64(i + 1))}}
+				if err := tx.InsertRun(ctx, run, event(run.ID, domain.EventRunLeased, domain.EntityRun, run.ID)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		for repo, want := range map[domain.ID][]uint64{"": {2, 1}, "repo-a": {1}, "repo-b": {2}, "repo-c": {}} {
+			got := readValue(t, db, func(r Reader) ([]uint64, error) {
+				return r.MemoryPeaks(ctx, "node", repo, domain.RunVerifier)
+			})
+			if !slices.Equal(got, want) {
+				t.Errorf("memory peaks for %q = %v, want %v", repo, got, want)
+			}
 		}
 	})
 }

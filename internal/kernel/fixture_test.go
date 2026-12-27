@@ -262,20 +262,21 @@ func (s *testStore) View(_ context.Context, read func(store.Reader) error) error
 }
 
 func (s *testStore) RecordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error {
-	return s.recordHeartbeat(ctx, hb.NodeID, hb.Build, hb.Instance, hb.Version, hb.UpgradePolicy, hb.Draining, hb.LastSeenAt, leaseExpiresAt, leases, false, hb.Capacity)
+	return s.Update(ctx, func(tx store.Tx) error { return tx.RecordNodeHeartbeat(ctx, hb, leaseExpiresAt, leases, false) })
 }
 
 func (s *testStore) RecordObserverHeartbeat(ctx context.Context, nodeID domain.ID, build, version, upgradePolicy string, draining bool, at time.Time) error {
-	return s.recordHeartbeat(ctx, nodeID, build, "", version, upgradePolicy, draining, at, time.Time{}, nil, true, nil)
+	hb := domain.NodeHeartbeat{NodeID: nodeID, Build: build, Version: version, UpgradePolicy: upgradePolicy, Draining: draining, LastSeenAt: at}
+	return s.Update(ctx, func(tx store.Tx) error { return tx.RecordNodeHeartbeat(ctx, hb, time.Time{}, nil, true) })
 }
 
-func (s *testStore) recordHeartbeat(_ context.Context, nodeID domain.ID, build, instance, version, upgradePolicy string, draining bool, at time.Time, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool, capacity *domain.NodeCapacity) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.tx.nodes[nodeID]; !ok {
+func (tx *testTx) RecordNodeHeartbeat(_ context.Context, report domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool) error {
+	nodeID, build, instance, version, upgradePolicy := report.NodeID, report.Build, report.Instance, report.Version, report.UpgradePolicy
+	draining, at, capacity := report.Draining, report.LastSeenAt, report.Capacity
+	if _, ok := tx.nodes[nodeID]; !ok {
 		return store.ErrNotFound
 	}
-	hb := s.tx.heartbeats[nodeID]
+	hb := tx.heartbeats[nodeID]
 	if observer && hb.Instance != "" {
 		return nil
 	}
@@ -309,10 +310,10 @@ func (s *testStore) recordHeartbeat(_ context.Context, nodeID domain.ID, build, 
 		if upgradePolicy != "" {
 			hb.UpgradePolicy = upgradePolicy
 		}
-		put(&s.tx.heartbeats, nodeID, hb)
+		put(&tx.heartbeats, nodeID, hb)
 	}
 	for _, lh := range leases {
-		run, ok := s.tx.runs[lh.RunID]
+		run, ok := tx.runs[lh.RunID]
 		if !ok || run.NodeID != nodeID || run.LeaseEpoch != lh.LeaseEpoch || run.EndedAt != nil {
 			continue
 		}
@@ -324,7 +325,7 @@ func (s *testStore) recordHeartbeat(_ context.Context, nodeID domain.ID, build, 
 		if lh.SessionID != "" && run.SessionID == "" {
 			run.SessionID = lh.SessionID
 		}
-		s.tx.runs[lh.RunID] = run
+		tx.runs[lh.RunID] = run
 	}
 	return nil
 }
@@ -392,6 +393,10 @@ func (s *testStore) Update(ctx context.Context, write func(store.Tx) error) erro
 	return nil
 }
 
+func (tx *testTx) MemoryPeaks(context.Context, domain.ID, domain.ID, domain.RunRole) ([]uint64, error) {
+	return nil, nil
+}
+
 func (tx *testTx) ResourceReport(context.Context, domain.TimeRange) (*domain.ResourceReport, error) {
 	return nil, nil
 }
@@ -402,8 +407,7 @@ func (tx *testTx) TokenReport(context.Context, domain.TimeRange) (domain.TokenRe
 
 type testTx struct {
 	store.Tx
-	reviewDurations    []float64
-	checkDurations     []float64
+
 	proposals          []domain.Proposal
 	blindSamples       []domain.BlindSample
 	evalCases          []domain.EvalCase
@@ -532,14 +536,6 @@ func (tx *testTx) Artifacts(context.Context) ([]domain.Artifact, error) {
 
 func (tx *testTx) AllArtifactLinks(context.Context) ([]domain.ArtifactLink, error) {
 	return slices.Clone(tx.links), nil
-}
-
-func (tx *testTx) ReviewDurations(context.Context, time.Time, time.Time) ([]float64, error) {
-	return tx.reviewDurations, nil
-}
-
-func (tx *testTx) CheckDurations(context.Context, domain.Check, time.Time, time.Time) ([]float64, error) {
-	return tx.checkDurations, nil
 }
 
 func (tx *testTx) AllProbeResults(context.Context) ([]domain.ProbeResult, error) {

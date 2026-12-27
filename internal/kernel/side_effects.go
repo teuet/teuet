@@ -3,6 +3,7 @@ package kernel
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -212,7 +213,7 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 	switch {
 	case run.EndedAt != nil:
 		return "run_ended", "", nil
-	case leaseExpired(run, c.at):
+	case c.leaseExpired(run):
 		return "lease_expired", "", nil
 	case run.DossierID != nil && *run.DossierID != req.DossierID:
 		return "run_dossier_mismatch", "", nil
@@ -541,7 +542,7 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 		if se.State != domain.SideEffectRequested {
 			return domain.SideEffect{}, store.ErrConflict
 		}
-		if run.EndedAt != nil || leaseExpired(run, c.at) {
+		if run.EndedAt != nil || c.leaseExpired(run) {
 			return domain.SideEffect{}, ErrStaleEpoch
 		}
 		if req.Comments != nil && merge.IsExternal(se) {
@@ -555,7 +556,13 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 		}
 		// The node applied the ref under its lease; L0 records the
 		// outcome it reports rather than re-reading a checkout it may not have (SPEC §4.10).
-		return c.saveSideEffectOutcome(se, req.State, req.ResultRef, req.Reason, req.ConflictPaths)
+		var changes []domain.FieldChange
+		if base := req.GoLandingBase; domain.ValidOID(base) && se.Action == domain.ActionMerge &&
+			req.State == domain.SideEffectCommitted && domain.ValidOID(req.ResultRef) {
+			raw, _ := json.Marshal(base)
+			changes = append(changes, domain.FieldChange{Field: batchGoLandingField, After: raw})
+		}
+		return c.saveSideEffectOutcome(se, req.State, req.ResultRef, req.Reason, req.ConflictPaths, changes...)
 	})
 }
 
@@ -603,7 +610,7 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 				return domain.SideEffect{}, err
 			}
 		}
-		if next.IntentRev > 1 {
+		if next.IntentRev > 1 || len(changes) > 0 {
 			if err := c.sweepBatchSuite(); err != nil {
 				return domain.SideEffect{}, err
 			}
@@ -678,7 +685,7 @@ func (c command) reconcileIrreversibleGrant(se domain.SideEffect) (domain.SideEf
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return se, err
 	}
-	if err == nil && run.EndedAt == nil && sameSideEffectLease(se, run) && !leaseExpired(run, c.at) {
+	if err == nil && run.EndedAt == nil && sameSideEffectLease(se, run) && !c.leaseExpired(run) {
 		return se, nil
 	}
 	// Only the final fence request, which records the commit, lets a merge touch its target.

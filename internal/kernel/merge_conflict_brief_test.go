@@ -54,21 +54,13 @@ func casArtifact(t *testing.T, objects cas.Store, kind domain.ArtifactType, cont
 // conflicted on, instructing a rebase of that known-good work rather than a fresh attempt.
 // The commit it names must be the real git OID the worker delivered, resolved from the
 // artifact's CAS content, not the 64-hex content hash pinned on Delivery.ArtifactSHA256 --
-// that hash cannot be cherry-picked. When the rebase lands with the same changed-path set as
-// the delivery it replaced, the conflict resolution did not touch anything outside the
-// conflicting hunks, so the reviewer that already cleared those lines does not run again;
-// a rebase that touches other paths schedules the reviewer like any other delivery, alongside
-// the pre-merge verifier the required probe still owes either way (dossier goal: review and
-// the pre-merge verifier run concurrently).
+// that hash cannot be cherry-picked. A changed rebased delivery owes its own checks and a review.
 func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 	cases := []struct {
 		name          string
 		reworkPaths   []string
 		wantReviewers int
 		earlierMiss   bool
-		// wantVerifiers is 1 whenever the required probe has not passed yet: the pre-merge
-		// verifier is queued whether or not the reviewer is skipped, since the two now run
-		// concurrently (dossier goal: review and the pre-merge verifier run concurrently).
 		wantVerifiers int
 	}{
 		{"same changed paths without content proof schedules the reviewer", []string{"pkg/a.go"}, 1, false, 1},
@@ -107,12 +99,12 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 					ReservePercent: &reserve, ResetsAt: ptr(ff.clock.at.Add(72 * time.Hour)),
 				}))(t)
 			}
+			scheduler := dispatch.New(ff.ids)
+			ff.dispatch.enqueueFn = scheduler.Enqueue
+			ff.dispatch.pullFn = scheduler.Pull
+			reportPool("pool-mid-a", "alice", domain.TierMid, 8, 0)
 			earlierReviews := 0
 			if tc.earlierMiss {
-				scheduler := dispatch.New(ff.ids)
-				ff.dispatch.enqueueFn = scheduler.Enqueue
-				ff.dispatch.pullFn = scheduler.Pull
-				reportPool("pool-mid-a", "alice", domain.TierMid, 8, 0)
 				reportPool("pool-mid-b", "bob", domain.TierMid, 8, 0)
 				reportPool("pool-high", "carol", domain.TierHigh, 8, 0)
 				check(t, ff.svc.Sweep(ctx))
@@ -121,15 +113,20 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 				req := receipt(*writer.Run, failed)
 				req.SessionID = "first-worker"
 				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+				pass := casArtifact(t, objects, domain.ArtifactLog, "declared check passed")
+				passProbe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, scopedReceipt(passProbe, failed, []domain.Artifact{pass},
+					ProbeEvidence{DeliverySHA256: failed.SHA256, CheckID: "probe-1", EvidenceSHA256: pass.SHA256, Result: domain.VerificationPass},
+				)))(t)
 				review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 				approved := dispositionReceipt(t, *review.Run, failed.SHA256, domain.DecisionApprove)
 				approved.Artifacts = []domain.Artifact{casArtifact(t, objects, domain.ArtifactLog, "first approval")}
 				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, approved))(t)
-				probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
-				pass := casArtifact(t, objects, domain.ArtifactLog, "declared check passed")
+				d = ff.dossier(d.ID)
+				check(t, svc.update(ctx, l0, func(c command) error { return c.scheduleProbeRetry(d) }))
+				probe := pullCurrentVerifier(t, ff, d)
 				fail := casArtifact(t, objects, domain.ArtifactLog, "scoped check failed")
-				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, scopedReceipt(probe, failed, []domain.Artifact{pass, fail},
-					ProbeEvidence{DeliverySHA256: failed.SHA256, CheckID: "probe-1", EvidenceSHA256: pass.SHA256, Result: domain.VerificationPass},
+				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, scopedReceipt(probe, failed, []domain.Artifact{fail},
 					ProbeEvidence{DeliverySHA256: failed.SHA256, CheckID: domain.ScopedCheckID, EvidenceSHA256: fail.SHA256, Result: domain.VerificationFail},
 				)))(t)
 				d = ff.dossier(d.ID)
@@ -143,6 +140,14 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 			req := receipt(*worker.Run, commitArtifact)
 			req.ChangedPaths = []string{"pkg/a.go"}
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+			evidence := casArtifact(t, objects, domain.ArtifactLog, "passed")
+			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+				RunID: probe.Run.ID, LeaseEpoch: probe.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+				Artifacts: []domain.Artifact{evidence},
+				Probes: []ProbeEvidence{{DeliverySHA256: commitArtifact.SHA256, CheckID: "probe-1",
+					EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass}},
+			}))(t)
 			review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 			if tc.earlierMiss {
 				if review.Run.ModelTier == nil || *review.Run.ModelTier != string(domain.TierHigh) {
@@ -153,14 +158,6 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 			reviewReceipt := dispositionReceipt(t, *review.Run, commitArtifact.SHA256, domain.DecisionApprove)
 			reviewReceipt.Artifacts = []domain.Artifact{casArtifact(t, objects, domain.ArtifactLog, "pkg/a.go:1 reviewed")}
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, reviewReceipt))(t)
-			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
-			evidence := casArtifact(t, objects, domain.ArtifactLog, "passed")
-			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-				RunID: probe.Run.ID, LeaseEpoch: probe.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-				Artifacts: []domain.Artifact{evidence},
-				Probes: []ProbeEvidence{{DeliverySHA256: commitArtifact.SHA256, CheckID: "probe-1",
-					EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass}},
-			}))(t)
 			mergeLease := pullReviewFixtureRole(t, ff, domain.RunMerge)
 			opID := domain.Hash(strings.Repeat("a", 64))
 			put(&ff.db.tx.sideEffects, opID, domain.SideEffect{
@@ -228,8 +225,13 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 				counts[run.Role]++
 			}
 			equal(t, "reviewer scheduling", counts[domain.RunReviewer], 1+earlierReviews+tc.wantReviewers)
-			equal(t, "verifier scheduling", counts[domain.RunVerifier], 1+earlierReviews+tc.wantVerifiers)
+			equal(t, "verifier scheduling", counts[domain.RunVerifier], 1+2*earlierReviews+tc.wantVerifiers)
 			if tc.earlierMiss {
+				probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+				evidence := casArtifact(t, objects, domain.ArtifactLog, "rebase passed")
+				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, scopedReceipt(probe, reworkCommit, []domain.Artifact{evidence},
+					ProbeEvidence{DeliverySHA256: reworkCommit.SHA256, CheckID: "probe-1", EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass},
+				)))(t)
 				review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 				if !review.ConflictReview || review.Run.ModelTier == nil || *review.Run.ModelTier != string(domain.TierMid) ||
 					review.Run.ReviewerIndependence != domain.ReviewerCrossVendor {

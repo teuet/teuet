@@ -437,6 +437,7 @@ func TestSilentRunThatDeliversEndsItsWake(t *testing.T) {
 	if len(f.triggers()) != 0 {
 		t.Fatal("the wake must end with the delivery")
 	}
+	f.probe(alice, domain.VerificationPass)
 	f.mustLease(alice, domain.RunReviewer)
 }
 
@@ -448,8 +449,8 @@ func TestMergeConflictReworksUpToReworkLimit(t *testing.T) {
 		worker := f.mustLease(alice, domain.RunWorker).Run
 		commit := fixtureArtifact(domain.ArtifactCommit, "work "+round)
 		f.succeed(alice, *worker, []domain.Artifact{commit}, &commit.SHA256, nil, 0)
-		f.approveReview(alice, *f.mustLease(alice, domain.RunReviewer).Run, commit.SHA256, nil)
 		f.probe(alice, domain.VerificationPass)
+		f.approveReview(alice, *f.mustLease(alice, domain.RunReviewer).Run, commit.SHA256, nil)
 		runVal, _ := f.pullRole(alice, domain.RunMerge)
 		run := &runVal
 		op := domain.SideEffectOpID(f.d.ID, f.d.Intent.Rev, domain.ActionMerge, "refs/heads/main")

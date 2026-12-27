@@ -34,6 +34,7 @@ func TestFactsDecideTheReview(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff, _, commit := reviewFixture(t, domain.ComplexityM, 250)
+			passReviewProbe(t, ff, commit.SHA256)
 			d, verdicts := reviewed(t, ff, *pullReviewFixtureRole(t, ff, domain.RunReviewer).Run, commit.SHA256, tc.stated, tc.found)
 			equal(t, "decision", verdicts[0].Decision, tc.want)
 			equal(t, "findings kept", len(verdicts[0].Findings), len(tc.found))
@@ -50,7 +51,7 @@ func TestFactsDecideTheReview(t *testing.T) {
 // TestReviewWithoutFactsNeverRejects also covers a node that still sends grades.
 func TestReviewWithoutFactsNeverRejects(t *testing.T) {
 	ff, _, commit := reviewFixture(t, domain.ComplexityM, 250)
-	probe := false
+	passReviewProbe(t, ff, commit.SHA256)
 	for round := range 2 {
 		pull := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		found := []domain.ReviewFinding{{Location: "pkg/example.go:1", Scenario: "alice gets an error"}}
@@ -60,10 +61,6 @@ func TestReviewWithoutFactsNeverRejects(t *testing.T) {
 		d, verdicts := reviewed(t, ff, *pull.Run, commit.SHA256, domain.DecisionReject, found)
 		equal(t, "verdicts", len(verdicts), 0)
 		equal(t, "state", d.State, domain.DossierDelivered)
-		if !probe {
-			completeReviewProbe(t, ff, *pullReviewFixtureRole(t, ff, domain.RunVerifier).Run, commit.SHA256)
-			probe = true
-		}
 		review := unwrap(dispatch.DeliveryReview(t.Context(), &ff.db.tx, d))(t)
 		equal(t, "inconclusive reviews that count", review.Inconclusive, 0)
 		check(t, ff.svc.Sweep(t.Context()))
@@ -74,11 +71,11 @@ func TestReviewWithoutFactsNeverRejects(t *testing.T) {
 
 func TestSecondReviewGetsOnlyWhatBlocked(t *testing.T) {
 	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+	passReviewProbe(t, ff, commit.SHA256)
 	first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	if strings.Contains(first.Brief, "BEGIN EARLIER OBJECTIONS") || len(first.ReviewedSHA256s) != 0 {
 		t.Fatalf("the first review is not a full one: %v\n%s", first.ReviewedSHA256s, first.Brief)
 	}
-	completeReviewProbe(t, ff, *pullReviewFixtureRole(t, ff, domain.RunVerifier).Run, commit.SHA256)
 	found := findings("alice gets an error", "bob renames a file during a restart")
 	found[1].Reach = domain.ReachUnusual
 	d, _ = reviewed(t, ff, *first.Run, commit.SHA256, domain.DecisionReject, found)
@@ -94,6 +91,7 @@ func TestSecondReviewGetsOnlyWhatBlocked(t *testing.T) {
 		Decision: domain.DecisionReject, Provenance: domain.VerdictHuman, Reason: "bob wants the old name", CreatedAt: ff.clock.at.Add(1)}
 	ff.db.tx.verdicts = append(ff.db.tx.verdicts, person)
 
+	passReviewProbe(t, ff, repaired.SHA256)
 	second := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	for _, want := range []string{"Do not repeat that review.", person.Reason, found[0].Text() + " Is it settled?"} {
 		if !strings.Contains(second.Brief, want) {
@@ -113,6 +111,7 @@ func TestSecondReviewGetsOnlyWhatBlocked(t *testing.T) {
 // TestGradedReviewKeepsItsResult: a rejection from before the facts stands, whatever its grade.
 func TestGradedReviewKeepsItsResult(t *testing.T) {
 	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+	passReviewProbe(t, ff, commit.SHA256)
 	run := pullReviewFixtureRole(t, ff, domain.RunReviewer).Run
 	reviewed(t, ff, *run, commit.SHA256, domain.DecisionReject, findings("alice gets an error"))
 	old := &ff.db.tx.verdicts[0]
@@ -131,8 +130,8 @@ func TestConflictReviewGetsOnlyConflictDelta(t *testing.T) {
 		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 		// Ensure the first worker delivery carries a patch identity (reviewFixture leaves it empty).
 		if priorReject {
-			first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 			completeReviewProbe(t, ff, *pullReviewFixtureRole(t, ff, domain.RunVerifier).Run, commit.SHA256)
+			first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 			d, _ = reviewed(t, ff, *first.Run, commit.SHA256, domain.DecisionReject, findings("alice gets an error"))
 			ff.steer(d, domain.SteerApproach, domain.SteerPayload{Approach: ptr("fix it")})
 			commit = artifact(domain.ArtifactCommit, "fixed delivery")
@@ -149,8 +148,8 @@ func TestConflictReviewGetsOnlyConflictDelta(t *testing.T) {
 				}
 			}
 		}
-		rev := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		completeReviewProbe(t, ff, *pullReviewFixtureRole(t, ff, domain.RunVerifier).Run, commit.SHA256)
+		rev := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		d, _ = reviewed(t, ff, *rev.Run, commit.SHA256, domain.DecisionApprove, nil)
 		return ff, d, commit
 	}
@@ -181,6 +180,7 @@ func TestConflictReviewGetsOnlyConflictDelta(t *testing.T) {
 		req.ChangedPaths, req.FileStats = []string{"pkg/conflict.go"}, []domain.FileStat{{Path: "pkg/conflict.go", Added: 250}}
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 
+		passReviewProbe(t, ff, rebased.SHA256)
 		rev := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		equal(t, "conflict review flag", rev.ConflictReview, true)
 		equal(t, "compares against approved delivery", rev.ReviewedSHA256s["repo-1"], approved.SHA256)
@@ -238,6 +238,7 @@ func TestConflictReviewGetsOnlyConflictDelta(t *testing.T) {
 		req.ChangedPaths, req.FileStats = []string{"pkg/conflict.go"}, []domain.FileStat{{Path: "pkg/conflict.go", Added: 250}}
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 
+		passReviewProbe(t, ff, rebased.SHA256)
 		rev := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		equal(t, "conflict review flag", rev.ConflictReview, true)
 		equal(t, "compares against approved delivery", rev.ReviewedSHA256s["repo-1"], approved.SHA256)
@@ -261,6 +262,7 @@ func TestConflictReviewGetsOnlyConflictDelta(t *testing.T) {
 		req.ChangedPaths, req.FileStats = []string{"pkg/conflict.go"}, []domain.FileStat{{Path: "pkg/conflict.go", Added: 250}}
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 
+		passReviewProbe(t, ff, reworked.SHA256)
 		rev := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		equal(t, "not a conflict-only review", rev.ConflictReview, false)
 		if strings.Contains(rev.Brief, "BEGIN EARLIER APPROVAL") {

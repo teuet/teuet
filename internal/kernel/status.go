@@ -565,7 +565,7 @@ func (s *service) failureLine(ctx context.Context, hash domain.Hash) (string, bo
 	if err != nil {
 		return "", false
 	}
-	text := reasonText(failureText(body))
+	text := failureText(body)
 	s.failures.Store(hash, text)
 	return text, true
 }

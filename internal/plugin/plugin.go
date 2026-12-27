@@ -377,11 +377,10 @@ type VerifyResult struct {
 	// scales). Set only when a recorded pass on the same tree covers the check;
 	// empty means the command actually ran this time.
 	ReusedFrom domain.Hash `json:"reused_from,omitempty"`
-	// Regression is set only on the scoped go test check: a package failed twice on the
-	// delivery and passes on the base (SPEC §4.11, requirement 1).
+	// Regression is set only on the scoped Go check, when a failure repeated on the
+	// delivery and was absent on the base (SPEC §4.11, requirement 1).
 	Regression bool `json:"regression,omitempty"`
-	// BrokenOnBase lists the packages the scoped check skipped because they also fail on
-	// the base commit (SPEC §4.11, requirement 1).
+	// BrokenOnBase lists compared packages that also fail on the base (SPEC §4.11, requirement 1).
 	BrokenOnBase     []string              `json:"broken_on_base,omitempty"`
 	ScopedTimeout    *domain.ScopedTimeout `json:"scoped_timeout,omitempty"`
 	DurationMs       *int64                `json:"duration_ms,omitempty"`

@@ -298,10 +298,13 @@ func TestSayKeepsDelivery(t *testing.T) {
 	before := d
 	equal(t, "original delivery", before.State, domain.DossierDelivered)
 
-	reviewer := unwrap(svc.PullLease(ctx, nodeActor, acceptancePull(node.ID, d, domain.RunReviewer)))(t)
-	equal(t, "reviewer leased", reviewer.Leased, true)
 	verifier := unwrap(svc.PullLease(ctx, nodeActor, acceptancePull(node.ID, d, domain.RunVerifier)))(t)
 	equal(t, "verifier leased", verifier.Leased, true)
+	evidence := probeReceipt(*verifier.Run, d, domain.VerificationPass)
+	evidence.Probes[0].CheckID = "probe"
+	unwrap(svc.RecordReceipt(ctx, nodeActor, evidence))(t)
+	reviewer := unwrap(svc.PullLease(ctx, nodeActor, acceptancePull(node.ID, d, domain.RunReviewer)))(t)
+	equal(t, "reviewer leased", reviewer.Leased, true)
 	const note = "The rollout starts Monday"
 	req := steer.Request{
 		DossierID: d.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Live: true,
@@ -321,11 +324,9 @@ func TestSayKeepsDelivery(t *testing.T) {
 		t.Fatalf("run %s missing", id)
 		return domain.Run{}
 	}
-	for _, lease := range []*domain.Run{reviewer.Run, verifier.Run} {
-		active := run(lease.ID)
-		equal(t, "acceptance run keeps its lease", active.LeaseEpoch, lease.LeaseEpoch)
-		equal(t, "acceptance run stays active", active.EndedAt == nil, true)
-	}
+	active := run(reviewer.Run.ID)
+	equal(t, "review keeps its lease", active.LeaseEpoch, reviewer.Run.LeaseEpoch)
+	equal(t, "review stays active", active.EndedAt == nil, true)
 
 	bob := domain.Principal{Kind: domain.PrincipalHuman, ID: "bob"}
 	const remark = "Will this affect Tuesday too?"

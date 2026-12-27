@@ -276,7 +276,7 @@ func TestChecksReleaseCapacityAsTheyFinish(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	done := make(chan error, 1)
 	go func() {
-		_, err := a.runChecks(ctx, 2, true, func(ctx context.Context, i int) (plugin.VerifyResult, error) {
+		_, err := a.runChecks(ctx, 2, true, "", func(ctx context.Context, i int) (plugin.VerifyResult, error) {
 			if i == 0 {
 				<-ctx.Done()
 			}
@@ -313,7 +313,7 @@ func TestChecksFillFreePlacesWhilePeersRun(t *testing.T) {
 			first, third := make(chan struct{}), make(chan struct{})
 			done := make(chan error, 1)
 			go func() {
-				_, err := a.runChecks(ctx, 3, true, func(ctx context.Context, i int) (plugin.VerifyResult, error) {
+				_, err := a.runChecks(ctx, 3, true, "", func(ctx context.Context, i int) (plugin.VerifyResult, error) {
 					switch i {
 					case 0:
 						close(first)

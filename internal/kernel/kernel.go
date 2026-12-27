@@ -102,6 +102,7 @@ type ProbeEvidence struct {
 
 // BatchFailure records a failed batch check's search on the branch's first-parent history.
 type BatchFailure struct {
+	Tests   []string     `json:"tests,omitempty"` // package-qualified failures reproduced at the head
 	Culprit string       `json:"culprit,omitempty"`
 	Reason  string       `json:"reason,omitempty"`
 	Trials  []BatchTrial `json:"trials,omitempty"`
@@ -112,6 +113,8 @@ const (
 	BatchHistoryLost = "the last green commit is missing from the branch history"
 	BatchAlreadyRed  = "the check also fails on the last green commit"
 	BatchFlaky       = "the check passed on a retry"
+	BatchKnown       = "known failure"
+	BatchCombined    = "the combined head failed again"
 	BatchCannotRun   = "the check could not run"
 	BatchParentRed   = "the check also fails on the preceding commit"
 )
@@ -333,14 +336,17 @@ type ReportLoginChallengeRequest struct {
 // PullLeaseRequest asks L0 to grant one eligible queued run to an authenticated node (SPEC §4.1, §8.3, §9.3).
 type PullLeaseRequest struct {
 	// Omit on ordinary pulls. Older servers reject unknown request fields.
-	Target   *dispatch.AcceptanceTarget `json:",omitempty"`
-	NodeID   domain.ID
-	Capacity *domain.NodeCapacity `json:"capacity,omitempty"`
-	Instance string               `json:",omitempty"`
+	Target     *dispatch.AcceptanceTarget `json:",omitempty"`
+	NodeID     domain.ID
+	Capacity   *domain.NodeCapacity `json:"capacity,omitempty"`
+	Instance   string               `json:",omitempty"`
+	WantMemory bool                 `json:"want_memory,omitempty"`
 }
 
 // PullLeaseResult carries the leased run, deterministic default brief, and claimed paths (SPEC §4.1, §4.9, §8.3).
 type PullLeaseResult struct {
+	Memory map[domain.ID]map[domain.RunRole]uint64 `json:"memory"`
+
 	Leased       bool
 	Run          *domain.Run
 	LeaseNonce   string `json:",omitempty"`
@@ -363,7 +369,7 @@ type PullLeaseResult struct {
 	DeliveryPatchIdentities map[domain.ID]domain.Hash `json:",omitempty"`
 	// ReviewedSHA256s is what the review before this one judged: see dispatch.PullResult.
 	ReviewedSHA256s map[domain.ID]domain.Hash `json:",omitempty"`
-	// ConflictReview reports that this review judges only what resolving a Git conflict changed.
+	// ConflictReview reports that this review judges only the changes since an approved patch.
 	ConflictReview bool `json:",omitempty"`
 	// MayRepair lets the reviewer repair a small problem itself.
 	MayRepair bool `json:",omitempty"`
@@ -470,6 +476,7 @@ type HeartbeatRequest struct {
 	// so the node owner sees it; empty once neither holds.
 	ConfigError string               `json:"config_error,omitempty"`
 	Capacity    *domain.NodeCapacity `json:"capacity,omitempty"`
+	WantMemory  bool                 `json:"want_memory,omitempty"`
 }
 
 // HeartbeatResult includes the node owner's selection epoch on host registration.
@@ -479,6 +486,8 @@ type HeartbeatResult struct {
 	Instance      string `json:"instance,omitempty"`
 	// External lists the open external changes this node has to ask about (SPEC §12.4).
 	External []ExternalChange `json:"external,omitempty"`
+
+	Memory map[domain.ID]map[domain.RunRole]uint64 `json:"memory"`
 }
 
 // LiveMessagesRequest is a node's pull for its active leases' pending `teuet say` notes,
@@ -542,6 +551,8 @@ type RecordSideEffectRequest struct {
 	State      domain.SideEffectState
 	ResultRef  string
 	Reason     string
+	// GoLandingBase is the common ancestor of a replayed Go delivery and the published head.
+	GoLandingBase string `json:",omitempty"`
 	// ConflictPaths are the files Git reported as conflicting, untrusted text from the repository.
 	ConflictPaths []string `json:",omitempty"`
 }

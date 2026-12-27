@@ -19,6 +19,11 @@ const (
 	RunMerge       RunRole = "merge"
 )
 
+// MemoryRoles lists the roles that use a memory estimate for admission.
+func MemoryRoles() []RunRole {
+	return []RunRole{RunWorker, RunReviewer, RunVerifier, RunCoordinator, RunAuditor, RunProposer}
+}
+
 // RunOutcome is assigned when a run ends (SPEC §2.2).
 type RunOutcome string
 
@@ -124,6 +129,8 @@ type Run struct {
 	ResumeRunID  ID `json:"resume_run_id,omitempty"`
 	// ResumeBriefDelta is what is new for a worker whose session goes on, its prompt instead of the brief.
 	ResumeBriefDelta string `json:"resume_brief_delta,omitempty"`
+
+	MemoryRepo ID `json:"memory_repo,omitempty"`
 }
 
 // Shortcut is a way to save tokens whose failure does not fail the run.

@@ -234,6 +234,7 @@ func TestTierPerRole(t *testing.T) {
 		tx, d, node, pool := seedBasicFixture(now)
 		delivery := hashHex("delivery")
 		d.State = domain.DossierDelivered
+		d.Intent.Acceptance = nil
 		d.Delivery = &domain.Delivery{ArtifactSHA256: delivery, IntentRev: d.Intent.Rev, DeliveredAt: now}
 		tx.artifacts[delivery] = domain.Artifact{SHA256: delivery, Type: domain.ArtifactCommit}
 		tx.dossiers[d.ID] = d
@@ -315,9 +316,17 @@ func TestReviewerTierAfterMiss(t *testing.T) {
 		})
 	}
 
+	passCurrentChecks := func(tx *fakeTx, d domain.Dossier) {
+		p := domain.ProbeResult{ID: "current-pass", DossierID: d.ID, IntentRev: d.Intent.Rev,
+			DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: checkReq, Result: domain.VerificationPass, RecordedAt: now}
+		tx.probes = append(tx.probes, p)
+		tx.audit = append(tx.audit, domain.AuditRow{Kind: domain.EventProbeRecorded, DossierID: &d.ID, EntityID: p.ID})
+	}
+
 	enqueueAndPullReviewer := func(t *testing.T, tx *fakeTx, d domain.Dossier, node domain.Node, pool domain.PoolSnapshot) domain.ModelTier {
 		t.Helper()
 		tx.dossiers[d.ID] = d
+		passCurrentChecks(tx, d)
 		sched := New(&seqIDs{})
 		enq, err := enqueueRouted(t, sched, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunReviewer, Now: now})
 		if err != nil || !enq.Queued || enq.Run.ModelTier == nil {
@@ -510,6 +519,7 @@ func TestReviewerTierAfterMiss(t *testing.T) {
 				if !enq.Queued {
 					t.Fatalf("review should queue immediately: %+v", enq)
 				}
+				passCurrentChecks(tx, d)
 				pulled, err := sched.Pull(t.Context(), tx, PullRequest{NodeID: node.ID, Pools: pools, Now: now})
 				if err != nil || !pulled.Leased || pulled.Run.PoolID != mid.ID {
 					t.Fatalf("review should immediately lease the mid pool: %+v, %v", pulled, err)

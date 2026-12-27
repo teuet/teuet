@@ -82,6 +82,7 @@ type AuditFilter struct {
 // which use cursor order. A nil list filter selects all rows (SPEC §7.1, §11.2, §13–§14).
 type Reader interface {
 	TokenReport(context.Context, domain.TimeRange) (domain.TokenReport, error)
+	MemoryPeaks(ctx context.Context, node, repo domain.ID, role domain.RunRole) ([]uint64, error)
 	ResourceReport(context.Context, domain.TimeRange) (*domain.ResourceReport, error)
 	Objective(context.Context, domain.ID) (domain.Objective, error)
 	KeyResult(context.Context, domain.ID) (domain.KeyResult, error)
@@ -109,8 +110,7 @@ type Reader interface {
 	AllArtifactLinks(context.Context) ([]domain.ArtifactLink, error)
 	ProbeResults(context.Context, domain.ID) ([]domain.ProbeResult, error)
 	AllProbeResults(context.Context) ([]domain.ProbeResult, error)
-	ReviewDurations(context.Context, time.Time, time.Time) ([]float64, error)
-	CheckDurations(context.Context, domain.Check, time.Time, time.Time) ([]float64, error)
+
 	Verdicts(context.Context, domain.ID) ([]domain.Verdict, error)
 	VerdictByKey(context.Context, domain.ID, string) (domain.Verdict, error)
 	Ask(context.Context, domain.ID) (domain.Ask, error)
@@ -265,6 +265,10 @@ type Tx interface {
 	InsertObservation(context.Context, domain.Observation, domain.AuditRow) error
 	AppendEvent(context.Context, domain.AuditRow) error
 	PruneOutbox(ctx context.Context, horizon time.Time) error
+
+	// RecordNodeHeartbeat records liveness and renews matching live lease epochs without audit rows.
+	// An observer only records liveness when no worker instance is present.
+	RecordNodeHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool) error
 
 	// Fleet execution writes; every mutation commits with its audit/outbox pair (SPEC §1.3 K3).
 	// UpdateNode compares base revision; UpdateSideEffect and UpdateAlert compare expected state;

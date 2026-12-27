@@ -341,6 +341,12 @@ func leaseExpired(run domain.Run, at time.Time) bool {
 	return run.LeaseExpiresAt != nil && !at.Before(*run.LeaseExpiresAt)
 }
 
+// A queued receipt or side-effect check can reach the writer before a timely
+// heartbeat. Apply the same arrival-time fence as the sweep.
+func (c command) leaseExpired(run domain.Run) bool {
+	return leaseExpired(run, c.at) && !c.at.Before(c.s.pendingLeaseExpiry(run))
+}
+
 func canSubmitRun(actor domain.Principal, id domain.ID) bool {
 	return actor.Kind == domain.PrincipalNode || (actor.Kind == domain.PrincipalRun && actor.ID == id)
 }
@@ -359,7 +365,7 @@ func currentEpoch(run domain.Run, epoch int64) bool {
 }
 
 func (c command) requireLiveSubmission(run domain.Run, epoch int64, kind string) error {
-	if !currentEpoch(run, epoch) || leaseExpired(run, c.at) {
+	if !currentEpoch(run, epoch) || c.leaseExpired(run) {
 		return ErrStaleEpoch
 	}
 	if run.EndedAt != nil {
@@ -393,7 +399,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			return c.recordInterruptedUsage(run, req)
 		}
 		// A completed receipt may replay after expiry, provided its epoch is still current.
-		if !currentEpoch(run, req.LeaseEpoch) || (run.EndedAt == nil && leaseExpired(run, c.at)) {
+		if !currentEpoch(run, req.LeaseEpoch) || (run.EndedAt == nil && c.leaseExpired(run)) {
 			return domain.Run{}, ErrStaleEpoch
 		}
 		evidence, err := validateReceipt(run, req)
@@ -659,6 +665,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return domain.Run{}, err
 		}
 	}
+	checkFailed := false
 	for _, input := range req.Probes {
 		p := domain.ProbeResult{
 			ID: c.s.ids.NewID(), DossierID: d.ID, IntentRev: run.IntentRev, DeliverySHA256: input.DeliverySHA256,
@@ -700,16 +707,30 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 				raw, _ := json.Marshal("Likely hung Go tests: " + strings.Join(hang, ", "))
 				ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ProbeFailureField, After: raw})
 			}
-		} else if p.Result == domain.VerificationFail && c.s.cfg.CAS != nil {
+		} else if (p.Result == domain.VerificationFail || p.CheckID == domain.ScopedCheckID) && c.s.cfg.CAS != nil {
 			// Without its evidence the failure still counts; the briefs then say that it is missing.
 			if body, err := storedBody(c.ctx, c.s.cfg.CAS, evidence.artifacts[p.EvidenceSHA256]); err == nil {
-				raw, _ := json.Marshal(failedOutput(body))
-				ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ProbeFailureField, After: raw})
+				text := ""
+				if p.Result == domain.VerificationFail {
+					text = failedOutput(body)
+				} else {
+					out, _, _ := readEvidence(body)
+					text, _ = capBytes(briefLines(out.scopedReason()), failedOutputMax)
+				}
+				if text != "" {
+					raw, _ := json.Marshal(text)
+					ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ProbeFailureField, After: raw})
+				}
 			}
 		}
 		if err := c.tx.InsertProbeResult(c.ctx, p, ev); err != nil {
 			return domain.Run{}, err
 		}
+
+		checkFailed = checkFailed || p.Result == domain.VerificationFail && d.Delivery != nil &&
+			p.DeliverySHA256 == d.Delivery.ArtifactSHA256 && slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
+			return check.ID == p.CheckID && check.Required
+		})
 
 		if p.Result == domain.VerificationPass {
 			// The check passes now, so no regression Ask for it is still a question (SPEC §4.5).
@@ -721,6 +742,18 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			}
 		}
 	}
+	if checkFailed {
+		matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		if err := c.revokeRunsWhere(d.ID, "required_check_failed", func(r domain.Run) bool {
+			return !dispatch.ReviewsDelivery(r, d) || !matches[r.ID]
+		}); err != nil {
+			return domain.Run{}, err
+		}
+	}
+
 	probes, err := c.tx.ProbeResults(c.ctx, d.ID)
 	if err != nil {
 		return domain.Run{}, err
@@ -1581,7 +1614,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if progress.ReviewOwed() && trial == nil {
 		roles = append(roles, domain.RunReviewer)
 	}
-	if progress.ChecksOwed && (!progress.Published || progress.Cleared || !d.HasMerge()) {
+	if progress.ChecksOwed {
 		roles = append(roles, domain.RunVerifier)
 	}
 	if !progress.Published && progress.MergeChecksPassed {

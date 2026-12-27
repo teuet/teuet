@@ -45,17 +45,17 @@ func TestPullAcceptanceTarget(t *testing.T) {
 	miss(target, false)
 	target.Role = domain.RunReviewer
 	miss(target, false)
+	passReviewProbe(t, ff, next.SHA256)
 	target.ArtifactSHA256 = next.SHA256
 	res := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID, Target: &target}))(t)
 	if !res.Leased || res.Run.Role != target.Role || res.ReviewArtifact != next.SHA256 {
 		t.Fatal("fresh review not pinned to replacement")
 	}
 	miss(target, false)
-	pullReviewFixtureRole(t, ff, domain.RunVerifier)
 }
 
 func TestReviewWaitNamesMissingRepository(t *testing.T) {
-	ff, d, _ := reviewFixture(t, domain.ComplexityM, 250)
+	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 	ctx := t.Context()
 	ff.db.tx.repositories = append(ff.db.tx.repositories, domain.Repository{ID: "repo-2", Root: "/srv/bob/web"})
 	d.RepoTargets = append(d.RepoTargets, domain.RepoTarget{RepoID: "repo-2"})
@@ -78,6 +78,7 @@ func TestReviewWaitNamesMissingRepository(t *testing.T) {
 		ff.db.tx.pools[id] = pool
 	}
 	check(t, ff.svc.Sweep(ctx))
+	passReviewProbe(t, ff, commit.SHA256)
 	res := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, acceptancePull(ff.node.ID, d, domain.RunReviewer)))(t)
 	equal(t, "a node that serves both gets the review", res.Leased, true)
 	equal(t, "directories of the review", len(res.RepoDirs), 2)
