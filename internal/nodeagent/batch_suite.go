@@ -6,7 +6,6 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -111,7 +110,7 @@ func shortBatchChecks(ctx context.Context, checkout string, payload verifyBriefP
 		}
 	}
 	if len(tests) > 0 {
-		spec := batchGoTestCommand("go test ./...", tests, false)
+		spec := plugin.NarrowGoTest("go test ./...", tests, false)
 		if spec != "" {
 			checks = append(checks, domain.Check{ID: batchGoTests, Kind: domain.CheckProbe, Required: true, Spec: spec})
 		}
@@ -176,7 +175,7 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 			if payload.BatchHead != "" {
 				retrySpec = "go test ./..."
 			}
-			if narrowed := batchGoTestCommand(retrySpec, tests, true); narrowed != "" {
+			if narrowed := plugin.NarrowGoTest(retrySpec, tests, true); narrowed != "" {
 				req.Check.Spec = narrowed
 			}
 		}
@@ -204,7 +203,7 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 			failure.Reason = kernel.BatchUnconfirmed
 			request := req
 			if len(target) != 0 {
-				request.Check.Spec = batchGoTestCommand(spec, target, true)
+				request.Check.Spec = plugin.NarrowGoTest(spec, target, true)
 			}
 			trace := &kernel.BatchFailure{Trials: []kernel.BatchTrial{retry}}
 			trial := func(commit string) domain.VerificationResult {
@@ -307,49 +306,6 @@ func repeatedBatchTests(first, second map[string][]string) map[string][]string {
 		}
 	}
 	return matches
-}
-
-// batchGoTestCommand narrows a Go probe to the exact top-level tests in each package.
-func batchGoTestCommand(spec string, tests map[string][]string, isolate bool) string {
-	var prefix string
-	if i := strings.LastIndex(spec, " && "); i >= 0 {
-		prefix, spec = spec[:i+4], spec[i+4:]
-	}
-	cmd, ok := domain.ParseGoTestForRetry(spec)
-	if !ok {
-		cmd, ok = domain.ParseGoTestForRetry(spec + " .")
-	}
-	if !ok {
-		return ""
-	}
-	args := append(slices.Clone(cmd.Env), "go", "test", "-count=1")
-	for _, flag := range cmd.Flags {
-		if flag != "-json" {
-			args = append(args, flag)
-		}
-	}
-	var commands []string
-	for _, pkg := range slices.Sorted(maps.Keys(tests)) {
-		target, ok := domain.ParseGoTest("go test " + pkg)
-		if !ok || target.Wildcard || len(target.Packages) != 1 || target.Packages[0] != pkg {
-			return ""
-		}
-		names := slices.Compact(slices.Sorted(slices.Values(tests[pkg])))
-		for i, name := range names {
-			names[i] = regexp.QuoteMeta(name)
-		}
-		if !isolate {
-			names = []string{"(" + strings.Join(names, "|") + ")"}
-		}
-		for _, name := range names {
-			selector := "-run=^" + name + "$"
-			commands = append(commands, strings.Join(args, " ")+" "+domain.ShellQuote(selector)+" "+domain.ShellQuote(pkg))
-		}
-	}
-	if len(commands) == 1 {
-		return prefix + commands[0]
-	}
-	return prefix + "{ status=0; " + strings.Join(commands, " || status=$?; ") + " || status=$?; exit \"$status\"; }"
 }
 
 // batchHistory orders the recorded merges by Git history between green and the tested head.

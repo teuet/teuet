@@ -30,6 +30,10 @@ func RunScopedGoTest(ctx context.Context, dir string, env []string, spec string,
 	for _, arg := range strings.Fields(strings.TrimPrefix(spec, "go test ")) {
 		command += " " + domain.ShellQuote(arg)
 	}
+	return runScopedGoCommand(ctx, dir, env, command, onOutput, limit)
+}
+
+func runScopedGoCommand(ctx context.Context, dir string, env []string, command string, onOutput func(), limit time.Duration) (RunCommandResult, error) {
 	result, err := runShellCommand(ctx, dir, env, verifierOutputLimit, onOutput, command)
 	if result.TimeLimit == 0 && ScopedGoTimeout(result) != nil {
 		result.TimeLimit = limit

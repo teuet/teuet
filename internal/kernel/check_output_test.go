@@ -14,25 +14,38 @@ import (
 )
 
 func TestScopedRetryReportsWaveringTest(t *testing.T) {
-	ff, d, commit := preMergeFixture(t)
-	cfg := &ff.svc.(*service).cfg
-	objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
-	cfg.CAS = objects
-	var notices []string
-	cfg.Notifier = func(_ context.Context, _ domain.InboxTier, message string) (bool, string, error) {
-		notices = append(notices, message)
-		return true, "", nil
-	}
-	evidence := casArtifact(t, objects, domain.ArtifactAcceptanceReceipt,
-		`{"result":"pass","exit_code":1,"stdout":"--- FAIL: TestAlice (0.00s)\nFAIL\nFAIL\texample.invalid/sample\t0.1s\n","scoped":{"rerun":{"exit_code":0}}}`)
-	req := preMergeProbeReceipt(ff.leasePreMergeVerifier(), commit, evidence, domain.VerificationPass)
-	req.Probes[0].CheckID = domain.ScopedCheckID
-	for range 2 {
-		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
-	}
-	want := fmt.Sprintf("item %s: wavering checks passed on retry: scoped-go-test (TestAlice)", d.ID)
-	if len(notices) != 1 || notices[0] != want {
-		t.Fatalf("notices = %q, want one %q", notices, want)
+	for _, tc := range []struct {
+		name, receipt, notice string
+		result                domain.VerificationResult
+	}{
+		{"legacy pass",
+			`{"result":"pass","exit_code":1,"stdout":"--- FAIL: TestAlice (0.00s)\nFAIL\nFAIL\texample.invalid/sample\t0.1s\n","scoped":{"rerun":{"exit_code":0}}}`,
+			"wavering checks passed on retry: scoped-go-test (TestAlice)", domain.VerificationPass},
+		{"mixed failures",
+			`{"result":"fail","exit_code":1,"scoped":{"wavering_tests":["TestAlice","TestBob","TestCarol","TestDave","TestEve","TestFrank"]}}`,
+			"wavering tests passed on retry: scoped-go-test (TestAlice, TestBob, TestCarol, TestDave, TestEve (+1))", domain.VerificationFail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ff, d, commit := preMergeFixture(t)
+			cfg := &ff.svc.(*service).cfg
+			objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
+			cfg.CAS = objects
+			var notices []string
+			cfg.Notifier = func(_ context.Context, _ domain.InboxTier, message string) (bool, string, error) {
+				notices = append(notices, message)
+				return true, "", nil
+			}
+			evidence := casArtifact(t, objects, domain.ArtifactAcceptanceReceipt, tc.receipt)
+			req := preMergeProbeReceipt(ff.leasePreMergeVerifier(), commit, evidence, tc.result)
+			req.Probes[0].CheckID = domain.ScopedCheckID
+			for range 2 {
+				unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
+			}
+			want := fmt.Sprintf("item %s: %s", d.ID, tc.notice)
+			if len(notices) != 1 || notices[0] != want {
+				t.Fatalf("notices = %q, want one %q", notices, want)
+			}
+		})
 	}
 }
 

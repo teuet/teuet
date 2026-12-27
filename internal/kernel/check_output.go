@@ -19,6 +19,7 @@ type checkOutput struct {
 	Result   string `json:"result"`
 	Scoped   *struct {
 		Reason            string
+		WaveringTests     []string `json:"wavering_tests"`
 		SkippedBrokenBase []string `json:"skipped_broken_base"`
 	} `json:"scoped"`
 }

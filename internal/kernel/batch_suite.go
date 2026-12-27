@@ -368,9 +368,10 @@ func batchResult(row domain.AuditRow) (string, []batchFailureRecord) {
 
 func (c command) waveringChecks(probes []ProbeEvidence, evidence *receiptEvidence) string {
 	var wavering []string
+	allPassed := true
 	for _, probe := range probes {
-		if probe.Result != domain.VerificationPass || probe.ReusedFrom != "" ||
-			probe.BatchFailure == nil && probe.CheckID != domain.ScopedCheckID {
+		if probe.ReusedFrom != "" || probe.BatchFailure == nil && probe.CheckID != domain.ScopedCheckID ||
+			probe.BatchFailure != nil && probe.Result != domain.VerificationPass {
 			continue
 		}
 		out, _, _ := readEvidence(c.checkBody(evidence.artifacts[probe.EvidenceSHA256]))
@@ -379,7 +380,12 @@ func (c command) waveringChecks(probes []ProbeEvidence, evidence *receiptEvidenc
 			wavering = append(wavering, batchCheckLabel(probe, out))
 			continue
 		}
-		if out.ExitCode != 0 && (out.Scoped == nil || len(out.Scoped.SkippedBrokenBase) == 0) {
+		if out.Scoped != nil && len(out.Scoped.WaveringTests) > 0 {
+			allPassed = allPassed && probe.Result == domain.VerificationPass
+			wavering = append(wavering, string(probe.CheckID)+" ("+summarizeTestNames(out.Scoped.WaveringTests)+")")
+			continue
+		}
+		if probe.Result == domain.VerificationPass && out.ExitCode != 0 && (out.Scoped == nil || len(out.Scoped.SkippedBrokenBase) == 0) {
 			name := string(probe.CheckID)
 			tests, _ := failedTests(out.Stdout + "\n" + out.Stderr)
 			if names := testFailures(tests); names != "" {
@@ -392,6 +398,9 @@ func (c command) waveringChecks(probes []ProbeEvidence, evidence *receiptEvidenc
 		return ""
 	}
 	slices.Sort(wavering)
+	if !allPassed {
+		return "wavering tests passed on retry: " + strings.Join(wavering, ", ")
+	}
 	return "wavering checks passed on retry: " + strings.Join(wavering, ", ")
 }
 

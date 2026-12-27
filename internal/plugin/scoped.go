@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -13,6 +14,7 @@ import (
 type scopedEvidence struct {
 	Failed            []string         `json:"failed_packages"`
 	Rerun             *commandEvidence `json:"rerun,omitempty"`
+	WaveringTests     []string         `json:"wavering_tests,omitempty"`
 	Regressions       []string         `json:"regressions,omitempty"`
 	Unstable          []string         `json:"unstable,omitempty"`
 	SkippedBrokenBase []string         `json:"skipped_broken_base,omitempty"`
@@ -117,8 +119,13 @@ func missingGoTestPackage(pkg, output string) bool {
 	return false
 }
 
-func goTestCommand(pkgs ...string) string {
-	return "go test -count=1 " + strings.Join(pkgs, " ")
+func (req VerifyRequest) runScopedRetry(ctx context.Context, dir string, env []string, tests map[string][]string) (RunCommandResult, error) {
+	limit := scopedGoTimeout(ctx, env, time.Now())
+	spec := NarrowGoTest(req.Check.Spec, tests, false, "-timeout="+limit.String(), "-json=false")
+	if spec == "" {
+		return req.runCommand(ctx, dir, env, req.Check.Spec)
+	}
+	return runScopedGoCommand(ctx, dir, env, spec, req.OnOutput, limit)
 }
 
 // Unrunnable reports whether an exit code says that the command itself could not run.
@@ -131,27 +138,38 @@ func (v *commandVerifier) judgeScoped(ctx context.Context, req VerifyRequest, en
 		e.Reason = "the failed command names no package"
 		return e, domain.VerificationFail
 	}
-	spec := goTestCommand(e.Failed...)
-	rerun, err := req.runCommand(ctx, req.Worktree, env, spec)
+	firstTests := failingTests(first.Stdout+"\n"+first.Stderr, true)
+	retryTests := make(map[string][]string, len(e.Failed))
+	for _, pkg := range e.Failed {
+		retryTests[pkg] = firstTests[pkg]
+	}
+	rerun, err := req.runScopedRetry(ctx, req.Worktree, env, retryTests)
 	e.Rerun = capturedCommand(rerun)
 	if err != nil {
 		e.Rerun.Error = err.Error()
 	}
-	rerunTests := FailingTests(rerun.Stdout + "\n" + rerun.Stderr)
+	rerunTests := failingTests(rerun.Stdout+"\n"+rerun.Stderr, true)
 	if ctx.Err() != nil || Unrunnable(rerun.ExitCode) || err != nil && rerun.ExitCode == 0 ||
-		rerun.ExitCode != 0 && slices.ContainsFunc(e.Failed, func(pkg string) bool { _, ok := rerunTests[pkg]; return !ok }) {
+		slices.ContainsFunc(e.Failed, func(pkg string) bool { _, ok := rerunTests[pkg]; return !ok }) {
 		e.Reason = "the second run could not complete"
 		return e, domain.VerificationInconclusive
 	}
-	repeated := failedPackages(spec, rerun.Stdout, rerun.Stderr)
+	repeated := failedPackages(req.Check.Spec, rerun.Stdout, rerun.Stderr)
 	if rerun.ExitCode != 0 && len(repeated) == 0 {
 		e.Reason = "the second run failed without naming a package"
 		return e, domain.VerificationFail
 	}
-	firstTests := FailingTests(first.Stdout + "\n" + first.Stderr)
 	for _, pkg := range e.Failed {
 		a, b := firstTests[pkg], rerunTests[pkg]
-		if !slices.Contains(repeated, pkg) || len(a) > 0 && len(b) > 0 && len(MatchingTests(a, b)) == 0 {
+		failed := slices.Contains(repeated, pkg)
+		if !failed || len(b) > 0 {
+			for _, name := range a {
+				if !failed || !slices.Contains(b, name) {
+					e.WaveringTests = append(e.WaveringTests, name)
+				}
+			}
+		}
+		if !failed || len(a) > 0 && len(b) > 0 && len(MatchingTests(a, b)) == 0 {
 			e.Unstable = append(e.Unstable, pkg)
 		}
 	}
@@ -175,32 +193,43 @@ func (v *commandVerifier) judgeScoped(ctx context.Context, req VerifyRequest, en
 		return e, domain.VerificationFail
 	}
 	modulePath := strings.TrimSpace(module.Stdout)
-	firstTests = failingTests(first.Stdout+"\n"+first.Stderr, true)
-	rerunTests = failingTests(rerun.Stdout+"\n"+rerun.Stderr, true)
+	repeated = slices.DeleteFunc(repeated, func(pkg string) bool { return slices.Contains(e.Unstable, pkg) })
+	baseTargets := make(map[string][]string, len(repeated))
+	for _, pkg := range repeated {
+		if PackageExists(scratch, modulePath, pkg) {
+			names := MatchingTests(firstTests[pkg], rerunTests[pkg])
+			if len(names) == 0 {
+				names = firstTests[pkg]
+			}
+			baseTargets[pkg] = names
+		}
+	}
+	var base RunCommandResult
+	var baseErr error
+	if len(baseTargets) > 0 {
+		base, baseErr = req.runScopedRetry(ctx, scratch, env, baseTargets)
+	}
+	output := base.Stdout + "\n" + base.Stderr
+	baseTests := failingTests(output, true)
+	baseFailed := failedPackages(req.Check.Spec, output)
 	var skipped, unavailable []string
 	unverified := false
 	for _, pkg := range repeated {
-		if slices.Contains(e.Unstable, pkg) {
-			continue
-		}
 		names := MatchingTests(firstTests[pkg], rerunTests[pkg])
-		var base RunCommandResult // a package new in the delivery counts as passing
-		var baseErr error
-		if PackageExists(scratch, modulePath, pkg) {
-			base, baseErr = req.runCommand(ctx, scratch, env, goTestCommand(pkg))
-		}
-		if ctx.Err() != nil || Unrunnable(base.ExitCode) || baseErr != nil && base.ExitCode == 0 {
+		_, ran := baseTargets[pkg]
+		_, reported := baseTests[pkg]
+		if ran && (ctx.Err() != nil || Unrunnable(base.ExitCode) || baseErr != nil && base.ExitCode == 0 || !reported) {
 			unavailable = append(unavailable, pkg+" (base run could not complete)")
 			continue
 		}
-		if base.ExitCode == 0 && len(names) == 0 {
+		failed := ran && slices.Contains(baseFailed, pkg)
+		if !failed && len(names) == 0 {
 			e.Regressions = append(e.Regressions, pkg)
 			continue
 		}
 		var baseNames []string
-		if base.ExitCode != 0 {
-			output := base.Stdout + "\n" + base.Stderr
-			baseNames = failingTests(output, true)[pkg]
+		if failed {
+			baseNames = baseTests[pkg]
 			e.SkippedBrokenBase = append(e.SkippedBrokenBase, pkg)
 			var reason string
 			switch {
