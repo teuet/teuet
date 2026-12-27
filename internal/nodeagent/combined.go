@@ -50,6 +50,7 @@ func (cache combinedCache) failedCheck(ctx context.Context, ref string, check do
 // the command checks of the item, and with go test in a Go module when the item declares the
 // scoped check or has no other. A repository with neither is not tested, and the landing says so.
 func testCombined(ctx context.Context, repoRoot, tempRef, tip, commit string, checks []domain.Check) error {
+	ctx = merge.WithoutAutoMaintenance(ctx)
 	commands := slices.DeleteFunc(slices.Clone(checks), isScopedCheck)
 	if len(commands) > 0 {
 		err := testChecks(ctx, repoRoot, tempRef, tip, commands)
@@ -78,7 +79,7 @@ func testChecks(ctx context.Context, repoRoot, tempRef, tip string, checks []dom
 		if err != nil {
 			return plugin.RunCommandResult{}, fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
 		}
-		defer func() { _ = remove() }()
+		defer remove()
 		ctx, done := cache.observeCheck(ctx, check.ID)
 		defer done()
 		res, err := plugin.RunShellCommand(ctx, scratch, cache.commandEnv(check), 0, check.Spec)
@@ -150,7 +151,7 @@ func testGoPackages(ctx context.Context, repoRoot, tempRef, tip, commit string, 
 	if err != nil {
 		return fmt.Errorf("%w: %w", merge.ErrEnvironment, err)
 	}
-	defer func() { _ = remove() }()
+	defer remove()
 
 	deliveryPkgs, err := ScopedTestPackages(ctx, scratch, delivery)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
@@ -90,6 +91,15 @@ while ! test -f "$CHECK_SIGNALS/a" -a -f "$CHECK_SIGNALS/b" -a -f "$CHECK_SIGNAL
 							if !names["a"] || !names["b"] || !names["c"] {
 								t.Errorf("run progress names %v, want a, b and c", names)
 							}
+						}
+					}
+					for _, setting := range []struct{ key, want string }{
+						{"maintenance.auto", "false"},
+						{"gc.auto", "0"},
+					} {
+						out, err := merge.RunGit(ctx, req.Worktree, "config", "--get", setting.key)
+						if err != nil || strings.TrimSpace(out) != setting.want {
+							t.Errorf("Git %s in check workspace = %q, %v, want %q", setting.key, out, err, setting.want)
 						}
 					}
 					res, err := verifier.Verify(ctx, req)

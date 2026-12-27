@@ -127,8 +127,11 @@ func gitCommand(ctx context.Context, dir string, env []string, args ...string) *
 }
 
 func localGitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
-	fullArgs := append(gitDirectoryArgs(dir), args...)
-	cmd := exec.CommandContext(ctx, "git", fullArgs...)
+	fullArgs := gitDirectoryArgs(dir)
+	if ctx.Value(noAutoMaintenanceKey{}) != nil {
+		fullArgs = append(fullArgs, "-c", "maintenance.auto=false", "-c", "gc.auto=0")
+	}
+	cmd := exec.CommandContext(ctx, "git", append(fullArgs, args...)...)
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		return strings.HasPrefix(entry, "GIT_") || strings.HasPrefix(entry, "TEUET_REF_PERMIT=") ||
 			strings.HasPrefix(entry, "TEUET_HOOK_")
@@ -136,6 +139,14 @@ func localGitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd 
 	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
 	cmd.Env = append(cmd.Env, CommandEnv(ctx)...)
 	return cmd
+}
+
+type noAutoMaintenanceKey struct{}
+
+// WithoutAutoMaintenance keeps Git commands from starting maintenance that can
+// outlive the operation and write into a checkout being removed.
+func WithoutAutoMaintenance(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noAutoMaintenanceKey{}, true)
 }
 
 type tempDirKey struct{}

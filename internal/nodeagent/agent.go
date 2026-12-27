@@ -2893,6 +2893,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 		return 0
 	})
 
+	ctx = merge.WithoutAutoMaintenance(ctx)
 	var baseOID, protectedTipOID, testedCommit, targetCommit, testedTree, checkedOut, unavailable string
 	var probeMerge *domain.ProbeMerge
 	replayBasis := map[domain.ID]domain.ReplayBasis{}
@@ -3281,9 +3282,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 			}
 			proof := checkReplay(ctx, worktreePath, testedCommit, domain.ReplayBasis{Tree: testedTree, Base: targetCommit}, replayed, tip, payload.Checks)
 			if proof == nil {
-				if err := a.discardVerifierWorktree(worktreePath); err != nil {
-					return environmentFailure("discard stale verifier checkout: %v", err)
-				}
+				a.discardVerifierWorktree(worktreePath)
 				return kernel.RunReceipt{Outcome: domain.RunFailed, ErrorMessage: merge.ReasonStaleBase}
 			}
 			for i := range probes {
@@ -3300,7 +3299,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 	}
 
 	if batchSuite {
-		a.traceBatchFailures(ctx, payload, testedCommit, worktreePath, root, run, checks, probes, addEvidence)
+		a.traceBatchFailures(ctx, payload, testedCommit, worktreePath, run, checks, probes, addEvidence)
 	}
 
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: artifacts, Probes: probes, WorktreePath: worktreePath,

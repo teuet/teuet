@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"slices"
@@ -195,15 +196,15 @@ func canFastForward(ctx context.Context, repoRoot, baseOID, commitOID string) (b
 }
 
 // scratchWorktree checks oid out, detached, in a fresh linked worktree of repoRoot and
-// returns its path and a function that removes it. Removal is not cancelled with ctx: the
-// directory is ours until remove returns, including when worktree add never registered it.
-func scratchWorktree(ctx context.Context, repoRoot, oid string) (string, func() error, error) {
+// returns its path and a function that removes it. Cleanup has its own deadline
+// and reports errors locally so a completed check keeps its result.
+func scratchWorktree(ctx context.Context, repoRoot, oid string) (string, func(), error) {
 	scratch, err := os.MkdirTemp(merge.TempDir(ctx), "teuet-replay-*")
 	if err != nil {
 		return "", nil, fmt.Errorf("create scratch worktree directory: %w", err)
 	}
 	added := false
-	remove := func() error {
+	remove := func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		var cleanupErr error
@@ -219,17 +220,18 @@ func scratchWorktree(ctx context.Context, repoRoot, oid string) (string, func() 
 			cleanupErr = errors.Join(cleanupErr, e)
 		}
 		if cleanupErr != nil {
-			return fmt.Errorf("clean scratch worktree: %w", cleanupErr)
+			log.Printf("nodeagent: clean scratch worktree: %v", cleanupErr)
 		}
-		return nil
 	}
 	// `git worktree add` creates the directory itself and refuses a pre-existing one, so
 	// free the path MkdirTemp reserved and let Git recreate it.
 	if err := os.Remove(scratch); err != nil {
-		return "", nil, errors.Join(fmt.Errorf("reserve scratch worktree path: %w", err), remove())
+		remove()
+		return "", nil, fmt.Errorf("reserve scratch worktree path: %w", err)
 	}
 	if _, err := merge.RunGit(ctx, repoRoot, append(slices.Clone(scratchConfig), "worktree", "add", "--detach", scratch, oid)...); err != nil {
-		return "", nil, errors.Join(fmt.Errorf("worktree add: %w", err), remove())
+		remove()
+		return "", nil, fmt.Errorf("worktree add: %w", err)
 	}
 	added = true
 	return scratch, remove, nil
@@ -251,7 +253,7 @@ func (g *localMergeGit) candidateCommit(ctx context.Context, repoRoot string, ca
 // worktree. It drops patch equivalents, empty commits and merge commits. Each
 // retained commit keeps its author, committer identity and full message. A content
 // conflict returns merge.ErrApplyFailed. Other errors are environment failures.
-func replay(ctx context.Context, repoRoot, baseOID, commitOID string) (headOID string, err error) {
+func replay(ctx context.Context, repoRoot, baseOID, commitOID string) (string, error) {
 	// Unrelated histories have no common ancestor, which is a property of the
 	// candidate, not of the host. Exit 128 is a Git failure and stays an environment error.
 	if _, baseErr := merge.RunGit(ctx, repoRoot, "merge-base", baseOID, commitOID); baseErr != nil {
@@ -275,11 +277,7 @@ func replay(ctx context.Context, repoRoot, baseOID, commitOID string) (headOID s
 	if err != nil {
 		return "", err
 	}
-	defer func() {
-		if e := remove(); e != nil {
-			err = errors.Join(err, e)
-		}
-	}()
+	defer remove()
 
 	for i := 0; i+2 < len(lines); i += 3 {
 		oid := strings.TrimPrefix(lines[i], "commit ")
@@ -325,12 +323,12 @@ func conflictOr(ctx context.Context, scratch string, err error) error {
 
 // mergedTree returns the one tree of a three-way merge of baseOID and commitOID, made in a
 // scratch worktree without a commit. A conflict returns merge.ErrTextConflict.
-func mergedTree(ctx context.Context, repoRoot, baseOID, commitOID string) (trees []string, err error) {
+func mergedTree(ctx context.Context, repoRoot, baseOID, commitOID string) ([]string, error) {
 	scratch, remove, err := scratchWorktree(ctx, repoRoot, baseOID)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { err = errors.Join(err, remove()) }()
+	defer remove()
 	// Git asks for a committer even though nothing is committed.
 	if _, err := runScratchGit(ctx, scratch, "-c", "core.hooksPath="+os.DevNull,
 		"-c", "committer.name=teuet", "-c", "committer.email=teuet@localhost",

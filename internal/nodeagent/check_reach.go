@@ -33,10 +33,10 @@ func changedCheckInput(ctx context.Context, root, checked string, delivery, move
 		return check.Reads == ""
 	})
 	var worktree string
-	var cleanup func() error
+	var cleanup func()
 	defer func() {
 		if cleanup != nil {
-			_ = cleanup()
+			cleanup()
 		}
 	}()
 	checkout := func() bool {

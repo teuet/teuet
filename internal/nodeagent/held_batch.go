@@ -14,6 +14,7 @@ import (
 )
 
 func (a *agent) executeCheckStack(ctx context.Context, run domain.Run, input mergeBatchInput, root, mark string) kernel.RunReceipt {
+	ctx = merge.WithoutAutoMaintenance(ctx)
 	batch := input.Batch
 	if run.DossierID == nil || batch.Candidates[0].LeaseRunID != run.ID || a.verifier == nil || root == "" {
 		return environmentFailure("merge stack lacks a lease, repository or verifier")
