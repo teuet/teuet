@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/coord"
@@ -369,7 +370,7 @@ func (c command) wakeForRegressions(d domain.Dossier, regressions []postMergeReg
 		notified = notified || opened
 	}
 	if notified {
-		if err := c.noteUpstream(d, string(domain.WakePostMergeFailure)); err != nil {
+		if err := c.noteUpstream(d, d.Delivery, string(domain.WakePostMergeFailure)); err != nil {
 			return d, err
 		}
 		if err := c.reconcileDependents(d.ID); err != nil {
@@ -412,8 +413,92 @@ func upstreamChange(before, after domain.Dossier, reason string) string {
 		return "held"
 	case before.State == domain.DossierDelivered && after.State == domain.DossierRunning && reason != string(domain.WakeWorkerStopped):
 		return "rework"
+	case after.State == domain.DossierDelivered && before.Delivery != nil && after.Delivery != nil &&
+		before.Delivery.ArtifactSHA256 != after.Delivery.ArtifactSHA256:
+		return "delivery_replaced"
 	}
 	return ""
+}
+
+// upstreamCanMatter reports whether change on up can affect dep, based on recorded facts
+// (SPEC §4.2). A dependent that has not started yet needs no wake: its brief reads the present
+// state when it starts.
+func (c command) upstreamCanMatter(up domain.Dossier, prevDelivery *domain.Delivery, dep domain.Dossier, change string) (bool, error) {
+	lastBriefAt, started, err := c.dependentStarted(dep)
+	if err != nil || !started {
+		return false, err
+	}
+	switch change {
+	case "new_goal", "new_decision", "cancelled", "reopened":
+		return true, nil
+	case "rework", "delivery_replaced", string(domain.WakePostMergeFailure):
+		return c.dependentBuiltOn(up, prevDelivery, lastBriefAt)
+	default:
+		return false, nil
+	}
+}
+
+// dependentStarted reports whether dep has started or been given a brief, and the latest time
+// it received one.
+func (c command) dependentStarted(dep domain.Dossier) (time.Time, bool, error) {
+	runs, err := c.tx.Runs(c.ctx, &dep.ID)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	var last time.Time
+	started := false
+	for _, run := range runs {
+		if run.Role != domain.RunWorker || run.Kind == domain.KindShadow || (run.LeasedAt == nil && run.LeaseEpoch == 0) {
+			continue
+		}
+		started = true
+		at := run.QueuedAt
+		if run.LeasedAt != nil {
+			at = *run.LeasedAt
+		}
+		if at.After(last) {
+			last = at
+		}
+	}
+	if dep.Delivery != nil {
+		started = true
+		if dep.Delivery.DeliveredAt.After(last) {
+			last = dep.Delivery.DeliveredAt
+		}
+	}
+	if dep.State == domain.DossierRunning || dep.State == domain.DossierDelivered || dep.State == domain.DossierConfirmed || len(dep.Attempts) > 0 {
+		started = true
+		if last.IsZero() {
+			if !dep.LastEventAt.IsZero() {
+				last = dep.LastEventAt
+			} else {
+				last = c.at
+			}
+		}
+	}
+	return last, started, nil
+}
+
+// dependentBuiltOn reports whether a delivery of up had already landed (or, for a bundled item,
+// been delivered) by lastBriefAt so dep could have built on it or have its commit in its base.
+func (c command) dependentBuiltOn(up domain.Dossier, prevDelivery *domain.Delivery, lastBriefAt time.Time) (bool, error) {
+	if up.Bundled() {
+		del := prevDelivery
+		if del == nil {
+			del = up.Delivery
+		}
+		return del != nil && !del.DeliveredAt.After(lastBriefAt), nil
+	}
+	effects, err := c.tx.SideEffects(c.ctx, &up.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, se := range effects {
+		if se.Action == domain.ActionMerge && se.State == domain.SideEffectCommitted && !se.UpdatedAt.After(lastBriefAt) {
+			return true, nil
+		}
+	}
+	return up.ConfirmedAt != nil && !up.ConfirmedAt.After(lastBriefAt), nil
 }
 
 type upstreamAlertItem struct {
@@ -422,8 +507,9 @@ type upstreamAlertItem struct {
 }
 
 // noteUpstream records a change of d on every direct dependent. Reopening notifies closed
-// dependents too (once each); other changes notify active dependents only.
-func (c command) noteUpstream(d domain.Dossier, change string) error {
+// dependents too (once each); other changes notify active dependents only. Only changes that can
+// matter to a dependent wake L2 or alert its owner; the rest stay in the dependent's activity.
+func (c command) noteUpstream(d domain.Dossier, prevDelivery *domain.Delivery, change string) error {
 	var dossiers []domain.Dossier
 	var err error
 	if change == "reopened" {
@@ -469,6 +555,13 @@ func (c command) noteUpstream(d domain.Dossier, change string) error {
 			if change == "reopened" {
 				byOwner[dependent.Owner] = append(byOwner[dependent.Owner], upstreamAlertItem{dossier: dependent, details: []string{detail}})
 			}
+			continue
+		}
+		canMatter, err := c.upstreamCanMatter(d, prevDelivery, dependent, change)
+		if err != nil {
+			return err
+		}
+		if !canMatter {
 			continue
 		}
 		off, err := c.l2OffFor(dependent, switches)
@@ -528,17 +621,6 @@ func (c command) recordBudgetEscalation(dossierID domain.ID, reason string) erro
 	return c.tx.AppendEvent(c.ctx, escEv)
 }
 
-func upstreamIDFromDetail(detail string) domain.ID {
-	label := detail
-	if idx := strings.LastIndex(detail, ": "); idx >= 0 {
-		label = detail[:idx]
-	}
-	if open := strings.LastIndexByte(label, '('); open >= 0 && strings.HasSuffix(label, ")") {
-		return domain.ID(label[open+1 : len(label)-1])
-	}
-	return ""
-}
-
 func (c command) emitUpstreamAlerts(items []upstreamAlertItem) error {
 	grouped := make(map[domain.ID]map[domain.ID][]upstreamAlertItem)
 	for _, item := range items {
@@ -551,7 +633,7 @@ func (c command) emitUpstreamAlerts(items []upstreamAlertItem) error {
 			grouped[item.dossier.Owner] = byUpstream
 		}
 		for _, detail := range item.details {
-			upID := upstreamIDFromDetail(detail)
+			upID := coord.UpstreamIDFromDetail(detail)
 			byUpstream[upID] = append(byUpstream[upID], upstreamAlertItem{dossier: item.dossier, details: []string{detail}})
 		}
 	}
@@ -567,9 +649,34 @@ func (c command) emitUpstreamAlerts(items []upstreamAlertItem) error {
 }
 
 func (c command) emitUpstreamAlert(owner, upstreamID domain.ID, items []upstreamAlertItem) error {
-	items = slices.DeleteFunc(items, func(item upstreamAlertItem) bool { // each has one detail here
-		return strings.HasSuffix(item.details[0], bySupervisorOf(owner))
-	})
+	supSuffix := bySupervisorOf(owner)
+	filtered := make([]upstreamAlertItem, 0, len(items))
+	for _, item := range items {
+		var kept []string
+		for _, detail := range item.details {
+			idx := strings.LastIndex(detail, ": ")
+			if idx < 0 {
+				if !strings.HasSuffix(detail, supSuffix) {
+					kept = append(kept, detail)
+				}
+				continue
+			}
+			label := detail[:idx]
+			var changes []string
+			for _, ch := range strings.Split(detail[idx+2:], ", ") {
+				if ch != "" && !strings.HasSuffix(ch, supSuffix) {
+					changes = append(changes, ch)
+				}
+			}
+			if len(changes) > 0 {
+				kept = append(kept, label+": "+strings.Join(changes, ", "))
+			}
+		}
+		if len(kept) > 0 {
+			filtered = append(filtered, upstreamAlertItem{dossier: item.dossier, details: kept})
+		}
+	}
+	items = filtered
 	if len(items) == 0 || owner == "" {
 		return nil
 	}
@@ -637,8 +744,10 @@ func (c command) emitUpstreamAlert(owner, upstreamID domain.ID, items []upstream
 			if _, ok := changesByUpstream[label]; !ok {
 				upstreamOrder = append(upstreamOrder, label)
 			}
-			if change != "" && !slices.Contains(changesByUpstream[label], change) {
-				changesByUpstream[label] = append(changesByUpstream[label], change)
+			for _, ch := range strings.Split(change, ", ") {
+				if ch != "" && !slices.Contains(changesByUpstream[label], ch) {
+					changesByUpstream[label] = append(changesByUpstream[label], ch)
+				}
 			}
 		}
 	}
@@ -781,7 +890,7 @@ func reopenedUpstreamOpen(a domain.Alert, load func(domain.ID) (domain.Dossier, 
 		if idx < 0 || !slices.ContainsFunc(strings.Split(part[idx+2:], ", "), isReopenedChange) {
 			continue
 		}
-		upID := upstreamIDFromDetail(part)
+		upID := coord.UpstreamIDFromDetail(part)
 		if upID == "" {
 			if suffix, ok := strings.CutPrefix(a.RootCauseKey, "upstream_changed:"+string(a.Addressee)+":"); ok {
 				upID = domain.ID(suffix)

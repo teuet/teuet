@@ -808,7 +808,7 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 		}
 	}
 	if change := upstreamChange(before, after, detail.ReasonCode); change != "" {
-		return after, c.noteUpstream(after, change)
+		return after, c.noteUpstream(after, before.Delivery, change)
 	}
 	return after, nil
 }

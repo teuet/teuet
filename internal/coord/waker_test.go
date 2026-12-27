@@ -1377,3 +1377,45 @@ func TestCauseBudgets(t *testing.T) {
 	}
 	expect(domain.WakePostMergeFailure, false) // the ninth of all
 }
+
+func TestNoteTriggerCoalescesUpstreamChangesPerUpstream(t *testing.T) {
+	h := newHarness(t)
+	h.save(testDossier("dos-1", "kr-1"))
+
+	t1 := h.note("dos-1", domain.WakeUpstreamChanged, "Auth API (id-up1): new_goal", epoch)
+	t2 := h.note("dos-1", domain.WakeUpstreamChanged, "Auth API (id-up1): new_decision", epoch.Add(time.Second))
+	// Duplicate change is a no-op.
+	_ = h.note("dos-1", domain.WakeUpstreamChanged, "Auth API (id-up1): new_goal", epoch.Add(2*time.Second))
+	// Different upstream item gets its own pending trigger.
+	t3 := h.note("dos-1", domain.WakeUpstreamChanged, "Billing (id-up2): cancelled", epoch.Add(3*time.Second))
+
+	if t1.Trigger == nil || t2.Trigger == nil || t3.Trigger == nil {
+		t.Fatalf("unexpected nil trigger: %+v %+v %+v", t1, t2, t3)
+	}
+	if t1.Trigger.ID != t2.Trigger.ID {
+		t.Fatalf("expected same trigger ID for same upstream, got %s vs %s", t1.Trigger.ID, t2.Trigger.ID)
+	}
+
+	var pending []domain.WakeTrigger
+	err := h.db.transact(h.ctx(), func(tx *ledgerTx) error {
+		var err error
+		pending, err = tx.WakeTriggers(h.ctx(), "", true)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 2 {
+		t.Fatalf("pending triggers = %d, want 2: %+v", len(pending), pending)
+	}
+	for _, tr := range pending {
+		if tr.ID == t1.Trigger.ID {
+			if tr.Detail != "Auth API (id-up1): new_goal, new_decision" {
+				t.Fatalf("coalesced detail = %q, want %q", tr.Detail, "Auth API (id-up1): new_goal, new_decision")
+			}
+			if !tr.CreatedAt.Equal(epoch) {
+				t.Fatalf("coalesced created_at = %v, want %v", tr.CreatedAt, epoch)
+			}
+		}
+	}
+}

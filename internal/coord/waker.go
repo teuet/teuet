@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/cas"
@@ -73,6 +74,14 @@ func (w waker) NoteTrigger(ctx context.Context, tx store.Tx, req TriggerRequest)
 		return NoteResult{ShardKey: key, EscalatedToL3: true, Reason: ReasonWakeBudget}, nil
 	}
 
+	if req.Cause == domain.WakeUpstreamChanged {
+		if merged, ok, err := w.coalesceUpstreamTrigger(ctx, tx, dossier, req.Detail, now); err != nil {
+			return NoteResult{}, err
+		} else if ok {
+			return NoteResult{ShardKey: merged.ShardKey, Trigger: &merged}, nil
+		}
+	}
+
 	trigger := domain.WakeTrigger{
 		ID: w.ids.NewID(), ShardKey: key, DossierID: dossier.ID, IntentRev: dossier.Intent.Rev,
 		Cause: req.Cause, Detail: req.Detail, CreatedAt: now,
@@ -84,6 +93,88 @@ func (w waker) NoteTrigger(ctx context.Context, tx store.Tx, req TriggerRequest)
 		return NoteResult{}, err
 	}
 	return NoteResult{ShardKey: key, Trigger: &trigger}, nil
+}
+
+// UpstreamIDFromDetail extracts the upstream item ID from an upstream_changed detail
+// formatted as "<title> (<id>): <changes>".
+func UpstreamIDFromDetail(detail string) domain.ID {
+	label := detail
+	if idx := strings.LastIndex(detail, ": "); idx >= 0 {
+		label = detail[:idx]
+	}
+	if open := strings.LastIndexByte(label, '('); open >= 0 && strings.HasSuffix(label, ")") {
+		return domain.ID(label[open+1 : len(label)-1])
+	}
+	return ""
+}
+
+// coalesceUpstreamTrigger merges another upstream_changed notice for the same upstream item into
+// the existing pending trigger so several changes between two wakes make one trigger (SPEC §4.2).
+func (w waker) coalesceUpstreamTrigger(ctx context.Context, tx store.Tx, dossier domain.Dossier, detail string, now time.Time) (domain.WakeTrigger, bool, error) {
+	upID := UpstreamIDFromDetail(detail)
+	if upID == "" {
+		return domain.WakeTrigger{}, false, nil
+	}
+	allPending, err := tx.WakeTriggers(ctx, "", true)
+	if err != nil {
+		return domain.WakeTrigger{}, false, err
+	}
+	var pending []domain.WakeTrigger
+	match := -1
+	for _, tr := range allPending {
+		if tr.DossierID != dossier.ID {
+			continue
+		}
+		if tr.Cause == domain.WakeUpstreamChanged && tr.IntentRev == dossier.Intent.Rev && UpstreamIDFromDetail(tr.Detail) == upID {
+			match = len(pending)
+		}
+		pending = append(pending, tr)
+	}
+	if match < 0 {
+		return domain.WakeTrigger{}, false, nil
+	}
+	merged := mergeUpstreamDetail(pending[match].Detail, detail)
+	if merged == pending[match].Detail {
+		return pending[match], true, nil
+	}
+	pending[match].Detail = merged
+	event := w.event(now, domain.EventL2WakeRequested, domain.EntityDossier, dossier.ID)
+	event.DossierID = &dossier.ID
+	event.Detail.ReasonCode = string(domain.WakeUpstreamChanged)
+	if err := tx.ResolvePendingWakeTriggers(ctx, dossier.ID, event); err != nil {
+		return domain.WakeTrigger{}, false, err
+	}
+	for _, tr := range pending {
+		inserted := w.event(now, domain.EventL2WakeRequested, domain.EntityWakeTrigger, tr.ID)
+		inserted.DossierID = &dossier.ID
+		inserted.Detail.ReasonCode = string(tr.Cause)
+		if err := tx.InsertWakeTrigger(ctx, tr, inserted); err != nil {
+			return domain.WakeTrigger{}, false, err
+		}
+	}
+	return pending[match], true, nil
+}
+
+func mergeUpstreamDetail(existing, added string) string {
+	split := func(s string) (string, []string) {
+		idx := strings.LastIndex(s, ": ")
+		if idx < 0 {
+			return s, nil
+		}
+		return s[:idx], strings.Split(s[idx+2:], ", ")
+	}
+	_, prev := split(existing)
+	label, next := split(added)
+	var changes []string
+	for _, ch := range append(prev, next...) {
+		if ch != "" && !slices.Contains(changes, ch) {
+			changes = append(changes, ch)
+		}
+	}
+	if len(changes) == 0 {
+		return added
+	}
+	return label + ": " + strings.Join(changes, ", ")
 }
 
 // wakeBudgetSpent reports whether the item has had all wakes of one of causes, or of any cause,

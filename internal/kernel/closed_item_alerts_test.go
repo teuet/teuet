@@ -18,6 +18,9 @@ func TestUpstreamChangedAlertNarrowsAndResolvesOnClose(t *testing.T) {
 	d2 := unwrap(f.svc.CreateDossier(ctx, owner, domain.DossierDraft{
 		KRID: f.kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Second dependent"}, DependsOn: []domain.ID{up.ID},
 	}))(t)
+	// Start both dependents so upstream goal changes matter to them.
+	f.start(d1, domain.RunWorker)
+	f.start(d2, domain.RunWorker)
 
 	// Revise upstream goal; with no coordinator pool L0 raises one upstream_changed alert naming both.
 	f.steer(up, domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Revised upstream"}})

@@ -696,7 +696,7 @@ func (c command) setKeyResult(kr domain.KeyResult, kind domain.EventKind, change
 		}
 		for _, d := range dossiers {
 			if d.KRID == kr.ID && d.DueOn == "" {
-				if err := c.noteUpstream(d, "new_date"); err != nil {
+				if err := c.noteUpstream(d, nil, "new_date"); err != nil {
 					return err
 				}
 			}

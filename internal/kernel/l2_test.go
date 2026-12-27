@@ -539,58 +539,44 @@ func TestUpstreamChangedWakesL2AndSupervisor(t *testing.T) {
 		}))(t)
 	}
 	repoID := f.addRepo()
-	d1 := unwrap(f.svc.CreateDossier(f.ctx, alice, domain.DossierDraft{
-		KRID: f.d.KRID, Owner: alice.ID, RepoTargets: []domain.RepoTarget{{RepoID: repoID}},
-		Intent: domain.IntentDraft{Title: "Login Flow", Goal: "Login Flow"}, DependsOn: []domain.ID{f.d.ID},
-	}))(t)
-	unwrap(f.svc.SetDependencies(f.ctx, alice, d1.ID, d1.Rev, domain.Order{After: []domain.ID{f.d.ID}, AtMerge: true}))(t)
-	d2 := dep(alice, "Session Cache", f.d.ID)
+	startDep := func(who domain.Principal, title string, on ...domain.ID) (domain.Dossier, domain.Run) {
+		d := unwrap(f.svc.CreateDossier(f.ctx, who, domain.DossierDraft{
+			KRID: f.d.KRID, Owner: who.ID, RepoTargets: []domain.RepoTarget{{RepoID: repoID}},
+			Intent: domain.IntentDraft{Title: title, Goal: title}, DependsOn: on,
+		}))(t)
+		unwrap(f.svc.SetDependencies(f.ctx, who, d.ID, d.Rev, domain.Order{After: on, AtMerge: true}))(t)
+		return d, f.lease()
+	}
+	uWorker := f.lease()
+	equal(t, "uWorker dossier", *uWorker.DossierID, f.d.ID)
+	d1, d1Worker := startDep(alice, "Login Flow", f.d.ID)
+	equal(t, "d1Worker dossier", *d1Worker.DossierID, d1.ID)
+	d2, _ := startDep(alice, "Session Cache", f.d.ID)
 	d3 := dep(bob, "Billing", f.d.ID)
+	f.write(t, func(c command) error {
+		cur, err := c.tx.Dossier(c.ctx, d3.ID)
+		if err != nil {
+			return err
+		}
+		_, err = c.setState(cur, domain.DossierRunning, "started")
+		return err
+	})
+	unstarted := dep(alice, "Waiting Dep", f.d.ID)
 	closed := dep(alice, "Old Auth", f.d.ID)
 	indirect := dep(alice, "Profile", d1.ID)
 	closedRev := closed.Rev
 	unwrap(f.svc.ApplySteer(f.ctx, alice, steer.Request{DossierID: closed.ID, BaseRev: &closedRev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel}))(t)
 
-	// Lease workers on f.d and d1 so d1 has an active running worker.
-	uWorker := f.lease()
-	equal(t, "uWorker dossier", *uWorker.DossierID, f.d.ID)
-	d1Worker := f.lease()
-	equal(t, "d1Worker dossier", *d1Worker.DossierID, d1.ID)
-
-	// Trigger several changes on Auth API (f.d): rework, new_goal, new_date, held.
-	f.write(t, func(c command) error {
-		cur, err := c.tx.Dossier(c.ctx, f.d.ID)
-		if err != nil {
-			return err
-		}
-		sha := domain.Hash(strings.Repeat("a", 64))
-		art := domain.Artifact{
-			SHA256: sha, Type: domain.ArtifactBundle, SchemaVer: 1, CASRef: "k", Size: 1, RetentionClass: "evidence", SecretScan: "clean",
-		}
-		if err := c.tx.InsertArtifact(c.ctx, art, c.event(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(sha), nil)); err != nil {
-			return err
-		}
-		delivered := cur
-		delivered.State = domain.DossierDelivered
-		delivered.Delivery = &domain.Delivery{
-			IntentRev: cur.Intent.Rev, ArtifactSHA256: sha, DeliveredAt: c.at,
-		}
-		if _, err := c.save(cur, delivered, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "delivered"}); err != nil {
-			return err
-		}
-		cur, err = c.tx.Dossier(c.ctx, f.d.ID)
-		if err != nil {
-			return err
-		}
-		rework := cur
-		rework.State = domain.DossierRunning
-		_, err = c.save(cur, rework, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "rework"})
-		return err
-	})
+	// Trigger several changes on Auth API (f.d): new_goal, new_decision (qualify), plus new_date, held (activity only).
 	rev := f.item().Rev
 	unwrap(f.svc.ApplySteer(f.ctx, alice, steer.Request{
 		DossierID: f.d.ID, BaseRev: &rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
 		Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Title: "Auth API", Goal: "New auth goal"}},
+	}))(t)
+	decNote := "Use signed cookies"
+	unwrap(f.svc.ApplySteer(f.ctx, alice, steer.Request{
+		DossierID: f.d.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo,
+		Payload: domain.SteerPayload{Note: &decNote, Decision: true},
 	}))(t)
 	unwrap(f.svc.RetitleDossier(f.ctx, alice, f.d.ID, "", domain.GoalFields{DueOn: ptr("2030-05-01"), Reason: "new date"}))(t)
 	f.steer(alice, domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Text: "paused upstream"}})
@@ -599,17 +585,18 @@ func TestUpstreamChangedWakesL2AndSupervisor(t *testing.T) {
 	equal(t, "d1 waiting", unwrap(f.svc.Dossier(f.ctx, d1.ID))(t).WaitingOn, domain.WaitNone)
 	equal(t, "d1 worker alive", f.run(d1Worker.ID).EndedAt == nil, true)
 
-	// Closed and indirect dependents receive no triggers.
+	// Unstarted, closed, and indirect dependents receive no triggers; each started dependent gets one coalesced trigger.
 	f.write(t, func(c command) error {
 		triggers, err := c.tx.WakeTriggers(c.ctx, "", false)
 		if err != nil {
 			return err
 		}
 		for _, tr := range triggers {
-			if tr.DossierID == closed.ID || tr.DossierID == indirect.ID {
+			if tr.DossierID == unstarted.ID || tr.DossierID == closed.ID || tr.DossierID == indirect.ID {
 				t.Fatalf("unexpected trigger on %s: %+v", tr.DossierID, tr)
 			}
 		}
+		equal(t, "one coalesced trigger per started dependent", len(triggers), 3)
 		return nil
 	})
 
@@ -623,7 +610,7 @@ func TestUpstreamChangedWakesL2AndSupervisor(t *testing.T) {
 	equal(t, "leased", pull.Leased, true)
 	coordRun := *pull.Run
 	equal(t, "role", coordRun.Role, domain.RunCoordinator)
-	for _, want := range []string{"new_date (2030-05-01)"} {
+	for _, want := range []string{"new_goal", "new_decision"} {
 		if !strings.Contains(pull.Brief, want) {
 			t.Fatalf("coordinator brief %q missing %q", pull.Brief, want)
 		}
@@ -648,14 +635,19 @@ func TestUpstreamChangedWakesL2AndSupervisor(t *testing.T) {
 
 	unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{RunID: coordRun.ID, LeaseEpoch: coordRun.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
 
-	// First cursor wake for alice contains both affected titles and all coalesced changes.
+	// First cursor wake for alice contains both affected titles and qualifying changes (not held/new_date).
 	wake := f.waitInboxCheck(alice.ID, aliceCursor)
 	equal(t, "alice wake count", wake.Count, 1)
 	equal(t, "alice alerts", len(wake.Alerts), 1)
 	msg := wake.Alerts[0].Message
-	for _, want := range []string{"Auth API", "rework", "new_goal", "new_date (2030-05-01)", "held", "Login Flow", "Session Cache"} {
+	for _, want := range []string{"Auth API", "new_goal", "new_decision", "Login Flow", "Session Cache"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("alice alert %q missing %q", msg, want)
+		}
+	}
+	for _, unwanted := range []string{"held", "new_date"} {
+		if strings.Contains(msg, unwanted) {
+			t.Fatalf("alice alert %q should not include %q", msg, unwanted)
 		}
 	}
 	// No second wake for alice (no wall-clock timeout).
@@ -674,10 +666,19 @@ func TestOwnUpstreamChangeStaysWithItsSupervisor(t *testing.T) {
 			f := newL2Fixture(t)
 			var dependents []domain.Dossier
 			for _, who := range []domain.Principal{owner, bob} {
-				dependents = append(dependents, unwrap(f.svc.CreateDossier(f.ctx, who, domain.DossierDraft{
+				d := unwrap(f.svc.CreateDossier(f.ctx, who, domain.DossierDraft{
 					KRID: f.d.KRID, Owner: who.ID, DependsOn: []domain.ID{f.d.ID},
 					Intent: domain.IntentDraft{Title: "Item of " + string(who.ID), Goal: "Dependent goal"},
-				}))(t))
+				}))(t)
+				f.write(t, func(c command) error {
+					cur, err := c.tx.Dossier(c.ctx, d.ID)
+					if err != nil {
+						return err
+					}
+					_, err = c.setState(cur, domain.DossierRunning, "started")
+					return err
+				})
+				dependents = append(dependents, unwrap(f.svc.Dossier(f.ctx, d.ID))(t))
 			}
 			if !l2 {
 				check(t, f.svc.SwitchL2(f.ctx, owner, f.objective(), false, domain.Setting{Reason: "manual"}))
@@ -753,50 +754,78 @@ func TestUpstreamChangedL2OffAndSwitchOff(t *testing.T) {
 	t.Run("l2 off before change", func(t *testing.T) {
 		f := newL2Fixture(t)
 		unwrap(f.svc.RetitleDossier(f.ctx, owner, f.d.ID, "Upstream KR Item"))(t)
+		repoID := f.addRepo()
 		dep := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
-			KRID: f.d.KRID, Owner: owner.ID,
+			KRID: f.d.KRID, Owner: owner.ID, RepoTargets: []domain.RepoTarget{{RepoID: repoID}},
 			Intent:    domain.IntentDraft{Title: "Dependent KR Item", Goal: "Dependent goal"},
 			DependsOn: []domain.ID{f.d.ID},
 		}))(t)
+		unwrap(f.svc.SetDependencies(f.ctx, owner, dep.ID, dep.Rev, domain.Order{After: []domain.ID{f.d.ID}, AtMerge: true}))(t)
+		_ = f.lease() // uWorker
+		_ = f.lease() // depWorker
 		check(t, f.svc.SwitchL2(f.ctx, owner, dep.ID, false, domain.Setting{Reason: "off"}))
 		cursor := f.outboxCursor()
 
-		// Inherited KR date change triggers new_date on f.d -> alerts owner on dep without stopping dep.
-		check(t, f.svc.EditKeyResult(f.ctx, owner, f.d.KRID, "", domain.GoalFields{DueOn: ptr("2030-06-01"), Reason: "new kr date"}))
+		// Upstream goal change with L2 off alerts owner on started dep without stopping dep.
+		rev := f.item().Rev
+		unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
+			DossierID: f.d.ID, BaseRev: &rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+			Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Title: "Upstream KR Item", Goal: "Revised upstream goal"}},
+		}))(t)
 		wake := f.waitInboxCheck(owner.ID, cursor)
 		equal(t, "alert emitted", len(wake.Alerts), 1)
-		if !strings.Contains(wake.Alerts[0].Message, "new_date (2030-06-01)") || !strings.Contains(wake.Alerts[0].Message, "Dependent KR Item") {
+		if !strings.Contains(wake.Alerts[0].Message, "new_goal") || !strings.Contains(wake.Alerts[0].Message, "Dependent KR Item") {
 			t.Fatalf("unexpected alert message: %q", wake.Alerts[0].Message)
 		}
-		equal(t, "dependent not stopped", unwrap(f.svc.Dossier(f.ctx, dep.ID))(t).WaitingOn, domain.WaitDeps)
+		equal(t, "dependent not stopped", unwrap(f.svc.Dossier(f.ctx, dep.ID))(t).WaitingOn, domain.WaitNone)
 	})
 
 	t.Run("two upstream edits before inbox read with l2 off", func(t *testing.T) {
 		f := newL2Fixture(t)
-		unwrap(f.svc.RetitleDossier(f.ctx, owner, f.d.ID, "Upstream Item"))(t)
+		bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+		up := unwrap(f.svc.CreateDossier(f.ctx, bob, domain.DossierDraft{
+			KRID: f.d.KRID, Owner: bob.ID,
+			Intent: domain.IntentDraft{Title: "Upstream Item", Goal: "Upstream goal"},
+		}))(t)
 		dep := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
 			KRID: f.d.KRID, Owner: owner.ID,
 			Intent:    domain.IntentDraft{Title: "Dependent Item", Goal: "Dependent goal"},
-			DependsOn: []domain.ID{f.d.ID},
+			DependsOn: []domain.ID{up.ID},
 		}))(t)
+		f.write(t, func(c command) error {
+			cur, _ := c.tx.Dossier(c.ctx, dep.ID)
+			_, err := c.setState(cur, domain.DossierRunning, "started")
+			return err
+		})
 		check(t, f.svc.SwitchL2(f.ctx, owner, dep.ID, false, domain.Setting{Reason: "off"}))
 		cursor := f.outboxCursor()
 
-		unwrap(f.svc.RetitleDossier(f.ctx, owner, f.d.ID, "", domain.GoalFields{DueOn: ptr("2030-06-01"), Reason: "first date"}))(t)
-		unwrap(f.svc.RetitleDossier(f.ctx, owner, f.d.ID, "", domain.GoalFields{DueOn: ptr("2030-07-01"), Reason: "second date"}))(t)
-		unwrap(f.svc.RetitleDossier(f.ctx, owner, f.d.ID, "", domain.GoalFields{DueOn: ptr(""), Reason: "clear date"}))(t)
+		rev := unwrap(f.svc.Dossier(f.ctx, up.ID))(t).Rev
+		unwrap(f.svc.ApplySteer(f.ctx, bob, steer.Request{
+			DossierID: up.ID, BaseRev: &rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+			Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Title: "Upstream Item", Goal: "First goal"}},
+		}))(t)
+		dec := "Decision one"
+		unwrap(f.svc.ApplySteer(f.ctx, bob, steer.Request{
+			DossierID: up.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo,
+			Payload: domain.SteerPayload{Note: &dec, Decision: true},
+		}))(t)
 
 		wake := f.waitInboxCheck(owner.ID, cursor)
 		equal(t, "single wake", wake.Count, 1)
 		equal(t, "single open alert", len(wake.Alerts), 1)
 		msg := wake.Alerts[0].Message
-		for _, want := range []string{"new_date (2030-06-01)", "new_date (2030-07-01)", "new_date (cleared)", "Dependent Item"} {
+		for _, want := range []string{"new_goal", "new_decision", "Dependent Item"} {
 			if !strings.Contains(msg, want) {
 				t.Fatalf("alert %q missing %q", msg, want)
 			}
 		}
 		equal(t, "no second wake", f.waitInboxCheck(owner.ID, wake.Cursor).Count, 0)
-		unwrap(f.svc.RetitleDossier(f.ctx, owner, f.d.ID, "", domain.GoalFields{DueOn: ptr("2030-06-01"), Reason: "restore first date"}))(t)
+		rev = unwrap(f.svc.Dossier(f.ctx, up.ID))(t).Rev
+		unwrap(f.svc.ApplySteer(f.ctx, bob, steer.Request{
+			DossierID: up.ID, BaseRev: &rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+			Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Title: "Upstream Item", Goal: "Second goal"}},
+		}))(t)
 		later := f.waitInboxCheck(owner.ID, wake.Cursor)
 		equal(t, "later independent edit wakes", later.Count, 1)
 		equal(t, "same upstream alert", later.Alerts[0].ID, wake.Alerts[0].ID)
@@ -806,21 +835,38 @@ func TestUpstreamChangedL2OffAndSwitchOff(t *testing.T) {
 	for _, pollBetween := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cross-KR affected items/poll between receipts=%t", pollBetween), func(t *testing.T) {
 			f := newL2Fixture(t)
-			unwrap(f.svc.RetitleDossier(f.ctx, owner, f.d.ID, "Upstream Item"))(t)
+			bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+			up := unwrap(f.svc.CreateDossier(f.ctx, bob, domain.DossierDraft{
+				KRID: f.d.KRID, Owner: bob.ID,
+				Intent: domain.IntentDraft{Title: "Upstream Item", Goal: "Upstream goal"},
+			}))(t)
 			kr2 := unwrap(f.svc.CreateKeyResult(f.ctx, owner, f.objective(), "Second KR", domain.GoalFields{}))(t)
 			dep1 := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
 				KRID: f.d.KRID, Owner: owner.ID,
 				Intent:    domain.IntentDraft{Title: "KR1 Dependent", Goal: "Goal 1"},
-				DependsOn: []domain.ID{f.d.ID},
+				DependsOn: []domain.ID{up.ID},
 			}))(t)
 			dep2 := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
 				KRID: kr2.ID, Owner: owner.ID,
 				Intent:    domain.IntentDraft{Title: "KR2 Dependent", Goal: "Goal 2"},
-				DependsOn: []domain.ID{f.d.ID},
+				DependsOn: []domain.ID{up.ID},
 			}))(t)
+			f.write(t, func(c command) error {
+				for _, id := range []domain.ID{dep1.ID, dep2.ID} {
+					cur, _ := c.tx.Dossier(c.ctx, id)
+					if _, err := c.setState(cur, domain.DossierRunning, "started"); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
 
 			cursor := f.outboxCursor()
-			unwrap(f.svc.RetitleDossier(f.ctx, owner, f.d.ID, "", domain.GoalFields{DueOn: ptr("2030-08-01"), Reason: "date change"}))(t)
+			rev := unwrap(f.svc.Dossier(f.ctx, up.ID))(t).Rev
+			unwrap(f.svc.ApplySteer(f.ctx, bob, steer.Request{
+				DossierID: up.ID, BaseRev: &rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+				Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Title: "Upstream Item", Goal: "Updated goal"}},
+			}))(t)
 
 			clock := f.svc.(*service).clock.(*manualClock)
 			clock.at = clock.at.Add(coord.CoalesceWindow)
@@ -834,9 +880,6 @@ func TestUpstreamChangedL2OffAndSwitchOff(t *testing.T) {
 					break
 				}
 				if pull.Run.Role == domain.RunCoordinator {
-					if !strings.Contains(pull.Reference.Text, "Due: 2030-08-01") {
-						t.Fatalf("coordinator reference %q missing Due: 2030-08-01", pull.Reference.Text)
-					}
 					coords = append(coords, *pull.Run)
 				}
 			}
@@ -848,7 +891,7 @@ func TestUpstreamChangedL2OffAndSwitchOff(t *testing.T) {
 				}
 				res := unwrap(f.svc.ApplyCoordinatorDecision(f.ctx, f.nodeActor, ApplyCoordinatorDecisionRequest{
 					RunID: cRun.ID, LeaseEpoch: cRun.LeaseEpoch,
-					Decision: domain.CoordinatorDecision{DossierID: target.ID, BaseRev: target.Rev, Decision: domain.CoordEscalateIntent, Brief: "affected"},
+					Decision: domain.CoordinatorDecision{DossierID: target.ID, BaseRev: unwrap(f.svc.Dossier(f.ctx, target.ID))(t).Rev, Decision: domain.CoordEscalateIntent, Brief: "affected"},
 				}))(t)
 				equal(t, "refused", res.Refused, "")
 				unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{RunID: cRun.ID, LeaseEpoch: cRun.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
@@ -878,7 +921,7 @@ func TestUpstreamChangedL2OffAndSwitchOff(t *testing.T) {
 				return err
 			})
 			equal(t, "one coalesced open alert", len(openUpstream), 1)
-			for _, want := range []string{"new_date (2030-08-01)", "KR1 Dependent", "KR2 Dependent"} {
+			for _, want := range []string{"new_goal", "KR1 Dependent", "KR2 Dependent"} {
 				if !strings.Contains(openUpstream[0].Message, want) {
 					t.Fatalf("coalesced alert %q missing %q", openUpstream[0].Message, want)
 				}
@@ -890,11 +933,15 @@ func TestUpstreamChangedL2OffAndSwitchOff(t *testing.T) {
 	t.Run("switch l2 off after sweep enqueued coordinator", func(t *testing.T) {
 		f := newL2Fixture(t)
 		unwrap(f.svc.RetitleDossier(f.ctx, owner, f.d.ID, "Upstream Item"))(t)
+		repoID := f.addRepo()
 		dep := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
-			KRID: f.d.KRID, Owner: owner.ID,
+			KRID: f.d.KRID, Owner: owner.ID, RepoTargets: []domain.RepoTarget{{RepoID: repoID}},
 			Intent:    domain.IntentDraft{Title: "Queued Dependent", Goal: "Dependent goal"},
 			DependsOn: []domain.ID{f.d.ID},
 		}))(t)
+		unwrap(f.svc.SetDependencies(f.ctx, owner, dep.ID, dep.Rev, domain.Order{After: []domain.ID{f.d.ID}, AtMerge: true}))(t)
+		_ = f.lease() // uWorker
+		_ = f.lease() // depWorker
 
 		f.steer(owner, domain.SteerCancel, domain.SteerPayload{})
 		clock := f.svc.(*service).clock.(*manualClock)
