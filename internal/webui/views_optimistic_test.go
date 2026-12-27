@@ -59,17 +59,23 @@ func (p *detailPage) actNow(handle, id, name, opts string) {
 	p.Eval(p.t, fmt.Sprintf(`window.__result = null; void window.__act(window.__ctx, { dossier_id: %q, handle: %q }, %q, %s).then((v) => (window.__result = v))`, id, handle, name, opts))
 }
 
-func (p *detailPage) waitPosts(f *detailFixture, n int) []detailPost {
-	p.t.Helper()
+// waitUntil polls cond until it returns true or cdp.WaitTimeout elapses.
+func waitUntil(t *testing.T, desc string, cond func() bool) {
+	t.Helper()
 	deadline := time.Now().Add(cdp.WaitTimeout)
 	for time.Now().Before(deadline) {
-		if got := f.postsNow(); len(got) >= n {
-			return got
+		if cond() {
+			return
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	p.t.Fatalf("%d write(s), want %d", len(f.postsNow()), n)
-	return nil
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func (p *detailPage) waitPosts(f *detailFixture, n int) []detailPost {
+	p.t.Helper()
+	waitUntil(p.t, fmt.Sprintf("%d write(s)", n), func() bool { return len(f.postsNow()) >= n })
+	return f.postsNow()
 }
 
 // endUndoWindow checks that the first action writes nothing until its 5s are over, and returns the write that follows.
@@ -148,7 +154,7 @@ func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
 			t.Errorf("verdict = %+v", posts[0])
 		}
 		p.Wait(t, `window.__result === "sent"`)
-		time.Sleep(1500 * time.Millisecond)
+		p.advance(5000, 1)
 		if n := len(f.postsNow()); n != 1 {
 			t.Fatalf("%d writes, want exactly one", n)
 		}
@@ -174,15 +180,16 @@ func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
 		f.set(func() { f.holdWrite = hold })
 		p := openDetailPage(t, f, "#/work", 800)
 		prefetch(p)
+		p.Eval(t, holdClock)
 		p.actNow("O4.KR2.W8", "d-w8", "approve", `{}`)
-		p.waitPosts(f, 1)
+		p.endUndoWindow(f)
 		p.eq("optimistic", rowPhrase, "Approving…")
 		close(hold)
 		p.Wait(t, `document.querySelector('#toast-stack [data-toast="danger"]')`)
 		p.eq("rolled back with the toast", rowPhrase+` + "|" + document.querySelector('.item-row[data-key="O4.KR2.W8"]').hasAttribute("data-pending")`, phraseW8+"|false")
 		p.eq("the server's reason, Retry and Open", `(() => { const t = document.querySelector('[data-toast="danger"]'); return [t.textContent.includes("the delivery changed under you"), !!t.querySelector("[data-retry]"), !!t.querySelector("[data-open]")].join(); })()`, "true,true,true")
 		p.eq("result", `window.__result`, "refused")
-		time.Sleep(10200 * time.Millisecond)
+		p.advance(10200, 1)
 		p.eq("toast still there after 10s", `String(!!document.querySelector('[data-toast="danger"]'))`, "true")
 		f.set(func() { f.mode = "ok" })
 		p.Click(t, `[data-retry]`)
@@ -197,8 +204,11 @@ func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
 		f.mode = "hang"
 		p := openDetailPage(t, f, "#/work", 800)
 		prefetch(p)
+		p.Eval(t, holdClock)
 		p.Eval(t, `window.__wire.TIMING.hard = 1200`)
 		p.actNow("O4.KR2.W8", "d-w8", "approve", `{}`)
+		p.endUndoWindow(f)
+		p.advance(1200, 1)
 		p.Wait(t, `window.__result === "unknown"`)
 		p.eq("still pending, nothing rolled back", rowPhrase+` + "|" + document.querySelector('.item-row[data-key="O4.KR2.W8"]').hasAttribute("data-pending")`, "Approving…|true")
 		p.eq("tray lists the item", `String(!document.getElementById("action-tray").hidden && /O4\.KR2\.W8/.test(document.getElementById("action-tray").textContent))`, "true")
@@ -237,13 +247,14 @@ func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
 			t.Fatalf("wrote %d before the reason", n)
 		}
 		p.SetInput(t, `[data-reason-input]`, "does not meet the acceptance")
+		p.Eval(t, holdClock)
 		p.Click(t, `[data-reason-send]`)
 		p.Wait(t, `document.querySelector("#toast-stack [data-undo]")`)
 		p.eq("optimistic reject", rowPhrase+` + "|" + document.querySelector(".ip-phrase").textContent`, "Rejecting…|Rejecting…")
 		p.Eval(t, `document.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }))`) // z undoes the newest
 		p.Wait(t, `window.__result === "undone"`)
 		p.eq("phrase back", rowPhrase, phraseW8)
-		time.Sleep(300 * time.Millisecond)
+		p.advance(5500, 0)
 		if n := len(f.postsNow()); n != 0 {
 			t.Errorf("an undone reject wrote %d", n)
 		}

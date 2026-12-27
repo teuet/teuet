@@ -165,19 +165,20 @@ func TestItemDetailStepsWithinKeyResultWithoutClosing(t *testing.T) {
 	p.Navigate(t, p.url+"/h.html#/work")
 	p.Wait(t, `window.__detail`)
 	p.open("O2.KR1.W2", "")
-	touch := func(kind string, x float64) {
+	touch := func(kind string, x, ts float64) {
 		pts := []map[string]any{{"x": x, "y": 22}}
 		if kind == "touchEnd" {
 			pts = []map[string]any{}
 		}
-		p.Call(t, "Input.dispatchTouchEvent", map[string]any{"type": kind, "touchPoints": pts}, nil)
+		p.Call(t, "Input.dispatchTouchEvent", map[string]any{"type": kind, "touchPoints": pts, "timestamp": ts}, nil)
 	}
-	touch("touchStart", 300)
+	ts := float64(time.Now().UnixNano()) / 1e9
+	touch("touchStart", 300, ts)
 	for i := 1; i <= 8; i++ {
-		touch("touchMove", 300-120*float64(i)/8)
-		time.Sleep(20 * time.Millisecond)
+		ts += 0.020
+		touch("touchMove", 300-120*float64(i)/8, ts)
 	}
-	touch("touchEnd", 0)
+	touch("touchEnd", 0, ts)
 	p.Wait(t, `document.querySelector("[data-item-title]").textContent.includes("Third item")`)
 }
 

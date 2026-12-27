@@ -40,9 +40,6 @@ func insightsServer(t *testing.T, eff func(days int) domain.EfficiencyView) *htt
 		from, _ := time.Parse(time.RFC3339, r.URL.Query().Get("from"))
 		to, _ := time.Parse(time.RFC3339, r.URL.Query().Get("to"))
 		days := int((to.Sub(from) + time.Hour) / (24 * time.Hour))
-		if days == 7 {
-			time.Sleep(700 * time.Millisecond)
-		}
 		writeTestJSON(w, http.StatusOK, eff(days))
 	})
 	srv := httptest.NewServer(mux)
@@ -144,9 +141,11 @@ func TestInsightsEvidenceNeverInlineAndPhoneReadable(t *testing.T) {
 func TestInsightsWindowSwitchKeepsNumbersAndTicks(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
+	hold7d := make(chan struct{})
 	srv := insightsServer(t, func(days int) domain.EfficiencyView {
 		eff := liveShapedEfficiency(newGovMockState().efficiency)
 		if days == 7 {
+			<-hold7d
 			eff.Primary[1].Reading.Value = ptrFloat(9.5)
 		}
 		return eff
@@ -186,6 +185,7 @@ func TestInsightsWindowSwitchKeepsNumbersAndTicks(t *testing.T) {
 		t.Errorf("old number replaced before the new window arrived: %s", got)
 	}
 	browser.Wait(t, `getComputedStyle(document.querySelector('.insights-body')).opacity === '0.6'`)
+	close(hold7d)
 
 	browser.Wait(t, `document.querySelector('`+cost+`').textContent === '$9.50' && !document.querySelector('.insights-body').hasAttribute('data-stale')`)
 	if got := js(`return window.__chrome.every((n) => n.isConnected) && window.__costNode.isConnected`); got != "true" {

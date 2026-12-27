@@ -29,17 +29,26 @@ func TestItemDetailOpensInstantlyAndDragsToDismiss(t *testing.T) {
 			Skeleton int
 			Loading  bool
 		}
+		p.Eval(t, holdClock)
 		raw := p.EvalString(t, `(async () => {
-  const t0 = performance.now(); const q = (s) => document.querySelector(s);
+  const t0 = performance.now();
   void window.__detail.openItem(window.__ctx, "O4.KR2.W8", "");
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-  const ms = performance.now() - t0;
-  await new Promise((r) => setTimeout(r, 200));
-  return JSON.stringify({ ms, title: q("[data-item-title]").textContent, phrase: q(".ip-phrase").textContent, stages: document.querySelectorAll(".ip-stage .ip-word").length,
+  return String(performance.now() - t0);
+})()`)
+		// Drive the production whenSlow timer (80ms) on the controlled clock: no skeleton before 80ms, all 5 by 100ms.
+		p.Eval(t, `window.__clock.advance(79)`)
+		if got := p.EvalString(t, `String(document.querySelectorAll(".ip-stage-body[data-skeleton]").length)`); got != "0" {
+			t.Errorf("skeletons before 80ms whenSlow delay = %s, want 0", got)
+		}
+		p.Eval(t, `window.__clock.advance(21)`)
+		stateRaw := p.EvalString(t, `(() => {
+  const q = (s) => document.querySelector(s);
+  return JSON.stringify({ ms: `+raw+`, title: q("[data-item-title]").textContent, phrase: q(".ip-phrase").textContent, stages: document.querySelectorAll(".ip-stage .ip-word").length,
     ctxO: q('[data-ctx="o"] .ip-ctx-title').textContent, ctxKr: q('[data-ctx="kr"] .ip-ctx-title').textContent,
     skeleton: document.querySelectorAll(".ip-stage-body[data-skeleton]").length, loading: /loading/i.test(q("[data-item-panel]").innerText) });
 })()`)
-		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		if err := json.Unmarshal([]byte(stateRaw), &got); err != nil {
 			t.Fatal(err)
 		}
 		if os.Getenv("TEUET_PERF") == "1" && got.Ms > 100 {
@@ -62,14 +71,17 @@ func TestItemDetailOpensInstantlyAndDragsToDismiss(t *testing.T) {
 		p.Eval(t, `window.__detail.prefetchItem(window.__ctx, "O4.KR2.W8").then(() => true)`)
 		views, boards := f.count("/api/v1/views/dossiers/"), f.count("/api/v1/views/board")
 		raw := p.EvalString(t, `(async () => {
-  void window.__detail.openItem(window.__ctx, "O4.KR2.W8", "");
+  const done = window.__detail.openItem(window.__ctx, "O4.KR2.W8", "");
   await new Promise((r) => requestAnimationFrame(r));
-  return JSON.stringify([document.querySelectorAll("[data-skeleton]").length, !!document.querySelector(".ip-goal-text")]);
+  const out = [document.querySelectorAll("[data-skeleton]").length, !!document.querySelector(".ip-goal-text")];
+  await done;
+  return JSON.stringify(out);
 })()`)
 		if raw != "[0,true]" {
 			t.Errorf("after prefetch: skeletons and hydrated = %s", raw)
 		}
-		time.Sleep(500 * time.Millisecond)
+		// Confirm no deferred network request fires after opening from prefetch.
+		time.Sleep(150 * time.Millisecond)
 		if f.count("/api/v1/views/dossiers/") != views || f.count("/api/v1/views/board") != boards {
 			t.Errorf("open after prefetch issued requests: views %d->%d, board %d->%d", views, f.count("/api/v1/views/dossiers/"), boards, f.count("/api/v1/views/board"))
 		}
@@ -98,20 +110,21 @@ func TestItemDetailOpensInstantlyAndDragsToDismiss(t *testing.T) {
 		p := openDetailPage(t, newDetailFixture(), "#/work", 560)
 		p.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 560, "deviceScaleFactor": 1, "mobile": true}, nil)
 		p.Call(t, "Emulation.setTouchEmulationEnabled", map[string]any{"enabled": true, "maxTouchPoints": 1}, nil)
-		touch := func(kind string, y float64) {
+		touch := func(kind string, y, ts float64) {
 			pts := []map[string]any{{"x": 195, "y": y}}
 			if kind == "touchEnd" {
 				pts = []map[string]any{}
 			}
-			p.Call(t, "Input.dispatchTouchEvent", map[string]any{"type": kind, "touchPoints": pts}, nil)
+			p.Call(t, "Input.dispatchTouchEvent", map[string]any{"type": kind, "touchPoints": pts, "timestamp": ts}, nil)
 		}
-		drag := func(y0, dy float64, steps int, pause time.Duration) {
-			touch("touchStart", y0)
+		drag := func(y0, dy float64, steps int, step time.Duration) {
+			ts := float64(time.Now().UnixNano()) / 1e9
+			touch("touchStart", y0, ts)
 			for i := 1; i <= steps; i++ {
-				touch("touchMove", y0+dy*float64(i)/float64(steps))
-				time.Sleep(pause)
+				ts += step.Seconds()
+				touch("touchMove", y0+dy*float64(i)/float64(steps), ts)
 			}
-			touch("touchEnd", 0)
+			touch("touchEnd", 0, ts)
 		}
 		reopen := func() {
 			p.Navigate(t, p.url+"/h.html#/work")
