@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -994,15 +993,6 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 	out, err := windowsHolds(ctx, r, dossiers, runs, retired)
 	if err != nil {
 		return nil, err
-	}
-	if slices.ContainsFunc(runs, func(run domain.Run) bool {
-		return run.Role == domain.RunMerge && run.Kind == domain.KindItem && run.EndedAt == nil && run.LeasedAt != nil
-	}) {
-		stack, err := dispatch.MergeStackWaits(ctx, r, now)
-		if err != nil {
-			return nil, err
-		}
-		maps.Copy(out, stack)
 	}
 	if !slices.ContainsFunc(runs, func(run domain.Run) bool { return run.LeaseEpoch == 0 && run.EndedAt == nil }) {
 		return out, nil

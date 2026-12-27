@@ -3,7 +3,6 @@ package kernel
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -128,79 +127,6 @@ func TestOptionalInconclusiveProbeDoesNotBlockMerge(t *testing.T) {
 		RunID: merge.Run.ID, LeaseEpoch: merge.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 	}))(t)
 
-	// The post-merge verifier still proves the required check against the published commit;
-	// the optional check's earlier Inconclusive result neither held the node nor is needed
-	// again (it is never re-sent for a check that no longer gates anything post-merge).
-	oid := strings.Repeat("a", 40)
-	published := ff.leasePublishedVerifier(oid)
-	evPublished := artifact(domain.ArtifactLog, "probe-pass-published")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(published, commit, evPublished, domain.VerificationPass)))(t)
-
-	equal(t, "confirmed once required evidence passes post-merge too", ff.dossier(d.ID).State, domain.DossierConfirmed)
+	equal(t, "confirmed with pre-merge evidence", ff.dossier(d.ID).State, domain.DossierConfirmed)
 	equal(t, "optional inconclusive never held the node", ff.dossier(d.ID).WaitingOn == domain.WaitNode, false)
-}
-
-// TestMissingBaseExemptionOnlyPostMerge covers requirement 3 of the dossier goal: the
-// postMergeFailOnBase exemption (internal/kernel/node_hold.go) must apply only to an
-// identified post-merge fail_on_base receipt (see
-// TestPostMergeMissingBaseNeverHoldsNode), never to an Inconclusive caused by the probe itself on
-// a pre-merge run. A pre-merge fail_on_base check always carries a base (renderLeaseBrief names
-// the protected ref), so an Inconclusive there is a real environment signal and must
-// still go through the ordinary bounded backoff and node hold, the same as any other
-// environment-inconclusive probe.
-func TestMissingBaseExemptionOnlyPostMerge(t *testing.T) {
-	ff := newFleetFixture(t)
-	ctx := t.Context()
-	ff.db.tx.repositories = append(ff.db.tx.repositories, domain.Repository{ID: "repo-1"})
-
-	draft := ff.draft()
-	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
-	draft.Intent.Acceptance = []domain.Check{
-		{ID: "check", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true, FailOnBase: true},
-	}
-	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
-
-	check(t, ff.svc.Sweep(ctx))
-	worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	commit := artifact(domain.ArtifactCommit, "pre-merge-fail-on-base-work")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, commit)))(t)
-
-	review := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	equal(t, "reviewer leased before the pre-merge verifier", review.Run.Role, domain.RunReviewer)
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-		RunID: review.Run.ID, LeaseEpoch: review.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")},
-		Review:    &ReviewDisposition{ArtifactSHA256: commit.SHA256, Decision: domain.DecisionApprove},
-	}))(t)
-
-	rounds := []string{"round-0", "round-1", "round-2"}
-	inconclusive := func(content string) {
-		lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		equal(t, "leased role", lease.Run.Role, domain.RunVerifier)
-		ev := artifact(domain.ArtifactLog, content)
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-			RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-			Artifacts: []domain.Artifact{ev},
-			Probes: []ProbeEvidence{{
-				DeliverySHA256: commit.SHA256, CheckID: "check", EvidenceSHA256: ev.SHA256, Result: domain.VerificationInconclusive,
-			}},
-		}))(t)
-	}
-	advance := func(by time.Duration) {
-		ff.clock.at = ff.clock.at.Add(by)
-		check(t, ff.svc.Sweep(ctx))
-	}
-
-	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID, Build: "old"}))(t)
-	for round, backoff := range environmentRetryBackoff {
-		inconclusive(rounds[round])
-		if round < len(environmentRetryBackoff)-1 {
-			equal(t, "not held before the backoff is exhausted", ff.dossier(d.ID).WaitingOn == domain.WaitNode, false)
-			advance(backoff)
-		}
-	}
-	// Unlike the post-merge case, a pre-merge fail_on_base Inconclusive
-	// never qualifies for the missing-base exemption: three consecutive rounds still
-	// escalate to an ordinary node hold.
-	equal(t, "held on the node like any other environment-inconclusive probe", ff.dossier(d.ID).WaitingOn, domain.WaitNode)
 }

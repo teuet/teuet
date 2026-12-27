@@ -604,9 +604,6 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			Now:      c.at,
 			Capacity: req.Capacity, Instance: req.Instance, Retired: retired,
 			CAS: s.cfg.CAS,
-			PrepareMerge: func(d domain.Dossier, run domain.Run) (bool, error) {
-				return c.prepareMergeLease(d, run, pools)
-			},
 		})
 		if err != nil {
 			return PullLeaseResult{}, err

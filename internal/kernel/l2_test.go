@@ -7,12 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
-	"github.com/teuet/teuet/internal/store"
-	"github.com/teuet/teuet/internal/testutil"
 )
 
 var supervisor = domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
@@ -397,85 +394,6 @@ func TestSwitchL2(t *testing.T) {
 		unwrap(f.svc.AnswerAsk(f.ctx, owner, AskAnswer{AskID: ask.ID, Option: "retry"}))(t)
 		f.event(domain.WakeReviewBlock)
 		equal(t, "on again", f.item().WaitingOn, domain.WaitL2)
-	}
-}
-
-// L2 names the repair, L0 runs the check on the present main, and only its pass closes the question.
-func TestL2ClosesACheckThatPassesAgain(t *testing.T) {
-	oid := strings.Repeat("a", 40)
-	for _, tc := range []struct {
-		name            string
-		granted, passes bool
-	}{{"passes", true, true}, {"fails again", true, false}, {"no grant", false, false}} {
-		t.Run(tc.name, func(t *testing.T) {
-			ff, d, commit := postMergeFixture(t)
-			ctx := t.Context()
-			ff.svc = New(ff.db, ff.clock, ff.ids, Config{
-				Dispatch: ff.dispatch, Audit: testutil.QuietAudit{Engine: audit.New(ff.ids)},
-			}, testSteer{ids: ff.ids}, nil)
-			unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
-				PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"strong"}, OK: true,
-			}))(t)
-			if tc.granted {
-				put(&ff.db.tx.grants, "grant", domain.AuthorizationGrant{
-					ID: "grant", HumanID: owner.ID, GranteeID: owner.ID, Scope: "acceptance",
-					CreatedAt: ff.clock.at,
-				})
-			}
-			report := func(name string, result domain.VerificationResult) {
-				t.Helper()
-				lease := ff.leasePublishedVerifier(oid)
-				rec := publishedProbeReceipt(lease, commit, artifact(domain.ArtifactLog, name), result)
-				rec.Probes[0].TestedCommit = strings.Repeat("c", 40)
-				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, rec))(t)
-			}
-			report("first", domain.VerificationFail)
-			report("second", domain.VerificationFail)
-			ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow)
-			unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
-			check(t, ff.svc.Sweep(ctx))
-			run := pullReviewFixtureRole(t, ff, domain.RunCoordinator).Run
-			res := unwrap(ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
-				RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Decision: domain.CoordinatorDecision{
-					DossierID: d.ID, BaseRev: ff.dossier(d.ID).Rev, Decision: domain.CoordCloseCheck,
-					CheckID: "probe-1", Commit: strings.Repeat("b", 40), Brief: "bob repaired it",
-				}}))(t)
-			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
-			questions := func() []domain.Ask {
-				return slices.DeleteFunc(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t), func(a domain.Ask) bool { return a.State != domain.AskOpen })
-			}
-			closed := func() (rows []domain.AuditRow) {
-				for _, row := range unwrap(ff.svc.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventL2Decision}}))(t) {
-					if row.Detail.ReasonCode == checkClosed {
-						rows = append(rows, row)
-					}
-				}
-				return rows
-			}
-			equal(t, "refused", res.Refused != "", !tc.granted)
-			equal(t, "a commit alone closes nothing", len(closed()), 0)
-			if !tc.granted {
-				equal(t, "asked", len(questions()), 1)
-				equal(t, "with the analysis", strings.Contains(questions()[0].Question, "bob repaired it"), true)
-				return
-			}
-			equal(t, "no question while the check runs", len(questions()), 0)
-			if !tc.passes {
-				report("third", domain.VerificationFail)
-				check(t, ff.svc.Sweep(ctx))
-				equal(t, "asked", len(questions()), 1)
-				equal(t, "closed", len(closed()), 0)
-				return
-			}
-			report("third", domain.VerificationPass)
-			rows := closed()
-			equal(t, "closed", len(rows), 1)
-			equal(t, "by L2", rows[0].Actor.ID, run.ID)
-			equal(t, "under the grant", slices.Contains(rows[0].Detail.RelatedIDs, "grant"), true)
-			equal(t, "evidence", auditTestedCommit(rows[0]), strings.Repeat("c", 40))
-			equal(t, "questions", len(questions()), 0)
-			equal(t, "state", ff.dossier(d.ID).State, domain.DossierConfirmed)
-		})
 	}
 }
 

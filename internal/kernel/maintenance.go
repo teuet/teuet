@@ -72,7 +72,7 @@ func (s *service) Sweep(ctx context.Context) error {
 	retention := int64(-1)
 	err := s.update(ctx, l0, func(c command) error {
 		c.tx = &sweepTx{Tx: c.tx}
-		for _, step := range []func() error{c.sweepExpiry, c.sweepProbes, c.sweepUnleasable, c.sweepStoppedCommits, c.sweepCoalesce, c.sweepPostMergeInvariant, c.sweepBatchSuite} {
+		for _, step := range []func() error{c.releaseMergeStacks, c.sweepExpiry, c.sweepProbes, c.sweepUnleasable, c.sweepStoppedCommits, c.sweepCoalesce, c.sweepPostMergeInvariant, c.sweepBatchSuite} {
 			if err := step(); err != nil {
 				return err
 			}
@@ -165,6 +165,58 @@ func (s *service) Sweep(ctx context.Context) error {
 	// failed sweep or delete is retried on the next sweep.
 	if retention >= 0 {
 		s.retentionHour.Store(retention)
+	}
+	return nil
+}
+
+// releaseMergeStacks ends old stack leases that cannot have published. Granted stacks
+// go through the existing outcome recovery before their deliveries may proceed.
+func (c command) releaseMergeStacks() error {
+	runs, err := c.tx.ActiveRuns(c.ctx)
+	if err != nil {
+		return err
+	}
+	seen := make(map[domain.ID]bool)
+	for _, run := range runs {
+		if run.Role != domain.RunMerge || run.Kind != domain.KindItem || run.LeasedAt == nil {
+			continue
+		}
+		lease, err := c.heldBatchLease(run)
+		if err != nil {
+			return err
+		}
+		batch, err := heldBatchManifest(lease)
+		if err != nil {
+			return err
+		}
+		if !batch.IsStack() || seen[batch.Candidates[0].LeaseRunID] {
+			continue
+		}
+		seen[batch.Candidates[0].LeaseRunID] = true
+		var active []domain.Run
+		granted := false
+		for _, member := range batch.Candidates {
+			peer, err := c.tx.Run(c.ctx, member.LeaseRunID)
+			if err != nil {
+				return err
+			}
+			if peer.EndedAt != nil {
+				continue
+			}
+			active = append(active, peer)
+			effects, err := c.tx.SideEffects(c.ctx, &member.DossierID)
+			if err != nil {
+				return err
+			}
+			granted = granted || slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+				return sameSideEffectLease(se, peer) && se.State == domain.SideEffectRequested && se.ResultRef != ""
+			})
+		}
+		if !granted {
+			if err := c.revokeRunList(active, "merge_stack_ended"); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

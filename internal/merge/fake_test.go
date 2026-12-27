@@ -170,10 +170,10 @@ func (g *gitFake) ApplyCandidate(_ context.Context, _, _ string, candidate Candi
 	g.tr.add("apply %s", candidate.DossierID)
 	g.applyCalls[candidate.DossierID]++
 	if g.failApply[candidate.DossierID] {
-		return "", ErrApplyFailed
+		return "", &TextConflict{Paths: []string{"shared.txt"}}
 	}
 	if from, ok := g.failApplyFrom[candidate.DossierID]; ok && g.applyCalls[candidate.DossierID] >= from {
-		return "", ErrApplyFailed
+		return "", &TextConflict{Paths: []string{"shared.txt"}}
 	}
 	oid := oidN(20 + g.seq)
 	msg, ok := g.messages[candidate.DossierID]

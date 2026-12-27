@@ -166,43 +166,6 @@ func goPackageSource(file string) bool {
 	return false
 }
 
-func checkReplay(ctx context.Context, root, checked string, basis domain.ReplayBasis, replayed, tip string, checks []domain.Check) *domain.CheckReplay {
-	if _, err := merge.RunGit(ctx, root, "merge-base", "--is-ancestor", basis.Base, tip); err != nil {
-		return nil
-	}
-	if replayCheckChange(ctx, root, checked, basis.Base, replayed, tip, checks) != "" {
-		return nil
-	}
-	commits, err := merge.RunGit(ctx, root, "rev-list", "--reverse", "--topo-order", basis.Base+".."+tip)
-	if err != nil {
-		return nil
-	}
-	return &domain.CheckReplay{Checked: basis, Commits: strings.Fields(commits), Reason: unaffectedChecks}
-}
-
-// roundCheckChange compares the checked deliveries replayed with and without the
-// proposed branch update. Each replay is private to this node.
-func roundCheckChange(ctx context.Context, root, base, tip string, members []merge.Candidate) string {
-	checked, replayed := base, tip
-	var checks []domain.Check
-	for _, member := range members {
-		if !domain.ValidOID(member.CommitOID) {
-			return "the checking delivery is unavailable for comparison"
-		}
-		var err error
-		checked, err = replayedDelivery(ctx, root, checked, member.CommitOID)
-		if err != nil {
-			return "the checking delivery could not be replayed"
-		}
-		replayed, err = replayedDelivery(ctx, root, replayed, member.CommitOID)
-		if err != nil {
-			return "the checking delivery could not be replayed over this update"
-		}
-		checks = append(checks, member.Checks...)
-	}
-	return replayCheckChange(ctx, root, checked, base, replayed, tip, checks)
-}
-
 func replayCheckChange(ctx context.Context, root, checked, base, replayed, tip string, checks []domain.Check) string {
 	delivery, err := changedFiles(ctx, root, base, checked)
 	if err != nil {

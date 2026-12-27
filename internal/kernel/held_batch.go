@@ -464,7 +464,7 @@ func (c command) recordHeldScopedRecheck(d domain.Dossier, effect domain.SideEff
 			failures = append(failures, fmt.Sprintf("%s returned %s", probe.CheckID, probe.Result))
 		}
 	}
-	if len(failures) == 0 && req.Outcome == domain.RunSucceeded && req.ReplayConflict == nil {
+	if len(failures) == 0 && req.Outcome == domain.RunSucceeded {
 		rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeRecorded}})
 		if err != nil {
 			return err
@@ -476,8 +476,6 @@ func (c command) recordHeldScopedRecheck(d domain.Dossier, effect domain.SideEff
 	}
 	result := "the checks did not prove the merged tree"
 	switch {
-	case req.ReplayConflict != nil:
-		result = fmt.Sprintf("replay onto %s conflicted in %s", req.ReplayConflict.BaseOID, strings.Join(req.ReplayConflict.Paths, ", "))
 	case len(failures) != 0:
 		result = strings.Join(failures, ", ")
 		if commit != "" {

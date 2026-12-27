@@ -115,21 +115,3 @@ func predictedPaths(target domain.RepoTarget, priorClaims []domain.PathClaim, ch
 	slices.Sort(combined)
 	return slices.Compact(combined)
 }
-
-// mergeOwners tracks the item holding each repository for this pass (§4.9).
-// Ignore claims left behind by ended runs.
-func mergeOwners(claims []domain.PathClaim, runs []domain.Run) map[domain.ID]domain.ID {
-	active := map[domain.ID]bool{}
-	for _, r := range runs {
-		if r.Role == domain.RunMerge && r.LeaseEpoch > 0 && r.EndedAt == nil {
-			active[r.ID] = true
-		}
-	}
-	owners := map[domain.ID]domain.ID{}
-	for _, c := range claims {
-		if c.ReleasedAt == nil && active[c.RunID] {
-			owners[c.RepoID] = c.DossierID
-		}
-	}
-	return owners
-}

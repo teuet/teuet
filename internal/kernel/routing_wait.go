@@ -104,7 +104,7 @@ func routingWait(ctx context.Context, r store.Reader, d domain.Dossier, runs []d
 			}
 			var done bool
 			if published {
-				done, _, err = publishedChecksPass(ctx, r, d, review)
+				done, err = dispatch.RequiredCommandChecksPass(ctx, r, d, review.Matches, false)
 			} else {
 				done, err = dispatch.MutationAllowsMerge(ctx, r, d)
 			}
@@ -131,23 +131,6 @@ func routingWait(ctx context.Context, r store.Reader, d domain.Dossier, runs []d
 		wait.WaitingOn, wait.Detail, wait.DetailUnavailable = domain.WaitNode, &domain.WaitDetail{Token: reason}, ""
 	}
 	return wait, nil
-}
-
-func publishedChecksPass(ctx context.Context, r store.Reader, d domain.Dossier, review dispatch.DeliveryReviewStatus) (verified, sameTree bool, err error) {
-	eligible := review.Matches
-	beforeMerge := dispatch.VerifierBeforeMerge(d)
-	if beforeMerge {
-		publishedRuns, same, err := publishedProbeBasis(ctx, r, d)
-		if err != nil {
-			return false, false, err
-		}
-		sameTree = same && review.RetainedFrom == ""
-		if !sameTree {
-			eligible = publishedRuns
-		}
-	}
-	verified, err = dispatch.RequiredCommandChecksPass(ctx, r, d, eligible, beforeMerge && !sameTree)
-	return verified, sameTree, err
 }
 
 func overlayRoutingWaits(ctx context.Context, r store.Reader, dossiers []domain.Dossier, waits []domain.DossierWait, runs []domain.Run, now time.Time) ([]domain.DossierWait, error) {

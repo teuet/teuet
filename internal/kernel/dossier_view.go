@@ -77,26 +77,18 @@ func groupStageArtifacts(runs []domain.Run, links []domain.ArtifactLink, artifac
 }
 
 // currentProbes selects the latest receipt per check for the current delivery.
-// Published checkout evidence takes precedence for probes that acceptance runs after merge.
+// A historical post-merge receipt is shown if the delivery has no pre-merge receipt for that check.
 func currentProbes(ctx context.Context, r store.Reader, d domain.Dossier, probes []domain.ProbeResult, rows []domain.AuditRow) ([]domain.ProbeResult, error) {
 	if len(probes) == 0 || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
 		return nil, nil
 	}
-	published, sameTree, err := publishedProbeBasis(ctx, r, d)
+	published, err := dispatch.PublishedVerifierRuns(ctx, r, d)
 	if err != nil {
 		return nil, err
 	}
-	kinds := make(map[domain.ID]domain.CheckKind, len(d.Intent.Acceptance))
-	for _, c := range d.Intent.Acceptance {
-		kinds[c.ID] = c.Kind
-	}
 	eligible := make(map[domain.ID]domain.ProbeResult)
 	for _, p := range probes {
-		if p.IntentRev != d.Intent.Rev || p.DeliverySHA256 != d.Delivery.ArtifactSHA256 {
-			continue
-		}
-		postMerge := kinds[p.CheckID] == domain.CheckProbe && published != nil && !sameTree
-		if published[p.RunID] == postMerge {
+		if p.IntentRev == d.Intent.Rev && p.DeliverySHA256 == d.Delivery.ArtifactSHA256 {
 			eligible[p.ID] = p
 		}
 	}
@@ -112,7 +104,10 @@ func currentProbes(ctx context.Context, r store.Reader, d domain.Dossier, probes
 	latest := map[domain.ID]domain.ProbeResult{}
 	for _, row := range rows {
 		if p, ok := eligible[row.EntityID]; row.Kind == domain.EventProbeRecorded && ok {
-			latest[p.CheckID] = p
+			prior := latest[p.CheckID]
+			if prior.ID == "" || published[prior.RunID] || !published[p.RunID] {
+				latest[p.CheckID] = p
+			}
 		}
 	}
 	out := make([]domain.ProbeResult, 0, len(latest))
@@ -157,18 +152,4 @@ func probeCommits(rows []domain.AuditRow) (map[domain.ID]string, map[domain.ID]d
 
 func compareProbeRecency(a, b domain.ProbeResult) int {
 	return cmp.Or(a.RecordedAt.Compare(b.RecordedAt), cmp.Compare(a.ID, b.ID))
-}
-
-func publishedProbeBasis(ctx context.Context, r store.Reader, d domain.Dossier) (map[domain.ID]bool, bool, error) {
-	published, err := dispatch.PublishedVerifierRuns(ctx, r, d)
-	// Keep using published evidence once a verifier has been leased for it.
-	if err != nil || published == nil || len(published) > 0 {
-		return published, false, err
-	}
-	matches, err := dispatch.DeliveryRuns(ctx, r, d)
-	if err != nil {
-		return nil, false, err
-	}
-	same, err := dispatch.SamePublishedTree(ctx, r, d, matches)
-	return published, same, err
 }

@@ -50,7 +50,6 @@ func TestRunnerFastForward(t *testing.T) {
 		"create refs/teuet/tmp/1",
 		"apply d1",
 		"message " + oidN(21),
-		"verify refs/teuet/tmp/1",
 		"query absent",
 		"check d1 true requested",
 		"push refs/heads/main",
@@ -424,7 +423,7 @@ func TestMergeAutoRebasesOntoMovedMainAndPublishes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.State != domain.SideEffectCommitted || res.StaleBase {
+	if res.State != domain.SideEffectCommitted {
 		t.Fatalf("result = %+v", res)
 	}
 	if res.PublishedOID == "" || res.PublishedOID != h.git.tip {
@@ -433,7 +432,7 @@ func TestMergeAutoRebasesOntoMovedMainAndPublishes(t *testing.T) {
 	// Two full build-and-push cycles: the first one losing the race, the second landing
 	// on the tip the runner rebuilt against after the loss.
 	if len(h.git.pushes) != 2 || countPrefix(h.tr.lines, "fetch ") != 2 ||
-		countPrefix(h.tr.lines, "apply d1") != 2 || countPrefix(h.tr.lines, "verify ") != 2 {
+		countPrefix(h.tr.lines, "apply d1") != 2 {
 		t.Fatalf("pushes %d events\n%s", len(h.git.pushes), strings.Join(h.tr.lines, "\n"))
 	}
 	if len(h.git.live) != 0 {
@@ -459,7 +458,7 @@ func TestMergeRebaseConflictReturnsToWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.State != domain.SideEffectFenceRejected || res.StaleBase {
+	if res.State != domain.SideEffectFenceRejected {
 		t.Fatalf("result = %+v", res)
 	}
 	if len(h.git.pushes) != 1 || h.git.pushes[0] != domain.SideEffectOpID(c.DossierID, c.IntentRev, domain.ActionMerge, "refs/heads/main") {
@@ -471,32 +470,6 @@ func TestMergeRebaseConflictReturnsToWorker(t *testing.T) {
 	if len(h.fence.outcomes) != 1 || h.fence.outcomes[0].State != domain.SideEffectFenceRejected ||
 		h.fence.outcomes[0].Reason != ReasonRebaseConflict {
 		t.Fatalf("outcomes = %+v", h.fence.outcomes)
-	}
-}
-
-// TestMergeRebaseVerifyFailureReturnsToWorker covers the other half of
-// TestMergeRebaseConflictReturnsToWorker: a stale-base push whose rebuild onto the moved tip
-// applies clean but then fails VerifyTempRef is just as genuine a rebase conflict as one that
-// fails to apply -- the candidate already applied and verified once before the race, so a
-// second failure, of either kind, after the runner's own in-run rebase is not an unconfirmed
-// guess. This is distinct from a bare first-attempt replay confirmation (ErrTextConflict before
-// any push was ever attempted), which only confirms on a repeated apply failure.
-func TestMergeRebaseVerifyFailureReturnsToWorker(t *testing.T) {
-	h := newHarness()
-	h.git.staleBasePushes = 1
-	h.git.failVerifyFrom["d1"] = 2 // the first build verifies clean; the rebuild after the race does not.
-	c := cand("d1", 2)
-
-	res, err := h.run(t.Context(), c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.State != domain.SideEffectFenceRejected || res.StaleBase {
-		t.Fatalf("result = %+v", res)
-	}
-	if len(h.fence.outcomes) != 1 || h.fence.outcomes[0].State != domain.SideEffectFenceRejected ||
-		h.fence.outcomes[0].Reason != ReasonRebaseConflict {
-		t.Fatalf("outcomes = %+v, want rebase_conflict for a verify failure after a stale-push rebuild", h.fence.outcomes)
 	}
 }
 

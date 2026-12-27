@@ -377,25 +377,3 @@ func sampleStillOnTarget(r *ReviewDisposition) bool {
 	}
 	return false
 }
-
-// reopenForPostMergeFailure reopens a confirmed item when a required check fails twice after merge.
-func (c command) reopenForPostMergeFailure(d domain.Dossier) (domain.Dossier, error) {
-	if d.State != domain.DossierConfirmed || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
-		return d, nil
-	}
-	acc, err := c.acceptance(d)
-	if err != nil {
-		return d, err
-	}
-	if len(acc.retryChecks) > 0 {
-		return d, c.scheduleProbeRetry(d)
-	}
-	if len(acc.regressions) == 0 {
-		return d, nil
-	}
-	reason, evidence := postMergeFinding(acc.regressions)
-	prev := c.actor
-	c.actor = l0
-	defer func() { c.actor = prev }()
-	return c.reopen(d, reason, evidence, nil)
-}

@@ -612,22 +612,6 @@ type ReplayBasis struct {
 	Base string
 }
 
-const ReplayBasisField = "replay_basis"
-const CheckReplayField = "check_replay"
-
-// CheckReplay records the checked snapshot and the moves over which its proof applies.
-type CheckReplay struct {
-	Checked ReplayBasis
-	Commits []string
-	Reason  string
-}
-
-func (p CheckReplay) ValidFor(tip string) bool {
-	return ValidOID(p.Checked.Tree) && ValidOID(p.Checked.Base) && p.Checked.Base != tip &&
-		len(p.Commits) > 0 && p.Commits[len(p.Commits)-1] == tip &&
-		!slices.ContainsFunc(p.Commits, func(oid string) bool { return !ValidOID(oid) }) && p.Reason != ""
-}
-
 // TargetCommitField names the audit change that records the target branch commit a pre-merge
 // probe replayed the delivery onto (SPEC §8.7, §9.10).
 const TargetCommitField = "target_commit"

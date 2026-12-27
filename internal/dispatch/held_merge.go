@@ -194,11 +194,7 @@ func checkStack(ctx context.Context, tx store.Reader, lead domain.Run, queue []d
 				continue
 			}
 		} else {
-			_, pending, repeat, err = mergeVerification(ctx, tx, d)
-			if err != nil {
-				return leaseMergeBatch{}, err
-			}
-			if !pending && !firstCheckCanStack(d) {
+			if !firstCheckCanStack(d) {
 				continue
 			}
 		}
@@ -221,9 +217,6 @@ func checkStack(ctx context.Context, tx store.Reader, lead domain.Run, queue []d
 			return leaseMergeBatch{}, err
 		}
 		one := input.(leaseMergeBatch)
-		if !one.Candidates[0].VerifyOnReplay {
-			continue
-		}
 		if batch.RepoID == "" {
 			batch = one
 			replayOnly = pending

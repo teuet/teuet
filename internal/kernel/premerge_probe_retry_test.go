@@ -247,38 +247,3 @@ func TestPreMergeFlakyMarkIsFindingAndDoesNotBlockConfirm(t *testing.T) {
 	}))(t)
 	equal(t, "a repeat note for the same check id is a no-op", len(rowsAfter), 1)
 }
-
-// A first post-merge probe failure gets only its single post-merge retry: the pre-merge
-// flaky logic never adds its own mark or a second verifier on the post-merge leg (SPEC §4.5).
-func TestPostMergeFirstFailureGetsNoFlakyMarkOrExtraRetry(t *testing.T) {
-	ff, d, commit := postMergeFixture(t)
-	ctx := ff.t.Context()
-	oid := strings.Repeat("a", 40)
-
-	first := ff.leasePublishedVerifier(oid)
-	evFail := artifact(domain.ArtifactLog, "post-merge-probe-fail")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(first, commit, evFail, domain.VerificationFail)))(t)
-
-	d = ff.dossier(d.ID)
-	equal(t, "first post-merge failure does not rework", d.State, domain.DossierDelivered)
-
-	retryRuns := 0
-	for _, run := range ff.db.tx.runs {
-		if run.Role == domain.RunVerifier && run.IntentRev == d.Intent.Rev && run.EndedAt == nil {
-			retryRuns++
-		}
-	}
-	equal(t, "exactly one post-merge retry verifier queued, not two", retryRuns, 1)
-
-	flaky := unwrap(ff.db.tx.Audit(ctx, store.AuditFilter{
-		DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeFlakyNoted},
-	}))(t)
-	equal(t, "a post-merge failure never gets the pre-merge flaky mark", len(flaky), 0)
-
-	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-	for _, ask := range asks {
-		if ask.Is(domain.AboutRegression) {
-			t.Fatalf("a first post-merge failure must not record a regression yet: %+v", ask)
-		}
-	}
-}

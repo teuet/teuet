@@ -8,11 +8,11 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func TestDependentStartsAfterLandingBeforeClosing(t *testing.T) {
-	ff, upstream, commit := postMergeFixture(t)
+func TestDependentStartsAfterLanding(t *testing.T) {
+	ff, upstream, _ := confirmPostMergeItem(t)
 	ctx := t.Context()
 
-	equal(t, "upstream is delivered, not confirmed", upstream.State, domain.DossierDelivered)
+	equal(t, "upstream confirms at landing", upstream.State, domain.DossierConfirmed)
 
 	depDraft := ff.draft(upstream.ID)
 	depDraft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
@@ -20,27 +20,8 @@ func TestDependentStartsAfterLandingBeforeClosing(t *testing.T) {
 
 	equal(t, "dependent is not waiting on deps", dep.WaitingOn, domain.WaitNone)
 	check(t, ff.svc.Sweep(ctx))
-
-	// A post-merge verifier is queued for upstream, and a worker is queued for the dependent.
-	var sawVerifier, sawDependentWorker bool
-	for range 3 {
-		lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		if !lease.Leased {
-			break
-		}
-		if lease.Run.DossierID != nil && *lease.Run.DossierID == upstream.ID && lease.Run.Role == domain.RunVerifier {
-			sawVerifier = true
-			ff.markPublished(*lease.Run, strings.Repeat("a", 40))
-			evidence := artifact(domain.ArtifactLog, "post-merge-pass")
-			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(lease, commit, evidence, domain.VerificationPass)))(t)
-		}
-		if lease.Run.DossierID != nil && *lease.Run.DossierID == dep.ID && lease.Run.Role == domain.RunWorker {
-			sawDependentWorker = true
-		}
-	}
-	equal(t, "dependent worker started before upstream closed", sawDependentWorker, true)
-	equal(t, "upstream post-merge verifier still ran", sawVerifier, true)
-	equal(t, "upstream closed only after post-merge check passed", ff.dossier(upstream.ID).State, domain.DossierConfirmed)
+	lease := pullRole(t, ff, domain.RunWorker)
+	equal(t, "dependent worker starts", *lease.Run.DossierID, dep.ID)
 }
 
 func TestDependentReleasedOnLandingTransition(t *testing.T) {
@@ -96,38 +77,6 @@ func TestDependentReleasedOnLandingTransition(t *testing.T) {
 
 	equal(t, "upstream still delivered", ff.dossier(upstream.ID).State, domain.DossierDelivered)
 	equal(t, "dependent released immediately on landing", ff.dossier(dep.ID).WaitingOn, domain.WaitNone)
-}
-
-func TestDependentNotifiedOnPostMergeFailure(t *testing.T) {
-	ff, upstream, commit := postMergeFixture(t)
-	ctx := t.Context()
-	oid := strings.Repeat("a", 40)
-
-	depDraft := ff.draft(upstream.ID)
-	depDraft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
-	dep := unwrap(ff.svc.CreateDossier(ctx, owner, depDraft))(t)
-	equal(t, "dependent released after landing", dep.WaitingOn, domain.WaitNone)
-
-	// Fail the post-merge check twice (first is automatic flake retry, second is regression).
-	for _, label := range []string{"fail-1", "fail-2"} {
-		lease := ff.leasePublishedVerifier(oid)
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(lease, commit, artifact(domain.ArtifactLog, label), domain.VerificationFail)))(t)
-	}
-
-	equal(t, "upstream stays delivered with regression Ask", ff.dossier(upstream.ID).State, domain.DossierDelivered)
-	equal(t, "upstream waiting on human", ff.dossier(upstream.ID).WaitingOn, domain.WaitHuman)
-	equal(t, "unstarted dependent returns to WaitDeps", ff.dossier(dep.ID).WaitingOn, domain.WaitDeps)
-
-	var reasons []string
-	for _, row := range ff.db.tx.events {
-		if row.DossierID != nil && *row.DossierID == dep.ID && row.Kind == domain.EventRuleApplied {
-			reasons = append(reasons, row.Detail.ReasonCode)
-		}
-	}
-	want := string(domain.WakeUpstreamChanged) + ":" + string(domain.WakePostMergeFailure)
-	if !slices.Contains(reasons, want) {
-		t.Fatalf("dependent rule events = %v, want %q", reasons, want)
-	}
 }
 
 func TestDependentWaitsForHumanAcceptance(t *testing.T) {
@@ -188,11 +137,6 @@ func TestDependentWaitsForHumanAcceptance(t *testing.T) {
 	if view.Wait == nil || view.Wait.Detail == nil || view.Wait.Detail.Ref != upstream.ID || view.Wait.Detail.Token != string(domain.DossierDelivered) {
 		t.Fatalf("wait = %+v, want dependency %s delivered", view.Wait, upstream.ID)
 	}
-
-	// Pass post-merge check and record human approval -> closes upstream and releases dependent.
-	postLease := ff.leasePublishedVerifier(strings.Repeat("a", 40))
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(postLease, commit, artifact(domain.ArtifactLog, "post-pass"), domain.VerificationPass)))(t)
-	equal(t, "still waiting before human approval", ff.dossier(dep.ID).WaitingOn, domain.WaitDeps)
 
 	unwrap(ff.svc.RecordVerdict(ctx, owner, verdict(ff.dossier(upstream.ID), "alice-approve", domain.DecisionApprove)))(t)
 	equal(t, "upstream confirmed", ff.dossier(upstream.ID).State, domain.DossierConfirmed)

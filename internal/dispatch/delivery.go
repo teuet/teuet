@@ -1,7 +1,6 @@
 package dispatch
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
@@ -26,47 +24,16 @@ func hasGatingCheck(d domain.Dossier) bool {
 	return d.Intent.HasRequiredCommandCheck() || d.Intent.HasMutationCheck()
 }
 
-// MutationAllowsMerge applies the pre-publication checks to the current delivery.
-// A delivery that retained approval from an identical patch whose pre-merge checks already
-// passed skips the pre-merge verifier and is tested once, on the merged result (SPEC §4.4).
+// MutationAllowsMerge applies the checks to the current delivery.
 func MutationAllowsMerge(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
-	recheck, pending, err := MergeVerification(ctx, tx, d)
-	if err != nil || pending {
-		return false, err
-	}
-	if !VerifierBeforeMerge(d) && !recheck {
+	if !VerifierBeforeMerge(d) {
 		return true, nil
 	}
 	if !hasGatingCheck(d) {
-		if recheck {
-			results, err := LatestCommandResults(ctx, tx, d, nil)
-			if err != nil || results[domain.ScopedCheckID].Result != domain.VerificationPass {
-				return false, err
-			}
-		}
 		return verifierSucceeded(ctx, tx, d)
 	}
 	results, err := LatestCommandResults(ctx, tx, d, nil)
-	if err != nil {
-		return false, err
-	}
-	if checksAllowMerge(d, results) {
-		return true, nil
-	}
-	if len(results) > 0 {
-		return false, nil
-	}
-	review, err := DeliveryReview(ctx, tx, d)
-	if err != nil || review.RetainedFrom == "" {
-		return false, err
-	}
-	prev := d
-	prev.Delivery = &domain.Delivery{ArtifactSHA256: review.RetainedFrom, IntentRev: d.Intent.Rev}
-	prevResults, err := LatestCommandResults(ctx, tx, prev, nil)
-	if err != nil {
-		return false, err
-	}
-	return checksAllowMerge(d, prevResults), nil
+	return checksAllowMerge(d, results), err
 }
 
 // verifierSucceeded reports whether a verifier run completed on the current delivery.
@@ -169,35 +136,6 @@ func startDependencyReleased(ctx context.Context, r store.Reader, dep domain.Dos
 // earlier one from a different run: completeness is judged from a check's most recent applicable
 // receipt, never from whether some one run as a whole completed (SPEC K7).
 func LatestCommandResults(ctx context.Context, tx store.Reader, d domain.Dossier, keep func(domain.ID) bool) (map[domain.ID]domain.ProbeResult, error) {
-	evidence, err := latestCommandEvidence(ctx, tx, d, keep)
-	if err != nil {
-		return nil, err
-	}
-	results := make(map[domain.ID]domain.ProbeResult, len(evidence))
-	for id, check := range evidence {
-		results[id] = check.ProbeResult
-	}
-	return results, nil
-}
-
-type commandEvidence struct {
-	domain.ProbeResult
-	changes []domain.FieldChange
-}
-
-func (p commandEvidence) replayBasis() map[domain.ID]domain.ReplayBasis {
-	for _, change := range p.changes {
-		if change.Field == domain.ReplayBasisField {
-			var basis map[domain.ID]domain.ReplayBasis
-			if json.Unmarshal(change.After, &basis) == nil {
-				return basis
-			}
-		}
-	}
-	return nil
-}
-
-func latestCommandEvidence(ctx context.Context, tx store.Reader, d domain.Dossier, keep func(domain.ID) bool) (map[domain.ID]commandEvidence, error) {
 	probes, err := tx.ProbeResults(ctx, d.ID)
 	if err != nil {
 		return nil, err
@@ -216,138 +154,13 @@ func latestCommandEvidence(ctx context.Context, tx store.Reader, d domain.Dossie
 	if err != nil {
 		return nil, err
 	}
-	results := make(map[domain.ID]commandEvidence)
+	results := make(map[domain.ID]domain.ProbeResult)
 	for _, row := range rows {
 		if p, ok := byID[row.EntityID]; ok {
-			results[p.CheckID] = commandEvidence{p, row.Detail.Changes}
+			results[p.CheckID] = p
 		}
 	}
 	return results, nil
-}
-
-// MergeVerification reports whether this delivery was sent for replay checks
-// and whether a successful replay check is still owed.
-func MergeVerification(ctx context.Context, tx store.Reader, d domain.Dossier) (deferred, pending bool, err error) {
-	deferred, pending, _, err = mergeVerification(ctx, tx, d)
-	return deferred, pending, err
-}
-
-// mergeVerification also reports whether branch movement invalidated earlier check work.
-func mergeVerification(ctx context.Context, tx store.Reader, d domain.Dossier) (deferred, pending, repeat bool, err error) {
-	if len(d.RepoTargets) != 1 || d.Delivery == nil {
-		return false, false, false, nil
-	}
-	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID,
-		Kinds:  []domain.EventKind{domain.EventRunLeased, domain.EventRunCompleted, domain.EventSideEffectFenceRejected, domain.EventHeldMergeChecked},
-		Window: domain.TimeRange{From: d.Delivery.DeliveredAt}})
-	if err != nil {
-		return false, false, false, err
-	}
-	if !slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
-		switch row.Kind {
-		case domain.EventSideEffectFenceRejected:
-			return row.Detail.ReasonCode == merge.ReasonVerifyReplay || row.Detail.ReasonCode == merge.ReasonStaleBase
-		case domain.EventHeldMergeChecked:
-			return row.Detail.ReasonCode == merge.ReasonStaleBase
-		case domain.EventRunCompleted:
-			return auditString(row, domain.ReceiptErrorMessageField) == merge.ReasonStaleBase
-		}
-		return false
-	}) {
-		return false, false, false, nil
-	}
-	leased := make(map[domain.ID]domain.AuditRow)
-	passed := false
-	for _, row := range rows {
-		switch row.Kind {
-		case domain.EventRunLeased:
-			if slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256) {
-				leased[row.EntityID] = row
-			} else {
-				delete(leased, row.EntityID)
-			}
-		case domain.EventSideEffectFenceRejected:
-			if len(row.Detail.RelatedIDs) == 0 {
-				continue
-			}
-			lease, ok := leased[row.Detail.RelatedIDs[0]]
-			if !ok {
-				continue
-			}
-			switch row.Detail.ReasonCode {
-			case merge.ReasonVerifyReplay:
-				deferred, pending, repeat = true, true, repeat || passed
-			case merge.ReasonStaleBase:
-				// The guarded ref update can lose its base after the stack passed.
-				if slices.ContainsFunc(lease.Detail.Changes, func(change domain.FieldChange) bool {
-					return change.Field == domain.HeldMergeBatchField
-				}) {
-					pending, repeat = deferred, true
-				}
-			}
-		case domain.EventHeldMergeChecked:
-			if _, ok := leased[row.EntityID]; ok && row.Detail.ReasonCode == merge.ReasonStaleBase {
-				pending, repeat = deferred, true
-			}
-		case domain.EventRunCompleted:
-			if _, ok := leased[row.EntityID]; !ok {
-				continue
-			}
-			run, err := tx.Run(ctx, row.EntityID)
-			if err != nil {
-				return false, false, false, err
-			}
-			if run.Role != domain.RunVerifier || run.IntentRev != d.Intent.Rev || run.Outcome == nil {
-				continue
-			}
-			if *run.Outcome == domain.RunSucceeded {
-				passed, pending = true, false
-			} else if auditString(row, domain.ReceiptErrorMessageField) == merge.ReasonStaleBase {
-				deferred, pending, repeat = true, true, true
-			}
-		}
-	}
-	return deferred, pending, repeat, nil
-}
-
-func verifiedTree(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (tree string, replay bool, err error) {
-	basis, replay, err := VerifiedBasis(ctx, tx, d, matches)
-	return basis.Tree, replay, err
-}
-
-// VerifiedBasis returns the shared replay snapshot of the latest passing required commands.
-func VerifiedBasis(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (basis domain.ReplayBasis, replay bool, err error) {
-	if len(d.RepoTargets) != 1 {
-		return basis, false, nil
-	}
-	evidence, err := latestCommandEvidence(ctx, tx, d, func(id domain.ID) bool { return matches[id] })
-	if err != nil {
-		return basis, false, err
-	}
-	repoID := d.RepoTargets[0].RepoID
-	complete := true
-	var required bool
-	for _, check := range d.Intent.Acceptance {
-		if !check.Required || !(check.Kind.IsCommand() || check.Kind == "") {
-			continue
-		}
-		required = true
-		p := evidence[check.ID]
-		checked := p.replayBasis()[repoID]
-		replay = replay || checked.Tree != ""
-		if basis.Tree == "" {
-			basis = checked
-		}
-		complete = complete && p.Result == domain.VerificationPass && checked.Tree != "" && checked == basis
-	}
-	if !required && evidence[domain.ScopedCheckID].Result == domain.VerificationPass {
-		basis = evidence[domain.ScopedCheckID].replayBasis()[repoID]
-		replay = basis.Tree != ""
-	}
-	if !complete {
-		basis = domain.ReplayBasis{}
-	}
-	return basis, replay, nil
 }
 
 // RequiredCommandChecksPass reports whether every required command check (probe or mutation) in
@@ -381,76 +194,6 @@ func requiredCommandChecksPass(d domain.Dossier, results map[domain.ID]domain.Pr
 		}
 	}
 	return true
-}
-
-// scopedProbeBase reuses the base measured by the pre-merge verifier, even after the target advances.
-func scopedProbeBase(ctx context.Context, r store.Reader, d domain.Dossier) (string, error) {
-	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeRecorded}})
-	if err != nil {
-		return "", err
-	}
-	for _, row := range slices.Backward(rows) {
-		if !slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256) {
-			continue
-		}
-		for _, change := range row.Detail.Changes {
-			var base string
-			if change.Field == domain.ScopedBaseField && json.Unmarshal(change.After, &base) == nil {
-				return base, nil
-			}
-		}
-	}
-	return "", nil
-}
-
-// repeatsPostMergeCheck reports whether a post-merge verifier already failed a check on d's
-// current delivery, so the next run is a repetition (SPEC §4.5). It covers the automatic
-// retry and rerun_check alike; the first run after the merge is not a repetition.
-func repeatsPostMergeCheck(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
-	if len(d.RepoTargets) != 1 || d.Delivery == nil {
-		return false, nil
-	}
-	runs, err := PublishedVerifierRuns(ctx, tx, d)
-	if err != nil || len(runs) == 0 {
-		return false, err
-	}
-	probes, err := tx.ProbeResults(ctx, d.ID)
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(probes, func(p domain.ProbeResult) bool {
-		return p.Result == domain.VerificationFail && runs[p.RunID] && p.IntentRev == d.Intent.Rev &&
-			p.DeliverySHA256 == d.Delivery.ArtifactSHA256
-	}), nil
-}
-
-// postMergeChecks keeps a failed final check out of other checks' retries.
-func postMergeChecks(ctx context.Context, tx store.Reader, d domain.Dossier, checks []domain.Check) ([]domain.Check, error) {
-	if !slices.ContainsFunc(checks, func(check domain.Check) bool { return check.Final }) {
-		return checks, nil
-	}
-	runs, err := PublishedVerifierRuns(ctx, tx, d)
-	if err != nil || len(runs) == 0 {
-		return checks, err
-	}
-	results, err := latestCommandEvidence(ctx, tx, d, func(id domain.ID) bool { return runs[id] })
-	if err != nil {
-		return nil, err
-	}
-	asks, err := tx.Asks(ctx, &d.ID)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(checks, func(check domain.Check) bool {
-		p := results[check.ID]
-		if !check.Final || p.Result != domain.VerificationFail {
-			return false
-		}
-		key := domain.PostMergeRegressionKey(check.ID, d.Delivery.ArtifactSHA256, p.ID)
-		return !slices.ContainsFunc(asks, func(ask domain.Ask) bool {
-			return ask.RootCauseKey == key && ask.AnswerOption != nil && *ask.AnswerOption == domain.RerunCheckOption
-		})
-	}), nil
 }
 
 const verifierPublishedOID = "verifier_published_oid"
@@ -922,84 +665,6 @@ func publishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, ef
 // PublishedTreeField records the commit and tree named by a publication grant.
 const PublishedTreeField = "published_tree"
 
-// SamePublishedTree reports whether a single repository publication can use pre-merge checks.
-// An item with several repositories checks the published workspace as a whole.
-func SamePublishedTree(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (bool, error) {
-	if len(d.RepoTargets) != 1 || d.Delivery == nil {
-		return false, nil
-	}
-	repoID := d.RepoTargets[0].RepoID
-	tree, replay, err := verifiedTree(ctx, tx, d, matches)
-	if err != nil {
-		return false, err
-	}
-	if replay {
-		if tree == "" {
-			return false, nil
-		}
-		effects, err := PublishedSideEffects(ctx, tx, d, matches)
-		if err != nil {
-			return false, err
-		}
-		se, ok := effects[repoID]
-		if !ok {
-			return false, nil
-		}
-		rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventSideEffectRequested}})
-		if err != nil {
-			return false, err
-		}
-		return tree == publishedTree(rows, se), nil
-	}
-	if d.Intent.HasMutationCheck() {
-		return false, nil
-	}
-	published, err := PublishedTargets(ctx, tx, d, matches)
-	if err != nil {
-		return false, err
-	}
-	oid := published[repoID]
-	if oid == "" {
-		return false, nil
-	}
-	want := d.Delivery.ArtifactSHA256
-	_, digest := cas.CommitEnvelope(oid)
-	if digest == want {
-		return true, nil
-	}
-	// PublishedTargets represents an external place by its already-compared delivery digest.
-	if oid == string(want) {
-		repo, err := tx.Repository(ctx, repoID)
-		return repo.External(), err
-	}
-	return false, nil
-}
-
-func publishedTree(rows []domain.AuditRow, se domain.SideEffect) string {
-	for _, row := range slices.Backward(rows) {
-		if row.EntityID != domain.ID(se.OpID) || !slices.Contains(row.Detail.RelatedIDs, se.RunID) {
-			continue
-		}
-		var tree string
-		var proof domain.CheckReplay
-		for _, change := range row.Detail.Changes {
-			var published [2]string
-			if change.Field == PublishedTreeField && json.Unmarshal(change.After, &published) == nil && published[0] == se.ResultRef {
-				tree = published[1]
-			}
-			if change.Field == domain.CheckReplayField {
-				_ = json.Unmarshal(change.After, &proof)
-			}
-		}
-		if tree != "" {
-			return cmp.Or(proof.Checked.Tree, tree)
-		}
-	}
-	return ""
-}
-
-// deliveryChange returns the raw field recorded on the run_completed row that produced
-// the dossier's current delivery, or nil when absent.
 func deliveryChange(ctx context.Context, tx store.Reader, d domain.Dossier, field string) (json.RawMessage, error) {
 	if d.Delivery == nil {
 		return nil, nil
@@ -1227,43 +892,17 @@ func ChecksRepeatedEvent(row domain.AuditRow, delivery domain.Hash) bool {
 		slices.Contains(row.Detail.ArtifactHashes, delivery)
 }
 
-// checksToRepeat omits checks that already passed on the delivery. For a prior replay,
-// the node compares the recorded basis with the checkout before skipping the check.
-// The scoped check and a small item's fail_on_base check stay in the brief (SPEC §4.4).
-func checksToRepeat(ctx context.Context, r store.Reader, d domain.Dossier, checks []domain.Check, replay bool) ([]domain.Check, map[domain.ID]map[domain.ID]domain.ReplayBasis, error) {
-	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
+// checksToRepeat omits checks that already passed on the current delivery.
+func checksToRepeat(ctx context.Context, r store.Reader, d domain.Dossier, checks []domain.Check) ([]domain.Check, error) {
+	results, err := LatestCommandResults(ctx, r, d, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	if !slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
-		return ChecksRepeatedEvent(row, d.Delivery.ArtifactSHA256) ||
-			row.Detail.ReasonCode == MessageReadCode && slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256)
-	}) {
-		return checks, nil, nil
-	}
-	results, err := latestCommandEvidence(ctx, r, d, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	small := d.ComplexityTier != nil && *d.ComplexityTier == domain.ComplexityS
-	previous := make(map[domain.ID]map[domain.ID]domain.ReplayBasis)
-	checks = slices.DeleteFunc(slices.Clone(checks), func(check domain.Check) bool {
-		p := results[check.ID]
-		if p.Result != domain.VerificationPass || check.ID == domain.ScopedCheckID || small && check.FailOnBase {
-			return false
-		}
-		if replay {
-			if basis := p.replayBasis(); len(basis) != 0 {
-				previous[check.ID] = basis
-			}
-			return false
-		}
-		return true
-	})
-	return checks, previous, nil
+	return slices.DeleteFunc(checks, func(check domain.Check) bool {
+		return results[check.ID].Result == domain.VerificationPass
+	}), nil
 }
 
-// DeliveredOutside reports whether the last delivery in rows was changed on the external system.
 func DeliveredOutside(rows []domain.AuditRow) bool {
 	for _, row := range slices.Backward(rows) {
 		if DeliveryEvent(row) {

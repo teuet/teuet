@@ -11,6 +11,7 @@ import (
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -582,9 +583,6 @@ func (c command) probesPassedSince(d domain.Dossier, since time.Time, merged boo
 				return false, nil
 			}
 			tree, base := publish.TreeOID, publish.OldOID
-			if publish.CheckReplay != nil {
-				tree, base = publish.CheckReplay.Checked.Tree, publish.CheckReplay.Checked.Base
-			}
 			return probesPassOnTree(d, required, results, rows, runs, tree, base), nil
 		}
 		head, err := c.mergeProofHead(d)
@@ -878,7 +876,7 @@ func (c command) effectDisposition(d domain.Dossier, req CheckSideEffectRequest,
 	}
 	next := domain.SideEffect{OpID: req.OpID, DossierID: d.ID, IntentRev: d.Intent.Rev, Action: req.Action, Target: req.Target}
 	var defect defectCause
-	if !checkedBatch || !provableMerge(d) {
+	if next.Action != domain.ActionMerge || merge.IsExternal(next) {
 		defect, _, err = c.publicationDefect(d, next, time.Duration(ap.Params.BreakerClearSeconds)*time.Second, time.Time{}, req.Publish)
 		if err != nil {
 			return domain.DecisionLog{}, err

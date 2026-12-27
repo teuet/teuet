@@ -327,12 +327,8 @@ func ordinaryRoundWait(ctx context.Context, tx store.Reader, run domain.Run, ite
 			continue
 		}
 		if run.Role == domain.RunVerifier && !round.held {
-			_, pending, err := MergeVerification(ctx, tx, item)
-			if err != nil {
-				return domain.DossierWait{}, nil, err
-			}
-			ready := pending
-			if !ready && len(round.members) > 1 && firstCheckCanStack(item) {
+			ready := false
+			if len(round.members) > 1 && firstCheckCanStack(item) {
 				review, err := DeliveryReview(ctx, tx, item)
 				if err != nil {
 					return domain.DossierWait{}, nil, err
@@ -517,11 +513,7 @@ func planMergeRounds(ctx context.Context, tx store.Reader, queued, runs []domain
 			checkRuns[run.ID] = true
 			continue
 		}
-		_, pending, err := MergeVerification(ctx, tx, item)
-		if err != nil {
-			return plan, err
-		}
-		if !published && (pending || review.Cleared && firstCheckCanStack(item)) {
+		if !published && review.Cleared && firstCheckCanStack(item) {
 			branch := branches[0]
 			checkRuns[run.ID] = true
 			if cutoff, present := competing[branch]; !present || !cutoff.IsZero() && run.QueuedAt.Before(cutoff) {

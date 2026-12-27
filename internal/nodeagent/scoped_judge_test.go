@@ -331,6 +331,7 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 	gitIn(t, repo, "checkout", "-q", "-b", "alice-fixforward", "main")
 	writeFiles(t, repo, map[string]string{
 		"broken/broken_test.go": pkgFile(failingTest, "broken"),
+		"repair.txt":            "repair\n",
 	})
 	gitIn(t, repo, "add", "-A")
 	gitIn(t, repo, "commit", "-q", "-m", "alice fix-forward breaks broken")
@@ -354,7 +355,7 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 	}, &fakeKernelClient{}, nil, NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(casRoot), fixedClock{baseTime}).(*agent)
 
 	defaultChecks := []domain.Check{{ID: "ok", Kind: domain.CheckProbe, Spec: "true", Required: true}}
-	runVerify := func(runID, dossierID domain.ID, commitOID, baseRef string, checks []domain.Check, replay bool) kernel.RunReceipt {
+	runVerify := func(runID, dossierID domain.ID, commitOID, baseRef string, checks []domain.Check) kernel.RunReceipt {
 		t.Helper()
 		commitHash := storeCommitEnvelope(t, casRoot, commitOID)
 		brief, err := json.Marshal(verifyBriefPayload{
@@ -363,7 +364,6 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 			RepoID:         "repo-1",
 			BaseRef:        baseRef,
 			Checks:         checks,
-			Replay:         replay,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -372,19 +372,8 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 		return ag.executeRun(t.Context(), run, kernel.PullLeaseResult{Brief: string(brief)})
 	}
 
-	t.Run("replayed delivery passes the repaired test", func(t *testing.T) {
-		receipt := runVerify("run-replayed", "d-alice", deliveryNoRegOID, "refs/heads/main", defaultChecks, true)
-		for _, probe := range receipt.Probes {
-			if probe.CheckID == domain.ScopedCheckID && probe.Result == domain.VerificationPass &&
-				probe.ReplayBasis["repo-1"].Base == gitIn(t, repo, "rev-parse", "main") {
-				return
-			}
-		}
-		t.Fatalf("receipt = %+v, want a scoped pass on the replayed tree", receipt)
-	})
-
 	t.Run("failure repaired on main is not a regression and main-only package is out of scope", func(t *testing.T) {
-		receipt := runVerify("run-alice", "d-alice", deliveryNoRegOID, "refs/heads/main", defaultChecks, false)
+		receipt := runVerify("run-alice", "d-alice", deliveryNoRegOID, "refs/heads/main", defaultChecks)
 		if receipt.Outcome != domain.RunSucceeded {
 			t.Fatalf("outcome = %v (%+v), want succeeded", receipt.Outcome, receipt)
 		}
@@ -406,7 +395,7 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 	})
 
 	t.Run("new failure in delivery is still a regression", func(t *testing.T) {
-		receipt := runVerify("run-bob", "d-bob", deliveryNewRegOID, "refs/heads/main", defaultChecks, false)
+		receipt := runVerify("run-bob", "d-bob", deliveryNewRegOID, "refs/heads/main", defaultChecks)
 		if receipt.Outcome != domain.RunSucceeded {
 			t.Fatalf("outcome = %v (%+v), want succeeded", receipt.Outcome, receipt)
 		}
@@ -435,8 +424,8 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 	})
 
 	t.Run("fix-forward delivery breaking repaired package is a regression", func(t *testing.T) {
-		checks := []domain.Check{{ID: "fob", Kind: domain.CheckProbe, Spec: "test -f repaired.marker", Required: true, FailOnBase: true}}
-		receipt := runVerify("run-fixforward", "d-alice", deliveryFixForwardOID, baseOID, checks, false)
+		checks := []domain.Check{{ID: "fob", Kind: domain.CheckProbe, Spec: "test -f repair.txt", Required: true, FailOnBase: true}}
+		receipt := runVerify("run-fixforward", "d-alice", deliveryFixForwardOID, "refs/heads/main", checks)
 		if receipt.Outcome != domain.RunSucceeded {
 			t.Fatalf("outcome = %v (%+v), want succeeded", receipt.Outcome, receipt)
 		}
@@ -479,7 +468,7 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 			"refs/heads/main":    {"fob": domain.VerificationFail, domain.ScopedCheckID: domain.VerificationFail},
 		} {
 			got := map[domain.ID]domain.VerificationResult{}
-			for _, p := range runVerify(domain.ID("run-"+filepath.Base(ref)), "d-bob", deliveryFixForwardOID, ref, checks, false).Probes {
+			for _, p := range runVerify(domain.ID("run-"+filepath.Base(ref)), "d-bob", deliveryFixForwardOID, ref, checks).Probes {
 				got[p.CheckID] = p.Result
 			}
 			if !maps.Equal(got, want) {
@@ -489,7 +478,7 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 	})
 
 	t.Run("passing scoped go test reports timing probe", func(t *testing.T) {
-		receipt := runVerify("run-pass", "d-alice", deliveryPassOID, "refs/heads/main", defaultChecks, false)
+		receipt := runVerify("run-pass", "d-alice", deliveryPassOID, "refs/heads/main", defaultChecks)
 		if receipt.Outcome != domain.RunSucceeded {
 			t.Fatalf("outcome = %v (%+v), want succeeded", receipt.Outcome, receipt)
 		}

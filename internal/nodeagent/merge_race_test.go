@@ -47,7 +47,7 @@ func TestMergeRaceRecordsNotApplied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.StaleBase || res.State != domain.SideEffectCommitted {
+	if res.State != domain.SideEffectCommitted {
 		t.Fatalf("result = %+v, want a clean auto-rebased commit, no rejection", res)
 	}
 	// The delivery landed replayed onto the concurrent commit, not onto the base it was

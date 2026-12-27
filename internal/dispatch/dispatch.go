@@ -121,8 +121,7 @@ type PullRequest struct {
 	Instance string
 	Retired  map[domain.ID]*time.Time
 	CAS      cas.Store // holds the briefs of self-contained runs
-	// PrepareMerge lets L0 reconcile merge holds before choosing the next lease.
-	PrepareMerge func(domain.Dossier, domain.Run) (changed bool, err error)
+
 }
 
 // PullResult returns the granted lease, deterministic default brief, and soft path claims (SPEC §4.1, §4.9, §8.3).

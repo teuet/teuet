@@ -1694,9 +1694,7 @@ func TestGitWorktreeManagerAndLocalMergeGit(t *testing.T) {
 	if err != nil || newOID != commitOID {
 		t.Fatalf("ApplyCandidate = (%q, %v), want %q", newOID, err, commitOID)
 	}
-	if err := mg.VerifyTempRef(t.Context(), repo, tempRef, baseOID, merge.Candidate{CommitOID: commitOID}); err != nil {
-		t.Fatal(err)
-	}
+
 	opID := domain.SideEffectOpID("dos-1", 1, domain.ActionMerge, "refs/heads/main")
 	committed, known, _, err := mg.QueryOpID(t.Context(), repo, "refs/heads/main", opID)
 	if err != nil || !known || committed {

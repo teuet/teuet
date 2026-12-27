@@ -43,7 +43,7 @@ var (
 	ErrLostPushNotRetried = errors.New("merge: lost publish was not retried")
 	// ErrStaleBase means the protected ref advanced past the delivery's base after it was
 	// built (SPEC §4.9, §8.4): a genuine fast-forward rejection distinct from a dead
-	// grant owner, resolved by rebuilding and requeuing rather than by a human steer.
+	// grant owner, resolved by rebuilding in the current merge lease.
 	// It satisfies errors.Is(err, ErrPushRejected).
 	ErrStaleBase = fmt.Errorf("%w: protected ref advanced past the delivery base", ErrPushRejected)
 	// ErrRefTransactionRejected means Git's reference transaction refused the update
@@ -73,21 +73,9 @@ var (
 const ReasonStaleBase = "stale_base"
 
 const CheckRoundWaitPrefix = "check_round_wait:"
-const ReasonVerifyReplay = "verify_replay"
-
-var ErrVerifyReplay = errors.New(ReasonVerifyReplay)
 
 func DeferredVerification(reason string) bool {
-	return reason == ReasonVerifyReplay || strings.HasPrefix(reason, CheckRoundWaitPrefix)
-}
-
-type CheckRoundWait struct {
-	RunID  domain.ID
-	Reason string
-}
-
-func (e *CheckRoundWait) Error() string {
-	return CheckRoundWaitPrefix + string(e.RunID) + " " + e.Reason
+	return strings.HasPrefix(reason, CheckRoundWaitPrefix)
 }
 
 // ReasonSpeculativeRejected identifies an unconfirmed apply or verification rejection.
@@ -124,7 +112,7 @@ func (e *TextConflict) Unwrap() error { return ErrTextConflict }
 // continues with the tested tip and the failures, see CombinedFailure.Reason.
 const ReasonCombinedFailure = "combined_failure"
 
-// CombinedFailure is returned by Git.VerifyTempRef when the replayed delivery fails packages
+// CombinedFailure describes a historical merge-time test failure where the replay fails packages
 // that pass on the tip: the delivery and main each pass alone and fail together.
 type CombinedFailure struct {
 	Tip      string   // protected tip the replayed tree was tested against
@@ -196,10 +184,7 @@ func ParseCombinedFailure(reason string) (tip, failures string, ok bool) {
 	return strings.TrimPrefix(tip, "tip="), failures, true
 }
 
-// maxAutoRebase bounds how many times the runner rebuilds and re-publishes a candidate
-// after a stale-base push before giving up and surfacing the rejection like any other
-// (SPEC §4.9: "a tip that advances after the replay is a stale base"). A clean auto-rebase
-// stays inside one Execute call and is never reported as a merge-run failure.
+// maxAutoRebase is the retry limit of the old stack runner.
 const maxAutoRebase = 3
 
 // IsFleetBranch reports whether ref is a worker-writable fleet/* branch rather than a protected ref (SPEC §9.6).
@@ -217,12 +202,8 @@ type Candidate struct {
 	DeliverySHA256        domain.Hash `json:",omitempty"`
 	LeaseRunID            domain.ID   `json:",omitempty"`
 	TargetRef             string
-	OperationTarget       string      `json:",omitempty"`
-	PreserveDirtyCheckout bool        `json:",omitempty"`
-	VerifyOnReplay        bool        `json:",omitempty"`
-	VerifiedBase          string      `json:",omitempty"`
-	VerifiedTree          string      `json:",omitempty"`
-	Checking              []Candidate `json:",omitempty"`
+	OperationTarget       string `json:",omitempty"`
+	PreserveDirtyCheckout bool   `json:",omitempty"`
 	// Checks are the item's commands for the combined test; without one a Go module has a default (SPEC §4.9).
 	Checks []domain.Check `json:",omitempty"`
 }
@@ -250,10 +231,6 @@ type Git interface {
 	// oid, so the runner's commit-message guard can inspect it before anything is
 	// pushed (AGENTS.md "Commits and history").
 	CommitMessage(ctx context.Context, repoRoot, oid string) (string, error)
-	// VerifyTempRef checks tempRef holds a commit. For a candidate replayed onto tip it also
-	// tests the combination: it returns a *CombinedFailure when the delivery and the commits
-	// on tip each pass alone and fail together (SPEC §4.9).
-	VerifyTempRef(ctx context.Context, repoRoot, tempRef, tip string, candidate Candidate) error
 	PushFastForward(ctx context.Context, repoRoot, tempRef, targetRef string, opID domain.Hash) (publishedOID string, err error)
 	// QueryOpID queries the target ref before any retry after a lost or timed-out publish (SPEC §4.10 step 4, §8.6).
 	QueryOpID(ctx context.Context, repoRoot, targetRef string, opID domain.Hash) (committed bool, known bool, publishedOID string, err error)
@@ -292,9 +269,6 @@ type RunResult struct {
 	State           domain.SideEffectState
 	PublishedOID    string
 	RejectionReason string
-	// StaleBase marks a rejection only because the target advanced past the delivery base,
-	// so the caller can requeue a rebuild instead of charging rework.
-	StaleBase bool
 }
 
 // Runner publishes one candidate with pre-publish fence checks and query-before-retry (SPEC §4.9–§4.10, §8.6).

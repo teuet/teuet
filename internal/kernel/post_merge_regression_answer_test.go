@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -12,26 +13,36 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// regressedPostMergeFixture carries postMergeFixture's item through two post-merge probe failures
-// in a row and returns the open regression Ask: L0 retries once, the second failure is the
-// owner's to decide, and the merged item stays delivered throughout.
+// recordLegacyRegression replaces the pre-merge evidence with a failure from an old
+// post-merge lease, as could be left by an older ledger after a retained review.
+func recordLegacyRegression(ff *fleetFixture, d *domain.Dossier, commit domain.Artifact) {
+	for i := range ff.db.tx.probes {
+		p := &ff.db.tx.probes[i]
+		if p.DossierID != d.ID || p.DeliverySHA256 != commit.SHA256 {
+			continue
+		}
+		p.Result = domain.VerificationFail
+		for i := range ff.db.tx.events {
+			ev := &ff.db.tx.events[i]
+			if ev.Kind == domain.EventRunLeased && ev.EntityID == p.RunID {
+				ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{
+					Field: "verifier_published_oid", After: json.RawMessage(`"` + strings.Repeat("a", 40) + `"`),
+				})
+			}
+		}
+	}
+}
+
 func regressedPostMergeFixture(t *testing.T) (*fleetFixture, domain.Dossier, domain.Artifact, domain.Ask) {
 	t.Helper()
 	ff, d, commit := postMergeFixture(t)
-	ctx := ff.t.Context()
-	oid := strings.Repeat("a", 40)
-
-	first := ff.leasePublishedVerifier(oid)
-	ev1 := artifact(domain.ArtifactLog, "post-merge-regression-fail-1")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(first, commit, ev1, domain.VerificationFail)))(t)
-
-	equal(t, "first failure keeps the item delivered", ff.dossier(d.ID).State, domain.DossierDelivered)
-	second := ff.leasePublishedVerifier(oid)
-	ev2 := artifact(domain.ArtifactLog, "post-merge-regression-fail-2")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(second, commit, ev2, domain.VerificationFail)))(t)
-
+	ctx := t.Context()
+	recordLegacyRegression(ff, &d, commit)
+	runCmd(t, ff, func(c command) error {
+		_, err := c.evaluateAcceptance(d, "")
+		return err
+	})
 	d = ff.dossier(d.ID)
-	equal(t, "still delivered after the regression is recorded", d.State, domain.DossierDelivered)
 
 	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 	var regression *domain.Ask
@@ -160,76 +171,4 @@ func TestPostMergeRegressionAnswerAudited(t *testing.T) {
 			answeredAt.At, disposedAt.At)
 	}
 	equal(t, "both committed at the new clock time", answeredAt.At.Equal(ff.clock.at), true)
-}
-
-// TestPostMergeRegressionCanBeRerun proves rerun_check records no disposition and queues a
-// verification of the merged delivery: a pass confirms the item, another failure opens a new
-// Ask. The owner's L3 may choose it with its own token, and nothing else.
-func TestPostMergeRegressionCanBeRerun(t *testing.T) {
-	rerun := func(t *testing.T, result domain.VerificationResult) (*fleetFixture, domain.Dossier, domain.Ask) {
-		ff, d, commit, ask := regressedPostMergeFixture(t)
-		ctx := ff.t.Context()
-		unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "rerun_check"}))(t)
-		rows := unwrap(ff.db.tx.Audit(ctx, store.AuditFilter{
-			DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventPostMergeRegressionDisposed},
-		}))(t)
-		equal(t, "rerun_check records no disposition", len(rows), 0)
-		equal(t, "the item stays delivered until the rerun reports", ff.dossier(d.ID).State, domain.DossierDelivered)
-
-		lease := ff.leasePublishedVerifier(strings.Repeat("a", 40))
-		evidence := artifact(domain.ArtifactLog, "post-merge-regression-rerun-"+string(result))
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(lease, commit, evidence, result)))(t)
-		return ff, ff.dossier(d.ID), ask
-	}
-
-	t.Run("pass confirms the item", func(t *testing.T) {
-		_, d, _ := rerun(t, domain.VerificationPass)
-		equal(t, "a passing rerun confirms the item", d.State, domain.DossierConfirmed)
-	})
-
-	t.Run("failure opens a new Ask", func(t *testing.T) {
-		ff, d, first := rerun(t, domain.VerificationFail)
-		equal(t, "a failing rerun keeps the item delivered", d.State, domain.DossierDelivered)
-		var open []domain.Ask
-		for _, ask := range unwrap(ff.db.tx.Asks(ff.t.Context(), &d.ID))(t) {
-			if strings.HasPrefix(ask.RootCauseKey, "post_merge_regression:") && ask.State == domain.AskOpen {
-				open = append(open, ask)
-			}
-		}
-		equal(t, "one new open regression Ask", len(open), 1)
-		if open[0].ID == first.ID || open[0].RootCauseKey == first.RootCauseKey {
-			t.Fatalf("new Ask %+v repeats the answered one %+v", open[0], first)
-		}
-		equal(t, "rerun_check is the first option", open[0].Options[0], "rerun_check")
-	})
-
-	t.Run("owner L3 may only rerun", func(t *testing.T) {
-		ff, d, _, ask := regressedPostMergeFixture(t)
-		ctx := ff.t.Context()
-		aliceL3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
-		bobL3 := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
-		put(&ff.db.tx.tokens, "tok-alice", domain.PrincipalToken{ID: "tok-alice", Principal: aliceL3, Owner: owner.ID, CreatedAt: ff.clock.at})
-		put(&ff.db.tx.tokens, "tok-bob", domain.PrincipalToken{ID: "tok-bob", Principal: bobL3, Owner: "bob", CreatedAt: ff.clock.at})
-		other := domain.Ask{
-			ID: "ask-other", Kind: domain.AskProductTradeoff, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
-			RootCauseKey: "other", Question: "q", Options: []string{"rerun_check", "no_action"},
-			Deadline: ff.clock.at.Add(time.Hour), State: domain.AskOpen, OpenedAt: ff.clock.at,
-		}
-		put(&ff.db.tx.asks, other.ID, other)
-
-		refused := func(actor domain.Principal, id domain.ID, option string) {
-			t.Helper()
-			_, err := ff.svc.AnswerAsk(ctx, actor, AskAnswer{AskID: id, Option: option})
-			if !errors.Is(err, ErrForbidden) {
-				t.Fatalf("%s answering %s with %s: err = %v, want forbidden", actor.ID, id, option, err)
-			}
-		}
-		refused(aliceL3, ask.ID, "no_action")
-		refused(aliceL3, ask.ID, "no_action")
-		refused(aliceL3, other.ID, "rerun_check")
-		refused(bobL3, ask.ID, "rerun_check")
-
-		answered := unwrap(ff.svc.AnswerAsk(ctx, aliceL3, AskAnswer{AskID: ask.ID, Option: "rerun_check"}))(t)
-		equal(t, "ask answered by the owner's L3", answered.State, domain.AskAnswered)
-	})
 }
