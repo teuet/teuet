@@ -776,6 +776,27 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		keys[r.ID] = key
 	}
 	slices.SortFunc(queued, func(a, b domain.Run) int { return keys[a.ID].compare(keys[b.ID]) })
+	var mergePos map[domain.ID]int
+	if waits != nil {
+		mergePos = map[domain.ID]int{}
+		repoCount := map[domain.ID]int{}
+		for _, r := range queued {
+			if r.Kind == domain.KindShadow || r.Role != domain.RunMerge || r.DossierID == nil {
+				continue
+			}
+			d := dossierByID[*r.DossierID]
+			pos := 0
+			for _, target := range d.RepoTargets {
+				repoCount[target.RepoID]++
+				pos = max(pos, repoCount[target.RepoID])
+			}
+			if pos == 0 {
+				repoCount[""]++
+				pos = repoCount[""]
+			}
+			mergePos[r.ID] = pos
+		}
+	}
 
 	fleetNodes, err := tx.Nodes(ctx)
 	if err != nil {
@@ -1083,7 +1104,7 @@ queue:
 				for _, target := range d.RepoTargets {
 					if owner := merging[target.RepoID]; owner != "" {
 						if waits != nil {
-							waits[run.ID] = domain.DossierWait{WaitingOn: domain.WaitNone, Detail: &domain.WaitDetail{Ref: owner, Token: fmt.Sprintf("%s%s:%s", domain.MergeBusyPrefix, owner, target.RepoID)}}
+							waits[run.ID] = domain.DossierWait{WaitingOn: domain.WaitNone, Since: run.QueuedAt, Detail: &domain.WaitDetail{Ref: owner, Token: fmt.Sprintf("%s%s:%s", domain.MergeBusyPrefix, owner, target.RepoID)}}
 						}
 						continue queue
 					}
@@ -1185,6 +1206,15 @@ queue:
 					wait = domain.DossierWait{WaitingOn: filtered.waitReason, Detail: &domain.WaitDetail{Token: filtered.cause}}
 				}
 				if wait.Detail != nil {
+					if !isDeterministicRole(run.Role) && len(ranked) > 0 {
+						detail := *wait.Detail
+						if ranked[0].model != nil && *ranked[0].model != "" {
+							detail.Model = *ranked[0].model
+						} else {
+							detail.Model = ranked[0].pool.Runtime
+						}
+						wait.Detail = &detail
+					}
 					waits[run.ID] = wait
 				}
 			}
@@ -1548,6 +1578,16 @@ queue:
 		}, nil
 	}
 
+	if waits != nil {
+		for runID, pos := range mergePos {
+			if w, ok := waits[runID]; ok && w.Detail != nil {
+				detail := *w.Detail
+				detail.MergeQueuePos = pos
+				w.Detail = &detail
+				waits[runID] = w
+			}
+		}
+	}
 	return PullResult{Leased: false}, nil
 }
 

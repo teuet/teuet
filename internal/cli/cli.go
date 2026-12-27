@@ -84,7 +84,7 @@ Commands:
   genome rollback           Roll back router_state or policy_pack
   autonomy show|set         Read or set the autonomy envelope and taxonomy (human only)
   status                    Show what needs you, stopped, runs or waits, and the quota (--all, --since TIME)
-  show <dossier>            Show one item: where it stands, why it stopped, and its history
+  show <dossier> ...        Show one or more items: state, wait, runs timeline, and short goal (--all for full)
   goals                     Read the Goals & Dependencies projection
   efficiency                Read the Efficiency projection
   evolution                 Read the Evolution projection

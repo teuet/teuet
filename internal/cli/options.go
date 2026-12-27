@@ -126,6 +126,26 @@ func resolveDossierArg(flagVal string, positionals []string) (domain.ID, error) 
 	return resolveIDArg("dossier", "dossier", flagVal, positionals)
 }
 
+func resolveDossierArgs(flagVal string, positionals []string) ([]domain.ID, error) {
+	flagVal = strings.TrimSpace(flagVal)
+	var ids []domain.ID
+	for _, pos := range positionals {
+		if trimmed := strings.TrimSpace(pos); trimmed != "" {
+			ids = append(ids, domain.ID(trimmed))
+		}
+	}
+	if flagVal != "" && len(ids) > 0 {
+		return nil, errors.New("specify dossier ID either positionally or with --dossier, not both")
+	}
+	if flagVal != "" {
+		return []domain.ID{domain.ID(flagVal)}, nil
+	}
+	if len(ids) == 0 {
+		return nil, errors.New("--dossier (or positional dossier ID) is required")
+	}
+	return ids, nil
+}
+
 func (p *options) parse(args []string) error {
 	var positionals []string
 	for len(args) > 0 {

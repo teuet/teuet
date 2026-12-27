@@ -149,7 +149,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 	if !hasText(string(id)) {
 		return domain.DossierView{}, invalid("dossier view requires a dossier ID")
 	}
-	return read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.DossierView, error) {
+	view, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.DossierView, error) {
 		asOf := utc(s.clock.Now())
 		d, err := r.Dossier(ctx, id)
 		if err != nil {
@@ -456,6 +456,21 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			HeldMergeBatches: batches,
 		}, nil
 	})
+	if err != nil {
+		return domain.DossierView{}, err
+	}
+	for _, p := range view.ProbeResults {
+		if p.Result == domain.VerificationPass || p.EvidenceSHA256 == "" {
+			continue
+		}
+		if text, ok := s.failureLine(ctx, p.EvidenceSHA256); ok && text != "" {
+			if view.ProbeFailures == nil {
+				view.ProbeFailures = map[domain.ID]string{}
+			}
+			view.ProbeFailures[p.ID] = text
+		}
+	}
+	return view, nil
 }
 
 func (s *service) Recall(ctx context.Context, words []string, limit int) (string, error) {
@@ -1053,6 +1068,9 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 			if free || windows && wait.WaitingOn == domain.WaitNode ||
 				d.State == domain.DossierDelivered && strings.HasPrefix(hold.Detail.Token, dispatch.VendorWaitPrefix) && wait.Detail != nil && wait.Detail.Token == domain.HumanDecisionWait {
 				wait.WaitingOn, wait.Detail, wait.DetailUnavailable, wait.For, wait.Ask = hold.WaitingOn, hold.Detail, "", "", nil
+				if !hold.Since.IsZero() {
+					wait.Since = hold.Since
+				}
 			}
 		}
 		if wait.WaitingOn == domain.WaitNone && wait.Detail == nil && d.State != domain.DossierParked {

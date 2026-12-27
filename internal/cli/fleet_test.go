@@ -937,7 +937,7 @@ func TestDossierShow(t *testing.T) {
 		"class=capability",
 		`hypothesis="needs higher tier model"`,
 		"Runs (1):",
-		"eeee5555  worker  runtime=codex  node=bbbb2222  epoch=1  outcome=failed  tier=high  cost=$1.25",
+		"worker #1  codex  queued=2026-01-02T02:59:05Z  started=-  ended=-  outcome=failed  [eeee5555]  node=bbbb2222  tier=high  cost=$1.25",
 		`error_class=failure  error_message="runtime exited with code 1"`,
 		"Artifacts (1):",
 		"Probes (1):",

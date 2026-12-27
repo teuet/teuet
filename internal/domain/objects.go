@@ -1,6 +1,10 @@
 package domain
 
-import "time"
+import (
+	"cmp"
+	"slices"
+	"time"
+)
 
 // RunRole is the role of an execution (SPEC §2.2).
 type RunRole string
@@ -144,6 +148,27 @@ func (r Run) ModelName() string {
 		return *r.Model
 	}
 	return r.Runtime
+}
+
+// RunRounds assigns a 1-based round number per role for non-shadow runs, ordered by queue time then ID.
+func RunRounds(runs []Run) map[ID]int {
+	if len(runs) == 0 {
+		return nil
+	}
+	ordered := slices.Clone(runs)
+	slices.SortFunc(ordered, func(a, b Run) int {
+		return cmp.Or(a.QueuedAt.Compare(b.QueuedAt), cmp.Compare(a.ID, b.ID))
+	})
+	counts := map[RunRole]int{}
+	rounds := make(map[ID]int, len(ordered))
+	for _, r := range ordered {
+		if r.Kind == KindShadow {
+			continue
+		}
+		counts[r.Role]++
+		rounds[r.ID] = counts[r.Role]
+	}
+	return rounds
 }
 
 // WaitingTime returns how long the run waited in the queue before its first lease,

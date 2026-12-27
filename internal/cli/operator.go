@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -231,37 +232,67 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return parsedOp{}, errors.New("dossier add was removed; use teuet do --detach")
 	case "show", "dossier show":
 		dossierFlag := p.dossierArg()
-		var rawID domain.ID
+		var all *bool
+		if name == "show" {
+			p.maxPositional = math.MaxInt
+			p.positionalUsage = "[dossier ...]"
+			all = p.Bool("all", false, "show the full goal, every earlier goal revision, and all check receipts")
+		}
+		var rawIDs []domain.ID
 		validate = func() (err error) {
+			if name == "show" {
+				rawIDs, err = resolveDossierArgs(*dossierFlag, p.positionals)
+				return err
+			}
+			var rawID domain.ID
 			rawID, err = resolveDossierArg(*dossierFlag, p.positionals)
+			rawIDs = []domain.ID{rawID}
 			return err
 		}
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			id, err := resolveID(ctx, s, domain.EntityDossier, rawID)
-			if err != nil {
-				return opResult{}, err
-			}
-			view, err := s.l0.DossierView(ctx, id)
-			if err != nil {
-				return opResult{}, notFound(domain.EntityDossier, id, err)
-			}
-			if s.supervised || s.actor.Kind == domain.PrincipalL3 {
-				if err := s.l0.RecordItemRead(ctx, s.actor, id); err != nil {
+			showAll := all != nil && *all
+			items := make([]dossierJSON, 0, len(rawIDs))
+			for _, rawID := range rawIDs {
+				id, err := resolveID(ctx, s, domain.EntityDossier, rawID)
+				if err != nil {
 					return opResult{}, err
 				}
-			}
-			data := encodeDossier(view)
-			if name == "dossier show" { // JSON only; `teuet show` is for reading
-				return opResult{data: data}, nil
+				view, err := s.l0.DossierView(ctx, id)
+				if err != nil {
+					return opResult{}, notFound(domain.EntityDossier, id, err)
+				}
+				if s.supervised || s.actor.Kind == domain.PrincipalL3 {
+					if err := s.l0.RecordItemRead(ctx, s.actor, id); err != nil {
+						return opResult{}, err
+					}
+				}
+				data := encodeDossier(view)
+				if name == "dossier show" { // JSON only; `teuet show` is for reading
+					return opResult{data: data}, nil
+				}
+				items = append(items, data)
 			}
 			now, err := s.l0.Now(ctx, s.actor.ID)
 			if err != nil {
 				return opResult{}, err
 			}
-			if i := slices.IndexFunc(now.Status, func(l domain.StatusLine) bool { return l.DossierID == id }); i >= 0 {
-				data.Status = &now.Status[i]
+			statusByID := make(map[domain.ID]domain.StatusLine, len(now.Status))
+			for _, l := range now.Status {
+				if l.DossierID != "" {
+					statusByID[l.DossierID] = l
+				}
 			}
-			return opResult{data: data, text: formatDossierView(data, s.now())}, nil
+			blocks := make([]string, len(items))
+			for i := range items {
+				if line, ok := statusByID[items[i].Dossier.ID]; ok {
+					items[i].Status = &line
+				}
+				blocks[i] = formatDossierViewMode(items[i], s.now(), showAll)
+			}
+			if len(items) == 1 {
+				return opResult{data: items[0], text: blocks[0]}, nil
+			}
+			return opResult{data: items, text: strings.Join(blocks, "\n")}, nil
 		}
 	case "dossier retitle":
 		dossierFlag := p.dossierArg()

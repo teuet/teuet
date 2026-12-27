@@ -57,11 +57,13 @@ func formatShortIDs(ids []domain.ID) string {
 	return strings.Join(mapList(ids, shortID), ",")
 }
 
-// Without --all the status fits in 60 lines: each of the five groups takes at most a blank line, a
-// heading and a count of the rest, next to the first line of the screen.
+// Without --all the status fits in 60 lines: running and waiting items claim room first so less
+// important groups never cut them to a bare number, and landed goals collapse to one line.
 const (
-	statusItemLines  = 36
+	statusScreenMax  = 60
 	statusQuotaLines = 8
+	shortGoalMax     = 160
+	revGoalMax       = 100
 )
 
 var statusHeadings = map[domain.StatusGroup]string{
@@ -72,39 +74,93 @@ var statusHeadings = map[domain.StatusGroup]string{
 func formatStatus(lines []domain.StatusLine, warnings []string, asOf time.Time, all bool, nodes *[]domain.NodeStatus) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Status (as of %s)\n", asOf.UTC().Format("2006-01-02 15:04 UTC"))
+	headerLines := 1 + len(warnings)
 	for _, w := range warnings {
 		fmt.Fprintf(&b, "warning: %s\n", w)
 	}
-	room := max(0, statusItemLines-len(warnings))
+	var limitLines []string
 	if nodes != nil {
 		for _, n := range *nodes {
 			if n.RunLimit != "" {
-				fmt.Fprintf(&b, "  %s  %s\n", nodeDisplayID(n.ID), n.RunLimit)
-				room = max(0, room-1)
+				limitLines = append(limitLines, fmt.Sprintf("  %s  %s\n", nodeDisplayID(n.ID), n.RunLimit))
 			}
 		}
 	}
-	for _, group := range domain.StatusGroups {
+	statusOrder := []domain.StatusGroup{domain.StatusRunning, domain.StatusWaiting, domain.StatusNeedsYou, domain.StatusStopped, domain.StatusQuota}
+	display := map[domain.StatusGroup][]string{}
+	counts := map[domain.StatusGroup]int{}
+	landedCount := 0
+	nonEmpty := 0
+	for _, group := range statusOrder {
 		rows := slices.DeleteFunc(slices.Clone(lines), func(l domain.StatusLine) bool { return l.Group != group })
 		if len(rows) == 0 {
 			continue
 		}
-		shown := min(len(rows), room)
-		if group == domain.StatusQuota {
-			shown = min(len(rows), statusQuotaLines)
+		nonEmpty++
+		counts[group] = len(rows)
+		for _, line := range rows {
+			if group == domain.StatusNeedsYou && !all && line.Why == "kr_landed" {
+				landedCount++
+				continue
+			}
+			display[group] = append(display[group], statusText(line, asOf))
+		}
+		if group == domain.StatusNeedsYou && !all && landedCount > 0 {
+			word := "goals have"
+			if landedCount == 1 {
+				word = "goal has"
+			}
+			display[group] = append(display[group], fmt.Sprintf("%d %s no remaining work  `teuet status --all`", landedCount, word))
+		}
+	}
+	shown := map[domain.StatusGroup]int{}
+	limitShown := len(limitLines)
+	if all {
+		for g, rows := range display {
+			shown[g] = len(rows)
+		}
+	} else {
+		// Each non-empty group takes a blank line, a heading, and at most one truncation line.
+		budget := max(0, statusScreenMax-headerLines-nonEmpty*3)
+		rLen, wLen := len(display[domain.StatusRunning]), len(display[domain.StatusWaiting])
+		if rLen+wLen <= budget {
+			shown[domain.StatusRunning], shown[domain.StatusWaiting] = rLen, wLen
+			budget -= rLen + wLen
 		} else {
-			room -= shown
+			half := budget / 2
+			wShow := min(wLen, half)
+			rShow := min(rLen, budget-wShow)
+			wShow = min(wLen, budget-rShow)
+			shown[domain.StatusRunning], shown[domain.StatusWaiting] = rShow, wShow
+			budget -= rShow + wShow
 		}
-		if all {
-			shown = len(rows)
+		for _, g := range []domain.StatusGroup{domain.StatusNeedsYou, domain.StatusStopped} {
+			n := min(len(display[g]), budget)
+			shown[g] = n
+			budget -= n
 		}
-		fmt.Fprintf(&b, "\n%s (%d)\n", statusHeadings[group], len(rows))
-		for _, line := range rows[:shown] {
-			fmt.Fprintf(&b, "  %s\n", statusText(line, asOf))
+		shown[domain.StatusQuota] = min(len(display[domain.StatusQuota]), min(budget, statusQuotaLines))
+		budget -= shown[domain.StatusQuota]
+		limitShown = min(len(limitLines), budget)
+	}
+	for _, group := range statusOrder {
+		rows := display[group]
+		if len(rows) == 0 {
+			continue
 		}
-		if rest := len(rows) - shown; rest > 0 {
+		fmt.Fprintf(&b, "\n%s (%d)\n", statusHeadings[group], counts[group])
+		for _, text := range rows[:shown[group]] {
+			fmt.Fprintf(&b, "  %s\n", text)
+		}
+		if rest := len(rows) - shown[group]; rest > 0 {
+			if group == domain.StatusNeedsYou && !all && landedCount > 1 {
+				rest += landedCount - 1
+			}
 			fmt.Fprintf(&b, "  … %d more, `teuet status --all`\n", rest)
 		}
+	}
+	for _, line := range limitLines[:limitShown] {
+		b.WriteString(line)
 	}
 	if len(lines) == 0 {
 		b.WriteString("Nothing to show\n")
@@ -177,6 +233,20 @@ var statusNexts = map[string]string{
 	"resume": "resumes", "start": "starts by itself", "retry": "tries again", "reset": "resets",
 }
 
+func runLabel(role domain.RunRole, round int, model string) string {
+	if role == "" {
+		return ""
+	}
+	label := string(role)
+	if round > 0 {
+		label += fmt.Sprintf(" #%d", round)
+	}
+	if model != "" {
+		label += " (" + model + ")"
+	}
+	return label
+}
+
 // statusText is one line of the status: title, short ID, why it stands there, for how long, what
 // comes next, and the command where the reader can act.
 func statusText(l domain.StatusLine, asOf time.Time) string {
@@ -185,7 +255,11 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 	case "failed":
 		why = string(l.Stage) + " failed"
 	case "running":
-		why = string(l.Stage) + " runs"
+		if label := runLabel(l.Role, l.Round, l.Model); label != "" {
+			why = label + " runs"
+		} else {
+			why = string(l.Stage) + " runs"
+		}
 		if l.WaitingOn == domain.WaitExternal {
 			if reason := routingWaitText(&domain.DossierWait{Detail: l.Detail}); reason != "" {
 				why += ", " + reason
@@ -212,6 +286,12 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 			}), ", ")
 		} else if reason := routingWaitText(&domain.DossierWait{Detail: l.Detail}); reason != "" {
 			why = reason
+		}
+		if l.MergeQueuePos > 0 {
+			why += fmt.Sprintf(" (merge queue #%d)", l.MergeQueuePos)
+		}
+		if label := runLabel(l.Role, l.Round, l.Model); label != "" {
+			why = label + "  " + why
 		}
 	case "decision":
 		if l.Stage != "" {
@@ -303,7 +383,7 @@ func dossierSection[T any](b *strings.Builder, title string, items []T, write fu
 	}
 }
 
-func formatDossier(view domain.DossierView, now time.Time) string {
+func formatDossierHeader(view domain.DossierView) string {
 	d := view.Dossier
 	var b strings.Builder
 	fmt.Fprintf(&b, "Dossier %s (rev %d)\n", shortID(d.ID), d.Rev)
@@ -319,6 +399,24 @@ func formatDossier(view domain.DossierView, now time.Time) string {
 	} else {
 		fmt.Fprintf(&b, "  State:      %s\n", d.State)
 	}
+	return b.String()
+}
+
+func oneLineGoal(goal string, limit int) (string, bool) {
+	trimmed := strings.TrimSpace(goal)
+	first, rest, hasNL := strings.Cut(trimmed, "\n")
+	first = strings.TrimSpace(first)
+	clipped := hasNL && strings.TrimSpace(rest) != ""
+	if len([]rune(first)) > limit {
+		first = domain.Clip(first, limit)
+		clipped = true
+	}
+	return first, clipped
+}
+
+func formatDossierBody(view domain.DossierView, now time.Time, all bool) string {
+	d := view.Dossier
+	var b strings.Builder
 	if view.ReopenedCount > 0 {
 		fmt.Fprintf(&b, "  Reopened:   %d\n", view.ReopenedCount)
 	}
@@ -357,7 +455,15 @@ func formatDossier(view domain.DossierView, now time.Time) string {
 		fmt.Fprintf(&b, "  %s\n", strings.Join(meta, "  "))
 	}
 	if d.Intent.Goal != "" || d.Intent.Rev > 0 {
-		fmt.Fprintf(&b, "  Goal:       %s (intent rev %d)\n", d.Intent.Goal, d.Intent.Rev)
+		goal := d.Intent.Goal
+		if !all {
+			if short, clipped := oneLineGoal(goal, shortGoalMax); clipped {
+				goal = fmt.Sprintf("%s … (`teuet show --all %s` for full goal)", short, shortID(d.ID))
+			} else {
+				goal = short
+			}
+		}
+		fmt.Fprintf(&b, "  Goal:       %s (intent rev %d)\n", goal, d.Intent.Rev)
 	}
 	if len(d.Intent.Acceptance) > 0 {
 		b.WriteString("  Checks:\n")
@@ -498,7 +604,47 @@ func heldStackWaitText(detail *domain.WaitDetail) string {
 	return text
 }
 
+func formatRunTime(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func formatRunTimePtr(t *time.Time) string {
+	if t == nil {
+		return "-"
+	}
+	return formatRunTime(*t)
+}
+
+func formatProbeTime(p domain.ProbeResult) string {
+	if p.DurationMs != nil {
+		ms := *p.DurationMs
+		if ms < 1000 {
+			return fmt.Sprintf("%dms", ms)
+		}
+		d := time.Duration(ms) * time.Millisecond
+		if d < time.Minute {
+			return fmt.Sprintf("%.1fs", d.Seconds())
+		}
+		return d.Round(time.Second).String()
+	}
+	return formatRunTime(p.RecordedAt)
+}
+
+func runModelDisplay(r runJSON) string {
+	if r.Model != nil && *r.Model != "" {
+		return *r.Model
+	}
+	return cmp.Or(r.Runtime, "-")
+}
+
 func formatDossierView(view dossierJSON, now time.Time) string {
+	return formatDossierViewMode(view, now, false)
+}
+
+func formatDossierViewMode(view dossierJSON, now time.Time, all bool) string {
 	var b strings.Builder
 	asOf := view.AsOf
 	if asOf.IsZero() {
@@ -510,7 +656,87 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 			fmt.Fprintf(&b, "  Evidence:   /api/v1/artifacts/%s\n", view.Status.Evidence)
 		}
 	}
-	b.WriteString(formatDossier(view.DossierView, asOf))
+	b.WriteString(formatDossierHeader(view.DossierView))
+	if reason := routingWaitText(view.Wait); reason != "" &&
+		(view.Status == nil || view.Status.Reason != reason && !(view.Wait.Detail.HeldRound() && view.Status.Detail.HeldRound())) {
+		fmt.Fprintf(&b, "  Reason:     %s\n", reason)
+	}
+	if also := alsoOrdered(view.Wait); also != "" {
+		fmt.Fprintf(&b, "  Also waits: %s\n", also)
+	}
+
+	runs := slices.Clone(view.Runs)
+	slices.SortFunc(runs, func(a, b runJSON) int {
+		return cmp.Or(a.QueuedAt.Compare(b.QueuedAt), cmp.Compare(a.ID, b.ID))
+	})
+	probesByRun := map[domain.ID][]domain.ProbeResult{}
+	for _, p := range view.ProbeResults {
+		if p.RunID != "" {
+			probesByRun[p.RunID] = append(probesByRun[p.RunID], p)
+		}
+	}
+	for id := range probesByRun {
+		slices.SortFunc(probesByRun[id], func(a, b domain.ProbeResult) int {
+			return cmp.Or(cmp.Compare(a.CheckID, b.CheckID), a.RecordedAt.Compare(b.RecordedAt), cmp.Compare(a.ID, b.ID))
+		})
+	}
+	shownProbes := map[domain.ID]bool{}
+	dossierSection(&b, "Runs", runs, func(r runJSON) {
+		outcome := pick(r.LeaseEpoch == 0, "queued", "active")
+		if r.Outcome != nil {
+			outcome = string(*r.Outcome)
+		}
+		role := string(r.Role)
+		if r.Round > 0 {
+			role += fmt.Sprintf(" #%d", r.Round)
+		}
+		fmt.Fprintf(&b, "    - %s  %s  queued=%s  started=%s  ended=%s  outcome=%s",
+			role, runModelDisplay(r), formatRunTime(r.QueuedAt), formatRunTimePtr(r.LeasedAt), formatRunTimePtr(r.EndedAt), outcome)
+		if r.Cause != "" {
+			fmt.Fprintf(&b, "  cause=%s", r.Cause)
+		}
+		fmt.Fprintf(&b, "  [%s]", shortID(r.ID))
+		if r.NodeID != "" {
+			fmt.Fprintf(&b, "  node=%s", nodeDisplayOrDash(r.NodeID))
+		}
+		if r.ModelTier != nil && *r.ModelTier != "" {
+			fmt.Fprintf(&b, "  tier=%s", *r.ModelTier)
+		} else if r.Model != nil && *r.Model != "" {
+			b.WriteString("  tier=unavailable (unlisted model)")
+		}
+		if r.ReviewerIndependence == domain.ReviewerSessionOnly {
+			b.WriteString("  same vendor as the author")
+		}
+		if r.Cost.Value != nil {
+			fmt.Fprintf(&b, "  cost=$%.2f", *r.Cost.Value)
+		} else if r.Model != nil && *r.Model != "" && (r.ModelTier == nil || *r.ModelTier == "") && r.Cost.Unavailable != "" {
+			fmt.Fprintf(&b, "  cost=unavailable (%s)", r.Cost.Unavailable)
+		}
+		if r.ErrorClass != "" {
+			fmt.Fprintf(&b, "  error_class=%s", r.ErrorClass)
+		}
+		if r.ErrorMessage != "" {
+			fmt.Fprintf(&b, "  error_message=%q", r.ErrorMessage)
+		}
+		for _, s := range domain.Shortcuts {
+			if cause := r.Shortcuts[s]; cause != "" {
+				fmt.Fprintf(&b, "  %s_failed=%q", s, cause)
+			}
+		}
+		b.WriteByte('\n')
+		for _, p := range probesByRun[r.ID] {
+			shownProbes[p.ID] = true
+			fmt.Fprintf(&b, "      * %s  %s  %s", p.CheckID, p.Result, formatProbeTime(p))
+			if p.Result != domain.VerificationPass {
+				if line := view.ProbeFailures[p.ID]; line != "" {
+					fmt.Fprintf(&b, "  %s", line)
+				}
+			}
+			b.WriteByte('\n')
+		}
+	})
+
+	b.WriteString(formatDossierBody(view.DossierView, asOf, all))
 	if view.Dossier.Place() != "" {
 		fmt.Fprintf(&b, "  Outside target: %s\n", view.Dossier.Place())
 	}
@@ -567,13 +793,6 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 	if view.Deliveries > 0 || view.GoalRevisions > 0 {
 		fmt.Fprintf(&b, "  History:    delivered %d times, %d goal revisions\n", view.Deliveries, view.GoalRevisions)
 	}
-	if reason := routingWaitText(view.Wait); reason != "" &&
-		(view.Status == nil || view.Status.Reason != reason && !(view.Wait.Detail.HeldRound() && view.Status.Detail.HeldRound())) {
-		fmt.Fprintf(&b, "  Reason:     %s\n", reason)
-	}
-	if also := alsoOrdered(view.Wait); also != "" {
-		fmt.Fprintf(&b, "  Also waits: %s\n", also)
-	}
 
 	fmt.Fprintf(&b, "  Tokens:     %s\n", view.Tokens)
 	if view.Cost.Value != nil {
@@ -588,8 +807,16 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 
 	if len(view.IntentHistory) > 1 {
 		dossierSection(&b, "Intent history", view.IntentHistory, func(rev domain.IntentRevision) {
+			goal := rev.Intent.Goal
+			if !all {
+				if short, clipped := oneLineGoal(goal, revGoalMax); clipped {
+					goal = short + " …"
+				} else {
+					goal = short
+				}
+			}
 			fmt.Fprintf(&b, "    - rev %d (%s) by %s %s: %s\n",
-				rev.Intent.Rev, shortHash(rev.Intent.SHA256), rev.ChangedBy, relativeTime(rev.ChangedAt, asOf), rev.Intent.Goal)
+				rev.Intent.Rev, shortHash(rev.Intent.SHA256), rev.ChangedBy, relativeTime(rev.ChangedAt, asOf), goal)
 		})
 	}
 	dossierSection(&b, "Last actions", view.Actions, func(a domain.ItemAction) {
@@ -613,43 +840,14 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		}
 		b.WriteByte('\n')
 	})
-	dossierSection(&b, "Runs", view.Runs, func(r runJSON) {
-		outcome := pick(r.LeaseEpoch == 0, "queued", "active")
-		if r.Outcome != nil {
-			outcome = string(*r.Outcome)
-		}
-		fmt.Fprintf(&b, "    - %s  %s  runtime=%s  node=%s  epoch=%d  outcome=%s",
-			shortID(r.ID), r.Role, cmp.Or(r.Runtime, "-"), nodeDisplayOrDash(r.NodeID), r.LeaseEpoch, outcome)
-		if r.ModelTier != nil && *r.ModelTier != "" {
-			fmt.Fprintf(&b, "  tier=%s", *r.ModelTier)
-		} else if r.Model != nil && *r.Model != "" {
-			b.WriteString("  tier=unavailable (unlisted model)")
-		}
-		if r.ReviewerIndependence == domain.ReviewerSessionOnly {
-			b.WriteString("  same vendor as the author")
-		}
-		if r.Cost.Value != nil {
-			fmt.Fprintf(&b, "  cost=$%.2f", *r.Cost.Value)
-		} else if r.Model != nil && *r.Model != "" && (r.ModelTier == nil || *r.ModelTier == "") && r.Cost.Unavailable != "" {
-			fmt.Fprintf(&b, "  cost=unavailable (%s)", r.Cost.Unavailable)
-		}
-		if r.ErrorClass != "" {
-			fmt.Fprintf(&b, "  error_class=%s", r.ErrorClass)
-		}
-		if r.ErrorMessage != "" {
-			fmt.Fprintf(&b, "  error_message=%q", r.ErrorMessage)
-		}
-		for _, s := range domain.Shortcuts {
-			if cause := r.Shortcuts[s]; cause != "" {
-				fmt.Fprintf(&b, "  %s_failed=%q", s, cause)
-			}
-		}
-		b.WriteByte('\n')
-	})
 	dossierSection(&b, "Artifacts", view.Artifacts, func(a domain.Artifact) {
 		fmt.Fprintf(&b, "    - %s  type=%s  size=%d  scan=%s\n", shortHash(a.SHA256), a.Type, a.Size, a.SecretScan)
 	})
-	dossierSection(&b, "Probes", view.ProbeResults, func(p domain.ProbeResult) {
+	probes := view.ProbeResults
+	if !all {
+		probes = slices.DeleteFunc(slices.Clone(probes), func(p domain.ProbeResult) bool { return shownProbes[p.ID] })
+	}
+	dossierSection(&b, "Probes", probes, func(p domain.ProbeResult) {
 		fmt.Fprintf(&b, "    - check=%s  result=%s  delivery=%s  evidence=%s",
 			p.CheckID, p.Result, shortHash(p.DeliverySHA256), shortHash(p.EvidenceSHA256))
 		if oid := view.ProbeCommits[p.ID]; oid != "" {
@@ -659,6 +857,11 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 				if oid != m.BranchHead {
 					fmt.Fprintf(&b, "  branch head %s no longer contains the merge", shortHash(domain.Hash(m.BranchHead)))
 				}
+			}
+		}
+		if p.Result != domain.VerificationPass {
+			if line := view.ProbeFailures[p.ID]; line != "" {
+				fmt.Fprintf(&b, "  %s", line)
 			}
 		}
 		b.WriteByte('\n')

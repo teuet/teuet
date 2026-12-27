@@ -57,6 +57,8 @@ type runJSON struct {
 	ID                   domain.ID                   `json:"id"`
 	DossierID            *domain.ID                  `json:"dossier_id,omitempty"`
 	Role                 domain.RunRole              `json:"role"`
+	Round                int                         `json:"round,omitempty"`
+	Cause                domain.RunCause             `json:"cause,omitempty"`
 	NodeID               domain.ID                   `json:"node_id"`
 	LeaseEpoch           int64                       `json:"lease_epoch"`
 	LeaseExpiresAt       *time.Time                  `json:"lease_expires_at,omitempty"`
@@ -92,7 +94,7 @@ func encodeRun(run domain.Run, asOf time.Time) runJSON {
 		costReason = "unlisted model"
 	}
 	return runJSON{
-		ID: run.ID, DossierID: run.DossierID, Role: run.Role, NodeID: run.NodeID,
+		ID: run.ID, DossierID: run.DossierID, Role: run.Role, Cause: run.Cause, NodeID: run.NodeID,
 		LeaseEpoch: run.LeaseEpoch, LeaseExpiresAt: run.LeaseExpiresAt,
 		QueuedAt: run.QueuedAt, LeasedAt: run.LeasedAt, EndedAt: run.EndedAt, Outcome: run.Outcome,
 		ErrorClass: run.ErrorClass, ErrorMessage: run.ErrorMessage, Shortcuts: run.Shortcuts,
@@ -149,9 +151,14 @@ type dossierJSON struct {
 }
 
 func encodeDossier(view domain.DossierView) dossierJSON {
+	rounds := domain.RunRounds(view.Runs)
 	return dossierJSON{
 		DossierView: view,
-		Runs:        mapList(view.Runs, func(run domain.Run) runJSON { return encodeRun(run, view.AsOf) }),
+		Runs: mapList(view.Runs, func(run domain.Run) runJSON {
+			r := encodeRun(run, view.AsOf)
+			r.Round = rounds[run.ID]
+			return r
+		}),
 	}
 }
 

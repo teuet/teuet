@@ -217,6 +217,7 @@ func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 		l.Group = domain.StatusWaiting // for the other member
 		return l.DossierID == ""
 	})
+	fillMergeQueuePos(lines, w.runs, w.byID)
 	slices.SortFunc(lines, func(a, b *domain.StatusLine) int {
 		return cmp.Or(cmp.Compare(slices.Index(domain.StatusGroups, a.Group), slices.Index(domain.StatusGroups, b.Group)),
 			a.Since.Compare(b.Since), cmp.Compare(a.DossierID, b.DossierID), cmp.Compare(a.Ref, b.Ref))
@@ -244,15 +245,32 @@ func waitsForMember(lines []domain.StatusLine, member domain.ID) []domain.Status
 // place decides the group of a live item from its own state, before the inbox speaks.
 func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f *dossierFacts, receipts map[domain.ID]runStopReason) {
 	line.WaitingOn, line.Detail = cmp.Or(wait.WaitingOn, d.WaitingOn), wait.Detail
+	if line.Detail != nil && line.Detail.MergeQueuePos > 0 {
+		line.MergeQueuePos = line.Detail.MergeQueuePos
+	}
 	if !wait.Since.IsZero() {
 		line.Since = wait.Since
 	}
+	rounds := domain.RunRounds(f.runs)
+	attachQueued := func() {
+		if q, ok := queuedRunForStatus(f.runs, line.Stage); ok {
+			line.Role, line.Round, line.Model = q.Role, rounds[q.ID], q.ModelName()
+			if line.Model == "" && line.Detail != nil {
+				line.Model = line.Detail.Model
+			}
+			if line.Detail.MergeBusy() && !q.QueuedAt.IsZero() {
+				line.Since = q.QueuedAt
+			}
+		}
+	}
 	if line.Detail.HeldStack() {
 		line.Group, line.Why, line.Stage, line.Next = domain.StatusWaiting, "waiting", domain.StageVerify, string(domain.StageVerify)
+		attachQueued()
 		return
 	}
 	if line.Detail.MergeBusy() || line.Detail.HeldRound() {
 		line.Group, line.Why, line.Stage, line.Next = domain.StatusWaiting, "waiting", domain.StageMerge, string(domain.StageMerge)
+		attachQueued()
 		return
 	}
 	steps := pipeline(d.State, d.WaitingOn, f)
@@ -279,6 +297,7 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 		}
 		if on != domain.WaitNone && on != "" {
 			line.Group, line.Next = domain.StatusWaiting, "resume"
+			attachQueued()
 		}
 	case len(active) > 0:
 		run := slices.MinFunc(active, func(a, b domain.Run) int {
@@ -287,6 +306,7 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 		// What failed before is the reason for this run, not for a stop.
 		line.Reason, line.ReasonUnavailable, line.Evidence = "", "", ""
 		line.Group, line.Why, line.Stage, line.Since = domain.StatusRunning, "running", runStage(run.Role), run.WorkStart()
+		line.Role, line.Round, line.Model = run.Role, rounds[run.ID], run.ModelName()
 		at := slices.IndexFunc(steps, func(s domain.PipelineStep) bool { return s.Stage == line.Stage })
 		line.Next = nextStage(steps[at+1:])
 	case wait.CancelledDependency():
@@ -297,6 +317,7 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 			line.Next = "coordinate"
 		} else if line.Stage == domain.StageVerify && headline(d.State, steps, on, nil, nil).FailureDisposition != "" {
 			line.Group, line.Next = domain.StatusWaiting, "retry"
+			attachQueued()
 		}
 	default:
 		line.Group, line.Why, line.Next = domain.StatusWaiting, "waiting", "start"
@@ -306,6 +327,69 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 			line.Why, line.Next = "failed", "retry"
 		} else if d.State == domain.DossierDelivered {
 			line.Next = nextStage(steps)
+		}
+		attachQueued()
+	}
+}
+
+func queuedRunForStatus(runs []domain.Run, stage domain.PipelineStage) (domain.Run, bool) {
+	var best, match domain.Run
+	for _, r := range runs {
+		if r.EndedAt != nil || r.LeaseEpoch != 0 || r.Kind == domain.KindShadow {
+			continue
+		}
+		if best.ID == "" || cmp.Or(r.QueuedAt.Compare(best.QueuedAt), cmp.Compare(r.ID, best.ID)) < 0 {
+			best = r
+		}
+		if stage != "" && runStage(r.Role) == stage {
+			if match.ID == "" || cmp.Or(r.QueuedAt.Compare(match.QueuedAt), cmp.Compare(r.ID, match.ID)) < 0 {
+				match = r
+			}
+		}
+	}
+	if match.ID != "" {
+		return match, true
+	}
+	return best, best.ID != ""
+}
+
+// fillMergeQueuePos fills MergeQueuePos for waiting merge runs that did not already receive one
+// from the scheduler's wait pass (for example when a node is free or in unit tests).
+func fillMergeQueuePos(lines []*domain.StatusLine, runs []domain.Run, byID map[domain.ID]domain.Dossier) {
+	var queued []domain.Run
+	for _, r := range runs {
+		if r.EndedAt == nil && r.LeaseEpoch == 0 && r.Kind != domain.KindShadow && r.Role == domain.RunMerge && r.DossierID != nil {
+			queued = append(queued, r)
+		}
+	}
+	if len(queued) == 0 {
+		return
+	}
+	slices.SortFunc(queued, func(a, b domain.Run) int {
+		return cmp.Or(a.QueuedAt.Compare(b.QueuedAt), cmp.Compare(a.ID, b.ID))
+	})
+	repoCount := map[domain.ID]int{}
+	posByDossier := map[domain.ID]int{}
+	for _, r := range queued {
+		d := byID[*r.DossierID]
+		pos := 0
+		for _, target := range d.RepoTargets {
+			repoCount[target.RepoID]++
+			pos = max(pos, repoCount[target.RepoID])
+		}
+		if pos == 0 {
+			repoCount[""]++
+			pos = repoCount[""]
+		}
+		if posByDossier[*r.DossierID] == 0 {
+			posByDossier[*r.DossierID] = pos
+		}
+	}
+	for _, l := range lines {
+		if l.Group == domain.StatusWaiting && l.MergeQueuePos == 0 && l.DossierID != "" {
+			if pos := posByDossier[l.DossierID]; pos > 0 {
+				l.MergeQueuePos = pos
+			}
 		}
 	}
 }
@@ -467,6 +551,23 @@ func conclusion(message string) string {
 	return parts[len(parts)-1]
 }
 
+// failureLine extracts the first telling line from a failed check's evidence artifact, cached by hash.
+func (s *service) failureLine(ctx context.Context, hash domain.Hash) (string, bool) {
+	if hash == "" {
+		return "", false
+	}
+	if text, known := s.failures.Load(hash); known {
+		return text.(string), true
+	}
+	_, body, err := s.artifactBody(ctx, hash)
+	if err != nil {
+		return "", false
+	}
+	text := reasonText(failureText(body))
+	s.failures.Store(hash, text)
+	return text, true
+}
+
 // explain adds to each failed check what its evidence says. It reads the artifact store, so it
 // runs after the ledger snapshot is closed. Evidence never changes, so a text is read once.
 func (s *service) explain(ctx context.Context, lines []domain.StatusLine) {
@@ -475,17 +576,12 @@ func (s *service) explain(ctx context.Context, lines []domain.StatusLine) {
 		if line.Evidence == "" {
 			continue
 		}
-		text, known := s.failures.Load(line.Evidence)
-		if !known {
-			_, body, err := s.artifactBody(ctx, line.Evidence)
-			if err != nil {
-				line.ReasonUnavailable = "evidence_unavailable"
-				continue
-			}
-			text = reasonText(failureText(body))
-			s.failures.Store(line.Evidence, text)
+		text, ok := s.failureLine(ctx, line.Evidence)
+		if !ok {
+			line.ReasonUnavailable = "evidence_unavailable"
+			continue
 		}
-		line.Reason = domain.Clip(line.Reason+": "+text.(string), domain.ReasonMax)
+		line.Reason = domain.Clip(line.Reason+": "+text, domain.ReasonMax)
 	}
 }
 
