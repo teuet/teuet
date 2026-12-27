@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -66,6 +67,43 @@ func EvaluateComparisons(ctx context.Context, r store.Reader, asOf time.Time) ([
 		return nil, err
 	}
 
+	return evaluateComparisons(ctx, r, changes, asOf, time.Time{}, nil)
+}
+
+// EvaluateOpenComparisons uses a committed audit position and time to decide which
+// open comparisons need another look. A zero time requests the initial look.
+func EvaluateOpenComparisons(ctx context.Context, r store.Reader, asOf, since time.Time, position int64) ([]domain.RuleComparison, error) {
+	_, pack, err := genome.ReadPolicyPack(ctx, r, "")
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	changes := comparingFromPayload(pack)
+	if len(changes) == 0 {
+		return nil, nil
+	}
+	nameConcurrent(changes)
+	var rows []domain.AuditRow
+	if !since.IsZero() && !asOf.Before(since) {
+		rows, err = r.Audit(ctx, store.AuditFilter{AfterPosition: position, Kinds: []domain.EventKind{
+			domain.EventPolicyPromoted, domain.EventPolicyRolledBack, domain.EventOKRPruned,
+			domain.EventDossierCreated, domain.EventDossierTransferred, domain.EventDossierStateChanged,
+			domain.EventIntentRevised, domain.EventDossierReopened, domain.EventDefectReported,
+			domain.EventRunQueued, domain.EventRunCompleted, domain.EventProbeRecorded,
+			domain.EventVerdictRecorded, domain.EventVerdictDenied, domain.EventRuleRepeated, domain.EventRuleApplied,
+			domain.EventAskOpened, domain.EventAskRoutedToOwner, domain.EventAlertOpened,
+			domain.EventAlertResolved, domain.EventNodeRegistered, domain.EventNodeDeclarationChanged,
+		}})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return evaluateComparisons(ctx, r, changes, asOf, since, rows)
+}
+
+func evaluateComparisons(ctx context.Context, r store.Reader, changes []comparingChange, asOf, since time.Time, rows []domain.AuditRow) ([]domain.RuleComparison, error) {
 	dossiers, err := r.Dossiers(ctx)
 	if err != nil {
 		return nil, err
@@ -74,85 +112,114 @@ func EvaluateComparisons(ctx context.Context, r store.Reader, asOf time.Time) ([
 	slices.SortFunc(dossiers, func(a, b domain.Dossier) int {
 		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
 	})
-	results, err := itemResults(ctx, r, dossiers)
-	if err != nil {
-		return nil, err
-	}
-
-	repeats, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRuleRepeated}})
-	if err != nil {
-		return nil, err
-	}
-
-	compared := make(map[domain.ID]*comparingChange, len(changes))
-	withStats := make(map[domain.ID]*halfStats, len(changes))
-	withoutStats := make(map[domain.ID]*halfStats, len(changes))
-	for i, ch := range changes {
-		compared[ch.id] = &changes[i]
-		withStats[ch.id], withoutStats[ch.id] = &halfStats{}, &halfStats{}
-	}
-
 	roles := []domain.RunRole{domain.RunWorker, domain.RunReviewer, domain.RunCoordinator, domain.RunAuditor}
 	gm := genome.New(nil)
-	cache := map[string]genome.BriefContext{}
-	brief := func(ver string, role domain.RunRole, tags []string) genome.BriefContext {
-		sortedTags := slices.Clone(tags)
-		slices.Sort(sortedTags)
-		key := ver + "|" + string(role) + "|" + strings.Join(sortedTags, ",")
-		if bc, ok := cache[key]; ok {
-			return bc
-		}
-		bc, _ := gm.BriefContext(ctx, r, ver, role, sortedTags)
-		cache[key] = bc
-		return bc
+	type briefKey struct {
+		version string
+		role    domain.RunRole
+		tags    string
 	}
-
-	for _, d := range dossiers {
-		if d.PolicyPackVer == "" {
+	briefs := map[briefKey]genome.BriefContext{}
+	results := map[domain.ID]itemResult{}
+	var out []domain.RuleComparison
+	for _, ch := range changes {
+		end := ch.readAt(asOf)
+		var enrolled []domain.Dossier
+		for _, d := range dossiers {
+			if d.PolicyPackVer == "" || d.CreatedAt.Before(ch.addedAt) || d.CreatedAt.After(end) {
+				continue
+			}
+			tags := slices.Clone(d.Tags)
+			slices.Sort(tags)
+			for _, role := range roles {
+				key := briefKey{d.PolicyPackVer, role, strings.Join(tags, ",")}
+				bc, ok := briefs[key]
+				if !ok {
+					bc, _ = gm.BriefContext(ctx, r, d.PolicyPackVer, role, tags)
+					briefs[key] = bc
+				}
+				if enrolledIn(bc, ch.id) {
+					enrolled = append(enrolled, d)
+					break
+				}
+			}
+		}
+		if !comparisonChanged(ch, enrolled, asOf, since, rows) {
 			continue
 		}
-		seen := map[domain.ID]bool{}
-		record := func(id domain.ID, state domain.RuleState) {
-			ch := compared[id]
-			if state != domain.RuleComparing || ch == nil || seen[id] || d.CreatedAt.After(ch.readAt(asOf)) {
-				return
+		with, without := &halfStats{}, &halfStats{}
+		for _, d := range enrolled {
+			half := without
+			if genome.ChangeApplies(domain.RuleComparing, ch.id, d.ID) {
+				half = with
 			}
-			seen[id] = true
-			hs := withoutStats[id]
-			if genome.ChangeApplies(domain.RuleComparing, id, d.ID) {
-				hs = withStats[id]
+			half.items++
+			if ch.older == nil && itemCutoff(d).After(end) {
+				continue
 			}
-			hs.items++
-			if ch.older != nil {
-				hs.results = append(hs.results, itemResult{ignored: slices.ContainsFunc(repeats, func(ev domain.AuditRow) bool {
-					return ev.EntityID == ch.older.ID && ev.DossierID != nil && *ev.DossierID == d.ID &&
-						ev.Detail.ReasonCode == domain.RuleNotFollowed && !ev.At.After(ch.readAt(asOf))
-				})})
-				return
+			result, seen := results[d.ID]
+			if ch.older != nil || !seen {
+				result, err = readItemResult(ctx, r, ch, d, end)
+				if err != nil {
+					return nil, err
+				}
+				if ch.older == nil {
+					results[d.ID] = result
+				}
 			}
-			if !itemCutoff(d).After(ch.readAt(asOf)) {
-				hs.results = append(hs.results, results[d.ID])
-			}
+			half.results = append(half.results, result)
 		}
-		for _, role := range roles {
-			base := brief(d.PolicyPackVer, role, d.Tags)
-			for _, rule := range base.GlobalRules {
-				record(rule.ID, rule.State)
-			}
-			for _, ap := range base.AntiPatterns {
-				record(ap.ID, ap.State)
-			}
-			for _, l := range base.Lenses {
-				record(l.ID, l.State)
-			}
-		}
-	}
-
-	out := make([]domain.RuleComparison, 0, len(changes))
-	for _, ch := range changes {
-		out = append(out, evaluateChange(ch, withStats[ch.id], withoutStats[ch.id], asOf))
+		out = append(out, evaluateChange(ch, with, without, asOf))
 	}
 	return out, nil
+}
+
+func enrolledIn(bc genome.BriefContext, id domain.ID) bool {
+	return slices.ContainsFunc(bc.GlobalRules, func(r domain.GlobalRule) bool { return r.ID == id && r.State == domain.RuleComparing }) ||
+		slices.ContainsFunc(bc.AntiPatterns, func(r domain.AntiPattern) bool { return r.ID == id && r.State == domain.RuleComparing }) ||
+		slices.ContainsFunc(bc.Lenses, func(r domain.Lens) bool { return r.ID == id && r.State == domain.RuleComparing })
+}
+
+func comparisonChanged(ch comparingChange, enrolled []domain.Dossier, at, since time.Time, rows []domain.AuditRow) bool {
+	crossed := func(t time.Time) bool { return !t.IsZero() && t.After(since) && !t.After(at) }
+	if since.IsZero() || at.Before(since) || crossed(ch.addedAt.Add(genome.RuleCompareWindow)) {
+		return true
+	}
+	byID := make(map[domain.ID]time.Time, len(enrolled))
+	for _, d := range enrolled {
+		cutoff := itemCutoff(d)
+		if crossed(d.CreatedAt) || ch.older == nil && crossed(cutoff) {
+			return true
+		}
+		if ch.older != nil {
+			cutoff = ch.readAt(at)
+		}
+		byID[d.ID] = cutoff
+	}
+	for _, row := range rows {
+		switch row.Kind {
+		case domain.EventPolicyPromoted, domain.EventPolicyRolledBack, domain.EventOKRPruned:
+			return true
+		case domain.EventDossierCreated, domain.EventDossierTransferred, domain.EventAlertOpened,
+			domain.EventAlertResolved, domain.EventNodeRegistered, domain.EventNodeDeclarationChanged,
+			domain.EventAskOpened, domain.EventAskRoutedToOwner:
+			if ch.older == nil { // recipients of verdicts about shared changes
+				return true
+			}
+		}
+		if row.DossierID == nil {
+			continue
+		}
+		cutoff, ok := byID[*row.DossierID]
+		if !ok || row.At.After(cutoff) {
+			continue
+		}
+		if ch.older == nil && !cutoff.After(at) ||
+			ch.older != nil && (row.Kind == domain.EventDossierCreated || row.Kind == domain.EventRuleRepeated && row.EntityID == ch.older.ID) {
+			return true
+		}
+	}
+	return false
 }
 
 // readAt is the moment a change is read as of. Two wordings are judged once, at the end of the
@@ -169,55 +236,51 @@ func (ch comparingChange) readAt(asOf time.Time) time.Time {
 
 func itemCutoff(d domain.Dossier) time.Time { return d.CreatedAt.Add(comparisonReadAfter) }
 
-// itemResults reads every item from events up to its cutoff. The first acceptance counts, so a
-// changed goal is judged by the revision that was accepted and a reopening leaves it as it was.
-func itemResults(ctx context.Context, r store.Reader, dossiers []domain.Dossier) (map[domain.ID]itemResult, error) {
-	runs, err := r.Runs(ctx, nil)
+// readItemResult uses only the evidence observable by the item's cutoff.
+func readItemResult(ctx context.Context, r store.Reader, ch comparingChange, d domain.Dossier, end time.Time) (itemResult, error) {
+	if ch.older != nil {
+		repeats, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, EntityID: &ch.older.ID,
+			Kinds:  []domain.EventKind{domain.EventRuleRepeated},
+			Window: domain.TimeRange{From: d.CreatedAt, To: end.Add(time.Microsecond)}})
+		return itemResult{ignored: slices.ContainsFunc(repeats, func(ev domain.AuditRow) bool {
+			return ev.Detail.ReasonCode == domain.RuleNotFollowed && !ev.At.After(end)
+		})}, err
+	}
+
+	cutoff := itemCutoff(d)
+	runs, err := r.Runs(ctx, &d.ID)
 	if err != nil {
-		return nil, err
+		return itemResult{}, err
 	}
-	cutoffs := make(map[domain.ID]time.Time, len(dossiers))
-	for _, d := range dossiers {
-		cutoffs[d.ID] = itemCutoff(d)
-	}
-	passes, err := metrics.WorkerFirstPassBy(ctx, r, runs, func(id domain.ID) time.Time { return cutoffs[id] })
+	passes, err := metrics.WorkerFirstPassFor(ctx, r, runs, d, cutoff)
 	if err != nil {
-		return nil, err
+		return itemResult{}, err
 	}
-	problemAt, err := postMergeProblems(ctx, r)
+	problem, err := postMergeProblem(ctx, r, d, cutoff)
 	if err != nil {
-		return nil, err
+		return itemResult{}, err
 	}
-	firstAccepted := make(map[domain.ID]domain.Run) // the run behind the first acceptance
-	tokens := make(map[domain.ID]*int64)
+	var first domain.Run
+	var tokens *int64
 	for _, run := range runs {
-		if run.DossierID == nil || run.Kind.In(domain.KindShadow, domain.KindSample) {
+		if run.Kind.In(domain.KindShadow, domain.KindSample) {
 			continue
 		}
-		id := *run.DossierID
-		if _, ok := passes[run.ID]; ok {
-			if prev, seen := firstAccepted[id]; !seen || run.IntentRev < prev.IntentRev {
-				firstAccepted[id] = run
-			}
+		if _, ok := passes[run.ID]; ok && (first.ID == "" || run.IntentRev < first.IntentRev) {
+			first = run
 		}
-		if run.Tokens != nil && *run.Tokens >= 0 && run.EndedAt != nil && !run.EndedAt.After(cutoffs[id]) {
-			sum := *run.Tokens
-			if prev := tokens[id]; prev != nil {
-				sum += *prev
+		if run.Tokens != nil && *run.Tokens >= 0 && run.EndedAt != nil && !run.EndedAt.After(cutoff) {
+			if tokens == nil {
+				tokens = new(int64)
 			}
-			tokens[id] = &sum
+			*tokens += *run.Tokens
 		}
 	}
-	out := make(map[domain.ID]itemResult, len(dossiers))
-	for _, d := range dossiers {
-		at, problem := problemAt[d.ID]
-		res := itemResult{problem: problem && !at.After(cutoffs[d.ID])}
-		if run, ok := firstAccepted[d.ID]; ok {
-			res.firstPass, res.tokens = passes[run.ID], tokens[d.ID]
-		}
-		out[d.ID] = res
+	res := itemResult{problem: problem}
+	if first.ID != "" {
+		res.firstPass, res.tokens = passes[first.ID], tokens
 	}
-	return out, nil
+	return res, nil
 }
 
 func collectComparedChanges(ctx context.Context, r store.Reader, asOf time.Time) ([]comparingChange, error) {
@@ -241,15 +304,10 @@ func collectComparedChanges(ctx context.Context, r store.Reader, asOf time.Time)
 		return nil, err
 	}
 	changes := comparingFromPayload(active)
+	nameConcurrent(changes)
 	seen := make(map[domain.ID]bool, len(changes))
-	for i := range changes {
-		seen[changes[i].id] = true
-		for _, other := range changes {
-			if other.id != changes[i].id {
-				changes[i].concurrent = append(changes[i].concurrent, other.id)
-			}
-		}
-		slices.Sort(changes[i].concurrent)
+	for _, ch := range changes {
+		seen[ch.id] = true
 	}
 
 	// Preserve recently stopped worse comparisons so teuet rules, the daily digest,
@@ -303,6 +361,17 @@ func collectComparedChanges(ctx context.Context, r store.Reader, asOf time.Time)
 	return changes, nil
 }
 
+func nameConcurrent(changes []comparingChange) {
+	for i := range changes {
+		for _, other := range changes {
+			if other.id != changes[i].id {
+				changes[i].concurrent = append(changes[i].concurrent, other.id)
+			}
+		}
+		slices.Sort(changes[i].concurrent)
+	}
+}
+
 func comparingFromPayload(p domain.PolicyPackPayload) []comparingChange {
 	var changes []comparingChange
 	for _, g := range p.GlobalRules {
@@ -335,45 +404,25 @@ func comparingFromPayload(p domain.PolicyPackPayload) []comparingChange {
 	return changes
 }
 
-// postMergeProblems returns when each dossier had its first post-merge problem:
-// manual defects, reopens, and repeated post-merge required-check failures routed through
-// wakeForRegressions or notePostMergeRegressions.
-func postMergeProblems(ctx context.Context, r store.Reader) (map[domain.ID]time.Time, error) {
+// postMergeProblem includes manual defects, reopens, and repeated post-merge check failures.
+func postMergeProblem(ctx context.Context, r store.Reader, d domain.Dossier, cutoff time.Time) (bool, error) {
 	rows, err := r.Audit(ctx, store.AuditFilter{
+		DossierID: &d.ID, Window: domain.TimeRange{From: d.CreatedAt, To: cutoff.Add(time.Microsecond)},
 		Kinds: []domain.EventKind{domain.EventDefectReported, domain.EventDossierReopened, domain.EventRuleApplied},
 	})
 	if err != nil {
-		return nil, err
-	}
-	out := make(map[domain.ID]time.Time)
-	record := func(id domain.ID, at time.Time) {
-		if prev, ok := out[id]; !ok || at.Before(prev) {
-			out[id] = at
-		}
+		return false, err
 	}
 	wakePrefix := string(domain.WakePostMergeFailure) + ":"
 	for _, row := range rows {
-		if row.DossierID == nil {
-			continue
-		}
-		if row.Kind == domain.EventRuleApplied && !strings.HasPrefix(row.Detail.ReasonCode, wakePrefix) {
-			continue
-		}
-		record(*row.DossierID, row.At)
-	}
-	asks, err := r.Asks(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	for _, ask := range asks {
-		if !ask.Is(domain.AboutRegression) {
-			continue
-		}
-		for _, id := range ask.DossierIDs {
-			record(id, ask.OpenedAt)
+		if !row.At.After(cutoff) && (row.Kind != domain.EventRuleApplied || strings.HasPrefix(row.Detail.ReasonCode, wakePrefix)) {
+			return true, nil
 		}
 	}
-	return out, nil
+	asks, err := r.Asks(ctx, &d.ID)
+	return slices.ContainsFunc(asks, func(a domain.Ask) bool {
+		return a.Is(domain.AboutRegression) && !a.OpenedAt.After(cutoff)
+	}), err
 }
 
 // share returns the part of the compared items for which yes holds.

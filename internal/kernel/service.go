@@ -35,10 +35,10 @@ type service struct {
 	// and CAS expiry are idempotent and day-scale, so once an hour bounds their scans.
 	retentionHour atomic.Int64
 	retentionMu   sync.Mutex
-	// proposerCheck is when the sweep last looked for proposer triggers (UnixNano). Collecting
-	// signals reads the whole audit log inside the sweep's write transaction, and signal
-	// clusters build over hours, so serve runs it at most once per cfg.ProposerCheckInterval.
+	// proposerCheck bounds the frequency of collecting proposer signals (UnixNano).
 	proposerCheck atomic.Int64
+	// comparisonCheck records where the last committed comparison check stopped.
+	comparisonCheck atomic.Pointer[comparisonPosition]
 	// teamScanMu guards teamScan, the cached full steer/verdict/audit scan TeamView's Decisions
 	// and Evidence (and its member- or window-filtered history lists) reuse across repeat reads
 	// at the same ledger position (SPEC §14.1).
@@ -69,19 +69,25 @@ var (
 	_ inbox.Lifecycle = inboxEffects{}
 )
 
+type comparisonPosition struct {
+	at    time.Time
+	audit int64
+}
+
 type command struct {
-	s       *service
-	ctx     context.Context
-	tx      store.Tx
-	actor   domain.Principal
-	at      time.Time
-	planner *domain.HostedL3Lease // validated for this transaction only
-	mark    *domain.ActionMark    // operator action token stamped on the command's primary event
-	relay   *domain.MessageRelay  // verified person's message backing a relayed goal write
-	answer  *delegatedAnswer      // set when an L3 answers an Ask under a grant
-	said    string                // the reason given with a continue answer
-	work    *workAnswerResult     // set when answering a cross-member work request
-	retired *retiredNodesCache    // shared across every copy of this command within one transaction
+	comparison *comparisonPosition
+	s          *service
+	ctx        context.Context
+	tx         store.Tx
+	actor      domain.Principal
+	at         time.Time
+	planner    *domain.HostedL3Lease // validated for this transaction only
+	mark       *domain.ActionMark    // operator action token stamped on the command's primary event
+	relay      *domain.MessageRelay  // verified person's message backing a relayed goal write
+	answer     *delegatedAnswer      // set when an L3 answers an Ask under a grant
+	said       string                // the reason given with a continue answer
+	work       *workAnswerResult     // set when answering a cross-member work request
+	retired    *retiredNodesCache    // shared across every copy of this command within one transaction
 }
 
 func utc(t time.Time) time.Time { return domain.UTC(t) }
@@ -111,8 +117,9 @@ func mutate[T any](ctx context.Context, s *service, actor domain.Principal, plan
 	if !authenticated(actor) {
 		return zero, ErrForbidden
 	}
+	var comparison comparisonPosition
 	err := s.db.Update(ctx, func(tx store.Tx) error {
-		c := command{s: s, ctx: ctx, tx: tx, actor: actor, at: utc(s.clock.Now()), retired: &retiredNodesCache{}}
+		c := command{comparison: &comparison, s: s, ctx: ctx, tx: tx, actor: actor, at: utc(s.clock.Now()), retired: &retiredNodesCache{}}
 		var err error
 		c.planner, err = c.plannerLease(planning)
 		if err != nil {
@@ -123,6 +130,9 @@ func mutate[T any](ctx context.Context, s *service, actor domain.Principal, plan
 	})
 	if err != nil {
 		return zero, err
+	}
+	if !comparison.at.IsZero() {
+		s.comparisonCheck.Store(&comparison)
 	}
 	s.flushNotifications(ctx)
 	return result, nil

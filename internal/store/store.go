@@ -72,6 +72,8 @@ type AuditFilter struct {
 	Window        domain.TimeRange
 	TokenItem     domain.ID
 	EntityID      *domain.ID
+	EntityIDs     []domain.ID
+	At            []int64 // exact timestamps in ledger microseconds
 	DossierID     *domain.ID
 	DossierIDs    []domain.ID
 	Kinds         []domain.EventKind
@@ -118,15 +120,19 @@ type Reader interface {
 	ArtifactLinks(context.Context, domain.ID) ([]domain.ArtifactLink, error)
 	AllArtifactLinks(context.Context) ([]domain.ArtifactLink, error)
 	ProbeResults(context.Context, domain.ID) ([]domain.ProbeResult, error)
+	ProbeResultsByID(context.Context, []domain.ID) ([]domain.ProbeResult, error)
+	ProbeResultsIn(context.Context, domain.ID, domain.TimeRange) ([]domain.ProbeResult, error)
 	AllProbeResults(context.Context) ([]domain.ProbeResult, error)
 
 	Verdicts(context.Context, domain.ID) ([]domain.Verdict, error)
+	VerdictsIn(context.Context, domain.ID, domain.TimeRange) ([]domain.Verdict, error)
 	VerdictByKey(context.Context, domain.ID, string) (domain.Verdict, error)
 	Ask(context.Context, domain.ID) (domain.Ask, error)
 	Asks(context.Context, *domain.ID) ([]domain.Ask, error)
 	OldestPressingAsk(context.Context, domain.ID) (time.Time, error)
 	Steer(context.Context, domain.ID) (domain.Steer, error)
 	Steers(context.Context, domain.ID) ([]domain.Steer, error)
+	SteersIn(context.Context, domain.ID, domain.TimeRange) ([]domain.Steer, error)
 	// PendingLiveMessages returns a dossier's undelivered live steer notes (`teuet say`,
 	// SPEC §2.7), in send order.
 	PendingLiveMessages(context.Context, domain.ID) ([]domain.Steer, error)
@@ -136,6 +142,7 @@ type Reader interface {
 	ObservationByKey(context.Context, domain.ID, string) (domain.Observation, error)
 	Observations(context.Context, *domain.ID) ([]domain.Observation, error)
 	Audit(context.Context, AuditFilter) ([]domain.AuditRow, error)
+	LatestAudit(context.Context, AuditFilter) (domain.AuditRow, error)
 	LatestAuditPosition(context.Context) (int64, error)
 	// ActionEntry is the first event the principal wrote under an action token, or ErrNotFound.
 	ActionEntry(ctx context.Context, principal domain.Principal, token string) (domain.AuditRow, error)

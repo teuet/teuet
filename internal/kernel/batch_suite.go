@@ -9,7 +9,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -63,11 +62,47 @@ func (c command) branchMerges() (map[domain.RepoBranch][]batchMerge, error) {
 	for _, d := range dossiers {
 		targets[d.ID] = d.RepoTargets
 	}
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventSideEffectCommitted}})
+	merges := map[domain.RepoBranch][]batchMerge{}
+	for _, se := range effects {
+		if se.Action != domain.ActionMerge || se.State != domain.SideEffectCommitted {
+			continue
+		}
+		repo, ref, ok := effectBranch(repos, targets[se.DossierID], se)
+		if ok && !repo.Lacks(ref) {
+			key := domain.RepoBranch{RepoID: repo.ID, Branch: ref}
+			merges[key] = append(merges[key], batchMerge{SideEffect: se})
+		}
+	}
+	return merges, nil
+}
+
+// batchLandings reads commit events for the pending landings and restores their
+// ledger order when two merges landed at the same time.
+func (c command) batchLandings(merges []batchMerge, from time.Time) ([]batchMerge, error) {
+	filter := store.AuditFilter{Kinds: []domain.EventKind{domain.EventSideEffectCommitted}}
+	exact := true
+	var pending []batchMerge
+	for _, se := range merges {
+		if se.UpdatedAt.Before(from) {
+			continue
+		}
+		pending = append(pending, se)
+		filter.EntityIDs = append(filter.EntityIDs, domain.ID(se.OpID))
+		filter.At = append(filter.At, se.UpdatedAt.UnixMicro())
+		exact = exact && !se.RequestedAt.IsZero() && se.UpdatedAt.After(se.RequestedAt)
+	}
+	if len(pending) == 0 {
+		return nil, nil
+	}
+	if !exact {
+		// Committing with a clock earlier than RequestedAt clamps UpdatedAt.
+		filter.At = nil
+	}
+	rows, err := c.tx.Audit(c.ctx, filter)
 	if err != nil {
 		return nil, err
 	}
-	recorded := map[domain.ID]batchMerge{}
+	recorded := make(map[domain.ID]batchMerge, len(rows))
 	for i, row := range rows {
 		landing := batchMerge{order: i + 1}
 		for _, ch := range row.Detail.Changes {
@@ -77,25 +112,14 @@ func (c command) branchMerges() (map[domain.RepoBranch][]batchMerge, error) {
 		}
 		recorded[row.EntityID] = landing
 	}
-	merges := map[domain.RepoBranch][]batchMerge{}
-	for _, se := range effects {
-		if se.Action != domain.ActionMerge || se.State != domain.SideEffectCommitted {
-			continue
-		}
-		repo, ref, ok := effectBranch(repos, targets[se.DossierID], se)
-		if ok && !repo.Lacks(ref) {
-			key := domain.RepoBranch{RepoID: repo.ID, Branch: ref}
-			landing := recorded[domain.ID(se.OpID)]
-			landing.SideEffect = se
-			merges[key] = append(merges[key], landing)
-		}
+	for i, se := range pending {
+		landing := recorded[domain.ID(se.OpID)]
+		pending[i].order, pending[i].goBase = landing.order, landing.goBase
 	}
-	for _, landed := range merges {
-		slices.SortFunc(landed, func(a, b batchMerge) int {
-			return cmp.Or(a.UpdatedAt.Compare(b.UpdatedAt), cmp.Compare(a.order, b.order), cmp.Compare(a.OpID, b.OpID))
-		})
-	}
-	return merges, nil
+	slices.SortFunc(pending, func(a, b batchMerge) int {
+		return cmp.Or(a.UpdatedAt.Compare(b.UpdatedAt), cmp.Compare(a.order, b.order), cmp.Compare(a.OpID, b.OpID))
+	})
+	return pending, nil
 }
 
 // effectBranch returns the repository and branch a merge landed on, for the targets of its item.
@@ -179,17 +203,47 @@ func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 	branches := slices.SortedFunc(maps.Keys(merges), func(a, b domain.RepoBranch) int {
 		return cmp.Or(cmp.Compare(a.RepoID, b.RepoID), cmp.Compare(a.Branch, b.Branch))
 	})
-	reopens := sync.OnceValues(c.batchReopens)
 	for _, branch := range branches {
 		if open[branch] || only.RepoID != "" && branch != only {
 			continue
 		}
 		last := counted[branch]
-		pending := merges[branch]
-		covered, err := c.afterShortBatch(short[branch], pending)
+		priorShort := short[branch]
+		shortHead, err := c.batchRunHead(priorShort)
 		if err != nil {
 			return err
 		}
+		fullHead, err := c.batchRunHead(last)
+		if err != nil {
+			return err
+		}
+		var from time.Time
+		if priorShort.ID != "" {
+			if shortHead == "" {
+				from = priorShort.QueuedAt
+			} else {
+				from = earliestLanding(merges[branch], shortHead)
+			}
+		}
+		if len(policy.VerifierScripts) > 0 && last.ID == "" {
+			from = time.Time{}
+		} else if last.ID != "" && (len(policy.VerifierScripts) > 0 || priorShort.ID == "") {
+			fullFrom := last.QueuedAt
+			if headAt := earliestLanding(merges[branch], fullHead); !headAt.IsZero() && headAt.Before(fullFrom) {
+				fullFrom = headAt
+			}
+			if priorShort.ID == "" || fullFrom.Before(from) {
+				from = fullFrom
+			}
+		}
+		pending, err := c.batchLandings(merges[branch], from)
+		if err != nil {
+			return err
+		}
+		if len(pending) == 0 {
+			continue
+		}
+		covered := afterShortBatch(priorShort, shortHead, pending)
 		shortDue := slices.ContainsFunc(covered, func(se batchMerge) bool {
 			return se.goBase != ""
 		})
@@ -202,10 +256,6 @@ func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 		if fullTurn {
 			repairLanded := false
 			if last.ID != "" && !pending[len(pending)-1].UpdatedAt.Before(last.QueuedAt) {
-				head, err := c.batchRunHead(last.ID)
-				if err != nil {
-					return err
-				}
 				leasedAt := last.QueuedAt
 				if last.LeasedAt != nil {
 					leasedAt = *last.LeasedAt
@@ -214,17 +264,17 @@ func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 					if se.IntentRev <= 1 || !se.UpdatedAt.After(leasedAt) {
 						continue
 					}
-					byItem, err := reopens()
+					reopen, err := c.batchReopen(se.DossierID)
 					if err != nil {
 						return err
 					}
-					if reopen, ok := byItem[se.DossierID]; ok && se.IntentRev >= reopen.rev && byRun[reopen.run] == branch {
+					if reopen.run != "" && se.IntentRev >= reopen.rev && byRun[reopen.run] == branch {
 						repairLanded = true
 						break
 					}
 				}
 				// A batch queued before a merge can already have tested that merge.
-				if i := slices.IndexFunc(pending, func(se batchMerge) bool { return head != "" && se.ResultRef == head }); i >= 0 {
+				if i := slices.IndexFunc(pending, func(se batchMerge) bool { return fullHead != "" && se.ResultRef == fullHead }); i >= 0 {
 					pending = pending[i+1:]
 				}
 			}
@@ -254,20 +304,26 @@ func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 
 const batchGoLandingField = "batch_go_landing"
 
-func (c command) afterShortBatch(run domain.Run, merges []batchMerge) ([]batchMerge, error) {
-	if run.ID == "" {
-		return merges, nil
+func earliestLanding(merges []batchMerge, head string) time.Time {
+	var at time.Time
+	for _, se := range merges {
+		if head != "" && se.ResultRef == head && (at.IsZero() || se.UpdatedAt.Before(at)) {
+			at = se.UpdatedAt
+		}
 	}
-	head, err := c.batchRunHead(run.ID)
-	if err != nil {
-		return nil, err
+	return at
+}
+
+func afterShortBatch(run domain.Run, head string, merges []batchMerge) []batchMerge {
+	if run.ID == "" {
+		return merges
 	}
 	for i, se := range slices.Backward(merges) {
 		if head != "" && se.ResultRef == head || head == "" && !se.UpdatedAt.After(run.QueuedAt) {
-			return merges[i+1:], nil
+			return merges[i+1:]
 		}
 	}
-	return merges, nil
+	return merges
 }
 
 // failedChecksField names the run.completed change that lists the checks a batch run did not pass.
@@ -304,49 +360,37 @@ type batchReopen struct {
 	rev domain.Revision
 }
 
-// batchReopens finds the latest reopening of each item, when it came from a batch.
-func (c command) batchReopens() (map[domain.ID]batchReopen, error) {
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDossierReopened}})
-	if err != nil {
-		return nil, err
+// batchReopen returns the latest reopening of one item, if a batch caused it.
+func (c command) batchReopen(id domain.ID) (batchReopen, error) {
+	row, err := c.tx.LatestAudit(c.ctx, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{domain.EventDossierReopened}})
+	if errors.Is(err, store.ErrNotFound) {
+		return batchReopen{}, nil
 	}
-	reopens := map[domain.ID]batchReopen{}
-	for _, row := range rows {
-		if row.DossierID == nil {
-			continue
-		}
-		id := *row.DossierID
-		delete(reopens, id)
-		if row.Detail.ReasonCode != batchReopenedCode {
-			continue
-		}
-		var refs []string
-		var intent domain.Intent
-		for _, ch := range row.Detail.Changes {
-			switch ch.Field {
-			case "evidence":
-				_ = json.Unmarshal(ch.After, &refs)
-			case "intent":
-				_ = json.Unmarshal(ch.After, &intent)
-			}
-		}
-		for _, ref := range refs {
-			if run, ok := strings.CutPrefix(ref, "run:"); ok {
-				reopens[id] = batchReopen{run: domain.ID(run), rev: intent.Rev}
-				break
-			}
+	if err != nil || row.Detail.ReasonCode != batchReopenedCode {
+		return batchReopen{}, err
+	}
+	var refs []string
+	var intent domain.Intent
+	for _, ch := range row.Detail.Changes {
+		switch ch.Field {
+		case "evidence":
+			_ = json.Unmarshal(ch.After, &refs)
+		case "intent":
+			_ = json.Unmarshal(ch.After, &intent)
 		}
 	}
-	return reopens, nil
+	for _, ref := range refs {
+		if run, ok := strings.CutPrefix(ref, "run:"); ok {
+			return batchReopen{run: domain.ID(run), rev: intent.Rev}, nil
+		}
+	}
+	return batchReopen{}, nil
 }
 
-func (c command) batchRunHead(id domain.ID) (string, error) {
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{EntityID: &id, Kinds: []domain.EventKind{domain.EventRunCompleted}})
-	if err != nil {
+func (c command) batchRunHead(run domain.Run) (string, error) {
+	rows, err := c.runReceipts([]domain.Run{run})
+	if err != nil || len(rows) == 0 {
 		return "", err
-	}
-	if len(rows) == 0 {
-		return "", nil
 	}
 	head, _ := batchResult(rows[len(rows)-1])
 	return head, nil
@@ -451,7 +495,7 @@ func (c command) priorShortDiagnostics(branch domain.RepoBranch) (map[string]boo
 	}
 	known := map[string]bool{}
 	if latest.ID != "" {
-		rows, err := c.tx.Audit(c.ctx, store.AuditFilter{EntityID: &latest.ID, Kinds: []domain.EventKind{domain.EventRunCompleted}})
+		rows, err := c.runReceipts([]domain.Run{latest})
 		if err != nil {
 			return nil, err
 		}
@@ -510,7 +554,10 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 	if err != nil {
 		return "", err
 	}
-	merges := all[branch]
+	merges, err := c.batchLandings(all[branch], time.Time{})
+	if err != nil {
+		return "", err
+	}
 	byCommit := map[string]batchMerge{}
 	for _, se := range merges {
 		if prior, seen := byCommit[se.ResultRef]; seen && prior.DossierID != se.DossierID {
@@ -851,12 +898,16 @@ func (c command) addBatchBaseline(run domain.Run, brief string) (string, error) 
 	if err := json.Unmarshal([]byte(brief), &fields); err != nil {
 		return "", err
 	}
-	merges, err := c.branchMerges()
-	if err != nil {
-		return "", err
-	}
 	if run.ShortBatch() {
-		landed := slices.DeleteFunc(merges[branch], func(se batchMerge) bool { return !domain.ValidOID(se.ResultRef) })
+		merges, err := c.branchMerges()
+		if err != nil {
+			return "", err
+		}
+		landed, err := c.batchLandings(merges[branch], time.Time{})
+		if err != nil {
+			return "", err
+		}
+		landed = slices.DeleteFunc(landed, func(se batchMerge) bool { return !domain.ValidOID(se.ResultRef) })
 		if len(landed) == 0 {
 			return brief, nil
 		}
@@ -895,9 +946,17 @@ func (c command) addBatchBaseline(run domain.Run, brief string) (string, error) 
 		fields["batch_known_tests"], _ = json.Marshal(tests)
 	}
 	if domain.ValidOID(green) {
+		merges, err := c.branchMerges()
+		if err != nil {
+			return "", err
+		}
+		pending, err := c.batchLandings(merges[branch], at)
+		if err != nil {
+			return "", err
+		}
 		var commits []string
-		for _, se := range merges[branch] {
-			if !se.UpdatedAt.Before(at) && domain.ValidOID(se.ResultRef) {
+		for _, se := range pending {
+			if domain.ValidOID(se.ResultRef) {
 				commits = append(commits, se.ResultRef)
 			}
 		}
@@ -945,16 +1004,18 @@ func (c command) batchHistory(branch domain.RepoBranch, includeShort bool) (time
 		return time.Time{}, "", nil, err
 	}
 	batches := map[domain.ID]domain.Run{}
+	var completed []domain.Run
 	for _, run := range runs {
 		if run.BatchSuite() == branch && (includeShort || !run.ShortBatch()) && run.Outcome != nil && run.LeasedAt != nil &&
 			(*run.Outcome == domain.RunSucceeded || *run.Outcome == domain.RunFailed) {
 			batches[run.ID] = run
+			completed = append(completed, run)
 		}
 	}
 	if len(batches) == 0 {
 		return time.Time{}, "", nil, nil
 	}
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRunCompleted}})
+	rows, err := c.runReceipts(completed)
 	if err != nil {
 		return time.Time{}, "", nil, err
 	}

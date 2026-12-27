@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -554,4 +555,62 @@ func TestRuleAdditionsAndRepetitionsAreCorrections(t *testing.T) {
 		}
 	}
 	equal(t, "one addition and one repetition of a person", n, 2)
+}
+
+type auditFilterRecorder struct {
+	store.Store
+	filters *[]store.AuditFilter
+}
+
+func (s *auditFilterRecorder) Update(ctx context.Context, fn func(store.Tx) error) error {
+	return s.Store.Update(ctx, func(tx store.Tx) error {
+		return fn(auditFilterTx{Tx: tx, filters: s.filters})
+	})
+}
+
+type auditFilterTx struct {
+	store.Tx
+	filters *[]store.AuditFilter
+}
+
+func (tx auditFilterTx) Audit(ctx context.Context, f store.AuditFilter) ([]domain.AuditRow, error) {
+	*tx.filters = append(*tx.filters, f)
+	return tx.Tx.Audit(ctx, f)
+}
+
+func TestRepeatedRuleTriggersUsesKindLookupAndKeepsRewordedRepeats(t *testing.T) {
+	f, rule := newAnswerFixture(t)
+	ctx := t.Context()
+	_, _, err := f.svc.AddRule(ctx, f.owner, AddRuleRequest{Text: "Second active rule", Role: domain.RunWorker, Why: "second"})
+	check(t, err)
+	d := f.createItem("add the export", "go")
+	f.again(rule.ID, d)
+	f.clock.at = f.clock.at.Add(time.Hour)
+	reworded, _, err := f.svc.AddRule(ctx, f.owner, AddRuleRequest{
+		Text: "Run tests before delivery", Role: domain.RunWorker, Why: "clearer", ReplaceRuleID: &rule.ID,
+	})
+	check(t, err)
+	equal(t, "reworded rule keeps ID", reworded.ID, rule.ID)
+
+	var filters []store.AuditFilter
+	s := f.svc.(*service)
+	s.db = &auditFilterRecorder{Store: f.db, filters: &filters}
+
+	f.again(rule.ID, d)
+	equal(t, "second repetition across rewording starts proposer", countProposerRuns(t, f.db), 1)
+
+	var repeatQueries []store.AuditFilter
+	for _, filter := range filters {
+		if slices.Equal(filter.Kinds, []domain.EventKind{domain.EventRuleRepeated}) && filter.DossierID == nil {
+			repeatQueries = append(repeatQueries, filter)
+		}
+	}
+	if len(repeatQueries) == 0 {
+		t.Fatal("expected EventRuleRepeated audit query")
+	}
+	for _, q := range repeatQueries {
+		if !q.Window.From.IsZero() {
+			t.Fatalf("repeatedRuleTriggers must not force audit_window range scan with Window.From=%v", q.Window.From)
+		}
+	}
 }

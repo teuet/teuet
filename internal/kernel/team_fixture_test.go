@@ -132,6 +132,13 @@ func (tx *testTx) Steers(_ context.Context, dossier domain.ID) ([]domain.Steer, 
 	return slices.DeleteFunc(slices.Clone(tx.steers), func(s domain.Steer) bool { return s.DossierID != dossier }), nil
 }
 
+func (tx *testTx) SteersIn(ctx context.Context, id domain.ID, w domain.TimeRange) ([]domain.Steer, error) {
+	rows, err := tx.Steers(ctx, id)
+	return slices.DeleteFunc(rows, func(row domain.Steer) bool {
+		return (!w.From.IsZero() && row.CreatedAt.Before(w.From)) || (!w.To.IsZero() && !row.CreatedAt.Before(w.To))
+	}), err
+}
+
 func (tx *testTx) LatestWakeCursor(ctx context.Context, shard string) (int64, error) {
 	for i, event := range slices.Backward(tx.events) {
 		if event.Kind == domain.EventL2Woken {

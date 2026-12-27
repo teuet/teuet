@@ -372,3 +372,43 @@ func TestPackagesBrokenOnBaseOfSeveralRepositories(t *testing.T) {
 		t.Fatalf("recorded %v, want %v", got, want)
 	}
 }
+
+func TestSweepBatchSuiteSkipsHistoryBeforeFullBatchWithoutShortRun(t *testing.T) {
+	ff := newFleetFixture(t)
+	branch := domain.RepoBranch{RepoID: "repo-1", Branch: "refs/heads/main"}
+	ff.db.tx.repositories = []domain.Repository{{ID: branch.RepoID}}
+	pack := domain.PolicyPackPayload{VerifierScripts: []domain.VerifierScript{{ID: "full-suite", Name: "full suite", Spec: "pytest"}}}
+	ff.db.tx.genomes[domain.TrackPolicyPack] = domain.GenomeVersion{
+		Track: domain.TrackPolicyPack, Version: 2, Label: "phase1-v2", PayloadJSON: string(unwrap(json.Marshal(pack))(t)),
+	}
+	d := unwrap(ff.svc.CreateDossier(t.Context(), owner, ff.draft()))(t)
+	d.State, d.ConfirmBasis = domain.DossierConfirmed, new(domain.ConfirmHuman)
+	d.RepoTargets = []domain.RepoTarget{{RepoID: branch.RepoID}}
+	put(&ff.db.tx.dossiers, d.ID, d)
+	for i := range 5 {
+		ff.clock.at = ff.clock.at.Add(time.Second)
+		id := domain.SHA256Hex(fmt.Appendf(nil, "old-merge-%d", i))
+		put(&ff.db.tx.sideEffects, id, domain.SideEffect{
+			OpID: id, DossierID: d.ID, Action: domain.ActionMerge, Target: branch.Branch,
+			State: domain.SideEffectCommitted, RequestedAt: ff.clock.at.Add(-time.Second), UpdatedAt: ff.clock.at,
+		})
+	}
+	ff.clock.at = ff.clock.at.Add(time.Minute)
+	done := domain.RunSucceeded
+	ended := ff.clock.at
+	put(&ff.db.tx.runs, "full-1", domain.Run{
+		ID: "full-1", Role: domain.RunVerifier, TriggerKind: domain.BatchSuiteKind(branch),
+		QueuedAt: ff.clock.at, EndedAt: &ended, Outcome: &done,
+	})
+	ff.clock.at = ff.clock.at.Add(time.Minute)
+
+	var filters []store.AuditFilter
+	s := ff.svc.(*service)
+	s.db = &auditFilterRecorder{Store: ff.db, filters: &filters}
+	check(t, ff.svc.Sweep(t.Context()))
+	for _, f := range filters {
+		if slices.Equal(f.Kinds, []domain.EventKind{domain.EventSideEffectCommitted}) {
+			t.Fatalf("sweep read %d historical merge commits before the completed full batch run", len(f.EntityIDs))
+		}
+	}
+}
