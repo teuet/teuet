@@ -37,15 +37,7 @@ func TestOwnersSupervisorReportsDefectOnClosedItem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := testutil.SeedRun(t, f.db, d, domain.RunReviewer, "baseline-node", testTime)
-	log := domain.Artifact{SHA256: domain.SHA256Hex([]byte("review")), Type: domain.ArtifactLog, SchemaVer: 1, Size: 6, RetentionClass: "evidence", SecretScan: domain.ScanClean}
-	log.CASRef = "cas:sha256:" + string(log.SHA256)
-	if _, err := f.svc.RecordReceipt(ctx, domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}, kernel.RunReceipt{
-		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{log},
-		Review: &kernel.ReviewDisposition{ArtifactSHA256: d.Delivery.ArtifactSHA256, Decision: domain.DecisionApprove},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	f.approveDelivery(d)
 	if _, err := f.svc.RecordVerdict(ctx, f.owner, kernel.VerdictRequest{
 		DossierID: id, IntentRev: d.Intent.Rev, ArtifactSHA256: d.Delivery.ArtifactSHA256,
 		Decision: domain.DecisionApprove, Provenance: domain.VerdictHuman, IdempotencyKey: "approve",
@@ -76,4 +68,17 @@ func TestOwnersSupervisorReportsDefectOnClosedItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	post("revoked supervisor", "/api/v1/defects", own, defect, 401)
+}
+
+func (f *baselineFixture) approveDelivery(d domain.Dossier) {
+	f.t.Helper()
+	run := testutil.SeedRun(f.t, f.db, d, domain.RunReviewer, "baseline-node", testTime)
+	log := domain.Artifact{SHA256: domain.SHA256Hex([]byte("review")), Type: domain.ArtifactLog, SchemaVer: 1, Size: 6, RetentionClass: "evidence", SecretScan: domain.ScanClean}
+	log.CASRef = "cas:sha256:" + string(log.SHA256)
+	if _, err := f.svc.RecordReceipt(f.t.Context(), domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}, kernel.RunReceipt{
+		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{log},
+		Review: &kernel.ReviewDisposition{ArtifactSHA256: d.Delivery.ArtifactSHA256, Decision: domain.DecisionApprove},
+	}); err != nil {
+		f.t.Fatal(err)
+	}
 }

@@ -13,7 +13,62 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/testutil"
 )
+
+func TestOldNodeCheckReceiptAdvancesDossier(t *testing.T) {
+	f := newBaselineFixture(t)
+	ctx := t.Context()
+	const token = "node-secret"
+	node, err := f.svc.RegisterNode(ctx, f.owner, kernel.RegisterNodeRequest{ID: nodeID, TokenHash: TokenHash(token)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := domain.Check{ID: "check", Kind: domain.CheckProbe, Spec: "verify delivery", Required: true}
+	d, err := f.svc.Dossier(ctx, f.deliverRun("", check))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.State != domain.DossierDelivered || d.Delivery == nil {
+		t.Fatalf("item before check = %s, want delivered", d.State)
+	}
+	f.approveDelivery(d)
+	run := testutil.SeedRun(t, f.db, d, domain.RunVerifier, node.ID, testTime)
+	const content = "acceptance evidence"
+	hash := domain.SHA256Hex([]byte(content))
+	evidence := domain.Artifact{
+		SHA256: hash, CASRef: "cas:sha256:" + string(hash), Type: domain.ArtifactAcceptanceReceipt,
+		SchemaVer: 1, Size: int64(len(content)), RetentionClass: "evidence", SecretScan: domain.ScanClean,
+	}
+	type oldProbe struct {
+		kernel.ProbeEvidence
+		ReplayBasis string
+	}
+	body, err := json.Marshal(struct {
+		kernel.RunReceipt
+		Probes []oldProbe
+	}{
+		RunReceipt: kernel.RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{evidence}},
+		Probes: []oldProbe{{ProbeEvidence: kernel.ProbeEvidence{
+			CheckID: check.ID, DeliverySHA256: d.Delivery.ArtifactSHA256, EvidenceSHA256: hash, Result: domain.VerificationPass,
+		}, ReplayBasis: "previous result"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newTestServer(t, Config{Service: f.svc}).Handler(TransportHTTP)
+	w := hit(handler, "POST", "/node/receipt", token, string(body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("receipt HTTP %d: %s", w.Code, w.Body)
+	}
+	d, err = f.svc.Dossier(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.State != domain.DossierConfirmed {
+		t.Fatalf("item after check = %s, want confirmed", d.State)
+	}
+}
 
 // TestRefusedBodyNamesTheField: a refusal says which field is wrong and what was expected, and
 // never repeats the value.

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -117,7 +118,7 @@ func writeJSON(w http.ResponseWriter, r *http.Request, status int, value any) {
 	_, _ = w.Write(append(body, '\n'))
 }
 
-func readJSON[T any](w http.ResponseWriter, r *http.Request) (T, error) {
+func readJSON[T any](w http.ResponseWriter, r *http.Request, options ...json.Options) (T, error) {
 	body := http.MaxBytesReader(w, r.Body, maxRequest)
 	defer body.Close()
 	data, err := io.ReadAll(body)
@@ -129,7 +130,8 @@ func readJSON[T any](w http.ResponseWriter, r *http.Request) (T, error) {
 		return *new(T), errBadRequest
 	}
 	var value *T
-	err = domain.DecodeJSON(data, &value, domain.RejectUnknownFields, domain.IgnoreFieldCase)
+	options = append([]json.Options{domain.RejectUnknownFields, domain.IgnoreFieldCase}, options...)
+	err = domain.DecodeJSON(data, &value, options...)
 	var refused *domain.JSONError
 	if errors.As(err, &refused) {
 		return *new(T), invalidBody(refused.Problem)
@@ -163,7 +165,7 @@ func readView[T any](rt router, pattern string, read func(context.Context) (T, e
 
 func post[Req, T any](rt router, pattern string, permitted access, call func(*http.Request, domain.AuthenticatedPrincipal, Req) (T, error)) {
 	rt.handle(pattern, permitted, func(w http.ResponseWriter, r *http.Request, auth domain.AuthenticatedPrincipal) {
-		req, err := readJSON[Req](w, r)
+		req, err := readJSON[Req](w, r, jsonv2.RejectUnknownMembers(auth.Principal.Kind != domain.PrincipalNode))
 		if err != nil {
 			writeError(w, r, err)
 			return
