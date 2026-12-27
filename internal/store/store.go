@@ -138,6 +138,7 @@ type Reader interface {
 	// ActionEntry is the first event the principal wrote under an action token, or ErrNotFound.
 	ActionEntry(ctx context.Context, principal domain.Principal, token string) (domain.AuditRow, error)
 	Outbox(context.Context, int64, int) ([]domain.OutboxRow, error)
+	OutboxRetentionCursor(context.Context, time.Time) (int64, error)
 	// LatestCursor is the greatest outbox cursor written so far, 0 for an empty ledger. It is a
 	// single indexed read (the outbox's own primary key), never a scan of audit history, so a
 	// cheap invalidation signal for an in-memory read cache: unchanged between two reads, the
@@ -213,6 +214,8 @@ type Reader interface {
 	// (SPEC §11.2, §14.1): the cheap fingerprint a cached read aggregate (e.g. TeamView's
 	// Decisions/Evidence scan) checks before reusing a prior computation instead of repeating it.
 	LatestOutboxCursor(context.Context) (int64, error)
+	// LatestWakeCursor returns the last retained L2 wake cursor for a shard, or zero.
+	LatestWakeCursor(context.Context, string) (int64, error)
 	// RecentSteers returns up to limit of the most recent steers (optionally scoped to one dossier),
 	// newest first, ties broken ascending by id — the same order TeamView sorts by — skipping offset
 	// rows first. It is the indexed query behind the Team view's capped Steers page (SPEC §14.1),
@@ -275,7 +278,7 @@ type Tx interface {
 	TouchRepository(ctx context.Context, id domain.ID, scannedAt time.Time) error
 	InsertObservation(context.Context, domain.Observation, domain.AuditRow) error
 	AppendEvent(context.Context, domain.AuditRow) error
-	PruneOutbox(ctx context.Context, horizon time.Time) error
+	PruneOutboxBefore(ctx context.Context, cursor int64) error
 
 	// RecordNodeHeartbeat records liveness and renews matching live lease epochs without audit rows.
 	// An observer only records liveness when no worker instance is present.

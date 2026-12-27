@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"sync"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
@@ -145,32 +144,16 @@ func sortSteers(steers []domain.Steer) {
 	})
 }
 
-// Each shard is closed at most once per pass, so only the upper cursor must
-// include the events from earlier closes in the same transaction.
+// Each shard is closed at most once per pass. Earlier closes can advance
+// the upper cursor, and the shard filter keeps them out of the lower cursor.
 func wakeCursorRange(ctx context.Context, tx store.Tx) func(string) (int64, int64, error) {
-	load := sync.OnceValues(func() (map[string]int64, error) {
-		rows, err := readOutbox(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		cursors := make(map[string]int64)
-		for _, row := range rows {
-			if row.Event.Kind != domain.EventL2Woken {
-				continue
-			}
-			if run, err := tx.Run(ctx, row.Event.EntityID); err == nil {
-				cursors[run.ShardKey] = max(cursors[run.ShardKey], row.Cursor)
-			}
-		}
-		return cursors, nil
-	})
 	return func(key string) (int64, int64, error) {
-		cursors, err := load()
+		from, err := tx.LatestWakeCursor(ctx, key)
 		if err != nil {
 			return 0, 0, err
 		}
 		through, err := tx.LatestOutboxCursor(ctx)
-		return cursors[key], through, err
+		return from, through, err
 	}
 }
 

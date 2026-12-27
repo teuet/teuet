@@ -261,6 +261,15 @@ func (l *ledgerTx) LatestOutboxCursor(ctx context.Context) (int64, error) {
 	return cursor, err
 }
 
+func (l *ledgerTx) LatestWakeCursor(ctx context.Context, shard string) (int64, error) {
+	var cursor int64
+	err := l.tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(o.cursor), 0)
+		FROM outbox o JOIN audit_events a ON a.event_id = o.event_id
+		JOIN runs r ON r.id = a.entity_id WHERE a.kind = ? AND r.shard_key = ?`,
+		domain.EventL2Woken, shard).Scan(&cursor)
+	return cursor, err
+}
+
 func (l *ledgerTx) Outbox(ctx context.Context, afterCursor int64, limit int) ([]domain.OutboxRow, error) {
 	if limit <= 0 {
 		return []domain.OutboxRow{}, nil

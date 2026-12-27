@@ -143,7 +143,7 @@ func (w waker) rehome(ctx context.Context, tx store.Tx, dossier domain.Dossier, 
 // is closed, releases their shard, and puts the triggers of items that are not confirmed or
 // cancelled, unless outdated, back as pending in the item's current shard (SPEC §4.2).
 func CancelStrandedRuns(ctx context.Context, tx store.Tx, ids domain.IDGenerator, now time.Time) error {
-	runs, err := tx.Runs(ctx, nil)
+	runs, err := tx.ActiveRuns(ctx)
 	if err != nil {
 		return err
 	}

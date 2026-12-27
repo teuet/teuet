@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -69,9 +70,25 @@ func (s *service) ReportDefect(ctx context.Context, actor domain.Principal, req 
 
 // Sweep runs periodic maintenance and drains any resulting CAS expiry requests.
 func (s *service) Sweep(ctx context.Context) error {
+	for {
+		cursor, runs, err := readSweepRuns(ctx, s.db)
+		if err != nil {
+			return err
+		}
+		if err = s.sweep(ctx, cursor, runs); !errors.Is(err, errSweepSnapshotChanged) {
+			return err
+		}
+	}
+}
+
+func (s *service) sweep(ctx context.Context, cursor int64, runs []domain.Run) error {
 	var retentionAt *time.Time
 	err := s.update(ctx, l0, func(c command) error {
-		c.tx = &sweepTx{Tx: c.tx}
+		tx, err := newSweepTx(ctx, c.tx, cursor, runs)
+		if err != nil {
+			return err
+		}
+		c.tx = tx
 		for _, step := range []func() error{c.sweepExpiry, c.sweepProbes, c.sweepUnleasable, c.sweepStoppedCommits, c.sweepCoalesce, c.sweepPostMergeInvariant, c.sweepBatchSuite} {
 			if err := step(); err != nil {
 				return err
@@ -154,13 +171,16 @@ func (s *service) Sweep(ctx context.Context) error {
 		if err := c.sweepTokenWaste(); err != nil {
 			return err
 		}
-		return c.tx.PruneOutbox(ctx, c.at.Add(-outboxRetention))
+		return nil
 	})
 	if retentionAt == nil {
 		return err
 	}
 	defer s.retentionMu.Unlock()
 	if err != nil {
+		return err
+	}
+	if err := store.PruneOutbox(ctx, s.db, retentionAt.Add(-outboxRetention)); err != nil {
 		return err
 	}
 	if s.cfg.CAS != nil {
@@ -389,7 +409,7 @@ func (c command) sweepCoalesce() error {
 // escalateBlockedWakes cancels queued coordinator wakes no pool can ever serve and
 // escalates their dossiers to L3 instead of leaving them waiting on L2.
 func (c command) escalateBlockedWakes(nodes []domain.Node, pools []domain.PoolSnapshot) error {
-	runs, err := c.tx.Runs(c.ctx, nil)
+	runs, err := c.tx.ActiveRuns(c.ctx)
 	if err != nil {
 		return err
 	}
@@ -596,7 +616,7 @@ func (c command) sweepEnqueue() error {
 	if len(dossiers) == 0 {
 		return nil
 	}
-	runs, err := c.tx.Runs(c.ctx, nil)
+	runs, err := c.tx.ActiveRuns(c.ctx)
 	if err != nil {
 		return err
 	}

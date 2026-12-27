@@ -1178,6 +1178,20 @@ func testFleetWakeTriggersAndBatchConsume(t *testing.T, open func() *ledgerDB) {
 		return tx.ConsumeWakeTriggers(ctx, []domain.ID{t2.ID, t1.ID, t1.ID}, coord1.ID, consumedAt,
 			event("ev-woken-1", domain.EventL2Woken, domain.EntityRun, coord1.ID))
 	}))
+	checkCursor := func(want int64) {
+		t.Helper()
+		must(t, db.View(ctx, func(r Reader) error {
+			got, err := r.LatestWakeCursor(ctx, coord1.ShardKey)
+			must(t, err)
+			equal(t, got, want)
+			got, err = r.LatestWakeCursor(ctx, t3.ShardKey)
+			must(t, err)
+			equal(t, got, int64(0))
+			return nil
+		}))
+	}
+	wakeCursor := readValue(t, db, func(r Reader) (int64, error) { return r.LatestOutboxCursor(ctx) })
+	checkCursor(wakeCursor)
 	afterConsume := readEvents(t, db)
 
 	// Exact replay leaves audit/outbox unchanged.

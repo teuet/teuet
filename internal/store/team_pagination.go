@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -59,4 +60,38 @@ func (r *ledgerReader) CountRelayedVerdicts(ctx context.Context, dossierID *doma
 	var n int
 	err := r.tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM verdicts"+where, args...).Scan(&n)
 	return n, err
+}
+
+const latestWakeCursorSQL = `SELECT COALESCE((
+	SELECT cursor FROM outbox WHERE wake_shard = ? ORDER BY cursor DESC LIMIT 1
+), 0)`
+
+func (r *ledgerReader) LatestWakeCursor(ctx context.Context, shard string) (int64, error) {
+	var cursor int64
+	err := r.tx.QueryRowContext(ctx, latestWakeCursorSQL, shard).Scan(&cursor)
+	return cursor, err
+}
+
+// OutboxRetentionCursor finds the first recent event. Event times can go
+// backward, so later cursors stay deliverable even when individually older.
+func (r *ledgerReader) OutboxRetentionCursor(ctx context.Context, horizon time.Time) (int64, error) {
+	var cursor int64
+	err := r.tx.QueryRowContext(ctx, `SELECT COALESCE(min(cursor), 0) FROM outbox
+		JOIN audit_events USING (event_id) WHERE at >= ?`, horizon.UnixMicro()).Scan(&cursor)
+	return cursor, err
+}
+
+// PruneOutbox finds the boundary without holding the writer, then deletes only
+// its prefix. Any newly committed events follow the boundary.
+func PruneOutbox(ctx context.Context, db Store, horizon time.Time) error {
+	var cursor int64
+	err := db.View(ctx, func(r Reader) error {
+		var err error
+		cursor, err = r.OutboxRetentionCursor(ctx, horizon)
+		return err
+	})
+	if err != nil || cursor == 0 {
+		return err
+	}
+	return db.Update(ctx, func(tx Tx) error { return tx.PruneOutboxBefore(ctx, cursor) })
 }

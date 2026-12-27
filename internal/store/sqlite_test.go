@@ -292,9 +292,27 @@ func testPruneOutboxKeepsAudit(t *testing.T, open func() *ledgerDB) {
 	audit, events := readAudit(), readEvents(t, db)
 	equal(t, len(events), 4)
 	for range 2 {
-		must(t, db.Update(ctx, func(tx Tx) error { return tx.PruneOutbox(ctx, horizon) }))
+		must(t, PruneOutbox(ctx, db, horizon))
 		equal(t, readEvents(t, db), events[2:])
 		equal(t, readAudit(), audit)
+	}
+}
+
+func TestLatestWakeCursorUsesShardIndex(t *testing.T) {
+	db := openTestLedger(t, ":memory:")
+	rows, err := db.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+latestWakeCursorSQL, "KR:example")
+	must(t, err)
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		must(t, rows.Scan(&id, &parent, &unused, &detail))
+		found = found || strings.Contains(detail, "SEARCH outbox USING COVERING INDEX outbox_wake_shard_cursor (wake_shard=?)")
+	}
+	must(t, rows.Err())
+	if !found {
+		t.Fatal("wake lookup did not seek to the shard in the covering index")
 	}
 }
 

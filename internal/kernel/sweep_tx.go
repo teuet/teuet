@@ -3,6 +3,7 @@ package kernel
 import (
 	"cmp"
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"time"
@@ -11,6 +12,43 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
+
+var errSweepSnapshotChanged = errors.New("ledger changed while preparing sweep")
+
+// Some budget and audit rules use lifetime run history. Read it before
+// reserving the writer, then check the audit/outbox frontier before using it.
+func readSweepRuns(ctx context.Context, db store.Store) (int64, []domain.Run, error) {
+	var cursor int64
+	var runs []domain.Run
+	err := db.View(ctx, func(r store.Reader) error {
+		var err error
+		if cursor, err = r.LatestCursor(ctx); err != nil {
+			return err
+		}
+		runs, err = r.Runs(ctx, nil)
+		return err
+	})
+	return cursor, runs, err
+}
+
+func newSweepTx(ctx context.Context, tx store.Tx, cursor int64, runs []domain.Run) (*sweepTx, error) {
+	current, err := tx.LatestCursor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if current != cursor {
+		return nil, errSweepSnapshotChanged
+	}
+	// Heartbeats update leases without recording an outbox event.
+	active, err := tx.ActiveRuns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	runs = slices.DeleteFunc(runs, func(run domain.Run) bool { return run.EndedAt == nil })
+	runs = append(runs, active...)
+	slices.SortFunc(runs, func(a, b domain.Run) int { return cmp.Compare(a.ID, b.ID) })
+	return &sweepTx{Tx: tx, runs: sweepRows[domain.Run]{rows: runs, dirty: make(map[domain.ID]struct{})}}, nil
+}
 
 // sweepTx shares the full-list reads across maintenance steps. The sweep can
 // insert or update rows and touch item activity. Its other queries still use
@@ -32,9 +70,7 @@ func (tx *sweepTx) Runs(ctx context.Context, dossier *domain.ID) ([]domain.Run, 
 	if dossier != nil {
 		return tx.Tx.Runs(ctx, dossier)
 	}
-	return tx.runs.read(ctx, func(ctx context.Context) ([]domain.Run, error) {
-		return tx.Tx.Runs(ctx, nil)
-	}, tx.Tx.Run, func(r domain.Run, id domain.ID) int { return cmp.Compare(r.ID, id) })
+	return tx.runs.read(ctx, nil, tx.Tx.Run, func(r domain.Run, id domain.ID) int { return cmp.Compare(r.ID, id) })
 }
 
 func (tx *sweepTx) InsertDossier(ctx context.Context, d domain.Dossier, event domain.AuditRow) error {

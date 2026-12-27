@@ -713,8 +713,8 @@ func (tx *testTx) Outbox(_ context.Context, after int64, limit int) ([]domain.Ou
 	return out, nil
 }
 
-// PruneOutbox keeps the whole in-memory outbox.
-func (tx *testTx) PruneOutbox(context.Context, time.Time) error { return nil }
+// The fixture keeps its entire outbox.
+func (tx *testTx) OutboxRetentionCursor(context.Context, time.Time) (int64, error) { return 0, nil }
 
 // LatestCursor mirrors Outbox's cursor numbering: the fixture's outbox never prunes, so the
 // latest cursor is just the event count.

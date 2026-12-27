@@ -148,7 +148,7 @@ func testSweepReads(t *testing.T, db store.Store, wakes int) {
 
 	counted.full = sweepReadCounts{}
 	check(t, f.svc.Sweep(ctx))
-	equal(t, "full ledger reads", counted.full, sweepReadCounts{dossiers: 1, runs: 1})
+	equal(t, "full ledger reads", counted.full, sweepReadCounts{dossiers: 1})
 	check(t, db.View(ctx, func(r store.Reader) error {
 		triggers, err := r.WakeTriggers(ctx, "", false)
 		if err != nil {
@@ -170,7 +170,7 @@ func TestSweepBudgetSeesRunSettlement(t *testing.T) {
 	d.Budget.TokensCap = ptr(int64(10))
 	ctx := t.Context()
 	now := f.clock.at
-	tx := &sweepTx{Tx: &f.db.tx}
+	tx := &sweepTx{Tx: &f.db.tx, runs: sweepRows[domain.Run]{dirty: make(map[domain.ID]struct{})}}
 	run := domain.Run{ID: f.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, QueuedAt: now}
 	queued := processorEvent(f.ids, domain.EventRunQueued, domain.EntityRun, run.ID, &d.ID, now)
 	check(t, tx.InsertRun(ctx, run, queued))
