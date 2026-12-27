@@ -55,6 +55,7 @@ type fakeTx struct {
 	audit        []domain.AuditRow
 	probes       []domain.ProbeResult
 	steers       []domain.Steer
+	alerts       []domain.Alert
 	triggers     []domain.WakeTrigger
 	l3Journals   map[domain.ID][]domain.L3Journal
 	policyPack   string // payload of the active policy pack, none when empty
@@ -314,6 +315,15 @@ func (f *fakeTx) ProbeResults(_ context.Context, _ domain.ID) ([]domain.ProbeRes
 }
 func (f *fakeTx) AllSteers(context.Context) ([]domain.Steer, error) {
 	return slices.Clone(f.steers), nil
+}
+func (f *fakeTx) Alerts(_ context.Context, state *domain.AlertState) ([]domain.Alert, error) {
+	var out []domain.Alert
+	for _, a := range f.alerts {
+		if state == nil || a.State == *state {
+			out = append(out, a)
+		}
+	}
+	return out, nil
 }
 func (f *fakeTx) Steers(_ context.Context, dossierID domain.ID) ([]domain.Steer, error) {
 	var out []domain.Steer

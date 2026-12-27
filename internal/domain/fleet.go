@@ -679,7 +679,9 @@ const (
 	// (SPEC §7.8). Resolves once a restart succeeds or the session reports alive again.
 	AlertHostedL3Failed AlertKind = "hosted_l3_failed"
 	// AlertBaseBroken fires per repository while a verifier receipt of the last 24 hours
-	// reported packages that fail on the base commit (SPEC §5.1, §4.11). Informational.
+	// reported packages that fail on the base commit, or per test and repository while the
+	// same named Go test fails required checks of at least three single-repository items
+	// within 24 hours (SPEC §5.1, §4.11). Informational.
 	AlertBaseBroken AlertKind = "base_broken"
 
 	// AlertUpstreamChanged notifies an owner's supervisor when an upstream change touches unfinished dependents.

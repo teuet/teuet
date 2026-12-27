@@ -637,7 +637,8 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 	}
 
 	// 13. base_broken (SPEC §5.1, §4.11): packages a verifier receipt of the last
-	// BaseBrokenWindow reported as failing on the base commit, one alert per repository.
+	// BaseBrokenWindow reported as failing on the base commit, or a named Go test failing
+	// required checks of at least BaseBrokenMinItems distinct single-repository items.
 	reports, err := tx.Audit(ctx, store.AuditFilter{
 		Kinds:  []domain.EventKind{domain.EventRunCompleted},
 		Window: domain.TimeRange{From: at.Add(-BaseBrokenWindow)},
@@ -648,61 +649,15 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 	for _, alert := range baseBrokenAlerts(reports, dossierByID, at) {
 		addSpec(alert)
 	}
+	testAlerts, err := baseBrokenTestAlerts(ctx, tx, dossierByID, at)
+	if err != nil {
+		return DetectorResult{}, err
+	}
+	for _, alert := range testAlerts {
+		addSpec(alert)
+	}
 
 	return e.reconcileAlerts(ctx, tx, desired, IsDetectorAlert, at)
-}
-
-// baseBrokenAlerts builds one alert per repository from the receipts that reported packages
-// broken on the base: it names every package reported within BaseBrokenWindow and goes to the
-// owners of the items that reported them.
-func baseBrokenAlerts(receipts []domain.AuditRow, dossierByID map[domain.ID]domain.Dossier, at time.Time) []domain.Alert {
-	type report struct {
-		packages map[string]bool
-		dossiers []domain.ID
-	}
-	byRepo := make(map[domain.ID]*report)
-	for _, row := range receipts {
-		if row.DossierID == nil || at.Sub(row.At) >= BaseBrokenWindow {
-			continue
-		}
-		d := dossierByID[*row.DossierID]
-		broken := map[domain.ID][]string{}
-		for _, change := range row.Detail.Changes {
-			switch {
-			case change.Field == domain.RepoPackagesBrokenOnBaseField:
-				_ = json.Unmarshal(change.After, &broken)
-			case change.Field == domain.PackagesBrokenOnBaseField && len(d.RepoTargets) == 1:
-				var packages []string
-				_ = json.Unmarshal(change.After, &packages)
-				broken[d.RepoTargets[0].RepoID] = packages
-			}
-		}
-		for repo, packages := range broken {
-			if len(packages) == 0 {
-				continue
-			}
-			r := byRepo[repo]
-			if r == nil {
-				r = &report{packages: map[string]bool{}}
-				byRepo[repo] = r
-			}
-			for _, p := range packages {
-				r.packages[p] = true
-			}
-			r.dossiers = append(r.dossiers, d.ID)
-		}
-	}
-	var alerts []domain.Alert
-	for _, repo := range slices.Sorted(maps.Keys(byRepo)) {
-		r := byRepo[repo]
-		alerts = append(alerts, domain.Alert{
-			Kind: domain.AlertBaseBroken, RootCauseKey: "base_broken:" + string(repo),
-			Tier: domain.InboxFYI, DossierIDs: domain.OrderedIDs(r.dossiers),
-			Message: fmt.Sprintf("Packages failing on the base of repository %s, skipped by scoped verify in the last %s: %s",
-				repo, BaseBrokenWindow, strings.Join(slices.Sorted(maps.Keys(r.packages)), ", ")),
-		})
-	}
-	return alerts
 }
 
 func (e *engine) reconcileAlerts(ctx context.Context, tx store.Tx, desired []domain.Alert, manages func(domain.Alert) bool, at time.Time) (DetectorResult, error) {

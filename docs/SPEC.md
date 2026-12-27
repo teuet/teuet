@@ -657,7 +657,7 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 | `node_lost` | `node.lost` for 10 min, not draining. Also a hosted grant expired for 10 min, even if workers still heartbeat. P1 in the owner's status, with a push outside quiet hours |
 | `node_flapping` | `node.lost` 3 or more times within 1 h. P1 to the node's owner |
 | `node_duplicate` | A superseded instance of a node ID still heartbeats, not draining, beside a live current one more than 5 min after the first change (§8.1). P0 to the node's owner; ends once one instance has been alone for a full lease TTL |
-| `base_broken` | Receipts of the last 24 h named packages that also fail on the base (§4.11). One per repository, FYI to the owners of the items that reported it |
+| `base_broken` | Receipts of the last 24 h named packages that also fail on the base (§4.11), one per repository (FYI to the owners of the items that reported it); or the same named Go test failed required checks of at least three different single-repository items of one repository within 24 h (excluding time limits and killed processes), one FYI alert per test and repository carrying all items, their first and latest failure, and closing 24 h after the latest failure. While it is open, the rework brief of an item whose only failed test is this one names the alert and asks the writer to repair it here only when this item's change causes it |
 | `token_waste` | Hourly over 24 h, one alert per cause and owner; holds no run and wakes nobody. See below |
 
 `token_waste` names the item (largest three), round, tokens and likely cause, and counts runs without a number. Its causes:

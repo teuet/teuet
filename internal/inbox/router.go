@@ -54,7 +54,45 @@ func (r *router) Aggregate(ctx context.Context, rd store.Reader, now time.Time) 
 	if err != nil {
 		return nil, fmt.Errorf("read inbox evidence: %w", err)
 	}
-	return buildGroups(asks, alerts, findings, rows, now.UTC()), nil
+	alertAddressees, err := sharedAlertAddressees(ctx, rd, alerts)
+	if err != nil {
+		return nil, err
+	}
+	return buildGroups(asks, alerts, findings, rows, alertAddressees, now.UTC()), nil
+}
+
+// sharedAlertAddressees resolves the affected item owners for shared base_broken alerts stored
+// without a single-person addressee so one ledger alert reaches every affected owner's inbox.
+func sharedAlertAddressees(ctx context.Context, rd store.Reader, alerts []domain.Alert) (map[domain.ID][]domain.ID, error) {
+	var out map[domain.ID][]domain.ID
+	for _, alert := range alerts {
+		if alert.State != domain.AlertOpen || alert.Kind != domain.AlertBaseBroken || len(alert.DossierIDs) == 0 {
+			continue
+		}
+		if alert.Addressee != "" && alert.Addressee != domain.L0ActorID && alert.Addressee != "operator" {
+			continue
+		}
+		var owners []domain.ID
+		for _, id := range alert.DossierIDs {
+			d, err := rd.Dossier(ctx, id)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					continue
+				}
+				return nil, fmt.Errorf("read alert dossier %s: %w", id, err)
+			}
+			if d.Owner != "" {
+				owners = append(owners, d.Owner)
+			}
+		}
+		if owners = domain.OrderedIDs(owners); len(owners) > 0 {
+			if out == nil {
+				out = make(map[domain.ID][]domain.ID)
+			}
+			out[alert.ID] = owners
+		}
+	}
+	return out, nil
 }
 
 func (r *router) Timeouts(ctx context.Context, tx store.Tx, lifecycle Lifecycle, now time.Time) (TimeoutResult, error) {
@@ -331,7 +369,7 @@ type groupKey struct {
 	item      domain.ID
 }
 
-func buildGroups(asks []domain.Ask, alerts []domain.Alert, findings []domain.AuditFinding, rows []domain.AuditRow, now time.Time) []domain.InboxGroup {
+func buildGroups(asks []domain.Ask, alerts []domain.Alert, findings []domain.AuditFinding, rows []domain.AuditRow, alertAddressees map[domain.ID][]domain.ID, now time.Time) []domain.InboxGroup {
 	askEvents := map[domain.ID][]domain.ID{}
 	alertEvents := map[domain.ID][]domain.ID{}
 	findingEvents := map[domain.ID][]domain.ID{}
@@ -405,20 +443,26 @@ func buildGroups(asks []domain.Ask, alerts []domain.Alert, findings []domain.Aud
 		if alert.State != domain.AlertOpen {
 			continue
 		}
-		key := groupKey{addressee: alert.Addressee, cause: alert.RootCauseKey}
-		if alert.Kind == domain.AlertCredentialInvalid && signIns[key] {
-			continue
-		}
-		if key.cause == "" {
-			key.item = alert.ID
-		}
-		group := add(key, effectiveAlertTier(alert))
 		if alert.DossierIDs == nil {
 			alert.DossierIDs = []domain.ID{}
 		}
-		group.Alerts = append(group.Alerts, alert)
-		group.DossierIDs = append(group.DossierIDs, alert.DossierIDs...)
-		group.Evidence.EventIDs = append(group.Evidence.EventIDs, alertEvents[alert.ID]...)
+		recipients := alertAddressees[alert.ID]
+		if len(recipients) == 0 {
+			recipients = []domain.ID{alert.Addressee}
+		}
+		for _, addressee := range recipients {
+			key := groupKey{addressee: addressee, cause: alert.RootCauseKey}
+			if alert.Kind == domain.AlertCredentialInvalid && signIns[key] {
+				continue
+			}
+			if key.cause == "" {
+				key.item = alert.ID
+			}
+			group := add(key, effectiveAlertTier(alert))
+			group.Alerts = append(group.Alerts, alert)
+			group.DossierIDs = append(group.DossierIDs, alert.DossierIDs...)
+			group.Evidence.EventIDs = append(group.Evidence.EventIDs, alertEvents[alert.ID]...)
+		}
 	}
 
 	orderedFindings := slices.Clone(findings)
