@@ -488,7 +488,14 @@ func heldRoundWaitText(detail *domain.WaitDetail) string {
 }
 
 func heldStackWaitText(detail *domain.WaitDetail) string {
-	return "waits for the stack led by " + shortID(detail.Ref) + " to finish"
+	if detail.Reason != "" {
+		return "waits for " + detail.Reason + " in merge stack " + shortID(detail.RunID)
+	}
+	text := "waits for the merge stack led by " + shortID(detail.Ref) + " to finish"
+	if detail.RunID != "" {
+		text += " (" + shortID(detail.RunID) + ")"
+	}
+	return text
 }
 
 func formatDossierView(view dossierJSON, now time.Time) string {
@@ -517,7 +524,7 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		}
 		b.WriteByte('\n')
 	})
-	dossierSection(&b, "Held merge batches", view.HeldMergeBatches, func(batch domain.HeldMergeSummary) {
+	dossierSection(&b, "Merge stacks", view.HeldMergeBatches, func(batch domain.HeldMergeSummary) {
 		fmt.Fprintf(&b, "    - %s  %s", batch.RunID, domain.JoinIDs(batch.Members))
 		if batch.Tree != "" {
 			fmt.Fprintf(&b, "  checked tree %s", batch.Tree)

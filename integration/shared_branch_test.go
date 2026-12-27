@@ -219,7 +219,7 @@ func (x *sharedGitFixture) runMergeOn(node domain.Node, checkout string, client 
 	}
 }
 
-// finishReplayMerge checks that publication deferred to a separate verifier lease.
+// finishReplayMerge checks that publication deferred to a check stack.
 func (x *sharedGitFixture) finishReplayMerge(node domain.Node, checkout string, item domain.Dossier) {
 	x.t.Helper()
 	op := domain.SideEffectOpID(item.ID, item.Intent.Rev, domain.ActionMerge, "refs/heads/main")
@@ -231,8 +231,7 @@ func (x *sharedGitFixture) finishReplayMerge(node domain.Node, checkout string, 
 	})
 	equal(x.t, "publication deferred", effect.Reason, merge.ReasonVerifyReplay)
 	equal(x.t, "publication state", effect.State, domain.SideEffectFenceRejected)
-	x.runMergeOn(node, checkout, nil) // verifier of the new replay
-	x.runMergeOn(node, checkout, nil) // guarded publication of the checked tree
+	x.runMergeOn(node, checkout, nil) // the stack checks and publishes the new replay
 }
 
 // emptyDeliveryBase makes the landed commit differ from the delivery commit

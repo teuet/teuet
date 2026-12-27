@@ -87,7 +87,7 @@ func TestDossierShowsHeldMergeBatch(t *testing.T) {
 			Rejection: rejection, Failed: []domain.ID{"item-2"}, FailedChecks: []domain.ID{"full-suite"}, BrokenOnBase: []string{"example.invalid/m/b"}},
 		{RunID: "batch-2", TargetRef: "refs/heads/main", BaseOID: tree, MovedTo: strings.Repeat("2", 40)},
 	}}), time.Unix(0, 0))
-	for _, want := range []string{"Held merge batches", domain.JoinIDs([]domain.ID{"item-1", "item-2"}),
+	for _, want := range []string{"Merge stacks", domain.JoinIDs([]domain.ID{"item-1", "item-2"}),
 		"checked tree " + tree + "  landed tree " + replayed + "  reused checks across " + commit + " (no changes outside documentation)", "failed item-2", "stopped at checks full-suite", rejection, "packages already broken on the target branch (example.invalid/m/b)", "branch refs/heads/main moved from " + tree + " to " + strings.Repeat("2", 40)} {
 		if !strings.Contains(got, want) {
 			t.Errorf("view lacks %q:\n%s", want, got)

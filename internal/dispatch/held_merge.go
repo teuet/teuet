@@ -77,7 +77,7 @@ func ActiveHeldChecks(ctx context.Context, tx store.Reader, runs []domain.Run, n
 			wait := domain.DossierWait{}
 			if len(members) > 0 {
 				wait = domain.DossierWait{WaitingOn: domain.WaitNone, Since: *run.LeasedAt,
-					Detail: &domain.WaitDetail{Token: domain.HeldStackWait, Ref: *run.DossierID}}
+					Detail: &domain.WaitDetail{Token: domain.HeldStackWait, Ref: *run.DossierID, RunID: run.ID}}
 			}
 			busy[target] = wait
 		}
@@ -128,9 +128,8 @@ func (busy HeldChecks) StackWait(ctx context.Context, tx store.Reader, run domai
 	return busy[target].Detail != nil, err
 }
 
-// heldMergeBatch uses the existing queue order and only includes verifier runs
-// waiting on proof for a delivery whose merge is held.
-func heldMergeBatch(ctx context.Context, tx store.Reader, lead domain.Run, queue []domain.Run,
+// checkStack takes ready verifier runs in queue order once the lead has a slot.
+func checkStack(ctx context.Context, tx store.Reader, lead domain.Run, queue []domain.Run,
 	items map[domain.ID]domain.Dossier, krs map[domain.ID]domain.KeyResult, node domain.Node,
 ) (leaseMergeBatch, error) {
 	var batch leaseMergeBatch
@@ -170,14 +169,35 @@ func heldMergeBatch(ctx context.Context, tx store.Reader, lead domain.Run, queue
 		if err != nil {
 			return leaseMergeBatch{}, err
 		}
-		if !held {
+		published, err := DeliveryPublished(ctx, tx, d, review)
+		if err != nil {
+			return leaseMergeBatch{}, err
+		}
+		if published {
 			continue
+		}
+		if held {
+			ready, err := MutationAllowsMerge(ctx, tx, d)
+			if err != nil {
+				return leaseMergeBatch{}, err
+			}
+			if !ready {
+				continue
+			}
+		} else {
+			_, pending, err := MergeVerification(ctx, tx, d)
+			if err != nil {
+				return leaseMergeBatch{}, err
+			}
+			if !pending {
+				continue
+			}
 		}
 		rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventHeldMergeChecked}})
 		if err != nil {
 			return leaseMergeBatch{}, err
 		}
-		if checkHeldMergeAlone(rows, d.Delivery) {
+		if checkMergeAlone(rows, d.Delivery) {
 			continue
 		}
 		pin, err := PinnedTo(ctx, tx, d, run)
@@ -187,19 +207,12 @@ func heldMergeBatch(ctx context.Context, tx store.Reader, lead domain.Run, queue
 		if pin != nil && pin.NodeID != node.ID {
 			continue
 		}
-		ready, err := MutationAllowsMerge(ctx, tx, d)
-		if err != nil {
-			return leaseMergeBatch{}, err
-		}
-		if !ready {
-			continue
-		}
 		input, err := mergeLeaseBrief(ctx, tx, &d)
 		if err != nil {
 			return leaseMergeBatch{}, err
 		}
 		one := input.(leaseMergeBatch)
-		if one.TargetRef == "" || (domain.PublicationTarget{PublishTo: one.PublishTo}).External() != "" {
+		if !one.Candidates[0].VerifyOnReplay {
 			continue
 		}
 		if batch.RepoID == "" {
@@ -215,14 +228,15 @@ func heldMergeBatch(ctx context.Context, tx store.Reader, lead domain.Run, queue
 			return !check.Required || (!check.Kind.IsCommand() && check.Kind != "")
 		})
 		batch.Candidates = append(batch.Candidates, candidate)
+		batch.ordinary = batch.ordinary || !held
 	}
-	if len(batch.Candidates) < 2 {
+	if len(batch.Candidates) == 1 && !batch.ordinary {
 		return leaseMergeBatch{}, nil
 	}
 	return batch, nil
 }
 
-func checkHeldMergeAlone(rows []domain.AuditRow, delivery *domain.Delivery) bool {
+func checkMergeAlone(rows []domain.AuditRow, delivery *domain.Delivery) bool {
 	moved := make(map[domain.ID]bool)
 	for _, row := range slices.Backward(rows) {
 		if row.At.Before(delivery.DeliveredAt) || !slices.Contains(row.Detail.ArtifactHashes, delivery.ArtifactSHA256) {
@@ -240,8 +254,8 @@ func checkHeldMergeAlone(rows []domain.AuditRow, delivery *domain.Delivery) bool
 	return false
 }
 
-// leaseHeldMergeBatch binds each item to its own lease and the common manifest.
-func leaseHeldMergeBatch(ctx context.Context, tx store.Tx, batch leaseMergeBatch, queue []domain.Run, lead domain.Run, event *domain.AuditRow, ids domain.IDGenerator) error {
+// leaseCheckStack binds each item to its own lease and the common manifest.
+func leaseCheckStack(ctx context.Context, tx store.Tx, batch leaseMergeBatch, queue []domain.Run, lead domain.Run, event *domain.AuditRow, ids domain.IDGenerator) error {
 	raw, err := json.Marshal(batch.Batch)
 	if err != nil {
 		return err

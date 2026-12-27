@@ -244,3 +244,47 @@ func (f heldFixture) landOrdinaryMerge(lease PullLeaseResult, commit string) {
 	unwrap(f.svc.RecordReceipt(ctx, f.node, RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch,
 		Outcome: domain.RunSucceeded}))(t)
 }
+
+func TestHeldAndOrdinaryChecksShareStack(t *testing.T) {
+	f := newHeldFixture(t)
+	d := f.queueItem("ordinary-check", false, "unrelated.txt")
+	f.write(func(c command) {
+		runs := unwrap(c.tx.Runs(c.ctx, &d.ID))(t)
+		for _, run := range runs {
+			if run.Role == domain.RunMerge && run.LeaseEpoch == 0 && run.EndedAt == nil {
+				run.LeaseEpoch, run.LeasedAt, run.EndedAt = 1, &c.at, &c.at
+				run.Outcome = ptr(domain.RunFailed)
+				lease := c.event(domain.EventRunLeased, domain.EntityRun, run.ID, &d.ID)
+				lease.Detail.ArtifactHashes = []domain.Hash{d.Delivery.ArtifactSHA256}
+				check(t, c.tx.UpdateRun(c.ctx, 0, run, lease))
+				const target = "refs/heads/main"
+				op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target)
+				event := c.event(domain.EventSideEffectFenceRejected, domain.EntitySideEffect, domain.ID(op), &d.ID)
+				event.Detail.ReasonCode, event.Detail.RelatedIDs = merge.ReasonVerifyReplay, []domain.ID{run.ID}
+				check(t, c.tx.InsertSideEffect(c.ctx, domain.SideEffect{OpID: op, DossierID: d.ID, IntentRev: d.Intent.Rev,
+					RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Action: domain.ActionMerge, Target: target,
+					State: domain.SideEffectFenceRejected, Reason: merge.ReasonVerifyReplay, RequestedAt: c.at, UpdatedAt: c.at}, event))
+				verifier := domain.Run{ID: f.ids.NewID(), DossierID: &d.ID, IntentRev: d.Intent.Rev, Role: domain.RunVerifier, QueuedAt: c.at}
+				check(t, c.tx.InsertRun(c.ctx, verifier, c.event(domain.EventRunQueued, domain.EntityRun, verifier.ID, &d.ID)))
+				return
+			}
+		}
+		t.Fatal("ordinary delivery was not queued")
+	})
+	round := f.pullMerge(f.waiting)
+	var batch merge.Batch
+	check(t, json.Unmarshal([]byte(round.Brief), &batch))
+	var members []domain.ID
+	for _, candidate := range batch.Candidates {
+		members = append(members, candidate.DossierID)
+	}
+	equal(t, "held and ordinary in queue order", slices.Equal(members, []domain.ID{f.waiting, d.ID}), true)
+	f.landHeldRound(round, batch)
+	for _, id := range members {
+		view := unwrap(f.svc.DossierView(t.Context(), id))(t)
+		equal(t, "proof and landing recorded", len(view.HeldMergeBatches), 1)
+		equal(t, "published", slices.ContainsFunc(view.SideEffects, func(effect domain.SideEffect) bool {
+			return effect.Action == domain.ActionMerge && effect.State == domain.SideEffectCommitted
+		}), true)
+	}
+}

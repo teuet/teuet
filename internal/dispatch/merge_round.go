@@ -126,6 +126,27 @@ func mergeRounds(ctx context.Context, tx store.Reader, now, earliest time.Time) 
 	return rounds, nil
 }
 
+// MergeStackWaits reports what members of a live stack are checking.
+func MergeStackWaits(ctx context.Context, tx store.Reader, now time.Time) (map[domain.ID]domain.DossierWait, error) {
+	rounds, err := mergeRounds(ctx, tx, now, now)
+	if err != nil {
+		return nil, err
+	}
+	waits := make(map[domain.ID]domain.DossierWait)
+	for _, round := range rounds {
+		for _, member := range round.members {
+			lead := *round.run.DossierID
+			if member == lead {
+				lead = ""
+			}
+			waits[member] = domain.DossierWait{WaitingOn: domain.WaitNone, Since: *round.run.LeasedAt,
+				Detail: &domain.WaitDetail{Token: domain.HeldStackWait, Ref: lead, RunID: round.run.ID,
+					Until: &round.until, Reason: "checks on the combined tree"}}
+		}
+	}
+	return waits, nil
+}
+
 func minTime(a, b time.Time) time.Time {
 	if a.Before(b) {
 		return a
@@ -293,7 +314,21 @@ func ordinaryRoundWait(ctx context.Context, tx store.Reader, run domain.Run, ite
 	var checking []merge.Candidate
 	for _, branch := range branches {
 		round := rounds[branch]
-		if !round.live || *round.run.DossierID == *run.DossierID || run.Role == domain.RunVerifier && !round.held {
+		if !round.live || *round.run.DossierID == *run.DossierID {
+			continue
+		}
+		if run.Role == domain.RunVerifier && !round.held {
+			if len(round.members) == 0 {
+				continue
+			}
+			_, pending, err := MergeVerification(ctx, tx, item)
+			if err != nil {
+				return domain.DossierWait{}, nil, err
+			}
+			if pending {
+				return domain.DossierWait{WaitingOn: domain.WaitNone, Since: run.QueuedAt,
+					Detail: &domain.WaitDetail{Token: domain.HeldStackWait, Ref: *round.run.DossierID, RunID: round.run.ID, Until: &round.until}}, nil, nil
+			}
 			continue
 		}
 		repair, err := round.repairedBy(ctx, tx, *run.DossierID)
@@ -427,14 +462,14 @@ func planMergeRounds(ctx context.Context, tx store.Reader, queued, runs []domain
 		plan.rounds, err = mergeRounds(ctx, tx, now, now)
 		return plan, err
 	}
-	held := make(map[domain.ID]bool)
-	competing := make(map[heldMergeTarget]bool)
+	checkRuns := make(map[domain.ID]bool)
+	competing := make(map[heldMergeTarget]time.Time)
 	for _, run := range queued {
 		if run.Role != domain.RunVerifier || run.Kind != domain.KindItem || run.DossierID == nil {
 			continue
 		}
 		item := items[*run.DossierID]
-		if item.State != domain.DossierDelivered || item.Delivery == nil || item.Intent.Rev != run.IntentRev || len(item.RepoTargets) != 1 || !VerifierBeforeMerge(item) {
+		if item.State != domain.DossierDelivered || item.Delivery == nil || item.Intent.Rev != run.IntentRev || len(item.RepoTargets) != 1 {
 			continue
 		}
 		branches, err := mergeBranches(ctx, tx, item)
@@ -457,7 +492,20 @@ func planMergeRounds(ctx context.Context, tx store.Reader, queued, runs []domain
 			return plan, err
 		}
 		if target.TargetRef != "" {
-			competing[target], held[run.ID] = true, true
+			competing[target] = time.Time{}
+			checkRuns[run.ID] = true
+			continue
+		}
+		_, pending, err := MergeVerification(ctx, tx, item)
+		if err != nil {
+			return plan, err
+		}
+		if pending && !published {
+			branch := branches[0]
+			checkRuns[run.ID] = true
+			if cutoff, present := competing[branch]; !present || !cutoff.IsZero() && run.QueuedAt.Before(cutoff) {
+				competing[branch] = run.QueuedAt
+			}
 		}
 	}
 	if len(competing) == 0 {
@@ -469,8 +517,8 @@ func planMergeRounds(ctx context.Context, tx store.Reader, queued, runs []domain
 		return plan, err
 	}
 
-	// Use only queue positions already occupied by contenders. Drain the finite
-	// cohort in queue order, then give held checks a turn before later merges.
+	// Give the merges already queued when replay verification was requested
+	// a turn to publish or join it. Later arrivals cannot postpone that round.
 	type entry struct {
 		run  domain.Run
 		rank int
@@ -478,18 +526,20 @@ func planMergeRounds(ctx context.Context, tx store.Reader, queued, runs []domain
 	var positions []int
 	var turns []entry
 	for i, run := range queued {
-		if held[run.ID] {
+		if checkRuns[run.ID] {
 			positions, turns = append(positions, i), append(turns, entry{run, 1})
 			continue
 		}
 		rank := 3
 		for _, branch := range plan.ordinary[run.ID] {
-			if !competing[branch] {
+			cutoff, ok := competing[branch]
+			if !ok {
 				continue
 			}
 			rank = min(rank, 2)
 			round := plan.rounds[branch]
-			if round.handsOffTo(run) || round.drains(run) {
+			classifying := !round.live && !run.QueuedAt.After(cutoff) && len(items[*run.DossierID].RepoTargets) == 1
+			if round.handsOffTo(run) || round.drains(run) || classifying {
 				rank = 0
 				break
 			}

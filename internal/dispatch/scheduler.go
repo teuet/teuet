@@ -1001,17 +1001,15 @@ queue:
 					if len(branches) == 1 {
 						branch := branches[0]
 						round := roundQueue.rounds[branch]
-						if round.held {
-							wait, _, err := ordinaryRoundWait(ctx, tx, run, d, branches, roundQueue.rounds)
-							if err != nil {
-								return PullResult{}, err
+						wait, _, err := ordinaryRoundWait(ctx, tx, run, d, branches, roundQueue.rounds)
+						if err != nil {
+							return PullResult{}, err
+						}
+						if wait.Detail != nil {
+							if waits != nil {
+								waits[run.ID] = wait
 							}
-							if wait.Detail != nil {
-								if waits != nil {
-									waits[run.ID] = wait
-								}
-								continue
-							}
+							continue
 						}
 						// Only one round holds a turn. Other ordinary verifiers can
 						// still check private replays and recheck if their inputs move.
@@ -1334,20 +1332,23 @@ queue:
 				leased.ResumeBriefDelta = liveNotes + "\n\n" + leased.ResumeBriefDelta
 			}
 		}
-		var heldBatch leaseMergeBatch
-		if req.Target == nil && heldTarget.TargetRef != "" {
-			heldBatch, err = heldMergeBatch(ctx, tx, run, queued, dossierByID, krByID, selected.node)
+		var stack leaseMergeBatch
+		if req.Target == nil && (heldTarget.TargetRef != "" || checkTarget.TargetRef != "") {
+			stack, err = checkStack(ctx, tx, run, queued, dossierByID, krByID, selected.node)
 			if err != nil {
 				return PullResult{}, err
 			}
-			if len(heldBatch.Candidates) > 1 {
+			if len(stack.Candidates) > 0 {
 				leased.Role = domain.RunMerge
-				if err := leaseHeldMergeBatch(ctx, tx, heldBatch, queued, leased, &leaseEv, s.ids); err != nil {
+				if stack.ordinary {
+					checkTarget = heldMergeTarget{RepoID: stack.RepoID, TargetRef: stack.TargetRef}
+				}
+				if err := leaseCheckStack(ctx, tx, stack, queued, leased, &leaseEv, s.ids); err != nil {
 					return PullResult{}, err
 				}
 			}
 		}
-		if heldTarget.TargetRef != "" && len(heldBatch.Candidates) == 0 {
+		if heldTarget.TargetRef != "" && len(stack.Candidates) == 0 {
 			raw, _ := json.Marshal(heldTarget)
 			leaseEv.Detail.Changes = append(leaseEv.Detail.Changes, domain.FieldChange{Field: heldMergeTargetField, After: raw})
 		}
@@ -1360,7 +1361,7 @@ queue:
 		}
 
 		var claims []domain.PathClaim
-		if len(heldBatch.Candidates) == 0 && !heldPublication && leased.Kind == domain.KindItem && (leased.Role == domain.RunWorker || leased.Role == domain.RunMerge) {
+		if len(stack.Candidates) == 0 && !heldPublication && leased.Kind == domain.KindItem && (leased.Role == domain.RunWorker || leased.Role == domain.RunMerge) {
 			if leased.Role == domain.RunMerge && len(dossierPtr.RepoTargets) == 1 {
 				if changed, err = DeliveredPaths(ctx, tx, *dossierPtr); err != nil {
 					return PullResult{}, err
@@ -1448,8 +1449,8 @@ queue:
 		var brief string
 		if selfContained != "" {
 			brief, err = selfContainedBrief(ctx, tx, dossierPtr, leased, selfContained)
-		} else if len(heldBatch.Candidates) > 1 {
-			raw, encodeErr := json.Marshal(heldBatch)
+		} else if len(stack.Candidates) > 0 {
+			raw, encodeErr := json.Marshal(stack)
 			brief, err = string(raw), encodeErr
 		} else {
 			brief, err = s.renderLeaseBrief(ctx, tx, dossierPtr, leased, baseRefs, publishedTargets, reviewChangedPaths, checking...)
@@ -3879,6 +3880,7 @@ type leaseMergeBatch struct {
 	merge.Batch
 	DeliverySHA256 domain.Hash `json:"delivery_sha256,omitempty"`
 	PublishTo      string      `json:"publish_to,omitempty"`
+	ordinary       bool
 }
 
 // combinedChecks returns the required probes of d that can judge a replayed delivery against the

@@ -234,6 +234,11 @@ type Batch struct {
 	Candidates []Candidate
 }
 
+// IsStack reports whether the batch was leased as a check stack.
+func (b Batch) IsStack() bool {
+	return len(b.Candidates) > 0 && b.Candidates[0].LeaseRunID != ""
+}
+
 // Git abstracts local/remote Git operations performed by the node-side merge runner (SPEC §4.9–§4.10, §9.6).
 type Git interface {
 	FetchRef(ctx context.Context, repoRoot, ref string) (oid string, err error)

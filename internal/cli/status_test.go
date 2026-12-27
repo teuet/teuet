@@ -64,7 +64,7 @@ func TestMergeWaitText(t *testing.T) {
 }
 
 func TestHeldStackWaitText(t *testing.T) {
-	const reason = "waits for the stack led by lead-001 to finish"
+	const reason = "waits for the merge stack led by lead-001 to finish"
 	since := testTime.Add(-16 * time.Minute)
 	detail := &domain.WaitDetail{Token: domain.HeldStackWait, Ref: "id-dossier-lead-001"}
 	line := domain.StatusLine{Group: domain.StatusWaiting, Why: "waiting", Detail: detail, Since: since}

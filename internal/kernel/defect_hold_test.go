@@ -1157,7 +1157,7 @@ func TestHeldMergeRechecksLegacyScopedQuestion(t *testing.T) {
 					Attempts: []merge.BatchAttempt{{Members: []domain.ID{d.ID}, Checks: []merge.BatchCheck{
 						{Check: scoped, Result: domain.VerificationFail},
 					}}}}))
-				unwrap(c.completeHeldBatchCheck(d, old))(t)
+				unwrap(c.completeBatchCheck(d, old))(t)
 			})
 			_, original, _ := f.item()
 			equal(t, "legacy question is open", original.State, domain.AskOpen)

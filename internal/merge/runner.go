@@ -277,7 +277,7 @@ func (r *runner) attemptLand(ctx context.Context, repoRoot string, req FenceChec
 	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if errors.Is(pushErr, ErrRemoteRefused) {
-		if recErr := r.recordNotApplied(recovery, repoRoot, req, c.TargetRef, notAppliedReason(pushErr)); recErr != nil {
+		if recErr := r.recordNotApplied(recovery, repoRoot, req, c.TargetRef, NotAppliedReason(pushErr)); recErr != nil {
 			return false, false, recErr
 		}
 		acc.State = domain.SideEffectFenceRejected
@@ -294,7 +294,7 @@ func (r *runner) attemptLand(ctx context.Context, repoRoot string, req FenceChec
 	if rerr != nil || resolved {
 		return false, false, rerr
 	}
-	if recErr := r.recordNotApplied(recovery, repoRoot, req, c.TargetRef, notAppliedReason(pushErr)); recErr != nil {
+	if recErr := r.recordNotApplied(recovery, repoRoot, req, c.TargetRef, NotAppliedReason(pushErr)); recErr != nil {
 		return false, false, recErr
 	}
 	if errors.Is(pushErr, ErrOutcomeUnknown) {
@@ -463,11 +463,11 @@ func (r *runner) recordNotApplied(ctx context.Context, repoRoot string, req Fenc
 func (r *runner) failNotApplied(ctx context.Context, repoRoot string, req FenceCheckRequest, target string, cause error) error {
 	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return errors.Join(cause, r.recordNotApplied(recovery, repoRoot, req, target, notAppliedReason(cause)))
+	return errors.Join(cause, r.recordNotApplied(recovery, repoRoot, req, target, NotAppliedReason(cause)))
 }
 
-// notAppliedReason is the stable ledger reason for a failure that changed nothing (K5).
-func notAppliedReason(err error) string {
+// NotAppliedReason is the stable ledger reason for a failure that changed nothing (K5).
+func NotAppliedReason(err error) string {
 	if wait := new(CheckRoundWait); errors.As(err, &wait) {
 		return wait.Error()
 	}

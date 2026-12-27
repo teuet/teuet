@@ -877,7 +877,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		return run, c.recordReplayConflict(d, run, *req.ReplayConflict)
 	}
 	if req.BatchChecked {
-		if d, err = c.completeHeldBatchCheck(d, run); err != nil {
+		if d, err = c.completeBatchCheck(d, run); err != nil {
 			return domain.Run{}, err
 		}
 	}
@@ -1787,17 +1787,6 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 			continue
 		}
 		active[run.Role] = active[run.Role] || run.EndedAt == nil
-		if proving && run.Role == domain.RunMerge && run.EndedAt == nil && run.LeasedAt != nil {
-			row, err := c.heldBatchLease(run)
-			if err != nil {
-				return d, err
-			}
-			if slices.ContainsFunc(row.Detail.Changes, func(change domain.FieldChange) bool {
-				return change.Field == domain.HeldMergeBatchField
-			}) {
-				return d, nil
-			}
-		}
 	}
 	// The observer can see a worker commit before its receipt arrives.
 	if active[domain.RunWorker] {
@@ -1837,6 +1826,22 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 			return d, err
 		}
 		if !ready || proving {
+			// A stack already owns verification and publication for this delivery.
+			for _, run := range runs {
+				if run.Kind != domain.KindItem || run.Role != domain.RunMerge || run.IntentRev != d.Intent.Rev ||
+					run.EndedAt != nil || run.LeasedAt == nil {
+					continue
+				}
+				lease, err := c.heldBatchLease(run)
+				if err != nil {
+					return d, err
+				}
+				if slices.ContainsFunc(lease.Detail.Changes, func(change domain.FieldChange) bool {
+					return change.Field == domain.HeldMergeBatchField
+				}) {
+					return d, nil
+				}
+			}
 			// Not ready can only mean VerifierBeforeMerge(d): the function returns true
 			// immediately otherwise. Queuing it here, alongside the reviewer queued above
 			// when review is also outstanding, is what makes the two run concurrently.

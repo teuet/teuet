@@ -187,9 +187,9 @@ func TestMergeProofSurvivesUnrelatedPublications(t *testing.T) {
 				close(paused.release)
 				check(t, <-done)
 				run(slowAgent, true)
-				run(slowAgent, true) // this candidate's unknown probe now needs a fresh replay check
-				run(slowAgent, true)
-				run(slowAgent, true)
+				run(slowAgent, true) // the candidate's unknown probe needs a fresh replay check
+				run(slowAgent, true) // the single-member stack checks and publishes
+				run(slowAgent, false)
 			}
 			for _, file := range []string{"input-main.json", fastFile} {
 				if _, err := os.Stat(filepath.Join(g.root, file)); err != nil {

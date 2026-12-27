@@ -3472,8 +3472,8 @@ func (a *agent) executeMergeRun(ctx context.Context, run domain.Run, brief, mark
 
 func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload mergeBatchInput, repoRoot, mark string) kernel.RunReceipt {
 	batch := payload.Batch
-	if len(batch.Candidates) > 1 {
-		return a.executeHeldMergeBatch(ctx, run, payload, repoRoot, mark)
+	if batch.IsStack() {
+		return a.executeCheckStack(ctx, run, payload, repoRoot, mark)
 	}
 	if len(batch.Candidates) != 1 {
 		return environmentFailure("merge brief is empty")
@@ -4734,7 +4734,7 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGrou
 	}
 }
 
-// claimRun counts a held batch as one verifier before advertising capacity again.
+// claimRun counts a merge stack as one verifier before advertising capacity again.
 func (a *agent) claimRun(claimCtx, runCtx context.Context, instance string, target *dispatch.AcceptanceTarget) (RunCapacity, kernel.PullLeaseResult, func(), error) {
 	a.checkAdmission.Lock()
 	defer a.checkAdmission.Unlock()
@@ -4750,7 +4750,7 @@ func (a *agent) claimRun(claimCtx, runCtx context.Context, instance string, targ
 	run := *pull.Run
 	if run.Role == domain.RunMerge {
 		var batch mergeBatchInput
-		if json.Unmarshal([]byte(pull.Brief), &batch) == nil && len(batch.Candidates) > 1 {
+		if json.Unmarshal([]byte(pull.Brief), &batch) == nil && batch.IsStack() {
 			run.Role = domain.RunVerifier
 		}
 	}

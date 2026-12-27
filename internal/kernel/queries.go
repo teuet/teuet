@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -947,6 +948,15 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 	if err != nil {
 		return nil, err
 	}
+	if slices.ContainsFunc(runs, func(run domain.Run) bool {
+		return run.Role == domain.RunMerge && run.Kind == domain.KindItem && run.EndedAt == nil && run.LeasedAt != nil
+	}) {
+		stack, err := dispatch.MergeStackWaits(ctx, r, now)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(out, stack)
+	}
 	if !slices.ContainsFunc(runs, func(run domain.Run) bool { return run.LeaseEpoch == 0 && run.EndedAt == nil }) {
 		return out, nil
 	}
@@ -974,6 +984,9 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 			} else {
 				facts[id].auditNot = vendor
 			}
+		}
+		if out[id].Detail.HeldStack() && out[id].Detail.Reason != "" {
+			continue
 		}
 		if wait.Detail.HeldStack() || wait.Detail.HeldRound() || run.Role != domain.RunAuditor &&
 			!out[id].Detail.HeldStack() && !out[id].Detail.HeldRound() &&

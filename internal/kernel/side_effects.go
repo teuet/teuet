@@ -401,12 +401,14 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 		if run.LeaseEpoch != 0 && run.DossierID != nil && !review.Matches[run.ID] {
 			return "stale_delivery", "", nil
 		}
-		ready, err := dispatch.MutationAllowsMerge(c.ctx, c.tx, d)
-		if err != nil {
-			return "", "", err
-		}
-		if !ready {
-			return "delivery_checks_not_cleared", "", nil
+		if !checkedBatch {
+			ready, err := dispatch.MutationAllowsMerge(c.ctx, c.tx, d)
+			if err != nil {
+				return "", "", err
+			}
+			if !ready {
+				return "delivery_checks_not_cleared", "", nil
+			}
 		}
 		if reason, err := c.invalidMergeTarget(d, req.Target); err != nil {
 			return "", "", err
@@ -1175,9 +1177,17 @@ func (c command) reworkVerifierConflict(d domain.Dossier, run domain.Run, confli
 	if err != nil {
 		return d, err
 	}
-	if !dispatch.VerifierBeforeMerge(d) ||
-		!slices.ContainsFunc(d.RepoTargets, func(target domain.RepoTarget) bool { return target.RepoID == conflict.RepoID }) {
+	if !slices.ContainsFunc(d.RepoTargets, func(target domain.RepoTarget) bool { return target.RepoID == conflict.RepoID }) {
 		return d, store.ErrConflict
+	}
+	if !dispatch.VerifierBeforeMerge(d) {
+		deferred, _, err := dispatch.MergeVerification(c.ctx, c.tx, d)
+		if err != nil {
+			return d, err
+		}
+		if !deferred {
+			return d, store.ErrConflict
+		}
 	}
 	published, err := dispatch.PublishedSideEffects(c.ctx, c.tx, d, matches)
 	if err != nil {
@@ -1361,8 +1371,8 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, conflictPaths 
 		// The change passed alone and fails together with main: it has to be adapted, so
 		// it keeps the item's normal tier.
 		finding = fmt.Sprintf(
-			"Combined failure, not a mechanical rebase. The previous delivery commit %s passed its checks "+
-				"alone and fails together with main at %s. Failing packages and tests: %s. "+
+			"Combined failure. The previous delivery commit %s failed checks on a candidate based on %s. "+
+				"Failed checks: %s. "+
 				"Rebase onto %s first, then repair. Adapt the change on the current main (%s): keep its intent, "+
 				"and change the code, the tests or both so they work with what main now has. Then run the "+
 				"failing tests by name and commit the result.",

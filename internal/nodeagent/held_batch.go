@@ -14,10 +14,10 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 )
 
-func (a *agent) executeHeldMergeBatch(ctx context.Context, run domain.Run, input mergeBatchInput, root, mark string) kernel.RunReceipt {
+func (a *agent) executeCheckStack(ctx context.Context, run domain.Run, input mergeBatchInput, root, mark string) kernel.RunReceipt {
 	batch := input.Batch
 	if run.DossierID == nil || batch.Candidates[0].LeaseRunID != run.ID || a.verifier == nil || root == "" {
-		return environmentFailure("held merge batch lacks a lease, repository or verifier")
+		return environmentFailure("merge stack lacks a lease, repository or verifier")
 	}
 	a.markRunMemory(run.ID, mark)
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}
@@ -56,8 +56,12 @@ func (a *agent) executeHeldMergeBatch(ctx context.Context, run domain.Run, input
 			receipt.BatchChecked = err == nil && !result.Unavailable && result.MovedTo == ""
 			return err
 		})
-	if err != nil && !errors.Is(err, merge.ErrStaleBase) {
-		receipt = environmentFailure("held merge batch: %v", err)
+	a.stopServingUnprotected(ctx, batch.RepoID, root, err)
+	switch {
+	case errors.Is(err, merge.ErrRemoteRefused):
+		failReceipt(&receipt, plugin.ErrorFailure, "merge stack: %v", err)
+	case err != nil && !errors.Is(err, merge.ErrStaleBase):
+		receipt = environmentFailure("merge stack: %v", err)
 	}
 	return receipt
 }
@@ -391,23 +395,23 @@ func (a *agent) publishHeldMergeBatch(ctx context.Context, run domain.Run, input
 	} else {
 		err = merge.UpdateProtectedBatch(publish, root, input.TargetRef, base, commit, ops, nil, func() error { return nil })
 	}
-	state, reason, oid := domain.SideEffectCommitted, "held merge batch published", commit
+	state, reason, oid := domain.SideEffectCommitted, "merge stack published", commit
 	if err != nil {
-		state, reason, oid = domain.SideEffectOutcomeUnknown, "held merge batch outcome undetermined", ""
-		if errors.Is(err, merge.ErrStaleBase) {
-			state, reason = domain.SideEffectFenceRejected, merge.ReasonStaleBase
+		state, reason, oid = domain.SideEffectOutcomeUnknown, "merge stack outcome undetermined", ""
+		if errors.Is(err, merge.ErrStaleBase) || errors.Is(err, merge.ErrRemoteRefused) {
+			state, reason = domain.SideEffectFenceRejected, merge.NotAppliedReason(err)
 		}
 		// The ref transaction can succeed before a checkout or remote transport fails.
 		if shared, ok := merge.SharedTargetFrom(ctx); ok {
 			contains, known, _, readErr := merge.SharedBranchContains(publish, root, shared.URL, shared.Branch, input.TargetRef, commit)
 			if readErr == nil && known && contains {
-				state, reason, oid = domain.SideEffectCommitted, "held merge batch observed on target", commit
+				state, reason, oid = domain.SideEffectCommitted, "merge stack observed on target", commit
 			}
 		} else if marker, readErr := merge.ReadOperation(publish, root, ops[0]); readErr == nil {
 			if marker == commit {
-				state, reason, oid = domain.SideEffectCommitted, "held merge batch observed on target", commit
+				state, reason, oid = domain.SideEffectCommitted, "merge stack observed on target", commit
 			} else if marker == "" && !errors.Is(err, merge.ErrStaleBase) {
-				state, reason = domain.SideEffectFenceRejected, "held merge batch did not update target"
+				state, reason = domain.SideEffectFenceRejected, "merge stack did not update target"
 			}
 		}
 	}
