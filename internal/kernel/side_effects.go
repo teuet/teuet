@@ -986,24 +986,23 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, conflictPaths 
 		prevCommit = "(previous delivery commit unavailable)"
 	}
 	// Short and self-contained on purpose: a rebase rework routes to the fleet's cheapest
-	// routable model (LowestEffort below), so the brief must stand on its own as four
+	// routable model (LowestEffort below), so the brief must stand on its own as three
 	// mechanical steps a small model can follow without re-deriving the change.
 	finding := fmt.Sprintf(
 		"Rebase-only rework, not a new attempt. Steps: "+
 			"1) Rebase or cherry-pick the previous delivery commit %s onto %s (%s). "+
 			"2) Resolve only the conflicts, keeping both sides' intent: your prior change and whatever "+
 			"moved at %s; do not re-derive or redesign the change, and re-implement from scratch only if "+
-			"the cherry-pick is impossible. 3) Run by name only the tests that cover the lines you resolved. 4) Commit the result.",
+			"the cherry-pick is impossible. 3) Run by name only the tests that cover the lines you resolved.",
 		prevCommit, base, conflictFiles(d, conflictPaths), base)
 	// A mechanical rebase is cheap to run compared to the original attempt it is patching:
 	// no new design or implementation decisions are needed (dossier goal).
 	lowest := true
 	if external {
-		handIn := "commit the result"
 		if d.Bundled() && d.Delivery != nil {
-			prevCommit, handIn = string(d.Delivery.ArtifactSHA256), "leave the result in the given directory"
+			prevCommit = string(d.Delivery.ArtifactSHA256)
 		}
-		finding, lowest = externalFinding(se, prevCommit)+" Then run by name the tests that cover your change and "+handIn+".", false
+		finding, lowest = externalFinding(se, prevCommit)+" Then run by name the tests that cover your change.", false
 	}
 	// The approach so far led to the delivery that is sent back; like a rejection, this replaces it.
 	next := d

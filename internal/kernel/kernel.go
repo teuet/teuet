@@ -346,6 +346,7 @@ type PullLeaseResult struct {
 	LeaseNonce   string `json:",omitempty"`
 	Brief        string
 	SpaceContext string `json:",omitempty"`
+	Title        string `json:",omitempty"`
 	PathClaims   []domain.PathClaim
 	// RepoIDs and BaseRefs are optional (omitted by older watchers): see dispatch.PullResult.
 	RepoIDs       []domain.ID          `json:",omitempty"`

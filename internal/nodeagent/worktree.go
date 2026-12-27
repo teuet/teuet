@@ -108,7 +108,7 @@ func (m *gitWorktreeManager) resume(ctx context.Context, repoRoot string, dossie
 	if err := ensureWorktreeTarget(ctx, absRepo, wtDir, branch, baseRef, targetRef, targetCommit, sharedURL, sharedBranch); err != nil {
 		return Worktree{}, false
 	}
-	return Worktree{Path: filepath.ToSlash(wtDir), CommonGitDir: filepath.ToSlash(commonDir), Branch: branch}, true
+	return Worktree{Path: filepath.ToSlash(wtDir), CommonGitDir: filepath.ToSlash(commonDir)}, true
 }
 
 // ensureWorktreeTarget fetches sourceRef into wtDir. When targetCommit is set (a check
@@ -212,11 +212,6 @@ func (m *gitWorktreeManager) Prepare(ctx context.Context, repoRoot string, dossi
 		}
 		if _, err := merge.RunGit(ctx, wtDir, "checkout", "-b", branch, strings.TrimSpace(baseOID), "--"); err != nil {
 			return Worktree{}, fmt.Errorf("checkout worker branch: %w", err)
-		}
-		// Preflight verify branch inside the prepared worktree before spawn.
-		actualRef, err := merge.RunGit(ctx, wtDir, "symbolic-ref", "--quiet", "HEAD")
-		if err != nil || strings.TrimSpace(actualRef) != "refs/heads/"+branch {
-			return Worktree{}, fmt.Errorf("worktree HEAD %q does not match expected branch %q", actualRef, branch)
 		}
 	}
 

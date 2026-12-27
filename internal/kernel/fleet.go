@@ -619,11 +619,15 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 				return PullLeaseResult{}, err
 			}
 		}
+		var title string
 		// Transition ready dossier open -> running on first worker lease grant (T2).
 		if run.DossierID != nil && !run.Kind.In(domain.KindShadow, domain.KindSample) {
 			d, err := c.tx.Dossier(ctx, *run.DossierID)
 			if err != nil {
 				return PullLeaseResult{}, err
+			}
+			if run.Role == domain.RunWorker {
+				title = d.DisplayTitle()
 			}
 			if d.State == domain.DossierOpen && run.Role == domain.RunWorker {
 				d, err = c.setState(d, domain.DossierRunning, "lease_granted")
@@ -641,6 +645,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			LeaseNonce:              pulled.LeaseNonce,
 			Brief:                   pulled.Brief,
 			SpaceContext:            pulled.SpaceContext,
+			Title:                   title,
 			PathClaims:              append([]domain.PathClaim{}, pulled.PathClaims...),
 			RepoIDs:                 pulled.RepoIDs,
 			BaseRefs:                pulled.BaseRefs,

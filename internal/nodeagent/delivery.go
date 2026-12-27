@@ -1,11 +1,16 @@
 package nodeagent
 
 import (
+	"cmp"
 	"context"
+	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -239,4 +244,169 @@ func (a *agent) keptCommit(ctx context.Context, earlier domain.Hash) (domain.Art
 
 func hasDesignArtifact(arts []domain.Artifact) bool {
 	return slices.ContainsFunc(arts, func(art domain.Artifact) bool { return art.Type == domain.ArtifactDesign })
+}
+
+// finishWorkerDelivery classifies the checkout once and records a delivery or stopped work.
+func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult, wt Worktree,
+	bundled bool, repoRoot, outputDir, output, base, preHEAD, target, prior, replayed, priorDraft string, receipt *kernel.RunReceipt) {
+	succeeded := receipt.Outcome == domain.RunSucceeded
+	canRecord := a.cfg.CASRoot != "" || a.cfg.CASPresigner != nil
+	designText, design := designRequest(output)
+	if bundled {
+		if !succeeded || !canRecord || run.DossierID == nil {
+			return
+		}
+		switch {
+		case design && dirEmpty(outputDir):
+			a.attachDesignArtifact(designText, receipt)
+		case pull.DesignRun && !dirEmpty(outputDir):
+			failReceipt(receipt, plugin.ErrorFailure, "worker touched the repository during a design run")
+		case pull.DesignRun:
+			failReceipt(receipt, plugin.ErrorFailure, "design run did not end with %s", dispatch.DesignReviewRequestLine)
+		default:
+			previous := pull.ReviewArtifact
+			if pull.CanRedeliver {
+				previous = ""
+			}
+			a.deliverBundle(outputDir, previous, output, receipt)
+		}
+		return
+	}
+
+	tip, err := merge.RunGit(ctx, wt.Path, "rev-parse", "--verify", "HEAD^{commit}")
+	tip = strings.TrimSpace(tip)
+	if target != "" && err == nil {
+		// A rebased worker's change starts at the tested target.
+		if _, ancestryErr := merge.RunGit(ctx, wt.Path, "merge-base", "--is-ancestor", target, tip); ancestryErr == nil {
+			base = target
+		}
+	}
+	newCommit := err == nil && tip != cmp.Or(base, preHEAD) && tip != prior && tip != replayed
+	designOnly := pull.DesignRun || (design && err == nil && !newCommit)
+	manager, realWorktree := a.worktrees.(*gitWorktreeManager)
+	if realWorktree && succeeded && err == nil && !designOnly {
+		message := commitDraft(wt.CommonGitDir)
+		if message == priorDraft {
+			message = ""
+		}
+		var captured string
+		captured, err = snapshotWorker(ctx, wt.Path, tip, cmp.Or(message, pull.Title, "Update worktree"))
+		newCommit, tip = newCommit || captured != tip, captured
+	}
+	if a.worktrees != nil {
+		changedPaths := a.worktrees.ChangedPaths
+		if realWorktree && base != "" {
+			changedPaths = func(ctx context.Context, path string) ([]string, error) {
+				return changedPathsFrom(ctx, path, base)
+			}
+		}
+		receipt.ChangedPaths, _ = changedPaths(ctx, wt.Path)
+	}
+	root := wt.Path
+	if realWorktree && repoRoot != "" && err == nil && !designOnly {
+		wt.Branch = fleetBranch(worktreeOwner(run), run.ID)
+		if publishErr := manager.publishWorker(ctx, repoRoot, wt); publishErr != nil {
+			err = fmt.Errorf("publish worker branch: %w", publishErr)
+		} else {
+			root = repoRoot
+		}
+	}
+	if !canRecord {
+		return
+	}
+	stopped := receipt.Outcome == domain.RunFailed && receipt.ErrorClass == string(plugin.ErrorFailure)
+	switch {
+	case succeeded && run.DossierID == nil:
+		return
+	case succeeded && designOnly:
+		status, statusErr := merge.RunGit(ctx, wt.Path, "status", "--porcelain", "--untracked-files=all")
+		switch {
+		case err != nil || newCommit || statusErr != nil || status != "":
+			failReceipt(receipt, plugin.ErrorFailure, "worker touched the repository during a design run")
+		case design:
+			a.attachDesignArtifact(designText, receipt)
+		default:
+			failReceipt(receipt, plugin.ErrorFailure, "design run did not end with %s", dispatch.DesignReviewRequestLine)
+		}
+		return
+	case stopped && !pull.DesignRun:
+		receipt.ErrorMessage = withAnswer(receipt.ErrorMessage, output)
+		if err != nil || !newCommit {
+			return
+		}
+		base = cmp.Or(base, preHEAD)
+	case !succeeded:
+		return
+	}
+
+	repeated := !newCommit && pull.CanRedeliver && prior != "" && (tip == prior || tip == replayed)
+	if err == nil && !newCommit && !repeated {
+		failReceipt(receipt, plugin.ErrorFailure, "%s", withAnswer(domain.NoCommitMessage, output))
+		return
+	}
+	if repeated {
+		tip = prior
+	}
+	var art domain.Artifact
+	if err == nil {
+		art, err = a.putCommit(tip)
+	}
+	if err != nil {
+		if succeeded {
+			failReceipt(receipt, plugin.ErrorEnvironment, "record worker delivery: %v", err)
+		}
+		return
+	}
+	receipt.Artifacts = []domain.Artifact{art}
+	if succeeded {
+		receipt.DeliverySHA256 = &art.SHA256
+		if repeated {
+			receipt.ChangedPaths = nil
+			return
+		}
+		receipt.PatchIdentity = merge.PatchIdentity(ctx, root, base, tip)
+	}
+	if stopped || len(pull.RepoIDs) > 1 {
+		if bundle, err := a.putCommitBundle(ctx, root, base, tip); err == nil {
+			receipt.Artifacts = append(receipt.Artifacts, bundle)
+		}
+	}
+	a.describeChange(ctx, root, tip, base, receipt)
+}
+
+// snapshotWorker keeps an existing commit when it already represents the files.
+// Plumbing commands also work when Git has a rebase or cherry-pick in progress.
+func snapshotWorker(ctx context.Context, worktree, head, message string) (string, error) {
+	hooks := "core.hooksPath=" + os.DevNull
+	if _, err := merge.RunGit(ctx, worktree, "-c", hooks, "add", "--all"); err != nil {
+		return head, err
+	}
+	tree, err := merge.RunGit(ctx, worktree, "-c", hooks, "write-tree")
+	if err != nil {
+		return head, err
+	}
+	headTree, err := merge.RunGit(ctx, worktree, "rev-parse", head+"^{tree}")
+	if err != nil || tree == headTree {
+		return head, err
+	}
+	oid, err := merge.RunGitInput(ctx, worktree, strings.NewReader(message+"\n"),
+		"-c", "user.name=teuet", "-c", "user.email=teuet@example.invalid",
+		"commit-tree", "--no-gpg-sign", strings.TrimSpace(tree), "-p", head, "-F", "-")
+	if err != nil {
+		return head, err
+	}
+	_, err = merge.RunGit(ctx, worktree, "-c", hooks, "update-ref", "HEAD", strings.TrimSpace(oid), head)
+	return strings.TrimSpace(oid), err
+}
+
+func commitDraft(gitDir string) string {
+	if gitDir == "" {
+		return ""
+	}
+	draft := filepath.Join(gitDir, "COMMIT_EDITMSG")
+	if info, err := os.Lstat(draft); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	raw, _ := os.ReadFile(draft)
+	return strings.TrimSpace(string(raw))
 }

@@ -472,7 +472,7 @@ Round #1 (intent rev 1, class=wrong_approach, verification=fail):
 --- END ITEM HISTORY ---
 Stay lean: read docs/SPEC.md and docs/DESIGN.md by grepping for the sections you need, never load either whole. Run a long command once in the foreground with a time limit that covers it, redirect its output to a file, and read only the end with tail. If the tool returns before the command ends, wait with the longest wait it allows; never spend a step just to check progress. Give heavy reading to your own subagents, which bring back conclusions, and send commands that do not depend on each other at once. End a round at a natural point (understood, plan settled, written) and write there what the next agent needs: what you found out, what you decided and why, and what is left (a small item is one round).
 If you judge that a requirement or design note is needed before coding, write it and attach it as a ` + "`plan`" + ` or ` + "`design`" + ` artifact (or leave the repository untouched and end with one standalone final line: Design-Review: request to request one design review); otherwise go straight to the work.
-Commit your work to the current branch of the given worktree. Verify the commit with git log -1 before finishing.
+The node delivers the files you leave in the worktree.
 Finish with a section headed "Approach:" containing four one-sentence lines:
 Changed: <user-visible effect>
 Decision: <key choice and alternative rejected, if any>
@@ -487,7 +487,7 @@ Then at most five lines "Learned: <one fact with its place: file, symbol, addres
 		t.Fatalf("brief = %q, want %q", p1.Brief, wantBrief)
 	}
 	reviewerBrief, err := (&scheduler{}).renderLeaseBrief(ctx, tx, &d1, domain.Run{Role: domain.RunReviewer}, nil, nil, nil)
-	if err != nil || strings.Contains(reviewerBrief, "Commit your work") || strings.Contains(reviewerBrief, "git log -1") {
+	if err != nil || strings.Contains(reviewerBrief, "The node delivers the files") {
 		t.Fatalf("reviewer brief = %q, err = %v", reviewerBrief, err)
 	}
 
@@ -531,7 +531,7 @@ func TestWorkerBriefOffersPlanAndDesignArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("renderLeaseBrief(requirement): %v", err)
 	}
-	const wantRequirement = "This item's deliverable is a requirement note: write it and attach it as a `plan` artifact, then commit it where the repository keeps such notes."
+	const wantRequirement = "This item's deliverable is a requirement note: write it where the repository keeps such notes and attach it as a `plan` artifact."
 	if !strings.Contains(reqBrief, wantRequirement) {
 		t.Fatalf("requirement worker brief = %q, want it to contain %q", reqBrief, wantRequirement)
 	}
@@ -545,7 +545,7 @@ func TestWorkerBriefOffersPlanAndDesignArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("renderLeaseBrief(design): %v", err)
 	}
-	const wantDesign = "This item's deliverable is a design note: write it and attach it as a `design` artifact, then commit it where the repository keeps such notes."
+	const wantDesign = "This item's deliverable is a design note: write it where the repository keeps such notes and attach it as a `design` artifact."
 	if !strings.Contains(designBrief, wantDesign) {
 		t.Fatalf("design worker brief = %q, want it to contain %q", designBrief, wantDesign)
 	}

@@ -1926,16 +1926,18 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		sandbox.ExtraWritable = append(sandbox.ExtraWritable, wt.CommonGitDir)
 	}
 
-	// A worker run must deliver a commit that differs from the worktree base, the item's
-	// latest recorded delivery, and any replayed earlier delivery (SPEC §4.5) so a clean
-	// exit with no new work is classified as a failure rather than re-delivering an
-	// unchanged or already-recorded commit.
-	var preHEAD, patchBase string
+	var preHEAD, patchBase, priorDraft string
+	if !readOnly && !bundled && !pull.DesignRun {
+		priorDraft = commitDraft(wt.CommonGitDir)
+	}
 	if !readOnly && !bundled && wt.Path != "" {
-		if h, err := merge.RunGit(ctx, wt.Path, "rev-parse", "HEAD"); err == nil {
-			preHEAD = strings.TrimSpace(h)
+		preHEAD = preparedBase
+		if preHEAD == "" {
+			if h, err := merge.RunGit(ctx, wt.Path, "rev-parse", "HEAD"); err == nil {
+				preHEAD = strings.TrimSpace(h)
+			}
 		}
-		patchBase = cmp.Or(preparedBase, preHEAD)
+		patchBase = preHEAD
 		if resumed {
 			// The resumed checkout already contains prior work. Measure the full
 			// delivery against the target observed before the worker starts.
@@ -2220,32 +2222,6 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		return receipt
 	}
 
-	commitRoot, commitRef := wt.Path, "HEAD"
-	if !readOnly && !bundled && a.worktrees != nil && wt.Path != "" {
-		changedPaths := a.worktrees.ChangedPaths
-		if targetCommit != "" {
-			// Once the worker rebases, the tested target is part of the base, not the delivery.
-			if _, err := merge.RunGit(ctx, wt.Path, "merge-base", "--is-ancestor", targetCommit, "HEAD"); err == nil {
-				patchBase = targetCommit
-				changedPaths = func(ctx context.Context, path string) ([]string, error) {
-					return changedPathsFrom(ctx, path, targetCommit)
-				}
-			}
-		}
-		if paths, err := changedPaths(ctx, wt.Path); err == nil {
-			receipt.ChangedPaths = paths
-		}
-		if manager, ok := a.worktrees.(*gitWorktreeManager); ok && repoRoot != "" {
-			if err := manager.publishWorker(ctx, repoRoot, wt); err != nil {
-				if execErr == nil {
-					execErr = fmt.Errorf("publish worker branch: %w", err)
-				}
-			} else {
-				commitRoot, commitRef = repoRoot, "refs/heads/"+wt.Branch
-			}
-		}
-	}
-
 	settle := func(execErr error) {
 		switch {
 		case wallExceeded.Load():
@@ -2279,6 +2255,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	settle(execErr)
 
 	output := strings.Join(outputChunks, "\n")
+
 	parseReview := func() *kernel.ReviewDisposition {
 		return ParseReview(strings.ReplaceAll(output, wt.Path+"/", ""),
 			json.RawMessage(strings.ReplaceAll(string(structuredOutput), wt.Path+"/", "")), pull.DesignReview)
@@ -2423,111 +2400,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				}
 			}
 		}
-	case !readOnly && receipt.Outcome == domain.RunSucceeded && run.DossierID != nil && wt.Path != "" &&
-		(a.cfg.CASRoot != "" || a.cfg.CASPresigner != nil):
-		if pull.DesignRun {
-			if bundled {
-				if !dirEmpty(outputDir) {
-					failReceipt(&receipt, plugin.ErrorFailure, "worker touched the repository during a design run")
-				} else if designText, ok := designRequest(output); ok {
-					a.attachDesignArtifact(designText, &receipt)
-				} else {
-					failReceipt(&receipt, plugin.ErrorFailure, "design run did not end with %s", dispatch.DesignReviewRequestLine)
-				}
-				break
-			}
-			tip, err := merge.RunGit(ctx, commitRoot, "rev-parse", "--verify", commitRef+"^{commit}")
-			tip = strings.TrimSpace(tip)
-			if err == nil && noNewCommit(tip, cmp.Or(patchBase, preHEAD), priorDeliveryOID, replayedOID) {
-				err = errNoNewCommit
-			}
-			status, serr := merge.RunGit(ctx, wt.Path, "status", "--porcelain")
-			if !errors.Is(err, errNoNewCommit) || serr != nil || strings.TrimSpace(status) != "" {
-				failReceipt(&receipt, plugin.ErrorFailure, "worker touched the repository during a design run")
-			} else if designText, ok := designRequest(output); ok {
-				a.attachDesignArtifact(designText, &receipt)
-			} else {
-				failReceipt(&receipt, plugin.ErrorFailure, "design run did not end with %s", dispatch.DesignReviewRequestLine)
-			}
-			break
-		}
-		if bundled {
-			if designText, ok := designRequest(output); ok && dirEmpty(outputDir) {
-				a.attachDesignArtifact(designText, &receipt)
-				break
-			}
-			previous := pull.ReviewArtifact
-			if pull.CanRedeliver {
-				previous = ""
-			}
-			a.deliverBundle(outputDir, previous, output, &receipt)
-			break
-		}
-		tip, err := merge.RunGit(ctx, commitRoot, "rev-parse", "--verify", commitRef+"^{commit}")
-		tip = strings.TrimSpace(tip)
-		if err == nil && noNewCommit(tip, cmp.Or(patchBase, preHEAD), priorDeliveryOID, replayedOID) {
-			err = errNoNewCommit
-		}
-		if errors.Is(err, errNoNewCommit) {
-			if designText, ok := designRequest(output); ok {
-				status, serr := merge.RunGit(ctx, wt.Path, "status", "--porcelain")
-				if serr != nil || strings.TrimSpace(status) != "" {
-					failReceipt(&receipt, plugin.ErrorFailure, "worker touched the repository during a design run")
-				} else {
-					a.attachDesignArtifact(designText, &receipt)
-				}
-				break
-			}
-		}
-		unchanged := false
-		if errors.Is(err, errNoNewCommit) && pull.CanRedeliver && (tip == priorDeliveryOID || tip == replayedOID) {
-			status, statusErr := merge.RunGit(ctx, wt.Path, "status", "--porcelain")
-			if statusErr == nil && strings.TrimSpace(status) == "" {
-				tip, err, unchanged = priorDeliveryOID, nil, true
-			}
-		}
-		var art domain.Artifact
-		if err == nil {
-			art, err = a.putCommit(tip)
-		}
-		switch {
-		case errors.Is(err, errNoNewCommit):
-			failReceipt(&receipt, plugin.ErrorFailure, "%s", withAnswer(domain.NoCommitMessage, output))
-		case err != nil:
-			failReceipt(&receipt, plugin.ErrorEnvironment, "record worker HEAD: %v", err)
-		default:
-			receipt.Artifacts = []domain.Artifact{art}
-			receipt.DeliverySHA256 = &art.SHA256
-			if unchanged {
-				receipt.ChangedPaths = nil
-				break
-			}
-			if len(pull.RepoIDs) > 1 {
-				if bundleArt, err := a.putCommitBundle(ctx, commitRoot, patchBase, commitRef); err == nil {
-					receipt.Artifacts = append(receipt.Artifacts, bundleArt)
-				}
-			}
-			receipt.PatchIdentity = merge.PatchIdentity(ctx, commitRoot, patchBase, tip)
-			a.describeChange(ctx, commitRoot, tip, patchBase, &receipt)
-		}
-	}
-	if !readOnly && !bundled && !pull.DesignRun && receipt.Outcome == domain.RunFailed && receipt.ErrorClass == string(plugin.ErrorFailure) &&
-		(a.cfg.CASRoot != "" || a.cfg.CASPresigner != nil) {
-		// The worker stopped, but it may have left a commit: L0 has it checked (SPEC §4.5).
-		tip, err := merge.RunGit(ctx, commitRoot, "rev-parse", "--verify", commitRef+"^{commit}")
-		tip = strings.TrimSpace(tip)
-		if base := cmp.Or(patchBase, preHEAD); err == nil && !noNewCommit(tip, base, priorDeliveryOID, replayedOID) {
-			if art, err := a.putCommit(tip); err == nil {
-				receipt.Artifacts = []domain.Artifact{art}
-				if bundleArt, err := a.putCommitBundle(ctx, commitRoot, base, commitRef); err == nil {
-					receipt.Artifacts = append(receipt.Artifacts, bundleArt)
-				}
-				a.describeChange(ctx, commitRoot, tip, base, &receipt)
-			}
-		}
-		if output != "" && !strings.HasPrefix(receipt.ErrorMessage, domain.NoCommitMessage) {
-			receipt.ErrorMessage = withAnswer(receipt.ErrorMessage, output)
-		}
+	case !readOnly && wt.Path != "":
+		a.finishWorkerDelivery(ctx, run, pull, wt, bundled, repoRoot, outputDir, output,
+			patchBase, preHEAD, targetCommit, priorDeliveryOID, replayedOID, priorDraft, &receipt)
 	}
 	if art, err := a.storeTranscript(tee); err == nil && art != nil {
 		receipt.Artifacts = append(receipt.Artifacts, *art)
@@ -2551,7 +2426,7 @@ func (a *agent) describeChange(ctx context.Context, root, tip, base string, rece
 	receipt.PatchWithheld = withheld
 }
 
-const replayedDeliveryPrompt = "The worktree already contains the earlier delivery on top of main; any instruction to cherry-pick it is already done, and leave one commit.\n\n"
+const replayedDeliveryPrompt = "The worktree already contains the earlier delivery on top of main; any instruction to cherry-pick it is already done.\n\n"
 
 // replayEarlierDelivery replays the item's unmerged delivery commit onto the prepared base
 // when its Git object exists on this node (or can be applied from a scanned CAS patch) and
@@ -2577,12 +2452,7 @@ func (a *agent) replayEarlierDelivery(ctx context.Context, repoRoot, wtPath, bas
 	return replayedOID
 }
 
-func (a *agent) putCommitBundle(ctx context.Context, root, base, ref string) (domain.Artifact, error) {
-	tip, err := merge.RunGit(ctx, root, "rev-parse", "--verify", ref+"^{commit}")
-	if err != nil {
-		return domain.Artifact{}, err
-	}
-	tip = strings.TrimSpace(tip)
+func (a *agent) putCommitBundle(ctx context.Context, root, base, tip string) (domain.Artifact, error) {
 	args := []string{"format-patch", "--stdout", "--binary"}
 	if base != "" {
 		args = append(args, base+".."+tip)
@@ -2645,14 +2515,6 @@ func (a *agent) applyCommitFromBundles(ctx context.Context, wtPath, baseOID, com
 	}
 	return ""
 }
-
-func noNewCommit(tip, base, priorDelivery, replayed string) bool {
-	return tip != "" && (tip == base || tip == priorDelivery || tip == replayed)
-}
-
-// errNoNewCommit marks a worker run that exited cleanly without advancing HEAD: SPEC §4.5
-// requires a deliverable, so this must not be reported as a successful delivery.
-var errNoNewCommit = errors.New("worker run made no new commit")
 
 // withAnswer appends the end of the worker's answer, which often says why it stopped.
 func withAnswer(message, output string) string {

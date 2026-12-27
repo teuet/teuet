@@ -2966,9 +2966,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				}
 				switch strings.ToLower(strings.TrimSpace(d.TaskType)) {
 				case "requirement":
-					b.WriteString("This item's deliverable is a requirement note: write it and attach it as a `plan` artifact, then commit it where the repository keeps such notes.\n")
+					b.WriteString("This item's deliverable is a requirement note: write it where the repository keeps such notes and attach it as a `plan` artifact.\n")
 				case "design":
-					b.WriteString("This item's deliverable is a design note: write it and attach it as a `design` artifact, then commit it where the repository keeps such notes.\n")
+					b.WriteString("This item's deliverable is a design note: write it where the repository keeps such notes and attach it as a `design` artifact.\n")
 				}
 				b.WriteString("If you judge that a requirement or design note is needed before coding, write it and attach it as a `plan` or `design` artifact (or leave the repository untouched and end with one standalone final line: " + DesignReviewRequestLine + " to request one design review); otherwise go straight to the work.\n")
 			}
@@ -2986,7 +2986,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			} else if d.Bundled() {
 				b.WriteString("This item has no repository: its delivery is the set of files you leave in the given directory, not a commit.\n")
 			} else {
-				b.WriteString("Commit your work to the current branch of the given worktree. Verify the commit with git log -1 before finishing.\n")
+				b.WriteString("The node delivers the files you leave in the worktree.\n")
 			}
 			if d.Bundled() {
 				b.WriteString("No file or file name may contain a private key, a token, a key of a known service, a password-like value or an address with a user name and password: one of them refuses the whole delivery.\n")

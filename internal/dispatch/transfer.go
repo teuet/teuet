@@ -277,7 +277,7 @@ func buildResumeDelta(ctx context.Context, tx store.Reader, d domain.Dossier, pr
 		if ending.errMsg != "" {
 			parts = append(parts, "Previous run stopped: "+ending.errMsg)
 		}
-		parts = append(parts, "Continue where the previous run stopped and commit the result.")
+		parts = append(parts, "Continue where the previous run stopped.")
 	}
 	return strings.Join(parts, "\n"), nil
 }
