@@ -567,7 +567,7 @@ func TestUpstreamChangedWakesL2AndSupervisor(t *testing.T) {
 	closedRev := closed.Rev
 	unwrap(f.svc.ApplySteer(f.ctx, alice, steer.Request{DossierID: closed.ID, BaseRev: &closedRev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel}))(t)
 
-	// Trigger several changes on Auth API (f.d): new_goal, new_decision, held (parked) qualify; new_date stays activity only.
+	// Trigger several changes on Auth API (f.d): new_goal, new_decision qualify; new_date stays activity only.
 	rev := f.item().Rev
 	unwrap(f.svc.ApplySteer(f.ctx, alice, steer.Request{
 		DossierID: f.d.ID, BaseRev: &rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
@@ -579,7 +579,6 @@ func TestUpstreamChangedWakesL2AndSupervisor(t *testing.T) {
 		Payload: domain.SteerPayload{Note: &decNote, Decision: true},
 	}))(t)
 	unwrap(f.svc.RetitleDossier(f.ctx, alice, f.d.ID, "", domain.GoalFields{DueOn: ptr("2030-05-01"), Reason: "new date"}))(t)
-	f.steer(alice, domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Text: "paused upstream"}})
 
 	// Dependent work is not stopped and its worker is still running.
 	equal(t, "d1 waiting", unwrap(f.svc.Dossier(f.ctx, d1.ID))(t).WaitingOn, domain.WaitNone)
@@ -610,7 +609,7 @@ func TestUpstreamChangedWakesL2AndSupervisor(t *testing.T) {
 	equal(t, "leased", pull.Leased, true)
 	coordRun := *pull.Run
 	equal(t, "role", coordRun.Role, domain.RunCoordinator)
-	for _, want := range []string{"new_goal", "new_decision", "held"} {
+	for _, want := range []string{"new_goal", "new_decision"} {
 		if !strings.Contains(pull.Brief, want) {
 			t.Fatalf("coordinator brief %q missing %q", pull.Brief, want)
 		}
@@ -640,7 +639,7 @@ func TestUpstreamChangedWakesL2AndSupervisor(t *testing.T) {
 	equal(t, "alice wake count", wake.Count, 1)
 	equal(t, "alice alerts", len(wake.Alerts), 1)
 	msg := wake.Alerts[0].Message
-	for _, want := range []string{"Auth API", "new_goal", "new_decision", "held", "Login Flow", "Session Cache"} {
+	for _, want := range []string{"Auth API", "new_goal", "new_decision", "Login Flow", "Session Cache"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("alice alert %q missing %q", msg, want)
 		}

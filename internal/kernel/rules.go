@@ -421,9 +421,12 @@ func upstreamChange(before, after domain.Dossier, reason string) string {
 }
 
 // upstreamCanMatter reports whether change on up can affect dep, based on recorded facts
-// (SPEC §4.2). A dependent that has not started yet needs no wake: its brief reads the present
-// state when it starts.
+// (SPEC §4.2). A held upstream wakes as before (also when dep has not started); other changes
+// skip unstarted dependents because their brief reads the present state when they start.
 func (c command) upstreamCanMatter(up domain.Dossier, prevDelivery *domain.Delivery, dep domain.Dossier, change string) (bool, error) {
+	if change == "held" {
+		return true, nil
+	}
 	lastBriefAt, started, err := c.dependentStarted(dep)
 	if err != nil || !started {
 		return false, err
@@ -431,8 +434,6 @@ func (c command) upstreamCanMatter(up domain.Dossier, prevDelivery *domain.Deliv
 	switch change {
 	case "new_goal", "new_decision", "cancelled", "reopened":
 		return true, nil
-	case "held":
-		return up.State == domain.DossierParked && dep.State != domain.DossierParked, nil
 	case "rework", "delivery_replaced", string(domain.WakePostMergeFailure):
 		return c.dependentBuiltOn(up, prevDelivery, lastBriefAt)
 	default:
