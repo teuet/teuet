@@ -28,6 +28,10 @@ func runMemory(proc string, marks []string) (map[string]uint64, error) {
 	if err != nil {
 		return nil, errors.New("cannot list processes")
 	}
+	minStart := uint64(0)
+	if proc == "/proc" {
+		minStart = minMarkStart(marks)
+	}
 	children := map[int][]int{}
 	owners := map[int]string{}
 	var queue []int
@@ -37,26 +41,27 @@ func runMemory(proc string, marks []string) (map[string]uint64, error) {
 			continue
 		}
 		dir := proc + "/" + entry.Name()
-		stat, err := os.ReadFile(dir + "/stat")
-		if err != nil {
+		if !sameUser(dir) {
 			continue
 		}
-		// The command name can contain spaces and parentheses. State and parent follow it.
-		line := string(stat)
-		fields := strings.Fields(line[strings.LastIndexByte(line, ')')+1:])
-		if len(fields) < 2 || fields[0] == "Z" || fields[0] == "X" {
+		state, parent, startTime, ok := readProcStat(dir)
+		if !ok || state == "Z" || state == "X" {
 			continue
 		}
-		if parent, err := strconv.Atoi(fields[1]); err == nil {
-			children[parent] = append(children[parent], pid)
+		if minStart > 0 && startTime > 0 && startTime < minStart {
+			continue
 		}
-		for _, mark := range slices.Backward(processMarks(dir)) {
+		children[parent] = append(children[parent], pid)
+		for _, mark := range slices.Backward(cachedProcessMarks(proc, dir, pid, startTime)) {
 			if _, tracked := totals[mark]; tracked {
 				owners[pid] = mark
 				queue = append(queue, pid)
 				break
 			}
 		}
+	}
+	if proc == "/proc" {
+		pruneProcCache(entries)
 	}
 	for i := 0; i < len(queue); i++ {
 		pid := queue[i]

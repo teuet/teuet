@@ -20,6 +20,7 @@ const outputGrace = time.Second
 // which EndMarked finds the processes that got the entry and their children.
 func NewMark(env []string) (entry, mark string) {
 	mark = rand.Text()
+	recordMarkStart(mark)
 	return markEnv + "=" + strings.Join(append(marksIn(env), mark), "."), mark
 }
 
