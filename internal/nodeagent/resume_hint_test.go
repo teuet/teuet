@@ -185,6 +185,8 @@ func runResumeHint(t *testing.T, repo string, wm WorktreeManager, work func(plug
 // its refs, index and uncommitted files are as the predecessor left them (SPEC §8.7).
 func TestResumedWorktreeHasTheCurrentTarget(t *testing.T) {
 	repo := testRepository(t)
+	testGit(t, repo, "config", "user.name", "alice")
+	testGit(t, repo, "config", "user.email", "alice@example.invalid")
 	wm := NewGitWorktreeManager(t.TempDir())
 	predecessor, err := wm.Prepare(t.Context(), repo, "d-1", "run-A", false, "refs/heads/main")
 	if err != nil {

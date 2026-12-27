@@ -438,6 +438,95 @@ func TestReworkWithoutEarlierCommitStartsFromMain(t *testing.T) {
 	})
 }
 
+func TestReworkReplaysCommitBundle(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	repo, casRoot := testRepository(t), t.TempDir()
+	base := testGit(t, repo, "rev-parse", "HEAD")
+	wm := NewGitWorktreeManager(t.TempDir())
+	wt, err := wm.Prepare(t.Context(), repo, "dossier", "earlier", false, "refs/heads/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSnapshotFile(t, wt.Path, "first.txt", "first\n")
+	testGit(t, wt.Path, "add", "--all")
+	testGit(t, wt.Path, "commit", "-m", "first change")
+	writeSnapshotFile(t, wt.Path, "second.txt", "second\n")
+	testGit(t, wt.Path, "add", "--all")
+	testGit(t, wt.Path, "commit", "-m", "second change", "-m", "Keep the explanation.")
+	tip := testGit(t, wt.Path, "rev-parse", "HEAD")
+	kept, err := plugin.PutCommit(casRoot, tip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundler := &agent{cfg: Config{CASRoot: casRoot}}
+	bundle, err := bundler.putCommitBundle(t.Context(), wt.Path, base, tip)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, state := range []string{"missing identity", "configured"} {
+		t.Run(state, func(t *testing.T) {
+			var checkout string
+			if state == "configured" {
+				testGit(t, repo, "config", "user.name", "alice")
+				testGit(t, repo, "config", "user.email", "alice@example.invalid")
+			}
+			rt := &fakeRuntime{
+				probeResp: plugin.ProbeResponse{OK: true},
+				startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+					checkout = req.CWD
+					return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+				},
+			}
+			host := &fakeHost{
+				runtimes:   map[string]*fakeRuntime{"cmd": rt},
+				qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+			}
+			run := domain.Run{ID: uniqueRunID(t), DossierID: ptr(domain.ID("dossier")), Role: domain.RunWorker, Runtime: "fake", PoolID: "pool", LeaseEpoch: 1}
+			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+				Leased: true, Run: &run, Title: "Keep both changes", ReviewArtifact: kept.SHA256,
+				PathClaims: []domain.PathClaim{{RepoID: "repo"}}, CommitBundles: []domain.Hash{bundle.SHA256},
+				BaseRefs: map[domain.ID]string{"repo": "refs/heads/main"},
+			}}}
+			ag := New(Config{
+				NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo},
+				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool"}},
+			}, client, host, wm, nil, nil, fixedClock{baseTime})
+			if err := ag.Qualify(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil || len(client.receipts) != 1 {
+				t.Fatalf("RunOnce = (%v, %v), receipts = %d", worked, err, len(client.receipts))
+			}
+			if state == "missing identity" {
+				receipt := client.receipts[0]
+				if receipt.Outcome != domain.RunFailed || receipt.DeliverySHA256 != nil ||
+					!strings.Contains(receipt.ErrorMessage, "no configured Git identity") {
+					t.Errorf("replay receipt = (%s, %q), want missing identity", receipt.Outcome, receipt.ErrorMessage)
+				}
+				if got := testGit(t, receipt.WorktreePath, "rev-parse", "HEAD"); got != base {
+					t.Errorf("HEAD = %s, want %s", got, base)
+				}
+				if files := testGit(t, receipt.WorktreePath, "diff", "--cached", "--name-only"); files != "first.txt\nsecond.txt" {
+					t.Errorf("retained files = %q", files)
+				}
+				return
+			}
+			ident := "alice <alice@example.invalid> / alice <alice@example.invalid>"
+			if got := testGit(t, checkout, "log", "--format=%an <%ae> / %cn <%ce>", base+"..HEAD"); got != ident+"\n"+ident {
+				t.Errorf("replayed identities = %q", got)
+			}
+			for _, ref := range []string{"HEAD", "HEAD^"} {
+				if got, want := testGit(t, checkout, "show", "-s", "--format=%T%n%B", ref),
+					testGit(t, wt.Path, "show", "-s", "--format=%T%n%B", strings.Replace(ref, "HEAD", tip, 1)); got != want {
+					t.Errorf("replayed tree and message at %s = %q, want %q", ref, got, want)
+				}
+			}
+		})
+	}
+}
+
 type prepareHookWorktreeManager struct {
 	WorktreeManager
 	afterPrepare func()

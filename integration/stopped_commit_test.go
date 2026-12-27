@@ -51,6 +51,15 @@ func (r *stoppedTestRuntime) Resume(ctx context.Context, req plugin.StartRequest
 func (r *stoppedTestRuntime) Close() error      { return nil }
 func (r *stoppedTestRuntime) Pgid() (int, bool) { return 0, false }
 
+func cloneStoppedCommitRepo(t *testing.T, source string) string {
+	t.Helper()
+	root := t.TempDir()
+	_, err := merge.RunGit(t.Context(), "", "clone", "--branch", "main", "--single-branch",
+		"-c", "user.name=bob", "-c", "user.email=bob@example.invalid", source, root)
+	check(t, err)
+	return root
+}
+
 func TestStoppedCommitContinuesOnAnyNode(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -65,10 +74,7 @@ func TestStoppedCommitContinuesOnAnyNode(t *testing.T) {
 			f := newFleet(t)
 			f.setCap(1000)
 			gRepo, _, _ := protectableRepo(t)
-			bobRoot := t.TempDir()
-			if _, err := merge.RunGit(f.ctx(), "", "clone", "--branch", "main", "--single-branch", gRepo.root, bobRoot); err != nil {
-				t.Fatalf("clone bob repo: %v", err)
-			}
+			bobRoot := cloneStoppedCommitRepo(t, gRepo.root)
 			if tc.advanceMain {
 				gRepo.commit("alice main ahead")
 			}
@@ -202,14 +208,8 @@ func TestStoppedCommitMultiRepoContinuesOnAnyNode(t *testing.T) {
 	f.setCap(1000)
 	gRepo1, _, _ := protectableRepo(t)
 	gRepo2, _, _ := protectableRepo(t)
-	bobRoot1 := t.TempDir()
-	bobRoot2 := t.TempDir()
-	if _, err := merge.RunGit(f.ctx(), "", "clone", "--branch", "main", "--single-branch", gRepo1.root, bobRoot1); err != nil {
-		t.Fatalf("clone bob repo1: %v", err)
-	}
-	if _, err := merge.RunGit(f.ctx(), "", "clone", "--branch", "main", "--single-branch", gRepo2.root, bobRoot2); err != nil {
-		t.Fatalf("clone bob repo2: %v", err)
-	}
+	bobRoot1 := cloneStoppedCommitRepo(t, gRepo1.root)
+	bobRoot2 := cloneStoppedCommitRepo(t, gRepo2.root)
 	repo1 := f.registerRepo(gRepo1)
 	repo2 := f.registerRepo(gRepo2)
 	cas := t.TempDir()
@@ -331,14 +331,8 @@ func TestStoppedCommitAfterPartialPublication(t *testing.T) {
 	f.setCap(1000)
 	gRepo1, _, _ := protectableRepo(t)
 	gRepo2, _, _ := protectableRepo(t)
-	bobRoot1 := t.TempDir()
-	bobRoot2 := t.TempDir()
-	if _, err := merge.RunGit(f.ctx(), "", "clone", "--branch", "main", "--single-branch", gRepo1.root, bobRoot1); err != nil {
-		t.Fatalf("clone bob repo1: %v", err)
-	}
-	if _, err := merge.RunGit(f.ctx(), "", "clone", "--branch", "main", "--single-branch", gRepo2.root, bobRoot2); err != nil {
-		t.Fatalf("clone bob repo2: %v", err)
-	}
+	bobRoot1 := cloneStoppedCommitRepo(t, gRepo1.root)
+	bobRoot2 := cloneStoppedCommitRepo(t, gRepo2.root)
 	repo1 := f.registerRepo(gRepo1)
 	repo2 := f.registerRepo(gRepo2)
 	cas := t.TempDir()

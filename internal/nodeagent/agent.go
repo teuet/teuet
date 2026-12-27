@@ -1724,7 +1724,15 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	ctx = workspaceContext(ctx, spec)
 	workspace, err := a.prepareRuntimeWorkspace(ctx, run, &pull, roots)
 	if err != nil {
-		return environmentFailure("%v", err)
+		receipt := environmentFailure("%v", err)
+		if errors.Is(err, errWorkerCommitMetadata) {
+			receipt.ErrorClass = string(plugin.ErrorFailure)
+		}
+		if workspace.preHEAD != "" {
+			// A failed replay can leave changes in the prepared checkout.
+			receipt.WorktreePath = workspace.wt.Path
+		}
+		return receipt
 	}
 	return a.runPreparedRuntime(ctx, run, pull, workspace, rt, spec)
 }
@@ -1870,7 +1878,10 @@ func (a *agent) prepareRuntimeWorkspace(ctx context.Context, run domain.Run, pul
 					w.preHEAD = strings.TrimSpace(h)
 				}
 				if w.priorDeliveryOID != "" && w.preHEAD != "" {
-					w.replayedOID = a.replayEarlierDelivery(ctx, w.repoRoot, w.wt.Path, w.preHEAD, w.priorDeliveryOID, pull.CommitBundles)
+					w.replayedOID, err = a.replayEarlierDelivery(ctx, w.repoRoot, w.wt.Path, w.preHEAD, w.priorDeliveryOID, pull.Title, pull.CommitBundles)
+					if err != nil {
+						return w, fmt.Errorf("replay earlier delivery: %w", err)
+					}
 				}
 			}
 		}
@@ -2415,25 +2426,25 @@ const replayedDeliveryPrompt = "The worktree already contains the earlier delive
 // replayEarlierDelivery replays the item's unmerged delivery commit onto the prepared base
 // when its Git object exists on this node (or can be applied from a scanned CAS patch) and
 // replays cleanly. Missing commits or conflicts leave the fresh worktree at its prepared base (SPEC §8.7).
-func (a *agent) replayEarlierDelivery(ctx context.Context, repoRoot, wtPath, baseOID, commitOID string, bundles []domain.Hash) string {
+func (a *agent) replayEarlierDelivery(ctx context.Context, repoRoot, wtPath, baseOID, commitOID, title string, bundles []domain.Hash) (string, error) {
 	if commitOID == "" || repoRoot == "" || wtPath == "" || baseOID == "" {
-		return ""
+		return "", nil
 	}
 	if _, err := merge.RunGit(ctx, repoRoot, "cat-file", "-e", commitOID+"^{commit}"); err != nil {
-		return a.applyCommitFromBundles(ctx, wtPath, baseOID, commitOID, bundles)
+		return a.applyCommitFromBundles(ctx, repoRoot, wtPath, baseOID, commitOID, title, bundles)
 	}
 	replayedOID, err := replay(ctx, repoRoot, baseOID, commitOID)
 	if err != nil || replayedOID == "" || replayedOID == baseOID {
-		return ""
+		return "", nil
 	}
 	if _, err := merge.RunGit(ctx, wtPath, "fetch", "--no-tags", "--no-write-fetch-head",
 		"--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack", "--", repoRoot, replayedOID); err != nil {
-		return ""
+		return "", nil
 	}
 	if _, err := merge.RunGit(ctx, wtPath, "reset", "--hard", replayedOID); err != nil {
-		return ""
+		return "", nil
 	}
-	return replayedOID
+	return replayedOID, nil
 }
 
 func (a *agent) putCommitBundle(ctx context.Context, root, base, tip string) (domain.Artifact, error) {
@@ -2462,7 +2473,7 @@ func (a *agent) putCommitBundle(ctx context.Context, root, base, tip string) (do
 	return a.putArtifact(domain.ArtifactOther, framed, digest, "evidence", status)
 }
 
-func (a *agent) applyCommitFromBundles(ctx context.Context, wtPath, baseOID, commitOID string, bundles []domain.Hash) string {
+func (a *agent) applyCommitFromBundles(ctx context.Context, repoRoot, wtPath, baseOID, commitOID, title string, bundles []domain.Hash) (string, error) {
 	prefix := []byte("other\x001\x00")
 	marker := []byte("From " + commitOID + " ")
 	for _, hash := range bundles {
@@ -2474,30 +2485,53 @@ func (a *agent) applyCommitFromBundles(ctx context.Context, wtPath, baseOID, com
 		if !ok || !bytes.Contains(raw, marker) {
 			continue
 		}
-		tmp, err := os.CreateTemp(merge.TempDir(ctx), "teuet-patch-*.mbox")
+		// Git am materializes the patch series, even if the repository has no
+		// configured identity. Only the rewritten series is a worker replay.
+		baseIdent, err := merge.RunGit(ctx, wtPath, "show", "-s", "--format=%cn%n%ce", baseOID)
 		if err != nil {
-			continue
+			return "", err
 		}
-		tmpPath := tmp.Name()
-		_, writeErr := tmp.Write(raw)
-		closeErr := tmp.Close()
-		if writeErr == nil && closeErr == nil {
-			_, amErr := merge.RunGit(ctx, wtPath, "-c", "core.hooksPath="+os.DevNull,
-				"-c", "user.name=teuet", "-c", "user.email=teuet@example.invalid",
-				"-c", "commit.gpgsign=false", "am", "--3way", tmpPath)
-			if amErr == nil {
-				if head, err := merge.RunGit(ctx, wtPath, "rev-parse", "--verify", "HEAD"); err == nil {
-					if head = strings.TrimSpace(head); head != "" && head != baseOID {
-						return head
-					}
-				}
-				return ""
-			}
+		name, email, _ := strings.Cut(strings.TrimSpace(baseIdent), "\n")
+		hooks := "core.hooksPath=" + os.DevNull
+		if _, err := merge.RunGitInput(ctx, wtPath, bytes.NewReader(raw), "-c", hooks,
+			"-c", "committer.name="+name, "-c", "committer.email="+email,
+			"-c", "commit.gpgsign=false", "am", "--3way"); err != nil {
 			_, _ = merge.RunGit(ctx, wtPath, "am", "--abort")
 			_, _ = merge.RunGit(ctx, wtPath, "reset", "--hard", baseOID)
+			continue
+		}
+		head, err := rewriteBundleCommits(ctx, repoRoot, wtPath, baseOID, title)
+		if err != nil {
+			// Leave the applied files staged so the next worker can commit them.
+			_, resetErr := merge.RunGit(ctx, wtPath, "-c", hooks, "reset", "--soft", baseOID)
+			return "", errors.Join(err, resetErr)
+		}
+		return head, nil
+	}
+	return "", nil
+}
+
+func rewriteBundleCommits(ctx context.Context, repoRoot, worktree, base, title string) (string, error) {
+	series, err := merge.RunGit(ctx, worktree, "rev-list", "--reverse", base+"..HEAD")
+	if err != nil || series == "" {
+		return "", err
+	}
+	identity, err := workerCommitIdentity(ctx, repoRoot)
+	if err != nil {
+		return "", err
+	}
+	parent := base
+	commits := strings.Fields(series)
+	for _, oid := range commits {
+		parent, err = writeWorkerCommit(ctx, worktree, oid+"^{tree}", parent, identity,
+			workerCommitMessage(ctx, worktree, oid), title)
+		if err != nil {
+			return "", err
 		}
 	}
-	return ""
+	_, err = merge.RunGit(ctx, worktree, "-c", "core.hooksPath="+os.DevNull,
+		"update-ref", "HEAD", parent, commits[len(commits)-1])
+	return parent, err
 }
 
 // withAnswer appends the end of the worker's answer, which often says why it stopped.

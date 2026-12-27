@@ -99,6 +99,11 @@ func RunGit(ctx context.Context, dir string, args ...string) (string, error) {
 	return RunGitInput(ctx, dir, nil, args...)
 }
 
+// ConfiguredGitIdent reads a Git author or committer ident without guessing missing values.
+func ConfiguredGitIdent(ctx context.Context, dir, ident string) (string, error) {
+	return runHookGit(ctx, dir, "-c", "user.useConfigOnly=true", "var", ident)
+}
+
 // RunGitInput uses the same isolated Git environment with an optional standard input.
 func RunGitInput(ctx context.Context, dir string, input io.Reader, args ...string) (string, error) {
 	var stdinBytes []byte
