@@ -68,11 +68,13 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 			probe.Result = domain.VerificationInconclusive
 			continue
 		}
-		if slices.Contains(payload.BatchKnownChecks, probe.CheckID) {
-			probe.BatchFailure = nil
-			continue
-		}
-		addSearch := func(target map[string][]string) {
+		failure.Reason = kernel.BatchKnown
+		addSearch := func(test string, target map[string][]string) {
+			if slices.Contains(payload.BatchKnownTests[probe.CheckID], test) {
+				return
+			}
+			failure.Reason = kernel.BatchCannotRun
+			failure.Tests = append(failure.Tests, test)
 			request := req
 			if len(target) != 0 {
 				request.Check.Spec = batchGoTestCommand(spec, target)
@@ -86,11 +88,11 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 			searches = append(searches, search{probe: probe, failure: trace, trial: trial})
 		}
 		if len(tests) == 0 {
-			addSearch(nil)
+			addSearch("", nil)
 		}
 		for _, pkg := range slices.Sorted(maps.Keys(repeated)) {
 			for _, name := range slices.Compact(slices.Sorted(slices.Values(repeated[pkg]))) {
-				addSearch(map[string][]string{pkg: {name}})
+				addSearch(pkg+" "+name, map[string][]string{pkg: {name}})
 			}
 		}
 	}
@@ -109,6 +111,7 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 		}
 		s.failure.Reason = traceBatchFailure(s.failure, commits, reason, head, s.trial, parent)
 		if s.failure.Culprit != "" || len(s.probe.BatchFailure.Trials) == 1 {
+			s.failure.Tests = s.probe.BatchFailure.Tests
 			s.probe.BatchFailure = s.failure
 		}
 	}

@@ -160,7 +160,7 @@ func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 		pending := merges[branch]
 		repairLanded := false
 		if last.ID != "" && !pending[len(pending)-1].UpdatedAt.Before(last.QueuedAt) {
-			head, _, err := c.batchRunResult(last.ID)
+			head, err := c.batchRunHead(last.ID)
 			if err != nil {
 				return err
 			}
@@ -194,16 +194,6 @@ func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 		}
 		catchUp := len(since) > 0 && !since[0].After(ended[branch])
 		if !repairLanded && !catchUp && !BatchSuiteDue(since, c.at, DefaultBatchSuitePolicy) {
-			continue
-		}
-		known, err := c.knownBatchFailures(branch, merges[branch])
-		if err != nil {
-			return err
-		}
-		if !slices.ContainsFunc(policy.VerifierScripts, func(s domain.VerifierScript) bool {
-			_, ok := known[s.ID]
-			return !ok
-		}) {
 			continue
 		}
 		if _, err := c.s.cfg.Dispatch.Enqueue(c.ctx, c.tx, dispatch.EnqueueRequest{
@@ -285,67 +275,30 @@ func (c command) batchReopens() (map[domain.ID]batchReopen, error) {
 	return reopens, nil
 }
 
-func (c command) batchRunResult(id domain.ID) (string, []batchFailureRecord, error) {
+func (c command) batchRunHead(id domain.ID) (string, error) {
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{EntityID: &id, Kinds: []domain.EventKind{domain.EventRunCompleted}})
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
-	var head string
-	var failures []batchFailureRecord
-	for _, row := range rows {
-		for _, ch := range row.Detail.Changes {
-			switch ch.Field {
-			case batchHeadField:
-				_ = json.Unmarshal(ch.After, &head)
-			case batchFailuresField:
-				_ = json.Unmarshal(ch.After, &failures)
-			}
-		}
+	if len(rows) == 0 {
+		return "", nil
 	}
-	return head, failures, nil
+	head, _ := batchResult(rows[len(rows)-1])
+	return head, nil
 }
 
-func (c command) knownBatchFailures(branch domain.RepoBranch, merges []domain.SideEffect) (map[domain.ID]batchFailureRecord, error) {
-	reopens, err := c.batchReopens()
-	if err != nil {
-		return nil, err
-	}
-	known := map[domain.ID]batchFailureRecord{}
-	for _, id := range slices.Sorted(maps.Keys(reopens)) {
-		reopen := reopens[id]
-		if slices.ContainsFunc(merges, func(se domain.SideEffect) bool {
-			return se.DossierID == id && se.IntentRev >= reopen.rev
-		}) {
-			continue
-		}
-		d, err := c.tx.Dossier(c.ctx, id)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if domain.TerminalState(d.State) {
-			continue
-		}
-		run, err := c.tx.Run(c.ctx, reopen.run)
-		if err != nil {
-			return nil, err
-		}
-		if run.BatchSuite() != branch {
-			continue
-		}
-		_, failures, err := c.batchRunResult(run.ID)
-		if err != nil {
-			return nil, err
-		}
-		for _, failure := range failures {
-			if failure.DossierID == id {
-				known[failure.CheckID] = failure
-			}
+func batchResult(row domain.AuditRow) (string, []batchFailureRecord) {
+	var head string
+	var failures []batchFailureRecord
+	for _, ch := range row.Detail.Changes {
+		switch ch.Field {
+		case batchHeadField:
+			_ = json.Unmarshal(ch.After, &head)
+		case batchFailuresField:
+			_ = json.Unmarshal(ch.After, &failures)
 		}
 	}
-	return known, nil
+	return head, failures
 }
 
 func (c command) waveringChecks(probes []ProbeEvidence, evidence *receiptEvidence) string {
@@ -376,32 +329,49 @@ func (c command) waveringChecks(probes []ProbeEvidence, evidence *receiptEvidenc
 }
 
 func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *receiptEvidence) (string, error) {
-	failed, waves := failedChecks(req.Probes), c.waveringChecks(req.Probes, evidence)
-	if len(failed) == 0 && req.Outcome != domain.RunFailed && waves == "" {
+	if len(req.Probes) == 0 && req.Outcome != domain.RunFailed {
 		return "", nil
 	}
 	branch := run.BatchSuite()
+	greenAt, green, known, err := c.batchHistory(branch)
+	if err != nil {
+		return "", err
+	}
+	waves := c.waveringChecks(req.Probes, evidence)
+	allGreen := req.Outcome == domain.RunSucceeded && len(failedChecks(req.Probes)) == 0
+	headCommit := batchHead(req.Probes)
+	if allGreen && headCommit != "" {
+		if err := c.tellBatchGreen(run, headCommit, known); err != nil {
+			return "", err
+		}
+	}
+	probes := slices.DeleteFunc(slices.Clone(req.Probes), func(probe ProbeEvidence) bool {
+		return probe.Result == domain.VerificationFail && probe.BatchFailure != nil &&
+			probe.BatchFailure.Reason == BatchKnown && slices.ContainsFunc(known, func(prior batchFailureRecord) bool {
+			return prior.CheckID == probe.CheckID
+		})
+	})
+	failed := failedChecks(probes)
+	if len(failed) == 0 && req.Outcome != domain.RunFailed && waves == "" {
+		return "", nil
+	}
 	repo, err := c.tx.Repository(c.ctx, branch.RepoID)
 	if err != nil {
 		return "", err
 	}
 	if len(failed) == 0 && req.Outcome != domain.RunFailed {
-		return fmt.Sprintf("batch suite is green on %s (%s) %s at %s: %s",
-			path.Base(repo.Root), repo.ID, branch.Branch, batchHead(req.Probes), waves), nil
-	}
-	greenAt, green, err := c.lastGreenBatch(branch)
-	if err != nil {
-		return "", err
+		status := "batch suite on"
+		if allGreen {
+			status = "batch suite is green on"
+		}
+		return fmt.Sprintf("%s %s (%s) %s at %s: %s",
+			status, path.Base(repo.Root), repo.ID, branch.Branch, headCommit, waves), nil
 	}
 	all, err := c.branchMerges()
 	if err != nil {
 		return "", err
 	}
 	merges := all[branch]
-	known, err := c.knownBatchFailures(branch, merges)
-	if err != nil {
-		return "", err
-	}
 	byCommit := map[string]domain.SideEffect{}
 	for _, se := range merges {
 		if prior, seen := byCommit[se.ResultRef]; seen && prior.DossierID != se.DossierID {
@@ -410,7 +380,6 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 			byCommit[se.ResultRef] = se
 		}
 	}
-	headCommit := batchHead(req.Probes)
 	if i := slices.IndexFunc(merges, func(se domain.SideEffect) bool { return headCommit != "" && se.ResultRef == headCommit }); i >= 0 {
 		merges = merges[:i+1]
 	}
@@ -438,19 +407,8 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 	var details []string
 	byItem := map[domain.ID][]string{}
 	repairs := map[domain.ID][]string{}
-	for _, probe := range req.Probes {
+	for _, probe := range probes {
 		if probe.Result == domain.VerificationPass {
-			continue
-		}
-		if prior, ok := known[probe.CheckID]; ok && probe.Result == domain.VerificationFail {
-			d, err := c.tx.Dossier(c.ctx, prior.DossierID)
-			if err != nil {
-				return "", err
-			}
-			prior.Reason, prior.Trials = "known failure awaiting repair", nil
-			evidence.batchFailures = append(evidence.batchFailures, prior)
-			details = append(details, fmt.Sprintf("%s: %s in %s (%s)", probe.CheckID, prior.Reason,
-				cmp.Or(d.Handle.Handle, string(d.ID)), prior.Culprit))
 			continue
 		}
 		record := batchFailureRecord{CheckID: probe.CheckID, BatchFailure: BatchFailure{Reason: BatchCannotRun}}
@@ -597,6 +555,11 @@ func validateBatchEvidence(run domain.Run, probes []ProbeEvidence, artifacts map
 			if !domain.ValidOID(trace.Culprit) {
 				return invalid("invalid batch culprit commit")
 			}
+		case BatchKnown:
+			if trace.Culprit != "" || probe.Result != domain.VerificationFail || len(trace.Trials) != 1 ||
+				trace.Trials[0].Commit != probe.TestedCommit || trace.Trials[0].Result != domain.VerificationFail {
+				return invalid("a known batch failure must record its failing head retry")
+			}
 		case BatchNoGreen, BatchHistoryLost, BatchAlreadyRed, BatchFlaky, BatchCannotRun, BatchParentRed:
 			if trace.Culprit != "" {
 				return invalid("inconclusive batch evidence names a culprit")
@@ -620,7 +583,7 @@ func validateBatchEvidence(run domain.Run, probes []ProbeEvidence, artifacts map
 
 func (c command) addBatchBaseline(run domain.Run, brief string) (string, error) {
 	branch := run.BatchSuite()
-	at, green, err := c.lastGreenBatch(branch)
+	at, green, known, err := c.batchHistory(branch)
 	if err != nil {
 		return brief, err
 	}
@@ -632,12 +595,16 @@ func (c command) addBatchBaseline(run domain.Run, brief string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	known, err := c.knownBatchFailures(branch, merges[branch])
-	if err != nil {
-		return "", err
-	}
 	if len(known) > 0 {
-		fields["batch_known_checks"], _ = json.Marshal(slices.Sorted(maps.Keys(known)))
+		tests := map[domain.ID][]string{}
+		for _, failure := range known {
+			tests[failure.CheckID] = append(tests[failure.CheckID], c.batchFailureTests(failure)...)
+		}
+		for check, names := range tests {
+			slices.Sort(names)
+			tests[check] = slices.Compact(names)
+		}
+		fields["batch_known_tests"], _ = json.Marshal(tests)
 	}
 	if domain.ValidOID(green) {
 		var commits []string
@@ -653,39 +620,91 @@ func (c command) addBatchBaseline(run domain.Run, brief string) (string, error) 
 	return string(raw), err
 }
 
-// lastGreenBatch returns the lease time and tested commit of the most recent green batch.
-// Older receipts still give a time for the notice but cannot supply a search baseline.
-func (c command) lastGreenBatch(branch domain.RepoBranch) (time.Time, string, error) {
-	runs, err := c.tx.Runs(c.ctx, nil)
-	if err != nil {
-		return time.Time{}, "", err
+// Older receipts can still identify repeated tests from their head retry.
+func (c command) batchFailureTests(failure batchFailureRecord) []string {
+	if len(failure.Tests) > 0 {
+		return failure.Tests
 	}
-	successes := map[domain.ID]time.Time{}
-	for _, run := range runs {
-		if run.BatchSuite() == branch && run.Outcome != nil && *run.Outcome == domain.RunSucceeded && run.LeasedAt != nil {
-			successes[run.ID] = *run.LeasedAt
+	if len(failure.Trials) == 0 || failure.Trials[0].Evidence == "" {
+		return nil
+	}
+	artifact, err := c.tx.Artifact(c.ctx, failure.Trials[0].Evidence)
+	if err != nil {
+		return nil
+	}
+	body := c.checkBody(artifact)
+	if len(body) == 0 {
+		return nil
+	}
+	out, _, _ := readEvidence(body)
+	tests, _ := failedTests(out.Stdout + "\n" + out.Stderr)
+	var names []string
+	for _, test := range tests {
+		if hasFailLine(test) && test.pkg != "" {
+			names = append(names, test.pkg+" "+test.name)
 		}
 	}
-	if len(successes) == 0 {
-		return time.Time{}, "", nil
+	if len(tests) == 0 {
+		return []string{""}
+	}
+	return names
+}
+
+// batchHistory reads the latest green run and the named failures reported since it.
+func (c command) batchHistory(branch domain.RepoBranch) (time.Time, string, []batchFailureRecord, error) {
+	runs, err := c.tx.Runs(c.ctx, nil)
+	if err != nil {
+		return time.Time{}, "", nil, err
+	}
+	batches := map[domain.ID]domain.Run{}
+	for _, run := range runs {
+		if run.BatchSuite() == branch && run.Outcome != nil && run.LeasedAt != nil &&
+			(*run.Outcome == domain.RunSucceeded || *run.Outcome == domain.RunFailed) {
+			batches[run.ID] = run
+		}
+	}
+	if len(batches) == 0 {
+		return time.Time{}, "", nil, nil
 	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRunCompleted}})
 	if err != nil {
-		return time.Time{}, "", err
+		return time.Time{}, "", nil, err
 	}
+	var known []batchFailureRecord
 	for _, row := range slices.Backward(rows) {
-		at, ok := successes[row.EntityID]
-		if !ok || slices.ContainsFunc(row.Detail.Changes, func(ch domain.FieldChange) bool { return ch.Field == failedChecksField }) {
+		run, ok := batches[row.EntityID]
+		if !ok {
 			continue
 		}
-		var head string
-		for _, ch := range row.Detail.Changes {
-			if ch.Field == batchHeadField {
-				_ = json.Unmarshal(ch.After, &head)
-				break
+		head, failures := batchResult(row)
+		if *run.Outcome == domain.RunSucceeded && head != "" &&
+			!slices.ContainsFunc(row.Detail.Changes, func(ch domain.FieldChange) bool { return ch.Field == failedChecksField }) {
+			return *run.LeasedAt, head, known, nil
+		}
+		for _, failure := range failures {
+			if failure.DossierID != "" {
+				known = append(known, failure)
 			}
 		}
-		return at, head, nil
 	}
-	return time.Time{}, "", nil
+	return time.Time{}, "", known, nil
+}
+
+func (c command) tellBatchGreen(run domain.Run, head string, known []batchFailureRecord) error {
+	items := map[domain.ID]bool{}
+	for _, failure := range known {
+		items[failure.DossierID] = true
+	}
+	for _, id := range slices.Sorted(maps.Keys(items)) {
+		d, err := c.tx.Dossier(c.ctx, id)
+		if err != nil {
+			return err
+		}
+		message := fmt.Sprintf("The batch suite is green on %s at %s. The failure reported on this item has cleared.",
+			run.BatchSuite().Branch, head)
+		if err := c.tell("batch_green:"+string(run.ID)+":"+string(id), d.Owner, message, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

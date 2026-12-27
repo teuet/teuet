@@ -561,25 +561,26 @@ func TestWavers(t *testing.T) {
 	}
 	equal(t, "same failure keeps one repair revision", f.dossier(second.ID).Intent.Rev, second.Intent.Rev+1)
 	equal(t, "other check reopens its own item", f.dossier(third.ID).Intent.Rev, third.Intent.Rev+1)
-	if len(f.told) != 3 || !strings.Contains(f.told[2], "full-suite: known failure") ||
-		!strings.Contains(f.told[2], second.Handle.Handle) || !strings.Contains(f.told[2], "other-check failed at "+third.Handle.Handle) {
-		t.Errorf("catch-up batch did not report both failures: %q", f.told)
+	if len(f.told) != 3 || strings.Contains(f.told[2], "full-suite") || !strings.Contains(f.told[2], "other-check failed at "+third.Handle.Handle) {
+		t.Errorf("catch-up batch did not report only the new failure: %q", f.told)
 	}
 	f.sweep()
 	equal(t, "no new merges, no new batch", len(f.batches()), 3)
+	f.restart()
+	otherRepair, _ := f.pullRole(node, domain.RunWorker)
+	equal(t, "other repair item", *otherRepair.DossierID, third.ID)
 	for i := range 5 {
 		f.advance(time.Second)
 		_, head = f.land(g, repo, fmt.Sprintf("idle-%d.txt", i))
 	}
 	f.sweep()
-	equal(t, "no batch while every check awaits repair", len(f.batches()), 3)
-	f.restart()
-	otherRepair, _ := f.pullRole(node, domain.RunWorker)
-	equal(t, "other repair item", *otherRepair.DossierID, third.ID)
+	equal(t, "batch due while checks await repair", len(f.batches()), 4)
+	runBatch()
+	equal(t, "repeated failures send no new notice", len(f.told), 3)
 	f.advance(time.Second)
 	fixed := commit(head, "use.go", "package example\n\nfunc use() { newName() }\n")
 	landDelivery(*repair.Run, "use.go", fixed)
-	equal(t, "repair landing immediately queues another batch", len(f.batches()), 4)
+	equal(t, "repair landing immediately queues another batch", len(f.batches()), 5)
 
 	// A merge after queueing is covered when the batch starts on that newer head.
 	f.advance(time.Second)
@@ -595,7 +596,7 @@ func TestWavers(t *testing.T) {
 	equal(t, "other known failure only retries the head", string(raw), newest+"\n"+newest+"\n")
 	f.advance(time.Hour)
 	f.sweep()
-	equal(t, "no repeat batch for the head already tested", len(f.batches()), 4)
+	equal(t, "no repeat batch for the head already tested", len(f.batches()), 5)
 
 	d := f.dossier(third.ID)
 	_, err = f.l0.ApplySteer(t.Context(), owner, steer.Request{
@@ -609,8 +610,8 @@ func TestWavers(t *testing.T) {
 	runBatch()
 	raw, err = os.ReadFile(otherHeads)
 	check(t, err)
-	if got := strings.Fields(string(raw)); len(got) <= 2 || got[0] != next || !slices.Contains(got, green) {
-		t.Errorf("check did not search again after cancellation: %v", got)
+	if got := strings.Fields(string(raw)); !slices.Equal(got, []string{next, next}) {
+		t.Errorf("known failure was searched again after cancellation: %v", got)
 	}
 	equal(t, "cancelled item stays cancelled", f.dossier(third.ID).State, domain.DossierCancelled)
 	equal(t, "first item stays confirmed", f.dossier(first.ID).State, domain.DossierConfirmed)

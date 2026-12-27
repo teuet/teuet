@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -118,7 +119,7 @@ func TestBatchSuiteVerifierRunChecksOutMainHead(t *testing.T) {
 }
 
 func TestBatchSuiteRetriesOnlyFailedTests(t *testing.T) {
-	for _, scenario := range []string{"load", "repeated", "unnamed", "new-test", "new-package", "distinct"} {
+	for _, scenario := range []string{"load", "repeated", "unnamed", "new-test", "new-package", "distinct", "known", "mixed"} {
 		t.Run(scenario, func(t *testing.T) {
 			repo, green := initTestRepo(t)
 			if _, err := merge.RunGit(t.Context(), repo, "commit", "--allow-empty", "-m", "batch head"); err != nil {
@@ -143,7 +144,7 @@ if [ "$commit" != "$BATCH_HEAD" ]; then
     new-test)
         echo 'ok example.invalid/batch 0.01s [no tests to run]'
         exit 0 ;;
-    new-package|distinct)
+    new-package|distinct|mixed)
         case "$*" in
             *TestAlice*) printf '%s\n' '--- FAIL: TestAlice (0.01s)' 'FAIL example.invalid/batch 0.01s'; exit 1 ;;
             *TestBob*)
@@ -162,7 +163,7 @@ if [ "$BATCH_SCENARIO" = unnamed ]; then
 fi
 case "$*" in
     *-run=\^TestAlice\$*)
-        if [ "$BATCH_SCENARIO" = distinct ]; then
+        if { [ "$BATCH_SCENARIO" = distinct ] || [ "$BATCH_SCENARIO" = mixed ]; }; then
             printf '%s\n' '--- FAIL: TestAlice (0.01s)' 'FAIL example.invalid/batch 0.01s'
             exit 1
         fi
@@ -179,7 +180,7 @@ case "$*" in
         echo '--- FAIL: TestAlice (0.01s)'
         ;;
 esac
-if [ "$BATCH_SCENARIO" = new-package ] || [ "$BATCH_SCENARIO" = distinct ]; then
+if [ "$BATCH_SCENARIO" = new-package ] || { [ "$BATCH_SCENARIO" = distinct ] || [ "$BATCH_SCENARIO" = mixed ]; }; then
     case "$*" in
         *TestAlice*) exit 0 ;;
         *TestBob*) ;;
@@ -193,9 +194,16 @@ exit 1
 `), 0o700); err != nil {
 				t.Fatal(err)
 			}
+			var known map[domain.ID][]string
+			switch scenario {
+			case "known":
+				known = map[domain.ID][]string{"full-suite": {"example.invalid/batch TestBob"}}
+			case "mixed":
+				known = map[domain.ID][]string{"full-suite": {"example.invalid/batch TestAlice"}}
+			}
 			brief, err := json.Marshal(verifyBriefPayload{
 				Checks: []domain.Check{{ID: "full-suite", Kind: domain.CheckProbe, Required: true, Spec: "go test -race ./..."}},
-				RepoID: "repo-1", BaseRef: "refs/heads/main", BatchGreenCommit: green, BatchMergeCommits: []string{head},
+				RepoID: "repo-1", BaseRef: "refs/heads/main", BatchGreenCommit: green, BatchMergeCommits: []string{head}, BatchKnownTests: known,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -221,10 +229,13 @@ exit 1
 			if scenario == "repeated" || scenario == "new-test" {
 				wantCalls, wantResult, wantReason, wantCulprit = wantCalls+green+bob+green+bob, domain.VerificationFail, "", head
 			}
+			if scenario == "known" {
+				wantResult, wantReason = domain.VerificationFail, kernel.BatchKnown
+			}
 			if scenario == "unnamed" {
 				wantCalls, wantResult, wantReason, wantCulprit = head+full+head+full+green+full+green+full, domain.VerificationFail, "", head
 			}
-			if scenario == "new-package" || scenario == "distinct" {
+			if scenario == "new-package" || scenario == "distinct" || scenario == "mixed" {
 				newBob := strings.Replace(bob, "example.invalid/batch", "example.invalid/batch/newpkg", 1)
 				wantCalls = head + full + head + alice + head + newBob
 				if scenario == "distinct" {
@@ -244,6 +255,9 @@ exit 1
 				probe.BatchFailure.Reason != wantReason || probe.BatchFailure.Culprit != wantCulprit {
 				t.Fatalf("probe = %+v, trace = %+v, want result %s, reason %q, culprit %q",
 					probe, probe.BatchFailure, wantResult, wantReason, wantCulprit)
+			}
+			if scenario == "mixed" && !slices.Equal(probe.BatchFailure.Tests, []string{"example.invalid/batch/newpkg TestBob"}) {
+				t.Fatalf("reported tests = %v, want only the new failure", probe.BatchFailure.Tests)
 			}
 			trials := probe.BatchFailure.Trials
 			if len(trials) == 0 || trials[0].Commit != head || trials[0].Result != wantResult || trials[0].Evidence == "" {

@@ -102,6 +102,7 @@ type ProbeEvidence struct {
 
 // BatchFailure records a failed batch check's search on the branch's first-parent history.
 type BatchFailure struct {
+	Tests   []string     `json:"tests,omitempty"` // package-qualified failures reproduced at the head
 	Culprit string       `json:"culprit,omitempty"`
 	Reason  string       `json:"reason,omitempty"`
 	Trials  []BatchTrial `json:"trials,omitempty"`
@@ -112,6 +113,7 @@ const (
 	BatchHistoryLost = "the last green commit is missing from the branch history"
 	BatchAlreadyRed  = "the check also fails on the last green commit"
 	BatchFlaky       = "the check passed on a retry"
+	BatchKnown       = "known failure"
 	BatchCannotRun   = "the check could not run"
 	BatchParentRed   = "the check also fails on the preceding commit"
 )
