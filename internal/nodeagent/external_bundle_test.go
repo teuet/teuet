@@ -75,9 +75,8 @@ func (x *externalDrill) handIn(content string) (lease kernel.PullLeaseResult, bu
 // clear lets the node run the checks of bundle and approves it. Nothing is published before both.
 func (x *externalDrill) clear(bundle domain.Hash) {
 	x.t.Helper()
-	review := x.pull(domain.RunReviewer)
 	x.checkBundle()
-	x.approveBundle(review, bundle)
+	x.approveBundle(x.pull(domain.RunReviewer), bundle)
 }
 
 func (x *externalDrill) checkBundle() {
@@ -209,9 +208,8 @@ func TestChangedBundleOutsideIsNotConfirmed(t *testing.T) {
 	x.pass(x.node, askDue)
 	x.equal("another delivery", x.dossier(d).Delivery.ArtifactSHA256 != first, true)
 	x.pass(x.node, askDue)
-	x.pull(domain.RunReviewer) // Review is still in flight when the check passes.
-	verify := x.pull(domain.RunVerifier)
-	x.finish(verify.Run, x.node.executeRun(x.ctx, *verify.Run, verify))
+	x.checkBundle()
+	x.pull(domain.RunReviewer)
 	x.ok(x.l0.Sweep(x.ctx))
 	x.equal("publication", x.effect(d).State, domain.SideEffectCommitted)
 	x.equal("item before the review", x.dossier(d).State, domain.DossierDelivered)
@@ -232,7 +230,6 @@ func TestCorrectedBundleIsANewChange(t *testing.T) {
 	if !strings.Contains(lease.Brief, "Cover the second case") {
 		t.Fatalf("the worker is not told why: %s", lease.Brief)
 	}
-	// Past runs measured this same check as fast enough to gate the next review.
 	x.checkBundle()
 	x.approveBundle(x.pull(domain.RunReviewer), second)
 	x.clock.at = x.clock.at.Add(time.Second)

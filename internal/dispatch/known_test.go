@@ -76,6 +76,7 @@ func TestKnownDeliveredToWorkerReviewerL2AndOldItem(t *testing.T) {
 	tx.artifacts[revHash] = domain.Artifact{SHA256: revHash, Type: domain.ArtifactCommit, SchemaVer: 1}
 	revDossier := oldDossier
 	revDossier.ID = "dos-rev"
+	revDossier.Intent.Acceptance = nil
 	revDossier.State = domain.DossierDelivered
 	revDossier.Delivery = &domain.Delivery{ArtifactSHA256: revHash, IntentRev: revDossier.Intent.Rev}
 	tx.dossiers[revDossier.ID] = revDossier

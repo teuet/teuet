@@ -234,6 +234,7 @@ func TestTierPerRole(t *testing.T) {
 		tx, d, node, pool := seedBasicFixture(now)
 		delivery := hashHex("delivery")
 		d.State = domain.DossierDelivered
+		d.Intent.Acceptance = nil
 		d.Delivery = &domain.Delivery{ArtifactSHA256: delivery, IntentRev: d.Intent.Rev, DeliveredAt: now}
 		tx.artifacts[delivery] = domain.Artifact{SHA256: delivery, Type: domain.ArtifactCommit}
 		tx.dossiers[d.ID] = d

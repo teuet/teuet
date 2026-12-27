@@ -733,8 +733,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return domain.Run{}, err
 		}
 		if err := c.revokeRunsWhere(d.ID, "required_check_failed", func(r domain.Run) bool {
-			return r.Role != domain.RunReviewer || r.Kind != domain.KindItem || r.CommentReview() ||
-				r.IntentRev != d.Intent.Rev || !matches[r.ID]
+			return !dispatch.ReviewsDelivery(r, d) || !matches[r.ID]
 		}); err != nil {
 			return domain.Run{}, err
 		}

@@ -35,6 +35,7 @@ func TestOneSampleReviewAtATime(t *testing.T) {
 			}
 			d := base
 			d.ID, d.State = id, state
+			d.Intent.Acceptance = nil
 			d.Delivery = &domain.Delivery{ArtifactSHA256: a.SHA256, IntentRev: d.Intent.Rev, DeliveredAt: now}
 			if state == domain.DossierConfirmed {
 				d.ConfirmedAt, d.ConfirmBasis = &now, new(domain.ConfirmHuman)

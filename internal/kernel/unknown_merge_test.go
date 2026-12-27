@@ -32,11 +32,10 @@ func loseMergeLease(t *testing.T, probe bool) (*fleetFixture, domain.Dossier, Ch
 	worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
 	commit := artifact(domain.ArtifactCommit, "reviewed commit")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, commit)))(t)
-	ff.passReview()
 	if probe {
-		verifier := pullReviewFixtureRole(t, ff, domain.RunVerifier)
-		completeReviewProbe(t, ff, *verifier.Run, commit.SHA256)
+		passReviewProbe(t, ff, commit.SHA256)
 	}
+	ff.passReview()
 
 	merge := pullReviewFixtureRole(t, ff, domain.RunMerge)
 	const target = "refs/heads/main"
