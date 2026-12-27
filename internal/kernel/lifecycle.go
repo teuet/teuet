@@ -369,11 +369,6 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 			}
 			result.CurrentRev = next.Rev
 		}
-		if err == nil && req.Scope == domain.SteerInfo && req.Payload.Decision && result.Outcome == steer.Applied {
-			if err := c.noteUpstream(d, nil, "new_decision"); err != nil {
-				return steer.Result{}, err
-			}
-		}
 		if err == nil && strangerRemark && result.Steer != nil {
 			hasSup, err := c.hasSupervisor(d.Owner)
 			if err != nil {

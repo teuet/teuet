@@ -458,11 +458,9 @@ func (c command) dependentStarted(dep domain.Dossier) (time.Time, bool, error) {
 			last = at
 		}
 	}
-	if dep.Delivery != nil {
-		started = true
-		if dep.Delivery.DeliveredAt.After(last) {
-			last = dep.Delivery.DeliveredAt
-		}
+	// A delivery is fallback evidence of work when no worker brief was recorded.
+	if last.IsZero() && dep.Delivery != nil {
+		last, started = dep.Delivery.DeliveredAt, true
 	}
 	if dep.State == domain.DossierRunning || dep.State == domain.DossierDelivered || dep.State == domain.DossierConfirmed || len(dep.Attempts) > 0 {
 		started = true
@@ -477,15 +475,18 @@ func (c command) dependentStarted(dep domain.Dossier) (time.Time, bool, error) {
 	return last, started, nil
 }
 
-// dependentBuiltOn reports whether a delivery of up had already landed (or, for a bundled item,
-// been delivered) by lastBriefAt so dep could have built on it or have its commit in its base.
+// dependentBuiltOn reports whether dep could have built on a delivery of up or was given a brief
+// after that delivery (SPEC §4.2).
 func (c command) dependentBuiltOn(up domain.Dossier, prevDelivery *domain.Delivery, lastBriefAt time.Time) (bool, error) {
+	del := prevDelivery
+	if del == nil {
+		del = up.Delivery
+	}
+	if del != nil && !del.DeliveredAt.After(lastBriefAt) {
+		return true, nil
+	}
 	if up.Bundled() {
-		del := prevDelivery
-		if del == nil {
-			del = up.Delivery
-		}
-		return del != nil && !del.DeliveredAt.After(lastBriefAt), nil
+		return false, nil
 	}
 	effects, err := c.tx.SideEffects(c.ctx, &up.ID)
 	if err != nil {

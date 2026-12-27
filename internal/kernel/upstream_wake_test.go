@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
@@ -61,22 +62,24 @@ func TestUpstreamWakeOnlyWhenChangeCanMatter(t *testing.T) {
 		return out
 	}
 
-	t.Run("unstarted dependent wakes on goal, decision, date, hold, and cancel without started gate", func(t *testing.T) {
+	t.Run("unstarted dependent wakes on goal, date, hold, and cancel; decision does not widen main", func(t *testing.T) {
 		f := newL2Fixture(t)
 		dep := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
 			KRID: f.d.KRID, Owner: owner.ID, DependsOn: []domain.ID{f.d.ID},
 			Intent: domain.IntentDraft{Title: "Unstarted Dep", Goal: "Wait for upstream"},
 		}))(t)
 
-		rev := f.item().Rev
-		unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
-			DossierID: f.d.ID, BaseRev: &rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
-			Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Title: "Up", Goal: "Changed goal"}},
-		}))(t)
 		dec := "Use v2 wire format"
 		unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
 			DossierID: f.d.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo,
 			Payload: domain.SteerPayload{Note: &dec, Decision: true},
+		}))(t)
+		equal(t, "decision does not queue trigger", len(pendingTriggers(t, f, dep.ID)), 0)
+
+		rev := f.item().Rev
+		unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
+			DossierID: f.d.ID, BaseRev: &rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+			Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Title: "Up", Goal: "Changed goal"}},
 		}))(t)
 		unwrap(f.svc.RetitleDossier(f.ctx, owner, f.d.ID, "", domain.GoalFields{DueOn: ptr("2030-05-01"), Reason: "date"}))(t)
 		f.write(t, func(c command) error {
@@ -92,7 +95,7 @@ func TestUpstreamWakeOnlyWhenChangeCanMatter(t *testing.T) {
 
 		trigs := pendingTriggers(t, f, dep.ID)
 		equal(t, "coalesced into one wake trigger", len(trigs), 1)
-		for _, want := range []string{"new_goal", "new_decision", "new_date", "held", "cancelled"} {
+		for _, want := range []string{"new_goal", "new_date", "held", "cancelled"} {
 			if !strings.Contains(trigs[0].Detail, want) {
 				t.Fatalf("trigger detail = %q, want %q", trigs[0].Detail, want)
 			}
@@ -130,7 +133,12 @@ func TestUpstreamWakeOnlyWhenChangeCanMatter(t *testing.T) {
 		depWorker := f.lease()
 		equal(t, "dep worker leased", *depWorker.DossierID, startedDep.ID)
 
-		// Unlanded delivery, replacement, rework, and post_merge_failure: nothing landed in dep's base.
+		// Advance clock so upstream delivers after startedDep received its brief.
+		clock := f.svc.(*service).clock.(*manualClock)
+		clock.at = clock.at.Add(coord.CoalesceWindow)
+
+		// Unlanded delivery, replacement, rework, and post_merge_failure: nothing landed in dep's base
+		// and dep was briefed before that delivery.
 		f.write(t, func(c command) error {
 			cur, err := c.tx.Dossier(c.ctx, f.d.ID)
 			if err != nil {
@@ -196,20 +204,131 @@ func TestUpstreamWakeOnlyWhenChangeCanMatter(t *testing.T) {
 			DossierID: f.d.ID, BaseRev: &rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
 			Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Title: "Up", Goal: "Revised goal"}},
 		}))(t)
-		dec := "Return 409 on conflict"
-		unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
-			DossierID: f.d.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo,
-			Payload: domain.SteerPayload{Note: &dec, Decision: true},
-		}))(t)
+		unwrap(f.svc.RetitleDossier(f.ctx, owner, f.d.ID, "", domain.GoalFields{DueOn: ptr("2030-05-01"), Reason: "date"}))(t)
 		f.steer(owner, domain.SteerCancel, domain.SteerPayload{})
 
 		trigs := pendingTriggers(t, f, dep.ID)
 		equal(t, "coalesced into one trigger", len(trigs), 1)
-		for _, want := range []string{"new_goal", "new_decision", "cancelled"} {
+		for _, want := range []string{"new_goal", "new_date", "cancelled"} {
 			if !strings.Contains(trigs[0].Detail, want) {
 				t.Fatalf("trigger detail %q missing %q", trigs[0].Detail, want)
 			}
 		}
+	})
+
+	t.Run("dependent briefed after unmerged repo delivery wakes on rework", func(t *testing.T) {
+		f := newL2Fixture(t)
+		repoID := f.addRepo()
+		f.write(t, func(c command) error {
+			cur, err := c.tx.Dossier(c.ctx, f.d.ID)
+			if err != nil {
+				return err
+			}
+			next := cur
+			next.RepoTargets = []domain.RepoTarget{{RepoID: repoID}}
+			_, err = c.save(cur, next, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "repo_target"})
+			return err
+		})
+		_ = f.lease() // upstream worker
+
+		// Upstream delivers code for review (unmerged).
+		sha := domain.Hash(strings.Repeat("d", 64))
+		f.write(t, func(c command) error {
+			art := domain.Artifact{SHA256: sha, Type: domain.ArtifactCommit, SchemaVer: 1, CASRef: "k-dddd", Size: 1, RetentionClass: "evidence", SecretScan: "clean"}
+			if err := c.tx.InsertArtifact(c.ctx, art, c.event(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(sha), nil)); err != nil {
+				return err
+			}
+			cur, _ := c.tx.Dossier(c.ctx, f.d.ID)
+			delivered := cur
+			delivered.State = domain.DossierDelivered
+			delivered.Delivery = &domain.Delivery{IntentRev: cur.Intent.Rev, ArtifactSHA256: sha, DeliveredAt: c.at}
+			_, err := c.save(cur, delivered, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "delivered"})
+			return err
+		})
+
+		// Advance clock and lease a merge-only dependent after the upstream delivery while review is pending.
+		clock := f.svc.(*service).clock.(*manualClock)
+		clock.at = clock.at.Add(coord.CoalesceWindow)
+		dep := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
+			KRID: f.d.KRID, Owner: owner.ID, RepoTargets: []domain.RepoTarget{{RepoID: repoID}},
+			DependsOn: []domain.ID{f.d.ID},
+			Intent:    domain.IntentDraft{Title: "Merge-Only Dep", Goal: "Briefed after unmerged delivery"},
+		}))(t)
+		unwrap(f.svc.SetDependencies(f.ctx, owner, dep.ID, dep.Rev, domain.Order{After: []domain.ID{f.d.ID}, AtMerge: true}))(t)
+		unwrap(f.svc.Heartbeat(f.ctx, f.nodeActor, HeartbeatRequest{NodeID: f.node.ID}))(t)
+		check(t, f.svc.Sweep(f.ctx))
+		var depLeased bool
+		for range 5 {
+			pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
+			if !pull.Leased {
+				break
+			}
+			if pull.Run.DossierID != nil && *pull.Run.DossierID == dep.ID && pull.Run.Role == domain.RunWorker {
+				depLeased = true
+				break
+			}
+		}
+		equal(t, "dep worker leased after upstream delivery", depLeased, true)
+
+		// Owner rejects upstream delivery; applyAcceptance saves rework.
+		f.write(t, func(c command) error {
+			cur, _ := c.tx.Dossier(c.ctx, f.d.ID)
+			rej := domain.Verdict{Provenance: domain.VerdictHuman, Reason: "needs changes"}
+			_, err := c.applyAcceptance(cur, acceptanceDecision{failed: true, rejection: &rej})
+			return err
+		})
+
+		trigs := pendingTriggers(t, f, dep.ID)
+		equal(t, "woke coordinator on rework", len(trigs), 1)
+		if !strings.Contains(trigs[0].Detail, "rework") {
+			t.Fatalf("trigger detail = %q, want rework", trigs[0].Detail)
+		}
+	})
+
+	t.Run("dependent delivery does not advance its brief time", func(t *testing.T) {
+		f := newL2Fixture(t)
+		repoID := f.addRepo()
+		draft := domain.DossierDraft{
+			KRID: f.d.KRID, Owner: owner.ID, RepoTargets: []domain.RepoTarget{{RepoID: repoID}},
+			Intent: domain.IntentDraft{Goal: "Upstream change"},
+		}
+		up := unwrap(f.svc.CreateDossier(f.ctx, owner, draft))(t)
+		draft.Intent.Goal = "Prepare independently"
+		dep := unwrap(f.svc.CreateDossier(f.ctx, owner, draft))(t)
+		unwrap(f.svc.SetDependencies(f.ctx, owner, dep.ID, dep.Rev, domain.Order{
+			After: []domain.ID{up.ID}, AtMerge: true,
+		}))(t)
+
+		workers := make(map[domain.ID]domain.Run)
+		for range 3 {
+			run := f.lease()
+			equal(t, "worker role", run.Role, domain.RunWorker)
+			workers[*run.DossierID] = run
+		}
+		equal(t, "upstream worker leased", workers[up.ID].ID != "", true)
+		equal(t, "dependent worker leased", workers[dep.ID].ID != "", true)
+
+		clock := f.svc.(*service).clock.(*manualClock)
+		clock.at = clock.at.Add(time.Second)
+		upCommit := artifact(domain.ArtifactCommit, "upstream commit")
+		unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, receipt(workers[up.ID], upCommit)))(t)
+		clock.at = clock.at.Add(time.Second)
+		depCommit := artifact(domain.ArtifactCommit, "independent commit")
+		unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, receipt(workers[dep.ID], depCommit)))(t)
+		up = unwrap(f.svc.Dossier(f.ctx, up.ID))(t)
+		dep = unwrap(f.svc.Dossier(f.ctx, dep.ID))(t)
+		equal(t, "upstream awaiting review", up.State, domain.DossierDelivered)
+		equal(t, "dependent awaiting review", dep.State, domain.DossierDelivered)
+
+		unwrap(f.svc.RecordVerdict(f.ctx, owner, VerdictRequest{
+			DossierID: up.ID, IntentRev: up.Intent.Rev, ArtifactSHA256: upCommit.SHA256,
+			Decision: domain.DecisionReject, Provenance: domain.VerdictHuman,
+			IdempotencyKey: "reject-upstream", Reason: "Revision needed",
+		}))(t)
+		equal(t, "upstream in rework", unwrap(f.svc.Dossier(f.ctx, up.ID))(t).State, domain.DossierRunning)
+		equal(t, "rework recorded in activity", slices.Contains(activityReasons(t, f, dep.ID), "upstream_changed:rework"), true)
+		equal(t, "no coordinator trigger", len(pendingTriggers(t, f, dep.ID)), 0)
+		equal(t, "no upstream alert", len(openUpstreamAlerts(t, f)), 0)
 	})
 
 	t.Run("dependent built on landed upstream commit wakes on post_merge_failure and delivery replacement", func(t *testing.T) {

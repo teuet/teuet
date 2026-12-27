@@ -1383,7 +1383,7 @@ func TestNoteTriggerCoalescesUpstreamChangesPerUpstream(t *testing.T) {
 	h.save(testDossier("dos-1", "kr-1"))
 
 	t1 := h.note("dos-1", domain.WakeUpstreamChanged, "Auth API (id-up1): new_goal", epoch)
-	t2 := h.note("dos-1", domain.WakeUpstreamChanged, "Auth API (id-up1): new_decision", epoch.Add(time.Second))
+	t2 := h.note("dos-1", domain.WakeUpstreamChanged, "Auth API (id-up1): new_date (2030-05-01)", epoch.Add(time.Second))
 	// Duplicate change is a no-op.
 	_ = h.note("dos-1", domain.WakeUpstreamChanged, "Auth API (id-up1): new_goal", epoch.Add(2*time.Second))
 	// Different upstream item gets its own pending trigger.
@@ -1410,8 +1410,8 @@ func TestNoteTriggerCoalescesUpstreamChangesPerUpstream(t *testing.T) {
 	}
 	for _, tr := range pending {
 		if tr.ID == t1.Trigger.ID {
-			if tr.Detail != "Auth API (id-up1): new_goal, new_decision" {
-				t.Fatalf("coalesced detail = %q, want %q", tr.Detail, "Auth API (id-up1): new_goal, new_decision")
+			if tr.Detail != "Auth API (id-up1): new_goal, new_date (2030-05-01)" {
+				t.Fatalf("coalesced detail = %q, want %q", tr.Detail, "Auth API (id-up1): new_goal, new_date (2030-05-01)")
 			}
 			if !tr.CreatedAt.Equal(epoch) {
 				t.Fatalf("coalesced created_at = %v, want %v", tr.CreatedAt, epoch)
