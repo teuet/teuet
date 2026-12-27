@@ -129,14 +129,15 @@ a `git worktree add` checkout, landing the commit in the shared repository.
 ### Agy CLI
 
 ```text
-agy --output-format stream-json --model <model> --mode auto --dangerously-skip-permissions --add-dir <cwd> [--add-dir <extra> ...] -p <prompt>
-agy --output-format stream-json --model <model> --mode auto --dangerously-skip-permissions --add-dir <cwd> [--add-dir <extra> ...] --conversation <session-id> -p <prompt>
+agy --output-format stream-json --model <model> --mode auto --dangerously-skip-permissions --add-dir <cwd> [--add-dir <extra> ...] -p <read-file-instruction>
+agy --output-format stream-json --model <model> --mode auto --dangerously-skip-permissions --add-dir <cwd> [--add-dir <extra> ...] --conversation <session-id> -p <read-file-instruction>
 ```
 
 The adapter captures `conversation_id` from the stream and reads the terminal
-`result` event's status. The prompt is one argv value and can be visible in the
-process list. It starts with “Your shell may start outside your working directory:
-run `cd <cwd>` before any command.” This applies to start and resume.
+`result` event's status. For start and resume, it writes the prompt to a private
+file in the run's temporary directory and removes it after the turn. The short
+instruction in argv names the file and tells the agent to set its shell's working
+directory. Agy 1.6.4 truncates long stream-json stdin messages before the agent sees them.
 
 With `isolate_user_config` the adapter puts `--gemini_dir <private-dir> --no-server`
 first. The flag is not in agy's help (checked with 1.6.4); it replaces `~/.gemini`,

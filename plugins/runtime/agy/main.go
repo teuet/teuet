@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -23,7 +24,7 @@ import (
 var (
 	requiredAgyFlags = []string{
 		"--output-format", "--model", "--mode", "--dangerously-skip-permissions",
-		"--add-dir", agyPromptFlag, "--conversation",
+		"--add-dir", "-p", "--conversation",
 	}
 	conversationID = regexp.MustCompile(`"conversation_id"\s*:\s*"([0-9a-f-]{36})"`)
 	shellSafePath  = regexp.MustCompile(`^[a-zA-Z0-9_./-]+$`)
@@ -54,12 +55,6 @@ func agyModel(model, effort string) string {
 
 func buildAgyArgs(req plugin.StartRequest, sessionID string) []string {
 	dir := runtimecli.FirstText(runtimecli.WorkDir(req), ".")
-	path := dir
-	if !shellSafePath.MatchString(path) {
-		path = "'" + strings.ReplaceAll(path, "'", "'\"'\"'") + "'"
-	}
-	prompt := "Your shell may start outside your working directory: run `cd " + path + "` before any command.\n\n" + req.Prompt
-
 	args := []string{"--output-format", "stream-json"}
 	model := strings.TrimSpace(req.Model)
 	if !req.NamedModel {
@@ -76,7 +71,7 @@ func buildAgyArgs(req plugin.StartRequest, sessionID string) []string {
 	if len(req.OutputSchema) > 0 {
 		args = append(args, "--json-schema", string(req.OutputSchema))
 	}
-	return append(args, "-p", prompt)
+	return args
 }
 
 // Probe checks the installed agy CLI's flags, then reads its own read-only "usage" command.
@@ -235,6 +230,9 @@ func (a *agyAdapter) Resume(ctx context.Context, req plugin.StartRequest, emit f
 // collected verbatim (without inserted line breaks) as a fallback in case
 // the turn ends without a final answer in the terminal result row.
 func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []string, emit func(plugin.Event) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	bin := a.cli.ResolveBinary(req.Env)
 	env := plugin.MergeEnv(nil, req.Env)
 	if runtimecli.IsolateUserConfig(req.Env) {
@@ -248,6 +246,28 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 		args = append([]string{"--gemini_dir", dir, "--no-server"}, args...)
 	}
 
+	// agy 1.6.4 truncates long stdin messages before they reach the session.
+	promptDir, err := filepath.Abs(cmp.Or(req.Env["TMPDIR"], os.TempDir()))
+	if err != nil {
+		return agyEmitExit(emit, 1, agyEnvironmentError(err.Error()))
+	}
+	f, err := os.CreateTemp(promptDir, "teuet-agy-prompt-*.txt")
+	if err != nil {
+		return agyEmitExit(emit, 1, agyEnvironmentError(err.Error()))
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := f.WriteString(req.Prompt)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return agyEmitExit(emit, 1, agyEnvironmentError(err.Error()))
+	}
+	dir := runtimecli.FirstText(runtimecli.WorkDir(req), ".")
+	if !shellSafePath.MatchString(dir) {
+		dir = "'" + strings.ReplaceAll(dir, "'", "'\"'\"'") + "'"
+	}
+	prompt := "Your shell may start outside your working directory: run `cd " + dir + "` before any command.\n\n" +
+		"Read and follow the full prompt in " + strconv.Quote(filepath.ToSlash(f.Name())) + ". Read it in sections if needed."
+	args = append(args, "-p", prompt)
+
 	var terminal, sessionEmitted bool
 	var failures, codes, streamOut, fragments strings.Builder
 	var finalOut, cliText string
@@ -259,8 +279,7 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 	var emitErr error
 	emitUsage := func() error { return totals.Emit(usage, emit) }
 
-	args, stdin := agyPrompt(args)
-	stderr, exitCode, err := plugin.StreamDetachedCommand(ctx, runtimecli.WorkDir(req), env, stdin, func(raw []byte) error {
+	stderr, exitCode, err := plugin.StreamDetachedCommand(ctx, runtimecli.WorkDir(req), env, nil, func(raw []byte) error {
 		if tokens, fileWrite := agyStepAccount(raw); tokens != nil {
 			stepTokens += *tokens
 			usage.Context = tokens
