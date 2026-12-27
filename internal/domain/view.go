@@ -273,6 +273,9 @@ type DossierView struct {
 	Repositories []RepositoryPublication `json:"repositories,omitempty"`
 	// SeenByL3 reports that a supervisor's approval replaced the review of the current delivery (SPEC §4.4).
 	SeenByL3 bool `json:"seen_by_l3,omitempty"`
+	// ReviewRetainedFrom is the earlier approved delivery whose approval counts for the current
+	// delivery because the patch is unchanged apart from positions (SPEC §4.4).
+	ReviewRetainedFrom Hash `json:"review_retained_from,omitempty"`
 	// Outcome is set once the item is confirmed.
 	Outcome *Outcome `json:"outcome,omitempty"`
 	// MergeName is what clients call the merge stage when it is not a merge; see PipelineStep.Name.

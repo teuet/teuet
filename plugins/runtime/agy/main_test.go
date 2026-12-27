@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,9 +53,8 @@ func TestAgyStartAndResume(t *testing.T) {
 	req := plugin.StartRequest{
 		Model: "agy-model", Prompt: "keep 'quotes', $vars, and `backticks`\nsecond line",
 		Sandbox: plugin.Sandbox{Worktree: worktree, ExtraWritable: []string{gitDir, " "}},
-		Env:     map[string]string{"FAKE_AGY_ARGV": argvPath, "FAKE_AGY_ENV": envPath, "GIT_TERMINAL_PROMPT": "1"},
+		Env:     map[string]string{"TMPDIR": dir, "FAKE_AGY_ARGV": argvPath, "FAKE_AGY_ENV": envPath, "GIT_TERMINAL_PROMPT": "1"},
 	}
-	prompt := "Your shell may start outside your working directory: run `cd '" + worktree + "'` before any command.\n\n" + req.Prompt
 
 	for _, resume := range []bool{false, true} {
 		op := adapter.Start
@@ -65,9 +65,17 @@ func TestAgyStartAndResume(t *testing.T) {
 			op = adapter.Resume
 			wantArgv = append(wantArgv, "--conversation", strings.TrimSpace(req.SessionID))
 		}
-		wantArgv, _ = agyPrompt(append(wantArgv, "-p", prompt))
 		var events []plugin.Event
 		if err := op(context.Background(), req, func(event plugin.Event) error {
+			if event.Progress == "init" {
+				files, err := filepath.Glob(filepath.Join(dir, "teuet-agy-prompt-*.txt"))
+				if err != nil || len(files) != 1 {
+					t.Fatalf("prompt files = %v, %v", files, err)
+				}
+				prompt := "Your shell may start outside your working directory: run `cd '" + worktree + "'` before any command.\n\n" +
+					"Read and follow the full prompt in " + strconv.Quote(filepath.ToSlash(files[0])) + ". Read it in sections if needed."
+				wantArgv = append(wantArgv, "-p", prompt)
+			}
 			events = append(events, event)
 			return nil
 		}); err != nil {

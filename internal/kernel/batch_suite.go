@@ -102,6 +102,11 @@ func effectBranch(repos []domain.Repository, targets []domain.RepoTarget, se dom
 // sweepBatchSuite enqueues a verifier run without an item for each branch whose merges since its
 // last run make one due (SPEC §4.11). Both are read from the ledger, so a restart changes nothing.
 func (c command) sweepBatchSuite() error {
+	return c.scheduleBatchSuites(domain.RepoBranch{})
+}
+
+// A batch receipt checks its branch again in the same transaction that ends the run.
+func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 	// Without verifier scripts there is nothing to run.
 	_, policy, err := genome.ReadPolicyPack(c.ctx, c.tx, "")
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -118,16 +123,20 @@ func (c command) sweepBatchSuite() error {
 	if err != nil {
 		return err
 	}
-	open, last := map[domain.RepoBranch]bool{}, map[domain.RepoBranch]time.Time{}
+	open := map[domain.RepoBranch]bool{}
+	counted, ended := map[domain.RepoBranch]time.Time{}, map[domain.RepoBranch]time.Time{}
 	for _, run := range runs {
 		branch := run.BatchSuite()
-		switch {
-		case run.EndedAt == nil:
+		if branch.RepoID == "" {
+			continue
+		}
+		if run.EndedAt == nil {
 			open[branch] = true
-		case *run.Outcome == domain.RunLeaseLost || *run.Outcome == domain.RunCancelled:
-			// It tested nothing, so its merges are still due.
-		case run.QueuedAt.After(last[branch]):
-			last[branch] = run.QueuedAt
+			continue
+		}
+		ended[branch] = later(ended[branch], *run.EndedAt)
+		if *run.Outcome != domain.RunLeaseLost && *run.Outcome != domain.RunCancelled {
+			counted[branch] = later(counted[branch], run.QueuedAt)
 		}
 	}
 	pools, err := c.currentPools()
@@ -138,13 +147,17 @@ func (c command) sweepBatchSuite() error {
 		return cmp.Or(cmp.Compare(a.RepoID, b.RepoID), cmp.Compare(a.Branch, b.Branch))
 	})
 	for _, branch := range branches {
+		if open[branch] || only.RepoID != "" && branch != only {
+			continue
+		}
 		var since []time.Time
 		for _, se := range merges[branch] {
-			if se.UpdatedAt.After(last[branch]) {
+			if se.UpdatedAt.After(counted[branch]) {
 				since = append(since, se.UpdatedAt)
 			}
 		}
-		if open[branch] || !BatchSuiteDue(since, c.at, DefaultBatchSuitePolicy) {
+		catchUp := len(since) > 0 && !since[0].After(ended[branch])
+		if !catchUp && !BatchSuiteDue(since, c.at, DefaultBatchSuitePolicy) {
 			continue
 		}
 		if _, err := c.s.cfg.Dispatch.Enqueue(c.ctx, c.tx, dispatch.EnqueueRequest{
@@ -175,6 +188,7 @@ const (
 	batchHeadField     = "batch_head"
 	batchFailuresField = "batch_failures"
 	maxNamedMerges     = 20
+	batchReopenedCode  = "batch_reopened"
 )
 
 // batchFailureRecord ties a node's evidence to a committed merge in the ledger.
@@ -186,13 +200,38 @@ type batchFailureRecord struct {
 
 func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *receiptEvidence) (string, error) {
 	failed := failedChecks(req.Probes)
-	if len(failed) == 0 && req.Outcome != domain.RunFailed {
+	var wavering []string
+	for _, probe := range req.Probes {
+		if probe.Result != domain.VerificationPass || probe.BatchFailure == nil {
+			continue
+		}
+		name := string(probe.CheckID)
+		if body := c.batchCheckBody(evidence.artifacts[probe.EvidenceSHA256]); len(body) > 0 {
+			out, _, _ := readEvidence(body)
+			tests, _ := failedTests(out.Stdout + "\n" + out.Stderr)
+			if names := testFailures(tests); names != "" {
+				name += " (" + names + ")"
+			}
+		}
+		wavering = append(wavering, name)
+		evidence.batchFailures = append(evidence.batchFailures, batchFailureRecord{CheckID: probe.CheckID, BatchFailure: *probe.BatchFailure})
+	}
+	var waves string
+	if len(wavering) > 0 {
+		slices.Sort(wavering)
+		waves = "wavering checks passed on retry: " + strings.Join(wavering, ", ")
+	}
+	if len(failed) == 0 && req.Outcome != domain.RunFailed && waves == "" {
 		return "", nil
 	}
 	branch := run.BatchSuite()
 	repo, err := c.tx.Repository(c.ctx, branch.RepoID)
 	if err != nil {
 		return "", err
+	}
+	if len(failed) == 0 && req.Outcome != domain.RunFailed {
+		return fmt.Sprintf("batch suite is green on %s (%s) %s at %s: %s",
+			path.Base(repo.Root), repo.ID, branch.Branch, batchHead(req.Probes), waves), nil
 	}
 	greenAt, green, err := c.lastGreenBatch(branch)
 	if err != nil {
@@ -203,12 +242,12 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 		return "", err
 	}
 	merges := all[branch]
-	byCommit := map[string]domain.ID{}
+	byCommit := map[string]domain.SideEffect{}
 	for _, se := range merges {
-		if id, seen := byCommit[se.ResultRef]; seen && id != se.DossierID {
-			byCommit[se.ResultRef] = "" // several items claim the same commit
+		if prior, seen := byCommit[se.ResultRef]; seen && prior.DossierID != se.DossierID {
+			byCommit[se.ResultRef] = domain.SideEffect{} // several items claim the same commit
 		} else {
-			byCommit[se.ResultRef] = se.DossierID
+			byCommit[se.ResultRef] = se
 		}
 	}
 	headCommit := batchHead(req.Probes)
@@ -238,6 +277,7 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 
 	var details []string
 	byItem := map[domain.ID][]string{}
+	repairs := map[domain.ID][]string{}
 	for _, probe := range req.Probes {
 		if probe.Result == domain.VerificationPass {
 			continue
@@ -249,8 +289,8 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 		if trace := probe.BatchFailure; trace != nil {
 			record.BatchFailure = *trace
 			if trace.Culprit != "" {
-				if id := byCommit[trace.Culprit]; id != "" && verifiedBatchCulprit(probe, green) {
-					record.DossierID = id
+				if byCommit[trace.Culprit].DossierID != "" && verifiedBatchCulprit(probe, green) {
+					record.DossierID = byCommit[trace.Culprit].DossierID
 				} else {
 					record.Culprit = ""
 					record.Reason = "the search did not verify a recorded merge"
@@ -268,13 +308,38 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 		}
 		line := fmt.Sprintf("%s failed at %s (%s)", probe.CheckID, cmp.Or(d.Handle.Handle, string(d.ID)), record.Culprit)
 		details = append(details, line)
-		byItem[record.DossierID] = append(byItem[record.DossierID], line)
+		byItem[d.ID] = append(byItem[d.ID], line)
+		if d.State == domain.DossierConfirmed && d.Intent.Rev == byCommit[record.Culprit].IntentRev {
+			hash := probe.EvidenceSHA256
+			for _, trial := range record.Trials {
+				if trial.Commit == record.Culprit && trial.Result == domain.VerificationFail {
+					hash = trial.Evidence
+					break
+				}
+			}
+			repairs[d.ID] = append(repairs[d.ID], line, "artifact:"+string(hash))
+			if body := c.batchCheckBody(evidence.artifacts[hash]); len(body) > 0 {
+				repairs[d.ID] = append(repairs[d.ID], failedOutput(body))
+			}
+		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(byItem)) {
 		ev := c.event(domain.EventBatchCulprit, domain.EntityRun, run.ID, &id)
 		ev.Detail.ReasonCode = strings.Join(byItem[id], "; ")
 		if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
 			return "", err
+		}
+		if refs := repairs[id]; len(refs) > 0 {
+			d, err := c.tx.Dossier(c.ctx, id)
+			if err != nil {
+				return "", err
+			}
+			system := c
+			system.actor = l0
+			if _, err := system.reopenWithCode(d, "Batch suite found a regression. Repair it on the current "+branch.Branch+".",
+				append([]string{"run:" + string(run.ID)}, refs...), nil, batchReopenedCode); err != nil {
+				return "", err
+			}
 		}
 	}
 
@@ -291,7 +356,22 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 	if len(details) > 0 {
 		notice += ". " + strings.Join(details, "; ")
 	}
+	if waves != "" {
+		notice += ". " + waves
+	}
 	return notice, nil
+}
+
+// The receipt keeps the artifact reference even when its output is unavailable.
+func (c command) batchCheckBody(artifact domain.Artifact) []byte {
+	if c.s.cfg.CAS == nil || artifact.SHA256 == "" {
+		return nil
+	}
+	body, err := storedBody(c.ctx, c.s.cfg.CAS, artifact)
+	if err != nil {
+		return nil
+	}
+	return body
 }
 
 func batchHead(probes []ProbeEvidence) string {
@@ -336,9 +416,13 @@ func validateBatchEvidence(run domain.Run, probes []ProbeEvidence, artifacts map
 		if trace == nil {
 			continue
 		}
-		if run.Kind != domain.KindBatchSuite || !domain.ValidOID(probe.TestedCommit) ||
-			probe.Result == domain.VerificationPass {
+		if run.Kind != domain.KindBatchSuite || !domain.ValidOID(probe.TestedCommit) {
 			return invalid("invalid batch check evidence")
+		}
+		if probe.Result == domain.VerificationPass &&
+			(trace.Reason != BatchFlaky || len(trace.Trials) != 1 || trace.Trials[0].Commit != probe.TestedCommit ||
+				trace.Trials[0].Result != domain.VerificationPass) {
+			return invalid("a passing batch check must record its passing head retry")
 		}
 		switch trace.Reason {
 		case "":

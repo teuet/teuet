@@ -354,6 +354,13 @@ func (l *ledgerTx) ConsumeWakeTriggers(ctx context.Context, ids []domain.ID, run
 	return l.writeAudit(ctx, event)
 }
 
+func (l *ledgerTx) ResolvePendingWakeTriggers(ctx context.Context, dossierID domain.ID, event domain.AuditRow) error {
+	if _, err := l.tx.ExecContext(ctx, `DELETE FROM wake_triggers WHERE dossier_id = ? AND consumed_by_run_id IS NULL`, dossierID); err != nil {
+		return err
+	}
+	return l.writeAudit(ctx, event)
+}
+
 func (l *ledgerTx) UpsertShardLock(ctx context.Context, expectedEpoch int64, lock domain.ShardLock, event domain.AuditRow) error {
 	var current int64
 	err := l.tx.QueryRowContext(ctx, `SELECT epoch FROM shard_locks WHERE shard_key = ?`, lock.ShardKey).Scan(&current)

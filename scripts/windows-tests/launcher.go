@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"time"
 
@@ -17,6 +18,12 @@ import (
 
 func main() {
 	wire := json.NewEncoder(os.Stdout)
+	goRoot := os.Getenv("TEUET_WINDOWS_TEST_GOROOT")
+	if len(os.Args) == 1 {
+		_, err := exec.LookPath("go.exe")
+		_ = wire.Encode(goRoot != "" || err == nil)
+		return
+	}
 	_ = wire.Encode(true)
 
 	self, err := os.Executable()
@@ -33,18 +40,19 @@ func main() {
 	defer os.RemoveAll(temp)
 
 	// Allow the test binary to print its own timeout diagnostics first.
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+	const limit = 100 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		cancel()
 	}()
 	env := append(os.Environ(), "TMPDIR="+temp, "TEMP="+temp, "TMP="+temp,
-		"GOCACHE="+filepath.Join(root, "gocache"), "GOPATH="+filepath.Join(root, "gopath"),
+		"GOCACHE="+filepath.Join(filepath.Dir(root), "windows-tests-gocache"), "GOPATH="+filepath.Join(root, "gopath"),
 		"GOMODCACHE="+filepath.Join(root, "gopath", "pkg", "mod"), "GOENV=off", "GOTOOLCHAIN=local",
 		"TEST_TELEMETRY_DIR="+filepath.Join(temp, "telemetry"),
 		"TEUET_CI_WINDOWS_TASK=", "TEUET_LIVE_CLI_TESTS=", "TEUET_TEST_ADAPTER=")
-	if goRoot := os.Getenv("TEUET_WINDOWS_TEST_GOROOT"); goRoot != "" {
+	if goRoot != "" {
 		env = append(env, "GOROOT="+goRoot, "PATH="+filepath.Join(goRoot, "bin")+";"+os.Getenv("PATH"))
 	}
 	program := filepath.Join(root, "bin", os.Args[1])
@@ -53,8 +61,13 @@ func main() {
 	if err != nil {
 		message = err.Error()
 	}
+	var timeout time.Duration
+	if ctx.Err() == context.DeadlineExceeded {
+		timeout = limit
+	}
 	_ = wire.Encode(struct {
 		Stdout, Stderr, Error string
 		ExitCode              int
-	}{result.Stdout, result.Stderr, message, result.ExitCode})
+		Timeout               time.Duration
+	}{result.Stdout, result.Stderr, message, result.ExitCode, timeout})
 }

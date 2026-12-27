@@ -7,54 +7,120 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWindowsScopedResult(t *testing.T) {
 	const pkg = "example.invalid/worker"
-	const fail = "\x16=== RUN   TestExact\n\x16--- FAIL: TestExact (0.00s)\n\x16FAIL\n"
-	const pass = "\x16=== RUN   TestExact\n\x16--- PASS: TestExact (0.00s)\n\x16PASS\n"
+	const parent = "\x16=== RUN   TestExact\n\x16=== RUN   TestExact/sub+case\n"
+	const fail = parent + "\x16--- FAIL: TestExact (0.00s)\n\x16    --- FAIL: TestExact/sub+case (0.00s)\n"
+	const completeFail = fail + "\x16FAIL\n"
+	const pass = parent + "\x16--- PASS: TestExact (0.00s)\n\x16    --- PASS: TestExact/sub+case (0.00s)\n\x16PASS\n"
+	const timeout = "\x16=== RUN   TestSlow\npanic: test timed out after 1m35s\n"
+	const wavering = "TestExact/sub+case: wavering"
+	const repeated = "--- FAIL: TestExact/sub+case"
+	type result struct {
+		Stdout   string
+		ExitCode int
+		Timeout  time.Duration
+	}
 	for _, tc := range []struct {
-		name, stdout string
-		exit         int
-		exception    bool
-		wantFailure  bool
+		name        string
+		first       result
+		retry       *result
+		exception   bool
+		wantFailure bool
+		want        []string
 	}{
-		{"unavailable", "", -1, false, false},
-		{"pass with stderr", pass, 0, false, false},
-		{"unlisted failure", fail, 1, false, true},
-		{"listed exception", fail, 1, true, false},
-		{"passing exception", pass, 0, true, true},
+		{name: "unavailable", first: result{ExitCode: -1}, want: []string{"could not start"}},
+		{name: "pass with stderr", first: result{Stdout: pass}},
+		{name: "wavering", first: result{Stdout: completeFail, ExitCode: 1}, retry: &result{Stdout: pass}, want: []string{wavering}},
+		{name: "repeated", first: result{Stdout: completeFail, ExitCode: 1}, retry: &result{Stdout: completeFail, ExitCode: 1}, wantFailure: true, want: []string{repeated}},
+		{name: "timeout", first: result{Stdout: timeout, ExitCode: 2}, want: []string{"not finished", "running TestSlow"}},
+		{name: "failure before timeout", first: result{Stdout: fail + timeout, ExitCode: 2}, retry: &result{Stdout: completeFail, ExitCode: 1}, wantFailure: true, want: []string{"not finished", repeated}},
+		{name: "launcher timeout", first: result{Stdout: "\x16=== RUN   TestSlow\n", ExitCode: -1, Timeout: 100 * time.Second}, want: []string{"not finished"}},
+		{name: "listed exception", first: result{Stdout: completeFail, ExitCode: 1}, exception: true, want: []string{"listed exception"}},
+		{name: "passing exception", first: result{Stdout: pass}, exception: true, wantFailure: true, want: []string{"passed. Remove"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			launcher := filepath.Join(dir, "launcher")
-			wire, err := json.Marshal(map[string]any{
-				"Stdout": tc.stdout, "Stderr": "diagnostic on stderr\n", "ExitCode": tc.exit,
-			})
-			if err != nil {
-				t.Fatal(err)
+			writeResult := func(r result) string {
+				t.Helper()
+				wire, err := json.Marshal(struct {
+					result
+					Stderr string
+				}{r, "diagnostic on stderr\n"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return "cat <<'RESULT'\ntrue\n" + string(wire) + "\nRESULT\n"
 			}
-			script := "#!/bin/sh\ncat <<'RESULT'\ntrue\n" + string(wire) + "\nRESULT\n"
+			// A second package marks its completion before the isolated retry.
+			// A successful retry also proves the same binary and exact selector were used.
+			script := `#!/bin/sh
+case "$1" in
+other.test.exe) touch other-done
+` + writeResult(result{Stdout: pass}) + `;;
+worker.test.exe)
+case "$5" in
+'') touch first-done
+` + writeResult(tc.first) + `;;
+*) touch retried
+`
+			if tc.retry != nil {
+				script += `[ "$5" = '-test.run=^TestExact$/^sub\+case$' ] && [ -f first-done ] && [ -f other-done ] || exit 1
+` + writeResult(*tc.retry)
+			}
+			script += ";;\nesac\n;;\nesac\n"
 			if err := os.WriteFile(launcher, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			var out strings.Builder
-			var r report
 			exceptions := map[string]int{}
 			if tc.exception {
-				exceptions[pkg+" TestExact"] = 1
+				exceptions[pkg+" TestExact/sub+case"] = 1
 			}
-			runDeliveryPackage(t.Context(), &out, &r, &workerPackage{ImportPath: pkg}, dir, launcher, exceptions)
-			if (len(r.failures) > 0) != tc.wantFailure {
-				t.Errorf("failures = %v, want failure %v", r.failures, tc.wantFailure)
+			packages := []*workerPackage{{ImportPath: pkg}, {ImportPath: "example.invalid/other"}}
+			var out strings.Builder
+			err := runDeliveryPackages(t.Context(), &out, packages, dir, launcher, exceptions)
+			if (err != nil) != tc.wantFailure {
+				t.Errorf("error = %v, want failure %v; output:\n%s", err, tc.wantFailure, &out)
 			}
-			if got := strings.Contains(out.String(), "\n--- FAIL: TestExact\n"); got != (tc.stdout == fail && !tc.exception) {
-				t.Errorf("unexpected ledger failure lines in %q", out.String())
+			for _, want := range tc.want {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("missing %q in %q", want, &out)
+				}
 			}
-			if tc.exit == -1 && (len(r.notes) != 1 || !strings.Contains(r.notes[0], "could not start")) {
-				t.Errorf("missing startup note: %v", r.notes)
+			if strings.Contains(out.String(), "\n--- FAIL: ") != slices.Contains(tc.want, repeated) {
+				t.Errorf("unexpected ledger failure lines in %q", &out)
+			}
+			_, err = os.Stat(filepath.Join(dir, "retried"))
+			if (err == nil) != (tc.retry != nil) {
+				t.Errorf("retry marker: %v, want retry %v", err, tc.retry != nil)
 			}
 		})
+	}
+}
+
+func TestWindowsCacheTrim(t *testing.T) {
+	stage := t.TempDir()
+	cache := filepath.Join(stage, "cache")
+	for _, size := range []int{2, 3} {
+		lock, err := lockWindowsCache(t.Context(), cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := filepath.Join(cache, "entry")
+		if err := os.WriteFile(entry, make([]byte, size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := trimWindowsCache(cache, 2); err != nil {
+			t.Fatal(err)
+		}
+		lock.Close()
+		if _, err := os.Stat(entry); (size == 2 && err != nil) || (size == 3 && !os.IsNotExist(err)) {
+			t.Errorf("cache entry after size %d: %v", size, err)
+		}
 	}
 }
 

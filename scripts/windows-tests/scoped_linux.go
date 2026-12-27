@@ -7,18 +7,21 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -30,6 +33,7 @@ import (
 var launcherSource []byte
 
 const testLimit = 95 * time.Second
+const windowsCacheLimit = 2_000_000_000
 
 type workerPackage struct {
 	ImportPath, Dir, ForTest        string
@@ -141,6 +145,20 @@ func testDelivery(ctx context.Context, base, stage string) (err error) {
 	if err := buildLauncher.Run(); err != nil {
 		return fmt.Errorf("build Windows test launcher: %w", err)
 	}
+	probe := windowsLauncher(ctx, launcher)
+	probe.Dir = repo
+	raw, err := probe.Output()
+	var hasGo bool
+	if err == nil {
+		err = json.Unmarshal(raw, &hasGo)
+	}
+	if err != nil {
+		fmt.Printf("Windows unavailable: %v\n", err)
+		return ctx.Err()
+	}
+	if !hasGo {
+		fmt.Println("Windows Go is missing from PATH and TEUET_WINDOWS_TEST_GOROOT is unset.")
+	}
 
 	build := []string{"test", "-c", "-vet=off", "-o", bin + string(os.PathSeparator)}
 	for _, pkg := range packages {
@@ -153,11 +171,86 @@ func testDelivery(ctx context.Context, base, stage string) (err error) {
 		return err
 	}
 
+	cache, err := lockWindowsCache(ctx, filepath.Join(stage, "windows-tests-gocache"))
+	if err != nil {
+		return err
+	}
+	defer cache.Close()
+	if err := trimWindowsCache(cache.Name(), windowsCacheLimit); err != nil {
+		return err
+	}
+	defer func() {
+		err = errors.Join(err, trimWindowsCache(cache.Name(), windowsCacheLimit))
+	}()
+	return runDeliveryPackages(ctx, os.Stdout, packages, repo, launcher, exceptions)
+}
+
+func lockWindowsCache(ctx context.Context, path string) (*os.File, error) {
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		return nil, err
+	}
+	dir, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	// Hold the directory lock while tests use the cache so trimming cannot
+	// delete files from a concurrent run.
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return dir, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			dir.Close()
+			return nil, fmt.Errorf("lock Windows Go cache: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			dir.Close()
+			return nil, ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+func trimWindowsCache(cache string, limit int64) error {
+	var size int64
+	err := filepath.WalkDir(cache, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		size += info.Size()
+		if size > limit {
+			return fs.SkipAll
+		}
+		return nil
+	})
+	if err != nil || size <= limit {
+		return err
+	}
+	entries, err := os.ReadDir(cache)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(cache, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func runDeliveryPackages(ctx context.Context, out io.Writer, packages []*workerPackage, repo, launcher string, exceptions map[string]int) error {
 	var wait sync.WaitGroup
 	slots := make(chan struct{}, 4)
-	var output sync.Mutex
-	failed := false
-	for _, pkg := range packages {
+	runs := make([]deliveryRun, len(packages))
+	for i, pkg := range packages {
 		wait.Go(func() {
 			select {
 			case slots <- struct{}{}:
@@ -166,19 +259,38 @@ func testDelivery(ctx context.Context, base, stage string) (err error) {
 			}
 			defer func() { <-slots }()
 
-			var out bytes.Buffer
-			var r report
-			runDeliveryPackage(ctx, &out, &r, pkg, repo, launcher, exceptions)
-			output.Lock()
-			defer output.Unlock()
-			fmt.Print(out.String())
-			for _, line := range slices.Concat(r.failures, r.notes) {
-				fmt.Println(line)
-			}
-			failed = failed || len(r.failures) != 0
+			runs[i] = runDeliveryPackage(ctx, pkg, pkg.pattern, repo, launcher, exceptions)
 		})
 	}
 	wait.Wait()
+	failed := false
+	for i, pkg := range packages {
+		first := runs[i]
+		fmt.Fprintf(out, "%s: %d tests and subtests ran, %d passed, %d skipped\n", pkg.ImportPath, first.ran, first.passed, first.skipped)
+		failed = first.write(out) || failed
+		for _, name := range first.failedTests {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			parts := strings.Split(name, "/")
+			for i, part := range parts {
+				parts[i] = "^" + regexp.QuoteMeta(part) + "$"
+			}
+			retry := runDeliveryPackage(ctx, pkg, strings.Join(parts, "/"), repo, launcher, exceptions)
+			repeated := slices.Contains(retry.failedTests, name)
+			retryFailed := retry.write(out)
+			failed = failed || retryFailed
+			if repeated {
+				fmt.Fprintf(out, "--- FAIL: %s\n%s %s failed again\n", name, pkg.ImportPath, name)
+				if !retryFailed {
+					retry.writeDiagnostics(out)
+				}
+				failed = true
+			} else {
+				fmt.Fprintf(out, "%s %s: wavering (failure did not repeat)\n", pkg.ImportPath, name)
+			}
+		}
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -357,18 +469,53 @@ func changedTestPattern(pkg *workerPackage) (string, error) {
 	return runPattern(names), nil
 }
 
-func runDeliveryPackage(ctx context.Context, out io.Writer, r *report, pkg *workerPackage, repo, launcher string, exceptions map[string]int) {
+type deliveryRun struct {
+	report
+	failedTests []string
+	output      []byte
+}
+
+func (r deliveryRun) write(out io.Writer) bool {
+	for _, line := range slices.Concat(r.failures, r.notes) {
+		fmt.Fprintln(out, line)
+	}
+	if len(r.failures) == 0 {
+		return false
+	}
+	r.writeDiagnostics(out)
+	return true
+}
+
+func (r deliveryRun) writeDiagnostics(out io.Writer) {
+	dec := json.NewDecoder(bytes.NewReader(r.output))
+	for dec.More() {
+		var event struct{ Action, OutputType, Output string }
+		if dec.Decode(&event) != nil {
+			break
+		}
+		if event.Action == "output" && event.OutputType != "frame" {
+			fmt.Fprint(out, event.Output)
+		}
+	}
+}
+
+func windowsLauncher(ctx context.Context, launcher string, argv ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, launcher, argv...)
+	cmd.Env = append(os.Environ(), "WSLENV="+strings.TrimLeft(os.Getenv("WSLENV")+":GOMAXPROCS:GOFLAGS:TEUET_WINDOWS_TEST_GOROOT", ":"))
+	return cmd
+}
+
+func runDeliveryPackage(ctx context.Context, pkg *workerPackage, pattern, repo, launcher string, exceptions map[string]int) (r deliveryRun) {
 	// Closing the control pipe asks the Windows launcher to close its job,
 	// even though signaling the Linux interop process cannot kill that job.
-	ctx, cancel := context.WithTimeout(ctx, testLimit+15*time.Second)
+	launchCtx, cancel := context.WithTimeout(ctx, testLimit+15*time.Second)
 	defer cancel()
 	argv := []string{path.Base(pkg.ImportPath) + ".test.exe", "-test.v=test2json", "-test.count=1", "-test.timeout=" + testLimit.String()}
-	if pkg.pattern != "" {
-		argv = append(argv, "-test.run="+pkg.pattern)
+	if pattern != "" {
+		argv = append(argv, "-test.run="+pattern)
 	}
-	cmd := exec.CommandContext(ctx, launcher, argv...)
+	cmd := windowsLauncher(launchCtx, launcher, argv...)
 	cmd.Dir = filepath.Join(repo, pkg.Dir)
-	cmd.Env = append(os.Environ(), "WSLENV="+strings.TrimLeft(os.Getenv("WSLENV")+":GOMAXPROCS:GOFLAGS:TEUET_WINDOWS_TEST_GOROOT", ":"))
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		r.fail("%s: open launcher control pipe: %v", pkg.ImportPath, err)
@@ -385,19 +532,27 @@ func runDeliveryPackage(ctx context.Context, out io.Writer, r *report, pkg *work
 
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	var ready bool
-	if err := dec.Decode(&ready); err != nil || !ready {
-		r.notes = append(r.notes, fmt.Sprintf("%s: Windows unavailable: %v %s", pkg.ImportPath, launchErr, strings.TrimSpace(stderr.String())))
-		return
-	}
 	var result struct {
 		Stdout, Stderr, Error string
 		ExitCode              int
+		Timeout               time.Duration
 	}
-	if err := dec.Decode(&result); err != nil {
+	var limit time.Duration
+	if errors.Is(launchCtx.Err(), context.DeadlineExceeded) {
+		limit = testLimit + 15*time.Second
+	}
+	if err := dec.Decode(&ready); (err != nil || !ready) && limit == 0 {
+		r.notes = append(r.notes, fmt.Sprintf("%s: Windows unavailable: %v %s", pkg.ImportPath, launchErr, strings.TrimSpace(stderr.String())))
+		return
+	}
+	if err := dec.Decode(&result); err != nil && limit == 0 {
 		r.fail("%s: Windows launcher ended early: %v %s", pkg.ImportPath, launchErr, strings.TrimSpace(stderr.String()))
 		return
 	}
-	if result.ExitCode == -1 || uint32(result.ExitCode) == 0xc0000142 {
+	if result.Timeout > 0 {
+		limit = result.Timeout
+	}
+	if limit == 0 && (result.ExitCode == -1 || uint32(result.ExitCode) == 0xc0000142) {
 		r.notes = append(r.notes, fmt.Sprintf("%s: Windows could not start the test program: %s", pkg.ImportPath, result.Error))
 		return
 	}
@@ -405,27 +560,11 @@ func runDeliveryPackage(ctx context.Context, out io.Writer, r *report, pkg *work
 	// The launcher captures the streams separately. Put stderr before the
 	// test frames so unrelated diagnostics cannot follow a completed run.
 	events.Stdin = io.MultiReader(strings.NewReader(result.Stderr), strings.NewReader("\n"+result.Stdout))
-	output, err := events.Output()
+	r.output, err = events.Output()
 	if err != nil {
 		r.fail("%s: convert Windows test output: %v", pkg.ImportPath, err)
 		return
 	}
-	failed := r.checkPackage(pkg.ImportPath, bytes.NewReader(output), result.ExitCode, exceptions)
-	fmt.Fprintf(out, "%s: %d tests and subtests ran, %d passed, %d skipped\n", pkg.ImportPath, r.ran, r.passed, r.skipped)
-	for _, name := range failed {
-		fmt.Fprintf(out, "--- FAIL: %s\n", name)
-	}
-	if len(r.failures) > 0 {
-		// Print diagnostic output without repeating verbose test runner frames.
-		dec := json.NewDecoder(bytes.NewReader(output))
-		for dec.More() {
-			var event struct{ Action, OutputType, Output string }
-			if dec.Decode(&event) != nil {
-				break
-			}
-			if event.Action == "output" && event.OutputType != "frame" {
-				fmt.Fprint(out, event.Output)
-			}
-		}
-	}
+	r.failedTests = r.readPackage(pkg.ImportPath, bytes.NewReader(r.output), result.ExitCode, exceptions, true, limit)
+	return
 }

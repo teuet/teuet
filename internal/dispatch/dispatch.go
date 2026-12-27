@@ -159,6 +159,9 @@ type PullResult struct {
 	// ReviewedSHA256s maps each repository to its commit in the delivery that the review before
 	// this one judged and that was sent back; a bundle has the key "". The node shows what changed since.
 	ReviewedSHA256s map[domain.ID]domain.Hash
+	// ConflictReview reports that this review judges only what resolving a Git conflict changed
+	// since the approved delivery in ReviewedSHA256s (SPEC §4.4).
+	ConflictReview bool
 	// MayRepair lets the reviewer repair a small problem itself (see MayRepair).
 	MayRepair bool
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories

@@ -200,11 +200,14 @@ func readExceptions(data string) (map[string]int, error) {
 	return exceptions, nil
 }
 
-func (r *report) checkPackage(pkg string, input io.Reader, exitCode int, exceptions map[string]int) []string {
+func (r *report) checkPackage(pkg string, input io.Reader, exitCode int, exceptions map[string]int) {
+	r.readPackage(pkg, input, exitCode, exceptions, false, 0)
+}
+
+func (r *report) readPackage(pkg string, input io.Reader, exitCode int, exceptions map[string]int, scoped bool, limit time.Duration) []string {
 	tests := make(map[string]string)
 	diagnostic := make(map[string]bool)
 	var outcome, completed string
-	var limit time.Duration
 	var buildFailed bool
 	dec := json.NewDecoder(input)
 	for {
@@ -227,7 +230,9 @@ func (r *report) checkPackage(pkg string, input io.Reader, exitCode int, excepti
 		}
 		if event.Action == "output" {
 			if duration, ok := strings.CutPrefix(event.Output, "panic: test timed out after "); ok {
-				limit, _ = time.ParseDuration(strings.TrimSpace(duration))
+				if parsed, err := time.ParseDuration(strings.TrimSpace(duration)); err == nil {
+					limit = parsed
+				}
 			}
 		}
 		if event.Test == "" {
@@ -286,7 +291,9 @@ func (r *report) checkPackage(pkg string, input io.Reader, exitCode int, excepti
 		case "fail":
 			if !ancestors[name] || diagnostic[name] {
 				if line == 0 {
-					r.fail("%s failed", key)
+					if !scoped {
+						r.fail("%s failed", key)
+					}
 					failedNames = append(failedNames, name)
 				} else {
 					r.notes = append(r.notes, key+" failed (listed exception)")
@@ -303,12 +310,16 @@ func (r *report) checkPackage(pkg string, input io.Reader, exitCode int, excepti
 	switch {
 	case buildFailed:
 		r.fail("%s: build failed", pkg)
-	case limit > 0 && exitCode != 0:
+	case limit > 0 && (scoped || exitCode != 0):
 		detail := "time limit: " + limit.String()
 		if len(running) != 0 {
 			detail += ", running " + strings.Join(running, ", ")
 		}
-		r.fail("%s ended early (%s). Subsequent tests may not have run.", pkg, detail)
+		if scoped {
+			r.notes = append(r.notes, fmt.Sprintf("%s: not finished (%s)", pkg, detail))
+		} else {
+			r.fail("%s ended early (%s). Subsequent tests may not have run.", pkg, detail)
+		}
 	case unfinished || outcome == "" ||
 		(outcome == "pass" && completed != "PASS") ||
 		(outcome == "fail" && completed != "FAIL"):

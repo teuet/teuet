@@ -63,12 +63,35 @@ func (w waker) loadUnits(ctx context.Context, tx store.Tx, pending []domain.Wake
 		}
 		triggers := append([]domain.WakeTrigger(nil), grouped[id]...)
 		sortTriggers(triggers)
+		actions := domain.ItemActions(rows)
+		shareReworkText(&dossier, actions)
 		units = append(units, unit{
-			ctx:      DossierContext{Dossier: dossier, OpenSteers: steers, LastActions: domain.ItemActions(rows), FailedChecks: failed},
+			ctx:      DossierContext{Dossier: dossier, OpenSteers: steers, LastActions: actions, FailedChecks: failed},
 			triggers: triggers,
 		})
 	}
 	return units, nil
+}
+
+// L2's rework brief can become both the item's approach and the reason in its action log.
+// Keep exact matches once, with references to the first copy in this item.
+func shareReworkText(d *domain.Dossier, actions []domain.ItemAction) {
+	refs := map[string]string{d.Approach: "See current approach."}
+	d.Attempts = slices.Clone(d.Attempts)
+	for i, attempt := range d.Attempts {
+		if ref, ok := refs[attempt.Approach]; ok {
+			if len(ref) < len(attempt.Approach) {
+				d.Attempts[i].Approach = ref
+			}
+		} else if attempt.Approach != "" {
+			refs[attempt.Approach] = fmt.Sprintf("See attempt %d approach.", attempt.AttemptNo)
+		}
+	}
+	for i, action := range actions {
+		if ref := refs[action.Reason]; ref != "" && len(ref) < len(action.Reason) {
+			actions[i].Reason = ref
+		}
+	}
 }
 
 func splitPacks(shardKey string, units []unit, canRoute func(...[]string) bool) ([]ContextPack, error) {

@@ -16,6 +16,7 @@ type checkOutput struct {
 	Stdout   string `json:"stdout"`
 	Stderr   string `json:"stderr"`
 	Error    string `json:"error"`
+	Spec     string `json:"check_spec"`
 }
 
 // readEvidence returns the output that decided a failed check, why the check was judged a failure,
@@ -52,6 +53,7 @@ func readEvidence(evidence []byte) (out checkOutput, judged, commit string) {
 			out = *e.FailOnBase.Base
 		}
 	}
+	out.Spec = e.Spec
 	return out, judged, e.Commit
 }
 
@@ -88,7 +90,9 @@ func failedOutput(evidence []byte) string {
 	}
 	tests, packages := failedTests(out.Stdout + "\n" + out.Stderr)
 	switch {
-	case len(tests) > 0:
+	case slices.ContainsFunc(tests, hasFailLine):
+		parts = append(parts, outputEnd(out))
+	case len(tests) > 0 && out.mayBeGoTest():
 		share, left := max(failedOutputMax/len(tests), failedTestMin), failedOutputMax
 		for i, test := range tests {
 			text, isCut := capBytes(briefLines(test.String()), share)
@@ -116,14 +120,160 @@ func briefLines(text string) string {
 	return strings.TrimSpace(redact(terminalCodes.ReplaceAllString(text, "")))
 }
 
-// outputEnd returns the last lines of what a command printed, without those about passed tests.
+// outputEnd returns the failed Go tests or leading Go panic/build/race lines first, followed
+// by the end of what a command printed (without passed-test lines), within failedOutputMax.
+// A non-Go check returns only the end of its output.
 func outputEnd(out checkOutput) string {
-	lines := slices.DeleteFunc(strings.Split(out.Stdout+"\n"+out.Stderr, "\n"), passedLine)
-	text := briefLines(strings.Join(lines, "\n"))
-	if len(text) <= failedOutputMax {
+	raw := redact(terminalCodes.ReplaceAllString(out.Stdout+"\n"+out.Stderr, ""))
+	lines := slices.DeleteFunc(strings.Split(raw, "\n"), passedLine)
+	text := strings.TrimSpace(strings.Join(lines, "\n"))
+	if text == "" {
+		return ""
+	}
+	var head string
+	if tests, _ := failedTests(raw); slices.ContainsFunc(tests, hasFailLine) {
+		head = failedTestsHead(tests, failedOutputMax-outputTailReserve)
+	} else if out.mayBeGoTest() {
+		head = goDiagnosticHead(lines, failedOutputMax/2)
+	}
+	return joinHeadAndTail(head, text)
+}
+
+const (
+	outputCutMarker   = "[earlier output cut] "
+	outputTailReserve = 512
+)
+
+var goTestSpec = regexp.MustCompile(`(?:^|[\s;&|])go[ \t]+test(?:\s|$)`)
+
+func (out checkOutput) mayBeGoTest() bool {
+	// A wrapper around go test can still identify itself by Go's package result.
+	return out.Spec == "" || goTestSpec.MatchString(out.Spec) ||
+		strings.Contains("\n"+out.Stdout+"\n"+out.Stderr, "\nFAIL\t")
+}
+
+var goSourceErrorLine = regexp.MustCompile(`^\S+\.go:\d+:`)
+
+func failedTestsHead(tests []failedTest, limit int) string {
+	var full strings.Builder
+	for i, test := range tests {
+		if i > 0 {
+			full.WriteByte('\n')
+		}
+		full.WriteString(cmp.Or(test.failLine, test.name))
+		for _, line := range test.lines {
+			full.WriteByte('\n')
+			full.WriteString(line)
+		}
+	}
+	if full.Len() <= limit {
+		return full.String()
+	}
+
+	var b strings.Builder
+	for i, test := range tests {
+		header := cmp.Or(test.failLine, test.name)
+		if i == 0 {
+			clipped, _ := capBytes(header, limit)
+			b.WriteString(clipped)
+			continue
+		}
+		omit := fmt.Sprintf("\n%d more failed tests", len(tests)-i)
+		if b.Len()+1+len(header)+len(omit) > limit {
+			b.WriteString(omit)
+			return b.String()
+		}
+		b.WriteByte('\n')
+		b.WriteString(header)
+	}
+
+	var withErrors []failedTest
+	for _, test := range tests {
+		if len(test.lines) > 0 {
+			withErrors = append(withErrors, test)
+		}
+	}
+	shown := 0
+	for i, test := range withErrors {
+		rem := limit - b.Len()
+		after := len(withErrors) - i - 1
+		omitLen := 0
+		if after > 0 {
+			omitLen = len(fmt.Sprintf("\n%d more failed test errors omitted", after))
+		}
+		avail := rem - 1 - omitLen
+		if avail < len(test.name)+4 {
+			break
+		}
+		block := test.name + ":\n" + strings.Join(test.lines, "\n")
+		share := max(avail/(after+1), failedTestMin)
+		clipped, cut := capBytes(block, min(share, avail))
+		if cut && len(clipped)+len(" [cut]") <= avail {
+			clipped += " [cut]"
+		}
+		b.WriteByte('\n')
+		b.WriteString(clipped)
+		shown++
+	}
+	if omitted := len(withErrors) - shown; omitted > 0 {
+		if shown == 0 {
+			fmt.Fprintf(&b, "\n%d failed test errors omitted", omitted)
+		} else {
+			fmt.Fprintf(&b, "\n%d more failed test errors omitted", omitted)
+		}
+	}
+	return b.String()
+}
+
+func goDiagnosticHead(lines []string, limit int) string {
+	hasBuildFail := slices.ContainsFunc(lines, func(l string) bool {
+		return strings.HasPrefix(l, "FAIL\t") && (strings.Contains(l, "[build failed]") || strings.Contains(l, "[setup failed]"))
+	})
+	idx := -1
+	for i, line := range lines {
+		switch {
+		case strings.HasPrefix(line, "panic: "),
+			strings.HasPrefix(line, "fatal error: "),
+			strings.HasPrefix(line, "WARNING: DATA RACE"):
+			idx = i
+		case strings.HasPrefix(line, "# ") && (hasBuildFail || i+1 < len(lines) && goSourceErrorLine.MatchString(lines[i+1])):
+			idx = i
+		case hasBuildFail && goSourceErrorLine.MatchString(line):
+			idx = i
+		}
+		if idx >= 0 {
+			break
+		}
+	}
+	if idx < 0 {
+		return ""
+	}
+	head, _ := capBytes(strings.Join(lines[idx:], "\n"), limit)
+	return strings.TrimRight(head, "\n")
+}
+
+func joinHeadAndTail(head, text string) string {
+	if head == "" {
+		if len(text) <= failedOutputMax {
+			return text
+		}
+		return outputCutMarker + strings.ToValidUTF8(text[len(text)-failedOutputMax:], "")
+	}
+	if len(text) <= failedOutputMax && strings.HasPrefix(text, head) {
 		return text
 	}
-	return "[earlier output cut] " + strings.ToValidUTF8(text[len(text)-failedOutputMax:], "")
+	rem := failedOutputMax - len(head) - 1
+	if rem <= 0 {
+		return head
+	}
+	if len(text) <= rem {
+		return head + "\n" + text
+	}
+	tailLen := rem - len(outputCutMarker)
+	if tailLen <= 0 {
+		return head
+	}
+	return head + "\n" + outputCutMarker + strings.ToValidUTF8(text[len(text)-tailLen:], "")
 }
 
 // passedLine reports a line of `go test` that says nothing about a failure.
@@ -135,9 +285,11 @@ func passedLine(line string) bool {
 
 // failedTest is a failed top-level test, or a panic outside of one, with what `go test` printed about it.
 type failedTest struct {
-	name, pkg string
-	lines     []string
+	name, pkg, failLine string
+	lines               []string
 }
+
+func hasFailLine(test failedTest) bool { return test.failLine != "" }
 
 func (f failedTest) String() string {
 	head := f.name
@@ -155,7 +307,7 @@ func failedTests(output string) (tests []failedTest, packages []string) {
 	first := 0         // the first test of the present package
 	open, panicked := false, false
 	for line := range strings.SplitSeq(output, "\n") {
-		name, failed := strings.CutPrefix(line, "--- FAIL: ")
+		name, failed := strings.CutPrefix(strings.TrimLeft(line, " \t"), "--- FAIL: ")
 		result, packageFailed := strings.CutPrefix(line, "FAIL\t")
 		switch {
 		case packageFailed || strings.HasPrefix(line, "ok  \t"):
@@ -169,7 +321,7 @@ func failedTests(output string) (tests []failedTest, packages []string) {
 			first, above, open, panicked = len(tests), nil, false, false
 		case failed:
 			name, _, _ = strings.Cut(name, " ")
-			tests = append(tests, failedTest{name: name, lines: above})
+			tests = append(tests, failedTest{name: name, failLine: line, lines: above})
 			above, open, panicked = nil, true, false
 		case strings.HasPrefix(line, "panic: ") && !panicked:
 			if !open {

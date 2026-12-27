@@ -97,6 +97,10 @@ func (c command) requireCanReopen(d domain.Dossier) error {
 // reopen moves a confirmed item back to running on a new intent revision with the same goal and
 // checks. Earlier deliveries, verdicts, merges, and attempts stay readable on their revisions.
 func (c command) reopen(d domain.Dossier, reason string, evidence []string, sampleID *domain.ID) (domain.Dossier, error) {
+	return c.reopenWithCode(d, reason, evidence, sampleID, "reopened")
+}
+
+func (c command) reopenWithCode(d domain.Dossier, reason string, evidence []string, sampleID *domain.ID, code string) (domain.Dossier, error) {
 	if d.State == domain.DossierCancelled {
 		return domain.Dossier{}, invalid("cancelled item cannot be reopened")
 	}
@@ -115,7 +119,7 @@ func (c command) reopen(d domain.Dossier, reason string, evidence []string, samp
 	next.ConfirmBasis = nil
 	next.Approach = ""
 
-	detail := domain.EventDetail{ReasonCode: "reopened", BlindSampleID: sampleID}
+	detail := domain.EventDetail{ReasonCode: code, BlindSampleID: sampleID}
 	if detail.Changes, err = fieldChange[any](detail.Changes, "reason", nil, reason); err != nil {
 		return domain.Dossier{}, err
 	}

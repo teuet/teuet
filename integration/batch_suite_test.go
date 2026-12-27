@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/api"
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/inbox"
@@ -311,7 +312,7 @@ func TestBatchSuiteTracesFiveMerges(t *testing.T) {
 	for _, want := range []string{
 		"regression failed at " + items[2].Handle.Handle + " (" + culprit + ")",
 		"second-regression failed at " + items[2].Handle.Handle + " (" + culprit + ")",
-		"flaky: no merge identified because the check passed on a retry",
+		"wavering checks passed on retry: flaky",
 		"already-red: no merge identified because the check also fails on the last green commit",
 		"unavailable: no merge identified because the check could not run",
 	} {
@@ -350,7 +351,7 @@ func TestBatchSuiteTracesFiveMerges(t *testing.T) {
 					}
 				}
 				check(t, json.Unmarshal(change.After, &recorded))
-				equal(t, "failed checks recorded", len(recorded), 5)
+				equal(t, "check diagnoses recorded", len(recorded), 5)
 				for _, diagnosis := range recorded {
 					switch diagnosis.CheckID {
 					case "regression", "second-regression":
@@ -385,4 +386,172 @@ func TestBatchSuiteTracesFiveMerges(t *testing.T) {
 		equal(t, "intent revision", got.Intent.Rev, item.Intent.Rev)
 	}
 	equal(t, "main tip", g.run("rev-parse", "refs/heads/main"), head)
+}
+
+// batchReceiptHook lets a merge land after the batch has tested its head but before L0
+// receives the result.
+type batchReceiptHook struct {
+	kernelClient
+	before func()
+}
+
+func (c *batchReceiptHook) RecordReceipt(ctx context.Context, req kernel.RunReceipt) (domain.Run, error) {
+	if c.before != nil {
+		before := c.before
+		c.before = nil
+		before()
+	}
+	return c.kernelClient.RecordReceipt(ctx, req)
+}
+
+func TestBatchSuiteReopensOnlyTheBrokenMerge(t *testing.T) {
+	t.Parallel()
+	f := &batchFixture{fleet: newFleet(t), heads: filepath.Join(t.TempDir(), "heads")}
+	g := newGitRepo(t)
+	write := func(file, content string) {
+		t.Helper()
+		check(t, os.WriteFile(filepath.Join(g.root, file), []byte(content), 0o600))
+		g.run("add", file)
+	}
+	write("go.mod", "module example.invalid/batch\n\ngo 1.23\n")
+	write("name.go", "package example\n\nfunc oldName() {}\n")
+	base := g.commit("initial")
+	repo := f.registerRepo(g)
+	roots := map[domain.ID]string{repo.ID: g.root}
+	marker := filepath.Join(t.TempDir(), "flake")
+	f.start(roots, domain.VerifierScript{ID: "full-suite", Name: "full suite",
+		Spec: fmt.Sprintf("git rev-parse HEAD >> %q && BATCH_FLAKE=%q go test -count=1 .", f.heads, marker)})
+	const node = "node-both"
+	f.reportProbe(node, "pool-batch", 50, true, "", nil)
+	casRoot := filepath.Join(filepath.Dir(f.path), "cas")
+	objects, err := cas.NewLocal(cas.LocalConfig{Root: casRoot, Clock: f.clock})
+	check(t, err)
+	f.configure(kernel.Config{CAS: objects, Notifier: inbox.NotifyFunc(func(_ context.Context, _ domain.InboxTier, msg string) (bool, string, error) {
+		if strings.HasPrefix(msg, "batch suite") {
+			f.told = append(f.told, msg)
+		}
+		return true, "", nil
+	})})
+	client := &batchReceiptHook{kernelClient: kernelClient{f: f.fleet, node: nodePrincipal(node)}}
+	f.agent = nodeagent.New(nodeagent.Config{NodeID: node, CASRoot: casRoot, RepoRoots: roots},
+		client, nil, nodeagent.NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(casRoot), f.clock)
+	runBatch := func() {
+		t.Helper()
+		worked, err := f.agent.RunOnce(t.Context())
+		check(t, err)
+		equal(t, "batch ran", worked, true)
+	}
+	commit := func(parent, file, content string) string {
+		t.Helper()
+		g.run("checkout", "-q", "-B", "fleet/m1-delivery", parent)
+		write(file, content)
+		g.run("commit", "--quiet", "-m", "change "+file)
+		oid := g.run("rev-parse", "HEAD")
+		g.run("checkout", "-q", "main")
+		return oid
+	}
+	land := func(file, oid string) domain.Dossier {
+		t.Helper()
+		f.advance(time.Second)
+		d := f.openDossier("Change "+file, []domain.Check{{ID: "review", Kind: domain.CheckReview, Spec: "Review the delivery", Required: true}}, []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{file}}}, nil)
+		f.sweep()
+		worker, _ := f.pullRole(node, domain.RunWorker)
+		equal(t, "worker item", *worker.DossierID, d.ID)
+		art, err := plugin.PutCommit(casRoot, oid)
+		check(t, err)
+		f.receipt(node, worker, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{art},
+			DeliverySHA256: &art.SHA256, ChangedPaths: []string{file}})
+		reviewer, _ := f.pullRole(node, domain.RunReviewer)
+		log, err := objects.Put(t.Context(), domain.ArtifactLog, 1, "", []byte("Reviewed "+file))
+		check(t, err)
+		f.approveReview(node, reviewer, art.SHA256, []domain.Artifact{log})
+		mg, _ := f.pullRole(node, domain.RunMerge)
+		landed, err := f.runner(node).Execute(f.leaseContext(mg), g.root, mg.ID, mg.LeaseEpoch, "", mergeCandidate(f.dossier(d.ID), mg, oid))
+		check(t, err)
+		equal(t, "merge committed", landed.State, domain.SideEffectCommitted)
+		f.succeed(node, mg, nil, nil, nil, 0)
+		d = f.dossier(d.ID)
+		equal(t, "merge confirmed", d.State, domain.DossierConfirmed)
+		return d
+	}
+
+	green := commit(base, "flake_test.go", `package example
+
+import (
+	"os"
+	"testing"
+)
+
+func TestWavers(t *testing.T) {
+	if os.Remove(os.Getenv("BATCH_FLAKE")) == nil {
+		t.Fatal("first run fails")
+	}
+}
+`)
+	land("flake_test.go", green)
+	f.advance(15 * time.Minute)
+	f.sweep()
+	check(t, os.WriteFile(marker, nil, 0o600))
+	runBatch()
+	raw, err := os.ReadFile(f.heads)
+	check(t, err)
+	equal(t, "only the original head and retry ran", string(raw), green+"\n"+green+"\n")
+	if len(f.told) != 1 || !strings.Contains(f.told[0], "green") || !strings.Contains(f.told[0], "wavering checks passed on retry: full-suite (TestWavers") {
+		t.Errorf("wavering check notice = %q", f.told)
+	}
+
+	rename := commit(green, "name.go", "package example\n\nfunc newName() {}\n")
+	consume := commit(green, "use.go", "package example\n\nfunc use() { oldName() }\n")
+	first := land("name.go", rename)
+	// Rebase the independently developed delivery without running the batch suite.
+	g.run("checkout", "-q", "fleet/m1-delivery")
+	equal(t, "second item starts on the green base", g.run("rev-parse", "HEAD"), consume)
+	g.run("rebase", "main")
+	consume = g.run("rev-parse", "HEAD")
+	g.run("checkout", "-q", "main")
+	second := land("use.go", consume)
+	broken := g.run("rev-parse", "main")
+	f.advance(15 * time.Minute)
+	f.sweep()
+	var third domain.Dossier
+	client.before = func() {
+		third = land("third.txt", commit(broken, "third.txt", "independent\n"))
+		f.sweep()
+		equal(t, "only one open batch", len(f.batches()), 2)
+	}
+	runBatch()
+	equal(t, "follow-up queued before another sweep", len(f.batches()), 3)
+	equal(t, "culprit reopened", f.dossier(second.ID).State, domain.DossierRunning)
+	equal(t, "culprit revision advanced once", f.dossier(second.ID).Intent.Rev, second.Intent.Rev+1)
+	if len(f.told) != 2 || !strings.Contains(f.told[1], "full-suite failed at "+second.Handle.Handle+" ("+broken+")") {
+		t.Fatalf("batch suite notices = %q", f.told)
+	}
+	repair := f.pull(node)
+	if !repair.Leased || repair.Run.Role != domain.RunWorker || *repair.Run.DossierID != second.ID ||
+		repair.Run.Provenance == nil || *repair.Run.Provenance != domain.RunFromRework || repair.BaseRefs[repo.ID] != "refs/heads/main" {
+		t.Fatalf("repair lease = %+v", repair)
+	}
+	for _, want := range []string{"full-suite", broken, "undefined: oldName"} {
+		if !strings.Contains(repair.Brief, want) {
+			t.Errorf("repair brief lacks %q: %s", want, repair.Brief)
+		}
+	}
+	runBatch()
+	raw, err = os.ReadFile(f.heads)
+	check(t, err)
+	head := g.run("rev-parse", "main")
+	if !strings.Contains(string(raw), head+"\n") {
+		t.Fatalf("catch-up suite did not test %s: %s", head, raw)
+	}
+	equal(t, "same failure keeps one repair revision", f.dossier(second.ID).Intent.Rev, second.Intent.Rev+1)
+	if len(f.told) != 3 || !strings.Contains(f.told[2], "full-suite failed at "+second.Handle.Handle+" ("+broken+")") {
+		t.Fatalf("catch-up batch did not report the same failure: %q", f.told)
+	}
+	// A later merge can edit the same path while the culprit's repair is open.
+	overlap := land("use.go", commit(head, "use.go", "package example\n\n// use calls the function.\nfunc use() { oldName() }\n"))
+	for _, item := range []domain.Dossier{first, third, overlap} {
+		got := f.dossier(item.ID)
+		equal(t, "other item state", got.State, domain.DossierConfirmed)
+		equal(t, "other item revision", got.Intent.Rev, item.Intent.Rev)
+	}
 }

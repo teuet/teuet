@@ -128,3 +128,62 @@ func TestReviewOfALandedRepository(t *testing.T) {
 		t.Fatalf("bases = %q, %v", bases, err)
 	}
 }
+
+// TestConflictReviewDiffsPatchesNotTrees verifies that a conflict-only review compares the
+// approved patch against the new patch so unrelated changes and line shifts from main are excluded.
+func TestConflictReviewDiffsPatchesNotTrees(t *testing.T) {
+	root := testRepository(t)
+	casRoot := t.TempDir()
+	baseOID := commitFiles(t, root, "main",
+		"a.txt=1\n2\n3\n4\n5\n",
+		"b.txt=h1\nh2\nh3\nh4\nh5\nx\ny\nz\n",
+	)
+	testGit(t, root, "merge", "--ff-only", baseOID)
+
+	// Approved delivery changes a.txt and b.txt.
+	oldOID := commitFiles(t, root, "main",
+		"a.txt=1\n2\n3-ours\n4\n5\n",
+		"b.txt=h1\nh2\nh3\nh4\nh5\nx\ny-ours\nz\n",
+	)
+	// Main conflicts in a.txt, shifts lines and edits a neighbor of our change in b.txt, and adds c.txt.
+	mainOID := commitFiles(t, root, "main",
+		"a.txt=1\n2\n3-main\n4\n5\n",
+		"b.txt=m0\nm1\nh1\nh2\nh3\nh4\nh5\nx-main\ny\nz\n",
+		"c.txt=unrelated change from main\n",
+	)
+	testGit(t, root, "merge", "--ff-only", mainOID)
+
+	// New delivery on main resolves the conflict in a.txt and keeps the b.txt change intact.
+	newOID := commitFiles(t, root, "main",
+		"a.txt=1\n2\n3-both\n4\n5\n",
+		"b.txt=m0\nm1\nh1\nh2\nh3\nh4\nh5\nx-main\ny-ours\nz\n",
+	)
+
+	oldCommit, err := plugin.PutCommit(casRoot, oldOID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &agent{cfg: Config{CASRoot: casRoot}, worktrees: NewGitWorktreeManager(t.TempDir())}
+	_, note, err := a.prepareReview(t.Context(), domain.Run{ID: "review-conflict"}, []reviewCheckout{{
+		root: root, oid: newOID, targetRef: "refs/heads/main", targetOID: mainOID,
+		reviewed: oldCommit.SHA256, conflictReview: true,
+	}})
+	if err != nil {
+		t.Fatalf("prepareReview: %v", err)
+	}
+	for _, want := range []string{
+		"Difference between the approved patch and the new patch",
+		"diff --git a/a.txt b/a.txt",
+		"-+3-ours",
+		"++3-both",
+	} {
+		if !strings.Contains(note, want) {
+			t.Errorf("conflict review note lacks %q:\n%s", want, note)
+		}
+	}
+	for _, forbid := range []string{"c.txt", "unrelated change from main", "b.txt", "git diff " + oldOID} {
+		if strings.Contains(note, forbid) {
+			t.Errorf("conflict review note must not include %q:\n%s", forbid, note)
+		}
+	}
+}

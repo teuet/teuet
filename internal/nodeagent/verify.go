@@ -250,3 +250,50 @@ func checkVerdict(check domain.Check, res plugin.VerifyResult, declared bool) (r
 	}
 	return res.Result, true
 }
+
+// coveredGoPackages resolves the canonical Go import paths tested by a plain
+// declared `go test` check on worktree. Commands with environment overrides,
+// filters, or options that change what is tested cover nothing.
+func coveredGoPackages(ctx context.Context, worktree string, check domain.Check) []string {
+	if worktree == "" || check.Kind == domain.CheckMutation || check.ID == domain.ScopedCheckID {
+		return nil
+	}
+	cmd, ok := domain.ParseGoTest(check.Spec)
+	if !ok || !cmd.Plain {
+		return nil
+	}
+	pkgs, err := goList(ctx, worktree, cmd.Packages...)
+	if err != nil {
+		return nil
+	}
+	return pkgs
+}
+
+// omitCoveredScopedPackages removes packages already passed on this tree by plain
+// declared `go test` checks from an undeclared scoped check's spec.
+func omitCoveredScopedPackages(check domain.Check, covered map[string]domain.ID) (domain.Check, map[string]domain.ID) {
+	if len(covered) == 0 || check.ID != domain.ScopedCheckID || !strings.HasPrefix(check.Spec, "go test ") {
+		return check, nil
+	}
+	var remaining []string
+	var omitted map[string]domain.ID
+	for _, pkg := range strings.Fields(strings.TrimPrefix(check.Spec, "go test ")) {
+		if by, ok := covered[pkg]; ok {
+			if omitted == nil {
+				omitted = make(map[string]domain.ID)
+			}
+			omitted[pkg] = by
+		} else {
+			remaining = append(remaining, pkg)
+		}
+	}
+	if len(omitted) == 0 {
+		return check, nil
+	}
+	if len(remaining) == 0 {
+		check.Spec = domain.ScopedCheckSpec
+	} else {
+		check.Spec = "go test " + strings.Join(remaining, " ")
+	}
+	return check, omitted
+}

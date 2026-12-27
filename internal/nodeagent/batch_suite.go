@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -12,10 +13,9 @@ import (
 )
 
 func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPayload, head, checkout string, run domain.Run, checks []domain.Check, probes []kernel.ProbeEvidence, addEvidence func(plugin.VerifyResult) domain.Hash) {
-	if !slices.ContainsFunc(probes, func(probe kernel.ProbeEvidence) bool { return probe.Result != domain.VerificationPass }) {
-		return
-	}
-	history, historyReason := batchHistory(ctx, checkout, payload.BatchGreenCommit, head, payload.BatchMergeCommits)
+	history := sync.OnceValues(func() ([]string, string) {
+		return batchHistory(ctx, checkout, payload.BatchGreenCommit, head, payload.BatchMergeCommits)
+	})
 	for i := range probes {
 		probe := &probes[i]
 		if probe.Result == domain.VerificationPass {
@@ -50,10 +50,20 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 			failure.Trials = append(failure.Trials, t)
 			return t.Result
 		}
+		switch trial(head) {
+		case domain.VerificationPass:
+			probe.Result = domain.VerificationPass
+			failure.Reason = kernel.BatchFlaky
+			continue
+		case domain.VerificationFail:
+		default:
+			continue
+		}
+		commits, reason := history()
 		parent := func(commit string) (string, error) {
 			return gitLine(ctx, checkout, "rev-parse", "--verify", commit+"^1")
 		}
-		failure.Reason = traceBatchFailure(failure, history, historyReason, head, trial, parent)
+		failure.Reason = traceBatchFailure(failure, commits, reason, head, trial, parent)
 	}
 }
 
@@ -84,13 +94,6 @@ func batchHistory(ctx context.Context, checkout, green, head string, merges []st
 }
 
 func traceBatchFailure(failure *kernel.BatchFailure, history []string, historyReason, head string, trial func(string) domain.VerificationResult, parent func(string) (string, error)) string {
-	switch trial(head) {
-	case domain.VerificationPass:
-		return kernel.BatchFlaky
-	case domain.VerificationFail:
-	default:
-		return kernel.BatchCannotRun
-	}
 	if historyReason != "" {
 		return historyReason
 	}
