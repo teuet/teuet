@@ -2836,6 +2836,7 @@ type verifyBriefPayload struct {
 	Worktree          string                    `json:"worktree,omitempty"`
 	Check             *domain.Check             `json:"check,omitempty"`
 	Checks            []domain.Check            `json:"checks,omitempty"`
+	Published         map[domain.ID]string      `json:"published,omitempty"`
 	Deliveries        map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 	BaseRef           string                    `json:"base_ref,omitempty"`
 	BatchGreenCommit  string                    `json:"batch_green_commit,omitempty"`
@@ -2889,8 +2890,8 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 	baseTips := map[domain.ID]string{} // the protected branch of each repository of an unmerged delivery over several
 	worktreePath := cmp.Or(payload.Worktree, run.WorktreePath)
 	ownedCheckout := true
-	var commits map[domain.ID]string
-	if len(payload.Deliveries) > 1 {
+	commits := payload.Published
+	if len(commits) == 0 && len(payload.Deliveries) > 1 {
 		commits = map[domain.ID]string{}
 		for id, hash := range payload.Deliveries {
 			oid, err := a.readCommit(ctx, hash)
@@ -2946,6 +2947,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 		if err != nil {
 			return environmentFailure("read verifier commit artifact: %v", err)
 		}
+		oid = cmp.Or(payload.Published[payload.RepoID], oid)
 		verifyBaseRef := payload.BaseRef
 		fetchedTip, err := fetchSharedForVerify(ctx, payload.RepoID, repoRoot, sharedTargets, verifyBaseRef)
 		if err != nil {

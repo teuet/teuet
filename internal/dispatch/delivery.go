@@ -217,6 +217,26 @@ func PublishedMarker(d domain.Dossier, published map[domain.ID]string) string {
 	return strings.Join(parts, ",")
 }
 
+// PublisherVerificationTargets returns the recorded targets for a landed publisher delivery.
+func PublisherVerificationTargets(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (map[domain.ID]string, error) {
+	if !d.Intent.HasRequiredCommandCheck() {
+		return nil, nil
+	}
+	effects, err := PublishedSideEffects(ctx, tx, d, matches)
+	if err != nil {
+		return nil, err
+	}
+	for _, effect := range effects {
+		if merge.IsExternal(effect) {
+			targets := publishedTargets(ctx, tx, d, effects)
+			if PublishedMarker(d, targets) != "" {
+				return targets, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
 // PublishedVerifierRuns identifies leases that checked the current protected
 // commit for a delivery that also ran checks on the worker commit.
 // A nil map means there is no separate published commit to verify yet.

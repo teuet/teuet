@@ -942,8 +942,18 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 					// Publication waits for review. The verifier can lease as soon as queued.
 					continue
 				}
-				if run.Role == domain.RunVerifier && d.HasMerge() && (published || !VerifierBeforeMerge(d)) {
-					continue
+				if run.Role == domain.RunVerifier && d.HasMerge() {
+					if published {
+						targets, err := PublisherVerificationTargets(ctx, tx, d, review.Matches)
+						if err != nil {
+							return PullResult{}, err
+						}
+						if len(targets) == 0 {
+							continue
+						}
+					} else if !VerifierBeforeMerge(d) {
+						continue
+					}
 				}
 				if run.Role == domain.RunMerge {
 					dossierRuns, err := loadDossierRuns(d.ID)
@@ -1239,6 +1249,21 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 			(leased.Role == domain.RunReviewer || leased.Role == domain.RunMerge || leased.Role == domain.RunVerifier) {
 			leaseEv.Detail.ArtifactHashes = []domain.Hash{dossierPtr.Delivery.ArtifactSHA256}
 		}
+		var publishedTargets map[domain.ID]string
+		if leased.Role == domain.RunVerifier && dossierPtr != nil && dossierPtr.Delivery != nil && dossierPtr.HasMerge() {
+			matches, err := DeliveryRuns(ctx, tx, *dossierPtr)
+			if err != nil {
+				return PullResult{}, err
+			}
+			publishedTargets, err = PublisherVerificationTargets(ctx, tx, *dossierPtr, matches)
+			if err != nil {
+				return PullResult{}, err
+			}
+			if oid := PublishedMarker(*dossierPtr, publishedTargets); oid != "" && oid != string(dossierPtr.Delivery.ArtifactSHA256) {
+				encoded, _ := json.Marshal(oid)
+				leaseEv.Detail.Changes = append(leaseEv.Detail.Changes, domain.FieldChange{Field: verifierPublishedOID, After: encoded})
+			}
+		}
 		var liveNotes string
 		if leased.Kind == domain.KindItem && (leased.Role == domain.RunWorker ||
 			leased.Role == domain.RunReviewer && !leased.CommentReview()) {
@@ -1345,7 +1370,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		if selfContained != "" {
 			brief, err = selfContainedBrief(ctx, tx, dossierPtr, leased, selfContained)
 		} else {
-			brief, err = s.renderLeaseBrief(ctx, tx, dossierPtr, leased, baseRefs, nil, reviewChangedPaths)
+			brief, err = s.renderLeaseBrief(ctx, tx, dossierPtr, leased, baseRefs, publishedTargets, reviewChangedPaths)
 		}
 		if err != nil {
 			return PullResult{}, err
@@ -2536,6 +2561,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			BundleSHA256   domain.Hash               `json:"bundle_sha256,omitempty"`
 			RepoID         domain.ID                 `json:"repo_id,omitempty"`
 			Checks         []domain.Check            `json:"checks,omitempty"`
+			Published      map[domain.ID]string      `json:"published,omitempty"`
 			Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 			BaseRefs       map[domain.ID]string      `json:"base_refs,omitempty"`
 			BaseRef        string                    `json:"base_ref,omitempty"`
@@ -2543,6 +2569,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		if d != nil {
 			if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 				verifier.DeliverySHA256 = d.Delivery.ArtifactSHA256
+				verifier.Published = published
 				switch {
 				case d.Bundled():
 					verifier.BundleSHA256 = verifier.DeliverySHA256

@@ -1700,7 +1700,11 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if err != nil {
 		return d, err
 	}
-	if published && d.HasMerge() {
+	publisherTargets, err := dispatch.PublisherVerificationTargets(c.ctx, c.tx, d, matches)
+	if err != nil {
+		return d, err
+	}
+	if published && d.HasMerge() && len(publisherTargets) == 0 {
 		for _, run := range runs {
 			if run.Role == domain.RunVerifier && run.Kind == domain.KindItem && run.EndedAt == nil && run.LeasedAt == nil {
 				if err := c.revokeRun(run, "delivery_landed"); err != nil {
@@ -1744,8 +1748,15 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 				roles = append(roles, domain.RunMerge)
 			}
 		}
-	} else if !d.HasMerge() {
-		verified, err := dispatch.RequiredCommandChecksPass(c.ctx, c.tx, d, matches, false)
+	} else if reviewed || !d.HasMerge() {
+		eligible := matches
+		if len(publisherTargets) != 0 && !d.Bundled() {
+			eligible, err = dispatch.PublishedVerifierRuns(c.ctx, c.tx, d)
+			if err != nil {
+				return d, err
+			}
+		}
+		verified, err := dispatch.RequiredCommandChecksPass(c.ctx, c.tx, d, eligible, false)
 		if err != nil {
 			return d, err
 		}

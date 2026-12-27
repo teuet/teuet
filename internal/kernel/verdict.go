@@ -490,6 +490,11 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	if err != nil {
 		return acceptanceDecision{}, err
 	}
+	publisherTargets, err := dispatch.PublisherVerificationTargets(c.ctx, c.tx, d, review.Matches)
+	if err != nil {
+		return acceptanceDecision{}, err
+	}
+	verifyPublished := len(publisherTargets) > 0 && !d.Bundled()
 	risk := domain.DeriveRisk(d, hasIrreversibleEffect(effects))
 	var human domain.Verdict
 	var dismissed []domain.ID
@@ -601,7 +606,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		case domain.CheckReview:
 		case domain.CheckProbe, domain.CheckMutation:
 			p := probe[check.ID]
-			postMerge := check.Kind == domain.CheckProbe && p.ID == "" && publishedProbe[check.ID].ID != ""
+			postMerge := check.Kind == domain.CheckProbe && (verifyPublished || p.ID == "" && publishedProbe[check.ID].ID != "")
 			if postMerge {
 				p = publishedProbe[check.ID]
 			} else if check.Kind == domain.CheckMutation && p.ID == "" && retainedProbe[check.ID].ID != "" &&
