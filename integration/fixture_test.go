@@ -23,6 +23,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/observer"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
@@ -331,9 +332,11 @@ func newGitRepo(t *testing.T) gitRepo {
 
 func (g gitRepo) run(args ...string) string {
 	g.t.Helper()
-	c := exec.CommandContext(g.t.Context(), "git", args...)
-	c.Dir = g.root
-	out, err := c.CombinedOutput()
+	out, err := merge.RunGitCombined(g.t.Context(), func() *exec.Cmd {
+		c := exec.CommandContext(g.t.Context(), "git", args...)
+		c.Dir = g.root
+		return c
+	})
 	if err != nil {
 		g.t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
@@ -357,10 +360,13 @@ func (g gitRepo) commitAt(message string, when time.Time) string {
 	check(g.t, os.WriteFile(path, []byte(message+"\n"), 0o600))
 	g.run("add", "fixture.txt")
 	ts := when.UTC().Format(time.RFC3339)
-	c := exec.CommandContext(g.t.Context(), "git", "commit", "--quiet", "-m", message)
-	c.Dir = g.root
-	c.Env = append(os.Environ(), "GIT_AUTHOR_DATE="+ts, "GIT_COMMITTER_DATE="+ts)
-	if out, err := c.CombinedOutput(); err != nil {
+	out, err := merge.RunGitCombined(g.t.Context(), func() *exec.Cmd {
+		c := exec.CommandContext(g.t.Context(), "git", "commit", "--quiet", "-m", message)
+		c.Dir = g.root
+		c.Env = append(os.Environ(), "GIT_AUTHOR_DATE="+ts, "GIT_COMMITTER_DATE="+ts)
+		return c
+	})
+	if err != nil {
 		g.t.Fatalf("git commit at %s: %v\n%s", ts, err, out)
 	}
 	return g.run("rev-parse", "HEAD")

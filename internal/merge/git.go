@@ -1,6 +1,7 @@
 package merge
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,11 +9,88 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
+
+const windowsDLLInitMaxRetries = 3
+
+// IsWindowsDLLInitFailure reports whether code is Windows STATUS_DLL_INIT_FAILED (0xC0000142).
+func IsWindowsDLLInitFailure(goos string, code int) bool {
+	status := uint32(0xc0000142)
+	return goos == "windows" && code == int(status)
+}
+
+// WindowsDLLInitRetryPause waits with a short growing pause before retrying a
+// Windows DLL initialization failure, returning ctx.Err() if cancelled.
+func WindowsDLLInitRetryPause(ctx context.Context, attempt int) error {
+	timer := time.NewTimer(50 * time.Millisecond << attempt)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+var isGitDLLInitFailure = func(code int) bool {
+	return IsWindowsDLLInitFailure(runtime.GOOS, code)
+}
+
+func isGitDLLInitExit(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && isGitDLLInitFailure(exit.ExitCode())
+}
+
+// RunGitCombined runs the Git command returned by build and returns its combined
+// stdout and stderr, retrying silent Windows DLL initialization failures (0xC0000142).
+func RunGitCombined(ctx context.Context, build func() *exec.Cmd) ([]byte, error) {
+	out, _, err := runCommand(ctx, build, true)
+	return out, err
+}
+
+// RunGitOutput runs the Git command returned by build and returns its stdout,
+// retrying silent Windows DLL initialization failures (0xC0000142).
+func RunGitOutput(ctx context.Context, build func() *exec.Cmd) ([]byte, error) {
+	out, _, err := runCommand(ctx, build, false)
+	return out, err
+}
+
+func runCommand(ctx context.Context, build func() *exec.Cmd, combined bool) (stdout, stderr []byte, err error) {
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		cmd := build()
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		if combined {
+			cmd.Stderr = &outBuf
+		} else {
+			cmd.Stderr = &errBuf
+		}
+		err = cmd.Run()
+		stdout, stderr = outBuf.Bytes(), errBuf.Bytes()
+		var exit *exec.ExitError
+		if !combined && errors.As(err, &exit) {
+			exit.Stderr = stderr
+		}
+		if err == nil || len(stdout) > 0 || len(stderr) > 0 || ctx.Err() != nil || !isGitDLLInitExit(err) {
+			return stdout, stderr, err
+		}
+		if attempt == windowsDLLInitMaxRetries {
+			return nil, nil, fmt.Errorf("%w: Windows could not start git (0xC0000142): %w", ErrEnvironment, err)
+		}
+		if pauseErr := WindowsDLLInitRetryPause(ctx, attempt); pauseErr != nil {
+			return nil, nil, pauseErr
+		}
+	}
+}
 
 // RunGit runs a local Git command with caller Git configuration isolated.
 // It returns stdout verbatim so porcelain status columns are preserved.
@@ -22,20 +100,34 @@ func RunGit(ctx context.Context, dir string, args ...string) (string, error) {
 
 // RunGitInput uses the same isolated Git environment with an optional standard input.
 func RunGitInput(ctx context.Context, dir string, input io.Reader, args ...string) (string, error) {
-	cmd := gitCommand(ctx, dir, nil, args...)
-	cmd.Stdin = input
-	return runGitCommand(cmd, args)
+	var stdinBytes []byte
+	if input != nil {
+		var err error
+		stdinBytes, err = io.ReadAll(input)
+		if err != nil {
+			return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		}
+	}
+	return runGitCommand(ctx, func() *exec.Cmd {
+		cmd := gitCommand(ctx, dir, nil, args...)
+		if input != nil {
+			cmd.Stdin = bytes.NewReader(stdinBytes)
+		}
+		return cmd
+	}, args)
 }
 
 // RunGitEnv runs a local Git command with extra environment variables (e.g.
 // GIT_INDEX_FILE, to build a tree off a scratch index without touching the worktree)
 // added on top of the same isolated Git environment as RunGit.
 func RunGitEnv(ctx context.Context, dir string, env []string, args ...string) (string, error) {
-	return runGitCommand(gitCommand(ctx, dir, env, args...), args)
+	return runGitCommand(ctx, func() *exec.Cmd {
+		return gitCommand(ctx, dir, env, args...)
+	}, args)
 }
 
-func runGitCommand(cmd *exec.Cmd, args []string) (string, error) {
-	out, err := cmd.Output()
+func runGitCommand(ctx context.Context, build func() *exec.Cmd, args []string) (string, error) {
+	out, _, err := runCommand(ctx, build, false)
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		if msg := strings.TrimSpace(string(exit.Stderr)); msg != "" {

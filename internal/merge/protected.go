@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -227,15 +226,6 @@ func UpdateProtectedBatch(ctx context.Context, root, target, oldOID, newOID stri
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(dir, "permit-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	defer file.Close()
-	if err := cas.RestrictAccess(file.Name()); err != nil {
-		return err
-	}
 
 	var permission, updates strings.Builder
 	fmt.Fprintf(&permission, "%s %s %s\n", oldOID, newOID, target)
@@ -246,13 +236,16 @@ func UpdateProtectedBatch(ctx context.Context, root, target, oldOID, newOID stri
 		fmt.Fprintf(&permission, "%s %s %s\n", zero, newOID, marker)
 		fmt.Fprintf(&updates, "create %s %s\n", marker, newOID)
 	}
-	cmd := gitCommand(ctx, root, forwardHookEnv("TEUET_REF_PERMIT="+filepath.Base(file.Name())),
-		"-c", "core.hooksPath="+hookDir, "update-ref", "--no-deref", "--stdin")
-	if writerLock != nil {
-		cmd.ExtraFiles = []*os.File{writerLock}
+	buildCmd := func(permitName string) *exec.Cmd {
+		cmd := gitCommand(ctx, root, forwardHookEnv("TEUET_REF_PERMIT="+permitName),
+			"-c", "core.hooksPath="+hookDir, "update-ref", "--no-deref", "--stdin")
+		if writerLock != nil {
+			cmd.ExtraFiles = []*os.File{writerLock}
+		}
+		return cmd
 	}
 	var checkout checkoutRecovery
-	err = commitRefTransaction(cmd, updates.String(), file, permission.String(), func() error {
+	err = commitRefTransaction(ctx, dir, buildCmd, updates.String(), permission.String(), func() error {
 		if err := beforeCommit(); err != nil {
 			return err
 		}
@@ -309,22 +302,15 @@ func fastForwardProtectedRef(ctx context.Context, root, target, oldOID, newOID s
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(dir, "permit-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	defer file.Close()
-	if err := cas.RestrictAccess(file.Name()); err != nil {
-		return err
-	}
 
 	permission := fmt.Sprintf("%s %s %s\n", oldOID, newOID, target)
 	updates := fmt.Sprintf("update %s %s %s\n", target, newOID, oldOID)
-	cmd := gitCommand(ctx, root, forwardHookEnv("TEUET_REF_PERMIT="+filepath.Base(file.Name())),
-		"-c", "core.hooksPath="+hookDir, "update-ref", "--no-deref", "--stdin")
+	buildCmd := func(permitName string) *exec.Cmd {
+		return gitCommand(ctx, root, forwardHookEnv("TEUET_REF_PERMIT="+permitName),
+			"-c", "core.hooksPath="+hookDir, "update-ref", "--no-deref", "--stdin")
+	}
 	var checkout checkoutRecovery
-	err = commitRefTransaction(cmd, updates, file, permission, func() error {
+	err = commitRefTransaction(ctx, dir, buildCmd, updates, permission, func() error {
 		path, err := checkedOutWorktree(ctx, root, target, oldOID, newOID)
 		if err != nil || path == "" {
 			return err
@@ -341,23 +327,53 @@ func fastForwardProtectedRef(ctx context.Context, root, target, oldOID, newOID s
 	return nil
 }
 
-func commitRefTransaction(cmd *exec.Cmd, updates string, permit *os.File, permission string, beforeCommit func() error) error {
+func commitRefTransaction(ctx context.Context, permitDir string, buildCmd func(permitName string) *exec.Cmd, updates, permission string, beforeCommit func() error) error {
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err, retry := commitRefTransactionAttempt(ctx, permitDir, buildCmd, updates, permission, beforeCommit)
+		if !retry {
+			return err
+		}
+		if attempt == windowsDLLInitMaxRetries {
+			return fmt.Errorf("%w: Windows could not start git (0xC0000142): %w", ErrEnvironment, err)
+		}
+		if pauseErr := WindowsDLLInitRetryPause(ctx, attempt); pauseErr != nil {
+			return pauseErr
+		}
+	}
+}
+
+func commitRefTransactionAttempt(ctx context.Context, permitDir string, buildCmd func(permitName string) *exec.Cmd, updates, permission string, beforeCommit func() error) (error, bool) {
+	permit, err := os.CreateTemp(permitDir, "permit-*")
+	if err != nil {
+		return err, false
+	}
+	defer os.Remove(permit.Name())
+	defer permit.Close()
+	if err := cas.RestrictAccess(permit.Name()); err != nil {
+		return err, false
+	}
+
+	cmd := buildCmd(filepath.Base(permit.Name()))
 	// A hook can write a path or credential to stderr. That text stays in this
 	// process; callers persist ReasonRefTransactionRejected instead (K5).
-	if err := usePermitGit(cmd); err != nil {
-		return err
+	if err := usePermitGit(ctx, cmd); err != nil {
+		return err, false
 	}
-	cmd.Stderr = io.Discard
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	input, err := cmd.StdinPipe()
 	if err != nil {
-		return err
+		return err, false
 	}
 	output, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return err, false
 	}
 	if err := cmd.Start(); err != nil {
-		return err
+		return err, false
 	}
 	lines := bufio.NewScanner(output)
 	send := func(command, expected string) error {
@@ -369,9 +385,11 @@ func commitRefTransaction(cmd *exec.Cmd, updates string, permit *os.File, permis
 		}
 		return nil
 	}
+	started := false
 	_, err = fmt.Fprintf(permit, "%d\n%s", cmd.Process.Pid, permission)
 	if err = errors.Join(err, permit.Close()); err == nil {
 		err = send("start\n", "start: ok")
+		started = err == nil
 	}
 	if err == nil {
 		if beforeRefPrepare != nil {
@@ -397,11 +415,14 @@ func commitRefTransaction(cmd *exec.Cmd, updates string, permit *os.File, permis
 	}
 	_ = input.Close()
 	waitErr := cmd.Wait()
+	if !started && stderr.Len() == 0 && lines.Text() == "" && ctx.Err() == nil && isGitDLLInitExit(waitErr) {
+		return waitErr, true
+	}
 	if err != nil {
-		return err
+		return err, false
 	}
 	if waitErr != nil {
-		return fmt.Errorf("%w: git update-ref failed", ErrPushRejected)
+		return fmt.Errorf("%w: git update-ref failed", ErrPushRejected), false
 	}
-	return nil
+	return nil, false
 }

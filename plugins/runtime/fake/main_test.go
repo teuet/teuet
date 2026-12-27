@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
@@ -188,14 +189,17 @@ func initTempGitRepo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	run := func(args ...string) {
-		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-		cmd.Env = plugin.MergeEnv(nil, map[string]string{
-			"GIT_AUTHOR_NAME":     "alice",
-			"GIT_AUTHOR_EMAIL":    "test@example.invalid",
-			"GIT_COMMITTER_NAME":  "bob",
-			"GIT_COMMITTER_EMAIL": "test@example.invalid",
+		out, err := merge.RunGitCombined(t.Context(), func() *exec.Cmd {
+			cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+			cmd.Env = plugin.MergeEnv(nil, map[string]string{
+				"GIT_AUTHOR_NAME":     "alice",
+				"GIT_AUTHOR_EMAIL":    "test@example.invalid",
+				"GIT_COMMITTER_NAME":  "bob",
+				"GIT_COMMITTER_EMAIL": "test@example.invalid",
+			})
+			return cmd
 		})
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if err != nil {
 			t.Fatalf("git %v: %v: %s", args, err, string(out))
 		}
 	}

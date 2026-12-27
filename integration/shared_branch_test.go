@@ -73,8 +73,9 @@ func newSharedGitFixture(t *testing.T, registerTarget bool) *sharedGitFixture {
 
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	out, err := cmd.CombinedOutput()
+	out, err := merge.RunGitCombined(t.Context(), func() *exec.Cmd {
+		return exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+	})
 	if err != nil {
 		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
 	}

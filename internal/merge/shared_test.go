@@ -223,7 +223,9 @@ func TestRemoteGitSSHBatchModeAndNoPrompt(t *testing.T) {
 	if envMap["GIT_SSH_COMMAND"] != "ssh -o BatchMode=yes -o ControlMaster=no" {
 		t.Fatalf("default GIT_SSH_COMMAND = %q, want %q", envMap["GIT_SSH_COMMAND"], "ssh -o BatchMode=yes -o ControlMaster=no")
 	}
-	out, err := remoteGitCommand(t.Context(), checkout, "config", "--get", "core.askPass").Output()
+	out, err := RunGitOutput(t.Context(), func() *exec.Cmd {
+		return remoteGitCommand(t.Context(), checkout, "config", "--get", "core.askPass")
+	})
 	if err != nil {
 		t.Fatalf("remoteGitCommand(config --get core.askPass) err = %v", err)
 	}
@@ -291,8 +293,9 @@ func TestRemoteGitSSHBatchModeAndNoPrompt(t *testing.T) {
 
 func runTestGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	out, err := cmd.CombinedOutput()
+	out, err := RunGitCombined(t.Context(), func() *exec.Cmd {
+		return exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+	})
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}

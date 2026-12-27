@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
 )
 
 // MergeEnv overlays extra entries onto baseEnv (os.Environ() when nil),
@@ -144,7 +145,7 @@ func ClassifyRuntimeError(exitCode int, text string, now time.Time) *RuntimeErro
 	var class ErrorClass
 	var fallback string
 	switch {
-	case isWindowsDLLInitFailure(runtime.GOOS, exitCode):
+	case merge.IsWindowsDLLInitFailure(runtime.GOOS, exitCode):
 		return &RuntimeError{Class: ErrorEnvironment, Message: "Windows could not start the program (0xC0000142)"}
 	case exitCode == 4 || reQuotaHTTP.MatchString(msg) || reQuotaText.MatchString(msg):
 		class, fallback = ErrorQuota, "rate limited (exit %d)"
