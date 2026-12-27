@@ -17,6 +17,7 @@ import (
 type stalledHeartbeatClient struct {
 	*fakeKernelClient
 	stalled chan struct{}
+	resume  <-chan time.Time
 }
 
 func (c *stalledHeartbeatClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
@@ -24,10 +25,28 @@ func (c *stalledHeartbeatClient) Heartbeat(ctx context.Context, req kernel.Heart
 		stalled := c.stalled
 		c.stalled = nil
 		close(stalled)
-		<-ctx.Done()
-		return kernel.HeartbeatResult{}, ctx.Err()
+		select {
+		case <-ctx.Done():
+			return kernel.HeartbeatResult{}, ctx.Err()
+		case <-c.resume:
+		}
 	}
 	return c.fakeKernelClient.Heartbeat(ctx, req)
+}
+
+func TestShortHeartbeatIntervalAllowsSlowReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &stalledHeartbeatClient{
+			fakeKernelClient: &fakeKernelClient{},
+			stalled:          make(chan struct{}),
+			resume:           time.After(time.Second),
+		}
+		ag := New(Config{NodeID: "node", HeartbeatInterval: 10 * time.Millisecond},
+			client, nil, nil, nil, nil, wallClock{}).(*agent)
+		if err := ag.sendHeartbeat(t.Context()); err != nil {
+			t.Fatalf("heartbeat with a reply after one second: %v", err)
+		}
+	})
 }
 
 type stalledWorktree struct {
@@ -133,7 +152,7 @@ func TestUpgradeCheckAfterFirstHeartbeatTimeout(t *testing.T) {
 		}, client, nil, nil, nil, nil, wallClock{}).(*agent)
 		defer runNode(t, ag)()
 
-		time.Sleep(3 * time.Second)
+		time.Sleep(dispatch.LeaseTTL/4 + 2*time.Second)
 		synctest.Wait()
 		beat := client.lastHeartbeat()
 		if beat.Upgrade == nil || beat.Upgrade.Available != upgradeVersion {

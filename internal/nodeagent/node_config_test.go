@@ -217,7 +217,7 @@ func TestHostAppliesLiveSettings(t *testing.T) {
 }
 
 // configuredNode starts a process of node-alice from the node.json at path, against the ledger of x.
-func configuredNode(x *externalDrill, path string) *agent {
+func configuredNode(x *externalDrill, path string) (*agent, *syncBuffer) {
 	x.t.Helper()
 	data, err := os.ReadFile(path)
 	x.ok(err)
@@ -226,7 +226,8 @@ func configuredNode(x *externalDrill, path string) *agent {
 	client := directLedgerClient{fakeKernelClient: &fakeKernelClient{}, svc: x.l0, node: domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode}}
 	host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd-alice": {probeResp: plugin.ProbeResponse{OK: true}}},
 		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd-alice": {Passed: true}}}
-	a := New(Config{NodeConfig: cfg, NodeID: "node-alice", CASRoot: x.t.TempDir(), ConfigFile: path, Stderr: &syncBuffer{}},
+	log := &syncBuffer{}
+	a := New(Config{NodeConfig: cfg, NodeID: "node-alice", CASRoot: x.t.TempDir(), ConfigFile: path, Stderr: log},
 		client, host, nil, nil, nil, x.clock).(*agent)
 	x.t.Cleanup(func() {
 		a.reloads.Wait()
@@ -235,7 +236,7 @@ func configuredNode(x *externalDrill, path string) *agent {
 	x.ok(a.Qualify(x.ctx))
 	a.capacity() // normally sampled by the lease poller
 	x.ok(a.sendHeartbeat(x.ctx))
-	return a
+	return a, log
 }
 
 // configuredLedger is a ledger with one repository, which node-alice serves by its node.json.
@@ -274,7 +275,7 @@ func TestNodeReportsItsRepositories(t *testing.T) {
 		writeConfigFile(t, path, `{"repo_roots":{`+roots+`},`+aliceRuntime+`}`)
 	}
 	configure(checkout)
-	a := configuredNode(x, path)
+	a, _ := configuredNode(x, path)
 	if got := node().Repos; !slices.Equal(got, []domain.ID{x.repo.ID}) {
 		t.Fatalf("repositories after the start = %v, want %s", got, x.repo.ID)
 	}
@@ -346,7 +347,7 @@ func TestDrainingNodeKeepsItsConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), NodeConfigName)
 	base := fmt.Sprintf(`"repo_roots":{%q:%q},`, x.repo.ID, x.root) + aliceRuntime
 	writeConfigFile(t, path, `{`+base+`}`)
-	old := configuredNode(x, path)
+	old, _ := configuredNode(x, path)
 	writeConfigFile(t, path, `{`+base+`,"concurrency":-1}`)
 	x.ok(old.checkHeartbeatConfig(x.ctx))
 	x.ok(old.sendHeartbeat(x.ctx))
@@ -355,7 +356,7 @@ func TestDrainingNodeKeepsItsConfig(t *testing.T) {
 	// The owner corrects the file before the new process starts.
 	old.draining.Store(true)
 	writeConfigFile(t, path, `{`+base+`}`)
-	next := configuredNode(x, path)
+	next, _ := configuredNode(x, path)
 	x.equal("told after the start of the new process", len(x.waiting()), 0)
 	writeConfigFile(t, path, `{"concurrency":5,`+aliceRuntime+`}`)
 	recorder := &heartbeatRecorder{KernelClient: old.client}
@@ -411,8 +412,7 @@ func TestUnreadableLeaseIsReported(t *testing.T) {
 	x, _ := configuredLedger(t)
 	path := filepath.Join(t.TempDir(), NodeConfigName)
 	writeConfigFile(t, path, `{`+aliceRuntime+`}`)
-	a := configuredNode(x, path)
-	log := a.cfg.Stderr.(*syncBuffer)
+	a, log := configuredNode(x, path)
 	var answer kernel.PullLeaseResult
 	var failure error
 	a.client = cannedLeases{a.client, func() (kernel.PullLeaseResult, error) { return answer, failure }}

@@ -241,6 +241,17 @@ type poolProbeWake struct {
 	busy    chan struct{} // held by guardPool
 }
 
+type guardedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (w *guardedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.w.Write(p)
+}
+
 // New constructs a pull-only node agent over injected client, plugin host, worktree, merge, and verifier ports (SPEC §4.1, §12.2).
 func New(
 	cfg Config,
@@ -271,6 +282,10 @@ func New(
 	}
 	if cfg.CASPresigner == nil {
 		cfg.CASPresigner, _ = client.(CASPresigner)
+	}
+	if cfg.Stderr != nil {
+		// The worker and hosted supervisor share this writer across their loops.
+		cfg.Stderr = &guardedWriter{w: cfg.Stderr}
 	}
 	specs := make(map[string]RuntimeSpec, len(cfg.Runtimes))
 	failed := make(map[string]*failedRuntime, len(cfg.Runtimes))
@@ -3793,8 +3808,8 @@ func (a *agent) sendHeartbeatReport(ctx context.Context, h *hostL3Supervisor) er
 	if roots := a.roots.Load(); roots != nil {
 		req.Roots = roots
 	}
-	// Leave time before the next tick and cap the wait even for a long interval.
-	requestCtx, cancel := context.WithTimeout(ctx, min(a.cfg.HeartbeatInterval/2, dispatch.LeaseTTL/4))
+	// Allow several attempts within a lease even when replies are slow.
+	requestCtx, cancel := context.WithTimeout(ctx, dispatch.LeaseTTL/4)
 	res, err := a.client.Heartbeat(requestCtx, req)
 	cancel()
 	if err != nil {
