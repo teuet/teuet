@@ -82,6 +82,9 @@ type AuditFilter struct {
 // Reader reads one snapshot. Lists have deterministic order by primary key, except Audit and Outbox
 // which use cursor order. A nil list filter selects all rows (SPEC §7.1, §11.2, §13–§14).
 type Reader interface {
+	ArtifactAuditCursor(context.Context) (int64, error)
+	ArtifactAudit(context.Context, *int64) ([]ArtifactAuditRow, error)
+	GenomeVersionByLabel(context.Context, string) (domain.GenomeVersion, error)
 	TokenReport(context.Context, domain.TimeRange) (domain.TokenReport, error)
 	MemoryPeaks(ctx context.Context, node, repo domain.ID, role domain.RunRole) ([]uint64, error)
 	ResourceReport(context.Context, domain.TimeRange) (*domain.ResourceReport, error)

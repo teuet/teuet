@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/coord"
@@ -68,8 +69,7 @@ func (s *service) ReportDefect(ctx context.Context, actor domain.Principal, req 
 
 // Sweep runs periodic maintenance and drains any resulting CAS expiry requests.
 func (s *service) Sweep(ctx context.Context) error {
-	var expiry []domain.Hash
-	retention := int64(-1)
+	var at time.Time
 	err := s.update(ctx, l0, func(c command) error {
 		c.tx = &sweepTx{Tx: c.tx}
 		for _, step := range []func() error{c.sweepExpiry, c.sweepProbes, c.sweepUnleasable, c.sweepStoppedCommits, c.sweepCoalesce, c.sweepPostMergeInvariant, c.sweepBatchSuite} {
@@ -142,33 +142,35 @@ func (s *service) Sweep(ctx context.Context) error {
 		if err := c.revokeDrainedNodeTokens(""); err != nil {
 			return err
 		}
-		hour := c.at.Unix() / 3600
-		if s.retentionHour.Load() == hour {
-			return nil
-		}
-		if err := c.sweepTokenWaste(); err != nil {
-			return err
-		}
-		retention = hour
-		if err := c.tx.PruneOutbox(ctx, c.at.Add(-outboxRetention)); err != nil || s.cfg.CAS == nil {
-			return err
-		}
-		expiry, err = c.requestArtifactExpiry()
-		return err
+		at = c.at
+		return nil
 	})
 	if err != nil {
 		return err
 	}
-	if len(expiry) > 0 {
-		if err := s.expireArtifacts(ctx, expiry); err != nil {
+	hour := at.Unix() / 3600
+	if s.retentionHour.Load() == hour || !s.retentionMu.TryLock() {
+		return nil
+	}
+	defer s.retentionMu.Unlock()
+	if s.retentionHour.Load() == hour {
+		return nil
+	}
+	if err := s.update(ctx, l0, func(c command) error {
+		if err := c.sweepTokenWaste(); err != nil {
+			return err
+		}
+		return c.tx.PruneOutbox(ctx, at.Add(-outboxRetention))
+	}); err != nil {
+		return err
+	}
+	if s.cfg.CAS != nil {
+		if err := s.updateArtifactExpiry(ctx, at); err != nil {
 			return err
 		}
 	}
-	// Close the hourly gate only after retention committed and drained, so a
-	// failed sweep or delete is retried on the next sweep.
-	if retention >= 0 {
-		s.retentionHour.Store(retention)
-	}
+	// A failed sweep or delete leaves the gate open for the next sweep.
+	s.retentionHour.Store(hour)
 	return nil
 }
 
