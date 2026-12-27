@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
@@ -228,6 +229,132 @@ func (f reviewFacts) repair(artifact domain.Hash) *domain.Verdict {
 	return nil
 }
 
+// ConflictReviewContext describes an approved delivery of the current goal revision
+// that came back only because Git reported a conflict (SPEC §4.4).
+type ConflictReviewContext struct {
+	Approved      domain.Hash
+	Approval      domain.Verdict
+	ConflictFiles []string
+}
+
+// conflictReview reports whether d's current delivery came back from an approved delivery of the
+// same goal revision only because Git reported a conflict, returning the approved delivery, its
+// approval verdict, and the conflicting files named by the mechanical rework(s).
+func conflictReview(ctx context.Context, tx store.Reader, d domain.Dossier) (*ConflictReviewContext, error) {
+	if tx == nil || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || len(d.RepoTargets) == 0 {
+		return nil, nil
+	}
+	runs, err := tx.Runs(ctx, &d.ID)
+	if err != nil {
+		return nil, err
+	}
+	history, err := deliveryReviewHistory(ctx, tx, d.ID)
+	if err != nil {
+		return nil, err
+	}
+	verdicts, err := tx.Verdicts(ctx, d.ID)
+	if err != nil {
+		return nil, err
+	}
+	f := collectReviewFacts(d, runs, history, verdicts)
+	briefs := make(map[domain.ID]string)
+	for _, row := range history {
+		if row.Kind != domain.EventRunQueued && row.Kind != domain.EventRunFailover {
+			continue
+		}
+		if briefs[row.EntityID] != "" {
+			continue
+		}
+		for _, change := range row.Detail.Changes {
+			if change.Field == "brief" {
+				var text string
+				if json.Unmarshal(change.After, &text) == nil && text != "" {
+					briefs[row.EntityID] = text
+				}
+			}
+		}
+	}
+	artifact := d.Delivery.ArtifactSHA256
+	var cleared []domain.Hash
+	var conflicts []string
+	var end int
+	for i, row := range slices.Backward(history) {
+		if !DeliveryEvent(row) {
+			if end > 0 && row.Kind == domain.EventReworkDecided {
+				if row.Detail.ReasonCode != "merge_conflict" {
+					return nil, nil
+				}
+				if cleared == nil {
+					if len(row.Detail.ArtifactHashes) == 0 {
+						return nil, nil
+					}
+					cleared = row.Detail.ArtifactHashes
+				}
+			}
+			continue
+		}
+		run := f.deliveryRun(row)
+		if end > 0 {
+			previous := row.Detail.ArtifactHashes[0]
+			if !slices.Contains(cleared, previous) {
+				return nil, nil
+			}
+			prevMatches := deliveryRunMatches(history[i:end], previous, false)
+			reviewed, failed, _, _ := f.review(previous, prevMatches, reviewRoundMatches(history[i:end], previous))
+			if failed {
+				return nil, nil
+			}
+			if len(reviewed) > 0 {
+				if v, ok := f.approvalVerdict(previous, reviewed); ok {
+					slices.Reverse(conflicts)
+					return &ConflictReviewContext{Approved: previous, Approval: v, ConflictFiles: conflicts}, nil
+				}
+			}
+			if v := f.repair(previous); v != nil {
+				slices.Reverse(conflicts)
+				return &ConflictReviewContext{Approved: previous, Approval: *v, ConflictFiles: conflicts}, nil
+			}
+		} else if row.Detail.ArtifactHashes[0] != artifact {
+			return nil, nil
+		}
+		if run.ID == "" || !f.mechanical[run.ID] || run.Provenance == nil || *run.Provenance != domain.RunFromRework {
+			return nil, nil
+		}
+		if files := extractConflictFiles(briefs[run.ID]); files != "" && !slices.Contains(conflicts, files) {
+			conflicts = append(conflicts, files)
+		}
+		end, cleared = i, nil
+	}
+	return nil, nil
+}
+
+func (f reviewFacts) approvalVerdict(artifact domain.Hash, reviewed []domain.ID) (domain.Verdict, bool) {
+	for _, v := range slices.Backward(f.verdicts[artifact]) {
+		if v.Principal.Kind == domain.PrincipalRun && slices.Contains(reviewed, v.Principal.ID) &&
+			v.Decision == domain.DecisionApprove && v.DeniedAt == nil {
+			return v, true
+		}
+	}
+	return domain.Verdict{}, false
+}
+
+func extractConflictFiles(brief string) string {
+	for _, prefix := range []string{"Git reports conflicts in ", "Git reported no conflicting file; "} {
+		_, rest, ok := strings.Cut(brief, prefix)
+		if !ok {
+			continue
+		}
+		if before, _, ok := strings.Cut(rest, "). 2) "); ok {
+			return prefix + before
+		}
+		if before, _, ok := strings.Cut(rest, ")."); ok {
+			return prefix + before
+		}
+		return prefix + strings.TrimSpace(rest)
+	}
+	return ""
+}
+
 // retainedApprovers follows conflict reworks with identical patches back to the approval
 // they inherited. It uses the enqueue event even after a store reload.
 func (f reviewFacts) retainedApprovers(history []domain.AuditRow, artifact domain.Hash) ([]domain.ID, domain.Hash) {
@@ -236,11 +363,16 @@ func (f reviewFacts) retainedApprovers(history []domain.AuditRow, artifact domai
 	var end int
 	for i, row := range slices.Backward(history) {
 		if !DeliveryEvent(row) {
-			if end > 0 && row.Kind == domain.EventReworkDecided && row.Detail.ReasonCode == "merge_conflict" && cleared == nil {
-				if len(row.Detail.ArtifactHashes) == 0 {
+			if end > 0 && row.Kind == domain.EventReworkDecided {
+				if row.Detail.ReasonCode != "merge_conflict" {
 					return nil, ""
 				}
-				cleared = row.Detail.ArtifactHashes
+				if cleared == nil {
+					if len(row.Detail.ArtifactHashes) == 0 {
+						return nil, ""
+					}
+					cleared = row.Detail.ArtifactHashes
+				}
 			}
 			continue
 		}
@@ -269,19 +401,28 @@ func (f reviewFacts) retainedApprovers(history []domain.AuditRow, artifact domai
 	return nil, ""
 }
 
-func (f reviewFacts) deliveryPatch(row domain.AuditRow) (domain.Hash, domain.Run) {
+func (f reviewFacts) deliveryRun(row domain.AuditRow) domain.Run {
 	if row.Detail.ReasonCode == "run_receipt" && len(row.Detail.RelatedIDs) == 1 {
 		id := row.Detail.RelatedIDs[0]
 		run := f.runs[id]
 		done := f.completed[id]
 		if (run.Role == domain.RunWorker || run.Role == domain.RunReviewer) && run.Outcome != nil && *run.Outcome == domain.RunSucceeded &&
 			slices.Contains(done.Detail.ArtifactHashes, row.Detail.ArtifactHashes[0]) {
-			for _, change := range done.Detail.Changes {
-				var patch domain.Hash
-				if change.Field == PatchIdentityField && json.Unmarshal(change.After, &patch) == nil && domain.ValidDigest(patch) {
-					return patch, run
-				}
-			}
+			return run
+		}
+	}
+	return domain.Run{}
+}
+
+func (f reviewFacts) deliveryPatch(row domain.AuditRow) (domain.Hash, domain.Run) {
+	run := f.deliveryRun(row)
+	if run.ID == "" {
+		return "", domain.Run{}
+	}
+	for _, change := range f.completed[run.ID].Detail.Changes {
+		var patch domain.Hash
+		if change.Field == PatchIdentityField && json.Unmarshal(change.After, &patch) == nil && domain.ValidDigest(patch) {
+			return patch, run
 		}
 	}
 	return "", domain.Run{}

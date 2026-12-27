@@ -130,6 +130,7 @@ export const messages = {
   "detail.review.blocked": { en: "blocked", zh: "已阻止" },
   "detail.review.noted": { en: "noted", zh: "仅记录" },
   "detail.review.repaired": { en: "repaired by the reviewer", zh: "已由评审者修复" },
+  "detail.review.retained": { en: "Retained approval from {sha} (same patch)", zh: "补丁相同，沿用 {sha} 的评审批准" },
   "detail.review.wrote": { en: "{model} wrote {files}.", zh: "{model} 编写了 {files}。" },
   "detail.review.unseen": { en: "No second vendor has seen these lines.", zh: "没有第二个供应商看过这些行。" },
   "detail.attempts.fold.one": { en: "1 earlier attempt", zh: "1 次更早的尝试" },

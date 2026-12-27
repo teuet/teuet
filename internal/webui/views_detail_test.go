@@ -30,6 +30,7 @@ type detailFixture struct {
 	gets          map[string]int
 	auditOverride []map[string]any
 	lateNote      string
+	retainedFrom  string
 }
 
 type detailPost struct {
@@ -335,6 +336,9 @@ func (f *detailFixture) view(id string) map[string]any {
 		"cost":         map[string]any{"value": 0.84}, "evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{hashA}}}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if id == "d-w9" && f.retainedFrom != "" {
+		view["review_retained_from"] = f.retainedFrom
+	}
 	if id == "d-w8" && f.lateNote != "" {
 		view["notes_after_delivery"] = []any{map[string]any{
 			"author": map[string]any{"id": "bob", "kind": "human"}, "payload": map[string]any{"note": f.lateNote},
@@ -471,6 +475,16 @@ func (f *detailFixture) start(t *testing.T) *httptest.Server {
 
 func newDetailFixture() *detailFixture {
 	return &detailFixture{kind: "human", mode: "ok", gets: map[string]int{}}
+}
+
+func TestItemDetailShowsRetainedApproval(t *testing.T) {
+	f := newDetailFixture()
+	f.retainedFrom = "123456abcdef" + strings.Repeat("0", 52)
+	p := openDetailPage(t, f, "#/work", 900)
+	p.open("O4.KR2.W9", "review")
+	p.eq("review summary", `document.querySelector('[data-stage="review"] .ip-meta').textContent`,
+		"Retained approval from 123456abcdef (same patch)")
+	p.AssertClean(t)
 }
 
 // detailPage starts a browser on the harness at the given viewport height and returns small helpers.

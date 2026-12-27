@@ -653,6 +653,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			DeliverySHA256s:         pulled.DeliverySHA256s,
 			DeliveryPatchIdentities: pulled.DeliveryPatchIdentities,
 			ReviewedSHA256s:         pulled.ReviewedSHA256s,
+			ConflictReview:          pulled.ConflictReview,
 			MayRepair:               pulled.MayRepair,
 			ReviewArtifact:          pulled.ReviewArtifact,
 			CanRedeliver:            pulled.CanRedeliver,

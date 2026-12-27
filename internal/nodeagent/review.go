@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,6 +25,7 @@ type reviewCheckout struct {
 	root, dir, oid       string
 	targetRef, targetOID string
 	reviewed             domain.Hash // the commit of the delivery reviewed before, if any
+	conflictReview       bool        // true when judging only what resolving a Git conflict changed
 }
 
 // reviewCheckouts resolves every repository of a reviewer lease before anything is prepared.
@@ -35,7 +37,7 @@ func (a *agent) reviewCheckouts(ctx context.Context, pull kernel.PullLeaseResult
 	var out []reviewCheckout
 	for _, id := range slices.Sorted(maps.Keys(pull.DeliverySHA256s)) {
 		digest := pull.DeliverySHA256s[id]
-		r := reviewCheckout{repoID: id, root: roots[id], dir: pull.RepoDirs[id], reviewed: pull.ReviewedSHA256s[id]}
+		r := reviewCheckout{repoID: id, root: roots[id], dir: pull.RepoDirs[id], reviewed: pull.ReviewedSHA256s[id], conflictReview: pull.ConflictReview}
 		if !several && digest != pull.ReviewArtifact || several && r.dir == "" ||
 			len(pull.RepoIDs) > 0 && !slices.Contains(pull.RepoIDs, id) {
 			return nil, errors.New("reviewer delivery does not match the leased artifact and repository")
@@ -114,16 +116,183 @@ func (a *agent) prepareReview(ctx context.Context, run domain.Run, reviews []rev
 			bases += "- " + r.dir + ": " + base + "\n"
 		}
 		if r.reviewed != "" {
-			changed += "- " + cmp.Or(r.dir, "the repository") + ": " + a.changedSince(ctx, wt.Path, r) + "\n"
+			if r.conflictReview {
+				changed += "- " + cmp.Or(r.dir, "the repository") + ":\n" + a.patchDiffSince(ctx, wt.Path, r) + "\n"
+			} else {
+				changed += "- " + cmp.Or(r.dir, "the repository") + ": " + a.changedSince(ctx, wt.Path, r) + "\n"
+			}
 		}
 	}
 	if workspace != "" {
 		wt = Worktree{Path: workspace}
 	}
 	if changed != "" {
-		changed = "\nWhat changed since the earlier review (a new base brings changes that are not of this delivery):\n" + changed
+		if len(reviews) > 0 && reviews[0].conflictReview {
+			changed = "\nDifference between the approved patch and the new patch (excluding changes brought by the target branch):\n" + changed
+		} else {
+			changed = "\nWhat changed since the earlier review (a new base brings changes that are not of this delivery):\n" + changed
+		}
 	}
 	return wt, bases + changed, nil
+}
+
+const maxConflictPatchDiffBytes = 32 << 10
+
+// patchDiffSince compares the approved delivery's patch against the new delivery's patch
+// (excluding changes brought by the target branch and line-number shifts) so a conflict
+// reviewer sees only what resolving the conflict changed (SPEC §4.4).
+func (a *agent) patchDiffSince(ctx context.Context, clone string, r reviewCheckout) string {
+	oid, err := a.readCommit(ctx, r.reviewed)
+	if err == nil {
+		_, err = merge.RunGit(ctx, clone, "cat-file", "-e", oid+"^{commit}")
+	}
+	if err != nil {
+		return "unavailable, the commit reviewed then is not on this machine"
+	}
+	if oid == r.oid {
+		return "no difference between the two patches"
+	}
+	baseOf := func(commit string) (string, error) {
+		if r.targetOID != "" {
+			if base, err := gitLine(ctx, clone, "merge-base", commit, r.targetOID); err == nil && base != "" && base != commit {
+				return base, nil
+			}
+		}
+		return gitLine(ctx, clone, "rev-parse", "--verify", commit+"^")
+	}
+	oldBase, err := baseOf(oid)
+	if err != nil {
+		return "unavailable, base commit of the approved delivery is not on this machine"
+	}
+	newBase, err := baseOf(r.oid)
+	if err != nil {
+		return "unavailable, base commit of the new delivery is not on this machine"
+	}
+	oldPatch, err := merge.RunGit(ctx, clone, "--no-replace-objects", "diff", "--no-renames", "--no-ext-diff",
+		"--no-relative", "--ignore-submodules=none", "--unified=0", oldBase, oid, "--")
+	if err != nil {
+		return "unavailable, could not read the approved patch"
+	}
+	newPatch, err := merge.RunGit(ctx, clone, "--no-replace-objects", "diff", "--no-renames", "--no-ext-diff",
+		"--no-relative", "--ignore-submodules=none", "--unified=0", newBase, r.oid, "--")
+	if err != nil {
+		return "unavailable, could not read the new patch"
+	}
+	return diffNormalizedPatches(ctx, oldPatch, newPatch)
+}
+
+func diffNormalizedPatches(ctx context.Context, oldPatch, newPatch string) string {
+	oldFiles := splitAndNormalizePatch(oldPatch)
+	newFiles := splitAndNormalizePatch(newPatch)
+	keys := make(map[string]struct{}, len(oldFiles)+len(newFiles))
+	for k := range oldFiles {
+		keys[k] = struct{}{}
+	}
+	for k := range newFiles {
+		keys[k] = struct{}{}
+	}
+	var b strings.Builder
+	for _, header := range slices.Sorted(maps.Keys(keys)) {
+		before, after := oldFiles[header], newFiles[header]
+		if before == after {
+			continue
+		}
+		delta, err := diffText(ctx, before, after)
+		if err != nil || delta == "" {
+			continue
+		}
+		if b.Len() == 0 {
+			b.WriteString("--- approved.patch\n+++ new.patch\n")
+		}
+		b.WriteString(header)
+		b.WriteByte('\n')
+		b.WriteString(delta)
+		if !strings.HasSuffix(delta, "\n") {
+			b.WriteByte('\n')
+		}
+		if b.Len() >= maxConflictPatchDiffBytes {
+			out := b.String()[:maxConflictPatchDiffBytes]
+			return out + "\n[patch difference truncated; inspect in the worktree]"
+		}
+	}
+	if b.Len() == 0 {
+		return "no difference between the two patches"
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// splitAndNormalizePatch splits a zero-context diff by file. It drops index lines and replaces
+// hunk headings with a separator so neither line shifts nor nearby text from the target branch
+// appear in the comparison.
+func splitAndNormalizePatch(raw string) map[string]string {
+	if raw == "" {
+		return nil
+	}
+	out := make(map[string]string)
+	var header string
+	var cur strings.Builder
+	inHeader := false
+	flush := func() {
+		if header != "" {
+			out[header] = cur.String()
+		}
+	}
+	for line := range strings.SplitSeq(raw, "\n") {
+		if strings.HasPrefix(line, "diff --git ") {
+			flush()
+			header = line
+			cur.Reset()
+			inHeader = true
+			continue
+		}
+		if header == "" {
+			continue
+		}
+		switch {
+		case inHeader && strings.HasPrefix(line, "index "):
+			continue
+		case strings.HasPrefix(line, "@@ "):
+			inHeader = false
+			line = "@@"
+		case inHeader && line == "GIT binary patch":
+			inHeader = false
+		}
+		cur.WriteString(line)
+		cur.WriteByte('\n')
+	}
+	flush()
+	return out
+}
+
+func diffText(ctx context.Context, before, after string) (string, error) {
+	dir, err := os.MkdirTemp("", "teuet-patch-diff-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	p1 := filepath.Join(dir, "approved.patch")
+	p2 := filepath.Join(dir, "new.patch")
+	if err := os.WriteFile(p1, []byte(before), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(p2, []byte(after), 0o600); err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, "git", "diff", "--no-index", "--no-color", "--", p1, p2)
+	raw, err := cmd.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+			return "", err
+		}
+	}
+	// Drop the 4-line temporary-file header ("diff --git", "index", "---", "+++").
+	lines := strings.Split(string(raw), "\n")
+	start := 0
+	for start < len(lines) && !strings.HasPrefix(lines[start], "@@ ") {
+		start++
+	}
+	return strings.Join(lines[start:], "\n"), nil
 }
 
 // changedSince tells a reviewer how to see what a repository changed since the earlier review.

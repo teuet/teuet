@@ -1574,9 +1574,10 @@ queue:
 			}
 		}
 		var reviewed map[domain.ID]domain.Hash
+		conflictOnly := false
 		mayRepair := false
 		if dossierPtr != nil && leased.Role == domain.RunReviewer && !isDesignReview && leased.Kind != domain.KindSample && !leased.CommentReview() {
-			if reviewed, err = reviewedCommits(ctx, tx, *dossierPtr, leased, repoIDs); err != nil {
+			if reviewed, conflictOnly, err = reviewedCommits(ctx, tx, *dossierPtr, leased, repoIDs); err != nil {
 				return PullResult{}, err
 			}
 			if mayRepair, err = MayRepair(ctx, tx, *dossierPtr); err != nil {
@@ -1665,6 +1666,7 @@ queue:
 			DeliverySHA256s:         deliverySHA256s,
 			DeliveryPatchIdentities: deliveryPatchIdentities,
 			ReviewedSHA256s:         reviewed,
+			ConflictReview:          conflictOnly,
 			MayRepair:               mayRepair,
 			ReviewArtifact:          reviewArtifact,
 			CanRedeliver:            canRedeliver,
@@ -2715,34 +2717,46 @@ func reviewerDeliveryCommits(ctx context.Context, tx store.Reader, d domain.Doss
 
 // reviewedCommits resolves the delivery that was reviewed before and sent back, or the one that a
 // continued session saw last, like reviewerDeliveryCommits does the present one. It is nil when this
-// is the first review.
-func reviewedCommits(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run, bases []domain.ID) (map[domain.ID]domain.Hash, error) {
-	earlier, _, err := objections(ctx, tx, d)
+// is the first review. conflictOnly is true when the earlier delivery was approved and came back
+// only because Git reported a conflict (SPEC §4.4).
+func reviewedCommits(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run, bases []domain.ID) (map[domain.ID]domain.Hash, bool, error) {
+	cr, err := conflictReview(ctx, tx, d)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if run.SessionID != "" {
+	var earlier domain.Hash
+	conflictOnly := false
+	if cr != nil {
+		earlier, conflictOnly = cr.Approved, true
+	} else {
+		earlier, _, err = objections(ctx, tx, d)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	if !conflictOnly && run.SessionID != "" {
 		rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID})
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		seen := leasedDelivery(run.ResumeRunID, rows)
 		if artifact, err := tx.Artifact(ctx, seen); err == nil && artifact.Type != domain.ArtifactDesign {
 			earlier = seen
 		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	if earlier == "" {
-		return nil, nil
+		return nil, false, nil
 	}
 	if d.Bundled() {
-		return map[domain.ID]domain.Hash{"": earlier}, nil
+		return map[domain.ID]domain.Hash{"": earlier}, conflictOnly, nil
 	}
 	delivery := *d.Delivery
 	delivery.ArtifactSHA256 = earlier
 	d.Delivery = &delivery
-	return reviewerDeliveryCommits(ctx, tx, d, bases)
+	commits, err := reviewerDeliveryCommits(ctx, tx, d, bases)
+	return commits, conflictOnly, err
 }
 
 // leanReadingNote is a fixed section every worker brief carries so a worker session does not
@@ -3147,6 +3161,14 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	}
 	isDesignReview := run.Role == domain.RunReviewer && !run.CommentReview() && design.AwaitingReview()
 	isDesignRun := run.Role == domain.RunWorker && !rebaseOnly && design.AwaitingDesign()
+	var conflictRev *ConflictReviewContext
+	if run.Role == domain.RunReviewer && !run.CommentReview() && !isDesignReview && run.Kind != domain.KindSample {
+		var cerr error
+		conflictRev, cerr = conflictReview(ctx, tx, *d)
+		if cerr != nil {
+			return "", cerr
+		}
+	}
 
 	if run.Role == domain.RunReviewer {
 		if isDesignReview {
@@ -3172,11 +3194,15 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 					fmt.Fprintf(&b, "- %s\n", p)
 				}
 			}
-			if !run.CommentReview() && design.Artifact != "" {
+			if !run.CommentReview() && design.Artifact != "" && conflictRev == nil {
 				fmt.Fprintf(&b, "Design (%s):%sSay where the delivery departs from this design without a reason.\n", design.Artifact, designTextMarker)
 			}
 			if !run.CommentReview() {
-				b.WriteString(reviewEvidenceNote + reviewRealPathNote + reviewFactsNote)
+				if conflictRev != nil {
+					b.WriteString(reviewEvidenceNote + reviewFactsNote)
+				} else {
+					b.WriteString(reviewEvidenceNote + reviewRealPathNote + reviewFactsNote)
+				}
 			}
 		}
 	}
@@ -3224,11 +3250,15 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		}
 	}
 	if run.Role == domain.RunReviewer {
-		objections, err := renderReviewObjections(ctx, tx, *d)
-		if err != nil {
-			return "", err
+		if conflictRev != nil {
+			b.WriteString(renderConflictReview(*conflictRev, d.ID))
+		} else {
+			objections, err := renderReviewObjections(ctx, tx, *d)
+			if err != nil {
+				return "", err
+			}
+			b.WriteString(objections)
 		}
-		b.WriteString(objections)
 	} else if !rebaseOnly {
 		history, err := renderWorkerHistory(ctx, tx, *d)
 		if err != nil {

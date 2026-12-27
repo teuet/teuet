@@ -797,6 +797,8 @@ func formatDossierViewMode(view dossierJSON, now time.Time, all bool) string {
 	})
 	if view.SeenByL3 {
 		fmt.Fprintf(&b, "  Review:     %s\n", seenText)
+	} else if view.ReviewRetainedFrom != "" {
+		fmt.Fprintf(&b, "  Review:     retained approval from %s (same patch)\n", shortHash(view.ReviewRetainedFrom))
 	}
 	if text := outcomeText(view.Outcome); text != "" {
 		fmt.Fprintf(&b, "  Outcome:    %s\n", text)

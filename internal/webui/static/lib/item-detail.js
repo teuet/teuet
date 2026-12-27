@@ -180,6 +180,9 @@ function summaryText(view, stage, cell) {
   }
   const step = (cell?.pipeline || []).find((p) => p.stage === stage);
   const status = step?.status || "pending";
+  if (stage === "review" && view.review_retained_from) {
+    return t("detail.review.retained", { sha: shortHash(view.review_retained_from) });
+  }
   if (status === "skipped") return step.skip_reason ? t(`detail.skip.${step.skip_reason}`) : word(status);
   if (step?.other_vendor_than) return t("wait.otherVendor", { vendor: step.other_vendor_than });
   // Why L0 requires the review of a small delivery stands beside whatever the stage says.

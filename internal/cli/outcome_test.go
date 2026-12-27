@@ -37,6 +37,18 @@ func TestDossierShowsReportSeenByL3(t *testing.T) {
 	}
 }
 
+func TestDossierShowsRetainedReview(t *testing.T) {
+	approved := domain.Hash("abcdef1234567890" + strings.Repeat("0", 48))
+	got := formatDossierView(encodeDossier(domain.DossierView{ReviewRetainedFrom: approved}), time.Unix(0, 0))
+	if !strings.Contains(got, "Review:     retained approval from abcdef123456 (same patch)\n") {
+		t.Errorf("expected retained review line, got:\n%s", got)
+	}
+	empty := formatDossierView(encodeDossier(domain.DossierView{}), time.Unix(0, 0))
+	if strings.Contains(empty, "retained approval") {
+		t.Errorf("unexpected retained review line:\n%s", empty)
+	}
+}
+
 func TestDossierShowsEachRepository(t *testing.T) {
 	got := formatDossierView(encodeDossier(domain.DossierView{Repositories: []domain.RepositoryPublication{
 		{RepoID: "repo-1", Name: "alice", State: "landed", Ref: "0123abcd"},
