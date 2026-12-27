@@ -96,6 +96,11 @@ func TestClaudeRevisedMessageUsageBeforeFirstWrite(t *testing.T) {
 		got.BeforeFirstWrite == nil || *got.BeforeFirstWrite != 18 {
 		t.Fatalf("usage = %+v, want 18 tokens (13 input, 5 output) before first write", got)
 	}
+	if got.MedianStepTokens == nil || *got.MedianStepTokens != 9 ||
+		got.PeakStepTokens == nil || *got.PeakStepTokens != 14 || got.WaitingTokens != nil ||
+		got.Turns == nil || *got.Turns != 2 {
+		t.Fatalf("usage = %+v, want 2 steps, median 9, peak 14 and waiting unknown", got)
+	}
 }
 
 //go:embed testdata/oauth_usage.json

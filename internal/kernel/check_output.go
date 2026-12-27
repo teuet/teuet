@@ -2,8 +2,11 @@ package kernel
 
 import (
 	"cmp"
+	"regexp"
+
 	"encoding/json"
 	"fmt"
+	"github.com/teuet/teuet/internal/domain"
 	"slices"
 	"strings"
 )
@@ -27,6 +30,7 @@ func readEvidence(evidence []byte) (out checkOutput, judged, commit string) {
 		}
 		FailOnBase *struct {
 			Delivery *checkOutput
+			Base     *checkOutput
 			Reason   string
 		} `json:"fail_on_base"`
 	}
@@ -44,6 +48,8 @@ func readEvidence(evidence []byte) (out checkOutput, judged, commit string) {
 		judged = e.FailOnBase.Reason
 		if e.FailOnBase.Delivery != nil {
 			out = *e.FailOnBase.Delivery
+		} else if e.FailOnBase.Base != nil {
+			out = *e.FailOnBase.Base
 		}
 	}
 	return out, judged, e.Commit
@@ -222,4 +228,53 @@ func firstLines(lines []string) string {
 		kept = append(kept, line)
 	}
 	return strings.Join(kept, " ")
+}
+
+var checkOutputRef = regexp.MustCompile(`cas:sha256:([a-f0-9]{64})`)
+
+func (c command) verifyCheckArtifact(artifact domain.Artifact) error {
+	if err := validateArtifact(artifact); err != nil {
+		return err
+	}
+	if c.s.cfg.CAS == nil {
+		return nil
+	}
+	return c.s.cfg.CAS.Verify(c.ctx, artifact)
+}
+
+// checkOutputTails reads the acceptance receipts cited in the rejection.
+func (c command) checkOutputTails(dossierID, runID domain.ID, reason string) string {
+	if c.s.cfg.CAS == nil {
+		return ""
+	}
+	links, err := c.tx.ArtifactLinks(c.ctx, dossierID)
+	if err != nil {
+		return ""
+	}
+	var tails []string
+	for _, match := range checkOutputRef.FindAllStringSubmatch(reason, -1) {
+		hash := domain.Hash(match[1])
+		if !slices.ContainsFunc(links, func(link domain.ArtifactLink) bool {
+			return link.ArtifactSHA256 == hash && link.RunID != nil && *link.RunID == runID
+		}) {
+			continue
+		}
+		artifact, err := c.tx.Artifact(c.ctx, hash)
+		if err != nil || artifact.Type != domain.ArtifactAcceptanceReceipt {
+			continue
+		}
+		body, err := storedBody(c.ctx, c.s.cfg.CAS, artifact)
+		if err != nil {
+			tails = append(tails, match[0]+": output unavailable")
+			continue
+		}
+		out, _, _ := readEvidence(body)
+		if tail := outputEnd(out); tail != "" {
+			tails = append(tails, match[0]+"\n"+tail)
+		}
+	}
+	if len(tails) == 0 {
+		return ""
+	}
+	return "\n\n" + strings.Join(tails, "\n\n")
 }

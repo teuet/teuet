@@ -130,6 +130,7 @@ type StartRequest struct {
 // Usage reports runtime-observed token and cost values; absent means unavailable (SPEC §1.3 K7, §12.2).
 type Usage struct {
 	domain.TokenParts
+	domain.StepUsage
 	Tokens           *int64        `json:"tokens,omitempty"`
 	BeforeFirstWrite *int64        `json:"before_first_write,omitempty"`
 	Context          *int64        `json:"context,omitempty"` // the last step alone: what the session holds
@@ -365,8 +366,9 @@ type VerifyRequest struct {
 
 // VerifyResult reports a deterministic check outcome and its evidence artifacts (SPEC §12.2).
 type VerifyResult struct {
-	Result   domain.VerificationResult `json:"result"`
-	Evidence []domain.Artifact         `json:"evidence"`
+	Result    domain.VerificationResult `json:"result"`
+	Execution *domain.CheckExecution    `json:"execution,omitempty"`
+	Evidence  []domain.Artifact         `json:"evidence"`
 	// ReusedFrom is the evidence artifact hash of a prior probe run this result reuses
 	// instead of re-running the command (SPEC §4, requirement 2: verification that
 	// scales). Set only when a recorded pass on the same tree covers the check;

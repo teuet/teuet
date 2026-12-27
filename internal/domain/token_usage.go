@@ -65,6 +65,22 @@ func (p TokenParts) Add(q TokenParts) TokenParts {
 	return TokenParts{add(p.Input, q.Input), add(p.CacheRead, q.CacheRead), add(p.Output, q.Output), add(p.Turns, q.Turns)}
 }
 
+// StepUsage summarizes model calls in a run. WaitingTokens counts only confirmed wait-only calls.
+type StepUsage struct {
+	MedianStepTokens *int64 `json:"median_step_tokens,omitempty"`
+	PeakStepTokens   *int64 `json:"peak_step_tokens,omitempty"`
+	WaitingTokens    *int64 `json:"waiting_tokens,omitempty"`
+}
+
+func (s StepUsage) Valid() bool {
+	for _, n := range []*int64{s.MedianStepTokens, s.PeakStepTokens, s.WaitingTokens} {
+		if n != nil && *n < 0 {
+			return false
+		}
+	}
+	return s.MedianStepTokens == nil || s.PeakStepTokens == nil || *s.MedianStepTokens <= *s.PeakStepTokens
+}
+
 type TokenTally struct {
 	Tokens *int64 `json:"tokens"`
 	TokenParts
@@ -81,6 +97,7 @@ type TokenGroup struct {
 }
 
 type ExpensiveRun struct {
+	StepUsage
 	ID    ID     `json:"id"`
 	Item  ID     `json:"item,omitempty"`
 	Stage string `json:"stage"`

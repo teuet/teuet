@@ -360,6 +360,18 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 	stalledByRole := make(map[string][]domain.ID)
 	stalledCount := make(map[string]int)
 	var heldChecks dispatch.HeldChecks
+	roundStalls := func(r domain.Run) bool {
+		return (r.Role == domain.RunMerge || r.Role == domain.RunVerifier) && r.Kind == domain.KindItem && r.DossierID != nil &&
+			r.LeaseEpoch == 0 && r.EndedAt == nil && at.Sub(r.QueuedAt) >= DispatchStallAfter
+	}
+	var mergeWaits map[domain.ID]bool
+	if slices.ContainsFunc(runs, roundStalls) {
+		queued := slices.DeleteFunc(slices.Clone(runs), func(r domain.Run) bool { return !roundStalls(r) })
+		mergeWaits, err = dispatch.MergeRoundWaits(ctx, tx, queued, dossierByID, at)
+		if err != nil {
+			return DetectorResult{}, err
+		}
+	}
 	for _, r := range runs {
 		if r.LeaseEpoch == 0 && r.EndedAt == nil && r.Kind != domain.KindSample && at.Sub(r.QueuedAt) >= DispatchStallAfter {
 			if providerWait[r.ID] {
@@ -387,6 +399,9 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 					continue
 				}
 			}
+			if mergeWaits[r.ID] {
+				continue
+			}
 			// A run that was never leased has no runtime yet; its role says what is stuck.
 			role := string(r.Role)
 			stalledCount[role]++
@@ -411,12 +426,18 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 		})
 	}
 
+	slowChecks, preMergeRuns, err := mergeCheckAlerts(ctx, tx, orderedDossiers, runs, waits, at)
+	if err != nil {
+		return DetectorResult{}, err
+	}
+	desired = append(desired, slowChecks...)
+
 	// 9. run_silent (SPEC §5.1, §8.3): a live lease with no recent activity.
 	// An accepted retry window on the assigned pool can explain the silence.
 	silentRunsByPool := make(map[domain.ID][]domain.ID)
 	silentDossiersByPool := make(map[domain.ID][]domain.ID)
 	for _, r := range runs {
-		if !Silent(r, pools, at) {
+		if preMergeRuns[r.ID] || !Silent(r, pools, at) {
 			continue
 		}
 		poolID := cmp.Or(r.PoolID, domain.ID("unknown"))

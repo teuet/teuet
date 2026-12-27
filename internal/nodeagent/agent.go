@@ -43,9 +43,17 @@ const (
 	defaultPollInterval      = 1 * time.Second
 )
 
-// DefaultDrainTimeout is how long a draining node waits for its runs. It is longer than the
-// longest worker run measured (70 minutes), so a version change does not cut work.
-const DefaultDrainTimeout = 75 * time.Minute
+// DefaultRunWall bounds one run when the dossier sets no wall cap, so a wedged
+// run cannot hold its lease (and be heartbeated) forever.
+const DefaultRunWall = 2 * time.Hour
+
+// drainGrace is the margin past a run's wall limit for it to end, deliver, and
+// report its receipt before a draining node cancels it.
+const drainGrace = 5 * time.Minute
+
+// DefaultDrainTimeout is how long a draining node waits for runs under the default
+// wall limit: one run limit plus margin to end, deliver, and report.
+const DefaultDrainTimeout = DefaultRunWall + drainGrace
 
 // defaultRequalifyBackoff is the fallback retry delay for a runtime that failed
 // startup qualification and has no pool circuit retry_at to schedule against
@@ -77,10 +85,8 @@ var probeTimeout = 2 * time.Minute
 // shorten it.
 var probeReportTimeout = 30 * time.Second
 
-// defaultRunWall bounds one runtime run when the dossier sets no wall cap, so a
-// wedged run cannot hold its lease (and be heartbeated) forever. It is a var so
-// tests can shorten it; there is no runtime knob.
-var defaultRunWall = 2 * time.Hour
+// defaultRunWall is DefaultRunWall; a var so tests can shorten it without a runtime knob.
+var defaultRunWall = DefaultRunWall
 
 // runSilentLimit bounds inactivity after a worker has reported Progress (SPEC §8.3).
 // A var so tests can shorten it; there is no runtime knob.
@@ -122,6 +128,7 @@ type agent struct {
 	// lastEvent is the node-clock time of each active lease's last observed activity
 	// (SPEC §5.1 run_silent, §8.3).
 	lastEvent map[domain.ID]time.Time
+	checks    map[domain.ID][]*domain.CheckProgress
 	// sessionID is the adapter-reported runtime session id of each active lease, once seen
 	// (SPEC §8.3, §8.7): reported on the next heartbeat so L0 records it on the
 	// run before any receipt, surviving a later revoke or crash.
@@ -160,6 +167,7 @@ type agent struct {
 	probeSync  chan struct{}
 
 	draining       atomic.Bool
+	drainUpdate    chan struct{}
 	upgradePending atomic.Bool
 
 	// Dynamic worker and verifier concurrency limits, guarded by mu (SPEC §4, §9.3).
@@ -246,9 +254,6 @@ func New(
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = defaultPollInterval
 	}
-	if cfg.DrainTimeout <= 0 {
-		cfg.DrainTimeout = DefaultDrainTimeout
-	}
 	if cfg.UpgradeCheckInterval <= 0 {
 		cfg.UpgradeCheckInterval = defaultUpgradeCheckInterval
 	}
@@ -286,6 +291,7 @@ func New(
 		failed:             failed,
 		concurrency:        cfg.Concurrency,
 		verifierConfigured: cfg.VerifierConcurrency,
+		drainUpdate:        make(chan struct{}, 1),
 		workReady:          make(chan struct{}, 1),
 		pools:              make(map[domain.ID]domain.PoolSnapshot),
 		probeSync:          make(chan struct{}, 1),
@@ -1277,6 +1283,7 @@ var errRunEnded = errors.New("run ended in the ledger")
 type activeRuntime struct {
 	stop context.CancelCauseFunc
 	done chan struct{}
+	wall time.Duration
 }
 
 // runLeasedRun executes one already-leased run to a receipt. ctx bounds the run
@@ -1284,13 +1291,19 @@ type activeRuntime struct {
 // aborts a run in progress.
 func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) (kernel.RunReceipt, error) {
 	runCtx, stop := context.WithCancelCause(ctx)
-	active := activeRuntime{stop: stop, done: make(chan struct{})}
+	active := activeRuntime{stop: stop, done: make(chan struct{}), wall: runWallLimit(run, pull)}
 	a.mu.Lock()
 	if a.activeRuntimes == nil {
 		a.activeRuntimes = make(map[domain.ID]activeRuntime)
 	}
 	a.activeRuntimes[run.ID] = active
 	a.mu.Unlock()
+	if a.drainUpdate != nil {
+		select {
+		case a.drainUpdate <- struct{}{}:
+		default:
+		}
+	}
 	defer a.trackLease(run)()
 
 	stopHB := a.maybeStartRunHeartbeat(ctx)
@@ -1359,6 +1372,29 @@ func runWall(limit *time.Duration) time.Duration {
 	return defaultRunWall
 }
 
+func runWallLimit(run domain.Run, pull kernel.PullLeaseResult) time.Duration {
+	wall := runWall(pull.WallCap)
+	if run.Role == domain.RunWorker && !pull.DesignRun && len(pull.PathClaims) > 1 {
+		return wall * time.Duration(len(pull.PathClaims))
+	}
+	return wall
+}
+
+func (a *agent) drainWait() time.Duration {
+	if a.cfg.DrainTimeout > 0 {
+		return a.cfg.DrainTimeout
+	}
+	wall := defaultRunWall
+	a.mu.Lock()
+	for _, active := range a.activeRuntimes {
+		if active.wall > wall {
+			wall = active.wall
+		}
+	}
+	a.mu.Unlock()
+	return wall + drainGrace
+}
+
 // executeRun does the work of a run of any role in a temporary directory of its own. When it
 // returns, the processes of the run have ended and the directory is gone (SPEC §9.11).
 func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) (receipt kernel.RunReceipt) {
@@ -1400,7 +1436,7 @@ func interruptedRunReceipt(run domain.Run, receipt kernel.RunReceipt) kernel.Run
 		Outcome: domain.RunCancelled, ErrorMessage: ErrInterrupted.Error(),
 		SessionID: cmp.Or(receipt.SessionID, run.SessionID), WorktreePath: cmp.Or(receipt.WorktreePath, run.WorktreePath), ContextTokens: receipt.ContextTokens,
 		UsageScope: receipt.UsageScope, Tokens: receipt.Tokens, TokenParts: receipt.TokenParts,
-		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
+		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, StepUsage: receipt.StepUsage, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
 		Artifacts: slices.DeleteFunc(receipt.Artifacts, func(a domain.Artifact) bool { return a.Type != domain.ArtifactLog }),
 	}
 }
@@ -1475,7 +1511,7 @@ func (a *agent) recordReceipt(ctx context.Context, receipt kernel.RunReceipt) er
 	failed := kernel.RunReceipt{
 		RunID: receipt.RunID, LeaseEpoch: receipt.LeaseEpoch, SessionID: receipt.SessionID, WorktreePath: receipt.WorktreePath, ContextTokens: receipt.ContextTokens,
 		UsageScope: receipt.UsageScope, TokenParts: receipt.TokenParts, Tokens: receipt.Tokens,
-		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
+		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, StepUsage: receipt.StepUsage, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
 		InstructionSurfaceDigest: receipt.InstructionSurfaceDigest,
 	}
 	failReceipt(&failed, plugin.ErrorFailure, "L0 refused the receipt: %v", err)
@@ -2046,6 +2082,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// how the run ends (SPEC §9.1, §11.3).
 	tee := &transcriptTee{}
 	var retryParts *domain.TokenParts
+	var retrySteps *domain.StepUsage
+	var retryTurns *int64
 	onEvent := func(ev plugin.Event) error {
 		a.touchLastEvent(run.ID, run.LeaseEpoch, a.now())
 		watchSilence(ev)
@@ -2079,14 +2117,37 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			tee.writeLine(ev.Progress)
 			stream.writeLine(ev.Progress)
 		case ev.Usage != nil:
-			if ev.Usage.BeforeFirstWrite != nil && receipt.TokensBeforeFirstWrite == nil {
-				receipt.TokensBeforeFirstWrite = new(*ev.Usage.BeforeFirstWrite)
+			if ev.Usage.BeforeFirstWrite != nil && receipt.TokensBeforeFirstWrite == nil &&
+				(retrySteps == nil || retryParts != nil) {
+				receipt.TokensBeforeFirstWrite = new(baseTokens + *ev.Usage.BeforeFirstWrite)
 			}
 			receipt.ContextTokens = ev.Usage.Context
+			receipt.StepUsage = ev.Usage.StepUsage
+			if retrySteps != nil {
+				// A median of all calls cannot be recovered from two medians.
+				receipt.MedianStepTokens = nil
+				if retrySteps.PeakStepTokens == nil || receipt.PeakStepTokens == nil {
+					receipt.PeakStepTokens = nil
+				} else {
+					receipt.PeakStepTokens = new(max(*retrySteps.PeakStepTokens, *receipt.PeakStepTokens))
+				}
+				if retrySteps.WaitingTokens == nil || receipt.WaitingTokens == nil {
+					receipt.WaitingTokens = nil
+				} else {
+					receipt.WaitingTokens = new(*retrySteps.WaitingTokens + *receipt.WaitingTokens)
+				}
+			}
 			if ev.Usage.Tokens != nil || ev.Usage.TokenParts != (domain.TokenParts{}) {
 				receipt.TokenParts = ev.Usage.TokenParts
 				if retryParts != nil {
 					receipt.TokenParts = retryParts.Add(receipt.TokenParts)
+				} else if retrySteps != nil && (retrySteps.PeakStepTokens != nil || ev.Usage.PeakStepTokens != nil) {
+					// Session spend is already cumulative, but measured calls are per invocation.
+					if receipt.PeakStepTokens != nil && retryTurns != nil && receipt.Turns != nil {
+						receipt.Turns = new(*retryTurns + *receipt.Turns)
+					} else {
+						receipt.Turns = nil
+					}
 				}
 			}
 			if ev.Usage.Tokens != nil {
@@ -2278,6 +2339,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// before the run fails.
 	// The follow-up stays inside this run and lease, so it adds no attempt and no rework.
 	again := func(retry plugin.StartRequest, note string) error {
+		retrySteps = new(receipt.StepUsage)
+		retryTurns = receipt.Turns
+		receipt.StepUsage = domain.StepUsage{}
 		if receipt.UsageScope != domain.UsageScopeSession || retry.SessionID == "" {
 			retryParts = new(receipt.TokenParts)
 			if receipt.Tokens != nil {
@@ -2781,12 +2845,22 @@ type verifyBriefPayload struct {
 	// MainHead runs the checks on the head of BaseRef, or main, instead of the merged commit (SPEC §4.5).
 	MainHead bool `json:"main_head,omitempty"`
 	// Replay runs the checks on the delivery replayed on the head of BaseRef (SPEC §4.11).
-	Replay bool `json:"replay,omitempty"`
+	Replay       bool `json:"replay,omitempty"`
+	VerifyReplay bool `json:"verify_replay,omitempty"`
 
 	PreviousPasses map[domain.ID]map[domain.ID]domain.ReplayBasis `json:"previous_passes,omitempty"`
 }
 
 func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim, sharedTargets map[domain.ID]string) kernel.RunReceipt {
+	for attempt := 0; ; attempt++ {
+		receipt := a.verifyDelivery(ctx, run, brief, claims, sharedTargets)
+		if receipt.ErrorMessage != merge.ReasonStaleBase || attempt >= 2 {
+			return receipt
+		}
+	}
+}
+
+func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim, sharedTargets map[domain.ID]string) kernel.RunReceipt {
 	if a.verifier == nil {
 		return environmentFailure("verifier plugin is not configured")
 	}
@@ -2810,7 +2884,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	if payload.Check != nil && !slices.ContainsFunc(checks, func(c domain.Check) bool { return c.ID == payload.Check.ID }) {
 		checks = append([]domain.Check{*payload.Check}, checks...)
 	}
-	if len(checks) == 0 && len(payload.Deliveries) < 2 { // several repositories are looked at without a check too
+	if len(checks) == 0 && !payload.VerifyReplay && len(payload.Deliveries) < 2 {
 		return environmentFailure("verifier brief contains no acceptance checks")
 	}
 	// Keep probe order within each kind and run mutation after required probes.
@@ -2862,9 +2936,12 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			commits[id] = oid
 		}
 	}
-	root := filepath.Join(merge.TempDir(ctx), "checkout")
-	if err := os.Mkdir(root, 0o700); err != nil {
+	root, err := os.MkdirTemp(merge.TempDir(ctx), "checkout-")
+	if err != nil {
 		return environmentFailure("prepare verifier workspace: %v", err)
+	}
+	if merge.TempDir(ctx) == "" {
+		defer os.RemoveAll(root)
 	}
 	if batchSuite {
 		var err error
@@ -3051,10 +3128,14 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	} else if declaredScope {
 		for i, check := range checks {
 			if check.ID == domain.ScopedCheckID && scoped != nil {
+				scoped.Reads = check.Reads
 				checks[i] = *scoped
 			}
 		}
-	} else if scoped != nil {
+	} else if scoped != nil || payload.VerifyReplay {
+		if scoped == nil {
+			scoped = &domain.Check{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Spec: domain.ScopedCheckSpec}
+		}
 		index := slices.IndexFunc(checks, func(c domain.Check) bool { return c.Kind == domain.CheckMutation })
 		if index < 0 {
 			index = len(checks)
@@ -3116,7 +3197,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 				a.touchLastEvent(run.ID, run.LeaseEpoch, a.now())
 			},
 		}
-		res, err := a.verifier.Verify(ctx, req)
+		res, err := a.verifyCheck(ctx, run, req)
 		if err != nil {
 			if !batchSuite || ctx.Err() != nil {
 				return environmentFailure("verify check %s: %v", check.ID, err)
@@ -3129,7 +3210,10 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			probesPassed = false
 		}
 		evidenceHash := addEvidence(res)
-		if !report {
+		if payload.VerifyReplay && !report && verdict == domain.VerificationInconclusive {
+			return environmentFailure("scoped replay check was inconclusive")
+		}
+		if !report && !(payload.VerifyReplay && verdict == domain.VerificationPass) {
 			continue
 		}
 		probes = append(probes, kernel.ProbeEvidence{
@@ -3151,6 +3235,49 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			probes[len(probes)-1].ScopedBase = scopedBaseOID
 		}
 	}
+	if payload.Replay && len(payload.PreviousPasses) == 0 && targetCommit != "" && len(probes) > 0 {
+		repoRoot := roots[payload.RepoID]
+		tip, err := fetchSharedForVerify(ctx, payload.RepoID, repoRoot, sharedTargets, payload.BaseRef, "")
+		if err == nil && tip == "" {
+			tip, err = resolveLocalRef(ctx, repoRoot, payload.BaseRef)
+		}
+		if err != nil {
+			return environmentFailure("read target after verification: %v", err)
+		}
+		if tip != targetCommit {
+			if _, err := merge.RunGit(ctx, worktreePath, "fetch", "--no-tags", "--no-write-fetch-head", "--", repoRoot, tip); err != nil {
+				return environmentFailure("fetch new verifier target: %v", err)
+			}
+			delivery, err := a.readCommit(ctx, payload.CommitSHA256)
+			if err != nil {
+				return environmentFailure("read verifier delivery: %v", err)
+			}
+			checkedBasis := replayBasis
+			replayBasis = make(map[domain.ID]domain.ReplayBasis, 1)
+			replayed, failure := join(payload.RepoID, worktreePath, tip, delivery)
+			if failure != nil {
+				return *failure
+			}
+			proof := checkReplay(ctx, worktreePath, testedCommit, domain.ReplayBasis{Tree: testedTree, Base: targetCommit}, replayed, tip, payload.Checks)
+			if proof == nil {
+				if err := a.discardVerifierWorktree(worktreePath); err != nil {
+					return environmentFailure("discard stale verifier checkout: %v", err)
+				}
+				return kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: string(plugin.ErrorEnvironment), ErrorMessage: merge.ReasonStaleBase}
+			}
+			for i := range probes {
+				if probes[i].Result != domain.VerificationPass {
+					probes[i].ReplayBasis = checkedBasis
+					continue
+				}
+				probes[i].ReplayBasis = replayBasis
+				probes[i].CheckReplay = proof
+				probes[i].TestedCommit, probes[i].TargetCommit = replayed, tip
+				probes[i].TestedTree = replayBasis[payload.RepoID].Tree
+			}
+		}
+	}
+
 	if batchSuite {
 		a.traceBatchFailures(ctx, payload, testedCommit, worktreePath, root, run, checks, probes, addEvidence)
 	}
@@ -3162,7 +3289,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: dossierID, IntentRev: run.IntentRev,
 			DeliverySHA256: payload.DeliverySHA256, Worktree: worktreePath, Env: a.cpuEnv(),
 			OnOutput: func() { a.touchLastEvent(run.ID, run.LeaseEpoch, a.now()) },
-		}, baseTips, &receipt)
+		}, run, baseTips, &receipt)
 	}
 	return receipt
 }
@@ -3171,7 +3298,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 // the packages that also fail on that repository's base. It never judges the item, since one
 // repository of a change may not build without what the others publish: what cannot be checked is
 // left out (SPEC §4.11).
-func (a *agent) findBrokenBases(ctx context.Context, req plugin.VerifyRequest, tips map[domain.ID]string, receipt *kernel.RunReceipt) {
+func (a *agent) findBrokenBases(ctx context.Context, req plugin.VerifyRequest, run domain.Run, tips map[domain.ID]string, receipt *kernel.RunReceipt) {
 	root, room := req.Worktree, domain.MaxPackagesBrokenOnBase
 	for _, id := range slices.Sorted(maps.Keys(tips)) {
 		req.Worktree = filepath.Join(root, domain.FleetPathSegment(string(id)))
@@ -3189,7 +3316,7 @@ func (a *agent) findBrokenBases(ctx context.Context, req plugin.VerifyRequest, t
 			continue
 		}
 		req.Check = *check
-		res, err := a.verifier.Verify(ctx, req)
+		res, err := a.verifyCheck(ctx, run, req)
 		if err != nil {
 			continue
 		}
@@ -3378,11 +3505,35 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 
 	candidate := batch.Candidates[0]
 	candidate.TargetRef = batch.TargetRef
+	for i := range candidate.Checking {
+		checking := &candidate.Checking[i]
+		checking.CommitOID, _ = a.readCommit(ctx, checking.DeliverySHA256)
+	}
 	baseReq := plugin.VerifyRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: candidate.DossierID, IntentRev: run.IntentRev,
 		DeliverySHA256: payload.DeliverySHA256,
 	}
+	var checkArtifacts []domain.Artifact
 	ctx = context.WithValue(ctx, combinedCacheKey{}, combinedCache{
+		artifacts: &checkArtifacts,
+		failure: func(ctx context.Context, ref string, check domain.Check, result plugin.RunCommandResult) domain.Hash {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			req := baseReq
+			req.Check = check
+			req.Commit, _ = resolveLocalRef(ctx, repoRoot, ref)
+			art, err := plugin.RecordFailedCheck(a.cfg.CASRoot, req, result)
+			if err != nil {
+				return ""
+			}
+			art, err = a.uploadCheckEvidence(ctx, art)
+			if err != nil {
+				return ""
+			}
+			checkArtifacts = append(checkArtifacts, art)
+			return art.SHA256
+		},
+		observe: func(ctx context.Context, id domain.ID) (context.Context, func()) { return a.observeCheck(ctx, run, id) },
 		has: func(ctx context.Context, repoRoot, ref string, check domain.Check) bool {
 			return plugin.HasPlainPass(ctx, a.cfg.CASRoot, repoRoot, ref, check)
 		},
@@ -3772,6 +3923,7 @@ func (a *agent) trackLease(run domain.Run) func() {
 	}
 	// Keep the kernel's grant timestamp until this lease observes progress.
 	delete(a.lastEvent, run.ID)
+	delete(a.checks, run.ID)
 	if a.runtimeOf == nil {
 		a.runtimeOf = make(map[domain.ID]string)
 	}
@@ -3784,6 +3936,7 @@ func (a *agent) untrackLease(id domain.ID) {
 	a.mu.Lock()
 	delete(a.activeLeases, id)
 	delete(a.lastEvent, id)
+	delete(a.checks, id)
 	delete(a.sessionID, id)
 	delete(a.runtimeOf, id)
 	a.mu.Unlock()
@@ -3836,8 +3989,13 @@ func (a *agent) snapshotLeases() []domain.LeaseHeartbeat {
 	defer a.mu.Unlock()
 	leases := make([]domain.LeaseHeartbeat, 0, len(a.activeLeases))
 	for _, id := range slices.Sorted(maps.Keys(a.activeLeases)) {
+		var checks []domain.CheckProgress
+		for _, check := range a.checks[id] {
+			checks = append(checks, *check)
+		}
 		leases = append(leases, domain.LeaseHeartbeat{
-			RunID: id, LeaseEpoch: a.activeLeases[id], LastEventAt: a.lastEvent[id], SessionID: a.sessionID[id],
+			Checks: checks,
+			RunID:  id, LeaseEpoch: a.activeLeases[id], LastEventAt: a.lastEvent[id], SessionID: a.sessionID[id],
 			ProcessGone: a.processGoneLocked(id),
 		})
 	}
@@ -4294,12 +4452,34 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 			return
 		}
 		a.draining.Store(true)
-		timer := time.NewTimer(a.cfg.DrainTimeout)
+		started := time.Now()
+		wait := a.drainWait()
+		timer := time.NewTimer(wait)
 		defer timer.Stop()
-		select {
-		case <-timer.C:
-			cancelRun()
-		case <-runCtx.Done():
+		for {
+			select {
+			case <-timer.C:
+				cancelRun()
+				return
+			case <-a.drainUpdate:
+				if next := a.drainWait(); next > wait {
+					wait = next
+					remaining := wait - time.Since(started)
+					if remaining <= 0 {
+						cancelRun()
+						return
+					}
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					timer.Reset(remaining)
+				}
+			case <-runCtx.Done():
+				return
+			}
 		}
 	}()
 

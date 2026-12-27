@@ -72,6 +72,24 @@ var (
 // boundary as a CheckSideEffectResult.Reason.
 const ReasonStaleBase = "stale_base"
 
+const CheckRoundWaitPrefix = "check_round_wait:"
+const ReasonVerifyReplay = "verify_replay"
+
+var ErrVerifyReplay = errors.New(ReasonVerifyReplay)
+
+func DeferredVerification(reason string) bool {
+	return reason == ReasonVerifyReplay || strings.HasPrefix(reason, CheckRoundWaitPrefix)
+}
+
+type CheckRoundWait struct {
+	RunID  domain.ID
+	Reason string
+}
+
+func (e *CheckRoundWait) Error() string {
+	return CheckRoundWaitPrefix + string(e.RunID) + " " + e.Reason
+}
+
 // ReasonSpeculativeRejected identifies an unconfirmed apply or verification rejection.
 const ReasonSpeculativeRejected = "speculative_merge_rejected"
 
@@ -110,7 +128,8 @@ const ReasonCombinedFailure = "combined_failure"
 // that pass on the tip: the delivery and main each pass alone and fail together.
 type CombinedFailure struct {
 	Tip      string   // protected tip the replayed tree was tested against
-	Failures []string // one entry per failing package: "pkg: TestA, TestB"
+	Failures []string // package and test diagnostics
+	Checks   []BatchCheck
 }
 
 func (e *CombinedFailure) Error() string {
@@ -123,13 +142,21 @@ func (e *CombinedFailure) Reason() string {
 	if len(detail) > 1000 {
 		detail = detail[:1000]
 	}
-	return ReasonCombinedFailure + " tip=" + e.Tip + " " + string(detail)
+	parts := []string{ReasonCombinedFailure + " tip=" + e.Tip}
+	if len(detail) > 0 {
+		parts = append(parts, string(detail))
+	}
+	for _, check := range e.Checks {
+		parts = append(parts, check.FailureReason())
+	}
+	return strings.Join(parts, " ")
 }
 
 // CombinedTimeout records an inconclusive scoped Go check on a replayed tree.
 type CombinedTimeout struct {
 	Tip     string               `json:"tip"`
 	Timeout domain.ScopedTimeout `json:"timeout"`
+	Check   string               `json:"check,omitempty"`
 }
 
 func (e *CombinedTimeout) Error() string {
@@ -190,9 +217,12 @@ type Candidate struct {
 	DeliverySHA256        domain.Hash `json:",omitempty"`
 	LeaseRunID            domain.ID   `json:",omitempty"`
 	TargetRef             string
-	OperationTarget       string `json:",omitempty"`
-	PreserveDirtyCheckout bool   `json:",omitempty"`
-	VerifiedTree          string `json:",omitempty"`
+	OperationTarget       string      `json:",omitempty"`
+	PreserveDirtyCheckout bool        `json:",omitempty"`
+	VerifyOnReplay        bool        `json:",omitempty"`
+	VerifiedBase          string      `json:",omitempty"`
+	VerifiedTree          string      `json:",omitempty"`
+	Checking              []Candidate `json:",omitempty"`
 	// Checks are the item's commands for the combined test; without one a Go module has a default (SPEC §4.9).
 	Checks []domain.Check `json:",omitempty"`
 }

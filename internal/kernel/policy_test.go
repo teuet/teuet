@@ -724,9 +724,9 @@ func TestBreakerHoldsOtherEffectsOfRelatedWork(t *testing.T) {
 			c := command{s: ff.svc.(*service), ctx: t.Context(), tx: &ff.db.tx, actor: l0, at: ff.clock.at}
 			got, _, err := c.escapedDefect(d, domain.SideEffect{DossierID: d.ID, Action: domain.ActionDeploy, Target: "place"}, time.Hour, time.Time{}, nil)
 			check(t, err)
-			equal(t, "held", got != "", tc.shared != "")
-			if !strings.Contains(got, tc.shared) {
-				t.Errorf("%q does not name %s", got, tc.shared)
+			equal(t, "held", got.predicate != "", tc.shared != "")
+			if !strings.Contains(got.predicate, tc.shared) {
+				t.Errorf("%q does not name %s", got.predicate, tc.shared)
 			}
 		})
 	}

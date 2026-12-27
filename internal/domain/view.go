@@ -77,8 +77,11 @@ func (w DossierWait) CancelledDependency() bool {
 // WaitDetail is the derived source of a wait: the blocking ask or dependency (Ref) and its
 // kind, state, or recorded reason code (Token). It describes the wait without changing dossier state.
 type WaitDetail struct {
-	Ref   ID     `json:"ref,omitempty"`
-	Token string `json:"token"`
+	Ref    ID         `json:"ref,omitempty"`
+	Token  string     `json:"token"`
+	Reason string     `json:"reason,omitempty"`
+	RunID  ID         `json:"run_id,omitempty"`
+	Until  *time.Time `json:"until,omitempty"`
 	// HeldPredicate is the unmet condition of a policy Hold (SPEC §9.10); set only for held waits.
 	HeldPredicate string `json:"held_predicate,omitempty"`
 }
@@ -236,6 +239,7 @@ type IntentRevision struct {
 }
 
 type HeldMergeSummary struct {
+	Rejection      string   `json:"rejection,omitempty"`
 	LandedTree     string   `json:"landed_tree,omitempty"`
 	SkippedCommits []string `json:"skipped_commits,omitempty"`
 	ReuseReason    string   `json:"reuse_reason,omitempty"`

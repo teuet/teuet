@@ -57,6 +57,7 @@ const (
 // A nil LeaseExpiresAt on a leased Phase 0 run keeps it outside Phase 1 lease-expiry reclaim.
 type Run struct {
 	TokenParts
+	StepUsage
 	ID        ID      `json:"id"`
 	DossierID *ID     `json:"dossier_id,omitempty"`
 	Role      RunRole `json:"role"`
@@ -78,6 +79,7 @@ type Run struct {
 	// output, or worker process CPU activity. It is normalized to the kernel clock
 	// and feeds the silence and loop detectors (SPEC §5.1, §8.3).
 	LastEventAt          *time.Time           `json:"last_event_at,omitempty"`
+	Checks               []CheckProgress      `json:"-"`
 	SessionID            string               `json:"session_id,omitempty"`
 	PoolID               ID                   `json:"pool_id,omitempty"`
 	ShardKey             string               `json:"shard_key,omitempty"`
@@ -241,6 +243,13 @@ type ProbeResult struct {
 	DurationMs       *int64             `json:"duration_ms,omitempty"`
 	PackageDurations map[string]int64   `json:"package_durations,omitempty"`
 	ScopedTimeout    *ScopedTimeout     `json:"scoped_timeout,omitempty"`
+}
+
+// CheckExecution describes how the command that decided a check ended.
+type CheckExecution struct {
+	ExitCode  int           `json:"exit_code"`
+	Duration  time.Duration `json:"duration_ns"`
+	TimeLimit time.Duration `json:"time_limit_ns,omitempty"`
 }
 
 // ScopedTimeout records a scoped Go check whose only failure was the test deadline.

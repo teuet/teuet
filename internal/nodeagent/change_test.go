@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/teuet/teuet/internal/cas"
@@ -19,17 +20,19 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func initTestRepo(t *testing.T) (string, string) {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
-	for _, args := range [][]string{
+	setup := [][]string{
 		{"init", "-b", "main"},
 		{"config", "user.email", "test@example.com"},
 		{"config", "user.name", "Test User"},
-	} {
+	}
+	for _, args := range append(setup, testcmd.GitMaintenanceConfigCommands()...) {
 		if _, err := merge.RunGit(ctx, dir, args...); err != nil {
 			t.Fatalf("git %v: %v", args, err)
 		}
@@ -48,6 +51,19 @@ func initTestRepo(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	return dir, strings.TrimSpace(baseOID)
+}
+
+func TestInitTestRepoDisablesGitMaintenance(t *testing.T) {
+	dir, _ := initTestRepo(t)
+	for _, config := range []struct{ key, want string }{
+		{"maintenance.auto", "false"},
+		{"gc.auto", "0"},
+	} {
+		out, err := merge.RunGit(t.Context(), dir, "config", "--local", "--get", config.key)
+		if got := strings.TrimSpace(out); err != nil || got != config.want {
+			t.Errorf("local Git config %s = %q, want %q (error: %v)", config.key, got, config.want, err)
+		}
+	}
 }
 
 func TestNodeCollectWorkerChangePatchAndNumstat(t *testing.T) {
@@ -276,21 +292,28 @@ func TestBlockedPatchWithholdsPatchButDelivers(t *testing.T) {
 		casRoot := t.TempDir()
 		secretFixture := "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtestfixturesecret\n-----END RSA PRIVATE KEY-----\n"
 
+		var uploadMu sync.Mutex
 		uploaded := make(map[domain.Hash][]byte)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPut || !strings.HasPrefix(r.URL.Path, "/cas/") || r.URL.Query().Get("sig") != "blocked-patch-test" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
 			hash := domain.Hash(strings.TrimPrefix(r.URL.Path, "/cas/"))
+			uploadMu.Lock()
 			uploaded[hash] = body
+			uploadMu.Unlock()
 			w.WriteHeader(http.StatusOK)
 		}))
 		defer srv.Close()
 
 		presigner := presignFunc(func(_ context.Context, hash domain.Hash, _ int64) (cas.PresignedURL, error) {
-			return cas.PresignedURL{Method: http.MethodPut, URL: srv.URL + "/cas/" + string(hash)}, nil
+			return cas.PresignedURL{Method: http.MethodPut, URL: srv.URL + "/cas/" + string(hash) + "?sig=blocked-patch-test"}, nil
 		})
 
 		run := domain.Run{ID: "run-blocked", LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake", DossierID: ptr(domain.ID("dos-1"))}
@@ -387,20 +410,37 @@ func TestBlockedPatchWithholdsPatchButDelivers(t *testing.T) {
 				t.Fatalf("casRoot object %s leaked secret content", entry.Name())
 			}
 		}
-		if len(uploaded) != 2 {
-			t.Fatalf("remote CAS received %d uploads, want 2 (commit and log, no patch)", len(uploaded))
-		}
+		uploadMu.Lock()
+		uploadedCopy := make(map[domain.Hash][]byte, len(uploaded))
 		for hash, body := range uploaded {
-			if hash != *receipt.DeliverySHA256 {
-				found := false
-				for _, art := range receipt.Artifacts {
-					if art.SHA256 == hash && art.Type == domain.ArtifactLog {
-						found = true
-					}
-				}
-				if !found {
-					t.Fatalf("unexpected CAS upload hash %s, want commit %s or the log artifact", hash, *receipt.DeliverySHA256)
-				}
+			uploadedCopy[hash] = body
+		}
+		uploadMu.Unlock()
+
+		if _, ok := uploadedCopy[*receipt.DeliverySHA256]; !ok {
+			t.Fatalf("remote CAS missing commit upload %s", *receipt.DeliverySHA256)
+		}
+		var logArt domain.Artifact
+		for _, art := range receipt.Artifacts {
+			if art.Type == domain.ArtifactLog {
+				logArt = art
+				break
+			}
+		}
+		if _, ok := uploadedCopy[logArt.SHA256]; !ok {
+			t.Fatalf("remote CAS missing final log upload %s", logArt.SHA256)
+		}
+		patchPrefix := []byte(string(domain.ArtifactPatch) + "\x00")
+		logPrefix := []byte(string(domain.ArtifactLog) + "\x00")
+		for hash, body := range uploadedCopy {
+			if got := domain.SHA256Hex(body); got != hash {
+				t.Fatalf("remote CAS upload %s has body digest %s", hash, got)
+			}
+			if bytes.HasPrefix(body, patchPrefix) {
+				t.Fatalf("remote CAS received withheld patch upload %s", hash)
+			}
+			if hash != *receipt.DeliverySHA256 && hash != logArt.SHA256 && !bytes.HasPrefix(body, logPrefix) {
+				t.Fatalf("unexpected CAS upload hash %s, want commit %s or a log artifact", hash, *receipt.DeliverySHA256)
 			}
 			if bytes.Contains(body, []byte("PRIVATE KEY")) || bytes.Contains(body, []byte("testfixturesecret")) {
 				t.Fatalf("remote CAS upload %s leaked secret content", hash)

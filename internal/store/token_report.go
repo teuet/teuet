@@ -188,8 +188,10 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
 	for _, name := range []string{"failed", "cancelled", "lease_lost", "rejected"} {
 		view.Waste = append(view.Waste, tokenGroup(byName, name))
 	}
+	// Historical Codex receipts counted CLI turns. Step statistics identify measured model calls.
 	view.Expensive, err = readList(ctx, r.tx, scanExpensiveRun, tokenFacts+`
- SELECT id,COALESCE(dossier_id,''),stage,COALESCE(model,''),tokens,input_tokens,cache_read_tokens,output_tokens,turns,tokens_before_first_write,
+ SELECT id,COALESCE(dossier_id,''),stage,COALESCE(model,''),tokens,input_tokens,cache_read_tokens,output_tokens,
+  CASE WHEN runtime='codex' AND step_usage IS NULL THEN NULL ELSE turns END,tokens_before_first_write,step_usage,
   working_seconds, waiting_seconds
  FROM facts WHERE ended_at >= ? AND ended_at < ? AND tokens IS NOT NULL
  ORDER BY tokens DESC,id LIMIT 10`, to, from, to)
@@ -215,7 +217,7 @@ func scanTokenGroup(s scanner) (domain.TokenGroup, error) {
 
 func scanExpensiveRun(s scanner) (domain.ExpensiveRun, error) {
 	var run domain.ExpensiveRun
-	err := s.Scan(&run.ID, &run.Item, &run.Stage, &run.Model, &run.Tokens, &run.Input, &run.CacheRead, &run.Output, &run.Turns, &run.BeforeFirstWrite, &run.WorkingSeconds, &run.WaitingSeconds)
+	err := s.Scan(&run.ID, &run.Item, &run.Stage, &run.Model, &run.Tokens, &run.Input, &run.CacheRead, &run.Output, &run.Turns, &run.BeforeFirstWrite, jsonColumn{value: &run.StepUsage, nullable: true}, &run.WorkingSeconds, &run.WaitingSeconds)
 	run.Unavailable = tokenUnavailable(run.TokenTally)
 	if run.Tokens != nil && run.BeforeFirstWrite != nil {
 		before := min(*run.BeforeFirstWrite, *run.Tokens)

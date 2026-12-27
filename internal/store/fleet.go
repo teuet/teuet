@@ -100,9 +100,10 @@ func (s *ledgerDB) recordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat,
 				continue
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE runs
-				SET lease_expires_at = max(lease_expires_at, ?)
+				SET lease_expires_at = max(lease_expires_at, ?),
+				    check_progress = CASE WHEN role IN ('merge', 'verifier') THEN ? ELSE NULL END
 				WHERE id = ? AND node_id = ? AND lease_epoch = ? AND ended_at IS NULL AND lease_expires_at > ?`,
-				expiresMicros, lease.RunID, nodeID, lease.LeaseEpoch, at.UnixMicro()); err != nil {
+				expiresMicros, jsonColumn{value: lease.Checks, nullable: true}, lease.RunID, nodeID, lease.LeaseEpoch, at.UnixMicro()); err != nil {
 				return fmt.Errorf("extend run lease %q: %w", lease.RunID, err)
 			}
 			// last_event_at only ever moves forward (SPEC §8.3, §5.1 run_silent); a lease

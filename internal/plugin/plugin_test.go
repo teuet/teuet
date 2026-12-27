@@ -707,6 +707,13 @@ func TestCommandVerifier(t *testing.T) {
 		if res.Result != domain.VerificationFail || len(res.Evidence) != 1 {
 			t.Fatalf("unexpected fail result: %+v", res)
 		}
+		if res.Execution == nil || res.Execution.ExitCode != 1 {
+			t.Fatalf("missing failed command execution: %+v", res.Execution)
+		}
+		again, err := verifier.Verify(context.Background(), req)
+		if err != nil || len(again.Evidence) != 1 || again.Evidence[0].SHA256 != res.Evidence[0].SHA256 {
+			t.Fatalf("repeated failure wrote different evidence: err=%v result=%+v", err, again)
+		}
 	})
 
 	t.Run("missing binary returns inconclusive", func(t *testing.T) {
@@ -841,6 +848,7 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	testcmd.IsolateGitConfig()
 	code := m.Run()
 	if fakeBinDir != "" {
 		_ = os.RemoveAll(fakeBinDir)

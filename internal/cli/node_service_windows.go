@@ -37,7 +37,7 @@ switch ($env:TEUET_TASK_ACTION) {
     'drain' {
         if ($null -eq $task) { break }
         $task.Enabled = $false
-        $deadline = [DateTime]::UtcNow.AddMinutes(80)
+        $deadline = [DateTime]::UtcNow.AddSeconds([double]$env:TEUET_TASK_STOP_SECONDS)
         while ($task.GetInstances(0).Count -gt 0) {
             if ([DateTime]::UtcNow -ge $deadline) { throw 'timed out waiting for the node to drain' }
             Start-Sleep -Milliseconds 250
@@ -149,7 +149,13 @@ func runPlatformService(cfg nodeServiceConfig, spec serviceSpec, stdout io.Write
 		defer cancel()
 		cmd := exec.CommandContext(ctx, shell, powershell.QueryArgs(taskSchedulerScript)...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
-		cmd.Env = append(os.Environ(), "TEUET_TASK_NAME="+spec.Name, "TEUET_TASK_ACTION="+action, "TEUET_TASK_USER="+sid, "TEUET_TASK_XML="+xml)
+		cmd.Env = append(os.Environ(),
+			"TEUET_TASK_NAME="+spec.Name,
+			"TEUET_TASK_ACTION="+action,
+			"TEUET_TASK_USER="+sid,
+			"TEUET_TASK_XML="+xml,
+			fmt.Sprintf("TEUET_TASK_STOP_SECONDS=%d", int(serviceStopTimeout.Seconds())),
+		)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		out, err := cmd.Output()

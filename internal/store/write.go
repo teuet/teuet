@@ -645,6 +645,13 @@ func runValues(d domain.Run) []any {
 		raw, _ := json.Marshal(d.SessionUsage)
 		sessionUsage = string(raw)
 	}
+	var steps *domain.StepUsage
+	if d.StepUsage != (domain.StepUsage{}) {
+		steps = &d.StepUsage
+	}
+	if d.EndedAt != nil {
+		d.Checks = nil
+	}
 	return []any{d.ID, d.DossierID, d.Role, d.Runtime, d.Model, d.ModelTier, d.Effort, d.NodeID, d.LeaseEpoch,
 		unixMicro(d.LeaseExpiresAt), unixMicro(d.LastEventAt), nullString(d.SessionID), nullString(string(d.PoolID)),
 		nullString(d.ShardKey), nullString(d.WorktreePath), nullString(string(d.ReviewerIndependence)),
@@ -653,7 +660,7 @@ func runValues(d domain.Run) []any {
 		d.ShadowProposalID, d.ShadowOfRunID, nullString(d.TriggerKind), d.LeaseNonceHash,
 		nullString(string(d.ResumeNodeID)), nullString(string(d.ResumeRunID)), nullString(d.ResumeBriefDelta),
 		nullString(d.InstructionSurfaceDigest), d.Input, d.CacheRead, d.Output, d.Turns,
-		nullString(string(d.Cause)), d.TokensBeforeFirstWrite, nullString(d.TokensUnavailable), sessionUsage, d.KnownVersion}
+		nullString(string(d.Cause)), d.TokensBeforeFirstWrite, nullString(d.TokensUnavailable), sessionUsage, d.KnownVersion, jsonColumn{value: d.Checks, nullable: true}, jsonColumn{value: steps, nullable: true}}
 }
 
 func (t *ledgerTx) InsertRun(ctx context.Context, d domain.Run, e domain.AuditRow) error {

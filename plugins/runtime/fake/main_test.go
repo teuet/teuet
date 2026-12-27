@@ -16,6 +16,11 @@ import (
 	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
+func TestMain(m *testing.M) {
+	testcmd.IsolateGitConfig()
+	os.Exit(m.Run())
+}
+
 func TestWindowsTrialAgentStreamsBeforeExit(t *testing.T) {
 	script, err := os.ReadFile("../../../scripts/windows-trial-agent.sh")
 	if err != nil {

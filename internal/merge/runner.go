@@ -24,7 +24,10 @@ type publicationKey struct{}
 // CombinedTest is what one landing knows about the combined test. Tip is the protected tip the
 // candidate last passed it on, so a rebuild after main moved retests only what the move affects;
 // Skipped says why a replayed candidate was not tested.
-type CombinedTest struct{ Tip, Skipped string }
+type CombinedTest struct {
+	Tip, Skipped string
+	Replay       *domain.CheckReplay
+}
 
 type testedKey struct{}
 
@@ -191,6 +194,7 @@ func (r *runner) attemptLand(ctx context.Context, repoRoot string, req FenceChec
 		var combined *CombinedFailure
 		if errors.As(err, &combined) {
 			acc.State = domain.SideEffectFenceRejected
+			acc.RejectionReason = combined.Error()
 			return false, false, r.recordNotApplied(ctx, repoRoot, req, c.TargetRef, combined.Reason())
 		}
 		if errors.Is(err, ErrTextConflict) && !rebased && !conflictRetried {
@@ -446,6 +450,11 @@ func applyCandidate(ctx context.Context, git Git, root, temp string, c Candidate
 // recordNotApplied releases the grant as fence_rejected with the observed target tip as
 // evidence (empty when the tip cannot be read; nothing was updated either way).
 func (r *runner) recordNotApplied(ctx context.Context, repoRoot string, req FenceCheckRequest, target, reason string, conflictPaths ...string) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+	}
 	tip, _ := r.git.FetchRef(ctx, repoRoot, target)
 	return r.record(ctx, req, domain.SideEffectFenceRejected, tip, reason, conflictPaths...)
 }
@@ -459,9 +468,14 @@ func (r *runner) failNotApplied(ctx context.Context, repoRoot string, req FenceC
 
 // notAppliedReason is the stable ledger reason for a failure that changed nothing (K5).
 func notAppliedReason(err error) string {
+	if wait := new(CheckRoundWait); errors.As(err, &wait) {
+		return wait.Error()
+	}
 	switch {
 	case errors.Is(err, ErrStaleBase):
 		return ReasonStaleBase
+	case errors.Is(err, ErrVerifyReplay):
+		return ReasonVerifyReplay
 	case errors.Is(err, ErrRemoteRefused):
 		detail := strings.TrimPrefix(err.Error(), ErrRemoteRefused.Error())
 		detail = strings.TrimSpace(strings.TrimPrefix(detail, ":"))

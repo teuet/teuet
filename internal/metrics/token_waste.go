@@ -21,10 +21,11 @@ type TokenWaste struct {
 // tokenItem holds the leased runs of one item. Runs that never started are no rounds.
 type tokenItem struct {
 	domain.Dossier
-	runs    []tokenRun
-	tokens  int64
-	missing int
-	causes  map[string]int64 // tokens by why they count as waste
+	runs     []tokenRun
+	tokens   int64
+	repeated bool
+	missing  int
+	causes   map[string]int64 // tokens by why they count as waste
 }
 
 type tokenRun struct {
@@ -93,10 +94,40 @@ func (d *tokenItem) classify() {
 			tokens = *r.Tokens
 		}
 		d.tokens += tokens
-		if r.waste != "" {
-			d.causes[r.waste] += tokens
-		}
+		d.repeated = d.repeated || r.waste != ""
+		r.addWaste(d.causes)
 	}
+}
+
+// addWaste attributes each token at most once. Waiting is directly observed. Cached input
+// after a long history keeps an allowance for the initial context and any observed waiting.
+func (r tokenRun) addWaste(causes map[string]int64) int64 {
+	if r.Tokens == nil || !tokenRound(r.Run) {
+		return 0
+	}
+	tokens := *r.Tokens
+	var waiting, history int64
+	if r.WaitingTokens != nil {
+		waiting = min(tokens, *r.WaitingTokens)
+	}
+	if r.MedianStepTokens != nil && *r.MedianStepTokens > audit.TokenWasteHistoryMedian &&
+		r.PeakStepTokens != nil && r.CacheRead != nil {
+		history = max(0, min(tokens, *r.CacheRead)-min(tokens, *r.PeakStepTokens)-waiting)
+	}
+	if waiting <= tokens/audit.TokenWasteWaitDivisor {
+		waiting = 0
+	}
+	if waiting > 0 {
+		causes["waiting for commands"] += waiting
+	}
+	if history > 0 {
+		causes["a long history"] += history
+	}
+	if r.waste != "" {
+		causes[r.waste] += tokens - waiting - history
+		return tokens
+	}
+	return waiting + history
 }
 
 func tokenRound(r domain.Run) bool {
@@ -112,6 +143,7 @@ type tokenShare struct {
 	total, waste int64
 	causes       map[string]int64
 	largest      *tokenRun
+	largestWaste int64
 	items        []domain.ID
 	missing      []string
 	unavailable  string
@@ -139,14 +171,14 @@ func (w TokenWaste) share(owner domain.ID) tokenShare {
 				continue
 			}
 			s.total += *r.Tokens
-			if r.waste == "" {
+			waste := r.addWaste(s.causes)
+			if waste == 0 {
 				continue
 			}
-			s.waste += *r.Tokens
-			s.causes[r.waste] += *r.Tokens
+			s.waste += waste
 			s.items = append(s.items, d.ID)
-			if s.largest == nil || *r.Tokens > *s.largest.Tokens {
-				s.largest = r
+			if waste > s.largestWaste {
+				s.largest, s.largestWaste = r, waste
 			}
 		}
 	}
@@ -213,7 +245,7 @@ func (w TokenWaste) Alerts(since time.Time) []domain.Alert {
 	for _, d := range w.items {
 		owners = append(owners, d.Owner)
 		done := d.State == domain.DossierDelivered || d.State == domain.DossierConfirmed
-		if done && len(d.causes) == 0 {
+		if done && !d.repeated {
 			continue // delivered without a repeat: its size is no waste
 		}
 		median, ok := medians[tokenKind(d.Dossier)]
@@ -238,8 +270,8 @@ func (w TokenWaste) Alerts(since time.Time) []domain.Alert {
 		if s := w.share(owner); s.unavailable == "" && s.waste*100 > s.total*audit.TokenWastePercent {
 			cause := topCause(s.causes)
 			add("share:"+string(owner), owner, s.items,
-				"%d of %d tokens in 24 h went to repeated rounds, repeated reviews and rounds without a result; largest: %s (%d tokens); likely cause: %s (%d tokens)%s",
-				s.waste, s.total, s.largest.label, *s.largest.Tokens, cause, s.causes[cause], s.missingRuns())
+				"%d of %d tokens in 24 h counted as waste; largest: %s (%d tokens); likely cause: %s (%d tokens)%s",
+				s.waste, s.total, s.largest.label, s.largestWaste, cause, s.causes[cause], s.missingRuns())
 		}
 		if items := closed[owner]; len(items) > 0 {
 			ids := make([]domain.ID, len(items))
@@ -334,9 +366,9 @@ func (w TokenWaste) DigestLine(owner domain.ID) string {
 		closed += fmt.Sprintf(", %d items without complete numbers", missing)
 	}
 	s := w.share(owner)
-	repeated := "no data (" + s.unavailable + ")"
+	waste := "no data (" + s.unavailable + ")"
 	if s.unavailable == "" {
-		repeated = fmt.Sprintf("%.0f%% of tokens", 100*float64(s.waste)/float64(s.total))
+		waste = fmt.Sprintf("%.0f%% of tokens", 100*float64(s.waste)/float64(s.total))
 	}
-	return "Tokens per closed item, 7 days: " + closed + "; repeated rounds, 24 h: " + repeated + s.missingRuns()
+	return "Tokens per closed item, 7 days: " + closed + "; token waste, 24 h: " + waste + s.missingRuns()
 }

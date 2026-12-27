@@ -189,7 +189,7 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 		case cmdRes.ExitCode == 126 || cmdRes.ExitCode == 127 || cmdRes.ExitCode < 0:
 			evidence.Result = domain.VerificationInconclusive
 		}
-		evidence.commandEvidence = &commandEvidence{ExitCode: cmdRes.ExitCode, Stdout: cmdRes.Stdout, Stderr: cmdRes.Stderr}
+		evidence.commandEvidence = capturedCommand(cmdRes)
 		if evidence.Result == domain.VerificationInconclusive {
 			evidence.commandEvidence.FailureClass = domain.FailureEnvironment
 			if evidence.ScopedTimeout != nil {
@@ -203,27 +203,11 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 			evidence.Scoped, regression = v.judgeScoped(ctx, req, env, cmdRes)
 		}
 	}
-	raw, err := json.Marshal(evidence)
-	if err != nil {
-		return VerifyResult{}, fmt.Errorf("marshal verifier evidence: %w", err)
+	result := VerifyResult{Result: evidence.Result, Regression: regression, ScopedTimeout: evidence.ScopedTimeout}
+	if command := evidence.decidingCommand(); command != nil {
+		result.Execution = command.execution
 	}
-	scanned, redacted := scanAndRedactSecrets(append(raw, '\n'))
-	scanStatus := domain.ScanClean
-	if redacted {
-		scanStatus = domain.ScanRedacted
-	}
-	framed, digest := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, scanned)
-	art, err := publishCASArtifact(v.casRoot, domain.ArtifactAcceptanceReceipt, framed, digest, scanStatus)
-	if err != nil {
-		return VerifyResult{}, fmt.Errorf("store verifier evidence: %w", err)
-	}
-	// Only a pass is cached. A failure or an inconclusive run may come from the check
-	// script, which can live outside the tree and be repaired later, so the retry that
-	// L0 grants a failed check must run the command again.
-	if reusable && probeTree != "" && evidence.Result == domain.VerificationPass {
-		recordProbeResult(v.casRoot, probeTree, req.Check.Spec, scoped, evidence.Result, art)
-	}
-	result := VerifyResult{Result: evidence.Result, Evidence: []domain.Artifact{art}, Regression: regression, ScopedTimeout: evidence.ScopedTimeout}
+
 	if req.Unavailable == "" {
 		ms := max(int64(0), time.Since(start).Milliseconds())
 		result.DurationMs = &ms
@@ -232,7 +216,59 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 	if evidence.Scoped != nil {
 		result.BrokenOnBase = evidence.Scoped.SkippedBrokenBase
 	}
+	art, err := v.storeEvidence(evidence)
+	if err != nil {
+		return result, fmt.Errorf("store verifier evidence: %w", err)
+	}
+	result.Evidence = []domain.Artifact{art}
+	// Only a pass is cached. A failure or an inconclusive run may come from the check
+	// script, which can live outside the tree and be repaired later, so the retry that
+	// L0 grants a failed check must run the command again.
+	if reusable && probeTree != "" && evidence.Result == domain.VerificationPass {
+		recordProbeResult(v.casRoot, probeTree, req.Check.Spec, scoped, evidence.Result, art)
+	}
 	return result, nil
+}
+
+// RecordFailedCheck stores a replay command that has already been judged.
+func RecordFailedCheck(casRoot string, req VerifyRequest, result RunCommandResult) (domain.Artifact, error) {
+	v := commandVerifier{casRoot: casRoot}
+	return v.storeEvidence(verifyEvidenceEnvelope{
+		RunID: req.RunID, LeaseEpoch: req.LeaseEpoch, DossierID: req.DossierID, IntentRev: req.IntentRev,
+		DeliverySHA256: req.DeliverySHA256, Commit: req.Commit, CheckID: req.Check.ID, CheckSpec: req.Check.Spec,
+		Result: domain.VerificationFail, commandEvidence: capturedCommand(result),
+	})
+}
+
+func (v *commandVerifier) storeEvidence(evidence verifyEvidenceEnvelope) (domain.Artifact, error) {
+	if v.casRoot == "" {
+		return domain.Artifact{}, errors.New("verifier requires a CAS directory")
+	}
+	raw, err := json.Marshal(evidence)
+	if err != nil {
+		return domain.Artifact{}, fmt.Errorf("marshal verifier evidence: %w", err)
+	}
+	scanned, redacted := scanAndRedactSecrets(append(raw, '\n'))
+	scanStatus := domain.ScanClean
+	if redacted {
+		scanStatus = domain.ScanRedacted
+	}
+	framed, digest := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, scanned)
+	return publishCASArtifact(v.casRoot, domain.ArtifactAcceptanceReceipt, framed, digest, scanStatus)
+}
+
+func (e verifyEvidenceEnvelope) decidingCommand() *commandEvidence {
+	switch {
+	case e.Mutation != nil:
+		return e.Mutation.Delivered
+	case e.FailOnBase != nil:
+		if e.FailOnBase.Delivery != nil {
+			return e.FailOnBase.Delivery
+		}
+		return e.FailOnBase.Base
+	default:
+		return e.commandEvidence
+	}
 }
 
 // PutCommit stores the sanitized commit envelope used by repository observation.
@@ -329,13 +365,20 @@ type mutationEvidence struct {
 }
 
 type commandEvidence struct {
-	ExitCode int    `json:"exit_code"`
-	Stdout   string `json:"stdout"`
-	Stderr   string `json:"stderr"`
-	Error    string `json:"error,omitempty"`
+	// Execution timing travels with the result so identical evidence keeps the same digest.
+	execution *domain.CheckExecution
+	ExitCode  int    `json:"exit_code"`
+	Stdout    string `json:"stdout"`
+	Stderr    string `json:"stderr"`
+	Error     string `json:"error,omitempty"`
 	// FailureClass is environment when the command could not run at all (exit 126/127,
 	// no exit status), as opposed to a probe that ran and failed.
 	FailureClass domain.FailureClass `json:"failure_class,omitempty"`
+}
+
+func capturedCommand(out RunCommandResult) *commandEvidence {
+	return &commandEvidence{ExitCode: out.ExitCode, Stdout: out.Stdout, Stderr: out.Stderr,
+		execution: &domain.CheckExecution{ExitCode: out.ExitCode, Duration: out.Duration, TimeLimit: out.TimeLimit}}
 }
 
 func (v *commandVerifier) verifyMutation(ctx context.Context, req VerifyRequest, env []string) (domain.VerificationResult, *mutationEvidence) {
@@ -749,7 +792,7 @@ func (v *commandVerifier) verifyFailOnBase(ctx context.Context, req VerifyReques
 	if ctx.Err() != nil {
 		return unavailable("")
 	}
-	e.Base = &commandEvidence{ExitCode: baseRun.ExitCode, Stdout: baseRun.Stdout, Stderr: baseRun.Stderr}
+	e.Base = capturedCommand(baseRun)
 	if baseErr != nil {
 		e.Base.Error = baseErr.Error()
 	}
@@ -808,7 +851,7 @@ func (v *commandVerifier) runFailOnBaseDeliveryLeg(ctx context.Context, req Veri
 	if ctx.Err() != nil {
 		return domain.VerificationInconclusive, ctx.Err()
 	}
-	e.Delivery = &commandEvidence{ExitCode: deliveryRun.ExitCode, Stdout: deliveryRun.Stdout, Stderr: deliveryRun.Stderr}
+	e.Delivery = capturedCommand(deliveryRun)
 	if deliveryErr != nil {
 		e.Delivery.Error = deliveryErr.Error()
 	}
@@ -883,7 +926,7 @@ func (req VerifyRequest) runCommand(ctx context.Context, dir string, env []strin
 
 func (req VerifyRequest) runMutationCommand(ctx context.Context, dir string, env []string, spec string) *commandEvidence {
 	out, err := req.runCommand(ctx, dir, env, spec)
-	run := &commandEvidence{ExitCode: out.ExitCode, Stdout: out.Stdout, Stderr: out.Stderr}
+	run := capturedCommand(out)
 	if err != nil {
 		run.Error = err.Error()
 	}

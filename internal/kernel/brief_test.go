@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/teuet/teuet/docs"
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
@@ -85,6 +86,51 @@ func TestMergeConflictReworkBriefIsRebaseOnlyAtLowEffort(t *testing.T) {
 			t.Fatalf("rework brief %q missing self-contained step %q", reworkReq.BriefOverride, step)
 		}
 	}
+}
+
+func TestCombinedFailureOutputReachesRework(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
+	ff.svc.(*service).cfg.CAS = objects
+	artifact := casArtifact(t, objects, domain.ArtifactAcceptanceReceipt, `{"stdout":"last diagnostic line"}`)
+	var brief string
+	plain := *ff.dispatch
+	ff.dispatch.enqueueFn = func(ctx context.Context, tx store.Tx, req dispatch.EnqueueRequest) (dispatch.EnqueueResult, error) {
+		if req.Role == domain.RunWorker && req.Provenance == domain.RunFromRework {
+			brief = req.BriefOverride
+		}
+		return plain.Enqueue(ctx, tx, req)
+	}
+	d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.repoDraft()))(t)
+	d.State, d.WaitingOn = domain.DossierDelivered, domain.WaitL2
+	put(&ff.db.tx.dossiers, d.ID, d)
+	nonce := string(ff.ids.NewID())
+	run := domain.Run{ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge", NodeID: ff.node.ID,
+		LeaseEpoch: 1, LeaseNonceHash: dispatch.LeaseNonceHash(nonce), RouterStateVer: dispatch.RouterStateVer,
+		PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, QueuedAt: ff.clock.at}
+	put(&ff.db.tx.runs, run.ID, run)
+	op := domain.Hash(strings.Repeat("a", 64))
+	put(&ff.db.tx.sideEffects, op, domain.SideEffect{OpID: op, DossierID: d.ID, RunID: run.ID, LeaseEpoch: 1,
+		IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: "refs/heads/main", State: domain.SideEffectRequested,
+		RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at, LeaseNonceHash: run.LeaseNonceHash, NodeID: ff.node.ID})
+	tip := strings.Repeat("c", 40)
+	reason := "combined_failure tip=" + tip + " suite: exit code 3 after 2s (" + artifact.CASRef + ")"
+	req := RecordSideEffectRequest{OpID: op, RunID: run.ID, LeaseEpoch: 1, LeaseNonce: nonce,
+		State: domain.SideEffectFenceRejected, ResultRef: tip, Reason: reason, CheckArtifacts: []domain.Artifact{artifact}}
+	for range 2 {
+		se := unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, req))(t)
+		equal(t, "rejection keeps receipt reference", se.Reason, reason)
+	}
+	for _, want := range []string{"suite: exit code 3 after 2s", artifact.CASRef, "last diagnostic line"} {
+		if !strings.Contains(brief, want) {
+			t.Fatalf("rework brief lacks %q: %q", want, brief)
+		}
+	}
+	view := unwrap(ff.svc.DossierView(ctx, d.ID))(t)
+	equal(t, "receipt linked once", len(view.ArtifactLinks), 1)
+	equal(t, "rejection receipt linked to merge run", view.ArtifactLinks[0].ArtifactSHA256, artifact.SHA256)
+	equal(t, "linked run", *view.ArtifactLinks[0].RunID, run.ID)
 }
 
 // TestL3BriefJSONIncludesJournal covers SPEC §7.8's requirement 1: the JSON brief a hosted L3

@@ -46,7 +46,7 @@ func IsDetectorAlert(alert domain.Alert) bool {
 	switch alert.Kind {
 	case domain.AlertIdleWait, domain.AlertLoop, domain.AlertDeliveredUnconfirmed,
 		domain.AlertZombie, domain.AlertCredentialInvalid, domain.AlertReadyUnrunnable, domain.AlertDispatchStall,
-		domain.AlertRunSilent, domain.AlertL3Absent, domain.AlertNodeLost, domain.AlertNodeFlapping, domain.AlertBaseBroken:
+		domain.AlertRunSilent, domain.AlertMergeCheckSlow, domain.AlertL3Absent, domain.AlertNodeLost, domain.AlertNodeFlapping, domain.AlertBaseBroken:
 		return true
 	case domain.AlertBudgetWarning, domain.AlertBudgetStop:
 		return strings.HasPrefix(detectorKey(alert).root, "budget:")

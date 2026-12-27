@@ -188,6 +188,15 @@ func testTokenReportFurtherRoundsAndFirstWrite(t *testing.T, open func() *ledger
 				Cause: cause, QueuedAt: testTime, EndedAt: &testTime, LeaseEpoch: 1,
 				Outcome: new(domain.RunSucceeded), Tokens: new(tokens), TokensBeforeFirstWrite: beforeWrite,
 			}
+			if id == "r-rej" {
+				run.Runtime = "codex"
+				run.Turns = new(int64(1))
+			}
+			if id == "r-first" {
+				run.Runtime = "codex"
+				run.Turns = new(int64(3))
+				run.StepUsage = domain.StepUsage{MedianStepTokens: new(int64(150)), PeakStepTokens: new(int64(200)), WaitingTokens: new(int64(150))}
+			}
 			must(t, tx.InsertRun(ctx, run, event(id, domain.EventRunQueued, domain.EntityRun, id)))
 		}
 		add("r-first", domain.RunCauseFirst, 500, new(int64(200)))
@@ -229,6 +238,14 @@ func testTokenReportFurtherRoundsAndFirstWrite(t *testing.T, open func() *ledger
 	equal(t, report.Expensive[0].ID, domain.ID("r-first"))
 	equal(t, *report.Expensive[0].BeforeFirstWrite, int64(200))
 	equal(t, *report.Expensive[0].AfterFirstWrite, int64(300))
+	equal(t, *report.Expensive[0].Turns, int64(3))
+	equal(t, *report.Expensive[0].MedianStepTokens, int64(150))
+	equal(t, *report.Expensive[0].PeakStepTokens, int64(200))
+	equal(t, *report.Expensive[0].WaitingTokens, int64(150))
+	equal(t, report.Expensive[1].StepUsage, domain.StepUsage{})
+	if report.Expensive[1].Turns != nil {
+		t.Fatal("the historical Codex CLI turn was rendered as a model call")
+	}
 	// r-rej (250 tokens, no write data -> nil/nil)
 	equal(t, report.Expensive[1].ID, domain.ID("r-rej"))
 	if report.Expensive[1].BeforeFirstWrite != nil || report.Expensive[1].AfterFirstWrite != nil {

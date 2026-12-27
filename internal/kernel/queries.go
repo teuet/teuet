@@ -975,7 +975,8 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 				facts[id].auditNot = vendor
 			}
 		}
-		if wait.Detail.HeldStack() || run.Role != domain.RunAuditor && !out[id].Detail.HeldStack() &&
+		if wait.Detail.HeldStack() || wait.Detail.HeldRound() || run.Role != domain.RunAuditor &&
+			!out[id].Detail.HeldStack() && !out[id].Detail.HeldRound() &&
 			(out[id].Detail == nil || run.Role == domain.RunReviewer) {
 			out[id] = wait
 		}

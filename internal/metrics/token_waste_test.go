@@ -214,3 +214,36 @@ func TestTokenWasteMissingNumbers(t *testing.T) {
 	l.run(l.item("alice", "T-2", domain.DossierConfirmed), domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, 30)
 	wantText(t, line(), "median 30 (1 items)", "24 h: 25% of tokens")
 }
+
+func TestTokenWasteWaitingAndLongHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		wait      *int64
+		median    int64
+		outcome   domain.RunOutcome
+		want, top string
+	}{
+		{"waiting dominates", new(int64(180_000)), 70_000, domain.RunSucceeded, "200000 of 400000", "waiting for commands (180000 tokens)"},
+		{"failed round has no double count", new(int64(50_000)), 70_000, domain.RunFailed, "400000 of 400000", "rounds without a result (200000 tokens)"},
+		{"history with no wait measurement", nil, 70_000, domain.RunSucceeded, "200000 of 400000", "a long history (200000 tokens)"},
+		{"exact thresholds", new(int64(40_000)), 64_000, domain.RunSucceeded, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newWasteLedger()
+			item := l.item("alice", "T-1", domain.DossierRunning)
+			for range 4 {
+				l.run(item, domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, 0)
+			}
+			run := l.run(item, domain.RunWorker, domain.RunCauseFirst, tc.outcome, 400_000)
+			run.CacheRead = new(int64(300_000))
+			run.StepUsage = domain.StepUsage{MedianStepTokens: &tc.median, PeakStepTokens: new(int64(100_000)), WaitingTokens: tc.wait}
+			alert, ok := l.alerts()["token_waste:share:alice"]
+			if ok != (tc.want != "") {
+				t.Fatalf("alert = %+v, want %q", alert, tc.want)
+			}
+			if ok {
+				wantText(t, alert.Message, tc.want, "likely cause: "+tc.top)
+			}
+		})
+	}
+}

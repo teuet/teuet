@@ -1,0 +1,29 @@
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"call-1","input":"// @exec: {\"yield_time_ms\": 100}\ntext(await tools.exec_command({cmd: \"sleep 2\", yield_time_ms: 100}))"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-1","output":[{"type":"text","text":"Script running with cell ID 42\nWall time: 0 seconds\nOutput:\n"}]}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":90,"cached_input_tokens":50,"output_tokens":10,"total_tokens":100},"last_token_usage":{"input_tokens":90,"cached_input_tokens":50,"output_tokens":10,"total_tokens":100}}}}
+{"type":"response_item","payload":{"type":"function_call","name":"wait","call_id":"call-2","arguments":"{\"cell_id\":\"42\",\"yield_time_ms\":100}"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"call-2","output":[{"type":"text","text":"Script completed\nWall time: 0 seconds\nOutput:\n"}]}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":280,"cached_input_tokens":200,"output_tokens":20,"total_tokens":300},"last_token_usage":{"input_tokens":190,"cached_input_tokens":150,"output_tokens":10,"total_tokens":200}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":280,"cached_input_tokens":200,"output_tokens":20,"total_tokens":300},"last_token_usage":{"input_tokens":190,"cached_input_tokens":150,"output_tokens":10,"total_tokens":200}}}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"call-3","input":"text(await tools.apply_patch(\"example patch\"))"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"status":"completed","type":"FileChange","id":"item-3","changes":{"example.txt":{"type":"add","content":"example"}}}}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-3","output":[{"type":"text","text":"Script completed\nWall time: 0 seconds\nOutput:\n"}]}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":570,"cached_input_tokens":450,"output_tokens":30,"total_tokens":600},"last_token_usage":{"input_tokens":290,"cached_input_tokens":250,"output_tokens":10,"total_tokens":300}}}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done."}]}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":960,"cached_input_tokens":800,"output_tokens":40,"total_tokens":1000},"last_token_usage":{"input_tokens":390,"cached_input_tokens":350,"output_tokens":10,"total_tokens":400}}}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1"}}
+
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-2"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"call-4","input":"text(await tools.exec_command({\"cmd\":\"printf hello > example.txt\"}))"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"status":"completed","type":"CommandExecution","id":"item-4","command":["bash","-lc","printf hello > example.txt"],"exit_code":0}}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-4","output":[{"type":"text","text":"Script completed\nWall time: 0 seconds\nOutput:\n"}]}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1450,"cached_input_tokens":1250,"output_tokens":50,"total_tokens":1500},"last_token_usage":{"input_tokens":490,"cached_input_tokens":450,"output_tokens":10,"total_tokens":500}}}}
+{"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"call-5","arguments":"{\"cmd\":\"sleep 2\"}"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"call-5","output":"Chunk ID: example\nWall time: 0 seconds\nProcess running with session ID 43\nOutput:\n"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2040,"cached_input_tokens":1800,"output_tokens":60,"total_tokens":2100},"last_token_usage":{"input_tokens":590,"cached_input_tokens":550,"output_tokens":10,"total_tokens":600}}}}
+{"type":"response_item","payload":{"type":"function_call","name":"write_stdin","call_id":"call-6","arguments":"{\"session_id\":43,\"chars\":\"\"}"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"call-6","output":"Chunk ID: example\nWall time: 1 second\nProcess exited with code 0\nFinal output:\n"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done."}]}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2730,"cached_input_tokens":2450,"output_tokens":70,"total_tokens":2800},"last_token_usage":{"input_tokens":690,"cached_input_tokens":650,"output_tokens":10,"total_tokens":700}}}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-2"}}

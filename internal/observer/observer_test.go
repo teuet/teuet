@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 const mainRef = "refs/heads/main"
@@ -41,9 +42,8 @@ func fixtureCommand(root string, args ...string) *exec.Cmd {
 	}
 	cmd := exec.Command("git", append(config, args...)...)
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "GIT_") })
+	cmd.Env = append(cmd.Env, testcmd.GitConfigEnv()...)
 	cmd.Env = append(cmd.Env,
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_AUTHOR_DATE=2025-01-02T03:04:05Z",
 		"GIT_COMMITTER_DATE=2025-01-02T03:04:05Z",
 	)

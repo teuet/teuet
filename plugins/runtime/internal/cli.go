@@ -220,8 +220,18 @@ func (u *CumulativeUsage) Emit(usage plugin.Usage, emit func(plugin.Event) error
 	return nil
 }
 
+// StepSummary sorts observed call sizes in place.
+func StepSummary(sizes []int64) domain.StepUsage {
+	if len(sizes) == 0 {
+		return domain.StepUsage{}
+	}
+	slices.Sort(sizes)
+	lo, hi := sizes[(len(sizes)-1)/2], sizes[len(sizes)/2]
+	return domain.StepUsage{MedianStepTokens: new(lo + (hi-lo)/2), PeakStepTokens: new(sizes[len(sizes)-1])}
+}
+
 func cloneUsage(u plugin.Usage) *plugin.Usage {
-	for _, n := range []**int64{&u.Tokens, &u.BeforeFirstWrite, &u.Context, &u.Input, &u.CacheRead, &u.Output, &u.Turns} {
+	for _, n := range []**int64{&u.Tokens, &u.BeforeFirstWrite, &u.Context, &u.Input, &u.CacheRead, &u.Output, &u.Turns, &u.MedianStepTokens, &u.PeakStepTokens, &u.WaitingTokens} {
 		if *n != nil {
 			*n = new(**n)
 		}
@@ -238,7 +248,8 @@ func cloneUsage(u plugin.Usage) *plugin.Usage {
 func sameUsage(a, b plugin.Usage) bool {
 	return sameInt64(a.Tokens, b.Tokens) && sameInt64(a.BeforeFirstWrite, b.BeforeFirstWrite) && sameInt64(a.Context, b.Context) &&
 		sameInt64(a.Input, b.Input) && sameInt64(a.CacheRead, b.CacheRead) &&
-		sameInt64(a.Output, b.Output) && sameInt64(a.Turns, b.Turns) &&
+		sameInt64(a.Output, b.Output) && sameInt64(a.Turns, b.Turns) && sameInt64(a.MedianStepTokens, b.MedianStepTokens) &&
+		sameInt64(a.PeakStepTokens, b.PeakStepTokens) && sameInt64(a.WaitingTokens, b.WaitingTokens) &&
 		sameFloat64(a.Cost, b.Cost) && sameBasis(a.Basis, b.Basis)
 }
 

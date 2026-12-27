@@ -42,6 +42,7 @@ type EffectFacts struct {
 	PendingAssumptions []UncertaintyClass `json:"pending_assumptions"`
 	FleetExposureRef   ID                 `json:"fleet_exposure_ref"`       // IrreversibleBudgetCounter covering this fleet
 	EscapedDefect      bool               `json:"escaped_defect,omitempty"` // a recent defect.reported tripped the circuit-breaker for this effect class
+	EscapedDefectItem  ID                 `json:"escaped_defect_item,omitempty"`
 	EvidenceRefs       []string           `json:"evidence_refs"`
 }
 

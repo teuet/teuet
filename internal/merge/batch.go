@@ -3,8 +3,10 @@ package merge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -20,8 +22,40 @@ type BatchAttempt struct {
 type BatchCheck struct {
 	Check        domain.Check
 	Result       domain.VerificationResult
-	Evidence     domain.Hash `json:",omitempty"`
-	BrokenOnBase []string    `json:",omitempty"`
+	Execution    *domain.CheckExecution `json:",omitempty"`
+	Evidence     domain.Hash            `json:",omitempty"`
+	BrokenOnBase []string               `json:",omitempty"`
+}
+
+// FailureReason names the command outcome and its acceptance receipt.
+func (c BatchCheck) FailureReason() string {
+	end := "outcome unavailable"
+	if e := c.Execution; e != nil {
+		end = fmt.Sprintf("exit code %d", e.ExitCode)
+		if e.TimeLimit > 0 {
+			end = "time limit " + e.TimeLimit.Round(time.Millisecond).String()
+		}
+		end += " after " + e.Duration.Round(time.Millisecond).String()
+	}
+	ref := "output could not be stored"
+	if c.Evidence != "" {
+		ref = "cas:sha256:" + string(c.Evidence)
+	}
+	return fmt.Sprintf("%s: %s (%s)", c.Check.ID, end, ref)
+}
+
+// FailedAttempt returns the isolated attempt that sent member back.
+func (r BatchResult) FailedAttempt(member domain.ID) *BatchAttempt {
+	if r.Unavailable || r.MovedTo != "" || !slices.Contains(r.Failed, member) {
+		return nil
+	}
+	for i := len(r.Attempts) - 1; i >= 0; i-- {
+		attempt := &r.Attempts[i]
+		if len(attempt.Members) > 0 && attempt.Members[len(attempt.Members)-1] == member {
+			return attempt
+		}
+	}
+	return nil
 }
 
 // BatchReplay records the publication built after the checked base advanced.

@@ -245,7 +245,7 @@ const runColumns = `id, dossier_id, role, runtime, model, model_tier, effort, no
 	queued_at, leased_at, ended_at, outcome, failover_from, provenance,
 	shadow_proposal_id, shadow_of_run_id, trigger_kind, lease_nonce_hash,
 	resume_node_id, resume_run_id, resume_brief_delta, instruction_surface_digest, input_tokens, cache_read_tokens, output_tokens, turns,
-	cause, tokens_before_first_write, tokens_unavailable, session_usage_json, known_version`
+	cause, tokens_before_first_write, tokens_unavailable, session_usage_json, known_version, check_progress, step_usage`
 
 func scanRun(row scanner) (domain.Run, error) {
 	var d domain.Run
@@ -258,7 +258,7 @@ func scanRun(row scanner) (domain.Run, error) {
 		&d.ShadowProposalID, &d.ShadowOfRunID, textColumn(&d.TriggerKind), &d.LeaseNonceHash,
 		textColumn(&d.ResumeNodeID), textColumn(&d.ResumeRunID), textColumn(&d.ResumeBriefDelta),
 		textColumn(&d.InstructionSurfaceDigest), &d.Input, &d.CacheRead, &d.Output, &d.Turns,
-		textColumn(&d.Cause), &d.TokensBeforeFirstWrite, textColumn(&d.TokensUnavailable), textColumn(&sessionUsageJSON), &d.KnownVersion)
+		textColumn(&d.Cause), &d.TokensBeforeFirstWrite, textColumn(&d.TokensUnavailable), textColumn(&sessionUsageJSON), &d.KnownVersion, jsonColumn{value: &d.Checks, nullable: true}, jsonColumn{value: &d.StepUsage, nullable: true})
 	if err == nil && sessionUsageJSON != "" {
 		var su domain.SessionUsage
 		if err = json.Unmarshal([]byte(sessionUsageJSON), &su); err == nil {

@@ -78,21 +78,28 @@ func TestSessionUsageAccounting(t *testing.T) {
 		equal(t, "run3 turns", *got3.Turns, int64(2))
 	})
 
-	t.Run("run-counting adapter keeps each run as reported", func(t *testing.T) {
+	t.Run("session spend keeps measured calls per run", func(t *testing.T) {
 		ctx := t.Context()
 		f := newFixture(t)
 		d := f.create()
-		for _, want := range []int64{1000, 1600, 2000} {
+		for _, want := range []struct{ total, tokens, turns, before, waiting int64 }{
+			{1000, 1000, 4, 600, 200},
+			{2800, 1800, 3, 500, 0},
+		} {
 			f.clock.at = f.clock.at.Add(time.Minute)
 			r := f.start(d, domain.RunWorker)
 			got, err := f.svc.RecordReceipt(ctx, actorFor(r), RunReceipt{
 				RunID: r.ID, LeaseEpoch: r.LeaseEpoch, Outcome: domain.RunSucceeded,
-				SessionID: "sess-bob", UsageScope: domain.UsageScopeRun,
-				Tokens: ptr(want), TokenParts: domain.TokenParts{Input: ptr(want - 100), Output: ptr(int64(100))},
+				SessionID: "sess-bob", UsageScope: domain.UsageScopeSession,
+				Tokens: new(want.total), TokenParts: domain.TokenParts{Turns: new(want.turns)},
+				TokensBeforeFirstWrite: new(want.before),
+				StepUsage:              domain.StepUsage{PeakStepTokens: new(int64(700)), WaitingTokens: new(want.waiting)},
 			})
 			check(t, err)
-			equal(t, "run tokens", *got.Tokens, want)
-			equal(t, "run input", *got.Input, want-100)
+			equal(t, "run tokens", *got.Tokens, want.tokens)
+			equal(t, "run steps", *got.Turns, want.turns)
+			equal(t, "before first write", *got.TokensBeforeFirstWrite, want.before)
+			equal(t, "waiting tokens", *got.WaitingTokens, want.waiting)
 		}
 	})
 

@@ -317,10 +317,39 @@ func (c command) currentWaits() (map[domain.ID]domain.DossierWait, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Reuse the scheduler's wait reason for a check that has already had a lease.
+	oldChecks := map[domain.ID]bool{}
+	for _, run := range runs {
+		if run.DossierID != nil && run.Kind == domain.KindItem && (run.Role == domain.RunMerge || run.Role == domain.RunVerifier) &&
+			run.LeasedAt != nil && c.at.Sub(*run.LeasedAt) > audit.MergeCheckAfter {
+			oldChecks[*run.DossierID] = true
+		}
+	}
+	var queued []domain.Run
+	for _, run := range runs {
+		if run.DossierID != nil && oldChecks[*run.DossierID] && run.Kind == domain.KindItem &&
+			(run.Role == domain.RunMerge || run.Role == domain.RunVerifier) && run.LeaseEpoch == 0 && run.EndedAt == nil {
+			queued = append(queued, run)
+		}
+	}
+	var holds map[domain.ID]domain.DossierWait
+	if len(queued) > 0 {
+		holds, err = c.s.runHolds(c.ctx, c.tx, w.dossiers, queued, nil, c.at)
+		if err != nil {
+			return nil, err
+		}
+	}
 	current, err := overlayRoutingWaits(c.ctx, c.tx, w.dossiers,
 		dossierWaits(w.dossiers, nil, w.asks, w.krs, w.effects, nil, w.open), runs, c.at)
 	waits := make(map[domain.ID]domain.DossierWait)
 	for _, wait := range current {
+		if hold := holds[wait.DossierID]; (hold.Detail.HeldStack() || hold.Detail.HeldRound() || hold.Detail.MergeBusy()) &&
+			(wait.WaitingOn == domain.WaitNone || wait.WaitingOn == domain.WaitNode) {
+			if wait.Detail != nil {
+				hold.Detail.HeldPredicate = wait.Detail.HeldPredicate
+			}
+			wait.Detail = hold.Detail
+		}
 		waits[wait.DossierID] = wait
 	}
 	return waits, err

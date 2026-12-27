@@ -126,6 +126,7 @@ func TestCombinedScopedGoTimeoutDoesNotPublish(t *testing.T) {
 	m := newCombinedModule(t)
 	tip, delivery := m.timeline(t)
 	logPath := scopedTimeoutGo(t)
+	casRoot := t.TempDir()
 	const wall = 2 * time.Hour
 	ctx, cancel := context.WithTimeout(t.Context(), wall)
 	defer cancel()
@@ -133,7 +134,7 @@ func TestCombinedScopedGoTimeoutDoesNotPublish(t *testing.T) {
 	candidate := merge.Candidate{
 		DossierID: "item", RunID: "worker", IntentRev: 1, Branch: "fleet/bob", CommitOID: delivery, TargetRef: "refs/heads/main",
 	}
-	a := New(Config{NodeID: "node", Machine: func() Machine { return Machine{Cores: 16, CPUSet: 16} }},
+	a := New(Config{NodeID: "node", CASRoot: casRoot, Machine: func() Machine { return Machine{Cores: 16, CPUSet: 16} }},
 		client, nil, nil, merge.NewRunner(NewLocalGit(client), NewFence(client)), nil, fixedClock{baseTime}).(*agent)
 	a.inFlightWorkers = 7
 	run := domain.Run{ID: "merge-1", Role: domain.RunMerge, LeaseEpoch: 1, IntentRev: 1}
@@ -147,6 +148,9 @@ func TestCombinedScopedGoTimeoutDoesNotPublish(t *testing.T) {
 	timeout := merge.ParseCombinedTimeout(client.recordSideEffect[0].Reason)
 	if timeout == nil || timeout.Tip != tip || !slices.Equal(timeout.Timeout.Tests, []string{"example.invalid/m/b: TestDouble"}) {
 		t.Fatalf("combined timeout = %+v", timeout)
+	}
+	if !strings.Contains(timeout.Check, "scoped-go-test: time limit 40m0s after ") || len(client.recordSideEffect[0].CheckArtifacts) != 1 {
+		t.Fatalf("timeout missing its duration, time limit or receipt: %+v", timeout)
 	}
 	if got := testGit(t, m.repo, "rev-parse", "main"); got != tip {
 		t.Fatalf("main changed to %s, want %s", got, tip)

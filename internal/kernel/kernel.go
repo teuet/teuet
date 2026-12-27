@@ -104,6 +104,7 @@ type ProbeEvidence struct {
 	PackageDurations map[string]int64                 `json:"package_durations,omitempty"`
 	ScopedTimeout    *domain.ScopedTimeout            `json:"scoped_timeout,omitempty"`
 	ReplayBasis      map[domain.ID]domain.ReplayBasis `json:",omitempty"`
+	CheckReplay      *domain.CheckReplay              `json:",omitempty"`
 	BatchFailure     *BatchFailure                    `json:"batch_failure,omitempty"`
 }
 
@@ -149,6 +150,7 @@ type ReviewDisposition struct {
 // RunReceipt is a terminal run receipt with scan-accepted artifacts and execution metadata.
 type RunReceipt struct {
 	domain.TokenParts
+	domain.StepUsage
 	Review         *ReviewDisposition `json:",omitempty"`
 	RunID          domain.ID
 	LeaseEpoch     int64
@@ -525,11 +527,12 @@ type MergeRefUpdate struct {
 	Root          string
 	OldOID        string
 	NewOID        string
-	TreeOID       string             `json:",omitempty"`
-	NotAppliedOID string             `json:",omitempty"` // preceding candidate rejected by the ref update
-	Batch         *merge.BatchResult `json:",omitempty"`
-	BatchEvidence []domain.Artifact  `json:",omitempty"`
-	PublishTo     string             `json:",omitempty"`
+	TreeOID       string              `json:",omitempty"`
+	CheckReplay   *domain.CheckReplay `json:",omitempty"`
+	NotAppliedOID string              `json:",omitempty"` // preceding candidate rejected by the ref update
+	Batch         *merge.BatchResult  `json:",omitempty"`
+	BatchEvidence []domain.Artifact   `json:",omitempty"`
+	PublishTo     string              `json:",omitempty"`
 }
 
 // CheckSideEffectResult reports whether L0 authorized the side effect and the persisted record (SPEC §4.10).
@@ -542,14 +545,15 @@ type CheckSideEffectResult struct {
 
 // RecordSideEffectRequest records committed or outcome_unknown status for a checked side effect (SPEC §4.10, §8.6).
 type RecordSideEffectRequest struct {
-	Comments   *[]domain.PublicationComment `json:"comments,omitempty"`
-	OpID       domain.Hash
-	RunID      domain.ID
-	LeaseEpoch int64
-	LeaseNonce string
-	State      domain.SideEffectState
-	ResultRef  string
-	Reason     string
+	CheckArtifacts []domain.Artifact            `json:",omitempty"`
+	Comments       *[]domain.PublicationComment `json:"comments,omitempty"`
+	OpID           domain.Hash
+	RunID          domain.ID
+	LeaseEpoch     int64
+	LeaseNonce     string
+	State          domain.SideEffectState
+	ResultRef      string
+	Reason         string
 	// Conflict marks a Reason of merge.ReasonSpeculativeRejected as a confirmed content
 	// conflict rather than an ordinary first-attempt guess: the node already checked, right
 	// away, that the candidate still does not apply or replay onto the current target tip

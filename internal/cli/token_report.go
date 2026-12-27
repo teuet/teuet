@@ -78,9 +78,13 @@ func writeTokenReport(b *strings.Builder, report domain.TokenReport) {
 		} else {
 			fmt.Fprint(b, "  before/after first write=no data")
 		}
-		if run.Turns != nil {
-			fmt.Fprintf(b, "  turns=%d", *run.Turns)
+		fmt.Fprintf(b, "  steps=%s  median step=%s  peak step=%s",
+			tokens(run.Turns), tokens(run.MedianStepTokens), tokens(run.PeakStepTokens))
+		var waitingShare *float64
+		if run.WaitingTokens != nil && run.Tokens != nil && *run.Tokens > 0 {
+			waitingShare = new(float64(*run.WaitingTokens) / float64(*run.Tokens))
 		}
+		fmt.Fprintf(b, "  command wait share=%s", formatReadingPercent(domain.Reading[float64]{Value: waitingShare}))
 		if run.WorkingSeconds != nil {
 			fmt.Fprintf(b, "  working=%ss", number(run.WorkingSeconds))
 		}

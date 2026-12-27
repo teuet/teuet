@@ -12,7 +12,7 @@ import (
 // nodeDrainContexts gives the node's steady-state Run loop its claim and run
 // lifetimes (SPEC §8.1): the first SIGINT/SIGTERM cancels claimCtx so the node stops
 // leasing new runs immediately but keeps heartbeating and lets runs already leased finish
-// normally, bounded by Config.DrainTimeout; a second signal cancels runCtx too, cancelling
+// normally, bounded by the drain limit; a second signal cancels runCtx too, cancelling
 // any run still in flight exactly like a lost lease. cmd/teuet/main.go leaves ctx itself
 // uncancelled by signals for `node run` so those two stages are independent of its
 // single-stage signal.NotifyContext.

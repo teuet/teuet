@@ -61,8 +61,8 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 		name, command string
 		silent        bool
 	}{
-		{"stdout", "yes \"compiling $phase\" | head -c 5242880", false},
-		{"stderr", "yes \"compiling $phase\" | head -c 5242880 >&2", false},
+		{"stdout", `yes "compiling $phase" | head -c 5242880; printf '\nphase %s complete\n' "$phase"`, false},
+		{"stderr", `{ yes "compiling $phase" | head -c 5242880; printf '\nphase %s complete\n' "$phase"; } >&2`, false},
 		{"no output", ":", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,13 +119,18 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 				case 0:
 					waitVerifierProgress(t, ctx, func() bool {
 						leases := a.snapshotLeases()
-						return len(leases) == 1 && (!startsWithOutput || leases[0].LastEventAt.Equal(baseTime))
+						return len(leases) == 1 && len(leases[0].Checks) == 1 &&
+							(!startsWithOutput || leases[0].LastEventAt.Equal(baseTime))
 					})
 				case 10, 21:
 					signal(fmt.Sprintf("go-%d", minute))
 					waitVerifierProgress(t, ctx, func() bool {
 						_, err := os.Stat(filepath.Join(dir, fmt.Sprintf("done-%d", minute)))
-						return err == nil
+						if err != nil || tc.silent {
+							return err == nil
+						}
+						checks := a.snapshotLeases()[0].Checks
+						return len(checks) == 1 && checks[0].LastLine == fmt.Sprintf("phase %d complete", minute)
 					})
 				}
 				if err := a.sendHeartbeat(ctx); err != nil {
@@ -142,6 +147,14 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 				stored, err := tx.Run(ctx, pull.Run.ID)
 				if err != nil {
 					return err
+				}
+				wantCheck := domain.CheckProgress{ID: "probe", Since: baseTime}
+				if !tc.silent {
+					wantCheck.LastLine = "phase 21 complete"
+				}
+				if len(stored.Checks) != 1 || stored.Checks[0].ID != wantCheck.ID ||
+					!stored.Checks[0].Since.Equal(wantCheck.Since) || !tc.silent && stored.Checks[0].LastLine != wantCheck.LastLine {
+					t.Errorf("persisted check progress = %+v, want %+v", stored.Checks, wantCheck)
 				}
 				wantEvent := clock.Now()
 				if tc.silent {

@@ -3,7 +3,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -392,22 +391,6 @@ func parseCodexQuota(result json.RawMessage, resp *plugin.ProbeResponse) bool {
 	return resp.RemainingPercent != nil
 }
 
-// codexContext reads what the session holds from the last step in its file: the stream reports only
-// the sum of all steps. It is nil when the file names no step.
-func codexContext(path string) *int64 {
-	const field = `"last_token_usage":` // in the text of a message its quotes are escaped
-	session, _ := os.ReadFile(path)
-	i := bytes.LastIndex(session, []byte(field))
-	if i < 0 {
-		return nil
-	}
-	var last struct {
-		Total *int64 `json:"total_tokens"`
-	}
-	_ = json.NewDecoder(bytes.NewReader(session[i+len(field):])).Decode(&last)
-	return last.Total
-}
-
 func (a *codexAdapter) Start(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
 	args := buildCodexStartArgs(req)
 	return a.run(ctx, req, args, emit)
@@ -453,16 +436,22 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 	defer progress.Close()
 	emit = progress.Emit
 
+	var offset int64
+	if req.SessionID != "" {
+		offset = -1
+		if info, err := os.Stat(runtimecli.CodexSessionFile(req.Env, req.SessionID)); err == nil {
+			offset = info.Size()
+		}
+	}
 	var (
-		threadID       string
-		sessionContext *int64
-		totalTokens    int64
-		hasTokens      bool
-		totalCost      float64
-		hasCost        bool
-		jsonErrors     []string
-		streamCodes    string
-		completed      bool
+		threadID    string
+		totalTokens int64
+		hasTokens   bool
+		totalCost   float64
+		hasCost     bool
+		jsonErrors  []string
+		streamCodes string
+		completed   bool
 		// lastOutput holds the most recent agent message seen; finalOutput
 		// holds one explicitly marked phase "final_answer". Only one of the
 		// two (final_answer, when present) becomes the run's Output -
@@ -470,15 +459,15 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 		lastOutput  string
 		finalOutput string
 	)
-	// Codex reports a cumulative stream total. Forward each new total and do
-	// not repeat the same one after exit.
+	// Stdout reports cumulative session usage. The rollout identifies calls in this invocation.
 	var totals runtimecli.CumulativeUsage
 	var parts domain.TokenParts
-	var beforeFirstWrite *int64
-	var sawFileWrite bool
+	var steps plugin.Usage
 	sendUsage := func() error {
-		usage := plugin.Usage{TokenParts: parts, BeforeFirstWrite: beforeFirstWrite, Context: sessionContext}
+		usage := steps
 		if hasTokens {
+			usage.TokenParts = parts
+			usage.Turns = steps.Turns
 			tokens := totalTokens
 			usage.Tokens = &tokens
 		}
@@ -492,12 +481,6 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 
 	onLine := func(line []byte) error {
 		if text, opened, closed := codexProgress(line); text != "" {
-			if !sawFileWrite && strings.Contains(text, "file_change") {
-				sawFileWrite = true
-				if hasTokens && req.SessionID == "" {
-					beforeFirstWrite = new(totalTokens)
-				}
-			}
 			if err := progress.Row(text, opened, closed); err != nil {
 				return err
 			}
@@ -511,12 +494,7 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 			}
 		}
 		if tokens, reported := extractCodexUsage(line); tokens != nil {
-			if hasTokens {
-				parts = parts.Add(reported)
-			} else {
-				parts = reported
-			}
-			totalTokens += *tokens
+			parts, totalTokens = reported, *tokens
 			hasTokens = true
 		}
 		if cost, ok := extractCodexCost(line); ok {
@@ -546,10 +524,10 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 	}
 
 	stderr, exitCode, runErr := plugin.StreamDetachedCommand(ctx, workDir, env, []byte(req.Prompt), onLine, bin, args...)
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && threadID == "" && req.SessionID == "" {
 		return ctx.Err()
 	}
-	if runErr != nil && exitCode == -1 {
+	if runErr != nil && exitCode == -1 && ctx.Err() == nil {
 		// Binary could not be started (e.g., ENOENT).
 		if err := emit(plugin.Event{
 			Error: plugin.ClassifyRuntimeError(127, runErr.Error(), a.currentTime()),
@@ -559,9 +537,16 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 		return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 127}})
 	}
 
-	sessionContext = codexContext(runtimecli.CodexSessionFile(req.Env, threadID))
+	steps = codexRunUsage(runtimecli.CodexSessionFile(req.Env, cmp.Or(threadID, req.SessionID)), offset)
+	if hasTokens && (steps.Tokens == nil || *steps.Tokens != totalTokens) {
+		steps = plugin.Usage{Context: steps.Context}
+	}
 	if err := sendUsage(); err != nil {
 		return err
+	}
+
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 
 	// Only the errors of the stream count: stderr can repeat what the model or a tool wrote.
@@ -663,11 +648,15 @@ func extractCodexUsage(line []byte) (*int64, domain.TokenParts) {
 			Cached *int64 `json:"cached_input_tokens"`
 		} `json:"usage"`
 	}
-	if json.Unmarshal(line, &row) != nil || row.Usage == nil {
+	if json.Unmarshal(line, &row) != nil || row.Usage == nil || (row.Type != "turn.completed" && row.Type != "turn.failed") {
 		return nil, domain.TokenParts{}
 	}
-	u := row.Usage
-	usage := runtimecli.ReportedUsage(u.Spend)
+	usage := codexReportedUsage(row.Usage.Spend, row.Usage.Cached)
+	return usage.Tokens, usage.TokenParts
+}
+
+func codexReportedUsage(u runtimecli.Spend, cached *int64) plugin.Usage {
+	usage := runtimecli.ReportedUsage(u)
 	usage.Tokens = u.TotalTokens
 	if usage.Tokens == nil {
 		var input, output int64
@@ -681,17 +670,14 @@ func extractCodexUsage(line []byte) (*int64, domain.TokenParts) {
 			usage.Tokens = new(input + output)
 		}
 	}
-	usage.CacheRead = u.Cached
+	usage.CacheRead = cached
 	if u.Input != nil {
 		usage.Input = nil
-		if u.Cached != nil && *u.Cached >= 0 && *u.Input >= *u.Cached {
-			usage.Input = new(*u.Input - *u.Cached)
+		if cached != nil && *cached >= 0 && *u.Input >= *cached {
+			usage.Input = new(*u.Input - *cached)
 		}
 	}
-	if row.Type == "turn.completed" {
-		usage.Turns = new(int64(1))
-	}
-	return usage.Tokens, usage.TokenParts
+	return usage
 }
 
 func extractCodexCost(line []byte) (float64, bool) {

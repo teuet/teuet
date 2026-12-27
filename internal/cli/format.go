@@ -195,6 +195,8 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 		why = "waits for " + cmp.Or(waitingOnWords[l.WaitingOn], string(l.WaitingOn))
 		if l.Detail.HeldStack() {
 			why = heldStackWaitText(l.Detail)
+		} else if l.Detail.HeldRound() {
+			why = heldRoundWaitText(l.Detail)
 		} else if l.Detail.MergeBusy() {
 			title := shortID(l.Detail.Ref)
 			if len(l.WaitsFor) > 0 {
@@ -442,6 +444,9 @@ func routingWaitText(w *domain.DossierWait) string {
 		return ""
 	}
 	token := w.Detail.Token
+	if w.Detail.HeldRound() {
+		return heldRoundWaitText(w.Detail)
+	}
 	if w.Detail.HeldStack() {
 		return heldStackWaitText(w.Detail) + " since " + w.Since.UTC().Format(time.RFC3339)
 	}
@@ -469,6 +474,17 @@ func routingWaitText(w *domain.DossierWait) string {
 		return "Model tier unavailable (" + detail + ")"
 	}
 	return ""
+}
+
+func heldRoundWaitText(detail *domain.WaitDetail) string {
+	text := "waits for merge checks " + shortID(detail.RunID) + " led by " + shortID(detail.Ref)
+	if detail.Reason != "" {
+		text += " because " + detail.Reason
+	}
+	if detail.Until != nil {
+		text += " until " + detail.Until.UTC().Format(time.RFC3339) + " at the latest"
+	}
+	return text
 }
 
 func heldStackWaitText(detail *domain.WaitDetail) string {
@@ -518,6 +534,9 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		if len(batch.FailedChecks) > 0 {
 			fmt.Fprintf(&b, "  stopped at checks %s", domain.JoinIDs(batch.FailedChecks))
 		}
+		if batch.Rejection != "" {
+			fmt.Fprintf(&b, "  %s", batch.Rejection)
+		}
 		if len(batch.BrokenOnBase) > 0 {
 			fmt.Fprintf(&b, "  packages already broken on the target branch (%s)", strings.Join(batch.BrokenOnBase, ", "))
 		}
@@ -541,7 +560,8 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 	if view.Deliveries > 0 || view.GoalRevisions > 0 {
 		fmt.Fprintf(&b, "  History:    delivered %d times, %d goal revisions\n", view.Deliveries, view.GoalRevisions)
 	}
-	if reason := routingWaitText(view.Wait); reason != "" && (view.Status == nil || view.Status.Reason != reason) {
+	if reason := routingWaitText(view.Wait); reason != "" &&
+		(view.Status == nil || view.Status.Reason != reason && !(view.Wait.Detail.HeldRound() && view.Status.Detail.HeldRound())) {
 		fmt.Fprintf(&b, "  Reason:     %s\n", reason)
 	}
 	if also := alsoOrdered(view.Wait); also != "" {
