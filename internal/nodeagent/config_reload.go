@@ -32,7 +32,7 @@ type NodeConfig struct {
 	// automatic; a process that hosts a supervisor takes no worker runs.
 	Concurrency int `json:"concurrency,omitzero"`
 	// VerifierConcurrency caps how many verifier (heavy probe/suite) runs this node executes at
-	// once, independently of Concurrency (SPEC §4.11). 0 means max(1, usableCores/8).
+	// once, independently of Concurrency (SPEC §4.11). 0 means automatic.
 	VerifierConcurrency int `json:"verifier_concurrency,omitzero"`
 	// UpgradePolicy is this node's self-upgrade posture; omitted means notify.
 	UpgradePolicy UpgradePolicy `json:"upgrade_policy,omitzero"`
@@ -146,13 +146,6 @@ func (c NodeConfig) needsRestart(next NodeConfig) error {
 		return errors.New("a changed member or runtime in host_l3 needs a restart")
 	}
 	return nil
-}
-
-func effectiveVerifierLimit(configured, cores int) int {
-	if configured < 1 {
-		return max(1, cores/8)
-	}
-	return configured
 }
 
 func sameAdapterIdentity(a, b RuntimeSpec) bool {
@@ -451,7 +444,7 @@ func (a *agent) reloadConfig(ctx context.Context, data []byte, next NodeConfig) 
 	a.lastConfigBytes = bytes.Clone(data)
 	a.lastConfigExists = true
 	a.lastConfigErrKey = ""
-	fmt.Fprintf(a.stderr(), "teuet node run: config applied: %s%s\n", appliedSummary(next, effectiveVerifierLimit(next.VerifierConcurrency, a.readMachine().UsableCores())), strings.Join(waiting, ""))
+	fmt.Fprintf(a.stderr(), "teuet node run: config applied: %s%s\n", appliedSummary(next), strings.Join(waiting, ""))
 }
 
 func (a *agent) recordConfigError(data []byte, exists bool, err error) {
@@ -477,7 +470,7 @@ func (a *agent) recordConfigError(data []byte, exists bool, err error) {
 
 // appliedSummary is what the log line says took effect: a process that hosts a supervisor names the
 // member, any other lists its limits and runtimes in file order.
-func appliedSummary(c NodeConfig, verifierLimit int) string {
+func appliedSummary(c NodeConfig) string {
 	if c.HostL3 != nil {
 		return fmt.Sprintf("host_l3 member %s", c.HostL3.Member)
 	}
@@ -485,9 +478,11 @@ func appliedSummary(c NodeConfig, verifierLimit int) string {
 	for _, spec := range c.Runtimes {
 		names = append(names, spec.Name)
 	}
-	conc := "automatic"
-	if c.Concurrency > 0 {
-		conc = fmt.Sprintf("%d", c.Concurrency)
+	limit := func(n int) string {
+		if n > 0 {
+			return fmt.Sprint(n)
+		}
+		return "automatic"
 	}
-	return fmt.Sprintf("concurrency %s, verifier limit %d, runtimes %s", conc, verifierLimit, strings.Join(names, ","))
+	return fmt.Sprintf("concurrency %s, verifier limit %s, runtimes %s", limit(c.Concurrency), limit(c.VerifierConcurrency), strings.Join(names, ","))
 }

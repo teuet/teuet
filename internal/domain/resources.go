@@ -19,6 +19,7 @@ func (u ProcessUsage) Valid() bool {
 
 const (
 	WaitMemory     = "memory"
+	WaitPressure   = "pressure"
 	WaitLimit      = "configured limit"
 	WaitCheckPlace = "check place"
 	WaitPool       = "pool"
@@ -142,6 +143,8 @@ func (w DossierWait) ResourceCause() string {
 	switch {
 	case w.Detail.Resource != "":
 		return w.Detail.Resource
+	case strings.HasPrefix(token, "waiting for CPU pressure"), strings.HasPrefix(token, "waiting for memory pressure"):
+		return WaitPressure
 	case strings.HasPrefix(token, "waiting for memory"):
 		return WaitMemory
 	case strings.HasPrefix(token, "limit:"), strings.HasPrefix(token, "waiting for given limit"),

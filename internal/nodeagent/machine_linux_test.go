@@ -32,7 +32,7 @@ func TestMemoryPressureAdmission(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "memory")
 	client := &countingPullClient{fakeKernelClient: &fakeKernelClient{}}
 	a := New(Config{Machine: func() Machine {
-		m := Machine{Cores: 8, MemoryTotal: 128 * MemoryPerRun, MemoryAvailable: 13 * MemoryPerRun}
+		m := Machine{Cores: 8, cpuSome60: new(0.0), MemoryTotal: 128 * MemoryPerRun, MemoryAvailable: 13 * MemoryPerRun}
 		m.memoryFull60, m.MemoryPressureUnavailable = readPressure(path, "full")
 		return m
 	}}, client, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
@@ -73,8 +73,8 @@ func TestMemoryPressureAdmission(t *testing.T) {
 				t.Fatalf("capacity = %+v, lease pull = %v; want More=%d, lease pull=%v",
 					room, client.pulls.Load() > before, step.wantMore, step.wantPull)
 			}
-			if step.wantPull && room.Verifiers == 0 {
-				t.Fatal("no verifier capacity")
+			if (room.Verifiers > 0) != (step.wantMore > 0) {
+				t.Fatalf("verifier room = %d with worker room %d", room.Verifiers, step.wantMore)
 			}
 		})
 	}
@@ -159,7 +159,8 @@ func TestCPUPressureAdmission(t *testing.T) {
 	client := &fakeKernelClient{}
 	cores := 16
 	a := New(Config{Machine: func() Machine {
-		m := Machine{Cores: 48, CPUSet: cores}
+		m := Machine{Cores: 48, CPUSet: cores, MemoryTotal: 256 * MemoryPerRun,
+			MemoryAvailable: 200 * MemoryPerRun, memoryFull60: new(0.0)}
 		m.cpuSome60, m.CPUPressureUnavailable = readPressure(path, "some")
 		return m
 	}}, client, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
@@ -171,17 +172,22 @@ func TestCPUPressureAdmission(t *testing.T) {
 		more          int
 		verifiers     int
 	}{
-		{name: "missing", cores: 16, active: 1, more: 31, verifiers: 2},
-		{name: "ordinary busy", avg10: 20, avg60: 20, cores: 16, active: 1, more: 31, verifiers: 2},
-		{name: "short spike", avg10: 90, avg60: 20, cores: 16, active: 1, more: 31, verifiers: 2},
+		{name: "missing", cores: 16, active: 1, more: 1, verifiers: 2},
+		{name: "ordinary busy", avg10: 20, avg60: 20, cores: 16, active: 1, more: 30, verifiers: 32},
+		{name: "short spike", avg10: 90, avg60: 20, cores: 16, active: 1, more: 30, verifiers: 32},
 		{name: "idle at full pressure", avg10: 100, avg60: 100, cores: 4, more: 2, verifiers: 1},
 		{name: "second worker at full pressure", avg10: 100, avg60: 100, cores: 4, active: 1, more: 1, verifiers: 1},
 		{name: "worker limit reached", avg10: 64, avg60: 58, cores: 4, active: 2, verifiers: 1},
 		{name: "larger CPU set", avg10: 9, avg60: 41, cores: 32, active: 2, more: 2, verifiers: 1},
-		{name: "falls to bound", avg10: 10, avg60: 40, cores: 16, active: 1, more: 31, verifiers: 2},
+		{name: "falls to bound", avg10: 10, avg60: 40, cores: 16, active: 1, more: 30, verifiers: 32},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			cores = step.cores
+			models := step.active
+			if step.name != "missing" {
+				defer a.countRun(domain.Run{ID: "review", Role: domain.RunReviewer})()
+				models++
+			}
 			for i := range step.active {
 				defer a.countRun(domain.Run{ID: domain.ID(fmt.Sprintf("worker-%d", i)), Role: domain.RunWorker})()
 			}
@@ -212,7 +218,7 @@ func TestCPUPressureAdmission(t *testing.T) {
 			}
 			room := client.lastHeartbeat().Capacity
 			if capacity.Allowed != (step.more > 0) || room.More != step.more ||
-				strings.Contains(room.Reason, "CPU pressure") != (step.avg60 > 40) || room.Active != step.active {
+				strings.HasPrefix(room.Reason, "CPU pressure") != (step.avg60 > 40) || room.Active != models {
 				t.Errorf("worker capacity = %+v, heartbeat = %+v", capacity, room)
 			}
 			for _, role := range []domain.RunRole{domain.RunReviewer, domain.RunCoordinator, domain.RunAuditor} {

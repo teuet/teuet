@@ -25,7 +25,7 @@ type checkCompletion struct {
 
 // runChecks fills free verifier places while collecting receipts in check order.
 func (a *agent) runChecks(ctx context.Context, count int, parallel bool,
-	repo domain.ID,
+	run domain.Run,
 	verify func(context.Context, int) (plugin.VerifyResult, error), stop func(checkCompletion) bool,
 ) ([]checkCompletion, error) {
 	type completion struct {
@@ -42,7 +42,7 @@ func (a *agent) runChecks(ctx context.Context, count int, parallel bool,
 			if parallel {
 				changed = a.checkCapacityChanges()
 			}
-			width := a.admitChecks(count-next, running, parallel, repo)
+			width := a.admitChecks(count-next, running, parallel, run)
 			for i := next; i < next+width; i++ {
 				go func() {
 					done := completion{index: i}
@@ -62,7 +62,7 @@ func (a *agent) runChecks(ctx context.Context, count int, parallel bool,
 			running--
 			// The last command uses the lease's own place.
 			if running > 0 {
-				a.releaseCheckSlots(1)
+				a.releaseCheckSlot(run.ID)
 			}
 			stopped = stopped || stop != nil && stop(done.checkCompletion)
 		case <-changed:
@@ -70,7 +70,7 @@ func (a *agent) runChecks(ctx context.Context, count int, parallel bool,
 	}
 }
 
-func (a *agent) admitChecks(pending, running int, parallel bool, repo domain.ID) int {
+func (a *agent) admitChecks(pending, running int, parallel bool, run domain.Run) int {
 	base := 1 - min(1, running)
 	if !parallel {
 		return base
@@ -82,16 +82,12 @@ func (a *agent) admitChecks(pending, running int, parallel bool, repo domain.ID)
 	defer a.checkAdmission.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	_, room := a.capacityForRepoLocked(repo)
-	free := room.Verifiers
-	if free > 0 && a.machine.MemoryTotal > 0 && (a.machine.runMemory == nil || a.memoryError != nil) {
-		free = CheckRunCapacity(RunCapacityInput{
-			Configured: a.activeVerifiers + free, Active: a.activeVerifiers,
-			Machine: a.machine, Starting: a.activeVerifiers,
-		}).More
-	}
-	extra := min(pending-base, free, checkDirSlots-running-base)
+	_, room := a.capacityForRepoLocked(run.MemoryRepo)
+	extra := min(pending-base, room.Verifiers, checkDirSlots-running-base)
 	a.activeVerifiers += extra
+	if memory := a.runMemory[run.ID]; memory != nil {
+		memory.extraChecks += extra
+	}
 	return base + extra
 }
 
@@ -111,12 +107,12 @@ func (a *agent) notifyCheckCapacityLocked() {
 	}
 }
 
-func (a *agent) releaseCheckSlots(extra int) {
-	if extra == 0 {
-		return
-	}
+func (a *agent) releaseCheckSlot(runID domain.ID) {
 	a.mu.Lock()
-	a.activeVerifiers -= extra
+	a.activeVerifiers--
+	if memory := a.runMemory[runID]; memory != nil {
+		memory.extraChecks--
+	}
 	a.notifyCheckCapacityLocked()
 	a.mu.Unlock()
 	a.wakePoll()

@@ -1164,7 +1164,11 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 		(wait.WaitingOn != domain.WaitQuota || filtered.rejection == RejectQuota) {
 		fitting := filter(nil, nil)
 		if reason := q.liveUsage.workerCapacityWait(fitting.survivors, q.room, q.holders, q.firstRuns, now); reason != "" {
-			wait = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: reason, Resource: wait.ResourceCause()}}
+			cause := wait.ResourceCause()
+			if cause == domain.WaitMemory || cause == domain.WaitPressure || cause == domain.WaitLimit {
+				reason += " · " + wait.Detail.Token
+			}
+			wait = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: reason, Resource: cause}}
 		}
 	}
 	if wait.Detail != nil && !isDeterministicRole(run.Role) && len(ranked) > 0 {

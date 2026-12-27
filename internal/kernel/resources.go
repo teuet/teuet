@@ -110,7 +110,7 @@ func (s *service) resourceShortages(ctx context.Context, r store.Reader, w workF
 		return nil, nil
 	}
 	out := &domain.CapacityShortages{Fits: []domain.RunRole{}}
-	for _, cause := range []string{domain.WaitMemory, domain.WaitLimit, domain.WaitCheckPlace, domain.WaitPool, domain.WaitPoolQuota} {
+	for _, cause := range []string{domain.WaitMemory, domain.WaitPressure, domain.WaitLimit, domain.WaitCheckPlace, domain.WaitPool, domain.WaitPoolQuota} {
 		if e, ok := longest[cause]; ok {
 			out.Waiting = append(out.Waiting, e)
 		}

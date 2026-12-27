@@ -804,6 +804,8 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 			c = scoped
 		}
 		more := c.ModelRoom(run.Role)
+		modelReason, checkReason, _ := strings.Cut(c.Reason, domain.CheckCapacitySeparator)
+		modelReason, reviewReason, _ := strings.Cut(modelReason, domain.ReviewCapacitySeparator)
 		var reason, resource string
 		switch {
 		case run.Role == domain.RunMerge:
@@ -813,7 +815,10 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 				return a, domain.DossierWait{}
 			}
 			reason = fmt.Sprintf("waiting for verification on %s", id)
-			if c.CheckMemoryLimited {
+			if checkReason != "" {
+				reason = fmt.Sprintf("waiting for %s on %s (verification)", checkReason, id)
+			}
+			if checkReason == "" && c.CheckMemoryLimited {
 				resource = domain.WaitMemory
 			} else if run.DossierID != nil && u.busy["batch/"+id] > 0 {
 				reason += " (batch suite ahead)"
@@ -827,9 +832,12 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 				wait = limitWait(u.reached["node/"+id])
 			}
 		case known && (more <= 0 || u.busy["node/"+id] >= c.Active+more):
-			limit := c.Reason
-			if more == 0 && c.More > 0 {
-				limit = "memory"
+			limit := modelReason
+			if run.Role != domain.RunWorker && run.Role != "" {
+				if more == 0 && c.More > 0 {
+					limit = "memory"
+				}
+				limit = cmp.Or(reviewReason, limit)
 			}
 			reason = fmt.Sprintf("waiting for %s on %s (%s/%s)", cmp.Or(limit, "capacity"), id, a.pool.Runtime, modelName(a.model))
 		case slices.Contains(c.Checking, a.pool.Runtime): // its pool can still be open from before a restart

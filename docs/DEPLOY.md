@@ -424,8 +424,8 @@ per-model routing control. For example, a node joined as `alice` at
 | Key | Meaning | Applies |
 |---|---|---|
 | `runtimes` | adapters, models, tiers, costs, tags and `reserve` | next heartbeat |
-| `concurrency` | optional upper limit on runs at once; omitted or `0` is automatic | next heartbeat |
-| `verifier_concurrency` | dedicated verifier runs at once on top of model runs; `0` or omitted follows usable CPU cores | next heartbeat |
+| `concurrency` | writer limit; omitted or `0` uses memory and pressure | next heartbeat |
+| `verifier_concurrency` | check limit; omitted or `0` uses memory and pressure | next heartbeat |
 | `upgrade_policy` | `notify` (default), `auto` or `pinned <version>` | next upgrade check |
 | `isolate_user_config` | `true` runs agents with project-only settings | next run |
 | `repo_roots` | absolute path of the checkout for each repository ID, `""` for an external place | next heartbeat |

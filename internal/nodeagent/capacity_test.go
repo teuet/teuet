@@ -24,15 +24,15 @@ import (
 // Tests that name no machine get an idle one, whatever the host is doing.
 func init() {
 	CurrentMachine = func() Machine {
-		return Machine{Cores: 16, CPUSet: 16, MemoryTotal: 64 << 30, MemoryAvailable: 60 << 30}
+		return Machine{cpuSome60: new(0.0), Cores: 16, CPUSet: 16, MemoryTotal: 64 << 30, MemoryAvailable: 60 << 30}
 	}
 }
 
 func TestCheckRunCapacity(t *testing.T) {
 	const gib = uint64(1 << 30)
-	plenty := Machine{Cores: 16, CPUSet: 8, MemoryTotal: 32 * gib, MemoryAvailable: 20 * gib}
-	lowMem := Machine{Cores: 16, CPUSet: 8, MemoryTotal: 10 * gib, MemoryAvailable: 2 * gib} // keepFree=2GiB -> 0 room
-	largeHost := Machine{MemoryTotal: 128 * gib, MemoryAvailable: 13 * gib}
+	plenty := Machine{cpuSome60: new(0.0), Cores: 16, CPUSet: 8, MemoryTotal: 32 * gib, MemoryAvailable: 20 * gib}
+	lowMem := Machine{cpuSome60: new(0.0), Cores: 16, CPUSet: 8, MemoryTotal: 10 * gib, MemoryAvailable: 2 * gib} // keepFree=2GiB -> 0 room
+	largeHost := Machine{cpuSome60: new(0.0), MemoryTotal: 128 * gib, MemoryAvailable: 13 * gib}
 
 	for _, tc := range []struct {
 		name       string
@@ -74,7 +74,7 @@ func TestCheckRunCapacity(t *testing.T) {
 		},
 		{
 			name:       "large idle host has room for one run",
-			in:         RunCapacityInput{Machine: largeHost},
+			in:         RunCapacityInput{Machine: largeHost, AllowFirstRun: true},
 			wantAllow:  true,
 			wantMore:   1,
 			wantSubstr: "memory (up to 1 run at once; 13.0 GiB available)",
@@ -87,20 +87,20 @@ func TestCheckRunCapacity(t *testing.T) {
 		},
 		{
 			name:       "first run can start at exactly twice its need",
-			in:         RunCapacityInput{Machine: lowMem},
+			in:         RunCapacityInput{Machine: lowMem, AllowFirstRun: true},
 			wantAllow:  true,
 			wantMore:   1,
 			wantSubstr: "memory (up to 1 run at once; 2.0 GiB available)",
 		},
 		{
 			name:       "idle host is short of memory",
-			in:         RunCapacityInput{Machine: Machine{MemoryTotal: 8 * gib, MemoryAvailable: 3 * gib / 2}},
+			in:         RunCapacityInput{AllowFirstRun: true, Machine: Machine{cpuSome60: new(0.0), MemoryTotal: 8 * gib, MemoryAvailable: 3 * gib / 2}},
 			wantLimit:  LimitMemory,
 			wantSubstr: "1.5 GiB available",
 		},
 		{
 			name:       "idle host needs twice the run memory even with a small reserve",
-			in:         RunCapacityInput{Machine: Machine{MemoryTotal: 2 * gib, MemoryAvailable: 3 * gib / 2}},
+			in:         RunCapacityInput{AllowFirstRun: true, Machine: Machine{cpuSome60: new(0.0), MemoryTotal: 2 * gib, MemoryAvailable: 3 * gib / 2}},
 			wantLimit:  LimitMemory,
 			wantSubstr: "1.5 GiB available",
 		},
@@ -113,7 +113,7 @@ func TestCheckRunCapacity(t *testing.T) {
 		},
 		{
 			name:       "runaway ceiling",
-			in:         RunCapacityInput{Configured: 0, Active: MaxAutomaticRuns, Machine: Machine{Cores: 64, MemoryTotal: 256 * gib, MemoryAvailable: 200 * gib}},
+			in:         RunCapacityInput{Configured: 0, Active: MaxAutomaticRuns - 3, Shared: 3, Machine: Machine{cpuSome60: new(0.0), Cores: 64, MemoryTotal: 256 * gib, MemoryAvailable: 200 * gib}},
 			wantAllow:  false,
 			wantLimit:  LimitConfigured,
 			wantSubstr: "runs at once",
@@ -181,7 +181,7 @@ func TestAutomaticConcurrencyMemoryAndPool(t *testing.T) {
 
 	t.Run("automatic starts multiple runs and respects memory short", func(t *testing.T) {
 		var mu sync.Mutex
-		machine := Machine{Cores: 16, CPUSet: 16, MemoryTotal: 16 * gib, MemoryAvailable: gib}
+		machine := Machine{cpuSome60: new(0.0), Cores: 16, CPUSet: 16, MemoryTotal: 16 * gib, MemoryAvailable: gib}
 		getMachine := func() Machine {
 			mu.Lock()
 			defer mu.Unlock()
@@ -260,7 +260,9 @@ func TestAutomaticConcurrencyMemoryAndPool(t *testing.T) {
 		ag := New(Config{
 			NodeID:     "node-alice",
 			NodeConfig: NodeConfig{Runtimes: []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice", Reserve: &reserve}}},
-			Machine:    func() Machine { return Machine{Cores: 8, CPUSet: 8, MemoryTotal: 16 * gib, MemoryAvailable: 12 * gib} },
+			Machine: func() Machine {
+				return Machine{cpuSome60: new(0.0), Cores: 8, CPUSet: 8, MemoryTotal: 16 * gib, MemoryAvailable: 12 * gib}
+			},
 		}, client, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
 		cap, _ := ag.capacity()
 		if cap.Allowed || cap.Limit != LimitPool {
@@ -301,7 +303,9 @@ func TestAutomaticConcurrencyMemoryAndPool(t *testing.T) {
 				Runtimes:    []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}},
 				RepoRoots:   map[domain.ID]string{"repo": repo},
 			},
-			Machine: func() Machine { return Machine{Cores: 8, CPUSet: 8, MemoryTotal: 32 * gib, MemoryAvailable: 24 * gib} },
+			Machine: func() Machine {
+				return Machine{cpuSome60: new(0.0), Cores: 8, CPUSet: 8, MemoryTotal: 32 * gib, MemoryAvailable: 24 * gib}
+			},
 		}, client, host, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
 		if err := ag.Qualify(t.Context()); err != nil {
 			t.Fatal(err)
@@ -404,7 +408,7 @@ func TestLeasesRenewWhileRootScanStalls(t *testing.T) {
 				}
 				<-releaseMachine
 			}
-			return Machine{Cores: 2, CPUSet: 2, MemoryTotal: 16 * gib, MemoryAvailable: 12 * gib}
+			return Machine{cpuSome60: new(0.0), Cores: 2, CPUSet: 2, MemoryTotal: 16 * gib, MemoryAvailable: 12 * gib}
 		}
 		ag := New(Config{
 			NodeID: "node-alice", HeartbeatInterval: interval, PollInterval: time.Second,
@@ -538,7 +542,7 @@ func modelRun(id domain.ID) kernel.PullLeaseResult {
 
 // roomForOne has 4.25 of 16 GiB available: one more run fits above the free reserve.
 func roomForOne() Machine {
-	return Machine{Cores: 8, MemoryTotal: 16 << 30, MemoryAvailable: 17 << 28}
+	return Machine{cpuSome60: new(0.0), Cores: 8, MemoryTotal: 16 << 30, MemoryAvailable: 17 << 28}
 }
 
 // aliceNode is a qualified node with one runtime and one pool.
@@ -643,7 +647,7 @@ func TestRunOnceNeedsMemoryForAModelRun(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{modelRun("run-1")}}
 		ag := aliceNode(t, Config{Machine: func() Machine {
-			return Machine{Cores: 8, MemoryTotal: 8 << 30, MemoryAvailable: 3 << 29}
+			return Machine{cpuSome60: new(0.0), Cores: 8, MemoryTotal: 8 << 30, MemoryAvailable: 3 << 29}
 		}}, client, &fakeRuntime{})
 		worked, err := ag.RunUntilLeased(t.Context(), time.Minute, nil)
 		var full *RunCapacityError
@@ -766,8 +770,8 @@ func TestLeasesRenewWhileAReloadQualifies(t *testing.T) {
 				defer stop()
 				time.Sleep(15 * time.Second)
 				synctest.Wait()
-				if got := client.lastHeartbeat(); len(got.Leases) != 1 || got.Capacity.Reason != "given limit (1 runs at once)" {
-					t.Fatalf("at concurrency 1: %d leases, limit %q", len(got.Leases), got.Capacity.Reason)
+				if got := client.lastHeartbeat(); len(got.Leases) != 2 || got.Capacity.More != 1 {
+					t.Fatalf("at concurrency 1: %d coordinator leases, limit %q", len(got.Leases), got.Capacity.Reason)
 				}
 
 				writeConfigFile(t, path, `{"runtimes":[`+alice+`,`+bob+`]}`)
@@ -808,7 +812,7 @@ func TestLeasesRenewWhileAReloadQualifies(t *testing.T) {
 func TestRunMemoryCapacityOnBusyNode(t *testing.T) {
 	const gib = MemoryPerRun
 	clock := &fixedClock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
-	machine := Machine{Cores: 32, MemoryTotal: 125 * gib, MemoryAvailable: 41 * gib,
+	machine := Machine{cpuSome60: new(0.0), Cores: 32, MemoryTotal: 125 * gib, MemoryAvailable: 41 * gib,
 		runMemory: func(marks []string) (map[string]uint64, error) {
 			samples := make(map[string]uint64, len(marks))
 			for _, mark := range marks {
@@ -863,7 +867,7 @@ func TestRunMemoryCapacity(t *testing.T) {
 	clock := &fixedClock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	var memoryErr error
 	var use uint64
-	machine := Machine{Cores: 32, MemoryTotal: 20 * gib, MemoryAvailable: 13 * gib,
+	machine := Machine{cpuSome60: new(0.0), Cores: 32, MemoryTotal: 20 * gib, MemoryAvailable: 13 * gib,
 		runMemory: func(marks []string) (map[string]uint64, error) {
 			samples := map[string]uint64{}
 			for _, mark := range marks {
@@ -921,7 +925,7 @@ func TestRunMemoryCapacity(t *testing.T) {
 	machine.MemoryAvailable = 6 * gib
 	memoryErr = errors.New("cannot read process PSS")
 	_, room = a.capacity()
-	if room.More != 2 || room.Verifiers != 4 || !strings.Contains(room.Memory, "cannot read process PSS") {
+	if room.More != 2 || room.Verifiers != 2 || !strings.Contains(room.Memory, "cannot read process PSS") {
 		t.Fatalf("room and reason on measurement failure = %+v", room)
 	}
 	memoryErr = nil
@@ -997,7 +1001,7 @@ func TestRunOnceSamplesMemoryBetweenPullAndReceipt(t *testing.T) {
 
 func TestRunMemoryReserveIgnoresMachineSize(t *testing.T) {
 	const gib = MemoryPerRun
-	large := Machine{Cores: 32, MemoryTotal: 128 * gib, MemoryAvailable: 13 * gib}
+	large := Machine{cpuSome60: new(0.0), Cores: 32, MemoryTotal: 128 * gib, MemoryAvailable: 13 * gib}
 	// On a 128 GiB host with 13 GiB available, 20% of total (25.6 GiB) would block
 	// concurrent runs, but measured estimates derive the reserve from run need.
 	got := CheckRunCapacity(RunCapacityInput{
@@ -1014,7 +1018,7 @@ func TestRunMemoryReserveIgnoresMachineSize(t *testing.T) {
 		t.Fatalf("128 GiB host with 1 active worker (4 GiB reserved) = %+v, want Allowed=true More=1", got)
 	}
 	// A machine that is really short starts none.
-	short := Machine{Cores: 32, MemoryTotal: 128 * gib, MemoryAvailable: gib + gib/2}
+	short := Machine{cpuSome60: new(0.0), Cores: 32, MemoryTotal: 128 * gib, MemoryAvailable: gib + gib/2}
 	got = CheckRunCapacity(RunCapacityInput{
 		Machine: short, ExpectedMemory: 4 * gib, AllowFirstRun: true,
 	})
@@ -1040,7 +1044,7 @@ func (c *memoryPullClient) PullLease(_ context.Context, req kernel.PullLeaseRequ
 
 func TestRestartUsesLedgerMemoryBeforeFirstPull(t *testing.T) {
 	client := &memoryPullClient{}
-	machine := Machine{Cores: 32, MemoryTotal: 16 * MemoryPerRun, MemoryAvailable: 13 * MemoryPerRun,
+	machine := Machine{cpuSome60: new(0.0), Cores: 32, MemoryTotal: 16 * MemoryPerRun, MemoryAvailable: 13 * MemoryPerRun,
 		runMemory: func([]string) (map[string]uint64, error) { return nil, nil }}
 	a := aliceNode(t, Config{Machine: func() Machine { return machine }}, client, &fakeRuntime{})
 	if worked, err := a.RunOnce(t.Context()); worked || err != nil {
@@ -1056,4 +1060,59 @@ func TestRestartUsesLedgerMemoryBeforeFirstPull(t *testing.T) {
 	if scoped := room.ByRepo["repo-1"]; scoped.Verifiers != 1 || !strings.Contains(scoped.Memory, "check 32.00 GiB") {
 		t.Fatalf("room for repository = %+v, want one verifier even above total memory", scoped)
 	}
+}
+
+func TestAdmissionFollowsMachineAndWriterLimit(t *testing.T) {
+	const gib = MemoryPerRun
+	machine := Machine{Cores: 16, MemoryTotal: 64 * gib, MemoryAvailable: 17 * gib,
+		cpuSome60: new(0.0), memoryFull60: new(0.0),
+		runMemory: func([]string) (map[string]uint64, error) { return nil, nil }}
+	a := New(Config{Machine: func() Machine { return machine }}, nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+	a.memoryEstimates = map[domain.ID]map[domain.RunRole]uint64{"": {
+		domain.RunWorker: 4 * gib, domain.RunVerifier: 3 * gib,
+	}}
+
+	t.Run("automatic checks follow memory", func(t *testing.T) {
+		_, room := a.capacity()
+		if room.More != 3 || room.Verifiers != 4 {
+			t.Fatalf("room = %d workers and %d verifiers, want 3 and 4", room.More, room.Verifiers)
+		}
+		run := domain.Run{ID: "check", Role: domain.RunVerifier}
+		defer a.countRun(run)()
+		if _, room := a.capacity(); room.Verifiers != 3 {
+			t.Fatalf("room with unmeasured verifier = %d, want 3", room.Verifiers)
+		}
+		if width := a.admitChecks(4, 0, true, run); width != 4 {
+			t.Fatalf("parallel check width = %d, want 4", width)
+		}
+		if _, room := a.capacity(); room.Verifiers != 0 || room.More != 0 {
+			t.Fatalf("room while parallel checks start = %+v, want no more starts", room)
+		}
+		for range 3 {
+			a.releaseCheckSlot(run.ID)
+		}
+	})
+	t.Run("pressure unavailable", func(t *testing.T) {
+		machine.cpuSome60 = nil
+		defer func() { machine.cpuSome60 = new(0.0) }()
+		_, room := a.capacity()
+		if room.More != 2 || room.Verifiers != 2 || !strings.Contains(room.Reason, "safe default") {
+			t.Fatalf("fallback capacity = %+v", room)
+		}
+	})
+	t.Run("limits count their own runs", func(t *testing.T) {
+		a.concurrency, a.verifierConfigured = 1, 1
+		defer a.countRun(domain.Run{ID: "review", Role: domain.RunReviewer})()
+		defer a.countRun(domain.Run{ID: "audit", Role: domain.RunAuditor})()
+		defer a.countRun(domain.Run{ID: "check", Role: domain.RunVerifier})()
+		_, room := a.capacity()
+		if room.More != 1 || room.Verifiers != 0 {
+			t.Fatalf("room = %d workers and %d verifiers, want 1 and 0", room.More, room.Verifiers)
+		}
+		defer a.countRun(domain.Run{ID: "writer", Role: domain.RunWorker})()
+		c, room := a.capacity()
+		if c.Limit != LimitConfigured || room.More != 0 || room.ModelRoom(domain.RunCoordinator) == 0 {
+			t.Fatalf("room at writer limit = %+v", room)
+		}
+	})
 }

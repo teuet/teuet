@@ -22,6 +22,7 @@ type runMemory struct {
 	repo          domain.ID
 	mark          string
 	settled       bool
+	extraChecks   int
 	sampleFailed  bool
 	current, peak uint64
 	firstSample   time.Time
@@ -142,7 +143,7 @@ func (a *agent) memoryCapacity(machine Machine, repo domain.ID) (expected map[do
 		report = a.memoryError.Error()
 	}
 	if report != "" {
-		return nil, 0, "1 GiB per model run (default, " + report + ")"
+		return nil, 0, "1 GiB per starting model run or occupied check place (default, " + report + ")"
 	}
 	now := a.now()
 	roles := domain.MemoryRoles()
@@ -167,9 +168,9 @@ func (a *agent) memoryCapacity(machine Machine, repo domain.ID) (expected map[do
 				need = max(need, sample.bytes)
 			}
 		}
-		if run.firstSample.IsZero() || now.Sub(run.firstSample) < runMemoryWindow {
+		if run.extraChecks > 0 || run.firstSample.IsZero() || now.Sub(run.firstSample) < runMemoryWindow {
 			peak, _ := a.expectedMemory(run.repo, run.role)
-			need = max(need, peak)
+			need = max(need, peak*uint64(1+run.extraChecks))
 		}
 		reserved += need - run.current
 	}
