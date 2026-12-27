@@ -3035,6 +3035,12 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 			if declaredScope && check.ID == domain.ScopedCheckID {
 				receipt.Probes[len(receipt.Probes)-1].ScopedBase = baseOID
 			}
+			if batchSuite && verdict == domain.VerificationInconclusive && res.Execution != nil {
+				switch res.Execution.ExitCode {
+				case 126, 127:
+					receipt.Probes[len(receipt.Probes)-1].BatchFailure = &kernel.BatchFailure{Reason: kernel.BatchCannotRun}
+				}
+			}
 		}
 	}
 

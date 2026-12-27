@@ -116,6 +116,7 @@ const (
 	BatchKnown       = "known failure"
 	BatchCombined    = "the combined head failed again"
 	BatchCannotRun   = "the check could not run"
+	BatchUnconfirmed = "the retry or history search did not confirm the failure"
 	BatchParentRed   = "the check also fails on the preceding commit"
 )
 

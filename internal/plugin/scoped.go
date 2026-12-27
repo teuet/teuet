@@ -57,7 +57,7 @@ func failingTests(output string, subtests bool) map[string][]string {
 		if m := failedTestLine.FindStringSubmatch(line); m != nil && (subtests || m[1] == "") {
 			pending = append(pending, m[2])
 		} else if m := packageResult.FindStringSubmatch(line); m != nil {
-			byPkg[m[1]] = pending
+			byPkg[m[1]] = append(byPkg[m[1]], pending...)
 			pending = nil
 		}
 	}
@@ -71,7 +71,8 @@ func MatchingTests(first, second []string) []string {
 	})
 }
 
-func goTestFailures(res RunCommandResult) map[string][]string {
+// GoTestFailures reads failed packages and their test names from text or JSON output.
+func GoTestFailures(res RunCommandResult) map[string][]string {
 	output := res.Stdout + "\n" + res.Stderr
 	reported := FailingTests(output)
 	tests := make(map[string][]string)

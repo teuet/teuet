@@ -15,6 +15,7 @@ import (
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
+	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -375,15 +376,17 @@ func (c command) waveringChecks(probes []ProbeEvidence, evidence *receiptEvidenc
 		out, _, _ := readEvidence(c.checkBody(evidence.artifacts[probe.EvidenceSHA256]))
 		if probe.BatchFailure != nil {
 			evidence.batchFailures = append(evidence.batchFailures, batchFailureRecord{CheckID: probe.CheckID, BatchFailure: *probe.BatchFailure})
-		} else if out.ExitCode == 0 || out.Scoped != nil && len(out.Scoped.SkippedBrokenBase) > 0 {
+			wavering = append(wavering, batchCheckLabel(probe, out))
 			continue
 		}
-		name := string(probe.CheckID)
-		tests, _ := failedTests(out.Stdout + "\n" + out.Stderr)
-		if names := testFailures(tests); names != "" {
-			name += " (" + names + ")"
+		if out.ExitCode != 0 && (out.Scoped == nil || len(out.Scoped.SkippedBrokenBase) == 0) {
+			name := string(probe.CheckID)
+			tests, _ := failedTests(out.Stdout + "\n" + out.Stderr)
+			if names := testFailures(tests); names != "" {
+				name += " (" + names + ")"
+			}
+			wavering = append(wavering, name)
 		}
-		wavering = append(wavering, name)
 	}
 	if len(wavering) == 0 {
 		return ""
@@ -557,7 +560,7 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 			continue
 		}
 		reported = append(reported, string(probe.CheckID))
-		record := batchFailureRecord{CheckID: probe.CheckID, BatchFailure: BatchFailure{Reason: BatchCannotRun}}
+		record := batchFailureRecord{CheckID: probe.CheckID, BatchFailure: BatchFailure{Reason: BatchUnconfirmed}}
 		if probe.Result == domain.VerificationFail {
 			record.Reason = "the node did not report a search result"
 		}
@@ -572,15 +575,19 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 				}
 			}
 		}
+		body := c.checkBody(evidence.artifacts[probe.EvidenceSHA256])
+		out, _, _ := readEvidence(body)
+		label := batchCheckLabel(probe, out)
 		if record.Reason == BatchCombined {
 			record.Diagnostics = diagnostics
 			line := record.Reason
 			if len(diagnostics) > 0 {
 				line = diagnostics[0]
-			} else if body := c.checkBody(evidence.artifacts[probe.EvidenceSHA256]); len(body) > 0 {
+			} else if len(body) > 0 {
 				line, _ = capBytes(briefLines(failureText(body)), failedTestMin)
 			}
-			details = append(details, string(probe.CheckID)+": "+line)
+			line = label + ": " + line
+			details = append(details, line)
 			for _, se := range recent {
 				byItem[se.DossierID] = append(byItem[se.DossierID], line)
 			}
@@ -590,14 +597,14 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 			continue
 		}
 		if record.DossierID == "" {
-			details = append(details, fmt.Sprintf("%s: no merge identified because %s", probe.CheckID, record.Reason))
+			details = append(details, fmt.Sprintf("%s: no merge identified because %s", label, record.Reason))
 			continue
 		}
 		d, err := c.tx.Dossier(c.ctx, record.DossierID)
 		if err != nil {
 			return "", err
 		}
-		line := fmt.Sprintf("%s failed at %s (%s)", probe.CheckID, cmp.Or(d.Handle.Handle, string(d.ID)), record.Culprit)
+		line := fmt.Sprintf("%s failed at %s (%s)", label, cmp.Or(d.Handle.Handle, string(d.ID)), record.Culprit)
 		details = append(details, line)
 		byItem[d.ID] = append(byItem[d.ID], line)
 		if d.State == domain.DossierConfirmed && d.Intent.Rev == byCommit[record.Culprit].IntentRev {
@@ -641,7 +648,7 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 	if headCommit != "" {
 		head += " at " + headCommit[:12]
 	}
-	result := "the checks could not run; no merge identified"
+	result := "no check result was reported"
 	if len(reported) > 0 {
 		slices.Sort(reported)
 		result = strings.Join(reported, ", ") + " failed"
@@ -697,6 +704,36 @@ func (c command) wakeBatchFinding(run domain.Run, merges []batchMerge, notice st
 		return c.passOn(f, "L2 does not take it")
 	}
 	return nil
+}
+
+// batchCheckLabel names the tests from the original failure, even when the retry passed
+// or had to run the entire command.
+func batchCheckLabel(probe ProbeEvidence, out checkOutput) string {
+	tests, _ := failedTests(out.Stdout + "\n" + out.Stderr)
+	var names []string
+	for _, test := range tests {
+		if hasFailLine(test) {
+			names = append(names, test.name)
+		}
+	}
+	if len(names) == 0 {
+		byPackage := plugin.GoTestFailures(plugin.RunCommandResult{Stdout: out.Stdout, Stderr: out.Stderr, ExitCode: out.ExitCode})
+		for _, pkg := range slices.Sorted(maps.Keys(byPackage)) {
+			names = append(names, byPackage[pkg]...)
+		}
+	}
+	if len(names) == 0 && probe.BatchFailure != nil {
+		for _, test := range probe.BatchFailure.Tests {
+			if test != "" {
+				names = append(names, test)
+			}
+		}
+	}
+	label := string(probe.CheckID)
+	if len(names) > 0 {
+		label += " (" + summarizeTestNames(names) + ")"
+	}
+	return label
 }
 
 // The receipt keeps the artifact reference even when its output is unavailable.
@@ -774,7 +811,7 @@ func validateBatchEvidence(run domain.Run, probes []ProbeEvidence, artifacts map
 				trace.Trials[0].Commit != probe.TestedCommit || trace.Trials[0].Result != domain.VerificationFail {
 				return invalid("a known batch failure must record its failing head retry")
 			}
-		case BatchNoGreen, BatchHistoryLost, BatchAlreadyRed, BatchFlaky, BatchCannotRun, BatchParentRed:
+		case BatchNoGreen, BatchHistoryLost, BatchAlreadyRed, BatchFlaky, BatchCannotRun, BatchUnconfirmed, BatchParentRed:
 			if trace.Culprit != "" {
 				return invalid("inconclusive batch evidence names a culprit")
 			}

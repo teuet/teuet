@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
@@ -158,12 +159,22 @@ func TestBatchSuiteRunsAfterNamedItemIsParked(t *testing.T) {
 		t.Helper()
 		ff.clock.at = ff.clock.at.Add(time.Second)
 		run.LeasedAt = new(run.QueuedAt)
+		var output strings.Builder
+		if trace != nil && (trace.Culprit != "" || trace.Reason == BatchFlaky) {
+			for i := 1; i <= 6; i++ {
+				fmt.Fprintf(&output, "--- FAIL: TestRed%d (0.01s)\n", i)
+			}
+		}
+		framed, hash := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, []byte(output.String()))
+		ff.svc.(*service).cfg.CAS = teamCAS{body: framed}
 		req := RunReceipt{Outcome: domain.RunSucceeded, Probes: []ProbeEvidence{{
-			CheckID: checkID, Result: result, TestedCommit: head, EvidenceSHA256: domain.SHA256Hex([]byte("log")), BatchFailure: trace,
+			CheckID: checkID, Result: result, TestedCommit: head, EvidenceSHA256: hash, BatchFailure: trace,
 		}}}
 		var notice string
 		runCmd(t, ff, func(c command) error {
-			var evidence receiptEvidence
+			evidence := receiptEvidence{artifacts: map[domain.Hash]domain.Artifact{
+				hash: {SHA256: hash, Type: domain.ArtifactAcceptanceReceipt, SchemaVer: 1, Size: int64(len(framed))},
+			}}
 			var err error
 			notice, err = c.batchSuiteResult(run, req, &evidence)
 			if err != nil {
@@ -182,16 +193,28 @@ func TestBatchSuiteRunsAfterNamedItemIsParked(t *testing.T) {
 	_, green := land("green")
 	ff.clock.at = ff.clock.at.Add(15 * time.Minute)
 	sweep(1)
-	report(queued[0], green, domain.VerificationPass, nil)
+	wavering := report(queued[0], green, domain.VerificationPass, &BatchFailure{Reason: BatchFlaky})
+	if !strings.Contains(wavering, "wavering checks passed on retry: full-suite (TestRed1, TestRed2, TestRed3, TestRed4, TestRed5 (+1))") {
+		t.Errorf("wavering batch notice = %q, want five test names and a count", wavering)
+	}
 	d, red := land("red")
 	ff.clock.at = ff.clock.at.Add(15 * time.Minute)
 	sweep(2)
 	hash := domain.SHA256Hex([]byte("log"))
-	report(queued[1], red, domain.VerificationFail, &BatchFailure{Culprit: red, Tests: []string{"example.invalid/batch TestRed"}, Trials: []BatchTrial{
+	notice := report(queued[1], red, domain.VerificationFail, &BatchFailure{Culprit: red, Tests: []string{"example.invalid/batch TestRed"}, Trials: []BatchTrial{
 		{Commit: red, Result: domain.VerificationFail, Evidence: hash},
 		{Commit: green, Result: domain.VerificationPass, Evidence: hash},
 		{Commit: green, Result: domain.VerificationPass, Evidence: hash},
 	}})
+	if !strings.Contains(notice, "TestRed5 (+1)") {
+		t.Errorf("red batch notice = %q, want five test names and a count", notice)
+	}
+	view := unwrap(ff.svc.DossierView(t.Context(), d.ID))(t)
+	if !slices.ContainsFunc(view.Actions, func(a domain.ItemAction) bool {
+		return strings.Contains(a.Reason, "TestRed5 (+1)")
+	}) {
+		t.Errorf("item actions = %+v, want the batch finding with its test names", view.Actions)
+	}
 	d = unwrap(ff.db.tx.Dossier(t.Context(), d.ID))(t)
 	equal(t, "named item reopens", d.State, domain.DossierRunning)
 	ff.steer(d, domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Text: "Repair handled elsewhere"}})
@@ -205,6 +228,9 @@ func TestBatchSuiteRunsAfterNamedItemIsParked(t *testing.T) {
 	equal(t, "repeat notice", report(queued[2], head, domain.VerificationFail, known), "")
 	findings := unwrap(ff.svc.Audit(t.Context(), store.AuditFilter{Kinds: []domain.EventKind{domain.EventBatchCulprit}}))(t)
 	equal(t, "only the original finding", len(findings), 1)
+	if !strings.Contains(findings[0].Detail.ReasonCode, "TestRed5 (+1)") {
+		t.Errorf("batch finding = %q, want five test names and a count", findings[0].Detail.ReasonCode)
+	}
 
 	_, fixed := land("fixed elsewhere")
 	ff.clock.at = ff.clock.at.Add(15 * time.Minute)

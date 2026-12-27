@@ -34,6 +34,9 @@ func TestParseGoTest(t *testing.T) {
 		{name: "no packages rejected", spec: "go test -v"},
 		{name: "shell chain rejected", spec: "go test ./pkg && true"},
 		{name: "multiline rejected", spec: "go test ./pkg/a\ngo test ./other/d"},
+		{name: "env unset rejected", spec: "env -u GOFLAGS go test ./pkg"},
+		{name: "workspace override rejected", spec: "GOWORK=off go test ./pkg"},
+		{name: "vendor mode rejected", spec: "go test -mod=vendor ./pkg"},
 		{name: "GOFLAGS rejected", spec: "GOFLAGS=-tags=x go test ./pkg"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
