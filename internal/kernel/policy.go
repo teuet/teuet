@@ -162,7 +162,7 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 		seen[d.ID] = true
 	}
 	for _, row := range slices.Backward(rows) {
-		if row.DossierID == nil {
+		if row.DossierID == nil || row.Detail.ReasonCode == batchReopenedCode {
 			continue
 		}
 		fault := fmt.Sprint(*row.DossierID, row.Detail.ArtifactHashes)

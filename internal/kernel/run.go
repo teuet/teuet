@@ -477,6 +477,9 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			if err != nil {
 				return saved, err
 			}
+			if batchSuite {
+				return saved, c.scheduleBatchSuites(run.BatchSuite())
+			}
 			if dossierless {
 				return saved, c.recordRuleReview(saved, req)
 			}
