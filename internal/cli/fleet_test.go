@@ -26,6 +26,7 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -208,7 +209,7 @@ func (f *fleetKernelStub) DossierView(_ context.Context, _ domain.ID) (domain.Do
 }
 
 func TestBudgetSetCommand(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	k := newFleetKernelStub()
 	startTestWatcher(t, home, &operator{l0: k, git: &scanGit{tip: "tip"}, actor: testActor, clock: fixedClock{}}, nil)
 
@@ -274,7 +275,7 @@ func TestNodeRegisterRequiresRuntimeOrRepo(t *testing.T) {
 }
 
 func TestNodeRegisterTokenHashOnlyAndSocketAuth(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	k := newFleetKernelStub()
 	startTestWatcher(t, home, &operator{l0: k, casRoot: filepath.Join(home, casName), git: &scanGit{tip: "tip"}, actor: testActor, clock: fixedClock{}}, nil)
 
@@ -461,7 +462,7 @@ func TestNodeRegisterTokenHashOnlyAndSocketAuth(t *testing.T) {
 // A retry with the same --id after fixing the directory then succeeds outright; only
 // a genuine duplicate --id names the node instead of the bare ledger conflict.
 func TestNodeRegisterTokenDirErrorIsAtomic(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	k := newFleetKernelStub()
 	startTestWatcher(t, home, &operator{l0: k, casRoot: filepath.Join(home, casName), git: &scanGit{tip: "tip"}, actor: testActor, clock: fixedClock{}}, nil)
 
@@ -623,7 +624,7 @@ func (stubVerifier) Verify(context.Context, plugin.VerifyRequest) (plugin.Verify
 }
 
 func TestNodeRunEndToEndOverSocket(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	k := newFleetKernelStub()
 	startTestWatcher(t, home, &operator{l0: k, git: &scanGit{tip: "tip"}, actor: testActor, clock: fixedClock{}}, nil)
 
@@ -673,7 +674,7 @@ func TestNodeRunEndToEndOverSocket(t *testing.T) {
 // N7: `node run` must reject an id in repo_roots that was never `repo add`ed,
 // not silently accept it and run against a local path the kernel never heard of.
 func TestNodeRunRejectsUnregisteredRepoID(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	k := newFleetKernelStub() // only ever registers "id-rep-0000aaaa1111"
 	startTestWatcher(t, home, &operator{l0: k, git: &scanGit{tip: "tip"}, actor: testActor, clock: fixedClock{}}, nil)
 
@@ -704,7 +705,7 @@ func TestNodeRunRejectsUnregisteredRepoID(t *testing.T) {
 // `node register --repo` does, matching it against the registered list before the
 // membership check, not reject it as unregistered.
 func TestNodeRunRepoAcceptsShortID(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	k := newFleetKernelStub() // registers Repositories() == ["id-rep-0000aaaa1111"]
 	startTestWatcher(t, home, &operator{l0: k, git: &scanGit{tip: "tip"}, actor: testActor, clock: fixedClock{}}, nil)
 
@@ -835,7 +836,7 @@ func TestFleetNow(t *testing.T) {
 		Budget:         measured(42.5),
 	}
 
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	startCommandSocket(t, home, &operator{l0: &projection{view: nowDomain}})
 	var gotNow domain.NowView
 	if err := json.Unmarshal([]byte(runRenderCommand(t, home, "status", "--json")), &gotNow); err != nil {
@@ -917,7 +918,7 @@ func TestDossierShow(t *testing.T) {
 		Evidence: domain.Evidence{EventIDs: []domain.ID{"ev-1"}, ArtifactHashes: []domain.Hash{artHash}},
 	}
 
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	k := newFleetKernelStub()
 	k.dossierViewValue = fullView
 	startTestWatcher(t, home, &operator{l0: k, git: &scanGit{tip: "tip"}, actor: testActor, clock: fixedClock{}}, nil)
@@ -1051,7 +1052,7 @@ func TestNewCommandsHelpAndParseErrors(t *testing.T) {
 }
 
 func TestNodeRegisterRejectsUnregisteredRepo(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	k := newFleetKernelStub()
 	startTestWatcher(t, home, &operator{l0: k, casRoot: filepath.Join(home, casName), git: &scanGit{tip: "tip"}, actor: testActor, clock: fixedClock{}}, nil)
 	var stdout, stderr bytes.Buffer
@@ -1066,7 +1067,7 @@ func (f *fleetKernelStub) GoalsView(context.Context) (domain.GoalsView, error) {
 }
 
 func TestNodeRegisterDuplicatePreservesCredential(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	k := newFleetKernelStub()
 	startTestWatcher(t, home, &operator{l0: k, casRoot: filepath.Join(home, casName), git: &scanGit{tip: "tip"}, actor: testActor, clock: fixedClock{}}, nil)
 

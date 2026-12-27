@@ -9,11 +9,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 func TestInitSQLite(t *testing.T) {
@@ -71,7 +73,7 @@ func TestInitSQLite(t *testing.T) {
 
 func TestLock(t *testing.T) {
 	requireTestServer(t)
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestLockHelper$")
 	// The killed helper cannot remove what its TestMain made.
 	cmd.Env = append(os.Environ(), "TEUET_TEST_LOCK_HOME="+home, "TMPDIR="+t.TempDir())
@@ -158,6 +160,27 @@ func TestLockHelper(t *testing.T) {
 	defer listener.Close()
 	fmt.Fprintln(os.Stdout, "ready")
 	_, _ = bufio.NewReader(os.Stdin).ReadByte()
+}
+
+func TestWatchSocketPathTooLong(t *testing.T) {
+	requireTestServer(t)
+	home := filepath.Join(t.TempDir(), strings.Repeat("a", 110))
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := acquireWriter(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	listener, err := listenLocked(home)
+	if err == nil {
+		listener.Close()
+		t.Fatal("listening on an overlong Unix socket path succeeded")
+	}
+	if !strings.Contains(err.Error(), "Unix socket path is too long") || !strings.Contains(err.Error(), home) {
+		t.Fatalf("expected the socket length error to name %q, got %v", home, err)
+	}
 }
 
 func TestPrivatePaths(t *testing.T) {

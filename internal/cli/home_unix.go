@@ -51,6 +51,9 @@ func openPrivate(path string, flags int) (*os.File, error) {
 // listenLocked is called only while the ledger writer lock is held.
 func listenLocked(home string) (*net.UnixListener, error) {
 	path := filepath.Join(home, socketName)
+	if limit := len(syscall.RawSockaddrUnix{}.Path) - 1; len(path) > limit {
+		return nil, fmt.Errorf("Unix socket path is too long for directory %q (%d bytes, limit %d)", home, len(path), limit)
+	}
 	info, err := os.Lstat(path)
 	switch {
 	case err == nil:

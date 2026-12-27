@@ -25,6 +25,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 const (
@@ -351,8 +352,7 @@ func TestUnixOwnerAndLegacyRPC(t *testing.T) {
 	if res := hit(handler, "GET", "/api/v1/views/now", "wrong", ""); res.Code != http.StatusUnauthorized {
 		t.Fatalf("bad credential used Unix owner fallback: %d", res.Code)
 	}
-	// Use a short path because Unix socket names have a platform length limit.
-	path := t.TempDir() + "/a.sock"
+	path := filepath.Join(testutil.SocketDir(t), "a.sock")
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)

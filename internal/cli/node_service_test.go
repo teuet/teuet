@@ -12,6 +12,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/nodeagent"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 // TestNodeServiceRendersSystemdUnit covers `teuet node service install` on Linux
@@ -167,11 +168,7 @@ func TestNodeServiceUninstallEndsOnlyHostedSession(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux not on PATH")
 	}
-	socket, err := os.MkdirTemp("/tmp", "teuet-service-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(socket) })
+	socket := testutil.SocketDir(t)
 	t.Setenv("TMUX_TMPDIR", socket)
 	// A service has neither TMUX nor necessarily a UTF-8 locale.
 	t.Setenv("TMUX", "")

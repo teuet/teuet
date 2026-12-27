@@ -9,11 +9,12 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 func statusLedger(t *testing.T, lines ...domain.StatusLine) string {
 	t.Helper()
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	view := domain.NowView{ContractVersion: domain.ReadContractVersion, AsOf: testTime, Status: lines}
 	startCommandSocket(t, home, &operator{l0: &projection{view: view}, actor: testActor, clock: fixedClock{}})
 	return home
@@ -158,7 +159,7 @@ func TestShowCarriesTheStatusLine(t *testing.T) {
 	k := newFleetKernelStub()
 	k.dossierViewValue = domain.DossierView{AsOf: testTime, Dossier: domain.Dossier{ID: "d-1", Rev: 1}}
 	k.nowValue = domain.NowView{AsOf: testTime, Status: []domain.StatusLine{line}}
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	startCommandSocket(t, home, &operator{l0: k, actor: testActor, clock: fixedClock{}})
 	text := runRenderCommand(t, home, "show", "d-1", "--text")
 	if want := statusText(line, testTime) + "\n  Evidence:   /api/v1/artifacts/abc\nDossier d-1 (rev 1)\n"; !strings.HasPrefix(text, want) {
@@ -176,7 +177,7 @@ func TestShortcutsThatFailedAreShown(t *testing.T) {
 	k.nowValue = domain.NowView{AsOf: testTime, Status: []domain.StatusLine{}, Shortcuts: map[domain.Shortcut]domain.ShortcutCount{domain.ShortcutRepair: {Failed: 7, Tried: 7}}}
 	k.dossierViewValue = domain.DossierView{AsOf: testTime, Dossier: domain.Dossier{ID: "d-1", Rev: 1}, Runs: []domain.Run{
 		{ID: "run-1", Shortcuts: map[domain.Shortcut]string{domain.ShortcutRepair: "thread/resume failed", domain.ShortcutResume: ""}}}}
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	startCommandSocket(t, home, &operator{l0: k, actor: testActor, clock: fixedClock{}})
 	if text := runRenderCommand(t, home, "status", "--text"); !strings.Contains(text, "warning: failed in the last 24 hours: 7 of 7 repairs by the reviewer, 0 of 0 continued sessions;") {
 		t.Errorf("status = %s", text)
@@ -402,7 +403,7 @@ func TestShowTimelineAndMultiItem(t *testing.T) {
 	}
 
 	k := &multiShowKernel{views: map[domain.ID]domain.DossierView{d1: view1, d2: view2}}
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	startCommandSocket(t, home, &operator{l0: k, actor: testActor, clock: fixedClock{}})
 
 	shortOut := runRenderCommand(t, home, "show", string(d1), "--text")
@@ -486,7 +487,7 @@ func (m *multiShowKernel) ResolveID(_ context.Context, _ domain.EntityKind, pref
 }
 
 func TestStatusPeople(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	people := []domain.PersonStatus{
 		{
 			Member:         "alice",

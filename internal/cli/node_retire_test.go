@@ -12,12 +12,13 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 func TestNodeRetireCLIAndViews(t *testing.T) {
 	requireTestServer(t)
 	ctx := t.Context()
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	db, err := store.OpenSQLite(ctx, filepath.Join(home, "retirement.sqlite"))
 	if err != nil {
 		t.Fatal(err)

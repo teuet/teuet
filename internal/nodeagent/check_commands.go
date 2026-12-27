@@ -2,15 +2,21 @@ package nodeagent
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 )
+
+// Three base-36 digits fit in the space of "tmp". Reserve the name "tmp" itself.
+const checkDirSlots = 36*36*36 - 1
 
 type checkCompletion struct {
 	result plugin.VerifyResult
@@ -101,7 +107,7 @@ func (a *agent) admitChecks(pending, running, usedCPUs int, parallel bool) (widt
 				Machine: a.machine, Starting: a.activeVerifiers,
 			}).More
 		}
-		extra := min(pending-base, free, max(0, share-usedCPUs-base))
+		extra := min(pending-base, free, max(0, share-usedCPUs-base), checkDirSlots-running-base)
 		a.activeVerifiers += extra
 		a.extraChecks += extra
 		width += extra
@@ -156,7 +162,7 @@ func (a *agent) verifyInCheckWorkspace(ctx context.Context, run domain.Run, req 
 	if prepare == nil {
 		return a.verifyCheck(ctx, run, req)
 	}
-	dir, err := os.MkdirTemp(merge.TempDir(ctx), "check-")
+	dir, err := makeCheckDir(filepath.Dir(merge.TempDir(ctx)))
 	if err != nil {
 		return plugin.VerifyResult{}, err
 	}
@@ -167,6 +173,22 @@ func (a *agent) verifyInCheckWorkspace(ctx context.Context, run domain.Run, req 
 		return plugin.VerifyResult{}, err
 	}
 	return a.verifyCheck(ctx, run, req)
+}
+
+// Keep the check beside tmp, under the same run directory (or its short alias).
+// Reuse the lowest free name so Go can reuse its test cache across runs.
+func makeCheckDir(runDir string) (string, error) {
+	for n := range checkDirSlots + 1 {
+		name := strconv.FormatInt(int64(n), 36)
+		if name == runTempName {
+			continue
+		}
+		dir := filepath.Join(runDir, name)
+		if err := os.Mkdir(dir, 0o700); !errors.Is(err, os.ErrExist) {
+			return dir, err
+		}
+	}
+	return "", fmt.Errorf("no free check directory under %q", runDir)
 }
 
 func (a *agent) prepareCheckWorkspace(source string, bundle domain.Hash, commits map[domain.ID]string) func(context.Context, string) (string, error) {

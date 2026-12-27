@@ -455,7 +455,13 @@ func (v *commandVerifier) verifyMutation(ctx context.Context, req VerifyRequest,
 		return unavailable(domain.FailureEnvironment, "create mutation workspace: "+err.Error())
 	}
 	defer os.RemoveAll(root)
-	scratch := filepath.Join(root, "checkout")
+	// Go reports full test paths with symlinks resolved, including a node's
+	// short temporary directory alias.
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return unavailable(domain.FailureEnvironment, "resolve mutation workspace: "+err.Error())
+	}
+	scratch := filepath.Join(realRoot, "checkout")
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()

@@ -13,6 +13,7 @@ import (
 
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 // TestInviteMintPrintsJoinURL covers the one-link team join: `token mint --invite` must print,
@@ -102,7 +103,7 @@ func TestLocalInviteMintPrintsJoinURL(t *testing.T) {
 		{name: "explicit cas-url", extraArgs: []string{"--cas-url", "https://fleet.example.com"}, wantBase: "https://fleet.example.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
+			home := testutil.SocketDir(t)
 			if err := initialize(t.Context(), home, testActor.ID, store.OpenSQLite); err != nil {
 				t.Fatal(err)
 			}
@@ -120,17 +121,22 @@ func TestLocalInviteMintPrintsJoinURL(t *testing.T) {
 			}
 			ready := &readyWriter{ch: make(chan struct{})}
 			ctx, cancel := context.WithCancel(t.Context())
-			done := make(chan error, 1)
-			go func() { done <- watch(ctx, home, cfg, ready, deps) }()
+			done := make(chan struct{})
+			var watchErr error
+			go func() {
+				watchErr = watch(ctx, home, cfg, ready, deps)
+				close(done)
+			}()
 			t.Cleanup(func() {
 				cancel()
-				if err := <-done; err != nil {
-					t.Errorf("watch exit: %v", err)
+				<-done
+				if watchErr != nil && !t.Failed() {
+					t.Errorf("watch exit: %v", watchErr)
 				}
 			})
 			select {
-			case err := <-done:
-				t.Fatalf("watch exited before listening: %v", err)
+			case <-done:
+				t.Fatalf("watch exited before listening: %v", watchErr)
 			case <-ready.ch:
 			case <-time.After(5 * time.Second):
 				t.Fatal("watch did not start")

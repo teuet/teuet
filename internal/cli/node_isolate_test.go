@@ -15,6 +15,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 type instructionRuntime struct {
@@ -36,7 +37,7 @@ func (r *instructionRuntime) Start(ctx context.Context, req plugin.StartRequest,
 
 func TestNodeRunIsolatesUserConfig(t *testing.T) {
 	cfg := nodeRunConfig{NodeID: "node-test", Once: true}
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	writeNodeConfig(t, home, `{"isolate_user_config":true,"runtimes":[{"name":"fake","command":"sh","pool_id":"pool-1","models":["m1"]}]}`)
 	k := newFleetKernelStub()
 	startTestWatcher(t, home, &operator{l0: k, git: &scanGit{tip: "tip"}, actor: testActor, clock: fixedClock{}}, nil)

@@ -148,6 +148,39 @@ func TestCheckSeesRunDir(t *testing.T) {
 	}
 }
 
+func TestIsolatedCheckSeesShortTempDir(t *testing.T) {
+	besideRuns(t)
+	run := domain.Run{ID: "run-v", Role: domain.RunVerifier}
+	dir, err := makeRunDir(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = removeEndedRunDir(dir, run.ID) })
+	runTemp := filepath.Join(shortRunDir(dir), runTempName)
+	ctx := merge.WithTempDir(t.Context(), runTemp)
+	var checkTemp string
+	a := &agent{verifier: verifyFunc(func(ctx context.Context, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
+		checkTemp = merge.TempDir(ctx)
+		if len(checkTemp) > len(runTemp) || filepath.Dir(checkTemp) != filepath.Dir(runTemp) || checkTemp == runTemp {
+			t.Errorf("check TMPDIR %q must be a private sibling no longer than %q", checkTemp, runTemp)
+		}
+		if filepath.Dir(req.Worktree) != checkTemp {
+			t.Errorf("check checkout %q is outside %q", req.Worktree, checkTemp)
+		}
+		return plugin.VerifyResult{}, nil
+	})}
+	prepare := func(_ context.Context, dir string) (string, error) {
+		checkout := filepath.Join(dir, "checkout")
+		return checkout, os.Mkdir(checkout, 0o700)
+	}
+	if _, err := a.verifyInCheckWorkspace(ctx, run, plugin.VerifyRequest{}, prepare); err != nil {
+		t.Fatal(err)
+	}
+	if exists(checkTemp) || !exists(runTemp) {
+		t.Fatalf("check directory %q should be gone and run directory %q should remain", checkTemp, runTemp)
+	}
+}
+
 // TestNodeStartRemovesRunDirs: the next start of a killed node removes the directories of its runs
 // and stops what still writes there. The run of a live node, a directory that names another owner
 // and a link stay.
@@ -180,7 +213,8 @@ func TestNodeStartRemovesRunDirs(t *testing.T) {
 	if err := reg.record(ActiveRun{RunID: "run-live-link", NodePID: os.Getpid(), NodeStartTime: start + 1, TempDir: link}); err != nil {
 		t.Fatal(err)
 	}
-	left := writer(t, filepath.Join(dead, runTempName), marks["run-dead"])
+	// The dead node was running an isolated check when it stopped.
+	left := writer(t, filepath.Join(dead, "0"), marks["run-dead"])
 	kept := writer(t, filepath.Join(live, runTempName), marks["run-live"])
 
 	a := New(Config{NodeID: "node", StateDir: state}, &fakeKernelClient{}, nil, nil, nil, nil, fixedClock{baseTime})

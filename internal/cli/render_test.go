@@ -76,7 +76,7 @@ func TestNow(t *testing.T) {
 			Budget:         measured(0.0),
 		},
 	}
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	start := &operator{l0: &queryWatcher{projection: ops}, actor: testActor, clock: fixedClock{}}
 	startCommandSocket(t, home, start)
 
@@ -169,7 +169,7 @@ func TestUserOutputHasNoPhaseZero(t *testing.T) {
 		Quota:          domain.Unavailable[float64]("provider quota feed is not available yet", testTime),
 		Budget:         measured(0.0),
 	}}
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	report := fakeReporter(func(context.Context, domain.TimeRange) (metrics.Report, error) {
 		return metrics.Report{AsOf: testTime, Window: domain.TimeRange{From: testTime, To: testTime}}, nil
 	})
@@ -234,7 +234,7 @@ func TestStatusJSONKeepsEmptyLists(t *testing.T) {
 		ActiveRuns:      measured([]domain.ActiveRun{}),
 		Repositories:    measured([]domain.RepositoryStatus{}),
 	}}
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	startCommandSocket(t, home, &operator{l0: p})
 	data := runRenderCommand(t, home, "status", "--json")
 	var rows struct {
@@ -304,7 +304,7 @@ func testLocalDossierShow(t *testing.T) {
 		CreatedAt:   testTime.Add(-2 * time.Hour),
 		LastEventAt: testTime.Add(-3 * time.Minute),
 	}
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	startCommandSocket(t, home, &operator{l0: &routes{dossiers: map[domain.ID]domain.Dossier{d.ID: d}}, actor: testActor, clock: fixedClock{}})
 	text := runRenderCommand(t, home, "show", string(d.ID), "--text")
 	for _, want := range []string{
@@ -354,7 +354,7 @@ func TestMetrics(t *testing.T) {
 				},
 			}, nil
 		})
-		home := t.TempDir()
+		home := testutil.SocketDir(t)
 		startCommandSocket(t, home, &operator{l0: l0, metrics: report})
 		args := append([]string{"metrics"}, bounds.flags...)
 		raw := runRenderCommand(t, home, append(args, "--json")...)

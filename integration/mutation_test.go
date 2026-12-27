@@ -15,6 +15,8 @@ import (
 func TestMutationRequiresProbeOnReplay(t *testing.T) {
 	t.Setenv("PATH", filepath.Join(runtime.GOROOT(), "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GOWORK", "off")
+	// Force a short alias for the run directory even with a short ambient TMPDIR.
+	t.Setenv("TMPDIR", t.TempDir())
 	f := newFleet(t)
 	f.setCap(1000)
 	g := newGitRepo(t)
