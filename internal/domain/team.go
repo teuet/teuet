@@ -307,19 +307,21 @@ type BriefTotals struct {
 // L3Brief is the deterministic kernel-generated summary allowing a human to resume their L3
 // in a fresh session without replaying raw events (SPEC §1.4, §7.6).
 type L3Brief struct {
-	ContractVersion int              `json:"contract_version"`
-	AsOf            time.Time        `json:"as_of"`
-	Owner           ID               `json:"owner"`
-	Cursor          int64            `json:"cursor"` // the outbox position it was read at; news after it is not in it
-	Objectives      []BriefObjective `json:"objectives"`
-	Waiting         []StatusLine     `json:"waiting"` // status lines for what needs the member or supervisor and the member's merge waits
-	RecentRelayed   []TeamVerdictRow `json:"recent_relayed"`
-	Totals          BriefTotals      `json:"totals"`
-	ActiveRouterVer string           `json:"active_router_ver,omitempty"`
-	Guidance        string           `json:"guidance,omitempty"`
-	IntentGuidance  string           `json:"intent_guidance,omitempty"`
-	ActivePolicyVer string           `json:"active_policy_ver,omitempty"`
-	Evidence        Evidence         `json:"evidence"`
+	ContractVersion int                `json:"contract_version"`
+	AsOf            time.Time          `json:"as_of"`
+	Owner           ID                 `json:"owner"`
+	Cursor          int64              `json:"cursor"` // the outbox position it was read at; news after it is not in it
+	Objectives      []BriefObjective   `json:"objectives"`
+	Waiting         []StatusLine       `json:"waiting"` // status lines for what needs the member or supervisor and the member's merge waits
+	Quota           []StatusLine       `json:"quota,omitempty"`
+	Shortages       *CapacityShortages `json:"resource_shortages,omitempty"`
+	RecentRelayed   []TeamVerdictRow   `json:"recent_relayed"`
+	Totals          BriefTotals        `json:"totals"`
+	ActiveRouterVer string             `json:"active_router_ver,omitempty"`
+	Guidance        string             `json:"guidance,omitempty"`
+	IntentGuidance  string             `json:"intent_guidance,omitempty"`
+	ActivePolicyVer string             `json:"active_policy_ver,omitempty"`
+	Evidence        Evidence           `json:"evidence"`
 	// Words holds everything said to this supervisor that is not closed, oldest first, never cut.
 	Words []WaitNotice `json:"words,omitempty"`
 	// Rules holds the rules for supervisors, the most repeated first.

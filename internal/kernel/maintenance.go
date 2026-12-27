@@ -136,6 +136,9 @@ func (s *service) Sweep(ctx context.Context) error {
 		if err := c.sweepEnqueue(); err != nil {
 			return err
 		}
+		if err := c.observeRunWaits(); err != nil {
+			return err
+		}
 		if err := c.revokeDrainedNodeTokens(""); err != nil {
 			return err
 		}

@@ -3,7 +3,10 @@ package nodeagent
 import (
 	"context"
 	"fmt"
+	"os"
+	"runtime"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -20,6 +23,7 @@ type runMemory struct {
 	role          domain.RunRole
 	mark          string
 	settled       bool
+	sampleFailed  bool
 	current, peak uint64
 	firstSample   time.Time
 	recent        []memoryPeak
@@ -61,10 +65,17 @@ func (a *agent) markRunMemory(id domain.ID, mark string) {
 	if run := a.runMemory[id]; run != nil {
 		run.mark = mark
 	}
+	if run := a.mergeMemory[id]; run != nil {
+		run.mark = mark
+	}
 }
 
 func (a *agent) sampleRunMemory(context.Context) error {
-	a.readRunMemory(a.readMachine().runMemory)
+	read := a.readMachine().runMemory
+	a.readRunMemory(read)
+	if read != nil {
+		a.sampleMemory(read, true)
+	}
 	return nil
 }
 
@@ -72,11 +83,24 @@ func (a *agent) readRunMemory(read func([]string) (map[string]uint64, error)) {
 	if read == nil {
 		return
 	}
+	a.sampleMemory(read, false)
+}
+
+// Merge memory is sampled separately because merges do not reserve model or check room.
+func (a *agent) sampleMemory(read func([]string) (map[string]uint64, error), merges bool) {
 	a.memorySampleMu.Lock()
 	defer a.memorySampleMu.Unlock()
 	a.mu.Lock()
+	runs := a.runMemory
+	if merges {
+		runs = a.mergeMemory
+		if len(runs) == 0 {
+			a.mu.Unlock()
+			return
+		}
+	}
 	var marks []string
-	for _, run := range a.runMemory {
+	for _, run := range runs {
 		if run.mark != "" {
 			marks = append(marks, run.mark)
 		}
@@ -86,12 +110,20 @@ func (a *agent) readRunMemory(read func([]string) (map[string]uint64, error)) {
 	samples, err := read(marks)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.memoryError = err
+	if !merges {
+		a.memoryError = err
+	}
 	now := a.now()
-	for _, run := range a.runMemory {
+	for _, run := range runs {
+		if err != nil {
+			run.sampleFailed = true
+		}
 		if bytes, ok := samples[run.mark]; ok {
 			run.current = bytes
 			run.peak = max(run.peak, bytes)
+			if merges {
+				continue
+			}
 			if run.firstSample.IsZero() && bytes > 0 {
 				run.firstSample = now
 			}
@@ -156,4 +188,56 @@ func (a *agent) memoryCapacity(machine Machine) (expected map[domain.RunRole]uin
 		reserved += need - run.current
 	}
 	return expected, reserved, report
+}
+
+type runCPU struct {
+	mu         sync.Mutex
+	seconds    float64
+	measured   bool
+	incomplete bool
+}
+
+func (c *runCPU) observe(state *os.ProcessState, incomplete bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.incomplete = c.incomplete || incomplete
+	if state != nil {
+		c.measured = true
+		c.seconds += (state.UserTime() + state.SystemTime()).Seconds()
+	}
+}
+
+func (a *agent) processUsage(id domain.ID, cpu *runCPU) *domain.ProcessUsage {
+	u := &domain.ProcessUsage{}
+	cpu.mu.Lock()
+	switch {
+	case runtime.GOOS != "linux":
+		u.CPUUnavailable = "process tree CPU is unavailable on this system"
+	case cpu.incomplete:
+		u.CPUUnavailable = "command ended without accounting for all descendants"
+	case !cpu.measured:
+		u.CPUUnavailable = "no command CPU was reported"
+	default:
+		u.CPUSeconds = new(cpu.seconds)
+	}
+	cpu.mu.Unlock()
+
+	supported := a.readMachine().runMemory != nil
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	run := a.runMemory[id]
+	if run == nil {
+		run = a.mergeMemory[id]
+	}
+	switch {
+	case !supported:
+		u.PeakUnavailable = "process tree memory is unavailable on this system"
+	case run != nil && run.sampleFailed:
+		u.PeakUnavailable = "process tree memory sampling failed"
+	case run == nil || run.peak == 0:
+		u.PeakUnavailable = "no process tree memory sample"
+	default:
+		u.PeakBytes = new(run.peak)
+	}
+	return u
 }

@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -108,4 +109,47 @@ func LimitHold(ctx context.Context, r store.Reader, reached map[domain.ID]domain
 		return nil, nil
 	}
 	return hold, nil
+}
+
+// RolesWithRoom asks the admission rules about one extra run with no item
+// restrictions. It requires a live capacity reading and does not reserve room.
+func RolesWithRoom(ctx context.Context, r store.Reader, pools []domain.PoolSnapshot, retired map[domain.ID]*time.Time, at time.Time) ([]domain.RunRole, error) {
+	beats, err := r.NodeHeartbeats(ctx)
+	if err != nil {
+		return nil, err
+	}
+	room := map[domain.ID]domain.NodeCapacity{}
+	for _, hb := range beats {
+		if hb.Capacity != nil && !hb.Draining && at.Sub(hb.LastSeenAt) < LeaseTTL && retired[hb.NodeID] == nil {
+			room[hb.NodeID] = *hb.Capacity
+		}
+	}
+	roles := []domain.RunRole{}
+	if len(room) == 0 {
+		return roles, nil
+	}
+	nodes, err := r.Nodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	nodes = slices.DeleteFunc(nodes, func(n domain.Node) bool { _, ok := room[n.ID]; return !ok })
+	runs, err := r.ActiveRuns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	used, err := runUsage(ctx, r, runs, nil)
+	if err != nil {
+		return nil, err
+	}
+	inFlight := countInFlight(runs)
+	for _, role := range []domain.RunRole{domain.RunWorker, domain.RunReviewer, domain.RunVerifier} {
+		arms := filterArms(nodes, pools, nil, role, tierFacts{}, "", inFlight, at, nil, nil).survivors
+		if role == domain.RunWorker {
+			arms, _ = limitArms(used.reached, "", arms)
+		}
+		if selected, _ := used.choose(domain.Run{Role: role}, arms, room, nil); selected.node.ID != "" {
+			roles = append(roles, role)
+		}
+	}
+	return roles, nil
 }

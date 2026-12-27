@@ -174,6 +174,7 @@ type agent struct {
 	concurrency        int
 	verifierConfigured int
 	inFlightWorkers    int
+	mergeMemory        map[domain.ID]*runMemory
 	runMemory          map[domain.ID]*runMemory // counted runs from grant through completion
 	memoryHistory      map[domain.RunRole][]memoryPeak
 	memoryError        error
@@ -1238,9 +1239,8 @@ const interruptedReceiptTimeout = 5 * time.Second
 func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult) error {
 	receipt, err := a.runLeasedRun(ctx, pull.Run.Classified(), pull)
 	if errors.Is(err, errRunEnded) {
-		// Only a model run carries usage; a verifier or merge has nothing to report.
-		if model := pull.Run.Role != domain.RunVerifier && pull.Run.Role != domain.RunMerge; model && receipt.RunID != "" &&
-			(receipt.Tokens != nil || receipt.TokenParts != (domain.TokenParts{}) || receipt.Cost != nil) {
+		if receipt.RunID != "" && (receipt.ProcessUsage != nil || receipt.Tokens != nil ||
+			receipt.TokenParts != (domain.TokenParts{}) || receipt.Cost != nil) {
 			_ = a.recordReceipt(ctx, receipt)
 		}
 		return nil
@@ -1290,6 +1290,9 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 	defer stopHB()
 
 	receipt := a.executeRun(runCtx, run, pull)
+	if receipt.ProcessUsage == nil {
+		receipt.ProcessUsage = &domain.ProcessUsage{CPUUnavailable: "process did not start", PeakUnavailable: "process did not start"}
+	}
 	// A live-message response can arrive while the receipt is being prepared or sent.
 	a.mu.Lock()
 	delete(a.activeRuntimes, run.ID)
@@ -1386,6 +1389,9 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 	}
 	entry, mark := plugin.NewMark(os.Environ())
 	a.markRunMemory(run.ID, mark)
+	var cpu runCPU
+	ctx = merge.WithProcessUsage(ctx, cpu.observe)
+	defer func() { receipt.ProcessUsage = a.processUsage(run.ID, &cpu) }()
 	defer a.recordActiveRun(run, dir, mark)()
 	defer func() { receipt.WorktreePath = filepath.ToSlash(receipt.WorktreePath) }()
 	ctx = merge.WithMark(merge.WithTempDir(ctx, filepath.Join(shortRunDir(dir), runTempName)), entry)
@@ -1413,7 +1419,7 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 // Keep the session and transcript. Any commit stays in the worktree for resume.
 func interruptedRunReceipt(run domain.Run, receipt kernel.RunReceipt) kernel.RunReceipt {
 	return kernel.RunReceipt{
-		Outcome: domain.RunCancelled, ErrorMessage: ErrInterrupted.Error(),
+		Outcome: domain.RunCancelled, ErrorMessage: ErrInterrupted.Error(), ProcessUsage: receipt.ProcessUsage,
 		SessionID: cmp.Or(receipt.SessionID, run.SessionID), WorktreePath: cmp.Or(receipt.WorktreePath, run.WorktreePath), ContextTokens: receipt.ContextTokens,
 		UsageScope: receipt.UsageScope, Tokens: receipt.Tokens, TokenParts: receipt.TokenParts,
 		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, StepUsage: receipt.StepUsage, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
@@ -1492,7 +1498,7 @@ func (a *agent) recordReceipt(ctx context.Context, receipt kernel.RunReceipt) er
 		RunID: receipt.RunID, LeaseEpoch: receipt.LeaseEpoch, SessionID: receipt.SessionID, WorktreePath: receipt.WorktreePath, ContextTokens: receipt.ContextTokens,
 		UsageScope: receipt.UsageScope, TokenParts: receipt.TokenParts, Tokens: receipt.Tokens,
 		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, StepUsage: receipt.StepUsage, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
-		InstructionSurfaceDigest: receipt.InstructionSurfaceDigest,
+		InstructionSurfaceDigest: receipt.InstructionSurfaceDigest, ProcessUsage: receipt.ProcessUsage,
 	}
 	failReceipt(&failed, plugin.ErrorFailure, "L0 refused the receipt: %v", err)
 	return submit(failed)
@@ -4233,7 +4239,7 @@ func (a *agent) capacityLocked() (RunCapacity, *domain.NodeCapacity) {
 	input := RunCapacityInput{
 		Configured: a.concurrency, Active: a.inFlightWorkers, Starting: starting,
 		Machine: machine, PoolUnavailable: a.poolUnavailableLocked(), HostingL3: a.cfg.HostL3 != nil,
-		ExpectedMemory: expected[domain.RunWorker], UnallocatedMemory: reserved, AllowFirstRun: len(a.runMemory) == 0,
+		ExpectedMemory: expected[domain.RunWorker], UnallocatedMemory: reserved, AllowFirstRun: a.inFlightWorkers+a.activeVerifiers == 0,
 	}
 	c := CheckRunCapacity(input)
 	input.ExpectedMemory = expected[domain.RunReviewer]
@@ -4249,16 +4255,18 @@ func (a *agent) capacityLocked() (RunCapacity, *domain.NodeCapacity) {
 		verifierLimit = 1
 	}
 	verifiers := max(0, verifierLimit-a.activeVerifiers)
+	checkMemoryLimited := c.memoryStalled
 	if c.memoryStalled {
 		verifiers = 0
 	} else if expected != nil {
-		verifiers = CheckRunCapacity(RunCapacityInput{
+		check := CheckRunCapacity(RunCapacityInput{
 			Configured: verifierLimit, Active: a.activeVerifiers, Machine: machine,
 			ExpectedMemory: expected[domain.RunVerifier], UnallocatedMemory: reserved, AllowFirstRun: input.AllowFirstRun,
-		}).More
+		})
+		verifiers, checkMemoryLimited = check.More, check.Limit == LimitMemory
 	}
 	room := &domain.NodeCapacity{Active: a.inFlightWorkers, More: c.More, Reason: c.Reason, Memory: memory,
-		Checking: a.uncheckedRuntimesLocked(), Verifying: a.activeVerifiers, Verifiers: verifiers}
+		Checking: a.uncheckedRuntimesLocked(), Verifying: a.activeVerifiers, Verifiers: verifiers, CheckMemoryLimited: checkMemoryLimited}
 	if review.More != c.More {
 		room.ReviewMore = new(review.More)
 	}
@@ -4268,7 +4276,18 @@ func (a *agent) capacityLocked() (RunCapacity, *domain.NodeCapacity) {
 // Count the grant before the next pull, including while the goroutine is starting.
 func (a *agent) countRun(run domain.Run) func() {
 	if run.Role == domain.RunMerge {
-		return a.wakePoll
+		a.mu.Lock()
+		if a.mergeMemory == nil {
+			a.mergeMemory = make(map[domain.ID]*runMemory)
+		}
+		a.mergeMemory[run.ID] = &runMemory{}
+		a.mu.Unlock()
+		return func() {
+			a.mu.Lock()
+			delete(a.mergeMemory, run.ID)
+			a.mu.Unlock()
+			a.wakePoll()
+		}
 	}
 	count := &a.inFlightWorkers
 	if run.Role == domain.RunVerifier {

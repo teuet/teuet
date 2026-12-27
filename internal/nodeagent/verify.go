@@ -153,6 +153,7 @@ func goList(ctx context.Context, dir string, args ...string) ([]string, error) {
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), merge.CommandEnv(ctx)...)
 	out, err := cmd.Output()
+	merge.ObserveProcess(ctx, cmd.ProcessState, ctx.Err() != nil)
 	if err != nil {
 		return nil, err
 	}

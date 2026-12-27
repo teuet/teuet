@@ -1164,7 +1164,7 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 		(wait.WaitingOn != domain.WaitQuota || filtered.rejection == RejectQuota) {
 		fitting := filter(nil, nil)
 		if reason := q.liveUsage.workerCapacityWait(fitting.survivors, q.room, q.holders, q.firstRuns, now); reason != "" {
-			wait = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: reason}}
+			wait = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: reason, Resource: wait.ResourceCause()}}
 		}
 	}
 	if wait.Detail != nil && !isDeterministicRole(run.Role) && len(ranked) > 0 {
@@ -1244,6 +1244,7 @@ func (s *scheduler) recordLease(ctx context.Context, tx store.Tx, q *leaseQueue,
 		At:         now,
 		Detail:     domain.EventDetail{Changes: selected.routingExposure()},
 	}
+	leased.CloseWait(now, &leaseEv.Detail)
 	if q.nodeProcess {
 		leaseEv.Detail.Changes = append(leaseEv.Detail.Changes, domain.FieldChange{Field: domain.NodeProcessField, After: json.RawMessage("true")})
 	}

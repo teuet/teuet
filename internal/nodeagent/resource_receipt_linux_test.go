@@ -1,0 +1,87 @@
+//go:build linux
+
+package nodeagent
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/plugin"
+)
+
+func TestRunReceiptMeasuresChildResources(t *testing.T) {
+	const childAck = "TEUET_TEST_CHILD_ACK"
+	if ack := os.Getenv(childAck); ack != "" {
+		data := make([]byte, 32<<20)
+		for i := range data {
+			data[i] = byte(i)
+		}
+		var digest [32]byte
+		for range 8 {
+			digest = sha256.Sum256(data)
+		}
+		fmt.Printf("ready %x\n", digest)
+		for {
+			if _, err := os.Stat(ack); err == nil {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		runtime.KeepAlive(data)
+		os.Exit(0)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack := filepath.Join(t.TempDir(), "sampled")
+	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{modelRun("resource-run")}}
+	machine := roomForOne()
+	machine.runMemory = plugin.RunMemory
+	var ag *agent
+	rt := &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, _ func(plugin.Event) error) error {
+		_, _, err := plugin.StreamDetachedCommand(ctx, "", slices.Concat(os.Environ(), []string{childAck + "=" + ack}), nil,
+			func(line []byte) error {
+				if err := ag.sampleRunMemory(ctx); err != nil {
+					return err
+				}
+				return os.WriteFile(ack, nil, 0600)
+			}, "sh", "-c", `"$@" & wait $!`, "sh", exe, "-test.run=^TestRunReceiptMeasuresChildResources$")
+		return err
+	}}
+	ag = aliceNode(t, Config{Machine: func() Machine { return machine }}, client, rt)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if ran, err := ag.RunOnce(ctx); !ran || err != nil {
+		t.Fatalf("RunOnce = %v, %v", ran, err)
+	}
+	if len(client.receipts) != 1 {
+		t.Fatalf("receipts = %+v", client.receipts)
+	}
+	wire, err := json.Marshal(client.receipts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipt struct {
+		ProcessUsage *struct {
+			PeakBytes  *uint64  `json:"peak_bytes"`
+			CPUSeconds *float64 `json:"cpu_seconds"`
+		} `json:"process_usage"`
+	}
+	if err := json.Unmarshal(wire, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	got := receipt.ProcessUsage
+	if got == nil || got.PeakBytes == nil || *got.PeakBytes < 32<<20 || got.CPUSeconds == nil || *got.CPUSeconds < 0.02 {
+		t.Fatalf("receipt usage = %+v, want peak memory and CPU from the child", got)
+	}
+}

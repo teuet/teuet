@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -241,7 +242,7 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 	if err != nil {
 		return receiptEvidence{}, err
 	}
-	if !req.TokenParts.Valid() || !req.StepUsage.Valid() || (req.Tokens != nil && *req.Tokens < 0) || (req.TokensBeforeFirstWrite != nil && *req.TokensBeforeFirstWrite < 0) ||
+	if req.ProcessUsage != nil && !req.ProcessUsage.Valid() || !req.TokenParts.Valid() || !req.StepUsage.Valid() || (req.Tokens != nil && *req.Tokens < 0) || (req.TokensBeforeFirstWrite != nil && *req.TokensBeforeFirstWrite < 0) ||
 		(req.ContextTokens != nil && *req.ContextTokens < 0) ||
 		(req.Cost == nil) != (req.CostBasis == nil) ||
 		(req.Cost != nil && (!validCost(*req.Cost) || (*req.CostBasis != domain.BasisMeasured && *req.CostBasis != domain.BasisEstimated))) {
@@ -1832,6 +1833,9 @@ func (c command) revokeRun(run domain.Run, reason string) error {
 		run.CostBasis = new(domain.BasisMeasured)
 	}
 	ev := c.event(domain.EventRunRevoked, domain.EntityRun, run.ID, run.DossierID)
+	if run.LeasedAt == nil {
+		run.CloseWait(ended, &ev.Detail)
+	}
 	ev.Detail.ReasonCode = reason
 	if err := c.tx.UpdateRun(c.ctx, epoch, run, ev); err != nil {
 		return err
@@ -1860,6 +1864,23 @@ func (c command) recordInterruptedUsage(run domain.Run, req RunReceipt) (domain.
 func (c command) applyReceiptUsage(run *domain.Run, req RunReceipt) error {
 	run.TokensBeforeFirstWrite = req.TokensBeforeFirstWrite
 	run.StepUsage = req.StepUsage
+	if req.ProcessUsage != nil {
+		usage := *req.ProcessUsage
+		if usage.CPUSeconds == nil {
+			usage.CPUUnavailable = cmp.Or(redact(usage.CPUUnavailable), "process CPU was not reported")
+		} else {
+			usage.CPUUnavailable = ""
+		}
+		if usage.PeakBytes == nil {
+			usage.PeakUnavailable = cmp.Or(redact(usage.PeakUnavailable), "process memory was not reported")
+		} else {
+			usage.PeakUnavailable = ""
+		}
+		if run.Resources == nil {
+			run.Resources = &domain.RunResources{}
+		}
+		run.Resources.Process = &usage
+	}
 	if req.UsageScope == domain.UsageScopeSession && run.SessionID != "" {
 		runs, err := c.tx.Runs(c.ctx, run.DossierID)
 		if err != nil {

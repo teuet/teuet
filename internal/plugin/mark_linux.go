@@ -109,6 +109,11 @@ func readProcStat(dir string) (state string, ppid int, startTime uint64, ok bool
 // EndMarked ends every process that carries any of marks: SIGTERM, and SIGKILL after 250 ms. It
 // returns when none is left, and reports false where processes cannot be found by their mark.
 func EndMarked(marks ...string) bool {
+	supported, _ := endMarked(marks...)
+	return supported
+}
+
+func endMarked(marks ...string) (supported, foundAny bool) {
 	var want []string
 	for _, mark := range marks {
 		if mark != "" {
@@ -116,7 +121,7 @@ func EndMarked(marks ...string) bool {
 		}
 	}
 	if len(want) == 0 {
-		return true
+		return true, foundAny
 	}
 	minStart := minMarkStart(want)
 	started := time.Now()
@@ -133,9 +138,10 @@ func EndMarked(marks ...string) bool {
 		}
 		found, err := signalMarked(want, minStart, sig)
 		if err != nil {
-			return false
+			return false, foundAny
 		}
 		if clear++; found {
+			foundAny = true
 			clear = 0
 		}
 		if clear >= 2 {
@@ -147,7 +153,7 @@ func EndMarked(marks ...string) bool {
 		}
 		time.Sleep(wait)
 	}
-	return true
+	return true, foundAny
 }
 
 func signalMarked(want []string, minStart uint64, sig syscall.Signal) (found bool, err error) {

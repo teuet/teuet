@@ -6,3 +6,5 @@ package plugin
 func EndMarked(...string) bool { return false }
 
 func recordMarkStart(string) {}
+
+func endMarked(...string) (bool, bool) { return false, false }

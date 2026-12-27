@@ -801,7 +801,7 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 		id := a.node.ID
 		c, known := room[id]
 		more := c.ModelRoom(run.Role)
-		var reason string
+		var reason, resource string
 		switch {
 		case run.Role == domain.RunMerge:
 			return a, domain.DossierWait{}
@@ -810,6 +810,9 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 				return a, domain.DossierWait{}
 			}
 			reason = fmt.Sprintf("waiting for verification on %s", id)
+			if c.CheckMemoryLimited {
+				resource = domain.WaitMemory
+			}
 		case a.returning:
 			if wait.WaitingOn != domain.WaitQuota {
 				wait = domain.DossierWait{WaitingOn: domain.WaitQuota, Detail: &domain.WaitDetail{Token: quotaReason(a.pool)}}
@@ -840,7 +843,7 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 			return a, domain.DossierWait{}
 		}
 		if wait.Detail == nil {
-			wait = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: reason}}
+			wait = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: reason, Resource: resource}}
 		}
 	}
 	return armCandidate{}, wait

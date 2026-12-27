@@ -25,6 +25,7 @@ type receiptFingerprintPayload struct {
 	RepoDeliveries []receiptFingerprintDelivery `json:",omitempty"`
 	Probes         []receiptFingerprintProbe
 
+	ProcessUsage *domain.ProcessUsage `json:"process_usage,omitempty"`
 	domain.TokenParts
 	Tokens              *int64
 	Cost                *float64
@@ -88,7 +89,8 @@ func fingerprintReceipt(req RunReceipt) (domain.Hash, error) {
 	payload := receiptFingerprintPayload{
 		Review: req.Review, RunID: req.RunID, LeaseEpoch: req.LeaseEpoch, Outcome: req.Outcome, Artifacts: artifacts,
 		DeliverySHA256: req.DeliverySHA256, RepoDeliveries: deliveries, Probes: probes,
-		TokenParts: req.TokenParts, Tokens: req.Tokens, Cost: req.Cost, CostBasis: req.CostBasis, SessionID: req.SessionID,
+		ProcessUsage: req.ProcessUsage,
+		TokenParts:   req.TokenParts, Tokens: req.Tokens, Cost: req.Cost, CostBasis: req.CostBasis, SessionID: req.SessionID,
 		WorktreePath: req.WorktreePath, ChangedPaths: req.ChangedPaths, FileStats: req.FileStats,
 		PatchIdentity: req.PatchIdentity, RepoPatchIdentities: req.RepoPatchIdentities, PatchWithheld: req.PatchWithheld, ErrorClass: req.ErrorClass,
 		ErrorMessage: req.ErrorMessage, RetryAt: req.RetryAt,

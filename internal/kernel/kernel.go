@@ -143,7 +143,8 @@ type ReviewDisposition struct {
 type RunReceipt struct {
 	domain.TokenParts
 	domain.StepUsage
-	Review         *ReviewDisposition `json:",omitempty"`
+	ProcessUsage   *domain.ProcessUsage `json:"process_usage,omitempty"`
+	Review         *ReviewDisposition   `json:",omitempty"`
 	RunID          domain.ID
 	LeaseEpoch     int64
 	Outcome        domain.RunOutcome

@@ -71,10 +71,16 @@ var statusHeadings = map[domain.StatusGroup]string{
 	domain.StatusWaiting: "Waiting", domain.StatusQuota: "Quota",
 }
 
-func formatStatus(lines []domain.StatusLine, warnings []string, asOf time.Time, all bool, nodes *[]domain.NodeStatus) string {
+func formatStatus(lines []domain.StatusLine, warnings []string, asOf time.Time, all bool, nodes *[]domain.NodeStatus, resources ...string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Status (as of %s)\n", asOf.UTC().Format("2006-01-02 15:04 UTC"))
 	headerLines := 1 + len(warnings)
+	for _, line := range resources {
+		if line != "" {
+			fmt.Fprintln(&b, line)
+			headerLines++
+		}
+	}
 	for _, w := range warnings {
 		fmt.Fprintf(&b, "warning: %s\n", w)
 	}
@@ -334,6 +340,9 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 		if l.Until != nil {
 			text += " " + relativeTime(*l.Until, asOf)
 		}
+	}
+	if l.PoolRunway != nil {
+		text += formatPoolRunway(*l.PoolRunway)
 	}
 	if command := statusCommand(l); command != "" {
 		text += "  `" + command + "`"
@@ -696,6 +705,9 @@ func formatDossierViewMode(view dossierJSON, now time.Time, all bool) string {
 		}
 		if r.ErrorMessage != "" {
 			fmt.Fprintf(&b, "  error_message=%q", r.ErrorMessage)
+		}
+		if r.Resources != nil {
+			writeRunResources(&b, r.Resources)
 		}
 		for _, s := range domain.Shortcuts {
 			if cause := r.Shortcuts[s]; cause != "" {

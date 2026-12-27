@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -164,7 +165,7 @@ func (g *processGroup) abortExchange(stdin *os.File) {
 	g.kill()
 }
 
-func (g *processGroup) wait() (int, error) {
+func (g *processGroup) wait(_ context.Context) (int, error) {
 	state, err := g.process.Wait()
 	// Descendants may still hold stdout or stderr open. Close the job before
 	// waiting for any copies, even when the leader exited successfully.

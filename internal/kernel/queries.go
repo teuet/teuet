@@ -457,7 +457,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Deliveries:         tally.Deliveries,
 			GoalRevisions:      tally.GoalRevisions,
 			ReopenedCount:      tally.Reopened,
-			Runs:               domain.NonNilSlice(runs),
+			Runs:               reportedRuns(runs),
 			FoldedRuns:         foldedRuns,
 			Tokens:             domain.TokensByItem([]domain.Dossier{d}, runs, usage)[d.ID],
 			Artifacts:          artifacts,
@@ -711,8 +711,16 @@ func (s *service) nowView(ctx context.Context, member domain.ID, all bool) (doma
 		if err := s.loadCapacity(ctx, r, &view, w.runs, asOf, all); err != nil {
 			return view, err
 		}
+		view.Shortages, err = s.resourceShortages(ctx, r, w)
+		if err != nil {
+			return view, err
+		}
 		if pools := view.Pools.Value; pools != nil && len(*pools) > 0 {
-			view.Status = append(view.Status, quotaLines(*pools)...)
+			quota, err := quotaRunwayLines(ctx, r, *pools, w.runs, asOf)
+			if err != nil {
+				return view, err
+			}
+			view.Status = append(view.Status, quota...)
 			view.PoolProfiles = poolProfileHeadlines(*pools, w.runs, w.byID, asOf)
 		}
 		view.Coverage = coverageGaps(view)
@@ -1009,6 +1017,12 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 			continue
 		}
 		id := *run.DossierID
+		if cause := wait.ResourceCause(); cause != "" {
+			wait.Since = run.QueuedAt
+			if usage := run.Resources; usage != nil && usage.Cause == cause && usage.Since != nil {
+				wait.Since = time.UnixMicro(*usage.Since).UTC()
+			}
+		}
 		if vendor, ok := strings.CutPrefix(wait.Detail.Token, dispatch.VendorWaitPrefix); ok && facts[id] != nil {
 			if run.Role == domain.RunReviewer {
 				facts[id].reviewNot = vendor
@@ -1257,6 +1271,23 @@ func (s *service) EfficiencyView(ctx context.Context, window domain.TimeRange) (
 	view, err := s.cachedEfficiencyView(ctx, window)
 	if err != nil {
 		return domain.EfficiencyView{}, err
+	}
+	if view.TokenReport != nil && window != alignWindow(window) {
+		// Resource intervals use the requested edges even when general
+		// efficiency aggregates come from the minute cache.
+		now := utc(s.clock.Now())
+		if window.To.IsZero() || window.To.After(now) {
+			window.To = now
+		}
+		resources, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (*domain.ResourceReport, error) {
+			return r.ResourceReport(ctx, window)
+		})
+		if err != nil {
+			return domain.EfficiencyView{}, err
+		}
+		usage := *view.TokenReport
+		usage.Resources = resources
+		view.TokenReport = &usage
 	}
 	return trimEfficiencyEvidence(view), nil
 }

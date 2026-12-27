@@ -75,6 +75,7 @@ func runCommand(ctx context.Context, build func() *exec.Cmd, combined bool) (std
 			cmd.Stderr = &errBuf
 		}
 		err = cmd.Run()
+		ObserveProcess(ctx, cmd.ProcessState, ctx.Err() != nil)
 		stdout, stderr = outBuf.Bytes(), errBuf.Bytes()
 		var exit *exec.ExitError
 		if !combined && errors.As(err, &exit) {
