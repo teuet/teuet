@@ -296,10 +296,13 @@ func TestUpdateBranchRestoresLegacyHooks(t *testing.T) {
 	ctx := t.Context()
 	base := commitFile(t, root, "f", "before", "base")
 	tip := branchFrom(t, root, "main", "fleet/delivery", "f", "after", "delivery")
-	common := filepath.Join(root, ".git")
+	common, err := gitCommonDir(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	userHooks := filepath.Join(root, "custom-hooks")
 	for key, value := range map[string]string{
-		"core.hooksPath":          filepath.Join(common, "teuet-hooks"),
+		"core.hooksPath":          filepath.ToSlash(filepath.Join(common, "teuet-hooks")),
 		"teuet.originalHooksPath": userHooks,
 	} {
 		if _, err := RunGit(ctx, root, "config", "--local", key, value); err != nil {
