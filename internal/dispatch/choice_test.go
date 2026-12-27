@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -834,4 +835,25 @@ func TestFullAccountAndRecovery(t *testing.T) {
 		t.Fatalf("wait=%+v err=%v", w, err)
 	}
 	f.leases("alice", "a", 10*time.Minute)
+}
+
+func TestLeaseUsesRepositoryMemoryRoom(t *testing.T) {
+	f := newChoiceFleet(t)
+	f.online("bob", false)
+	node := f.tx.nodes["alice"]
+	node.Repos = []domain.ID{"repo-a", "repo-b"}
+	f.tx.nodes[node.ID] = node
+	f.pool("pool-alice", func(p *domain.PoolSnapshot) { p.AllowedRepos = node.Repos })
+	room := &domain.NodeCapacity{More: 1, ByRepo: map[domain.ID]domain.NodeCapacity{
+		"repo-a": {Reason: "memory", Memory: "worker 8.00 GiB (recent process tree peaks)"},
+	}}
+	f.tx.beats = []domain.NodeHeartbeat{{NodeID: node.ID, LastSeenAt: f.now, Capacity: room}}
+	for i, repo := range node.Repos {
+		f.tx.repos[repo] = domain.Repository{ID: repo}
+		f.queue(domain.ID(fmt.Sprintf("run-%d", i+1)), func(d *domain.Dossier, _ *domain.Run) {
+			d.RepoTargets = []domain.RepoTarget{{RepoID: repo}}
+		})
+	}
+	f.reason(0, "waiting for memory on alice (codex/codex-mid) · worker 8.00 GiB (recent process tree peaks)")
+	f.leases("alice", "run-2", 0)
 }

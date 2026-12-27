@@ -257,6 +257,14 @@ type RepoTarget struct {
 	Publishes bool   `json:"publishes,omitempty"`
 }
 
+// SingleRepo returns the repository of a single-repository dossier.
+func (d Dossier) SingleRepo() ID {
+	if len(d.RepoTargets) == 1 {
+		return d.RepoTargets[0].RepoID
+	}
+	return ""
+}
+
 // Place names the external place the item is for, or is empty.
 func (d Dossier) Place() string {
 	if len(d.RepoTargets) != 1 {

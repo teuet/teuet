@@ -795,11 +795,14 @@ func rankArms(arms []armCandidate, static bool) []armCandidate {
 
 // choose walks the fleet ranking. A full machine can be skipped, a preferred
 // account due back shortly keeps its bounded wait.
-func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]domain.NodeCapacity, hold func(armCandidate) string) (armCandidate, domain.DossierWait) {
+func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]domain.NodeCapacity, hold func(armCandidate) string, repo domain.ID) (armCandidate, domain.DossierWait) {
 	var wait domain.DossierWait
 	for _, a := range ranked {
 		id := a.node.ID
 		c, known := room[id]
+		if scoped, ok := c.ByRepo[repo]; ok {
+			c = scoped
+		}
 		more := c.ModelRoom(run.Role)
 		var reason, resource string
 		switch {
@@ -843,6 +846,9 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 			return a, domain.DossierWait{}
 		}
 		if wait.Detail == nil {
+			if c.Memory != "" && (resource == domain.WaitMemory || strings.HasPrefix(reason, "waiting for memory")) {
+				reason += " · " + c.Memory
+			}
 			wait = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: reason, Resource: resource}}
 		}
 	}

@@ -176,7 +176,8 @@ type agent struct {
 	inFlightWorkers    int
 	mergeMemory        map[domain.ID]*runMemory
 	runMemory          map[domain.ID]*runMemory // counted runs from grant through completion
-	memoryHistory      map[domain.RunRole][]memoryPeak
+	memoryEstimates    map[domain.ID]map[domain.RunRole]uint64
+	memoryReady        bool
 	memoryError        error
 	memorySampleMu     sync.Mutex // serializes process snapshots
 	activeVerifiers    int
@@ -2958,7 +2959,7 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 				wave.requests[i].Check, wave.requests[i].CoveredBy = omitCoveredScopedPackages(wave.requests[i].Check, coveredPackages)
 			}
 		}
-		results, err := a.runChecks(ctx, len(wave.requests), prepare != nil, func(ctx context.Context, i int) (plugin.VerifyResult, error) {
+		results, err := a.runChecks(ctx, len(wave.requests), prepare != nil, run.MemoryRepo, func(ctx context.Context, i int) (plugin.VerifyResult, error) {
 			return a.verifyInCheckWorkspace(ctx, run, wave.requests[i], prepare)
 		}, func(done checkCompletion) bool { return !batchSuite && done.err != nil })
 		if err != nil {
@@ -3750,6 +3751,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		Upgrade:     upgrade,
 		ConfigError: configErr,
 		Capacity:    room,
+		WantMemory:  !a.hostOnly(),
 	}
 	if roots := a.roots.Load(); roots != nil {
 		req.Roots = roots
@@ -3775,6 +3777,10 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	a.observedInstance = res.Instance
 	if heartbeat > a.externalFrom {
 		a.external, a.externalFrom = res.External, heartbeat
+		if req.WantMemory && !req.Draining {
+			a.memoryEstimates = res.Memory
+			a.notifyCheckCapacityLocked()
+		}
 	}
 	if a.upgradeFailure == failure {
 		a.upgradeFailure = nil
@@ -4237,26 +4243,43 @@ func (a *agent) capacity() (RunCapacity, *domain.NodeCapacity) {
 }
 
 func (a *agent) capacityLocked() (RunCapacity, *domain.NodeCapacity) {
+	c, room := a.capacityForRepoLocked("")
+	for repo := range a.memoryEstimates {
+		if repo == "" {
+			continue
+		}
+		_, scoped := a.capacityForRepoLocked(repo)
+		if room.ByRepo == nil {
+			room.ByRepo = make(map[domain.ID]domain.NodeCapacity)
+		}
+		room.ByRepo[repo] = *scoped
+	}
+	return c, room
+}
+
+func (a *agent) capacityForRepoLocked(repo domain.ID) (RunCapacity, *domain.NodeCapacity) {
 	if !a.machineRead {
 		c := RunCapacity{Reason: "waiting for machine capacity"}
 		return c, &domain.NodeCapacity{Active: a.inFlightWorkers, Reason: c.Reason,
 			Checking: a.uncheckedRuntimesLocked(), Verifying: a.activeVerifiers}
 	}
 	machine := a.machine
-	expected, reserved, memory := a.memoryCapacity(machine)
-	starting := 0
-	if expected == nil && machine.MemoryTotal > 0 {
-		starting = max(a.machineStarts, a.startingRunsLocked())
-	}
+	expected, reserved, memory := a.memoryCapacity(machine, repo)
 	input := RunCapacityInput{
-		Configured: a.concurrency, Active: a.inFlightWorkers, Starting: starting,
+		Configured: a.concurrency, Active: a.inFlightWorkers,
 		Machine: machine, PoolUnavailable: a.poolUnavailableLocked(), HostingL3: a.cfg.HostL3 != nil,
-		ExpectedMemory: expected[domain.RunWorker], UnallocatedMemory: reserved, AllowFirstRun: a.inFlightWorkers+a.activeVerifiers == 0,
+		UnallocatedMemory: reserved, AllowFirstRun: a.inFlightWorkers+a.activeVerifiers == 0,
 	}
-	c := CheckRunCapacity(input)
-	input.ExpectedMemory = expected[domain.RunReviewer]
-	review := CheckRunCapacity(input)
-	if len(a.specs) > 0 && len(a.runtimes) == 0 && (c.Allowed || review.Allowed) {
+	if expected == nil && machine.MemoryTotal > 0 {
+		input.Starting = max(a.machineStarts, a.startingRunsLocked())
+	}
+	modelRoom := func(role domain.RunRole) RunCapacity {
+		input.ExpectedMemory = expected[role]
+		return CheckRunCapacity(input)
+	}
+	c, review := modelRoom(domain.RunWorker), modelRoom(domain.RunReviewer)
+	unqualified := len(a.specs) > 0 && len(a.runtimes) == 0
+	if unqualified && (c.Allowed || review.Allowed) {
 		c = RunCapacity{Reason: "waiting for runtime qualification"}
 		review = c
 	}
@@ -4294,6 +4317,17 @@ func (a *agent) capacityLocked() (RunCapacity, *domain.NodeCapacity) {
 	if review.More != c.More {
 		room.ReviewMore = new(review.More)
 	}
+	for _, role := range domain.MemoryRoles() {
+		if expected == nil || unqualified || role == domain.RunWorker || role == domain.RunReviewer || role == domain.RunVerifier {
+			continue
+		}
+		if more := modelRoom(role).More; more != review.More {
+			if room.ByRole == nil {
+				room.ByRole = make(map[domain.RunRole]int)
+			}
+			room.ByRole[role] = more
+		}
+	}
 	return c, room
 }
 
@@ -4317,7 +4351,7 @@ func (a *agent) countRun(run domain.Run) func() {
 	if run.Role == domain.RunVerifier {
 		count = &a.activeVerifiers
 	}
-	memory := &runMemory{role: run.Role}
+	memory := &runMemory{role: run.Role, repo: run.MemoryRepo}
 	a.mu.Lock()
 	if a.runMemory == nil {
 		a.runMemory = make(map[domain.ID]*runMemory)
@@ -4329,14 +4363,6 @@ func (a *agent) countRun(run domain.Run) func() {
 		a.mu.Lock()
 		*count--
 		delete(a.runMemory, run.ID)
-		// Other model roles use the review estimate without training it.
-		if memory.peak > 0 && memory.role == memoryRole(memory.role) {
-			if a.memoryHistory == nil {
-				a.memoryHistory = make(map[domain.RunRole][]memoryPeak)
-			}
-			peaks := append(a.memoryHistory[memory.role], memoryPeak{at: a.now(), bytes: memory.peak})
-			a.memoryHistory[memory.role] = peaks[max(0, len(peaks)-memoryHistorySize):]
-		}
 		a.notifyCheckCapacityLocked()
 		a.mu.Unlock()
 		a.wakePoll()
@@ -4395,7 +4421,27 @@ func (a *agent) claimRun(claimCtx, runCtx context.Context, instance string, targ
 		return capacity, kernel.PullLeaseResult{}, nil, nil
 	}
 	// A drain waits for the answer because L0 may have granted the lease already.
-	pull, err := a.pullLease(runCtx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: instance, Target: target, Capacity: room})
+	a.mu.Lock()
+	wantMemory := !a.memoryReady
+	a.mu.Unlock()
+	req := kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: instance, Target: target, Capacity: room, WantMemory: wantMemory}
+	pull, err := a.pullLease(runCtx, req)
+	if wantMemory && err == nil {
+		a.mu.Lock()
+		a.memoryReady = true
+		if pull.Memory != nil {
+			a.memoryEstimates = pull.Memory
+			capacity, req.Capacity = a.capacityLocked()
+		}
+		a.mu.Unlock()
+		if !pull.Leased && pull.Memory != nil {
+			if err := claimCtx.Err(); err != nil {
+				return capacity, kernel.PullLeaseResult{}, nil, err
+			}
+			req.WantMemory = false
+			pull, err = a.pullLease(runCtx, req)
+		}
+	}
 	if err != nil || !pull.Leased || pull.Run == nil {
 		return capacity, pull, nil, err
 	}

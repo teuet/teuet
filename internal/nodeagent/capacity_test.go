@@ -817,11 +817,11 @@ func TestRunMemoryCapacityOnBusyNode(t *testing.T) {
 			return samples, nil
 		}}
 	a := &agent{cfg: Config{Machine: func() Machine { return machine }}, clock: clock,
-		memoryHistory: map[domain.RunRole][]memoryPeak{
-			domain.RunWorker:   {{at: clock.at, bytes: 344 * gib / 100}},
-			domain.RunReviewer: {{at: clock.at, bytes: 227 * gib / 100}},
-			domain.RunVerifier: {{at: clock.at, bytes: 218 * gib / 100}},
-		}}
+		memoryEstimates: map[domain.ID]map[domain.RunRole]uint64{"": {
+			domain.RunWorker:   344 * gib / 100,
+			domain.RunReviewer: 227 * gib / 100,
+			domain.RunVerifier: 218 * gib / 100,
+		}}}
 	for i := range 14 {
 		role := domain.RunWorker
 		switch i {
@@ -872,26 +872,9 @@ func TestRunMemoryCapacity(t *testing.T) {
 			return samples, memoryErr
 		}}
 	a := &agent{cfg: Config{Machine: func() Machine { return machine }}, clock: clock}
-	finishRun := func(role domain.RunRole, peak uint64) {
-		t.Helper()
-		run := domain.Run{ID: "example", Role: role}
-		finish := a.countRun(run)
-		a.markRunMemory(run.ID, "mark")
-		use = peak
-		if err := a.sampleRunMemory(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		use = gib / 4
-		a.sampleRunMemory(t.Context())
-		finish()
-	}
-	for _, peak := range []uint64{3 * gib, 4 * gib, 4 * gib, 18 * gib} {
-		finishRun(domain.RunWorker, peak)
-	}
-	finishRun(domain.RunReviewer, 2*gib)
-	finishRun(domain.RunCoordinator, 18*gib)
-	finishRun(domain.RunAuditor, 18*gib)
-	finishRun(domain.RunVerifier, 6*gib)
+	a.memoryEstimates = map[domain.ID]map[domain.RunRole]uint64{"": {
+		domain.RunWorker: 4 * gib, domain.RunReviewer: 2 * gib, domain.RunVerifier: 6 * gib,
+	}}
 	_, room := a.capacity()
 	if room.More != 2 || room.ModelRoom(domain.RunReviewer) != 5 || room.Verifiers != 1 {
 		t.Fatalf("room with learned estimates = %+v", room)
@@ -948,10 +931,10 @@ func TestRunMemoryCapacity(t *testing.T) {
 	if room.More != 1 || room.Verifiers != 1 {
 		t.Fatalf("idle node should admit one run on the previous memory rule: %+v", room)
 	}
-	clock.at = clock.at.Add(memoryHistoryAge)
+	a.memoryEstimates = nil
 	_, room = a.capacity()
 	if room.More != 5 || !strings.Contains(room.Memory, "no recent samples") {
-		t.Fatalf("room after old peaks expire = %+v", room)
+		t.Fatalf("room with no ledger estimates = %+v", room)
 	}
 }
 
@@ -1005,9 +988,9 @@ func TestRunOnceSamplesMemoryBetweenPullAndReceipt(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
-		_, room := a.capacity()
-		if !strings.Contains(room.Memory, "review 4.00 GiB (recent process tree peaks)") {
-			t.Fatalf("completed run peak missing from memory report: %q", room.Memory)
+		if len(client.receipts) != 1 || client.receipts[0].ProcessUsage == nil ||
+			client.receipts[0].ProcessUsage.PeakBytes == nil || *client.receipts[0].ProcessUsage.PeakBytes != 4*MemoryPerRun {
+			t.Fatalf("completed run peak missing from receipt: %+v", client.receipts)
 		}
 	})
 }
@@ -1037,5 +1020,40 @@ func TestRunMemoryReserveIgnoresMachineSize(t *testing.T) {
 	})
 	if got.Allowed || got.More != 0 || got.Limit != LimitMemory {
 		t.Fatalf("short host with 1.5 GiB available = %+v, want Allowed=false More=0 Limit=memory", got)
+	}
+}
+
+type memoryPullClient struct {
+	fakeKernelClient
+	requests []kernel.PullLeaseRequest
+}
+
+func (c *memoryPullClient) PullLease(_ context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
+	c.requests = append(c.requests, req)
+	if req.WantMemory {
+		return kernel.PullLeaseResult{Memory: map[domain.ID]map[domain.RunRole]uint64{
+			"": {domain.RunVerifier: 6 * MemoryPerRun}, "repo-1": {domain.RunVerifier: 32 * MemoryPerRun},
+		}}, nil
+	}
+	return kernel.PullLeaseResult{}, nil
+}
+
+func TestRestartUsesLedgerMemoryBeforeFirstPull(t *testing.T) {
+	client := &memoryPullClient{}
+	machine := Machine{Cores: 32, MemoryTotal: 16 * MemoryPerRun, MemoryAvailable: 13 * MemoryPerRun,
+		runMemory: func([]string) (map[string]uint64, error) { return nil, nil }}
+	a := aliceNode(t, Config{Machine: func() Machine { return machine }}, client, &fakeRuntime{})
+	if worked, err := a.RunOnce(t.Context()); worked || err != nil {
+		t.Fatalf("RunOnce = %v, %v; want an empty queue", worked, err)
+	}
+	if len(client.heartbeats) != 0 || len(client.requests) != 2 || !client.requests[0].WantMemory || client.requests[1].WantMemory {
+		t.Fatalf("want a memory exchange followed by one ordinary lease pull, got %+v", client.requests)
+	}
+	room := client.requests[1].Capacity
+	if room.Verifiers != 1 || !strings.Contains(room.Memory, "check 6.00 GiB (recent process tree peaks)") {
+		t.Fatalf("first ordinary pull capacity = %+v, want one verifier from the ledger estimate", room)
+	}
+	if scoped := room.ByRepo["repo-1"]; scoped.Verifiers != 1 || !strings.Contains(scoped.Memory, "check 32.00 GiB") {
+		t.Fatalf("room for repository = %+v, want one verifier even above total memory", scoped)
 	}
 }

@@ -392,6 +392,10 @@ func (s *testStore) Update(ctx context.Context, write func(store.Tx) error) erro
 	return nil
 }
 
+func (tx *testTx) MemoryPeaks(context.Context, domain.ID, domain.ID, domain.RunRole) ([]uint64, error) {
+	return nil, nil
+}
+
 func (tx *testTx) ResourceReport(context.Context, domain.TimeRange) (*domain.ResourceReport, error) {
 	return nil, nil
 }

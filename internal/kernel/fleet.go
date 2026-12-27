@@ -587,6 +587,16 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 	if !hasText(string(req.NodeID)) {
 		return PullLeaseResult{}, invalid("lease pull requires a node ID")
 	}
+	if req.WantMemory {
+		memory, err := read(ctx, s.db, func(r store.Reader) (map[domain.ID]map[domain.RunRole]uint64, error) {
+			node, err := r.Node(ctx, req.NodeID)
+			if err != nil {
+				return nil, err
+			}
+			return nodeMemory(ctx, r, node)
+		})
+		return PullLeaseResult{Memory: memory}, err
+	}
 	var designArtifact domain.Hash
 	result, err := write(ctx, s, actor, func(c command) (PullLeaseResult, error) {
 		if _, err := c.tx.Node(ctx, req.NodeID); err != nil {
@@ -851,6 +861,12 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 	s.recordProcesses(req.NodeID, req.Leases)
 	var err error
 	res.External, err = read(ctx, s.db, func(r store.Reader) ([]ExternalChange, error) {
+		if req.WantMemory && !req.Draining {
+			res.Memory, err = nodeMemory(ctx, r, node)
+			if err != nil {
+				return nil, err
+			}
+		}
 		return externalChanges(ctx, r, req.NodeID)
 	})
 	return res, err

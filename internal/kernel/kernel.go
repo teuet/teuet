@@ -333,14 +333,17 @@ type ReportLoginChallengeRequest struct {
 // PullLeaseRequest asks L0 to grant one eligible queued run to an authenticated node (SPEC §4.1, §8.3, §9.3).
 type PullLeaseRequest struct {
 	// Omit on ordinary pulls. Older servers reject unknown request fields.
-	Target   *dispatch.AcceptanceTarget `json:",omitempty"`
-	NodeID   domain.ID
-	Capacity *domain.NodeCapacity `json:"capacity,omitempty"`
-	Instance string               `json:",omitempty"`
+	Target     *dispatch.AcceptanceTarget `json:",omitempty"`
+	NodeID     domain.ID
+	Capacity   *domain.NodeCapacity `json:"capacity,omitempty"`
+	Instance   string               `json:",omitempty"`
+	WantMemory bool                 `json:"want_memory,omitempty"`
 }
 
 // PullLeaseResult carries the leased run, deterministic default brief, and claimed paths (SPEC §4.1, §4.9, §8.3).
 type PullLeaseResult struct {
+	Memory map[domain.ID]map[domain.RunRole]uint64 `json:"memory"`
+
 	Leased       bool
 	Run          *domain.Run
 	LeaseNonce   string `json:",omitempty"`
@@ -470,6 +473,7 @@ type HeartbeatRequest struct {
 	// so the node owner sees it; empty once neither holds.
 	ConfigError string               `json:"config_error,omitempty"`
 	Capacity    *domain.NodeCapacity `json:"capacity,omitempty"`
+	WantMemory  bool                 `json:"want_memory,omitempty"`
 }
 
 // HeartbeatResult includes the node owner's selection epoch on host registration.
@@ -479,6 +483,8 @@ type HeartbeatResult struct {
 	Instance      string `json:"instance,omitempty"`
 	// External lists the open external changes this node has to ask about (SPEC §12.4).
 	External []ExternalChange `json:"external,omitempty"`
+
+	Memory map[domain.ID]map[domain.RunRole]uint64 `json:"memory"`
 }
 
 // LiveMessagesRequest is a node's pull for its active leases' pending `teuet say` notes,

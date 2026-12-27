@@ -25,6 +25,7 @@ type checkCompletion struct {
 
 // runChecks fills free verifier places while collecting receipts in check order.
 func (a *agent) runChecks(ctx context.Context, count int, parallel bool,
+	repo domain.ID,
 	verify func(context.Context, int) (plugin.VerifyResult, error), stop func(checkCompletion) bool,
 ) ([]checkCompletion, error) {
 	type completion struct {
@@ -41,7 +42,7 @@ func (a *agent) runChecks(ctx context.Context, count int, parallel bool,
 			if parallel {
 				changed = a.checkCapacityChanges()
 			}
-			width := a.admitChecks(count-next, running, parallel)
+			width := a.admitChecks(count-next, running, parallel, repo)
 			for i := next; i < next+width; i++ {
 				go func() {
 					done := completion{index: i}
@@ -69,7 +70,7 @@ func (a *agent) runChecks(ctx context.Context, count int, parallel bool,
 	}
 }
 
-func (a *agent) admitChecks(pending, running int, parallel bool) int {
+func (a *agent) admitChecks(pending, running int, parallel bool, repo domain.ID) int {
 	base := 1 - min(1, running)
 	if !parallel {
 		return base
@@ -81,7 +82,7 @@ func (a *agent) admitChecks(pending, running int, parallel bool) int {
 	defer a.checkAdmission.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	_, room := a.capacityLocked()
+	_, room := a.capacityForRepoLocked(repo)
 	free := room.Verifiers
 	if free > 0 && a.machine.MemoryTotal > 0 && (a.machine.runMemory == nil || a.memoryError != nil) {
 		free = CheckRunCapacity(RunCapacityInput{

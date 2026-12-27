@@ -255,3 +255,35 @@ func estimatePoolRunway(pool domain.PoolSnapshot, probes []domain.AuditRow, runs
 	result.Basis = new(domain.BasisEstimated)
 	return result
 }
+
+// nodeMemory reads each cohort once per heartbeat, independent of the waiting queue.
+func nodeMemory(ctx context.Context, r store.Reader, node domain.Node) (map[domain.ID]map[domain.RunRole]uint64, error) {
+	repos := append([]domain.ID{""}, node.Repos...)
+	if slices.Contains(node.Repos, "*") {
+		all, err := r.Repositories(ctx)
+		if err != nil {
+			return nil, err
+		}
+		repos = repos[:1]
+		for _, repo := range all {
+			repos = append(repos, repo.ID)
+		}
+	}
+	result := make(map[domain.ID]map[domain.RunRole]uint64)
+	for _, repo := range repos {
+		for _, role := range domain.MemoryRoles() {
+			peaks, err := r.MemoryPeaks(ctx, node.ID, repo, role)
+			if err != nil {
+				return nil, err
+			}
+			if len(peaks) > 0 {
+				slices.Sort(peaks)
+				if result[repo] == nil {
+					result[repo] = make(map[domain.RunRole]uint64)
+				}
+				result[repo][role] = peaks[(len(peaks)-1)*3/4]
+			}
+		}
+	}
+	return result, nil
+}

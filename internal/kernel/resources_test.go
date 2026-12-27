@@ -2,6 +2,8 @@ package kernel
 
 import (
 	"encoding/json"
+	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/store"
 )
 
 func TestResourceWaitsThroughStatusBriefAndEfficiency(t *testing.T) {
@@ -173,4 +176,57 @@ func TestPoolRunwaySharesUseWithOtherRoles(t *testing.T) {
 	if none := estimatePoolRunway(pool(61), probes, []domain.Run{review}, now); none.Value != nil || none.Unavailable == "" {
 		t.Fatalf("without a writer = %+v, want unavailable", none)
 	}
+}
+
+func TestHeartbeatReturnsLedgerMemory(t *testing.T) {
+	at := time.Date(2030, 2, 1, 0, 0, 0, 0, time.UTC)
+	svc, db, _, node, actor := newSteerReachFixture(t, at)
+	ctx := t.Context()
+	repos := []domain.ID{"repo-a", "repo-b", "repo-c"}
+	check(t, db.Update(ctx, func(tx store.Tx) error {
+		for _, id := range repos {
+			repo := domain.Repository{ID: id, Root: t.TempDir(), Rev: 1, RegisteredAt: at}
+			if err := tx.InsertRepository(ctx, repo, domain.AuditRow{EventID: "event-" + id, Kind: domain.EventRepoRegistered,
+				EntityKind: domain.EntityRepository, EntityID: id, Actor: l0, At: at}); err != nil {
+				return err
+			}
+		}
+		insert := func(repo domain.ID, peak *uint64, unavailable string, i int) error {
+			id := domain.ID(fmt.Sprintf("run-%02d", i))
+			ended := at.Add(time.Duration(i) * time.Second)
+			run := domain.Run{ID: id, NodeID: node.ID, MemoryRepo: repo, Role: domain.RunVerifier,
+				Runtime: "test", QueuedAt: at, LeaseEpoch: 1, EndedAt: &ended, Outcome: new(domain.RunSucceeded),
+				Resources: &domain.RunResources{Process: &domain.ProcessUsage{PeakBytes: peak, PeakUnavailable: unavailable}}}
+			return tx.InsertRun(ctx, run, domain.AuditRow{EventID: "event-" + id, Kind: domain.EventRunLeased,
+				EntityKind: domain.EntityRun, EntityID: id, Actor: l0, At: at})
+		}
+		for i := range 17 {
+			peak := uint64(i)
+			if i == 0 {
+				peak = 99 // the oldest measured run is outside the window
+			}
+			if err := insert("repo-a", &peak, "", i); err != nil {
+				return err
+			}
+		}
+		if err := insert("repo-a", nil, "missing", 17); err != nil {
+			return err
+		}
+		if err := insert("repo-a", new(uint64(999)), "incomplete", 18); err != nil {
+			return err
+		}
+		return insert("repo-b", new(uint64(100)), "", 19)
+	}))
+	unwrap(svc.SyncNodeDeclaration(ctx, actor, SyncNodeDeclarationRequest{NodeID: node.ID, Runtimes: node.Runtimes, Repos: repos}))(t)
+	pull := unwrap(svc.PullLease(ctx, actor, PullLeaseRequest{NodeID: node.ID, WantMemory: true}))(t)
+	equal(t, "memory request grants no lease", pull.Leased, false)
+	result := unwrap(svc.Heartbeat(ctx, actor, HeartbeatRequest{NodeID: node.ID, WantMemory: true}))(t)
+	if !reflect.DeepEqual(pull.Memory, result.Memory) {
+		t.Fatalf("lease pull estimates %v differ from heartbeat estimates %v", pull.Memory, result.Memory)
+	}
+	equal(t, "repo upper quartile", result.Memory["repo-a"][domain.RunVerifier], uint64(12))
+	equal(t, "repo with one peak", result.Memory["repo-b"][domain.RunVerifier], uint64(100))
+	equal(t, "machine upper quartile", result.Memory[""][domain.RunVerifier], uint64(13))
+	equal(t, "repo without peaks", len(result.Memory["repo-c"]), 0)
+	equal(t, "role without peaks", len(result.Memory["repo-a"]), 1)
 }

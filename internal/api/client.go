@@ -447,6 +447,10 @@ func (c *Client) Join(ctx context.Context, req kernel.JoinRequest) (kernel.JoinR
 
 func (c *Client) PullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
 	res, err := send[leaseResponse](ctx, c, "/node/pull-lease", req)
+	if req.WantMemory && rejectsMemoryRequest(err) {
+		req.WantMemory = false
+		res, err = send[leaseResponse](ctx, c, "/node/pull-lease", req)
+	}
 	return kernel.PullLeaseResult(res), err
 }
 
@@ -479,7 +483,18 @@ func (c *Client) RequestHostL3(ctx context.Context, req kernel.HostL3Request) (d
 }
 
 func (c *Client) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
-	return send[kernel.HeartbeatResult](ctx, c, "/node/heartbeat", req)
+	res, err := send[kernel.HeartbeatResult](ctx, c, "/node/heartbeat", req)
+	if req.WantMemory && rejectsMemoryRequest(err) {
+		req.WantMemory = false
+		return send[kernel.HeartbeatResult](ctx, c, "/node/heartbeat", req)
+	}
+	return res, err
+}
+
+func rejectsMemoryRequest(err error) bool {
+	var failure *rpcError
+	return (errors.Is(err, kernel.ErrInvalid) || errors.As(err, &failure) && failure.status == http.StatusBadRequest) &&
+		strings.Contains(err.Error(), `unknown field "want_memory"`)
 }
 
 func (c *Client) LiveMessages(ctx context.Context, req kernel.LiveMessagesRequest) (kernel.LiveMessagesResult, error) {

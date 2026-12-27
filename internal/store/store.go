@@ -82,6 +82,7 @@ type AuditFilter struct {
 // which use cursor order. A nil list filter selects all rows (SPEC §7.1, §11.2, §13–§14).
 type Reader interface {
 	TokenReport(context.Context, domain.TimeRange) (domain.TokenReport, error)
+	MemoryPeaks(ctx context.Context, node, repo domain.ID, role domain.RunRole) ([]uint64, error)
 	ResourceReport(context.Context, domain.TimeRange) (*domain.ResourceReport, error)
 	Objective(context.Context, domain.ID) (domain.Objective, error)
 	KeyResult(context.Context, domain.ID) (domain.KeyResult, error)

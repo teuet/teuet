@@ -212,18 +212,24 @@ type Node struct {
 type NodeCapacity struct {
 	Active             int    `json:"active"`
 	More               int    `json:"more"`
-	ReviewMore         *int   `json:"review_more,omitempty"` // other model roles, when different from workers
+	ReviewMore         *int   `json:"review_more,omitempty"` // review room when it differs from worker room
 	Verifying          int    `json:"verifying"`
 	Verifiers          int    `json:"verifiers"`
 	CheckMemoryLimited bool   `json:"check_memory_limited,omitempty"`
 	Reason             string `json:"reason"`
 	Memory             string `json:"memory,omitempty"`
+
+	ByRepo map[ID]NodeCapacity `json:"by_repo,omitempty"`
+	ByRole map[RunRole]int     `json:"by_role,omitempty"`
 	// Checking names the runtimes whose first check has not ended.
 	Checking []string `json:"checking,omitempty"`
 }
 
 // ModelRoom reports room for another model run of the given role.
 func (c NodeCapacity) ModelRoom(role RunRole) int {
+	if more, ok := c.ByRole[role]; ok {
+		return more
+	}
 	if role != RunWorker && role != "" && c.ReviewMore != nil {
 		return *c.ReviewMore
 	}

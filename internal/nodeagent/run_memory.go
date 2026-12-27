@@ -15,12 +15,11 @@ import (
 const (
 	memorySampleInterval = 2 * time.Second
 	runMemoryWindow      = 3 * time.Minute
-	memoryHistoryAge     = 30 * time.Minute
-	memoryHistorySize    = 16
 )
 
 type runMemory struct {
 	role          domain.RunRole
+	repo          domain.ID
 	mark          string
 	settled       bool
 	sampleFailed  bool
@@ -34,29 +33,15 @@ type memoryPeak struct {
 	bytes uint64
 }
 
-func memoryRole(role domain.RunRole) domain.RunRole {
-	switch role {
-	case domain.RunWorker, domain.RunVerifier:
-		return role
-	default:
-		return domain.RunReviewer
+func (a *agent) expectedMemory(repo domain.ID, role domain.RunRole) (uint64, bool) {
+	peak, ok := a.memoryEstimates[repo][role]
+	if !ok {
+		peak, ok = a.memoryEstimates[""][role]
 	}
-}
-
-// estimateMemory is called under the agent lock. The upper quartile of recent peaks
-// keeps a single high reading out of the estimate as soon as another run has been seen.
-func (a *agent) estimateMemory(role domain.RunRole, now time.Time) (uint64, bool) {
-	var peaks []uint64
-	for _, peak := range a.memoryHistory[role] {
-		if now.Sub(peak.at) < memoryHistoryAge {
-			peaks = append(peaks, peak.bytes)
-		}
-	}
-	if len(peaks) == 0 {
+	if !ok {
 		return MemoryPerRun, false
 	}
-	slices.Sort(peaks)
-	return peaks[(len(peaks)-1)*3/4], true
+	return peak, true
 }
 
 func (a *agent) markRunMemory(id domain.ID, mark string) {
@@ -147,7 +132,7 @@ func (a *agent) startingRunsLocked() int {
 
 // memoryCapacity reserves only the gap above current use, which is already reflected
 // in host memory. The role estimate is a floor while the run is establishing its peak.
-func (a *agent) memoryCapacity(machine Machine) (expected map[domain.RunRole]uint64, reserved uint64, report string) {
+func (a *agent) memoryCapacity(machine Machine, repo domain.ID) (expected map[domain.RunRole]uint64, reserved uint64, report string) {
 	switch {
 	case machine.MemoryTotal == 0:
 		return nil, 0, "memory limit unavailable (host memory unavailable)"
@@ -160,12 +145,12 @@ func (a *agent) memoryCapacity(machine Machine) (expected map[domain.RunRole]uin
 		return nil, 0, "1 GiB per model run (default, " + report + ")"
 	}
 	now := a.now()
-	roles := [...]domain.RunRole{domain.RunWorker, domain.RunReviewer, domain.RunVerifier}
-	labels := [...]string{"worker", "review", "check"}
+	roles := domain.MemoryRoles()
+	labels := [...]string{"worker", "review", "check", "coordinator", "auditor", "proposer"}
 	expected = make(map[domain.RunRole]uint64, len(roles))
 	for i, role := range roles {
 		var measured bool
-		expected[role], measured = a.estimateMemory(role, now)
+		expected[role], measured = a.expectedMemory(repo, role)
 		source := "default, no recent samples"
 		if measured {
 			source = "recent process tree peaks"
@@ -183,7 +168,8 @@ func (a *agent) memoryCapacity(machine Machine) (expected map[domain.RunRole]uin
 			}
 		}
 		if run.firstSample.IsZero() || now.Sub(run.firstSample) < runMemoryWindow {
-			need = max(need, expected[memoryRole(run.role)])
+			peak, _ := a.expectedMemory(run.repo, run.role)
+			need = max(need, peak)
 		}
 		reserved += need - run.current
 	}

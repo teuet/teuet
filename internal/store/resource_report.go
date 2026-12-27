@@ -131,3 +131,20 @@ func (r *ledgerReader) ResourceReport(ctx context.Context, window domain.TimeRan
 	}
 	return result, rows.Err()
 }
+
+func (r *ledgerReader) MemoryPeaks(ctx context.Context, node, repo domain.ID, role domain.RunRole) ([]uint64, error) {
+	query := `SELECT CAST(json_extract(resources, '$.process.peak_bytes') AS TEXT)
+		FROM runs WHERE node_id = ? AND role = ? AND ended_at IS NOT NULL
+		AND json_extract(resources, '$.process.peak_bytes') IS NOT NULL
+		AND COALESCE(json_extract(resources, '$.process.peak_unavailable'), '') = ''`
+	args := []any{node, role}
+	if repo != "" {
+		query += " AND memory_repo = ?"
+		args = append(args, repo)
+	}
+	return readList(ctx, r.tx, func(row scanner) (uint64, error) {
+		var peak uint64
+		err := row.Scan(&peak)
+		return peak, err
+	}, query+" ORDER BY ended_at DESC, id DESC LIMIT 16", args...)
+}

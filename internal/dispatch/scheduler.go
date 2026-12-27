@@ -1100,12 +1100,13 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 			return ""
 		}
 	}
-	selected, wait := q.usage.choose(run, ranked, q.room, holdFirst)
+	repo := cmp.Or(dossier.SingleRepo(), run.BatchSuite().RepoID)
+	selected, wait := q.usage.choose(run, ranked, q.room, holdFirst, repo)
 	if previewing {
 		if selected.node.ID != "" {
 			scopes := map[domain.ID]bool{}
 			for _, arm := range ranked {
-				if choice, _ := q.usage.choose(run, []armCandidate{arm}, q.room, nil); choice.node.ID == "" {
+				if choice, _ := q.usage.choose(run, []armCandidate{arm}, q.room, nil, repo); choice.node.ID == "" {
 					continue
 				}
 				for _, limit := range q.usage.workerLimits(arm, q.room, now) {
@@ -1176,6 +1177,7 @@ func (s *scheduler) recordLease(ctx context.Context, tx store.Tx, q *leaseQueue,
 	expires := now.Add(LeaseTTL)
 	leased.RouterStateVer = selected.routerVersion()
 	leased.NodeID = selected.node.ID
+	leased.MemoryRepo = cmp.Or(dossier.SingleRepo(), leased.BatchSuite().RepoID)
 	leased.LeaseEpoch = 1
 	if leased.LeasedAt == nil {
 		leased.LeasedAt = &now
