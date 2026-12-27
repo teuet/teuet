@@ -13,7 +13,7 @@ func TestRecallSearchUsesIndex(t *testing.T) {
 	onBothStores(t, func(t *testing.T, open func() *ledgerDB) {
 		db, ctx := open(), t.Context()
 		d := makeDossier("a-matching-item")
-		d.Attempts = []domain.Attempt{{Approach: "Learned: pkg/selected.go preserves the café label. Shared."}}
+		d.Attempts = []domain.Attempt{{Approach: "Learned: pkg/selected.go preserves the café label. Shared. See pkg/selected.go.bak."}}
 		hash := domain.SHA256Hex([]byte("delivery"))
 		d.State, d.ConfirmedAt, d.ConfirmBasis = domain.DossierConfirmed, &testTime, ptr(domain.ConfirmHuman)
 		d.Delivery = &domain.Delivery{ArtifactSHA256: hash, IntentRev: 1, DeliveredAt: testTime}
@@ -90,6 +90,18 @@ func TestRecallSearchUsesIndex(t *testing.T) {
 					equal(t, len(changes), 1)
 					equal(t, changes[0].EventID, completed.EventID)
 					const limit = 12
+					corpus, counts, known, err := reader.RecallContext(ctx, []string{"shared", "pkg/sel", "absent"}, limit+1)
+					must(t, err)
+					equal(t, corpus, limit+1)
+					equal(t, counts["shared"], limit+1)
+					equal(t, counts["pkg/sel"], 1)
+					equal(t, counts["absent"], 0)
+					equal(t, known, "")
+					fullCorpus, fullCounts, _, err := reader.RecallContext(ctx, []string{"shared", "pkg/sel"}, 0)
+					must(t, err)
+					equal(t, fullCorpus, finished+1)
+					equal(t, fullCounts["shared"], finished+1)
+					equal(t, fullCounts["pkg/sel"], 1)
 					shared := recallArgs([]string{"shared"}, limit)
 					sharedFile := recallArgs([]string{"shared.go"}, limit)
 					bounded, err := reader.RecallDossiers(ctx, []string{"shared"}, limit)

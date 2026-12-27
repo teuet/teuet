@@ -3,8 +3,8 @@ package dispatch
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,6 +20,7 @@ const RecallCap = 2 << 10
 const (
 	recallTextCap          = 500
 	workerRecallCandidates = 12
+	recallFrequencyCap     = 128
 	recallHead             = "Related conclusions from other items. Where they differ from the code, the code decides. More: teuet recall <file|symbol|word>...\n"
 )
 
@@ -117,22 +118,23 @@ func names(token, word string) bool {
 		strings.Contains(token, ".") && strings.HasSuffix(word, "/"+token)
 }
 
-// relevance counts the words a text holds; a name counts more than a part of one.
-func relevance(tokens, words []string) (score int) {
+// relevance sums the inverse document frequencies of matching words.
+func relevance(tokens, words []string, weights map[string]float64) (score float64) {
 	for _, w := range words {
+		weight := weights[w]
 		if hexCode.MatchString(w) {
 			if slices.ContainsFunc(tokens, func(t string) bool {
 				return t == w || strings.HasPrefix(t, w+"/") || strings.HasPrefix(t, w+".")
 			}) {
-				score += 3
+				score += weight
 			}
 			continue
 		}
 		switch {
 		case slices.ContainsFunc(tokens, func(t string) bool { return names(t, w) }):
-			score += 3
+			score += weight
 		case len(w) >= 3 && slices.ContainsFunc(tokens, func(t string) bool { return strings.Contains(t, w) }):
-			score++
+			score += weight / 3
 		}
 	}
 	return score
@@ -142,7 +144,7 @@ type recalled struct {
 	kind, text, doubt string
 	item              domain.Dossier // empty for an entry of the page of what holds now
 	at                time.Time
-	score             int
+	score             float64
 }
 
 // Recall renders the decisions, risks and learned facts of the space that match the words, and
@@ -157,6 +159,46 @@ func recall(ctx context.Context, r store.Reader, words []string, limit, candidat
 	words = domain.RecallTokens(strings.Join(words, " "))
 	slices.Sort(words)
 	if words = slices.Compact(words); len(words) == 0 {
+		return "", nil
+	}
+	// A file can also be named by its basename. Use that broader frequency for
+	// the weight, so spelling out a path does not make a ubiquitous file rare.
+	frequencyTerm := func(word string) string {
+		if base := word[strings.LastIndexByte(word, '/')+1:]; strings.Contains(base, ".") {
+			return base
+		}
+		return word
+	}
+	frequencyTerms := make([]string, 0, len(words))
+	for _, word := range words {
+		frequencyTerms = append(frequencyTerms, frequencyTerm(word))
+	}
+	slices.Sort(frequencyTerms)
+	freqCap := 0
+	if candidates > 0 {
+		freqCap = recallFrequencyCap
+	}
+	total, counts, known, err := r.RecallContext(ctx, slices.Compact(frequencyTerms), freqCap)
+	if err != nil {
+		return "", err
+	}
+	corpus := max(1, total)
+	idf := func(count int) float64 {
+		return max(0, math.Log(float64(corpus+1)/float64(count+1)))
+	}
+	weights := make(map[string]float64, len(words))
+	words = slices.DeleteFunc(words, func(word string) bool {
+		weight := idf(counts[frequencyTerm(word)])
+		if weight == 0 {
+			if candidates > 0 {
+				return true
+			}
+			weight = 1e-9
+		}
+		weights[word] = weight
+		return false
+	})
+	if len(words) == 0 {
 		return "", nil
 	}
 	terms := slices.Clone(words)
@@ -177,7 +219,7 @@ func recall(ctx context.Context, r store.Reader, words []string, limit, candidat
 	seen := map[string]bool{}
 	add := func(id domain.ID, e recalled) {
 		tokens := domain.RecallTokens(e.text)
-		if e.score = relevance(tokens, words); e.score == 0 || !domain.Said(e.text) {
+		if e.score = relevance(tokens, words, weights); e.score == 0 || !domain.Said(e.text) {
 			return
 		}
 		if slices.Contains(skip, id) {
@@ -187,11 +229,7 @@ func recall(ctx context.Context, r store.Reader, words []string, limit, candidat
 		found = append(found, e)
 	}
 
-	j, err := r.LatestL3Journal(ctx, domain.KnownMemberID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return "", err
-	}
-	page, err := domain.KnownPageFromJournal(j)
+	page, err := domain.DecodeKnownSnapshot(known)
 	if err != nil {
 		return "", err
 	}
@@ -202,7 +240,7 @@ func recall(ctx context.Context, r store.Reader, words []string, limit, candidat
 
 	dossiers = slices.DeleteFunc(dossiers, func(d domain.Dossier) bool {
 		return !slices.ContainsFunc(d.Attempts, func(a domain.Attempt) bool {
-			return ownWords(a) && relevance(domain.RecallTokens(a.Approach), words) > 0
+			return ownWords(a) && relevance(domain.RecallTokens(a.Approach), words, weights) > 0
 		})
 	})
 	if len(dossiers) > 0 {
@@ -245,6 +283,14 @@ func recall(ctx context.Context, r store.Reader, words []string, limit, candidat
 		defer func() { seen[key] = true }()
 		return seen[key]
 	})
+	if len(found) > 0 {
+		minimum := found[0].score / 2
+		if candidates > 0 {
+			// In worker briefs, weak matches must also narrow the search on their own.
+			minimum = max(math.Log(4.0/3), minimum)
+		}
+		found = slices.DeleteFunc(found, func(e recalled) bool { return e.score < minimum })
+	}
 	const more = "%d more; name more words or raise --limit\n"
 	var b strings.Builder
 	for i, e := range found {

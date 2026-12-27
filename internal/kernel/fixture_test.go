@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -1276,6 +1277,22 @@ func (tx *testTx) SetRunLimit(ctx context.Context, scope domain.ID, limit *domai
 		put(&tx.limits, scope, *limit)
 	}
 	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) RecallContext(ctx context.Context, terms []string, cap int) (int, map[string]int, string, error) {
+	rows, err := tx.Dossiers(ctx)
+	if err != nil {
+		return 0, nil, "", err
+	}
+	known, err := tx.LatestL3Journal(ctx, domain.KnownMemberID)
+	if errors.Is(err, store.ErrNotFound) {
+		err = nil
+	}
+	total := len(rows)
+	if cap > 0 {
+		total = min(cap, total)
+	}
+	return total, reference.RecallFrequencies(rows, terms, cap), known.Content, err
 }
 
 func (tx *testTx) RecallDossiers(ctx context.Context, terms []string, limit int) ([]domain.Dossier, error) {
