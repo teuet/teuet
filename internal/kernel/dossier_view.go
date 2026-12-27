@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"slices"
 
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -77,14 +76,9 @@ func groupStageArtifacts(runs []domain.Run, links []domain.ArtifactLink, artifac
 }
 
 // currentProbes selects the latest receipt per check for the current delivery.
-// A historical post-merge receipt is shown if the delivery has no pre-merge receipt for that check.
 func currentProbes(ctx context.Context, r store.Reader, d domain.Dossier, probes []domain.ProbeResult, rows []domain.AuditRow) ([]domain.ProbeResult, error) {
 	if len(probes) == 0 || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
 		return nil, nil
-	}
-	published, err := dispatch.PublishedVerifierRuns(ctx, r, d)
-	if err != nil {
-		return nil, err
 	}
 	eligible := make(map[domain.ID]domain.ProbeResult)
 	for _, p := range probes {
@@ -96,6 +90,7 @@ func currentProbes(ctx context.Context, r store.Reader, d domain.Dossier, probes
 		return nil, nil
 	}
 	if rows == nil {
+		var err error
 		rows, err = r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeRecorded}})
 		if err != nil {
 			return nil, err
@@ -104,10 +99,7 @@ func currentProbes(ctx context.Context, r store.Reader, d domain.Dossier, probes
 	latest := map[domain.ID]domain.ProbeResult{}
 	for _, row := range rows {
 		if p, ok := eligible[row.EntityID]; row.Kind == domain.EventProbeRecorded && ok {
-			prior := latest[p.CheckID]
-			if prior.ID == "" || published[prior.RunID] || !published[p.RunID] {
-				latest[p.CheckID] = p
-			}
+			latest[p.CheckID] = p
 		}
 	}
 	out := make([]domain.ProbeResult, 0, len(latest))
@@ -130,24 +122,17 @@ func auditTestedCommit(row domain.AuditRow) string {
 }
 
 // probeCommits extracts the recorded checkout and merge evidence of each probe.
-func probeCommits(rows []domain.AuditRow) (map[domain.ID]string, map[domain.ID]domain.ProbeMerge) {
+func probeCommits(rows []domain.AuditRow) map[domain.ID]string {
 	commits := map[domain.ID]string{}
-	merges := map[domain.ID]domain.ProbeMerge{}
 	for _, row := range rows {
-		if row.Kind != domain.EventProbeRecorded {
+		if row.EntityKind != domain.EntityProbe {
 			continue
 		}
 		if oid := auditTestedCommit(row); oid != "" {
 			commits[row.EntityID] = oid
 		}
-		for _, change := range row.Detail.Changes {
-			var m domain.ProbeMerge
-			if change.Field == domain.ProbeMergeField && json.Unmarshal(change.After, &m) == nil {
-				merges[row.EntityID] = m
-			}
-		}
 	}
-	return commits, merges
+	return commits
 }
 
 func compareProbeRecency(a, b domain.ProbeResult) int {

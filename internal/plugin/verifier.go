@@ -737,15 +737,6 @@ func checkoutBase(ctx context.Context, req VerifyRequest) (string, func(), error
 // as "compile"; one that builds and fails an assertion classifies as "test_fail"; "no tests to
 // run" can still occur (the probe's own selector does not match even the overlaid test) and
 // remains inconclusive rather than a base failure.
-//
-// Post-merge runs carry a recorded base only when renderLeaseBrief found the merge's pre-publish
-// target tip (SPEC §4.1). When none was recorded, this is never a pre-merge call (pre-merge
-// always carries a base, falling back to the protected ref): the base leg already ran, on this
-// same artifact, before the merge that published it, and that result is recorded there (K7). So
-// post-merge runs only the delivery leg here and its result alone decides the check, rather than
-// guessing the delivery's first parent, which for a multi-commit delivery replayed onto the
-// target would still be one of the delivery's own commits and could make the probe falsely pass
-// "on base".
 func (v *commandVerifier) verifyFailOnBase(ctx context.Context, req VerifyRequest, env []string) (domain.VerificationResult, *failOnBaseEvidence) {
 	ctx, cancel := context.WithTimeout(ctx, failOnBaseTimeout)
 	defer cancel()
@@ -761,7 +752,7 @@ func (v *commandVerifier) verifyFailOnBase(ctx context.Context, req VerifyReques
 		return unavailable("fail_on_base check requires a Git checkout of the delivery")
 	}
 	if !domain.ValidOID(req.BaseOID) {
-		return v.verifyFailOnBaseDeliveryOnly(ctx, req, env, e)
+		return unavailable("fail_on_base check requires a base commit")
 	}
 	scratch, cleanup, err := checkoutBase(ctx, req)
 	if err != nil {
@@ -809,30 +800,10 @@ func (v *commandVerifier) verifyFailOnBase(ctx context.Context, req VerifyReques
 	return result, e
 }
 
-// verifyFailOnBaseDeliveryOnly decides a post-merge fail_on_base check from its delivery leg
-// alone, with no base leg at all: the base leg already ran before the merge that published this
-// exact artifact (verifyFailOnBase's doc comment), so there is nothing left to prove against it.
-func (v *commandVerifier) verifyFailOnBaseDeliveryOnly(ctx context.Context, req VerifyRequest, env []string, e *failOnBaseEvidence) (domain.VerificationResult, *failOnBaseEvidence) {
-	result, err := v.runFailOnBaseDeliveryLeg(ctx, req, env, e)
-	if err != nil {
-		e.Reason = err.Error()
-		if ctx.Err() != nil {
-			e.Reason = "fail_on_base check interrupted: " + ctx.Err().Error()
-		}
-		return domain.VerificationInconclusive, e
-	}
-	if result == domain.VerificationPass {
-		e.Reason = "post-merge: base already proven before merge on this artifact; delivery leg alone decides"
-	} else {
-		e.Reason = "probe fails on delivery"
-	}
-	return result, e
-}
-
 // runFailOnBaseDeliveryLeg runs the probe on the delivery worktree and reports the resulting
 // VerificationResult (never Inconclusive on a nil error): the caller fills in e.Reason. An error
 // return means the leg could not run or proved nothing (exec failure, or a "no tests to run"
-// selector), which both callers surface as Inconclusive.
+// selector), which the caller surfaces as Inconclusive.
 func (v *commandVerifier) runFailOnBaseDeliveryLeg(ctx context.Context, req VerifyRequest, env []string, e *failOnBaseEvidence) (domain.VerificationResult, error) {
 	deliveryRun, deliveryErr := req.runCommand(ctx, req.Worktree, env, req.Check.Spec)
 	if ctx.Err() != nil {

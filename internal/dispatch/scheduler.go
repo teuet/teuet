@@ -1385,13 +1385,6 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 				return PullResult{}, err
 			}
 		}
-		var failedTargetCommits map[domain.ID]string
-		if dossierPtr != nil {
-			failedTargetCommits, err = failedMergedTargets(ctx, tx, *dossierPtr, leased)
-			if err != nil {
-				return PullResult{}, err
-			}
-		}
 		var wallCap *time.Duration
 		if dossierPtr != nil {
 			wallCap = dossierPtr.Budget.WallCap
@@ -1424,7 +1417,6 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 			DesignReview:            isDesignReview,
 			DesignArtifact:          design.Artifact,
 			Transfer:                transfer,
-			FailedTargetCommits:     failedTargetCommits,
 		}, nil
 	}
 
@@ -1925,8 +1917,7 @@ func MergeRetryAt(ctx context.Context, tx store.Reader, d domain.Dossier, review
 		case domain.EventSideEffectFenceRejected:
 			if len(row.Detail.RelatedIDs) > 0 {
 				switch row.Detail.ReasonCode {
-				case domain.SideEffectAuthorizationRequired, merge.ReasonStaleBase, merge.ReasonTargetChanged,
-					merge.ReasonSpeculativeRejected, merge.ReasonRebaseConflict:
+				case domain.SideEffectAuthorizationRequired, merge.ReasonStaleBase, merge.ReasonTargetChanged, merge.ReasonRebaseConflict:
 					delete(failed, row.Detail.RelatedIDs[0])
 				}
 			}

@@ -586,10 +586,6 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 		if p.TestedCommit != "" && !domain.ValidOID(p.TestedCommit) {
 			return invalid("probe tested commit is not a commit ID")
 		}
-		if m := p.Merge; m != nil && (!domain.ValidOID(m.Commit) || !domain.ValidOID(m.BranchHead) ||
-			(p.TestedCommit != m.Commit && p.TestedCommit != m.BranchHead)) {
-			return invalid("probe merge or branch head does not match the tested commit")
-		}
 		if p.ScopedBase != "" && (p.CheckID != domain.ScopedCheckID || !domain.ValidOID(p.ScopedBase)) {
 			return invalid("probe scoped base is not valid for the check")
 		}
@@ -675,14 +671,10 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			// audit event instead (SPEC §4, requirement 2): the receipt still shows it.
 			ev.Detail.ReasonCode = "reused_from:" + string(input.ReusedFrom)
 		}
-		if input.TestedCommit != "" && (input.ReusedFrom == "" || input.Merge != nil) {
+		if input.TestedCommit != "" && input.ReusedFrom == "" {
 			// Like reused_from, the commit is a diagnostic of this result, kept on its audit event.
 			raw, _ := json.Marshal(input.TestedCommit)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TestedCommitField, After: raw})
-		}
-		if input.Merge != nil {
-			raw, _ := json.Marshal(input.Merge)
-			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ProbeMergeField, After: raw})
 		}
 		if input.ScopedBase != "" {
 			raw, _ := json.Marshal(input.ScopedBase)
@@ -714,6 +706,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if err := c.tx.InsertProbeResult(c.ctx, p, ev); err != nil {
 			return domain.Run{}, err
 		}
+
 		if p.Result == domain.VerificationPass {
 			// The check passes now, so no regression Ask for it is still a question (SPEC §4.5).
 			if err := c.noteCheckClosed(d, p, input.TestedCommit); err != nil {
@@ -1737,9 +1730,6 @@ func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclus
 		return c.at.Before(probe.at.Add(backoff)), &last.ID, nil
 	}
 	if n >= len(environmentRetryBackoff) {
-		if exempt, err := c.postMergeFailOnBase(d, last.ID); err != nil || exempt {
-			return false, nil, err
-		}
 		if d.WaitingOn != domain.WaitNode {
 			_, err = c.setWaiting(d, domain.WaitNode, "environment_probe_inconclusive")
 		}

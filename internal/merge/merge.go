@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -69,9 +68,6 @@ var (
 // boundary as a CheckSideEffectResult.Reason.
 const ReasonStaleBase = "stale_base"
 
-// ReasonSpeculativeRejected identifies an unconfirmed apply or verification rejection.
-const ReasonSpeculativeRejected = "speculative_merge_rejected"
-
 // ReasonRefTransactionRejected is the stable ledger reason for ErrRefTransactionRejected.
 const ReasonRefTransactionRejected = "ref_transaction_rejected"
 
@@ -97,30 +93,6 @@ type TextConflict struct{ Paths []string }
 
 func (e *TextConflict) Error() string { return ErrTextConflict.Error() }
 func (e *TextConflict) Unwrap() error { return ErrTextConflict }
-
-// ReasonCombinedFailure is the stable ledger reason of a candidate whose replayed tree fails
-// tests that pass on the candidate alone and on the protected tip (SPEC §4.9). The reason
-// continues with the tested tip and the failures, see CombinedFailure.Reason.
-const ReasonCombinedFailure = "combined_failure"
-
-// IsCombinedFailure identifies a historical combined-test rejection.
-func IsCombinedFailure(reason string) bool {
-	_, _, ok := ParseCombinedFailure(reason)
-	return ok
-}
-
-// ParseCombinedFailure splits a historical combined-test rejection.
-func ParseCombinedFailure(reason string) (tip, failures string, ok bool) {
-	rest, ok := strings.CutPrefix(reason, ReasonCombinedFailure)
-	if !ok {
-		return "", "", false
-	}
-	if rest != "" && rest[0] != ' ' {
-		return "", "", false
-	}
-	tip, failures, _ = strings.Cut(strings.TrimSpace(rest), " ")
-	return strings.TrimPrefix(tip, "tip="), failures, true
-}
 
 // IsFleetBranch reports whether ref is a worker-writable fleet/* branch rather than a target ref (SPEC §9.6).
 func IsFleetBranch(ref string) bool {

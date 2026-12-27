@@ -577,23 +577,8 @@ const MaxPackagesBrokenOnBase = 20
 // TestedCommitField names the audit change that records the commit a probe ran on.
 const TestedCommitField = "tested_commit"
 
-// ProbeMergeField records the branch and merge evidence of a repeated post-merge check.
-const ProbeMergeField = "probe_merge"
-
-// ProbeMerge names the merge and the branch head seen when its check was repeated.
-type ProbeMerge struct {
-	Commit     string `json:"commit"`
-	BranchHead string `json:"branch_head"`
-}
-
-// BatchPublishedCommitField names the landing in historical combined verification.
-const BatchPublishedCommitField = "batch_published_commit"
-
 // DefectMergeHold identifies a circuit-breaker hold in a recorded predicate.
 const DefectMergeHold = " had a defect found at "
-
-// TargetCommitField identifies the target of a historical replay check.
-const TargetCommitField = "target_commit"
 
 // ProbeFailureField names the audit change that records what failed in a failed check, from its
 // evidence. The briefs of whoever decides about the check carry it (SPEC §4.1, §4.2).

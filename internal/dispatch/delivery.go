@@ -241,9 +241,7 @@ func PublisherVerificationTargets(ctx context.Context, tx store.Reader, d domain
 	return nil, nil
 }
 
-// PublishedVerifierRuns identifies leases that checked the current protected
-// commit for a delivery that also ran checks on the worker commit.
-// A nil map means there is no separate published commit to verify yet.
+// PublishedVerifierRuns identifies leases that checked the current publisher result.
 func PublishedVerifierRuns(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.ID]bool, error) {
 	if !VerifierBeforeMerge(d) {
 		return nil, nil
@@ -252,7 +250,7 @@ func PublishedVerifierRuns(ctx context.Context, tx store.Reader, d domain.Dossie
 	if err != nil {
 		return nil, err
 	}
-	targets, err := PublishedTargets(ctx, tx, d, matches)
+	targets, err := PublisherVerificationTargets(ctx, tx, d, matches)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +258,7 @@ func PublishedVerifierRuns(ctx context.Context, tx store.Reader, d domain.Dossie
 	if oid == "" {
 		return nil, nil
 	}
-	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventRunLeased, domain.EventKind("merge.held_batch_checked")}})
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventRunLeased}})
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +269,7 @@ func PublishedVerifierRuns(ctx context.Context, tx store.Reader, d domain.Dossie
 		}
 		for _, change := range row.Detail.Changes {
 			var recorded string
-			if (change.Field == verifierPublishedOID || change.Field == domain.BatchPublishedCommitField) && json.Unmarshal(change.After, &recorded) == nil && recorded == oid {
+			if change.Field == verifierPublishedOID && json.Unmarshal(change.After, &recorded) == nil && recorded == oid {
 				runs[row.EntityID] = true
 			}
 		}

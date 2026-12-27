@@ -62,8 +62,7 @@ type receiptFingerprintProbe struct {
 	EvidenceSHA256 domain.Hash
 	Result         domain.VerificationResult
 	ReusedFrom     domain.Hash
-	TestedCommit   string             `json:",omitempty"`
-	Merge          *domain.ProbeMerge `json:",omitempty"`
+	TestedCommit   string `json:",omitempty"`
 
 	ScopedBase       string                `json:",omitempty"`
 	DurationMs       *int64                `json:"duration_ms,omitempty"`

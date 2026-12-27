@@ -622,7 +622,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		case domain.CheckReview:
 		case domain.CheckProbe, domain.CheckMutation:
 			p := probe[check.ID]
-			postMerge := check.Kind == domain.CheckProbe && (verifyPublished || p.ID == "" && publishedProbe[check.ID].ID != "")
+			postMerge := check.Kind == domain.CheckProbe && verifyPublished
 			if postMerge {
 				p = publishedProbe[check.ID]
 			} else if check.Kind == domain.CheckMutation && p.ID == "" && retainedProbe[check.ID].ID != "" &&

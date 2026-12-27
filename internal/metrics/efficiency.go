@@ -652,9 +652,7 @@ func actionCounts(actions []domain.AuditRow, asks []domain.Ask, window domain.Ti
 				add("replay", domain.Principal{Kind: domain.PrincipalKernel})
 			}
 		case domain.EventL2Decision:
-			if ev.Detail.ReasonCode == string(domain.CoordCloseCheck) {
-				add("replay", ev.Actor)
-			} else if (ev.Detail.ReasonCode == string(domain.CoordPatch) || ev.Detail.ReasonCode == string(domain.CoordRedesign)) &&
+			if (ev.Detail.ReasonCode == string(domain.CoordPatch) || ev.Detail.ReasonCode == string(domain.CoordRedesign)) &&
 				l2CauseContains(ev, string(domain.WakeMergeConflict)) {
 				add("replay", ev.Actor)
 			}

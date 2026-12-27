@@ -92,50 +92,6 @@ func TestFailOnBaseVerifier(t *testing.T) {
 		}
 	})
 
-	t.Run("base unavailable runs only the delivery leg", func(t *testing.T) {
-		// Post-merge, with no recorded base: the base leg already ran before the merge that
-		// published this artifact, so only the delivery leg runs here and its result alone
-		// decides the check (SPEC §3.4, K7).
-		repo, _, delivery := setupFailOnBaseRepo(t, false)
-		casRoot := t.TempDir()
-
-		result, err := NewCommandVerifier(casRoot).Verify(t.Context(), VerifyRequest{
-			Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: probe, FailOnBase: true},
-			Worktree: repo, // BaseOID intentionally empty: no recorded merge base
-		})
-		if err != nil || result.Result != domain.VerificationPass {
-			t.Fatalf("verify result %+v, error %v", result, err)
-		}
-		receipt := readFailOnBaseReceipt(t, casRoot, result.Evidence[0].SHA256)
-		if receipt.FailOnBase == nil || receipt.FailOnBase.Reason == "" ||
-			receipt.FailOnBase.Base != nil || receipt.FailOnBase.Delivery == nil || receipt.FailOnBase.Delivery.ExitCode != 0 {
-			t.Fatalf("unexpected receipt %+v", receipt)
-		}
-		if git := gitHelper(t, repo); git("rev-parse", "HEAD") != delivery {
-			t.Fatal("fail_on_base moved the source worktree")
-		}
-	})
-
-	t.Run("base unavailable and delivery fails is a plain fail", func(t *testing.T) {
-		repo, base, _ := setupFailOnBaseRepo(t, false)
-		casRoot := t.TempDir()
-		// Reset to the base commit: fixed.txt is absent, so the delivery leg itself fails.
-		gitHelper(t, repo)("reset", "--hard", base)
-
-		result, err := NewCommandVerifier(casRoot).Verify(t.Context(), VerifyRequest{
-			Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: probe, FailOnBase: true},
-			Worktree: repo, // BaseOID intentionally empty: no recorded merge base
-		})
-		if err != nil || result.Result != domain.VerificationFail {
-			t.Fatalf("verify result %+v, error %v", result, err)
-		}
-		receipt := readFailOnBaseReceipt(t, casRoot, result.Evidence[0].SHA256)
-		if receipt.FailOnBase == nil || receipt.FailOnBase.Reason == "" ||
-			receipt.FailOnBase.Base != nil || receipt.FailOnBase.Delivery == nil || receipt.FailOnBase.Delivery.ExitCode == 0 {
-			t.Fatalf("unexpected receipt %+v", receipt)
-		}
-	})
-
 	t.Run("field rejected on non-probe kind", func(t *testing.T) {
 		repo, base, _ := setupFailOnBaseRepo(t, false)
 		casRoot := t.TempDir()

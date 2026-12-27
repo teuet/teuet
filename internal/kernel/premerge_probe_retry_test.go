@@ -20,7 +20,7 @@ func countAuditRows(rows []domain.AuditRow, match func(domain.AuditRow) bool) in
 
 // preMergeFixture builds a dossier with one required probe check and optional repository targets, and
 // carries it through worker delivery. With no repository target, VerifierBeforeMerge is false
-// (SPEC §3.4), so there is no merge to gate and dispatch.PublishedVerifierRuns always reports
+// (SPEC §3.4), so there is no publisher result to gate and PublishedVerifierRuns always reports
 // nil: every probe result recorded from here on is judged on the pre-merge leg.
 func preMergeFixture(t *testing.T, targets ...domain.RepoTarget) (*fleetFixture, domain.Dossier, domain.Artifact) {
 	t.Helper()

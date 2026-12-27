@@ -16,7 +16,7 @@ const (
 	AboutPlatformRefusal  AskTopic = "platform_refused"
 	AboutUnknownModel     AskTopic = "unknown_model"
 	AboutL2Unavailable    AskTopic = "l2_unavailable"
-	AboutRegression       AskTopic = "post_merge_regression"     // a check that keeps failing after the merge
+	AboutRegression       AskTopic = "post_merge_regression"     // a check that keeps failing on a publisher result
 	AboutAuthorization    AskTopic = "side_effect_authorization" // whether a held effect may go on
 	AboutHumanContext     AskTopic = "human_context_escalation"  // what only a person knows about a held effect
 	AboutUnknownOutcome   AskTopic = "outcome_unknown"
@@ -25,6 +25,7 @@ const (
 	AboutWorkRequest      AskTopic = "work_request"         // SPEC §7.1
 	AboutWorkBack         AskTopic = "work_request_back"    // a landed item did not meet what was needed
 
+	// Merge-stop keys are reserved for L0 notices. A new goal ends an existing question.
 	AboutMergeScope   AskTopic = "merge_scope_rejected"
 	AboutMergeRefused AskTopic = "merge_remote_refused"
 )

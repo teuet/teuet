@@ -23,8 +23,6 @@ decision, brief (always: why you decide so), failure_class, hypothesis, evidence
 - route: move the item to another runtime (runtime or runtime/model) or tier it allows.
 - order: wait for the items in after, a list that replaces the present one; at_merge holds only the merge.
 - limit: cap the worker runs of the key result at limit.
-- close_check: a check (check_id) failed after the merge and commit, now on main, repairs it. L0 runs the check
-  again and closes the question only when it passes and the owner has granted acceptance.
 - no_action: clearly not affected by upstream_changed; recorded, nobody is woken.
 - close_as_right: only for a reopened item when evidence proves the prior result was already right.
 - findings: for a closed_findings wake, whose items are closed. Decide no_action and answer every finding in the

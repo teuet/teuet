@@ -189,9 +189,6 @@ type PullResult struct {
 	DesignArtifact domain.Hash
 	// Transfer carries predecessor metadata and worktree history for a reused worker directory (SPEC §8.7).
 	Transfer Transfer
-	// FailedTargetCommits maps each repository whose merged check failed to the target
-	// branch commit that check ran against (SPEC §8.7).
-	FailedTargetCommits map[domain.ID]string `json:",omitempty"`
 }
 
 // LeaseNonceHash is the stored fingerprint of the nonce sent in a lease grant.

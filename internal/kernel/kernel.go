@@ -91,8 +91,7 @@ type ProbeEvidence struct {
 	// requirement 2: verification that scales). Empty means the command ran.
 	ReusedFrom domain.Hash `json:",omitempty"`
 	// TestedCommit identifies the snapshot used for a repeated check.
-	TestedCommit string             `json:",omitempty"`
-	Merge        *domain.ProbeMerge `json:",omitempty"`
+	TestedCommit string `json:",omitempty"`
 
 	ScopedBase       string                `json:",omitempty"`
 	DurationMs       *int64                `json:"duration_ms,omitempty"`
@@ -388,9 +387,6 @@ type PullLeaseResult struct {
 	DesignReview bool `json:",omitempty"`
 	// Transfer carries predecessor metadata and worktree history for a reused worker directory.
 	Transfer dispatch.Transfer `json:",omitzero"`
-	// FailedTargetCommits maps each repository whose merged check failed to the target
-	// branch commit that check ran against (SPEC §8.7).
-	FailedTargetCommits map[domain.ID]string `json:",omitempty"`
 }
 
 // HostL3Request compares Epoch with the observed selection for an acquisition

@@ -529,7 +529,7 @@ func repositoryPublications(ctx context.Context, r store.Reader, d domain.Dossie
 			status.State, status.Ref = string(last.State), last.ResultRef
 		case merge.ExternalOpen(last):
 			status.State, status.Ref = string(domain.SideEffectSubmitted), last.ResultRef
-		case merge.ExternalClosed(last) || last.Reason == merge.ReasonRebaseConflict || merge.IsCombinedFailure(last.Reason):
+		case merge.ExternalClosed(last) || last.Reason == merge.ReasonRebaseConflict:
 			status.State, status.Ref, status.Reason = "closed", last.ResultRef, last.Reason
 		}
 		out = append(out, status)

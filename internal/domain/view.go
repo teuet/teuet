@@ -278,13 +278,12 @@ type DossierView struct {
 	CurrentProbes []ProbeResult  `json:"current_probes"`
 
 	// ProbeCommits names the commit a probe result ran on, when recorded.
-	ProbeCommits  map[ID]string     `json:"probe_commits,omitempty"`
-	ProbeMerges   map[ID]ProbeMerge `json:"probe_merges,omitempty"`
-	ProbeFailures map[ID]string     `json:"probe_failures,omitempty"`
-	Verdicts      []Verdict         `json:"verdicts"`
-	SideEffects   []SideEffect      `json:"side_effects"`
-	Decisions     []EffectDecision  `json:"decisions"`
-	Asks          []Ask             `json:"asks"`
+	ProbeCommits  map[ID]string    `json:"probe_commits,omitempty"`
+	ProbeFailures map[ID]string    `json:"probe_failures,omitempty"`
+	Verdicts      []Verdict        `json:"verdicts"`
+	SideEffects   []SideEffect     `json:"side_effects"`
+	Decisions     []EffectDecision `json:"decisions"`
+	Asks          []Ask            `json:"asks"`
 	// LiveMessages lists the dossier's `teuet say` notes (Steer.Live), newest last, each
 	// with any reply the running adapter gave it: the Detail pane shows the reply beside
 	// its message (SPEC §2.7).

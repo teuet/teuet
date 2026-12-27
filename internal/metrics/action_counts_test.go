@@ -36,9 +36,8 @@ func TestActionCountsByKindAndSource(t *testing.T) {
 		{At: base, Actor: l2, Kind: domain.EventRunRevoked, Detail: domain.EventDetail{ReasonCode: "coordinator_redesign"}},
 		{At: base, Actor: sys, Kind: domain.EventRuleApplied, Detail: domain.EventDetail{ReasonCode: "worker_stopped:resumed"}},
 		{At: base, Actor: sys, Kind: domain.EventRuleApplied, Detail: domain.EventDetail{ReasonCode: "run_silent:requeued"}},
-		// Replay: 1 supervisor (merge_remote_refused retry ask), 1 L2 (close_check), 1 rules (merge_conflict:replayed)
+		// Replay: 1 supervisor (merge_remote_refused retry ask), 1 rules (merge_conflict:replayed)
 		{At: base, Actor: l3, Kind: domain.EventAskAnswered, EntityID: "ask-replay"},
-		{At: base, Actor: l2, Kind: domain.EventL2Decision, Detail: domain.EventDetail{ReasonCode: string(domain.CoordCloseCheck)}},
 		{At: base, Actor: sys, Kind: domain.EventRuleApplied, Detail: domain.EventDetail{ReasonCode: "merge_conflict:replayed"}},
 		// Outside window: must not be counted
 		{At: base.Add(-2 * time.Hour), Actor: l3, Kind: domain.EventDependencyChanged},
@@ -49,7 +48,7 @@ func TestActionCountsByKindAndSource(t *testing.T) {
 		{Kind: "order", Supervisor: 2, L2: 1, Rules: 0},
 		{Kind: "runtime", Supervisor: 1, L2: 1, Rules: 1},
 		{Kind: "restart", Supervisor: 2, L2: 3, Rules: 2},
-		{Kind: "replay", Supervisor: 1, L2: 1, Rules: 1},
+		{Kind: "replay", Supervisor: 1, L2: 0, Rules: 1},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("len(actionCounts) = %d, want %d", len(got), len(want))

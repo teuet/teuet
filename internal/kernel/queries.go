@@ -435,7 +435,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			return domain.DossierView{}, err
 		}
 		seen := review.Seen != nil
-		commits, merges := probeCommits(rows)
+		commits := probeCommits(rows)
 
 		return domain.DossierView{
 			Comments:           comments,
@@ -465,7 +465,6 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			ProbeResults:       domain.NonNilSlice(probes),
 			CurrentProbes:      domain.NonNilSlice(current),
 			ProbeCommits:       commits,
-			ProbeMerges:        merges,
 			Verdicts:           domain.NonNilSlice(verdicts),
 			Risk:               domain.DeriveRisk(d, hasIrreversibleEffect(sideEffects)),
 			SideEffects:        domain.NonNilSlice(sideEffects),

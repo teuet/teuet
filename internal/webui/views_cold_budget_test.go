@@ -15,7 +15,6 @@ import (
 
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/cas"
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -237,11 +236,10 @@ func seedConfirmedFirstView(ctx context.Context, tx store.Tx, d domain.Dossier, 
 		return row
 	}
 	outcome := domain.RunSucceeded
-	recordRun := func(role domain.RunRole, changes ...domain.FieldChange) (domain.ID, error) {
+	recordRun := func(role domain.RunRole) (domain.ID, error) {
 		id := ids.NewID()
 		row := dossierEvent(domain.EventRunLeased, domain.EntityRun, id)
 		row.Detail.ArtifactHashes = []domain.Hash{artifact.SHA256}
-		row.Detail.Changes = changes
 		return id, tx.InsertRun(ctx, domain.Run{ID: id, DossierID: &d.ID, Role: role, Runtime: "fake", NodeID: "node",
 			IntentRev: d.Intent.Rev, LeaseEpoch: 1, QueuedAt: now, EndedAt: &now, Outcome: &outcome}, row)
 	}
@@ -283,7 +281,6 @@ func seedConfirmedFirstView(ctx context.Context, tx store.Tx, d domain.Dossier, 
 		return err
 	}
 	verifyRuns[d.ID] = pre
-	published := make(map[domain.ID]string)
 	for _, target := range d.RepoTargets {
 		run, err := recordRun(domain.RunMerge)
 		if err != nil {
@@ -299,20 +296,6 @@ func seedConfirmedFirstView(ctx context.Context, tx store.Tx, d domain.Dossier, 
 		if err := tx.InsertSideEffect(ctx, domain.SideEffect{OpID: op, DossierID: d.ID, RunID: run, LeaseEpoch: 1,
 			IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: ref, State: domain.SideEffectCommitted,
 			ResultRef: oid, RequestedAt: now, UpdatedAt: now}, dossierEvent(domain.EventSideEffectCommitted, domain.EntitySideEffect, domain.ID(op))); err != nil {
-			return err
-		}
-		published[target.RepoID] = oid
-	}
-	if len(published) > 0 && !fastForward {
-		marker, err := json.Marshal(dispatch.PublishedMarker(d, published))
-		if err != nil {
-			return err
-		}
-		post, err := recordRun(domain.RunVerifier, domain.FieldChange{Field: "verifier_published_oid", After: marker})
-		if err != nil {
-			return err
-		}
-		if err := recordProbe(post, domain.VerificationPass); err != nil {
 			return err
 		}
 	}

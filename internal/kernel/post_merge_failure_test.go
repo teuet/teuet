@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -92,4 +93,44 @@ func publishedProbeReceipt(lease PullLeaseResult, commit, evidence domain.Artifa
 			DeliverySHA256: commit.SHA256, CheckID: "probe-1", EvidenceSHA256: evidence.SHA256, Result: result,
 		}},
 	}
+}
+
+// A publisher still verifies the landed result and lets the owner dispose of a failed check.
+func TestPublisherRegressionNoActionConfirms(t *testing.T) {
+	ff, d, commit := postMergeFixture(t)
+	ctx := t.Context()
+	const target = "example.invalid/alice/project:main"
+	ff.db.tx.repositories[0].Targets = []domain.PublicationTarget{{
+		Branch: "refs/heads/main", PublishTo: "fake=" + target,
+	}}
+	local := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
+	effect := ff.db.tx.sideEffects[local]
+	delete(ff.db.tx.sideEffects, local)
+	effect.Target = target
+	effect.OpID = domain.SideEffectOpID(d.ID, d.Intent.Rev, effect.Action, target)
+	put(&ff.db.tx.sideEffects, effect.OpID, effect)
+	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
+
+	check(t, ff.svc.Sweep(ctx))
+	lease := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+	log := artifact(domain.ArtifactLog, "publisher result failed the required check")
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(lease, commit, log, domain.VerificationFail)))(t)
+	runCmd(t, ff, func(c command) error {
+		_, _, err := c.askRegressions(ff.dossier(d.ID))
+		return err
+	})
+
+	for _, ask := range unwrap(ff.db.tx.Asks(ctx, &d.ID))(t) {
+		if ask.State != domain.AskOpen || !ask.Is(domain.AboutRegression) {
+			continue
+		}
+		unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "no_action"}))(t)
+		confirmed := ff.dossier(d.ID)
+		equal(t, "publisher delivery confirmed", confirmed.State, domain.DossierConfirmed)
+		if confirmed.ConfirmBasis == nil || *confirmed.ConfirmBasis != domain.ConfirmProbe {
+			t.Fatalf("publisher confirmation basis = %v, want probe", confirmed.ConfirmBasis)
+		}
+		return
+	}
+	t.Fatal("publisher regression did not open a question")
 }

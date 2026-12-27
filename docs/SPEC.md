@@ -332,7 +332,7 @@ Dispatch MUST NOT require L2: L0 renders the brief from the `policy_pack` templa
 | Part of the brief | For | Content and limit |
 |---|---|---|
 | Earlier rounds | Worker | 2 KiB, oldest cut first, never the last rejection or answer: the latest two rounds (runtime and model, rejection reasons, failed checks, closing lines, a failing actor's lesson as a hypothesis), older ones in one line, the item's questions |
-| Failed checks | Worker, coordinator | Checks whose last result on this delivery is a failure, or whose receipt opened the post-merge round: commit and failed tests with messages, else the end of the output. About 2 KiB each, recorded with the receipt; never output of passed tests |
+| Failed checks | Worker, coordinator | Checks whose last result on this delivery is a failure: commit and failed tests with messages, else the end of the output. About 2 KiB each, recorded with the receipt; never output of passed tests |
 | Current check results | Delivery reviewer | One line per required check with its latest result, or its pending or running state. The node copies available receipt output into the run directory and the brief names those files as the only place to read it. |
 | Learned rules, claims, §1.4 entries; path hints | Worker | 1 KiB each; 0.25 KiB. A cut names the command that shows the rest |
 | Reference | Worker, reviewer, coordinator | Direct upstream items and the valid decisions of the item, its upstream and its KR, with title, owner, state, goal, delivery and conclusion. At most 16 KiB (worker 3.5, one item 4) |
@@ -349,7 +349,7 @@ A mechanical rebase gets no earlier rounds, failed checks or reference. Earlier 
 | `worker_stopped` | Checks the commit left behind, or resumes once (§4.5) | **L2** on the second stop or a gone node |
 | `run_silent` | Ends and requeues a run whose process the node reports gone (§8.4) | **L2** if the process lives |
 | `merge_conflict` | Back to its worker with the conflicting files, twice | **L3** (`rework_cap`) |
-| `post_merge_failure` | Reads a historical post-merge check failure | **L2**, before the owner is asked (§4.5) |
+| `post_merge_failure` | Reads a failed check on a publisher result | **L2**, before the owner is asked (§4.5) |
 | `upstream_changed` | Records `new_goal`, `new_date`, `held`, `cancelled`, `rework`, `delivery_replaced`, `post_merge_failure` or `reopened` on unfinished direct dependents, `reopened` on confirmed ones too | **L2** for each unfinished direct dependent, except when the upstream item was sent back (`rework`), delivered again (`delivery_replaced`), or failed a post-merge check (`post_merge_failure`) while the dependent has no commit of it in its base and was given no brief after that delivery (those stay in the dependent's activity only, without a wake or owner alert). Several qualifying changes of one upstream item between two wakes make one trigger. Without L2 or its budget, one alert per upstream item to the **owner** for qualifying changes (and for confirmed dependents on `reopened`), not for a change by their own L3. Closed dependents drop from the alert, which resolves when none remain (except `reopened`, which resolves when the reopened item closes again). Work goes on |
 | `closed_findings` | Collects them by KR | **L2** once per batch (§5.3) |
 | `check_failed` before the merge, `review_unfinished` | Repeats it once | As the next row. A second failed design review in the goal revision holds on **L3** with an **owner** Ask |
@@ -376,7 +376,6 @@ Each run or delivery counts once per cause as `rule.applied`. An end that a pers
 | `route` | Another `runtime` or `tier` | When a person set the route, against an entry or exclusion others set, below their tier |
 | `order` | Replaces what the item waits for (`after`, `at_merge`) | Outside the KR, or when the order came with the item |
 | `limit` | Caps the worker runs of the KR, never of a runtime | Without a number |
-| `close_check` | Historical decision for a post-merge check; no new verifier is scheduled | Without an active acceptance grant of the owner (§2.4) |
 | `escalate_intent` | Leaves the item to L3 with the analysis | — |
 
 L0 also refuses what §7.3 keeps from L2, and any point on which a person, or an L3 after a decision of L2, had the last word in this goal revision. A refused decision changes nothing and becomes `escalate_intent` with both reasons. L2 cannot change a goal or its acceptance, nor create an item. Each decision is an `l2.decision` with cause and reason.
@@ -471,7 +470,8 @@ At delivery, L0 compares the sum of median durations of the required command che
 | Ask | Answer | Needs |
 |---|---|---|
 | Any that offers it | `rerun_check` | — |
-| Post-merge regression | `no_action` | An `acceptance` grant that would confirm the item |
+| Post-merge regression | `close_check` | Recheck a publisher result after a repair on the target | Without an active acceptance grant of the owner (§2.4) |
+| `no_action` | An `acceptance` grant that would confirm the item |
 | `rework_cap:`, `platform_refused:` | `retry` | The same grant |
 | `escalate_intent:`, `l2_wake_budget_exhausted:` | `retry` | — |
 | Comments of a publication (§12.4), but the owner's | Any but `park` | — |
@@ -498,14 +498,12 @@ An answer under a grant needs `--reason`, is audited with the grant and stands i
 | running | any approval now; a worker run is active | refuse with a conflict, record nothing |
 | running | any approval now; waiting on L2 or L3; the review round ended without a conclusion and without a rejection; no worker leased since the delivery; no failed check before the merge | return to `delivered`, queue one fresh review (`review_reopened`) |
 | running | merged; review cleared; human or relayed approval now | end its runs and confirm (`merged_rework_accepted`): the human waives the checks still open |
-| running | merged; review cleared; a historical post-merge check had a final failure; no full approval now | nothing: L2 sent it to rework |
 | running | merged; review cleared; no rejection and no failed check before the merge; delegated full approval now, or the merge run has reported and no Ask blocks | end its runs, return to `delivered`, continue (`merged_rework_accepted` or `post_merge_invariant_repair`) |
 | running | otherwise | nothing: the rework goes on |
 | delivered | waiting on L3; full approval now, or an audit finding of the item dismissed now | release the hold, continue (`l3_accepted`) |
 | delivered | the commit of a stopped worker failed a check, not a repeated one | the worker goes on (§8.7) |
 | delivered | rejected, review blocked, a check had a final failure before the merge, or a scoped regression (§4.11) | rework, waking L2 or at the rework limit escalating to L3 |
 | delivered | a check failed once | queue one more verifier, continue |
-| delivered | a historical post-merge check had a final failure, no disposition | wake L2 once per delivery; when it left the failure open, open the regression Ask, stay |
 | delivered | a review, check or human decision is owed, the delivery is not published, a dependency is open, or the KR is paused | stay |
 | delivered | nothing owed | confirm |
 

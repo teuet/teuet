@@ -2,7 +2,6 @@ package merge
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -56,7 +55,7 @@ func (g *localGit) ApplyCandidate(ctx context.Context, repoRoot, tempRef string,
 		if pickErr != nil {
 			_, _ = gitOut(context.Background(), wt, "cherry-pick", "--abort")
 			if strings.Contains(out, "CONFLICT") {
-				return "", ErrApplyFailed
+				return "", &TextConflict{}
 			}
 			return "", pickErr
 		}
@@ -186,7 +185,7 @@ func TestLocalGitFastForwardAndFence(t *testing.T) {
 			t.Fatalf("first result %+v err %v", res, err)
 		}
 		second, err := runner.Execute(ctx, root, "merge-run", 4, "repo-1", fleetCand("d2", 1, bOID))
-		if !errors.Is(err, ErrApplyFailed) || second.State == domain.SideEffectCommitted {
+		if err != nil || second.State != domain.SideEffectFenceRejected {
 			t.Fatalf("second result %+v err %v", second, err)
 		}
 		if got := rev(t, root, "refs/heads/main"); got != aOID || res.PublishedOID != aOID {

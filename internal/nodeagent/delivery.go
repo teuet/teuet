@@ -68,12 +68,6 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		scopeNote := "\n\nFor this run, implement only the changes for repository " + string(claim.RepoID) + "."
 		one := pull
 		one.ReviewArtifact = earlier
-		for id, oid := range pull.FailedTargetCommits {
-			if id != claim.RepoID {
-				one.Brief = omitCombinedFailure(one.Brief, oid)
-				partRun.ResumeBriefDelta = omitCombinedFailure(partRun.ResumeBriefDelta, oid)
-			}
-		}
 		one.Brief += scopeNote
 		if partRun.ResumeBriefDelta != "" {
 			partRun.ResumeBriefDelta += scopeNote
@@ -205,14 +199,6 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	return receipt
 }
 
-func omitCombinedFailure(brief, oid string) string {
-	instruction := "Rebase onto " + oid + " first, then repair."
-	lines := slices.DeleteFunc(strings.Split(brief, "\n"), func(line string) bool {
-		return strings.Contains(line, instruction)
-	})
-	return strings.Join(lines, "\n")
-}
-
 // commitPatchIdentity computes the patch identity of a single-parent kept or landed commit.
 func (a *agent) commitPatchIdentity(ctx context.Context, root string, artifact domain.Hash) domain.Hash {
 	if root == "" || artifact == "" || a.cfg.CASRoot == "" {
@@ -248,7 +234,7 @@ func hasDesignArtifact(arts []domain.Artifact) bool {
 
 // finishWorkerDelivery classifies the checkout once and records a delivery or stopped work.
 func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult, wt Worktree,
-	bundled bool, repoRoot, outputDir, output, base, preHEAD, target, prior, replayed, priorDraft string, receipt *kernel.RunReceipt) {
+	bundled bool, repoRoot, outputDir, output, base, preHEAD, prior, replayed, priorDraft string, receipt *kernel.RunReceipt) {
 	succeeded := receipt.Outcome == domain.RunSucceeded
 	canRecord := a.cfg.CASRoot != "" || a.cfg.CASPresigner != nil
 	designText, design := designRequest(output)
@@ -275,12 +261,6 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 
 	tip, err := merge.RunGit(ctx, wt.Path, "rev-parse", "--verify", "HEAD^{commit}")
 	tip = strings.TrimSpace(tip)
-	if target != "" && err == nil {
-		// A rebased worker's change starts at the tested target.
-		if _, ancestryErr := merge.RunGit(ctx, wt.Path, "merge-base", "--is-ancestor", target, tip); ancestryErr == nil {
-			base = target
-		}
-	}
 	newCommit := err == nil && tip != cmp.Or(base, preHEAD) && tip != prior && tip != replayed
 	designOnly := pull.DesignRun || (design && err == nil && !newCommit)
 	manager, realWorktree := a.worktrees.(*gitWorktreeManager)
