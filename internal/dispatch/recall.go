@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -19,10 +20,12 @@ const RecallCap = 2 << 10
 const (
 	recallTextCap          = 500
 	workerRecallCandidates = 12
-	recallHead             = "Sample of conclusions from other items about these files. Where they differ from the code, the code decides. More: teuet recall <file|symbol|word>...\n"
+	recallHead             = "Related conclusions from other items. Where they differ from the code, the code decides. More: teuet recall <file|symbol|word>...\n"
 )
 
 var conclusionKinds = []domain.EventKind{domain.EventRunQueued, domain.EventRunFailover, domain.EventRunCompleted}
+
+var hexCode = regexp.MustCompile(`^0x[[:xdigit:]]+$`)
 
 // ownWords reports whether an attempt carries the worker's own closing text: one with a failure
 // class carries a coordinator's.
@@ -117,6 +120,14 @@ func names(token, word string) bool {
 // relevance counts the words a text holds; a name counts more than a part of one.
 func relevance(tokens, words []string) (score int) {
 	for _, w := range words {
+		if hexCode.MatchString(w) {
+			if slices.ContainsFunc(tokens, func(t string) bool {
+				return t == w || strings.HasPrefix(t, w+"/") || strings.HasPrefix(t, w+".")
+			}) {
+				score += 3
+			}
+			continue
+		}
 		switch {
 		case slices.ContainsFunc(tokens, func(t string) bool { return names(t, w) }):
 			score += 3
@@ -218,7 +229,16 @@ func recall(ctx context.Context, r store.Reader, words []string, limit, candidat
 	}
 
 	slices.SortStableFunc(found, func(a, b recalled) int {
-		return cmp.Or(cmp.Compare(min(1, len(a.doubt)), min(1, len(b.doubt))), cmp.Compare(b.score, a.score), b.at.Compare(a.at))
+		if rank := cmp.Or(cmp.Compare(min(1, len(a.doubt)), min(1, len(b.doubt))), cmp.Compare(b.score, a.score)); rank != 0 {
+			return rank
+		}
+		if (a.kind == "Risk") != (b.kind == "Risk") {
+			if a.kind == "Risk" {
+				return 1
+			}
+			return -1
+		}
+		return b.at.Compare(a.at)
 	})
 	found = slices.DeleteFunc(found, func(e recalled) bool {
 		key := strings.Join(domain.RecallTokens(e.text), " ")
@@ -323,22 +343,34 @@ func (e recalled) laterChanges(ctx context.Context, r store.Reader, candidates i
 	return len(rows), err
 }
 
-// recallForItem renders what other items concluded about the files of an item, for its worker.
+// Plain names must be quoted as code. A preceding noun cannot distinguish them from prose.
+var briefRecallNames = regexp.MustCompile("`([\\pL\\pN_./-]+)`|" +
+	`[\pL_][\pL\pN_]*\(|[\pL\pN_./-]*[\pL\pN][._/][\pL\pN][\pL\pN_./-]*|` +
+	`\b0[xX][[:xdigit:]]+\b|[\pL\pN_./-]*[a-z][A-Z][\pL\pN_./-]*`)
+
+// recallForItem renders conclusions related to the item for its worker.
 // Its own rounds, its upstream and the page of what holds now stand elsewhere in the brief.
-func recallForItem(ctx context.Context, tx store.Reader, d domain.Dossier) (string, error) {
-	files, err := DeliveredPaths(ctx, tx, d)
-	if err != nil {
-		return "", err
-	}
+func recallForItem(ctx context.Context, tx store.Reader, d domain.Dossier, brief string) (string, error) {
+	var words []string
 	for _, t := range d.RepoTargets {
-		files = append(files, normalizePaths(t.PathsHint)...)
-	}
-	for i, f := range files {
-		if files[i] = strings.TrimRight(f, "/*"); !strings.ContainsAny(files[i], "./") {
-			files[i] += "/" // a directory at the root, not every use of its word
+		for _, path := range normalizePaths(t.PathsHint) {
+			prefix, _, _ := strings.Cut(path, "*")
+			path = strings.TrimRight(prefix, "/")
+			if strings.Contains(path, "/") || strings.IndexByte(path, '.') > 0 {
+				words = append(words, path)
+			}
 		}
 	}
-	text, err := recall(ctx, tx, files, workerRecallCap-len(recallHead), workerRecallCandidates, append(slices.Clone(d.DependsOn), d.ID, domain.KnownMemberID)...)
+	for _, source := range []string{d.Intent.Title, d.Intent.Goal, ExtractLaterWords(brief)} {
+		for _, match := range briefRecallNames.FindAllStringSubmatch(source, -1) {
+			name := cmp.Or(match[1], match[0])
+			// A short hexadecimal selector by itself is shared across many codes.
+			if len(name) > 4 || !hexCode.MatchString(strings.ToLower(name)) {
+				words = append(words, name)
+			}
+		}
+	}
+	text, err := recall(ctx, tx, words, workerRecallCap-len(recallHead), workerRecallCandidates, append(slices.Clone(d.DependsOn), d.ID, domain.KnownMemberID)...)
 	if text == "" || err != nil {
 		return "", err
 	}
