@@ -21,153 +21,130 @@ import (
 // runaway redirect never silently reads an unbounded stream.
 const maxJournalBytes = 256 * 1024
 
-func parseTeamOperator(name string, p *options, args []string, input io.Reader) (parsedOp, error) {
-	switch name {
-	case "team":
-		all := p.Bool("all", false, "include retired nodes")
-		member := optional(p, "member", "filter by member ID", nonempty[domain.ID])
-		dossier := optional(p, "dossier", "filter by dossier ID", nonempty[domain.ID])
-		validate, window := windowFlags(p)
-		return p.build(args, validate, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			m, err := resolveOptID(ctx, s, domain.EntityMember, *member)
-			if err != nil {
-				return opResult{}, err
-			}
-			d, err := resolveOptID(ctx, s, domain.EntityDossier, *dossier)
-			if err != nil {
-				return opResult{}, err
-			}
-			view, err := s.l0.TeamView(ctx, kernel.TeamFilter{MemberID: m, DossierID: d, Window: *window, All: *all})
-			if err != nil {
-				return opResult{}, err
-			}
-			return opResult{data: view, text: formatTeam(view)}, nil
-		})
-	case "token list":
-		member := optional(p, "member", "filter by token owner", nonempty[domain.ID])
-		return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			owner, err := resolveOptID(ctx, s, domain.EntityMember, *member)
-			if err != nil {
-				return opResult{}, err
-			}
-			rows, err := s.l0.Tokens(ctx, owner)
-			return opResult{data: domain.NonNilSlice(rows), text: formatRows("tokens", rows, func(t domain.PrincipalToken) string {
-				status := "active"
-				switch {
-				case t.RevokedAt != nil:
-					status = "revoked"
-				case t.ExpiresAt != nil && !s.now().Before(*t.ExpiresAt):
-					status = "expired"
-				case t.Scope.InviteOnly:
-					status = "invite"
-				}
-				return fmt.Sprintf("%s %s %s (owner %s, %s) %s", shortID(t.ID), t.Principal.Kind, t.Principal.ID, t.Owner, status, t.Label)
-			})}, err
-		})
-	case "token revoke":
-		return revokeOperation(p, args, "token", domain.EntityToken, operatorLedger.RevokeToken)
-	case "member list":
-		return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			rows, err := s.l0.Members(ctx)
-			return opResult{data: domain.NonNilSlice(rows), text: formatRows("members", rows, formatMember)}, err
-		})
-	case "member set":
-		return memberSetOperation(p, args)
-	case "grant add":
-		return grantAddOperation(p, args)
-	case "grant revoke":
-		return revokeOperation(p, args, "grant", domain.EntityGrant, operatorLedger.RevokeGrant)
-	case "verdict deny":
-		idFlag := p.idArg("verdict", "verdict")
-		reason := p.String("reason", "", "reason for denying the relayed or delegated verdict")
-		var id domain.ID
-		return p.build(args, func() (err error) {
-			id, err = resolveIDArg("verdict", "verdict", *idFlag, p.positionals)
-			return err
-		}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			resolved, err := resolveID(ctx, s, domain.EntityVerdict, id)
-			if err != nil {
-				return opResult{}, err
-			}
-			v, err := s.l0.DenyVerdict(ctx, s.actor, kernel.DenyVerdictRequest{VerdictID: resolved, Reason: *reason})
-			return summary(v, "verdict %s denied", shortID(v.ID)), err
-		})
-	case "l3 brief":
-		owner := p.String("owner", "", "member ID (defaults to the authenticated human owner)")
-		return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			id, err := resolveID(ctx, s, domain.EntityMember, domain.ID(strings.TrimSpace(*owner)))
-			if err != nil {
-				return opResult{}, err
-			}
-			brief, err := s.l0.L3Brief(ctx, s.actor, id)
-			return opResult{data: brief, text: formatBrief(brief)}, err
-		})
-	case "l3 journal set":
-		owner := p.String("owner", "", "member ID (defaults to the authenticated human owner)")
-		ready := p.Bool("ready", false, "mark this journal ready to rotate onto")
-		expected := optional(p, "expected-version", "required journal version from brief or show (0 for the first write)", strconv.Atoi)
-		var content []byte
-		parsed, err := p.build(args, func() error {
-			if *expected == nil {
-				return errors.New("--expected-version is required")
-			}
-			if **expected < 0 {
-				return errors.New("--expected-version must be non-negative")
-			}
-			data, err := io.ReadAll(io.LimitReader(input, maxJournalBytes+1))
-			if err != nil {
-				return fmt.Errorf("l3 journal set: read content from stdin: %w", err)
-			}
-			if len(data) > maxJournalBytes {
-				return fmt.Errorf("l3 journal set: content exceeds %d bytes", maxJournalBytes)
-			}
-			content = data
-			return nil
-		}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			id, err := resolveID(ctx, s, domain.EntityMember, domain.ID(strings.TrimSpace(*owner)))
-			if err != nil {
-				return opResult{}, err
-			}
-			h, err := s.l0.L3JournalSet(ctx, s.actor, kernel.L3JournalRequest{
-				Owner: id, Content: string(content), Ready: *ready, ExpectedVersion: *expected,
-			})
-			return summary(h, "l3 journal v%d set for %s (ready=%v)", h.Version, h.MemberID, h.Ready), err
-		})
-		parsed.journalContent = content
-		return parsed, err
-	case "l3 journal show":
-		owner := p.String("owner", "", "member ID (defaults to the authenticated human owner)")
-		return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			id, err := resolveID(ctx, s, domain.EntityMember, domain.ID(strings.TrimSpace(*owner)))
-			if err != nil {
-				return opResult{}, err
-			}
-			h, err := s.l0.L3JournalShow(ctx, s.actor, id)
-			return opResult{data: h, text: formatL3Journal(h)}, err
-		})
-	default:
-		return parsedOp{}, errors.New("unknown operator command; see teuet --help")
-	}
-}
-
-func revokeOperation(p *options, args []string, label string, kind domain.EntityKind,
-	revoke func(operatorLedger, context.Context, domain.Principal, domain.ID) error,
-) (parsedOp, error) {
-	idFlag := p.idArg(label, label)
-	var id domain.ID
-	return p.build(args, func() (err error) {
-		id, err = resolveIDArg(label, label, *idFlag, p.positionals)
-		return err
-	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-		resolved, err := resolveID(ctx, s, kind, id)
+func teamOperation(p *options, args []string) (parsedOp, error) {
+	all := p.Bool("all", false, "include retired nodes")
+	member := optional(p, "member", "filter by member ID", nonempty[domain.ID])
+	dossier := optional(p, "dossier", "filter by dossier ID", nonempty[domain.ID])
+	validate, window := windowFlags(p)
+	return p.build(args, validate, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		m, err := resolveOptID(ctx, s, domain.EntityMember, *member)
 		if err != nil {
 			return opResult{}, err
 		}
-		if err := revoke(s.l0, ctx, s.actor, resolved); err != nil {
+		d, err := resolveOptID(ctx, s, domain.EntityDossier, *dossier)
+		if err != nil {
 			return opResult{}, err
 		}
-		return summary(success{true}, "%s %s revoked", label, shortID(resolved)), nil
+		view, err := s.l0.TeamView(ctx, kernel.TeamFilter{MemberID: m, DossierID: d, Window: *window, All: *all})
+		if err != nil {
+			return opResult{}, err
+		}
+		return opResult{data: view, text: formatTeam(view)}, nil
 	})
+}
+
+func tokenListOperation(p *options, args []string) (parsedOp, error) {
+	member := optional(p, "member", "filter by token owner", nonempty[domain.ID])
+	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		owner, err := resolveOptID(ctx, s, domain.EntityMember, *member)
+		if err != nil {
+			return opResult{}, err
+		}
+		rows, err := s.l0.Tokens(ctx, owner)
+		return opResult{data: domain.NonNilSlice(rows), text: formatRows("tokens", rows, func(t domain.PrincipalToken) string {
+			status := "active"
+			switch {
+			case t.RevokedAt != nil:
+				status = "revoked"
+			case t.ExpiresAt != nil && !s.now().Before(*t.ExpiresAt):
+				status = "expired"
+			case t.Scope.InviteOnly:
+				status = "invite"
+			}
+			return fmt.Sprintf("%s %s %s (owner %s, %s) %s", shortID(t.ID), t.Principal.Kind, t.Principal.ID, t.Owner, status, t.Label)
+		})}, err
+	})
+}
+
+func memberListOperation(p *options, args []string) (parsedOp, error) {
+	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		rows, err := s.l0.Members(ctx)
+		return opResult{data: domain.NonNilSlice(rows), text: formatRows("members", rows, formatMember)}, err
+	})
+}
+
+func verdictDenyOperation(p *options, args []string) (parsedOp, error) {
+	reason := p.String("reason", "", "reason for denying the relayed or delegated verdict")
+	return p.buildID(args, "verdict", "verdict", domain.EntityVerdict, nil, func(ctx context.Context, s *operator, resolved domain.ID) (opResult, error) {
+		v, err := s.l0.DenyVerdict(ctx, s.actor, kernel.DenyVerdictRequest{VerdictID: resolved, Reason: *reason})
+		return summary(v, "verdict %s denied", shortID(v.ID)), err
+	})
+}
+
+func l3Read[T any](read func(operatorLedger, context.Context, domain.Principal, domain.ID) (T, error), format func(T) string) operatorBuilder {
+	return func(p *options, args []string) (parsedOp, error) {
+		owner := l3OwnerFlag(p)
+		return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+			id, err := resolveID(ctx, s, domain.EntityMember, domain.ID(strings.TrimSpace(*owner)))
+			if err != nil {
+				return opResult{}, err
+			}
+			view, err := read(s.l0, ctx, s.actor, id)
+			return opResult{data: view, text: format(view)}, err
+		})
+	}
+}
+
+func l3OwnerFlag(p *options) *string {
+	return p.String("owner", "", "member ID (defaults to the authenticated human owner)")
+}
+
+func l3JournalSetOperation(p *options, args []string) (parsedOp, error) {
+	owner := l3OwnerFlag(p)
+	ready := p.Bool("ready", false, "mark this journal ready to rotate onto")
+	expected := optional(p, "expected-version", "required journal version from brief or show (0 for the first write)", strconv.Atoi)
+	var content []byte
+	parsed, err := p.build(args, func() error {
+		if *expected == nil {
+			return errors.New("--expected-version is required")
+		}
+		if **expected < 0 {
+			return errors.New("--expected-version must be non-negative")
+		}
+		data, err := io.ReadAll(io.LimitReader(p.input, maxJournalBytes+1))
+		if err != nil {
+			return fmt.Errorf("l3 journal set: read content from stdin: %w", err)
+		}
+		if len(data) > maxJournalBytes {
+			return fmt.Errorf("l3 journal set: content exceeds %d bytes", maxJournalBytes)
+		}
+		content = data
+		return nil
+	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		id, err := resolveID(ctx, s, domain.EntityMember, domain.ID(strings.TrimSpace(*owner)))
+		if err != nil {
+			return opResult{}, err
+		}
+		h, err := s.l0.L3JournalSet(ctx, s.actor, kernel.L3JournalRequest{
+			Owner: id, Content: string(content), Ready: *ready, ExpectedVersion: *expected,
+		})
+		return summary(h, "l3 journal v%d set for %s (ready=%v)", h.Version, h.MemberID, h.Ready), err
+	})
+	parsed.journalContent = content
+	return parsed, err
+}
+
+func revokeOperation(label string, kind domain.EntityKind,
+	revoke func(operatorLedger, context.Context, domain.Principal, domain.ID) error,
+) operatorBuilder {
+	return func(p *options, args []string) (parsedOp, error) {
+		return p.buildID(args, label, label, kind, nil, func(ctx context.Context, s *operator, id domain.ID) (opResult, error) {
+			if err := revoke(s.l0, ctx, s.actor, id); err != nil {
+				return opResult{}, err
+			}
+			return summary(success{true}, "%s %s revoked", label, shortID(id)), nil
+		})
+	}
 }
 
 func memberSetOperation(p *options, args []string) (parsedOp, error) {

@@ -27,17 +27,8 @@ import (
 var errNodeIDRequired = errors.New("--node is required without a joined profile or remote server")
 
 func retireNodeOperation(p *options, args []string) (parsedOp, error) {
-	idFlag := p.idArg("node", "node")
 	reason := p.String("reason", "", "reason for retirement")
-	var id domain.ID
-	return p.build(args, func() (err error) {
-		id, err = resolveIDArg("node", "node", *idFlag, p.positionals)
-		return err
-	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-		resolved, err := resolveID(ctx, s, domain.EntityNode, id)
-		if err != nil {
-			return opResult{}, err
-		}
+	return p.buildID(args, "node", "node", domain.EntityNode, nil, func(ctx context.Context, s *operator, resolved domain.ID) (opResult, error) {
 		if err := s.l0.RetireNode(ctx, s.actor, kernel.RetireNodeRequest{NodeID: resolved, Reason: *reason}); err != nil {
 			return opResult{}, err
 		}

@@ -10,15 +10,10 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 )
 
-// parseOKROperator handles the OKR restructuring commands (SPEC §2.6): objective and kr
-// edit/close/reopen, kr move, and dossier move. ok is false for any other command.
-func parseOKROperator(name string, p *options, args []string) (parsed parsedOp, ok bool, err error) {
-	group, verb, _ := strings.Cut(name, " ")
+// okrOperation handles the related OKR restructuring commands (SPEC §2.6).
+func okrOperation(p *options, args []string) (parsedOp, error) {
+	group, verb, _ := strings.Cut(strings.TrimPrefix(p.Name(), "teuet "), " ")
 	kind := map[string]domain.EntityKind{"objective": domain.EntityObjective, "kr": domain.EntityKeyResult, "dossier": domain.EntityDossier}[group]
-	if kind == "" || !map[string]bool{"edit": group != "dossier", "close": group != "dossier", "reopen": group != "dossier",
-		"move": group != "objective"}[verb] {
-		return parsedOp{}, false, nil
-	}
 	rawArg := p.idArg(group, group)
 	var apply func(context.Context, *operator, domain.ID) (string, domain.MessageRelay, error)
 	var validateEdit func() error
@@ -93,7 +88,7 @@ func parseOKROperator(name string, p *options, args []string) (parsed parsedOp, 
 		}
 	}
 	var raw domain.ID
-	parsed, err = p.build(args, func() (err error) {
+	return p.build(args, func() (err error) {
 		if validateEdit != nil {
 			if err := validateEdit(); err != nil {
 				return err
@@ -117,7 +112,6 @@ func parseOKROperator(name string, p *options, args []string) (parsed parsedOp, 
 		res := summary(success{true}, "%s %s: %s", group, shortID(id), msg)
 		return withRelayedGoalLine(res, relay, eventID), nil
 	})
-	return parsed, true, err
 }
 
 func clearable[T ~string](raw string) (T, error) {

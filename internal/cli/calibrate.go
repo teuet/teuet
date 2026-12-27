@@ -19,32 +19,23 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-func calibrateCLI(ctx context.Context, args []string, selectDir func() (string, error), target targetOptions, mode outputMode, stdout, stderr io.Writer, dial commandDialer) int {
-	p := newOperatorOptions("calibrate")
+func (c *invocation) calibrate(args []string) int {
+	p := newOperatorOptions(c.command.name)
 	window := p.String("window", "14d", "telemetry lookback (e.g. 14d or 48h)")
 	propose := p.Bool("propose", false, "submit one policy_pack draft to the local watcher")
 	if err := p.parse(args); err != nil {
-		return optionResult(err, stdout, stderr)
+		return optionResult(err, c.stdout, c.stderr)
 	}
 	lookback, err := parseDurationWithDays(*window)
 	if err != nil || lookback <= 0 {
-		return printError(stderr, errors.New("--window must be a positive duration (e.g. 14d)"), 2)
+		return printError(c.stderr, errors.New("--window must be a positive duration (e.g. 14d)"), 2)
 	}
-	if target != (targetOptions{}) {
-		return printError(stderr, errors.New("calibrate uses a local ledger and watcher"), 2)
+	if c.target != (targetOptions{}) {
+		return printError(c.stderr, errors.New("calibrate uses a local ledger and watcher"), 2)
 	}
-	jsonOut, err := wantJSON(mode, p.outputMode(), stdout)
-	if err != nil {
-		return printError(stderr, err, 2)
-	}
-	dir, err := selectDir()
-	if err == nil {
-		err = runCalibration(ctx, dir, lookback, *propose, jsonOut, stdout, dial, wallClock{})
-	}
-	if err != nil {
-		return printError(stderr, err, 1)
-	}
-	return 0
+	return c.withOutput(p.outputMode(), func(home string, jsonOut bool) error {
+		return runCalibration(c.ctx, home, lookback, *propose, jsonOut, c.stdout, c.dial, wallClock{})
+	})
 }
 
 func runCalibration(ctx context.Context, home string, lookback time.Duration, propose, jsonOut bool, stdout io.Writer, dial commandDialer, clock domain.Clock) error {

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -49,6 +50,7 @@ type options struct {
 	jsonFlag        *bool
 	textFlag        *bool
 	hidden          []string
+	input           io.Reader
 }
 
 // hide keeps flags out of --help: for a test hook (one no operator is meant to reach for),
@@ -116,6 +118,34 @@ func resolveIDArg(flagName, label, flagVal string, positionals []string) (domain
 		return domain.ID(id), nil
 	}
 	return "", fmt.Errorf("--%s (or positional %s ID) is required", flagName, label)
+}
+
+func (p *options) buildID(args []string, flagName, label string, kind domain.EntityKind, validate func() error, run func(context.Context, *operator, domain.ID) (opResult, error)) (parsedOp, error) {
+	idFlag := p.idArg(flagName, label)
+	var rawID domain.ID
+	return p.build(args, func() error {
+		var err error
+		if rawID, err = resolveIDArg(flagName, label, *idFlag, p.positionals); err != nil {
+			return err
+		}
+		if validate != nil {
+			return validate()
+		}
+		return nil
+	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		if kind == "" {
+			return run(ctx, s, rawID)
+		}
+		id, err := resolveID(ctx, s, kind, rawID)
+		if err != nil {
+			return opResult{}, err
+		}
+		return run(ctx, s, id)
+	})
+}
+
+func (p *options) actionToken() *string {
+	return p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
 }
 
 func (p *options) dossierArg() *string {

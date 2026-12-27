@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/evolution"
@@ -13,28 +14,25 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 )
 
-func parseGenomePack(args []string) (func(context.Context, commandClient) (opResult, error), outputMode, error) {
-	p := newOperatorOptions("genome " + args[0])
-	var track, out *string
-	var version **int64
-	exporting := args[0] == "export"
-	if exporting {
-		track = p.text("track", "genome track (policy_pack)")
-		version = optional(p, "ver", "version to export (defaults to the active version)", positiveInt64)
-		out = p.text("out", "archive output file")
-	} else {
-		p.maxPositional, p.positionalUsage = 1, "FILE"
-	}
-	if err := p.parse(args[1:]); err != nil {
-		return nil, outputAuto, err
-	}
-	if exporting {
+func parseGenomePack(name string, args []string) (func(context.Context, commandClient) (opResult, error), outputMode, error) {
+	p := newOperatorOptions(name)
+	if strings.HasSuffix(name, " export") {
+		track := p.text("track", "genome track (policy_pack)")
+		version := optional(p, "ver", "version to export (defaults to the active version)", positiveInt64)
+		out := p.text("out", "archive output file")
+		if err := p.parse(args); err != nil {
+			return nil, outputAuto, err
+		}
 		if *track != string(domain.TrackPolicyPack) {
 			return nil, outputAuto, errors.New("--track must be policy_pack")
 		}
 		return func(ctx context.Context, client commandClient) (opResult, error) {
 			return exportGenomePack(ctx, client, *version, *out)
 		}, p.outputMode(), nil
+	}
+	p.maxPositional, p.positionalUsage = 1, "FILE"
+	if err := p.parse(args); err != nil {
+		return nil, outputAuto, err
 	}
 	if len(p.positionals) != 1 {
 		return nil, outputAuto, errors.New("genome import requires an archive FILE")

@@ -6,9 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"math"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -69,6 +67,7 @@ type parsedOp struct {
 	output         outputMode
 	localOnly      bool
 	localPlanner   bool
+	offline        bool
 	journalContent []byte
 }
 
@@ -88,552 +87,455 @@ func (p *options) build(args []string, validate func() error, run operation) (pa
 	return parsedOp{run: run, output: p.outputMode()}, nil
 }
 
-var operatorGroups = []string{"node", "objective", "kr", "okr", "dossier", "repo", "ask", "side-effect", "defect",
-	"budget", "finding", "blind-sample", "eval", "proposal", "rule", "genome", "autonomy", "token", "member", "grant", "l3", "publisher"}
-
-func localOperation(parsed parsedOp, err error) (parsedOp, error) {
-	parsed.localOnly = true
-	return parsed, err
+func objectiveAddOperation(p *options, args []string) (parsedOp, error) {
+	fields := goalFlags(p, false)
+	title := p.text("title", "Objective title")
+	priority := p.Int("priority", 0, "priority rank (lower ranks come first)")
+	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		patch := fields()
+		var eventID domain.ID
+		o, err := s.l0.CreateObjective(domain.CaptureEventID(ctx, &eventID), s.actor, *title, *priority, patch)
+		if err != nil {
+			return opResult{}, goalRefused(err, s, patch.MessageRelay)
+		}
+		res := summary(o, "objective %s created: %q (priority %d)", shortID(o.ID), o.Title, o.Priority)
+		return withRelayedGoalLine(res, patch.MessageRelay, eventID), nil
+	})
 }
 
-func parseOperator(args []string) (parsedOp, error) {
-	return parseOperatorInput(args, os.Stdin)
+func objectivePriorityOperation(p *options, args []string) (parsedOp, error) {
+	id := p.text("objective", "Objective ID")
+	priority := optional(p, "priority", "new priority rank (required)", integer)
+	relay := relayFlags(p)
+	validate := func() error {
+		if *priority == nil {
+			return errors.New("--priority is required")
+		}
+		return nil
+	}
+	return p.build(args, validate, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		resolved, err := resolveID(ctx, s, domain.EntityObjective, domain.ID(*id))
+		if err != nil {
+			return opResult{}, err
+		}
+		r := relay()
+		var eventID domain.ID
+		if err := s.l0.SetObjectivePriority(domain.CaptureEventID(ctx, &eventID), s.actor, resolved, **priority, r); err != nil {
+			return opResult{}, goalRefused(err, s, r)
+		}
+		res := summary(success{true}, "objective %s priority set to %d", shortID(resolved), **priority)
+		return withRelayedGoalLine(res, r, eventID), nil
+	})
 }
 
-func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
-	if len(args) == 0 {
-		return parsedOp{}, errors.New("missing operator command")
+func objectiveRenumberOperation(p *options, args []string) (parsedOp, error) {
+	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		if err := s.local().RenumberObjectives(ctx, s.actor); err != nil {
+			return opResult{}, err
+		}
+		return summary(success{true}, "objectives renumbered: open ones O1.., archived ones A1.. (old handles still resolve)"), nil
+	})
+}
+
+func okrRevertOperation(p *options, args []string) (parsedOp, error) {
+	return p.buildID(args, "id", "relayed goal event ID", "", nil, func(ctx context.Context, s *operator, raw domain.ID) (opResult, error) {
+		if err := s.l0.RevertRelayedGoal(ctx, s.actor, raw); err != nil {
+			return opResult{}, err
+		}
+		return summary(success{true}, "reverted relayed goal change %s", shortID(raw)), nil
+	})
+}
+
+func okrPruneOperation(p *options, args []string) (parsedOp, error) {
+	apply := p.Bool("apply", false, "remove the listed records instead of only listing them (human or L3 only)")
+	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		report, err := s.local().OKRPrune(ctx, s.actor, *apply)
+		if err != nil {
+			return opResult{}, err
+		}
+		verb := "would remove"
+		if report.Applied {
+			verb = "removed"
+		}
+		result := summary(report, "okr prune: nothing to remove")
+		if len(report.Removed) > 0 {
+			names := make([]string, len(report.Removed))
+			for i, rec := range report.Removed {
+				names[i] = string(rec.Kind) + " " + rec.Handle + " (" + rec.Title + ")"
+			}
+			result = summary(report, "okr prune: %s %d record(s): %s", verb, len(report.Removed), strings.Join(names, ", "))
+		}
+		for _, rec := range report.Kept {
+			result.text += fmt.Sprintf("kept %s %s (%s): %s\n", rec.Kind, rec.Handle, rec.Title, rec.Reason)
+		}
+		return result, nil
+	})
+}
+
+func krAddOperation(p *options, args []string) (parsedOp, error) {
+	fields := goalFlags(p, true)
+	objective := p.text("objective", "parent Objective ID")
+	title := p.text("title", "Key Result title")
+	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		objID, err := resolveID(ctx, s, domain.EntityObjective, domain.ID(*objective))
+		if err != nil {
+			return opResult{}, err
+		}
+		patch := fields()
+		var eventID domain.ID
+		kr, err := s.l0.CreateKeyResult(domain.CaptureEventID(ctx, &eventID), s.actor, objID, *title, patch)
+		if err != nil {
+			return opResult{}, goalRefused(err, s, patch.MessageRelay)
+		}
+		res := summary(kr, "kr %s created under objective %s: %q", shortID(kr.ID), shortID(kr.ObjectiveID), kr.Title)
+		return withRelayedGoalLine(res, patch.MessageRelay, eventID), nil
+	})
+}
+
+func removedDossierAdd(p *options, args []string) (parsedOp, error) {
+	return parsedOp{}, errors.New("dossier add was removed; use teuet do --detach")
+}
+
+func showOperation(p *options, args []string) (parsedOp, error) {
+	multiple := !strings.Contains(strings.TrimPrefix(p.Name(), "teuet "), " ")
+	dossierFlag := p.dossierArg()
+	var all *bool
+	if multiple {
+		p.maxPositional = math.MaxInt
+		p.positionalUsage = "[dossier ...]"
+		all = p.Bool("all", false, "show the full goal, every earlier goal revision, and all check receipts")
 	}
-	name, rest := args[0], args[1:]
-	if slices.Contains(operatorGroups, name) || (name == "verdict" && len(rest) > 0 && rest[0] == "deny") {
-		if len(rest) == 0 {
-			return parsedOp{}, fmt.Errorf("%s requires a subcommand", name)
-		}
-		name, rest = name+" "+rest[0], rest[1:]
-	}
-	if name == "known" && len(rest) > 0 && slices.Contains([]string{"add", "remove", "history"}, rest[0]) {
-		name, rest = name+" "+rest[0], rest[1:]
-	}
-	// "l3 journal set|show" is the one three-word operator command: a second grouping pass
-	// folds in its own subcommand the same way the first folded in "journal".
-	if name == "l3 journal" {
-		if len(rest) == 0 {
-			return parsedOp{}, fmt.Errorf("%s requires a subcommand", name)
-		}
-		name, rest = name+" "+rest[0], rest[1:]
-	}
-	p := newOperatorOptions(name)
-	var validate func() error
-	var op operation
-	switch name {
-	case "known", "known add", "known remove", "known history":
-		return parseKnownCommand(name, p, rest)
-	case "objective add":
-		fields := goalFlags(p, false)
-		title := p.text("title", "Objective title")
-		priority := p.Int("priority", 0, "priority rank (lower ranks come first)")
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			patch := fields()
-			var eventID domain.ID
-			o, err := s.l0.CreateObjective(domain.CaptureEventID(ctx, &eventID), s.actor, *title, *priority, patch)
-			if err != nil {
-				return opResult{}, goalRefused(err, s, patch.MessageRelay)
-			}
-			res := summary(o, "objective %s created: %q (priority %d)", shortID(o.ID), o.Title, o.Priority)
-			return withRelayedGoalLine(res, patch.MessageRelay, eventID), nil
-		}
-	case "objective priority":
-		id := p.text("objective", "Objective ID")
-		priority := optional(p, "priority", "new priority rank (required)", integer)
-		relay := relayFlags(p)
-		validate = func() error {
-			if *priority == nil {
-				return errors.New("--priority is required")
-			}
-			return nil
-		}
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			resolved, err := resolveID(ctx, s, domain.EntityObjective, domain.ID(*id))
-			if err != nil {
-				return opResult{}, err
-			}
-			r := relay()
-			var eventID domain.ID
-			if err := s.l0.SetObjectivePriority(domain.CaptureEventID(ctx, &eventID), s.actor, resolved, **priority, r); err != nil {
-				return opResult{}, goalRefused(err, s, r)
-			}
-			res := summary(success{true}, "objective %s priority set to %d", shortID(resolved), **priority)
-			return withRelayedGoalLine(res, r, eventID), nil
-		}
-	case "objective renumber":
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			if err := s.local().RenumberObjectives(ctx, s.actor); err != nil {
-				return opResult{}, err
-			}
-			return summary(success{true}, "objectives renumbered: open ones O1.., archived ones A1.. (old handles still resolve)"), nil
-		}
-	case "okr revert":
-		rawArg := p.idArg("id", "relayed goal event ID")
-		var raw domain.ID
-		validate = func() (err error) {
-			raw, err = resolveIDArg("id", "relayed goal event ID", *rawArg, p.positionals)
+	var rawIDs []domain.ID
+	validate := func() (err error) {
+		if multiple {
+			rawIDs, err = resolveDossierArgs(*dossierFlag, p.positionals)
 			return err
 		}
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			if err := s.l0.RevertRelayedGoal(ctx, s.actor, raw); err != nil {
-				return opResult{}, err
-			}
-			return summary(success{true}, "reverted relayed goal change %s", shortID(raw)), nil
-		}
-	case "okr prune":
-		apply := p.Bool("apply", false, "remove the listed records instead of only listing them (human or L3 only)")
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			report, err := s.local().OKRPrune(ctx, s.actor, *apply)
-			if err != nil {
-				return opResult{}, err
-			}
-			verb := "would remove"
-			if report.Applied {
-				verb = "removed"
-			}
-			result := summary(report, "okr prune: nothing to remove")
-			if len(report.Removed) > 0 {
-				names := make([]string, len(report.Removed))
-				for i, rec := range report.Removed {
-					names[i] = string(rec.Kind) + " " + rec.Handle + " (" + rec.Title + ")"
-				}
-				result = summary(report, "okr prune: %s %d record(s): %s", verb, len(report.Removed), strings.Join(names, ", "))
-			}
-			for _, rec := range report.Kept {
-				result.text += fmt.Sprintf("kept %s %s (%s): %s\n", rec.Kind, rec.Handle, rec.Title, rec.Reason)
-			}
-			return result, nil
-		}
-	case "kr add":
-		fields := goalFlags(p, true)
-		objective := p.text("objective", "parent Objective ID")
-		title := p.text("title", "Key Result title")
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			objID, err := resolveID(ctx, s, domain.EntityObjective, domain.ID(*objective))
-			if err != nil {
-				return opResult{}, err
-			}
-			patch := fields()
-			var eventID domain.ID
-			kr, err := s.l0.CreateKeyResult(domain.CaptureEventID(ctx, &eventID), s.actor, objID, *title, patch)
-			if err != nil {
-				return opResult{}, goalRefused(err, s, patch.MessageRelay)
-			}
-			res := summary(kr, "kr %s created under objective %s: %q", shortID(kr.ID), shortID(kr.ObjectiveID), kr.Title)
-			return withRelayedGoalLine(res, patch.MessageRelay, eventID), nil
-		}
-	case "dossier add":
-		return parsedOp{}, errors.New("dossier add was removed; use teuet do --detach")
-	case "show", "dossier show":
-		dossierFlag := p.dossierArg()
-		var all *bool
-		if name == "show" {
-			p.maxPositional = math.MaxInt
-			p.positionalUsage = "[dossier ...]"
-			all = p.Bool("all", false, "show the full goal, every earlier goal revision, and all check receipts")
-		}
-		var rawIDs []domain.ID
-		validate = func() (err error) {
-			if name == "show" {
-				rawIDs, err = resolveDossierArgs(*dossierFlag, p.positionals)
-				return err
-			}
-			var rawID domain.ID
-			rawID, err = resolveDossierArg(*dossierFlag, p.positionals)
-			rawIDs = []domain.ID{rawID}
-			return err
-		}
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			showAll := all != nil && *all
-			items := make([]dossierJSON, 0, len(rawIDs))
-			for _, rawID := range rawIDs {
-				id, err := resolveID(ctx, s, domain.EntityDossier, rawID)
-				if err != nil {
-					return opResult{}, err
-				}
-				view, err := s.l0.DossierView(ctx, id)
-				if err != nil {
-					return opResult{}, notFound(domain.EntityDossier, id, err)
-				}
-				if s.supervised || s.actor.Kind == domain.PrincipalL3 {
-					if err := s.l0.RecordItemRead(ctx, s.actor, id); err != nil {
-						return opResult{}, err
-					}
-				}
-				data := encodeDossier(view)
-				if name == "dossier show" { // JSON only; `teuet show` is for reading
-					return opResult{data: data}, nil
-				}
-				items = append(items, data)
-			}
-			now, err := s.l0.Now(ctx, s.actor.ID)
-			if err != nil {
-				return opResult{}, err
-			}
-			statusByID := make(map[domain.ID]domain.StatusLine, len(now.Status))
-			for _, l := range now.Status {
-				if l.DossierID != "" {
-					statusByID[l.DossierID] = l
-				}
-			}
-			blocks := make([]string, len(items))
-			for i := range items {
-				if line, ok := statusByID[items[i].Dossier.ID]; ok {
-					items[i].Status = &line
-				}
-				blocks[i] = formatDossierViewMode(items[i], s.now(), showAll)
-			}
-			if len(items) == 1 {
-				return opResult{data: items[0], text: blocks[0]}, nil
-			}
-			return opResult{data: items, text: strings.Join(blocks, "\n")}, nil
-		}
-	case "dossier retitle":
-		dossierFlag := p.dossierArg()
-		title := p.String("title", "", "new title, at most 80 characters")
-		due := optional(p, "due", "calendar date (YYYY-MM-DD), or none", clearable[string])
-		reason := p.String("reason", "", "reason for changing or clearing the date")
 		var rawID domain.ID
-		validate = func() (err error) {
-			if rawID, err = resolveDossierArg(*dossierFlag, p.positionals); err != nil {
-				return err
-			}
-			if strings.TrimSpace(*title) == "" && *due == nil {
-				return errors.New("--title is required")
-			}
-			return nil
-		}
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		rawID, err = resolveDossierArg(*dossierFlag, p.positionals)
+		rawIDs = []domain.ID{rawID}
+		return err
+	}
+	parsed, err := p.build(args, validate, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		showAll := all != nil && *all
+		items := make([]dossierJSON, 0, len(rawIDs))
+		for _, rawID := range rawIDs {
 			id, err := resolveID(ctx, s, domain.EntityDossier, rawID)
 			if err != nil {
 				return opResult{}, err
 			}
-			d, err := s.l0.RetitleDossier(ctx, s.actor, id, *title, domain.GoalFields{DueOn: *due, Reason: *reason})
+			view, err := s.l0.DossierView(ctx, id)
 			if err != nil {
-				return opResult{}, err
+				return opResult{}, notFound(domain.EntityDossier, id, err)
 			}
-			if *due != nil && *title == "" {
-				return summary(d, "dossier %s due date updated", shortID(d.ID)), nil
-			}
-			return summary(d, "dossier %s retitled: %q", shortID(d.ID), d.Intent.Title), nil
-		}
-	case "budget set":
-		return budgetSetOperation(p, rest)
-	case "repo add":
-		return localOperation(repoAddOperation(p, rest))
-	case "repo bind":
-		return localOperation(bindOperation(p, rest))
-	case "route":
-		return routeOperation(p, rest)
-	case "l2":
-		return l2Operation(p, rest)
-	case "await":
-		return awaitOperation(p, rest)
-	case "order", "limit", "first":
-		return settingOperation(p, name, rest)
-	case "steer":
-		return steerOperation(p, rest)
-	case "say":
-		return sayOperation(p, rest)
-	case "recall":
-		return recallOperation(p, rest)
-	case "decisions":
-		return decisionsOperation(p, rest)
-	case "verdict":
-		return verdictOperation(p, rest, "", false)
-	case "approve":
-		return verdictOperation(p, rest, domain.DecisionApprove, false)
-	case "reject":
-		return verdictOperation(p, rest, domain.DecisionReject, true)
-	case "ask open":
-		return openAskOperation(p, rest)
-	case "ask request":
-		return requestAskOperation(p, rest)
-	case "side-effect resolve":
-		opID := p.text("op-id", "operation SHA-256 from the resolution Ask")
-		outcome := p.text("outcome", "verified target outcome (committed or not_applied)")
-		resultRef := p.String("result-ref", "", "target commit, deployment, or receipt ID")
-		reason := p.text("reason", "how the target outcome was verified")
-		var state domain.SideEffectState
-		validate = func() error {
-			if err := validateTokenHash(domain.Hash(*opID)); err != nil {
-				return errors.New("--op-id must be a lowercase SHA-256 digest")
-			}
-			switch *outcome {
-			case "committed":
-				state = domain.SideEffectCommitted
-			case "not_applied":
-				state = domain.SideEffectFenceRejected
-			default:
-				return errors.New("--outcome must be committed or not_applied")
-			}
-			return nil
-		}
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			resolved, err := s.local().ResolveSideEffect(ctx, s.actor, kernel.ResolveSideEffectRequest{
-				OpID: domain.Hash(*opID), State: state, ResultRef: *resultRef, Reason: *reason,
-			})
-			if err != nil {
-				return opResult{}, err
-			}
-			if resolved.State == domain.SideEffectSubmitted {
-				return summary(resolved, "side effect %s is not settled yet: a node asks the publisher and compares what landed", resolved.OpID), nil
-			}
-			return summary(resolved, "side effect %s resolved as %s", resolved.OpID, *outcome), nil
-		}
-	case "ask answer":
-		id := p.String("ask", "", "Ask ID")
-		alertID := p.String("alert", "", "token-waste alert ID")
-		option := p.String("option", "", "selected option (required when answering)")
-		verdict := optional(p, "verdict", "verdict ID anchoring the answer", nonempty[domain.ID])
-		reason := p.String("reason", "", "one sentence for an alert, or the reason for an Ask answer, transfer, or refusal")
-		toOwner := p.Bool("to-owner", false, "transfer the question to its owner without answering")
-		kr := optional(p, "kr", "Key Result ID for an accepted work request", nonempty[domain.ID])
-		goal := p.String("goal", "", "changed goal for an accepted work request")
-		ansChecks := checks(p)
-		token := p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			if *alertID != "" {
-				if *id != "" || *toOwner || *verdict != nil || *kr != nil || *goal != "" || len(*ansChecks) != 0 {
-					return opResult{}, errors.New("--alert takes --option, --reason, and an optional --action-token")
-				}
-				ref, err := resolveID(ctx, s, domain.EntityAlert, domain.ID(*alertID))
-				if err != nil {
-					return opResult{}, err
-				}
-				a, err := s.l0.AnswerAlert(ctx, s.actor, kernel.AlertAnswerRequest{AlertID: ref, Option: *option, Reason: *reason, ActionToken: strings.TrimSpace(*token)})
-				if err != nil {
-					return opResult{}, err
-				}
-				note := ""
-				if a.Answer.Baseline == nil {
-					note = " (measurement unknown)"
-				}
-				return summary(a, "alert %s %s by %s: %q%s", shortID(a.ID), a.Answer.Option, a.Answer.By, a.Answer.Reason, note), nil
-			}
-			if strings.TrimSpace(*id) == "" {
-				return opResult{}, errors.New("--ask or --alert is required")
-			}
-			if !*toOwner && strings.TrimSpace(*option) == "" {
-				return opResult{}, errors.New("--option is required")
-			}
-			askID, err := resolveID(ctx, s, domain.EntityAsk, domain.ID(*id))
-			if err != nil {
-				return opResult{}, err
-			}
-			verdictID, err := resolveOptID(ctx, s, domain.EntityVerdict, *verdict)
-			if err != nil {
-				return opResult{}, err
-			}
-			var krID domain.ID
-			if *kr != nil {
-				if krID, err = resolveID(ctx, s, domain.EntityKeyResult, **kr); err != nil {
+			if s.supervised || s.actor.Kind == domain.PrincipalL3 {
+				if err := s.l0.RecordItemRead(ctx, s.actor, id); err != nil {
 					return opResult{}, err
 				}
 			}
-			var ansCheckList []domain.Check
-			if len(*ansChecks) > 0 {
-				ansCheckList = *ansChecks
+			data := encodeDossier(view)
+			if !multiple { // JSON only; `teuet show` is for reading
+				return opResult{data: data}, nil
 			}
-			a, err := s.l0.AnswerAsk(ctx, s.actor, kernel.AskAnswer{
-				AskID: askID, ToOwner: *toOwner, Option: *option, VerdictID: verdictID,
-				Reason: *reason, ActionToken: strings.TrimSpace(*token),
-				KRID: krID, Goal: *goal, Checks: ansCheckList,
-			})
-			if err != nil {
-				return opResult{}, err
-			}
-			if *toOwner {
-				return summary(a, "ask %s transferred to %s", shortID(a.ID), a.Addressee), nil
-			}
-			if a.AnswerSummary != "" {
-				return summary(a, "ask %s answered: %q — %s", shortID(a.ID), *option, a.AnswerSummary), nil
-			}
-			return summary(a, "ask %s answered: %q", shortID(a.ID), *option), nil
+			items = append(items, data)
 		}
-	case "ask withdraw":
-		id := p.text("ask", "Ask ID")
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			askID, err := resolveID(ctx, s, domain.EntityAsk, domain.ID(*id))
-			if err != nil {
-				return opResult{}, err
-			}
-			a, err := s.l0.WithdrawAsk(ctx, s.actor, askID)
-			if err != nil {
-				return opResult{}, err
-			}
-			return summary(a, "ask %s withdrawn", shortID(a.ID)), nil
+		now, err := s.l0.Now(ctx, s.actor.ID)
+		if err != nil {
+			return opResult{}, err
 		}
-	case "reopen":
-		id := p.idArg("dossier", "confirmed item")
-		reason := p.text("reason", "finding this round has to settle (or why the result was right)")
-		evidence := repeated(p, "evidence", "artifact, run, check, commit, or file:line (repeatable)", nonempty[string])
-		closeRight := p.Bool("close", false, "close a reopened item again as right with the given evidence")
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			rawID, err := resolveIDArg("dossier", "item", *id, p.positionals)
+		statusByID := make(map[domain.ID]domain.StatusLine, len(now.Status))
+		for _, l := range now.Status {
+			if l.DossierID != "" {
+				statusByID[l.DossierID] = l
+			}
+		}
+		blocks := make([]string, len(items))
+		for i := range items {
+			if line, ok := statusByID[items[i].Dossier.ID]; ok {
+				items[i].Status = &line
+			}
+			blocks[i] = formatDossierViewMode(items[i], s.now(), showAll)
+		}
+		if len(items) == 1 {
+			return opResult{data: items[0], text: blocks[0]}, nil
+		}
+		return opResult{data: items, text: strings.Join(blocks, "\n")}, nil
+	})
+	parsed.offline = true
+	return parsed, err
+}
+
+func dossierRetitleOperation(p *options, args []string) (parsedOp, error) {
+	dossierFlag := p.dossierArg()
+	title := p.String("title", "", "new title, at most 80 characters")
+	due := optional(p, "due", "calendar date (YYYY-MM-DD), or none", clearable[string])
+	reason := p.String("reason", "", "reason for changing or clearing the date")
+	var rawID domain.ID
+	validate := func() (err error) {
+		if rawID, err = resolveDossierArg(*dossierFlag, p.positionals); err != nil {
+			return err
+		}
+		if strings.TrimSpace(*title) == "" && *due == nil {
+			return errors.New("--title is required")
+		}
+		return nil
+	}
+	return p.build(args, validate, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		id, err := resolveID(ctx, s, domain.EntityDossier, rawID)
+		if err != nil {
+			return opResult{}, err
+		}
+		d, err := s.l0.RetitleDossier(ctx, s.actor, id, *title, domain.GoalFields{DueOn: *due, Reason: *reason})
+		if err != nil {
+			return opResult{}, err
+		}
+		if *due != nil && *title == "" {
+			return summary(d, "dossier %s due date updated", shortID(d.ID)), nil
+		}
+		return summary(d, "dossier %s retitled: %q", shortID(d.ID), d.Intent.Title), nil
+	})
+}
+
+func sideEffectResolveOperation(p *options, args []string) (parsedOp, error) {
+	opID := p.text("op-id", "operation SHA-256 from the resolution Ask")
+	outcome := p.text("outcome", "verified target outcome (committed or not_applied)")
+	resultRef := p.String("result-ref", "", "target commit, deployment, or receipt ID")
+	reason := p.text("reason", "how the target outcome was verified")
+	var state domain.SideEffectState
+	validate := func() error {
+		if err := validateTokenHash(domain.Hash(*opID)); err != nil {
+			return errors.New("--op-id must be a lowercase SHA-256 digest")
+		}
+		switch *outcome {
+		case "committed":
+			state = domain.SideEffectCommitted
+		case "not_applied":
+			state = domain.SideEffectFenceRejected
+		default:
+			return errors.New("--outcome must be committed or not_applied")
+		}
+		return nil
+	}
+	return p.build(args, validate, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		resolved, err := s.local().ResolveSideEffect(ctx, s.actor, kernel.ResolveSideEffectRequest{
+			OpID: domain.Hash(*opID), State: state, ResultRef: *resultRef, Reason: *reason,
+		})
+		if err != nil {
+			return opResult{}, err
+		}
+		if resolved.State == domain.SideEffectSubmitted {
+			return summary(resolved, "side effect %s is not settled yet: a node asks the publisher and compares what landed", resolved.OpID), nil
+		}
+		return summary(resolved, "side effect %s resolved as %s", resolved.OpID, *outcome), nil
+	})
+}
+
+func askAnswerOperation(p *options, args []string) (parsedOp, error) {
+	id := p.String("ask", "", "Ask ID")
+	alertID := p.String("alert", "", "token-waste alert ID")
+	option := p.String("option", "", "selected option (required when answering)")
+	verdict := optional(p, "verdict", "verdict ID anchoring the answer", nonempty[domain.ID])
+	reason := p.String("reason", "", "one sentence for an alert, or the reason for an Ask answer, transfer, or refusal")
+	toOwner := p.Bool("to-owner", false, "transfer the question to its owner without answering")
+	kr := optional(p, "kr", "Key Result ID for an accepted work request", nonempty[domain.ID])
+	goal := p.String("goal", "", "changed goal for an accepted work request")
+	ansChecks := checks(p)
+	token := p.actionToken()
+	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		if *alertID != "" {
+			if *id != "" || *toOwner || *verdict != nil || *kr != nil || *goal != "" || len(*ansChecks) != 0 {
+				return opResult{}, errors.New("--alert takes --option, --reason, and an optional --action-token")
+			}
+			ref, err := resolveID(ctx, s, domain.EntityAlert, domain.ID(*alertID))
 			if err != nil {
 				return opResult{}, err
 			}
-			dossierID, err := resolveID(ctx, s, domain.EntityDossier, rawID)
+			a, err := s.l0.AnswerAlert(ctx, s.actor, kernel.AlertAnswerRequest{AlertID: ref, Option: *option, Reason: *reason, ActionToken: strings.TrimSpace(*token)})
 			if err != nil {
 				return opResult{}, err
 			}
-			if *closeRight {
-				d, err := s.l0.CloseAsRight(ctx, s.actor, kernel.CloseAsRightRequest{
-					DossierID: dossierID, Reason: *reason, Evidence: *evidence,
-				})
-				if err != nil {
-					return opResult{}, err
-				}
-				return summary(d, "item %s closed as right (rev %d)", shortID(d.ID), d.Rev), nil
+			note := ""
+			if a.Answer.Baseline == nil {
+				note = " (measurement unknown)"
 			}
-			d, err := s.l0.ReopenDossier(ctx, s.actor, kernel.ReopenRequest{
+			return summary(a, "alert %s %s by %s: %q%s", shortID(a.ID), a.Answer.Option, a.Answer.By, a.Answer.Reason, note), nil
+		}
+		if strings.TrimSpace(*id) == "" {
+			return opResult{}, errors.New("--ask or --alert is required")
+		}
+		if !*toOwner && strings.TrimSpace(*option) == "" {
+			return opResult{}, errors.New("--option is required")
+		}
+		askID, err := resolveID(ctx, s, domain.EntityAsk, domain.ID(*id))
+		if err != nil {
+			return opResult{}, err
+		}
+		verdictID, err := resolveOptID(ctx, s, domain.EntityVerdict, *verdict)
+		if err != nil {
+			return opResult{}, err
+		}
+		var krID domain.ID
+		if *kr != nil {
+			if krID, err = resolveID(ctx, s, domain.EntityKeyResult, **kr); err != nil {
+				return opResult{}, err
+			}
+		}
+		var ansCheckList []domain.Check
+		if len(*ansChecks) > 0 {
+			ansCheckList = *ansChecks
+		}
+		a, err := s.l0.AnswerAsk(ctx, s.actor, kernel.AskAnswer{
+			AskID: askID, ToOwner: *toOwner, Option: *option, VerdictID: verdictID,
+			Reason: *reason, ActionToken: strings.TrimSpace(*token),
+			KRID: krID, Goal: *goal, Checks: ansCheckList,
+		})
+		if err != nil {
+			return opResult{}, err
+		}
+		if *toOwner {
+			return summary(a, "ask %s transferred to %s", shortID(a.ID), a.Addressee), nil
+		}
+		if a.AnswerSummary != "" {
+			return summary(a, "ask %s answered: %q — %s", shortID(a.ID), *option, a.AnswerSummary), nil
+		}
+		return summary(a, "ask %s answered: %q", shortID(a.ID), *option), nil
+	})
+}
+
+func askWithdrawOperation(p *options, args []string) (parsedOp, error) {
+	id := p.text("ask", "Ask ID")
+	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		askID, err := resolveID(ctx, s, domain.EntityAsk, domain.ID(*id))
+		if err != nil {
+			return opResult{}, err
+		}
+		a, err := s.l0.WithdrawAsk(ctx, s.actor, askID)
+		if err != nil {
+			return opResult{}, err
+		}
+		return summary(a, "ask %s withdrawn", shortID(a.ID)), nil
+	})
+}
+
+func reopenOperation(p *options, args []string) (parsedOp, error) {
+	id := p.idArg("dossier", "confirmed item")
+	reason := p.text("reason", "finding this round has to settle (or why the result was right)")
+	evidence := repeated(p, "evidence", "artifact, run, check, commit, or file:line (repeatable)", nonempty[string])
+	closeRight := p.Bool("close", false, "close a reopened item again as right with the given evidence")
+	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		rawID, err := resolveIDArg("dossier", "item", *id, p.positionals)
+		if err != nil {
+			return opResult{}, err
+		}
+		dossierID, err := resolveID(ctx, s, domain.EntityDossier, rawID)
+		if err != nil {
+			return opResult{}, err
+		}
+		if *closeRight {
+			d, err := s.l0.CloseAsRight(ctx, s.actor, kernel.CloseAsRightRequest{
 				DossierID: dossierID, Reason: *reason, Evidence: *evidence,
 			})
 			if err != nil {
 				return opResult{}, err
 			}
-			return summary(d, "item %s reopened (intent rev %d, rev %d)", shortID(d.ID), d.Intent.Rev, d.Rev), nil
+			return summary(d, "item %s closed as right (rev %d)", shortID(d.ID), d.Rev), nil
 		}
-	case "defect report":
-		id := p.text("dossier", "confirmed dossier ID")
-		evidence := optional(p, "evidence", "evidence SHA-256", nonempty[domain.Hash])
-		repair := optional(p, "repaired-by", "item that repairs the defect; once it is closed the defect holds no merge", nonempty[domain.ID])
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			dossierID, err := resolveID(ctx, s, domain.EntityDossier, domain.ID(*id))
-			if err != nil {
-				return opResult{}, err
-			}
-			repairedBy, err := resolveOptID(ctx, s, domain.EntityDossier, *repair)
-			if err != nil {
-				return opResult{}, err
-			}
-			if err := s.l0.ReportDefect(ctx, s.actor, kernel.DefectReport{
-				DossierID: dossierID, EvidenceSHA256: *evidence, RepairedBy: repairedBy,
-			}); err != nil {
-				return opResult{}, err
-			}
-			return summary(success{true}, "defect reported on dossier %s", shortID(dossierID)), nil
+		d, err := s.l0.ReopenDossier(ctx, s.actor, kernel.ReopenRequest{
+			DossierID: dossierID, Reason: *reason, Evidence: *evidence,
+		})
+		if err != nil {
+			return opResult{}, err
 		}
-	case "finding ack":
-		return decideFindingOperation(p, rest, domain.FindingAcknowledged)
-	case "finding act":
-		return decideFindingOperation(p, rest, domain.FindingActed)
-	case "finding dismiss":
-		return decideFindingOperation(p, rest, domain.FindingDismissed)
-	case "blind-sample review":
-		return localOperation(reviewBlindSampleOperation(p, rest))
-	case "eval add":
-		return addEvalCaseOperation(p, rest)
-	case "proposal show":
-		return showProposalOperation(p, rest)
-	case "proposal replay":
-		return localOperation(proposalReplayOperation(p, rest))
-	case "proposal approve":
-		return approveProposalOperation(p, rest)
-	case "proposal reject":
-		return rejectProposalOperation(p, rest)
-	case "autonomy show":
-		return autonomyShowOperation(p, rest)
-	case "autonomy set":
-		return autonomySetOperation(p, rest)
-	case "genome rollback":
-		return rollbackGenomeOperation(p, rest)
-	case "rules":
-		return rulesListOperation(p, rest)
-	case "rule add":
-		return ruleAddOperation(p, rest)
-	case "rule keep":
-		return ruleDecideOperation(p, rest, true)
-	case "rule drop":
-		return ruleDecideOperation(p, rest, false)
-	case "rule again":
-		return ruleAgainOperation(p, rest)
-	case "rule rollback":
-		return rollbackGenomeOperation(p, append([]string{"--track", string(domain.TrackPolicyPack)}, rest...))
-	case "node retire":
-		return retireNodeOperation(p, rest)
-	case "status":
-		all := p.Bool("all", false, "show every line, and retired nodes in JSON")
-		people := p.Bool("people", false, "show one line per member: what runs, waits, next date, and risk")
-		since := optional(p, "since", "only lines that changed since a time or within a duration (e.g. 2h, 1d)", parseRetroSince)
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			view, err := readNow(ctx, s, *all)
-			if err != nil {
-				return opResult{}, err
-			}
-			if view.Status == nil {
-				return opResult{}, errors.New("this server does not report the status yet; upgrade it first")
-			}
-			if *people {
-				return opResult{data: encodeNow(view), text: formatPeople(view.People, view.AsOf)}, nil
-			}
-			if *since != nil {
-				from := (*since).from(view.AsOf)
-				view.Status = slices.DeleteFunc(slices.Clone(view.Status), func(l domain.StatusLine) bool { return l.Since.Before(from) })
-			}
-			return opResult{data: encodeNow(view), text: formatStatus(view.Status, append(shortcutsText(view.Shortcuts), view.Warnings...), view.AsOf, *all, view.Nodes.Value)}, nil
+		return summary(d, "item %s reopened (intent rev %d, rev %d)", shortID(d.ID), d.Intent.Rev, d.Rev), nil
+	})
+}
+
+func defectReportOperation(p *options, args []string) (parsedOp, error) {
+	id := p.text("dossier", "confirmed dossier ID")
+	evidence := optional(p, "evidence", "evidence SHA-256", nonempty[domain.Hash])
+	repair := optional(p, "repaired-by", "item that repairs the defect; once it is closed the defect holds no merge", nonempty[domain.ID])
+	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		dossierID, err := resolveID(ctx, s, domain.EntityDossier, domain.ID(*id))
+		if err != nil {
+			return opResult{}, err
 		}
-	case "goals":
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			view, err := s.l0.GoalsView(ctx)
-			if err != nil {
-				return opResult{}, err
-			}
-			return opResult{data: view, text: formatGoalsView(view, s.now())}, nil
+		repairedBy, err := resolveOptID(ctx, s, domain.EntityDossier, *repair)
+		if err != nil {
+			return opResult{}, err
 		}
-	case "efficiency":
-		return efficiencyOperation(p, rest)
-	case "evidence":
-		return evidenceOperation(p, rest)
-	case "evolution":
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			view, err := s.l0.EvolutionView(ctx)
-			if err != nil {
-				return opResult{}, err
-			}
-			return opResult{data: view, text: formatEvolutionView(view, s.now())}, nil
+		if err := s.l0.ReportDefect(ctx, s.actor, kernel.DefectReport{
+			DossierID: dossierID, EvidenceSHA256: *evidence, RepairedBy: repairedBy,
+		}); err != nil {
+			return opResult{}, err
 		}
-	case "metrics":
-		return localOperation(metricsOperation(p, rest))
-	case "events":
-		after := p.Int64("after", 0, "exclusive outbox cursor")
-		limit := p.Int("limit", 100, "maximum number of events")
-		validate = func() error {
-			if *after < 0 || *limit < 1 {
-				return errors.New("--after must be nonnegative and --limit must be positive")
-			}
-			return nil
+		return summary(success{true}, "defect reported on dossier %s", shortID(dossierID)), nil
+	})
+}
+
+func ruleRollbackOperation(p *options, args []string) (parsedOp, error) {
+	return rollbackGenomeOperation(p, append([]string{"--track", string(domain.TrackPolicyPack)}, args...))
+}
+
+func statusOperation(p *options, args []string) (parsedOp, error) {
+	all := p.Bool("all", false, "show every line, and retired nodes in JSON")
+	people := p.Bool("people", false, "show one line per member: what runs, waits, next date, and risk")
+	since := optional(p, "since", "only lines that changed since a time or within a duration (e.g. 2h, 1d)", parseRetroSince)
+	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		view, err := readNow(ctx, s, *all)
+		if err != nil {
+			return opResult{}, err
 		}
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			events, err := s.l0.Outbox(ctx, *after, *limit)
-			if err != nil {
-				return opResult{}, err
-			}
-			rows := domain.NonNilSlice(events)
-			return opResult{data: rows, text: formatEvents(rows, *after, s.now())}, nil
+		if view.Status == nil {
+			return opResult{}, errors.New("this server does not report the status yet; upgrade it first")
 		}
-	default:
-		if parsed, ok, err := parseFoldOperator(name, p, rest); ok {
-			return parsed, err
+		if *people {
+			return opResult{data: encodeNow(view), text: formatPeople(view.People, view.AsOf)}, nil
 		}
-		if parsed, ok, err := parseTransferOperator(name, p, rest); ok {
-			return parsed, err
+		if *since != nil {
+			from := (*since).from(view.AsOf)
+			view.Status = slices.DeleteFunc(slices.Clone(view.Status), func(l domain.StatusLine) bool { return l.Since.Before(from) })
 		}
-		if parsed, ok, err := parseOKROperator(name, p, rest); ok {
-			return parsed, err
+		return opResult{data: encodeNow(view), text: formatStatus(view.Status, append(shortcutsText(view.Shortcuts), view.Warnings...), view.AsOf, *all, view.Nodes.Value)}, nil
+	})
+}
+
+func goalsOperation(p *options, args []string) (parsedOp, error) {
+	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		view, err := s.l0.GoalsView(ctx)
+		if err != nil {
+			return opResult{}, err
 		}
-		return parseTeamOperator(name, p, rest, input)
+		return opResult{data: view, text: formatGoalsView(view, s.now())}, nil
+	})
+}
+
+func evolutionOperation(p *options, args []string) (parsedOp, error) {
+	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		view, err := s.l0.EvolutionView(ctx)
+		if err != nil {
+			return opResult{}, err
+		}
+		return opResult{data: view, text: formatEvolutionView(view, s.now())}, nil
+	})
+}
+
+func eventsOperation(p *options, args []string) (parsedOp, error) {
+	after := p.Int64("after", 0, "exclusive outbox cursor")
+	limit := p.Int("limit", 100, "maximum number of events")
+	validate := func() error {
+		if *after < 0 || *limit < 1 {
+			return errors.New("--after must be nonnegative and --limit must be positive")
+		}
+		return nil
 	}
-	parsed, err := p.build(rest, validate, op)
-	parsed.localPlanner = name == "objective renumber" || name == "okr prune"
-	parsed.localOnly = name == "side-effect resolve" || parsed.localPlanner
-	return parsed, err
+	return p.build(args, validate, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		events, err := s.l0.Outbox(ctx, *after, *limit)
+		if err != nil {
+			return opResult{}, err
+		}
+		rows := domain.NonNilSlice(events)
+		return opResult{data: rows, text: formatEvents(rows, *after, s.now())}, nil
+	})
 }
 
 func createItemOptions(p *options) (dossierOptions, func() error, operation) {
@@ -840,7 +742,7 @@ func parseTargets(raw []string, external bool) ([]domain.PublicationTarget, erro
 	return targets, nil
 }
 
-func verdictOperation(p *options, args []string, fixedDecision domain.Decision, requireReason bool) (parsedOp, error) {
+func verdictOperation(p *options, args []string, fixedDecision domain.Decision) (parsedOp, error) {
 	dossierFlag := p.dossierArg()
 	intent := optional(p, "intent-rev", "intent revision being judged (defaults to current intent rev)", revision)
 	artifact := p.String("artifact", "", "artifact SHA-256 (defaults to dossier's current delivery artifact)")
@@ -849,7 +751,7 @@ func verdictOperation(p *options, args []string, fixedDecision domain.Decision, 
 		decision = p.text("decision", "approve, reject, or modify")
 	}
 	var reason *string
-	if requireReason {
+	if fixedDecision == domain.DecisionReject {
 		reason = p.text("reason", "reason for the verdict")
 	} else {
 		reason = p.String("reason", "", "reason for the verdict")
@@ -1238,7 +1140,7 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 	ask := optional(p, "ask", "related open Ask ID", nonempty[domain.ID])
 	behalf := optional(p, "on-behalf-of", "represented human member ID for a relayed steer", nonempty[domain.ID])
 	sourceID := p.String("source-msg-id", "", "verified source message ID for a relayed steer")
-	token := p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
+	token := p.actionToken()
 	var req steer.Request
 	var targetsGiven bool
 	return p.build(args, func() error {
@@ -1371,7 +1273,7 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 // and idempotent under --action-token exactly like `teuet steer --scope info` already is.
 func sayOperation(p *options, args []string) (parsedOp, error) {
 	p.maxPositional, p.positionalUsage = 2, "<item> [<text>]"
-	token := p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
+	token := p.actionToken()
 	rework := p.Bool("rework", false, "take back the delivery and ask the worker to address this message")
 	decision := p.String("decision", "", "record this text as a decision; runs see it from their next lease on, never live")
 	replaces := p.String("replaces", "", "decision ID that this decision replaces")
