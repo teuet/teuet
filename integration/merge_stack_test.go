@@ -75,7 +75,11 @@ func TestOrdinaryMergeStack(t *testing.T) {
 				f.approveReview(node.ID, *review.Run, art.SHA256, []domain.Artifact{log})
 				return d.ID
 			}
-			marker := filepath.Join(t.TempDir(), "commands")
+			// Use the node's temp directory even when the Go test runner sets GOTMPDIR.
+			markerDir, err := os.MkdirTemp("", "teuet-merge-stack-")
+			check(t, err)
+			t.Cleanup(func() { check(t, os.RemoveAll(markerDir)) })
+			marker := filepath.Join(markerDir, "commands")
 			spec := fmt.Sprintf("echo checked >> '%s'; if test -f case-trigger && test -f case-bad; then echo 'isolated broken delivery'; exit 7; fi", marker)
 			var items []domain.ID
 			var files []string

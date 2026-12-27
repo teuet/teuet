@@ -248,8 +248,12 @@ func (v *commandVerifier) storeEvidence(evidence verifyEvidenceEnvelope) (domain
 	if err != nil {
 		return domain.Artifact{}, fmt.Errorf("marshal verifier evidence: %w", err)
 	}
-	scanned, redacted := scanAndRedactSecrets(append(raw, '\n'))
-	scanStatus := domain.ScanClean
+	raw, redacted := scanAndRedactSecrets(append(raw, '\n'))
+	scanned, scanStatus := cas.ScanContent(domain.ArtifactAcceptanceReceipt, raw)
+	if scanStatus == domain.ScanBlocked || !json.Valid(scanned) {
+		return domain.Artifact{}, fmt.Errorf("check %s evidence withheld by secret scan (%s): %w",
+			evidence.CheckID, cas.SecretRuleKind(raw), cas.ErrSecretBlocked)
+	}
 	if redacted {
 		scanStatus = domain.ScanRedacted
 	}
@@ -628,12 +632,8 @@ type probeCacheEntry struct {
 // probeCachePath locates a probe's cache entry: content-addressed on the delivery
 // tree and the exact command text, so two different commands or trees never collide.
 func probeCachePath(casRoot, tree, spec string) string {
-	key := tree + "\x00" + spec
-	if spec != domain.ScopedCheckSpec {
-		// Older command receipts could pass a JSON Go probe that selected no tests.
-		key = "probe-v2\x00" + key
-	}
-	// Use the receipt frame in the cache key so stale unframed receipts are recomputed.
+	// Earlier verifier receipts may contain paths that CAS refuses.
+	key := "probe-v3\x00" + tree + "\x00" + spec
 	_, digest := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, []byte(key))
 	return filepath.Join(casRoot, "probe-cache", string(digest))
 }

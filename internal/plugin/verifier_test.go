@@ -187,6 +187,37 @@ func TestCommandVerifierRedactsJSONCredentialOutput(t *testing.T) {
 	}
 }
 
+func TestCommandVerifierRedactsPathsInReceipt(t *testing.T) {
+	root := t.TempDir()
+	store, err := cas.NewLocal(cas.LocalConfig{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/tmp/teuet-check/worktree", "/home/alice/worktree"} {
+		t.Run(path, func(t *testing.T) {
+			spec := `printf 'checked %s successfully\n' '` + path + `'`
+			result, err := NewCommandVerifier(root).Verify(t.Context(), VerifyRequest{
+				Check: domain.Check{ID: "suite", Kind: domain.CheckProbe, Spec: spec, Required: true},
+			})
+			if err != nil || result.Result != domain.VerificationPass || len(result.Evidence) != 1 {
+				t.Fatalf("verify result = %s, evidence count = %d, err = %v", result.Result, len(result.Evidence), err)
+			}
+			art := result.Evidence[0]
+			if err := store.Verify(t.Context(), art); err != nil {
+				t.Fatal(err)
+			}
+			receipt := verifyEvidenceEnvelope{commandEvidence: &commandEvidence{}}
+			if err := json.Unmarshal(readVerifierBody(t, root, art.SHA256), &receipt); err != nil {
+				t.Fatal(err)
+			}
+			if art.SecretScan != domain.ScanRedacted || receipt.CheckSpec != strings.ReplaceAll(spec, path, "[REDACTED_PATH]") ||
+				receipt.Stdout != "checked [REDACTED_PATH] successfully\n" {
+				t.Fatal("receipt did not preserve the command and output with paths redacted")
+			}
+		})
+	}
+}
+
 func readVerifierBody(t *testing.T, root string, hash domain.Hash) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(root, string(hash)))
