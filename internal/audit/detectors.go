@@ -393,12 +393,14 @@ func (s *detectorSweep) detectDispatchStall(ctx context.Context, tx store.Tx) er
 		if r.LeaseEpoch == 0 && r.EndedAt == nil && r.Kind != domain.KindSample && at.Sub(r.QueuedAt) >= DispatchStallAfter {
 			var detail *domain.WaitDetail
 			if r.DossierID != nil {
-				checkWait, readyAt, err := dispatch.ReviewCheckWait(ctx, tx, s.dossierByID[*r.DossierID], r)
-				if err != nil {
-					return err
-				}
-				if checkWait || !readyAt.IsZero() && at.Sub(readyAt) < DispatchStallAfter {
-					continue
+				if d := s.dossierByID[*r.DossierID]; dispatch.ReviewsDelivery(r, d) {
+					checkWait, readyAt, err := dispatch.ReviewCheckWait(ctx, tx, d)
+					if err != nil {
+						return err
+					}
+					if checkWait || !readyAt.IsZero() && at.Sub(readyAt) < DispatchStallAfter {
+						continue
+					}
 				}
 				detail = s.waits[*r.DossierID].Detail
 				if detail != nil && dispatch.RoutingRuleBlocksRole(detail.Token, r.Role) {

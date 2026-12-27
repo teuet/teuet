@@ -43,6 +43,8 @@ func TestRoutingSteerKeepsTheDelivery(t *testing.T) {
 		}
 		return *lease.Run
 	}
+	passReviewProbe(t, ff, commit.SHA256)
+	d = ff.dossier(d.ID)
 	leased := pull()
 	equal(t, "first review runtime", leased.Runtime, "other")
 	before, _ := reviewer()

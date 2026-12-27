@@ -43,10 +43,18 @@ func reviewFixture(t *testing.T, tier domain.ComplexityTier, lines int) (*fleetF
 func pullReviewFixtureRole(t *testing.T, ff *fleetFixture, role domain.RunRole) PullLeaseResult {
 	t.Helper()
 	pull := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	if pull.Run == nil || pull.Run.Role != role {
-		t.Fatalf("wanted %s, got %+v", role, pull.Run)
+	if pull.Run == nil {
+		t.Fatalf("wanted %s, got no lease", role)
+	}
+	if pull.Run.Role != role {
+		t.Fatalf("wanted %s, got %s", role, pull.Run.Role)
 	}
 	return pull
+}
+
+func passReviewProbe(t *testing.T, ff *fleetFixture, commit domain.Hash) {
+	t.Helper()
+	completeReviewProbe(t, ff, *pullReviewFixtureRole(t, ff, domain.RunVerifier).Run, commit)
 }
 
 func completeReviewProbe(t *testing.T, ff *fleetFixture, run domain.Run, commit domain.Hash) {
@@ -87,6 +95,7 @@ func TestReviewRejectionReasonReachesRework(t *testing.T) {
 	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
 		PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"strong"}, OK: true,
 	}))(t)
+	passReviewProbe(t, ff, commit.SHA256)
 	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	const facts = " (pkg/example.go:12; ordinary, fails, fix_lines 2)"
 	const reason = "Alice's input is dropped" + facts + "\nThe log shows [REDACTED_EMAIL]" + facts
@@ -135,9 +144,9 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
-			review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 			completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
+			review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 			hash := commit.SHA256
 			if tc.staleArtifact {
 				hash = artifact(domain.ArtifactCommit, "previous delivery").SHA256
@@ -168,8 +177,8 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 		stage  string
 		change bool
 	}{
-		{stage: "enqueue"}, {stage: "pending merge"}, {stage: "merge lease"}, {stage: "protected publication"},
-		{stage: "enqueue", change: true}, {stage: "pending merge", change: true},
+		{stage: "pending merge"}, {stage: "merge lease"}, {stage: "protected publication"},
+		{stage: "pending merge", change: true},
 		{stage: "merge lease", change: true}, {stage: "protected publication", change: true},
 	} {
 		stage, name := tc.stage, "denied"
@@ -178,11 +187,8 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 		}
 		t.Run(name+" after "+stage, func(t *testing.T) {
 			ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+			passReviewProbe(t, ff, commit.SHA256)
 			review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
-			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
-			if stage != "enqueue" {
-				completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
-			}
 			req := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionApprove)
 			req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
 			stale := req
@@ -226,13 +232,6 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 				check(t, ff.db.tx.DenyVerdict(t.Context(), verdicts[0].ID, ff.clock.at, ev))
 			}
 			switch stage {
-			case "enqueue":
-				completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
-				for _, run := range ff.db.tx.runs {
-					if run.Role == domain.RunMerge {
-						t.Fatalf("denied approval queued merge: %+v", run)
-					}
-				}
 			case "pending merge":
 				pull := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 				equal(t, "pending merge held", pull.Leased, false)
@@ -253,12 +252,11 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 
 	t.Run("changes requested after enqueue", func(t *testing.T) {
 		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+		passReviewProbe(t, ff, commit.SHA256)
 		review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		req := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionApprove)
 		req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
 		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
-		probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
-		completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
 		unwrap(ff.svc.RecordVerdict(t.Context(), actorFor(*review.Run), VerdictRequest{
 			DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: commit.SHA256,
 			Decision: domain.DecisionModify, Reason: "the synthetic input reaches the affected branch",
@@ -284,6 +282,12 @@ func TestApprovedAndExemptDeliveryPublication(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff, d, commit := reviewFixture(t, tc.tier, tc.lines)
+			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+			noMerge := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+			if noMerge.Leased {
+				t.Fatalf("leased before required probe completed: %+v", noMerge.Run)
+			}
+			completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
 			if tc.review {
 				review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 				req := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionApprove)
@@ -301,12 +305,7 @@ func TestApprovedAndExemptDeliveryPublication(t *testing.T) {
 					Provenance: domain.VerdictAgent, IdempotencyKey: "remark",
 				}))(t)
 			}
-			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
-			noMerge := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-			if noMerge.Leased {
-				t.Fatalf("leased before required probe completed: %+v", noMerge.Run)
-			}
-			completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
+
 			merge := pullReviewFixtureRole(t, ff, domain.RunMerge)
 			req := reviewPublicationRequest(d, merge, domain.Hash(reviewDeliveryOID))
 			permit := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, req))(t)
@@ -337,9 +336,9 @@ func reviewPublicationRequest(d domain.Dossier, run PullLeaseResult, hash domain
 
 func TestSameIntentReplacementNeedsFreshReview(t *testing.T) {
 	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
-	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 	completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
+	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	req := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionApprove)
 	req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
 	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
@@ -356,6 +355,7 @@ func TestSameIntentReplacementNeedsFreshReview(t *testing.T) {
 	progress, err := dispatch.DeliveryProgress(t.Context(), &ff.db.tx, current)
 	check(t, err)
 	equal(t, "prior review does not clear replacement", progress.Cleared, false)
+	passReviewProbe(t, ff, next.SHA256)
 	fresh := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	equal(t, "fresh review is a different run", fresh.Run.ID == review.Run.ID, false)
 }
@@ -368,9 +368,9 @@ func TestRetryAtReworkCapKeepsReviewFindings(t *testing.T) {
 	d = ff.dossier(d.ID)
 	d.ReworkCount, d.Attempts = times, countedAttempts(d, times)
 	put(&ff.db.tx.dossiers, d.ID, d)
-	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 	completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
+	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	req := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionReject)
 	req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "synthetic review transcript")}
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)

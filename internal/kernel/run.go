@@ -659,6 +659,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return domain.Run{}, err
 		}
 	}
+	checkFailed := false
 	for _, input := range req.Probes {
 		p := domain.ProbeResult{
 			ID: c.s.ids.NewID(), DossierID: d.ID, IntentRev: run.IntentRev, DeliverySHA256: input.DeliverySHA256,
@@ -711,6 +712,11 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return domain.Run{}, err
 		}
 
+		checkFailed = checkFailed || p.Result == domain.VerificationFail && d.Delivery != nil &&
+			p.DeliverySHA256 == d.Delivery.ArtifactSHA256 && slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
+			return check.ID == p.CheckID && check.Required
+		})
+
 		if p.Result == domain.VerificationPass {
 			// The check passes now, so no regression Ask for it is still a question (SPEC §4.5).
 			if err := c.noteCheckClosed(d, p, input.TestedCommit); err != nil {
@@ -721,6 +727,19 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			}
 		}
 	}
+	if checkFailed {
+		matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		if err := c.revokeRunsWhere(d.ID, "required_check_failed", func(r domain.Run) bool {
+			return r.Role != domain.RunReviewer || r.Kind != domain.KindItem || r.CommentReview() ||
+				r.IntentRev != d.Intent.Rev || !matches[r.ID]
+		}); err != nil {
+			return domain.Run{}, err
+		}
+	}
+
 	probes, err := c.tx.ProbeResults(c.ctx, d.ID)
 	if err != nil {
 		return domain.Run{}, err
@@ -1581,7 +1600,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if progress.ReviewOwed() && trial == nil {
 		roles = append(roles, domain.RunReviewer)
 	}
-	if progress.ChecksOwed && (!progress.Published || progress.Cleared || !d.HasMerge()) {
+	if progress.ChecksOwed {
 		roles = append(roles, domain.RunVerifier)
 	}
 	if !progress.Published && progress.MergeChecksPassed {

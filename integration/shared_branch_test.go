@@ -188,9 +188,6 @@ func (x *sharedGitFixture) deliverItemWithCheck(goal string, node domain.Node, c
 		ChangedPaths: []string{file},
 	})
 
-	reviewer := pull(domain.RunReviewer)
-	x.f.approveReview(node.ID, reviewer, art.SHA256, nil)
-
 	if len(beforeVerify) > 0 {
 		beforeVerify[0]()
 		client := &targetedVerifierClient{
@@ -207,6 +204,9 @@ func (x *sharedGitFixture) deliverItemWithCheck(goal string, node domain.Node, c
 			DeliverySHA256: art.SHA256, CheckID: "probe", EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,
 		}}, 0)
 	}
+
+	reviewer := pull(domain.RunReviewer)
+	x.f.approveReview(node.ID, reviewer, art.SHA256, nil)
 
 	x.authorizeOp(d, "refs/heads/main")
 	x.f.sweep()
@@ -1009,9 +1009,6 @@ func TestSharedBranchSeveralRepositoriesInOneItem(t *testing.T) {
 		Artifacts: []domain.Artifact{manifest, art1, art2}, ChangedPaths: []string{"1-alice-svc-a/a.txt", "2-alice-svc-b/b.txt"},
 	})
 
-	reviewer := pull(domain.RunReviewer)
-	f.approveReview(nodeA.ID, reviewer, manifest.SHA256, nil)
-
 	// Authorize both repositories.
 	for _, id := range []domain.ID{repo1.ID, repo2.ID} {
 		target := merge.RepositoryTarget(id, "refs/heads/main")
@@ -1042,6 +1039,9 @@ func TestSharedBranchSeveralRepositoriesInOneItem(t *testing.T) {
 	worked, err := agA.RunOnce(f.ctx())
 	check(t, err)
 	equal(t, "multi-repo verifier ran", worked, true)
+
+	reviewer := pull(domain.RunReviewer)
+	f.approveReview(nodeA.ID, reviewer, manifest.SHA256, nil)
 
 	worked, err = agA.RunOnce(f.ctx())
 	check(t, err)

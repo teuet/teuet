@@ -181,6 +181,10 @@ func TestL3ApprovalKeepsReview(t *testing.T) {
 				t.Errorf("open reason = %q, want %q", v.OpenReason, tc.why)
 			}
 			equal(t, "item view", unwrap(ff.svc.DossierView(t.Context(), d.ID))(t).SeenByL3, false)
+			if d.Intent.HasRequiredCommandCheck() {
+				probe := pullCurrentVerifier(t, ff, d)
+				unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, probeReceipt(*probe.Run, d, domain.VerificationPass)))(t)
+			}
 			pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		})
 	}
@@ -205,6 +209,10 @@ func TestL3ApprovalKeepsReviewOfOwnReport(t *testing.T) {
 				t.Errorf("open reason = %q, want %q", v.OpenReason, tc.why)
 			}
 			equal(t, "item view", unwrap(ff.svc.DossierView(t.Context(), d.ID))(t).SeenByL3, false)
+			if d.Intent.HasRequiredCommandCheck() {
+				probe := pullCurrentVerifier(t, ff, d)
+				unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, probeReceipt(*probe.Run, d, domain.VerificationPass)))(t)
+			}
 			pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		})
 	}

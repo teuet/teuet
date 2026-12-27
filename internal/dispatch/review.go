@@ -228,19 +228,16 @@ func (f reviewFacts) repair(artifact domain.Hash) *domain.Verdict {
 	return nil
 }
 
-// ConflictReviewContext describes an approved delivery of the current goal revision
-// that came back only because Git reported a conflict (SPEC §4.4).
-type ConflictReviewContext struct {
+// approvedReviewContext anchors a rework review to the last approved patch.
+type approvedReviewContext struct {
 	Approved      domain.Hash
 	Approval      domain.Verdict
+	ConflictOnly  bool
 	ConflictFiles []string
 }
 
-// conflictReview reports whether d's current delivery came back from an approved delivery of the
-// same goal revision only because Git reported a conflict, returning the approved delivery, its
-// approval verdict, and the conflicting files named by the mechanical rework(s).
-func conflictReview(ctx context.Context, tx store.Reader, d domain.Dossier) (*ConflictReviewContext, error) {
-	if tx == nil || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || len(d.RepoTargets) == 0 {
+func approvedReview(ctx context.Context, tx store.Reader, d domain.Dossier) (*approvedReviewContext, error) {
+	if tx == nil || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
 		return nil, nil
 	}
 	runs, err := tx.Runs(ctx, &d.ID)
@@ -255,11 +252,11 @@ func conflictReview(ctx context.Context, tx store.Reader, d domain.Dossier) (*Co
 	if err != nil {
 		return nil, err
 	}
-	return conflictReviewFromHistory(d, runs, history, verdicts), nil
+	return approvedReviewFromHistory(d, runs, history, verdicts), nil
 }
 
-func conflictReviewFromHistory(d domain.Dossier, runs []domain.Run, history []domain.AuditRow, verdicts []domain.Verdict) *ConflictReviewContext {
-	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || len(d.RepoTargets) == 0 {
+func approvedReviewFromHistory(d domain.Dossier, runs []domain.Run, history []domain.AuditRow, verdicts []domain.Verdict) *approvedReviewContext {
+	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
 		return nil
 	}
 	f := collectReviewFacts(d, runs, history, verdicts)
@@ -284,16 +281,12 @@ func conflictReviewFromHistory(d domain.Dossier, runs []domain.Run, history []do
 	var cleared []domain.Hash
 	var conflicts []string
 	var end int
+	conflictOnly := true
 	for i, row := range slices.Backward(history) {
 		if !DeliveryEvent(row) {
 			if end > 0 && row.Kind == domain.EventReworkDecided {
-				if row.Detail.ReasonCode != "merge_conflict" {
-					return nil
-				}
+				conflictOnly = conflictOnly && row.Detail.ReasonCode == "merge_conflict"
 				if cleared == nil {
-					if len(row.Detail.ArtifactHashes) == 0 {
-						return nil
-					}
 					cleared = row.Detail.ArtifactHashes
 				}
 			}
@@ -302,7 +295,7 @@ func conflictReviewFromHistory(d domain.Dossier, runs []domain.Run, history []do
 		run := f.deliveryRun(row)
 		if end > 0 {
 			previous := row.Detail.ArtifactHashes[0]
-			if !slices.Contains(cleared, previous) {
+			if previous == artifact || conflictOnly && !slices.Contains(cleared, previous) {
 				return nil
 			}
 			prevMatches := deliveryRunMatches(history[i:end], previous, false)
@@ -310,23 +303,27 @@ func conflictReviewFromHistory(d domain.Dossier, runs []domain.Run, history []do
 			if failed {
 				return nil
 			}
-			if len(reviewed) > 0 {
-				if v, ok := f.approvalVerdict(previous, reviewed); ok {
-					slices.Reverse(conflicts)
-					return &ConflictReviewContext{Approved: previous, Approval: v, ConflictFiles: conflicts}
+			v, ok := f.approvalVerdict(previous, reviewed)
+			if !ok {
+				if repair := f.repair(previous); repair != nil {
+					v, ok = *repair, true
 				}
 			}
-			if v := f.repair(previous); v != nil {
+			if ok {
 				slices.Reverse(conflicts)
-				return &ConflictReviewContext{Approved: previous, Approval: *v, ConflictFiles: conflicts}
+				return &approvedReviewContext{Approved: previous, Approval: v, ConflictOnly: conflictOnly, ConflictFiles: conflicts}
+			}
+			if !conflictOnly {
+				return nil
 			}
 		} else if row.Detail.ArtifactHashes[0] != artifact {
 			return nil
 		}
-		if run.ID == "" || !f.mechanical[run.ID] || run.Provenance == nil || *run.Provenance != domain.RunFromRework {
+		if run.ID == "" {
 			return nil
 		}
-		if files := extractConflictFiles(briefs[run.ID]); files != "" && !slices.Contains(conflicts, files) {
+		conflictOnly = conflictOnly && f.mechanical[run.ID] && run.Provenance != nil && *run.Provenance == domain.RunFromRework
+		if files := extractConflictFiles(briefs[run.ID]); conflictOnly && files != "" && !slices.Contains(conflicts, files) {
 			conflicts = append(conflicts, files)
 		}
 		end, cleared = i, nil
@@ -508,8 +505,11 @@ func reviewerMiss(ctx context.Context, tx store.Reader, d domain.Dossier, runs [
 		return false, nil
 	}
 	history, err := deliveryReviewHistory(ctx, tx, d.ID)
-	if err != nil || conflictReviewFromHistory(d, runs, history, verdicts) != nil {
+	if err != nil {
 		return false, err
+	}
+	if delta := approvedReviewFromHistory(d, runs, history, verdicts); delta != nil && delta.ConflictOnly {
+		return false, nil
 	}
 	for _, row := range slices.Backward(history) {
 		if !DeliveryEvent(row) {

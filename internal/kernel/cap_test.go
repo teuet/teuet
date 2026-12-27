@@ -31,8 +31,8 @@ func TestReviewedReworkPublishesPastItsCap(t *testing.T) {
 	pull := func() PullLeaseResult {
 		return unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 	}
-	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	completeReviewProbe(t, ff, *pullReviewFixtureRole(t, ff, domain.RunVerifier).Run, commit.SHA256)
+	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	reject := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionReject)
 	reject.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "first review")}
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, reject))(t)

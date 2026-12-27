@@ -402,8 +402,7 @@ func (tx *testTx) TokenReport(context.Context, domain.TimeRange) (domain.TokenRe
 
 type testTx struct {
 	store.Tx
-	reviewDurations    []float64
-	checkDurations     []float64
+
 	proposals          []domain.Proposal
 	blindSamples       []domain.BlindSample
 	evalCases          []domain.EvalCase
@@ -532,14 +531,6 @@ func (tx *testTx) Artifacts(context.Context) ([]domain.Artifact, error) {
 
 func (tx *testTx) AllArtifactLinks(context.Context) ([]domain.ArtifactLink, error) {
 	return slices.Clone(tx.links), nil
-}
-
-func (tx *testTx) ReviewDurations(context.Context, time.Time, time.Time) ([]float64, error) {
-	return tx.reviewDurations, nil
-}
-
-func (tx *testTx) CheckDurations(context.Context, domain.Check, time.Time, time.Time) ([]float64, error) {
-	return tx.checkDurations, nil
 }
 
 func (tx *testTx) AllProbeResults(context.Context) ([]domain.ProbeResult, error) {

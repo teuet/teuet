@@ -25,7 +25,7 @@ type reviewCheckout struct {
 	root, dir, oid       string
 	targetRef, targetOID string
 	reviewed             domain.Hash // the commit of the delivery reviewed before, if any
-	conflictReview       bool        // true when judging only what resolving a Git conflict changed
+	conflictReview       bool        // true when judging only changes since an approved patch
 }
 
 // reviewCheckouts resolves every repository of a reviewer lease before anything is prepared.
@@ -138,8 +138,8 @@ func (a *agent) prepareReview(ctx context.Context, run domain.Run, reviews []rev
 const maxConflictPatchDiffBytes = 32 << 10
 
 // patchDiffSince compares the approved delivery's patch against the new delivery's patch
-// (excluding changes brought by the target branch and line-number shifts) so a conflict
-// reviewer sees only what resolving the conflict changed (SPEC §4.4).
+// (excluding changes brought by the target branch and line-number shifts) so the
+// reviewer sees only what changed since approval (SPEC §4.4).
 func (a *agent) patchDiffSince(ctx context.Context, clone string, r reviewCheckout) string {
 	oid, err := a.readCommit(ctx, r.reviewed)
 	if err == nil {

@@ -363,7 +363,7 @@ type PullLeaseResult struct {
 	DeliveryPatchIdentities map[domain.ID]domain.Hash `json:",omitempty"`
 	// ReviewedSHA256s is what the review before this one judged: see dispatch.PullResult.
 	ReviewedSHA256s map[domain.ID]domain.Hash `json:",omitempty"`
-	// ConflictReview reports that this review judges only what resolving a Git conflict changed.
+	// ConflictReview reports that this review judges only the changes since an approved patch.
 	ConflictReview bool `json:",omitempty"`
 	// MayRepair lets the reviewer repair a small problem itself.
 	MayRepair bool `json:",omitempty"`

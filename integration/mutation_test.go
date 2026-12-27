@@ -54,14 +54,15 @@ func TestAnswer(t *testing.T) {
 	check(t, err)
 	f.succeed(node.ID, worker, []domain.Artifact{art}, &art.SHA256, nil, 0)
 	d = f.dossier(d.ID)
-	reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
-	f.approveReview(node.ID, reviewer, art.SHA256, nil)
 	agent := nodeagent.New(nodeagent.Config{NodeID: node.ID, CASRoot: cas, RepoRoots: map[domain.ID]string{repo.ID: g.root}},
 		kernelClient{f: f, node: nodePrincipal(node.ID)}, nil, nodeagent.NewGitWorktreeManager(t.TempDir()),
 		f.runner(node.ID), plugin.NewCommandVerifier(cas), f.clock)
 	worked, err := agent.RunOnce(f.ctx())
 	check(t, err)
 	equal(t, "worker commit verified", worked, true)
+
+	reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
+	f.approveReview(node.ID, reviewer, art.SHA256, nil)
 
 	write("incompatible.txt", "landed while delivery was being verified\n")
 	g.run("-c", "core.hooksPath="+os.DevNull, "commit", "-m", "concurrent publication")

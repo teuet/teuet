@@ -429,11 +429,11 @@ func TestStoppedCommitAfterPartialPublication(t *testing.T) {
 		t.Fatal("expected initial delivery")
 	}
 
-	// Approve review and pass required checks, then create a conflict on repo2's main before merge.
+	// Pass checks and approve review, then create a conflict on repo2's main before merge.
 	f.sweep()
+	f.passRequiredChecks(alice, f.dossier(d.ID))
 	reviewer, _ := f.pullRole(alice, domain.RunReviewer)
 	f.approveReview(alice, reviewer, cur.Delivery.ArtifactSHA256, nil)
-	f.passRequiredChecks(alice, f.dossier(d.ID))
 	check(t, commitFile(gRepo2.root, "upstream", "conflict.txt", "main line\n"))
 	f.sweep()
 

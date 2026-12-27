@@ -11,78 +11,27 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-const reviewAfterChecksField = "review_after_checks"
-const reviewTimingWindow = 7 * 24 * time.Hour
-
-func reviewsDelivery(run domain.Run, d domain.Dossier) bool {
+// ReviewsDelivery identifies an item review of its current delivery.
+func ReviewsDelivery(run domain.Run, d domain.Dossier) bool {
 	return run.Role == domain.RunReviewer && run.Kind == domain.KindItem && !run.CommentReview() &&
 		d.State == domain.DossierDelivered && d.Delivery != nil && d.Delivery.IntentRev == run.IntentRev &&
 		run.IntentRev == d.Intent.Rev
 }
 
-// reviewAfterChecks compares the sum of recent medians for the required commands
-// with the median review round. A check without a measurement leaves the review parallel.
-func reviewAfterChecks(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
-	before := d.Delivery.DeliveredAt
-	from := before.Add(-reviewTimingWindow)
-	reviews, err := tx.ReviewDurations(ctx, from, before)
-	if err != nil || len(reviews) == 0 {
-		return false, err
-	}
-	var total float64
-	for _, check := range d.Intent.Acceptance {
-		if !check.Required || !check.Kind.IsCommand() {
-			continue
-		}
-		samples, err := tx.CheckDurations(ctx, check, from, before)
-		if err != nil || len(samples) == 0 {
-			return false, err
-		}
-		total += medianFloat(samples)
-	}
-	if total > medianFloat(reviews) {
-		return false, nil
-	}
-	if d.Operation() != "" {
-		return OperationDone(ctx, tx, d)
-	}
-	if !d.HasMerge() {
-		return true, nil
-	}
-	// Checks that only remain on a published tree need review before they can run.
-	ready, err := MutationAllowsMerge(ctx, tx, d)
-	if err != nil || ready {
-		return false, err
-	}
-	review, err := DeliveryReview(ctx, tx, d)
-	if err != nil {
-		return false, err
-	}
-	published, err := DeliveryPublished(ctx, tx, d, review)
-	return !published && err == nil, err
-}
-
-// ReviewCheckWait reads the decision attached to a queued review. Once checks
-// clear, readyAt starts the dispatch stall clock for that review.
-func ReviewCheckWait(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) (waiting bool, readyAt time.Time, err error) {
-	if !reviewsDelivery(run, d) {
-		return false, time.Time{}, nil
-	}
-	rows, err := tx.Audit(ctx, store.AuditFilter{EntityID: &run.ID, DossierID: &d.ID,
-		Kinds: []domain.EventKind{domain.EventRunQueued, domain.EventRunFailover}})
-	if err != nil {
-		return false, time.Time{}, err
-	}
-	if !slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
-		return row.EntityID == run.ID && auditString(row, reviewAfterChecksField) == string(d.Delivery.ArtifactSHA256)
-	}) {
+// ReviewCheckWait holds a delivery review until its required command checks pass.
+func ReviewCheckWait(ctx context.Context, tx store.Reader, d domain.Dossier) (waiting bool, readyAt time.Time, err error) {
+	if d.State != domain.DossierDelivered || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || !d.Intent.HasRequiredCommandCheck() {
 		return false, time.Time{}, nil
 	}
 	results, err := LatestCommandResults(ctx, tx, d, nil)
-	if err != nil || !commandChecksPass(d, results, false) {
-		return err == nil, time.Time{}, err
+	if err != nil {
+		return false, time.Time{}, err
 	}
-	readyAt = run.QueuedAt
+	scoped := results[domain.ScopedCheckID]
+	if !commandChecksPass(d, results, false) || scoped.Result == domain.VerificationFail {
+		return true, time.Time{}, nil
+	}
+	readyAt = scoped.RecordedAt
 	for _, check := range d.Intent.Acceptance {
 		if at := results[check.ID].RecordedAt; check.Required && check.Kind.IsCommand() && at.After(readyAt) {
 			readyAt = at
@@ -98,19 +47,9 @@ func addReviewChecks(ctx context.Context, tx store.Reader, d domain.Dossier, ref
 	if !slices.ContainsFunc(d.Intent.Acceptance, func(c domain.Check) bool { return c.Required }) {
 		return nil
 	}
-	var results map[domain.ID]domain.ProbeResult
-	var running bool
-	if d.Intent.HasRequiredCommandCheck() {
-		var err error
-		if results, err = LatestCommandResults(ctx, tx, d, nil); err != nil {
-			return err
-		}
-		if !commandChecksPass(d, results, false) {
-			running, err = deliveryVerifierRunning(ctx, tx, d)
-			if err != nil {
-				return err
-			}
-		}
+	results, err := LatestCommandResults(ctx, tx, d, nil)
+	if err != nil {
+		return err
 	}
 	human := "awaiting human decision"
 	if slices.ContainsFunc(d.Intent.Acceptance, func(c domain.Check) bool { return c.Required && c.Kind == domain.CheckHuman }) {
@@ -147,8 +86,6 @@ func addReviewChecks(ctx context.Context, tx store.Reader, d domain.Dossier, ref
 			status = "awaiting this review"
 		case check.Kind == domain.CheckHuman:
 			status = human
-		case status == "" && running:
-			status = "running"
 		case status == "":
 			status = "pending"
 		case domain.ValidDigest(result.EvidenceSHA256):
@@ -163,19 +100,4 @@ func addReviewChecks(ctx context.Context, tx store.Reader, d domain.Dossier, ref
 	b.WriteString("Use only the output files named here. Search nowhere else for check output.\n\n")
 	ref.Text = b.String() + ref.Text
 	return nil
-}
-
-func deliveryVerifierRunning(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
-	runs, err := tx.Runs(ctx, &d.ID)
-	if err != nil {
-		return false, err
-	}
-	matches, err := DeliveryRuns(ctx, tx, d)
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(runs, func(r domain.Run) bool {
-		return r.Kind == domain.KindItem && r.Role == domain.RunVerifier && r.IntentRev == d.Intent.Rev &&
-			r.EndedAt == nil && r.LeaseEpoch > 0 && matches[r.ID]
-	}), nil
 }

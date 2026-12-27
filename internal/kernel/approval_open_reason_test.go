@@ -87,9 +87,9 @@ func TestApprovalReportsWhyItemStaysOpen(t *testing.T) {
 func TestApprovalNamesTheMerge(t *testing.T) {
 	ctx := t.Context()
 	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
-	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 	completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
+	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID:      review.Run.ID,
 		LeaseEpoch: review.Run.LeaseEpoch,
@@ -113,9 +113,9 @@ func TestReplayedApprovalKeepsOpenReason(t *testing.T) {
 		v := unwrap(ff.svc.RecordVerdict(ctx, owner, req))(t)
 		equal(t, "initial reason", v.OpenReason, "waiting for the review")
 
-		review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 		completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
+		review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID:      review.Run.ID,
 			LeaseEpoch: review.Run.LeaseEpoch,

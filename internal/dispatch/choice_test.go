@@ -61,6 +61,7 @@ func (f *choiceFleet) queue(id domain.ID, change ...func(*domain.Dossier, *domai
 func (f *choiceFleet) review(id domain.ID) {
 	f.queue(id, func(d *domain.Dossier, run *domain.Run) {
 		sha := hashHex(string(id))
+		d.Intent.Acceptance = nil
 		d.State, d.Delivery = domain.DossierDelivered, &domain.Delivery{ArtifactSHA256: sha, IntentRev: d.Intent.Rev, DeliveredAt: f.now}
 		f.tx.artifacts[sha] = domain.Artifact{SHA256: sha, Type: domain.ArtifactCommit}
 		run.Role = domain.RunReviewer
@@ -229,6 +230,9 @@ func TestFullPoolDoesNotHoldRuns(t *testing.T) {
 		run := f.tx.runs["run-1"]
 		run.Role = domain.RunVerifier
 		f.tx.runs[run.ID] = run
+		d := f.tx.dossiers[*run.DossierID]
+		d.Intent.Acceptance = f.d.Intent.Acceptance
+		f.tx.dossiers[d.ID] = d
 		leased := f.leases("alice", "run-1", 0)
 		if leased.PoolID != "" || leased.Runtime != "" || leased.Model != nil {
 			t.Fatalf("verifier lease = %+v, want no pool and no model", leased)
@@ -559,17 +563,8 @@ func TestReviewVendorIsNotRuntimeName(t *testing.T) {
 			poolCodex.ID:  poolCodex,
 		}
 
-		f.queue("run-1", func(d *domain.Dossier, run *domain.Run) {
-			sha := hashHex("run-1")
-			d.State, d.Delivery = domain.DossierDelivered, &domain.Delivery{ArtifactSHA256: sha, IntentRev: d.Intent.Rev, DeliveredAt: f.now}
-			f.tx.artifacts[sha] = domain.Artifact{SHA256: sha, Type: domain.ArtifactCommit}
-			run.Role = domain.RunReviewer
-			workerID := domain.ID("work-run-1")
-			f.ended(workerID, d.ID, "alice", "claude")
-			f.tx.links = append(f.tx.links, domain.ArtifactLink{
-				ID: "link-run-1", ArtifactSHA256: sha, DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: &workerID, LinkedAt: f.now,
-			})
-		})
+		f.review("run-1")
+		f.ended("work-run-1", "item-run-1", "alice", "claude")
 		return f
 	}
 

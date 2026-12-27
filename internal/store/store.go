@@ -109,8 +109,7 @@ type Reader interface {
 	AllArtifactLinks(context.Context) ([]domain.ArtifactLink, error)
 	ProbeResults(context.Context, domain.ID) ([]domain.ProbeResult, error)
 	AllProbeResults(context.Context) ([]domain.ProbeResult, error)
-	ReviewDurations(context.Context, time.Time, time.Time) ([]float64, error)
-	CheckDurations(context.Context, domain.Check, time.Time, time.Time) ([]float64, error)
+
 	Verdicts(context.Context, domain.ID) ([]domain.Verdict, error)
 	VerdictByKey(context.Context, domain.ID, string) (domain.Verdict, error)
 	Ask(context.Context, domain.ID) (domain.Ask, error)

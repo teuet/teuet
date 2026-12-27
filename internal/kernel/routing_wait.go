@@ -47,6 +47,7 @@ func canShowRoutingWait(d domain.Dossier, wait domain.DossierWait) bool {
 	return (dispatch.WorkerStateReady(d) || d.State == domain.DossierDelivered) &&
 		(wait.Detail == nil || wait.Detail.HeldPredicate == "" &&
 			!strings.HasPrefix(wait.Detail.Token, dispatch.RepoWaitPrefix) &&
+			wait.Detail.Token != domain.ReviewWaitingForChecks &&
 			!strings.HasPrefix(wait.Detail.Token, WindowsWaitPrefix)) &&
 		(wait.WaitingOn == "" || wait.WaitingOn == domain.WaitNone || wait.WaitingOn == domain.WaitNode)
 }
@@ -93,6 +94,14 @@ func routingWait(ctx context.Context, r store.Reader, d domain.Dossier, runs []d
 				return wait, err
 			}
 			if trial == nil {
+				checkWait, _, err := dispatch.ReviewCheckWait(ctx, r, d)
+				if err != nil {
+					return wait, err
+				}
+				if checkWait {
+					wait.Detail = &domain.WaitDetail{Token: domain.ReviewWaitingForChecks}
+					return wait, nil
+				}
 				reason = reviewBlock
 			}
 		}

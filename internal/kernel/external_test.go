@@ -512,8 +512,8 @@ func newExternalEdit(t *testing.T) *externalEdit {
 	const target = "example.invalid/alice/project:main"
 	ff.db.tx.repositories[0].Targets = []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: "fake=" + target}}
 	x := &externalEdit{fleetFixture: ff, d: d}
-	x.review(commit, domain.DecisionApprove)
 	completeReviewProbe(t, ff, *pullReviewFixtureRole(t, ff, domain.RunVerifier).Run, commit.SHA256)
+	x.review(commit, domain.DecisionApprove)
 	merging := pullReviewFixtureRole(t, ff, domain.RunMerge)
 	op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target)
 	permit := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, CheckSideEffectRequest{
@@ -600,6 +600,8 @@ func TestExternalEditIsReviewedDirectly(t *testing.T) {
 		t.Fatalf("links = %+v, want the content under the publishing run", links)
 	}
 
+	equal(t, "item before its check", x.dossier(d.ID).State, domain.DossierDelivered)
+	completeReviewProbe(t, x.fleetFixture, *pullReviewFixtureRole(t, x.fleetFixture, domain.RunVerifier).Run, content.SHA256)
 	x.review(content, domain.DecisionApprove)
 	labels := map[domain.ReviewerIndependence]int{}
 	for _, run := range unwrap(x.svc.DossierView(ctx, d.ID))(t).Runs {
@@ -610,8 +612,6 @@ func TestExternalEditIsReviewedDirectly(t *testing.T) {
 	if labels[domain.ReviewerSessionOnly] != 1 || labels[""] != 1 {
 		t.Errorf("reviewer independence = %v, want it for the worker's delivery only", labels)
 	}
-	equal(t, "item before its check", x.dossier(d.ID).State, domain.DossierDelivered)
-	completeReviewProbe(t, x.fleetFixture, *pullReviewFixtureRole(t, x.fleetFixture, domain.RunVerifier).Run, content.SHA256)
 	equal(t, "item", x.dossier(d.ID).State, domain.DossierConfirmed)
 	equal(t, "further reviews", x.runs(domain.RunReviewer)-reviews, 1)
 	equal(t, "further worker runs", x.runs(domain.RunWorker)-workers, 0)
@@ -633,8 +633,8 @@ func TestExternalEditNeedsItsReview(t *testing.T) {
 			c := command{s: x.svc.(*service), ctx: ctx, tx: &x.db.tx}
 			equal(t, "own delivery", unwrap(c.ownDelivery(x.dossier(x.d.ID)))(t), false)
 
-			review := pullReviewFixtureRole(t, x.fleetFixture, domain.RunReviewer).Run
 			completeReviewProbe(t, x.fleetFixture, *pullReviewFixtureRole(t, x.fleetFixture, domain.RunVerifier).Run, content.SHA256)
+			review := pullReviewFixtureRole(t, x.fleetFixture, domain.RunReviewer).Run
 			check(t, x.svc.Sweep(ctx))
 			equal(t, "item without a review", x.dossier(x.d.ID).State, domain.DossierDelivered)
 			if decision == "" {
@@ -712,8 +712,8 @@ func TestWaitTextWithOpenEarlierChangeAndNewerVersion(t *testing.T) {
 	worker := x.start(d, domain.RunWorker)
 	commit2 := artifact(domain.ArtifactCommit, "rev-2 commit")
 	unwrap(x.svc.RecordReceipt(ctx, actorFor(worker), receipt(worker, commit2)))(t)
-	x.review(commit2, domain.DecisionApprove)
 	completeReviewProbe(t, x.fleetFixture, *pullReviewFixtureRole(t, x.fleetFixture, domain.RunVerifier).Run, commit2.SHA256)
+	x.review(commit2, domain.DecisionApprove)
 
 	view = unwrap(x.svc.DossierView(ctx, x.d.ID))(t)
 	if view.Wait == nil || view.Wait.WaitingOn != domain.WaitExternal || view.Wait.Detail == nil {

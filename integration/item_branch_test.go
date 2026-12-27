@@ -147,7 +147,9 @@ func (f *branchFixture) deliver(d domain.Dossier, branch, target, file string) d
 	f.receipt(f.node.ID, *worker.Run, kernel.RunReceipt{
 		Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{commit}, DeliverySHA256: &commit.SHA256, ChangedPaths: []string{file},
 	})
-	f.approveReview(f.node.ID, *f.lease(domain.RunReviewer).Run, commit.SHA256, nil)
+	if !d.Intent.HasRequiredCommandCheck() {
+		f.approveReview(f.node.ID, *f.lease(domain.RunReviewer).Run, commit.SHA256, nil)
+	}
 	op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target)
 	ask, err := f.l0.OpenAsk(f.ctx(), owner, kernel.AskRequest{
 		Kind: domain.AskAuthorization, DossierIDs: []domain.ID{d.ID}, RootCauseKey: "side_effect_authorization:" + string(op),
@@ -404,6 +406,7 @@ func checkOnBranch(t *testing.T) {
 		return brief
 	}
 	equal(t, "base of the check before the merge", verify(domain.VerificationPass).BaseRef, release)
+	f.approveReview(f.node.ID, *f.lease(domain.RunReviewer).Run, commit.SHA256, nil)
 
 	merge := f.lease(domain.RunMerge)
 	permit, err := f.l0.CheckSideEffect(f.ctx(), nodePrincipal(f.node.ID), kernel.CheckSideEffectRequest{
