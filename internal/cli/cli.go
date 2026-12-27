@@ -25,11 +25,14 @@ type helpError string
 func (e helpError) Error() string { return string(e) }
 
 // Run handles one teuet invocation and returns its process exit status (SPEC §14.1).
-func Run(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
-	return runCLI(ctx, args, stdout, stderr, dialCommand, defaultWatchDeps(), nodeagent.DiscoverRuntimes)
+func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == resourceHolderArg {
+		return resourceHolder(args[1:], stdin, stdout, stderr)
+	}
+	return runCLI(ctx, args, stdout, stderr, dialCommand, defaultWatchDeps(), nodeagent.DiscoverRuntimes, stdin)
 }
 
-func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial commandDialer, watchDeps watchDeps, discover runtimeDiscovery) int {
+func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial commandDialer, watchDeps watchDeps, discover runtimeDiscovery, input ...io.Reader) int {
 	root := flag.NewFlagSet("teuet", flag.ContinueOnError)
 	root.SetOutput(io.Discard)
 	home := root.String("home", os.Getenv("TEUET_HOME"), "private ledger directory")
@@ -93,6 +96,9 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 		target:  targetOptions{strings.TrimSpace(*server), strings.TrimSpace(*tokenFile)},
 		session: session, mode: rootMode, stdout: stdout, stderr: stderr, dial: dial,
 		watchDeps: watchDeps, discover: discover}
+	if len(input) > 0 {
+		c.stdin = input[0]
+	}
 	if cmd.run != nil {
 		return cmd.run(&c, args[n:])
 	}
@@ -107,6 +113,7 @@ type invocation struct {
 	target           targetOptions
 	session          string
 	mode             outputMode
+	stdin            io.Reader
 	stdout, stderr   io.Writer
 	dial             commandDialer
 	watchDeps        watchDeps

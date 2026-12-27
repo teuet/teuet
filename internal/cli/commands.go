@@ -49,6 +49,7 @@ func init() {
 		cliEntry("node register", moreHelp, (*invocation).nodeRegister),
 		cliEntry("node run", moreHelp, plain(configured(parseNodeRunArgs, (*invocation).nodeRun))),
 		operatorEntry("node retire", "  Register, run, or retire a pull-only node", retireNodeOperation),
+		cliEntry("use", " <name>[:<count>] -- <command> [args...]  Run a command with a local resource", (*invocation).useResource),
 		cliEntry("node doctor", "               Check this machine's environment before it takes work", (*invocation).nodeDoctor),
 		cliEntry("node upgrade", "              Fetch, verify, and swap this node's binary (--to VER, --rollback)", plain(configured(parseNodeUpgradeArgs, (*invocation).nodeUpgrade))),
 		cliEntry("node runs", "                 List this node's active runs (dossier, role, runtime, age)", (*invocation).nodeRuns),

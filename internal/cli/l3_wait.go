@@ -167,14 +167,6 @@ func runL3Wait(ctx context.Context, cfg waitConfig, stdout io.Writer, jsonOut bo
 	return finishWait(stdout, domain.WaitInboxResult{TimedOut: true, Cursor: cursor, Owner: cfg.Owner}, jsonOut)
 }
 
-func tryFileLock(file *os.File) (bool, error) {
-	err := lockHandle(file, true)
-	if errors.Is(err, errWriterActive) {
-		return false, nil
-	}
-	return err == nil, err
-}
-
 // pollWaitInbox makes one bounded long-poll request, asking the server to honor pollTimeout and
 // giving the call waitClientGrace beyond that so the server's own graceful response, not a raced
 // local context cancellation, is what ends it.

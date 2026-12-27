@@ -71,6 +71,14 @@ func lockFile(path string, exclusive bool) (*os.File, error) {
 	return lock, nil
 }
 
+func tryFileLock(file *os.File) (bool, error) {
+	err := lockHandle(file, true)
+	if errors.Is(err, errWriterActive) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func ensurePrivateDir(path string) error {
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		return err

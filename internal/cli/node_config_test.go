@@ -213,7 +213,7 @@ func TestNodeAcceptanceTarget(t *testing.T) {
 
 func TestNodeConfigReachesRunAndDoctor(t *testing.T) {
 	deps := configNodeDeps(&configHost{}, &configNodeClient{})
-	home, base := nodeConfigFixture(t, `{"concurrency":4,"verifier_concurrency":2,"isolate_user_config":true,"runtimes":[`+codexDeclaration+`]}`)
+	home, base := nodeConfigFixture(t, `{"resources":{"compile":3},"concurrency":4,"verifier_concurrency":2,"isolate_user_config":true,"runtimes":[`+codexDeclaration+`]}`)
 	cfg, _, err := resolveNodeRunTarget(home, base)
 	if err != nil || cfg.Concurrency != 4 || cfg.VerifierConcurrency != 2 || !cfg.IsolateUserConfig || len(cfg.Runtimes) != 1 {
 		t.Fatalf("resolved = %+v, %v", cfg.NodeConfig, err)
@@ -232,6 +232,10 @@ func TestNodeConfigReachesRunAndDoctor(t *testing.T) {
 	}
 	if _, err := runNodeDoctor(t.Context(), home, nodeDoctorConfig{nodeRunConfig: base}, deps); err == nil || !strings.Contains(err.Error(), "unknown_field") {
 		t.Fatalf("node doctor with an invalid file: %v", err)
+	}
+	writeNodeConfig(t, home, `{"resources":{"compile":0}}`)
+	if _, err := runNodeDoctor(t.Context(), home, nodeDoctorConfig{nodeRunConfig: base}, deps); err == nil || !strings.Contains(err.Error(), `resource "compile" must have a positive total`) {
+		t.Fatalf("node doctor with invalid resources: %v", err)
 	}
 	if err := os.Remove(filepath.Join(home, nodeagent.NodeConfigName)); err != nil {
 		t.Fatal(err)

@@ -21,6 +21,28 @@ import (
 	"github.com/teuet/teuet/internal/work"
 )
 
+func TestNodeResourceBrief(t *testing.T) {
+	home := t.TempDir()
+	a := &agent{cfg: Config{ConfigFile: filepath.Join(home, NodeConfigName)}}
+	run := domain.Run{Role: domain.RunWorker}
+	workspace := runtimeWorkspace{prompt: "Worker brief.", bundled: true}
+	pull := kernel.PullLeaseResult{}
+	for _, config := range []string{`{}`, `{"resources":{"compile":3}}`, `{}`} {
+		writeConfigFile(t, a.cfg.ConfigFile, config)
+		req, _, _ := a.prepareRuntimeStart(t.Context(), run, pull, &workspace, nil, false)
+		if config == `{}` {
+			if req.Prompt != workspace.prompt {
+				t.Fatalf("prompt = %q", req.Prompt)
+			}
+			continue
+		}
+		const line = "Node resources: compile (3). Wrap just the command that needs a resource with `teuet use <name>[:<count>] -- <command> [args...]`."
+		if !strings.Contains(req.Prompt, "\n"+line+"\n") || req.Env["TEUET_HOME"] != home {
+			t.Fatalf("prompt = %q, node home = %q", req.Prompt, req.Env["TEUET_HOME"])
+		}
+	}
+}
+
 // TestNodeConfigFile covers node.json as the only place for the settings of a node (SPEC §9.3):
 // what the parser accepts, and what a running worker applies or refuses.
 func TestNodeConfigFile(t *testing.T) {
@@ -50,6 +72,9 @@ func TestNodeConfigFile(t *testing.T) {
 		{name: "runtime without command", file: `{"runtimes":[{"name":"alice"}]}`, err: "requires name and command"},
 		{name: "duplicate runtime", file: `{"runtimes":[{"name":"alice","command":"a"},{"name":"alice","command":"b"}]}`, err: `duplicate runtime "alice"`},
 		{name: "relative checkout", file: `{"repo_roots":{"repo":"checkout"}}`, err: "repo_roots"},
+		{name: "resources", file: `{"resources":{"compile":3}}`, want: NodeConfig{Resources: map[string]int{"compile": 3}}},
+		{name: "invalid resource name", file: `{"resources":{"../compile":3}}`, err: "resource name"},
+		{name: "invalid resource total", file: `{"resources":{"compile":-1}}`, err: "positive total"},
 		{name: "automatic workers", file: `{"concurrency":0}`, want: NodeConfig{}},
 		{name: "negative workers", file: `{"concurrency":-1}`, err: "concurrency"},
 		{name: "negative verifiers", file: `{"verifier_concurrency":-1}`, err: "verifier_concurrency"},

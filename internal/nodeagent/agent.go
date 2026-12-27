@@ -2342,6 +2342,15 @@ func (a *agent) prepareRuntimeStart(ctx context.Context, run domain.Run, pull ke
 		key, value, _ := strings.Cut(entry, "=")
 		env[key] = value
 	}
+	resources := ""
+	if a.cfg.ConfigFile != "" {
+		if data, err := a.readConfigFile(); err == nil {
+			if cfg, err := ParseNodeConfig(data); err == nil && len(cfg.Resources) > 0 {
+				resources = "\nNode resources: " + cfg.ResourceList() + ". Wrap just the command that needs a resource with `teuet use <name>[:<count>] -- <command> [args...]`.\n"
+				env["TEUET_HOME"] = filepath.Dir(a.cfg.ConfigFile)
+			}
+		}
+	}
 	// Model runs keep modest build parallelism while sharing the node with checks.
 	plugin.CapCPU(env, 2)
 	setDefaultEnv(env, "GIT_TERMINAL_PROMPT", "0")
@@ -2386,7 +2395,7 @@ func (a *agent) prepareRuntimeStart(ctx context.Context, run domain.Run, pull ke
 	}
 	startReq := plugin.StartRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, SessionID: sessionID,
-		CWD: w.wt.Path, Prompt: reference + note + resumePrompt(prompt, run.ResumeBriefDelta, sessionID, pull.SpaceContext), NamedModel: pull.NamedModel, Effort: run.Effort, Sandbox: sandbox, Env: env,
+		CWD: w.wt.Path, Prompt: reference + note + resumePrompt(prompt, run.ResumeBriefDelta, sessionID, pull.SpaceContext) + resources, NamedModel: pull.NamedModel, Effort: run.Effort, Sandbox: sandbox, Env: env,
 	}
 	if run.Model != nil {
 		startReq.Model = *run.Model
