@@ -147,7 +147,7 @@ func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 			dep, known := w.byID[id]
 			if !known {
 				line.WaitsFor = append(line.WaitsFor, domain.StatusBlocker{DossierID: id, Title: string(id)})
-			} else if line.Detail.MergeBusy() || line.Detail.HeldStack() || line.Detail.HeldRound() || w.open[d.ID][id] != "" {
+			} else if line.Detail.MergeBusy() || w.open[d.ID][id] != "" {
 				line.WaitsFor = append(line.WaitsFor, domain.StatusBlocker{DossierID: id, Handle: dep.Handle.Handle, Title: title(dep), State: dep.State})
 			}
 		}
@@ -270,12 +270,7 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 			}
 		}
 	}
-	if line.Detail.HeldStack() {
-		line.Group, line.Why, line.Stage, line.Next = domain.StatusWaiting, "waiting", domain.StageVerify, string(domain.StageVerify)
-		attachQueued()
-		return
-	}
-	if line.Detail.MergeBusy() || line.Detail.HeldRound() {
+	if line.Detail.MergeBusy() {
 		line.Group, line.Why, line.Stage, line.Next = domain.StatusWaiting, "waiting", domain.StageMerge, string(domain.StageMerge)
 		attachQueued()
 		return

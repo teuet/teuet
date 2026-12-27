@@ -331,7 +331,7 @@ func reviewPublicationRequest(d domain.Dossier, run PullLeaseResult, hash domain
 		OpID: domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, ref), DossierID: d.ID,
 		RunID: run.Run.ID, LeaseEpoch: run.Run.LeaseEpoch, LeaseNonce: run.LeaseNonce, IntentRev: d.Intent.Rev,
 		Action: domain.ActionMerge, Target: ref,
-		Publish: &MergeRefUpdate{RepoID: "repo-1", OldOID: strings.Repeat("a", 40), NewOID: string(hash)},
+		Publish: &MergeRefUpdate{RepoID: "repo-1", NewOID: string(hash)},
 	}
 }
 

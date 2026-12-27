@@ -315,7 +315,7 @@ func TestReviewerTierAfterMiss(t *testing.T) {
 		})
 	}
 
-	combinedReason := (&merge.CombinedFailure{Tip: strings.Repeat("b", 40), Failures: []string{"example.invalid/bob: TestRace"}}).Reason()
+	combinedReason := "combined_failure tip=" + strings.Repeat("b", 40) + " example.invalid/bob: TestRace"
 	addMergeOutcome := func(tx *fakeTx, d domain.Dossier, runID domain.ID, delivery domain.Hash, state domain.SideEffectState, reason string) {
 		opID := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
 		ended := now.Add(-30 * time.Second)

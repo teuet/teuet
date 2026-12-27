@@ -1335,7 +1335,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		ff.db.tx.repositories = []domain.Repository{{
 			ID: "repo-1", Root: resolved, RefTips: []domain.GitTip{{Ref: "refs/heads/other", OID: strings.Repeat("a", 40)}},
 		}}
-		req.Publish = &MergeRefUpdate{RepoID: "repo-1", Root: root, OldOID: strings.Repeat("a", 40), NewOID: strings.Repeat("b", 40)}
+		req.Publish = &MergeRefUpdate{RepoID: "repo-1", Root: root, NewOID: strings.Repeat("b", 40)}
 
 		c := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: owner, at: ff.clock.at}
 		err = c.authorizePublish(d, mergeRun, req)
@@ -1375,7 +1375,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		}}
 		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
 		put(&ff.db.tx.dossiers, d.ID, d)
-		req.Publish = &MergeRefUpdate{RepoID: "repo-1", Root: remoteRoot, OldOID: strings.Repeat("a", 40), NewOID: strings.Repeat("b", 40)}
+		req.Publish = &MergeRefUpdate{RepoID: "repo-1", Root: remoteRoot, NewOID: strings.Repeat("b", 40)}
 
 		c := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: owner, at: ff.clock.at}
 		if err := c.authorizePublish(d, mergeRun, req); err != nil {
@@ -1405,7 +1405,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		base := commitTree(t, root, "", "base")
 		tip := commitTree(t, root, base, "delivery")
 		mustGit(t, root, "update-ref", "refs/heads/main", base)
-		check(t, merge.UpdateProtectedRef(ctx, root, "refs/heads/main", base, tip, req.OpID, nil, func() error { return nil }))
+		check(t, merge.UpdateBranch(ctx, root, "refs/heads/main", base, tip, req.OpID))
 		check(t, os.Rename(root, filepath.Join(t.TempDir(), "offline")))
 		run.EndedAt = &ff.clock.at
 		ff.db.tx.runs[run.ID] = run

@@ -77,18 +77,6 @@ func (a *agent) uploadReceiptArtifacts(ctx context.Context, receipt *kernel.RunR
 	return nil
 }
 
-// uploadCheckEvidence uses the receipt uploader for one check.
-func (a *agent) uploadCheckEvidence(ctx context.Context, artifact domain.Artifact) (domain.Artifact, error) {
-	if a.cfg.CASPresigner == nil {
-		return artifact, nil
-	}
-	receipt := kernel.RunReceipt{Artifacts: []domain.Artifact{artifact}}
-	if err := a.uploadReceiptArtifacts(ctx, &receipt); err != nil {
-		return domain.Artifact{}, err
-	}
-	return receipt.Artifacts[0], nil
-}
-
 func prepareUpload(ctx context.Context, store *nodeStore, root string, artifact domain.Artifact,
 	scan func(domain.ArtifactType, []byte) ([]byte, domain.SecretScan),
 ) (domain.Artifact, []byte, error) {

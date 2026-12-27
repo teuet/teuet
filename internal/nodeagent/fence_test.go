@@ -38,11 +38,10 @@ func TestMergePublishesWithBuiltBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The first publish attempt loses the race to the concurrent advance; the runner
-	// rebuilds onto the moved tip and republishes. The final publish check carries that
-	// rebuilt base and its replayed head, not the superseded first attempt's.
+	// rebuilds onto the moved tip and submits the replayed head for publication.
 	published := testGit(t, root, "rev-parse", "main")
 	request := client.checkRequests[len(client.checkRequests)-1].Publish
-	if request == nil || request.OldOID != moved || request.NewOID != published {
+	if request == nil || testGit(t, root, "rev-parse", "main^") != moved || request.NewOID != published {
 		t.Fatalf("publication = %+v, want rebuilt base %s and published %s", request, moved, published)
 	}
 }
@@ -206,8 +205,8 @@ func TestPublishIsLinearAndKeepsAuthorship(t *testing.T) {
 			t.Fatalf("replayed shared.txt = %q, want both line edits", got)
 		}
 		publication := client.checkRequests[len(client.checkRequests)-1].Publish
-		if publication == nil || publication.OldOID != a || publication.NewOID != main {
-			t.Fatalf("publication = %+v, want %s -> %s", publication, a, main)
+		if publication == nil || publication.NewOID != main {
+			t.Fatalf("publication = %+v, want %s", publication, main)
 		}
 		if rec.State != domain.SideEffectCommitted || rec.ResultRef != main {
 			t.Fatalf("recorded %+v, want committed %s", rec, main)

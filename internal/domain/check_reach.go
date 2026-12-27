@@ -68,25 +68,3 @@ func ParseGoTest(spec string) (GoTestCommand, bool) {
 	cmd.Plain = plain
 	return cmd, true
 }
-
-// NamedGoTest recognizes commands whose fixed package graph can be inspected without
-// evaluating shell code. An assignment may affect which packages Go loads.
-func NamedGoTest(spec string) (env, flags, packages []string) {
-	cmd, ok := ParseGoTest(spec)
-	if !ok || cmd.Wildcard {
-		return nil, nil, nil
-	}
-	return cmd.Env, cmd.Flags, cmd.Packages
-}
-
-// CanCompareReach identifies probes for which the node can attempt a Git comparison.
-func (c Check) CanCompareReach() bool {
-	if c.Kind != CheckProbe || c.FailOnBase {
-		return false
-	}
-	if c.Reads != "" || c.ID == ScopedCheckID && c.Spec == ScopedCheckSpec {
-		return true
-	}
-	_, _, packages := NamedGoTest(c.Spec)
-	return len(packages) != 0
-}

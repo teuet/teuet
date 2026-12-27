@@ -197,9 +197,6 @@ func (m *gitWorktreeManager) Prepare(ctx context.Context, repoRoot string, dossi
 		return Worktree{}, fmt.Errorf("create worktree parent directory: %w", err)
 	}
 
-	if err := merge.ProtectRepository(ctx, absRepo); err != nil {
-		return Worktree{}, fmt.Errorf("protect repository refs: %w", err)
-	}
 	if err := cloneWorkspace(ctx, absRepo, wtDir); err != nil {
 		return Worktree{}, fmt.Errorf("clone isolated workspace: %w", err)
 	}
@@ -374,64 +371,4 @@ func pathWithinDir(child, parent string) bool {
 		return false
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-// Check each checkout independently so Git cannot hold up the heartbeat or
-// another checkout. An unfinished check already covers overlapping heartbeats.
-func (a *agent) checkRepositoryHooks(ctx context.Context) {
-	if ctx.Err() != nil {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for id, root := range a.cfg.RepoRoots {
-		if root == "" || a.hookChecks[id] != nil {
-			continue
-		}
-		if a.hookChecks == nil {
-			a.hookChecks = make(map[domain.ID]chan struct{})
-		}
-		done := make(chan struct{})
-		a.hookChecks[id] = done
-		go func() {
-			defer func() {
-				a.mu.Lock()
-				delete(a.hookChecks, id)
-				close(done)
-				a.mu.Unlock()
-			}()
-			path, managed, err := merge.RepositoryHooksInForce(ctx, root)
-			if managed || ctx.Err() != nil {
-				return
-			}
-			if err == nil {
-				err = merge.ProtectRepository(ctx, root)
-			}
-			if ctx.Err() != nil {
-				return
-			}
-			if err != nil {
-				a.stopServingUnprotected(ctx, id, root, fmt.Errorf("%w: effective hooks directory %q: %v", merge.ErrUnprotectedRepository, path, err))
-				return
-			}
-			msg, _ := domain.RedactText(fmt.Sprintf("teuet node run: restored hooks for repository %s after finding %q", id, path))
-			fmt.Fprintln(a.stderr(), msg)
-		}()
-	}
-}
-
-func (a *agent) waitHookChecks() {
-	for {
-		a.mu.Lock()
-		var done chan struct{}
-		for _, c := range a.hookChecks {
-			done = c
-			break
-		}
-		a.mu.Unlock()
-		if done == nil {
-			return
-		}
-		<-done
-	}
 }

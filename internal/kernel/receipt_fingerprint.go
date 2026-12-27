@@ -24,7 +24,7 @@ type receiptFingerprintPayload struct {
 	DeliverySHA256 *domain.Hash
 	RepoDeliveries []receiptFingerprintDelivery `json:",omitempty"`
 	Probes         []receiptFingerprintProbe
-	BatchChecked   bool `json:",omitempty"`
+
 	domain.TokenParts
 	Tokens              *int64
 	Cost                *float64
@@ -57,15 +57,14 @@ type receiptFingerprintDelivery struct {
 }
 
 type receiptFingerprintProbe struct {
-	DeliverySHA256   domain.Hash
-	CheckID          domain.ID
-	EvidenceSHA256   domain.Hash
-	Result           domain.VerificationResult
-	ReusedFrom       domain.Hash
-	TestedCommit     string                `json:",omitempty"`
-	TargetCommit     string                `json:",omitempty"`
-	Merge            *domain.ProbeMerge    `json:",omitempty"`
-	TestedTree       string                `json:",omitempty"`
+	DeliverySHA256 domain.Hash
+	CheckID        domain.ID
+	EvidenceSHA256 domain.Hash
+	Result         domain.VerificationResult
+	ReusedFrom     domain.Hash
+	TestedCommit   string             `json:",omitempty"`
+	Merge          *domain.ProbeMerge `json:",omitempty"`
+
 	ScopedBase       string                `json:",omitempty"`
 	DurationMs       *int64                `json:"duration_ms,omitempty"`
 	PackageDurations map[string]int64      `json:"package_durations,omitempty"`
@@ -89,7 +88,7 @@ func fingerprintReceipt(req RunReceipt) (domain.Hash, error) {
 	}
 	payload := receiptFingerprintPayload{
 		Review: req.Review, RunID: req.RunID, LeaseEpoch: req.LeaseEpoch, Outcome: req.Outcome, Artifacts: artifacts,
-		DeliverySHA256: req.DeliverySHA256, RepoDeliveries: deliveries, Probes: probes, BatchChecked: req.BatchChecked,
+		DeliverySHA256: req.DeliverySHA256, RepoDeliveries: deliveries, Probes: probes,
 		TokenParts: req.TokenParts, Tokens: req.Tokens, Cost: req.Cost, CostBasis: req.CostBasis, SessionID: req.SessionID,
 		WorktreePath: req.WorktreePath, ChangedPaths: req.ChangedPaths, FileStats: req.FileStats,
 		PatchIdentity: req.PatchIdentity, RepoPatchIdentities: req.RepoPatchIdentities, PatchWithheld: req.PatchWithheld, ErrorClass: req.ErrorClass,

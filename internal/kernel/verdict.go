@@ -1132,7 +1132,7 @@ func (c command) ownDelivery(d domain.Dossier) (bool, error) {
 
 // hasIrreversibleEffect reports whether the ledger holds an irreversible effect that was not
 // fence-rejected. It asks the one reversibility classifier: SideEffect.Irreversible marks every
-// fenced effect, including a staged-reversible protected merge, so it cannot answer this.
+// fenced effect, including a staged-reversible merge, so it cannot answer this.
 func hasIrreversibleEffect(effects []domain.SideEffect) bool {
 	return slices.ContainsFunc(effects, func(e domain.SideEffect) bool {
 		return reversibilityOf(e.Action, e.Target) == domain.Irreversible && e.State != domain.SideEffectFenceRejected

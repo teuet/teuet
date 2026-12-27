@@ -83,8 +83,10 @@ func TestVerifierReportsDeclaredAndUndeclaredScopedTimeout(t *testing.T) {
 			checks = append(checks, domain.Check{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Required: true, Spec: domain.ScopedCheckSpec})
 		}
 		t.Run(name, func(t *testing.T) {
-			m := newCombinedModule(t)
-			_, delivery := m.timeline(t)
+			m := newScopedTestModule(t)
+			delivery := m.branch(t, "probe", "change package b", map[string]string{
+				"b/extra.go": "package b\n",
+			})
 			logPath := scopedTimeoutGo(t)
 			casRoot := t.TempDir()
 			commit, err := plugin.PutCommit(casRoot, delivery)

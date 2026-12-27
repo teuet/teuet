@@ -389,7 +389,9 @@ func TestJoinInvitationRepairsAndStartsService(t *testing.T) {
 	check(t, os.WriteFile(filepath.Join(commands, "systemctl"), []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SERVICE_LOG\"\n"), 0o700))
 
 	f := newM2Fleet(t, t.TempDir())
-	registered, checkout := newGitRepo(t), newGitRepo(t)
+	checkoutDir, err := os.MkdirTemp(home, "repo-")
+	check(t, err)
+	registered, checkout := newGitRepo(t), newGitRepoAt(t, checkoutDir)
 	registered.commit("server base")
 	registered.run("remote", "add", "origin", "https://alice:fixture-secret@example.invalid/team/project.git")
 	repo := f.registerRepo(registered)
@@ -454,8 +456,9 @@ func TestJoinInvitationRepairsAndStartsService(t *testing.T) {
 		t.Fatalf("missing adapter model and tier: %s", config)
 	}
 	hook := checkout.run("rev-parse", "--path-format=absolute", "--git-path", "hooks/reference-transaction")
-	_, err = os.Stat(hook)
-	check(t, err)
+	if _, err := os.Stat(hook); !os.IsNotExist(err) {
+		t.Fatalf("join installed a reference transaction hook: %v", err)
+	}
 	equal(t, "checkout status after join", checkout.run("status", "--porcelain"), "")
 	for range 2 {
 		out, err = run("join")

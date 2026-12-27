@@ -1835,7 +1835,7 @@ const (
 const platformRefusalHypothesis = "the model platform refused the content"
 
 // Failures counts the failures of cause that the ledger holds for d, with the present one, and
-// reports whether that one is final (SPEC §4.5). Only the count of combined failures reads runs.
+// reports whether that one is final (SPEC §4.5). Only the count of external rejections reads runs.
 func Failures(cause domain.WakeCause, d domain.Dossier, runs []domain.Run) (n int, final bool) {
 	n = 1
 	switch cause {
@@ -1980,9 +1980,7 @@ func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier
 					continue
 				}
 			case fence.Detail.ReasonCode == merge.ReasonStaleBase || fence.Detail.ReasonCode == merge.ReasonSpeculativeRejected ||
-				fence.Detail.ReasonCode == merge.ReasonTargetChanged || fence.Detail.ReasonCode == merge.ReasonRebaseConflict ||
-				merge.ParseCombinedTimeout(fence.Detail.ReasonCode) != nil ||
-				merge.DeferredVerification(fence.Detail.ReasonCode):
+				fence.Detail.ReasonCode == merge.ReasonTargetChanged || fence.Detail.ReasonCode == merge.ReasonRebaseConflict:
 				// The target moved out from under this candidate or its registration changed;
 				// none of these ever counts toward the merge retry limit (SPEC §4.9).
 				// A conflict has its own rule and wake budget (domain.WakeRules).
@@ -2194,7 +2192,7 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 
 // leaseTargets resolves the typed repo metadata a node needs from L0 at grant time: the
 // dossier's explicit repo IDs (sorted) and, for roles that branch a worktree, each
-// repo's protected ref so a worker worktree is based on the actual merge target rather
+// repo's target ref so a worker worktree is based on the actual merge target rather
 // than the primary checkout's HEAD (SPEC §4.9; ProtectedRef resolves the item's
 // branch). Shadow runs are read-only and verifier/merge consume JSON inputs.
 // leaseTargets resolves a lease's repo IDs and base refs, and, for a reviewer lease, the
@@ -2541,7 +2539,7 @@ func selfContainedBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 	return queued, nil
 }
 
-func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, published map[domain.ID]string, reviewChangedPaths []string, checking ...merge.Candidate) (string, error) {
+func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, published map[domain.ID]string, reviewChangedPaths []string) (string, error) {
 	var knownText string
 	if run.Role == domain.RunWorker || run.Role == domain.RunReviewer {
 		var err error
@@ -2650,7 +2648,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		}
 		payload = verifier
 	case domain.RunMerge:
-		batch, err := mergeLeaseBrief(ctx, tx, d, checking...)
+		batch, err := mergeLeaseBrief(ctx, tx, d)
 		if err != nil {
 			return "", err
 		}
@@ -3682,34 +3680,26 @@ func resolveQueuedAuditBrief(ctx context.Context, r store.Reader, run domain.Run
 	return string(out), err
 }
 
-type leaseMergeBatch struct {
-	merge.Batch
-	DeliverySHA256 domain.Hash `json:"delivery_sha256,omitempty"`
-	PublishTo      string      `json:"publish_to,omitempty"`
-	ordinary       bool
-	protect        bool
-}
-
-func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, checking ...merge.Candidate) (any, error) {
+func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (any, error) {
 	if d == nil {
-		return leaseMergeBatch{Batch: merge.Batch{TargetRef: "refs/heads/main"}}, nil
+		return merge.Delivery{Candidate: merge.Candidate{TargetRef: "refs/heads/main"}}, nil
 	}
 	worker, err := succeededWorkerID(ctx, tx, d)
 	if err != nil {
 		return nil, err
 	}
-	build := func(repoID domain.ID, delivery domain.Hash) (leaseMergeBatch, error) {
+	build := func(repoID domain.ID, delivery domain.Hash) (merge.Delivery, error) {
 		ref := "refs/heads/main"
 		var repo domain.Repository
 		if repoID != "" {
 			var err error
 			repo, err = tx.Repository(ctx, repoID)
 			if err != nil {
-				return leaseMergeBatch{}, err
+				return merge.Delivery{}, err
 			}
 			ref, err = ProtectedRef(repo, *d)
 			if err != nil {
-				return leaseMergeBatch{}, err
+				return merge.Delivery{}, err
 			}
 		}
 		candidate := merge.Candidate{
@@ -3723,15 +3713,15 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, ch
 		}
 		target, err := PublicationTarget(ctx, tx, *d, repo, ref)
 		if err != nil {
-			return leaseMergeBatch{}, err
+			return merge.Delivery{}, err
 		}
 		if target != ref {
 			candidate.OperationTarget = target
 		}
 		// An unlisted branch is refused at the fence. An error here would stop every lease of the node.
 		entry, _ := repo.Target(ref)
-		return leaseMergeBatch{
-			Batch:          merge.Batch{RepoID: repoID, TargetRef: ref, Candidates: []merge.Candidate{candidate}},
+		return merge.Delivery{
+			Candidate: candidate, RepoID: repoID,
 			DeliverySHA256: delivery, PublishTo: entry.PublishTo,
 		}, nil
 	}
@@ -3754,7 +3744,7 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, ch
 	if err != nil {
 		return nil, err
 	}
-	payload := struct{ Batches []leaseMergeBatch }{}
+	payload := struct{ Repositories []merge.Delivery }{}
 	for i, repo := range repos {
 		if _, done := landed[repo.RepoID]; done && i < len(repos)-1 {
 			continue
@@ -3763,7 +3753,7 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, ch
 		if err != nil {
 			return nil, err
 		}
-		payload.Batches = append(payload.Batches, batch)
+		payload.Repositories = append(payload.Repositories, batch)
 		if (domain.PublicationTarget{PublishTo: batch.PublishTo}).External() != "" {
 			break // the next repository starts once this external change landed
 		}

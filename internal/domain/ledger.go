@@ -586,34 +586,13 @@ type ProbeMerge struct {
 	BranchHead string `json:"branch_head"`
 }
 
-// TestedTreeField identifies the tree checked by a verifier replaying a held merge.
-const TestedTreeField = "tested_tree"
-
-// EventHeldMergeChecked records the checked trees and the search for a failing delivery.
-const EventHeldMergeChecked EventKind = "merge.held_batch_checked"
-
-// HeldMergeBatchField pins the ordered deliveries at lease and records their check results.
-const HeldMergeBatchField = "held_merge_batch"
-
-const (
-	HeldMergeCheckAlone       = "held_merge_check_alone"
-	HeldMergeInheritedFailure = "held_merge_inherited_failure"
-)
-
-// BatchPublishedCommitField names the commit authorized by the batch check.
+// BatchPublishedCommitField names the landing in historical combined verification.
 const BatchPublishedCommitField = "batch_published_commit"
 
-// DefectMergeHold identifies the defect in the breaker's human-readable predicate.
+// DefectMergeHold identifies a circuit-breaker hold in a recorded predicate.
 const DefectMergeHold = " had a defect found at "
 
-// ReplayBasis identifies a checked tree and the target branch commit it was built on.
-type ReplayBasis struct {
-	Tree string
-	Base string
-}
-
-// TargetCommitField names the audit change that records the target branch commit a pre-merge
-// probe replayed the delivery onto (SPEC §8.7, §9.10).
+// TargetCommitField identifies the target of a historical replay check.
 const TargetCommitField = "target_commit"
 
 // ProbeFailureField names the audit change that records what failed in a failed check, from its

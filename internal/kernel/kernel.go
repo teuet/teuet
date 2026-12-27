@@ -18,7 +18,6 @@ import (
 	"github.com/teuet/teuet/internal/evolution"
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/inbox"
-	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/observer"
 	"github.com/teuet/teuet/internal/steer"
@@ -91,14 +90,10 @@ type ProbeEvidence struct {
 	// reused instead of re-running the command, keyed by (tree, command) (SPEC §4,
 	// requirement 2: verification that scales). Empty means the command ran.
 	ReusedFrom domain.Hash `json:",omitempty"`
-	// TestedCommit is the commit a repeated post-merge check ran on (SPEC §4.5), or the
-	// delivery replayed on that head for a held merge (SPEC §9.10).
-	TestedCommit string `json:",omitempty"`
-	// TargetCommit is the target branch commit a pre-merge check replayed the delivery onto.
-	TargetCommit string             `json:",omitempty"`
+	// TestedCommit identifies the snapshot used for a repeated check.
+	TestedCommit string             `json:",omitempty"`
 	Merge        *domain.ProbeMerge `json:",omitempty"`
-	// TestedTree is the replayed tree, independent of the replay commit's metadata.
-	TestedTree       string                `json:",omitempty"`
+
 	ScopedBase       string                `json:",omitempty"`
 	DurationMs       *int64                `json:"duration_ms,omitempty"`
 	PackageDurations map[string]int64      `json:"package_durations,omitempty"`
@@ -157,9 +152,9 @@ type RunReceipt struct {
 	DeliverySHA256 *domain.Hash
 	RepoDeliveries []domain.RepositoryDelivery `json:",omitempty"`
 	// BundleFiles lists the files of a bundle delivery; DeliverySHA256 is the hash of its manifest.
-	BundleFiles  []domain.BundleFile `json:"bundle_files,omitempty"`
-	Probes       []ProbeEvidence
-	BatchChecked bool `json:",omitempty"` // the checked batch landed, or its unchanged base was observed
+	BundleFiles []domain.BundleFile `json:"bundle_files,omitempty"`
+	Probes      []ProbeEvidence
+
 	// PackagesBrokenOnBase is a verifier's sorted list of at most MaxPackagesBrokenOnBase
 	// packages its scoped check skipped because they also fail on the base commit.
 	PackagesBrokenOnBase []string `json:"packages_broken_on_base,omitempty"`
@@ -520,17 +515,15 @@ type CheckSideEffectRequest struct {
 	Publish       *MergeRefUpdate           `json:",omitempty"`
 }
 
-// MergeRefUpdate asks the local target proxy to apply a protected fast-forward under the lease fence.
+// MergeRefUpdate names the candidate commit at the final publication fence.
 type MergeRefUpdate struct {
-	RepoID        domain.ID
-	Root          string
-	OldOID        string
-	NewOID        string
-	TreeOID       string             `json:",omitempty"`
-	NotAppliedOID string             `json:",omitempty"` // preceding candidate rejected by the ref update
-	Batch         *merge.BatchResult `json:",omitempty"`
-	BatchEvidence []domain.Artifact  `json:",omitempty"`
-	PublishTo     string             `json:",omitempty"`
+	RepoID domain.ID
+	Root   string
+	NewOID string
+
+	NotAppliedOID string `json:",omitempty"` // preceding candidate rejected by the ref update
+
+	PublishTo string `json:",omitempty"`
 }
 
 // CheckSideEffectResult reports whether L0 authorized the side effect and the persisted record (SPEC §4.10).
@@ -543,25 +536,14 @@ type CheckSideEffectResult struct {
 
 // RecordSideEffectRequest records committed or outcome_unknown status for a checked side effect (SPEC §4.10, §8.6).
 type RecordSideEffectRequest struct {
-	CheckArtifacts []domain.Artifact            `json:",omitempty"`
-	Comments       *[]domain.PublicationComment `json:"comments,omitempty"`
-	OpID           domain.Hash
-	RunID          domain.ID
-	LeaseEpoch     int64
-	LeaseNonce     string
-	State          domain.SideEffectState
-	ResultRef      string
-	Reason         string
-	// Conflict marks a Reason of merge.ReasonSpeculativeRejected as a confirmed content
-	// conflict rather than an ordinary first-attempt guess: the node already checked, right
-	// away, that the candidate still does not apply or replay onto the current target tip
-	// (the same replay nodeagent/fence.go's ApplyCandidate performs), so this was never a
-	// race a fresh fetch would clear. The kernel routes it straight to rebase-only rework
-	// instead of the exponential backoff an unconfirmed (Conflict: false) rejection still
-	// gets, with no streak threshold either way (SPEC §4.9 dossier: a conflict the node has
-	// already confirmed must never wait out a race that was never there). Ignored for every
-	// other Reason.
-	Conflict bool
+	Comments   *[]domain.PublicationComment `json:"comments,omitempty"`
+	OpID       domain.Hash
+	RunID      domain.ID
+	LeaseEpoch int64
+	LeaseNonce string
+	State      domain.SideEffectState
+	ResultRef  string
+	Reason     string
 	// ConflictPaths are the files Git reported as conflicting, untrusted text from the repository.
 	ConflictPaths []string `json:",omitempty"`
 }

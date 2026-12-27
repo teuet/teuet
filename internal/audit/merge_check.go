@@ -2,7 +2,6 @@ package audit
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -20,7 +18,6 @@ const MergeCheckAfter = 30 * time.Minute
 const mergeCheckRoot = "merge_check_slow:"
 
 type mergeCheck struct {
-	owner                     domain.ID
 	first, lastEnded, current domain.Run
 }
 
@@ -47,15 +44,13 @@ func mergeCheckAlerts(ctx context.Context, tx store.Reader, dossiers []domain.Do
 		default:
 			continue
 		}
-		if wait.Detail.HeldRound() || wait.Detail != nil && dispatch.RoutingRuleBlock(wait.Detail.Token) {
+		if wait.Detail != nil && dispatch.RoutingRuleBlock(wait.Detail.Token) {
 			continue
 		}
 		beforeMerge := dispatch.VerifierBeforeMerge(d)
 		eligible := func(r domain.Run) bool {
 			return r.IntentRev == d.Intent.Rev && (r.LeasedAt != nil || !r.QueuedAt.Before(d.Delivery.DeliveredAt)) &&
-				(r.Role == domain.RunMerge || beforeMerge) &&
-				(wait.Detail == nil || wait.Detail.HeldPredicate == "" ||
-					strings.Contains(wait.Detail.HeldPredicate, domain.DefectMergeHold))
+				(r.Role == domain.RunMerge || beforeMerge)
 		}
 		if !slices.ContainsFunc(byItem[d.ID], func(r domain.Run) bool { return eligible(r) && r.EndedAt == nil }) ||
 			!slices.ContainsFunc(byItem[d.ID], func(r domain.Run) bool { return eligible(r) && r.LeasedAt != nil }) {
@@ -79,7 +74,7 @@ func mergeCheckAlerts(ctx context.Context, tx store.Reader, dossiers []domain.Do
 				mergeQueued = r.QueuedAt
 			}
 		}
-		check := mergeCheck{owner: d.Owner}
+		check := mergeCheck{}
 		for _, r := range byItem[d.ID] {
 			if !eligible(r) || r.LeasedAt != nil && !review.Matches[r.ID] ||
 				!mergeQueued.IsZero() && r.Role == domain.RunVerifier && r.EndedAt != nil && !r.EndedAt.After(mergeQueued) {
@@ -141,68 +136,18 @@ func mergeCheckAlerts(ctx context.Context, tx store.Reader, dossiers []domain.Do
 		if !ok || sent[check.first.ID] || at.Sub(*check.first.LeasedAt) <= MergeCheckAfter {
 			continue
 		}
-
-		members, lead, err := mergeCheckBatch(ctx, tx, check.current, checks)
-		if err != nil {
-			return nil, nil, err
-		}
-		owned := []domain.ID{}
-		keys := []domain.ID{}
-		since := *check.first.LeasedAt
-		for _, id := range members {
-			peer, ok := checks[id]
-			if !ok {
-				continue
-			}
-			if peer.owner != d.Owner || sent[peer.first.ID] {
-				continue
-			}
-			owned = append(owned, id)
-			keys = append(keys, peer.first.ID)
-			sent[peer.first.ID] = true
-			if peer.first.LeasedAt.Before(since) {
-				since = *peer.first.LeasedAt
-			}
-		}
-		slices.Sort(keys)
 		alerts = append(alerts, domain.Alert{
-			Kind: domain.AlertMergeCheckSlow, RootCauseKey: mergeCheckRoot + domain.JoinIDs(keys),
-			Addressee: d.Owner, Tier: domain.InboxP1, DossierIDs: owned,
-			Message: fmt.Sprintf("Pre-merge check for %s since %s. %s", domain.JoinIDs(members),
-				since.Format(time.RFC3339), mergeCheckStatus(check, lead, waits[d.ID], at)),
+			Kind: domain.AlertMergeCheckSlow, RootCauseKey: mergeCheckRoot + string(check.first.ID),
+			Addressee: d.Owner, Tier: domain.InboxP1, DossierIDs: []domain.ID{d.ID},
+			Message: fmt.Sprintf("Pre-merge check for %s since %s. %s", d.ID,
+				check.first.LeasedAt.Format(time.RFC3339), mergeCheckStatus(check, waits[d.ID], at)),
 		})
 	}
 	return alerts, silent, nil
 }
 
-func mergeCheckBatch(ctx context.Context, tx store.Reader, run domain.Run, checks map[domain.ID]mergeCheck) ([]domain.ID, domain.Run, error) {
-	members := []domain.ID{*run.DossierID}
-	if run.Role != domain.RunMerge || run.LeasedAt == nil {
-		return members, run, nil
-	}
-	rows, err := tx.Audit(ctx, store.AuditFilter{EntityID: &run.ID, Kinds: []domain.EventKind{domain.EventRunLeased}})
-	if err != nil || len(rows) == 0 {
-		return members, run, err
-	}
-	for _, change := range rows[len(rows)-1].Detail.Changes {
-		if change.Field != domain.HeldMergeBatchField {
-			continue
-		}
-		var batch merge.Batch
-		if err := json.Unmarshal(change.After, &batch); err != nil {
-			return nil, run, err
-		}
-		for i, candidate := range batch.Candidates {
-			members = append(members, candidate.DossierID)
-			if lead := checks[candidate.DossierID].current; i == 0 && lead.ID == candidate.LeaseRunID {
-				run = lead
-			}
-		}
-	}
-	return domain.OrderedIDs(members), run, nil
-}
-
-func mergeCheckStatus(check mergeCheck, run domain.Run, wait domain.DossierWait, at time.Time) string {
+func mergeCheckStatus(check mergeCheck, wait domain.DossierWait, at time.Time) string {
+	run := check.current
 	if liveRunLease(run, at) {
 		var lines []string
 		for _, progress := range run.Checks {
@@ -221,8 +166,6 @@ func mergeCheckStatus(check mergeCheck, run domain.Run, wait domain.DossierWait,
 		}
 	}
 	switch {
-	case wait.Detail.HeldStack():
-		return fmt.Sprintf("Waiting for item %s in the check together.", wait.Detail.Ref)
 	case wait.Detail.MergeBusy():
 		return fmt.Sprintf("Waiting for the target branch, in use by item %s.", wait.Detail.Ref)
 	case run.LeasedAt != nil && !liveRunLease(run, at):

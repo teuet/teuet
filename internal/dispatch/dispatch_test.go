@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
 )
 
 func TestHardFilterOrder(t *testing.T) {
@@ -1028,32 +1029,16 @@ func TestPullLeaseBriefsAreStructuredForVerifierAndMerge(t *testing.T) {
 		if err != nil || !res.Leased || res.Run.Role != domain.RunMerge {
 			t.Fatalf("Pull merge: err=%v res=%+v", err, res)
 		}
-		var batch struct {
-			RepoID         domain.ID
-			TargetRef      string
-			DeliverySHA256 domain.Hash `json:"delivery_sha256"`
-			Candidates     []struct {
-				DossierID domain.ID
-				IntentRev domain.Revision
-				RunID     domain.ID
-				Branch    string
-				CommitOID string
-				TargetRef string
-				Checks    []domain.Check
-			}
-		}
+		var batch merge.Delivery
 		if err := json.Unmarshal([]byte(res.Brief), &batch); err != nil {
 			t.Fatalf("merge brief is not JSON: %v\n%s", err, res.Brief)
 		}
-		if batch.RepoID != "repo-1" || batch.TargetRef != "refs/heads/release" || batch.DeliverySHA256 != delivery || len(batch.Candidates) != 1 {
+		if batch.RepoID != "repo-1" || batch.TargetRef != "refs/heads/release" || batch.DeliverySHA256 != delivery {
 			t.Fatalf("merge batch = %+v", batch)
 		}
-		cand := batch.Candidates[0]
+		cand := batch.Candidate
 		if cand.DossierID != d.ID || cand.RunID != "worker-1" || cand.Branch != "fleet/"+string(d.ID)+"/"+string("worker-1") || cand.TargetRef != batch.TargetRef {
 			t.Fatalf("merge candidate = %+v", cand)
-		}
-		if len(cand.Checks) != 0 {
-			t.Fatalf("merge brief contains checks: %+v", cand.Checks)
 		}
 	})
 
@@ -1066,7 +1051,7 @@ func TestPullLeaseBriefsAreStructuredForVerifierAndMerge(t *testing.T) {
 		if err != nil || !res.Leased {
 			t.Fatalf("pull = %+v, %v", res, err)
 		}
-		var batch struct{ TargetRef string }
+		var batch merge.Delivery
 		if err := json.Unmarshal([]byte(res.Brief), &batch); err != nil || batch.TargetRef != "refs/heads/main" {
 			t.Fatalf("protected merge target = %q, %v", batch.TargetRef, err)
 		}
@@ -1082,7 +1067,7 @@ func TestPullLeaseBriefsAreStructuredForVerifierAndMerge(t *testing.T) {
 		if err != nil || !res.Leased {
 			t.Fatalf("pull = %+v, %v", res, err)
 		}
-		var batch struct{ TargetRef string }
+		var batch merge.Delivery
 		if err := json.Unmarshal([]byte(res.Brief), &batch); err != nil || batch.TargetRef != "refs/heads/main" {
 			t.Fatalf("protected merge target = %q, %v", batch.TargetRef, err)
 		}

@@ -66,25 +66,6 @@ type failOnBaseEvidence struct {
 	Classification string `json:"classification,omitempty"`
 }
 
-func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error) {
-	return v.verify(ctx, req, nil)
-}
-
-// RecordPass puts a successful combined check through the verifier's evidence and cache path.
-func RecordPass(ctx context.Context, casRoot string, req VerifyRequest, result RunCommandResult) {
-	v := commandVerifier{casRoot: casRoot}
-	_, _ = v.verify(ctx, req, &result)
-}
-
-// HasPlainPass reports whether a pass of a plain probe is cached for ref's tree and check's text.
-func HasPlainPass(ctx context.Context, casRoot, repoRoot, ref string, check domain.Check) bool {
-	if casRoot == "" || strings.TrimSpace(check.Spec) == "" || !reusableCheck(check, false) {
-		return false
-	}
-	_, ok := reusedProbeResult(casRoot, probeTreeSHA(ctx, repoRoot, ref), check.Spec, false)
-	return ok
-}
-
 // VerifyEnv returns the environment a command verifier passes to a probe.
 func VerifyEnv(req VerifyRequest) []string {
 	extra := map[string]string{
@@ -106,7 +87,7 @@ func reusableCheck(check domain.Check, reuseScoped bool) bool {
 	return check.Kind == "" || check.Kind == domain.CheckProbe
 }
 
-func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, completed *RunCommandResult) (VerifyResult, error) {
+func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error) {
 	if err := ctx.Err(); err != nil {
 		return VerifyResult{}, err
 	}
@@ -168,13 +149,7 @@ func (v *commandVerifier) verify(ctx context.Context, req VerifyRequest, complet
 	case req.Check.Kind == domain.CheckProbe && req.Check.FailOnBase:
 		evidence.Result, evidence.FailOnBase = v.verifyFailOnBase(ctx, req, env)
 	default:
-		var cmdRes RunCommandResult
-		var runErr error
-		if completed == nil {
-			cmdRes, runErr = req.runCommand(ctx, req.Worktree, env, req.Check.Spec)
-		} else {
-			cmdRes = *completed
-		}
+		cmdRes, runErr := req.runCommand(ctx, req.Worktree, env, req.Check.Spec)
 		if ctx.Err() != nil {
 			return VerifyResult{Result: domain.VerificationInconclusive}, ctx.Err()
 		}
@@ -244,16 +219,6 @@ func formatCoveredPackages(coveredBy map[string]domain.ID) string {
 	}
 	b.WriteString(". No command ran.")
 	return b.String()
-}
-
-// RecordFailedCheck stores a replay command that has already been judged.
-func RecordFailedCheck(casRoot string, req VerifyRequest, result RunCommandResult) (domain.Artifact, error) {
-	v := commandVerifier{casRoot: casRoot}
-	return v.storeEvidence(verifyEvidenceEnvelope{
-		RunID: req.RunID, LeaseEpoch: req.LeaseEpoch, DossierID: req.DossierID, IntentRev: req.IntentRev,
-		DeliverySHA256: req.DeliverySHA256, Commit: req.Commit, CheckID: req.Check.ID, CheckSpec: req.Check.Spec,
-		Result: domain.VerificationFail, commandEvidence: capturedCommand(result),
-	})
 }
 
 func (v *commandVerifier) storeEvidence(evidence verifyEvidenceEnvelope) (domain.Artifact, error) {

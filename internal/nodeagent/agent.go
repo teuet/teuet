@@ -188,11 +188,11 @@ type agent struct {
 
 	// Live node.json watch state: reloadMu is held by the one reload in flight, reloads waits for it; configError is
 	// guarded by mu so sendHeartbeat reads it race-free.
-	startConfig      NodeConfig // node.json at startup, the base for needsRestart
-	reloadMu         sync.Mutex
-	reloads          sync.WaitGroup
-	joining          []RuntimeSpec               // runtimes of the file a reload is applying, guarded by mu
-	hookChecks       map[domain.ID]chan struct{} // guarded by mu
+	startConfig NodeConfig // node.json at startup, the base for needsRestart
+	reloadMu    sync.Mutex
+	reloads     sync.WaitGroup
+	joining     []RuntimeSpec // runtimes of the file a reload is applying, guarded by mu
+
 	lastConfigBytes  []byte
 	lastConfigExists bool
 	lastConfigErrKey string
@@ -1191,30 +1191,6 @@ func (a *agent) allowedRepos() []domain.ID {
 	return append([]domain.ID{}, slices.Sorted(maps.Keys(a.repoRoots()))...)
 }
 
-// Stop reporting a checkout when an operation discovers that protection was lost.
-// As with a reload, in-flight runs keep the paths they already took.
-func (a *agent) stopServingUnprotected(ctx context.Context, id domain.ID, root string, cause error) {
-	if id == "" || !errors.Is(cause, merge.ErrUnprotectedRepository) {
-		return
-	}
-	a.reloadMu.Lock()
-	defer a.reloadMu.Unlock()
-	a.mu.Lock()
-	if a.cfg.RepoRoots[id] != root {
-		a.mu.Unlock()
-		return
-	}
-	roots := maps.Clone(a.cfg.RepoRoots)
-	delete(roots, id)
-	a.cfg.RepoRoots = roots
-	a.mu.Unlock()
-	msg, _ := domain.RedactText(cause.Error())
-	fmt.Fprintf(a.stderr(), "teuet node run: repository %s not served: %s\n", id, msg)
-	if err := a.reportDeclaration(ctx); err != nil {
-		a.recordConfigError(nil, false, err)
-	}
-}
-
 // RunOnce pulls and executes at most one leased run (SPEC §4.1).
 func (a *agent) RunOnce(ctx context.Context) (bool, error) {
 	return a.pullAndRun(ctx, nil)
@@ -1882,7 +1858,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		if wt.Path == "" {
 			prepared, err := a.worktrees.Prepare(ctx, repoRoot, dossierID, home.ID, readOnly, baseRef)
 			if err != nil {
-				a.stopServingUnprotected(ctx, repoID, repoRoot, err)
+
 				return environmentFailure("prepare worktree: %v", err)
 			}
 			if !readOnly && prepared.Branch != "" && !merge.IsFleetBranch(prepared.Branch) {
@@ -2963,7 +2939,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 		}
 		wt, err := a.worktrees.Prepare(ctx, repoRoot, *run.DossierID, run.ID, true, verifyBaseRef)
 		if err != nil {
-			a.stopServingUnprotected(ctx, payload.RepoID, repoRoot, err)
+
 			return environmentFailure("prepare verifier worktree: %v", err)
 		}
 		defer a.releaseVerifierWorktree(ctx, wt.Path)
@@ -2986,7 +2962,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 			}
 			wt, err := a.worktrees.Prepare(ctx, repoRoot, *run.DossierID, run.ID, true, baseRef)
 			if err != nil {
-				a.stopServingUnprotected(ctx, repoID, repoRoot, err)
+
 				return environmentFailure("prepare verifier worktree: %v", err)
 			}
 			defer a.releaseVerifierWorktree(ctx, wt.Path)
@@ -3003,7 +2979,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 		for i, check := range checks {
 			if check.ID == domain.ScopedCheckID && scoped != nil {
 				resolved := *scoped
-				resolved.Reads, resolved.Final = check.Reads, check.Final
+				resolved.Final = check.Final
 				checks[i] = resolved
 			}
 		}
@@ -3262,16 +3238,6 @@ func fetchSharedForVerify(ctx context.Context, repoID domain.ID, repoRoot string
 }
 
 // replayedDelivery returns the commit that the merge of oid would publish on tip.
-func replayedDelivery(ctx context.Context, repoRoot, tip, oid string) (string, error) {
-	g := &localMergeGit{}
-	ref, err := g.CreateTempRef(ctx, repoRoot, tip)
-	if err != nil {
-		return "", err
-	}
-	replayed, err := g.ApplyCandidate(ctx, repoRoot, ref, merge.Candidate{CommitOID: oid})
-	return replayed, errors.Join(err, g.DeleteTempRef(ctx, repoRoot, ref))
-}
-
 func checkoutPublished(ctx context.Context, source, path, oid string) error {
 	if err := cloneWorkspace(ctx, source, path); err != nil {
 		return err
@@ -3280,65 +3246,55 @@ func checkoutPublished(ctx context.Context, source, path, oid string) error {
 	return err
 }
 
-type mergeBatchInput struct {
-	merge.Batch
-	DeliverySHA256 domain.Hash `json:"delivery_sha256"`
-	PublishTo      string      `json:"publish_to"`
-}
-
 func (a *agent) executeMergeRun(ctx context.Context, run domain.Run, brief, mark string) kernel.RunReceipt {
 	if a.mergeRunner == nil {
 		return environmentFailure("merge runner is not configured")
 	}
 	var payload struct {
-		mergeBatchInput
-		Batches []mergeBatchInput
+		merge.Delivery
+		Repositories []merge.Delivery
 	}
 	if err := json.Unmarshal([]byte(brief), &payload); err != nil {
-		return environmentFailure("decode merge batch: %v", err)
+		return environmentFailure("decode merge delivery: %v", err)
 	}
-	batches := payload.Batches
-	if len(batches) == 0 {
-		batches = []mergeBatchInput{payload.mergeBatchInput}
+	repositories := payload.Repositories
+	if len(repositories) == 0 {
+		repositories = []merge.Delivery{payload.Delivery}
 	}
 	roots := a.repoRoots()
-	for _, batch := range batches {
+	for _, delivery := range repositories {
 		// An external place has no branch and no checkout, only an entry.
-		if root, served := roots[batch.RepoID]; batch.RepoID != "" && (!served || root == "" && batch.TargetRef != "") {
-			return environmentFailure("repository %q is not configured on node %s", batch.RepoID, a.cfg.NodeID)
+		if root, served := roots[delivery.RepoID]; delivery.RepoID != "" && (!served || root == "" && delivery.TargetRef != "") {
+			return environmentFailure("repository %q is not configured on node %s", delivery.RepoID, a.cfg.NodeID)
 		}
 	}
-	for _, batch := range batches {
-		if receipt := a.executeMergeBatch(ctx, run, batch, roots[batch.RepoID], mark); len(batches) == 1 || receipt.Outcome != domain.RunSucceeded {
+	for _, delivery := range repositories {
+		if receipt := a.executeMergeDelivery(ctx, run, delivery, roots[delivery.RepoID], mark); len(repositories) == 1 || receipt.Outcome != domain.RunSucceeded {
 			return receipt
 		}
 	}
 	return kernel.RunReceipt{Outcome: domain.RunSucceeded}
 }
 
-func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload mergeBatchInput, repoRoot, mark string) kernel.RunReceipt {
-	batch := payload.Batch
-	if batch.IsStack() {
-		return environmentFailure("merge stack lease ended")
-	}
-	if len(batch.Candidates) != 1 {
+func (a *agent) executeMergeDelivery(ctx context.Context, run domain.Run, payload merge.Delivery, repoRoot, mark string) kernel.RunReceipt {
+	if payload.Candidate.DossierID == "" {
 		return environmentFailure("merge brief is empty")
 	}
 	if payload.DeliverySHA256 != "" {
-		if payload.PublishTo != "" && batch.TargetRef == "" {
+		if payload.PublishTo != "" && payload.TargetRef == "" {
 			return a.publishExternal(ctx, run, payload, "")
 		}
 		oid, err := a.readCommit(ctx, payload.DeliverySHA256)
 		if err != nil {
 			return environmentFailure("read merge commit artifact: %v", err)
 		}
-		batch.Candidates[0].CommitOID = oid
+		payload.Candidate.CommitOID = oid
 	}
-	if batch.RepoID == "" {
+	if payload.RepoID == "" {
 		repoRoot = run.WorktreePath
 	}
 	if repoRoot == "" {
-		return environmentFailure("repository %q is not configured on node %s", batch.RepoID, a.cfg.NodeID)
+		return environmentFailure("repository %q is not configured on node %s", payload.RepoID, a.cfg.NodeID)
 	}
 
 	if payload.PublishTo != "" {
@@ -3349,10 +3305,8 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 		}
 	}
 
-	candidate := batch.Candidates[0]
-	candidate.TargetRef = batch.TargetRef
-	res, execErr := a.mergeRunner.Execute(ctx, repoRoot, run.ID, run.LeaseEpoch, batch.RepoID, candidate)
-	a.stopServingUnprotected(ctx, payload.RepoID, repoRoot, execErr)
+	res, execErr := a.mergeRunner.Execute(ctx, repoRoot, run.ID, run.LeaseEpoch, payload.RepoID, payload.Candidate)
+
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}
 	switch {
 	case res.State == domain.SideEffectOutcomeUnknown:
@@ -3360,7 +3314,7 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 		if execErr != nil {
 			receipt.ErrorMessage = execErr.Error()
 		}
-	case errors.Is(execErr, merge.ErrEnvironment), errors.Is(execErr, merge.ErrUnprotectedRepository):
+	case errors.Is(execErr, merge.ErrEnvironment):
 		// A Git invocation needed to build the merge failed for a reason other than a
 		// content conflict (e.g. a missing feature on an older Git). That is a node/host
 		// problem, not a rejected candidate, so classify it like any other environment
@@ -3377,7 +3331,7 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 		receipt.ErrorClass = string(plugin.ErrorFailure)
 		receipt.ErrorMessage = res.RejectionReason
 		if receipt.ErrorMessage == "" {
-			receipt.ErrorMessage = "merge batch rejected"
+			receipt.ErrorMessage = "merge rejected"
 		}
 	}
 	return receipt
@@ -4176,11 +4130,11 @@ func (a *agent) maybeStartRunHeartbeat(ctx context.Context) func() {
 		cancel()
 		wg.Wait()
 		a.reloads.Wait()
-		a.waitHookChecks()
+
 	}
 }
 
-// Configuration reads and hook checks run on the heartbeat cadence, independently of renewal.
+// Configuration reads run on the heartbeat cadence, independently of renewal.
 func (a *agent) runHeartbeatConfig(ctx context.Context) {
 	if a.hostL3 == nil {
 		_ = a.checkHeartbeatConfig(ctx)
@@ -4191,7 +4145,7 @@ func (a *agent) runHeartbeatConfig(ctx context.Context) {
 func (a *agent) checkHeartbeatConfig(ctx context.Context) error {
 	if !a.Draining() && !a.upgradePending.Load() {
 		a.maybeReloadConfig(ctx)
-		a.checkRepositoryHooks(ctx)
+
 	}
 	return nil
 }
@@ -4349,7 +4303,7 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	runs.Wait()
 	wg.Wait()
 	a.reloads.Wait()
-	a.waitHookChecks()
+
 	if hostingErr != nil {
 		return hostingErr
 	}
@@ -4529,7 +4483,7 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGrou
 	}
 }
 
-// claimRun counts a merge stack as one verifier before advertising capacity again.
+// claimRun counts a leased run before advertising capacity again.
 func (a *agent) claimRun(claimCtx, runCtx context.Context, instance string, target *dispatch.AcceptanceTarget) (RunCapacity, kernel.PullLeaseResult, func(), error) {
 	a.checkAdmission.Lock()
 	defer func() {
@@ -4547,14 +4501,7 @@ func (a *agent) claimRun(claimCtx, runCtx context.Context, instance string, targ
 	if err != nil || !pull.Leased || pull.Run == nil {
 		return capacity, pull, nil, err
 	}
-	run := *pull.Run
-	if run.Role == domain.RunMerge {
-		var batch mergeBatchInput
-		if json.Unmarshal([]byte(pull.Brief), &batch) == nil && batch.IsStack() {
-			run.Role = domain.RunVerifier
-		}
-	}
-	return capacity, pull, a.countRun(run), nil
+	return capacity, pull, a.countRun(*pull.Run), nil
 }
 
 // pullLease asks L0 for a lease. An answer it cannot read is logged once per cause and reported on

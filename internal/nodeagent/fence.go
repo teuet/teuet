@@ -85,16 +85,8 @@ func kernelFenceRequest(ctx context.Context, req merge.FenceCheckRequest) kernel
 
 // RecordOutcome forwards the runner’s verdict to the kernel.
 func (f *clientFence) RecordOutcome(ctx context.Context, opID domain.Hash, runID domain.ID, leaseEpoch int64, state domain.SideEffectState, resultRef, reason string, conflictPaths ...string) error {
-	var artifacts []domain.Artifact
-	if cache, ok := ctx.Value(combinedCacheKey{}).(combinedCache); ok && cache.artifacts != nil {
-		for _, art := range *cache.artifacts {
-			if strings.Contains(reason, art.CASRef) {
-				artifacts = append(artifacts, art)
-			}
-		}
-	}
-	return f.record(ctx, kernel.RecordSideEffectRequest{CheckArtifacts: artifacts, OpID: opID, RunID: runID, LeaseEpoch: leaseEpoch,
-		LeaseNonce: leaseNonce(ctx), State: state, ResultRef: resultRef, Reason: reason, Conflict: reason == merge.ReasonRebaseConflict,
+	return f.record(ctx, kernel.RecordSideEffectRequest{OpID: opID, RunID: runID, LeaseEpoch: leaseEpoch,
+		LeaseNonce: leaseNonce(ctx), State: state, ResultRef: resultRef, Reason: reason,
 		ConflictPaths: conflictPaths})
 }
 
@@ -323,11 +315,6 @@ func (g *localMergeGit) CommitMessage(ctx context.Context, repoRoot, oid string)
 	return merge.RunGit(ctx, repoRoot, "log", "-1", "--format=%B", oid)
 }
 
-func gitTree(ctx context.Context, repoRoot, ref string) (string, error) {
-	out, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}^{tree}")
-	return strings.TrimSpace(out), err
-}
-
 func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, targetRef string, opID domain.Hash) (string, error) {
 	token, repoID := merge.Publication(ctx)
 	if g.client == nil || !validOpID(opID) || token.OpID != opID {
@@ -347,17 +334,13 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 	if err != nil {
 		return "", err
 	}
-	treeOID, err := resolveLocalRef(ctx, repoRoot, newOID+"^{tree}")
-	if err != nil {
-		return "", err
-	}
 	target, isShared := merge.SharedTargetFrom(ctx)
 	publishTo := ""
 	if isShared {
 		publishTo = domain.SharedGitPrefix + target.URL + "#" + target.Branch
 	}
 	req := kernelFenceRequest(ctx, token)
-	req.Publish = &kernel.MergeRefUpdate{RepoID: repoID, Root: repoRoot, OldOID: oldOID, NewOID: newOID, TreeOID: treeOID,
+	req.Publish = &kernel.MergeRefUpdate{RepoID: repoID, Root: repoRoot, NewOID: newOID,
 		NotAppliedOID: merge.PublicationNotApplied(ctx), PublishTo: publishTo}
 	// L0 only authorizes the publish from ledger state and performs no Git work, so a
 	// dropped connection (e.g. a watcher restart) is idempotent to resubmit before
@@ -382,8 +365,8 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 		}
 		return "", fmt.Errorf("%w: %s", merge.ErrPushRejected, res.Reason)
 	}
-	// L0 authorized the publish from ledger state alone; apply the protected-ref
-	// update here, on this node's own checkout, under its permit fence. A stale or
+	// L0 authorized the publish from ledger state alone; apply the branch
+	// update here, on this node's own checkout, under the lease fence. A stale or
 	// rejected local apply surfaces to the runner exactly as before.
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -396,7 +379,7 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 		}
 		return newOID, nil
 	}
-	if err := merge.UpdateProtectedRef(applyCtx, repoRoot, targetRef, oldOID, newOID, opID, nil, func() error { return nil }); err != nil {
+	if err := merge.UpdateBranch(applyCtx, repoRoot, targetRef, oldOID, newOID, opID); err != nil {
 		return "", err
 	}
 	return newOID, nil

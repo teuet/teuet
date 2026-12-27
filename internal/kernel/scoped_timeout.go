@@ -6,8 +6,6 @@ import (
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/merge"
-	"github.com/teuet/teuet/internal/store"
 )
 
 // previousScopedTimeout reads the latest result on the delivery. A pass or
@@ -18,30 +16,6 @@ func (c command) previousScopedTimeout(d domain.Dossier) (*domain.ScopedTimeout,
 		return p.ScopedTimeout, err
 	}
 	return nil, err
-}
-
-func (c command) previousCombinedTimeout(d domain.Dossier, se domain.SideEffect) (*domain.ScopedTimeout, error) {
-	matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
-	if err != nil || !matches[se.RunID] {
-		return nil, err
-	}
-	id := domain.ID(se.OpID)
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{EntityID: &id, Kinds: []domain.EventKind{
-		domain.EventSideEffectFenceRejected, domain.EventSideEffectCommitted,
-	}})
-	if err != nil {
-		return nil, err
-	}
-	for _, row := range slices.Backward(rows) {
-		if len(row.Detail.RelatedIDs) == 0 || row.Detail.RelatedIDs[0] == se.RunID {
-			continue
-		}
-		if previous := merge.ParseCombinedTimeout(row.Detail.ReasonCode); previous != nil && matches[row.Detail.RelatedIDs[0]] {
-			return &previous.Timeout, nil
-		}
-		break
-	}
-	return nil, nil
 }
 
 func sharedTimedOutTests(previous, current *domain.ScopedTimeout) []string {

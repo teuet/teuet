@@ -138,7 +138,7 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 			op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, ref)
 			req := kernel.CheckSideEffectRequest{OpID: op, DossierID: d.ID, RunID: m.ID,
 				LeaseEpoch: m.LeaseEpoch, LeaseNonce: f.nonces[m.ID], IntentRev: d.Intent.Rev,
-				Action: domain.ActionMerge, Target: ref, Publish: &kernel.MergeRefUpdate{RepoID: repo.ID, OldOID: base, NewOID: tip}}
+				Action: domain.ActionMerge, Target: ref, Publish: &kernel.MergeRefUpdate{RepoID: repo.ID, NewOID: tip}}
 			ask, err := f.l0.OpenAsk(t.Context(), owner, kernel.AskRequest{
 				Kind: domain.AskAuthorization, DossierIDs: []domain.ID{d.ID}, RootCauseKey: "side_effect_authorization:" + string(op),
 				Question: "Approve fixture publication?", Options: []string{"approve", "deny"},
@@ -255,7 +255,7 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 				permit2, err := f.l0.CheckSideEffect(t.Context(), actor, kernel.CheckSideEffectRequest{
 					OpID: op, DossierID: d.ID, RunID: merge2.Run.ID, LeaseEpoch: merge2.Run.LeaseEpoch,
 					LeaseNonce: merge2.LeaseNonce, IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: ref,
-					Publish: &kernel.MergeRefUpdate{RepoID: repo.ID, OldOID: moved, NewOID: revision},
+					Publish: &kernel.MergeRefUpdate{RepoID: repo.ID, NewOID: revision},
 				})
 				check(t, err)
 				equal(t, "replayed merge permitted", permit2.Allowed, true)
@@ -265,7 +265,8 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 				})
 				check(t, err)
 				f.receipt(node.ID, *merge2.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded})
-				equal(t, "no post-merge verifier", pull(domain.RunVerifier).Leased, false)
+				equal(t, "merged delivery confirmed", f.dossier(d.ID).State, domain.DossierConfirmed)
+				equal(t, "no extra verifier after merge", pull(domain.RunVerifier).Leased, false)
 			}
 		})
 	}
@@ -341,7 +342,7 @@ func TestMechanicalRebaseMutationCheckCloses(t *testing.T) {
 			permit1, err := f.l0.CheckSideEffect(t.Context(), actor, kernel.CheckSideEffectRequest{
 				OpID: op, DossierID: d.ID, RunID: m1.ID, LeaseEpoch: m1.LeaseEpoch, LeaseNonce: f.nonces[m1.ID],
 				IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: ref,
-				Publish: &kernel.MergeRefUpdate{RepoID: repo.ID, OldOID: base, NewOID: tip},
+				Publish: &kernel.MergeRefUpdate{RepoID: repo.ID, NewOID: tip},
 			})
 			check(t, err)
 			equal(t, "original merge permitted", permit1.Allowed, true)
@@ -370,7 +371,7 @@ func TestMechanicalRebaseMutationCheckCloses(t *testing.T) {
 			permit2, err := f.l0.CheckSideEffect(t.Context(), actor, kernel.CheckSideEffectRequest{
 				OpID: op, DossierID: d.ID, RunID: m2.Run.ID, LeaseEpoch: m2.Run.LeaseEpoch, LeaseNonce: m2.LeaseNonce,
 				IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: ref,
-				Publish: &kernel.MergeRefUpdate{RepoID: repo.ID, OldOID: moved, NewOID: rebased},
+				Publish: &kernel.MergeRefUpdate{RepoID: repo.ID, NewOID: rebased},
 			})
 			check(t, err)
 			equal(t, "replayed merge permitted", permit2.Allowed, true)
@@ -485,7 +486,7 @@ func TestMechanicalRebaseMultiRepoReview(t *testing.T) {
 			permitA, err := f.l0.CheckSideEffect(t.Context(), actor, kernel.CheckSideEffectRequest{
 				OpID: opA, DossierID: d.ID, RunID: m1.ID, LeaseEpoch: m1.LeaseEpoch, LeaseNonce: f.nonces[m1.ID],
 				IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: string(repoA.ID) + ":" + ref,
-				Publish: &kernel.MergeRefUpdate{RepoID: repoA.ID, OldOID: baseA, NewOID: tipA},
+				Publish: &kernel.MergeRefUpdate{RepoID: repoA.ID, NewOID: tipA},
 			})
 			check(t, err)
 			equal(t, "repoA merge permitted", permitA.Allowed, true)
@@ -509,7 +510,7 @@ func TestMechanicalRebaseMultiRepoReview(t *testing.T) {
 			permitB, err := f.l0.CheckSideEffect(t.Context(), actor, kernel.CheckSideEffectRequest{
 				OpID: opB, DossierID: d.ID, RunID: m1.ID, LeaseEpoch: m1.LeaseEpoch, LeaseNonce: f.nonces[m1.ID],
 				IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: string(repoB.ID) + ":" + ref,
-				Publish: &kernel.MergeRefUpdate{RepoID: repoB.ID, OldOID: baseB, NewOID: tipB},
+				Publish: &kernel.MergeRefUpdate{RepoID: repoB.ID, NewOID: tipB},
 			})
 			check(t, err)
 			equal(t, "repoB merge permitted", permitB.Allowed, true)
@@ -539,7 +540,7 @@ func TestMechanicalRebaseMultiRepoReview(t *testing.T) {
 				permitB2, err := f.l0.CheckSideEffect(t.Context(), actor, kernel.CheckSideEffectRequest{
 					OpID: opB, DossierID: d.ID, RunID: m2.Run.ID, LeaseEpoch: m2.Run.LeaseEpoch, LeaseNonce: m2.LeaseNonce,
 					IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: string(repoB.ID) + ":" + ref,
-					Publish: &kernel.MergeRefUpdate{RepoID: repoB.ID, OldOID: movedB, NewOID: rebasedB},
+					Publish: &kernel.MergeRefUpdate{RepoID: repoB.ID, NewOID: rebasedB},
 				})
 				check(t, err)
 				equal(t, "replayed repoB merge permitted", permitB2.Allowed, true)
@@ -549,7 +550,8 @@ func TestMechanicalRebaseMultiRepoReview(t *testing.T) {
 				})
 				check(t, err)
 				f.receipt(node.ID, *m2.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded})
-				equal(t, "no post-merge verifier", pull(domain.RunVerifier).Leased, false)
+				equal(t, "merged delivery confirmed", f.dossier(d.ID).State, domain.DossierConfirmed)
+				equal(t, "no extra verifier after merge", pull(domain.RunVerifier).Leased, false)
 			}
 		})
 	}

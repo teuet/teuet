@@ -5,7 +5,6 @@ package merge
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -29,23 +28,21 @@ var (
 	// corrupt object, or a filesystem error). The node agent reports this as an environment
 	// failure rather than charging it as a merge rejection.
 	ErrEnvironment = errors.New("merge: git environment failure")
-	// ErrVerifyFailed means the temporary ref failed verification.
-	ErrVerifyFailed = errors.New("merge: temporary ref failed verification")
 	// ErrAuthorizationRequired means the final fence recorded a new hold.
 	ErrAuthorizationRequired = errors.New("merge: authorization required")
-	// ErrPushRejected means the protected ref refused the update and the result is known.
-	ErrPushRejected = errors.New("merge: protected ref rejected update")
+	// ErrPushRejected means the target ref refused the update and the result is known.
+	ErrPushRejected = errors.New("merge: target ref rejected update")
 	// ErrOutcomeUnknown means the op_id could not be found or ruled out on the target.
 	// The runner records outcome_unknown and does not push again (SPEC §4.10 step 4, §8.6).
 	ErrOutcomeUnknown = errors.New("merge: publish outcome unknown")
 	// ErrLostPushNotRetried means a publish response was lost, a query showed the op_id is
 	// absent, and the runner did not issue another push.
 	ErrLostPushNotRetried = errors.New("merge: lost publish was not retried")
-	// ErrStaleBase means the protected ref advanced past the delivery's base after it was
+	// ErrStaleBase means the target ref advanced past the delivery's base after it was
 	// built (SPEC §4.9, §8.4): a genuine fast-forward rejection distinct from a dead
 	// grant owner, resolved by rebuilding in the current merge lease.
 	// It satisfies errors.Is(err, ErrPushRejected).
-	ErrStaleBase = fmt.Errorf("%w: protected ref advanced past the delivery base", ErrPushRejected)
+	ErrStaleBase = fmt.Errorf("%w: target ref advanced past the delivery base", ErrPushRejected)
 	// ErrRefTransactionRejected means Git's reference transaction refused the update
 	// before anything moved (a hook rejection or a CAS mismatch whose ref did not
 	// actually change). The raw subprocess diagnostic stays on the node (K5).
@@ -71,12 +68,6 @@ var (
 // stable string, rather than the error itself, because it crosses the node/kernel RPC
 // boundary as a CheckSideEffectResult.Reason.
 const ReasonStaleBase = "stale_base"
-
-const CheckRoundWaitPrefix = "check_round_wait:"
-
-func DeferredVerification(reason string) bool {
-	return strings.HasPrefix(reason, CheckRoundWaitPrefix)
-}
 
 // ReasonSpeculativeRejected identifies an unconfirmed apply or verification rejection.
 const ReasonSpeculativeRejected = "speculative_merge_rejected"
@@ -112,66 +103,13 @@ func (e *TextConflict) Unwrap() error { return ErrTextConflict }
 // continues with the tested tip and the failures, see CombinedFailure.Reason.
 const ReasonCombinedFailure = "combined_failure"
 
-// CombinedFailure describes a historical merge-time test failure where the replay fails packages
-// that pass on the tip: the delivery and main each pass alone and fail together.
-type CombinedFailure struct {
-	Tip      string   // protected tip the replayed tree was tested against
-	Failures []string // package and test diagnostics
-	Checks   []BatchCheck
-}
-
-func (e *CombinedFailure) Error() string {
-	return "merge: replayed tree fails tests that pass on the protected tip"
-}
-
-// Reason is the ledger reason: ReasonCombinedFailure, the tip, then the failures.
-func (e *CombinedFailure) Reason() string {
-	detail := []rune(strings.Join(e.Failures, "; "))
-	if len(detail) > 1000 {
-		detail = detail[:1000]
-	}
-	parts := []string{ReasonCombinedFailure + " tip=" + e.Tip}
-	if len(detail) > 0 {
-		parts = append(parts, string(detail))
-	}
-	for _, check := range e.Checks {
-		parts = append(parts, check.FailureReason())
-	}
-	return strings.Join(parts, " ")
-}
-
-// CombinedTimeout records an inconclusive scoped Go check on a replayed tree.
-type CombinedTimeout struct {
-	Tip     string               `json:"tip"`
-	Timeout domain.ScopedTimeout `json:"timeout"`
-	Check   string               `json:"check,omitempty"`
-}
-
-func (e *CombinedTimeout) Error() string {
-	return "combined scoped Go tests reached their time limit"
-}
-
-func (e *CombinedTimeout) Reason() string {
-	raw, _ := json.Marshal(e)
-	return domain.ReasonScopedTimeout + " " + string(raw)
-}
-
-func ParseCombinedTimeout(reason string) *CombinedTimeout {
-	raw, ok := strings.CutPrefix(reason, domain.ReasonScopedTimeout+" ")
-	var e CombinedTimeout
-	if !ok || json.Unmarshal([]byte(raw), &e) != nil || !domain.ValidOID(e.Tip) {
-		return nil
-	}
-	return &e
-}
-
-// IsCombinedFailure reports whether a ledger reason was written by CombinedFailure.Reason.
+// IsCombinedFailure identifies a historical combined-test rejection.
 func IsCombinedFailure(reason string) bool {
 	_, _, ok := ParseCombinedFailure(reason)
 	return ok
 }
 
-// ParseCombinedFailure splits a ledger reason written by CombinedFailure.Reason.
+// ParseCombinedFailure splits a historical combined-test rejection.
 func ParseCombinedFailure(reason string) (tip, failures string, ok bool) {
 	rest, ok := strings.CutPrefix(reason, ReasonCombinedFailure)
 	if !ok {
@@ -184,40 +122,30 @@ func ParseCombinedFailure(reason string) (tip, failures string, ok bool) {
 	return strings.TrimPrefix(tip, "tip="), failures, true
 }
 
-// maxAutoRebase is the retry limit of the old stack runner.
-const maxAutoRebase = 3
-
-// IsFleetBranch reports whether ref is a worker-writable fleet/* branch rather than a protected ref (SPEC §9.6).
+// IsFleetBranch reports whether ref is a worker-writable fleet/* branch rather than a target ref (SPEC §9.6).
 func IsFleetBranch(ref string) bool {
 	return domain.IsFleetBranch(ref)
 }
 
 // Candidate is one ready dossier delivery branch queued for merge onto TargetRef (SPEC §4.9).
 type Candidate struct {
-	DossierID             domain.ID
-	IntentRev             domain.Revision
-	RunID                 domain.ID
-	Branch                string
-	CommitOID             string
-	DeliverySHA256        domain.Hash `json:",omitempty"`
-	LeaseRunID            domain.ID   `json:",omitempty"`
+	DossierID domain.ID
+	IntentRev domain.Revision
+	RunID     domain.ID
+	Branch    string
+	CommitOID string
+
 	TargetRef             string
 	OperationTarget       string `json:",omitempty"`
 	PreserveDirtyCheckout bool   `json:",omitempty"`
-	// Checks are the item's commands for the combined test; without one a Go module has a default (SPEC §4.9).
-	Checks []domain.Check `json:",omitempty"`
 }
 
-// Batch is an ordered merge brief for one repository and branch (SPEC §4.9).
-type Batch struct {
-	RepoID     domain.ID
-	TargetRef  string
-	Candidates []Candidate
-}
-
-// IsStack reports whether the batch was leased as a check stack.
-func (b Batch) IsStack() bool {
-	return len(b.Candidates) > 0 && b.Candidates[0].LeaseRunID != ""
+// Delivery names the candidate and publication target of one repository.
+type Delivery struct {
+	Candidate
+	RepoID         domain.ID
+	DeliverySHA256 domain.Hash `json:"delivery_sha256,omitempty"`
+	PublishTo      string      `json:"publish_to,omitempty"`
 }
 
 // Git abstracts local/remote Git operations performed by the node-side merge runner (SPEC §4.9–§4.10, §9.6).
@@ -248,7 +176,7 @@ type FenceCheckRequest struct {
 	Target     string
 }
 
-// FenceCheckResult reports whether L0 authorized the protected-ref update (SPEC §4.10).
+// FenceCheckResult reports whether L0 authorized the branch update (SPEC §4.10).
 type FenceCheckResult struct {
 	Allowed    bool
 	State      domain.SideEffectState
@@ -256,7 +184,7 @@ type FenceCheckResult struct {
 	PendingOID string
 }
 
-// Fence is the kernel fencing client invoked before any protected-ref update and after completion or timeout (SPEC §4.10, §8.6).
+// Fence is the kernel fencing client invoked before any branch update and after completion or timeout (SPEC §4.10, §8.6).
 type Fence interface {
 	Check(ctx context.Context, req FenceCheckRequest) (FenceCheckResult, error)
 	RecordOutcome(ctx context.Context, opID domain.Hash, runID domain.ID, leaseEpoch int64, state domain.SideEffectState, resultRef, reason string, conflictPaths ...string) error

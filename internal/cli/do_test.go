@@ -186,13 +186,18 @@ func TestDoAndSteerExplainRoutingBlocks(t *testing.T) {
 	assertContains(out, "applied", "candidate to review", "not:alpha/model-a", "--capability none")
 }
 
-func TestCheckFlagAcceptsFinalBesideReads(t *testing.T) {
+func TestCheckFlagRejectsRemovedReads(t *testing.T) {
 	opts := newOptions("do")
+	checks(opts)
+	if err := opts.Parse([]string{"--check", `{"id":"compare","kind":"probe","spec":"cmp a b","required":true,"reads":"a"}`}); err == nil || !strings.Contains(err.Error(), "reads") {
+		t.Fatalf("parse error = %v, want removed field rejected", err)
+	}
+	opts = newOptions("do")
 	specs := checks(opts)
-	if err := opts.Parse([]string{"--check", `{"id":"compare","kind":"probe","spec":"cmp a b","required":true,"reads":"a\nb","final":true}`, "--check", "true"}); err != nil {
+	if err := opts.Parse([]string{"--check", `{"id":"compare","kind":"probe","spec":"cmp a b","required":true,"final":true}`, "--check", "true"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := *specs; len(got) != 2 || !got[0].Final || got[0].Reads != "a\nb" || got[1].Final {
+	if got := *specs; len(got) != 2 || !got[0].Final || got[1].Final {
 		t.Fatalf("checks = %+v, want a final comparison and a plain command", got)
 	}
 }

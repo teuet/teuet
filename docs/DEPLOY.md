@@ -359,15 +359,15 @@ once after upgrading to rewrite the service definition with the new stop limit.
 
 ### How a node lands a merge
 
-L0 authorizes a protected merge from ledger state alone, resolving the target
+L0 authorizes a merge from ledger state alone, resolving the target
 repository by identity (the repository whose canonical publication target is
 the requested ref). The node that ran the merge then applies the ref update on
-its own checkout under its permit fence and reports the outcome, so a node on
+its own checkout with a compare-and-swap update and reports the outcome, so a node on
 a different machine than L0 can complete merges while L0 does no Git or
 filesystem work.
 
 Publishing is a linear fast-forward that keeps the delivery's authorship. If
-the delivery commit already descends from the protected tip, the ref moves to
+the delivery commit already descends from the target tip, the ref moves to
 that exact commit. If the tip has advanced, the node replays the delivery's
 commits onto it, keeping each commit's author and message (including
 `Co-Authored-By` trailers), and moves the ref to the replayed head. No merge or
@@ -494,7 +494,7 @@ reminder to the attention view until the declaration is finished.
 Without a registered target, a reviewed branch merges into the node checkout's
 **local** `main` and nothing is pushed. When several machines share one
 repository, register a shared Git branch (`--target "main:git=<URL>#main"`):
-nodes fetch before work, replay and run combined tests on the newest tip, and
+nodes fetch before work, rebase checked and reviewed deliveries onto the newest tip, and
 fast-forward push with the node user's Git configuration and credentials (never
 `--force`). To land work in a review system or another external place, give the
 repository a publisher target instead (`--target "main:<publisher>=<target>"`).

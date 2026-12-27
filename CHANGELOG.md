@@ -9,7 +9,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - `teuet say` keeps a delivered item in review, checks or merge. Use `teuet say --rework` or send `payload.rework: true` through the API to take the delivery back. Late messages appear in Confirm and `teuet dossier show`.
-- A merge released by verifier evidence regains its queue age for the same delivery, goal revision and target branch, leaving other merges free to proceed while it waits.
+- Checked and reviewed deliveries rebase onto the current target without a merge stack, a second set of checks, or an authorization wait for the branch.
+- The CLI and API no longer accept check `reads`. Versioned views use `contract_version: 7` and omit `held_merge_batches`. Historical items and their audit events remain readable. Upgrade the server, CLI and nodes together.
 - Lease selection reads open path claims for merge coordination and uses indexed lookups for a bounded sample of relevant history in lease briefs.
 
 ## [0.8.0] - 2026-12-26

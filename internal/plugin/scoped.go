@@ -146,19 +146,6 @@ func (v *commandVerifier) judgeScoped(ctx context.Context, req VerifyRequest, en
 	return e, len(e.Regressions) > 0
 }
 
-// JudgeScoped applies judgeScoped to a failed `go test` run the caller made itself in
-// worktree, against baseOID: it returns the packages judged a regression, so a caller
-// outside the verifier judges failures the same way. runnable is false when the command
-// could not run at all.
-func JudgeScoped(ctx context.Context, worktree, baseOID, spec string, env []string, first RunCommandResult) (regressions []string, runnable bool) {
-	if Unrunnable(first.ExitCode) {
-		return nil, false
-	}
-	req := VerifyRequest{Worktree: worktree, BaseOID: baseOID, Check: domain.Check{ID: domain.ScopedCheckID, Spec: spec}}
-	e, _ := (&commandVerifier{}).judgeScoped(ctx, req, env, first)
-	return e.Regressions, true
-}
-
 // PackageExists reports whether the package's directory holds Go files in the checkout of
 // its module at root. A package outside the module path is assumed to exist.
 func PackageExists(root, modulePath, pkg string) bool {

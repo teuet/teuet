@@ -448,9 +448,6 @@ function stageBody(ctx, item, stage, cell) {
       const status = row([line, allowed].filter(Boolean).join(" · "), done ? "" : tone(s.state, bad ? "danger" : "warn"), s.irreversible && !view.merge_name ? (bad ? tone("irreversible", "danger") : tone(t("detail.merge.push", { target: oneLine(s.target, 60) }), "muted")) : "");
       return s.state === "fence_rejected" && s.reason ? [status, row(mergeRejection(ctx, view, s.reason))] : [status];
     });
-    for (const batch of view.held_merge_batches || []) {
-      if (batch.rejection) rows.push(row(mergeRejection(ctx, view, batch.rejection)));
-    }
   } else {
     // Verdict lines read newest first, each with its own time, so a rejected-then-approved item never reads
     // as contradictory (section 2.8).

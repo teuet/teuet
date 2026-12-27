@@ -227,7 +227,7 @@ func TestWindowsNpmCmdShim(t *testing.T) {
 
 func TestWindowsGitShell(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := RunShellCommand(t.Context(), dir, MergeEnv(nil, map[string]string{"PATH": dir}), 0, ":"); !errors.Is(err, ErrShellUnsupported) {
+	if _, err := runShellCommand(t.Context(), dir, MergeEnv(nil, map[string]string{"PATH": dir}), 0, nil, ":"); !errors.Is(err, ErrShellUnsupported) {
 		t.Fatalf("missing Git error: %v", err)
 	}
 	git, err := exec.LookPath("git.exe")
@@ -235,7 +235,7 @@ func TestWindowsGitShell(t *testing.T) {
 		t.Skip("Git for Windows is not installed on PATH")
 	}
 	env := MergeEnv(nil, map[string]string{"PATH": filepath.Dir(git)})
-	result, err := RunShellCommand(t.Context(), dir, env, 0, "part='check \"quote\"'\nprintf '%s\\r\\n' \"$part\" | grep check")
+	result, err := runShellCommand(t.Context(), dir, env, 0, nil, "part='check \"quote\"'\nprintf '%s\\r\\n' \"$part\" | grep check")
 	if err != nil || result.Stdout != "check \"quote\"\n" {
 		t.Fatalf("output %+v: %v", result, err)
 	}

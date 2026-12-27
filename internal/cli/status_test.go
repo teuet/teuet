@@ -64,40 +64,6 @@ func TestMergeWaitText(t *testing.T) {
 	}
 }
 
-func TestHeldStackWaitText(t *testing.T) {
-	const reason = "waits for the merge stack led by lead-001 to finish"
-	since := testTime.Add(-16 * time.Minute)
-	detail := &domain.WaitDetail{Token: domain.HeldStackWait, Ref: "id-dossier-lead-001"}
-	line := domain.StatusLine{Group: domain.StatusWaiting, Why: "waiting", Detail: detail, Since: since}
-	home := statusLedger(t, line)
-	if got := runRenderCommand(t, home, "status", "--text"); !strings.Contains(got, reason+"  16m ago") {
-		t.Errorf("status omits the stack wait and its age:\n%s", got)
-	}
-	view := domain.DossierView{Wait: &domain.DossierWait{Detail: detail, Since: since}}
-	if got := formatDossierView(encodeDossier(view), testTime); !strings.Contains(got, reason+" since "+since.UTC().Format(time.RFC3339)) {
-		t.Errorf("show omits the stack wait and its start:\n%s", got)
-	}
-}
-
-func TestHeldRoundWaitText(t *testing.T) {
-	deadline := testTime.Add(10 * time.Minute)
-	detail := &domain.WaitDetail{Token: domain.HeldRoundWait, Ref: "id-dossier-lead-001", RunID: "id-run-test-002", Until: &deadline, Reason: "check inputs may change"}
-	line := domain.StatusLine{Group: domain.StatusWaiting, Why: "waiting", Detail: detail, Since: testTime}
-	view := encodeDossier(domain.DossierView{Wait: &domain.DossierWait{Detail: detail, Since: testTime}})
-	view.Status = &line
-	reason := "waits for merge checks " + shortID(detail.RunID) + " led by " + shortID(detail.Ref) +
-		" because check inputs may change until " + deadline.UTC().Format(time.RFC3339) + " at the latest"
-	home := statusLedger(t, line)
-	for surface, text := range map[string]string{
-		"status": runRenderCommand(t, home, "status", "--text"),
-		"show":   formatDossierView(view, testTime),
-	} {
-		if strings.Count(text, reason) != 1 {
-			t.Errorf("%s should identify the round and deadline once:\n%s", surface, text)
-		}
-	}
-}
-
 func TestStatusLines(t *testing.T) {
 	ago := func(d time.Duration) time.Time { return testTime.Add(-d) }
 	lines := []domain.StatusLine{

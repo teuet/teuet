@@ -47,7 +47,7 @@ run. Join saves the runtime and the checkout in the new profile's `node.json`.
 Install protection for the mapped checkout so doctor can verify it.
 
 ```sh
-teuet join "$TEUET_SERVER" --member "$TEUET_MEMBER" --token-file "$TEUET_INVITE_FILE" --runtime "$TEUET_RUNTIME_SPEC" --repo "$TEUET_REPO" --install-hooks --no-service --text
+teuet join "$TEUET_SERVER" --member "$TEUET_MEMBER" --token-file "$TEUET_INVITE_FILE" --runtime "$TEUET_RUNTIME_SPEC" --repo "$TEUET_REPO" --no-service --text
 ```
 
 Read `node_id` from the profile’s `remote.json`. Check local qualification and

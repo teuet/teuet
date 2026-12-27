@@ -13,8 +13,6 @@ const (
 	AcceptanceReview       = "acceptance_review"
 	ReviewWaitingForChecks = "review is waiting for required checks"
 	HumanDecisionWait      = "human_decision"
-	HeldStackWait          = "held_stack"
-	HeldRoundWait          = "held_merge_round"
 	// ApprovalWait is the reason of a delivered item that no required check can confirm (SPEC §3.2 T4).
 	ApprovalWait = "no required check: a person has to approve or reject the delivery"
 )
@@ -25,16 +23,6 @@ const MergeBusyPrefix = "merge_busy:"
 // MergeBusy reports whether another item holds the repository's merge slot.
 func (d *WaitDetail) MergeBusy() bool {
 	return d != nil && strings.HasPrefix(d.Token, MergeBusyPrefix)
-}
-
-// HeldStack reports whether a live stack is using the branch's held verification slot.
-func (d *WaitDetail) HeldStack() bool {
-	return d != nil && d.Token == HeldStackWait
-}
-
-// HeldRound reports whether an ordinary merge is waiting for a held round.
-func (d *WaitDetail) HeldRound() bool {
-	return d != nil && d.Token == HeldRoundWait
 }
 
 // WaitFacts is what Wait has to know besides the item. A reader without a fact leaves it empty:

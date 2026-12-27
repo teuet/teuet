@@ -57,8 +57,3 @@ func newQueueKey(run domain.Run, d domain.Dossier, objective int, started, weekl
 	}
 	return key
 }
-
-const (
-	DefectHoldProvedCode = "defect_hold_proved"
-	DefectHoldEndedCode  = "defect_hold_ended"
-)

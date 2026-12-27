@@ -308,7 +308,7 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 	} else if change.Withdraw && strings.HasPrefix(req.Reason, merge.ReasonExternalClosed) {
 		req.Reason = merge.ReasonExternalWithdrawn
 	}
-	next, err := c.saveSideEffectOutcome(se, req.State, req.ResultRef, req.Reason, false, nil)
+	next, err := c.saveSideEffectOutcome(se, req.State, req.ResultRef, req.Reason, nil)
 	if err != nil || unknown {
 		return next, err
 	}

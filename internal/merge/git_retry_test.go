@@ -202,14 +202,11 @@ func TestPublishGitNeverStartedIsNotOutcomeUnknown(t *testing.T) {
 			root := initRepo(t)
 			base := commitFile(t, root, "f", "v1", "init")
 			head2 := branchFrom(t, root, "main", "fleet/d1/r1", "f", "v2", "second")
-			if err := ProtectRepository(t.Context(), root); err != nil {
-				t.Fatalf("ProtectRepository: %v", err)
-			}
 			opID := domain.SideEffectOpID("d1", 1, domain.ActionMerge, "refs/heads/main")
 
 			attempts := installFakeGit(t, 2, dllInitFailed, "", "--stdin")
-			if err := UpdateProtectedRef(t.Context(), root, "refs/heads/main", base, head2, opID, nil, func() error { return nil }); err != nil {
-				t.Fatalf("UpdateProtectedRef failed after retries: %v", err)
+			if err := UpdateBranch(t.Context(), root, "refs/heads/main", base, head2, opID); err != nil {
+				t.Fatalf("UpdateBranch failed after retries: %v", err)
 			}
 			if got := attempts(); got != 3 {
 				t.Fatalf("update-ref attempts = %d, want 3", got)
@@ -218,12 +215,12 @@ func TestPublishGitNeverStartedIsNotOutcomeUnknown(t *testing.T) {
 			head3 := branchFrom(t, root, "main", "fleet/d1/r2", "f", "v3", "third")
 			opID2 := domain.SideEffectOpID("d1", 2, domain.ActionMerge, "refs/heads/main")
 			attempts = installFakeGit(t, 10, dllInitFailed, "", "--stdin")
-			err := UpdateProtectedRef(t.Context(), root, "refs/heads/main", head2, head3, opID2, nil, func() error { return nil })
+			err := UpdateBranch(t.Context(), root, "refs/heads/main", head2, head3, opID2)
 			if errors.Is(err, ErrOutcomeUnknown) {
-				t.Fatalf("UpdateProtectedRef returned ErrOutcomeUnknown when git never started: %v", err)
+				t.Fatalf("UpdateBranch returned ErrOutcomeUnknown when git never started: %v", err)
 			}
 			if !errors.Is(err, ErrEnvironment) {
-				t.Fatalf("UpdateProtectedRef err = %v, want ErrEnvironment", err)
+				t.Fatalf("UpdateBranch err = %v, want ErrEnvironment", err)
 			}
 			if got := attempts(); got != windowsDLLInitMaxRetries+1 {
 				t.Fatalf("update-ref attempts = %d, want %d", got, windowsDLLInitMaxRetries+1)

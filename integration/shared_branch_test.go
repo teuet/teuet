@@ -59,8 +59,6 @@ func newSharedGitFixture(t *testing.T, registerTarget bool) *sharedGitFixture {
 	}
 	repo, err := f.l0.RegisterRepositoryWithOptions(f.ctx(), owner, req)
 	check(t, err)
-	check(t, merge.ProtectRepository(f.ctx(), alice))
-	check(t, merge.ProtectRepository(f.ctx(), bob))
 
 	nodeA := f.registerNode("node-alice", []domain.ID{repo.ID})
 	nodeB := f.registerNode("node-bob", []domain.ID{repo.ID})
@@ -313,7 +311,7 @@ func TestSharedBranchTwoNodesLinearReplay(t *testing.T) {
 			defer x.onlyNode(x.nodeB.ID)()
 			res, err := x.f.l0.PullLease(ctx, nodePrincipal(x.nodeB.ID), kernel.PullLeaseRequest{NodeID: x.nodeB.ID})
 			check(t, err)
-			if !res.Leased || res.Run.Role != domain.RunMerge {
+			if !res.Leased || res.Run.Role != domain.RunMerge || *res.Run.DossierID != d2.ID {
 				t.Fatal("second merge could not lease while the first merge was active")
 			}
 			x.f.nonces[res.Run.ID] = res.LeaseNonce
@@ -456,7 +454,7 @@ func TestSharedBranchLostAnswerRecoveredByOtherNode(t *testing.T) {
 			chk, err := x.f.l0.CheckSideEffect(x.f.ctx(), nodePrincipal(x.nodeA.ID), kernel.CheckSideEffectRequest{
 				OpID: opID, DossierID: d.ID, RunID: run.ID, LeaseEpoch: run.LeaseEpoch, LeaseNonce: res.LeaseNonce,
 				IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: "refs/heads/main",
-				Publish: &kernel.MergeRefUpdate{RepoID: x.repo.ID, Root: x.alice, OldOID: base, NewOID: commitOID, PublishTo: "git=" + x.bare + "#main"},
+				Publish: &kernel.MergeRefUpdate{RepoID: x.repo.ID, Root: x.alice, NewOID: commitOID, PublishTo: "git=" + x.bare + "#main"},
 			})
 			check(t, err)
 			if !chk.Allowed || chk.SideEffect.ResultRef != commitOID {
@@ -795,8 +793,6 @@ func TestSharedBranchSeveralRepositoriesInOneItem(t *testing.T) {
 			Targets: []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: "git=" + bare + "#main"}},
 		})
 		check(t, err)
-		check(t, merge.ProtectRepository(f.ctx(), alice))
-		check(t, merge.ProtectRepository(f.ctx(), bob))
 		return
 	}
 

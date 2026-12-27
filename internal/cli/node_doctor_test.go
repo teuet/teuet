@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/testutil"
 )
@@ -58,7 +57,7 @@ func TestNodeDoctorReportsMissingGoAndLongTmpdir(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg := nodeRunConfig{RepoRoots: map[domain.ID]string{"repo-go": goRepo}}
-		check := findDoctorCheck(t, nodeDoctorChecks(t.Context(), cfg, nil, nil, false), "tool go")
+		check := findDoctorCheck(t, nodeDoctorChecks(t.Context(), cfg, nil, nil), "tool go")
 		if check.OK {
 			t.Fatalf("want go reported as fail with go absent from PATH, got %+v", check)
 		}
@@ -68,7 +67,7 @@ func TestNodeDoctorReportsMissingGoAndLongTmpdir(t *testing.T) {
 	})
 
 	t.Run("tool go is not checked when no bound repo is a Go module", func(t *testing.T) {
-		for _, check := range nodeDoctorChecks(t.Context(), nodeRunConfig{}, nil, nil, false) {
+		for _, check := range nodeDoctorChecks(t.Context(), nodeRunConfig{}, nil, nil) {
 			if check.Name == "tool go" {
 				t.Fatalf("tool go must not run without a bound Go module repo, got %+v", check)
 			}
@@ -90,7 +89,7 @@ func TestNodeDoctorReportsMissingGoAndLongTmpdir(t *testing.T) {
 
 	t.Run("a healthy environment reports every check ok", func(t *testing.T) {
 		setDoctorTestTools(t)
-		for _, check := range nodeDoctorChecks(t.Context(), nodeRunConfig{}, nil, nil, false) {
+		for _, check := range nodeDoctorChecks(t.Context(), nodeRunConfig{}, nil, nil) {
 			if !check.OK {
 				t.Fatalf("check %q unexpectedly failed: %+v", check.Name, check)
 			}
@@ -112,7 +111,7 @@ func TestDoctorGoOnlyForGoRepos(t *testing.T) {
 	}
 
 	cfg := nodeRunConfig{RepoRoots: map[domain.ID]string{"repo-plain": nonGoRepo}}
-	for _, check := range nodeDoctorChecks(t.Context(), cfg, []domain.ID{"repo-plain"}, nil, false) {
+	for _, check := range nodeDoctorChecks(t.Context(), cfg, []domain.ID{"repo-plain"}, nil) {
 		if check.Name == "tool go" {
 			t.Fatalf("a non-Go bound repo must not require tool go, got %+v", check)
 		}
@@ -128,7 +127,7 @@ func TestNodeDoctorSaysFailedRuntimeIsRetried(t *testing.T) {
 			{Name: "codex", Command: "definitely-not-on-path-teuet-runtime"},
 		},
 	}
-	checks := nodeDoctorChecks(t.Context(), cfg, nil, nil, false)
+	checks := nodeDoctorChecks(t.Context(), cfg, nil, nil)
 	check := findDoctorCheck(t, checks, "runtime codex")
 	if check.OK {
 		t.Fatalf("want missing runtime reported as fail, got %+v", check)
@@ -217,7 +216,7 @@ func TestNodeDoctorShowsRuntimeVendor(t *testing.T) {
 			{Name: "bob", Command: "sh", PoolID: "bob-pool", Models: []string{"fast"}},
 		},
 	}
-	checks := nodeDoctorChecks(t.Context(), cfg, nil, nil, false)
+	checks := nodeDoctorChecks(t.Context(), cfg, nil, nil)
 	alice := findDoctorCheck(t, checks, "runtime alice")
 	if !alice.OK || !strings.Contains(alice.Detail, "(vendor example)") {
 		t.Fatalf("runtime alice check = %+v, want ok with (vendor example)", alice)
@@ -225,43 +224,6 @@ func TestNodeDoctorShowsRuntimeVendor(t *testing.T) {
 	bob := findDoctorCheck(t, checks, "runtime bob")
 	if !bob.OK || !strings.Contains(bob.Detail, "(vendor bob)") {
 		t.Fatalf("runtime bob check = %+v, want ok with (vendor bob)", bob)
-	}
-}
-
-func TestUnprotectedRepoIsNotServed(t *testing.T) {
-	ctx := t.Context()
-	alice, bob := t.TempDir(), t.TempDir()
-	for _, root := range []string{alice, bob} {
-		if _, err := merge.RunGit(ctx, root, "init", "--quiet"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// A worktree-local override would supersede any common hook path.
-	for _, args := range [][]string{
-		{"config", "extensions.worktreeConfig", "true"},
-		{"config", "--worktree", "core.hooksPath", ".bob-hooks"},
-	} {
-		if _, err := merge.RunGit(ctx, bob, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	roots := map[domain.ID]string{"alice": alice, "bob": bob}
-	registered := []domain.ID{"alice", "bob"}
-	var log bytes.Buffer
-	served, err := checkRepoRoots(ctx, roots, registered, nil, &log)
-	if err != nil || len(served) != 1 || served["alice"] != alice {
-		t.Fatalf("served = %v, error = %v", served, err)
-	}
-	if !strings.Contains(log.String(), "repository bob not served") || !strings.Contains(log.String(), "core.hooksPath") {
-		t.Fatalf("node log: %s", &log)
-	}
-	check := checkRepoRoot(ctx, "bob", bob, registered, nil, true)
-	if check.OK || !strings.Contains(check.Detail, "Git accepted the protection probe") || !strings.Contains(check.Detail, "teuet repo add") {
-		t.Fatalf("doctor result: %+v", check)
-	}
-	refs, err := merge.RunGit(ctx, bob, "for-each-ref", "refs/heads/teuet-probe-")
-	if err != nil || refs != "" {
-		t.Fatalf("temporary refs left by doctor: %q, %v", refs, err)
 	}
 }
 

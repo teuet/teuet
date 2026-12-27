@@ -115,7 +115,7 @@ func TestCircuitBreakerHoldsDefectClassTransiently(t *testing.T) {
 	defect.RepoTargets = d.RepoTargets
 	put(&ff.db.tx.dossiers, defect.ID, defect)
 	put(&ff.db.tx.sideEffects, "op-merge", domain.SideEffect{
-		OpID: "op-merge", DossierID: defect.ID, Action: domain.ActionMerge, State: domain.SideEffectCommitted, RequestedAt: ff.clock.at,
+		OpID: "op-merge", DossierID: defect.ID, Action: domain.ActionDeploy, State: domain.SideEffectCommitted, RequestedAt: ff.clock.at,
 	})
 	disposition := func(action domain.SideEffectAction) domain.Disposition {
 		c := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: l0, at: ff.clock.at}
@@ -127,7 +127,11 @@ func TestCircuitBreakerHoldsDefectClassTransiently(t *testing.T) {
 		return d, c.tx.AppendEvent(ctx, c.event(domain.EventDefectReported, domain.EntityDossier, defect.ID, &defect.ID))
 	}))(t)
 	before := maps.Clone(ff.db.tx.genomes)
-	equal(t, "merge proceeds with a reported defect", disposition(domain.ActionMerge).Kind, domain.DispositionProceed)
+	got := disposition(domain.ActionDeploy)
+	equal(t, "defect holds the affected class", got.Kind, domain.DispositionHold)
+	if got.HeldPredicate == "" || !strings.Contains(got.Reason, "circuit-breaker") {
+		t.Fatalf("breaker hold = %+v", got)
+	}
 	equal(t, "other classes keep proceeding", disposition(domain.ActionPush).Kind, domain.DispositionProceed)
 	equal(t, "the breaker writes no policy", reflect.DeepEqual(before, ff.db.tx.genomes), true)
 }
@@ -172,52 +176,13 @@ func setupGreenMerge(t *testing.T, ff *fleetFixture, authPrefs string) (domain.D
 	return d, req
 }
 
-// TestAutoWhenGreenAuthorizesMergeWithoutAsk requirement: a member who opted into
-// {"protected_merge":"auto_when_green"} gets a held protected merge authorized by L0, with no
-// authorization Ask opened, once the delivery's required probes all passed and no open P0/P1
-// finding names the dossier (SPEC §9.10).
-func TestAutoWhenGreenAuthorizesMergeWithoutAsk(t *testing.T) {
+func TestLegacyMergePreferenceIsIgnored(t *testing.T) {
 	ff := newFleetFixture(t)
-	ctx := t.Context()
 	d, req := setupGreenMerge(t, ff, `{"protected_merge":"auto_when_green"}`)
-
-	res := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
-	equal(t, "merge authorized without an Ask", res.Allowed, true)
-	equal(t, "no rejection reason", res.Reason, "")
-
-	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-	equal(t, "no authorization Ask opened", len(asks), 0)
-
-	rows := unwrap(ff.svc.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventSideEffectRequested}}))(t)
-	equal(t, "side effect requested row recorded", len(rows), 1)
-	decision := rows[0].Detail.Decision
-	if decision == nil {
-		t.Fatal("decision log not recorded with the effect")
-	}
-	equal(t, "decision carries the policy version", decision.PolicyVersion != "", true)
-	if !slices.Contains(decision.Facts.EvidenceRefs, autoWhenGreenEvidenceRef) {
-		t.Fatalf("decision facts = %+v, want the auto_when_green pref recorded", decision.Facts)
-	}
-}
-
-// TestAutoWhenGreenStillAsksWithOpenP1Finding requirement: an open P1 finding naming the dossier
-// still opens the usual authorization Ask, even though the owner opted into auto_when_green and
-// every required probe passed (SPEC §9.10).
-func TestAutoWhenGreenStillAsksWithOpenP1Finding(t *testing.T) {
-	ff := newFleetFixture(t)
-	ctx := t.Context()
-	d, req := setupGreenMerge(t, ff, `{"protected_merge":"auto_when_green"}`)
-	ff.db.tx.findings = append(ff.db.tx.findings, domain.AuditFinding{
-		ID: "finding-1", DossierID: d.ID, Severity: domain.SeverityP1, State: domain.FindingOpen,
-	})
-
-	res := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
-	equal(t, "merge still held", res.Allowed, false)
-	equal(t, "authorization required", res.Reason, authorizationRequired)
-
-	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-	equal(t, "authorization Ask opened", len(asks), 1)
-	equal(t, "ask kind", asks[0].Kind, domain.AskAuthorization)
+	result := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, req))(t)
+	equal(t, "authorization still required", result.Reason, authorizationRequired)
+	asks := unwrap(ff.db.tx.Asks(t.Context(), &d.ID))(t)
+	equal(t, "authorization question opened", len(asks), 1)
 }
 
 func TestHeldWaitDerivedFromLatestRejection(t *testing.T) {
@@ -338,61 +303,18 @@ func TestSetAutonomyIsHumanRatified(t *testing.T) {
 }
 
 func TestStandardMergeAuthorizationRequiresApprovedReview(t *testing.T) {
-	for _, tc := range []struct {
-		name                     string
-		noPreference, noApproval bool
-		severity                 domain.Severity
-	}{
-		{name: "approved and green"},
-		{name: "missing preference", noPreference: true},
-		{name: "missing approval", noApproval: true},
-		{name: "open P0", severity: domain.SeverityP0},
-		{name: "open P1", severity: domain.SeverityP1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
-			ctx := t.Context()
-			if !tc.noPreference {
-				put(&ff.db.tx.members, d.Owner, domain.TeamMember{ID: d.Owner, AuthorizationPrefs: json.RawMessage(`{"protected_merge":"auto_when_green"}`)})
-			}
-			reviewer := pullReviewFixtureRole(t, ff, domain.RunReviewer)
-			verifier := pullReviewFixtureRole(t, ff, domain.RunVerifier)
-			completeReviewProbe(t, ff, *verifier.Run, commit.SHA256)
-			if tc.noApproval {
-				pull := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{
-					NodeID: ff.node.ID,
-				}))(t)
-				equal(t, "merge leased", pull.Leased, false)
-				return
-			}
-			req := dispositionReceipt(t, *reviewer.Run, commit.SHA256, domain.DecisionApprove)
-			req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
-			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
-			lease := pullReviewFixtureRole(t, ff, domain.RunMerge)
-			if tc.severity != "" {
-				ff.db.tx.findings = append(ff.db.tx.findings, domain.AuditFinding{
-					ID: "finding", DossierID: d.ID, Severity: tc.severity, State: domain.FindingOpen,
-				})
-			}
-			request := reviewPublicationRequest(d, lease, commit.SHA256)
-			request.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDirectionIntent}
-			result := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, request))(t)
-			asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-			if tc.noPreference || tc.severity != "" {
-				equal(t, "permit", result.Allowed, false)
-				equal(t, "reason", result.Reason, authorizationRequired)
-				equal(t, "ask count", len(asks), 1)
-				equal(t, "ask kind", asks[0].Kind, domain.AskAuthorization)
-				return
-			}
-			equal(t, "permit", result.Allowed, true)
-			equal(t, "ask count", len(asks), 0)
-			rows := unwrap(ff.db.tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventSideEffectRequested}}))(t)
-			if len(rows) != 1 || rows[0].Detail.Decision == nil || !slices.Contains(rows[0].Detail.Decision.Facts.EvidenceRefs, autoWhenGreenEvidenceRef) {
-				t.Fatal("missing automatic authorization audit evidence")
-			}
-		})
-	}
+	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+	reviewer := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	verifier := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+	completeReviewProbe(t, ff, *verifier.Run, commit.SHA256)
+	pull := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+	equal(t, "merge waits for approval", pull.Leased, false)
+	req := dispositionReceipt(t, *reviewer.Run, commit.SHA256, domain.DecisionApprove)
+	req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
+	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
+	lease := pullReviewFixtureRole(t, ff, domain.RunMerge)
+	result := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, reviewPublicationRequest(d, lease, commit.SHA256)))(t)
+	equal(t, "reviewed and checked delivery gets a permit", result.Allowed, true)
 }
 
 // TestBreakerHoldsOtherEffectsOfRelatedWork: a deployment changes no file to compare, so after a
@@ -425,7 +347,7 @@ func TestBreakerHoldsOtherEffectsOfRelatedWork(t *testing.T) {
 				Action: domain.ActionDeploy, Target: "place", State: domain.SideEffectCommitted, RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at})
 			defectEvent(t, ff, defect)
 			c := command{s: ff.svc.(*service), ctx: t.Context(), tx: &ff.db.tx, actor: l0, at: ff.clock.at}
-			got, _, err := c.escapedDefect(d, domain.SideEffect{DossierID: d.ID, Action: domain.ActionDeploy, Target: "place"}, time.Hour, time.Time{}, nil)
+			got, err := c.escapedDefect(d, domain.SideEffect{DossierID: d.ID, Action: domain.ActionDeploy, Target: "place"}, time.Hour)
 			check(t, err)
 			equal(t, "held", got.predicate != "", tc.shared != "")
 			if !strings.Contains(got.predicate, tc.shared) {

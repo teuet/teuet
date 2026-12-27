@@ -119,7 +119,7 @@ func TestNodeConfigFile(t *testing.T) {
 					t.Fatal(err)
 				}
 				a.reloads.Wait()
-				a.waitHookChecks()
+
 			}
 			hb := client.heartbeats[len(client.heartbeats)-1]
 			if a.concurrency != step.concurrency || a.cfg.IsolateUserConfig != step.isolate || hb.Upgrade.Policy != step.policy || len(hb.Runtimes) != step.runtimes {
@@ -230,7 +230,7 @@ func configuredNode(x *externalDrill, path string) *agent {
 		client, host, nil, nil, nil, x.clock).(*agent)
 	x.t.Cleanup(func() {
 		a.reloads.Wait()
-		a.waitHookChecks()
+
 	})
 	x.ok(a.Qualify(x.ctx))
 	a.capacity() // normally sampled by the lease poller

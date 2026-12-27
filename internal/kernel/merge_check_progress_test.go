@@ -11,13 +11,11 @@ import (
 )
 
 func TestSlowMergeCheckIgnoresPreReviewVerifier(t *testing.T) {
-	f := queuedFaultFixture(t)
+	f := newSampleFixture(t)
 	ctx := t.Context()
 	d := f.confirmed("reviewed-later", f.clock.at, domain.RepoTarget{RepoID: "repo-1"})
 	verifierStart := f.clock.at
 	f.write(func(c command) {
-		current := unwrap(c.tx.Dossier(ctx, f.waiting))(t)
-		unwrap(c.setWaiting(current, domain.WaitL3, "merge check fixture"))(t)
 		d.State, d.ConfirmedAt, d.ConfirmBasis = domain.DossierDelivered, nil, nil
 		d = f.delivery(c, d, string(d.ID), "pool-strong", "", "patch", false)
 		ended := verifierStart.Add(time.Minute)
@@ -57,7 +55,10 @@ func TestSlowMergeCheckIgnoresPreReviewVerifier(t *testing.T) {
 		t.Fatalf("queued merge alerted immediately from pre-review verifier: %+v", got)
 	}
 
-	mergeRun := f.pullMerge(d.ID).Run
+	mergeRun := f.pull().Run
+	if mergeRun == nil || mergeRun.Role != domain.RunMerge {
+		t.Fatalf("expected merge lease, got %+v", mergeRun)
+	}
 	mergeStart := *mergeRun.LeasedAt
 	f.clock.at = mergeStart.Add(time.Second)
 	f.sweep()

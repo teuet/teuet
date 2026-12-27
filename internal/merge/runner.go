@@ -11,7 +11,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// runner publishes protected refs for role=merge leases (SPEC §4.9–§4.10, §8.6, §9.6–§9.7).
+// runner publishes target refs for role=merge leases (SPEC §4.9–§4.10, §8.6, §9.6–§9.7).
 // Git and Fence are injected. The runner does not read a clock or mint ids: op ids are
 // domain.SideEffectOpID values and every lease epoch is the caller's.
 type runner struct {
@@ -39,13 +39,6 @@ func PublicationBase(ctx context.Context) string {
 func PublicationNotApplied(ctx context.Context) string {
 	p, _ := ctx.Value(publicationKey{}).(publication)
 	return p.notAppliedOID
-}
-
-// WithDirtyCheckoutPreserved lets a protected update advance a branch whose checkout has uncommitted changes.
-func WithDirtyCheckoutPreserved(ctx context.Context) context.Context {
-	p, _ := ctx.Value(publicationKey{}).(publication)
-	p.preserveDirtyCheckout = true
-	return context.WithValue(ctx, publicationKey{}, p)
 }
 
 type publication struct {
@@ -77,7 +70,7 @@ func ForbiddenCommitMessage(msg string) bool {
 	return forbiddenMessagePattern.MatchString(msg)
 }
 
-// Execute publishes one fleet branch onto its protected ref, or records why it did not.
+// Execute publishes one fleet branch onto its target ref, or records why it did not.
 // Fence.Check runs before the protected tip is fetched and again immediately before push.
 // QueryOpID runs before every push. A lost or undetermined push is not repeated (SPEC §4.10).
 //

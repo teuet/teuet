@@ -309,9 +309,6 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 	if len(req.Probes) > 0 && (run.Role != domain.RunVerifier || req.Outcome != domain.RunSucceeded) {
 		return receiptEvidence{}, invalid("probe evidence requires a completed verifier")
 	}
-	if req.BatchChecked && (run.Role != domain.RunMerge || run.Kind != domain.KindItem || run.DossierID == nil || req.Outcome != domain.RunSucceeded) {
-		return receiptEvidence{}, invalid("batch check completion requires a successful held merge run")
-	}
 	if err := validateBatchEvidence(run, req.Probes, evidence.artifacts); err != nil {
 		return receiptEvidence{}, err
 	}
@@ -599,12 +596,6 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 			(p.TestedCommit != m.Commit && p.TestedCommit != m.BranchHead)) {
 			return invalid("probe merge or branch head does not match the tested commit")
 		}
-		if p.TestedTree != "" && (p.TestedCommit == "" || !domain.ValidOID(p.TestedTree)) {
-			return invalid("probe tested tree requires a tested commit and a valid tree ID")
-		}
-		if p.TargetCommit != "" && !domain.ValidOID(p.TargetCommit) {
-			return invalid("probe target commit is not a commit ID")
-		}
 		if p.ScopedBase != "" && (p.CheckID != domain.ScopedCheckID || !domain.ValidOID(p.ScopedBase)) {
 			return invalid("probe scoped base is not valid for the check")
 		}
@@ -698,14 +689,6 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if input.Merge != nil {
 			raw, _ := json.Marshal(input.Merge)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ProbeMergeField, After: raw})
-		}
-		if input.TestedTree != "" && input.ReusedFrom == "" {
-			raw, _ := json.Marshal(input.TestedTree)
-			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TestedTreeField, After: raw})
-		}
-		if input.TargetCommit != "" {
-			raw, _ := json.Marshal(input.TargetCommit)
-			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TargetCommitField, After: raw})
 		}
 		if input.ScopedBase != "" {
 			raw, _ := json.Marshal(input.ScopedBase)
@@ -816,11 +799,6 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	}
 	if err := c.releaseRunPathClaims(run.ID, "run_completed"); err != nil {
 		return domain.Run{}, err
-	}
-	if req.BatchChecked {
-		if d, err = c.completeBatchCheck(d, run); err != nil {
-			return domain.Run{}, err
-		}
 	}
 	if len(evidence.paths) > 0 && len(d.RepoTargets) == 1 && !d.Bundled() {
 		merged := append(slices.Clone(d.RepoTargets[0].PathsHint), evidence.paths...)
@@ -1429,8 +1407,7 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 				return se.RunID == run.ID && se.Action == domain.ActionMerge && se.State == domain.SideEffectFenceRejected &&
 					(se.Reason == merge.ReasonRebaseConflict || se.Reason == merge.ReasonSpeculativeRejected ||
 						se.Reason == merge.ReasonStaleBase || se.Reason == merge.ReasonTargetChanged ||
-						merge.IsCombinedFailure(se.Reason) || merge.ParseCombinedTimeout(se.Reason) != nil ||
-						merge.DeferredVerification(se.Reason) || merge.NeedsNewDelivery(se))
+						merge.NeedsNewDelivery(se))
 			}) {
 				return c.tx.Dossier(c.ctx, d.ID)
 			}
@@ -1619,37 +1596,23 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	}
 	released := false
 	for i, se := range effects {
-		if merge.IsExternal(se) {
-			hold, _, err := c.settleDefectHold(d, se)
-			if err != nil {
-				return d, err
-			}
-			if hold.over {
-				released = true
-				effects[i].HeldPredicate = ""
-				effects[i].Reason = dispatch.DefectHoldEndedCode
-			}
+		if deniedSideEffect(asks, d.Owner, se.OpID) {
 			continue
 		}
-		if !awaitingSideEffectAuthorization(se, d) || deniedSideEffect(asks, d.Owner, se.OpID) ||
-			(se.HeldPredicate != breakerPredicate && !strings.Contains(se.HeldPredicate, defectHoldMark)) {
-			continue
-		}
-		changes, err := fieldChange(nil, "held_predicate", se.HeldPredicate, "")
+		cleared, err := c.settleDefectHold(d, se)
 		if err != nil {
 			return d, err
 		}
-		se.HeldPredicate = ""
-		effects[i], err = c.saveSideEffectOutcome(se, se.State, "", dispatch.DefectHoldEndedCode, false, nil, changes...)
-		if err != nil {
-			return d, err
+		if cleared {
+			effects[i].HeldPredicate, effects[i].Reason = "", defectHoldEnded
+			released = true
 		}
-		if err := c.withdrawEffectAsks(se, domain.AboutAuthorization); err != nil {
-			return d, err
-		}
-		released = true
 	}
 	if released {
+		d, err = c.tx.Dossier(c.ctx, d.ID)
+		if err != nil {
+			return d, err
+		}
 		asks, err = c.tx.Asks(c.ctx, &d.ID)
 		if err != nil {
 			return d, err
@@ -1772,12 +1735,6 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	}
 	for _, role := range roles {
 		if role == domain.RunMerge {
-			if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-				return matches[se.RunID] && merge.ParseCombinedTimeout(se.Reason) != nil &&
-					c.at.Before(se.UpdatedAt.Add(environmentRetryBackoff[0]))
-			}) {
-				continue
-			}
 			stop, err := dispatch.MergeRetryStopReason(c.ctx, c.tx, d, runs)
 			if err != nil {
 				return d, err

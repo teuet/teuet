@@ -6,7 +6,7 @@ import (
 )
 
 // ReadContractVersion identifies the visibility contract shared by CLI and web SPA (SPEC §14.2).
-const ReadContractVersion = 6
+const ReadContractVersion = 7
 
 // Reading contains a value or an unavailable reason, with freshness and basis when known (SPEC §14.2).
 // Value is a pointer so a known empty collection or zero can be distinguished from missing data.
@@ -77,11 +77,8 @@ func (w DossierWait) CancelledDependency() bool {
 // WaitDetail is the derived source of a wait: the blocking ask or dependency (Ref) and its
 // kind, state, or recorded reason code (Token). It describes the wait without changing dossier state.
 type WaitDetail struct {
-	Ref    ID         `json:"ref,omitempty"`
-	Token  string     `json:"token"`
-	Reason string     `json:"reason,omitempty"`
-	RunID  ID         `json:"run_id,omitempty"`
-	Until  *time.Time `json:"until,omitempty"`
+	Ref   ID     `json:"ref,omitempty"`
+	Token string `json:"token"`
 	// HeldPredicate is the unmet condition of a policy Hold (SPEC §9.10); set only for held waits.
 	HeldPredicate string `json:"held_predicate,omitempty"`
 	// MergeQueuePos is the 1-based place of a queued merge in its repository's merge queue.
@@ -242,23 +239,6 @@ type IntentRevision struct {
 	ChangedAt  time.Time `json:"changed_at"`
 }
 
-type HeldMergeSummary struct {
-	Rejection      string   `json:"rejection,omitempty"`
-	LandedTree     string   `json:"landed_tree,omitempty"`
-	SkippedCommits []string `json:"skipped_commits,omitempty"`
-	ReuseReason    string   `json:"reuse_reason,omitempty"`
-	TargetRef      string   `json:"target_ref,omitempty"`
-	BaseOID        string   `json:"base_oid,omitempty"`
-	MovedTo        string   `json:"moved_to,omitempty"`
-	RunID          ID       `json:"run_id"`
-	Members        []ID     `json:"members"`
-	Tree           string   `json:"tree,omitempty"`
-	Failed         []ID     `json:"failed,omitempty"`
-	Conflicts      []ID     `json:"conflicts,omitempty"`
-	FailedChecks   []ID     `json:"failed_checks,omitempty"`
-	BrokenOnBase   []string `json:"broken_on_base,omitempty"`
-}
-
 // DossierView is the L0-computed drill-down read model for a single dossier (SPEC §1.3 K4, §14.1–§14.2).
 type DossierView struct {
 	Comments        []JudgedComment `json:"comments,omitempty"`
@@ -296,8 +276,6 @@ type DossierView struct {
 	ArtifactLinks []ArtifactLink `json:"artifact_links"`
 	ProbeResults  []ProbeResult  `json:"probe_results"`
 	CurrentProbes []ProbeResult  `json:"current_probes"`
-
-	HeldMergeBatches []HeldMergeSummary `json:"held_merge_batches,omitempty"`
 
 	// ProbeCommits names the commit a probe result ran on, when recorded.
 	ProbeCommits  map[ID]string     `json:"probe_commits,omitempty"`

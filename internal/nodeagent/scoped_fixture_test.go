@@ -6,21 +6,18 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/teuet/teuet/internal/domain"
 )
 
-// combinedModule is a repository holding a small Go module: package b depends on a, c is
+// scopedTestModule is a repository holding a small Go module: package b depends on a, c is
 // independent. Every package test appends a line to marker when it runs, so a test counts
 // how many times the node ran go test.
-type combinedModule struct {
+type scopedTestModule struct {
 	repo, marker string
-	checks       []domain.Check
 }
 
-func newCombinedModule(t *testing.T) combinedModule {
+func newScopedTestModule(t *testing.T) scopedTestModule {
 	t.Helper()
-	m := combinedModule{repo: testRepository(t), marker: filepath.Join(t.TempDir(), "runs")}
+	m := scopedTestModule{repo: testRepository(t), marker: filepath.Join(t.TempDir(), "runs")}
 	testFile := func(pkg, body string) string {
 		return fmt.Sprintf(`package %s
 
@@ -51,7 +48,7 @@ func init() {
 	return m
 }
 
-func (m combinedModule) runs(t *testing.T) int {
+func (m scopedTestModule) runs(t *testing.T) int {
 	t.Helper()
 	raw, err := os.ReadFile(m.marker)
 	if err != nil && !os.IsNotExist(err) {
@@ -61,33 +58,21 @@ func (m combinedModule) runs(t *testing.T) int {
 }
 
 // commit simulates a human changing the checked out branch, even between merge attempts.
-func (m combinedModule) commit(t *testing.T, msg string, files map[string]string) string {
+func (m scopedTestModule) commit(t *testing.T, msg string, files map[string]string) string {
 	t.Helper()
 	writeFiles(t, m.repo, files)
 	testGit(t, m.repo, "add", ".")
-	testGit(t, m.repo, "-c", "core.hooksPath="+os.DevNull, "commit", "-m", msg)
+	testGit(t, m.repo, "commit", "-m", msg)
 	return testGit(t, m.repo, "rev-parse", "HEAD")
 }
 
 // branch commits files on a new fleet branch cut from main and returns to main.
-func (m combinedModule) branch(t *testing.T, name, msg string, files map[string]string) string {
+func (m scopedTestModule) branch(t *testing.T, name, msg string, files map[string]string) string {
 	t.Helper()
 	testGit(t, m.repo, "checkout", "-b", "fleet/"+name, "main")
 	oid := m.commit(t, msg, files)
 	testGit(t, m.repo, "checkout", "main")
 	return oid
-}
-
-func (m combinedModule) timeline(t *testing.T) (a, b string) {
-	t.Helper()
-	b = m.branch(t, "bob", "add old behavior test", map[string]string{
-		"b/extra_test.go": "package b\n\nimport (\n\t\"testing\"\n\n\t\"example.invalid/m/a\"\n)\n\nfunc TestDoubleIsTwice(t *testing.T) {\n\tif Double() != 2*a.Limit() {\n\t\tt.Fatal(Double())\n\t}\n}\n",
-	})
-	a = m.commit(t, "triple", map[string]string{
-		"b/b.go":      "package b\n\nimport \"example.invalid/m/a\"\n\nfunc Double() int { return 3 * a.Limit() }\n",
-		"b/b_test.go": strings.Replace(readFile(t, m.repo, "b/b_test.go"), "!= 20", "!= 30", 1),
-	})
-	return a, b
 }
 
 func readFile(t *testing.T, dir, name string) string {
@@ -98,6 +83,3 @@ func readFile(t *testing.T, dir, name string) string {
 	}
 	return string(raw)
 }
-
-// movingGit advances main right after a passing VerifyTempRef, as if another item merged
-// while go test ran.

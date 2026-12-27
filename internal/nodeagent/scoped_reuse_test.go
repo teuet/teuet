@@ -13,7 +13,7 @@ import (
 // A pass of the declared scoped check serves a later verifier of the same tree as long as that
 // run tested every package that is due; one more package, or a failure, runs the tests.
 func TestDeclaredScopedCheckReusesPassThatCoversItsPackages(t *testing.T) {
-	m := newCombinedModule(t)
+	m := newScopedTestModule(t)
 	root := testGit(t, m.repo, "rev-parse", "HEAD")
 	afterC := m.commit(t, "touch c", map[string]string{"c/c.go": "package c\n\nfunc One() int { return 2 - 1 }\n"})
 	head := m.commit(t, "touch b", map[string]string{"b/b.go": "package b\n\nimport \"example.invalid/m/a\"\n\nfunc Double() int { return a.Limit() * 2 }\n"})

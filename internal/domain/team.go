@@ -67,18 +67,6 @@ type TeamMember struct {
 	UpdatedAt          time.Time       `json:"updated_at"`
 }
 
-// AutoWhenGreenMerge reports whether the member's authorization_prefs opt a held protected merge
-// into L0 auto-authorization once its delivery is green (SPEC §9.10): {"protected_merge":"auto_when_green"}.
-func (m TeamMember) AutoWhenGreenMerge() bool {
-	var prefs struct {
-		ProtectedMerge string `json:"protected_merge"`
-	}
-	if err := json.Unmarshal(m.AuthorizationPrefs, &prefs); err != nil {
-		return false
-	}
-	return prefs.ProtectedMerge == "auto_when_green"
-}
-
 // AuthorizationGrant is a human-authored pre-authorization enabling l3-delegated verdicts or
 // pre-authorized irreversible actions within a bounded scope (SPEC §2.4, §9.7).
 type AuthorizationGrant struct {

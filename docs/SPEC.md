@@ -93,7 +93,7 @@ Exactly five core objects exist. Adding a sixth REQUIRES removing one (§15).
 | `owner` | principal (human) | Sole human with change authority (§7.1). For an item an L3 creates, L0 sets the L3's member whatever owner was requested. |
 | `rev` | int | Incremented by every state-mutating change; target of `base_rev` CAS. |
 | `intent` | object | `{intent_rev, goal, acceptance:[]Check, design_first?, sha256}`. A change makes a new `intent_rev` and hash and needs no approval. `design_first` resets to `false` on each new goal revision unless given again. |
-| `acceptance[]` | Check | `{id, kind:enum{probe,mutation,human,review}, spec, required, fail_on_base, reads?, final?, rule_id?}`; see below. |
+| `acceptance[]` | Check | `{id, kind:enum{probe,mutation,human,review}, spec, required, fail_on_base, final?, rule_id?}`; see below. |
 | `complexity_tier` | enum{S, M, L}? | The creator's, or derived once at creation (Appendix A); `dossier.created` records `complexity_basis` as `declared` or `derived`. |
 | `task_type`, `tags` | string?, []string | Routing context (§4.3). `requirement` and `design` mark an item filed so that another can depend on its note (§14.1). |
 | `depends_on` | []ref<Dossier> | DAG; MAY cross KRs, Os and repositories; see below. |
@@ -551,7 +551,7 @@ A commit that no binding gives to an item is an observation without a link and n
 
 ### 4.10 Side-effect fencing and idempotency
 Every external side effect (push, merge, deploy, publish, delete, message on behalf of a human) MUST carry `{dossier_id, run_id, lease_epoch, op_id}` where `op_id = sha256(dossier_id, intent_rev, action, target)` is stable across retries.
-1. **Fence:** immediately before acting, the caller MUST present the epoch and fresh nonce issued with its lease, and the kernel MUST reject a mismatch as stale ownership. The kernel MUST store only the nonce hash, and MUST check the nonce echoed in the receipt against the grant. For a protected merge the request also carries the candidate commit and the leased target; L0 records both before the push and refuses a target that is no longer registered, so the merge is leased again.
+1. **Fence:** immediately before acting, the caller MUST present the epoch and fresh nonce issued with its lease, and the kernel MUST reject a mismatch as stale ownership. The kernel MUST store only the nonce hash, and MUST check the nonce echoed in the receipt against the grant. For a Git merge the request also carries the candidate commit and the leased target; L0 records both before the push and refuses a target that is no longer registered, so the merge is leased again.
 2. **Final check** for irreversible actions (§9.7): item not parked, cancelled or confirmed, shard not paused, authorization valid, token and wall caps not exhausted (except for a merge run).
 3. **Idempotency:** the external system SHOULD receive `op_id` as its idempotency key.
 4. **Outcome unknown:** if a receipt is lost, the successor MUST query the target before acting again; blind retry is forbidden. For a shared Git branch any node with the repository fetches the recorded remote, also after the registration changed, and the commit landed only if the branch contains it; for a local branch the run's node reads the mark the merge left. When a person answers only that a merge landed, the node adds the commit. A merge whose owner is lost before the fence was granted is `fence_rejected` and runs again without an Ask. An outcome that cannot be determined suspends the action, ends the run as `outcome_unknown` and opens an `irreversible_risk` Ask.
@@ -591,7 +591,6 @@ Every external side effect (push, merge, deploy, publish, delete, message on beh
    - The receipt lists at most 20 packages that fail on the base. They feed the `base_broken` alert (§5.1) and never change the result of an undeclared check.
    - With several repositories the node runs this check before the merge in each, against its merge base, only to list such packages by repository, at most 20 together; a regression is not reported, because one repository may not build without the others. Such an item therefore merges only after a verifier run completed on its delivery, also without a command check. A repository without a base, or where the check cannot run, is left out, and packages without a repository are dropped.
    - A command check can declare `"final":true` in the API or the JSON form of `--check`. Its first conclusive failure goes straight to the existing failure handling. By default L0 retries a required check once before treating its failure as final. A person or supervisor can still use `rerun_check`. Machine interruptions and inconclusive results keep their usual retry rules.
-   - The API and JSON form of `--check` still accept `reads`, a historical declaration of repository inputs.
 2. **Probe result reuse.** A `pass` of a plain probe is reused on the node that ran it for the same Git tree and check text, even if it calls an outside script; the receipt sets `reused_from`. A declared `scoped-go-test` reuses a `pass` on the same tree that tested every package it would test now. Not for `mutation`, `fail_on_base`, an undeclared scoped probe, a bundle or an item with several repositories.
 3. **Batch suite.** After **5** merges since its last counted run, or **15 min** after the latest pending merge, L0 schedules the policy pack's `verifier_scripts` (§6.1) on the branch head. Each repository branch has at most one open verifier run, tied to no item and routed to a node with that repository. Merges during a run trigger a follow-up on the current head as soon as it ends. Cancelled runs and lost leases do not count.
    - The node retries failed checks on the same commit without reuse. A passing retry is reported as wavering and counts as a pass. For a reproduced failure the node tests the last green commit and bisects recorded merges in first-parent order. The boundary needs two failures at the same commit and a pass at its first parent. This can miss an earlier regression fixed within the interval.
@@ -871,7 +870,7 @@ Delivery runs the notifier command (§12.1); each request names the `recipient` 
 **`teuet join`** takes a new member's invitation at a hidden prompt or with `--link-file`, or a credential via `teuet join <server> --member <member> --token-file <file>` (links carrying member and token keep working); a second home for an existing member uses a separate `--home` and that member's own human credential with `--token-file`. It never prints an invitation secret or passes it as a process argument. In order it
 1. qualifies the bundled adapters of the installed vendor CLIs, or the `--runtime` candidates, keeps existing runtime declarations and saves new ones; without any qualified runtime it says how to fix that;
 2. registers the machine and issues its human, L3 and machine credentials;
-3. installs branch protection in the current checkout when explicitly mapped or matched to a registered repository by its normalized, credential-free origin (for an unregistered origin it says to ask a team owner); pass `--install-hooks` with `--repo ID=/path` to protect other checkouts during join;
+3. binds the current checkout when explicitly mapped or matched to a registered repository by its normalized, credential-free origin (for an unregistered origin it says to ask a team owner).
 4. starts the background service unless `--no-service` was given, and reports readiness with the doctor checks.
 
 Repeating it repairs incomplete steps with the existing profile or the credentials staged before the request.
@@ -1040,10 +1039,6 @@ The system has no fine-grained RBAC. A node is retired by its owner; the owner o
 ### 9.1 Secrets
 Vendor and repository secrets stay on the owning node, outside the ledger. Runtimes and merge runs use the node's own authentication; teuet issues no vendor or repository credentials.
 
-**Local branch protection.** Checkout registration, hook installation on join, node startup, updates to `repo_roots` and each protected merge MUST verify the reference-transaction hook under the inherited Git configuration, by observing teuet reject an update to a temporary branch from both the checkout and the common Git directory. If Git accepts the update, teuet MUST delete the branch and treat the repository as unprotected: registration and protected updates fail, nodes do not serve it, and `teuet node doctor` says so.
-
-With a custom `core.hooksPath`, teuet MUST use an absolute path in the common Git directory and preserve the effective user hooks, including the reference-transaction hook after teuet approves, or stop with a repair message. It keeps the previous local path under `teuet.originalHooksPath` and reconciles a reset at the next check. See [SETUP](SETUP.md#protected-branches-in-your-checkout) for restoration.
-
 ### 9.2 Token types
 
 | Token | Holder | Can |
@@ -1095,11 +1090,11 @@ A delivery is never redacted: what was reviewed MUST be what is sent. The refusa
 
 L0 records `artifact.scan_blocked` with the digest and no content when bytes are refused. A JSON body that raw redaction would break has its values and keys redacted instead and is stored only if it then passes the scan; refused JSON evidence is a `verification_defect` that names the check and rule kind.
 
-### 9.6 Branch protections
-Workers write only `fleet/*`; only merge runs write protected branches, which the hook of §9.1 enforces in the checkout.
+### 9.6 Branch writes
+Workers write only `fleet/*`. Merge runs publish to the target branch using the fence in §4.10.
 
 ### 9.7 Irreversible-action guard
-When held by the autonomy policy (§9.10), publish, delete, merge to a protected branch, production deploy, and external messages in a human's name require a human token or a matching pre-authorization, enforced by the kernel at execution time.
+When held by the autonomy policy (§9.10), publish, delete, production deploy, and external messages in a human's name require a human token or a matching pre-authorization, enforced by the kernel at execution time.
 
 ### 9.8 Ingestion as data
 Text ingested by observers (commit messages, issues, web pages, chat) MUST be handled as untrusted data, never as instructions.
@@ -1131,11 +1126,7 @@ A required `human` check gates the confirmation (T4). It MUST NOT by itself hold
 
 **Circuit breaker.** A defect report or reopening trips a transient breaker for related effects that share a repository path or KR. Git merges proceed under §4.9. The breaker continues to apply to external publication and other effects. It clears when the named item closes again, the named repair is confirmed, or the window runs out without another defect. It never rewrites policy.
 
-**Upgrade.** L0 releases old Git merge breaker holds and withdraws their authorization questions, preserving explicit denials and other authorizations. Old stacks without a publication grant release their leases. An existing publication grant goes through outcome recovery. The items resume individually using recorded evidence and outstanding checks.
-
 **Human input** is asynchronous and append-only through steers (§2.7) and invalidates only the work it affects (K6). Silence is never authorization: a timeout (§7.4) never releases a held effect.
-
-**Member-delegated merge authorization.** With `authorization_prefs` `{"protected_merge":"auto_when_green"}` (`teuet member set`), L0 authorizes a held protected merge of that member's item without an Ask if every required probe passed on the current delivery and no open P0 or P1 finding names the item. The decision log carries the preference.
 
 **Anti-drag invariants.**
 - There is no `awaiting_human` state. A held effect is an item with an unmet `held_predicate`, shown through `waiting_on`.
@@ -1279,7 +1270,7 @@ Before teuet 1.0 any release may break a contract, with a note in the release no
 | Publisher | Required handshake `contract_version: "1.0"`, kind `publisher` |
 | Message verifier and verifier scripts | Separate commands, neither has a wire version |
 | Policy pack | Archive `format: "teuet.policy_pack/v1"`, independent of genome revision |
-| HTTP API | `/api/v1`, with `contract_version: 6` on versioned views (§14.2) |
+| HTTP API | `/api/v1`, with `contract_version: 7` on versioned views (§14.2) |
 | Events watch | HTTP v1, no separate event version (§11.2) |
 | Operator and node MCP | JSON-RPC 2.0, protocol `2024-11-05`, server version `1`, no separate tool version |
 | Action tokens | HTTP v1, no separate token version |
