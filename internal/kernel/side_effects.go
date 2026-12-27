@@ -603,6 +603,11 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 				return domain.SideEffect{}, err
 			}
 		}
+		if next.IntentRev > 1 {
+			if err := c.sweepBatchSuite(); err != nil {
+				return domain.SideEffect{}, err
+			}
+		}
 	}
 	if state == domain.SideEffectFenceRejected && next.Action == domain.ActionMerge && reason == merge.ReasonRebaseConflict {
 		d, err = c.reworkMergeConflict(d, next, conflictPaths)

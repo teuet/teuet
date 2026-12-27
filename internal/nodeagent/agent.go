@@ -2658,6 +2658,7 @@ type verifyBriefPayload struct {
 	Deliveries        map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 	BaseRef           string                    `json:"base_ref,omitempty"`
 	BatchGreenCommit  string                    `json:"batch_green_commit,omitempty"`
+	BatchKnownChecks  []domain.ID               `json:"batch_known_checks,omitempty"`
 	BatchMergeCommits []string                  `json:"batch_merge_commits,omitempty"`
 	// BaseRefs names the protected branch of each repository in Deliveries.
 	BaseRefs map[domain.ID]string `json:"base_refs,omitempty"`
