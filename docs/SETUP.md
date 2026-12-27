@@ -24,9 +24,11 @@ to read the delivery first, add a check of kind `human`; see
 
 Use `--detach` to create an item for a background service without following it.
 Use `teuet do --continue ITEM` to follow it again. `teuet say ITEM "message"`
-reaches the worker before its delivery is reviewed or merged. After the item has
-landed, use `teuet reopen ITEM --reason "…" --evidence FILE:LINE`, then
-`teuet do --continue ITEM`.
+reaches a running worker whose adapter supports live messages, or waits for
+the next worker brief. After delivery, it leaves a message with the item
+while review, checks and merge continue. Use `teuet say --rework ITEM "message"`
+to return the delivery to the worker. To request changes after landing, use
+`teuet reopen ITEM --reason "…" --evidence FILE:LINE`, then `teuet do --continue ITEM`.
 Without `--kr`, items go to **Unfiled**.
 Use `teuet dossier move ITEM --kr KR` to file work or `--kr none` to unfile it.
 
@@ -330,7 +332,8 @@ teuet do --detach --kr <KR_ID> --check '{"id":"read","kind":"human","spec":"alic
 
 **The person is asked after the publication, not before.** The check holds only the
 confirmation: the reviewed delivery is merged or published first, then the item waits on
-`human` until `teuet approve <item>` or `teuet reject <item> --reason "..."`. A rejection
+`human`. Read messages sent after delivery in Confirm or `teuet dossier show <item>`,
+then use `teuet approve <item>` or `teuet reject <item> --reason "..."`. A rejection
 does not take back what was published. When a person has to agree before anything is
 visible, use a [publisher](EXTENSIONS.md#publisher) whose external system asks for that
 approval itself. While a hosted L3 is on duty, approve or reject on the web page.

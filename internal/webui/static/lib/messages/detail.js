@@ -122,6 +122,7 @@ export const messages = {
   "detail.confirm.none": { en: "no verdict yet", zh: "尚无裁决" },
   "detail.node": { en: "node {id}", zh: "节点 {id}" },
   "detail.messages.title": { en: "Messages", zh: "消息" },
+  "detail.messages.afterDelivery": { en: "Messages this delivery did not take into account", zh: "未纳入本次交付的消息" },
   "detail.attempts.title": { en: "Attempts", zh: "尝试记录" },
   "detail.attempts.n": { en: "Attempt {n}", zh: "第 {n} 次尝试" },
   "detail.attempts.folded": { en: "Attempt {n} (folded from {handle})", zh: "第 {n} 次尝试（合并自 {handle}）" },

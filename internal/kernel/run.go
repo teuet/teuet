@@ -1135,7 +1135,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	if evidence.redelivery {
 		d, err = c.returnToDelivered(d, dispatch.MessageReadCode, nil)
 		if err == nil {
-			d, err = c.continueUnread(d)
+			d, err = c.continueMessageRework(d)
 		}
 		if err == nil {
 			d, err = c.evaluateAcceptance(d, "")
@@ -1727,7 +1727,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if review.Failed {
 		return c.evaluateAcceptance(d, "")
 	}
-	if d, err = c.continueUnread(d); err != nil || d.State != domain.DossierDelivered {
+	if d, err = c.continueMessageRework(d); err != nil || d.State != domain.DossierDelivered {
 		return d, err
 	}
 	effects, err := c.tx.SideEffects(c.ctx, &d.ID)

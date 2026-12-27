@@ -43,6 +43,9 @@ func validateRequest(actor domain.Principal, req Request, canVerifyRelay bool) e
 	}
 
 	payload := req.Payload
+	if payload.Rework && (!req.Live || payload.Decision || payload.Replaces != nil || payload.Remark) {
+		return fmt.Errorf("rework requires a live item message")
+	}
 	if len(payload.Invalidates) > 0 && req.Scope != domain.SteerApproach {
 		return fmt.Errorf("only an approach steer can invalidate runs")
 	}

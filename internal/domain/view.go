@@ -308,6 +308,8 @@ type DossierView struct {
 	// with any reply the running adapter gave it: the Detail pane shows the reply beside
 	// its message (SPEC §2.7).
 	LiveMessages []Steer `json:"live_messages"`
+	// NotesAfterDelivery lists messages this delivery did not take into account: later or still unread.
+	NotesAfterDelivery []Steer `json:"notes_after_delivery,omitempty"`
 	// Actions lists what L0, L2 and the planners last did about the item, and why.
 	Actions  []ItemAction     `json:"actions,omitempty"`
 	Findings []AuditFinding   `json:"findings"`

@@ -2771,8 +2771,8 @@ func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 		return "", err
 	}
 	if role == domain.RunReviewer {
-		pending = slices.DeleteFunc(pending, func(m domain.Steer) bool { return !ForReviewer(m) })
-	} else if slices.ContainsFunc(pending, ForReviewer) {
+		pending = slices.DeleteFunc(pending, func(m domain.Steer) bool { return !m.Payload.ForReviewer() })
+	} else if slices.ContainsFunc(pending, func(m domain.Steer) bool { return m.Payload.ForReviewer() }) {
 		rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &dossierID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
 		if err != nil {
 			return "", err
@@ -2785,7 +2785,7 @@ func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 				}
 			}
 		}
-		pending = slices.DeleteFunc(pending, func(m domain.Steer) bool { return ForReviewer(m) && !returned[m.ID] })
+		pending = slices.DeleteFunc(pending, func(m domain.Steer) bool { return m.Payload.ForReviewer() && !returned[m.ID] })
 	}
 	if len(pending) == 0 {
 		return "", nil
@@ -2802,11 +2802,6 @@ func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 		return "", err
 	}
 	return strings.Join(lines, "\n"), nil
-}
-
-// ForReviewer reports whether a message is only for the brief of the reviewer (SPEC §2.7).
-func ForReviewer(m domain.Steer) bool {
-	return m.Payload.Note != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(*m.Payload.Note)), "for the reviewer")
 }
 
 // selfContainedBrief adds to the queued brief of a self-contained run what holds at its lease.
@@ -3413,7 +3408,7 @@ func infoNotes(ctx context.Context, tx store.Reader, d domain.Dossier, goalAt ti
 	for i := len(steers) - 1; i >= 0; i-- {
 		s := steers[i]
 		if s.Scope != domain.SteerInfo || s.Payload.Note == nil || s.Payload.Decision || s.Payload.Remark ||
-			role != domain.RunReviewer && ForReviewer(s) {
+			role != domain.RunReviewer && s.Payload.ForReviewer() {
 			continue
 		}
 		note := strings.TrimSpace(*s.Payload.Note)

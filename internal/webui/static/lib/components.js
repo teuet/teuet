@@ -694,3 +694,13 @@ export function outputRows(view, rel, wrap = (row) => row) {
   });
   return { runs, artifacts: [...artifacts, ...probes], verdicts };
 }
+
+export function notesAfterDelivery(view) {
+  const notes = view.notes_after_delivery || [];
+  if (!notes.length) return [];
+  return [el("section", { class: "ip-messages", dataset: { lateMessages: "" } },
+    el("h3", { class: "ip-label" }, t("detail.messages.afterDelivery")),
+    ...notes.map((note) => el("div", { class: "ip-row ip-message" },
+      el("span", { class: "muted small" }, principal(note.author)),
+      el("p", { class: "ip-message-text" }, note.payload.note))))];
+}

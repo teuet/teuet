@@ -145,6 +145,32 @@ func (s *service) Outbox(ctx context.Context, after int64, limit int) ([]domain.
 	return read(ctx, s.db, func(r store.Reader) ([]domain.OutboxRow, error) { return r.Outbox(ctx, after, limit) })
 }
 
+// notesAfterDelivery returns the messages the delivery did not take into account: those
+// after it and those no run has read. It uses ledger order so a note and delivery with the same timestamp
+// are still ordered. Publication can update the artifact without worker input.
+func notesAfterDelivery(d domain.Dossier, rows []domain.AuditRow, steers []domain.Steer) []domain.Steer {
+	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
+		return nil
+	}
+	late := make(map[domain.ID]bool)
+	for _, event := range slices.Backward(rows) {
+		if dispatch.DeliveryEvent(event) && event.Detail.ReasonCode != dispatch.ExternalCommitCode ||
+			event.Kind == domain.EventDossierStateChanged && event.Detail.ReasonCode == dispatch.MessageReadCode {
+			break
+		}
+		if event.Kind == domain.EventSteerApplied {
+			late[event.EntityID] = true
+		}
+	}
+	var notes []domain.Steer
+	for _, note := range steers {
+		if (late[note.ID] || note.Live && note.DeliveredAt == nil) && note.Scope == domain.SteerInfo && note.Payload.Note != nil && !note.Payload.Decision {
+			notes = append(notes, note)
+		}
+	}
+	return notes
+}
+
 func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.DossierView, error) {
 	if !hasText(string(id)) {
 		return domain.DossierView{}, invalid("dossier view requires a dossier ID")
@@ -453,7 +479,8 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Evidence:        evidence,
 			StageArtifacts:  stageArtifacts,
 
-			HeldMergeBatches: batches,
+			HeldMergeBatches:   batches,
+			NotesAfterDelivery: notesAfterDelivery(d, rows, steers),
 		}, nil
 	})
 	if err != nil {

@@ -29,6 +29,7 @@ type detailFixture struct {
 	posts         []detailPost
 	gets          map[string]int
 	auditOverride []map[string]any
+	lateNote      string
 }
 
 type detailPost struct {
@@ -318,7 +319,7 @@ func (f *detailFixture) view(id string) map[string]any {
 	if id == "d-w9" {
 		verdicts = append(verdicts, map[string]any{"id": "v1", "decision": "approve", "provenance": "human", "principal": map[string]any{"id": "alice", "kind": "human"}, "reason": "looks right", "created_at": "2026-12-15T08:30:00Z"})
 	}
-	return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
+	view := map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
 		"dossier": map[string]any{"id": id, "handle": "x", "state": state, "waiting_on": "human", "rev": 3,
 			"intent":   map[string]any{"goal": "Render everything expanded. The full goal text lives here.", "acceptance": checks},
 			"delivery": map[string]any{"artifact_sha256": hashA, "intent_rev": 1, "delivered_at": "2026-12-15T08:00:00Z"}},
@@ -332,6 +333,14 @@ func (f *detailFixture) view(id string) map[string]any {
 		"decisions":    []any{map[string]any{"event_id": "ev3", "decision": map[string]any{"disposition": map[string]any{"kind": "Proceed", "reason": "within the envelope"}}}},
 		"findings":     []any{map[string]any{"id": findingA, "state": "open", "severity": "P1", "category": "policy", "recommended_action": "Return the item to its owner."}},
 		"cost":         map[string]any{"value": 0.84}, "evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{hashA}}}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if id == "d-w8" && f.lateNote != "" {
+		view["notes_after_delivery"] = []any{map[string]any{
+			"author": map[string]any{"id": "bob", "kind": "human"}, "payload": map[string]any{"note": f.lateNote},
+		}}
+	}
+	return view
 }
 
 const detailHarnessHTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -519,6 +528,30 @@ func TestPortalActionShowsStaleLeaseEpoch(t *testing.T) {
 
 // inBody reports whether a stage section's top sits inside the visible part of the panel body.
 const inBody = `(() => { const b = document.querySelector(".ip-body").getBoundingClientRect(), s = document.querySelector('[data-stage="%s"]').getBoundingClientRect(); return String(s.top >= b.top - 2 && s.top < b.bottom - 20); })()`
+
+func TestApprovalShowsNotesAfterDelivery(t *testing.T) {
+	f := newDetailFixture()
+	const note = "The rollout starts Monday"
+	f.lateNote = note
+	p := openDetailPage(t, f, "#/work", 800)
+	p.open("O4.KR2.W8", "confirm")
+	p.eq("Confirm shows the message", `document.querySelector('[data-stage="confirm"] [data-late-messages] p').textContent`, note)
+	p.eq("Confirm labels the message", `document.querySelector('[data-stage="confirm"] [data-late-messages] h3').textContent`, "Messages this delivery did not take into account")
+
+	const laterNote = "The rollout moved to Tuesday"
+	f.set(func() { f.lateNote = laterNote })
+	p.Click(t, `[data-action-bar] [data-action="approve"]`)
+	p.Wait(t, `document.querySelector(".action-sheet [data-late-messages]")`)
+	p.eq("the approval sheet shows current words", `document.querySelector(".action-sheet [data-late-messages] p").textContent`, laterNote)
+	if len(f.postsNow()) != 0 {
+		t.Fatal("an approval was sent before the sheet showed the updated message")
+	}
+	p.Click(t, `.action-sheet [data-confirm]`)
+	p.Wait(t, `document.querySelector('.sheet-status[data-phase="done"]')`)
+	if posts := f.postsNow(); len(posts) != 1 || posts[0].Body["decision"] != "approve" {
+		t.Fatalf("approval writes = %+v", posts)
+	}
+}
 
 func TestItemDetailStagesOutputAndStickyActions(t *testing.T) {
 	t.Parallel()

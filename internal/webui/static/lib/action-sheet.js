@@ -3,7 +3,7 @@
 // the client; a fact that is unavailable takes the heaviest weight (K7). Between tap and projection it shows only its
 // own pending marker, labelled as this device's, never fleet state (K4).
 
-import { el, renderTonePill } from "./components.js";
+import { el, notesAfterDelivery, renderTonePill } from "./components.js";
 import { fmtTime } from "./format.js";
 import { t } from "./i18n.js";
 import * as act from "./actions.js";
@@ -183,6 +183,7 @@ export function openActionSheet(ctx, spec) {
     rec.state === "draft" ? renderTonePill(t(`action.weight.${spec.pill || spec.weight}`), spec.weight === "tap" ? "l0" : spec.weight === "reason" ? "warn" : "danger") : null,
     spec.note ? el("p", { class: "small" }, spec.note) : null,
     facts,
+    ...(spec.context || []),
     spec.field ? el("div", { class: "field" }, el("label", { class: "field-label", for: "action-value" }, spec.field.label), value) : null,
     reasonField,
     status,
@@ -243,6 +244,7 @@ export function openVerdictSheet(ctx, cell, view, decision, settled) {
       [t("action.fact.risk"), risk],
     ],
     weight,
+    context: notesAfterDelivery(view),
     confirm: t(`action.${decision}`),
     tone: decision === "reject" || weight === "hold" ? "btn-danger" : "btn-primary",
     build: (reason) => act.verdictRequest({ dossierId: cell.dossier_id, artifactSha: delivery.artifact_sha256, intentRev: delivery.intent_rev, decision, reason }),

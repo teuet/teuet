@@ -18,7 +18,7 @@ import (
 
 // TestUnreadMessageHoldsDelivery covers SPEC §2.7 for a runtime without inject: a message sent
 // while a run works on the item changes what lands, whichever run that is.
-func TestUnreadMessageHoldsDelivery(t *testing.T) {
+func TestSayDuringDeliveryPipeline(t *testing.T) {
 	t.Parallel()
 	const forReviewer = "For the reviewer: count the lines"
 	const forNextReviewer = "For the reviewer: check the final newline"
@@ -29,6 +29,7 @@ func TestUnreadMessageHoldsDelivery(t *testing.T) {
 		notes  []string
 		again  bool // one more worker round
 	}{
+		{"late note", domain.RunMerge, owner, []string{"The announcement is ready"}, false},
 		{"worker", domain.RunWorker, owner, []string{"print 1 to 7, not 1 to 5"}, true},
 		{"two messages", domain.RunWorker, owner, []string{"print 1 to 7, not 1 to 5", "one number per line"}, true},
 		{"review", domain.RunReviewer, owner, []string{"print 1 to 7, not 1 to 5"}, true},
@@ -55,10 +56,10 @@ func TestUnreadMessageHoldsDelivery(t *testing.T) {
 			d := f.openDossier("Print numbers", []domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "true", Required: true}},
 				[]domain.RepoTarget{{RepoID: repo.ID}}, nil)
 
-			say := func(author domain.Principal, note string) error {
+			say := func(author domain.Principal, note string, rework bool) error {
 				_, err := f.l0.ApplySteer(f.ctx(), author, steer.Request{
 					DossierID: d.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Live: true,
-					Payload: domain.SteerPayload{Note: &note},
+					Payload: domain.SteerPayload{Note: &note, Rework: rework},
 				})
 				return err
 			}
@@ -93,12 +94,12 @@ func TestUnreadMessageHoldsDelivery(t *testing.T) {
 				if run.Role == tc.during && !said {
 					said = true
 					for _, note := range tc.notes {
-						check(t, say(tc.author, note))
+						check(t, say(tc.author, note, tc.again && tc.during != domain.RunWorker))
 					}
 					if run.Role != domain.RunWorker && tc.again {
 						equal(t, "delivery taken back", f.dossier(d.ID).State, domain.DossierRunning)
 						if tc.name == "reviewer started" {
-							check(t, say(tc.author, forNextReviewer))
+							check(t, say(tc.author, forNextReviewer, false))
 						}
 						continue // the run has lost its lease
 					}
@@ -140,7 +141,7 @@ func TestUnreadMessageHoldsDelivery(t *testing.T) {
 
 			closed := func(when string) {
 				t.Helper()
-				if err := say(owner, "print 1 to 9"); err == nil || !strings.Contains(err.Error(), "closed") || !strings.Contains(err.Error(), "teuet reopen") {
+				if err := say(owner, "print 1 to 9", true); err == nil || !strings.Contains(err.Error(), "closed") || !strings.Contains(err.Error(), "teuet reopen") {
 					t.Fatalf("message %s: %v, want an answer that names teuet reopen", when, err)
 				}
 			}
@@ -150,7 +151,8 @@ func TestUnreadMessageHoldsDelivery(t *testing.T) {
 			pass(verifier)
 			equal(t, "state", f.dossier(d.ID).State, domain.DossierConfirmed)
 			closed("after the landing")
-			check(t, say(domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}, "a remark is still kept"))
+			check(t, say(owner, "The result was announced", false))
+			check(t, say(domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}, "a remark is still kept", false))
 		})
 	}
 }
@@ -169,7 +171,7 @@ func TestUnreadMessageKeepsUnchangedBundle(t *testing.T) {
 	worker, _ := f.pullRole(node.ID, domain.RunWorker)
 	note := "thanks, this is what I need"
 	_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{DossierID: d.ID, Kind: domain.SteerAppendOnly,
-		Scope: domain.SteerInfo, Live: true, Payload: domain.SteerPayload{Note: &note}})
+		Scope: domain.SteerInfo, Live: true, Payload: domain.SteerPayload{Note: &note, Rework: true}})
 	check(t, err)
 	artifacts, files := testutil.Bundle(t, "the note")
 	for range 2 {
@@ -232,7 +234,7 @@ func TestUnreadMessageSurvivesLostRun(t *testing.T) {
 			f.advance(time.Second) // a lease is told apart by its time
 			note := "print 1 to 7, not 1 to 5"
 			_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{DossierID: d.ID, Kind: domain.SteerAppendOnly,
-				Scope: domain.SteerInfo, Live: true, Payload: domain.SteerPayload{Note: &note}})
+				Scope: domain.SteerInfo, Live: true, Payload: domain.SteerPayload{Note: &note, Rework: true}})
 			check(t, err)
 			deliver(run, first)
 			lost, _ := f.pullRole(node.ID, domain.RunWorker)
@@ -371,7 +373,7 @@ func TestUnreadMessageRedeliversSameCommit(t *testing.T) {
 			}
 			_, err = f.l0.ApplySteer(f.ctx(), owner, steer.Request{
 				DossierID: d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
-				Payload: domain.SteerPayload{Note: new(note)},
+				Payload: domain.SteerPayload{Note: new(note), Rework: true},
 			})
 			check(t, err)
 			equal(t, "delivery taken back", f.dossier(d.ID).State, domain.DossierRunning)
@@ -464,7 +466,7 @@ func TestUnreadMessageRedeliversSameBundle(t *testing.T) {
 	equal(t, "first delivery", first.State, domain.DossierDelivered)
 	_, err = f.l0.ApplySteer(f.ctx(), owner, steer.Request{
 		DossierID: d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
-		Payload: domain.SteerPayload{Note: new(note)},
+		Payload: domain.SteerPayload{Note: new(note), Rework: true},
 	})
 	check(t, err)
 	equal(t, "delivery taken back", f.dossier(d.ID).State, domain.DossierRunning)
@@ -565,14 +567,21 @@ func TestInformationNoteLeavesTenDeliveriesReady(t *testing.T) {
 	step(false)
 	for _, d := range items {
 		equal(t, "delivery after announcement", f.dossier(d.ID).State, domain.DossierDelivered)
+		_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{
+			DossierID: d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
+			Payload: domain.SteerPayload{Note: new(say)},
+		})
+		check(t, err)
+		equal(t, "delivery after say", f.dossier(d.ID).State, domain.DossierDelivered)
 	}
+	step(false)
 	d := items[0]
 	_, err = f.l0.ApplySteer(f.ctx(), owner, steer.Request{
 		DossierID: d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
-		Payload: domain.SteerPayload{Note: new(say)},
+		Payload: domain.SteerPayload{Note: new(say), Rework: true},
 	})
 	check(t, err)
-	equal(t, "live message holds the delivery", f.dossier(d.ID).State, domain.DossierRunning)
+	equal(t, "explicit rework takes back the delivery", f.dossier(d.ID).State, domain.DossierRunning)
 	step(true)
 	workers := rt.workerCalls()
 	equal(t, "only the addressed worker ran again", len(workers), 11)

@@ -8,7 +8,7 @@ import { cached } from "./swr.js";
 import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
-import { el, oneLine, principal, renderInlineCode, askRoutingText, mergeWaitText, mergeWaitDetail } from "./components.js";
+import { el, notesAfterDelivery, oneLine, principal, renderInlineCode, askRoutingText, mergeWaitText, mergeWaitDetail } from "./components.js";
 import { t } from "./i18n.js";
 import { fmtDurationSec, fmtRelative, fmtUSD, shortHash } from "./format.js";
 import { actionBar } from "./action-bar.js";
@@ -453,6 +453,7 @@ function stageBody(ctx, item, stage, cell) {
     // as contradictory (section 2.8).
     const byNewest = (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0);
     rows = [
+      ...notesAfterDelivery(view),
       ...humanVerdicts(view).slice().sort(byNewest).map((v) => el("div", { class: "ip-row ip-verdict", dataset: { decision: v.decision } },
         tone(v.decision, v.decision === "approve" ? "ok" : "warn"), el("span", { class: "muted small mono" }, v.created_at ? fmtRelative(v.created_at, view.as_of) : ""),
         el("span", {}, v.principal ? principal(v.principal) : ""), el("span", {}, oneLine(v.reason || "", 100)))),
@@ -1188,7 +1189,7 @@ function paintContent(entry, { quiet = false } = {}) {
   }
   goal.replaceChildren(...goalContent);
   const messagesSec = renderMessagesSection(view);
-  const existingMessages = $(".ip-messages");
+  const existingMessages = $('[data-section="messages"]');
   if (messagesSec) {
     if (existingMessages) existingMessages.replaceWith(messagesSec);
     else $(".ip-attempts").before(messagesSec);

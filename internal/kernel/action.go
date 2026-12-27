@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
@@ -76,10 +77,22 @@ func (c command) replaySteer(row domain.AuditRow) (steer.Result, error) {
 	for _, s := range history {
 		if s.ID == row.EntityID {
 			checks, err := c.recordedCheckChanges(s)
-			return steer.Result{Outcome: steer.Applied, CurrentRev: d.Rev, Steer: &s, Checks: checks}, err
+			result := steer.Result{Outcome: steer.Applied, CurrentRev: d.Rev, Steer: &s, Checks: checks}
+			if err != nil || !s.Payload.Rework {
+				return result, err
+			}
+			result.DeliveryTakenBack, err = c.messageTookBackDelivery(d.ID, s.ID)
+			return result, err
 		}
 	}
 	return steer.Result{}, store.ErrNotFound
+}
+
+func (c command) messageTookBackDelivery(dossierID, messageID domain.ID) (bool, error) {
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &dossierID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
+	return slices.ContainsFunc(rows, func(event domain.AuditRow) bool {
+		return event.Detail.ReasonCode == dispatch.UnreadMessageCode && slices.Contains(event.Detail.RelatedIDs, messageID)
+	}), err
 }
 
 func (c command) recordedCheckChanges(s domain.Steer) (*steer.CheckChanges, error) {

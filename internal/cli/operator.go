@@ -1356,6 +1356,7 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 func sayOperation(p *options, args []string) (parsedOp, error) {
 	p.maxPositional, p.positionalUsage = 2, "<item> [<text>]"
 	token := p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
+	rework := p.Bool("rework", false, "take back the delivery and ask the worker to address this message")
 	decision := p.String("decision", "", "record this text as a decision; runs see it from their next lease on, never live")
 	replaces := p.String("replaces", "", "decision ID that this decision replaces")
 	to := p.String("to", "", "member whose supervisor to tell, without an item")
@@ -1365,7 +1366,7 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 	toSupervisor := func() bool { return *to != "" || *closes != "" }
 	return p.build(args, func() error {
 		if toSupervisor() {
-			if *to != "" && *closes != "" || *decision != "" || *replaces != "" || *token != "" || len(p.positionals) != 1 {
+			if *to != "" && *closes != "" || *decision != "" || *replaces != "" || *token != "" || *rework || len(p.positionals) != 1 {
 				return errors.New("usage: teuet say --to <member> <text> | teuet say --close <handle> <where it went>")
 			}
 			return nil
@@ -1374,10 +1375,13 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 		if rep != "" && decText == "" {
 			return errors.New("--replaces requires --decision")
 		}
+		if *rework && decText != "" {
+			return errors.New("--rework requires an item message")
+		}
 		rawReplaces = rep
 		text := decText
 		if decText != "" && len(p.positionals) != 1 || decText == "" && len(p.positionals) != 2 {
-			return errors.New("usage: teuet say <item> <text> | teuet say <item> --decision <text> [--replaces <decision>]")
+			return errors.New("usage: teuet say [--rework] <item> <text> | teuet say <item> --decision <text> [--replaces <decision>]")
 		}
 		rawDossier = domain.ID(strings.TrimSpace(p.positionals[0]))
 		if decText == "" {
@@ -1388,7 +1392,7 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 		}
 		req = steer.Request{
 			Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: decText == "",
-			Payload: domain.SteerPayload{Note: &text, Decision: decText != ""}, ActionToken: strings.TrimSpace(*token),
+			Payload: domain.SteerPayload{Note: &text, Decision: decText != "", Rework: *rework}, ActionToken: strings.TrimSpace(*token),
 		}
 		return nil
 	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
@@ -1432,11 +1436,19 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 		if req.Payload.Decision && res.Steer != nil {
 			return opResult{data: res, text: fmt.Sprintf("decision %s recorded on item %s", shortID(res.Steer.ID), shortID(dossierID))}, nil
 		}
-		target := "no active run; it will reach the dossier's next run"
-		if res.Steer != nil && res.Steer.TargetRunID != nil {
-			target = "run " + shortID(*res.Steer.TargetRunID)
+		notice := "message kept. No worker is reading it now. Use `teuet say --rework` to request rework"
+		switch {
+		case res.DeliveryTakenBack:
+			notice = "delivery taken back for rework"
+		case res.Steer != nil && res.Steer.Payload.Remark:
+			notice = "remark kept. No worker will read it. The item owner or their supervisor can request rework with `teuet say --rework`"
+		case res.Steer != nil && res.Steer.TargetRunID != nil:
+			notice = "message kept for running worker " + shortID(*res.Steer.TargetRunID) +
+				". The worker reads it during this run if its runtime takes live messages, otherwise in another round before review"
+		case res.Steer != nil && res.Steer.Payload.ForReviewer():
+			notice = "message kept for the next reviewer. No reviewer is reading it now. Use `teuet say --rework` to request rework"
 		}
-		return opResult{data: res, text: fmt.Sprintf("said to dossier %s (%s)", shortID(dossierID), target)}, nil
+		return summary(res, "item %s: %s", shortID(dossierID), notice), nil
 	})
 }
 

@@ -62,7 +62,7 @@ Commands:
   l2 off|on <scope>         Send the events of an item, KR or objective past L2 to the supervisor, or back
   steer                     Submit a dossier steer
   route ITEM [ENTRY...|none]  Replace the routing entries of an item, none alone removes all (--tier TIER, --now)
-  say <item> <text>         Append a note or decision (--decision, --replaces) to an item; --to <member> tells a supervisor, --close <handle> says where it went
+  say <item> <text>         Send a message (--rework takes back a delivery) or record a decision (--decision, --replaces); --to <member> tells a supervisor, --close <handle> says where it went
   recall WORD... [--limit BYTES]
                             Find what earlier items concluded about a file, symbol or word
   decisions [--kr KR]       List valid decisions with author and date

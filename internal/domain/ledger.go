@@ -34,6 +34,8 @@ const (
 // SteerPayload is selected by scope. Cancel and reactivate take an empty payload (SPEC §2.7).
 type SteerPayload struct {
 	Note *string `json:"note,omitempty"`
+	// Rework asks L0 to take back a delivery and pass the note to the worker.
+	Rework bool `json:"rework,omitempty"`
 	// Intent names what a goal_acceptance steer changes: an empty goal or title and nil checks stay.
 	Intent   *IntentDraft `json:"intent,omitempty"`
 	Approach *string      `json:"approach,omitempty"`
@@ -59,6 +61,11 @@ type SteerPayload struct {
 	// Remark marks an info note from someone other than the owner or their supervisor.
 	// It stays with the item and never enters a brief or reaches a running worker.
 	Remark bool `json:"remark,omitempty"`
+}
+
+// ForReviewer reports whether a note is addressed to a reviewer (SPEC §2.7).
+func (p SteerPayload) ForReviewer() bool {
+	return !p.Rework && p.Note != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(*p.Note)), "for the reviewer")
 }
 
 // RecordedDecision is a valid (non-replaced) decision note on an item (SPEC §2.7).

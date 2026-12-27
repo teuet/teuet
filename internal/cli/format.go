@@ -417,6 +417,12 @@ func oneLineGoal(goal string, limit int) (string, bool) {
 func formatDossierBody(view domain.DossierView, now time.Time, all bool) string {
 	d := view.Dossier
 	var b strings.Builder
+	if len(view.NotesAfterDelivery) > 0 {
+		b.WriteString("  Messages this delivery did not take into account\n")
+		for _, note := range view.NotesAfterDelivery {
+			fmt.Fprintf(&b, "    %s — %s\n", note.Author, *note.Payload.Note)
+		}
+	}
 	if view.ReopenedCount > 0 {
 		fmt.Fprintf(&b, "  Reopened:   %d\n", view.ReopenedCount)
 	}
