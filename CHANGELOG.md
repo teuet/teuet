@@ -6,12 +6,79 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.0] - not released yet
+
+### What changes for you
+
+- **A checked and reviewed delivery can land within seconds.** The node rebases it onto the current target and updates the branch. When the target moves, the node retries the rebase without repeating the checks or review.
+- **A temporary merge failure keeps the delivery.** The node tries again with a delay and keeps the passed checks and review. If the remote refuses the push or the credential lacks permission, fix the cause and choose `retry` to continue with the same delivery. A Git conflict sends the item back with the conflicting files.
+- **A check that passes on its second run counts as a pass.** Required checks retry by default. Scoped Go checks and the branch suite keep the results of both attempts so you can see what failed to repeat. Use `"final": true` in a command check to make its first conclusive failure count.
+- **The branch suite can find and reopen the item that broke it.** A confirmed failure can be traced to a recorded merge. The owner gets the failing check output and a repair starts from the current target. If the suite cannot prove which merge broke it, it reports why.
+- **Leave a message without stopping a delivery.** Messages sent with `teuet say` stay visible in Confirm and in `teuet dossier show` while checks, review and merge continue. Use `teuet say --rework` to take the delivery back.
+- **See what is running and why something is waiting.** `teuet status` and `teuet show` put live runs and waits first. Filing an item or changing its routing warns when no registered candidate can take a step, names the rule, and shows how to change it.
+
+### Known limits
+
+- Required checks for a Git merge cover the delivery before rebase. Use the branch suite to check interactions between changes after they land. Publisher deliveries still check the published result before confirmation.
+- A merge across several repositories publishes one target at a time. If a later target fails, earlier targets stay landed.
+- The server and hosted supervisor run on Linux, macOS or WSL. Native Windows workers require Windows 11.
+
+### Breaking
+
+- **Upgrade the server, command line and nodes together.** Start the new server first, then the upgraded nodes immediately after it. Keep old nodes stopped so none can take a merge in between. Versioned HTTP views now report `contract_version: 7`. Pin unmarked extension contracts to v0.9.0. The runtime handshake still uses `1.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
+- **Git merges no longer use the installed branch protection hook or the member preference `authorization_prefs.protected_merge`.** Drop `protected_merge` from member settings. Use Git branch permissions or remote branch protection for branch access, and required checks and review for delivery gates. `teuet join --install-hooks` is still accepted and can be dropped from scripts. The merge node restores the earlier hook setup when it next merges in that checkout.
+- **Node clients must send the new merge fields.** Drop `Publish.OldOID` from the side-effect permission request. The node guards the branch update against the observed tip and sends `Publish.NewOID` for the candidate. Drop `Conflict` from the result request. For an actual rebase conflict, send `Reason: "rebase_conflict"` and `ConflictPaths`. Stop reading `main_head`, `replay` and `scoped_base` from verifier lease input. Verify the delivered commit against the merge base of its target and report the applicable `ScopedBase` in the receipt. Merge briefs replace `Candidates` and `Batches` with one delivery or a `Repositories` array of deliveries. Each entry carries the commit and its target. Read required checks from the item, where they run before merge.
+- **Read delivery checks and merge history through the item.** Clients using the pre-release `held_merge_batches` or `probe_merges` fields should read `side_effects` for merge history and `probe_commits` for tested commits. Check failures can be read from `probe_failures`. Audit history stays readable.
+- **Late messages need explicit rework.** Scripts that used `teuet say` or a live note sent through the API to take back a delivery must pass `--rework` or set `payload.rework: true`, respectively.
+
+All v0.8.0 commands, command options, `node.json` keys and HTTP routes remain accepted.
+
+### Upgrade from v0.8.0
+
+SQLite and Postgres go from schema `202612241907` to `202612271704`.
+The new migrations in order are:
+
+| Schema | Migration |
+| --- | --- |
+| `202612260004` | Index item path claims |
+| `202612260057` | Index item decisions and their replacements |
+| `202612260109` | Index terms for recall |
+| `202612260140` | Store scoped check timeouts |
+| `202612260835` | Store whether an item asks for design first |
+| `202612270231` | Store check progress |
+| `202612270830` | Store model step usage |
+| `202612271001` | Store answers to alerts |
+| `202612271610` | Move old merge records into item history |
+| `202612271704` | Release old merge holds |
+
+1. **Back up the ledger first.** For SQLite, run `teuet ledger backup --to DIR` and `teuet ledger verify DIR` with the v0.8.0 binary. Use a new backup directory or one with mode `0700`. For Postgres, take a custom-format dump with `pg_dump -Fc` and verify it by restoring to a separate empty database. Keep a copy of each `node.json`.
+2. **Stop the workers and hosted supervisors, then the server.** Use `teuet node service uninstall` for worker services and add `--host-l3` for supervisor services. For foreground processes, stop them and let any active runs finish. Stop any standalone `teuet deadman`. Take and verify a final backup with the server stopped to include all writes before the upgrade.
+3. **Install v0.9.0 everywhere.** Replace the server, CLI, workers, supervisor hosts and bundled runtime adapters. For Linux, macOS and WSL, use the versioned installer below. On Windows 11, download the installer and run `.\install.ps1 -Version v0.9.0` as shown in [Windows setup](docs/SETUP.md#windows-11-worker).
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.sh | sh -s -- --version v0.9.0
+   ```
+
+4. **Start the v0.9.0 server first.** Use your usual server command and settings. Startup applies the migrations. Check that `GET /healthz` reports `"contract_version":7`, then start the upgraded workers and hosted supervisors immediately. For services, use `teuet node service install` and `teuet node service install --host-l3`, respectively.
+5. **Check the upgrade.** Run `teuet version` on every machine, `teuet node doctor` on each worker, and `teuet status --all --json` and `teuet l3 status` to check node, pool and supervisor health.
+
+**The way back is the v0.8.0 backup.** The v0.8.0 server refuses the migrated ledger. Stop the nodes and server, reinstall v0.8.0 everywhere, and restore the backup. For SQLite, move the migrated `ledger.sqlite` and any `-wal` and `-shm` files aside before copying the verified snapshot to `ledger.sqlite` with mode `0600`. For Postgres, restore the dump into an empty database and point the server at it. Start the server before the v0.8.0 nodes. The restored ledger contains writes only through the backup.
+
+### Fixed
+
+- A duplicate hosted supervisor is refused locally. A host that shuts down cleanly releases its lease so the next host can resume the session.
+- Workers stop asking for new runs while draining. The drain waits for the run wall limit and leaves time to report the result.
+- A clean worker exit delivers the Git-visible work left in its checkout. The node keeps existing commits and commits the remaining changes.
+- A conflict-only review looks at the changes made to resolve the conflict when the earlier review still applies. The item keeps the earlier review in its history.
+- Windows workers retry transient failures when starting Git. The native Windows check runner reruns failing tests in isolation to see whether they fail again.
+
 ### Changed
 
-- `teuet say` keeps a delivered item in review, checks or merge. Use `teuet say --rework` or send `payload.rework: true` through the API to take the delivery back. Late messages appear in Confirm and `teuet dossier show`.
-- Checked and reviewed deliveries rebase onto the current target without a merge stack, a second set of checks, or an authorization wait for the branch.
-- The CLI and API no longer accept check `reads`. Versioned views use `contract_version: 7` and omit `held_merge_batches`. Historical items and their audit events remain readable. Upgrade the server, CLI and nodes together.
-- Lease selection reads open path claims for merge coordination and uses indexed lookups for a bounded sample of relevant history in lease briefs.
+- Independent checks can run in parallel in separate checkouts. When past timings show required checks are likely to finish before review, review waits for their results. Reviewers see the latest result and available failure output for each required check.
+- Continued work, including rework and conflict resolution, gets priority over new worker runs where both can use the same available capacity.
+- Merge dependencies wait for the upstream item's current delivery. Rework briefs include the question that led to rework and the reason given in the answer.
+- Recall uses specific paths and names from the item and later messages to find earlier conclusions. Common words carry less weight.
+- Usage reports show tokens by model call where measured and record answers to token waste alerts.
 
 ## [0.8.0] - 2026-12-26
 
@@ -900,7 +967,8 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
-[Unreleased]: https://github.com/teuet/teuet/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/teuet/teuet/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/teuet/teuet/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/teuet/teuet/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/teuet/teuet/compare/v0.5.0...v0.6.0

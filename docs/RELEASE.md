@@ -33,8 +33,9 @@ review.
    - Check upstream branch protection.
 
 3. **Update the changelog.** In `CHANGELOG.md`, create `## [X.Y.Z] - YYYY-MM-DD`
-   (rename `## [Unreleased]` if present), add a fresh empty `## [Unreleased]` above it, and
-   update the link references at the bottom. For every breaking contract change,
+   by dating the prepared section. For v0.9.0, replace `not released yet` with
+   the release date. Keep an empty `## [Unreleased]` above it and check the
+   comparison links at the bottom. For every breaking contract change,
    update its marker or, for an unmarked contract, its release pin in
    [EXTENSIONS.md](EXTENSIONS.md). Add a release note line describing the change
    and the new marker or pin. Pre-1.0 releases can break contracts with each

@@ -71,6 +71,13 @@ merges work, starts at logon, and can upgrade or roll back. Status shows which
 merge is ahead of an item, and repository scans and SQLite sweeps put less
 pressure on workers and the server. See [CHANGELOG](../CHANGELOG.md).
 
+## Shipped in v0.9.0
+
+Checked and reviewed Git deliveries rebase onto the current branch without
+repeating checks when it moves. Temporary merge failures keep the delivery and
+retry, and a check that passes on retry counts as a pass. The branch suite can
+reopen the item whose merge broke the branch. See [CHANGELOG](../CHANGELOG.md).
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel
