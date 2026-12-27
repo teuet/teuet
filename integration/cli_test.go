@@ -36,9 +36,10 @@ type cliFixture struct {
 }
 
 var (
-	binaryDir  string
-	buildTeuet = sync.OnceValues(func() (string, error) { return buildBinary("teuet", "./cmd/teuet") })
-	buildFake  = sync.OnceValues(func() (string, error) { return buildBinary("fake", "./plugins/runtime/fake") })
+	binaryDir      string
+	machineOverlay string
+	buildTeuet     = sync.OnceValues(func() (string, error) { return buildBinary("teuet", "./cmd/teuet") })
+	buildFake      = sync.OnceValues(func() (string, error) { return buildBinary("fake", "./plugins/runtime/fake") })
 )
 
 func TestMain(m *testing.M) {
@@ -55,8 +56,39 @@ func TestMain(m *testing.M) {
 		log.Fatal(err)
 	}
 	defer os.RemoveAll(binaryDir)
+	machineOverlay, err = writeMachineOverlay()
+	if err != nil {
+		log.Fatal(err)
+	}
 	configureFixtures()
 	m.Run()
+}
+
+// Binaries run in child processes and cannot inherit TestMain's CurrentMachine.
+func writeMachineOverlay() (string, error) {
+	const source = `package nodeagent
+
+func init() {
+	CurrentMachine = func() Machine {
+		return Machine{Cores: 16, MemoryTotal: 64 << 30, MemoryAvailable: 60 << 30,
+			cpuSome60: new(0.0), memoryFull60: new(0.0)}
+	}
+}
+`
+	fixture := filepath.Join(binaryDir, "machine.go")
+	if err := os.WriteFile(fixture, []byte(source), 0o600); err != nil {
+		return "", err
+	}
+	target, err := filepath.Abs("../internal/nodeagent/machine_fixture.go")
+	if err != nil {
+		return "", err
+	}
+	overlay, err := json.Marshal(struct{ Replace map[string]string }{map[string]string{target: fixture}})
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(binaryDir, "machine-overlay.json")
+	return path, os.WriteFile(path, overlay, 0o600)
 }
 
 // Install the common environment once so independent fixtures can run in parallel.
@@ -96,7 +128,11 @@ func buildBinary(name, pkg string) (string, error) {
 	path := filepath.Join(binaryDir, name)
 	ctx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", path, pkg)
+	args := []string{"build", "-buildvcs=false", "-o", path}
+	if pkg == "./cmd/teuet" {
+		args = append(args, "-overlay", machineOverlay)
+	}
+	cmd := exec.CommandContext(ctx, "go", append(args, pkg)...)
 	cmd.Dir = ".."
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("build %s: %w\n%s", pkg, err, out)

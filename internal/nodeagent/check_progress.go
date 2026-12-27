@@ -41,8 +41,9 @@ func (a *agent) verifyCheck(ctx context.Context, run domain.Run, req plugin.Veri
 		machine := a.readMachine()
 		a.mu.Lock()
 		// A verifier can keep making progress one command at a time under CPU pressure.
-		allowed := !machine.memoryStalled() &&
-			(!machine.cpuStalled() || run.Role == domain.RunVerifier && a.runningChecks == 0)
+		memoryOK := !machine.memoryStalled() ||
+			(machine.MemoryAvailable >= 2*MemoryPerRun && len(a.runMemory) == 1 && a.runMemory[run.ID] != nil && a.runningChecks == 0)
+		allowed := memoryOK && (!machine.cpuStalled() || run.Role == domain.RunVerifier && a.runningChecks == 0)
 		if allowed {
 			a.runningChecks++
 		}

@@ -76,7 +76,7 @@ type RunCapacityInput struct {
 	Starting          int
 	ExpectedMemory    uint64  // estimate for the next run; zero uses MemoryPerRun
 	UnallocatedMemory uint64  // outstanding reservations beyond measured use
-	AllowFirstRun     bool    // apply the idle-node exception when using measured estimates
+	AllowFirstRun     bool    // the node is idle and may use the first-run memory exception
 	Machine           Machine // host cores, CPU set, and memory
 	PoolUnavailable   bool    // true when no configured pool can take work (at reserve or circuit open)
 	HostingL3         bool    // true when this process only hosts an L3 supervisor
@@ -99,7 +99,8 @@ func (e *RunCapacityError) Error() string { return "no run may start here now: "
 // CheckRunCapacity answers whether one more run may start on this machine, and if not, why.
 func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 	m := in.Machine
-	if m.memoryStalled() {
+	stalled := m.memoryStalled()
+	if stalled && (!in.AllowFirstRun || in.Active != 0 || m.MemoryAvailable < 2*MemoryPerRun) {
 		return RunCapacity{Limit: LimitMemory, memoryStalled: true,
 			Reason: fmt.Sprintf("memory pressure (%.2f%% full stalls over one minute; 0 more runs at once)", *m.memoryFull60)}
 	}
@@ -109,6 +110,10 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 	ceiling, mode := MaxAutomaticRuns, "automatic"
 	if in.Configured > 0 {
 		ceiling, mode = in.Configured, "given limit"
+	}
+	if stalled {
+		ceiling = 1
+		mode = fmt.Sprintf("memory pressure (%.2f%% full stalls over one minute)", *m.memoryFull60)
 	}
 	room := ceiling - in.Active
 	firstRunOnly := false
@@ -150,7 +155,7 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 		}
 		return RunCapacity{Limit: LimitMemory, Reason: fmt.Sprintf("memory (%d %s at once, %s; %.1f GiB available)",
 			in.Active, runs, charge, float64(m.MemoryAvailable)/float64(MemoryPerRun))}
-	case firstRunOnly:
+	case firstRunOnly && !stalled:
 		return RunCapacity{Allowed: true, More: room, Reason: fmt.Sprintf("memory (up to 1 run at once; %.1f GiB available)", float64(m.MemoryAvailable)/float64(MemoryPerRun))}
 	}
 	if in.Active+room < ceiling {

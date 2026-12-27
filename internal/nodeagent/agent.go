@@ -4250,9 +4250,21 @@ func (a *agent) capacityLocked() (RunCapacity, *domain.NodeCapacity) {
 		review = c
 	}
 	verifierLimit := effectiveVerifierLimit(a.verifierConfigured, machine.UsableCores())
-	if !c.memoryStalled && machine.cpuStalled() {
-		c = RunCapacity{Limit: LimitCPU,
-			Reason: fmt.Sprintf("CPU pressure (%.2f%% some stalls over one minute; 0 more workers at once)", *machine.cpuSome60)}
+	if machine.cpuStalled() {
+		verifierLimit = 1
+		workers := 0
+		for _, run := range a.runMemory {
+			if run.role == domain.RunWorker {
+				workers++
+			}
+		}
+		more := max(0, max(2, effectiveVerifierLimit(0, machine.UsableCores()))-workers)
+		if more < c.More {
+			c = RunCapacity{More: more, Allowed: more > 0, Limit: LimitCPU,
+				Reason: fmt.Sprintf("CPU pressure (%.2f%% some stalls over one minute; %d more workers at once)", *machine.cpuSome60, more)}
+		}
+	}
+	if machine.memoryStalled() {
 		verifierLimit = 1
 	}
 	verifiers := max(0, verifierLimit-a.activeVerifiers)

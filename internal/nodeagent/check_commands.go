@@ -90,7 +90,7 @@ func (a *agent) runChecks(ctx context.Context, count int, parallel bool,
 func (a *agent) admitChecks(pending, running, usedCPUs int, parallel bool) (width, cpus int) {
 	machine := a.readMachine()
 	cores := machine.UsableCores()
-	admitting := parallel && !machine.cpuStalled() && a.checkAdmission.TryLock()
+	admitting := parallel && !machine.cpuStalled() && !machine.memoryStalled() && a.checkAdmission.TryLock()
 	if admitting {
 		defer a.checkAdmission.Unlock()
 	}
