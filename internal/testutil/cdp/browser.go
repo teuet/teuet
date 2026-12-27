@@ -29,7 +29,7 @@ const WaitTimeout = 45 * time.Second
 
 const (
 	networkChanged = "net::ERR_NETWORK_CHANGED"
-	maxLoadRetries = 2
+	loadRetryPause = 100 * time.Millisecond
 )
 
 // maxConcurrentBrowsers caps how many Chromium processes run at once in a test
@@ -444,6 +444,9 @@ type Page struct {
 	warnings       []string
 	loadAddress    string
 	loadRetries    int
+	loadStarted    time.Time
+	loadTimeout    time.Duration // zero means WaitTimeout
+	retryPause     time.Duration // zero means loadRetryPause
 	loadLogStart   int
 	loadSequence   int
 	loadErr        loadFailure
@@ -871,7 +874,8 @@ func (p *Page) Navigate(t testing.TB, address string) {
 	p.endLoad(t)
 	p.loadAddress = address
 	p.loadRetries = 0
-	p.loadPage(t, time.Now().Add(WaitTimeout))
+	p.loadStarted = time.Now()
+	p.loadPage(t, p.loadStarted.Add(p.loadLimit()))
 }
 
 type loadFailure struct{ address, reason string }
@@ -883,6 +887,12 @@ func (p *Page) recordLoadFailure(resource, address, reason string) {
 	// The demo page owns failures from the Turnstile script and its iframe.
 	if reason != networkChanged && strings.HasPrefix(address, "https://challenges.cloudflare.com/") {
 		resource = ""
+	}
+	if reason == networkChanged && p.loadAddress != "" {
+		if p.loadErr.reason == "" || p.loadErr.reason == networkChanged {
+			p.loadErr = loadFailure{address, reason}
+		}
+		return
 	}
 	switch resource {
 	case "Document", "Script", "Stylesheet":
@@ -908,14 +918,58 @@ func (p *Page) checkLoad(t testing.TB) {
 	}
 }
 
+func (p *Page) loadLimit() time.Duration {
+	if p.loadTimeout > 0 {
+		return p.loadTimeout
+	}
+	return WaitTimeout
+}
+
+func (p *Page) loadPause() time.Duration {
+	if p.retryPause > 0 {
+		return p.retryPause
+	}
+	return loadRetryPause
+}
+
 func (p *Page) retryLoad(t testing.TB, deadline time.Time) {
 	t.Helper()
-	if p.loadAddress == "" || p.loadErr.reason != networkChanged ||
-		p.loadRetries == maxLoadRetries || !time.Now().Before(deadline) {
+	if p.loadAddress == "" || p.loadErr.reason != networkChanged {
 		p.checkLoad(t)
+		return
 	}
 	p.loadRetries++
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		p.failNetworkChanged(t)
+	}
+	timer := time.NewTimer(min(p.loadPause(), remaining))
+	select {
+	case <-p.ctx.Done():
+		timer.Stop()
+		t.Fatal(p.ctx.Err())
+	case <-timer.C:
+	}
+	if !time.Now().Before(deadline) {
+		p.failNetworkChanged(t)
+	}
 	p.loadErr = loadFailure{}
+}
+
+func (p *Page) failNetworkChanged(t testing.TB) {
+	t.Helper()
+	elapsed := time.Since(p.loadStarted)
+	if elapsed >= time.Second {
+		elapsed = elapsed.Round(100 * time.Millisecond)
+	} else {
+		elapsed = elapsed.Round(time.Millisecond)
+	}
+	times := "times"
+	if p.loadRetries == 1 {
+		times = "time"
+	}
+	t.Fatalf("load %s: host network kept changing (%s, %d %s in %s)",
+		p.loadErr.address, p.loadErr.reason, p.loadRetries, times, elapsed)
 }
 
 func (p *Page) loadPage(t testing.TB, deadline time.Time) {
@@ -923,7 +977,7 @@ func (p *Page) loadPage(t testing.TB, deadline time.Time) {
 	for {
 		// Force a fresh document even when the URL changes only in its hash.
 		if p.navigated {
-			p.abandoningLoad = p.loadRetries != 0
+			p.abandoningLoad = true
 			p.navigate(t, "about:blank", deadline)
 			p.abandoningLoad = false
 			p.checkLoad(t)
@@ -1016,7 +1070,7 @@ func (p *Page) EvalInt(t testing.TB, expr string) int {
 
 func (p *Page) Wait(t testing.TB, expr string) {
 	t.Helper()
-	p.wait(t, expr, WaitTimeout)
+	p.wait(t, expr, p.loadLimit())
 }
 
 func (p *Page) wait(t testing.TB, expr string, timeout time.Duration) {
