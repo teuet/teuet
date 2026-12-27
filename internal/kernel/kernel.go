@@ -114,6 +114,7 @@ const (
 	BatchAlreadyRed  = "the check also fails on the last green commit"
 	BatchFlaky       = "the check passed on a retry"
 	BatchKnown       = "known failure"
+	BatchCombined    = "the combined head failed again"
 	BatchCannotRun   = "the check could not run"
 	BatchParentRed   = "the check also fails on the preceding commit"
 )
@@ -550,6 +551,8 @@ type RecordSideEffectRequest struct {
 	State      domain.SideEffectState
 	ResultRef  string
 	Reason     string
+	// GoLandingBase is the common ancestor of a replayed Go delivery and the published head.
+	GoLandingBase string `json:",omitempty"`
 	// ConflictPaths are the files Git reported as conflicting, untrusted text from the repository.
 	ConflictPaths []string `json:",omitempty"`
 }

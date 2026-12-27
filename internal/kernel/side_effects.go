@@ -3,6 +3,7 @@ package kernel
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -555,7 +556,13 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 		}
 		// The node applied the ref under its lease; L0 records the
 		// outcome it reports rather than re-reading a checkout it may not have (SPEC §4.10).
-		return c.saveSideEffectOutcome(se, req.State, req.ResultRef, req.Reason, req.ConflictPaths)
+		var changes []domain.FieldChange
+		if base := req.GoLandingBase; domain.ValidOID(base) && se.Action == domain.ActionMerge &&
+			req.State == domain.SideEffectCommitted && domain.ValidOID(req.ResultRef) {
+			raw, _ := json.Marshal(base)
+			changes = append(changes, domain.FieldChange{Field: batchGoLandingField, After: raw})
+		}
+		return c.saveSideEffectOutcome(se, req.State, req.ResultRef, req.Reason, req.ConflictPaths, changes...)
 	})
 }
 
@@ -603,7 +610,7 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 				return domain.SideEffect{}, err
 			}
 		}
-		if next.IntentRev > 1 {
+		if next.IntentRev > 1 || len(changes) > 0 {
 			if err := c.sweepBatchSuite(); err != nil {
 				return domain.SideEffect{}, err
 			}

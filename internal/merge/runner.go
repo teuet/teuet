@@ -35,6 +35,12 @@ func PublicationBase(ctx context.Context) string {
 	return p.baseOID
 }
 
+// PublicationCheckout identifies the local checkout and delivery for a recorded landing.
+func PublicationCheckout(ctx context.Context) (root, delivery string) {
+	p, _ := ctx.Value(publicationKey{}).(publication)
+	return p.root, p.delivery
+}
+
 // PublicationNotApplied returns the candidate the preceding ref update rejected as stale.
 func PublicationNotApplied(ctx context.Context) string {
 	p, _ := ctx.Value(publicationKey{}).(publication)
@@ -44,6 +50,7 @@ func PublicationNotApplied(ctx context.Context) string {
 type publication struct {
 	request               FenceCheckRequest
 	repoID                domain.ID
+	root, delivery        string
 	baseOID               string
 	notAppliedOID         string
 	preserveDirtyCheckout bool
@@ -102,7 +109,7 @@ func (r *runner) Execute(ctx context.Context, repoRoot string, mergeRunID domain
 		return RunResult{State: domain.SideEffectFenceRejected}, nil
 	}
 
-	ctx = context.WithValue(ctx, publicationKey{}, publication{repoID: repoID})
+	ctx = context.WithValue(ctx, publicationKey{}, publication{repoID: repoID, root: repoRoot, delivery: c.CommitOID})
 	req := FenceRequest(mergeRunID, leaseEpoch, c)
 	state, err := r.preflight(ctx, repoRoot, req, c.TargetRef, &acc)
 	if state == domain.SideEffectOutcomeUnknown {

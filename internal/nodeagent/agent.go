@@ -2696,6 +2696,8 @@ type verifyBriefPayload struct {
 	Published         map[domain.ID]string      `json:"published,omitempty"`
 	Deliveries        map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 	BaseRef           string                    `json:"base_ref,omitempty"`
+	BatchHead         string                    `json:"batch_head,omitempty"`
+	BatchBases        []string                  `json:"batch_bases,omitempty"`
 	BatchGreenCommit  string                    `json:"batch_green_commit,omitempty"`
 	BatchKnownTests   map[domain.ID][]string    `json:"batch_known_tests,omitempty"`
 	BatchMergeCommits []string                  `json:"batch_merge_commits,omitempty"`
@@ -2748,6 +2750,15 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 	if run.Kind == domain.KindBatchSuite {
 		if worktreePath, testedCommit, err = a.checkoutVerifyBranch(ctx, payload, claims, roots, sharedTargets, root); err != nil {
 			return environmentFailure("check out the branch for the batch suite: %v", err)
+		}
+		if run.ShortBatch() {
+			if !domain.ValidOID(payload.BatchHead) {
+				return environmentFailure("the combined Go check lacks a recorded branch head")
+			}
+			payload.Checks, err = shortBatchChecks(ctx, worktreePath, payload)
+			if err != nil {
+				return environmentFailure("prepare combined Go checks: %v", err)
+			}
 		}
 	} else if payload.BundleSHA256 != "" {
 		if payload.BundleSHA256 != payload.DeliverySHA256 {
@@ -2850,7 +2861,7 @@ func decodeVerifyBrief(brief string) (verifyBriefPayload, error) {
 	if payload.Check != nil && !slices.ContainsFunc(checks, func(c domain.Check) bool { return c.ID == payload.Check.ID }) {
 		checks = append([]domain.Check{*payload.Check}, checks...)
 	}
-	if len(checks) == 0 && len(payload.Deliveries) < 2 {
+	if len(checks) == 0 && len(payload.Deliveries) < 2 && payload.BatchHead == "" {
 		return payload, fmt.Errorf("verifier brief contains no acceptance checks")
 	}
 	// Keep probe order within each kind and run mutation after required probes.
@@ -2908,7 +2919,7 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 		}
 		return ""
 	}
-	var probesToRun, deferredScoped, mutations []plugin.VerifyRequest
+	var probesToRun, deferredScoped, afterProbes []plugin.VerifyRequest
 	hasUndeclaredScoped := !declaredScope && payload.BundleSHA256 == "" && worktreePath != "" &&
 		slices.ContainsFunc(checks, func(c domain.Check) bool {
 			return c.ID == domain.ScopedCheckID && strings.HasPrefix(c.Spec, "go test ")
@@ -2925,8 +2936,8 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 		if check.FailOnBase && payload.BaseRef != "" && baseOID == "" {
 			req.Unavailable = "cannot identify the delivery merge base for fail_on_base"
 		}
-		if check.Kind == domain.CheckMutation {
-			mutations = append(mutations, req)
+		if check.Kind == domain.CheckMutation || run.ShortBatch() && check.ID == batchGoTests {
+			afterProbes = append(afterProbes, req)
 		} else if hasUndeclaredScoped && check.ID == domain.ScopedCheckID && hasPlainGoProbe {
 			deferredScoped = append(deferredScoped, req)
 		} else {
@@ -2949,7 +2960,7 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 	for _, wave := range []checkWave{
 		{requests: probesToRun},
 		{requests: deferredScoped, narrowScoped: true},
-		{requests: mutations, requireProbes: true},
+		{requests: afterProbes, requireProbes: true},
 	} {
 		if len(wave.requests) == 0 || wave.requireProbes && !probesPassed {
 			continue
@@ -3088,6 +3099,7 @@ func (a *agent) checkoutVerifyBranch(ctx context.Context, payload verifyBriefPay
 		}
 	}
 	path := filepath.Join(root, "main")
+	head = cmp.Or(payload.BatchHead, head)
 	return path, head, checkoutPublished(ctx, repoRoot, path, head)
 }
 

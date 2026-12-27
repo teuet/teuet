@@ -218,9 +218,17 @@ type RepoBranch struct {
 // merges (SPEC §4.11).
 func BatchSuiteKind(b RepoBranch) string { return "batch_suite:" + string(b.RepoID) + ":" + b.Branch }
 
+// ShortBatch marks a batch run that checks the combined Go changes.
+func (r Run) ShortBatch() bool { return strings.HasPrefix(r.TriggerKind, "batch_suite:short:") }
+
+func ShortBatchSuiteKind(b RepoBranch) string {
+	return "batch_suite:short:" + string(b.RepoID) + ":" + b.Branch
+}
+
 // BatchSuite returns the branch a batch run tests, or the zero value for any other run.
 func (r Run) BatchSuite() RepoBranch {
 	rest, ok := strings.CutPrefix(r.TriggerKind, "batch_suite:")
+	rest, _ = strings.CutPrefix(rest, "short:")
 	id, ref, named := strings.Cut(rest, ":")
 	if !ok || !named || r.Kind != KindBatchSuite {
 		return RepoBranch{}

@@ -52,11 +52,13 @@ func TestSweepBatchSuiteCountsEachBranch(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		noScripts bool
+		replay    bool
 		landings  []landing
 		prior     *domain.RunOutcome // of a run queued after the merges; "" while it is open
 		want      []domain.RepoBranch
 	}{
 		{name: "no verifier scripts", noScripts: true, landings: []landing{{one, "refs/heads/main", 5}}},
+		{name: "Go replay without verifier scripts", noScripts: true, replay: true, landings: []landing{{one, "refs/heads/main", 1}}, want: []domain.RepoBranch{main1}},
 		{name: "one repository", landings: []landing{{one, "refs/heads/main", 4}, {one, "refs/heads/main" + delivery, 1}}, want: []domain.RepoBranch{main1}},
 		{name: "merges of two repositories do not add up", landings: []landing{{both, "repo-1:refs/heads/main", 3}, {both, "repo-2:refs/heads/main", 3}}},
 		{name: "nor do those of two branches", landings: []landing{{one, "refs/heads/main", 3}, {one, "refs/heads/release", 3}}},
@@ -90,6 +92,13 @@ func TestSweepBatchSuiteCountsEachBranch(t *testing.T) {
 					id := domain.SHA256Hex(fmt.Appendf(nil, "%d-%d", i, n))
 					put(&ff.db.tx.sideEffects, id, domain.SideEffect{OpID: id, DossierID: d.ID, Action: domain.ActionMerge,
 						Target: l.target, State: domain.SideEffectCommitted, UpdatedAt: ff.clock.at})
+					if tc.replay {
+						base := unwrap(json.Marshal(string(domain.SHA256Hex([]byte("base")))))(t)
+						check(t, ff.db.tx.AppendEvent(t.Context(), domain.AuditRow{
+							Kind: domain.EventSideEffectCommitted, EntityKind: domain.EntitySideEffect, EntityID: domain.ID(id),
+							Detail: domain.EventDetail{Changes: []domain.FieldChange{{Field: batchGoLandingField, After: base}}},
+						}))
+					}
 				}
 			}
 			ff.db.tx.repositories = []domain.Repository{{ID: "repo-1", Targets: []domain.PublicationTarget{

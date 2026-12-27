@@ -617,3 +617,172 @@ func TestWavers(t *testing.T) {
 	equal(t, "first item stays confirmed", f.dossier(first.ID).State, domain.DossierConfirmed)
 	equal(t, "other merge stays parked", f.dossier(overlap.ID).State, overlap.State)
 }
+
+func TestBatchSuiteChecksCombinedDeliveries(t *testing.T) {
+	for _, tc := range []struct {
+		name, firstFile, first, secondFile, second, diagnostic string
+	}{
+		{
+			"compile", "value.go", "package example\ntype Value struct { Renamed int }\n",
+			"use.go", "package example\nfunc use(v Value) int { return v.Field }\n", "v.Field undefined",
+		},
+		{
+			"tests", "first_test.go", `package example
+import "testing"
+func init() { first = true }
+func TestFirst(t *testing.T) {
+	if second { t.Fatal("first delivery saw the second") }
+}
+`, "second_test.go", `package example
+import "testing"
+func init() { second = true }
+func TestSecond(t *testing.T) {
+	if first { t.Fatal("deliveries disagree on the value") }
+}
+`, "first delivery saw the second",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &batchFixture{fleet: newFleet(t), heads: filepath.Join(t.TempDir(), "heads")}
+			g := newGitRepo(t)
+			write := func(file, content string) {
+				t.Helper()
+				check(t, os.WriteFile(filepath.Join(g.root, file), []byte(content), 0o600))
+				g.run("add", file)
+			}
+			write("go.mod", "module example.invalid/batch\n\ngo 1.23\n")
+			write("value.go", "package example\ntype Value struct { Field int }; var first, second bool\n")
+			originalRuns := filepath.Join(t.TempDir(), "original")
+			write("original_test.go", fmt.Sprintf(`package example
+import ("os"; "testing")
+func TestOriginal(t *testing.T) {
+	if err := os.WriteFile(%q, nil, 0o600); err != nil { t.Fatal(err) }
+}
+`, originalRuns))
+			base := g.commit("initial module")
+			repo := f.registerRepo(g)
+			roots := map[domain.ID]string{repo.ID: g.root}
+			f.start(roots, domain.VerifierScript{ID: "full-suite", Name: "full suite",
+				Spec: fmt.Sprintf("git rev-parse HEAD >> %q && go test -count=1 -v ./...", f.heads)})
+			const node = "node-both"
+			f.reportProbe(node, "pool-batch", 50, true, "", nil)
+			casRoot := filepath.Join(filepath.Dir(f.path), "cas")
+			objects, err := cas.NewLocal(cas.LocalConfig{Root: casRoot, Clock: f.clock})
+			check(t, err)
+			f.configure(kernel.Config{CAS: objects, Notifier: inbox.NotifyFunc(func(_ context.Context, _ domain.InboxTier, msg string) (bool, string, error) {
+				if strings.HasPrefix(msg, "batch suite") {
+					f.told = append(f.told, msg)
+				}
+				return true, "", nil
+			})})
+			client := &batchReceiptHook{kernelClient: kernelClient{f: f.fleet, node: nodePrincipal(node)}}
+			f.agent = nodeagent.New(nodeagent.Config{NodeID: node, CASRoot: casRoot, RepoRoots: roots},
+				client, nil, nodeagent.NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(casRoot), f.clock)
+			land := func(file, source string) (domain.Dossier, string) {
+				t.Helper()
+				f.advance(time.Second)
+				g.run("checkout", "-q", "-B", "fleet/m1-delivery", base)
+				write(file, source)
+				g.run("commit", "--quiet", "-m", "change "+file)
+				oid := g.run("rev-parse", "HEAD")
+				cmd := exec.CommandContext(t.Context(), "go", "test", "./...")
+				cmd.Dir = g.root
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("delivery alone failed: %v\n%s", err, out)
+				}
+				g.run("checkout", "-q", "main")
+				d := f.openDossier("Change "+file, []domain.Check{
+					{ID: "review", Kind: domain.CheckReview, Spec: "Review the delivery", Required: true},
+					{ID: "tests", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true},
+				}, []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{file}}}, nil)
+				f.sweep()
+				worker, _ := f.pullRole(node, domain.RunWorker)
+				art, err := plugin.PutCommit(casRoot, oid)
+				check(t, err)
+				f.receipt(node, worker, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{art},
+					DeliverySHA256: &art.SHA256, ChangedPaths: []string{file}})
+				verify := f.pullVerifier(node, f.dossier(d.ID), art.SHA256)
+				passing, err := objects.Put(t.Context(), domain.ArtifactAcceptanceReceipt, 1, "", []byte(`{"exit_code":0}`))
+				check(t, err)
+				f.succeed(node, verify, []domain.Artifact{passing}, nil, []kernel.ProbeEvidence{
+					{DeliverySHA256: art.SHA256, CheckID: "tests", Result: domain.VerificationPass, TestedCommit: oid, EvidenceSHA256: passing.SHA256},
+				}, 0)
+				review, _ := f.pullRole(node, domain.RunReviewer)
+				log, err := objects.Put(t.Context(), domain.ArtifactLog, 1, "", []byte("Reviewed "+file))
+				check(t, err)
+				f.approveReview(node, review, art.SHA256, []domain.Artifact{log})
+				mg, _ := f.pullRole(node, domain.RunMerge)
+				landed, err := f.runner(node).Execute(f.leaseContext(mg), g.root, mg.ID, mg.LeaseEpoch, "", mergeCandidate(f.dossier(d.ID), mg, oid))
+				check(t, err)
+				if landed.State != domain.SideEffectCommitted {
+					t.Fatalf("merge %s did not land: %+v", file, landed)
+				}
+				f.succeed(node, mg, nil, nil, nil, 0)
+				d = f.dossier(d.ID)
+				equal(t, "merge confirmed", d.State, domain.DossierConfirmed)
+				return d, oid
+			}
+			first, checked := land(tc.firstFile, tc.first)
+			equal(t, "first delivery lands on its checked commit", g.run("rev-parse", "HEAD"), checked)
+			equal(t, "first delivery queues no batch", len(f.batches()), 0)
+			second, checked := land(tc.secondFile, tc.second)
+			head := g.run("rev-parse", "HEAD")
+			if head == checked {
+				t.Fatal("second delivery did not replay on the first")
+			}
+			equal(t, "replayed delivery queues a batch at landing", len(f.batches()), 1)
+			check(t, os.WriteFile(f.heads, nil, 0o600))
+			check(t, os.Remove(originalRuns))
+			followUp := ""
+			if tc.name == "tests" {
+				client.before = func() {
+					land("third.go", "package example\nconst third = 3\n")
+					land("fourth.go", "package example\nconst fourth = 4\n")
+					followUp = g.run("rev-parse", "HEAD")
+					equal(t, "merges during the short pass share its open slot", len(f.batches()), 1)
+				}
+			}
+			worked, err := f.agent.RunOnce(t.Context())
+			check(t, err)
+			equal(t, "short verifier ran", worked, true)
+			equal(t, "one short finding", len(f.told), 1)
+			for _, want := range []string{head[:12], first.Handle.Handle, second.Handle.Handle, tc.diagnostic} {
+				if !strings.Contains(f.told[0], want) {
+					t.Errorf("short finding misses %q: %s", want, f.told[0])
+				}
+			}
+			if followUp != "" {
+				equal(t, "one follow-up batch was queued", len(f.batches()), 2)
+				// The hook's isolated delivery checks also ran the original test.
+				check(t, os.Remove(originalRuns))
+				worked, err := f.agent.RunOnce(t.Context())
+				check(t, err)
+				equal(t, "follow-up verifier ran", worked, true)
+				equal(t, "follow-up reported its failure", len(f.told), 2)
+				equal(t, "follow-up checked the newest recorded head", strings.Contains(f.told[1], followUp[:12]), true)
+				head = followUp
+			}
+			if _, err := os.Stat(originalRuns); !os.IsNotExist(err) {
+				t.Fatalf("the short pass ran an unchanged test: %v", err)
+			}
+			f.view(func(r store.Reader) error {
+				triggers, err := r.WakeTriggers(t.Context(), "", false)
+				if err == nil && !slices.ContainsFunc(triggers, func(tr domain.WakeTrigger) bool {
+					return tr.DossierID == second.ID && tr.Cause == domain.WakeClosedFindings
+				}) {
+					t.Errorf("the coordinator did not receive the combined finding for %s", second.ID)
+				}
+				return err
+			})
+			raw, err := os.ReadFile(f.heads)
+			check(t, err)
+			equal(t, "full script deferred", string(raw), "")
+			passes, notices := len(f.batches()), len(f.told)
+			f.advance(15 * time.Minute)
+			f.sweep()
+			equal(t, "full suite still runs on schedule", len(f.batches()), passes+1)
+			equal(t, "full suite checked the same head", strings.Join(f.runBatches(), " "), head+" "+head)
+			equal(t, "full suite did not report the same failure", len(f.told), notices)
+		})
+	}
+}
