@@ -226,7 +226,8 @@ func estimatePoolRunway(pool domain.PoolSnapshot, probes []domain.AuditRow, runs
 		}
 		start, previous = ev.At, q
 	}
-	var writerHours float64
+	// Runs of every role draw on the pool. Share the use among them by run time.
+	var writerHours, runHours float64
 	for _, run := range runs {
 		until := *pool.LastProbeAt
 		if run.EndedAt != nil && run.EndedAt.Before(until) {
@@ -239,16 +240,17 @@ func estimatePoolRunway(pool domain.PoolSnapshot, probes []domain.AuditRow, runs
 		if !until.After(from) {
 			continue
 		}
-		if run.Role != domain.RunWorker {
-			return domain.Unavailable[int]("recent quota use includes other roles", now)
+		hours := until.Sub(from).Hours()
+		runHours += hours
+		if run.Role == domain.RunWorker {
+			writerHours += hours
 		}
-		writerHours += until.Sub(from).Hours()
 	}
 	used := previous.Value - current.Value
 	if used <= 0 || writerHours <= 0 {
 		return domain.Unavailable[int]("recent quota use per writer unavailable", now)
 	}
-	writers := current.Value * writerHours / (used * pool.ResetsAt.Sub(now).Hours())
+	writers := current.Value * runHours / (used * pool.ResetsAt.Sub(now).Hours())
 	result := domain.Measured(int(min(writers, float64(math.MaxInt32))), now)
 	result.Basis = new(domain.BasisEstimated)
 	return result

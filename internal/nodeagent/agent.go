@@ -1239,8 +1239,9 @@ const interruptedReceiptTimeout = 5 * time.Second
 func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult) error {
 	receipt, err := a.runLeasedRun(ctx, pull.Run.Classified(), pull)
 	if errors.Is(err, errRunEnded) {
-		if receipt.RunID != "" && (receipt.ProcessUsage != nil || receipt.Tokens != nil ||
-			receipt.TokenParts != (domain.TokenParts{}) || receipt.Cost != nil) {
+		// An ended lease only needs a late receipt to account for model use.
+		if model := pull.Run.Role != domain.RunVerifier && pull.Run.Role != domain.RunMerge; model && receipt.RunID != "" &&
+			(receipt.Tokens != nil || receipt.TokenParts != (domain.TokenParts{}) || receipt.Cost != nil) {
 			_ = a.recordReceipt(ctx, receipt)
 		}
 		return nil

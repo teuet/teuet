@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -141,4 +142,35 @@ func TestResourceWaitsThroughStatusBriefAndEfficiency(t *testing.T) {
 	clipped := unwrap(svc.EfficiencyView(ctx, domain.TimeRange{From: end.Add(-24 * time.Hour), To: end}))(t).TokenReport.Resources
 	equal(t, "clipped quota minutes in 24 hours", clipped.WaitMinutes[domain.WaitPoolQuota], 1.5)
 	equal(t, "check minutes in the same 24 hours", clipped.WaitMinutes[domain.WaitCheckPlace], 1.0)
+}
+
+func TestPoolRunwaySharesUseWithOtherRoles(t *testing.T) {
+	start := time.Date(2030, 2, 1, 0, 0, 0, 0, time.UTC)
+	now := start.Add(2 * time.Hour)
+	pool := func(percent float64) domain.PoolSnapshot {
+		var p domain.PoolSnapshot
+		p.ActualRemainingPercent, p.LastProbeAt = &percent, &now
+		p.Window, p.ResetsAt = "5h", new(now.Add(2*time.Hour))
+		return p
+	}
+	before, _ := quotaReading(pool(80))
+	raw, err := json.Marshal(before)
+	check(t, err)
+	probes := []domain.AuditRow{{At: start, Detail: domain.EventDetail{
+		Changes: []domain.FieldChange{{Field: quotaReadingField, After: raw}}}}}
+	writer := domain.Run{Role: domain.RunWorker, LeasedAt: &start}
+	review := domain.Run{Role: domain.RunReviewer, LeasedAt: &start}
+
+	alone := estimatePoolRunway(pool(61), probes, []domain.Run{writer}, now)
+	if alone.Value == nil || *alone.Value != 3 {
+		t.Fatalf("writer alone = %+v, want 3", alone)
+	}
+	// Half of the run time, and so half of the use, belongs to the review.
+	shared := estimatePoolRunway(pool(61), probes, []domain.Run{writer, review}, now)
+	if shared.Value == nil || *shared.Value != 6 {
+		t.Fatalf("writer beside a review = %+v, want 6", shared)
+	}
+	if none := estimatePoolRunway(pool(61), probes, []domain.Run{review}, now); none.Value != nil || none.Unavailable == "" {
+		t.Fatalf("without a writer = %+v, want unavailable", none)
+	}
 }
