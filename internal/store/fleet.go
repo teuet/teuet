@@ -45,7 +45,7 @@ func (s *ledgerDB) RecordObserverHeartbeat(ctx context.Context, nodeID domain.ID
 	return s.Update(ctx, func(tx Tx) error { return tx.RecordNodeHeartbeat(ctx, hb, time.Time{}, nil, true) })
 }
 
-func (t *ledgerTx) RecordNodeHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool) error {
+func (t *ledgerTx) RecordNodeHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, preserveWorker bool) error {
 	nodeID, at := hb.NodeID, hb.LastSeenAt
 	var buildChangedAt *time.Time
 	if hb.Build != "" {
@@ -82,13 +82,13 @@ func (t *ledgerTx) RecordNodeHeartbeat(ctx context.Context, hb domain.NodeHeartb
 			upgrade_policy = CASE WHEN excluded.upgrade_policy = '' THEN node_heartbeats.upgrade_policy ELSE excluded.upgrade_policy END
 		WHERE (NOT ? OR node_heartbeats.instance = '')
 			AND NOT (excluded.draining AND node_heartbeats.instance <> '' AND excluded.instance <> '' AND node_heartbeats.instance <> excluded.instance)`,
-		at.UnixMicro(), hb.Build, unixMicro(buildChangedAt), hb.Instance, hb.Draining, at.UnixMicro(), hb.Version, hb.UpgradePolicy, jsonColumn{value: hb.Capacity, nullable: true}, nodeID, observer)
+		at.UnixMicro(), hb.Build, unixMicro(buildChangedAt), hb.Instance, hb.Draining, at.UnixMicro(), hb.Version, hb.UpgradePolicy, jsonColumn{value: hb.Capacity, nullable: true}, nodeID, preserveWorker)
 	if err != nil {
 		return fmt.Errorf("record node heartbeat %q: %w", nodeID, err)
 	}
 	if affected == 0 {
-		// A worker may have registered since a standalone host saw an
-		// empty instance slot. Only an unknown node is an error.
+		// A report can preserve the current worker row and still renew
+		// its own leases. Only an unknown node is an error.
 		r := ledgerReader{tx: tx}
 		if _, err := r.NodeHeartbeat(ctx, nodeID); err != nil {
 			return err

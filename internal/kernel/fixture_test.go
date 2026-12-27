@@ -271,17 +271,14 @@ func (s *testStore) RecordObserverHeartbeat(ctx context.Context, nodeID domain.I
 	return s.Update(ctx, func(tx store.Tx) error { return tx.RecordNodeHeartbeat(ctx, hb, time.Time{}, nil, true) })
 }
 
-func (tx *testTx) RecordNodeHeartbeat(_ context.Context, report domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool) error {
+func (tx *testTx) RecordNodeHeartbeat(_ context.Context, report domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, preserveWorker bool) error {
 	nodeID, build, instance, version, upgradePolicy := report.NodeID, report.Build, report.Instance, report.Version, report.UpgradePolicy
 	draining, at, capacity := report.Draining, report.LastSeenAt, report.Capacity
 	if _, ok := tx.nodes[nodeID]; !ok {
 		return store.ErrNotFound
 	}
 	hb := tx.heartbeats[nodeID]
-	if observer && hb.Instance != "" {
-		return nil
-	}
-	if !(draining && hb.Instance != "" && instance != "" && hb.Instance != instance) {
+	if (!preserveWorker || hb.Instance == "") && !(draining && hb.Instance != "" && instance != "" && hb.Instance != instance) {
 		hb.NodeID, hb.LastSeenAt, hb.Capacity = nodeID, at, capacity
 		if build != "" && build != hb.Build {
 			hb.Build, hb.BuildChangedAt = build, &at

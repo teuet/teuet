@@ -290,8 +290,8 @@ type Tx interface {
 	PruneOutboxBefore(ctx context.Context, cursor int64) error
 
 	// RecordNodeHeartbeat records liveness and renews matching live lease epochs without audit rows.
-	// An observer only records liveness when no worker instance is present.
-	RecordNodeHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool) error
+	// With preserveWorker, an existing worker row stays intact while leases renew.
+	RecordNodeHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, preserveWorker bool) error
 
 	// Fleet execution writes; every mutation commits with its audit/outbox pair (SPEC §1.3 K3).
 	// UpdateNode compares base revision; UpdateSideEffect and UpdateAlert compare expected state;

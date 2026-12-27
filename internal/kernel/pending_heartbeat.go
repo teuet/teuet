@@ -86,13 +86,14 @@ func (s *service) pendingNodeExpiry(hb domain.NodeHeartbeat) time.Time {
 			break
 		}
 		observer := heartbeatObserver(p.request)
-		if observer && hb.Instance != "" || !observer && supersededDrain(p.request, hb) {
+		if observer && hb.Instance != "" || !observer && (supersededDrain(p.request, hb) || holdsForQualification(p.request, hb, p.at)) {
 			continue
 		}
 		if next := p.at.Add(dispatch.LeaseTTL); next.After(expires) {
 			expires = next
+			hb.LastSeenAt = p.at
 			if !observer {
-				hb.Instance = p.request.Instance
+				hb.Instance, hb.Draining = p.request.Instance, p.request.Draining
 			}
 		}
 	}
