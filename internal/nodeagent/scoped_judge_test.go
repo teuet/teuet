@@ -124,7 +124,7 @@ func TestScopedRegressionIsReported(t *testing.T) {
 	}
 }
 
-func TestScopedFailureWithoutRegressionIsNotReported(t *testing.T) {
+func TestScopedRetryVerdict(t *testing.T) {
 	t.Run("pass on the second run", func(t *testing.T) {
 		flaky := "package a\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestIt(t *testing.T) {\n" +
 			"\tif _, err := os.Stat(\"seen.marker\"); err != nil {\n\t\t_ = os.WriteFile(\"seen.marker\", nil, 0o600)\n\t\tt.Fatal(\"first run\")\n\t}\n}\n"
@@ -133,8 +133,12 @@ func TestScopedFailureWithoutRegressionIsNotReported(t *testing.T) {
 			map[string]string{"a/a_test.go": flaky})
 		res := f.verify(t)
 		verdict, report := checkVerdict(domain.Check{ID: domain.ScopedCheckID}, res, false)
-		if res.Result != domain.VerificationFail || res.Regression || verdict != domain.VerificationPass || report {
-			t.Fatalf("result = %v regression = %v, want an unreported failure", res.Result, res.Regression)
+		if res.Result != domain.VerificationPass || res.Regression || verdict != domain.VerificationPass || !report {
+			t.Fatalf("result = %v regression = %v, want a reported pass:\n%s", res.Result, res.Regression, f.evidence(t, res))
+		}
+		if ev := f.evidence(t, res); !strings.Contains(ev, "--- FAIL: TestIt") ||
+			!strings.Contains(ev, `"unstable":["example.invalid/scoped/a"]`) {
+			t.Fatalf("receipt does not identify the wavering test and package:\n%s", ev)
 		}
 	})
 	t.Run("base fails too", func(t *testing.T) {

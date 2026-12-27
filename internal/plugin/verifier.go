@@ -181,7 +181,8 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 			}
 		}
 		if req.Check.ID == domain.ScopedCheckID && evidence.Result == domain.VerificationFail {
-			evidence.Scoped, regression = v.judgeScoped(ctx, req, env, cmdRes)
+			evidence.Scoped, evidence.Result = v.judgeScoped(ctx, req, env, cmdRes)
+			regression = len(evidence.Scoped.Regressions) > 0
 		}
 	}
 	result := VerifyResult{Result: evidence.Result, Regression: regression, ScopedTimeout: evidence.ScopedTimeout}

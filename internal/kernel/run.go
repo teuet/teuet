@@ -372,10 +372,10 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		return domain.Run{}, ErrForbidden
 	}
 	var blocked error
-	var batchNotice string
+	var notice string
 	result, err := write(ctx, s, actor, func(c command) (domain.Run, error) {
 		blocked = nil
-		batchNotice = ""
+		notice = ""
 		run, err := c.submissionRun(req.RunID)
 		if err != nil {
 			return domain.Run{}, err
@@ -450,7 +450,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		}
 		if isolated {
 			if batchSuite {
-				batchNotice, err = c.batchSuiteResult(run, req, &evidence)
+				notice, err = c.batchSuiteResult(run, req, &evidence)
 				if err != nil {
 					return domain.Run{}, err
 				}
@@ -547,14 +547,17 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			if run.LeaseExpiresAt != nil && !matches[run.ID] {
 				return domain.Run{}, store.ErrConflict
 			}
+			if waves := c.waveringChecks(req.Probes, &evidence); waves != "" {
+				notice = fmt.Sprintf("item %s: %s", d.ID, waves)
+			}
 		}
 		return c.completeRun(d, run, req, evidence)
 	})
 	if err != nil {
 		return domain.Run{}, err
 	}
-	if blocked == nil && batchNotice != "" && s.cfg.Notifier != nil {
-		_, _, _ = s.cfg.Notifier(ctx, domain.InboxP1, batchNotice)
+	if blocked == nil && notice != "" && s.cfg.Notifier != nil {
+		_, _, _ = s.cfg.Notifier(ctx, domain.InboxP1, notice)
 	}
 	return result, blocked
 }

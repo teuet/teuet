@@ -198,29 +198,35 @@ type batchFailureRecord struct {
 	BatchFailure
 }
 
-func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *receiptEvidence) (string, error) {
-	failed := failedChecks(req.Probes)
+func (c command) waveringChecks(probes []ProbeEvidence, evidence *receiptEvidence) string {
 	var wavering []string
-	for _, probe := range req.Probes {
-		if probe.Result != domain.VerificationPass || probe.BatchFailure == nil {
+	for _, probe := range probes {
+		if probe.Result != domain.VerificationPass || probe.ReusedFrom != "" ||
+			probe.BatchFailure == nil && probe.CheckID != domain.ScopedCheckID {
+			continue
+		}
+		out, _, _ := readEvidence(c.checkBody(evidence.artifacts[probe.EvidenceSHA256]))
+		if probe.BatchFailure != nil {
+			evidence.batchFailures = append(evidence.batchFailures, batchFailureRecord{CheckID: probe.CheckID, BatchFailure: *probe.BatchFailure})
+		} else if out.ExitCode == 0 {
 			continue
 		}
 		name := string(probe.CheckID)
-		if body := c.batchCheckBody(evidence.artifacts[probe.EvidenceSHA256]); len(body) > 0 {
-			out, _, _ := readEvidence(body)
-			tests, _ := failedTests(out.Stdout + "\n" + out.Stderr)
-			if names := testFailures(tests); names != "" {
-				name += " (" + names + ")"
-			}
+		tests, _ := failedTests(out.Stdout + "\n" + out.Stderr)
+		if names := testFailures(tests); names != "" {
+			name += " (" + names + ")"
 		}
 		wavering = append(wavering, name)
-		evidence.batchFailures = append(evidence.batchFailures, batchFailureRecord{CheckID: probe.CheckID, BatchFailure: *probe.BatchFailure})
 	}
-	var waves string
-	if len(wavering) > 0 {
-		slices.Sort(wavering)
-		waves = "wavering checks passed on retry: " + strings.Join(wavering, ", ")
+	if len(wavering) == 0 {
+		return ""
 	}
+	slices.Sort(wavering)
+	return "wavering checks passed on retry: " + strings.Join(wavering, ", ")
+}
+
+func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *receiptEvidence) (string, error) {
+	failed, waves := failedChecks(req.Probes), c.waveringChecks(req.Probes, evidence)
 	if len(failed) == 0 && req.Outcome != domain.RunFailed && waves == "" {
 		return "", nil
 	}
@@ -318,7 +324,7 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 				}
 			}
 			repairs[d.ID] = append(repairs[d.ID], line, "artifact:"+string(hash))
-			if body := c.batchCheckBody(evidence.artifacts[hash]); len(body) > 0 {
+			if body := c.checkBody(evidence.artifacts[hash]); len(body) > 0 {
 				repairs[d.ID] = append(repairs[d.ID], failedOutput(body))
 			}
 		}
@@ -363,14 +369,11 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 }
 
 // The receipt keeps the artifact reference even when its output is unavailable.
-func (c command) batchCheckBody(artifact domain.Artifact) []byte {
+func (c command) checkBody(artifact domain.Artifact) []byte {
 	if c.s.cfg.CAS == nil || artifact.SHA256 == "" {
 		return nil
 	}
-	body, err := storedBody(c.ctx, c.s.cfg.CAS, artifact)
-	if err != nil {
-		return nil
-	}
+	body, _ := storedBody(c.ctx, c.s.cfg.CAS, artifact)
 	return body
 }
 

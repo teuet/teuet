@@ -9,11 +9,10 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// fakeGo stands in for the go command: the delivery, which has pkg_test.go, fails with the
-// prepared output of its second run, and the base passes.
+// fakeGo gives the delivery its prepared retry result and lets the base pass.
 const fakeGo = `#!/bin/sh
 if [ "$1" = list ]; then echo m; exit 0; fi
-if [ -f pkg_test.go ]; then cat "$RERUN_OUTPUT"; exit 1; fi
+if [ -f pkg_test.go ]; then cat "$RERUN_OUTPUT"; exit "$RERUN_CODE"; fi
 `
 
 func TestScopedFailureNeedsTheSameTestTwice(t *testing.T) {
@@ -23,6 +22,7 @@ func TestScopedFailureNeedsTheSameTestTwice(t *testing.T) {
 		both    = "--- FAIL: TestBob (0.00s)\n--- FAIL: TestAlice (0.00s)\nFAIL\nFAIL\tm\t0.010s\nFAIL\n"
 		build   = "# m\n./pkg.go:3:28: undefined: missing\nFAIL\tm [build failed]\nFAIL\n"
 		timeout = "panic: test timed out after 10m0s\n\trunning tests:\n\t\tTestAlice (10m0s)\n\ngoroutine 7 [running]:\nFAIL\tm\t600.010s\nFAIL\n"
+		pass    = "ok  \tm\t0.010s\n"
 	)
 	repo, base, _ := setupFailOnBaseOverlayRepo(t, "package m\n", "package m\n\nconst X = 1\n", "package m\n")
 	bin := t.TempDir()
@@ -31,14 +31,20 @@ func TestScopedFailureNeedsTheSameTestTwice(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, first, second string
+		code                string
+		result              domain.VerificationResult
 		regression          bool
 	}{
-		{"same test twice", alice, alice, true},
-		{"one shared test", alice, both, true},
-		{"two different tests", alice, bob, false},
-		{"build failure twice", build, build, true},
-		{"timeout without a test name", timeout, timeout, true},
-		{"test then timeout without a test name", alice, timeout, true},
+		{"failure then pass", alice, pass, "0", domain.VerificationPass, false},
+		{"build failure then pass", build, pass, "0", domain.VerificationPass, false},
+		{"same test twice", alice, alice, "1", domain.VerificationFail, true},
+		{"one shared test", alice, both, "1", domain.VerificationFail, true},
+		{"two different tests", alice, bob, "1", domain.VerificationPass, false},
+		{"build failure twice", build, build, "1", domain.VerificationFail, true},
+		{"timeout without a test name", timeout, timeout, "1", domain.VerificationFail, true},
+		{"test then timeout without a test name", alice, timeout, "1", domain.VerificationFail, true},
+		{"retry could not complete", alice, bob, "127", domain.VerificationInconclusive, false},
+		{"retry did not report a package result", alice, "--- FAIL: TestBob (0.00s)\n", "1", domain.VerificationInconclusive, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rerun := filepath.Join(t.TempDir(), "rerun")
@@ -46,13 +52,13 @@ func TestScopedFailureNeedsTheSameTestTwice(t *testing.T) {
 				t.Fatal(err)
 			}
 			env := MergeEnv(nil, map[string]string{
-				"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH"), "RERUN_OUTPUT": rerun,
+				"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH"), "RERUN_OUTPUT": rerun, "RERUN_CODE": tc.code,
 			})
 			req := VerifyRequest{Worktree: repo, BaseOID: base, Check: domain.Check{Spec: goTestCommand("m")}}
-			e, regression := (&commandVerifier{}).judgeScoped(t.Context(), req, env, RunCommandResult{ExitCode: 1, Stdout: tc.first})
-			if regression != tc.regression || slices.Contains(e.Regressions, "m") != tc.regression ||
-				slices.Contains(e.Unstable, "m") == tc.regression {
-				t.Fatalf("regression = %v, want %v; evidence %+v", regression, tc.regression, e)
+			e, result := (&commandVerifier{}).judgeScoped(t.Context(), req, env, RunCommandResult{ExitCode: 1, Stdout: tc.first})
+			if result != tc.result || slices.Contains(e.Regressions, "m") != tc.regression ||
+				slices.Contains(e.Unstable, "m") != (tc.result == domain.VerificationPass) {
+				t.Fatalf("result = %v, want %v; evidence %+v", result, tc.result, e)
 			}
 		})
 	}

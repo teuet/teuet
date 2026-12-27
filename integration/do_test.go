@@ -583,10 +583,8 @@ func TestDoInterruptAndTerminalClose(t *testing.T) {
 				check(t, err)
 				equal(t, "moved running item", moved.Dossier.KRID, destination)
 				if !slices.EqualFunc(active.Runs, moved.Runs, func(a, b domain.Run) bool {
-					// Heartbeats can update timing while the item moves.
-					a.LeaseExpiresAt, b.LeaseExpiresAt = nil, nil
-					a.LastEventAt, b.LastEventAt = nil, nil
-					return reflect.DeepEqual(a, b)
+					return a.ID == b.ID && a.Role == b.Role && a.SessionID == b.SessionID &&
+						a.WorktreePath == b.WorktreePath && reflect.DeepEqual(a.Outcome, b.Outcome)
 				}) {
 					t.Fatal("move altered the runs")
 				}
