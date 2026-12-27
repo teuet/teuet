@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -622,43 +623,196 @@ func TestSharedBranchRemoteUnreachableAtStartAndAtPush(t *testing.T) {
 	})
 }
 
-// TestSharedBranchRefusedPushGoesToSupervisorWithoutRetry covers a remote hook refusal.
-func TestSharedBranchRefusedPushGoesToSupervisorWithoutRetry(t *testing.T) {
+func TestSharedBranchRetriesUnavailableRemote(t *testing.T) {
 	t.Parallel()
 	x := newSharedGitFixture(t, true)
 	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
-	d, _ := x.deliverItem("Alice change", x.nodeA, x.alice, base, "alice.txt", "alice\n")
+	d, _ := x.deliverItem("Publish the same delivery", x.nodeA, x.alice, base, "alice.txt", "alice\n")
+	before := x.deliveryRuns(d.ID)
+	offline := x.bare + ".offline"
+	check(t, os.Rename(x.bare, offline))
 
-	attemptsFile := filepath.Join(t.TempDir(), "push-attempts")
+	run := func(want bool) {
+		t.Helper()
+		x.f.sweep()
+		worked, err := x.newAgent(x.nodeA, x.alice, nil).RunOnce(t.Context())
+		check(t, err)
+		equal(t, "merge leased", worked, want)
+	}
+	var noticeID domain.ID
+	pauses := []time.Duration{0, 0, 2, 4, 8, 16, 30, 30}
+	for i, minutes := range pauses {
+		pause := minutes * time.Minute
+		run(true)
+		got := x.f.dossier(d.ID)
+		equal(t, "delivery still ready", got.State, domain.DossierDelivered)
+		equal(t, "no L3 hold", got.WaitingOn == domain.WaitL3, false)
+		notices := x.mergeDelayNotices(d.ID)
+		if minutes < 30 {
+			equal(t, "no early notice", len(notices), 0)
+		} else {
+			equal(t, "one delay notice", len(notices), 1)
+			equal(t, "notice addressee", notices[0].Addressee, d.Owner)
+			if noticeID == "" {
+				noticeID = notices[0].ID
+			}
+			equal(t, "same notice throughout outage", notices[0].ID, noticeID)
+		}
+		if pause == 0 {
+			continue
+		}
+		x.f.advance(pause - time.Second)
+		x.f.heartbeat(x.nodeA.ID, nil)
+		run(false)
+		x.f.advance(time.Second)
+		if i == len(pauses)-1 {
+			check(t, os.Rename(offline, x.bare))
+		}
+	}
+	run(true)
+	x.assertSameDeliveryLanded(d, before)
+	equal(t, "delay notice resolved", len(x.mergeDelayNotices(d.ID)), 0)
+}
+
+func TestSharedBranchRetriesRepairedPush(t *testing.T) {
+	t.Parallel()
+	x := newSharedGitFixture(t, true)
+	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
+	d, _ := x.deliverItem("Publish after repair", x.nodeA, x.alice, base, "alice.txt", "alice\n")
+	before := x.deliveryRuns(d.ID)
+
 	hook := filepath.Join(x.bare, "hooks", "pre-receive")
-	writeTestFile(t, hook, "#!/bin/sh\necho attempt >> "+attemptsFile+"\necho 'protected branch: signed commits required' >&2\nexit 1\n")
+	writeTestFile(t, hook, "#!/bin/sh\necho 'protected branch: signed commits required' >&2\nexit 1\n")
 	check(t, os.Chmod(hook, 0o755))
-
 	x.runMergeOn(x.nodeA, x.alice, nil)
 
-	if tip := gitIn(t, x.bare, "rev-parse", "refs/heads/main"); tip != base {
-		t.Fatalf("bare main moved despite hook refusal: %s != %s", tip, base)
-	}
-	rawAttempts, err := os.ReadFile(attemptsFile)
-	check(t, err)
-	if lines := strings.Fields(string(rawAttempts)); len(lines) != 1 {
-		t.Fatalf("push attempts = %d, want exactly 1", len(lines))
-	}
+	equal(t, "remote unchanged", gitIn(t, x.bare, "rev-parse", "refs/heads/main"), base)
+	equal(t, "item is held", x.f.dossier(d.ID).WaitingOn, domain.WaitL3)
+	var asks []domain.Ask
 	x.f.view(func(r store.Reader) error {
-		alerts, err := r.Alerts(x.f.ctx(), nil)
-		if !slices.ContainsFunc(alerts, func(a domain.Alert) bool {
-			return a.State == domain.AlertOpen && slices.Contains(a.DossierIDs, d.ID) && strings.Contains(a.Message, "protected branch: signed commits required")
-		}) {
-			t.Fatalf("expected an open notice with the remote refusal text, got %+v", alerts)
-		}
+		var err error
+		asks, err = r.Asks(t.Context(), &d.ID)
 		return err
 	})
-	equal(t, "item is held", x.f.dossier(d.ID).WaitingOn, domain.WaitL3)
-	res, err := x.f.l0.PullLease(x.f.ctx(), nodePrincipal(x.nodeA.ID), kernel.PullLeaseRequest{NodeID: x.nodeA.ID})
-	check(t, err)
-	if res.Leased && res.Run.Role == domain.RunMerge {
-		t.Fatal("refused push was retried automatically without anything changing")
+	asks = slices.DeleteFunc(asks, func(a domain.Ask) bool { return a.State != domain.AskOpen })
+	equal(t, "one open hold Ask", len(asks), 1)
+	equal(t, "hold Ask kind", asks[0].Kind, domain.AskProductTradeoff)
+	if !strings.Contains(asks[0].Question, "protected branch: signed commits required") {
+		t.Fatalf("hold Ask omits remote diagnostic: %s", asks[0].Question)
 	}
+	equal(t, "merge cannot lease before repair", x.f.pull(x.nodeA.ID).Leased, false)
+
+	check(t, os.Remove(hook))
+	_, err := x.f.l0.AnswerAsk(t.Context(), owner, kernel.AskAnswer{AskID: asks[0].ID, Option: "retry"})
+	check(t, err)
+	x.runMergeOn(x.nodeA, x.alice, nil)
+	x.assertSameDeliveryLanded(d, before)
+}
+
+func TestSharedBranchRetriesRepairedCredentialScope(t *testing.T) {
+	t.Parallel()
+	x := newSharedGitFixture(t, true)
+	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
+	d, _ := x.deliverItem("Publish with the repaired grant", x.nodeA, x.alice, base, "alice.txt", "alice\n")
+	before := x.deliveryRuns(d.ID)
+	run := x.f.pullItem(x.nodeA.ID, domain.RunMerge, d)
+	if run == nil {
+		t.Fatal("no merge to reject")
+	}
+	x.f.receipt(x.nodeA.ID, *run, kernel.RunReceipt{
+		Outcome: domain.RunFailed, ErrorClass: "auth",
+		ErrorMessage: "mint merge credentials: credential scope rejected: repository and action are required",
+	})
+	equal(t, "item is held", x.f.dossier(d.ID).WaitingOn, domain.WaitL3)
+	equal(t, "held merge cannot lease", x.f.pull(x.nodeA.ID).Leased, false)
+	var asks []domain.Ask
+	x.f.view(func(r store.Reader) error {
+		var err error
+		asks, err = r.Asks(t.Context(), &d.ID)
+		return err
+	})
+	asks = slices.DeleteFunc(asks, func(a domain.Ask) bool { return a.State != domain.AskOpen })
+	equal(t, "one hold Ask", len(asks), 1)
+	equal(t, "credential scope Ask", asks[0].Is(domain.AboutMergeScope), true)
+	_, err := x.f.l0.AnswerAsk(t.Context(), owner, kernel.AskAnswer{AskID: asks[0].ID, Option: "retry"})
+	check(t, err)
+	x.runMergeOn(x.nodeA, x.alice, nil)
+	x.assertSameDeliveryLanded(d, before)
+}
+
+func TestSharedBranchRetriesAfterMergeHoldUpgrade(t *testing.T) {
+	t.Parallel()
+	x := newSharedGitFixture(t, true)
+	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
+	d, _ := x.deliverItem("Publish after upgrading", x.nodeA, x.alice, base, "alice.txt", "alice\n")
+	before := x.deliveryRuns(d.ID)
+	offline := x.bare + ".offline"
+	check(t, os.Rename(x.bare, offline))
+	for range 2 {
+		x.f.sweep()
+		x.runMergeOn(x.nodeA, x.alice, nil)
+	}
+	check(t, os.Rename(offline, x.bare))
+
+	// Recreate the old ledger's hold and leave the release migration unapplied.
+	held := x.f.dossier(d.ID)
+	if held.WaitingOn != domain.WaitL3 {
+		check(t, x.f.db.Update(t.Context(), func(tx store.Tx) error {
+			base := held.Rev
+			held.Rev++
+			held.WaitingOn = domain.WaitL3
+			return tx.UpdateDossier(t.Context(), base, held, domain.AuditRow{
+				EventID: x.f.ids.NewID(), Kind: domain.EventDossierWaitingChanged,
+				EntityKind: domain.EntityDossier, EntityID: d.ID, DossierID: &d.ID, DossierRev: &held.Rev,
+				Actor: domain.Principal{Kind: domain.PrincipalKernel, ID: "l0"}, At: x.f.clock.at,
+				Detail: domain.EventDetail{ReasonCode: "merge_retry_limit", Changes: []domain.FieldChange{
+					{Field: "waiting_on", Before: json.RawMessage(`"none"`), After: json.RawMessage(`"l3"`)},
+				}},
+			})
+		}))
+	}
+	raw, err := sql.Open("sqlite", ledgerDSN(x.f.path))
+	check(t, err)
+	_, err = raw.ExecContext(t.Context(), "DELETE FROM schema_migrations WHERE version = 202612271704")
+	check(t, err)
+	check(t, raw.Close())
+
+	x.f.restart()
+	x.runMergeOn(x.nodeA, x.alice, nil)
+	x.assertSameDeliveryLanded(d, before)
+}
+
+func (x *sharedGitFixture) deliveryRuns(id domain.ID) []domain.ID {
+	var ids []domain.ID
+	for _, run := range x.f.runs(id) {
+		if run.Role != domain.RunMerge {
+			ids = append(ids, run.ID)
+		}
+	}
+	return ids
+}
+
+func (x *sharedGitFixture) assertSameDeliveryLanded(d domain.Dossier, before []domain.ID) {
+	x.t.Helper()
+	got := x.f.dossier(d.ID)
+	equal(x.t, "confirmed", got.State, domain.DossierConfirmed)
+	equal(x.t, "same intent", got.Intent.Rev, d.Intent.Rev)
+	equal(x.t, "same delivery", got.Delivery.ArtifactSHA256, d.Delivery.ArtifactSHA256)
+	equal(x.t, "no new writer, check or review", slices.Equal(x.deliveryRuns(d.ID), before), true)
+	equal(x.t, "remote contains the delivery", gitIn(x.t, x.bare, "show", "main:alice.txt"), "alice")
+}
+
+func (x *sharedGitFixture) mergeDelayNotices(id domain.ID) []domain.Alert {
+	var alerts []domain.Alert
+	x.f.view(func(r store.Reader) error {
+		open := domain.AlertOpen
+		var err error
+		alerts, err = r.Alerts(x.f.ctx(), &open)
+		return err
+	})
+	return slices.DeleteFunc(alerts, func(a domain.Alert) bool {
+		return !slices.Contains(a.DossierIDs, id) || !strings.HasPrefix(a.RootCauseKey, "merge_delayed:")
+	})
 }
 
 // TestSharedBranchLocalMainWithOwnCommitsNeverDecidesWhatLands covers a diverged local main.

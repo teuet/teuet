@@ -18,7 +18,6 @@ import (
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/inbox"
-	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -2422,38 +2421,14 @@ func (c command) inferRunCause(dp *domain.Dossier, req dispatch.EnqueueRequest) 
 	return domain.RunCauseFirst, nil
 }
 
-// holdForMerge holds an item whose merge is not tried again in this goal revision, and tells its
-// owner why. A new goal revision ends the hold (SPEC §4.5).
-func (c command) holdForMerge(id domain.ID, reason string) error {
-	d, err := c.tx.Dossier(c.ctx, id)
-	if err != nil || domain.TerminalState(d.State) || d.State == domain.DossierParked {
+func (c command) holdForMerge(d domain.Dossier, topic domain.AskTopic, question string) error {
+	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
+		return nil
+	}
+	if _, err := c.setWaiting(d, domain.WaitL3, string(topic)); err != nil {
 		return err
 	}
-	if d.WaitingOn != domain.WaitL3 {
-		if d, err = c.setWaiting(d, domain.WaitL3, reason); err != nil {
-			return err
-		}
-	}
-	message := "Merge retries are exhausted for this intent revision. Review the failed runs and revise the dossier intent to try again."
-	switch reason {
-	case dispatch.MergeScopeRejected:
-		message = "The broker rejected the credential scope for this run, so it will not be retried. Fix the repository, action, or branch grant, then revise the goal."
-	case dispatch.MergeRemoteRefused:
-		detail := ""
-		if effects, err := c.tx.SideEffects(c.ctx, &d.ID); err == nil {
-			for _, se := range effects {
-				if se.IntentRev == d.Intent.Rev && se.Action == domain.ActionMerge && strings.HasPrefix(se.Reason, merge.ReasonRemoteRefused) {
-					detail = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(se.Reason, merge.ReasonRemoteRefused), ":"))
-				}
-			}
-		}
-		message = "The remote refused the push and did not land it."
-		if detail != "" {
-			message = fmt.Sprintf("The remote refused the push and did not land it: %s.", detail)
-		}
-		message += " Fix the remote rights, branch protection, hook, or target, then revise the goal."
-	}
-	return c.tell(domain.AskTopic(reason).Key(mergeStop(d)), d.Owner, message, d.ID)
+	return c.openHoldAsk(d, topic.Key(string(d.ID)), question, "retry")
 }
 
 // withdrawSupersededAsks closes questions that belonged to the delivery being replaced.

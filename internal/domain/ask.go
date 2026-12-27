@@ -25,9 +25,7 @@ const (
 	AboutWorkRequest      AskTopic = "work_request"         // SPEC §7.1
 	AboutWorkBack         AskTopic = "work_request_back"    // a landed item did not meet what was needed
 
-	// L0 opened these until a stopped merge became an alert. Stored ones still hold their item.
 	AboutMergeScope   AskTopic = "merge_scope_rejected"
-	AboutMergeRetries AskTopic = "merge_retry_limit"
 	AboutMergeRefused AskTopic = "merge_remote_refused"
 )
 
@@ -61,9 +59,8 @@ var askRules = map[AskTopic]AskRule{
 	AboutExternalComments: {Reserved: true},
 	AboutWorkRequest:      {Reserved: true, SupervisorFirst: true},
 	AboutWorkBack:         {Reserved: true, Informs: true, SupervisorFirst: true, OutlivesItem: true},
-	AboutMergeScope:       {Reserved: true, EndsWithRevision: true},
-	AboutMergeRetries:     {Reserved: true, SupervisorFirst: true, EndsWithRevision: true},
-	AboutMergeRefused:     {Reserved: true, EndsWithRevision: true},
+	AboutMergeScope:       {Reserved: true, Informs: true, Hold: true},
+	AboutMergeRefused:     {Reserved: true, Informs: true, Hold: true},
 }
 
 // Key is the root cause key of an Ask about t; rest tells it from others about the same topic.

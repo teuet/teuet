@@ -17,7 +17,7 @@ func TestActionCountsByKindAndSource(t *testing.T) {
 	retry := "retry"
 	asks := []domain.Ask{
 		{ID: "ask-restart", RootCauseKey: domain.AboutReworkCap.Key("d-1"), AnswerOption: &retry},
-		{ID: "ask-replay", RootCauseKey: "merge_retry_limit:d-2", AnswerOption: &retry},
+		{ID: "ask-replay", RootCauseKey: "merge_remote_refused:d-2", AnswerOption: &retry},
 	}
 	actions := []domain.AuditRow{
 		// Order: 2 supervisor, 1 L2
@@ -36,7 +36,7 @@ func TestActionCountsByKindAndSource(t *testing.T) {
 		{At: base, Actor: l2, Kind: domain.EventRunRevoked, Detail: domain.EventDetail{ReasonCode: "coordinator_redesign"}},
 		{At: base, Actor: sys, Kind: domain.EventRuleApplied, Detail: domain.EventDetail{ReasonCode: "worker_stopped:resumed"}},
 		{At: base, Actor: sys, Kind: domain.EventRuleApplied, Detail: domain.EventDetail{ReasonCode: "run_silent:requeued"}},
-		// Replay: 1 supervisor (merge_retry_limit retry ask), 1 L2 (close_check), 1 rules (merge_conflict:replayed)
+		// Replay: 1 supervisor (merge_remote_refused retry ask), 1 L2 (close_check), 1 rules (merge_conflict:replayed)
 		{At: base, Actor: l3, Kind: domain.EventAskAnswered, EntityID: "ask-replay"},
 		{At: base, Actor: l2, Kind: domain.EventL2Decision, Detail: domain.EventDetail{ReasonCode: string(domain.CoordCloseCheck)}},
 		{At: base, Actor: sys, Kind: domain.EventRuleApplied, Detail: domain.EventDetail{ReasonCode: "merge_conflict:replayed"}},

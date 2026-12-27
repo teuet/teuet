@@ -355,7 +355,6 @@ A mechanical rebase gets no earlier rounds, failed checks or reference. Earlier 
 | `check_failed` before the merge, `review_unfinished` | Repeats it once | As the next row. A second failed design review in the goal revision holds on **L3** with an **owner** Ask |
 | `acceptance_failure`, `review_block` | Queues the rework L2 decides, twice | **L2**; after that **L3** (`rework_cap`) |
 | `combined_failure`, also a closed change (§12.4) | Back to its worker, twice | Holds on **L3** (§4.5) |
-| `merge_failure` | Queues the merge again once | Holds on **L3** (§4.5) |
 | `environment_failure`, also a failed launch | Retries twice; a lost lease can still reroute from the third failure | **Owner**, by a `loop` alert, when parked on the third failure without a reroute, or earlier by §5.1 |
 | `no_session` (worker lease lost before session or usage) | Retries up to four times, switching pools from the third failure, with backoff | **Owner**, by a `loop` alert, without an eligible reroute from the third failure or on the fifth in a row; parks with a backoff |
 | `l2_transfer`, `item_stopped`, `refused_twice`, `awaited`, `kr_closed`, `human_word`, `inbox` | Nothing | **L3** (§7.4) |
@@ -465,7 +464,7 @@ At delivery, L0 compares the sum of median durations of the required command che
 
 **Merged.** An item is merged when its repository target carries the current delivery through a committed merge of a run leased for that delivery at its intent revision; with several targets, when each landed in this goal revision (§4.9). An item without a delivery or target is never merged, and an earlier merged delivery proves nothing about a later one, even of the same commit.
 
-**Hold Asks.** Every L3 hold but that of a stopped merge tells the owner why through one `product_tradeoff` Ask with the root cause `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:` or `platform_refused:` (`unknown_model:` see §4.3). `retry` starts one more attempt with the cause from the question and the answer’s reason in the worker’s brief, or continues what a delivered item still owes, and resets the wake budget; `cancel`, where offered, cancels the item. Whatever else ends the hold withdraws all its hold Asks in the same transaction. A merge that is not tried again holds its item on L3 until the goal changes, and a notice (§7.4) says why. Without a pool for L2 an `l2_unavailable:` Ask with `retry` blocks the item until it is answered.
+**Hold Asks.** Every L3 hold tells the owner why through one `product_tradeoff` Ask with the root cause `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:`, `platform_refused:`, `merge_scope_rejected:` or `merge_remote_refused:` (`unknown_model:` see §4.3). `retry` starts one more attempt with the cause from the question and the answer’s reason in the worker’s brief, or continues what a delivered item still owes, and resets the wake budget; `cancel`, where offered, cancels the item. Whatever else ends the hold withdraws all its hold Asks in the same transaction. Without a pool for L2 an `l2_unavailable:` Ask with `retry` blocks the item until it is answered.
 
 **Who answers.** Only the addressed human, except that the owner's L3 may answer work requests (§7.1) and:
 
@@ -555,6 +554,8 @@ Every external side effect (push, merge, deploy, publish, delete, message on beh
 2. **Final check** for irreversible actions (§9.7): item not parked, cancelled or confirmed, shard not paused, authorization valid, token and wall caps not exhausted (except for a merge run).
 3. **Idempotency:** the external system SHOULD receive `op_id` as its idempotency key.
 4. **Outcome unknown:** if a receipt is lost, the successor MUST query the target before acting again; blind retry is forbidden. For a shared Git branch any node with the repository fetches the recorded remote, also after the registration changed, and the commit landed only if the branch contains it; for a local branch the run's node reads the mark the merge left. When a person answers only that a merge landed, the node adds the commit. A merge whose owner is lost before the fence was granted is `fence_rejected` and runs again without an Ask. An outcome that cannot be determined suspends the action, ends the run as `outcome_unknown` and opens an `irreversible_risk` Ask.
+
+**Merge retries.** Transient failures retry the same delivery with the scheduler's capped backoff, retaining its passed checks and review. When backoff reaches its cap, L0 sends the owner one notice (§7.4) that resolves when the merge succeeds. A rejected credential scope or a refused push opens a hold Ask. After repair, `retry` continues the same delivery. A rebase conflict goes back to the worker (§4.2). L0 settles an unknown push outcome before another push.
 
 **Held effects.** A held `merge` or `deploy` opens an `authorization` Ask to the item's owner. When the policy would hold a `publish`, `delete` or `message`, L0 MUST refuse the check as invalid, without recording a side effect. Before this rule is lifted for one of them, it MUST open that Ask too.
 

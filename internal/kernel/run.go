@@ -868,41 +868,25 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 		return run, c.touch(d)
 	}
-	if run.Role == domain.RunMerge && req.Outcome == domain.RunFailed &&
-		req.ErrorClass == string(plugin.ErrorEnvironment) {
-		staleBase, err := c.hasStaleBaseRejection(d.ID, run.ID)
-		if err != nil {
-			return domain.Run{}, err
-		}
-		if staleBase {
-			req.ErrorClass = string(plugin.ErrorFailure)
-		}
-	}
-	if run.Role == domain.RunMerge && req.Outcome == domain.RunFailed &&
-		(req.ErrorClass == "" || req.ErrorClass == "failure") {
-		runs, err := c.tx.Runs(c.ctx, &d.ID)
-		if err != nil {
-			return domain.Run{}, err
-		}
-		stop, err := dispatch.MergeRetryStopReason(c.ctx, c.tx, d, runs)
-		if err != nil {
-			return domain.Run{}, err
-		}
-		if stop != "" {
-			return run, c.holdForMerge(d.ID, stop)
+	if run.Role == domain.RunMerge && req.Outcome != domain.RunSucceeded {
+		if req.Outcome == domain.RunFailed && strings.Contains(req.ErrorMessage, "credential scope rejected") {
+			return run, c.holdForMerge(d, domain.AboutMergeScope, "The broker rejected the credential scope. Fix the repository, action, or branch grant, then retry.")
 		}
 		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
 		if err != nil {
-			return domain.Run{}, err
+			return run, err
 		}
-		held := slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+		if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
 			return se.RunID == run.ID && awaitingSideEffectAuthorization(se, d)
-		})
-		if !held {
-			if d, err = c.reconcileDelivery(d, nil); err != nil {
-				return domain.Run{}, err
-			}
+		}) {
+			_, err = c.refreshWait(d)
+			return run, err
 		}
+		d, err = c.reconcileDelivery(d, nil)
+		if err != nil {
+			return run, err
+		}
+		return run, c.touch(d)
 	}
 	if operationUnknown && qualityReceipt(req.ErrorClass) {
 		return run, c.touch(d) // the owner has the question; a coordinator could not answer it
@@ -1029,6 +1013,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			}
 		}
 		if run.Role == domain.RunMerge {
+			if err := c.resolveOperationalAlert(domain.AlertNotice, mergeRetryNotice(d), "merge_succeeded"); err != nil {
+				return run, err
+			}
 			if d.State == domain.DossierDelivered {
 				released, err := dispatch.DependencyRelease(c.ctx, c.tx, d, false)
 				if err != nil {
@@ -1318,24 +1305,7 @@ func (c command) receiptCompletion(run domain.Run) (domain.AuditRow, error) {
 	return domain.AuditRow{}, nil
 }
 
-func (c command) hasStaleBaseRejection(dossierID, runID domain.ID) (bool, error) {
-	effects, err := c.tx.SideEffects(c.ctx, &dossierID)
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-		return se.RunID == runID && se.Action == domain.ActionMerge &&
-			se.State == domain.SideEffectFenceRejected && se.Reason == merge.ReasonStaleBase
-	}), nil
-}
-
 func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req RunReceipt, evidence receiptEvidence) (domain.Dossier, error) {
-	// The broker's scope check is configuration. A node that still labels it auth
-	// must not open the credential circuit or take the quota retry path.
-	scopeRejected := dispatch.ScopeRejectedText(req.ErrorMessage)
-	if scopeRejected && req.ErrorClass != "failure" {
-		req.ErrorClass = string(plugin.ErrorEnvironment)
-	}
 	if req.ErrorClass == string(domain.FailureVerificationDefect) {
 		detail := "verification defect"
 		if msg := strings.TrimSpace(req.ErrorMessage); msg != "" {
@@ -1384,28 +1354,6 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 		return c.tx.Dossier(c.ctx, d.ID)
 	}
 	if req.ErrorClass == "failure" {
-		if run.Role == domain.RunMerge {
-			effects, err := c.tx.SideEffects(c.ctx, &d.ID)
-			if err != nil {
-				return domain.Dossier{}, err
-			}
-			if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-				return se.RunID == run.ID && awaitingSideEffectAuthorization(se, d)
-			}) {
-				return c.refreshWait(d)
-			}
-			// A rejection L0 already handled mechanically -- a conflict sent to rebase-only
-			// rework (reworkMergeConflict) or a transient one whose merge is requeued with
-			// backoff -- is not an acceptance failure, so it does not wake L2.
-			if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-				return se.RunID == run.ID && se.Action == domain.ActionMerge && se.State == domain.SideEffectFenceRejected &&
-					(se.Reason == merge.ReasonRebaseConflict || se.Reason == merge.ReasonSpeculativeRejected ||
-						se.Reason == merge.ReasonStaleBase || se.Reason == merge.ReasonTargetChanged ||
-						merge.NeedsNewDelivery(se))
-			}) {
-				return c.tx.Dossier(c.ctx, d.ID)
-			}
-		}
 		detail := "runtime failure"
 		if msg := strings.TrimSpace(req.ErrorMessage); msg != "" {
 			redacted, _ := domain.RedactText(msg)
@@ -1425,18 +1373,11 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 	for _, h := range evidence.hashes {
 		evidenceRefs = append(evidenceRefs, string(h))
 	}
-	// Only a merge environment failure needs its cause on the attempt. Other classes
-	// keep the class name: an adapter diagnostic is not a hypothesis (K5).
 	class := plugin.ErrorClass(req.ErrorClass)
-	var reason string
-	if scopeRejected || (run.Role == domain.RunMerge && class == plugin.ErrorEnvironment) {
-		reason, _ = domain.RedactText(strings.TrimSpace(req.ErrorMessage))
-	}
 	res, err := c.s.cfg.Dispatch.ClassifyKernelFailure(c.ctx, c.tx, dispatch.KernelFailureRequest{
 		Run:        run,
 		Dossier:    d,
 		ErrorClass: req.ErrorClass,
-		Reason:     reason,
 		Evidence:   evidenceRefs,
 		Pools:      pools,
 		Now:        c.at,
@@ -1475,11 +1416,6 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 		return c.tx.Dossier(c.ctx, saved.ID)
 	case res.EnvironmentStop != "":
 		if err := c.stopForEnvironment(saved, res.EnvironmentStop); err != nil {
-			return domain.Dossier{}, err
-		}
-		return c.tx.Dossier(c.ctx, saved.ID)
-	case scopeRejected || res.MergeRetryStop != "":
-		if err := c.holdForMerge(saved.ID, res.MergeRetryStop); err != nil {
 			return domain.Dossier{}, err
 		}
 		return c.tx.Dossier(c.ctx, saved.ID)
@@ -1727,15 +1663,14 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	}
 	for _, role := range roles {
 		if role == domain.RunMerge {
-			stop, err := dispatch.MergeRetryStopReason(c.ctx, c.tx, d, runs)
+			_, prolonged, err := dispatch.MergeRetryAt(c.ctx, c.tx, d, review)
 			if err != nil {
 				return d, err
 			}
-			if stop != "" {
-				if err := c.holdForMerge(d.ID, stop); err != nil {
+			if prolonged {
+				if err := c.tell(mergeRetryNotice(d), d.Owner, "The merge keeps failing. It will retry automatically with the same delivery.", d.ID); err != nil {
 					return d, err
 				}
-				return c.tx.Dossier(c.ctx, d.ID)
 			}
 		}
 		if active[role] {

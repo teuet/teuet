@@ -774,7 +774,6 @@ const (
 	WakeCheckFailed       WakeCause = "check_failed"
 	WakeReviewUnfinished  WakeCause = "review_unfinished"
 	WakeCombinedFailure   WakeCause = "combined_failure"
-	WakeMergeFailure      WakeCause = "merge_failure"
 	WakeEnvironment       WakeCause = "environment_failure"
 	WakeNoSession         WakeCause = "no_session"
 )
@@ -817,7 +816,6 @@ var WakeRules = map[WakeCause]WakeRule{
 	WakeCheckFailed:       {"repeat a check that failed before the merge; then it is an acceptance_failure", 1, "", ""},
 	WakeReviewUnfinished:  {"repeat a review without a conclusion; a delivery review then becomes review_block", 1, "owner", "a second failed design review in the goal revision holds on L3 and opens an escalate_intent Ask"},
 	WakeCombinedFailure:   {"send back a delivery that was turned down outside", 2, "owner", "the reworks are used up"},
-	WakeMergeFailure:      {"queue the merge again", 1, "owner", "the second merge fails too"},
 	WakeEnvironment:       {"retry a reported environment failure or reroute a lost lease from the third failure", 2, "owner", "the third failure in a row if it cannot reroute; parks with a backoff"},
 	WakeNoSession:         {"retry a sessionless worker lease loss, switching pools from the third loss, with backoff on ordinary enqueues", 4, "owner", "no eligible reroute from the third loss, or the fifth loss in a row; parks with a backoff"},
 }

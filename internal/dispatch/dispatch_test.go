@@ -568,36 +568,6 @@ func TestClassifyKernelFailure(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
-	t.Run("merge failures stop even with different diagnostics", func(t *testing.T) {
-		tx, d, node, _ := seedBasicFixture(now)
-		node.Capabilities = append(node.Capabilities, "git")
-		tx.nodes[node.ID] = node
-		d = tx.smallDelivery(d, now)
-		s := New(&seqIDs{prefix: "merge"})
-		failed := domain.RunFailed
-		first := domain.Run{ID: "first-merge", DossierID: &d.ID, NodeID: node.ID, Role: domain.RunMerge, IntentRev: d.Intent.Rev, EndedAt: &now, Outcome: &failed}
-		tx.runs[first.ID] = first
-		tx.audit = append(tx.audit,
-			domain.AuditRow{Kind: domain.EventDossierStateChanged, DossierID: &d.ID, Detail: domain.EventDetail{ReasonCode: "run_receipt", ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256}}},
-			domain.AuditRow{Kind: domain.EventRunLeased, EntityID: first.ID, DossierID: &d.ID},
-		)
-		req := KernelFailureRequest{Run: first, Dossier: d, ErrorClass: "environment", Reason: "scratch disk unavailable", Now: now}
-		res, err := s.ClassifyKernelFailure(ctx, tx, req)
-		if err != nil || res.RequeuedRun == nil {
-			t.Fatalf("first merge environment retry = %+v, %v", res, err)
-		}
-		req.Run = *res.RequeuedRun
-		req.Run.NodeID = node.ID
-		req.Run.EndedAt, req.Run.Outcome = &now, first.Outcome
-		tx.runs[req.Run.ID] = req.Run
-		req.Reason = "worktree metadata unavailable"
-		req.Dossier.Attempts = append(req.Dossier.Attempts, res.Attempt)
-		res, err = s.ClassifyKernelFailure(ctx, tx, req)
-		if err != nil || res.RequeuedRun != nil || res.MergeRetryStop != MergeRetryLimit || res.Attempt.CountsAgainstBudget {
-			t.Fatalf("repeat merge environment failure = %+v, %v", res, err)
-		}
-	})
-
 	t.Run("consecutive environment failures trip the circuit breaker", func(t *testing.T) {
 		tx, d, node, _ := seedBasicFixture(now)
 		envFC := domain.FailureEnvironment
@@ -699,97 +669,6 @@ func TestClassifyKernelFailure(t *testing.T) {
 				Now:        now,
 			}); err == nil {
 				t.Fatalf("expected error for non-kernel class %q", cls)
-			}
-		}
-	})
-
-	// A scope rejection used to be labeled auth, mapped to quota, and requeued
-	// without a bound. Ninety-six identical receipts must stay one failed attempt.
-	t.Run("scope rejection is configuration and does not retry", func(t *testing.T) {
-		tx, d, node, _ := seedBasicFixture(now)
-		node.Capabilities = append(node.Capabilities, "git")
-		tx.nodes[node.ID] = node
-		d = tx.smallDelivery(d, now)
-		s := New(&seqIDs{prefix: "scope"})
-		reason := "mint merge credentials: credential scope rejected: repository and action are required"
-		req := KernelFailureRequest{
-			Run:        domain.Run{ID: "merge-1", DossierID: &d.ID, NodeID: node.ID, PoolID: "pool-a", Role: domain.RunMerge, IntentRev: d.Intent.Rev},
-			Dossier:    d,
-			ErrorClass: "auth",
-			Reason:     reason,
-			Now:        now,
-		}
-		for i := 0; i < 96; i++ {
-			res, err := s.ClassifyKernelFailure(ctx, tx, req)
-			if err != nil {
-				t.Fatalf("attempt %d: %v", i, err)
-			}
-			if res.RequeuedRun != nil {
-				t.Fatalf("attempt %d requeued a merge: %+v", i, res.RequeuedRun)
-			}
-			if res.OpenPoolID != nil {
-				t.Fatalf("attempt %d opened the pool circuit", i)
-			}
-			if res.Attempt.FailureClass == nil || *res.Attempt.FailureClass != domain.FailureEnvironment {
-				t.Fatalf("attempt %d class = %v, want environment", i, res.Attempt.FailureClass)
-			}
-			if res.Attempt.CountsAgainstBudget {
-				t.Fatalf("attempt %d consumed rework budget", i)
-			}
-			req.Dossier.Attempts = append(req.Dossier.Attempts, res.Attempt)
-			req.Run.ID = domain.ID("merge-" + string(rune('a'+i%26)))
-		}
-	})
-
-	t.Run("every merge failure class stops after one retry", func(t *testing.T) {
-		for _, class := range []string{"quota", "auth"} {
-			tx, d, node, pool := seedBasicFixture(now)
-			node.Capabilities = append(node.Capabilities, "git")
-			tx.nodes[node.ID] = node
-			// A second pool stays available after the first circuit opens, so a
-			// missing retry is the bound and not "nowhere left to run".
-			node2 := node
-			node2.ID = "node-2"
-			node2.TokenHash = hashHex("node-2-" + class)
-			tx.nodes[node2.ID] = node2
-			pool2 := pool
-			pool2.ID = "pool-b"
-			pool2.NodeID = node2.ID
-			tx.pools[pool2.ID] = pool2
-			d = tx.smallDelivery(d, now)
-			policy := tx.policies["team"]
-			policy.DailyCapUSD = 10000
-			tx.policies["team"] = policy
-			s := New(&seqIDs{prefix: "bound-" + class})
-			req := KernelFailureRequest{
-				Run:        domain.Run{ID: "merge-1", DossierID: &d.ID, NodeID: node.ID, PoolID: pool.ID, Role: domain.RunMerge, IntentRev: d.Intent.Rev},
-				Dossier:    d,
-				ErrorClass: class,
-				Reason:     "vendor refused the request",
-				Now:        now,
-			}
-			failed := domain.RunFailed
-			req.Run.EndedAt, req.Run.Outcome = &now, &failed
-			tx.runs[req.Run.ID] = req.Run
-			first, err := s.ClassifyKernelFailure(ctx, tx, req)
-			if err != nil || first.RequeuedRun == nil {
-				t.Fatalf("%s first merge = %+v, %v", class, first, err)
-			}
-			if class == "auth" && (first.Attempt.FailureClass == nil || *first.Attempt.FailureClass != domain.FailureQuota) {
-				t.Fatalf("auth still maps to quota, got %v", first.Attempt.FailureClass)
-			}
-			// The first failure opened pool A. Close it again so the second
-			// failure still has a pool it could have used.
-			pool.Circuit = domain.CircuitClosed
-			tx.pools[pool.ID] = pool
-			req.Dossier.Attempts = append(req.Dossier.Attempts, first.Attempt)
-			req.Run = *first.RequeuedRun
-			req.Run.NodeID = node2.ID
-			req.Run.EndedAt, req.Run.Outcome = &now, &failed
-			tx.runs[req.Run.ID] = req.Run
-			second, err := s.ClassifyKernelFailure(ctx, tx, req)
-			if err != nil || second.RequeuedRun != nil {
-				t.Fatalf("%s second merge = %+v, %v", class, second, err)
 			}
 		}
 	})

@@ -233,10 +233,9 @@ type KernelFailureRequest struct {
 
 // KernelFailureResult returns the attempt to persist and any replacement queued run (SPEC §4.5–§4.6).
 type KernelFailureResult struct {
-	Attempt        domain.Attempt
-	RequeuedRun    *domain.Run
-	OpenPoolID     *domain.ID
-	MergeRetryStop string
+	Attempt     domain.Attempt
+	RequeuedRun *domain.Run
+	OpenPoolID  *domain.ID
 	// PlatformRefused reports that a second vendor refused the item in this role, or that no
 	// other vendor can take it: the kernel asks the owner instead of queuing a run (SPEC §4.5).
 	PlatformRefused bool

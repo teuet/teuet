@@ -600,6 +600,9 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 		if landed, err := dispatch.DeliveryLanded(c.ctx, c.tx, d); err != nil {
 			return domain.SideEffect{}, err
 		} else if landed {
+			if err := c.resolveOperationalAlert(domain.AlertNotice, mergeRetryNotice(d), "merge_succeeded"); err != nil {
+				return domain.SideEffect{}, err
+			}
 			if err := c.reconcileDependents(d.ID); err != nil {
 				return domain.SideEffect{}, err
 			}
@@ -610,6 +613,14 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 		if err != nil {
 			return domain.SideEffect{}, err
 		}
+	}
+	if state == domain.SideEffectFenceRejected && next.Action == domain.ActionMerge && strings.HasPrefix(reason, merge.ReasonRemoteRefused) {
+		detail := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(reason, merge.ReasonRemoteRefused), ":"))
+		question := "The remote refused the push."
+		if detail != "" {
+			question = fmt.Sprintf("The remote refused the push: %s.", detail)
+		}
+		return next, c.holdForMerge(d, domain.AboutMergeRefused, question+" Fix the remote rights, branch protection, hook, or target, then retry.")
 	}
 	// The external system turned down the delivery the item still offers.
 	if merge.NeedsNewDelivery(next) && d.State == domain.DossierDelivered && next.IntentRev == d.Intent.Rev {
@@ -860,10 +871,11 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, con
 		if _, final := dispatch.Failures(domain.WakeCombinedFailure, d, runs); !final {
 			return c.sendBack(d, se, conflictPaths)
 		}
-		if err := c.holdForMerge(d.ID, dispatch.MergeRetryLimit); err != nil {
+		d, err = c.setState(d, domain.DossierRunning, "merge_conflict")
+		if err != nil {
 			return d, err
 		}
-		return c.tx.Dossier(c.ctx, d.ID)
+		return d, c.holdAtReworkCap(d, "The external system rejected the delivery again. The rework budget is exhausted.")
 	}
 	handled, err := c.handledSubjects(d.ID, domain.WakeMergeConflict)
 	if err != nil || handled[se.RunID] != "" {

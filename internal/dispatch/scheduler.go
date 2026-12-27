@@ -956,15 +956,11 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 					}
 				}
 				if run.Role == domain.RunMerge {
-					dossierRuns, err := loadDossierRuns(d.ID)
+					retryAt, _, err := MergeRetryAt(ctx, tx, d, review)
 					if err != nil {
 						return PullResult{}, err
 					}
-					stop, err := MergeRetryStopReason(ctx, tx, d, dossierRuns)
-					if err != nil {
-						return PullResult{}, err
-					}
-					if stop != "" {
+					if now.Before(retryAt) {
 						continue
 					}
 					ready, err := MutationAllowsMerge(ctx, tx, d)
@@ -1682,7 +1678,7 @@ func (s *scheduler) requeueAfterLeaseLoss(
 		}
 	}
 
-	if consecutive, final := Failures(domain.WakeEnvironment, d, nil); final {
+	if consecutive, final := Failures(domain.WakeEnvironment, d, nil); final && lost.Role != domain.RunMerge {
 		stop = fmt.Sprintf("%d consecutive lease losses", consecutive)
 		if lost.PoolID == "" {
 			return nil, nil, stop, nil // a verifier or merge run: no pool to blame, no other arm
@@ -1824,12 +1820,6 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 	return out, nil
 }
 
-const (
-	MergeScopeRejected = "merge_scope_rejected"
-	MergeRetryLimit    = "merge_retry_limit"
-	MergeRemoteRefused = "merge_remote_refused"
-)
-
 // platformRefusalHypothesis marks the environment attempt of a run its model platform refused.
 // It says nothing about the environment, so the circuit breaker skips it.
 const platformRefusalHypothesis = "the model platform refused the content"
@@ -1932,77 +1922,59 @@ func sessionlessBackoff(n int) time.Duration {
 	return d
 }
 
-// ScopeRejectedText reports a credential scope failure in a receipt of an earlier version.
-// The scope is a fixed configuration (repository and action are required); it is
-// not an expired credential and not a quota miss.
-func ScopeRejectedText(text string) bool {
-	return strings.Contains(text, "credential scope rejected")
-}
-
-// MergeRetryStopReason checks failed merge runs for the current intent. Pending
-// authorizations, stale-base rejections, and speculative rejections never count toward the limit.
-func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier, runs []domain.Run) (string, error) {
-	failed := make(map[domain.ID]domain.AuditRow)
-	for _, run := range runs {
-		if run.Role == domain.RunMerge && run.Kind == domain.KindItem && *run.DossierID == d.ID &&
-			run.IntentRev == d.Intent.Rev &&
-			run.Outcome != nil && *run.Outcome == domain.RunFailed {
-			failed[run.ID] = domain.AuditRow{}
+// MergeRetryAt applies the scheduler's backoff to failures of the current delivery.
+// The second result tells the owner once that backoff has reached its cap.
+func MergeRetryAt(ctx context.Context, tx store.Reader, d domain.Dossier, review DeliveryReviewStatus) (time.Time, bool, error) {
+	failed := make(map[domain.ID]time.Time)
+	for _, run := range review.Runs {
+		if run.Role == domain.RunMerge && review.Matches[run.ID] && run.EndedAt != nil && run.Outcome != nil &&
+			(*run.Outcome == domain.RunFailed || *run.Outcome == domain.RunLeaseLost || *run.Outcome == domain.RunSucceeded) {
+			failed[run.ID] = *run.EndedAt
+			if *run.Outcome == domain.RunSucceeded {
+				failed[run.ID] = time.Time{}
+			}
 		}
 	}
-	if len(failed) == 0 {
-		return "", nil
+	if len(failed) <= domain.WakeRules[domain.WakeEnvironment].Times {
+		return time.Time{}, false, nil
 	}
-
 	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{
-		domain.EventRunCompleted, domain.EventSideEffectFenceRejected,
+		domain.EventRunCompleted, domain.EventRunLeaseLost, domain.EventDossierWaitingChanged, domain.EventSideEffectFenceRejected,
 	}})
 	if err != nil {
-		return "", err
+		return time.Time{}, false, err
 	}
-	var failures []domain.ID
+	var last time.Time
+	n := 0
 	for _, row := range rows {
 		switch row.Kind {
-		case domain.EventRunCompleted:
-			fence, ok := failed[row.EntityID]
-			if !ok {
-				continue
+		case domain.EventDossierWaitingChanged:
+			if row.Detail.ReasonCode == domain.L3RetryReason {
+				n = 0
 			}
-			// Checks after completion cannot change the evidence for a finished run.
-			delete(failed, row.EntityID)
-			message := auditString(row, domain.ReceiptErrorMessageField)
-			if ScopeRejectedText(message) {
-				return MergeScopeRejected, nil
-			}
-			switch {
-			case fence.Detail.ReasonCode == domain.SideEffectAuthorizationRequired:
-				if message == domain.SideEffectAuthorizationRequired {
-					continue
-				}
-			case fence.Detail.ReasonCode == merge.ReasonStaleBase || fence.Detail.ReasonCode == merge.ReasonSpeculativeRejected ||
-				fence.Detail.ReasonCode == merge.ReasonTargetChanged || fence.Detail.ReasonCode == merge.ReasonRebaseConflict:
-				// The target moved out from under this candidate or its registration changed;
-				// none of these ever counts toward the merge retry limit (SPEC §4.9).
-				// A conflict has its own rule and wake budget (domain.WakeRules).
-				continue
-			case strings.HasPrefix(fence.Detail.ReasonCode, merge.ReasonRemoteRefused):
-				return MergeRemoteRefused, nil
-			}
-			failures = append(failures, row.EntityID)
 		case domain.EventSideEffectFenceRejected:
-			if len(row.Detail.RelatedIDs) == 0 {
-				continue
+			if len(row.Detail.RelatedIDs) > 0 {
+				switch row.Detail.ReasonCode {
+				case domain.SideEffectAuthorizationRequired, merge.ReasonStaleBase, merge.ReasonTargetChanged,
+					merge.ReasonSpeculativeRejected, merge.ReasonRebaseConflict:
+					delete(failed, row.Detail.RelatedIDs[0])
+				}
 			}
-			id := row.Detail.RelatedIDs[0]
-			if _, ok := failed[id]; ok {
-				failed[id] = row
+		default:
+			if ended, ok := failed[row.EntityID]; ok {
+				if ended.IsZero() {
+					n = 0
+				} else {
+					n++
+					last = ended
+				}
 			}
 		}
 	}
-	if _, final := domain.WakeMergeFailure.CountFailures(failures, len(failed)); final {
-		return MergeRetryLimit, nil
+	if pause := sessionlessBackoff(n); pause > 0 {
+		return last.Add(pause), pause == sessionlessBackoffCap, nil
 	}
-	return "", nil
+	return time.Time{}, false, nil
 }
 
 func auditString(row domain.AuditRow, field string) string {
@@ -2037,10 +2009,6 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 	if refused {
 		hypothesis = platformRefusalHypothesis
 	}
-	scopeRejected := ScopeRejectedText(hypothesis)
-	if scopeRejected {
-		fc = domain.FailureEnvironment
-	}
 	if hypothesis == "" {
 		hypothesis = string(fc) + " failure"
 	}
@@ -2073,18 +2041,12 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 		policyVer = PolicyPackVer
 	}
 
-	hashes := []domain.Hash{}
-	if req.Run.Role == domain.RunMerge && fc == domain.FailureEnvironment {
-		if delivery := req.Dossier.Delivery; delivery != nil && delivery.IntentRev == req.Dossier.Intent.Rev && delivery.ArtifactSHA256 != "" {
-			hashes = []domain.Hash{delivery.ArtifactSHA256}
-		}
-	}
 	attempt := domain.Attempt{
 		AttemptNo:           len(req.Dossier.Attempts) + 1,
 		IntentRev:           intentRev,
 		Approach:            req.Dossier.Approach,
 		RunIDs:              []domain.ID{req.Run.ID},
-		ArtifactHashes:      hashes,
+		ArtifactHashes:      []domain.Hash{},
 		Verification:        domain.Verification{Result: domain.VerificationFail, EvidenceRefs: evidence},
 		FailureClass:        &fc,
 		RootCauseRef:        rootCause,
@@ -2108,7 +2070,7 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 		}
 	}
 
-	if fc == domain.FailureQuota && !scopeRejected && req.Run.PoolID != "" {
+	if fc == domain.FailureQuota && req.Run.PoolID != "" {
 		pid := req.Run.PoolID
 		res.OpenPoolID = &pid
 		// Ensure the pool that just hit quota is treated as open during failover selection
@@ -2123,18 +2085,6 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 		}
 	}
 
-	if scopeRejected {
-		res.MergeRetryStop = MergeScopeRejected
-	} else if req.Run.Role == domain.RunMerge {
-		runs, err := tx.Runs(ctx, &req.Dossier.ID)
-		if err != nil {
-			return KernelFailureResult{}, err
-		}
-		res.MergeRetryStop, err = MergeRetryStopReason(ctx, tx, req.Dossier, runs)
-		if err != nil {
-			return KernelFailureResult{}, err
-		}
-	}
 	// Environment failures never consume rework budget, so nothing else bounds a
 	// persistently broken environment (a bad credential, an unreachable host): the
 	// dossier would re-lease forever. Break the loop after enough consecutive
@@ -2150,7 +2100,7 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 			res.EnvironmentStop = fmt.Sprintf("%d consecutive environment failures", consecutive)
 		}
 	}
-	if req.Dossier.ID != "" && res.MergeRetryStop == "" && res.EnvironmentStop == "" && !res.PlatformRefused {
+	if req.Dossier.ID != "" && res.EnvironmentStop == "" && !res.PlatformRefused {
 		prov := domain.RunFromScheduled
 		if req.Run.Provenance != nil && *req.Run.Provenance != "" {
 			prov = *req.Run.Provenance
