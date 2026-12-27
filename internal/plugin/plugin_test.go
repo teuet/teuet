@@ -967,3 +967,124 @@ func TestHandshakeVersionMismatchRefused(t *testing.T) {
 		t.Errorf("notifier handshake error = %v, want %v", err, ErrUnsupportedVersion)
 	}
 }
+
+type cancelEventHandler struct {
+	started chan struct{}
+	session string
+	tokens  int64
+}
+
+func (h *cancelEventHandler) Probe(context.Context, ProbeRequest) (ProbeResponse, error) {
+	return ProbeResponse{OK: true}, nil
+}
+
+func (h *cancelEventHandler) Start(ctx context.Context, _ StartRequest, emit func(Event) error) error {
+	close(h.started)
+	<-ctx.Done()
+	if err := emit(Event{SessionID: h.session}); err != nil {
+		return err
+	}
+	if err := emit(Event{Usage: &Usage{Tokens: new(h.tokens)}}); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
+func (h *cancelEventHandler) Resume(context.Context, StartRequest, func(Event) error) error {
+	return nil
+}
+
+func TestHostRuntimeCancelDeliversPendingEvents(t *testing.T) {
+	t.Run("events emitted during cancel before done", func(t *testing.T) {
+		inR, inW := io.Pipe()
+		outR, outW := io.Pipe()
+		handler := &cancelEventHandler{started: make(chan struct{}), session: "sess-on-cancel", tokens: 42}
+		serveDone := make(chan error, 1)
+		go func() {
+			defer outW.Close()
+			serveDone <- ServeRuntime(t.Context(), inR, outW, Handshake{
+				Kind: KindRuntime, ContractVersion: ContractVersion, Capabilities: []string{"fake"},
+			}, handler)
+		}()
+		rt := &hostRuntime{
+			stdin: inW, stdout: outR, stderr: &boundedBuffer{limit: 1024},
+			lines: make(chan lineMsg, 16), closed: make(chan struct{}), cancelGrace: time.Second,
+		}
+		go rt.readOutput()
+		if err := rt.readHandshake(t.Context()); err != nil {
+			t.Fatalf("readHandshake: %v", err)
+		}
+		defer func() {
+			_ = inW.Close()
+			<-serveDone
+		}()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		go func() {
+			<-handler.started
+			cancel()
+		}()
+		var gotSession string
+		var gotTokens int64
+		err := rt.Start(ctx, StartRequest{RunID: "r-1", Prompt: "hello"}, func(ev Event) error {
+			if ev.SessionID != "" {
+				gotSession = ev.SessionID
+			}
+			if ev.Usage != nil && ev.Usage.Tokens != nil {
+				gotTokens = *ev.Usage.Tokens
+			}
+			return nil
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Start err = %v, want context.Canceled", err)
+		}
+		if gotSession != "sess-on-cancel" || gotTokens != 42 {
+			t.Fatalf("cancel dropped events: session=%q tokens=%d, want sess-on-cancel and 42", gotSession, gotTokens)
+		}
+	})
+
+	t.Run("event already buffered when cancel grace expires", func(t *testing.T) {
+		inR, inW := io.Pipe()
+		outR, outW := io.Pipe()
+		defer inR.Close()
+		defer inW.Close()
+		defer outR.Close()
+		defer outW.Close()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		rt := &hostRuntime{
+			stdin: inW, stdout: outR, stderr: &boundedBuffer{limit: 1024},
+			lines: make(chan lineMsg, 16), closed: make(chan struct{}), cancelGrace: 50 * time.Millisecond,
+			process: &process{group: &processGroup{}, done: make(chan struct{})},
+		}
+		close(rt.process.done)
+		line, err := json.Marshal(wireResponse{ID: "1", Type: "event", Event: &Event{SessionID: "sess-buffered"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			dec := json.NewDecoder(inR)
+			var req wireRequest
+			if dec.Decode(&req) == nil {
+				cancel()
+				if dec.Decode(&req) == nil && req.Op == "cancel" {
+					rt.lines <- lineMsg{line: line}
+				}
+			}
+			_, _ = io.Copy(io.Discard, inR)
+		}()
+
+		var gotSession string
+		err = rt.Start(ctx, StartRequest{RunID: "r-2", Prompt: "hello"}, func(ev Event) error {
+			gotSession = ev.SessionID
+			return nil
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Start err = %v, want context.Canceled", err)
+		}
+		if gotSession != "sess-buffered" {
+			t.Fatalf("buffered session = %q, want sess-buffered", gotSession)
+		}
+	})
+}

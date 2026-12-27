@@ -150,7 +150,12 @@ const terminationGrace = 250 * time.Millisecond
 
 func (p *process) stop() {
 	if p.group.terminate() {
-		time.Sleep(terminationGrace)
+		timer := time.NewTimer(terminationGrace)
+		select {
+		case <-p.done:
+			timer.Stop()
+		case <-timer.C:
+		}
 	}
 	p.group.kill()
 }
