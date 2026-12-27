@@ -13,6 +13,9 @@ const (
 	minFreeMemoryFraction = 0.20
 	// Pause well before an OOM intervention. The minute average smooths brief reclaim stalls.
 	maxFullMemoryPressure = 10.0
+	// The minute average smooths bursts. Leave room above ordinary busy hosts
+	// (15–20%) and pause before the sustained contention seen at 58%.
+	maxSomeCPUPressure = 40.0
 	// MaxAutomaticRuns bounds automatic model runs against a runaway; high enough
 	// that pools, memory, or the queue govern in normal use.
 	MaxAutomaticRuns = 32
@@ -26,8 +29,18 @@ type Machine struct {
 	MemoryAvailable           uint64   // currently available RAM in bytes
 	MemoryUnavailable         string   // reason when the platform could not read memory
 	MemoryPressureUnavailable string   // reason when an expected pressure reading is missing
+	CPUPressureUnavailable    string   // reason when an expected pressure reading is missing
+	cpuSome60                 *float64 // percent of time at least one task stalled for CPU, or nil if unavailable
 	memoryFull60              *float64 // percent of time all work stalled for memory, or nil if unavailable
 	runMemory                 func([]string) (map[string]uint64, error)
+}
+
+func (m Machine) memoryStalled() bool {
+	return m.memoryFull60 != nil && *m.memoryFull60 > maxFullMemoryPressure
+}
+
+func (m Machine) cpuStalled() bool {
+	return m.cpuSome60 != nil && *m.cpuSome60 > maxSomeCPUPressure
 }
 
 // CurrentMachine reads the host. It is a variable so that tests do not depend on the host's load.
@@ -51,6 +64,7 @@ const (
 	LimitNone       RunLimitKind = ""
 	LimitPool       RunLimitKind = "pool"
 	LimitMemory     RunLimitKind = "memory"
+	LimitCPU        RunLimitKind = "cpu"
 	LimitConfigured RunLimitKind = "limit"
 )
 
@@ -70,11 +84,11 @@ type RunCapacityInput struct {
 
 // RunCapacity is the single decision shared by node run, its heartbeat, and `teuet do`.
 type RunCapacity struct {
-	More          int          // additional model runs that can start now
-	Allowed       bool         // may one more run start here?
-	Limit         RunLimitKind // "", "pool", "memory", or "limit"
-	Reason        string       // one-line summary for operators using "runs at once"
-	memoryStalled bool         // also pauses work that normally bypasses the byte estimate
+	More          int  // additional model runs that can start now
+	Allowed       bool // may one more run start here?
+	Limit         RunLimitKind
+	Reason        string // one-line summary for operators
+	memoryStalled bool   // also pauses work that normally bypasses the byte estimate
 }
 
 // RunCapacityError says why `node run --once` started no model run.
@@ -85,9 +99,9 @@ func (e *RunCapacityError) Error() string { return "no run may start here now: "
 // CheckRunCapacity answers whether one more run may start on this machine, and if not, why.
 func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 	m := in.Machine
-	if full := m.memoryFull60; full != nil && *full > maxFullMemoryPressure {
+	if m.memoryStalled() {
 		return RunCapacity{Limit: LimitMemory, memoryStalled: true,
-			Reason: fmt.Sprintf("memory pressure (%.2f%% full stalls over one minute; 0 more runs at once)", *full)}
+			Reason: fmt.Sprintf("memory pressure (%.2f%% full stalls over one minute; 0 more runs at once)", *m.memoryFull60)}
 	}
 	if in.HostingL3 {
 		return RunCapacity{Limit: LimitConfigured, Reason: "hosts L3 only (0 runs at once)"}

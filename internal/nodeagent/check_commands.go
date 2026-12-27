@@ -88,8 +88,9 @@ func (a *agent) runChecks(ctx context.Context, count int, parallel bool,
 }
 
 func (a *agent) admitChecks(pending, running, usedCPUs int, parallel bool) (width, cpus int) {
-	cores := a.readMachine().UsableCores()
-	admitting := parallel && a.checkAdmission.TryLock()
+	machine := a.readMachine()
+	cores := machine.UsableCores()
+	admitting := parallel && !machine.cpuStalled() && a.checkAdmission.TryLock()
 	if admitting {
 		defer a.checkAdmission.Unlock()
 	}
@@ -101,7 +102,7 @@ func (a *agent) admitChecks(pending, running, usedCPUs int, parallel bool) (widt
 	if admitting {
 		_, room := a.capacityLocked()
 		free := room.Verifiers
-		if a.machine.MemoryTotal > 0 && (a.machine.runMemory == nil || a.memoryError != nil) {
+		if free > 0 && a.machine.MemoryTotal > 0 && (a.machine.runMemory == nil || a.memoryError != nil) {
 			free = CheckRunCapacity(RunCapacityInput{
 				Configured: a.activeVerifiers + free, Active: a.activeVerifiers,
 				Machine: a.machine, Starting: a.activeVerifiers,

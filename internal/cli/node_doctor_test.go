@@ -204,17 +204,24 @@ func TestGlobalTargetReachesNodeDoctor(t *testing.T) {
 	home, cfg := nodeConfigFixture(t, "{}")
 	readMachine := nodeagent.CurrentMachine
 	t.Cleanup(func() { nodeagent.CurrentMachine = readMachine })
-	for _, missing := range []string{"", "cannot read /proc/pressure/memory"} {
-		nodeagent.CurrentMachine = func() nodeagent.Machine {
-			return nodeagent.Machine{MemoryPressureUnavailable: missing}
-		}
+	for _, machine := range []nodeagent.Machine{
+		{},
+		{MemoryPressureUnavailable: "cannot read /proc/pressure/memory"},
+		{CPUPressureUnavailable: "cannot read /proc/pressure/cpu"},
+	} {
+		nodeagent.CurrentMachine = func() nodeagent.Machine { return machine }
 		var out bytes.Buffer
 		if code := Run(t.Context(), []string{"--home", home, "--server", server.URL, "--token-file", cfg.Target.tokenFile, "node", "doctor", "--node", "alice-node", "--text"},
 			nil, &out, &out); code != 0 || !strings.Contains(out.String(), "reachable") || authorization != "Bearer fixture-token" {
 			t.Fatalf("doctor = %d with %q: %s", code, authorization, &out)
 		}
-		if warned := strings.Contains(out.String(), "memory pressure"); warned != (missing != "") || !strings.Contains(out.String(), missing) {
-			t.Fatalf("doctor with pressure reader error %q: %s", missing, &out)
+		for name, missing := range map[string]string{
+			"memory pressure": machine.MemoryPressureUnavailable,
+			"CPU pressure":    machine.CPUPressureUnavailable,
+		} {
+			if warned := strings.Contains(out.String(), name); warned != (missing != "") || !strings.Contains(out.String(), missing) {
+				t.Fatalf("doctor with %s error %q: %s", name, missing, &out)
+			}
 		}
 	}
 }

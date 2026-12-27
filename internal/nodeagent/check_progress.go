@@ -34,13 +34,33 @@ func (a *agent) observeCheck(ctx context.Context, run domain.Run, id domain.ID) 
 }
 
 func (a *agent) verifyCheck(ctx context.Context, run domain.Run, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
-	for CheckRunCapacity(RunCapacityInput{Machine: a.readMachine()}).memoryStalled {
+	for {
+		if err := ctx.Err(); err != nil {
+			return plugin.VerifyResult{}, err
+		}
+		machine := a.readMachine()
+		a.mu.Lock()
+		// A verifier can keep making progress one command at a time under CPU pressure.
+		allowed := !machine.memoryStalled() &&
+			(!machine.cpuStalled() || run.Role == domain.RunVerifier && a.runningChecks == 0)
+		if allowed {
+			a.runningChecks++
+		}
+		a.mu.Unlock()
+		if allowed {
+			break
+		}
 		select {
 		case <-ctx.Done():
 			return plugin.VerifyResult{}, ctx.Err()
 		case <-time.After(memorySampleInterval):
 		}
 	}
+	defer func() {
+		a.mu.Lock()
+		a.runningChecks--
+		a.mu.Unlock()
+	}()
 	ctx, done := a.observeCheck(ctx, run, req.Check.ID)
 	defer done()
 	return a.verifier.Verify(ctx, req)

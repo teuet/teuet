@@ -3,6 +3,7 @@
 package nodeagent
 
 import (
+	"fmt"
 	"os"
 	"runtime"
 	"strconv"
@@ -11,7 +12,7 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 )
 
-// hostMachine reads this process's live CPU set and system memory from /proc.
+// hostMachine reads the live CPU set, system memory, and pressure from /proc.
 func hostMachine() Machine {
 	m := Machine{Cores: runtime.NumCPU(), runMemory: plugin.RunMemory}
 	if data, err := os.ReadFile("/proc/self/status"); err == nil {
@@ -27,27 +28,26 @@ func hostMachine() Machine {
 	if data, err := os.ReadFile("/proc/meminfo"); err == nil {
 		m.MemoryTotal, m.MemoryAvailable = parseMemInfo(data)
 	}
-	readMemoryPressure("/proc/pressure/memory", &m)
+	m.memoryFull60, m.MemoryPressureUnavailable = readPressure("/proc/pressure/memory", "full")
+	m.cpuSome60, m.CPUPressureUnavailable = readPressure("/proc/pressure/cpu", "some")
 	return m
 }
 
-func readMemoryPressure(path string, m *Machine) {
+func readPressure(path, stall string) (*float64, string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		m.MemoryPressureUnavailable = err.Error()
-		return
+		return nil, err.Error()
 	}
 	for line := range strings.SplitSeq(string(data), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 3 || fields[0] != "full" {
+		if len(fields) < 3 || fields[0] != stall {
 			continue
 		}
 		if value, ok := strings.CutPrefix(fields[2], "avg60="); ok {
-			if full, err := strconv.ParseFloat(value, 64); err == nil && full >= 0 && full <= 100 {
-				m.memoryFull60 = &full
-				return
+			if average, err := strconv.ParseFloat(value, 64); err == nil && average >= 0 && average <= 100 {
+				return &average, ""
 			}
 		}
 	}
-	m.MemoryPressureUnavailable = "missing or invalid full avg60 in " + path
+	return nil, fmt.Sprintf("missing or invalid %s avg60 in %s", stall, path)
 }

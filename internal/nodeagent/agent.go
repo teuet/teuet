@@ -179,6 +179,7 @@ type agent struct {
 	memoryError        error
 	memorySampleMu     sync.Mutex // serializes process snapshots
 	activeVerifiers    int
+	runningChecks      int        // local checks actually executing, including shadow checks
 	extraChecks        int        // additional check places without leases
 	checkAdmission     sync.Mutex // keeps check reservations and pull capacity in step
 	workReady          chan struct{}
@@ -4242,6 +4243,11 @@ func (a *agent) capacityLocked() (RunCapacity, *domain.NodeCapacity) {
 		review = c
 	}
 	verifierLimit := effectiveVerifierLimit(a.verifierConfigured, machine.UsableCores())
+	if !c.memoryStalled && machine.cpuStalled() {
+		c = RunCapacity{Limit: LimitCPU,
+			Reason: fmt.Sprintf("CPU pressure (%.2f%% some stalls over one minute; 0 more workers at once)", *machine.cpuSome60)}
+		verifierLimit = 1
+	}
 	verifiers := max(0, verifierLimit-a.activeVerifiers)
 	if c.memoryStalled {
 		verifiers = 0
