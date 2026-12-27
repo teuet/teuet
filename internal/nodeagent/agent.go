@@ -198,6 +198,7 @@ type agent struct {
 	lastConfigBytes  []byte
 	lastConfigExists bool
 	lastConfigErrKey string
+	hostError        string
 	configError      string
 	leaseError       string // why the last granted lease could not be read; guarded by mu
 
@@ -1904,6 +1905,7 @@ func (a *agent) runPreparedRuntime(ctx context.Context, run domain.Run, pull ker
 			receipt.InstructionSurfaceDigest = digest
 		}
 	}()
+	_, hadProcess := rt.Pgid()
 	a.mu.Lock()
 	if a.activeAdapter == nil {
 		a.activeAdapter = make(map[domain.ID]plugin.Runtime)
@@ -1912,7 +1914,7 @@ func (a *agent) runPreparedRuntime(ctx context.Context, run domain.Run, pull ker
 	if a.hadProcess == nil {
 		a.hadProcess = make(map[domain.ID]bool)
 	}
-	_, a.hadProcess[run.ID] = rt.Pgid()
+	a.hadProcess[run.ID] = hadProcess
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
@@ -3609,8 +3611,8 @@ func (a *agent) touchLastEvent(id domain.ID, epoch int64, at time.Time) {
 
 func (a *agent) snapshotLeases() []domain.LeaseHeartbeat {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	leases := make([]domain.LeaseHeartbeat, 0, len(a.activeLeases))
+	var adapters []plugin.Runtime
 	for _, id := range slices.Sorted(maps.Keys(a.activeLeases)) {
 		var checks []domain.CheckProgress
 		for _, check := range a.checks[id] {
@@ -3619,20 +3621,21 @@ func (a *agent) snapshotLeases() []domain.LeaseHeartbeat {
 		leases = append(leases, domain.LeaseHeartbeat{
 			Checks: checks,
 			RunID:  id, LeaseEpoch: a.activeLeases[id], LastEventAt: a.lastEvent[id], SessionID: a.sessionID[id],
-			ProcessGone: a.processGoneLocked(id),
 		})
+		var adapter plugin.Runtime
+		if a.hadProcess[id] {
+			adapter = a.activeAdapter[id]
+		}
+		adapters = append(adapters, adapter)
+	}
+	a.mu.Unlock()
+	for i, adapter := range adapters {
+		if adapter != nil {
+			_, alive := adapter.Pgid()
+			leases[i].ProcessGone = !alive
+		}
 	}
 	return leases
-}
-
-// processGoneLocked answers whether the runtime process of a run is gone: its adapter named one at
-// the start and no longer does. An adapter that never named one counts as alive.
-func (a *agent) processGoneLocked(id domain.ID) bool {
-	if !a.hadProcess[id] {
-		return false
-	}
-	_, ok := a.activeAdapter[id].Pgid()
-	return !ok
 }
 
 // qualifiedRuntimes reports the runtime names this node can actually execute right
@@ -3679,17 +3682,29 @@ func (a *agent) hostOnly() bool {
 }
 
 func (a *agent) sendHeartbeat(ctx context.Context) error {
+	if a.hostOnly() {
+		return a.sendHostHeartbeat(ctx)
+	}
+	return a.sendHeartbeatReport(ctx, nil)
+}
+
+func (a *agent) sendHostHeartbeat(ctx context.Context) error {
+	return a.sendHeartbeatReport(ctx, a.hostL3)
+}
+
+func (a *agent) sendHeartbeatReport(ctx context.Context, h *hostL3Supervisor) error {
 	if a.client == nil {
 		return nil
 	}
-	h := a.hostL3
 	var hostedL3 *domain.HostedL3Report
 	var hostRuntime *string
 	var register bool
 	if h != nil {
 		h.heartbeatMu.Lock()
 		defer h.heartbeatMu.Unlock()
-		_ = a.checkHeartbeatConfig(ctx)
+		if a.hostOnly() {
+			_ = a.checkHeartbeatConfig(ctx)
+		}
 		hostRuntime = &h.spec.Runtime
 		// A refused pull leaves no report. It must not trigger another registration.
 		register = h.instance == ""
@@ -3697,6 +3712,12 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 			restartAttempted, restartOK, rotated, err := h.tick(ctx)
 			h.logError(err)
 			report := h.report(restartAttempted, restartOK, rotated)
+			if h.stopErr != nil && !a.hostOnly() {
+				reason := problemText(h.stopErr)
+				a.mu.Lock()
+				a.hostError = reason
+				a.mu.Unlock()
+			}
 			if report.Epoch > 0 {
 				hostedL3 = &report
 			}
@@ -3708,7 +3729,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	heartbeat := a.heartbeats
 	var poolIDs []domain.ID
 	var runtimes []string
-	if !a.hostOnly() {
+	if h == nil {
 		poolIDs = make([]domain.ID, 0, len(a.specs))
 		for _, name := range slices.Sorted(maps.Keys(a.specs)) {
 			if id := a.specs[name].PoolID; id != "" {
@@ -3727,8 +3748,8 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	if a.leaseError != "" {
 		configErr = strings.TrimPrefix(configErr+"; "+a.leaseError, "; ")
 	}
-	if h != nil && h.stopErr != nil && !a.hostOnly() {
-		configErr = strings.TrimPrefix(configErr+"; "+problemText(h.stopErr), "; ")
+	if a.hostError != "" {
+		configErr = strings.TrimPrefix(configErr+"; "+a.hostError, "; ")
 	}
 	if a.supersededLocked() {
 		configErr = "" // the process that took over reports its own
@@ -3744,15 +3765,19 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		}
 	}
 	var room *domain.NodeCapacity
-	if !a.hostOnly() && !draining {
+	if h == nil && !draining {
 		_, room = a.capacityLocked()
 	}
 	a.mu.Unlock()
+	var leases []domain.LeaseHeartbeat
+	if h == nil {
+		leases = a.snapshotLeases()
+	}
 	req := kernel.HeartbeatRequest{
 		PoolIDs:     poolIDs,
 		NodeID:      a.cfg.NodeID,
 		Build:       buildID(),
-		Leases:      a.snapshotLeases(),
+		Leases:      leases,
 		NodeNow:     a.now(),
 		Runtimes:    runtimes,
 		Instance:    a.instance,
@@ -3763,12 +3788,15 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		Upgrade:     upgrade,
 		ConfigError: configErr,
 		Capacity:    room,
-		WantMemory:  !a.hostOnly(),
+		WantMemory:  h == nil,
 	}
 	if roots := a.roots.Load(); roots != nil {
 		req.Roots = roots
 	}
-	res, err := a.client.Heartbeat(ctx, req)
+	// Leave time before the next tick and cap the wait even for a long interval.
+	requestCtx, cancel := context.WithTimeout(ctx, min(a.cfg.HeartbeatInterval/2, dispatch.LeaseTTL/4))
+	res, err := a.client.Heartbeat(requestCtx, req)
+	cancel()
 	if err != nil {
 		if register {
 			h.logError(err)
@@ -3784,18 +3812,21 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		_, _, _, err := h.tick(ctx)
 		h.logError(err)
 	}
+	if h != nil && !a.hostOnly() {
+		return nil // the worker heartbeat owns the worker response
+	}
 	a.mu.Lock()
-	a.targetVersion = res.TargetVersion
-	a.observedInstance = res.Instance
 	if heartbeat > a.externalFrom {
+		a.targetVersion = res.TargetVersion
+		a.observedInstance = res.Instance
 		a.external, a.externalFrom = res.External, heartbeat
 		if req.WantMemory && !req.Draining {
 			a.memoryEstimates = res.Memory
 			a.notifyCheckCapacityLocked()
 		}
-	}
-	if a.upgradeFailure == failure {
-		a.upgradeFailure = nil
+		if a.upgradeFailure == failure {
+			a.upgradeFailure = nil
+		}
 	}
 	a.mu.Unlock()
 	a.wakePoll()
@@ -4001,7 +4032,7 @@ func (a *agent) maybeStartRunHeartbeat(ctx context.Context) func() {
 	hbCtx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { runPeriodic(hbCtx, a.cfg.HeartbeatInterval, a.sendHeartbeat) })
-	if a.hostL3 == nil {
+	if !a.hostOnly() {
 		wg.Go(func() { runPeriodic(hbCtx, a.cfg.HeartbeatInterval, a.checkHeartbeatConfig) })
 	}
 	wg.Go(func() { a.runRootReports(hbCtx) })
@@ -4016,7 +4047,7 @@ func (a *agent) maybeStartRunHeartbeat(ctx context.Context) func() {
 
 // Configuration reads run on the heartbeat cadence, independently of renewal.
 func (a *agent) runHeartbeatConfig(ctx context.Context) {
-	if a.hostL3 == nil {
+	if !a.hostOnly() {
 		_ = a.checkHeartbeatConfig(ctx)
 		runPeriodic(ctx, a.cfg.HeartbeatInterval, a.checkHeartbeatConfig)
 	}
@@ -4116,21 +4147,34 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 		wg.Go(func() { runPeriodic(runCtx, memorySampleInterval, a.sampleRunMemory) })
 	}
 	firstHeartbeat := make(chan struct{})
+	firstHeartbeatResponse := make(chan struct{})
+	receivedHeartbeat := sync.OnceFunc(func() { close(firstHeartbeatResponse) })
 	wg.Go(func() { a.runHeartbeatConfig(runCtx) })
 	wg.Go(func() { a.runRootReports(claimCtx) })
+	if a.hostL3 != nil && !a.hostOnly() {
+		wg.Go(func() {
+			_ = a.sendHostHeartbeat(runCtx)
+			runPeriodic(runCtx, a.cfg.HeartbeatInterval, a.sendHostHeartbeat)
+		})
+	}
 	var hostingErr error
 	wg.Go(func() {
 		beat := func(ctx context.Context) error {
 			err := a.sendHeartbeat(ctx)
+			if err == nil {
+				receivedHeartbeat()
+			}
 			if a.hostOnly() && a.hostL3.stopErr != nil {
 				hostingErr = a.hostL3.stopErr
 				cancelClaim()
 			}
 			return err
 		}
+		ticker := time.NewTicker(a.cfg.HeartbeatInterval)
+		defer ticker.Stop()
 		_ = beat(runCtx)
 		close(firstHeartbeat)
-		runPeriodic(runCtx, a.cfg.HeartbeatInterval, beat)
+		runTicks(runCtx, ticker.C, beat)
 	})
 	wg.Go(func() {
 		_ = a.deliverLiveMessages(runCtx)
@@ -4166,8 +4210,10 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	})
 	var upgraded bool
 	wg.Go(func() {
+		// Qualification can proceed after an attempt. The upgrade check
+		// needs a reply before it can learn what version L0 advertises.
 		select {
-		case <-firstHeartbeat:
+		case <-firstHeartbeatResponse:
 		case <-claimCtx.Done():
 			return
 		}
@@ -4543,11 +4589,15 @@ func (a *agent) upgradeCheckLoop(ctx context.Context) bool {
 func runPeriodic(ctx context.Context, interval time.Duration, run func(context.Context) error) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	runTicks(ctx, ticker.C, run)
+}
+
+func runTicks(ctx context.Context, ticks <-chan time.Time, run func(context.Context) error) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-ticks:
 			_ = run(ctx)
 		}
 	}

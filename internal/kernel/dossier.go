@@ -454,7 +454,7 @@ func (c command) setting(held *domain.Setting, kr domain.ID, set domain.Setting)
 		}
 		shard, _, _ := strings.Cut(run.ShardKey, "#")
 		if set.Pin || kr == "" || run.Role != domain.RunCoordinator || shard != "KR:"+string(kr) ||
-			run.LeaseEpoch == 0 || run.EndedAt != nil || leaseExpired(run, c.at) {
+			run.LeaseEpoch == 0 || run.EndedAt != nil || c.leaseExpired(run) {
 			return nil, ErrForbidden
 		}
 	}

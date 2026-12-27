@@ -213,7 +213,7 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 	switch {
 	case run.EndedAt != nil:
 		return "run_ended", "", nil
-	case leaseExpired(run, c.at):
+	case c.leaseExpired(run):
 		return "lease_expired", "", nil
 	case run.DossierID != nil && *run.DossierID != req.DossierID:
 		return "run_dossier_mismatch", "", nil
@@ -542,7 +542,7 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 		if se.State != domain.SideEffectRequested {
 			return domain.SideEffect{}, store.ErrConflict
 		}
-		if run.EndedAt != nil || leaseExpired(run, c.at) {
+		if run.EndedAt != nil || c.leaseExpired(run) {
 			return domain.SideEffect{}, ErrStaleEpoch
 		}
 		if req.Comments != nil && merge.IsExternal(se) {
@@ -685,7 +685,7 @@ func (c command) reconcileIrreversibleGrant(se domain.SideEffect) (domain.SideEf
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return se, err
 	}
-	if err == nil && run.EndedAt == nil && sameSideEffectLease(se, run) && !leaseExpired(run, c.at) {
+	if err == nil && run.EndedAt == nil && sameSideEffectLease(se, run) && !c.leaseExpired(run) {
 		return se, nil
 	}
 	// Only the final fence request, which records the commit, lets a merge touch its target.

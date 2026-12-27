@@ -1162,7 +1162,7 @@ func TestReplacementKeepsBriefAndEffort(t *testing.T) {
 	t.Run("rebase run ends by lost lease", func(t *testing.T) {
 		tx, d, nodeB, poolB, run, s := setupRebase(t, true)
 		poolA := tx.pools["pool-a"]
-		expired, err := s.HeartbeatExpiry(ctx, tx, []domain.PoolSnapshot{poolA, poolB}, run.LeaseExpiresAt.Add(time.Second))
+		expired, err := s.HeartbeatExpiry(ctx, tx, []domain.PoolSnapshot{poolA, poolB}, run.LeaseExpiresAt.Add(time.Second), nil)
 		if err != nil || len(expired) != 1 {
 			t.Fatalf("HeartbeatExpiry = %+v, %v", expired, err)
 		}

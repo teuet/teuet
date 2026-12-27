@@ -1464,7 +1464,7 @@ func (s *scheduler) releaseRunPathClaims(ctx context.Context, tx store.Tx, runID
 	return nil
 }
 
-func (s *scheduler) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time) ([]ExpiryResult, error) {
+func (s *scheduler) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time, renewed func(domain.Run) bool) ([]ExpiryResult, error) {
 	now = domain.UTC(now)
 	runs, err := tx.Runs(ctx, nil)
 	if err != nil {
@@ -1483,7 +1483,7 @@ func (s *scheduler) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []do
 		if run.EndedAt != nil || run.LeaseEpoch <= 0 || run.LeaseExpiresAt == nil {
 			continue
 		}
-		if now.Before(*run.LeaseExpiresAt) {
+		if now.Before(*run.LeaseExpiresAt) || renewed != nil && renewed(run) {
 			continue
 		}
 

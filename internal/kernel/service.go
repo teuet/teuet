@@ -22,13 +22,15 @@ import (
 var l0 = domain.Principal{ID: domain.L0ActorID, Kind: domain.PrincipalKernel}
 
 type service struct {
-	db            store.Store
-	clock         domain.Clock
-	ids           domain.IDGenerator
-	cfg           Config
-	steering      steer.Processor
-	intake        work.Processor
-	notifications sync.Mutex
+	db                store.Store
+	clock             domain.Clock
+	ids               domain.IDGenerator
+	cfg               Config
+	steering          steer.Processor
+	intake            work.Processor
+	notifications     sync.Mutex
+	heartbeatMu       sync.Mutex
+	pendingHeartbeats map[domain.ID][]*pendingHeartbeat
 	// retentionHour is the last UTC hour whose sweep ran retention: outbox pruning
 	// and CAS expiry are idempotent and day-scale, so once an hour bounds their scans.
 	retentionHour atomic.Int64

@@ -266,6 +266,10 @@ type Tx interface {
 	AppendEvent(context.Context, domain.AuditRow) error
 	PruneOutbox(ctx context.Context, horizon time.Time) error
 
+	// RecordNodeHeartbeat records liveness and renews matching live lease epochs without audit rows.
+	// An observer only records liveness when no worker instance is present.
+	RecordNodeHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool) error
+
 	// Fleet execution writes; every mutation commits with its audit/outbox pair (SPEC §1.3 K3).
 	// UpdateNode compares base revision; UpdateSideEffect and UpdateAlert compare expected state;
 	// UpsertShardLock compares expected shard epoch (0 for initial insert);

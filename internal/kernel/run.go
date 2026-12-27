@@ -341,6 +341,12 @@ func leaseExpired(run domain.Run, at time.Time) bool {
 	return run.LeaseExpiresAt != nil && !at.Before(*run.LeaseExpiresAt)
 }
 
+// A queued receipt or side-effect check can reach the writer before a timely
+// heartbeat. Apply the same arrival-time fence as the sweep.
+func (c command) leaseExpired(run domain.Run) bool {
+	return leaseExpired(run, c.at) && !c.at.Before(c.s.pendingLeaseExpiry(run))
+}
+
 func canSubmitRun(actor domain.Principal, id domain.ID) bool {
 	return actor.Kind == domain.PrincipalNode || (actor.Kind == domain.PrincipalRun && actor.ID == id)
 }
@@ -359,7 +365,7 @@ func currentEpoch(run domain.Run, epoch int64) bool {
 }
 
 func (c command) requireLiveSubmission(run domain.Run, epoch int64, kind string) error {
-	if !currentEpoch(run, epoch) || leaseExpired(run, c.at) {
+	if !currentEpoch(run, epoch) || c.leaseExpired(run) {
 		return ErrStaleEpoch
 	}
 	if run.EndedAt != nil {
@@ -393,7 +399,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			return c.recordInterruptedUsage(run, req)
 		}
 		// A completed receipt may replay after expiry, provided its epoch is still current.
-		if !currentEpoch(run, req.LeaseEpoch) || (run.EndedAt == nil && leaseExpired(run, c.at)) {
+		if !currentEpoch(run, req.LeaseEpoch) || (run.EndedAt == nil && c.leaseExpired(run)) {
 			return domain.Run{}, ErrStaleEpoch
 		}
 		evidence, err := validateReceipt(run, req)

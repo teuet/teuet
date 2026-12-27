@@ -190,7 +190,7 @@ func (d *fakeDispatch) Pull(ctx context.Context, tx store.Tx, req dispatch.PullR
 	return dispatch.PullResult{Leased: false}, nil
 }
 
-func (d *fakeDispatch) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time) ([]dispatch.ExpiryResult, error) {
+func (d *fakeDispatch) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time, renewed func(domain.Run) bool) ([]dispatch.ExpiryResult, error) {
 	if d.calls != nil {
 		*d.calls = append(*d.calls, "expiry")
 	}
@@ -200,7 +200,7 @@ func (d *fakeDispatch) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools [
 	}
 	var out []dispatch.ExpiryResult
 	for _, r := range runs {
-		if r.EndedAt != nil || r.LeaseExpiresAt == nil || now.Before(*r.LeaseExpiresAt) {
+		if r.EndedAt != nil || r.LeaseExpiresAt == nil || now.Before(*r.LeaseExpiresAt) || renewed != nil && renewed(r) {
 			continue
 		}
 		lost := r

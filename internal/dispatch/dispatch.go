@@ -248,7 +248,7 @@ type Scheduler interface {
 	Waits(context.Context, store.Reader, PullRequest) (map[domain.ID]domain.DossierWait, error)
 	Enqueue(ctx context.Context, tx store.Tx, req EnqueueRequest) (EnqueueResult, error)
 	Pull(ctx context.Context, tx store.Tx, req PullRequest) (PullResult, error)
-	HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time) ([]ExpiryResult, error)
+	HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time, renewed func(domain.Run) bool) ([]ExpiryResult, error)
 	ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time) ([]Unleasable, error)
 	ClassifyKernelFailure(ctx context.Context, tx store.Tx, req KernelFailureRequest) (KernelFailureResult, error)
 }

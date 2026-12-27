@@ -107,11 +107,11 @@ func TestSQLiteRunLifecycleAndAuditOutboxPairing(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.Update(ctx, func(tx store.Tx) error {
-		early, err := s.HeartbeatExpiry(ctx, tx, pools, now.Add(LeaseTTL-time.Microsecond))
+		early, err := s.HeartbeatExpiry(ctx, tx, pools, now.Add(LeaseTTL-time.Microsecond), nil)
 		if err != nil || len(early) != 0 {
 			t.Fatalf("early expiry = %+v, %v", early, err)
 		}
-		expired, err := s.HeartbeatExpiry(ctx, tx, pools, now.Add(LeaseTTL))
+		expired, err := s.HeartbeatExpiry(ctx, tx, pools, now.Add(LeaseTTL), nil)
 		if err != nil || len(expired) != 1 {
 			t.Fatalf("HeartbeatExpiry = %+v, %v", expired, err)
 		}
