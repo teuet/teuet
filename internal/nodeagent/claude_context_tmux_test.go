@@ -53,15 +53,7 @@ func TestHostedL3IdleDetectionRealTmux(t *testing.T) {
 	if !hasTmux() {
 		t.Skip("tmux not on PATH")
 	}
-	// A tmux unix-domain socket path has a short OS length limit (sun_path, ~104-108 bytes);
-	// this worktree's own path is long enough that a socket nested under t.TempDir() can
-	// exceed it, so this uses a short-lived directory straight under the system temp root
-	// instead.
-	sockDir, err := os.MkdirTemp(testutil.ShortTempDir(), "teuet-tmux-*")
-	if err != nil {
-		t.Fatalf("mkdir socket dir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockDir := testutil.SocketDir(t)
 	sock := filepath.Join(sockDir, "s")
 	prior := tmuxSocketArgs
 	tmuxSocketArgs = func() []string { return []string{"-S", sock} }

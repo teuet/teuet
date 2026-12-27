@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -72,6 +74,8 @@ func TestMergeProofSurvivesUnrelatedPublications(t *testing.T) {
 			slowOID := commit("fleet/alice", "input-main.json", "delivery.go")
 			fastOID := commit("fleet/bob", fastFile)
 			nextOID := commit("fleet/carol", "case-b.json", "other/extra.go")
+			secondRelated := commit("fleet/dana", "input-second.json")
+			parallelOID := commit("fleet/erin", "parallel.json")
 			repo := f.registerRepo(g)
 			cas := t.TempDir()
 			slow := f.registerNode("node-alice", []domain.ID{repo.ID})
@@ -80,7 +84,7 @@ func TestMergeProofSurvivesUnrelatedPublications(t *testing.T) {
 				f.heartbeat(id, nil)
 				client := kernelClient{f: f, node: nodePrincipal(id)}
 				runner := merge.NewRunner(nodeagent.NewLocalGit(client), nodeagent.NewFence(client))
-				return nodeagent.New(nodeagent.Config{NodeID: id, CASRoot: cas, VerifierConcurrency: 2, RepoRoots: map[domain.ID]string{repo.ID: g.root}},
+				return nodeagent.New(nodeagent.Config{NodeID: id, CASRoot: cas, VerifierConcurrency: 3, RepoRoots: map[domain.ID]string{repo.ID: g.root}},
 					client, nil, nodeagent.NewGitWorktreeManager(t.TempDir()), runner, verifier, f.clock)
 			}
 			verifier := plugin.NewCommandVerifier(cas)
@@ -120,24 +124,44 @@ func TestMergeProofSurvivesUnrelatedPublications(t *testing.T) {
 			slowItem := deliver(slow.ID, "Check inputs", slowOID, goProbe, probe)
 			done := make(chan error, 1)
 			ctx, cancel := context.WithCancel(f.ctx())
-			defer cancel()
-			go func() {
-				worked, err := slowAgent.RunOnce(ctx)
-				if err == nil && !worked {
-					err = fmt.Errorf("slow verifier was not leased")
-				}
-				done <- err
+			var checks sync.WaitGroup
+			defer func() {
+				cancel()
+				checks.Wait()
 			}()
-			select {
-			case <-paused.started:
-			case err := <-done:
-				t.Fatalf("slow verifier did not start: %v", err)
+			startCheck := func(agent nodeagent.Agent, pause *pausedProbe, target *dispatch.AcceptanceTarget) {
+				t.Helper()
+				checks.Go(func() {
+					var worked bool
+					var err error
+					if target == nil {
+						worked, err = agent.RunOnce(ctx)
+					} else {
+						worked, err = agent.RunUntilLeased(ctx, 5*time.Second, target)
+					}
+					if err == nil && !worked {
+						err = fmt.Errorf("slow verifier was not leased")
+					}
+					done <- err
+				})
+				select {
+				case <-pause.started:
+				case err := <-done:
+					t.Fatalf("slow verifier did not start: %v", err)
+				}
 			}
+			startCheck(slowAgent, paused, nil)
 			run := func(agent nodeagent.Agent, wantWork bool) {
 				t.Helper()
+				if wantWork {
+					worked, err := agent.RunUntilLeased(f.ctx(), 10*time.Second, nil)
+					check(t, err)
+					equal(t, "run leased", worked, true)
+					return
+				}
 				worked, err := agent.RunOnce(f.ctx())
 				check(t, err)
-				equal(t, "run leased", worked, wantWork)
+				equal(t, "run leased", worked, false)
 			}
 			if mode == "external move" {
 				moved := g.commit("external move", "-c", "core.hooksPath="+os.DevNull)
@@ -150,9 +174,20 @@ func TestMergeProofSurvivesUnrelatedPublications(t *testing.T) {
 				equal(t, "unknown probe ran again after the move", string(runs), "run\nrun\n")
 				return
 			}
+			if mode == "related" {
+				parallel := deliver(slow.ID, "Check in parallel", parallelOID,
+					domain.Check{ID: "parallel", Kind: domain.CheckProbe, Spec: "true", Required: true})
+				delivery := f.dossier(parallel.ID).Delivery
+				lease, err := f.l0.PullLease(f.ctx(), nodePrincipal(slow.ID), kernel.PullLeaseRequest{NodeID: slow.ID,
+					Target: &dispatch.AcceptanceTarget{Role: domain.RunVerifier, DossierID: parallel.ID,
+						IntentRev: delivery.IntentRev, ArtifactSHA256: delivery.ArtifactSHA256}})
+				check(t, err)
+				equal(t, "second first-check verifier is in flight", lease.Leased, true)
+			}
 			fastProbe := domain.Check{ID: "fast", Kind: domain.CheckProbe, Spec: "true", Required: true}
-			fastItem := deliver(slow.ID, "Add case A", fastOID, fastProbe)
+			deliver(slow.ID, "Add case A", fastOID, fastProbe)
 			run(slowAgent, true) // its own verification is short
+			wantRuns := "run\n"
 			if mode == "unrelated twice" {
 				run(slowAgent, true)
 				first := g.run("rev-parse", "main")
@@ -161,8 +196,7 @@ func TestMergeProofSurvivesUnrelatedPublications(t *testing.T) {
 				}
 				deliver(slow.ID, "Add case B", nextOID)
 				run(slowAgent, true) // the Go replay needs its undeclared scoped check
-				run(slowAgent, true)
-				run(slowAgent, true)
+				run(slowAgent, true) // the replay stack checks and publishes
 				second := g.run("rev-parse", "main")
 				if second == first {
 					t.Fatal("the second case did not land while the slow check was open")
@@ -178,18 +212,45 @@ func TestMergeProofSurvivesUnrelatedPublications(t *testing.T) {
 					t.Error("slow check's proof did not record both intervening commits")
 				}
 			} else {
-				run(slowAgent, mode == "related") // a comparable candidate is replayed before it is deferred
-				wait := f.viewDossier(fastItem.ID).Wait
-				if wait == nil || !wait.Detail.HeldRound() || wait.Detail.Ref != slowItem.ID {
-					t.Fatalf("related check wait = %+v", wait)
-				}
-				equal(t, "main before the slow check passes", g.run("rev-parse", "main"), base)
+				run(slowAgent, true)
+				equal(t, "ready merge lands while first checks run", g.run("rev-parse", "main"), fastOID)
 				close(paused.release)
 				check(t, <-done)
-				run(slowAgent, true)
-				run(slowAgent, true) // this candidate's unknown probe now needs a fresh replay check
-				run(slowAgent, true)
-				run(slowAgent, true)
+				repeat := &pausedProbe{Verifier: verifier, started: make(chan struct{}), release: make(chan struct{})}
+				repeatAgent := node(slow.ID, repeat)
+				var target *dispatch.AcceptanceTarget
+				if mode == "unknown reach" {
+					delivery := f.dossier(slowItem.ID).Delivery
+					target = &dispatch.AcceptanceTarget{Role: domain.RunVerifier, DossierID: slowItem.ID,
+						IntentRev: delivery.IntentRev, ArtifactSHA256: delivery.ArtifactSHA256}
+				}
+				startCheck(repeatAgent, repeat, target)
+				fastProbe.Reads = "input-second.json"
+				next := deliver(slow.ID, "Add another check input", secondRelated, fastProbe)
+				delivery := f.dossier(next.ID).Delivery
+				worked, err := slowAgent.RunUntilLeased(f.ctx(), 10*time.Second, &dispatch.AcceptanceTarget{
+					Role: domain.RunVerifier, DossierID: next.ID, IntentRev: delivery.IntentRev, ArtifactSHA256: delivery.ArtifactSHA256,
+				})
+				check(t, err)
+				equal(t, "new delivery has a proof on the current tip", worked, true)
+				run(repeatAgent, mode == "related") // comparable inputs are judged on the replay
+				wait := f.viewDossier(next.ID).Wait
+				if wait == nil {
+					t.Fatal("missing repeat check wait")
+				}
+				if !wait.Detail.HeldRound() || wait.Detail.Ref != slowItem.ID {
+					t.Fatalf("repeat check wait = %+v, detail = %+v", wait, wait.Detail)
+				}
+				equal(t, "repeat protection lasts at most thirty minutes", wait.Detail.Until.Sub(f.clock.Now()), 30*time.Minute)
+				equal(t, "related merge waits during the repeat", g.run("rev-parse", "main"), fastOID)
+				close(repeat.release)
+				check(t, <-done)
+				if target != nil {
+					run(repeatAgent, true) // the single verifier hands its proof to a merge
+				}
+				run(repeatAgent, true)
+				equal(t, "waiting delivery lands after the repeat", g.run("log", "-1", "--format=%s", "main"), "add input-second.json")
+				wantRuns = "run\nrun\n"
 			}
 			for _, file := range []string{"input-main.json", fastFile} {
 				if _, err := os.Stat(filepath.Join(g.root, file)); err != nil {
@@ -198,7 +259,7 @@ func TestMergeProofSurvivesUnrelatedPublications(t *testing.T) {
 			}
 			runs, err := os.ReadFile(marker)
 			check(t, err)
-			equal(t, "slow probe runs", string(runs), "run\n")
+			equal(t, "slow probe runs", string(runs), wantRuns)
 		})
 	}
 }

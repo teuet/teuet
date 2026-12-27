@@ -53,10 +53,12 @@ func TestHeldBatchCandidate(t *testing.T) {
 	for _, scenario := range []struct {
 		name                                            string
 		bad, conflict, moved, dirty, advanceDuringCheck bool
+		missingCommit                                   bool
 	}{
 		{name: "ten deliveries one check"},
 		{name: "one broken delivery", bad: true},
 		{name: "one conflicting delivery", conflict: true},
+		{name: "commit unavailable in checkout", missingCommit: true},
 		{name: "protected branch advanced", moved: true},
 		{name: "protected branch advanced during failure search", bad: true, moved: true},
 		{name: "uncommitted change in the checkout", dirty: true},
@@ -80,6 +82,9 @@ func TestHeldBatchCandidate(t *testing.T) {
 					path = "overlap"
 				}
 				oid := repo.branch(t, string(id), "add "+string(id), map[string]string{path: body})
+				if scenario.missingCommit && i == 4 {
+					oid = strings.Repeat("a", len(oid))
+				}
 				batch.Candidates = append(batch.Candidates, merge.Candidate{DossierID: id, IntentRev: 1, TargetRef: target,
 					LeaseRunID: id + "-run", DeliverySHA256: storeCommitEnvelope(t, casRoot, oid), Branch: "fleet/" + string(id), PreserveDirtyCheckout: scenario.dirty,
 					Checks: []domain.Check{{ID: id + "-full", Kind: domain.CheckProbe, Required: true, Spec: "full suite"}}})
@@ -143,6 +148,13 @@ func TestHeldBatchCandidate(t *testing.T) {
 				receipt = a.executeRun(ctx, run, kernel.PullLeaseResult{Brief: string(raw), LeaseNonce: "nonce"})
 				if !receipt.BatchChecked || len(verifier.calls) != 3 || verifier.calls[1].BaseOID != movedOID {
 					t.Fatalf("next round did not check both commands on %s: %+v, %+v", movedOID, receipt, verifier.calls)
+				}
+				return
+			}
+			if scenario.missingCommit {
+				result := client.checkRequests[0].Publish.Batch
+				if !result.Unavailable || receipt.BatchChecked || len(verifier.calls) != 0 || testGit(t, repo.repo, "rev-parse", target) != base {
+					t.Fatalf("unavailable commit did not yield the round: %+v, %+v", receipt, result)
 				}
 				return
 			}
@@ -360,7 +372,7 @@ func TestHeldBatchUsesVerifierCapacity(t *testing.T) {
 			defer cancel()
 			run := domain.Run{ID: "lead", Role: domain.RunMerge}
 			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
-				Leased: true, Run: &run, Brief: `{"Candidates":[{},{}]}`,
+				Leased: true, Run: &run, Brief: `{"Candidates":[{"LeaseRunID":"lead"}]}`,
 			}}}
 			a := New(Config{VerifierConcurrency: limit, Machine: func() Machine { return Machine{Cores: 8} }},
 				client, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
@@ -370,7 +382,7 @@ func TestHeldBatchUsesVerifierCapacity(t *testing.T) {
 			}
 			firstDone, secondStarted := make(chan struct{}), make(chan struct{})
 			groups := [][]domain.Check{{{ID: "first"}}, {{ID: "second"}}}
-			rows, passed, err := a.runHeldChecks(ctx, groups, func(ctx context.Context, check domain.Check) (plugin.VerifyResult, error) {
+			rows, passed, err := a.runHeldChecks(ctx, groups, func(ctx context.Context, check domain.Check, _ map[string]string) (plugin.VerifyResult, error) {
 				if check.ID == "first" {
 					defer close(firstDone)
 					if limit == 2 {

@@ -66,6 +66,8 @@ type Result struct {
 	OldRouting      *Routing      `json:",omitempty"`
 	NewRouting      *Routing      `json:",omitempty"`
 	RoutingWarnings []string      `json:",omitempty"`
+
+	DeliveryTakenBack bool `json:",omitempty"`
 }
 
 // RateLimitMessage formats the refusal for an interrupting correction limit.
@@ -158,13 +160,16 @@ func (p *processor) Apply(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 		}
 		if req.Live {
 			steer.Live = true
-			steer.TargetRunID = req.TargetRunID
-			if steer.TargetRunID == nil {
-				target, err := activeWorkerRunID(ctx, tx, dossier.ID)
-				if err != nil {
-					return Result{}, err
+			if !steer.Payload.ForReviewer() &&
+				(dossier.State != domain.DossierDelivered || steer.Payload.Rework || actor.Kind == domain.PrincipalRun) {
+				steer.TargetRunID = req.TargetRunID
+				if steer.TargetRunID == nil {
+					target, err := activeWorkerRunID(ctx, tx, dossier, now)
+					if err != nil {
+						return Result{}, err
+					}
+					steer.TargetRunID = target
 				}
-				steer.TargetRunID = target
 			}
 		}
 		steer.ID = p.ids.NewID()
@@ -263,14 +268,15 @@ func revisionJSON(rev domain.Revision) json.RawMessage {
 // activeWorkerRunID finds the dossier's current active (non-ended) worker run, if any,
 // so a live `teuet say` with no explicit target lands on the run actually in flight
 // (SPEC §2.7, §8.7).
-func activeWorkerRunID(ctx context.Context, tx store.Tx, dossierID domain.ID) (*domain.ID, error) {
-	runs, err := tx.Runs(ctx, &dossierID)
+func activeWorkerRunID(ctx context.Context, tx store.Tx, dossier domain.Dossier, now time.Time) (*domain.ID, error) {
+	runs, err := tx.Runs(ctx, &dossier.ID)
 	if err != nil {
 		return nil, err
 	}
 	for i := range runs {
 		run := &runs[i]
-		if run.Role == domain.RunWorker && run.EndedAt == nil && run.Kind != domain.KindShadow {
+		if run.Role == domain.RunWorker && run.EndedAt == nil && run.Kind != domain.KindShadow &&
+			run.IntentRev == dossier.Intent.Rev && run.LeaseExpiresAt != nil && run.LeaseExpiresAt.After(now) {
 			id := run.ID
 			return &id, nil
 		}

@@ -679,7 +679,9 @@ const (
 	// (SPEC §7.8). Resolves once a restart succeeds or the session reports alive again.
 	AlertHostedL3Failed AlertKind = "hosted_l3_failed"
 	// AlertBaseBroken fires per repository while a verifier receipt of the last 24 hours
-	// reported packages that fail on the base commit (SPEC §5.1, §4.11). Informational.
+	// reported packages that fail on the base commit, or per test and repository while the
+	// same named Go test fails required checks of at least three single-repository items
+	// within 24 hours (SPEC §5.1, §4.11). Informational.
 	AlertBaseBroken AlertKind = "base_broken"
 
 	// AlertUpstreamChanged notifies an owner's supervisor when an upstream change touches unfinished dependents.
@@ -708,17 +710,29 @@ const (
 
 // Alert is a durable Phase 1 operational alert routed through the unified inbox (SPEC §7.4, §8.1, §8.5, §10.1).
 type Alert struct {
-	ID           ID         `json:"id"`
-	Kind         AlertKind  `json:"kind"`
-	RootCauseKey string     `json:"root_cause_key"`
-	Addressee    ID         `json:"addressee"`
-	Tier         InboxTier  `json:"tier"`
-	Message      string     `json:"message"`
-	DossierIDs   []ID       `json:"dossier_ids"`
-	PoolID       *ID        `json:"pool_id,omitempty"`
-	State        AlertState `json:"state"`
-	OpenedAt     time.Time  `json:"opened_at"`
-	ResolvedAt   *time.Time `json:"resolved_at,omitempty"`
+	ID           ID           `json:"id"`
+	Kind         AlertKind    `json:"kind"`
+	RootCauseKey string       `json:"root_cause_key"`
+	Addressee    ID           `json:"addressee"`
+	Tier         InboxTier    `json:"tier"`
+	Message      string       `json:"message"`
+	DossierIDs   []ID         `json:"dossier_ids"`
+	PoolID       *ID          `json:"pool_id,omitempty"`
+	State        AlertState   `json:"state"`
+	OpenedAt     time.Time    `json:"opened_at"`
+	ResolvedAt   *time.Time   `json:"resolved_at,omitempty"`
+	Answer       *AlertAnswer `json:"answer,omitempty"`
+}
+
+// AlertAnswer records the addressee's decision and the measurement it answered.
+type AlertAnswer struct {
+	Option     string     `json:"option"`
+	Reason     string     `json:"reason"`
+	By         Principal  `json:"by"`
+	At         time.Time  `json:"at"`
+	Baseline   *float64   `json:"baseline,omitempty"`
+	Cause      string     `json:"cause,omitempty"`
+	ImprovedAt *time.Time `json:"improved_at,omitempty"`
 }
 
 // Digest records a daily or P1 batched inbox digest emitted by L0 (SPEC §7.4, §8.2).

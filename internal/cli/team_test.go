@@ -25,6 +25,7 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 type teamClientFake struct {
@@ -619,7 +620,7 @@ func TestWatchComposition(t *testing.T) {
 	for _, objects := range []string{"local", "s3"} {
 		t.Run(objects, func(t *testing.T) {
 			s3 := objects == "s3"
-			home := t.TempDir()
+			home := testutil.SocketDir(t)
 			if err := initialize(t.Context(), home, testActor.ID, store.OpenSQLite); err != nil {
 				t.Fatal(err)
 			}

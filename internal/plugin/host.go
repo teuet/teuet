@@ -201,7 +201,7 @@ func (r *hostRuntime) request(ctx context.Context, req wireRequest, terminal str
 	for {
 		select {
 		case <-ctx.Done():
-			r.cancelOperation(req.ID, terminal)
+			r.cancelOperation(req.ID, terminal, onEvent)
 			return wireResponse{}, ctx.Err()
 		case msg, ok := <-r.lines:
 			if !ok {
@@ -240,7 +240,7 @@ func (r *hostRuntime) request(ctx context.Context, req wireRequest, terminal str
 			}
 			if onEvent != nil {
 				if err := onEvent(*resp.Event); err != nil {
-					r.cancelOperation(req.ID, terminal)
+					r.cancelOperation(req.ID, terminal, nil)
 					return wireResponse{}, err
 				}
 			}
@@ -273,22 +273,47 @@ func (r *hostRuntime) Inject(ctx context.Context, req InjectRequest) error {
 	return r.writeLine(wireRequest{Op: "inject", Inject: &req})
 }
 
-func (r *hostRuntime) cancelOperation(id, terminal string) {
+func (r *hostRuntime) cancelOperation(id, terminal string, onEvent func(Event) error) {
 	_ = r.writeLine(wireRequest{ID: id, Op: "cancel"})
 	timer := time.NewTimer(r.cancelGrace)
 	defer timer.Stop()
+	// Deliver events already emitted or flushed before the terminal response so an
+	// interrupt does not drop the runtime's session ID or final usage.
+	handle := func(msg lineMsg, ok bool) bool {
+		if !ok || msg.err != nil {
+			r.shutdown(ok)
+			return true
+		}
+		var resp wireResponse
+		if json.Unmarshal(msg.line, &resp) != nil || (resp.ID != "" && resp.ID != id) {
+			return false
+		}
+		if resp.Type == terminal {
+			return true
+		}
+		if terminal == "done" && resp.Type == "event" && resp.Event != nil && onEvent != nil && validateEvent(*resp.Event) == nil {
+			if onEvent(*resp.Event) != nil {
+				onEvent = nil
+			}
+		}
+		return false
+	}
 	for {
 		select {
 		case <-timer.C:
-			r.shutdown(true)
-			return
-		case msg, ok := <-r.lines:
-			if !ok || msg.err != nil {
-				r.shutdown(ok)
-				return
+			for {
+				select {
+				case msg, ok := <-r.lines:
+					if handle(msg, ok) {
+						return
+					}
+				default:
+					r.shutdown(true)
+					return
+				}
 			}
-			var resp wireResponse
-			if json.Unmarshal(msg.line, &resp) == nil && resp.Type == terminal && (resp.ID == "" || resp.ID == id) {
+		case msg, ok := <-r.lines:
+			if handle(msg, ok) {
 				return
 			}
 		}

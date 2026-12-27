@@ -38,11 +38,15 @@ type StatusLine struct {
 	Member ID `json:"member,omitempty"`
 	// Why is ask, alert, finding, decision, kr_landed, failed, parked, running, waiting, or
 	// quota_left, quota_units, quota_reserved, quota_paused, quota_unknown.
-	Why      string        `json:"why"`
-	Stage    PipelineStage `json:"stage,omitempty"`
-	Question string        `json:"question,omitempty"` // what the inbox entry asks
-	More     int           `json:"more,omitempty"`     // further inbox entries on the same item
-	Ask      *Ask          `json:"ask,omitempty"`      // the Ask that Ref names
+	Why           string        `json:"why"`
+	Stage         PipelineStage `json:"stage,omitempty"`
+	Role          RunRole       `json:"role,omitempty"`
+	Round         int           `json:"round,omitempty"`
+	Model         string        `json:"model,omitempty"`
+	MergeQueuePos int           `json:"merge_queue_pos,omitempty"`
+	Question      string        `json:"question,omitempty"` // what the inbox entry asks
+	More          int           `json:"more,omitempty"`     // further inbox entries on the same item
+	Ask           *Ask          `json:"ask,omitempty"`      // the Ask that Ref names
 	// SupervisorSince and OwnerReason are the routing of the Ask, as on Ask.
 	SupervisorSince *time.Time `json:"supervisor_since,omitempty"`
 	OwnerReason     string     `json:"owner_reason,omitempty"`

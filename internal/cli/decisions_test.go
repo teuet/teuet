@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -101,6 +102,19 @@ func TestDecisionsCLILocalAndRemote(t *testing.T) {
 		t.Fatalf("remote decisions --kr O1.KR1 = %q", remoteKR1)
 	}
 
+	message := runAs(remote, bob, "say", "--rework", "O1.KR1.W2", "Revisit storage assumptions")
+	if result := message.data.(steer.Result); !result.Steer.Payload.Rework || result.DeliveryTakenBack {
+		t.Fatalf("rework request on an open item = %+v", result)
+	}
+	if !strings.Contains(message.text, "message kept") || !strings.Contains(message.text, "teuet say --rework") {
+		t.Fatalf("say result = %q", message.text)
+	}
+
+	running := runAs(targetedSay{svc}, alice, "say", "O1.KR1.W1", "Check the index")
+	if !strings.Contains(running.text, "kept for running worker") || !strings.Contains(running.text, "before review") {
+		t.Fatalf("say to a running worker = %q, want that it is kept and when it is read", running.text)
+	}
+
 	// Words to a supervisor need no item (SPEC §7.8).
 	runAs(remote, bob, "say", "--to", "alice", "Please land the schema first")
 	if brief := runAs(svc, alice, "l3", "brief").text; !strings.Contains(brief, "request say-1 from bob: Please land the schema first") {
@@ -112,4 +126,14 @@ func TestDecisionsCLILocalAndRemote(t *testing.T) {
 	if brief := runAs(svc, alice, "l3", "brief").text; strings.Contains(brief, "say-1") {
 		t.Fatalf("brief lists a closed request:\n%s", brief)
 	}
+}
+
+type targetedSay struct{ operatorLedger }
+
+func (l targetedSay) ApplySteer(ctx context.Context, actor domain.Principal, req steer.Request) (steer.Result, error) {
+	res, err := l.operatorLedger.ApplySteer(ctx, actor, req)
+	if err == nil {
+		res.Steer.TargetRunID = new(domain.ID("run-1"))
+	}
+	return res, err
 }

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 	"golang.org/x/sys/windows"
 )
@@ -60,9 +61,11 @@ func checkGitLongPaths(ctx context.Context, root string) doctorCheck {
 		scope = "--global"
 		args = append(args, scope)
 	}
-	cmd := exec.CommandContext(ctx, "git", append(args, "--type=bool", "--get", "core.longpaths")...)
-	cmd.Dir = root
-	value, err := cmd.Output()
+	value, err := merge.RunGitOutput(ctx, func() *exec.Cmd {
+		cmd := exec.CommandContext(ctx, "git", append(args, "--type=bool", "--get", "core.longpaths")...)
+		cmd.Dir = root
+		return cmd
+	})
 	check.OK = err == nil && strings.TrimSpace(string(value)) == "true"
 	if !check.OK {
 		prefix := "git"

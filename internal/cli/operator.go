@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -231,37 +232,67 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return parsedOp{}, errors.New("dossier add was removed; use teuet do --detach")
 	case "show", "dossier show":
 		dossierFlag := p.dossierArg()
-		var rawID domain.ID
+		var all *bool
+		if name == "show" {
+			p.maxPositional = math.MaxInt
+			p.positionalUsage = "[dossier ...]"
+			all = p.Bool("all", false, "show the full goal, every earlier goal revision, and all check receipts")
+		}
+		var rawIDs []domain.ID
 		validate = func() (err error) {
+			if name == "show" {
+				rawIDs, err = resolveDossierArgs(*dossierFlag, p.positionals)
+				return err
+			}
+			var rawID domain.ID
 			rawID, err = resolveDossierArg(*dossierFlag, p.positionals)
+			rawIDs = []domain.ID{rawID}
 			return err
 		}
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			id, err := resolveID(ctx, s, domain.EntityDossier, rawID)
-			if err != nil {
-				return opResult{}, err
-			}
-			view, err := s.l0.DossierView(ctx, id)
-			if err != nil {
-				return opResult{}, notFound(domain.EntityDossier, id, err)
-			}
-			if s.supervised || s.actor.Kind == domain.PrincipalL3 {
-				if err := s.l0.RecordItemRead(ctx, s.actor, id); err != nil {
+			showAll := all != nil && *all
+			items := make([]dossierJSON, 0, len(rawIDs))
+			for _, rawID := range rawIDs {
+				id, err := resolveID(ctx, s, domain.EntityDossier, rawID)
+				if err != nil {
 					return opResult{}, err
 				}
-			}
-			data := encodeDossier(view)
-			if name == "dossier show" { // JSON only; `teuet show` is for reading
-				return opResult{data: data}, nil
+				view, err := s.l0.DossierView(ctx, id)
+				if err != nil {
+					return opResult{}, notFound(domain.EntityDossier, id, err)
+				}
+				if s.supervised || s.actor.Kind == domain.PrincipalL3 {
+					if err := s.l0.RecordItemRead(ctx, s.actor, id); err != nil {
+						return opResult{}, err
+					}
+				}
+				data := encodeDossier(view)
+				if name == "dossier show" { // JSON only; `teuet show` is for reading
+					return opResult{data: data}, nil
+				}
+				items = append(items, data)
 			}
 			now, err := s.l0.Now(ctx, s.actor.ID)
 			if err != nil {
 				return opResult{}, err
 			}
-			if i := slices.IndexFunc(now.Status, func(l domain.StatusLine) bool { return l.DossierID == id }); i >= 0 {
-				data.Status = &now.Status[i]
+			statusByID := make(map[domain.ID]domain.StatusLine, len(now.Status))
+			for _, l := range now.Status {
+				if l.DossierID != "" {
+					statusByID[l.DossierID] = l
+				}
 			}
-			return opResult{data: data, text: formatDossierView(data, s.now())}, nil
+			blocks := make([]string, len(items))
+			for i := range items {
+				if line, ok := statusByID[items[i].Dossier.ID]; ok {
+					items[i].Status = &line
+				}
+				blocks[i] = formatDossierViewMode(items[i], s.now(), showAll)
+			}
+			if len(items) == 1 {
+				return opResult{data: items[0], text: blocks[0]}, nil
+			}
+			return opResult{data: items, text: strings.Join(blocks, "\n")}, nil
 		}
 	case "dossier retitle":
 		dossierFlag := p.dossierArg()
@@ -357,16 +388,38 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			return summary(resolved, "side effect %s resolved as %s", resolved.OpID, *outcome), nil
 		}
 	case "ask answer":
-		id := p.text("ask", "Ask ID")
+		id := p.String("ask", "", "Ask ID")
+		alertID := p.String("alert", "", "token-waste alert ID")
 		option := p.String("option", "", "selected option (required when answering)")
 		verdict := optional(p, "verdict", "verdict ID anchoring the answer", nonempty[domain.ID])
-		reason := p.String("reason", "", "why the supervisor answers under a grant, transfers to the owner, refuses, or explains")
+		reason := p.String("reason", "", "one sentence for an alert, or the reason for an Ask answer, transfer, or refusal")
 		toOwner := p.Bool("to-owner", false, "transfer the question to its owner without answering")
 		kr := optional(p, "kr", "Key Result ID for an accepted work request", nonempty[domain.ID])
 		goal := p.String("goal", "", "changed goal for an accepted work request")
 		ansChecks := checks(p)
 		token := p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
+			if *alertID != "" {
+				if *id != "" || *toOwner || *verdict != nil || *kr != nil || *goal != "" || len(*ansChecks) != 0 {
+					return opResult{}, errors.New("--alert takes --option, --reason, and an optional --action-token")
+				}
+				ref, err := resolveID(ctx, s, domain.EntityAlert, domain.ID(*alertID))
+				if err != nil {
+					return opResult{}, err
+				}
+				a, err := s.l0.AnswerAlert(ctx, s.actor, kernel.AlertAnswerRequest{AlertID: ref, Option: *option, Reason: *reason, ActionToken: strings.TrimSpace(*token)})
+				if err != nil {
+					return opResult{}, err
+				}
+				note := ""
+				if a.Answer.Baseline == nil {
+					note = " (measurement unknown)"
+				}
+				return summary(a, "alert %s %s by %s: %q%s", shortID(a.ID), a.Answer.Option, a.Answer.By, a.Answer.Reason, note), nil
+			}
+			if strings.TrimSpace(*id) == "" {
+				return opResult{}, errors.New("--ask or --alert is required")
+			}
 			if !*toOwner && strings.TrimSpace(*option) == "" {
 				return opResult{}, errors.New("--option is required")
 			}
@@ -1325,6 +1378,7 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 func sayOperation(p *options, args []string) (parsedOp, error) {
 	p.maxPositional, p.positionalUsage = 2, "<item> [<text>]"
 	token := p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
+	rework := p.Bool("rework", false, "take back the delivery and ask the worker to address this message")
 	decision := p.String("decision", "", "record this text as a decision; runs see it from their next lease on, never live")
 	replaces := p.String("replaces", "", "decision ID that this decision replaces")
 	to := p.String("to", "", "member whose supervisor to tell, without an item")
@@ -1334,7 +1388,7 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 	toSupervisor := func() bool { return *to != "" || *closes != "" }
 	return p.build(args, func() error {
 		if toSupervisor() {
-			if *to != "" && *closes != "" || *decision != "" || *replaces != "" || *token != "" || len(p.positionals) != 1 {
+			if *to != "" && *closes != "" || *decision != "" || *replaces != "" || *token != "" || *rework || len(p.positionals) != 1 {
 				return errors.New("usage: teuet say --to <member> <text> | teuet say --close <handle> <where it went>")
 			}
 			return nil
@@ -1343,10 +1397,13 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 		if rep != "" && decText == "" {
 			return errors.New("--replaces requires --decision")
 		}
+		if *rework && decText != "" {
+			return errors.New("--rework requires an item message")
+		}
 		rawReplaces = rep
 		text := decText
 		if decText != "" && len(p.positionals) != 1 || decText == "" && len(p.positionals) != 2 {
-			return errors.New("usage: teuet say <item> <text> | teuet say <item> --decision <text> [--replaces <decision>]")
+			return errors.New("usage: teuet say [--rework] <item> <text> | teuet say <item> --decision <text> [--replaces <decision>]")
 		}
 		rawDossier = domain.ID(strings.TrimSpace(p.positionals[0]))
 		if decText == "" {
@@ -1357,7 +1414,7 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 		}
 		req = steer.Request{
 			Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: decText == "",
-			Payload: domain.SteerPayload{Note: &text, Decision: decText != ""}, ActionToken: strings.TrimSpace(*token),
+			Payload: domain.SteerPayload{Note: &text, Decision: decText != "", Rework: *rework}, ActionToken: strings.TrimSpace(*token),
 		}
 		return nil
 	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
@@ -1401,11 +1458,19 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 		if req.Payload.Decision && res.Steer != nil {
 			return opResult{data: res, text: fmt.Sprintf("decision %s recorded on item %s", shortID(res.Steer.ID), shortID(dossierID))}, nil
 		}
-		target := "no active run; it will reach the dossier's next run"
-		if res.Steer != nil && res.Steer.TargetRunID != nil {
-			target = "run " + shortID(*res.Steer.TargetRunID)
+		notice := "message kept. No worker is reading it now. Use `teuet say --rework` to request rework"
+		switch {
+		case res.DeliveryTakenBack:
+			notice = "delivery taken back for rework"
+		case res.Steer != nil && res.Steer.Payload.Remark:
+			notice = "remark kept. No worker will read it. The item owner or their supervisor can request rework with `teuet say --rework`"
+		case res.Steer != nil && res.Steer.TargetRunID != nil:
+			notice = "message kept for running worker " + shortID(*res.Steer.TargetRunID) +
+				". The worker reads it during this run if its runtime takes live messages, otherwise in another round before review"
+		case res.Steer != nil && res.Steer.Payload.ForReviewer():
+			notice = "message kept for the next reviewer. No reviewer is reading it now. Use `teuet say --rework` to request rework"
 		}
-		return opResult{data: res, text: fmt.Sprintf("said to dossier %s (%s)", shortID(dossierID), target)}, nil
+		return summary(res, "item %s: %s", shortID(dossierID), notice), nil
 	})
 }
 

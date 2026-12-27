@@ -2,6 +2,7 @@ package testutil
 
 import (
 	"os"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -9,7 +10,7 @@ import (
 // ShortTempDir returns the temporary directory, or /tmp when the longest socket path of a
 // project space below it (77 bytes) would pass the 107 bytes that Linux allows.
 func ShortTempDir() string {
-	if dir := os.TempDir(); len(dir) <= 30 {
+	if dir := os.TempDir(); runtime.GOOS == "windows" || len(dir) <= 30 {
 		return dir
 	}
 	return "/tmp"

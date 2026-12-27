@@ -17,6 +17,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -138,7 +139,7 @@ func TestNodeConfigFile(t *testing.T) {
 // apply at once, the launch settings when the session next starts, and another identity is refused.
 func TestHostAppliesLiveSettings(t *testing.T) {
 	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
-	socket := filepath.Join(t.TempDir(), "tmux")
+	socket := filepath.Join(testutil.SocketDir(t), "tmux")
 	previous := tmuxSocketArgs
 	tmuxSocketArgs = func() []string { return []string{"-S", socket} }
 	t.Cleanup(func() { tmuxSocketArgs = previous })

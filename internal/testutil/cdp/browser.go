@@ -451,6 +451,7 @@ type Page struct {
 	loadSequence   int
 	loadErr        loadFailure
 	abandoningLoad bool
+	interrupted    bool
 
 	netMu  sync.Mutex
 	netReq map[string]*netTiming // requestId -> timing, while in flight or finished
@@ -676,6 +677,8 @@ func (p *Page) inspect(t testing.TB, method string, params json.RawMessage) {
 			}
 		case "Log.entryAdded":
 			if event.Entry.Level == "error" &&
+				event.Entry.Text != networkChanged &&
+				event.Entry.Text != "Failed to load resource: "+networkChanged &&
 				!(p.bootstrapUnauthorized(event.Entry.URL) && strings.Contains(event.Entry.Text, "401")) &&
 				!demoConfigProbe(event.Entry.URL) {
 				p.errors = append(p.errors, event.Entry.Text+" ("+event.Entry.URL+")")
@@ -708,6 +711,12 @@ func (p *Page) inspect(t testing.TB, method string, params json.RawMessage) {
 				p.netMu.Lock()
 				if rq := p.netReq[event.RequestID]; rq != nil {
 					address = rq.url
+					if event.ErrorText == networkChanged {
+						if rq.load == p.loadSequence && !p.abandoningLoad {
+							p.interrupted = true
+						}
+						delete(p.netReq, event.RequestID)
+					}
 				}
 				p.netMu.Unlock()
 				resource := event.Type
@@ -821,6 +830,25 @@ func (p *Page) NetworkTransfer(t testing.TB) (requests, bytes int) {
 	return requests, bytes
 }
 
+// MeasureNetworkTransfer measures a fresh navigation after the page reaches ready.
+func (p *Page) MeasureNetworkTransfer(t testing.TB, address, ready string) (requests, bytes int) {
+	t.Helper()
+	deadline := time.Now().Add(p.loadLimit())
+	for {
+		p.ResetNetwork()
+		p.Navigate(t, address)
+		p.Wait(t, ready)
+		requests, bytes = p.NetworkTransfer(t)
+		p.AssertClean(t)
+		if !p.interrupted {
+			return requests, bytes
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("measure %s: host network kept changing (%s)", address, networkChanged)
+		}
+	}
+}
+
 // AllowBootstrap401 lets the anonymous shell probe authenticated endpoints until sign-in.
 func (p *Page) AllowBootstrap401(allow bool) {
 	p.allowBootstrap = allow
@@ -881,18 +909,15 @@ func (p *Page) Navigate(t testing.TB, address string) {
 type loadFailure struct{ address, reason string }
 
 func (p *Page) recordLoadFailure(resource, address, reason string) {
-	if reason == networkChanged && p.abandoningLoad {
-		return
-	}
-	// The demo page owns failures from the Turnstile script and its iframe.
-	if reason != networkChanged && strings.HasPrefix(address, "https://challenges.cloudflare.com/") {
-		resource = ""
-	}
-	if reason == networkChanged && p.loadAddress != "" {
-		if p.loadErr.reason == "" || p.loadErr.reason == networkChanged {
+	if reason == networkChanged {
+		if !p.abandoningLoad && p.loadAddress != "" && (p.loadErr.reason == "" || p.loadErr.reason == networkChanged) {
 			p.loadErr = loadFailure{address, reason}
 		}
 		return
+	}
+	// The demo page owns failures from the Turnstile script and its iframe.
+	if strings.HasPrefix(address, "https://challenges.cloudflare.com/") {
+		resource = ""
 	}
 	switch resource {
 	case "Document", "Script", "Stylesheet":
@@ -996,6 +1021,7 @@ func (p *Page) loadPage(t testing.TB, deadline time.Time) {
 		}
 		p.loadLogStart = len(p.errors)
 		p.loadSequence++
+		p.interrupted = false
 		p.navigated = true
 		p.navigate(t, p.loadAddress, deadline)
 		if p.loadErr.reason == "" {

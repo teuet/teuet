@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `teuet say` keeps a delivered item in review, checks or merge. Use `teuet say --rework` or send `payload.rework: true` through the API to take the delivery back. Late messages appear in Confirm and `teuet dossier show`.
 - A merge released by verifier evidence regains its queue age for the same delivery, goal revision and target branch, leaving other merges free to proceed while it waits.
 - Lease selection reads open path claims for merge coordination and uses indexed lookups for a bounded sample of relevant history in lease briefs.
 

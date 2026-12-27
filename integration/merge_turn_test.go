@@ -18,8 +18,8 @@ import (
 
 // TestDisjointMergesLandInTurn exercises the real node merge path on a Go module where five
 // ready deliveries touch different files in the same package and a sixth conflicts with main.
-// No second merge can lease during publication. Each replay is tested once in a
-// verifier, and the conflicting delivery goes back to its worker.
+// A preliminary merge owns the repository while it evaluates its replay. The five
+// replays share one Go check, and the conflicting delivery goes back to its worker.
 func TestDisjointMergesLandInTurn(t *testing.T) {
 	t.Parallel()
 	f := newFleet(t)
@@ -137,7 +137,7 @@ func TestShared(t *testing.T) {
 		})
 		reviewer := pullOnly(domain.RunReviewer)
 		f.approveReview(node.ID, reviewer, art.SHA256, nil)
-		verifier := pullOnly(domain.RunVerifier)
+		verifier := f.pullVerifier(node.ID, d, art.SHA256)
 		evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "required checks pass "+string(d.ID))
 		f.succeed(node.ID, verifier, []domain.Artifact{evidence}, nil, []kernel.ProbeEvidence{{
 			DeliverySHA256: art.SHA256, CheckID: domain.ScopedCheckID, EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,
@@ -183,21 +183,17 @@ func TestShared(t *testing.T) {
 		HeartbeatInterval: time.Millisecond,
 	}, client, nil, nodeagent.NewGitWorktreeManager(t.TempDir()), runner, plugin.NewCommandVerifier(cas), f.clock)
 
-	// Drain all six queued merge runs through the real node merge path.
-	for i := 0; i < len(specs); i++ {
-		_, err := f.l0.SetFirst(f.ctx(), owner, specs[i].item.ID, domain.Setting{})
+	// Keep the successful deliveries ahead of the conflict's rework worker.
+	for _, spec := range specs[:5] {
+		_, err := f.l0.SetFirst(f.ctx(), owner, spec.item.ID, domain.Setting{})
 		check(t, err)
-		f.advance(time.Second)
-		runs := 3 // the initial replay defers to a verifier, then publishes
-		if i == len(specs)-1 {
-			runs = 1 // the conflict is found before any check starts
-		}
-		for range runs {
-			worked, err := agent.RunOnce(f.ctx())
-			check(t, err)
-			if !worked {
-				t.Fatalf("merge round %d did not lease a run", i+1)
-			}
+	}
+	// Classify each queued delivery, then check and publish the ready stack.
+	for i := range len(specs) + 1 {
+		worked, err := agent.RunOnce(f.ctx())
+		check(t, err)
+		if !worked {
+			t.Fatalf("merge step %d did not lease a run", i+1)
 		}
 	}
 	if blockedChecks == 0 {
@@ -213,8 +209,8 @@ func TestShared(t *testing.T) {
 	}
 	raw, err := os.ReadFile(marker)
 	check(t, err)
-	if got := strings.Count(string(raw), "run\n"); got != 5 {
-		t.Fatalf("combined go test runs = %d, want 5 (once per disjoint delivery)", got)
+	if got := strings.Count(string(raw), "run\n"); got != 1 {
+		t.Fatalf("combined go test runs = %d, want one for the stack", got)
 	}
 	for _, ev := range f.audit() {
 		if ev.Kind == domain.EventSideEffectFenceRejected && ev.Detail.ReasonCode == merge.ReasonStaleBase {
@@ -237,7 +233,7 @@ type turnCheckingClient struct {
 }
 
 func (c *turnCheckingClient) CheckSideEffect(ctx context.Context, req kernel.CheckSideEffectRequest) (kernel.CheckSideEffectResult, error) {
-	if c.onCheckSideEffect != nil {
+	if c.onCheckSideEffect != nil && (req.Publish == nil || req.Publish.Batch == nil) {
 		c.onCheckSideEffect(ctx)
 	}
 	return c.kernelClient.CheckSideEffect(ctx, req)

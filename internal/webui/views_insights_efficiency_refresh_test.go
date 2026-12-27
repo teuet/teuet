@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/testutil/cdp"
@@ -84,25 +83,54 @@ func TestInsightsRefreshesEfficiencyAtMostPerMinute(t *testing.T) {
 		t.Fatalf("cold load issued %d efficiency requests, want 1", got)
 	}
 
-	// Freeze the page's own clock (not real time) so the 60s live-refresh boundary moves only
-	// when this test moves it, deterministically.
-	browser.Eval(t, `window.__insightsNow = Date.now(); window.__insightsRealNow = Date.now; Date.now = () => window.__insightsNow;`)
+	// Freeze the page's own clock (not real time) so both app.js's 2s refresh debounce and
+	// the 60s live-refresh boundary move only when this test moves them, deterministically.
+	browser.Eval(t, holdClock)
+	browser.Eval(t, `(() => {
+		window.__insightsNow = Date.now();
+		Date.now = () => window.__insightsNow;
+		window.__healthReads = 0;
+		window.__inFlight = 0;
+		const origFetch = window.fetch;
+		window.fetch = (url, opts) => {
+			const s = String(url);
+			if (s === "/api/v1/health") window.__healthReads++;
+			if (s.startsWith("/api/v1/events/stream")) return origFetch(url, opts);
+			window.__inFlight++;
+			const p = origFetch(url, opts);
+			p.finally(() => { window.__inFlight--; });
+			return p;
+		};
+	})()`)
+	waitSettled := func(healthBefore int) {
+		browser.Wait(t, fmt.Sprintf(`window.__healthReads > %d && window.__inFlight === 0`, healthBefore))
+		browser.Eval(t, `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`)
+		browser.Wait(t, `window.__inFlight === 0`)
+	}
 
 	// A burst of live SSE ticks within the same 60s window can start at most one extra refetch
 	// even though several ticks landed.
+	healthBefore := browser.EvalInt(t, `window.__healthReads`)
 	for i := 0; i < 5; i++ {
 		events <- struct{}{}
-		time.Sleep(300 * time.Millisecond)
+		if i == 0 {
+			browser.Wait(t, `window.__clock.timers.size > 0`)
+		}
+		browser.Eval(t, `window.__clock.advance(300)`)
 	}
-	time.Sleep(2500 * time.Millisecond) // let app.js's refresh timer settle
+	browser.Eval(t, `window.__clock.advance(2000)`)
+	waitSettled(healthBefore)
 	afterBurst := efficiencyRequests.Load()
 	if afterBurst > 2 {
 		t.Fatalf("a burst of live ticks inside 60s issued %d efficiency requests, want at most 2 (cold load + one coalesced live refresh)", afterBurst)
 	}
 
 	// Still inside 60s of the last live refresh: another tick must not issue a new request.
+	healthBefore = browser.EvalInt(t, `window.__healthReads`)
 	events <- struct{}{}
-	time.Sleep(2500 * time.Millisecond)
+	browser.Wait(t, `window.__clock.timers.size > 0`)
+	browser.Eval(t, `window.__clock.advance(2000)`)
+	waitSettled(healthBefore)
 	if got := efficiencyRequests.Load(); got != afterBurst {
 		t.Fatalf("a live tick inside the 60s window issued a new efficiency request: %d -> %d", afterBurst, got)
 	}
@@ -110,12 +138,9 @@ func TestInsightsRefreshesEfficiencyAtMostPerMinute(t *testing.T) {
 	// Cross the 60s boundary on the page's own clock, then the next live tick refetches.
 	browser.Eval(t, `window.__insightsNow += 61000;`)
 	events <- struct{}{}
-	for efficiencyRequests.Load() <= afterBurst {
-		if ctx.Err() != nil {
-			t.Fatalf("a live tick after the 60s window elapsed did not refetch: calls stayed at %d", afterBurst)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	browser.Wait(t, `window.__clock.timers.size > 0`)
+	browser.Eval(t, `window.__clock.advance(2000)`)
+	waitUntil(t, "efficiency refetch after 60s window", func() bool { return efficiencyRequests.Load() > afterBurst })
 	browser.AssertClean(t)
 }
 

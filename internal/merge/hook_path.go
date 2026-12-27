@@ -164,7 +164,9 @@ func hookGitCommand(ctx context.Context, root string, args ...string) *exec.Cmd 
 }
 
 func runHookGit(ctx context.Context, root string, args ...string) (string, error) {
-	return runGitCommand(hookGitCommand(ctx, root, args...), args)
+	return runGitCommand(ctx, func() *exec.Cmd {
+		return hookGitCommand(ctx, root, args...)
+	}, args)
 }
 
 func forwardHookEnv(permit string) []string {
@@ -485,8 +487,9 @@ func probeProtection(ctx context.Context, root, common string) error {
 	}
 	for _, cwd := range []string{root, common} {
 		ref := "refs/heads/teuet-probe-" + rand.Text()
-		cmd := hookGitCommand(ctx, cwd, "update-ref", "--no-deref", ref, oid, strings.Repeat("0", len(oid)))
-		_, err := cmd.Output()
+		_, _, err := runCommand(ctx, func() *exec.Cmd {
+			return hookGitCommand(ctx, cwd, "update-ref", "--no-deref", ref, oid, strings.Repeat("0", len(oid)))
+		}, false)
 		var rejected *exec.ExitError
 		if errors.As(err, &rejected) && strings.Contains(string(rejected.Stderr), "teuet: "+ref+" is protected;") {
 			continue

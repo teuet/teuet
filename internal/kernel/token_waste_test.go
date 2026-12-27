@@ -102,6 +102,109 @@ func TestTokenWasteAlertLifecycle(t *testing.T) {
 	equal(t, "one alert left", len(left), 1)
 	equal(t, "for bob", left["bob"].ID, first["bob"].ID)
 	equal(t, "alice's is resolved", sweep(domain.AlertResolved)["alice"].ID, first["alice"].ID)
+
+	// Start a fresh measured window before the supervisors answer.
+	clock.at = clock.at.Add(24 * time.Hour)
+	sample := func(member domain.ID, clean, repeated int) {
+		for range clean {
+			run(member, domain.RunCauseFirst)
+		}
+		for range repeated {
+			run(member, domain.RunCauseRejected)
+		}
+	}
+	for _, member := range []domain.ID{"alice", "bob"} {
+		sample(member, 4, 1)
+	}
+	open := sweep(domain.AlertOpen)
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
+	accepted := AlertAnswerRequest{AlertID: open[alice.ID].ID, Option: "accepted", Reason: "The retries are worth keeping while the checks stabilize."}
+	changed := AlertAnswerRequest{AlertID: open[bob.ID].ID, Option: "changed", Reason: "I shortened the review instructions.", ActionToken: "review-instructions"}
+	_, err := svc.AnswerAlert(ctx, bob, accepted)
+	equal(t, "only the addressee can answer", err, ErrForbidden)
+	_, err = svc.AnswerAlert(ctx, bob, AlertAnswerRequest{AlertID: changed.AlertID, Option: changed.Option})
+	if err == nil {
+		t.Fatal("an empty answer closed the alert")
+	}
+	got := unwrap(svc.AnswerAlert(ctx, bob, changed))(t)
+	equal(t, "answer resolves alert", got.State, domain.AlertResolved)
+	equal(t, "answer has author", got.Answer.By, bob)
+	equal(t, "answer used the current share", *got.Answer.Baseline, 20.0)
+	unwrap(svc.AnswerAlert(ctx, alice, accepted))(t)
+
+	clock.at = clock.at.Add(23 * time.Hour)
+	for _, member := range []domain.ID{"alice", "bob"} {
+		sample(member, 4, 1)
+	}
+	equal(t, "closed until the check is due", len(sweep(domain.AlertOpen)), 0)
+	clock.at = clock.at.Add(time.Hour)
+	cursor := unwrap(read(ctx, db, func(r store.Reader) (int64, error) { return r.LatestOutboxCursor(ctx) }))(t)
+	reopened := sweep(domain.AlertOpen)
+	equal(t, "only the unchanged number reopens", len(reopened), 1)
+	equal(t, "same alert reopens", reopened[bob.ID].ID, changed.AlertID)
+	equal(t, "earlier words are stored", reopened[bob.ID].Answer.Reason, changed.Reason)
+	brief := unwrap(svc.L3Brief(ctx, bob, bob.ID))(t)
+	if !slices.ContainsFunc(brief.Waiting, func(l domain.StatusLine) bool {
+		return l.Ref == changed.AlertID && strings.Contains(l.Question, changed.Reason)
+	}) {
+		t.Fatalf("the brief did not quote the previous answer: %+v", brief.Waiting)
+	}
+	checked := unwrap(read(ctx, db, func(r store.Reader) (waitCheck, error) {
+		return svc.(*service).checkWaitInbox(ctx, r, bob.ID, cursor, "")
+	}))(t)
+	equal(t, "reopening wakes nobody", checked.result.Count, 0)
+	equal(t, "reopening schedules no wake", checked.dueAt.IsZero(), true)
+
+	replayed := unwrap(svc.AnswerAlert(ctx, bob, changed))(t)
+	equal(t, "replaying an earlier answer leaves the alert open", replayed.State, domain.AlertOpen)
+	changed.ActionToken = "review-instructions-again"
+	unwrap(svc.AnswerAlert(ctx, bob, changed))(t)
+	clock.at = clock.at.Add(24 * time.Hour)
+	sample(alice.ID, 3, 2)
+	sample(bob.ID, 5, 1)
+	next := sweep(domain.AlertOpen)
+	equal(t, "newly worse acceptance reopens", next[alice.ID].ID, accepted.AlertID)
+	equal(t, "a lower share still above the limit stays closed", next[bob.ID].ID, domain.ID(""))
+
+	clock.at = clock.at.Add(time.Hour)
+	equal(t, "the improved sample stays closed", sweep(domain.AlertOpen)[bob.ID].ID, domain.ID(""))
+	clock.at = clock.at.Add(23 * time.Hour)
+	sample(bob.ID, 5, 1)
+	fresh := sweep(domain.AlertOpen)[bob.ID]
+	if fresh.ID == "" || fresh.ID == changed.AlertID {
+		t.Fatalf("a new day with a smaller breach needs a new alert: %+v", fresh)
+	}
+	changed.AlertID = fresh.ID
+	changed.ActionToken = "review-instructions-third"
+	unwrap(svc.AnswerAlert(ctx, bob, changed))(t)
+	clock.at = clock.at.Add(24 * time.Hour)
+	unknown := sweep(domain.AlertOpen)[bob.ID]
+	equal(t, "unknown also reopens", unknown.ID, changed.AlertID)
+	if !strings.Contains(unknown.Message, "unknown") {
+		t.Fatalf("unknown measurement is missing: %s", unknown.Message)
+	}
+
+	clock.at = clock.at.Add(time.Hour)
+	sample(alice.ID, 4, 1)
+	open = sweep(domain.AlertOpen)
+	accepted.AlertID = open[alice.ID].ID
+	unwrap(svc.AnswerAlert(ctx, alice, accepted))(t)
+	original := items[alice.ID]
+	items[alice.ID] = unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+		KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "More work"},
+	}))(t)
+	clock.at = clock.at.Add(time.Hour)
+	sample(alice.ID, 4, 1)
+	newScope := sweep(domain.AlertOpen)[alice.ID]
+	if newScope.ID == "" || newScope.ID == accepted.AlertID {
+		t.Fatalf("the new item needs its own answer: %+v", newScope)
+	}
+	items[alice.ID] = original
+	clock.at = clock.at.Add(24 * time.Hour)
+	sample(alice.ID, 4, 1)
+	equal(t, "the earlier acceptance still covers its item", sweep(domain.AlertOpen)[alice.ID].ID, domain.ID(""))
+
 }
 
 func TestTokenWasteLeavesOutItemsClosedBeforeTheRule(t *testing.T) {
@@ -150,7 +253,7 @@ func TestTokenWasteLeavesOutItemsClosedBeforeTheRule(t *testing.T) {
 	equal(t, "alerts after a new closed item", len(alerts), 1)
 	equal(t, "items of the alert", len(alerts[0].DossierIDs), 1)
 	equal(t, "the new item", alerts[0].DossierIDs[0], late)
-	equal(t, "the new alert wakes the supervisor", wakes(cursor, alerts[0].ID), true)
+	equal(t, "the new alert wakes nobody", wakes(cursor, alerts[0].ID), false)
 
 	// While the alert is open its items stay current, without a new text or a wake.
 	cursor = latest()

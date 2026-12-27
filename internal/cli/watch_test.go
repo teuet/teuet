@@ -22,6 +22,7 @@ import (
 	"github.com/teuet/teuet/internal/observer"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -210,7 +211,7 @@ func receive[T any](t *testing.T, c <-chan T) T {
 
 func TestWatch(t *testing.T) {
 	requireTestServer(t)
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	k := &scanKernel{
 		repos:   []domain.Repository{{ID: "repo-old", Root: "/fixture/old", Rev: 4, RefTips: []domain.GitTip{{Ref: "HEAD", OID: "checkpoint"}}}},
 		ingests: make(chan observer.Scan, 8), sweeps: make(chan time.Time, 8),
@@ -290,7 +291,7 @@ func startCommandSocket(t *testing.T, home string, s *operator) {
 }
 
 func TestSocketRouting(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	l0 := &routes{steerResult: steer.Result{Outcome: steer.Stale, CurrentRev: 3, Delta: []domain.AuditRow{{EventID: "delta-1"}}}}
 	startCommandSocket(t, home, &operator{l0: l0, actor: testActor, clock: fixedClock{}, git: &gitRoutes{}})
 	for _, test := range []struct {

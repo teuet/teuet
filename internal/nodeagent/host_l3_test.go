@@ -758,11 +758,7 @@ func TestHostedHardCompactClearsPartialTmuxInput(t *testing.T) {
 	if !hasTmux() {
 		t.Skip("tmux not on PATH")
 	}
-	dir, err := os.MkdirTemp(testutil.ShortTempDir(), "teuet-tmux-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testutil.SocketDir(t)
 	prior := tmuxSocketArgs
 	tmuxSocketArgs = func() []string { return []string{"-S", filepath.Join(dir, "s")} }
 	t.Cleanup(func() {
@@ -1318,11 +1314,7 @@ func TestHostedRunStopAndResume(t *testing.T) {
 				if !hasTmux() {
 					t.Skip("tmux not on PATH")
 				}
-				dir, err := os.MkdirTemp(testutil.ShortTempDir(), "teuet-tmux-*")
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { os.RemoveAll(dir) })
+				dir := testutil.SocketDir(t)
 				t.Setenv("TMUX_TMPDIR", dir)
 				// A service has neither TMUX nor necessarily a UTF-8 locale.
 				t.Setenv("TMUX", "")
@@ -1497,11 +1489,7 @@ func TestHostedTmuxTargetIsExact(t *testing.T) {
 	if !hasTmux() {
 		t.Skip("tmux not on PATH")
 	}
-	dir, err := os.MkdirTemp(testutil.ShortTempDir(), "teuet-tmux-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
+	dir := testutil.SocketDir(t)
 	t.Setenv("TMUX_TMPDIR", dir)
 	t.Setenv("TMUX", "")
 	defer tmuxCommand(context.Background(), "kill-server").Run()

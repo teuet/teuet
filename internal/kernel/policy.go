@@ -878,7 +878,7 @@ func (c command) effectDisposition(d domain.Dossier, req CheckSideEffectRequest,
 	}
 	next := domain.SideEffect{OpID: req.OpID, DossierID: d.ID, IntentRev: d.Intent.Rev, Action: req.Action, Target: req.Target}
 	var defect defectCause
-	if !checkedBatch {
+	if !checkedBatch || !provableMerge(d) {
 		defect, _, err = c.publicationDefect(d, next, time.Duration(ap.Params.BreakerClearSeconds)*time.Second, time.Time{}, req.Publish)
 		if err != nil {
 			return domain.DecisionLog{}, err

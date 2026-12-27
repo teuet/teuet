@@ -204,3 +204,58 @@ func TestUndeclaredScopedRegressionIsNotRepeated(t *testing.T) {
 	})
 	check(t, err)
 }
+
+func TestFinalCheckCanBeRerunAfterInconclusiveAndFailure(t *testing.T) {
+	ff, d, commit := preMergeFixture(t)
+	stored := ff.db.tx.dossiers[d.ID]
+	stored.Intent.Acceptance = slices.Clone(stored.Intent.Acceptance)
+	stored.Intent.Acceptance[0].Final = true
+	stored.Attempts = append(stored.Attempts, countedAttempts(stored, domain.WakeRules[domain.WakeAcceptanceFailure].Times)...)
+	ff.db.tx.dossiers[d.ID] = stored
+
+	ctx := t.Context()
+	first := ff.leasePreMergeVerifier()
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(first, commit, artifact(domain.ArtifactLog, "unavailable"), domain.VerificationInconclusive)))(t)
+	equal(t, "inconclusive leaves the delivery pending", ff.dossier(d.ID).State, domain.DossierDelivered)
+	ff.clock.at = ff.clock.at.Add(environmentRetryBackoff[0])
+	check(t, ff.svc.Sweep(ctx))
+
+	second := ff.leasePreMergeVerifier()
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(second, commit, artifact(domain.ArtifactLog, "first failure"), domain.VerificationFail)))(t)
+	equal(t, "the first final failure sends the item back", ff.dossier(d.ID).State, domain.DossierRunning)
+	if roles := ff.openRunRoles(d.ID); slices.Contains(roles, domain.RunVerifier) {
+		t.Fatalf("a final failure queued another verifier: %v", roles)
+	}
+	ask := ff.openRerunAsk(d.ID)
+	unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: domain.RerunCheckOption}))(t)
+	third := ff.leasePreMergeVerifier()
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(third, commit, artifact(domain.ArtifactLog, "explicit pass"), domain.VerificationPass)))(t)
+	equal(t, "a person can rerun a final check", ff.dossier(d.ID).State, domain.DossierConfirmed)
+}
+
+func TestFinalPostMergeCheckGoesStraightToRegression(t *testing.T) {
+	ff, d, commit := postMergeFixture(t)
+	stored := ff.db.tx.dossiers[d.ID]
+	stored.Intent.Acceptance = slices.Clone(stored.Intent.Acceptance)
+	stored.Intent.Acceptance[0].Final = true
+	ff.db.tx.dossiers[d.ID] = stored
+
+	ctx := t.Context()
+	oid := strings.Repeat("a", 40)
+	first := ff.leasePublishedVerifier(oid)
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(first, commit, artifact(domain.ArtifactLog, "first failure"), domain.VerificationFail)))(t)
+	if roles := ff.openRunRoles(d.ID); slices.Contains(roles, domain.RunVerifier) {
+		t.Fatalf("a final failure queued another verifier: %v", roles)
+	}
+	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
+	for _, ask := range asks {
+		if ask.Is(domain.AboutRegression) && ask.State == domain.AskOpen {
+			unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: domain.RerunCheckOption}))(t)
+			next := ff.leasePublishedVerifier(oid)
+			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(next, commit, artifact(domain.ArtifactLog, "explicit pass"), domain.VerificationPass)))(t)
+			equal(t, "published final check can run again on request", ff.dossier(d.ID).State, domain.DossierConfirmed)
+			return
+		}
+	}
+	t.Fatalf("no regression question after the first final failure: %+v", asks)
+}

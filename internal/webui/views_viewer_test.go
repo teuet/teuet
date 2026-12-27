@@ -172,6 +172,7 @@ func TestViewerModeRendersNoActionControls(t *testing.T) {
 	before := f.writeCount()
 	b.Eval(t, `document.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }))`)
 	b.Eval(t, `document.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true }))`)
+	// Confirm neither shortcut triggers a write or opens an inline reason form for a viewer.
 	time.Sleep(200 * time.Millisecond)
 	if after := f.writeCount(); after != before {
 		t.Errorf("viewer keyboard shortcut reached a write route: writes %d -> %d", before, after)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -144,11 +145,37 @@ func (s *service) Outbox(ctx context.Context, after int64, limit int) ([]domain.
 	return read(ctx, s.db, func(r store.Reader) ([]domain.OutboxRow, error) { return r.Outbox(ctx, after, limit) })
 }
 
+// notesAfterDelivery returns the messages the delivery did not take into account: those
+// after it and those no run has read. It uses ledger order so a note and delivery with the same timestamp
+// are still ordered. Publication can update the artifact without worker input.
+func notesAfterDelivery(d domain.Dossier, rows []domain.AuditRow, steers []domain.Steer) []domain.Steer {
+	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
+		return nil
+	}
+	late := make(map[domain.ID]bool)
+	for _, event := range slices.Backward(rows) {
+		if dispatch.DeliveryEvent(event) && event.Detail.ReasonCode != dispatch.ExternalCommitCode ||
+			event.Kind == domain.EventDossierStateChanged && event.Detail.ReasonCode == dispatch.MessageReadCode {
+			break
+		}
+		if event.Kind == domain.EventSteerApplied {
+			late[event.EntityID] = true
+		}
+	}
+	var notes []domain.Steer
+	for _, note := range steers {
+		if (late[note.ID] || note.Live && note.DeliveredAt == nil) && note.Scope == domain.SteerInfo && note.Payload.Note != nil && !note.Payload.Decision {
+			notes = append(notes, note)
+		}
+	}
+	return notes
+}
+
 func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.DossierView, error) {
 	if !hasText(string(id)) {
 		return domain.DossierView{}, invalid("dossier view requires a dossier ID")
 	}
-	return read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.DossierView, error) {
+	view, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.DossierView, error) {
 		asOf := utc(s.clock.Now())
 		d, err := r.Dossier(ctx, id)
 		if err != nil {
@@ -452,9 +479,25 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Evidence:        evidence,
 			StageArtifacts:  stageArtifacts,
 
-			HeldMergeBatches: batches,
+			HeldMergeBatches:   batches,
+			NotesAfterDelivery: notesAfterDelivery(d, rows, steers),
 		}, nil
 	})
+	if err != nil {
+		return domain.DossierView{}, err
+	}
+	for _, p := range view.ProbeResults {
+		if p.Result == domain.VerificationPass || p.EvidenceSHA256 == "" {
+			continue
+		}
+		if text, ok := s.failureLine(ctx, p.EvidenceSHA256); ok && text != "" {
+			if view.ProbeFailures == nil {
+				view.ProbeFailures = map[domain.ID]string{}
+			}
+			view.ProbeFailures[p.ID] = text
+		}
+	}
+	return view, nil
 }
 
 func (s *service) Recall(ctx context.Context, words []string, limit int) (string, error) {
@@ -947,6 +990,15 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 	if err != nil {
 		return nil, err
 	}
+	if slices.ContainsFunc(runs, func(run domain.Run) bool {
+		return run.Role == domain.RunMerge && run.Kind == domain.KindItem && run.EndedAt == nil && run.LeasedAt != nil
+	}) {
+		stack, err := dispatch.MergeStackWaits(ctx, r, now)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(out, stack)
+	}
 	if !slices.ContainsFunc(runs, func(run domain.Run) bool { return run.LeaseEpoch == 0 && run.EndedAt == nil }) {
 		return out, nil
 	}
@@ -975,9 +1027,13 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 				facts[id].auditNot = vendor
 			}
 		}
+		if out[id].Detail.HeldStack() && out[id].Detail.Reason != "" {
+			continue
+		}
 		if wait.Detail.HeldStack() || wait.Detail.HeldRound() || run.Role != domain.RunAuditor &&
 			!out[id].Detail.HeldStack() && !out[id].Detail.HeldRound() &&
-			(out[id].Detail == nil || run.Role == domain.RunReviewer) {
+			(out[id].Detail == nil || dispatch.WorkerCapacityHold(wait.Detail) ||
+				run.Role == domain.RunReviewer && !dispatch.WorkerCapacityHold(out[id].Detail)) {
 			out[id] = wait
 		}
 	}
@@ -1036,10 +1092,13 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 			wait.DetailUnavailable, wait.For, wait.Ask = "", "", nil
 		} else if hold.Detail != nil && facts.Held == "" {
 			free := wait.WaitingOn == domain.WaitNone || wait.WaitingOn == domain.WaitQuota
-			windows := strings.HasPrefix(hold.Detail.Token, WindowsWaitPrefix)
-			if free || windows && wait.WaitingOn == domain.WaitNode ||
+			nodeHold := strings.HasPrefix(hold.Detail.Token, WindowsWaitPrefix) || dispatch.WorkerCapacityHold(hold.Detail)
+			if free || nodeHold && wait.WaitingOn == domain.WaitNode ||
 				d.State == domain.DossierDelivered && strings.HasPrefix(hold.Detail.Token, dispatch.VendorWaitPrefix) && wait.Detail != nil && wait.Detail.Token == domain.HumanDecisionWait {
 				wait.WaitingOn, wait.Detail, wait.DetailUnavailable, wait.For, wait.Ask = hold.WaitingOn, hold.Detail, "", "", nil
+				if !hold.Since.IsZero() {
+					wait.Since = hold.Since
+				}
 			}
 		}
 		if wait.WaitingOn == domain.WaitNone && wait.Detail == nil && d.State != domain.DossierParked {

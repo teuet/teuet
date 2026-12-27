@@ -195,12 +195,26 @@ func TestFleetUpdatesRowsInPlace(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		browser := cdp.Start(t, ctx, chromeBin)
+		browser.Call(t, "Page.enable", nil, nil)
+		browser.Call(t, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `(() => {
+			let offset = 0;
+			const origNow = Date.now.bind(Date);
+			Date.now = () => origNow() + offset;
+			const intervals = [];
+			const origSetInterval = window.setInterval.bind(window);
+			window.setInterval = (fn, ms, ...args) => {
+				const id = origSetInterval(fn, ms, ...args);
+				if (ms === 1000) intervals.push(() => fn(...args));
+				return id;
+			};
+			window.__tickFleetClock = (ms) => { offset += ms; for (const fn of intervals) fn(); };
+		})()`}, nil)
 		browser.Navigate(t, srv.URL+"/#/fleet")
 		browser.WaitSelector(t, `[data-view="fleet"] .fleet-online .blk`)
-		browser.EvalString(t, `(() => { window.__beat = document.querySelector('[data-key="node-1"] time'); window.__beat.__same = true; return ""; })()`)
-		time.Sleep(2200 * time.Millisecond)
-		if got := browser.EvalString(t, `String(document.querySelector('[data-key="node-1"] time') === window.__beat)`); got != "true" {
-			t.Errorf("a heartbeat time was replaced while it advanced")
+		browser.EvalString(t, `(() => { window.__beat = document.querySelector('[data-key="node-1"] time'); window.__beatText = window.__beat.textContent; window.__beat.__same = true; return ""; })()`)
+		browser.Eval(t, `window.__tickFleetClock(2000)`)
+		if got := browser.EvalString(t, `String(document.querySelector('[data-key="node-1"] time') === window.__beat && document.querySelector('[data-key="node-1"] time').textContent !== window.__beatText)`); got != "true" {
+			t.Errorf("heartbeat time was replaced or did not advance in place")
 		}
 
 		down := fleetFixture(false)

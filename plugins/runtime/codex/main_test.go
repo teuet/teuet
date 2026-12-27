@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -89,7 +90,13 @@ func TestIsolatedCallResumesSession(t *testing.T) {
 cat > /dev/null
 day="$CODEX_HOME/sessions/2026/01/02"
 if grep -rqs personal "$CODEX_HOME/" "$HOME/"; then echo "personal files are visible" >> "$FAULTS"; fi
-case "$*" in *"shell_environment_policy.set.HOME=\"$OWNER_HOME\""*) ;; *) echo "commands lost the owner's home" >> "$FAULTS" ;; esac
+home_setting=
+for arg in "$@"; do
+  case "$arg" in shell_environment_policy.set.HOME=*) home_setting=$arg ;; esac
+done
+if [ "$home_setting" != "shell_environment_policy.set.HOME=$OWNER_HOME_TOML" ]; then
+  printf 'HOME override was <%s>, want <%s>\n' "$home_setting" "shell_environment_policy.set.HOME=$OWNER_HOME_TOML" >> "$FAULTS"
+fi
 case "$*" in
 *"resume thr-1 -") [ -f "$day/rollout-2-thr-1.jsonl" ] || { echo "no rollout found for thread id thr-1" >&2; exit 1; } ;;
 *) mkdir -p "$day" && cp "$SESSION_FILE" "$day/rollout-2-thr-1.jsonl" ;;
@@ -102,7 +109,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 	req := plugin.StartRequest{RunID: "r1", CWD: t.TempDir(), Env: map[string]string{
 		"FAULTS":                        faults,
 		"HOME":                          userHome,
-		"OWNER_HOME":                    userHome,
+		"OWNER_HOME_TOML":               strconv.Quote(userHome),
 		"SESSION_FILE":                  sessionFile,
 		"CODEX_HOME":                    realHome,
 		runtimecli.IsolateUserConfigEnv: "1",
@@ -630,8 +637,13 @@ func TestCodexOutputIsFinalAnswerOnly(t *testing.T) {
 	}
 }
 
+//go:embed testdata/config-rpc.sh
+var configRPC string
+
 func writeScript(t *testing.T, dir, name, body string) string {
 	t.Helper()
+	header, script, _ := strings.Cut(body, "\n")
+	body = header + "\n" + configRPC + script
 	p := filepath.Join(dir, name)
 	if err := os.WriteFile(p, []byte(body), 0o700); err != nil {
 		t.Fatalf("write script: %v", err)
@@ -734,6 +746,7 @@ func TestCodexStreamDiagnostics(t *testing.T) {
 		{"capacity", `{"type":"turn.completed"}`, "capacity", "0", "", ""},
 		{"rate limit", `{"type":"turn.completed"}`, "rate limit", "0", "", ""},
 		{"invalid token", `{"type":"turn.completed"}`, "invalid token", "0", "", ""},
+		{"missing terminal event", "", "", "0", plugin.ErrorFailure, ""},
 		{"last stderr line", "", "rate limit\nunauthorized\n  ", "1", plugin.ErrorAuth, ""},
 		{"event excludes stderr", `{"type":"turn.failed","error":{"message":"alice failed"}}`, "unauthorized", "1", plugin.ErrorFailure, ""},
 		{"401 beats text", `{"type":"error","error":{"code":401,"message":"rate limit"}}`, "", "1", plugin.ErrorAuth, ""},

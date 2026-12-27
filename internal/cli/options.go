@@ -126,6 +126,26 @@ func resolveDossierArg(flagVal string, positionals []string) (domain.ID, error) 
 	return resolveIDArg("dossier", "dossier", flagVal, positionals)
 }
 
+func resolveDossierArgs(flagVal string, positionals []string) ([]domain.ID, error) {
+	flagVal = strings.TrimSpace(flagVal)
+	var ids []domain.ID
+	for _, pos := range positionals {
+		if trimmed := strings.TrimSpace(pos); trimmed != "" {
+			ids = append(ids, domain.ID(trimmed))
+		}
+	}
+	if flagVal != "" && len(ids) > 0 {
+		return nil, errors.New("specify dossier ID either positionally or with --dossier, not both")
+	}
+	if flagVal != "" {
+		return []domain.ID{domain.ID(flagVal)}, nil
+	}
+	if len(ids) == 0 {
+		return nil, errors.New("--dossier (or positional dossier ID) is required")
+	}
+	return ids, nil
+}
+
 func (p *options) parse(args []string) error {
 	var positionals []string
 	for len(args) > 0 {
@@ -331,7 +351,7 @@ func commandCheck(command string) domain.Check {
 }
 
 func checks(p *options) *[]domain.Check {
-	return repeated(p, "check", `command or acceptance check as JSON {"id":"…","kind":"human","spec":"…","required":true} (repeatable; probe JSON accepts "reads" with one path pattern per line); an item closes by itself when its checks pass, a required human check keeps it open until somebody approves`, func(raw string) (domain.Check, error) {
+	return repeated(p, "check", `command or acceptance check as JSON {"id":"…","kind":"human","spec":"…","required":true} (repeatable; probe JSON accepts "reads" with one path pattern per line, command check JSON accepts "final":true to skip the automatic retry after a failure); an item closes by itself when its checks pass, a required human check keeps it open until somebody approves`, func(raw string) (domain.Check, error) {
 		if command := strings.TrimSpace(raw); command != "" && !strings.HasPrefix(command, "{") {
 			return commandCheck(command), nil
 		}

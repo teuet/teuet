@@ -21,14 +21,26 @@ var agyStream string
 var grokCLI string
 
 func TestEveryAdapterEmitsApproach(t *testing.T) {
-	replay := func(stream string) string {
-		return "#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n" + stream + "EOF\n"
+	replay := func(setup, stream string) string {
+		return "#!/bin/sh\n" + setup + "cat >/dev/null\ncat <<'EOF'\n" + stream + "EOF\n"
 	}
+	codexConfigUnavailable := `if [ "$1" = "app-server" ]; then
+  IFS= read -r init
+  printf '%s\n' '{"id":1,"result":{}}'
+  IFS= read -r ready
+  IFS= read -r request
+  printf '%s\n' '{"id":2,"error":{"code":-32601,"message":"Method not found"}}'
+  exit 0
+fi
+for arg in "$@"; do
+  case "$arg" in developer_instructions=*) exit 1 ;; esac
+done
+`
 	for _, tc := range []struct{ name, script, summary string }{
-		{"claude", replay(`{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.01,"result":"ok"}
+		{"claude", replay("", `{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.01,"result":"ok"}
 `), "ok"},
-		{"codex", replay(codexStream), "ok"},
-		{"agy", replay(agyStream), "ok"},
+		{"codex", replay(codexConfigUnavailable, codexStream), "ok"},
+		{"agy", replay("", agyStream), "ok"},
 		{"grok", grokCLI, "Done."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -53,14 +65,22 @@ func TestEveryAdapterEmitsApproach(t *testing.T) {
 					t.Fatal(err)
 				}
 				var got plugin.Event
+				var failure *plugin.RuntimeError
+				var exit *plugin.ExitEvent
 				err := rt.Start(t.Context(), req, func(ev plugin.Event) error {
 					if ev.Output != "" {
 						got = ev
 					}
+					if ev.Error != nil {
+						failure = ev.Error
+					}
+					if ev.Exit != nil {
+						exit = ev.Exit
+					}
 					return nil
 				})
-				if err != nil || got.Output != msg.output || got.Approach != msg.approach {
-					t.Errorf("Start: %v, output %q, approach %q, want %q and %q", err, got.Output, got.Approach, msg.output, msg.approach)
+				if err != nil || failure != nil || exit == nil || exit.Code != 0 || got.Output != msg.output || got.Approach != msg.approach {
+					t.Errorf("Start: %v, runtime error %+v, exit %+v, output %q, approach %q, want %q and %q", err, failure, exit, got.Output, got.Approach, msg.output, msg.approach)
 				}
 			}
 		})

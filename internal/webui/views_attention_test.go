@@ -119,19 +119,20 @@ func TestNeedsYouQueueActsOnlyThroughAct(t *testing.T) {
 // touch sends one finger down at (x, y), moves it by (dx, dy) in steps and lifts it.
 func touch(t *testing.T, b *cdp.Page, x, y, dx, dy float64) {
 	t.Helper()
-	send := func(kind string, px, py float64) {
+	send := func(kind string, px, py, ts float64) {
 		pts := []map[string]any{}
 		if kind != "touchEnd" {
 			pts = append(pts, map[string]any{"x": px, "y": py})
 		}
-		b.Call(t, "Input.dispatchTouchEvent", map[string]any{"type": kind, "touchPoints": pts}, nil)
+		b.Call(t, "Input.dispatchTouchEvent", map[string]any{"type": kind, "touchPoints": pts, "timestamp": ts}, nil)
 	}
-	send("touchStart", x, y)
+	ts := float64(time.Now().UnixNano()) / 1e9
+	send("touchStart", x, y, ts)
 	for i := 1; i <= 8; i++ {
-		send("touchMove", x+dx*float64(i)/8, y+dy*float64(i)/8)
-		time.Sleep(16 * time.Millisecond)
+		ts += 0.016
+		send("touchMove", x+dx*float64(i)/8, y+dy*float64(i)/8, ts)
 	}
-	send("touchEnd", x+dx, y+dy)
+	send("touchEnd", x+dx, y+dy, ts)
 }
 
 // TestNeedsYouSwipeArmsButNeverApproves pins the phone swipe: it arms and rests open, never calls act itself.
@@ -146,16 +147,17 @@ func TestNeedsYouSwipeArmsButNeverApproves(t *testing.T) {
 	confirmVisible := `(() => { const c = document.querySelector('[data-action="confirm-approve"]'); return getComputedStyle(c).visibility === "visible" && getComputedStyle(c.parentElement).display !== "none"; })()`
 
 	// 60px springs back and uncovers no button.
+	b.Eval(t, holdClock)
 	x, y := xy()
 	touch(t, b, x, y, 60, 0)
-	time.Sleep(300 * time.Millisecond)
+	b.Wait(t, `!document.querySelector("[data-attention-item]").classList.contains("is-settling") && new DOMMatrix(getComputedStyle(document.querySelector("[data-attention-item]")).transform).m41 === 0`)
 	if got := b.EvalString(t, `new DOMMatrix(getComputedStyle(document.querySelector("[data-attention-item]")).transform).m41 + "|" + `+confirmVisible); got != "0|false" {
 		t.Errorf("short swipe = %q", got)
 	}
 
 	// A mostly vertical drag leaves the item alone.
 	touch(t, b, x, y+200, 15, -80)
-	time.Sleep(200 * time.Millisecond)
+	b.Wait(t, `scrollY > 0`)
 	if got := b.EvalString(t, `new DOMMatrix(getComputedStyle(document.querySelector("[data-attention-item]")).transform).m41 + "|" + (scrollY > 0)`); got != "0|true" {
 		t.Errorf("vertical drag = %s, want an untouched item and a scrolled page", got)
 	}
@@ -163,7 +165,7 @@ func TestNeedsYouSwipeArmsButNeverApproves(t *testing.T) {
 
 	// 120px right arms: the item rests open with a Confirm button and nothing was sent.
 	touch(t, b, x, y, 120, 0)
-	time.Sleep(300 * time.Millisecond)
+	b.Wait(t, `document.querySelector("[data-attention-item]").parentElement.dataset.open === "approve" && !document.querySelector("[data-attention-item]").classList.contains("is-settling") && new DOMMatrix(getComputedStyle(document.querySelector("[data-attention-item]")).transform).m41 > 100`)
 	if got := b.EvalString(t, confirmVisible+` + "|" + window.__acts.length + "|" + (new DOMMatrix(getComputedStyle(document.querySelector("[data-attention-item]")).transform).m41 > 100)`); got != "true|0|true" {
 		t.Errorf("armed swipe = %q", got)
 	}
@@ -173,17 +175,18 @@ func TestNeedsYouSwipeArmsButNeverApproves(t *testing.T) {
 	if got := b.EvalString(t, `String(document.querySelectorAll("[data-attention-item]")[1] === window.__keep && document.querySelectorAll("[data-attention-item]")[1].parentElement.dataset.open === "approve")`); got != "true" {
 		t.Error("update closed or replaced the open item")
 	}
-	// Without a tap it closes itself between 3.5s and 5s.
-	time.Sleep(3300 * time.Millisecond)
+	// Without a tap it closes itself between 3.5s and 5s (measured on the page's controlled clock).
+	b.Eval(t, `window.__clock.advance(3500)`)
 	if b.EvalString(t, `String(window.__keep.parentElement.dataset.open === "approve")`) != "true" {
 		t.Error("closed before 3.5s")
 	}
-	b.Wait(t, `window.__keep.parentElement.dataset.open !== "approve"`)
+	b.Eval(t, `window.__clock.advance(1500)`)
+	b.Wait(t, `window.__keep.parentElement.dataset.open !== "approve" && !window.__keep.classList.contains("is-settling")`)
 
 	// Re-arm and tap Confirm: act is called once.
 	x, y = float64(b.EvalInt(t, `(() => { const r = window.__keep.querySelector(".queue-title").getBoundingClientRect(); return r.left + 20; })()`)), float64(b.EvalInt(t, `(() => { const r = window.__keep.querySelector(".queue-title").getBoundingClientRect(); return r.top + r.height / 2; })()`))
 	touch(t, b, x, y, 120, 0)
-	time.Sleep(300 * time.Millisecond)
+	b.Wait(t, `window.__keep.parentElement.dataset.open === "approve" && !window.__keep.classList.contains("is-settling")`)
 	b.Eval(t, `window.__keep.parentElement.querySelector('[data-action="confirm-approve"]').click()`)
 	if got := b.EvalString(t, `JSON.stringify(window.__acts)`); got != `[{"handle":"O1.KR1.a","name":"approve"}]` {
 		t.Errorf("acts after confirm = %s", got)

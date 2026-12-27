@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 // writeJSON must not HTML-escape goal/brief text: a raw '<' or '&' in a dossier
@@ -30,7 +32,7 @@ func TestWriteJSONDoesNotEscapeHTML(t *testing.T) {
 // writeResponse marshal through socket.go directly, upstream of any client-side
 // re-encode (N1; round 1's P2-6 fix landed only in the now-redundant client path).
 func TestSocketResponseDoesNotEscapeHTML(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	startCommandSocket(t, home, &operator{l0: &routes{}, actor: testActor, clock: fixedClock{}, git: &gitRoutes{}})
 	client := &http.Client{Transport: unixTransport(home)}
 	defer client.CloseIdleConnections()

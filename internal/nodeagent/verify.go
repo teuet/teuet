@@ -64,6 +64,16 @@ func ScopedTestPackages(ctx context.Context, moduleDir string, changedFiles []st
 			dir = path.Dir(dir)
 		}
 	}
+	// The runtime suite builds adapter commands, which cannot be imported by Go tests.
+	runtimeSuite := modulePath + "/plugins/runtime"
+	if slices.Contains(all, runtimeSuite) {
+		for pkg := range scope {
+			if strings.HasPrefix(pkg, runtimeSuite+"/") {
+				scope[runtimeSuite] = true
+				break
+			}
+		}
+	}
 	for _, pkg := range all {
 		if len(changed) == 0 || scope[pkg] {
 			continue

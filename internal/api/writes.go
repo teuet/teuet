@@ -148,6 +148,8 @@ func (rt router) writes() {
 	post(rt, "POST /api/v1/asks", planners|run, rt.openAsk)
 	command(rt, "POST /api/v1/asks/{id}/answer", planners, svc.AnswerAsk,
 		func(req *kernel.AskAnswer) *domain.ID { return &req.AskID })
+	command(rt, "POST /api/v1/alerts/{id}/answer", planners, svc.AnswerAlert,
+		func(req *kernel.AlertAnswerRequest) *domain.ID { return &req.AlertID })
 	action(rt, "POST /api/v1/asks/{id}/withdraw", optionalCommand(svc, withdrawCommand.WithdrawAsk))
 	post(rt, "POST /api/v1/findings/{id}/decide", planners, rt.decideFinding)
 	command(rt, "POST /api/v1/proposals/{id}/approve", planners, func(ctx context.Context, actor domain.Principal, req kernel.ApproveProposalRequest) (proposalApproval, error) {

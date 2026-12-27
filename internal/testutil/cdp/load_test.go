@@ -141,6 +141,94 @@ func TestPageLoadFailures(t *testing.T) {
 	}
 }
 
+func TestNetworkChangedAfterLoadAndOnRetryIgnored(t *testing.T) {
+	const address = "http://127.0.0.1:12345/"
+	for _, tc := range []struct {
+		name   string
+		reason string
+		fail   bool
+	}{
+		{name: "network changed after first paint", reason: networkChanged, fail: false},
+		{name: "other error after first paint still fails", reason: "net::ERR_CONNECTION_RESET", fail: true},
+		{name: "other log error quoting the reason still fails", reason: "other failure (net::ERR_NETWORK_CHANGED)", fail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int32
+			evaluations := 0
+			blank := false
+			page := pageWithCDP(t, func(method, url string, emit func(string)) string {
+				attempt := int(attempts.Load())
+				switch method {
+				case "Page.navigate":
+					blank = url == "about:blank"
+					if blank {
+						return "{}"
+					}
+					attempt = int(attempts.Add(1))
+					evaluations = 0
+					docID := fmt.Sprintf("doc-%d", attempt)
+					emit(fmt.Sprintf(`{"method":"Network.requestWillBeSent","params":{"requestId":%q,"timestamp":%d.0,"request":{"url":%q}}}`, docID, attempt, address))
+					if attempt == 1 {
+						emit(fmt.Sprintf(`{"method":"Network.loadingFailed","params":{"requestId":%q,"type":"Script","errorText":%q}}`, docID, networkChanged))
+						return "{}"
+					}
+					emit(fmt.Sprintf(`{"method":"Network.loadingFinished","params":{"requestId":%q,"timestamp":%d.1,"encodedDataLength":1200}}`, docID, attempt))
+					if attempt == 3 {
+						emit(fmt.Sprintf(`{"method":"Network.requestWillBeSent","params":{"requestId":"replacement","timestamp":3.2,"request":{"url":%q}}}`, address+"asset"))
+						emit(`{"method":"Network.loadingFinished","params":{"requestId":"replacement","timestamp":3.3,"encodedDataLength":600}}`)
+					}
+				case "Runtime.evaluate":
+					if blank {
+						return `{"result":{"value":true}}`
+					}
+					evaluations++
+					if attempt == 2 && evaluations == 1 {
+						// Late Log.entryAdded from the abandoned first attempt arrives on attempt 2.
+						emit(fmt.Sprintf(`{"method":"Log.entryAdded","params":{"entry":{"level":"error","url":%q,"text":"Failed to load resource: %s"}}}`, address+"old", networkChanged))
+					}
+					if attempt == 2 && evaluations == 3 {
+						// After Wait (first paint) has completed, an asset request drops.
+						emit(fmt.Sprintf(`{"method":"Network.requestWillBeSent","params":{"requestId":"asset-drop","timestamp":3.0,"request":{"url":%q}}}`, address+"asset"))
+						emit(`{"method":"Network.dataReceived","params":{"requestId":"asset-drop","encodedDataLength":444}}`)
+						if !strings.HasPrefix(tc.reason, "other failure") {
+							emit(fmt.Sprintf(`{"method":"Network.loadingFailed","params":{"requestId":"asset-drop","type":"Fetch","errorText":%q}}`, tc.reason))
+						}
+						emit(fmt.Sprintf(`{"method":"Log.entryAdded","params":{"entry":{"level":"error","url":%q,"text":"Failed to load resource: %s"}}}`, address+"asset", tc.reason))
+					}
+					return `{"result":{"value":true}}`
+				}
+				return "{}"
+			})
+			page.retryPause = time.Millisecond
+			probe := &probeTB{TB: t}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				requests, totalBytes := page.MeasureNetworkTransfer(probe, address, "window.ready")
+				if !tc.fail && (requests != 2 || totalBytes != 1800) {
+					probe.Fatalf("transfer = (%d requests, %d bytes), want (2, 1800)", requests, totalBytes)
+				}
+			}()
+			<-done
+
+			wantAttempts := int32(3)
+			if tc.fail {
+				wantAttempts = 2
+			}
+			if got := attempts.Load(); got != wantAttempts {
+				t.Errorf("navigations = %d, want %d", got, wantAttempts)
+			}
+			msg := strings.Join(probe.logs, "\n")
+			if probe.Failed() != tc.fail {
+				t.Fatalf("failed=%v, want %v: %s", probe.Failed(), tc.fail, msg)
+			}
+			if tc.fail && !strings.Contains(msg, tc.reason) {
+				t.Fatalf("failure = %q, want %q", msg, tc.reason)
+			}
+		})
+	}
+}
+
 // pageWithCDP stands in for Chromium on the same NUL-delimited debugging pipe.
 func pageWithCDP(t *testing.T, reply func(string, string, func(string)) string) *Page {
 	t.Helper()

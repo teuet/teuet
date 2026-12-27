@@ -35,7 +35,7 @@ func (c command) authorizeHeldBatch(lead domain.Run, req CheckSideEffectRequest)
 	}
 	update, result := req.Publish, req.Publish.Batch
 	base, commit, tree := result.Publication()
-	if len(manifest.Candidates) < 2 || manifest.Candidates[0].LeaseRunID != lead.ID ||
+	if !manifest.IsStack() || manifest.Candidates[0].LeaseRunID != lead.ID ||
 		manifest.RepoID != update.RepoID || update.OldOID != base ||
 		update.NewOID != commit || update.TreeOID != tree || !domain.ValidOID(update.OldOID) ||
 		!batchAccountsForMembers(manifest, *result) {
@@ -105,15 +105,13 @@ func (c command) authorizeHeldBatch(lead domain.Run, req CheckSideEffectRequest)
 		var old *domain.SideEffect
 		switch {
 		case err == nil:
-			held := awaitingSideEffectAuthorization(current, d) && strings.Contains(current.HeldPredicate, defectHoldMark)
+			rejected := current.State == domain.SideEffectFenceRejected
 			pending := current.State == domain.SideEffectRequested && sameSideEffectLease(current, run) && current.ResultRef == update.NewOID
-			if !held && !pending {
+			if !rejected && !pending {
 				return CheckSideEffectResult{Reason: "prior_merge_outcome"}, nil
 			}
 			old = &current
-		case errors.Is(err, store.ErrNotFound):
-			return CheckSideEffectResult{Reason: "defect_hold_changed"}, nil
-		default:
+		case !errors.Is(err, store.ErrNotFound):
 			return CheckSideEffectResult{}, err
 		}
 		grants = append(grants, grant{d, run, check, old, decision})
@@ -262,9 +260,9 @@ func (c command) recordHeldBatchResult(lead domain.ID, manifest merge.Batch, res
 	return nil
 }
 
-// completeHeldBatchCheck applies a failed search result after the node confirms
+// completeBatchCheck applies a failed search result after the node confirms
 // that the failed check still applies at the publication base.
-func (c command) completeHeldBatchCheck(item domain.Dossier, run domain.Run) (domain.Dossier, error) {
+func (c command) completeBatchCheck(item domain.Dossier, run domain.Run) (domain.Dossier, error) {
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{EntityID: &run.ID, Kinds: []domain.EventKind{domain.EventHeldMergeChecked}})
 	if err != nil {
 		return item, err
@@ -276,6 +274,20 @@ func (c command) completeHeldBatchCheck(item domain.Dossier, run domain.Run) (do
 	if err != nil || !slices.Contains(result.Failed, item.ID) {
 		return item, err
 	}
+	attempt := result.FailedAttempt(item.ID)
+	if attempt == nil {
+		return item, nil
+	}
+	reason := batchCheckFailure(*attempt)
+	linked := map[domain.Hash]bool{}
+	for _, row := range attempt.Checks {
+		if row.Result == domain.VerificationFail && row.Evidence != "" && !linked[row.Evidence] {
+			linked[row.Evidence] = true
+			if err := c.linkRunArtifact(item.ID, run.ID, run.IntentRev, row.Evidence); err != nil {
+				return item, err
+			}
+		}
+	}
 	effects, err := c.tx.SideEffects(c.ctx, &item.ID)
 	if err != nil {
 		return item, err
@@ -284,20 +296,6 @@ func (c command) completeHeldBatchCheck(item domain.Dossier, run domain.Run) (do
 		if !awaitingSideEffectAuthorization(effect, item) || !strings.Contains(effect.HeldPredicate, defectHoldMark) ||
 			effect.UpdatedAt.After(*run.LeasedAt) {
 			continue
-		}
-		attempt := result.FailedAttempt(item.ID)
-		if attempt == nil {
-			return item, nil
-		}
-		reason := batchCheckFailure(*attempt)
-		linked := map[domain.Hash]bool{}
-		for _, row := range attempt.Checks {
-			if row.Result == domain.VerificationFail && row.Evidence != "" && !linked[row.Evidence] {
-				linked[row.Evidence] = true
-				if err := c.linkRunArtifact(item.ID, run.ID, run.IntentRev, row.Evidence); err != nil {
-					return item, err
-				}
-			}
 		}
 		if slices.ContainsFunc(attempt.Checks, func(row merge.BatchCheck) bool {
 			return row.Result == domain.VerificationFail && !slices.Contains(item.Intent.Acceptance, row.Check)
@@ -320,7 +318,12 @@ func (c command) completeHeldBatchCheck(item domain.Dossier, run domain.Run) (do
 		}
 		return c.askForHeldMerge(item, effect, question)
 	}
-	return item, nil
+	base, _, _ := result.Publication()
+	failure := merge.CombinedFailure{Tip: base, Failures: []string{reason}}
+	return c.reworkMergeConflict(item, domain.SideEffect{
+		RunID: run.ID, IntentRev: run.IntentRev, Action: domain.ActionMerge,
+		Target: result.TargetRef, ResultRef: base, Reason: failure.Reason(),
+	}, nil)
 }
 
 const (

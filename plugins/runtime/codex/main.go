@@ -280,14 +280,10 @@ func (a *codexAdapter) applyCodexUsage(ctx context.Context, dir, bin string, env
 	var result json.RawMessage
 	err := plugin.ExchangeDetachedCommand(ctx, dir, env, func(stdin io.WriteCloser, stdout io.Reader) error {
 		lines := bufio.NewScanner(stdout)
-		if _, err := io.WriteString(stdin, `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"teuet","version":"1.0"}}}`+"\n"); err != nil {
+		if err := initializeCodexRPC(stdin, lines); err != nil {
 			return err
 		}
-		if _, err := readCodexRPCResult(lines, "1"); err != nil {
-			return err
-		}
-		if _, err := io.WriteString(stdin, `{"method":"initialized"}`+"\n"+
-			`{"id":2,"method":"account/rateLimits/read"}`+"\n"); err != nil {
+		if _, err := io.WriteString(stdin, `{"id":2,"method":"account/rateLimits/read"}`+"\n"); err != nil {
 			return err
 		}
 		var err error
@@ -304,6 +300,17 @@ func (a *codexAdapter) applyCodexUsage(ctx context.Context, dir, bin string, env
 	if !parseCodexQuota(result, resp) {
 		resp.QuotaUnavailable = plugin.QuotaUnexpectedShape
 	}
+}
+
+func initializeCodexRPC(stdin io.Writer, lines *bufio.Scanner) error {
+	if _, err := io.WriteString(stdin, `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"teuet","version":"1.0"}}}`+"\n"); err != nil {
+		return err
+	}
+	if _, err := readCodexRPCResult(lines, "1"); err != nil {
+		return err
+	}
+	_, err := io.WriteString(stdin, `{"method":"initialized"}`+"\n")
+	return err
 }
 
 func readCodexRPCResult(lines *bufio.Scanner, id string) (json.RawMessage, error) {
@@ -415,6 +422,15 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 		return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 1}})
 	}
 	defer cleanupEnv()
+
+	instructions, err := codexInstructionOverride(ctx, workDir, bin, env)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// Leave Codex's own instructions in effect if the optional read fails.
+	if err == nil {
+		args = slices.Insert(args, 1, "-c", instructions)
+	}
 
 	if len(req.OutputSchema) > 0 {
 		f, err := os.CreateTemp(req.Env["TMPDIR"], "teuet-codex-schema-*.json")

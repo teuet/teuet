@@ -277,18 +277,18 @@ func (r *ledgerReader) SideEffects(ctx context.Context, dossierID *domain.ID) ([
 	return readFilteredList(ctx, r.tx, scanSideEffect, "SELECT "+sideEffectColumns+" FROM side_effects", "dossier_id = ?", "op_id", dossierID)
 }
 
-const alertColumns = "id, kind, root_cause_key, addressee, tier, message, pool_id, state, opened_at, resolved_at"
+const alertColumns = "id, kind, root_cause_key, addressee, tier, message, pool_id, state, opened_at, resolved_at, answer"
 
 func scanAlert(row scanner) (domain.Alert, error) {
 	var d domain.Alert
 	err := row.Scan(&d.ID, &d.Kind, &d.RootCauseKey, &d.Addressee, &d.Tier, &d.Message,
-		&d.PoolID, &d.State, timestampColumn{&d.OpenedAt}, timestampColumn{&d.ResolvedAt}, jsonColumn{value: &d.DossierIDs})
+		&d.PoolID, &d.State, timestampColumn{&d.OpenedAt}, timestampColumn{&d.ResolvedAt}, jsonColumn{value: &d.Answer, nullable: true}, jsonColumn{value: &d.DossierIDs})
 	return d, err
 }
 
 func alertValues(d domain.Alert) []any {
 	return []any{d.ID, d.Kind, d.RootCauseKey, d.Addressee, d.Tier, d.Message,
-		d.PoolID, d.State, d.OpenedAt.UnixMicro(), unixMicro(d.ResolvedAt)}
+		d.PoolID, d.State, d.OpenedAt.UnixMicro(), unixMicro(d.ResolvedAt), jsonColumn{value: d.Answer, nullable: true}}
 }
 
 func (r *ledgerReader) Alert(ctx context.Context, id domain.ID) (domain.Alert, error) {

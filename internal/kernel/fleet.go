@@ -1045,7 +1045,7 @@ func (s *service) LiveMessages(ctx context.Context, actor domain.Principal, req 
 func liveMessageForWorker(msg domain.Steer, run domain.Run) bool {
 	return msg.TargetRunID != nil && *msg.TargetRunID == run.ID &&
 		run.Role == domain.RunWorker && run.DossierID != nil && *run.DossierID == msg.DossierID &&
-		!dispatch.ForReviewer(msg)
+		!msg.Payload.ForReviewer()
 }
 
 // A node may acknowledge an injection that completed just before its run ended.

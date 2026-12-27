@@ -10,10 +10,11 @@ import (
 // Reasons of a wait that no Ask, dependency or recorded event names.
 const (
 	// AcceptanceReview is the wait of a delivered item that nothing more specific holds.
-	AcceptanceReview  = "acceptance_review"
-	HumanDecisionWait = "human_decision"
-	HeldStackWait     = "held_stack"
-	HeldRoundWait     = "held_merge_round"
+	AcceptanceReview       = "acceptance_review"
+	ReviewWaitingForChecks = "review is waiting for required checks"
+	HumanDecisionWait      = "human_decision"
+	HeldStackWait          = "held_stack"
+	HeldRoundWait          = "held_merge_round"
 	// ApprovalWait is the reason of a delivered item that no required check can confirm (SPEC §3.2 T4).
 	ApprovalWait = "no required check: a person has to approve or reject the delivery"
 )

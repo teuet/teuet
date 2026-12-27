@@ -259,13 +259,7 @@ func TestWorkPaintsFromCacheOrSkeleton(t *testing.T) {
 		}
 	}
 	browser.Wait(t, `document.querySelector("#view-root [data-updating]")`)
-	deadline := time.Now().Add(cdp.WaitTimeout)
-	for h.boards.Load() <= hits && time.Now().Before(deadline) {
-		time.Sleep(25 * time.Millisecond)
-	}
-	if h.boards.Load() <= hits {
-		t.Error("the cached page never asked for a fresh board")
-	}
+	waitUntil(t, "cached page to ask for a fresh board", func() bool { return h.boards.Load() > hits })
 	if got := browser.EvalString(t, `document.querySelectorAll(".w-row").length + "|" + document.querySelectorAll("[data-skeleton]").length`); got != "40|0" {
 		t.Errorf("cached paint = %s, want 40 rows and no skeleton", got)
 	}
@@ -312,6 +306,37 @@ func key(t *testing.T, b *cdp.Page, k string) {
 	b.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": k}, nil)
 }
 
+// TestWorkRowHoverPrefetchesOnce runs against the real lib/item-detail.js so row-hover prefetch exercises its
+// production loadEntry cache rather than workDetailStub.
+func TestWorkRowHoverPrefetchesOnce(t *testing.T) {
+	t.Parallel()
+	h := newWorkShellWith(t, portalFixture(), false)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, browser, 1440, 900, false)
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".w-row").length === 40`)
+	browser.Eval(t, holdClock)
+	browser.Eval(t, `document.querySelector('.w-row[data-state="running"]').scrollIntoView({block: "center"})`)
+	browser.Wait(t, `(() => { const r = document.querySelector('.w-row[data-state="running"]').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })()`)
+	x, y := center(t, browser, `.w-row[data-state="running"] .w-title`)
+	before := h.items.Load()
+	mouse(t, browser, x, y)
+	browser.Wait(t, `window.__clock.timers.size > 0`)
+	browser.Eval(t, `window.__clock.advance(150)`)
+	waitUntil(t, "hover to fetch item view", func() bool { return h.items.Load() > before })
+	mouse(t, browser, 5, 5)
+	browser.Eval(t, `window.__clock.advance(50)`)
+	mouse(t, browser, x, y)
+	browser.Eval(t, `window.__clock.advance(250)`)
+	if got := h.items.Load() - before; got != 1 {
+		t.Errorf("two hovers issued %d item-view requests, want 1", got)
+	}
+	mouse(t, browser, 5, 5)
+	browser.Eval(t, `window.__clock.advance(150)`)
+	browser.AssertClean(t)
+}
+
 func TestWorkHoverPreviewAndKeys(t *testing.T) {
 	t.Parallel()
 	h := newWorkShell(t, portalFixture())
@@ -336,36 +361,27 @@ func TestWorkHoverPreviewAndKeys(t *testing.T) {
 	browser.Eval(t, `document.activeElement.blur()`)
 	browser.Wait(t, `document.querySelectorAll('[role="tooltip"]').length === 0`)
 
-	// Hover a cell for 200ms: one preview naming the stage and status; 150ms after the pointer leaves it is gone.
+	// Hover a cell for 150ms (on the page's controlled clock): one preview naming the stage and status; 150ms after the pointer leaves it is gone.
+	browser.Eval(t, holdClock)
 	browser.Eval(t, `document.querySelector('.w-row[data-needs="true"]').scrollIntoView({block: "center"})`)
-	time.Sleep(200 * time.Millisecond) // let the scroll settle before measuring and hovering a fixed point
+	browser.Wait(t, `(() => { const r = document.querySelector('.w-row[data-needs="true"]').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })()`)
 	x, y := center(t, browser, `.w-row[data-needs="true"] .cell[data-stage="confirm"]`)
 	mouse(t, browser, x, y)
-	time.Sleep(200 * time.Millisecond)
+	browser.Wait(t, `window.__clock.timers.size > 0`)
+	browser.Eval(t, `window.__clock.advance(149)`)
+	if got := js(`return document.querySelectorAll('[role="tooltip"]').length`); got != "0" {
+		t.Errorf("%s tooltip(s) before 150ms hover delay", got)
+	}
+	browser.Eval(t, `window.__clock.advance(1)`)
 	if got := js(`const tips = document.querySelectorAll('[role="tooltip"]'); return tips.length + "|" + (tips[0] && tips[0].textContent)`); !strings.HasPrefix(got, "1|Confirm · waiting on human") {
 		t.Errorf("hover preview = %q, want one tooltip starting Confirm · waiting on human", got)
 	}
 	mouse(t, browser, 5, 5)
-	time.Sleep(150 * time.Millisecond)
+	browser.Wait(t, `window.__clock.timers.size > 0`)
+	browser.Eval(t, `window.__clock.advance(150)`)
 	if got := js(`return document.querySelectorAll('[role="tooltip"]').length`); got != "0" {
 		t.Errorf("%s tooltip(s) 150ms after the pointer left", got)
 	}
-
-	// Hovering a row for 200ms fetches its item view once; hovering it again fetches nothing.
-	browser.Eval(t, `document.querySelector('.w-row[data-state="running"]').scrollIntoView({block: "center"})`)
-	time.Sleep(200 * time.Millisecond)
-	x, y = center(t, browser, `.w-row[data-state="running"] .w-title`)
-	before := h.items.Load()
-	mouse(t, browser, x, y)
-	time.Sleep(250 * time.Millisecond)
-	mouse(t, browser, 5, 5)
-	time.Sleep(50 * time.Millisecond)
-	mouse(t, browser, x, y)
-	time.Sleep(250 * time.Millisecond)
-	if got := h.items.Load() - before; got != 1 {
-		t.Errorf("two hovers issued %d item-view requests, want 1", got)
-	}
-	mouse(t, browser, 5, 5)
 
 	// Selection reads as lifted off the table; an unselected row has no shadow.
 	browser.Eval(t, `document.querySelector('.w-row[data-needs="true"]').click()`)
@@ -403,7 +419,7 @@ func TestWorkHoverPreviewAndKeys(t *testing.T) {
 	browser.Eval(t, `window.scrollTo(0, 0)`)
 	browser.Eval(t, `document.querySelector('[data-key="o:o1"] .o-meter-row .meter-seg:nth-child(3)').click()`)
 	browser.Wait(t, `(() => { const h = document.querySelector('[data-key="kr:kr-1-3"] .kr-band'); const r = h.getBoundingClientRect(); return r.top > 0 && r.bottom < innerHeight && h.classList.contains("m-new"); })()`)
-	time.Sleep(1500 * time.Millisecond)
+	browser.Eval(t, `window.__clock.advance(1500)`)
 	if got := js(`return document.querySelectorAll(".m-new").length`); got != "0" {
 		t.Errorf("highlight still on %s node(s) after 1500ms", got)
 	}
@@ -412,8 +428,7 @@ func TestWorkHoverPreviewAndKeys(t *testing.T) {
 	// Phone: a 100px pull from the top refreshes once; the same pull when scrolled to 300px refreshes nothing.
 	setViewport(t, browser, 390, 800, true)
 	browser.Navigate(t, h.srv.URL+"/?r=3#/work")
-	browser.Wait(t, `document.querySelectorAll(".w-row").length === 40`)
-	time.Sleep(300 * time.Millisecond)
+	browser.Wait(t, `document.querySelectorAll(".w-row").length === 40 && window.scrollY === 0 && !document.querySelector('#view-root [data-updating]')`)
 	pull := `(() => {
 		const row = document.querySelector(".w-row");
 		const fire = (type, y) => row.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "touch", pointerId: 9, clientX: 200, clientY: y }));
@@ -421,15 +436,16 @@ func TestWorkHoverPreviewAndKeys(t *testing.T) {
 	})()`
 	boards := h.boards.Load()
 	browser.Eval(t, pull)
-	time.Sleep(900 * time.Millisecond)
+	waitUntil(t, "pull from top to refresh board", func() bool { return h.boards.Load() > boards })
+	browser.Wait(t, `!document.querySelector('[data-pull]')`)
 	if got := h.boards.Load() - boards; got != 1 {
 		t.Errorf("pull from the top refreshed %d times, want 1", got)
 	}
-	browser.Eval(t, `window.scrollTo(0, 300)`)
-	time.Sleep(200 * time.Millisecond)
+	browser.Wait(t, `(window.scrollTo(0, 300), window.scrollY === 300)`)
 	boards = h.boards.Load()
 	browser.Eval(t, pull)
-	time.Sleep(900 * time.Millisecond)
+	// Confirm pull at scroll 300 does not trigger a board fetch.
+	time.Sleep(150 * time.Millisecond)
 	if got := h.boards.Load() - boards; got != 0 {
 		t.Errorf("pull at scroll 300 refreshed %d times, want 0", got)
 	}

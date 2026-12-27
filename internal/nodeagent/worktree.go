@@ -241,20 +241,19 @@ func (m *gitWorktreeManager) Prepare(ctx context.Context, repoRoot string, dossi
 // releaseVerifierWorktree removes an isolated checkout once its revoked lease unwinds.
 func (a *agent) releaseVerifierWorktree(ctx context.Context, path string) {
 	if ctx.Err() != nil {
-		_ = a.discardVerifierWorktree(path)
+		a.discardVerifierWorktree(path)
 	}
 }
 
-func (a *agent) discardVerifierWorktree(path string) error {
+func (a *agent) discardVerifierWorktree(path string) {
 	if m, ok := a.worktrees.(*gitWorktreeManager); ok {
 		if err := removeTree(path); err != nil {
-			return err
+			log.Printf("nodeagent: discard verifier checkout %s: %v", filepath.ToSlash(path), filepath.ToSlash(err.Error()))
 		}
 		m.mu.Lock()
 		delete(m.baseOID, worktreePathKey(path))
 		m.mu.Unlock()
 	}
-	return nil
 }
 
 // dossierDirs lists the dossiers that currently own worktrees under the base directory.

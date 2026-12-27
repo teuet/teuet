@@ -11,7 +11,15 @@ import (
 // max(2, cpus/concurrency), so concurrent runs do not starve each other. The -p flag is
 // appended to GOFLAGS, so it is the last flag and wins over any earlier -p.
 func CapCPU(env map[string]string, cpus, concurrency int) {
-	n := max(2, cpus/max(1, concurrency))
+	setCPUCap(env, max(2, cpus/max(1, concurrency)))
+}
+
+// CapCheckCPU allows concurrent checks to use a one-CPU share.
+func CapCheckCPU(env map[string]string, cpus, concurrency int) {
+	setCPUCap(env, max(1, cpus/max(1, concurrency)))
+}
+
+func setCPUCap(env map[string]string, n int) {
 	env["GOMAXPROCS"] = strconv.Itoa(n)
 	goflags := env["GOFLAGS"]
 	if goflags == "" {

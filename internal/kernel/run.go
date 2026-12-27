@@ -26,7 +26,6 @@ import (
 // concurrently, skipping the post-merge verifier on a same-tree fast-forward, and skipping the
 // LLM reviewer for a small complexity-S delivery.
 const (
-	reasonReviewerVerifierConcurrent       = "reviewer_verifier_concurrent"
 	reasonPostMergeVerifierSkippedSameTree = "postmerge_verifier_skipped_same_tree"
 )
 
@@ -877,7 +876,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		return run, c.recordReplayConflict(d, run, *req.ReplayConflict)
 	}
 	if req.BatchChecked {
-		if d, err = c.completeHeldBatchCheck(d, run); err != nil {
+		if d, err = c.completeBatchCheck(d, run); err != nil {
 			return domain.Run{}, err
 		}
 	}
@@ -1087,6 +1086,13 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 		return run, c.touch(d)
 	}
+	if run.Role == domain.RunVerifier && req.Outcome == domain.RunFailed && req.ErrorMessage == merge.ReasonStaleBase {
+		d, err := c.reconcileDelivery(d, nil)
+		if err != nil {
+			return run, err
+		}
+		return run, c.touch(d)
+	}
 	if req.ErrorClass != "" {
 		d, err := c.handleFleetReceiptError(d, run, req, evidence)
 		if err != nil {
@@ -1128,7 +1134,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	if evidence.redelivery {
 		d, err = c.returnToDelivered(d, dispatch.MessageReadCode, nil)
 		if err == nil {
-			d, err = c.continueUnread(d)
+			d, err = c.continueMessageRework(d)
 		}
 		if err == nil {
 			d, err = c.evaluateAcceptance(d, "")
@@ -1720,7 +1726,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if review.Failed {
 		return c.evaluateAcceptance(d, "")
 	}
-	if d, err = c.continueUnread(d); err != nil || d.State != domain.DossierDelivered {
+	if d, err = c.continueMessageRework(d); err != nil || d.State != domain.DossierDelivered {
 		return d, err
 	}
 	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
@@ -1787,17 +1793,6 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 			continue
 		}
 		active[run.Role] = active[run.Role] || run.EndedAt == nil
-		if proving && run.Role == domain.RunMerge && run.EndedAt == nil && run.LeasedAt != nil {
-			row, err := c.heldBatchLease(run)
-			if err != nil {
-				return d, err
-			}
-			if slices.ContainsFunc(row.Detail.Changes, func(change domain.FieldChange) bool {
-				return change.Field == domain.HeldMergeBatchField
-			}) {
-				return d, nil
-			}
-		}
 	}
 	// The observer can see a worker commit before its receipt arrives.
 	if active[domain.RunWorker] {
@@ -1820,8 +1815,8 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 
 	beforeMerge := dispatch.VerifierBeforeMerge(d)
 	var roles []domain.RunRole
-	// Review is queued unconditionally whenever it is still outstanding, except while a
-	// complexity-S delivery waits for its fail_on_base check to prove the change (SPEC §4.4).
+	// Queue the outstanding review. Dispatch may hold its lease for the checks.
+	// A small delivery awaiting proof that can replace review needs no review run yet.
 	if !reviewed && !review.SmallPending && trial == nil {
 		roles = append(roles, domain.RunReviewer)
 	}
@@ -1837,17 +1832,27 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 			return d, err
 		}
 		if !ready || proving {
+			// A stack already owns verification and publication for this delivery.
+			for _, run := range runs {
+				if run.Kind != domain.KindItem || run.Role != domain.RunMerge || run.IntentRev != d.Intent.Rev ||
+					run.EndedAt != nil || run.LeasedAt == nil {
+					continue
+				}
+				lease, err := c.heldBatchLease(run)
+				if err != nil {
+					return d, err
+				}
+				if slices.ContainsFunc(lease.Detail.Changes, func(change domain.FieldChange) bool {
+					return change.Field == domain.HeldMergeBatchField
+				}) {
+					return d, nil
+				}
+			}
 			// Not ready can only mean VerifierBeforeMerge(d): the function returns true
-			// immediately otherwise. Queuing it here, alongside the reviewer queued above
-			// when review is also outstanding, is what makes the two run concurrently.
+			// immediately otherwise. Queue the verifier as soon as it is owed.
 			roles = append(roles, domain.RunVerifier)
 		} else if reviewed && !externalHoldsMerge(d, effects, matches) {
 			roles = append(roles, domain.RunMerge)
-		}
-		if len(roles) > 1 {
-			if err := c.noteDecision(d, reasonReviewerVerifierConcurrent); err != nil {
-				return d, err
-			}
 		}
 	case reviewed || !d.HasMerge():
 		// What is left are the checks: after the merge, or beside the review of an item

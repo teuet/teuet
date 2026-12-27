@@ -187,7 +187,7 @@ Open `http://server.example.com:8080/` in a browser and paste the human token fr
 
 ## Operating a dossier
 
-See what needs you, what stopped and why with `teuet status`; inspect one dossier, including its runs, with `teuet show <dossier>`. Short IDs (last 8 characters) work everywhere. Without a server, `teuet status` and every answer need a running `teuet do` or `teuet watch` in another terminal.
+See what needs you, what stopped and why with `teuet status`; inspect one or more dossiers, including their runs timeline and check results, with `teuet show <dossier> ...` (`--all` for the full goal and history). Short IDs (last 8 characters) work everywhere. Without a server, `teuet status` and every answer need a running `teuet do` or `teuet watch` in another terminal.
 
 **Authorizing a merge.** A protected merge proceeds when the autonomy policy allows it ([SPEC §9.10](docs/SPEC.md)). When the policy holds it (an unaccepted key-decision assumption, or the circuit breaker after an escaped defect), L0 opens an `authorization` Ask ("Authorize the protected merge to <target>?") with options `approve` and `deny`. Answer it:
 

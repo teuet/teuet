@@ -9,12 +9,30 @@ import (
 	"testing"
 )
 
-// motionScript drives the three helper modules against a tiny DOM stub with real timers.
+// motionScript drives the three helper modules against a tiny DOM stub with a controlled clock.
 // Each check prints "ok <name>" or "FAIL <name>: detail"; argv[3] selects the group.
 const motionScript = `
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 let reducedMotion = false;
+const timers = new Map();
+let now = 0, lastTimer = 0;
+globalThis.setTimeout = (fn, ms = 0, ...args) => { const id = ++lastTimer; timers.set(id, { at: now + Math.max(0, ms), run: () => fn(...args) }); return id; };
+globalThis.clearTimeout = (id) => timers.delete(id);
+globalThis.performance.now = () => now;
+const advance = async (ms) => {
+  const end = now + ms;
+  for (;;) {
+    const [id, timer] = [...timers].filter(([, t]) => t.at <= end).sort(([, a], [, b]) => a.at - b.at)[0] || [];
+    if (!timer) break;
+    timers.delete(id);
+    now = timer.at;
+    timer.run();
+    await Promise.resolve();
+  }
+  now = end;
+  await Promise.resolve();
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 class El extends EventTarget {
   constructor(tag = "div") { super(); this.tag = tag; this.style = { setProperty() {} }; this.dataset = {}; this.attrs = {}; this.anims = []; this.removed = false; this.textContent = ""; this.children = [];
@@ -31,7 +49,6 @@ let sheetOpen = false;
 globalThis.getComputedStyle = () => ({ getPropertyValue: () => "" });
 globalThis.matchMedia = () => ({ get matches() { return reducedMotion; } });
 globalThis.requestAnimationFrame = (f) => setTimeout(f, 16);
-const perf = process.env.TEUET_PERF === "1";
 const out = [];
 const check = (name, ok, detail = "") => out.push(ok ? "ok " + name : "FAIL " + name + ": " + detail);
 const root = process.argv[2];
@@ -43,39 +60,41 @@ if (process.argv[3] === "motion") {
   check("signatures", [["reduced", 0], ["tick", 2], ["pulse", 1], ["enter", 1], ["leave", 1], ["flip", 2], ["slide", 2], ["scrollToAndFlash", 1], ["skeleton", 1], ["whenSlow", 2]].every(([n, len]) => typeof m[n] === "function" && m[n].length === len), JSON.stringify(Object.keys(m)));
   check("importing motion.js attaches no stylesheet (index.html links it)", links.length === 0, JSON.stringify(links));
   const n = new El(); n.textContent = "45"; const seen = new Set();
-  m.tick(n, 48); const t0 = Date.now();
-  while (n.textContent !== "48" && Date.now() - t0 < 600) { seen.add(n.textContent); await sleep(5); }
-  check("tick passes through and ends at 48", (seen.has("46") || seen.has("47")) && n.textContent === "48" && (!perf || Date.now() - t0 < 450), [...seen] + " " + n.textContent);
-  const snap = new El(); snap.textContent = "10"; m.tick(snap, 90, { dur: 100 }); await sleep(40);
-  check("tick snaps big jumps", snap.textContent === "10"); await sleep(100);
+  m.tick(n, 48); const t0 = now;
+  while (n.textContent !== "48" && now - t0 < 600) { seen.add(n.textContent); await advance(16); }
+  check("tick passes through and ends at 48", (seen.has("46") || seen.has("47")) && n.textContent === "48" && now - t0 <= 450, [...seen] + " " + n.textContent);
+  const snap = new El(); snap.textContent = "10"; m.tick(snap, 90, { dur: 100 }); await advance(99);
+  check("tick snaps big jumps", snap.textContent === "10"); await advance(1);
   check("tick snap lands", snap.textContent === "90");
-  const f = new El(); f.textContent = "7"; m.tick(f, 8, { format: (v) => v + "%" }); await sleep(450);
+  const f = new El(); f.textContent = "7"; m.tick(f, 8, { format: (v) => v + "%" }); await advance(450);
   check("tick format", f.textContent === "8%", f.textContent);
-  const e = new El(); const t1 = Date.now(); await m.enter(e);
-  check("enter 200ms", e.anims[0].opts.duration === 200 && Date.now() - t1 >= 190);
-  const l = new El(); const t2 = Date.now(); await m.leave(l);
-  check("leave 160ms and detaches", l.removed && Date.now() - t2 >= 150 && (!perf || Date.now() - t2 < 400));
+  const e = new El(); const t1 = now; const ep = m.enter(e); await advance(200); await ep;
+  check("enter 200ms", e.anims[0].opts.duration === 200 && now - t1 === 200);
+  const l = new El(); const t2 = now; const lp = m.leave(l); await advance(160); await lp;
+  check("leave 160ms and detaches", l.removed && now - t2 === 160);
   const fl = [new El(), new El()]; let moved = false;
-  m.flip(fl, () => { fl[0].top = 80; moved = true; }); await sleep(300);
+  m.flip(fl, () => { fl[0].top = 80; moved = true; }); await advance(300);
   check("flip", moved && fl[0].anims[0].frames[0].transform.includes("-80") && fl[0].anims[0].frames[1].transform === "none" && fl[1].anims.length === 0);
   const many = Array.from({ length: 41 }, () => new El()); let done = false;
   m.flip(many, () => { many.forEach((x, i) => (x.top = i)); done = true; });
   check("flip over 40 applies with no animation", done && many.every((x) => x.anims.length === 0));
-  const crowd = Array.from({ length: 45 }, () => new El()); const ps = crowd.map((x) => m.enter(x)); await Promise.all(ps);
+  const crowd = Array.from({ length: 45 }, () => new El()); const ps = crowd.map((x) => m.enter(x)); await advance(250); await Promise.all(ps);
   check("40 concurrent enters at most", crowd.filter((x) => x.anims.length).length === 40, String(crowd.filter((x) => x.anims.length).length));
-  let shown = 0; await m.whenSlow(sleep(50), () => shown++);
+  let shown = 0; const fast = m.whenSlow(sleep(50), () => shown++); await advance(120); await fast;
   check("whenSlow quiet for fast promise", shown === 0);
   let hidden = 0, resolve;
   const pending = new Promise((r) => { resolve = r; });
-  const v = await m.whenSlow(pending, () => {
+  const vp = m.whenSlow(pending, () => {
     shown++;
     resolve("ready");
     return () => hidden++;
   });
+  await advance(120);
+  const v = await vp;
   check("whenSlow removes the skeleton when the data arrives", shown === 1 && hidden === 1 && v === "ready");
   reducedMotion = true; const r = new El(); r.textContent = "45"; m.tick(r, 48);
   check("tick synchronous under reduced motion", r.textContent === "48");
-  const q = new El(); await m.enter(q); check("reduced enter is a 120ms fade", q.anims[0].opts.duration === 120);
+  const q = new El(); const qp = m.enter(q); await advance(120); await qp; check("reduced enter is a 120ms fade", q.anims[0].opts.duration === 120);
   reducedMotion = false;
   for (const s of ["tree", "detail", "feed", "table"]) check("skeleton " + s, m.skeleton(s).children.length > 0);
 }
@@ -96,7 +115,7 @@ if (process.argv[3] === "gesture") {
   const pull = async (dy, scroll) => {
     const root = new El(); root.scrollTop = scroll; let n = 0; const off = g.pullToRefresh(root, async () => { n++; });
     ev(root, "pointerdown", { clientX: 0, clientY: 0, pointerType: "touch" }); ev(root, "pointermove", { clientX: 0, clientY: dy / 2, pointerType: "touch" }); ev(root, "pointermove", { clientX: 0, clientY: dy, pointerType: "touch" }); ev(root, "pointerup", { clientX: 0, clientY: dy, pointerType: "touch" });
-    await sleep(450); off(); return n;
+    await advance(450); off(); return n;
   };
   check("pull refreshes once at scroll 0", (await pull(100, 0)) === 1);
   check("pull ignored at scroll 300", (await pull(100, 300)) === 0);
@@ -104,13 +123,14 @@ if (process.argv[3] === "gesture") {
   const hover = async (hold, type = "mouse") => {
     const node = new El(); let opened = 0; const off = g.hoverIntent(node, { onOpen: () => opened++ });
     if (type === "touch") ev(node, "pointerdown", { pointerType: "touch" }); else ev(node, "pointerenter", { pointerType: "mouse" });
-    await sleep(hold); if (type === "mouse") ev(node, "pointerleave", { pointerType: "mouse" });
-    await sleep(60); off(); return opened;
+    await advance(hold);
+    if (type === "touch") ev(node, "pointerup", { pointerType: "touch" }); else ev(node, "pointerleave", { pointerType: "mouse" });
+    await advance(60); off(); return opened;
   };
-  check("hover opens after 150ms", (await hover(200)) === 1);
-  check("hover pass-over of 60ms does not open", (await hover(60)) === 0);
-  check("touch hold of 400ms opens", (await hover(430, "touch")) === 1);
-  check("touch tap does not open", (await hover(100, "touch")) === 0);
+  check("hover opens after 150ms", (await hover(150)) === 1);
+  check("hover pass-over of 149ms does not open", (await hover(149)) === 0);
+  check("touch hold of 400ms opens", (await hover(400, "touch")) === 1);
+  check("touch tap does not open", (await hover(399, "touch")) === 0);
   s.setPrincipal("alice");
   const a = s.cached("view/work", async () => ({ n: 1 })); check("cached first call is stale null", a.stale === null); await a.fresh;
   check("cached second call returns stored", JSON.stringify(s.cached("view/work", async () => ({ n: 2 })).stale) === '{"n":1}');

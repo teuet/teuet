@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/testutil/cdp"
 	"github.com/teuet/teuet/internal/webui"
@@ -249,20 +248,53 @@ func TestLiveRefetchIsDebounced(t *testing.T) {
 	browser.AssertClean(t)
 
 	boardBefore, attnBefore := boardFetches.Load(), attentionFetches.Load()
+	browser.Eval(t, holdClock)
+	browser.Eval(t, `(() => {
+		window.__sseSeen = 0;
+		window.__inFlight = 0;
+		const origParse = JSON.parse;
+		JSON.parse = function (s, ...rest) {
+			const v = origParse.call(this, s, ...rest);
+			if (v?.event?.event_id?.startsWith("ev-")) window.__sseSeen++;
+			return v;
+		};
+		const origFetch = window.fetch;
+		window.fetch = function (...args) {
+			window.__inFlight++;
+			return origFetch.apply(this, args).finally(() => { window.__inFlight--; });
+		};
+		return true;
+	})()`)
 
-	for i := 0; i < 5; i++ {
+	for i := 1; i <= 5; i++ {
 		events <- struct{}{}
-		time.Sleep(80 * time.Millisecond)
+		browser.Wait(t, fmt.Sprintf(`window.__sseSeen >= %d`, i))
+		if i == 1 {
+			browser.Wait(t, `window.__clock.timers.size > 0`)
+		}
+		if i < 5 {
+			browser.Eval(t, `window.__clock.advance(80)`)
+		}
 	}
-	time.Sleep(500 * time.Millisecond)
+	// Events arrived at t = 0, 80, 160, 240, 320; advance to t = 1999ms (just before the 2s debounce window).
+	browser.Eval(t, `window.__clock.advance(1679)`)
 	if got := boardFetches.Load() - boardBefore; got != 0 {
-		t.Fatalf("board refetched %d time(s) within ~900ms of a live-event burst; want it debounced by >=2s", got)
+		t.Fatalf("board refetched %d time(s) before 2s debounce window elapsed; want 0", got)
 	}
 	if got := attentionFetches.Load() - attnBefore; got != 0 {
-		t.Fatalf("attention refetched %d time(s) within ~900ms of a live-event burst; want it debounced by >=2s", got)
+		t.Fatalf("attention refetched %d time(s) before 2s debounce window elapsed; want 0", got)
 	}
 
-	time.Sleep(2 * time.Second)
+	browser.Eval(t, `window.__clock.advance(1)`)
+	waitUntil(t, "coalesced board and attention fetch", func() bool {
+		return boardFetches.Load()-boardBefore >= 1 && attentionFetches.Load()-attnBefore >= 1
+	})
+	browser.Wait(t, `window.__inFlight === 0`)
+	// Advance past every possible uncoalesced refresh deadline (320 + 2000 = 2320ms) so stray timers would fire.
+	for i := 0; i < 6; i++ {
+		browser.Eval(t, `window.__clock.advance(80)`)
+		browser.Wait(t, `window.__inFlight === 0`)
+	}
 	if got := boardFetches.Load() - boardBefore; got != 1 {
 		t.Errorf("board refetches once the debounce window settled = %d, want exactly 1 coalesced fetch", got)
 	}

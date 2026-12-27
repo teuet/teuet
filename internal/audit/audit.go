@@ -60,8 +60,11 @@ const (
 	NodeFlappingWindow    = time.Hour
 	NodeFlappingThreshold = 3
 	// BaseBrokenWindow is how long a verifier receipt's report of packages failing on the
-	// base keeps the base_broken alert open (SPEC §5.1).
+	// base or a shared failing test keeps the base_broken alert open (SPEC §5.1).
 	BaseBrokenWindow = 24 * time.Hour
+	// BaseBrokenMinItems is how many distinct single-repository items must fail the same
+	// named Go test within BaseBrokenWindow before base_broken alerts (SPEC §5.1).
+	BaseBrokenMinItems = 3
 	// The token_waste rules (SPEC §5.1): the share of a person's tokens in the window, a closed
 	// item against the median of its kind, and a worker's tokens before its first write.
 	TokenWasteWindow        = 24 * time.Hour

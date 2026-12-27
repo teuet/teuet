@@ -84,6 +84,10 @@ type WaitDetail struct {
 	Until  *time.Time `json:"until,omitempty"`
 	// HeldPredicate is the unmet condition of a policy Hold (SPEC §9.10); set only for held waits.
 	HeldPredicate string `json:"held_predicate,omitempty"`
+	// MergeQueuePos is the 1-based place of a queued merge in its repository's merge queue.
+	MergeQueuePos int `json:"merge_queue_pos,omitempty"`
+	// Model is the routed model (or runtime) for a queued run waiting on a node or quota.
+	Model string `json:"model,omitempty"`
 }
 
 // EffectDecision is one recorded autonomy decision for a side effect, read from the effect's own
@@ -293,16 +297,19 @@ type DossierView struct {
 	HeldMergeBatches []HeldMergeSummary `json:"held_merge_batches,omitempty"`
 
 	// ProbeCommits names the commit a probe result ran on, when recorded.
-	ProbeCommits map[ID]string     `json:"probe_commits,omitempty"`
-	ProbeMerges  map[ID]ProbeMerge `json:"probe_merges,omitempty"`
-	Verdicts     []Verdict         `json:"verdicts"`
-	SideEffects  []SideEffect      `json:"side_effects"`
-	Decisions    []EffectDecision  `json:"decisions"`
-	Asks         []Ask             `json:"asks"`
+	ProbeCommits  map[ID]string     `json:"probe_commits,omitempty"`
+	ProbeMerges   map[ID]ProbeMerge `json:"probe_merges,omitempty"`
+	ProbeFailures map[ID]string     `json:"probe_failures,omitempty"`
+	Verdicts      []Verdict         `json:"verdicts"`
+	SideEffects   []SideEffect      `json:"side_effects"`
+	Decisions     []EffectDecision  `json:"decisions"`
+	Asks          []Ask             `json:"asks"`
 	// LiveMessages lists the dossier's `teuet say` notes (Steer.Live), newest last, each
 	// with any reply the running adapter gave it: the Detail pane shows the reply beside
 	// its message (SPEC §2.7).
 	LiveMessages []Steer `json:"live_messages"`
+	// NotesAfterDelivery lists messages this delivery did not take into account: later or still unread.
+	NotesAfterDelivery []Steer `json:"notes_after_delivery,omitempty"`
 	// Actions lists what L0, L2 and the planners last did about the item, and why.
 	Actions  []ItemAction     `json:"actions,omitempty"`
 	Findings []AuditFinding   `json:"findings"`

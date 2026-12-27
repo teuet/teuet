@@ -150,7 +150,12 @@ const terminationGrace = 250 * time.Millisecond
 
 func (p *process) stop() {
 	if p.group.terminate() {
-		time.Sleep(terminationGrace)
+		timer := time.NewTimer(terminationGrace)
+		select {
+		case <-p.done:
+			timer.Stop()
+		case <-timer.C:
+		}
 	}
 	p.group.kill()
 }
@@ -274,20 +279,13 @@ func streamDetachedCommand(ctx context.Context, goos string, start func(*exec.Cm
 		}
 		cmd := detachedCommand(dir, slices.Concat(env, merge.CommandEnv(ctx)), name, args...)
 		stderr, code, err, silent := streamDetachedAttempt(ctx, cmd, start, stdinBytes, onLine)
-		if attempt == 2 || !silent || ctx.Err() != nil || !isWindowsDLLInitFailure(goos, code) {
+		if attempt == 2 || !silent || ctx.Err() != nil || !merge.IsWindowsDLLInitFailure(goos, code) {
 			return stderr, code, err
 		}
-		select {
-		case <-ctx.Done():
-			return stderr, code, ctx.Err()
-		case <-time.After(50 * time.Millisecond):
+		if pauseErr := merge.WindowsDLLInitRetryPause(ctx, attempt); pauseErr != nil {
+			return stderr, code, pauseErr
 		}
 	}
-}
-
-func isWindowsDLLInitFailure(goos string, code int) bool {
-	status := uint32(0xc0000142)
-	return goos == "windows" && code == int(status)
 }
 
 func streamDetachedAttempt(ctx context.Context, cmd *exec.Cmd, start func(*exec.Cmd) (*process, *os.File, error), stdinBytes []byte, onLine func([]byte) error) (stderr string, code int, err error, silent bool) {

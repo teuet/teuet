@@ -178,6 +178,11 @@ func CheckBatch(ctx context.Context, git Git, root string, batch Batch,
 				result.Conflicts = append(result.Conflicts, candidate.DossierID)
 				continue
 			}
+			if errors.Is(err, ErrEnvironment) {
+				// An unavailable checkout can use individual verifier routing.
+				result.Unavailable = true
+				return nil
+			}
 			if err != nil {
 				return err
 			}
@@ -206,7 +211,7 @@ func CheckBatch(ctx context.Context, git Git, root string, batch Batch,
 		if errors.Is(err, ErrStaleBase) {
 			return err
 		}
-		if err != nil || len(checks) == 0 || !domain.ValidOID(tree) || slices.ContainsFunc(checks, func(c BatchCheck) bool {
+		if err != nil || !domain.ValidOID(tree) || slices.ContainsFunc(checks, func(c BatchCheck) bool {
 			return c.Result != domain.VerificationPass && c.Result != domain.VerificationFail
 		}) {
 			result.Unavailable = true

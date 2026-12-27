@@ -9,11 +9,12 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 func statusLedger(t *testing.T, lines ...domain.StatusLine) string {
 	t.Helper()
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	view := domain.NowView{ContractVersion: domain.ReadContractVersion, AsOf: testTime, Status: lines}
 	startCommandSocket(t, home, &operator{l0: &projection{view: view}, actor: testActor, clock: fixedClock{}})
 	return home
@@ -64,7 +65,7 @@ func TestMergeWaitText(t *testing.T) {
 }
 
 func TestHeldStackWaitText(t *testing.T) {
-	const reason = "waits for the stack led by lead-001 to finish"
+	const reason = "waits for the merge stack led by lead-001 to finish"
 	since := testTime.Add(-16 * time.Minute)
 	detail := &domain.WaitDetail{Token: domain.HeldStackWait, Ref: "id-dossier-lead-001"}
 	line := domain.StatusLine{Group: domain.StatusWaiting, Why: "waiting", Detail: detail, Since: since}
@@ -112,6 +113,12 @@ func TestStatusLines(t *testing.T) {
 	}
 	want := `Status (as of 2026-01-02 03:04 UTC)
 
+Running (1)
+  Login [bob00004]  work runs  1m ago  next: verify
+
+Waiting (1)
+  Logout [bob00005]  waits for "Login" (running), "Search" (running)  1m ago  next: starts by itself
+
 Needs you (2)
   Import [alice001]  asks: Which way? (+1)  1h ago  next: answer it  ` + "`teuet ask answer --ask ask00001 --option OPTION`" + `
   Export [alice002]  waits for a decision, review failed: P1: lost row  1h ago  next: approve or reject  ` + "`teuet approve alice002`" + `
@@ -120,12 +127,6 @@ Stopped (3)
   Search [bob00001]  verify failed: suite: TestAlice: a_test.go:12: got 1  3h ago  next: decide how it goes on  ` + "`teuet show bob00001`" + `
   Index [bob00002]  verify failed: suite (evidence unavailable)  3h ago  next: decide how it goes on  ` + "`teuet show bob00002`" + `
   Theme [bob00003]  parked: Later  2d ago  next: reactivate it  ` + "`teuet steer --dossier bob00003 --scope reactivate`" + `
-
-Running (1)
-  Login [bob00004]  work runs  1m ago  next: verify
-
-Waiting (1)
-  Logout [bob00005]  waits for "Login" (running), "Search" (running)  1m ago  next: starts by itself
 
 Quota (1)
   codex [pool-alice]  40% left  1m ago  next: resets in 2h
@@ -145,7 +146,7 @@ Quota (1)
 	}
 
 	woke := formatWaitResult(domain.WaitInboxResult{AsOf: testTime, Owner: "alice", Cursor: 7, Count: 1, Status: lines[2:3]})
-	if line := strings.Split(want, "\n")[7]; !strings.Contains(woke, line+"\n") {
+	if line := strings.Split(want, "\n")[13]; !strings.Contains(woke, line+"\n") {
 		t.Errorf("l3 wait = %q, want the line of the status %q", woke, line)
 	}
 }
@@ -158,7 +159,7 @@ func TestShowCarriesTheStatusLine(t *testing.T) {
 	k := newFleetKernelStub()
 	k.dossierViewValue = domain.DossierView{AsOf: testTime, Dossier: domain.Dossier{ID: "d-1", Rev: 1}}
 	k.nowValue = domain.NowView{AsOf: testTime, Status: []domain.StatusLine{line}}
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	startCommandSocket(t, home, &operator{l0: k, actor: testActor, clock: fixedClock{}})
 	text := runRenderCommand(t, home, "show", "d-1", "--text")
 	if want := statusText(line, testTime) + "\n  Evidence:   /api/v1/artifacts/abc\nDossier d-1 (rev 1)\n"; !strings.HasPrefix(text, want) {
@@ -176,7 +177,7 @@ func TestShortcutsThatFailedAreShown(t *testing.T) {
 	k.nowValue = domain.NowView{AsOf: testTime, Status: []domain.StatusLine{}, Shortcuts: map[domain.Shortcut]domain.ShortcutCount{domain.ShortcutRepair: {Failed: 7, Tried: 7}}}
 	k.dossierViewValue = domain.DossierView{AsOf: testTime, Dossier: domain.Dossier{ID: "d-1", Rev: 1}, Runs: []domain.Run{
 		{ID: "run-1", Shortcuts: map[domain.Shortcut]string{domain.ShortcutRepair: "thread/resume failed", domain.ShortcutResume: ""}}}}
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	startCommandSocket(t, home, &operator{l0: k, actor: testActor, clock: fixedClock{}})
 	if text := runRenderCommand(t, home, "status", "--text"); !strings.Contains(text, "warning: failed in the last 24 hours: 7 of 7 repairs by the reviewer, 0 of 0 continued sessions;") {
 		t.Errorf("status = %s", text)
@@ -252,7 +253,7 @@ func TestStatusFitsTheScreen(t *testing.T) {
 	if n := strings.Count(formatStatus(lines, []string{"alice"}, testTime, false, nil), "\n"); n > 60 {
 		t.Errorf("status with a warning takes %d lines, want at most 60", n)
 	}
-	for _, want := range []string{"Needs you (10)", "Stopped (10)", "Running (200)", "… 184 more, `teuet status --all`", "Waiting (30)", "… 30 more", "… 12 more"} {
+	for _, want := range []string{"Needs you (10)", "Stopped (10)", "Running (200)", "… 178 more, `teuet status --all`", "Waiting (30)", "… 8 more", "Quota (20)", "… 20 more"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("status lacks %q:\n%s", want, text)
 		}
@@ -262,8 +263,231 @@ func TestStatusFitsTheScreen(t *testing.T) {
 	}
 }
 
+func TestStatusPriorityAndGoals(t *testing.T) {
+	ago := func(d time.Duration) time.Time { return testTime.Add(-d) }
+	var lines []domain.StatusLine
+	for i := range 25 {
+		lines = append(lines, domain.StatusLine{
+			Group: domain.StatusNeedsYou, Ref: domain.ID(fmt.Sprintf("id-kr-000000kr%04d", i)),
+			Title: fmt.Sprintf("Goal %d", i), Why: "kr_landed", Next: "close", Since: ago(time.Hour),
+		})
+	}
+	for i := range 12 {
+		lines = append(lines, domain.StatusLine{
+			Group: domain.StatusRunning, DossierID: domain.ID(fmt.Sprintf("id-item-0000run%04d", i)),
+			Title: fmt.Sprintf("Run %d", i), Why: "running", Stage: domain.StageWork,
+			Role: domain.RunWorker, Round: (i % 3) + 1, Model: "gpt-5",
+			Next: "verify", Since: ago(time.Duration(i+1) * time.Minute),
+		})
+	}
+	for i := range 7 {
+		line := domain.StatusLine{
+			Group: domain.StatusWaiting, DossierID: domain.ID(fmt.Sprintf("id-item-000wait%04d", i)),
+			Title: fmt.Sprintf("Wait %d", i), Why: "waiting", WaitingOn: domain.WaitNode,
+			Role: domain.RunReviewer, Round: 1, Model: "claude-sonnet-4",
+			Next: "start", Since: ago(time.Duration(i+1) * time.Minute),
+		}
+		if i < 3 {
+			line.Stage, line.Role, line.Model, line.Next = domain.StageMerge, domain.RunMerge, "", "merge"
+			line.Detail = &domain.WaitDetail{Token: "merge_busy:id-lead:repo-1", Ref: "id-lead", MergeQueuePos: i + 1}
+			line.WaitsFor = []domain.StatusBlocker{{DossierID: "id-lead", Title: "Lead"}}
+			line.MergeQueuePos = i + 1
+		}
+		lines = append(lines, line)
+	}
+	home := statusLedger(t, lines...)
+	text := runRenderCommand(t, home, "status", "--text")
+	t.Logf("status bytes (12 running, 7 waiting, 25 landed goals): %d", len(text))
+	if n := strings.Count(text, "\n"); n > 60 {
+		t.Fatalf("status takes %d lines, want <= 60:\n%s", n, text)
+	}
+	runIdx, waitIdx, needsIdx := strings.Index(text, "Running (12)"), strings.Index(text, "Waiting (7)"), strings.Index(text, "Needs you (25)")
+	if runIdx < 0 || waitIdx < 0 || needsIdx < 0 || !(runIdx < waitIdx && waitIdx < needsIdx) {
+		t.Errorf("Running and Waiting must appear above Needs you:\n%s", text)
+	}
+	nodes := []domain.NodeStatus{{ID: "alice", RunLimit: "memory (3 runs at once)"}}
+	withNodes := formatStatus(lines, nil, testTime, false, &nodes)
+	if strings.Index(withNodes, "alice  memory") < strings.Index(withNodes, "Needs you (25)") {
+		t.Errorf("node run-limit lines must appear after status groups:\n%s", withNodes)
+	}
+	if !strings.Contains(text, "25 goals have no remaining work") {
+		t.Errorf("status should collapse landed goals into one line:\n%s", text)
+	}
+	if strings.Contains(text, "Goal 0 [") {
+		t.Errorf("status should not print individual landed goals without --all:\n%s", text)
+	}
+	if strings.Contains(text, "… ") {
+		t.Errorf("status should not cut any running or waiting line:\n%s", text)
+	}
+	for i := range 12 {
+		if !strings.Contains(text, fmt.Sprintf("Run %d [0run%04d]  worker #%d (gpt-5) runs  %dm ago", i, i, (i%3)+1, i+1)) {
+			t.Errorf("missing running line %d in:\n%s", i, text)
+		}
+	}
+	for i := range 3 {
+		if !strings.Contains(text, fmt.Sprintf(`Wait %d [wait%04d]  merge #1  waits for "Lead" to finish merging (merge queue #%d)  %dm ago`, i, i, i+1, i+1)) {
+			t.Errorf("missing merge-queue waiting line %d in:\n%s", i, text)
+		}
+	}
+	if !strings.Contains(text, "Wait 3 [wait0003]  reviewer #1 (claude-sonnet-4)  waits for a node  4m ago") {
+		t.Errorf("missing node-waiting line in:\n%s", text)
+	}
+	if all := runRenderCommand(t, home, "status", "--text", "--all"); !strings.Contains(all, "Goal 0 [") || !strings.Contains(all, "Goal 24 [") {
+		t.Errorf("status --all should list all landed goals:\n%s", all)
+	}
+	var raw nowJSON
+	if err := json.Unmarshal([]byte(runRenderCommand(t, home, "status", "--json")), &raw); err != nil {
+		t.Fatal(err)
+	}
+	var sawRunning, sawMergeWait bool
+	for _, l := range raw.Status {
+		if l.DossierID == "id-item-0000run0001" && l.Role == domain.RunWorker && l.Round == 2 && l.Model == "gpt-5" {
+			sawRunning = true
+		}
+		if l.DossierID == "id-item-000wait0001" && l.Role == domain.RunMerge && l.Round == 1 && l.MergeQueuePos == 2 {
+			sawMergeWait = true
+		}
+	}
+	if !sawRunning || !sawMergeWait {
+		t.Errorf("status --json missing new fields: sawRunning=%v sawMergeWait=%v", sawRunning, sawMergeWait)
+	}
+}
+
+func TestShowTimelineAndMultiItem(t *testing.T) {
+	goal5KB := "Deliver compact supervisor views\n" + strings.Repeat("Detailed requirement paragraph for the supervisor view.\n", 90)
+	if len(goal5KB) < 5000 {
+		t.Fatalf("fixture goal too short: %d bytes", len(goal5KB))
+	}
+	d1 := domain.ID("id-dos--0000item0001")
+	d2 := domain.ID("id-dos--0000item0002")
+	q1, s1, e1 := testTime.Add(-20*time.Minute), testTime.Add(-19*time.Minute), testTime.Add(-15*time.Minute)
+	q2, s2, e2 := testTime.Add(-14*time.Minute), testTime.Add(-14*time.Minute), testTime.Add(-13*time.Minute)
+	q3, s3 := testTime.Add(-10*time.Minute), testTime.Add(-9*time.Minute)
+	okOut, failOut := domain.RunSucceeded, domain.RunFailed
+	m1, m2 := "gpt-5", "claude-sonnet-4"
+	durPass, durFail := int64(450), int64(1230)
+	art := domain.Hash(strings.Repeat("a", 64))
+	ev := domain.Hash(strings.Repeat("b", 64))
+
+	view1 := domain.DossierView{
+		ContractVersion: domain.ReadContractVersion,
+		AsOf:            testTime,
+		Dossier: domain.Dossier{
+			ID: d1, Rev: 3, State: domain.DossierRunning, WaitingOn: domain.WaitNode,
+			Intent: domain.Intent{Rev: 3, SHA256: art, IntentDraft: domain.IntentDraft{Title: "First item", Goal: goal5KB}},
+		},
+		Wait: &domain.DossierWait{DossierID: d1, State: domain.DossierRunning, WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: "waiting for a node"}, Since: q3},
+		IntentHistory: []domain.IntentRevision{
+			{Intent: domain.Intent{Rev: 1, SHA256: ev, IntentDraft: domain.IntentDraft{Goal: "Rev 1\n" + goal5KB}}, ChangedBy: testActor, ChangedAt: testTime.Add(-3 * time.Hour)},
+			{Intent: domain.Intent{Rev: 2, SHA256: ev, IntentDraft: domain.IntentDraft{Goal: "Rev 2\n" + goal5KB}}, ChangedBy: testActor, ChangedAt: testTime.Add(-2 * time.Hour)},
+			{Intent: domain.Intent{Rev: 3, SHA256: art, IntentDraft: domain.IntentDraft{Goal: goal5KB}}, ChangedBy: testActor, ChangedAt: testTime.Add(-time.Hour)},
+		},
+		Runs: []domain.Run{
+			{ID: "id-run-00000001", DossierID: &d1, Role: domain.RunWorker, Runtime: "codex", Model: &m1, LeaseEpoch: 1, QueuedAt: q1, LeasedAt: &s1, EndedAt: &e1, Outcome: &okOut, Cause: domain.RunCauseFirst, IntentRev: 3},
+			{ID: "id-run-00000002", DossierID: &d1, Role: domain.RunVerifier, Runtime: "builtin", LeaseEpoch: 1, QueuedAt: q2, LeasedAt: &s2, EndedAt: &e2, Outcome: &failOut, IntentRev: 3},
+			{ID: "id-run-00000003", DossierID: &d1, Role: domain.RunWorker, Runtime: "claude", Model: &m2, LeaseEpoch: 1, QueuedAt: q3, LeasedAt: &s3, Cause: domain.RunCauseFailedCheck, IntentRev: 3},
+		},
+		ProbeResults: []domain.ProbeResult{
+			{ID: "p-vet", DossierID: d1, IntentRev: 3, DeliverySHA256: art, CheckID: "go-vet", RunID: "id-run-00000002", EvidenceSHA256: ev, Result: domain.VerificationPass, DurationMs: &durPass, RecordedAt: e2},
+			{ID: "p-test", DossierID: d1, IntentRev: 3, DeliverySHA256: art, CheckID: "scoped-go-test", RunID: "id-run-00000002", EvidenceSHA256: ev, Result: domain.VerificationFail, DurationMs: &durFail, RecordedAt: e2},
+		},
+		ProbeFailures: map[domain.ID]string{"p-test": "TestFoo: foo_test.go:42: got 1, want 2"},
+	}
+	view2 := domain.DossierView{
+		ContractVersion: domain.ReadContractVersion,
+		AsOf:            testTime,
+		Dossier: domain.Dossier{
+			ID: d2, Rev: 1, State: domain.DossierOpen, WaitingOn: domain.WaitNone,
+			Intent: domain.Intent{Rev: 1, SHA256: ev, IntentDraft: domain.IntentDraft{Title: "Second item", Goal: "Short second goal"}},
+		},
+	}
+
+	k := &multiShowKernel{views: map[domain.ID]domain.DossierView{d1: view1, d2: view2}}
+	home := testutil.SocketDir(t)
+	startCommandSocket(t, home, &operator{l0: k, actor: testActor, clock: fixedClock{}})
+
+	shortOut := runRenderCommand(t, home, "show", string(d1), "--text")
+	t.Logf("show short bytes (5KB goal, 3 revisions): %d", len(shortOut))
+	if len(shortOut) >= 4000 {
+		t.Fatalf("short show output is too large (%d bytes):\n%s", len(shortOut), shortOut)
+	}
+	runsIdx := strings.Index(shortOut, "  Runs (3):\n")
+	goalIdx := strings.Index(shortOut, "  Goal:")
+	if runsIdx < 0 || goalIdx < 0 || runsIdx > goalIdx {
+		t.Fatalf("Runs must appear before Goal:\n%s", shortOut)
+	}
+	for _, want := range []string{
+		"State:      running (waiting_on: node)",
+		"Reason:     waiting for a node",
+		"worker #1  gpt-5  queued=2026-01-02T02:44:05Z  started=2026-01-02T02:45:05Z  ended=2026-01-02T02:49:05Z  outcome=succeeded  cause=first",
+		"verifier #1  builtin  queued=2026-01-02T02:50:05Z  started=2026-01-02T02:50:05Z  ended=2026-01-02T02:51:05Z  outcome=failed",
+		"* go-vet  pass  450ms",
+		"* scoped-go-test  fail  1.2s  TestFoo: foo_test.go:42: got 1, want 2",
+		"worker #2  claude-sonnet-4  queued=2026-01-02T02:54:05Z  started=2026-01-02T02:55:05Z  ended=-  outcome=active  cause=failed_check",
+		"`teuet show --all item0001` for full goal",
+		"- rev 1 (bbbbbbbbbbbb) by test-owner 3h ago: Rev 1 …",
+		"- rev 2 (bbbbbbbbbbbb) by test-owner 2h ago: Rev 2 …",
+	} {
+		if !strings.Contains(shortOut, want) {
+			t.Errorf("short show missing %q:\n%s", want, shortOut)
+		}
+	}
+	if strings.Contains(shortOut, "Detailed requirement paragraph") {
+		t.Errorf("short show should not dump full multi-line goal body:\n%s", shortOut)
+	}
+
+	fullOut := runRenderCommand(t, home, "show", "--all", string(d1), "--text")
+	t.Logf("show --all bytes (5KB goal, 3 revisions): %d", len(fullOut))
+	if strings.Count(fullOut, "Detailed requirement paragraph") < 200 {
+		t.Errorf("show --all should include full goal and earlier revisions (got %d bytes)", len(fullOut))
+	}
+
+	var one dossierJSON
+	if err := json.Unmarshal([]byte(runRenderCommand(t, home, "show", string(d1), "--json")), &one); err != nil {
+		t.Fatal(err)
+	}
+	if len(one.Runs) != 3 || one.Runs[0].Round != 1 || one.Runs[0].Cause != domain.RunCauseFirst || one.Runs[2].Round != 2 || one.Runs[2].Cause != domain.RunCauseFailedCheck {
+		t.Errorf("show --json runs missing round/cause: %+v", one.Runs)
+	}
+	if one.ProbeFailures["p-test"] != "TestFoo: foo_test.go:42: got 1, want 2" {
+		t.Errorf("show --json missing probe_failures: %+v", one.ProbeFailures)
+	}
+
+	multiText := runRenderCommand(t, home, "show", string(d1), string(d2), "--text")
+	if !strings.Contains(multiText, "Dossier item0001 (rev 3)") || !strings.Contains(multiText, "Dossier item0002 (rev 1)") {
+		t.Errorf("multi-item show missing items:\n%s", multiText)
+	}
+	if strings.Contains(multiText, "Detailed requirement paragraph") {
+		t.Errorf("multi-item show should print short form:\n%s", multiText)
+	}
+	var many []dossierJSON
+	if err := json.Unmarshal([]byte(runRenderCommand(t, home, "show", string(d1), string(d2), "--json")), &many); err != nil || len(many) != 2 {
+		t.Errorf("multi-item show --json = %d items, err=%v", len(many), err)
+	}
+}
+
+type multiShowKernel struct {
+	operatorLedger
+	views map[domain.ID]domain.DossierView
+}
+
+func (m *multiShowKernel) DossierView(_ context.Context, id domain.ID) (domain.DossierView, error) {
+	if v, ok := m.views[id]; ok {
+		return v, nil
+	}
+	return domain.DossierView{}, fmt.Errorf("not found: %s", id)
+}
+
+func (m *multiShowKernel) Now(context.Context, domain.ID) (domain.NowView, error) {
+	return domain.NowView{ContractVersion: domain.ReadContractVersion, AsOf: testTime, Status: []domain.StatusLine{}}, nil
+}
+
+func (m *multiShowKernel) ResolveID(_ context.Context, _ domain.EntityKind, prefix string) (domain.ID, error) {
+	return domain.ID(prefix), nil
+}
+
 func TestStatusPeople(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	people := []domain.PersonStatus{
 		{
 			Member:         "alice",
@@ -324,5 +548,21 @@ func TestSupervisorTokensText(t *testing.T) {
 	writeTokenReport(&b, domain.TokenReport{SupervisorNotAssigned: new(int64(50))})
 	if !strings.Contains(b.String(), "Supervisor tokens not assigned to an item: 50\n") {
 		t.Errorf("efficiency: %s", b.String())
+	}
+}
+
+func TestReviewCheckWaitText(t *testing.T) {
+	detail := &domain.WaitDetail{Token: domain.ReviewWaitingForChecks}
+	line := domain.StatusLine{Group: domain.StatusRunning, Why: "running", Stage: domain.StageVerify,
+		Role: domain.RunVerifier, Detail: detail, Since: testTime}
+	view := encodeDossier(domain.DossierView{Wait: &domain.DossierWait{Detail: detail, Since: testTime}})
+	view.Status = &line
+	for surface, got := range map[string]string{
+		"show":   formatDossierView(view, testTime),
+		"status": runRenderCommand(t, statusLedger(t, line), "status", "--text"),
+	} {
+		if strings.Count(got, detail.Token) != 1 {
+			t.Errorf("%s should show the review wait once:\n%s", surface, got)
+		}
 	}
 }

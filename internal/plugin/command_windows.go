@@ -138,17 +138,16 @@ func canonicalEnv(env map[string]string) map[string]string {
 	return out
 }
 
-// MSYS interprets escaped double quotes differently outside a quoted
-// argument. Keep each argument to its shell inside quotes.
+// MSYS interprets backslash pairs and escaped double quotes inside quoted arguments.
+var msysArg = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
 func windowsCommandLine(cmd *exec.Cmd) string {
 	if !strings.EqualFold(filepath.Base(cmd.Path), "sh.exe") {
 		return windows.ComposeCommandLine(cmd.Args)
 	}
 	line := windows.ComposeCommandLine(cmd.Args[:1])
 	for _, arg := range cmd.Args[1:] {
-		// A temporary leading space forces EscapeArg to quote the whole argument.
-		quoted := windows.EscapeArg(" " + arg)
-		line += ` "` + quoted[2:]
+		line += ` "` + msysArg.Replace(arg) + `"`
 	}
 	return line
 }

@@ -2,7 +2,6 @@ package nodeagent
 
 import (
 	"context"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -12,13 +11,11 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 )
 
-func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPayload, head, checkout, root string, run domain.Run, checks []domain.Check, probes []kernel.ProbeEvidence, addEvidence func(plugin.VerifyResult) domain.Hash) {
+func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPayload, head, checkout string, run domain.Run, checks []domain.Check, probes []kernel.ProbeEvidence, addEvidence func(plugin.VerifyResult) domain.Hash) {
 	if !slices.ContainsFunc(probes, func(probe kernel.ProbeEvidence) bool { return probe.Result != domain.VerificationPass }) {
 		return
 	}
 	history, historyReason := batchHistory(ctx, checkout, payload.BatchGreenCommit, head, payload.BatchMergeCommits)
-	// A fresh worktree for each trial keeps generated files and edits from earlier checks out.
-	trialPath := filepath.Join(root, "trial")
 	for i := range probes {
 		probe := &probes[i]
 		if probe.Result == domain.VerificationPass {
@@ -31,7 +28,7 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 		}
 		req := plugin.VerifyRequest{
 			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, IntentRev: run.IntentRev,
-			Fresh: true, Worktree: trialPath, Env: a.cpuEnv(),
+			Fresh: true, Env: a.cpuEnv(),
 			OnOutput: func() { a.touchLastEvent(run.ID, run.LeaseEpoch, a.now()) },
 		}
 		for _, check := range checks {
@@ -42,12 +39,13 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 		}
 		trial := func(commit string) domain.VerificationResult {
 			t := kernel.BatchTrial{Commit: commit, Result: domain.VerificationInconclusive}
-			if _, err := merge.RunGit(ctx, checkout, "worktree", "add", "--quiet", "--detach", trialPath, commit); err == nil {
-				req.Commit = commit
+			// A fresh path lets each trial run even if earlier cleanup failed.
+			if path, cleanup, err := scratchWorktree(ctx, checkout, commit); err == nil {
+				defer cleanup()
+				req.Worktree, req.Commit = path, commit
 				if res, err := a.verifier.Verify(ctx, req); err == nil && res.ReusedFrom == "" {
 					t.Result, t.Evidence = res.Result, addEvidence(res)
 				}
-				_, _ = merge.RunGit(ctx, checkout, "worktree", "remove", "--force", trialPath)
 			}
 			failure.Trials = append(failure.Trials, t)
 			return t.Result

@@ -97,38 +97,38 @@ func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, repo
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	next, err = c.continueUnread(next)
+	next, err = c.continueMessageRework(next)
 	if err != nil {
 		return domain.Dossier{}, err
 	}
 	return c.evaluateAcceptance(next, "")
 }
 
-// continueUnread takes a delivery back before its review or merge while a `teuet say` message
-// waits for a run, and continues the worker session, whose lease carries the unread corrections
-// (SPEC §2.7).
-func (c command) continueUnread(d domain.Dossier) (domain.Dossier, error) {
+// continueMessageRework returns a delivery to its worker while a rework request, or a
+// message sent to a worker before it delivered, is still unread (SPEC §2.7).
+func (c command) continueMessageRework(d domain.Dossier) (domain.Dossier, error) {
 	if d.State != domain.DossierDelivered {
 		return d, nil
 	}
 	pending, err := c.tx.PendingLiveMessages(c.ctx, d.ID)
-	if err != nil || len(pending) == 0 {
-		return d, err
-	}
-	review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
 	if err != nil {
 		return d, err
 	}
-	// A reviewer that ended without success has left its messages to the next one.
-	reviewerAhead := !review.Cleared && !slices.ContainsFunc(review.Runs, func(run domain.Run) bool {
-		return run.Role == domain.RunReviewer && run.Kind != domain.KindShadow && review.Matches[run.ID] &&
-			(run.Outcome == nil || *run.Outcome == domain.RunSucceeded)
-	})
-	if reviewerAhead && !slices.ContainsFunc(pending, func(m domain.Steer) bool { return !dispatch.ForReviewer(m) }) {
+	detail := domain.EventDetail{ReasonCode: dispatch.UnreadMessageCode}
+	for _, note := range pending {
+		if note.Payload.Rework || note.TargetRunID != nil {
+			detail.RelatedIDs = append(detail.RelatedIDs, note.ID)
+		}
+	}
+	if len(detail.RelatedIDs) == 0 {
 		return d, nil
 	}
+	runs, err := c.tx.Runs(c.ctx, &d.ID)
+	if err != nil {
+		return d, err
+	}
 	// A commit can be observed before the receipt of the worker that is still at work.
-	if activeWorkerRun(review.Runs, d.Intent.Rev) != nil {
+	if activeWorkerRun(runs, d.Intent.Rev) != nil {
 		return d, nil
 	}
 	if landing, err := c.landing(d); err != nil || landing {
@@ -139,14 +139,6 @@ func (c command) continueUnread(d domain.Dossier) (domain.Dossier, error) {
 	}
 	if err := c.withdrawSupersededAsks(d.ID); err != nil {
 		return d, err
-	}
-	detail := domain.EventDetail{ReasonCode: dispatch.UnreadMessageCode}
-	if !reviewerAhead {
-		for _, note := range pending {
-			if dispatch.ForReviewer(note) {
-				detail.RelatedIDs = append(detail.RelatedIDs, note.ID)
-			}
-		}
 	}
 	next := d
 	next.State = domain.DossierRunning
@@ -176,8 +168,8 @@ func (c command) landing(d domain.Dossier) (bool, error) {
 	}), err
 }
 
-// refuseUnreadable refuses a message that no run of the item would read any more.
-func (c command) refuseUnreadable(d domain.Dossier) error {
+// refuseLandedRework protects a delivery while it is landing and after it lands.
+func (c command) refuseLandedRework(d domain.Dossier) error {
 	closed := d.State == domain.DossierConfirmed
 	switch d.State {
 	case domain.DossierCancelled:
@@ -349,27 +341,33 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 				req.Live = false
 				req.TargetRunID = nil
 				req.Payload.Remark = true
+				req.Payload.Rework = false
 			}
 		} else {
 			if err := c.requireMayChangeItem(d.Owner); err != nil {
 				return steer.Result{}, err
 			}
 		}
-		if req.Live {
-			if err := c.refuseUnreadable(d); err != nil {
+		if req.Payload.Rework {
+			if err := c.refuseLandedRework(d); err != nil {
 				return steer.Result{}, err
 			}
 		}
 		req.BySupervisor = c.bySupervisor()
 		effects := steerEffects{command: c, now: req.Now}
 		result, err := s.steering.Apply(ctx, c.tx, &effects, actor, req, c.at)
-		if err == nil && req.Live {
-			if d, err = c.tx.Dossier(ctx, d.ID); err == nil {
-				_, err = c.reconcileDelivery(d, nil)
-			}
+		if err == nil && req.Payload.Rework && d.State == domain.DossierDelivered {
+			next, err := c.reconcileDelivery(d, nil)
 			if err != nil {
 				return steer.Result{}, err
 			}
+			if next.State == domain.DossierRunning {
+				result.DeliveryTakenBack, err = c.messageTookBackDelivery(d.ID, result.Steer.ID)
+				if err != nil {
+					return steer.Result{}, err
+				}
+			}
+			result.CurrentRev = next.Rev
 		}
 		if err == nil && strangerRemark && result.Steer != nil {
 			hasSup, err := c.hasSupervisor(d.Owner)

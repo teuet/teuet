@@ -325,25 +325,27 @@ func gitRun(t *testing.T, root string, args ...string) {
 }
 
 func gitOut(ctx context.Context, root string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{
-		"--no-pager",
-		"-c", "advice.detachedHead=false",
-		"-c", "user.name=Merge Runner",
-		"-c", "user.email=merge@example.invalid",
-		"-c", "commit.gpgSign=false",
-		"-c", "core.hooksPath=" + os.DevNull,
-		"-C", root,
-	}, args...)...)
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "GIT_") })
-	cmd.Env = append(cmd.Env, testcmd.GitConfigEnv()...)
-	cmd.Env = append(cmd.Env,
-		"GIT_AUTHOR_DATE=2025-01-02T03:04:05Z",
-		"GIT_COMMITTER_DATE=2025-01-02T03:04:05Z",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_ALLOW_PROTOCOL=",
-		"GIT_NO_LAZY_FETCH=1",
-	)
-	out, err := cmd.CombinedOutput()
+	out, err := RunGitCombined(ctx, func() *exec.Cmd {
+		cmd := exec.CommandContext(ctx, "git", append([]string{
+			"--no-pager",
+			"-c", "advice.detachedHead=false",
+			"-c", "user.name=Merge Runner",
+			"-c", "user.email=merge@example.invalid",
+			"-c", "commit.gpgSign=false",
+			"-c", "core.hooksPath=" + os.DevNull,
+			"-C", root,
+		}, args...)...)
+		cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "GIT_") })
+		cmd.Env = append(cmd.Env, testcmd.GitConfigEnv()...)
+		cmd.Env = append(cmd.Env,
+			"GIT_AUTHOR_DATE=2025-01-02T03:04:05Z",
+			"GIT_COMMITTER_DATE=2025-01-02T03:04:05Z",
+			"GIT_TERMINAL_PROMPT=0",
+			"GIT_ALLOW_PROTOCOL=",
+			"GIT_NO_LAZY_FETCH=1",
+		)
+		return cmd
+	})
 	text := strings.TrimSpace(string(out))
 	if err != nil {
 		return text, fmt.Errorf("git %s: %w (%s)", args[0], err, text)

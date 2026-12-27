@@ -76,6 +76,12 @@ func (x *externalDrill) handIn(content string) (lease kernel.PullLeaseResult, bu
 func (x *externalDrill) clear(bundle domain.Hash) {
 	x.t.Helper()
 	review := x.pull(domain.RunReviewer)
+	x.checkBundle()
+	x.approveBundle(review, bundle)
+}
+
+func (x *externalDrill) checkBundle() {
+	x.t.Helper()
 	verify := x.pull(domain.RunVerifier)
 	receipt := x.node.executeRun(x.ctx, *verify.Run, verify)
 	if len(receipt.Probes) != 1 || receipt.Probes[0].Result != domain.VerificationPass {
@@ -83,6 +89,10 @@ func (x *externalDrill) clear(bundle domain.Hash) {
 	}
 	x.finish(verify.Run, receipt)
 	x.idle(domain.RunMerge)
+}
+
+func (x *externalDrill) approveBundle(review kernel.PullLeaseResult, bundle domain.Hash) {
+	x.t.Helper()
 	x.equal("reviewed bundle", review.ReviewArtifact, bundle)
 	x.equal("place the files leave for", review.Place, "notes")
 	x.finish(review.Run, kernel.RunReceipt{
@@ -222,7 +232,9 @@ func TestCorrectedBundleIsANewChange(t *testing.T) {
 	if !strings.Contains(lease.Brief, "Cover the second case") {
 		t.Fatalf("the worker is not told why: %s", lease.Brief)
 	}
-	x.clear(second)
+	// Past runs measured this same check as fast enough to gate the next review.
+	x.checkBundle()
+	x.approveBundle(x.pull(domain.RunReviewer), second)
 	x.clock.at = x.clock.at.Add(time.Second)
 	x.publish(d)
 	x.equal("a new operation", x.effect(d).OpID != first.OpID, true)

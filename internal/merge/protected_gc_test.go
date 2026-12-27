@@ -12,13 +12,15 @@ import (
 // so the repository's installed reference-transaction hook actually runs.
 func gitWithHooks(t *testing.T, root string, args ...string) (string, error) {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", root}, args...)...)
-	cmd.Env = append(os.Environ(),
-		"GIT_AUTHOR_DATE=2025-01-02T03:04:05Z",
-		"GIT_COMMITTER_DATE=2025-01-02T03:04:05Z",
-		"GIT_TERMINAL_PROMPT=0",
-	)
-	out, err := cmd.CombinedOutput()
+	out, err := RunGitCombined(t.Context(), func() *exec.Cmd {
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", root}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_DATE=2025-01-02T03:04:05Z",
+			"GIT_COMMITTER_DATE=2025-01-02T03:04:05Z",
+			"GIT_TERMINAL_PROMPT=0",
+		)
+		return cmd
+	})
 	return string(out), err
 }
 

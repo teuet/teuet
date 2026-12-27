@@ -1,6 +1,7 @@
 package merge
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -22,13 +23,15 @@ $result = (Get-CimInstance Win32_Process -Filter "ProcessId=$native").ParentProc
 
 // Git for Windows puts a launcher in PATH. Start the actual Git executable so
 // the PID written in the permit is the PID the reference hook will see.
-func usePermitGit(cmd *exec.Cmd) error {
+func usePermitGit(ctx context.Context, cmd *exec.Cmd) error {
 	if cmd.Err != nil {
 		return cmd.Err
 	}
-	probe := exec.Command(cmd.Path, "--exec-path")
-	probe.Env = cmd.Env
-	out, err := probe.Output()
+	out, _, err := runCommand(ctx, func() *exec.Cmd {
+		probe := exec.CommandContext(ctx, cmd.Path, "--exec-path")
+		probe.Env = cmd.Env
+		return probe
+	}, false)
 	if err != nil {
 		return fmt.Errorf("locate Git for Windows: %w", err)
 	}

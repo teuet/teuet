@@ -67,7 +67,7 @@ func TestCombinedFailureReturnsToWorker(t *testing.T) {
 		if req.LowestEffort {
 			t.Fatal("a combined failure must keep the item's normal tier")
 		}
-		for _, want := range []string{"not a mechanical rebase", "passed its checks alone", "fails together with main at " + tip,
+		for _, want := range []string{"not a mechanical rebase", "failed checks on a candidate based on " + tip,
 			"example.invalid/m/b: TestDoubleIsTwice", "Rebase onto " + tip + " first, then repair.", "Adapt the change on the current main"} {
 			if !strings.Contains(req.BriefOverride, want) {
 				t.Fatalf("round %d brief %q lacks %q", round, req.BriefOverride, want)

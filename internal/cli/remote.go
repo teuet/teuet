@@ -187,6 +187,7 @@ type operatorLedger interface {
 	DenyVerdict(ctx context.Context, actor domain.Principal, req kernel.DenyVerdictRequest) (domain.Verdict, error)
 	OpenAsk(ctx context.Context, actor domain.Principal, req kernel.AskRequest) (domain.Ask, error)
 	AnswerAsk(ctx context.Context, actor domain.Principal, req kernel.AskAnswer) (domain.Ask, error)
+	AnswerAlert(ctx context.Context, actor domain.Principal, req kernel.AlertAnswerRequest) (domain.Alert, error)
 	WithdrawAsk(ctx context.Context, actor domain.Principal, askID domain.ID) (domain.Ask, error)
 	DecideFinding(ctx context.Context, actor domain.Principal, req kernel.DecideFindingRequest) (domain.AuditFinding, error)
 	ApproveProposal(ctx context.Context, actor domain.Principal, req kernel.ApproveProposalRequest) (domain.Proposal, domain.GenomeVersion, error)
@@ -263,6 +264,7 @@ type commandClient interface {
 	DenyVerdict(ctx context.Context, req kernel.DenyVerdictRequest) (domain.Verdict, error)
 	OpenAsk(ctx context.Context, req kernel.AskRequest) (domain.Ask, error)
 	AnswerAsk(ctx context.Context, req kernel.AskAnswer) (domain.Ask, error)
+	AnswerAlert(ctx context.Context, req kernel.AlertAnswerRequest) (domain.Alert, error)
 	WithdrawAsk(ctx context.Context, askID domain.ID) (domain.Ask, error)
 	DecideFinding(ctx context.Context, req kernel.DecideFindingRequest) (domain.AuditFinding, error)
 	SubmitProposal(ctx context.Context, req kernel.SubmitProposalRequest) (domain.Proposal, error)
@@ -418,6 +420,10 @@ func (r remoteLedger) OpenAsk(ctx context.Context, _ domain.Principal, req kerne
 
 func (r remoteLedger) AnswerAsk(ctx context.Context, _ domain.Principal, req kernel.AskAnswer) (domain.Ask, error) {
 	return r.commandClient.AnswerAsk(ctx, req)
+}
+
+func (r remoteLedger) AnswerAlert(ctx context.Context, _ domain.Principal, req kernel.AlertAnswerRequest) (domain.Alert, error) {
+	return r.commandClient.AnswerAlert(ctx, req)
 }
 
 func (r remoteLedger) WithdrawAsk(ctx context.Context, _ domain.Principal, askID domain.ID) (domain.Ask, error) {

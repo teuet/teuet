@@ -607,6 +607,19 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		detail.RelatedIDs = append(detail.RelatedIDs, *run.FailoverFrom)
 		detail.ReasonCode = "failover"
 	}
+	if reviewsDelivery(run, dossierVal) && dossierVal.Intent.HasRequiredCommandCheck() {
+		after, err := reviewAfterChecks(ctx, tx, dossierVal)
+		if err != nil {
+			return EnqueueResult{}, err
+		}
+		if after {
+			hash, err := json.Marshal(dossierVal.Delivery.ArtifactSHA256)
+			if err != nil {
+				return EnqueueResult{}, err
+			}
+			detail.Changes = append(detail.Changes, domain.FieldChange{Field: reviewAfterChecksField, After: hash})
+		}
+	}
 	ev := domain.AuditRow{
 		EventID:    s.ids.NewID(),
 		Kind:       eventKind,
@@ -748,14 +761,12 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		if r.DossierID != nil {
 			d = dossierByID[*r.DossierID]
 			kind, scope = "KR", string(d.KRID)
-			if r.Role == domain.RunWorker && r.Kind != domain.KindShadow {
+			if itemWorker(r) {
 				runs, err := loadDossierRuns(*r.DossierID)
 				if err != nil {
 					return PullResult{}, err
 				}
-				started = slices.ContainsFunc(runs, func(prev domain.Run) bool {
-					return prev.Role == domain.RunWorker && prev.Kind != domain.KindShadow && prev.LeaseEpoch > 0
-				})
+				started = startedWorker(r, runs)
 			}
 		}
 		if kind == "KR" {
@@ -776,6 +787,27 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		keys[r.ID] = key
 	}
 	slices.SortFunc(queued, func(a, b domain.Run) int { return keys[a.ID].compare(keys[b.ID]) })
+	var mergePos map[domain.ID]int
+	if waits != nil {
+		mergePos = map[domain.ID]int{}
+		repoCount := map[domain.ID]int{}
+		for _, r := range queued {
+			if r.Kind == domain.KindShadow || r.Role != domain.RunMerge || r.DossierID == nil {
+				continue
+			}
+			d := dossierByID[*r.DossierID]
+			pos := 0
+			for _, target := range d.RepoTargets {
+				repoCount[target.RepoID]++
+				pos = max(pos, repoCount[target.RepoID])
+			}
+			if pos == 0 {
+				repoCount[""]++
+				pos = repoCount[""]
+			}
+			mergePos[r.ID] = pos
+		}
+	}
 
 	fleetNodes, err := tx.Nodes(ctx)
 	if err != nil {
@@ -866,8 +898,44 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 	sampleBusy := slices.ContainsFunc(allRuns, func(r domain.Run) bool {
 		return weekly(r) && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
 	})
+	first := usage{busy: map[domain.ID]int{}}
+	firstRuns := map[domain.ID]bool{}
+	var holders []domain.Run
+	if slices.ContainsFunc(queued, func(run domain.Run) bool {
+		return itemWorker(run) && (waits != nil || keys[run.ID].rank == 2)
+	}) {
+		for _, run := range allRuns {
+			if run.LeaseEpoch == 0 || run.EndedAt != nil {
+				continue
+			}
+			holders = append(holders, run)
+			if itemWorker(run) {
+				history, err := loadDossierRuns(*run.DossierID)
+				if err != nil {
+					return PullResult{}, err
+				}
+				if !startedWorker(run, history) {
+					firstRuns[run.ID] = true
+					first.start(run.Role, run.NodeID, dossierByID[*run.DossierID].KRID, run.PoolID, run.Runtime)
+				}
+			}
+		}
+	}
+	liveUsage := used
+	if waits != nil {
+		liveUsage.busy = maps.Clone(used.busy)
+	}
+	preview := previewWorkers(queued, keys)
+	candidates := queued
+	if len(preview) > 0 {
+		candidates = append(preview, queued...)
+	}
+	continued := map[domain.ID]int{}
 queue:
-	for _, run := range queued {
+	for index, run := range candidates {
+		key := keys[run.ID]
+		firstRound := itemWorker(run) && key.rank == 2
+		previewing := index < len(preview)
 		// A checked single delivery publishes through the ordinary fenced path
 		// while keeping the held round's branch turn and deadline.
 		heldPublication := slices.ContainsFunc(roundQueue.ordinary[run.ID], func(branch heldMergeTarget) bool {
@@ -881,6 +949,7 @@ queue:
 		var changed []string // delivered paths a merge run claims instead of the hint
 		var publicationComplete bool
 		var heldTarget, checkTarget heldMergeTarget
+		var checkProtected bool
 		var checking []merge.Candidate
 		if run.DossierID != nil {
 			d, ok := dossierByID[*run.DossierID]
@@ -917,6 +986,17 @@ queue:
 			if run.Role == domain.RunMerge && d.Delivery == nil {
 				continue
 			}
+			waiting, _, err := ReviewCheckWait(ctx, tx, d, run)
+			if err != nil {
+				return PullResult{}, err
+			}
+			if waiting {
+				if waits != nil {
+					waits[run.ID] = domain.DossierWait{WaitingOn: domain.WaitNone, Since: run.QueuedAt,
+						Detail: &domain.WaitDetail{Token: domain.ReviewWaitingForChecks}}
+				}
+				continue
+			}
 			if pinned, err = PinnedTo(ctx, tx, d, run); err != nil {
 				return PullResult{}, err
 			}
@@ -948,11 +1028,7 @@ queue:
 					}
 				}
 				if run.Role == domain.RunMerge && !reviewed {
-					// Merge waits for both the review and the pre-merge verifier (dossier goal:
-					// run the reviewer and the pre-merge verifier concurrently, merge waits for
-					// both). The verifier below is no longer gated on review -- it is leased as
-					// soon as it is queued, in parallel with the reviewer above -- only the
-					// merge itself still waits here.
+					// Publication waits for review. The verifier can lease as soon as queued.
 					continue
 				}
 				if run.Role == domain.RunVerifier && !published && !VerifierBeforeMerge(d) {
@@ -1001,22 +1077,27 @@ queue:
 					if len(branches) == 1 {
 						branch := branches[0]
 						round := roundQueue.rounds[branch]
-						if round.held {
-							wait, _, err := ordinaryRoundWait(ctx, tx, run, d, branches, roundQueue.rounds)
+						wait, _, err := ordinaryRoundWait(ctx, tx, run, d, branches, roundQueue.rounds)
+						if err != nil {
+							return PullResult{}, err
+						}
+						if wait.Detail != nil {
+							if waits != nil {
+								waits[run.ID] = wait
+							}
+							continue
+						}
+						if !round.live {
+							_, pending, repeat, err := mergeVerification(ctx, tx, d)
 							if err != nil {
 								return PullResult{}, err
 							}
-							if wait.Detail != nil {
-								if waits != nil {
-									waits[run.ID] = wait
-								}
+							if (pending || repeat) && (roundQueue.merging[branch] || req.Target != nil && roundQueue.draining(branch, allRuns)) {
 								continue
 							}
-						}
-						// Only one round holds a turn. Other ordinary verifiers can
-						// still check private replays and recheck if their inputs move.
-						if !round.live && !roundQueue.merging[branch] && !roundQueue.draining(branch, allRuns) {
-							checkTarget = branch
+							if pending || reviewed && firstCheckCanStack(d) {
+								checkTarget, checkProtected = branch, repeat
+							}
 						}
 					}
 				}
@@ -1077,7 +1158,7 @@ queue:
 				for _, target := range d.RepoTargets {
 					if owner := merging[target.RepoID]; owner != "" {
 						if waits != nil {
-							waits[run.ID] = domain.DossierWait{WaitingOn: domain.WaitNone, Detail: &domain.WaitDetail{Ref: owner, Token: fmt.Sprintf("%s%s:%s", domain.MergeBusyPrefix, owner, target.RepoID)}}
+							waits[run.ID] = domain.DossierWait{WaitingOn: domain.WaitNone, Since: run.QueuedAt, Detail: &domain.WaitDetail{Ref: owner, Token: fmt.Sprintf("%s%s:%s", domain.MergeBusyPrefix, owner, target.RepoID)}}
 						}
 						continue queue
 					}
@@ -1139,15 +1220,21 @@ queue:
 		if err != nil {
 			return PullResult{}, err
 		}
-		filtered := filterArms(servingNodes(fleetNodes, run), runPools, dossierPtr, run.Role, raised, "", inFlightByPool, now, exclude, returning)
-		if pinned != nil {
-			filtered.survivors = slices.DeleteFunc(filtered.survivors, func(c armCandidate) bool { return c.node.ID != pinned.NodeID })
+		filter := func(inFlight map[domain.ID]int, returning map[domain.ID]bool) filterOutcome {
+			out := filterArms(servingNodes(fleetNodes, run), runPools, dossierPtr, run.Role, raised, "", inFlight, now, exclude, returning)
+			if pinned != nil {
+				out.survivors = slices.DeleteFunc(out.survivors, func(c armCandidate) bool { return c.node.ID != pinned.NodeID })
+			}
+			if run.Role == domain.RunWorker {
+				if runtime := checkingPreference(dossier, fleetNodes, room, out.survivors); runtime != "" {
+					return filterOutcome{waitReason: domain.WaitNode, cause: "waiting for the first check of " + runtime}
+				}
+			}
+			return out
 		}
+		filtered := filter(inFlightByPool, returning)
 		var limit *domain.RunLimit
 		if run.Role == domain.RunWorker {
-			if runtime := checkingPreference(dossier, fleetNodes, room, filtered.survivors); runtime != "" {
-				filtered = filterOutcome{waitReason: domain.WaitNode, cause: "waiting for the first check of " + runtime}
-			}
 			filtered.survivors, limit = limitArms(used.reached, dossier.KRID, filtered.survivors)
 		}
 		if len(filtered.survivors) == 0 && waits == nil {
@@ -1167,7 +1254,35 @@ queue:
 		if req.Target != nil {
 			ranked = slices.DeleteFunc(ranked, func(a armCandidate) bool { return a.node.ID != req.NodeID })
 		}
-		selected, wait := used.choose(run, ranked, room)
+		var holdFirst func(armCandidate) string
+		if firstRound {
+			holdFirst = func(arm armCandidate) string {
+				switch {
+				case key.firstBy == 2 && used.neededByContinued(arm, room, continued, now):
+					return "waiting for continued work to take its turn"
+				case used.reservesWorker(arm, room, first.busy, now):
+					return "waiting for a place beyond the one reserved for continued work"
+				}
+				return ""
+			}
+		}
+		selected, wait := used.choose(run, ranked, room, holdFirst)
+		if previewing {
+			if selected.node.ID != "" {
+				scopes := map[domain.ID]bool{}
+				for _, arm := range ranked {
+					if choice, _ := used.choose(run, []armCandidate{arm}, room, nil); choice.node.ID != "" {
+						for _, limit := range used.workerLimits(arm, room, now) {
+							scopes[limit.scope] = true
+						}
+					}
+				}
+				for scope := range scopes {
+					continued[scope]++
+				}
+			}
+			continue
+		}
 		if selected.node.ID == "" {
 			if waits != nil {
 				switch {
@@ -1178,7 +1293,23 @@ queue:
 				case filtered.cause != "":
 					wait = domain.DossierWait{WaitingOn: filtered.waitReason, Detail: &domain.WaitDetail{Token: filtered.cause}}
 				}
+				if itemWorker(run) && !firstRound && !held && used.reached[dossier.KRID].Scope == "" &&
+					(wait.WaitingOn != domain.WaitQuota || filtered.rejection == RejectQuota) {
+					fitting := filter(nil, nil)
+					if reason := liveUsage.workerCapacityWait(fitting.survivors, room, holders, firstRuns, now); reason != "" {
+						wait = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: reason}}
+					}
+				}
 				if wait.Detail != nil {
+					if !isDeterministicRole(run.Role) && len(ranked) > 0 {
+						detail := *wait.Detail
+						if ranked[0].model != nil && *ranked[0].model != "" {
+							detail.Model = *ranked[0].model
+						} else {
+							detail.Model = ranked[0].pool.Runtime
+						}
+						wait.Detail = &detail
+					}
 					waits[run.ID] = wait
 				}
 			}
@@ -1188,7 +1319,10 @@ queue:
 			if heldTarget.TargetRef != "" {
 				plannedHeld[heldTarget] = true
 			}
-			used.start(run.Role, selected.node.ID, dossier.KRID, selected.pool.Runtime)
+			used.start(run.Role, selected.node.ID, dossier.KRID, selected.pool.ID, selected.pool.Runtime)
+			if firstRound {
+				first.start(run.Role, selected.node.ID, dossier.KRID, selected.pool.ID, selected.pool.Runtime)
+			}
 			sampleBusy = sampleBusy || weekly(run)
 			if run.Role == domain.RunMerge && run.Kind != domain.KindShadow && !heldPublication {
 				for _, branch := range roundQueue.ordinary[run.ID] {
@@ -1334,25 +1468,29 @@ queue:
 				leased.ResumeBriefDelta = liveNotes + "\n\n" + leased.ResumeBriefDelta
 			}
 		}
-		var heldBatch leaseMergeBatch
-		if req.Target == nil && heldTarget.TargetRef != "" {
-			heldBatch, err = heldMergeBatch(ctx, tx, run, queued, dossierByID, krByID, selected.node)
+		var stack leaseMergeBatch
+		if req.Target == nil && (heldTarget.TargetRef != "" || checkTarget.TargetRef != "") {
+			stack, err = checkStack(ctx, tx, run, queued, dossierByID, krByID, selected.node)
 			if err != nil {
 				return PullResult{}, err
 			}
-			if len(heldBatch.Candidates) > 1 {
+			if len(stack.Candidates) > 0 {
 				leased.Role = domain.RunMerge
-				if err := leaseHeldMergeBatch(ctx, tx, heldBatch, queued, leased, &leaseEv, s.ids); err != nil {
+				if stack.ordinary {
+					checkTarget = heldMergeTarget{RepoID: stack.RepoID, TargetRef: stack.TargetRef}
+					checkProtected = stack.protect
+				}
+				if err := leaseCheckStack(ctx, tx, stack, queued, leased, &leaseEv, s.ids); err != nil {
 					return PullResult{}, err
 				}
 			}
 		}
-		if heldTarget.TargetRef != "" && len(heldBatch.Candidates) == 0 {
+		if heldTarget.TargetRef != "" && len(stack.Candidates) == 0 {
 			raw, _ := json.Marshal(heldTarget)
 			leaseEv.Detail.Changes = append(leaseEv.Detail.Changes, domain.FieldChange{Field: heldMergeTargetField, After: raw})
 		}
-		if checkTarget.TargetRef != "" {
-			raw, _ := json.Marshal(checkTarget)
+		if checkTarget.TargetRef != "" && (checkProtected || len(stack.Candidates) > 0) {
+			raw, _ := json.Marshal(checkRoundLease{heldMergeTarget: checkTarget, Protected: checkProtected})
 			leaseEv.Detail.Changes = append(leaseEv.Detail.Changes, domain.FieldChange{Field: checkRoundTargetField, After: raw})
 		}
 		if err := tx.UpdateRun(ctx, 0, leased, leaseEv); err != nil {
@@ -1360,7 +1498,7 @@ queue:
 		}
 
 		var claims []domain.PathClaim
-		if len(heldBatch.Candidates) == 0 && !heldPublication && leased.Kind == domain.KindItem && (leased.Role == domain.RunWorker || leased.Role == domain.RunMerge) {
+		if len(stack.Candidates) == 0 && !heldPublication && leased.Kind == domain.KindItem && (leased.Role == domain.RunWorker || leased.Role == domain.RunMerge) {
 			if leased.Role == domain.RunMerge && len(dossierPtr.RepoTargets) == 1 {
 				if changed, err = DeliveredPaths(ctx, tx, *dossierPtr); err != nil {
 					return PullResult{}, err
@@ -1448,8 +1586,8 @@ queue:
 		var brief string
 		if selfContained != "" {
 			brief, err = selfContainedBrief(ctx, tx, dossierPtr, leased, selfContained)
-		} else if len(heldBatch.Candidates) > 1 {
-			raw, encodeErr := json.Marshal(heldBatch)
+		} else if len(stack.Candidates) > 0 {
+			raw, encodeErr := json.Marshal(stack)
 			brief, err = string(raw), encodeErr
 		} else {
 			brief, err = s.renderLeaseBrief(ctx, tx, dossierPtr, leased, baseRefs, publishedTargets, reviewChangedPaths, checking...)
@@ -1460,6 +1598,11 @@ queue:
 		reference, err := leaseReference(ctx, tx, dossierPtr, leased, brief)
 		if err != nil {
 			return PullResult{}, err
+		}
+		if dossierPtr != nil && !isDesignReview && reviewsDelivery(leased, *dossierPtr) {
+			if err := addReviewChecks(ctx, tx, *dossierPtr, &reference); err != nil {
+				return PullResult{}, err
+			}
 		}
 		if liveNotes != "" {
 			brief = liveNotes + "\n\n" + brief
@@ -1538,6 +1681,16 @@ queue:
 		}, nil
 	}
 
+	if waits != nil {
+		for runID, pos := range mergePos {
+			if w, ok := waits[runID]; ok && w.Detail != nil {
+				detail := *w.Detail
+				detail.MergeQueuePos = pos
+				w.Detail = &detail
+				waits[runID] = w
+			}
+		}
+	}
 	return PullResult{Leased: false}, nil
 }
 
@@ -2643,8 +2796,8 @@ func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 		return "", err
 	}
 	if role == domain.RunReviewer {
-		pending = slices.DeleteFunc(pending, func(m domain.Steer) bool { return !ForReviewer(m) })
-	} else if slices.ContainsFunc(pending, ForReviewer) {
+		pending = slices.DeleteFunc(pending, func(m domain.Steer) bool { return !m.Payload.ForReviewer() })
+	} else if slices.ContainsFunc(pending, func(m domain.Steer) bool { return m.Payload.ForReviewer() }) {
 		rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &dossierID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
 		if err != nil {
 			return "", err
@@ -2657,7 +2810,7 @@ func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 				}
 			}
 		}
-		pending = slices.DeleteFunc(pending, func(m domain.Steer) bool { return ForReviewer(m) && !returned[m.ID] })
+		pending = slices.DeleteFunc(pending, func(m domain.Steer) bool { return m.Payload.ForReviewer() && !returned[m.ID] })
 	}
 	if len(pending) == 0 {
 		return "", nil
@@ -2674,11 +2827,6 @@ func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 		return "", err
 	}
 	return strings.Join(lines, "\n"), nil
-}
-
-// ForReviewer reports whether a message is only for the brief of the reviewer (SPEC §2.7).
-func ForReviewer(m domain.Steer) bool {
-	return m.Payload.Note != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(*m.Payload.Note)), "for the reviewer")
 }
 
 // selfContainedBrief adds to the queued brief of a self-contained run what holds at its lease.
@@ -2842,7 +2990,13 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				}
 			}
 			if len(verifier.Checks) == 0 && !mutationOnWorker {
-				verifier.Checks = d.Intent.Acceptance
+				verifier.Checks = slices.Clone(d.Intent.Acceptance)
+			}
+			if len(published) > 0 {
+				var err error
+				if verifier.Checks, err = postMergeChecks(ctx, tx, *d, verifier.Checks); err != nil {
+					return "", err
+				}
 			}
 		} else {
 			// A batch run (SPEC §4.11) has no delivery: it runs the team's verifier scripts on
@@ -3279,7 +3433,7 @@ func infoNotes(ctx context.Context, tx store.Reader, d domain.Dossier, goalAt ti
 	for i := len(steers) - 1; i >= 0; i-- {
 		s := steers[i]
 		if s.Scope != domain.SteerInfo || s.Payload.Note == nil || s.Payload.Decision || s.Payload.Remark ||
-			role != domain.RunReviewer && ForReviewer(s) {
+			role != domain.RunReviewer && s.Payload.ForReviewer() {
 			continue
 		}
 		note := strings.TrimSpace(*s.Payload.Note)
@@ -3879,6 +4033,8 @@ type leaseMergeBatch struct {
 	merge.Batch
 	DeliverySHA256 domain.Hash `json:"delivery_sha256,omitempty"`
 	PublishTo      string      `json:"publish_to,omitempty"`
+	ordinary       bool
+	protect        bool
 }
 
 // combinedChecks returns the required probes of d that can judge a replayed delivery against the

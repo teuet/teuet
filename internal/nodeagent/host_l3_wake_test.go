@@ -153,11 +153,7 @@ func startWakeTUISession(t *testing.T, dropEnters, collapseLines int) (*hostL3Su
 	if !hasTmux() {
 		t.Skip("tmux not on PATH")
 	}
-	dir, err := os.MkdirTemp(testutil.ShortTempDir(), "teuet-tmux-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testutil.SocketDir(t)
 	prior := tmuxSocketArgs
 	tmuxSocketArgs = func() []string { return []string{"-S", filepath.Join(dir, "s")} }
 	t.Cleanup(func() {

@@ -106,3 +106,134 @@ func TestEndMarkedKeepsOtherCommands(t *testing.T) {
 		}
 	}
 }
+
+// TestEndMarkedFiltersAndCaches verifies that scans skip processes started before the mark, cache
+// unmarked processes while their executable is unchanged, re-read after exec, and accept multiple
+// marks in one pass.
+func TestEndMarkedFiltersAndCaches(t *testing.T) {
+	before := exec.Command("sleep", "600")
+	if err := before.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = before.Process.Kill(); _ = before.Wait() })
+	// Advance past the 10 ms tick granularity of /proc/<pid>/stat starttime.
+	time.Sleep(30 * time.Millisecond)
+
+	entry, mark := NewMark(os.Environ())
+
+	after := exec.Command("sleep", "600")
+	if err := after.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = after.Process.Kill(); _ = after.Wait() })
+
+	// Start a shell without the mark that later execs sleep with the mark (same pid and start time,
+	// different executable).
+	ready, goPipe := filepath.Join(t.TempDir(), "ready"), filepath.Join(t.TempDir(), "go")
+	for _, fifo := range []string{ready, goPipe} {
+		if out, err := exec.Command("mkfifo", fifo).CombinedOutput(); err != nil {
+			t.Fatalf("mkfifo %s: %v: %s", fifo, err, out)
+		}
+	}
+	execer := exec.Command("sh", "-c", `echo up > "$READY"; read -r _ < "$GO"; exec env "$MARK_ENTRY" sleep 600`)
+	execer.Env = append(os.Environ(), "READY="+ready, "GO="+goPipe, "MARK_ENTRY="+entry)
+	if err := execer.Start(); err != nil {
+		t.Fatal(err)
+	}
+	execDone := make(chan struct{})
+	go func() { _ = execer.Wait(); close(execDone) }()
+	t.Cleanup(func() { _ = execer.Process.Kill(); <-execDone })
+	if _, err := os.ReadFile(ready); err != nil {
+		t.Fatalf("wait for shell: %v", err)
+	}
+	shExe, err := os.Readlink("/proc/" + strconv.Itoa(execer.Process.Pid) + "/exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	readsBefore := environReads.Load()
+	EndMarked(mark)
+	reads := environReads.Load() - readsBefore
+
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var procCount int64
+	for _, e := range entries {
+		if _, err := strconv.Atoi(e.Name()); err == nil {
+			procCount++
+		}
+	}
+	if procCount >= 20 && reads >= procCount {
+		t.Fatalf("EndMarked read %d environ files for %d processes; expected filtering", reads, procCount)
+	}
+
+	// Process started before NewMark was skipped without reading its environ or caching it.
+	markMu.Lock()
+	_, beforeCached := procCache[before.Process.Pid]
+	_, afterCached := procCache[after.Process.Pid]
+	markMu.Unlock()
+	if beforeCached {
+		t.Errorf("process started before mark (pid %d) was cached instead of skipped by start time", before.Process.Pid)
+	}
+	if !afterCached {
+		t.Errorf("unmarked process started after mark (pid %d) was not cached", after.Process.Pid)
+	}
+
+	// Re-checking the cached unmarked process performs zero environ reads.
+	afterDir := "/proc/" + strconv.Itoa(after.Process.Pid)
+	_, _, afterStart, ok := readProcStat(afterDir)
+	if !ok || afterStart == 0 {
+		t.Fatalf("readProcStat(%s) failed", afterDir)
+	}
+	r0 := environReads.Load()
+	if got := cachedProcessMarks("/proc", afterDir, after.Process.Pid, afterStart); hasAnyMark(got, []string{mark}) {
+		t.Fatalf("cachedProcessMarks(after) = %v, should not contain %q", got, mark)
+	}
+	if got := environReads.Load() - r0; got != 0 {
+		t.Fatalf("cached unmarked process triggered %d environ reads, want 0", got)
+	}
+
+	// Now let the shell exec into sleep with the mark; EndMarked must notice the exe change.
+	if err := os.WriteFile(goPipe, []byte("go\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	execDir := "/proc/" + strconv.Itoa(execer.Process.Pid)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		exe, _ := os.Readlink(execDir + "/exe")
+		if exe != "" && exe != shExe {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("shell never execed sleep (exe stayed %q)", exe)
+		}
+	}
+	EndMarked(mark)
+	if running(t, execer.Process.Pid) {
+		t.Fatalf("process %d still running after exec into marked executable", execer.Process.Pid)
+	}
+	if !running(t, before.Process.Pid) || !running(t, after.Process.Pid) {
+		t.Fatal("unmarked process was ended")
+	}
+
+	// EndMarked ends multiple marks in one call.
+	e1, m1 := NewMark(os.Environ())
+	e2, m2 := NewMark(os.Environ())
+	startMarked := func(envEntry string) int {
+		cmd := exec.Command("sleep", "600")
+		cmd.Env = append(os.Environ(), envEntry)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(done) }()
+		t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
+		return cmd.Process.Pid
+	}
+	p1, p2 := startMarked(e1), startMarked(e2)
+	EndMarked(m1, m2)
+	if running(t, p1) || running(t, p2) {
+		t.Fatalf("multi-mark EndMarked left processes running: p1=%v p2=%v", running(t, p1), running(t, p2))
+	}
+}

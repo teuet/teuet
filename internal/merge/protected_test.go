@@ -331,12 +331,11 @@ func TestProtectedRefHookExplainsRejection(t *testing.T) {
 	}
 
 	// A real move (distinct old and new values), not gc's harmless no-op re-announce.
-	cmd := exec.CommandContext(t.Context(), "git", "-C", root, "update-ref", "refs/heads/main", head2, base)
-	out, err := cmd.CombinedOutput()
+	out, err := gitWithHooks(t, root, "update-ref", "refs/heads/main", head2, base)
 	if err == nil {
 		t.Fatalf("protected ref update unexpectedly succeeded: %s", out)
 	}
-	msg := string(out)
+	msg := out
 	if !strings.Contains(msg, "teuet:") || !strings.Contains(msg, "refs/heads/main is protected") {
 		t.Fatalf("hook rejection missing explanation: %q", msg)
 	}
@@ -391,8 +390,7 @@ func TestProtectedRefHookUpgradeOverwritesOwnTemplate(t *testing.T) {
 			if got := rev(t, root, "refs/heads/main"); got != head2 {
 				t.Fatalf("main = %s, want %s", got, head2)
 			}
-			cmd := exec.CommandContext(t.Context(), "git", "-C", root, "update-ref", "refs/heads/main", head, head2)
-			if out, err := cmd.CombinedOutput(); err == nil {
+			if out, err := gitWithHooks(t, root, "update-ref", "refs/heads/main", head, head2); err == nil {
 				t.Fatalf("unauthorized protected ref update unexpectedly succeeded: %s", out)
 			}
 		})

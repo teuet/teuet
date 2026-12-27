@@ -791,7 +791,7 @@ func rankArms(arms []armCandidate, static bool) []armCandidate {
 
 // choose walks the fleet ranking. A full machine can be skipped, a preferred
 // account due back shortly keeps its bounded wait.
-func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]domain.NodeCapacity) (armCandidate, domain.DossierWait) {
+func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]domain.NodeCapacity, hold func(armCandidate) string) (armCandidate, domain.DossierWait) {
 	var wait domain.DossierWait
 	for _, a := range ranked {
 		id := a.node.ID
@@ -823,6 +823,12 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 		case slices.Contains(c.Checking, a.pool.Runtime): // its pool can still be open from before a restart
 			reason = "waiting for the first check of " + a.pool.Runtime
 		default:
+			if hold != nil {
+				reason = hold(a)
+				if reason != "" {
+					break
+				}
+			}
 			if wait.WaitingOn == domain.WaitQuota {
 				wait.Detail.Token += fmt.Sprintf(" (alternative %s/%s on %s)", a.pool.Runtime, modelName(a.model), id)
 				return armCandidate{}, wait

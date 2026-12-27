@@ -123,6 +123,10 @@ func makeRunDir(run domain.Run) (string, error) {
 // alone what is no directory or does not name the run as its owner.
 func endRun(dir string, runID domain.ID, mark string) error {
 	plugin.EndMarked(mark)
+	return removeEndedRunDir(dir, runID)
+}
+
+func removeEndedRunDir(dir string, runID domain.ID) error {
 	info, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) || err == nil && !info.IsDir() {
 		return nil
@@ -153,16 +157,33 @@ func (a *agent) reapLeftovers() {
 
 func (a *agent) sweepEndedRuns() {
 	rows, _ := a.activeRuns.load()
+	var dead []ActiveRun
+	var marks []string
 	for _, row := range rows {
 		if !activeRunAlive(row) {
-			a.cleanEndedRun(row)
+			dead = append(dead, row)
+			if row.Mark != "" {
+				marks = append(marks, row.Mark)
+			}
 		}
+	}
+	if len(dead) == 0 {
+		return
+	}
+	plugin.EndMarked(marks...)
+	for _, row := range dead {
+		a.cleanEndedRunDir(row)
 	}
 }
 
 func (a *agent) cleanEndedRun(row ActiveRun) {
+	plugin.EndMarked(row.Mark)
+	a.cleanEndedRunDir(row)
+}
+
+func (a *agent) cleanEndedRunDir(row ActiveRun) {
 	clean := func() bool {
-		if err := endRun(row.TempDir, row.RunID, row.Mark); err != nil {
+		if err := removeEndedRunDir(row.TempDir, row.RunID); err != nil {
 			if !row.Ended {
 				log.Printf("nodeagent: remove the directory %s of run %s: %v", filepath.ToSlash(row.TempDir), row.RunID, filepath.ToSlash(err.Error()))
 			}

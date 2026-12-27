@@ -73,8 +73,9 @@ func newSharedGitFixture(t *testing.T, registerTarget bool) *sharedGitFixture {
 
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	out, err := cmd.CombinedOutput()
+	out, err := merge.RunGitCombined(t.Context(), func() *exec.Cmd {
+		return exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+	})
 	if err != nil {
 		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
 	}
@@ -163,7 +164,7 @@ func (x *sharedGitFixture) deliverItemWithCheck(goal string, node domain.Node, c
 	pull := func(role domain.RunRole) domain.Run {
 		res, err := x.f.l0.PullLease(x.f.ctx(), nodePrincipal(node.ID), kernel.PullLeaseRequest{NodeID: node.ID})
 		check(x.t, err)
-		if !res.Leased || res.Run == nil {
+		if !res.Leased || res.Run == nil || res.Run.Role != role {
 			x.t.Fatalf("expected %s lease for %s: %+v", role, goal, res)
 		}
 		x.f.nonces[res.Run.ID] = res.LeaseNonce
@@ -197,7 +198,7 @@ func (x *sharedGitFixture) deliverItemWithCheck(goal string, node domain.Node, c
 		check(x.t, err)
 		equal(x.t, "verifier ran", worked, true)
 	} else {
-		verifier := pull(domain.RunVerifier)
+		verifier := x.f.pullVerifier(node.ID, d, art.SHA256)
 		evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "pass "+string(d.ID))
 		x.f.succeed(node.ID, verifier, []domain.Artifact{evidence}, nil, []kernel.ProbeEvidence{{
 			DeliverySHA256: art.SHA256, CheckID: "probe", EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,
@@ -219,7 +220,7 @@ func (x *sharedGitFixture) runMergeOn(node domain.Node, checkout string, client 
 	}
 }
 
-// finishReplayMerge checks that publication deferred to a separate verifier lease.
+// finishReplayMerge checks that publication deferred to a check stack.
 func (x *sharedGitFixture) finishReplayMerge(node domain.Node, checkout string, item domain.Dossier) {
 	x.t.Helper()
 	op := domain.SideEffectOpID(item.ID, item.Intent.Rev, domain.ActionMerge, "refs/heads/main")
@@ -231,8 +232,7 @@ func (x *sharedGitFixture) finishReplayMerge(node domain.Node, checkout string, 
 	})
 	equal(x.t, "publication deferred", effect.Reason, merge.ReasonVerifyReplay)
 	equal(x.t, "publication state", effect.State, domain.SideEffectFenceRejected)
-	x.runMergeOn(node, checkout, nil) // verifier of the new replay
-	x.runMergeOn(node, checkout, nil) // guarded publication of the checked tree
+	x.runMergeOn(node, checkout, nil) // the stack checks and publishes the new replay
 }
 
 // emptyDeliveryBase makes the landed commit differ from the delivery commit

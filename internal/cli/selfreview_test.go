@@ -376,7 +376,7 @@ func TestBuildKernelConfigM2WiringWithSQLite(t *testing.T) {
 }
 
 func TestM2NodeRPCsAndSentinelErrors(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	k := newM2KernelStub()
 	startTestWatcher(t, home, &operator{l0: k, git: &scanGit{tip: "tip"}, actor: testActor, clock: fixedClock{}}, nil)
 
@@ -516,7 +516,7 @@ func TestM2OperatorCommands(t *testing.T) {
 		{EventID: "e4", Kind: domain.EventProposalCreated, EntityKind: domain.EntityProposal, EntityID: propFull},
 	}
 
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	startCommandSocket(t, home, &operator{l0: k, actor: testActor, clock: fixedClock{}})
 
 	// finding ack, act (--schedule-rework), dismiss (--source-msg-id, --quote)
@@ -932,7 +932,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		Evidence:        domain.Evidence{EventIDs: []domain.ID{"ev-evo-1"}, ArtifactHashes: []domain.Hash{}},
 	}
 
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	startCommandSocket(t, home, &operator{l0: k, actor: testActor, clock: fixedClock{}})
 
 	// 1. Now v3: measured detector count + inbox finding + shadow run metadata.
@@ -1123,7 +1123,7 @@ func TestEfficiencyModelUseCLI(t *testing.T) {
 		},
 		Evidence: domain.EmptyEvidence(),
 	}
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	startCommandSocket(t, home, &operator{l0: k, actor: testActor, clock: fixedClock{}})
 
 	effJSON := runRenderCommand(t, home, "efficiency", "--json")

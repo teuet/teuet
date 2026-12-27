@@ -209,7 +209,7 @@ func TestLiveMessagesStayWithTheLeasedNode(t *testing.T) {
 }
 
 func TestReviewerOnlySayWaitsForReviewer(t *testing.T) {
-	for _, timing := range []string{"before worker lease", "after worker lease"} {
+	for _, timing := range []string{"before worker lease", "after worker lease", "after delivery"} {
 		t.Run(timing, func(t *testing.T) {
 			ctx := t.Context()
 			svc, db, kr, node, nodeActor := newSteerReachFixture(t, time.Date(2030, 5, 1, 0, 0, 0, 0, time.UTC))
@@ -229,6 +229,15 @@ func TestReviewerOnlySayWaitsForReviewer(t *testing.T) {
 			var worker PullLeaseResult
 			if timing == "after worker lease" {
 				worker = pull(domain.RunWorker)
+			}
+			deliver := func() {
+				t.Helper()
+				unwrap(svc.RecordReceipt(ctx, actorFor(*worker.Run), bundleReceipt(t, *worker.Run, "feature bundle")))(t)
+				d = unwrap(svc.Dossier(ctx, d.ID))(t)
+			}
+			if timing == "after delivery" {
+				worker = pull(domain.RunWorker)
+				deliver()
 			}
 			const note = "For the reviewer, check the boundary condition."
 			say := unwrap(svc.ApplySteer(ctx, owner, steer.Request{
@@ -255,12 +264,94 @@ func TestReviewerOnlySayWaitsForReviewer(t *testing.T) {
 				return nil
 			}))
 
-			unwrap(svc.RecordReceipt(ctx, actorFor(*worker.Run), bundleReceipt(t, *worker.Run, "feature bundle")))(t)
-			d = unwrap(svc.Dossier(ctx, d.ID))(t)
+			if timing != "after delivery" {
+				deliver()
+			}
+			unread := unwrap(svc.DossierView(ctx, d.ID))(t).NotesAfterDelivery
+			if len(unread) != 1 || unread[0].ID != say.Steer.ID {
+				t.Errorf("messages the delivery did not take into account = %+v, want the unread note", unread)
+			}
 			reviewer := pull(domain.RunReviewer)
 			if !strings.Contains(reviewer.Brief, note) {
 				t.Error("reviewer brief is missing the note")
 			}
 		})
+	}
+}
+
+func TestSayKeepsDelivery(t *testing.T) {
+	ctx := t.Context()
+	svc, db, kr, node, nodeActor := newSteerReachFixture(t, time.Date(2030, 5, 1, 0, 0, 0, 0, time.UTC))
+	d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+		KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{
+			Goal: "Ship the feature", Acceptance: []domain.Check{
+				{ID: "review", Kind: domain.CheckReview, Spec: "Review the delivery", Required: true},
+				{ID: "probe", Kind: domain.CheckProbe, Spec: "true", Required: true},
+			},
+		},
+	}))(t)
+	check(t, svc.Sweep(ctx))
+	worker := unwrap(svc.PullLease(ctx, nodeActor, acceptancePull(node.ID, d, domain.RunWorker)))(t)
+	equal(t, "worker leased", worker.Leased, true)
+	unwrap(svc.RecordReceipt(ctx, actorFor(*worker.Run), bundleReceipt(t, *worker.Run, "feature bundle")))(t)
+	d = unwrap(svc.Dossier(ctx, d.ID))(t)
+	before := d
+	equal(t, "original delivery", before.State, domain.DossierDelivered)
+
+	reviewer := unwrap(svc.PullLease(ctx, nodeActor, acceptancePull(node.ID, d, domain.RunReviewer)))(t)
+	equal(t, "reviewer leased", reviewer.Leased, true)
+	verifier := unwrap(svc.PullLease(ctx, nodeActor, acceptancePull(node.ID, d, domain.RunVerifier)))(t)
+	equal(t, "verifier leased", verifier.Leased, true)
+	const note = "The rollout starts Monday"
+	req := steer.Request{
+		DossierID: d.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Live: true,
+		Payload: domain.SteerPayload{Note: ptr(note)},
+	}
+	kept := unwrap(svc.ApplySteer(ctx, owner, req))(t)
+	after := unwrap(svc.Dossier(ctx, d.ID))(t)
+	equal(t, "delivery after say", after.State, domain.DossierDelivered)
+	equal(t, "original delivery stays", *after.Delivery, *before.Delivery)
+	equal(t, "no worker targeted", kept.Steer.TargetRunID == nil, true)
+	run := func(id domain.ID) domain.Run {
+		for _, r := range runsFor(t, db, d.ID) {
+			if r.ID == id {
+				return r
+			}
+		}
+		t.Fatalf("run %s missing", id)
+		return domain.Run{}
+	}
+	for _, lease := range []*domain.Run{reviewer.Run, verifier.Run} {
+		active := run(lease.ID)
+		equal(t, "acceptance run keeps its lease", active.LeaseEpoch, lease.LeaseEpoch)
+		equal(t, "acceptance run stays active", active.EndedAt == nil, true)
+	}
+
+	bob := domain.Principal{Kind: domain.PrincipalHuman, ID: "bob"}
+	const remark = "Will this affect Tuesday too?"
+	req.Payload = domain.SteerPayload{Note: ptr(remark), Rework: true}
+	kept = unwrap(svc.ApplySteer(ctx, bob, req))(t)
+	equal(t, "other member's words remain a remark", kept.Steer.Payload.Remark, true)
+	equal(t, "remark cannot take back a delivery", kept.DeliveryTakenBack, false)
+	view := unwrap(svc.DossierView(ctx, d.ID))(t)
+	equal(t, "both notes visible for confirmation", len(view.NotesAfterDelivery), 2)
+	equal(t, "late owner note", *view.NotesAfterDelivery[0].Payload.Note, note)
+	equal(t, "late remark", *view.NotesAfterDelivery[1].Payload.Note, remark)
+
+	const rework = "Move the rollout to Tuesday"
+	req.Payload.Note = ptr(rework)
+	req.ActionToken = "rework-once"
+	supervisor := domain.Principal{Kind: domain.PrincipalL3, ID: owner.ID}
+	takenBack := unwrap(svc.ApplySteer(ctx, supervisor, req))(t)
+	equal(t, "explicit rework reports withdrawal", takenBack.DeliveryTakenBack, true)
+	equal(t, "delivery returned to work", unwrap(svc.Dossier(ctx, d.ID))(t).State, domain.DossierRunning)
+	equal(t, "review lease ended", run(reviewer.Run.ID).EndedAt == nil, false)
+	replay := unwrap(svc.ApplySteer(ctx, supervisor, req))(t)
+	equal(t, "retry reports same withdrawal", replay.DeliveryTakenBack, true)
+	equal(t, "retry does not append a message", replay.Steer.ID, takenBack.Steer.ID)
+	next := unwrap(svc.PullLease(ctx, nodeActor, acceptancePull(node.ID, d, domain.RunWorker)))(t)
+	equal(t, "worker resumed", next.Leased, true)
+	if !strings.Contains(next.Brief, note) || !strings.Contains(next.Brief, rework) || strings.Contains(next.Brief, remark) {
+		t.Fatalf("worker brief did not preserve the owner messages and isolate the remark: %q", next.Brief)
 	}
 }

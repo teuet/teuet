@@ -1,7 +1,6 @@
 package merge
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -219,12 +218,10 @@ func runRemoteGit(ctx context.Context, root, url string, args ...string) (string
 	if err := checkRemoteURLConsistency(ctx, root, url); err != nil {
 		return "", "", err
 	}
-	cmd := remoteGitCommand(ctx, root, args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	return stdout.String(), stderr.String(), err
+	stdout, stderr, err := runCommand(ctx, func() *exec.Cmd {
+		return remoteGitCommand(ctx, root, args...)
+	}, false)
+	return string(stdout), string(stderr), err
 }
 
 var (

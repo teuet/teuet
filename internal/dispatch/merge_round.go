@@ -16,6 +16,11 @@ import (
 const heldRoundLimit = 30 * time.Minute
 const checkRoundTargetField = "check_round_target"
 
+type checkRoundLease struct {
+	heldMergeTarget
+	Protected bool `json:",omitempty"`
+}
+
 type mergeRound struct {
 	run     domain.Run
 	members []domain.ID
@@ -23,6 +28,7 @@ type mergeRound struct {
 	until   time.Time // while protected, the hard deadline; afterwards, the drain cutoff
 	live    bool
 	held    bool
+	protect bool
 }
 
 func (round mergeRound) handsOffTo(run domain.Run) bool {
@@ -44,13 +50,14 @@ func mergeRounds(ctx context.Context, tx store.Reader, now, earliest time.Time) 
 		if err != nil {
 			return nil, err
 		}
-		ordinary := false
+		ordinary, protect := false, true
 		for _, change := range row.Detail.Changes {
 			if change.Field == checkRoundTargetField {
-				if err := json.Unmarshal(change.After, &target); err != nil {
+				var lease checkRoundLease
+				if err := json.Unmarshal(change.After, &lease); err != nil {
 					return nil, err
 				}
-				ordinary = true
+				target, ordinary, protect = lease.heldMergeTarget, true, lease.Protected
 			}
 		}
 		if target.TargetRef == "" || row.DossierID == nil || row.At.After(now) || rounds[target].run.ID != "" {
@@ -60,7 +67,7 @@ func mergeRounds(ctx context.Context, tx store.Reader, now, earliest time.Time) 
 		if err != nil {
 			return nil, err
 		}
-		round := mergeRound{run: run, held: !ordinary}
+		round := mergeRound{run: run, held: !ordinary, protect: protect}
 		if len(candidates) == 0 && len(row.Detail.ArtifactHashes) == 1 {
 			item, err := tx.Dossier(ctx, *row.DossierID)
 			if err != nil {
@@ -102,7 +109,7 @@ func mergeRounds(ctx context.Context, tx store.Reader, now, earliest time.Time) 
 			continue
 		}
 		finished := *run.EndedAt
-		if len(candidates) == 0 && run.Outcome != nil && *run.Outcome == domain.RunSucceeded {
+		if protect && len(candidates) == 0 && run.Outcome != nil && *run.Outcome == domain.RunSucceeded {
 			publishing, at, err := singleRoundPublication(ctx, tx, run, target, now, ordinary)
 			if err != nil {
 				return nil, err
@@ -121,9 +128,32 @@ func mergeRounds(ctx context.Context, tx store.Reader, now, earliest time.Time) 
 		if run.Outcome != nil && *run.Outcome == domain.RunLeaseLost {
 			finished = minTime(finished, leaseEnd)
 		}
-		rounds[target] = mergeRound{run: run, until: minTime(end, finished)}
+		if protect {
+			rounds[target] = mergeRound{run: run, protect: true, until: minTime(end, finished)}
+		}
 	}
 	return rounds, nil
+}
+
+// MergeStackWaits reports what members of a live stack are checking.
+func MergeStackWaits(ctx context.Context, tx store.Reader, now time.Time) (map[domain.ID]domain.DossierWait, error) {
+	rounds, err := mergeRounds(ctx, tx, now, now)
+	if err != nil {
+		return nil, err
+	}
+	waits := make(map[domain.ID]domain.DossierWait)
+	for _, round := range rounds {
+		for _, member := range round.members {
+			lead := *round.run.DossierID
+			if member == lead {
+				lead = ""
+			}
+			waits[member] = domain.DossierWait{WaitingOn: domain.WaitNone, Since: *round.run.LeasedAt,
+				Detail: &domain.WaitDetail{Token: domain.HeldStackWait, Ref: lead, RunID: round.run.ID,
+					Until: &round.until, Reason: "checks on the combined tree"}}
+		}
+	}
+	return waits, nil
 }
 
 func minTime(a, b time.Time) time.Time {
@@ -293,7 +323,33 @@ func ordinaryRoundWait(ctx context.Context, tx store.Reader, run domain.Run, ite
 	var checking []merge.Candidate
 	for _, branch := range branches {
 		round := rounds[branch]
-		if !round.live || *round.run.DossierID == *run.DossierID || run.Role == domain.RunVerifier && !round.held {
+		if !round.live || *round.run.DossierID == *run.DossierID {
+			continue
+		}
+		if run.Role == domain.RunVerifier && !round.held {
+			_, pending, err := MergeVerification(ctx, tx, item)
+			if err != nil {
+				return domain.DossierWait{}, nil, err
+			}
+			ready := pending
+			if !ready && len(round.members) > 1 && firstCheckCanStack(item) {
+				review, err := DeliveryReview(ctx, tx, item)
+				if err != nil {
+					return domain.DossierWait{}, nil, err
+				}
+				ready = review.Cleared
+			}
+			if ready {
+				token := domain.HeldStackWait
+				if len(round.members) == 0 {
+					token = domain.HeldRoundWait
+				}
+				return domain.DossierWait{WaitingOn: domain.WaitNone, Since: run.QueuedAt,
+					Detail: &domain.WaitDetail{Token: token, Ref: *round.run.DossierID, RunID: round.run.ID, Until: &round.until}}, nil, nil
+			}
+			continue
+		}
+		if !round.protect {
 			continue
 		}
 		repair, err := round.repairedBy(ctx, tx, *run.DossierID)
@@ -370,7 +426,7 @@ type mergeRoundQueue struct {
 }
 
 func (round mergeRound) drains(run domain.Run) bool {
-	return !round.live && round.run.DossierID != nil && *round.run.DossierID != *run.DossierID &&
+	return round.protect && !round.live && round.run.DossierID != nil && *round.run.DossierID != *run.DossierID &&
 		!run.QueuedAt.After(round.until)
 }
 
@@ -427,14 +483,14 @@ func planMergeRounds(ctx context.Context, tx store.Reader, queued, runs []domain
 		plan.rounds, err = mergeRounds(ctx, tx, now, now)
 		return plan, err
 	}
-	held := make(map[domain.ID]bool)
-	competing := make(map[heldMergeTarget]bool)
+	checkRuns := make(map[domain.ID]bool)
+	competing := make(map[heldMergeTarget]time.Time)
 	for _, run := range queued {
 		if run.Role != domain.RunVerifier || run.Kind != domain.KindItem || run.DossierID == nil {
 			continue
 		}
 		item := items[*run.DossierID]
-		if item.State != domain.DossierDelivered || item.Delivery == nil || item.Intent.Rev != run.IntentRev || len(item.RepoTargets) != 1 || !VerifierBeforeMerge(item) {
+		if item.State != domain.DossierDelivered || item.Delivery == nil || item.Intent.Rev != run.IntentRev || len(item.RepoTargets) != 1 {
 			continue
 		}
 		branches, err := mergeBranches(ctx, tx, item)
@@ -457,7 +513,20 @@ func planMergeRounds(ctx context.Context, tx store.Reader, queued, runs []domain
 			return plan, err
 		}
 		if target.TargetRef != "" {
-			competing[target], held[run.ID] = true, true
+			competing[target] = time.Time{}
+			checkRuns[run.ID] = true
+			continue
+		}
+		_, pending, err := MergeVerification(ctx, tx, item)
+		if err != nil {
+			return plan, err
+		}
+		if !published && (pending || review.Cleared && firstCheckCanStack(item)) {
+			branch := branches[0]
+			checkRuns[run.ID] = true
+			if cutoff, present := competing[branch]; !present || !cutoff.IsZero() && run.QueuedAt.Before(cutoff) {
+				competing[branch] = run.QueuedAt
+			}
 		}
 	}
 	if len(competing) == 0 {
@@ -469,8 +538,8 @@ func planMergeRounds(ctx context.Context, tx store.Reader, queued, runs []domain
 		return plan, err
 	}
 
-	// Use only queue positions already occupied by contenders. Drain the finite
-	// cohort in queue order, then give held checks a turn before later merges.
+	// Give the merges already queued when verification was requested
+	// a turn to publish or join it. Later arrivals cannot postpone that round.
 	type entry struct {
 		run  domain.Run
 		rank int
@@ -478,18 +547,20 @@ func planMergeRounds(ctx context.Context, tx store.Reader, queued, runs []domain
 	var positions []int
 	var turns []entry
 	for i, run := range queued {
-		if held[run.ID] {
+		if checkRuns[run.ID] {
 			positions, turns = append(positions, i), append(turns, entry{run, 1})
 			continue
 		}
 		rank := 3
 		for _, branch := range plan.ordinary[run.ID] {
-			if !competing[branch] {
+			cutoff, ok := competing[branch]
+			if !ok {
 				continue
 			}
 			rank = min(rank, 2)
 			round := plan.rounds[branch]
-			if round.handsOffTo(run) || round.drains(run) {
+			classifying := !round.live && !run.QueuedAt.After(cutoff) && len(items[*run.DossierID].RepoTargets) == 1
+			if round.handsOffTo(run) || round.drains(run) || classifying {
 				rank = 0
 				break
 			}

@@ -269,6 +269,21 @@ func (f *fleet) leaseContext(run domain.Run) context.Context {
 	return nodeagent.WithLeaseNonce(f.ctx(), f.nonces[run.ID])
 }
 
+// pullVerifier leases the single delivery whose probe receipt the test will supply.
+func (f *fleet) pullVerifier(node domain.ID, d domain.Dossier, artifact domain.Hash) domain.Run {
+	f.t.Helper()
+	res, err := f.l0.PullLease(f.ctx(), nodePrincipal(node), kernel.PullLeaseRequest{
+		NodeID: node,
+		Target: &dispatch.AcceptanceTarget{Role: domain.RunVerifier, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: artifact},
+	})
+	check(f.t, err)
+	if !res.Leased {
+		f.t.Fatalf("expected verifier for %s, got %+v", d.ID, res)
+	}
+	f.nonces[res.Run.ID] = res.LeaseNonce
+	return *res.Run
+}
+
 func (f *fleet) pullRole(node domain.ID, role domain.RunRole) (domain.Run, []domain.Run) {
 	f.t.Helper()
 	var held []domain.Run

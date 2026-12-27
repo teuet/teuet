@@ -196,6 +196,11 @@ func (r *routes) OpenAsk(_ context.Context, p domain.Principal, req kernel.AskRe
 	return domain.Ask{ID: "ask-1", Kind: req.Kind, Tier: req.Tier, Question: req.Question, Deadline: testTime.Add(time.Hour)}, nil
 }
 
+func (r *routes) AnswerAlert(_ context.Context, p domain.Principal, req kernel.AlertAnswerRequest) (domain.Alert, error) {
+	r.record("answer alert", p, req)
+	return domain.Alert{ID: req.AlertID, Answer: &domain.AlertAnswer{Option: req.Option, Reason: req.Reason, By: p}}, nil
+}
+
 func (r *routes) AnswerAsk(_ context.Context, p domain.Principal, req kernel.AskAnswer) (domain.Ask, error) {
 	r.record("ask answer", p, req)
 	return domain.Ask{ID: req.AskID, State: domain.AskAnswered}, nil
@@ -339,6 +344,7 @@ func TestOperatorRouting(t *testing.T) {
 			kernel.VerdictRequest{DossierID: "d-1", IntentRev: 2, ArtifactSHA256: "hash", Decision: domain.DecisionReject, Reason: "Failure", Severity: ptr(domain.SeverityP1), ProductionScenario: "Regression", Provenance: domain.VerdictHuman, IdempotencyKey: "v-1", AskID: ptr(domain.ID("a-1"))}}},
 		{args: "ask open --kind authorization --question Proceed? --dossier d-1 --dossier d-2 --option yes --option no --deadline 2026-01-02T03:04:05Z --root-cause fixture --timeout park --tier P0", want: []any{"ask open", testActor,
 			kernel.AskRequest{Kind: "authorization", Addressee: testActor.ID, DossierIDs: []domain.ID{"d-1", "d-2"}, RootCauseKey: "fixture", Question: "Proceed?", Options: []string{"yes", "no"}, Deadline: ptr(testTime), TimeoutDefault: "park", Tier: "P0"}}},
+		{args: "ask answer --alert alert-1 --option changed --reason Shortened", want: []any{"answer alert", testActor, kernel.AlertAnswerRequest{AlertID: "alert-1", Option: "changed", Reason: "Shortened"}}},
 		{args: "ask answer --ask a-1 --option yes --verdict v-1", want: []any{"ask answer", testActor, kernel.AskAnswer{AskID: "a-1", Option: "yes", VerdictID: ptr(domain.ID("v-1"))}}},
 		{args: "ask answer --ask a-1 --to-owner --reason reviewed", want: []any{"ask answer", testActor, kernel.AskAnswer{AskID: "a-1", ToOwner: true, Reason: "reviewed"}}},
 		{args: "ask withdraw --ask a-1", want: []any{"ask withdraw", testActor, domain.ID("a-1")}},

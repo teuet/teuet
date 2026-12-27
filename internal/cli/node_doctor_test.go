@@ -16,6 +16,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/nodeagent"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 // Windows doctor checks for a vendor CLI and the user's Git long-path setting.
@@ -436,14 +437,7 @@ func TestNodeDoctorNotesUnconfiguredNotifier(t *testing.T) {
 		requireTestServer(t)
 		runSocket := func(t *testing.T, handler http.HandlerFunc) (int, string) {
 			t.Helper()
-			home, err := os.MkdirTemp("", "teuet-doc-")
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = os.RemoveAll(home) })
-			if err := os.Chmod(home, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			home := testutil.SocketDir(t)
 			if err := os.WriteFile(filepath.Join(home, "node.json"), []byte("{}"), 0o600); err != nil {
 				t.Fatal(err)
 			}

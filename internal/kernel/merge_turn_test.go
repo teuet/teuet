@@ -8,6 +8,7 @@ import (
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
+	"github.com/teuet/teuet/internal/steer"
 )
 
 // seedMergeReady creates a delivered, reviewed, verified item on repo-1 with a queued merge run.
@@ -127,6 +128,7 @@ func TestExpiredMergeFreesTheRepository(t *testing.T) {
 func TestSubmittedChangeDoesNotHoldMerges(t *testing.T) {
 	ff := newFleetFixture(t)
 	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
+	ff.svc.(*service).steering = steer.New(ff.ids)
 	ctx := t.Context()
 	const target = "example.invalid/alice/project:main"
 	ff.db.tx.repositories = []domain.Repository{{ID: "repo-1", Rev: 1, Targets: []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: "fake=" + target}}}}
@@ -163,6 +165,17 @@ func TestSubmittedChangeDoesNotHoldMerges(t *testing.T) {
 		Irreversible: true, State: domain.SideEffectRequested, RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at,
 		LeaseNonceHash: dispatch.LeaseNonceHash(first.LeaseNonce), NodeID: ff.node.ID,
 	})
+	req := steer.Request{
+		DossierID: alice.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Live: true,
+		Payload: domain.SteerPayload{Note: ptr("Please note the publication date")},
+	}
+	kept := unwrap(ff.svc.ApplySteer(ctx, owner, req))(t)
+	equal(t, "message kept while publication starts", kept.DeliveryTakenBack, false)
+	equal(t, "merge keeps its lease", ff.db.tx.runs[first.Run.ID].LeaseEpoch, first.Run.LeaseEpoch)
+	req.Payload.Rework = true
+	if _, err := ff.svc.ApplySteer(ctx, owner, req); err == nil || !strings.Contains(err.Error(), "teuet reopen") {
+		t.Fatalf("rework during publication = %v, want reopen guidance", err)
+	}
 	unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
 		OpID: op, RunID: first.Run.ID, LeaseEpoch: first.Run.LeaseEpoch, LeaseNonce: first.LeaseNonce,
 		State: domain.SideEffectSubmitted, ResultRef: "change-1",

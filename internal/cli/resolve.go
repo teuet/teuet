@@ -5,8 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -174,6 +173,7 @@ var entityEventKinds = map[domain.EntityKind][]domain.EventKind{
 	domain.EntityKeyResult:   {domain.EventOKREntered},
 	domain.EntityDossier:     {domain.EventDossierCreated},
 	domain.EntityAsk:         {domain.EventAskOpened},
+	domain.EntityAlert:       {domain.EventAlertOpened},
 	domain.EntityVerdict:     {domain.EventVerdictRecorded},
 	domain.EntitySteer:       {domain.EventSteerApplied, domain.EventSteerOverrideNotified},
 	domain.EntityFinding:     {domain.EventFindingOpened},
@@ -277,16 +277,7 @@ func pathWithin(child, parent string) bool {
 }
 
 func gitCurrentBranch(ctx context.Context, dir string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", "--no-pager", "-C", dir, "symbolic-ref", "--quiet", "HEAD")
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "GIT_") })
-	cmd.Env = append(cmd.Env,
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL="+os.DevNull,
-		"GIT_OPTIONAL_LOCKS=0",
-		"GIT_TERMINAL_PROMPT=0",
-	)
-	cmd.Stderr = io.Discard
-	out, err := cmd.Output()
+	out, err := merge.RunGit(ctx, dir, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
@@ -294,7 +285,7 @@ func gitCurrentBranch(ctx context.Context, dir string) (string, error) {
 		}
 		return "", fmt.Errorf("detect current Git branch: %w", err)
 	}
-	ref := strings.TrimSuffix(string(out), "\n")
+	ref := strings.TrimSuffix(out, "\n")
 	if !strings.HasPrefix(ref, "refs/heads/") {
 		return "", fmt.Errorf("HEAD does not point to a local branch (%q); pass --ref explicitly", ref)
 	}

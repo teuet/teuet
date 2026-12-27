@@ -19,6 +19,7 @@ import (
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
@@ -51,9 +52,11 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=alice", "-c", "user.email=alice@example.invalid"}, args...)...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
+	out, err := merge.RunGitCombined(t.Context(), func() *exec.Cmd {
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-c", "user.name=alice", "-c", "user.email=alice@example.invalid"}, args...)...)
+		cmd.Dir = dir
+		return cmd
+	})
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}

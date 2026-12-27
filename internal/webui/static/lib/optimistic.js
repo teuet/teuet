@@ -1,5 +1,5 @@
-// Optimistic actions with undo (R3). act() is the only caller of the write path in lib/actions.js and never fetches
-// itself. The risk weight L0 already assigns decides the flow:
+// Optimistic actions with undo (R3). Approval first reloads the delivery and its messages.
+// The risk weight L0 already assigns decides the flow:
 //   tap    applied on screen at once; a 5s undo toast; the request is DEFERRED until the 5s end, so Undo means
 //          nothing was ever sent. A second action on the item, pagehide or a dismissed toast sends it sooner.
 //   reason reject, dismiss (and the steers that need words) ask inline in the footer first, then behave as tap.
@@ -8,6 +8,7 @@
 // an unknown result rolls nothing back and the item stays in the action tray until L0 answers.
 
 import { el } from "./components.js";
+import { getDossier } from "./api.js";
 import { animate } from "./motion.js";
 import { t } from "./i18n.js";
 import * as wire from "./actions.js";
@@ -229,10 +230,11 @@ export async function act(ctx, item, name, opts = {}) {
   if (!ctx?.isHuman) return "refused";
   await settle(item.dossier_id);
   const sheet = await import("./action-sheet.js");
-  const view = item.view || (await import("./item-detail.js").then((m) => m.prefetchItem(ctx, item.handle)));
+  const view = name === "approve" ? await getDossier(item.dossier_id) :
+    item.view || (await import("./item-detail.js").then((m) => m.prefetchItem(ctx, item.handle)));
   item = { ...item, view, state: view.dossier?.state || item.state };
   const weight = weightOf(sheet, name, view, opts);
-  if (weight === "hold" || (name === "answer" && sheet.isCommentContinuation(opts.ask, opts.option))) {
+  if (weight === "hold" || (name === "approve" && view.notes_after_delivery?.length) || (name === "answer" && sheet.isCommentContinuation(opts.ask, opts.option))) {
     return confirmInSheet(ctx, sheet, item, name, opts);
   }
   if (needsInput(name, weight, opts)) {

@@ -284,14 +284,104 @@ func buildResumeDelta(ctx context.Context, tx store.Reader, d domain.Dossier, pr
 
 // A post-merge failure can open a new revision before the worker reads the receipt.
 func workerFailedChecks(ctx context.Context, tx store.Reader, d domain.Dossier) (string, error) {
-	if d.Delivery == nil || d.Delivery.IntentRev == d.Intent.Rev {
-		return coord.FailedChecks(ctx, tx, d)
+	var evidence []string
+	if d.Delivery != nil && d.Delivery.IntentRev != d.Intent.Rev {
+		finding, err := openRoundFinding(ctx, tx, d)
+		if err != nil || finding.said || len(finding.evidence) == 0 {
+			return "", err
+		}
+		evidence = finding.evidence
 	}
-	finding, err := openRoundFinding(ctx, tx, d)
-	if err != nil || finding.said || len(finding.evidence) == 0 {
+	failed, err := coord.FailedChecks(ctx, tx, d, evidence...)
+	if err != nil || failed == "" {
+		return failed, err
+	}
+	note, err := knownBrokenTestNote(ctx, tx, d, evidence...)
+	if err != nil || note == "" {
+		return failed, err
+	}
+	return failed + "\n" + note, nil
+}
+
+// knownBrokenTestNote returns a brief note when every failed check on d failed only by a single
+// named Go test that has an open base_broken alert for d's repository (SPEC §5.1).
+func knownBrokenTestNote(ctx context.Context, tx store.Reader, d domain.Dossier, evidence ...string) (string, error) {
+	if d.Delivery == nil || len(d.RepoTargets) != 1 {
+		return "", nil
+	}
+	repo := d.RepoTargets[0].RepoID
+	open := domain.AlertOpen
+	alerts, err := tx.Alerts(ctx, &open)
+	if err != nil {
 		return "", err
 	}
-	return coord.FailedChecks(ctx, tx, d, finding.evidence...)
+	byTest := make(map[string]domain.Alert)
+	for _, a := range alerts {
+		if test, ok := domain.ParseBaseBrokenSubject(a, repo); ok {
+			byTest[test] = a
+		}
+	}
+	if len(byTest) == 0 {
+		return "", nil
+	}
+	probes, err := tx.ProbeResults(ctx, d.ID)
+	if err != nil {
+		return "", err
+	}
+	slices.SortStableFunc(probes, func(a, b domain.ProbeResult) int {
+		return cmp.Or(a.RecordedAt.Compare(b.RecordedAt), cmp.Compare(a.ID, b.ID))
+	})
+	failedProbes := make(map[domain.ID]domain.ID)
+	for _, p := range probes {
+		if p.DeliverySHA256 != d.Delivery.ArtifactSHA256 || p.IntentRev != d.Delivery.IntentRev {
+			continue
+		}
+		if len(evidence) > 0 && !slices.Contains(evidence, "probe:"+string(p.ID)) {
+			continue
+		}
+		delete(failedProbes, p.CheckID)
+		if p.Result == domain.VerificationFail {
+			failedProbes[p.CheckID] = p.ID
+		}
+	}
+	if len(failedProbes) == 0 {
+		return "", nil
+	}
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeRecorded}})
+	if err != nil {
+		return "", err
+	}
+	failureText := make(map[domain.ID]string)
+	for _, row := range rows {
+		for _, ch := range row.Detail.Changes {
+			if ch.Field == domain.ProbeFailureField {
+				var text string
+				if json.Unmarshal(ch.After, &text) == nil {
+					failureText[row.EntityID] = text
+				}
+			}
+		}
+	}
+	var soleTest string
+	var soleAlert domain.Alert
+	for _, probeID := range failedProbes {
+		tests, otherFailure, timeoutOrKill := domain.ParseProbeFailure(failureText[probeID])
+		if otherFailure || timeoutOrKill || len(tests) != 1 {
+			return "", nil
+		}
+		alert, ok := byTest[tests[0]]
+		if !ok {
+			return "", nil
+		}
+		if soleTest != "" && soleTest != tests[0] {
+			return "", nil
+		}
+		soleTest, soleAlert = tests[0], alert
+	}
+	if soleTest == "" {
+		return "", nil
+	}
+	return fmt.Sprintf("Note: %s fails in other items too (alert %s); repair it here only when the change of this item causes it.", soleTest, soleAlert.ID), nil
 }
 
 func intentDelta(d domain.Dossier, prevRev domain.Revision, rows []domain.AuditRow) string {
