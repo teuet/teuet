@@ -72,7 +72,7 @@ func TestScopedFailureNeedsTheSameTestTwice(t *testing.T) {
 			})
 			req := VerifyRequest{Worktree: repo, BaseOID: base, Check: domain.Check{Spec: goTestCommand("m")}}
 			e, result := (&commandVerifier{}).judgeScoped(t.Context(), req, env, RunCommandResult{ExitCode: 1, Stdout: tc.first})
-			if result != tc.result || slices.Contains(e.Regressions, "m") != tc.regression ||
+			if result != tc.result || (len(e.Regressions) > 0) != tc.regression ||
 				slices.Contains(e.Unstable, "m") != (tc.result == domain.VerificationPass) {
 				t.Fatalf("result = %v, want %v; evidence %+v", result, tc.result, e)
 			}

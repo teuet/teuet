@@ -57,7 +57,7 @@ func (w waker) loadUnits(ctx context.Context, tx store.Tx, pending []domain.Wake
 		if err != nil {
 			return nil, fmt.Errorf("coord: load actions %s: %w", id, err)
 		}
-		failed, err := FailedChecks(ctx, tx, dossier)
+		failed, err := CheckBrief(ctx, tx, dossier)
 		if err != nil {
 			return nil, err
 		}

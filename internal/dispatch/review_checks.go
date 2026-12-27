@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -44,9 +45,6 @@ func ReviewCheckWait(ctx context.Context, tx store.Reader, d domain.Dossier) (wa
 func CheckOutputMark(hash domain.Hash) string { return "[output " + string(hash) + "]" }
 
 func addReviewChecks(ctx context.Context, tx store.Reader, d domain.Dossier, ref *Reference) error {
-	if !slices.ContainsFunc(d.Intent.Acceptance, func(c domain.Check) bool { return c.Required }) {
-		return nil
-	}
 	results, err := LatestCommandResults(ctx, tx, d, nil)
 	if err != nil {
 		return err
@@ -73,12 +71,33 @@ func addReviewChecks(ctx context.Context, tx store.Reader, d domain.Dossier, ref
 			human = "rejection recorded"
 		}
 	}
-	var b strings.Builder
-	b.WriteString("Required checks for this delivery:\n")
-	for _, check := range d.Intent.Acceptance {
-		if !check.Required {
-			continue
+	checks := slices.DeleteFunc(slices.Clone(d.Intent.Acceptance), func(c domain.Check) bool { return !c.Required })
+	if _, ok := results[domain.ScopedCheckID]; ok && !slices.ContainsFunc(checks, func(c domain.Check) bool { return c.ID == domain.ScopedCheckID }) {
+		checks = append(checks, domain.Check{ID: domain.ScopedCheckID, Kind: domain.CheckProbe})
+	}
+	if len(checks) == 0 {
+		return nil
+	}
+	var scopedNote string
+	if scoped, ok := results[domain.ScopedCheckID]; ok {
+		rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeRecorded}})
+		if err != nil {
+			return err
 		}
+		for _, row := range rows {
+			if row.EntityID != scoped.ID {
+				continue
+			}
+			for _, ch := range row.Detail.Changes {
+				if ch.Field == domain.ProbeFailureField {
+					_ = json.Unmarshal(ch.After, &scopedNote)
+				}
+			}
+		}
+	}
+	var b strings.Builder
+	b.WriteString("Checks for this delivery:\n")
+	for _, check := range checks {
 		result := results[check.ID]
 		status, output := string(result.Result), "no output recorded"
 		switch {
@@ -95,7 +114,11 @@ func addReviewChecks(ctx context.Context, tx store.Reader, d domain.Dossier, ref
 				ref.CheckOutputs = append(ref.CheckOutputs, hash)
 			}
 		}
-		fmt.Fprintf(&b, "- %s: %s (%s)\n", quoted(string(check.ID)), status, output)
+		fmt.Fprintf(&b, "- %s: %s (%s)", quoted(string(check.ID)), status, output)
+		if check.ID == domain.ScopedCheckID && scopedNote != "" {
+			fmt.Fprintf(&b, "; %s", strings.Join(strings.Fields(scopedNote), " "))
+		}
+		b.WriteByte('\n')
 	}
 	b.WriteString("Use only the output files named here. Search nowhere else for check output.\n\n")
 	ref.Text = b.String() + ref.Text

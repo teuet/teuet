@@ -485,7 +485,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		return domain.DossierView{}, err
 	}
 	for _, p := range view.ProbeResults {
-		if p.Result == domain.VerificationPass || p.EvidenceSHA256 == "" {
+		if p.Result == domain.VerificationPass && p.CheckID != domain.ScopedCheckID || p.EvidenceSHA256 == "" {
 			continue
 		}
 		if text, ok := s.failureLine(ctx, p.EvidenceSHA256); ok && text != "" {

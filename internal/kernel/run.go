@@ -701,11 +701,20 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 				raw, _ := json.Marshal("Likely hung Go tests: " + strings.Join(hang, ", "))
 				ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ProbeFailureField, After: raw})
 			}
-		} else if p.Result == domain.VerificationFail && c.s.cfg.CAS != nil {
+		} else if (p.Result == domain.VerificationFail || p.CheckID == domain.ScopedCheckID) && c.s.cfg.CAS != nil {
 			// Without its evidence the failure still counts; the briefs then say that it is missing.
 			if body, err := storedBody(c.ctx, c.s.cfg.CAS, evidence.artifacts[p.EvidenceSHA256]); err == nil {
-				raw, _ := json.Marshal(failedOutput(body))
-				ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ProbeFailureField, After: raw})
+				text := ""
+				if p.Result == domain.VerificationFail {
+					text = failedOutput(body)
+				} else {
+					out, _, _ := readEvidence(body)
+					text, _ = capBytes(briefLines(out.scopedReason()), failedOutputMax)
+				}
+				if text != "" {
+					raw, _ := json.Marshal(text)
+					ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ProbeFailureField, After: raw})
+				}
 			}
 		}
 		if err := c.tx.InsertProbeResult(c.ctx, p, ev); err != nil {

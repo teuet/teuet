@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/cas"
+	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
@@ -109,12 +111,36 @@ func TestReviewWaitsForRequiredChecks(t *testing.T) {
 			}
 			secondReceipt := probeReceipt(*second.Run, d, domain.VerificationPass)
 			secondReceipt.Probes[0].CheckID = "second"
+			objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
+			ff.svc.(*service).cfg.CAS = objects
+			secondReceipt.Artifacts[0] = casArtifact(t, objects, domain.ArtifactAcceptanceReceipt, `{"result":"pass"}`)
+			secondReceipt.Probes[0].EvidenceSHA256 = secondReceipt.Artifacts[0].SHA256
+			const skipped = "red on the base already, skipped: example.invalid/alice.TestAlice"
+			scoped := casArtifact(t, objects, domain.ArtifactAcceptanceReceipt,
+				`{"result":"pass","exit_code":1,"scoped":{"skipped_broken_base":["example.invalid/alice"],"reason":"`+skipped+`"}}`)
+			secondReceipt.Artifacts = append(secondReceipt.Artifacts, scoped)
+			secondReceipt.Probes = append(secondReceipt.Probes, ProbeEvidence{
+				DeliverySHA256: d.Delivery.ArtifactSHA256, CheckID: domain.ScopedCheckID,
+				EvidenceSHA256: scoped.SHA256, Result: domain.VerificationPass,
+			})
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, secondReceipt))(t)
+			view = unwrap(ff.svc.DossierView(ctx, d.ID))(t)
+			if !slices.ContainsFunc(view.ProbeResults, func(p domain.ProbeResult) bool { return view.ProbeFailures[p.ID] == skipped }) {
+				t.Fatalf("show did not include the skipped test: %+v", view.ProbeFailures)
+			}
+			if brief := unwrap(coord.CheckBrief(ctx, &ff.db.tx, d))(t); !strings.Contains(brief, skipped) {
+				t.Fatalf("coordinator did not get the skipped test: %q", brief)
+			}
+			if failed := unwrap(coord.FailedChecks(ctx, &ff.db.tx, d))(t); failed != "" {
+				t.Fatalf("skipped test was treated as a failed check: %q", failed)
+			}
 			review := pull(domain.RunReviewer)
 			if !review.Leased || !strings.Contains(review.Reference.Text, "- check: pass") ||
 				!strings.Contains(review.Reference.Text, string(req.Probes[0].EvidenceSHA256)) ||
 				!strings.Contains(review.Reference.Text, "- review: awaiting this review") ||
-				!strings.Contains(review.Reference.Text, "Search nowhere else") {
+				!strings.Contains(review.Reference.Text, "Search nowhere else") ||
+				!strings.Contains(review.Reference.Text, skipped) ||
+				!slices.Contains(review.Reference.CheckOutputs, scoped.SHA256) {
 				t.Fatalf("review after the checks did not get its output location: %+v", review.Reference)
 			}
 		})

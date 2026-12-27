@@ -16,6 +16,11 @@ type checkOutput struct {
 	Stderr   string `json:"stderr"`
 	Error    string `json:"error"`
 	Spec     string `json:"check_spec"`
+	Result   string `json:"result"`
+	Scoped   *struct {
+		Reason            string
+		SkippedBrokenBase []string `json:"skipped_broken_base"`
+	} `json:"scoped"`
 }
 
 // readEvidence returns the output that decided a failed check, why the check was judged a failure,
@@ -60,9 +65,23 @@ func readEvidence(evidence []byte) (out checkOutput, judged, commit string) {
 // the first one's error, else why the check was judged a failure, else the first lines it printed.
 func failureText(evidence []byte) string {
 	out, judged, _ := readEvidence(evidence)
+	if reason := out.scopedReason(); reason != "" {
+		text, _ := capBytes(strings.Join(strings.Fields(briefLines(reason)), " "), failedOutputMax)
+		return text
+	}
+	if out.Result == "pass" {
+		return ""
+	}
 	tests, _ := failedTests(out.Stdout + "\n" + out.Stderr)
-	return cmp.Or(testFailures(tests), judged, out.Error,
-		firstLines(strings.Split(out.Stderr+"\n"+out.Stdout, "\n")), fmt.Sprintf("exit code %d", out.ExitCode))
+	return reasonText(cmp.Or(testFailures(tests), judged, out.Error,
+		firstLines(strings.Split(out.Stderr+"\n"+out.Stdout, "\n")), fmt.Sprintf("exit code %d", out.ExitCode)))
+}
+
+func (out checkOutput) scopedReason() string {
+	if out.Scoped != nil && (out.Result != "pass" || len(out.Scoped.SkippedBrokenBase) > 0) {
+		return out.Scoped.Reason
+	}
+	return ""
 }
 
 const (
@@ -80,6 +99,10 @@ func failedOutput(evidence []byte) string {
 	var parts []string
 	if commit != "" {
 		parts = append(parts, "Commit: "+commit)
+	}
+	if out.Scoped != nil && out.Scoped.Reason != "" {
+		text, _ := capBytes(briefLines(out.Scoped.Reason), failedOutputMax)
+		parts = append(parts, text)
 	}
 	for _, reason := range []string{judged, out.Error} {
 		if reason != "" {

@@ -689,7 +689,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			}
 		}
 	}
-	// A scoped regression already failed twice on the delivery and passed on the base.
+	// A scoped regression already failed twice on the delivery and was absent on the base.
 	if p := probe[domain.ScopedCheckID]; p.Result == domain.VerificationFail {
 		result.failed, result.probeFailed = true, true
 		result.scopedRegression = !slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {

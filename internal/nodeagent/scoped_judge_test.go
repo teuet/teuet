@@ -124,6 +124,45 @@ func TestScopedRegressionIsReported(t *testing.T) {
 	}
 }
 
+func TestScopedCheckComparesFailuresOnRedBase(t *testing.T) {
+	const pkg = "example.invalid/scoped/a"
+	const named = "package a\nimport \"testing\"\nfunc TestAlice(t *testing.T) { t.Fatal(\"broken\") }\n"
+	const extra = "func TestBob(t *testing.T) { t.Fatal(\"new failure\") }\n"
+	const subtest = "package a\nimport \"testing\"\nfunc TestAlice(t *testing.T) {\n" +
+		"t.Run(\"existing\", func(t *testing.T) { t.Fatal(\"broken\") })\n"
+	const unnamed = "package a\nimport (\"os\"; \"testing\")\nfunc TestMain(*testing.M) { os.Exit(1) }\n"
+	for _, tc := range []struct {
+		name, base, delivery, reason string
+		result                       domain.VerificationResult
+	}{
+		{"new failure", named, named + extra, "regressions: " + pkg + ".TestBob", domain.VerificationFail},
+		{"same failure", named, named, "red on the base already, skipped: " + pkg + ".TestAlice", domain.VerificationPass},
+		{"new subtest failure", subtest + "}\n", subtest + "t.Run(\"new\", func(t *testing.T) { t.Fatal(\"broken\") })\n}\n", "regressions: " + pkg + ".TestAlice/new", domain.VerificationFail},
+		{"base does not compile", pkgFile(brokenBuild, "a"), named, "base did not build", domain.VerificationInconclusive},
+		{"repair compiles and passes", pkgFile(brokenBuild, "a"), pkgFile(passingTest, "a"), "", domain.VerificationPass},
+		{"base names no tests", unnamed, named, "base named no failing tests", domain.VerificationInconclusive},
+		{"delivery names no tests", named, unnamed, "delivery named no failing tests", domain.VerificationInconclusive},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newScopedFixture(t,
+				map[string]string{"a/a.go": "package a\n", "a/a_test.go": tc.base},
+				map[string]string{"a/a.go": "package a\nconst Changed = 1\n", "a/a_test.go": tc.delivery})
+			res := f.verify(t)
+			verdict, report := checkVerdict(domain.Check{ID: domain.ScopedCheckID}, res, false)
+			if verdict != tc.result || !report || res.Regression != (tc.result == domain.VerificationFail) {
+				t.Fatalf("verdict = %v, report = %t, regression = %t, want reported %v", verdict, report, res.Regression, tc.result)
+			}
+			ev := f.evidence(t, res)
+			if !strings.Contains(ev, tc.reason) {
+				t.Fatalf("evidence does not contain %q:\n%s", tc.reason, ev)
+			}
+			if tc.name == "new failure" && !strings.Contains(ev, "red on the base already, skipped: "+pkg+".TestAlice") {
+				t.Fatalf("evidence does not show the shared failure alongside the regression:\n%s", ev)
+			}
+		})
+	}
+}
+
 func TestScopedRetryVerdict(t *testing.T) {
 	t.Run("pass on the second run", func(t *testing.T) {
 		flaky := "package a\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestIt(t *testing.T) {\n" +
@@ -146,8 +185,8 @@ func TestScopedRetryVerdict(t *testing.T) {
 			map[string]string{"a/a.go": "package a\n", "a/a_test.go": pkgFile(failingTest, "a")},
 			map[string]string{"a/a.go": "package a\n\nconst X = 1\n"})
 		res := f.verify(t)
-		if res.Result != domain.VerificationFail || res.Regression {
-			t.Fatalf("result = %v regression = %v, want an unreported failure", res.Result, res.Regression)
+		if res.Result != domain.VerificationPass || res.Regression {
+			t.Fatalf("result = %v regression = %v, want a pass with the base failure skipped", res.Result, res.Regression)
 		}
 		if ev := f.evidence(t, res); !strings.Contains(ev, `"skipped_broken_base":["example.invalid/scoped/a"]`) {
 			t.Fatalf("evidence does not record the skipped package:\n%s", ev)
@@ -222,7 +261,7 @@ func TestScopedCheckJudgesPackagesSeparately(t *testing.T) {
 		t.Fatal("the regression in y was hidden by the package that does not compile on the base")
 	}
 	ev := f.evidence(t, res)
-	if !strings.Contains(ev, `"regressions":["example.invalid/scoped/y"]`) ||
+	if !strings.Contains(ev, `"regressions":["example.invalid/scoped/y.TestIt"]`) ||
 		!strings.Contains(ev, `"skipped_broken_base":["example.invalid/scoped/x"]`) {
 		t.Fatalf("evidence must report only y and skip x:\n%s", ev)
 	}
@@ -381,10 +420,10 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 		if receipt.Outcome != domain.RunSucceeded {
 			t.Fatalf("outcome = %v (%+v), want succeeded", receipt.Outcome, receipt)
 		}
-		for _, p := range receipt.Probes {
-			if p.CheckID == domain.ScopedCheckID {
-				t.Fatalf("unexpected scoped regression probe: %+v", p)
-			}
+		if !slices.ContainsFunc(receipt.Probes, func(p kernel.ProbeEvidence) bool {
+			return p.CheckID == domain.ScopedCheckID && p.Result == domain.VerificationPass
+		}) {
+			t.Fatalf("missing scoped pass: %+v", receipt.Probes)
 		}
 		if !slices.Equal(receipt.PackagesBrokenOnBase, []string{"example.invalid/alice/broken"}) {
 			t.Fatalf("PackagesBrokenOnBase = %v, want [example.invalid/alice/broken]", receipt.PackagesBrokenOnBase)
@@ -422,7 +461,7 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 		if strings.Contains(spec, "example.invalid/alice/mainonly") {
 			t.Fatalf("main-only package leaked into scoped check spec: %s", spec)
 		}
-		if !strings.Contains(ev, `"regressions":["example.invalid/alice/clean"]`) {
+		if !strings.Contains(ev, `"regressions":["example.invalid/alice/clean.TestIt"]`) {
 			t.Fatalf("evidence missing clean regression:\n%s", ev)
 		}
 	})
@@ -458,7 +497,7 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 			t.Fatalf("PackagesBrokenOnBase = %v, want empty", receipt.PackagesBrokenOnBase)
 		}
 		_, ev := scopedEvidenceForReceipt(t, casRoot, receipt)
-		if !strings.Contains(ev, `"regressions":["example.invalid/alice/broken"]`) {
+		if !strings.Contains(ev, `"regressions":["example.invalid/alice/broken.TestIt"]`) {
 			t.Fatalf("evidence missing broken regression:\n%s", ev)
 		}
 	})

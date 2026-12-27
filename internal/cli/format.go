@@ -718,10 +718,8 @@ func formatDossierViewMode(view dossierJSON, now time.Time, all bool) string {
 		for _, p := range probesByRun[r.ID] {
 			shownProbes[p.ID] = true
 			fmt.Fprintf(&b, "      * %s  %s  %s", p.CheckID, p.Result, formatProbeTime(p))
-			if p.Result != domain.VerificationPass {
-				if line := view.ProbeFailures[p.ID]; line != "" {
-					fmt.Fprintf(&b, "  %s", line)
-				}
+			if line := view.ProbeFailures[p.ID]; line != "" {
+				fmt.Fprintf(&b, "  %s", line)
 			}
 			b.WriteByte('\n')
 		}
@@ -815,10 +813,8 @@ func formatDossierViewMode(view dossierJSON, now time.Time, all bool) string {
 		if oid := view.ProbeCommits[p.ID]; oid != "" {
 			fmt.Fprintf(&b, "  tested=%s", shortHash(domain.Hash(oid)))
 		}
-		if p.Result != domain.VerificationPass {
-			if line := view.ProbeFailures[p.ID]; line != "" {
-				fmt.Fprintf(&b, "  %s", line)
-			}
+		if line := view.ProbeFailures[p.ID]; line != "" {
+			fmt.Fprintf(&b, "  %s", line)
 		}
 		b.WriteByte('\n')
 	})

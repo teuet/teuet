@@ -581,8 +581,8 @@ const TestedCommitField = "tested_commit"
 // DefectMergeHold identifies a circuit-breaker hold in a recorded predicate.
 const DefectMergeHold = " had a defect found at "
 
-// ProbeFailureField names the audit change that records what failed in a failed check, from its
-// evidence. The briefs of whoever decides about the check carry it (SPEC §4.1, §4.2).
+// ProbeFailureField names the audit change that records failed checks and skipped scoped tests
+// from their evidence for briefs (SPEC §4.1, §4.2).
 const ProbeFailureField = "failure"
 
 // ScopedBaseField names the base snapshot used to select the affected Go packages.

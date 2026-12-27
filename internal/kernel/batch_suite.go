@@ -375,7 +375,7 @@ func (c command) waveringChecks(probes []ProbeEvidence, evidence *receiptEvidenc
 		out, _, _ := readEvidence(c.checkBody(evidence.artifacts[probe.EvidenceSHA256]))
 		if probe.BatchFailure != nil {
 			evidence.batchFailures = append(evidence.batchFailures, batchFailureRecord{CheckID: probe.CheckID, BatchFailure: *probe.BatchFailure})
-		} else if out.ExitCode == 0 {
+		} else if out.ExitCode == 0 || out.Scoped != nil && len(out.Scoped.SkippedBrokenBase) > 0 {
 			continue
 		}
 		name := string(probe.CheckID)

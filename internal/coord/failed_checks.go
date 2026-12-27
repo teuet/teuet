@@ -12,9 +12,18 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// FailedChecks says for each check whose last result on the present delivery is a failure what
-// failed. A new round can name its evidence receipts (SPEC §4.1).
+// FailedChecks describes the latest failures on the delivery.
+// A new round can name its evidence receipts (SPEC §4.1).
 func FailedChecks(ctx context.Context, r store.Reader, d domain.Dossier, evidence ...string) (string, error) {
+	return checkBrief(ctx, r, d, false, evidence)
+}
+
+// CheckBrief describes failures and scoped comparison notes for the coordinator.
+func CheckBrief(ctx context.Context, r store.Reader, d domain.Dossier) (string, error) {
+	return checkBrief(ctx, r, d, true, nil)
+}
+
+func checkBrief(ctx context.Context, r store.Reader, d domain.Dossier, scopedNotes bool, evidence []string) (string, error) {
 	if d.Delivery == nil || (d.Delivery.IntentRev != d.Intent.Rev && len(evidence) == 0) {
 		return "", nil
 	}
@@ -22,7 +31,7 @@ func FailedChecks(ctx context.Context, r store.Reader, d domain.Dossier, evidenc
 	if err != nil {
 		return "", fmt.Errorf("coord: load check results %s: %w", d.ID, err)
 	}
-	failed := map[domain.ID]domain.ID{} // the last result of a check, if it failed
+	latest := map[domain.ID]domain.ID{}
 	slices.SortStableFunc(probes, func(a, b domain.ProbeResult) int {
 		return cmp.Or(a.RecordedAt.Compare(b.RecordedAt), cmp.Compare(a.ID, b.ID))
 	})
@@ -33,12 +42,12 @@ func FailedChecks(ctx context.Context, r store.Reader, d domain.Dossier, evidenc
 		if len(evidence) > 0 && !slices.Contains(evidence, "probe:"+string(p.ID)) {
 			continue
 		}
-		delete(failed, p.CheckID)
-		if p.Result == domain.VerificationFail {
-			failed[p.CheckID] = p.ID
+		delete(latest, p.CheckID)
+		if p.Result == domain.VerificationFail || scopedNotes && p.CheckID == domain.ScopedCheckID {
+			latest[p.CheckID] = p.ID
 		}
 	}
-	if len(failed) == 0 {
+	if len(latest) == 0 {
 		return "", nil
 	}
 	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeRecorded}})
@@ -60,7 +69,13 @@ func FailedChecks(ctx context.Context, r store.Reader, d domain.Dossier, evidenc
 	var out strings.Builder
 	shown := map[string]domain.ID{}
 	for _, p := range probes {
-		if failed[p.CheckID] != p.ID {
+		if latest[p.CheckID] != p.ID {
+			continue
+		}
+		if p.Result != domain.VerificationFail {
+			if text := output[p.ID]; text != "" {
+				fmt.Fprintf(&out, "%s: %s\n", p.CheckID, strings.ReplaceAll(text, "\n", "\n  "))
+			}
 			continue
 		}
 		spec := "the tests of the affected packages"

@@ -218,7 +218,8 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	// Only a pass is cached. A failure or an inconclusive run may come from the check
 	// script, which can live outside the tree and be repaired later, so the retry that
 	// L0 grants a failed check must run the command again.
-	if reusable && probeTree != "" && evidence.Result == domain.VerificationPass {
+	// A pass with excused failures depends on the base as well as the delivery tree.
+	if reusable && probeTree != "" && evidence.Result == domain.VerificationPass && len(result.BrokenOnBase) == 0 {
 		recordProbeResult(v.casRoot, probeTree, req.Check.Spec, scoped, evidence.Result, art)
 	}
 	return result, nil
