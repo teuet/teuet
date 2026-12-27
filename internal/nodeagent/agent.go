@@ -179,9 +179,12 @@ type agent struct {
 	memoryError        error
 	memorySampleMu     sync.Mutex // serializes process snapshots
 	activeVerifiers    int
+	extraChecks        int        // additional check places without leases
 	checkAdmission     sync.Mutex // keeps check reservations and pull capacity in step
 	workReady          chan struct{}
 	pools              map[domain.ID]domain.PoolSnapshot // L0's answer to the last probe of each pool
+
+	checkCapacityChanged chan struct{} // guarded by mu, closed when waiting checks can retry admission
 
 	// Live node.json watch state: reloadMu is held by the one reload in flight, reloads waits for it; configError is
 	// guarded by mu so sendHeartbeat reads it race-free.
@@ -2875,7 +2878,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 	if payload.Check != nil && !slices.ContainsFunc(checks, func(c domain.Check) bool { return c.ID == payload.Check.ID }) {
 		checks = append([]domain.Check{*payload.Check}, checks...)
 	}
-	if len(checks) == 0 && !payload.VerifyReplay && len(payload.Deliveries) < 2 {
+	if len(checks) == 0 && !payload.VerifyReplay && len(payload.Deliveries) < 2 && len(payload.Published) == 0 {
 		return environmentFailure("verifier brief contains no acceptance checks")
 	}
 	// Keep probe order within each kind and run mutation after required probes.
@@ -2916,6 +2919,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 	}
 	baseTips := map[domain.ID]string{} // the protected branch of each repository of an unmerged delivery over several
 	worktreePath := cmp.Or(payload.Worktree, run.WorktreePath)
+	ownedCheckout := true
 	commits := payload.Published
 	if len(commits) == 0 && len(payload.Deliveries) > 1 {
 		commits = map[domain.ID]string{}
@@ -3095,6 +3099,8 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 			defer a.releaseVerifierWorktree(ctx, wt.Path)
 			worktreePath = wt.Path
 		}
+	} else {
+		ownedCheckout = false
 	}
 
 	// Scoped verify (SPEC §4.11, requirement 1): add go test over the packages the
@@ -3119,8 +3125,9 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 	} else if declaredScope {
 		for i, check := range checks {
 			if check.ID == domain.ScopedCheckID && scoped != nil {
-				scoped.Reads = check.Reads
-				checks[i] = *scoped
+				resolved := *scoped
+				resolved.Reads, resolved.Final = check.Reads, check.Final
+				checks[i] = resolved
 			}
 		}
 	} else if scoped != nil || payload.VerifyReplay {
@@ -3151,6 +3158,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 		}
 		return ""
 	}
+	var probesToRun, mutations []plugin.VerifyRequest
 	for _, check := range checks {
 		previous := payload.PreviousPasses[check.ID]
 		if len(previous) > 0 && maps.EqualFunc(previous, replayBasis, func(old, current domain.ReplayBasis) bool {
@@ -3161,9 +3169,6 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 		if declaredScope && check.ID == domain.ScopedCheckID && check.Spec == domain.ScopedCheckSpec &&
 			(worktreePath == "" || !domain.ValidOID(scopedBaseOID)) {
 			return environmentFailure("cannot identify the delivery base for scoped Go tests")
-		}
-		if check.Kind == domain.CheckMutation && !probesPassed {
-			break
 		}
 		checkBaseOID := baseOID
 		if check.ID == domain.ScopedCheckID {
@@ -3182,50 +3187,75 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 			Bundle:         payload.BundleSHA256 != "",
 			BaseOID:        checkBaseOID,
 			Commit:         strings.TrimSpace(cmp.Or(testedCommit, checkedOut)),
-			Env:            a.cpuEnv(),
 			Unavailable:    unavailable,
 			OnOutput: func() {
 				a.touchLastEvent(run.ID, run.LeaseEpoch, a.now())
 			},
 		}
-		res, err := a.verifyCheck(ctx, run, req)
-		if err != nil {
-			if !batchSuite || ctx.Err() != nil {
-				return environmentFailure("verify check %s: %v", check.ID, err)
-			}
-			res.Result = domain.VerificationInconclusive
-		}
-		brokenOnBase = append(brokenOnBase, res.BrokenOnBase...)
-		verdict, report := checkVerdict(check, res, declaredScope)
-		if res.ScopedTimeout != nil || check.Kind != domain.CheckMutation && check.Required && verdict != domain.VerificationPass {
-			probesPassed = false
-		}
-		evidenceHash := addEvidence(res)
-		if payload.VerifyReplay && !report && verdict == domain.VerificationInconclusive {
-			return environmentFailure("scoped replay check was inconclusive")
-		}
-		if !report && !(payload.VerifyReplay && verdict == domain.VerificationPass) {
-			continue
-		}
-		probes = append(probes, kernel.ProbeEvidence{
-			DeliverySHA256:   payload.DeliverySHA256,
-			CheckID:          check.ID,
-			EvidenceSHA256:   evidenceHash,
-			Result:           verdict,
-			ScopedTimeout:    res.ScopedTimeout,
-			ReusedFrom:       res.ReusedFrom,
-			TestedCommit:     testedCommit,
-			TargetCommit:     targetCommit,
-			Merge:            probeMerge,
-			TestedTree:       testedTree,
-			ReplayBasis:      replayBasis,
-			DurationMs:       res.DurationMs,
-			PackageDurations: res.PackageDurations,
-		})
-		if declaredScope && check.ID == domain.ScopedCheckID {
-			probes[len(probes)-1].ScopedBase = scopedBaseOID
+		if check.Kind == domain.CheckMutation {
+			mutations = append(mutations, req)
+		} else {
+			probesToRun = append(probesToRun, req)
 		}
 	}
+	var prepare func(context.Context, string) (string, error)
+	if ownedCheckout && unavailable == "" && worktreePath != "" && len(probesToRun)+len(mutations) > 1 {
+		prepare = a.prepareCheckWorkspace(worktreePath, payload.BundleSHA256, commits)
+	}
+	for _, requests := range [][]plugin.VerifyRequest{probesToRun, mutations} {
+		if !probesPassed {
+			break
+		}
+		results, err := a.runChecks(ctx, len(requests), prepare != nil, func(ctx context.Context, i int, env map[string]string) (plugin.VerifyResult, error) {
+			req := requests[i]
+			req.Env = env
+			return a.verifyInCheckWorkspace(ctx, run, req, prepare)
+		}, nil, func(done checkCompletion) bool { return !batchSuite && done.err != nil })
+		if err != nil {
+			return environmentFailure("verify delivery: %v", err)
+		}
+		for i, done := range results {
+			check := requests[i].Check
+			res, err := done.result, done.err
+			if err != nil {
+				if !batchSuite || ctx.Err() != nil {
+					return environmentFailure("verify check %s: %v", check.ID, err)
+				}
+				res.Result = domain.VerificationInconclusive
+			}
+			brokenOnBase = append(brokenOnBase, res.BrokenOnBase...)
+			verdict, report := checkVerdict(check, res, declaredScope)
+			if res.ScopedTimeout != nil || check.Kind != domain.CheckMutation && check.Required && verdict != domain.VerificationPass {
+				probesPassed = false
+			}
+			evidenceHash := addEvidence(res)
+			if payload.VerifyReplay && !report && verdict == domain.VerificationInconclusive {
+				return environmentFailure("scoped replay check was inconclusive")
+			}
+			if !report && !(payload.VerifyReplay && verdict == domain.VerificationPass) {
+				continue
+			}
+			probes = append(probes, kernel.ProbeEvidence{
+				DeliverySHA256:   payload.DeliverySHA256,
+				CheckID:          check.ID,
+				EvidenceSHA256:   evidenceHash,
+				Result:           verdict,
+				ScopedTimeout:    res.ScopedTimeout,
+				ReusedFrom:       res.ReusedFrom,
+				TestedCommit:     testedCommit,
+				TargetCommit:     targetCommit,
+				Merge:            probeMerge,
+				TestedTree:       testedTree,
+				ReplayBasis:      replayBasis,
+				DurationMs:       res.DurationMs,
+				PackageDurations: res.PackageDurations,
+			})
+			if declaredScope && check.ID == domain.ScopedCheckID {
+				probes[len(probes)-1].ScopedBase = scopedBaseOID
+			}
+		}
+	}
+
 	if payload.Replay && len(payload.PreviousPasses) == 0 && targetCommit != "" && len(probes) > 0 {
 		repoRoot := roots[payload.RepoID]
 		tip, err := fetchSharedForVerify(ctx, payload.RepoID, repoRoot, sharedTargets, payload.BaseRef, "")
@@ -4685,6 +4715,7 @@ func (a *agent) countRun(run domain.Run) func() {
 			peaks := append(a.memoryHistory[memory.role], memoryPeak{at: a.now(), bytes: memory.peak})
 			a.memoryHistory[memory.role] = peaks[max(0, len(peaks)-memoryHistorySize):]
 		}
+		a.notifyCheckCapacityLocked()
 		a.mu.Unlock()
 		a.wakePoll()
 	}
@@ -4728,7 +4759,12 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGrou
 // claimRun counts a merge stack as one verifier before advertising capacity again.
 func (a *agent) claimRun(claimCtx, runCtx context.Context, instance string, target *dispatch.AcceptanceTarget) (RunCapacity, kernel.PullLeaseResult, func(), error) {
 	a.checkAdmission.Lock()
-	defer a.checkAdmission.Unlock()
+	defer func() {
+		a.checkAdmission.Unlock()
+		a.mu.Lock()
+		a.notifyCheckCapacityLocked()
+		a.mu.Unlock()
+	}()
 	capacity, room := a.capacity()
 	if err := claimCtx.Err(); err != nil {
 		return capacity, kernel.PullLeaseResult{}, nil, err
@@ -4862,7 +4898,7 @@ func (a *agent) cpuEnv() map[string]string {
 	cores := a.readMachine().UsableCores()
 	a.mu.Lock()
 	// Batch peers have leases for their receipts but do not run commands.
-	active := max(1, a.inFlightWorkers+a.activeVerifiers, len(a.activeRuntimes))
+	active := max(1, a.inFlightWorkers+a.activeVerifiers-a.extraChecks, len(a.activeRuntimes))
 	a.mu.Unlock()
 	env := map[string]string{}
 	plugin.CapCPU(env, cores, active)

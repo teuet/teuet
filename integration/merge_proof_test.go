@@ -153,9 +153,15 @@ func TestMergeProofSurvivesUnrelatedPublications(t *testing.T) {
 			startCheck(slowAgent, paused, nil)
 			run := func(agent nodeagent.Agent, wantWork bool) {
 				t.Helper()
+				if wantWork {
+					worked, err := agent.RunUntilLeased(f.ctx(), 10*time.Second, nil)
+					check(t, err)
+					equal(t, "run leased", worked, true)
+					return
+				}
 				worked, err := agent.RunOnce(f.ctx())
 				check(t, err)
-				equal(t, "run leased", worked, wantWork)
+				equal(t, "run leased", worked, false)
 			}
 			if mode == "external move" {
 				moved := g.commit("external move", "-c", "core.hooksPath="+os.DevNull)

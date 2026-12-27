@@ -54,10 +54,11 @@ func assertScopedGoArgs(t *testing.T, path string, wall time.Duration, vet bool)
 	t.Helper()
 	log := strings.Split(strings.TrimSpace(readFile(t, filepath.Dir(path), filepath.Base(path))), "\n")
 	if vet {
-		if len(log) == 0 || log[0] != "vet ./..." {
+		i := slices.Index(log, "vet ./...")
+		if i < 0 {
 			t.Fatalf("item probe command changed: %q", log)
 		}
-		log = log[1:]
+		log = slices.Delete(log, i, i+1)
 	}
 	if len(log) != 1 {
 		t.Fatalf("expected one scoped Go test, got %q", log)

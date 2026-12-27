@@ -401,6 +401,35 @@ func repeatsPostMergeCheck(ctx context.Context, tx store.Reader, d domain.Dossie
 	}), nil
 }
 
+// postMergeChecks keeps a failed final check out of other checks' retries.
+func postMergeChecks(ctx context.Context, tx store.Reader, d domain.Dossier, checks []domain.Check) ([]domain.Check, error) {
+	if !slices.ContainsFunc(checks, func(check domain.Check) bool { return check.Final }) {
+		return checks, nil
+	}
+	runs, err := PublishedVerifierRuns(ctx, tx, d)
+	if err != nil || len(runs) == 0 {
+		return checks, err
+	}
+	results, err := latestCommandEvidence(ctx, tx, d, func(id domain.ID) bool { return runs[id] })
+	if err != nil {
+		return nil, err
+	}
+	asks, err := tx.Asks(ctx, &d.ID)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(checks, func(check domain.Check) bool {
+		p := results[check.ID]
+		if !check.Final || p.Result != domain.VerificationFail {
+			return false
+		}
+		key := domain.PostMergeRegressionKey(check.ID, d.Delivery.ArtifactSHA256, p.ID)
+		return !slices.ContainsFunc(asks, func(ask domain.Ask) bool {
+			return ask.RootCauseKey == key && ask.AnswerOption != nil && *ask.AnswerOption == domain.RerunCheckOption
+		})
+	}), nil
+}
+
 const verifierPublishedOID = "verifier_published_oid"
 
 // PublishedMarker identifies the protected commits a verifier checked: the

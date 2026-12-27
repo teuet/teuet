@@ -185,3 +185,14 @@ func TestDoAndSteerExplainRoutingBlocks(t *testing.T) {
 	out = run("steer", id, "--scope", "goal_acceptance", "--capability", "not:alpha/model-a")
 	assertContains(out, "applied", "candidate to review", "not:alpha/model-a", "--capability none")
 }
+
+func TestCheckFlagAcceptsFinalBesideReads(t *testing.T) {
+	opts := newOptions("do")
+	specs := checks(opts)
+	if err := opts.Parse([]string{"--check", `{"id":"compare","kind":"probe","spec":"cmp a b","required":true,"reads":"a\nb","final":true}`, "--check", "true"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := *specs; len(got) != 2 || !got[0].Final || got[0].Reads != "a\nb" || got[1].Final {
+		t.Fatalf("checks = %+v, want a final comparison and a plain command", got)
+	}
+}

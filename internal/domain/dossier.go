@@ -159,6 +159,8 @@ type Check struct {
 	FailOnBase bool `json:"fail_on_base,omitempty"`
 	// Reads lists repository-relative glob patterns, one per line. Empty means unknown.
 	Reads string `json:"reads,omitempty"`
+	// Final skips the automatic retry after a command check reports a failure.
+	Final bool `json:"final,omitempty"`
 	// RuleID names the rule L0 added the check for; it is empty on a check of the item's own.
 	RuleID ID `json:"rule_id,omitempty"`
 }
@@ -170,6 +172,9 @@ func (c Check) Validate() error {
 	}
 	if c.FailOnBase && c.Kind != CheckProbe {
 		return fmt.Errorf("fail_on_base is only valid for probe checks, not kind %q", c.Kind)
+	}
+	if c.Final && !c.Kind.IsCommand() {
+		return fmt.Errorf("final is only valid for command checks")
 	}
 	if c.Reads != "" {
 		if c.Kind != CheckProbe {
@@ -211,6 +216,7 @@ func (d IntentDraft) ContentHash() (Hash, error) {
 		Required   bool      `json:"required"`
 		FailOnBase bool      `json:"fail_on_base,omitempty"`
 		Reads      string    `json:"reads,omitempty"`
+		Final      bool      `json:"final,omitempty"`
 		RuleID     ID        `json:"rule_id,omitempty"`
 	}
 	canonical := struct {

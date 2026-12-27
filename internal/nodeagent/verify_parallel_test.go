@@ -1,0 +1,203 @@
+package nodeagent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/plugin"
+)
+
+type verifyFunc func(context.Context, plugin.VerifyRequest) (plugin.VerifyResult, error)
+
+func (f verifyFunc) Verify(ctx context.Context, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
+	return f(ctx, req)
+}
+
+func TestVerifierRunsChecksTogether(t *testing.T) {
+	for _, scenario := range []string{"pass", "fail", "timing"} {
+		t.Run(scenario, func(t *testing.T) {
+			if scenario == "timing" && os.Getenv("TEUET_PERF") != "1" {
+				t.Skip("timing measurement")
+			}
+			repo, casRoot, signals := testRepository(t), t.TempDir(), t.TempDir()
+			t.Setenv("CHECK_SIGNALS", signals)
+			main := testGit(t, repo, "rev-parse", "main")
+			t.Setenv("CHECK_BASE", main)
+			testGit(t, repo, "checkout", "-b", "fleet/delivery")
+			testGit(t, repo, "commit", "--allow-empty", "-m", "deliver")
+			delivery, err := plugin.PutCommit(casRoot, testGit(t, repo, "rev-parse", "HEAD"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			testGit(t, repo, "checkout", "main")
+			payload := verifyBriefPayload{RepoID: "repo", CommitSHA256: delivery.SHA256, DeliverySHA256: delivery.SHA256}
+			for i := range 3 {
+				command := fmt.Sprintf("sleep %d", i+1)
+				if scenario != "timing" {
+					command = `test "$(git merge-base main HEAD)" = "$CHECK_BASE" || exit 2
+test ! -e written && test ! -e "$TMPDIR/written" || exit 1
+touch written "$TMPDIR/written"
+touch "$CHECK_SIGNALS/$TEUET_CHECK_ID"
+while ! test -f "$CHECK_SIGNALS/a" -a -f "$CHECK_SIGNALS/b" -a -f "$CHECK_SIGNALS/c"; do sleep 0.05; done
+`
+					if scenario == "fail" && i == 0 {
+						command += "exit 1"
+					}
+				}
+				payload.Checks = append(payload.Checks, domain.Check{ID: domain.ID('a' + rune(i)), Kind: domain.CheckProbe, Required: true, Spec: command})
+			}
+			if scenario != "timing" {
+				payload.Checks = append(payload.Checks, domain.Check{ID: "mutation", Kind: domain.CheckMutation, Required: true, Spec: "mutation"})
+			}
+			body, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := domain.Run{ID: "verifier", Role: domain.RunVerifier, DossierID: ptr(domain.ID("item")), LeaseEpoch: 1}
+			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Run: &run, Leased: true, Brief: string(body)}}}
+			verifier := plugin.NewCommandVerifier(casRoot)
+			var node *agent
+			var started atomic.Int32
+			node = New(Config{NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo},
+				VerifierConcurrency: 3, Machine: func() Machine { return Machine{Cores: 3} }},
+				client, nil, NewGitWorktreeManager(t.TempDir()), nil, verifyFunc(func(ctx context.Context, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
+					if req.Check.Kind == domain.CheckMutation {
+						for _, id := range []string{"a", "b", "c"} {
+							if _, err := os.Stat(filepath.Join(signals, id+"-done")); err != nil {
+								return plugin.VerifyResult{}, fmt.Errorf("mutation started before %s finished: %w", id, err)
+							}
+						}
+						return plugin.VerifyResult{Result: domain.VerificationPass}, nil
+					}
+					if started.Add(1) == 3 && scenario != "timing" {
+						leases := node.snapshotLeases()
+						if len(leases) != 1 || len(leases[0].Checks) != 3 {
+							t.Errorf("want three active checks in run progress, got %+v", leases)
+						} else {
+							names := map[domain.ID]bool{}
+							for _, check := range leases[0].Checks {
+								names[check.ID] = true
+							}
+							if !names["a"] || !names["b"] || !names["c"] {
+								t.Errorf("run progress names %v, want a, b and c", names)
+							}
+						}
+					}
+					res, err := verifier.Verify(ctx, req)
+					if scenario != "timing" && err == nil {
+						if req.Env["GOMAXPROCS"] != "1" || !strings.HasSuffix(req.Env["GOFLAGS"], " -p=1") {
+							return plugin.VerifyResult{}, fmt.Errorf("three checks did not divide the CPU cap: %v", req.Env)
+						}
+						err = os.WriteFile(filepath.Join(signals, string(req.Check.ID)+"-done"), nil, 0o600)
+					}
+					return res, err
+				}), fixedClock{baseTime}).(*agent)
+			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+			defer cancel()
+			start := time.Now()
+			if worked, err := node.RunOnce(ctx); err != nil || !worked {
+				t.Fatalf("verifier run = %t, %v", worked, err)
+			}
+			t.Logf("three checks took %.2fs", time.Since(start).Seconds())
+			receipt := client.receipts[0]
+			want := 3
+			if scenario == "pass" {
+				want++
+			}
+			if len(receipt.Probes) != want || len(receipt.Artifacts) != 3 {
+				t.Fatalf("want %d ordered probes and three evidence artifacts, got %+v", want, receipt)
+			}
+			for i, probe := range receipt.Probes {
+				result := domain.VerificationPass
+				if scenario == "fail" && i == 0 {
+					result = domain.VerificationFail
+				}
+				if probe.CheckID != payload.Checks[i].ID || probe.Result != result ||
+					(i < 3 && probe.EvidenceSHA256 != receipt.Artifacts[i].SHA256) {
+					t.Fatalf("probe %d = %+v, want %s %s with its evidence", i, probe, payload.Checks[i].ID, result)
+				}
+			}
+		})
+	}
+}
+
+func TestChecksReleaseCapacityAsTheyFinish(t *testing.T) {
+	a := New(Config{VerifierConcurrency: 2, Machine: func() Machine { return Machine{Cores: 4} }},
+		nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+	defer a.countRun(domain.Run{ID: "verifier", Role: domain.RunVerifier})()
+	a.capacity()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.runChecks(ctx, 2, true, func(ctx context.Context, i int, _ map[string]string) (plugin.VerifyResult, error) {
+			if i == 0 {
+				<-ctx.Done()
+			}
+			return plugin.VerifyResult{}, nil
+		}, nil, nil)
+		done <- err
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	select {
+	case <-a.workReady:
+		if _, room := a.capacity(); room.Verifiers != 1 {
+			t.Fatalf("free verifier places = %d, want 1 while the slow command runs", room.Verifiers)
+		}
+	case <-ctx.Done():
+		t.Fatal("the completed command did not return its verifier place")
+	}
+}
+
+func TestChecksFillFreePlacesWhilePeersRun(t *testing.T) {
+	for _, occupied := range []bool{false, true} {
+		t.Run(fmt.Sprint(occupied), func(t *testing.T) {
+			a := New(Config{VerifierConcurrency: 2, Machine: func() Machine { return Machine{Cores: 8} }},
+				nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+			defer a.countRun(domain.Run{ID: "verifier", Role: domain.RunVerifier})()
+			var release func()
+			if occupied {
+				release = a.countRun(domain.Run{ID: "peer", Role: domain.RunVerifier})
+			}
+			a.capacity()
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			first, third := make(chan struct{}), make(chan struct{})
+			done := make(chan error, 1)
+			go func() {
+				_, err := a.runChecks(ctx, 3, true, func(ctx context.Context, i int, _ map[string]string) (plugin.VerifyResult, error) {
+					switch i {
+					case 0:
+						close(first)
+						select {
+						case <-third:
+						case <-ctx.Done():
+						}
+					case 2:
+						close(third)
+					}
+					return plugin.VerifyResult{}, nil
+				}, nil, nil)
+				done <- err
+			}()
+			defer cancel()
+			<-first
+			if occupied {
+				release()
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("third check did not use the free place while the first ran: %v", err)
+			}
+		})
+	}
+}

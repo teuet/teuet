@@ -243,8 +243,9 @@ func TestBatchSuiteTracesFiveMerges(t *testing.T) {
 	repo := f.registerRepo(g)
 	flaky := filepath.Join(t.TempDir(), "flake")
 	armed := filepath.Join(t.TempDir(), "armed")
+	checkHeads := func(id string) string { return filepath.Join(filepath.Dir(f.heads), id+".heads") }
 	script := func(id, spec string) domain.VerifierScript {
-		return domain.VerifierScript{ID: domain.ID(id), Name: id, Spec: fmt.Sprintf("echo %s >> %q && git rev-parse HEAD >> %q && %s", id, f.heads, f.heads, spec)}
+		return domain.VerifierScript{ID: domain.ID(id), Name: id, Spec: fmt.Sprintf("git rev-parse HEAD >> %q && %s", checkHeads(id), spec)}
 	}
 	f.start(map[domain.ID]string{repo.ID: g.root},
 		script("regression", "test ! -f broken.txt"),
@@ -282,13 +283,6 @@ func TestBatchSuiteTracesFiveMerges(t *testing.T) {
 	})
 	f.runBatches()
 
-	raw, err := os.ReadFile(f.heads)
-	check(t, err)
-	log := strings.Fields(string(raw))
-	runs := map[string][]string{}
-	for i := 0; i < len(log); i += 2 {
-		runs[log[i]] = append(runs[log[i]], log[i+1])
-	}
 	head, culprit, parent := commits[4], commits[2], commits[1]
 	// Between green and red the midpoint is merge two, then merge three. The
 	// node confirms merge three again and reruns its parent after the search.
@@ -303,8 +297,12 @@ func TestBatchSuiteTracesFiveMerges(t *testing.T) {
 		case "unavailable", "healthy":
 			want = []string{head}
 		}
-		if !slices.Equal(runs[id], want) {
-			t.Errorf("%s ran on %v, want %v", id, runs[id], want)
+		raw, err := os.ReadFile(checkHeads(id))
+		check(t, err)
+		got := strings.Fields(string(raw))
+		want = append([]string{baseline}, want...)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s ran on %v, want %v", id, got, want)
 		}
 	}
 	if len(f.told) != 1 {

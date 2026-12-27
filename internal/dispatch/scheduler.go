@@ -2970,7 +2970,13 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				}
 			}
 			if len(verifier.Checks) == 0 && !mutationOnWorker {
-				verifier.Checks = d.Intent.Acceptance
+				verifier.Checks = slices.Clone(d.Intent.Acceptance)
+			}
+			if len(published) > 0 {
+				var err error
+				if verifier.Checks, err = postMergeChecks(ctx, tx, *d, verifier.Checks); err != nil {
+					return "", err
+				}
 			}
 		} else {
 			// A batch run (SPEC §4.11) has no delivery: it runs the team's verifier scripts on

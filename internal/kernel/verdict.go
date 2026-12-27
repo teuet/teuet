@@ -307,7 +307,7 @@ func (c command) repeatable(d domain.Dossier) (*acceptanceDecision, error) {
 // whose checks were repeated before. It reports whether it did.
 func (c command) repeatFailedChecks(d domain.Dossier, once bool) (domain.Dossier, bool, error) {
 	acc, err := c.repeatable(d)
-	if err != nil || acc == nil || once && acc.repeated {
+	if err != nil || acc == nil || once && (acc.repeated || acc.finalProbeFailed) {
 		return d, false, err
 	}
 	if d, err = c.returnToDelivered(d, dispatch.ChecksRepeatedCode, nil); err != nil {
@@ -400,17 +400,18 @@ func verdictKeyConflict() error {
 }
 
 type acceptanceDecision struct {
-	review         dispatch.DeliveryReviewStatus
-	human          domain.Verdict // latest decision with authority to accept or reject
-	dismissed      []domain.ID    // audit findings of the item that were dismissed
-	merged         bool           // mergedDelivery
-	workerActive   bool           // a worker run of this revision has not ended
-	workerSince    bool           // a worker run of this revision was leased after this delivery, in ledger order
-	basis          domain.ConfirmBasis
-	failed         bool
-	blockingReview bool
-	probeFailed    bool
-	repeated       bool // the failed checks ran again on this delivery (repeatFailedChecks)
+	review           dispatch.DeliveryReviewStatus
+	human            domain.Verdict // latest decision with authority to accept or reject
+	dismissed        []domain.ID    // audit findings of the item that were dismissed
+	merged           bool           // mergedDelivery
+	workerActive     bool           // a worker run of this revision has not ended
+	workerSince      bool           // a worker run of this revision was leased after this delivery, in ledger order
+	basis            domain.ConfirmBasis
+	failed           bool
+	blockingReview   bool
+	probeFailed      bool
+	finalProbeFailed bool // a check marked final failed, so even a no-op correction needs an explicit rerun
+	repeated         bool // the failed checks ran again on this delivery (repeatFailedChecks)
 	// scopedRegression reports a failed scoped check that the goal does not require (SPEC §4.11).
 	scopedRegression bool
 	missing          string // the first thing still owed before the item closes; empty when nothing is
@@ -643,27 +644,26 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 					// The owner already answered no_action for this check.
 					// The disposition is the evidence for the check on the merged delivery.
 					disposedRegression = true
-				case !final:
+				case !final && !check.Final:
 					// First failure since this delivery merged: a flake check, not rework. The
 					// merge already happened and stands; L0 owes the check one retry.
 					result.retryChecks = append(result.retryChecks, check.ID)
 				default:
-					// The retry failed too: a real post-merge regression. The item stays
+					// A final failure is a post-merge regression. The item stays
 					// delivered; L3, not L0, decides whether to file a fix-forward item.
 					result.regressions = append(result.regressions, postMergeRegression{
 						CheckID: check.ID, ProbeID: p.ID, Severity: domain.PostMergeRegressionSeverity(risk),
 					})
 				}
 			case p.Result == domain.VerificationFail:
-				if _, final := domain.WakeCheckFailed.CountFailures(preMergeFailIDs[check.ID], 0); !final {
+				if _, final := domain.WakeCheckFailed.CountFailures(preMergeFailIDs[check.ID], 0); !final && !check.Final {
 					// First failure on this delivery: a flake check, not rework. L0 owes the
 					// check one re-run before it costs a rework (SPEC §4.5).
 					result.preMergeRetryChecks = append(result.preMergeRetryChecks, check.ID)
 				} else {
-					// The re-run failed too: a real failure. Both receipts already sit in
-					// result.evidence.RelatedIDs (the current one above, the earlier one here).
 					result.failed = true
 					result.probeFailed = true
+					result.finalProbeFailed = result.finalProbeFailed || check.Final
 					result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, preMergeFailIDs[check.ID][:len(preMergeFailIDs[check.ID])-1]...)
 				}
 			case !postMerge && len(preMergeFailIDs[check.ID]) > 0:
@@ -872,7 +872,7 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 			return domain.Dossier{}, err
 		}
 	}
-	if len(result.retryChecks) > 0 || len(result.preMergeRetryChecks) > 0 {
+	if !result.failed && (len(result.retryChecks) > 0 || len(result.preMergeRetryChecks) > 0) {
 		if err := c.scheduleProbeRetry(d); err != nil {
 			return domain.Dossier{}, err
 		}
@@ -953,7 +953,7 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 	return c.confirmDelivery(d, result.basis, result.evidence)
 }
 
-// notePostMergeRegressions opens one Ask per check that failed twice in a row after its delivery
+// notePostMergeRegressions opens one Ask per final check failure after its delivery
 // already merged (SPEC §4.5): the merge stands, the item stays delivered, and it is L3
 // — not L0 — who decides whether a fix-forward item is filed. Dedupes on RootCauseKey so a repeat
 // evaluation of the same delivery never opens the same Ask twice.
@@ -968,7 +968,7 @@ func (c command) notePostMergeRegressions(d domain.Dossier, regressions []postMe
 	}
 	opened := false
 	for _, reg := range regressions {
-		key := postMergeRegressionKey(reg.CheckID, d.Delivery.ArtifactSHA256, reg.ProbeID)
+		key := domain.PostMergeRegressionKey(reg.CheckID, d.Delivery.ArtifactSHA256, reg.ProbeID)
 		if slices.ContainsFunc(asks, func(a domain.Ask) bool { return a.RootCauseKey == key }) {
 			continue
 		}
@@ -980,7 +980,7 @@ func (c command) notePostMergeRegressions(d domain.Dossier, regressions []postMe
 			tier = domain.InboxP1
 		}
 		question := fmt.Sprintf(
-			"Required check %s failed again on the merged delivery after one retry. The merge "+
+			"Required check %s failed on the merged delivery. The merge "+
 				"already landed and stays; this item stays delivered. Run the check again, or accept with no action?",
 			reg.CheckID) + analysis
 		prev := c.actor
@@ -1020,15 +1020,8 @@ func (c command) withdrawRegressionAsks(d domain.Dossier, checkID domain.ID) err
 	return nil
 }
 
-// postMergeRegressionKey identifies one post_merge_regression Ask and its disposition: the
-// check that regressed, the delivery it regressed on, and the probe receipt that is its
-// evidence. Parsed back by parsePostMergeRegressionKey.
-func postMergeRegressionKey(checkID domain.ID, sha domain.Hash, probeID domain.ID) string {
-	return domain.AboutRegression.Key(fmt.Sprintf("%s:%s:%s", checkID, sha, probeID))
-}
-
 // parsePostMergeRegressionKey recovers the check, delivery, and probe receipt a
-// post_merge_regression Ask's RootCauseKey names (postMergeRegressionKey's inverse).
+// post_merge_regression Ask's RootCauseKey names (domain.PostMergeRegressionKey's inverse).
 func parsePostMergeRegressionKey(key string) (checkID domain.ID, sha domain.Hash, probeID domain.ID, ok bool) {
 	topic, rest := domain.Ask{RootCauseKey: key}.About()
 	if topic != domain.AboutRegression {

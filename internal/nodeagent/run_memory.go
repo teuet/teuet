@@ -136,5 +136,6 @@ func (a *agent) memoryCapacity(machine Machine) (expected map[domain.RunRole]uin
 		need := expected[run.role]
 		reserved += max(need, run.current) - run.current
 	}
+	reserved += uint64(a.extraChecks) * expected[domain.RunVerifier]
 	return expected, reserved, report
 }

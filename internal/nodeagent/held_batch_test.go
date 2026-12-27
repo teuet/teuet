@@ -382,7 +382,7 @@ func TestHeldBatchUsesVerifierCapacity(t *testing.T) {
 			}
 			firstDone, secondStarted := make(chan struct{}), make(chan struct{})
 			groups := [][]domain.Check{{{ID: "first"}}, {{ID: "second"}}}
-			rows, passed, err := a.runHeldChecks(ctx, groups, func(ctx context.Context, check domain.Check) (plugin.VerifyResult, error) {
+			rows, passed, err := a.runHeldChecks(ctx, groups, func(ctx context.Context, check domain.Check, _ map[string]string) (plugin.VerifyResult, error) {
 				if check.ID == "first" {
 					defer close(firstDone)
 					if limit == 2 {

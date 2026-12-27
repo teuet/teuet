@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -130,37 +129,20 @@ func (a *agent) verifyHeldMergeBatch(ctx context.Context, run domain.Run, root, 
 		probes = append([][]domain.Check{{implicit}}, probes...)
 	}
 
-	var prepared sync.Once
-	verify := func(ctx context.Context, check domain.Check) (plugin.VerifyResult, error) {
-		if err := ctx.Err(); err != nil {
-			return plugin.VerifyResult{}, err
-		}
-		var dir string
-		prepared.Do(func() { dir = worktree })
-		if dir == "" {
-			var cleanup func() error
-			var err error
-			dir, cleanup, err = scratchWorktree(ctx, root, oid)
-			if err != nil {
-				return plugin.VerifyResult{}, err
-			}
-			defer cleanup()
-		}
+	prepare := a.prepareCheckWorkspace(worktree, "", nil)
+	verify := func(ctx context.Context, check domain.Check, env map[string]string) (plugin.VerifyResult, error) {
 		if check.ID == domain.ScopedCheckID && scoped != nil {
 			check = *scoped
 		}
-		if err := ctx.Err(); err != nil {
-			return plugin.VerifyResult{}, err
-		}
-		return a.verifyCheck(ctx, run, plugin.VerifyRequest{
+		return a.verifyInCheckWorkspace(ctx, run, plugin.VerifyRequest{
 			RunID: run.ID, LeaseEpoch: run.LeaseEpoch,
-			Check: check, Worktree: dir, BaseOID: base, Commit: oid, Env: a.cpuEnv(), Fresh: true,
+			Check: check, BaseOID: base, Commit: oid, Env: env, Fresh: true,
 			OnOutput: func() {
 				for _, peer := range leases {
 					a.touchLastEvent(peer.LeaseRunID, run.LeaseEpoch, a.now())
 				}
 			},
-		})
+		}, prepare)
 	}
 	var rows []merge.BatchCheck
 	for _, groups := range [][][]domain.Check{probes, mutations} {
@@ -174,91 +156,33 @@ func (a *agent) verifyHeldMergeBatch(ctx context.Context, run domain.Run, root, 
 	return tree, rows, nil
 }
 
-// runHeldChecks gives each command a fresh checkout. The lease reserves the
-// first verifier place, and other places are shared with ordinary verifiers.
 func (a *agent) runHeldChecks(ctx context.Context, groups [][]domain.Check,
-	verify func(context.Context, domain.Check) (plugin.VerifyResult, error), checkBase func() error,
+	verify func(context.Context, domain.Check, map[string]string) (plugin.VerifyResult, error), checkBase func() error,
 	rows []merge.BatchCheck, evidence map[domain.Hash]domain.Artifact,
 ) ([]merge.BatchCheck, bool, error) {
-	if len(groups) == 0 {
-		return rows, true, nil
+	run := func(ctx context.Context, i int, env map[string]string) (plugin.VerifyResult, error) {
+		check := groups[i][0]
+		result, err := verify(ctx, check, env)
+		result.Result, _ = checkVerdict(check, result, check.Required)
+		// The verifier can return an observed failure even if its receipt could not be stored.
+		if result.Result == domain.VerificationFail && result.Execution != nil {
+			err = nil
+		}
+		return result, err
 	}
-	type completion struct {
-		index   int
-		result  plugin.VerifyResult
-		verdict domain.VerificationResult
-		err     error
-		release func()
-	}
-	commands, cancel := context.WithCancel(ctx)
-	defer cancel()
-	results := make(chan completion, len(groups))
-	finished := make([]*completion, len(groups))
-	var firstStop *completion
-	var stop sync.Once
-	baseBusy := false
-	next, running := 0, 0
-	var moved error
-	for next < len(groups) || running > 0 {
-		if commands.Err() == nil {
-			moved = checkBase()
-			if moved != nil {
-				cancel()
+	results, err := a.runChecks(ctx, len(groups), true, run, checkBase, func(done checkCompletion) bool {
+		return done.err != nil || done.result.Result != domain.VerificationPass
+	})
+	passed := err == nil
+	for i, done := range results {
+		if done.err != nil {
+			passed = false
+			if err == nil {
+				err = done.err
 			}
-		}
-		for next < len(groups) && commands.Err() == nil {
-			var release func()
-			if baseBusy {
-				release = a.tryHeldCheckSlot()
-				if release == nil {
-					break
-				}
-			} else {
-				baseBusy = true
-			}
-			index := next
-			next++
-			running++
-			go func() {
-				check := groups[index][0]
-				result, err := verify(commands, check)
-				verdict, _ := checkVerdict(check, result, check.Required)
-				done := completion{index: index, result: result, verdict: verdict, err: err, release: release}
-				// The verifier can return an observed failure even if its receipt could not be stored.
-				if verdict == domain.VerificationFail && result.Execution != nil {
-					err = nil
-					done.err = nil
-				}
-				if (err != nil || verdict != domain.VerificationPass) && commands.Err() == nil {
-					stop.Do(func() {
-						firstStop = &done
-						cancel()
-					})
-				}
-				results <- done
-			}()
-		}
-		if running == 0 {
-			break
-		}
-		done := <-results
-		running--
-		if done.release == nil {
-			baseBusy = false
-		} else {
-			done.release()
-		}
-		if done.err == nil && done.verdict == domain.VerificationPass {
-			finished[done.index] = &done
-		}
-	}
-	if firstStop != nil {
-		finished[firstStop.index] = firstStop
-	}
-	for i, done := range finished {
-		if done == nil || done.err != nil {
 			continue
 		}
+		passed = passed && done.result.Result == domain.VerificationPass
 		var hash domain.Hash
 		for _, artifact := range done.result.Evidence {
 			evidence[artifact.SHA256] = artifact
@@ -267,38 +191,11 @@ func (a *agent) runHeldChecks(ctx context.Context, groups [][]domain.Check,
 			}
 		}
 		for _, check := range groups[i] {
-			rows = append(rows, merge.BatchCheck{Check: check, Result: done.verdict, Execution: done.result.Execution, Evidence: hash,
+			rows = append(rows, merge.BatchCheck{Check: check, Result: done.result.Result, Execution: done.result.Execution, Evidence: hash,
 				BrokenOnBase: brokenPackages(done.result.BrokenOnBase, domain.MaxPackagesBrokenOnBase)})
 		}
 	}
-	if moved != nil {
-		return rows, false, moved
-	}
-	if firstStop != nil {
-		return rows, false, firstStop.err
-	}
-	return rows, ctx.Err() == nil, ctx.Err()
-}
-
-func (a *agent) tryHeldCheckSlot() func() {
-	if !a.checkAdmission.TryLock() {
-		return nil
-	}
-	defer a.checkAdmission.Unlock()
-	a.mu.Lock()
-	_, room := a.capacityLocked()
-	if room.Verifiers == 0 {
-		a.mu.Unlock()
-		return nil
-	}
-	a.activeVerifiers++
-	a.mu.Unlock()
-	return func() {
-		a.mu.Lock()
-		a.activeVerifiers--
-		a.mu.Unlock()
-		a.wakePoll()
-	}
+	return rows, passed, err
 }
 
 func sameBatchCommand(a, b domain.Check) bool {
