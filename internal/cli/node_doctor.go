@@ -319,6 +319,9 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 		}
 	}
 	checks := append(nodeDoctorChecks(ctx, cfg, registered, regErr), checkOutageReport(cfg.DeadmanNotifier))
+	if why := nodeagent.CurrentMachine().MemoryPressureUnavailable; why != "" {
+		checks = append(checks, doctorCheck{Name: "memory pressure", OK: true, Warning: true, Detail: why})
+	}
 	checks = append(checks, platformWriteChecks(home, cfg)...)
 	if regErr == nil {
 		if note, ok := checkServerNotifier(ctx, client); ok {

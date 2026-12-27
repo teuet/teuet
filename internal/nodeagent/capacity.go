@@ -9,9 +9,10 @@ import (
 const (
 	// MemoryPerRun is the fallback memory need of one run.
 	MemoryPerRun uint64 = 1 << 30 // 1 GiB
-	// minFreeMemoryFraction is the share of total machine memory kept free so
-	// the host stays responsive under load.
+	// Keep a larger fallback reserve when neither pressure nor run memory can be read.
 	minFreeMemoryFraction = 0.20
+	// Pause well before an OOM intervention. The minute average smooths brief reclaim stalls.
+	maxFullMemoryPressure = 10.0
 	// MaxAutomaticRuns bounds automatic model runs against a runaway; high enough
 	// that pools, memory, or the queue govern in normal use.
 	MaxAutomaticRuns = 32
@@ -19,12 +20,14 @@ const (
 
 // Machine is a snapshot of host CPU and memory resources available to this process.
 type Machine struct {
-	Cores             int    // total machine cores
-	CPUSet            int    // cores this process may actually use; 0 falls back to Cores
-	MemoryTotal       uint64 // total RAM in bytes; 0 means unavailable
-	MemoryAvailable   uint64 // currently available RAM in bytes
-	MemoryUnavailable string // reason when the platform could not read memory
-	runMemory         func([]string) (map[string]uint64, error)
+	Cores                     int      // total machine cores
+	CPUSet                    int      // cores this process may actually use; 0 falls back to Cores
+	MemoryTotal               uint64   // total RAM in bytes; 0 means unavailable
+	MemoryAvailable           uint64   // currently available RAM in bytes
+	MemoryUnavailable         string   // reason when the platform could not read memory
+	MemoryPressureUnavailable string   // reason when an expected pressure reading is missing
+	memoryFull60              *float64 // percent of time all work stalled for memory, or nil if unavailable
+	runMemory                 func([]string) (map[string]uint64, error)
 }
 
 // CurrentMachine reads the host. It is a variable so that tests do not depend on the host's load.
@@ -67,10 +70,11 @@ type RunCapacityInput struct {
 
 // RunCapacity is the single decision shared by node run, its heartbeat, and `teuet do`.
 type RunCapacity struct {
-	More    int          // additional model runs that can start now
-	Allowed bool         // may one more run start here?
-	Limit   RunLimitKind // "", "pool", "memory", or "limit"
-	Reason  string       // one-line summary for operators using "runs at once"
+	More          int          // additional model runs that can start now
+	Allowed       bool         // may one more run start here?
+	Limit         RunLimitKind // "", "pool", "memory", or "limit"
+	Reason        string       // one-line summary for operators using "runs at once"
+	memoryStalled bool         // also pauses work that normally bypasses the byte estimate
 }
 
 // RunCapacityError says why `node run --once` started no model run.
@@ -80,6 +84,11 @@ func (e *RunCapacityError) Error() string { return "no run may start here now: "
 
 // CheckRunCapacity answers whether one more run may start on this machine, and if not, why.
 func CheckRunCapacity(in RunCapacityInput) RunCapacity {
+	m := in.Machine
+	if full := m.memoryFull60; full != nil && *full > maxFullMemoryPressure {
+		return RunCapacity{Limit: LimitMemory, memoryStalled: true,
+			Reason: fmt.Sprintf("memory pressure (%.2f%% full stalls over one minute; 0 more runs at once)", *full)}
+	}
 	if in.HostingL3 {
 		return RunCapacity{Limit: LimitConfigured, Reason: "hosts L3 only (0 runs at once)"}
 	}
@@ -88,13 +97,14 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 		ceiling, mode = in.Configured, "given limit"
 	}
 	room := ceiling - in.Active
-	m := in.Machine
 	firstRunOnly := false
 	if m.MemoryTotal > 0 {
 		expected := in.ExpectedMemory
-		reserve := float64(expected)
 		if expected == 0 {
 			expected = MemoryPerRun
+		}
+		reserve := float64(expected)
+		if in.ExpectedMemory == 0 && m.memoryFull60 == nil {
 			reserve = float64(m.MemoryTotal) * minFreeMemoryFraction
 		}
 		spare := float64(m.MemoryAvailable) - reserve - float64(in.UnallocatedMemory) - float64(in.Starting)*float64(MemoryPerRun)

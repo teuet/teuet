@@ -91,7 +91,7 @@ func (a *agent) evaluateShadowChecks(ctx context.Context, run domain.Run, worktr
 	hasRequired := slices.ContainsFunc(checks, func(check domain.Check) bool { return check.Required })
 	passedAll := true
 	for _, chk := range checks {
-		res, err := a.verifier.Verify(ctx, plugin.VerifyRequest{
+		res, err := a.verifyCheck(ctx, run, plugin.VerifyRequest{
 			RunID:      run.ID,
 			LeaseEpoch: run.LeaseEpoch,
 			DossierID:  dossierID,

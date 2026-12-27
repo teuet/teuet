@@ -4243,7 +4243,9 @@ func (a *agent) capacityLocked() (RunCapacity, *domain.NodeCapacity) {
 	}
 	verifierLimit := effectiveVerifierLimit(a.verifierConfigured, machine.UsableCores())
 	verifiers := max(0, verifierLimit-a.activeVerifiers)
-	if expected != nil {
+	if c.memoryStalled {
+		verifiers = 0
+	} else if expected != nil {
 		verifiers = CheckRunCapacity(RunCapacityInput{
 			Configured: verifierLimit, Active: a.activeVerifiers, Machine: machine,
 			ExpectedMemory: expected[domain.RunVerifier], UnallocatedMemory: reserved, AllowFirstRun: input.AllowFirstRun,
@@ -4339,6 +4341,9 @@ func (a *agent) claimRun(claimCtx, runCtx context.Context, instance string, targ
 	capacity, room := a.capacity()
 	if err := claimCtx.Err(); err != nil {
 		return capacity, kernel.PullLeaseResult{}, nil, err
+	}
+	if capacity.memoryStalled {
+		return capacity, kernel.PullLeaseResult{}, nil, nil
 	}
 	// A drain waits for the answer because L0 may have granted the lease already.
 	pull, err := a.pullLease(runCtx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: instance, Target: target, Capacity: room})

@@ -43,7 +43,7 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 			if path, cleanup, err := scratchWorktree(ctx, checkout, commit); err == nil {
 				defer cleanup()
 				req.Worktree, req.Commit = path, commit
-				if res, err := a.verifier.Verify(ctx, req); err == nil && res.ReusedFrom == "" {
+				if res, err := a.verifyCheck(ctx, run, req); err == nil && res.ReusedFrom == "" {
 					t.Result, t.Evidence = res.Result, addEvidence(res)
 				}
 			}

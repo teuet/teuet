@@ -3,6 +3,7 @@ package nodeagent
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
@@ -33,6 +34,13 @@ func (a *agent) observeCheck(ctx context.Context, run domain.Run, id domain.ID) 
 }
 
 func (a *agent) verifyCheck(ctx context.Context, run domain.Run, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
+	for CheckRunCapacity(RunCapacityInput{Machine: a.readMachine()}).memoryStalled {
+		select {
+		case <-ctx.Done():
+			return plugin.VerifyResult{}, ctx.Err()
+		case <-time.After(memorySampleInterval):
+		}
+	}
 	ctx, done := a.observeCheck(ctx, run, req.Check.ID)
 	defer done()
 	return a.verifier.Verify(ctx, req)

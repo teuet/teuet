@@ -202,10 +202,20 @@ func TestGlobalTargetReachesNodeDoctor(t *testing.T) {
 	}))
 	defer server.Close()
 	home, cfg := nodeConfigFixture(t, "{}")
-	var out bytes.Buffer
-	if code := Run(t.Context(), []string{"--home", home, "--server", server.URL, "--token-file", cfg.Target.tokenFile, "node", "doctor", "--node", "alice-node", "--text"},
-		nil, &out, &out); code != 0 || !strings.Contains(out.String(), "reachable") || authorization != "Bearer fixture-token" {
-		t.Fatalf("doctor = %d with %q: %s", code, authorization, &out)
+	readMachine := nodeagent.CurrentMachine
+	t.Cleanup(func() { nodeagent.CurrentMachine = readMachine })
+	for _, missing := range []string{"", "cannot read /proc/pressure/memory"} {
+		nodeagent.CurrentMachine = func() nodeagent.Machine {
+			return nodeagent.Machine{MemoryPressureUnavailable: missing}
+		}
+		var out bytes.Buffer
+		if code := Run(t.Context(), []string{"--home", home, "--server", server.URL, "--token-file", cfg.Target.tokenFile, "node", "doctor", "--node", "alice-node", "--text"},
+			nil, &out, &out); code != 0 || !strings.Contains(out.String(), "reachable") || authorization != "Bearer fixture-token" {
+			t.Fatalf("doctor = %d with %q: %s", code, authorization, &out)
+		}
+		if warned := strings.Contains(out.String(), "memory pressure"); warned != (missing != "") || !strings.Contains(out.String(), missing) {
+			t.Fatalf("doctor with pressure reader error %q: %s", missing, &out)
+		}
 	}
 }
 
