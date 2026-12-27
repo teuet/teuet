@@ -17,9 +17,8 @@ import (
 )
 
 func decideFindingOperation(p *options, args []string, action domain.FindingState) (parsedOp, error) {
-	findingFlag := p.idArg("finding", "finding")
 	reason := p.String("reason", "", "optional decision reason")
-	token := p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
+	token := p.actionToken()
 	var scheduleRework *bool
 	if action == domain.FindingActed {
 		scheduleRework = p.Bool("schedule-rework", false, "schedule rework carrying provenance=audit")
@@ -29,15 +28,7 @@ func decideFindingOperation(p *options, args []string, action domain.FindingStat
 		sourceMsgID = p.String("source-msg-id", "", "human source message ID for verbatim dismissal")
 		quote = p.String("quote", "", "verbatim human quote anchoring the dismissal")
 	}
-	var rawID domain.ID
-	return p.build(args, func() (err error) {
-		rawID, err = resolveIDArg("finding", "finding", *findingFlag, p.positionals)
-		return err
-	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-		findingID, err := resolveID(ctx, s, domain.EntityFinding, rawID)
-		if err != nil {
-			return opResult{}, err
-		}
+	return p.buildID(args, "finding", "finding", domain.EntityFinding, nil, func(ctx context.Context, s *operator, findingID domain.ID) (opResult, error) {
 		req := kernel.DecideFindingRequest{
 			FindingID:   findingID,
 			Action:      action,
@@ -77,7 +68,6 @@ func decideFindingOperation(p *options, args []string, action domain.FindingStat
 }
 
 func reviewBlindSampleOperation(p *options, args []string) (parsedOp, error) {
-	sampleFlag := p.idArg("sample", "blind sample")
 	result := p.text("result", "review outcome (reviewed_clean or missed_drift)")
 	missedCat := optional(p, "missed-category", "audit category for missed_drift (intent_deviation, over_building, or misprioritization)", func(raw string) (domain.AuditCategory, error) {
 		cat := domain.AuditCategory(strings.TrimSpace(raw))
@@ -88,12 +78,8 @@ func reviewBlindSampleOperation(p *options, args []string) (parsedOp, error) {
 	})
 	notes := p.String("notes", "", "optional review notes")
 	evidence := repeated(p, "evidence", "supporting evidence reference (repeatable)", nonempty[string])
-	var rawID domain.ID
 	var resState domain.BlindSampleState
-	return p.build(args, func() (err error) {
-		if rawID, err = resolveIDArg("sample", "blind sample", *sampleFlag, p.positionals); err != nil {
-			return err
-		}
+	return p.buildID(args, "sample", "blind sample", domain.EntityBlindSample, func() error {
 		resState = domain.BlindSampleState(strings.TrimSpace(*result))
 		switch resState {
 		case domain.BlindSampleReviewedClean:
@@ -108,11 +94,7 @@ func reviewBlindSampleOperation(p *options, args []string) (parsedOp, error) {
 			return errors.New("--result must be reviewed_clean or missed_drift")
 		}
 		return nil
-	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-		sampleID, err := resolveID(ctx, s, domain.EntityBlindSample, rawID)
-		if err != nil {
-			return opResult{}, err
-		}
+	}, func(ctx context.Context, s *operator, sampleID domain.ID) (opResult, error) {
 		sample, err := s.local().ReviewBlindSample(ctx, s.actor, kernel.ReviewBlindSampleRequest{
 			SampleID:       sampleID,
 			Result:         resState,
@@ -185,35 +167,8 @@ func addEvalCaseOperation(p *options, args []string) (parsedOp, error) {
 	})
 }
 
-func buildProposalOperation(p *options, args []string, validate func() error, run func(context.Context, *operator, domain.ID) (opResult, error)) (parsedOp, error) {
-	propFlag := p.idArg("proposal", "proposal")
-	var rawID domain.ID
-	return p.build(args, func() error {
-		var err error
-		if rawID, err = resolveIDArg("proposal", "proposal", *propFlag, p.positionals); err != nil {
-			return err
-		}
-		if validate != nil {
-			return validate()
-		}
-		return nil
-	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-		return run(ctx, s, rawID)
-	})
-}
-
-func buildProposalMutation(p *options, args []string, validate func() error, run func(context.Context, *operator, domain.ID) (opResult, error)) (parsedOp, error) {
-	return buildProposalOperation(p, args, validate, func(ctx context.Context, s *operator, rawID domain.ID) (opResult, error) {
-		id, err := resolveID(ctx, s, domain.EntityProposal, rawID)
-		if err != nil {
-			return opResult{}, err
-		}
-		return run(ctx, s, id)
-	})
-}
-
 func showProposalOperation(p *options, args []string) (parsedOp, error) {
-	return buildProposalOperation(p, args, nil, func(ctx context.Context, s *operator, rawID domain.ID) (opResult, error) {
+	return p.buildID(args, "proposal", "proposal", "", nil, func(ctx context.Context, s *operator, rawID domain.ID) (opResult, error) {
 		proposals, err := s.l0.Proposals(ctx, nil)
 		if err != nil {
 			return opResult{}, err
@@ -232,7 +187,7 @@ func showProposalOperation(p *options, args []string) (parsedOp, error) {
 }
 
 func proposalReplayOperation(p *options, args []string) (parsedOp, error) {
-	return buildProposalMutation(p, args, nil, func(ctx context.Context, s *operator, id domain.ID) (opResult, error) {
+	return p.buildID(args, "proposal", "proposal", domain.EntityProposal, nil, func(ctx context.Context, s *operator, id domain.ID) (opResult, error) {
 		prop, err := s.local().RunProposalReplay(ctx, s.actor, id)
 		if err != nil {
 			return opResult{}, err
@@ -253,7 +208,7 @@ type proposalApprovalResult struct {
 func approveProposalOperation(p *options, args []string) (parsedOp, error) {
 	sourceMsgID := p.String("source-msg-id", "", "optional human source message ID for relayed approval")
 	quote := p.String("quote", "", "optional verbatim human quote for relayed approval")
-	return buildProposalMutation(p, args, nil, func(ctx context.Context, s *operator, propID domain.ID) (opResult, error) {
+	return p.buildID(args, "proposal", "proposal", domain.EntityProposal, nil, func(ctx context.Context, s *operator, propID domain.ID) (opResult, error) {
 		prop, gv, err := s.l0.ApproveProposal(ctx, s.actor, kernel.ApproveProposalRequest{
 			ProposalID:  propID,
 			SourceMsgID: strings.TrimSpace(*sourceMsgID),
@@ -269,7 +224,7 @@ func approveProposalOperation(p *options, args []string) (parsedOp, error) {
 
 func rejectProposalOperation(p *options, args []string) (parsedOp, error) {
 	reason := p.String("reason", "", "optional rejection reason")
-	return buildProposalMutation(p, args, nil, func(ctx context.Context, s *operator, propID domain.ID) (opResult, error) {
+	return p.buildID(args, "proposal", "proposal", domain.EntityProposal, nil, func(ctx context.Context, s *operator, propID domain.ID) (opResult, error) {
 		prop, err := s.l0.RejectProposal(ctx, s.actor, kernel.RejectProposalRequest{
 			ProposalID: propID,
 			Reason:     strings.TrimSpace(*reason),

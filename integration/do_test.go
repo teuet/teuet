@@ -560,18 +560,18 @@ func TestDoInterruptAndTerminalClose(t *testing.T) {
 			doGate(t, gate, item.ID, "worker")
 			active, err := client.DossierView(t.Context(), item.ID)
 			check(t, err)
-			var last domain.Run
+			var held domain.Run
 			for _, run := range active.Runs {
 				if run.Role == domain.RunWorker && run.Outcome == nil && run.LeaseEpoch > 0 {
-					last = run
+					held = run
 				}
 			}
-			equal(t, "active session", last.SessionID, stopped.SessionID)
+			if held.ID == "" {
+				t.Fatal("resumed worker has no active lease")
+			}
+			equal(t, "active session", held.SessionID, stopped.SessionID)
 			if len(active.ArtifactLinks) == 0 {
 				t.Fatal("resumed item has no recorded evidence")
-			}
-			if last.LeaseEpoch == 0 || last.Outcome != nil {
-				t.Fatalf("resumed run is not leased: %+v", last)
 			}
 			for _, destination := range []domain.ID{kr, domain.UnfiledKR} {
 				arg := string(destination)
@@ -582,11 +582,19 @@ func TestDoInterruptAndTerminalClose(t *testing.T) {
 				moved, err := client.DossierView(t.Context(), item.ID)
 				check(t, err)
 				equal(t, "moved running item", moved.Dossier.KRID, destination)
-				if !slices.EqualFunc(active.Runs, moved.Runs, func(a, b domain.Run) bool {
-					return a.ID == b.ID && a.Role == b.Role && a.SessionID == b.SessionID &&
-						a.WorktreePath == b.WorktreePath && reflect.DeepEqual(a.Outcome, b.Outcome)
-				}) {
-					t.Fatal("move altered the runs")
+				// Scheduled audits can update their runs while the worker is held at the gate.
+				label := fmt.Sprintf("move to %s, held worker %s", destination, held.ID)
+				i := slices.IndexFunc(moved.Runs, func(run domain.Run) bool { return run.ID == held.ID })
+				if i < 0 {
+					t.Fatalf("%s: run is missing", label)
+				}
+				run := moved.Runs[i]
+				equal(t, label+" role", run.Role, held.Role)
+				equal(t, label+" lease epoch", run.LeaseEpoch, held.LeaseEpoch)
+				equal(t, label+" session", run.SessionID, held.SessionID)
+				equal(t, label+" worktree", run.WorktreePath, held.WorktreePath)
+				if run.Outcome != nil {
+					t.Fatalf("%s: outcome changed from pending to %s", label, *run.Outcome)
 				}
 				if !reflect.DeepEqual(active.ArtifactLinks, moved.ArtifactLinks) ||
 					!reflect.DeepEqual(active.Artifacts, moved.Artifacts) {

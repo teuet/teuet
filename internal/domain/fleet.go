@@ -210,13 +210,14 @@ type Node struct {
 // NodeCapacity reports room beyond the runs the process already counts.
 // Verifiers is also bounded by the node's CPU set.
 type NodeCapacity struct {
-	Active     int    `json:"active"`
-	More       int    `json:"more"`
-	ReviewMore *int   `json:"review_more,omitempty"` // other model roles, when different from workers
-	Verifying  int    `json:"verifying"`
-	Verifiers  int    `json:"verifiers"`
-	Reason     string `json:"reason"`
-	Memory     string `json:"memory,omitempty"`
+	Active             int    `json:"active"`
+	More               int    `json:"more"`
+	ReviewMore         *int   `json:"review_more,omitempty"` // other model roles, when different from workers
+	Verifying          int    `json:"verifying"`
+	Verifiers          int    `json:"verifiers"`
+	CheckMemoryLimited bool   `json:"check_memory_limited,omitempty"`
+	Reason             string `json:"reason"`
+	Memory             string `json:"memory,omitempty"`
 	// Checking names the runtimes whose first check has not ended.
 	Checking []string `json:"checking,omitempty"`
 }

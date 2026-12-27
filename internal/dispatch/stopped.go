@@ -93,5 +93,5 @@ func NodeCanRun(ctx context.Context, r store.Reader, node domain.Node, d domain.
 	if err != nil {
 		return false, err
 	}
-	return len(filterArms([]domain.Node{node}, pools, &d, run.Role, false, "", nil, now, exclude, returning).survivors) > 0, nil
+	return len(filterArms([]domain.Node{node}, pools, &d, run.Role, tierFacts{}, "", nil, now, exclude, returning).survivors) > 0, nil
 }

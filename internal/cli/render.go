@@ -85,6 +85,7 @@ type runJSON struct {
 	TriggerKind          string                      `json:"trigger_kind,omitempty"`
 	IntentRev            domain.Revision             `json:"intent_rev"`
 	Tokens               domain.Reading[int64]       `json:"tokens"`
+	Resources            *domain.RunResources        `json:"resources,omitempty"`
 	Cost                 domain.Reading[float64]     `json:"cost"`
 }
 
@@ -104,8 +105,9 @@ func encodeRun(run domain.Run, asOf time.Time) runJSON {
 		RouterStateVer: run.RouterStateVer, PolicyPackVer: run.PolicyPackVer,
 		FailoverFrom: run.FailoverFrom, ShadowProposalID: run.ShadowProposalID,
 		ShadowOfRunID: run.ShadowOfRunID, TriggerKind: run.TriggerKind, IntentRev: run.IntentRev,
-		Tokens: displayReading(domain.Reading[int64]{Value: run.Tokens}, asOf, "run token usage is missing"),
-		Cost:   displayReading(domain.Reading[float64]{Value: run.Cost, Basis: run.CostBasis}, asOf, costReason),
+		Resources: run.Resources,
+		Tokens:    displayReading(domain.Reading[int64]{Value: run.Tokens}, asOf, "run token usage is missing"),
+		Cost:      displayReading(domain.Reading[float64]{Value: run.Cost, Basis: run.CostBasis}, asOf, costReason),
 	}
 }
 

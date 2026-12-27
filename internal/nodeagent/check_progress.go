@@ -3,6 +3,7 @@ package nodeagent
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
@@ -33,7 +34,39 @@ func (a *agent) observeCheck(ctx context.Context, run domain.Run, id domain.ID) 
 }
 
 func (a *agent) verifyCheck(ctx context.Context, run domain.Run, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
+	var threads int
+	for {
+		if err := ctx.Err(); err != nil {
+			return plugin.VerifyResult{}, err
+		}
+		machine := a.readMachine()
+		a.mu.Lock()
+		// A verifier can keep making progress one command at a time under CPU pressure.
+		memoryOK := !machine.memoryStalled() ||
+			(machine.MemoryAvailable >= 2*MemoryPerRun && len(a.runMemory) == 1 && a.runMemory[run.ID] != nil && a.runningChecks == 0)
+		allowed := memoryOK && (!machine.cpuStalled() || run.Role == domain.RunVerifier && a.runningChecks == 0)
+		if allowed {
+			a.runningChecks++
+			threads = machine.UsableCores() / a.runningChecks
+		}
+		a.mu.Unlock()
+		if allowed {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return plugin.VerifyResult{}, ctx.Err()
+		case <-time.After(memorySampleInterval):
+		}
+	}
+	defer func() {
+		a.mu.Lock()
+		a.runningChecks--
+		a.mu.Unlock()
+	}()
 	ctx, done := a.observeCheck(ctx, run, req.Check.ID)
 	defer done()
+	req.Env = make(map[string]string)
+	plugin.CapCPU(req.Env, threads)
 	return a.verifier.Verify(ctx, req)
 }

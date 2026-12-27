@@ -9,9 +9,13 @@ import (
 const (
 	// MemoryPerRun is the fallback memory need of one run.
 	MemoryPerRun uint64 = 1 << 30 // 1 GiB
-	// minFreeMemoryFraction is the share of total machine memory kept free so
-	// the host stays responsive under load.
+	// Keep a larger fallback reserve when neither pressure nor run memory can be read.
 	minFreeMemoryFraction = 0.20
+	// Pause well before an OOM intervention. The minute average smooths brief reclaim stalls.
+	maxFullMemoryPressure = 10.0
+	// The minute average smooths bursts. Leave room above ordinary busy hosts
+	// (15–20%) and pause before the sustained contention seen at 58%.
+	maxSomeCPUPressure = 40.0
 	// MaxAutomaticRuns bounds automatic model runs against a runaway; high enough
 	// that pools, memory, or the queue govern in normal use.
 	MaxAutomaticRuns = 32
@@ -19,12 +23,24 @@ const (
 
 // Machine is a snapshot of host CPU and memory resources available to this process.
 type Machine struct {
-	Cores             int    // total machine cores
-	CPUSet            int    // cores this process may actually use; 0 falls back to Cores
-	MemoryTotal       uint64 // total RAM in bytes; 0 means unavailable
-	MemoryAvailable   uint64 // currently available RAM in bytes
-	MemoryUnavailable string // reason when the platform could not read memory
-	runMemory         func([]string) (map[string]uint64, error)
+	Cores                     int      // total machine cores
+	CPUSet                    int      // cores this process may actually use; 0 falls back to Cores
+	MemoryTotal               uint64   // total RAM in bytes; 0 means unavailable
+	MemoryAvailable           uint64   // currently available RAM in bytes
+	MemoryUnavailable         string   // reason when the platform could not read memory
+	MemoryPressureUnavailable string   // reason when an expected pressure reading is missing
+	CPUPressureUnavailable    string   // reason when an expected pressure reading is missing
+	cpuSome60                 *float64 // percent of time at least one task stalled for CPU, or nil if unavailable
+	memoryFull60              *float64 // percent of time all work stalled for memory, or nil if unavailable
+	runMemory                 func([]string) (map[string]uint64, error)
+}
+
+func (m Machine) memoryStalled() bool {
+	return m.memoryFull60 != nil && *m.memoryFull60 > maxFullMemoryPressure
+}
+
+func (m Machine) cpuStalled() bool {
+	return m.cpuSome60 != nil && *m.cpuSome60 > maxSomeCPUPressure
 }
 
 // CurrentMachine reads the host. It is a variable so that tests do not depend on the host's load.
@@ -48,6 +64,7 @@ const (
 	LimitNone       RunLimitKind = ""
 	LimitPool       RunLimitKind = "pool"
 	LimitMemory     RunLimitKind = "memory"
+	LimitCPU        RunLimitKind = "cpu"
 	LimitConfigured RunLimitKind = "limit"
 )
 
@@ -59,7 +76,7 @@ type RunCapacityInput struct {
 	Starting          int
 	ExpectedMemory    uint64  // estimate for the next run; zero uses MemoryPerRun
 	UnallocatedMemory uint64  // outstanding reservations beyond measured use
-	AllowFirstRun     bool    // apply the idle-node exception when using measured estimates
+	AllowFirstRun     bool    // the node is idle and may use the first-run memory exception
 	Machine           Machine // host cores, CPU set, and memory
 	PoolUnavailable   bool    // true when no configured pool can take work (at reserve or circuit open)
 	HostingL3         bool    // true when this process only hosts an L3 supervisor
@@ -67,10 +84,11 @@ type RunCapacityInput struct {
 
 // RunCapacity is the single decision shared by node run, its heartbeat, and `teuet do`.
 type RunCapacity struct {
-	More    int          // additional model runs that can start now
-	Allowed bool         // may one more run start here?
-	Limit   RunLimitKind // "", "pool", "memory", or "limit"
-	Reason  string       // one-line summary for operators using "runs at once"
+	More          int  // additional model runs that can start now
+	Allowed       bool // may one more run start here?
+	Limit         RunLimitKind
+	Reason        string // one-line summary for operators
+	memoryStalled bool   // also pauses work that normally bypasses the byte estimate
 }
 
 // RunCapacityError says why `node run --once` started no model run.
@@ -80,6 +98,12 @@ func (e *RunCapacityError) Error() string { return "no run may start here now: "
 
 // CheckRunCapacity answers whether one more run may start on this machine, and if not, why.
 func CheckRunCapacity(in RunCapacityInput) RunCapacity {
+	m := in.Machine
+	stalled := m.memoryStalled()
+	if stalled && (!in.AllowFirstRun || in.Active != 0 || m.MemoryAvailable < 2*MemoryPerRun) {
+		return RunCapacity{Limit: LimitMemory, memoryStalled: true,
+			Reason: fmt.Sprintf("memory pressure (%.2f%% full stalls over one minute; 0 more runs at once)", *m.memoryFull60)}
+	}
 	if in.HostingL3 {
 		return RunCapacity{Limit: LimitConfigured, Reason: "hosts L3 only (0 runs at once)"}
 	}
@@ -87,14 +111,19 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 	if in.Configured > 0 {
 		ceiling, mode = in.Configured, "given limit"
 	}
+	if stalled {
+		ceiling = 1
+		mode = fmt.Sprintf("memory pressure (%.2f%% full stalls over one minute)", *m.memoryFull60)
+	}
 	room := ceiling - in.Active
-	m := in.Machine
 	firstRunOnly := false
 	if m.MemoryTotal > 0 {
 		expected := in.ExpectedMemory
-		reserve := float64(expected)
 		if expected == 0 {
 			expected = MemoryPerRun
+		}
+		reserve := float64(expected)
+		if in.ExpectedMemory == 0 && m.memoryFull60 == nil {
 			reserve = float64(m.MemoryTotal) * minFreeMemoryFraction
 		}
 		spare := float64(m.MemoryAvailable) - reserve - float64(in.UnallocatedMemory) - float64(in.Starting)*float64(MemoryPerRun)
@@ -126,7 +155,7 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 		}
 		return RunCapacity{Limit: LimitMemory, Reason: fmt.Sprintf("memory (%d %s at once, %s; %.1f GiB available)",
 			in.Active, runs, charge, float64(m.MemoryAvailable)/float64(MemoryPerRun))}
-	case firstRunOnly:
+	case firstRunOnly && !stalled:
 		return RunCapacity{Allowed: true, More: room, Reason: fmt.Sprintf("memory (up to 1 run at once; %.1f GiB available)", float64(m.MemoryAvailable)/float64(MemoryPerRun))}
 	}
 	if in.Active+room < ceiling {

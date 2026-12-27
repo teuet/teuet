@@ -645,7 +645,7 @@ func enqueueRouted(t *testing.T, s Scheduler, tx *fakeTx, req EnqueueRequest) (E
 	run := *res.Run
 	d := tx.dossiers[*run.DossierID]
 	runs, _ := tx.Runs(t.Context(), &d.ID)
-	raised, err := tierFlag(t.Context(), tx, &d, run, runs)
+	tiers, err := readTierFacts(t.Context(), tx, &d, run, runs)
 	if err != nil {
 		return res, err
 	}
@@ -655,7 +655,7 @@ func enqueueRouted(t *testing.T, s Scheduler, tx *fakeTx, req EnqueueRequest) (E
 	}
 	nodes, _ := tx.Nodes(t.Context())
 	active, _ := tx.ActiveRuns(t.Context())
-	arms := filterArms(nodes, pools, &d, run.Role, raised, "", countInFlight(active), run.QueuedAt, nil, nil).survivors
+	arms := filterArms(nodes, pools, &d, run.Role, tiers, "", countInFlight(active), run.QueuedAt, nil, nil).survivors
 	var author domain.PoolSnapshot
 	if run.Role == domain.RunReviewer || run.Role == domain.RunAuditor {
 		author, err = genome.AuthorPool(t.Context(), tx, d, run.Role)

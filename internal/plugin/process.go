@@ -88,14 +88,14 @@ func detachedCommand(dir string, env []string, name string, args ...string) *exe
 	return cmd
 }
 
-func startProcess(cmd *exec.Cmd) (*process, error) {
+func startProcess(ctx context.Context, cmd *exec.Cmd) (*process, error) {
 	group, err := startDetachedProcess(cmd)
 	if err != nil {
 		return nil, err
 	}
 	p := &process{group: group, done: make(chan struct{}), code: -1}
 	go func() {
-		p.code, p.err = group.wait()
+		p.code, p.err = group.wait(ctx)
 		if errors.Is(p.err, exec.ErrWaitDelay) {
 			p.err = nil // the command succeeded; only what it left held its output
 		}
@@ -114,14 +114,14 @@ func commandInput(cmd *exec.Cmd) (reader, writer *os.File, err error) {
 }
 
 // startWithOutput pipes stdout so the caller can drain buffered lines after Wait returns.
-func startWithOutput(cmd *exec.Cmd) (*process, *os.File, error) {
+func startWithOutput(ctx context.Context, cmd *exec.Cmd) (*process, *os.File, error) {
 	out, writer, err := os.Pipe()
 	if err != nil {
 		return nil, nil, err
 	}
 	defer writer.Close()
 	cmd.Stdout = writer
-	p, err := startProcess(cmd)
+	p, err := startProcess(ctx, cmd)
 	if err != nil {
 		_ = out.Close()
 		return nil, nil, err
@@ -202,7 +202,7 @@ func runDetachedCommand(ctx context.Context, dir string, env []string, stdinByte
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(stdinBytes), &stdout, &stderr
 	start := time.Now()
-	p, err := startProcess(cmd)
+	p, err := startProcess(ctx, cmd)
 	if err != nil {
 		return RunCommandResult{ExitCode: -1}, err
 	}
@@ -235,7 +235,7 @@ func ExchangeDetachedCommand(ctx context.Context, dir string, env []string, exch
 	}
 	defer in.Close()
 	defer stdin.Close()
-	p, stdout, err := startWithOutput(cmd)
+	p, stdout, err := startWithOutput(ctx, cmd)
 	if err != nil {
 		return err
 	}
@@ -264,7 +264,7 @@ func ExchangeDetachedCommand(ctx context.Context, dir string, env []string, exch
 // StreamDetachedCommand passes nonempty stdout lines to onLine and captures stderr.
 // On Windows it retries silent DLL initialization failures twice.
 func StreamDetachedCommand(ctx context.Context, dir string, env []string, stdinBytes []byte, onLine func([]byte) error, name string, args ...string) (stderr string, exitCode int, err error) {
-	return streamDetachedCommand(ctx, runtime.GOOS, startWithOutput, dir, env, stdinBytes, onLine, name, args...)
+	return streamDetachedCommand(ctx, runtime.GOOS, func(cmd *exec.Cmd) (*process, *os.File, error) { return startWithOutput(ctx, cmd) }, dir, env, stdinBytes, onLine, name, args...)
 }
 
 func streamDetachedCommand(ctx context.Context, goos string, start func(*exec.Cmd) (*process, *os.File, error), dir string, env []string, stdinBytes []byte, onLine func([]byte) error, name string, args ...string) (stderr string, exitCode int, err error) {

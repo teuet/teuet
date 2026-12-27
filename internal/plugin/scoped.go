@@ -61,6 +61,58 @@ func FailingTests(output string) map[string][]string {
 	return byPkg
 }
 
+// MatchingTests returns the failures common to two runs of a package.
+func MatchingTests(first, second []string) []string {
+	return slices.DeleteFunc(slices.Clone(first), func(name string) bool {
+		return !slices.Contains(second, name)
+	})
+}
+
+func goTestFailures(res RunCommandResult) map[string][]string {
+	output := res.Stdout + "\n" + res.Stderr
+	reported := FailingTests(output)
+	tests := make(map[string][]string)
+	for _, line := range goTestFailLine.FindAllStringSubmatch(output, -1) {
+		tests[line[1]] = reported[line[1]]
+	}
+	for event := range goTestEvents(output) {
+		name, _, _ := strings.Cut(event.Test, "/")
+		if event.Action == "fail" && event.Package != "" {
+			names := tests[event.Package]
+			if name != "" && !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+			tests[event.Package] = names
+		}
+	}
+	if timeout := ScopedGoTimeout(res); timeout != nil {
+		for _, test := range timeout.Tests {
+			pkg, name, _ := strings.Cut(test, ": ")
+			name, _, _ = strings.Cut(name, "/")
+			tests[pkg] = append(tests[pkg], name)
+		}
+	}
+	return tests
+}
+
+func missingGoTestPackage(pkg, output string) bool {
+	missing := func(line string) bool {
+		return strings.HasPrefix(line, "no required module provides package "+pkg+";") ||
+			strings.HasPrefix(line, "package "+pkg+" is not in std (")
+	}
+	for line := range strings.SplitSeq(output, "\n") {
+		if missing(line) {
+			return true
+		}
+	}
+	for event := range goTestEvents(output) {
+		if (event.Package == pkg || event.ImportPath == pkg) && missing(event.Output) {
+			return true
+		}
+	}
+	return false
+}
+
 func goTestCommand(pkgs ...string) string {
 	return "go test -count=1 " + strings.Join(pkgs, " ")
 }
@@ -95,8 +147,7 @@ func (v *commandVerifier) judgeScoped(ctx context.Context, req VerifyRequest, en
 	firstTests := FailingTests(first.Stdout + "\n" + first.Stderr)
 	for _, pkg := range e.Failed {
 		a, b := firstTests[pkg], rerunTests[pkg]
-		if !slices.Contains(repeated, pkg) || len(a) > 0 && len(b) > 0 &&
-			!slices.ContainsFunc(a, func(name string) bool { return slices.Contains(b, name) }) {
+		if !slices.Contains(repeated, pkg) || len(a) > 0 && len(b) > 0 && len(MatchingTests(a, b)) == 0 {
 			e.Unstable = append(e.Unstable, pkg)
 		}
 	}

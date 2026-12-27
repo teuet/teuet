@@ -6,24 +6,12 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// parseFoldOperator handles `dossier fold <child> --into <parent>` (SPEC §2.6, human/L3 only):
+// foldOperation handles `dossier fold <child> --into <parent>` (SPEC §2.6, human/L3 only):
 // folds a cancelled, or superseding-confirmed, retry item under the dossier it retried.
-func parseFoldOperator(name string, p *options, args []string) (parsedOp, bool, error) {
-	if name != "dossier fold" {
-		return parsedOp{}, false, nil
-	}
-	rawArg := p.dossierArg()
+func foldOperation(p *options, args []string) (parsedOp, error) {
 	into := p.text("into", "parent dossier ID or handle to fold the dossier into")
 	baseRev := optional(p, "base-rev", "current dossier revision (default: the revision read now)", revision)
-	var raw domain.ID
-	parsed, err := p.build(args, func() (err error) {
-		raw, err = resolveDossierArg(*rawArg, p.positionals)
-		return err
-	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-		id, err := resolveID(ctx, s, domain.EntityDossier, raw)
-		if err != nil {
-			return opResult{}, err
-		}
+	return p.buildID(args, "dossier", "dossier", domain.EntityDossier, nil, func(ctx context.Context, s *operator, id domain.ID) (opResult, error) {
 		parentID, err := resolveID(ctx, s, domain.EntityDossier, domain.ID(*into))
 		if err != nil {
 			return opResult{}, err
@@ -42,26 +30,13 @@ func parseFoldOperator(name string, p *options, args []string) (parsedOp, bool, 
 		}
 		return summary(folded, "folded %s into %s", before.Handle.Handle, shortID(parentID)), nil
 	})
-	return parsed, true, err
 }
 
-// parseTransferOperator handles `dossier transfer <item> --to <member> --reason "..."` (SPEC §7.1).
-func parseTransferOperator(name string, p *options, args []string) (parsedOp, bool, error) {
-	if name != "dossier transfer" {
-		return parsedOp{}, false, nil
-	}
-	rawArg := p.dossierArg()
+// transferOperation handles `dossier transfer <item> --to <member> --reason "..."` (SPEC §7.1).
+func transferOperation(p *options, args []string) (parsedOp, error) {
 	to := p.text("to", "target team member ID")
 	reason := p.text("reason", "reason for transferring the item")
-	var raw domain.ID
-	parsed, err := p.build(args, func() (err error) {
-		raw, err = resolveDossierArg(*rawArg, p.positionals)
-		return err
-	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-		id, err := resolveID(ctx, s, domain.EntityDossier, raw)
-		if err != nil {
-			return opResult{}, err
-		}
+	return p.buildID(args, "dossier", "dossier", domain.EntityDossier, nil, func(ctx context.Context, s *operator, id domain.ID) (opResult, error) {
 		memberID, err := resolveID(ctx, s, domain.EntityMember, domain.ID(*to))
 		if err != nil {
 			return opResult{}, err
@@ -72,5 +47,4 @@ func parseTransferOperator(name string, p *options, args []string) (parsedOp, bo
 		}
 		return summary(moved, "transferred %s to %s", moved.Handle.Handle, moved.Owner), nil
 	})
-	return parsed, true, err
 }

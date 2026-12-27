@@ -174,12 +174,13 @@ type agent struct {
 	concurrency        int
 	verifierConfigured int
 	inFlightWorkers    int
+	mergeMemory        map[domain.ID]*runMemory
 	runMemory          map[domain.ID]*runMemory // counted runs from grant through completion
 	memoryHistory      map[domain.RunRole][]memoryPeak
 	memoryError        error
 	memorySampleMu     sync.Mutex // serializes process snapshots
 	activeVerifiers    int
-	extraChecks        int        // additional check places without leases
+	runningChecks      int        // local checks actually executing, including shadow checks
 	checkAdmission     sync.Mutex // keeps check reservations and pull capacity in step
 	workReady          chan struct{}
 	pools              map[domain.ID]domain.PoolSnapshot // L0's answer to the last probe of each pool
@@ -1237,7 +1238,7 @@ const interruptedReceiptTimeout = 5 * time.Second
 func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult) error {
 	receipt, err := a.runLeasedRun(ctx, pull.Run.Classified(), pull)
 	if errors.Is(err, errRunEnded) {
-		// Only a model run carries usage; a verifier or merge has nothing to report.
+		// An ended lease only needs a late receipt to account for model use.
 		if model := pull.Run.Role != domain.RunVerifier && pull.Run.Role != domain.RunMerge; model && receipt.RunID != "" &&
 			(receipt.Tokens != nil || receipt.TokenParts != (domain.TokenParts{}) || receipt.Cost != nil) {
 			_ = a.recordReceipt(ctx, receipt)
@@ -1289,6 +1290,9 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 	defer stopHB()
 
 	receipt := a.executeRun(runCtx, run, pull)
+	if receipt.ProcessUsage == nil {
+		receipt.ProcessUsage = &domain.ProcessUsage{CPUUnavailable: "process did not start", PeakUnavailable: "process did not start"}
+	}
 	// A live-message response can arrive while the receipt is being prepared or sent.
 	a.mu.Lock()
 	delete(a.activeRuntimes, run.ID)
@@ -1385,6 +1389,9 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 	}
 	entry, mark := plugin.NewMark(os.Environ())
 	a.markRunMemory(run.ID, mark)
+	var cpu runCPU
+	ctx = merge.WithProcessUsage(ctx, cpu.observe)
+	defer func() { receipt.ProcessUsage = a.processUsage(run.ID, &cpu) }()
 	defer a.recordActiveRun(run, dir, mark)()
 	defer func() { receipt.WorktreePath = filepath.ToSlash(receipt.WorktreePath) }()
 	ctx = merge.WithMark(merge.WithTempDir(ctx, filepath.Join(shortRunDir(dir), runTempName)), entry)
@@ -1412,7 +1419,7 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 // Keep the session and transcript. Any commit stays in the worktree for resume.
 func interruptedRunReceipt(run domain.Run, receipt kernel.RunReceipt) kernel.RunReceipt {
 	return kernel.RunReceipt{
-		Outcome: domain.RunCancelled, ErrorMessage: ErrInterrupted.Error(),
+		Outcome: domain.RunCancelled, ErrorMessage: ErrInterrupted.Error(), ProcessUsage: receipt.ProcessUsage,
 		SessionID: cmp.Or(receipt.SessionID, run.SessionID), WorktreePath: cmp.Or(receipt.WorktreePath, run.WorktreePath), ContextTokens: receipt.ContextTokens,
 		UsageScope: receipt.UsageScope, Tokens: receipt.Tokens, TokenParts: receipt.TokenParts,
 		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, StepUsage: receipt.StepUsage, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
@@ -1491,7 +1498,7 @@ func (a *agent) recordReceipt(ctx context.Context, receipt kernel.RunReceipt) er
 		RunID: receipt.RunID, LeaseEpoch: receipt.LeaseEpoch, SessionID: receipt.SessionID, WorktreePath: receipt.WorktreePath, ContextTokens: receipt.ContextTokens,
 		UsageScope: receipt.UsageScope, TokenParts: receipt.TokenParts, Tokens: receipt.Tokens,
 		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, StepUsage: receipt.StepUsage, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
-		InstructionSurfaceDigest: receipt.InstructionSurfaceDigest,
+		InstructionSurfaceDigest: receipt.InstructionSurfaceDigest, ProcessUsage: receipt.ProcessUsage,
 	}
 	failReceipt(&failed, plugin.ErrorFailure, "L0 refused the receipt: %v", err)
 	return submit(failed)
@@ -1936,7 +1943,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		key, value, _ := strings.Cut(entry, "=")
 		env[key] = value
 	}
-	maps.Copy(env, a.cpuEnv())
+	// Model runs keep modest build parallelism while sharing the node with checks.
+	plugin.CapCPU(env, 2)
 	setDefaultEnv(env, "GIT_TERMINAL_PROMPT", "0")
 	a.mu.Lock()
 	isolate := a.cfg.IsolateUserConfig
@@ -2837,6 +2845,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 	seenArtifacts := make(map[domain.Hash]bool)
 	var artifacts []domain.Artifact
 	probes := make([]kernel.ProbeEvidence, 0, len(checks))
+	batchTests := make(map[domain.ID]map[string][]string)
 	probesPassed := true
 	var brokenOnBase []string
 	addEvidence := func(res plugin.VerifyResult) domain.Hash {
@@ -2938,11 +2947,9 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 				wave.requests[i].Check, wave.requests[i].CoveredBy = omitCoveredScopedPackages(wave.requests[i].Check, coveredPackages)
 			}
 		}
-		results, err := a.runChecks(ctx, len(wave.requests), prepare != nil, func(ctx context.Context, i int, env map[string]string) (plugin.VerifyResult, error) {
-			req := wave.requests[i]
-			req.Env = env
-			return a.verifyInCheckWorkspace(ctx, run, req, prepare)
-		}, nil, func(done checkCompletion) bool { return !batchSuite && done.err != nil })
+		results, err := a.runChecks(ctx, len(wave.requests), prepare != nil, func(ctx context.Context, i int) (plugin.VerifyResult, error) {
+			return a.verifyInCheckWorkspace(ctx, run, wave.requests[i], prepare)
+		}, func(done checkCompletion) bool { return !batchSuite && done.err != nil })
 		if err != nil {
 			return environmentFailure("verify delivery: %v", err)
 		}
@@ -2967,6 +2974,9 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 			if !report {
 				continue
 			}
+			if batchSuite && len(res.FailedTests) > 0 {
+				batchTests[check.ID] = res.FailedTests
+			}
 			probes = append(probes, kernel.ProbeEvidence{
 				DeliverySHA256:   payload.DeliverySHA256,
 				CheckID:          check.ID,
@@ -2985,14 +2995,14 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 	}
 
 	if batchSuite {
-		a.traceBatchFailures(ctx, payload, testedCommit, worktreePath, run, checks, probes, addEvidence)
+		a.traceBatchFailures(ctx, payload, testedCommit, worktreePath, run, checks, probes, batchTests, addEvidence)
 	}
 
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: artifacts, Probes: probes, WorktreePath: worktreePath,
 		PackagesBrokenOnBase: brokenPackages(brokenOnBase, domain.MaxPackagesBrokenOnBase)}
 	a.findBrokenBases(ctx, plugin.VerifyRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: dossierID, IntentRev: run.IntentRev,
-		DeliverySHA256: payload.DeliverySHA256, Worktree: worktreePath, Env: a.cpuEnv(),
+		DeliverySHA256: payload.DeliverySHA256, Worktree: worktreePath,
 		OnOutput: func() { a.touchLastEvent(run.ID, run.LeaseEpoch, a.now()) },
 	}, run, baseTips, &receipt)
 	return receipt
@@ -4232,7 +4242,7 @@ func (a *agent) capacityLocked() (RunCapacity, *domain.NodeCapacity) {
 	input := RunCapacityInput{
 		Configured: a.concurrency, Active: a.inFlightWorkers, Starting: starting,
 		Machine: machine, PoolUnavailable: a.poolUnavailableLocked(), HostingL3: a.cfg.HostL3 != nil,
-		ExpectedMemory: expected[domain.RunWorker], UnallocatedMemory: reserved, AllowFirstRun: len(a.runMemory) == 0,
+		ExpectedMemory: expected[domain.RunWorker], UnallocatedMemory: reserved, AllowFirstRun: a.inFlightWorkers+a.activeVerifiers == 0,
 	}
 	c := CheckRunCapacity(input)
 	input.ExpectedMemory = expected[domain.RunReviewer]
@@ -4242,15 +4252,36 @@ func (a *agent) capacityLocked() (RunCapacity, *domain.NodeCapacity) {
 		review = c
 	}
 	verifierLimit := effectiveVerifierLimit(a.verifierConfigured, machine.UsableCores())
+	if machine.cpuStalled() {
+		verifierLimit = 1
+		workers := 0
+		for _, run := range a.runMemory {
+			if run.role == domain.RunWorker {
+				workers++
+			}
+		}
+		more := max(0, max(2, effectiveVerifierLimit(0, machine.UsableCores()))-workers)
+		if more < c.More {
+			c = RunCapacity{More: more, Allowed: more > 0, Limit: LimitCPU,
+				Reason: fmt.Sprintf("CPU pressure (%.2f%% some stalls over one minute; %d more workers at once)", *machine.cpuSome60, more)}
+		}
+	}
+	if machine.memoryStalled() {
+		verifierLimit = 1
+	}
 	verifiers := max(0, verifierLimit-a.activeVerifiers)
-	if expected != nil {
-		verifiers = CheckRunCapacity(RunCapacityInput{
+	checkMemoryLimited := c.memoryStalled
+	if c.memoryStalled {
+		verifiers = 0
+	} else if expected != nil {
+		check := CheckRunCapacity(RunCapacityInput{
 			Configured: verifierLimit, Active: a.activeVerifiers, Machine: machine,
 			ExpectedMemory: expected[domain.RunVerifier], UnallocatedMemory: reserved, AllowFirstRun: input.AllowFirstRun,
-		}).More
+		})
+		verifiers, checkMemoryLimited = check.More, check.Limit == LimitMemory
 	}
 	room := &domain.NodeCapacity{Active: a.inFlightWorkers, More: c.More, Reason: c.Reason, Memory: memory,
-		Checking: a.uncheckedRuntimesLocked(), Verifying: a.activeVerifiers, Verifiers: verifiers}
+		Checking: a.uncheckedRuntimesLocked(), Verifying: a.activeVerifiers, Verifiers: verifiers, CheckMemoryLimited: checkMemoryLimited}
 	if review.More != c.More {
 		room.ReviewMore = new(review.More)
 	}
@@ -4260,13 +4291,24 @@ func (a *agent) capacityLocked() (RunCapacity, *domain.NodeCapacity) {
 // Count the grant before the next pull, including while the goroutine is starting.
 func (a *agent) countRun(run domain.Run) func() {
 	if run.Role == domain.RunMerge {
-		return a.wakePoll
+		a.mu.Lock()
+		if a.mergeMemory == nil {
+			a.mergeMemory = make(map[domain.ID]*runMemory)
+		}
+		a.mergeMemory[run.ID] = &runMemory{}
+		a.mu.Unlock()
+		return func() {
+			a.mu.Lock()
+			delete(a.mergeMemory, run.ID)
+			a.mu.Unlock()
+			a.wakePoll()
+		}
 	}
 	count := &a.inFlightWorkers
 	if run.Role == domain.RunVerifier {
 		count = &a.activeVerifiers
 	}
-	memory := &runMemory{role: memoryRole(run.Role)}
+	memory := &runMemory{role: run.Role}
 	a.mu.Lock()
 	if a.runMemory == nil {
 		a.runMemory = make(map[domain.ID]*runMemory)
@@ -4278,7 +4320,8 @@ func (a *agent) countRun(run domain.Run) func() {
 		a.mu.Lock()
 		*count--
 		delete(a.runMemory, run.ID)
-		if memory.peak > 0 {
+		// Other model roles use the review estimate without training it.
+		if memory.peak > 0 && memory.role == memoryRole(memory.role) {
 			if a.memoryHistory == nil {
 				a.memoryHistory = make(map[domain.RunRole][]memoryPeak)
 			}
@@ -4338,6 +4381,9 @@ func (a *agent) claimRun(claimCtx, runCtx context.Context, instance string, targ
 	capacity, room := a.capacity()
 	if err := claimCtx.Err(); err != nil {
 		return capacity, kernel.PullLeaseResult{}, nil, err
+	}
+	if capacity.memoryStalled {
+		return capacity, kernel.PullLeaseResult{}, nil, nil
 	}
 	// A drain waits for the answer because L0 may have granted the lease already.
 	pull, err := a.pullLease(runCtx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: instance, Target: target, Capacity: room})
@@ -4453,19 +4499,6 @@ func (a *agent) closeRuntimes() {
 	for _, rt := range toClose {
 		_ = rt.Close()
 	}
-}
-
-// cpuEnv is the per-run CPU cap (plugin.CapCPU), computed from this process's live CPU set
-// and the runs active when this run starts.
-func (a *agent) cpuEnv() map[string]string {
-	cores := a.readMachine().UsableCores()
-	a.mu.Lock()
-	// Batch peers have leases for their receipts but do not run commands.
-	active := max(1, a.inFlightWorkers+a.activeVerifiers-a.extraChecks, len(a.activeRuntimes))
-	a.mu.Unlock()
-	env := map[string]string{}
-	plugin.CapCPU(env, cores, active)
-	return env
 }
 
 func setDefaultEnv(env map[string]string, key, value string) {

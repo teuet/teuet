@@ -278,7 +278,9 @@ func diffText(ctx context.Context, before, after string) (string, error) {
 		return "", err
 	}
 	cmd := exec.CommandContext(ctx, "git", "diff", "--no-index", "--no-color", "--", p1, p2)
+	cmd.Env = append(cmd.Environ(), merge.CommandEnv(ctx)...)
 	raw, err := cmd.Output()
+	merge.ObserveProcess(ctx, cmd.ProcessState, ctx.Err() != nil)
 	if err != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {

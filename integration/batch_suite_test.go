@@ -422,7 +422,7 @@ func TestBatchSuiteReopensOnlyTheBrokenMerge(t *testing.T) {
 	otherHeads := filepath.Join(t.TempDir(), "other-heads")
 	marker := filepath.Join(t.TempDir(), "flake")
 	f.start(roots, domain.VerifierScript{ID: "full-suite", Name: "full suite",
-		Spec: fmt.Sprintf("git rev-parse HEAD >> %q && BATCH_FLAKE=%q go test -count=1 .", f.heads, marker)},
+		Spec: fmt.Sprintf("git rev-parse HEAD >> %q && export BATCH_FLAKE=%q && go test -count=1 .", f.heads, marker)},
 		domain.VerifierScript{ID: "other-check", Name: "other check",
 			Spec: fmt.Sprintf("git rev-parse HEAD >> %q && test ! -f third.txt", otherHeads)})
 	const node = "node-both"

@@ -30,125 +30,203 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 	if err := e.requireIDs(); err != nil {
 		return DetectorResult{}, err
 	}
-	at := domain.UTC(now)
-
-	dossiers, err := tx.Dossiers(ctx)
-	if err != nil {
-		return DetectorResult{}, fmt.Errorf("audit: read dossiers: %w", err)
-	}
-	runs, err := tx.Runs(ctx, nil)
-	if err != nil {
-		return DetectorResult{}, fmt.Errorf("audit: read runs: %w", err)
-	}
-	asks, err := tx.Asks(ctx, nil)
-	if err != nil {
-		return DetectorResult{}, fmt.Errorf("audit: read asks: %w", err)
-	}
-	nodes, err := tx.Nodes(ctx)
-	if err != nil {
-		return DetectorResult{}, fmt.Errorf("audit: read nodes: %w", err)
-	}
-	if pools == nil {
-		pools, err = tx.Pools(ctx, nil)
-		if err != nil {
-			return DetectorResult{}, fmt.Errorf("audit: read pools: %w", err)
-		}
-	}
-
-	// Build deterministic lookup indexes.
-	dossierByID := make(map[domain.ID]domain.Dossier, len(dossiers))
-	for _, d := range dossiers {
-		dossierByID[d.ID] = d
-	}
-	nodeByID := make(map[domain.ID]domain.Node, len(nodes))
-	for _, n := range nodes {
-		nodeByID[n.ID] = n
-	}
-	openAsksByDossier := make(map[domain.ID][]domain.Ask)
-	for _, a := range asks {
-		if a.State != domain.AskOpen {
-			continue
-		}
-		for _, id := range a.DossierIDs {
-			openAsksByDossier[id] = append(openAsksByDossier[id], a)
-		}
-	}
-	budget := dispatch.NewBudgetFacts(dossiers, runs, at, "")
-	poolWait := make(map[domain.ID]bool)
-	for _, pool := range pools {
-		poolWait[pool.ID] = broker.ProviderWait(pool, at)
-	}
-	reached, err := dispatch.ReachedLimits(ctx, tx, runs)
-	if err != nil {
+	s := detectorSweep{at: domain.UTC(now), waits: waits, pools: pools}
+	if err := s.readFacts(ctx, tx); err != nil {
 		return DetectorResult{}, err
 	}
-	providerWait := make(map[domain.ID]bool)
-	for _, r := range runs {
+	for _, detect := range []func(context.Context, store.Tx) error{
+		s.detectIdleWait,
+		s.detectLoop,
+		s.detectReadyUnrunnable,
+		s.detectBudget,
+		s.detectCredentials,
+		s.detectDispatchStall,
+		s.detectMergeChecksAndSilence,
+		s.detectL3Absent,
+		s.detectNodeLost,
+		s.detectNodeFlapping,
+		s.detectBaseBroken,
+	} {
+		if err := detect(ctx, tx); err != nil {
+			return DetectorResult{}, err
+		}
+	}
+	desired := slices.Concat(append(s.itemAlerts, s.alerts)...)
+	return e.reconcileAlerts(ctx, tx, desired, IsDetectorAlert, s.at)
+}
+
+type detectorSweep struct {
+	at                          time.Time
+	waits                       map[domain.ID]domain.DossierWait
+	dossiers                    []domain.Dossier
+	runs                        []domain.Run
+	asks                        []domain.Ask
+	nodes, orderedNodes         []domain.Node
+	pools                       []domain.PoolSnapshot
+	dossierByID                 map[domain.ID]domain.Dossier
+	providerWait, activeExecRun map[domain.ID]bool
+	budget                      dispatch.BudgetFacts
+
+	// Preserve dossier-first order for recipient lookup in addressAlerts.
+	itemAlerts [][]domain.Alert
+	alerts     []domain.Alert
+}
+
+func (s *detectorSweep) readFacts(ctx context.Context, tx store.Tx) error {
+	dossiers, err := tx.Dossiers(ctx)
+	if err != nil {
+		return fmt.Errorf("audit: read dossiers: %w", err)
+	}
+	s.runs, err = tx.Runs(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("audit: read runs: %w", err)
+	}
+	s.asks, err = tx.Asks(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("audit: read asks: %w", err)
+	}
+	s.nodes, err = tx.Nodes(ctx)
+	if err != nil {
+		return fmt.Errorf("audit: read nodes: %w", err)
+	}
+	if s.pools == nil {
+		s.pools, err = tx.Pools(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("audit: read pools: %w", err)
+		}
+	}
+	s.dossierByID = make(map[domain.ID]domain.Dossier, len(dossiers))
+	for _, d := range dossiers {
+		s.dossierByID[d.ID] = d
+	}
+	s.budget = dispatch.NewBudgetFacts(dossiers, s.runs, s.at, "")
+	poolWait := make(map[domain.ID]bool)
+	for _, pool := range s.pools {
+		poolWait[pool.ID] = broker.ProviderWait(pool, s.at)
+	}
+	reached, err := dispatch.ReachedLimits(ctx, tx, s.runs)
+	if err != nil {
+		return err
+	}
+	s.providerWait = make(map[domain.ID]bool)
+	s.activeExecRun = make(map[domain.ID]bool)
+	for _, r := range s.runs {
+		if r.DossierID != nil && r.EndedAt == nil && !r.Kind.In(domain.KindShadow, domain.KindAudit) {
+			s.activeExecRun[*r.DossierID] = true
+		}
 		if r.EndedAt != nil || r.LeaseEpoch != 0 {
-			providerWait[r.ID] = poolWait[r.PoolID]
+			s.providerWait[r.ID] = poolWait[r.PoolID]
 			continue
 		}
 		var d *domain.Dossier
 		if r.DossierID != nil {
-			d = new(dossierByID[*r.DossierID])
+			d = new(s.dossierByID[*r.DossierID])
 		}
-		until, err := dispatch.CapacityWait(ctx, tx, d, r, nodes, pools, at)
+		until, err := dispatch.CapacityWait(ctx, tx, d, r, s.nodes, s.pools, s.at)
 		if err != nil {
-			return DetectorResult{}, err
+			return err
 		}
-		providerWait[r.ID] = !until.IsZero()
+		s.providerWait[r.ID] = !until.IsZero()
 		if d != nil {
-			limit, err := dispatch.LimitHold(ctx, tx, reached, *d, r, nodes, pools, at)
+			limit, err := dispatch.LimitHold(ctx, tx, reached, *d, r, s.nodes, s.pools, s.at)
 			if err != nil {
-				return DetectorResult{}, err
+				return err
 			}
-			providerWait[r.ID] = providerWait[r.ID] || limit != nil // held on purpose
+			s.providerWait[r.ID] = s.providerWait[r.ID] || limit != nil // held on purpose
 		}
 	}
-	activeExecRun := make(map[domain.ID]bool)
-	buildActivity := make(map[domain.ID]*domain.Run)
-	coordinatorProviderWait := make(map[domain.ID]bool)
-	shardProviderWait := make(map[domain.ID]bool)
-	for i, r := range runs {
-		if r.EndedAt != nil || r.Kind.In(domain.KindShadow, domain.KindAudit) {
+
+	s.dossiers = slices.Clone(dossiers)
+	slices.SortFunc(s.dossiers, func(a, b domain.Dossier) int { return cmp.Compare(a.ID, b.ID) })
+	s.orderedNodes = slices.Clone(s.nodes)
+	slices.SortFunc(s.orderedNodes, func(a, b domain.Node) int { return cmp.Compare(a.ID, b.ID) })
+	s.itemAlerts = make([][]domain.Alert, len(dossiers), len(dossiers)+1)
+	return nil
+}
+
+func (s *detectorSweep) add(alert domain.Alert) {
+	s.alerts = append(s.alerts, alert)
+}
+
+func (s *detectorSweep) addItem(i int, kind domain.AlertKind, key, message string) {
+	d := s.dossiers[i]
+	s.itemAlerts[i] = append(s.itemAlerts[i], domain.Alert{
+		Kind: kind, RootCauseKey: key, Addressee: d.Owner, Tier: domain.InboxP1,
+		Message: message, DossierIDs: []domain.ID{d.ID},
+	})
+}
+
+func activeItem(d domain.Dossier) bool {
+	return !domain.TerminalState(d.State) && d.State != domain.DossierParked
+}
+
+func routingBlocked(wait domain.DossierWait) bool {
+	return wait.Detail != nil && dispatch.RoutingRuleBlock(wait.Detail.Token)
+}
+
+func (s *detectorSweep) detectIdleWait(ctx context.Context, tx store.Tx) error {
+	openAsk := make(map[domain.ID]bool)
+	for _, a := range s.asks {
+		if a.State == domain.AskOpen {
+			for _, id := range a.DossierIDs {
+				openAsk[id] = true
+			}
+		}
+	}
+	coordinatorWait := make(map[domain.ID]bool)
+	shardWait := make(map[domain.ID]bool)
+	for _, r := range s.runs {
+		if r.EndedAt != nil || r.Kind.In(domain.KindShadow, domain.KindAudit) ||
+			r.Role != domain.RunCoordinator || !s.providerWait[r.ID] ||
+			r.LeaseEpoch != 0 && !liveRunLease(r, s.at) {
 			continue
 		}
-		coordinatorWait := r.Role == domain.RunCoordinator &&
-			(r.LeaseEpoch == 0 || liveRunLease(r, at)) && providerWait[r.ID]
 		if r.DossierID == nil {
-			if coordinatorWait {
-				shardProviderWait[r.ID] = true
-			}
-			continue
-		}
-		id := *r.DossierID
-		activeExecRun[id] = true
-		if r.IntentRev != dossierByID[id].Intent.Rev {
-			continue
-		}
-		if coordinatorWait {
-			coordinatorProviderWait[id] = true
-		}
-		activity := lastRunActivity(r, at)
-		if (r.Role == domain.RunWorker || r.Role == domain.RunVerifier) &&
-			liveRunLease(r, at) && activity.After(r.WorkStart()) && at.Sub(activity) < RunSilentAfter {
-			buildActivity[r.ID] = &runs[i]
+			shardWait[r.ID] = true
+		} else if r.IntentRev == s.dossierByID[*r.DossierID].Intent.Rev {
+			coordinatorWait[*r.DossierID] = true
 		}
 	}
-	if len(shardProviderWait) > 0 {
+	if len(shardWait) > 0 {
 		wakes, err := tx.WakeTriggers(ctx, "", false)
 		if err != nil {
-			return DetectorResult{}, fmt.Errorf("audit: read coordinator wakes: %w", err)
+			return fmt.Errorf("audit: read coordinator wakes: %w", err)
 		}
 		for _, wake := range wakes {
-			d, exists := dossierByID[wake.DossierID]
+			d, exists := s.dossierByID[wake.DossierID]
 			if exists && wake.IntentRev == d.Intent.Rev && wake.ConsumedByRunID != nil &&
-				shardProviderWait[*wake.ConsumedByRunID] {
-				coordinatorProviderWait[d.ID] = true
+				shardWait[*wake.ConsumedByRunID] {
+				coordinatorWait[d.ID] = true
 			}
 		}
 	}
 
+	for i, d := range s.dossiers {
+		wait := s.waits[d.ID]
+		if !activeItem(d) || routingBlocked(wait) {
+			continue
+		}
+		if msg, idle := checkIdleWait(d, wait, openAsk[d.ID], s.activeExecRun[d.ID], coordinatorWait[d.ID], s.at); idle {
+			s.addItem(i, domain.AlertIdleWait, fmt.Sprintf("idle_wait:%s:%s", wait.WaitingOn, d.ID), msg)
+		}
+	}
+	return nil
+}
+
+func (s *detectorSweep) detectLoop(ctx context.Context, tx store.Tx) error {
+	at := s.at
+	buildActivity := make(map[domain.ID]*domain.Run)
+	for i, r := range s.runs {
+		if r.DossierID == nil || r.Kind.In(domain.KindShadow, domain.KindAudit) ||
+			r.IntentRev != s.dossierByID[*r.DossierID].Intent.Rev ||
+			(r.Role != domain.RunWorker && r.Role != domain.RunVerifier) || !liveRunLease(r, at) {
+			continue
+		}
+		activity := lastRunActivity(r, at)
+		if activity.After(r.WorkStart()) && at.Sub(activity) < RunSilentAfter {
+			buildActivity[r.ID] = &s.runs[i]
+		}
+	}
 	progressingBuild := make(map[domain.ID]bool)
 	if len(buildActivity) > 0 {
 		// The scheduler initializes last_event_at at grant. Only activity after
@@ -158,7 +236,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			Window: domain.TimeRange{From: at.Add(-RunSilentAfter)},
 		})
 		if err != nil {
-			return DetectorResult{}, fmt.Errorf("audit: read recent lease grants: %w", err)
+			return fmt.Errorf("audit: read recent lease grants: %w", err)
 		}
 		for _, grant := range grants {
 			if r, ok := buildActivity[grant.EntityID]; ok && !r.LastEventAt.After(grant.At) {
@@ -174,119 +252,60 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 		Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventIntentRevised, domain.EventDossierReopened, domain.EventAttemptRecorded},
 	})
 	if err != nil {
-		return DetectorResult{}, fmt.Errorf("audit: read loop history: %w", err)
+		return fmt.Errorf("audit: read loop history: %w", err)
 	}
 	rowsByDossier := make(map[domain.ID][]domain.AuditRow)
-	conflictsByDossier := make(map[domain.ID][]domain.AuditRow)
 	for _, row := range loopRows {
-		if row.DossierID == nil {
-			continue
-		}
-		if row.Kind == domain.EventAttemptRecorded {
-			if row.Detail.ReasonCode == string(domain.WakeMergeConflict) {
-				conflictsByDossier[*row.DossierID] = append(conflictsByDossier[*row.DossierID], row)
-			}
-		} else {
+		if row.DossierID != nil {
 			rowsByDossier[*row.DossierID] = append(rowsByDossier[*row.DossierID], row)
 		}
 	}
 
-	// An alert without an addressee goes to the owners of its items (addressAlerts).
-	var desired []domain.Alert
-	addSpec := func(s domain.Alert) { desired = append(desired, s) }
-
-	orderedDossiers := slices.Clone(dossiers)
-	slices.SortFunc(orderedDossiers, func(a, b domain.Dossier) int { return cmp.Compare(a.ID, b.ID) })
-
-	// Track aggregated causes for ready_unrunnable.
-	unrunnable := make(map[string]map[domain.ID][]domain.ID)
-
-	for _, d := range orderedDossiers {
-		active := !domain.TerminalState(d.State) && d.State != domain.DossierParked
-		if active {
-			// 1. idle_wait (SPEC §5.1)
-			wait := waits[d.ID]
-			msg, idle := checkIdleWait(d, wait, openAsksByDossier[d.ID], activeExecRun[d.ID], coordinatorProviderWait[d.ID], at)
-			routingBlocked := wait.Detail != nil && dispatch.RoutingRuleBlock(wait.Detail.Token)
-			if idle && !routingBlocked {
-				addSpec(domain.Alert{
-					Kind:         domain.AlertIdleWait,
-					RootCauseKey: fmt.Sprintf("idle_wait:%s:%s", wait.WaitingOn, d.ID),
-					Addressee:    d.Owner,
-					Tier:         domain.InboxP1,
-					Message:      msg,
-					DossierIDs:   []domain.ID{d.ID},
-				})
-			}
-
-			// 2. loop (SPEC §5.1). Reassess prior failures once build progress stops.
-			if fc, ok := checkLoop(d, conflictsByDossier[d.ID]); ok && !progressingBuild[d.ID] {
-				addSpec(domain.Alert{
-					Kind:         domain.AlertLoop,
-					RootCauseKey: fmt.Sprintf("loop:%s:%s", fc, d.ID),
-					Addressee:    d.Owner,
-					Tier:         domain.InboxP1,
-					Message:      fmt.Sprintf("Dossier %s repeated failure_class %s on consecutive attempts", d.ID, fc),
-					DossierIDs:   []domain.ID{d.ID},
-				})
-			}
-
-			// 2b. loop by repeated returns (SPEC §5.1). It goes to the owner like the loop above.
-			tally := domain.TallyDeliveries(rowsByDossier[d.ID])
-			for _, rep := range []struct {
-				key     string
-				returns domain.Returns
-				limit   int
-				scope   string
-			}{
-				{fmt.Sprintf("loop:revision-%d:%s", d.Intent.Rev, d.ID), tally.RevisionReturns, LoopRevisionReturns, "under its goal revision"},
-				{"loop:deliveries:" + string(d.ID), tally.Returned, LoopItemReturns, "in all"},
-			} {
-				if rep.returns.Total() >= rep.limit {
-					addSpec(domain.Alert{
-						Kind:         domain.AlertLoop,
-						RootCauseKey: rep.key,
-						Addressee:    d.Owner,
-						Tier:         domain.InboxP1,
-						Message: fmt.Sprintf("Dossier %s was sent back and delivered again %d times %s (rejections: %d, failed checks: %d)",
-							d.ID, rep.returns.Total(), rep.scope, rep.returns.Rejections, rep.returns.Checks),
-						DossierIDs: []domain.ID{d.ID},
-					})
-				}
-			}
-
-			// 7. ready_unrunnable (SPEC §5.1)
-			if routingBlocked {
-				addSpec(domain.Alert{
-					Kind: domain.AlertReadyUnrunnable, RootCauseKey: "ready_unrunnable:routing:" + string(d.ID),
-					Addressee: d.Owner, Tier: domain.InboxP1, Message: wait.Detail.Token, DossierIDs: []domain.ID{d.ID},
-				})
-			} else if cause := checkReadyUnrunnable(d, wait.WaitingOn, activeExecRun[d.ID], nodes, pools, budget, at); cause != "" {
-				if unrunnable[cause] == nil {
-					unrunnable[cause] = make(map[domain.ID][]domain.ID)
-				}
-				unrunnable[cause][d.Owner] = append(unrunnable[cause][d.Owner], d.ID)
-			}
+	for i, d := range s.dossiers {
+		if !activeItem(d) {
+			continue
 		}
-
-		// 3. budget — the dossier's own token/wall caps; cost is observed, never alerted (§10.1).
-		if !domain.TerminalState(d.State) {
-			if ratio, dim := budget.Dossier(d).Utilization(d.Budget); dim != "" {
-				if band, kind, tier, crossed := budgetBand(ratio); crossed {
-					scope := "dossier:" + string(d.ID)
-					addSpec(domain.Alert{
-						Kind:         kind,
-						RootCauseKey: BudgetAlertKey(band, scope),
-						Addressee:    d.Owner,
-						Tier:         tier,
-						Message:      fmt.Sprintf("Dossier %s %s budget reached %s%% (%.0f%%)", d.ID, dim, band, ratio*100),
-						DossierIDs:   []domain.ID{d.ID},
-					})
-				}
+		// Reassess prior failures once build progress stops.
+		if fc, ok := checkLoop(d, rowsByDossier[d.ID]); ok && !progressingBuild[d.ID] {
+			s.addItem(i, domain.AlertLoop, fmt.Sprintf("loop:%s:%s", fc, d.ID),
+				fmt.Sprintf("Dossier %s repeated failure_class %s on consecutive attempts", d.ID, fc))
+		}
+		tally := domain.TallyDeliveries(rowsByDossier[d.ID])
+		for _, rep := range []struct {
+			key     string
+			returns domain.Returns
+			limit   int
+			scope   string
+		}{
+			{fmt.Sprintf("loop:revision-%d:%s", d.Intent.Rev, d.ID), tally.RevisionReturns, LoopRevisionReturns, "under its goal revision"},
+			{"loop:deliveries:" + string(d.ID), tally.Returned, LoopItemReturns, "in all"},
+		} {
+			if rep.returns.Total() >= rep.limit {
+				s.addItem(i, domain.AlertLoop, rep.key,
+					fmt.Sprintf("Dossier %s was sent back and delivered again %d times %s (rejections: %d, failed checks: %d)",
+						d.ID, rep.returns.Total(), rep.scope, rep.returns.Rejections, rep.returns.Checks))
 			}
 		}
 	}
+	return nil
+}
 
+func (s *detectorSweep) detectReadyUnrunnable(context.Context, store.Tx) error {
+	unrunnable := make(map[string]map[domain.ID][]domain.ID)
+	for i, d := range s.dossiers {
+		if !activeItem(d) {
+			continue
+		}
+		wait := s.waits[d.ID]
+		if routingBlocked(wait) {
+			s.addItem(i, domain.AlertReadyUnrunnable, "ready_unrunnable:routing:"+string(d.ID), wait.Detail.Token)
+		} else if cause := s.unrunnableCause(d, wait.WaitingOn); cause != "" {
+			if unrunnable[cause] == nil {
+				unrunnable[cause] = make(map[domain.ID][]domain.ID)
+			}
+			unrunnable[cause][d.Owner] = append(unrunnable[cause][d.Owner], d.ID)
+		}
+	}
 	// Each owner gets their own items with their own count.
 	for cause, byOwner := range unrunnable {
 		for owner, ids := range byOwner {
@@ -297,22 +316,33 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			case "quota_used_up":
 				message = fmt.Sprintf("The quota is used up and no reset time is known (%d affected)", len(ids))
 			}
-			addSpec(domain.Alert{
+			s.add(domain.Alert{
 				Kind: domain.AlertReadyUnrunnable, RootCauseKey: "ready_unrunnable:" + cause, Addressee: owner, Tier: domain.InboxP1,
 				Message:    message,
 				DossierIDs: ids,
 			})
 		}
 	}
+	return nil
+}
 
-	// 6. credential_invalid (SPEC §5.1, §8.1): every failing probe raises this except a
-	// quota-class failure (broker.IsQuotaClass, shared with circuitAlert so the two never
-	// drift onto separate lists of class names), which is a vendor rate limit, not proof the
-	// credential itself is dead -- the broker already raises failover for that case. Only
-	// pools currently failing need a lookup, and only for the one pool.probe_recorded row
-	// that recorded the failing probe, at its LastProbeAt: a later maintenance sweep's or a
-	// successful probe's own row (empty reason_code) must never shadow it.
-	orderedPools := slices.Clone(pools)
+func (s *detectorSweep) detectBudget(context.Context, store.Tx) error {
+	for i, d := range s.dossiers {
+		if domain.TerminalState(d.State) {
+			continue
+		}
+		ratio, dim := s.budget.Dossier(d).Utilization(d.Budget)
+		if band := budgetBand(ratio); dim != "" && band != "" {
+			s.addItem(i, domain.AlertBudgetWarning, BudgetAlertKey(band, "dossier:"+string(d.ID)),
+				fmt.Sprintf("Dossier %s %s budget reached %s%% (%.0f%%)", d.ID, dim, band, ratio*100))
+		}
+	}
+	return nil
+}
+
+func (s *detectorSweep) detectCredentials(ctx context.Context, tx store.Tx) error {
+	// Look up the exact failed probe, since later sweeps can record a different reason.
+	orderedPools := slices.Clone(s.pools)
 	slices.SortFunc(orderedPools, func(a, b domain.PoolSnapshot) int { return cmp.Compare(a.ID, b.ID) })
 	var failingPools []domain.PoolSnapshot
 	var earliestProbe time.Time
@@ -330,7 +360,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			Window: domain.TimeRange{From: earliestProbe},
 		})
 		if err != nil {
-			return DetectorResult{}, err
+			return err
 		}
 		type probeKey struct {
 			pool domain.ID
@@ -340,36 +370,43 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 		for _, event := range probeEvents {
 			reasonByProbe[probeKey{event.EntityID, event.At.UnixNano()}] = event.Detail.ReasonCode
 		}
+		nodeByID := make(map[domain.ID]domain.Node, len(s.nodes))
+		for _, n := range s.nodes {
+			nodeByID[n.ID] = n
+		}
 		for _, p := range failingPools {
 			reason := reasonByProbe[probeKey{p.ID, p.LastProbeAt.UnixNano()}]
 			if !broker.IsQuotaClass(reason) {
-				addSpec(CredentialAlert(p.ID, nodeByID[p.NodeID].Owner))
+				s.add(CredentialAlert(p.ID, nodeByID[p.NodeID].Owner))
 			}
 		}
 	}
+	return nil
+}
 
-	// 8. dispatch_stall (SPEC §5.1).
+func (s *detectorSweep) detectDispatchStall(ctx context.Context, tx store.Tx) error {
+	at := s.at
 	stalledByRole := make(map[string][]domain.ID)
 	stalledCount := make(map[string]int)
 	workerHolds := map[string]bool{}
-	for _, r := range runs {
+	for _, r := range s.runs {
 		if r.LeaseEpoch == 0 && r.EndedAt == nil && r.Kind != domain.KindSample && at.Sub(r.QueuedAt) >= DispatchStallAfter {
 			var detail *domain.WaitDetail
 			if r.DossierID != nil {
-				checkWait, readyAt, err := dispatch.ReviewCheckWait(ctx, tx, dossierByID[*r.DossierID], r)
+				checkWait, readyAt, err := dispatch.ReviewCheckWait(ctx, tx, s.dossierByID[*r.DossierID], r)
 				if err != nil {
-					return DetectorResult{}, err
+					return err
 				}
 				if checkWait || !readyAt.IsZero() && at.Sub(readyAt) < DispatchStallAfter {
 					continue
 				}
-				detail = waits[*r.DossierID].Detail
+				detail = s.waits[*r.DossierID].Detail
 				if detail != nil && dispatch.RoutingRuleBlocksRole(detail.Token, r.Role) {
 					continue
 				}
 			}
 			capacityHold := r.Role == domain.RunWorker && dispatch.WorkerCapacityHold(detail)
-			if providerWait[r.ID] && !capacityHold {
+			if s.providerWait[r.ID] && !capacityHold {
 				continue // idle is not stalled: the run waits on provider capacity
 			}
 			// A run that was never leased has no runtime yet; its role says what is stuck.
@@ -383,18 +420,13 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			}
 		}
 	}
-	stalledRoles := make([]string, 0, len(stalledCount))
-	for role := range stalledCount {
-		stalledRoles = append(stalledRoles, role)
-	}
-	slices.Sort(stalledRoles)
-	for _, role := range stalledRoles {
+	for _, role := range slices.Sorted(maps.Keys(stalledCount)) {
 		ids := domain.OrderedIDs(stalledByRole[role])
 		message := fmt.Sprintf("Queued %s runs waiting >=%s without a lease (%d run(s))", role, DispatchStallAfter, stalledCount[role])
 		if role == string(domain.RunWorker) && len(workerHolds) > 0 {
 			message += ". " + strings.Join(slices.Sorted(maps.Keys(workerHolds)), ". ")
 		}
-		addSpec(domain.Alert{
+		s.add(domain.Alert{
 			Kind:         domain.AlertDispatchStall,
 			RootCauseKey: "dispatch_stall:" + role,
 			Tier:         domain.InboxP1,
@@ -402,19 +434,25 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			DossierIDs:   ids,
 		})
 	}
+	return nil
+}
 
-	slowChecks, preMergeRuns, err := mergeCheckAlerts(ctx, tx, orderedDossiers, runs, waits, at)
+// Pre-merge classification is shared with run silence, even when no slow alert is due.
+func (s *detectorSweep) detectMergeChecksAndSilence(ctx context.Context, tx store.Tx) error {
+	slowChecks, preMergeRuns, err := mergeCheckAlerts(ctx, tx, s.dossiers, s.runs, s.waits, s.at)
 	if err != nil {
-		return DetectorResult{}, err
+		return err
 	}
-	desired = append(desired, slowChecks...)
+	s.alerts = append(s.alerts, slowChecks...)
+	s.detectRunSilent(preMergeRuns)
+	return nil
+}
 
-	// 9. run_silent (SPEC §5.1, §8.3): a live lease with no recent activity.
-	// An accepted retry window on the assigned pool can explain the silence.
+func (s *detectorSweep) detectRunSilent(preMergeRuns map[domain.ID]bool) {
 	silentRunsByPool := make(map[domain.ID][]domain.ID)
 	silentDossiersByPool := make(map[domain.ID][]domain.ID)
-	for _, r := range runs {
-		if preMergeRuns[r.ID] || !Silent(r, pools, at) {
+	for _, r := range s.runs {
+		if preMergeRuns[r.ID] || !Silent(r, s.pools, s.at) {
 			continue
 		}
 		poolID := cmp.Or(r.PoolID, domain.ID("unknown"))
@@ -423,14 +461,9 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			silentDossiersByPool[poolID] = append(silentDossiersByPool[poolID], *r.DossierID)
 		}
 	}
-	silentPools := make([]domain.ID, 0, len(silentRunsByPool))
-	for poolID := range silentRunsByPool {
-		silentPools = append(silentPools, poolID)
-	}
-	slices.Sort(silentPools)
-	for _, poolID := range silentPools {
+	for _, poolID := range slices.Sorted(maps.Keys(silentRunsByPool)) {
 		runIDs := domain.OrderedIDs(silentRunsByPool[poolID])
-		addSpec(domain.Alert{
+		s.add(domain.Alert{
 			Kind:         domain.AlertRunSilent,
 			RootCauseKey: "run_silent:" + string(poolID),
 			Tier:         domain.InboxP1,
@@ -439,20 +472,13 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			DossierIDs: domain.OrderedIDs(silentDossiersByPool[poolID]),
 		})
 	}
+}
 
-	// 10. l3_absent (SPEC §5.1, §7.6, §7.8 K7): an addressee who has ever had an L3 token
-	// issued, whose L3 has not authenticated a call for >=L3AbsentAfter, while
-	// they have an open P0/P1 Ask addressed to them: their L3 is not picking up work.
-	// A live hosted_l3_heartbeats row (HostedL3Present) counts as present
-	// too, the same rule the Team view's L3 presence uses. An L3 that was never seen is absent only
-	// once the oldest of those Asks has been open that long. A member with no L3 ever configured
-	// has nothing to be absent, so it never fires for a single-human ledger. It keys off open
-	// Asks, not team_members, so it also fires without a team roster. It always pushes P0 to the
-	// owning human; when that addressee is a registered member with a configured deputy (SPEC
-	// §7.6), the deputy also gets a P1 copy so they can step in.
+func (s *detectorSweep) detectL3Absent(ctx context.Context, tx store.Tx) error {
+	at := s.at
 	members, err := tx.TeamMembers(ctx)
 	if err != nil {
-		return DetectorResult{}, fmt.Errorf("audit: read team members: %w", err)
+		return fmt.Errorf("audit: read team members: %w", err)
 	}
 	memberByID := make(map[domain.ID]domain.TeamMember, len(members))
 	for _, m := range members {
@@ -460,7 +486,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 	}
 	tokens, err := tx.Tokens(ctx, nil)
 	if err != nil {
-		return DetectorResult{}, fmt.Errorf("audit: read tokens: %w", err)
+		return fmt.Errorf("audit: read tokens: %w", err)
 	}
 	hasL3Token := make(map[domain.ID]bool)
 	for _, tok := range tokens {
@@ -470,16 +496,16 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 	}
 	l3Heartbeats, err := tx.L3Heartbeats(ctx)
 	if err != nil {
-		return DetectorResult{}, fmt.Errorf("audit: read l3 heartbeats: %w", err)
+		return fmt.Errorf("audit: read l3 heartbeats: %w", err)
 	}
 	hostedHeartbeats, err := tx.HostedL3Heartbeats(ctx)
 	if err != nil {
-		return DetectorResult{}, fmt.Errorf("audit: read hosted l3 heartbeats: %w", err)
+		return fmt.Errorf("audit: read hosted l3 heartbeats: %w", err)
 	}
 	presence := MemberL3Presence(l3Heartbeats, hostedHeartbeats, at)
 	waitingDossiers := make(map[domain.ID][]domain.ID)
 	waitingSince := make(map[domain.ID]time.Time)
-	for _, a := range asks {
+	for _, a := range s.asks {
 		if a.State != domain.AskOpen || (a.Tier != domain.InboxP0 && a.Tier != domain.InboxP1) || a.Addressee == "" {
 			continue
 		}
@@ -488,20 +514,12 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			waitingSince[a.Addressee] = a.OpenedAt
 		}
 	}
-	addressees := make([]domain.ID, 0, len(waitingDossiers))
-	for id := range waitingDossiers {
-		addressees = append(addressees, id)
-	}
-	slices.Sort(addressees)
-	for _, addr := range addressees {
-		if !hasL3Token[addr] {
-			continue
-		}
-		if !presence[addr].Absent(at, waitingSince[addr]) {
+	for _, addr := range slices.Sorted(maps.Keys(waitingDossiers)) {
+		if !hasL3Token[addr] || !presence[addr].Absent(at, waitingSince[addr]) {
 			continue
 		}
 		ids := domain.OrderedIDs(waitingDossiers[addr])
-		addSpec(domain.Alert{
+		s.add(domain.Alert{
 			Kind: domain.AlertL3Absent, RootCauseKey: "l3_absent:" + string(addr),
 			Addressee: addr, Tier: domain.InboxP0,
 			Message: fmt.Sprintf("%s's L3 has not been seen for >=%s with P0/P1 work waiting: your L3 is not picking up work",
@@ -509,7 +527,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			DossierIDs: ids,
 		})
 		if m, ok := memberByID[addr]; ok && m.DeputyID != nil {
-			addSpec(domain.Alert{
+			s.add(domain.Alert{
 				Kind: domain.AlertL3Absent, RootCauseKey: "l3_absent:" + string(addr) + ":deputy",
 				Addressee: *m.DeputyID, Tier: domain.InboxP1,
 				Message: fmt.Sprintf("%s's L3 has not been seen for >=%s with P0/P1 work waiting; you are their deputy (SPEC §7.6)",
@@ -518,30 +536,30 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			})
 		}
 	}
+	return nil
+}
 
-	// 11. node_lost (SPEC §5.1, §7.8): a node or its host went quiet without draining.
-	// Wait through NodeLostGrace for the node or hosted grant to recover.
+func (s *detectorSweep) detectNodeLost(ctx context.Context, tx store.Tx) error {
+	at := s.at
 	nodeHBs, err := tx.NodeHeartbeats(ctx)
 	if err != nil {
-		return DetectorResult{}, fmt.Errorf("audit: read node heartbeats: %w", err)
+		return fmt.Errorf("audit: read node heartbeats: %w", err)
 	}
-	nodeHBByID := make(map[domain.ID]domain.NodeHeartbeat, len(nodeHBs))
+	draining := make(map[domain.ID]bool, len(nodeHBs))
 	for _, hb := range nodeHBs {
-		nodeHBByID[hb.NodeID] = hb
+		draining[hb.NodeID] = hb.Draining
 	}
 	retirements, err := tx.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventNodeRetired}})
 	if err != nil {
-		return DetectorResult{}, err
+		return err
 	}
 	retired := make(map[domain.ID]bool, len(retirements))
 	for _, row := range retirements {
 		retired[row.EntityID] = true
 	}
-	orderedNodes := slices.Clone(nodes)
-	slices.SortFunc(orderedNodes, func(a, b domain.Node) int { return cmp.Compare(a.ID, b.ID) })
 	leases, err := tx.HostedL3Leases(ctx)
 	if err != nil {
-		return DetectorResult{}, err
+		return err
 	}
 	lostHosts := make(map[domain.ID]domain.ID)
 	for _, lease := range leases {
@@ -549,19 +567,19 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			lostHosts[lease.NodeID] = lease.MemberID
 		}
 	}
-	for _, n := range orderedNodes {
+	for _, n := range s.orderedNodes {
 		if retired[n.ID] {
 			continue
 		}
 		var message string
-		if n.LostAt != nil && at.Sub(*n.LostAt) >= NodeLostGrace && !nodeHBByID[n.ID].Draining {
+		if n.LostAt != nil && at.Sub(*n.LostAt) >= NodeLostGrace && !draining[n.ID] {
 			message = fmt.Sprintf("Node %s lost (no heartbeat) for >=%s", n.ID, NodeLostGrace)
 		} else if member := lostHosts[n.ID]; member != "" {
 			message = fmt.Sprintf("Hosted supervisor for %s on node %s lost (lease expired) for >=%s", member, n.ID, NodeLostGrace)
 		} else {
 			continue
 		}
-		addSpec(domain.Alert{
+		s.add(domain.Alert{
 			Kind:         domain.AlertNodeLost,
 			RootCauseKey: "node_lost:" + string(n.ID),
 			Addressee:    n.Owner,
@@ -569,25 +587,26 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			Message:      message,
 		})
 	}
+	return nil
+}
 
-	// 12. node_flapping (SPEC §5.1, §8.3): >=NodeFlappingThreshold node.lost events for one
-	// node within NodeFlappingWindow, regardless of reason.
+func (s *detectorSweep) detectNodeFlapping(ctx context.Context, tx store.Tx) error {
 	lostEvents, err := tx.Audit(ctx, store.AuditFilter{
 		Kinds:  []domain.EventKind{domain.EventNodeLost},
-		Window: domain.TimeRange{From: at.Add(-NodeFlappingWindow)},
+		Window: domain.TimeRange{From: s.at.Add(-NodeFlappingWindow)},
 	})
 	if err != nil {
-		return DetectorResult{}, fmt.Errorf("audit: read node.lost history: %w", err)
+		return fmt.Errorf("audit: read node.lost history: %w", err)
 	}
 	lostCount := make(map[domain.ID]int, len(lostEvents))
 	for _, ev := range lostEvents {
 		lostCount[ev.EntityID]++
 	}
-	for _, n := range orderedNodes {
+	for _, n := range s.orderedNodes {
 		if lostCount[n.ID] < NodeFlappingThreshold {
 			continue
 		}
-		addSpec(domain.Alert{
+		s.add(domain.Alert{
 			Kind:         domain.AlertNodeFlapping,
 			RootCauseKey: "node_flapping:" + string(n.ID),
 			Addressee:    n.Owner,
@@ -595,29 +614,24 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 			Message:      fmt.Sprintf("Node %s went node.lost %d times in the last %s", n.ID, lostCount[n.ID], NodeFlappingWindow),
 		})
 	}
+	return nil
+}
 
-	// 13. base_broken (SPEC §5.1, §4.11): packages a verifier receipt of the last
-	// BaseBrokenWindow reported as failing on the base commit, or a named Go test failing
-	// required checks of at least BaseBrokenMinItems distinct single-repository items.
+func (s *detectorSweep) detectBaseBroken(ctx context.Context, tx store.Tx) error {
 	reports, err := tx.Audit(ctx, store.AuditFilter{
 		Kinds:  []domain.EventKind{domain.EventRunCompleted},
-		Window: domain.TimeRange{From: at.Add(-BaseBrokenWindow)},
+		Window: domain.TimeRange{From: s.at.Add(-BaseBrokenWindow)},
 	})
 	if err != nil {
-		return DetectorResult{}, fmt.Errorf("audit: read run receipts: %w", err)
+		return fmt.Errorf("audit: read run receipts: %w", err)
 	}
-	for _, alert := range baseBrokenAlerts(reports, dossierByID, at) {
-		addSpec(alert)
-	}
-	testAlerts, err := baseBrokenTestAlerts(ctx, tx, dossierByID, at)
+	s.alerts = append(s.alerts, baseBrokenAlerts(reports, s.dossierByID, s.at)...)
+	testAlerts, err := baseBrokenTestAlerts(ctx, tx, s.dossierByID, s.at)
 	if err != nil {
-		return DetectorResult{}, err
+		return err
 	}
-	for _, alert := range testAlerts {
-		addSpec(alert)
-	}
-
-	return e.reconcileAlerts(ctx, tx, desired, IsDetectorAlert, at)
+	s.alerts = append(s.alerts, testAlerts...)
+	return nil
 }
 
 func (e *engine) reconcileAlerts(ctx context.Context, tx store.Tx, desired []domain.Alert, manages func(domain.Alert) bool, at time.Time) (DetectorResult, error) {
@@ -666,12 +680,7 @@ func compareAlertKey(a, b alertKey) int {
 }
 
 func hasNewID(before, after []domain.ID) bool {
-	for _, id := range after {
-		if !slices.Contains(before, id) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(after, func(id domain.ID) bool { return !slices.Contains(before, id) })
 }
 
 func liveRunLease(r domain.Run, now time.Time) bool {
@@ -693,15 +702,11 @@ func lastRunActivity(r domain.Run, now time.Time) time.Time {
 	return base
 }
 
-func checkIdleWait(d domain.Dossier, wait domain.DossierWait, openAsks []domain.Ask, hasActiveRun, coordinatorProviderWait bool, now time.Time) (string, bool) {
+func checkIdleWait(d domain.Dossier, wait domain.DossierWait, hasOpenAsk bool, hasActiveRun, coordinatorProviderWait bool, now time.Time) (string, bool) {
 	switch wait.WaitingOn {
 	case domain.WaitNone:
-		// General stall guard (SPEC §5.1, dossier goal): a delivered dossier waiting on
-		// nothing, with no active or queued run and no open ask, must never idle silently --
-		// most often a merge whose fence rejection was never requeued. Any other wait reason
-		// (deps, node, quota, budget) still has its own path back to work or is covered by a
-		// different detector, so this only ever fires for Delivered.
-		if d.State == domain.DossierDelivered && !hasActiveRun && len(openAsks) == 0 &&
+		// A merge whose fence rejection was never requeued can leave a delivery idle.
+		if d.State == domain.DossierDelivered && !hasActiveRun && !hasOpenAsk &&
 			now.Sub(d.LastEventAt) >= IdleDeliveredAfter {
 			return fmt.Sprintf("Dossier %s delivered with no queued or active run and no open ask for >=%s", d.ID, IdleDeliveredAfter), true
 		}
@@ -721,7 +726,7 @@ func checkIdleWait(d domain.Dossier, wait domain.DossierWait, openAsks []domain.
 	return "", false
 }
 
-func checkLoop(d domain.Dossier, conflicts []domain.AuditRow) (domain.FailureClass, bool) {
+func checkLoop(d domain.Dossier, rows []domain.AuditRow) (domain.FailureClass, bool) {
 	if len(d.Attempts) < 2 {
 		return "", false
 	}
@@ -732,7 +737,10 @@ func checkLoop(d domain.Dossier, conflicts []domain.AuditRow) (domain.FailureCla
 	if prev.FailureClass == nil || last.FailureClass == nil || *prev.FailureClass != *last.FailureClass {
 		return "", false
 	}
-	for _, row := range conflicts {
+	for _, row := range rows {
+		if row.Kind != domain.EventAttemptRecorded || row.Detail.ReasonCode != string(domain.WakeMergeConflict) {
+			continue
+		}
 		for _, change := range row.Detail.Changes {
 			if change.Field != "attempts" {
 				continue
@@ -750,40 +758,28 @@ func checkLoop(d domain.Dossier, conflicts []domain.AuditRow) (domain.FailureCla
 	return *last.FailureClass, true
 }
 
-// budgetBand maps a token/wall cap ratio to its visibility band. The 100% band is still a
-// warning: the dispatch gate is what holds the dossier back (SPEC §5.1, §10.1).
-func budgetBand(ratio float64) (band string, kind domain.AlertKind, tier domain.InboxTier, crossed bool) {
+func budgetBand(ratio float64) string {
 	switch {
 	case ratio >= 1.00:
-		return "100", domain.AlertBudgetWarning, domain.InboxP1, true
+		return "100"
 	case ratio >= 0.85:
-		return "85", domain.AlertBudgetWarning, domain.InboxP1, true
+		return "85"
 	case ratio >= 0.70:
-		return "70", domain.AlertBudgetWarning, domain.InboxP1, true
+		return "70"
 	default:
-		return "", "", "", false
+		return ""
 	}
 }
 
-// checkReadyUnrunnable returns the concrete cause string when a ready dossier has waited
-// >= ReadyUnrunnableAfter with no eligible node/pool arm, or "" if runnable / not ready (SPEC §5.1).
-func checkReadyUnrunnable(
-	d domain.Dossier,
-	on domain.WaitingOn,
-	hasActiveRun bool,
-	nodes []domain.Node,
-	pools []domain.PoolSnapshot,
-	budget dispatch.BudgetFacts,
-	now time.Time,
-) string {
+func (s *detectorSweep) unrunnableCause(d domain.Dossier, on domain.WaitingOn) string {
 	switch on {
 	case domain.WaitHuman, domain.WaitDeps, domain.WaitExternal, domain.WaitL2, domain.WaitL3:
 		return ""
 	}
-	if !dispatch.WorkerStateReady(d) || hasActiveRun || now.Sub(d.LastEventAt) < ReadyUnrunnableAfter {
+	if !dispatch.WorkerStateReady(d) || s.activeExecRun[d.ID] || s.at.Sub(d.LastEventAt) < ReadyUnrunnableAfter {
 		return ""
 	}
-	switch dispatch.WorkerEligibility(d, nodes, pools, budget, now) {
+	switch dispatch.WorkerEligibility(d, s.nodes, s.pools, s.budget, s.at) {
 	case dispatch.RejectDataPolicy:
 		return "data_policy"
 	case dispatch.RejectNoPool, dispatch.RejectDeclaration:

@@ -136,13 +136,13 @@ func TestQuotaFamilyRule(t *testing.T) {
 
 	// Cross-family requests on mixed-list pools are refused in both directions with a working alternative.
 	d.RequiredCapabilities = []string{"agy-gemini/claude-opus-5"}
-	out := filterArms([]domain.Node{node}, []domain.PoolSnapshot{gem, cl}, &d, domain.RunWorker, false, "", nil, now, nil, nil)
+	out := filterArms([]domain.Node{node}, []domain.PoolSnapshot{gem, cl}, &d, domain.RunWorker, tierFacts{}, "", nil, now, nil, nil)
 	if out.rejection != RejectCapabilities || !strings.Contains(out.cause, "agy-gemini") ||
 		!strings.Contains(out.cause, "claude-opus-5") || !strings.Contains(out.cause, "agy-claude/claude-opus-5") {
 		t.Fatalf("cross-family outcome = rejection:%q cause:%q", out.rejection, out.cause)
 	}
 	d.RequiredCapabilities = []string{"agy-claude/gemini-3-ultra"}
-	out = filterArms([]domain.Node{node}, []domain.PoolSnapshot{gem, cl}, &d, domain.RunWorker, false, "", nil, now, nil, nil)
+	out = filterArms([]domain.Node{node}, []domain.PoolSnapshot{gem, cl}, &d, domain.RunWorker, tierFacts{}, "", nil, now, nil, nil)
 	if out.rejection != RejectCapabilities || !strings.Contains(out.cause, "agy-claude") ||
 		!strings.Contains(out.cause, "gemini-3-ultra") || !strings.Contains(out.cause, "agy-gemini/gemini-3-ultra") {
 		t.Fatalf("reverse cross-family outcome = rejection:%q cause:%q", out.rejection, out.cause)
@@ -154,14 +154,14 @@ func TestQuotaFamilyRule(t *testing.T) {
 	plain.Models = []string{"gpt-5-codex"}
 	node.Runtimes = append(node.Runtimes, "codex")
 	d.RequiredCapabilities = []string{"codex/gemini-3-ultra"}
-	out = filterArms([]domain.Node{node}, []domain.PoolSnapshot{plain}, &d, domain.RunWorker, false, "", nil, now, nil, nil)
+	out = filterArms([]domain.Node{node}, []domain.PoolSnapshot{plain}, &d, domain.RunWorker, tierFacts{}, "", nil, now, nil, nil)
 	if len(out.survivors) != 1 || out.survivors[0].pool.ID != plain.ID {
 		t.Fatalf("empty QuotaFamily must not refuse, got survivors=%+v rejection=%q", out.survivors, out.rejection)
 	}
 
 	// Same-family unlisted model is allowed and keeps the account's vendor.
 	d.RequiredCapabilities = []string{"agy-gemini/gemini-3-ultra"}
-	out = filterArms([]domain.Node{node}, []domain.PoolSnapshot{gem, cl}, &d, domain.RunWorker, false, "", nil, now, nil, nil)
+	out = filterArms([]domain.Node{node}, []domain.PoolSnapshot{gem, cl}, &d, domain.RunWorker, tierFacts{}, "", nil, now, nil, nil)
 	if len(out.survivors) != 1 || out.survivors[0].pool.Vendor != "google" || modelName(out.survivors[0].model) != "gemini-3-ultra" {
 		t.Fatalf("same-family unlisted survivors = %+v", out.survivors)
 	}
@@ -169,7 +169,7 @@ func TestQuotaFamilyRule(t *testing.T) {
 	// Two pools sharing one runtime pick the matching family pool (right quota and vendor).
 	gem.Runtime, cl.Runtime = "agy", "agy"
 	d.RequiredCapabilities = []string{"agy/claude-opus-5"}
-	out = filterArms([]domain.Node{node}, []domain.PoolSnapshot{gem, cl}, &d, domain.RunWorker, false, "", nil, now, nil, nil)
+	out = filterArms([]domain.Node{node}, []domain.PoolSnapshot{gem, cl}, &d, domain.RunWorker, tierFacts{}, "", nil, now, nil, nil)
 	if len(out.survivors) != 1 || out.survivors[0].pool.ID != cl.ID || out.survivors[0].pool.Vendor != "anthropic" {
 		t.Fatalf("shared-runtime family survivors = %+v, want pool-cl (anthropic)", out.survivors)
 	}
@@ -182,7 +182,7 @@ func TestPreferredModelNeverReachesAnotherRuntime(t *testing.T) {
 	pool.Runtime, pool.Models, pool.ModelCapabilities = "agy", []string{"gemini-2.5-pro"}, nil
 	survivors := func(entry string) []armCandidate {
 		d.RequiredCapabilities = []string{entry}
-		return filterArms([]domain.Node{node}, []domain.PoolSnapshot{pool}, &d, domain.RunWorker, false, "", nil, now, nil, nil).survivors
+		return filterArms([]domain.Node{node}, []domain.PoolSnapshot{pool}, &d, domain.RunWorker, tierFacts{}, "", nil, now, nil, nil).survivors
 	}
 	if got := survivors("prefer:codex/gpt-99"); len(got) != 1 || got[0].namedModel || modelName(got[0].model) != "gemini-2.5-pro" {
 		t.Fatalf("preferred codex model on an agy pool = %+v, want the pool's own model", got)

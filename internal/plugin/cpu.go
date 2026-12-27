@@ -7,19 +7,10 @@ import (
 	"strings"
 )
 
-// CapCPU sets a run's Go build flags and parallelism to its share of the node: GOMAXPROCS and -p are
-// max(2, cpus/concurrency), so concurrent runs do not starve each other. The -p flag is
-// appended to GOFLAGS, so it is the last flag and wins over any earlier -p.
-func CapCPU(env map[string]string, cpus, concurrency int) {
-	setCPUCap(env, max(2, cpus/max(1, concurrency)))
-}
-
-// CapCheckCPU allows concurrent checks to use a one-CPU share.
-func CapCheckCPU(env map[string]string, cpus, concurrency int) {
-	setCPUCap(env, max(1, cpus/max(1, concurrency)))
-}
-
-func setCPUCap(env map[string]string, n int) {
+// CapCPU sets GOMAXPROCS and Go's -p flag with a floor of two threads.
+// Appending -p to GOFLAGS lets it override any earlier -p.
+func CapCPU(env map[string]string, threads int) {
+	n := max(2, threads)
 	env["GOMAXPROCS"] = strconv.Itoa(n)
 	goflags := env["GOFLAGS"]
 	if goflags == "" {

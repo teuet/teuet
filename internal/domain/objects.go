@@ -62,14 +62,15 @@ const (
 type Run struct {
 	TokenParts
 	StepUsage
-	ID        ID      `json:"id"`
-	DossierID *ID     `json:"dossier_id,omitempty"`
-	Role      RunRole `json:"role"`
-	Kind      RunKind `json:"-"` // set by Classified, not stored
-	Runtime   string  `json:"runtime"`
-	Model     *string `json:"model,omitempty"`
-	ModelTier *string `json:"model_tier,omitempty"`
-	Effort    string  `json:"effort,omitempty"`
+	Resources *RunResources `json:"resources,omitempty"`
+	ID        ID            `json:"id"`
+	DossierID *ID           `json:"dossier_id,omitempty"`
+	Role      RunRole       `json:"role"`
+	Kind      RunKind       `json:"-"` // set by Classified, not stored
+	Runtime   string        `json:"runtime"`
+	Model     *string       `json:"model,omitempty"`
+	ModelTier *string       `json:"model_tier,omitempty"`
+	Effort    string        `json:"effort,omitempty"`
 	// LowestEffort, when set, records that this run was enqueued asking for the
 	// lowest effort its runtime declares (e.g. a mechanical merge-conflict rebase
 	// rework, SPEC §4.6): a pull-time re-filter honors it even if the original pool

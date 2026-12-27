@@ -64,7 +64,7 @@ func (h *host) StartRuntime(ctx context.Context, command string, args ...string)
 	}
 	stderr := &boundedBuffer{limit: 16 << 10}
 	cmd.Stderr = stderr
-	p, stdout, err := startWithOutput(cmd)
+	p, stdout, err := startWithOutput(ctx, cmd)
 	_ = in.Close()
 	if err != nil {
 		_ = stdin.Close()

@@ -210,6 +210,13 @@ func TestMixedRuntimeExclusionsDoNotStrandCoordinatorShard(t *testing.T) {
 	unwrap(f.svc.ReportProbe(ctx, second, ReportProbeRequest{
 		NodeID: other.ID, PoolID: "second-pool", Runtime: "other", OK: true, Models: []string{"model"},
 	}))(t)
+	reserved := unwrap(f.svc.RegisterNode(ctx, owner, RegisterNodeRequest{
+		ID: "reserved", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("reserved")), Runtimes: []string{"reserve"},
+	}))(t)
+	unwrap(f.svc.ReportProbe(ctx, domain.Principal{ID: reserved.ID, Kind: domain.PrincipalNode}, ReportProbeRequest{
+		NodeID: reserved.ID, PoolID: "reserved-pool", Runtime: "reserve", OK: true, Models: []string{"model"},
+		RemainingPercent: new(0.0), QuotaWindow: domain.QuotaWindow{ReservePercent: new(100.0)},
+	}))(t)
 	queue := func(exclusion string) domain.Dossier {
 		t.Helper()
 		draft := f.draft()
@@ -250,6 +257,40 @@ func TestMixedRuntimeExclusionsDoNotStrandCoordinatorShard(t *testing.T) {
 	f.sweep()
 	equal(t, "later wake is queued", f.queuedOn("KR:"+string(f.kr.ID)), 1)
 	equal(t, "later wake consumed", f.pendingOn("KR:"+string(f.kr.ID), c), 0)
+}
+
+func TestQueuedCoordinatorEndsWhenOnlyPoolIsFullyReserved(t *testing.T) {
+	f := newWakeFixture(t)
+	ctx := t.Context()
+	node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}
+	f.wake(f.create())
+	f.sweep()
+	runs := f.coordinatorRuns()
+	equal(t, "initial coordinator count", len(runs), 1)
+	id := runs[0].ID
+
+	reportEmpty := func(reserve float64) {
+		t.Helper()
+		unwrap(f.svc.ReportProbe(ctx, node, ReportProbeRequest{
+			NodeID: node.ID, PoolID: "pool", Runtime: "fake", OK: true, Models: []string{"strong"},
+			RemainingPercent: new(0.0), QuotaWindow: domain.QuotaWindow{ReservePercent: &reserve},
+		}))(t)
+		f.sweep()
+	}
+	reportEmpty(10)
+	equal(t, "coordinator waits for quota", f.queuedOn(runs[0].ShardKey), 1)
+	reportEmpty(100)
+	equal(t, "fully reserved coordinator cancelled", f.cancelled(), 1)
+	cancelled := f.coordinatorRuns()[0]
+	equal(t, "same run settled", cancelled.ID, id)
+	equal(t, "run was never leased", cancelled.LeaseEpoch, int64(0))
+	events := unwrap(f.svc.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRunRevoked}}))(t)
+	for _, event := range events {
+		if event.EntityID == id && event.Detail.ReasonCode == coordinatorUnavailable {
+			return
+		}
+	}
+	t.Fatal("missing coordinator cancellation reason")
 }
 
 func TestQueuedCoordinatorReleasesShardWhenRoutingExcludesItsPool(t *testing.T) {

@@ -33,7 +33,7 @@ func TestDetachedChildDeprioritized(t *testing.T) {
 	var out bytes.Buffer
 	cmd.Stdin = r
 	cmd.Stdout = &out
-	proc, err := startProcess(cmd)
+	proc, err := startProcess(t.Context(), cmd)
 	_ = r.Close()
 	if err != nil {
 		_ = w.Close()

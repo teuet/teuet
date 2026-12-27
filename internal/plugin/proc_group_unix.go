@@ -3,6 +3,9 @@
 package plugin
 
 import (
+	"context"
+
+	"github.com/teuet/teuet/internal/merge"
 	"os"
 	"os/exec"
 	"runtime"
@@ -58,9 +61,10 @@ func (g *processGroup) abortExchange(stdin *os.File) {
 	g.kill()
 	_ = stdin.Close()
 }
-func (g *processGroup) wait() (int, error) {
+func (g *processGroup) wait(ctx context.Context) (int, error) {
 	err := g.cmd.Wait()
-	endLeft(g.cmd)
+	left := endLeft(g.cmd)
+	merge.ObserveProcess(ctx, g.cmd.ProcessState, left || ctx.Err() != nil)
 	return g.cmd.ProcessState.ExitCode(), err
 }
 
@@ -68,8 +72,14 @@ func commandOutput(text string) string { return text }
 
 // endLeft ends what the returned command of a run left. Without marks on this system it ends the
 // process group. A command without a mark belongs to no run, and what it started stays.
-func endLeft(cmd *exec.Cmd) {
-	if marks := marksIn(cmd.Env); len(marks) > 0 && !EndMarked(marks[len(marks)-1]) {
+func endLeft(cmd *exec.Cmd) bool {
+	marks := marksIn(cmd.Env)
+	if len(marks) == 0 {
+		return false
+	}
+	supported, found := endMarked(marks[len(marks)-1])
+	if !supported {
 		killProcessGroup(cmd)
 	}
+	return found || !supported
 }

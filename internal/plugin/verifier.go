@@ -188,6 +188,18 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	result := VerifyResult{Result: evidence.Result, Regression: regression, ScopedTimeout: evidence.ScopedTimeout}
 	if command := evidence.decidingCommand(); command != nil {
 		result.Execution = command.execution
+		if result.Result == domain.VerificationFail && req.Fresh && req.DossierID == "" {
+			result.FailedTests = goTestFailures(RunCommandResult{
+				ExitCode: command.ExitCode, Stdout: command.Stdout, Stderr: command.Stderr,
+			})
+			if len(result.FailedTests) == 1 {
+				for pkg, tests := range result.FailedTests {
+					if len(tests) == 0 && missingGoTestPackage(pkg, command.Stdout+"\n"+command.Stderr) {
+						result.MissingTestPackage = pkg
+					}
+				}
+			}
+		}
 	}
 
 	if req.Unavailable == "" {
@@ -894,7 +906,7 @@ func (req VerifyRequest) runMutationCommand(ctx context.Context, dir string, env
 
 var goTestDiagnostic = regexp.MustCompile(`^\s*(.+?_test\.go):[0-9]+: ([^\n]*)`)
 
-type goTestEvent struct{ Action, Package, Test, Output, FailedBuild string }
+type goTestEvent struct{ Action, Package, Test, Output, FailedBuild, ImportPath string }
 
 type goTestID struct{ pkg, name string }
 

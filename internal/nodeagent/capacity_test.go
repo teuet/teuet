@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -175,7 +176,7 @@ func TestParseNodeConfigConcurrencyModes(t *testing.T) {
 	}
 }
 
-func TestAutomaticConcurrencyMemoryPoolAndCPUCap(t *testing.T) {
+func TestAutomaticConcurrencyMemoryAndPool(t *testing.T) {
 	const gib = uint64(1 << 30)
 
 	t.Run("automatic starts multiple runs and respects memory short", func(t *testing.T) {
@@ -264,43 +265,6 @@ func TestAutomaticConcurrencyMemoryPoolAndCPUCap(t *testing.T) {
 		cap, _ := ag.capacity()
 		if cap.Allowed || cap.Limit != LimitPool {
 			t.Fatalf("runCapacity with 100%% reserve = %+v, want LimitPool", cap)
-		}
-	})
-
-	t.Run("CPU cap follows active runs and changed CPU set", func(t *testing.T) {
-		var cpus atomic.Int32
-		cpus.Store(16)
-		ag := New(Config{
-			NodeID: "node-alice", Concurrency: 0,
-			Machine: func() Machine {
-				c := int(cpus.Load())
-				return Machine{Cores: 32, CPUSet: c, MemoryTotal: 64 * gib, MemoryAvailable: 48 * gib}
-			},
-		}, &fakeKernelClient{}, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
-
-		// Few active runs (1): 16 / 1 = 16.
-		ag.mu.Lock()
-		ag.inFlightWorkers = 1
-		ag.mu.Unlock()
-		if got := ag.cpuEnv()["GOMAXPROCS"]; got != "16" {
-			t.Fatalf("1 active run on 16-core CPU set: GOMAXPROCS = %q, want 16", got)
-		}
-
-		// Many active runs (10): max(2, 16/10) = 2.
-		ag.mu.Lock()
-		ag.inFlightWorkers = 10
-		ag.mu.Unlock()
-		if got := ag.cpuEnv()["GOMAXPROCS"]; got != "2" {
-			t.Fatalf("10 active runs on 16-core CPU set: GOMAXPROCS = %q, want 2", got)
-		}
-
-		// CPU set shrinks to 6 with 2 active runs: 6 / 2 = 3.
-		cpus.Store(6)
-		ag.mu.Lock()
-		ag.inFlightWorkers = 2
-		ag.mu.Unlock()
-		if got := ag.cpuEnv()["GOMAXPROCS"]; got != "3" {
-			t.Fatalf("2 active runs after CPU set changed to 6: GOMAXPROCS = %q, want 3", got)
 		}
 	})
 
@@ -841,6 +805,59 @@ func TestLeasesRenewWhileAReloadQualifies(t *testing.T) {
 	}
 }
 
+func TestRunMemoryCapacityOnBusyNode(t *testing.T) {
+	const gib = MemoryPerRun
+	clock := &fixedClock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	machine := Machine{Cores: 32, MemoryTotal: 125 * gib, MemoryAvailable: 41 * gib,
+		runMemory: func(marks []string) (map[string]uint64, error) {
+			samples := make(map[string]uint64, len(marks))
+			for _, mark := range marks {
+				samples[mark] = 8_500_000_000 / 14
+			}
+			return samples, nil
+		}}
+	a := &agent{cfg: Config{Machine: func() Machine { return machine }}, clock: clock,
+		memoryHistory: map[domain.RunRole][]memoryPeak{
+			domain.RunWorker:   {{at: clock.at, bytes: 344 * gib / 100}},
+			domain.RunReviewer: {{at: clock.at, bytes: 227 * gib / 100}},
+			domain.RunVerifier: {{at: clock.at, bytes: 218 * gib / 100}},
+		}}
+	for i := range 14 {
+		role := domain.RunWorker
+		switch i {
+		case 11, 12:
+			role = domain.RunReviewer
+		case 13:
+			role = domain.RunVerifier
+		}
+		id := domain.ID(fmt.Sprintf("run-%d", i))
+		t.Cleanup(a.countRun(domain.Run{ID: id, Role: role}))
+		a.markRunMemory(id, string(id))
+	}
+	a.capacity()
+	clock.at = clock.at.Add(10 * time.Minute)
+	got, _ := a.capacity()
+	if got.More < 7 {
+		t.Fatalf("41 GiB available with 14 runs using 8.5 GB: %+v, want room for seven more workers", got)
+	}
+	a.activeVerifiers += 2
+	if withChecks, _ := a.capacity(); withChecks.More != got.More {
+		t.Fatalf("parallel commands changed worker room from %d to %d", got.More, withChecks.More)
+	}
+	machine.MemoryAvailable = gib + gib/2
+	if short, room := a.capacity(); short.Allowed || short.Limit != LimitMemory || room.ModelRoom(domain.RunReviewer) != 0 || room.Verifiers != 0 {
+		t.Fatalf("room with 1.5 GiB available = %+v, want no starts", room)
+	}
+	machine.MemoryAvailable = 41 * gib
+	for i := range 10 {
+		id := domain.ID(fmt.Sprintf("starting-%d", i))
+		t.Cleanup(a.countRun(domain.Run{ID: id, Role: domain.RunWorker}))
+	}
+	if starting, _ := a.capacity(); starting.Allowed || starting.Limit != LimitMemory {
+		t.Fatalf("room with ten more workers starting = %+v, want no worker starts", starting)
+	}
+}
+
 func TestRunMemoryCapacity(t *testing.T) {
 	const gib = MemoryPerRun
 	clock := &fixedClock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
@@ -872,6 +889,8 @@ func TestRunMemoryCapacity(t *testing.T) {
 		finishRun(domain.RunWorker, peak)
 	}
 	finishRun(domain.RunReviewer, 2*gib)
+	finishRun(domain.RunCoordinator, 18*gib)
+	finishRun(domain.RunAuditor, 18*gib)
 	finishRun(domain.RunVerifier, 6*gib)
 	_, room := a.capacity()
 	if room.More != 2 || room.ModelRoom(domain.RunReviewer) != 5 || room.Verifiers != 1 {
@@ -891,14 +910,32 @@ func TestRunMemoryCapacity(t *testing.T) {
 	machine.MemoryAvailable = 10 * gib // 3 GiB are still owed by the worker, plus one estimate kept free.
 	_, room = a.capacity()
 	if room.More != 0 || room.ModelRoom(domain.RunReviewer) != 2 || room.Verifiers != 0 {
-		t.Fatalf("room while worker grows = %+v", room)
+		t.Fatalf("room while worker starts = %+v", room)
+	}
+	clock.at = clock.at.Add(runMemoryWindow)
+	_, room = a.capacity()
+	if room.More != 1 {
+		t.Fatalf("room after the startup estimate expires = %+v, want one worker", room)
 	}
 	use = 5 * gib
-	machine.MemoryAvailable = 6 * gib // nothing further is owed once the worker is above its estimate
+	machine.MemoryAvailable = 6 * gib
 	_, room = a.capacity()
 	if room.More != 0 || room.ModelRoom(domain.RunReviewer) != 2 {
-		t.Fatalf("room above the expected use = %+v", room)
+		t.Fatalf("room immediately after use rises = %+v", room)
 	}
+	use = gib
+	machine.MemoryAvailable = 10 * gib
+	clock.at = clock.at.Add(runMemoryWindow - time.Second)
+	_, room = a.capacity()
+	if room.More != 0 {
+		t.Fatalf("room before the peak expires = %+v, want no worker starts", room)
+	}
+	clock.at = clock.at.Add(time.Second)
+	_, room = a.capacity()
+	if room.More != 1 {
+		t.Fatalf("room after the peak expires = %+v, want one worker", room)
+	}
+	machine.MemoryAvailable = 6 * gib
 	memoryErr = errors.New("cannot read process PSS")
 	_, room = a.capacity()
 	if room.More != 2 || room.Verifiers != 4 || !strings.Contains(room.Memory, "cannot read process PSS") {
@@ -923,7 +960,11 @@ func TestRunOnceSamplesMemoryBetweenPullAndReceipt(t *testing.T) {
 		var use atomic.Uint64
 		sampled := make(chan struct{}, 1)
 		started, finish := make(chan struct{}), make(chan struct{})
-		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{modelRun("run-1")}}
+		pull := modelRun("run-1")
+		pull.Run.Role = domain.RunReviewer
+		pull.Run.DossierID = nil
+		pull.Run.TriggerKind = domain.RuleReviewKind("example")
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{pull}}
 		a := aliceNode(t, Config{Machine: func() Machine {
 			machine := roomForOne()
 			machine.runMemory = func(marks []string) (map[string]uint64, error) {
@@ -947,7 +988,11 @@ func TestRunOnceSamplesMemoryBetweenPullAndReceipt(t *testing.T) {
 			_, err := a.RunOnce(t.Context())
 			done <- err
 		}()
-		<-started
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("RunOnce returned before starting the reviewer: %v, receipts %+v", err, client.receipts)
+		}
 		use.Store(4 * MemoryPerRun)
 		time.Sleep(memorySampleInterval)
 		synctest.Wait()

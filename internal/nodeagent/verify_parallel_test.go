@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -69,7 +72,7 @@ while ! test -f "$CHECK_SIGNALS/a" -a -f "$CHECK_SIGNALS/b" -a -f "$CHECK_SIGNAL
 			var node *agent
 			var started atomic.Int32
 			node = New(Config{NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo},
-				VerifierConcurrency: 3, Machine: func() Machine { return Machine{Cores: 3} }},
+				VerifierConcurrency: 3, Machine: func() Machine { return Machine{Cores: 2} }},
 				client, nil, NewGitWorktreeManager(t.TempDir()), nil, verifyFunc(func(ctx context.Context, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
 					if req.Check.Kind == domain.CheckMutation {
 						for _, id := range []string{"a", "b", "c"} {
@@ -104,8 +107,8 @@ while ! test -f "$CHECK_SIGNALS/a" -a -f "$CHECK_SIGNALS/b" -a -f "$CHECK_SIGNAL
 					}
 					res, err := verifier.Verify(ctx, req)
 					if scenario != "timing" && err == nil {
-						if req.Env["GOMAXPROCS"] != "1" || !strings.HasSuffix(req.Env["GOFLAGS"], " -p=1") {
-							return plugin.VerifyResult{}, fmt.Errorf("three checks did not divide the CPU cap: %v", req.Env)
+						if req.Env["GOMAXPROCS"] != "2" || !strings.HasSuffix(req.Env["GOFLAGS"], " -p=2") {
+							return plugin.VerifyResult{}, fmt.Errorf("three checks did not get the two-thread floor: %v", req.Env)
 						}
 						err = os.WriteFile(filepath.Join(signals, string(req.Check.ID)+"-done"), nil, 0o600)
 					}
@@ -140,6 +143,131 @@ while ! test -f "$CHECK_SIGNALS/a" -a -f "$CHECK_SIGNALS/b" -a -f "$CHECK_SIGNAL
 	}
 }
 
+func TestVerifierUsesCheckPlacesOnBusyNode(t *testing.T) {
+	repo, casRoot := testRepository(t), t.TempDir()
+	delivery, err := plugin.PutCommit(casRoot, testGit(t, repo, "rev-parse", "HEAD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const modelRuns = 16
+	client := &fakeKernelClient{}
+	for i := range modelRuns {
+		client.pulls = append(client.pulls, modelRun(domain.ID(fmt.Sprintf("model-%d", i))))
+	}
+	for i, count := range []int{1, 1, 4} {
+		pull := verifierRunPull(t, domain.ID(fmt.Sprintf("verifier-%d", i)))
+		payload := verifyBriefPayload{RepoID: "repo", CommitSHA256: delivery.SHA256, DeliverySHA256: delivery.SHA256}
+		for j := range count {
+			payload.Checks = append(payload.Checks, domain.Check{
+				ID: domain.ID(fmt.Sprintf("wait-%d", j)), Kind: domain.CheckProbe, Required: true, Spec: "wait",
+			})
+		}
+		brief, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pull.Brief = string(brief)
+		client.pulls = append(client.pulls, pull)
+	}
+	modelStarted := make(chan plugin.StartRequest, modelRuns)
+	checkStarted := make(chan plugin.VerifyRequest, 7)
+	release := make(chan struct{})
+	node := aliceNode(t, Config{
+		Concurrency: modelRuns, VerifierConcurrency: 7,
+		CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo},
+		Machine: func() Machine {
+			return Machine{Cores: 32, CPUSet: 22, MemoryTotal: 64 * MemoryPerRun,
+				MemoryAvailable: 48 * MemoryPerRun, cpuSome60: new(7.0)}
+		},
+	}, client, &fakeRuntime{startHandler: func(ctx context.Context, req plugin.StartRequest, _ func(plugin.Event) error) error {
+		modelStarted <- req
+		<-ctx.Done()
+		return ctx.Err()
+	}})
+	node.worktrees = NewGitWorktreeManager(t.TempDir())
+	node.verifier = verifyFunc(func(ctx context.Context, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
+		checkStarted <- req
+		select {
+		case <-release:
+			return plugin.VerifyResult{Result: domain.VerificationPass}, nil
+		case <-ctx.Done():
+			return plugin.VerifyResult{}, ctx.Err()
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	var runs sync.WaitGroup
+	defer func() {
+		cancel()
+		runs.Wait()
+	}()
+	startRun := func() <-chan struct{} {
+		done := make(chan struct{})
+		runs.Go(func() {
+			defer close(done)
+			if worked, err := node.RunOnce(ctx); !worked || err != nil && ctx.Err() == nil {
+				t.Errorf("RunOnce = %t, %v", worked, err)
+			}
+		})
+		return done
+	}
+	var models []plugin.StartRequest
+	for range modelRuns {
+		startRun()
+		select {
+		case req := <-modelStarted:
+			models = append(models, req)
+		case <-ctx.Done():
+			t.Fatalf("only %d model runs started", len(models))
+		}
+	}
+
+	// Every command waits at the same barrier. All four checks of the last
+	// verifier must overlap, so four equal waits take one wait instead of four.
+	var verifiers []<-chan struct{}
+	for i, want := range [][]int{{22}, {11}, {3, 4, 5, 7}} {
+		verifiers = append(verifiers, startRun())
+		var limits []int
+		for range want {
+			select {
+			case req := <-checkStarted:
+				if req.RunID != domain.ID(fmt.Sprintf("verifier-%d", i)) {
+					t.Fatalf("unexpected run %s started a check", req.RunID)
+				}
+				limit, _ := strconv.Atoi(req.Env["GOMAXPROCS"])
+				limits = append(limits, limit)
+				if limit < 3 || !strings.HasSuffix(req.Env["GOFLAGS"], fmt.Sprintf(" -p=%d", limit)) {
+					t.Errorf("check %s CPU flags = %v", req.Check.ID, req.Env)
+				}
+			case <-ctx.Done():
+				t.Fatalf("verifier %d started %d of %d checks before any could finish (CPU limits %v)", i, len(limits), len(want), limits)
+			}
+		}
+		slices.Sort(limits)
+		if !slices.Equal(limits, want) {
+			t.Errorf("verifier %d CPU limits = %v, want %v", i, limits, want)
+		}
+	}
+	close(release)
+	for _, done := range verifiers {
+		<-done
+	}
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	if ctx.Err() != nil || len(client.receipts) != 3 {
+		t.Fatalf("got %d verifier receipts, want 3 (%v)", len(client.receipts), ctx.Err())
+	}
+	for _, receipt := range client.receipts {
+		if receipt.Outcome != domain.RunSucceeded {
+			t.Errorf("verifier %s failed: %s", receipt.RunID, receipt.ErrorMessage)
+		}
+	}
+	for _, req := range models {
+		if req.Env["GOMAXPROCS"] != "2" || !strings.HasSuffix(req.Env["GOFLAGS"], " -p=2") {
+			t.Errorf("model CPU flags = %v", req.Env)
+		}
+	}
+}
+
 func TestChecksReleaseCapacityAsTheyFinish(t *testing.T) {
 	a := New(Config{VerifierConcurrency: 2, Machine: func() Machine { return Machine{Cores: 4} }},
 		nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
@@ -148,12 +276,12 @@ func TestChecksReleaseCapacityAsTheyFinish(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	done := make(chan error, 1)
 	go func() {
-		_, err := a.runChecks(ctx, 2, true, func(ctx context.Context, i int, _ map[string]string) (plugin.VerifyResult, error) {
+		_, err := a.runChecks(ctx, 2, true, func(ctx context.Context, i int) (plugin.VerifyResult, error) {
 			if i == 0 {
 				<-ctx.Done()
 			}
 			return plugin.VerifyResult{}, nil
-		}, nil, nil)
+		}, nil)
 		done <- err
 	}()
 	defer func() {
@@ -185,7 +313,7 @@ func TestChecksFillFreePlacesWhilePeersRun(t *testing.T) {
 			first, third := make(chan struct{}), make(chan struct{})
 			done := make(chan error, 1)
 			go func() {
-				_, err := a.runChecks(ctx, 3, true, func(ctx context.Context, i int, _ map[string]string) (plugin.VerifyResult, error) {
+				_, err := a.runChecks(ctx, 3, true, func(ctx context.Context, i int) (plugin.VerifyResult, error) {
 					switch i {
 					case 0:
 						close(first)
@@ -197,7 +325,7 @@ func TestChecksFillFreePlacesWhilePeersRun(t *testing.T) {
 						close(third)
 					}
 					return plugin.VerifyResult{}, nil
-				}, nil, nil)
+				}, nil)
 				done <- err
 			}()
 			defer cancel()

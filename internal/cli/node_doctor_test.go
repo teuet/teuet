@@ -202,10 +202,27 @@ func TestGlobalTargetReachesNodeDoctor(t *testing.T) {
 	}))
 	defer server.Close()
 	home, cfg := nodeConfigFixture(t, "{}")
-	var out bytes.Buffer
-	if code := Run(t.Context(), []string{"--home", home, "--server", server.URL, "--token-file", cfg.Target.tokenFile, "node", "doctor", "--node", "alice-node", "--text"},
-		nil, &out, &out); code != 0 || !strings.Contains(out.String(), "reachable") || authorization != "Bearer fixture-token" {
-		t.Fatalf("doctor = %d with %q: %s", code, authorization, &out)
+	readMachine := nodeagent.CurrentMachine
+	t.Cleanup(func() { nodeagent.CurrentMachine = readMachine })
+	for _, machine := range []nodeagent.Machine{
+		{},
+		{MemoryPressureUnavailable: "cannot read /proc/pressure/memory"},
+		{CPUPressureUnavailable: "cannot read /proc/pressure/cpu"},
+	} {
+		nodeagent.CurrentMachine = func() nodeagent.Machine { return machine }
+		var out bytes.Buffer
+		if code := Run(t.Context(), []string{"--home", home, "--server", server.URL, "--token-file", cfg.Target.tokenFile, "node", "doctor", "--node", "alice-node", "--text"},
+			nil, &out, &out); code != 0 || !strings.Contains(out.String(), "reachable") || authorization != "Bearer fixture-token" {
+			t.Fatalf("doctor = %d with %q: %s", code, authorization, &out)
+		}
+		for name, missing := range map[string]string{
+			"memory pressure": machine.MemoryPressureUnavailable,
+			"CPU pressure":    machine.CPUPressureUnavailable,
+		} {
+			if warned := strings.Contains(out.String(), name); warned != (missing != "") || !strings.Contains(out.String(), missing) {
+				t.Fatalf("doctor with %s error %q: %s", name, missing, &out)
+			}
+		}
 	}
 }
 

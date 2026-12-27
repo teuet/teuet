@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/dispatch"
@@ -64,13 +65,15 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 		name          string
 		reworkPaths   []string
 		wantReviewers int
+		earlierMiss   bool
 		// wantVerifiers is 1 whenever the required probe has not passed yet: the pre-merge
 		// verifier is queued whether or not the reviewer is skipped, since the two now run
 		// concurrently (dossier goal: review and the pre-merge verifier run concurrently).
 		wantVerifiers int
 	}{
-		{"same changed paths without content proof schedules the reviewer", []string{"pkg/a.go"}, 1, 1},
-		{"different changed paths schedules the reviewer", []string{"pkg/a.go", "pkg/b.go"}, 1, 1},
+		{"same changed paths without content proof schedules the reviewer", []string{"pkg/a.go"}, 1, false, 1},
+		{"different changed paths schedules the reviewer", []string{"pkg/a.go", "pkg/b.go"}, 1, false, 1},
+		{"earlier miss and reserved high pool leave conflict review mid", []string{"pkg/a.go", "pkg/b.go"}, 1, true, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -95,12 +98,58 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 			draft.Intent.Acceptance = []domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}}
 			d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 
+			reportPool := func(id domain.ID, vendor string, tier domain.ModelTier, units int, reserve float64) {
+				unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+					PoolID: id, NodeID: ff.node.ID, Runtime: "fake", Vendor: vendor,
+					ModelCapabilities: []domain.ModelCapability{{Name: string(tier), Tier: tier}},
+					Models:            []string{string(tier)}, AllowedRepos: []domain.ID{"repo-1"},
+					OK: true, RemainingUnits: &units, CapacityUnits: ptr(10),
+					ReservePercent: &reserve, ResetsAt: ptr(ff.clock.at.Add(72 * time.Hour)),
+				}))(t)
+			}
+			earlierReviews := 0
+			if tc.earlierMiss {
+				scheduler := dispatch.New(ff.ids)
+				ff.dispatch.enqueueFn = scheduler.Enqueue
+				ff.dispatch.pullFn = scheduler.Pull
+				reportPool("pool-mid-a", "alice", domain.TierMid, 8, 0)
+				reportPool("pool-mid-b", "bob", domain.TierMid, 8, 0)
+				reportPool("pool-high", "carol", domain.TierHigh, 8, 0)
+				check(t, ff.svc.Sweep(ctx))
+				writer := pullReviewFixtureRole(t, ff, domain.RunWorker)
+				failed := casArtifact(t, objects, domain.ArtifactCommit, "failed-delivery")
+				req := receipt(*writer.Run, failed)
+				req.SessionID = "first-worker"
+				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+				review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+				approved := dispositionReceipt(t, *review.Run, failed.SHA256, domain.DecisionApprove)
+				approved.Artifacts = []domain.Artifact{casArtifact(t, objects, domain.ArtifactLog, "first approval")}
+				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, approved))(t)
+				probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+				pass := casArtifact(t, objects, domain.ArtifactLog, "declared check passed")
+				fail := casArtifact(t, objects, domain.ArtifactLog, "scoped check failed")
+				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, scopedReceipt(probe, failed, []domain.Artifact{pass, fail},
+					ProbeEvidence{DeliverySHA256: failed.SHA256, CheckID: "probe-1", EvidenceSHA256: pass.SHA256, Result: domain.VerificationPass},
+					ProbeEvidence{DeliverySHA256: failed.SHA256, CheckID: domain.ScopedCheckID, EvidenceSHA256: fail.SHA256, Result: domain.VerificationFail},
+				)))(t)
+				d = ff.dossier(d.ID)
+				equal(t, "failed delivery goes to rework", d.State, domain.DossierRunning)
+				ff.steer(d, domain.SteerApproach, domain.SteerPayload{Approach: ptr("Repair the failed scoped check")})
+				earlierReviews++
+			}
+
 			check(t, ff.svc.Sweep(ctx))
 			worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
 			req := receipt(*worker.Run, commitArtifact)
 			req.ChangedPaths = []string{"pkg/a.go"}
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 			review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+			if tc.earlierMiss {
+				if review.Run.ModelTier == nil || *review.Run.ModelTier != string(domain.TierHigh) {
+					t.Fatalf("repair reviewer did not use the free high tier: %+v", review.Run)
+				}
+				reportPool("pool-high", "carol", domain.TierHigh, 0, 20)
+			}
 			reviewReceipt := dispositionReceipt(t, *review.Run, commitArtifact.SHA256, domain.DecisionApprove)
 			reviewReceipt.Artifacts = []domain.Artifact{casArtifact(t, objects, domain.ArtifactLog, "pkg/a.go:1 reviewed")}
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, reviewReceipt))(t)
@@ -178,8 +227,15 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 			for _, run := range view.Runs {
 				counts[run.Role]++
 			}
-			equal(t, "reviewer scheduling", counts[domain.RunReviewer], 1+tc.wantReviewers)
-			equal(t, "verifier scheduling", counts[domain.RunVerifier], 1+tc.wantVerifiers)
+			equal(t, "reviewer scheduling", counts[domain.RunReviewer], 1+earlierReviews+tc.wantReviewers)
+			equal(t, "verifier scheduling", counts[domain.RunVerifier], 1+earlierReviews+tc.wantVerifiers)
+			if tc.earlierMiss {
+				review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+				if !review.ConflictReview || review.Run.ModelTier == nil || *review.Run.ModelTier != string(domain.TierMid) ||
+					review.Run.ReviewerIndependence != domain.ReviewerCrossVendor {
+					t.Fatalf("expected a mid-tier conflict review from another vendor: %+v", review)
+				}
+			}
 		})
 	}
 }

@@ -532,3 +532,28 @@ func TestReviewCheckWaitText(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusResourceLineComesAndGoes(t *testing.T) {
+	quota := domain.StatusLine{Group: domain.StatusQuota, Ref: "pool", Title: "model", Why: "quota_unknown", Since: testTime,
+		PoolRunway: &domain.PoolRunway{Writers: domain.Unavailable[int]("measured quota remainder unavailable", testTime)}}
+	blocked := &domain.CapacityShortages{
+		Waiting: []domain.ResourceShortage{{Cause: domain.WaitCheckPlace, Items: 2, Longest: "O1.KR1.W1", Since: testTime.Add(-time.Hour)}},
+		Fits:    []domain.RunRole{domain.RunWorker, domain.RunReviewer},
+	}
+	for _, shortage := range []*domain.CapacityShortages{blocked, nil} {
+		home := testutil.SocketDir(t)
+		view := domain.NowView{ContractVersion: domain.ReadContractVersion, AsOf: testTime, Status: []domain.StatusLine{quota}, Shortages: shortage}
+		startCommandSocket(t, home, &operator{l0: &projection{view: view}, actor: testActor, clock: fixedClock{}})
+		got := runRenderCommand(t, home, "status", "--text")
+		brief := formatBrief(domain.L3Brief{AsOf: testTime, Shortages: shortage, Quota: []domain.StatusLine{quota}})
+		for _, text := range []string{got, brief} {
+			if strings.Contains(text, "Resources short now") != (shortage != nil) ||
+				!strings.Contains(text, "writers until reset unavailable (measured quota remainder unavailable) · 0 running") {
+				t.Fatal(text)
+			}
+			if shortage != nil && !strings.Contains(text, "check place (2 waiting, longest O1.KR1.W1 since 1h ago) · room for worker, reviewer") {
+				t.Fatal(text)
+			}
+		}
+	}
+}

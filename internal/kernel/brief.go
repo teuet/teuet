@@ -168,6 +168,9 @@ func enforceL3BriefRenderedCap(brief *domain.L3Brief) {
 		brief.RecentKnownChanges = brief.RecentKnownChanges[:len(brief.RecentKnownChanges)-1]
 		brief.KnownChangesTruncated = true
 	}
+	for len(brief.Quota) > 0 && over() {
+		brief.Quota = brief.Quota[:len(brief.Quota)-1]
+	}
 	for len(brief.Waiting) > 1 && over() {
 		brief.Waiting = brief.Waiting[:len(brief.Waiting)-1]
 		brief.Totals.Waiting.HasMore = true
@@ -209,6 +212,25 @@ func (s *service) buildBrief(ctx context.Context, r store.Reader, owner domain.I
 	w, err := s.readWork(ctx, r, at)
 	if err != nil {
 		return brief, err
+	}
+	brief.Shortages, err = s.resourceShortages(ctx, r, w)
+	if err != nil {
+		return brief, err
+	}
+	pools, err := s.poolReadings(ctx, r, at)
+	if err != nil {
+		return brief, err
+	}
+	if len(pools) > 0 {
+		retired, err := retiredNodes(ctx, r)
+		if err != nil {
+			return brief, err
+		}
+		quota, err := quotaRunwayLines(ctx, r, activeNodePools(pools, retired), w.runs, at)
+		if err != nil {
+			return brief, err
+		}
+		brief.Quota = cappedList(quota, limit)
 	}
 	goals := w.goals
 	brief.Totals.Objectives = cappedCount(len(goals.Objectives), limit)

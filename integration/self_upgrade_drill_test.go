@@ -30,7 +30,7 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 	dir := t.TempDir()
 	build := func(name, version string) string {
 		path := filepath.Join(dir, name)
-		cmd := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-ldflags",
+		cmd := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-overlay", machineOverlay, "-ldflags",
 			"-X github.com/teuet/teuet/internal/cli.Version="+version, "-o", path, "./cmd/teuet")
 		cmd.Dir = ".."
 		if out, err := cmd.CombinedOutput(); err != nil {

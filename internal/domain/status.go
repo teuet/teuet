@@ -57,6 +57,7 @@ type StatusLine struct {
 	WaitingOn         WaitingOn       `json:"waiting_on,omitempty"`
 	Detail            *WaitDetail     `json:"detail,omitempty"`
 	WaitsFor          []StatusBlocker `json:"waits_for,omitempty"`
+	PoolRunway        *PoolRunway     `json:"pool_runway,omitempty"`
 	Left              string          `json:"left,omitempty"` // quota left, as a percentage or in units
 	Stale             bool            `json:"stale,omitempty"`
 	Tokens            *ItemTokens     `json:"tokens,omitempty"` // set when the supervisor spent too much on the item

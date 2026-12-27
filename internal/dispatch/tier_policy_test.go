@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,7 +194,7 @@ func TestTierPerRole(t *testing.T) {
 			d.ComplexityTier = complexity
 			for _, role := range allRoles {
 				want := genome.RequestedTier(d, role)
-				result := filterArms([]domain.Node{node}, []domain.PoolSnapshot{pool}, &d, role, false, "", nil, now, nil, nil)
+				result := filterArms([]domain.Node{node}, []domain.PoolSnapshot{pool}, &d, role, tierFacts{}, "", nil, now, nil, nil)
 				if len(result.survivors) == 0 {
 					t.Fatalf("%s: no routing candidates: %+v", role, result)
 				}
@@ -471,6 +472,72 @@ func TestReviewerTierAfterMiss(t *testing.T) {
 			want: domain.TierMid,
 		},
 	}
+
+	t.Run("fallback and hard floor", func(t *testing.T) {
+		for _, irreversible := range []bool{false, true} {
+			name := "earlier miss falls back"
+			if irreversible {
+				name = "irreversible work waits"
+			}
+			t.Run(name, func(t *testing.T) {
+				tx, d, node, high := seedReviewable()
+				addApproval(tx, d, "rev-1", 1, delivery1)
+				tx.probes = append(tx.probes, domain.ProbeResult{
+					ID: "probe-1", DossierID: d.ID, IntentRev: 1, DeliverySHA256: delivery1,
+					CheckID: checkReq, Result: domain.VerificationFail, RecordedAt: now.Add(-30 * time.Second),
+				})
+				if irreversible {
+					d.TaskType = "release"
+				}
+				tx.dossiers[d.ID] = d
+				mid := high
+				mid.ID, mid.Models, mid.ModelCapabilities = "pool-mid", []string{"codex-mid"}, nil
+				high.RemainingUnits, high.ResetsAt = intReading(0), new(now.Add(72*time.Hour))
+				pools := []domain.PoolSnapshot{high, mid}
+				sched := New(&seqIDs{})
+				enq, err := sched.Enqueue(t.Context(), tx, EnqueueRequest{
+					DossierID: d.ID, Role: domain.RunReviewer, Now: now, Pools: pools,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if irreversible {
+					if enq.Queued || !strings.Contains(enq.Cause, "required tier high") {
+						t.Fatalf("irreversible review should wait for high tier: %+v", enq)
+					}
+					return
+				}
+				if !enq.Queued {
+					t.Fatalf("review should queue immediately: %+v", enq)
+				}
+				pulled, err := sched.Pull(t.Context(), tx, PullRequest{NodeID: node.ID, Pools: pools, Now: now})
+				if err != nil || !pulled.Leased || pulled.Run.PoolID != mid.ID {
+					t.Fatalf("review should immediately lease the mid pool: %+v, %v", pulled, err)
+				}
+			})
+		}
+	})
+
+	t.Run("later approved and checked delivery clears the preference", func(t *testing.T) {
+		tx, d, node, pool := seedReviewable()
+		addApproval(tx, d, "rev-1", 1, delivery1)
+		addApproval(tx, d, "rev-2", 1, delivery2)
+		for i, hash := range []domain.Hash{delivery1, delivery2} {
+			tx.audit = append(tx.audit, domain.AuditRow{
+				Kind: domain.EventDossierStateChanged, DossierID: &d.ID,
+				Detail: domain.EventDetail{ReasonCode: "run_receipt", ArtifactHashes: []domain.Hash{hash}},
+			})
+			tx.probes = append(tx.probes, domain.ProbeResult{
+				DossierID: d.ID, IntentRev: 1, DeliverySHA256: hash, CheckID: checkReq,
+				Result: []domain.VerificationResult{domain.VerificationFail, domain.VerificationPass}[i], RecordedAt: now,
+			})
+		}
+		d.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("delivery-3"), IntentRev: 1, DeliveredAt: now}
+		tx.artifacts[d.Delivery.ArtifactSHA256] = domain.Artifact{SHA256: d.Delivery.ArtifactSHA256, Type: domain.ArtifactCommit}
+		if got := enqueueAndPullReviewer(t, tx, d, node, pool); got != domain.TierMid {
+			t.Fatalf("reviewer tier = %s, want mid after the repair passed", got)
+		}
+	})
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

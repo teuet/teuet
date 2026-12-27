@@ -197,6 +197,7 @@ func commitRefTransactionAttempt(ctx context.Context, root, updates string, befo
 	}
 	_ = input.Close()
 	waitErr := cmd.Wait()
+	ObserveProcess(ctx, cmd.ProcessState, ctx.Err() != nil)
 	if !started && stderr.Len() == 0 && lines.Text() == "" && ctx.Err() == nil && isGitDLLInitExit(waitErr) {
 		return waitErr, true
 	}

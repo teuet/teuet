@@ -11,7 +11,8 @@ import (
 )
 
 // settingOperation parses `teuet order`, `limit` and `first` (SPEC §7.3).
-func settingOperation(p *options, name string, args []string) (parsedOp, error) {
+func settingOperation(p *options, args []string) (parsedOp, error) {
+	name := strings.TrimPrefix(p.Name(), "teuet ")
 	p.positionalUsage, p.maxPositional = "<item>", 1
 	after, at := &[]domain.ID{}, new(string)
 	switch name {

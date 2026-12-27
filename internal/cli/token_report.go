@@ -9,6 +9,9 @@ import (
 )
 
 func writeTokenReport(b *strings.Builder, report domain.TokenReport) {
+	if report.Resources != nil {
+		writeResourceReport(b, *report.Resources)
+	}
 	number := func(v *float64) string {
 		if v == nil {
 			return "—"

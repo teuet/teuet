@@ -392,6 +392,10 @@ func (s *testStore) Update(ctx context.Context, write func(store.Tx) error) erro
 	return nil
 }
 
+func (tx *testTx) ResourceReport(context.Context, domain.TimeRange) (*domain.ResourceReport, error) {
+	return nil, nil
+}
+
 func (tx *testTx) TokenReport(context.Context, domain.TimeRange) (domain.TokenReport, error) {
 	return domain.TokenReport{}, nil
 }

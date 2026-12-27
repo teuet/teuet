@@ -195,6 +195,9 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
   working_seconds, waiting_seconds
  FROM facts WHERE ended_at >= ? AND ended_at < ? AND tokens IS NOT NULL
  ORDER BY tokens DESC,id LIMIT 10`, to, from, to)
+	if err == nil {
+		view.Resources, err = r.ResourceReport(ctx, w)
+	}
 	return view, err
 }
 

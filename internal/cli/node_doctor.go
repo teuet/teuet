@@ -319,6 +319,15 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 		}
 	}
 	checks := append(nodeDoctorChecks(ctx, cfg, registered, regErr), checkOutageReport(cfg.DeadmanNotifier))
+	machine := nodeagent.CurrentMachine()
+	for _, pressure := range []struct{ name, unavailable string }{
+		{"memory pressure", machine.MemoryPressureUnavailable},
+		{"CPU pressure", machine.CPUPressureUnavailable},
+	} {
+		if pressure.unavailable != "" {
+			checks = append(checks, doctorCheck{Name: pressure.name, OK: true, Warning: true, Detail: pressure.unavailable})
+		}
+	}
 	checks = append(checks, platformWriteChecks(home, cfg)...)
 	if regErr == nil {
 		if note, ok := checkServerNotifier(ctx, client); ok {

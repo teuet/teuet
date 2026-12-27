@@ -33,7 +33,11 @@ func (s *service) BoardView(ctx context.Context, member domain.ID) (domain.Board
 		if err != nil {
 			return domain.BoardView{}, err
 		}
-		board.Status = append(board.Status, quotaLines(activeNodePools(pools, retired))...)
+		quota, err := quotaRunwayLines(ctx, r, activeNodePools(pools, retired), w.runs, w.asOf)
+		if err != nil {
+			return domain.BoardView{}, err
+		}
+		board.Status = append(board.Status, quota...)
 		known, err := loadKnownPage(ctx, r)
 		if err != nil {
 			return domain.BoardView{}, err

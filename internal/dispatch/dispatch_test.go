@@ -1190,12 +1190,12 @@ func TestReplacementKeepsBriefAndEffort(t *testing.T) {
 		// Simulate a store reload where LowestEffort is not persisted on the runs row.
 		reloaded := *rep
 		reloaded.LowestEffort = false
-		raised, err := tierFlag(ctx, tx, &d, reloaded, nil)
+		tiers, err := readTierFacts(ctx, tx, &d, reloaded, nil)
 		if err != nil {
-			t.Fatalf("tierFlag error: %v", err)
+			t.Fatalf("readTierFacts error: %v", err)
 		}
-		if raised != wantLowest {
-			t.Fatalf("tierFlag(reloaded) = %v, want %v", raised, wantLowest)
+		if tiers.rebase != wantLowest {
+			t.Fatalf("reloaded rebase tier flag = %v, want %v", tiers.rebase, wantLowest)
 		}
 	}
 

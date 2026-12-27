@@ -255,6 +255,13 @@ func conflictReview(ctx context.Context, tx store.Reader, d domain.Dossier) (*Co
 	if err != nil {
 		return nil, err
 	}
+	return conflictReviewFromHistory(d, runs, history, verdicts), nil
+}
+
+func conflictReviewFromHistory(d domain.Dossier, runs []domain.Run, history []domain.AuditRow, verdicts []domain.Verdict) *ConflictReviewContext {
+	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || len(d.RepoTargets) == 0 {
+		return nil
+	}
 	f := collectReviewFacts(d, runs, history, verdicts)
 	briefs := make(map[domain.ID]string)
 	for _, row := range history {
@@ -281,11 +288,11 @@ func conflictReview(ctx context.Context, tx store.Reader, d domain.Dossier) (*Co
 		if !DeliveryEvent(row) {
 			if end > 0 && row.Kind == domain.EventReworkDecided {
 				if row.Detail.ReasonCode != "merge_conflict" {
-					return nil, nil
+					return nil
 				}
 				if cleared == nil {
 					if len(row.Detail.ArtifactHashes) == 0 {
-						return nil, nil
+						return nil
 					}
 					cleared = row.Detail.ArtifactHashes
 				}
@@ -296,35 +303,35 @@ func conflictReview(ctx context.Context, tx store.Reader, d domain.Dossier) (*Co
 		if end > 0 {
 			previous := row.Detail.ArtifactHashes[0]
 			if !slices.Contains(cleared, previous) {
-				return nil, nil
+				return nil
 			}
 			prevMatches := deliveryRunMatches(history[i:end], previous, false)
 			reviewed, failed, _, _ := f.review(previous, prevMatches, reviewRoundMatches(history[i:end], previous))
 			if failed {
-				return nil, nil
+				return nil
 			}
 			if len(reviewed) > 0 {
 				if v, ok := f.approvalVerdict(previous, reviewed); ok {
 					slices.Reverse(conflicts)
-					return &ConflictReviewContext{Approved: previous, Approval: v, ConflictFiles: conflicts}, nil
+					return &ConflictReviewContext{Approved: previous, Approval: v, ConflictFiles: conflicts}
 				}
 			}
 			if v := f.repair(previous); v != nil {
 				slices.Reverse(conflicts)
-				return &ConflictReviewContext{Approved: previous, Approval: *v, ConflictFiles: conflicts}, nil
+				return &ConflictReviewContext{Approved: previous, Approval: *v, ConflictFiles: conflicts}
 			}
 		} else if row.Detail.ArtifactHashes[0] != artifact {
-			return nil, nil
+			return nil
 		}
 		if run.ID == "" || !f.mechanical[run.ID] || run.Provenance == nil || *run.Provenance != domain.RunFromRework {
-			return nil, nil
+			return nil
 		}
 		if files := extractConflictFiles(briefs[run.ID]); files != "" && !slices.Contains(conflicts, files) {
 			conflicts = append(conflicts, files)
 		}
 		end, cleared = i, nil
 	}
-	return nil, nil
+	return nil
 }
 
 func (f reviewFacts) approvalVerdict(artifact domain.Hash, reviewed []domain.ID) (domain.Verdict, bool) {
@@ -427,15 +434,9 @@ func (f reviewFacts) deliveryPatch(row domain.AuditRow) (domain.Hash, domain.Run
 	return "", domain.Run{}
 }
 
-// reviewerRaised reports whether recorded ledger facts outside the item row require a
-// high-tier review on the current goal: an irreversible side effect (domain.DeriveRisk), or
-// an earlier reviewer approval on the current goal whose delivery's latest result for a
-// required or scoped check is a failure.
-func reviewerRaised(ctx context.Context, tx store.Reader, d domain.Dossier, runs []domain.Run) (bool, error) {
-	final, _, err := irreversible(ctx, tx, d)
-	if err != nil || final {
-		return final, err
-	}
+// reviewerMiss reports an earlier approved delivery with a check failure that a later
+// approved and checked delivery has not cleared.
+func reviewerMiss(ctx context.Context, tx store.Reader, d domain.Dossier, runs []domain.Run) (bool, error) {
 	verdicts, err := tx.Verdicts(ctx, d.ID)
 	if err != nil {
 		return false, err
@@ -451,8 +452,7 @@ func reviewerRaised(ctx context.Context, tx store.Reader, d domain.Dossier, runs
 		if run.IntentRev != d.Intent.Rev || run.Kind.In(domain.KindShadow, domain.KindSample) {
 			continue
 		}
-		switch run.Role {
-		case domain.RunReviewer:
+		if run.Role == domain.RunReviewer {
 			reviewerRuns[run.ID] = true
 		}
 	}
@@ -477,11 +477,7 @@ func reviewerRaised(ctx context.Context, tx store.Reader, d domain.Dossier, runs
 	if err != nil {
 		return false, err
 	}
-	type probeKey struct {
-		delivery domain.Hash
-		checkID  domain.ID
-	}
-	latest := make(map[probeKey]domain.ProbeResult)
+	latest := make(map[domain.Hash]map[domain.ID]domain.ProbeResult)
 	for _, p := range probes {
 		if p.DossierID != d.ID || p.IntentRev != d.Intent.Rev || !approved[p.DeliverySHA256] {
 			continue
@@ -489,16 +485,45 @@ func reviewerRaised(ctx context.Context, tx store.Reader, d domain.Dossier, runs
 		if p.CheckID != domain.ScopedCheckID && !required[p.CheckID] {
 			continue
 		}
-		k := probeKey{delivery: p.DeliverySHA256, checkID: p.CheckID}
-		prev, ok := latest[k]
+		results := latest[p.DeliverySHA256]
+		if results == nil {
+			results = make(map[domain.ID]domain.ProbeResult)
+			latest[p.DeliverySHA256] = results
+		}
+		prev, ok := results[p.CheckID]
 		if !ok || p.RecordedAt.After(prev.RecordedAt) || (p.RecordedAt.Equal(prev.RecordedAt) && p.ID > prev.ID) {
-			latest[k] = p
+			results[p.CheckID] = p
 		}
 	}
-	for _, p := range latest {
-		if p.Result == domain.VerificationFail {
-			return true, nil
+	missed := make(map[domain.Hash]bool)
+	for delivery, results := range latest {
+		for _, p := range results {
+			if p.Result == domain.VerificationFail {
+				missed[delivery] = true
+				break
+			}
 		}
 	}
-	return false, nil
+	if len(missed) == 0 {
+		return false, nil
+	}
+	history, err := deliveryReviewHistory(ctx, tx, d.ID)
+	if err != nil || conflictReviewFromHistory(d, runs, history, verdicts) != nil {
+		return false, err
+	}
+	for _, row := range slices.Backward(history) {
+		if !DeliveryEvent(row) {
+			continue
+		}
+		delivery := row.Detail.ArtifactHashes[0]
+		if missed[delivery] {
+			break
+		}
+		results := latest[delivery]
+		scoped := results[domain.ScopedCheckID].Result
+		if len(results) > 0 && (scoped == "" || scoped == domain.VerificationPass) && commandChecksPass(d, results, false) {
+			return false, nil
+		}
+	}
+	return true, nil
 }

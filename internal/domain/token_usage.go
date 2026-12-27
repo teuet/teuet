@@ -145,6 +145,7 @@ type ConfirmedTokenCost struct {
 }
 
 type TokenReport struct {
+	Resources     *ResourceReport    `json:"resources,omitempty"`
 	Total         *int64             `json:"total_tokens"`
 	Stages        []TokenGroup       `json:"stages"`
 	FurtherRounds []TokenGroup       `json:"further_rounds,omitempty"`

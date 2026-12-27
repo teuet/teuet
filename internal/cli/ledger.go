@@ -42,25 +42,20 @@ type backupManifest struct {
 	CASObjects         []string  `json:"cas_objects,omitempty"`
 }
 
-func ledgerCLI(ctx context.Context, args []string, selectDir func() (string, error), target targetOptions, mode outputMode, stdout, stderr io.Writer) int {
-	if target != (targetOptions{}) {
-		return printError(stderr, errors.New("ledger uses a local ledger"), 2)
+func ledgerCommand(run cliHandler) cliHandler {
+	return func(c *invocation, args []string) int {
+		if c.target != (targetOptions{}) {
+			return printError(c.stderr, errors.New("ledger uses a local ledger"), 2)
+		}
+		return run(c, args)
 	}
+}
+
+func (c *invocation) ledgerUsage(args []string) int {
 	if len(args) == 0 {
-		return printError(stderr, errors.New("ledger requires a subcommand: backup, verify, move or compare"), 2)
+		return printError(c.stderr, errors.New("ledger requires a subcommand: backup, verify, move or compare"), 2)
 	}
-	switch args[0] {
-	case "backup":
-		return ledgerBackupCLI(ctx, args[1:], selectDir, mode, stdout, stderr)
-	case "verify":
-		return ledgerVerifyCLI(ctx, args[1:], mode, stdout, stderr)
-	case "move":
-		return ledgerPostgresCLI(ctx, args, store.MoveToPostgres, selectDir, mode, stdout, stderr)
-	case "compare":
-		return ledgerPostgresCLI(ctx, args, store.CompareWithPostgres, selectDir, mode, stdout, stderr)
-	default:
-		return printError(stderr, fmt.Errorf("unknown ledger subcommand %q (want backup, verify, move or compare)", args[0]), 2)
-	}
+	return printError(c.stderr, fmt.Errorf("unknown ledger subcommand %q (want backup, verify, move or compare)", args[0]), 2)
 }
 
 // postgresBackupIsExternal reports (and, if so, prints) that a Postgres ledger is not teuet's
@@ -74,40 +69,31 @@ func postgresBackupIsExternal(stdout io.Writer) bool {
 	return true
 }
 
-func ledgerBackupCLI(ctx context.Context, args []string, selectDir func() (string, error), mode outputMode, stdout, stderr io.Writer) int {
-	p := newOperatorOptions("ledger backup")
+func (c *invocation) ledgerBackup(args []string) int {
+	p := newOperatorOptions(c.command.name)
 	to := p.String("to", "", "destination directory for the snapshot (required)")
 	keep := p.Int("keep", 0, "retain only the newest N backups in the destination directory (0 keeps every backup)")
 	if err := p.parse(args); err != nil {
-		return optionResult(err, stdout, stderr)
+		return optionResult(err, c.stdout, c.stderr)
 	}
 	if strings.TrimSpace(*to) == "" {
-		return printError(stderr, errors.New("--to is required"), 2)
+		return printError(c.stderr, errors.New("--to is required"), 2)
 	}
 	if *keep < 0 {
-		return printError(stderr, errors.New("--keep must not be negative"), 2)
+		return printError(c.stderr, errors.New("--keep must not be negative"), 2)
 	}
-	jsonOut, err := wantJSON(mode, p.outputMode(), stdout)
-	if err != nil {
-		return printError(stderr, err, 2)
-	}
-	dir, err := selectDir()
-	if err != nil {
-		return printError(stderr, err, 1)
-	}
-	if postgresBackupIsExternal(stdout) {
-		return 0
-	}
-	result, err := runLedgerBackup(ctx, dir, *to, *keep, wallClock{})
-	if err != nil {
-		return printError(stderr, err, 1)
-	}
-	text := fmt.Sprintf("Backed up ledger to %s (schema v%d, audit high-water mark %d, kept %d)\n",
-		result.SnapshotFile, result.Manifest.SchemaVersion, result.Manifest.AuditHighWaterMark, result.Kept)
-	if err := writeOperationOutput(stdout, opResult{data: result, text: text}, jsonOut); err != nil {
-		return printError(stderr, err, 1)
-	}
-	return 0
+	return c.withOutput(p.outputMode(), func(dir string, jsonOut bool) error {
+		if postgresBackupIsExternal(c.stdout) {
+			return nil
+		}
+		result, err := runLedgerBackup(c.ctx, dir, *to, *keep, wallClock{})
+		if err != nil {
+			return err
+		}
+		text := fmt.Sprintf("Backed up ledger to %s (schema v%d, audit high-water mark %d, kept %d)\n",
+			result.SnapshotFile, result.Manifest.SchemaVersion, result.Manifest.AuditHighWaterMark, result.Kept)
+		return writeOperationOutput(c.stdout, opResult{data: result, text: text}, jsonOut)
+	})
 }
 
 type backupResult struct {
@@ -332,26 +318,26 @@ func enforceBackupRetention(dir string, keep int) (kept, removed int, err error)
 	return keep, len(stale), nil
 }
 
-func ledgerVerifyCLI(ctx context.Context, args []string, mode outputMode, stdout, stderr io.Writer) int {
-	p := newOperatorOptions("ledger verify")
+func (c *invocation) ledgerVerify(args []string) int {
+	p := newOperatorOptions(c.command.name)
 	p.maxPositional = 1
 	p.positionalUsage = "DIR"
 	if err := p.parse(args); err != nil {
-		return optionResult(err, stdout, stderr)
+		return optionResult(err, c.stdout, c.stderr)
 	}
 	if len(p.positionals) != 1 {
-		return printError(stderr, errors.New("ledger verify requires a backup directory"), 2)
+		return printError(c.stderr, errors.New("ledger verify requires a backup directory"), 2)
 	}
-	jsonOut, err := wantJSON(mode, p.outputMode(), stdout)
+	jsonOut, err := wantJSON(c.mode, p.outputMode(), c.stdout)
 	if err != nil {
-		return printError(stderr, err, 2)
+		return printError(c.stderr, err, 2)
 	}
-	if postgresBackupIsExternal(stdout) {
+	if postgresBackupIsExternal(c.stdout) {
 		return 0
 	}
-	result, err := runLedgerVerify(ctx, p.positionals[0], wallClock{})
+	result, err := runLedgerVerify(c.ctx, p.positionals[0], wallClock{})
 	if err != nil {
-		return printError(stderr, err, 1)
+		return printError(c.stderr, err, 1)
 	}
 	text := fmt.Sprintf("Newest good snapshot %s: schema v%d, audit high-water mark %d, age %s",
 		result.ManifestFile, result.Manifest.SchemaVersion, result.Manifest.AuditHighWaterMark, result.Age)
@@ -359,10 +345,7 @@ func ledgerVerifyCLI(ctx context.Context, args []string, mode outputMode, stdout
 		text += " (STALE: older than 26h)"
 	}
 	text += "\n"
-	if err := writeOperationOutput(stdout, opResult{data: result, text: text}, jsonOut); err != nil {
-		return printError(stderr, err, 1)
-	}
-	return 0
+	return printError(c.stderr, writeOperationOutput(c.stdout, opResult{data: result, text: text}, jsonOut), 1)
 }
 
 // verifyResult reports the newest good snapshot the way K7 reports any other measurement: a
@@ -447,48 +430,45 @@ type ledgerComparison struct {
 
 // ledgerPostgresCLI moves the ledger to Postgres or compares it with its copy (SPEC §11.8). Both end
 // with the comparison, and with an error when a table differs.
-func ledgerPostgresCLI(ctx context.Context, args []string, run func(ctx context.Context, path, dsn string) ([]store.TableComparison, error),
-	selectDir func() (string, error), mode outputMode, stdout, stderr io.Writer) int {
-	p := newOperatorOptions("ledger " + args[0])
+func ledgerPostgres(run func(context.Context, string, string) ([]store.TableComparison, error)) cliHandler {
+	return func(c *invocation, args []string) int { return c.ledgerPostgres(args, run) }
+}
+
+func (c *invocation) ledgerPostgres(args []string, run func(context.Context, string, string) ([]store.TableComparison, error)) int {
+	p := newOperatorOptions(c.command.name)
 	dsn := p.String("pg", "", "Postgres DSN of the copy (TEUET_PG)")
-	if err := p.parse(args[1:]); err != nil {
-		return optionResult(err, stdout, stderr)
+	if err := p.parse(args); err != nil {
+		return optionResult(err, c.stdout, c.stderr)
 	}
 	*dsn = cmp.Or(*dsn, os.Getenv("TEUET_PG"))
 	if *dsn == "" {
-		return printError(stderr, errors.New("--pg is required"), 2)
+		return printError(c.stderr, errors.New("--pg is required"), 2)
 	}
-	jsonOut, err := wantJSON(mode, p.outputMode(), stdout)
-	if err != nil {
-		return printError(stderr, err, 2)
-	}
-	home, err := selectDir()
-	if err != nil {
-		return printError(stderr, err, 1)
-	}
-	lock, err := acquireWriter(home)
-	if errors.Is(err, errWriterActive) {
-		err = errors.New("a server uses this ledger: stop it, then try again")
-	}
-	if err != nil {
-		return printError(stderr, err, 1)
-	}
-	defer lock.Close()
-	path := filepath.Join(home, ledgerName)
-	if err := checkPrivateFile(path, os.O_RDONLY); err != nil {
-		return printError(stderr, err, 1)
-	}
-	tables, err := run(ctx, path, *dsn)
-	if tables != nil {
-		result := ledgerComparison{Same: err == nil, Tables: tables}
-		if err := writeOperationOutput(stdout, opResult{data: result, text: result.summary()}, jsonOut); err != nil {
-			return printError(stderr, err, 1)
+	return c.withOutput(p.outputMode(), func(home string, jsonOut bool) error {
+		lock, err := acquireWriter(home)
+		if errors.Is(err, errWriterActive) {
+			return errors.New("a server uses this ledger: stop it, then try again")
 		}
-	}
-	if err != nil {
-		return printError(stderr, redactedError(err), 1)
-	}
-	return 0
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+		path := filepath.Join(home, ledgerName)
+		if err := checkPrivateFile(path, os.O_RDONLY); err != nil {
+			return err
+		}
+		tables, err := run(c.ctx, path, *dsn)
+		if tables != nil {
+			result := ledgerComparison{Same: err == nil, Tables: tables}
+			if err := writeOperationOutput(c.stdout, opResult{data: result, text: result.summary()}, jsonOut); err != nil {
+				return err
+			}
+		}
+		if err != nil {
+			return redactedError(err)
+		}
+		return nil
+	})
 }
 
 func (c ledgerComparison) summary() string {

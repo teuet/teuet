@@ -454,6 +454,10 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 		probeEv := c.event(domain.EventPoolProbeRecorded, domain.EntityPool, snap.ID, nil)
 		probeEv.Detail.RelatedIDs = []domain.ID{snap.NodeID}
 		probeEv.Detail.ReasonCode = req.ErrorClass
+		if reading, ok := quotaReading(snap); ok {
+			raw, _ := json.Marshal(reading)
+			probeEv.Detail.Changes = append(probeEv.Detail.Changes, domain.FieldChange{Field: quotaReadingField, After: raw})
+		}
 		if req.OK && decision.RaiseAlertKind != nil && *decision.RaiseAlertKind == domain.AlertFailover {
 			probeEv.Detail.ReasonCode = "quota"
 		}
@@ -2344,6 +2348,9 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 		return res, c.holdForRefusal(d, req.Role)
 	}
 	if res.Queued {
+		if err := c.recordWaitBeforeQueue(d, res.Run); err != nil {
+			return res, err
+		}
 		if d.WaitingOn != domain.WaitNone {
 			if _, err := c.setWaiting(d, domain.WaitNone, "run_queued"); err != nil {
 				return res, err

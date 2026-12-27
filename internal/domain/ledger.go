@@ -431,6 +431,7 @@ const (
 	// Fleet execution events (SPEC Appendix B, §4, §7.4, §8, §10).
 	// EventProbeRecorded ("probe.result") remains the acceptance-check event.
 	EventRunQueued       EventKind = "run.queued"
+	EventRunWaitObserved EventKind = "run.wait_observed"
 	EventRunLeased       EventKind = "run.leased"
 	EventRunReceipt      EventKind = "run.receipt"
 	EventRunLeaseLost    EventKind = "run.lease_lost"
@@ -594,6 +595,7 @@ const NodeProcessField = "node_process"
 const EventHostedTokenUsage EventKind = "hosted_l3.token_usage"
 
 type EventDetail struct {
+	WaitSpan          *WaitSpan          `json:"wait_span,omitempty"`
 	HostedTokenUsage  *HostedTokenUsage  `json:"hosted_token_usage,omitempty"`
 	TokenIncrease     *HostedTokenUsage  `json:"token_increase,omitempty"`
 	Changes           []FieldChange      `json:"changes,omitempty"`
