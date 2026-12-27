@@ -4266,7 +4266,7 @@ func (a *agent) countRun(run domain.Run) func() {
 	if run.Role == domain.RunVerifier {
 		count = &a.activeVerifiers
 	}
-	memory := &runMemory{role: memoryRole(run.Role)}
+	memory := &runMemory{role: run.Role}
 	a.mu.Lock()
 	if a.runMemory == nil {
 		a.runMemory = make(map[domain.ID]*runMemory)
@@ -4278,7 +4278,8 @@ func (a *agent) countRun(run domain.Run) func() {
 		a.mu.Lock()
 		*count--
 		delete(a.runMemory, run.ID)
-		if memory.peak > 0 {
+		// Other model roles use the review estimate without training it.
+		if memory.peak > 0 && memory.role == memoryRole(memory.role) {
 			if a.memoryHistory == nil {
 				a.memoryHistory = make(map[domain.RunRole][]memoryPeak)
 			}

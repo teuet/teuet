@@ -11,6 +11,7 @@ import (
 
 const (
 	memorySampleInterval = 2 * time.Second
+	runMemoryWindow      = 3 * time.Minute
 	memoryHistoryAge     = 30 * time.Minute
 	memoryHistorySize    = 16
 )
@@ -20,6 +21,8 @@ type runMemory struct {
 	mark          string
 	settled       bool
 	current, peak uint64
+	firstSample   time.Time
+	recent        []memoryPeak
 }
 
 type memoryPeak struct {
@@ -84,10 +87,18 @@ func (a *agent) readRunMemory(read func([]string) (map[string]uint64, error)) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.memoryError = err
+	now := a.now()
 	for _, run := range a.runMemory {
 		if bytes, ok := samples[run.mark]; ok {
 			run.current = bytes
 			run.peak = max(run.peak, bytes)
+			if run.firstSample.IsZero() && bytes > 0 {
+				run.firstSample = now
+			}
+			run.recent = slices.DeleteFunc(run.recent, func(sample memoryPeak) bool {
+				return now.Sub(sample.at) >= runMemoryWindow
+			})
+			run.recent = append(run.recent, memoryPeak{at: now, bytes: bytes})
 		}
 	}
 }
@@ -102,8 +113,8 @@ func (a *agent) startingRunsLocked() int {
 	return starting
 }
 
-// memoryCapacity uses only the difference between expected and sampled memory. The host's
-// available memory already reflects allocations, including those made by other nodes.
+// memoryCapacity reserves only the gap above current use, which is already reflected
+// in host memory. The role estimate is a floor while the run is establishing its peak.
 func (a *agent) memoryCapacity(machine Machine) (expected map[domain.RunRole]uint64, reserved uint64, report string) {
 	switch {
 	case machine.MemoryTotal == 0:
@@ -133,9 +144,16 @@ func (a *agent) memoryCapacity(machine Machine) (expected map[domain.RunRole]uin
 		report += fmt.Sprintf("%s %.2f GiB (%s)", labels[i], float64(expected[role])/float64(MemoryPerRun), source)
 	}
 	for _, run := range a.runMemory {
-		need := expected[run.role]
-		reserved += max(need, run.current) - run.current
+		need := run.current
+		for _, sample := range run.recent {
+			if now.Sub(sample.at) < runMemoryWindow {
+				need = max(need, sample.bytes)
+			}
+		}
+		if run.firstSample.IsZero() || now.Sub(run.firstSample) < runMemoryWindow {
+			need = max(need, expected[memoryRole(run.role)])
+		}
+		reserved += need - run.current
 	}
-	reserved += uint64(a.extraChecks) * expected[domain.RunVerifier]
 	return expected, reserved, report
 }
