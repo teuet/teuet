@@ -80,6 +80,7 @@ func codexRunUsage(path string, offset int64) plugin.Usage {
 	for line := range bytes.SplitSeq(data, []byte("\n")) {
 		history := offset > 0
 		offset -= int64(len(line) + 1)
+		line = bytes.TrimSuffix(line, []byte("\r"))
 		if len(line) == 0 || (history && !bytes.Contains(line, []byte(`"token_count"`))) {
 			continue
 		}

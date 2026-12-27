@@ -87,12 +87,32 @@ printf '{"type":"turn.completed","usage":{"input_tokens":%s,"cached_input_tokens
 }
 
 func TestCodexRealRolloutCallUsage(t *testing.T) {
-	got := codexRunUsage("testdata/session.jsonl", 0)
-	if got.Tokens == nil || *got.Tokens != 38491 || got.Turns == nil || *got.Turns != 3 ||
-		got.MedianStepTokens == nil || *got.MedianStepTokens != 12859 ||
-		got.PeakStepTokens == nil || *got.PeakStepTokens != 13022 {
-		t.Fatalf("usage = %+v, want 38491 tokens across three calls, median 12859, peak 13022", got)
+	const fixture = "testdata/session.jsonl"
+	check := func(t *testing.T, path string) {
+		t.Helper()
+		got := codexRunUsage(path, 0)
+		if got.Tokens == nil || *got.Tokens != 38491 || got.Turns == nil || *got.Turns != 3 ||
+			got.MedianStepTokens == nil || *got.MedianStepTokens != 12859 ||
+			got.PeakStepTokens == nil || *got.PeakStepTokens != 13022 {
+			t.Fatalf("usage = %+v, want 38491 tokens across three calls, median 12859, peak 13022", got)
+		}
 	}
+	t.Run("recorded", func(t *testing.T) {
+		check(t, fixture)
+	})
+	t.Run("CRLF with blank line", func(t *testing.T) {
+		data, err := os.ReadFile(fixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = bytes.ReplaceAll(data, []byte("\n"), []byte("\r\n"))
+		data = bytes.Replace(data, []byte("\r\n"), []byte("\r\n\r\n"), 1)
+		path := filepath.Join(t.TempDir(), "rollout.jsonl")
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		check(t, path)
+	})
 }
 
 func TestCodexUnknownCellWait(t *testing.T) {
