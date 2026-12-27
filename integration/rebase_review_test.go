@@ -248,8 +248,8 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 			})
 			equal(t, "fresh reviewer leased", pull(domain.RunReviewer).Leased, !retained)
 			if retained {
-				// Tested once, on the merged result: no pre-merge verifier, merge leased directly.
-				equal(t, "no pre-merge verifier", pull(domain.RunVerifier).Leased, false)
+				// The new delivery gets its own checks even when approval is retained.
+				f.passRequiredChecks(node.ID, f.dossier(d.ID))
 				merge2 := pull(domain.RunMerge)
 				equal(t, "merge leased directly", merge2.Leased, true)
 				permit2, err := f.l0.CheckSideEffect(t.Context(), actor, kernel.CheckSideEffectRequest{
@@ -265,7 +265,7 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 				})
 				check(t, err)
 				f.receipt(node.ID, *merge2.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded})
-				equal(t, "post-merge verifier runs once on merged result", pull(domain.RunVerifier).Leased, true)
+				equal(t, "no post-merge verifier", pull(domain.RunVerifier).Leased, false)
 			}
 		})
 	}
@@ -364,7 +364,7 @@ func TestMechanicalRebaseMutationCheckCloses(t *testing.T) {
 			deliver(*rework.Run, moved, rebased)
 
 			equal(t, "no fresh reviewer", pull(domain.RunReviewer).Leased, false)
-			equal(t, "no pre-merge verifier", pull(domain.RunVerifier).Leased, false)
+			f.passRequiredChecks(node.ID, f.dossier(d.ID))
 			m2 := pull(domain.RunMerge)
 			equal(t, "merge leased directly", m2.Leased, true)
 			permit2, err := f.l0.CheckSideEffect(t.Context(), actor, kernel.CheckSideEffectRequest{
@@ -381,10 +381,6 @@ func TestMechanicalRebaseMutationCheckCloses(t *testing.T) {
 			check(t, err)
 			f.receipt(node.ID, *m2.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded})
 
-			if withProbe {
-				equal(t, "waiting for post-merge probe", f.dossier(d.ID).State, domain.DossierDelivered)
-				f.passRequiredChecks(node.ID, f.dossier(d.ID))
-			}
 			equal(t, "replayed mutation item confirmed", f.dossier(d.ID).State, domain.DossierConfirmed)
 		})
 	}
@@ -537,7 +533,7 @@ func TestMechanicalRebaseMultiRepoReview(t *testing.T) {
 			})
 			equal(t, "fresh reviewer leased", pull(domain.RunReviewer).Leased, !same)
 			if same {
-				equal(t, "no pre-merge verifier", pull(domain.RunVerifier).Leased, false)
+				f.passRequiredChecks(node.ID, f.dossier(d.ID))
 				m2 := pull(domain.RunMerge)
 				equal(t, "merge leased directly", m2.Leased, true)
 				permitB2, err := f.l0.CheckSideEffect(t.Context(), actor, kernel.CheckSideEffectRequest{
@@ -553,7 +549,7 @@ func TestMechanicalRebaseMultiRepoReview(t *testing.T) {
 				})
 				check(t, err)
 				f.receipt(node.ID, *m2.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded})
-				equal(t, "post-merge verifier runs once on merged result", pull(domain.RunVerifier).Leased, true)
+				equal(t, "no post-merge verifier", pull(domain.RunVerifier).Leased, false)
 			}
 		})
 	}

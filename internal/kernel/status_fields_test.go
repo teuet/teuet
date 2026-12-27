@@ -133,10 +133,7 @@ func TestQueuedWorkerModelAndMergeWaitSince(t *testing.T) {
 	mergeLine := status.line(held.ID)
 	equal(t, "merge wait group", mergeLine.Group, domain.StatusWaiting)
 	equal(t, "merge wait role", mergeLine.Role, domain.RunMerge)
-	equal(t, "merge wait since uses QueuedAt", mergeLine.Since, mergeQueuedAt)
-	if dv := unwrap(ff.svc.DossierView(ctx, held.ID))(t); dv.Wait == nil || !dv.Wait.Since.Equal(mergeQueuedAt) {
-		t.Fatalf("DossierView.Wait.Since = %v, want %v", dv.Wait, mergeQueuedAt)
-	}
+	equal(t, "nonblocking merge wait since", mergeLine.Since, deliveredAt)
 
 	workerLine := status.line(waiting.ID)
 	equal(t, "queued worker group", workerLine.Group, domain.StatusWaiting)

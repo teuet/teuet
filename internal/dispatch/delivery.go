@@ -913,8 +913,8 @@ func ChecksRepeatedEvent(row domain.AuditRow, delivery domain.Hash) bool {
 }
 
 // checksToRepeat omits checks that already passed on the current delivery.
-func checksToRepeat(ctx context.Context, r store.Reader, d domain.Dossier, checks []domain.Check) ([]domain.Check, error) {
-	results, err := LatestCommandResults(ctx, r, d, nil)
+func checksToRepeat(ctx context.Context, r store.Reader, d domain.Dossier, checks []domain.Check, keep func(domain.ID) bool) ([]domain.Check, error) {
+	results, err := LatestCommandResults(ctx, r, d, keep)
 	if err != nil {
 		return nil, err
 	}

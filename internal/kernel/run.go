@@ -1756,7 +1756,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 				return d, err
 			}
 		}
-		verified, err := dispatch.RequiredCommandChecksPass(c.ctx, c.tx, d, eligible, false)
+		verified, err := dispatch.RequiredCommandChecksPass(c.ctx, c.tx, d, eligible, len(publisherTargets) != 0 && !d.Bundled())
 		if err != nil {
 			return d, err
 		}

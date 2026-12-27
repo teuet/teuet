@@ -98,12 +98,6 @@ func TestExpiredMergeFreesTheRepository(t *testing.T) {
 	if !first.Leased || first.Run == nil || first.Run.ID != firstRun.ID {
 		t.Fatalf("first lease = %+v, want %s", first, firstRun.ID)
 	}
-	// While the first merge holds the repository, the second cannot lease.
-	blocked := pullMerge()
-	if blocked.Leased {
-		t.Fatalf("second merge leased %s while first merge %s was still active", blocked.Run.ID, firstRun.ID)
-	}
-
 	// Advance past lease expiry without any heartbeat and run Sweep.
 	if first.Run.LeaseExpiresAt == nil {
 		t.Fatal("first merge lease has no LeaseExpiresAt")
@@ -111,7 +105,7 @@ func TestExpiredMergeFreesTheRepository(t *testing.T) {
 	ff.clock.at = first.Run.LeaseExpiresAt.Add(time.Second)
 	check(t, ff.svc.Sweep(ctx))
 
-	// The first merge is now lease_lost; the waiting second merge leases next.
+	// The first merge is now lease_lost.
 	expired := ff.db.tx.runs[firstRun.ID]
 	if expired.EndedAt == nil || expired.Outcome == nil || *expired.Outcome != domain.RunLeaseLost {
 		t.Fatalf("first merge after expiry = %+v, want lease_lost", expired)
@@ -122,9 +116,7 @@ func TestExpiredMergeFreesTheRepository(t *testing.T) {
 	}
 }
 
-// An external publication holds the repository only while its merge run is leased. Once the
-// change is submitted and the run ends, other merges of that repository proceed while the first
-// item waits on the external system (SPEC §4.9, §12.4).
+// A submitted external change keeps its own publication wait while other merges proceed.
 func TestSubmittedChangeDoesNotHoldMerges(t *testing.T) {
 	ff := newFleetFixture(t)
 	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
@@ -152,11 +144,6 @@ func TestSubmittedChangeDoesNotHoldMerges(t *testing.T) {
 	if !first.Leased || first.Run == nil || first.Run.ID != aliceRun.ID {
 		t.Fatalf("first lease = %+v, want %s", first, aliceRun.ID)
 	}
-	// While alice's merge run is still leased, bob's merge waits.
-	if blocked := pullMerge(); blocked.Leased {
-		t.Fatalf("bob leased %s while alice's merge was still running", blocked.Run.ID)
-	}
-
 	// Alice submits the external change and ends its merge run.
 	op := domain.SideEffectOpID(alice.ID, alice.Intent.Rev, domain.ActionMerge, target)
 	put(&ff.db.tx.sideEffects, op, domain.SideEffect{

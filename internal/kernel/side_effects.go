@@ -114,7 +114,8 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 				}
 				existing = &se
 			}
-			if awaitingSideEffectAuthorization(*existing, d) {
+			if awaitingSideEffectAuthorization(*existing, d) &&
+				(existing.HeldPredicate == breakerPredicate || strings.Contains(existing.HeldPredicate, defectHoldMark)) {
 				asks, err := c.tx.Asks(ctx, &d.ID)
 				if err != nil {
 					return CheckSideEffectResult{}, err

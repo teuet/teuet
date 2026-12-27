@@ -2595,6 +2595,13 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 						return "", err
 					}
 					verifier.Deliveries, verifier.BaseRefs = map[domain.ID]domain.Hash{}, map[domain.ID]string{}
+					if len(published) == 0 {
+						landed, err := Landed(ctx, tx, *d)
+						if err != nil {
+							return "", err
+						}
+						verifier.Published = publishedTargets(ctx, tx, *d, landed)
+					}
 					for _, delivered := range repos {
 						verifier.Deliveries[delivered.RepoID] = delivered.CommitSHA256
 						repo, err := tx.Repository(ctx, delivered.RepoID)
@@ -2606,12 +2613,26 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				}
 			}
 			for _, check := range d.Intent.Acceptance {
+				if len(published) > 0 && !d.Bundled() {
+					if check.Kind == domain.CheckMutation {
+						continue
+					}
+					check.FailOnBase = false
+				}
 				if check.Kind.IsCommand() || check.Kind == "" {
 					verifier.Checks = append(verifier.Checks, check)
 				}
 			}
+			var keep func(domain.ID) bool
+			if len(published) > 0 && !d.Bundled() {
+				checked, err := PublishedVerifierRuns(ctx, tx, *d)
+				if err != nil {
+					return "", err
+				}
+				keep = func(id domain.ID) bool { return checked[id] }
+			}
 			var err error
-			if verifier.Checks, err = checksToRepeat(ctx, tx, *d, verifier.Checks); err != nil {
+			if verifier.Checks, err = checksToRepeat(ctx, tx, *d, verifier.Checks, keep); err != nil {
 				return "", err
 			}
 		} else {

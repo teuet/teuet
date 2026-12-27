@@ -312,7 +312,6 @@ func seedConfirmedFirstView(ctx context.Context, tx store.Tx, d domain.Dossier, 
 		if err != nil {
 			return err
 		}
-		verifyRuns[d.ID] = post
 		if err := recordProbe(post, domain.VerificationPass); err != nil {
 			return err
 		}

@@ -100,7 +100,7 @@ func TestCancelledReplayCleansWorktree(t *testing.T) {
 	t.Setenv("TEUET_TEST_REPLAYING", signal)
 	script := `#!/bin/sh
 case "$*" in
-    *" cherry-pick "*) touch "$TEUET_TEST_REPLAYING"; exec sleep 30 ;;
+    *" rebase "*) touch "$TEUET_TEST_REPLAYING"; exec sleep 30 ;;
 esac
 exec "$TEUET_TEST_GIT" "$@"
 `
@@ -120,7 +120,7 @@ exec "$TEUET_TEST_GIT" "$@"
 			break
 		}
 		if ctx.Err() != nil {
-			t.Fatalf("did not reach cherry-pick invocation: %v", <-done)
+			t.Fatalf("did not reach rebase invocation: %v", <-done)
 		}
 		time.Sleep(time.Millisecond)
 	}

@@ -302,38 +302,9 @@ func TestReopenedItemWithoutChecksLandsAgainInGit(t *testing.T) {
 	check(t, err)
 	repair := write("repaired\n")
 
-	held, d, _ := f.deliverThroughMerge(node.ID, d, 0)
-	op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
-	check(t, f.db.Update(f.ctx(), func(tx store.Tx) error {
-		return tx.InsertSideEffect(f.ctx(), domain.SideEffect{
-			OpID: op, DossierID: d.ID, RunID: held.ID, LeaseEpoch: held.LeaseEpoch, IntentRev: d.Intent.Rev,
-			Action: domain.ActionMerge, Target: "refs/heads/main", Irreversible: true,
-			State: domain.SideEffectFenceRejected, Reason: domain.SideEffectAuthorizationRequired,
-			HeldPredicate: "no further defect reported within the breaker window, or a human authorizes the effect",
-			RequestedAt:   f.clock.at, UpdatedAt: f.clock.at,
-		}, domain.AuditRow{
-			EventID: f.ids.NewID(), Kind: domain.EventSideEffectFenceRejected, EntityKind: domain.EntitySideEffect, EntityID: domain.ID(op),
-			DossierID: &d.ID, Actor: nodePrincipal(node.ID), At: f.clock.at,
-			Detail: domain.EventDetail{ReasonCode: domain.SideEffectAuthorizationRequired, RelatedIDs: []domain.ID{held.ID}},
-		})
-	}))
-	deadline := f.clock.at.Add(time.Hour)
-	_, err = f.l0.OpenAsk(f.ctx(), owner, kernel.AskRequest{
-		Kind: domain.AskAuthorization, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
-		RootCauseKey: "side_effect_authorization:" + string(op), Question: "Authorize the protected merge?",
-		Options: []string{"approve", "deny"}, Deadline: &deadline, TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1,
-	})
-	check(t, err)
-	f.receipt(node.ID, held, kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: "failure", ErrorMessage: domain.SideEffectAuthorizationRequired})
-
-	waiting, err := f.l0.PullLease(f.ctx(), nodePrincipal(node.ID), kernel.PullLeaseRequest{NodeID: node.ID})
-	check(t, err)
-	equal(t, "the merge is held", waiting.Leased, false)
-
-	f.sweep()
-	again, _ := f.pullRole(node.ID, domain.RunMerge)
+	again, _, _ := f.deliverThroughMerge(node.ID, d, 0)
 	land(again, repair)
-	asks := f.asks(&d.ID)
-	equal(t, "one question", len(asks), 1)
-	equal(t, "nobody had to answer it", asks[0].State, domain.AskWithdrawn)
+	_, err = f.l0.RecordVerdict(f.ctx(), owner, approval(f.dossier(d.ID), "approve-repair"))
+	check(t, err)
+	equal(t, "repair confirmed", f.dossier(d.ID).State, domain.DossierConfirmed)
 }

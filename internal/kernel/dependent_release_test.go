@@ -75,7 +75,7 @@ func TestDependentReleasedOnLandingTransition(t *testing.T) {
 		RunID: mergeRun.Run.ID, LeaseEpoch: mergeRun.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 	}))(t)
 
-	equal(t, "upstream still delivered", ff.dossier(upstream.ID).State, domain.DossierDelivered)
+	equal(t, "upstream confirmed", ff.dossier(upstream.ID).State, domain.DossierConfirmed)
 	equal(t, "dependent released immediately on landing", ff.dossier(dep.ID).WaitingOn, domain.WaitNone)
 }
 
@@ -204,7 +204,7 @@ func TestDependentWaitsForTwoRepositoriesAndExternalPublication(t *testing.T) {
 
 		equal(t, "incomplete two-repo publication still holds dependent", ff.dossier(dep.ID).WaitingOn, domain.WaitDeps)
 
-		// Land repo-2 (2 of 2): complete local publication releases dependent before post-merge check closes upstream.
+		// Land repo-2 (2 of 2): complete local publication releases the dependent.
 		m2 := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 		target2 := "repo-2:refs/heads/main"
 		op2 := domain.SideEffectOpID(upstream.ID, upstream.Intent.Rev, domain.ActionMerge, target2)
@@ -221,7 +221,7 @@ func TestDependentWaitsForTwoRepositoriesAndExternalPublication(t *testing.T) {
 			RunID: m2.Run.ID, LeaseEpoch: m2.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 		}))(t)
 
-		equal(t, "upstream still delivered awaiting post-merge check", ff.dossier(upstream.ID).State, domain.DossierDelivered)
+		equal(t, "upstream confirmed", ff.dossier(upstream.ID).State, domain.DossierConfirmed)
 		equal(t, "complete two-repo publication releases dependent", ff.dossier(dep.ID).WaitingOn, domain.WaitNone)
 	})
 

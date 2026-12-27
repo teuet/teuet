@@ -2,6 +2,7 @@ package merge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -193,7 +194,7 @@ func TestLocalGitFastForwardAndFence(t *testing.T) {
 			t.Fatalf("first result %+v err %v", res, err)
 		}
 		second, err := runner.Execute(ctx, root, "merge-run", 4, "repo-1", fleetCand("d2", 1, bOID))
-		if err != nil || second.State != domain.SideEffectFenceRejected {
+		if !errors.Is(err, ErrApplyFailed) || second.State == domain.SideEffectCommitted {
 			t.Fatalf("second result %+v err %v", second, err)
 		}
 		if got := rev(t, root, "refs/heads/main"); got != aOID || res.PublishedOID != aOID {

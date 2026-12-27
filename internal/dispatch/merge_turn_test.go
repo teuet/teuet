@@ -2,17 +2,14 @@ package dispatch
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// At most one merge run per repository is leased at a time (SPEC §4.9): a second merge on the
-// same repository waits even with disjoint paths until the first ends, a merge on another
-// repository leases at once, and priority order decides who goes first.
-func TestOneMergePerRepository(t *testing.T) {
+// Merge leases follow priority and can overlap on one repository.
+func TestConcurrentMergesShareRepository(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 
@@ -74,7 +71,7 @@ func TestOneMergePerRepository(t *testing.T) {
 
 	// dHigh is queued later than dLow on the same repo with a disjoint path, but has higher
 	// priority so it must go first.
-	dHigh, highRun := addDeliveredMerge("dos-high", "kr-high", "repo-1", "pkg/bob", "merge-high", now.Add(time.Second))
+	_, highRun := addDeliveredMerge("dos-high", "kr-high", "repo-1", "pkg/bob", "merge-high", now.Add(time.Second))
 	// dOther targets a second repository.
 	_, otherRun := addDeliveredMerge("dos-other", "obj-1", "repo-2", "pkg/other", "merge-other", now.Add(2*time.Second))
 	dOther := tx.dossiers["dos-other"]
@@ -96,55 +93,18 @@ func TestOneMergePerRepository(t *testing.T) {
 		return res
 	}
 
-	checkWait := func() {
-		t.Helper()
-		waits, err := s.Waits(ctx, tx, PullRequest{Now: now})
-		if hold := waits[lowRun.ID].Detail; err != nil || hold == nil || hold.Ref != dHigh.ID || !strings.HasSuffix(hold.Token, ":repo-1") {
-			t.Fatalf("merge wait = %+v, %v", hold, err)
-		}
-	}
-	checkWait()
-
 	// 1. Higher priority on repo-1 goes first.
 	first := pull()
 	if !first.Leased || first.Run == nil || first.Run.ID != highRun.ID {
 		t.Fatalf("first pull = %+v, want higher-priority %s", first, highRun.ID)
 	}
 
-	// 2. While highRun is running on repo-1, the merge on repo-2 leases at once.
 	second := pull()
-	if !second.Leased || second.Run == nil || second.Run.ID != otherRun.ID {
-		t.Fatalf("second pull = %+v, want other-repo %s", second, otherRun.ID)
+	if !second.Leased || second.Run.ID != lowRun.ID {
+		t.Fatalf("concurrent merge lease = %+v, want %s", second, lowRun.ID)
 	}
-
-	// 3. The second merge on repo-1 (disjoint path) is NOT leased while highRun is still running.
 	third := pull()
-	if third.Leased {
-		t.Fatalf("third pull leased %s while %s was still active on repo-1", third.Run.ID, highRun.ID)
-	}
-	checkWait()
-
-	// 4. Once highRun ends, the second merge on repo-1 is leased.
-	ended := now.Add(time.Minute)
-	succeeded := domain.RunSucceeded
-	doneHigh := tx.runs[highRun.ID]
-	doneHigh.EndedAt = &ended
-	doneHigh.Outcome = &succeeded
-	tx.runs[highRun.ID] = doneHigh
-	for id, c := range tx.claims {
-		if c.RunID == highRun.ID {
-			c.ReleasedAt = &ended
-			tx.claims[id] = c
-		}
-	}
-	tx.sideEffects = append(tx.sideEffects, domain.SideEffect{
-		DossierID: dHigh.ID, RunID: highRun.ID, IntentRev: dHigh.Intent.Rev,
-		OpID:      domain.SideEffectOpID(dHigh.ID, dHigh.Intent.Rev, domain.ActionMerge, "refs/heads/main"),
-		ResultRef: strings.Repeat("b", 40), Action: domain.ActionMerge, State: domain.SideEffectCommitted,
-	})
-
-	fourth := pull()
-	if !fourth.Leased || fourth.Run == nil || fourth.Run.ID != lowRun.ID {
-		t.Fatalf("fourth pull = %+v, want %s after %s ended", fourth, lowRun.ID, highRun.ID)
+	if !third.Leased || third.Run.ID != otherRun.ID {
+		t.Fatalf("other-repository merge lease = %+v, want %s", third, otherRun.ID)
 	}
 }

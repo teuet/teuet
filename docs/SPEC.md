@@ -489,7 +489,7 @@ An answer under a grant needs `--reason`, is audited with the grant and stands i
 - These runs are leased to the worker's node only. When that is lost, retired, no longer eligible or cannot run the checks (three inconclusive rounds), a new run starts on any node with the last message in its brief, and L2 is woken. A session that cannot be resumed is no second stop.
 - The commit rule covers items with one repository. An operation (§4.10) goes to L2 or the owner instead.
 
-**After publication.** L0 uses the delivery's pre-merge passes for confirmation. It schedules no item checks after landing. Older regression receipts and dispositions stay in the ledger.
+**After publication.** For Git merges L0 confirms from the delivery's pre-merge passes. Publisher deliveries still verify the confirmed content before the item closes. Older regression receipts and dispositions stay in the ledger.
 
 **One evaluation.** A verdict, dismissed finding, receipt, sweep, or answer that releases a hold or settles a check is recorded first; then L0 evaluates the item once, from ledger facts alone. The first matching row applies; after "continue" the delivered rows follow. *Full approval* is by the human, relayed, or delegated under an `acceptance` grant; *any approval* adds one under a `verdict` grant. *Now* means recorded in the same transaction. A decision on a delivered item also queues what the delivery still owes.
 

@@ -2890,10 +2890,15 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 	baseTips := map[domain.ID]string{} // the protected branch of each repository of an unmerged delivery over several
 	worktreePath := cmp.Or(payload.Worktree, run.WorktreePath)
 	ownedCheckout := true
-	commits := payload.Published
-	if len(commits) == 0 && len(payload.Deliveries) > 1 {
-		commits = map[domain.ID]string{}
+	commits := maps.Clone(payload.Published)
+	if len(payload.Deliveries) > 1 {
+		if commits == nil {
+			commits = map[domain.ID]string{}
+		}
 		for id, hash := range payload.Deliveries {
+			if commits[id] != "" {
+				continue
+			}
 			oid, err := a.readCommit(ctx, hash)
 			if err != nil {
 				return environmentFailure("read delivery commit for repository %q: %v", id, err)

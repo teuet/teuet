@@ -210,7 +210,7 @@ func TestItemNamesItsBranch(t *testing.T) {
 	t.Run("landed before the scan", func(t *testing.T) { landReleaseItems(t, false) })
 	t.Run("scanned before the report", func(t *testing.T) { landReleaseItems(t, true) })
 	t.Run("refusals", refusedBranches)
-	t.Run("repeated check", repeatedCheckOnBranch)
+	t.Run("check uses the selected branch", checkOnBranch)
 }
 
 // landReleaseItems publishes three items for release/1, one for main and one bound to release/2,
@@ -384,7 +384,7 @@ func refusedBranches(t *testing.T) {
 
 // repeatedCheckOnBranch merges locally into release/1. The check repeated after the merge runs on
 // the head of that branch, not of main.
-func repeatedCheckOnBranch(t *testing.T) {
+func checkOnBranch(t *testing.T) {
 	const release = "refs/heads/release/1"
 	f := newBranchFixture(t)
 	d, err := f.create("Check the release", domain.CheckProbe, domain.RepoTarget{RepoID: f.repo.ID, Branch: "release/1"})
@@ -420,11 +420,5 @@ func repeatedCheckOnBranch(t *testing.T) {
 	})
 	check(t, err)
 	f.receipt(f.node.ID, *merge.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded})
-
-	if first := verify(domain.VerificationFail); first.MainHead || first.BaseRef != "" {
-		t.Fatalf("first check after the merge = %+v, want the merged commit alone", first)
-	}
-	if again := verify(domain.VerificationPass); !again.MainHead || again.BaseRef != release {
-		t.Fatalf("repeated check = %+v, want the head of %s", again, release)
-	}
+	equal(t, "confirmed using the delivery check", f.dossier(d.ID).State, domain.DossierConfirmed)
 }
