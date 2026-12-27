@@ -34,6 +34,7 @@ func (a *agent) observeCheck(ctx context.Context, run domain.Run, id domain.ID) 
 }
 
 func (a *agent) verifyCheck(ctx context.Context, run domain.Run, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
+	var threads int
 	for {
 		if err := ctx.Err(); err != nil {
 			return plugin.VerifyResult{}, err
@@ -46,6 +47,7 @@ func (a *agent) verifyCheck(ctx context.Context, run domain.Run, req plugin.Veri
 		allowed := memoryOK && (!machine.cpuStalled() || run.Role == domain.RunVerifier && a.runningChecks == 0)
 		if allowed {
 			a.runningChecks++
+			threads = machine.UsableCores() / a.runningChecks
 		}
 		a.mu.Unlock()
 		if allowed {
@@ -64,5 +66,7 @@ func (a *agent) verifyCheck(ctx context.Context, run domain.Run, req plugin.Veri
 	}()
 	ctx, done := a.observeCheck(ctx, run, req.Check.ID)
 	defer done()
+	req.Env = make(map[string]string)
+	plugin.CapCPU(req.Env, threads)
 	return a.verifier.Verify(ctx, req)
 }

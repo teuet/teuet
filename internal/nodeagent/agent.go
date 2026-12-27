@@ -181,7 +181,6 @@ type agent struct {
 	memorySampleMu     sync.Mutex // serializes process snapshots
 	activeVerifiers    int
 	runningChecks      int        // local checks actually executing, including shadow checks
-	extraChecks        int        // additional check places without leases
 	checkAdmission     sync.Mutex // keeps check reservations and pull capacity in step
 	workReady          chan struct{}
 	pools              map[domain.ID]domain.PoolSnapshot // L0's answer to the last probe of each pool
@@ -1944,7 +1943,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		key, value, _ := strings.Cut(entry, "=")
 		env[key] = value
 	}
-	maps.Copy(env, a.cpuEnv())
+	// Model runs keep modest build parallelism while sharing the node with checks.
+	plugin.CapCPU(env, 2)
 	setDefaultEnv(env, "GIT_TERMINAL_PROMPT", "0")
 	a.mu.Lock()
 	isolate := a.cfg.IsolateUserConfig
@@ -2947,11 +2947,9 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 				wave.requests[i].Check, wave.requests[i].CoveredBy = omitCoveredScopedPackages(wave.requests[i].Check, coveredPackages)
 			}
 		}
-		results, err := a.runChecks(ctx, len(wave.requests), prepare != nil, func(ctx context.Context, i int, env map[string]string) (plugin.VerifyResult, error) {
-			req := wave.requests[i]
-			req.Env = env
-			return a.verifyInCheckWorkspace(ctx, run, req, prepare)
-		}, nil, func(done checkCompletion) bool { return !batchSuite && done.err != nil })
+		results, err := a.runChecks(ctx, len(wave.requests), prepare != nil, func(ctx context.Context, i int) (plugin.VerifyResult, error) {
+			return a.verifyInCheckWorkspace(ctx, run, wave.requests[i], prepare)
+		}, func(done checkCompletion) bool { return !batchSuite && done.err != nil })
 		if err != nil {
 			return environmentFailure("verify delivery: %v", err)
 		}
@@ -3004,7 +3002,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 		PackagesBrokenOnBase: brokenPackages(brokenOnBase, domain.MaxPackagesBrokenOnBase)}
 	a.findBrokenBases(ctx, plugin.VerifyRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, DossierID: dossierID, IntentRev: run.IntentRev,
-		DeliverySHA256: payload.DeliverySHA256, Worktree: worktreePath, Env: a.cpuEnv(),
+		DeliverySHA256: payload.DeliverySHA256, Worktree: worktreePath,
 		OnOutput: func() { a.touchLastEvent(run.ID, run.LeaseEpoch, a.now()) },
 	}, run, baseTips, &receipt)
 	return receipt
@@ -4501,19 +4499,6 @@ func (a *agent) closeRuntimes() {
 	for _, rt := range toClose {
 		_ = rt.Close()
 	}
-}
-
-// cpuEnv is the per-run CPU cap (plugin.CapCPU), computed from this process's live CPU set
-// and the runs active when this run starts.
-func (a *agent) cpuEnv() map[string]string {
-	cores := a.readMachine().UsableCores()
-	a.mu.Lock()
-	// Batch peers have leases for their receipts but do not run commands.
-	active := max(1, a.inFlightWorkers+a.activeVerifiers-a.extraChecks, len(a.activeRuntimes))
-	a.mu.Unlock()
-	env := map[string]string{}
-	plugin.CapCPU(env, cores, active)
-	return env
 }
 
 func setDefaultEnv(env map[string]string, key, value string) {

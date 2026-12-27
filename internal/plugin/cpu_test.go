@@ -5,20 +5,18 @@ import (
 	"testing"
 )
 
-// TestRunEnvCapsCPUByConcurrency checks that each run's Go parallelism is its share of the
-// node's cores, never below two.
-func TestRunEnvCapsCPUByConcurrency(t *testing.T) {
+func TestCapCPU(t *testing.T) {
 	for _, tc := range []struct {
-		name              string
-		cpus, concurrency int
-		wantProcs         string
+		name      string
+		threads   int
+		wantProcs string
 	}{
-		{name: "share of 32 cores across 10 runs", cpus: 32, concurrency: 10, wantProcs: "3"},
-		{name: "floor of two on a small node", cpus: 4, concurrency: 10, wantProcs: "2"},
+		{name: "requested limit", threads: 3, wantProcs: "3"},
+		{name: "floor of two", threads: 0, wantProcs: "2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := map[string]string{}
-			CapCPU(env, tc.cpus, tc.concurrency)
+			CapCPU(env, tc.threads)
 			if env["GOMAXPROCS"] != tc.wantProcs {
 				t.Fatalf("GOMAXPROCS = %q, want %q", env["GOMAXPROCS"], tc.wantProcs)
 			}

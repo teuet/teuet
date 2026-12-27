@@ -98,7 +98,6 @@ func (a *agent) evaluateShadowChecks(ctx context.Context, run domain.Run, worktr
 			IntentRev:  run.IntentRev,
 			Check:      chk,
 			Worktree:   worktreePath,
-			Env:        a.cpuEnv(),
 		})
 		passed := err == nil && res.Result == domain.VerificationPass
 		if !passed && (chk.Required || !hasRequired) {

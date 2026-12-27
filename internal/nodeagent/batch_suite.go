@@ -32,7 +32,7 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 		}
 		req := plugin.VerifyRequest{
 			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, IntentRev: run.IntentRev,
-			Fresh: true, Env: a.cpuEnv(),
+			Fresh:    true,
 			OnOutput: func() { a.touchLastEvent(run.ID, run.LeaseEpoch, a.now()) },
 		}
 		for _, check := range checks {

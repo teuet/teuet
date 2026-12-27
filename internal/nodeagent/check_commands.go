@@ -25,58 +25,40 @@ type checkCompletion struct {
 
 // runChecks fills free verifier places while collecting receipts in check order.
 func (a *agent) runChecks(ctx context.Context, count int, parallel bool,
-	verify func(context.Context, int, map[string]string) (plugin.VerifyResult, error),
-	before func() error, stop func(checkCompletion) bool,
+	verify func(context.Context, int) (plugin.VerifyResult, error), stop func(checkCompletion) bool,
 ) ([]checkCompletion, error) {
 	type completion struct {
-		index, cpus int
+		index int
 		checkCompletion
 	}
 	results := make([]checkCompletion, count)
 	completed := make(chan completion, count)
-	next, running, usedCPUs := 0, 0, 0
+	next, running := 0, 0
 	stopped := false
-	var err error
 	for {
 		var changed <-chan struct{}
 		if !stopped && ctx.Err() == nil && next < count {
 			if parallel {
 				changed = a.checkCapacityChanges()
 			}
-			width, cpus := a.admitChecks(count-next, running, usedCPUs, parallel)
-			if width > 0 && before != nil {
-				if err = before(); err != nil {
-					a.releaseCheckSlots(width - 1 + min(1, running))
-					stopped = true
-					width = 0
-				}
+			width := a.admitChecks(count-next, running, parallel)
+			for i := next; i < next+width; i++ {
+				go func() {
+					done := completion{index: i}
+					defer func() { completed <- done }()
+					done.result, done.err = verify(ctx, i)
+				}()
 			}
-			if width > 0 {
-				env := map[string]string{}
-				plugin.CapCheckCPU(env, cpus, 1)
-				for i := next; i < next+width; i++ {
-					go func() {
-						done := completion{index: i, cpus: cpus}
-						defer func() { completed <- done }()
-						done.result, done.err = verify(ctx, i, env)
-					}()
-				}
-				next += width
-				running += width
-				usedCPUs += width * cpus
-			}
+			next += width
+			running += width
 		}
 		if running == 0 {
-			if err == nil {
-				err = ctx.Err()
-			}
-			return results[:next], err
+			return results[:next], ctx.Err()
 		}
 		select {
 		case done := <-completed:
 			results[done.index] = done.checkCompletion
 			running--
-			usedCPUs -= done.cpus
 			// The last command uses the lease's own place.
 			if running > 0 {
 				a.releaseCheckSlots(1)
@@ -87,39 +69,29 @@ func (a *agent) runChecks(ctx context.Context, count int, parallel bool,
 	}
 }
 
-func (a *agent) admitChecks(pending, running, usedCPUs int, parallel bool) (width, cpus int) {
-	machine := a.readMachine()
-	cores := machine.UsableCores()
-	admitting := parallel && !machine.cpuStalled() && !machine.memoryStalled() && a.checkAdmission.TryLock()
-	if admitting {
-		defer a.checkAdmission.Unlock()
+func (a *agent) admitChecks(pending, running int, parallel bool) int {
+	base := 1 - min(1, running)
+	if !parallel {
+		return base
 	}
+	machine := a.readMachine()
+	if machine.memoryStalled() || machine.cpuStalled() || !a.checkAdmission.TryLock() {
+		return base
+	}
+	defer a.checkAdmission.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	share := a.checkCPUShareLocked(cores)
-	base := 1 - min(1, running)
-	width = base
-	if admitting {
-		_, room := a.capacityLocked()
-		free := room.Verifiers
-		if free > 0 && a.machine.MemoryTotal > 0 && (a.machine.runMemory == nil || a.memoryError != nil) {
-			free = CheckRunCapacity(RunCapacityInput{
-				Configured: a.activeVerifiers + free, Active: a.activeVerifiers,
-				Machine: a.machine, Starting: a.activeVerifiers,
-			}).More
-		}
-		extra := min(pending-base, free, max(0, share-usedCPUs-base), checkDirSlots-running-base)
-		a.activeVerifiers += extra
-		a.extraChecks += extra
-		width += extra
+	_, room := a.capacityLocked()
+	free := room.Verifiers
+	if free > 0 && a.machine.MemoryTotal > 0 && (a.machine.runMemory == nil || a.memoryError != nil) {
+		free = CheckRunCapacity(RunCapacityInput{
+			Configured: a.activeVerifiers + free, Active: a.activeVerifiers,
+			Machine: a.machine, Starting: a.activeVerifiers,
+		}).More
 	}
-	// Keep CPU headroom for pending checks that can join as verifier places open.
-	// An already running Go process keeps the CPU cap it started with.
-	lanes := 1
-	if parallel {
-		lanes = max(1, min(pending, effectiveVerifierLimit(a.verifierConfigured, cores)-running))
-	}
-	return width, max(1, (share-usedCPUs)/max(width, lanes))
+	extra := min(pending-base, free, checkDirSlots-running-base)
+	a.activeVerifiers += extra
+	return base + extra
 }
 
 func (a *agent) checkCapacityChanges() <-chan struct{} {
@@ -144,15 +116,9 @@ func (a *agent) releaseCheckSlots(extra int) {
 	}
 	a.mu.Lock()
 	a.activeVerifiers -= extra
-	a.extraChecks -= extra
 	a.notifyCheckCapacityLocked()
 	a.mu.Unlock()
 	a.wakePoll()
-}
-
-func (a *agent) checkCPUShareLocked(cores int) int {
-	runs := max(1, a.inFlightWorkers+a.activeVerifiers-a.extraChecks, len(a.activeRuntimes))
-	return max(1, cores/runs)
 }
 
 // Each isolated check also gets a private temporary directory for the files

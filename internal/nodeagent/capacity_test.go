@@ -176,7 +176,7 @@ func TestParseNodeConfigConcurrencyModes(t *testing.T) {
 	}
 }
 
-func TestAutomaticConcurrencyMemoryPoolAndCPUCap(t *testing.T) {
+func TestAutomaticConcurrencyMemoryAndPool(t *testing.T) {
 	const gib = uint64(1 << 30)
 
 	t.Run("automatic starts multiple runs and respects memory short", func(t *testing.T) {
@@ -265,43 +265,6 @@ func TestAutomaticConcurrencyMemoryPoolAndCPUCap(t *testing.T) {
 		cap, _ := ag.capacity()
 		if cap.Allowed || cap.Limit != LimitPool {
 			t.Fatalf("runCapacity with 100%% reserve = %+v, want LimitPool", cap)
-		}
-	})
-
-	t.Run("CPU cap follows active runs and changed CPU set", func(t *testing.T) {
-		var cpus atomic.Int32
-		cpus.Store(16)
-		ag := New(Config{
-			NodeID: "node-alice", Concurrency: 0,
-			Machine: func() Machine {
-				c := int(cpus.Load())
-				return Machine{Cores: 32, CPUSet: c, MemoryTotal: 64 * gib, MemoryAvailable: 48 * gib}
-			},
-		}, &fakeKernelClient{}, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
-
-		// Few active runs (1): 16 / 1 = 16.
-		ag.mu.Lock()
-		ag.inFlightWorkers = 1
-		ag.mu.Unlock()
-		if got := ag.cpuEnv()["GOMAXPROCS"]; got != "16" {
-			t.Fatalf("1 active run on 16-core CPU set: GOMAXPROCS = %q, want 16", got)
-		}
-
-		// Many active runs (10): max(2, 16/10) = 2.
-		ag.mu.Lock()
-		ag.inFlightWorkers = 10
-		ag.mu.Unlock()
-		if got := ag.cpuEnv()["GOMAXPROCS"]; got != "2" {
-			t.Fatalf("10 active runs on 16-core CPU set: GOMAXPROCS = %q, want 2", got)
-		}
-
-		// CPU set shrinks to 6 with 2 active runs: 6 / 2 = 3.
-		cpus.Store(6)
-		ag.mu.Lock()
-		ag.inFlightWorkers = 2
-		ag.mu.Unlock()
-		if got := ag.cpuEnv()["GOMAXPROCS"]; got != "3" {
-			t.Fatalf("2 active runs after CPU set changed to 6: GOMAXPROCS = %q, want 3", got)
 		}
 	})
 
@@ -877,8 +840,7 @@ func TestRunMemoryCapacityOnBusyNode(t *testing.T) {
 	if got.More < 7 {
 		t.Fatalf("41 GiB available with 14 runs using 8.5 GB: %+v, want room for seven more workers", got)
 	}
-	a.extraChecks = 2
-	a.activeVerifiers += a.extraChecks
+	a.activeVerifiers += 2
 	if withChecks, _ := a.capacity(); withChecks.More != got.More {
 		t.Fatalf("parallel commands changed worker room from %d to %d", got.More, withChecks.More)
 	}
