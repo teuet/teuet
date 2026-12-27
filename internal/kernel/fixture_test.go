@@ -692,7 +692,7 @@ func (tx *testTx) Audit(_ context.Context, f store.AuditFilter) ([]domain.AuditR
 	if slices.Equal(f.Kinds, teamDecisionAuditKinds) {
 		tx.teamScanCalls++
 	}
-	return slices.DeleteFunc(slices.Clone(tx.events), func(ev domain.AuditRow) bool {
+	return slices.DeleteFunc(slices.Clone(tx.events[min(f.AfterPosition, int64(len(tx.events))):]), func(ev domain.AuditRow) bool {
 		return (f.TokenItem != "" && (ev.Detail.TokenIncrease == nil || f.TokenItem != ev.Detail.TokenIncrease.Item)) ||
 			(f.EntityID != nil && *f.EntityID != ev.EntityID) || (f.DossierID != nil && !sameOptional(f.DossierID, ev.DossierID)) ||
 			(len(f.DossierIDs) > 0 && (ev.DossierID == nil || !slices.Contains(f.DossierIDs, *ev.DossierID))) ||
@@ -718,6 +718,10 @@ func (tx *testTx) OutboxRetentionCursor(context.Context, time.Time) (int64, erro
 
 // LatestCursor mirrors Outbox's cursor numbering: the fixture's outbox never prunes, so the
 // latest cursor is just the event count.
+func (tx *testTx) LatestAuditPosition(context.Context) (int64, error) {
+	return int64(len(tx.events)), nil
+}
+
 func (tx *testTx) LatestCursor(context.Context) (int64, error) { return int64(len(tx.events)), nil }
 
 func (tx *testTx) AppendEvent(_ context.Context, ev domain.AuditRow) error {

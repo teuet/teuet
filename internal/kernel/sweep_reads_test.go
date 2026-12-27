@@ -184,3 +184,36 @@ func TestSweepBudgetSeesRunSettlement(t *testing.T) {
 	after := unwrap(tx.EnqueueBudget(ctx, d, now))(t)
 	equal(t, "cap after settlement", after.CapReached(d.Budget), "dossier token cap reached")
 }
+
+type writingSweepStore struct {
+	store.Store
+	reads int
+}
+
+func (s *writingSweepStore) View(ctx context.Context, fn func(store.Reader) error) error {
+	s.reads++
+	if s.reads > 4 {
+		return fmt.Errorf("sweep repeatedly restarted its read")
+	}
+	if err := s.Store.View(ctx, fn); err != nil {
+		return err
+	}
+	return s.Store.Update(ctx, func(tx store.Tx) error {
+		return tx.AppendEvent(ctx, domain.AuditRow{
+			EventID: domain.ID(fmt.Sprintf("intervening-%d", s.reads)),
+			Kind:    domain.EventOKRPrioritySet, EntityKind: domain.EntityObjective, EntityID: "example",
+			Actor: l0, At: time.Date(2030, 1, 15, 12, 0, 0, 0, time.UTC),
+		})
+	})
+}
+
+func TestSweepCompletesWithAnEventAfterEveryRead(t *testing.T) {
+	ctx := t.Context()
+	db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
+	t.Cleanup(func() { check(t, db.Close()) })
+	writing := &writingSweepStore{Store: db}
+	clock := &manualClock{at: time.Date(2030, 1, 15, 12, 0, 0, 0, time.UTC)}
+	svc := New(writing, clock, &sequentialIDs{}, Config{}, nil, nil)
+	check(t, svc.Sweep(ctx))
+	equal(t, "snapshot and retention reads", writing.reads, 2)
+}

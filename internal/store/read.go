@@ -529,6 +529,10 @@ func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
 			args = append(args, kind)
 		}
 	}
+	if filter.AfterPosition != 0 {
+		predicate += " AND rowid > ?"
+		args = append(args, filter.AfterPosition)
+	}
 	if filter.AfterRev != nil {
 		predicate += " AND dossier_rev > ?"
 		args = append(args, *filter.AfterRev)
@@ -541,7 +545,7 @@ func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
 	// and let SQLite look up their payloads in rowid order. A single kind without time or
 	// revision bounds is already ordered by rowid in the kind (or dossier+kind) index.
 	hasRange := !filter.Window.From.IsZero() || !filter.Window.To.IsZero() || filter.AfterRev != nil || filter.ThroughRev != nil
-	if !postgres && len(args) > 0 && (len(filter.Kinds) != 1 || hasRange) {
+	if !postgres && filter.AfterPosition == 0 && len(args) > 0 && (len(filter.Kinds) != 1 || hasRange) {
 		predicate = " WHERE rowid IN (SELECT rowid FROM audit_events" + predicate + ")"
 	}
 	// Audit rows read in commit order. The append-only table's rowid keeps it, so history
@@ -572,6 +576,10 @@ func scanCursor(row scanner) (int64, error) {
 	var cursor int64
 	err := row.Scan(&cursor)
 	return cursor, err
+}
+
+func (r *ledgerReader) LatestAuditPosition(ctx context.Context) (int64, error) {
+	return readOne(ctx, r.tx, scanCursor, "SELECT COALESCE(MAX(rowid), 0) FROM audit_events")
 }
 
 func (r *ledgerReader) LatestCursor(ctx context.Context) (int64, error) {

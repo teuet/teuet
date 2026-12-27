@@ -2,7 +2,6 @@ package kernel
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -70,15 +69,11 @@ func (s *service) ReportDefect(ctx context.Context, actor domain.Principal, req 
 
 // Sweep runs periodic maintenance and drains any resulting CAS expiry requests.
 func (s *service) Sweep(ctx context.Context) error {
-	for {
-		cursor, runs, err := readSweepRuns(ctx, s.db)
-		if err != nil {
-			return err
-		}
-		if err = s.sweep(ctx, cursor, runs); !errors.Is(err, errSweepSnapshotChanged) {
-			return err
-		}
+	cursor, runs, err := readSweepRuns(ctx, s.db)
+	if err != nil {
+		return err
 	}
+	return s.sweep(ctx, cursor, runs)
 }
 
 func (s *service) sweep(ctx context.Context, cursor int64, runs []domain.Run) error {

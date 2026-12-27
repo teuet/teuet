@@ -69,14 +69,15 @@ type Database interface {
 // AuditFilter selects events; empty fields are unbounded and nonempty fields are ANDed (SPEC §7.1, §14.2).
 // AfterRev is exclusive and ThroughRev inclusive. A revision bound selects only revision-bearing rows.
 type AuditFilter struct {
-	Window     domain.TimeRange
-	TokenItem  domain.ID
-	EntityID   *domain.ID
-	DossierID  *domain.ID
-	DossierIDs []domain.ID
-	Kinds      []domain.EventKind
-	AfterRev   *domain.Revision
-	ThroughRev *domain.Revision
+	Window        domain.TimeRange
+	TokenItem     domain.ID
+	EntityID      *domain.ID
+	DossierID     *domain.ID
+	DossierIDs    []domain.ID
+	Kinds         []domain.EventKind
+	AfterPosition int64 // exclusive audit position, independent of outbox retention
+	AfterRev      *domain.Revision
+	ThroughRev    *domain.Revision
 }
 
 // Reader reads one snapshot. Lists have deterministic order by primary key, except Audit and Outbox
@@ -135,6 +136,7 @@ type Reader interface {
 	ObservationByKey(context.Context, domain.ID, string) (domain.Observation, error)
 	Observations(context.Context, *domain.ID) ([]domain.Observation, error)
 	Audit(context.Context, AuditFilter) ([]domain.AuditRow, error)
+	LatestAuditPosition(context.Context) (int64, error)
 	// ActionEntry is the first event the principal wrote under an action token, or ErrNotFound.
 	ActionEntry(ctx context.Context, principal domain.Principal, token string) (domain.AuditRow, error)
 	Outbox(context.Context, int64, int) ([]domain.OutboxRow, error)
