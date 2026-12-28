@@ -55,7 +55,7 @@ func CheckoutOutOfSpace(err error) bool {
 
 // CheckoutCommit fetches a private pack of the selected commits and visible branches and tags.
 // Local clone would copy unreachable objects as well when it cannot hard link.
-func CheckoutCommit(ctx context.Context, source, path, head, base string) error {
+func CheckoutCommit(ctx context.Context, source, path, head, base string, extra ...string) error {
 	source, err := filepath.Abs(source)
 	if err != nil {
 		return err
@@ -86,6 +86,7 @@ func CheckoutCommit(ctx context.Context, source, path, head, base string) error 
 	if base != "" && base != head {
 		refs = append(refs, base)
 	}
+	refs = append(refs, extra...)
 	if _, err := RunGit(ctx, path, append([]string{"-c", "fetch.unpackLimit=1", "fetch", "--update-head-ok", "--update-shallow", "--no-tags", "--no-write-fetch-head", "--", source}, refs...)...); err != nil {
 		return err
 	}

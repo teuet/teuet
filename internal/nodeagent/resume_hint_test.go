@@ -711,6 +711,7 @@ func TestResumedRunDeliversEarlierCommit(t *testing.T) {
 		writeSnapshotFile(t, repo, "bob.txt", "bob follows up\n")
 		testGit(t, repo, "add", "bob.txt")
 		testGit(t, repo, "commit", "-m", "bob advances main again")
+		advanced := testGit(t, repo, "rev-parse", "HEAD")
 		var workerOID string
 
 		rt := &fakeRuntime{
@@ -719,6 +720,9 @@ func TestResumedRunDeliversEarlierCommit(t *testing.T) {
 				head := testGit(t, req.CWD, "rev-parse", "HEAD")
 				if head != replayed || req.CWD != wt.Path || req.SessionID == "" {
 					t.Fatalf("resumed at %s in %s with session %q, want %s in %s", head, req.CWD, req.SessionID, replayed, wt.Path)
+				}
+				if req.SessionID == "revised" {
+					testGit(t, req.CWD, "rebase", advanced)
 				}
 				if req.SessionID == "edit" {
 					writeSnapshotFile(t, req.CWD, "alice.txt", "alice fixes the delivery\n")
@@ -762,7 +766,24 @@ func TestResumedRunDeliversEarlierCommit(t *testing.T) {
 		if receipt.Outcome != domain.RunFailed || receipt.DeliverySHA256 != nil || !strings.Contains(receipt.ErrorMessage, domain.NoCommitMessage) {
 			t.Fatalf("resumed receipt = %+v, want no delivery and %q", receipt, domain.NoCommitMessage)
 		}
-		runB.ID, runB.LeaseEpoch, runB.SessionID = "run-C", 3, "edit"
+		runB.ID, runB.LeaseEpoch, runB.SessionID, runB.Cause = "run-C", 3, "revised", domain.RunCauseGoalChanged
+		lease.ReviewArtifact = ""
+		receipt = runOnce(lease)
+		if receipt.Outcome != domain.RunSucceeded || receipt.DeliverySHA256 == nil {
+			t.Fatalf("receipt after revised goal = %+v, want delivery of a commit never recorded before", receipt)
+		}
+		testGit(t, wt.Path, "reset", "--hard", replayed)
+		if _, err := plugin.PutCommit(casRoot, replayed); err != nil {
+			t.Fatal(err)
+		}
+		runB.LeaseEpoch = 4
+		receipt = runOnce(lease)
+		if receipt.Outcome != domain.RunFailed || receipt.DeliverySHA256 != nil || !strings.Contains(receipt.ErrorMessage, domain.NoCommitMessage) {
+			t.Fatalf("receipt after revised goal = %+v, want no delivery for a replay", receipt)
+		}
+		testGit(t, wt.Path, "reset", "--hard", replayed)
+		lease.ReviewArtifact = delivered.SHA256
+		runB.ID, runB.LeaseEpoch, runB.SessionID, runB.Cause = "run-D", 5, "edit", ""
 		receipt = runOnce(lease)
 		if receipt.Outcome != domain.RunSucceeded || receipt.DeliverySHA256 == nil {
 			t.Fatalf("resumed receipt = %+v, want delivery after further work", receipt)

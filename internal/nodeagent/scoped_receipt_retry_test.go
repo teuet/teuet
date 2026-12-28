@@ -2,6 +2,7 @@ package nodeagent
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -16,12 +17,13 @@ import (
 )
 
 func TestUndeclaredScopedRetryFromReceipt(t *testing.T) {
-	for _, name := range []string{"red base", "regression against repaired base", "inherited red base", "conflict with repaired base", "other inconclusive"} {
+	for _, name := range []string{"red base", "regression against repaired base", "inherited red base", "conflict with repaired base", "older commit", "other inconclusive"} {
 		t.Run(name, func(t *testing.T) {
 			red := name != "other inconclusive"
 			regression := name == "regression against repaired base"
 			inherited := name == "inherited red base"
 			conflict := name == "conflict with repaired base"
+			stale := name == "older commit"
 			root := t.TempDir()
 			objects, err := cas.NewLocal(cas.LocalConfig{Root: root})
 			if err != nil {
@@ -33,7 +35,8 @@ func TestUndeclaredScopedRetryFromReceipt(t *testing.T) {
 			if red {
 				baseFile += "var _ = missing\n"
 			}
-			base := x.commit(x.main(), "go.mod=module example.invalid/m\n\ngo 1.24\n", "example.go="+baseFile)
+			old := x.main()
+			base := x.commit(old, "go.mod=module example.invalid/m\n\ngo 1.24\n", "example.go="+baseFile)
 			testGit(t, x.root, "merge", "--ff-only", base)
 			x.repo, err = x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{Root: x.root, All: true})
 			x.ok(err)
@@ -43,6 +46,13 @@ func TestUndeclaredScopedRetryFromReceipt(t *testing.T) {
 				x.ok(x.l0.Ingest(x.ctx, observer.Scan{RepoID: x.repo.ID, BaseRev: repos[0].Rev,
 					Tips: []domain.GitTip{{Ref: "refs/heads/main", OID: oid}},
 				}))
+			}
+			var remote string
+			if regression {
+				remote = t.TempDir()
+				testGit(t, remote, "init", "--bare")
+				testGit(t, x.root, "push", remote, base+":refs/heads/published")
+				x.bind("git=" + remote + "#published")
 			}
 			observe(base)
 			x.join("node-1")
@@ -67,7 +77,7 @@ func TestExample(t *testing.T) {
 }
 `}
 			switch {
-			case inherited:
+			case inherited, stale:
 				files = append(files, "other.go=package example\n")
 			case conflict:
 				files = append(files, "example.go=package example\nvar _ = stillMissing\n")
@@ -135,8 +145,12 @@ func TestExample(t *testing.T) {
 				}))
 				x.equal("one supervisor waiting notice", alerts, 1)
 				wantBase = x.commit(base, "example.go=package example\n")
-				testGit(t, x.root, "merge", "--ff-only", wantBase)
-				observe(wantBase)
+				if remote != "" {
+					testGit(t, x.root, "push", remote, wantBase+":refs/heads/published")
+					x.equal("local checkout before observing the push", x.main(), base)
+				} else {
+					testGit(t, x.root, "merge", "--ff-only", wantBase)
+				}
 			} else {
 				x.clock.at = x.clock.at.Add(2 * time.Minute)
 				x.ok(x.l0.Sweep(x.ctx))
@@ -146,14 +160,28 @@ func TestExample(t *testing.T) {
 				t.Setenv("TEST_SCOPED_RETRY_FAILURE", "")
 				wantResult = domain.VerificationPass
 			}
-			if conflict {
+			if conflict || stale {
 				wantResult = domain.VerificationInconclusive
 			}
-			retry := x.pull(domain.RunVerifier)
+			retry, err := x.node.pullLease(x.ctx, kernel.PullLeaseRequest{NodeID: x.node.cfg.NodeID})
+			x.ok(err)
+			if !retry.Leased || retry.Run.Role != domain.RunVerifier {
+				t.Fatalf("want a verifier, got %+v", retry.Run)
+			}
 			brief, err := decodeVerifyBrief(retry.Brief)
 			x.ok(err)
 			if len(brief.Checks) != 1 || brief.Checks[0].ID != domain.ScopedCheckID {
 				t.Fatalf("retry checks = %+v", brief.Checks)
+			}
+			if stale {
+				var payload map[string]json.RawMessage
+				x.ok(json.Unmarshal([]byte(retry.Brief), &payload))
+				brief.ScopedRetry.BaseOID = old
+				payload["scoped_retry"], err = json.Marshal(brief.ScopedRetry)
+				x.ok(err)
+				raw, err := json.Marshal(payload)
+				x.ok(err)
+				retry.Brief = string(raw)
 			}
 			x.idle(domain.RunVerifier)
 			receipt = x.node.executeRun(x.ctx, *retry.Run, retry)
@@ -162,14 +190,18 @@ func TestExample(t *testing.T) {
 				t.Fatalf("retry probes = %+v", receipt.Probes)
 			}
 			x.equal("retry gives the scoped check a verdict", receipt.Probes[0].Result, wantResult)
+			if conflict || stale {
+				wantBase = base
+			}
 			x.equal("retry records the comparison base", receipt.Probes[0].ScopedBase, wantBase)
 			x.finish(retry.Run, receipt)
 			if regression {
 				x.equal("regression sends the delivery to rework", x.dossier(d).State, domain.DossierRunning)
-			} else if conflict {
+			} else if conflict || stale {
 				x.clock.at = x.clock.at.Add(3 * time.Minute)
 				x.idle(domain.RunVerifier)
-				x.equal("conflicting delivery keeps waiting", x.dossier(d).State, domain.DossierDelivered)
+				x.equal("delivery keeps waiting", x.dossier(d).State, domain.DossierDelivered)
+				x.idle(domain.RunWorker)
 			} else if red {
 				x.approve(d)
 				_, merge := x.merge()
@@ -177,5 +209,116 @@ func TestExample(t *testing.T) {
 				x.equal("delivery merged and confirmed", x.dossier(d).State, domain.DossierConfirmed)
 			}
 		})
+	}
+}
+
+func TestScopedRetryFollowsRecordedLandings(t *testing.T) {
+	root := t.TempDir()
+	objects, err := cas.NewLocal(cas.LocalConfig{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := newLedgerDrillWithCAS(t, objects)
+	x.root = testRepository(t)
+	old := x.main()
+	base := x.commit(old, "go.mod=module example.invalid/m\n\ngo 1.24\n", "example.go=package example\nvar _ = missing\n",
+		"example_test.go=package example\nimport \"testing\"\nfunc TestExample(t *testing.T) {}\n")
+	testGit(t, x.root, "merge", "--ff-only", base)
+	registered := testRepository(t)
+	testGit(t, registered, "fetch", x.root, base)
+	testGit(t, registered, "reset", "--hard", old)
+
+	x.repo, err = x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{Root: registered, All: true})
+	x.ok(err)
+	x.ok(x.l0.Ingest(x.ctx, observer.Scan{RepoID: x.repo.ID, BaseRev: x.repo.Rev,
+		Tips: []domain.GitTip{{Ref: "refs/heads/main", OID: old}},
+	}))
+	x.join("node-1")
+	x.node = x.restart("node-1", root)
+	x.node.worktrees = NewGitWorktreeManager(t.TempDir())
+	x.node.verifier = plugin.NewCommandVerifier(root)
+
+	d := x.create("Check affected Go packages", domain.Check{ID: "named-probe", Kind: domain.CheckProbe, Required: true, Spec: "go version"})
+	commit := x.commit(base, "other.go=package example\n")
+	delivery, err := plugin.PutCommit(root, commit)
+	x.ok(err)
+	x.finish(x.pull(domain.RunWorker).Run, kernel.RunReceipt{Outcome: domain.RunSucceeded,
+		Artifacts: []domain.Artifact{delivery}, DeliverySHA256: &delivery.SHA256})
+	first := x.pull(domain.RunVerifier)
+	receipt := x.node.executeRun(x.ctx, *first.Run, first)
+	if len(receipt.Probes) != 2 {
+		t.Fatalf("initial probes = %+v", receipt.Probes)
+	}
+	x.equal("initial scoped verdict", receipt.Probes[1].Result, domain.VerificationInconclusive)
+	x.equal("initial comparison base", receipt.Probes[1].ScopedBase, base)
+	x.finish(first.Run, receipt)
+	assertNoVerifier := func() {
+		t.Helper()
+		x.ok(x.db.View(x.ctx, func(r store.Reader) error {
+			runs, err := r.ActiveRuns(x.ctx)
+			for _, run := range runs {
+				if run.Role == domain.RunVerifier {
+					t.Fatalf("unexpected verifier queued for an unchanged branch: %s", run.ID)
+				}
+			}
+			return err
+		}))
+	}
+	assertNoVerifier()
+	review := x.pull(domain.RunReviewer)
+	x.equal("review item", *review.Run.DossierID, d.ID)
+
+	for _, landing := range []struct {
+		file string
+		want domain.VerificationResult
+	}{
+		{"docs/guide.md=An unrelated landing\n", domain.VerificationInconclusive},
+		{"example.go=package example\n", domain.VerificationPass},
+	} {
+		change := x.create("Land a change on the target branch")
+		artifact, err := plugin.PutCommit(root, x.commit(x.main(), landing.file))
+		x.ok(err)
+		x.finish(x.pull(domain.RunWorker).Run, kernel.RunReceipt{Outcome: domain.RunSucceeded,
+			Artifacts: []domain.Artifact{artifact}, DeliverySHA256: &artifact.SHA256})
+		log, err := objects.Put(x.ctx, domain.ArtifactLog, 1, "evidence", []byte(landing.file))
+		x.ok(err)
+		x.finish(x.pull(domain.RunReviewer).Run, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{log},
+			Review: &kernel.ReviewDisposition{ArtifactSHA256: artifact.SHA256, Decision: domain.DecisionApprove}})
+		x.approve(change)
+		_, merged := x.merge()
+		x.equal("landing outcome", merged.Outcome, domain.RunSucceeded)
+		tip := x.main()
+		x.equal("registered branch", testGit(t, registered, "rev-parse", "HEAD"), old)
+		x.ok(x.db.View(x.ctx, func(r store.Reader) error {
+			runs, err := r.ActiveRuns(x.ctx)
+			verifiers := 0
+			for _, run := range runs {
+				if run.Role == domain.RunVerifier && run.LeasedAt == nil {
+					verifiers++
+				}
+			}
+			x.equal("landing queues one verifier before any scan or sweep", verifiers, 1)
+			return err
+		}))
+		retry := x.pull(domain.RunVerifier)
+		x.equal("retry item", *retry.Run.DossierID, d.ID)
+		brief, err := decodeVerifyBrief(retry.Brief)
+		x.ok(err)
+		if len(brief.Checks) != 1 || brief.Checks[0].ID != domain.ScopedCheckID ||
+			brief.ScopedRetry == nil || brief.ScopedRetry.BaseOID != tip {
+			t.Fatalf("retry brief = %s, want only the scoped check against %s", retry.Brief, tip)
+		}
+		receipt = x.node.executeRun(x.ctx, *retry.Run, retry)
+		if len(receipt.Probes) != 1 {
+			t.Fatalf("retry probes = %+v", receipt.Probes)
+		}
+		if got := receipt.Probes[0]; got.Result != landing.want {
+			body, _ := objects.Get(x.ctx, got.EvidenceSHA256)
+			t.Fatalf("retry verdict = %s, want %s: %s", got.Result, landing.want, body)
+		}
+		x.equal("retry comparison base", receipt.Probes[0].ScopedBase, tip)
+		x.finish(retry.Run, receipt)
+		assertNoVerifier()
+		x.equal("delivery still in review", x.dossier(d).State, domain.DossierDelivered)
 	}
 }

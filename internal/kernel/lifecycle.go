@@ -75,6 +75,18 @@ func (c command) deliverObserved(d domain.Dossier, link domain.ArtifactLink) (do
 
 // deliver makes hash the delivery of d. A manifest that no receipt recorded comes as repos.
 func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, repos []domain.RepositoryDelivery, refs ...domain.ID) (domain.Dossier, error) {
+	detail := domain.EventDetail{ReasonCode: reason, RelatedIDs: refs, ArtifactHashes: []domain.Hash{hash}}
+	if len(repos) > 0 {
+		raw, err := json.Marshal(repos)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		detail.Changes = []domain.FieldChange{{Field: dispatch.RepoDeliveriesField, After: raw}}
+	}
+	return c.recordDelivery(d, hash, detail)
+}
+
+func (c command) recordDelivery(d domain.Dossier, hash domain.Hash, detail domain.EventDetail) (domain.Dossier, error) {
 	if d.State != domain.DossierRunning && d.State != domain.DossierDelivered {
 		return domain.Dossier{}, invalid("delivery requires running or delivered work")
 	}
@@ -85,14 +97,7 @@ func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, repo
 	next := d
 	next.State = domain.DossierDelivered
 	next.Delivery = &domain.Delivery{ArtifactSHA256: hash, IntentRev: d.Intent.Rev, DeliveredAt: c.at}
-	detail := domain.EventDetail{ReasonCode: reason, RelatedIDs: refs, ArtifactHashes: []domain.Hash{hash}}
-	if len(repos) > 0 {
-		raw, err := json.Marshal(repos)
-		if err != nil {
-			return domain.Dossier{}, err
-		}
-		detail.Changes = []domain.FieldChange{{Field: dispatch.RepoDeliveriesField, After: raw}}
-	}
+
 	next, err := c.save(d, next, domain.EventDossierStateChanged, detail)
 	if err != nil {
 		return domain.Dossier{}, err
@@ -942,6 +947,16 @@ func (c command) resumeWorkerWithApproach(d domain.Dossier, prior *domain.Run, p
 		DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: provenance, Pools: pools,
 		BriefOverride: d.Approach,
 	}
+	if cause == domain.RunCauseRejected && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+		req.Kind = req.AsRun().Kind
+		inferred, err := c.inferRunCause(&d, req)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if inferred == domain.RunCauseFailedCheck {
+			req.Cause = inferred
+		}
+	}
 	if _, err := c.enqueueRun(&d, req); err != nil {
 		return domain.Dossier{}, err
 	}
@@ -1004,7 +1019,7 @@ func (c command) reactivate(d domain.Dossier, detail domain.EventDetail) (domain
 			}
 			return domain.Dossier{}, err
 		}
-		return c.releaseNodeHold(d, true)
+		return c.releaseNodeHold(d, nil)
 	}
 	if d.State != domain.DossierParked {
 		return domain.Dossier{}, invalid("only a parked dossier can be reactivated")
@@ -1019,7 +1034,7 @@ func (c command) reactivate(d domain.Dossier, detail domain.EventDetail) (domain
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	return c.releaseNodeHold(next, true)
+	return c.releaseNodeHold(next, nil)
 }
 
 func later(a, b time.Time) time.Time {

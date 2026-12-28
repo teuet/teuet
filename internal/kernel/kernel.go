@@ -156,8 +156,8 @@ type RunReceipt struct {
 	Artifacts          []domain.Artifact
 	DeliverySHA256     *domain.Hash
 	RepoDeliveries     []domain.RepositoryDelivery `json:",omitempty"`
-	// UnchangedDelivery pins the prior Git delivery when a clean worker exit left the same
-	// commit, or one with the same tree and parents, and has no new delivery to report.
+	// UnchangedDelivery pins the prior Git delivery when a clean worker leaves the same
+	// commit or tree and parents, or proves that the same patch was replayed on a newer base.
 	UnchangedDelivery domain.Hash `json:",omitempty"`
 	// BundleFiles lists the files of a bundle delivery; DeliverySHA256 is the hash of its manifest.
 	BundleFiles []domain.BundleFile `json:"bundle_files,omitempty"`
@@ -347,11 +347,25 @@ type PullLeaseRequest struct {
 	Capacity   *domain.NodeCapacity `json:"capacity,omitempty"`
 	Instance   string               `json:",omitempty"`
 	WantMemory bool                 `json:"want_memory,omitempty"`
+	ScopedTips map[domain.ID]string `json:"scoped_tips,omitempty"`
+}
+
+// ScopedWatch asks the node to inspect a waiting scoped check's publication branch.
+type ScopedWatch struct {
+	ProbeID   domain.ID
+	RepoID    domain.ID
+	Ref       string
+	PublishTo string
+	Base      string
+	Tried     string
+	Floor     string // Latest recorded landing for a local branch.
 }
 
 // PullLeaseResult carries the leased run, deterministic default brief, and claimed paths (SPEC §4.1, §4.9, §8.3).
 type PullLeaseResult struct {
 	Memory map[domain.ID]map[domain.RunRole]uint64 `json:"memory"`
+
+	ScopedWatches []ScopedWatch `json:"scoped_watches,omitempty"`
 
 	Leased       bool
 	Run          *domain.Run

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/coord"
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/observer"
@@ -246,33 +245,6 @@ func (s *service) BindRef(ctx context.Context, actor domain.Principal, req work.
 
 func (s *service) Ingest(ctx context.Context, scan observer.Scan) error {
 	return s.update(ctx, l0, func(c command) error {
-		before, err := c.tx.Repository(ctx, scan.RepoID)
-		if err != nil {
-			return err
-		}
-		if err := s.intake.Ingest(ctx, c.tx, s, scan, c.at); err != nil {
-			return err
-		}
-		after, err := c.tx.Repository(ctx, scan.RepoID)
-		if err != nil || slices.Equal(before.RefTips, after.RefTips) {
-			return err
-		}
-		dossiers, err := c.tx.Dossiers(ctx)
-		if err != nil {
-			return err
-		}
-		for _, d := range dossiers {
-			if d.State != domain.DossierDelivered || d.WaitingOn != domain.WaitExternal ||
-				len(d.RepoTargets) != 1 || d.RepoTargets[0].RepoID != scan.RepoID {
-				continue
-			}
-			ref, _ := dispatch.ItemBranch(after, d)
-			if oid := dispatch.BranchOID(after, ref); oid != "" && oid != dispatch.BranchOID(before, ref) {
-				if _, err := c.reconcileDelivery(d, nil); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		return s.intake.Ingest(ctx, c.tx, s, scan, c.at)
 	})
 }

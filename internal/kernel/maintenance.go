@@ -142,9 +142,6 @@ func (s *service) sweep(ctx context.Context, cursor int64, runs []domain.Run) er
 		if err := c.sweepDigests(); err != nil {
 			return err
 		}
-		if err := c.sweepNodeHolds(); err != nil {
-			return err
-		}
 		if err := c.sweepEnqueue(); err != nil {
 			return err
 		}

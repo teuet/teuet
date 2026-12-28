@@ -898,6 +898,19 @@ func ChecksRepeatedEvent(row domain.AuditRow, delivery domain.Hash) bool {
 		slices.Contains(row.Detail.ArtifactHashes, delivery)
 }
 
+// ChecksReplayedFrom returns the prior delivery when the new delivery repeats its patch on a newer base.
+func ChecksReplayedFrom(row domain.AuditRow) domain.Hash {
+	if DeliveryEvent(row) && row.Detail.ReasonCode == "run_receipt" && len(row.Detail.RelatedIDs) == 1 {
+		for _, change := range row.Detail.Changes {
+			var previous domain.Hash
+			if change.Field == ChecksRepeatedCode && json.Unmarshal(change.After, &previous) == nil && domain.ValidDigest(previous) {
+				return previous
+			}
+		}
+	}
+	return ""
+}
+
 // RedScopedBase reads the base commit of an inconclusive check caused solely by a red base.
 func RedScopedBase(ctx context.Context, r store.Reader, p domain.ProbeResult) (string, error) {
 	if p.Result != domain.VerificationInconclusive || p.CheckID != domain.ScopedCheckID || p.ScopedTimeout != nil {
@@ -921,14 +934,13 @@ func RedScopedBase(ctx context.Context, r store.Reader, p domain.ProbeResult) (s
 	return "", nil
 }
 
-// BranchOID returns the branch tip last recorded by the observer.
-func BranchOID(repo domain.Repository, ref string) string {
-	for _, tip := range repo.RefTips {
-		if tip.Ref == ref {
-			return tip.OID
-		}
+// ScopedRetryTip reads the branch commit attached to a queued scoped verifier.
+func ScopedRetryTip(ctx context.Context, r store.Reader, run domain.Run) (string, error) {
+	brief, _, _, err := queuedBrief(ctx, r, run)
+	if !domain.ValidOID(brief) {
+		brief = ""
 	}
-	return ""
+	return brief, err
 }
 
 func DeliveredOutside(rows []domain.AuditRow) bool {

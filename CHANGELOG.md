@@ -6,22 +6,32 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- The suite after merges also runs for a shared Git branch that the registered checkout has no local branch for.
-
-## [0.9.0] - not released yet
+## [0.9.0] - 2026-12-29
 
 ### What changes for you
 
-- **A checked and reviewed delivery can land within seconds.** The node rebases it onto the current target and updates the branch. When the target moves, the node retries the rebase without repeating the checks or review.
+- **A checked and reviewed Git delivery can land without another check run.** The node rebases it onto the current target and updates the branch. If the target moves during the merge, the node retries the rebase and keeps the passed checks and review.
 - **A temporary merge failure keeps the delivery.** The node tries again with a delay and keeps the passed checks and review. If the remote refuses the push or the credential lacks permission, fix the cause and choose `retry` to continue with the same delivery. A Git conflict sends the item back with the conflicting files.
-- **A check that passes on its second run counts as a pass.** Required checks retry by default. Scoped Go checks and the branch suite keep the results of both attempts so you can see what failed to repeat. Use `"final": true` in a command check to make its first conclusive failure count.
-- **The branch suite can find and reopen the item that broke it.** A confirmed failure can be traced to a recorded merge. The owner gets the failing check output and a repair starts from the current target. If the suite cannot prove which merge broke it, it reports why.
+- **Required command checks go before delivery review.** Reviewers see the results and failure output. A scoped Go check waiting only for a red base can let review proceed. After a check fails on an approved delivery, the next review prefers a stronger available reviewer until an approved delivery passes its checks. A review limited to conflict resolution keeps its usual tier.
+- **A check that passes on its second run counts as a pass.** Required checks retry by default. Use `"final": true` in a command check to make its first conclusive failure count. Scoped Go checks retry named failures and compare them with the base. The receipt shows new failures, failures already on the base and failures that did not repeat.
+- **A red base can hold a completed scoped check.** When the base alone prevents a verdict, passed checks and the review stay in place. The scoped check runs again when the target advances beyond the recorded comparison base. The wait uses no item budget. If the branch stays put, the supervisor sees the wait.
+- **Repeated checks without a verdict ask the supervisor.** Two inconclusive results with the same evidence open a question. If the results keep differing, three inconclusive rounds lead to a node wait and one delayed retry before escalation. The item pauses checks and review while the question is open. The supervisor can retry, and the owner can revise acceptance or park the item. Red-base waits follow branch movement. A second scoped Go timeout tells the supervisor which tests were still running. If the same test was running at both time limits, the check fails.
+- **An unchanged patch can be checked again.** After a failed required check, a clean correction at the same commit can rerun the failed checks once. The supervisor can also choose `rerun_check` where offered. If a failed or missing required check sent the patch back and the worker returns it on a strictly newer target base, it counts as a new delivery. Required checks run on the new commit, and any applicable approval carries over.
+- **The branch suite checks what landed.** Where full-suite scripts are configured, the next full suite after a green run starts after ten new merges or 15 minutes without another merge. A pending merge after a red or inconclusive suite makes it due immediately. Shared Git branches count even when the registered checkout has no matching local branch. A Go delivery that lands at a different commit from the one checked also gets a short pass. It compiles the module and runs added or changed tests. A queued branch check gets the next available check place.
+- **Branch checks can reopen the item that broke the branch.** Short and full passes retry failures before tracing them to recorded merges. The owner gets the failing output when the suite proves which merge broke the branch. The repair starts from the current target. If the suite cannot prove a culprit, it says why. Later runs report only newly seen failures, and a green full suite notifies affected owners.
 - **Leave a message without stopping a delivery.** Messages sent with `teuet say` stay visible in Confirm and in `teuet dossier show` while checks, review and merge continue. Use `teuet say --rework` to take the delivery back.
 - **See what is running and why something is waiting.** `teuet status` and `teuet show` put live runs and waits first. Filing an item or changing its routing warns when no registered candidate can take a step, names the rule, and shows how to change it.
+- **Nodes adjust starts to machine load.** Memory headroom uses measured peaks by repository and role, plus each live run's recent use. CPU or memory pressure can hold new starts while work in progress continues. Checks share CPU capacity. `concurrency` caps writers, and `verifier_concurrency` caps verifier runs and their parallel commands. Automatic admission uses a ceiling of two where host memory or CPU pressure readings are unavailable.
+- **Reserve named resources for local commands.** Give each resource a number of places in the `resources` map in `node.json`. Use `teuet use NAME[:COUNT] -- COMMAND` to hold places until the command exits. When a resource is full and a run is waiting for it, another eligible writer can go first without costing the waiting writer its queue position.
+- **See resource costs and shortages.** Status and the supervisor brief show capacity waits and estimate how many writers the remaining pool quota can sustain until reset. `teuet efficiency` reports CPU time, peak memory and time spent waiting by cause. Missing measurements show a reason.
+- **Measure wasted tokens as one daily share per person.** Each token counts at most once across idle command polling, long histories, repeated or unfinished rounds, unusually costly runs and hosted supervisor overhead. The share and its largest contributors appear in `teuet efficiency`. An alert opens above 15% of recorded tokens when at least five worker or reviewer rounds finished in the last 24 hours. Use `teuet ask answer --alert ID` to answer it.
+- **Judge a token-waste fix after it lands.** Link the fix with `--item ITEM` when answering `changed`. The first full day after landing must show less waste without a higher share of repeated rounds or problems found after merge. The comparison uses the day before the answer, or the day before landing if the fix was already on the target. The alert reopens if the comparison fails or lacks evidence. Without a linked item, only waste is compared, starting from the answer.
+- **The weekly blind draw is capped at five items.** The draw uses items confirmed in the last complete UTC week. The default is 5%, with at least one when there are eligible items. Earlier draws keep their selections. Items under a key result with its own recheck rate are drawn separately when they close.
 
 ### Known limits
 
-- Required checks for a Git merge cover the delivery before rebase. Use the branch suite to check interactions between changes after they land. Publisher deliveries still check the published result before confirmation.
+- Required checks for a Git merge cover the delivery before rebase. The branch suite checks interactions after landing, and its history search can miss a failure repaired between tested commits. Publisher deliveries still check the published result before confirmation.
+- With several repositories, the automatic scoped Go check reports failing bases. Use required command checks to test changes that depend on more than one repository.
 - A merge across several repositories publishes one target at a time. If a later target fails, earlier targets stay landed.
 - The server and hosted supervisor run on Linux, macOS or WSL. Native Windows workers require Windows 11.
 
@@ -29,15 +39,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Upgrade the server, command line and nodes together.** Start the new server first, then the upgraded nodes immediately after it. Keep old nodes stopped so none can take a merge in between. Versioned HTTP views now report `contract_version: 7`. Pin unmarked extension contracts to v0.9.0. The runtime handshake still uses `1.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
 - **Git merges no longer use the installed branch protection hook or the member preference `authorization_prefs.protected_merge`.** Drop `protected_merge` from member settings. Use Git branch permissions or remote branch protection for branch access, and required checks and review for delivery gates. `teuet join --install-hooks` is still accepted and can be dropped from scripts. The merge node restores the earlier hook setup when it next merges in that checkout.
-- **Node clients must send the new merge fields.** Drop `Publish.OldOID` from the side-effect permission request. The node guards the branch update against the observed tip and sends `Publish.NewOID` for the candidate. Drop `Conflict` from the result request. For an actual rebase conflict, send `Reason: "rebase_conflict"` and `ConflictPaths`. Stop reading `main_head`, `replay` and `scoped_base` from verifier lease input. Verify the delivered commit against the merge base of its target and report the applicable `ScopedBase` in the receipt. Merge briefs replace `Candidates` and `Batches` with one delivery or a `Repositories` array of deliveries. Each entry carries the commit and its target. Read required checks from the item, where they run before merge.
-- **Read delivery checks and merge history through the item.** Clients using the pre-release `held_merge_batches` or `probe_merges` fields should read `side_effects` for merge history and `probe_commits` for tested commits. Check failures can be read from `probe_failures`. Audit history stays readable.
+- **Node clients must use the new merge fields.** Send `Publish.NewOID` for the candidate and guard the branch update against the observed tip. On retry after a refused ref update, send the previous candidate as `Publish.NotAppliedOID`. Drop `Publish.OldOID` from the permission request and `Conflict` from the result request. For an actual rebase conflict, send `Reason: "rebase_conflict"` and `ConflictPaths`. For a Go delivery replayed at landing, report its common ancestor with the landed commit in `GoLandingBase`. Merge briefs carry one delivery or a `Repositories` array of deliveries, each with its commit and target.
+- **Verifier clients should use the delivery and its target.** The lease no longer supplies `main_head`, `replay` or `scoped_base`. Compare against the target merge base on the first run. A retry after a red base can carry `scoped_retry` with the target commit and the previous comparison base. Report the base used for comparison in `ScopedBase`. Read required checks from the item.
+- **Read delivery checks and merge history through the item.** Use `side_effects` for merge history, `probe_commits` for tested commits and `probe_failures` for check failures. Audit history stays readable.
 - **Late messages need explicit rework.** Scripts that used `teuet say` or a live note sent through the API to take back a delivery must pass `--rework` or set `payload.rework: true`, respectively.
 
-All v0.8.0 commands, command options, `node.json` keys and HTTP routes remain accepted.
+Existing v0.8.0 commands, `node.json` keys and HTTP routes remain accepted. Review node concurrency settings before restarting. A configured `concurrency` limit now applies to writers.
 
 ### Upgrade from v0.8.0
 
-SQLite and Postgres go from schema `202612241907` to `202612271704`.
+SQLite and Postgres go from schema `202612241907` to `202612281801` with
+`202612281801_token_waste_alert_history.sql` as the last migration.
 The new migrations in order are:
 
 | Schema | Migration |
@@ -52,6 +64,10 @@ The new migrations in order are:
 | `202612271001` | Store answers to alerts |
 | `202612271610` | Move old merge records into item history |
 | `202612271704` | Release old merge holds |
+| `202612271720` | Store run resource measurements and index run endings and wait starts |
+| `202612281200` | Fill in repository IDs for past runs where known and index measured memory peaks |
+| `202612281800` | Fill in and index the queue partition for coordinator wakes |
+| `202612281801` | Index alert history, accepted waste causes and audit events by time |
 
 1. **Back up the ledger first.** For SQLite, run `teuet ledger backup --to DIR` and `teuet ledger verify DIR` with the v0.8.0 binary. Use a new backup directory or one with mode `0700`. For Postgres, take a custom-format dump with `pg_dump -Fc` and verify it by restoring to a separate empty database. Keep a copy of each `node.json`.
 2. **Stop the workers and hosted supervisors, then the server.** Use `teuet node service uninstall` for worker services and add `--host-l3` for supervisor services. For foreground processes, stop them and let any active runs finish. Stop any standalone `teuet deadman`. Take and verify a final backup with the server stopped to include all writes before the upgrade.
@@ -70,17 +86,22 @@ The new migrations in order are:
 
 - A duplicate hosted supervisor is refused locally. A host that shuts down cleanly releases its lease so the next host can resume the session.
 - Workers stop asking for new runs while draining. The drain waits for the run wall limit and leaves time to report the result.
-- A clean worker exit delivers the Git-visible work left in its checkout. The node keeps existing commits and commits the remaining changes.
+- A clean worker exit delivers the Git-visible work left in its checkout. The node keeps existing commits and uses the repository's Git identity to commit remaining changes. If the identity or a usable message is missing, it leaves the work in the checkout and reports the problem. A resumed checkout that only replays an earlier patch no longer creates a duplicate delivery.
 - A conflict-only review looks at the changes made to resolve the conflict when the earlier review still applies. The item keeps the earlier review in its history.
 - Windows workers retry transient failures when starting Git. The native Windows check runner reruns failing tests in isolation to see whether they fail again.
+- Worker heartbeats preserve live leases during ledger writer stalls. During automatic upgrade, the old node can keep taking work until its replacement is ready.
+- Coordinator work can use another pool when one is fully reserved. Stored coordinator decisions redact secrets in finding reasons and evidence as well as the brief.
+- Truncated Go check output keeps failed test names and package results where possible. A retry uses the full scope if the output cannot identify all the failures.
+- Local metrics reads use the configured Postgres replica. Item status reads focus on the item and its dependencies. Routine ledger maintenance holds the writer for less work.
+- The bundled Grok adapter preserves live progress and partial answers when the runtime streams fragments.
 
 ### Changed
 
-- Independent checks can run in parallel in separate checkouts. When past timings show required checks are likely to finish before review, review waits for their results. Reviewers see the latest result and available failure output for each required check.
+- Independent checks can run in parallel in separate checkouts. Disposable checkouts and temporary files stay in the verifier's run directory and are removed with it. Run each check's outputs into its own directory or an independent destination.
 - Continued work, including rework and conflict resolution, gets priority over new worker runs where both can use the same available capacity.
 - Merge dependencies wait for the upstream item's current delivery. Rework briefs include the question that led to rework and the reason given in the answer.
 - Recall uses specific paths and names from the item and later messages to find earlier conclusions. Common words carry less weight.
-- Usage reports show tokens by model call where measured and record answers to token waste alerts.
+- Usage reports show tokens by model call where measured. The first sweep resolves alerts from the old token-waste rules and keeps their answers in history.
 
 ## [0.8.0] - 2026-12-26
 

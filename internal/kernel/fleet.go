@@ -599,12 +599,18 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 	}
 	var designArtifact domain.Hash
 	result, err := write(ctx, s, actor, func(c command) (PullLeaseResult, error) {
-		if _, err := c.tx.Node(ctx, req.NodeID); err != nil {
+		node, err := c.tx.Node(ctx, req.NodeID)
+		if err != nil {
 			return PullLeaseResult{}, err
 		}
 		retired, err := c.retiredNodes()
 		if err != nil || retired[req.NodeID] != nil {
 			return PullLeaseResult{}, err
+		}
+		if req.Target == nil && len(req.ScopedTips) != 0 {
+			if _, err := c.scopedWatches(node, req.ScopedTips); err != nil {
+				return PullLeaseResult{}, err
+			}
 		}
 		pools, err := c.currentPools()
 		if err != nil {
@@ -622,15 +628,22 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			return PullLeaseResult{}, err
 		}
 		if !pulled.Leased || pulled.Run == nil {
-			return PullLeaseResult{Leased: false}, nil
+			if req.Target == nil && len(req.ScopedTips) == 0 {
+				watches, err := c.scopedWatches(node, nil)
+				return PullLeaseResult{ScopedWatches: watches}, err
+			}
+			return PullLeaseResult{}, nil
 		}
 		run := pulled.Run
 		designArtifact = pulled.DesignArtifact
-		if run.Kind == domain.KindBatchSuite {
+		switch {
+		case run.Kind == domain.KindBatchSuite:
 			pulled.Brief, err = c.addBatchBaseline(*run, pulled.Brief)
-			if err != nil {
-				return PullLeaseResult{}, err
-			}
+		case run.Kind == domain.KindItem && run.Role == domain.RunVerifier:
+			pulled.Brief, err = c.refreshScopedBrief(*run, pulled.Brief)
+		}
+		if err != nil {
+			return PullLeaseResult{}, err
 		}
 		var title string
 		// Transition ready dossier open -> running on first worker lease grant (T2).
@@ -2405,16 +2418,17 @@ func (c command) inferRunCause(dp *domain.Dossier, req dispatch.EnqueueRequest) 
 		}
 		if slices.ContainsFunc(verdicts, func(v domain.Verdict) bool {
 			return v.IntentRev == dp.Intent.Rev && v.ArtifactSHA256 == dp.Delivery.ArtifactSHA256 &&
-				v.Decision == domain.DecisionReject && v.DeniedAt == nil
+				(v.Decision == domain.DecisionReject || v.Decision == domain.DecisionModify) && v.DeniedAt == nil
 		}) {
 			return domain.RunCauseRejected, nil
 		}
-		probes, err := c.tx.ProbeResults(c.ctx, dp.ID)
+		results, err := dispatch.LatestCommandResults(c.ctx, c.tx, *dp, nil)
 		if err != nil {
 			return "", err
 		}
-		if slices.ContainsFunc(probes, func(p domain.ProbeResult) bool {
-			return p.IntentRev == dp.Intent.Rev && p.DeliverySHA256 == dp.Delivery.ArtifactSHA256 && p.Result == domain.VerificationFail
+		if results[domain.ScopedCheckID].Result == domain.VerificationFail || slices.ContainsFunc(dp.Intent.Acceptance, func(check domain.Check) bool {
+			result := results[check.ID].Result
+			return check.Required && (result == domain.VerificationFail || result == domain.VerificationInconclusive)
 		}) {
 			return domain.RunCauseFailedCheck, nil
 		}

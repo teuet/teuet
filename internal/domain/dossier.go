@@ -146,10 +146,14 @@ const ScopedCheckID ID = "scoped-go-test"
 // ScopedCheckSpec asks the verifier to select the affected Go packages at delivery time.
 const ScopedCheckSpec = "scoped Go tests"
 
+// ScopedMoveUnavailable retains the prior red-base wait when the node cannot prove a branch advance.
+const ScopedMoveUnavailable = "the publication target has no available descendant of the previous scoped base"
+
 // ScopedRetry tells a verifier to run a pending scoped check again.
 type ScopedRetry struct {
-	Implicit bool   `json:"implicit,omitempty"`
-	BaseOID  string `json:"base_oid,omitempty"` // New target commit for comparison after a red base.
+	Implicit     bool   `json:"implicit,omitempty"`
+	BaseOID      string `json:"base_oid,omitempty"`      // Target commit that released the wait.
+	PreviousBase string `json:"previous_base,omitempty"` // Prior comparison base must be its ancestor.
 }
 
 // Check is one acceptance criterion in an intent revision (SPEC §2.1).

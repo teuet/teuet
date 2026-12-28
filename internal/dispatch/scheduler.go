@@ -2806,7 +2806,6 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 		ScopedRetry    *domain.ScopedRetry       `json:"scoped_retry,omitempty"`
 	}
 	if d != nil {
-		var branchOID string
 		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 			verifier.DeliverySHA256 = d.Delivery.ArtifactSHA256
 			verifier.Published = published
@@ -2830,7 +2829,6 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 				if verifier.BaseRef, err = ProtectedRef(repo, *d); err != nil {
 					return "", err
 				}
-				branchOID = BranchOID(repo, verifier.BaseRef)
 			case len(d.RepoTargets) > 1:
 				repos, err := RepositoryDeliveries(ctx, tx, *d)
 				if err != nil {
@@ -2890,8 +2888,11 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 			if err != nil {
 				return "", err
 			}
-			if base != "" && branchOID != base {
-				retry.BaseOID = branchOID
+			if base != "" {
+				retry.PreviousBase = base
+				if retry.BaseOID, err = ScopedRetryTip(ctx, tx, run); err != nil {
+					return "", err
+				}
 			}
 			verifier.ScopedRetry = retry
 		}

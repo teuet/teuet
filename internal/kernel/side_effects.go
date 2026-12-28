@@ -610,6 +610,9 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 				return domain.SideEffect{}, err
 			}
 		}
+		if err := c.releaseScopedWaits(d, next); err != nil {
+			return domain.SideEffect{}, err
+		}
 		if next.IntentRev > 1 || len(changes) > 0 {
 			if err := c.sweepBatchSuite(); err != nil {
 				return domain.SideEffect{}, err
@@ -842,6 +845,13 @@ func (c command) resolveSideEffect(opID domain.Hash, state domain.SideEffectStat
 	ev.Detail.ReasonCode = reason
 	if err := c.tx.UpdateSideEffect(c.ctx, se.State, next, ev); err != nil {
 		return domain.SideEffect{}, err
+	}
+	if next.Action == domain.ActionMerge && next.State == domain.SideEffectCommitted {
+		d, err := c.tx.Dossier(c.ctx, next.DossierID)
+		if err != nil {
+			return next, err
+		}
+		return next, c.releaseScopedWaits(d, next)
 	}
 	return next, nil
 }
