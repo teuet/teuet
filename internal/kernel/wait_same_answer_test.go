@@ -55,6 +55,9 @@ func TestEveryPlaceNamesTheSameWait(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ff := newFleetFixture(t)
 			ctx, svc := t.Context(), ff.svc.(*service)
+			if tc.want == domain.WaitL3 {
+				routeTestSupervisor(t, ff.fixture, domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}, owner.ID)
+			}
 			d := ff.create()
 			other := ff.create()
 			ref := tc.hold(t, ff, ff.dossier(d.ID), other)

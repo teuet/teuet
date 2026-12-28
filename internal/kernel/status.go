@@ -40,12 +40,16 @@ type workFacts struct {
 }
 
 // readWaitFacts reads what the waits of all items follow from, without their history.
-func readWaitFacts(ctx context.Context, r store.Reader) (w workFacts, err error) {
+func readWaitFacts(ctx context.Context, r store.Reader, asOf time.Time) (w workFacts, err error) {
+	w.asOf = asOf
 	if w.dossiers, err = r.Dossiers(ctx); err != nil {
 		return w, err
 	}
 	w.byID = indexDossiers(w.dossiers)
 	if w.asks, err = r.Asks(ctx, nil); err != nil {
+		return w, err
+	}
+	if err = routeAsks(ctx, r, w.asks, asOf); err != nil {
 		return w, err
 	}
 	if w.krs, err = r.KeyResults(ctx); err != nil {
@@ -59,14 +63,10 @@ func readWaitFacts(ctx context.Context, r store.Reader) (w workFacts, err error)
 }
 
 func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) (w workFacts, err error) {
-	if w, err = readWaitFacts(ctx, r); err != nil {
+	if w, err = readWaitFacts(ctx, r, asOf); err != nil {
 		return w, err
 	}
-	w.asOf = asOf
 	if w.runs, err = r.Runs(ctx, nil); err != nil {
-		return w, err
-	}
-	if err = routeAsks(ctx, r, w.asks, asOf); err != nil {
 		return w, err
 	}
 	if w.rows, err = r.Audit(ctx, store.AuditFilter{Kinds: statusAuditKinds}); err != nil {
@@ -278,6 +278,16 @@ func waitsForMember(lines []domain.StatusLine, member domain.ID) []domain.Status
 // place decides the group of a live item from its own state, before the inbox speaks.
 func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f *dossierFacts, receipts map[domain.ID]runStopReason) {
 	line.WaitingOn, line.Detail = cmp.Or(wait.WaitingOn, d.WaitingOn), wait.Detail
+	if wait.Ask != nil && wait.Ask.SupervisorSince != nil {
+		detail := domain.WaitDetail{}
+		if line.Detail != nil {
+			detail = *line.Detail
+		}
+		if detail.Ref == "" {
+			detail.Ref = wait.Ask.ID
+			line.Detail = &detail
+		}
+	}
 	line.Until, line.UntilUnavailable = wait.Until, wait.UntilUnavailable
 	if line.Detail != nil && line.Detail.MergeQueuePos > 0 {
 		line.MergeQueuePos = line.Detail.MergeQueuePos

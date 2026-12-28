@@ -149,14 +149,10 @@ func TestSupervisorAskTransferAndOwnerAnswer(t *testing.T) {
 		_, err := f.svc.AnswerAsk(ctx, actor, req)
 		equal(t, "only addressed supervisor may transfer", errors.Is(err, ErrForbidden), true)
 	}
-	_, err := f.svc.AnswerAsk(ctx, aliceSupervisor, AskAnswer{AskID: a.ID, Option: "retry"})
-	if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "--to-owner") {
-		t.Fatalf("missing grant refusal: %v", err)
-	}
 	routed := unwrap(f.svc.AnswerAsk(ctx, aliceSupervisor, req))(t)
 	equal(t, "still open", routed.State, domain.AskOpen)
 	equal(t, "owner reason", routed.OwnerReason, req.Reason)
-	_, err = f.svc.AnswerAsk(ctx, aliceSupervisor, req)
+	_, err := f.svc.AnswerAsk(ctx, aliceSupervisor, req)
 	equal(t, "second transfer conflicts", errors.Is(err, store.ErrConflict), true)
 	rows := unwrap(f.db.tx.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskRoutedToOwner}}))(t)
 	equal(t, "one audited transfer", len(rows), 1)
@@ -166,4 +162,43 @@ func TestSupervisorAskTransferAndOwnerAnswer(t *testing.T) {
 	held := routeTestAsk(t, f, d, domain.AboutWakeBudget, domain.InboxP1)
 	answer := unwrap(f.svc.AnswerAsk(ctx, aliceOwner, AskAnswer{AskID: held.ID, Option: "acknowledge"}))(t)
 	equal(t, "owner can answer while held", answer.State, domain.AskAnswered)
+}
+
+func TestRefusedSupervisorAnswerRoutesBlockingAskToOwner(t *testing.T) {
+	f, ctx := newFixture(t), t.Context()
+	d := routeTestItem(t, f, "")
+	routeTestSupervisor(t, f, aliceSupervisor, aliceOwner.ID)
+	a := routeTestAsk(t, f, d, domain.AboutReworkCap, domain.InboxP1)
+	f.system(func(c command) error {
+		_, err := c.setWaiting(d, domain.WaitL3, "rework_cap")
+		return err
+	})
+	assertWait := func(on domain.WaitingOn, needsPerson bool) {
+		t.Helper()
+		view := unwrap(f.svc.DossierView(ctx, d.ID))(t)
+		now := unwrap(f.svc.Now(ctx, aliceOwner.ID))(t)
+		i := slices.IndexFunc(now.Status, func(line domain.StatusLine) bool { return line.DossierID == d.ID })
+		if i < 0 || now.Status[i].Ask == nil {
+			t.Fatal("status lacks the item's question")
+		}
+		status := now.Status[i]
+		equal(t, "item wait", view.Wait.WaitingOn, on)
+		equal(t, "status wait", status.WaitingOn, on)
+		equal(t, "item waits for owner", view.Asks[0].NeedsPerson(), needsPerson)
+		equal(t, "status waits for owner", status.Ask.NeedsPerson(), needsPerson)
+	}
+	assertWait(domain.WaitL3, false)
+	req := AskAnswer{AskID: a.ID, Option: "retry"}
+	for range 2 {
+		_, err := f.svc.AnswerAsk(ctx, aliceSupervisor, req)
+		if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "missing acceptance grant") {
+			t.Fatalf("missing grant refusal: %v", err)
+		}
+	}
+	assertWait(domain.WaitHuman, true)
+	rows := unwrap(f.db.tx.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskRoutedToOwner}}))(t)
+	equal(t, "one audited transfer", len(rows), 1)
+	equal(t, "the Ask remains open until the owner answers", unwrap(f.db.tx.Ask(ctx, a.ID))(t).State, domain.AskOpen)
+	req.Option = "acknowledge"
+	equal(t, "owner can answer", unwrap(f.svc.AnswerAsk(ctx, aliceOwner, req))(t).State, domain.AskAnswered)
 }

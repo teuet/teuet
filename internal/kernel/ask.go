@@ -379,7 +379,9 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 	if err != nil {
 		return domain.Ask{}, err
 	}
-	return write(ctx, s, actor, func(c command) (domain.Ask, error) {
+	var refusal error
+	answer, err := write(ctx, s, actor, func(c command) (domain.Ask, error) {
+		refusal = nil
 		ask, err := c.tx.Ask(ctx, req.AskID)
 		if err != nil {
 			return domain.Ask{}, err
@@ -405,6 +407,19 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 		}
 		grant, err := c.requireAnswerer(ask, req)
 		if err != nil {
+			if errors.Is(err, ErrForbidden) && actor.ID == ask.Addressee &&
+				(actor.Kind == domain.PrincipalL3 || c.bySupervisor()) && supervisorQuestion(ask) &&
+				c.at.Before(ask.Deadline) && slices.Contains(ask.Options, req.Option) {
+				asks := []domain.Ask{ask}
+				if routeErr := routeAsks(ctx, c.tx, asks, c.at); routeErr != nil {
+					return domain.Ask{}, routeErr
+				}
+				if asks[0].SupervisorSince != nil {
+					// Commit the transfer before returning the permission refusal.
+					refusal = err
+					return c.transferAsk(ask, "The supervisor lacks permission to answer. Waiting for the owner.")
+				}
+			}
 			return domain.Ask{}, err
 		}
 		if prior, err := c.priorAction(mark); prior != nil || err != nil {
@@ -486,6 +501,10 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 		}
 		return closed, nil
 	})
+	if err == nil && refusal != nil {
+		return domain.Ask{}, fmt.Errorf("%w; the question now waits for %s", refusal, answer.Addressee)
+	}
+	return answer, err
 }
 
 func (c command) validateAskVerdict(ask domain.Ask, id domain.ID) error {
@@ -616,7 +635,7 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 		return nil, err
 	}
 	if grant == "" {
-		return nil, fmt.Errorf("%w: missing acceptance grant; use --to-owner to transfer a question with the supervisor", ErrForbidden)
+		return nil, fmt.Errorf("%w: missing acceptance grant", ErrForbidden)
 	}
 	if !hasText(req.Reason) {
 		return nil, invalid("an L3 answering under a grant must give a reason")

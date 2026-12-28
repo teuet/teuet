@@ -311,11 +311,10 @@ func (s *service) Findings(ctx context.Context, dossierID *domain.ID) ([]domain.
 
 // currentWaits projects the same waits as status, inside the writer transaction.
 func (c command) currentWaits() (workFacts, error) {
-	w, err := readWaitFacts(c.ctx, c.tx)
+	w, err := readWaitFacts(c.ctx, c.tx, c.at)
 	if err != nil {
 		return w, err
 	}
-	w.asOf = c.at
 	if w.runs, err = c.tx.Runs(c.ctx, nil); err != nil {
 		return w, err
 	}

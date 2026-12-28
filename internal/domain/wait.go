@@ -163,6 +163,9 @@ func (d Dossier) Wait(f WaitFacts) DossierWait {
 	}
 	if w.Ask != nil {
 		w.For = w.Ask.Addressee
+		if w.WaitingOn == WaitL3 && w.Ask.NeedsPerson() {
+			w.WaitingOn = WaitHuman
+		}
 	} else if w.WaitingOn == WaitHuman || w.WaitingOn == WaitL3 || w.WaitingOn == WaitNone && f.Held != "" ||
 		d.State == DossierParked && park == nil {
 		w.For = d.Owner

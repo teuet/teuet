@@ -436,7 +436,8 @@ func (l l3CLI) journal(ctx context.Context) (domain.L3Journal, error) {
 // statusLines returns the lines of `teuet status`.
 func (l l3CLI) statusLines(ctx context.Context) ([]domain.StatusLine, error) {
 	var view struct {
-		Status []domain.StatusLine `json:"status"`
+		Status []domain.StatusLine                 `json:"status"`
+		Inbox  domain.Reading[[]domain.InboxGroup] `json:"inbox"`
 	}
 	out, err := l.run(ctx, "status", "--json")
 	if err == nil {
@@ -444,6 +445,30 @@ func (l l3CLI) statusLines(ctx context.Context) ([]domain.StatusLine, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("teuet status: %w", err)
+	}
+	if view.Inbox.Value != nil {
+		// Status shows one inbox entry per item. Include any supervisor question
+		// that holds an item but is hidden behind the entry shown there.
+		named, waiting := map[domain.ID]bool{}, map[domain.ID]bool{}
+		for _, line := range view.Status {
+			if line.Ask != nil {
+				named[line.Ask.ID] = true
+			}
+			if line.DossierID != "" && line.Detail != nil {
+				waiting[line.Detail.Ref] = true
+			}
+		}
+		for _, group := range *view.Inbox.Value {
+			for _, ask := range group.Asks {
+				if ask.Addressee != l.member || ask.SupervisorSince == nil || named[ask.ID] || !waiting[ask.ID] {
+					continue
+				}
+				view.Status = append(view.Status, domain.StatusLine{Group: domain.StatusNeedsYou, Member: l.member,
+					Ref: ask.ID, Why: "ask", Next: "answer", Since: ask.OpenedAt, Ask: &ask,
+					SupervisorSince: ask.SupervisorSince, Until: &ask.Deadline})
+				named[ask.ID] = true
+			}
+		}
 	}
 	return view.Status, nil
 }

@@ -48,7 +48,11 @@ func (h *newsHost) start(stateDir string) {
 	sup.cfg.FormatL3News = func(res domain.WaitInboxResult) string {
 		var b strings.Builder
 		for _, line := range res.Status {
-			fmt.Fprintf(&b, "  %s: %s %s\n", line.Title, line.Why, line.Question)
+			fmt.Fprintf(&b, "  %s: %s %s", line.Title, line.Why, line.Question)
+			if line.Ask != nil {
+				fmt.Fprintf(&b, "  teuet ask answer --ask %s --option OPTION", line.Ref)
+			}
+			b.WriteByte('\n')
 		}
 		for _, line := range res.Summary {
 			fmt.Fprintf(&b, "  %s\n", line)
@@ -548,6 +552,64 @@ func TestOpenWordIsSaidOnceMore(t *testing.T) {
 	}
 }
 
+func TestHostedBlockingQuestionsComeAgainWhenIdle(t *testing.T) {
+	h := newNewsHost(t)
+	question := func(item, ask domain.ID, text string) domain.StatusLine {
+		at := h.clock.at
+		a := &domain.Ask{ID: ask, Addressee: h.spec.Member, State: domain.AskOpen,
+			DossierIDs: []domain.ID{item}, SupervisorSince: &at, Question: text}
+		return domain.StatusLine{DossierID: item, Ref: ask, Title: string(item), Why: "ask", Next: "answer",
+			Group: domain.StatusNeedsYou, Question: text, Ask: a, WaitingOn: domain.WaitHuman,
+			Detail: &domain.WaitDetail{Ref: ask}}
+	}
+	add := func(lines ...domain.StatusLine) {
+		h.events = append(h.events, domain.WaitInboxResult{Count: 1, Open: lines})
+	}
+	a := question("Import", "ask-import", "Retry the import?")
+	b := question("Export", "ask-export", "Retry the export?")
+	owner := question("Release", "ask-release", "Approve the release?")
+	owner.Ask.SupervisorSince, owner.Ask.OwnerReason = nil, "Waiting for the owner."
+	info := question("Report", "ask-report", "Check the report?")
+	info.Detail = nil
+	add(a, b, owner, info)
+	h.events[0].Status = h.events[0].Open
+	h.ticks(time.Minute)
+	both := []string{"Import: ask Retry the import?", "Export: ask Retry the export?",
+		"teuet ask answer --ask ask-import --option OPTION", "teuet ask answer --ask ask-export --option OPTION"}
+	h.woken(append(slices.Clone(both), owner.Question, info.Question))
+	h.news.Shown[a.Key()] = decisionText(a, h.clock.at) // remembered by a host from before reminders
+
+	h.ticks(9*time.Minute + 30*time.Second)
+	h.woken()
+	h.say("say-1", "New information")
+	h.events[len(h.events)-1].Open = []domain.StatusLine{a, b, owner, info}
+	h.ticks(time.Minute)
+	h.woken(append(slices.Clone(both), "New information"))
+
+	h.journal = "Handled say-1."
+	h.ticks(time.Hour)
+	h.woken()
+	h.ticks(30 * time.Second)
+	h.woken(both)
+
+	h.journal = "Waiting for the provider on ask-export."
+	h.ticks(time.Hour + 30*time.Second)
+	h.lacks(b.Question, owner.Question, info.Question)
+	h.woken([]string{both[0], both[2]})
+	h.journal = ""
+	h.ticks(time.Hour + 30*time.Second)
+	h.woken(both)
+
+	h.status = "busy"
+	h.ticks(2 * time.Hour)
+	h.woken()
+	b.Ask.SupervisorSince, b.Ask.OwnerReason = nil, "Waiting for the owner."
+	add(b, owner, info) // one answered, the other passed to the owner while still open
+	h.status = claudeIdle
+	h.ticks(time.Hour + 30*time.Second)
+	h.woken()
+}
+
 func TestNewsWithUnknownStatusWaitsButNeverIntoACompaction(t *testing.T) {
 	h := newNewsHost(t)
 	h.status = ""
@@ -638,11 +700,18 @@ echo refused >&2; exit 1`)
 }
 
 func TestHostReadsTheStatusOfTheLedger(t *testing.T) {
-	program := fakeTeuet(t, `[ "$*" = "--home /host status --json" ] && echo '{"status":[{"group":"stopped","dossier_id":"a"}]}' && exit 0
+	program := fakeTeuet(t, `[ "$*" = "--home /host status --json" ] && echo '{
+  "status":[{"group":"needs_you","dossier_id":"a","ref":"owner-ask","detail":{"ref":"blocking-ask"}}],
+  "inbox":{"value":[{"asks":[
+    {"id":"blocking-ask","addressee":"alice","state":"open","dossier_ids":["a"],"supervisor_since":"2026-01-01T00:00:00Z"},
+    {"id":"other-ask","addressee":"alice","state":"open","dossier_ids":["a"],"supervisor_since":"2026-01-01T00:00:00Z"}
+  ]}]}
+}' && exit 0
 echo refused >&2; exit 1`)
 	l3 := l3CLI{program: program, target: []string{"--home", "/host"}, member: "alice"}
 	lines, err := l3.statusLines(t.Context())
-	if err != nil || len(lines) != 1 || lines[0].Key() != "a" || lines[0].Group != domain.StatusStopped {
+	if err != nil || len(lines) != 2 || lines[0].Key() != "a" || lines[0].Ref != "owner-ask" ||
+		lines[1].Ref != "blocking-ask" || blockingItem(lines[1].Ask, lines, l3.member, baseTime) != &lines[0] {
 		t.Fatalf("status = %+v, %v", lines, err)
 	}
 	l3.target = nil
