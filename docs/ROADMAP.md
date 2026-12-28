@@ -73,10 +73,11 @@ pressure on workers and the server. See [CHANGELOG](../CHANGELOG.md).
 
 ## Shipped in v0.9.0
 
-Checked and reviewed Git deliveries rebase onto the current branch without
-repeating checks when it moves. Temporary merge failures keep the delivery and
-retry, and a check that passes on retry counts as a pass. The branch suite can
-reopen the item whose merge broke the branch. See [CHANGELOG](../CHANGELOG.md).
+Checked and reviewed Git deliveries rebase onto the current branch and keep
+their checks and review. Scoped checks blocked by a red base retry when the
+branch advances. Short and full branch checks can reopen the item whose merge
+broke the branch. Nodes adjust starts to available resources, and efficiency
+reports show resource costs and daily token waste. See [CHANGELOG](../CHANGELOG.md).
 
 ## Next milestones
 

@@ -145,6 +145,10 @@ the node. On Windows this also restores the adapters replaced by the upgrade.
 On Linux and macOS, reinstall the previous release with
 `install.sh --version vX.Y.Z` to get its adapters back.
 
+### Upgrade from v0.8.0
+
+Follow the steps in the [changelog](../CHANGELOG.md#upgrade-from-v080).
+
 ### Upgrade from v0.7.0
 
 Follow the steps in the [changelog](../CHANGELOG.md#upgrade-from-v070).
