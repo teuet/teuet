@@ -526,15 +526,28 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	preMergeFailIDs := make(map[domain.ID][]domain.ID)
 	disposed := make(map[domain.ID]bool)
 	repeated := false
-	var repeatWorker domain.ID
+	var repeatWorker, replayWorker domain.ID
+	priorResults := make(map[domain.ID]domain.VerificationResult)
 	for _, ev := range rows {
 		if dispatch.DeliveryEvent(ev) {
-			repeated, repeatWorker = false, ""
+			repeated, repeatWorker, replayWorker = false, "", ""
+			clear(priorResults)
+			if previous := dispatch.ChecksReplayedFrom(ev); previous != "" && ev.Detail.ArtifactHashes[0] == d.Delivery.ArtifactSHA256 {
+				replayWorker = ev.Detail.RelatedIDs[0]
+				clear(retainedProbe)
+				clear(retainedProbeByID)
+				for _, p := range probes {
+					if p.IntentRev == d.Intent.Rev && p.DeliverySHA256 == previous {
+						priorResults[p.CheckID] = p.Result
+					}
+				}
+			}
 		}
 		if dispatch.ChecksRepeatedEvent(ev, d.Delivery.ArtifactSHA256) {
 			// The failures so far are open again. They still count, so the next one is final.
 			repeated = true
 			repeatWorker = ""
+			clear(priorResults)
 			if len(ev.Detail.RelatedIDs) > 0 {
 				repeatWorker = ev.Detail.RelatedIDs[0]
 			}
@@ -666,13 +679,17 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 					})
 				}
 			case p.Result == domain.VerificationFail:
-				if _, final := domain.WakeCheckFailed.CountFailures(preMergeFailIDs[check.ID], 0); !final && !check.Final && !repeated {
+				replayFailed := priorResults[check.ID] == domain.VerificationFail
+				if _, final := domain.WakeCheckFailed.CountFailures(preMergeFailIDs[check.ID], 0); !final && !check.Final && !repeated && !replayFailed {
 					// First failure on this delivery: a flake check, not rework. L0 owes the
 					// check one re-run before it costs a rework (SPEC §4.5).
 					result.preMergeRetryChecks = append(result.preMergeRetryChecks, check.ID)
 				} else {
 					result.failed = true
 					result.probeFailed = true
+					if replayFailed {
+						result.repeated, result.repeatWorker = true, replayWorker
+					}
 					result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, preMergeFailIDs[check.ID][:len(preMergeFailIDs[check.ID])-1]...)
 				}
 			case !postMerge && len(preMergeFailIDs[check.ID]) > 0:
@@ -704,6 +721,9 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	// A scoped regression already failed twice on the delivery and was absent on the base.
 	if p := probe[domain.ScopedCheckID]; p.Result == domain.VerificationFail {
 		result.failed, result.probeFailed = true, true
+		if priorResults[p.CheckID] == domain.VerificationFail {
+			result.repeated, result.repeatWorker = true, replayWorker
+		}
 		result.scopedRegression = !slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
 			return check.ID == domain.ScopedCheckID && check.Required
 		})
@@ -928,11 +948,12 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 			}
 		case result.probeFailed:
 			if result.repeatWorker != "" {
-				ev, err := c.stopEvent(domain.Run{ID: result.repeatWorker, DossierID: &saved.ID})
+				message, err := c.workerLastMessage(domain.Run{ID: result.repeatWorker, DossierID: &saved.ID})
 				if err != nil {
 					return domain.Dossier{}, err
 				}
-				ev.detail = "A required check failed again after the worker kept the delivery unchanged. " + ev.detail
+				ev := ruleEvent{domain.WakeWorkerStopped, result.repeatWorker,
+					"A required check failed again after the worker kept the patch unchanged. Its last message: " + message}
 				return c.applyRule(saved, ev, nil)
 			}
 			if result.repeated {

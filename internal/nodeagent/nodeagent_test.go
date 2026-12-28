@@ -1512,7 +1512,7 @@ func TestRunWithoutCommitReportsTheReason(t *testing.T) {
 			t.Fatalf("unexpected outcome/class: %+v", receipt)
 		}
 		want := domain.NoCommitMessage + ": " + reason
-		if receipt.ErrorMessage != want {
+		if got, _, _ := strings.Cut(receipt.ErrorMessage, "\nCompared tip "); got != want {
 			t.Fatalf("ErrorMessage = %q, want %q", receipt.ErrorMessage, want)
 		}
 	})
@@ -1529,7 +1529,7 @@ func TestRunWithoutCommitReportsTheReason(t *testing.T) {
 		if !strings.HasPrefix(receipt.ErrorMessage, sep) {
 			t.Fatalf("ErrorMessage missing prefix %q: %q", sep, receipt.ErrorMessage)
 		}
-		gotTail := strings.TrimPrefix(receipt.ErrorMessage, sep)
+		gotTail, _, _ := strings.Cut(strings.TrimPrefix(receipt.ErrorMessage, sep), "\nCompared tip ")
 		if len(gotTail) > domain.MaxErrorDetailBytes {
 			t.Fatalf("appended answer length = %d, want <= %d", len(gotTail), domain.MaxErrorDetailBytes)
 		}
@@ -1547,7 +1547,7 @@ func TestRunWithoutCommitReportsTheReason(t *testing.T) {
 			if receipt.Outcome != domain.RunFailed || receipt.ErrorClass != string(plugin.ErrorFailure) {
 				t.Fatalf("unexpected outcome/class: %+v", receipt)
 			}
-			if receipt.ErrorMessage != domain.NoCommitMessage {
+			if !strings.HasPrefix(receipt.ErrorMessage, domain.NoCommitMessage+"\nCompared tip ") {
 				t.Fatalf("ErrorMessage = %q, want %q", receipt.ErrorMessage, domain.NoCommitMessage)
 			}
 		}

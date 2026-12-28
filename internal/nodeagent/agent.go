@@ -1353,6 +1353,7 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 				}
 				receipt.Artifacts, receipt.Probes = nil, nil
 				receipt.DeliverySHA256, receipt.RepoDeliveries, receipt.RetryAt = nil, nil, nil
+				receipt.UnchangedDelivery = ""
 				receipt.PatchIdentity, receipt.PatchWithheld, receipt.Review = "", "", nil
 				receipt.FileStats, receipt.ChangedPaths, receipt.BundleFiles = nil, nil, nil
 			}

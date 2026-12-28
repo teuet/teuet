@@ -358,15 +358,14 @@ func extractConflictFiles(brief string) string {
 	return ""
 }
 
-// retainedApprovers follows conflict reworks with identical patches back to the approval
-// they inherited. It uses the enqueue event even after a store reload.
+// retainedApprovers follows identical patches through check replays and conflict reworks.
 func (f reviewFacts) retainedApprovers(history []domain.AuditRow, artifact domain.Hash) ([]domain.ID, domain.Hash) {
-	var currentPatch domain.Hash
+	var currentPatch, replayedFrom domain.Hash
 	var cleared []domain.Hash
 	var end int
 	for i, row := range slices.Backward(history) {
 		if !DeliveryEvent(row) {
-			if end > 0 && row.Kind == domain.EventReworkDecided {
+			if end > 0 && replayedFrom == "" && row.Kind == domain.EventReworkDecided {
 				if row.Detail.ReasonCode != "merge_conflict" {
 					return nil, ""
 				}
@@ -382,7 +381,7 @@ func (f reviewFacts) retainedApprovers(history []domain.AuditRow, artifact domai
 		patch, run := f.deliveryPatch(row)
 		if end > 0 {
 			previous := row.Detail.ArtifactHashes[0]
-			if patch != currentPatch || !slices.Contains(cleared, previous) {
+			if (replayedFrom != previous && !slices.Contains(cleared, previous)) || patch != currentPatch {
 				return nil, ""
 			}
 			prevMatches := deliveryRunMatches(history[i:end], previous, false)
@@ -396,7 +395,8 @@ func (f reviewFacts) retainedApprovers(history []domain.AuditRow, artifact domai
 		} else if row.Detail.ArtifactHashes[0] != artifact {
 			return nil, ""
 		}
-		if patch == "" || !f.mechanical[run.ID] || run.Provenance == nil || *run.Provenance != domain.RunFromRework {
+		replayedFrom = ChecksReplayedFrom(row)
+		if patch == "" || (replayedFrom == "" && (!f.mechanical[run.ID] || run.Provenance == nil || *run.Provenance != domain.RunFromRework)) {
 			return nil, ""
 		}
 		currentPatch, end, cleared = patch, i, nil

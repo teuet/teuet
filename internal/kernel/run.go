@@ -273,9 +273,13 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 		repairs && evidence.artifacts[*req.DeliverySHA256].Type != domain.ArtifactCommit) {
 		return receiptEvidence{}, invalid("delivery requires a successful worker, or a reviewer's repair commit, and a delivery-class artifact")
 	}
-	if req.UnchangedDelivery != "" && (!domain.ValidDigest(req.UnchangedDelivery) || run.Role != domain.RunWorker ||
-		req.DeliverySHA256 != nil || req.Outcome != domain.RunFailed || req.ErrorClass != string(plugin.ErrorFailure)) {
-		return receiptEvidence{}, invalid("unchanged delivery requires a worker receipt without a new delivery")
+	if req.UnchangedDelivery != "" {
+		stopped := req.DeliverySHA256 == nil && req.Outcome == domain.RunFailed && req.ErrorClass == string(plugin.ErrorFailure)
+		replayed := req.DeliverySHA256 != nil && *req.DeliverySHA256 != req.UnchangedDelivery && req.PatchIdentity != "" &&
+			run.Cause == domain.RunCauseFailedCheck && req.ErrorClass == ""
+		if !domain.ValidDigest(req.UnchangedDelivery) || run.Role != domain.RunWorker || !stopped && !replayed {
+			return receiptEvidence{}, invalid("unchanged delivery requires a clean worker exit or a replay after a failed check")
+		}
 	}
 	if repairs {
 		if _, err := normalizeFileStats(req.Review.Repair); err != nil {
@@ -1042,7 +1046,12 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 				return domain.Run{}, err
 			}
 		}
-		d, err = c.deliver(d, *evidence.delivery, "run_receipt", nil, run.ID)
+		detail := domain.EventDetail{ReasonCode: "run_receipt", ArtifactHashes: []domain.Hash{*evidence.delivery}, RelatedIDs: []domain.ID{run.ID}}
+		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev && req.UnchangedDelivery == d.Delivery.ArtifactSHA256 {
+			raw, _ := json.Marshal(req.UnchangedDelivery)
+			detail.Changes = []domain.FieldChange{{Field: dispatch.ChecksRepeatedCode, After: raw}}
+		}
+		d, err = c.recordDelivery(d, *evidence.delivery, detail)
 	} else {
 		d, err = c.refreshWait(d)
 	}

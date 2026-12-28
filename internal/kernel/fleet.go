@@ -2418,16 +2418,17 @@ func (c command) inferRunCause(dp *domain.Dossier, req dispatch.EnqueueRequest) 
 		}
 		if slices.ContainsFunc(verdicts, func(v domain.Verdict) bool {
 			return v.IntentRev == dp.Intent.Rev && v.ArtifactSHA256 == dp.Delivery.ArtifactSHA256 &&
-				v.Decision == domain.DecisionReject && v.DeniedAt == nil
+				(v.Decision == domain.DecisionReject || v.Decision == domain.DecisionModify) && v.DeniedAt == nil
 		}) {
 			return domain.RunCauseRejected, nil
 		}
-		probes, err := c.tx.ProbeResults(c.ctx, dp.ID)
+		results, err := dispatch.LatestCommandResults(c.ctx, c.tx, *dp, nil)
 		if err != nil {
 			return "", err
 		}
-		if slices.ContainsFunc(probes, func(p domain.ProbeResult) bool {
-			return p.IntentRev == dp.Intent.Rev && p.DeliverySHA256 == dp.Delivery.ArtifactSHA256 && p.Result == domain.VerificationFail
+		if results[domain.ScopedCheckID].Result == domain.VerificationFail || slices.ContainsFunc(dp.Intent.Acceptance, func(check domain.Check) bool {
+			result := results[check.ID].Result
+			return check.Required && (result == domain.VerificationFail || result == domain.VerificationInconclusive)
 		}) {
 			return domain.RunCauseFailedCheck, nil
 		}

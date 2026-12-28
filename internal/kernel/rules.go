@@ -115,14 +115,22 @@ func (c command) stoppedCommit(d domain.Dossier, evidence receiptEvidence) (doma
 
 // stopEvent describes a worker run that ended without a delivery receipt, by its last message.
 func (c command) stopEvent(run domain.Run) (ruleEvent, error) {
+	message, err := c.workerLastMessage(run)
+	return ruleEvent{domain.WakeWorkerStopped, run.ID, "The worker stopped without a delivery. Its last message: " + message}, err
+}
+
+func (c command) workerLastMessage(run domain.Run) (string, error) {
 	row, err := c.receiptCompletion(run)
+	if err != nil {
+		return "", err
+	}
 	message := "the runtime gave no message"
 	for _, change := range row.Detail.Changes {
 		if change.Field == domain.ReceiptErrorMessageField {
 			err = json.Unmarshal(change.After, &message)
 		}
 	}
-	return ruleEvent{domain.WakeWorkerStopped, run.ID, "The worker stopped without a delivery. Its last message: " + message}, err
+	return message, err
 }
 
 // workerStopped checks the commit a worker left behind, or resumes its session.
