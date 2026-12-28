@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/teuet/teuet/internal/plugin"
 )
 
 type checkOutput struct {
@@ -175,8 +177,6 @@ func (out checkOutput) mayBeGoTest() bool {
 		strings.Contains("\n"+out.Stdout+"\n"+out.Stderr, "\nFAIL\t")
 }
 
-var goSourceErrorLine = regexp.MustCompile(`^\S+\.go:\d+:`)
-
 func failedTestsHead(tests []failedTest, limit int) string {
 	var full strings.Builder
 	for i, test := range tests {
@@ -259,9 +259,9 @@ func goDiagnosticHead(lines []string, limit int) string {
 			strings.HasPrefix(line, "fatal error: "),
 			strings.HasPrefix(line, "WARNING: DATA RACE"):
 			idx = i
-		case strings.HasPrefix(line, "# ") && (hasBuildFail || i+1 < len(lines) && goSourceErrorLine.MatchString(lines[i+1])):
+		case strings.HasPrefix(line, "# ") && (hasBuildFail || i+1 < len(lines) && plugin.GoSourceErrorLine.MatchString(lines[i+1])):
 			idx = i
-		case hasBuildFail && goSourceErrorLine.MatchString(line):
+		case hasBuildFail && plugin.GoSourceErrorLine.MatchString(line):
 			idx = i
 		}
 		if idx >= 0 {

@@ -3015,7 +3015,7 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 		if check.FailOnBase && payload.BaseRef != "" && baseOID == "" {
 			req.Unavailable = "cannot identify the delivery merge base for fail_on_base"
 		}
-		if check.Kind == domain.CheckMutation || run.ShortBatch() && check.ID == batchGoTests {
+		if check.Kind == domain.CheckMutation || run.ShortBatch() && check.ID == kernel.BatchGoTests {
 			afterProbes = append(afterProbes, req)
 		} else if hasUndeclaredScoped && check.ID == domain.ScopedCheckID && hasPlainGoProbe {
 			deferredScoped = append(deferredScoped, req)

@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -74,6 +75,10 @@ func VerifyEnv(req VerifyRequest) []string {
 		"TEUET_DELIVERY_SHA256": string(req.DeliverySHA256), "TEUET_CHECK_ID": string(req.Check.ID),
 	}
 	maps.Copy(extra, req.Env)
+	if req.Fresh && req.DossierID == "" {
+		// Batch receipts need to distinguish passing tests from tests never selected.
+		extra["GOFLAGS"] = strings.TrimSpace(cmp.Or(extra["GOFLAGS"], os.Getenv("GOFLAGS")) + " -v")
+	}
 	return MergeEnv(nil, extra)
 }
 
@@ -192,6 +197,7 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 			result.FailedTests = GoTestFailures(RunCommandResult{
 				ExitCode: command.ExitCode, Stdout: command.Stdout, Stderr: command.Stderr,
 			})
+			result.CompilerDiagnostics = GoCompilerDiagnostics(command.Stderr + "\n" + command.Stdout)
 			if len(result.FailedTests) == 1 {
 				for pkg, tests := range result.FailedTests {
 					if len(tests) == 0 && missingGoTestPackage(pkg, command.Stdout+"\n"+command.Stderr) {

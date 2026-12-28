@@ -101,6 +101,55 @@ func GoTestFailures(res RunCommandResult) map[string][]string {
 	return tests
 }
 
+// GoTestPasses names tests observed passing, including in a failing package.
+func GoTestPasses(output string) map[string][]string {
+	passes := make(map[string][]string)
+	failed := GoTestFailures(RunCommandResult{Stdout: output})
+	var pending []string
+	for line := range strings.SplitSeq(output, "\n") {
+		if name, ok := strings.CutPrefix(line, "--- PASS: "); ok {
+			name, _, _ = strings.Cut(name, " ")
+			pending = append(pending, name)
+		} else if m := packageResult.FindStringSubmatch(line); m != nil {
+			passes[m[1]] = append(passes[m[1]], pending...)
+			pending = nil
+		}
+	}
+	for event := range goTestEvents(output) {
+		if event.Action == "pass" && event.Test != "" && event.Package != "" {
+			passes[event.Package] = append(passes[event.Package], event.Test)
+		}
+	}
+	for pkg, names := range passes {
+		passes[pkg] = slices.DeleteFunc(names, func(name string) bool {
+			return slices.Contains(failed[pkg], name)
+		})
+	}
+	return passes
+}
+
+// GoCompilerDiagnostics names build errors even when no test can run.
+func GoCompilerDiagnostics(output string) []string {
+	var lines []string
+	for event := range goTestEvents(output) {
+		if event.Action == "build-output" {
+			output += "\n" + event.Output
+		}
+	}
+	for line := range strings.SplitSeq(output, "\n") {
+		line = strings.TrimSpace(line)
+		if GoSourceErrorLine.MatchString(line) || strings.HasPrefix(line, "go: ") {
+			line, _ = domain.RedactText(line)
+			redacted, _ := scanAndRedactSecrets([]byte(line))
+			lines = append(lines, string(redacted))
+		}
+	}
+	slices.Sort(lines)
+	return slices.Compact(lines)
+}
+
+var GoSourceErrorLine = regexp.MustCompile(`^\S+\.go:\d+:`)
+
 func missingGoTestPackage(pkg, output string) bool {
 	missing := func(line string) bool {
 		return strings.HasPrefix(line, "no required module provides package "+pkg+";") ||

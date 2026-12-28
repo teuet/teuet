@@ -131,6 +131,7 @@ type receiptEvidence struct {
 	fileStats     []domain.FileStat
 	fingerprint   domain.Hash
 	batchFailures []batchFailureRecord
+	batchPasses   map[domain.ID][]string
 	stopped       domain.Hash // the commit of a worker that ended without a delivery
 	// repairRefusal is why L0 did not take the reviewer's repair, empty when it did.
 	repairRefusal string
@@ -1275,6 +1276,10 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		if failed := failedChecks(req.Probes); len(failed) > 0 {
 			raw, _ := json.Marshal(failed)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: failedChecksField, After: raw})
+		}
+		if len(evidence.batchPasses) > 0 {
+			raw, _ := json.Marshal(evidence.batchPasses)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: batchPassesField, After: raw})
 		}
 		if len(evidence.batchFailures) > 0 {
 			raw, _ := json.Marshal(evidence.batchFailures)

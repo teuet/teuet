@@ -17,8 +17,6 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 )
 
-const batchGoTests = "batch-go-tests"
-
 // goLandingBase records module ranges after publication, without running Go in the merge lease.
 func goLandingBase(ctx context.Context, head string) string {
 	root, delivery := merge.PublicationCheckout(ctx)
@@ -56,7 +54,7 @@ func goLandingBase(ctx context.Context, head string) string {
 func shortBatchChecks(ctx context.Context, checkout string, payload verifyBriefPayload) ([]domain.Check, error) {
 	// Go still links every test binary when an executor is supplied. The
 	// executor exits successfully without starting the binaries.
-	checks := []domain.Check{{ID: "batch-go-build", Kind: domain.CheckProbe, Required: true,
+	checks := []domain.Check{{ID: kernel.BatchGoBuild, Kind: domain.CheckProbe, Required: true,
 		Spec: "go test -exec=true ./..."}}
 	bases := slices.Compact(slices.Sorted(slices.Values(payload.BatchBases)))
 	if len(bases) == 0 {
@@ -112,7 +110,7 @@ func shortBatchChecks(ctx context.Context, checkout string, payload verifyBriefP
 	if len(tests) > 0 {
 		spec := plugin.NarrowGoTest("go test ./...", tests, false)
 		if spec != "" {
-			checks = append(checks, domain.Check{ID: batchGoTests, Kind: domain.CheckProbe, Required: true, Spec: spec})
+			checks = append(checks, domain.Check{ID: kernel.BatchGoTests, Kind: domain.CheckProbe, Required: true, Spec: spec})
 		}
 	}
 	return checks, nil
@@ -168,21 +166,21 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 			}
 		}
 		spec, tests := req.Check.Spec, failedTests[probe.CheckID]
+		if probe.CheckID == kernel.BatchGoTests {
+			spec = "go test ./..."
+		}
 		packages := len(tests)
 		dropUnnamedTests(tests)
-		if len(tests) > 0 && len(tests) == packages {
-			retrySpec := spec
-			if payload.BatchHead != "" {
-				retrySpec = "go test ./..."
-			}
-			if narrowed := plugin.NarrowGoTest(retrySpec, tests, true); narrowed != "" {
-				req.Check.Spec = narrowed
-			}
+		var narrowed string
+		if len(tests) == packages {
+			narrowed = plugin.NarrowGoTest(spec, tests, true)
 		}
-		if req.Check.Spec == spec {
+		if narrowed != "" {
+			req.Check.Spec = narrowed
+		} else {
 			tests = nil
 		}
-		retry, repeated := a.batchTrial(ctx, checkout, head, head, run, req, tests, addEvidence)
+		retry, repeated, diagnostics := a.batchTrial(ctx, checkout, head, head, run, req, tests, addEvidence)
 		failure.Trials = append(failure.Trials, retry)
 		switch retry.Result {
 		case domain.VerificationPass:
@@ -194,10 +192,6 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 			probe.Result = domain.VerificationInconclusive
 			continue
 		}
-		if payload.BatchHead != "" {
-			failure.Reason = kernel.BatchCombined
-			continue
-		}
 		failure.Reason = kernel.BatchKnown
 		addSearch := func(target map[string][]string) {
 			failure.Reason = kernel.BatchUnconfirmed
@@ -207,19 +201,28 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 			}
 			trace := &kernel.BatchFailure{Trials: []kernel.BatchTrial{retry}}
 			trial := func(commit string) domain.VerificationResult {
-				result, _ := a.batchTrial(ctx, checkout, head, commit, run, request, target, addEvidence)
+				result, _, _ := a.batchTrial(ctx, checkout, head, commit, run, request, target, addEvidence)
 				trace.Trials = append(trace.Trials, result)
 				return result.Result
 			}
 			searches = append(searches, search{probe: probe, failure: trace, trial: trial})
 		}
 		if len(repeated) == 0 {
-			repeated = map[string][]string{"": {""}}
+			for _, line := range diagnostics {
+				if !kernel.BatchFailureKnown(payload.BatchKnownTests, probe.CheckID, "# "+line) {
+					failure.Diagnostics = append(failure.Diagnostics, line)
+				}
+			}
+			if len(failure.Diagnostics) > 0 || len(diagnostics) == 0 &&
+				!kernel.BatchFailureKnown(payload.BatchKnownTests, probe.CheckID, "") {
+				addSearch(nil)
+			}
+			continue
 		}
 		for _, pkg := range slices.Sorted(maps.Keys(repeated)) {
 			for _, name := range slices.Compact(slices.Sorted(slices.Values(repeated[pkg]))) {
 				test := strings.TrimSpace(pkg + " " + name)
-				if slices.Contains(payload.BatchKnownTests[probe.CheckID], test) {
+				if kernel.BatchFailureKnown(payload.BatchKnownTests, probe.CheckID, test) {
 					continue
 				}
 				failure.Tests = append(failure.Tests, test)
@@ -248,30 +251,31 @@ func (a *agent) traceBatchFailures(ctx context.Context, payload verifyBriefPaylo
 		s.failure.Reason = traceBatchFailure(s.failure, commits, reason, head, s.trial, parent)
 		if s.failure.Culprit != "" || len(s.probe.BatchFailure.Trials) == 1 {
 			s.failure.Tests = s.probe.BatchFailure.Tests
+			s.failure.Diagnostics = s.probe.BatchFailure.Diagnostics
 			s.probe.BatchFailure = s.failure
 		}
 	}
 }
 
-func (a *agent) batchTrial(ctx context.Context, checkout, head, commit string, run domain.Run, req plugin.VerifyRequest, tests map[string][]string, addEvidence func(plugin.VerifyResult) domain.Hash) (kernel.BatchTrial, map[string][]string) {
+func (a *agent) batchTrial(ctx context.Context, checkout, head, commit string, run domain.Run, req plugin.VerifyRequest, tests map[string][]string, addEvidence func(plugin.VerifyResult) domain.Hash) (kernel.BatchTrial, map[string][]string, []string) {
 	trial := kernel.BatchTrial{Commit: commit, Result: domain.VerificationInconclusive}
 	res, err := a.verifyBatchTrial(ctx, checkout, commit, run, req)
 	if err != nil || res.ReusedFrom != "" {
-		return trial, nil
+		return trial, nil, nil
 	}
 	trial.Result, trial.Evidence = res.Result, addEvidence(res)
 	if len(tests) == 0 {
 		dropUnnamedTests(res.FailedTests)
-		return trial, res.FailedTests
+		return trial, res.FailedTests, res.CompilerDiagnostics
 	}
 	if commit != head && (len(tests[res.MissingTestPackage]) != 0 ||
 		res.Result == domain.VerificationInconclusive && res.Execution != nil && res.Execution.ExitCode == 0) {
 		// A historical checkout may predate the selected test or its package.
 		trial.Result = domain.VerificationPass
-		return trial, nil
+		return trial, nil, nil
 	}
 	if res.Result != domain.VerificationFail {
-		return trial, nil
+		return trial, nil, nil
 	}
 	dropUnnamedTests(res.FailedTests)
 	repeated := repeatedBatchTests(tests, res.FailedTests)
@@ -281,7 +285,7 @@ func (a *agent) batchTrial(ctx context.Context, checkout, head, commit string, r
 	case len(repeated) == 0:
 		trial.Result = domain.VerificationPass
 	}
-	return trial, repeated
+	return trial, repeated, nil
 }
 
 func (a *agent) verifyBatchTrial(ctx context.Context, checkout, commit string, run domain.Run, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
