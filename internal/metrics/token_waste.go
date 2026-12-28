@@ -3,6 +3,7 @@ package metrics
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -196,6 +197,9 @@ func MeasureTokenWaste(dossiers []domain.Dossier, runs []domain.Run, usage []dom
 			if r.Tokens != nil {
 				s.Total += *r.Tokens
 			}
+			if repeat != "" && tokenRound(r) {
+				s.RepeatedRounds++
+			}
 			if noRoundResult(r) {
 				repeat = "rounds without a result"
 			}
@@ -266,4 +270,90 @@ func TokenWasteUsage(ctx context.Context, rd store.Reader, at time.Time) ([]doma
 	return rd.Audit(ctx, store.AuditFilter{Window: domain.TimeRange{
 		From: at.Add(-audit.TokenWasteWindow), To: at.Add(time.Microsecond),
 	}, Kinds: []domain.EventKind{domain.EventHostedTokenUsage}})
+}
+
+// WasteMeasures counts the owner's rounds and confirmations in the same day as the token reading.
+func WasteMeasures(ctx context.Context, rd store.Reader, s domain.TokenWasteShare, until time.Time) (*domain.TokenWasteMeasures, error) {
+	m := &domain.TokenWasteMeasures{
+		Waste:    countedShare(s.Waste, s.Total, s.Unavailable == "" && s.Unmeasured == 0),
+		Repeated: countedShare(int64(s.RepeatedRounds), int64(s.FinishedRounds), s.FinishedRounds >= audit.TokenWasteMinSample),
+	}
+	rows, err := rd.Audit(ctx, store.AuditFilter{
+		Kinds:  []domain.EventKind{domain.EventDossierStateChanged},
+		Window: domain.TimeRange{From: until.Add(-audit.TokenWasteWindow).Add(time.Microsecond), To: until.Add(time.Microsecond)},
+	})
+	if err != nil {
+		return nil, err
+	}
+	confirmed := map[domain.ID]time.Time{}
+	for _, row := range rows {
+		if row.DossierID != nil && slices.ContainsFunc(row.Detail.Changes, func(ch domain.FieldChange) bool {
+			return ch.Field == "state" && string(ch.After) == `"confirmed"`
+		}) {
+			if _, seen := confirmed[*row.DossierID]; !seen {
+				confirmed[*row.DossierID] = row.At
+			}
+		}
+	}
+	if len(confirmed) == 0 {
+		return m, nil
+	}
+	items, err := rd.DossiersByID(ctx, slices.Collect(maps.Keys(confirmed)))
+	if err != nil {
+		return nil, err
+	}
+	var count, total int64
+	for _, d := range items {
+		if d.Owner != s.Owner {
+			continue
+		}
+		total++
+		bad, err := PostMergeProblem(ctx, rd, d, confirmed[d.ID], until)
+		if err != nil {
+			return nil, err
+		}
+		if bad {
+			count++
+		}
+	}
+	m.Problems = countedShare(count, total, total >= audit.TokenWasteMinSample)
+	return m, nil
+}
+
+func countedShare(count, total int64, measured bool) domain.CountedShare {
+	s := domain.CountedShare{Count: count, Total: total}
+	if measured && total > 0 {
+		s.Percent = new(100 * float64(count) / float64(total))
+	}
+	return s
+}
+
+// TokenWasteChanges projects each answer and its last recorded follow-up from the ledger.
+func TokenWasteChanges(rows []domain.AuditRow) ([]domain.TokenWasteChange, error) {
+	var changes []domain.TokenWasteChange
+	latest := map[domain.ID]int{}
+	for _, row := range rows {
+		if row.EntityKind != domain.EntityAlert || !strings.HasPrefix(row.Detail.ReasonCode, TokenWasteRoot) {
+			continue
+		}
+		for _, field := range row.Detail.Changes {
+			if field.Field != "answer" {
+				continue
+			}
+			change := domain.TokenWasteChange{AlertID: row.EntityID}
+			if err := json.Unmarshal(field.After, &change.AlertAnswer); err != nil {
+				return nil, err
+			}
+			if change.Option != "changed" {
+				continue
+			}
+			if i, ok := latest[row.EntityID]; ok && row.Detail.ReasonCode != TokenWasteRoot+"changed" && changes[i].At.Equal(change.At) {
+				changes[i] = change
+				continue
+			}
+			latest[row.EntityID] = len(changes)
+			changes = append(changes, change)
+		}
+	}
+	return changes, nil
 }

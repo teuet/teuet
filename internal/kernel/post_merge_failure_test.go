@@ -25,6 +25,13 @@ func postMergeFixture(t *testing.T) (*fleetFixture, domain.Dossier, domain.Artif
 // postMergeFixtureChecks is postMergeFixture with one required probe check per id.
 func postMergeFixtureChecks(t *testing.T, ids ...domain.ID) (*fleetFixture, domain.Dossier, domain.Artifact) {
 	t.Helper()
+	ff, d, commit, land := preparePostMergeFixture(t, ids...)
+	land()
+	return ff, ff.dossier(d.ID), commit
+}
+
+func preparePostMergeFixture(t *testing.T, ids ...domain.ID) (*fleetFixture, domain.Dossier, domain.Artifact, func()) {
+	t.Helper()
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 	ff.db.tx.repositories = append(ff.db.tx.repositories, domain.Repository{ID: "repo-1"})
@@ -58,23 +65,26 @@ func postMergeFixtureChecks(t *testing.T, ids ...domain.ID) (*fleetFixture, doma
 		Probes:    probesFor(commit, evidence1, domain.VerificationPass, ids...),
 	}))(t)
 
-	merge := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	equal(t, "merge leased once the probe passes", merge.Run.Role, domain.RunMerge)
-	opID := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
-	put(&ff.db.tx.sideEffects, opID, domain.SideEffect{
-		OpID: opID, DossierID: d.ID, RunID: merge.Run.ID, LeaseEpoch: 1, IntentRev: d.Intent.Rev,
-		Action: domain.ActionMerge, Target: "refs/heads/main", State: domain.SideEffectRequested,
-		RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at, LeaseNonceHash: merge.Run.LeaseNonceHash, NodeID: ff.node.ID,
-	})
-	unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
-		OpID: opID, RunID: merge.Run.ID, LeaseEpoch: 1, LeaseNonce: merge.LeaseNonce,
-		State: domain.SideEffectCommitted, ResultRef: strings.Repeat("a", 40),
-	}))(t)
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-		RunID: merge.Run.ID, LeaseEpoch: merge.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-	}))(t)
+	land := func() {
+		t.Helper()
+		merge := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		equal(t, "merge leased once the probe passes", merge.Run.Role, domain.RunMerge)
+		opID := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
+		put(&ff.db.tx.sideEffects, opID, domain.SideEffect{
+			OpID: opID, DossierID: d.ID, RunID: merge.Run.ID, LeaseEpoch: 1, IntentRev: d.Intent.Rev,
+			Action: domain.ActionMerge, Target: "refs/heads/main", State: domain.SideEffectRequested,
+			RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at, LeaseNonceHash: merge.Run.LeaseNonceHash, NodeID: ff.node.ID,
+		})
+		unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
+			OpID: opID, RunID: merge.Run.ID, LeaseEpoch: 1, LeaseNonce: merge.LeaseNonce,
+			State: domain.SideEffectCommitted, ResultRef: strings.Repeat("a", 40),
+		}))(t)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+			RunID: merge.Run.ID, LeaseEpoch: merge.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+		}))(t)
 
-	return ff, ff.dossier(d.ID), commit
+	}
+	return ff, ff.dossier(d.ID), commit, land
 }
 
 func probesFor(commit, evidence domain.Artifact, result domain.VerificationResult, ids ...domain.ID) []ProbeEvidence {

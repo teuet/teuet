@@ -210,6 +210,7 @@ type TokenWasteShare struct {
 	Total          int64            `json:"total_tokens"`
 	Waste          int64            `json:"waste_tokens"`
 	Share          float64          `json:"share_percent"`
+	RepeatedRounds int              `json:"repeated_rounds"`
 	FinishedRounds int              `json:"finished_rounds"`
 	Unmeasured     int              `json:"unmeasured_runs"`
 	KindUnmeasured int              `json:"unmeasured_kind_rounds"`
@@ -267,4 +268,35 @@ func (s TokenWasteShare) String() string {
 		return text + "no data (" + s.Unavailable + ")"
 	}
 	return text + fmt.Sprintf("%.1f%% of tokens (%d of %d)", s.Share, s.Waste, s.Total)
+}
+
+// TokenWasteMeasures records the three shares for one day's comparison.
+type TokenWasteMeasures struct {
+	Waste    CountedShare `json:"waste"`
+	Repeated CountedShare `json:"repeated_rounds"`
+	Problems CountedShare `json:"post_merge_problems"`
+}
+
+type CountedShare struct {
+	Percent *float64 `json:"percent,omitempty"`
+	Count   int64    `json:"count"`
+	Total   int64    `json:"total"`
+}
+
+func (s CountedShare) String() string {
+	value := "unknown"
+	if s.Percent != nil {
+		value = fmt.Sprintf("%.1f%%", *s.Percent)
+	}
+	return fmt.Sprintf("%s (%d/%d)", value, s.Count, s.Total)
+}
+
+func (b TokenWasteMeasures) Compare(a TokenWasteMeasures) string {
+	return fmt.Sprintf("waste %s to %s, repeated rounds %s to %s, and post-merge problems %s to %s",
+		b.Waste, a.Waste, b.Repeated, a.Repeated, b.Problems, a.Problems)
+}
+
+type TokenWasteChange struct {
+	AlertID ID `json:"alert_id"`
+	AlertAnswer
 }

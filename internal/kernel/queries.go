@@ -238,6 +238,11 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		if err != nil {
 			return domain.DossierView{}, err
 		}
+		wasteChanges, err := metrics.TokenWasteChanges(rows)
+		if err != nil {
+			return domain.DossierView{}, err
+		}
+		wasteChanges = slices.DeleteFunc(wasteChanges, func(change domain.TokenWasteChange) bool { return change.ChangeItem != d.ID })
 		current, err := currentProbes(ctx, r, d, probes, rows)
 		if err != nil {
 			return domain.DossierView{}, err
@@ -446,6 +451,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 
 		return domain.DossierView{
 			NamedResources:     named,
+			TokenWasteChanges:  wasteChanges,
 			Comments:           comments,
 			ContractVersion:    domain.ReadContractVersion,
 			AsOf:               asOf,

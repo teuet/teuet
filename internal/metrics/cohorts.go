@@ -1,10 +1,13 @@
 package metrics
 
 import (
+	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
 )
 
 type evidenceKey struct {
@@ -142,4 +145,25 @@ func askResponseTimes(asks []domain.Ask, evidence evidenceIndex, window domain.T
 	median.Reading.Value = new(medianSorted(seconds))
 	p95.Reading.Value = new(p95Sorted(seconds))
 	return median, p95
+}
+
+// PostMergeProblem includes manual defects, reopens, and repeated post-merge check failures.
+func PostMergeProblem(ctx context.Context, r store.Reader, d domain.Dossier, from, cutoff time.Time) (bool, error) {
+	rows, err := r.Audit(ctx, store.AuditFilter{
+		DossierID: &d.ID, Window: domain.TimeRange{From: from, To: cutoff.Add(time.Microsecond)},
+		Kinds: []domain.EventKind{domain.EventDefectReported, domain.EventDossierReopened, domain.EventRuleApplied},
+	})
+	if err != nil {
+		return false, err
+	}
+	wakePrefix := string(domain.WakePostMergeFailure) + ":"
+	for _, row := range rows {
+		if !row.At.After(cutoff) && (row.Kind != domain.EventRuleApplied || strings.HasPrefix(row.Detail.ReasonCode, wakePrefix)) {
+			return true, nil
+		}
+	}
+	asks, err := r.Asks(ctx, &d.ID)
+	return slices.ContainsFunc(asks, func(a domain.Ask) bool {
+		return a.Is(domain.AboutRegression) && !a.OpenedAt.Before(from) && !a.OpenedAt.After(cutoff)
+	}), err
 }

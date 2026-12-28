@@ -238,6 +238,8 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 		}
 	}
 
+	writeTokenWasteChanges(&b, view.TokenWasteChanges)
+
 	if view.CheckTimings != nil {
 		writeCheckTimings(&b, *view.CheckTimings)
 	}
@@ -489,4 +491,31 @@ func formatWrongShare(w domain.WrongShare) string {
 		line += " [" + strings.Join(mapList(w.NamedDossiers, func(id domain.ID) string { return shortID(id) }), ",") + "]"
 	}
 	return line
+}
+
+func writeTokenWasteChanges(b *strings.Builder, changes []domain.TokenWasteChange) {
+	if len(changes) == 0 {
+		return
+	}
+	b.WriteString("\nToken-waste changes\n")
+	for _, change := range changes {
+		fmt.Fprintf(b, "  Alert %s answered by %s: %q", change.AlertID, change.By, change.Reason)
+		if change.ChangeItem != "" {
+			fmt.Fprintf(b, " (item %s)", change.ChangeItem)
+		}
+		if change.LandedAt != nil {
+			fmt.Fprintf(b, ", landed %s", change.LandedAt.Format(time.RFC3339))
+		}
+		if change.Result != "" {
+			fmt.Fprintf(b, ", %s", change.Result)
+		}
+		b.WriteByte('\n')
+		switch {
+		case change.Before != nil && change.After != nil:
+			fmt.Fprintf(b, "    %s\n", change.Before.Compare(*change.After))
+		case change.Before != nil:
+			fmt.Fprintf(b, "    Before: waste %s, repeated rounds %s, and post-merge problems %s\n",
+				change.Before.Waste, change.Before.Repeated, change.Before.Problems)
+		}
+	}
 }

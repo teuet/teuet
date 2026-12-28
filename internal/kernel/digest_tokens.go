@@ -7,17 +7,23 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/teuet/teuet/internal/audit"
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/store"
 )
 
 func (c command) tokenWaste() ([]domain.TokenWasteShare, error) {
-	day := c.at.Add(-audit.TokenWasteWindow)
-	runs, err := c.tx.TokenWasteRuns(c.ctx, c.at.Add(-metrics.TokenWasteBaseline), day, c.at)
+	return c.tokenWasteAt(c.at)
+}
+
+func (c command) tokenWasteAt(at time.Time) ([]domain.TokenWasteShare, error) {
+	day := at.Add(-audit.TokenWasteWindow)
+	runs, err := c.tx.TokenWasteRuns(c.ctx, at.Add(-metrics.TokenWasteBaseline), day, at)
 	if err != nil {
 		return nil, err
 	}
@@ -31,22 +37,23 @@ func (c command) tokenWaste() ([]domain.TokenWasteShare, error) {
 	if err != nil {
 		return nil, err
 	}
-	usage, err := metrics.TokenWasteUsage(c.ctx, c.tx, c.at)
+	usage, err := metrics.TokenWasteUsage(c.ctx, c.tx, at)
 	if err != nil {
 		return nil, err
 	}
-	return metrics.MeasureTokenWaste(dossiers, runs, usage, c.at), nil
+	return metrics.MeasureTokenWaste(dossiers, runs, usage, at), nil
 }
 
 type tokenWasteReading struct {
 	domain.Alert
 	Value *float64
 	Cause string
+	Share domain.TokenWasteShare
 }
 
 func wasteReading(s domain.TokenWasteShare) tokenWasteReading {
 	r := tokenWasteReading{Alert: domain.Alert{Kind: domain.AlertTokenWaste, RootCauseKey: metrics.TokenWasteShareRoot + string(s.Owner),
-		Addressee: s.Owner, Tier: domain.InboxP1}}
+		Addressee: s.Owner, Tier: domain.InboxP1}, Share: s}
 	if s.Unavailable == "" && s.Unmeasured == 0 {
 		r.Value = &s.Share
 	}
@@ -130,84 +137,211 @@ func (c command) sweepTokenWaste() error {
 	return audit.ReconcileAlerts(c.ctx, c.tx, c.s.ids, domain.AlertTokenWaste, desired, c.at)
 }
 
-func acceptanceCovers(alert domain.Alert, reading tokenWasteReading) bool {
-	return alert.Answer.Cause == reading.Cause
-}
-
 func acceptanceExceeded(answer *domain.AlertAnswer, reading tokenWasteReading) bool {
 	// Require a 25% relative increase above the answer's baseline.
 	return reading.Value != nil && answer.Baseline != nil && *reading.Value > *answer.Baseline*1.25
 }
 
 func (c command) followTokenWaste(current domain.Alert, reading tokenWasteReading) (domain.Alert, error) {
-	next := reading.Alert
-	answer := current.Answer
-	unknown := reading.Value == nil
-	if current.State == domain.AlertOpen {
+	next, answer := reading.Alert, current.Answer
+	switch {
+	case answer == nil:
+		return next, nil
+	case answer.ChangeItem != "":
+		return c.followLandedChange(current, reading)
+	case current.State == domain.AlertOpen:
 		if next.Message != "" {
 			next.Answer = answer
-			if answer != nil {
-				next.Message = tokenWasteFollowup(next.Message, unknown || answer.Baseline == nil)
-			}
-		} else if answer != nil && unknown {
+			next.Message = tokenWasteFollowup(next.Message, reading.Value == nil || answer.Baseline == nil)
+		} else if reading.Value == nil {
 			current.Message = tokenWasteFollowup(current.Message, true)
 			return current, nil
 		}
 		return next, nil
-	}
-	if answer == nil {
-		return next, nil
-	}
-
-	if answer.Option == "accepted" {
-		if next.Message == "" {
+	case answer.Option == "accepted":
+		if next.Message == "" || answer.Cause != reading.Cause {
 			return next, nil
 		}
-		if !acceptanceCovers(current, reading) {
-			return next, nil
-		}
-		if !unknown && answer.Baseline == nil {
+		if reading.Value != nil && answer.Baseline == nil {
 			copy := *answer
 			copy.Baseline = reading.Value
 			current.Answer = &copy
 			return domain.Alert{}, c.recordTokenWaste(current, domain.AlertResolved, domain.EventInboxAggregated, "baseline")
 		}
-		if !acceptanceExceeded(answer, reading) {
+		if acceptanceExceeded(answer, reading) {
+			return c.reopenTokenWaste(current, reading, "")
+		}
+		return domain.Alert{}, nil
+	default:
+		return c.followUnlinkedChange(current, reading)
+	}
+}
+
+func (c command) followUnlinkedChange(current domain.Alert, reading tokenWasteReading) (domain.Alert, error) {
+	a := *current.Answer
+	if c.at.Before(a.At.Add(audit.TokenWasteWindow)) {
+		return domain.Alert{}, nil
+	}
+	if a.ImprovedAt != nil && (reading.Cause != a.Cause || !c.at.Before(a.ImprovedAt.Add(audit.TokenWasteWindow))) {
+		return reading.Alert, nil
+	}
+	unknown := reading.Value == nil || a.Baseline == nil
+	improved := !unknown && *reading.Value < *a.Baseline
+	if a.ImprovedAt != nil {
+		if improved || reading.Value == nil {
 			return domain.Alert{}, nil
 		}
-	} else {
-		if c.at.Before(answer.At.Add(audit.TokenWasteWindow)) {
-			return domain.Alert{}, nil
+	} else if a.After == nil || improved {
+		after, err := metrics.WasteMeasures(c.ctx, c.tx, reading.Share, c.at)
+		if err != nil {
+			return domain.Alert{}, err
 		}
-		// Once the change has improved the measure, the answer covers that day's
-		// window. A different cause or a full window of newer data is a new alert.
-		if answer.ImprovedAt != nil &&
-			(reading.Cause != answer.Cause || !c.at.Before(answer.ImprovedAt.Add(audit.TokenWasteWindow))) {
-			return next, nil
+		a.After, a.Result = after, "unchanged"
+		switch {
+		case improved:
+			a.ImprovedAt, a.Result = &c.at, "improved"
+		case unknown:
+			a.Result = "unknown"
 		}
-		improved := !unknown && answer.Baseline != nil && *reading.Value < *answer.Baseline
-		if improved {
-			if answer.ImprovedAt == nil {
-				copy := *answer
-				copy.ImprovedAt = &c.at
-				current.Answer = &copy
-				if err := c.recordTokenWaste(current, domain.AlertResolved, domain.EventInboxAggregated, "improved"); err != nil {
-					return domain.Alert{}, err
-				}
-			}
-			return domain.Alert{}, nil
+		current.Answer = &a
+		if improved || reading.Value != nil && reading.Message == "" {
+			return domain.Alert{}, c.recordTokenWaste(current, domain.AlertResolved, domain.EventInboxAggregated, a.Result)
 		}
-		if !unknown && next.Message == "" || answer.ImprovedAt != nil && unknown {
-			return domain.Alert{}, nil
+	}
+	if reading.Value != nil && reading.Message == "" {
+		return domain.Alert{}, nil
+	}
+	return c.reopenTokenWaste(current, reading, "")
+}
+
+func (c command) followLandedChange(current domain.Alert, reading tokenWasteReading) (domain.Alert, error) {
+	a := *current.Answer
+	if current.State == domain.AlertOpen && a.After == nil {
+		return current, nil // a parked or cancelled change already surfaced
+	}
+	if a.Result == "cancelled" {
+		return reading.Alert, nil
+	}
+	d, err := c.tx.Dossier(c.ctx, a.ChangeItem)
+	if err != nil {
+		return domain.Alert{}, err
+	}
+	current.Answer = &a
+	if current.State == domain.AlertOpen {
+		if d.State == domain.DossierCancelled || sameTime(a.LandedAt, d.ConfirmedAt) {
+			return current, nil
 		}
+		a.LandedAt, a.After, a.ImprovedAt, a.Result = nil, nil, nil, ""
+		current.State, current.ResolvedAt = domain.AlertResolved, &c.at
+		return domain.Alert{}, c.recordTokenWaste(current, domain.AlertOpen, domain.EventAlertResolved, "landing")
+	}
+	if d.State == domain.DossierCancelled {
+		a.Result = "cancelled"
+		if reading.Message != "" {
+			return c.reopenTokenWaste(current, reading, fmt.Sprintf("Change item %s was cancelled.", d.ID))
+		}
+		return domain.Alert{}, c.recordTokenWaste(current, domain.AlertResolved, domain.EventInboxAggregated, a.Result)
 	}
 
-	if next.Message != "" {
-		current.Message, current.DossierIDs = next.Message, next.DossierIDs
+	var landed *time.Time
+	if d.State == domain.DossierConfirmed && sameTime(a.LandedAt, d.ConfirmedAt) {
+		landed = a.LandedAt
+	} else if landed, err = c.changeLanded(d); err != nil {
+		return domain.Alert{}, err
 	}
-	current.Message = tokenWasteFollowup(current.Message, unknown || answer.Baseline == nil)
+	reset := !sameTime(a.LandedAt, landed)
+	if reset {
+		a.LandedAt, a.After, a.ImprovedAt, a.Result = landed, nil, nil, ""
+	}
+	if d.State == domain.DossierParked && reading.Message != "" {
+		if acceptanceExceeded(&a, reading) {
+			a.Result = "parked"
+			return c.reopenTokenWaste(current, reading, fmt.Sprintf("Waste rose while change item %s was parked.", d.ID))
+		}
+		if a.Baseline == nil && reading.Value != nil {
+			a.Baseline = reading.Value
+			reset = true
+		}
+	}
+	if landed == nil || c.at.Before(landed.Add(audit.TokenWasteWindow)) {
+		if reset {
+			return domain.Alert{}, c.recordTokenWaste(current, domain.AlertResolved, domain.EventInboxAggregated, "landing")
+		}
+		return domain.Alert{}, nil
+	}
+	if a.After != nil {
+		if reading.Cause != a.Cause || !c.at.Before(a.ImprovedAt.Add(audit.TokenWasteWindow)) {
+			return reading.Alert, nil
+		}
+		return domain.Alert{}, nil
+	}
+	end := landed.Add(audit.TokenWasteWindow)
+	share := reading.Share
+	if !end.Equal(c.at) {
+		shares, err := c.tokenWasteAt(end)
+		if err != nil {
+			return domain.Alert{}, err
+		}
+		share = ownerWaste(shares, current.Addressee)
+	}
+	a.After, err = metrics.WasteMeasures(c.ctx, c.tx, share, end)
+	if err != nil {
+		return domain.Alert{}, err
+	}
+	before, after := *a.Before, *a.After
+	switch {
+	case before.Waste.Percent == nil || after.Waste.Percent == nil ||
+		before.Repeated.Percent == nil || after.Repeated.Percent == nil ||
+		before.Problems.Percent == nil || after.Problems.Percent == nil:
+		a.Result = "unknown"
+	case *after.Waste.Percent < *before.Waste.Percent &&
+		*after.Repeated.Percent <= *before.Repeated.Percent && *after.Problems.Percent <= *before.Problems.Percent:
+		a.ImprovedAt, a.Result = &c.at, "improved"
+		return domain.Alert{}, c.recordTokenWaste(current, domain.AlertResolved, domain.EventInboxAggregated, a.Result)
+	default:
+		a.Result = "did not improve"
+	}
+	return c.reopenTokenWaste(current, reading, fmt.Sprintf("Change item %s: %s, with %s.", d.ID, a.Result, before.Compare(after)))
+}
+
+// changeLanded returns when d was confirmed with its commit on every target, or nil.
+func (c command) changeLanded(d domain.Dossier) (*time.Time, error) {
+	if d.State != domain.DossierConfirmed || d.ConfirmedAt == nil || !d.HasMerge() || d.Delivery == nil {
+		return nil, nil
+	}
+	// Closing a reopened item as right keeps the already published delivery.
+	d.Intent.Rev = d.Delivery.IntentRev
+	published, err := dispatch.DeliveryLanded(c.ctx, c.tx, d)
+	if err != nil || !published {
+		return nil, err
+	}
+	return d.ConfirmedAt, nil
+}
+
+func sameTime(a, b *time.Time) bool {
+	return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
+}
+
+func (c command) reopenTokenWaste(current domain.Alert, reading tokenWasteReading, followup string) (domain.Alert, error) {
+	if reading.Message != "" {
+		current.Message, current.DossierIDs = reading.Message, reading.DossierIDs
+	}
+	if followup != "" {
+		current.Message = followup + " " + current.Message
+	} else {
+		current.Message = tokenWasteFollowup(current.Message, reading.Value == nil || current.Answer.Baseline == nil)
+	}
 	current.State, current.OpenedAt, current.ResolvedAt = domain.AlertOpen, c.at, nil
 	return current, c.recordTokenWaste(current, domain.AlertResolved, domain.EventAlertOpened, "recheck")
+}
+
+func ownerWaste(shares []domain.TokenWasteShare, owner domain.ID) domain.TokenWasteShare {
+	for _, share := range shares {
+		if share.Owner == owner {
+			return share
+		}
+	}
+	return domain.TokenWasteShare{Owner: owner, Unavailable: "no finished rounds"}
 }
 
 func tokenWasteFollowup(message string, unknown bool) string {
@@ -220,11 +354,17 @@ func tokenWasteFollowup(message string, unknown bool) string {
 }
 
 func (c command) recordTokenWaste(alert domain.Alert, before domain.AlertState, event domain.EventKind, reason string) error {
-	ev := c.event(event, domain.EntityAlert, alert.ID, domain.FirstIDPtr(alert.DossierIDs))
+	dossier := domain.FirstIDPtr(alert.DossierIDs)
+	if alert.Answer != nil && alert.Answer.ChangeItem != "" {
+		item := alert.Answer.ChangeItem
+		alert.DossierIDs = domain.OrderedIDs(append(slices.Clone(alert.DossierIDs), item))
+		dossier = &item
+	}
+	ev := c.event(event, domain.EntityAlert, alert.ID, dossier)
 	ev.Detail.RelatedIDs = alert.DossierIDs
 	ev.Detail.ReasonCode = metrics.TokenWasteRoot + reason
 	ev.Detail.Action = c.mark
-	if alert.Answer != nil && reason != "recheck" {
+	if alert.Answer != nil {
 		changes, err := fieldChange(nil, "answer", nil, alert.Answer)
 		if err != nil {
 			return err
@@ -242,6 +382,9 @@ func (s *service) AnswerAlert(ctx context.Context, actor domain.Principal, req A
 	if req.AlertID == "" || (req.Option != "changed" && req.Option != "accepted") ||
 		reason == "" || len([]rune(reason)) > domain.ReasonMax || strings.ContainsFunc(reason, func(r rune) bool { return !unicode.IsPrint(r) }) {
 		return domain.Alert{}, invalid("alert answer requires changed or accepted and a one-sentence reason on one line")
+	}
+	if req.ChangeItem != "" && req.Option != "changed" {
+		return domain.Alert{}, invalid("only a changed answer can name a change item")
 	}
 	token := req.ActionToken
 	req.ActionToken = ""
@@ -262,7 +405,7 @@ func (s *service) AnswerAlert(ctx context.Context, actor domain.Principal, req A
 		}
 		c.mark = mark
 		if alert.State != domain.AlertOpen {
-			if a := alert.Answer; a != nil && a.By == actor && a.Reason == reason && a.Option == req.Option {
+			if a := alert.Answer; a != nil && a.By == actor && a.Reason == reason && a.Option == req.Option && a.ChangeItem == req.ChangeItem {
 				return alert, nil
 			}
 			return domain.Alert{}, store.ErrConflict
@@ -274,12 +417,36 @@ func (s *service) AnswerAlert(ctx context.Context, actor domain.Principal, req A
 		if err != nil {
 			return domain.Alert{}, err
 		}
-		answer := &domain.AlertAnswer{Option: req.Option, Reason: reason, By: actor, At: c.at}
-		for _, share := range shares {
-			if share.Owner == actor.ID {
-				reading := wasteReading(share)
-				answer.Baseline, answer.Cause = reading.Value, reading.Cause
-				break
+		share := ownerWaste(shares, actor.ID)
+		reading := wasteReading(share)
+		answer := &domain.AlertAnswer{Option: req.Option, Reason: reason, By: actor, At: c.at,
+			Baseline: reading.Value, Cause: reading.Cause, ChangeItem: req.ChangeItem}
+		before := c.at
+		if req.ChangeItem != "" {
+			d, err := c.tx.Dossier(ctx, req.ChangeItem)
+			if err != nil {
+				return domain.Alert{}, err
+			}
+			if !d.HasMerge() {
+				return domain.Alert{}, invalid("change item requires a repository target")
+			}
+			alert.DossierIDs = domain.OrderedIDs(append(alert.DossierIDs, d.ID))
+			landed, err := c.changeLanded(d)
+			if err != nil {
+				return domain.Alert{}, err
+			}
+			if landed != nil { // the day before the answer may already run the change
+				before = *landed
+				if shares, err = c.tokenWasteAt(before); err != nil {
+					return domain.Alert{}, err
+				}
+				share = ownerWaste(shares, actor.ID)
+			}
+		}
+		if req.Option == "changed" {
+			answer.Before, err = metrics.WasteMeasures(ctx, c.tx, share, before)
+			if err != nil {
+				return domain.Alert{}, err
 			}
 		}
 		alert.Answer = answer

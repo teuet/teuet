@@ -247,6 +247,7 @@ type AlertAnswerRequest struct {
 	AlertID     domain.ID `json:"alert_id"`
 	Option      string    `json:"option"`
 	Reason      string    `json:"reason"`
+	ChangeItem  domain.ID `json:"change_item,omitempty"`
 	ActionToken string    `json:"action_token,omitempty"`
 }
 

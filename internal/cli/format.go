@@ -850,6 +850,7 @@ func formatDossierViewMode(view dossierJSON, now time.Time, all bool) string {
 		}
 		b.WriteByte('\n')
 	})
+	writeTokenWasteChanges(&b, view.TokenWasteChanges)
 	dossierSection(&b, "Asks", view.Asks, func(a domain.Ask) {
 		fmt.Fprintf(&b, "    - [%s] %s  %s  state=%s  %q", a.Tier, shortID(a.ID), a.Kind, a.State, a.Question)
 		if a.SupervisorSince != nil {
