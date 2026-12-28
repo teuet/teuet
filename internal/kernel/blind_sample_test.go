@@ -568,4 +568,33 @@ func TestBlindSamplePopulation(t *testing.T) {
 	if !slices.Equal(forward, reverse) {
 		t.Fatalf("confirmation order and time changed the draw: %v vs %v", forward, reverse)
 	}
+
+	t.Run("weekly cap", func(t *testing.T) {
+		f := newSampleFixture(t)
+		var ids []domain.ID
+		for i := range 400 {
+			d := f.confirmed(domain.ID(fmt.Sprintf("item-%03d", i)), sampleWeek)
+			ids = append(ids, d.ID)
+		}
+		f.clock.at = sampleWeek.AddDate(0, 0, 7)
+		f.sweep()
+		rows := f.sampleRows()
+		equal(t, "weekly draw for 400", len(rows), 5)
+		f.sweep()
+		equal(t, "repeat sweep keeps five", len(f.sampleRows()), 5)
+
+		// Seed a sixth sample as if it had been drawn before the cap existed.
+		for _, id := range ids {
+			if slices.ContainsFunc(rows, func(s domain.BlindSample) bool { return s.DossierID == id }) {
+				continue
+			}
+			f.write(func(c command) {
+				s := domain.BlindSample{ID: f.ids.NewID(), WeekKey: rows[0].WeekKey, DossierID: id, State: domain.BlindSampleOpen, SelectedAt: c.at}
+				check(t, c.tx.InsertBlindSample(c.ctx, s, c.event(domain.EventBlindSampleSelected, domain.EntityBlindSample, s.ID, &id)))
+			})
+			break
+		}
+		f.sweep()
+		equal(t, "earlier draw above the cap retains all six", len(f.sampleRows()), 6)
+	})
 }

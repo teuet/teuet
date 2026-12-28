@@ -14,7 +14,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// SelectBlindSamples deterministically selects 5% (min 1) of the items confirmed in the last
+// SelectBlindSamples deterministically selects 5% (min 1, max 5) of the items confirmed in the last
 // complete ISO week, whether or not they had findings (SPEC §5.6). The population of a complete
 // week no longer changes, so the draw does not depend on when in the week an item was confirmed.
 // Items of a key result with its own rate are drawn when they close instead.
@@ -69,7 +69,8 @@ func (e *engine) SelectBlindSamples(ctx context.Context, tx store.Tx, now time.T
 			alreadySampled[s.DossierID] = true
 		}
 	}
-	needed := max(1, int(math.Round(BlindSampleRate*float64(len(population))))) - drawn
+	target := int(math.Round(BlindSampleRate * float64(len(population))))
+	needed := min(BlindSampleMax, max(1, target)) - drawn
 	slices.SortFunc(population, func(a, b domain.Dossier) int {
 		return cmp.Or(cmp.Compare(sampleRank(weekKey, a.ID), sampleRank(weekKey, b.ID)), cmp.Compare(a.ID, b.ID))
 	})

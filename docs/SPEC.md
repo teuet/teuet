@@ -692,7 +692,7 @@ A **hit** pairs one finding with one human active correction (§13.1) when all h
 
 ### 5.6 Blind sampling for misses
 
-**Draw.** Each week L0 deterministically draws `blind_sample_rate` (default **5%**, minimum 1 of a nonempty population) of all items confirmed in the last complete UTC ISO week. A KR with a recheck rate (0–100 percent) leaves this draw: each of its items is drawn once when it closes, by the same hash at that rate, and always when it was judged wrong before, unless the rate is 0. An item closed again unchanged keeps its earlier result.
+**Draw.** Each week L0 deterministically draws `blind_sample_rate` (default **5%**, minimum 1 of a nonempty population, maximum 5) of all items confirmed in the last complete UTC ISO week. Items already drawn for that week count toward the total. An earlier draw above five keeps all its items and adds none. A KR with a recheck rate (0–100 percent) leaves this draw: each of its items is drawn once when it closes, by the same hash at that rate, and always when it was judged wrong before, unless the rate is 0. An item closed again unchanged keeps its earlier result.
 
 **Run.** One live reviewer run per open sample, on the worktree of the confirmed delivery. In the weekly draw at most one is leased at a time, last in the queue (§4.3), and an ended run delays the item's next by six hours; under a recheck rate it waits only after repeated runs without a result. Vendors with a succeeded worker run on the item are excluded, and one other than the latest approving reviewer's is preferred. Without a pool the sample stays open and is no `dispatch_stall`. A weekly sample that no reviewer can check out (no repository or several) stays open until a person submits the blind review on the server machine with `teuet blind-sample review`; a recheck rate does not draw such items.
 
@@ -1465,7 +1465,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Audit triggers | §5.2 | H |
 | Finding cooldown / caps | 4 h per (dossier, category) / 10 non-P0 a day per L3, 3 an hour per shard | H |
 | Hit window / precision target | 24 h / ≥0.8 | H |
-| `blind_sample_rate` | 5% weekly, min 1 | H |
+| `blind_sample_rate` | 5% weekly, min 1 for a nonempty population, max 5 | H |
 | Proposal trigger | ≥3 occurrences across ≥2 dossiers; a rule not followed twice | Pol |
 | Rule proposals enabled at | 50 confirmed dossiers | Pol |
 | Proposal cap / expiry | 3 / week; 14 d | Pol |

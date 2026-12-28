@@ -83,6 +83,7 @@ const (
 	PerShardHourlyCap     = 3
 	HitWindow             = 24 * time.Hour
 	BlindSampleRate       = 0.05
+	BlindSampleMax        = 5
 )
 
 // RunSilentAfter is the run_silent detector threshold (SPEC §5.1, Appendix A).
@@ -232,7 +233,8 @@ type Engine interface {
 	SubmitFindings(ctx context.Context, tx store.Tx, run domain.Run, drafts []FindingDraft, now time.Time) ([]domain.AuditFinding, error)
 	// DecideFinding applies open -> acknowledged -> acted|dismissed and tracks L3-provisional vs human-verbatim dismissals (SPEC §5.3).
 	DecideFinding(ctx context.Context, tx store.Tx, actor domain.Principal, dec FindingDecision, now time.Time) (domain.AuditFinding, error)
-	// SelectBlindSamples deterministically selects 5% (min 1) of the dossiers confirmed in the last complete ISO week (SPEC §5.6).
+	// SelectBlindSamples fills the deterministic weekly draw to 5% of eligible dossiers
+	// from the last complete ISO week (min 1, max 5; SPEC §5.6).
 	SelectBlindSamples(ctx context.Context, tx store.Tx, now time.Time) ([]domain.BlindSample, error)
 	// SampleAtClose draws the item d, which has just closed, at the rate of its key result (SPEC §5.6).
 	SampleAtClose(ctx context.Context, tx store.Tx, d domain.Dossier, now time.Time) error
