@@ -2906,11 +2906,33 @@ func (a *agent) checkoutVerifyDelivery(ctx context.Context, payload verifyBriefP
 		return "", "", "", nil
 	}
 	tip, err := fetchSharedForVerify(ctx, repoID, source, sharedTargets, ref)
-	if err != nil {
+	retry := payload.ScopedRetry
+	var extra []string
+	if retry != nil && retry.PreviousBase != "" {
+		// A shared branch is read at its publication target. The queued commit is
+		// the minimum advance the lease should be able to see.
+		candidate := retry.BaseOID
+		if _, _, shared := domain.ParseSharedGit(sharedTargets[repoID]); shared {
+			candidate = tip
+			if retry.BaseOID != "" && candidate != retry.BaseOID && !scopedBaseAdvanced(ctx, source, retry.BaseOID, candidate) {
+				candidate = ""
+			}
+		}
+		retry.BaseOID = ""
+		if scopedBaseAdvanced(ctx, source, retry.PreviousBase, candidate) {
+			retry.BaseOID = candidate
+			extra = append(extra, candidate)
+		}
+		ref = retry.PreviousBase
+		if _, err := resolveLocalRef(ctx, source, ref+"^{commit}"); err != nil {
+			ref = ""
+		}
+	} else if err != nil {
 		return "", "", "", fmt.Errorf("fetch shared branch: %w", err)
+	} else {
+		ref = cmp.Or(tip, ref)
 	}
 	if ref != "" {
-		ref = cmp.Or(tip, ref)
 		base, err = resolveLocalRef(ctx, source, ref+"^{commit}")
 		if err != nil {
 			return "", "", "", fmt.Errorf("resolve verifier base %q: %w", ref, err)
@@ -2928,7 +2950,7 @@ func (a *agent) checkoutVerifyDelivery(ctx context.Context, payload verifyBriefP
 		head = base
 		base = ""
 	}
-	return path, delivered, base, merge.CheckoutCommit(ctx, source, path, head, base)
+	return path, delivered, base, merge.CheckoutCommit(ctx, source, path, head, base, extra...)
 }
 
 func decodeVerifyBrief(brief string) (verifyBriefPayload, error) {
@@ -3020,11 +3042,14 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 			if check.Spec == domain.ScopedCheckSpec {
 				req.Unavailable = "cannot identify affected Go packages for the scoped retry"
 			}
-			if retry.BaseOID != "" {
-				// Package selection still uses the delivery's merge base.
-				req.BaseOID = retry.BaseOID
-				if _, err := resolveLocalRef(ctx, worktreePath, req.BaseOID+"^{commit}"); err != nil {
-					req.Unavailable = "the recorded branch commit is unavailable for the scoped retry"
+			if retry.PreviousBase != "" || retry.BaseOID != "" {
+				previous := cmp.Or(retry.PreviousBase, baseOID)
+				if scopedBaseAdvanced(ctx, worktreePath, previous, retry.BaseOID) {
+					// Package selection still uses the delivery's merge base.
+					req.BaseOID = retry.BaseOID
+				} else {
+					req.BaseOID = previous
+					req.Unavailable = domain.ScopedMoveUnavailable
 				}
 			}
 		}
@@ -3074,6 +3099,7 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 				}
 				// Landing handles the conflict. Until then compare the delivery with its own base.
 				req.BaseOID = baseOID
+				wave.requests[i].BaseOID = baseOID
 			}
 			return a.verifyInCheckWorkspace(ctx, run, req, prepare)
 		}, func(done checkCompletion) bool { return !batchSuite && done.err != nil })
@@ -4608,6 +4634,14 @@ func (a *agent) pullLease(ctx context.Context, req kernel.PullLeaseRequest) (ker
 		req.Capacity.NamedResources = a.cfg.ReadNamedResources()
 	}
 	pull, err := a.client.PullLease(ctx, req)
+	if err == nil && !pull.Leased && a.verifier != nil && len(pull.ScopedWatches) != 0 {
+		checkCtx, cancel := context.WithTimeout(ctx, dispatch.LeaseTTL/4)
+		req.ScopedTips = a.readScopedTips(checkCtx, pull.ScopedWatches)
+		cancel()
+		if len(req.ScopedTips) != 0 {
+			pull, err = a.client.PullLease(ctx, req)
+		}
+	}
 	problem := ""
 	if errors.Is(err, kernel.ErrUnreadable) {
 		problem = "lease request: " + err.Error()

@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 )
@@ -145,6 +146,42 @@ func (a *agent) verifyInCheckWorkspace(ctx context.Context, run domain.Run, req 
 	}
 	defer removeTree(dir)
 	return a.verifyCheck(checkCtx, run, req)
+}
+
+// scopedBaseAdvanced requires both Git objects and a strict fast-forward.
+func scopedBaseAdvanced(ctx context.Context, root, base, tip string) bool {
+	if !domain.ValidOID(base) || !domain.ValidOID(tip) || base == tip {
+		return false
+	}
+	_, err := merge.RunGit(ctx, root, "merge-base", "--is-ancestor", base, tip)
+	return err == nil
+}
+
+func (a *agent) readScopedTips(ctx context.Context, watches []kernel.ScopedWatch) map[domain.ID]string {
+	roots := a.repoRoots()
+	tips := make(map[domain.RepoBranch]string)
+	moved := make(map[domain.ID]string)
+	for _, watch := range watches {
+		root := roots[watch.RepoID]
+		if root == "" {
+			continue
+		}
+		branch := domain.RepoBranch{RepoID: watch.RepoID, Branch: watch.Ref}
+		tip, read := tips[branch]
+		if !read {
+			if url, remote, shared := domain.ParseSharedGit(watch.PublishTo); shared {
+				tip, _, _ = merge.FetchSharedBranch(ctx, root, url, remote, "")
+			} else {
+				tip, _ = resolveLocalRef(ctx, root, watch.Ref+"^{commit}")
+			}
+			tips[branch] = tip
+		}
+		if tip != watch.Tried && scopedBaseAdvanced(ctx, root, watch.Base, tip) &&
+			(watch.Floor == "" || watch.Floor == tip || scopedBaseAdvanced(ctx, root, watch.Floor, tip)) {
+			moved[watch.ProbeID] = tip
+		}
+	}
+	return moved
 }
 
 // verifyOnMovedBase checks the delivery merged with req.BaseOID, so that a failure it

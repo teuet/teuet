@@ -921,14 +921,13 @@ func RedScopedBase(ctx context.Context, r store.Reader, p domain.ProbeResult) (s
 	return "", nil
 }
 
-// BranchOID returns the branch tip last recorded by the observer.
-func BranchOID(repo domain.Repository, ref string) string {
-	for _, tip := range repo.RefTips {
-		if tip.Ref == ref {
-			return tip.OID
-		}
+// ScopedRetryTip reads the branch commit attached to a queued scoped verifier.
+func ScopedRetryTip(ctx context.Context, r store.Reader, run domain.Run) (string, error) {
+	brief, _, _, err := queuedBrief(ctx, r, run)
+	if !domain.ValidOID(brief) {
+		brief = ""
 	}
-	return ""
+	return brief, err
 }
 
 func DeliveredOutside(rows []domain.AuditRow) bool {

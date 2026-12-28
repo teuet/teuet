@@ -721,8 +721,13 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 				} else {
 					out, _, _ := readEvidence(body)
 					text, _ = capBytes(briefLines(out.scopedReason()), failedOutputMax)
-					if p.Result == domain.VerificationInconclusive && input.ScopedBase != "" && out.onlyRedBase() {
-						ev.Detail.ReasonCode = domain.ScopedBaseRed
+					if p.Result == domain.VerificationInconclusive && input.ScopedBase != "" {
+						if out.Error == domain.ScopedMoveUnavailable {
+							text = out.Error
+						}
+						if out.onlyRedBase() || out.Error == domain.ScopedMoveUnavailable {
+							ev.Detail.ReasonCode = domain.ScopedBaseRed
+						}
 					}
 				}
 				if text != "" {
@@ -1533,6 +1538,10 @@ func (c command) openPoolCircuitForError(poolID domain.ID, errClass string, retr
 
 // reconcileDelivery stages the outstanding follow-ups for the current delivery.
 func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot) (domain.Dossier, error) {
+	return c.reconcileDeliveryOn(d, pools, "")
+}
+
+func (c command) reconcileDeliveryOn(d domain.Dossier, pools []domain.PoolSnapshot, observedTip string) (domain.Dossier, error) {
 	if d.State != domain.DossierDelivered || d.Delivery == nil {
 		return d, nil
 	}
@@ -1692,21 +1701,22 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 		if active[role] {
 			continue
 		}
-		var failoverFrom *domain.ID
+		req := dispatch.EnqueueRequest{DossierID: d.ID, Role: role, Provenance: domain.RunFromScheduled, Pools: pools}
 		if role == domain.RunVerifier {
-			var hold bool
-			if hold, failoverFrom, err = c.environmentRetry(d, runs, inconclusive); err != nil || hold {
-				if err != nil {
-					return d, err
-				}
+			hold, tip, failoverFrom, err := c.environmentRetry(d, runs, inconclusive, observedTip)
+			if err != nil {
+				return d, err
+			}
+			if hold {
 				d, err = c.tx.Dossier(c.ctx, d.ID)
 				if err == nil && trial != nil && d.WaitingOn == domain.WaitNode {
 					return c.leaveTrial(d, *trial, false) // the one node with the commit cannot check it
 				}
 				return d, err
 			}
+			req.BriefOverride, req.FailoverFrom = tip, failoverFrom
 		}
-		if _, err := c.tryEnqueue(d, role, failoverFrom, domain.RunFromScheduled, pools); err != nil {
+		if _, err := c.enqueueRun(&d, req); err != nil {
 			return d, err
 		}
 		d, err = c.tx.Dossier(c.ctx, d.ID)
@@ -1791,7 +1801,7 @@ func (c command) inconclusiveVerifiers(d domain.Dossier) (map[domain.ID]inconclu
 // inconclusive runs are retried after a backoff on a different node when one exists (failoverFrom);
 // the third holds the dossier with waiting_on=node. Scoped timeouts keep backing off and retrying,
 // while a check blocked solely by a red base waits for the target branch to move.
-func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclusive map[domain.ID]inconclusiveProbe) (hold bool, failoverFrom *domain.ID, err error) {
+func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclusive map[domain.ID]inconclusiveProbe, observedTip string) (hold bool, tip string, failoverFrom *domain.ID, err error) {
 	var verifiers []domain.Run
 	for _, run := range runs {
 		if run.Role == domain.RunVerifier && run.Kind != domain.KindShadow && run.IntentRev == d.Intent.Rev && run.EndedAt != nil {
@@ -1808,44 +1818,60 @@ func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclus
 		if !probe.other && len(d.RepoTargets) == 1 {
 			base, err := dispatch.RedScopedBase(c.ctx, c.tx, probe.scoped)
 			if err != nil {
-				return false, nil, err
+				return false, "", nil, err
 			}
 			if base != "" {
 				if n > 0 {
 					break
 				}
-				repo, err := c.tx.Repository(c.ctx, d.RepoTargets[0].RepoID)
+				repo, err := c.tx.Repository(c.ctx, d.SingleRepo())
 				if err != nil {
-					return false, nil, err
+					return false, "", nil, err
 				}
 				ref, _ := dispatch.ItemBranch(repo, d)
-				if tip := dispatch.BranchOID(repo, ref); tip != "" && tip != base {
-					return false, nil, nil
+				run := verifiers[i]
+				tried, err := dispatch.ScopedRetryTip(c.ctx, c.tx, run)
+				if err != nil {
+					return false, "", nil, err
+				}
+				event := domain.EventRunQueued
+				if tried != "" && run.LeasedAt != nil {
+					event = domain.EventRunLeased
+				}
+				tip, err := c.scopedLandingAfter(domain.RepoBranch{RepoID: repo.ID, Branch: ref}, run, event)
+				if err != nil {
+					return false, "", nil, err
+				}
+				if tip != "" && tip != base && tip != tried {
+					return false, tip, nil, nil
+				}
+				if observedTip != "" && observedTip != base && observedTip != tried {
+					return false, observedTip, nil, nil
 				}
 				if d.WaitingOn != domain.WaitExternal {
 					_, err = c.setWaiting(d, domain.WaitExternal, domain.ScopedBaseRed)
 				}
-				return true, nil, err
+				return true, "", nil, err
 			}
 		}
 		n++
 	}
 	if n == 0 {
-		return false, nil, nil
+		return false, "", nil, nil
 	}
 	last := verifiers[len(verifiers)-1]
 	probe := inconclusive[last.ID]
 	if probe.scoped.ScopedTimeout != nil {
 		backoff := environmentRetryBackoff[min(n, len(environmentRetryBackoff))-1]
-		return c.at.Before(probe.at.Add(backoff)), &last.ID, nil
+		return c.at.Before(probe.at.Add(backoff)), "", &last.ID, nil
 	}
 	if n >= len(environmentRetryBackoff) {
 		if d.WaitingOn != domain.WaitNode {
 			_, err = c.setWaiting(d, domain.WaitNode, "environment_probe_inconclusive")
 		}
-		return true, nil, err
+		return true, "", nil, err
 	}
-	return c.at.Before(probe.at.Add(environmentRetryBackoff[n-1])), &last.ID, nil
+	return c.at.Before(probe.at.Add(environmentRetryBackoff[n-1])), "", &last.ID, nil
 }
 
 func sameOptional[T comparable](a, b *T) bool {

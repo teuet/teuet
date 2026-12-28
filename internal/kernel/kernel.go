@@ -347,11 +347,25 @@ type PullLeaseRequest struct {
 	Capacity   *domain.NodeCapacity `json:"capacity,omitempty"`
 	Instance   string               `json:",omitempty"`
 	WantMemory bool                 `json:"want_memory,omitempty"`
+	ScopedTips map[domain.ID]string `json:"scoped_tips,omitempty"`
+}
+
+// ScopedWatch asks the node to inspect a waiting scoped check's publication branch.
+type ScopedWatch struct {
+	ProbeID   domain.ID
+	RepoID    domain.ID
+	Ref       string
+	PublishTo string
+	Base      string
+	Tried     string
+	Floor     string // Latest recorded landing for a local branch.
 }
 
 // PullLeaseResult carries the leased run, deterministic default brief, and claimed paths (SPEC §4.1, §4.9, §8.3).
 type PullLeaseResult struct {
 	Memory map[domain.ID]map[domain.RunRole]uint64 `json:"memory"`
+
+	ScopedWatches []ScopedWatch `json:"scoped_watches,omitempty"`
 
 	Leased       bool
 	Run          *domain.Run
