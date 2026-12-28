@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -130,20 +129,16 @@ func TestExample(t *testing.T) {
 				x.ok(err)
 				x.finish(review.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{log},
 					Review: &kernel.ReviewDisposition{ArtifactSHA256: delivery.SHA256, Decision: domain.DecisionApprove}})
-				x.clock.at = x.clock.at.Add(audit.IdleDeliveredAfter)
+				x.clock.at = x.clock.at.Add(domain.IdleWaitLimit + time.Second)
 				x.idle(domain.RunVerifier)
 				x.idle(domain.RunVerifier)
-				alerts := 0
-				x.ok(x.db.View(x.ctx, func(r store.Reader) error {
-					all, err := r.Alerts(x.ctx, nil)
-					for _, a := range all {
-						if a.Kind == domain.AlertIdleWait {
-							alerts++
-						}
-					}
-					return err
-				}))
-				x.equal("one supervisor waiting notice", alerts, 1)
+				view, err = x.l0.DossierView(x.ctx, d.ID)
+				x.ok(err)
+				if len(view.Asks) != 1 {
+					t.Fatalf("one supervisor waiting question wanted, got %d with wait %+v and detail %+v", len(view.Asks), view.Wait, view.Wait.Detail)
+				}
+				_, err = x.l0.AnswerAsk(x.ctx, x.owner, kernel.AskAnswer{AskID: view.Asks[0].ID, Option: "retry"})
+				x.ok(err)
 				wantBase = x.commit(base, "example.go=package example\n")
 				if remote != "" {
 					testGit(t, x.root, "push", remote, wantBase+":refs/heads/published")

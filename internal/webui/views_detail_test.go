@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/testutil/cdp"
 	"github.com/teuet/teuet/internal/webui"
 )
@@ -344,6 +345,13 @@ func (f *detailFixture) view(id string) map[string]any {
 			"author": map[string]any{"id": "bob", "kind": "human"}, "payload": map[string]any{"note": f.lateNote},
 		}}
 	}
+	if id == "d-w8" {
+		view["wait"] = domain.DossierWait{
+			WaitingOn: domain.WaitHuman, For: "alice", Detail: &domain.WaitDetail{Token: domain.HumanDecisionWait},
+			Since: time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC),
+			Until: new(time.Date(2026, 12, 15, 16, 0, 0, 0, time.UTC)),
+		}
+	}
 	return view
 }
 
@@ -578,6 +586,7 @@ func TestItemDetailStagesOutputAndStickyActions(t *testing.T) {
 	p.Eval(t, `void window.__detail.openItem(window.__ctx, "O4.KR2.W8", "audit")`)
 	p.Wait(t, `document.querySelector('[data-item-panel] .ip-goal-text')`)
 	p.eq("stages", `[...document.querySelectorAll("[data-item-panel] [data-stage]")].map((s) => s.dataset.stage).join()`, "work,verify,review,audit,merge,confirm")
+	p.eq("item wait names the person and deadline", `String(/alice.*Until .*2026-12-/.test(document.querySelector("[data-item-panel] [data-wait]").textContent))`, "true")
 	p.eq("glyphs", `String([...document.querySelectorAll("[data-item-panel] [data-stage]")].every((s) => s.querySelector(".ip-glyph")?.textContent.trim()))`, "true")
 	p.eq("top-level sections", `[...document.querySelector(".ip-body").children].map((c) => c.dataset.stage || c.dataset.section || "intro").join()`, "intro,pipeline,goal,attempts,records")
 	p.eq("skipped review is one line", `(() => { const s = document.querySelector('[data-stage="review"]'); return s.dataset.status + "|" + s.querySelector(".ip-stage-body").children.length + "|" + s.querySelector(".ip-meta").textContent; })()`, "skipped|0|skipped")

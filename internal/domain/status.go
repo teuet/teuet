@@ -63,8 +63,9 @@ type StatusLine struct {
 	Since             time.Time       `json:"since"`
 	// Next is a pipeline stage or answer, approve, decide, look, acknowledge, close, coordinate,
 	// reactivate, resume, start, retry, reset.
-	Next  string     `json:"next,omitempty"`
-	Until *time.Time `json:"until,omitempty"` // when Next happens by itself
+	Next             string     `json:"next,omitempty"`
+	Until            *time.Time `json:"until,omitempty"`
+	UntilUnavailable string     `json:"until_unavailable,omitempty"`
 }
 
 // Key names what the line is about: its item, or what stands there without one.

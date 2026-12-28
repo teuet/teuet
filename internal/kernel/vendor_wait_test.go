@@ -119,8 +119,8 @@ func TestWaitSaysThatNoNodeOffersAModel(t *testing.T) {
 	}
 	report("fake-model")
 	check(t, ff.svc.Sweep(ctx))
-	if w := unwrap(ff.svc.DossierView(ctx, after))(t).Wait; w != nil {
-		t.Errorf("wait with a model = %+v", w)
+	if w := unwrap(ff.svc.DossierView(ctx, after))(t).Wait; w == nil || w.Until == nil || w.WaitingOn != domain.WaitNone {
+		t.Errorf("model is offered but the item still needs a lease: %+v", w)
 	}
 }
 

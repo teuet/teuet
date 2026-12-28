@@ -758,6 +758,8 @@ func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
 		if _, repeated, err = c.repeatFailedChecks(d, ""); err == nil && !repeated {
 			err = fmt.Errorf("no failed required check of the delivery can run again now: %w", store.ErrConflict)
 		}
+	case option == "retry" && d.State == domain.DossierParked && ask.Is(domain.AboutEscalation):
+		_, err = c.reactivate(d, domain.EventDetail{ReasonCode: domain.L3RetryReason})
 	case option == "retry":
 		err = c.retryHeld(d, ask, reason)
 	case option == "cancel":

@@ -22,7 +22,7 @@ func TestIdleDeliveredDossierRaisesAlert(t *testing.T) {
 	// Stuck: delivered, waiting on nothing, no run, no ask, idle well past the threshold.
 	f.insertDossier(domain.Dossier{
 		ID: "d-stuck", State: domain.DossierDelivered, WaitingOn: domain.WaitNone,
-		CreatedAt: baseTime, LastEventAt: now.Add(-audit.IdleDeliveredAfter).Add(-time.Minute),
+		CreatedAt: baseTime, LastEventAt: now.Add(-domain.IdleWaitLimit).Add(-time.Minute),
 	})
 	// Not yet idle long enough: must not alert.
 	f.insertDossier(domain.Dossier{
@@ -32,7 +32,7 @@ func TestIdleDeliveredDossierRaisesAlert(t *testing.T) {
 	// Idle just as long, but a merge run is still queued for it: must not alert.
 	f.insertDossier(domain.Dossier{
 		ID: "d-has-run", State: domain.DossierDelivered, WaitingOn: domain.WaitNone,
-		CreatedAt: baseTime, LastEventAt: now.Add(-audit.IdleDeliveredAfter).Add(-time.Minute),
+		CreatedAt: baseTime, LastEventAt: now.Add(-domain.IdleWaitLimit).Add(-time.Minute),
 	})
 	f.insertRun(domain.Run{
 		ID: "r-merge", DossierID: ptr(domain.ID("d-has-run")), Role: domain.RunMerge,
@@ -42,7 +42,7 @@ func TestIdleDeliveredDossierRaisesAlert(t *testing.T) {
 	var res audit.DetectorResult
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, waitsOf(tx), nil, now)
+		res, err = f.eng.RunDetectors(t.Context(), tx, liveWaits(t, tx), nil, now)
 		return err
 	})
 
@@ -77,7 +77,7 @@ func TestIdleDeliveredDossierRaisesAlert(t *testing.T) {
 	})
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, waitsOf(tx), nil, now.Add(time.Minute))
+		res, err = f.eng.RunDetectors(t.Context(), tx, liveWaits(t, tx), nil, now.Add(time.Minute))
 		return err
 	})
 	for _, a := range res.Opened {
@@ -117,4 +117,20 @@ func TestIdleWaitGoesByTheSharedAnswer(t *testing.T) {
 			return err
 		})
 	}
+}
+
+// The engine receives the kernel's projected waits. A leased round has no idle deadline.
+func liveWaits(t *testing.T, tx store.Tx) map[domain.ID]domain.DossierWait {
+	t.Helper()
+	waits := waitsOf(tx)
+	runs, err := tx.Runs(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range runs {
+		if run.DossierID != nil && run.EndedAt == nil && run.LeaseEpoch > 0 {
+			delete(waits, *run.DossierID)
+		}
+	}
+	return waits
 }

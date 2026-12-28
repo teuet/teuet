@@ -44,6 +44,8 @@ export const messages = {
   "wait.on.l2": { en: "a reviewer", zh: "审阅者" },
   "wait.on.l3": { en: "an operator decision", zh: "操作员决策" },
   "wait.on.human": { en: "a human decision", zh: "人工决策" },
+  "wait.until": { en: "Until {time}", zh: "截至{time}" },
+  "wait.noDeadline": { en: "No known deadline", zh: "无已知截止时间" },
   "wait.waitingFor": { en: "Waiting for {what}", zh: "等待{what}" },
   "wait.limit": { en: "Limit of {max} on {scope} set by {by}", zh: "{by} 为 {scope} 设置的上限为 {max}" },
   "wait.otherVendor": { en: "Waiting for a reviewer of another vendor than {vendor}", zh: "等待 {vendor} 以外厂商的审阅者" },

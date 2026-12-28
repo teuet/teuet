@@ -123,7 +123,7 @@ func (s *service) sweep(ctx context.Context, cursor int64, runs []domain.Run) er
 			return err
 		}
 		for _, step := range []func() error{
-			c.sweepDetectors, c.sweepNotices, c.reconcileClosedItemAlerts, c.sweepClosedFindings, c.sweepProposalExpiry, c.sweepBlindSamples,
+			c.sweepNotices, c.reconcileClosedItemAlerts, c.sweepClosedFindings, c.sweepProposalExpiry, c.sweepBlindSamples,
 			c.sweepAuditorTriggers, c.sweepProposerTriggers, c.sweepComparingChanges, c.sweepWaitingProposals, c.reconcileRuleReviews, c.sweepRouterRegression,
 		} {
 			if err := step(); err != nil {
@@ -143,6 +143,9 @@ func (s *service) sweep(ctx context.Context, cursor int64, runs []domain.Run) er
 			return err
 		}
 		if err := c.sweepEnqueue(); err != nil {
+			return err
+		}
+		if err := c.sweepDetectors(); err != nil {
 			return err
 		}
 		if err := c.observeRunWaits(); err != nil {

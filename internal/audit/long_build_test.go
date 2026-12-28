@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/audit"
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -132,7 +133,24 @@ func TestProviderDelayNoIdleAlert(t *testing.T) {
 				{ID: "pool-1", Runtime: run.Runtime, Circuit: domain.CircuitOpen, RetryAt: &tc.retry},
 				{ID: "pool-2", Runtime: run.Runtime, Circuit: domain.CircuitClosed},
 			}
-			alerts := longBuildAlerts(f, pools, now)
+			var alerts []domain.Alert
+			f.update(func(tx store.Tx) error {
+				d, err := tx.Dossier(t.Context(), dossierID)
+				if err != nil {
+					return err
+				}
+				retries, err := dispatch.CoordinatorRetries(t.Context(), tx, map[domain.ID]domain.Dossier{d.ID: d}, []domain.Run{run}, nil, pools, now)
+				if err != nil {
+					return err
+				}
+				facts := domain.WaitFacts{}
+				if retry := retries[d.ID]; !retry.IsZero() {
+					facts.Scheduled = domain.DossierWait{WaitingOn: domain.WaitL2, Until: &retry}
+				}
+				res, err := f.eng.RunDetectors(t.Context(), tx, map[domain.ID]domain.DossierWait{d.ID: d.Wait(facts)}, pools, now)
+				alerts = res.Opened
+				return err
+			})
 			checkBuildAlert(t, alerts, domain.AlertIdleWait, tc.alert)
 			checkBuildAlert(t, alerts, domain.AlertRunSilent, tc.alert && tc.wakeRev == 0)
 		})

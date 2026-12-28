@@ -59,25 +59,32 @@ func (c command) recordWaitBeforeQueue(d domain.Dossier, run *domain.Run) error 
 	if run == nil || d.WaitingOn != domain.WaitQuota && d.WaitingOn != domain.WaitNode {
 		return nil
 	}
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierWaitingChanged}})
-	if err != nil {
+	row, err := c.lastRecordedWait(d.ID)
+	if err != nil || row == nil {
 		return err
 	}
-	for _, row := range slices.Backward(rows) {
-		if !domain.WaitRecorded(row) {
-			continue
-		}
-		wait := domain.DossierWait{WaitingOn: d.WaitingOn, Detail: domain.ReasonDetail(row.Detail.ReasonCode)}
-		cause := wait.ResourceCause()
-		if cause == "" || !c.at.After(row.At) {
-			return nil
-		}
-		ev := c.event(domain.EventRunWaitObserved, domain.EntityRun, run.ID, run.DossierID)
-		run.Resources = &domain.RunResources{}
-		run.Resources.AddWait(cause, row.At, c.at, &ev.Detail)
-		return c.tx.UpdateRun(c.ctx, 0, *run, ev)
+	wait := domain.DossierWait{WaitingOn: d.WaitingOn, Detail: domain.ReasonDetail(row.Detail.ReasonCode)}
+	cause := wait.ResourceCause()
+	if cause == "" || !c.at.After(row.At) {
+		return nil
 	}
-	return nil
+	ev := c.event(domain.EventRunWaitObserved, domain.EntityRun, run.ID, run.DossierID)
+	run.Resources = &domain.RunResources{}
+	run.Resources.AddWait(cause, row.At, c.at, &ev.Detail)
+	return c.tx.UpdateRun(c.ctx, 0, *run, ev)
+}
+
+func (c command) lastRecordedWait(id domain.ID) (*domain.AuditRow, error) {
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{domain.EventDossierWaitingChanged}})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range slices.Backward(rows) {
+		if domain.WaitRecorded(row) {
+			return &row, nil
+		}
+	}
+	return nil, nil
 }
 
 func reportedRuns(runs []domain.Run) []domain.Run {

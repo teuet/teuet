@@ -334,7 +334,7 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 	text := fmt.Sprintf("%s [%s]  %s  %s", l.Title, id, why, relativeTime(l.Since, asOf))
 	if next := cmp.Or(statusNexts[l.Next], l.Next); next != "" {
 		text += "  next: " + next
-		if l.Until != nil {
+		if l.Group == domain.StatusQuota && l.Until != nil {
 			text += " " + relativeTime(*l.Until, asOf)
 		}
 	}
@@ -343,6 +343,11 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 	}
 	if command := statusCommand(l); command != "" {
 		text += "  `" + command + "`"
+	}
+	if l.Until != nil && l.Group != domain.StatusQuota {
+		text += " · until " + l.Until.UTC().Format(time.RFC3339)
+	} else if l.UntilUnavailable != "" {
+		text += " · deadline unavailable"
 	}
 	return text
 }
@@ -402,6 +407,19 @@ func formatDossierHeader(view domain.DossierView) string {
 		fmt.Fprintf(&b, "  State:      %s (waiting_on: %s)\n", d.State, waiting)
 	} else {
 		fmt.Fprintf(&b, "  State:      %s\n", d.State)
+	}
+	if wait := view.Wait; wait != nil {
+		if wait.For != "" {
+			fmt.Fprintf(&b, "  Waits for:  %s\n", wait.For)
+		}
+		if !wait.Since.IsZero() {
+			fmt.Fprintf(&b, "  Wait since: %s\n", wait.Since.UTC().Format(time.RFC3339))
+		}
+		if wait.Until != nil {
+			fmt.Fprintf(&b, "  Wait until: %s\n", wait.Until.UTC().Format(time.RFC3339))
+		} else if wait.UntilUnavailable != "" {
+			fmt.Fprintln(&b, "  Wait until: unavailable")
+		}
 	}
 	return b.String()
 }

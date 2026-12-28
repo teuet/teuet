@@ -73,6 +73,7 @@ func TestWorkStripShowsStatusLines(t *testing.T) {
 	mergeWait := line(domain.StatusWaiting, 5, "waiting", "merge")
 	mergeWait.Detail = &domain.WaitDetail{Ref: rows[3].DossierID, Token: "merge_busy:" + string(rows[3].DossierID) + ":repo-1"}
 	mergeWait.WaitsFor = waiting.WaitsFor
+	mergeWait.Until = new(view.AsOf.Add(time.Hour))
 	rows[5].Headline = domain.CellHeadline{Stage: domain.StageMerge, Status: domain.PipelinePending, MergeWait: new("Login")}
 	quota := domain.StatusLine{Group: domain.StatusQuota, Ref: "pool-1", Title: "codex", Why: "quota_left", Left: "40%", Since: view.AsOf}
 	view.Status = []domain.StatusLine{decide, fleet, failed, missing, running, waiting, mergeWait, quota}
@@ -97,6 +98,7 @@ func TestWorkStripShowsStatusLines(t *testing.T) {
 	})
 	page, cancel := workBrowser(t)
 	defer cancel()
+	page.Call(t, "Emulation.setTimezoneOverride", map[string]any{"timezoneId": "UTC"}, nil)
 	page.Call(t, "Emulation.setCPUThrottlingRate", map[string]any{"rate": 4}, nil)
 	setViewport(t, page, 1280, 900, false)
 	page.Navigate(t, h.srv.URL+"/#/work")
@@ -140,7 +142,7 @@ Running · 1
 Login|Running · Build · 3h ago|Next: Verify
 Waiting · 2
 Logout|Waiting · 3h ago|Waits for “Login” (Running) · Next: starts by itself
-Export|Waiting · 3h ago|Waits for “Login” to finish merging · Next: Merge
+Export|Waiting · 3h ago|Waits for “Login” to finish merging · Next: Merge · Until 2026-12-15 10:00:00 UTC
 Quota · 1
 codex|40% left · just now|`,
 		"zh": `等你 · 2
@@ -153,7 +155,7 @@ Index|失败 · 验证 · 3h ago|suite · 无法读取证据 · 下一步：由�
 Login|运行中 · 构建 · 3h ago|下一步：验证
 等待中 · 2
 Logout|等待中 · 3h ago|等待 “Login”（进行中） · 下一步：自动开始
-Export|等待中 · 3h ago|等待 “Login” 完成合并 · 下一步：合并
+Export|等待中 · 3h ago|等待 “Login” 完成合并 · 下一步：合并 · 截至2026-12-15 10:00:00 UTC
 配额 · 1
 codex|剩余 40% · just now|`,
 	} {

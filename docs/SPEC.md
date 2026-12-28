@@ -124,7 +124,7 @@ Exactly five core objects exist. Adding a sixth REQUIRES removing one (§15).
 | Empty (`--no-repo`) | No outside target: the item delivers a `bundle` (§2.3), ends with its review and checks and reports `no_target`; `fail_on_base` and `mutation` checks are refused |
 | An external place (§4.10) | The item's only target, with the limits of a bundle. L0 sets `place`, and `publishes` when the place has a publisher; without one the item is an operation |
 
-**Waiting.** `Dossier.Wait` alone says for whom an item waits, why and since when. The first that applies counts: an open Ask, a dependency, a paused KR, a cap, a decision only a person can make, a time or outside party (behind a quota or L3 hold), a recorded hold. `secondary_detail` names the other cause.
+**Waiting.** `Dossier.Wait` alone says for whom an item waits, why, since when and until when. Status and the item page show the same wait and deadline as JSON. An Ask, a quota reset or a scheduled retry supplies its deadline when known. Otherwise L2 has 2 hours, L3 has 8 hours, and other system waits, including a queued round without a lease, have 60 minutes from the wait or its last item event, whichever is later. A person without an Ask and an active dependency have no known deadline. The first that applies counts: an open Ask, a dependency, a paused KR, a cap, a decision only a person can make, a time or outside party (behind a quota or L3 hold), a recorded hold. `secondary_detail` names the other cause.
 
 Invariants: **D1** an item belongs to exactly one KR. **D2** unregistered repositories and nonexistent dependencies are refused. **D3** `cancelled` is terminal; `confirmed` ends only by a reopen (§3.2). **D4** an item has no phase states or labels; progress is `intent_rev` and `attempts`. **D5** every attempt, retry and scope correction for one goal belongs to the *same* item, corrected in place by a `goal_acceptance` steer (§2.7). A new item is filed only for a different goal or for follow-up work, linked by `depends_on`.
 
@@ -643,7 +643,7 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 
 | Detector | Condition (default) |
 |---|---|
-| `idle_wait` | An item waits on `l2` for 2 h or `l3` for 8 h without an event (not while its coordinator run is in a provider retry window, §8.5). On `human`: past an Ask's deadline. Also a delivered item that waits on nothing, without a run or an open Ask, for 60 min |
+| `idle_wait` | The deadline from §2.1 arrives without a new item event. An overdue system wait opens the existing supervisor escalation question with the reason and last event, unless a question already holds the item. One question or alert covers items with the same blocker. People retain their Ask deadline alert, and waiting for an active dependency does not alert. |
 | `loop` | Same `failure_class` on two consecutive attempts, neither recorded for a merge conflict, unless a current worker or verifier has a live lease with recent progress (§8.3); also the third delivery under one goal revision, and the fifth of the item, that follows a failed check or a rejection of the one before (T5, or a check that failed after the merge), once each. One after a merge conflict, a moved base, an interruption or a reopening does not count. The alert states how many followed a rejection and how many a failed check. It stops nothing |
 | `budget` | A token or wall-time cap crosses 70 / 85 / 100% (§10.1). Cost is never alerted |
 | `credential_invalid` | Probe failure on a credential pool (§8.1) |

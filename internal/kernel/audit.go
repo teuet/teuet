@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/teuet/teuet/internal/audit"
@@ -308,85 +309,113 @@ func (s *service) Findings(ctx context.Context, dossierID *domain.ID) ([]domain.
 	})
 }
 
-// currentWaits reads the live holds and checks which ones the registered fleet can resolve.
-func (c command) currentWaits() (map[domain.ID]domain.DossierWait, error) {
+// currentWaits projects the same waits as status, inside the writer transaction.
+func (c command) currentWaits() (workFacts, error) {
 	w, err := readWaitFacts(c.ctx, c.tx)
 	if err != nil {
-		return nil, err
+		return w, err
 	}
-	runs, err := c.tx.Runs(c.ctx, nil)
-	if err != nil {
-		return nil, err
+	w.asOf = c.at
+	if w.runs, err = c.tx.Runs(c.ctx, nil); err != nil {
+		return w, err
 	}
-	// Reuse the scheduler's wait reason for stalled workers and checks that have already had a lease.
-	oldChecks := map[domain.ID]bool{}
-	for _, run := range runs {
-		if run.DossierID != nil && run.Kind == domain.KindItem && (run.Role == domain.RunMerge || run.Role == domain.RunVerifier) &&
-			run.LeasedAt != nil && c.at.Sub(*run.LeasedAt) > audit.MergeCheckAfter {
-			oldChecks[*run.DossierID] = true
+	var unfinished []domain.ID
+	for _, d := range w.dossiers {
+		if !domain.TerminalState(d.State) {
+			unfinished = append(unfinished, d.ID)
 		}
 	}
-	var queued []domain.Run
-	for _, run := range runs {
-		if run.DossierID == nil || run.Kind != domain.KindItem || run.LeaseEpoch != 0 || run.EndedAt != nil {
+	if len(unfinished) > 0 {
+		if w.rows, err = c.tx.Audit(c.ctx, store.AuditFilter{DossierIDs: unfinished, Kinds: statusAuditKinds}); err != nil {
+			return w, err
+		}
+	}
+	err = c.s.loadStatusWaits(c.ctx, c.tx, &w)
+	return w, err
+}
+
+func (c command) escalateOverdueWaits(w workFacts) error {
+	if !slices.ContainsFunc(w.waits, func(wait domain.DossierWait) bool {
+		return wait.WaitingOn != domain.WaitHuman && wait.Overdue(c.at)
+	}) {
+		return nil
+	}
+	openByItem := make(map[domain.ID]bool)
+	openByCause := make(map[string]bool)
+	lastQuestion := make(map[string]time.Time)
+	for _, ask := range w.asks {
+		if ask.Is(domain.AboutEscalation) && ask.OpenedAt.After(lastQuestion[ask.RootCauseKey]) {
+			lastQuestion[ask.RootCauseKey] = ask.OpenedAt
+		}
+		if ask.State == domain.AskOpen || ask.State == domain.AskTimedOut && ask.TimeoutDefault == domain.TimeoutKeepWaiting {
+			openByCause[ask.RootCauseKey] = true
+			for _, id := range ask.DossierIDs {
+				openByItem[id] = true
+			}
+		}
+	}
+	nodes, err := c.tx.Nodes(c.ctx)
+	if err != nil {
+		return err
+	}
+	nodeAlerts := sync.OnceValues(func() (map[domain.ID]bool, error) {
+		alerts, err := c.tx.Alerts(c.ctx, new(domain.AlertOpen))
+		if err != nil {
+			return nil, err
+		}
+		lost := make(map[domain.ID]bool)
+		for _, alert := range alerts {
+			if alert.Kind == domain.AlertNodeLost {
+				id, _ := strings.CutPrefix(alert.RootCauseKey, "node_lost:")
+				lost[domain.ID(id)] = true
+			}
+		}
+		return lost, nil
+	})
+	for _, wait := range w.waits {
+		d := w.byID[wait.DossierID]
+		if wait.WaitingOn == domain.WaitHuman || !wait.Overdue(c.at) {
 			continue
 		}
-		if run.Role == domain.RunWorker && c.at.Sub(run.QueuedAt) >= audit.DispatchStallAfter ||
-			oldChecks[*run.DossierID] && (run.Role == domain.RunMerge || run.Role == domain.RunVerifier) {
-			queued = append(queued, run)
-		}
-	}
-	var holds map[domain.ID]domain.DossierWait
-	if len(queued) > 0 {
-		holds, err = c.s.runHolds(c.ctx, c.tx, w.dossiers, queued, nil, c.at)
-		if err != nil {
-			return nil, err
-		}
-	}
-	capacityHolds := map[domain.ID]domain.DossierWait{}
-	for id, hold := range holds {
-		if dispatch.WorkerCapacityHold(hold.Detail) {
-			capacityHolds[id] = hold
-		}
-	}
-	var external []domain.ID
-	for _, d := range w.dossiers {
-		if d.State == domain.DossierDelivered && d.WaitingOn == domain.WaitExternal {
-			external = append(external, d.ID)
-		}
-	}
-	var rows []domain.AuditRow
-	redSince := make(map[domain.ID]time.Time)
-	if len(external) > 0 {
-		rows, err = c.tx.Audit(c.ctx, store.AuditFilter{
-			DossierIDs: external, Kinds: []domain.EventKind{domain.EventDossierWaitingChanged, domain.EventProbeRecorded},
-		})
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			if row.Kind == domain.EventProbeRecorded && row.DossierID != nil && row.Detail.ReasonCode == domain.ScopedBaseRed {
-				redSince[*row.DossierID] = row.At
+		cause := wait.SharedWait(d)
+		if node := wait.StoppedNode(d, nodes); node != "" {
+			alerts, err := nodeAlerts()
+			if err != nil {
+				return err
 			}
-		}
-	}
-	current, err := overlayRoutingWaits(c.ctx, c.tx, w.dossiers,
-		dossierWaits(w.dossiers, rows, w.asks, w.krs, w.effects, capacityHolds, w.open), runs, c.at)
-	waits := make(map[domain.ID]domain.DossierWait)
-	for _, wait := range current {
-		if since := redSince[wait.DossierID]; !since.IsZero() && wait.Detail != nil && wait.Detail.Token == domain.ScopedBaseRed {
-			wait.Since = since
-		}
-		if hold := holds[wait.DossierID]; hold.Detail.MergeBusy() &&
-			(wait.WaitingOn == domain.WaitNone || wait.WaitingOn == domain.WaitNode) {
-			if wait.Detail != nil {
-				hold.Detail.HeldPredicate = wait.Detail.HeldPredicate
+			if alerts[node] {
+				continue
 			}
-			wait.Detail = hold.Detail
+			cause = "node:" + string(node)
 		}
-		waits[wait.DossierID] = wait
+		key := domain.AboutEscalation.Key(string(d.ID))
+		if cause != "" {
+			key = domain.AboutEscalation.Key(cause)
+		}
+		if openByItem[d.ID] || openByCause[key] || cause != "" && !lastQuestion[key].Before(wait.Since) {
+			continue
+		}
+		rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID})
+		if err != nil {
+			return err
+		}
+		last := d.LastEventAt
+		event := "event unavailable"
+		if len(rows) != 0 {
+			row := rows[len(rows)-1]
+			last = row.At
+			event = fmt.Sprintf("%s (%s)", row.Kind, row.EventID)
+		}
+		headline := fmt.Sprintf("Wait overdue (%s). Last event: %s at %s", wait.Detail.Token, event, last.UTC().Format(time.RFC3339))
+		if _, err := c.setWaiting(d, domain.WaitL3, string(domain.AboutEscalation)); err != nil {
+			return err
+		}
+		if err := c.openHoldAsk(d, key, l3HoldAskQuestion(d, headline), "retry"); err != nil {
+			return err
+		}
+		openByItem[d.ID], openByCause[key] = true, true
 	}
-	return waits, err
+	return nil
 }
 
 func (c command) sweepDetectors() error {
@@ -394,9 +423,16 @@ func (c command) sweepDetectors() error {
 	if err != nil {
 		return err
 	}
-	waits, err := c.currentWaits()
+	w, err := c.currentWaits()
 	if err != nil {
 		return err
+	}
+	waits := make(map[domain.ID]domain.DossierWait, len(w.waits))
+	for _, wait := range w.waits {
+		if wait.WaitingOn != domain.WaitHuman {
+			wait.Until = nil // overdue system waits use questions or a shared node alert
+		}
+		waits[wait.DossierID] = wait
 	}
 	res, err := c.s.cfg.Audit.RunDetectors(c.ctx, c.tx, waits, pools, c.at)
 	if err != nil {
@@ -407,7 +443,7 @@ func (c command) sweepDetectors() error {
 			return err
 		}
 	}
-	return nil
+	return c.escalateOverdueWaits(w)
 }
 
 func (c command) revokeQueuedSampleReview(id domain.ID, reason string) error {

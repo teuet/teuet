@@ -102,7 +102,7 @@ func (s *service) loadStatusWaits(ctx context.Context, r store.Reader, w *workFa
 	if err != nil {
 		return err
 	}
-	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.krs, w.effects, holds, w.open)
+	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.krs, w.effects, holds, w.open, w.runs)
 	if w.waits, err = overlayRoutingWaits(ctx, r, w.dossiers, w.waits, w.runs, asOf); err != nil {
 		return err
 	}
@@ -278,6 +278,7 @@ func waitsForMember(lines []domain.StatusLine, member domain.ID) []domain.Status
 // place decides the group of a live item from its own state, before the inbox speaks.
 func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f *dossierFacts, receipts map[domain.ID]runStopReason) {
 	line.WaitingOn, line.Detail = cmp.Or(wait.WaitingOn, d.WaitingOn), wait.Detail
+	line.Until, line.UntilUnavailable = wait.Until, wait.UntilUnavailable
 	if line.Detail != nil && line.Detail.MergeQueuePos > 0 {
 		line.MergeQueuePos = line.Detail.MergeQueuePos
 	}
@@ -321,7 +322,6 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 		line.Group, line.Why, line.Next = domain.StatusStopped, "parked", "reactivate"
 		if d.ParkReason != nil {
 			line.Reason, line.ReasonUnavailable, line.Evidence = reasonText(d.ParkReason.Text), "", ""
-			line.Until = d.ParkReason.ReactivateWhen
 		}
 		if on != domain.WaitNone && on != "" {
 			line.Group, line.Next = domain.StatusWaiting, "resume"

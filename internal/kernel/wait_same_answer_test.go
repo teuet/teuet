@@ -61,7 +61,11 @@ func TestEveryPlaceNamesTheSameWait(t *testing.T) {
 			svc.cfg.Dispatch = dispatch.New(ff.ids)
 			check(t, svc.Sweep(ctx))
 
-			waits := unwrap(write(ctx, svc, l0, func(c command) (map[domain.ID]domain.DossierWait, error) { return c.currentWaits() }))(t)
+			w := unwrap(write(ctx, svc, l0, func(c command) (workFacts, error) { return c.currentWaits() }))(t)
+			waits := make(map[domain.ID]domain.DossierWait)
+			for _, wait := range w.waits {
+				waits[wait.DossierID] = wait
+			}
 			equal(t, "detectors", waits[d.ID].WaitingOn, tc.want)
 			equal(t, "for whom", waits[d.ID].For != "", tc.want != domain.WaitDeps)
 			equal(t, "record", ff.dossier(d.ID).WaitingOn, tc.want)

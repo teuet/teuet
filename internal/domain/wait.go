@@ -9,6 +9,7 @@ import (
 
 // Reasons of a wait that no Ask, dependency or recorded event names.
 const (
+	IdleWaitLimit = 60 * time.Minute
 	// AcceptanceReview is the wait of a delivered item that nothing more specific holds.
 	AcceptanceReview       = "acceptance_review"
 	ReviewWaitingForChecks = "review is waiting for required checks"
@@ -28,16 +29,20 @@ func (d *WaitDetail) MergeBusy() bool {
 // WaitFacts is what Wait has to know besides the item. A reader without a fact leaves it empty:
 // the recorded answer in Dossier.WaitingOn then stands for it.
 type WaitFacts struct {
-	Asks      []Ask
-	Open      map[ID]DossierState // dependencies that hold their dependents; no state: not in this ledger
-	Paused    bool                // the key result
-	Budget    string              // the cap that is reached
-	Owed      bool                // only a person can move the delivery
-	Submitted string              // the external change people outside decide
-	Ordered   map[ID]time.Time    // when a dependency was added later than the item
-	Held      string              // the unmet condition of a policy Hold (SPEC §9.10)
-	Reason    string              // recorded with the wait
-	Since     time.Time
+	Asks          []Ask
+	Open          map[ID]DossierState // dependencies that hold their dependents; no state: not in this ledger
+	Paused        bool                // the key result
+	Budget        string              // the cap that is reached
+	Owed          bool                // only a person can move the delivery
+	Submitted     string              // the external change people outside decide
+	Ordered       map[ID]time.Time    // when a dependency was added later than the item
+	Held          string              // the unmet condition of a policy Hold (SPEC §9.10)
+	Reason        string              // recorded with the wait
+	Since         time.Time
+	Scheduled     DossierWait // the scheduler's current constraint
+	QueuedAt      time.Time
+	Active        bool
+	ScheduledOver WaitingOn // an additional recorded wait the scheduler can refine
 }
 
 // Hold says what keeps a run of role from starting on d, whatever node or quota is free.
@@ -61,11 +66,11 @@ func (d Dossier) Hold(role RunRole, f WaitFacts) DossierWait {
 	return DossierWait{WaitingOn: WaitNone}
 }
 
-// Wait is the one answer to who or what d waits for, why, and since when (SPEC §2.1).
+// Wait is the one answer to who or what d waits for, why, since when, and until when (SPEC §2.1).
 // d.WaitingOn is the recorded answer: a hold that a run or a decision set stands until it is
 // cleared, unless a fact here comes first.
 func (d Dossier) Wait(f WaitFacts) DossierWait {
-	w := DossierWait{DossierID: d.ID, State: d.State, WaitingOn: WaitNone, Since: f.Since, Evidence: EmptyEvidence()}
+	w := DossierWait{DossierID: d.ID, State: d.State, WaitingOn: WaitNone, Since: cmp.Or(f.Since, d.LastEventAt, d.CreatedAt), Evidence: EmptyEvidence()}
 	if TerminalState(d.State) {
 		return w
 	}
@@ -127,15 +132,110 @@ func (d Dossier) Wait(f WaitFacts) DossierWait {
 	if w.SecondaryDetail == nil && w.WaitingOn != WaitDeps && open != nil && f.Open[open.Ref] != "" {
 		w.SecondaryDetail = open
 	}
-	if w.Ask != nil {
-		w.For = w.Ask.Addressee
-	} else if w.WaitingOn == WaitHuman || w.WaitingOn == WaitL3 {
-		w.For = d.Owner
+	if scheduled := f.Scheduled; scheduled.Detail != nil && f.Held == "" &&
+		(w.WaitingOn == WaitNone || w.WaitingOn == WaitQuota || w.WaitingOn == f.ScheduledOver &&
+			(w.WaitingOn != WaitHuman || w.Ask == nil && w.Detail != nil && w.Detail.Token == HumanDecisionWait)) {
+		w.WaitingOn, w.Detail, w.For, w.Ask = scheduled.WaitingOn, scheduled.Detail, "", nil
+		w.Since = cmp.Or(scheduled.Since, w.Since)
 	}
 	if w.Detail == nil && w.WaitingOn != WaitNone {
+		w.Detail = &WaitDetail{Token: string(w.WaitingOn)}
 		w.DetailUnavailable = "wait_reason_not_recorded"
 	}
+	if w.WaitingOn == WaitNone && !f.QueuedAt.IsZero() &&
+		(w.Detail == nil || w.Detail.Token == AcceptanceReview) {
+		w.Detail = &WaitDetail{Token: "waiting for a queued round to be leased"}
+		w.Since = f.QueuedAt
+	}
+	if w.Detail == nil && !f.Active && (d.State == DossierOpen || d.State == DossierRunning) {
+		w.Detail = &WaitDetail{Token: "waiting for the scheduler to start the next round"}
+	}
+	if w.Ask == nil && (w.WaitingOn == WaitL3 || d.State == DossierParked) {
+		for i := range f.Asks {
+			a := &f.Asks[i]
+			if a.Rule().Hold && a.State == AskOpen && slices.Contains(a.DossierIDs, d.ID) {
+				w.Ask = a
+				break
+			}
+		}
+	}
+	if w.Ask != nil {
+		w.For = w.Ask.Addressee
+	} else if w.WaitingOn == WaitHuman || w.WaitingOn == WaitL3 || w.WaitingOn == WaitNone && f.Held != "" ||
+		d.State == DossierParked && park == nil {
+		w.For = d.Owner
+	}
+	w.setDeadline(d, f)
 	return w
+}
+
+// setDeadline uses the last progress for idle limits and keeps scheduled times exact.
+func (w *DossierWait) setDeadline(d Dossier, f WaitFacts) {
+	limit := IdleWaitLimit
+	switch {
+	case w.Ask != nil:
+		w.Until = &w.Ask.Deadline
+		return
+	case w.WaitingOn == WaitHuman || w.WaitingOn == WaitNone && f.Held != "" || w.WaitingOn == WaitExternal && f.Submitted != "" &&
+		w.Detail != nil && w.Detail.Token == f.Submitted:
+		w.UntilUnavailable = "person_has_no_deadline"
+		return
+	case w.WaitingOn == WaitDeps && w.Detail != nil &&
+		f.Open[w.Detail.Ref] != DossierCancelled && f.Open[w.Detail.Ref] != DossierParked:
+		w.UntilUnavailable = "dependency_has_no_deadline"
+		return
+	case w.WaitingOn == WaitTime && d.ParkReason != nil && d.ParkReason.ReactivateWhen != nil:
+		w.Until = d.ParkReason.ReactivateWhen
+		return
+	case d.State == DossierParked && w.WaitingOn == WaitNone:
+		w.UntilUnavailable = "person_has_no_deadline"
+		return
+	case w.Detail == nil:
+		return
+	case f.Active && w.WaitingOn != WaitL2 && w.WaitingOn != WaitL3:
+		return
+	case w.WaitingOn == WaitL2:
+		limit = 2 * time.Hour
+	case w.WaitingOn == WaitL3:
+		limit = 8 * time.Hour
+	}
+	start := w.Since
+	if d.LastEventAt.After(start) {
+		start = d.LastEventAt
+	}
+	if !start.IsZero() {
+		w.Until = new(start.Add(limit))
+	}
+	if scheduled := f.Scheduled; scheduled.Until != nil && !scheduled.Until.Before(start) &&
+		(w.Detail == scheduled.Detail || w.WaitingOn == WaitL2 && scheduled.WaitingOn == WaitL2) {
+		w.Until = scheduled.Until
+	} else if w.WaitingOn == WaitQuota && w.Detail != nil {
+		_, date, _ := strings.Cut(w.Detail.Token, " until ")
+		if reset, err := time.Parse(time.RFC3339, date); err == nil && !reset.Before(start) {
+			w.Until = &reset
+		}
+	}
+}
+
+// Overdue is true once the wait's deadline has arrived.
+func (w DossierWait) Overdue(at time.Time) bool {
+	return w.Until != nil && !at.Before(*w.Until)
+}
+
+// SharedWait identifies a constraint that can hold more than one item.
+func (w DossierWait) SharedWait(d Dossier) string {
+	if w.Detail == nil {
+		return ""
+	}
+	switch {
+	case w.WaitingOn == WaitL3 && w.Detail.Token == "key result paused":
+		return "key_result:" + string(d.KRID)
+	case w.WaitingOn == WaitQuota && w.Detail.Ref != "":
+		return "quota:" + string(w.Detail.Ref)
+	case w.WaitingOn == WaitNode && (w.Detail.Token == NoPoolReason || w.Detail.Token == "no machine online"):
+		return "node:" + cmp.Or(string(w.Detail.Ref), w.Detail.Token)
+	}
+	return ""
 }
 
 // Fleet reports whether w is a hold that a run or a decision records and clears.
@@ -154,7 +254,31 @@ func ReasonDetail(reason string) *WaitDetail {
 	case NoPoolReason:
 		return &WaitDetail{Token: reason, Resource: WaitPool}
 	}
-	return &WaitDetail{Token: reason}
+	detail := &WaitDetail{Token: reason}
+	if rest, ok := strings.CutPrefix(reason, "waiting for quota of "); ok {
+		pool, _, _ := strings.Cut(rest, " (")
+		detail.Ref = ID(pool)
+	}
+	return detail
+}
+
+// StoppedNode identifies a lost machine behind a node wait.
+func (w DossierWait) StoppedNode(d Dossier, nodes []Node) ID {
+	if w.WaitingOn != WaitNode {
+		return ""
+	}
+	if len(nodes) == 1 && nodes[0].LostAt != nil && w.SharedWait(d) != "" {
+		return nodes[0].ID
+	}
+	entries, _ := RoutingEntries(d.RequiredCapabilities)
+	for _, entry := range entries {
+		for _, node := range nodes {
+			if node.ID == entry.Machine && node.LostAt != nil {
+				return node.ID
+			}
+		}
+	}
+	return ""
 }
 
 // parkWait is what a parked item waits for, or nothing when a person has to resume it.

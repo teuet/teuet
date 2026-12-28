@@ -8,9 +8,9 @@ import { cached } from "./swr.js";
 import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
-import { el, notesAfterDelivery, oneLine, principal, renderInlineCode, askRoutingText, mergeWaitText, mergeWaitDetail } from "./components.js";
+import { el, notesAfterDelivery, oneLine, principal, renderInlineCode, askRoutingText, mergeWaitText, mergeWaitDetail, waitDetailText } from "./components.js";
 import { t } from "./i18n.js";
-import { fmtDurationSec, fmtRelative, fmtUSD, shortHash } from "./format.js";
+import { fmtDurationSec, fmtRelative, fmtTime, fmtUSD, shortHash } from "./format.js";
 import { actionBar } from "./action-bar.js";
 import { act } from "./optimistic.js";
 import { parseUnifiedDiff, renderDiffViewer, renderMarkdown } from "./diff.js";
@@ -1176,6 +1176,12 @@ function paintContent(entry, { quiet = false } = {}) {
   const goal = $(".ip-goal");
   delete goal.dataset.skeleton;
   const goalContent = [el("h3", { class: "ip-label" }, t("detail.goal")), ...goalBlocks(d.intent?.goal || "")];
+  if (view.wait) {
+    const w = view.wait;
+    const wait = [w.detail && waitDetailText(w), w.for && principal({ id: w.for, kind: "human" }), w.since && fmtRelative(w.since, view.as_of),
+      w.until ? t("wait.until", { time: fmtTime(w.until) }) : w.until_unavailable && t("wait.noDeadline")];
+    goalContent.push(el("p", { class: "muted small", dataset: { wait: "" } }, wait.filter(Boolean).join(" · ")));
+  }
   if (checks.length) {
     goalContent.push(el("p", { class: "muted small" }, t("detail.acceptance", { n: checks.length, p: latestProbes(view).filter((p) => p.result === "pass").length })));
   }

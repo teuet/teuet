@@ -383,7 +383,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			return domain.DossierView{}, err
 		}
 		var wait *domain.DossierWait
-		waits := dossierWaits([]domain.Dossier{d}, rows, asks, []domain.KeyResult{kr}, groupEffects, holds, open)
+		waits := dossierWaits([]domain.Dossier{d}, rows, asks, []domain.KeyResult{kr}, groupEffects, holds, open, runs)
 		blocks, routingWarnings, err := dossierRouting(ctx, r, d, asOf)
 		if err != nil {
 			return domain.DossierView{}, err
@@ -1020,7 +1020,39 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 	if err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(runs, func(run domain.Run) bool { return run.LeaseEpoch == 0 && run.EndedAt == nil }) {
+	verifiers := make(map[domain.ID][]domain.Run)
+	for _, run := range runs {
+		if run.Role == domain.RunVerifier && run.DossierID != nil {
+			verifiers[*run.DossierID] = append(verifiers[*run.DossierID], run)
+		}
+	}
+	for _, d := range dossiers {
+		if out[d.ID].Detail != nil {
+			continue
+		}
+		switch {
+		case d.State == domain.DossierDelivered && d.Delivery != nil:
+			wait, err := verifierRetryWait(ctx, r, d, verifiers[d.ID], now)
+			if err != nil {
+				return nil, err
+			}
+			if wait.Until != nil {
+				out[d.ID] = wait
+			}
+		case dispatch.WorkerStateReady(d) && len(d.Attempts) > 0:
+			retryAt, err := dispatch.SessionlessRetryAt(ctx, r, d)
+			if err != nil {
+				return nil, err
+			}
+			if now.Before(retryAt) {
+				out[d.ID] = domain.DossierWait{WaitingOn: domain.WaitTime, Until: &retryAt,
+					Detail: &domain.WaitDetail{Token: "waiting to retry the worker"}}
+			}
+		}
+	}
+	hasQueue := slices.ContainsFunc(runs, func(run domain.Run) bool { return run.LeaseEpoch == 0 && run.EndedAt == nil })
+	hasL2 := slices.ContainsFunc(dossiers, func(d domain.Dossier) bool { return d.WaitingOn == domain.WaitL2 })
+	if !hasQueue && !hasL2 {
 		return out, nil
 	}
 	retiredByID, err := retired()
@@ -1031,13 +1063,37 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 	if err != nil {
 		return nil, err
 	}
-	waits, err := s.cfg.Dispatch.Waits(ctx, r, dispatch.PullRequest{Now: now, Retired: retiredByID, Pools: activeNodePools(pools, retiredByID)})
+	pools = activeNodePools(pools, retiredByID)
+	if hasL2 {
+		nodes, err := r.Nodes(ctx)
+		if err != nil {
+			return nil, err
+		}
+		allRuns := runs
+		if len(dossiers) == 1 {
+			allRuns, err = r.Runs(ctx, nil)
+			if err != nil {
+				return nil, err
+			}
+		}
+		retries, err := dispatch.CoordinatorRetries(ctx, r, indexDossiers(dossiers), allRuns, nodes, pools, now)
+		if err != nil {
+			return nil, err
+		}
+		for id, at := range retries {
+			out[id] = domain.DossierWait{WaitingOn: domain.WaitL2, Until: &at}
+		}
+	}
+	if !hasQueue {
+		return out, nil
+	}
+	waits, err := s.cfg.Dispatch.Waits(ctx, r, dispatch.PullRequest{Now: now, Retired: retiredByID, Pools: pools})
 	if err != nil {
 		return nil, err
 	}
 	for _, run := range runs {
 		wait := waits[run.ID]
-		if wait.Detail == nil || run.DossierID == nil || run.Kind.In(domain.KindShadow, domain.KindSample) {
+		if wait.Detail == nil && wait.Until == nil || run.DossierID == nil || run.Kind.In(domain.KindShadow, domain.KindSample) {
 			continue
 		}
 		id := *run.DossierID
@@ -1053,6 +1109,9 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 			} else {
 				facts[id].auditNot = vendor
 			}
+		}
+		if out[id].WaitingOn == domain.WaitL2 {
+			continue
 		}
 		current := out[id].Detail
 		// Use the review's dependency on checks as a fallback for the check's own wait.
@@ -1071,7 +1130,7 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 
 // dossierWaits lists the live items that wait, with what the ledger recorded about it. holds says
 // why a queued run cannot start now, which shows on an item that waits for nobody.
-func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []domain.Ask, krs []domain.KeyResult, sideEffects []domain.SideEffect, holds map[domain.ID]domain.DossierWait, open map[domain.ID]map[domain.ID]domain.DossierState) []domain.DossierWait {
+func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []domain.Ask, krs []domain.KeyResult, sideEffects []domain.SideEffect, holds map[domain.ID]domain.DossierWait, open map[domain.ID]map[domain.ID]domain.DossierState, runs []domain.Run) []domain.DossierWait {
 	byDossier := make(map[domain.ID][]domain.AuditRow)
 	for _, ev := range rows {
 		if ev.DossierID != nil && ev.DossierRev != nil {
@@ -1079,6 +1138,12 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 		}
 	}
 	heldByDossier := heldPredicates(sideEffects)
+	byItem := make(map[domain.ID][]domain.Run)
+	for _, run := range runs {
+		if run.DossierID != nil && run.EndedAt == nil && run.Kind == domain.KindItem && run.Role != domain.RunAuditor {
+			byItem[*run.DossierID] = append(byItem[*run.DossierID], run)
+		}
+	}
 	waits := []domain.DossierWait{}
 	for _, d := range dossiers {
 		if domain.TerminalState(d.State) {
@@ -1087,6 +1152,25 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 		facts := domain.WaitFacts{
 			Asks: asks, Open: open[d.ID], Ordered: map[domain.ID]time.Time{}, Held: heldByDossier[d.ID], Submitted: submittedRef(d, sideEffects), Since: d.CreatedAt,
 			Paused: slices.ContainsFunc(krs, func(kr domain.KeyResult) bool { return kr.ID == d.KRID && kr.Paused }),
+		}
+		facts.Scheduled = holds[d.ID]
+		if detail := facts.Scheduled.Detail; detail != nil {
+			switch {
+			case strings.HasPrefix(detail.Token, WindowsWaitPrefix), dispatch.WorkerCapacityHold(detail), detail.MergeBusy():
+				facts.ScheduledOver = domain.WaitNode
+			case d.State == domain.DossierDelivered && strings.HasPrefix(detail.Token, dispatch.VendorWaitPrefix):
+				facts.ScheduledOver = domain.WaitHuman
+			}
+		}
+		for _, run := range byItem[d.ID] {
+			if run.IntentRev != d.Intent.Rev {
+				continue
+			}
+			if run.LeaseEpoch > 0 {
+				facts.Active = true
+			} else if facts.QueuedAt.IsZero() || run.QueuedAt.Before(facts.QueuedAt) {
+				facts.QueuedAt = run.QueuedAt
+			}
 		}
 		var causes []domain.AuditRow // what can have begun the wait
 		for _, ev := range byDossier[d.ID] {
@@ -1104,6 +1188,9 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 				facts.Ordered[id] = ev.At
 			}
 		}
+		if facts.Reason == environmentProbeInconclusive && facts.Scheduled.WaitingOn == domain.WaitNode && facts.Scheduled.Until != nil {
+			facts.ScheduledOver = domain.WaitNode
+		}
 		wait := d.Wait(facts)
 		evidence := domain.EmptyEvidence()
 		for _, ev := range slices.Backward(causes) {
@@ -1114,17 +1201,6 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 			}
 		}
 		wait.Evidence = evidence
-		if hold := holds[d.ID]; hold.Detail != nil && facts.Held == "" {
-			free := wait.WaitingOn == domain.WaitNone || wait.WaitingOn == domain.WaitQuota
-			nodeHold := strings.HasPrefix(hold.Detail.Token, WindowsWaitPrefix) || dispatch.WorkerCapacityHold(hold.Detail)
-			if free || nodeHold && wait.WaitingOn == domain.WaitNode ||
-				d.State == domain.DossierDelivered && strings.HasPrefix(hold.Detail.Token, dispatch.VendorWaitPrefix) && wait.Detail != nil && wait.Detail.Token == domain.HumanDecisionWait {
-				wait.WaitingOn, wait.Detail, wait.DetailUnavailable, wait.For, wait.Ask = hold.WaitingOn, hold.Detail, "", "", nil
-				if !hold.Since.IsZero() {
-					wait.Since = hold.Since
-				}
-			}
-		}
 		if wait.WaitingOn == domain.WaitNone && wait.Detail == nil && d.State != domain.DossierParked {
 			continue
 		}
