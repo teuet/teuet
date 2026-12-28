@@ -412,6 +412,9 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 			HeartbeatInterval: cfg.HeartbeatInterval, ProbeInterval: cfg.ProbeInterval, PollInterval: cfg.PollInterval,
 			CLITarget: cliTarget, FormatL3News: waitLines, Stderr: stderr, Version: buildVersion, Upgrader: upgrader,
 			ConfigFile: filepath.Join(home, nodeagent.NodeConfigName),
+			ReadNamedResources: func() map[string]domain.NamedResourceStatus {
+				return readNamedResources(home)
+			},
 			PrepareRepoRoots: func(ctx context.Context, roots map[domain.ID]string) (map[domain.ID]string, error) {
 				if len(roots) == 0 {
 					return roots, nil

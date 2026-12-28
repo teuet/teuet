@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,8 @@ import (
 	"testing"
 
 	"github.com/teuet/teuet/internal/cas"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/nodeagent"
 )
 
 func TestMain(m *testing.M) {
@@ -84,7 +87,11 @@ type resourceTestRun struct {
 
 func startResourceTest(t *testing.T, home, spec string, args ...string) resourceTestRun {
 	t.Helper()
-	cmd := resourceTestCLI(t, home, spec, args...)
+	return startResourceTestCommand(t, resourceTestCLI(t, home, spec, args...))
+}
+
+func startResourceTestCommand(t *testing.T, cmd *exec.Cmd) resourceTestRun {
+	t.Helper()
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -249,4 +256,49 @@ func TestUseExitStreamsAndConfig(t *testing.T) {
 	}
 	writeResourceTestConfig(t, home, `{"typo":true,"resources":{"compile":2}}`)
 	assertRefusal("compile", "node.json")
+}
+
+func TestUseRecordsWaitAndHoldAfterKilledCommand(t *testing.T) {
+	home := resourceTestHome(t, 1)
+	holder := startResourceTest(t, home, "compile")
+	holder.started(t)
+
+	receipts := filepath.Join(t.TempDir(), "receipts")
+	t.Setenv("TEUET_RUN_ID", "run-1")
+	t.Setenv(nodeagent.ResourceReceiptsEnv, receipts)
+	run := startResourceTest(t, home, "compile")
+	run.waiting(t)
+	holder.finish(t)
+	pid := run.started(t)
+	target, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Release()
+	if err := target.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.cmd.Wait(); err == nil {
+		t.Fatal("killed command reported success")
+	}
+	files, err := os.ReadDir(receipts)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("receipts = %v, %v", files, err)
+	}
+	var usage map[string]domain.NamedResourceUsage
+	data, err := os.ReadFile(filepath.Join(receipts, files[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &usage); err != nil {
+		t.Fatal(err)
+	}
+	if got := usage["compile"]; got.WaitSeconds <= 0 || got.HeldSeconds <= 0 {
+		t.Fatalf("compile usage = %+v", got)
+	}
+	// A broken observation directory leaves the command's own status intact.
+	t.Setenv(nodeagent.ResourceReceiptsEnv, filepath.Join(receipts, files[0].Name()))
+	if out, err := resourceTestCLI(t, home, "compile", "0").CombinedOutput(); err != nil {
+		t.Fatalf("use with unavailable accounting: %v, %q", err, out)
+	}
 }

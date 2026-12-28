@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -97,14 +96,12 @@ func ParseNodeConfig(data []byte) (NodeConfig, error) {
 	return c, nil
 }
 
-var resourceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
-
 // ResourceList renders the node's names and totals in a stable order.
 func (c NodeConfig) ResourceList() string {
 	var list []string
 	for _, name := range slices.Sorted(maps.Keys(c.Resources)) {
 		// Quote invalid names in diagnostics so they cannot inject terminal control characters.
-		if !resourceName.MatchString(name) {
+		if !domain.ValidResourceName(name) {
 			list = append(list, fmt.Sprintf("%q", name))
 		} else if total := c.Resources[name]; total > 0 {
 			list = append(list, fmt.Sprintf("%s (%d)", name, total))
@@ -117,7 +114,7 @@ func (c NodeConfig) ResourceList() string {
 
 func (c NodeConfig) validate() error {
 	for _, name := range slices.Sorted(maps.Keys(c.Resources)) {
-		if !resourceName.MatchString(name) {
+		if !domain.ValidResourceName(name) {
 			return fmt.Errorf("resource name %q must start with a letter or digit and use only letters, digits, dots, hyphens or underscores", name)
 		}
 		if c.Resources[name] < 1 {

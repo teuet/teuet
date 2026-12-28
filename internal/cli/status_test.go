@@ -557,3 +557,20 @@ func TestStatusResourceLineComesAndGoes(t *testing.T) {
 		}
 	}
 }
+
+func TestNamedResourceLineInStatusAndShow(t *testing.T) {
+	const report = `{"named_resources":{"node":{"compile":{"total":2,"held":2,"waiting":["run-1"]}}}}`
+	var shortages domain.CapacityShortages
+	if err := json.Unmarshal([]byte(report), &shortages); err != nil {
+		t.Fatal(err)
+	}
+	var item domain.DossierView
+	if err := json.Unmarshal([]byte(report), &item); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{resourceStatus(&shortages, testTime), formatDossierViewMode(encodeDossier(item), testTime, false)} {
+		if !strings.Contains(text, "Resources short now · compile on node (2/2 held, waiting run-1)") {
+			t.Fatalf("missing named resource shortage in %q", text)
+		}
+	}
+}

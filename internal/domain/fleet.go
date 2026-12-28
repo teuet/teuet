@@ -215,14 +215,15 @@ const (
 
 // NodeCapacity reports room beyond the runs the process already counts.
 type NodeCapacity struct {
-	Active             int    `json:"active"`
-	More               int    `json:"more"`
-	ReviewMore         *int   `json:"review_more,omitempty"` // review room when it differs from worker room
-	Verifying          int    `json:"verifying"`
-	Verifiers          int    `json:"verifiers"`
-	CheckMemoryLimited bool   `json:"check_memory_limited,omitempty"`
-	Reason             string `json:"reason"`
-	Memory             string `json:"memory,omitempty"`
+	NamedResources     map[string]NamedResourceStatus `json:"named_resources,omitempty"`
+	Active             int                            `json:"active"`
+	More               int                            `json:"more"`
+	ReviewMore         *int                           `json:"review_more,omitempty"` // review room when it differs from worker room
+	Verifying          int                            `json:"verifying"`
+	Verifiers          int                            `json:"verifiers"`
+	CheckMemoryLimited bool                           `json:"check_memory_limited,omitempty"`
+	Reason             string                         `json:"reason"`
+	Memory             string                         `json:"memory,omitempty"`
 
 	ByRepo map[ID]NodeCapacity `json:"by_repo,omitempty"`
 	ByRole map[RunRole]int     `json:"by_role,omitempty"`

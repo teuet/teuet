@@ -1936,6 +1936,18 @@ func (c command) applyReceiptUsage(run *domain.Run, req RunReceipt) error {
 		}
 		run.Resources.Process = &usage
 	}
+	for name, usage := range req.NamedResourceUsage {
+		if !domain.ValidResourceName(name) || !usage.Valid() {
+			continue
+		}
+		if run.Resources == nil {
+			run.Resources = &domain.RunResources{}
+		}
+		if run.Resources.Named == nil {
+			run.Resources.Named = make(map[string]domain.NamedResourceUsage)
+		}
+		run.Resources.Named[name] = usage
+	}
 	if req.UsageScope == domain.UsageScopeSession && run.SessionID != "" {
 		runs, err := c.tx.Runs(c.ctx, run.DossierID)
 		if err != nil {

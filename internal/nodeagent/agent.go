@@ -1411,7 +1411,20 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 	defer func() { receipt.ProcessUsage = a.processUsage(run.ID, &cpu) }()
 	defer a.recordActiveRun(run, dir, mark)()
 	defer func() { receipt.WorktreePath = filepath.ToSlash(receipt.WorktreePath) }()
-	ctx = merge.WithMark(merge.WithTempDir(ctx, filepath.Join(shortRunDir(dir), runTempName)), entry)
+	tmpDir := filepath.Join(shortRunDir(dir), runTempName)
+	env := []string{entry}
+	if a.cfg.ConfigFile != "" {
+		env = append(env, "TEUET_RUN_ID="+string(run.ID))
+		receipts := filepath.Join(tmpDir, "named-resources-"+mark)
+		env = append(env, ResourceReceiptsEnv+"="+receipts)
+		defer func() { receipt.NamedResourceUsage = readResourceReceipts(receipts) }()
+		if data, err := a.readConfigFile(); err == nil {
+			if cfg, err := ParseNodeConfig(data); err == nil && len(cfg.Resources) > 0 {
+				env = append(env, "TEUET_HOME="+filepath.Dir(a.cfg.ConfigFile))
+			}
+		}
+	}
+	ctx = merge.WithCommandEnv(merge.WithTempDir(ctx, tmpDir), env...)
 	if run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, runWall(pull.WallCap))
@@ -1437,7 +1450,8 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 func interruptedRunReceipt(run domain.Run, receipt kernel.RunReceipt) kernel.RunReceipt {
 	return kernel.RunReceipt{
 		Outcome: domain.RunCancelled, ErrorMessage: ErrInterrupted.Error(), ProcessUsage: receipt.ProcessUsage,
-		SessionID: cmp.Or(receipt.SessionID, run.SessionID), WorktreePath: cmp.Or(receipt.WorktreePath, run.WorktreePath), ContextTokens: receipt.ContextTokens,
+		NamedResourceUsage: receipt.NamedResourceUsage,
+		SessionID:          cmp.Or(receipt.SessionID, run.SessionID), WorktreePath: cmp.Or(receipt.WorktreePath, run.WorktreePath), ContextTokens: receipt.ContextTokens,
 		UsageScope: receipt.UsageScope, Tokens: receipt.Tokens, TokenParts: receipt.TokenParts,
 		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, StepUsage: receipt.StepUsage, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
 		Artifacts: slices.DeleteFunc(receipt.Artifacts, func(a domain.Artifact) bool { return a.Type != domain.ArtifactLog }),
@@ -1516,6 +1530,7 @@ func (a *agent) recordReceipt(ctx context.Context, receipt kernel.RunReceipt) er
 		UsageScope: receipt.UsageScope, TokenParts: receipt.TokenParts, Tokens: receipt.Tokens,
 		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, StepUsage: receipt.StepUsage, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
 		InstructionSurfaceDigest: receipt.InstructionSurfaceDigest, ProcessUsage: receipt.ProcessUsage,
+		NamedResourceUsage: receipt.NamedResourceUsage,
 	}
 	failReceipt(&failed, plugin.ErrorFailure, "L0 refused the receipt: %v", err)
 	return submit(failed)
@@ -3802,6 +3817,14 @@ func (a *agent) sendHeartbeatReport(ctx context.Context, h *hostL3Supervisor) er
 	var leases []domain.LeaseHeartbeat
 	if h == nil {
 		leases = a.snapshotLeases()
+		if a.cfg.ReadNamedResources != nil {
+			if resources := a.cfg.ReadNamedResources(); len(resources) > 0 {
+				if room == nil {
+					room = &domain.NodeCapacity{}
+				}
+				room.NamedResources = resources
+			}
+		}
 	}
 	req := kernel.HeartbeatRequest{
 		PoolIDs:     poolIDs,

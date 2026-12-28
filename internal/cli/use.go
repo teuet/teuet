@@ -3,7 +3,6 @@ package cli
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/teuet/teuet/internal/domain"
 )
 
 const (
@@ -104,11 +105,43 @@ func resourceHolder(args []string, stdin io.Reader, stdout, stderr io.Writer) in
 	if cmd.Err != nil {
 		return printError(stderr, cmd.Err, 1)
 	}
-	files, status := waitResourcePlaces(ctx, signals, home, name, owner, count, total, stderr)
+	dir := resourceDir(home, name)
+	if err := ensurePrivateDir(dir); err != nil {
+		return printError(stderr, err, 1)
+	}
+	run := domain.ID(os.Getenv("TEUET_RUN_ID"))
+	receipt := resourceReceiptPath()
+	start := time.Now()
+	var usage domain.NamedResourceUsage
+	var endWait func()
+	files, status := waitResourcePlaces(ctx, signals, dir, home, name, owner, count, total, stderr, func() {
+		endActivity := func() {}
+		if run != "" {
+			endActivity = recordResourceActivity(dir, resourceActivity{Run: run})
+		}
+		endReceipt := keepResourceReceipt(receipt, name, func() domain.NamedResourceUsage {
+			usage.WaitSeconds = time.Since(start).Seconds()
+			return usage
+		})
+		endWait = func() { endActivity(); endReceipt() }
+	})
+	acquired := time.Now()
+	if endWait != nil {
+		endWait()
+	}
 	if status != 0 {
 		return status
 	}
-	defer closeResourceFiles(files)
+	endHold := recordResourceActivity(dir, resourceActivity{Run: run, Held: count})
+	endReceipt := keepResourceReceipt(receipt, name, func() domain.NamedResourceUsage {
+		usage.HeldSeconds = time.Since(acquired).Seconds()
+		return usage
+	})
+	defer func() {
+		closeResourceFiles(files)
+		endHold()
+		endReceipt()
+	}()
 	select {
 	case <-ctx.Done():
 		return 1
@@ -163,13 +196,7 @@ func resourceTotal(home, name string, count int) (int, error) {
 	return 0, fmt.Errorf("%w. Known resources: %s.", err, cmp.Or(cfg.ResourceList(), "none available"))
 }
 
-func waitResourcePlaces(ctx context.Context, signals <-chan os.Signal, home, name, owner string, count, total int, stderr io.Writer) ([]*os.File, int) {
-	// A fixed-width directory name keeps resources distinct on case-insensitive
-	// filesystems and avoids platform restrictions on path components.
-	dir := filepath.Join(home, "resources", fmt.Sprintf("%x", sha256.Sum256([]byte(name))))
-	if err := ensurePrivateDir(dir); err != nil {
-		return nil, printError(stderr, err, 1)
-	}
+func waitResourcePlaces(ctx context.Context, signals <-chan os.Signal, dir, home, name, owner string, count, total int, stderr io.Writer, waiting func()) ([]*os.File, int) {
 	announced := false
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
@@ -180,6 +207,10 @@ func waitResourcePlaces(ctx context.Context, signals <-chan os.Signal, home, nam
 		}
 		if len(files) != 0 {
 			return files, 0
+		}
+		if waiting != nil {
+			waiting()
+			waiting = nil
 		}
 		if len(holders) != 0 && !announced {
 			fmt.Fprintf(stderr, "Waiting for resource %q, held by PID(s) %s.\n", name, strings.Join(holders, ", "))

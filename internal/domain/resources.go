@@ -2,6 +2,7 @@ package domain
 
 import (
 	"math"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -33,11 +34,33 @@ type LeaseWait struct {
 	Unavailable string             `json:"unavailable,omitempty"`
 }
 
+var resourceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+func ValidResourceName(name string) bool { return resourceName.MatchString(name) }
+
+type NamedResourceUsage struct {
+	WaitSeconds float64 `json:"wait_seconds"`
+	HeldSeconds float64 `json:"held_seconds"`
+}
+
+func (u NamedResourceUsage) Valid() bool {
+	return u.WaitSeconds >= 0 && u.HeldSeconds >= 0 &&
+		!math.IsInf(u.WaitSeconds, 0) && !math.IsInf(u.HeldSeconds, 0)
+}
+
+type NamedResourceStatus struct {
+	Total   int        `json:"total"`
+	Held    int        `json:"held"`
+	Waiting []ID       `json:"waiting,omitempty"`
+	Holders map[ID]int `json:"holders,omitempty"`
+}
+
 type RunResources struct {
-	Process *ProcessUsage `json:"process,omitempty"`
-	Wait    *LeaseWait    `json:"lease_wait,omitempty"`
-	Cause   string        `json:"cause,omitempty"`
-	Since   *int64        `json:"since_us,omitempty"`
+	Named   map[string]NamedResourceUsage `json:"named,omitempty"`
+	Process *ProcessUsage                 `json:"process,omitempty"`
+	Wait    *LeaseWait                    `json:"lease_wait,omitempty"`
+	Cause   string                        `json:"cause,omitempty"`
+	Since   *int64                        `json:"since_us,omitempty"`
 }
 
 // WaitSpan is the audit record of a closed interval with an observed cause.
@@ -68,7 +91,7 @@ func (r *RunResources) ChangeWait(cause string, at time.Time, detail *EventDetai
 func (r Run) ReportResources() *RunResources {
 	out := RunResources{}
 	if r.Resources != nil {
-		out.Process, out.Wait = r.Resources.Process, r.Resources.Wait
+		out.Process, out.Wait, out.Named = r.Resources.Process, r.Resources.Wait, r.Resources.Named
 	}
 	if out.Process == nil {
 		out.Process = &ProcessUsage{CPUUnavailable: "process CPU was not reported", PeakUnavailable: "process memory was not reported"}
@@ -122,8 +145,9 @@ type ResourceShortage struct {
 }
 
 type CapacityShortages struct {
-	Waiting []ResourceShortage `json:"waiting"`
-	Fits    []RunRole          `json:"roles_with_room"`
+	NamedResources map[ID]map[string]NamedResourceStatus `json:"named_resources,omitempty"`
+	Waiting        []ResourceShortage                    `json:"waiting"`
+	Fits           []RunRole                             `json:"roles_with_room"`
 }
 
 type PoolRunway struct {

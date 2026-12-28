@@ -59,10 +59,25 @@ func TestResourceWaitsThroughStatusBriefAndEfficiency(t *testing.T) {
 		if !pull.Leased || pull.Run.Role != role {
 			t.Fatalf("pull = %+v, want %s", pull, role)
 		}
+		var named map[string]domain.NamedResourceUsage
 		if role == domain.RunWorker {
+			named = map[string]domain.NamedResourceUsage{"compile": {WaitSeconds: 3.25, HeldSeconds: 8.5}}
 			clock.at = clock.at.Add(time.Minute)
 			probe(8)
+			unwrap(svc.Heartbeat(ctx, node, HeartbeatRequest{NodeID: node.ID, Capacity: &domain.NodeCapacity{
+				More: 2, Verifiers: 1, NamedResources: map[string]domain.NamedResourceStatus{
+					"compile": {Total: 2, Held: 2, Waiting: []domain.ID{pull.Run.ID}},
+				},
+			}}))(t)
+			item := unwrap(svc.DossierView(ctx, *pull.Run.DossierID))(t)
+			got := item.NamedResources[node.ID]["compile"]
+			if got.Held != 2 || got.Total != 2 || !slices.Equal(got.Waiting, []domain.ID{pull.Run.ID}) {
+				t.Fatalf("show named resources = %+v", item.NamedResources)
+			}
 			now := unwrap(svc.Now(ctx, owner.ID))(t)
+			if now.Shortages == nil || !reflect.DeepEqual(now.Shortages.NamedResources, item.NamedResources) {
+				t.Fatalf("status shortages = %+v, want named resources %+v", now.Shortages, item.NamedResources)
+			}
 			i := slices.IndexFunc(now.Status, func(line domain.StatusLine) bool { return line.Group == domain.StatusQuota && line.Ref == "pool" })
 			if i < 0 || now.Status[i].PoolRunway == nil {
 				t.Fatal("status has no pool runway")
@@ -75,7 +90,7 @@ func TestResourceWaitsThroughStatusBriefAndEfficiency(t *testing.T) {
 		}
 		clock.at = clock.at.Add(time.Second)
 		unwrap(svc.RecordReceipt(ctx, node, RunReceipt{
-			RunID: pull.Run.ID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunFailed, ProcessUsage: usage,
+			RunID: pull.Run.ID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunFailed, ProcessUsage: usage, NamedResourceUsage: named,
 		}))(t)
 		return pull.Run.ID
 	}
@@ -123,7 +138,16 @@ func TestResourceWaitsThroughStatusBriefAndEfficiency(t *testing.T) {
 	probe(9)
 	beat(1)
 	check(t, svc.Sweep(ctx))
-	finish(domain.RunWorker, nil, &domain.ProcessUsage{CPUSeconds: new(2.5), PeakBytes: new(uint64(64 << 20))})
+	workerRun := finish(domain.RunWorker, nil, &domain.ProcessUsage{CPUSeconds: new(2.5), PeakBytes: new(uint64(64 << 20))})
+	item := unwrap(svc.DossierView(ctx, quotaItem.ID))(t)
+	i := slices.IndexFunc(item.Runs, func(run domain.Run) bool { return run.ID == workerRun })
+	if i < 0 || item.Runs[i].Resources == nil || item.Runs[i].Resources.Named["compile"] != (domain.NamedResourceUsage{WaitSeconds: 3.25, HeldSeconds: 8.5}) {
+		t.Fatalf("finished worker missing named resource usage: %+v", item.Runs)
+	}
+	if len(item.NamedResources) != 0 {
+		t.Fatalf("finished item still shows live named resources: %+v", item.NamedResources)
+	}
+	beat(1)
 	status("", quotaItem)
 
 	// Let the minute-aligned report include the last receipt.
