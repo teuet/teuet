@@ -46,7 +46,7 @@ func run() int {
 			<-signals
 			os.Exit(130)
 		}()
-	} else if !isNodeRun(args) {
+	} else if !isNodeRun(args) && !isUse(args) {
 		var stop context.CancelFunc
 		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -65,6 +65,12 @@ func isNodeRun(args []string) bool {
 func isDo(args []string) bool {
 	flags := rootFlags()
 	return flags.Parse(args) == nil && flags.Arg(0) == "do"
+}
+
+// use relays signals to the command itself.
+func isUse(args []string) bool {
+	flags := rootFlags()
+	return flags.Parse(args) == nil && flags.Arg(0) == "use"
 }
 
 func rootFlags() *flag.FlagSet {

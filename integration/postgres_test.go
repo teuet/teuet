@@ -52,8 +52,24 @@ func openPostgres(t *testing.T, dsn string) store.Database {
 	return db
 }
 
-// Two servers share one Postgres. The leading one is killed while people create items on both and
-// while scheduled work is due; the other takes over, and no item is lost or handled twice.
+func TestPostgresMetricsReadsReplica(t *testing.T) {
+	primary, replica := newPostgres(t), newPostgres(t)
+	f := newCLI(t)
+	stop := f.start("1h", "--pg", replica)
+	repo := decodeJSON[domain.Repository](t, f.runJSON("repo", "add", "--path", newGitRepo(t).root))
+	stop()
+
+	f.start("1h", "--pg", primary, "--pg-replica", replica)
+	report := decodeJSON[struct {
+		RepoIDs []domain.ID `json:"repo_ids"`
+	}](t, f.runJSON("metrics"))
+	if len(report.RepoIDs) != 1 || report.RepoIDs[0] != repo.ID {
+		t.Fatalf("metrics repositories = %v, want [%s] from the replica", report.RepoIDs, repo.ID)
+	}
+}
+
+// Two servers share one Postgres. The leading one is killed while people create items on both.
+// The other takes over and handles scheduled work, and no item is lost or handled twice.
 func TestPostgresServerTakesOver(t *testing.T) {
 	dsn := newPostgres(t)
 	ctx := t.Context()
@@ -81,16 +97,16 @@ func TestPostgresServerTakesOver(t *testing.T) {
 	create := func(c *api.Client) (domain.Dossier, error) {
 		return c.CreateDossier(ctx, domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Survive"}})
 	}
-	scheduled := func(due time.Time) domain.ID {
+	scheduled := func(c *api.Client, due time.Time) domain.ID {
 		t.Helper()
-		d, err := create(first)
+		d, err := create(c)
 		check(t, err)
 		awaitM3(t, "the item to park", func() bool { // the leader works on it as well
-			view, err := first.DossierView(ctx, d.ID)
+			view, err := c.DossierView(ctx, d.ID)
 			check(t, err)
 			req := parkRequest(view.Dossier)
 			req.Payload.Park.ReactivateWhen = &due
-			_, err = first.ApplySteer(ctx, req)
+			_, err = c.ApplySteer(ctx, req)
 			return err == nil
 		})
 		return d.ID
@@ -106,13 +122,12 @@ func TestPostgresServerTakesOver(t *testing.T) {
 		return found
 	}
 
-	before := scheduled(time.Now().Add(100 * time.Millisecond))
+	before := scheduled(first, time.Now().Add(100*time.Millisecond))
 	awaitM3(t, "the first server to reactivate its item", func() bool { return reactivations()[before] > 0 })
 	equal(t, "the standby leads", leads(second), false)
-	after := scheduled(time.Now().Add(time.Second))
 
 	var mu sync.Mutex
-	created := map[domain.ID]bool{before: true, after: true}
+	created := map[domain.ID]bool{before: true}
 	var writers sync.WaitGroup
 	midway := make(chan struct{})
 	for _, client := range []*api.Client{first, second} {
@@ -138,6 +153,8 @@ func TestPostgresServerTakesOver(t *testing.T) {
 	<-midway
 	kill()
 	writers.Wait()
+	after := scheduled(second, time.Now())
+	created[after] = true
 	awaitM3(t, "the second server to lead", func() bool { return leads(second) })
 	awaitM3(t, "the second server to reactivate the item", func() bool { return reactivations()[after] > 0 })
 

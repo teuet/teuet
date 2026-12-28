@@ -812,17 +812,25 @@ func measurePersonRules(ctx context.Context, r store.Reader, rules []domain.Rule
 }
 
 func (c command) sweepComparingChanges() error {
-	comparisons, err := evolution.EvaluateComparisons(c.ctx, c.tx, c.at)
+	last := c.s.comparisonCheck.Load()
+	if last == nil {
+		last = &comparisonPosition{}
+	}
+	position, err := c.tx.LatestAuditPosition(c.ctx)
 	if err != nil {
 		return err
+	}
+	comparisons, err := evolution.EvaluateOpenComparisons(c.ctx, c.tx, c.at, last.at, last.audit)
+	if err != nil {
+		return err
+	}
+	if c.comparison != nil {
+		*c.comparison = comparisonPosition{at: c.at, audit: position}
 	}
 	var diff domain.PolicyDiff
 	var reasons []string
 	var stopped []domain.RuleComparison
 	for _, comp := range comparisons {
-		if comp.StoppedAt != nil {
-			continue
-		}
 		switch comp.Verdict {
 		case evolution.ComparisonVerdictStopWorse, evolution.ComparisonVerdictKeepOlder:
 			switch comp.Kind {

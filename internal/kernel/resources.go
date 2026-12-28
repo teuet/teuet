@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -113,7 +114,11 @@ func (s *service) resourceShortages(ctx context.Context, r store.Reader, w workF
 	for _, cause := range []string{domain.WaitMemory, domain.WaitPressure, domain.WaitLimit, domain.WaitCheckPlace, domain.WaitPool, domain.WaitPoolQuota} {
 		if e, ok := longest[cause]; ok {
 			out.Waiting = append(out.Waiting, e)
+			delete(longest, cause)
 		}
+	}
+	for _, cause := range slices.Sorted(maps.Keys(longest)) {
+		out.Waiting = append(out.Waiting, longest[cause])
 	}
 
 	retired, err := retiredNodes(ctx, r)
@@ -126,6 +131,56 @@ func (s *service) resourceShortages(ctx context.Context, r store.Reader, w workF
 	}
 	out.Fits, err = dispatch.RolesWithRoom(ctx, r, pools, retired, w.asOf)
 	return out, err
+}
+
+// A live heartbeat describes places on one node. Only current runs on that
+// node are named; an item view keeps the resources its runs use or wait for.
+func namedResourceStatuses(ctx context.Context, r store.Reader, at time.Time, runs []domain.Run, itemOnly bool) (map[domain.ID]map[string]domain.NamedResourceStatus, error) {
+	beats, err := r.NodeHeartbeats(ctx)
+	if err != nil {
+		return nil, err
+	}
+	active := make(map[domain.ID]domain.ID, len(runs))
+	for _, run := range runs {
+		if run.LeaseExpiresAt == nil || at.Before(*run.LeaseExpiresAt) {
+			active[run.ID] = run.NodeID
+		}
+	}
+	var retired map[domain.ID]*time.Time
+	var out map[domain.ID]map[string]domain.NamedResourceStatus
+	for _, beat := range beats {
+		if beat.Capacity == nil || len(beat.Capacity.NamedResources) == 0 || at.Sub(beat.LastSeenAt) >= dispatch.LeaseTTL {
+			continue
+		}
+		if retired == nil {
+			retired, err = retiredNodes(ctx, r)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if retired[beat.NodeID] != nil {
+			continue
+		}
+		for name, status := range beat.Capacity.NamedResources {
+			if !domain.ValidResourceName(name) || status.Total < 1 || status.Held < 0 {
+				continue
+			}
+			status.Waiting = slices.DeleteFunc(slices.Clone(status.Waiting), func(id domain.ID) bool { return active[id] != beat.NodeID })
+			status.Holders = maps.Clone(status.Holders)
+			maps.DeleteFunc(status.Holders, func(id domain.ID, count int) bool { return active[id] != beat.NodeID || count < 1 })
+			if itemOnly && len(status.Waiting) == 0 && len(status.Holders) == 0 {
+				continue
+			}
+			if out == nil {
+				out = make(map[domain.ID]map[string]domain.NamedResourceStatus)
+			}
+			if out[beat.NodeID] == nil {
+				out[beat.NodeID] = make(map[string]domain.NamedResourceStatus)
+			}
+			out[beat.NodeID][name] = status
+		}
+	}
+	return out, nil
 }
 
 const poolLookback = 3 * time.Hour

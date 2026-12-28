@@ -85,7 +85,7 @@ type repoTestKey struct {
 func baseBrokenTestAlerts(ctx context.Context, tx store.Tx, dossierByID map[domain.ID]domain.Dossier, at time.Time) ([]domain.Alert, error) {
 	probeEvents, err := tx.Audit(ctx, store.AuditFilter{
 		Kinds:  []domain.EventKind{domain.EventProbeRecorded},
-		Window: domain.TimeRange{From: at.Add(-BaseBrokenWindow)},
+		Window: domain.TimeRange{From: at.Add(-BaseBrokenWindow), To: at.Add(time.Microsecond)},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("audit: read probe events: %w", err)
@@ -93,7 +93,11 @@ func baseBrokenTestAlerts(ctx context.Context, tx store.Tx, dossierByID map[doma
 	if len(probeEvents) == 0 {
 		return nil, nil
 	}
-	probes, err := tx.AllProbeResults(ctx)
+	ids := make([]domain.ID, 0, len(probeEvents))
+	for _, event := range probeEvents {
+		ids = append(ids, event.EntityID)
+	}
+	probes, err := tx.ProbeResultsByID(ctx, ids)
 	if err != nil {
 		return nil, fmt.Errorf("audit: read probe results: %w", err)
 	}

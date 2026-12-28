@@ -25,7 +25,8 @@ const NodeConfigName = "node.json"
 
 // NodeConfig is node.json, the only place for the settings of a node (SPEC §9.3).
 type NodeConfig struct {
-	Runtimes []RuntimeSpec `json:"runtimes,omitempty"`
+	Resources map[string]int `json:"resources,omitempty"`
+	Runtimes  []RuntimeSpec  `json:"runtimes,omitempty"`
 	// RepoRoots maps repository IDs to local checkouts, and external places to "".
 	RepoRoots map[domain.ID]string `json:"repo_roots,omitempty"`
 	// Concurrency is an optional upper limit on concurrent worker runs in Run. Omitted or 0 means
@@ -77,20 +78,49 @@ func ParseRuntimeSpec(raw string) (RuntimeSpec, error) {
 // ParseNodeConfig decodes and validates node.json, refusing unknown keys.
 func ParseNodeConfig(data []byte) (NodeConfig, error) {
 	var c NodeConfig
-	err := domain.DecodeJSON(data, &c, domain.RejectUnknownFields)
-	if err != nil {
-		if strings.Contains(err.Error(), "context_remind_tokens") {
-			return NodeConfig{}, fmt.Errorf("%s: context_remind_tokens was removed; delete it from host_l3", NodeConfigName)
+	if err := domain.DecodeJSON(data, &c, domain.RejectUnknownFields); err != nil {
+		// Recover just the names for refusal messages when other keys are broken.
+		var declared struct {
+			Resources map[string]int `json:"resources"`
 		}
-		return NodeConfig{}, fmt.Errorf("%s: %w", NodeConfigName, err)
+		_ = json.Unmarshal(data, &declared)
+		c = NodeConfig{Resources: declared.Resources}
+		if strings.Contains(err.Error(), "context_remind_tokens") {
+			err = errors.New("context_remind_tokens was removed; delete it from host_l3")
+		}
+		return c, fmt.Errorf("%s: %w", NodeConfigName, err)
 	}
 	if err := c.validate(); err != nil {
-		return NodeConfig{}, fmt.Errorf("%s: %w", NodeConfigName, err)
+		return NodeConfig{Resources: c.Resources}, fmt.Errorf("%s: %w", NodeConfigName, err)
 	}
 	return c, nil
 }
 
+// ResourceList renders the node's names and totals in a stable order.
+func (c NodeConfig) ResourceList() string {
+	var list []string
+	for _, name := range slices.Sorted(maps.Keys(c.Resources)) {
+		// Quote invalid names in diagnostics so they cannot inject terminal control characters.
+		if !domain.ValidResourceName(name) {
+			list = append(list, fmt.Sprintf("%q", name))
+		} else if total := c.Resources[name]; total > 0 {
+			list = append(list, fmt.Sprintf("%s (%d)", name, total))
+		} else {
+			list = append(list, name)
+		}
+	}
+	return strings.Join(list, ", ")
+}
+
 func (c NodeConfig) validate() error {
+	for _, name := range slices.Sorted(maps.Keys(c.Resources)) {
+		if !domain.ValidResourceName(name) {
+			return fmt.Errorf("resource name %q must start with a letter or digit and use only letters, digits, dots, hyphens or underscores", name)
+		}
+		if c.Resources[name] < 1 {
+			return fmt.Errorf("resource %q must have a positive total", name)
+		}
+	}
 	seen := make(map[string]bool, len(c.Runtimes))
 	for _, spec := range c.Runtimes {
 		if seen[spec.Name] {

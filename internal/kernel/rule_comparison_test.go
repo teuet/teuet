@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -662,4 +663,68 @@ func TestRuleComparisonPostMergeCheckFailureRegressions(t *testing.T) {
 		t.Fatalf("without post-merge problems = %+v, want 0.0", comp.Without.PostMergeProblems)
 	}
 	equal(t, "removed from active pack", len(unwrap(f.svc.EvolutionView(ctx))(t).GlobalRules), 0)
+}
+
+type comparisonReadStore struct {
+	store.Store
+	items []domain.ID
+}
+
+func (s *comparisonReadStore) Update(ctx context.Context, fn func(store.Tx) error) error {
+	return s.Store.Update(ctx, func(tx store.Tx) error {
+		return fn(comparisonReadTx{Tx: tx, items: &s.items})
+	})
+}
+
+type comparisonReadTx struct {
+	store.Tx
+	items *[]domain.ID
+}
+
+func (tx comparisonReadTx) Audit(ctx context.Context, f store.AuditFilter) ([]domain.AuditRow, error) {
+	if slices.Equal(f.Kinds, []domain.EventKind{domain.EventDefectReported, domain.EventDossierReopened, domain.EventRuleApplied}) {
+		if f.DossierID == nil || f.Window.From.IsZero() || f.Window.To.IsZero() {
+			*tx.items = append(*tx.items, "unbounded")
+		} else {
+			*tx.items = append(*tx.items, *f.DossierID)
+		}
+	}
+	return tx.Tx.Audit(ctx, f)
+}
+
+func TestSweepComparisonReadsOnlyMatureEnrolledItems(t *testing.T) {
+	f := newRuleFixture(t)
+	ctx := t.Context()
+	unenrolled := f.createComparedItem("A task from before the rule")
+	_, _, err := f.svc.AddRule(ctx, f.l3, AddRuleRequest{
+		Text: "Write the expected behavior down first", Role: domain.RunWorker, Why: "comparison",
+	})
+	check(t, err)
+	item := f.createComparedItem("An item enrolled in the comparison")
+	r := &comparisonReadStore{Store: f.db}
+	s := f.svc.(*service)
+	s.db = r
+	s.cfg.Notifier = nil // Count the decision path without the daily report.
+	check(t, s.Sweep(ctx))
+	equal(t, "reads before the cutoff", len(r.items), 0)
+
+	f.passReadingTime()
+	check(t, s.Sweep(ctx))
+	if !slices.Equal(r.items, []domain.ID{item.ID}) {
+		t.Fatalf("reads at the cutoff = %v, want only %s", r.items, item.ID)
+	}
+	r.items = nil
+	check(t, f.db.Update(ctx, func(tx store.Tx) error {
+		return tx.AppendEvent(ctx, processorEvent(f.ids, domain.EventDefectReported, domain.EntityDossier, unenrolled.ID, &unenrolled.ID, f.clock.at))
+	}))
+	check(t, s.Sweep(ctx))
+	equal(t, "reads after unrelated evidence", len(r.items), 0)
+
+	check(t, f.db.Update(ctx, func(tx store.Tx) error {
+		return tx.AppendEvent(ctx, processorEvent(f.ids, domain.EventDefectReported, domain.EntityDossier, item.ID, &item.ID, f.clock.at))
+	}))
+	check(t, s.Sweep(ctx))
+	if !slices.Equal(r.items, []domain.ID{item.ID}) {
+		t.Fatalf("reads after enrolled evidence = %v, want only %s", r.items, item.ID)
+	}
 }

@@ -321,6 +321,8 @@ type Config struct {
 	// ConfigFile is the node home config file (node.json) watched on every heartbeat for
 	// live changes without restarting (SPEC §9.3). Empty disables reload.
 	ConfigFile string
+	// ReadNamedResources samples local resource activity for worker heartbeats.
+	ReadNamedResources func() map[string]domain.NamedResourceStatus
 	// PrepareRepoRoots resolves and checks the repo_roots of a changed ConfigFile exactly as the
 	// start of the process did with its own. Nil takes them as they are.
 	PrepareRepoRoots func(context.Context, map[domain.ID]string) (map[domain.ID]string, error)

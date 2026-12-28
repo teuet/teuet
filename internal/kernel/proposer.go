@@ -110,7 +110,19 @@ func (c command) proposerCauses() (map[string]proposerCause, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRunQueued}})
+	proposers := map[domain.ID]domain.Run{}
+	filter := store.AuditFilter{Kinds: []domain.EventKind{domain.EventRunQueued}}
+	for _, run := range runs {
+		if run.Role == domain.RunProposer {
+			proposers[run.ID] = run
+			filter.EntityIDs = append(filter.EntityIDs, run.ID)
+			filter.At = append(filter.At, run.QueuedAt.UnixMicro())
+		}
+	}
+	if len(proposers) == 0 {
+		return nil, nil
+	}
+	rows, err := c.tx.Audit(c.ctx, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -120,8 +132,8 @@ func (c command) proposerCauses() (map[string]proposerCause, error) {
 		if at < 0 {
 			continue
 		}
-		run := slices.IndexFunc(runs, func(r domain.Run) bool { return r.ID == row.EntityID })
-		if run < 0 {
+		run, ok := proposers[row.EntityID]
+		if !ok {
 			continue
 		}
 		var saw dispatch.TriggerEvidence
@@ -135,8 +147,8 @@ func (c command) proposerCauses() (map[string]proposerCause, error) {
 		for _, ref := range saw.Refs {
 			cause.seen[ref] = true
 		}
-		cause.runs = append(cause.runs, runs[run])
-		cause.live = cause.live || runs[run].EndedAt == nil
+		cause.runs = append(cause.runs, run)
+		cause.live = cause.live || run.EndedAt == nil
 		out[saw.Cause] = cause
 	}
 	return out, nil
@@ -147,14 +159,15 @@ func (c command) earlierConclusions(runs []domain.Run, proposals []domain.Propos
 	if len(runs) == 0 {
 		return "", nil
 	}
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRunCompleted}})
+	runs = runs[max(0, len(runs)-earlierRunsShown):]
+	rows, err := c.runReceipts(runs)
 	if err != nil {
 		return "", err
 	}
 	receipts := runStopReasons(rows)
 	var b strings.Builder
 	b.WriteString("\nEarlier runs for the same cause, oldest first. Do not propose again what did not help or was refused:\n")
-	for _, run := range runs[max(0, len(runs)-earlierRunsShown):] {
+	for _, run := range runs {
 		end := "ended without a result"
 		if run.Outcome != nil && *run.Outcome == domain.RunSucceeded {
 			end = "found no change justified"
@@ -197,7 +210,7 @@ func (c command) repeatedRuleTriggers() ([]evolution.ProposerTrigger, error) {
 		return nil, err
 	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRuleRepeated}})
-	if err != nil {
+	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
 	var out []evolution.ProposerTrigger

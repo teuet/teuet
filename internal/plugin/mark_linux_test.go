@@ -48,7 +48,7 @@ func TestCheckEndsWhatItStarted(t *testing.T) {
 			defer func() { _ = other.Process.Kill(); _ = other.Wait() }()
 
 			entry, _ := NewMark(os.Environ())
-			result, err := NewCommandVerifier(t.TempDir()).Verify(merge.WithMark(t.Context(), entry), VerifyRequest{
+			result, err := NewCommandVerifier(t.TempDir()).Verify(merge.WithCommandEnv(t.Context(), entry), VerifyRequest{
 				Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: spec, FailOnBase: failOnBase},
 				Worktree: repo, BaseOID: base, Env: map[string]string{"PIDS": pids, "UP": up},
 			})

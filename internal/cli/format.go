@@ -644,6 +644,9 @@ func formatDossierViewMode(view dossierJSON, now time.Time, all bool) string {
 		}
 	}
 	b.WriteString(formatDossierHeader(view.DossierView))
+	if line := resourceStatus(&domain.CapacityShortages{NamedResources: view.NamedResources}, asOf); line != "" {
+		fmt.Fprintln(&b, "  "+line)
+	}
 	if reason := routingWaitText(view.Wait); reason != "" &&
 		(view.Status == nil || view.Status.Reason != reason) &&
 		(reason != domain.ReviewWaitingForChecks || !strings.Contains(status, reason)) {

@@ -738,7 +738,8 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 		}
 		observer := heartbeatObserver(req)
 		drainingSuperseded := !observer && supersededDrain(req, prior)
-		skipDetails = observer || drainingSuperseded
+		checkingReplacement := !observer && holdsForQualification(req, prior, pending.at)
+		skipDetails = observer || drainingSuperseded || checkingReplacement
 		res.Instance = prior.Instance
 		if !skipDetails {
 			res.Instance = req.Instance
@@ -748,7 +749,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 				}
 			}
 		}
-		if !drainingSuperseded && (!observer || prior.Instance == "") {
+		if !drainingSuperseded && !checkingReplacement && (!observer || prior.Instance == "") {
 			open := domain.AlertOpen
 			alerts, err := tx.Alerts(writeCtx, &open)
 			if err != nil {
@@ -779,7 +780,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 				hb.Version, hb.UpgradePolicy = req.Upgrade.Version, req.Upgrade.Policy
 			}
 			leases := normalizeLeaseEvents(req.Leases, req.NodeNow, pending.at)
-			if err := tx.RecordNodeHeartbeat(writeCtx, hb, pending.at.Add(dispatch.LeaseTTL), leases, observer); err != nil {
+			if err := tx.RecordNodeHeartbeat(writeCtx, hb, pending.at.Add(dispatch.LeaseTTL), leases, observer || checkingReplacement); err != nil {
 				return err
 			}
 		}
@@ -820,6 +821,17 @@ func heartbeatObserver(req HeartbeatRequest) bool {
 
 func supersededDrain(req HeartbeatRequest, prior domain.NodeHeartbeat) bool {
 	return req.Draining && hasText(prior.Instance) && hasText(req.Instance) && req.Instance != prior.Instance
+}
+
+// A replacement still checking all its advertised runtimes cannot yet take
+// over model work. Keep the live incumbent's instance, capacity and pools.
+func holdsForQualification(req HeartbeatRequest, prior domain.NodeHeartbeat, at time.Time) bool {
+	return req.Instance != "" && prior.Instance != "" && req.Instance != prior.Instance &&
+		!prior.Draining && at.Sub(prior.LastSeenAt) < dispatch.LeaseTTL &&
+		req.Capacity != nil && len(req.Runtimes) > 0 &&
+		!slices.ContainsFunc(req.Runtimes, func(runtime string) bool {
+			return !slices.Contains(req.Capacity.Checking, runtime)
+		})
 }
 
 func (c command) checkDuplicateNode(req HeartbeatRequest, node domain.Node, prior domain.NodeHeartbeat, at time.Time, alerts []domain.Alert) error {

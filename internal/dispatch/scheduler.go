@@ -639,17 +639,19 @@ type leaseQueue struct {
 	dossiers map[domain.ID]domain.Dossier
 	history  map[domain.ID][]domain.Run
 
-	nodes       []domain.Node
-	room        map[domain.ID]domain.NodeCapacity
-	returning   map[domain.ID]bool
-	nodeProcess bool
-	sampleBusy  bool
-	usage       usage
-	liveUsage   usage
-	first       usage
-	holders     []domain.Run
-	firstRuns   map[domain.ID]bool
-	continued   map[domain.ID]int
+	nodes         []domain.Node
+	room          map[domain.ID]domain.NodeCapacity
+	fullResources map[domain.ID][]string
+	repoResources map[domain.ID]map[string]int
+	returning     map[domain.ID]bool
+	nodeProcess   bool
+	sampleBusy    bool
+	usage         usage
+	liveUsage     usage
+	first         usage
+	holders       []domain.Run
+	firstRuns     map[domain.ID]bool
+	continued     map[domain.ID]int
 }
 
 type leaseChoice struct {
@@ -673,7 +675,10 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 	}
 
 	preview := previewWorkers(queued, keys)
-	for index, run := range append(preview, queued...) {
+	candidates := append(preview, queued...)
+	deferred := map[domain.ID]leaseChoice{}
+	for index := 0; index < len(candidates); index++ {
+		run := candidates[index]
 		key := keys[run.ID]
 		choice, wait, err := s.eligibleLease(ctx, &q, req, grant, run, key, index < len(preview))
 		if err != nil {
@@ -682,16 +687,52 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		if q.reportWaits && wait.Detail != nil {
 			waits[run.ID] = wait
 		}
-		if choice.arm.node.ID == "" {
+		node := choice.arm.node.ID
+		if node == "" {
+			continue
+		}
+		// Only another ordinary writer can take the place of a deferred writer.
+		if namedResourceWriter(run) {
+			name, err := q.blockingResource(ctx, run, *choice.dossier, node)
+			if err != nil {
+				return PullResult{}, err
+			}
+			if name != "" {
+				if deferred[node].arm.node.ID == "" {
+					deferred[node] = choice
+				}
+				if q.reportWaits {
+					resource := fmt.Sprintf("resource %q", name)
+					waits[run.ID] = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{
+						Token: fmt.Sprintf("waiting for %s on %s", resource, node), Resource: resource,
+					}}
+				}
+				continue
+			}
+			delete(deferred, node)
+		} else if prior, ok := deferred[node]; ok {
+			delete(deferred, node)
+			delete(waits, prior.run.ID)
+			if grant != nil && node == req.NodeID {
+				return s.recordLease(ctx, grant, &q, prior)
+			}
+			q.takePlace(prior, keys[prior.run.ID].rank == 2)
+			index--
 			continue
 		}
 		// A targeted check still yields room to batch suites, but can only lease its target.
-		if grant != nil && choice.arm.node.ID == req.NodeID && (req.Target == nil || run.Kind != domain.KindBatchSuite) {
+		if grant != nil && node == req.NodeID && (req.Target == nil || run.Kind != domain.KindBatchSuite) {
 			return s.recordLease(ctx, grant, &q, choice)
 		}
 		q.takePlace(choice, itemWorker(run) && key.rank == 2)
 	}
+	if prior, ok := deferred[req.NodeID]; grant != nil && ok {
+		return s.recordLease(ctx, grant, &q, prior)
+	}
 	if q.reportWaits {
+		for _, prior := range deferred {
+			delete(waits, prior.run.ID)
+		}
 		q.annotateMergeWaits(queued, waits)
 	}
 	return PullResult{}, nil
@@ -863,8 +904,13 @@ func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, q
 		q.nodeProcess = q.nodeProcess || hb.NodeID == req.NodeID && req.Instance != "" && hb.Instance == req.Instance
 	}
 	if req.Capacity != nil {
-		q.room[req.NodeID] = *req.Capacity
+		capacity := *req.Capacity
+		if capacity.NamedResources == nil {
+			capacity.NamedResources = q.room[req.NodeID].NamedResources
+		}
+		q.room[req.NodeID] = capacity
 	}
+	q.fullResources = fullNamedResources(q.room, allRuns, now)
 	q.nodes = slices.DeleteFunc(q.nodes, func(n domain.Node) bool {
 		// Registration alone must not divert work from a reporting machine.
 		_, reported := q.room[n.ID]
@@ -1116,6 +1162,15 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 			for _, arm := range ranked {
 				if choice, _ := q.usage.choose(run, []armCandidate{arm}, q.room, nil, repo); choice.node.ID == "" {
 					continue
+				}
+				if namedResourceWriter(run) {
+					name, err := q.blockingResource(ctx, run, dossier, arm.node.ID)
+					if err != nil {
+						return leaseChoice{}, domain.DossierWait{}, err
+					}
+					if name != "" {
+						continue
+					}
 				}
 				for _, limit := range q.usage.workerLimits(arm, q.room, now) {
 					if !scopes[limit.scope] {

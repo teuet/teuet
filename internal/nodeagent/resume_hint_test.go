@@ -506,39 +506,6 @@ func finish(emit func(plugin.Event) error) error {
 }
 
 func TestResumedRunDeliversEarlierCommit(t *testing.T) {
-	setup := func(t *testing.T, commitFile string, publish bool) (repo, casRoot, mainOID, commitOID string, reviewArt domain.Hash) {
-		t.Helper()
-		repo = testRepository(t)
-		casRoot = t.TempDir()
-		mainOID = testGit(t, repo, "rev-parse", "refs/heads/main")
-		if commitFile == "" {
-			return repo, casRoot, mainOID, "", ""
-		}
-		wm := NewGitWorktreeManager(t.TempDir())
-		dossierID := domain.ID("d-seed")
-		seed, err := wm.Prepare(t.Context(), repo, dossierID, "run-seed", false, "refs/heads/main")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(seed.Path, commitFile), []byte("alice and bob work\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		testGit(t, seed.Path, "add", commitFile)
-		testGit(t, seed.Path, "commit", "-m", "prior work")
-		commitOID = testGit(t, seed.Path, "rev-parse", "HEAD")
-		if publish {
-			if err := wm.(*gitWorktreeManager).publishWorker(t.Context(), repo, seed); err != nil {
-				t.Fatal(err)
-			}
-			art, err := plugin.PutCommit(casRoot, commitOID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			reviewArt = art.SHA256
-		}
-		return repo, casRoot, mainOID, commitOID, reviewArt
-	}
-
 	t.Run("resumed run delivers earlier commit", func(t *testing.T) {
 		repo := testRepository(t)
 		casRoot := t.TempDir()
@@ -610,12 +577,15 @@ func TestResumedRunDeliversEarlierCommit(t *testing.T) {
 	})
 
 	t.Run("resumed run without any commit is refused", func(t *testing.T) {
-		repo, casRoot, _, _, _ := setup(t, "", false)
+		repo, casRoot := testRepository(t), t.TempDir()
 		wm := NewGitWorktreeManager(t.TempDir())
 		dossierID := domain.ID("d-resumed-empty")
 		if _, err := wm.Prepare(t.Context(), repo, dossierID, "run-A", false, "refs/heads/main"); err != nil {
 			t.Fatal(err)
 		}
+		writeSnapshotFile(t, repo, "bob.txt", "bob work\n")
+		testGit(t, repo, "add", "bob.txt")
+		testGit(t, repo, "commit", "-m", "bob advances main")
 
 		rt := &fakeRuntime{
 			probeResp: plugin.ProbeResponse{OK: true},
@@ -710,14 +680,52 @@ func TestResumedRunDeliversEarlierCommit(t *testing.T) {
 		}
 	})
 
-	t.Run("run with only replayed earlier delivery is refused", func(t *testing.T) {
-		repo, casRoot, _, _, reviewArt := setup(t, "alice.txt", true)
-		wm := NewGitWorktreeManager(t.TempDir())
+	t.Run("resumed run distinguishes a replay from further work", func(t *testing.T) {
+		repo, casRoot := testRepository(t), t.TempDir()
+		testGit(t, repo, "checkout", "-b", "fleet/d-replayed-only/run-seed")
+		writeSnapshotFile(t, repo, "alice.txt", "alice work\n")
+		testGit(t, repo, "add", "alice.txt")
+		testGit(t, repo, "commit", "-m", "alice work")
+		recordedOID := testGit(t, repo, "rev-parse", "HEAD")
+		delivered, err := plugin.PutCommit(casRoot, recordedOID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testGit(t, repo, "checkout", "main")
+		writeSnapshotFile(t, repo, "bob.txt", "bob work\n")
+		testGit(t, repo, "add", "bob.txt")
+		testGit(t, repo, "commit", "-m", "bob advances main")
+		base := testGit(t, repo, "rev-parse", "HEAD")
+		worktrees := t.TempDir()
 		dossierID := domain.ID("d-replayed-only")
+		wt, err := NewGitWorktreeManager(worktrees).Prepare(t.Context(), repo, dossierID, "run-A", false, "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Reopen a checkout whose predecessor left only the Git replay.
+		testGit(t, wt.Path, "cherry-pick", recordedOID)
+		replayed := testGit(t, wt.Path, "rev-parse", "HEAD")
+		if replayed == recordedOID || testGit(t, wt.Path, "rev-parse", "HEAD^") != base {
+			t.Fatalf("HEAD %s is not the earlier delivery replayed onto %s", replayed, base)
+		}
+		writeSnapshotFile(t, repo, "bob.txt", "bob follows up\n")
+		testGit(t, repo, "add", "bob.txt")
+		testGit(t, repo, "commit", "-m", "bob advances main again")
+		var workerOID string
 
 		rt := &fakeRuntime{
 			probeResp: plugin.ProbeResponse{OK: true},
-			startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+			startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				head := testGit(t, req.CWD, "rev-parse", "HEAD")
+				if head != replayed || req.CWD != wt.Path || req.SessionID == "" {
+					t.Fatalf("resumed at %s in %s with session %q, want %s in %s", head, req.CWD, req.SessionID, replayed, wt.Path)
+				}
+				if req.SessionID == "edit" {
+					writeSnapshotFile(t, req.CWD, "alice.txt", "alice fixes the delivery\n")
+					testGit(t, req.CWD, "add", "alice.txt")
+					testGit(t, req.CWD, "commit", "-m", "alice fixes the delivery")
+					workerOID = testGit(t, req.CWD, "rev-parse", "HEAD")
+				}
 				return finish(emit)
 			},
 		}
@@ -725,27 +733,42 @@ func TestResumedRunDeliversEarlierCommit(t *testing.T) {
 			runtimes:   map[string]*fakeRuntime{"cmd": rt},
 			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
 		}
-		runB := domain.Run{ID: "run-B", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1}
-		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+		runB := domain.Run{
+			ID: "run-B", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 2,
+			SessionID: "S", ResumeNodeID: "node-1", ResumeRunID: "run-A", ResumeBriefDelta: "Continue.",
+		}
+		lease := kernel.PullLeaseResult{
 			Leased: true, Run: &runB, Brief: "fix alice.txt",
 			BaseRefs: map[domain.ID]string{"repo-1": "refs/heads/main"}, PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
-			ReviewArtifact: reviewArt,
-		}}}
-		ag := New(Config{
+			ReviewArtifact: delivered.SHA256,
+		}
+		cfg := Config{
 			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-		}, client, host, wm, nil, nil, fixedClock{baseTime})
-		if err := ag.Qualify(t.Context()); err != nil {
-			t.Fatal(err)
 		}
-		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
-			t.Fatalf("RunOnce = (%v, %v)", worked, err)
+		runOnce := func(lease kernel.PullLeaseResult) kernel.RunReceipt {
+			t.Helper()
+			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{lease}}
+			ag := New(cfg, client, host, NewGitWorktreeManager(worktrees), nil, nil, fixedClock{baseTime})
+			if err := ag.Qualify(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil || len(client.receipts) != 1 {
+				t.Fatalf("RunOnce = (%v, %v), receipts = %d", worked, err, len(client.receipts))
+			}
+			return client.receipts[0]
 		}
-		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunFailed {
-			t.Fatalf("receipt = %+v, want RunFailed", client.receipts)
+		receipt := runOnce(lease)
+		if receipt.Outcome != domain.RunFailed || receipt.DeliverySHA256 != nil || !strings.Contains(receipt.ErrorMessage, domain.NoCommitMessage) {
+			t.Fatalf("resumed receipt = %+v, want no delivery and %q", receipt, domain.NoCommitMessage)
 		}
-		if client.receipts[0].DeliverySHA256 != nil || !strings.Contains(client.receipts[0].ErrorMessage, domain.NoCommitMessage) {
-			t.Fatalf("receipt = %+v, want no delivery and %q", client.receipts[0], domain.NoCommitMessage)
+		runB.ID, runB.LeaseEpoch, runB.SessionID = "run-C", 3, "edit"
+		receipt = runOnce(lease)
+		if receipt.Outcome != domain.RunSucceeded || receipt.DeliverySHA256 == nil {
+			t.Fatalf("resumed receipt = %+v, want delivery after further work", receipt)
+		}
+		if oid, err := plugin.ReadCommit(casRoot, *receipt.DeliverySHA256); err != nil || oid != workerOID {
+			t.Fatalf("delivered commit = (%s, %v), want %s", oid, err, workerOID)
 		}
 	})
 }

@@ -220,6 +220,9 @@ func resolveRef(ctx context.Context, root, ref string) (string, error) {
 func gitCommand(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
 	cmd := localGitCommand(ctx, dir, args...)
 	cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+	if ctx.Value(checkoutFallbackKey{}) != nil {
+		cmd.Env = append(cmd.Env, "LC_ALL=C")
+	}
 	cmd.Env = append(cmd.Env, env...)
 	return cmd
 }
@@ -260,23 +263,20 @@ func TempDir(ctx context.Context) string {
 	return dir
 }
 
-type markKey struct{}
+type commandEnvKey struct{}
 
-// WithMark gives every command started with ctx the environment entry that marks the processes of
-// a run (SPEC §9.11).
-func WithMark(ctx context.Context, entry string) context.Context {
-	return context.WithValue(ctx, markKey{}, entry)
+// WithCommandEnv gives commands started with ctx additional environment entries.
+func WithCommandEnv(ctx context.Context, entries ...string) context.Context {
+	return context.WithValue(ctx, commandEnvKey{}, entries)
 }
 
-// CommandEnv is what a command of the run of ctx gets in its environment: TempDir and the mark.
+// CommandEnv returns a run command’s temporary directory and environment entries.
 // It is empty outside a run.
 func CommandEnv(ctx context.Context) []string {
 	var env []string
 	if dir := TempDir(ctx); dir != "" {
 		env = append(env, tempEnv(dir)...)
 	}
-	if entry, _ := ctx.Value(markKey{}).(string); entry != "" {
-		env = append(env, entry)
-	}
-	return env
+	entries, _ := ctx.Value(commandEnvKey{}).([]string)
+	return append(env, entries...)
 }

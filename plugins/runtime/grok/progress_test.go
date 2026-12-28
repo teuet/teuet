@@ -169,6 +169,19 @@ func TestStreamedTextPreservesWhitespace(t *testing.T) {
 	}
 }
 
+func TestStreamedTextProgressChunkBoundaries(t *testing.T) {
+	exact := strings.Repeat("a", 160)
+	beforeRune := strings.Repeat("b", 159)
+	rows := append(textRows(exact, beforeRune+"é"), `{"type":"end","stopReason":"end_turn"}`)
+	progress, output := streamEvents(t, rows)
+	if want := []string{"text: " + exact, "text: " + beforeRune, "text: é"}; !slices.Equal(progress, want) {
+		t.Fatalf("progress = %q, want %q", progress, want)
+	}
+	if want := exact + beforeRune + "é"; output != want {
+		t.Fatalf("output = %q, want %q", output, want)
+	}
+}
+
 func TestStreamedWordByWordReviewAndAudit(t *testing.T) {
 	t.Run("approval review preserves file:line, disposition, and readable progress", func(t *testing.T) {
 		rows := append([]string{

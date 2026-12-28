@@ -2,6 +2,7 @@
 package runtimecli
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -99,19 +100,22 @@ type Line struct {
 	Opened   []string
 	Closed   []string
 	Output   string
+	// TextFragment marks Output as a verbatim piece of streamed answer text.
+	TextFragment bool
 	// Structured is the answer in the requested output schema.
 	Structured json.RawMessage
 	Usage      plugin.Usage
 }
 
-// Run streams session capture and emits usage, structured output, any runtime failure, then the child exit.
+// Run streams progress, session IDs and cumulative usage, then emits the
+// available answer, any runtime failure and the child exit.
 func (c CLI) Run(ctx context.Context, req plugin.StartRequest, args []string, parse func([]byte) Line, emit func(plugin.Event) error) error {
 	var terminal, sessionEmitted bool
-	var failures, codes, streamOut strings.Builder
+	var failures, codes strings.Builder
 	var finalOut, cliText string
 	var usage plugin.Usage
 	var totals CumulativeUsage
-	var emitErr error
+	var answer streamedText
 	tick, stopTick := Ticks()
 	defer stopTick()
 	progress := NewProgress(emit, tick)
@@ -120,8 +124,14 @@ func (c CLI) Run(ctx context.Context, req plugin.StartRequest, args []string, pa
 	// Forward each new cumulative total while the child is still running.
 	// A later row replaces the previous total; the same total is not emitted twice.
 	emitUsage := func() error { return totals.Emit(usage, emit) }
-	stderr, exitCode, err := plugin.StreamDetachedCommand(ctx, WorkDir(req), plugin.MergeEnv(nil, req.Env), nil, func(raw []byte) error {
+	onLine := func(raw []byte) error {
 		line := parse(raw)
+		if line.TextFragment {
+			return answer.add(line.Output, progress)
+		}
+		if err := answer.flush(progress); err != nil {
+			return err
+		}
 		if err := progress.Row(line.Progress, line.Opened, line.Closed); err != nil {
 			return err
 		}
@@ -130,44 +140,37 @@ func (c CLI) Run(ctx context.Context, req plugin.StartRequest, args []string, pa
 		appendDiagnostic(&codes, line.ErrorCode)
 		cliText = FirstText(line.CLIText, cliText)
 		if line.Output != "" {
-			if line.Terminal {
-				finalOut = strings.TrimSpace(line.Output)
-			} else {
-				AppendMiddle(&streamOut, line.Output, 1<<20)
-			}
+			finalOut = strings.TrimSpace(line.Output)
 		}
 		if line.Usage.Tokens != nil {
 			usage.TokenParts = line.Usage.TokenParts
-			t := *line.Usage.Tokens
-			if usage.Tokens == nil || *usage.Tokens != t {
-				usage.Tokens = &t
-			}
+			usage.Tokens = new(*line.Usage.Tokens)
 		}
 		if line.Usage.Cost != nil {
-			c := *line.Usage.Cost
-			if usage.Cost == nil || *usage.Cost != c || !sameBasis(usage.Basis, line.Usage.Basis) {
-				usage.Cost = &c
-				usage.Basis = nil
-				if line.Usage.Basis != nil {
-					basis := *line.Usage.Basis
-					usage.Basis = &basis
-				}
+			usage.Cost = new(*line.Usage.Cost)
+			usage.Basis = nil
+			if line.Usage.Basis != nil {
+				usage.Basis = new(*line.Usage.Basis)
 			}
 		}
 		if line.SessionID != "" && !sessionEmitted {
 			sessionEmitted = true
-			emitErr = emit(plugin.Event{SessionID: line.SessionID})
+			if err := emit(plugin.Event{SessionID: line.SessionID}); err != nil {
+				return err
+			}
 		}
-		if emitErr == nil {
-			emitErr = emitUsage()
-		}
-		return emitErr
+		return emitUsage()
+	}
+	var lineErr error
+	stderr, exitCode, err := plugin.StreamDetachedCommand(ctx, WorkDir(req), plugin.MergeEnv(nil, req.Env), nil, func(raw []byte) error {
+		lineErr = onLine(raw)
+		return lineErr
 	}, c.ResolveBinary(req.Env), args...)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if emitErr != nil {
-		return emitErr
+	if lineErr != nil {
+		return lineErr
 	}
 	var exitErr *exec.ExitError
 	if err != nil && !errors.As(err, &exitErr) {
@@ -178,16 +181,16 @@ func (c CLI) Run(ctx context.Context, req plugin.StartRequest, args []string, pa
 		}
 		return err
 	}
-	if err := emitUsage(); err != nil {
+	if err := answer.flush(progress); err != nil {
 		return err
+	}
+	if out := cmp.Or(finalOut, answer.output.String()); out != "" {
+		if err := emit(OutputEvent(out)); err != nil {
+			return err
+		}
 	}
 	// A completed turn wins over transient retry text from the CLI.
 	if terminal && failures.Len() == 0 && exitCode == 0 {
-		if out := FirstText(finalOut, streamOut.String()); out != "" {
-			if err := emit(OutputEvent(out)); err != nil {
-				return err
-			}
-		}
 		return emitExit(emit, exitCode, nil)
 	}
 	now := time.Now()

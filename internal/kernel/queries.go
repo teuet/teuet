@@ -436,8 +436,16 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		}
 		seen := review.Seen != nil
 		commits := probeCommits(rows)
+		var named map[domain.ID]map[string]domain.NamedResourceStatus
+		if active := activeRuns(runs); len(active) > 0 {
+			named, err = namedResourceStatuses(ctx, r, asOf, active, true)
+			if err != nil {
+				return domain.DossierView{}, err
+			}
+		}
 
 		return domain.DossierView{
+			NamedResources:     named,
 			Comments:           comments,
 			ContractVersion:    domain.ReadContractVersion,
 			AsOf:               asOf,
@@ -714,6 +722,16 @@ func (s *service) nowView(ctx context.Context, member domain.ID, all bool) (doma
 		view.Shortages, err = s.resourceShortages(ctx, r, w)
 		if err != nil {
 			return view, err
+		}
+		named, err := namedResourceStatuses(ctx, r, asOf, activeRuns(w.runs), false)
+		if err != nil {
+			return view, err
+		}
+		if len(named) > 0 {
+			if view.Shortages == nil {
+				view.Shortages = &domain.CapacityShortages{}
+			}
+			view.Shortages.NamedResources = named
 		}
 		if pools := view.Pools.Value; pools != nil && len(*pools) > 0 {
 			quota, err := quotaRunwayLines(ctx, r, *pools, w.runs, asOf)

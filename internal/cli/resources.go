@@ -12,18 +12,45 @@ import (
 )
 
 func resourceStatus(shortages *domain.CapacityShortages, at time.Time) string {
-	if shortages == nil || len(shortages.Waiting) == 0 {
+	if shortages == nil || len(shortages.Waiting) == 0 && len(shortages.NamedResources) == 0 {
 		return ""
 	}
 	var parts []string
 	for _, wait := range shortages.Waiting {
 		parts = append(parts, fmt.Sprintf("%s (%d waiting, longest %s since %s)", wait.Cause, wait.Items, wait.Longest, relativeTime(wait.Since, at)))
 	}
-	roles := strings.Join(mapList(shortages.Fits, func(role domain.RunRole) string { return string(role) }), ", ")
-	if roles == "" {
-		roles = "none reported"
+	short := len(shortages.Waiting) > 0
+	for _, node := range slices.Sorted(maps.Keys(shortages.NamedResources)) {
+		resources := shortages.NamedResources[node]
+		for _, name := range slices.Sorted(maps.Keys(resources)) {
+			status := resources[name]
+			part := fmt.Sprintf("%s on %s (%d/%d held", name, node, status.Held, status.Total)
+			if len(status.Holders) > 0 {
+				var holders []string
+				for _, run := range slices.Sorted(maps.Keys(status.Holders)) {
+					holders = append(holders, fmt.Sprintf("%s (%d)", run, status.Holders[run]))
+				}
+				part += " by " + strings.Join(holders, ", ")
+			}
+			if len(status.Waiting) > 0 {
+				part += ", waiting " + strings.Join(mapList(status.Waiting, func(id domain.ID) string { return string(id) }), ", ")
+			}
+			short = short || len(status.Waiting) > 0 || status.Held >= status.Total
+			parts = append(parts, part+")")
+		}
 	}
-	return "Resources short now · " + strings.Join(parts, " · ") + " · room for " + roles
+	if len(shortages.Waiting) > 0 {
+		roles := strings.Join(mapList(shortages.Fits, func(role domain.RunRole) string { return string(role) }), ", ")
+		if roles == "" {
+			roles = "none reported"
+		}
+		parts = append(parts, "room for "+roles)
+	}
+	title := "Resources"
+	if short {
+		title = "Resources short now"
+	}
+	return title + " · " + strings.Join(parts, " · ")
 }
 
 func formatPoolRunway(runway domain.PoolRunway) string {
@@ -44,6 +71,10 @@ func writeRunResources(b *strings.Builder, usage *domain.RunResources) {
 			memory = fmt.Sprintf("%.1f MiB", float64(*p.PeakBytes)/(1<<20))
 		}
 		fmt.Fprintf(b, "  CPU=%s  peak memory=%s", cpu, memory)
+	}
+	for _, name := range slices.Sorted(maps.Keys(usage.Named)) {
+		resource := usage.Named[name]
+		fmt.Fprintf(b, "  %s waited=%.3fs held=%.3fs", name, resource.WaitSeconds, resource.HeldSeconds)
 	}
 	if w := usage.Wait; w != nil {
 		if w.Minutes == nil {

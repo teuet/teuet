@@ -1570,6 +1570,11 @@ func TestVerifierChecksTheDeliveredCommit(t *testing.T) {
 	if err := wm.(*gitWorktreeManager).publishWorker(t.Context(), repo, wt); err != nil {
 		t.Fatal(err)
 	}
+	testGit(t, repo, "update-ref", "-d", "refs/heads/"+wt.Branch)
+	if err := os.WriteFile(filepath.Join(repo, "unused.txt"), []byte("unreachable object"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unused := testGit(t, repo, "hash-object", "-w", "unused.txt")
 	delivered, err := plugin.PutCommit(casRoot, testGit(t, wt.Path, "rev-parse", "HEAD"))
 	if err != nil {
 		t.Fatal(err)
@@ -1583,14 +1588,28 @@ func TestVerifierChecksTheDeliveredCommit(t *testing.T) {
 	}
 	run := domain.Run{ID: "verifier", Role: domain.RunVerifier, DossierID: ptr(domain.ID("dossier")), IntentRev: 1, LeaseEpoch: 1}
 	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: string(brief)}}}
-	agent := New(Config{NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo}},
-		client, nil, wm, nil, plugin.NewCommandVerifier(casRoot), fixedClock{baseTime})
-	if worked, err := agent.RunOnce(t.Context()); !worked || err != nil {
+	var checkout string
+	verifier := plugin.NewCommandVerifier(casRoot)
+	node := New(Config{NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo}},
+		client, nil, wm, nil, verifyFunc(func(ctx context.Context, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
+			checkout = req.Worktree
+			if !pathWithinDir(checkout, merge.TempDir(ctx)) {
+				t.Errorf("verifier checkout %q is outside run TMPDIR %q", checkout, merge.TempDir(ctx))
+			}
+			if _, err := merge.RunGit(ctx, checkout, "cat-file", "-e", unused); err == nil {
+				t.Error("checkout copied an unrelated object")
+			}
+			return verifier.Verify(ctx, req)
+		}), fixedClock{baseTime})
+	if worked, err := node.RunOnce(t.Context()); !worked || err != nil {
 		t.Fatalf("verifier RunOnce = (%t, %v)", worked, err)
 	}
 	if len(client.receipts) != 1 || len(client.receipts[0].Probes) != 1 ||
 		client.receipts[0].Probes[0].Result != domain.VerificationPass {
 		t.Fatalf("probe did not see the delivered commit: %+v", client.receipts)
+	}
+	if _, err := os.Stat(checkout); !os.IsNotExist(err) {
+		t.Fatalf("verifier checkout still present: %v", err)
 	}
 }
 

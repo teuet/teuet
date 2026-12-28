@@ -107,6 +107,13 @@ func decisionChanges(consumed []domain.WakeTrigger, decision domain.CoordinatorD
 	}
 	decision.Brief, _ = domain.RedactText(decision.Brief)
 	decision.Hypothesis, _ = domain.RedactText(decision.Hypothesis)
+	decision.Evidence, decision.Findings = slices.Clone(decision.Evidence), slices.Clone(decision.Findings)
+	for i := range decision.Evidence {
+		decision.Evidence[i], _ = domain.RedactText(decision.Evidence[i])
+	}
+	for i := range decision.Findings {
+		decision.Findings[i].Reason, _ = domain.RedactText(decision.Findings[i].Reason)
+	}
 	decided, err := json.Marshal(decision)
 	return []domain.FieldChange{{Field: domain.L2CauseField, After: cause}, {Field: domain.L2DecisionField, After: decided}}, err
 }

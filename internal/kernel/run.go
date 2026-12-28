@@ -1170,6 +1170,28 @@ func (c command) completeIsolatedRun(run domain.Run, req RunReceipt, evidence re
 	return run, nil
 }
 
+// runReceipts reads the completion events for the selected runs, in commit order.
+func (c command) runReceipts(runs []domain.Run) ([]domain.AuditRow, error) {
+	filter := store.AuditFilter{Kinds: []domain.EventKind{domain.EventRunCompleted}}
+	exact := true
+	for _, run := range runs {
+		if run.EndedAt == nil {
+			continue
+		}
+		filter.EntityIDs = append(filter.EntityIDs, run.ID)
+		filter.At = append(filter.At, run.EndedAt.UnixMicro())
+		// A receipt may clamp its recorded end to the queue time after a clock correction.
+		exact = exact && run.EndedAt.After(run.QueuedAt)
+	}
+	if len(filter.EntityIDs) == 0 {
+		return nil, nil
+	}
+	if !exact {
+		filter.At = nil
+	}
+	return c.tx.Audit(c.ctx, filter)
+}
+
 func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptEvidence) (domain.Run, error) {
 	ended := later(c.at, run.QueuedAt)
 	run.EndedAt, run.Outcome = &ended, &req.Outcome
@@ -1913,6 +1935,18 @@ func (c command) applyReceiptUsage(run *domain.Run, req RunReceipt) error {
 			run.Resources = &domain.RunResources{}
 		}
 		run.Resources.Process = &usage
+	}
+	for name, usage := range req.NamedResourceUsage {
+		if !domain.ValidResourceName(name) || !usage.Valid() {
+			continue
+		}
+		if run.Resources == nil {
+			run.Resources = &domain.RunResources{}
+		}
+		if run.Resources.Named == nil {
+			run.Resources.Named = make(map[string]domain.NamedResourceUsage)
+		}
+		run.Resources.Named[name] = usage
 	}
 	if req.UsageScope == domain.UsageScopeSession && run.SessionID != "" {
 		runs, err := c.tx.Runs(c.ctx, run.DossierID)

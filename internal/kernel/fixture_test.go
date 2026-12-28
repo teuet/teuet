@@ -271,17 +271,14 @@ func (s *testStore) RecordObserverHeartbeat(ctx context.Context, nodeID domain.I
 	return s.Update(ctx, func(tx store.Tx) error { return tx.RecordNodeHeartbeat(ctx, hb, time.Time{}, nil, true) })
 }
 
-func (tx *testTx) RecordNodeHeartbeat(_ context.Context, report domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool) error {
+func (tx *testTx) RecordNodeHeartbeat(_ context.Context, report domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, preserveWorker bool) error {
 	nodeID, build, instance, version, upgradePolicy := report.NodeID, report.Build, report.Instance, report.Version, report.UpgradePolicy
 	draining, at, capacity := report.Draining, report.LastSeenAt, report.Capacity
 	if _, ok := tx.nodes[nodeID]; !ok {
 		return store.ErrNotFound
 	}
 	hb := tx.heartbeats[nodeID]
-	if observer && hb.Instance != "" {
-		return nil
-	}
-	if !(draining && hb.Instance != "" && instance != "" && hb.Instance != instance) {
+	if (!preserveWorker || hb.Instance == "") && !(draining && hb.Instance != "" && instance != "" && hb.Instance != instance) {
 		hb.NodeID, hb.LastSeenAt, hb.Capacity = nodeID, at, capacity
 		if build != "" && build != hb.Build {
 			hb.Build, hb.BuildChangedAt = build, &at
@@ -587,8 +584,26 @@ func (tx *testTx) ArtifactLinks(_ context.Context, id domain.ID) ([]domain.Artif
 	return slices.DeleteFunc(slices.Clone(tx.links), func(link domain.ArtifactLink) bool { return link.DossierID != id }), nil
 }
 
+func (tx *testTx) ProbeResultsByID(_ context.Context, ids []domain.ID) ([]domain.ProbeResult, error) {
+	return slices.DeleteFunc(slices.Clone(tx.probes), func(p domain.ProbeResult) bool { return !slices.Contains(ids, p.ID) }), nil
+}
+
+func (tx *testTx) ProbeResultsIn(ctx context.Context, id domain.ID, w domain.TimeRange) ([]domain.ProbeResult, error) {
+	rows, err := tx.ProbeResults(ctx, id)
+	return slices.DeleteFunc(rows, func(row domain.ProbeResult) bool {
+		return (!w.From.IsZero() && row.RecordedAt.Before(w.From)) || (!w.To.IsZero() && !row.RecordedAt.Before(w.To))
+	}), err
+}
+
 func (tx *testTx) ProbeResults(_ context.Context, id domain.ID) ([]domain.ProbeResult, error) {
 	return slices.DeleteFunc(slices.Clone(tx.probes), func(p domain.ProbeResult) bool { return p.DossierID != id }), nil
+}
+
+func (tx *testTx) VerdictsIn(ctx context.Context, id domain.ID, w domain.TimeRange) ([]domain.Verdict, error) {
+	rows, err := tx.Verdicts(ctx, id)
+	return slices.DeleteFunc(rows, func(row domain.Verdict) bool {
+		return (!w.From.IsZero() && row.CreatedAt.Before(w.From)) || (!w.To.IsZero() && !row.CreatedAt.Before(w.To))
+	}), err
 }
 
 func (tx *testTx) Verdicts(_ context.Context, id domain.ID) ([]domain.Verdict, error) {
@@ -694,13 +709,26 @@ func (tx *testTx) Audit(_ context.Context, f store.AuditFilter) ([]domain.AuditR
 	}
 	return slices.DeleteFunc(slices.Clone(tx.events[min(f.AfterPosition, int64(len(tx.events))):]), func(ev domain.AuditRow) bool {
 		return (f.TokenItem != "" && (ev.Detail.TokenIncrease == nil || f.TokenItem != ev.Detail.TokenIncrease.Item)) ||
-			(f.EntityID != nil && *f.EntityID != ev.EntityID) || (f.DossierID != nil && !sameOptional(f.DossierID, ev.DossierID)) ||
+			(f.EntityID != nil && *f.EntityID != ev.EntityID) ||
+			(len(f.EntityIDs) > 0 && !slices.Contains(f.EntityIDs, ev.EntityID)) ||
+			(len(f.At) > 0 && !slices.Contains(f.At, ev.At.UnixMicro())) || (f.DossierID != nil && !sameOptional(f.DossierID, ev.DossierID)) ||
 			(len(f.DossierIDs) > 0 && (ev.DossierID == nil || !slices.Contains(f.DossierIDs, *ev.DossierID))) ||
 			(len(f.Kinds) != 0 && !slices.Contains(f.Kinds, ev.Kind)) ||
 			(f.AfterRev != nil && (ev.DossierRev == nil || *ev.DossierRev <= *f.AfterRev)) ||
 			(f.ThroughRev != nil && (ev.DossierRev == nil || *ev.DossierRev > *f.ThroughRev)) ||
 			(!f.Window.From.IsZero() && ev.At.Before(f.Window.From)) || (!f.Window.To.IsZero() && !ev.At.Before(f.Window.To))
 	}), nil
+}
+
+func (tx *testTx) LatestAudit(ctx context.Context, f store.AuditFilter) (domain.AuditRow, error) {
+	rows, err := tx.Audit(ctx, f)
+	if err != nil {
+		return domain.AuditRow{}, err
+	}
+	if len(rows) == 0 {
+		return domain.AuditRow{}, store.ErrNotFound
+	}
+	return rows[len(rows)-1], nil
 }
 
 func (tx *testTx) Outbox(_ context.Context, after int64, limit int) ([]domain.OutboxRow, error) {

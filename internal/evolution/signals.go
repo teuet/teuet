@@ -126,12 +126,22 @@ func (e *engine) collectSignals(ctx context.Context, r store.Reader, dossiers []
 		}
 
 		// 2. Verdicts and AI verdict overturns (SPEC §6.2, §7.5).
-		verdicts, err := r.Verdicts(ctx, d.ID)
+		verdicts, err := r.VerdictsIn(ctx, d.ID, w)
 		if err != nil {
 			return nil, fmt.Errorf("read verdicts for %s: %w", d.ID, err)
 		}
 		agentByArtifact := make(map[domain.Hash][]domain.Verdict)
-		for _, v := range verdicts {
+		agents := verdicts
+		if !w.From.IsZero() && slices.ContainsFunc(verdicts, humanVerdict) {
+			prior, err := r.VerdictsIn(ctx, d.ID, domain.TimeRange{To: w.From})
+			if err != nil {
+				return nil, err
+			}
+			agents = append(slices.Clone(verdicts), prior...)
+			// Verdicts previously arrived in ID order, including prior evidence.
+			slices.SortFunc(agents, func(a, b domain.Verdict) int { return cmp.Compare(a.ID, b.ID) })
+		}
+		for _, v := range agents {
 			verdictsByID[v.ID] = v
 			if v.Provenance == domain.VerdictAgent {
 				agentByArtifact[v.ArtifactSHA256] = append(agentByArtifact[v.ArtifactSHA256], v)
@@ -148,7 +158,7 @@ func (e *engine) collectSignals(ctx context.Context, r store.Reader, dossiers []
 			if v.Decision == domain.DecisionReject || v.Decision == domain.DecisionModify {
 				cb.add(SignalVerdict, verdictPatternKey(v), weight, d.ID, fmt.Sprintf("verdict:%s", v.ID))
 			}
-			if v.Provenance == domain.VerdictHuman || v.Provenance == domain.VerdictHumanRelayed {
+			if humanVerdict(v) {
 				for _, av := range agentByArtifact[v.ArtifactSHA256] {
 					if metrics.HumanVerdictOverrides(av, v, now) {
 						key := fmt.Sprintf("ai_overturn:verdict:%s_to_%s", av.Decision, v.Decision)
@@ -160,18 +170,27 @@ func (e *engine) collectSignals(ctx context.Context, r store.Reader, dossiers []
 		}
 
 		// 3. Human steer correcting a non-human steer in the same scope (AI decision overturn, SPEC §6.2, §13.2).
-		steers, err := r.Steers(ctx, d.ID)
+		steers, err := r.SteersIn(ctx, d.ID, w)
 		if err != nil {
 			return nil, fmt.Errorf("read steers for %s: %w", d.ID, err)
+		}
+		priorSteers := steers
+		if slices.ContainsFunc(steers, humanStateSteer) {
+			// AppliedRev orders overrides. A prior revision can have a timestamp
+			// outside the window.
+			priorSteers, err = r.Steers(ctx, d.ID)
+			if err != nil {
+				return nil, err
+			}
 		}
 		for _, s := range steers {
 			steersByID[s.ID] = s
 		}
 		for _, s := range steers {
-			if !metrics.InWindow(s.CreatedAt, w) || s.Author.Kind != domain.PrincipalHuman || s.Kind != domain.SteerStateMutating {
+			if !metrics.InWindow(s.CreatedAt, w) || !humanStateSteer(s) {
 				continue
 			}
-			for _, prev := range steers {
+			for _, prev := range priorSteers {
 				if metrics.HumanSteerOverrides(prev, s) {
 					cb.add(SignalAIOverturn, fmt.Sprintf("ai_overturn:steer:%s", s.Scope), 1.0, d.ID, fmt.Sprintf("steer:%s", s.ID))
 					break
@@ -196,8 +215,21 @@ func (e *engine) collectSignals(ctx context.Context, r store.Reader, dossiers []
 			dossierID = ev.EntityID
 		}
 
-		v := verdictsByID[ev.EntityID]
-		if correction, ok := metrics.ClassifyCorrection(ev, steersByID[ev.EntityID], v, now); ok && ev.EntityKind != domain.EntityGenome { // a repeated rule is a cause of its own
+		v, hasVerdict := verdictsByID[ev.EntityID]
+		steer, hasSteer := steersByID[ev.EntityID]
+		if ev.Detail.ActiveCorrection && ev.Detail.BlindSampleID == nil {
+			var err error
+			if ev.EntityKind == domain.EntityVerdict && !hasVerdict {
+				v, err = r.Verdict(ctx, ev.EntityID)
+			}
+			if ev.EntityKind == domain.EntitySteer && !hasSteer {
+				steer, err = r.Steer(ctx, ev.EntityID)
+			}
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
+		}
+		if correction, ok := metrics.ClassifyCorrection(ev, steer, v, now); ok && ev.EntityKind != domain.EntityGenome { // a repeated rule is a cause of its own
 			weight := 1.0
 			if ev.EntityKind == domain.EntityVerdict {
 				weight = verdictWeight(v, now)
@@ -272,6 +304,14 @@ func (e *engine) collectSignals(ctx context.Context, r store.Reader, dossiers []
 	}
 
 	return cb.build(), nil
+}
+
+func humanVerdict(v domain.Verdict) bool {
+	return v.Provenance == domain.VerdictHuman || v.Provenance == domain.VerdictHumanRelayed
+}
+
+func humanStateSteer(s domain.Steer) bool {
+	return s.Author.Kind == domain.PrincipalHuman && s.Kind == domain.SteerStateMutating
 }
 
 func (e *engine) CheckProposerTriggers(ctx context.Context, r store.Reader, now time.Time) ([]ProposerTrigger, error) {

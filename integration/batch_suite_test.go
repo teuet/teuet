@@ -21,6 +21,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/nodeagent"
+	"github.com/teuet/teuet/internal/observer"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
@@ -237,6 +238,37 @@ func TestBatchSuiteOfTwoRepositoriesOnOneNode(t *testing.T) {
 	}
 }
 
+// The checkout of a shared Git branch needs no local branch of that name for its merges to count.
+func TestBatchSuiteOfSharedBranchWithoutLocalBranch(t *testing.T) {
+	t.Parallel()
+	x := newSharedGitFixture(t, true)
+	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
+	gitIn(t, x.alice, "checkout", "-b", "topic")
+	gitIn(t, x.alice, "branch", "-D", "main")
+	scan, err := observer.NewGit(x.cas).Scan(t.Context(), x.repo)
+	check(t, err)
+	check(t, x.f.l0.Ingest(t.Context(), scan))
+
+	x.deliverItem("Add one", x.nodeA, x.alice, base, "one.txt", "one\n")
+	x.runMergeOn(x.nodeA, x.alice, nil)
+	landed := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
+	if landed == base {
+		t.Fatal("the merge did not advance the shared branch")
+	}
+
+	f := &batchFixture{fleet: x.f, heads: filepath.Join(t.TempDir(), "heads")}
+	f.start(map[domain.ID]string{x.repo.ID: x.alice},
+		domain.VerifierScript{ID: "full-suite", Name: "full suite", Spec: "git rev-parse HEAD >> " + f.heads})
+	f.advance(15 * time.Minute)
+	f.sweep()
+	if got := f.batches(); !slices.Equal(got, []domain.ID{x.repo.ID}) {
+		t.Fatalf("batch runs after a merge to the shared branch = %v, want one of %s", got, x.repo.ID)
+	}
+	if got := f.runBatches(); !slices.Equal(got, []string{landed}) {
+		t.Fatalf("suite ran on %v, want %s", got, landed)
+	}
+}
+
 func TestBatchSuiteTracesFiveMerges(t *testing.T) {
 	t.Parallel()
 	f := &batchFixture{fleet: newFleet(t), heads: filepath.Join(t.TempDir(), "heads")}
@@ -276,6 +308,7 @@ func TestBatchSuiteTracesFiveMerges(t *testing.T) {
 	}
 	check(t, os.WriteFile(flaky, nil, 0o600))
 	check(t, os.WriteFile(armed, nil, 0o600))
+	f.advance(15 * time.Minute)
 	f.sweep()
 	var cursor int64
 	f.view(func(r store.Reader) error {
@@ -562,19 +595,17 @@ func TestWavers(t *testing.T) {
 	equal(t, "same failure keeps one repair revision", f.dossier(second.ID).Intent.Rev, second.Intent.Rev+1)
 	equal(t, "other check reopens its own item", f.dossier(third.ID).Intent.Rev, third.Intent.Rev+1)
 	if len(f.told) != 3 || strings.Contains(f.told[2], "full-suite") || !strings.Contains(f.told[2], "other-check failed at "+third.Handle.Handle) {
-		t.Errorf("catch-up batch did not report only the new failure: %q", f.told)
+		t.Errorf("follow-up batch did not report only the new failure: %q", f.told)
 	}
 	f.sweep()
 	equal(t, "no new merges, no new batch", len(f.batches()), 3)
 	f.restart()
 	otherRepair, _ := f.pullRole(node, domain.RunWorker)
 	equal(t, "other repair item", *otherRepair.DossierID, third.ID)
-	for i := range 5 {
-		f.advance(time.Second)
-		_, head = f.land(g, repo, fmt.Sprintf("idle-%d.txt", i))
-	}
+	f.advance(time.Second)
+	_, head = f.land(g, repo, "idle.txt")
 	f.sweep()
-	equal(t, "batch due while checks await repair", len(f.batches()), 4)
+	equal(t, "one merge after red queues a batch while checks await repair", len(f.batches()), 4)
 	runBatch()
 	equal(t, "repeated failures send no new notice", len(f.told), 3)
 	f.advance(time.Second)

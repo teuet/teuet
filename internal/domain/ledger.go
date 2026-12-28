@@ -289,7 +289,13 @@ func (r Repository) Target(branch string) (PublicationTarget, error) {
 }
 
 // Lacks reports that r was scanned and has no such ref. Before the first scan nothing is known.
+// A shared Git branch is on its remote, so a scan of the checkout cannot say that it is missing.
 func (r Repository) Lacks(ref string) bool {
+	if entry, err := r.Target(ref); err == nil {
+		if _, _, shared := entry.SharedGit(); shared {
+			return false
+		}
+	}
 	return len(r.RefTips) > 0 && !slices.ContainsFunc(r.RefTips, func(t GitTip) bool { return t.Ref == ref })
 }
 

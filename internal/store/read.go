@@ -308,6 +308,12 @@ func (r *ledgerReader) Runs(ctx context.Context, dossier *domain.ID) ([]domain.R
 	return readFilteredList(ctx, r.tx, scanRun, "SELECT "+runColumns+" FROM runs", "dossier_id = ?", "id", dossier)
 }
 
+func (r *ledgerReader) RecentResourceRuns(ctx context.Context, repo domain.ID, role domain.RunRole) ([]domain.Run, error) {
+	return readList(ctx, r.tx, scanRun, "SELECT "+runColumns+`
+		FROM runs WHERE memory_repo = ? AND role = ? AND ended_at IS NOT NULL AND lease_epoch > 0
+		ORDER BY ended_at DESC, id DESC LIMIT 16`, repo, role)
+}
+
 func (r *ledgerReader) ActiveRuns(ctx context.Context) ([]domain.Run, error) {
 	return readList(ctx, r.tx, scanRun, "SELECT "+runColumns+" FROM runs WHERE ended_at IS NULL ORDER BY id")
 }
@@ -353,7 +359,16 @@ func scanProbe(row scanner) (domain.ProbeResult, error) {
 }
 
 func (r *ledgerReader) ProbeResults(ctx context.Context, dossier domain.ID) ([]domain.ProbeResult, error) {
-	return readList(ctx, r.tx, scanProbe, "SELECT "+probeColumns+" FROM probe_results WHERE dossier_id = ? ORDER BY id", dossier)
+	return r.ProbeResultsIn(ctx, dossier, domain.TimeRange{})
+}
+
+func (r *ledgerReader) ProbeResultsIn(ctx context.Context, dossier domain.ID, w domain.TimeRange) ([]domain.ProbeResult, error) {
+	query, args := timePredicate("SELECT "+probeColumns+" FROM probe_results WHERE dossier_id = ?", []any{dossier}, "recorded_at", w)
+	return readList(ctx, r.tx, scanProbe, query+" ORDER BY id", args...)
+}
+
+func (r *ledgerReader) ProbeResultsByID(ctx context.Context, ids []domain.ID) ([]domain.ProbeResult, error) {
+	return readList(ctx, r.tx, scanProbe, "SELECT "+probeColumns+" FROM probe_results WHERE id IN ("+jsonIDs+") ORDER BY id", jsonArray(ids))
 }
 
 func (r *ledgerReader) AllProbeResults(ctx context.Context) ([]domain.ProbeResult, error) {
@@ -374,7 +389,12 @@ func scanVerdict(row scanner) (domain.Verdict, error) {
 }
 
 func (r *ledgerReader) Verdicts(ctx context.Context, dossier domain.ID) ([]domain.Verdict, error) {
-	return readList(ctx, r.tx, scanVerdict, "SELECT "+verdictColumns+" FROM verdicts WHERE dossier_id = ? ORDER BY id", dossier)
+	return r.VerdictsIn(ctx, dossier, domain.TimeRange{})
+}
+
+func (r *ledgerReader) VerdictsIn(ctx context.Context, dossier domain.ID, w domain.TimeRange) ([]domain.Verdict, error) {
+	query, args := timePredicate("SELECT "+verdictColumns+" FROM verdicts WHERE dossier_id = ?", []any{dossier}, "created_at", w)
+	return readList(ctx, r.tx, scanVerdict, query+" ORDER BY id", args...)
 }
 
 func (r *ledgerReader) VerdictByKey(ctx context.Context, principal domain.ID, key string) (domain.Verdict, error) {
@@ -427,7 +447,12 @@ func (r *ledgerReader) Steer(ctx context.Context, id domain.ID) (domain.Steer, e
 }
 
 func (r *ledgerReader) Steers(ctx context.Context, dossier domain.ID) ([]domain.Steer, error) {
-	return readList(ctx, r.tx, scanSteer, "SELECT "+steerColumns+" FROM steers WHERE dossier_id = ? ORDER BY created_at, id", dossier)
+	return r.SteersIn(ctx, dossier, domain.TimeRange{})
+}
+
+func (r *ledgerReader) SteersIn(ctx context.Context, dossier domain.ID, w domain.TimeRange) ([]domain.Steer, error) {
+	query, args := timePredicate("SELECT "+steerColumns+" FROM steers WHERE dossier_id = ?", []any{dossier}, "created_at", w)
+	return readList(ctx, r.tx, scanSteer, query+" ORDER BY created_at, id", args...)
 }
 
 // PendingLiveMessages returns a dossier's live info steers not yet delivered, in send
@@ -495,28 +520,41 @@ func auditBound(value time.Time) int64 {
 	return micros
 }
 
-// auditQuery uses the audit kind and dossier indexes to find matching rows.
-func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
-	predicate := " WHERE TRUE"
-	var args []any
-	if !filter.Window.From.IsZero() {
-		predicate += " AND at >= ?"
-		args = append(args, auditBound(filter.Window.From))
+const jsonIDs = `SELECT trim(value, '"') FROM json_each(?, '$')`
+
+func timePredicate(query string, args []any, column string, w domain.TimeRange) (string, []any) {
+	if !w.From.IsZero() {
+		query += " AND " + column + " >= ?"
+		args = append(args, auditBound(w.From))
 	}
-	if !filter.Window.To.IsZero() {
-		predicate += " AND at < ?"
-		args = append(args, auditBound(filter.Window.To))
+	if !w.To.IsZero() {
+		query += " AND " + column + " < ?"
+		args = append(args, auditBound(w.To))
+	}
+	return query, args
+}
+
+// auditQuery uses the audit kind, time and dossier indexes to find matching rows.
+func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
+	predicate, args := timePredicate(" WHERE TRUE", nil, "at", filter.Window)
+	if len(filter.At) > 0 {
+		predicate += " AND at IN (SELECT CAST(value AS BIGINT) FROM json_each(?, '$'))"
+		args = append(args, jsonArray(filter.At))
 	}
 	if filter.EntityID != nil {
 		predicate += " AND entity_id = ?"
 		args = append(args, *filter.EntityID)
+	}
+	if len(filter.EntityIDs) > 0 {
+		predicate += " AND entity_id IN (" + jsonIDs + ")"
+		args = append(args, jsonArray(filter.EntityIDs))
 	}
 	if filter.DossierID != nil {
 		predicate += " AND dossier_id = ?"
 		args = append(args, *filter.DossierID)
 	}
 	if len(filter.DossierIDs) > 0 {
-		predicate += " AND dossier_id IN (SELECT trim(value, '\"') FROM json_each(?, '$'))"
+		predicate += " AND dossier_id IN (" + jsonIDs + ")"
 		args = append(args, jsonArray(filter.DossierIDs))
 	}
 	if filter.TokenItem != "" {
@@ -544,9 +582,16 @@ func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
 	// SQLite can spill a sort of full audit rows to disk. Collect only the matching rowids
 	// and let SQLite look up their payloads in rowid order. A single kind without time or
 	// revision bounds is already ordered by rowid in the kind (or dossier+kind) index.
-	hasRange := !filter.Window.From.IsZero() || !filter.Window.To.IsZero() || filter.AfterRev != nil || filter.ThroughRev != nil
+	hasRange := len(filter.At) > 0 || !filter.Window.From.IsZero() || !filter.Window.To.IsZero() || filter.AfterRev != nil || filter.ThroughRev != nil
 	if !postgres && filter.AfterPosition == 0 && len(args) > 0 && (len(filter.Kinds) != 1 || hasRange) {
-		predicate = " WHERE rowid IN (SELECT rowid FROM audit_events" + predicate + ")"
+		table := "audit_events"
+		if filter.DossierID == nil && len(filter.DossierIDs) == 0 &&
+			(len(filter.At) > 0 || !filter.Window.From.IsZero()) {
+			// Without statistics SQLite can choose audit_kind and walk every
+			// occurrence of a common event, despite a narrow time bound.
+			table += " INDEXED BY audit_window"
+		}
+		predicate = " WHERE rowid IN (SELECT rowid FROM " + table + predicate + ")"
 	}
 	// Audit rows read in commit order. The append-only table's rowid keeps it, so history
 	// outlives pruned outbox rows (SPEC §11.2).
@@ -556,6 +601,11 @@ func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
 func (r *ledgerReader) Audit(ctx context.Context, filter AuditFilter) ([]domain.AuditRow, error) {
 	query, args := auditQuery(filter, r.tx.postgres)
 	return readList(ctx, r.tx, scanAudit, query, args...)
+}
+
+func (r *ledgerReader) LatestAudit(ctx context.Context, filter AuditFilter) (domain.AuditRow, error) {
+	query, args := auditQuery(filter, r.tx.postgres)
+	return readOne(ctx, r.tx, scanAudit, query+" DESC LIMIT 1", args...)
 }
 
 func scanOutbox(row scanner) (domain.OutboxRow, error) {

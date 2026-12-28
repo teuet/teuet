@@ -126,17 +126,25 @@ func (a *agent) verifyInCheckWorkspace(ctx context.Context, run domain.Run, req 
 	if prepare == nil {
 		return a.verifyCheck(ctx, run, req)
 	}
-	dir, err := makeCheckDir(filepath.Dir(merge.TempDir(ctx)))
+	var dir string
+	var checkCtx context.Context
+	err := merge.PrepareCheckout(ctx, func(ctx context.Context) (err error) {
+		dir, err = makeCheckDir(filepath.Dir(merge.TempDir(ctx)))
+		if err != nil {
+			return err
+		}
+		checkCtx = merge.WithTempDir(ctx, dir)
+		req.Worktree, err = prepare(checkCtx, dir)
+		if err != nil {
+			_ = removeTree(dir)
+		}
+		return err
+	})
 	if err != nil {
 		return plugin.VerifyResult{}, err
 	}
 	defer removeTree(dir)
-	ctx = merge.WithTempDir(ctx, dir)
-	req.Worktree, err = prepare(ctx, dir)
-	if err != nil {
-		return plugin.VerifyResult{}, err
-	}
-	return a.verifyCheck(ctx, run, req)
+	return a.verifyCheck(checkCtx, run, req)
 }
 
 // Keep the check beside tmp, under the same run directory (or its short alias).
@@ -155,40 +163,29 @@ func makeCheckDir(runDir string) (string, error) {
 	return "", fmt.Errorf("no free check directory under %q", runDir)
 }
 
-func (a *agent) prepareCheckWorkspace(source string, bundle domain.Hash, commits map[domain.ID]string) func(context.Context, string) (string, error) {
+func (a *agent) prepareCheckWorkspace(source string, bundle domain.Hash, commits map[domain.ID]string, base string) func(context.Context, string) (string, error) {
 	return func(ctx context.Context, dir string) (string, error) {
 		path := filepath.Join(dir, "checkout")
 		if bundle != "" {
 			_, err := a.unpackBundle(ctx, bundle, path)
 			return path, err
 		}
-		// Use independent Git metadata and object files as well as checkout files.
-		ctx = context.WithValue(ctx, copyWorkspaceKey{}, true)
 		if len(commits) <= 1 {
 			oid, err := resolveLocalRef(ctx, source, "HEAD")
 			if err != nil {
 				return "", err
 			}
-			return path, checkoutCheckCommit(ctx, source, path, oid)
+			return path, merge.CheckoutCommit(ctx, source, path, oid, base)
 		}
 		if err := os.Mkdir(path, 0o700); err != nil {
 			return "", err
 		}
 		for _, id := range slices.Sorted(maps.Keys(commits)) {
 			name := domain.FleetPathSegment(string(id))
-			if err := checkoutCheckCommit(ctx, filepath.Join(source, name), filepath.Join(path, name), commits[id]); err != nil {
+			if err := merge.CheckoutCommit(ctx, filepath.Join(source, name), filepath.Join(path, name), commits[id], ""); err != nil {
 				return "", err
 			}
 		}
 		return path, nil
 	}
-}
-
-func checkoutCheckCommit(ctx context.Context, source, path, oid string) error {
-	if err := checkoutPublished(ctx, source, path, oid); err != nil {
-		return err
-	}
-	// A local clone of a detached checkout loses its branch names when origin is removed.
-	_, err := merge.RunGit(ctx, path, "fetch", "--no-tags", "--no-write-fetch-head", "--", source, "+refs/heads/*:refs/heads/*")
-	return err
 }

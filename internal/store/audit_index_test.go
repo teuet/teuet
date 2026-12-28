@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -48,5 +49,16 @@ func TestAuditDossierKindFilterUsesIndex(t *testing.T) {
 	plan := auditPlan(t, AuditFilter{DossierID: &id, Kinds: []domain.EventKind{domain.EventRunLeased}})
 	if strings.Contains(plan, "SCAN audit_events") {
 		t.Fatalf("dossier_id+kind Audit() filter falls back to a full table scan:\n%s", plan)
+	}
+}
+
+func TestAuditWindowUsesTimeIndexForCommonEvents(t *testing.T) {
+	for _, filter := range []AuditFilter{
+		{Kinds: []domain.EventKind{domain.EventProbeRecorded}, Window: domain.TimeRange{From: time.Unix(100, 0), To: time.Unix(200, 0)}},
+		{Kinds: []domain.EventKind{domain.EventRunCompleted}, At: []int64{100, 200}},
+	} {
+		if plan := auditPlan(t, filter); !strings.Contains(plan, "audit_window (at") {
+			t.Fatalf("expected indexed time lookup, got:\n%s", plan)
+		}
 	}
 }

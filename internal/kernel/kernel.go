@@ -51,7 +51,7 @@ type Config struct {
 	// be running.
 	TargetVersion string
 	// ProposerCheckInterval bounds how often the sweep looks for proposer triggers: collecting
-	// signals reads the whole audit log inside the sweep's write transaction. 0 checks every sweep.
+	// signals reads the recent evidence inside the sweep's write transaction. 0 checks every sweep.
 	ProposerCheckInterval time.Duration
 	// ScanInterval is the observer scan interval (teuet serve --interval); 0 disables repo-scan staleness.
 	ScanInterval time.Duration
@@ -147,14 +147,15 @@ type ReviewDisposition struct {
 type RunReceipt struct {
 	domain.TokenParts
 	domain.StepUsage
-	ProcessUsage   *domain.ProcessUsage `json:"process_usage,omitempty"`
-	Review         *ReviewDisposition   `json:",omitempty"`
-	RunID          domain.ID
-	LeaseEpoch     int64
-	Outcome        domain.RunOutcome
-	Artifacts      []domain.Artifact
-	DeliverySHA256 *domain.Hash
-	RepoDeliveries []domain.RepositoryDelivery `json:",omitempty"`
+	ProcessUsage       *domain.ProcessUsage                 `json:"process_usage,omitempty"`
+	NamedResourceUsage map[string]domain.NamedResourceUsage `json:"named_resource_usage,omitempty"`
+	Review             *ReviewDisposition                   `json:",omitempty"`
+	RunID              domain.ID
+	LeaseEpoch         int64
+	Outcome            domain.RunOutcome
+	Artifacts          []domain.Artifact
+	DeliverySHA256     *domain.Hash
+	RepoDeliveries     []domain.RepositoryDelivery `json:",omitempty"`
 	// BundleFiles lists the files of a bundle delivery; DeliverySHA256 is the hash of its manifest.
 	BundleFiles []domain.BundleFile `json:"bundle_files,omitempty"`
 	Probes      []ProbeEvidence

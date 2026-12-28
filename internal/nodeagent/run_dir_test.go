@@ -4,6 +4,7 @@ package nodeagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -181,11 +182,92 @@ func TestIsolatedCheckSeesShortTempDir(t *testing.T) {
 	}
 }
 
+func TestVerifierUsesDiskWhenCheckoutRunsOutOfSpace(t *testing.T) {
+	// Git reports a full filesystem in different words in each command.
+	for name, test := range map[string]struct{ fault, message string }{
+		"fetch":    {"fetch", "fatal: write error: No space left on device"},
+		"delivery": {"checkout --detach", "fatal: sha1 file '.git/index.lock' write error. Out of diskspace"},
+		"base":     {"worktree add --detach", "error: unable to write file fixed.txt\nfatal: Could not reset index file to revision 'HEAD'."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			besideRuns(t)
+			repo, worktrees, signals, casRoot := testRepository(t), t.TempDir(), t.TempDir(), t.TempDir()
+			if err := os.WriteFile(filepath.Join(repo, "fixed.txt"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			testGit(t, repo, "checkout", "-b", "delivery")
+			testGit(t, repo, "add", "fixed.txt")
+			testGit(t, repo, "commit", "-m", "deliver fix")
+			commit, err := plugin.PutCommit(casRoot, testGit(t, repo, "rev-parse", "HEAD"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			git, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("TEUET_TEST_GIT", git)
+			t.Setenv("TEUET_TEST_SIGNALS", signals)
+			t.Setenv("TEUET_TEST_FAULT", test.fault)
+			t.Setenv("TEUET_TEST_MESSAGE", test.message)
+			bin := t.TempDir()
+			script := `#!/bin/sh
+case "$*" in
+	*" $TEUET_TEST_FAULT "*)
+		if mkdir "$TEUET_TEST_SIGNALS/first" 2>/dev/null; then
+			"$TEUET_TEST_GIT" "$@" || exit
+			printf '%s\n' "$TMPDIR" > "$TEUET_TEST_SIGNALS/temp"
+			printf '%s\n' "$TEUET_TEST_MESSAGE" >&2
+			exit 128
+		fi
+esac
+exec "$TEUET_TEST_GIT" "$@"
+`
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			brief, err := json.Marshal(verifyBriefPayload{
+				RepoID: "repo", BaseRef: "refs/heads/main", CommitSHA256: commit.SHA256, DeliverySHA256: commit.SHA256,
+				Checks: []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Required: true, FailOnBase: true,
+					Spec: `test -f fixed.txt || { pwd -P > "$TEUET_TEST_SIGNALS/base"; exit 1; }`}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := domain.Run{ID: "disk", Role: domain.RunVerifier, DossierID: ptr(domain.ID("item"))}
+			node := New(Config{CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo}}, nil, nil,
+				NewGitWorktreeManager(worktrees), nil, plugin.NewCommandVerifier(casRoot), fixedClock{baseTime}).(*agent)
+			receipt := node.executeRun(t.Context(), run, kernel.PullLeaseResult{Brief: string(brief)})
+			if receipt.Outcome != domain.RunSucceeded || len(receipt.Probes) != 1 || receipt.Probes[0].Result != domain.VerificationPass {
+				t.Fatalf("verifier receipt = %+v", receipt)
+			}
+			raw, err := os.ReadFile(filepath.Join(signals, "base"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			base := strings.TrimSpace(string(raw))
+			if !pathWithinDir(base, worktrees) {
+				t.Errorf("comparison checkout %q is outside %q", base, worktrees)
+			}
+			raw, err = os.ReadFile(filepath.Join(signals, "temp"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{node.verifierDiskDir(run.ID), base, filepath.Dir(strings.TrimSpace(string(raw)))} {
+				if exists(path) {
+					t.Errorf("finished run left %q", path)
+				}
+			}
+		})
+	}
+}
+
 // TestNodeStartRemovesRunDirs: the next start of a killed node removes the directories of its runs
 // and stops what still writes there. The run of a live node, a directory that names another owner
 // and a link stay.
 func TestNodeStartRemovesRunDirs(t *testing.T) {
-	keep, state := besideRuns(t), t.TempDir()
+	keep, state, worktrees := besideRuns(t), t.TempDir(), t.TempDir()
 	reg := newActiveRunRegistry(state)
 	start, _ := processStartTime(os.Getpid())
 	marks := make(map[domain.ID]string)
@@ -197,7 +279,7 @@ func TestNodeStartRemovesRunDirs(t *testing.T) {
 		t.Cleanup(func() { _ = os.RemoveAll(dir) })
 		entry, mark := plugin.NewMark(os.Environ())
 		marks[id] = entry
-		if err := reg.record(ActiveRun{RunID: id, NodePID: os.Getpid(), NodeStartTime: nodeStart, TempDir: dir, Mark: mark}); err != nil {
+		if err := reg.record(ActiveRun{RunID: id, Role: string(domain.RunVerifier), NodePID: os.Getpid(), NodeStartTime: nodeStart, TempDir: dir, Mark: mark}); err != nil {
 			t.Fatal(err)
 		}
 		return dir
@@ -217,7 +299,11 @@ func TestNodeStartRemovesRunDirs(t *testing.T) {
 	left := writer(t, filepath.Join(dead, "0"), marks["run-dead"])
 	kept := writer(t, filepath.Join(live, runTempName), marks["run-live"])
 
-	a := New(Config{NodeID: "node", StateDir: state}, &fakeKernelClient{}, nil, nil, nil, nil, fixedClock{baseTime})
+	a := New(Config{NodeID: "node", StateDir: state}, &fakeKernelClient{}, nil, NewGitWorktreeManager(worktrees), nil, nil, fixedClock{baseTime}).(*agent)
+	disk := a.verifierDiskDir("run-dead")
+	if err := makeVerifierDiskDir(disk, "run-dead"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := a.RunOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -227,8 +313,8 @@ func TestNodeStartRemovesRunDirs(t *testing.T) {
 	if _, ok := processStartTime(kept.Process.Pid); !ok {
 		t.Error("a process of the live node's run was ended")
 	}
-	if exists(dead) {
-		t.Error("the directory of the dead node's run is still there")
+	if exists(dead) || exists(disk) {
+		t.Error("the directory of the dead node's run or its disk fallback is still there")
 	}
 	for _, path := range []string{keep, live, taken, link} {
 		if !exists(path) {

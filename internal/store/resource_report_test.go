@@ -85,3 +85,65 @@ func TestMemoryPeaksUseNodeRoleAndRepository(t *testing.T) {
 		}
 	})
 }
+
+func TestRecentResourceRunsUseRepositoryRoleAndFinishOrder(t *testing.T) {
+	onBothStores(t, func(t *testing.T, open func() *ledgerDB) {
+		db := open()
+		ctx := t.Context()
+		must(t, db.Update(ctx, func(tx Tx) error {
+			for i := range 20 {
+				id := domain.ID(fmt.Sprintf("run-%02d", i))
+				run := domain.Run{ID: id, NodeID: "node", MemoryRepo: "repo-a", Role: domain.RunWorker, Runtime: "fake",
+					QueuedAt: testTime, EndedAt: new(testTime.Add(time.Duration(i) * time.Minute)), LeaseEpoch: 1, Outcome: new(domain.RunSucceeded),
+					Resources: &domain.RunResources{Named: map[string]domain.NamedResourceUsage{"compile": {HeldSeconds: float64(i)}}}}
+				switch i {
+				case 17:
+					run.Role = domain.RunVerifier
+				case 18:
+					run.MemoryRepo = "repo-b"
+				case 19:
+					run.EndedAt, run.Outcome = nil, nil
+				}
+				if err := tx.InsertRun(ctx, run, event(id, domain.EventRunLeased, domain.EntityRun, id)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		runs := readValue(t, db, func(r Reader) ([]domain.Run, error) {
+			return r.RecentResourceRuns(ctx, "repo-a", domain.RunWorker)
+		})
+		equal(t, len(runs), 16)
+		for i, run := range runs {
+			equal(t, run.Resources.Named["compile"].HeldSeconds, float64(16-i))
+		}
+	})
+}
+
+func TestResourceReportCountsNamedResourceWaits(t *testing.T) {
+	onBothStores(t, func(t *testing.T, open func() *ledgerDB) {
+		db := open()
+		ctx := t.Context()
+		must(t, db.Update(ctx, func(tx Tx) error {
+			for _, name := range []string{"compile", "gpu"} {
+				run := domain.Run{ID: domain.ID(name), Role: domain.RunWorker, QueuedAt: testTime}
+				ev := event(run.ID, domain.EventRunQueued, domain.EntityRun, run.ID)
+				run.ObserveWait(fmt.Sprintf("resource %q", name), testTime, &ev.Detail)
+				if name == "gpu" {
+					ev.At = testTime.Add(4 * time.Minute)
+					run.CloseWait(ev.At, &ev.Detail)
+				}
+				if err := tx.InsertRun(ctx, run, ev); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		view := readValue(t, db, func(r Reader) (*domain.ResourceReport, error) {
+			return r.ResourceReport(ctx, domain.TimeRange{From: testTime, To: testTime.Add(10 * time.Minute)})
+		})
+		equal(t, view.WaitUnavailable, "")
+		equal(t, view.WaitMinutes[domain.WaitNamed], 14.0)
+		equal(t, view.Groups[0].WaitMinutes[domain.WaitNamed], 14.0)
+	})
+}

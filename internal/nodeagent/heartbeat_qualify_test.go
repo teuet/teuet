@@ -375,6 +375,30 @@ func TestHeartbeatBeforeQualification(t *testing.T) {
 	})
 }
 
+type rollingRestartClient struct {
+	directLedgerClient
+	firstHeartbeat  chan struct{}
+	resumeHeartbeat chan struct{}
+}
+
+func (c *rollingRestartClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
+	select {
+	case <-c.firstHeartbeat:
+		select {
+		case <-c.resumeHeartbeat:
+		case <-ctx.Done():
+			return kernel.HeartbeatResult{}, ctx.Err()
+		}
+	default:
+		res, err := c.directLedgerClient.Heartbeat(ctx, req)
+		if err == nil {
+			close(c.firstHeartbeat)
+		}
+		return res, err
+	}
+	return c.directLedgerClient.Heartbeat(ctx, req)
+}
+
 // TestRollingRestartHeartbeatBeforeQualification verifies that during a rolling
 // restart the new process heartbeats before qualification finishes without retiring
 // or marking the old process's pools unavailable, and without taking model work
@@ -417,6 +441,11 @@ func TestRollingRestartHeartbeatBeforeQualification(t *testing.T) {
 	wtDir := t.TempDir()
 	casDir := t.TempDir()
 	client := directLedgerClient{fakeKernelClient: &fakeKernelClient{}, svc: svc, node: nodeActor}
+	oldClient := &rollingRestartClient{
+		directLedgerClient: client,
+		firstHeartbeat:     make(chan struct{}),
+		resumeHeartbeat:    make(chan struct{}),
+	}
 	spec := RuntimeSpec{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice", Models: []string{"m-1"}}
 
 	oldDoneCh := make(chan domain.ID, 1)
@@ -441,16 +470,19 @@ func TestRollingRestartHeartbeatBeforeQualification(t *testing.T) {
 	}
 	oldAg := New(Config{
 		NodeID: nodeActor.ID, StateDir: stateDir, CASRoot: casDir,
-		Concurrency: 1, HeartbeatInterval: 20 * time.Millisecond, PollInterval: 5 * time.Millisecond,
+		Machine: roomForOne, Concurrency: 1, HeartbeatInterval: 20 * time.Millisecond, PollInterval: 5 * time.Millisecond,
 		Runtimes: []RuntimeSpec{spec}, RepoRoots: map[domain.ID]string{repo.ID: repoDir},
-	}, client, oldHost, NewGitWorktreeManager(wtDir), nil, nil, clock).(*agent)
+	}, oldClient, oldHost, NewGitWorktreeManager(wtDir), nil, nil, clock).(*agent)
 	check(oldAg.Qualify(ctx))
+	oldAg.capacity()
 
 	oldClaimCtx, cancelOldClaim := context.WithCancel(ctx)
 	oldRunCtx, cancelOldRun := context.WithCancel(ctx)
 	t.Cleanup(cancelOldRun)
 	oldStopped := make(chan error, 1)
 	go func() { oldStopped <- oldAg.Run(oldClaimCtx, oldRunCtx) }()
+	// Leave the old process free to pull while its next heartbeat is delayed.
+	waitChan(t, oldClient.firstHeartbeat, "old process heartbeat")
 
 	// Start the new process WITHOUT calling Qualify first, with its check blocked.
 	newQualifyStarted := make(chan struct{})
@@ -467,7 +499,7 @@ func TestRollingRestartHeartbeatBeforeQualification(t *testing.T) {
 	}
 	newAg := New(Config{
 		NodeID: nodeActor.ID, StateDir: stateDir, CASRoot: casDir,
-		Concurrency: 1, HeartbeatInterval: 20 * time.Millisecond, PollInterval: 5 * time.Millisecond,
+		Machine: roomForOne, Concurrency: 1, HeartbeatInterval: 20 * time.Millisecond, PollInterval: 5 * time.Millisecond,
 		Runtimes: []RuntimeSpec{spec}, RepoRoots: map[domain.ID]string{repo.ID: repoDir},
 	}, client, newHost, NewGitWorktreeManager(wtDir), nil, nil, clock).(*agent)
 
@@ -479,6 +511,7 @@ func TestRollingRestartHeartbeatBeforeQualification(t *testing.T) {
 
 	// Wait until the new process has heartbeated and entered its blocked qualification.
 	waitChan(t, newQualifyStarted, "new process qualification start")
+	check(newAg.sendHeartbeat(ctx))
 	var pool domain.PoolSnapshot
 	check(db.View(ctx, func(r store.Reader) error {
 		var err error
@@ -500,7 +533,35 @@ func TestRollingRestartHeartbeatBeforeQualification(t *testing.T) {
 	check(err)
 	check(svc.Sweep(ctx))
 
-	waitChan(t, oldDoneCh, "old process executes item while new process qualifies")
+	select {
+	case <-oldDoneCh:
+		close(oldClient.resumeHeartbeat)
+	case <-time.After(10 * time.Second):
+		check(db.View(ctx, func(r store.Reader) error {
+			d, err := r.Dossier(ctx, dAlice.ID)
+			if err != nil {
+				return err
+			}
+			pool, err := r.Pool(ctx, spec.PoolID)
+			if err != nil {
+				return err
+			}
+			hb, err := r.NodeHeartbeat(ctx, nodeActor.ID)
+			if err != nil {
+				return err
+			}
+			t.Logf("ledger dossier state=%s wait=%s pool=%+v", d.State, d.WaitingOn, pool)
+			t.Logf("ledger heartbeat instance=%s superseded=%s capacity=%+v", hb.Instance, hb.SupersededInstance, hb.Capacity)
+			return nil
+		}))
+		for _, ag := range []*agent{oldAg, newAg} {
+			ag.mu.Lock()
+			_, room := ag.capacityLocked()
+			ag.mu.Unlock()
+			t.Logf("process instance=%s capacity=%+v", ag.instance, room)
+		}
+		t.Fatal("timed out waiting for old process to execute item while new process qualifies")
+	}
 	if len(newRT.startReqs) != 0 {
 		t.Fatalf("new process started %d model runs before qualification finished", len(newRT.startReqs))
 	}

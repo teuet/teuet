@@ -195,6 +195,12 @@ The [changelog](../CHANGELOG.md) lists what breaks.
    branch items are bound to, set the [whole list](#publish-to-an-external-system)
    again, main included, because `--target` replaces it.
 
+### Share a local build resource
+
+Add `"resources": {"compile": 3}` to the node's `node.json`. To reserve two
+places just while a build runs, use `teuet use compile:2 -- go build ./...`.
+If your node uses a custom home, pass the same `--home` or set `TEUET_HOME`.
+
 ### Move old flags to node.json
 
 Do this once on a node that was started with flags for its settings. It is the
