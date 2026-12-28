@@ -21,6 +21,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/nodeagent"
+	"github.com/teuet/teuet/internal/observer"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
@@ -234,6 +235,37 @@ func TestBatchSuiteOfTwoRepositoriesOnOneNode(t *testing.T) {
 	if last := f.told[len(f.told)-1]; len(f.told) != 2 || !strings.Contains(last, "green run: "+itemA2.Handle.Handle+" ("+headA2[:12]+"). full-suite failed at "+itemA2.Handle.Handle+" ("+headA2+")") ||
 		strings.Contains(last, itemA.Handle.Handle+" ") {
 		t.Fatalf("notifier got %q", f.told)
+	}
+}
+
+// The checkout of a shared Git branch needs no local branch of that name for its merges to count.
+func TestBatchSuiteOfSharedBranchWithoutLocalBranch(t *testing.T) {
+	t.Parallel()
+	x := newSharedGitFixture(t, true)
+	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
+	gitIn(t, x.alice, "checkout", "-b", "topic")
+	gitIn(t, x.alice, "branch", "-D", "main")
+	scan, err := observer.NewGit(x.cas).Scan(t.Context(), x.repo)
+	check(t, err)
+	check(t, x.f.l0.Ingest(t.Context(), scan))
+
+	x.deliverItem("Add one", x.nodeA, x.alice, base, "one.txt", "one\n")
+	x.runMergeOn(x.nodeA, x.alice, nil)
+	landed := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
+	if landed == base {
+		t.Fatal("the merge did not advance the shared branch")
+	}
+
+	f := &batchFixture{fleet: x.f, heads: filepath.Join(t.TempDir(), "heads")}
+	f.start(map[domain.ID]string{x.repo.ID: x.alice},
+		domain.VerifierScript{ID: "full-suite", Name: "full suite", Spec: "git rev-parse HEAD >> " + f.heads})
+	f.advance(15 * time.Minute)
+	f.sweep()
+	if got := f.batches(); !slices.Equal(got, []domain.ID{x.repo.ID}) {
+		t.Fatalf("batch runs after a merge to the shared branch = %v, want one of %s", got, x.repo.ID)
+	}
+	if got := f.runBatches(); !slices.Equal(got, []string{landed}) {
+		t.Fatalf("suite ran on %v, want %s", got, landed)
 	}
 }
 

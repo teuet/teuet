@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- The suite after merges also runs for a shared Git branch that the registered checkout has no local branch for.
+
 ## [0.9.0] - not released yet
 
 ### What changes for you

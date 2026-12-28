@@ -152,7 +152,7 @@ func (x *sharedGitFixture) deliverItemWithCheck(goal string, node domain.Node, c
 			Goal:       goal,
 			Acceptance: []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Spec: probeSpec, Required: true}},
 		},
-		RepoTargets: []domain.RepoTarget{{RepoID: x.repo.ID, PathsHint: []string{file}}},
+		RepoTargets: []domain.RepoTarget{{RepoID: x.repo.ID, Branch: "refs/heads/main", PathsHint: []string{file}}},
 	})
 	check(x.t, err)
 	_, err = x.f.l0.SetFirst(x.f.ctx(), owner, d.ID, domain.Setting{})
