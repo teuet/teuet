@@ -12,6 +12,17 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
+func (c command) sweepDetectors() error {
+	w, err := c.currentWaits()
+	if err != nil {
+		return err
+	}
+	if err := c.detectWaitAlerts(w); err != nil {
+		return err
+	}
+	return c.escalateOverdueWaits(w)
+}
+
 func TestOverdueDeliveredNodeWaitAsksOnce(t *testing.T) {
 	f := newFixture(t)
 	f.online()

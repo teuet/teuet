@@ -145,7 +145,9 @@ func (d Dossier) Wait(f WaitFacts) DossierWait {
 	if w.WaitingOn == WaitNone && !f.QueuedAt.IsZero() &&
 		(w.Detail == nil || w.Detail.Token == AcceptanceReview) {
 		w.Detail = &WaitDetail{Token: "waiting for a queued round to be leased"}
-		w.Since = f.QueuedAt
+		if !delivered {
+			w.Since = f.QueuedAt
+		}
 	}
 	if w.Detail == nil && !f.Active && (d.State == DossierOpen || d.State == DossierRunning) {
 		w.Detail = &WaitDetail{Token: "waiting for the scheduler to start the next round"}
@@ -202,6 +204,9 @@ func (w *DossierWait) setDeadline(d Dossier, f WaitFacts) {
 	start := w.Since
 	if d.LastEventAt.After(start) {
 		start = d.LastEventAt
+	}
+	if f.QueuedAt.After(start) && w.WaitingOn == WaitNone {
+		start = f.QueuedAt
 	}
 	if !start.IsZero() {
 		w.Until = new(start.Add(limit))

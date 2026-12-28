@@ -49,6 +49,7 @@ func tokenWasteChangeFixture(t *testing.T) (*fleetFixture, domain.Dossier, func(
 		}
 	}
 	f.clock.at = f.clock.at.Add(time.Hour)
+	runCmd(t, f, func(c command) error { return c.touch(item) })
 	sample(1, 100, 5, false)
 	check(t, f.svc.Sweep(ctx))
 	alerts := unwrap(f.db.tx.Alerts(ctx, new(domain.AlertOpen)))(t)
@@ -109,7 +110,7 @@ func TestTokenWasteChangeComparesQuality(t *testing.T) {
 			check(t, f.svc.Sweep(ctx))
 			got := alert()
 			if got.Answer.Result != tc.want {
-				t.Fatalf("result %q, want %q: %s", got.Answer.Result, tc.want, got.Answer.Before.Compare(*got.Answer.After))
+				t.Fatalf("result %q, want %q: %s", got.Answer.Result, tc.want, got.Answer.After)
 			}
 			equal(t, "landing time", got.Answer.LandedAt.Equal(landed), true)
 			equal(t, "confirmed before", got.Answer.Before.Problems.Total, int64(5))

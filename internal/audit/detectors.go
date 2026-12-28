@@ -273,7 +273,7 @@ func (s *detectorSweep) detectReadyUnrunnable(context.Context, store.Tx) error {
 			continue
 		}
 		wait := s.waits[d.ID]
-		if wait.SharedWait(d) != "" || wait.StoppedNode(d, s.nodes) != "" {
+		if wait.WaitingOn == domain.WaitQuota && wait.SharedWait(d) != "" || wait.StoppedNode(d, s.nodes) != "" {
 			continue
 		}
 		if routingBlocked(wait) {

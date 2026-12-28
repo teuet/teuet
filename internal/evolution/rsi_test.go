@@ -121,10 +121,10 @@ func testFindingThroughApproval(t *testing.T, decline bool) {
 		failures = append(failures, id)
 	}
 	check(l0.Sweep(ctx))
-	rows, err := l0.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDetectorAlert}})
+	rows, err := l0.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskOpened}})
 	check(err)
 	if len(rows) == 0 {
-		t.Fatal("aged deliveries never triggered a deterministic detector")
+		t.Fatal("aged deliveries never opened a supervisor question")
 	}
 
 	// A deterministic runtime returns a finding only when the lease exposes the actual drift.

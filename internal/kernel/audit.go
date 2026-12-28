@@ -334,10 +334,14 @@ func (c command) currentWaits() (workFacts, error) {
 	return w, err
 }
 
+func (w workFacts) hasOverdueSystemWait(at time.Time) bool {
+	return slices.ContainsFunc(w.waits, func(wait domain.DossierWait) bool {
+		return wait.WaitingOn != domain.WaitHuman && wait.Overdue(at)
+	})
+}
+
 func (c command) escalateOverdueWaits(w workFacts) error {
-	if !slices.ContainsFunc(w.waits, func(wait domain.DossierWait) bool {
-		return wait.WaitingOn != domain.WaitHuman && wait.Overdue(c.at)
-	}) {
+	if !w.hasOverdueSystemWait(c.at) {
 		return nil
 	}
 	openByItem := make(map[domain.ID]bool)
@@ -358,8 +362,11 @@ func (c command) escalateOverdueWaits(w workFacts) error {
 	if err != nil {
 		return err
 	}
+	openAlerts := sync.OnceValues(func() ([]domain.Alert, error) {
+		return c.tx.Alerts(c.ctx, new(domain.AlertOpen))
+	})
 	nodeAlerts := sync.OnceValues(func() (map[domain.ID]bool, error) {
-		alerts, err := c.tx.Alerts(c.ctx, new(domain.AlertOpen))
+		alerts, err := openAlerts()
 		if err != nil {
 			return nil, err
 		}
@@ -387,6 +394,17 @@ func (c command) escalateOverdueWaits(w workFacts) error {
 				continue
 			}
 			cause = "node:" + string(node)
+		}
+		if cause == "node:"+domain.NoPoolReason || cause == "node:no machine online" {
+			alerts, err := openAlerts()
+			if err != nil {
+				return err
+			}
+			if slices.ContainsFunc(alerts, func(a domain.Alert) bool {
+				return len(a.DossierIDs) > 1 && a.Kind == domain.AlertReadyUnrunnable && a.RootCauseKey == "ready_unrunnable:declaration_mismatch" && slices.Contains(a.DossierIDs, d.ID)
+			}) {
+				continue
+			}
 		}
 		key := domain.AboutEscalation.Key(string(d.ID))
 		if cause != "" {
@@ -418,12 +436,8 @@ func (c command) escalateOverdueWaits(w workFacts) error {
 	return nil
 }
 
-func (c command) sweepDetectors() error {
+func (c command) detectWaitAlerts(w workFacts) error {
 	pools, err := c.currentPools()
-	if err != nil {
-		return err
-	}
-	w, err := c.currentWaits()
 	if err != nil {
 		return err
 	}
@@ -443,7 +457,7 @@ func (c command) sweepDetectors() error {
 			return err
 		}
 	}
-	return c.escalateOverdueWaits(w)
+	return nil
 }
 
 func (c command) revokeQueuedSampleReview(id domain.ID, reason string) error {

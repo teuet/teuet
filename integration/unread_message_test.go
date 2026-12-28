@@ -193,7 +193,7 @@ var lostRuns = []struct {
 	}},
 	{"start failed", func(f *fleet, node domain.ID, run domain.Run) {
 		f.receipt(node, run, kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: "environment", ErrorMessage: "node restarted"})
-		f.advance(time.Hour)
+		f.advance(domain.IdleWaitLimit - time.Second)
 	}},
 }
 
