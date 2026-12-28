@@ -41,6 +41,7 @@ type receiptFingerprintPayload struct {
 	ErrorClass          string
 	ErrorMessage        string
 	RetryAt             *time.Time
+	UnchangedDelivery   domain.Hash `json:",omitempty"`
 }
 
 type receiptFingerprintArtifact struct {
@@ -89,7 +90,7 @@ func fingerprintReceipt(req RunReceipt) (domain.Hash, error) {
 	}
 	payload := receiptFingerprintPayload{
 		Review: req.Review, RunID: req.RunID, LeaseEpoch: req.LeaseEpoch, Outcome: req.Outcome, Artifacts: artifacts,
-		DeliverySHA256: req.DeliverySHA256, RepoDeliveries: deliveries, Probes: probes,
+		DeliverySHA256: req.DeliverySHA256, RepoDeliveries: deliveries, UnchangedDelivery: req.UnchangedDelivery, Probes: probes,
 		ProcessUsage: req.ProcessUsage, NamedResourceUsage: req.NamedResourceUsage,
 		TokenParts: req.TokenParts, Tokens: req.Tokens, Cost: req.Cost, CostBasis: req.CostBasis, SessionID: req.SessionID,
 		WorktreePath: req.WorktreePath, ChangedPaths: req.ChangedPaths, FileStats: req.FileStats,

@@ -156,6 +156,9 @@ type RunReceipt struct {
 	Artifacts          []domain.Artifact
 	DeliverySHA256     *domain.Hash
 	RepoDeliveries     []domain.RepositoryDelivery `json:",omitempty"`
+	// UnchangedDelivery pins the prior Git delivery when a clean worker exit left the same
+	// commit, or one with the same tree and parents, and has no new delivery to report.
+	UnchangedDelivery domain.Hash `json:",omitempty"`
 	// BundleFiles lists the files of a bundle delivery; DeliverySHA256 is the hash of its manifest.
 	BundleFiles []domain.BundleFile `json:"bundle_files,omitempty"`
 	Probes      []ProbeEvidence

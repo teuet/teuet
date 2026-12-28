@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/audit"
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -90,9 +91,9 @@ type externalDrill struct {
 	kr    domain.KeyResult
 }
 
-func newExternalDrill(t *testing.T, publisher string) *externalDrill {
+func newExternalDrill(t *testing.T, publisher string, casRoot ...string) *externalDrill {
 	t.Helper()
-	x := newLedgerDrill(t)
+	x := newLedgerDrill(t, casRoot...)
 	x.root = testRepository(t)
 	repo, err := x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{Root: x.root, All: true})
 	x.ok(err)
@@ -103,7 +104,7 @@ func newExternalDrill(t *testing.T, publisher string) *externalDrill {
 }
 
 // newLedgerDrill is a drill without a repository and without a node.
-func newLedgerDrill(t *testing.T) *externalDrill {
+func newLedgerDrill(t *testing.T, casRoot ...string) *externalDrill {
 	t.Helper()
 	fake, err := fakePublisherBin()
 	if err != nil {
@@ -123,9 +124,14 @@ func newLedgerDrill(t *testing.T) *externalDrill {
 	x.ok(err)
 	t.Cleanup(func() { _ = x.db.Close() })
 	ids := &testIDs{}
-	x.l0 = kernel.New(x.db, x.clock, ids, kernel.Config{
+	cfg := kernel.Config{
 		Audit: testutil.QuietAudit{Engine: audit.New(ids)},
-	}, steer.New(ids), work.New(ids))
+	}
+	if len(casRoot) > 0 {
+		cfg.CAS, err = cas.NewLocal(cas.LocalConfig{Root: casRoot[0]})
+		x.ok(err)
+	}
+	x.l0 = kernel.New(x.db, x.clock, ids, cfg, steer.New(ids), work.New(ids))
 	obj, err := x.l0.CreateObjective(x.ctx, x.owner, "Publish outside", 1)
 	x.ok(err)
 	x.kr, err = x.l0.CreateKeyResult(x.ctx, x.owner, obj.ID, "Land reviewed deliveries")

@@ -273,6 +273,10 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 		repairs && evidence.artifacts[*req.DeliverySHA256].Type != domain.ArtifactCommit) {
 		return receiptEvidence{}, invalid("delivery requires a successful worker, or a reviewer's repair commit, and a delivery-class artifact")
 	}
+	if req.UnchangedDelivery != "" && (!domain.ValidDigest(req.UnchangedDelivery) || run.Role != domain.RunWorker ||
+		req.DeliverySHA256 != nil || req.Outcome != domain.RunFailed || req.ErrorClass != string(plugin.ErrorFailure)) {
+		return receiptEvidence{}, invalid("unchanged delivery requires a worker receipt without a new delivery")
+	}
 	if repairs {
 		if _, err := normalizeFileStats(req.Review.Repair); err != nil {
 			return receiptEvidence{}, err
@@ -931,11 +935,19 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		return run, c.touch(d)
 	}
 	if stopped {
-		if strings.TrimSpace(req.Approach) != "" && strings.TrimSpace(req.Approach) != domain.AttemptApproachNotReported {
+		approach := attemptApproachOrNotReported(req.Approach)
+		unchanged := evidence.stopped == "" && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev &&
+			req.UnchangedDelivery == d.Delivery.ArtifactSHA256
+		if unchanged {
+			if answer, ok := strings.CutPrefix(req.ErrorMessage, domain.NoCommitMessage+": "); ok {
+				approach = redact(answer)
+			}
+		}
+		if unchanged || approach != domain.AttemptApproachNotReported {
 			var err error
 			d, err = c.appendAttempt(d, domain.Attempt{
 				IntentRev:           run.IntentRev,
-				Approach:            attemptApproachOrNotReported(req.Approach),
+				Approach:            approach,
 				RunIDs:              []domain.ID{run.ID},
 				ArtifactHashes:      slices.Clone(evidence.hashes),
 				Verification:        domain.Verification{Result: domain.VerificationInconclusive},
@@ -948,10 +960,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 				return domain.Run{}, err
 			}
 		}
-		if evidence.stopped == "" && d.WaitingOn != domain.WaitL3 && strings.HasPrefix(req.ErrorMessage, domain.NoCommitMessage) {
-			// The worker found nothing to change, so the check may have been wrong: once for a commit.
+		if unchanged && d.WaitingOn != domain.WaitL3 {
 			repeated := false
-			if d, repeated, err = c.repeatFailedChecks(d, true); err != nil {
+			if d, repeated, err = c.repeatFailedChecks(d, run.ID); err != nil {
 				return domain.Run{}, err
 			}
 			if repeated {
