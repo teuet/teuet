@@ -2436,7 +2436,7 @@ func (a *agent) collectRuntimeOutput(ctx context.Context, run domain.Run, pull k
 	case run.Role == domain.RunProposer && receipt.Outcome == domain.RunSucceeded:
 		a.finishProposerRun(ctx, run, output, receipt)
 	case run.Role == domain.RunWorker && w.wt.Path != "":
-		a.finishWorkerDelivery(ctx, run, pull, w.wt, w.bundled, w.repoRoot, w.outputDir, output,
+		a.finishWorkerDelivery(ctx, run, pull, w.wt, w.bundled, w.resumed, w.repoRoot, w.outputDir, output,
 			w.patchBase, w.preHEAD, w.priorDeliveryOID, w.replayedOID, w.priorDraft, receipt)
 	}
 }

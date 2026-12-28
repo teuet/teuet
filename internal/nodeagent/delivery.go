@@ -233,9 +233,40 @@ func hasDesignArtifact(arts []domain.Artifact) bool {
 	return slices.ContainsFunc(arts, func(art domain.Artifact) bool { return art.Type == domain.ArtifactDesign })
 }
 
+// matchesDeliveryReplay compares trees on the base shared by the retained tip and current target.
+func (a *agent) matchesDeliveryReplay(ctx context.Context, pull kernel.PullLeaseResult, repo, worktree, base, tip, prior string) bool {
+	fork, err := gitLine(ctx, worktree, "merge-base", base, tip)
+	if err != nil {
+		return false
+	}
+	root := repo
+	expected, err := replay(ctx, repo, fork, prior)
+	if err != nil && len(pull.CommitBundles) != 0 {
+		if _, missing := resolveLocalRef(ctx, repo, prior+"^{commit}"); missing == nil {
+			return false
+		}
+		var remove func()
+		root, remove, err = scratchWorktree(ctx, repo, fork)
+		if err != nil {
+			return false
+		}
+		defer remove()
+		expected, err = a.applyCommitFromBundles(ctx, repo, root, fork, prior, pull.Title, pull.CommitBundles)
+	}
+	if err != nil || expected == "" {
+		return false
+	}
+	want, err := resolveLocalRef(ctx, root, expected+"^{tree}")
+	if err != nil {
+		return false
+	}
+	got, err := resolveLocalRef(ctx, worktree, tip+"^{tree}")
+	return err == nil && got == want
+}
+
 // finishWorkerDelivery classifies the checkout once and records a delivery or stopped work.
 func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult, wt Worktree,
-	bundled bool, repoRoot, outputDir, output, base, preHEAD, prior, replayed, priorDraft string, receipt *kernel.RunReceipt) {
+	bundled, resumed bool, repoRoot, outputDir, output, base, preHEAD, prior, replayed, priorDraft string, receipt *kernel.RunReceipt) {
 	succeeded := receipt.Outcome == domain.RunSucceeded
 	canRecord := a.cfg.CASRoot != "" || a.cfg.CASPresigner != nil
 	designText, design := designRequest(output)
@@ -263,6 +294,14 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 	tip, err := merge.RunGit(ctx, wt.Path, "rev-parse", "--verify", "HEAD^{commit}")
 	tip = strings.TrimSpace(tip)
 	newCommit := err == nil && tip != cmp.Or(base, preHEAD) && tip != prior && tip != replayed
+	if resumed && newCommit && base != "" {
+		// The protected ref may have advanced past an untouched checkout.
+		_, ancestorErr := merge.RunGit(ctx, wt.Path, "merge-base", "--is-ancestor", tip, base)
+		newCommit = ancestorErr != nil
+		if newCommit && prior != "" && a.matchesDeliveryReplay(ctx, pull, repoRoot, wt.Path, base, tip, prior) {
+			replayed, newCommit = tip, false
+		}
+	}
 	designOnly := pull.DesignRun || (design && err == nil && !newCommit)
 	manager, realWorktree := a.worktrees.(*gitWorktreeManager)
 	if realWorktree && succeeded && err == nil && !designOnly {
