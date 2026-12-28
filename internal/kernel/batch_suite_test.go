@@ -17,7 +17,7 @@ import (
 )
 
 func TestBatchSuiteDue(t *testing.T) {
-	policy := BatchSuitePolicy{MergeThreshold: 5, IdleWindow: 15 * time.Minute}
+	policy := DefaultBatchSuitePolicy
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name   string
@@ -26,8 +26,8 @@ func TestBatchSuiteDue(t *testing.T) {
 		want   bool
 	}{
 		{"no merges pending", 0, time.Hour, false},
-		{"below threshold and within window", 2, time.Minute, false},
-		{"merge threshold reached", 5, time.Minute, true},
+		{"below threshold and within window", 9, time.Minute, false},
+		{"merge threshold reached", 10, time.Minute, true},
 		{"idle window elapsed with one merge pending", 1, 15 * time.Minute, true},
 		{"idle window not yet elapsed", 1, 14 * time.Minute, false},
 	} {
@@ -145,17 +145,17 @@ func TestSweepBatchSuiteCountsEachBranch(t *testing.T) {
 		prior     *domain.RunOutcome // of a run queued after the merges; "" while it is open
 		want      []domain.RepoBranch
 	}{
-		{name: "no verifier scripts", noScripts: true, landings: []landing{{one, "refs/heads/main", 5}}},
+		{name: "no verifier scripts", noScripts: true, landings: []landing{{one, "refs/heads/main", 10}}},
 		{name: "Go replay without verifier scripts", noScripts: true, replay: true, landings: []landing{{one, "refs/heads/main", 1}}, want: []domain.RepoBranch{main1}},
-		{name: "one repository", landings: []landing{{one, "refs/heads/main", 4}, {one, "refs/heads/main" + delivery, 1}}, want: []domain.RepoBranch{main1}},
-		{name: "merges of two repositories do not add up", landings: []landing{{both, "repo-1:refs/heads/main", 3}, {both, "repo-2:refs/heads/main", 3}}},
-		{name: "nor do those of two branches", landings: []landing{{one, "refs/heads/main", 3}, {one, "refs/heads/release", 3}}},
-		{name: "every branch with enough", landings: []landing{{both, "repo-2:refs/heads/main", 5}, {one, "refs/heads/main", 5}, {one, "refs/heads/release", 5}},
+		{name: "one repository", landings: []landing{{one, "refs/heads/main", 9}, {one, "refs/heads/main" + delivery, 1}}, want: []domain.RepoBranch{main1}},
+		{name: "merges of two repositories do not add up", landings: []landing{{both, "repo-1:refs/heads/main", 6}, {both, "repo-2:refs/heads/main", 6}}},
+		{name: "nor do those of two branches", landings: []landing{{one, "refs/heads/main", 6}, {one, "refs/heads/release", 6}}},
+		{name: "every branch with enough", landings: []landing{{both, "repo-2:refs/heads/main", 10}, {one, "refs/heads/main", 10}, {one, "refs/heads/release", 10}},
 			want: []domain.RepoBranch{main1, release, main2}},
-		{name: "an external change counts for its branch", landings: []landing{{one, "example.invalid/alice#release", 5}}, want: []domain.RepoBranch{release}},
-		{name: "a run is open", landings: []landing{{one, "refs/heads/main", 5}}, prior: new(domain.RunOutcome(""))},
-		{name: "tested already", landings: []landing{{one, "refs/heads/main", 5}}, prior: new(domain.RunSucceeded)},
-		{name: "the run lost its lease", landings: []landing{{one, "refs/heads/main", 5}}, prior: new(domain.RunLeaseLost), want: []domain.RepoBranch{main1}},
+		{name: "an external change counts for its branch", landings: []landing{{one, "example.invalid/alice#release", 10}}, want: []domain.RepoBranch{release}},
+		{name: "a run is open", landings: []landing{{one, "refs/heads/main", 10}}, prior: new(domain.RunOutcome(""))},
+		{name: "tested already", landings: []landing{{one, "refs/heads/main", 10}}, prior: new(domain.RunSucceeded)},
+		{name: "the run lost its lease", landings: []landing{{one, "refs/heads/main", 10}}, prior: new(domain.RunLeaseLost), want: []domain.RepoBranch{main1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff := newFleetFixture(t)
@@ -203,6 +203,79 @@ func TestSweepBatchSuiteCountsEachBranch(t *testing.T) {
 			check(t, ff.svc.Sweep(t.Context()))
 			if !slices.Equal(queued, tc.want) {
 				t.Fatalf("queued %v, want %v", queued, tc.want)
+			}
+		})
+	}
+}
+
+func TestSweepBatchSuiteAfterCompletedRun(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		outcome domain.RunOutcome
+		result  domain.VerificationResult
+		pending int
+		want    int
+	}{
+		{"green waits", domain.RunSucceeded, domain.VerificationPass, 1, 0},
+		{"green runs at ten", domain.RunSucceeded, domain.VerificationPass, 10, 1},
+		{"green excludes the tested merge", domain.RunSucceeded, domain.VerificationPass, 9, 0},
+		{"red runs at one", domain.RunSucceeded, domain.VerificationFail, 1, 1},
+		{"no result runs at one", domain.RunOutcomeUnknown, "", 1, 1},
+		{"quiet window runs after the latest merge", domain.RunSucceeded, domain.VerificationPass, 2, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ff := newFleetFixture(t)
+			branch := domain.RepoBranch{RepoID: "repo-1", Branch: "refs/heads/main"}
+			ff.db.tx.repositories = []domain.Repository{{ID: branch.RepoID}}
+			pack := domain.PolicyPackPayload{VerifierScripts: []domain.VerifierScript{{ID: "full-suite", Name: "full suite", Spec: "go test ./..."}}}
+			ff.db.tx.genomes[domain.TrackPolicyPack] = domain.GenomeVersion{
+				Track: domain.TrackPolicyPack, Version: 2, PayloadJSON: string(unwrap(json.Marshal(pack))(t)),
+			}
+			d := unwrap(ff.svc.CreateDossier(t.Context(), owner, ff.draft()))(t)
+			d.State, d.ConfirmBasis = domain.DossierConfirmed, new(domain.ConfirmHuman)
+			d.RepoTargets = []domain.RepoTarget{{RepoID: branch.RepoID}}
+			put(&ff.db.tx.dossiers, d.ID, d)
+
+			run := (domain.Run{ID: "prior", Role: domain.RunVerifier, TriggerKind: domain.BatchSuiteKind(branch),
+				QueuedAt: ff.clock.at, LeasedAt: new(ff.clock.at)}).Classified()
+			put(&ff.db.tx.runs, run.ID, run)
+			receipt := RunReceipt{Outcome: tc.outcome}
+			merges := tc.pending
+			if tc.result != "" {
+				merges++ // Include the landing at the tested head.
+			}
+			for i := range merges {
+				ff.clock.at = ff.clock.at.Add(time.Minute)
+				id := domain.SHA256Hex(fmt.Appendf(nil, "merge-%d", i))
+				head := string(domain.SHA256Hex(fmt.Appendf(nil, "commit-%d", i)))
+				put(&ff.db.tx.sideEffects, id, domain.SideEffect{OpID: id, DossierID: d.ID, Action: domain.ActionMerge,
+					Target: branch.Branch, State: domain.SideEffectCommitted, ResultRef: head, UpdatedAt: ff.clock.at})
+				if i == 0 && tc.result != "" {
+					receipt.Probes = []ProbeEvidence{{CheckID: "full-suite", Result: tc.result, TestedCommit: head}}
+				}
+			}
+			latest := ff.clock.at
+			ff.clock.at = latest.Add(time.Second)
+			runCmd(t, ff, func(c command) error {
+				_, err := c.completeIsolatedRun(run, receipt, receiptEvidence{})
+				return err
+			})
+			var queued int
+			ff.dispatch.enqueueFn = func(_ context.Context, _ store.Tx, req dispatch.EnqueueRequest) (dispatch.EnqueueResult, error) {
+				if req.TriggerKind == domain.BatchSuiteKind(branch) {
+					queued++
+				}
+				return dispatch.EnqueueResult{}, nil
+			}
+			check(t, ff.svc.Sweep(t.Context()))
+			equal(t, "full suites queued after completion", queued, tc.want)
+			if tc.pending == 2 {
+				ff.clock.at = latest.Add(15*time.Minute - time.Second)
+				check(t, ff.svc.Sweep(t.Context()))
+				equal(t, "full suites queued before the quiet window ends", queued, 0)
+				ff.clock.at = latest.Add(15 * time.Minute)
+				check(t, ff.svc.Sweep(t.Context()))
+				equal(t, "full suites queued at the end of the quiet window", queued, 1)
 			}
 		})
 	}
@@ -385,7 +458,7 @@ func TestSweepBatchSuiteSkipsHistoryBeforeFullBatchWithoutShortRun(t *testing.T)
 	d.State, d.ConfirmBasis = domain.DossierConfirmed, new(domain.ConfirmHuman)
 	d.RepoTargets = []domain.RepoTarget{{RepoID: branch.RepoID}}
 	put(&ff.db.tx.dossiers, d.ID, d)
-	for i := range 5 {
+	for i := range 10 {
 		ff.clock.at = ff.clock.at.Add(time.Second)
 		id := domain.SHA256Hex(fmt.Appendf(nil, "old-merge-%d", i))
 		put(&ff.db.tx.sideEffects, id, domain.SideEffect{

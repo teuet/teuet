@@ -27,8 +27,8 @@ type BatchSuitePolicy struct {
 	IdleWindow time.Duration
 }
 
-// DefaultBatchSuitePolicy is 5 merges, or 15 minutes after the last merge.
-var DefaultBatchSuitePolicy = BatchSuitePolicy{MergeThreshold: 5, IdleWindow: 15 * time.Minute}
+// DefaultBatchSuitePolicy is 10 merges, or 15 minutes after the last merge.
+var DefaultBatchSuitePolicy = BatchSuitePolicy{MergeThreshold: 10, IdleWindow: 15 * time.Minute}
 
 // BatchSuiteDue reports whether merges, the times of those since the last run, make another one due.
 func BatchSuiteDue(merges []time.Time, now time.Time, policy BatchSuitePolicy) bool {
@@ -171,7 +171,6 @@ func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 	open := map[domain.RepoBranch]bool{}
 	short := map[domain.RepoBranch]domain.Run{}
 	counted := map[domain.RepoBranch]domain.Run{}
-	ended := map[domain.RepoBranch]time.Time{}
 	byRun := map[domain.ID]domain.RepoBranch{}
 	for _, run := range runs {
 		branch := run.BatchSuite()
@@ -190,7 +189,6 @@ func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 			}
 			continue
 		}
-		ended[branch] = later(ended[branch], *run.EndedAt)
 		if *run.Outcome != domain.RunLeaseLost && *run.Outcome != domain.RunCancelled &&
 			!run.QueuedAt.Before(counted[branch].QueuedAt) {
 			counted[branch] = run
@@ -209,11 +207,11 @@ func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 		}
 		last := counted[branch]
 		priorShort := short[branch]
-		shortHead, err := c.batchRunHead(priorShort)
+		shortHead, _, err := c.batchRunResult(priorShort)
 		if err != nil {
 			return err
 		}
-		fullHead, err := c.batchRunHead(last)
+		fullHead, green, err := c.batchRunResult(last)
 		if err != nil {
 			return err
 		}
@@ -273,19 +271,17 @@ func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 						break
 					}
 				}
-				// A batch queued before a merge can already have tested that merge.
-				if i := slices.IndexFunc(pending, func(se batchMerge) bool { return fullHead != "" && se.ResultRef == fullHead }); i >= 0 {
-					pending = pending[i+1:]
-				}
 			}
+			// Use the tested head when it matches a landing, and queue time otherwise.
+			tested := slices.IndexFunc(pending, func(se batchMerge) bool { return fullHead != "" && se.ResultRef == fullHead })
 			var since []time.Time
-			for _, se := range pending {
-				if se.UpdatedAt.After(last.QueuedAt) {
+			for _, se := range pending[tested+1:] {
+				if tested >= 0 || se.UpdatedAt.After(last.QueuedAt) {
 					since = append(since, se.UpdatedAt)
 				}
 			}
-			catchUp := len(since) > 0 && !since[0].After(ended[branch])
-			if repairLanded || catchUp || BatchSuiteDue(since, c.at, DefaultBatchSuitePolicy) {
+			retryDue := last.ID != "" && !green && len(since) > 0
+			if repairLanded || retryDue || BatchSuiteDue(since, c.at, DefaultBatchSuitePolicy) {
 				kind = domain.BatchSuiteKind(branch)
 			}
 		}
@@ -387,13 +383,19 @@ func (c command) batchReopen(id domain.ID) (batchReopen, error) {
 	return batchReopen{}, nil
 }
 
-func (c command) batchRunHead(run domain.Run) (string, error) {
+func (c command) batchRunResult(run domain.Run) (string, bool, error) {
 	rows, err := c.runReceipts([]domain.Run{run})
 	if err != nil || len(rows) == 0 {
-		return "", err
+		return "", false, err
 	}
-	head, _ := batchResult(rows[len(rows)-1])
-	return head, nil
+	row := rows[len(rows)-1]
+	head, _ := batchResult(row)
+	return head, batchPassed(run, row, head), nil
+}
+
+func batchPassed(run domain.Run, row domain.AuditRow, head string) bool {
+	return *run.Outcome == domain.RunSucceeded && head != "" &&
+		!slices.ContainsFunc(row.Detail.Changes, func(ch domain.FieldChange) bool { return ch.Field == failedChecksField })
 }
 
 func batchResult(row domain.AuditRow) (string, []batchFailureRecord) {
@@ -1026,8 +1028,7 @@ func (c command) batchHistory(branch domain.RepoBranch, includeShort bool) (time
 			continue
 		}
 		head, failures := batchResult(row)
-		if *run.Outcome == domain.RunSucceeded && head != "" &&
-			!slices.ContainsFunc(row.Detail.Changes, func(ch domain.FieldChange) bool { return ch.Field == failedChecksField }) {
+		if batchPassed(run, row, head) {
 			return *run.LeasedAt, head, known, nil
 		}
 		for _, failure := range failures {
