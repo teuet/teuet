@@ -660,7 +660,7 @@ Count each token once, in order:
 - Long history when the median call exceeds 64 000 tokens. Count cached input after allowing one peak-sized call and subtracting observed waiting.
 - Remaining tokens of repeated rounds (rejection, conflict or failed check), repeated reviews and rounds without a result.
 - Remaining tokens above three times the median of finished runs of the same role, work type and complexity tier in this project over seven days. A kind needs five measured runs. Count rounds without a kind median as unmeasured for this part.
-- Hosted supervisor tokens above 30% of the same person's worker tokens over the same day. Count unassigned supervisor usage too.
+- Hosted supervisor tokens above 30% of the same person's worker tokens over the same day. Count unassigned supervisor usage too. Worker runs without a number add nothing to the allowance; when no worker run has one, the share is unavailable.
 
 The alert names the largest part, its tokens and share, and its three largest contributors. For each run include the item, round, run ID, tokens, model calls, median tokens per call and tokens before the first write where recorded. Hosted usage identifies its session and item where recorded.
 

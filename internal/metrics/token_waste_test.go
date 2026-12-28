@@ -205,3 +205,28 @@ func TestTokenWasteWaitingAndLongHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestTokenWasteSupervisorWithUnmeasuredWorker(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		measured, waste int64
+		unavailable     string
+	}{
+		{"some workers measured", 1000, 3500, ""},
+		{"no worker measured", -1, 0, "no worker run reported tokens"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newWasteLedger()
+			item := l.item("alice", "T-1", domain.DossierRunning)
+			for range 5 {
+				l.run(item, domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, tc.measured)
+			}
+			l.run(item, domain.RunWorker, domain.RunCauseFirst, domain.RunCancelled, -1)
+			s := l.share(domain.AuditRow{Kind: domain.EventHostedTokenUsage, EntityID: "alice", At: l.at,
+				Detail: domain.EventDetail{TokenIncrease: &domain.HostedTokenUsage{Session: "session-1", Tokens: new(int64(5000))}}})
+			if s.Waste != tc.waste || s.Unavailable != tc.unavailable || s.Unmeasured == 0 {
+				t.Fatalf("unexpected supervisor share: %+v, waste %d, unmeasured %d", s, s.Waste, s.Unmeasured)
+			}
+		})
+	}
+}

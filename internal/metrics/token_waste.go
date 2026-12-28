@@ -229,7 +229,8 @@ func MeasureTokenWaste(dossiers []domain.Dossier, runs []domain.Run, usage []dom
 }
 
 func (s *wasteShare) finish() {
-	if !s.workersMissing {
+	noWorkerTokens := s.workers == 0 && s.workersMissing && len(s.supervisors) > 0
+	if !noWorkerTokens {
 		allowance := s.workers * audit.TokenWasteSupervisorPercent / 100
 		// Spend the allowance on the smallest sessions first.
 		sessions := slices.SortedFunc(maps.Values(s.supervisors), func(a, b domain.TokenWasteRun) int {
@@ -246,6 +247,8 @@ func (s *wasteShare) finish() {
 		s.Unavailable = fmt.Sprintf("%d finished rounds, %d needed", s.FinishedRounds, audit.TokenWasteMinSample)
 	case s.Total == 0:
 		s.Unavailable = "no run reported tokens"
+	case noWorkerTokens:
+		s.Unavailable = "no worker run reported tokens"
 	}
 	if s.Total > 0 {
 		s.Share = 100 * float64(s.Waste) / float64(s.Total)

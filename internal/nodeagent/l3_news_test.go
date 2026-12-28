@@ -389,15 +389,14 @@ func TestOpenDecisionComesAgainOnlyWhenItChanged(t *testing.T) {
 	h.woken([]string{"Item a: alert slow"})
 }
 
-func TestOpenDecisionIgnoresTokensAgesAndOrderButWakesOnRealChanges(t *testing.T) {
+func TestOpenDecisionIgnoresAgesAndOrderButWakesOnRealChanges(t *testing.T) {
 	h := newNewsHost(t)
 	deadline := baseTime.Add(2 * time.Hour)
-	askLine := func(tokens int64, since time.Time, opts []string) domain.StatusLine {
+	askLine := func(since time.Time, opts []string) domain.StatusLine {
 		return domain.StatusLine{
 			DossierID: "item-a", Ref: "ask-1", Group: domain.StatusNeedsYou,
 			Title: "Item A", Why: "ask", Question: "Ship now?", Next: "answer",
-			Since:  since,
-			Tokens: &domain.ItemTokens{Workers: 1000, Supervisor: tokens, Over: true},
+			Since: since,
 			Ask: &domain.Ask{
 				ID: "ask-1", Question: "Ship now?", Options: opts,
 				Deadline: deadline, State: domain.AskOpen,
@@ -405,21 +404,21 @@ func TestOpenDecisionIgnoresTokensAgesAndOrderButWakesOnRealChanges(t *testing.T
 		}
 	}
 	other := alertLine("item-b", "slow")
-	line := askLine(1500, baseTime, []string{"keep", "drop"})
+	line := askLine(baseTime, []string{"keep", "drop"})
 	h.events = append(h.events, domain.WaitInboxResult{Count: 1, Status: []domain.StatusLine{line}, Open: []domain.StatusLine{line, other}})
 	h.ticks(time.Minute)
 	h.woken([]string{"Item A: ask Ship now?", "Item item-b: alert slow"})
 
-	// Growing supervisor tokens (545%, 653%), moving ages, and reordering Open or Options do not wake.
-	for _, tokens := range []int64{5450, 6530} {
-		moved := askLine(tokens, baseTime.Add(15*time.Minute), []string{"drop", "keep"})
+	// Moving ages and reordering Open or Options do not wake.
+	for _, age := range []time.Duration{5 * time.Minute, 15 * time.Minute} {
+		moved := askLine(baseTime.Add(age), []string{"drop", "keep"})
 		h.events = append(h.events, domain.WaitInboxResult{Count: 1, Status: []domain.StatusLine{moved}, Open: []domain.StatusLine{other, moved}})
 		h.ticks(time.Minute)
 		h.woken()
 	}
 
 	// New options wake once.
-	withOption := askLine(6530, baseTime.Add(20*time.Minute), []string{"keep", "drop", "defer"})
+	withOption := askLine(baseTime.Add(20*time.Minute), []string{"keep", "drop", "defer"})
 	h.events = append(h.events, domain.WaitInboxResult{Count: 1, Status: []domain.StatusLine{withOption}, Open: []domain.StatusLine{withOption, other}})
 	h.ticks(time.Minute)
 	h.woken([]string{"Item A: ask Ship now?"})
