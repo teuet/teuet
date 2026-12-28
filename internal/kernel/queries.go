@@ -1037,7 +1037,7 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 		id := *run.DossierID
 		if cause := wait.ResourceCause(); cause != "" {
 			wait.Since = run.QueuedAt
-			if usage := run.Resources; usage != nil && usage.Cause == cause && usage.Since != nil {
+			if usage := run.Resources; usage != nil && usage.Since != nil && (usage.Cause == cause || usage.Cause == wait.LeaseCause) {
 				wait.Since = time.UnixMicro(*usage.Since).UTC()
 			}
 		}

@@ -38,7 +38,8 @@ func (c command) observeRunWaits() error {
 		if run.LeaseEpoch != 0 {
 			continue
 		}
-		cause := cmp.Or(waits[run.ID].ResourceCause(), domain.WaitUnobserved)
+		wait := waits[run.ID]
+		cause := cmp.Or(wait.LeaseCause, wait.ResourceCause(), domain.WaitUnobserved)
 		if run.Resources != nil && run.Resources.Cause == cause || run.Resources == nil && cause == domain.WaitUnobserved {
 			continue
 		}
@@ -66,7 +67,7 @@ func (c command) recordWaitBeforeQueue(d domain.Dossier, run *domain.Run) error 
 		if !domain.WaitRecorded(row) {
 			continue
 		}
-		wait := domain.DossierWait{WaitingOn: d.WaitingOn, Detail: &domain.WaitDetail{Token: row.Detail.ReasonCode}}
+		wait := domain.DossierWait{WaitingOn: d.WaitingOn, Detail: domain.ReasonDetail(row.Detail.ReasonCode)}
 		cause := wait.ResourceCause()
 		if cause == "" || !c.at.After(row.At) {
 			return nil

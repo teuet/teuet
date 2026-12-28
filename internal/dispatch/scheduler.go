@@ -633,25 +633,27 @@ type leaseQueue struct {
 	now         time.Time
 	reportWaits bool
 
-	pools    []domain.PoolSnapshot
-	inFlight map[domain.ID]int
-	krs      map[domain.ID]domain.KeyResult
-	dossiers map[domain.ID]domain.Dossier
-	history  map[domain.ID][]domain.Run
+	pools        []domain.PoolSnapshot
+	inFlight     map[domain.ID]int
+	liveInFlight map[domain.ID]int
+	krs          map[domain.ID]domain.KeyResult
+	dossiers     map[domain.ID]domain.Dossier
+	history      map[domain.ID][]domain.Run
 
-	nodes         []domain.Node
-	room          map[domain.ID]domain.NodeCapacity
-	fullResources map[domain.ID][]string
-	repoResources map[domain.ID]map[string]int
-	returning     map[domain.ID]bool
-	nodeProcess   bool
-	sampleBusy    bool
-	usage         usage
-	liveUsage     usage
-	first         usage
-	holders       []domain.Run
-	firstRuns     map[domain.ID]bool
-	continued     map[domain.ID]int
+	nodes          []domain.Node
+	room           map[domain.ID]domain.NodeCapacity
+	fullResources  map[domain.ID][]string
+	repoResources  map[domain.ID]map[string]int
+	returning      map[domain.ID]bool
+	nodeProcess    bool
+	sampleBusy     bool
+	liveSampleBusy bool
+	usage          usage
+	liveUsage      usage
+	first          usage
+	holders        []domain.Run
+	firstRuns      map[domain.ID]bool
+	continued      map[domain.ID]int
 }
 
 type leaseChoice struct {
@@ -684,7 +686,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		if err != nil {
 			return PullResult{}, err
 		}
-		if q.reportWaits && wait.Detail != nil {
+		if q.reportWaits && (wait.Detail != nil || wait.LeaseCause != "") {
 			waits[run.ID] = wait
 		}
 		node := choice.arm.node.ID
@@ -703,7 +705,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 				}
 				if q.reportWaits {
 					resource := fmt.Sprintf("resource %q", name)
-					waits[run.ID] = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{
+					waits[run.ID] = domain.DossierWait{WaitingOn: domain.WaitNode, LeaseCause: domain.WaitNamed, Detail: &domain.WaitDetail{
 						Token: fmt.Sprintf("waiting for %s on %s", resource, node), Resource: resource,
 					}}
 				}
@@ -919,17 +921,19 @@ func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, q
 	q.sampleBusy = slices.ContainsFunc(allRuns, func(r domain.Run) bool {
 		return q.weekly(r) && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
 	})
+	q.liveSampleBusy = q.sampleBusy
 	q.first = usage{busy: map[domain.ID]int{}}
 	q.firstRuns = map[domain.ID]bool{}
-	if slices.ContainsFunc(queued, func(run domain.Run) bool {
+	workers := slices.ContainsFunc(queued, func(run domain.Run) bool {
 		return itemWorker(run) && (q.reportWaits || keys[run.ID].rank == 2)
-	}) {
+	})
+	if workers || q.reportWaits {
 		for _, run := range allRuns {
 			if run.LeaseEpoch == 0 || run.EndedAt != nil {
 				continue
 			}
 			q.holders = append(q.holders, run)
-			if itemWorker(run) {
+			if workers && itemWorker(run) {
 				history, err := q.dossierRuns(ctx, *run.DossierID)
 				if err != nil {
 					return false, err
@@ -944,6 +948,8 @@ func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, q
 	q.liveUsage = q.usage
 	if q.reportWaits {
 		q.liveUsage.busy = maps.Clone(q.usage.busy)
+		q.liveUsage.reached = maps.Clone(q.usage.reached)
+		q.liveInFlight = maps.Clone(q.inFlight)
 	}
 	q.continued = map[domain.ID]int{}
 	return true, nil
@@ -991,7 +997,7 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 		if hold, err := itemHold(ctx, tx, d, q.krs[d.KRID], run.Role, run.Kind.In(domain.KindShadow, domain.KindSample)); err != nil {
 			return leaseChoice{}, domain.DossierWait{}, err
 		} else if hold.Detail != nil {
-			return leaseChoice{}, domain.DossierWait{}, nil
+			return leaseChoice{}, domain.DossierWait{LeaseCause: domain.WaitItemHold}, nil
 		}
 		// Check the live delivery before even the stranded-verifier repair can write.
 		if t := req.Target; t != nil && (d.Delivery == nil || d.Delivery.IntentRev != t.IntentRev ||
@@ -1004,7 +1010,7 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 				return leaseChoice{}, domain.DossierWait{}, err
 			}
 			if waiting {
-				return leaseChoice{}, domain.DossierWait{WaitingOn: domain.WaitNone, Since: run.QueuedAt,
+				return leaseChoice{}, domain.DossierWait{WaitingOn: domain.WaitNone, Since: run.QueuedAt, LeaseCause: domain.WaitEarlierRun,
 					Detail: &domain.WaitDetail{Token: domain.ReviewWaitingForChecks}}, nil
 			}
 		}
@@ -1028,18 +1034,18 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 				}
 			}
 			if run.Role == domain.RunVerifier && !progress.CanVerify(d) {
-				return leaseChoice{}, domain.DossierWait{}, nil
+				return leaseChoice{}, domain.DossierWait{LeaseCause: domain.WaitEarlierRun}, nil
 			}
 			if run.Role == domain.RunMerge {
 				if !progress.Cleared || !progress.MergeChecksPassed {
-					return leaseChoice{}, domain.DossierWait{}, nil
+					return leaseChoice{}, domain.DossierWait{LeaseCause: domain.WaitEarlierRun}, nil
 				}
 				retryAt, _, err := MergeRetryAt(ctx, tx, d, progress.DeliveryReviewStatus)
 				if err != nil {
 					return leaseChoice{}, domain.DossierWait{}, err
 				}
 				if now.Before(retryAt) {
-					return leaseChoice{}, domain.DossierWait{}, nil
+					return leaseChoice{}, domain.DossierWait{LeaseCause: domain.WaitItemHold}, nil
 				}
 			}
 		}
@@ -1055,7 +1061,11 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 		if run.Kind == domain.KindSample {
 			// At most one review of the weekly draw holds a live lease (SPEC §5.6).
 			if q.weekly(run) && q.sampleBusy {
-				return leaseChoice{}, domain.DossierWait{}, nil
+				cause := domain.WaitQueueTurn
+				if q.liveSampleBusy {
+					cause = domain.WaitCapacity
+				}
+				return leaseChoice{}, domain.DossierWait{LeaseCause: cause}, nil
 			}
 			review, err := DeliveryReview(ctx, tx, d)
 			if err != nil {
@@ -1089,7 +1099,7 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 		}
 		budget = NewBudgetFacts([]domain.Dossier{dossier}, history, now, run.ID).Dossier(dossier)
 		if budget.capReached(dossier.Budget, run.Role, run.Kind.In(domain.KindShadow, domain.KindSample)) != "" {
-			return leaseChoice{}, domain.DossierWait{}, nil
+			return leaseChoice{}, domain.DossierWait{LeaseCause: domain.WaitLimit}, nil
 		}
 	}
 	exclude, err := runExclusions(ctx, tx, run, q.pools)
@@ -1103,7 +1113,7 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 		}
 		if run.Role == domain.RunWorker {
 			if runtime := checkingPreference(dossier, q.nodes, q.room, out.survivors); runtime != "" {
-				return filterOutcome{waitReason: domain.WaitNode, cause: "waiting for the first check of " + runtime}
+				return filterOutcome{waitReason: domain.WaitNode, cause: "waiting for the first check of " + runtime, resource: domain.WaitCheckPlace}
 			}
 		}
 		return out
@@ -1114,7 +1124,9 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 	}
 	filtered := filter(q.inFlight, returning)
 	var limit *domain.RunLimit
+	var limitArmsBeforeQueue []armCandidate
 	if run.Role == domain.RunWorker {
+		limitArmsBeforeQueue = filtered.survivors
 		filtered.survivors, limit = limitArms(q.usage.reached, dossier.KRID, filtered.survivors)
 	}
 	if len(filtered.survivors) == 0 && !q.reportWaits {
@@ -1142,25 +1154,29 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 			ranked[0] = local
 		}
 	}
-	var holdFirst func(armCandidate) string
+	var holdFirst func(armCandidate) (string, string)
 	if firstRound {
-		holdFirst = func(arm armCandidate) string {
+		holdFirst = func(arm armCandidate) (string, string) {
 			switch {
 			case key.firstBy == 2 && q.usage.neededByContinued(arm, q.room, q.continued, now):
-				return "waiting for continued work to take its turn"
+				return "waiting for continued work to take its turn", domain.WaitQueueTurn
 			case q.usage.reservesWorker(arm, q.room, q.first.busy, now):
-				return "waiting for a place beyond the one reserved for continued work"
+				return "waiting for a place beyond the one reserved for continued work", domain.WaitCapacity
 			}
-			return ""
+			return "", ""
 		}
 	}
 	repo := cmp.Or(dossier.SingleRepo(), run.BatchSuite().RepoID)
-	selected, wait := q.usage.choose(run, ranked, q.room, holdFirst, repo)
+	var waitQueue *leaseQueue
+	if q.reportWaits {
+		waitQueue = q
+	}
+	selected, wait := q.usage.choose(run, ranked, q.room, holdFirst, repo, waitQueue)
 	if previewing {
 		if selected.node.ID != "" {
 			scopes := map[domain.ID]bool{}
 			for _, arm := range ranked {
-				if choice, _ := q.usage.choose(run, []armCandidate{arm}, q.room, nil, repo); choice.node.ID == "" {
+				if choice, _ := q.usage.choose(run, []armCandidate{arm}, q.room, nil, repo, nil); choice.node.ID == "" {
 					continue
 				}
 				if namedResourceWriter(run) {
@@ -1209,11 +1225,18 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 	}
 	switch {
 	case held || vendor.minutes < 0 && len(ranked) == 0:
-		wait = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: VendorWaitPrefix + domain.PoolVendor(vendor.avoid)}}
+		wait = domain.DossierWait{WaitingOn: domain.WaitNode, LeaseCause: domain.WaitPool, Detail: &domain.WaitDetail{Token: VendorWaitPrefix + domain.PoolVendor(vendor.avoid)}}
 	case limit != nil && len(ranked) == 0:
 		wait = limitWait(*limit)
+		if arms, _ := limitArms(q.liveUsage.reached, dossier.KRID, limitArmsBeforeQueue); len(arms) != 0 {
+			wait.LeaseCause = domain.WaitQueueTurn
+		}
 	case filtered.cause != "":
-		wait = domain.DossierWait{WaitingOn: filtered.waitReason, Detail: &domain.WaitDetail{Token: filtered.cause}}
+		wait = domain.DossierWait{WaitingOn: filtered.waitReason, Detail: &domain.WaitDetail{Token: filtered.cause, Resource: filtered.resource}}
+		wait.LeaseCause = cmp.Or(wait.ResourceCause(), domain.WaitPool)
+		if filtered.rejection == RejectQuota && len(filter(q.liveInFlight, returning).survivors) != 0 {
+			wait.LeaseCause = domain.WaitQueueTurn
+		}
 	}
 	if itemWorker(run) && !firstRound && !held && q.usage.reached[dossier.KRID].Scope == "" &&
 		(wait.WaitingOn != domain.WaitQuota || filtered.rejection == RejectQuota) {
@@ -1223,8 +1246,12 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 			if cause == domain.WaitMemory || cause == domain.WaitPressure || cause == domain.WaitLimit {
 				reason += " · " + wait.Detail.Token
 			}
-			wait = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: reason, Resource: cause}}
+			wait = domain.DossierWait{WaitingOn: domain.WaitNode, LeaseCause: cmp.Or(wait.LeaseCause, cause, domain.WaitCapacity),
+				Detail: &domain.WaitDetail{Token: reason, Resource: cause}}
 		}
+	}
+	if pinned != nil && len(filtered.survivors) == 0 && wait.Detail == nil {
+		wait.LeaseCause = domain.WaitPool
 	}
 	if wait.Detail != nil && !isDeterministicRole(run.Role) && len(ranked) > 0 {
 		wait.Detail.Model = cmp.Or(modelName(ranked[0].model), ranked[0].pool.Runtime)

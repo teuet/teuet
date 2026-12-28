@@ -128,7 +128,11 @@ func TestResourceReportCountsNamedResourceWaits(t *testing.T) {
 			for _, name := range []string{"compile", "gpu"} {
 				run := domain.Run{ID: domain.ID(name), Role: domain.RunWorker, QueuedAt: testTime}
 				ev := event(run.ID, domain.EventRunQueued, domain.EntityRun, run.ID)
-				run.ObserveWait(fmt.Sprintf("resource %q", name), testTime, &ev.Detail)
+				cause := domain.WaitNamed
+				if name == "gpu" {
+					cause = fmt.Sprintf("resource %q", name)
+				}
+				run.ObserveWait(cause, testTime, &ev.Detail)
 				if name == "gpu" {
 					ev.At = testTime.Add(4 * time.Minute)
 					run.CloseWait(ev.At, &ev.Detail)

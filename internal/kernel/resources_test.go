@@ -171,6 +171,100 @@ func TestResourceWaitsThroughStatusBriefAndEfficiency(t *testing.T) {
 	equal(t, "check minutes in the same 24 hours", clipped.WaitMinutes[domain.WaitCheckPlace], 1.0)
 }
 
+func TestQueuedRunWaitCauses(t *testing.T) {
+	start := time.Date(2030, 2, 1, 0, 0, 0, 0, time.UTC)
+	svc, db, kr, node, actor := newSteerReachFixture(t, start)
+	s := svc.(*service)
+	clock := s.clock.(*manualClock)
+	ctx := t.Context()
+	var leases []domain.LeaseHeartbeat
+	beat := func(capacity domain.NodeCapacity) {
+		t.Helper()
+		unwrap(svc.Heartbeat(ctx, actor, HeartbeatRequest{NodeID: node.ID, Capacity: &capacity, Leases: leases}))(t)
+	}
+	deliver := func(goal string, checks ...domain.Check) domain.Dossier {
+		t.Helper()
+		d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: kr.ID, Owner: owner.ID,
+			Intent: domain.IntentDraft{Goal: goal, Acceptance: checks}}))(t)
+		return DeliverForTest(t, db, svc, d, clock.at)
+	}
+	pull := func(d domain.Dossier, role domain.RunRole) {
+		t.Helper()
+		got := unwrap(svc.PullLease(ctx, actor, acceptancePull(node.ID, d, role)))(t)
+		equal(t, "lease "+string(role), got.Leased, true)
+		leases = append(leases, domain.LeaseHeartbeat{RunID: got.Run.ID, LeaseEpoch: got.Run.LeaseEpoch})
+	}
+	beat(domain.NodeCapacity{More: 1, Verifiers: 1})
+	probe := domain.Check{ID: "smoke", Kind: domain.CheckProbe, Required: true, Spec: "go test"}
+	checking := deliver("Check the first change", probe)
+	waiting := deliver("Check the second change", probe)
+	reviewing := deliver("Review the third change")
+	pull(checking, domain.RunVerifier)
+	pull(reviewing, domain.RunReviewer)
+	check(t, s.update(ctx, l0, func(c command) error {
+		_, err := s.cfg.Dispatch.Enqueue(ctx, c.tx, dispatch.EnqueueRequest{
+			DossierID: reviewing.ID, Role: domain.RunAuditor, Now: c.at,
+		})
+		return err
+	}))
+	clock.at = start.Add(time.Minute)
+	beat(domain.NodeCapacity{Active: 1, Verifying: 1})
+	check(t, svc.Sweep(ctx))
+	clock.at = start.Add(2 * time.Minute)
+	check(t, svc.Sweep(ctx))
+	report := unwrap(svc.EfficiencyView(ctx, domain.TimeRange{From: start, To: clock.at}))(t).TokenReport.Resources
+	for cause, minutes := range map[string]float64{domain.WaitEarlierRun: 3, domain.WaitCheckPlace: 1} {
+		if got := report.WaitMinutes[cause]; got != minutes {
+			t.Errorf("%s minutes = %g, want %g", cause, got, minutes)
+		}
+	}
+	for _, want := range []struct {
+		item  domain.ID
+		role  domain.RunRole
+		cause string
+	}{
+		{checking.ID, domain.RunReviewer, domain.WaitEarlierRun},
+		{reviewing.ID, domain.RunAuditor, domain.WaitEarlierRun},
+		{waiting.ID, domain.RunVerifier, domain.WaitCheckPlace},
+	} {
+		runs := runsFor(t, db, want.item)
+		i := slices.IndexFunc(runs, func(r domain.Run) bool { return r.Role == want.role && r.LeaseEpoch == 0 && r.EndedAt == nil })
+		if i < 0 {
+			t.Errorf("no queued %s for %s", want.role, want.item)
+			continue
+		}
+		r := runs[i]
+		if r.Resources == nil || r.Resources.Cause != want.cause {
+			t.Errorf("%s resources = %+v, want %q", want.role, r.Resources, want.cause)
+			continue
+		}
+		if r.Resources.Wait == nil || r.Resources.Wait.ByCause[domain.WaitUnobserved] != 1 {
+			t.Errorf("%s resources = %+v, want one unobserved minute before the first sweep", want.role, r.Resources)
+		}
+	}
+	later := deliver("Check the fourth change", probe)
+	beat(domain.NodeCapacity{Active: 1, Verifying: 1, Verifiers: 1})
+	check(t, svc.Sweep(ctx))
+	clock.at = clock.at.Add(time.Minute)
+	report = unwrap(svc.EfficiencyView(ctx, domain.TimeRange{From: start.Add(2 * time.Minute), To: clock.at}))(t).TokenReport.Resources
+	equal(t, "queue turn minutes", report.WaitMinutes[domain.WaitQueueTurn], 1.0)
+	equal(t, "reasonless minutes", report.WaitMinutes[domain.WaitUnobserved], 1.0)
+	for _, item := range []domain.Dossier{waiting, later} {
+		runs := runsFor(t, db, item.ID)
+		i := slices.IndexFunc(runs, func(r domain.Run) bool { return r.Role == domain.RunVerifier && r.LeaseEpoch == 0 && r.EndedAt == nil })
+		if i < 0 {
+			t.Fatalf("no queued verifier for %s", item.Intent.Goal)
+		}
+		cause := domain.WaitUnobserved
+		if item.ID == later.ID {
+			cause = domain.WaitQueueTurn
+		}
+		if resources := runs[i].Resources; resources == nil || resources.Cause != cause {
+			t.Errorf("verifier for %s resources = %+v, want %q", item.Intent.Goal, resources, cause)
+		}
+	}
+}
+
 func TestPoolRunwaySharesUseWithOtherRoles(t *testing.T) {
 	start := time.Date(2030, 2, 1, 0, 0, 0, 0, time.UTC)
 	now := start.Add(2 * time.Hour)
@@ -253,4 +347,31 @@ func TestHeartbeatReturnsLedgerMemory(t *testing.T) {
 	equal(t, "machine upper quartile", result.Memory[""][domain.RunVerifier], uint64(13))
 	equal(t, "repo without peaks", len(result.Memory["repo-c"]), 0)
 	equal(t, "role without peaks", len(result.Memory["repo-a"]), 1)
+}
+
+func TestPoolShortageBeforeARunIsQueued(t *testing.T) {
+	start := time.Date(2030, 2, 1, 0, 0, 0, 0, time.UTC)
+	svc, db, kr, node, actor := newSteerReachFixture(t, start)
+	s := svc.(*service)
+	ctx := t.Context()
+	check(t, s.update(ctx, l0, func(c command) error { return c.markPoolUnavailable("pool", domain.PoolUnavailableAwaitingProbe, "") }))
+	d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: kr.ID, Owner: owner.ID,
+		Intent: domain.IntentDraft{Goal: "Wait for a pool"}}))(t)
+	check(t, svc.Sweep(ctx))
+	equal(t, "runs without a pool", len(runsFor(t, db, d.ID)), 0)
+	now := unwrap(svc.Now(ctx, owner.ID))(t)
+	brief := unwrap(svc.L3Brief(ctx, owner, owner.ID))(t)
+	for _, shortage := range []*domain.CapacityShortages{now.Shortages, brief.Shortages} {
+		if shortage == nil || len(shortage.Waiting) != 1 || shortage.Waiting[0].Cause != domain.WaitPool ||
+			shortage.Waiting[0].Longest != domain.ID(d.Handle.Handle) {
+			t.Errorf("shortage = %+v, want one pool wait for %s", shortage, d.Handle.Handle)
+		}
+	}
+	s.clock.(*manualClock).at = start.Add(time.Minute)
+	unwrap(svc.ReportProbe(ctx, actor, ReportProbeRequest{NodeID: node.ID, PoolID: "pool", Runtime: "test", OK: true, Models: []string{"strong"}}))(t)
+	check(t, svc.Sweep(ctx))
+	runs := runsFor(t, db, d.ID)
+	if len(runs) != 1 || runs[0].Resources == nil || runs[0].Resources.Wait == nil || runs[0].Resources.Wait.ByCause[domain.WaitPool] != 1 {
+		t.Fatalf("runs after the pool returned = %+v, want one with a pool minute", runs)
+	}
 }

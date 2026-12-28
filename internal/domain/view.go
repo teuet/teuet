@@ -53,6 +53,8 @@ type InboxGroup struct {
 
 // DossierWait reports a kernel-computed wait or stall with its supporting evidence (SPEC §2.1, §14.1).
 type DossierWait struct {
+	// LeaseCause classifies a queued run for accounting when its presentation differs.
+	LeaseCause string       `json:"-"`
 	DossierID  ID           `json:"dossier_id"`
 	State      DossierState `json:"state"`
 	WaitingOn  WaitingOn    `json:"waiting_on"`
