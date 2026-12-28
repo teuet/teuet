@@ -1600,8 +1600,11 @@ func (c command) reconcileDeliveryOn(d domain.Dossier, pools []domain.PoolSnapsh
 			return d, err
 		}
 	}
-	if waitingForAsk(asks) {
-		return d, err
+	if ask := domain.BlockingAsk(asks, ""); ask != nil {
+		if ask.Is(domain.AboutInconclusive) {
+			return c.releaseNodeHold(d, ask)
+		}
+		return d, nil
 	}
 	if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
 		// An unknown external change of an earlier goal holds the publication, not the review.
@@ -1703,7 +1706,7 @@ func (c command) reconcileDeliveryOn(d domain.Dossier, pools []domain.PoolSnapsh
 		}
 		req := dispatch.EnqueueRequest{DossierID: d.ID, Role: role, Provenance: domain.RunFromScheduled, Pools: pools}
 		if role == domain.RunVerifier {
-			hold, tip, failoverFrom, err := c.environmentRetry(d, runs, inconclusive, observedTip)
+			hold, tip, failoverFrom, err := c.environmentRetry(d, runs, inconclusive, observedTip, asks)
 			if err != nil {
 				return d, err
 			}
@@ -1765,7 +1768,7 @@ var environmentRetryBackoff = []time.Duration{2 * time.Minute, 5 * time.Minute, 
 type inconclusiveProbe struct {
 	at     time.Time
 	scoped domain.ProbeResult
-	other  bool
+	checks []domain.ProbeResult
 }
 
 // inconclusiveVerifiers identifies runs that must be retried.
@@ -1788,9 +1791,8 @@ func (c command) inconclusiveVerifiers(d domain.Dossier) (map[domain.ID]inconclu
 			probe.at = p.RecordedAt
 			if p.CheckID == domain.ScopedCheckID {
 				probe.scoped = p
-			} else {
-				probe.other = true
 			}
+			probe.checks = append(probe.checks, p)
 			out[p.RunID] = probe
 		}
 	}
@@ -1801,7 +1803,7 @@ func (c command) inconclusiveVerifiers(d domain.Dossier) (map[domain.ID]inconclu
 // inconclusive runs are retried after a backoff on a different node when one exists (failoverFrom);
 // the third holds the dossier with waiting_on=node. Scoped timeouts keep backing off and retrying,
 // while a check blocked solely by a red base waits for the target branch to move.
-func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclusive map[domain.ID]inconclusiveProbe, observedTip string) (hold bool, tip string, failoverFrom *domain.ID, err error) {
+func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclusive map[domain.ID]inconclusiveProbe, observedTip string, asks []domain.Ask) (hold bool, tip string, failoverFrom *domain.ID, err error) {
 	var verifiers []domain.Run
 	for _, run := range runs {
 		if run.Role == domain.RunVerifier && run.Kind != domain.KindShadow && run.IntentRev == d.Intent.Rev && run.EndedAt != nil {
@@ -1815,7 +1817,7 @@ func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclus
 		if !ok {
 			break
 		}
-		if !probe.other && len(d.RepoTargets) == 1 {
+		if len(probe.checks) == 1 && len(d.RepoTargets) == 1 {
 			base, err := dispatch.RedScopedBase(c.ctx, c.tx, probe.scoped)
 			if err != nil {
 				return false, "", nil, err
@@ -1865,11 +1867,37 @@ func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclus
 		backoff := environmentRetryBackoff[min(n, len(environmentRetryBackoff))-1]
 		return c.at.Before(probe.at.Add(backoff)), "", &last.ID, nil
 	}
+	key := domain.AboutInconclusive.Key(string(last.ID))
+	for _, ask := range asks {
+		if ask.RootCauseKey != key {
+			continue
+		}
+		if ask.State == domain.AskAnswered && ask.AnswerOption != nil && *ask.AnswerOption == domain.RerunCheckOption {
+			return false, "", &last.ID, nil
+		}
+		if ask.State == domain.AskWithdrawn {
+			changed, err := c.nodeBuildChangedSince(probe.at)
+			if changed || err != nil {
+				return false, "", &last.ID, err
+			}
+		}
+	}
+	if n >= 2 {
+		previous := inconclusive[verifiers[len(verifiers)-2].ID]
+		if asked, err := c.askAboutInconclusive(d, key, probe, previous, n > len(environmentRetryBackoff)); asked || err != nil {
+			return asked, "", nil, err
+		}
+	}
 	if n >= len(environmentRetryBackoff) {
 		if d.WaitingOn != domain.WaitNode {
 			_, err = c.setWaiting(d, domain.WaitNode, "environment_probe_inconclusive")
+			return true, "", nil, err
 		}
-		return true, "", nil, err
+		if !c.at.Before(probe.at.Add(nodeHoldRetry)) {
+			return false, "", &last.ID, nil
+		}
+		changed, err := c.nodeBuildChangedSince(probe.at)
+		return !changed, "", &last.ID, err
 	}
 	return c.at.Before(probe.at.Add(environmentRetryBackoff[n-1])), "", &last.ID, nil
 }

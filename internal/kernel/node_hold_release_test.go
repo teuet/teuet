@@ -8,9 +8,16 @@ import (
 	"github.com/teuet/teuet/internal/steer"
 )
 
-// A dossier held on its node by environment-inconclusive probes must release itself: a fresh
-// verifier runs when a node reports a new build, every 30 minutes otherwise, and on reactivate.
+// A held dossier gets one verifier retry on a new build or when the owner reactivates it.
 func TestNodeHoldReleasesOnNewBuildAndOnReactivate(t *testing.T) {
+	for _, trigger := range []string{"new build", "reactivate"} {
+		t.Run(trigger, func(t *testing.T) {
+			testNodeHoldRelease(t, trigger)
+		})
+	}
+}
+
+func testNodeHoldRelease(t *testing.T, trigger string) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 	draft := ff.draft()
@@ -57,28 +64,21 @@ func TestNodeHoldReleasesOnNewBuildAndOnReactivate(t *testing.T) {
 	advance(nodeHoldRetry - time.Minute)
 	equal(t, "still held", verifiers(), 3)
 
-	// A new build releases the hold at once.
-	heartbeat("new")
-	check(t, ff.svc.Sweep(ctx))
-	equal(t, "verifier after new build", verifiers(), 4)
+	if trigger == "new build" {
+		heartbeat("new")
+		check(t, ff.svc.Sweep(ctx))
+	} else {
+		got := ff.dossier(d.ID)
+		unwrap(ff.svc.ApplySteer(ctx, owner, steer.Request{
+			DossierID: d.ID, BaseRev: &got.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerReactivate,
+		}))(t)
+	}
+	equal(t, "one verifier after release", verifiers(), 4)
 	if ff.dossier(d.ID).WaitingOn == domain.WaitNode {
-		t.Fatal("hold not cleared when the verifier was queued")
+		t.Fatal("hold did not clear when the verifier was queued")
 	}
 	inconclusive()
-	equal(t, "held again", ff.dossier(d.ID).WaitingOn, domain.WaitNode)
-
-	// Otherwise the hold retries every 30 minutes.
-	advance(nodeHoldRetry - time.Second)
-	equal(t, "not yet due", verifiers(), 4)
-	advance(time.Second)
-	equal(t, "verifier after interval", verifiers(), 5)
-	inconclusive()
-
-	// Reactivating the delivered dossier always schedules a fresh verifier.
-	got := ff.dossier(d.ID)
-	unwrap(ff.svc.ApplySteer(ctx, owner, steer.Request{
-		DossierID: d.ID, BaseRev: &got.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerReactivate,
-	}))(t)
-	equal(t, "verifier after reactivate", verifiers(), 6)
 	equal(t, "still delivered", ff.dossier(d.ID).State, domain.DossierDelivered)
+	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
+	equal(t, "one question after the hold retry", len(asks), 1)
 }

@@ -714,7 +714,7 @@ func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
 	stopped := option == "deny" && ask.Is(domain.AboutAuthorization) ||
 		option == "park" && ask.Is(domain.AboutUnknownOutcome)
 	rerun := option == domain.RerunCheckOption && ask.Rule().Reserved
-	if len(ask.DossierIDs) != 1 || (!regression && !external && !comments && !stopped && !rerun && !ask.Rule().Hold) {
+	if len(ask.DossierIDs) != 1 || (!regression && !external && !comments && !stopped && !rerun && !ask.Rule().Hold && !ask.Is(domain.AboutInconclusive)) {
 		return nil
 	}
 	d, err := c.tx.Dossier(c.ctx, ask.DossierIDs[0])
@@ -728,7 +728,11 @@ func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
 		}
 	case external && option == "acknowledge":
 	case option == "park":
-		_, err = c.park(d, domain.ParkReason{Kind: domain.ParkSteer, Text: "External change withdrawn by the owner"}, domain.EventDetail{ReasonCode: "ask_answered:park"})
+		text := "External change withdrawn by the owner"
+		if ask.Is(domain.AboutInconclusive) {
+			text = "A required check could not give a verdict"
+		}
+		_, err = c.park(d, domain.ParkReason{Kind: domain.ParkSteer, Text: text}, domain.EventDetail{ReasonCode: "ask_answered:park"})
 	case regression && d.State == domain.DossierParked:
 		// L2 stopped the item. The answer settles the check, so it continues.
 		if _, err = c.reactivate(d, domain.EventDetail{ReasonCode: "ask_answered:" + option}); err == nil {
@@ -747,6 +751,8 @@ func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
 			return err
 		}
 		_, err = c.settle(d, "", nil, false)
+	case rerun && ask.Is(domain.AboutInconclusive):
+		_, err = c.releaseNodeHold(d, nil)
 	case rerun:
 		var repeated bool
 		if _, repeated, err = c.repeatFailedChecks(d, ""); err == nil && !repeated {

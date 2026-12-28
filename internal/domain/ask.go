@@ -16,6 +16,7 @@ const (
 	AboutPlatformRefusal  AskTopic = "platform_refused"
 	AboutUnknownModel     AskTopic = "unknown_model"
 	AboutL2Unavailable    AskTopic = "l2_unavailable"
+	AboutInconclusive     AskTopic = "inconclusive_check"
 	AboutRegression       AskTopic = "post_merge_regression"     // a check that keeps failing on a publisher result
 	AboutAuthorization    AskTopic = "side_effect_authorization" // whether a held effect may go on
 	AboutHumanContext     AskTopic = "human_context_escalation"  // what only a person knows about a held effect
@@ -52,6 +53,7 @@ var askRules = map[AskTopic]AskRule{
 	AboutPlatformRefusal:  {Reserved: true, Informs: true, Hold: true, RetryNeedsGrant: true},
 	AboutUnknownModel:     {Reserved: true, Informs: true, Hold: true},
 	AboutL2Unavailable:    {Reserved: true},
+	AboutInconclusive:     {Reserved: true, SupervisorFirst: true, EndsWithRevision: true},
 	AboutRegression:       {Reserved: true, SupervisorFirst: true, AllowsVerifier: true, EndsWithRevision: true},
 	AboutAuthorization:    {AllowsVerifier: true, EndsWithRevision: true}, // prepareAsk checks who opens it
 	AboutHumanContext:     {},                                             // validateEscalation checks what it names

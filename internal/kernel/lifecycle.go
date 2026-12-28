@@ -1004,7 +1004,7 @@ func (c command) reactivate(d domain.Dossier, detail domain.EventDetail) (domain
 			}
 			return domain.Dossier{}, err
 		}
-		return c.releaseNodeHold(d, true)
+		return c.releaseNodeHold(d, nil)
 	}
 	if d.State != domain.DossierParked {
 		return domain.Dossier{}, invalid("only a parked dossier can be reactivated")
@@ -1019,7 +1019,7 @@ func (c command) reactivate(d domain.Dossier, detail domain.EventDetail) (domain
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	return c.releaseNodeHold(next, true)
+	return c.releaseNodeHold(next, nil)
 }
 
 func later(a, b time.Time) time.Time {

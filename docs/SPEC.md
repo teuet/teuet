@@ -293,7 +293,7 @@ Board lanes sort `in_progress`, `idle`, `next`, `done`.
 | T2 | open | running | Kernel dispatch | No dependency holds the start; token and wall-time caps have headroom (§10.1); an eligible node and runtime (§4.3); KR not paused. |
 | T3 | running | delivered | A `commit` or `bundle` from a run with a valid lease epoch, an observed `commit` on a bound branch (§4.7), or changed content on an external system (§12.4) | An item with a checkout takes only commits, one without only bundles. L0 rebuilds the bundle from the receipt and refuses another hash, a missing file, and a bundle already delivered on this `intent_rev`; one that was approved, never rejected and since replaced is accepted again and reviewed anew. |
 | T4 | delivered | confirmed | Acceptance satisfied | See below. |
-| T5 | delivered | running | Acceptance failed | A required `probe` or `mutation` has a final failure or a scoped regression on the delivery (§4.11); a `human`, `human-relayed` or `l3-delegated` reject; a review that rejects (§4.4). Enters rework (§4.5). An inconclusive probe stays `delivered` and runs again after a backoff, on another node if there is one. After three in a row the item waits on node, except for scoped Go test timeouts and scoped checks waiting for a red base to move (§4.11). |
+| T5 | delivered | running | Acceptance failed | A required `probe` or `mutation` has a final failure or a scoped regression on the delivery (§4.11); a `human`, `human-relayed` or `l3-delegated` reject; a review that rejects (§4.4). Enters rework (§4.5). An inconclusive probe stays `delivered` and retries after a backoff, on another node if available. Two consecutive inconclusive results for the same required check and delivery open a supervisor question (§4.5) when the exit code and stored output match after digits are removed. If either output is empty, the exit code decides. Otherwise after three inconclusive rounds the item waits on the node for one retry after 30 minutes or on a new node build. If that retry is inconclusive, it opens the same question. Scoped Go test time limits and scoped checks waiting for a red base to move keep their own rules (§4.11). |
 | T6 | open, running, delivered | parked | Park steer; Ask timeout with `park`; auto-park (§3.3); `environment_failure` (§4.2) | `park_reason` recorded; active leases revoked. |
 | T7 | parked | open | `reactivate` steer, or `reactivate_when` met | Dispatch evaluates it again. |
 | T8 | open, running, delivered, parked | cancelled | `cancel` steer, or `cancel` answered on a hold Ask (§4.5) | Active leases revoked. |
@@ -470,11 +470,14 @@ L0 leases a delivery review once all required command checks on that delivery pa
 | Ask | Answer | Needs |
 |---|---|---|
 | Any that offers it | `rerun_check` | — |
+| `inconclusive_check:` | `rerun_check`, revise acceptance with a `goal_acceptance` steer, or `park` | The addressed human can park or revise acceptance. The L3 can rerun the check. |
 | Post-merge regression | `close_check` | Recheck a publisher result after a repair on the target | Without an active acceptance grant of the owner (§2.4) |
 | `no_action` | An `acceptance` grant that would confirm the item |
 | `rework_cap:`, `platform_refused:` | `retry` | The same grant |
 | `escalate_intent:`, `l2_wake_budget_exhausted:` | `retry` | — |
 | Comments of a publication (§12.4), but the owner's | Any but `park` | — |
+
+An inconclusive-check question names the check, its exit code and the end of its stored output. Each item gets its own question. While it is open, the item queues no verifier or reviewer. A rerun answer or a new node build releases it for one run, and the same result asks again immediately.
 
 An answer under a grant needs `--reason`, is audited with the grant and stands in the daily digest, without a `human_intervention` mark. All `retry` answers of the L3 share a limit of two per goal revision. With `teuet ask answer --to-owner --reason` the L3 passes on a question that is with the supervisor (§7.4), all answers intact.
 
