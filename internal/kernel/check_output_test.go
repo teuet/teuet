@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/plugin"
 )
 
 func TestScopedRetryReportsWaveringTest(t *testing.T) {
@@ -380,6 +383,51 @@ func TestCheckOutputReworkRegressions(t *testing.T) {
 			want := "[earlier output cut] " + raw[len(raw)-failedOutputMax:]
 			if got := outputEnd(out); got != want {
 				t.Errorf("want the command's original tail-only summary, got prefix %.80q", got)
+			}
+		})
+	}
+}
+
+func TestCommandVerifierKeepsMiddleGoFailures(t *testing.T) {
+	const (
+		header     = "--- FAIL: TestEarly (0.00s)\n    x_test.go:11: first message\n"
+		subtest    = "--- FAIL: TestMiddle (0.00s)\n    --- FAIL: TestMiddle/sub (0.00s)\n        x_test.go:22: second message"
+		credential = "gh" + "p_" + "exampleexampleexampleexample"
+		results    = "FAIL\tm\t0.010s\nok  \tother\t0.010s\n"
+	)
+	log := strings.Repeat("2026-01-01T00:00:00Z "+strings.Repeat("log data ", 50)+"\n", 5600)
+	text := log + header + subtest + "\n        request used " + credential + "\n" + results + log
+	path := filepath.Join(t.TempDir(), "check.log")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path = domain.ShellQuote(filepath.ToSlash(path))
+	for _, tc := range []struct{ name, command string }{
+		{"small", "while IFS= read -r line; do printf '%s\\n' \"$line\"; done < " + path},
+		{"large", "cat " + path},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			res, err := plugin.NewCommandVerifier(root).Verify(t.Context(), plugin.VerifyRequest{
+				Fresh: true, Check: domain.Check{ID: "check", Kind: domain.CheckProbe, Spec: tc.command + "; exit 1"},
+			})
+			if err != nil || res.Result != domain.VerificationFail {
+				t.Fatalf("result = %v, error = %v", res.Result, err)
+			}
+			objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: root}))(t)
+			body := unwrap(storedBody(t.Context(), objects, res.Evidence[0]))(t)
+			out, _, _ := readEvidence(body)
+			if len(out.Stdout) > 4<<20 || !strings.Contains(out.Stdout, header+subtest) ||
+				!strings.Contains(out.Stdout, results) || strings.Contains(out.Stdout, credential) ||
+				!strings.Contains(out.Stdout, "[REDACTED]") {
+				t.Fatalf("stdout has %d bytes with named failures %v and scan %s",
+					len(out.Stdout), res.FailedTests, res.Evidence[0].SecretScan)
+			}
+			reason := failedOutput(body)
+			for _, want := range []string{"TestEarly", "TestMiddle/sub", "x_test.go:11", "x_test.go:22"} {
+				if !strings.Contains(reason, want) {
+					t.Errorf("failure reason missing %q:\n%s", want, reason)
+				}
 			}
 		})
 	}

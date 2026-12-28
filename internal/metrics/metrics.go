@@ -136,7 +136,11 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 		if err != nil {
 			return fmt.Errorf("read Asks: %w", err)
 		}
-		actions, err := rd.Audit(ctx, store.AuditFilter{Window: window})
+		actionWindow := window
+		if efficiency != nil && tokens && window.To.Equal(asOf) {
+			actionWindow.To = asOf.Add(time.Microsecond)
+		}
+		actions, err := rd.Audit(ctx, store.AuditFilter{Window: actionWindow})
 		if err != nil {
 			return fmt.Errorf("read metric audit facts: %w", err)
 		}
@@ -205,6 +209,14 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 			}
 			usage, usageErr := rd.TokenReport(ctx, usageWindow)
 			efficiency.TokenReport, err = &usage, usageErr
+			if err == nil {
+				hosted, readErr := TokenWasteUsage(ctx, rd, asOf)
+				if readErr != nil {
+					return readErr
+				}
+				efficiency.TokenWaste = MeasureTokenWaste(dossiers, runs, hosted, asOf)
+				efficiency.TokenWasteChanges, err = TokenWasteChanges(actions)
+			}
 		}
 		return err
 	})

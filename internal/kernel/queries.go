@@ -238,6 +238,11 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		if err != nil {
 			return domain.DossierView{}, err
 		}
+		wasteChanges, err := metrics.TokenWasteChanges(rows)
+		if err != nil {
+			return domain.DossierView{}, err
+		}
+		wasteChanges = slices.DeleteFunc(wasteChanges, func(change domain.TokenWasteChange) bool { return change.ChangeItem != d.ID })
 		current, err := currentProbes(ctx, r, d, probes, rows)
 		if err != nil {
 			return domain.DossierView{}, err
@@ -446,6 +451,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 
 		return domain.DossierView{
 			NamedResources:     named,
+			TokenWasteChanges:  wasteChanges,
 			Comments:           comments,
 			ContractVersion:    domain.ReadContractVersion,
 			AsOf:               asOf,
@@ -467,7 +473,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			ReopenedCount:      tally.Reopened,
 			Runs:               reportedRuns(runs),
 			FoldedRuns:         foldedRuns,
-			Tokens:             domain.TokensByItem([]domain.Dossier{d}, runs, usage)[d.ID],
+			Tokens:             domain.TokensByItem(runs, usage)[d.ID],
 			Artifacts:          artifacts,
 			ArtifactLinks:      domain.NonNilSlice(links),
 			ProbeResults:       domain.NonNilSlice(probes),
@@ -1037,7 +1043,7 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 		id := *run.DossierID
 		if cause := wait.ResourceCause(); cause != "" {
 			wait.Since = run.QueuedAt
-			if usage := run.Resources; usage != nil && usage.Cause == cause && usage.Since != nil {
+			if usage := run.Resources; usage != nil && usage.Since != nil && (usage.Cause == cause || usage.Cause == wait.LeaseCause) {
 				wait.Since = time.UnixMicro(*usage.Since).UTC()
 			}
 		}

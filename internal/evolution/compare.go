@@ -256,7 +256,7 @@ func readItemResult(ctx context.Context, r store.Reader, ch comparingChange, d d
 	if err != nil {
 		return itemResult{}, err
 	}
-	problem, err := postMergeProblem(ctx, r, d, cutoff)
+	problem, err := metrics.PostMergeProblem(ctx, r, d, d.CreatedAt, cutoff)
 	if err != nil {
 		return itemResult{}, err
 	}
@@ -402,27 +402,6 @@ func comparingFromPayload(p domain.PolicyPackPayload) []comparingChange {
 		changes = append(changes, comparingChange{id: l.ID, kind: kind, text: text, addedAt: l.AddedAt})
 	}
 	return changes
-}
-
-// postMergeProblem includes manual defects, reopens, and repeated post-merge check failures.
-func postMergeProblem(ctx context.Context, r store.Reader, d domain.Dossier, cutoff time.Time) (bool, error) {
-	rows, err := r.Audit(ctx, store.AuditFilter{
-		DossierID: &d.ID, Window: domain.TimeRange{From: d.CreatedAt, To: cutoff.Add(time.Microsecond)},
-		Kinds: []domain.EventKind{domain.EventDefectReported, domain.EventDossierReopened, domain.EventRuleApplied},
-	})
-	if err != nil {
-		return false, err
-	}
-	wakePrefix := string(domain.WakePostMergeFailure) + ":"
-	for _, row := range rows {
-		if !row.At.After(cutoff) && (row.Kind != domain.EventRuleApplied || strings.HasPrefix(row.Detail.ReasonCode, wakePrefix)) {
-			return true, nil
-		}
-	}
-	asks, err := r.Asks(ctx, &d.ID)
-	return slices.ContainsFunc(asks, func(a domain.Ask) bool {
-		return a.Is(domain.AboutRegression) && !a.OpenedAt.After(cutoff)
-	}), err
 }
 
 // share returns the part of the compared items for which yes holds.

@@ -217,8 +217,10 @@ func TestStoppedWorkerCommitIsCheckedAgainWithoutChange(t *testing.T) {
 			commit := fixtureArtifact(domain.ArtifactCommit, "left behind")
 			f.stop(alice, *f.mustLease(alice, domain.RunWorker).Run, commit)
 			f.probe(alice, domain.VerificationFail)
+			const answer = "the check is wrong"
 			f.receipt(alice, *f.mustLease(alice, domain.RunWorker).Run, kernel.RunReceipt{Outcome: domain.RunFailed,
-				ErrorClass: "failure", ErrorMessage: domain.NoCommitMessage + ": the check is wrong", SessionID: "session-alice"})
+				ErrorClass: "failure", ErrorMessage: domain.NoCommitMessage + ": " + answer, SessionID: "session-alice",
+				UnchangedDelivery: commit.SHA256})
 			f.restart()
 			f.sweep()
 			equal(t, "delivery stands again", f.dossier(f.d.ID).State, domain.DossierDelivered)
@@ -231,16 +233,15 @@ func TestStoppedWorkerCommitIsCheckedAgainWithoutChange(t *testing.T) {
 			}
 			equal(t, "the item stops", d.State, domain.DossierRunning)
 			equal(t, "no rework budget spent", domain.ReworkAttempts(d), 0)
-			equal(t, "waits on the supervisor", d.WaitingOn, domain.WaitL3)
-			asks := f.asks(&d.ID)
-			if !slices.ContainsFunc(asks, func(ask domain.Ask) bool {
-				return ask.State == domain.AskOpen && slices.Contains(ask.Options, domain.RerunCheckOption)
-			}) {
-				t.Fatal("no open question offers to rerun the failed check")
-			}
+			equal(t, "waits on L2", d.WaitingOn, domain.WaitL2)
 			f.sweep()
 			if _, leased := f.lease(alice, domain.RunWorker); leased {
-				t.Fatal("another correction started before the supervisor answered")
+				t.Fatal("another correction started before L2 answered")
+			}
+			_, trigger := f.wake(alice)
+			equal(t, "wake cause", trigger.Cause, domain.WakeWorkerStopped)
+			if !strings.Contains(trigger.Detail, answer) {
+				t.Fatalf("wake detail %q lacks the unchanged answer", trigger.Detail)
 			}
 		})
 	}

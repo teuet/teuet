@@ -300,14 +300,22 @@ func mergedTree(ctx context.Context, repoRoot, baseOID, commitOID string) ([]str
 		return nil, err
 	}
 	defer remove()
+	if err := mergeUncommitted(ctx, scratch, commitOID); err != nil {
+		return nil, err
+	}
+	tree, err := runScratchGit(ctx, scratch, "write-tree")
+	return []string{strings.TrimSpace(tree)}, err
+}
+
+// mergeUncommitted merges commitOID into the files of scratch.
+func mergeUncommitted(ctx context.Context, scratch, commitOID string) error {
 	// Git asks for a committer even though nothing is committed.
 	if _, err := runScratchGit(ctx, scratch, "-c", "core.hooksPath="+os.DevNull,
 		"-c", "committer.name=teuet", "-c", "committer.email=teuet@localhost",
 		"merge", "--no-commit", "--no-ff", commitOID); err != nil {
-		return nil, conflictOr(ctx, scratch, fmt.Errorf("merge %s: %w", commitOID, err))
+		return conflictOr(ctx, scratch, fmt.Errorf("merge %s: %w", commitOID, err))
 	}
-	tree, err := runScratchGit(ctx, scratch, "write-tree")
-	return []string{strings.TrimSpace(tree)}, err
+	return nil
 }
 
 // CommitMessage returns the full raw message (subject and body, trailers included) of

@@ -118,7 +118,7 @@ func init() {
 		operatorEntry("status", "                    Show what needs you, stopped, runs or waits, and the quota (--all, --since TIME)", statusOperation),
 		operatorEntry("show", " <dossier> ...        Show one or more items: state, wait, runs timeline, and short goal (--all for full)", showOperation),
 		operatorEntry("goals", "                     Read the Goals & Dependencies projection", goalsOperation),
-		operatorEntry("efficiency", "                Read the Efficiency projection", efficiencyOperation),
+		operatorEntry("efficiency", "                Read efficiency and token-waste change comparisons", efficiencyOperation),
 		operatorEntry("evolution", "                 Read the Evolution projection", evolutionOperation),
 		operatorEntry("evidence", " SCOPE            Read the full event/artifact ids a view's summarized Evidence counts (SCOPE: goals, efficiency, efficiency:METRIC; --from, --to for efficiency)", evidenceOperation),
 		operatorEntry("metrics", "                   Read baseline metrics", local(metricsOperation, false)),

@@ -734,6 +734,11 @@ func checkIdleWait(d domain.Dossier, wait domain.DossierWait, hasOpenAsk bool, h
 		if a := wait.Ask; a != nil && !now.Before(a.Deadline) {
 			return fmt.Sprintf("Dossier %s waiting on human past Ask %s deadline", d.ID, a.ID), true
 		}
+	case domain.WaitExternal:
+		if d.State == domain.DossierDelivered && wait.Detail != nil && wait.Detail.Token == domain.ScopedBaseRed &&
+			now.Sub(wait.Since) >= IdleDeliveredAfter {
+			return fmt.Sprintf("Dossier %s has waited >=%s for scoped verification because the base is red", d.ID, IdleDeliveredAfter), true
+		}
 	}
 	return "", false
 }

@@ -102,10 +102,11 @@ type ProbeEvidence struct {
 
 // BatchFailure records a failed batch check's search on the branch's first-parent history.
 type BatchFailure struct {
-	Tests   []string     `json:"tests,omitempty"` // package-qualified failures reproduced at the head
-	Culprit string       `json:"culprit,omitempty"`
-	Reason  string       `json:"reason,omitempty"`
-	Trials  []BatchTrial `json:"trials,omitempty"`
+	Diagnostics []string     `json:"diagnostics,omitempty"`
+	Tests       []string     `json:"tests,omitempty"` // package-qualified failures reproduced at the head
+	Culprit     string       `json:"culprit,omitempty"`
+	Reason      string       `json:"reason,omitempty"`
+	Trials      []BatchTrial `json:"trials,omitempty"`
 }
 
 const (
@@ -114,7 +115,6 @@ const (
 	BatchAlreadyRed  = "the check also fails on the last green commit"
 	BatchFlaky       = "the check passed on a retry"
 	BatchKnown       = "known failure"
-	BatchCombined    = "the combined head failed again"
 	BatchCannotRun   = "the check could not run"
 	BatchUnconfirmed = "the retry or history search did not confirm the failure"
 	BatchParentRed   = "the check also fails on the preceding commit"
@@ -156,6 +156,9 @@ type RunReceipt struct {
 	Artifacts          []domain.Artifact
 	DeliverySHA256     *domain.Hash
 	RepoDeliveries     []domain.RepositoryDelivery `json:",omitempty"`
+	// UnchangedDelivery pins the prior Git delivery when a clean worker exit left the same
+	// commit, or one with the same tree and parents, and has no new delivery to report.
+	UnchangedDelivery domain.Hash `json:",omitempty"`
 	// BundleFiles lists the files of a bundle delivery; DeliverySHA256 is the hash of its manifest.
 	BundleFiles []domain.BundleFile `json:"bundle_files,omitempty"`
 	Probes      []ProbeEvidence
@@ -244,6 +247,7 @@ type AlertAnswerRequest struct {
 	AlertID     domain.ID `json:"alert_id"`
 	Option      string    `json:"option"`
 	Reason      string    `json:"reason"`
+	ChangeItem  domain.ID `json:"change_item,omitempty"`
 	ActionToken string    `json:"action_token,omitempty"`
 }
 

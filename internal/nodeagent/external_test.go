@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/audit"
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -90,9 +91,9 @@ type externalDrill struct {
 	kr    domain.KeyResult
 }
 
-func newExternalDrill(t *testing.T, publisher string) *externalDrill {
+func newExternalDrill(t *testing.T, publisher string, casRoot ...string) *externalDrill {
 	t.Helper()
-	x := newLedgerDrill(t)
+	x := newLedgerDrill(t, casRoot...)
 	x.root = testRepository(t)
 	repo, err := x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{Root: x.root, All: true})
 	x.ok(err)
@@ -103,7 +104,20 @@ func newExternalDrill(t *testing.T, publisher string) *externalDrill {
 }
 
 // newLedgerDrill is a drill without a repository and without a node.
-func newLedgerDrill(t *testing.T) *externalDrill {
+func newLedgerDrill(t *testing.T, casRoot ...string) *externalDrill {
+	t.Helper()
+	var objects cas.Store
+	if len(casRoot) > 0 {
+		var err error
+		objects, err = cas.NewLocal(cas.LocalConfig{Root: casRoot[0]})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return newLedgerDrillWithCAS(t, objects)
+}
+
+func newLedgerDrillWithCAS(t *testing.T, objects cas.Store) *externalDrill {
 	t.Helper()
 	fake, err := fakePublisherBin()
 	if err != nil {
@@ -125,6 +139,7 @@ func newLedgerDrill(t *testing.T) *externalDrill {
 	ids := &testIDs{}
 	x.l0 = kernel.New(x.db, x.clock, ids, kernel.Config{
 		Audit: testutil.QuietAudit{Engine: audit.New(ids)},
+		CAS:   objects,
 	}, steer.New(ids), work.New(ids))
 	obj, err := x.l0.CreateObjective(x.ctx, x.owner, "Publish outside", 1)
 	x.ok(err)

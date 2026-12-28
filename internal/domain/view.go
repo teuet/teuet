@@ -53,6 +53,8 @@ type InboxGroup struct {
 
 // DossierWait reports a kernel-computed wait or stall with its supporting evidence (SPEC §2.1, §14.1).
 type DossierWait struct {
+	// LeaseCause classifies a queued run for accounting when its presentation differs.
+	LeaseCause string       `json:"-"`
 	DossierID  ID           `json:"dossier_id"`
 	State      DossierState `json:"state"`
 	WaitingOn  WaitingOn    `json:"waiting_on"`
@@ -243,11 +245,12 @@ type IntentRevision struct {
 
 // DossierView is the L0-computed drill-down read model for a single dossier (SPEC §1.3 K4, §14.1–§14.2).
 type DossierView struct {
-	NamedResources  map[ID]map[string]NamedResourceStatus `json:"named_resources,omitempty"`
-	Comments        []JudgedComment                       `json:"comments,omitempty"`
-	ContractVersion int                                   `json:"contract_version"`
-	AsOf            time.Time                             `json:"as_of"`
-	Dossier         Dossier                               `json:"dossier"`
+	TokenWasteChanges []TokenWasteChange                    `json:"token_waste_changes,omitempty"`
+	NamedResources    map[ID]map[string]NamedResourceStatus `json:"named_resources,omitempty"`
+	Comments          []JudgedComment                       `json:"comments,omitempty"`
+	ContractVersion   int                                   `json:"contract_version"`
+	AsOf              time.Time                             `json:"as_of"`
+	Dossier           Dossier                               `json:"dossier"`
 	// NoTarget reports an item without a repository: it ends with its review and checks.
 	NoTarget bool `json:"no_target"`
 	// Operation is set for an item that is an operation on an outside place.
@@ -819,6 +822,9 @@ type EfficiencyView struct {
 	MetricDefVer    int            `json:"metric_def_ver"`
 	AsOf            time.Time      `json:"as_of"`
 	Window          TimeRange      `json:"window"`
+	// TokenWaste is the detector reading at AsOf, independent of the selected report window.
+	TokenWaste        []TokenWasteShare  `json:"token_waste,omitempty"`
+	TokenWasteChanges []TokenWasteChange `json:"token_waste_changes,omitempty"`
 	// HistorySince is the earliest dossier in the ledger, nil when there are none yet. Windows
 	// reaching further back than this see no more data than one ending here: the UI uses it to
 	// explain identical readings across windows rather than let them look stuck (SPEC §5.2 item 7).

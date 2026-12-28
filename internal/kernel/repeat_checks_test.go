@@ -117,49 +117,40 @@ func TestAnswerRepeatsFailedCheck(t *testing.T) {
 	}
 }
 
-// A correction that ends without a new commit repeats the failed check, once for the commit.
 func TestCorrectionWithoutCommitRepeatsFailedCheckOnce(t *testing.T) {
-	// The first correction ends with message; stop ends another one after the item was asked about.
-	correct := func(t *testing.T, message string) (*fleetFixture, domain.Dossier, domain.Artifact, func(string)) {
-		ff, d, commit := failedCheckFixture(t)
-		stop := func(message string) {
-			t.Helper()
+	for _, unchanged := range []bool{true, false} {
+		name := "exit without matching delivery"
+		if unchanged {
+			name = "unchanged delivery"
+		}
+		t.Run(name, func(t *testing.T) {
+			ff, d, commit := failedCheckFixture(t)
 			ctx := t.Context()
 			unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ff.openRerunAsk(d.ID).ID, Option: "retry"}))(t)
 			check(t, ff.svc.Sweep(ctx))
 			worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-			if !worker.Leased || worker.Run.Role != domain.RunWorker {
-				t.Fatalf("lease = %+v, want a correction", worker)
-			}
-			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+			equal(t, "correction lease", worker.Run.Role, domain.RunWorker)
+			req := RunReceipt{
 				RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunFailed,
-				ErrorClass: "failure", ErrorMessage: message,
-			}))(t)
-		}
-		stop(message)
-		return ff, ff.dossier(d.ID), commit, stop
+				ErrorClass: "failure", ErrorMessage: domain.NoCommitMessage + ": the check is wrong",
+			}
+			if unchanged {
+				req.UnchangedDelivery = commit.SHA256
+			}
+			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+			d = ff.dossier(d.ID)
+			if !unchanged {
+				equal(t, "the item stays in work", d.State, domain.DossierRunning)
+				return
+			}
+			equal(t, "the delivery stands again", d.State, domain.DossierDelivered)
+			equal(t, "no attempt is counted", domain.ReworkAttempts(d), domain.WakeRules[domain.WakeAcceptanceFailure].Times)
+			ff.reportChecks(commit, "repeated", map[domain.ID]domain.VerificationResult{"probe-1": domain.VerificationPass})
+			if roles := ff.openRunRoles(d.ID); !slices.Equal(roles, []domain.RunRole{domain.RunMerge}) {
+				t.Fatalf("open runs = %v, want the merge", roles)
+			}
+		})
 	}
-
-	t.Run("pass", func(t *testing.T) {
-		ff, d, commit, _ := correct(t, domain.NoCommitMessage+": the check is wrong")
-		equal(t, "the delivery stands again", d.State, domain.DossierDelivered)
-		equal(t, "no attempt is counted", domain.ReworkAttempts(d), domain.WakeRules[domain.WakeAcceptanceFailure].Times)
-		ff.reportChecks(commit, "repeated", map[domain.ID]domain.VerificationResult{"probe-1": domain.VerificationPass})
-		if roles := ff.openRunRoles(d.ID); !slices.Equal(roles, []domain.RunRole{domain.RunMerge}) {
-			t.Fatalf("open runs = %v, want the merge", roles)
-		}
-	})
-	t.Run("fail stops the item and is not repeated again", func(t *testing.T) {
-		ff, d, commit, stop := correct(t, domain.NoCommitMessage)
-		ff.reportChecks(commit, "repeated", map[domain.ID]domain.VerificationResult{"probe-1": domain.VerificationFail})
-		equal(t, "the item stops", ff.dossier(d.ID).State, domain.DossierRunning)
-		stop(domain.NoCommitMessage)
-		equal(t, "the commit is not checked a third time", ff.dossier(d.ID).State, domain.DossierRunning)
-	})
-	t.Run("a worker that broke off goes on", func(t *testing.T) {
-		_, d, _, _ := correct(t, "runtime exited with code 1")
-		equal(t, "the item stays in work", d.State, domain.DossierRunning)
-	})
 }
 
 // A scoped regression the goal does not declare gates no merge, so its repetition is not offered.
@@ -179,7 +170,7 @@ func TestUndeclaredScopedRegressionIsNotRepeated(t *testing.T) {
 	}
 	d = ff.dossier(d.ID)
 	err := ff.svc.(*service).update(t.Context(), l0, func(c command) error {
-		_, repeated, err := c.repeatFailedChecks(d, false)
+		_, repeated, err := c.repeatFailedChecks(d, "")
 		if repeated {
 			return errors.New("repeated")
 		}

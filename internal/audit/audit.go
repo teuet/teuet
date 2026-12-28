@@ -65,15 +65,13 @@ const (
 	// BaseBrokenMinItems is how many distinct single-repository items must fail the same
 	// named Go test within BaseBrokenWindow before base_broken alerts (SPEC §5.1).
 	BaseBrokenMinItems = 3
-	// The token_waste rules (SPEC §5.1): the share of a person's tokens in the window, a closed
-	// item against the median of its kind, and a worker's tokens before its first write.
-	TokenWasteWindow        = 24 * time.Hour
-	TokenWastePercent       = 15
-	TokenWasteItemRatio     = 5
-	TokenWasteFirstStep     = 30_000
-	TokenWasteMinSample     = 5
-	TokenWasteHistoryMedian = 64_000
-	TokenWasteWaitDivisor   = 10
+	// The hourly token_waste share (SPEC §5.1).
+	TokenWasteWindow            = 24 * time.Hour
+	TokenWastePercent           = 15
+	TokenWasteSupervisorPercent = 30
+	TokenWasteMinSample         = 5
+	TokenWasteHistoryMedian     = 64_000
+	TokenWasteWaitDivisor       = 10
 	// RunSilentAfterDefault is the Appendix A default for run_silent (SPEC §5.1, §8.3):
 	// unlike the other detector thresholds above (visibility-only, human forbidden
 	// zone), it is held in a var (RunSilentAfter), which no operator flag sets yet.
@@ -83,6 +81,7 @@ const (
 	PerShardHourlyCap     = 3
 	HitWindow             = 24 * time.Hour
 	BlindSampleRate       = 0.05
+	BlindSampleMax        = 5
 )
 
 // RunSilentAfter is the run_silent detector threshold (SPEC §5.1, Appendix A).
@@ -232,7 +231,8 @@ type Engine interface {
 	SubmitFindings(ctx context.Context, tx store.Tx, run domain.Run, drafts []FindingDraft, now time.Time) ([]domain.AuditFinding, error)
 	// DecideFinding applies open -> acknowledged -> acted|dismissed and tracks L3-provisional vs human-verbatim dismissals (SPEC §5.3).
 	DecideFinding(ctx context.Context, tx store.Tx, actor domain.Principal, dec FindingDecision, now time.Time) (domain.AuditFinding, error)
-	// SelectBlindSamples deterministically selects 5% (min 1) of the dossiers confirmed in the last complete ISO week (SPEC §5.6).
+	// SelectBlindSamples fills the deterministic weekly draw to 5% of eligible dossiers
+	// from the last complete ISO week (min 1, max 5; SPEC §5.6).
 	SelectBlindSamples(ctx context.Context, tx store.Tx, now time.Time) ([]domain.BlindSample, error)
 	// SampleAtClose draws the item d, which has just closed, at the rate of its key result (SPEC §5.6).
 	SampleAtClose(ctx context.Context, tx store.Tx, d domain.Dossier, now time.Time) error

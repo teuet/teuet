@@ -217,7 +217,7 @@ func (c armCandidate) routingExposure() []domain.FieldChange {
 type Rejection string
 
 const (
-	RejectNoPool       Rejection = "no eligible node or pool"
+	RejectNoPool       Rejection = domain.NoPoolReason
 	RejectDataPolicy   Rejection = "filter_data_policy"
 	RejectDeclaration  Rejection = "filter_node_declaration"
 	RejectCapabilities Rejection = "filter_required_capabilities"
@@ -232,6 +232,7 @@ type filterOutcome struct {
 	blocked    []armCandidate
 	quotaPools []armCandidate
 	waitReason domain.WaitingOn
+	resource   string
 	cause      string
 	missing    []missingRepo
 }
@@ -519,11 +520,11 @@ func filterArms(
 		})
 	}
 	if len(candidates) == 0 {
-		cause := string(RejectNoPool)
+		cause, resource := string(RejectNoPool), domain.WaitPool
 		if len(nodeByID) == 0 {
-			cause = "no machine online"
+			cause, resource = "no machine online", ""
 		}
-		return filterOutcome{waitReason: domain.WaitNode, rejection: RejectNoPool, cause: cause}
+		return filterOutcome{waitReason: domain.WaitNode, rejection: RejectNoPool, cause: cause, resource: resource}
 	}
 
 	// Deterministic input order before filtering (K2).
@@ -795,7 +796,7 @@ func rankArms(arms []armCandidate, static bool) []armCandidate {
 
 // choose walks the fleet ranking. A full machine can be skipped, a preferred
 // account due back shortly keeps its bounded wait.
-func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]domain.NodeCapacity, hold func(armCandidate) string, repo domain.ID) (armCandidate, domain.DossierWait) {
+func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]domain.NodeCapacity, hold func(armCandidate) (string, string), repo domain.ID, queue *leaseQueue) (armCandidate, domain.DossierWait) {
 	var wait domain.DossierWait
 	for _, a := range ranked {
 		id := a.node.ID
@@ -806,7 +807,7 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 		more := c.ModelRoom(run.Role)
 		modelReason, checkReason, _ := strings.Cut(c.Reason, domain.CheckCapacitySeparator)
 		modelReason, reviewReason, _ := strings.Cut(modelReason, domain.ReviewCapacitySeparator)
-		var reason, resource string
+		var reason, resource, cause string
 		switch {
 		case run.Role == domain.RunMerge:
 			return a, domain.DossierWait{}
@@ -815,7 +816,13 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 				return a, domain.DossierWait{}
 			}
 			reason = fmt.Sprintf("waiting for verification on %s", id)
+			resource = domain.WaitCheckPlace
+			if queue != nil && c.Verifiers > 0 && queue.liveUsage.busy["verify/"+id] < c.Verifying+c.Verifiers {
+				cause = domain.WaitQueueTurn
+			}
 			if checkReason != "" {
+				resource = capacityResource(checkReason)
+				cause = cmp.Or(cause, resource, domain.WaitCheckPlace)
 				reason = fmt.Sprintf("waiting for %s on %s (verification)", checkReason, id)
 			}
 			if checkReason == "" && c.CheckMemoryLimited {
@@ -830,6 +837,9 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 		case u.reached["node/"+id].Scope != "":
 			if wait.Detail == nil {
 				wait = limitWait(u.reached["node/"+id])
+				if queue != nil && queue.liveUsage.reached["node/"+id].Scope == "" {
+					wait.LeaseCause = domain.WaitQueueTurn
+				}
 			}
 		case known && (more <= 0 || u.busy["node/"+id] >= c.Active+more):
 			limit := modelReason
@@ -839,12 +849,25 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 				}
 				limit = cmp.Or(reviewReason, limit)
 			}
+			resource = capacityResource(limit)
+			if queue != nil {
+				switch {
+				case more > 0 && queue.liveUsage.busy["node/"+id] < c.Active+more:
+					cause = domain.WaitQueueTurn
+				case run.Role == domain.RunAuditor && run.DossierID != nil && slices.ContainsFunc(queue.holders, func(prior domain.Run) bool {
+					return prior.NodeID == id && prior.Role == domain.RunReviewer &&
+						prior.DossierID != nil && *prior.DossierID == *run.DossierID && prior.IntentRev == run.IntentRev
+				}):
+					cause = domain.WaitEarlierRun
+				}
+			}
 			reason = fmt.Sprintf("waiting for %s on %s (%s/%s)", cmp.Or(limit, "capacity"), id, a.pool.Runtime, modelName(a.model))
 		case slices.Contains(c.Checking, a.pool.Runtime): // its pool can still be open from before a restart
 			reason = "waiting for the first check of " + a.pool.Runtime
+			resource = domain.WaitCheckPlace
 		default:
 			if hold != nil {
-				reason = hold(a)
+				reason, cause = hold(a)
 				if reason != "" {
 					break
 				}
@@ -856,13 +879,29 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 			return a, domain.DossierWait{}
 		}
 		if wait.Detail == nil {
-			if c.Memory != "" && (resource == domain.WaitMemory || strings.HasPrefix(reason, "waiting for memory")) {
+			if c.Memory != "" && (resource == domain.WaitMemory || strings.HasPrefix(reason, "waiting for memory pressure")) {
 				reason += " · " + c.Memory
 			}
-			wait = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: reason, Resource: resource}}
+			wait = domain.DossierWait{WaitingOn: domain.WaitNode, LeaseCause: cmp.Or(cause, resource, domain.WaitCapacity),
+				Detail: &domain.WaitDetail{Token: reason, Resource: resource}}
 		}
 	}
 	return armCandidate{}, wait
+}
+
+// Capacity reasons arrive in the heartbeat's role-specific text, including from older nodes.
+func capacityResource(reason string) string {
+	switch {
+	case strings.HasPrefix(reason, "CPU pressure"), strings.HasPrefix(reason, "memory pressure"):
+		return domain.WaitPressure
+	case strings.HasPrefix(reason, "memory"):
+		return domain.WaitMemory
+	case strings.HasPrefix(reason, "given limit"), strings.HasPrefix(reason, "automatic"):
+		return domain.WaitLimit
+	case strings.HasPrefix(reason, "pool"):
+		return domain.WaitPool
+	}
+	return ""
 }
 
 func quotaReason(p domain.PoolSnapshot) string {
@@ -878,7 +917,7 @@ func quotaReason(p domain.PoolSnapshot) string {
 }
 
 func limitWait(l domain.RunLimit) domain.DossierWait {
-	return domain.DossierWait{WaitingOn: domain.WaitNone, Detail: &domain.WaitDetail{Token: fmt.Sprintf("limit:%s:%d", l.Scope, l.Max), Ref: domain.ID(l.By.String())}}
+	return domain.DossierWait{WaitingOn: domain.WaitNone, Detail: &domain.WaitDetail{Resource: domain.WaitLimit, Token: fmt.Sprintf("limit:%s:%d", l.Scope, l.Max), Ref: domain.ID(l.By.String())}}
 }
 
 // vendorRule is the vendor part of the waits in SPEC §4.3: how long a review or audit waits

@@ -49,7 +49,7 @@ var (
 // ScopedGoTimeout reports a timeout only if every failing package ended at
 // Go's test deadline and no test failed. Go prints each package as a block.
 func ScopedGoTimeout(res RunCommandResult) *domain.ScopedTimeout {
-	if res.ExitCode != 1 {
+	if res.ExitCode != 1 || incompleteGoOutput(res.Stdout, res.Stderr) {
 		return nil
 	}
 	var tests, pending []string

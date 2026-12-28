@@ -1870,9 +1870,11 @@ func deriveAttemptVerification(checks []domain.Check, probes []domain.ProbeResul
 			allPass = false
 		}
 	}
-	if p, ok := byCheck[domain.ScopedCheckID]; ok && p.Result == domain.VerificationFail {
-		refs = append(refs, string(p.ID))
-		failed, allPass = true, false
+	if p := byCheck[domain.ScopedCheckID]; p.Result == domain.VerificationFail || p.Result == domain.VerificationInconclusive {
+		if !slices.Contains(refs, string(p.ID)) {
+			refs = append(refs, string(p.ID))
+		}
+		failed, allPass = failed || p.Result == domain.VerificationFail, false
 	}
 	switch {
 	case failed:

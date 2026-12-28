@@ -339,15 +339,17 @@ func failedChecks(probes []ProbeEvidence) []string {
 const (
 	batchHeadField     = "batch_head"
 	batchFailuresField = "batch_failures"
+	batchPassesField   = "batch_passes"
 	maxNamedMerges     = 20
 	batchReopenedCode  = "batch_reopened"
+	BatchGoBuild       = "batch-go-build"
+	BatchGoTests       = "batch-go-tests"
 )
 
 // batchFailureRecord ties a node's evidence to a committed merge in the ledger.
 type batchFailureRecord struct {
-	CheckID     domain.ID `json:"check_id"`
-	Diagnostics []string  `json:"diagnostics,omitempty"`
-	DossierID   domain.ID `json:"dossier_id,omitempty"`
+	CheckID   domain.ID `json:"check_id"`
+	DossierID domain.ID `json:"dossier_id,omitempty"`
 	BatchFailure
 }
 
@@ -450,67 +452,65 @@ func (c command) waveringChecks(probes []ProbeEvidence, evidence *receiptEvidenc
 	return "wavering checks passed on retry: " + strings.Join(wavering, ", ")
 }
 
-// batchDiagnostics identifies both compiler errors and named Go failures across check scripts.
-func batchDiagnostics(body []byte) []string {
-	out, _, _ := readEvidence(body)
-	var lines []string
-	for line := range strings.SplitSeq(out.Stderr+"\n"+out.Stdout, "\n") {
-		if strings.HasPrefix(line, "{") {
-			var event struct{ Action, Output string }
-			if json.Unmarshal([]byte(line), &event) == nil && event.Action == "build-output" {
-				line = event.Output
-			}
-		}
-		line = briefLines(line)
-		if goSourceErrorLine.MatchString(line) || strings.HasPrefix(line, "go: ") {
-			line, _ = capBytes(line, failedTestMin)
-			lines = append(lines, line)
-		}
+// The short Go checks share named tests and compiler diagnostics with the full
+// scripts. Unnamed failures and separate full scripts retain their own check IDs.
+func batchCheckMatches(a, b domain.ID, key string) bool {
+	if a == b {
+		return true
 	}
-	tests, _ := failedTests(out.Stdout + "\n" + out.Stderr)
-	for _, test := range tests {
-		line := test.name + " (" + test.pkg + ")"
-		for _, detail := range test.lines {
-			if detail = briefLines(detail); detail != "" {
-				line += ": " + detail
-				break
-			}
-		}
-		line, _ = capBytes(line, failedTestMin)
-		lines = append(lines, line)
+	if key == "" {
+		return false
 	}
-	return slices.Compact(lines)
+	short := BatchGoTests
+	if strings.HasPrefix(key, "# ") {
+		short = BatchGoBuild
+	}
+	return string(a) == short || string(b) == short
 }
 
-func (c command) priorShortDiagnostics(branch domain.RepoBranch) (map[string]bool, error) {
-	runs, err := c.tx.Runs(c.ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	var latest domain.Run
-	for _, run := range runs {
-		if run.BatchSuite() == branch && run.ShortBatch() && run.EndedAt != nil &&
-			*run.Outcome != domain.RunLeaseLost && *run.Outcome != domain.RunCancelled &&
-			!run.QueuedAt.Before(latest.QueuedAt) {
-			latest = run
+func BatchFailureKnown(known map[domain.ID][]string, check domain.ID, key string) bool {
+	for id, keys := range known {
+		if batchCheckMatches(check, id, key) && slices.Contains(keys, key) {
+			return true
 		}
 	}
-	known := map[string]bool{}
-	if latest.ID != "" {
-		rows, err := c.runReceipts([]domain.Run{latest})
-		if err != nil {
-			return nil, err
+	return false
+}
+
+func (c command) batchPasses(probes []ProbeEvidence, evidence *receiptEvidence, known map[domain.ID][]string) map[domain.ID][]string {
+	if len(known) == 0 {
+		return nil
+	}
+	passes := make(map[domain.ID][]string)
+	for _, probe := range probes {
+		if probe.ReusedFrom != "" {
+			continue
 		}
-		if len(rows) != 0 {
-			_, records := batchResult(rows[len(rows)-1])
-			for _, record := range records {
-				for _, diagnostic := range record.Diagnostics {
-					known[diagnostic] = true
+		if probe.Result == domain.VerificationPass && slices.Contains(known[probe.CheckID], "") {
+			passes[probe.CheckID] = append(passes[probe.CheckID], "")
+		}
+		hashes := []domain.Hash{probe.EvidenceSHA256}
+		if trace := probe.BatchFailure; trace != nil && len(trace.Trials) > 0 &&
+			trace.Trials[0].Result != domain.VerificationInconclusive {
+			hashes = append(hashes, trace.Trials[0].Evidence)
+		}
+		for _, hash := range hashes {
+			out, _, _ := readEvidence(c.checkBody(evidence.artifacts[hash]))
+			for pkg, names := range plugin.GoTestPasses(out.Stdout + "\n" + out.Stderr) {
+				for _, name := range names {
+					key := pkg + " " + name
+					if BatchFailureKnown(known, probe.CheckID, key) {
+						passes[probe.CheckID] = append(passes[probe.CheckID], key)
+					}
 				}
 			}
 		}
 	}
-	return known, nil
+	for check, keys := range passes {
+		slices.Sort(keys)
+		passes[check] = slices.Compact(keys)
+	}
+	return passes
 }
 
 func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *receiptEvidence) (string, error) {
@@ -518,7 +518,7 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 		return "", nil
 	}
 	branch := run.BatchSuite()
-	greenAt, green, known, err := c.batchHistory(branch, run.ShortBatch())
+	greenAt, green, known, items, err := c.batchHistory(branch, run.ShortBatch())
 	if err != nil {
 		return "", err
 	}
@@ -526,18 +526,17 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 	allGreen := req.Outcome == domain.RunSucceeded && len(failedChecks(req.Probes)) == 0
 	headCommit := batchHead(req.Probes)
 	if !run.ShortBatch() && allGreen && headCommit != "" {
-		if err := c.tellBatchGreen(run, headCommit, known); err != nil {
+		if err := c.tellBatchGreen(run, headCommit, items); err != nil {
 			return "", err
 		}
 	}
+	evidence.batchPasses = c.batchPasses(req.Probes, evidence, known)
 	probes := slices.DeleteFunc(slices.Clone(req.Probes), func(probe ProbeEvidence) bool {
 		return probe.Result == domain.VerificationFail && probe.BatchFailure != nil &&
-			probe.BatchFailure.Reason == BatchKnown && slices.ContainsFunc(known, func(prior batchFailureRecord) bool {
-			return prior.CheckID == probe.CheckID
-		})
+			probe.BatchFailure.Reason == BatchKnown
 	})
 	failed := failedChecks(probes)
-	if len(failed) == 0 && req.Outcome != domain.RunFailed && waves == "" {
+	if len(failed) == 0 && req.Outcome != domain.RunFailed && (!allGreen || waves == "") {
 		return "", nil
 	}
 	repo, err := c.tx.Repository(c.ctx, branch.RepoID)
@@ -545,12 +544,8 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 		return "", err
 	}
 	if len(failed) == 0 && req.Outcome != domain.RunFailed {
-		status := "batch suite on"
-		if allGreen {
-			status = "batch suite is green on"
-		}
-		return fmt.Sprintf("%s %s (%s) %s at %s: %s",
-			status, path.Base(repo.Root), repo.ID, branch.Branch, headCommit, waves), nil
+		return fmt.Sprintf("batch suite is green on %s (%s) %s at %s: %s",
+			path.Base(repo.Root), repo.ID, branch.Branch, headCommit, waves), nil
 	}
 	all, err := c.branchMerges()
 	if err != nil {
@@ -593,31 +588,15 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 		named = append(named, fmt.Sprintf("%d older", more))
 	}
 
-	var prior map[string]bool
-	if !run.ShortBatch() {
-		prior, err = c.priorShortDiagnostics(branch)
-		if err != nil {
-			return "", err
-		}
-	}
 	var details []string
 	var reported []string
 	byItem := map[domain.ID][]string{}
 	repairs := map[domain.ID][]string{}
+	combined := false
 	for _, probe := range probes {
 		if probe.Result == domain.VerificationPass {
 			continue
 		}
-		var diagnostics []string
-		if trace := probe.BatchFailure; probe.Result == domain.VerificationFail && trace != nil &&
-			len(trace.Trials) != 0 && trace.Trials[0].Result == domain.VerificationFail {
-			diagnostics = batchDiagnostics(c.checkBody(evidence.artifacts[trace.Trials[0].Evidence]))
-		}
-		if !run.ShortBatch() && len(diagnostics) > 0 &&
-			!slices.ContainsFunc(diagnostics, func(line string) bool { return !prior[line] }) {
-			continue
-		}
-		reported = append(reported, string(probe.CheckID))
 		record := batchFailureRecord{CheckID: probe.CheckID, BatchFailure: BatchFailure{Reason: BatchUnconfirmed}}
 		if probe.Result == domain.VerificationFail {
 			record.Reason = "the node did not report a search result"
@@ -633,29 +612,37 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 				}
 			}
 		}
-		body := c.checkBody(evidence.artifacts[probe.EvidenceSHA256])
-		out, _, _ := readEvidence(body)
-		label := batchCheckLabel(probe, out)
-		if record.Reason == BatchCombined {
-			record.Diagnostics = diagnostics
-			line := record.Reason
-			if len(diagnostics) > 0 {
-				line = diagnostics[0]
-			} else if len(body) > 0 {
-				line, _ = capBytes(briefLines(failureText(body)), failedTestMin)
-			}
-			line = label + ": " + line
-			details = append(details, line)
-			for _, se := range recent {
-				byItem[se.DossierID] = append(byItem[se.DossierID], line)
-			}
-		}
+		reported = append(reported, string(probe.CheckID))
 		evidence.batchFailures = append(evidence.batchFailures, record)
-		if record.Reason == BatchCombined {
-			continue
+		label := string(probe.CheckID)
+		if len(record.Tests) > 0 {
+			names := make([]string, 0, len(record.Tests))
+			for _, test := range record.Tests {
+				_, name, _ := strings.Cut(test, " ")
+				names = append(names, name)
+			}
+			label += " (" + summarizeTestNames(names) + ")"
 		}
 		if record.DossierID == "" {
-			details = append(details, fmt.Sprintf("%s: no merge identified because %s", label, record.Reason))
+			line := fmt.Sprintf("%s: no merge identified because %s", label, record.Reason)
+			if len(record.Diagnostics) > 0 {
+				diagnostic, _ := capBytes(briefLines(record.Diagnostics[0]), failedTestMin)
+				line += ": " + diagnostic
+			} else if len(record.Tests) > 0 && len(record.Trials) > 0 {
+				out, _, _ := readEvidence(c.checkBody(evidence.artifacts[record.Trials[0].Evidence]))
+				tests, _ := failedTests(out.Stdout + "\n" + out.Stderr)
+				for _, test := range tests {
+					if slices.Contains(record.Tests, test.pkg+" "+test.name) && len(test.lines) > 0 {
+						diagnostic, _ := capBytes(briefLines(test.lines[0]), failedTestMin)
+						if diagnostic != "" {
+							line += ": " + diagnostic
+							break
+						}
+					}
+				}
+			}
+			details = append(details, line)
+			combined = true
 			continue
 		}
 		d, err := c.tx.Dossier(c.ctx, record.DossierID)
@@ -719,7 +706,7 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 	if waves != "" {
 		notice += ". " + waves
 	}
-	if run.ShortBatch() && len(byItem) > 0 {
+	if run.ShortBatch() && combined {
 		if err := c.wakeBatchFinding(run, recent, notice); err != nil {
 			return "", err
 		}
@@ -854,12 +841,6 @@ func validateBatchEvidence(run domain.Run, probes []ProbeEvidence, artifacts map
 			return invalid("a passing batch check must record its passing head retry")
 		}
 		switch trace.Reason {
-		case BatchCombined:
-			if !run.ShortBatch() || trace.Culprit != "" || probe.Result != domain.VerificationFail ||
-				len(trace.Trials) != 1 || trace.Trials[0].Commit != probe.TestedCommit ||
-				trace.Trials[0].Result != domain.VerificationFail || trace.Trials[0].Evidence == "" {
-				return invalid("combined failure requires a failed retry on the tested head")
-			}
 		case "":
 			if !domain.ValidOID(trace.Culprit) {
 				return invalid("invalid batch culprit commit")
@@ -892,7 +873,7 @@ func validateBatchEvidence(run domain.Run, probes []ProbeEvidence, artifacts map
 
 func (c command) addBatchBaseline(run domain.Run, brief string) (string, error) {
 	branch := run.BatchSuite()
-	at, green, known, err := c.batchHistory(branch, run.ShortBatch())
+	at, green, known, _, err := c.batchHistory(branch, run.ShortBatch())
 	if err != nil {
 		return brief, err
 	}
@@ -933,19 +914,9 @@ func (c command) addBatchBaseline(run domain.Run, brief string) (string, error) 
 		}
 		fields["batch_head"], _ = json.Marshal(landed[len(landed)-1].ResultRef)
 		fields["batch_bases"], _ = json.Marshal(bases)
-		raw, err := json.Marshal(fields)
-		return string(raw), err
 	}
 	if len(known) > 0 {
-		tests := map[domain.ID][]string{}
-		for _, failure := range known {
-			tests[failure.CheckID] = append(tests[failure.CheckID], c.batchFailureTests(failure)...)
-		}
-		for check, names := range tests {
-			slices.Sort(names)
-			tests[check] = slices.Compact(names)
-		}
-		fields["batch_known_tests"], _ = json.Marshal(tests)
+		fields["batch_known_tests"], _ = json.Marshal(known)
 	}
 	if domain.ValidOID(green) {
 		merges, err := c.branchMerges()
@@ -970,81 +941,113 @@ func (c command) addBatchBaseline(run domain.Run, brief string) (string, error) 
 }
 
 // Older receipts can still identify repeated tests from their head retry.
-func (c command) batchFailureTests(failure batchFailureRecord) []string {
+func (c command) batchFailureKeys(failure batchFailureRecord) []string {
 	if len(failure.Tests) > 0 {
 		return failure.Tests
 	}
-	if len(failure.Trials) == 0 || failure.Trials[0].Evidence == "" {
-		return nil
-	}
-	artifact, err := c.tx.Artifact(c.ctx, failure.Trials[0].Evidence)
-	if err != nil {
-		return nil
-	}
-	body := c.checkBody(artifact)
-	if len(body) == 0 {
-		return nil
-	}
-	out, _, _ := readEvidence(body)
-	tests, _ := failedTests(out.Stdout + "\n" + out.Stderr)
-	var names []string
-	for _, test := range tests {
-		if hasFailLine(test) && test.pkg != "" {
-			names = append(names, test.pkg+" "+test.name)
+	diagnostics := failure.Diagnostics
+	if len(diagnostics) == 0 && len(failure.Trials) > 0 && failure.Trials[0].Evidence != "" {
+		artifact, _ := c.tx.Artifact(c.ctx, failure.Trials[0].Evidence)
+		out, _, _ := readEvidence(c.checkBody(artifact))
+		var names []string
+		for pkg, tests := range plugin.GoTestFailures(plugin.RunCommandResult{Stdout: out.Stdout, Stderr: out.Stderr, ExitCode: out.ExitCode}) {
+			for _, test := range tests {
+				names = append(names, pkg+" "+test)
+			}
+		}
+		if len(names) > 0 {
+			return names
+		}
+		if len(diagnostics) == 0 {
+			diagnostics = plugin.GoCompilerDiagnostics(out.Stderr + "\n" + out.Stdout)
 		}
 	}
-	if len(tests) == 0 {
+	var keys []string
+	for _, line := range diagnostics {
+		if plugin.GoSourceErrorLine.MatchString(line) || strings.HasPrefix(line, "go: ") {
+			keys = append(keys, "# "+line)
+		} else if test, rest, ok := strings.Cut(line, " ("); ok {
+			if pkg, _, ok := strings.Cut(rest, ")"); ok {
+				keys = append(keys, pkg+" "+test)
+			}
+		}
+	}
+	if len(keys) == 0 {
 		return []string{""}
 	}
-	return names
+	return keys
 }
 
-// batchHistory reads the latest green run and the named failures reported since it.
-func (c command) batchHistory(branch domain.RepoBranch, includeShort bool) (time.Time, string, []batchFailureRecord, error) {
+// batchHistory replays failure reports and observations since the last green full suite.
+// With includeShort, a green short pass also moves the baseline but clears no failures.
+func (c command) batchHistory(branch domain.RepoBranch, includeShort bool) (time.Time, string, map[domain.ID][]string, map[domain.ID]bool, error) {
 	runs, err := c.tx.Runs(c.ctx, nil)
 	if err != nil {
-		return time.Time{}, "", nil, err
+		return time.Time{}, "", nil, nil, err
 	}
 	batches := map[domain.ID]domain.Run{}
 	var completed []domain.Run
 	for _, run := range runs {
-		if run.BatchSuite() == branch && (includeShort || !run.ShortBatch()) && run.Outcome != nil && run.LeasedAt != nil &&
+		if run.BatchSuite() == branch && run.Outcome != nil && run.LeasedAt != nil &&
 			(*run.Outcome == domain.RunSucceeded || *run.Outcome == domain.RunFailed) {
 			batches[run.ID] = run
 			completed = append(completed, run)
 		}
 	}
-	if len(batches) == 0 {
-		return time.Time{}, "", nil, nil
-	}
 	rows, err := c.runReceipts(completed)
 	if err != nil {
-		return time.Time{}, "", nil, err
+		return time.Time{}, "", nil, nil, err
 	}
-	var known []batchFailureRecord
-	for _, row := range slices.Backward(rows) {
+	var at time.Time
+	var green string
+	known := make(map[domain.ID][]string)
+	items := make(map[domain.ID]bool)
+	for _, row := range rows {
 		run, ok := batches[row.EntityID]
 		if !ok {
 			continue
 		}
 		head, failures := batchResult(row)
-		if batchPassed(run, row, head) {
-			return *run.LeasedAt, head, known, nil
+		if (includeShort || !run.ShortBatch()) && batchPassed(run, row, head) {
+			at, green = *run.LeasedAt, head
+			if !run.ShortBatch() {
+				clear(known)
+				clear(items)
+				continue
+			}
+		}
+		for _, change := range row.Detail.Changes {
+			if change.Field != batchPassesField {
+				continue
+			}
+			var passes map[domain.ID][]string
+			_ = json.Unmarshal(change.After, &passes)
+			for check, keys := range known {
+				known[check] = slices.DeleteFunc(keys, func(key string) bool {
+					return BatchFailureKnown(passes, check, key)
+				})
+				if len(known[check]) == 0 {
+					delete(known, check)
+				}
+			}
 		}
 		for _, failure := range failures {
 			if failure.DossierID != "" {
-				known = append(known, failure)
+				items[failure.DossierID] = true
+			}
+			if len(failure.Trials) > 0 && failure.Trials[0].Result == domain.VerificationFail {
+				for _, key := range c.batchFailureKeys(failure) {
+					if !slices.Contains(known[failure.CheckID], key) {
+						known[failure.CheckID] = append(known[failure.CheckID], key)
+					}
+				}
 			}
 		}
 	}
-	return time.Time{}, "", known, nil
+	return at, green, known, items, nil
 }
 
-func (c command) tellBatchGreen(run domain.Run, head string, known []batchFailureRecord) error {
-	items := map[domain.ID]bool{}
-	for _, failure := range known {
-		items[failure.DossierID] = true
-	}
+func (c command) tellBatchGreen(run domain.Run, head string, items map[domain.ID]bool) error {
 	for _, id := range slices.Sorted(maps.Keys(items)) {
 		d, err := c.tx.Dossier(c.ctx, id)
 		if err != nil {

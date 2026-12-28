@@ -534,7 +534,12 @@ func (c command) sweepDigests() error {
 				if err != nil {
 					return "Tokens: no data (the ledger could not be read)"
 				}
-				return waste.DigestLine(addressee)
+				for _, share := range waste {
+					if share.Owner == addressee {
+						return share.String()
+					}
+				}
+				return "Token waste, 24 h: no data (no finished rounds)"
 			},
 			Supplement: comparisons,
 			Kind:       inbox.DigestDaily, Addressee: addressee, Recipient: recipient, PeriodKey: dailyKey, Now: c.at, Notify: c.s.cfg.Notifier,

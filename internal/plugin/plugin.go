@@ -386,7 +386,8 @@ type VerifyResult struct {
 	DurationMs       *int64                `json:"duration_ms,omitempty"`
 	PackageDurations map[string]int64      `json:"package_durations,omitempty"`
 	// FailedTests carries failing Go packages and any named tests for the node's batch retry.
-	FailedTests map[string][]string `json:"-"`
+	FailedTests         map[string][]string `json:"-"`
+	CompilerDiagnostics []string            `json:"-"`
 	// MissingTestPackage names a Go test target that does not exist in this checkout.
 	MissingTestPackage string `json:"-"`
 }

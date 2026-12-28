@@ -13,7 +13,6 @@ import (
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -769,9 +768,8 @@ func dossierClosed(d domain.Dossier) bool {
 	return domain.TerminalState(d.State) || d.FoldedInto != nil
 }
 
-// reconcileClosedItemAlerts narrows or resolves open upstream_changed alerts and single-item
-// token_waste alerts once the items they name close. Reopened-upstream alerts stay for confirmed
-// dependents until the reopened upstream item closes again (SPEC §3.2, §4.2, §5.1).
+// reconcileClosedItemAlerts narrows or resolves upstream alerts as items close.
+// Reopened-upstream alerts stay until the reopened item closes again.
 func (c command) reconcileClosedItemAlerts() error {
 	open := domain.AlertOpen
 	alerts, err := c.tx.Alerts(c.ctx, &open)
@@ -799,29 +797,6 @@ func (c command) reconcileClosedItemAlerts() error {
 	}
 	for _, a := range alerts {
 		switch {
-		case a.Kind == domain.AlertTokenWaste && strings.HasPrefix(a.RootCauseKey, metrics.SupervisorTokensRoot):
-			ids := a.DossierIDs
-			if len(ids) == 0 {
-				if id := domain.ID(strings.TrimPrefix(a.RootCauseKey, metrics.SupervisorTokensRoot)); id != "" {
-					ids = []domain.ID{id}
-				}
-			}
-			anyOpen := false
-			for _, id := range ids {
-				d, ok, err := load(id)
-				if err != nil {
-					return err
-				}
-				if ok && !dossierClosed(d) {
-					anyOpen = true
-					break
-				}
-			}
-			if !anyOpen {
-				if err := audit.ResolveAlert(c.ctx, c.tx, c.s.ids, l0, a, c.at, "condition_cleared"); err != nil {
-					return err
-				}
-			}
 		case a.Kind == domain.AlertUpstreamChanged:
 			reopenedOpen, err := reopenedUpstreamOpen(a, load)
 			if err != nil {

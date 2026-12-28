@@ -739,13 +739,18 @@ type Alert struct {
 
 // AlertAnswer records the addressee's decision and the measurement it answered.
 type AlertAnswer struct {
-	Option     string     `json:"option"`
-	Reason     string     `json:"reason"`
-	By         Principal  `json:"by"`
-	At         time.Time  `json:"at"`
-	Baseline   *float64   `json:"baseline,omitempty"`
-	Cause      string     `json:"cause,omitempty"`
-	ImprovedAt *time.Time `json:"improved_at,omitempty"`
+	Option     string              `json:"option"`
+	Reason     string              `json:"reason"`
+	By         Principal           `json:"by"`
+	At         time.Time           `json:"at"`
+	Baseline   *float64            `json:"baseline,omitempty"`
+	Cause      string              `json:"cause,omitempty"`
+	ImprovedAt *time.Time          `json:"improved_at,omitempty"`
+	ChangeItem ID                  `json:"change_item,omitempty"`
+	LandedAt   *time.Time          `json:"landed_at,omitempty"`
+	Before     *TokenWasteMeasures `json:"before,omitempty"`
+	After      *TokenWasteMeasures `json:"after,omitempty"`
+	Result     string              `json:"result,omitempty"`
 }
 
 // Digest records a daily or P1 batched inbox digest emitted by L0 (SPEC §7.4, §8.2).

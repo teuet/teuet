@@ -14,7 +14,7 @@ func runShellCommand(ctx context.Context, dir string, env []string, limit int, o
 	if err != nil {
 		return RunCommandResult{ExitCode: -1}, err
 	}
-	return runDetachedCommand(ctx, dir, shellEnvironment(sh, env), nil, limit, onOutput, sh, "-c", spec)
+	return runDetachedCommand(ctx, dir, shellEnvironment(sh, env), nil, limit, onOutput, true, sh, "-c", spec)
 }
 
 func shellEnvironment(sh string, env []string) []string {

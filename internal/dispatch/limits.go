@@ -150,7 +150,7 @@ func RolesWithRoom(ctx context.Context, r store.Reader, pools []domain.PoolSnaps
 		if role == domain.RunWorker {
 			arms, _ = limitArms(used.reached, "", arms)
 		}
-		if selected, _ := used.choose(domain.Run{Role: role}, arms, room, nil, ""); selected.node.ID != "" {
+		if selected, _ := used.choose(domain.Run{Role: role}, arms, room, nil, "", nil); selected.node.ID != "" {
 			roles = append(roles, role)
 		}
 	}

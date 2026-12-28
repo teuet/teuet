@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 )
@@ -156,22 +157,18 @@ type TokenReport struct {
 	SupervisorNotAssigned *int64 `json:"supervisor_not_assigned,omitempty"`
 }
 
-// SupervisorTokenPercent is how much of its workers' tokens a supervisor may spend on an item.
-const SupervisorTokenPercent = 30
-
 // ItemTokens sets what a supervisor spent on an item beside what its workers spent.
 type ItemTokens struct {
 	Workers        int64 `json:"workers"`
 	WorkersMissing int   `json:"workers_missing,omitempty"` // finished rounds without a number
 	Supervisor     int64 `json:"supervisor"`
-	Over           bool  `json:"over,omitempty"` // the supervisor is over SupervisorTokenPercent
 }
 
 // TokensByItem adds up the finished worker rounds and the assigned hosted_l3.token_usage events.
-func TokensByItem(dossiers []Dossier, runs []Run, events []AuditRow) map[ID]ItemTokens {
-	items := make(map[ID]ItemTokens, len(dossiers))
+func TokensByItem(runs []Run, events []AuditRow) map[ID]ItemTokens {
+	items := make(map[ID]ItemTokens)
 	for _, r := range runs {
-		if r.Role != RunWorker || r.Kind != KindItem || r.LeasedAt == nil || r.EndedAt == nil {
+		if r.DossierID == nil || r.Role != RunWorker || r.Kind != KindItem || r.LeasedAt == nil || r.EndedAt == nil {
 			continue
 		}
 		t := items[*r.DossierID]
@@ -189,13 +186,6 @@ func TokensByItem(dossiers []Dossier, runs []Run, events []AuditRow) map[ID]Item
 			items[up.Item] = t
 		}
 	}
-	for _, d := range dossiers {
-		t := items[d.ID]
-		// Before the first round ends there is nothing to compare with, unless the item was delivered without one.
-		comparable := t.Workers > 0 || t.WorkersMissing == 0 && (d.Delivery != nil || d.State == DossierConfirmed)
-		t.Over = comparable && t.Supervisor*100 > t.Workers*SupervisorTokenPercent
-		items[d.ID] = t
-	}
 	return items
 }
 
@@ -212,4 +202,101 @@ func (t ItemTokens) String() string {
 		text += fmt.Sprintf(" (%.0f%%)", 100*float64(t.Supervisor)/float64(t.Workers))
 	}
 	return text
+}
+
+// TokenWasteShare is the hourly detector's 24-hour measure for one person.
+type TokenWasteShare struct {
+	Owner          ID               `json:"owner"`
+	Total          int64            `json:"total_tokens"`
+	Waste          int64            `json:"waste_tokens"`
+	Share          float64          `json:"share_percent"`
+	RepeatedRounds int              `json:"repeated_rounds"`
+	FinishedRounds int              `json:"finished_rounds"`
+	Unmeasured     int              `json:"unmeasured_runs"`
+	KindUnmeasured int              `json:"unmeasured_kind_rounds"`
+	Unavailable    string           `json:"unavailable,omitempty"`
+	Parts          []TokenWastePart `json:"parts"`
+}
+
+type TokenWastePart struct {
+	Cause  string          `json:"cause"`
+	Tokens int64           `json:"tokens"`
+	Share  float64         `json:"share_percent"`
+	Runs   []TokenWasteRun `json:"largest_runs"`
+}
+
+type TokenWasteRun struct {
+	Item                ID     `json:"item,omitempty"`
+	Handle              string `json:"handle,omitempty"`
+	Round               int    `json:"round,omitempty"`
+	RunID               ID     `json:"run_id,omitempty"`
+	Session             ID     `json:"session,omitempty"`
+	Tokens              int64  `json:"tokens"`
+	Waste               int64  `json:"waste_tokens"`
+	ModelCalls          *int64 `json:"model_calls,omitempty"`
+	MedianTokensPerCall *int64 `json:"median_tokens_per_call,omitempty"`
+	BeforeFirstWrite    *int64 `json:"tokens_before_first_write,omitempty"`
+}
+
+func (r TokenWasteRun) String() string {
+	label := fmt.Sprintf("%s round %d (run %s)", cmp.Or(r.Handle, string(r.Item)), r.Round, r.RunID)
+	if r.Session != "" {
+		label = "supervisor session " + string(r.Session)
+		if r.Item != "" {
+			label += " on " + string(r.Item)
+		}
+	}
+	label += fmt.Sprintf(", %d tokens (%d counted)", r.Tokens, r.Waste)
+	for _, field := range []struct {
+		name  string
+		value *int64
+	}{
+		{"model calls", r.ModelCalls},
+		{"median tokens per call", r.MedianTokensPerCall},
+		{"tokens before first write", r.BeforeFirstWrite},
+	} {
+		if field.value != nil {
+			label += fmt.Sprintf(", %d %s", *field.value, field.name)
+		}
+	}
+	return label
+}
+
+func (s TokenWasteShare) String() string {
+	text := "Token waste, 24 h: "
+	if s.Unavailable != "" {
+		return text + "no data (" + s.Unavailable + ")"
+	}
+	return text + fmt.Sprintf("%.1f%% of tokens (%d of %d)", s.Share, s.Waste, s.Total)
+}
+
+// TokenWasteMeasures records the three shares for one day's comparison.
+type TokenWasteMeasures struct {
+	Waste    CountedShare `json:"waste"`
+	Repeated CountedShare `json:"repeated_rounds"`
+	Problems CountedShare `json:"post_merge_problems"`
+}
+
+type CountedShare struct {
+	Percent *float64 `json:"percent,omitempty"`
+	Count   int64    `json:"count"`
+	Total   int64    `json:"total"`
+}
+
+func (s CountedShare) String() string {
+	value := "unknown"
+	if s.Percent != nil {
+		value = fmt.Sprintf("%.1f%%", *s.Percent)
+	}
+	return fmt.Sprintf("%s (%d/%d)", value, s.Count, s.Total)
+}
+
+func (b TokenWasteMeasures) Compare(a TokenWasteMeasures) string {
+	return fmt.Sprintf("waste %s to %s, repeated rounds %s to %s, and post-merge problems %s to %s",
+		b.Waste, a.Waste, b.Repeated, a.Repeated, b.Problems, a.Problems)
+}
+
+type TokenWasteChange struct {
+	AlertID ID `json:"alert_id"`
+	AlertAnswer
 }

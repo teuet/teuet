@@ -41,6 +41,8 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	patches := make(map[domain.ID]domain.Hash, len(pull.RepoIDs))
 	patchesKnown := true
 	changed := len(pull.DeliverySHA256s) == 0
+	allMatching := len(claims) > 0
+	var answers []string
 	// Repositories land in order, so the landed ones, which no claim names, come first. Their
 	// entries are repeated.
 	for _, id := range pull.RepoIDs {
@@ -98,6 +100,13 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 			}
 		}
 		if repeated {
+			if part.UnchangedDelivery == earlier {
+				if answer, ok := strings.CutPrefix(part.ErrorMessage, domain.NoCommitMessage+": "); ok {
+					answers = append(answers, answer)
+				}
+			} else {
+				allMatching = false
+			}
 			// The rework is about another repository: this one keeps its commit.
 			kept, err := a.keptCommit(ctx, earlier)
 			if err != nil {
@@ -160,8 +169,13 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 			receipt.PatchWithheld = part.PatchWithheld
 		}
 	}
-	if !changed {
-		failReceipt(&receipt, plugin.ErrorFailure, "%s", domain.NoCommitMessage)
+	if !changed && receipt.Outcome == domain.RunSucceeded {
+		message := domain.NoCommitMessage
+		if allMatching && len(receipt.RepoDeliveries) == len(pull.RepoIDs) {
+			receipt.UnchangedDelivery = domain.SHA256Hex(plugin.DeliveryManifest(receipt.RepoDeliveries))
+			message = withAnswer(message, strings.Join(answers, "\n"))
+		}
+		failReceipt(&receipt, plugin.ErrorFailure, "%s", message)
 	}
 	receipt.TokenParts, receipt.Shortcuts = tokenParts, shortcuts
 	if tokensKnown {
@@ -359,8 +373,17 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 		return
 	}
 
-	repeated := !newCommit && pull.CanRedeliver && prior != "" && (tip == prior || tip == replayed)
+	matching := succeeded && err == nil && matchesDeliveryCommit(ctx, root, tip, prior)
+	if matching {
+		status, statusErr := merge.RunGit(ctx, wt.Path, "status", "--porcelain", "--untracked-files=all")
+		matching = statusErr == nil && status == ""
+		newCommit = newCommit && !matching
+	}
+	repeated := !newCommit && pull.CanRedeliver && prior != "" && (matching || tip == prior || tip == replayed)
 	if err == nil && !newCommit && !repeated {
+		if matching {
+			receipt.UnchangedDelivery = pull.ReviewArtifact
+		}
 		failReceipt(receipt, plugin.ErrorFailure, "%s", withAnswer(domain.NoCommitMessage, output))
 		return
 	}
@@ -392,6 +415,18 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 		}
 	}
 	a.describeChange(ctx, root, tip, base, receipt)
+}
+
+func matchesDeliveryCommit(ctx context.Context, root, tip, prior string) bool {
+	if prior == "" {
+		return false
+	}
+	if tip == prior {
+		return true
+	}
+	out, err := merge.RunGit(ctx, root, "show", "--no-patch", "--no-show-signature", "--format=%T %P", tip, prior)
+	first, second, ok := strings.Cut(strings.TrimSuffix(out, "\n"), "\n")
+	return err == nil && ok && first == second
 }
 
 // snapshotWorker keeps an existing commit when it already represents the files.

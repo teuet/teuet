@@ -361,7 +361,8 @@ func TestBatchSuiteRunsAfterNamedItemIsParked(t *testing.T) {
 	ff.clock.at = ff.clock.at.Add(15 * time.Minute)
 	sweep(2)
 	hash := domain.SHA256Hex([]byte("log"))
-	notice := report(queued[1], red, domain.VerificationFail, &BatchFailure{Culprit: red, Tests: []string{"example.invalid/batch TestRed"}, Trials: []BatchTrial{
+	notice := report(queued[1], red, domain.VerificationFail, &BatchFailure{Culprit: red, Tests: []string{"example.invalid/batch TestRed1", "example.invalid/batch TestRed2", "example.invalid/batch TestRed3",
+		"example.invalid/batch TestRed4", "example.invalid/batch TestRed5", "example.invalid/batch TestRed6"}, Trials: []BatchTrial{
 		{Commit: red, Result: domain.VerificationFail, Evidence: hash},
 		{Commit: green, Result: domain.VerificationPass, Evidence: hash},
 		{Commit: green, Result: domain.VerificationPass, Evidence: hash},

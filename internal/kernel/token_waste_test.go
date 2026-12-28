@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -78,19 +80,21 @@ func TestTokenWasteAlertLifecycle(t *testing.T) {
 	}
 	headlines := 0
 	for _, text := range pushes {
-		if line, rest, _ := strings.Cut(text, "\n"); strings.HasSuffix(line, "token waste, 24 h: 20% of tokens") && strings.HasPrefix(rest, "daily ") {
+		if line, rest, _ := strings.Cut(text, "\n"); strings.HasPrefix(line, "Token waste, 24 h: 20.0% of tokens") && strings.HasPrefix(rest, "daily ") {
 			headlines++
 		}
 	}
 	equal(t, "digests begin with the token line", headlines, 2)
 
-	// The same cause with other numbers neither opens nor updates an alert.
+	// The same alert carries fresh evidence as the measured share changes.
 	clock.at = clock.at.Add(time.Hour)
 	run("alice", domain.RunCauseRejected)
 	again := sweep(domain.AlertOpen)["alice"]
 	equal(t, "same alert", again.ID, first["alice"].ID)
-	equal(t, "same text", again.Message, first["alice"].Message)
-	equal(t, "events for two alerts", events(), 2)
+	if !strings.Contains(again.Message, "200 of 600 tokens") {
+		t.Fatalf("alert kept stale evidence: %s", again.Message)
+	}
+	equal(t, "two opens and one update", events(), 3)
 
 	// The checks run once per hour, and the alert closes when the share falls.
 	for range 10 {
@@ -202,67 +206,115 @@ func TestTokenWasteAlertLifecycle(t *testing.T) {
 
 }
 
-func TestTokenWasteLeavesOutItemsClosedBeforeTheRule(t *testing.T) {
-	ctx, f := t.Context(), newFixture(t)
-	kr := unwrap(f.svc.CreateKeyResult(ctx, owner, unwrap(f.svc.CreateObjective(ctx, owner, "Objective", 1))(t).ID, "Result"))(t)
-	closeItem := func(cause domain.RunCause, tokens int64) domain.ID {
+func TestTokenWasteNamesLargestRunsAndRetiresOldRules(t *testing.T) {
+	ctx := t.Context()
+	db := unwrap(store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite")))(t)
+	t.Cleanup(func() { check(t, db.Close()) })
+	clock := &manualClock{at: time.Date(2030, 6, 1, 9, 0, 0, 0, time.UTC)}
+	ids := &sequentialIDs{}
+	svc := New(db, clock, ids, Config{ScanInterval: time.Minute}, nil, nil)
+	kr := unwrap(svc.CreateKeyResult(ctx, owner, unwrap(svc.CreateObjective(ctx, owner, "Objective", 1))(t).ID, "Result"))(t)
+	item := func() domain.Dossier {
+		return unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Work"}}))(t)
+	}
+	run := func(d domain.Dossier, age time.Duration, cause domain.RunCause, tokens int64) domain.ID {
 		t.Helper()
-		d := unwrap(f.svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: kr.ID, Owner: "alice", Intent: domain.IntentDraft{Goal: "Work"}}))(t)
-		at := f.clock.at
-		r := domain.Run{ID: f.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, Runtime: "fake", Cause: cause, IntentRev: 1,
-			NodeID: "node", LeaseEpoch: 1, QueuedAt: at, LeasedAt: &at, EndedAt: &at, Outcome: new(domain.RunSucceeded), Tokens: &tokens}
-		check(t, f.db.Update(ctx, func(tx store.Tx) error {
-			return tx.InsertRun(ctx, r, processorEvent(f.ids, domain.EventRunQueued, domain.EntityRun, r.ID, &d.ID, at))
+		at := clock.at.Add(-age)
+		r := domain.Run{ID: ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, Runtime: "fake", Cause: cause, IntentRev: 1,
+			NodeID: "node", LeaseEpoch: 1, QueuedAt: at, LeasedAt: &at, EndedAt: &at,
+			Outcome: new(domain.RunSucceeded), Tokens: &tokens, TokensBeforeFirstWrite: new(int64(200_000)),
+			TokenParts: domain.TokenParts{Turns: new(int64(10))}, StepUsage: domain.StepUsage{MedianStepTokens: new(int64(55_000))}}
+		check(t, db.Update(ctx, func(tx store.Tx) error {
+			return tx.InsertRun(ctx, r, processorEvent(ids, domain.EventRunQueued, domain.EntityRun, r.ID, &d.ID, at))
 		}))
-		return closeAsSystem(t, f, d).ID
+		return r.ID
 	}
-	closedItems := func() []domain.Alert {
-		t.Helper()
-		f.clock.at = f.clock.at.Add(time.Hour)
-		check(t, f.svc.Sweep(ctx))
-		alerts := unwrap(read(ctx, f.db, func(r store.Reader) ([]domain.Alert, error) { return r.Alerts(ctx, new(domain.AlertOpen)) }))(t)
-		return slices.DeleteFunc(alerts, func(a domain.Alert) bool {
-			return a.Kind != domain.AlertTokenWaste || !strings.Contains(a.Message, "median")
-		})
+	for range 5 {
+		run(item(), 48*time.Hour, domain.RunCauseFirst, 250_000)
 	}
-	for range 7 {
-		closeItem(domain.RunCauseFirst, 100)
+	for range 3 {
+		run(item(), time.Hour, domain.RunCauseFirst, 250_000)
 	}
-	closeItem(domain.RunCauseRejected, 1000)
-	closeItem(domain.RunCauseRejected, 1000)
-	equal(t, "alerts of the first sweep", len(closedItems()), 0)
-	fleet := New(f.db, f.clock, f.ids, Config{ScanInterval: time.Minute}, nil, nil).(*service)
-	latest := func() int64 {
-		return unwrap(read(ctx, f.db, func(r store.Reader) (int64, error) { return r.LatestOutboxCursor(ctx) }))(t)
+	repeated := item()
+	run(repeated, 48*time.Hour, domain.RunCauseFirst, 250_000)
+	run(repeated, 2*time.Hour, domain.RunCauseRejected, 400_000)
+	run(repeated, time.Hour, domain.RunCauseFailedCheck, 350_000)
+	parked := item()
+	unwrap(svc.ApplySteer(ctx, owner, steer.Request{DossierID: parked.ID, BaseRev: &parked.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerPark, Payload: domain.SteerPayload{Park: &domain.ParkReason{Text: "On hold"}}}))(t)
+	var largest []domain.ID
+	for _, tokens := range []int64{4_000_000, 3_000_000, 2_000_000, 1_000_000} {
+		largest = append(largest, run(item(), time.Hour, domain.RunCauseFirst, tokens))
 	}
-	wakes := func(cursor int64, id domain.ID) bool {
-		t.Helper()
-		woke := unwrap(read(ctx, f.db, func(r store.Reader) (waitCheck, error) {
-			return fleet.checkWaitInbox(ctx, r, "alice", cursor, "")
-		}))(t)
-		return slices.ContainsFunc(woke.result.Alerts, func(a domain.Alert) bool { return a.ID == id })
-	}
-	cursor := latest()
-	late := closeItem(domain.RunCauseRejected, 1000)
-	alerts := closedItems()
-	equal(t, "alerts after a new closed item", len(alerts), 1)
-	equal(t, "items of the alert", len(alerts[0].DossierIDs), 1)
-	equal(t, "the new item", alerts[0].DossierIDs[0], late)
-	equal(t, "the new alert wakes nobody", wakes(cursor, alerts[0].ID), false)
-
-	// While the alert is open its items stay current, without a new text or a wake.
-	cursor = latest()
-	f.clock.at = f.clock.at.Add(12 * time.Hour)
-	later := closeItem(domain.RunCauseRejected, 1000)
-	for _, want := range [][]domain.ID{{late, later}, {later}} {
-		updated := closedItems()
-		equal(t, "open alerts", len(updated), 1)
-		equal(t, "same alert", updated[0].ID, alerts[0].ID)
-		equal(t, "same text", updated[0].Message, alerts[0].Message)
-		if !slices.Equal(updated[0].DossierIDs, domain.OrderedIDs(want)) {
-			t.Fatalf("items of the alert = %v, want %v", updated[0].DossierIDs, want)
+	check(t, db.Update(ctx, func(tx store.Tx) error {
+		ev := processorEvent(ids, domain.EventHostedTokenUsage, domain.EntityMember, owner.ID, nil, clock.at)
+		ev.Detail.TokenIncrease = &domain.HostedTokenUsage{Session: "example", Item: parked.ID, Tokens: new(int64(25_000))}
+		if err := tx.AppendEvent(ctx, ev); err != nil {
+			return err
 		}
-		f.clock.at = f.clock.at.Add(11 * time.Hour)
+		for _, rule := range []string{"first_step", "closed_items", "supervisor"} {
+			a := domain.Alert{ID: domain.ID(rule), Kind: domain.AlertTokenWaste, RootCauseKey: "token_waste:" + rule + ":" + string(parked.ID),
+				Addressee: owner.ID, DossierIDs: []domain.ID{parked.ID}, State: domain.AlertOpen, Tier: domain.InboxP1, OpenedAt: clock.at, Message: "Old alert"}
+			if err := tx.InsertAlert(ctx, a, processorEvent(ids, domain.EventAlertOpened, domain.EntityAlert, a.ID, nil, clock.at)); err != nil {
+				return err
+			}
+		}
+		oldAnswer := domain.Alert{ID: "old-answer", Kind: domain.AlertTokenWaste, RootCauseKey: "token_waste:closed_items:" + string(owner.ID),
+			Addressee: owner.ID, Tier: domain.InboxP1, State: domain.AlertResolved, OpenedAt: clock.at, ResolvedAt: &clock.at,
+			Answer: &domain.AlertAnswer{Option: "accepted", By: owner, At: clock.at, Baseline: new(6.0), Reason: "Earlier decision."}}
+		return tx.InsertAlert(ctx, oldAnswer, processorEvent(ids, domain.EventAlertResolved, domain.EntityAlert, oldAnswer.ID, nil, clock.at))
+	}))
+	check(t, svc.Sweep(ctx))
+	alerts := unwrap(read(ctx, db, func(r store.Reader) ([]domain.Alert, error) { return r.Alerts(ctx, new(domain.AlertOpen)) }))(t)
+	waste := slices.DeleteFunc(alerts, func(a domain.Alert) bool { return a.Kind != domain.AlertTokenWaste })
+	if len(waste) != 1 || !strings.Contains(waste[0].Message, "7000000") {
+		t.Fatalf("want a single alert naming the 7000000-token excess, got %+v", waste)
 	}
-	equal(t, "its new items wake the supervisor", wakes(cursor, alerts[0].ID), false)
+	for _, id := range largest[:3] {
+		if !strings.Contains(waste[0].Message, string(id)) {
+			t.Fatalf("missing run %s in %s", id, waste[0].Message)
+		}
+	}
+	if strings.Contains(waste[0].Message, "(run "+string(largest[3])+")") {
+		t.Fatalf("fourth run named in %s", waste[0].Message)
+	}
+	view := unwrap(svc.EfficiencyView(ctx, domain.TimeRange{}))(t)
+	var decoded domain.EfficiencyView
+	check(t, json.Unmarshal(unwrap(json.Marshal(view))(t), &decoded))
+	if len(decoded.TokenWaste) != 1 {
+		t.Fatalf("want one person's token waste in Efficiency JSON: %+v", decoded.TokenWaste)
+	}
+	share := decoded.TokenWaste[0]
+	if share.Total != 11_525_000 || share.Waste != 7_750_000 || len(share.Parts) != 3 {
+		t.Fatalf("want only the kind excess and repeated rounds counted: %+v", share)
+	}
+	top := share.Parts[0]
+	if top.Tokens != 7_000_000 || len(top.Runs) != 3 || share.KindUnmeasured != 0 {
+		t.Fatalf("unexpected kind evidence: %+v", top)
+	}
+	for i, run := range top.Runs {
+		if run.Item == "" || run.Round != 1 || run.RunID != largest[i] ||
+			run.Tokens != int64(4-i)*1_000_000 || run.ModelCalls == nil || *run.ModelCalls != 10 ||
+			run.MedianTokensPerCall == nil || *run.MedianTokensPerCall != 55_000 ||
+			run.BeforeFirstWrite == nil || *run.BeforeFirstWrite != 200_000 {
+			t.Fatalf("incomplete run evidence: %+v", run)
+		}
+	}
+	for _, part := range share.Parts[1:] {
+		for _, r := range part.Runs {
+			equal(t, "round number includes earlier rounds", r.Round, map[string]int{"rounds repeated after rejected": 2, "rounds repeated after failed check": 3}[part.Cause])
+		}
+	}
+	old := unwrap(read(ctx, db, func(r store.Reader) (domain.Alert, error) { return r.Alert(ctx, "old-answer") }))(t)
+	if old.Answer == nil || old.Answer.Baseline == nil || *old.Answer.Baseline != 6 || old.Answer.Reason != "Earlier decision." {
+		t.Fatalf("legacy answer changed: %+v", old.Answer)
+	}
+
+	rows := unwrap(svc.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAlertResolved}}))(t)
+	for _, rule := range []string{"first_step", "closed_items", "supervisor"} {
+		if !slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
+			return row.EntityID == domain.ID(rule) && row.Detail.ReasonCode == "token_waste:rule_replaced"
+		}) {
+			t.Fatalf("missing replacement of %s", rule)
+		}
+	}
 }

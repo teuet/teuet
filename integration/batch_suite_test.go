@@ -52,7 +52,11 @@ func (f *batchFixture) land(g gitRepo, repo domain.Repository, file string) (dom
 	check(f.t, os.WriteFile(filepath.Join(g.root, file), nil, 0o600))
 	g.run("add", file)
 	g.run("commit", "--quiet", "-m", "add "+file)
-	oid := g.run("rev-parse", "HEAD")
+	return f.recordLanding(repo, file, g.run("rev-parse", "HEAD"), "")
+}
+
+func (f *batchFixture) recordLanding(repo domain.Repository, file, oid, goBase string) (domain.Dossier, string) {
+	f.t.Helper()
 	d := f.openDossier("Add "+file, nil, []domain.RepoTarget{{RepoID: repo.ID}}, nil)
 	run := domain.Run{ID: f.ids.NewID(), DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge", NodeID: "node-both", LeaseEpoch: 1,
 		IntentRev: d.Intent.Rev, QueuedAt: f.clock.at, EndedAt: &f.clock.at, Outcome: new(domain.RunSucceeded)}
@@ -64,10 +68,36 @@ func (f *batchFixture) land(g gitRepo, repo domain.Repository, file string) (dom
 		if err := tx.InsertRun(f.ctx(), run, event(domain.EventRunQueued, domain.EntityRun, run.ID)); err != nil {
 			return err
 		}
+		landing := event(domain.EventSideEffectCommitted, domain.EntitySideEffect, domain.ID(op))
+		if goBase != "" {
+			raw, err := json.Marshal(goBase)
+			if err != nil {
+				return err
+			}
+			landing.Detail.Changes = []domain.FieldChange{{Field: "batch_go_landing", After: raw}}
+			art := fixtureArtifact(domain.ArtifactCommit, oid)
+			if err := tx.InsertArtifact(f.ctx(), art, event(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(art.SHA256))); err != nil {
+				return err
+			}
+			d.Delivery = &domain.Delivery{ArtifactSHA256: art.SHA256, IntentRev: d.Intent.Rev, DeliveredAt: f.clock.at}
+			d.State, d.WaitingOn = domain.DossierConfirmed, domain.WaitNone
+			d.ConfirmedAt, d.ConfirmBasis = new(f.clock.at), new(domain.ConfirmHuman)
+			base := d.Rev
+			d.Rev++
+			d.LastEventAt = f.clock.at
+			snapshot := event(domain.EventDossierStateChanged, domain.EntityDossier, d.ID)
+			snapshot.DossierRev = &d.Rev
+			if err := tx.UpdateDossier(f.ctx(), base, d, snapshot); err != nil {
+				return err
+			}
+		}
 		return tx.InsertSideEffect(f.ctx(), domain.SideEffect{OpID: op, DossierID: d.ID, RunID: run.ID, LeaseEpoch: 1, IntentRev: d.Intent.Rev,
 			Action: domain.ActionMerge, Target: "refs/heads/main", State: domain.SideEffectCommitted, ResultRef: oid,
-			RequestedAt: f.clock.at, UpdatedAt: f.clock.at}, event(domain.EventSideEffectCommitted, domain.EntitySideEffect, domain.ID(op)))
+			RequestedAt: f.clock.at, UpdatedAt: f.clock.at}, landing)
 	}))
+	if goBase != "" {
+		return f.dossier(d.ID), oid
+	}
 	parkRequest := parkRequest(f.dossier(d.ID)) // nothing else runs for it
 	_, err := f.l0.ApplySteer(f.ctx(), owner, parkRequest)
 	check(f.t, err)
@@ -789,8 +819,7 @@ func TestOriginal(t *testing.T) {
 				worked, err := f.agent.RunOnce(t.Context())
 				check(t, err)
 				equal(t, "follow-up verifier ran", worked, true)
-				equal(t, "follow-up reported its failure", len(f.told), 2)
-				equal(t, "follow-up checked the newest recorded head", strings.Contains(f.told[1], followUp[:12]), true)
+				equal(t, "follow-up reports no known failures", len(f.told), 1)
 				head = followUp
 			}
 			if _, err := os.Stat(originalRuns); !os.IsNotExist(err) {
@@ -816,4 +845,225 @@ func TestOriginal(t *testing.T) {
 			equal(t, "full suite did not report the same failure", len(f.told), notices)
 		})
 	}
+}
+
+// Record the commands sent to the real verifier so the test can inspect the search.
+type batchCommandLog struct {
+	plugin.Verifier
+	calls []plugin.VerifyRequest
+}
+
+func (v *batchCommandLog) Verify(ctx context.Context, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
+	v.calls = append(v.calls, req)
+	return v.Verifier.Verify(ctx, req)
+}
+
+// newShortBatchFixture runs both kinds of pass through the real verifier. batch runs the due pass.
+func newShortBatchFixture(t *testing.T, files map[string]string, scripts ...domain.VerifierScript) (*batchFixture, gitRepo, domain.Repository, *batchCommandLog, func(bool, string)) {
+	t.Helper()
+	f := &batchFixture{fleet: newFleet(t)}
+	g := newGitRepo(t)
+	for name, source := range files {
+		check(t, os.WriteFile(filepath.Join(g.root, name), []byte(source), 0o600))
+		g.run("add", name)
+	}
+	check(t, os.WriteFile(filepath.Join(g.root, "go.mod"), []byte("module example.invalid/batch\n\ngo 1.23\n"), 0o600))
+	g.run("add", "go.mod")
+	g.commit("initial module")
+	repo := f.registerRepo(g)
+	roots := map[domain.ID]string{repo.ID: g.root}
+	f.start(roots, scripts...)
+	const node = "node-both"
+	f.reportProbe(node, "pool-batch", 50, true, "", nil)
+	casRoot := filepath.Join(filepath.Dir(f.path), "cas")
+	objects, err := cas.NewLocal(cas.LocalConfig{Root: casRoot, Clock: f.clock})
+	check(t, err)
+	f.configure(kernel.Config{CAS: objects, Notifier: inbox.NotifyFunc(func(_ context.Context, _ domain.InboxTier, msg string) (bool, string, error) {
+		if strings.HasPrefix(msg, "batch suite") {
+			f.told = append(f.told, msg)
+		}
+		return true, "", nil
+	})})
+	client := &batchReceiptHook{kernelClient: kernelClient{f: f.fleet, node: nodePrincipal(node)}}
+	verifier := &batchCommandLog{Verifier: plugin.NewCommandVerifier(casRoot)}
+	f.agent = nodeagent.New(nodeagent.Config{NodeID: node, CASRoot: casRoot, RepoRoots: roots},
+		client, nil, nodeagent.NewGitWorktreeManager(t.TempDir()), nil, verifier, f.clock)
+	batch := func(short bool, head string) {
+		t.Helper()
+		verifier.calls = nil
+		f.sweep()
+		worked, err := f.agent.RunOnce(t.Context())
+		check(t, err)
+		equal(t, "verifier ran", worked, true)
+		if len(verifier.calls) == 0 {
+			t.Fatal("no checks ran")
+		}
+		equal(t, "batch head", verifier.calls[0].Commit, head)
+		equal(t, "short pass", verifier.calls[0].Check.ID == "batch-go-build", short)
+	}
+	return f, g, repo, verifier, batch
+}
+
+var fullBatchScript = domain.VerifierScript{ID: "full-suite", Name: "full suite", Spec: "go test -count=1 ./..."}
+
+func TestShortBatchReportsOnlyNewRegressions(t *testing.T) {
+	source := func(red, blue string) string {
+		return fmt.Sprintf(`package example
+import "testing"
+func TestRed(t *testing.T) { %s }
+func TestBlue(t *testing.T) { %s }
+`, red, blue)
+	}
+	f, g, repo, verifier, batch := newShortBatchFixture(t, map[string]string{"regression_test.go": source("", "")}, fullBatchScript)
+	const node = "node-both"
+	_, green := f.land(g, repo, "baseline.txt")
+	f.advance(15 * time.Minute)
+	batch(false, green)
+	land := func(label, red, blue string) (domain.Dossier, string) {
+		t.Helper()
+		f.advance(time.Second)
+		check(t, os.WriteFile(filepath.Join(g.root, "regression_test.go"), []byte(source(red, blue)), 0o600))
+		g.run("add", "regression_test.go")
+		return f.recordLanding(repo, label, g.commit(label), green)
+	}
+	fail := func(message string) string { return fmt.Sprintf("t.Fatal(%q)", message) }
+	_, first := land("first", "", "")
+	broken, second := land("second", fail("one"), "")
+	_, third := land("third", fail("one"), "")
+	batch(true, third)
+	equal(t, "second item reopened", f.dossier(broken.ID).Intent.Rev, broken.Intent.Rev+1)
+	wantSearch := []string{green, first, second, second, first}
+	var search []string
+	for _, call := range verifier.calls {
+		if call.Commit != third {
+			search = append(search, call.Commit)
+			if !strings.Contains(call.Check.Spec, "TestRed") || strings.Contains(call.Check.Spec, "TestBlue") {
+				t.Errorf("history ran %q, want only TestRed", call.Check.Spec)
+			}
+		}
+	}
+	if !slices.Equal(search, wantSearch) {
+		t.Errorf("history search = %v, want %v", search, wantSearch)
+	}
+	equal(t, "one red notice", len(f.told), 1)
+	if !strings.Contains(f.told[0], "TestRed) failed at "+broken.Handle.Handle+" ("+second+")") {
+		t.Fatalf("notice does not name the proven item: %q", f.told)
+	}
+	// Keep the repair out of the verifier fixture while it checks later landings.
+	worker, _ := f.pullRole(node, domain.RunWorker)
+	equal(t, "repair belongs to the proven item", *worker.DossierID, broken.ID)
+	_, err := f.l0.ApplySteer(t.Context(), owner, parkRequest(f.dossier(broken.ID)))
+	check(t, err)
+	snapshot := func() [3]int {
+		t.Helper()
+		var counts [3]int
+		counts[0] = len(f.told)
+		f.view(func(r store.Reader) error {
+			rows, err := r.Audit(t.Context(), store.AuditFilter{Kinds: []domain.EventKind{domain.EventBatchCulprit, domain.EventFindingOpened}})
+			counts[1] = len(rows)
+			if err != nil {
+				return err
+			}
+			triggers, err := r.WakeTriggers(t.Context(), "", false)
+			counts[2] = len(triggers)
+			return err
+		})
+		return counts
+	}
+	quiet := func(short bool, head string) {
+		t.Helper()
+		before := snapshot()
+		batch(short, head)
+		equal(t, "known failure creates no notice, finding or wake", snapshot(), before)
+		for _, call := range verifier.calls {
+			equal(t, "known failure skips history", call.Commit, head)
+		}
+	}
+	_, fourth := land("fourth", fail("two"), "")
+	quiet(true, fourth)
+	_, fifth := land("fifth", fail("three"), "")
+	quiet(true, fifth)
+	f.advance(15 * time.Minute)
+	quiet(false, fifth)
+
+	blue, sixth := land("sixth", fail("three"), fail("another failure"))
+	batch(true, sixth)
+	equal(t, "one new report", len(f.told), 2)
+	if !strings.Contains(f.told[1], "TestBlue") || strings.Contains(f.told[1], "TestRed") {
+		t.Fatalf("report should name only TestBlue: %q", f.told[1])
+	}
+
+	equal(t, "new culprit reopened", f.dossier(blue.ID).Intent.Rev, blue.Intent.Rev+1)
+	_, err = f.l0.ApplySteer(t.Context(), owner, parkRequest(f.dossier(blue.ID)))
+	check(t, err)
+	quiet(false, sixth)
+
+	// Exercise a passing test while the branch is still red, with no full green
+	// receipt to clear the list.
+	_, repair := land("repair", `t.Log("repaired")`, fail("another failure"))
+	quiet(true, repair)
+	_, relapse := land("relapse", fail("three"), fail("another failure"))
+	batch(false, relapse)
+	equal(t, "the returning failure was reported", len(f.told), 3)
+	if !strings.Contains(f.told[2], "TestRed") || strings.Contains(f.told[2], "TestBlue") {
+		t.Fatalf("report should name only TestRed: %q", f.told[2])
+	}
+}
+
+func TestShortBatchStartsFromTheLastGreenPass(t *testing.T) {
+	land := func(f *batchFixture, g gitRepo, repo domain.Repository, file, source string) (domain.Dossier, string) {
+		t.Helper()
+		f.advance(time.Second)
+		check(t, os.WriteFile(filepath.Join(g.root, file), []byte(source), 0o600))
+		g.run("add", file)
+		base := g.run("rev-parse", "HEAD")
+		return f.recordLanding(repo, file, g.commit(file), base)
+	}
+	newTest := func(name, body string) string {
+		return fmt.Sprintf("package example\nimport \"testing\"\nfunc Test%s(t *testing.T) { %s }\n", name, body)
+	}
+
+	t.Run("without a full suite", func(t *testing.T) {
+		f, g, repo, verifier, batch := newShortBatchFixture(t, nil)
+		_, one := land(f, g, repo, "one_test.go", newTest("One", ""))
+		batch(true, one)
+		_, two := land(f, g, repo, "two_test.go", newTest("Two", ""))
+		batch(true, two)
+		broken, three := land(f, g, repo, "three_test.go", newTest("Three", `t.Fatal("broken")`))
+		batch(true, three)
+		for _, call := range verifier.calls {
+			if strings.Contains(call.Check.Spec, "TestOne") || strings.Contains(call.Check.Spec, "TestTwo") {
+				t.Errorf("the pass ran %q, want only tests changed since the last green pass", call.Check.Spec)
+			}
+		}
+		equal(t, "one red notice", len(f.told), 1)
+		if !strings.Contains(f.told[0], "TestThree) failed at "+broken.Handle.Handle+" ("+three+")") || strings.Contains(f.told[0], one[:12]) {
+			t.Errorf("notice should name only the merge since the last green pass: %q", f.told[0])
+		}
+		equal(t, "the proven item reopened", f.dossier(broken.ID).Intent.Rev, broken.Intent.Rev+1)
+	})
+
+	t.Run("beside a full suite", func(t *testing.T) {
+		f, g, repo, _, batch := newShortBatchFixture(t, map[string]string{
+			"value.go": "package example\nconst value = 1\n", "value_test.go": newTest("Value", `if value != 1 { t.Fatal(value) }`),
+		}, fullBatchScript)
+		_, green := f.land(g, repo, "baseline.txt")
+		f.advance(15 * time.Minute)
+		batch(false, green)
+		broken, head := land(f, g, repo, "value.go", "package example\nconst value = 2\n")
+		batch(true, head) // no changed test, so the short pass is green
+		f.advance(15 * time.Minute)
+		batch(false, head)
+		equal(t, "the full suite searched from its own green commit", f.dossier(broken.ID).Intent.Rev, broken.Intent.Rev+1)
+		equal(t, "one red notice", len(f.told), 1)
+		f.pullRole("node-both", domain.RunWorker) // keep the repair out of the verifier fixture
+		_, err := f.l0.ApplySteer(t.Context(), owner, parkRequest(f.dossier(broken.ID)))
+		check(t, err)
+		_, head = land(f, g, repo, "other_test.go", newTest("Other", ""))
+		batch(true, head)
+		batch(false, head)
+		_, head = land(f, g, repo, "value_test.go", newTest("Value", `if value != 1 { t.Fatal("changed", value) }`))
+		batch(true, head)
+		equal(t, "a green short pass leaves the failure known", len(f.told), 1)
+	})
 }

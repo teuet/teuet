@@ -3,7 +3,6 @@ package domain
 import (
 	"math"
 	"regexp"
-	"strings"
 	"time"
 )
 
@@ -25,7 +24,11 @@ const (
 	WaitCheckPlace = "check place"
 	WaitPool       = "pool"
 	WaitPoolQuota  = "quota"
-	WaitNamed      = "named resource" // report total; each wait names its resource
+	WaitNamed      = "named resource"
+	WaitEarlierRun = "earlier run"
+	WaitQueueTurn  = "queue turn"
+	WaitCapacity   = "capacity"
+	WaitItemHold   = "item hold"
 	WaitUnobserved = "unobserved"
 )
 
@@ -161,25 +164,8 @@ func (w DossierWait) ResourceCause() string {
 	if w.WaitingOn == WaitQuota {
 		return WaitPoolQuota
 	}
-	if w.Detail == nil {
-		return ""
-	}
-	token := w.Detail.Token
-	switch {
-	case w.Detail.Resource != "":
+	if w.Detail != nil {
 		return w.Detail.Resource
-	case strings.HasPrefix(token, "waiting for CPU pressure"), strings.HasPrefix(token, "waiting for memory pressure"):
-		return WaitPressure
-	case strings.HasPrefix(token, "waiting for memory"):
-		return WaitMemory
-	case strings.HasPrefix(token, "limit:"), strings.HasPrefix(token, "waiting for given limit"),
-		strings.HasPrefix(token, "waiting for automatic"):
-		return WaitLimit
-	case strings.HasPrefix(token, "waiting for verification"), strings.HasPrefix(token, "waiting for the first check"):
-		return WaitCheckPlace
-	case strings.HasPrefix(token, "waiting for pool"), strings.HasPrefix(token, "no eligible node or pool"),
-		strings.HasPrefix(token, "waiting for capacity of pool"):
-		return WaitPool
 	}
 	return ""
 }

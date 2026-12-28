@@ -85,11 +85,6 @@ func (s *service) readItemStatus(ctx context.Context, r store.Reader, id domain.
 	if w.rows, err = r.Audit(ctx, store.AuditFilter{DossierID: &id, Kinds: statusAuditKinds}); err != nil {
 		return w, err
 	}
-	tokens, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventHostedTokenUsage}, TokenItem: id})
-	if err != nil {
-		return w, err
-	}
-	w.rows = append(slices.DeleteFunc(w.rows, func(ev domain.AuditRow) bool { return ev.Kind == domain.EventHostedTokenUsage }), tokens...)
 	if isRemainingDossier(d) {
 		if err := s.loadItemWaits(ctx, r, &w, d); err != nil {
 			return w, err

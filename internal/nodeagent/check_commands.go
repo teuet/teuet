@@ -147,6 +147,25 @@ func (a *agent) verifyInCheckWorkspace(ctx context.Context, run domain.Run, req 
 	return a.verifyCheck(checkCtx, run, req)
 }
 
+// verifyOnMovedBase checks the delivery merged with req.BaseOID, so that a failure it
+// inherited from its old base is not taken for its own.
+func (a *agent) verifyOnMovedBase(ctx context.Context, run domain.Run, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
+	head, err := resolveLocalRef(ctx, req.Worktree, "HEAD")
+	if err != nil {
+		return plugin.VerifyResult{}, err
+	}
+	ctx, path, cleanup, err := merge.CheckoutScratch(ctx, req.Worktree, head, "teuet-moved-base-")
+	if err != nil {
+		return plugin.VerifyResult{}, err
+	}
+	defer cleanup()
+	if err := mergeUncommitted(ctx, path, req.BaseOID); err != nil {
+		return plugin.VerifyResult{}, err
+	}
+	req.Worktree = path
+	return a.verifyCheck(ctx, run, req)
+}
+
 // Keep the check beside tmp, under the same run directory (or its short alias).
 // Reuse the lowest free name so Go can reuse its test cache across runs.
 func makeCheckDir(runDir string) (string, error) {

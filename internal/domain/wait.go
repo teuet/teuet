@@ -79,13 +79,13 @@ func (d Dossier) Wait(f WaitFacts) DossierWait {
 	kept := recorded == WaitQuota || recorded == WaitL3 // an outside wait stands second to these
 	delivered := d.State == DossierDelivered
 	judged := delivered && !recorded.Fleet()
-	submitted := reasonDetail(f.Submitted)
+	submitted := ReasonDetail(f.Submitted)
 	switch {
 	case d.State == DossierParked && park == nil:
 	case hold.WaitingOn != WaitNone && hold.WaitingOn != WaitExternal:
 		w.WaitingOn, w.Detail, w.Ask = hold.WaitingOn, hold.Detail, hold.Ask
 	case f.Budget != "" || recorded == WaitBudget:
-		w.WaitingOn, w.Detail = WaitBudget, reasonDetail(cmp.Or(f.Budget, f.Reason))
+		w.WaitingOn, w.Detail = WaitBudget, ReasonDetail(cmp.Or(f.Budget, f.Reason))
 	case f.Owed || recorded == WaitHuman:
 		w.WaitingOn = WaitHuman
 		if delivered || park != nil && d.Delivery != nil {
@@ -103,7 +103,7 @@ func (d Dossier) Wait(f WaitFacts) DossierWait {
 	case hold.WaitingOn == WaitExternal && !kept:
 		w.WaitingOn, w.Detail = hold.WaitingOn, hold.Detail
 	case recorded != WaitNone:
-		w.WaitingOn, w.Detail = recorded, reasonDetail(f.Reason)
+		w.WaitingOn, w.Detail = recorded, ReasonDetail(f.Reason)
 	case delivered:
 		w.Detail = &WaitDetail{Token: AcceptanceReview}
 	}
@@ -143,9 +143,16 @@ func (w WaitingOn) Fleet() bool {
 	return w == WaitNode || w == WaitQuota || w == WaitL2 || w == WaitL3
 }
 
-func reasonDetail(reason string) *WaitDetail {
-	if reason == "" {
+// NoPoolReason is the recorded reason of an item that found no pool before a run was queued.
+const NoPoolReason = "no eligible node or pool"
+
+// ReasonDetail restores the detail of a recorded reason, with the resource it names.
+func ReasonDetail(reason string) *WaitDetail {
+	switch reason {
+	case "":
 		return nil
+	case NoPoolReason:
+		return &WaitDetail{Token: reason, Resource: WaitPool}
 	}
 	return &WaitDetail{Token: reason}
 }

@@ -3,7 +3,6 @@ package kernel
 import (
 	"errors"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -124,32 +123,6 @@ func TestSupervisorTokensOfAnItem(t *testing.T) {
 		put(&f.db.tx.runs, id, domain.Run{ID: id, DossierID: &a.ID, Role: domain.RunWorker, IntentRev: 1, LeaseEpoch: 1, NodeID: "node",
 			QueuedAt: at, LeasedAt: &at, EndedAt: &at, Outcome: new(domain.RunSucceeded), Tokens: tokens})
 	}
-	noted := func() bool {
-		t.Helper()
-		for _, line := range unwrap(f.svc.Now(ctx, owner.ID))(t).Status {
-			if line.DossierID == a.ID {
-				return line.Tokens != nil
-			}
-		}
-		t.Fatal("no status line for the item")
-		return false
-	}
-	alerts := func() (open, all int) {
-		t.Helper()
-		step(time.Hour)
-		check(t, f.svc.Sweep(ctx))
-		for _, alert := range unwrap(f.db.tx.Alerts(ctx, nil))(t) {
-			if strings.HasPrefix(alert.RootCauseKey, "token_waste:supervisor:") {
-				equal(t, "item of the alert", alert.DossierIDs[0], a.ID)
-				all++
-				if alert.State == domain.AlertOpen {
-					open++
-				}
-			}
-		}
-		return open, all
-	}
-
 	names(supervisor, a)
 	report(1000) // the first reading of a session has no start
 	names(owner, a)
@@ -160,29 +133,14 @@ func TestSupervisorTokensOfAnItem(t *testing.T) {
 	report(50) // two items: no ground for either
 	equal(t, "tokens of the item", spent(a), domain.ItemTokens{Supervisor: 300})
 	equal(t, "tokens of the other item", spent(b), domain.ItemTokens{})
-	equal(t, "note before a round ended", noted(), false)
-
 	work(new(int64(1000)))
-	equal(t, "exactly 30 percent", spent(a).Over, false)
 	names(supervisor, a)
 	report(1)
-	equal(t, "over 30 percent", spent(a), domain.ItemTokens{Workers: 1000, Supervisor: 301, Over: true})
-	equal(t, "note on the line", noted(), true)
-	open, all := alerts()
-	equal(t, "open alerts", open, 1)
-	equal(t, "alerts", all, 1)
+	equal(t, "accounted use after the next reading", spent(a), domain.ItemTokens{Workers: 1000, Supervisor: 301})
 
 	work(new(int64(1000)))
 	work(nil)
 	equal(t, "a round without a number", spent(a), domain.ItemTokens{Workers: 2000, WorkersMissing: 1, Supervisor: 301})
-	open, _ = alerts()
-	equal(t, "open alerts below the limit", open, 0)
-	names(supervisor, a)
-	report(1000)
-	equal(t, "note again", noted(), true)
-	open, all = alerts()
-	equal(t, "no second alert", open, 0)
-	equal(t, "alerts in total", all, 1)
 }
 
 func TestSupervisorTokensAcrossAnUnmeasuredReading(t *testing.T) {

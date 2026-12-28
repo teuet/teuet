@@ -2749,6 +2749,7 @@ type verifyBriefPayload struct {
 	Published         map[domain.ID]string      `json:"published,omitempty"`
 	Deliveries        map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 	BaseRef           string                    `json:"base_ref,omitempty"`
+	ScopedRetry       *domain.ScopedRetry       `json:"scoped_retry,omitempty"`
 	BatchHead         string                    `json:"batch_head,omitempty"`
 	BatchBases        []string                  `json:"batch_bases,omitempty"`
 	BatchGreenCommit  string                    `json:"batch_green_commit,omitempty"`
@@ -2961,11 +2962,13 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 	worktreePath, checks := request.Worktree, payload.Checks
 	batchSuite := run.Kind == domain.KindBatchSuite
 	request.BaseOID = baseOID
-	declaredScope := slices.ContainsFunc(checks, func(c domain.Check) bool { return c.ID == domain.ScopedCheckID })
+	hasScope := slices.ContainsFunc(checks, func(c domain.Check) bool { return c.ID == domain.ScopedCheckID })
+	retry := payload.ScopedRetry
+	declaredScope := hasScope && (retry == nil || !retry.Implicit)
 	request.ReuseScoped, request.Fresh, request.Bundle, request.Commit = declaredScope, batchSuite, payload.BundleSHA256 != "", commit
 	if scoped, err := ScopedVerifyCheck(ctx, worktreePath, baseOID); err != nil {
 		return receipt, fmt.Errorf("compute scoped verify packages: %v", err)
-	} else if declaredScope {
+	} else if hasScope {
 		for i, check := range checks {
 			if check.ID == domain.ScopedCheckID && scoped != nil {
 				resolved := *scoped
@@ -2999,23 +3002,36 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 		return ""
 	}
 	var probesToRun, deferredScoped, afterProbes []plugin.VerifyRequest
-	hasUndeclaredScoped := !declaredScope && payload.BundleSHA256 == "" && worktreePath != "" &&
+	hasUndeclaredScoped := !hasScope && payload.BundleSHA256 == "" && worktreePath != "" &&
 		slices.ContainsFunc(checks, func(c domain.Check) bool {
 			return c.ID == domain.ScopedCheckID && strings.HasPrefix(c.Spec, "go test ")
 		})
 	hasPlainGoProbe := false
 	coveredPackages := make(map[string]domain.ID)
 	for _, check := range checks {
-		if declaredScope && check.ID == domain.ScopedCheckID && check.Spec == domain.ScopedCheckSpec &&
+		if declaredScope && retry == nil && check.ID == domain.ScopedCheckID && check.Spec == domain.ScopedCheckSpec &&
 			(worktreePath == "" || !domain.ValidOID(baseOID)) {
 			return receipt, fmt.Errorf("cannot identify the delivery base for scoped Go tests")
 		}
 		req := request
 		req.Check = check
+		if retry != nil && check.ID == domain.ScopedCheckID {
+			req.Fresh = true
+			if check.Spec == domain.ScopedCheckSpec {
+				req.Unavailable = "cannot identify affected Go packages for the scoped retry"
+			}
+			if retry.BaseOID != "" {
+				// Package selection still uses the delivery's merge base.
+				req.BaseOID = retry.BaseOID
+				if _, err := resolveLocalRef(ctx, worktreePath, req.BaseOID+"^{commit}"); err != nil {
+					req.Unavailable = "the recorded branch commit is unavailable for the scoped retry"
+				}
+			}
+		}
 		if check.FailOnBase && payload.BaseRef != "" && baseOID == "" {
 			req.Unavailable = "cannot identify the delivery merge base for fail_on_base"
 		}
-		if check.Kind == domain.CheckMutation || run.ShortBatch() && check.ID == batchGoTests {
+		if check.Kind == domain.CheckMutation || run.ShortBatch() && check.ID == kernel.BatchGoTests {
 			afterProbes = append(afterProbes, req)
 		} else if hasUndeclaredScoped && check.ID == domain.ScopedCheckID && hasPlainGoProbe {
 			deferredScoped = append(deferredScoped, req)
@@ -3050,7 +3066,16 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 			}
 		}
 		results, err := a.runChecks(ctx, len(wave.requests), prepare != nil, run, func(ctx context.Context, i int) (plugin.VerifyResult, error) {
-			return a.verifyInCheckWorkspace(ctx, run, wave.requests[i], prepare)
+			req := wave.requests[i]
+			if retry != nil && retry.BaseOID != "" && req.Check.ID == domain.ScopedCheckID && req.Unavailable == "" {
+				res, err := a.verifyOnMovedBase(ctx, run, req)
+				if !errors.Is(err, merge.ErrTextConflict) {
+					return res, err
+				}
+				// Landing handles the conflict. Until then compare the delivery with its own base.
+				req.BaseOID = baseOID
+			}
+			return a.verifyInCheckWorkspace(ctx, run, req, prepare)
 		}, func(done checkCompletion) bool { return !batchSuite && done.err != nil })
 		if err != nil {
 			return receipt, fmt.Errorf("verify delivery: %v", err)
@@ -3066,6 +3091,9 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 			}
 			brokenOnBase = append(brokenOnBase, res.BrokenOnBase...)
 			verdict, report := checkVerdict(check, res, declaredScope)
+			if !report && retry != nil && check.ID == domain.ScopedCheckID {
+				verdict, report = domain.VerificationInconclusive, true
+			}
 			if hasUndeclaredScoped && verdict == domain.VerificationPass {
 				for _, pkg := range coveredGoPackages(ctx, worktreePath, check) {
 					if _, exists := coveredPackages[pkg]; !exists {
@@ -3094,8 +3122,8 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 				DurationMs:       res.DurationMs,
 				PackageDurations: res.PackageDurations,
 			})
-			if declaredScope && check.ID == domain.ScopedCheckID {
-				receipt.Probes[len(receipt.Probes)-1].ScopedBase = baseOID
+			if check.ID == domain.ScopedCheckID {
+				receipt.Probes[len(receipt.Probes)-1].ScopedBase = wave.requests[i].BaseOID
 			}
 			if batchSuite && verdict == domain.VerificationInconclusive && res.Execution != nil {
 				switch res.Execution.ExitCode {
